@@ -433,6 +433,7 @@ func (c *Chats) Threads(ctx context.Context, artifactID string, o conversations.
 		}
 		_, viewer, _, _ := parseThreadKey(conv.Key)
 		login, _ := strings.CutPrefix(viewer, core.NetworkViewer(""))
+		login = strings.TrimPrefix(login, "person:")
 		if viewer == chatOwner {
 			login = ""
 		}
@@ -579,7 +580,7 @@ func (c *Chats) callOf(ctx context.Context, p artifacts.AppPage) (chatCall, erro
 	if spec == nil {
 		return chatCall{}, &artifacts.NotDeclaredError{Capability: string(core.CapChat)}
 	}
-	call := chatCall{app: a, spec: *spec, viewer: cmp.Or(p.Viewer.ID(), chatOwner), who: p.Viewer, network: p.Viewer.Login != ""}
+	call := chatCall{app: a, spec: *spec, viewer: cmp.Or(p.Viewer.ID(), chatOwner), who: p.Viewer, network: p.Viewer.Network()}
 	return call, c.allowed(ctx, call)
 }
 
@@ -756,7 +757,8 @@ func (c *Chats) send(ctx context.Context, call chatCall, in core.ChatSendArgs) (
 		text += "\n\nData from the page:\n```json\n" + data.String() + "\n```"
 	}
 	if call.network {
-		text += fmt.Sprintf("\n\nFrom %s (%s) on the private network", cmp.Or(call.who.Name, call.who.Login), call.who.Login)
+		login := cmp.Or(call.who.Login, "a phone")
+		text += fmt.Sprintf("\n\nFrom %s (%s) on the private network", cmp.Or(call.who.Name, call.who.Person, login), login)
 	}
 	res, err := c.engine.Prompt(ctx, conv.ID, wire.PromptInput{Text: text, Display: in.Text, Connector: conversations.ChannelApp,
 		Room: call.app.ArtifactID, IdempotencyKey: in.IdempotencyKey, Headless: true, NoJournal: true})

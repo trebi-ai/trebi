@@ -447,6 +447,45 @@ func TestAppBridgeNetworkViewer(t *testing.T) {
 	}
 }
 
+func TestUserGetPerson(t *testing.T) {
+	t.Parallel()
+	r := newBridgeRig(t, nil, user, appManifest)
+	for _, c := range []struct {
+		v    AppViewer
+		want string
+		id   string
+		kind string
+	}{
+		{AppViewer{Person: "Ana", Role: "admin"}, `{"name":"Ana","role":"admin","person":"Ana","guest":false}`, "person:Ana", "owner"},
+		{AppViewer{Login: "emma@x", Person: "Emma", Role: "member"}, `{"name":"Emma","role":"member","person":"Emma","guest":false}`, "person:Emma", "network"},
+		{AppViewer{Login: "sam@x", Role: "guest", Guest: true, ReadOnly: true}, `{"name":"sam@x","role":"guest","person":"","guest":true}`, "tailnet:sam@x", "network"},
+	} {
+		ready, err := r.appHello(c.v)
+		mustNoErr(t, err)
+		expectEqual(t, Viewer{Kind: c.kind, ID: c.id}, ready.Viewer)
+		res, err := r.appRequest(t, c.v, CapUser, "get", nil)
+		mustNoErr(t, err)
+		got, err := json.Marshal(res.Result)
+		mustNoErr(t, err)
+		expectJSONEq(t, c.want, string(got))
+	}
+}
+
+func TestReadOnlyViewerNoDBWrite(t *testing.T) {
+	t.Parallel()
+	r := newBridgeRig(t, nil, user, appManifest)
+	v := AppViewer{Login: "sam@x", Role: "guest", Guest: true, ReadOnly: true}
+	for method, args := range map[string]any{
+		"put":    DBPutArgs{Collection: "list", Key: "a", Doc: json.RawMessage(`1`)},
+		"delete": DBDeleteArgs{Collection: "list", Key: "a"},
+	} {
+		_, err := r.appRequest(t, v, CapDB, method, args)
+		mustErrorIs(t, err, ErrNotAllowed)
+	}
+	_, err := r.appRequest(t, v, CapDB, "list", DBListArgs{Collection: "list"})
+	mustNoErr(t, err)
+}
+
 func TestAppBridgeNetworkGates(t *testing.T) {
 	t.Parallel()
 	m := &fakeModel{answer: ModelAnswer{Text: "ok"}}

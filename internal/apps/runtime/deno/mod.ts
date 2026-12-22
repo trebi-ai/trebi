@@ -4,3 +4,4 @@ export * from "./logs.ts";
 export * from "./records.ts";
 export * from "./server.ts";
 export * from "./settings.ts";
+export * from "./viewer.ts";

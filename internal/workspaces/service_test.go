@@ -1669,6 +1669,8 @@ func TestUpdatePerson(t *testing.T) {
 			wantErr: workspaces.ErrAdminsRequired},
 		{name: "bad role", person: "fritz", p: workspaces.PersonPatch{Role: role("owner")}, wantErr: workspaces.ErrPeopleInvalid},
 		{name: "bad ids", person: "fritz", p: workspaces.PersonPatch{IDs: ids("nope")}, wantErr: workspaces.ErrPeopleInvalid},
+		{name: "a network login is an id", person: "emma", p: workspaces.PersonPatch{IDs: ids("tailscale:emma@example.com")},
+			want: audience.Person{Name: "Emma", IDs: []string{"tailscale:emma@example.com"}, Role: audience.RoleMember}},
 		{name: "ids replace and are canonical", person: "FRITZ", p: workspaces.PersonPatch{IDs: ids(" Fritz@Example.com ", "fritz@example.com", "wa:11@lid")},
 			want: audience.Person{Name: "Fritz", IDs: []string{"fritz@example.com", "wa:11@lid"}, Role: audience.RoleAdmin}},
 		{name: "role and ids", person: "Fritz", p: workspaces.PersonPatch{Role: role("member"), IDs: ids("fritz@example.com")},

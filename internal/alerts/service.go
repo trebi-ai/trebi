@@ -85,6 +85,8 @@ const (
 	// KindAppApproval is an app that waits for the user to allow what a
 	// version asks for: a service, the private network, a secret, or more.
 	KindAppApproval Kind = "app_approval"
+	// KindAppGuest is an unknown network login that opened an app.
+	KindAppGuest Kind = "app_guest"
 	// KindEmailHeld is a reply to an agent thread that waits for the user.
 	KindEmailHeld Kind = "email_held"
 	// KindSendHeld is a send to a person outside the contacts that waits for
@@ -1130,6 +1132,9 @@ func kindSpecs() map[Kind]KindSpec { //nolint:funlen // static §7 table
 		},
 		KindAppApproval: {
 			Kind: KindAppApproval, Severity: SeverityAttention, InboxKind: InboxApproval,
+		},
+		KindAppGuest: {
+			Kind: KindAppGuest, Severity: SeverityAttention, InboxKind: InboxApproval,
 		},
 		KindEmailHeld: {
 			Kind: KindEmailHeld, Severity: SeverityAttention, InboxKind: InboxApproval,

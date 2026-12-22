@@ -157,6 +157,20 @@ trebi app network --json
 
 A person and the assistant can change the network. A run cannot: Trebi answers `forbidden`.
 
+## Who opens an app
+
+Trebi gives each request one viewer. On this machine, the viewer is the first admin of the workspace of the app. On the private network, the viewer is the person with that network login. A login matches the id `tailscale:<login>` of a person, or an email address of a person that is equal to the login.
+
+A login with no person is a guest. A guest cannot change the stored data. Trebi puts an item in the Inbox of the admins, at most one time a day for each login and app. To link the login, add the id to the person:
+
+```bash
+trebi workspace person set family Emma --ids emma@example.com,tailscale:emma@example.com --yes
+```
+
+`--ids` replaces all ids of the person, so give each id that the person keeps. `--yes` says that the user agreed to the change.
+
+A service reads the viewer with `viewer(request)` of the Trebi package.
+
 ## Go back to a version
 
 ```bash

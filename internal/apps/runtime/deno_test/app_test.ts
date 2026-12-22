@@ -1,5 +1,5 @@
 import { deepStrictEqual as equal, ok, throws } from "node:assert";
-import { Database, JsonLog, Migrator, Settings } from "../deno/mod.ts";
+import { Database, JsonLog, Migrator, Settings, viewer } from "../deno/mod.ts";
 
 const env: Record<string, string> = {
   TREBI_APP_DATA: "/d",
@@ -109,4 +109,18 @@ Deno.test("AppServer serves under the Trebi permissions", async () => {
   child.kill("SIGTERM");
   equal((await child.status).code, 0);
   await reader.cancel();
+});
+
+Deno.test("viewer reads the headers of Trebi", () => {
+  const of = (headers: Record<string, string>) =>
+    viewer(new Request("http://127.0.0.1/", { headers }));
+  equal(
+    of({
+      "X-Trebi-Person": "Ana%20B",
+      "X-Trebi-Role": "admin",
+      "X-Trebi-Via": "local",
+    }),
+    { person: "Ana B", role: "admin", via: "local", guest: false },
+  );
+  equal(of({}), { person: "", role: "guest", via: "", guest: true });
 });

@@ -63,7 +63,7 @@ Set `schema` to `trebi-app/1` and `kind` to `app` in `trebi.json`. Set `runtime`
 
 ## 7. The Trebi package
 
-The folder `trebi-app/` holds the common code of an app: the settings, the database, the migrations, the logs, and the activity line. Import it, and do not write that code again. Do not edit `trebi-app/`: a save refuses a changed copy. Run `trebi app upgrade <dir>` to move to a newer package. It also updates the lock file.
+The folder `trebi-app/` holds the common code of an app: the settings, the database, the migrations, the logs, the activity line, and the viewer. Import it, and do not write that code again. Read the person of a request from `viewer(request)`. It gives `person`, `role` (`admin`, `member`, or `guest`), `via`, and `guest`. Never read a network login header. Do not edit `trebi-app/`: a save refuses a changed copy. Run `trebi app upgrade <dir>` to move to a newer package. It also updates the lock file.
 
 ## 8. The sandbox of a Deno app
 

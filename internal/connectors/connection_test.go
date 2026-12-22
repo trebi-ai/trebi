@@ -178,6 +178,9 @@ func TestCheckSlugReservesApp(t *testing.T) {
 	if err := connectors.CheckSlug("app"); err == nil || !strings.Contains(err.Error(), "reserved for the app channel") {
 		t.Fatalf("app: err %v, want the reservation", err)
 	}
+	if err := connectors.CheckSlug("tailscale"); err == nil || !strings.Contains(err.Error(), "reserved for network logins") {
+		t.Fatalf("tailscale: err %v, want the reservation", err)
+	}
 	if err := connectors.CheckSlug("slack"); err != nil {
 		t.Fatalf("slack: err %v, want none", err)
 	}

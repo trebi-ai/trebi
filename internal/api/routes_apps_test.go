@@ -23,6 +23,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/apps/records"
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/assistant"
+	"github.com/trebi-ai/trebi/internal/audience"
 	config "github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/request"
@@ -1107,6 +1108,13 @@ func TestServeAppBridgeAskApproval(t *testing.T) {
 	}
 }
 
+// appPeople gives each workspace of the rig one person with a network login.
+type appPeople struct{}
+
+func (appPeople) People(context.Context, string) (audience.People, error) {
+	return audience.NewPeople([]audience.Person{{Name: "Emma", IDs: []string{"emma@example.com"}, Role: audience.RoleMember}}, nil), nil
+}
+
 // TestServeAppBridgeNetworkViewer proves the page bridge for a person of the private network, and the rules of the body. The person changes nothing outside the records of the app, and a body with a cap or with no one frame is refused.
 func TestServeAppBridgeNetworkViewer(t *testing.T) {
 	r := startAppRig(t)
@@ -1150,11 +1158,11 @@ func TestServeAppBridgeNetworkViewer(t *testing.T) {
 	code, body := appBridgeCall(t, r.apl, marked, identity, map[string]any{"hello": hello})
 	caps, _ := body["capabilities"].([]any)
 	if viewer, _ := body["viewer"].(map[string]any); code != http.StatusOK || body["type"] != "ready" || viewer["kind"] != "network" ||
-		viewer["id"] != "tailnet:emma@example.com" || !slices.Equal(caps, []any{"connectors", "db", "user"}) {
+		viewer["id"] != "person:Emma" || !slices.Equal(caps, []any{"connectors", "db", "user"}) {
 		t.Fatalf("the hello from the network: %d %v", code, body)
 	}
 	code, body = appBridgeCall(t, r.apl, marked, identity, map[string]any{"request": call("user", "get", nil)})
-	if result, _ := body["result"].(map[string]any); code != http.StatusOK || result["name"] != "Emma" || result["role"] != "viewer" {
+	if result, _ := body["result"].(map[string]any); code != http.StatusOK || result["name"] != "Emma" || result["role"] != "member" {
 		t.Fatalf("user.get from the network: %d %v", code, body)
 	}
 	// The records of the app pass for the person of the network.
@@ -1705,7 +1713,7 @@ func startAppRig(t *testing.T) *appRig {
 	srv.BindAppRecords(rec)
 	t.Cleanup(pool.CloseAll)
 	r.sup.StartAll(r.ctx)
-	r.apl = apps.NewListener(r.apps, art, apps.ListenerOptions{Tailnet: apps.NewTailnet(r.bin), Approvals: r.appr})
+	r.apl = apps.NewListener(r.apps, art, apps.ListenerOptions{Tailnet: apps.NewTailnet(r.bin), Approvals: r.appr, Viewers: apps.NewViewers(appPeople{}, srv.Alerts())})
 	if _, err := r.apl.ListenAndServe("127.0.0.1:0"); err != nil {
 		t.Fatal(err)
 	}
