@@ -55,13 +55,14 @@ const (
 	CapAssets     = core.CapAssets
 	CapComments   = core.CapComments
 	CapUser       = core.CapUser
+	CapChat       = core.CapChat
 )
 
 // bridgeCaps lists the capabilities that the daemon or the host answers, in
 // the order of the Ready frame.
 //
 //nolint:gochecknoglobals // static table, never mutated
-var bridgeCaps = []Capability{CapData, CapConnectors, CapDB, CapAsk, CapDownloads, CapAssets, CapComments, CapUser}
+var bridgeCaps = []Capability{CapData, CapConnectors, CapDB, CapAsk, CapDownloads, CapAssets, CapComments, CapUser, CapChat}
 
 // Event names. The daemon side or the host sends dataset.changed,
 // access.changed, theme, params, comments.changed, snapshot, canvas.play, and
@@ -464,6 +465,18 @@ type Bridge struct {
 	share  *Share       // the share of a share bridge: its handlers apply its rules
 	p      *page        // the page of this request, once loaded
 	viewer *AppViewer   // the person who opens a page of an app on the app address
+	chats  Chatter      // nil: chat is unavailable
+}
+
+// Chatter answers the chat calls of a page of an app. It owns the rules of the viewers.
+type Chatter interface {
+	Call(ctx context.Context, p AppPage, method string, args json.RawMessage) (any, error)
+}
+
+// WithChat sets the chats of the apps.
+func (b *Bridge) WithChat(c Chatter) *Bridge {
+	b.chats = c
+	return b
 }
 
 // Bridge returns a bridge over ops. m answers the ask capability.
@@ -618,6 +631,17 @@ func (b *Bridge) Confirm(ctx context.Context, artifactID string, c ConfirmCall) 
 		return Response{}, err
 	}
 	return respond(pc.requestID, res)
+}
+
+// chat is the chat capability. Only a page on the app address has it.
+func (b *Bridge) chat(ctx context.Context, p page, req *Request) (any, error) {
+	if b.viewer == nil {
+		return nil, &NotDeclaredError{Capability: string(CapChat)}
+	}
+	if b.chats == nil {
+		return nil, ErrUnavailable
+	}
+	return b.chats.Call(ctx, AppPage{ArtifactID: p.a.ID, N: p.cap.N, Viewer: *b.viewer}, req.Method, req.Args)
 }
 
 // appPageCap mints the cap of a page of an app for p and keeps its viewer on
@@ -801,6 +825,7 @@ func (b *Bridge) handlers() map[Capability]core.Handler {
 		CapConnectors: handler{b: b, body: b.connectors},
 		CapDB:         handler{b: b, body: b.db},
 		CapAsk:        handler{b: b, body: b.ask},
+		CapChat:       handler{b: b, body: b.chat},
 		CapAssets:     handler{b: b, body: b.assets},
 		CapComments:   handler{b: b, body: b.comments},
 		CapUser:       handler{b: b, body: func(ctx context.Context, p page, req *Request) (any, error) { return b.user(p, req) }},

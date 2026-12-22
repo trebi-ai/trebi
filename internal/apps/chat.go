@@ -1,0 +1,798 @@
+package apps
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/oklog/ulid/v2"
+	agentwire "github.com/trebi-ai/agent-wire"
+	core "github.com/trebi-ai/trebi-artifacts"
+
+	"github.com/trebi-ai/trebi/internal/artifacts"
+	"github.com/trebi-ai/trebi/internal/assistant"
+	"github.com/trebi-ai/trebi/internal/assistant/wire"
+	"github.com/trebi-ai/trebi/internal/conversations"
+	"github.com/trebi-ai/trebi/internal/home"
+	"github.com/trebi-ai/trebi/internal/store"
+)
+
+// The consumer interfaces of Chats. *assistant.Manager, *conversations.Service, *assistant.Store, and *assistant.Resolver implement them.
+type (
+	chatEngine interface {
+		Prompt(ctx context.Context, convID string, in wire.PromptInput) (wire.PromptResult, error)
+		Interrupt(ctx context.Context, convID string) error
+		Answer(ctx context.Context, convID, permissionID string, d assistant.Decision) error
+		Close(ctx context.Context, convID string) error
+		Delete(ctx context.Context, convID string) error
+		Events(ctx context.Context, convID string, afterSeq int64, limit int) ([]assistant.Event, error)
+	}
+	chatConversations interface {
+		Get(ctx context.Context, id string) (*conversations.Conversation, error)
+		Create(ctx context.Context, o conversations.CreateOpts) (*conversations.Conversation, error)
+		GetByKey(ctx context.Context, workspaceID, key string) (*conversations.Conversation, error)
+		ListByKeyPrefix(ctx context.Context, workspaceID, prefix string, o conversations.ListOpts) ([]conversations.Conversation, error)
+	}
+	chatPins interface {
+		Create(ctx context.Context, r assistant.Record) error
+		Get(ctx context.Context, convID string) (assistant.Record, error)
+	}
+	chatHarnesses interface {
+		HarnessOptions(ctx context.Context) []assistant.HarnessOption
+	}
+)
+
+// ChatOptions holds the limits of the app chats. The zero value gives the defaults.
+type ChatOptions struct {
+	MaxLive        int // live sessions of all apps
+	PerApp         int // live sessions of one app
+	SendsPerMinute int // of one viewer
+	DailyTokensMax int
+	// MCPURL is the MCP address of Trebi on this machine. It ends with /mcp.
+	MCPURL func() string
+	Now    func() time.Time
+}
+
+// Thread is a chat thread of an app as the owner reads it.
+type Thread struct {
+	ID             string    `json:"id"`
+	ConversationID string    `json:"conversation_id"`
+	Viewer         string    `json:"viewer"`
+	ViewerName     string    `json:"viewer_name,omitempty"`
+	Title          string    `json:"title"`
+	Harness        string    `json:"harness"`
+	Model          string    `json:"model,omitempty"`
+	Effort         string    `json:"effort,omitempty"`
+	Status         string    `json:"status"`
+	UpdatedAt      time.Time `json:"updated_at"`
+}
+
+// Chats owns the chat threads of the apps: the calls of the page, the profile of a session, the usage, and the cleanup.
+type Chats struct {
+	st        *store.Store
+	apps      *Service
+	approvals *Approvals
+	conv      chatConversations
+	engine    chatEngine
+	pins      chatPins
+	harnesses chatHarnesses
+	lim       artifacts.Limiter
+	counted   sync.Map // conversation id to its last turnUsage
+	opts      ChatOptions
+	log       *slog.Logger
+}
+
+const (
+	defaultChatLive      = 4
+	defaultChatPerApp    = 2
+	defaultSends         = 10
+	defaultDailyTokens   = 1_000_000
+	defaultDailyTurns    = 50
+	maxChatText          = 16 << 10
+	maxChatData          = 64 << 10
+	maxChatInstructions  = 16 << 10
+	maxThreadTitle       = 200
+	maxViewerThreads     = 50
+	defaultHistory       = 200
+	maxHistory           = 500
+	poolRetry            = 10 * time.Second
+	chatPool             = "app"
+	chatDay              = "2006-01-02"
+	chatOwner            = "owner"
+	chatAllViewers       = "*"
+	msgWaitsForApproval  = "This app waits for approval in the Inbox."
+	msgThreadNotOfViewer = "this thread is not yours"
+)
+
+var threadRE = regexp.MustCompile(`^cth_[0-9A-Z]{26}$`)
+
+// NewChats makes the app chats.
+func NewChats(st *store.Store, apps *Service, approvals *Approvals, conv chatConversations, engine chatEngine, pins chatPins, h chatHarnesses, o ChatOptions) *Chats {
+	o.MaxLive = cmp.Or(o.MaxLive, defaultChatLive)
+	o.PerApp = cmp.Or(o.PerApp, defaultChatPerApp)
+	o.SendsPerMinute = cmp.Or(o.SendsPerMinute, defaultSends)
+	o.DailyTokensMax = cmp.Or(o.DailyTokensMax, defaultDailyTokens)
+	if o.Now == nil {
+		o.Now = time.Now
+	}
+	return &Chats{st: st, apps: apps, approvals: approvals, conv: conv, engine: engine, pins: pins, harnesses: h, opts: o,
+		log: slog.Default().With("source", "apps")}
+}
+
+// chatCall is one call of a page: the app, its chat block, and the viewer.
+type chatCall struct {
+	app     App
+	spec    ChatSpec
+	viewer  string // owner or tailnet:<login>
+	who     artifacts.AppViewer
+	network bool
+}
+
+// turnUsage is the part of a turn that the usage holds already.
+type turnUsage struct {
+	turn   int
+	tokens int64
+}
+
+// Call runs one chat method of the page p.
+func (c *Chats) Call(ctx context.Context, p artifacts.AppPage, method string, args json.RawMessage) (any, error) {
+	a, err := c.apps.Get(ctx, p.ArtifactID)
+	if err != nil {
+		return nil, err
+	}
+	spec := a.Manifest.Capabilities.Chat
+	if spec == nil {
+		return nil, &artifacts.NotDeclaredError{Capability: string(core.CapChat)}
+	}
+	call := chatCall{app: a, spec: *spec, viewer: cmp.Or(p.Viewer.ID(), chatOwner), who: p.Viewer, network: p.Viewer.Login != ""}
+	if err := c.allowed(ctx, call); err != nil {
+		return nil, err
+	}
+	switch method {
+	case core.ChatOptions:
+		return c.options(ctx, call)
+	case core.ChatOpen:
+		return chatArgs(args, func(in core.ChatOpenArgs) (any, error) { return c.open(ctx, call, in) })
+	case core.ChatSend:
+		return chatArgs(args, func(in core.ChatSendArgs) (any, error) { return c.send(ctx, call, in) })
+	case core.ChatThreads:
+		return c.viewerThreads(ctx, call)
+	case core.ChatHistory:
+		return chatArgs(args, func(in core.ChatHistoryArgs) (any, error) { return c.history(ctx, call, in) })
+	case core.ChatInterrupt, core.ChatClose:
+		return chatArgs(args, func(in core.ChatThreadArgs) (any, error) { return struct{}{}, c.stop(ctx, call, method, in.Thread) })
+	case core.ChatAnswer:
+		return chatArgs(args, func(in core.ChatAnswerArgs) (any, error) { return struct{}{}, c.answer(ctx, call, in) })
+	case core.ChatAttach, core.ChatPageResult:
+		return nil, fmt.Errorf("%w: page actions do not work yet", artifacts.ErrUnavailable)
+	}
+	return nil, chatInvalid("method", "chat has no method %q", method)
+}
+
+// chatArgs decodes the args of a method and runs it.
+func chatArgs[T any](raw json.RawMessage, run func(T) (any, error)) (any, error) {
+	var in T
+	if err := json.Unmarshal(raw, &in); err != nil {
+		return nil, chatInvalid("args", "are not valid: %v", err)
+	}
+	return run(in)
+}
+
+func chatInvalid(field, format string, args ...any) error {
+	return &artifacts.InvalidError{Fields: []artifacts.FieldError{{Field: field, Message: fmt.Sprintf(format, args...)}}}
+}
+
+func notAllowed(msg string) error { return fmt.Errorf("%w: %s", artifacts.ErrNotAllowed, msg) }
+
+func oneOf(v string) []string {
+	if v == "" {
+		return nil
+	}
+	return []string{v}
+}
+
+// choose gives the choice of a new thread: the pick of the page, filled from the default and then from the first values.
+func choose(in core.ChatOpenArgs, o core.ChatOptionsResult) (core.ChatChoice, error) {
+	pick := core.ChatChoice{Harness: in.Harness, Model: in.Model, Effort: in.Effort}
+	if o.Fixed {
+		if pick != (core.ChatChoice{}) {
+			return pick, notAllowed("this app sets the AI of its chat")
+		}
+		pick = *o.Default
+	}
+	if len(o.Options) == 0 {
+		return pick, fmt.Errorf("%w: no AI program can chat in this app", artifacts.ErrUnavailable)
+	}
+	def := core.ChatChoice{}
+	if o.Default != nil {
+		def = *o.Default
+	}
+	pick.Harness = cmp.Or(pick.Harness, def.Harness, o.Options[0].Harness)
+	i := slices.IndexFunc(o.Options, func(x core.ChatOption) bool { return x.Harness == pick.Harness })
+	if i < 0 {
+		return pick, notAllowed("this AI program is not an option of the app")
+	}
+	opt := o.Options[i]
+	if def.Harness != pick.Harness {
+		def = core.ChatChoice{}
+	}
+	pick.Model = cmp.Or(pick.Model, def.Model, first(opt.Models))
+	pick.Effort = cmp.Or(pick.Effort, def.Effort, first(opt.Efforts))
+	if pick.Model != "" && !slices.Contains(opt.Models, pick.Model) || pick.Effort != "" && !slices.Contains(opt.Efforts, pick.Effort) {
+		return pick, notAllowed("this choice is not an option of the app")
+	}
+	if opt.Status != string(assistant.HarnessReady) {
+		return pick, fmt.Errorf("%w: %s is not ready on this machine", artifacts.ErrUnavailable, opt.Label)
+	}
+	return pick, nil
+}
+
+func first(list []string) string {
+	if len(list) == 0 {
+		return ""
+	}
+	return list[0]
+}
+
+func threadPrefix(artifactID, viewer string) string {
+	return "app:" + artifactID + ":" + viewer + ":"
+}
+
+// frameOf gives the frame of an event for a page. False drops the event. Only the owner gets the input and the output of a tool, and a question. No frame has the paths or the full prompt.
+func frameOf(e assistant.Event, owner bool) (core.ChatFrame, bool) {
+	f := core.ChatFrame{Seq: e.Seq, Type: e.Type, Turn: e.Turn}
+	if !e.At.IsZero() {
+		f.At = e.At.UTC().Format(time.RFC3339)
+	}
+	switch {
+	case e.Type == "tool" && e.Tool != nil:
+		f.Tool = &core.ChatTool{ID: e.Tool.ID, Name: e.Tool.Name, Status: e.Tool.Status}
+		if owner {
+			f.Tool.Output, f.Tool.Input = e.Tool.Output, toolInput(e.Tool.Input)
+		}
+	case e.Type == "permission" && e.Perm != nil && owner:
+		f.Permission = &core.ChatPermission{ID: e.Perm.ID, Tool: e.Perm.Tool, Question: e.Perm.Question, Options: []string{"allow_once", "deny"}}
+	default:
+		return f, fillFrame(&f, e)
+	}
+	return f, true
+}
+
+// fillFrame sets the fields that each viewer gets. False drops the event.
+func fillFrame(f *core.ChatFrame, e assistant.Event) bool {
+	switch {
+	case e.Type == "user":
+		f.Text = e.Text
+	case e.Type == "assistant":
+		f.Text, f.Delta = e.Text, e.Delta
+	case e.Type == "answer" && e.Answer != nil:
+		by := e.Answer.By
+		if by == "user" {
+			by = chatOwner
+		}
+		f.Answer = &core.ChatAnswered{PermissionID: e.Answer.PermissionID, Decision: e.Answer.Decision, By: by}
+	case e.Type == "usage" && e.Usage != nil:
+		f.Usage = &core.ChatUsage{Input: e.Usage.Input, Output: e.Usage.Output, Model: e.Usage.Model}
+	case e.Type == "result" && e.Result != nil:
+		f.Result = &core.ChatResult{Subtype: e.Result.Subtype, IsError: e.Result.IsError}
+	case e.Type == "error" && e.Error != nil:
+		f.Error = &core.ChatErrorInfo{Code: cmp.Or(e.Error.Code, e.Error.Class, "failed"), Message: e.Error.Message}
+	case e.Type == "status":
+		f.Status = e.Status
+	default:
+		return false
+	}
+	return true
+}
+
+// toolInput is the input of a tool as JSON. Text that is not JSON becomes a JSON string.
+func toolInput(in string) json.RawMessage {
+	if in == "" || json.Valid([]byte(in)) {
+		return json.RawMessage(in)
+	}
+	out, _ := json.Marshal(in) // a string always marshals
+	return out
+}
+
+// parseThreadKey splits app:<artifact_id>:<viewer>:<thread>.
+func parseThreadKey(key string) (artifactID, viewer, thread string, ok bool) {
+	rest, ok := strings.CutPrefix(key, "app:")
+	artifactID, rest, found := strings.Cut(rest, ":")
+	i := strings.LastIndexByte(rest, ':')
+	if !ok || !found || i < 0 {
+		return "", "", "", false
+	}
+	return artifactID, rest[:i], rest[i+1:], true
+}
+
+// Profile is the session of a thread of an app: an empty folder, the instructions of the app, and the one tool server of the app. It gives false for another conversation.
+func (c *Chats) Profile(ctx context.Context, conv *conversations.Conversation, token string) (assistant.Profile, bool, error) {
+	var none assistant.Profile
+	if conv.OriginChannel != conversations.ChannelApp {
+		return none, false, nil
+	}
+	id, _, _, ok := parseThreadKey(conv.Key)
+	if !ok {
+		return none, false, fmt.Errorf("app chat: bad thread key %q", conv.Key)
+	}
+	a, err := c.apps.Get(ctx, id)
+	if err != nil {
+		return none, false, err
+	}
+	spec := a.Manifest.Capabilities.Chat
+	if spec == nil {
+		return none, false, fmt.Errorf("%w: the app has no chat", assistant.ErrUnavailable)
+	}
+	dir := home.AppChatDir(id)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return none, false, err
+	}
+	text := []string{"You are the AI of the app " + a.Manifest.Title + ". Answer only about this app. You cannot change files or run commands.",
+		a.Manifest.Description}
+	if spec.Instructions != "" {
+		f, _, err := c.apps.files.OpenFile(ctx, id, a.Version, spec.Instructions)
+		if err != nil {
+			return none, false, err
+		}
+		defer f.Close()
+		body, err := io.ReadAll(io.LimitReader(f, maxChatInstructions))
+		if err != nil {
+			return none, false, err
+		}
+		text = append(text, string(body))
+	}
+	p := assistant.Profile{WorkingDir: dir, Instructions: strings.Join(slices.DeleteFunc(text, func(s string) bool { return s == "" }), "\n\n"),
+		Only: true, Pool: chatPool, PoolKey: chatPool + ":" + id, PoolCap: c.opts.PerApp, PoolMax: c.opts.MaxLive, Headless: true}
+	if cmp.Or(spec.Tools, ChatToolsNone) != ChatToolsNone {
+		p.MCPServers = []agentwire.MCPServer{{Name: "app", URL: strings.TrimSuffix(c.opts.MCPURL(), "/mcp") + "/v1/apps/" + id + "/mcp",
+			Headers: map[string]string{"X-Trebi-Run-Token": token}}}
+		p.AllowTools = []string{"mcp__app__operations", "mcp__app__describe", "mcp__app__call"}
+	}
+	return p, true, nil
+}
+
+// TurnEnded adds the tokens of a turn of an app thread to the usage of its app and of its viewer. A turn with no token count adds one turn.
+func (c *Chats) TurnEnded(ctx context.Context, te assistant.TurnEnd) {
+	if te.Channel != conversations.ChannelApp {
+		return
+	}
+	if err := c.addUsage(ctx, te); err != nil {
+		c.log.WarnContext(ctx, "app chat usage", "conversation_id", te.ConversationID, "err", err)
+	}
+}
+
+// Threads lists the threads of an app for its owner, newest activity first. Errors: artifacts.ErrNotFound, store errors.
+func (c *Chats) Threads(ctx context.Context, artifactID string, o conversations.ListOpts) ([]Thread, string, error) {
+	a, err := c.apps.Get(ctx, artifactID)
+	if err != nil {
+		return nil, "", err
+	}
+	o.Limit = cmp.Or(o.Limit, maxViewerThreads)
+	list, err := c.conv.ListByKeyPrefix(ctx, a.Workspace, "app:"+artifactID+":", o)
+	if err != nil {
+		return nil, "", err
+	}
+	out := make([]Thread, 0, len(list))
+	for _, conv := range list {
+		t, err := c.chatThread(ctx, conv)
+		if err != nil {
+			return nil, "", err
+		}
+		_, viewer, _, _ := parseThreadKey(conv.Key)
+		login, _ := strings.CutPrefix(viewer, core.NetworkViewer(""))
+		if viewer == chatOwner {
+			login = ""
+		}
+		at, _ := time.Parse(time.RFC3339, t.UpdatedAt)
+		out = append(out, Thread{ID: t.Thread, ConversationID: conv.ID, Viewer: viewer, ViewerName: login, Title: t.Title,
+			Harness: t.Harness, Model: t.Model, Effort: t.Effort, Status: t.Status, UpdatedAt: at})
+	}
+	next := ""
+	if len(list) == o.Limit {
+		next = list[len(list)-1].ID
+	}
+	return out, next, nil
+}
+
+// Delete deletes one thread of an app. Errors: artifacts.ErrNotFound, store errors.
+func (c *Chats) Delete(ctx context.Context, artifactID, thread string) error {
+	ids, err := c.conversationIDs(ctx, artifactID)
+	if err != nil {
+		return err
+	}
+	for id, key := range ids {
+		if strings.HasSuffix(key, ":"+thread) {
+			return c.engine.Delete(ctx, id)
+		}
+	}
+	return artifacts.ErrNotFound
+}
+
+// Forget deletes the threads and the usage of an app that goes.
+func (c *Chats) Forget(ctx context.Context, artifactID string) error {
+	ids, err := c.conversationIDs(ctx, artifactID)
+	if err != nil {
+		return err
+	}
+	for id := range ids {
+		if err := c.engine.Delete(ctx, id); err != nil {
+			return err
+		}
+	}
+	return c.st.WithTx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `DELETE FROM app_chat_usage WHERE artifact_id=?`, artifactID)
+		return err
+	})
+}
+
+// allowed checks the approval of the chat, and then the rule of the private network.
+func (c *Chats) allowed(ctx context.Context, call chatCall) error {
+	switch err := c.approvals.ChatAllowed(ctx, call.app.ArtifactID, false); {
+	case errors.Is(err, ErrNeedsApproval):
+		return fmt.Errorf("%w: %s", artifacts.ErrPendingAccess, msgWaitsForApproval)
+	case errors.Is(err, ErrApprovalDenied):
+		return notAllowed(err.Error())
+	case err != nil:
+		return err
+	}
+	if !call.network {
+		return nil
+	}
+	err := ErrNeedsApproval
+	if call.spec.Network {
+		err = c.approvals.ChatAllowed(ctx, call.app.ArtifactID, true)
+	}
+	if errors.Is(err, ErrNeedsApproval) || errors.Is(err, ErrApprovalDenied) {
+		return notAllowed("the owner did not allow chat from the private network")
+	}
+	return err
+}
+
+// options are the choices of this machine: the options of the description, or the one choice of its agent.
+func (c *Chats) options(ctx context.Context, call chatCall) (core.ChatOptionsResult, error) {
+	out := core.ChatOptionsResult{Options: []core.ChatOption{}, Default: call.spec.Default, Tools: string(cmp.Or(call.spec.Tools, ChatToolsNone))}
+	if call.network && out.Tools == string(ChatToolsChange) {
+		out.Tools = string(ChatToolsRead)
+	}
+	specs := call.spec.Options
+	if call.spec.Agent != "" {
+		choice, err := c.approvals.agentChoice(ctx, call.app.Workspace, call.spec.Agent)
+		if err != nil {
+			return out, err
+		}
+		out.Fixed, out.Default = true, &choice
+		specs = []ChatOptionSpec{{Harness: choice.Harness, Models: oneOf(choice.Model), Efforts: oneOf(choice.Effort)}}
+	}
+	status := map[string]assistant.HarnessOption{}
+	for _, h := range c.harnesses.HarnessOptions(ctx) {
+		status[h.Name] = h
+	}
+	for _, o := range specs {
+		base := wire.BaseHarness(o.Harness)
+		if base == string(agentwire.Codex) {
+			continue
+		}
+		h, ok := status[o.Harness]
+		opt := core.ChatOption{Harness: o.Harness, Label: cmp.Or(h.Label, chatLabel(o.Harness)), Status: string(h.Status),
+			Models: append([]string{}, o.Models...), Efforts: append([]string{}, o.Efforts...)}
+		switch {
+		case !agentwire.SupportsOnly(agentwire.Harness(base)):
+			opt.Status = string(assistant.HarnessUnsupported)
+		case !ok:
+			opt.Status = string(assistant.HarnessNotInstalled)
+		}
+		out.Options = append(out.Options, opt)
+	}
+	return out, nil
+}
+
+// thread loads a thread of the viewer of the call.
+func (c *Chats) thread(ctx context.Context, call chatCall, id string) (*conversations.Conversation, error) {
+	if !threadRE.MatchString(id) {
+		return nil, notAllowed(msgThreadNotOfViewer)
+	}
+	conv, err := c.conv.GetByKey(ctx, call.app.Workspace, threadPrefix(call.app.ArtifactID, call.viewer)+id)
+	if errors.Is(err, conversations.ErrNotFound) {
+		return nil, notAllowed(msgThreadNotOfViewer)
+	}
+	return conv, err
+}
+
+// open makes a thread with a pinned choice, or loads a thread of the viewer.
+func (c *Chats) open(ctx context.Context, call chatCall, in core.ChatOpenArgs) (core.ChatThread, error) {
+	if in.Thread != "" {
+		conv, err := c.thread(ctx, call, in.Thread)
+		if err != nil {
+			return core.ChatThread{}, err
+		}
+		return c.chatThread(ctx, *conv)
+	}
+	if utf8.RuneCountInString(in.Title) > maxThreadTitle {
+		return core.ChatThread{}, chatInvalid("title", "must be at most %d characters", maxThreadTitle)
+	}
+	options, err := c.options(ctx, call)
+	if err != nil {
+		return core.ChatThread{}, err
+	}
+	pick, err := choose(in, options)
+	if err != nil {
+		return core.ChatThread{}, err
+	}
+	conv, err := c.conv.Create(ctx, conversations.CreateOpts{Workspace: call.app.Workspace, Title: in.Title,
+		OriginChannel: conversations.ChannelApp, Key: threadPrefix(call.app.ArtifactID, call.viewer) + "cth_" + ulid.Make().String()})
+	if err != nil {
+		return core.ChatThread{}, err
+	}
+	err = c.pins.Create(ctx, assistant.Record{ConversationID: conv.ID, WorkspaceID: conv.Workspace,
+		Harness: pick.Harness, Model: pick.Model, Effort: pick.Effort, Mode: assistant.ModeAsk, Status: assistant.StatusClosed})
+	if err != nil {
+		return core.ChatThread{}, err
+	}
+	return c.chatThread(ctx, *conv)
+}
+
+// chatThread is the thread of a conversation as the page reads it. A thread with no live session is idle.
+func (c *Chats) chatThread(ctx context.Context, conv conversations.Conversation) (core.ChatThread, error) {
+	rec, err := c.pins.Get(ctx, conv.ID)
+	if err != nil && !errors.Is(err, assistant.ErrNoSession) {
+		return core.ChatThread{}, err
+	}
+	if rec.Status == "" || rec.Status == assistant.StatusClosed {
+		rec.Status = assistant.StatusIdle
+	}
+	at := conv.UpdatedAt
+	if conv.LastActivityAt != nil {
+		at = *conv.LastActivityAt
+	}
+	return core.ChatThread{Thread: conv.Key[strings.LastIndexByte(conv.Key, ':')+1:], Title: conv.Title, Harness: rec.Harness,
+		Model: rec.Model, Effort: rec.Effort, Status: rec.Status, UpdatedAt: at.UTC().Format(time.RFC3339)}, nil
+}
+
+func (c *Chats) viewerThreads(ctx context.Context, call chatCall) (core.ChatThreadsResult, error) {
+	out := core.ChatThreadsResult{Threads: []core.ChatThread{}}
+	prefix := threadPrefix(call.app.ArtifactID, call.viewer)
+	list, err := c.conv.ListByKeyPrefix(ctx, call.app.Workspace, prefix, conversations.ListOpts{Limit: maxViewerThreads})
+	if err != nil {
+		return out, err
+	}
+	for _, conv := range list {
+		// A login with a colon can start with this prefix.
+		if !threadRE.MatchString(strings.TrimPrefix(conv.Key, prefix)) {
+			continue
+		}
+		t, err := c.chatThread(ctx, conv)
+		if err != nil {
+			return out, err
+		}
+		out.Threads = append(out.Threads, t)
+	}
+	return out, nil
+}
+
+func (c *Chats) send(ctx context.Context, call chatCall, in core.ChatSendArgs) (core.ChatSendResult, error) {
+	var out core.ChatSendResult
+	conv, err := c.thread(ctx, call, in.Thread)
+	if err != nil {
+		return out, err
+	}
+	switch {
+	case in.Text == "":
+		return out, chatInvalid("text", "is required")
+	case len(in.Text) > maxChatText:
+		return out, fmt.Errorf("%w: the text is at most 16 KiB", artifacts.ErrTooLarge)
+	case len(in.Data) > maxChatData:
+		return out, fmt.Errorf("%w: the data is at most 64 KiB", artifacts.ErrTooLarge)
+	}
+	if err := c.lim.Allow(call.app.ArtifactID+"|"+call.viewer, c.opts.SendsPerMinute, time.Minute); err != nil {
+		return out, err
+	}
+	if err := c.underCap(ctx, call); err != nil {
+		return out, err
+	}
+	text := in.Text
+	if len(in.Data) > 0 {
+		var data bytes.Buffer
+		if err := json.Compact(&data, in.Data); err != nil {
+			return out, chatInvalid("data", "is not valid JSON")
+		}
+		text += "\n\nData from the page:\n```json\n" + data.String() + "\n```"
+	}
+	if call.network {
+		text += fmt.Sprintf("\n\nFrom %s (%s) on the private network", cmp.Or(call.who.Name, call.who.Login), call.who.Login)
+	}
+	res, err := c.engine.Prompt(ctx, conv.ID, wire.PromptInput{Text: text, Display: in.Text, Connector: conversations.ChannelApp,
+		Room: call.app.ArtifactID, IdempotencyKey: in.IdempotencyKey, Headless: true, NoJournal: true})
+	switch {
+	case errors.Is(err, assistant.ErrConflict):
+		return out, &artifacts.RateLimitError{RetryAfter: poolRetry}
+	case errors.Is(err, assistant.ErrForbidden), errors.Is(err, assistant.ErrUnavailable):
+		return out, fmt.Errorf("%w: %w", artifacts.ErrUnavailable, err)
+	case err != nil:
+		return out, err
+	}
+	rec, err := c.pins.Get(ctx, conv.ID)
+	if err != nil {
+		return out, err
+	}
+	out.Turn, out.Delivery = rec.Prompts, res.Delivery
+	return out, nil
+}
+
+// underCap refuses a send after the daily tokens of the app or of a viewer of the private network, or after the daily turns with no token count.
+func (c *Chats) underCap(ctx context.Context, call chatCall) error {
+	limit := c.opts.DailyTokensMax
+	if n := call.spec.DailyTokens; n != nil {
+		limit = min(*n, limit)
+	}
+	now := c.opts.Now().UTC()
+	full := &artifacts.RateLimitError{RetryAfter: now.Truncate(24 * time.Hour).Add(24 * time.Hour).Sub(now)}
+	tokens, turns, err := c.usage(ctx, call.app.ArtifactID, chatAllViewers, now)
+	if err != nil {
+		return err
+	}
+	if tokens >= limit || turns >= cmp.Or(call.spec.DailyTurns, defaultDailyTurns) {
+		return full
+	}
+	if !call.network {
+		return nil
+	}
+	tokens, _, err = c.usage(ctx, call.app.ArtifactID, call.viewer, now)
+	if err == nil && tokens >= max(limit/4, 1) {
+		return full
+	}
+	return err
+}
+
+func (c *Chats) usage(ctx context.Context, artifactID, viewer string, now time.Time) (tokens, turns int, err error) {
+	err = c.st.DB().QueryRowContext(ctx, `SELECT tokens, turns FROM app_chat_usage WHERE artifact_id=? AND viewer=? AND day=?`,
+		artifactID, viewer, now.Format(chatDay)).Scan(&tokens, &turns)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+	}
+	return tokens, turns, err
+}
+
+// stop interrupts the turn of a thread, or closes its session. A thread with no turn is done already.
+func (c *Chats) stop(ctx context.Context, call chatCall, method, thread string) error {
+	conv, err := c.thread(ctx, call, thread)
+	if err != nil {
+		return err
+	}
+	if method == core.ChatClose {
+		return c.engine.Close(ctx, conv.ID)
+	}
+	err = c.engine.Interrupt(ctx, conv.ID)
+	if errors.Is(err, assistant.ErrNoLive) || errors.Is(err, assistant.ErrConflict) {
+		return nil
+	}
+	return err
+}
+
+func (c *Chats) answer(ctx context.Context, call chatCall, in core.ChatAnswerArgs) error {
+	if call.network {
+		return notAllowed("only the owner can answer")
+	}
+	conv, err := c.thread(ctx, call, in.Thread)
+	if err != nil {
+		return err
+	}
+	if in.Decision != "allow_once" && in.Decision != "deny" {
+		return chatInvalid("decision", "must be allow_once or deny")
+	}
+	err = c.engine.Answer(ctx, conv.ID, in.PermissionID, assistant.Decision{Choice: in.Decision})
+	if errors.Is(err, assistant.ErrNoLive) || errors.Is(err, assistant.ErrPermissionUnknown) {
+		return chatInvalid("permission_id", "nothing waits for this answer")
+	}
+	return err
+}
+
+func (c *Chats) history(ctx context.Context, call chatCall, in core.ChatHistoryArgs) (core.ChatHistoryResult, error) {
+	out := core.ChatHistoryResult{Frames: []core.ChatFrame{}, Next: in.After}
+	conv, err := c.thread(ctx, call, in.Thread)
+	if err != nil {
+		return out, err
+	}
+	if in.Limit < 0 || in.Limit > maxHistory {
+		return out, chatInvalid("limit", "must be 1 to %d", maxHistory)
+	}
+	events, err := c.engine.Events(ctx, conv.ID, in.After, cmp.Or(in.Limit, defaultHistory))
+	if err != nil {
+		return out, err
+	}
+	for _, e := range events {
+		out.Next = e.Seq
+		if f, ok := frameOf(e, !call.network); ok {
+			out.Frames = append(out.Frames, f)
+		}
+	}
+	return out, nil
+}
+
+func (c *Chats) addUsage(ctx context.Context, te assistant.TurnEnd) error {
+	conv, err := c.conv.Get(ctx, te.ConversationID)
+	if err != nil {
+		return err
+	}
+	id, viewer, _, ok := parseThreadKey(conv.Key)
+	if !ok {
+		return nil
+	}
+	tokens, err := c.turnTokens(ctx, conv.ID, te.Turn)
+	if err != nil {
+		return err
+	}
+	// The exit of a session ends its last turn a second time. Add only what is new.
+	turns := 0
+	prev, _ := c.counted.Swap(conv.ID, turnUsage{te.Turn, tokens})
+	switch p, _ := prev.(turnUsage); {
+	case p.turn == te.Turn && tokens == p.tokens:
+		return nil
+	case p.turn == te.Turn:
+		tokens -= p.tokens
+	case tokens == 0:
+		turns = 1
+	}
+	now := c.opts.Now().UTC()
+	return c.st.WithTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM app_chat_usage WHERE day<?`, now.AddDate(0, 0, -7).Format(chatDay)); err != nil {
+			return err
+		}
+		for _, v := range []string{chatAllViewers, viewer} {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO app_chat_usage (artifact_id, viewer, day, tokens, turns) VALUES (?,?,?,?,?)
+ON CONFLICT (artifact_id, viewer, day) DO UPDATE SET tokens=tokens+excluded.tokens, turns=turns+excluded.turns`,
+				id, v, now.Format(chatDay), tokens, turns); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// turnTokens sums the tokens of the usage events of a turn.
+func (c *Chats) turnTokens(ctx context.Context, convID string, turn int) (tokens int64, err error) {
+	for after := int64(0); ; {
+		events, err := c.engine.Events(ctx, convID, after, maxHistory)
+		if err != nil || len(events) == 0 {
+			return tokens, err
+		}
+		for _, e := range events {
+			after = e.Seq
+			if e.Turn == turn && e.Usage != nil {
+				tokens += e.Usage.Input + e.Usage.Output + e.Usage.CacheCreation
+			}
+		}
+	}
+}
+
+// conversationIDs maps each thread conversation of an app to its key. The row of a removed app is gone, so it reads all workspaces.
+func (c *Chats) conversationIDs(ctx context.Context, artifactID string) (map[string]string, error) {
+	prefix := "app:" + artifactID + ":"
+	rows, err := c.st.DB().QueryContext(ctx, `SELECT id, key FROM conversations WHERE origin_channel=? AND substr(key,1,?)=?`,
+		conversations.ChannelApp, len(prefix), prefix)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var id, key string
+		if err := rows.Scan(&id, &key); err != nil {
+			return nil, err
+		}
+		out[id] = key
+	}
+	return out, rows.Err()
+}

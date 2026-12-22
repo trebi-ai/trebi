@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -20,8 +21,11 @@ import (
 
 	"github.com/BurntSushi/toml"
 
+	agentwire "github.com/trebi-ai/agent-wire"
 	core "github.com/trebi-ai/trebi-artifacts"
 	"github.com/trebi-ai/trebi/internal/apps/records"
+	"github.com/trebi-ai/trebi/internal/assistant/wire"
+	config "github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/secrets"
 )
 
@@ -120,9 +124,39 @@ type Capabilities struct {
 		Read  []json.RawMessage `json:"read,omitempty"`
 		Write []json.RawMessage `json:"write,omitempty"`
 	} `json:"connectors,omitempty"`
-	Ask bool            `json:"ask,omitempty"`
-	DB  json.RawMessage `json:"db,omitempty"`
+	Ask  bool            `json:"ask,omitempty"`
+	DB   json.RawMessage `json:"db,omitempty"`
+	Chat *ChatSpec       `json:"chat,omitempty"`
 }
+
+// ChatSpec is the chat of an app: the AI programs that a page can pick, or the agent whose choice it takes.
+type ChatSpec struct {
+	Options      []ChatOptionSpec `json:"options,omitempty"`
+	Agent        string           `json:"agent,omitempty"`
+	Default      *core.ChatChoice `json:"default,omitempty"`
+	Instructions string           `json:"instructions,omitempty"`
+	Tools        ChatTools        `json:"tools,omitempty"`
+	Network      bool             `json:"network,omitempty"`
+	DailyTokens  *int             `json:"daily_tokens,omitempty"`
+	DailyTurns   int              `json:"daily_turns,omitempty"`
+}
+
+// ChatOptionSpec is one AI program of a chat.
+type ChatOptionSpec struct {
+	Harness string   `json:"harness"`
+	Models  []string `json:"models,omitempty"`
+	Efforts []string `json:"efforts,omitempty"`
+}
+
+// ChatTools says what the AI of a chat may do with the data of the app.
+type ChatTools string
+
+// The tool levels of a chat. An empty level is none.
+const (
+	ChatToolsNone   ChatTools = "none"
+	ChatToolsRead   ChatTools = "read"
+	ChatToolsChange ChatTools = "change"
+)
 
 // pyVersion is the major and minor number of a Python version.
 type pyVersion struct{ major, minor int }
@@ -246,10 +280,10 @@ func (m Manifest) WebRoot() string {
 // manifest.icon as core.Check does.
 func (m Manifest) CheckBundle(fsys fs.FS) []core.FieldError {
 	if !m.HasCode() {
-		return append(m.checkSkill(fsys), m.checkIcon(fsys)...)
+		return m.checkFiles(fsys)
 	}
 	if m.RuntimeKind() == RuntimeDeno {
-		return append(append(m.checkDenoBundle(fsys), m.checkSkill(fsys)...), m.checkIcon(fsys)...)
+		return append(m.checkDenoBundle(fsys), m.checkFiles(fsys)...)
 	}
 	var errs []core.FieldError
 	for _, p := range []string{"pyproject.toml", "uv.lock"} {
@@ -258,7 +292,7 @@ func (m Manifest) CheckBundle(fsys fs.FS) []core.FieldError {
 		}
 	}
 	if len(errs) > 0 {
-		return append(append(errs, m.checkSkill(fsys)...), m.checkIcon(fsys)...)
+		return append(errs, m.checkFiles(fsys)...)
 	}
 	var project struct {
 		Project struct {
@@ -272,7 +306,7 @@ func (m Manifest) CheckBundle(fsys fs.FS) []core.FieldError {
 	}
 	if err != nil {
 		errs = append(errs, core.FieldError{Field: "pyproject.toml", Message: "is not valid: " + err.Error()})
-		return append(append(errs, m.checkSkill(fsys)...), m.checkIcon(fsys)...)
+		return append(errs, m.checkFiles(fsys)...)
 	}
 	for _, script := range m.scripts() {
 		if _, ok := project.Project.Scripts[script]; !ok {
@@ -284,7 +318,96 @@ func (m Manifest) CheckBundle(fsys fs.FS) []core.FieldError {
 		errs = append(errs, core.FieldError{Field: "pyproject.toml",
 			Message: fmt.Sprintf("requires-python %q does not admit Python %s", project.Project.RequiresPython, python)})
 	}
-	return append(append(errs, m.checkSkill(fsys)...), m.checkIcon(fsys)...)
+	return append(errs, m.checkFiles(fsys)...)
+}
+
+// checkFiles checks the files that each app can have: the skill, the icon, and the chat instructions.
+func (m Manifest) checkFiles(fsys fs.FS) []core.FieldError {
+	return append(append(m.checkSkill(fsys), m.checkIcon(fsys)...), m.checkChatBundle(fsys)...)
+}
+
+// checkChatBundle checks the instructions file of the chat, and its token cap against the cap of this machine.
+func (m Manifest) checkChatBundle(fsys fs.FS) []core.FieldError {
+	c := m.Capabilities.Chat
+	if c == nil {
+		return nil
+	}
+	var errs []core.FieldError
+	if c.Instructions != "" {
+		switch info, err := fs.Stat(fsys, c.Instructions); {
+		case err != nil:
+			errs = append(errs, core.FieldError{Field: c.Instructions, Message: "is not in the bundle"})
+		case info.Size() > maxChatInstructions:
+			errs = append(errs, core.FieldError{Field: c.Instructions, Message: "must be at most 16 KiB"})
+		}
+	}
+	limit := defaultDailyTokens
+	if cfg, err := config.Load(); err == nil {
+		limit = cfg.Apps.Chat.DailyTokensLimit()
+	}
+	if c.DailyTokens != nil && *c.DailyTokens > limit {
+		errs = append(errs, core.FieldError{Field: "manifest.capabilities.chat.daily_tokens", Message: fmt.Sprintf("must be at most %d", limit)})
+	}
+	return errs
+}
+
+// check checks the chat block. writable says that the app has an operation that changes its data.
+func (c ChatSpec) check(writable bool) []core.FieldError {
+	var errs []core.FieldError
+	add := func(key, format string, args ...any) {
+		errs = append(errs, core.FieldError{Field: "manifest.capabilities.chat." + key, Message: fmt.Sprintf(format, args...)})
+	}
+	if (len(c.Options) == 0) == (c.Agent == "") {
+		add("options", "set options or agent, one of them")
+	}
+	c.checkOptions(add)
+	if c.Instructions != "" && (!cleanPath(c.Instructions) || path.Ext(c.Instructions) != ".md") {
+		add("instructions", "%q must be a .md file of the bundle", c.Instructions)
+	}
+	switch {
+	case c.Tools != "" && c.Tools != ChatToolsNone && c.Tools != ChatToolsRead && c.Tools != ChatToolsChange:
+		add("tools", "%q must be %s, %s, or %s", c.Tools, ChatToolsNone, ChatToolsRead, ChatToolsChange)
+	case c.Tools == ChatToolsChange && !writable:
+		add("tools", "the app has nothing to change")
+	}
+	if c.DailyTokens != nil && *c.DailyTokens < 1 {
+		add("daily_tokens", "must be 1 or more")
+	}
+	if c.DailyTurns < 0 {
+		add("daily_turns", "must be 1 or more")
+	}
+	return errs
+}
+
+// checkOptions checks each AI program of the options, and the default.
+func (c ChatSpec) checkOptions(add func(key, format string, args ...any)) {
+	seen := map[string]bool{}
+	for i, o := range c.Options {
+		field := fmt.Sprintf("options[%d]", i)
+		base := wire.BaseHarness(o.Harness)
+		switch {
+		case !wire.KnownHarness(o.Harness):
+			add(field+".harness", "%q is not an AI program", o.Harness)
+			continue
+		case base == string(agentwire.Codex):
+			add(field+".harness", "Codex cannot chat in an app")
+		case seen[o.Harness]:
+			add(field+".harness", "%q is there twice", o.Harness)
+		}
+		seen[o.Harness] = true
+		if levels := config.HarnessEffortLevels(base); levels != nil {
+			for _, e := range o.Efforts {
+				if !slices.Contains(levels, e) {
+					add(field+".efforts", "%q is not an effort of %s", e, o.Harness)
+				}
+			}
+		}
+	}
+	if d := c.Default; d != nil && !slices.ContainsFunc(c.Options, func(o ChatOptionSpec) bool {
+		return o.Harness == d.Harness && (d.Model == "" || slices.Contains(o.Models, d.Model)) && (d.Effort == "" || slices.Contains(o.Efforts, d.Effort))
+	}) {
+		add("default", "is not one of the options")
+	}
 }
 
 // scripts lists the script of each tool, then that of the service.
@@ -358,6 +481,9 @@ func (m Manifest) check(kit *DesignKit) []core.FieldError {
 	errs = append(errs, m.checkService()...)
 	errs = append(errs, m.checkData()...)
 	errs = append(errs, m.checkRoutes()...)
+	if chat := m.Capabilities.Chat; chat != nil {
+		errs = append(errs, chat.check(m.HasRecords())...)
+	}
 	if m.HasRecords() && m.Capabilities.DB != nil {
 		errs = append(errs, core.FieldError{Field: "manifest.capabilities.db",
 			Message: "an app with records keeps the data of its page in records; remove capabilities.db"})

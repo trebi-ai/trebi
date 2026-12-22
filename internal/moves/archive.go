@@ -152,6 +152,7 @@ var tables = []tableSpec{ //nolint:gochecknoglobals // read-only table list; the
 	{name: "artifact_records", where: inArtifact},
 	{name: "artifact_comments", where: inArtifact},
 	{name: "artifact_ask_usage", where: inArtifact},
+	{name: "app_chat_usage", where: inArtifact},
 	{name: "artifact_datasets", where: inArtifact},
 	{name: "dataset_versions", where: inArtifact},
 	{name: "dataset_files", where: inArtifact},

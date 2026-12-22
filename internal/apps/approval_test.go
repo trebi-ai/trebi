@@ -15,6 +15,7 @@ import (
 
 	"github.com/trebi-ai/trebi/internal/alerts"
 	"github.com/trebi-ai/trebi/internal/artifacts"
+	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/workspaces"
@@ -953,4 +954,90 @@ func newApprovalRig(t *testing.T, withUV bool, jobs fakeJobs) *approvalRig {
 	r.approvals = NewApprovals(s.st, r.book, r.inbox, s.apps).WithRefresher(r.sup)
 	s.apps.WithApprovals(r.approvals)
 	return r
+}
+
+// chatAgents is the agents of the apps that name an agent for their chat. harness is the AI program of each one.
+type chatAgents struct {
+	fakeJobs
+	harness *string
+}
+
+func (a chatAgents) Load(context.Context, workspaces.JobRow) (*job.Job, error) {
+	return &job.Job{Harness: *a.harness}, nil
+}
+
+func TestNeedsChat(t *testing.T) {
+	ctx := context.Background()
+	base := ChatNeed{Harnesses: []string{"claude"}, Models: []string{"sonnet"}, Tools: ChatToolsRead}
+	for _, c := range []struct {
+		name    string
+		change  func(n *ChatNeed)
+		missing bool
+	}{
+		{"the same", func(*ChatNeed) {}, false},
+		{"less", func(n *ChatNeed) { n.Models, n.Tools = nil, ChatToolsNone }, false},
+		{"a new model", func(n *ChatNeed) { n.Models = []string{"opus"} }, true},
+		{"a new AI program", func(n *ChatNeed) { n.Harnesses = []string{"native"} }, true},
+		{"the network", func(n *ChatNeed) { n.Network = true }, true},
+		{"read to change", func(n *ChatNeed) { n.Tools = ChatToolsChange }, true},
+	} {
+		want := base
+		c.change(&want)
+		missing := Needs{Chat: &want}.Missing(Needs{Chat: &base})
+		if !missing.Empty() != c.missing {
+			t.Errorf("%s: %+v", c.name, missing.Chat)
+		}
+	}
+
+	r := newApprovalRig(t, false, nil)
+	v, err := saveAs(r.appServices, "ws1", "pantry", chatFiles(t, map[string]any{"tools": "read", "network": true}), agentOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := r.inbox.items()
+	if len(items) != 1 {
+		t.Fatalf("items %+v", items)
+	}
+	for _, line := range []string{lineChat + ": Claude", lineChatRead, lineChatNetwork} {
+		if !strings.Contains(items[0].Body, line) {
+			t.Errorf("no line %q in %q", line, items[0].Body)
+		}
+	}
+	if err := r.approvals.ChatAllowed(ctx, v.ArtifactID, false); !errors.Is(err, ErrNeedsApproval) {
+		t.Fatalf("before the answer: %v", err)
+	}
+	if _, err := r.approvals.Decide(ctx, v.ArtifactID, DecideOpts{Allow: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.approvals.ChatAllowed(ctx, v.ArtifactID, true); err != nil {
+		t.Fatal(err)
+	}
+	more := []any{map[string]any{"harness": "claude", "models": []string{"sonnet", "opus", "haiku"}}}
+	nextVersion(t, r.appServices, v.ArtifactID, chatFiles(t, map[string]any{"tools": "read", "network": true, "options": more}), agentOrigin)
+	items = r.inbox.items()
+	if len(items) != 2 || !strings.Contains(items[1].Body, "haiku") && !strings.Contains(items[1].Body, "Haiku") || strings.Contains(items[1].Body, lineChatRead) {
+		t.Fatalf("items %+v", items[1:])
+	}
+}
+
+func TestNeedsChatOfAgent(t *testing.T) {
+	ctx := context.Background()
+	harness := "claude"
+	r := newApprovalRig(t, false, nil)
+	r.approvals.WithAgents(chatAgents{fakeJobs{"a": {WorkspaceID: "ws1", Name: "ellis"}}, &harness})
+	raw := `{"schema":"trebi-app/1","kind":"app","title":"Pantry","entry":"index.html","capabilities":{"chat":{"agent":"ellis"}}}`
+	v, err := saveAs(r.appServices, "ws1", "pantry", map[string]string{"trebi.json": raw, "index.html": "<!doctype html><title>Pantry</title>"}, agentOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.approvals.Decide(ctx, v.ArtifactID, DecideOpts{Allow: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.approvals.ChatAllowed(ctx, v.ArtifactID, false); err != nil {
+		t.Fatal(err)
+	}
+	harness = "native"
+	if err := r.approvals.ChatAllowed(ctx, v.ArtifactID, false); !errors.Is(err, ErrNeedsApproval) {
+		t.Fatalf("a new AI program of the agent: %v", err)
+	}
 }

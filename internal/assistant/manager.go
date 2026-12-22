@@ -843,7 +843,8 @@ func (m *Manager) SetMCPURL(u string) {
 	m.mu.Unlock()
 }
 
-func (m *Manager) mcpURL() string {
+// MCPURL is the /mcp endpoint that a new session receives.
+func (m *Manager) MCPURL() string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.opts.MCPURL
@@ -859,7 +860,7 @@ func (m *Manager) trebiMCP(token, harness string) []agentwire.MCPServer {
 	if capability == agentwire.MCPFlags || capability == agentwire.MCPSession {
 		return []agentwire.MCPServer{{
 			Name:    "trebi",
-			URL:     m.mcpURL(),
+			URL:     m.MCPURL(),
 			Headers: map[string]string{"X-Trebi-Run-Token": token},
 		}}
 	}

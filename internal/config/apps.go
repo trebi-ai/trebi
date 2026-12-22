@@ -1,6 +1,7 @@
 package config
 
 import (
+	"cmp"
 	"fmt"
 	"net"
 	"net/url"
@@ -35,6 +36,42 @@ type AppsConfig struct {
 	// development server of the UI repository. They may frame an app page, as
 	// the address of the API can.
 	UIOrigins []string `yaml:"ui_origins,omitempty"`
+	// Chat holds the limits of the chats of the apps.
+	Chat AppsChatConfig `yaml:"chat,omitempty"`
+}
+
+// AppsChatConfig is the apps.chat block. Zero is the default.
+type AppsChatConfig struct {
+	MaxLive        int `yaml:"max_live,omitempty"`
+	PerApp         int `yaml:"per_app,omitempty"`
+	DailyTokensMax int `yaml:"daily_tokens_max,omitempty"`
+}
+
+// The defaults of apps.chat.
+const (
+	DefaultAppsChatMaxLive        = 4
+	DefaultAppsChatPerApp         = 2
+	DefaultAppsChatDailyTokensMax = 1_000_000
+)
+
+// DailyTokensLimit is the highest daily_tokens that an app can name.
+func (c AppsChatConfig) DailyTokensLimit() int {
+	return cmp.Or(c.DailyTokensMax, DefaultAppsChatDailyTokensMax)
+}
+
+// keys maps each apps.chat key to its field and default.
+func (c *AppsChatConfig) keys() []appsChatKey {
+	return []appsChatKey{
+		{"apps.chat.max_live", &c.MaxLive, DefaultAppsChatMaxLive},
+		{"apps.chat.per_app", &c.PerApp, DefaultAppsChatPerApp},
+		{"apps.chat.daily_tokens_max", &c.DailyTokensMax, DefaultAppsChatDailyTokensMax},
+	}
+}
+
+type appsChatKey struct {
+	path  string
+	value *int
+	def   int
 }
 
 // ListenAddr is the bind address of the apps listener.
@@ -81,6 +118,11 @@ func (e *ConfigError) checkApps(c AppsConfig, api APIConfig) {
 	for _, o := range c.UIOrigins {
 		if !isOrigin(o) {
 			e.add("apps.ui_origins", fmt.Sprintf("%q is not an origin such as http://localhost:5173", o))
+		}
+	}
+	for _, k := range c.Chat.keys() {
+		if *k.value < 0 {
+			e.add(k.path, "must be 1 or more")
 		}
 	}
 	addr := c.ListenAddr()
@@ -138,6 +180,20 @@ func (c *Config) setAppsKey(path, value string) (handled bool, err error) {
 			return true, fmt.Errorf("%s: %s", path, ce.Errors[0].Msg)
 		}
 	default:
+		for _, k := range c.Apps.Chat.keys() {
+			if k.path != path {
+				continue
+			}
+			n := 0
+			if v := clearOrValue(value); v != "" {
+				var err error
+				if n, err = strconv.Atoi(v); err != nil || n < 1 {
+					return true, fmt.Errorf("%s: %q must be 1 or more", path, value)
+				}
+			}
+			*k.value = n
+			return true, nil
+		}
 		return false, nil
 	}
 	return true, nil
@@ -155,5 +211,8 @@ func (l *pathEntryList) addApps(cfg *Config) {
 	l.add("apps.listen", cfg.Apps.ListenAddr(), DefaultAppsListen)
 	l.add("apps.network", cfg.Apps.NetworkMode(), AppsNetworkOff)
 	l.add("apps.check_timeout", cfg.Apps.CheckTimeoutDuration().String(), DefaultAppsCheckTimeout.String())
+	for _, k := range cfg.Apps.Chat.keys() {
+		l.add(k.path, strconv.Itoa(cmp.Or(*k.value, k.def)), strconv.Itoa(k.def))
+	}
 	l.add("apps.ui_origins", joinCSV(cfg.Apps.UIOriginList()), "")
 }

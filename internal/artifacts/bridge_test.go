@@ -1060,3 +1060,28 @@ func expectJSONEq(t *testing.T, want, got string, msg ...any) {
 	mustNoErr(t, json.Unmarshal([]byte(got), &g), msg...)
 	expectEqual(t, w, g, msg...)
 }
+
+// fakeChats is the chats of the apps: it keeps the viewer of the last call.
+type fakeChats struct{ viewer string }
+
+func (f *fakeChats) Call(_ context.Context, p AppPage, _ string, _ json.RawMessage) (any, error) {
+	f.viewer = p.Viewer.ID()
+	return struct{}{}, nil
+}
+
+func TestBridgeChatCapability(t *testing.T) {
+	t.Parallel()
+	const manifest = `{"schema":"trebi-app/1","kind":"app","title":"Talk","entry":"index.html","capabilities":{"chat":{"options":[{"harness":"claude"}]}}}`
+	r := newBridgeRig(t, nil, user, manifest)
+	var nd *NotDeclaredError
+	_, err := r.request(CapChat, core.ChatThreads, nil)
+	mustErrorAs(t, err, &nd)
+	_, err = r.appRequest(t, AppViewer{}, CapChat, core.ChatThreads, nil)
+	mustErrorIs(t, err, ErrUnavailable)
+
+	chats := &fakeChats{}
+	_, err = r.appBridge().WithChat(chats).AppCall(context.Background(), r.appPage(AppViewer{Login: "emma@x"}), BridgeCall{
+		Request: &Request{V: Protocol, Type: FrameRequest, ID: "c1", Capability: CapChat, Method: core.ChatThreads}})
+	mustNoErr(t, err)
+	expectEqual(t, "tailnet:emma@x", chats.viewer)
+}

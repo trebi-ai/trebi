@@ -1817,3 +1817,20 @@ func TestAppDesignRoutes(t *testing.T) {
 		t.Fatalf("reset: %d %v", code, body)
 	}
 }
+
+// TestServeAppBridgeChatPendingAccess proves that the chat of a page waits while the app waits for a person.
+func TestServeAppBridgeChatPendingAccess(t *testing.T) {
+	r := startAppRig(t)
+	// The refusal comes before the conversations, so the chats need none here.
+	r.srv.BindAppChats(apps.NewChats(r.st, r.apps, r.appr, nil, nil, nil, nil, apps.ChatOptions{}))
+	const manifest = `{"schema":"trebi-app/1","kind":"app","title":"Talk","entry":"index.html","capabilities":{"chat":{"options":[{"harness":"claude"}]}}}`
+	agent := r.run(t, "ops", "agent", "some-agent")
+	if code, body := doScoped(t, http.MethodPost, r.base+"/v1/artifacts?workspace="+r.wsID, agent, map[string]any{"name": "talk", "files": appFileBody(appFiles(manifest, false))}); code != http.StatusCreated {
+		t.Fatalf("the save by a run: %d %v", code, body)
+	}
+	send := map[string]any{"request": map[string]any{"v": "trebi-artifact/1", "type": "request", "id": "c1", "capability": "chat", "method": "chat.send",
+		"args": map[string]any{"thread": "cth_01ARZ3NDEKTSV4RRFFQ69G5FAV", "text": "hi"}}}
+	if code, body := appBridgeCall(t, r.apl, "/apps/talk/_trebi/bridge", nil, send); code != http.StatusConflict || errCode(body) != "pending_access" {
+		t.Fatalf("a send while the approval waits: %d %v, want 409 pending_access", code, body)
+	}
+}
