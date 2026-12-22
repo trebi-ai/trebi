@@ -35,6 +35,23 @@ const (
 	SourceEmpty   = "empty"
 )
 
+// fieldKind is the block that holds a field: the inputs block or the outputs block.
+type fieldKind string
+
+const (
+	fieldInput  fieldKind = "input"
+	fieldOutput fieldKind = "output"
+)
+
+// noun is the word for one field of the kind in a message.
+func (k fieldKind) noun() string { return string(k) }
+
+// fieldFault is a value that breaks one rule of its field: the code of the
+// rule and its message.
+type fieldFault struct {
+	code, msg string
+}
+
 // inputKeys are the keys of one input entry.
 var inputKeys = []string{"type", "label", "help", "required", "default", "enum", "format", "min", "max"} //nolint:gochecknoglobals // static key list
 
@@ -82,6 +99,15 @@ func (in Input) Validate() error {
 // Coerce converts v to the type of the input and checks enum, min, and max.
 // An empty value is nil. A required check is the job of the caller.
 func (in Input) Coerce(v any) (any, error) {
+	c, fault := in.coerce(v)
+	if fault != nil {
+		return nil, fmt.Errorf("%s: %s", in.Title(), fault.msg)
+	}
+	return c, nil
+}
+
+// coerce is Coerce with the code of the rule that the value breaks.
+func (in Input) coerce(v any) (any, *fieldFault) {
 	if blank(v) {
 		return nil, nil
 	}
@@ -91,30 +117,30 @@ func (in Input) Coerce(v any) (any, error) {
 	case InputBoolean:
 		b, err := toBool(v)
 		if err != nil {
-			return nil, fmt.Errorf("%s: must be true or false", in.Title())
+			return nil, &fieldFault{"type", "must be true or false"}
 		}
 		return b, nil
 	}
 	s := RenderValue(v)
 	if len(in.Enum) > 0 && !slices.Contains(in.Enum, s) {
-		return nil, fmt.Errorf("%s: must be one of %s", in.Title(), strings.Join(in.Enum, ", "))
+		return nil, &fieldFault{"enum", "must be one of " + strings.Join(in.Enum, ", ")}
 	}
 	return s, nil
 }
 
-func (in Input) coerceNumber(v any) (any, error) {
+func (in Input) coerceNumber(v any) (any, *fieldFault) {
 	n, err := toNumber(v)
 	if err != nil {
-		return nil, fmt.Errorf("%s: must be a number", in.Title())
+		return nil, &fieldFault{"type", "must be a number"}
 	}
 	if in.Type == InputInteger && n != math.Trunc(n) {
-		return nil, fmt.Errorf("%s: must be a whole number", in.Title())
+		return nil, &fieldFault{"type", "must be a whole number"}
 	}
 	if in.Min != nil && n < *in.Min {
-		return nil, fmt.Errorf("%s: must be at least %s", in.Title(), RenderValue(*in.Min))
+		return nil, &fieldFault{"min", "must be at least " + RenderValue(*in.Min)}
 	}
 	if in.Max != nil && n > *in.Max {
-		return nil, fmt.Errorf("%s: must be at most %s", in.Title(), RenderValue(*in.Max))
+		return nil, &fieldFault{"max", "must be at most " + RenderValue(*in.Max)}
 	}
 	if in.Type == InputInteger {
 		return int64(n), nil
@@ -153,21 +179,22 @@ func (in *Input) setKey(key string, val *yaml.Node) (known bool, err error) {
 }
 
 // checkShape checks that the keys fit the type.
-func (in *Input) checkShape(path string) {
+func (in *Input) checkShape(k fieldKind, path string) {
+	name, noun := in.Name, k.noun()
 	switch in.Type {
 	case InputString, InputNumber, InputInteger, InputBoolean:
 	default:
-		in.fault(path+".type", CodeInputType, fmt.Sprintf("input %q: type %q is not known; use string, number, integer, or boolean", in.Name, in.Type))
+		in.fault(path+".type", CodeInputType, fmt.Sprintf("%s %q: type %q is not known; use string, number, integer, or boolean", noun, name, in.Type))
 		in.Type = InputString
 	}
 	if len(in.Enum) > 0 && in.Type != InputString {
-		in.fault(path+".enum", CodeInputInvalid, fmt.Sprintf("input %q: choices apply only to a string input", in.Name))
+		in.fault(path+".enum", CodeInputInvalid, fmt.Sprintf("%s %q: choices apply only to a string %s", noun, name, noun))
 	}
 	if in.Format != "" && (in.Format != FormatMultiline || in.Type != InputString) {
-		in.fault(path+".format", CodeInputInvalid, fmt.Sprintf("input %q: format must be %q on a string input", in.Name, FormatMultiline))
+		in.fault(path+".format", CodeInputInvalid, fmt.Sprintf("%s %q: format must be %q on a string %s", noun, name, FormatMultiline, noun))
 	}
 	if (in.Min != nil || in.Max != nil) && in.Type != InputNumber && in.Type != InputInteger {
-		in.fault(path, CodeInputInvalid, fmt.Sprintf("input %q: min and max apply only to a number input", in.Name))
+		in.fault(path, CodeInputInvalid, fmt.Sprintf("%s %q: min and max apply only to a number %s", noun, name, noun))
 	}
 }
 
@@ -177,57 +204,16 @@ type Inputs []Input
 // UnmarshalYAML reads a mapping of input name to its entry. It keeps the
 // file order. A fault in one entry stays on the entry for Issues.
 func (l *Inputs) UnmarshalYAML(n *yaml.Node) error {
-	if n.Kind != yaml.MappingNode {
-		return errors.New("inputs: want a map of input name to its keys")
+	fields, err := parseFields(fieldInput, "inputs", n)
+	if err != nil {
+		return err
 	}
-	out := make(Inputs, 0, len(n.Content)/2)
-	for i := 0; i+1 < len(n.Content); i += 2 {
-		out = append(out, parseInput(n.Content[i].Value, n.Content[i+1]))
-	}
-	*l = out
+	*l = fields
 	return nil
 }
 
 // MarshalYAML writes the block back as a mapping in order.
-func (l Inputs) MarshalYAML() (any, error) {
-	node := &yaml.Node{Kind: yaml.MappingNode, Style: 0}
-	for _, in := range l {
-		val := &yaml.Node{Kind: yaml.MappingNode, Style: yaml.FlowStyle}
-		add := func(k string, v any) {
-			var vn yaml.Node
-			if err := vn.Encode(v); err == nil {
-				val.Content = append(val.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: k}, &vn)
-			}
-		}
-		add("type", in.Type)
-		if in.Label != "" {
-			add("label", in.Label)
-		}
-		if in.Help != "" {
-			add("help", in.Help)
-		}
-		if in.Required {
-			add("required", true)
-		}
-		if len(in.Enum) > 0 {
-			add("enum", in.Enum)
-		}
-		if in.Default != nil {
-			add("default", in.Default)
-		}
-		if in.Format != "" {
-			add("format", in.Format)
-		}
-		if in.Min != nil {
-			add("min", *in.Min)
-		}
-		if in.Max != nil {
-			add("max", *in.Max)
-		}
-		node.Content = append(node.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: in.Name}, val)
-	}
-	return node, nil
-}
+func (l Inputs) MarshalYAML() (any, error) { return fieldMap(l), nil }
 
 // Get returns the declared input of a name.
 func (l Inputs) Get(name string) (Input, bool) {
@@ -598,39 +584,98 @@ func TemplateNames(tmpl string) []string {
 	return out
 }
 
-// parseInput reads one entry. A bad key or value becomes a fault; the entry
-// keeps the parts that parse.
-func parseInput(name string, n *yaml.Node) Input {
+// fieldMap writes the entries as a mapping in order. Each entry is a flow map.
+func fieldMap(l []Input) *yaml.Node {
+	node := &yaml.Node{Kind: yaml.MappingNode, Style: 0}
+	for _, in := range l {
+		val := &yaml.Node{Kind: yaml.MappingNode, Style: yaml.FlowStyle}
+		add := func(k string, v any) {
+			var vn yaml.Node
+			if err := vn.Encode(v); err == nil {
+				val.Content = append(val.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: k}, &vn)
+			}
+		}
+		add("type", in.Type)
+		if in.Label != "" {
+			add("label", in.Label)
+		}
+		if in.Help != "" {
+			add("help", in.Help)
+		}
+		if in.Required {
+			add("required", true)
+		}
+		if len(in.Enum) > 0 {
+			add("enum", in.Enum)
+		}
+		if in.Default != nil {
+			add("default", in.Default)
+		}
+		if in.Format != "" {
+			add("format", in.Format)
+		}
+		if in.Min != nil {
+			add("min", *in.Min)
+		}
+		if in.Max != nil {
+			add("max", *in.Max)
+		}
+		node.Content = append(node.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: in.Name}, val)
+	}
+	return node
+}
+
+// parseFields reads a mapping of field name to its entry in file order.
+// prefix is the path of the block, for example inputs or steps.dump.outputs.
+func parseFields(k fieldKind, prefix string, n *yaml.Node) ([]Input, error) {
+	if n.Kind != yaml.MappingNode {
+		return nil, fmt.Errorf("%s: want a map of %s name to its keys", prefix, k.noun())
+	}
+	out := make([]Input, 0, len(n.Content)/2)
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		out = append(out, parseField(k, prefix, n.Content[i].Value, n.Content[i+1]))
+	}
+	return out, nil
+}
+
+// parseField reads one entry of the inputs block or the outputs block. A bad
+// key or value becomes a fault; the entry keeps the parts that parse.
+func parseField(k fieldKind, prefix, name string, n *yaml.Node) Input {
+	noun := k.noun()
 	in := Input{Name: name, Type: InputString, Declared: true}
-	path := "inputs." + name
+	path := prefix + "." + name
 	if !inputNameRe.MatchString(name) {
-		in.fault(path, CodeInputInvalid, fmt.Sprintf("input %q: use letters, digits, and _ only", name))
+		in.fault(path, CodeInputInvalid, fmt.Sprintf("%s %q: use letters, digits, and _ only", noun, name))
 	}
 	if n.Kind != yaml.MappingNode {
-		in.fault(path, CodeInputInvalid, fmt.Sprintf("input %q: want a map of keys such as type and label", name))
+		in.fault(path, CodeInputInvalid, fmt.Sprintf("%s %q: want a map of keys such as type and label", noun, name))
 		return in
 	}
 	var def *yaml.Node
 	for i := 0; i+1 < len(n.Content); i += 2 {
 		key, val := n.Content[i].Value, n.Content[i+1]
 		if key == "default" {
+			if k == fieldOutput {
+				in.fault(path+".default", CodeInputInvalid, fmt.Sprintf("%s %q: an output has no default", noun, name))
+				continue
+			}
 			def = val
 			continue
 		}
 		known, err := in.setKey(key, val)
 		switch {
 		case !known:
-			in.fault(path+"."+key, CodeInputInvalid, fmt.Sprintf("input %q: unknown key %q (known: %s)", name, key, strings.Join(inputKeys, ", ")))
+			in.fault(path+"."+key, CodeInputInvalid, fmt.Sprintf("%s %q: unknown key %q (known: %s)", noun, name, key, strings.Join(inputKeys, ", ")))
 		case err != nil:
-			in.fault(path+"."+key, CodeInputInvalid, fmt.Sprintf("input %q: %s has a bad value", name, key))
+			in.fault(path+"."+key, CodeInputInvalid, fmt.Sprintf("%s %q: %s has a bad value", noun, name, key))
 		}
 	}
-	in.checkShape(path)
+	in.checkShape(k, path)
 	if def != nil {
 		var raw any
 		if err := def.Decode(&raw); err == nil {
 			if v, err := in.Coerce(raw); err != nil {
-				in.fault(path+".default", CodeInputInvalid, fmt.Sprintf("input %q: default: %v", name, err))
+				in.fault(path+".default", CodeInputInvalid, fmt.Sprintf("%s %q: default: %v", noun, name, err))
 			} else {
 				in.Default = v
 			}

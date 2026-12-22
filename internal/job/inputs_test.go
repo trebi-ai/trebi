@@ -258,6 +258,42 @@ func TestIssuesRouted(t *testing.T) {
 	}
 }
 
+// TestParseFieldOutput proves the output fields of a step: the keys are the
+// keys of an input, the messages say output, and the path is under the step.
+func TestParseFieldOutput(t *testing.T) {
+	t.Parallel()
+	j := parseStepsJob(t, `---
+steps:
+  - id: dump
+    run: pg_dump
+    outputs:
+      size: 3
+      bytes: {type: integer, default: 1, colour: red}
+---
+`)
+	if len(j.Steps[0].Outputs) != 2 || j.Steps[0].Outputs[1].Name != "bytes" {
+		t.Fatalf("outputs = %+v", j.Steps[0].Outputs)
+	}
+	want := []string{
+		`steps.dump.outputs.size output "size": want a map of keys such as type and label`,
+		`steps.dump.outputs.bytes.default output "bytes": an output has no default`,
+		`steps.dump.outputs.bytes.colour output "bytes": unknown key "colour" (known: type, label, help, required, default, enum, format, min, max)`,
+	}
+	var got []string
+	for _, is := range j.Issues(false) {
+		if is.Code != job.CodeInputInvalid || is.Severity != job.SeverityError {
+			t.Fatalf("issue = %+v, want an input_invalid error", is)
+		}
+		got = append(got, is.Path+" "+is.Message)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("issues =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if err := j.Steps[0].Outputs[1].Validate(); err == nil || !strings.Contains(err.Error(), "an output has no default") {
+		t.Fatalf("Validate = %v", err)
+	}
+}
+
 func TestPatchInputsAndTriggers(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "reply", "JOB.md")

@@ -400,3 +400,100 @@ func TestPatchTeamHandoff(t *testing.T) {
 		t.Fatal("agent patch accepted")
 	}
 }
+
+func TestMergePatchSteps(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "JOB.md")
+	if err := os.WriteFile(path, []byte("---\nharness: claude\n# keep me\ntriggers:\n  - cron: \"0 9 * * *\"\n---\nbody\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	patch := map[string]any{
+		"steps": []any{map[string]any{
+			"id": "dump", "run": "pg_dump -Fc out.dump", "retry": map[string]any{"attempts": float64(3)},
+			"inputs":  map[string]any{"size": map[string]any{"ref": "steps.a.b"}, "count": map[string]any{"value": float64(3)}},
+			"outputs": []any{map[string]any{"name": "size", "type": "integer"}},
+		}},
+		"on_fail": "alert",
+	}
+	if err := job.MergePatchFrontmatter(path, patch); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := string(data); !strings.Contains(s, "# keep me\ntriggers:") || !strings.Contains(s, "\nsteps:\n  - id: dump\n") || !strings.Contains(s, "on_fail: alert\n") {
+		t.Fatalf("file:\n%s", s)
+	}
+	j, err := job.ParseBytes(path, data)
+	if err != nil || len(j.Steps) != 1 || len(j.Triggers) != 1 || j.OnFail != job.OnFailAlert {
+		t.Fatalf("parsed: %v %+v", err, j)
+	}
+	dump := j.Steps[0]
+	if dump.Retry.Attempts != 3 || len(dump.Outputs) != 1 || len(dump.Inputs) != 2 {
+		t.Fatalf("step = %+v", dump)
+	}
+	// The JSON object keeps the names: a reference and a literal value.
+	for _, in := range dump.Inputs {
+		switch in.Name {
+		case "size":
+			if in.Ref != "steps.a.b" || in.Value != nil {
+				t.Fatalf("size = %+v", in)
+			}
+		case "count":
+			if in.Ref != "" || in.Value != 3 {
+				t.Fatalf("count = %+v", in)
+			}
+		default:
+			t.Fatalf("unknown input %+v", in)
+		}
+	}
+	// A null value removes the block and keeps the other keys.
+	if err := job.MergePatchFrontmatter(path, map[string]any{"steps": nil}); err != nil {
+		t.Fatal(err)
+	}
+	if data, _ = os.ReadFile(path); strings.Contains(string(data), "steps") || !strings.Contains(string(data), "on_fail: alert") || !strings.Contains(string(data), "# keep me") {
+		t.Fatalf("after remove:\n%s", data)
+	}
+	if err := job.MergePatchFrontmatter(path, map[string]any{"steps": map[string]any{"id": "a"}}); err == nil || !strings.Contains(err.Error(), "want a list of steps") {
+		t.Fatalf("a map of steps: %v", err)
+	}
+	if err := job.MergePatchFrontmatter(path, map[string]any{"on_fail": "stop"}); err == nil {
+		t.Fatal("on_fail stop accepted at job level")
+	}
+	if err := job.MergePatchFrontmatter(path, map[string]any{"on_fail": nil}); err != nil {
+		t.Fatal(err)
+	}
+	if data, _ = os.ReadFile(path); strings.Contains(string(data), "on_fail") {
+		t.Fatalf("on_fail must be removed:\n%s", data)
+	}
+}
+
+func TestSpecRenderSteps(t *testing.T) {
+	t.Parallel()
+	spec := job.Spec{Title: "Backup", OnFail: job.OnFailAlert, Steps: job.Steps{{ID: "dump", Run: "pg_dump out.dump", Outputs: job.Outputs{{Name: "size", Type: job.InputInteger}}}}}
+	md, err := spec.Render()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(md, "steps:\n") || !strings.Contains(md, "on_fail: alert\n---\n") {
+		t.Fatalf("render:\n%s", md)
+	}
+	j, err := job.ParseBytes("agents/ops/backup/JOB.md", []byte(md))
+	if err != nil || j.Runtime != job.RuntimeSteps || j.Prompt != "" || j.Title != "Backup" || j.OnFail != job.OnFailAlert {
+		t.Fatalf("parsed: %v runtime %q prompt %q", err, j.Runtime, j.Prompt)
+	}
+	if dump := j.Steps[0]; dump.Run != "pg_dump out.dump" || len(dump.Outputs) != 1 || j.Issues(false).Err() != nil {
+		t.Fatalf("step = %+v, issues = %+v", dump, j.Issues(false))
+	}
+	// The prompt is the notes of the step job.
+	if md, err = (job.Spec{Steps: job.Steps{{ID: "dump", Run: "pg_dump"}}, Prompt: "Only on Sundays."}).Render(); err != nil {
+		t.Fatal(err)
+	}
+	if j, _ = job.ParseBytes("agents/ops/backup/JOB.md", []byte(md)); !strings.HasSuffix(md, "---\n\nOnly on Sundays.\n") || j.Notes != "Only on Sundays." {
+		t.Fatalf("notes: %q\n%s", j.Notes, md)
+	}
+	if _, err := (job.Spec{}).Render(); err == nil || !strings.Contains(err.Error(), "prompt or content is required") {
+		t.Fatalf("an empty spec: %v", err)
+	}
+}
