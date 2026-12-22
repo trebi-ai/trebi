@@ -105,6 +105,7 @@ func NewApp(opts Options) *cli.Command {
 			machineCommand(),
 			toolCommand(),
 			visorCommand(),
+			stepExecCommand(),
 			mobileCommand(),
 		},
 	}
