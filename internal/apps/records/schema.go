@@ -236,6 +236,11 @@ func (s Spec) Types() []Type {
 	return slices.DeleteFunc(slices.Clone(s.types), func(t Type) bool { return t.Remove })
 }
 
+// Removed reports whether the block deletes the type of a name.
+func (s Spec) Removed(name string) bool {
+	return slices.ContainsFunc(s.types, func(t Type) bool { return t.Name == name && t.Remove })
+}
+
 // IsZero reports an app description with no records block. JSON then leaves the key out.
 func (s Spec) IsZero() bool { return len(s.types) == 0 }
 

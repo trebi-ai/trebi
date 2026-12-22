@@ -176,6 +176,28 @@ func TestServeSnapshotRange(t *testing.T) {
 	}
 }
 
+func TestSnapshotOfRemovedType(t *testing.T) {
+	r, svc := newSnapshotRig(t, 30_000)
+	idx := r.index(t)
+	nextVersion(t, svc, r.app.ArtifactID, map[string]string{
+		"trebi.json": strings.Replace(snapshotManifest, `"job":{`, `"job":{"remove":true},"spare":{`, 1), "index.html": "<!doctype html><title>Shop</title>"}, userOrigin)
+	dir := filepath.Join(home.AppDataDir(r.app.ArtifactID), "snapshots")
+	for _, p := range []string{"job.json", idx.File} {
+		if _, err := os.Stat(filepath.Join(dir, p)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s stays: %v", p, err)
+		}
+	}
+	// A file that stays is not served.
+	if err := os.WriteFile(filepath.Join(dir, "job.json"), []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	l := NewListener(svc.apps, svc.art, ListenerOptions{Records: r.rec, Snapshots: r.s, Approvals: openApprovals{}})
+	l.addr = config.DefaultAppsListen
+	if w := recordsCall(l, http.MethodGet, "/apps/shop/_trebi/snapshots/job.json", "", nil); w.Code != http.StatusNotFound {
+		t.Fatalf("%d %s", w.Code, w.Body.String())
+	}
+}
+
 // newSnapshotRig saves the app shop with rows records of the type job.
 func newSnapshotRig(t *testing.T, rows int) (*snapshotRig, *appServices) {
 	t.Helper()

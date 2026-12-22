@@ -35,6 +35,8 @@ type Records struct {
 	log      *slog.Logger
 	// fixed is the file and the types of the preview of a check. It has no app, no approval, and no limit.
 	fixed *records.Target
+	// snapshots are the fast copies of the records. NewSnapshots sets it.
+	snapshots *Snapshots
 
 	mu     sync.Mutex
 	failed map[string]string // the last failed migration of an app
@@ -319,6 +321,10 @@ func (r *Records) Migrate(ctx context.Context, a App) error {
 	// With an install error, the code of the last version still runs on its tables.
 	if a.InstallError != "" || a.Manifest.Records.IsZero() {
 		return nil
+	}
+	// Also before an approval: a copy is made again from the records.
+	if r.snapshots != nil {
+		r.snapshots.prune(ctx, a)
 	}
 	plan, errs, err := r.plan(ctx, a.ArtifactID, a.Manifest)
 	if err == nil && len(errs) > 0 {

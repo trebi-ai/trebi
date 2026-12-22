@@ -99,8 +99,10 @@ var snapshotFileRE = regexp.MustCompile(`^[0-9]+\.parquet$`)
 
 // NewSnapshots makes the fast copies. feed reads the records.
 func NewSnapshots(apps *Service, feed *ChangeFeed) *Snapshots {
-	return &Snapshots{apps: apps, feed: feed, now: time.Now, syncRows: snapshotSyncRows, states: map[string]*snapshotState{},
+	s := &Snapshots{apps: apps, feed: feed, now: time.Now, syncRows: snapshotSyncRows, states: map[string]*snapshotState{},
 		log: slog.Default().With("source", "apps")}
+	apps.records.snapshots = s // a migration deletes the copies of the types that go
+	return s
 }
 
 // Start lets the builds in the background run, until ctx ends or Stop runs.
@@ -215,6 +217,33 @@ func (s *Snapshots) state(artifactID, recordType string) *snapshotState {
 		s.states[key] = &snapshotState{}
 	}
 	return s.states[key]
+}
+
+// prune deletes the copies of each type that the tables of a have, and its version does not. It waits for a build of the type.
+func (s *Snapshots) prune(ctx context.Context, a App) {
+	applied, _, err := s.apps.records.migrator.Applied(ctx, a.Manifest.recordsPath(a.ArtifactID))
+	for _, t := range applied.Types() {
+		if _, ok := a.Manifest.Records.Type(t.Name); ok {
+			continue
+		}
+		st := s.state(a.ArtifactID, t.Name)
+		st.build.Lock()
+		err = errors.Join(err, removeSnapshot(a.ArtifactID, t.Name))
+		st.build.Unlock()
+	}
+	if err != nil {
+		s.log.WarnContext(ctx, "app snapshot prune", "artifact_id", a.ArtifactID, "err", err)
+	}
+}
+
+func removeSnapshot(artifactID, recordType string) error {
+	root, err := os.OpenRoot(home.AppDataDir(artifactID))
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	dir := path.Join(snapshotsFolder, recordType)
+	return errors.Join(root.RemoveAll(dir+".json"), root.RemoveAll(dir))
 }
 
 // source maps the fields of a type to the columns of its copy.
@@ -478,6 +507,10 @@ func (l *Listener) serveSnapshot(w http.ResponseWriter, r *http.Request, a App, 
 		name, isIndex = strings.CutSuffix(name, ".json")
 	}
 	if !isIndex && !snapshotFileRE.MatchString(file) {
+		l.notFound(w)
+		return
+	}
+	if a.Manifest.Records.Removed(name) {
 		l.notFound(w)
 		return
 	}
