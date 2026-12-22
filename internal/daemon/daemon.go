@@ -441,6 +441,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	appsSvc.WithSupervisor(appSup)
 	appRecords := apps.NewRecords(appsSvc, records.NewPool())
 	appsSvc.WithRecords(appRecords)
+	artSvc.WithAppRecords(appRecords)
 	// The gate of a save: the supervisor probes the health step. With no config, the checker uses its default limit.
 	checkTimeout := time.Duration(0)
 	if cfg != nil {

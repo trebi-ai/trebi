@@ -40,6 +40,13 @@ func (h hostStore) Version(ctx context.Context, id string, n int) (core.Version,
 	if manifest != "" {
 		v.Manifest, _ = ParseManifest([]byte(manifest))
 		v.Datasets = slices.Sorted(maps.Keys(v.Manifest.Datasets))
+		// An app with records has db with no declaration. The core gates a call on this list.
+		if v.Manifest.Records != nil {
+			if v.Manifest.Capabilities == nil {
+				v.Manifest.Capabilities = map[string]json.RawMessage{}
+			}
+			v.Manifest.Capabilities[string(CapDB)] = json.RawMessage(`{}`)
+		}
 	}
 	return v, nil
 }

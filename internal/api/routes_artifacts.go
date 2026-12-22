@@ -160,7 +160,14 @@ func tryWriteAccessErr(w http.ResponseWriter, err error) bool {
 	var confirm *artifacts.ConfirmRequiredError
 	var revision *artifacts.RevisionError
 	var model *artifacts.ModelError
+	var coded *artifacts.BridgeError
 	switch {
+	case errors.As(err, &coded): // in_use and needs_approval, from the records of an app
+		status := http.StatusForbidden
+		if coded.Code == artifacts.CodeInUse {
+			status = http.StatusConflict
+		}
+		writeErrDetails(w, status, coded.Code, coded.Message, coded.Details)
 	case errors.As(err, &model):
 		writeErr(w, http.StatusBadGateway, "operation_failed", err.Error())
 	case errors.As(err, &revision):

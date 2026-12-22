@@ -282,3 +282,88 @@ func migrationStates(t *testing.T, next string) ([]Status, int) {
 	defer mu.Unlock()
 	return seen, v.N
 }
+
+func TestRecordsDBPut(t *testing.T) {
+	t.Parallel()
+	r := newApprovalRig(t, false, nil)
+	rec := r.withRecords(t)
+	id := saveCosts(t, r.appServices)
+	ctx, v := context.Background(), &artifacts.AppViewer{}
+	put := func(key, doc string, rev int64) (artifacts.DBRecord, error) {
+		return rec.DBPut(ctx, id, v, "service", key, json.RawMessage(doc), rev)
+	}
+
+	got, err := put("oil", `{"kind":"Oil","cost":320}`, 0)
+	if err != nil || got.Key != "oil" || got.Collection != "service" || got.Revision != 1 || string(got.Doc) != `{"cost":320,"kind":"Oil"}` || got.UpdatedAt.IsZero() {
+		t.Fatalf("add: %+v %v", got, err)
+	}
+	// A put replaces all fields.
+	got, err = put("oil", `{"kind":"Tires"}`, 1)
+	if err != nil || got.Revision != 2 || string(got.Doc) != `{"cost":null,"kind":"Tires"}` {
+		t.Fatalf("replace: %+v %v", got, err)
+	}
+	var stale *artifacts.RevisionError
+	if _, err := put("oil", `{}`, 1); !errors.As(err, &stale) || stale.Revision != 2 {
+		t.Fatalf("stale: %v", err)
+	}
+	for _, c := range []struct{ key, doc, collection, field string }{
+		{"oil", `{"cost":"x"}`, "service", "doc.cost"},
+		{"oil", `[1]`, "service", "doc"},
+		{"", `{}`, "service", "key"},
+		{"a b", `{}`, "service", "key"},
+	} {
+		var invalid *artifacts.InvalidError
+		if _, err := put(c.key, c.doc, artifacts.AnyRevision); !errors.As(err, &invalid) || invalid.Fields[0].Field != c.field {
+			t.Errorf("put %q %s: %v, want invalid on %s", c.key, c.doc, err, c.field)
+		}
+	}
+	var nd *artifacts.NotDeclaredError
+	if _, err := rec.DBPut(ctx, id, v, "nope", "a", json.RawMessage(`{}`), artifacts.AnyRevision); !errors.As(err, &nd) {
+		t.Fatalf("unknown type: %v", err)
+	}
+	for _, want := range []bool{true, false} {
+		if deleted, err := rec.DBDelete(ctx, id, v, "service", "oil"); err != nil || deleted != want {
+			t.Fatalf("delete: %v %v, want %v", deleted, err, want)
+		}
+	}
+	if got, err := rec.DBGet(ctx, id, v, "service", "oil"); err != nil || got != nil {
+		t.Fatalf("get: %+v %v", got, err)
+	}
+}
+
+func TestRecordsDBListAfter(t *testing.T) {
+	t.Parallel()
+	r := newApprovalRig(t, false, nil)
+	rec := r.withRecords(t)
+	id := saveCosts(t, r.appServices)
+	ctx, v := context.Background(), &artifacts.AppViewer{}
+	for _, key := range []string{"c", "a", "b"} {
+		if _, err := rec.DBPut(ctx, id, v, "service", key, json.RawMessage(`{}`), 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	after := ""
+	for _, want := range []struct{ keys, next string }{{"ab", "b"}, {"c", ""}} {
+		out, err := rec.DBList(ctx, id, v, "service", after, 2)
+		var keys strings.Builder
+		for _, item := range out.Items {
+			keys.WriteString(item.Key)
+		}
+		if err != nil || keys.String() != want.keys || out.NextAfter != want.next {
+			t.Fatalf("after %q: %q next %q %v", after, keys.String(), out.NextAfter, err)
+		}
+		after = out.NextAfter
+	}
+}
+
+// saveCosts saves an app with one record type, service.
+func saveCosts(t *testing.T, s *appServices) string {
+	t.Helper()
+	v, err := saveAs(s, "ws1", "costs", map[string]string{"index.html": "<!doctype html><title>Costs</title><h1>Costs</h1>",
+		"trebi.json": `{"schema":"trebi-app/1","kind":"app","title":"Costs","entry":"index.html",
+  "records":{"service":{"fields":{"kind":{"type":"text"},"cost":{"type":"money","currency":"BRL"}}}}}`}, userOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v.ArtifactID
+}

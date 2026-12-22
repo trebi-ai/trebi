@@ -169,7 +169,8 @@ type Service struct {
 	log     *slog.Logger
 	apps    AppHooks // nil keeps the save of today: no apps row and no install
 	// appTokens resolves the tokens of the app services. Nil refuses each app token.
-	appTokens AppTokens
+	appTokens  AppTokens
+	appRecords AppRecords
 }
 
 func NewService(st *store.Store, blobs *Blobs, rs Runs, jobs Jobs, cfg Config) *Service {

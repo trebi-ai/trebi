@@ -1736,3 +1736,21 @@ func newRecordsListener(t *testing.T, access Access) (*Listener, *approvalRig, s
 	l.addr = config.DefaultAppsListen
 	return l, r, v.ArtifactID
 }
+
+func TestBridgeDBAndRecordsAPISameRow(t *testing.T) {
+	l, r, id := newRecordsListener(t, AccessLocal)
+	if _, err := r.art.WithHost(bytes.Repeat([]byte{1}, 32)); err != nil {
+		t.Fatal(err)
+	}
+	r.art.WithAppRecords(l.opts.Records)
+	res, err := r.art.Bridge(nil, nil).AppCall(context.Background(), artifacts.AppPage{ArtifactID: id, N: 1},
+		artifacts.BridgeCall{Request: &artifacts.Request{V: artifacts.Protocol, Type: artifacts.FrameRequest, ID: "c1", Capability: artifacts.CapDB,
+			Method: "put", Args: json.RawMessage(`{"collection":"note","key":"n1","doc":{"text":"milk"}}`)}})
+	if err != nil {
+		t.Fatalf("put %+v %v", res, err)
+	}
+	w := recordsCall(l, http.MethodGet, notesRecords+"/note/n1", "", nil)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"fields":{"done":null,"text":"milk"}`) {
+		t.Fatalf("%d %s", w.Code, w.Body.String())
+	}
+}
