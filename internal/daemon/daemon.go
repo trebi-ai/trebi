@@ -188,6 +188,8 @@ type ControlPlane struct {
 	Apps *apps.Service
 	// AppSupervisor runs the service of each app. The listener of the app address asks it for a service that sleeps.
 	AppSupervisor *apps.Supervisor
+	// AppRecords are the records of the apps. The listener of the app address serves them.
+	AppRecords *apps.Records
 	// AppTokens holds the tokens that let a service open the bridge of its artifact.
 	AppTokens *apps.Tokens
 	// AppApprovals asks a person before the first start of a service and before an app opens on the private network. It is the gate of AppSupervisor.
@@ -484,6 +486,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 		Artifacts:      artSvc,
 		Apps:           appsSvc,
 		AppSupervisor:  appSup,
+		AppRecords:     appRecords,
 		AppTokens:      appTokens,
 		Shares:         shares,
 		SharePasswords: sharePws,
@@ -845,6 +848,12 @@ func (c *ControlPlane) Start(parent context.Context) {
 	go func() {
 		defer c.wg.Done()
 		c.stateSweep(ctx)
+	}()
+
+	c.wg.Add(1)
+	go func() {
+		defer c.wg.Done()
+		c.AppRecords.Run(ctx)
 	}()
 
 	// The installs of the apps come back at the start, and so does the question of an app that nobody was asked about. The reconcile starts no service, so it runs in shadow mode too.

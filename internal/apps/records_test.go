@@ -66,7 +66,7 @@ func TestSavedPersonDestructiveAllows(t *testing.T) {
 	if len(r.inbox.items()) != 0 || hasColumn(t, rec, id, "done") {
 		t.Fatalf("a save of a person applies the change: %+v", r.inbox.items())
 	}
-	if got, err := rec.Target(context.Background(), id); err != nil || got.Version != 2 {
+	if got, err := rec.Target(context.Background(), id); err != nil || got.AppVersion != 2 {
 		t.Fatalf("target %+v %v", got, err)
 	}
 }
