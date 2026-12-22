@@ -221,38 +221,67 @@ func TestHandshakeRefusals(t *testing.T) {
 	cases := []struct {
 		name string
 		opts func() dialOpts
-		gate bool // gate off
 	}{
-		{"unknown key no offer", func() dialOpts { return dialOpts{key: newKey(t), cloudID: "c1", psk: cpsk} }, false},
-		{"unknown offer", func() dialOpts { return dialOpts{key: newKey(t), cloudID: "c2", offer: "nope", psk: cpsk} }, false},
+		{"unknown key no offer", func() dialOpts { return dialOpts{key: newKey(t), cloudID: "c1", psk: cpsk} }},
+		{"unknown offer", func() dialOpts { return dialOpts{key: newKey(t), cloudID: "c2", offer: "nope", psk: cpsk} }},
 		{"wrong psk", func() dialOpts {
 			r.offer("o-wrong")
 			return dialOpts{key: newKey(t), cloudID: "c3", offer: "o-wrong", psk: make([]byte, 32)}
-		}, false},
-		{"known key wrong psk", func() dialOpts { return dialOpts{key: knownKey, cloudID: "cloud-known", psk: make([]byte, 32)} }, false},
+		}},
+		{"known key wrong psk", func() dialOpts { return dialOpts{key: knownKey, cloudID: "cloud-known", psk: make([]byte, 32)} }},
 		{"client id mismatch", func() dialOpts {
 			psk := r.offer("o-mis")
 			return dialOpts{key: newKey(t), cloudID: "c4", helloID: "other", offer: "o-mis", psk: psk}
-		}, false},
-		{"known key other cloud id", func() dialOpts { return dialOpts{key: knownKey, cloudID: "c5", psk: cpsk} }, false},
-		{"gate off", func() dialOpts {
-			psk := r.offer("o-gate")
-			return dialOpts{key: newKey(t), cloudID: "c6", offer: "o-gate", psk: psk}
-		}, true},
+		}},
+		{"known key other cloud id", func() dialOpts { return dialOpts{key: knownKey, cloudID: "c5", psk: cpsk} }},
 	}
 	for _, tc := range cases {
-		r.gate.off.Store(tc.gate)
 		_, err := r.dial(t, tc.opts())
 		var ce closeErr
 		if !errors.As(err, &ce) || string(ce) != ReasonRefused {
 			t.Errorf("%s: err = %v, want refused", tc.name, err)
 		}
 	}
-	r.gate.off.Store(false)
 	if r.book.redeems() != before {
 		t.Fatalf("refused sessions redeemed: %d", r.book.redeems()-before)
 	}
 	waitUntil(t, "sessions dropped", func() bool { return r.hub.Count() == 1 })
+}
+
+// TestRelayRefusedWithoutPlan: with the plan gate off, the relay refuses a
+// new session, also for a known phone. The open session stays.
+func TestRelayRefusedWithoutPlan(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, nil)
+	knownKey, cpsk, _ := r.pair(t, "cloud-known")
+	r.gate.off.Store(true)
+	for _, tc := range []struct {
+		name string
+		o    dialOpts
+	}{
+		{"pairing", dialOpts{key: newKey(t), cloudID: "c1", offer: "o-gate", psk: r.offer("o-gate")}},
+		{"known phone", dialOpts{key: knownKey, cloudID: "cloud-known", psk: cpsk}},
+	} {
+		_, err := r.dial(t, tc.o)
+		var ce closeErr
+		if !errors.As(err, &ce) || string(ce) != ReasonRefused {
+			t.Errorf("%s: err = %v, want refused", tc.name, err)
+		}
+	}
+	if r.book.redeems() != 1 {
+		t.Fatalf("redeems = %d, want 1", r.book.redeems())
+	}
+	waitUntil(t, "sessions dropped", func() bool { return r.hub.Count() == 1 })
+}
+
+// TestWelcomeCarriesMinAppVersion: message 2 names the lowest app version.
+func TestWelcomeCarriesMinAppVersion(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, nil)
+	_, _, p := r.pair(t, "cloud-a")
+	if p.welcome.MinAppVersion != MinAppVersion {
+		t.Fatalf("min_app_version = %q, want %q", p.welcome.MinAppVersion, MinAppVersion)
+	}
 }
 
 func TestRecordsSplitAndOrder(t *testing.T) {

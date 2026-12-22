@@ -3,7 +3,9 @@ package relay
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -50,7 +52,7 @@ type Cloud interface {
 	DeviceName() string
 }
 
-// Gate says if a new session may start.
+// Gate says if a new relay session may start. A direct session needs no plan.
 type Gate interface {
 	MobileAllowed() bool
 }
@@ -91,6 +93,13 @@ func NewHub(key noise.DHKey, book KeyBook, cloud Cloud, gate Gate, pub Publisher
 
 // PublicKey is the daemon static key the pairing link carries.
 func (h *Hub) PublicKey() []byte { return h.key.Public }
+
+// KeyHash identifies this machine on the local network: the first 16 hex
+// digits of the SHA-256 of PublicKey. A phone gets the key at its pairing.
+func (h *Hub) KeyHash() string {
+	sum := sha256.Sum256(h.key.Public)
+	return hex.EncodeToString(sum[:])[:16]
+}
 
 // OpenRelay starts a session for one phone socket. The session ends when
 // ctx ends (the cloud socket dropped), on CloseRelay, or on a fault.
@@ -431,7 +440,7 @@ func (s *session) run(ctx context.Context) {
 // receive cipher; the send cipher is on the session.
 func (s *session) handshake(ctx context.Context, timer <-chan time.Time) (*noise.CipherState, error) {
 	h := s.hub
-	if !h.gate.MobileAllowed() {
+	if !s.direct && !h.gate.MobileAllowed() {
 		return nil, fmt.Errorf("%w: phone access is off", errRefused)
 	}
 	msg1, err := s.next(ctx, timer)
@@ -454,7 +463,7 @@ func (s *session) handshake(ctx context.Context, timer <-chan time.Time) (*noise
 	if err := hs.SetPresharedKey(psk); err != nil {
 		return nil, err
 	}
-	welcome := Welcome{V: ProtocolV, Machine: h.cloud.DeviceName(), DaemonVersion: h.version, Scope: client.Scope}
+	welcome := Welcome{V: ProtocolV, Machine: h.cloud.DeviceName(), DaemonVersion: h.version, MinAppVersion: MinAppVersion, Scope: client.Scope}
 	if !known {
 		welcome.Scope = mobile.ScopeFull
 		welcome.ClientPSK = base64.StdEncoding.EncodeToString(clientPSK)

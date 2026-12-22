@@ -25,6 +25,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/harness"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/job"
+	"github.com/trebi-ai/trebi/internal/relay"
 	"github.com/trebi-ai/trebi/internal/schedule"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/ui"
@@ -128,15 +129,21 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	schema, _ := s.st.SchemaVersion()
 	running, _ := s.runs.RunningCount(r.Context())
 	body := map[string]any{
-		"status":         "ok",
-		"version":        Version,
-		"edition":        s.edition(),
-		"api":            "v1",
-		"uptime_ms":      time.Since(s.startedAt).Milliseconds(),
-		"schema_version": schema,
-		"drain_state":    map[string]any{"draining": s.isDraining(), "running_count": running},
-		"waiting_count":  s.runs.WaitingCount(),
-		"shadow":         s.shadow,
+		"status":  "ok",
+		"version": Version,
+		"edition": s.edition(),
+		"api":     "v1",
+		// The app reads these two before it connects: the lowest app version
+		// that this daemon supports, and its features. The first feature is the
+		// discovery of the machine on the same network. The second says that a
+		// direct connection needs no plan.
+		"min_app_version": relay.MinAppVersion,
+		"features":        []string{"discovery", "direct.free"},
+		"uptime_ms":       time.Since(s.startedAt).Milliseconds(),
+		"schema_version":  schema,
+		"drain_state":     map[string]any{"draining": s.isDraining(), "running_count": running},
+		"waiting_count":   s.runs.WaitingCount(),
+		"shadow":          s.shadow,
 	}
 	if s.ext.EditionVersion != "" {
 		body["edition_version"] = s.ext.EditionVersion

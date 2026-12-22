@@ -108,8 +108,7 @@ func (r *rig) serveDirect(t *testing.T, addrs *fakeAddrs) string {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- r.hub.ServeDirect(ctx, DirectOptions{Listen: "127.0.0.1:0", Addrs: addrs.list,
-			AddrInterval: 20 * time.Millisecond, GateInterval: 20 * time.Millisecond})
+		done <- r.hub.ServeDirect(ctx, DirectOptions{Listen: "127.0.0.1:0", Addrs: addrs.list, AddrInterval: 20 * time.Millisecond})
 	}()
 	t.Cleanup(func() {
 		cancel()
@@ -300,19 +299,24 @@ func TestDirectRefusals(t *testing.T) {
 		t.Fatalf("redeems = %d, want 2", r.book.redeems())
 	}
 
-	// Gate off: no new session, and the live one ends.
+	// Gate off: a direct session needs no plan. A live session stays, and a
+	// new one starts.
 	p, err := r.dialDirect(t, addr, dialOpts{key: key, cloudID: "cloud-a", psk: cpsk})
 	if err != nil {
 		t.Fatal(err)
 	}
+	client := p.http(t)
 	r.gate.off.Store(true)
-	select {
-	case <-p.done:
-	case <-time.After(waittest.D(5 * time.Second)):
-		t.Fatal("direct session survived the closed gate")
+	resp, err := client.Get("http://" + testHost + "/v1/health")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := r.dialDirect(t, addr, dialOpts{key: key, cloudID: "cloud-a", psk: cpsk}); err == nil {
-		t.Fatal("gate off: accepted")
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("health with the gate off = %d", resp.StatusCode)
+	}
+	if _, err := r.dialDirect(t, addr, dialOpts{key: key, cloudID: "cloud-a", psk: cpsk}); err != nil {
+		t.Fatalf("gate off: new session: %v", err)
 	}
 }
 

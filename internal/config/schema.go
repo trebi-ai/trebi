@@ -349,6 +349,7 @@ func schemaMetas() map[string]keyMeta {
 		"cloud.mobile":                         {typ: TypeBool},
 		"mobile.direct.enabled":                restart(keyMeta{typ: TypeBool}),
 		"mobile.direct.port":                   restart(keyMeta{typ: TypeInt}),
+		"mobile.direct.discover":               restart(keyMeta{typ: TypeBool}),
 		"connectors.registries":                {typ: TypeJSON},
 	}
 }

@@ -232,7 +232,7 @@ func buildHandshake(t *testing.T) (handshakeVector, vectorCiphers) {
 	is, ie, rs, re := fixedKey(0x00), fixedKey(0x40), fixedKey(0x20), fixedKey(0x60)
 	psk := seq(0x80)
 	hello := `{"v":1,"client_id":"01JA2B3C4D5E6F7G8H9J0K1CLT","offer":"01JA2B3C4D5E6F7G8H9J0K1OFR","name":"Studio iPad","platform":"ios","app_version":"1.0.0"}`
-	welcome := `{"v":1,"machine":"Studio Mac","daemon_version":"0.40.0","scope":"full","client_psk":"oKGio6SlpqeoqaqrrK2ur7CxsrO0tba3uLm6u7y9vr8="}`
+	welcome := `{"v":1,"machine":"Studio Mac","daemon_version":"0.40.0","min_app_version":"1.0.0","scope":"full","client_psk":"oKGio6SlpqeoqaqrrK2ur7CxsrO0tba3uLm6u7y9vr8="}`
 
 	ini, err := noise.NewHandshakeState(HandshakeConfig(true, deviceID, is, rs.Public, psk, &ie))
 	if err != nil {
