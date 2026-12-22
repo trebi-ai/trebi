@@ -180,8 +180,8 @@ func TestScaffoldUVUsesPackage(t *testing.T) {
 			if !strings.Contains(page, "<title>"+o.Title+"</title>") || strings.Contains(page, `href="/`) || strings.Contains(page, `fetch("/`) {
 				t.Errorf("the page: it does not show the title, or it has a link that is not relative")
 			}
-			if !strings.Contains(page, `rel="icon"`) {
-				t.Errorf("the page does not link its icon:\n%s", page)
+			if strings.Contains(page, `rel="icon"`) {
+				t.Errorf("the page hides the tab icon of the look:\n%s", page)
 			}
 			icon := fileOf(t, filepath.Join(dir, "web", "icon.svg"))
 			if !strings.Contains(icon, ">"+string([]rune(o.Title)[0])+"<") {
@@ -604,6 +604,29 @@ func scaffoldFiles(service bool) []string {
 		slices.Sort(files)
 	}
 	return files
+}
+
+// TestScaffoldDesign proves that a new app has a look: the defaults, or the given one.
+func TestScaffoldDesign(t *testing.T) {
+	for name, tc := range map[string]struct {
+		opts ScaffoldOpts
+		want DesignSpec
+	}{
+		"defaults": {ScaffoldOpts{Title: "Furniture designs"}, DesignSpec{Color: "indigo", Icon: "layout-grid", ShortName: "Furniture", Theme: ThemeAuto}},
+		"given": {ScaffoldOpts{Title: "Cars", Color: "blue", Icon: "car", ShortName: "Car care"},
+			DesignSpec{Color: "blue", Icon: "car", ShortName: "Car care", Theme: ThemeAuto}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "designs")
+			tc.opts.Name = "designs"
+			if _, err := NewScaffold(Toolchains{}).Write(t.Context(), dir, tc.opts); err != nil {
+				t.Fatal(err)
+			}
+			if got := scaffoldManifest(t, dir).Design; got != tc.want {
+				t.Fatalf("the design: %+v, want %+v", got, tc.want)
+			}
+		})
+	}
 }
 
 // TestScaffoldRecordsDefault proves that a new app with no level has its records, a skill, and a page only, and needs no runtime.

@@ -63,7 +63,51 @@ Read `deno.md` for a Deno app and `python.md` for a Python app, before you write
 
 ## 6. Manifest
 
-Set `schema` to `trebi-app/1` and `kind` to `app` in `trebi.json`. Set `runtime` to `{"deno": {}}` or to `{"uv": {"python": "3.12"}}`. Name the script of each tool and of the service as the reference of the runtime says. Declare each connection operation, the `ask` capability, and each secret that the app uses. Declare nothing that the app does not use. Use the narrowest `access`. Each new capability, secret, or wider access waits for a person. Set `icon` in `trebi.json` to a square picture in `web/`, such as `web/icon.svg`. Use an SVG, or a PNG of 180 px. Keep it at most 64 KiB. Link the same file from the page: `<link rel="icon" href="icon.svg">`. The Apps list and the tab of the page show this picture. A favicon that only the page links does not show in the Apps list. `trebi app new` writes a first icon; change it to a picture that fits the app.
+Set `schema` to `trebi-app/1` and `kind` to `app` in `trebi.json`. Set `runtime` to `{"deno": {}}` or to `{"uv": {"python": "3.12"}}`. Name the script of each tool and of the service as the reference of the runtime says. Declare each connection operation, the `ask` capability, and each secret that the app uses. Declare nothing that the app does not use. Use the narrowest `access`. Each new capability, secret, or wider access waits for a person. Set `icon` in `trebi.json` to a square picture in `web/`, such as `web/icon.svg`. Use an SVG, or a PNG of 180 px. Keep it at most 64 KiB. The Apps list shows this picture. `trebi app new` writes a first icon; change it to a picture that fits the app. Do not link it from the page with `rel="icon"`: the browser tab shows the icon of the look (section 6a).
+
+## 6a. Look
+
+Each app has a look: a color, an icon, a short name, and a theme. Write it in the `design` block of `trebi.json` when you make the app.
+
+```json
+"design": {"color": "blue", "icon": "car", "short_name": "Car care", "theme": "auto"}
+```
+
+- Pick the look from the description of the app. Use the icon that shows the main thing of the app. Use a color that fits the subject. Do not use red for an app that is not about alerts or health, because red looks like an error.
+- Use a color name from `trebi app design-options`. Use a custom `#rrggbb` color only when the person asks for it. Trebi refuses a custom color that is too light or too dark for buttons.
+- Use a short name of 1 to 12 characters. It shows under the icon on the Home Screen of a phone.
+- Use `theme: auto` unless the person asks for a light or a dark app.
+- Trebi makes the browser tab icon, the Home Screen icons, and the web app description from the look. Do not add a favicon, an `apple-touch-icon`, or a `manifest.webmanifest` to the bundle. Do not set `--t-primary` in your CSS.
+- After the save, tell the person the look in one sentence, and offer a change. Example: "I gave Car care a blue car icon. Do you want another color or icon?"
+- When the person asks for another look, use `app.design_set` (or `trebi app design <app> --color … --icon …`). Do not save a new version for a change of the look only. A look that the person set wins over the `design` block.
+
+| App | Icon | Color |
+| --- | --- | --- |
+| Car care, vehicle service | `car` | `blue` |
+| Garden, plants | `leaf` or `sprout` | `green` |
+| Finance, budget | `wallet` | `teal` |
+| To-do list | `list-todo` | `indigo` |
+| Reminders | `bell` | `amber` |
+| Appointments | `calendar-check` | `purple` |
+| Recipes, meals | `chef-hat` | `orange` |
+| Health, medicine | `heart-pulse` | `rose` |
+| Reading, books | `book-open` | `sky` |
+| Travel | `plane` | `sky` |
+| Home, house | `house` | `slate` |
+| Pets | `paw-print` | `amber` |
+| Fitness | `dumbbell` | `lime` |
+
+A service that serves its own HTML adds these tags to its `<head>`. Make each path relative to the app base. `trebi app design <app> --json` gives the color in `design.light.primary`.
+
+```html
+<link rel="icon" href="_trebi/icon.svg" type="image/svg+xml">
+<link rel="icon" href="_trebi/icon-32.png" sizes="32x32">
+<link rel="apple-touch-icon" href="_trebi/apple-touch-icon.png">
+<link rel="manifest" href="_trebi/manifest.webmanifest">
+<meta name="theme-color" content="<color>">
+<meta name="apple-mobile-web-app-title" content="<short name>">
+<link rel="stylesheet" href="_trebi/design.css">
+```
 
 ## 7. The Trebi package
 

@@ -31,6 +31,8 @@ var frameworkRules = []struct {
 	{"start", []string{"trebi app new <name>", "--runtime uv", "--service", "trebi app pull <name>", "./<name>", "@<version>"}},
 	{"the reference of the runtime", []string{"`deno.md`", "`python.md`"}},
 	{"manifest", []string{"trebi-app/1", `{"deno": {}}`, "`ask`", "narrowest `access`", "`icon`", "64 KiB", `rel="icon"`}},
+	{"look", []string{"`design` block", "`trebi app design-options`", "1 to 12 characters", "`theme: auto`", "`app.design_set`", "`apple-touch-icon`",
+		"`--t-primary`", "offer a change", "_trebi/design.css"}},
 	{"the Trebi package", []string{"Do not edit `trebi-app/`", "trebi app upgrade <dir>"}},
 	{"the sandbox of a Deno app", []string{"`TMPDIR`", "only on its port", "declared secrets", "native code", "call the internet", "`deno.lock` fails"}},
 	{"data", []string{"TREBI_APP_DB", "WAL", "JSON files", "TREBI_APP_DATA"}},
@@ -109,6 +111,28 @@ func TestFrameworkSkillText(t *testing.T) {
 		for _, phrase := range tc.phrases {
 			if !strings.Contains(sections[i], phrase) {
 				t.Errorf("the rule %q does not hold %q", tc.rule, phrase)
+			}
+		}
+	}
+}
+
+// TestFrameworkSkillMentionsDesign proves that the skill has the Look section, and that the kit has each icon and color of its examples.
+func TestFrameworkSkillMentionsDesign(t *testing.T) {
+	t.Parallel()
+	_, look, ok := strings.Cut(frameworkFile(t, "SKILL.md", nil), ". Look\n")
+	look, _, _ = strings.Cut(look, "\n## ")
+	rows := regexp.MustCompile("(?m)^\\| [^|`]+ \\| (`.+`) \\| `(.+)` \\|$").FindAllStringSubmatch(look, -1)
+	if !ok || len(rows) != 13 {
+		t.Fatalf("the Look section has %d examples, want 13", len(rows))
+	}
+	kit := apps.DefaultDesignKit()
+	for _, row := range rows {
+		if _, _, err := kit.Color(row[2]); err != nil {
+			t.Error(err)
+		}
+		for _, icon := range regexp.MustCompile("`([a-z-]+)`").FindAllStringSubmatch(row[1], -1) {
+			if _, ok := kit.Glyph(icon[1]); !ok {
+				t.Errorf("unknown icon %q", icon[1])
 			}
 		}
 	}

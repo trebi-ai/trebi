@@ -85,6 +85,9 @@ func appCommand(run toolRunner, tools exactTools, browser func() (apps.Inspector
 					&cli.BoolFlag{Name: "service", Usage: "the short form of --level service"},
 					&cli.BoolFlag{Name: "chat", Usage: "add a chat about the records; only for the level records"},
 					&cli.StringFlag{Name: "runtime", Usage: "for code and service: deno (TypeScript, the default) or uv (Python, for the Python data libraries)"},
+					&cli.StringFlag{Name: "color", Usage: "the color of the app: a color name, or #rrggbb"},
+					&cli.StringFlag{Name: "icon", Usage: "the icon name of the app"},
+					&cli.StringFlag{Name: "short-name", Usage: "the name under the Home Screen icon, at most 12 characters"},
 					jsonFlag(),
 				},
 				Action: func(ctx context.Context, c *cli.Command) error { return runAppNew(ctx, c, tools) },
@@ -1065,7 +1068,7 @@ type appNewReply struct {
 // runAppNew is `trebi app new`. The command needs no daemon. It writes the files of a new app into a folder, and the runtime of an app with code makes its lock file there. With no --title, the title comes from the name. The command prints the files and the next steps. --json prints the files as JSON.
 func runAppNew(ctx context.Context, c *cli.Command, tools exactTools) error {
 	if c.Args().Len() != 1 {
-		return errors.New("usage: trebi app new <name> [--dir DIR] [--title TITLE] [--description TEXT] [--level records|code|service] [--service] [--chat] [--runtime deno|uv] [--json]")
+		return errors.New("usage: trebi app new <name> [--dir DIR] [--title TITLE] [--description TEXT] [--level records|code|service] [--service] [--chat] [--runtime deno|uv] [--color COLOR] [--icon ICON] [--short-name NAME] [--json]")
 	}
 	level := apps.ScaffoldLevel(c.String("level"))
 	if c.Bool("service") {
@@ -1075,7 +1078,8 @@ func runAppNew(ctx context.Context, c *cli.Command, tools exactTools) error {
 		level = apps.ScaffoldService
 	}
 	o := apps.ScaffoldOpts{Name: c.Args().First(), Description: c.String("description"), Level: level,
-		Runtime: apps.RuntimeKind(c.String("runtime")), Chat: c.Bool("chat")}
+		Runtime: apps.RuntimeKind(c.String("runtime")), Chat: c.Bool("chat"),
+		Color: c.String("color"), Icon: c.String("icon"), ShortName: c.String("short-name")}
 	if level != apps.ScaffoldRecords {
 		o.Runtime = cmp.Or(o.Runtime, apps.RuntimeDeno)
 	}

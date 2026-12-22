@@ -39,6 +39,10 @@ type ScaffoldOpts struct {
 	Level       ScaffoldLevel // empty is ScaffoldRecords
 	Runtime     RuntimeKind   // empty is RuntimeDeno; a records app has none
 	Chat        bool          // adds a chat; only a records app
+	// The look of the app. An empty field takes the default.
+	Color     string
+	Icon      string
+	ShortName string
 }
 
 // scaffoldFile is one file of a new app: its path in the folder, and its text.
@@ -106,6 +110,10 @@ func (s *Scaffold) Write(ctx context.Context, dir string, o ScaffoldOpts) ([]str
 	if o.Level != ScaffoldRecords {
 		o.Runtime = o.runtime()
 	}
+	kit := DefaultDesignKit()
+	o.Color = cmp.Or(o.Color, kit.accent)
+	o.Icon = cmp.Or(o.Icon, defaultGlyph)
+	o.ShortName = cmp.Or(o.ShortName, shortTitle(o.Title))
 	files, err := o.render()
 	if err != nil {
 		return nil, err
