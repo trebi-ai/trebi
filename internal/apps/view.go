@@ -101,6 +101,8 @@ type View struct {
 
 	// Records is set for an app with record types.
 	Records *RecordsView `json:"records,omitempty"`
+
+	Schedules []ScheduleView `json:"schedules,omitempty"`
 }
 
 // NetworkState is the state of the private network for the apps.
@@ -451,6 +453,9 @@ func (s *Service) view(ctx context.Context, a artifacts.Artifact, row App, set D
 	}
 	if s.records != nil && m.HasRecords() {
 		v.Records = s.records.view(ctx, row)
+	}
+	if v.Schedules, err = s.scheduleViews(ctx, row); err != nil {
+		return View{}, err
 	}
 	return v, nil
 }

@@ -32,6 +32,7 @@ type Command struct {
 	Dir       string
 	Env       []string
 	Stdin     io.Reader
+	Stdout    io.Writer     // set: Run sends stdout here, and returns stderr only
 	WaitDelay time.Duration // zero means 2s
 }
 
@@ -69,6 +70,9 @@ func (c Command) Run(ctx context.Context, max int) ([]byte, error) {
 	out := &capped{max: max}
 	cmd.Stdout = out
 	cmd.Stderr = out
+	if c.Stdout != nil {
+		cmd.Stdout = c.Stdout
+	}
 	err = cmd.Run()
 	return out.buf.Bytes(), err
 }

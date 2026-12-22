@@ -62,6 +62,7 @@ type GroupSpec struct {
 var groupCatalog = []GroupSpec{ //nolint:gochecknoglobals // static table, never mutated
 	{GroupFailures, "Failures", "A run fails, stops, or cannot send a message.", []KindSpec{
 		plainKind("run_failed", "A run fails"),
+		plainKind("app_schedule_failed", "A schedule of an app fails"),
 		plainKind("resume_exhausted", "A run cannot continue after a restart"),
 		plainKind("run_stuck", "A run takes much longer than usual"),
 		plainKind("job_stalled", "A job's last runs do not finish"),

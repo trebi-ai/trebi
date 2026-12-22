@@ -94,6 +94,11 @@ func (a AppRef) ToolLaunch(tool, workDir string) HTTPRequest {
 	return r
 }
 
+// ScheduleRun builds POST /v1/apps/{id}/schedules/{name}/run.
+func (a AppRef) ScheduleRun(name string) HTTPRequest {
+	return a.post("/schedules/" + url.PathEscape(name) + "/run")
+}
+
 // ToolEndBody is the body of POST /v1/apps/{id}/tools/{tool}/end: the end of a tool run, as the CLI of the run reports it. Activities are the notes of the tool.
 type ToolEndBody struct {
 	LaunchID   string   `json:"launch_id"`

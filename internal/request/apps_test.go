@@ -22,6 +22,7 @@ func TestBuildAppRequests(t *testing.T) {
 		{"tool end", "POST", "/v1/apps/art_01ABC/tools/designs/end", `{"launch_id":"01A","exit_code":1,"duration_ms":2000,"activities":["Added a chair"]}`, func() HTTPRequest {
 			return id.ToolEnd("designs", ToolEndBody{LaunchID: "01A", ExitCode: 1, DurationMS: 2000, Activities: []string{"Added a chair"}})
 		}},
+		{"schedule run", "POST", "/v1/apps/art_01ABC/schedules/morning/run", "", func() HTTPRequest { return id.ScheduleRun("morning") }},
 		{"tool end with no note", "POST", "/v1/apps/art_01ABC/tools/designs/end", `{"launch_id":"01A","exit_code":0,"duration_ms":0}`, func() HTTPRequest {
 			return id.ToolEnd("designs", ToolEndBody{LaunchID: "01A"})
 		}},

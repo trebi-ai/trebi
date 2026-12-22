@@ -121,6 +121,17 @@ func appCommand(run toolRunner, tools exactTools) *cli.Command { //nolint:funlen
 				Action:          func(ctx context.Context, c *cli.Command) error { return runAppTool(ctx, c, run) },
 			},
 			{
+				Name:  "schedule",
+				Usage: "run a schedule of an app",
+				Commands: []*cli.Command{{
+					Name:      "run",
+					ArgsUsage: "<app> <name>",
+					Usage:     "run one schedule of an app now, to test it",
+					Flags:     []cli.Flag{ws()},
+					Action:    runAppScheduleRun,
+				}},
+			},
+			{
 				Name:      "agents",
 				ArgsUsage: "<app>",
 				Usage:     "show the agents that use an app; --add and --remove change that list, and the owner agent always stays; a person and the assistant can change it, a run cannot",
@@ -887,6 +898,27 @@ func appRef(c *cli.Command, usage string) (request.AppRef, error) {
 		return a, fmt.Errorf("%q is the name of another view of the apps. An app with that name is reachable only by the id of its artifact: trebi app show <id>, or trebi app ls", a.Ref)
 	}
 	return a, nil
+}
+
+// runAppScheduleRun is `trebi app schedule run`.
+func runAppScheduleRun(_ context.Context, c *cli.Command) error {
+	a, err := appRef(c, "schedule run <app> <name>")
+	if err != nil {
+		return err
+	}
+	name := c.Args().Get(1)
+	if name == "" {
+		return errors.New("usage: trebi app schedule run <app> <name>")
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	if err := client.DoHTTP(a.ScheduleRun(name), nil); err != nil {
+		return err
+	}
+	fmt.Fprintf(outWriter(c), "Started %s\n", name)
+	return nil
 }
 
 // runAppList is `trebi app ls`.
@@ -1705,6 +1737,16 @@ func printApp(w io.Writer, v apps.View) {
 			fmt.Fprintf(w, ", port %d", s.Port)
 		}
 		fmt.Fprintf(w, ", restarts %d\n", s.Restarts)
+	}
+	for _, s := range v.Schedules {
+		fmt.Fprintf(w, "schedule: %s: %s", s.Name, s.When)
+		if s.NextDueAt != "" {
+			fmt.Fprintf(w, ", next %s", s.NextDueAt)
+		}
+		if s.LastResult != "" {
+			fmt.Fprintf(w, ", last %s", s.LastResult)
+		}
+		fmt.Fprintln(w)
 	}
 	if v.Skill != "" {
 		fmt.Fprintf(w, "skill: %s\n", v.Skill)

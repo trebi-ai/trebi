@@ -49,6 +49,8 @@ type Manifest struct {
 	Secrets      []string     `json:"secrets,omitempty"`
 	Records      records.Spec `json:"records,omitzero"`
 	Views        []ViewSpec   `json:"views,omitempty"`
+	// Schedules says when Trebi runs a tool or calls the service.
+	Schedules []ScheduleSpec `json:"schedules,omitempty"`
 
 	// skillNamed is true when the manifest sets skill. The default hides it else.
 	skillNamed bool
@@ -486,6 +488,7 @@ func (m Manifest) check(kit *DesignKit) []core.FieldError {
 	errs = append(errs, m.checkService()...)
 	errs = append(errs, m.checkData()...)
 	errs = append(errs, m.checkRoutes()...)
+	errs = append(errs, m.checkSchedules()...)
 	if chat := m.Capabilities.Chat; chat != nil {
 		errs = append(errs, chat.check(m.HasRecords())...)
 	}
