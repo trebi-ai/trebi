@@ -10,7 +10,6 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -222,7 +221,54 @@ func (m *Migrator) Check(ctx context.Context, path string) error {
 	return checkDrift(ctx, db, s)
 }
 
-// Apply changes the tables of the file at path to next, in one transaction. A destructive plan needs allowDestructive, and a copy of the file is made first. Errors: ErrDestructive, *SpecError, *DriftError, *TableTakenError, *RequiredError.
+// Mismatch is a type or a field of an old description that the tables do not hold. Field is empty for a type.
+type Mismatch struct{ Type, Field, Message string }
+
+// String is the line for a person.
+func (m Mismatch) String() string {
+	if m.Field == "" {
+		return "The type " + m.Type + " " + m.Message
+	}
+	return "The field " + m.Field + " of " + m.Type + " " + m.Message
+}
+
+// RestoreFits lists what old names that the tables of applied do not hold in the same form. A column that old does not name passes: its code ignores it.
+func RestoreFits(applied, old Spec) []Mismatch {
+	var out []Mismatch
+	for _, t := range old.Types() {
+		have, ok := applied.Type(t.Name)
+		if !ok {
+			out = append(out, Mismatch{Type: t.Name, Message: "is not in the data"})
+			continue
+		}
+		for _, f := range t.Fields {
+			switch h, ok := have.Field(f.Name); {
+			case !ok:
+				out = append(out, Mismatch{t.Name, f.Name, "is not in the data"})
+			case h.Type != f.Type || h.To != f.To:
+				out = append(out, Mismatch{t.Name, f.Name, "is now " + string(h.Type) + ", and this version reads " + string(f.Type)})
+			}
+		}
+	}
+	return out
+}
+
+// WentBack reports whether the file had the description next before, and its tables still hold each field of it. Such a version runs on the tables as they are.
+func (m *Migrator) WentBack(ctx context.Context, path string, next Spec) (bool, error) {
+	db, err := openRead(path)
+	if db == nil || err != nil {
+		return false, err
+	}
+	defer db.Close()
+	now, _, err := applied(ctx, db)
+	if err != nil || now.Hash() == next.Hash() || len(RestoreFits(now, next)) > 0 {
+		return false, err
+	}
+	found, err := names(ctx, db, `SELECT to_hash FROM _trebi_migrations WHERE to_hash=?`, next.Hash())
+	return len(found) > 0, err
+}
+
+// Apply changes the tables of the file at path to next, in one transaction. A destructive plan needs allowDestructive. The caller copies the file first. Errors: ErrDestructive, *SpecError, *DriftError, *TableTakenError, *RequiredError.
 func (m *Migrator) Apply(ctx context.Context, path string, next Spec, appVersion int, allowDestructive bool) (Plan, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -248,16 +294,6 @@ func (m *Migrator) Apply(ctx context.Context, path string, next Spec, appVersion
 		return plan, err
 	}
 	defer conn.Close()
-	if plan.Destructive {
-		copyPath, err := copyName(path, appVersion)
-		if err != nil {
-			return plan, err
-		}
-		if _, err := conn.ExecContext(ctx, `VACUUM INTO ?`, copyPath); err != nil {
-			return plan, fmt.Errorf("copy the file before the change: %w", err)
-		}
-		m.log.DebugContext(ctx, "records copy", "path", copyPath)
-	}
 	// A rebuild drops a table that links name. The pragma has no effect inside a transaction.
 	if _, err := conn.ExecContext(ctx, `PRAGMA foreign_keys=OFF`); err != nil {
 		return plan, err
@@ -623,26 +659,6 @@ func openRead(path string) (*sql.DB, error) {
 		return nil, err
 	}
 	return sql.Open("sqlite", "file:"+path+"?mode=ro&_pragma=busy_timeout(5000)")
-}
-
-// copyName is a free name for the copy of the file before the change to version n.
-func copyName(path string, n int) (string, error) {
-	dir := filepath.Join(filepath.Dir(path), ".trebi")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", err
-	}
-	if fi, err := os.Lstat(dir); err != nil || !fi.IsDir() {
-		return "", cmp.Or(err, errLinked)
-	}
-	name := filepath.Join(dir, "before-v"+strconv.Itoa(n)+".db")
-	for i := 2; ; i++ {
-		if _, err := os.Lstat(name); errors.Is(err, fs.ErrNotExist) {
-			return name, nil
-		} else if err != nil {
-			return "", err
-		}
-		name = filepath.Join(dir, fmt.Sprintf("before-v%d-%d.db", n, i))
-	}
 }
 
 // names reads a result of one text column.

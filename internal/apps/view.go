@@ -1,6 +1,7 @@
 package apps
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"database/sql"
@@ -8,13 +9,18 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/oklog/ulid/v2"
+
+	"github.com/trebi-ai/trebi/internal/apps/records"
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/home"
 )
@@ -198,8 +204,20 @@ func (s *Service) Logs(ctx context.Context, id string, q LogQuery) ([]LogLine, s
 	return s.applog.Read(ctx, id, q)
 }
 
-// Restore saves the files of version n as a new version of the app, with the note "Back to version n". The data folder does not change. The save runs the hooks of any save: the stage, the row, and the activate. Errors: artifacts.ErrNotFound when the app or the version is not there; *artifacts.InvalidError on the field version when n is the newest version or is below 1; the errors of the save.
-func (s *Service) Restore(ctx context.Context, id string, n int, origin artifacts.Origin) (View, error) {
+// RestoreOpts changes a restore of a version. Force skips the check on the current data.
+type RestoreOpts struct{ Force bool }
+
+// RestoreCheckError is an old version that fails the check on a copy of the current data.
+type RestoreCheckError struct{ Report CheckReport }
+
+// Error names the step.
+func (e *RestoreCheckError) Error() string {
+	failed, _ := e.Report.Failed()
+	return fmt.Sprintf("this version does not work with the data that the app has now: the %s step failed", failed.Step)
+}
+
+// Restore saves the files of version n as a new version of the app, with the note "Back to version n". The data folder does not change. Before the save, it checks the version on a copy of the data (*RestoreCheckError, unless o.Force) and takes a restore point. The save runs the hooks of any save: the stage, the row, and the activate. Errors: artifacts.ErrNotFound when the app or the version is not there; *artifacts.InvalidError on the field version when n is the newest version or is below 1; the errors of the save.
+func (s *Service) Restore(ctx context.Context, id string, n int, origin artifacts.Origin, o RestoreOpts) (View, error) {
 	row, err := s.Get(ctx, id)
 	if err != nil {
 		return View{}, err
@@ -218,12 +236,64 @@ func (s *Service) Restore(ctx context.Context, id string, n int, origin artifact
 	if err != nil {
 		return View{}, err
 	}
+	if !o.Force {
+		if err := s.restoreCheck(ctx, row, files); err != nil {
+			return View{}, err
+		}
+	}
+	if s.points != nil {
+		if _, err := s.points.Take(ctx, row, PointRestore); err != nil {
+			return View{}, err
+		}
+	}
 	latest := a.LatestVersion
 	if _, err := s.files.Put(ctx, artifacts.PutOpts{Workspace: row.Workspace, ArtifactID: id, Mode: artifacts.SaveReplace,
 		Files: files, Note: fmt.Sprintf("Back to version %d", n), Origin: origin, Base: &latest, NewVersion: true}); err != nil {
 		return View{}, err
 	}
 	return s.View(ctx, id)
+}
+
+// restoreCheck installs the files of an old version in a temporary folder and checks them on a copy of the data of row. With no database or no checker, it checks nothing: the save has its own check.
+func (s *Service) restoreCheck(ctx context.Context, row App, files []artifacts.FileInput) error {
+	db := row.Manifest.recordsPath(row.ArtifactID)
+	if fi, err := os.Stat(db); s.checker == nil || errors.Is(err, fs.ErrNotExist) || (err == nil && fi.IsDir()) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	data := map[string][]byte{}
+	for _, f := range files {
+		data[f.Path] = f.Data
+	}
+	m, errs := ParseManifest(data[artifacts.ManifestPath])
+	if len(errs) > 0 {
+		return &artifacts.InvalidError{Fields: errs}
+	}
+	tmp := home.AppStagingDir(strings.ToLower(ulid.Make().String()))
+	defer func() { _ = os.RemoveAll(tmp) }() // a temporary folder
+	dir, seed := filepath.Join(tmp, "app"), filepath.Join(tmp, "data.db")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	if err := records.Copy(ctx, db, seed); err != nil {
+		return err
+	}
+	open := func(p string) (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(data[p])), nil }
+	if err := unpack(dir, slices.Collect(maps.Keys(data)), open); err != nil {
+		return err
+	}
+	if m.HasCode() {
+		if out, err := s.install(ctx, dir, m); err != nil {
+			return invalidInstall(s.failure(string(m.RuntimeKind()), out, err))
+		}
+	}
+	_, err := s.checker.Check(ctx, dir, row.Name, m, CheckRun{SeedDB: seed})
+	var failed *CheckError
+	if errors.As(err, &failed) {
+		return &RestoreCheckError{Report: failed.Report}
+	}
+	return err
 }
 
 // Rename changes the name of an app: its address, its skill, and its tool

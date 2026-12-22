@@ -91,6 +91,20 @@ func (p *Pool) Close(path string) {
 	})
 }
 
+// Replace closes the handle of path and runs swap, which can replace the file. No Open passes until swap ends.
+func (p *Pool) Replace(path string, swap func() error) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err := checkLinks(path); err != nil {
+		return err
+	}
+	if h := p.dbs[path]; h != nil {
+		_ = h.db.Close()
+		delete(p.dbs, path)
+	}
+	return swap()
+}
+
 // CloseAll closes each handle.
 func (p *Pool) CloseAll() {
 	p.closeIf(func(string, *pooled) bool { return true })

@@ -1316,7 +1316,7 @@ func TestSupervisorProbe(t *testing.T) {
 	dir := t.TempDir()
 	// A supervisor with only the uv runtime can probe: no store, no secret, and no token.
 	sup := NewSupervisor(nil, nil, r.apps.tc, nil, nil, testSupOptions())
-	out, err := sup.Probe(r.ctx, dir, a)
+	out, err := sup.Probe(r.ctx, dir, a, "")
 	if err != nil {
 		t.Fatalf("the probe of a healthy service: %v\n%s", err, out)
 	}
@@ -1342,12 +1342,12 @@ func TestSupervisorProbe(t *testing.T) {
 
 	// A service that crashes gives ErrAppCrashed, and the error holds its output.
 	r.uv.mode(modeCrash)
-	out, err = sup.Probe(r.ctx, dir, a)
+	out, err = sup.Probe(r.ctx, dir, a, "")
 	if !errors.Is(err, ErrAppCrashed) || !strings.Contains(err.Error(), "crashes on purpose") || !strings.Contains(string(out), "status 2") {
 		t.Fatalf("the probe of a crash: %v\n%s", err, out)
 	}
 	// An app with no service has nothing to probe.
-	if _, err := sup.Probe(r.ctx, dir, App{Name: "notes"}); !errors.Is(err, ErrNoService) {
+	if _, err := sup.Probe(r.ctx, dir, App{Name: "notes"}, ""); !errors.Is(err, ErrNoService) {
 		t.Fatalf("the probe of an app with no service: %v, want ErrNoService", err)
 	}
 }
@@ -1637,7 +1637,7 @@ func TestProbeDenoCheckMode(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.Manifest.Capabilities.Ask = true
-	if out, err := r.sup.Probe(r.ctx, home.AppVersionDir(id, 1), a); err != nil {
+	if out, err := r.sup.Probe(r.ctx, home.AppVersionDir(id, 1), a, ""); err != nil {
 		t.Fatalf("the probe: %v\n%s", err, out)
 	}
 	calls := f.calls(t, "run")

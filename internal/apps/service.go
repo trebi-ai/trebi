@@ -78,6 +78,7 @@ type Service struct {
 	checker   *Checker       // nil: a save has no check
 	approvals *Approvals     // nil: a save asks no question, and a view carries no approval
 	records   *Records       // nil: a save changes no table
+	points    *Points        // nil: no restore points
 	agents    agentDirectory // nil: a view names no agent, a run gets no app, and no list can be set
 	opts      Options
 	log       *slog.Logger
@@ -155,6 +156,15 @@ func (s *Service) WithApprovals(a *Approvals) *Service {
 // WithRecords wires the records of the apps. A save then changes the tables of an app, and a delete closes them.
 func (s *Service) WithRecords(r *Records) *Service {
 	s.records = r
+	return s
+}
+
+// Points gives the restore points of the apps, or nil.
+func (s *Service) Points() *Points { return s.points }
+
+// WithPoints wires the restore points of the apps.
+func (s *Service) WithPoints(p *Points) *Service {
+	s.points = p
 	return s
 }
 
@@ -333,6 +343,9 @@ func (s *Service) Activate(ctx context.Context, st artifacts.AppStage, a artifac
 		s.log.ErrorContext(ctx, "app data folder", "artifact_id", a.ID, "err", err)
 	}
 	installErr := ""
+	if st.HasCode && s.points != nil {
+		s.points.beforeVersion(ctx, a.ID, st.Dir)
+	}
 	if st.HasCode {
 		installErr = s.place(ctx, st, a.ID, v.N)
 	}

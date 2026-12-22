@@ -128,7 +128,7 @@ type Supervisor struct {
 	// mu guards each field below it. A lock order exists in two places only: reserve and initial hold the mu of a proc and then take mu (heldWorkspace).
 	mu       sync.Mutex
 	procs    map[string]*proc
-	held     map[string]bool // the workspaces of a move in progress: no service of their apps starts
+	held     map[string]bool // the workspaces of a move and the apps of a restore in progress: their services do not start
 	localURL string
 	urlSet   chan struct{} // SetLocalURL closes it; nil after that
 	// runCtx is the lifetime of the daemon. Each run loop derives from it.
@@ -552,6 +552,22 @@ func (s *Supervisor) Hold(ctx context.Context, workspaceID string, list []App) {
 	}
 }
 
+// HoldApp stops the service of one app, and it does not start until release.
+func (s *Supervisor) HoldApp(ctx context.Context, artifactID string) (func(), error) {
+	a, err := s.apps.Get(ctx, artifactID)
+	if err != nil {
+		return nil, err
+	}
+	s.Hold(ctx, artifactID, []App{a})
+	return func() {
+		end := context.WithoutCancel(ctx)
+		if fresh, err := s.apps.Get(end, artifactID); err == nil {
+			a = fresh
+		}
+		s.EndHold(end, artifactID, []App{a})
+	}, nil
+}
+
 // EndHold ends a hold. list holds the apps of the workspace as they are now.
 // Each service gets its record again, and each service with start always
 // that is not stopped starts.
@@ -661,7 +677,7 @@ func (s *Supervisor) Env(ctx context.Context, a App, o EnvOpts) ([]string, map[s
 }
 
 // Probe is the health step of a check: it starts the service of a in dir with a temporary data folder, waits for its health answer, stops the group, and returns the start of its output. A probe needs no approval, no store, no secret, and no token. a needs its name and its manifest only. Errors: ErrNoService, ErrAppCrashed (the error text holds the output), and the end of ctx.
-func (s *Supervisor) Probe(ctx context.Context, dir string, a App) ([]byte, error) {
+func (s *Supervisor) Probe(ctx context.Context, dir string, a App, seed string) ([]byte, error) {
 	if a.Manifest.Service == nil {
 		return nil, ErrNoService
 	}
@@ -682,9 +698,18 @@ func (s *Supervisor) Probe(ctx context.Context, dir string, a App) ([]byte, erro
 	if err != nil {
 		return nil, err
 	}
-	if a.Manifest.HasRecords() {
+	db := filepath.Join(data, a.Manifest.Data.Database)
+	switch {
+	case seed != "":
+		if err := os.MkdirAll(filepath.Dir(db), 0o700); err != nil {
+			return nil, err
+		}
+		if err := records.Copy(ctx, seed, db); err != nil {
+			return nil, err
+		}
+	case a.Manifest.HasRecords():
 		// The service finds its tables in the check as it does after a save.
-		if err := records.Prepare(ctx, filepath.Join(data, a.Manifest.Data.Database), a.Manifest.Records); err != nil {
+		if err := records.Prepare(ctx, db, a.Manifest.Records); err != nil {
 			return nil, err
 		}
 	}
@@ -1306,11 +1331,11 @@ func (s *Supervisor) stoppedOrIdle() bool {
 	return s.stopped || s.runCtx == nil
 }
 
-// heldWorkspace reports if a move holds the workspace of a: no service of its apps starts.
+// heldWorkspace reports if a move holds the workspace of a, or a restore holds a: the service does not start.
 func (s *Supervisor) heldWorkspace(a App) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.held[a.Workspace]
+	return s.held[a.Workspace] || s.held[a.ArtifactID]
 }
 
 // stopLoop moves the service to a state and gives the loop that must end. It gives nil when no loop runs.

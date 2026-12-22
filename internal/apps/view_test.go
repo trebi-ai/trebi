@@ -194,21 +194,21 @@ func TestServiceRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	var inv *artifacts.InvalidError
-	if _, err = s.apps.Restore(ctx, id, 3, user); !errors.As(err, &inv) || len(inv.Fields) != 1 || inv.Fields[0].Field != "version" {
+	if _, err = s.apps.Restore(ctx, id, 3, user, RestoreOpts{}); !errors.As(err, &inv) || len(inv.Fields) != 1 || inv.Fields[0].Field != "version" {
 		t.Fatalf("a restore of the newest version: %v, want an invalid version", err)
 	}
-	if _, err = s.apps.Restore(ctx, id, 0, user); !errors.As(err, &inv) || inv.Fields[0].Field != "version" {
+	if _, err = s.apps.Restore(ctx, id, 0, user, RestoreOpts{}); !errors.As(err, &inv) || inv.Fields[0].Field != "version" {
 		t.Fatalf("a restore of version 0: %v, want an invalid version", err)
 	}
-	if _, err = s.apps.Restore(ctx, id, 9, user); !errors.Is(err, artifacts.ErrNotFound) {
+	if _, err = s.apps.Restore(ctx, id, 9, user, RestoreOpts{}); !errors.Is(err, artifacts.ErrNotFound) {
 		t.Fatalf("a restore of a version that is not there: %v, want ErrNotFound", err)
 	}
-	if _, err = s.apps.Restore(ctx, "art_none", 1, user); !errors.Is(err, artifacts.ErrNotFound) {
+	if _, err = s.apps.Restore(ctx, "art_none", 1, user, RestoreOpts{}); !errors.Is(err, artifacts.ErrNotFound) {
 		t.Fatalf("a restore of an app that is not there: %v, want ErrNotFound", err)
 	}
 
 	// Version 3 is the open session of the same person. The restore still makes version 4.
-	v, err := s.apps.Restore(ctx, id, 1, user)
+	v, err := s.apps.Restore(ctx, id, 1, user, RestoreOpts{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -631,7 +631,7 @@ func TestServiceRestoreCheck(t *testing.T) {
 	s.withChecker()
 
 	// The old version does not come back: the save stops at its check, and nothing of the save stays.
-	_, err := s.apps.Restore(ctx, id, 1, user)
+	_, err := s.apps.Restore(ctx, id, 1, user, RestoreOpts{})
 	var chk *CheckError
 	if !errors.As(err, &chk) {
 		t.Fatalf("a restore of a version that fails the check: %v, want *CheckError", err)
@@ -648,7 +648,7 @@ func TestServiceRestoreCheck(t *testing.T) {
 
 	// The version that passes comes back, and its check runs first.
 	before := s.uvCalls(t, "lock", "--check")
-	view, err := s.apps.Restore(ctx, id, 2, user)
+	view, err := s.apps.Restore(ctx, id, 2, user, RestoreOpts{})
 	if err != nil || view.Version != 4 || view.InstallError != "" {
 		t.Fatalf("the restore of a version that passes the check: %+v %v", view, err)
 	}
@@ -758,7 +758,7 @@ func TestServiceRestoreApproval(t *testing.T) {
 	r.apps.WithApprovals(r.approvals)
 
 	// A run goes back to the first version: the private network was never allowed, so the restore asks.
-	view, err := r.apps.Restore(ctx, id, one, agentOrigin)
+	view, err := r.apps.Restore(ctx, id, one, agentOrigin, RestoreOpts{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -770,7 +770,7 @@ func TestServiceRestoreApproval(t *testing.T) {
 		t.Fatalf("the items after the restore of a run: %+v", items)
 	}
 	// A person goes back to the second version: no question, and the version is allowed.
-	view, err = r.apps.Restore(ctx, id, 2, userOrigin)
+	view, err = r.apps.Restore(ctx, id, 2, userOrigin, RestoreOpts{})
 	if err != nil {
 		t.Fatal(err)
 	}

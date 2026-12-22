@@ -281,7 +281,7 @@ func TestScaffoldPassesGateWithFakeUV(t *testing.T) {
 	// A tool app passes each step of uv, and its health step is skip.
 	dir, _ := scaffoldDir(t, scaffoldUV(newFakeUV(t)), scaffoldOpts(false))
 	c, _ := newChecker(t, CheckOptions{})
-	report, err := c.Check(context.Background(), dir, "designs", scaffoldManifest(t, dir))
+	report, err := c.Check(context.Background(), dir, "designs", scaffoldManifest(t, dir), CheckRun{})
 	if err != nil || !report.Passed {
 		t.Fatalf("the check of a new tool app: %v\n%s", err, reportText(report))
 	}
@@ -292,7 +292,7 @@ func TestScaffoldPassesGateWithFakeUV(t *testing.T) {
 	// A service app passes too: the helper service answers the health path of the scaffold.
 	dir, _ = scaffoldDir(t, scaffoldUV(newFakeUV(t)), scaffoldOpts(true))
 	c, f := newProbingChecker(t, CheckOptions{})
-	report, err = c.Check(context.Background(), dir, "designs", scaffoldManifest(t, dir))
+	report, err = c.Check(context.Background(), dir, "designs", scaffoldManifest(t, dir), CheckRun{})
 	if err != nil || !report.Passed {
 		t.Fatalf("the check of a new service app: %v\n%s", err, reportText(report))
 	}

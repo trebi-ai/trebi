@@ -25,6 +25,8 @@ const (
 	ActivityToolRun ActivityKind = "app.tool_run"
 	ActivityNote    ActivityKind = "app.activity"
 	ActivityRecord  ActivityKind = "app.record_written"
+
+	ActivityDataRestored ActivityKind = "app.data_restored"
 )
 
 // Activity is one row of the activity of an app.

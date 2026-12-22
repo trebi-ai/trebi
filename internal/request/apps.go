@@ -60,9 +60,24 @@ func (a AppRef) ApprovalDecide(allow bool) HTTPRequest {
 	return HTTPRequest{Method: "POST", Path: a.path("/approval/decide", nil), Body: map[string]any{"decision": decision}}
 }
 
-// Restore builds POST /v1/apps/{id}/restore with the version to go back to.
-func (a AppRef) Restore(version int) HTTPRequest {
-	return HTTPRequest{Method: "POST", Path: a.path("/restore", nil), Body: map[string]any{"version": version}}
+// Restore builds POST /v1/apps/{id}/restore with the version to go back to. force skips the check on the current data.
+func (a AppRef) Restore(version int, force, confirm bool) HTTPRequest {
+	body := map[string]any{"version": version}
+	if force {
+		body["force"] = true
+	}
+	return HTTPRequest{Method: "POST", Path: a.path("/restore", confirmQuery(confirm)), Body: body}
+}
+
+// PointsPath builds GET /v1/apps/{id}/points.
+func (a AppRef) PointsPath() string { return a.path("/points", nil) }
+
+// PointTake builds POST /v1/apps/{id}/points.
+func (a AppRef) PointTake() HTTPRequest { return a.post("/points") }
+
+// PointRestore builds POST /v1/apps/{id}/points/{point}/restore.
+func (a AppRef) PointRestore(point string, confirm bool) HTTPRequest {
+	return HTTPRequest{Method: "POST", Path: a.path("/points/"+url.PathEscape(point)+"/restore", confirmQuery(confirm))}
 }
 
 // Rename builds POST /v1/apps/{id}/rename with the new name of the app.
@@ -244,4 +259,12 @@ func BuildAppNetworkGetPath() string { return "/v1/apps/network" }
 // BuildAppNetworkSet builds PUT /v1/apps/network. mode is off or tailnet.
 func BuildAppNetworkSet(mode string) HTTPRequest {
 	return HTTPRequest{Method: "PUT", Path: "/v1/apps/network", Body: map[string]any{"mode": mode}}
+}
+
+// confirmQuery is the query that the confirm gate reads.
+func confirmQuery(confirm bool) map[string]string {
+	if confirm {
+		return map[string]string{"confirm": "1"}
+	}
+	return nil
 }

@@ -181,6 +181,9 @@ func AppDataDir(id string) string { return filepath.Join(AppDir(id), "data") }
 // AppChatDir is the empty working folder of the chat of one app.
 func AppChatDir(id string) string { return filepath.Join(AppDir(id), "chat") }
 
+// AppPointsDir holds the restore points of one app. Its service cannot write there.
+func AppPointsDir(id string) string { return filepath.Join(AppDir(id), "points") }
+
 // AppDesignDir holds the icon files of one look of an app.
 func AppDesignDir(id, hash string) string { return filepath.Join(AppDir(id), "design", hash) }
 

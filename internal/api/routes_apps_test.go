@@ -1519,6 +1519,45 @@ func TestAppRecordNeedsApproval(t *testing.T) {
 	}
 }
 
+func TestAppRestorePoints(t *testing.T) {
+	r := startAppRig(t)
+	r.apps.WithChecker(apps.NewChecker(apps.Toolchains{}, nil, apps.CheckOptions{}))
+	id, call := r.records(t)
+	if code, out := call("", "POST", "/car", map[string]any{"fields": map[string]any{"name": "Civic"}}); code != http.StatusCreated {
+		t.Fatalf("the add: %d %v", code, out)
+	}
+	base := r.base + "/v1/apps/" + id
+	code, pt, _ := doJSON(t, http.MethodPost, base+"/points", nil)
+	if code != http.StatusCreated || pt["reason"] != "person" {
+		t.Fatalf("the point: %d %v", code, pt)
+	}
+	if code, out, _ := doJSON(t, http.MethodGet, base+"/points", nil); code != http.StatusOK || len(rows(t, out)) != 1 {
+		t.Fatalf("the list: %d %v", code, out)
+	}
+	restore := base + "/points/" + pt["id"].(string) + "/restore"
+	code, out, _ := doJSON(t, http.MethodPost, restore, nil)
+	if details, _ := out["error"].(map[string]any)["details"].(map[string]any); code != http.StatusBadRequest || details["confirm_required"] != true {
+		t.Fatalf("no confirm: %d %v", code, out)
+	}
+	if code, out, _ := doJSON(t, http.MethodPost, restore+"?confirm=1", nil); code != http.StatusOK || out["before"] == nil {
+		t.Fatalf("the restore: %d %v", code, out)
+	}
+	if code, _, _ := doJSONHeaders(t, http.MethodPost, base+"/points", nil, map[string]string{tools.HeaderRunToken: r.run(t, "ops", "agent", "some-agent")}); code != http.StatusForbidden {
+		t.Fatalf("a run takes a point: %d", code)
+	}
+
+	// Version 2 drops cost: version 1 does not work with that data.
+	if code, body, _ := doJSON(t, http.MethodPost, r.base+"/v1/artifacts/"+id+"/versions/1/pin", nil); code != http.StatusOK {
+		t.Fatalf("the pin: %d %v", code, body)
+	}
+	drop := strings.Replace(appRecordsManifest, `,"cost":{"type":"money","currency":"BRL"}}`, `},"drop":["cost"]`, 1)
+	r.saveBody(t, map[string]any{"artifact_id": id, "base": 1, "files": appFileBody(appFiles(drop, false))})
+	code, out, _ = doJSON(t, http.MethodPost, base+"/restore", map[string]any{"version": 1})
+	if errCode(out) != "restore_check_failed" || code != http.StatusConflict || out["error"].(map[string]any)["details"].(map[string]any)["report"] == nil {
+		t.Fatalf("the refused restore: %d %v", code, out)
+	}
+}
+
 // appLaunch is the launch of a tool of an app, as a caller on this machine asks it.
 func appLaunch(t *testing.T, base, id, tool, token string) (int, map[string]any, http.Header) {
 	t.Helper()
@@ -1661,7 +1700,7 @@ func startAppRig(t *testing.T) *appRig {
 	srv.BindAppApprovals(r.appr)
 	pool := records.NewPool()
 	rec := apps.NewRecords(r.apps, pool)
-	r.apps.WithRecords(rec)
+	r.apps.WithRecords(rec).WithPoints(apps.NewPoints(r.apps, pool, r.sup))
 	r.appr.WithMigrations(rec)
 	srv.BindAppRecords(rec)
 	t.Cleanup(pool.CloseAll)

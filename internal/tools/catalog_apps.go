@@ -46,9 +46,18 @@ func appActions() map[string]Action {
 		}),
 		"network_set": appNetworkSetAction(),
 		"restore":     appRestoreAction(),
-		"rename":      appRenameAction(),
-		"agents_set":  appAgentsSetAction(),
-		"activity":    appActivityAction(),
+		"points": act("GET /v1/apps/{id}/points", one, func(in Input) (request.HTTPRequest, error) {
+			a, err := in.appRef()
+			if err != nil {
+				return request.HTTPRequest{}, err
+			}
+			return mcpGet(a.PointsPath()), nil
+		}),
+		"points_take":    act("POST /v1/apps/{id}/points", one, appControl(request.AppRef.PointTake)),
+		"points_restore": appPointRestoreAction(),
+		"rename":         appRenameAction(),
+		"agents_set":     appAgentsSetAction(),
+		"activity":       appActivityAction(),
 		"design_options": act("GET /v1/apps/design", Input{}, func(Input) (request.HTTPRequest, error) {
 			return request.DesignKit(), nil
 		}),
@@ -308,9 +317,31 @@ func appNetworkSetAction() Action {
 	})
 }
 
+// appPointRestoreAction puts the data of a restore point back.
+func appPointRestoreAction() Action {
+	sample := Input{"app": "designs", "workspace": "ws1", "point": "01ja2b3c4d5e6f7g8h9j0k1pnt", "confirm": true}
+	e := act("POST /v1/apps/{id}/points/{point}/restore", sample, func(in Input) (request.HTTPRequest, error) {
+		a, err := in.appRef()
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		point, err := in.reqStr("point")
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		confirm, err := in.flag("confirm")
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		return a.PointRestore(point, confirm), nil
+	})
+	e.Destructive = true
+	return e
+}
+
 // appRestoreAction saves the files of an old version as a new version.
 func appRestoreAction() Action {
-	return act("POST /v1/apps/{id}/restore", Input{"app": "designs", "workspace": "ws1", "version": float64(2)}, func(in Input) (request.HTTPRequest, error) {
+	return act("POST /v1/apps/{id}/restore", Input{"app": "designs", "workspace": "ws1", "version": float64(2), "force": true, "confirm": true}, func(in Input) (request.HTTPRequest, error) {
 		a, err := in.appRef()
 		if err != nil {
 			return request.HTTPRequest{}, err
@@ -322,7 +353,15 @@ func appRestoreAction() Action {
 		if !ok || n < 1 {
 			return request.HTTPRequest{}, fmt.Errorf("input field %q is required: the version to go back to, from 1", "version")
 		}
-		return a.Restore(n), nil
+		force, err := in.flag("force")
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		confirm, err := in.flag("confirm")
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		return a.Restore(n, force, confirm), nil
 	})
 }
 
