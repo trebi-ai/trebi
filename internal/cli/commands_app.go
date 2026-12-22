@@ -160,6 +160,27 @@ func appCommand(run toolRunner, deno appDeno) *cli.Command { //nolint:funlen // 
 			},
 			appLogsCommand(ws),
 			{
+				Name:      "design",
+				ArgsUsage: "<app>",
+				Usage:     "show the look of an app and where each part comes from; a flag changes that part, with no new version; an empty value goes back to the look of the app",
+				Flags: []cli.Flag{
+					ws(),
+					&cli.StringFlag{Name: "color", Usage: "a color name, or #rrggbb"},
+					&cli.StringFlag{Name: "icon", Usage: "an icon name"},
+					&cli.StringFlag{Name: "name", Usage: "the short name, at most 12 characters"},
+					&cli.StringFlag{Name: "theme", Usage: "auto, light, or dark"},
+					&cli.BoolFlag{Name: "reset", Usage: "go back to the look of the app"},
+					jsonFlag(),
+				},
+				Action: runAppDesign,
+			},
+			{
+				Name:   "design-options",
+				Usage:  "list the colors and the icons that a look can use",
+				Flags:  []cli.Flag{jsonFlag()},
+				Action: runAppDesignOptions,
+			},
+			{
 				Name:      "data",
 				ArgsUsage: "<app> [path]",
 				Usage:     "list the data folder of an app, or write one of its files to the output or to --out",
@@ -376,14 +397,14 @@ func appArg(c *cli.Command, usage string) (request.AppRef, error) {
 	return request.AppRef{Ref: c.Args().First(), Workspace: workspaceArg(c)}, nil
 }
 
-// appRef is appArg for the commands that reach one app by a route of its own: the name of the view of the private network reaches no app there, so they refuse it.
+// appRef is appArg for the commands that reach one app by a route of its own: the name of another view of the apps reaches no app there, so they refuse it.
 func appRef(c *cli.Command, usage string) (request.AppRef, error) {
 	a, err := appArg(c, usage)
 	if err != nil {
 		return a, err
 	}
 	if a.Reserved() {
-		return a, fmt.Errorf("%q is the view of the private network. An app with that name is reachable only by the id of its artifact: trebi app show <id>, or trebi app ls", a.Ref)
+		return a, fmt.Errorf("%q is the name of another view of the apps. An app with that name is reachable only by the id of its artifact: trebi app show <id>, or trebi app ls", a.Ref)
 	}
 	return a, nil
 }
@@ -963,6 +984,78 @@ func runAppRename(_ context.Context, c *cli.Command) error {
 		return encodeJSON(c, view)
 	}
 	fmt.Fprintf(outWriter(c), "%s is now %s: %s (version %d)\n", a.Ref, view.Name, view.URL, view.Version)
+	return nil
+}
+
+// runAppDesign is `trebi app design`. With no flag it shows the look.
+func runAppDesign(_ context.Context, c *cli.Command) error {
+	a, err := appRef(c, "design <app>")
+	if err != nil {
+		return err
+	}
+	var body request.DesignBody
+	change := false
+	for flag, to := range map[string]**string{"color": &body.Color, "icon": &body.Icon, "name": &body.ShortName, "theme": &body.Theme} {
+		if c.IsSet(flag) {
+			v := c.String(flag)
+			*to, change = &v, true
+		}
+	}
+	if change && c.Bool("reset") {
+		return errors.New("use --reset, or the flags of the look, not both")
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	var view apps.View
+	switch {
+	case c.Bool("reset"):
+		err = client.DoHTTP(a.DesignReset(), &view)
+	case change:
+		err = client.DoHTTP(a.DesignSet(body), &view)
+	default:
+		err = client.GetJSON(a.GetPath(), &view)
+	}
+	if err != nil {
+		return err
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, view)
+	}
+	d := view.Design
+	tbl := newTable(outWriter(c), []string{"Part", "Value", "From"})
+	tbl.AppendRows([]table.Row{
+		{"color", d.Color, d.Source.Color},
+		{"icon", d.Icon, d.Source.Icon},
+		{"name", d.ShortName, d.Source.ShortName},
+		{"theme", d.Theme, d.Source.Theme},
+	})
+	renderTable(tbl)
+	return nil
+}
+
+// runAppDesignOptions is `trebi app design-options`.
+func runAppDesignOptions(_ context.Context, c *cli.Command) error {
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	var body apps.DesignOptions
+	if err := client.DoHTTP(request.DesignKit(), &body); err != nil {
+		return err
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, body)
+	}
+	tbl := newTable(outWriter(c), []string{"Kind", "Name", "Label"})
+	for _, a := range body.Colors {
+		tbl.AppendRow(table.Row{"color", a.Name, a.Label})
+	}
+	for _, g := range body.Icons {
+		tbl.AppendRow(table.Row{"icon", g.Name, g.Label})
+	}
+	renderTable(tbl)
 	return nil
 }
 

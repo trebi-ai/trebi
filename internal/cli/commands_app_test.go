@@ -427,7 +427,7 @@ func TestAppCommandNames(t *testing.T) {
 			seen[name] = true
 		}
 	}
-	for _, name := range []string{"check", "new", "ls", "show", "tool", "agents", "pull", "start", "stop", "restart", "allow", "deny", "logs", "data", "network", "restore", "rename", "activity"} {
+	for _, name := range []string{"check", "new", "ls", "show", "tool", "agents", "pull", "start", "stop", "restart", "allow", "deny", "logs", "data", "network", "restore", "rename", "activity", "design", "design-options"} {
 		if !seen[name] {
 			t.Errorf("the app group has no command %q", name)
 		}
@@ -1209,4 +1209,31 @@ func appFileText(t *testing.T, path string) string {
 		t.Fatal(err)
 	}
 	return string(raw)
+}
+
+func TestAppDesignCLI(t *testing.T) {
+	s := newAppServer(t)
+	client := &APIClient{base: s.URL, httpClient: s.Client()}
+	for _, c := range []struct {
+		args []string
+		want [2]string
+	}{
+		{[]string{"app", "design", "designs"}, [2]string{"GET /v1/apps/designs", ""}},
+		{[]string{"app", "design", "designs", "--color", "blue", "--name", "", "--json"}, [2]string{"PUT /v1/apps/designs/design", `{"color":"blue","short_name":""}`}},
+		{[]string{"app", "design", "designs", "--reset"}, [2]string{"DELETE /v1/apps/designs/design", ""}},
+	} {
+		out, err := runCLI(t, client, c.args...)
+		if err != nil {
+			t.Fatalf("%v: %v %s", c.args, err, out)
+		}
+		if got := s.take(); !slices.Equal(got, [][2]string{c.want}) {
+			t.Fatalf("%v: the stand-in got %v", c.args, got)
+		}
+		if slices.Contains(c.args, "--json") {
+			var view apps.View
+			if json.Unmarshal([]byte(out), &view) != nil || view.ID != "art_1" {
+				t.Fatalf("--json: %s", out)
+			}
+		}
+	}
 }

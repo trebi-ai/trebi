@@ -406,6 +406,7 @@ func AllEvents() []EventMeta { //nolint:funlen // static data table
 		{Name: "app.opened", Bus: true, Log: true},
 		{Name: "app.tool_run", Bus: true, Log: true},
 		{Name: "app.activity", Bus: true, Log: true},
+		{Name: "app.design_changed", Bus: true, Log: true},
 		// The approval of an app rides the bus as a thin frame: the page of the app refetches its approval.
 		{Name: "app.approval_requested", Bus: true, Log: true},
 		{Name: "app.approval_decided", Bus: true, Log: true},

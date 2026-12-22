@@ -602,6 +602,9 @@ func (s *Server) BindArtifacts(a *artifacts.Service) {
 	}
 }
 
+// Charts is the renderer of the server, so that one wasm module also draws the app icons. It is nil with no elements library.
+func (s *Server) Charts() *chart.Renderer { return s.charts }
+
 // BindApps swaps in the daemon's apps service. The artifact delete names the app of an artifact.
 func (s *Server) BindApps(a *apps.Service) { bind(&s.apps, a) }
 

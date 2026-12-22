@@ -91,7 +91,7 @@ const (
 
 // viewKeys are the keys of the view of an app on the wire.
 var viewKeys = []string{ //nolint:gochecknoglobals // static list, never mutated
-	"access", "agents", "approval", "description", "icon", "id", "install_error", "level", "name", "network_url", "owner_id", "owner_kind", "owner_name",
+	"access", "agents", "approval", "description", "design", "icon", "id", "install_error", "level", "name", "network_url", "owner_id", "owner_kind", "owner_name",
 	"reason", "revision", "runtime", "service", "skill", "state", "title", "tools", "updated_at", "url", "version", "workspace",
 }
 
@@ -1628,4 +1628,35 @@ func appBridgeCall(t *testing.T, l *apps.Listener, target string, headers map[st
 		}
 	}
 	return w.Code, out
+}
+
+func TestAppDesignRoutes(t *testing.T) {
+	r := startAppRig(t)
+	id := r.save(t, "notes", appWithFile(appFiles(`{"schema":"trebi-app/1","kind":"app","title":"Notes","description":"Notes","entry":"web/index.html","design":{"color":"green"}}`, false), "web/index.html", "<h1>Notes</h1>"), nil)
+	code, kit, _ := doJSON(t, http.MethodGet, r.base+"/v1/apps/design", nil)
+	if code != http.StatusOK || len(kit["colors"].([]any)) != 13 || len(kit["icons"].([]any)) == 0 {
+		t.Fatalf("kit: %d", code)
+	}
+	url := r.base + "/v1/apps/" + id + "/design"
+	design := func(body map[string]any) map[string]any { return body["design"].(map[string]any) }
+	code, body, _ := doJSON(t, http.MethodPut, url, map[string]any{"color": "teal"})
+	if code != http.StatusOK || design(body)["color"] != "teal" {
+		t.Fatalf("set: %d %v", code, body)
+	}
+	code, body, _ = doJSON(t, http.MethodPut, url, map[string]any{"color": "#ffff00"})
+	if code != http.StatusUnprocessableEntity || fieldOf(t, body) != "color" {
+		t.Fatalf("bad color: %d %v", code, body)
+	}
+	code, body, _ = doJSON(t, http.MethodPut, url, map[string]any{"color": "red", "revision": 9})
+	if code != http.StatusPreconditionFailed {
+		t.Fatalf("stale: %d %v", code, body)
+	}
+	headers := map[string]string{tools.HeaderRunToken: r.run(t, "ops", "agent", "some-agent")}
+	if code, body, _ := doJSONHeaders(t, http.MethodPut, url, map[string]any{"icon": "leaf"}, headers); code != http.StatusOK {
+		t.Fatalf("run: %d %v", code, body)
+	}
+	code, body, _ = doJSON(t, http.MethodDelete, url, nil)
+	if code != http.StatusOK || design(body)["color"] != "green" || design(body)["revision"] != float64(0) {
+		t.Fatalf("reset: %d %v", code, body)
+	}
 }

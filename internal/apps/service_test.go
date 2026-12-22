@@ -1038,3 +1038,117 @@ func TestStageDenoInstall(t *testing.T) {
 		t.Fatalf("a failed install: %v", err)
 	}
 }
+
+func TestServiceSetDesign(t *testing.T) {
+	s := newAppServices(t, false, Options{})
+	ctx := context.Background()
+	v, err := saveApp(s, "ws1", "run-1", "notes", pageFiles())
+	if err != nil {
+		t.Fatal(err)
+	}
+	str := func(v string) *string { return &v }
+
+	d, err := s.apps.SetDesign(ctx, v.ArtifactID, DesignPatch{Color: str("teal")}, artifacts.OriginUser)
+	if err != nil || d.Color != "teal" || d.Source.Color != "person" || d.Revision != 1 {
+		t.Fatalf("set: %+v, err %v", d, err)
+	}
+	d, err = s.apps.SetDesign(ctx, v.ArtifactID, DesignPatch{Icon: str("leaf"), Revision: 1}, artifacts.OriginUser)
+	if err != nil || d.Color != "teal" || d.Icon != "leaf" || d.Revision != 2 {
+		t.Fatalf("second set: %+v, err %v", d, err)
+	}
+	view, err := s.apps.View(ctx, v.ArtifactID)
+	if err != nil || view.Design.Source.Color != "person" || view.Design.Revision != 2 {
+		t.Fatalf("view: %+v, err %v", view.Design, err)
+	}
+	var events int
+	if err := s.st.DB().QueryRow(`SELECT count(*) FROM event_log WHERE topic='app.design_changed' AND entity_id=?`, v.ArtifactID).Scan(&events); err != nil || events != 2 {
+		t.Fatalf("events %d, err %v", events, err)
+	}
+	if _, err := s.apps.SetDesign(ctx, v.ArtifactID, DesignPatch{Color: str("red"), Revision: 1}, artifacts.OriginUser); !errors.Is(err, artifacts.ErrConflict) {
+		t.Fatalf("stale revision: %v", err)
+	}
+	for _, c := range []struct {
+		field string
+		patch DesignPatch
+	}{
+		{"icon", DesignPatch{Icon: str("no-such-icon")}},
+		{"icon", DesignPatch{Icon: str("file:web/icon.svg")}},
+		{"color", DesignPatch{Color: str("#ffff00")}},
+		{"short_name", DesignPatch{ShortName: str("a name that is too long")}},
+	} {
+		var inv *artifacts.InvalidError
+		if _, err := s.apps.SetDesign(ctx, v.ArtifactID, c.patch, artifacts.OriginUser); !errors.As(err, &inv) || len(inv.Fields) != 1 || inv.Fields[0].Field != c.field {
+			t.Errorf("%s: %v", c.field, err)
+		}
+	}
+	d, err = s.apps.SetDesign(ctx, v.ArtifactID, DesignPatch{Color: str("")}, artifacts.OriginUser)
+	if err != nil || d.Source.Color != "default" || d.Icon != "leaf" {
+		t.Fatalf("clear: %+v, err %v", d, err)
+	}
+	if _, err := s.apps.SetDesign(ctx, "art_none", DesignPatch{}, artifacts.OriginUser); !errors.Is(err, artifacts.ErrNotFound) {
+		t.Fatalf("no app: %v", err)
+	}
+}
+
+func TestServiceDesignSurvivesSave(t *testing.T) {
+	s := newAppServices(t, false, Options{})
+	ctx := context.Background()
+	v, err := saveApp(s, "ws1", "run-1", "notes", pageFiles())
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf := "leaf"
+	if _, err := s.apps.SetDesign(ctx, v.ArtifactID, DesignPatch{Icon: &leaf}, artifacts.OriginUser); err != nil {
+		t.Fatal(err)
+	}
+	next := withFile(pageFiles(), "trebi.json", strings.Replace(pageManifest, "{", `{"design":{"icon":"sprout"},`, 1))
+	if _, err := saveApp(s, "ws1", "run-1", "notes", next); err != nil {
+		t.Fatal(err)
+	}
+	view, err := s.apps.View(ctx, v.ArtifactID)
+	if err != nil || view.Design.Icon != "leaf" || view.Design.Source.Icon != "person" {
+		t.Fatalf("after the save: %+v, err %v", view.Design, err)
+	}
+	d, err := s.apps.ResetDesign(ctx, v.ArtifactID, artifacts.OriginUser)
+	if err != nil || d.Icon != "sprout" || d.Source.Icon != "app" || d.Revision != 0 {
+		t.Fatalf("after the reset: %+v, err %v", d, err)
+	}
+
+	// A stored look that the kit does not know keeps the app readable.
+	if _, err := s.st.DB().Exec(`UPDATE apps SET manifest_json=json_set(manifest_json, '$.design', json('{"icon":"gone","color":"gone"}'))`); err != nil {
+		t.Fatal(err)
+	}
+	list, _, err := s.apps.Views(ctx, ListOpts{})
+	if err != nil || len(list) != 1 || list[0].Design.Source.Icon != "default" || list[0].Design.Source.Color != "default" {
+		t.Fatalf("a stored row with an unknown icon: %+v, err %v", list, err)
+	}
+}
+
+// TestServiceDesignNoRestart proves that a change of the look makes no version, runs no install and no check, and draws the icons.
+func TestServiceDesignNoRestart(t *testing.T) {
+	s := newAppServices(t, true, Options{})
+	ctx := context.Background()
+	v, err := saveApp(s, "ws1", "run-1", "designs", designsFiles())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.withChecker()
+	s.apps.WithIcons(NewIcons(DefaultDesignKit(), nil))
+	before, err := s.apps.Get(ctx, v.ArtifactID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := len(s.uv.calls(t))
+	blue := "blue"
+	d, err := s.apps.SetDesign(ctx, v.ArtifactID, DesignPatch{Color: &blue}, artifacts.OriginUser)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := s.apps.Get(ctx, v.ArtifactID)
+	if err != nil || after.Revision != before.Revision || after.Version != before.Version || len(s.uv.calls(t)) != calls {
+		t.Fatalf("the app changed: %+v, %d calls of uv, err %v", after, len(s.uv.calls(t))-calls, err)
+	}
+	if got := filesUnder(t, home.AppDesignDir(v.ArtifactID, d.Hash)); !slices.Equal(got, []string{string(IconSVG)}) {
+		t.Fatalf("icons %v", got)
+	}
+}

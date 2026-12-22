@@ -12,8 +12,30 @@ type AppRef struct {
 	Workspace string
 }
 
-// Reserved reports whether a ref by name reaches no app: it is the name of the view of the private network, GET /v1/apps/network. An app with that name is reachable only by its id.
-func (a AppRef) Reserved() bool { return a.Ref == "network" }
+// Reserved reports whether a ref by name reaches no app: it is the name of another view, GET /v1/apps/network or GET /v1/apps/design. An app with that name is reachable only by its id.
+func (a AppRef) Reserved() bool { return a.Ref == "network" || a.Ref == "design" }
+
+// DesignBody is the body of PUT /v1/apps/{id}/design. A nil field stays, and an empty string clears the field.
+type DesignBody struct {
+	Color     *string `json:"color,omitempty"`
+	Icon      *string `json:"icon,omitempty"`
+	ShortName *string `json:"short_name,omitempty"`
+	Theme     *string `json:"theme,omitempty"`
+	Revision  int64   `json:"revision,omitempty"`
+}
+
+// DesignSet builds PUT /v1/apps/{id}/design.
+func (a AppRef) DesignSet(p DesignBody) HTTPRequest {
+	return HTTPRequest{Method: "PUT", Path: a.path("/design", nil), Body: p}
+}
+
+// DesignReset builds DELETE /v1/apps/{id}/design.
+func (a AppRef) DesignReset() HTTPRequest {
+	return HTTPRequest{Method: "DELETE", Path: a.path("/design", nil)}
+}
+
+// DesignKit builds GET /v1/apps/design.
+func DesignKit() HTTPRequest { return HTTPRequest{Method: "GET", Path: "/v1/apps/design"} }
 
 // GetPath builds GET /v1/apps/{id}.
 func (a AppRef) GetPath() string { return a.path("", nil) }

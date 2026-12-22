@@ -798,6 +798,8 @@ func runDaemon(parent context.Context, c *cli.Command) error {
 	srv.BindChains(cp.Chains)
 	srv.BindArtifacts(cp.Artifacts)
 	srv.BindApps(cp.Apps)
+	// A nil renderer is safe: it then draws no PNG.
+	cp.Apps.WithIcons(apps.NewIcons(apps.DefaultDesignKit(), srv.Charts()))
 	srv.BindAppSupervisor(cp.AppSupervisor)
 	srv.BindAppApprovals(cp.AppApprovals)
 	srv.BindShares(cp.Shares.WithRuntime(lib))

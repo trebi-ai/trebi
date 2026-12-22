@@ -178,6 +178,13 @@ var (
 // ParseManifest reads an app description, checks it, and sets its defaults.
 // Each failure is one FieldError on a field under manifest.
 func ParseManifest(data []byte) (Manifest, []core.FieldError) {
+	return parseManifest(data, DefaultDesignKit())
+}
+
+// parseManifest is ParseManifest with the kit of the design check. A nil kit
+// skips that check: a later kit can lose an icon or a color of a stored row,
+// and Resolve then takes the default.
+func parseManifest(data []byte, kit *DesignKit) (Manifest, []core.FieldError) {
 	var m Manifest
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
@@ -192,7 +199,7 @@ func ParseManifest(data []byte) (Manifest, []core.FieldError) {
 		return Manifest{}, []core.FieldError{{Field: "manifest", Message: "is not valid: " + err.Error()}}
 	}
 	m.noteNamed(data)
-	if errs := m.check(DefaultDesignKit()); len(errs) > 0 {
+	if errs := m.check(kit); len(errs) > 0 {
 		return Manifest{}, errs
 	}
 	m.Access = cmp.Or(m.Access, AccessLocal)
@@ -341,8 +348,10 @@ func (m Manifest) python() string {
 
 func (m Manifest) check(kit *DesignKit) []core.FieldError {
 	errs := m.checkHead()
-	for _, e := range m.Design.check(kit) {
-		errs = append(errs, core.FieldError{Field: "manifest.design." + e.Field, Message: e.Message})
+	if kit != nil {
+		for _, e := range m.Design.check(kit) {
+			errs = append(errs, core.FieldError{Field: "manifest.design." + e.Field, Message: e.Message})
+		}
 	}
 	errs = append(errs, m.checkRuntime()...)
 	errs = append(errs, m.checkTools()...)
