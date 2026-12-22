@@ -3,7 +3,7 @@ package store
 import _ "embed"
 
 // SchemaVersion is the head migration version this binary expects.
-const SchemaVersion = 124
+const SchemaVersion = 125
 
 // baseVersion is the version of baseSchema. A store below it does not open.
 const baseVersion = 80
@@ -639,6 +639,14 @@ func migrations() []string {
 		`ALTER TABLE schedules ADD COLUMN app_schedule TEXT NOT NULL DEFAULT '';`,
 		// 124: the report of the render check of the newest version of an app.
 		`ALTER TABLE apps ADD COLUMN render_json TEXT NOT NULL DEFAULT '';`,
+		// 125: the last record change of an app that each reader of its feed got.
+		`CREATE TABLE app_feed_cursors (
+			artifact_id TEXT NOT NULL,
+			consumer    TEXT NOT NULL,
+			change_seq  INTEGER NOT NULL DEFAULT 0,
+			updated_at  TEXT NOT NULL,
+			PRIMARY KEY (artifact_id, consumer)
+		);`,
 	}
 }
 

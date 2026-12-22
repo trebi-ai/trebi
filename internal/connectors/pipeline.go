@@ -725,15 +725,15 @@ func boolInt(b bool) int {
 // dispatchEvent matches one event against the routes of its connection. A
 // route names the current slug of the connection, so history survives a
 // slug change. A workspace that turned the connection off or that is
-// outside its scope gets no fire. A hosted webhook fires only the routes of
-// the workspace of its hook. With routing on, the routes that get every
+// outside its scope gets no fire. A hosted webhook or an app event fires only
+// the routes of the workspace in its payload. With routing on, the routes that get every
 // message run at once, and the chosen routes go to routeEvent.
 func (s *Service) dispatchEvent(ctx context.Context, ev eventRecord) {
 	if !s.prepareEvent(&ev) {
 		return
 	}
 	var hookWS string
-	if ev.instance == NativeWebhook {
+	if ev.instance == NativeWebhook || ev.instance == NativeApp {
 		hookWS, _ = lookupPath(ev.payload, "workspace_id")
 	}
 	var order []string

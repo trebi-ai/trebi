@@ -423,7 +423,7 @@ func (s *Service) Lookup(ref string) (Connection, error) {
 // SlugOf returns the current slug of a connection id, or "" when the id is
 // not a connection. A native id is its own slug.
 func (s *Service) SlugOf(id string) string {
-	if manifest.Reserved(id) {
+	if Native(id) {
 		return id
 	}
 	s.mu.Lock()
@@ -434,7 +434,7 @@ func (s *Service) SlugOf(id string) string {
 // IDOf returns the id of a slug or id ref, or "" when no connection has it.
 // A native name is its own id.
 func (s *Service) IDOf(ref string) string {
-	if manifest.Reserved(ref) {
+	if Native(ref) {
 		return ref
 	}
 	c, err := s.Lookup(ref)

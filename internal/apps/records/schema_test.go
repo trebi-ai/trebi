@@ -42,6 +42,7 @@ func TestParseSpec(t *testing.T) {
 		return "{" + strings.Join(out, ",") + "}"
 	}
 	for name, c := range map[string]struct{ block, field string }{
+		"emit":             {`{"service":{"emit":["maybe"],"fields":{"a":{"type":"text"}}}}`, "manifest.records.service.emit"},
 		"not an object":    {`[]`, "manifest.records"},
 		"bad type name":    {`{"Car":{"fields":{"a":{"type":"text"}}}}`, "manifest.records.Car"},
 		"sqlite name":      {`{"sqlite_x":{"fields":{"a":{"type":"text"}}}}`, "manifest.records.sqlite_x"},

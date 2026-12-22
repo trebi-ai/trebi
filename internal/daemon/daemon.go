@@ -91,6 +91,8 @@ type Options struct {
 	AlertsInterval time.Duration
 	// RecordsTick is the read of the live changes of the app records (default 250ms).
 	RecordsTick time.Duration
+	// AppFeedInterval is the longest time between two reads of the record change feeds (default 5s).
+	AppFeedInterval time.Duration
 	// DoctorInterval overrides the longest time between two doctor syncs (default 60s).
 	DoctorInterval time.Duration
 	// TurnWatchInterval overrides the transcript watcher tick (default 2s).
@@ -200,6 +202,9 @@ type ControlPlane struct {
 	// AppRecords are the records of the apps. The listener of the app address serves them.
 	AppRecords *apps.Records
 	AppFiles   *apps.Files
+	// AppFeed is the change feed of the records.
+	AppFeed     *apps.ChangeFeed
+	appFeedKick chan struct{}
 	// AppTokens holds the tokens that let a service open the bridge of its artifact.
 	AppTokens *apps.Tokens
 	// AppApprovals asks a person before the first start of a service and before an app opens on the private network. It is the gate of AppSupervisor.
@@ -508,6 +513,8 @@ func New(st *store.Store, opts Options) *ControlPlane {
 		AppSupervisor:  appSup,
 		AppRecords:     appRecords,
 		AppFiles:       appFiles,
+		AppFeed:        apps.NewChangeFeed(appsSvc, appDBs),
+		appFeedKick:    make(chan struct{}, 1),
 		AppTokens:      appTokens,
 		Shares:         shares,
 		SharePasswords: sharePws,
@@ -568,6 +575,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	c.AppNotifier = apps.NewNotifier(appsSvc, c.Audience, c.Alerts, c.AppApprovals)
 	appsSvc.AppLog().NotifyErrors(c.AppNotifier)
 	appSup.WithGate(c.AppApprovals)
+	appRecords.OnWrite(c.KickAppFeed)
 	c.Alerts.SetProposalContent(func(ctx context.Context, id string) (string, string, bool) {
 		p, err := c.Proposals.Get(ctx, id)
 		if err != nil {
@@ -880,6 +888,14 @@ func (c *ControlPlane) Start(parent context.Context) {
 		defer c.wg.Done()
 		c.AppRecords.Run(ctx, c.Opts.RecordsTick)
 	}()
+
+	if !c.Opts.Shadow {
+		c.wg.Add(1)
+		go func() {
+			defer c.wg.Done()
+			c.appFeedTicker(ctx)
+		}()
+	}
 
 	// The installs of the apps come back at the start, and so does the question of an app that nobody was asked about. The reconcile starts no service, so it runs in shadow mode too.
 	c.wg.Add(1)
