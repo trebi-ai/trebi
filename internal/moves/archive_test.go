@@ -2,9 +2,13 @@ package moves
 
 import (
 	"archive/tar"
+	"bytes"
 	"context"
+	"database/sql"
 	"errors"
+	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -324,6 +328,53 @@ func TestMoveCarriesAppData(t *testing.T) {
 	}
 }
 
+func TestPackAppDataConsistent(t *testing.T) {
+	appDatabase(t, filepath.Join(home.AppDataDir("art_wal"), "app.db"))
+	got := packApp(t, "art_wal")
+	if names := slices.Sorted(maps.Keys(got)); !slices.Equal(names, []string{"app.db"}) {
+		t.Fatalf("the archive holds %v, want app.db only", names)
+	}
+	path := filepath.Join(t.TempDir(), "app.db")
+	if err := os.WriteFile(path, got["app.db"], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM r`).Scan(&n); err != nil || n != 2 {
+		t.Fatalf("the copy has %d rows (err %v), want 2", n, err)
+	}
+}
+
+func TestPackAppDataSkipsSnapshots(t *testing.T) {
+	// app.db is not an SQLite file here, so it goes as it is.
+	got := packApp(t, "art_snap", "app.db", "snapshots/items/1.parquet", "files/a.jpg", "files/.tmp-1", "files/thumbs/a.jpg")
+	want := []string{"app.db", "files/a.jpg", "files/thumbs/a.jpg"}
+	if names := slices.Sorted(maps.Keys(got)); !slices.Equal(names, want) {
+		t.Fatalf("the archive holds %v, want %v", names, want)
+	}
+}
+
+func TestImportAppFiles(t *testing.T) {
+	got := packApp(t, "art_imp", "files/a.jpg", "files/thumbs/a.jpg")
+	u := &unpacker{home: t.TempDir()}
+	for name, b := range got {
+		h := &tar.Header{Name: "home/apps/art_imp/data/" + name, Typeflag: tar.TypeReg, Mode: 0o600}
+		if err := u.writeHome(bytes.NewReader(b), h); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"files/a.jpg", "files/thumbs/a.jpg"} {
+		b, err := os.ReadFile(filepath.Join(u.home, "apps", "art_imp", "data", filepath.FromSlash(name)))
+		if err != nil || string(b) != name {
+			t.Fatalf("%s under the new home: %q (err %v)", name, b, err)
+		}
+	}
+}
+
 // TestWriteHomeRefusesAppInstall: under the apps folder, an archive writes
 // the data folder of an app only. An install folder is of the source machine.
 func TestWriteHomeRefusesAppInstall(t *testing.T) {
@@ -510,5 +561,75 @@ func TestPackCarriesSkills(t *testing.T) {
 	want := []string{"skills/acme/SKILL.md", "skills/acme/notes/x.md"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("the archive holds %v, want %v", got, want)
+	}
+}
+
+// appDatabase makes the database of an app with two rows that are in the WAL
+// only. The handle stays open, so no checkpoint moves them.
+func appDatabase(t *testing.T, path string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(WAL)&_pragma=wal_autocheckpoint(0)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	db.SetMaxOpenConns(1)
+	for _, q := range []string{`CREATE TABLE r (v TEXT)`, `PRAGMA wal_checkpoint(TRUNCATE)`, `INSERT INTO r VALUES ('a'), ('b')`} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+}
+
+// packApp packs the home files of one app and gives the content of each file of the archive.
+func packApp(t *testing.T, id string, files ...string) map[string][]byte {
+	t.Helper()
+	for _, f := range files {
+		p := filepath.Join(home.AppDataDir(id), filepath.FromSlash(f))
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(f), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := packer{home: home.Base()}
+	entries, err := p.files(t.TempDir(), []dumped{
+		{name: "workspaces", rows: []map[string]any{{"id": "w1"}}},
+		{name: "apps", rows: []map[string]any{{"artifact_id": id, "manifest_json": `{"data":{"database":"app.db"}}`}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	for _, e := range entries {
+		if err := e.write(context.Background(), tw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	out := map[string][]byte{}
+	for tr := tar.NewReader(&buf); ; {
+		h, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			return out
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if h.Typeflag != tar.TypeReg {
+			continue
+		}
+		b, err := io.ReadAll(tr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out[strings.TrimPrefix(h.Name, "home/apps/"+id+"/data/")] = b
 	}
 }

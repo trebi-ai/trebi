@@ -371,6 +371,18 @@ func (t Type) extras() []string {
 	return out
 }
 
+// Copy writes a consistent copy of the database at src to dst, with the rows of its WAL. dst must not exist.
+func Copy(ctx context.Context, src, dst string) error {
+	registerFold() // an index of a record table can need it
+	db, err := openRead(src)
+	if db == nil || err != nil {
+		return cmp.Or(err, fs.ErrNotExist)
+	}
+	defer db.Close()
+	_, err = db.ExecContext(ctx, `VACUUM INTO ?`, dst)
+	return err
+}
+
 // migrate runs the steps of plan in tx. next has no migration steps.
 func migrate(ctx context.Context, tx *sql.Tx, old, next Spec, plan Plan, appVersion int) error { //nolint:gocyclo // the parts of one transaction, in order
 	exec := func(query string, args ...any) error {
