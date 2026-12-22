@@ -209,9 +209,11 @@ type ControlPlane struct {
 	AppRecords *apps.Records
 	AppFiles   *apps.Files
 	// AppFeed is the change feed of the records.
-	AppFeed     *apps.ChangeFeed
-	appFeedKick chan struct{}
-	events      appEvents
+	AppFeed *apps.ChangeFeed
+	// AppSnapshots are the fast copies of the records.
+	AppSnapshots *apps.Snapshots
+	appFeedKick  chan struct{}
+	events       appEvents
 	// AppTokens holds the tokens that let a service open the bridge of its artifact.
 	AppTokens *apps.Tokens
 	// AppApprovals asks a person before the first start of a service and before an app opens on the private network. It is the gate of AppSupervisor.
@@ -468,6 +470,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	appsSvc.WithRecords(appRecords).WithPoints(apps.NewPoints(appsSvc, appDBs, appSup))
 	appFiles := apps.NewFiles(appsSvc, appDBs)
 	artSvc.WithAppRecords(appRecords)
+	appFeed := apps.NewChangeFeed(appsSvc, appDBs)
 	// The gate of a save: the supervisor probes the health step. With no config, the checker uses its default limit.
 	checkTimeout := time.Duration(0)
 	if cfg != nil {
@@ -520,7 +523,8 @@ func New(st *store.Store, opts Options) *ControlPlane {
 		AppSupervisor:  appSup,
 		AppRecords:     appRecords,
 		AppFiles:       appFiles,
-		AppFeed:        apps.NewChangeFeed(appsSvc, appDBs),
+		AppFeed:        appFeed,
+		AppSnapshots:   apps.NewSnapshots(appsSvc, appFeed),
 		appFeedKick:    make(chan struct{}, 1),
 		events:         appEvents{backend: appSup},
 		AppTokens:      appTokens,
@@ -898,6 +902,7 @@ func (c *ControlPlane) Start(parent context.Context) {
 		defer c.wg.Done()
 		c.AppRecords.Run(ctx, c.Opts.RecordsTick)
 	}()
+	c.AppSnapshots.Start(ctx) // a build starts on a read only
 
 	if !c.Opts.Shadow {
 		c.wg.Add(1)
@@ -970,6 +975,7 @@ func (c *ControlPlane) Stop() {
 	}
 	c.Links.Close()
 	c.Cloud.Stop()
+	c.AppSnapshots.Stop()
 	c.Reaper.Stop()
 	// Runs and assistant turns pause at the same time, so that the stop
 	// stays under the launchd ExitTimeOut.

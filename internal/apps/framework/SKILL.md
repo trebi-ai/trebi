@@ -24,7 +24,7 @@ Keep the data of an app in records. Describe them in the `records` block of `tre
   "cost": {"type": "money", "currency": "BRL"}}}}
 ```
 
-The keys of a type are `label`, `title`, `sort`, `emit`, and `fields`. The field types are `text`, `long_text`, `number`, `money`, `date`, `datetime`, `duration`, `choice`, `yes_no`, `link`, `image`, `file`, `tags`, and `repeat`. A `choice` needs `options`, a `link` needs `to`, and `money` needs `currency`. Do not name a field `id`, `type`, `revision`, `created_at`, `updated_at`, `title`, `owner`, or `viewer`. Use an `image` or `file` field for a photo or a document. The kit form sends it. Never write an upload route in the service. An `image` field takes `max_mb` (at most 100; the default is 15). A `file` field takes `max_mb` (the default is 25) and `accept`, a list of `image`, `pdf`, `text`, `csv`, `json`, `zip`, `audio`, and `video` (the default is `image` and `pdf`). An app keeps at most 2 GiB of files; `data.files_max` in `trebi.json` sets another number of bytes.
+The keys of a type are `label`, `title`, `sort`, `emit`, `snapshot`, and `fields`. The field types are `text`, `long_text`, `number`, `money`, `date`, `datetime`, `duration`, `choice`, `yes_no`, `link`, `image`, `file`, `tags`, and `repeat`. A `choice` needs `options`, a `link` needs `to`, and `money` needs `currency`. Do not name a field `id`, `type`, `revision`, `created_at`, `updated_at`, `title`, `owner`, or `viewer`. Use an `image` or `file` field for a photo or a document. The kit form sends it. Never write an upload route in the service. An `image` field takes `max_mb` (at most 100; the default is 15). A `file` field takes `max_mb` (the default is 25) and `accept`, a list of `image`, `pdf`, `text`, `csv`, `json`, `zip`, `audio`, and `video` (the default is `image` and `pdf`). An app keeps at most 2 GiB of files; `data.files_max` in `trebi.json` sets another number of bytes.
 
 A save applies a new type or a new field at once. A change that can lose data waits for a person in the Inbox. To rename a type or a field, set `was` to the old name. To delete a field, name it in `drop` of its type. To delete a type, set `remove` to true. A save refuses a type or a field that is gone with none of these. It also refuses a change of the kind of a value, such as text to number: add a field with a new name.
 
@@ -33,6 +33,12 @@ To let a job react to a record, add `emit` to the record type: a list of `create
 A page loads `<script type="module" src="/_t/elements@1/trebi.js"></script>`. Then `trebi.records("car")` gives `list`, `get`, `add`, `change`, `remove`, and `aggregate`, and `trebi.recordTypes()` gives the types. `trebi.live({records: ["car"], onChange, onResync})` opens the live socket of the app. It closes the socket while the page is hidden. Read the records again in `onChange` and in `onResync`.
 
 Agents and people use the records with no tool: `trebi app records list <app> car`, `trebi app records add <app> car --set name=Civic`, and `trebi app records change <app> car <id> --set cost=320`.
+
+Above 25,000 records of a type, Trebi writes a sorted Parquet copy for the page: `_trebi/snapshots/<type>.json` names the file.
+Up to 100,000 records, the next read after a change makes a new copy. Above, a timer does (`"snapshot": {"every": "15m"}`, from `1m` to `24h`).
+`snapshot` also takes `"sort"` (a date, date and time, or number field) and `"off": true`. A copy is at most 128 MiB: for more, make a summary in the service.
+A service writes the copy of its own table to `snapshots/<name>.json` and `snapshots/<name>/<version>.parquet` of its data folder: sorted by time, snappy, 131,072 rows per row group, a temp file and then a rename. Keep the newest two versions.
+That copy needs a library of the service (`npm:hyparquet-writer` in Deno, `duckdb` or `polars` in Python). Do not use `@duckdb/node-api` in Deno.
 
 No own table with the name of a record type. Code never makes or changes a record table: it uses `openRecords()` of `@trebi/app`, or `open_records()` of `trebi_app`. A save refuses a migration that makes such a table.
 

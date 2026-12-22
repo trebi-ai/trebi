@@ -106,6 +106,62 @@ func TestWriteParquetLayout(t *testing.T) {
 	}
 }
 
+func TestWriteParquetSorted(t *testing.T) {
+	t.Parallel()
+	const n = 300_000
+	s := Schema{{Name: "id", Type: TypeInt64}, {Name: "note", Type: TypeString}}
+	i := 0
+	rows := func() ([]string, bool, error) {
+		if i == n {
+			return nil, false, nil
+		}
+		i++
+		if i == 2 {
+			return []string{"two", "b"}, true, nil
+		}
+		return []string{fmt.Sprint(i), "a"}, true, nil
+	}
+	f, err := WriteParquetSorted(context.Background(), t.TempDir(), s, rows, WriteOpts{})
+	if err != nil || f.Rows != n {
+		t.Fatalf("%+v %v", f, err)
+	}
+	groups := openOut(t, f).Metadata().RowGroups
+	var sizes []int64
+	for _, g := range groups {
+		sizes = append(sizes, g.NumRows)
+		st := g.Columns[0].MetaData.Statistics
+		if g.Columns[0].MetaData.Codec != format.Snappy || len(st.MinValue) == 0 || len(st.MaxValue) == 0 {
+			t.Fatalf("group %+v", g.Columns[0].MetaData)
+		}
+	}
+	if !slices.Equal(sizes, []int64{131_072, 131_072, 37_856}) {
+		t.Fatalf("groups %v", sizes)
+	}
+	_, data := readAll(t, f)
+	if len(data) != n || data[1][0] != nil || data[n-1][0] != int64(n) {
+		t.Fatalf("read %d rows, second %v", len(data), data[1])
+	}
+
+	failed := errors.New("read failed")
+	for name, c := range map[string]struct {
+		max  int64
+		end  error
+		want error
+	}{"error of next": {0, failed, failed}, "too large": {100, nil, ErrFileTooLarge}} {
+		dir, left := t.TempDir(), 10
+		next := func() ([]string, bool, error) {
+			if left--; left < 0 {
+				return nil, false, c.end
+			}
+			return []string{"1", "a"}, true, nil
+		}
+		_, err := WriteParquetSorted(context.Background(), dir, s, next, WriteOpts{MaxFileBytes: c.max, MaxRowGroupRows: 4})
+		if entries, _ := os.ReadDir(dir); !errors.Is(err, c.want) || len(entries) != 0 {
+			t.Fatalf("%s: %v %v", name, err, entries)
+		}
+	}
+}
+
 func TestWriteParquetPartition(t *testing.T) {
 	t.Parallel()
 	const n = 60_000
