@@ -531,3 +531,17 @@ func TestToolLaunchDeno(t *testing.T) {
 		}
 	}
 }
+
+func TestAppActionRecordsHint(t *testing.T) {
+	r, _ := newRunsRig(t)
+	r.withRecords(t)
+	files := map[string]string{"trebi.json": recordsManifest, "index.html": "<!doctype html><title>Notes</title>"}
+	if _, err := saveAs(r.appServices, "ws1", "notes", files, ellisOrigin); err != nil {
+		t.Fatal(err)
+	}
+	actions, err := r.apps.RunActions(context.Background(), "ws1", "agt_ellis")
+	want := "Notes app: Read and write its records with `trebi app records list|get|add|change|remove notes <type>`. Types: note."
+	if err != nil || len(actions) != 2 || actions[1].Hint != want {
+		t.Fatalf("the actions of a records app: %+v %v", actions, err)
+	}
+}

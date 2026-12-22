@@ -2,6 +2,11 @@ package tools
 
 import (
 	"fmt"
+	"maps"
+	"strconv"
+	"strings"
+
+	core "github.com/trebi-ai/trebi-artifacts"
 
 	"github.com/trebi-ai/trebi/internal/request"
 )
@@ -26,7 +31,7 @@ func reservedApp(a request.AppRef) error {
 // appActions are the actions of the app tool: the apps of the machine and the private network that reaches them.
 func appActions() map[string]Action {
 	one := Input{"app": "designs", "workspace": "ws1"}
-	return map[string]Action{
+	actions := map[string]Action{
 		"list":            appListAction(),
 		"get":             appGetAction(),
 		"start":           act("POST /v1/apps/{id}/start", one, appControl(request.AppRef.Start)),
@@ -50,6 +55,191 @@ func appActions() map[string]Action {
 		"design_set":   appDesignSetAction(),
 		"design_reset": act("DELETE /v1/apps/{id}/design", one, appControl(request.AppRef.DesignReset)),
 	}
+	maps.Copy(actions, recordActions())
+	return actions
+}
+
+// recordActions are the actions of the app tool on the records of an app.
+func recordActions() map[string]Action { //nolint:funlen,gocyclo // one builder for each action
+	types := Input{"app": "car-care", "workspace": "ws1"}
+	one := Input{"app": "car-care", "workspace": "ws1", "record": "service", "id": "rec_1"}
+	list := Input{"app": "car-care", "workspace": "ws1", "record": "service", "where": []any{"cost:gt:100"}, "q": "oil",
+		"sort": "-done_on", "limit": float64(20), "cursor": "abc", "count": true}
+	add := Input{"app": "car-care", "workspace": "ws1", "record": "service", "id": "rec_1", "fields": map[string]any{"cost": "320"}}
+	change := Input{"app": "car-care", "workspace": "ws1", "record": "service", "id": "rec_1", "fields": map[string]any{"cost": nil}, "if_revision": float64(2)}
+	remove := Input{"app": "car-care", "workspace": "ws1", "record": "service", "id": "rec_1", "if_revision": float64(2)}
+	totals := Input{"app": "car-care", "workspace": "ws1", "record": "service", "where": []any{"cost:gt:100"}, "q": "oil",
+		"group": []any{"done_on:month"}, "measure": []any{"sum(cost)"}, "limit": float64(20)}
+	actions := map[string]Action{
+		"records": act("GET /v1/apps/{id}/records", types, func(in Input) (request.HTTPRequest, error) {
+			a, err := in.appRef()
+			if err != nil {
+				return request.HTTPRequest{}, err
+			}
+			return mcpGet(a.RecordTypesPath()), nil
+		}),
+		"record_list": recordAction("GET /v1/apps/{id}/records/{type}", list, func(a request.AppRef, typ string, in Input) (request.HTTPRequest, error) {
+			var q request.RecordQuery
+			v, err := in.strs("q", "sort", "cursor")
+			if err != nil {
+				return request.HTTPRequest{}, err
+			}
+			q.Q, q.Sort, q.Cursor = v[0], v[1], v[2]
+			if q.Where, err = in.recordWhere(); err != nil {
+				return request.HTTPRequest{}, err
+			}
+			if q.Limit, _, err = in.num("limit"); err != nil {
+				return request.HTTPRequest{}, err
+			}
+			if q.Count, err = in.flag("count"); err != nil {
+				return request.HTTPRequest{}, err
+			}
+			return mcpGet(a.RecordListPath(typ, q)), nil
+		}),
+		"record_get": recordAction("GET /v1/apps/{id}/records/{type}/{rid}", one, func(a request.AppRef, typ string, in Input) (request.HTTPRequest, error) {
+			id, err := in.reqStr("id")
+			return mcpGet(a.RecordGetPath(typ, id)), err
+		}),
+		"record_add": recordAction("POST /v1/apps/{id}/records/{type}", add, func(a request.AppRef, typ string, in Input) (request.HTTPRequest, error) {
+			w, err := in.recordWrite()
+			if err == nil {
+				w.ID, err = in.str("id")
+			}
+			return a.RecordAdd(typ, w), err
+		}),
+		"record_change": recordAction("PATCH /v1/apps/{id}/records/{type}/{rid}", change, func(a request.AppRef, typ string, in Input) (request.HTTPRequest, error) {
+			id, err := in.reqStr("id")
+			if err != nil {
+				return request.HTTPRequest{}, err
+			}
+			w, err := in.recordWrite()
+			if err == nil {
+				w.IfRevision, err = in.ifRevision()
+			}
+			return a.RecordChange(typ, id, w), err
+		}),
+		"record_remove": recordAction("DELETE /v1/apps/{id}/records/{type}/{rid}", remove, func(a request.AppRef, typ string, in Input) (request.HTTPRequest, error) {
+			id, err := in.reqStr("id")
+			if err != nil {
+				return request.HTTPRequest{}, err
+			}
+			rev, err := in.ifRevision()
+			return a.RecordRemove(typ, id, rev), err
+		}),
+		"record_aggregate": recordAction("GET /v1/apps/{id}/records/{type}/aggregate", totals, func(a request.AppRef, typ string, in Input) (request.HTTPRequest, error) {
+			var q request.RecordAggQuery
+			var err error
+			if q.Q, err = in.str("q"); err != nil {
+				return request.HTTPRequest{}, err
+			}
+			if q.Where, err = in.recordWhere(); err != nil {
+				return request.HTTPRequest{}, err
+			}
+			if q.Group, err = in.strList("group"); err != nil {
+				return request.HTTPRequest{}, err
+			}
+			q.Measure, err = in.strList("measure")
+			if err == nil && len(q.Measure) == 0 {
+				err = fmt.Errorf("input field %q is required: count, sum(f), avg(f), min(f), or max(f)", "measure")
+			}
+			if err != nil {
+				return request.HTTPRequest{}, err
+			}
+			if q.Limit, _, err = in.num("limit"); err != nil {
+				return request.HTTPRequest{}, err
+			}
+			return mcpGet(a.RecordAggregatePath(typ, q)), nil
+		}),
+	}
+	rm := actions["record_remove"]
+	rm.Destructive = true
+	actions["record_remove"] = rm
+	return actions
+}
+
+// recordAction is an action on the records of one type: it reads app, workspace, and record.
+func recordAction(route string, sample Input, build func(request.AppRef, string, Input) (request.HTTPRequest, error)) Action {
+	return act(route, sample, func(in Input) (request.HTTPRequest, error) {
+		a, err := in.appRef()
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		typ, err := in.reqStr("record")
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		return build(a, typ, in)
+	})
+}
+
+// recordWhere reads where: each filter is a text field:op:value, or an object {field, op, value}. A list value of the op in becomes one text.
+func (in Input) recordWhere() ([]string, error) {
+	bad := fmt.Errorf("input field %q must be a list of field:op:value texts, or of {field, op, value} objects", "where")
+	if in["where"] == nil {
+		return nil, nil
+	}
+	list, ok := in["where"].([]any)
+	if !ok {
+		return nil, bad
+	}
+	out := make([]string, len(list))
+	for i, e := range list {
+		switch w := e.(type) {
+		case string:
+			out[i] = w
+		case map[string]any:
+			field, _ := w["field"].(string)
+			op, _ := w["op"].(string)
+			values, many := w["value"].([]any)
+			if !many {
+				values = []any{w["value"]}
+			}
+			texts := make([]string, len(values))
+			for j, v := range values {
+				switch x := v.(type) {
+				case string:
+					texts[j] = x
+				case bool:
+					texts[j] = strconv.FormatBool(x)
+				case float64:
+					texts[j] = strconv.FormatFloat(x, 'f', -1, 64)
+				default:
+					return nil, bad
+				}
+			}
+			if field == "" || op == "" {
+				return nil, bad
+			}
+			out[i] = field + ":" + op + ":" + strings.Join(texts, "|")
+		default:
+			return nil, bad
+		}
+	}
+	return out, nil
+}
+
+// recordWrite reads fields, the required values of an add or a change.
+func (in Input) recordWrite() (core.RecordWrite, error) {
+	var w core.RecordWrite
+	m, err := in.obj("fields")
+	if err == nil && m == nil {
+		err = fmt.Errorf("input field %q is required: the values of the record", "fields")
+	}
+	if err != nil {
+		return w, err
+	}
+	err = in.decode("fields", &w.Fields)
+	return w, err
+}
+
+// ifRevision reads if_revision, nil when it is absent.
+func (in Input) ifRevision() (*int64, error) {
+	n, ok, err := in.num("if_revision")
+	if !ok || err != nil {
+		return nil, err
+	}
+	v := int64(n)
+	return &v, nil
 }
 
 // appControl makes the handler of a control of one app (a start, a stop, or a restart).

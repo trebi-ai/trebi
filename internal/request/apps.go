@@ -4,6 +4,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+
+	core "github.com/trebi-ai/trebi-artifacts"
 )
 
 // AppRef names one app: an id, or a name in Workspace.
@@ -133,6 +135,84 @@ func (a AppRef) ActivityPath(limit int, before string) string {
 		q["limit"] = strconv.Itoa(limit)
 	}
 	return a.path("/activity", q)
+}
+
+// RecordQuery is the query of a list of records. Each Where is field:op:value.
+type RecordQuery struct {
+	Where           []string
+	Q, Sort, Cursor string
+	Limit           int
+	Count           bool
+}
+
+// RecordAggQuery is the query of the totals of records. Each Group is a field, or field:bucket.
+type RecordAggQuery struct {
+	Where, Group, Measure []string
+	Q                     string
+	Limit                 int
+}
+
+// RecordTypesPath builds GET /v1/apps/{id}/records.
+func (a AppRef) RecordTypesPath() string { return a.path("/records", nil) }
+
+// RecordListPath builds GET /v1/apps/{id}/records/{type}.
+func (a AppRef) RecordListPath(typ string, q RecordQuery) string {
+	v := url.Values{"where": q.Where}
+	count := ""
+	if q.Count {
+		count = "1"
+	}
+	return a.recordPath(typ, "", v, map[string]string{"q": q.Q, "sort": q.Sort, "cursor": q.Cursor, "count": count}, q.Limit)
+}
+
+// RecordAggregatePath builds GET /v1/apps/{id}/records/{type}/aggregate.
+func (a AppRef) RecordAggregatePath(typ string, q RecordAggQuery) string {
+	v := url.Values{"where": q.Where, "group": q.Group, "measure": q.Measure}
+	return a.recordPath(typ, "/aggregate", v, map[string]string{"q": q.Q}, q.Limit)
+}
+
+// RecordGetPath builds GET /v1/apps/{id}/records/{type}/{rid}.
+func (a AppRef) RecordGetPath(typ, rid string) string {
+	return a.recordPath(typ, "/"+url.PathEscape(rid), url.Values{}, nil, 0)
+}
+
+// RecordAdd builds POST /v1/apps/{id}/records/{type}.
+func (a AppRef) RecordAdd(typ string, w core.RecordWrite) HTTPRequest {
+	return HTTPRequest{Method: "POST", Path: a.recordPath(typ, "", url.Values{}, nil, 0), Body: w}
+}
+
+// RecordChange builds PATCH /v1/apps/{id}/records/{type}/{rid}.
+func (a AppRef) RecordChange(typ, rid string, w core.RecordWrite) HTTPRequest {
+	return HTTPRequest{Method: "PATCH", Path: a.RecordGetPath(typ, rid), Body: w}
+}
+
+// RecordRemove builds DELETE /v1/apps/{id}/records/{type}/{rid}.
+func (a AppRef) RecordRemove(typ, rid string, ifRevision *int64) HTTPRequest {
+	rev := ""
+	if ifRevision != nil {
+		rev = strconv.FormatInt(*ifRevision, 10)
+	}
+	return HTTPRequest{Method: "DELETE", Path: a.recordPath(typ, "/"+url.PathEscape(rid), url.Values{}, map[string]string{"if_revision": rev}, 0)}
+}
+
+// recordPath builds a route under the records of one type. many holds the keys that repeat.
+func (a AppRef) recordPath(typ, suffix string, many url.Values, one map[string]string, limit int) string {
+	for k, s := range one {
+		if s != "" {
+			many.Set(k, s)
+		}
+	}
+	if limit > 0 {
+		many.Set("limit", strconv.Itoa(limit))
+	}
+	if a.Workspace != "" {
+		many.Set("workspace", a.Workspace)
+	}
+	path := "/v1/apps/" + url.PathEscape(a.Ref) + "/records/" + url.PathEscape(typ) + suffix
+	if enc := many.Encode(); enc != "" {
+		path += "?" + enc
+	}
+	return path
 }
 
 // post builds a POST with no body.

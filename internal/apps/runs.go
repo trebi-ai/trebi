@@ -37,7 +37,7 @@ const (
 	toolLaunchLife = 12 * time.Hour
 	// maxToolNotes is the count of notes of one tool run that become rows of the activity.
 	maxToolNotes = 20
-	// The actors of a tool run that no agent made.
+	// The actors of a tool run or a record write that no agent made.
 	personActor    = "person"
 	assistantActor = "assistant"
 )
@@ -200,7 +200,7 @@ func (s *Service) usesAgent(ctx context.Context, artifactID, agent string) (bool
 	return yes, err
 }
 
-// RunActions gives the action of each app of a workspace that the agent of a run uses: the apps of its owner agent, and the apps that list it. An action holds the skill of the app and a prompt line that names its tool command. An app gives no action while its saved version is not installed, and when it has no tool and no skill folder. Errors: store errors, and the errors of the directory.
+// RunActions gives the action of each app of a workspace that the agent of a run uses: the apps of its owner agent, and the apps that list it. An action holds the skill of the app and a prompt line that names its tool command. An app gives no action while its saved version is not installed, and when it has no tool, no records, and no skill folder. Errors: store errors, and the errors of the directory.
 func (s *Service) RunActions(ctx context.Context, workspaceID, jobID string) ([]runs.ConnectorAction, error) {
 	agent, err := s.agentOf(ctx, jobID)
 	if err != nil || agent == "" {
@@ -236,11 +236,11 @@ func installReady(a App) bool {
 	return !a.Manifest.HasCode() || isDir(home.AppVersionDir(a.ArtifactID, a.InstalledVersion))
 }
 
-// appAction is the action of an installed app, and false when the app has no tool and no skill folder.
+// appAction is the action of an installed app, and false when the app has no tool, no records, and no skill folder.
 func (s *Service) appAction(ctx context.Context, a App) (runs.ConnectorAction, bool) {
 	m := a.Manifest
 	skill := s.skillDir(ctx, a)
-	if skill == "" && len(m.Tools) == 0 {
+	if skill == "" && len(m.Tools) == 0 && !m.HasRecords() {
 		return runs.ConnectorAction{}, false
 	}
 	var b strings.Builder
@@ -255,6 +255,16 @@ func (s *Service) appAction(ctx context.Context, a App) (runs.ConnectorAction, b
 			b.WriteString(" run")
 		}
 		fmt.Fprintf(&b, " a tool with `trebi app tool %s <tool> [args]`. Tools: %s", a.Name, toolList(m))
+	}
+	if m.HasRecords() {
+		if len(m.Tools) > 0 && !strings.HasSuffix(b.String(), ".") {
+			b.WriteString(".")
+		}
+		var types []string
+		for _, t := range m.Records.Types() {
+			types = append(types, t.Name)
+		}
+		fmt.Fprintf(&b, " Read and write its records with `trebi app records list|get|add|change|remove %s <type>`. Types: %s.", a.Name, strings.Join(types, ", "))
 	}
 	return runs.ConnectorAction{ID: appActionPrefix + a.Name, Slug: a.Name, Title: m.Title, App: true,
 		Skill: a.Name, SkillDir: skill, Hint: b.String()}, true
@@ -395,7 +405,7 @@ func (s *Service) ToolLaunch(ctx context.Context, id, tool string, c Caller, wor
 	if spec == nil {
 		return ToolLaunch{}, nil, &NoToolError{App: a.Name, Tool: tool, Tools: toolNames(a.Manifest)}
 	}
-	actor, err := s.toolActor(ctx, a, c)
+	actor, err := s.actor(ctx, a, c)
 	if err != nil {
 		return ToolLaunch{}, nil, err
 	}
@@ -446,8 +456,8 @@ func toolNames(m Manifest) []string {
 	return out
 }
 
-// toolActor checks that c may run a tool of a, and gives the actor of the record: the name of the agent, person, or assistant. Errors: ErrNotAllowed.
-func (s *Service) toolActor(ctx context.Context, a App, c Caller) (string, error) {
+// actor checks that c may use a, to run a tool or to reach its records, and gives the actor of the record: the name of the agent, person, or assistant. Errors: ErrNotAllowed.
+func (s *Service) actor(ctx context.Context, a App, c Caller) (string, error) {
 	if c.Person {
 		return personActor, nil
 	}

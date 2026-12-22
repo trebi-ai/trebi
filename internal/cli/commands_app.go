@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -168,6 +169,7 @@ func appCommand(run toolRunner, tools exactTools) *cli.Command { //nolint:funlen
 				Action:    runAppDecide(false),
 			},
 			appLogsCommand(ws),
+			appRecordsCommand(ws),
 			{
 				Name:      "design",
 				ArgsUsage: "<app>",
@@ -234,6 +236,283 @@ func appCommand(run toolRunner, tools exactTools) *cli.Command { //nolint:funlen
 			},
 		},
 	}
+}
+
+// appRecordsCommand is the `trebi app records` group.
+func appRecordsCommand(ws func() cli.Flag) *cli.Command {
+	sub := func(name, args, usage string, action cli.ActionFunc, flags ...cli.Flag) *cli.Command {
+		return &cli.Command{Name: name, ArgsUsage: args, Usage: usage, Action: action, DisableSliceFlagSeparator: true,
+			Flags: append(flags, ws(), &cli.BoolFlag{Name: "json", Usage: "emit JSON"})}
+	}
+	where := func() cli.Flag {
+		return &cli.StringSliceFlag{Name: "where", Usage: "a filter, field:op:value; give it again to add one"}
+	}
+	set := func() cli.Flag {
+		return &cli.StringSliceFlag{Name: "set", Usage: "a value, field=value"}
+	}
+	fields := func() cli.Flag { return &cli.StringFlag{Name: "fields", Usage: "the values as one JSON object"} }
+	rev := func() cli.Flag {
+		return &cli.Int64Flag{Name: "if-revision", Usage: "fail when the record is not at this revision"}
+	}
+	return &cli.Command{
+		Name:  "records",
+		Usage: "read and write the records of an app",
+		Commands: []*cli.Command{
+			sub("types", "<app>", "list the record types of an app with their fields", runAppRecordTypes),
+			sub("list", "<app> <type>", "list records", runAppRecordList, where(),
+				&cli.StringFlag{Name: "q", Aliases: []string{"query"}, Usage: "a text in the text fields"},
+				&cli.StringFlag{Name: "sort", Usage: "fields split by commas; -field sorts from high to low"},
+				limitFlag(), &cli.StringFlag{Name: "cursor", Usage: "the cursor of the next page"},
+				&cli.BoolFlag{Name: "count", Usage: "also count all records that match"}),
+			sub("get", "<app> <type> <id>", "show one record", runAppRecordGet),
+			sub("add", "<app> <type>", "add a record", runAppRecordAdd, set(), fields(), &cli.StringFlag{Name: "id", Usage: "your own id for the record"}),
+			sub("change", "<app> <type> <id>", "change a record; a field that you do not give stays", runAppRecordChange,
+				set(), &cli.StringSliceFlag{Name: "clear", Usage: "remove the value of a field"}, fields(), rev()),
+			sub("remove", "<app> <type> <id>", "remove a record", runAppRecordRemove, rev()),
+			sub("aggregate", "<app> <type>", "show totals of records in groups", runAppRecordAggregate, where(),
+				&cli.StringSliceFlag{Name: "group", Usage: "a field, or field:day|week|month|year; at most 2"},
+				&cli.StringSliceFlag{Name: "measure", Usage: "count, sum(f), avg(f), min(f), or max(f)"},
+				&cli.StringFlag{Name: "q", Usage: "a text in the text fields"}, limitFlag()),
+		},
+	}
+}
+
+// recordArgs reads <app> <type>, and <id> when n is 3, and gives the client.
+func recordArgs(c *cli.Command, n int) (request.AppRef, *APIClient, error) {
+	usage := "records " + c.Name + " <app> <type>"
+	if n == 3 {
+		usage += " <id>"
+	}
+	if c.Args().Len() != n {
+		return request.AppRef{}, nil, fmt.Errorf("usage: trebi app %s", usage)
+	}
+	a, err := appRef(c, usage)
+	if err != nil {
+		return a, nil, err
+	}
+	client, err := clientFor(c)
+	return a, client, err
+}
+
+// recordReply sends req, then prints the reply as JSON, or else with show.
+func recordReply[T any](c *cli.Command, client *APIClient, req request.HTTPRequest, show func(T)) error {
+	var raw json.RawMessage
+	if err := client.DoHTTP(req, &raw); err != nil {
+		return err
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, raw)
+	}
+	var out T
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return err
+	}
+	show(out)
+	return nil
+}
+
+func getRequest(path string) request.HTTPRequest {
+	return request.HTTPRequest{Method: "GET", Path: path}
+}
+
+func runAppRecordTypes(_ context.Context, c *cli.Command) error {
+	if c.Args().Len() != 1 {
+		return errors.New("usage: trebi app records types <app>")
+	}
+	a, err := appRef(c, "records types <app>")
+	if err != nil {
+		return err
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	return recordReply(c, client, getRequest(a.RecordTypesPath()), func(out core.RecordTypes) {
+		tbl := newTable(outWriter(c), []string{"Type", "Records", "Fields"})
+		for _, t := range out.Types {
+			names := make([]string, len(t.Fields))
+			for i, f := range t.Fields {
+				names[i] = f.Name + " (" + f.Type + ")"
+			}
+			tbl.AppendRow(table.Row{t.Name, t.Count, strings.Join(names, ", ")})
+		}
+		renderTable(tbl)
+	})
+}
+
+func runAppRecordList(_ context.Context, c *cli.Command) error {
+	a, client, err := recordArgs(c, 2)
+	if err != nil {
+		return err
+	}
+	typ := c.Args().Get(1)
+	req := getRequest(a.RecordListPath(typ, request.RecordQuery{Where: c.StringSlice("where"), Q: c.String("q"), Sort: c.String("sort"),
+		Cursor: c.String("cursor"), Limit: c.Int("limit"), Count: c.Bool("count")}))
+	// A record holds its fields by name, so the columns follow the order of the type.
+	var columns []string
+	if !c.Bool("json") {
+		var types core.RecordTypes
+		if err := client.GetJSON(a.RecordTypesPath(), &types); err != nil {
+			return err
+		}
+		for _, t := range types.Types {
+			if t.Name != typ {
+				continue
+			}
+			for _, f := range t.Fields[:min(len(t.Fields), 5)] {
+				columns = append(columns, f.Name)
+			}
+		}
+	}
+	return recordReply(c, client, req, func(page core.RecordPage) {
+		w := outWriter(c)
+		tbl := newTable(w, append([]string{"ID", "Title"}, columns...))
+		for _, item := range page.Items {
+			row := table.Row{item.ID, item.Title}
+			for _, name := range columns {
+				row = append(row, recordText(item.Fields[name]))
+			}
+			tbl.AppendRow(row)
+		}
+		renderTable(tbl)
+		if page.Total != nil {
+			fmt.Fprintf(w, "total: %d\n", *page.Total)
+		}
+		if page.NextCursor != "" {
+			fmt.Fprintf(w, "next: --cursor %s\n", page.NextCursor)
+		}
+	})
+}
+
+// recordText is a value of a record as a table shows it: a text without quotes, and nothing for no value.
+func recordText(raw json.RawMessage) string {
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return s
+	}
+	return string(raw)
+}
+
+func printRecord(c *cli.Command) func(core.RecordItem) {
+	return func(item core.RecordItem) {
+		tbl := newTable(outWriter(c), []string{"Field", "Value"})
+		tbl.AppendRow(table.Row{"id", item.ID})
+		tbl.AppendRow(table.Row{"revision", item.Revision})
+		for _, name := range slices.Sorted(maps.Keys(item.Fields)) {
+			tbl.AppendRow(table.Row{name, recordText(item.Fields[name])})
+		}
+		renderTable(tbl)
+	}
+}
+
+func runAppRecordGet(_ context.Context, c *cli.Command) error {
+	a, client, err := recordArgs(c, 3)
+	if err != nil {
+		return err
+	}
+	return recordReply(c, client, getRequest(a.RecordGetPath(c.Args().Get(1), c.Args().Get(2))), printRecord(c))
+}
+
+// recordFields joins --fields, --set, and --clear. A --set sends the text form, which the daemon reads.
+func recordFields(c *cli.Command) (map[string]json.RawMessage, error) {
+	out := map[string]json.RawMessage{}
+	if s := c.String("fields"); s != "" {
+		if err := json.Unmarshal([]byte(s), &out); err != nil || out == nil {
+			return nil, errors.New("--fields takes one JSON object")
+		}
+	}
+	for _, kv := range c.StringSlice("set") {
+		name, value, ok := strings.Cut(kv, "=")
+		if !ok || name == "" {
+			return nil, fmt.Errorf("--set %q is not field=value", kv)
+		}
+		raw, err := json.Marshal(value)
+		if err != nil {
+			return nil, err
+		}
+		out[name] = raw
+	}
+	for _, name := range c.StringSlice("clear") {
+		out[name] = json.RawMessage("null")
+	}
+	return out, nil
+}
+
+// ifRevision is --if-revision, or nil when it is not set.
+func ifRevision(c *cli.Command) *int64 {
+	if !c.IsSet("if-revision") {
+		return nil
+	}
+	n := c.Int64("if-revision")
+	return &n
+}
+
+func runAppRecordAdd(_ context.Context, c *cli.Command) error {
+	a, client, err := recordArgs(c, 2)
+	if err != nil {
+		return err
+	}
+	fields, err := recordFields(c)
+	if err != nil {
+		return err
+	}
+	return recordReply(c, client, a.RecordAdd(c.Args().Get(1), core.RecordWrite{Fields: fields, ID: c.String("id")}), printRecord(c))
+}
+
+func runAppRecordChange(_ context.Context, c *cli.Command) error {
+	a, client, err := recordArgs(c, 3)
+	if err != nil {
+		return err
+	}
+	fields, err := recordFields(c)
+	if err != nil {
+		return err
+	}
+	if len(fields) == 0 {
+		return errors.New("give a value with --set, --clear, or --fields")
+	}
+	return recordReply(c, client, a.RecordChange(c.Args().Get(1), c.Args().Get(2), core.RecordWrite{Fields: fields, IfRevision: ifRevision(c)}), printRecord(c))
+}
+
+func runAppRecordRemove(_ context.Context, c *cli.Command) error {
+	a, client, err := recordArgs(c, 3)
+	if err != nil {
+		return err
+	}
+	return recordReply(c, client, a.RecordRemove(c.Args().Get(1), c.Args().Get(2), ifRevision(c)), func(out core.RecordRemoved) {
+		fmt.Fprintf(outWriter(c), "removed %s\n", out.ID)
+	})
+}
+
+func runAppRecordAggregate(_ context.Context, c *cli.Command) error {
+	a, client, err := recordArgs(c, 2)
+	if err != nil {
+		return err
+	}
+	q := request.RecordAggQuery{Where: c.StringSlice("where"), Group: c.StringSlice("group"), Measure: c.StringSlice("measure"),
+		Q: c.String("q"), Limit: c.Int("limit")}
+	return recordReply(c, client, getRequest(a.RecordAggregatePath(c.Args().Get(1), q)), func(out core.RecordAggregate) {
+		var keys []string
+		for _, g := range q.Group {
+			field, _, _ := strings.Cut(g, ":")
+			keys = append(keys, field)
+		}
+		tbl := newTable(outWriter(c), append(slices.Clone(keys), q.Measure...))
+		for _, g := range out.Groups {
+			row := table.Row{}
+			for _, k := range keys {
+				row = append(row, recordText(g.Key[k]))
+			}
+			for _, m := range q.Measure {
+				row = append(row, recordText(g.Values[m]))
+			}
+			tbl.AppendRow(row)
+		}
+		renderTable(tbl)
+		if out.Truncated {
+			fmt.Fprintln(outWriter(c), "more groups: raise --limit")
+		}
+	})
 }
 
 // appControls maps a control of the service to the request of its route.

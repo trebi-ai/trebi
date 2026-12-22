@@ -2,12 +2,15 @@ package apps
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+
+	core "github.com/trebi-ai/trebi-artifacts"
 
 	"github.com/trebi-ai/trebi/internal/apps/records"
 	"github.com/trebi-ai/trebi/internal/artifacts"
@@ -166,6 +169,34 @@ func TestActivateHaltsServiceForRebuild(t *testing.T) {
 	seen, _ := migrationStates(t, strings.Replace(shopRecords, `"to":"shelf"`, `"to":"shelf","on_remove":"clear"`, 1))
 	if len(seen) != 1 || seen[0].State != StateStopped || seen[0].Reason != ReasonNewVersion {
 		t.Fatalf("a rebuild stops the service first: %+v", seen)
+	}
+}
+
+func TestRecordWriteLine(t *testing.T) {
+	_, rec, id := recordsRig(t)
+	ctx := context.Background()
+	body := core.RecordWrite{ID: "n1", Fields: map[string]json.RawMessage{"text": json.RawMessage(`"private words"`)}}
+	if _, err := rec.Add(ctx, id, "note", body, RecordActor{Viewer: &artifacts.AppViewer{Login: "ana@example.com"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rec.Change(ctx, id, "note", "n1", core.RecordWrite{Fields: body.Fields}, RecordActor{Caller: Caller{Assistant: true}}); err != nil {
+		t.Fatal(err)
+	}
+	lines, _, err := rec.apps.AppLog().Read(ctx, id, LogQuery{Sources: []string{SourceTrebi}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, x := range lines {
+		if x.Event == "record.write" {
+			got = append(got, x.Msg+" "+x.Caller)
+			if raw, _ := json.Marshal(x); strings.Contains(string(raw), "private words") {
+				t.Errorf("the line holds content of the record: %s", raw)
+			}
+		}
+	}
+	if !slices.Equal(got, []string{"add note n1 ", "change note n1 assistant"}) {
+		t.Fatalf("the lines: %q", got)
 	}
 }
 
