@@ -29,6 +29,7 @@ type Records struct {
 	pool     *records.Pool
 	migrator *records.Migrator
 	store    *records.Store
+	hub      *records.Hub
 	limits   recordLimiter
 	log      *slog.Logger
 
@@ -54,30 +55,19 @@ type recordLimiter struct{ artifacts.Limiter }
 
 const (
 	recordReads, recordWrites = 600, 120 // a minute
-	recordsIdle               = 10 * time.Minute
-	recordsSweep              = time.Minute
-	dbListLimit               = 100 // the page size of db.list, as for page documents
+	dbListLimit               = 100      // the page size of db.list, as for page documents
 )
 
 // NewRecords makes the records of the apps. Service.WithRecords wires it.
 func NewRecords(apps *Service, pool *records.Pool) *Records {
-	return &Records{apps: apps, pool: pool, migrator: records.NewMigrator(pool), store: records.NewStore(pool), failed: map[string]string{},
+	return &Records{apps: apps, pool: pool, migrator: records.NewMigrator(pool), store: records.NewStore(pool), hub: records.NewHub(pool), failed: map[string]string{},
 		log: slog.Default().With("source", "apps")}
 }
 
-// Run closes the handles that nothing uses, until ctx ends. Then it closes each handle.
-func (r *Records) Run(ctx context.Context) {
-	t := time.NewTicker(recordsSweep)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			r.pool.CloseAll()
-			return
-		case <-t.C:
-			r.pool.Sweep(recordsIdle)
-		}
-	}
+// Run sends the live changes and keeps the record files, until ctx ends. A tick of 0 is the default.
+func (r *Records) Run(ctx context.Context, tick time.Duration) {
+	r.hub.Tick = tick
+	r.hub.Run(ctx)
 }
 
 // Types gives the record types of an app, with the number of records of each.
@@ -347,6 +337,7 @@ func (r *Records) Migrate(ctx context.Context, a App) error {
 			r.log.WarnContext(ctx, "app records event", "artifact_id", a.ArtifactID, "err", busErr)
 		}
 	case changed:
+		r.hub.CloseApp(a.ArtifactID, core.CloseNewVersion)
 		r.log.InfoContext(ctx, "app.records_migrated", "artifact_id", a.ArtifactID, "name", a.Name, "version", a.Version, "steps", len(plan.Steps))
 	}
 	return err
@@ -372,16 +363,21 @@ func (r *Records) Target(ctx context.Context, artifactID string) (records.Target
 	return records.Target{ArtifactID: artifactID, Path: path, Spec: applied, AppVersion: version}, nil
 }
 
-// Forget closes the handle of a deleted app.
+// CloseNetwork closes the live sockets of the viewers of the private network.
+func (r *Records) CloseNetwork(artifactID string) { r.hub.CloseApp(artifactID, core.ClosePolicy) }
+
+// Forget closes the sockets and the handle of a deleted app.
 func (r *Records) Forget(artifactID string) {
+	r.hub.CloseApp(artifactID, core.CloseGone)
 	r.pool.Close(home.AppDataDir(artifactID))
 	r.mu.Lock()
 	delete(r.failed, artifactID)
 	r.mu.Unlock()
 }
 
-// wrote logs a write, with no content of the record. A write of a run or of the assistant is also a row of the activity.
+// wrote wakes the live sockets and logs a write, with no content of the record. A write of a run or of the assistant is also a row of the activity.
 func (r *Records) wrote(ctx context.Context, t records.Target, typ, op, id, title, actor string, who RecordActor) {
+	r.hub.Poke(t.ArtifactID)
 	x := LogLine{Level: LogInfo, Event: "record.write", Msg: op + " " + typ + " " + id, Trace: TraceFrom(ctx), Op: op, Caller: actor,
 		Fields: map[string]any{"type": typ, "id": id}}
 	if who.Viewer != nil {

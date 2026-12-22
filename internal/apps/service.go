@@ -335,6 +335,7 @@ func (s *Service) Activate(ctx context.Context, st artifacts.AppStage, a artifac
 	}
 	if s.records != nil {
 		s.records.activate(ctx, a.ID)
+		s.records.hub.CloseApp(a.ID, core.CloseNewVersion) // the pages of the last version connect again
 	}
 	s.reload(ctx, a.ID, installErr)
 	if s.icons != nil {

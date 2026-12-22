@@ -88,6 +88,8 @@ type Options struct {
 	QueueInterval time.Duration
 	// AlertsInterval overrides the AlertService poll tick (default 2s).
 	AlertsInterval time.Duration
+	// RecordsTick is the read of the live changes of the app records (default 250ms).
+	RecordsTick time.Duration
 	// DoctorInterval overrides the longest time between two doctor syncs (default 60s).
 	DoctorInterval time.Duration
 	// TurnWatchInterval overrides the transcript watcher tick (default 2s).
@@ -854,7 +856,7 @@ func (c *ControlPlane) Start(parent context.Context) {
 	c.wg.Add(1)
 	go func() {
 		defer c.wg.Done()
-		c.AppRecords.Run(ctx)
+		c.AppRecords.Run(ctx, c.Opts.RecordsTick)
 	}()
 
 	// The installs of the apps come back at the start, and so does the question of an app that nobody was asked about. The reconcile starts no service, so it runs in shadow mode too.

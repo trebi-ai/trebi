@@ -112,6 +112,17 @@ func (p *Pool) closeIf(match func(string, *pooled) bool) {
 	}
 }
 
+// handles gives the open handle of each file.
+func (p *Pool) handles() map[string]*sql.DB {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := make(map[string]*sql.DB, len(p.dbs))
+	for file, h := range p.dbs {
+		out[file] = h.db
+	}
+	return out
+}
+
 // Op is the test of a filter.
 type Op string
 
