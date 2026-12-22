@@ -22,9 +22,9 @@ trebi app new shop --service --title "Shop" --description "A shopping list"
 trebi app new designs --dir ./apps/designs --json
 ```
 
-The agent writes the look of the app in `design` of `trebi.json` and tells the person what it picked. `--color`, `--icon`, and `--short-name` set the look of a new app.
-
 `trebi app new <name>` is **local only** and needs no daemon. It writes a small complete app into a folder. `--level` says what the app has. `records` is the default: `trebi.json` with one record type and two views of it (a list and a form), and the skill of the app. It has no code and no page file: Trebi makes the page from the views. `code` adds a tool that an agent runs, and tests. `service`, or `--service`, also adds a service with an API. The runtime of an app with code is Deno (TypeScript). Use `--runtime uv` only for a Python app that needs the Python data or ML libraries. The runtime makes the lock file. Trebi downloads its Deno one time, at the first use. uv must be on the machine for a Python app. The app passes `trebi app check` as it is. The folder is `./<name>`, or `--dir`, and it must be empty. With no `--title`, the title comes from the name: `my-shop` gives "My shop".
+
+The agent writes the look of the app in `design` of `trebi.json` and tells the person what it picked. `--color`, `--icon`, and `--short-name` set the look of a new app.
 
 Set `icon` in `trebi.json` (for example `web/icon.svg`, at most 64 KiB). The Apps list shows it, also when the app is stopped. With no icon, the list shows the first letters of the title. A save refuses an icon that is not in the bundle or is above 64 KiB.
 
