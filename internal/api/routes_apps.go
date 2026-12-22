@@ -20,6 +20,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/apps"
 	"github.com/trebi-ai/trebi/internal/apps/records"
 	"github.com/trebi-ai/trebi/internal/artifacts"
+	"github.com/trebi-ai/trebi/internal/audience"
 	config "github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/conversations"
 	"github.com/trebi-ai/trebi/internal/secrets"
@@ -187,7 +188,9 @@ func (s *Server) handleAppList(w http.ResponseWriter, r *http.Request) {
 		}
 		views = seen
 	}
-	s.withURLs(r.Context(), views)
+	if !s.scopeViews(w, r, views) {
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": views, "next_cursor": next})
 }
 
@@ -221,8 +224,18 @@ func (s *Server) handleAppData(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	// The data folder holds each record, so only this machine and the assistant read it when records have one owner each.
-	if c := appCaller(r); !c.Assistant && artifactActor(r) != nil {
+	// The data folder holds each record, so only an admin and the assistant read it when records have one owner each.
+	c := appCaller(r)
+	admin := c.Assistant || c.Person && c.Name == ""
+	if c.Name != "" {
+		role, _, err := s.ws.Role(r.Context(), a.Workspace, c.Name)
+		if err != nil {
+			writeAppErr(w, err)
+			return
+		}
+		admin = role == audience.RoleAdmin
+	}
+	if !admin {
 		app, err := s.apps.Get(r.Context(), a.ID)
 		if err != nil {
 			writeAppErr(w, err)
@@ -644,7 +657,7 @@ func (s *Server) handleAppReminders(w http.ResponseWriter, r *http.Request) {
 	err := s.apps.MayUse(r.Context(), a.ID, appCaller(r))
 	var items []apps.ReminderDue
 	if err == nil {
-		items, err = reminders.Next(r.Context(), a.ID, parseLimit(r))
+		items, err = reminders.Next(r.Context(), a.ID, apps.RecordActor{Caller: appCaller(r)}, parseLimit(r))
 	}
 	if err != nil {
 		writeAppErr(w, err)
@@ -790,7 +803,7 @@ func (s *Server) writeAppAfter(w http.ResponseWriter, r *http.Request, id string
 	s.writeAppView(w, r, view)
 }
 
-// appCaller is who asks for a tool of an app. No actor is a person. The assistant has no run. A run names its job, so that the app service finds its agent.
+// appCaller is who asks for a tool of an app. No actor is a person, and so is a phone or a linked machine. The assistant has no run. A run names its job, so that the app service finds its agent.
 func appCaller(r *http.Request) apps.Caller {
 	a := artifactActor(r)
 	switch {
@@ -798,6 +811,8 @@ func appCaller(r *http.Request) apps.Caller {
 		return apps.Caller{Person: true}
 	case a.Kind == artifacts.OwnerAssistant:
 		return apps.Caller{Assistant: true}
+	case a.Kind == tools.ActorMobile:
+		return apps.Caller{Person: true, Name: a.Person}
 	}
 	return apps.Caller{RunID: a.RunID, JobID: a.JobID, WorkspaceID: a.WorkspaceID}
 }
@@ -1120,11 +1135,24 @@ func (s *Server) handleAppRecordRemove(w http.ResponseWriter, r *http.Request) {
 	writeRecords(w, http.StatusOK, out, err)
 }
 
+// scopeViews sets the parts of views that depend on the caller.
+func (s *Server) scopeViews(w http.ResponseWriter, r *http.Request, views []apps.View) bool {
+	if reminders := s.apps.Reminders(); reminders != nil {
+		if err := reminders.Scope(r.Context(), views, apps.RecordActor{Caller: appCaller(r)}); err != nil {
+			writeAppErr(w, err)
+			return false
+		}
+	}
+	s.withURLs(r.Context(), views)
+	return true
+}
+
 // writeAppView answers with the view of one app, with its addresses.
 func (s *Server) writeAppView(w http.ResponseWriter, r *http.Request, view apps.View) {
-	views := []apps.View{view} // withURLs sets the addresses on the slice
-	s.withURLs(r.Context(), views)
-	writeJSON(w, http.StatusOK, views[0])
+	views := []apps.View{view} // scopeViews changes the slice
+	if s.scopeViews(w, r, views) {
+		writeJSON(w, http.StatusOK, views[0])
+	}
 }
 
 // withURLs sets the addresses of views: URL on this machine, and NetworkURL on the private network when the network is on and a person allows the app to open there. It reads the state of the network one time, and only when an app opens there.

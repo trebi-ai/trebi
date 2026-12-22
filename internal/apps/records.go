@@ -509,7 +509,7 @@ func (r *Records) people(ctx context.Context, a App) (records.Reader, audience.P
 	return out, people, nil
 }
 
-// reader makes the Reader of who. A person on this machine and the assistant read as an admin, and with As as that person only.
+// reader makes the Reader of who. A user of this machine and the assistant read as an admin, and with As as that person only.
 func (r *Records) reader(ctx context.Context, a App, who RecordActor) (records.Reader, error) {
 	out, people, err := r.people(ctx, a)
 	if err != nil {
@@ -529,6 +529,9 @@ func (r *Records) reader(ctx context.Context, a App, who RecordActor) (records.R
 			out.Person, out.Admin = out.Main, true
 			return out, nil
 		}
+		out.Person, out.Admin, out.Guest = p.Name, p.Admin(), !ok
+	case c.Name != "": // a phone reads what its person reads, and takes no As
+		p, ok := people.Lookup(c.Name)
 		out.Person, out.Admin, out.Guest = p.Name, p.Admin(), !ok
 	case who.As != "":
 		p, ok := people.Lookup(who.As)

@@ -175,6 +175,9 @@ func TestOperationsCallAPI(t *testing.T) {
 			[]string{"GET /apps/shop/items/1", "", "/apps/shop", "tr_5", "chat", "guest:sam@example.com"}},
 		{"api.read", `{"id":"1"}`, Caller{Chat: true, Viewer: "person:Emma", Trace: "tr_6"},
 			[]string{"GET /apps/shop/items/1", "", "/apps/shop", "tr_6", "chat", "person:Emma"}},
+		// A phone names its person.
+		{"api.add", `{}`, Caller{Person: true, Name: "Emma", Trace: "tr_7"},
+			[]string{"POST /apps/shop/items", `{}`, "/apps/shop", "tr_7", "person", "person:Emma"}},
 	} {
 		out, err := ops.Call(ctx, "art_api", c.op, json.RawMessage(c.input), c.caller)
 		if err != nil || string(out) != `{"ok":true}` || !slices.Equal(seen, c.want) {
@@ -185,7 +188,7 @@ func TestOperationsCallAPI(t *testing.T) {
 	if _, err := ops.Call(ctx, "art_api", "api.refuse", nil, Caller{Person: true}); !errors.As(err, &failed) || failed.Status != 422 || failed.Body != "no\n" {
 		t.Errorf("a 422: %v", err)
 	}
-	if acquired, released := back.counts(); acquired != 7 || released != 7 {
+	if acquired, released := back.counts(); acquired != 8 || released != 8 {
 		t.Errorf("Acquire ran %d times and release %d times", acquired, released)
 	}
 	var bad *InputError
@@ -207,6 +210,9 @@ func TestOperationsCallTool(t *testing.T) {
 	viewer := Caller{Person: true, Viewer: "tailnet:bob"}
 	if _, err := r.apps.Operations().Call(ctx, id, "tool.designs", nil, viewer); !errors.Is(err, ErrNotAllowed) {
 		t.Errorf("a uv tool for a viewer: %v", err)
+	}
+	if _, err := r.apps.Operations().Call(ctx, id, "tool.designs", nil, Caller{Person: true, Name: "Emma"}); !errors.Is(err, ErrNotAllowed) {
+		t.Errorf("a uv tool for a phone: %v", err)
 	}
 
 	f := newFakeDeno(t)

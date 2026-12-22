@@ -250,16 +250,52 @@ func (r *Reminders) FireDue(ctx context.Context, now time.Time, limit int) (int,
 	return sent, errors.Join(errs...)
 }
 
-// Next gives the reminders of an app that wait, the nearest first. Errors: artifacts.ErrNotFound, and store errors.
-func (r *Reminders) Next(ctx context.Context, artifactID string, limit int) ([]ReminderDue, error) {
-	a, err := r.apps.Get(ctx, artifactID)
+// Next gives the reminders that wait of the records that who may see, the nearest first. Errors: artifacts.ErrNotFound, ErrNotAllowed, and store errors.
+func (r *Reminders) Next(ctx context.Context, artifactID string, who RecordActor, limit int) ([]ReminderDue, error) {
+	a, reader, err := r.reader(ctx, artifactID, who)
 	if err != nil {
 		return nil, err
 	}
-	return r.next(ctx, a, a.Manifest.Reminders, limit)
+	return r.next(ctx, a, a.Manifest.Reminders, reader, limit)
 }
 
-func (r *Reminders) next(ctx context.Context, a App, specs []ReminderSpec, limit int) ([]ReminderDue, error) {
+// Scope fills the reminders of views for who. A caller that may not use an app gets none of its times.
+func (r *Reminders) Scope(ctx context.Context, views []View, who RecordActor) error {
+	for i := range views {
+		if len(views[i].Reminders) == 0 {
+			continue
+		}
+		a, reader, err := r.reader(ctx, views[i].ID, who)
+		if errors.Is(err, ErrNotAllowed) || errors.Is(err, artifacts.ErrNotAllowed) {
+			for j := range views[i].Reminders {
+				views[i].Reminders[j].Next = []ReminderDue{}
+			}
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if views[i].Reminders, err = r.view(ctx, a, reader); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// reader gives the app and the row scope of who.
+func (r *Reminders) reader(ctx context.Context, artifactID string, who RecordActor) (App, records.Reader, error) {
+	a, err := r.apps.Get(ctx, artifactID)
+	if err == nil {
+		_, err = r.apps.actor(ctx, a, who.Caller)
+	}
+	if err != nil {
+		return a, records.Reader{}, err
+	}
+	reader, err := r.apps.records.reader(ctx, a, who)
+	return a, reader, err
+}
+
+func (r *Reminders) next(ctx context.Context, a App, specs []ReminderSpec, reader records.Reader, limit int) ([]ReminderDue, error) {
 	out := []ReminderDue{}
 	if len(specs) == 0 {
 		return out, nil
@@ -268,40 +304,57 @@ func (r *Reminders) next(ctx context.Context, a App, specs []ReminderSpec, limit
 	for _, s := range specs {
 		args = append(args, s.Name)
 	}
-	rows, err := r.rows(ctx, `artifact_id=? AND state=? AND reminder IN (?`+strings.Repeat(",?", len(specs)-1)+`) ORDER BY due_at, record_id LIMIT ?`,
-		append(args, limit)...)
-	if err != nil {
-		return nil, err
+	where := `artifact_id=? AND state=? AND reminder IN (?` + strings.Repeat(",?", len(specs)-1) + `) ORDER BY due_at, record_id LIMIT ? OFFSET ?`
+	// Records that wait for a person have no titles, and only an admin sees their times.
+	t, targetErr := r.apps.records.Target(ctx, a.ArtifactID)
+	t.Reader = reader
+	for offset := 0; ; offset += reminderPage {
+		rows, err := r.rows(ctx, where, append(slices.Clip(args), reminderPage, offset)...)
+		if err != nil {
+			return nil, err
+		}
+		titles := map[[2]string]string{}
+		if targetErr == nil {
+			if titles, err = r.titles(ctx, t, rows); err != nil {
+				return nil, err
+			}
+		}
+		for _, row := range rows {
+			title, seen := titles[[2]string{row.recordType, row.recordID}]
+			if len(out) < limit && (seen || reader.Admin) {
+				out = append(out, ReminderDue{Reminder: row.reminder, RecordID: row.recordID, Title: title, DueAt: row.due, State: reminderPending})
+			}
+		}
+		if len(out) >= limit || len(rows) < reminderPage {
+			return out, nil
+		}
 	}
+}
+
+// titles gives the titles, by type and id, of the records of rows that the reader of t sees.
+func (r *Reminders) titles(ctx context.Context, t records.Target, rows []reminderRow) (map[[2]string]string, error) {
 	ids := map[string][]any{}
 	for _, row := range rows {
 		ids[row.recordType] = append(ids[row.recordType], row.recordID)
 	}
-	titles := map[[2]string]string{}
-	// Records that wait for a person have no titles.
-	if t, err := r.apps.records.Target(ctx, a.ArtifactID); err == nil {
-		for typ, list := range ids {
-			named, err := r.apps.records.store.Titles(ctx, t, typ, list)
-			if err != nil {
-				return nil, err
-			}
-			for id, title := range named {
-				titles[[2]string{typ, id}] = title
-			}
+	out := map[[2]string]string{}
+	for typ, list := range ids {
+		named, err := r.apps.records.store.Titles(ctx, t, typ, list)
+		if err != nil {
+			return nil, err
 		}
-	}
-	for _, row := range rows {
-		out = append(out, ReminderDue{Reminder: row.reminder, RecordID: row.recordID, Title: titles[[2]string{row.recordType, row.recordID}],
-			DueAt: row.due, State: reminderPending})
+		for id, title := range named {
+			out[[2]string{typ, id}] = title
+		}
 	}
 	return out, nil
 }
 
 // view is the reminders part of the view of an app.
-func (r *Reminders) view(ctx context.Context, a App) ([]ReminderView, error) {
+func (r *Reminders) view(ctx context.Context, a App, reader records.Reader) ([]ReminderView, error) {
 	var out []ReminderView
 	for _, s := range a.Manifest.Reminders {
-		next, err := r.next(ctx, a, []ReminderSpec{s}, reminderViewNext)
+		next, err := r.next(ctx, a, []ReminderSpec{s}, reader, reminderViewNext)
 		if err != nil {
 			return nil, err
 		}

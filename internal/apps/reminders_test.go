@@ -50,7 +50,7 @@ func (x *reminderRig) follow() []ReminderDue {
 	if err != nil {
 		x.t.Fatal(err)
 	}
-	next, err := x.rem.Next(ctx, x.id, 50)
+	next, err := x.rem.Next(ctx, x.id, RecordActor{Caller: Caller{Person: true}}, 50)
 	if err != nil {
 		x.t.Fatal(err)
 	}

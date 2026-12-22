@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -2425,16 +2426,125 @@ func TestRelayApps(t *testing.T) {
 	}
 }
 
-// asActor sends one request to the root of srv as actor, as the relay hub does.
+// asActor is sendActor with an empty object.
 func asActor(srv *api.Server, actor *tools.Actor, method, path string) (int, map[string]any) {
-	req := httptest.NewRequest(method, path, strings.NewReader("{}"))
+	return sendActor(srv, actor, method, path, map[string]any{})
+}
+
+// TestAppPeopleRoutes proves that a phone acts as its person, that a linked machine acts as the user of this machine, and that each caller sees only the reminders of its records.
+func TestAppPeopleRoutes(t *testing.T) {
+	r := startAppRig(t)
+	manifest := `{"schema":"trebi-app/1","kind":"app","title":"Notes","entry":"index.html","access":"private_network",
+		"records":{"car":{"title":"name","fields":{"name":{"type":"text"},"next":{"type":"date"}}},
+		"note":{"title":"name","scope":"each_person","fields":{"name":{"type":"text"},"next":{"type":"date"},"doc":{"type":"file"}}}},
+		"capabilities":{"notify":{"to":["owner","record_owner"]}},
+		"reminders":[{"name":"car","record":"car","date":"next","to":"owner","text":"x"},{"name":"note","record":"note","date":"next","to":"record_owner","text":"x"}]}`
+	id := r.save(t, "notes", appFiles(manifest, false), map[string]any{"owner": "agent:ops"})
+	feed := apps.NewChangeFeed(r.apps, records.NewPool())
+	notifier := apps.NewNotifier(r.apps, appPeople{}, r.srv.Alerts(), r.appr)
+	r.srv.BindAppNotices(notifier, apps.NewTokens())
+	reminders := apps.NewReminders(r.apps, notifier, feed, func() string { return "UTC" })
+	r.apps.WithReminders(reminders).WithPeople(appPeople{})
+	base := "/v1/apps/" + id
+	emma := phoneOf("Emma")
+	machine := &tools.Actor{Kind: tools.ActorMobile, Name: "machine:studio", Scopes: []string{"full"}}
+	run := r.run(t, "ops", "agent", "some-agent")
+
+	// The person of this machine adds one shared record and one own note.
+	for _, c := range []struct{ typ, id string }{{"car", "civic"}, {"note", "mine"}} {
+		if code, out, _ := doJSON(t, http.MethodPost, r.base+base+"/records/"+c.typ, map[string]any{"id": c.id, "fields": map[string]any{"name": c.id, "next": "2099-01-10"}}); code != http.StatusCreated {
+			t.Fatalf("add %s: %d %v", c.id, code, out)
+		}
+	}
+	add := map[string]any{"id": "emmas", "fields": map[string]any{"name": "emmas", "next": "2099-01-10"}}
+	if code, out := sendActor(r.srv, emma, http.MethodPost, base+"/records/note", add); code != http.StatusCreated {
+		t.Fatalf("the add of a phone: %d %v", code, out)
+	}
+	a, err := r.apps.Get(t.Context(), id)
+	if err == nil {
+		err = reminders.Follow(t.Context(), a)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// titles gives the record ids of the reminders, each with its title.
+	titles := func(items []any) string {
+		var out []string
+		for _, i := range items {
+			m := i.(map[string]any)
+			out = append(out, fmt.Sprint(m["record_id"], "=", m["title"]))
+		}
+		slices.Sort(out)
+		return strings.Join(out, " ")
+	}
+	all := "civic=civic emmas=emmas mine=mine"
+	for name, c := range map[string]struct {
+		actor     *tools.Actor
+		reminders string
+		notes     int
+		data      int
+	}{
+		"a person":  {nil, all, 2, 200},
+		"a machine": {machine, all, 2, 200},
+		"a phone":   {emma, "civic=civic emmas=emmas", 1, 403},
+	} {
+		code, out := sendActor(r.srv, c.actor, http.MethodGet, base+"/reminders", nil)
+		if code != http.StatusOK || titles(out["items"].([]any)) != c.reminders {
+			t.Errorf("the reminders of %s: %d %v, want %s", name, code, out, c.reminders)
+		}
+		for _, path := range []string{base, "/v1/apps"} {
+			code, out = sendActor(r.srv, c.actor, http.MethodGet, path, nil)
+			if code != http.StatusOK {
+				t.Fatalf("%s for %s: %d %v", path, name, code, out)
+			}
+			if list, ok := out["items"].([]any); ok {
+				out = list[0].(map[string]any)
+			}
+			var next []any
+			for _, v := range out["reminders"].([]any) {
+				n, _ := v.(map[string]any)["next"].([]any)
+				next = append(next, n...)
+			}
+			if got := titles(next); got != c.reminders {
+				t.Errorf("%s for %s: %s, want %s", path, name, got, c.reminders)
+			}
+		}
+		code, out = sendActor(r.srv, c.actor, http.MethodGet, base+"/records/note?as=Nobody", nil)
+		if c.actor != emma {
+			code, out = sendActor(r.srv, c.actor, http.MethodGet, base+"/records/note", nil)
+		}
+		if code != http.StatusOK || len(out["items"].([]any)) != c.notes {
+			t.Errorf("the notes of %s: %d %v, want %d", name, code, out, c.notes)
+		}
+		if code, out = sendActor(r.srv, c.actor, http.MethodGet, base+"/data", nil); code != c.data {
+			t.Errorf("the data for %s: %d %v, want %d", name, code, out, c.data)
+		}
+		if code, out = sendActor(r.srv, c.actor, http.MethodPost, base+"/operations/record.car.get/call", map[string]any{"input": map[string]any{"id": "civic"}}); code != http.StatusOK {
+			t.Errorf("an operation of %s: %d %v", name, code, out)
+		}
+	}
+	code, out, _ := doJSONHeaders(t, http.MethodGet, r.base+base+"/reminders", nil, map[string]string{tools.HeaderRunToken: run})
+	if code != http.StatusOK || titles(out["items"].([]any)) != "civic=civic" {
+		t.Errorf("the reminders of a run: %d %v", code, out)
+	}
+	code, out, _ = doJSON(t, http.MethodPost, r.base+base+"/notify", map[string]any{"to": []string{"record_owner"}, "title": "Oil"})
+	if code != http.StatusUnprocessableEntity || !strings.Contains(fmt.Sprint(out), "only for reminders") {
+		t.Errorf("a notice to the record owner: %d %v", code, out)
+	}
+}
+
+// sendActor sends one request with a body to the root of srv as actor, as the relay hub does.
+func sendActor(srv *api.Server, actor *tools.Actor, method, path string, body any) (int, map[string]any) {
+	raw, _ := json.Marshal(body)
+	req := httptest.NewRequest(method, path, bytes.NewReader(raw))
 	req.Header.Set("Content-Type", "application/json")
 	if actor != nil {
 		req = req.WithContext(tools.WithActor(req.Context(), *actor))
 	}
 	rec := httptest.NewRecorder()
 	srv.Root().ServeHTTP(rec, req)
-	var body map[string]any
-	_ = json.Unmarshal(rec.Body.Bytes(), &body)
-	return rec.Code, body
+	var out map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	return rec.Code, out
 }
