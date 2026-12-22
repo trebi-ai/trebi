@@ -331,7 +331,6 @@ func TestRecordsDBPut(t *testing.T) {
 }
 
 func TestRecordsDBListAfter(t *testing.T) {
-	t.Parallel()
 	r := newApprovalRig(t, false, nil)
 	rec := r.withRecords(t)
 	id := saveCosts(t, r.appServices)
