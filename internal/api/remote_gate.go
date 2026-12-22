@@ -19,6 +19,9 @@ const (
 // scopeMobileFull is mobile.ScopeFull. A phone without it is read only.
 const scopeMobileFull = "full"
 
+// contentLinkRoute lets a reader load the content of a version.
+const contentLinkRoute = "POST /v1/artifacts/{id}/versions/{n}/link"
+
 const readOnlyMessage = "This connection is read only. Ask the owner of the machine for full control."
 
 // remoteGate enforces the granted scope on remote MCP callers and paired
@@ -58,6 +61,7 @@ func newRemoteGate(mux *http.ServeMux) *remoteGate {
 		"POST /v1/state/{owner}/{collection}/query": true,
 		"POST /v1/state/{owner}/{collection}/get":   true,
 		"POST /v1/state/{owner}/{collection}/has":   true,
+		contentLinkRoute: true,
 	}}
 }
 
@@ -103,11 +107,11 @@ func (g *remoteGate) mobile(w http.ResponseWriter, r *http.Request, a tools.Acto
 		next.ServeHTTP(w, r)
 		return
 	}
-	if !slices.Contains(a.Scopes, scopeMobileFull) {
+	_, pattern := g.mux.Handler(r)
+	if !slices.Contains(a.Scopes, scopeMobileFull) && pattern != contentLinkRoute {
 		writeErr(w, http.StatusForbidden, "remote_read_only", readOnlyMessage)
 		return
 	}
-	_, pattern := g.mux.Handler(r)
 	if g.denyMobile[pattern] || (pattern == "PATCH /v1/config" && touchesRemoteSwitch(r)) || movesToMachine(pattern, r) {
 		writeErr(w, http.StatusForbidden, "remote_denied",
 			"A phone cannot do this. Use the Trebi app on this machine.")
