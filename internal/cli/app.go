@@ -15,6 +15,7 @@ import (
 
 	"github.com/trebi-ai/trebi/ext"
 	"github.com/trebi-ai/trebi/internal/api"
+	"github.com/trebi-ai/trebi/internal/apps"
 	"github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/platform"
 	"github.com/trebi-ai/trebi/internal/tray"
@@ -32,6 +33,8 @@ type Options struct {
 	ToolRun toolRunner
 	// ExactTools gives the Deno of `trebi app check` and `trebi app upgrade`. Nil is toolbed.
 	ExactTools exactTools
+	// Browser gives the browser of the render step of `trebi app check`. Nil is the Chrome or Chromium of this machine.
+	Browser func() (apps.Inspector, error)
 }
 
 // NewApp builds the root CLI.
@@ -73,7 +76,7 @@ func NewApp(opts Options) *cli.Command {
 			templateCommand(),
 			chainCommand(),
 			artifactCommand(),
-			appCommand(opts.ToolRun, opts.ExactTools),
+			appCommand(opts.ToolRun, opts.ExactTools, opts.Browser),
 			decisionsCommand(),
 			proposalsCommand(),
 			requestCommand(),

@@ -2,6 +2,7 @@ package apps
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -114,6 +115,11 @@ func (v ViewSpec) MarshalJSON() ([]byte, error) {
 	return json.Marshal(plain(v))
 }
 
+// key is the id of the view in the routes of the views page, as the page makes it.
+func (v ViewSpec) key() string {
+	return cmp.Or(v.ID, strings.Join(strings.Fields(strings.ToLower(v.Name)), "-"))
+}
+
 // HasViewsPage reports an app with views and no page of its own: Trebi then serves the views page as its entry.
 func (m Manifest) HasViewsPage() bool { return m.Entry == "" && len(m.Views) > 0 }
 
@@ -223,10 +229,7 @@ func (c *ViewCatalog) CheckViews(views []ViewSpec, spec records.Spec, fsys fs.FS
 			add("type", "%q must be one of %s", v.Type, strings.Join(slices.Sorted(maps.Keys(c.types)), ", "))
 			continue
 		}
-		id := v.ID
-		if id == "" {
-			id = strings.Join(strings.Fields(strings.ToLower(v.Name)), "-") // as the views page does
-		}
+		id := v.key()
 		if seen[id] {
 			add("id", "%q is the id of another view", id)
 		}

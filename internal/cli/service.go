@@ -780,11 +780,11 @@ func runDaemon(parent context.Context, c *cli.Command) error {
 	shadow := c.Bool("shadow")
 	drain := drainFlag == "1" || shadow
 	extSet := appStateFor(c).ext
-	cp := daemon.New(st, daemon.Options{Shadow: shadow, Drain: drain, Ext: extSet, Version: api.Version})
 	lib, err := elements.New(elements.FS())
 	if err != nil {
 		return err
 	}
+	cp := daemon.New(st, daemon.Options{Shadow: shadow, Drain: drain, Ext: extSet, Version: api.Version, Elements: lib})
 	if cat, err := apps.LoadViewCatalog(lib); err != nil {
 		slog.Warn("app views are not checked", "source", "apps", "err", err)
 	} else {

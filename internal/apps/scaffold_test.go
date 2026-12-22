@@ -288,7 +288,7 @@ func TestScaffoldPassesGateWithFakeUV(t *testing.T) {
 	if err != nil || !report.Passed {
 		t.Fatalf("the check of a new tool app: %v\n%s", err, reportText(report))
 	}
-	if got := stepStatuses(report); !slices.Equal(got, append(steps, "health skip")) {
+	if got := stepStatuses(report); !slices.Equal(got, append(steps, "health skip", "render skip")) {
 		t.Fatalf("the steps are %v", got)
 	}
 
@@ -299,7 +299,7 @@ func TestScaffoldPassesGateWithFakeUV(t *testing.T) {
 	if err != nil || !report.Passed {
 		t.Fatalf("the check of a new service app: %v\n%s", err, reportText(report))
 	}
-	if got := stepStatuses(report); !slices.Equal(got, append(steps, "health pass")) {
+	if got := stepStatuses(report); !slices.Equal(got, append(steps, "health pass", "render skip")) {
 		t.Fatalf("the steps are %v", got)
 	}
 	if last := lastStep(report); last.Command != "uv run --frozen designs-serve" || !strings.Contains(last.Output, "listening on port") {

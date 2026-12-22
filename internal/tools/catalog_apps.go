@@ -41,6 +41,8 @@ func appActions() map[string]Action {
 		"logs":            appLogsAction(),
 		"log_detail":      appLogDetailAction(),
 		"data":            appDataAction(),
+		"render":          appRenderAction(),
+		"render_shot":     appRenderShotAction(),
 		"network": act("GET /v1/apps/network", Input{}, func(Input) (request.HTTPRequest, error) {
 			return mcpGet(request.BuildAppNetworkGetPath()), nil
 		}),
@@ -491,6 +493,44 @@ func appLogDetailAction() Action {
 		}
 		return a.LogDetail(minutes), nil
 	})
+}
+
+// appRenderAction reads the render check of one version of an app.
+func appRenderAction() Action {
+	sample := Input{"app": "designs", "workspace": "ws1", "version": float64(3)}
+	return act("GET /v1/apps/{id}/renders/{n}", sample, func(in Input) (request.HTTPRequest, error) {
+		a, err := in.appRef()
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		n, _, err := in.num("version")
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		return mcpGet(a.RenderPath(n)), nil
+	})
+}
+
+// appRenderShotAction reads one screenshot of the render check, as base64.
+func appRenderShotAction() Action {
+	sample := Input{"app": "designs", "workspace": "ws1", "version": float64(3), "size": "phone"}
+	e := bound(act("GET /v1/apps/{id}/renders/{n}/{shot}", sample, func(in Input) (request.HTTPRequest, error) {
+		a, err := in.appRef()
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		n, _, err := in.num("version")
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		size, err := in.reqStr("size")
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		return mcpGet(a.RenderShotPath(n, size)), nil
+	}), false)
+	e.Transform = fileGetTransform
+	return e
 }
 
 // appDataAction reads the data folder of an app, or one of its files. A file that is not text comes as base64.

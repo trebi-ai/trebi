@@ -43,8 +43,8 @@ type exactTools interface {
 	Exact(ctx context.Context, e atb.Exact, install bool) (string, error)
 }
 
-// appCommand is the `trebi app` group. run starts a tool of an app for `trebi app tool`; nil starts the tool as a child process. tools gives the Deno of `trebi app check` and `trebi app upgrade`; nil is toolbed.
-func appCommand(run toolRunner, tools exactTools) *cli.Command { //nolint:funlen // static command table
+// appCommand is the `trebi app` group. run starts a tool of an app for `trebi app tool`; nil starts the tool as a child process. tools gives the Deno of `trebi app check` and `trebi app upgrade`; nil is toolbed. browser is the browser of the render step; nil is the browser of this machine.
+func appCommand(run toolRunner, tools exactTools, browser func() (apps.Inspector, error)) *cli.Command { //nolint:funlen // static command table
 	ws := func() cli.Flag {
 		return &cli.StringFlag{Name: "workspace", Aliases: []string{"w"}, Sources: cli.EnvVars("TREBI_WORKSPACE"), Usage: "workspace id or name, to find an app by its name"}
 	}
@@ -60,9 +60,11 @@ func appCommand(run toolRunner, tools exactTools) *cli.Command { //nolint:funlen
 				Flags: []cli.Flag{
 					&cli.StringFlag{Name: "name", Usage: "the name of the app; the default is the name of the folder"},
 					&cli.BoolFlag{Name: "fix", Usage: "format the code and build the page with the program of Trebi, then run the checks"},
+					&cli.BoolFlag{Name: "no-render", Usage: "do not open the pages in a browser"},
+					&cli.StringFlag{Name: "shots", Usage: "the folder for the screenshots; the default is a new temporary folder"},
 					&cli.BoolFlag{Name: "json", Usage: "emit the report as JSON"},
 				},
-				Action: func(ctx context.Context, c *cli.Command) error { return runAppCheck(ctx, c, tools) },
+				Action: func(ctx context.Context, c *cli.Command) error { return runAppCheck(ctx, c, tools, browser) },
 			},
 			{
 				Name:      "new",
@@ -193,6 +195,18 @@ func appCommand(run toolRunner, tools exactTools) *cli.Command { //nolint:funlen
 				Usage:  "list the colors and the icons that a look can use",
 				Flags:  []cli.Flag{jsonFlag()},
 				Action: runAppDesignOptions,
+			},
+			{
+				Name:      "shots",
+				ArgsUsage: "<app>",
+				Usage:     "write the screenshots of the render check of an app, and show its findings",
+				Flags: []cli.Flag{
+					ws(),
+					&cli.IntFlag{Name: "version", Usage: "the version; the default is the current version"},
+					&cli.StringFlag{Name: "out", Aliases: []string{"o"}, Usage: "the folder for the screenshots; the default is a new temporary folder"},
+					jsonFlag(),
+				},
+				Action: runAppShots,
 			},
 			{
 				Name:      "data",
@@ -543,9 +557,9 @@ var appControls = map[string]func(request.AppRef) request.HTTPRequest{ //nolint:
 }
 
 // runAppCheck is `trebi app check`. It reads the app description of a folder and runs the checks of a save there, in place. The command needs no daemon. The exit code is 1 when a step fails.
-func runAppCheck(ctx context.Context, c *cli.Command, tools exactTools) error {
+func runAppCheck(ctx context.Context, c *cli.Command, tools exactTools, browser func() (apps.Inspector, error)) error {
 	if c.Args().Len() > 1 {
-		return fmt.Errorf("usage: trebi app check [dir] [--name NAME] [--fix] [--json]")
+		return fmt.Errorf("usage: trebi app check [dir] [--name NAME] [--fix] [--no-render] [--shots DIR] [--json]")
 	}
 	dir, name, m, err := appCheckTarget(c)
 	if err != nil {
@@ -553,7 +567,14 @@ func runAppCheck(ctx context.Context, c *cli.Command, tools exactTools) error {
 	}
 	tc := appToolchains(tools)
 	// The probe of a check reads no store, no secret, and no token.
-	checker := apps.NewChecker(tc, apps.NewSupervisor(nil, nil, tc, nil, nil, apps.SupervisorOptions{}), apps.CheckOptions{})
+	opts, run, err := appRender(c, browser)
+	if err != nil {
+		return err
+	}
+	if run.Out != "" && c.String("shots") == "" {
+		defer func() { _ = os.Remove(run.Out) }() // only an empty folder goes
+	}
+	checker := apps.NewChecker(tc, apps.NewSupervisor(nil, nil, tc, nil, nil, apps.SupervisorOptions{}), opts)
 	if c.Bool("fix") {
 		fixed, err := checker.Fix(ctx, dir, m)
 		if err != nil {
@@ -564,22 +585,51 @@ func runAppCheck(ctx context.Context, c *cli.Command, tools exactTools) error {
 			printAppFix(outWriter(c), fixed)
 		}
 	}
-	report, err := checker.Check(ctx, dir, name, m, apps.CheckRun{})
+	report, err := checker.Check(ctx, dir, name, m, run)
 	var chk *apps.CheckError
 	if err != nil && !errors.As(err, &chk) {
 		return err
 	}
-	if c.Bool("json") {
-		if err := encodeJSON(c, report); err != nil {
-			return err
-		}
-	} else {
-		printAppCheck(outWriter(c), report, chk)
+	if err := writeAppCheck(c, report, chk, run.Out); err != nil {
+		return err
 	}
 	if chk != nil {
 		return cli.Exit("", 1)
 	}
 	return nil
+}
+
+// writeAppCheck writes the report of a check. shots is the folder of its screenshots.
+func writeAppCheck(c *cli.Command, report apps.CheckReport, chk *apps.CheckError, shots string) error {
+	if report.Render != nil {
+		for i, s := range report.Render.Shots {
+			report.Render.Shots[i].File = filepath.Join(shots, s.File) // the caller opens the file
+		}
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, report)
+	}
+	printAppCheck(outWriter(c), report, chk)
+	if report.Render != nil {
+		printRender(outWriter(c), *report.Render, chk == nil)
+	}
+	return nil
+}
+
+// appRender gives the render step of `trebi app check`, and its folder of screenshots. With --no-render, it gives neither.
+func appRender(c *cli.Command, browser func() (apps.Inspector, error)) (opts apps.CheckOptions, run apps.CheckRun, err error) {
+	if c.Bool("no-render") {
+		return opts, run, nil
+	}
+	lib, err := elements.New(elements.FS())
+	if err != nil {
+		return opts, run, err
+	}
+	opts.Render = apps.NewRenderer(apps.RenderOptions{Browser: browser, Elements: lib})
+	if run.Out = c.String("shots"); run.Out == "" {
+		run.Out, err = os.MkdirTemp("", "trebi-shots-")
+	}
+	return opts, run, err
 }
 
 // appToolchains is the runtimes of this machine for a command that needs no daemon.
@@ -725,6 +775,66 @@ func printAppCheck(w io.Writer, report apps.CheckReport, chk *apps.CheckError) {
 	for _, f := range chk.Fields() {
 		fmt.Fprintln(w, f.Message)
 	}
+}
+
+// printRender shows the warnings of a render check, its findings when the caller did not show them, and the file of each screenshot.
+func printRender(w io.Writer, r apps.RenderReport, findings bool) {
+	if findings {
+		for _, line := range r.Lines() {
+			fmt.Fprintln(w, line)
+		}
+	}
+	for _, f := range r.Warnings {
+		fmt.Fprintln(w, "warning: "+f.String())
+	}
+	for _, s := range r.Shots {
+		fmt.Fprintln(w, s.File)
+	}
+}
+
+// runAppShots is `trebi app shots`.
+func runAppShots(_ context.Context, c *cli.Command) error {
+	a, err := appArg(c, "shots <app>")
+	if err != nil {
+		return err
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	n := c.Int("version")
+	_, raw, err := client.GetDownload(a.RenderPath(n))
+	if err != nil {
+		return err
+	}
+	var report apps.RenderReport
+	if err := json.Unmarshal(raw, &report); err != nil {
+		return fmt.Errorf("decode the render check: %w", err)
+	}
+	dir := c.String("out")
+	if dir == "" {
+		dir, err = os.MkdirTemp("", "trebi-shots-")
+	} else {
+		err = os.MkdirAll(dir, 0o700)
+	}
+	if err != nil {
+		return err
+	}
+	for i, s := range report.Shots {
+		_, png, err := client.GetDownload(a.RenderShotPath(n, s.Size))
+		if err != nil {
+			return err
+		}
+		report.Shots[i].File = filepath.Join(dir, s.Size+".png")
+		if err := os.WriteFile(report.Shots[i].File, png, 0o600); err != nil {
+			return err
+		}
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, report)
+	}
+	printRender(outWriter(c), report, true)
+	return nil
 }
 
 // appNewReply is the JSON of `trebi app new`.

@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -101,6 +102,26 @@ type View struct {
 
 	// Records is set for an app with record types.
 	Records *RecordsView `json:"records,omitempty"`
+	// Render is the render check of the newest version that had one.
+	Render *RenderSummary `json:"render,omitempty"`
+}
+
+// RenderSummary is the render check of one version, as a view carries it.
+type RenderSummary struct {
+	Version   int              `json:"version"`
+	Status    CheckStatus      `json:"status"`
+	Reason    string           `json:"reason,omitempty"`
+	CheckedAt time.Time        `json:"checked_at"`
+	Shots     []RenderShotLink `json:"shots"`
+	Warnings  int              `json:"warnings"`
+}
+
+// RenderShotLink is one screenshot and its route.
+type RenderShotLink struct {
+	Size   string `json:"size"`
+	Width  int    `json:"width"`
+	Height int    `json:"height"`
+	URL    string `json:"url"`
 }
 
 // NetworkState is the state of the private network for the apps.
@@ -407,6 +428,16 @@ func (s *Service) view(ctx context.Context, a artifacts.Artifact, row App, set D
 	v := View{ID: a.ID, Workspace: a.Workspace, Name: row.Name, Title: m.Title, Description: m.Description,
 		OwnerKind: a.OwnerKind, OwnerID: a.OwnerID, Version: row.Version, Level: m.Level(), Access: m.Access,
 		Tools: []Tool{}, InstallError: row.InstallError, Revision: row.Revision, UpdatedAt: row.UpdatedAt}
+	var stored storedRender
+	if json.Unmarshal([]byte(row.renderJSON), &stored) == nil {
+		sum := RenderSummary{Version: stored.Version, Status: stored.Status, Reason: stored.Reason, CheckedAt: stored.CheckedAt,
+			Shots: []RenderShotLink{}, Warnings: len(stored.Warnings)}
+		for _, x := range stored.Shots {
+			sum.Shots = append(sum.Shots, RenderShotLink{Size: x.Size, Width: x.Width, Height: x.Height,
+				URL: fmt.Sprintf("/v1/apps/%s/renders/%d/%s", a.ID, stored.Version, x.File)})
+		}
+		v.Render = &sum
+	}
 	var err error
 	if v.Design, _, err = s.design(ctx, row, set); err != nil {
 		return View{}, err

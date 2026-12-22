@@ -45,6 +45,8 @@ type App struct {
 	Revision  int64     `json:"revision"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
+	// renderJSON is the storedRender of the newest version that has one.
+	renderJSON string
 }
 
 // Options holds the limits of the service. The zero value gives the defaults.
@@ -114,13 +116,14 @@ const (
 	defaultListLimit   = 50
 	maxListLimit       = 200
 	keepInstalls       = 2
+	keepRenders        = 20
 	installField       = "install"
 	venvFolder         = ".venv"
 )
 
 // appSelect reads each column of an app.
 const appSelect = `SELECT artifact_id, workspace_id, name, version, rev, installed_version, installed_rev, install_error, stopped, manifest_json,
-	revision, created_at, updated_at FROM apps`
+	revision, created_at, updated_at, render_json FROM apps`
 
 var _ artifacts.AppHooks = (*Service)(nil)
 
@@ -267,7 +270,9 @@ func designEvent(a App, revision int64) store.BusEvent {
 // a staging folder and one install there; a failed install refuses the save
 // and gives its output on the field install. With a checker, the stage
 // then runs the check in that folder, and a failed step refuses the save
-// with *CheckError. An app with no code gets no folder and no check.
+// with *CheckError. With a render step, an app with no code is checked in a
+// staging folder too, and only its screenshots stay. With no render step, it
+// gets no folder and no check.
 // Errors: *artifacts.InvalidError, *CheckError, artifacts.ErrAppNameTaken,
 // artifacts.ErrNoUV, artifacts.ErrNoDeno.
 func (s *Service) Stage(ctx context.Context, b artifacts.AppBundle) (artifacts.AppStage, error) {
@@ -300,16 +305,18 @@ func (s *Service) Stage(ctx context.Context, b artifacts.AppBundle) (artifacts.A
 	if err != nil {
 		return artifacts.AppStage{}, err
 	}
-	if !m.HasCode() {
+	renders := s.checker != nil && s.checker.opts.Render != nil
+	if !m.HasCode() && !renders {
 		return artifacts.AppStage{Manifest: raw}, nil
 	}
-	dir := home.AppStagingDir(strings.ToLower(ulid.Make().String()))
+	id := strings.ToLower(ulid.Make().String())
+	dir := home.AppStagingDir(id)
 	paths, err := filesOf(b.Files)
 	if err == nil {
 		err = unpack(dir, paths, func(p string) (io.ReadCloser, error) { return b.Files.Open(p) })
 	}
 	var out []byte
-	if err == nil {
+	if err == nil && m.HasCode() {
 		out, err = s.install(ctx, dir, m)
 	}
 	if err != nil {
@@ -321,11 +328,20 @@ func (s *Service) Stage(ctx context.Context, b artifacts.AppBundle) (artifacts.A
 		}
 		return artifacts.AppStage{}, invalidInstall(s.failure(string(m.RuntimeKind()), out, err))
 	}
-	if err := s.check(ctx, dir, b, m); err != nil {
+	renderDir := ""
+	if renders {
+		renderDir = home.AppRenderStagingDir(id)
+	}
+	if err := s.check(ctx, dir, b, m, renderDir); err != nil {
 		_ = os.RemoveAll(dir) // the check refused the save; nothing keeps the folder
+		_ = os.RemoveAll(renderDir)
 		return artifacts.AppStage{}, err
 	}
-	return artifacts.AppStage{Dir: dir, Manifest: raw, HasCode: true}, nil
+	if !m.HasCode() {
+		_ = os.RemoveAll(dir) // only the render stays
+		dir = ""
+	}
+	return artifacts.AppStage{Dir: dir, Manifest: raw, HasCode: m.HasCode(), RenderDir: renderDir}, nil
 }
 
 // RecordTx writes the apps row of a saved version. It runs inside the
@@ -362,6 +378,7 @@ func (s *Service) Activate(ctx context.Context, st artifacts.AppStage, a artifac
 	if st.HasCode {
 		installErr = s.place(ctx, st, a.ID, v.N)
 	}
+	s.keepRender(ctx, st.RenderDir, a.ID, v.N)
 	s.recordInstall(ctx, a.ID, a.Name, v.N, v.Rev, installErr)
 	if !st.Rename {
 		s.approve(ctx, st, a, v)
@@ -382,10 +399,12 @@ func (s *Service) Activate(ctx context.Context, st artifacts.AppStage, a artifac
 	}
 }
 
-// Drop removes the staging folder of a save that made no version.
+// Drop removes the staging folders of a save that made no version.
 func (s *Service) Drop(st artifacts.AppStage) {
-	if st.Dir != "" {
-		_ = os.RemoveAll(st.Dir)
+	for _, dir := range []string{st.Dir, st.RenderDir} {
+		if dir != "" {
+			_ = os.RemoveAll(dir)
+		}
 	}
 }
 
@@ -720,26 +739,51 @@ func (s *Service) install(ctx context.Context, dir string, m Manifest) ([]byte, 
 	return tc.Install(ctx, dir, m)
 }
 
-// check runs the checker of a save on the staged bundle in dir and logs
-// app.checked. With no checker, it returns nil. It returns the error of the
-// checker unchanged: *CheckError when a step failed.
-func (s *Service) check(ctx context.Context, dir string, b artifacts.AppBundle, m Manifest) error {
-	if s.checker == nil {
-		return nil
+// storedRender is render_json of the row of an app: the report of one version.
+type storedRender struct {
+	Version int `json:"version"`
+	RenderReport
+}
+
+// RenderReport is the report of the render step of version n of an app. n 0 is the current version. Errors: artifacts.ErrNotFound.
+func (s *Service) RenderReport(ctx context.Context, id string, n int) (RenderReport, error) {
+	var out RenderReport
+	dir, err := s.renderDir(ctx, id, n)
+	if err != nil {
+		return out, err
 	}
-	start := time.Now()
-	report, err := s.checker.CheckSave(ctx, dir, b.Name, m, m.codeKey(b.Name, b.Sums))
-	step := ""
-	if failed, ok := report.Failed(); ok {
-		step = string(failed.Step)
+	raw, err := os.ReadFile(filepath.Join(dir, renderReportFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return out, artifacts.ErrNotFound
 	}
-	s.log.InfoContext(ctx, "app.checked", "artifact_id", b.ArtifactID, "workspace", b.Workspace, "name", b.Name,
-		"passed", err == nil, "step", step, "reused", report.Reused, "took_ms", time.Since(start).Milliseconds())
-	// A new app has no log yet.
-	if _, gone := s.Get(context.WithoutCancel(ctx), b.ArtifactID); gone == nil {
-		s.writeTrebi(ctx, b.ArtifactID, report.logLine(err))
+	if err != nil {
+		return out, err
 	}
-	return err
+	return out, json.Unmarshal(raw, &out)
+}
+
+// RenderShot opens the screenshot of one size of version n of an app. n 0 is the current version. Errors: artifacts.ErrNotFound.
+func (s *Service) RenderShot(ctx context.Context, id string, n int, size string) (*os.File, error) {
+	if !slices.ContainsFunc(renderSizes, func(r RenderSize) bool { return r.Name == size }) {
+		return nil, artifacts.ErrNotFound
+	}
+	dir, err := s.renderDir(ctx, id, n)
+	if err != nil {
+		return nil, err
+	}
+	f, err := os.Open(filepath.Join(dir, size+".png"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, artifacts.ErrNotFound
+	}
+	return f, err
+}
+
+func (s *Service) renderDir(ctx context.Context, id string, n int) (string, error) {
+	a, err := s.Get(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	return home.AppRenderDir(id, cmp.Or(n, a.Version)), nil
 }
 
 // failure is the text of a failed install of the runtime name: its output,
@@ -750,6 +794,78 @@ func (s *Service) failure(name string, out []byte, err error) string {
 		reason += "\nThe install did not end in " + s.opts.SyncTimeout.String() + "."
 	}
 	return name + " install failed:\n" + reason
+}
+
+// check runs the checker of a save on the staged bundle in dir and logs
+// app.checked. With no checker, it returns nil. It returns the error of the
+// checker unchanged: *CheckError when a step failed.
+func (s *Service) check(ctx context.Context, dir string, b artifacts.AppBundle, m Manifest, renderDir string) error {
+	if s.checker == nil {
+		return nil
+	}
+	start := time.Now()
+	report, err := s.checker.CheckSave(ctx, dir, b.Name, m, m.codeKey(b.Name, b.Sums), CheckRun{ID: b.ArtifactID, Out: renderDir})
+	step := ""
+	if failed, ok := report.Failed(); ok {
+		step = string(failed.Step)
+	}
+	var render CheckStatus
+	if report.Render != nil {
+		render = report.Render.Status
+	}
+	s.log.InfoContext(ctx, "app.checked", "artifact_id", b.ArtifactID, "workspace", b.Workspace, "name", b.Name,
+		"passed", err == nil, "step", step, "reused", report.Reused, "render", render, "took_ms", time.Since(start).Milliseconds())
+	// A new app has no log yet.
+	if _, gone := s.Get(context.WithoutCancel(ctx), b.ArtifactID); gone == nil {
+		s.writeTrebi(ctx, b.ArtifactID, report.logLine(err))
+	}
+	return err
+}
+
+// keepRender moves the screenshots of a save to the folder of version n, writes the report on the row, and keeps the folders of the newest versions. A failure is logged: the version is saved.
+func (s *Service) keepRender(ctx context.Context, staged, id string, n int) {
+	if staged == "" {
+		return
+	}
+	final := home.AppRenderDir(id, n)
+	err := os.MkdirAll(filepath.Dir(final), 0o700)
+	if err == nil {
+		_ = os.RemoveAll(final) // a revision of the version
+		err = os.Rename(staged, final)
+	}
+	var stored storedRender
+	var raw []byte
+	if err == nil {
+		raw, err = os.ReadFile(filepath.Join(final, renderReportFile))
+	}
+	if err == nil {
+		err = json.Unmarshal(raw, &stored)
+	}
+	if err == nil {
+		stored.Version = n
+		raw, err = json.Marshal(stored)
+	}
+	if err == nil {
+		_, err = s.st.DB().ExecContext(ctx, `UPDATE apps SET render_json=? WHERE artifact_id=?`, string(raw), id)
+	}
+	if err != nil {
+		s.log.WarnContext(ctx, "app render keep", "artifact_id", id, "version", n, "err", err)
+		return
+	}
+	entries, err := os.ReadDir(filepath.Dir(final))
+	if err != nil {
+		return
+	}
+	var versions []int
+	for _, e := range entries {
+		if v, err := strconv.Atoi(strings.TrimPrefix(e.Name(), "v")); err == nil {
+			versions = append(versions, v)
+		}
+	}
+	slices.Sort(versions)
+	for _, v := range versions[:max(0, len(versions)-keepRenders)] {
+		_ = os.RemoveAll(home.AppRenderDir(id, v))
+	}
 }
 
 // place moves the staging folder of st to v<n> and installs it there again.
@@ -983,7 +1099,7 @@ func scanApp(row scanner) (App, error) {
 	var a App
 	var manifest, created, updated string
 	err := row.Scan(&a.ArtifactID, &a.Workspace, &a.Name, &a.Version, &a.Rev, &a.InstalledVersion, &a.InstalledRev, &a.InstallError, &a.Stopped,
-		&manifest, &a.Revision, &created, &updated)
+		&manifest, &a.Revision, &created, &updated, &a.renderJSON)
 	if err != nil {
 		return App{}, err
 	}

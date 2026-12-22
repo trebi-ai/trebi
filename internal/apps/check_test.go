@@ -13,6 +13,8 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/trebi-ai/trebi-artifacts/chrome"
+
 	"github.com/trebi-ai/trebi/internal/apps/records"
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/home"
@@ -20,7 +22,7 @@ import (
 )
 
 // uvSteps is the number of steps of a check of a Python app.
-const uvSteps = 8
+const uvSteps = 9
 
 // checkArgv is the call of uv of each command step of a check, in the order of the check.
 var checkArgv = [][]string{
@@ -42,7 +44,7 @@ func TestCheckerAllPass(t *testing.T) {
 		t.Fatalf("the check of a good bundle: %v\n%s", err, reportText(report))
 	}
 	// The app has no service, so the health step is skip.
-	want := []string{"bundle pass", "lock pass", "sync pass", "format pass", "lint pass", "types pass", "tests pass", "health skip"}
+	want := []string{"bundle pass", "lock pass", "sync pass", "format pass", "lint pass", "types pass", "tests pass", "health skip", "render skip"}
 	if got := stepStatuses(report); !slices.Equal(got, want) {
 		t.Fatalf("the steps are %v, want %v", got, want)
 	}
@@ -58,7 +60,7 @@ func TestCheckerAllPass(t *testing.T) {
 			t.Errorf("call %d: the folder or the environment is wrong: %q %v", i, call.dir, env)
 		}
 	}
-	if len(report.Steps) != 8 || report.Steps[0].Command != "" || report.Steps[1].Command != "uv lock --check" || report.Steps[6].Command != "uv run --frozen pytest -q" {
+	if len(report.Steps) != 9 || report.Steps[0].Command != "" || report.Steps[1].Command != "uv lock --check" || report.Steps[6].Command != "uv run --frozen pytest -q" {
 		t.Fatalf("the commands of the steps: %v", stepStatuses(report))
 	}
 	// With no uv on the machine, a check of a bundle with code gives ErrNoUV.
@@ -147,12 +149,12 @@ func TestCheckerReusesPassedCheck(t *testing.T) {
 	c, f := newChecker(t, CheckOptions{})
 	dir := writeBundle(t, checkFiles())
 	const key = "the code key"
-	first, err := c.CheckSave(ctx, dir, "designs", m, key)
+	first, err := c.CheckSave(ctx, dir, "designs", m, key, CheckRun{})
 	if err != nil || !first.Passed || first.Reused || len(first.Steps) != uvSteps {
 		t.Fatalf("the first check: %v\n%s", err, reportText(first))
 	}
 	calls := len(f.calls(t))
-	second, err := c.CheckSave(ctx, dir, "designs", m, key)
+	second, err := c.CheckSave(ctx, dir, "designs", m, key, CheckRun{})
 	if err != nil || !second.Passed || !second.Reused {
 		t.Fatalf("the second check: %v\n%s", err, reportText(second))
 	}
@@ -165,7 +167,7 @@ func TestCheckerReusesPassedCheck(t *testing.T) {
 
 	c, f = newChecker(t, CheckOptions{})
 	for i := range 2 {
-		report, err := c.CheckSave(ctx, dir, "designs", m, "")
+		report, err := c.CheckSave(ctx, dir, "designs", m, "", CheckRun{})
 		if err != nil || !report.Passed || report.Reused || len(report.Steps) != uvSteps {
 			t.Fatalf("check %d with an empty key: %v\n%s", i+1, err, reportText(report))
 		}
@@ -182,13 +184,13 @@ func TestCheckerReuseStillRunsBundleStep(t *testing.T) {
 	ctx := context.Background()
 	c, f := newChecker(t, CheckOptions{})
 	const key = "the code key"
-	if report, err := c.CheckSave(ctx, writeBundle(t, checkFiles()), "designs", m, key); err != nil || !report.Passed || report.Reused {
+	if report, err := c.CheckSave(ctx, writeBundle(t, checkFiles()), "designs", m, key, CheckRun{}); err != nil || !report.Passed || report.Reused {
 		t.Fatalf("the check that passed: %v\n%s", err, reportText(report))
 	}
 	calls := len(f.calls(t))
 	bad := withFile(checkFiles(), "skill/SKILL.md",
 		strings.Replace(designsFiles()["skill/SKILL.md"], "name: designs", "name: notes", 1))
-	report, err := c.CheckSave(ctx, writeBundle(t, bad), "designs", m, key)
+	report, err := c.CheckSave(ctx, writeBundle(t, bad), "designs", m, key, CheckRun{})
 	var chk *CheckError
 	if !errors.As(err, &chk) {
 		t.Fatalf("the reused check of a bad skill: %v\n%s", err, reportText(report))
@@ -216,7 +218,7 @@ func TestCheckerFailedCheckIsNotReused(t *testing.T) {
 	c, f := newChecker(t, CheckOptions{})
 	const key = "the code key"
 	dir := writeBundle(t, withFile(checkFiles(), "tests/FAKE_FAIL", "tests\n"))
-	first, err := c.CheckSave(ctx, dir, "designs", m, key)
+	first, err := c.CheckSave(ctx, dir, "designs", m, key, CheckRun{})
 	var chk *CheckError
 	if !errors.As(err, &chk) || first.Passed || first.Reused {
 		t.Fatalf("the check that failed: %v\n%s", err, reportText(first))
@@ -228,7 +230,7 @@ func TestCheckerFailedCheckIsNotReused(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := len(f.calls(t))
-	second, err := c.CheckSave(ctx, dir, "designs", m, key)
+	second, err := c.CheckSave(ctx, dir, "designs", m, key, CheckRun{})
 	if err != nil || !second.Passed || second.Reused || len(second.Steps) != uvSteps {
 		t.Fatalf("the second check: %v\n%s", err, reportText(second))
 	}
@@ -511,9 +513,9 @@ func TestBundleStep(t *testing.T) {
 	if r := c.bundleStep(mapFS(checkFiles()), "notes", m); r.Status != CheckFail || !strings.Contains(r.Output, `its front matter names "designs", but the app is "notes"`) {
 		t.Fatalf("another app: %+v", r)
 	}
-	// A page app has no skill rule and needs no skill folder.
+	// A page app has no skill rule, needs no skill folder, and needs no test.
 	page, _ := ParseManifest([]byte(pageManifest))
-	if r := c.bundleStep(mapFS(pageFiles()), "notes", page); r.Status != CheckFail || !strings.Contains(r.Output, "tests/test_*.py") {
+	if r := c.bundleStep(mapFS(pageFiles()), "notes", page); r.Status != CheckPass {
 		t.Fatalf("a page: %+v", r)
 	}
 }
@@ -637,6 +639,7 @@ func TestDenoCheckPlan(t *testing.T) {
 		rules   = "format fmt --check;lint lint;types check --frozen --lock=deno.lock;tests test --no-prompt --frozen --cached-only --lock=deno.lock --allow-read=/b"
 		page    = "page bundle --frozen --lock=deno.lock --platform browser --minify web/src/main.ts =web/app.js"
 		health  = "health"
+		render  = "render"
 		service = "src/server.ts "
 	)
 	both := mustManifest(t, denoCheckManifest)
@@ -649,9 +652,9 @@ func TestDenoCheckPlan(t *testing.T) {
 		want  []string
 	}{
 		{"a service with a page", both, fstest.MapFS{"web/src/main.ts": {}},
-			[]string{bundle, lock + service + "web/src/main.ts", rules, page, health}},
-		{"no page", both, fstest.MapFS{}, []string{bundle, lock + "src/server.ts", rules, health}},
-		{"tools only", tools, fstest.MapFS{}, []string{bundle, strings.TrimSpace(lock), rules}},
+			[]string{bundle, lock + service + "web/src/main.ts", rules, page, health, render}},
+		{"no page", both, fstest.MapFS{}, []string{bundle, lock + "src/server.ts", rules, health, render}},
+		{"tools only", tools, fstest.MapFS{}, []string{bundle, strings.TrimSpace(lock), rules, render}},
 	} {
 		var got []string
 		for _, cmd := range (*Deno)(nil).CheckPlan(tc.files, "/b", tc.m) {
@@ -671,7 +674,7 @@ func TestCheckerDenoAllPass(t *testing.T) {
 	c, f := newDenoChecker(t)
 	dir := writeBundle(t, denoFiles())
 	report, err := c.Check(context.Background(), dir, shopName, mustManifest(t, denoCheckManifest), CheckRun{})
-	want := []string{"bundle pass", "lock pass", "format pass", "lint pass", "types pass", "tests pass", "page pass", "health pass"}
+	want := []string{"bundle pass", "lock pass", "format pass", "lint pass", "types pass", "tests pass", "page pass", "health pass", "render skip"}
 	if got := stepStatuses(report); err != nil || !slices.Equal(got, want) {
 		t.Fatalf("the check: %v\n%s", err, reportText(report))
 	}
@@ -855,9 +858,6 @@ func stepStatuses(r CheckReport) []string {
 	return out
 }
 
-// lastStep is the last step of a report.
-func lastStep(r CheckReport) CheckResult { return r.Steps[len(r.Steps)-1] }
-
 // reportText is the report as text: each step with its status and its output.
 func reportText(r CheckReport) string {
 	var b strings.Builder
@@ -900,8 +900,11 @@ func waitGroupGone(t *testing.T, pid int) {
 // seedProber keeps the seed of the last probe.
 type seedProber struct{ seed string }
 
-func (p *seedProber) Probe(_ context.Context, _ string, _ App, seed string) ([]byte, error) {
+func (p *seedProber) Serve(_ context.Context, _ string, _ App, seed string, fn func(int, string)) ([]byte, error) {
 	p.seed = seed
+	if fn != nil {
+		fn(0, "")
+	}
 	return nil, nil
 }
 
@@ -912,6 +915,46 @@ func TestCheckSeedDB(t *testing.T) {
 	m := mustManifest(t, shopManifest)
 	if _, err := c.Check(context.Background(), writeBundle(t, shopCheckFiles()), "shop", m, CheckRun{SeedDB: "seed.db"}); err != nil || p.seed != "seed.db" {
 		t.Fatal(p.seed, err)
+	}
+}
+
+// The render step runs after the health step. An app with no code runs its bundle step and its render step.
+func TestCheckerRender(t *testing.T) {
+	m := mustManifest(t, pageManifest)
+	dir := writeBundle(t, pageFiles())
+	fault := chrome.Finding{Viewport: "phone", Kind: "overflow", Message: "too wide"}
+	for name, tc := range map[string]struct {
+		render *Renderer
+		out    string
+		status CheckStatus
+	}{
+		"a pass":        {testRenderer(t, &fakeInspector{}), t.TempDir(), CheckPass},
+		"a fault":       {testRenderer(t, &fakeInspector{findings: []chrome.Finding{fault}}), t.TempDir(), CheckFail},
+		"no renderer":   {nil, t.TempDir(), CheckSkip},
+		"no out folder": {testRenderer(t, &fakeInspector{}), "", CheckSkip},
+	} {
+		t.Run(name, func(t *testing.T) {
+			report, err := NewChecker(Toolchains{}, nil, CheckOptions{Render: tc.render}).Check(context.Background(), dir, "notes", m, CheckRun{Out: tc.out})
+			var failed *CheckError
+			if errors.As(err, &failed) != (tc.status == CheckFail) || (err != nil && failed == nil) {
+				t.Fatal(err)
+			}
+			last := report.Steps[len(report.Steps)-1]
+			if last.Step != StepRender || last.Status != tc.status || report.Passed != (tc.status != CheckFail) || (report.Render != nil) != (tc.status != CheckSkip) {
+				t.Fatalf("the report: %+v", report)
+			}
+		})
+	}
+}
+
+// With a service, the render step runs while the service of the health step runs.
+func TestCheckerRenderWithService(t *testing.T) {
+	f := newFakeUV(t)
+	browser := &fakeInspector{}
+	c := NewChecker(Toolchains{UV: NewUV(f.dir, home.UVCacheDir(), home.UVPythonDir())}, &seedProber{}, CheckOptions{Render: testRenderer(t, browser)})
+	report, err := c.Check(context.Background(), writeBundle(t, shopCheckFiles()), shopName, mustManifest(t, shopManifest), CheckRun{Out: t.TempDir()})
+	if err != nil || report.Render == nil || len(browser.runs) != 2 || lastStep(report).Step != StepRender || lastStep(report).Status != CheckPass {
+		t.Fatalf("the check of a service app: %v\n%s", err, reportText(report))
 	}
 }
 
@@ -954,4 +997,13 @@ func TestMigrationLinesWarnsOnRecordTable(t *testing.T) {
 			t.Errorf("%q: %q, want %q", tc.sql, lines, want)
 		}
 	}
+}
+
+// lastStep is the last step of a report.
+func lastStep(r CheckReport) CheckResult {
+	// A skip of the render step at the end does not count.
+	if last := r.Steps[len(r.Steps)-1]; last.Step != StepRender || last.Status != CheckSkip {
+		return last
+	}
+	return r.Steps[len(r.Steps)-2]
 }

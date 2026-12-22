@@ -154,6 +154,7 @@ func TestLiveDenoScaffoldPassesCheck(t *testing.T) {
 			if service {
 				want = append(want, "page pass", "health pass")
 			}
+			want = append(want, "render skip")
 			if got := stepStatuses(report); !slices.Equal(got, want) {
 				t.Fatalf("the steps are %v", got)
 			}

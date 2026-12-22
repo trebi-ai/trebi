@@ -119,7 +119,7 @@ Keep `skill/SKILL.md` correct. Its front matter `name` is the app name. It tells
 
 ## 20. Check before the save
 
-Run `trebi app check --fix <dir>` before a save. It formats the code, fixes the lint faults that it can, builds the page of a Deno app, and runs the check. Each save of an app with a tool or a service also runs the check: the bundle rules, the lock, the format, the lint, the types, the tests, and the health of a service. A failed step refuses the save and shows the output of that step. Do not run `trebi app check <dir>` without `--fix` before a save: it only does the work of the save two times.
+Run `trebi app check --fix <dir>` before a save. It formats the code, fixes the lint faults that it can, builds the page of a Deno app, and runs the check. Each save of an app also runs the check: the bundle rules, the lock, the format, the lint, the types, the tests, the health of a service, and the render step, which opens each page at phone, tablet, and computer sizes. A failed step refuses the save and shows the output of that step. Do not run `trebi app check <dir>` without `--fix` before a save: it only does the work of the save two times.
 
 ## 21. Save
 

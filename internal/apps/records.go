@@ -32,6 +32,8 @@ type Records struct {
 	hub      *records.Hub
 	limits   recordLimiter
 	log      *slog.Logger
+	// fixed is the file and the types of the preview of a check. It has no app, no approval, and no limit.
+	fixed *records.Target
 
 	mu     sync.Mutex
 	failed map[string]string // the last failed migration of an app
@@ -350,6 +352,9 @@ func (r *Records) Migrate(ctx context.Context, a App) error {
 
 // Target gives the file and the types of the records of an app. Errors: artifacts.ErrNotFound, ErrNeedsApproval when the tables are not those of the version.
 func (r *Records) Target(ctx context.Context, artifactID string) (records.Target, error) {
+	if r.fixed != nil {
+		return *r.fixed, nil
+	}
 	a, err := r.apps.Get(ctx, artifactID)
 	if err != nil {
 		return records.Target{}, err
@@ -390,6 +395,9 @@ func (r *Records) Forget(artifactID string) {
 // wrote wakes the live sockets and logs a write, with no content of the record. A write of a run or of the assistant is also a row of the activity.
 func (r *Records) wrote(ctx context.Context, t records.Target, typ, op, id, title, actor string, who RecordActor) {
 	r.hub.Poke(t.ArtifactID)
+	if r.apps == nil {
+		return
+	}
 	x := LogLine{Level: LogInfo, Event: "record.write", Msg: op + " " + typ + " " + id, Trace: TraceFrom(ctx), Op: op, Caller: actor,
 		Fields: map[string]any{"type": typ, "id": id}}
 	if who.Viewer != nil {
@@ -412,7 +420,7 @@ func (r *Records) wrote(ctx context.Context, t records.Target, typ, op, id, titl
 // open gives the target of an app to who, and the name of a caller. The listener already let the viewer in. A caller follows the rule of the tools. Errors: those of Target, ErrNotAllowed, *artifacts.RateLimitError.
 func (r *Records) open(ctx context.Context, artifactID string, who RecordActor, write bool) (records.Target, string, error) {
 	t, err := r.Target(ctx, artifactID)
-	if err != nil {
+	if err != nil || r.fixed != nil {
 		return t, "", err
 	}
 	if who.Viewer != nil {

@@ -783,27 +783,19 @@ func (l *Listener) servePage(w http.ResponseWriter, r *http.Request, a App, rest
 
 // serveViews serves the views page of the kit as the entry of a, with the views of a in it.
 func (l *Listener) serveViews(w http.ResponseWriter, r *http.Request, a App, fromNetwork bool) {
-	page, err := l.opts.Elements.ReadFile(kitBuild, "views.html")
+	d, _, err := l.apps.Design(r.Context(), a)
+	var page []byte
+	if err == nil {
+		page, err = viewsPage(l.opts.Elements, a, d.Icon)
+	}
 	if errors.Is(err, elements.ErrNotFound) {
 		l.writeError(w, http.StatusServiceUnavailable, "unavailable", "The pages of apps are not available now.")
 		return
-	}
-	d, _, derr := l.apps.Design(r.Context(), a)
-	var cfg []byte
-	if err = cmp.Or(err, derr); err == nil {
-		// Marshal escapes <, so a text cannot end the script element.
-		cfg, err = json.Marshal(struct {
-			Title string     `json:"title"`
-			Icon  string     `json:"icon,omitempty"`
-			Views []ViewSpec `json:"views"`
-		}{a.Manifest.Title, d.Icon, a.Manifest.Views})
 	}
 	if err != nil {
 		l.writeError(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
-	page = bytes.Replace(page, []byte("<!--trebi:app-->"),
-		slices.Concat([]byte(`<script type="application/json" id="trebi-app">`), cfg, []byte("</script>")), 1)
 	sum := sha256.Sum256(page)
 	content, tag, err := l.designPage(r.Context(), a, bytes.NewReader(page), hex.EncodeToString(sum[:]), "")
 	if err != nil {
@@ -820,6 +812,28 @@ func (l *Listener) serveViews(w http.ResponseWriter, r *http.Request, a App, fro
 		l.recordOpen(r, a, fromNetwork)
 	}
 	http.ServeContent(w, r, "index.html", time.Time{}, content)
+}
+
+// viewsPage is the views page of the kit with the views of a in it. Errors: elements.ErrNotFound when the library has no kit.
+func viewsPage(lib *elements.Library, a App, icon string) ([]byte, error) {
+	if lib == nil {
+		return nil, elements.ErrNotFound
+	}
+	page, err := lib.ReadFile(kitBuild, "views.html")
+	if err != nil {
+		return nil, err
+	}
+	// Marshal escapes <, so a text cannot end the script element.
+	cfg, err := json.Marshal(struct {
+		Title string     `json:"title"`
+		Icon  string     `json:"icon,omitempty"`
+		Views []ViewSpec `json:"views"`
+	}{a.Manifest.Title, icon, a.Manifest.Views})
+	if err != nil {
+		return nil, err
+	}
+	return bytes.Replace(page, []byte("<!--trebi:app-->"),
+		slices.Concat([]byte(`<script type="application/json" id="trebi-app">`), cfg, []byte("</script>")), 1), nil
 }
 
 // recordOpen writes one row of app.opened for the viewer of a. A viewer makes one row per app per hour. A record error is logged and does not fail the page.

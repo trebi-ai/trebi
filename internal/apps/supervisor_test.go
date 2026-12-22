@@ -1306,7 +1306,7 @@ func TestSupervisorEnvTool(t *testing.T) {
 	}
 }
 
-func TestSupervisorProbe(t *testing.T) {
+func TestSupervisorServe(t *testing.T) {
 	r := newSupRig(t, testSupOptions(), false)
 	m, errs := ParseManifest([]byte(shopManifest))
 	if len(errs) > 0 {
@@ -1316,7 +1316,17 @@ func TestSupervisorProbe(t *testing.T) {
 	dir := t.TempDir()
 	// A supervisor with only the uv runtime can probe: no store, no secret, and no token.
 	sup := NewSupervisor(nil, nil, r.apps.tc, nil, nil, testSupOptions())
-	out, err := sup.Probe(r.ctx, dir, a, "")
+	// fn runs while the service answers, with its database.
+	served := ""
+	out, err := sup.Serve(r.ctx, dir, a, "", func(port int, db string) {
+		_, served = previewGet(t, "http://127.0.0.1:"+strconv.Itoa(port), m.Service.Health, "")
+		if filepath.Base(db) != "app.db" {
+			t.Errorf("the database of the service: %q", db)
+		}
+	})
+	if err == nil && served == "" {
+		t.Error("fn did not reach the service")
+	}
 	if err != nil {
 		t.Fatalf("the probe of a healthy service: %v\n%s", err, out)
 	}
@@ -1342,12 +1352,12 @@ func TestSupervisorProbe(t *testing.T) {
 
 	// A service that crashes gives ErrAppCrashed, and the error holds its output.
 	r.uv.mode(modeCrash)
-	out, err = sup.Probe(r.ctx, dir, a, "")
+	out, err = sup.Serve(r.ctx, dir, a, "", nil)
 	if !errors.Is(err, ErrAppCrashed) || !strings.Contains(err.Error(), "crashes on purpose") || !strings.Contains(string(out), "status 2") {
 		t.Fatalf("the probe of a crash: %v\n%s", err, out)
 	}
 	// An app with no service has nothing to probe.
-	if _, err := sup.Probe(r.ctx, dir, App{Name: "notes"}, ""); !errors.Is(err, ErrNoService) {
+	if _, err := sup.Serve(r.ctx, dir, App{Name: "notes"}, "", nil); !errors.Is(err, ErrNoService) {
 		t.Fatalf("the probe of an app with no service: %v, want ErrNoService", err)
 	}
 }
@@ -1637,7 +1647,7 @@ func TestProbeDenoCheckMode(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.Manifest.Capabilities.Ask = true
-	if out, err := r.sup.Probe(r.ctx, home.AppVersionDir(id, 1), a, ""); err != nil {
+	if out, err := r.sup.Serve(r.ctx, home.AppVersionDir(id, 1), a, "", nil); err != nil {
 		t.Fatalf("the probe: %v\n%s", err, out)
 	}
 	calls := f.calls(t, "run")

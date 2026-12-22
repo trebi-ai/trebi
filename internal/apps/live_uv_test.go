@@ -150,7 +150,7 @@ func TestLiveUVService(t *testing.T) {
 	sup := NewSupervisor(nil, nil, Toolchains{UV: u}, nil, nil, SupervisorOptions{})
 
 	t.Run("probe", func(t *testing.T) {
-		out, err := sup.Probe(ctx, dir, a, "")
+		out, err := sup.Serve(ctx, dir, a, "", nil)
 		if err != nil {
 			t.Fatalf("the probe of the FastAPI service: %v\n%s", err, out)
 		}
@@ -263,9 +263,9 @@ func TestLiveUVScaffoldPassesCheck(t *testing.T) {
 			if _, err := NewScaffold(Toolchains{UV: u}).Write(ctx, dir, o); err != nil {
 				t.Fatalf("the scaffold with the real uv: %v", err)
 			}
-			want := []string{"bundle pass", "lock pass", "sync pass", "format pass", "lint pass", "types pass", "tests pass", "health pass"}
+			want := []string{"bundle pass", "lock pass", "sync pass", "format pass", "lint pass", "types pass", "tests pass", "health pass", "render skip"}
 			if !service {
-				want[len(want)-1] = "health skip" // a tool app has no service to start
+				want[len(want)-2] = "health skip" // a tool app has no service to start
 			}
 			report, err := c.Check(ctx, dir, "designs", mustManifest(t, fileOf(t, filepath.Join(dir, "trebi.json"))), CheckRun{})
 			if err != nil || !report.Passed {

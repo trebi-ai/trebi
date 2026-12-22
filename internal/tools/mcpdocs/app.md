@@ -6,7 +6,7 @@ Call shape: `{"action": "<name>", "input": {…}}`. Errors return the HTTP error
 
 An app is an artifact whose `trebi.json` has the schema `trebi-app/1`. Its level is `records` (record types that Trebi stores), `page` (a page), `tool` (a page with tools for agents), or `service` (a page with a service that runs on this machine). The guide `apps` tells how to make an app and how to use it. To make or change an app, read the skill `trebi-apps` first: it has the rules of an app, and the command `trebi app new <name>` writes an app that follows them. Read the text of the skill with the action `show` of the tool `skill`. `app` in the input is the id of the artifact or its name. A name needs `workspace`.
 
-The view of an app has `id`, `workspace`, `name`, `title`, `description`, `icon`, `owner_kind`, `owner_id`, `owner_name`, `version`, `level`, `state`, `reason`, `access`, `url`, `network_url`, `runtime`, `tools`, `service`, `skill`, `agents`, `install_error`, `approval`, `revision`, and `updated_at`. `icon` is the path of the icon file in the bundle of `version`, or `""`. `state` is the state of the service: `ready`, `sleeping`, `starting`, `needs_approval`, `crashed`, or `stopped`. `url` is the address of the app on this machine. `network_url` is its address on the private network, when the network is on and a person allows the app to open there. `service` is `null` for an app with no service. `approval` is `null` only when the machine has no approvals. Else it has `artifact_id`, `state` (`""` when nobody was asked, `pending`, `allowed`, or `denied`), `granted` and `requested` (what a person allowed, and what the version that asked for more wants: `service` of `""`, `on_demand`, or `always`; `network`; `ask`; `secrets`), `missing` and `lines` (the part of the newest version that nobody allowed, and its lines), `operations` (the connection operations that wait), `requested_version`, `decided_by`, `decided_at`, and `revision`.
+The view of an app has `id`, `workspace`, `name`, `title`, `description`, `icon`, `owner_kind`, `owner_id`, `owner_name`, `version`, `level`, `state`, `reason`, `access`, `url`, `network_url`, `runtime`, `tools`, `service`, `skill`, `agents`, `install_error`, `approval`, `render`, `revision`, and `updated_at`. `icon` is the path of the icon file in the bundle of `version`, or `""`. `state` is the state of the service: `ready`, `sleeping`, `starting`, `needs_approval`, `crashed`, or `stopped`. `url` is the address of the app on this machine. `network_url` is its address on the private network, when the network is on and a person allows the app to open there. `service` is `null` for an app with no service. `approval` is `null` only when the machine has no approvals. Else it has `artifact_id`, `state` (`""` when nobody was asked, `pending`, `allowed`, or `denied`), `granted` and `requested` (what a person allowed, and what the version that asked for more wants: `service` of `""`, `on_demand`, or `always`; `network`; `ask`; `secrets`), `missing` and `lines` (the part of the newest version that nobody allowed, and its lines), `operations` (the connection operations that wait), `requested_version`, `decided_by`, `decided_at`, and `revision`.
 
 A person and the assistant can start, stop, and restart a service, can set the private network, can change the name of an app, and can set the agents that use an app. A run of a job or of an agent cannot: the call returns `forbidden`. Tell the user to do it. A run can read each app.
 
@@ -75,6 +75,19 @@ Read the data folder of an app. With no `path`, or with a folder, the reply is `
 - `app` (string, required): id or name of the app.
 - `workspace` (string, optional): workspace id. It finds an app by its name.
 - `path` (string, optional): a folder or a file of the data folder, with `/` between the names.
+
+### render
+Read the render check of one version of an app. A save opens the page and each view in a hidden browser, on a phone, a tablet, and a computer screen. The reply is `{"status", "reason", "browser", "routes", "shots", "findings", "warnings", "checked_at"}`. `status` is `pass`, `fail`, or `skip`. A skip has the `reason`, such as a machine with no Chrome or Chromium. Each finding has `size`, `route`, `theme`, `kind`, `message`, and can have `impact`, `rule`, and `target`. A version with no render check returns `not_found`. A version with a fault is not saved, so the faults of a refused save are in the reply of that save.
+- `app` (string, required): id or name of the app.
+- `workspace` (string, optional): workspace id. It finds an app by its name.
+- `version` (number, optional): the version. The default is the current version.
+
+### render_shot
+Read one screenshot of the render check. The reply is `{"content", "encoding": "base64"}` with a PNG. Trebi keeps the screenshots of the newest 20 versions.
+- `app` (string, required): id or name of the app.
+- `workspace` (string, optional): workspace id. It finds an app by its name.
+- `version` (number, optional): the version. The default is the current version.
+- `size` (string, required): `phone`, `tablet`, or `desktop`.
 
 ### network
 Read the private network for the apps. The reply is `{"mode", "listen", "address", "state", "error"}`. `mode` is `off` or `tailnet`. `listen` is the address of the apps on this machine. `state` is `on`, `off`, or `failed`. `address` is the address of the apps on the private network, when the state is `on`. `error` says why the state is `failed`.

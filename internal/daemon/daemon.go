@@ -18,6 +18,7 @@ import (
 	atb "github.com/trebi-ai/agent-toolbed"
 	mcpauth "github.com/trebi-ai/agent-toolbed/mcpauth"
 	agentwire "github.com/trebi-ai/agent-wire"
+	"github.com/trebi-ai/trebi-artifacts/elements"
 	"github.com/trebi-ai/trebi/ext"
 	"github.com/trebi-ai/trebi/internal/agentcli"
 	"github.com/trebi-ai/trebi/internal/alerts"
@@ -134,6 +135,8 @@ type Options struct {
 	Ext ext.Set
 	// Version is the daemon version a connector sees in initialize.
 	Version string
+	// Elements holds the page library of the render check of apps. Nil renders none.
+	Elements *elements.Library
 }
 
 // ControlPlane wires workers to services.
@@ -452,7 +455,12 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	if cfg != nil {
 		checkTimeout = cfg.Apps.CheckTimeoutDuration()
 	}
-	appsSvc.WithChecker(apps.NewChecker(tc, appSup, apps.CheckOptions{Timeout: checkTimeout}))
+	checkOpts := apps.CheckOptions{Timeout: checkTimeout}
+	// A page needs the library of the build, so a daemon with none does not render.
+	if opts.Elements != nil {
+		checkOpts.Render = apps.NewRenderer(apps.RenderOptions{Elements: opts.Elements})
+	}
+	appsSvc.WithChecker(apps.NewChecker(tc, appSup, checkOpts))
 	artSvc.WithAppTokens(appTokens)
 	ws.WithReportLayouts(artSvc)
 	artGate := artifacts.NewRunGate(artSvc, r, nil)

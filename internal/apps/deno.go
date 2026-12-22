@@ -183,7 +183,7 @@ func (d *Deno) CheckPlan(fsys fs.FS, dir string, m Manifest) []checkCommand {
 	if m.Service != nil {
 		plan = append(plan, checkCommand{step: StepHealth})
 	}
-	return plan
+	return append(plan, checkCommand{step: StepRender})
 }
 
 // FixPlan formats the code and builds the page.
