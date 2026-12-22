@@ -1,0 +1,8 @@
+{
+  "field": {"type": "link", "to": "car"},
+  "cases": [
+    {"name": "id", "in": "rec_01jfx3a", "stored": "rec_01jfx3a"},
+    {"name": "space", "in": "a b", "error": "must be the id of a record"},
+    {"name": "number", "in": 1, "error": "must be the id of a record"}
+  ]
+}

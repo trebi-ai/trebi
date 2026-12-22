@@ -1,0 +1,7 @@
+{
+  "field": {"type": "money", "currency": "JPY"},
+  "cases": [
+    {"name": "whole", "in": "320", "stored": 320},
+    {"name": "decimals", "in": "320.5", "error": "must have at most 0 decimals for JPY"}
+  ]
+}

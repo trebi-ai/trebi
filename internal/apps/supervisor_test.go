@@ -1656,3 +1656,25 @@ func logRows(t *testing.T, rd *streamlog.Reader) []streamlog.Row {
 	}
 	return out
 }
+
+// TestHaltKeepsStoppedUntilReload proves that Halt stops a service that runs, and that the next Reload starts it.
+func TestHaltKeepsStoppedUntilReload(t *testing.T) {
+	r := newSupRig(t, testSupOptions(), true)
+	id := r.saveShop(t, nil).ArtifactID
+	_, release := r.acquire(t, id)
+	release()
+	r.sup.Halt(r.ctx, id)
+	if st := r.sup.Status(id); st.State != StateStopped || st.Reason != ReasonNewVersion {
+		t.Fatalf("after the halt: %+v", st)
+	}
+	quiet(100 * time.Millisecond)
+	if st := r.sup.Status(id); st.State != StateStopped {
+		t.Fatalf("a halt starts nothing: %+v", st)
+	}
+	a, err := r.apps.Get(r.ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.sup.Reload(r.ctx, a)
+	r.waitReady(t, id, 1)
+}

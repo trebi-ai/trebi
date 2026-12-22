@@ -1,0 +1,9 @@
+{
+  "field": {"type": "repeat"},
+  "cases": [
+    {"name": "fixed order", "in": "INTERVAL=6;FREQ=MONTHLY", "stored": "FREQ=MONTHLY;INTERVAL=6"},
+    {"name": "until", "in": "FREQ=DAILY;UNTIL=2026-12-31", "stored": "FREQ=DAILY;UNTIL=20261231"},
+    {"name": "hourly", "in": "FREQ=HOURLY", "error": "FREQ=HOURLY is not valid"},
+    {"name": "setpos", "in": "FREQ=MONTHLY;BYSETPOS=1", "error": "a repeat rule does not take BYSETPOS"}
+  ]
+}

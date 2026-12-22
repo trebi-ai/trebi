@@ -1,0 +1,214 @@
+package apps
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"log/slog"
+	"path/filepath"
+	"slices"
+	"sync"
+
+	core "github.com/trebi-ai/trebi-artifacts"
+	"github.com/trebi-ai/trebi/internal/apps/records"
+	"github.com/trebi-ai/trebi/internal/artifacts"
+	"github.com/trebi-ai/trebi/internal/home"
+	"github.com/trebi-ai/trebi/internal/store"
+)
+
+// Records is the app side of the records: it plans and applies the changes of the tables of each app.
+type Records struct {
+	apps     *Service
+	pool     *records.Pool
+	migrator *records.Migrator
+	log      *slog.Logger
+
+	mu     sync.Mutex
+	failed map[string]string // the last failed migration of an app
+}
+
+// RecordsView is the records of an app as the pages read them. Pending is a change that waits for a person.
+type RecordsView struct {
+	Types   []string `json:"types"`
+	Pending bool     `json:"pending"`
+	Error   string   `json:"error"`
+}
+
+// NewRecords makes the records of the apps. Service.WithRecords wires it.
+func NewRecords(apps *Service, pool *records.Pool) *Records {
+	return &Records{apps: apps, pool: pool, migrator: records.NewMigrator(pool), failed: map[string]string{},
+		log: slog.Default().With("source", "apps")}
+}
+
+// HasRecords reports whether the app has a record type.
+func (m Manifest) HasRecords() bool { return len(m.Records.Types()) > 0 }
+
+// recordsPath is the file that holds the records of an app.
+func (m Manifest) recordsPath(artifactID string) string {
+	return filepath.Join(home.AppDataDir(artifactID), m.Data.Database)
+}
+
+// MigrationNeed is the part of the change of the tables that a person must allow. It is nil when the change only adds.
+func (r *Records) MigrationNeed(ctx context.Context, artifactID string, m Manifest) (*MigrationNeed, error) {
+	if m.Records.IsZero() {
+		return nil, nil // a save cannot drop the whole block, so there are no tables
+	}
+	plan, errs, err := r.plan(ctx, artifactID, m)
+	if err != nil || len(errs) > 0 || !plan.Destructive {
+		return nil, err // a refused plan asks nothing: Migrate reports it
+	}
+	return migrationNeed(plan), nil
+}
+
+// Migrate applies the change of the tables of the installed version. A destructive change needs the allow of a person, else the error is ErrNeedsApproval.
+func (r *Records) Migrate(ctx context.Context, a App) error {
+	// With an install error, the code of the last version still runs on its tables.
+	if a.InstallError != "" || a.Manifest.Records.IsZero() {
+		return nil
+	}
+	plan, errs, err := r.plan(ctx, a.ArtifactID, a.Manifest)
+	if err == nil && len(errs) > 0 {
+		err = &records.SpecError{Fields: errs}
+	}
+	changed := err == nil && (plan.FromHash != plan.ToHash || len(plan.Steps) > 0)
+	if changed {
+		allowed := plan.Destructive && r.apps.approvals != nil &&
+			r.apps.approvals.Check(ctx, a.ArtifactID, Needs{Migration: migrationNeed(plan)}) == nil
+		_, err = r.migrator.Apply(ctx, a.Manifest.recordsPath(a.ArtifactID), a.Manifest.Records, a.Version, allowed)
+	}
+	if errors.Is(err, records.ErrDestructive) {
+		return ErrNeedsApproval
+	}
+	r.mu.Lock()
+	if err != nil {
+		r.failed[a.ArtifactID] = err.Error()
+	} else {
+		delete(r.failed, a.ArtifactID)
+	}
+	r.mu.Unlock()
+	switch {
+	case err != nil:
+		r.log.WarnContext(ctx, "app.records_migration_failed", "artifact_id", a.ArtifactID, "name", a.Name, "version", a.Version, "error", err.Error())
+		ev := store.BusEvent{Topic: "app.records_migration_failed", Entity: approvalEntity, EntityID: a.ArtifactID, Action: "records_migration_failed",
+			Revision: a.Revision, Attrs: map[string]any{"workspace": a.Workspace, "version": a.Version}}
+		if _, busErr := r.apps.st.AppendEntity(ctx, func(*sql.Tx) error { return nil }, ev); busErr != nil {
+			r.log.WarnContext(ctx, "app records event", "artifact_id", a.ArtifactID, "err", busErr)
+		}
+	case changed:
+		r.log.InfoContext(ctx, "app.records_migrated", "artifact_id", a.ArtifactID, "name", a.Name, "version", a.Version, "steps", len(plan.Steps))
+	}
+	return err
+}
+
+// Target gives the file and the types of the records of an app. Errors: artifacts.ErrNotFound, ErrNeedsApproval when the tables are not those of the version.
+func (r *Records) Target(ctx context.Context, artifactID string) (records.Target, error) {
+	a, err := r.apps.Get(ctx, artifactID)
+	if err != nil {
+		return records.Target{}, err
+	}
+	if !a.Manifest.HasRecords() {
+		return records.Target{}, artifacts.ErrNotFound
+	}
+	path := a.Manifest.recordsPath(artifactID)
+	applied, version, err := r.migrator.Applied(ctx, path)
+	if err != nil {
+		return records.Target{}, err
+	}
+	if applied.Hash() != a.Manifest.Records.Hash() {
+		return records.Target{}, ErrNeedsApproval
+	}
+	return records.Target{Path: path, Spec: applied, Version: version}, nil
+}
+
+// Forget closes the handle of a deleted app.
+func (r *Records) Forget(artifactID string) {
+	r.pool.Close(home.AppDataDir(artifactID))
+	r.mu.Lock()
+	delete(r.failed, artifactID)
+	r.mu.Unlock()
+}
+
+// plan compares the tables of the app with the records of m.
+func (r *Records) plan(ctx context.Context, artifactID string, m Manifest) (records.Plan, []core.FieldError, error) {
+	applied, _, err := r.migrator.Applied(ctx, m.recordsPath(artifactID))
+	if err != nil {
+		return records.Plan{}, nil, err
+	}
+	plan, errs := records.NewPlan(applied, m.Records)
+	return plan, errs, nil
+}
+
+// stage refuses a save of an app whose records change in a way that Trebi does not take.
+func (r *Records) stage(ctx context.Context, artifactID string, m Manifest) error {
+	old, err := r.apps.Get(ctx, artifactID)
+	if errors.Is(err, artifacts.ErrNotFound) {
+		return nil
+	}
+	if err != nil || (old.Manifest.Records.IsZero() && m.Records.IsZero()) {
+		return err
+	}
+	if old.Manifest.HasRecords() && old.Manifest.Data.Database != m.Data.Database {
+		return &artifacts.InvalidError{Fields: []artifacts.FieldError{{Field: "manifest.data.database",
+			Message: "an app with records keeps its database " + old.Manifest.Data.Database}}}
+	}
+	_, errs, err := r.plan(ctx, artifactID, m)
+	if err == nil && len(errs) > 0 {
+		return &artifacts.InvalidError{Fields: errs}
+	}
+	return err
+}
+
+// activate changes the tables after a save. A service stops first when its tables are made again or lose data.
+func (r *Records) activate(ctx context.Context, artifactID string) {
+	a, err := r.apps.Get(ctx, artifactID)
+	if err != nil {
+		r.log.WarnContext(ctx, "app records", "artifact_id", artifactID, "err", err)
+		return
+	}
+	plan, _, err := r.plan(ctx, artifactID, a.Manifest)
+	rebuilds := slices.ContainsFunc(plan.Steps, func(s records.Step) bool { return s.Kind == records.StepRebuild })
+	if err == nil && a.InstallError == "" && (rebuilds || plan.Destructive) && a.Manifest.Service != nil && r.apps.sup != nil {
+		r.apps.sup.Halt(ctx, artifactID)
+	}
+	_ = r.Migrate(ctx, a) // Migrate logs a failure, and a change that waits is not one
+}
+
+// view is the records part of the view of an app.
+func (r *Records) view(ctx context.Context, a App) *RecordsView {
+	v := &RecordsView{Types: []string{}}
+	for _, t := range a.Manifest.Records.Types() {
+		v.Types = append(v.Types, t.Name)
+	}
+	if err := r.migrator.Check(ctx, a.Manifest.recordsPath(a.ArtifactID)); err != nil {
+		v.Error = err.Error()
+		return v
+	}
+	plan, errs, err := r.plan(ctx, a.ArtifactID, a.Manifest)
+	switch {
+	case err != nil:
+		v.Error = err.Error()
+	case len(errs) > 0:
+		v.Error = (&records.SpecError{Fields: errs}).Error()
+	default:
+		v.Pending = plan.Destructive
+		r.mu.Lock()
+		v.Error = r.failed[a.ArtifactID]
+		r.mu.Unlock()
+	}
+	return v
+}
+
+// migrationNeed lists the steps of plan that lose or rename data. The hash names this one change, so an allow does not cover another.
+func migrationNeed(plan records.Plan) *MigrationNeed {
+	sum := sha256.Sum256([]byte(plan.FromHash + " " + plan.ToHash))
+	n := &MigrationNeed{Hash: hex.EncodeToString(sum[:])}
+	for _, s := range plan.Steps {
+		switch s.Kind {
+		case records.StepRenameType, records.StepRenameField, records.StepDropField, records.StepDropType:
+			n.Steps = append(n.Steps, s.Text)
+		}
+	}
+	return n
+}

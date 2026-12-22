@@ -26,6 +26,20 @@ type Needs struct {
 	Network bool     `json:"network,omitempty"`
 	Ask     bool     `json:"ask,omitempty"`
 	Secrets []string `json:"secrets,omitempty"`
+	// Migration is a change of the stored records that loses or renames data.
+	Migration *MigrationNeed `json:"migration,omitempty"`
+}
+
+// MigrationNeed is one change of the tables that a person must allow. Hash names the change.
+type MigrationNeed struct {
+	Hash  string   `json:"hash"`
+	Steps []string `json:"steps"`
+}
+
+// migrationPlanner plans and applies the changes of the tables of an app. *Records implements it.
+type migrationPlanner interface {
+	MigrationNeed(ctx context.Context, artifactID string, m Manifest) (*MigrationNeed, error)
+	Migrate(ctx context.Context, a App) error
 }
 
 // ApprovalState is how far the approval of an app is. The empty state is an
@@ -109,6 +123,8 @@ type Approvals struct {
 	sup    refresher // nil: a decision does not reach the supervisor
 	now    func() time.Time
 	log    *slog.Logger
+
+	tables migrationPlanner // nil: no app has records
 }
 
 // The states of an approval.
@@ -126,6 +142,8 @@ const (
 	lineNetwork  = "Opens on your private network"
 	lineSecret   = "Uses the secret "
 	lineAsk      = "Can ask the AI questions"
+
+	lineMigration = "Change the stored records: "
 
 	approvalSubject = "app/"
 	approvalEntity  = "app"
@@ -162,6 +180,12 @@ func (s *Approvals) WithRefresher(r refresher) *Approvals {
 	return s
 }
 
+// WithMigrations adds the changes of the record tables to what a person allows.
+func (s *Approvals) WithMigrations(p migrationPlanner) *Approvals {
+	s.tables = p
+	return s
+}
+
 // Get gives the approval of an app. An app that nobody was asked about gives the empty state and an empty grant. Errors: artifacts.ErrNotFound, store errors.
 func (s *Approvals) Get(ctx context.Context, artifactID string) (Approval, error) {
 	a, err := s.apps.Get(ctx, artifactID)
@@ -173,7 +197,11 @@ func (s *Approvals) Get(ctx context.Context, artifactID string) (Approval, error
 		return Approval{}, err
 	}
 	ap := rec.view(artifactID)
-	ap.Missing = a.Manifest.Needs().Missing(rec.granted)
+	need, err := s.needs(ctx, artifactID, a.Manifest)
+	if err != nil {
+		return Approval{}, err
+	}
+	ap.Missing = need.Missing(rec.granted)
 	ap.Lines = ap.Missing.Lines()
 	if ap.Operations, err = s.pending(ctx, artifactID); err != nil {
 		return Approval{}, err
@@ -207,7 +235,10 @@ func (s *Approvals) Check(ctx context.Context, artifactID string, need Needs) er
 
 // CanStart is the gate of the supervisor: a service starts when a person allowed each need of the app. The private network is not a need of a start: a start is not an exposure.
 func (s *Approvals) CanStart(ctx context.Context, a App) error {
-	need := a.Manifest.Needs()
+	need, err := s.needs(ctx, a.ArtifactID, a.Manifest)
+	if err != nil {
+		return err
+	}
 	need.Network = false
 	return s.Check(ctx, a.ArtifactID, need)
 }
@@ -218,7 +249,11 @@ func (s *Approvals) Saved(ctx context.Context, a artifacts.Artifact, v artifacts
 	if err != nil {
 		return err
 	}
-	need, first, waits := m.Needs(), rec.state == ApprovalNone, rec.state == ApprovalPending
+	need, err := s.needs(ctx, a.ID, m)
+	if err != nil {
+		return err
+	}
+	first, waits := rec.state == ApprovalNone, rec.state == ApprovalPending
 	if v.OriginKind == artifacts.OriginUser {
 		rec.requested, rec.requestedVersion = need, v.N
 		if err := s.put(ctx, a.ID, a.Workspace, rec.decide(true, artifacts.OriginUser, s.now()), topicDecided); err != nil {
@@ -294,6 +329,10 @@ func (s *Approvals) Decide(ctx context.Context, artifactID string, o DecideOpts)
 		}
 	}
 	s.resolve(ctx, artifactID)
+	if s.tables != nil && o.Allow && rec.requested.Migration != nil {
+		// The change must land also when the call ends. Migrate logs a failure.
+		_ = s.tables.Migrate(context.WithoutCancel(ctx), a)
+	}
 	if s.sup != nil {
 		s.sup.Refresh(ctx, artifactID)
 	}
@@ -320,10 +359,25 @@ func (s *Approvals) Reconcile(ctx context.Context) error {
 	}
 }
 
+// needs is what the version asks for: the needs of its description, and the change of its tables.
+func (s *Approvals) needs(ctx context.Context, artifactID string, m Manifest) (Needs, error) {
+	n := m.Needs()
+	if s.tables == nil {
+		return n, nil
+	}
+	var err error
+	n.Migration, err = s.tables.MigrationNeed(ctx, artifactID, m)
+	return n, err
+}
+
 // askAgain asks for an app whose approval is neither pending nor denied. A store error is logged, and the start goes on.
 func (s *Approvals) askAgain(ctx context.Context, a App) {
 	fail := func(err error) {
 		s.log.WarnContext(ctx, "app approval reconcile", "artifact_id", a.ArtifactID, "err", err)
+	}
+	if s.tables != nil {
+		// A stop of Trebi can leave a change that did not apply. Migrate logs a failure, and refuses what nobody allowed.
+		_ = s.tables.Migrate(ctx, a)
 	}
 	rec, err := s.record(ctx, a.ArtifactID)
 	if err != nil {
@@ -338,7 +392,12 @@ func (s *Approvals) askAgain(ctx context.Context, a App) {
 		fail(err)
 		return
 	}
-	if a.Manifest.Needs().Missing(rec.granted).Empty() && len(ops) == 0 {
+	need, err := s.needs(ctx, a.ArtifactID, a.Manifest)
+	if err != nil {
+		fail(err)
+		return
+	}
+	if need.Missing(rec.granted).Empty() && len(ops) == 0 {
 		return
 	}
 	art, err := s.book.Get(ctx, a.ArtifactID)
@@ -452,12 +511,15 @@ func (n Needs) Missing(granted Needs) Needs {
 			out.Secrets = append(out.Secrets, name)
 		}
 	}
+	if n.Migration != nil && (granted.Migration == nil || granted.Migration.Hash != n.Migration.Hash) {
+		out.Migration = n.Migration
+	}
 	return out
 }
 
 // Empty reports whether n asks for nothing.
 func (n Needs) Empty() bool {
-	return n.Service == "" && !n.Network && !n.Ask && len(n.Secrets) == 0
+	return n.Service == "" && !n.Network && !n.Ask && len(n.Secrets) == 0 && n.Migration == nil
 }
 
 // GrantsNetwork reports whether a person allowed the app to open on the private network. With no approval, the app does not open there.
@@ -474,6 +536,7 @@ func (n Needs) Union(o Needs) Needs {
 	out.Network = n.Network || o.Network
 	out.Ask = n.Ask || o.Ask
 	out.Secrets = append(slices.Clone(n.Secrets), o.Missing(n).Secrets...)
+	out.Migration = cmp.Or(o.Migration, n.Migration) // the later change wins
 	return out
 }
 
@@ -494,6 +557,11 @@ func (n Needs) Lines() []string {
 	}
 	if n.Ask {
 		lines = append(lines, lineAsk)
+	}
+	if n.Migration != nil {
+		for _, step := range n.Migration.Steps {
+			lines = append(lines, lineMigration+step)
+		}
 	}
 	return lines
 }

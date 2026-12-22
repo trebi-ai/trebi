@@ -1,0 +1,8 @@
+{
+  "field": {"type": "datetime"},
+  "cases": [
+    {"name": "offset becomes UTC", "in": "2026-12-20T10:05:00-03:00", "stored": "2026-12-20T13:05:00.000Z"},
+    {"name": "fraction", "in": "2026-12-20T13:05:00.1239Z", "stored": "2026-12-20T13:05:00.123Z"},
+    {"name": "date only", "in": "2026-12-20", "error": "must be a date and time, such as 2026-12-20T13:05:00Z"}
+  ]
+}

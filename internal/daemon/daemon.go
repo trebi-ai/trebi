@@ -22,6 +22,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/agentcli"
 	"github.com/trebi-ai/trebi/internal/alerts"
 	"github.com/trebi-ai/trebi/internal/apps"
+	"github.com/trebi-ai/trebi/internal/apps/records"
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/assistant"
 	"github.com/trebi-ai/trebi/internal/assistant/wire"
@@ -436,6 +437,8 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	appTokens := apps.NewTokens()
 	appSup := apps.NewSupervisor(st, appsSvc, uv, sec, appTokens, apps.SupervisorOptions{Shadow: opts.Shadow})
 	appsSvc.WithSupervisor(appSup)
+	appRecords := apps.NewRecords(appsSvc, records.NewPool())
+	appsSvc.WithRecords(appRecords)
 	// The gate of a save: the supervisor probes the health step. With no config, the checker uses its default limit.
 	checkTimeout := time.Duration(0)
 	if cfg != nil {
@@ -535,7 +538,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	artGate.WithAlerts(c.Alerts)
 	artSvc.WithAlerts(c.Alerts)
 	// The approvals need the alerts: their Inbox item asks the person. They are the gate of the supervisor, and the listener asks them before an answer on the private network.
-	c.AppApprovals = apps.NewApprovals(st, artSvc, c.Alerts, appsSvc).WithRefresher(appSup)
+	c.AppApprovals = apps.NewApprovals(st, artSvc, c.Alerts, appsSvc).WithRefresher(appSup).WithMigrations(appRecords)
 	appsSvc.WithApprovals(c.AppApprovals)
 	appSup.WithGate(c.AppApprovals)
 	c.Alerts.SetProposalContent(func(ctx context.Context, id string) (string, string, bool) {

@@ -27,15 +27,18 @@ const (
 	LevelPage    Level = "page"
 	LevelTool    Level = "tool"
 	LevelService Level = "service"
+	LevelRecords Level = "records"
 )
 
-// Level is the level of the app: its service, else its tools, else its page.
+// Level is the level of the app: its service, else its tools, else its records, else its page.
 func (m Manifest) Level() Level {
 	switch {
 	case m.Service != nil:
 		return LevelService
 	case len(m.Tools) > 0:
 		return LevelTool
+	case m.HasRecords():
+		return LevelRecords
 	}
 	return LevelPage
 }
@@ -87,6 +90,9 @@ type View struct {
 	Approval  *Approval `json:"approval,omitempty"`
 	Revision  int64     `json:"revision"`
 	UpdatedAt time.Time `json:"updated_at"`
+
+	// Records is set for an app with record types.
+	Records *RecordsView `json:"records,omitempty"`
 }
 
 // NetworkState is the state of the private network for the apps.
@@ -377,6 +383,9 @@ func (s *Service) view(ctx context.Context, a artifacts.Artifact, row App) (View
 			return View{}, err
 		}
 		v.Approval = &ap
+	}
+	if s.records != nil && m.HasRecords() {
+		v.Records = s.records.view(ctx, row)
 	}
 	return v, nil
 }
