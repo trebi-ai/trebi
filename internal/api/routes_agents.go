@@ -196,6 +196,10 @@ func (s *Server) handleAgentsList(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "validation", errArchivedValue)
 		return
 	}
+	seen, ok := s.viewFor(w, r)
+	if !ok {
+		return
+	}
 	rows, err := s.ws.ListJobs(r.Context(), ws.ID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
@@ -204,7 +208,7 @@ func (s *Server) handleAgentsList(w http.ResponseWriter, r *http.Request) {
 	owned := ownedJobNames(rows)
 	list := make([]agentPayload, 0, 4)
 	for _, row := range rows {
-		if row.Kind != "agent" {
+		if row.Kind != "agent" || !seen.agent(row) {
 			continue
 		}
 		list = append(list, s.buildAgentPayload(r.Context(), row, owned[row.Name], false))
@@ -235,6 +239,10 @@ func (s *Server) handleAgentsListAll(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
+	seen, ok := s.viewFor(w, r)
+	if !ok {
+		return
+	}
 	list := []agentPayload{}
 	var counts archiveCounts
 	for i := range all {
@@ -248,7 +256,7 @@ func (s *Server) handleAgentsListAll(w http.ResponseWriter, r *http.Request) {
 		owned := ownedJobNames(rows)
 		base := len(list)
 		for _, row := range rows {
-			if row.Kind != "agent" {
+			if row.Kind != "agent" || !seen.agent(row) {
 				continue
 			}
 			list = append(list, s.buildAgentPayload(r.Context(), row, owned[row.Name], false))

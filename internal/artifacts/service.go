@@ -615,6 +615,45 @@ type ListFilter struct {
 	Query        string
 	Cursor       string
 	Limit        int
+	// Reach keeps the artifacts of one person; nil keeps all.
+	Reach *Reach
+}
+
+// Reach is what one person may see: all artifacts of Workspaces, those of
+// the agents and jobs in Owners, and the workspace artifacts of Listed.
+type Reach struct {
+	Workspaces []string
+	Owners     []string
+	Listed     []string
+}
+
+// Allows reports whether the reach holds a.
+func (r *Reach) Allows(a Artifact) bool {
+	if slices.Contains(r.Workspaces, a.Workspace) {
+		return true
+	}
+	if a.OwnerKind == OwnerAssistant {
+		return slices.Contains(r.Listed, a.Workspace)
+	}
+	return slices.Contains(r.Owners, a.OwnerID)
+}
+
+// where is Allows as an SQL condition.
+func (r *Reach) where() (string, []any) {
+	var args []any
+	in := func(col string, ids []string) string {
+		if len(ids) == 0 {
+			return "1=0"
+		}
+		for _, id := range ids {
+			args = append(args, id)
+		}
+		return col + " IN (?" + strings.Repeat(",?", len(ids)-1) + ")"
+	}
+	q := "(" + in("workspace_id", r.Workspaces) + " OR " + in("owner_id", r.Owners) +
+		" OR (owner_kind=? AND "
+	args = append(args, OwnerAssistant)
+	return q + in("workspace_id", r.Listed) + "))", args
 }
 
 // ErrBadCursor is a list cursor that List did not make.
@@ -2121,6 +2160,11 @@ func (f ListFilter) where() (string, []any, error) {
 		like := "%" + strings.ToLower(f.Query) + "%"
 		q += " AND (LOWER(name) LIKE ? OR LOWER(title) LIKE ?)"
 		args = append(args, like, like)
+	}
+	if f.Reach != nil {
+		cond, vals := f.Reach.where()
+		q += " AND " + cond
+		args = append(args, vals...)
 	}
 	if f.Cursor != "" {
 		at, id, err := decodeCursor(f.Cursor)

@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -159,8 +160,47 @@ type ListOpts struct {
 	Cursor     string
 	// Visible keeps the conversations that the reader may read; nil keeps all.
 	Visible *audience.Visibility
+	// Reach keeps the conversations of one person; nil keeps all.
+	Reach *Reach
 	// keyPrefix is set by ListByKeyPrefix.
 	keyPrefix string
+}
+
+// Reach is what one person may see: all threads of Workspaces, the threads
+// of Operators, and in Listed the threads that the person started.
+type Reach struct {
+	Workspaces []string
+	Listed     []string
+	Operators  []string
+	KeyPrefix  string // PersonKeyPrefix of the person
+}
+
+// PersonKeyPrefix starts the key of a thread that a person started.
+func PersonKeyPrefix(person string) string {
+	return "person:" + base64.RawURLEncoding.EncodeToString([]byte(strings.ToLower(person))) + ":"
+}
+
+// Allows reports whether the reach holds c.
+func (r *Reach) Allows(c *Conversation) bool {
+	return slices.Contains(r.Workspaces, c.Workspace) || slices.Contains(r.Operators, c.OperatorID) ||
+		(slices.Contains(r.Listed, c.Workspace) && strings.HasPrefix(c.Key, r.KeyPrefix))
+}
+
+// where is Allows as an SQL condition.
+func (r *Reach) where() (string, []any) {
+	var args []any
+	in := func(col string, ids []string) string {
+		if len(ids) == 0 {
+			return "1=0"
+		}
+		for _, id := range ids {
+			args = append(args, id)
+		}
+		return col + " IN (?" + strings.Repeat(",?", len(ids)-1) + ")"
+	}
+	q := "(" + in("workspace_id", r.Workspaces) + " OR " + in("operator_id", r.Operators) +
+		" OR (" + in("workspace_id", r.Listed) + " AND substr(key,1,?)=?))"
+	return q, append(args, len(r.KeyPrefix), r.KeyPrefix)
 }
 
 // MessageListOpts pages messages in ascending ULID order.
@@ -361,6 +401,11 @@ func (s *Service) List(ctx context.Context, opts ListOpts) ([]Conversation, erro
 	}
 	if opts.Visible != nil {
 		cond, vals := opts.Visible.Where("audience_id")
+		q += ` AND ` + cond
+		args = append(args, vals...)
+	}
+	if opts.Reach != nil {
+		cond, vals := opts.Reach.where()
 		q += ` AND ` + cond
 		args = append(args, vals...)
 	}

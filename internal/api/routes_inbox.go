@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,7 +13,6 @@ import (
 	"github.com/trebi-ai/trebi/internal/alerts"
 	"github.com/trebi-ai/trebi/internal/notify"
 	"github.com/trebi-ai/trebi/internal/store"
-	"github.com/trebi-ai/trebi/internal/tools"
 )
 
 func (s *Server) routeInbox(mux *http.ServeMux) {
@@ -22,14 +20,6 @@ func (s *Server) routeInbox(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/inbox/{id}", s.handleInboxGet)
 	mux.HandleFunc("POST /v1/inbox/apply", s.handleInboxApply)
 	mux.HandleFunc("GET /v1/alerts", s.handleAlerts)
-}
-
-// inboxPerson is the person of a phone on the request. Only a phone has a
-// person. A person at the UI, a run, and a linked machine have none and
-// keep the view of all items.
-func inboxPerson(ctx context.Context) string {
-	a, _ := tools.ActorFrom(ctx)
-	return a.Person
 }
 
 func (s *Server) handleInbox(w http.ResponseWriter, r *http.Request) {
@@ -45,7 +35,7 @@ func (s *Server) handleInbox(w http.ResponseWriter, r *http.Request) {
 		AlertKind: q.Get("alert_kind"), Connector: q.Get("connector"), Person: q.Get("person"),
 	}
 	// A phone always lists the items of its own person.
-	if person := inboxPerson(r.Context()); person != "" {
+	if person, ok := personOf(r); ok {
 		f.Person = person
 	}
 	if err := f.Check(); err != nil {
@@ -71,7 +61,7 @@ func (s *Server) handleInboxGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A phone reads only the items that name its person.
-	if person := inboxPerson(r.Context()); person != "" && !slices.ContainsFunc(item.People, func(p alerts.ItemPerson) bool { return strings.EqualFold(p.Name, person) }) {
+	if person, ok := personOf(r); ok && !slices.ContainsFunc(item.People, func(p alerts.ItemPerson) bool { return strings.EqualFold(p.Name, person) }) {
 		writeErr(w, http.StatusNotFound, "not_found", "inbox item not found")
 		return
 	}
@@ -95,7 +85,7 @@ func (s *Server) handleInboxApply(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "validation", "malformed body: "+err.Error())
 		return
 	}
-	person := inboxPerson(r.Context())
+	person, _ := personOf(r)
 	if body.Filter != nil {
 		body.Filter.Workspace = s.workspaceID(r.Context(), body.Filter.Workspace)
 		if person != "" {
@@ -142,7 +132,7 @@ func (s *Server) markInboxSeen(r *http.Request, ids []string) {
 		return
 	}
 	var err error
-	if person := inboxPerson(r.Context()); person != "" {
+	if person, ok := personOf(r); ok {
 		err = s.alerts.MarkSeenAll(r.Context(), ids, person, notify.ViaApp)
 	} else {
 		err = s.alerts.MarkSeenByAdminsAll(r.Context(), ids, alerts.ViaMachine)

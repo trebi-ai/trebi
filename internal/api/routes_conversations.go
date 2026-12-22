@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/oklog/ulid/v2"
 	"github.com/trebi-ai/trebi/internal/assistant"
 	"github.com/trebi-ai/trebi/internal/conversations"
 	"github.com/trebi-ai/trebi/internal/dispatch"
@@ -63,7 +64,13 @@ func (s *Server) handleConversations(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	seen, ok := s.viewFor(w, r)
+	if !ok {
+		return
+	}
+	person, _ := personOf(r)
 	list, err := s.conv.List(r.Context(), conversations.ListOpts{
+		Reach:      seen.conversations(person),
 		Workspace:  wsID,
 		Channel:    q.Get("channel"),
 		OperatorID: operatorID,
@@ -115,6 +122,12 @@ func (s *Server) handleConversationCreate(w http.ResponseWriter, r *http.Request
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
 		return
 	}
+	// The key of a thread that a phone starts names its person.
+	var key string
+	person, phone := personOf(r)
+	if phone {
+		key = conversations.PersonKeyPrefix(person) + ulid.Make().String()
+	}
 	operator := body.Operator
 	if operator != "" {
 		// The pins apply to the first assistant prompt only (plan F.2).
@@ -125,6 +138,14 @@ func (s *Server) handleConversationCreate(w http.ResponseWriter, r *http.Request
 		row, err := s.findAgentRow(r.Context(), body.Workspace, operator)
 		if err != nil {
 			writeResolveErr(w, err, "agent")
+			return
+		}
+		seen, ok := s.viewFor(w, r)
+		if !ok {
+			return
+		}
+		if !seen.agent(row) {
+			writeResolveErr(w, errJobNotFound, "agent")
 			return
 		}
 		operator = row.ID
@@ -156,7 +177,7 @@ func (s *Server) handleConversationCreate(w http.ResponseWriter, r *http.Request
 		}
 	}
 	c, err := s.conv.Create(r.Context(), conversations.CreateOpts{
-		Workspace: body.Workspace, Title: body.Title,
+		Workspace: body.Workspace, Title: body.Title, Key: key,
 		OperatorID: operator, OriginChannel: body.OriginChannel, Activate: body.Activate,
 	})
 	if s.convErr(w, err, "workspace not found") {

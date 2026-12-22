@@ -27,6 +27,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/journal"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/tools"
 	"github.com/trebi-ai/trebi/internal/waittest"
 )
 
@@ -1674,4 +1675,42 @@ func bindApps(t *testing.T, srv *api.Server, st *store.Store) {
 	svc := apps.New(st, apps.Toolchains{UV: apps.NewUV("", home.UVCacheDir(), home.UVPythonDir())}, nil, apps.Options{})
 	srv.BindArtifacts(artifacts.NewService(st, artifacts.NewBlobs(t.TempDir(), 1<<20), nil, nil, artifacts.Config{}).WithApps(svc))
 	srv.BindApps(svc)
+}
+
+// TestArtifactsOfPerson: a member phone reads the artifacts of its agents
+// and of its workspaces.
+func TestArtifactsOfPerson(t *testing.T) {
+	r := startViewRig(t)
+	ids := map[string]string{}
+	for name, owner := range map[string]string{"ops": "agent:ops", "finance": "agent:finance", "shared": ""} {
+		code, m := r.as(t, nil, http.MethodPost, "/v1/artifacts", map[string]any{
+			"workspace": r.ws, "name": name, "content": "# " + name + "\n", "file_name": "a.md", "owner": owner,
+		})
+		a, _ := m["artifact"].(map[string]any)
+		if ids[name], _ = a["id"].(string); code != http.StatusCreated {
+			t.Fatalf("put %s: %d %v", name, code, m)
+		}
+	}
+	all := []string{"finance", "ops", "shared"}
+	for _, tc := range []struct {
+		name   string
+		actor  *tools.Actor
+		want   []string
+		hidden int
+	}{
+		{"the UI on this machine", nil, all, 200},
+		{"an admin phone", phoneOf("Fritz"), all, 200},
+		{"a member phone", phoneOf("Emma"), []string{"ops", "shared"}, 404},
+		{"a phone of nobody in the household", phoneOf("Leo"), []string{}, 404},
+	} {
+		_, page := r.as(t, tc.actor, http.MethodGet, "/v1/artifacts", nil)
+		if got := names(page, "items", "name"); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
+		for _, path := range []string{ids["finance"], ids["finance"] + "/versions/1/content", "finance?workspace=" + r.ws} {
+			if code, m := r.as(t, tc.actor, http.MethodGet, "/v1/artifacts/"+path, nil); code != tc.hidden {
+				t.Errorf("%s: %s %d %v, want %d", tc.name, path, code, m, tc.hidden)
+			}
+		}
+	}
 }

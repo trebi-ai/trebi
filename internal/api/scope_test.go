@@ -12,8 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/trebi-ai/trebi/internal/api"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/tools"
 )
 
 func insertAgentCaller(t *testing.T, st *store.Store, wsID, agent, token, status string) {
@@ -508,4 +510,99 @@ func (a audienceFixture) listIDs(t *testing.T, tok, path string) []string {
 		}
 	}
 	return ids
+}
+
+// viewRig has one workspace with the admin Fritz and the member Emma. The
+// agent ops is for Emma by its contacts. The agent finance is not.
+type viewRig struct {
+	personRig
+	ws, ops, finance string
+}
+
+func TestPersonOf(t *testing.T) {
+	r := startViewRig(t)
+	all := []string{"finance", "ops"}
+	for _, tc := range []struct {
+		name  string
+		actor *tools.Actor
+		want  []string
+	}{
+		{"the UI on this machine", nil, all},
+		{"an admin phone", phoneOf("Fritz"), all},
+		{"a member phone", phoneOf("emma"), []string{"ops"}},
+		{"a phone of nobody in the household", phoneOf("Leo"), []string{}},
+		{"a linked machine", linkedMachine(), all},
+		{"the assistant", &tools.Actor{Kind: "assistant", WorkspaceID: r.ws}, all},
+	} {
+		code, page := r.as(t, tc.actor, http.MethodGet, "/v1/agents", nil)
+		if got := names(page, "agents", "name"); code != http.StatusOK || !slices.Equal(got, tc.want) {
+			t.Errorf("%s: %d %v, want %v", tc.name, code, got, tc.want)
+		}
+	}
+	code, health := r.as(t, phoneOf("Emma"), http.MethodGet, "/v1/system/health", nil)
+	if f, _ := health["features"].([]any); code != http.StatusOK || !slices.Contains(f, any("person.view")) {
+		t.Errorf("health %d %v", code, health)
+	}
+}
+
+func TestAgentVisible(t *testing.T) {
+	r := startViewRig(t)
+	agent := "/v1/workspaces/" + r.ws + "/agents/"
+	for _, tc := range []struct {
+		name   string
+		actor  *tools.Actor
+		method string
+		path   string
+		want   int
+	}{
+		{"a member reads an agent of the contacts", phoneOf("Emma"), http.MethodGet, "ops", 200},
+		{"a member does not read another agent", phoneOf("Emma"), http.MethodGet, "finance", 404},
+		{"nor a sub-route of it", phoneOf("Emma"), http.MethodGet, "finance/conversations", 404},
+		{"nor its memory", phoneOf("Emma"), http.MethodGet, "finance/memory", 404},
+		{"nor writes to it", phoneOf("Emma"), http.MethodPost, "finance/archive", 404},
+		{"a missing agent reads the same", phoneOf("Emma"), http.MethodGet, "nobody", 404},
+		{"an admin reads every agent", phoneOf("Fritz"), http.MethodGet, "finance", 200},
+		{"the UI reads every agent", nil, http.MethodGet, "finance", 200},
+	} {
+		if code, m := r.as(t, tc.actor, tc.method, agent+tc.path, nil); code != tc.want {
+			t.Errorf("%s: %d %v, want %d", tc.name, code, m, tc.want)
+		}
+	}
+}
+
+func startViewRig(t *testing.T) *viewRig {
+	t.Helper()
+	r := &viewRig{}
+	r.Server, r.base = startTestServerSeeded(t, api.Options{}, func(st *store.Store) { r.st = st })
+	dir := t.TempDir()
+	writeTestFile(t, filepath.Join(dir, "agents", "ops", "AGENT.md"), "---\ndescription: Ops.\nharness: fake\ncontacts: [emma@y.io]\n---\n\nOps.\n")
+	writeAgentFile(t, dir, "finance")
+	code, ws := r.as(t, nil, http.MethodPost, "/v1/workspaces", map[string]any{"path": dir, "name": "view", "people": []map[string]any{
+		{"name": "Fritz", "ids": []string{"ops@example.com"}, "role": "admin"},
+		{"name": "Emma", "ids": []string{"emma@y.io"}},
+	}})
+	if code != http.StatusCreated {
+		t.Fatalf("workspace %d %v", code, ws)
+	}
+	r.ws, _ = ws["id"].(string)
+	for name, id := range map[string]*string{"ops": &r.ops, "finance": &r.finance} {
+		code, a := r.as(t, nil, http.MethodGet, "/v1/workspaces/"+r.ws+"/agents/"+name, nil)
+		if *id, _ = a["id"].(string); code != http.StatusOK || *id == "" {
+			t.Fatalf("agent %s: %d %v", name, code, a)
+		}
+	}
+	return r
+}
+
+// names lists a field of the items of a list, sorted.
+func names(page map[string]any, list, field string) []string {
+	raw, _ := page[list].([]any)
+	out := []string{}
+	for _, v := range raw {
+		m, _ := v.(map[string]any)
+		s, _ := m[field].(string)
+		out = append(out, s)
+	}
+	slices.Sort(out)
+	return out
 }

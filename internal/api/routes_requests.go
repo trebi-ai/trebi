@@ -150,6 +150,7 @@ func (s *Server) handleRequestsList(w http.ResponseWriter, r *http.Request) {
 	if ws, jobID, scoped := requestScope(r); scoped {
 		o.Workspace, o.JobID = ws, jobID
 	}
+	o.Person, _ = personOf(r)
 	list, next, err := s.requests.List(r.Context(), o)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
