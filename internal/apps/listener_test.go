@@ -2195,22 +2195,6 @@ func TestServeFiles(t *testing.T) {
 	}
 }
 
-// filesListener serves the app of filesRecords, with its tables.
-func filesListener(t *testing.T) (*Listener, string) {
-	t.Helper()
-	r := newApprovalRig(t, false, nil)
-	rec := r.withRecords(t)
-	files := noteFiles(t, false)
-	files["trebi.json"] = `{"schema":"trebi-app/1","kind":"app","title":"Car","views":[{"name":"All","type":"list","record":"service"}],` + filesRecords + `}`
-	v, err := saveAs(r.appServices, "ws1", "car", map[string]string{"trebi.json": files["trebi.json"]}, userOrigin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	l := NewListener(r.apps, r.art, ListenerOptions{Records: rec, Files: NewFiles(r.apps, rec.pool), Approvals: openApprovals{}})
-	l.addr = config.DefaultAppsListen
-	return l, v.ArtifactID
-}
-
 func TestServeRelay(t *testing.T) {
 	l, s, _ := newListener(t, ListenerOptions{Viewers: NewViewers(viewerPeople, nil)})
 	saveNetworkApp(t, s)
@@ -2312,6 +2296,22 @@ func TestServeRelayWebSocket(t *testing.T) {
 	if _, msg, err := c.ReadMessage(); err != nil || string(msg) != "hello" {
 		t.Fatalf("the answer of the service: %q %v", msg, err)
 	}
+}
+
+// filesListener serves the app of filesRecords, with its tables.
+func filesListener(t *testing.T) (*Listener, string) {
+	t.Helper()
+	r := newApprovalRig(t, false, nil)
+	rec := r.withRecords(t)
+	files := noteFiles(t, false)
+	files["trebi.json"] = `{"schema":"trebi-app/1","kind":"app","title":"Car","views":[{"name":"All","type":"list","record":"service"}],` + filesRecords + `}`
+	v, err := saveAs(r.appServices, "ws1", "car", map[string]string{"trebi.json": files["trebi.json"]}, userOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := NewListener(r.apps, r.art, ListenerOptions{Records: rec, Files: NewFiles(r.apps, rec.pool), Approvals: openApprovals{}})
+	l.addr = config.DefaultAppsListen
+	return l, v.ArtifactID
 }
 
 // relayRequest sends one request of the phone of person to the apps path of l.
