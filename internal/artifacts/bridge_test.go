@@ -284,6 +284,93 @@ const appManifest = `{"schema":"trebi-app/1","kind":"app","title":"Shopping list
   "connectors":{"read":[{"connection":"db","operation":"query"}],"write":["db.send"]},"ask":true,
   "db":{"collections":{"notes":{"scope":"viewer"},"list":{"scope":"shared"}}}}}`
 
+// fakeRecords is the records of an app: it keeps the calls and gives one record.
+type fakeRecords struct {
+	rec   DBRecord
+	calls []string
+}
+
+func (f *fakeRecords) DBGet(_ context.Context, _ string, v *AppViewer, typ, id string) (*DBRecord, error) {
+	f.call("get", v, typ, id)
+	return &f.rec, nil
+}
+
+func (f *fakeRecords) DBPut(_ context.Context, _ string, v *AppViewer, typ, id string, _ json.RawMessage, rev int64) (DBRecord, error) {
+	f.call("put", v, typ, fmt.Sprint(id, " ", rev))
+	return f.rec, nil
+}
+
+func (f *fakeRecords) DBList(_ context.Context, _ string, v *AppViewer, typ, after string, _ int) (DBListResult, error) {
+	f.call("list", v, typ, after)
+	return DBListResult{Items: []DBRecord{f.rec}}, nil
+}
+
+func (f *fakeRecords) DBDelete(_ context.Context, _ string, v *AppViewer, typ, id string) (bool, error) {
+	f.call("delete", v, typ, id)
+	return true, nil
+}
+
+func (f *fakeRecords) call(method string, v *AppViewer, typ, arg string) {
+	f.calls = append(f.calls, strings.TrimSpace(strings.Join([]string{method, v.ID(), typ, arg}, " ")))
+}
+
+func TestAppBridgeDBOnRecords(t *testing.T) {
+	t.Parallel()
+	raw, err := fs.ReadFile(contract.FS(), "response.db.get.records.json")
+	mustNoErr(t, err)
+	var fixture Response
+	mustNoErr(t, json.Unmarshal(raw, &fixture))
+	var want DBGetResult
+	mustNoErr(t, json.Unmarshal(fixture.Result, &want))
+
+	r := newBridgeRig(t, nil, user, `{"schema":"trebi-app/1","kind":"app","title":"Car log","entry":"index.html",
+  "records":{"service":{"fields":{"kind":{"type":"text"}}}}}`)
+	recs := &fakeRecords{rec: *want.Record}
+	r.s.WithAppRecords(recs)
+
+	ready, err := r.appHello(AppViewer{})
+	mustNoErr(t, err)
+	expectEqual(t, []Capability{CapDB, CapUser}, ready.Capabilities)
+
+	emma := AppViewer{Login: "emma@example.com"}
+	res, err := r.appRequest(t, emma, CapDB, "get", DBGetArgs{Collection: "service", Key: want.Record.Key})
+	mustNoErr(t, err)
+	got, err := json.Marshal(resultOf[DBGetResult](t, res))
+	mustNoErr(t, err)
+	wantJSON, err := json.Marshal(want)
+	mustNoErr(t, err)
+	expectEqual(t, string(wantJSON), string(got))
+	for method, args := range map[string]any{
+		"put":    DBPutArgs{Collection: "service", Key: "a", Doc: json.RawMessage(`{}`)},
+		"list":   DBListArgs{Collection: "service", After: "a"},
+		"delete": DBDeleteArgs{Collection: "service", Key: "a"},
+	} {
+		_, err := r.appRequest(t, AppViewer{}, CapDB, method, args)
+		mustNoErr(t, err, method)
+	}
+	slices.Sort(recs.calls)
+	expectEqual(t, []string{"delete  service a", "get " + emma.ID() + " service " + want.Record.Key, "list  service a", "put  service a -1"}, recs.calls)
+	expectEqual(t, []string{"service:ok", "service:ok"}, r.calledOutcomes(t))
+
+	_, err = r.appRequest(t, AppViewer{}, CapDB, "get", DBGetArgs{Collection: "notes", Key: "a"})
+	var nd *NotDeclaredError
+	mustErrorAs(t, err, &nd)
+	expectEqual(t, 4, len(recs.calls))
+}
+
+func TestPlainArtifactDBUnchanged(t *testing.T) {
+	t.Parallel()
+	r := newBridgeRig(t, nil, user, appManifest)
+	recs := &fakeRecords{}
+	r.s.WithAppRecords(recs)
+	_, err := r.appRequest(t, AppViewer{}, CapDB, "put", DBPutArgs{Collection: "list", Key: "a", Doc: json.RawMessage(`{"n":1}`)})
+	mustNoErr(t, err)
+	got, err := r.s.RecordGet(context.Background(), r.id, "list", "", "a")
+	mustNoErr(t, err)
+	expectEqual(t, `{"n":1}`, string(got.Doc))
+	expectEqual(t, 0, len(recs.calls))
+}
+
 func TestAppBridgeOwnerLocal(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

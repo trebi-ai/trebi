@@ -109,6 +109,7 @@ const (
 	CodeConflict       = core.CodeConflict
 	// CodeNotPicked: the owner did not pick this write for a guest viewer.
 	CodeNotPicked = core.CodeNotPicked
+	CodeInUse     = core.CodeInUse
 )
 
 // ErrorCodes lists every error code of the protocol.
@@ -982,10 +983,18 @@ type dbCall struct {
 	coll   string
 	viewer string
 	write  bool
+	types  map[string]json.RawMessage // the record types; nil for page documents
 }
 
-// scope checks name against the manifest and sets the viewer of the records.
+// scope checks name against the manifest and sets the viewer of the documents.
 func (c *dbCall) scope(name string) error {
+	if c.types != nil {
+		if _, ok := c.types[name]; !ok {
+			return &NotDeclaredError{Capability: string(CapDB), Name: name}
+		}
+		c.coll, c.ev.Operation = name, name
+		return nil
+	}
 	scopes := collectionsOf(&c.p.manifest)
 	sc, ok := scopes[name]
 	if !ok {
@@ -1042,23 +1051,26 @@ func dbRun[A any](ctx context.Context, c *dbCall, req *Request, collection func(
 	return res, err
 }
 
-// db runs one method of the db capability.
+// db runs one method of the db capability. A page of an app with records
+// reads and writes the records, and any other page its own documents.
 func (b *Bridge) db(ctx context.Context, p page, req *Request) (any, error) {
 	c := &dbCall{b: b, p: p, write: req.Method == "put" || req.Method == "delete",
 		ev: calledEvent{Artifact: p.a.ID, Workspace: p.a.Workspace, Viewer: p.viewer().ID, Version: p.cap.N, Capability: CapDB, Method: req.Method}}
+	var store AppRecords = pageDocs{c}
+	v := b.viewer
+	if v == nil && strings.HasPrefix(p.cap.Viewer, "app:") {
+		v = &AppViewer{Name: p.cap.Viewer} // the service of the app, with its token
+	}
+	if v != nil && b.svc.appRecords != nil && p.manifest.Records != nil {
+		store, c.types = b.svc.appRecords, map[string]json.RawMessage{}
+		_ = json.Unmarshal(p.manifest.Records, &c.types) // the save checked the block
+	}
 	id := p.a.ID
 	switch req.Method {
 	case "get":
 		return dbRun(ctx, c, req, func(a DBGetArgs) string { return a.Collection }, func(a DBGetArgs) (any, error) {
-			r, err := b.svc.RecordGet(ctx, id, c.coll, c.viewer, a.Key)
-			if errors.Is(err, ErrNotFound) {
-				return DBGetResult{}, nil
-			}
-			if err != nil {
-				return nil, err
-			}
-			rec := r.dbRecord()
-			return DBGetResult{Record: &rec}, nil
+			r, err := store.DBGet(ctx, id, v, c.coll, a.Key)
+			return DBGetResult{Record: r}, err
 		})
 	case "put":
 		return dbRun(ctx, c, req, func(a DBPutArgs) string { return a.Collection }, func(a DBPutArgs) (any, error) {
@@ -1066,28 +1078,56 @@ func (b *Bridge) db(ctx context.Context, p page, req *Request) (any, error) {
 			if a.IfRevision != nil {
 				rev = *a.IfRevision
 			}
-			r, err := b.svc.RecordPut(ctx, id, Record{Collection: c.coll, Viewer: c.viewer, Key: a.Key, Doc: a.Doc}, rev)
-			return r.dbRecord(), err
+			return store.DBPut(ctx, id, v, c.coll, a.Key, a.Doc, rev)
 		})
 	case "list":
 		return dbRun(ctx, c, req, func(a DBListArgs) string { return a.Collection }, func(a DBListArgs) (any, error) {
-			recs, next, err := b.svc.RecordList(ctx, id, RecordListOpts{Collection: c.coll, Viewer: &c.viewer, After: a.After, Limit: a.Limit})
-			out := DBListResult{Items: make([]DBRecord, len(recs)), NextAfter: next}
-			for i, r := range recs {
-				out.Items[i] = r.dbRecord()
-			}
-			return out, err
+			return store.DBList(ctx, id, v, c.coll, a.After, a.Limit)
 		})
 	case "delete":
 		return dbRun(ctx, c, req, func(a DBDeleteArgs) string { return a.Collection }, func(a DBDeleteArgs) (any, error) {
-			err := b.svc.RecordDelete(ctx, id, c.coll, c.viewer, a.Key)
-			if errors.Is(err, ErrNotFound) {
-				return DBDeleteResult{}, nil
-			}
-			return DBDeleteResult{Deleted: err == nil}, err
+			deleted, err := store.DBDelete(ctx, id, v, c.coll, a.Key)
+			return DBDeleteResult{Deleted: deleted}, err
 		})
 	}
 	return nil, invalid("method", "db has no method %q", req.Method)
+}
+
+// pageDocs is the documents of a page, for the viewer that the scope of the call sets.
+type pageDocs struct{ c *dbCall }
+
+func (d pageDocs) DBGet(ctx context.Context, id string, _ *AppViewer, coll, key string) (*DBRecord, error) {
+	r, err := d.c.b.svc.RecordGet(ctx, id, coll, d.c.viewer, key)
+	if errors.Is(err, ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	rec := r.dbRecord()
+	return &rec, nil
+}
+
+func (d pageDocs) DBPut(ctx context.Context, id string, _ *AppViewer, coll, key string, doc json.RawMessage, ifRevision int64) (DBRecord, error) {
+	r, err := d.c.b.svc.RecordPut(ctx, id, Record{Collection: coll, Viewer: d.c.viewer, Key: key, Doc: doc}, ifRevision)
+	return r.dbRecord(), err
+}
+
+func (d pageDocs) DBList(ctx context.Context, id string, _ *AppViewer, coll, after string, limit int) (DBListResult, error) {
+	recs, next, err := d.c.b.svc.RecordList(ctx, id, RecordListOpts{Collection: coll, Viewer: &d.c.viewer, After: after, Limit: limit})
+	out := DBListResult{Items: make([]DBRecord, len(recs)), NextAfter: next}
+	for i, r := range recs {
+		out.Items[i] = r.dbRecord()
+	}
+	return out, err
+}
+
+func (d pageDocs) DBDelete(ctx context.Context, id string, _ *AppViewer, coll, key string) (bool, error) {
+	err := d.c.b.svc.RecordDelete(ctx, id, coll, d.c.viewer, key)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // assets runs one method of the assets capability.

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"path/filepath"
@@ -19,6 +20,8 @@ import (
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/store"
 )
+
+var _ artifacts.AppRecords = (*Records)(nil)
 
 // Records is the app side of the records: it plans and applies the changes of the tables of each app.
 type Records struct {
@@ -53,6 +56,7 @@ const (
 	recordReads, recordWrites = 600, 120 // a minute
 	recordsIdle               = 10 * time.Minute
 	recordsSweep              = time.Minute
+	dbListLimit               = 100 // the page size of db.list, as for page documents
 )
 
 // NewRecords makes the records of the apps. Service.WithRecords wires it.
@@ -168,6 +172,124 @@ func (l *recordLimiter) allow(artifactID, login string, write bool) error {
 		kind, n = "write", recordWrites
 	}
 	return l.Allow(kind+"|"+artifactID+"|"+login, n, time.Minute)
+}
+
+// DBGet is Get for the db capability of a page: a doc is the fields object.
+func (r *Records) DBGet(ctx context.Context, artifactID string, v *artifacts.AppViewer, typ, id string) (*artifacts.DBRecord, error) {
+	item, err := r.Get(ctx, artifactID, typ, id, RecordActor{Viewer: v})
+	if errors.Is(err, records.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, dbError(typ, err)
+	}
+	out, err := dbRecord(item)
+	return &out, err
+}
+
+// DBPut replaces all fields of a record, or adds it with the key as its id. ifRevision is that of Store.Put.
+func (r *Records) DBPut(ctx context.Context, artifactID string, v *artifacts.AppViewer, typ, id string, doc json.RawMessage, ifRevision int64) (artifacts.DBRecord, error) {
+	var fields map[string]json.RawMessage
+	switch {
+	case id == "": // an add with no id makes one
+		return artifacts.DBRecord{}, &artifacts.InvalidError{Fields: []artifacts.FieldError{{Field: "key", Message: "is required"}}}
+	case json.Unmarshal(doc, &fields) != nil || fields == nil:
+		return artifacts.DBRecord{}, &artifacts.InvalidError{Fields: []artifacts.FieldError{{Field: "doc", Message: "must be an object of fields"}}}
+	}
+	who := RecordActor{Viewer: v}
+	t, actor, err := r.open(ctx, artifactID, who, true)
+	if err != nil {
+		return artifacts.DBRecord{}, dbError(typ, err)
+	}
+	item, err := r.store.Put(ctx, t, typ, id, fields, ifRevision)
+	if err != nil {
+		return artifacts.DBRecord{}, dbError(typ, err)
+	}
+	op := "change"
+	if item.Revision == 1 {
+		op = "add"
+	}
+	r.wrote(ctx, t, typ, op, item.ID, item.Title, actor, who)
+	return dbRecord(item)
+}
+
+// DBList is List in id order. after is an id.
+func (r *Records) DBList(ctx context.Context, artifactID string, v *artifacts.AppViewer, typ, after string, limit int) (artifacts.DBListResult, error) {
+	out := artifacts.DBListResult{Items: []artifacts.DBRecord{}}
+	q := records.Query{Sort: []records.SortKey{{Field: "id"}}, Limit: dbListLimit}
+	if limit > 0 {
+		q.Limit = limit
+	}
+	if after != "" {
+		q.Where = []records.Cond{{Field: "id", Op: records.OpGt, Value: after}}
+	}
+	page, err := r.List(ctx, artifactID, typ, q, RecordActor{Viewer: v})
+	if err != nil {
+		return out, dbError(typ, err)
+	}
+	for _, item := range page.Items {
+		rec, err := dbRecord(item)
+		if err != nil {
+			return out, err
+		}
+		out.Items = append(out.Items, rec)
+	}
+	if page.NextCursor != "" {
+		out.NextAfter = out.Items[len(out.Items)-1].Key
+	}
+	return out, nil
+}
+
+// DBDelete is Remove with no revision check.
+func (r *Records) DBDelete(ctx context.Context, artifactID string, v *artifacts.AppViewer, typ, id string) (bool, error) {
+	_, err := r.Remove(ctx, artifactID, typ, id, nil, RecordActor{Viewer: v})
+	if errors.Is(err, records.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, dbError(typ, err)
+	}
+	return true, nil
+}
+
+// dbRecord is a record as the db capability of a page gives it.
+func dbRecord(item core.RecordItem) (artifacts.DBRecord, error) {
+	doc, err := json.Marshal(item.Fields)
+	if err != nil {
+		return artifacts.DBRecord{}, err
+	}
+	at, err := time.Parse(time.RFC3339, item.UpdatedAt)
+	return artifacts.DBRecord{Collection: item.Type, Key: item.ID, Doc: doc, Revision: item.Revision, UpdatedAt: at}, err
+}
+
+// dbError gives an error of the records as the bridge of a page knows it.
+func dbError(typ string, err error) error {
+	var invalid *core.InvalidError
+	var revision *records.RevisionError
+	var used *records.InUseError
+	switch {
+	case errors.Is(err, records.ErrNoType):
+		return &artifacts.NotDeclaredError{Capability: string(artifacts.CapDB), Name: typ}
+	case errors.As(err, &invalid):
+		out := &artifacts.InvalidError{}
+		for _, f := range invalid.Fields {
+			if f.Field == "id" {
+				f.Field = "key"
+			} else if name, ok := strings.CutPrefix(f.Field, "fields."); ok {
+				f.Field = "doc." + name
+			}
+			out.Fields = append(out.Fields, f)
+		}
+		return out
+	case errors.As(err, &revision):
+		return &artifacts.RevisionError{Revision: revision.Revision}
+	case errors.As(err, &used):
+		return &artifacts.BridgeError{Code: core.CodeInUse, Message: used.Error(),
+			Details: map[string]any{"type": used.Type, "field": used.Field, "count": used.Count}}
+	case errors.Is(err, ErrNeedsApproval):
+		return &artifacts.BridgeError{Code: core.CodeNeedsApproval, Message: "A change of the stored data waits for approval in the Inbox."}
+	}
+	return err
 }
 
 // HasRecords reports whether the app has a record type.
