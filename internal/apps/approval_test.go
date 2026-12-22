@@ -15,6 +15,7 @@ import (
 
 	"github.com/trebi-ai/trebi/internal/alerts"
 	"github.com/trebi-ai/trebi/internal/artifacts"
+	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/workspaces"
@@ -89,6 +90,9 @@ func (j fakeJobs) JobByID(_ context.Context, id string) (*workspaces.JobRow, err
 	return nil, sql.ErrNoRows
 }
 
+// AgentPeople allows no person.
+func (j fakeJobs) AgentPeople(context.Context, string, string) ([]string, error) { return nil, nil }
+
 func (j fakeJobs) JobByName(_ context.Context, workspaceID, name string) (*workspaces.JobRow, error) {
 	for _, r := range j {
 		if r.WorkspaceID == workspaceID && r.Name == name && r.RetiredAt == "" {
@@ -152,6 +156,8 @@ func TestNeedsMissing(t *testing.T) {
 		{"on demand is covered by always", onDemand, always, Needs{}},
 		{"a new secret", key, Needs{}, key},
 		{"the same set", key, key, Needs{}},
+		{"a new notify target asks again", Needs{Notify: []string{"Emma", "owner"}}, Needs{Notify: []string{"owner"}}, Needs{Notify: []string{"Emma"}}},
+		{"everyone covers each target", Needs{Notify: []string{"Emma", "admins"}}, Needs{Notify: []string{"everyone"}}, Needs{}},
 		{"nothing asks for nothing", Needs{}, Needs{}, Needs{}},
 		{"each part", Needs{Service: "always", Network: true, Ask: true, Secrets: []string{"A", "B"}},
 			Needs{Service: "on_demand", Secrets: []string{"B"}}, Needs{Service: "always", Network: true, Ask: true, Secrets: []string{"A"}}},
@@ -208,6 +214,8 @@ func TestNeedsLines(t *testing.T) {
 		{Needs{Network: true}, []string{"Opens on your private network"}},
 		{Needs{Secrets: []string{"SHOP_KEY"}}, []string{"Uses the secret SHOP_KEY"}},
 		{Needs{Ask: true}, []string{"Can ask the AI questions"}},
+		{Needs{Notify: []string{"Emma", "admins", "everyone", "field:done_by", "members", "owner", "record_owner"}},
+			[]string{`Send notices to: Emma, the admins, everyone, the person in the record field "done by", the members, the owner of the record`}},
 		{Needs{Service: "always", Network: true, Secrets: []string{"A", "B"}, Ask: true}, []string{
 			"Runs on this machine all the time", "Opens on your private network", "Uses the secret A", "Uses the secret B", "Can ask the AI questions"}},
 	} {
@@ -953,4 +961,148 @@ func newApprovalRig(t *testing.T, withUV bool, jobs fakeJobs) *approvalRig {
 	r.approvals = NewApprovals(s.st, r.book, r.inbox, s.apps).WithRefresher(r.sup)
 	s.apps.WithApprovals(r.approvals)
 	return r
+}
+
+// chatAgents is the agents of the apps that name an agent for their chat. harness is the AI program of each one.
+type chatAgents struct {
+	fakeJobs
+	harness *string
+}
+
+func (a chatAgents) Load(context.Context, workspaces.JobRow) (*job.Job, error) {
+	return &job.Job{Harness: *a.harness}, nil
+}
+
+func TestNeedsChat(t *testing.T) {
+	ctx := context.Background()
+	base := ChatNeed{Harnesses: []string{"claude"}, Models: []string{"sonnet"}, Tools: ChatToolsRead}
+	for _, c := range []struct {
+		name    string
+		change  func(n *ChatNeed)
+		missing bool
+	}{
+		{"the same", func(*ChatNeed) {}, false},
+		{"less", func(n *ChatNeed) { n.Models, n.Tools = nil, ChatToolsNone }, false},
+		{"a new model", func(n *ChatNeed) { n.Models = []string{"opus"} }, true},
+		{"a new AI program", func(n *ChatNeed) { n.Harnesses = []string{"native"} }, true},
+		{"the network", func(n *ChatNeed) { n.Network = true }, true},
+		{"read to change", func(n *ChatNeed) { n.Tools = ChatToolsChange }, true},
+	} {
+		want := base
+		c.change(&want)
+		missing := Needs{Chat: &want}.Missing(Needs{Chat: &base})
+		if !missing.Empty() != c.missing {
+			t.Errorf("%s: %+v", c.name, missing.Chat)
+		}
+	}
+
+	r := newApprovalRig(t, false, nil)
+	v, err := saveAs(r.appServices, "ws1", "pantry", chatFiles(t, map[string]any{"tools": "read", "network": true}), agentOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := r.inbox.items()
+	if len(items) != 1 {
+		t.Fatalf("items %+v", items)
+	}
+	for _, line := range []string{lineChat + ": Claude", lineChatRead, lineChatNetwork} {
+		if !strings.Contains(items[0].Body, line) {
+			t.Errorf("no line %q in %q", line, items[0].Body)
+		}
+	}
+	if err := r.approvals.ChatAllowed(ctx, v.ArtifactID, false); !errors.Is(err, ErrNeedsApproval) {
+		t.Fatalf("before the answer: %v", err)
+	}
+	if _, err := r.approvals.Decide(ctx, v.ArtifactID, DecideOpts{Allow: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.approvals.ChatAllowed(ctx, v.ArtifactID, true); err != nil {
+		t.Fatal(err)
+	}
+	more := []any{map[string]any{"harness": "claude", "models": []string{"sonnet", "opus", "haiku"}}}
+	nextVersion(t, r.appServices, v.ArtifactID, chatFiles(t, map[string]any{"tools": "read", "network": true, "options": more}), agentOrigin)
+	items = r.inbox.items()
+	if len(items) != 2 || !strings.Contains(items[1].Body, "haiku") && !strings.Contains(items[1].Body, "Haiku") || strings.Contains(items[1].Body, lineChatRead) {
+		t.Fatalf("items %+v", items[1:])
+	}
+}
+
+func TestNeedsChatOfAgent(t *testing.T) {
+	ctx := context.Background()
+	harness := "claude"
+	r := newApprovalRig(t, false, nil)
+	r.approvals.WithAgents(chatAgents{fakeJobs{"a": {WorkspaceID: "ws1", Name: "ellis"}}, &harness})
+	raw := `{"schema":"trebi-app/1","kind":"app","title":"Pantry","entry":"index.html","capabilities":{"chat":{"agent":"ellis"}}}`
+	v, err := saveAs(r.appServices, "ws1", "pantry", map[string]string{"trebi.json": raw, "index.html": "<!doctype html><title>Pantry</title>"}, agentOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.approvals.Decide(ctx, v.ArtifactID, DecideOpts{Allow: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.approvals.ChatAllowed(ctx, v.ArtifactID, false); err != nil {
+		t.Fatal(err)
+	}
+	harness = "native"
+	if err := r.approvals.ChatAllowed(ctx, v.ArtifactID, false); !errors.Is(err, ErrNeedsApproval) {
+		t.Fatalf("a new AI program of the agent: %v", err)
+	}
+}
+
+// TestNeedsEvents proves that only the events of other apps and of runs need an approval, and what the person reads.
+func TestNeedsEvents(t *testing.T) {
+	m := Manifest{On: []OnSpec{{Events: []string{"run.failed", "app.car-care.service.*"}}, {Events: []string{"app.car-care.*.removed"}}}}
+	n := m.Needs()
+	n.appTitles = map[string]string{"car-care": "Car care"}
+	want := []string{"See: record changes of Car care; runs that fail in this workspace"}
+	if got := n.Missing(Needs{}).Lines(); !slices.Equal(got, want) {
+		t.Fatalf("lines %q", got)
+	}
+	if !n.Missing(n.Union(Needs{})).Empty() {
+		t.Fatal("a granted need is missing")
+	}
+	if got := m.On[0].Patterns("car-care", nil); !slices.Equal(got, []string{"app.car-care.service.*"}) {
+		t.Fatalf("own events %q", got)
+	}
+}
+
+func TestNeedsDestructive(t *testing.T) {
+	r := newApprovalRig(t, true, nil)
+	ctx := context.Background()
+	files := shopFiles()
+	files["api.json"] = apiDoc("delete", `{"operationId":"clear","summary":"Clear the list"}`)
+	v, err := saveAs(r.appServices, "ws1", shopName, files, agentOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := v.ArtifactID
+	ap, err := r.approvals.Get(ctx, id)
+	line := "Agents and the chat can delete data with: Clear the list"
+	if err != nil || !slices.Equal(ap.Missing.Destructive, []string{"api.clear"}) || !slices.Contains(ap.Lines, line) {
+		t.Fatalf("%v %+v", err, ap)
+	}
+	if ap, err = r.approvals.Decide(ctx, id, DecideOpts{Allow: true}); err != nil || !ap.Missing.Empty() {
+		t.Fatalf("%v %+v", err, ap)
+	}
+	// The same set asks nothing. A new destructive id asks, and the service still starts.
+	if _, err := saveAs(r.appServices, "ws1", shopName, withFile(files, "web/more.txt", "x"), agentOrigin); err != nil {
+		t.Fatal(err)
+	}
+	if ap, err = r.approvals.Get(ctx, id); err != nil || ap.State != ApprovalAllowed {
+		t.Fatalf("%v %+v", err, ap)
+	}
+	files["api.json"] = apiDoc("delete", `{"operationId":"purge","summary":"Purge"}`)
+	if _, err := saveAs(r.appServices, "ws1", shopName, files, agentOrigin); err != nil {
+		t.Fatal(err)
+	}
+	if ap, err = r.approvals.Get(ctx, id); err != nil || ap.State != ApprovalPending || !slices.Equal(ap.Missing.Destructive, []string{"api.purge"}) {
+		t.Fatalf("%v %+v", err, ap)
+	}
+	a, err := r.apps.Get(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.approvals.CanStart(ctx, a); err != nil {
+		t.Fatal(err)
+	}
 }

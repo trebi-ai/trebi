@@ -167,7 +167,12 @@ func (s *Store) Update(ctx context.Context, convID string, fn func(*Record)) (Re
 		if err != nil {
 			return err
 		}
-		attrs := map[string]string{"status": r.Status, "harness": r.Harness}
+		var channel string
+		if err := tx.QueryRowContext(ctx, `SELECT origin_channel FROM conversations WHERE id=?`, convID).
+			Scan(&channel); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		attrs := map[string]string{"status": r.Status, "harness": r.Harness, "channel": channel}
 		if _, err := store.AppendInTx(tx, store.BusEvent{
 			Topic: "conversation.updated", Entity: "conversation", EntityID: convID,
 			Action: "updated", Attrs: attrs,

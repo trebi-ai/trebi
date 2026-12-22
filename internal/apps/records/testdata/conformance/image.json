@@ -1,0 +1,9 @@
+{
+  "field": {"type": "image"},
+  "cases": [
+    {"name": "path", "in": "files/car-1.JPG", "stored": "files/car-1.JPG"},
+    {"name": "extension", "in": "files/car.pdf", "error": "must be an image file: .png, .jpg, .jpeg, .gif, .webp, .heic, .avif"},
+    {"name": "outside", "in": "files/../car.jpg", "error": "must be a file path under files/, such as files/car-1.jpg"},
+    {"name": "folder", "in": "photos/car.jpg", "error": "must be a file path under files/, such as files/car-1.jpg"}
+  ]
+}

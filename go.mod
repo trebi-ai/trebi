@@ -26,14 +26,15 @@ require (
 	github.com/robfig/cron/v3 v3.0.1
 	github.com/shirou/gopsutil/v4 v4.25.6
 	github.com/tetratelabs/wazero v1.12.0
-	github.com/trebi-ai/agent-toolbed v0.20.0
+	github.com/trebi-ai/agent-toolbed v0.21.0
 	github.com/trebi-ai/agent-visor v0.19.0
-	github.com/trebi-ai/agent-wire v0.29.0
-	github.com/trebi-ai/trebi-artifacts v1.24.0
+	github.com/trebi-ai/agent-wire v0.30.0
+	github.com/trebi-ai/trebi-artifacts v1.36.0
 	github.com/urfave/cli/v3 v3.11.0
 	github.com/yuin/goldmark-alert v1.0.1
 	github.com/yuin/goldmark/v2 v2.1.6
 	golang.org/x/crypto v0.59.0
+	golang.org/x/image v0.49.0
 	golang.org/x/net v0.63.0
 	golang.org/x/term v0.48.0
 	gopkg.in/yaml.v3 v3.0.1
@@ -112,14 +113,14 @@ require (
 	github.com/tidwall/match v1.1.1 // indirect
 	github.com/tidwall/pretty v1.2.1 // indirect
 	github.com/tidwall/sjson v1.2.5 // indirect
-	github.com/trebi-ai/agent-wire/native v0.2.7
+	github.com/trebi-ai/agent-wire/native v0.2.12
 	github.com/trebi-ai/agent-wire/native/provider/anthropic v0.2.4
 	github.com/trebi-ai/agent-wire/native/provider/openai v0.2.5
 	github.com/yosida95/uritemplate/v3 v3.0.2 // indirect
 	go.yaml.in/yaml/v4 v4.0.0-rc.2 // indirect
 	golang.org/x/oauth2 v0.35.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
-	golang.org/x/sys v0.50.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/text v0.45.0
 	golang.org/x/time v0.15.0 // indirect
 	gopkg.in/yaml.v2 v2.3.0 // indirect

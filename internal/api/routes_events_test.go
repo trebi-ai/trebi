@@ -85,6 +85,15 @@ func TestRulesTestStages(t *testing.T) {
 	}
 }
 
+func TestRulesTestAppEvent(t *testing.T) {
+	_, base, _ := startAPI(t)
+	code, out, _ := doJSON(t, "POST", base+"/v1/rules/test", map[string]any{"connector": "app", "match": "event.type === 'car-care.service.created'",
+		"event": map[string]any{"type": "car-care.service.created"}})
+	if code != 200 || out["matched"] != true {
+		t.Fatalf("app event: %d %v", code, out)
+	}
+}
+
 func TestRulesTestBatch(t *testing.T) {
 	_, base, dir := startAPI(t)
 	seedGateEvents(t, dir)

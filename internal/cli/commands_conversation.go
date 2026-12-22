@@ -240,7 +240,7 @@ func runConversationNew(_ context.Context, c *cli.Command) error {
 	}
 	var out map[string]any
 	if err := client.DoHTTP(request.BuildConversationCreate(wsID, c.String("title"), "cli", "cli", wsID,
-		c.String("agent")), &out); err != nil {
+		c.String("agent"), "", ""), &out); err != nil {
 		return err
 	}
 	if c.Bool("json") {

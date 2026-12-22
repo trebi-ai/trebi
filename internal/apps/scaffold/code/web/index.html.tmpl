@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>{{.Title | html}}</title>
+  <script type="module" src="/_t/app@1/index.js"></script>
+</head>
+<body>
+  <t-app title="{{.Title | html}}" nav='[{"id":"items","label":"Items","icon":"list"}]'>
+    <t-action slot="actions" variant="primary" icon="plus" href="#/items/new">Add</t-action>
+    <t-list records="item" sort="-created_at" value-field="due" empty-text="Nothing here yet."></t-list>
+    <t-sheet heading="Add an item"></t-sheet>
+  </t-app>
+  <script type="module">
+    const app = document.querySelector("t-app");
+    const sheet = app.querySelector("t-sheet");
+
+    function show() {
+      sheet.replaceChildren();
+      if (app.route.mode !== "new") return sheet.close();
+      const form = document.createElement("t-record-form");
+      form.setAttribute("records", "item");
+      for (const name of ["saved", "cancel"]) form.addEventListener(name, () => app.navigate({}));
+      sheet.append(form);
+      sheet.show();
+    }
+
+    sheet.addEventListener("close", (event) => event.detail?.reason !== "api" && app.navigate({}));
+    app.addEventListener("route", show);
+    customElements.whenDefined("t-app").then(show);
+  </script>
+</body>
+</html>

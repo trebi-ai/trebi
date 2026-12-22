@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -20,19 +21,30 @@ import (
 	"time"
 
 	"github.com/jedib0t/go-pretty/v6/table"
+	atb "github.com/trebi-ai/agent-toolbed"
 	"github.com/urfave/cli/v3"
+
+	core "github.com/trebi-ai/trebi-artifacts"
+	"github.com/trebi-ai/trebi-artifacts/elements"
 
 	"github.com/trebi-ai/trebi/internal/apps"
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	config "github.com/trebi-ai/trebi/internal/config"
+	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/request"
+	"github.com/trebi-ai/trebi/internal/toolbed"
 )
 
 // toolRunner runs a tool of an app for `trebi app tool`: it starts argv with env, writes the stdout of the tool to out, and gives the exit code of the tool. ctx is the context of the command.
 type toolRunner func(ctx context.Context, argv, env []string, out io.Writer) (exitCode int, err error)
 
-// appCommand is the `trebi app` group. run starts a tool of an app for `trebi app tool`; nil starts the tool as a child process.
-func appCommand(run toolRunner) *cli.Command { //nolint:funlen // static command table
+// exactTools installs one version of a tool. *toolbed.Service implements it.
+type exactTools interface {
+	Exact(ctx context.Context, e atb.Exact, install bool) (string, error)
+}
+
+// appCommand is the `trebi app` group. run starts a tool of an app for `trebi app tool`; nil starts the tool as a child process. tools gives the Deno of `trebi app check` and `trebi app upgrade`; nil is toolbed. browser is the browser of the render step; nil is the browser of this machine.
+func appCommand(run toolRunner, tools exactTools, browser func() (apps.Inspector, error)) *cli.Command { //nolint:funlen // static command table
 	ws := func() cli.Flag {
 		return &cli.StringFlag{Name: "workspace", Aliases: []string{"w"}, Sources: cli.EnvVars("TREBI_WORKSPACE"), Usage: "workspace id or name, to find an app by its name"}
 	}
@@ -47,22 +59,45 @@ func appCommand(run toolRunner) *cli.Command { //nolint:funlen // static command
 				Usage:     "run the checks of a save on the bundle in a folder, in place; needs no daemon; the exit code is 1 when a step fails",
 				Flags: []cli.Flag{
 					&cli.StringFlag{Name: "name", Usage: "the name of the app; the default is the name of the folder"},
+					&cli.BoolFlag{Name: "fix", Usage: "format the code and build the page with the program of Trebi, then run the checks"},
+					&cli.BoolFlag{Name: "no-render", Usage: "do not open the pages in a browser"},
+					&cli.StringFlag{Name: "shots", Usage: "the folder for the screenshots; the default is a new temporary folder"},
 					&cli.BoolFlag{Name: "json", Usage: "emit the report as JSON"},
 				},
-				Action: runAppCheck,
+				Action: func(ctx context.Context, c *cli.Command) error { return runAppCheck(ctx, c, tools, browser) },
+			},
+			{
+				Name:      "spec",
+				ArgsUsage: "[dir]",
+				Usage:     "write api.json from the routes that the service of an app lists; needs no daemon",
+				Flags:     []cli.Flag{jsonFlag()},
+				Action:    func(ctx context.Context, c *cli.Command) error { return runAppSpec(ctx, c, tools) },
 			},
 			{
 				Name:      "new",
 				ArgsUsage: "<name>",
-				Usage:     "write a new app into a folder: a page, a tool, and with --service a service, with tests; the app passes the check of a save as it is; needs no daemon; the folder is ./<name> when --dir is not set",
+				Usage:     "write a new app into a folder: records and a page, and with --level code or service also code with tests; the app passes the check of a save as it is; needs no daemon; the folder is ./<name> when --dir is not set",
 				Flags: []cli.Flag{
 					&cli.StringFlag{Name: "dir", Usage: "the folder to write the app into"},
 					&cli.StringFlag{Name: "title", Usage: "the title of the app; the default comes from the name"},
 					&cli.StringFlag{Name: "description", Usage: "the description of the app"},
-					&cli.BoolFlag{Name: "service", Usage: "the app also has a service, with an API and a page that uses it"},
+					&cli.StringFlag{Name: "level", Value: string(apps.ScaffoldRecords), Usage: "records (records and a page, no code), code (also a tool), or service (also a service with an API)"},
+					&cli.BoolFlag{Name: "service", Usage: "the short form of --level service"},
+					&cli.BoolFlag{Name: "chat", Usage: "add a chat about the records; only for the level records"},
+					&cli.StringFlag{Name: "runtime", Usage: "for code and service: deno (TypeScript, the default) or uv (Python, for the Python data libraries)"},
+					&cli.StringFlag{Name: "color", Usage: "the color of the app: a color name, or #rrggbb"},
+					&cli.StringFlag{Name: "icon", Usage: "the icon name of the app"},
+					&cli.StringFlag{Name: "short-name", Usage: "the name under the Home Screen icon, at most 12 characters"},
 					jsonFlag(),
 				},
-				Action: runAppNew,
+				Action: func(ctx context.Context, c *cli.Command) error { return runAppNew(ctx, c, tools) },
+			},
+			{
+				Name:      "upgrade",
+				ArgsUsage: "[dir]",
+				Usage:     "replace the folder trebi-app/ of an app with the version of this Trebi, and update the lock file; needs no daemon",
+				Flags:     []cli.Flag{jsonFlag()},
+				Action:    func(ctx context.Context, c *cli.Command) error { return runAppUpgrade(ctx, c, tools) },
 			},
 			{
 				Name:    "ls",
@@ -90,6 +125,35 @@ func appCommand(run toolRunner) *cli.Command { //nolint:funlen // static command
 				SkipFlagParsing: true,
 				ArgsUsage:       "<app> <tool> [args...]",
 				Action:          func(ctx context.Context, c *cli.Command) error { return runAppTool(ctx, c, run) },
+			},
+			{
+				Name:      "notify",
+				ArgsUsage: "<app>",
+				Usage:     "send a notice of an app, to test it",
+				Flags: []cli.Flag{ws(),
+					&cli.StringSliceFlag{Name: "to", Required: true, Usage: "owner, admins, members, everyone, or a person name"},
+					&cli.StringFlag{Name: "title", Required: true, Usage: "title of the notice"},
+					&cli.StringFlag{Name: "body", Usage: "text of the notice"},
+				},
+				Action: runAppNotify,
+			},
+			{
+				Name:  "schedule",
+				Usage: "run a schedule of an app",
+				Commands: []*cli.Command{{
+					Name:      "run",
+					ArgsUsage: "<app> <name>",
+					Usage:     "run one schedule of an app now, to test it",
+					Flags:     []cli.Flag{ws()},
+					Action:    runAppScheduleRun,
+				}},
+			},
+			{
+				Name:      "reminders",
+				ArgsUsage: "<app>",
+				Usage:     "show the reminders of an app that wait",
+				Flags:     []cli.Flag{ws(), &cli.IntFlag{Name: "limit", Usage: "the most reminders to show (default 50)"}, jsonFlag()},
+				Action:    runAppReminders,
 			},
 			{
 				Name:      "agents",
@@ -149,16 +213,70 @@ func appCommand(run toolRunner) *cli.Command { //nolint:funlen // static command
 				Flags:     []cli.Flag{ws(), jsonFlag()},
 				Action:    runAppDecide(false),
 			},
+			appLogsCommand(ws),
+			appRecordsCommand(ws),
+			{Name: "ops", ArgsUsage: "<app> [query]", Usage: "list what an app can do", Action: runAppOps,
+				Flags: []cli.Flag{&cli.StringFlag{Name: "kind", Usage: "record, api, or tool"},
+					&cli.StringFlag{Name: "cursor", Usage: "the cursor of the next page"}, ws(), jsonFlag()}},
+			{Name: "call", ArgsUsage: "<app> <op>", Usage: "run one thing that an app can do", Action: runAppCall, DisableSliceFlagSeparator: true,
+				Flags: []cli.Flag{&cli.StringFlag{Name: "input", Usage: "the input as one JSON object"},
+					&cli.StringSliceFlag{Name: "set", Usage: "a value of the input, k=v; v is read as JSON, or else as text"},
+					&cli.BoolFlag{Name: "yes", Usage: "allow an operation that deletes data"}, ws(), jsonFlag()}},
 			{
-				Name:      "logs",
-				ArgsUsage: "<app>",
-				Usage:     "show the end of the log of the service of an app; each line is one row of the log",
+				Name:  "file",
+				Usage: "keep and read the files and photos of an app",
+				Commands: []*cli.Command{
+					{Name: "put", ArgsUsage: "<app> <type> <field> <path>", Usage: "keep a file for a field, and print the path for the record",
+						Flags: []cli.Flag{ws(), jsonFlag()}, Action: runAppFilePut},
+					{Name: "get", ArgsUsage: "<app> <path>", Usage: "read a stored file",
+						Flags: []cli.Flag{ws(), &cli.StringFlag{Name: "out", Usage: "the file to write; without it, the bytes go to the output"}}, Action: runAppFileGet},
+				},
+			},
+			{
+				Name:      "export",
+				ArgsUsage: "<app> <type>",
+				Usage:     "write all records of one type as CSV, JSON, or NDJSON",
 				Flags: []cli.Flag{
 					ws(),
-					&cli.IntFlag{Name: "lines", Aliases: []string{"n"}, Value: 200, Usage: "the number of lines at the end of the log; 5000 at most"},
+					&cli.StringFlag{Name: "format", Value: string(apps.ExportCSV), Usage: "csv, json, or ndjson"},
+					&cli.BoolFlag{Name: "labels", Usage: "name the CSV columns with the field labels"},
+					&cli.StringFlag{Name: "out", Usage: "the file to write; without it, the records go to the output"},
+					asFlag(),
+				},
+				Action: runAppExport,
+			},
+			{
+				Name:      "design",
+				ArgsUsage: "<app>",
+				Usage:     "show the look of an app and where each part comes from; a flag changes that part, with no new version; an empty value goes back to the look of the app",
+				Flags: []cli.Flag{
+					ws(),
+					&cli.StringFlag{Name: "color", Usage: "a color name, or #rrggbb"},
+					&cli.StringFlag{Name: "icon", Usage: "an icon name"},
+					&cli.StringFlag{Name: "name", Usage: "the short name, at most 12 characters"},
+					&cli.StringFlag{Name: "theme", Usage: "auto, light, or dark"},
+					&cli.BoolFlag{Name: "reset", Usage: "go back to the look of the app"},
 					jsonFlag(),
 				},
-				Action: runAppLogs,
+				Action: runAppDesign,
+			},
+			{
+				Name:   "design-options",
+				Usage:  "list the colors and the icons that a look can use",
+				Flags:  []cli.Flag{jsonFlag()},
+				Action: runAppDesignOptions,
+			},
+			{
+				Name:      "shots",
+				ArgsUsage: "<app>",
+				Usage:     "write the screenshots of the render check of an app, and show its findings",
+				Flags: []cli.Flag{
+					ws(),
+					&cli.IntFlag{Name: "version", Usage: "the version; the default is the current version"},
+					&cli.StringFlag{Name: "out", Aliases: []string{"o"}, Usage: "the folder for the screenshots; the default is a new temporary folder"},
+					jsonFlag(),
+				},
+				Action: runAppShots,
 			},
 			{
 				Name:      "data",
@@ -181,8 +299,25 @@ func appCommand(run toolRunner) *cli.Command { //nolint:funlen // static command
 				Name:      "restore",
 				ArgsUsage: "<app> <version>",
 				Usage:     "go back to a version: its files become a new version, and the data of the app does not change; the owner agent can, another run cannot",
-				Flags:     []cli.Flag{ws(), jsonFlag()},
+				Flags:     []cli.Flag{ws(), &cli.BoolFlag{Name: "force", Usage: "go back although the version fails its check on the current data"}, jsonFlag()},
 				Action:    runAppRestore,
+			},
+			{
+				Name:      "points",
+				ArgsUsage: "<app>",
+				Usage:     "list the restore points of the data of an app, newest first",
+				Flags:     []cli.Flag{ws(), jsonFlag()},
+				Action:    runAppPoints,
+				Commands: []*cli.Command{
+					{Name: "take", ArgsUsage: "<app>", Usage: "make a restore point now; a run cannot", Flags: []cli.Flag{ws(), jsonFlag()}, Action: runAppPointTake},
+					{
+						Name:      "restore",
+						ArgsUsage: "<app> <point>",
+						Usage:     "put the data of a restore point back; the data of now stays as a new point; a run cannot",
+						Flags:     []cli.Flag{ws(), &cli.BoolFlag{Name: "yes", Aliases: []string{"y"}, Usage: "confirm the restore"}, jsonFlag()},
+						Action:    runAppPointRestore,
+					},
+				},
 			},
 			{
 				Name:      "rename",
@@ -203,8 +338,385 @@ func appCommand(run toolRunner) *cli.Command { //nolint:funlen // static command
 				},
 				Action: runAppActivity,
 			},
+			{
+				Name:      "chats",
+				ArgsUsage: "<app>",
+				Usage:     "list the chat threads of an app, newest first; a run cannot",
+				Flags: []cli.Flag{ws(), &cli.StringFlag{Name: "viewer", Usage: "only the threads of this login, or of owner"},
+					limitFlag(), &cli.StringFlag{Name: "cursor", Usage: "the cursor of the next page"}, jsonFlag()},
+				Action: runAppChats,
+				Commands: []*cli.Command{{
+					Name:      "delete",
+					ArgsUsage: "<app> <thread>",
+					Usage:     "delete one chat thread with its messages; a run cannot",
+					Flags:     []cli.Flag{ws(), &cli.BoolFlag{Name: "yes", Aliases: []string{"y"}, Usage: "confirm the delete"}},
+					Action:    runAppChatDelete,
+				}},
+			},
 		},
 	}
+}
+
+func runAppOps(_ context.Context, c *cli.Command) error {
+	usage := "ops <app> [query]"
+	if c.Args().Len() < 1 {
+		return errors.New("usage: trebi app " + usage)
+	}
+	a, err := appRef(c, usage)
+	if err != nil {
+		return err
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	req := getRequest(a.OperationsPath(strings.Join(c.Args().Tail(), " "), c.String("kind"), c.String("cursor")))
+	type page struct {
+		Items []apps.Operation `json:"items"`
+		Next  string           `json:"next_cursor"`
+	}
+	return recordReply(c, client, req, func(out page) {
+		w := outWriter(c)
+		tbl := newTable(w, []string{"ID", "Effect", "Title"})
+		for _, op := range out.Items {
+			tbl.AppendRow(table.Row{op.ID, op.Effect, op.Title})
+		}
+		renderTable(tbl)
+		if out.Next != "" {
+			fmt.Fprintf(w, "next: --cursor %s\n", out.Next)
+		}
+	})
+}
+
+func runAppCall(_ context.Context, c *cli.Command) error {
+	usage := "call <app> <op>"
+	if c.Args().Len() != 2 {
+		return errors.New("usage: trebi app " + usage)
+	}
+	a, err := appRef(c, usage)
+	if err != nil {
+		return err
+	}
+	input := map[string]json.RawMessage{}
+	if s := c.String("input"); s != "" {
+		if err := json.Unmarshal([]byte(s), &input); err != nil || input == nil {
+			return errors.New("--input takes one JSON object")
+		}
+	}
+	for _, kv := range c.StringSlice("set") {
+		name, value, ok := strings.Cut(kv, "=")
+		if !ok || name == "" {
+			return fmt.Errorf("--set %q is not k=v", kv)
+		}
+		raw := json.RawMessage(value)
+		if !json.Valid(raw) {
+			raw, _ = json.Marshal(value) // a string marshals
+		}
+		input[name] = raw
+	}
+	body, err := json.Marshal(input)
+	if err != nil {
+		return err
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	type reply struct {
+		Output json.RawMessage `json:"output"`
+	}
+	err = recordReply(c, client, a.OperationCall(c.Args().Get(1), body, c.Bool("yes")), func(out reply) {
+		var b bytes.Buffer
+		_ = json.Indent(&b, out.Output, "", "  ") // the reply parsed
+		fmt.Fprintln(outWriter(c), b.String())
+	})
+	var se *StatusError
+	if errors.As(err, &se) && bytes.Contains(se.Body, []byte(`"confirm_required":true`)) {
+		return fmt.Errorf("%w; give --yes once the user agrees", err)
+	}
+	return err
+}
+
+// appRecordsCommand is the `trebi app records` group.
+func appRecordsCommand(ws func() cli.Flag) *cli.Command {
+	sub := func(name, args, usage string, action cli.ActionFunc, flags ...cli.Flag) *cli.Command {
+		return &cli.Command{Name: name, ArgsUsage: args, Usage: usage, Action: action, DisableSliceFlagSeparator: true,
+			Flags: append(flags, ws(), asFlag(), &cli.BoolFlag{Name: "json", Usage: "emit JSON"})}
+	}
+	where := func() cli.Flag {
+		return &cli.StringSliceFlag{Name: "where", Usage: "a filter, field:op:value; give it again to add one"}
+	}
+	set := func() cli.Flag {
+		return &cli.StringSliceFlag{Name: "set", Usage: "a value, field=value"}
+	}
+	fields := func() cli.Flag { return &cli.StringFlag{Name: "fields", Usage: "the values as one JSON object"} }
+	rev := func() cli.Flag {
+		return &cli.Int64Flag{Name: "if-revision", Usage: "fail when the record is not at this revision"}
+	}
+	return &cli.Command{
+		Name:  "records",
+		Usage: "read and write the records of an app",
+		Commands: []*cli.Command{
+			sub("types", "<app>", "list the record types of an app with their fields", runAppRecordTypes),
+			sub("list", "<app> <type>", "list records", runAppRecordList, where(),
+				&cli.StringFlag{Name: "q", Aliases: []string{"query"}, Usage: "a text in the text fields"},
+				&cli.StringFlag{Name: "sort", Usage: "fields split by commas; -field sorts from high to low"},
+				limitFlag(), &cli.StringFlag{Name: "cursor", Usage: "the cursor of the next page"},
+				&cli.BoolFlag{Name: "count", Usage: "also count all records that match"}),
+			sub("get", "<app> <type> <id>", "show one record", runAppRecordGet),
+			sub("add", "<app> <type>", "add a record", runAppRecordAdd, set(), fields(), &cli.StringFlag{Name: "id", Usage: "your own id for the record"}),
+			sub("change", "<app> <type> <id>", "change a record; a field that you do not give stays", runAppRecordChange,
+				set(), &cli.StringSliceFlag{Name: "clear", Usage: "remove the value of a field"}, fields(), rev()),
+			sub("remove", "<app> <type> <id>", "remove a record", runAppRecordRemove, rev()),
+			sub("aggregate", "<app> <type>", "show totals of records in groups", runAppRecordAggregate, where(),
+				&cli.StringSliceFlag{Name: "group", Usage: "a field, or field:day|week|month|year; at most 2"},
+				&cli.StringSliceFlag{Name: "measure", Usage: "count, sum(f), avg(f), min(f), or max(f)"},
+				&cli.StringFlag{Name: "q", Usage: "a text in the text fields"}, limitFlag()),
+		},
+	}
+}
+
+func asFlag() cli.Flag {
+	return &cli.StringFlag{Name: "as", Usage: "the person for whom you act, when each person has their own records"}
+}
+
+// recordArgs reads <app> <type>, and <id> when n is 3, and gives the client.
+func recordArgs(c *cli.Command, n int) (request.AppRef, *APIClient, error) {
+	usage := "records " + c.Name + " <app> <type>"
+	if n == 3 {
+		usage += " <id>"
+	}
+	if c.Args().Len() != n {
+		return request.AppRef{}, nil, fmt.Errorf("usage: trebi app %s", usage)
+	}
+	a, err := appRef(c, usage)
+	if err != nil {
+		return a, nil, err
+	}
+	a.As = c.String("as")
+	client, err := clientFor(c)
+	return a, client, err
+}
+
+// recordReply sends req, then prints the reply as JSON, or else with show.
+func recordReply[T any](c *cli.Command, client *APIClient, req request.HTTPRequest, show func(T)) error {
+	var raw json.RawMessage
+	if err := client.DoHTTP(req, &raw); err != nil {
+		return err
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, raw)
+	}
+	var out T
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return err
+	}
+	show(out)
+	return nil
+}
+
+func getRequest(path string) request.HTTPRequest {
+	return request.HTTPRequest{Method: "GET", Path: path}
+}
+
+func runAppRecordTypes(_ context.Context, c *cli.Command) error {
+	if c.Args().Len() != 1 {
+		return errors.New("usage: trebi app records types <app>")
+	}
+	a, err := appRef(c, "records types <app>")
+	if err != nil {
+		return err
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	return recordReply(c, client, getRequest(a.RecordTypesPath()), func(out core.RecordTypes) {
+		tbl := newTable(outWriter(c), []string{"Type", "Records", "Fields"})
+		for _, t := range out.Types {
+			names := make([]string, len(t.Fields))
+			for i, f := range t.Fields {
+				names[i] = f.Name + " (" + f.Type + ")"
+			}
+			tbl.AppendRow(table.Row{t.Name, t.Count, strings.Join(names, ", ")})
+		}
+		renderTable(tbl)
+	})
+}
+
+func runAppRecordList(_ context.Context, c *cli.Command) error {
+	a, client, err := recordArgs(c, 2)
+	if err != nil {
+		return err
+	}
+	typ := c.Args().Get(1)
+	req := getRequest(a.RecordListPath(typ, request.RecordQuery{Where: c.StringSlice("where"), Q: c.String("q"), Sort: c.String("sort"),
+		Cursor: c.String("cursor"), Limit: c.Int("limit"), Count: c.Bool("count")}))
+	// A record holds its fields by name, so the columns follow the order of the type.
+	var columns []string
+	if !c.Bool("json") {
+		var types core.RecordTypes
+		if err := client.GetJSON(a.RecordTypesPath(), &types); err != nil {
+			return err
+		}
+		for _, t := range types.Types {
+			if t.Name != typ {
+				continue
+			}
+			for _, f := range t.Fields[:min(len(t.Fields), 5)] {
+				columns = append(columns, f.Name)
+			}
+		}
+	}
+	return recordReply(c, client, req, func(page core.RecordPage) {
+		w := outWriter(c)
+		tbl := newTable(w, append([]string{"ID", "Title"}, columns...))
+		for _, item := range page.Items {
+			row := table.Row{item.ID, item.Title}
+			for _, name := range columns {
+				row = append(row, recordText(item.Fields[name]))
+			}
+			tbl.AppendRow(row)
+		}
+		renderTable(tbl)
+		if page.Total != nil {
+			fmt.Fprintf(w, "total: %d\n", *page.Total)
+		}
+		if page.NextCursor != "" {
+			fmt.Fprintf(w, "next: --cursor %s\n", page.NextCursor)
+		}
+	})
+}
+
+// recordText is a value of a record as a table shows it: a text without quotes, and nothing for no value.
+func recordText(raw json.RawMessage) string {
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return s
+	}
+	return string(raw)
+}
+
+func printRecord(c *cli.Command) func(core.RecordItem) {
+	return func(item core.RecordItem) {
+		tbl := newTable(outWriter(c), []string{"Field", "Value"})
+		tbl.AppendRow(table.Row{"id", item.ID})
+		tbl.AppendRow(table.Row{"revision", item.Revision})
+		for _, name := range slices.Sorted(maps.Keys(item.Fields)) {
+			tbl.AppendRow(table.Row{name, recordText(item.Fields[name])})
+		}
+		renderTable(tbl)
+	}
+}
+
+func runAppRecordGet(_ context.Context, c *cli.Command) error {
+	a, client, err := recordArgs(c, 3)
+	if err != nil {
+		return err
+	}
+	return recordReply(c, client, getRequest(a.RecordGetPath(c.Args().Get(1), c.Args().Get(2))), printRecord(c))
+}
+
+// recordFields joins --fields, --set, and --clear. A --set sends the text form, which the daemon reads.
+func recordFields(c *cli.Command) (map[string]json.RawMessage, error) {
+	out := map[string]json.RawMessage{}
+	if s := c.String("fields"); s != "" {
+		if err := json.Unmarshal([]byte(s), &out); err != nil || out == nil {
+			return nil, errors.New("--fields takes one JSON object")
+		}
+	}
+	for _, kv := range c.StringSlice("set") {
+		name, value, ok := strings.Cut(kv, "=")
+		if !ok || name == "" {
+			return nil, fmt.Errorf("--set %q is not field=value", kv)
+		}
+		raw, err := json.Marshal(value)
+		if err != nil {
+			return nil, err
+		}
+		out[name] = raw
+	}
+	for _, name := range c.StringSlice("clear") {
+		out[name] = json.RawMessage("null")
+	}
+	return out, nil
+}
+
+// ifRevision is --if-revision, or nil when it is not set.
+func ifRevision(c *cli.Command) *int64 {
+	if !c.IsSet("if-revision") {
+		return nil
+	}
+	n := c.Int64("if-revision")
+	return &n
+}
+
+func runAppRecordAdd(_ context.Context, c *cli.Command) error {
+	a, client, err := recordArgs(c, 2)
+	if err != nil {
+		return err
+	}
+	fields, err := recordFields(c)
+	if err != nil {
+		return err
+	}
+	return recordReply(c, client, a.RecordAdd(c.Args().Get(1), core.RecordWrite{Fields: fields, ID: c.String("id")}), printRecord(c))
+}
+
+func runAppRecordChange(_ context.Context, c *cli.Command) error {
+	a, client, err := recordArgs(c, 3)
+	if err != nil {
+		return err
+	}
+	fields, err := recordFields(c)
+	if err != nil {
+		return err
+	}
+	if len(fields) == 0 {
+		return errors.New("give a value with --set, --clear, or --fields")
+	}
+	return recordReply(c, client, a.RecordChange(c.Args().Get(1), c.Args().Get(2), core.RecordWrite{Fields: fields, IfRevision: ifRevision(c)}), printRecord(c))
+}
+
+func runAppRecordRemove(_ context.Context, c *cli.Command) error {
+	a, client, err := recordArgs(c, 3)
+	if err != nil {
+		return err
+	}
+	return recordReply(c, client, a.RecordRemove(c.Args().Get(1), c.Args().Get(2), ifRevision(c)), func(out core.RecordRemoved) {
+		fmt.Fprintf(outWriter(c), "removed %s\n", out.ID)
+	})
+}
+
+func runAppRecordAggregate(_ context.Context, c *cli.Command) error {
+	a, client, err := recordArgs(c, 2)
+	if err != nil {
+		return err
+	}
+	q := request.RecordAggQuery{Where: c.StringSlice("where"), Group: c.StringSlice("group"), Measure: c.StringSlice("measure"),
+		Q: c.String("q"), Limit: c.Int("limit")}
+	return recordReply(c, client, getRequest(a.RecordAggregatePath(c.Args().Get(1), q)), func(out core.RecordAggregate) {
+		var keys []string
+		for _, g := range q.Group {
+			field, _, _ := strings.Cut(g, ":")
+			keys = append(keys, field)
+		}
+		tbl := newTable(outWriter(c), append(slices.Clone(keys), q.Measure...))
+		for _, g := range out.Groups {
+			row := table.Row{}
+			for _, k := range keys {
+				row = append(row, recordText(g.Key[k]))
+			}
+			for _, m := range q.Measure {
+				row = append(row, recordText(g.Values[m]))
+			}
+			tbl.AppendRow(row)
+		}
+		renderTable(tbl)
+		if out.Truncated {
+			fmt.Fprintln(outWriter(c), "more groups: raise --limit")
+		}
+	})
 }
 
 // appControls maps a control of the service to the request of its route.
@@ -215,28 +727,40 @@ var appControls = map[string]func(request.AppRef) request.HTTPRequest{ //nolint:
 }
 
 // runAppCheck is `trebi app check`. It reads the app description of a folder and runs the checks of a save there, in place. The command needs no daemon. The exit code is 1 when a step fails.
-func runAppCheck(ctx context.Context, c *cli.Command) error {
+func runAppCheck(ctx context.Context, c *cli.Command, tools exactTools, browser func() (apps.Inspector, error)) error {
 	if c.Args().Len() > 1 {
-		return fmt.Errorf("usage: trebi app check [dir] [--name NAME] [--json]")
+		return fmt.Errorf("usage: trebi app check [dir] [--name NAME] [--fix] [--no-render] [--shots DIR] [--json]")
 	}
 	dir, name, m, err := appCheckTarget(c)
 	if err != nil {
 		return err
 	}
-	uv := apps.ToolbedUV()
 	// The probe of a check reads no store, no secret, and no token.
-	checker := apps.NewChecker(uv, apps.NewSupervisor(nil, nil, uv, nil, nil, apps.SupervisorOptions{}), apps.CheckOptions{})
-	report, err := checker.Check(ctx, dir, name, m)
+	opts, run, err := appRender(c, browser)
+	if err != nil {
+		return err
+	}
+	if run.Out != "" && c.String("shots") == "" {
+		defer func() { _ = os.Remove(run.Out) }() // only an empty folder goes
+	}
+	checker := appChecker(tools, opts)
+	if c.Bool("fix") {
+		fixed, err := checker.Fix(ctx, dir, m)
+		if err != nil {
+			return err
+		}
+		// The JSON form holds the report only.
+		if !c.Bool("json") {
+			printAppFix(outWriter(c), fixed)
+		}
+	}
+	report, err := checker.Check(ctx, dir, name, m, run)
 	var chk *apps.CheckError
 	if err != nil && !errors.As(err, &chk) {
 		return err
 	}
-	if c.Bool("json") {
-		if err := encodeJSON(c, report); err != nil {
-			return err
-		}
-	} else {
-		printAppCheck(outWriter(c), report, chk)
+	if err := writeAppCheck(c, report, chk, run.Out); err != nil {
+		return err
 	}
 	if chk != nil {
 		return cli.Exit("", 1)
@@ -244,31 +768,218 @@ func runAppCheck(ctx context.Context, c *cli.Command) error {
 	return nil
 }
 
+// appChecker is the checker of a command that needs no daemon. Its probe reads no store, no secret, and no token.
+func appChecker(tools exactTools, o apps.CheckOptions) *apps.Checker {
+	tc := appToolchains(tools)
+	return apps.NewChecker(tc, apps.NewSupervisor(nil, nil, tc, nil, nil, apps.SupervisorOptions{}), o)
+}
+
+// appSpecReply is the JSON of `trebi app spec`. Operations counts the routes by effect.
+type appSpecReply struct {
+	Name       string         `json:"name"`
+	Dir        string         `json:"dir"`
+	Operations map[string]int `json:"operations"`
+	Changed    []string       `json:"changed"`
+}
+
+func runAppSpec(ctx context.Context, c *cli.Command, tools exactTools) error {
+	if c.Args().Len() > 1 {
+		return errors.New("usage: trebi app spec [dir] [--json]")
+	}
+	dir, m, errs, err := appFolder(c)
+	if err != nil {
+		return err
+	}
+	if len(errs) > 0 {
+		return invalidApp(dir, errs)
+	}
+	if m.Service == nil {
+		return errors.New("this app has no service")
+	}
+	name := filepath.Base(dir)
+	doc, err := appChecker(tools, apps.CheckOptions{}).Spec(ctx, dir, name, m)
+	var invalid *artifacts.InvalidError
+	if errors.As(err, &invalid) {
+		return invalidApp(dir, invalid.Fields)
+	}
+	if err != nil {
+		return err
+	}
+	file := filepath.Join(dir, "api.json")
+	was, err := os.ReadFile(file)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err := os.WriteFile(file, doc, 0o644); err != nil {
+		return err
+	}
+	ops, _ := apps.ParseAPI(doc) // Spec gives a document that parses
+	reply := appSpecReply{Name: name, Dir: dir, Operations: map[string]int{}, Changed: apps.ChangedOperations(was, doc)}
+	for _, op := range ops {
+		reply.Operations[op.Effect]++
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, reply)
+	}
+	w := outWriter(c)
+	fmt.Fprintf(w, "api.json: %d read, %d write, %d destructive\n", reply.Operations[apps.EffectRead], reply.Operations[apps.EffectWrite], reply.Operations[apps.EffectDestructive])
+	if len(reply.Changed) > 0 {
+		fmt.Fprintf(w, "changed: %s\n", strings.Join(reply.Changed, ", "))
+	}
+	return nil
+}
+
+// writeAppCheck writes the report of a check. shots is the folder of its screenshots.
+func writeAppCheck(c *cli.Command, report apps.CheckReport, chk *apps.CheckError, shots string) error {
+	if report.Render != nil {
+		for i, s := range report.Render.Shots {
+			report.Render.Shots[i].File = filepath.Join(shots, s.File) // the caller opens the file
+		}
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, report)
+	}
+	printAppCheck(outWriter(c), report, chk)
+	if report.Render != nil {
+		printRender(outWriter(c), *report.Render, chk == nil)
+	}
+	return nil
+}
+
+// appRender gives the render step of `trebi app check`, and its folder of screenshots. With --no-render, it gives neither.
+func appRender(c *cli.Command, browser func() (apps.Inspector, error)) (opts apps.CheckOptions, run apps.CheckRun, err error) {
+	if c.Bool("no-render") {
+		return opts, run, nil
+	}
+	lib, err := elements.New(elements.FS())
+	if err != nil {
+		return opts, run, err
+	}
+	opts.Render = apps.NewRenderer(apps.RenderOptions{Browser: browser, Elements: lib})
+	if run.Out = c.String("shots"); run.Out == "" {
+		run.Out, err = os.MkdirTemp("", "trebi-shots-")
+	}
+	return opts, run, err
+}
+
+// appToolchains is the runtimes of this machine for a command that needs no daemon.
+func appToolchains(tools exactTools) apps.Toolchains {
+	if tools == nil {
+		tools = toolbed.New(nil, toolbed.Options{})
+	}
+	return apps.Toolchains{UV: apps.ToolbedUV(), Deno: apps.NewDeno(tools, home.DenoDir())}
+}
+
 // appCheckTarget gives the folder of the bundle, the name of the app, and its description. The folder is the argument, or the current folder.
 func appCheckTarget(c *cli.Command) (dir, name string, m apps.Manifest, err error) {
-	dir, err = filepath.Abs(cmp.Or(c.Args().First(), "."))
+	dir, m, errs, err := appFolder(c)
 	if err != nil {
 		return "", "", apps.Manifest{}, err
 	}
-	raw, err := os.ReadFile(filepath.Join(dir, "trebi.json"))
-	if errors.Is(err, fs.ErrNotExist) {
-		return "", "", apps.Manifest{}, fmt.Errorf("%s is not an app bundle: it has no trebi.json", dir)
-	}
-	if err != nil {
-		return "", "", apps.Manifest{}, err
-	}
-	m, errs := apps.ParseManifest(raw)
 	if len(errs) == 0 {
 		errs = m.CheckBundle(os.DirFS(dir)) // the rules of a save
 	}
-	if len(errs) > 0 {
-		lines := make([]string, len(errs))
-		for i, e := range errs {
-			lines[i] = e.Field + ": " + e.Message
+	if len(errs) == 0 {
+		lib, err := elements.New(elements.FS())
+		if err != nil {
+			return "", "", apps.Manifest{}, err
 		}
-		return "", "", apps.Manifest{}, fmt.Errorf("the app description in %s is not valid:\n%s", dir, strings.Join(lines, "\n"))
+		cat, err := apps.LoadViewCatalog(lib)
+		if err != nil {
+			return "", "", apps.Manifest{}, err
+		}
+		errs = append(cat.CheckViews(m.Views, m.Records, os.DirFS(dir)), cat.CheckPages(os.DirFS(dir), m.WebRoot())...)
+	}
+	if len(errs) > 0 {
+		return "", "", apps.Manifest{}, invalidApp(dir, errs)
 	}
 	return dir, cmp.Or(c.String("name"), filepath.Base(dir)), m, nil
+}
+
+// printAppFix shows each command of a fix, with the output of one that failed.
+func printAppFix(w io.Writer, fixed []apps.CheckResult) {
+	for _, r := range fixed {
+		fmt.Fprintf(w, "$ %s: %s\n", r.Command, r.Status)
+		if r.Status != apps.CheckPass && r.Output != "" {
+			fmt.Fprintln(w, r.Output)
+		}
+	}
+}
+
+// appFolder reads the app description of the folder of the argument, or of the current folder.
+func appFolder(c *cli.Command) (dir string, m apps.Manifest, errs []core.FieldError, err error) {
+	dir, err = filepath.Abs(cmp.Or(c.Args().First(), "."))
+	if err != nil {
+		return "", m, nil, err
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "trebi.json"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", m, nil, fmt.Errorf("%s is not an app bundle: it has no trebi.json", dir)
+	}
+	if err != nil {
+		return "", m, nil, err
+	}
+	m, errs = apps.ParseManifest(raw)
+	return dir, m, errs, nil
+}
+
+func invalidApp(dir string, errs []core.FieldError) error {
+	lines := make([]string, len(errs))
+	for i, e := range errs {
+		lines[i] = e.Field + ": " + e.Message
+	}
+	return fmt.Errorf("the app description in %s is not valid:\n%s", dir, strings.Join(lines, "\n"))
+}
+
+// appUpgradeReply is the JSON of `trebi app upgrade`.
+type appUpgradeReply struct {
+	Name    string `json:"name"`
+	Runtime string `json:"runtime"`
+	From    string `json:"from"`
+	To      string `json:"to"`
+	Dir     string `json:"dir"`
+}
+
+// runAppUpgrade is `trebi app upgrade`. It writes the package of this Trebi into the folder of an app, then updates the lock file. It needs no daemon.
+func runAppUpgrade(ctx context.Context, c *cli.Command, tools exactTools) error {
+	if c.Args().Len() > 1 {
+		return errors.New("usage: trebi app upgrade [dir] [--json]")
+	}
+	dir, m, errs, err := appFolder(c)
+	if err != nil {
+		return err
+	}
+	if len(errs) > 0 {
+		return invalidApp(dir, errs)
+	}
+	if !m.HasCode() {
+		return errors.New("this app has no code")
+	}
+	kind := m.RuntimeKind()
+	reply := appUpgradeReply{Name: filepath.Base(dir), Runtime: string(kind), From: apps.PackageVersion(os.DirFS(dir), kind), Dir: dir}
+	pkg, err := apps.WritePackage(dir, kind)
+	if err != nil {
+		return err
+	}
+	reply.To = pkg.Version
+	var out []byte
+	if kind == apps.RuntimeDeno {
+		deno := appToolchains(tools).Deno
+		if _, err := deno.Bin(ctx, true); err != nil {
+			return err
+		}
+		out, err = deno.Relock(ctx, dir, m)
+	} else {
+		out, err = apps.ToolbedUV().Lock(ctx, dir, m)
+	}
+	if err != nil {
+		return fmt.Errorf("update the lock file: %w\n%s", err, strings.TrimSpace(string(out)))
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, reply)
+	}
+	fmt.Fprintf(outWriter(c), "%s: trebi-app/ changed from version %s to version %s.\n", reply.Name, cmp.Or(reply.From, "none"), reply.To)
+	return nil
 }
 
 // printAppCheck shows each step with its status and its time. After the table, it shows the command and the output of the step that failed.
@@ -279,6 +990,11 @@ func printAppCheck(w io.Writer, report apps.CheckReport, chk *apps.CheckError) {
 	}
 	renderTable(tbl)
 	if chk == nil {
+		for _, s := range report.Steps {
+			if s.Step == apps.StepBundle && s.Output != "" {
+				fmt.Fprintln(w, s.Output) // a note of a pass
+			}
+		}
 		return
 	}
 	if failed, ok := report.Failed(); ok && failed.Command != "" {
@@ -291,28 +1007,101 @@ func printAppCheck(w io.Writer, report apps.CheckReport, chk *apps.CheckError) {
 	}
 }
 
+// printRender shows the warnings of a render check, its findings when the caller did not show them, and the file of each screenshot.
+func printRender(w io.Writer, r apps.RenderReport, findings bool) {
+	if findings {
+		for _, line := range r.Lines() {
+			fmt.Fprintln(w, line)
+		}
+	}
+	for _, f := range r.Warnings {
+		fmt.Fprintln(w, "warning: "+f.String())
+	}
+	for _, s := range r.Shots {
+		fmt.Fprintln(w, s.File)
+	}
+}
+
+// runAppShots is `trebi app shots`.
+func runAppShots(_ context.Context, c *cli.Command) error {
+	a, err := appArg(c, "shots <app>")
+	if err != nil {
+		return err
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	n := c.Int("version")
+	_, raw, err := client.GetDownload(a.RenderPath(n))
+	if err != nil {
+		return err
+	}
+	var report apps.RenderReport
+	if err := json.Unmarshal(raw, &report); err != nil {
+		return fmt.Errorf("decode the render check: %w", err)
+	}
+	dir := c.String("out")
+	if dir == "" {
+		dir, err = os.MkdirTemp("", "trebi-shots-")
+	} else {
+		err = os.MkdirAll(dir, 0o700)
+	}
+	if err != nil {
+		return err
+	}
+	for i, s := range report.Shots {
+		_, png, err := client.GetDownload(a.RenderShotPath(n, s.Size))
+		if err != nil {
+			return err
+		}
+		report.Shots[i].File = filepath.Join(dir, s.Size+".png")
+		if err := os.WriteFile(report.Shots[i].File, png, 0o600); err != nil {
+			return err
+		}
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, report)
+	}
+	printRender(outWriter(c), report, true)
+	return nil
+}
+
 // appNewReply is the JSON of `trebi app new`.
 type appNewReply struct {
 	Name        string   `json:"name"`
 	Title       string   `json:"title"`
 	Description string   `json:"description,omitempty"`
-	Service     bool     `json:"service,omitempty"`
+	Level       string   `json:"level"`
+	Runtime     string   `json:"runtime,omitempty"`
 	Dir         string   `json:"dir"`
 	Files       []string `json:"files"`
 }
 
-// runAppNew is `trebi app new`. The command needs no daemon. It writes the files of a new app into a folder, and uv makes the lock file of the app there. With no --title, the title comes from the name. The command prints the files and the next steps. --json prints the files as JSON.
-func runAppNew(ctx context.Context, c *cli.Command) error {
+// runAppNew is `trebi app new`. The command needs no daemon. It writes the files of a new app into a folder, and the runtime of an app with code makes its lock file there. With no --title, the title comes from the name. The command prints the files and the next steps. --json prints the files as JSON.
+func runAppNew(ctx context.Context, c *cli.Command, tools exactTools) error {
 	if c.Args().Len() != 1 {
-		return errors.New("usage: trebi app new <name> [--dir DIR] [--title TITLE] [--description TEXT] [--service] [--json]")
+		return errors.New("usage: trebi app new <name> [--dir DIR] [--title TITLE] [--description TEXT] [--level records|code|service] [--service] [--chat] [--runtime deno|uv] [--color COLOR] [--icon ICON] [--short-name NAME] [--json]")
 	}
-	o := apps.ScaffoldOpts{Name: c.Args().First(), Description: c.String("description"), Service: c.Bool("service")}
+	level := apps.ScaffoldLevel(c.String("level"))
+	if c.Bool("service") {
+		if c.IsSet("level") && level != apps.ScaffoldService {
+			return errors.New("--service is the same as --level service; give one level")
+		}
+		level = apps.ScaffoldService
+	}
+	o := apps.ScaffoldOpts{Name: c.Args().First(), Description: c.String("description"), Level: level,
+		Runtime: apps.RuntimeKind(c.String("runtime")), Chat: c.Bool("chat"),
+		Color: c.String("color"), Icon: c.String("icon"), ShortName: c.String("short-name")}
+	if level != apps.ScaffoldRecords {
+		o.Runtime = cmp.Or(o.Runtime, apps.RuntimeDeno)
+	}
 	o.Title = cmp.Or(c.String("title"), appTitle(o.Name))
 	dir, err := filepath.Abs(cmp.Or(c.String("dir"), o.Name))
 	if err != nil {
 		return err
 	}
-	paths, err := apps.NewScaffold(apps.ToolbedUV()).Write(ctx, dir, o)
+	paths, err := apps.NewScaffold(appToolchains(tools)).Write(ctx, dir, o)
 	var inv *artifacts.InvalidError
 	if errors.As(err, &inv) {
 		lines := make([]string, len(inv.Fields))
@@ -325,16 +1114,25 @@ func runAppNew(ctx context.Context, c *cli.Command) error {
 		return err
 	}
 	if c.Bool("json") {
-		return encodeJSON(c, appNewReply{Name: o.Name, Title: o.Title, Description: o.Description, Service: o.Service, Dir: dir, Files: paths})
+		return encodeJSON(c, appNewReply{Name: o.Name, Title: o.Title, Description: o.Description, Level: string(o.Level), Runtime: string(o.Runtime), Dir: dir, Files: paths})
 	}
 	w := outWriter(c)
-	fmt.Fprintf(w, "Wrote the app %s in %s. uv made its lock file there.\n\n", o.Name, dir)
+	fmt.Fprintf(w, "Wrote the app %s in %s.", o.Name, dir)
+	if o.Runtime != "" {
+		fmt.Fprintf(w, " %s made its lock file there.", o.Runtime)
+	}
+	fmt.Fprint(w, "\n\n")
 	for _, p := range paths {
 		fmt.Fprintf(w, "  %s\n", p)
 	}
 	fmt.Fprintf(w, "\nNext steps:\n")
-	fmt.Fprintln(w, "  1. Change the code in that folder. The skill trebi-apps has the rules of an app.")
-	fmt.Fprintf(w, "  2. Save it as one version (the save runs the check): `trebi artifact put %s --dir %s --mode replace --note \"<what changed>\"`.\n", o.Name, dir)
+	change, check := "the code", " (the save runs the check)"
+	if o.Runtime == "" {
+		change, check = "the records in trebi.json and the page", ""
+	}
+	fmt.Fprintf(w, "  1. Change %s in that folder. The skill trebi-apps has the rules of an app.\n", change)
+	fmt.Fprintf(w, "  2. Save it as one version%s: `trebi artifact put %s --dir %s --mode replace --note \"<what changed>\"`.\n", check, o.Name, dir)
+	fmt.Fprintf(w, "  3. Read and write its records: `trebi app records list %s item`.\n", o.Name)
 	return nil
 }
 
@@ -354,16 +1152,84 @@ func appArg(c *cli.Command, usage string) (request.AppRef, error) {
 	return request.AppRef{Ref: c.Args().First(), Workspace: workspaceArg(c)}, nil
 }
 
-// appRef is appArg for the commands that reach one app by a route of its own: the name of the view of the private network reaches no app there, so they refuse it.
+// appRef is appArg for the commands that reach one app by a route of its own: the name of another view of the apps reaches no app there, so they refuse it.
 func appRef(c *cli.Command, usage string) (request.AppRef, error) {
 	a, err := appArg(c, usage)
 	if err != nil {
 		return a, err
 	}
 	if a.Reserved() {
-		return a, fmt.Errorf("%q is the view of the private network. An app with that name is reachable only by the id of its artifact: trebi app show <id>, or trebi app ls", a.Ref)
+		return a, fmt.Errorf("%q is the name of another view of the apps. An app with that name is reachable only by the id of its artifact: trebi app show <id>, or trebi app ls", a.Ref)
 	}
 	return a, nil
+}
+
+// runAppScheduleRun is `trebi app schedule run`.
+func runAppScheduleRun(_ context.Context, c *cli.Command) error {
+	a, err := appRef(c, "schedule run <app> <name>")
+	if err != nil {
+		return err
+	}
+	name := c.Args().Get(1)
+	if name == "" {
+		return errors.New("usage: trebi app schedule run <app> <name>")
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	if err := client.DoHTTP(a.ScheduleRun(name), nil); err != nil {
+		return err
+	}
+	fmt.Fprintf(outWriter(c), "Started %s\n", name)
+	return nil
+}
+
+// runAppReminders is `trebi app reminders`.
+func runAppReminders(_ context.Context, c *cli.Command) error {
+	a, err := appArg(c, "reminders <app>")
+	if err != nil {
+		return err
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	var body struct {
+		Items []apps.ReminderDue `json:"items"`
+	}
+	if err := client.DoHTTP(a.Reminders(c.Int("limit")), &body); err != nil {
+		return err
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, body)
+	}
+	tbl := newTable(outWriter(c), []string{"Time", "Reminder", "Record"})
+	for _, it := range body.Items {
+		tbl.AppendRow(table.Row{it.DueAt.Local().Format("2006-01-02 15:04"), it.Reminder, cmp.Or(it.Title, it.RecordID)})
+	}
+	renderTable(tbl)
+	return nil
+}
+
+// runAppNotify is `trebi app notify`: a person tests the notices of an app.
+func runAppNotify(_ context.Context, c *cli.Command) error {
+	a, err := appRef(c, "notify <app> --to <person> --title <text>")
+	if err != nil {
+		return err
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	var out struct {
+		Items []string `json:"items"`
+	}
+	if err := client.DoHTTP(a.Notify(c.StringSlice("to"), c.String("title"), c.String("body")), &out); err != nil {
+		return err
+	}
+	fmt.Fprintf(outWriter(c), "Inbox items sent: %d\n", len(out.Items))
+	return nil
 }
 
 // runAppList is `trebi app ls`.
@@ -432,8 +1298,12 @@ func runAppTool(ctx context.Context, c *cli.Command, run toolRunner) error {
 	if err != nil {
 		return err
 	}
+	workDir, err := os.Getwd()
+	if err != nil {
+		workDir = "" // a folder that is gone: the tool gets none
+	}
 	var launch apps.ToolLaunch
-	if err := client.DoHTTP(a.ToolLaunch(tool), &launch); err != nil {
+	if err := client.DoHTTP(a.ToolLaunch(tool, workDir), &launch); err != nil {
 		return appToolRefusal(err)
 	}
 	if run == nil {
@@ -790,32 +1660,6 @@ func runAppDecide(allow bool) cli.ActionFunc {
 	}
 }
 
-// runAppLogs is `trebi app logs`.
-func runAppLogs(_ context.Context, c *cli.Command) error {
-	a, err := appArg(c, "logs <app>")
-	if err != nil {
-		return err
-	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body struct {
-		Lines []string `json:"lines"`
-	}
-	if err := client.GetJSON(a.LogsPath(c.Int("lines")), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	w := outWriter(c)
-	for _, line := range body.Lines {
-		fmt.Fprintln(w, line)
-	}
-	return nil
-}
-
 // runAppData is `trebi app data`. With no path, or with a folder, it lists the entries of one level. With a file, it writes the file.
 func runAppData(_ context.Context, c *cli.Command) error {
 	if c.Args().Len() > 2 {
@@ -859,6 +1703,102 @@ func runAppData(_ context.Context, c *cli.Command) error {
 	}
 	renderTable(tbl)
 	return nil
+}
+
+// runAppFilePut is `trebi app file put`.
+func runAppFilePut(_ context.Context, c *cli.Command) error {
+	const usage = "file put <app> <type> <field> <path>"
+	if c.Args().Len() != 4 {
+		return errors.New("usage: trebi app " + usage)
+	}
+	a, err := appRef(c, usage)
+	if err != nil {
+		return err
+	}
+	data, err := os.ReadFile(c.Args().Get(3))
+	if err != nil {
+		return err
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	var ref apps.FileRef
+	if err := client.DoHTTP(a.FilePut(c.Args().Get(1), c.Args().Get(2), filepath.Base(c.Args().Get(3)), data), &ref); err != nil {
+		return err
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, ref)
+	}
+	_, err = fmt.Fprintln(outWriter(c), ref.Path)
+	return err
+}
+
+// runAppFileGet is `trebi app file get`.
+func runAppFileGet(ctx context.Context, c *cli.Command) error {
+	const usage = "file get <app> <path>"
+	if c.Args().Len() != 2 {
+		return errors.New("usage: trebi app " + usage)
+	}
+	a, err := appRef(c, usage)
+	if err != nil {
+		return err
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	resp, err := client.openStream(ctx, a.FileGet(c.Args().Get(1), 0, false).Path)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	return saveDownload(c, resp.Body)
+}
+
+// runAppExport is `trebi app export`. A file of --out appears only when the export is complete.
+func runAppExport(ctx context.Context, c *cli.Command) error {
+	if c.Args().Len() != 2 {
+		return errors.New("usage: trebi app export <app> <type>")
+	}
+	a, err := appRef(c, "export <app> <type>")
+	if err != nil {
+		return err
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	a.As = c.String("as")
+	resp, err := client.openStream(ctx, a.ExportPath(c.Args().Get(1), c.String("format"), c.Bool("labels")))
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	return saveDownload(c, resp.Body)
+}
+
+// saveDownload copies body to --out, or to the output. A file of --out appears only when the copy is complete.
+func saveDownload(c *cli.Command, body io.Reader) (err error) {
+	out := c.String("out")
+	if out == "" {
+		_, err = io.Copy(outWriter(c), body)
+		return err
+	}
+	f, err := os.CreateTemp(filepath.Dir(out), ".download-*")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			_ = os.Remove(f.Name())
+		}
+	}()
+	_, err = io.Copy(f, body)
+	if err = errors.Join(err, f.Close()); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), out)
 }
 
 // runAppNetwork is `trebi app network`. With no flag it shows the state of the private network.
@@ -919,7 +1859,10 @@ func runAppRestore(_ context.Context, c *cli.Command) error {
 		return err
 	}
 	var view apps.View
-	if err := client.DoHTTP(a.Restore(n), &view); err != nil {
+	if err := client.DoHTTP(a.Restore(n, c.Bool("force"), false), &view); err != nil {
+		if lines, ok := refusedRestore(err); ok {
+			return errors.New(strings.Join(append(lines, "Restore another version, or repeat with --force."), "\n"))
+		}
 		if latest, _, ok := staleDetails(err); ok {
 			return fmt.Errorf("version %d of %s landed during the restore. Run the restore again", latest, a.Ref)
 		}
@@ -933,6 +1876,102 @@ func runAppRestore(_ context.Context, c *cli.Command) error {
 		return encodeJSON(c, view)
 	}
 	fmt.Fprintf(outWriter(c), "%s: version %d has the files of version %d\n", view.Name, view.Version, n)
+	return nil
+}
+
+// refusedRestore reads the failed step of a 409 restore_check_failed reply.
+func refusedRestore(err error) ([]string, bool) {
+	msg := err.Error()
+	i := strings.Index(msg, "{")
+	if i < 0 {
+		return nil, false
+	}
+	var env struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+			Details struct {
+				Report apps.CheckReport `json:"report"`
+			} `json:"details"`
+		} `json:"error"`
+	}
+	if json.Unmarshal([]byte(msg[i:]), &env) != nil || env.Error.Code != "restore_check_failed" {
+		return nil, false
+	}
+	failed, _ := env.Error.Details.Report.Failed()
+	return []string{env.Error.Message, failed.Output}, true
+}
+
+// runAppPoints is `trebi app points`.
+func runAppPoints(_ context.Context, c *cli.Command) error {
+	a, err := appRef(c, "points <app>")
+	if err != nil {
+		return err
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	var out struct {
+		Items []apps.Point `json:"items"`
+	}
+	if err := client.GetJSON(a.PointsPath(), &out); err != nil {
+		return err
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, out)
+	}
+	w := outWriter(c)
+	for _, pt := range out.Items {
+		fmt.Fprintf(w, "%s  %s  %s  version %d  %d bytes\n", pt.ID, pt.At.Local().Format("2006-01-02 15:04"), pt.Reason, pt.Version, pt.Bytes)
+	}
+	return nil
+}
+
+// runAppPointTake is `trebi app points take`.
+func runAppPointTake(_ context.Context, c *cli.Command) error {
+	a, err := appRef(c, "points take <app>")
+	if err != nil {
+		return err
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	var pt apps.Point
+	if err := client.DoHTTP(a.PointTake(), &pt); err != nil {
+		return err
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, pt)
+	}
+	fmt.Fprintf(outWriter(c), "restore point %s of %s\n", pt.ID, a.Ref)
+	return nil
+}
+
+// runAppPointRestore is `trebi app points restore`.
+func runAppPointRestore(_ context.Context, c *cli.Command) error {
+	if c.Args().Len() < 2 {
+		return errors.New("usage: trebi app points restore <app> <point>")
+	}
+	a, err := appRef(c, "points restore <app> <point>")
+	if err != nil {
+		return err
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	var out struct {
+		Before apps.Point `json:"before"`
+	}
+	if err := client.DoHTTP(a.PointRestore(c.Args().Get(1), c.Bool("yes")), &out); err != nil {
+		return err
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, out)
+	}
+	fmt.Fprintf(outWriter(c), "the data of %s is back; the data of before is restore point %s\n", a.Ref, out.Before.ID)
 	return nil
 }
 
@@ -966,6 +2005,78 @@ func runAppRename(_ context.Context, c *cli.Command) error {
 	return nil
 }
 
+// runAppDesign is `trebi app design`. With no flag it shows the look.
+func runAppDesign(_ context.Context, c *cli.Command) error {
+	a, err := appRef(c, "design <app>")
+	if err != nil {
+		return err
+	}
+	var body request.DesignBody
+	change := false
+	for flag, to := range map[string]**string{"color": &body.Color, "icon": &body.Icon, "name": &body.ShortName, "theme": &body.Theme} {
+		if c.IsSet(flag) {
+			v := c.String(flag)
+			*to, change = &v, true
+		}
+	}
+	if change && c.Bool("reset") {
+		return errors.New("use --reset, or the flags of the look, not both")
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	var view apps.View
+	switch {
+	case c.Bool("reset"):
+		err = client.DoHTTP(a.DesignReset(), &view)
+	case change:
+		err = client.DoHTTP(a.DesignSet(body), &view)
+	default:
+		err = client.GetJSON(a.GetPath(), &view)
+	}
+	if err != nil {
+		return err
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, view)
+	}
+	d := view.Design
+	tbl := newTable(outWriter(c), []string{"Part", "Value", "From"})
+	tbl.AppendRows([]table.Row{
+		{"color", d.Color, d.Source.Color},
+		{"icon", d.Icon, d.Source.Icon},
+		{"name", d.ShortName, d.Source.ShortName},
+		{"theme", d.Theme, d.Source.Theme},
+	})
+	renderTable(tbl)
+	return nil
+}
+
+// runAppDesignOptions is `trebi app design-options`.
+func runAppDesignOptions(_ context.Context, c *cli.Command) error {
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	var body apps.DesignOptions
+	if err := client.DoHTTP(request.DesignKit(), &body); err != nil {
+		return err
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, body)
+	}
+	tbl := newTable(outWriter(c), []string{"Kind", "Name", "Label"})
+	for _, a := range body.Colors {
+		tbl.AppendRow(table.Row{"color", a.Name, a.Label})
+	}
+	for _, g := range body.Icons {
+		tbl.AppendRow(table.Row{"icon", g.Name, g.Label})
+	}
+	renderTable(tbl)
+	return nil
+}
+
 // runAppActivity is `trebi app activity`.
 func runAppActivity(_ context.Context, c *cli.Command) error {
 	a, err := appArg(c, "activity <app>")
@@ -990,6 +2101,51 @@ func runAppActivity(_ context.Context, c *cli.Command) error {
 		tbl.AppendRow(table.Row{it.At.Local().Format("2006-01-02 15:04"), strings.TrimPrefix(string(it.Kind), "app."), it.Actor, it.Text})
 	}
 	renderTable(tbl)
+	return nil
+}
+
+func runAppChats(_ context.Context, c *cli.Command) error {
+	a, err := appArg(c, "chats <app>")
+	if err != nil {
+		return err
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	type page struct {
+		Items []apps.Thread `json:"items"`
+		Next  string        `json:"next_cursor"`
+	}
+	return recordReply(c, client, a.Chats(c.String("viewer"), c.Int("limit"), c.String("cursor")), func(out page) {
+		w := outWriter(c)
+		tbl := newTable(w, []string{"Thread", "Viewer", "Title", "Updated", "Conversation"})
+		for _, t := range out.Items {
+			tbl.AppendRow(table.Row{t.ID, cmp.Or(t.ViewerName, t.Viewer), t.Title, t.UpdatedAt.Local().Format("2006-01-02 15:04"), t.ConversationID})
+		}
+		renderTable(tbl)
+		if out.Next != "" {
+			fmt.Fprintf(w, "next: --cursor %s\n", out.Next)
+		}
+	})
+}
+
+func runAppChatDelete(_ context.Context, c *cli.Command) error {
+	if c.Args().Len() != 2 {
+		return errors.New("usage: trebi app chats delete <app> <thread>")
+	}
+	a, err := appRef(c, "chats delete <app> <thread>")
+	if err != nil {
+		return err
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	if err := client.DoHTTP(a.ChatDelete(c.Args().Get(1), c.Bool("yes")), nil); err != nil {
+		return err
+	}
+	fmt.Fprintf(outWriter(c), "deleted %s\n", c.Args().Get(1))
 	return nil
 }
 
@@ -1034,8 +2190,28 @@ func printApp(w io.Writer, v apps.View) {
 		}
 		fmt.Fprintf(w, ", restarts %d\n", s.Restarts)
 	}
+	for _, r := range v.Reminders {
+		fmt.Fprintf(w, "reminder: %s: %s of %s, to %s", r.Name, r.Date, r.Record, r.To)
+		if len(r.Next) > 0 {
+			fmt.Fprintf(w, ", next %s", r.Next[0].DueAt.Local().Format("2006-01-02 15:04"))
+		}
+		fmt.Fprintln(w)
+	}
+	for _, s := range v.Schedules {
+		fmt.Fprintf(w, "schedule: %s: %s", s.Name, s.When)
+		if s.NextDueAt != "" {
+			fmt.Fprintf(w, ", next %s", s.NextDueAt)
+		}
+		if s.LastResult != "" {
+			fmt.Fprintf(w, ", last %s", s.LastResult)
+		}
+		fmt.Fprintln(w)
+	}
 	if v.Skill != "" {
 		fmt.Fprintf(w, "skill: %s\n", v.Skill)
+	}
+	if v.Icon != "" {
+		fmt.Fprintf(w, "icon: %s\n", v.Icon)
 	}
 	if len(v.Agents) > 0 {
 		names := make([]string, len(v.Agents))

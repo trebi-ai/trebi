@@ -141,6 +141,8 @@ func tryWriteArtifactErr(w http.ResponseWriter, err error) bool {
 		writeErr(w, http.StatusConflict, "conflict", err.Error())
 	case errors.Is(err, artifacts.ErrNoUV):
 		writeErr(w, http.StatusServiceUnavailable, "unavailable", "uv is not on this machine; Trebi installs it with toolbed")
+	case errors.Is(err, artifacts.ErrNoDeno):
+		writeErr(w, http.StatusServiceUnavailable, "unavailable", "Deno is not on this machine; Trebi installs it with toolbed")
 	case errors.Is(err, artifacts.ErrConflict):
 		writeErr(w, http.StatusPreconditionFailed, "precondition_failed", err.Error())
 	case errors.Is(err, artifacts.ErrBadCursor):
@@ -158,7 +160,14 @@ func tryWriteAccessErr(w http.ResponseWriter, err error) bool {
 	var confirm *artifacts.ConfirmRequiredError
 	var revision *artifacts.RevisionError
 	var model *artifacts.ModelError
+	var coded *artifacts.BridgeError
 	switch {
+	case errors.As(err, &coded): // in_use and needs_approval, from the records of an app
+		status := http.StatusForbidden
+		if coded.Code == artifacts.CodeInUse {
+			status = http.StatusConflict
+		}
+		writeErrDetails(w, status, coded.Code, coded.Message, coded.Details)
 	case errors.As(err, &model):
 		writeErr(w, http.StatusBadGateway, "operation_failed", err.Error())
 	case errors.As(err, &revision):
@@ -306,6 +315,11 @@ func (s *Server) handleArtifactList(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	seen, ok := s.viewFor(w, r)
+	if !ok {
+		return
+	}
+	f.Reach = seen.artifacts()
 	list, next, err := s.artifacts.List(r.Context(), f)
 	if err != nil {
 		writeArtifactErr(w, err)
@@ -1223,6 +1237,16 @@ func (s *Server) handleRunArtifacts(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeArtifactErr(w, err)
 		return
+	}
+	seen, ok := s.viewFor(w, r)
+	if !ok {
+		return
+	}
+	if reach := seen.artifacts(); reach != nil {
+		list = slices.DeleteFunc(list, func(ref artifacts.VersionRef) bool {
+			a, err := s.artifacts.Get(r.Context(), ref.ArtifactID)
+			return err != nil || !reach.Allows(a)
+		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": list})
 }

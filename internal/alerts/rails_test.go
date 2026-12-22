@@ -425,6 +425,21 @@ func TestRailAppTakesApprovalAndRequest(t *testing.T) {
 	}
 }
 
+// TestAppNoticeFollowsOrder: a notice of an app pushes first, as a request, then goes by email.
+func TestAppNoticeFollowsOrder(t *testing.T) {
+	t.Parallel()
+	f := newRailFixture(t, nil, fakePhones{"fritz": {phone("cli_f1")}}, yes)
+	id := f.raise(t, alerts.KindAppNotice, alerts.Signals{})
+	f.tick()
+	if pushes := f.pushes(); len(pushes) != 1 || pushes[0].Kind != "request" || pushes[0].MessageID != id || len(f.w.sent()) != 0 {
+		t.Fatalf("the app step: pushes %+v mails %d", pushes, len(f.w.sent()))
+	}
+	f.advance(30 * time.Minute)
+	if got := deliveredOf(t, f.st, id, "Fritz"); !slices.Equal(got, []string{"app/0/ok", "email/1/queued"}) {
+		t.Fatalf("delivered %v", got)
+	}
+}
+
 // TestDefaultRailUsed: a person with no order and a phone gets the app at
 // once, then email after 30 minutes. A person with no phone gets email at
 // once.

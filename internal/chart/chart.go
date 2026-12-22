@@ -82,7 +82,29 @@ func (r *Renderer) PNG(ctx context.Context, spec, rows json.RawMessage, t Theme,
 	if err != nil {
 		return nil, err
 	}
-	png, err := r.raster.png(ctx, []byte(svg), pngScale)
+	return r.paint(ctx, []byte(svg), pngScale)
+}
+
+// RasterSVG draws an SVG as a PNG at scale. It needs no chart bundle. Apps
+// use it for their icons.
+func (r *Renderer) RasterSVG(ctx context.Context, svg []byte, scale float32) ([]byte, error) {
+	if r == nil {
+		return nil, ErrUnavailable
+	}
+	if len(svg) > maxSVGBytes {
+		return nil, fmt.Errorf("%w: the SVG has %d bytes, more than %d", ErrSpec, len(svg), maxSVGBytes)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := r.initRaster(ctx); err != nil {
+		return nil, err
+	}
+	return r.paint(ctx, svg, scale)
+}
+
+// paint runs the rasterizer. The caller holds r.mu and built it.
+func (r *Renderer) paint(ctx context.Context, svg []byte, scale float32) ([]byte, error) {
+	png, err := r.raster.png(ctx, svg, scale)
 	if err == nil || errors.Is(err, ErrRender) {
 		return png, err
 	}
@@ -158,6 +180,11 @@ func (r *Renderer) init(ctx context.Context) error {
 		r.vm, r.draw = vm, draw
 		r.log.DebugContext(ctx, "chart.vm_ready", "ms", time.Since(start).Milliseconds())
 	}
+	return r.initRaster(ctx)
+}
+
+// initRaster builds the rasterizer when it is missing. The caller holds r.mu.
+func (r *Renderer) initRaster(ctx context.Context) error {
 	if r.raster == nil {
 		start := time.Now()
 		z, err := newRasterizer(ctx)

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -546,5 +547,36 @@ func writeOrCheck(t *testing.T, name string, v any) {
 	}
 	if !bytes.Equal(raw, want) {
 		t.Fatalf("%s drifts from the Go code; run with -update and re-vendor", name)
+	}
+}
+
+func TestAppsFixture(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile(filepath.Join(contractDir, "apps.v1.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var f struct {
+		Prefix     string `json:"prefix"`
+		PhonePaths []struct {
+			Phone  string `json:"phone"`
+			Stream string `json:"stream"`
+		} `json:"phone_paths"`
+	}
+	if err := json.Unmarshal(raw, &f); err != nil {
+		t.Fatal(err)
+	}
+	if f.Prefix != "/_relay/apps/" || len(f.PhonePaths) == 0 {
+		t.Fatalf("fixture: %+v", f)
+	}
+	for _, c := range f.PhonePaths {
+		_, rest, _ := strings.Cut(strings.TrimPrefix(c.Phone, "/m/"), "/")
+		want := "/" + rest
+		if app, ok := strings.CutPrefix(rest, "apps/"); ok {
+			want = f.Prefix + app
+		}
+		if c.Stream != want {
+			t.Errorf("%s maps to %s, want %s", c.Phone, c.Stream, want)
+		}
 	}
 }

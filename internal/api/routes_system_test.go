@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"slices"
 	"testing"
 	"time"
 
@@ -85,7 +86,7 @@ func TestHealthMinAppVersionAndFeatures(t *testing.T) {
 		t.Fatalf("health min_app_version=%v", body["min_app_version"])
 	}
 	features, _ := body["features"].([]any)
-	if len(features) != 2 || features[0] != "discovery" || features[1] != "direct.free" {
+	if !slices.Contains(features, any("discovery")) || !slices.Contains(features, any("direct.free")) {
 		t.Fatalf("health features=%v", body["features"])
 	}
 }

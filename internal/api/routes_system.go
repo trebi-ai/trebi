@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	core "github.com/trebi-ai/trebi-artifacts"
 	"github.com/trebi-ai/trebi/internal/alerts"
 	"github.com/trebi-ai/trebi/internal/cloudlink"
 	config "github.com/trebi-ai/trebi/internal/config"
@@ -134,11 +135,9 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"edition": s.edition(),
 		"api":     "v1",
 		// The app reads these two before it connects: the lowest app version
-		// that this daemon supports, and its features. The first feature is the
-		// discovery of the machine on the same network. The second says that a
-		// direct connection needs no plan.
+		// that this daemon supports, and its features.
 		"min_app_version": relay.MinAppVersion,
-		"features":        []string{"discovery", "direct.free"},
+		"features":        []string{"discovery", "direct.free", "person.view", "apps.relay"},
 		"uptime_ms":       time.Since(s.startedAt).Milliseconds(),
 		"schema_version":  schema,
 		"drain_state":     map[string]any{"draining": s.isDraining(), "running_count": running},
@@ -238,6 +237,7 @@ func (s *Server) handleDoctor(w http.ResponseWriter, r *http.Request) {
 // handleOverview answers "is trebi ready, and what needs me?" in one call. It
 // reads what is cheap and reports zero rather than failing on a broken part.
 func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
+	person, _ := personOf(r)
 	ctx := r.Context()
 	running, _ := s.runs.RunningCount(ctx)
 	schema, _ := s.st.SchemaVersion()
@@ -251,7 +251,7 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		"harnesses":      s.harnessAuthTable(ctx),
 		"workspaces":     s.workspaceCount(ctx),
 		"runs":           map[string]any{"running": running, "waiting": s.runs.WaitingCount()},
-		"inbox":          s.inboxCounts(ctx, s.workspaceID(ctx, r.URL.Query().Get("workspace")), inboxPerson(ctx)),
+		"inbox":          s.inboxCounts(ctx, s.workspaceID(ctx, r.URL.Query().Get("workspace")), person),
 		"next_due_at":    s.nextDueAt(ctx),
 	}
 	if uv := s.uiVersion(); uv != "" {
@@ -548,7 +548,7 @@ func (s *Server) doctorFindings(ctx context.Context) []map[string]any {
 	src = append(src, s.harnessRuntimeDoctor(ctx)...)
 	src = append(src, s.chains.Doctor(ctx)...)
 	src = append(src, s.toolbed.Doctor(ctx)...)
-	src = append(src, s.appsDoctor()...)
+	src = append(src, s.appsDoctor(ctx)...)
 	out := make([]map[string]any, 0, len(src))
 	for _, f := range src {
 		m := map[string]any{"id": f.ID, "severity": f.Severity, "code": f.Code, "message": f.Message}
@@ -562,24 +562,27 @@ func (s *Server) doctorFindings(ctx context.Context) []map[string]any {
 	return out
 }
 
-// appsDoctor reports a failed bind of the app address, or a failed serve after the bind. The apps are then not reachable on this machine, and the log alone said so.
-func (s *Server) appsDoctor() []alerts.DoctorFinding {
-	l := s.appsListener.Load()
-	if l == nil {
-		return nil
+// appsDoctor reports a failed bind of the app address, or a failed serve after the bind. The apps are then not reachable on this machine, and the log alone said so. It also reports a machine with apps and no browser for their render check.
+func (s *Server) appsDoctor(ctx context.Context) []alerts.DoctorFinding {
+	var out []alerts.DoctorFinding
+	if l := s.appsListener.Load(); l != nil && l.BindError() != nil {
+		addr := l.Addr()
+		if addr == "" {
+			if cfg, err := config.Load(); err == nil && cfg != nil {
+				addr = cfg.Apps.ListenAddr()
+			}
+		}
+		out = append(out, alerts.DoctorFinding{ID: "apps-listen-failed", Severity: "error", Code: "apps_listen_failed", Key: "apps.listen",
+			Message: fmt.Sprintf("the app address %s did not open: %v; stop the program that holds the port or set apps.listen to a free loopback port, then restart Trebi", addr, l.BindError())})
 	}
-	bindErr := l.BindError()
-	if bindErr == nil {
-		return nil
-	}
-	addr := l.Addr()
-	if addr == "" {
-		if cfg, err := config.Load(); err == nil && cfg != nil {
-			addr = cfg.Apps.ListenAddr()
+	if _, err := s.findBrowser(); errors.Is(err, core.ErrNoRenderer) {
+		var found bool
+		if err := s.st.DB().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM apps)`).Scan(&found); err == nil && found {
+			out = append(out, alerts.DoctorFinding{ID: "apps-no-browser", Severity: "warn", Code: "apps_no_browser", Key: "apps.render",
+				Message: "The render check of apps needs Chrome or Chromium on this machine. Install one, then save the app again."})
 		}
 	}
-	return []alerts.DoctorFinding{{ID: "apps-listen-failed", Severity: "error", Code: "apps_listen_failed", Key: "apps.listen",
-		Message: fmt.Sprintf("the app address %s did not open: %v; stop the program that holds the port or set apps.listen to a free loopback port, then restart Trebi", addr, bindErr)}}
+	return out
 }
 
 // emailDoctor reports the email channel findings (plan 2026-09-19 Part K):

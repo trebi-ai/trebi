@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -768,5 +769,42 @@ func TestRequestCreatePayment(t *testing.T) {
 	s.endTurn(t)
 	if item = s.inboxItem(t, plainID); item.RequestID != plainID || item.Signals.Payment || item.Signals.AgentUrgent {
 		t.Fatalf("the inbox item of a request with no flag: %+v", item)
+	}
+}
+
+// TestRequestsOfPerson: a phone reads the requests that name its person.
+func TestRequestsOfPerson(t *testing.T) {
+	r := startViewRig(t)
+	for id, people := range map[string][]string{"req_ops": {"Fritz", "Emma"}, "req_finance": {"Fritz"}} {
+		execAll(t, r.st,
+			`INSERT INTO requests (id, run_id, workspace_id, job_id, kind, title, created_at, updated_at)
+				VALUES ('`+id+`', 'run_`+id+`', '`+r.ws+`', 'job', 'confirm', '`+id+`', '2026-12-22T00:00:00Z', '2026-12-22T00:00:00Z')`,
+			`INSERT INTO inbox_items (id, kind, request_id, created_at, updated_at) VALUES ('in_`+id+`', 'request', '`+id+`', 't', 't')`)
+		for _, p := range people {
+			execAll(t, r.st, `INSERT INTO inbox_people (inbox_id, workspace_id, person, role, created_at)
+				VALUES ('in_`+id+`', '`+r.ws+`', '`+p+`', 'member', 't')`)
+		}
+	}
+	all := []string{"req_finance", "req_ops"}
+	for _, tc := range []struct {
+		name   string
+		actor  *tools.Actor
+		want   []string
+		hidden int
+	}{
+		{"the UI on this machine", nil, all, 200},
+		{"an admin phone", phoneOf("Fritz"), all, 200},
+		{"a member phone", phoneOf("emma"), []string{"req_ops"}, 404},
+	} {
+		_, page := r.as(t, tc.actor, http.MethodGet, "/v1/requests", nil)
+		if got := names(page, "requests", "id"); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
+		if code, m := r.as(t, tc.actor, http.MethodGet, "/v1/requests/req_finance", nil); code != tc.hidden {
+			t.Errorf("%s: %d %v, want %d", tc.name, code, m, tc.hidden)
+		}
+	}
+	if code, m := r.as(t, phoneOf("Emma"), http.MethodPost, "/v1/requests/req_finance/dismiss", nil); code != http.StatusNotFound {
+		t.Errorf("dismiss of a hidden request %d %v", code, m)
 	}
 }

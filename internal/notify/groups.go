@@ -16,6 +16,7 @@ const (
 	GroupUsage    Group = "usage"
 	GroupUpdates  Group = "updates"
 	GroupEmail    Group = "email"
+	GroupApps     Group = "apps"
 )
 
 // AdminOnly reports whether only admins get the group: a member has no part
@@ -62,6 +63,7 @@ type GroupSpec struct {
 var groupCatalog = []GroupSpec{ //nolint:gochecknoglobals // static table, never mutated
 	{GroupFailures, "Failures", "A run fails, stops, or cannot send a message.", []KindSpec{
 		plainKind("run_failed", "A run fails"),
+		plainKind("app_schedule_failed", "A schedule of an app fails"),
 		plainKind("resume_exhausted", "A run cannot continue after a restart"),
 		plainKind("run_stuck", "A run takes much longer than usual"),
 		plainKind("job_stalled", "A job's last runs do not finish"),
@@ -80,6 +82,7 @@ var groupCatalog = []GroupSpec{ //nolint:gochecknoglobals // static table, never
 		lockedKind("route_wait", "A message waits for you to choose where it goes"),
 		lockedKind("artifact_access", "A report asks to use a connection"),
 		lockedKind("app_approval", "An agent wants to start or share an app"),
+		plainKind("app_guest", "An unknown person opens an app"),
 		plainKind("skill_created", "An agent makes a new skill"),
 		lockedKind("send_held", "A message to a new person waits for you"),
 		lockedKind("tool_needed", "A job needs a tool"),
@@ -117,9 +120,13 @@ var groupCatalog = []GroupSpec{ //nolint:gochecknoglobals // static table, never
 		lockedKind("email_held", "Trebi holds mail from a new sender"),
 		plainKind("email_recipient_refused", "Trebi refuses to send to an address"),
 	}},
+	{GroupApps, "Apps", "An app tells you something, or has many errors.", []KindSpec{
+		plainKind("app_notice", "An app tells you something"),
+		plainKind("app_errors", "An app has many errors"),
+	}},
 }
 
-// Groups returns the six groups in display order, with zero stats.
+// Groups returns the groups in display order, with zero stats.
 func Groups() []GroupSpec { return GroupsWith(nil) }
 
 // GroupsWith returns a copy of the catalog with the stats filled in.

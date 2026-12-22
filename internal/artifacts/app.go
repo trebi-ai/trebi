@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"io/fs"
 
@@ -30,6 +31,8 @@ type AppStage struct {
 	Manifest []byte
 	HasCode  bool
 	Rename   bool
+	// RenderDir holds the screenshots of the check of the save, or is empty.
+	RenderDir string
 }
 
 // AppHooks is the seam between the save of an artifact and the app service.
@@ -65,6 +68,8 @@ var (
 	ErrAppNameTaken = errors.New("another app on this machine has this name")
 	// ErrNoUV is a save of an app with code on a machine that has no uv.
 	ErrNoUV = errors.New("uv is not on this machine")
+	// ErrNoDeno is a save of an app with Deno code on a machine that has no Deno.
+	ErrNoDeno = errors.New("deno is not on this machine")
 )
 
 // AppTokenPrefix starts an app token. The bridge of a page turns it into a short cap (bridge.go).
@@ -80,6 +85,23 @@ type AppGrant struct {
 // AppTokens resolves the app tokens that this daemon minted. The app service implements it.
 type AppTokens interface {
 	Resolve(token string) (AppGrant, bool)
+}
+
+// AppRecords is the records of the apps as the db capability reads and writes
+// them: typ is a record type, id is a record id, and a doc is the fields object.
+type AppRecords interface {
+	// DBGet gives nil for a record that is not there.
+	DBGet(ctx context.Context, artifactID string, v *AppViewer, typ, id string) (*DBRecord, error)
+	DBPut(ctx context.Context, artifactID string, v *AppViewer, typ, id string, doc json.RawMessage, ifRevision int64) (DBRecord, error)
+	DBList(ctx context.Context, artifactID string, v *AppViewer, typ, after string, limit int) (DBListResult, error)
+	// DBDelete gives false for a record that is not there.
+	DBDelete(ctx context.Context, artifactID string, v *AppViewer, typ, id string) (bool, error)
+}
+
+// WithAppRecords wires the records of the apps. With none, the db capability keeps documents only.
+func (s *Service) WithAppRecords(r AppRecords) *Service {
+	s.appRecords = r
+	return s
 }
 
 // WithApps wires the hooks of the app service. Nil keeps the save of today:

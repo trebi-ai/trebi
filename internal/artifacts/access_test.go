@@ -307,3 +307,22 @@ func newOpsService(t *testing.T) (*Service, *fakeSources, *fakeAlerts) {
 	s := newTestService(t, nil, nil).WithOperations(src).WithAlerts(al)
 	return s, src, al
 }
+
+// TestSaveAppViewsNoEntry proves that an app with views and no entry saves, and that the open of its entry finds nothing.
+func TestSaveAppViewsNoEntry(t *testing.T) {
+	t.Parallel()
+	s, _, _ := newOpsService(t)
+	s.WithApps(fakeAppHooks{})
+	v, err := s.Put(t.Context(), PutOpts{Workspace: "ws1", Name: "cars", Origin: Origin{Kind: OriginRun, RunID: "r1", OwnerKind: OwnerJob, OwnerID: "job1"},
+		Files: []FileInput{{Path: "trebi.json", Data: []byte(`{"schema":"trebi-app/1","kind":"app","title":"Cars","views":[{"name":"Cars","type":"list","record":"car"}]}`)}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Version(t.Context(), v.ArtifactID, v.N)
+	if err != nil || got.Entry != "" || got.FileName != "" {
+		t.Fatalf("version %+v %v", got, err)
+	}
+	if _, _, _, err := s.Open(t.Context(), v.ArtifactID, v.N); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("open: %v", err)
+	}
+}

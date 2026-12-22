@@ -388,6 +388,9 @@ func AllEvents() []EventMeta { //nolint:funlen // static data table
 		{Name: "app.installed", Bus: false, Log: true},
 		{Name: "app.install_failed", Bus: false, Log: true},
 		{Name: "app.checked", Bus: false, Log: true},
+		// apps: the change of the record tables. A failure rides the bus.
+		{Name: "app.records_migrated", Bus: false, Log: true},
+		{Name: "app.records_migration_failed", Bus: true, Log: true},
 		// apps: the app address. Log only: nothing in the store changes.
 		{Name: "apps.listen_failed", Bus: false, Log: true},
 		{Name: "apps.request_refused", Bus: false, Log: true},
@@ -402,7 +405,19 @@ func AllEvents() []EventMeta { //nolint:funlen // static data table
 		// The activity of an app rides the bus as a thin frame: the page refetches the activity.
 		{Name: "app.opened", Bus: true, Log: true},
 		{Name: "app.tool_run", Bus: true, Log: true},
+		{Name: "app.record_written", Bus: true, Log: true},
+		{Name: "app.operation_called", Bus: true, Log: true},
+		{Name: "app.data_restored", Bus: true, Log: true},
+		{Name: "app.schedule_run", Bus: true, Log: true},
+		{Name: "app.schedule_skipped", Bus: true, Log: true},
+		{Name: "app.notice", Bus: true, Log: true},
+		{Name: "app.events_delivered", Bus: false, Log: true},
+		{Name: "app.events_skipped", Bus: true, Log: true},
 		{Name: "app.activity", Bus: true, Log: true},
+		{Name: "app.design_changed", Bus: true, Log: true},
+		{Name: "app.record_created", Bus: true, Log: true},
+		{Name: "app.record_changed", Bus: true, Log: true},
+		{Name: "app.record_removed", Bus: true, Log: true},
 		// The approval of an app rides the bus as a thin frame: the page of the app refetches its approval.
 		{Name: "app.approval_requested", Bus: true, Log: true},
 		{Name: "app.approval_decided", Bus: true, Log: true},

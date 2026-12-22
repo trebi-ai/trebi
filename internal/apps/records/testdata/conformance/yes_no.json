@@ -1,0 +1,13 @@
+{
+  "field": {"type": "yes_no"},
+  "cases": [
+    {"name": "true", "in": true, "stored": 1},
+    {"name": "false", "in": false, "stored": 0},
+    {"name": "yes", "in": "yes", "stored": 1},
+    {"name": "no", "in": "no", "stored": 0},
+    {"name": "one", "in": "1", "stored": 1},
+    {"name": "zero", "in": "0", "stored": 0},
+    {"name": "word", "in": "maybe", "error": "must be yes or no"},
+    {"name": "number", "in": 1, "error": "must be yes or no"}
+  ]
+}

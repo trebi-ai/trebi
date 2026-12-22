@@ -1,0 +1,13 @@
+{
+  "field": {"type": "money", "currency": "BRL"},
+  "cases": [
+    {"name": "json", "in": 320.5, "stored": 32050},
+    {"name": "text", "in": "320.50", "stored": 32050},
+    {"name": "negative", "in": -1, "stored": -100},
+    {"name": "trailing zeros", "in": "320.500", "stored": 32050},
+    {"name": "three decimals", "in": 320.505, "error": "must have at most 2 decimals for BRL"},
+    {"name": "word", "in": "R$ 3", "error": "must be a number"},
+    {"name": "fraction", "in": "1/2", "error": "must be a number"},
+    {"name": "large", "in": "999999999999999999999", "error": "is too large"}
+  ]
+}

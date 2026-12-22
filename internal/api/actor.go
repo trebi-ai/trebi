@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/trebi-ai/trebi/internal/apps"
+	"github.com/trebi-ai/trebi/internal/conversations"
 	"github.com/trebi-ai/trebi/internal/email"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/tools"
@@ -63,8 +65,30 @@ func onThisMachine(r *http.Request) bool {
 	return localCaller(r) || fromLocalSocket(r.Context())
 }
 
-// assistantActor resolves one live assistant session token (plan D.8). A
-// closed or errored session has no live token.
+// appChatGate keeps an app chat on the tools of its app, and a run out of the
+// chats of the apps.
+func (s *Server) appChatGate(mux *http.ServeMux, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		a, ok := tools.ActorFrom(r.Context())
+		if ok && a.Kind == tools.ActorAppChat && (r.Method != http.MethodPost || r.URL.Path != "/v1/apps/"+a.App+"/mcp") {
+			writeForbidden(w, "an app chat can use only the tools of its app")
+			return
+		}
+		if ok && a.RunID != "" && a.Kind != "assistant" && s.conv != nil {
+			if _, pattern := mux.Handler(r); strings.Contains(pattern, " /v1/conversations/{id}") {
+				c, err := s.conv.Get(r.Context(), runUseSegment(r.URL.Path, "conversations"))
+				if err == nil && c.OriginChannel == conversations.ChannelApp {
+					writeErr(w, http.StatusNotFound, "not_found", "conversation not found")
+					return
+				}
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// assistantActor resolves one live session token of the assistant or of an
+// app chat (plan D.8). A closed or errored session has no live token.
 func (s *Server) assistantActor(ctx context.Context, token string) (tools.Actor, error) {
 	if s.asstStore == nil {
 		return tools.Actor{}, errors.New("invalid run token")
@@ -72,6 +96,19 @@ func (s *Server) assistantActor(ctx context.Context, token string) (tools.Actor,
 	rec, err := s.asstStore.ByTokenHash(ctx, runs.HashActorToken(token))
 	if err != nil {
 		return tools.Actor{}, err
+	}
+	if s.conv != nil {
+		conv, err := s.conv.Get(ctx, rec.ConversationID)
+		if err != nil {
+			return tools.Actor{}, err
+		}
+		if conv.OriginChannel == conversations.ChannelApp {
+			app, viewer, _, ok := apps.ParseThreadKey(conv.Key)
+			if !ok {
+				return tools.Actor{}, errors.New("invalid run token")
+			}
+			return tools.Actor{Kind: tools.ActorAppChat, WorkspaceID: conv.Workspace, Conversation: conv.ID, App: app, Viewer: viewer, Name: "app chat"}, nil
+		}
 	}
 	return tools.Actor{
 		Kind:         "assistant",

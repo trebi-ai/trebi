@@ -16,11 +16,12 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/urfave/cli/v3"
-
+	atb "github.com/trebi-ai/agent-toolbed"
+	"github.com/trebi-ai/trebi-artifacts/chrome"
 	"github.com/trebi-ai/trebi/internal/apps"
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/request"
+	"github.com/urfave/cli/v3"
 )
 
 // fakeAppUV is a stand-in for uv for `trebi app check` and `trebi app new`.
@@ -36,7 +37,7 @@ case "$*" in
 "lock --check") step=lock ;;
 "sync --frozen") step=sync ;;
 "run --frozen ruff format --check") step=format ;;
-"run --frozen ruff check") step=lint ;;
+"run --frozen ruff check --extend-select T20") step=lint ;;
 "run --frozen ty check") step=types ;;
 "run --frozen pytest -q") step=tests ;;
 *) step="" ;;
@@ -61,7 +62,7 @@ var appCheckArgv = []string{
 	"lock --check",
 	"sync --frozen",
 	"run --frozen ruff format --check",
-	"run --frozen ruff check",
+	"run --frozen ruff check --extend-select T20",
 	"run --frozen ty check",
 	"run --frozen pytest -q",
 }
@@ -93,7 +94,7 @@ func TestAppCheckCommand(t *testing.T) {
 	if *exit != 1 {
 		t.Fatalf("a step that fails: exit code %d, want 1\n%v\n%s", *exit, err, out)
 	}
-	for _, want := range []string{"fail", "$ uv run --frozen ruff check", "fake uv: lint failed on purpose"} {
+	for _, want := range []string{"fail", "$ uv run --frozen ruff check --extend-select T20", "fake uv: lint failed on purpose"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("no %q in\n%s", want, out)
 		}
@@ -110,8 +111,22 @@ func TestAppCheckCommand(t *testing.T) {
 	// --json prints the report.
 	out, err = runCLI(t, nil, "app", "check", dir, "--json")
 	var report apps.CheckReport
-	if err != nil || json.Unmarshal([]byte(out), &report) != nil || !report.Passed || len(report.Steps) != 8 || report.Steps[1].Command != "uv lock --check" {
+	if err != nil || json.Unmarshal([]byte(out), &report) != nil || !report.Passed || len(report.Steps) != 9 || report.Steps[1].Command != "uv lock --check" {
 		t.Fatalf("app check --json: %v\n%s", err, out)
+	}
+
+	// The render step writes the screenshots into --shots, and --no-render skips it.
+	shots := t.TempDir()
+	opts := Options{Browser: func() (apps.Inspector, error) { return shotInspector{}, nil }}
+	out, err = runCLIOptions(t, nil, opts, "", "app", "check", dir, "--shots", shots)
+	if err != nil || strings.Count(out, "pass") != 8 || !strings.Contains(out, filepath.Join(shots, "phone.png")) {
+		t.Fatalf("app check with a browser: %v\n%s", err, out)
+	}
+	if raw, err := os.ReadFile(filepath.Join(shots, "phone.png")); err != nil || string(raw) != "png phone" {
+		t.Fatalf("the phone shot: %q %v", raw, err)
+	}
+	if out, err = runCLIOptions(t, nil, opts, "", "app", "check", dir, "--no-render"); err != nil || strings.Count(out, "pass") != 7 || strings.Contains(out, ".png") {
+		t.Fatalf("app check --no-render: %v\n%s", err, out)
 	}
 
 	// With no --name, the bundle step uses the name of the folder: the skill of the app must name it.
@@ -159,6 +174,13 @@ func TestAppCheckCommand(t *testing.T) {
 	if out, err = runCLI(t, nil, "app", "check", empty); err == nil || !strings.Contains(err.Error(), "is not valid:") || !strings.Contains(err.Error(), "uv.lock") {
 		t.Fatalf("a bundle with a tool and no lock file: %v\n%s", err, out)
 	}
+	// The views are checked too.
+	if err := os.WriteFile(filepath.Join(empty, "trebi.json"), []byte(`{"schema":"trebi-app/1","kind":"app","title":"Shop","views":[{"name":"Items","type":"list","record":"item"}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err = runCLI(t, nil, "app", "check", empty); err == nil || !strings.Contains(err.Error(), "manifest.views[0].record") {
+		t.Fatalf("a bad view: %v\n%s", err, out)
+	}
 	t.Setenv("TOOLBED_HOME", t.TempDir())
 	t.Setenv("PATH", "")
 	if out, err = runCLI(t, nil, "app", "check", dir); err == nil || !strings.Contains(err.Error(), "uv is not on this machine") {
@@ -169,8 +191,97 @@ func TestAppCheckCommand(t *testing.T) {
 	}
 }
 
-// TestAppNewCommand proves `trebi app new`: the daemon is down, the folder is ./<name>, the title comes from the name, the flags change the app, --json lists the files, and each refusal says why.
-func TestAppNewCommand(t *testing.T) {
+// shotInspector stands for the browser of the render step: each size gets a shot, and no fault.
+type shotInspector struct{}
+
+func (shotInspector) Inspect(_ context.Context, _ string, o chrome.InspectOptions) (chrome.InspectResult, error) {
+	res := chrome.InspectResult{Browser: "Fake 1"}
+	for _, v := range o.Viewports {
+		res.Pages = append(res.Pages, chrome.PageResult{Viewport: v.Name, PNG: []byte("png " + v.Name)})
+	}
+	return res, nil
+}
+
+// TestAppShotsCommand proves that `trebi app shots` writes the screenshots of a version and shows its warnings.
+func TestAppShotsCommand(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/apps/art_1/renders/2":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"status":"pass","shots":[{"size":"phone","file":"phone.png"}],"warnings":[{"kind":"routes","message":"The check opened 12 of the 15 pages."}]}`)
+		case "/v1/apps/art_1/renders/2/phone.png":
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = io.WriteString(w, "png phone")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	dir := t.TempDir()
+	out, err := runCLI(t, &APIClient{base: srv.URL, httpClient: srv.Client()}, "app", "shots", "art_1", "--version", "2", "--out", dir)
+	if err != nil || !strings.Contains(out, "12 of the 15") || !strings.Contains(out, filepath.Join(dir, "phone.png")) {
+		t.Fatalf("app shots: %v\n%s", err, out)
+	}
+	if raw, err := os.ReadFile(filepath.Join(dir, "phone.png")); err != nil || string(raw) != "png phone" {
+		t.Fatalf("the phone shot: %q %v", raw, err)
+	}
+}
+
+// denoBin is the Deno of a test: a shell script.
+type denoBin string
+
+func (d denoBin) Exact(context.Context, atb.Exact, bool) (string, error) { return string(d), nil }
+
+// TestAppCheckFix proves that --fix builds the page of a Deno app, and that the check then passes.
+func TestAppCheckFix(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "deno")
+	const script = `#!/bin/sh
+if [ "$1" = bundle ]; then
+	prev=""
+	for a in "$@"; do
+		if [ "$prev" = -o ]; then echo built > "$a"; fi
+		prev="$a"
+	done
+fi
+`
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil { //nolint:gosec // the fake must run
+		t.Fatal(err)
+	}
+	dir := filepath.Join(t.TempDir(), "shop")
+	for p, body := range map[string]string{
+		"trebi.json":         `{"schema":"trebi-app/1","kind":"app","title":"Shop","entry":"web/index.html","runtime":{"deno":{}},"tools":[{"name":"shop","script":"src/cli.ts","description":"Shop"}]}`,
+		"web/index.html":     "<!doctype html><title>Shop</title>",
+		"web/src/main.ts":    "export {};\n",
+		"web/app.js":         "stale\n",
+		"deno.json":          `{"compilerOptions":{"lib":["esnext","dom","dom.iterable","dom.asynciterable"]},"lint":{"rules":{"include":["explicit-function-return-type","explicit-module-boundary-types"]}}}`,
+		"deno.lock":          `{"version":"5"}`,
+		"src/cli.ts":         "export {};\n",
+		"tests/shop_test.ts": "export {};\n",
+		"skill/SKILL.md":     "---\nname: shop\ndescription: Keep a list.\n---\n\nUse the shop tool.\n",
+	} {
+		dst := filepath.Join(dir, filepath.FromSlash(p))
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dst, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exit := captureExit(t)
+	opts := Options{ExactTools: denoBin(bin)}
+	out, _ := runCLIOptions(t, nil, opts, "", "app", "check", dir)
+	if *exit != 1 || !strings.Contains(out, "trebi app check --fix") {
+		t.Fatalf("a stale page: exit code %d\n%s", *exit, out)
+	}
+	*exit = -1
+	out, err := runCLIOptions(t, nil, opts, "", "app", "check", dir, "--fix")
+	if err != nil || *exit == 1 || !strings.Contains(out, "$ deno fmt: pass") || strings.Contains(out, "fail") {
+		t.Fatalf("app check --fix: %v\n%s", err, out)
+	}
+}
+
+// TestAppNewRuntime proves `trebi app new`: an app with code has Deno by default, --runtime uv gives the Python files, the daemon is down, the folder is ./<name>, the title comes from the name, the flags change the app, --json lists the files, and each refusal says why.
+func TestAppNewRuntime(t *testing.T) {
 	_, calls := appUVHome(t)
 	// The paths are physical: the command makes its folder absolute, and the shell prints its physical folder.
 	parent, err := filepath.EvalSymlinks(t.TempDir())
@@ -180,13 +291,15 @@ func TestAppNewCommand(t *testing.T) {
 	t.Chdir(parent)
 	appFiles := func(service bool) []string {
 		files := []string{
-			".python-version", "migrations/001_init.sql", "pyproject.toml", "skill/SKILL.md", "src/shop/__init__.py", "src/shop/cli.py",
-			"src/shop/database.py", "src/shop/items.py", "src/shop/settings.py", "tests/conftest.py", "tests/test_cli.py",
-			"tests/test_items.py", "trebi.json", "web/index.html",
+			".python-version", "pyproject.toml", "skill/SKILL.md", "src/shop/__init__.py", "src/shop/cli.py",
+			"tests/conftest.py", "tests/test_cli.py",
+			"trebi-app/pyproject.toml", "trebi-app/src/trebi_app/__init__.py", "trebi-app/src/trebi_app/activity.py",
+			"trebi-app/src/trebi_app/database.py", "trebi-app/src/trebi_app/logs.py", "trebi-app/src/trebi_app/notify.py", "trebi-app/src/trebi_app/operations.py", "trebi-app/src/trebi_app/py.typed", "trebi-app/src/trebi_app/records.py",
+			"trebi-app/src/trebi_app/settings.py", "trebi-app/src/trebi_app/viewer.py", "trebi.json", "web/icon.svg", "web/index.html",
 		}
 		if service {
-			files = slices.Insert(files, 8, "src/shop/logs.py", "src/shop/server.py")
-			files = slices.Insert(files, 14, "tests/test_server.py")
+			files = append(files, "api.json", "src/shop/server.py", "tests/test_server.py")
+			slices.Sort(files)
 		}
 		return files
 	}
@@ -199,8 +312,20 @@ func TestAppNewCommand(t *testing.T) {
 		return m
 	}
 
-	// The daemon is down. The folder is ./<name>, the title comes from the name, and uv made the lock file.
-	out, err := runCLI(t, nil, "app", "new", "shop", "--description", "Keep a shopping list")
+	// The daemon is down, and the default runtime of the code is Deno.
+	bin := filepath.Join(t.TempDir(), "deno")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o755); err != nil { //nolint:gosec // the fake must run
+		t.Fatal(err)
+	}
+	denoOut, err := runCLIOptions(t, nil, Options{ExactTools: denoBin(bin)}, "", "app", "new", "notes", "--level", "code", "--json")
+	var denoReply appNewReply
+	if err != nil || json.Unmarshal([]byte(denoOut), &denoReply) != nil || denoReply.Runtime != "deno" ||
+		!slices.Contains(denoReply.Files, "src/cli.ts") || slices.Contains(denoReply.Files, "pyproject.toml") {
+		t.Fatalf("app new with the default runtime: %v\n%s", err, denoOut)
+	}
+
+	// --runtime uv: the folder is ./<name>, the title comes from the name, and uv made the lock file.
+	out, err := runCLI(t, nil, "app", "new", "shop", "--level", "code", "--runtime", "uv", "--description", "Keep a shopping list")
 	if err != nil {
 		t.Fatalf("app new with no daemon: %v\n%s", err, out)
 	}
@@ -213,8 +338,8 @@ func TestAppNewCommand(t *testing.T) {
 	if m := manifest(t, dir); m["title"] != "Shop" || m["description"] != "Keep a shopping list" || m["service"] != nil {
 		t.Fatalf("the app description of a tool app: %v", m)
 	}
-	for _, want := range []string{"Wrote the app shop in " + dir, "Next steps:", "the save runs the check",
-		`trebi artifact put shop --dir ` + dir + ` --mode replace --note "<what changed>"`, "trebi-apps", "  trebi.json\n", "  web/index.html\n"} {
+	for _, want := range []string{"Wrote the app shop in " + dir + ". uv made its lock file there.", "Next steps:", "the save runs the check",
+		`trebi artifact put shop --dir ` + dir + ` --mode replace --note "<what changed>"`, "trebi-apps", "  trebi.json\n", "  web/icon.svg\n", "  web/index.html\n"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("no %q in the output:\n%s", want, out)
 		}
@@ -229,7 +354,7 @@ func TestAppNewCommand(t *testing.T) {
 
 	// --title, --service, and --dir.
 	dir = filepath.Join(parent, "with-service")
-	out, err = runCLI(t, nil, "app", "new", "shop", "--service", "--title", "The shop", "--dir", dir)
+	out, err = runCLI(t, nil, "app", "new", "shop", "--runtime", "uv", "--service", "--title", "The shop", "--dir", dir)
 	if err != nil {
 		t.Fatalf("app new with a service: %v\n%s", err, out)
 	}
@@ -247,12 +372,12 @@ func TestAppNewCommand(t *testing.T) {
 
 	// --json lists the files.
 	dir = filepath.Join(parent, "as-json")
-	out, err = runCLI(t, nil, "app", "new", "shop", "--json", "--dir", dir)
+	out, err = runCLI(t, nil, "app", "new", "shop", "--level", "code", "--runtime", "uv", "--json", "--dir", dir)
 	var reply appNewReply
 	if err != nil || json.Unmarshal([]byte(out), &reply) != nil {
 		t.Fatalf("app new --json: %v\n%s", err, out)
 	}
-	if reply.Name != "shop" || reply.Title != "Shop" || reply.Service || reply.Dir != dir || !slices.Equal(reply.Files, appFiles(false)) {
+	if reply.Name != "shop" || reply.Title != "Shop" || reply.Runtime != "uv" || reply.Level != "code" || reply.Dir != dir || !slices.Equal(reply.Files, appFiles(false)) {
 		t.Fatalf("app new --json: %+v", reply)
 	}
 	// The title of a name with hyphens: each hyphen is a space, and the first letter is a capital.
@@ -269,8 +394,8 @@ func TestAppNewCommand(t *testing.T) {
 		{"no name", []string{"app", "new"}, "usage: trebi app new <name>"},
 		{"two names", []string{"app", "new", "a", "b"}, "usage: trebi app new <name>"},
 		{"a name that starts with a digit", []string{"app", "new", "3d", "--dir", filepath.Join(parent, "digit")}, "name: must match"},
-		{"a word of Python", []string{"app", "new", "class", "--dir", filepath.Join(parent, "word")}, `"class" is a word of Python`},
-		{"a folder with a file", []string{"app", "new", "shop"}, "the folder is not empty: " + filepath.Join(parent, "shop")},
+		{"a word of Python", []string{"app", "new", "class", "--level", "code", "--runtime", "uv", "--dir", filepath.Join(parent, "word")}, `"class" is a word of Python`},
+		{"a folder with a file", []string{"app", "new", "shop", "--level", "code", "--runtime", "uv"}, "the folder is not empty: " + filepath.Join(parent, "shop")},
 	} {
 		if out, err := runCLI(t, nil, tc.args...); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: %v %s, want an error with %q", tc.name, err, out, tc.want)
@@ -284,11 +409,55 @@ func TestAppNewCommand(t *testing.T) {
 	// A machine with no uv writes no file.
 	t.Setenv("TOOLBED_HOME", t.TempDir())
 	t.Setenv("PATH", "")
-	if out, err := runCLI(t, nil, "app", "new", "shop", "--dir", filepath.Join(parent, "no-uv")); err == nil || !strings.Contains(err.Error(), "uv is not on this machine") {
+	if out, err := runCLI(t, nil, "app", "new", "shop", "--level", "code", "--runtime", "uv", "--dir", filepath.Join(parent, "no-uv")); err == nil || !strings.Contains(err.Error(), "uv is not on this machine") {
 		t.Fatalf("a machine with no uv: %v %s", err, out)
 	}
 	if _, err := os.Stat(filepath.Join(parent, "no-uv")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the scaffold wrote files with no uv: %v", err)
+	}
+}
+
+// TestAppNewLevelFlag proves the levels of `trebi app new`: records is the default and needs no runtime, --service is --level service, and a bad level is refused.
+func TestAppNewLevelFlag(t *testing.T) {
+	t.Chdir(t.TempDir())
+	bin := filepath.Join(t.TempDir(), "deno")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o755); err != nil { //nolint:gosec // the fake must run
+		t.Fatal(err)
+	}
+	run := func(args ...string) (string, error) {
+		return runCLIOptions(t, nil, Options{ExactTools: denoBin(bin)}, "", append([]string{"app", "new"}, args...)...)
+	}
+	for _, tc := range []struct {
+		name    string
+		args    []string
+		level   string
+		runtime string
+	}{
+		{"default", nil, "records", ""},
+		{"alias", []string{"--service"}, "service", "deno"},
+		{"both", []string{"--service", "--level", "service"}, "service", "deno"},
+	} {
+		out, err := run(append([]string{tc.name, "--json"}, tc.args...)...)
+		var reply appNewReply
+		if err != nil || json.Unmarshal([]byte(out), &reply) != nil || reply.Level != tc.level || reply.Runtime != tc.runtime {
+			t.Errorf("%s: %v\n%s", tc.name, err, out)
+		}
+	}
+	out, err := run("text")
+	if err != nil || !strings.Contains(out, "trebi artifact put text") || !strings.Contains(out, "trebi app records list text item") || strings.Contains(out, "lock file") {
+		t.Errorf("the next steps of a records app: %v\n%s", err, out)
+	}
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"a", "--level", "page"}, "level: must be records, code, or service"},
+		{[]string{"b", "--service", "--level", "code"}, "give one level"},
+		{[]string{"c", "--runtime", "uv"}, "runtime: a records app has no code"},
+	} {
+		if out, err := run(tc.args...); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%v: %v %s, want an error with %q", tc.args, err, out, tc.want)
+		}
 	}
 }
 
@@ -372,9 +541,34 @@ func TestAppCommandNames(t *testing.T) {
 			seen[name] = true
 		}
 	}
-	for _, name := range []string{"check", "new", "ls", "show", "tool", "agents", "pull", "start", "stop", "restart", "allow", "deny", "logs", "data", "network", "restore", "rename", "activity"} {
+	for _, name := range []string{"check", "new", "ls", "show", "tool", "agents", "pull", "start", "stop", "restart", "allow", "deny", "logs", "data", "network", "restore", "rename", "activity", "design", "design-options", "records"} {
 		if !seen[name] {
 			t.Errorf("the app group has no command %q", name)
+		}
+	}
+}
+
+// TestAppLogsCommand proves the request of trebi app logs and of its detail command, and what each prints.
+func TestAppLogsCommand(t *testing.T) {
+	s := newAppServer(t)
+	client := &APIClient{base: s.URL, httpClient: s.Client()}
+	for _, tc := range []struct {
+		args, request, body, out string
+	}{
+		{"logs designs", "GET /v1/apps/designs/logs?limit=200", "", "page.error"},
+		{"logs designs -n 5 --source page --source trebi --level error --trace tr_1 --thread t1 --since 1h -q boom",
+			"GET /v1/apps/designs/logs?level=error&limit=5&q=boom&since=1h&source=page%2Ctrebi&thread=t1&trace=tr_1", "", "tr_01234567"},
+		{"logs designs --json", "GET /v1/apps/designs/logs?limit=200", "", `"msg": "boom"`},
+		{"logs designs -f", "GET /v1/apps/designs/logs?follow=1&limit=200", "", "page.error  boom"},
+		{"logs detail designs", "POST /v1/apps/designs/logs/detail", `{"minutes":30}`, "Detailed logs are on until"},
+		{"logs detail designs --off", "POST /v1/apps/designs/logs/detail", `{"minutes":0}`, "Detailed logs are on until"},
+	} {
+		out, err := runCLI(t, client, append([]string{"app"}, strings.Fields(tc.args)...)...)
+		if err != nil || !strings.Contains(out, tc.out) {
+			t.Errorf("%s: %v\n%s", tc.args, err, out)
+		}
+		if got, want := s.take(), [][2]string{{tc.request, tc.body}}; !slices.Equal(got, want) {
+			t.Errorf("%s: sent %v, want %v", tc.args, got, want)
 		}
 	}
 }
@@ -417,7 +611,7 @@ func TestAppCommandsRequests(t *testing.T) {
 		t.Fatalf("app ls --json: %s", out)
 	}
 	hasText(t, sent(t, [2]string{"GET /v1/apps/designs?workspace=ws1", ""}, "app", "show", "designs", "-w", "ws1"),
-		"designs  Designs  tool  ready", "id: art_1", "workspace: ws1", "version: 4", "owner: assistant:", "address: ", "tool: designs: Make a design", "skill: skill/")
+		"designs  Designs  tool  ready", "id: art_1", "workspace: ws1", "version: 4", "owner: assistant:", "address: ", "tool: designs: Make a design", "skill: skill/", "icon: web/icon.svg")
 	var view apps.View
 	out = sent(t, [2]string{"GET /v1/apps/art_1", ""}, "app", "show", "art_1", "--json")
 	if json.Unmarshal([]byte(out), &view) != nil || view.ID != "art_1" || view.Level != apps.LevelTool {
@@ -441,16 +635,6 @@ func TestAppCommandsRequests(t *testing.T) {
 	out = sent(t, [2]string{"POST /v1/apps/designs/stop", ""}, "app", "stop", "designs", "--json")
 	if json.Unmarshal([]byte(out), &view) != nil || view.Name != "designs" {
 		t.Fatalf("app stop --json: %s", out)
-	}
-
-	// The log: each line is one row of the log.
-	hasText(t, sent(t, [2]string{"GET /v1/apps/designs/logs?lines=5", ""}, "app", "logs", "designs", "--lines", "5"), `"line":"one"`, `"line":"two"`)
-	out = sent(t, [2]string{"GET /v1/apps/designs/logs?lines=200", ""}, "app", "logs", "designs", "--json")
-	var lines struct {
-		Lines []string `json:"lines"`
-	}
-	if json.Unmarshal([]byte(out), &lines) != nil || len(lines.Lines) != 2 {
-		t.Fatalf("app logs --json: %s", out)
 	}
 
 	// The data folder: a folder lists its entries, and a file is written.
@@ -647,7 +831,11 @@ func TestAppToolCommand(t *testing.T) {
 	}
 	// The launch comes first, then the report of the end: the launch id, the code, the time, and the two notes.
 	got := s.take()
-	if len(got) != 2 || got[0] != [2]string{"POST /v1/apps/designs/tools/list/launch", ""} || got[1][0] != "POST /v1/apps/designs/tools/list/end" {
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0] != [2]string{"POST /v1/apps/designs/tools/list/launch", `{"work_dir":"` + wd + `"}`} || got[1][0] != "POST /v1/apps/designs/tools/list/end" {
 		t.Fatalf("the requests: %v", got)
 	}
 	var end request.ToolEndBody
@@ -668,7 +856,7 @@ func TestAppToolCommand(t *testing.T) {
 	if want := "/fake/bin/uv|run|--frozen|--project|/apps/art_1/v1|--json|-w|other"; strings.Join(argv, "|") != want {
 		t.Fatalf("the argv of the tool: %v, want %s", argv, want)
 	}
-	if got := s.take(); len(got) != 2 || got[0] != [2]string{"POST /v1/apps/designs/tools/list/launch?workspace=ws1", ""} ||
+	if got := s.take(); len(got) != 2 || got[0] != [2]string{"POST /v1/apps/designs/tools/list/launch?workspace=ws1", `{"work_dir":"` + wd + `"}`} ||
 		got[1][0] != "POST /v1/apps/designs/tools/list/end?workspace=ws1" {
 		t.Fatalf("the requests with a workspace: %v", got)
 	}
@@ -991,7 +1179,7 @@ func newAppServer(t *testing.T) *appServer {
 	t.Helper()
 	s := &appServer{view: apps.View{ID: "art_1", Workspace: "ws1", Name: "designs", Title: "Designs", Level: apps.LevelTool,
 		OwnerKind: "assistant", State: apps.StateReady, Access: apps.AccessLocal, Tools: []apps.Tool{{Name: "designs", Script: "designs", Description: "Make a design"}},
-		Agents: []apps.AgentRef{}, Skill: "skill/", Version: 4, Revision: 3},
+		Agents: []apps.AgentRef{}, Skill: "skill/", Icon: "web/icon.svg", Version: 4, Revision: 3},
 		launch: apps.ToolLaunch{LaunchID: "01LAUNCH", Dir: "/apps/art_1/v1", Argv: []string{"/fake/bin/uv", "run", "--frozen", "--project", "/apps/art_1/v1", "list"},
 			Env: map[string]string{"TREBI_APP_DATA": "/apps/art_1/data", "TREBI_APP_TOOL_TEST": "from-the-launch"}},
 		network: apps.NetworkView{Mode: "tailnet", Listen: "127.0.0.1:7435", Address: "https://mini.tail1234.ts.net/apps/", State: apps.NetworkOn}}
@@ -1064,7 +1252,16 @@ func newAppServer(t *testing.T) *appServer {
 		case strings.HasPrefix(r.URL.Path, "/v1/apps/"):
 			switch {
 			case strings.HasSuffix(r.URL.Path, "/logs"):
-				answer(map[string]any{"lines": []string{`{"t":"2026-12-19T10:00:00Z","stream":"stdout","line":"one"}`, `{"t":"2026-12-19T10:00:01Z","stream":"stderr","line":"two"}`}})
+				line := apps.LogLine{TS: view.UpdatedAt, Level: apps.LogError, Source: apps.SourcePage, Event: "page.error", Msg: "boom", Trace: "tr_0123456789abcdef"}
+				if r.URL.Query().Get("follow") != "" {
+					b, _ := json.Marshal(line)
+					h.Set("Content-Type", "text/event-stream")
+					fmt.Fprintf(w, ": ping\n\nevent: log\ndata: %s\n\n", b)
+					return
+				}
+				answer(map[string]any{"items": []apps.LogLine{line}})
+			case strings.HasSuffix(r.URL.Path, "/logs/detail"):
+				answer(map[string]any{"detail_until": view.UpdatedAt})
 			case strings.HasSuffix(r.URL.Path, "/data"):
 				if p := r.URL.Query().Get("path"); p == "" || strings.HasSuffix(p, "/") {
 					answer(map[string]any{"items": []apps.DataEntry{{Path: "app.db", SizeBytes: 6, ModifiedAt: view.UpdatedAt}}})
@@ -1126,4 +1323,206 @@ func appFileText(t *testing.T, path string) string {
 		t.Fatal(err)
 	}
 	return string(raw)
+}
+
+func TestAppDesignCLI(t *testing.T) {
+	s := newAppServer(t)
+	client := &APIClient{base: s.URL, httpClient: s.Client()}
+	for _, c := range []struct {
+		args []string
+		want [2]string
+	}{
+		{[]string{"app", "design", "designs"}, [2]string{"GET /v1/apps/designs", ""}},
+		{[]string{"app", "design", "designs", "--color", "blue", "--name", "", "--json"}, [2]string{"PUT /v1/apps/designs/design", `{"color":"blue","short_name":""}`}},
+		{[]string{"app", "design", "designs", "--reset"}, [2]string{"DELETE /v1/apps/designs/design", ""}},
+	} {
+		out, err := runCLI(t, client, c.args...)
+		if err != nil {
+			t.Fatalf("%v: %v %s", c.args, err, out)
+		}
+		if got := s.take(); !slices.Equal(got, [][2]string{c.want}) {
+			t.Fatalf("%v: the stand-in got %v", c.args, got)
+		}
+		if slices.Contains(c.args, "--json") {
+			var view apps.View
+			if json.Unmarshal([]byte(out), &view) != nil || view.ID != "art_1" {
+				t.Fatalf("--json: %s", out)
+			}
+		}
+	}
+}
+
+func TestAppSpec(t *testing.T) {
+	_, _ = appUVHome(t)
+	// The fake deno serves a folder as the service of the app notes.
+	bin := t.TempDir()
+	deno := filepath.Join(bin, "deno")
+	script := "#!/bin/sh\nexec python3 -m http.server \"$PORT\" --bind 127.0.0.1 --directory \"" + bin + "/www\"\n"
+	writeFiles(t, map[string]string{
+		deno: script,
+		filepath.Join(bin, "www/apps/notes/healthz"):           "ok",
+		filepath.Join(bin, "www/apps/notes/_trebi/operations"): `{"openapi":"3.1.0","paths":{"/a":{"get":{"summary":"A","operationId":"read_a"}}}}`,
+	})
+	dir := filepath.Join(t.TempDir(), "notes")
+	writeFiles(t, map[string]string{filepath.Join(dir, "trebi.json"): `{"schema":"trebi-app/1","kind":"app","title":"Notes","entry":"web/index.html",
+		"runtime":{"deno":{}},"service":{"script":"src/server.ts"}}`})
+	run := func() (string, error) {
+		return runCLIOptions(t, nil, Options{ExactTools: denoBin(deno)}, "", "app", "spec", dir)
+	}
+	out, err := run()
+	if err != nil || out != "api.json: 1 read, 0 write, 0 destructive\nchanged: read_a\n" {
+		t.Fatalf("%v %q", err, out)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "api.json"))
+	if err != nil || !strings.HasPrefix(string(raw), "{\n  \"openapi\": \"3.1.0\",\n") {
+		t.Fatalf("%v %s", err, raw)
+	}
+}
+
+func TestAppUpgrade(t *testing.T) {
+	_, calls := appUVHome(t)
+	deno := filepath.Join(t.TempDir(), "deno")
+	if err := os.WriteFile(deno, []byte("#!/bin/sh\necho \"$PWD|$*\" >> \"$(dirname \"$0\")/calls\"\n"), 0o755); err != nil { //nolint:gosec // the fake must run
+		t.Fatal(err)
+	}
+	app := func(manifest string) string {
+		dir := filepath.Join(t.TempDir(), "shop")
+		for p, body := range map[string]string{"trebi.json": manifest, "trebi-app/old.ts": "old"} {
+			dst := filepath.Join(dir, p)
+			if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(dst, []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return dir
+	}
+	run := func(args ...string) (string, error) {
+		return runCLIOptions(t, nil, Options{ExactTools: denoBin(deno)}, "", append([]string{"app", "upgrade"}, args...)...)
+	}
+	denoManifest := strings.Replace(appCheckManifest, `"uv":{"python":"3.12"}`, `"deno":{}`, 1)
+	denoManifest = strings.Replace(denoManifest, `"script":"shop"`, `"script":"src/cli.ts"`, 1)
+	for _, tc := range []struct {
+		kind           apps.RuntimeKind
+		manifest, copy string
+		calls, lock    string
+	}{
+		{apps.RuntimeUV, appCheckManifest, "trebi-app/pyproject.toml", calls, "lock --python 3.12"},
+		{apps.RuntimeDeno, denoManifest, "trebi-app/mod.ts", filepath.Join(filepath.Dir(deno), "calls"), "install --config="},
+	} {
+		dir := app(tc.manifest)
+		out, err := run(dir, "--json")
+		var reply appUpgradeReply
+		if err != nil || json.Unmarshal([]byte(out), &reply) != nil {
+			t.Fatalf("%s: %v\n%s", tc.kind, err, out)
+		}
+		current, _, err := apps.CurrentPackage(tc.kind)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := (appUpgradeReply{Name: "shop", Runtime: string(tc.kind), To: current.Version, Dir: dir}); reply != want {
+			t.Errorf("%s: reply %+v, want %+v", tc.kind, reply, want)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "trebi-app", "old.ts")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s: the old copy stays: %v", tc.kind, err)
+		}
+		if _, err := os.Stat(filepath.Join(dir, tc.copy)); err != nil {
+			t.Errorf("%s: %v", tc.kind, err)
+		}
+		if raw := appFileText(t, tc.calls); !strings.Contains(raw, "|"+tc.lock) || strings.Contains(raw, "--frozen") {
+			t.Errorf("%s: calls %q", tc.kind, raw)
+		}
+		// The next upgrade names the version that it replaces.
+		if out, err = run(dir); err != nil || !strings.Contains(out, "from version "+current.Version+" to version "+current.Version) {
+			t.Errorf("%s: %v\n%s", tc.kind, err, out)
+		}
+	}
+	page := app(`{"schema":"trebi-app/1","kind":"app","title":"Shop","entry":"web/index.html"}`)
+	if out, err := run(page); err == nil || err.Error() != "this app has no code" {
+		t.Errorf("a page app: %v\n%s", err, out)
+	}
+	if out, err := run(t.TempDir()); err == nil || !strings.Contains(err.Error(), "it has no trebi.json") {
+		t.Errorf("no app: %v\n%s", err, out)
+	}
+}
+
+func TestAppRecordsCommands(t *testing.T) {
+	s := newAppServer(t)
+	client := &APIClient{base: s.URL, httpClient: s.Client()}
+	for _, tc := range []struct {
+		args          []string
+		request, body string
+	}{
+		{[]string{"types", "designs"}, "GET /v1/apps/designs/records", ""},
+		{[]string{"list", "designs", "service", "--where", "kind:in:a|b", "--sort", "-cost,kind", "--json"},
+			"GET /v1/apps/designs/records/service?sort=-cost%2Ckind&where=kind%3Ain%3Aa%7Cb", ""},
+		{[]string{"get", "designs", "service", "r1"}, "GET /v1/apps/designs/records/service/r1", ""},
+		{[]string{"add", "designs", "service", "--set", "cost=320", "--set", "tags=a,b", "--id", "r1"},
+			"POST /v1/apps/designs/records/service", `{"fields":{"cost":"320","tags":"a,b"},"id":"r1"}`},
+		{[]string{"change", "designs", "service", "r1", "--fields", `{"cost":5}`, "--clear", "kind", "--if-revision", "2"},
+			"PATCH /v1/apps/designs/records/service/r1", `{"fields":{"cost":5,"kind":null},"if_revision":2}`},
+		{[]string{"remove", "designs", "service", "r1"}, "DELETE /v1/apps/designs/records/service/r1", ""},
+		{[]string{"aggregate", "designs", "service", "--group", "kind", "--measure", "count"},
+			"GET /v1/apps/designs/records/service/aggregate?group=kind&measure=count", ""},
+	} {
+		if out, err := runCLI(t, client, append([]string{"app", "records"}, tc.args...)...); err != nil {
+			t.Errorf("%v: %v\n%s", tc.args, err, out)
+		}
+		if got, want := s.take(), [][2]string{{tc.request, tc.body}}; !slices.Equal(got, want) {
+			t.Errorf("%v: sent %v, want %v", tc.args, got, want)
+		}
+	}
+}
+
+func TestAppOpsCommands(t *testing.T) {
+	s := newAppServer(t)
+	client := &APIClient{base: s.URL, httpClient: s.Client()}
+	for _, tc := range []struct {
+		args          []string
+		request, body string
+	}{
+		{[]string{"ops", "designs", "old", "items", "--kind", "api"}, "GET /v1/apps/designs/operations?kind=api&q=old+items", ""},
+		{[]string{"call", "designs", "api.add", "--input", `{"a":1}`, "--set", "n=2", "--set", "name=milk", "--yes"},
+			"POST /v1/apps/designs/operations/api.add/call", `{"confirm":true,"input":{"a":1,"n":2,"name":"milk"}}`},
+	} {
+		if out, err := runCLI(t, client, append([]string{"app"}, tc.args...)...); err != nil {
+			t.Errorf("%v: %v\n%s", tc.args, err, out)
+		}
+		if got, want := s.take(), [][2]string{{tc.request, tc.body}}; !slices.Equal(got, want) {
+			t.Errorf("%v: sent %v, want %v", tc.args, got, want)
+		}
+	}
+}
+
+func TestAppChatsCLI(t *testing.T) {
+	s := newAppServer(t)
+	client := &APIClient{base: s.URL, httpClient: s.Client()}
+	for _, tc := range []struct {
+		args    []string
+		request string
+	}{
+		{[]string{"chats", "designs", "--viewer", "owner", "--limit", "5"}, "GET /v1/apps/designs/chats?limit=5&viewer=owner"},
+		{[]string{"chats", "delete", "designs", "cth_1", "--yes"}, "DELETE /v1/apps/designs/chats/cth_1?confirm=1"},
+	} {
+		if out, err := runCLI(t, client, append([]string{"app"}, tc.args...)...); err != nil {
+			t.Errorf("%v: %v\n%s", tc.args, err, out)
+		}
+		if got, want := s.take(), [][2]string{{tc.request, ""}}; !slices.Equal(got, want) {
+			t.Errorf("%v: sent %v, want %v", tc.args, got, want)
+		}
+	}
+}
+
+// writeFiles writes each file, which can run.
+func writeFiles(t *testing.T, files map[string]string) {
+	t.Helper()
+	for p, body := range files {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o755); err != nil { //nolint:gosec // a fake must run
+			t.Fatal(err)
+		}
+	}
 }

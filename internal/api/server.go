@@ -21,6 +21,7 @@ import (
 	atb "github.com/trebi-ai/agent-toolbed"
 	mcpauth "github.com/trebi-ai/agent-toolbed/mcpauth"
 	agentwire "github.com/trebi-ai/agent-wire"
+	"github.com/trebi-ai/trebi-artifacts/chrome"
 	"github.com/trebi-ai/trebi-artifacts/elements"
 	"github.com/trebi-ai/trebi/ext"
 	"github.com/trebi-ai/trebi/internal/agentcli"
@@ -126,18 +127,25 @@ type Server struct {
 	chains     *chains.Service
 	artifacts  *artifacts.Service
 	// apps reaches the apps rows for the text of the artifact delete. nil keeps the old text.
-	apps       *apps.Service             // nil until bound
-	appSup     *apps.Supervisor          // nil until bound
-	approvals  *apps.Approvals           // nil until bound: no person can allow or deny an app
-	shares     *artifacts.Shares         // nil until bound
-	sharePws   *artifacts.SharePasswords // nil until bound
-	elements   *elements.Library         // nil answers 404 at /_t/
-	charts     *chart.Renderer           // draws the chart images of a mail; nil without elements
-	artModel   artifacts.Model           // answers the ask capability of a page; nil until bound
-	decisions  *decisions.Service
-	launch     *launch.Launcher
-	state      *state.Store
-	onboarding *onboarding.Service
+	apps       *apps.Service    // nil until bound
+	appSup     *apps.Supervisor // nil until bound
+	approvals  *apps.Approvals  // nil until bound: no person can allow or deny an app
+	appRecords *apps.Records    // nil until bound
+	appFiles   *apps.Files
+
+	appSchedules *apps.ScheduleRunner      // nil until bound
+	appNotifier  *apps.Notifier            // nil until bound
+	appTokens    *apps.Tokens              // bound with appNotifier
+	appChats     *apps.Chats               // nil until bound: chat is unavailable
+	shares       *artifacts.Shares         // nil until bound
+	sharePws     *artifacts.SharePasswords // nil until bound
+	elements     *elements.Library         // nil answers 404 at /_t/
+	charts       *chart.Renderer           // draws the chart images of a mail; nil without elements
+	artModel     artifacts.Model           // answers the ask capability of a page; nil until bound
+	decisions    *decisions.Service
+	launch       *launch.Launcher
+	state        *state.Store
+	onboarding   *onboarding.Service
 	// catalog is the registry client; it follows the configured list.
 	catalog *registry.Live
 
@@ -190,6 +198,7 @@ type Server struct {
 	lookupLatest func() (tag, url, dmgURL string, err error)
 	latest       latestCache
 	restarter    DaemonRestarter
+	findBrowser  func() (string, error)
 
 	// appsListener is the app address. It is nil until bound; then a write of
 	// apps.network applies at once. The daemon binds it after /v1 starts to
@@ -221,10 +230,15 @@ type Options struct {
 	Restarter DaemonRestarter
 	// Elements holds the embedded trebi-elements builds. Nil serves none.
 	Elements *elements.Library
+	// FindBrowser gives the browser of the render check of apps, for the doctor. Nil is chrome.FindBrowser.
+	FindBrowser func() (string, error)
 }
 
 // New builds an API server.
 func New(st *store.Store, opts Options) *Server {
+	if opts.FindBrowser == nil {
+		opts.FindBrowser = chrome.FindBrowser
+	}
 	ws := workspaces.New(st).WithRoot(opts.WorkspacesRoot)
 	fs := files.New(opts.FilesMaxBytes)
 	r := runs.New(st, ws, fs)
@@ -314,6 +328,7 @@ func New(st *store.Store, opts Options) *Server {
 		ext:          opts.Ext,
 		lookupLatest: opts.LookupLatest,
 		restarter:    opts.Restarter,
+		findBrowser:  opts.FindBrowser,
 		elements:     opts.Elements,
 		upgrader: websocket.Upgrader{
 			CheckOrigin: checkWSOrigin,
@@ -602,6 +617,9 @@ func (s *Server) BindArtifacts(a *artifacts.Service) {
 	}
 }
 
+// Charts is the renderer of the server, so that one wasm module also draws the app icons. It is nil with no elements library.
+func (s *Server) Charts() *chart.Renderer { return s.charts }
+
 // BindApps swaps in the daemon's apps service. The artifact delete names the app of an artifact.
 func (s *Server) BindApps(a *apps.Service) { bind(&s.apps, a) }
 
@@ -745,7 +763,7 @@ func (s *Server) Handler() http.Handler {
 	s.apiMux = mux
 	// The run use noter sits next to the confirm gate: the other gates
 	// refuse before it, and it sees the status of the handler itself.
-	s.apiWrapped = s.actorMiddleware(s.auditMiddleware(s.forwardMachine(noTraversalMiddleware(newRemoteGate(mux).wrap(newScopeGate(mux).wrap(s.archivedGate(newRunUseNoter(mux, s.runs).wrap(newConfirmGate().wrap(mux)))))))))
+	s.apiWrapped = s.actorMiddleware(s.appChatGate(mux, s.auditMiddleware(s.forwardMachine(noTraversalMiddleware(s.personViewGate(newRemoteGate(mux).wrap(newScopeGate(mux).wrap(s.archivedGate(newRunUseNoter(mux, s.runs).wrap(newConfirmGate().wrap(mux)))))))))))
 	// A content link skips the whole chain: its cap is the credential. The
 	// host page (/h/) skips it for the same reason. A library file (/_t/)
 	// skips it too: the files are public and the frame of a page sends no
@@ -773,6 +791,10 @@ func (s *Server) Handler() http.Handler {
 					return
 				}
 			}
+		}
+		if strings.HasPrefix(r.URL.Path, apps.RelayPrefix) {
+			s.serveRelayApps(w, r)
+			return
 		}
 		if rest, ok := strings.CutPrefix(r.URL.Path, "/a/"); ok {
 			if token, p, ok := strings.Cut(rest, "/"); ok {

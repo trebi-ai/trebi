@@ -243,7 +243,7 @@ func (s *Service) EventTriggers(ctx context.Context, ev GateEvent) []EventTrigge
 // targets is keyed by short name. A connection that does not resolve gives
 // no problems.
 func (s *Service) RouteIssues(workspaceID string, f routing.File, targets map[string]routing.Target) []routing.Problem {
-	if f.Connection == job.EmailConnector || f.Connection == NativeWebhook {
+	if f.Connection == job.EmailConnector || f.Connection == NativeWebhook || f.Connection == NativeApp {
 		return nil
 	}
 	r, err := s.Resolve(f.Connection, workspaceID)

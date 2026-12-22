@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/oklog/ulid/v2"
 	"github.com/trebi-ai/trebi/internal/assistant/wire"
@@ -30,6 +32,7 @@ const (
 	ChannelEmail     = "email"
 	ChannelAssistant = "assistant"
 	ChannelAgent     = "agent"
+	ChannelApp       = "app" // a thread of an app; lists leave it out
 
 	RoleUser      = "user"
 	RoleAssistant = "assistant"
@@ -73,6 +76,11 @@ type Conversation struct {
 	// AudienceID is the viewer of the conversation at its last row. It is
 	// not on the wire.
 	AudienceID string `json:"-"`
+}
+
+// attrs are the bus attributes of a created or updated conversation.
+func (c *Conversation) attrs() map[string]string {
+	return map[string]string{"channel": c.OriginChannel}
 }
 
 // ConversationChannel is one window onto a conversation.
@@ -131,6 +139,9 @@ type CreateOpts struct {
 	Title         string
 	OriginChannel string
 	Activate      *Address // points this channel at the new conversation
+	// Key is the stable key of the conversation. Empty makes a ULID. A key
+	// that exists gives ErrConflict.
+	Key string
 }
 
 // PatchOpts is PATCH /v1/conversations/{id}. Nil fields are left unchanged.
@@ -149,6 +160,47 @@ type ListOpts struct {
 	Cursor     string
 	// Visible keeps the conversations that the reader may read; nil keeps all.
 	Visible *audience.Visibility
+	// Reach keeps the conversations of one person; nil keeps all.
+	Reach *Reach
+	// keyPrefix is set by ListByKeyPrefix.
+	keyPrefix string
+}
+
+// Reach is what one person may see: all threads of Workspaces, the threads
+// of Operators, and in Listed the threads that the person started.
+type Reach struct {
+	Workspaces []string
+	Listed     []string
+	Operators  []string
+	KeyPrefix  string // PersonKeyPrefix of the person
+}
+
+// PersonKeyPrefix starts the key of a thread that a person started.
+func PersonKeyPrefix(person string) string {
+	return "person:" + base64.RawURLEncoding.EncodeToString([]byte(strings.ToLower(person))) + ":"
+}
+
+// Allows reports whether the reach holds c.
+func (r *Reach) Allows(c *Conversation) bool {
+	return slices.Contains(r.Workspaces, c.Workspace) || slices.Contains(r.Operators, c.OperatorID) ||
+		(slices.Contains(r.Listed, c.Workspace) && strings.HasPrefix(c.Key, r.KeyPrefix))
+}
+
+// where is Allows as an SQL condition.
+func (r *Reach) where() (string, []any) {
+	var args []any
+	in := func(col string, ids []string) string {
+		if len(ids) == 0 {
+			return "1=0"
+		}
+		for _, id := range ids {
+			args = append(args, id)
+		}
+		return col + " IN (?" + strings.Repeat(",?", len(ids)-1) + ")"
+	}
+	q := "(" + in("workspace_id", r.Workspaces) + " OR " + in("operator_id", r.Operators) +
+		" OR (" + in("workspace_id", r.Listed) + " AND substr(key,1,?)=?))"
+	return q, append(args, len(r.KeyPrefix), r.KeyPrefix)
 }
 
 // MessageListOpts pages messages in ascending ULID order.
@@ -325,16 +377,35 @@ func (s *Service) List(ctx context.Context, opts ListOpts) ([]Conversation, erro
 			SELECT 1 FROM conversation_channels ch WHERE ch.conversation_id=conversations.id AND ch.connector=?))`
 		args = append(args, opts.Channel, opts.Channel)
 	}
+	if opts.Channel != ChannelApp {
+		q += ` AND origin_channel<>?`
+		args = append(args, ChannelApp)
+	}
 	if opts.OperatorID != "" {
 		q += ` AND operator_id=?`
 		args = append(args, opts.OperatorID)
 	}
-	if opts.Cursor != "" {
+	switch {
+	case opts.keyPrefix != "":
+		// substr is exact; LIKE ignores the case of a viewer login.
+		q += ` AND substr(key,1,?)=?`
+		args = append(args, utf8.RuneCountInString(opts.keyPrefix), opts.keyPrefix)
+		if opts.Cursor != "" {
+			q += ` AND (COALESCE(last_activity_at, created_at), id) <
+				(SELECT COALESCE(last_activity_at, created_at), id FROM conversations WHERE id=?)`
+			args = append(args, opts.Cursor)
+		}
+	case opts.Cursor != "":
 		q += ` AND id < ?`
 		args = append(args, opts.Cursor)
 	}
 	if opts.Visible != nil {
 		cond, vals := opts.Visible.Where("audience_id")
+		q += ` AND ` + cond
+		args = append(args, vals...)
+	}
+	if opts.Reach != nil {
+		cond, vals := opts.Reach.where()
 		q += ` AND ` + cond
 		args = append(args, vals...)
 	}
@@ -360,6 +431,34 @@ func (s *Service) List(ctx context.Context, opts ListOpts) ([]Conversation, erro
 		return nil, err
 	}
 	return out, s.markShared(ctx, out)
+}
+
+// ListByKeyPrefix returns the conversations of a workspace whose key starts
+// with prefix, newest activity first. These are app threads.
+func (s *Service) ListByKeyPrefix(ctx context.Context, workspaceID, prefix string, o ListOpts) ([]Conversation, error) {
+	if workspaceID == "" || prefix == "" {
+		return nil, fmt.Errorf("%w: workspace and key prefix are required", ErrValidation)
+	}
+	o.Workspace, o.Channel, o.keyPrefix = workspaceID, ChannelApp, prefix
+	return s.List(ctx, o)
+}
+
+// DeleteByKeyPrefix deletes each conversation that ListByKeyPrefix gives, and
+// returns their number. The caller removes the session and event rows.
+func (s *Service) DeleteByKeyPrefix(ctx context.Context, workspaceID, prefix string) (int, error) {
+	n := 0
+	for {
+		list, err := s.ListByKeyPrefix(ctx, workspaceID, prefix, ListOpts{})
+		if err != nil || len(list) == 0 {
+			return n, err
+		}
+		for _, c := range list {
+			if err := s.Delete(ctx, c.ID); err != nil {
+				return n, err
+			}
+			n++
+		}
+	}
 }
 
 // Get returns one conversation with channels and run_count.
@@ -398,8 +497,16 @@ func (s *Service) Create(ctx context.Context, opts CreateOpts) (*Conversation, e
 	}
 	nowStr := time.Now().UTC().Format(time.RFC3339Nano)
 	id := ulid.Make().String()
-	key := ulid.Make().String()
+	key := cmp.Or(opts.Key, ulid.Make().String())
 	_, err := s.st.AppendEntity(ctx, func(tx *sql.Tx) error {
+		var taken bool
+		if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM conversations WHERE workspace_id=? AND key=?)`,
+			opts.Workspace, key).Scan(&taken); err != nil {
+			return err
+		}
+		if taken {
+			return ErrConflict
+		}
 		if _, err := tx.Exec(`INSERT INTO conversations
 				(id, workspace_id, key, title, origin_channel, summary, operator_id, created_at, updated_at, last_activity_at, revision)
 			VALUES (?,?,?,?,?,'',?,?,?,?,1)`,
@@ -413,6 +520,7 @@ func (s *Service) Create(ctx context.Context, opts CreateOpts) (*Conversation, e
 		return writePointer(tx, opts.Workspace, *opts.Activate, id, nowStr)
 	}, store.BusEvent{
 		Topic: "conversation.created", Entity: "conversation", EntityID: id, Action: "created", Revision: 1,
+		Attrs: map[string]string{"channel": opts.OriginChannel},
 	})
 	if err != nil {
 		return nil, err
@@ -453,6 +561,7 @@ func (s *Service) Patch(ctx context.Context, id string, opts PatchOpts) (*Conver
 		return tx.QueryRow(`SELECT revision FROM conversations WHERE id=?`, id).Scan(&newRev)
 	}, store.BusEvent{
 		Topic: "conversation.updated", Entity: "conversation", EntityID: id, Action: "updated",
+		Attrs: cur.attrs(),
 	})
 	if err != nil {
 		return nil, err
@@ -547,6 +656,7 @@ func (s *Service) PutPointer(ctx context.Context, workspace string, a Address, c
 		return nil
 	}, store.BusEvent{
 		Topic: "conversation.updated", Entity: "conversation", EntityID: convID, Action: "updated",
+		Attrs: conv.attrs(),
 	})
 	if err != nil {
 		return nil, err

@@ -27,6 +27,7 @@ import (
 type agentDirectory interface {
 	JobByID(ctx context.Context, id string) (*workspaces.JobRow, error)
 	JobByName(ctx context.Context, workspaceID, name string) (*workspaces.JobRow, error)
+	AgentPeople(ctx context.Context, workspaceID, agent string) ([]string, error)
 }
 
 // Names and limits of the apps in the runs.
@@ -37,8 +38,9 @@ const (
 	toolLaunchLife = 12 * time.Hour
 	// maxToolNotes is the count of notes of one tool run that become rows of the activity.
 	maxToolNotes = 20
-	// The actors of a tool run that no agent made.
+	// The actors of a tool run or a record write that no agent made.
 	personActor    = "person"
+	eventsActor    = "events"
 	assistantActor = "assistant"
 )
 
@@ -200,7 +202,7 @@ func (s *Service) usesAgent(ctx context.Context, artifactID, agent string) (bool
 	return yes, err
 }
 
-// RunActions gives the action of each app of a workspace that the agent of a run uses: the apps of its owner agent, and the apps that list it. An action holds the skill of the app and a prompt line that names its tool command. An app gives no action while its saved version is not installed, and when it has no tool and no skill folder. Errors: store errors, and the errors of the directory.
+// RunActions gives the action of each app of a workspace that the agent of a run uses: the apps of its owner agent, and the apps that list it. An action holds the skill of the app and a prompt line that names its tool command. An app gives no action while its saved version is not installed, and when it has no operation and no skill folder. Errors: store errors, and the errors of the directory.
 func (s *Service) RunActions(ctx context.Context, workspaceID, jobID string) ([]runs.ConnectorAction, error) {
 	agent, err := s.agentOf(ctx, jobID)
 	if err != nil || agent == "" {
@@ -236,11 +238,16 @@ func installReady(a App) bool {
 	return !a.Manifest.HasCode() || isDir(home.AppVersionDir(a.ArtifactID, a.InstalledVersion))
 }
 
-// appAction is the action of an installed app, and false when the app has no tool and no skill folder.
+// appAction is the action of an installed app, and false when the app has no operation and no skill folder.
 func (s *Service) appAction(ctx context.Context, a App) (runs.ConnectorAction, bool) {
 	m := a.Manifest
 	skill := s.skillDir(ctx, a)
-	if skill == "" && len(m.Tools) == 0 {
+	api, err := versionAPI(a.ArtifactID, a.InstalledVersion)
+	if err != nil {
+		s.log.WarnContext(ctx, "app operations", "artifact_id", a.ArtifactID, "err", err)
+	}
+	ops := len(m.Tools) > 0 || m.HasRecords() || len(api) > 0
+	if skill == "" && !ops {
 		return runs.ConnectorAction{}, false
 	}
 	var b strings.Builder
@@ -255,6 +262,25 @@ func (s *Service) appAction(ctx context.Context, a App) (runs.ConnectorAction, b
 			b.WriteString(" run")
 		}
 		fmt.Fprintf(&b, " a tool with `trebi app tool %s <tool> [args]`. Tools: %s", a.Name, toolList(m))
+	}
+	if m.HasRecords() {
+		if len(m.Tools) > 0 && !strings.HasSuffix(b.String(), ".") {
+			b.WriteString(".")
+		}
+		var types []string
+		for _, t := range m.Records.Types() {
+			types = append(types, t.Name)
+		}
+		fmt.Fprintf(&b, " Read and write its records with `trebi app records list|get|add|change|remove %s <type>`. Types: %s.", a.Name, strings.Join(types, ", "))
+		if m.Records.EachPerson() {
+			b.WriteString(" Each person has their own records in some types: add `--as <person>`.")
+		}
+	}
+	if ops {
+		if !strings.HasSuffix(b.String(), ".") && !strings.HasSuffix(b.String(), ":") {
+			b.WriteString(".")
+		}
+		fmt.Fprintf(&b, " List what the app can do with `trebi app ops %s`, and run one with `trebi app call %s <op>`.", a.Name, a.Name)
 	}
 	return runs.ConnectorAction{ID: appActionPrefix + a.Name, Slug: a.Name, Title: m.Title, App: true,
 		Skill: a.Name, SkillDir: skill, Hint: b.String()}, true
@@ -310,10 +336,29 @@ func (s *Service) unpackVersion(ctx context.Context, a App, n int) error {
 // Caller is who asks for a tool of an app: a person, the assistant, or a run of a job or of an agent. The run of a job or of an agent names the agent through JobID.
 type Caller struct {
 	Person      bool
+	Name        string // the person of a paired phone; empty is the user of this machine
 	Assistant   bool
 	RunID       string
 	JobID       string
 	WorkspaceID string
+	Schedule    string // the schedule of the app that Trebi runs
+	// Chat is the AI of the chat of the app. Thread is its thread.
+	Chat   bool
+	Thread string
+	// Viewer is who chats. Empty or owner is this machine. Each other value (tailnet:<login>, person:<name>, guest:<login>) can only read.
+	Viewer string
+	// Trace joins the log lines of a call. Empty makes one.
+	Trace string
+	// Events is the app that takes its own events.
+	Events bool
+}
+
+// remote reports whether a viewer who is not the owner of this machine asks.
+func (c Caller) remote() bool { return c.Viewer != "" && c.Viewer != ownerViewer }
+
+// needsDeleteGrant reports whether c can delete data of an app only after a person allowed the app to do so: a run and a chat.
+func (c Caller) needsDeleteGrant() bool {
+	return !c.Person && !c.Assistant && c.Schedule == "" && !c.Events
 }
 
 // ToolLaunch is what starts one tool of an app. The CLI of the run runs Argv with Env over its own env. Dir is the install folder of the version, the project of the tool. LaunchID names the end of the run.
@@ -379,8 +424,8 @@ func (b *launchBook) take(id, artifactID, tool string, now time.Time) (launchRec
 	return rec, true
 }
 
-// ToolLaunch prepares the run of a tool of an app for a caller. The caller is a person, the assistant, or a run of the owner agent or of an agent that a person added. The needs of the tool must be allowed: its secrets and the AI. The second result holds the values of the secrets that the tool reads. It goes to the redactor of the run and never on the wire. Errors: artifacts.ErrNotFound when the app is not there, or *NoToolError when the app has no such tool; ErrNotAllowed; ErrNeedsApproval; ErrApprovalDenied; *MissingSecretsError; artifacts.ErrNoUV; *artifacts.InvalidError on the field install when the saved version is not installed.
-func (s *Service) ToolLaunch(ctx context.Context, id, tool string, c Caller) (ToolLaunch, map[string]secrets.Secret, error) {
+// ToolLaunch prepares the run of a tool of an app for a caller. The caller is a person, the assistant, or a run of the owner agent or of an agent that a person added. The needs of the tool must be allowed: its secrets and the AI, and for a run or a chat, the delete of a destructive tool. The second result holds the values of the secrets that the tool reads. It goes to the redactor of the run and never on the wire. Errors: artifacts.ErrNotFound when the app is not there, or *NoToolError when the app has no such tool; ErrNotAllowed; ErrNeedsApproval; ErrApprovalDenied; *MissingSecretsError; artifacts.ErrNoUV; artifacts.ErrNoDeno; *artifacts.InvalidError on the field install when the saved version is not installed. workDir is the absolute folder of the caller, or empty; a Deno tool can read and write it.
+func (s *Service) ToolLaunch(ctx context.Context, id, tool string, c Caller, workDir string) (ToolLaunch, map[string]secrets.Secret, error) { //nolint:gocyclo // the checks of one launch in their order
 	a, err := s.Get(ctx, id)
 	if err != nil {
 		return ToolLaunch{}, nil, err
@@ -395,12 +440,16 @@ func (s *Service) ToolLaunch(ctx context.Context, id, tool string, c Caller) (To
 	if spec == nil {
 		return ToolLaunch{}, nil, &NoToolError{App: a.Name, Tool: tool, Tools: toolNames(a.Manifest)}
 	}
-	actor, err := s.toolActor(ctx, a, c)
+	actor, err := s.actor(ctx, a, c)
 	if err != nil {
 		return ToolLaunch{}, nil, err
 	}
 	if s.approvals != nil {
-		if err := s.approvals.Check(ctx, id, Needs{Ask: a.Manifest.Capabilities.Ask, Secrets: a.Manifest.Secrets}); err != nil {
+		need := Needs{Ask: a.Manifest.Capabilities.Ask, Secrets: a.Manifest.Secrets}
+		if spec.Effect == EffectDestructive && c.needsDeleteGrant() {
+			need.Destructive = []string{KindTool + "." + tool}
+		}
+		if err := s.approvals.Check(ctx, id, need); err != nil {
 			return ToolLaunch{}, nil, err
 		}
 	}
@@ -410,22 +459,31 @@ func (s *Service) ToolLaunch(ctx context.Context, id, tool string, c Caller) (To
 	if !installReady(a) {
 		return ToolLaunch{}, nil, invalidInstall(installProblem(a))
 	}
-	bin, err := s.sup.uv.Bin()
+	tc, err := s.sup.tc.For(a.Manifest)
+	if err == nil {
+		err = tc.Ready(ctx, false)
+	}
 	if err != nil {
 		return ToolLaunch{}, nil, err
 	}
 	dir := home.AppVersionDir(a.ArtifactID, a.InstalledVersion)
 	until := time.Now().Add(toolLaunchLife)
 	token := s.sup.tokens.MintUntil(a, a.InstalledVersion, until)
-	env, used, err := s.sup.Env(ctx, a, EnvOpts{Tool: true, Token: token,
-		Use: secrets.Use{RunID: c.RunID, JobID: c.JobID, WorkspaceID: c.WorkspaceID, Actor: actorPrefix + a.Name}})
+	o := EnvOpts{Tool: true, Token: token, WorkDir: workDir,
+		Use: secrets.Use{RunID: c.RunID, JobID: c.JobID, WorkspaceID: c.WorkspaceID, Actor: actorPrefix + a.Name}}
+	env, used, err := s.sup.Env(ctx, a, o)
+	if err != nil {
+		s.sup.tokens.Revoke(token)
+		return ToolLaunch{}, nil, err
+	}
+	cmd, err := tc.Command(dir, nil, tc.ToolArgs(dir, a, *spec, s.sup.grant(a, dir, o))...)
 	if err != nil {
 		s.sup.tokens.Revoke(token)
 		return ToolLaunch{}, nil, err
 	}
 	launchID := strings.ToLower(ulid.Make().String())
 	s.launches.put(launchID, launchRec{ArtifactID: id, Name: a.Name, Tool: tool, Actor: actor, Until: until})
-	return ToolLaunch{LaunchID: launchID, Dir: dir, Argv: []string{bin, "run", "--frozen", "--project", dir, spec.Script}, Env: envMap(env)}, used, nil
+	return ToolLaunch{LaunchID: launchID, Dir: dir, Argv: cmd.Args, Env: envMap(env)}, used, nil
 }
 
 // toolNames lists the tools of an app.
@@ -437,13 +495,22 @@ func toolNames(m Manifest) []string {
 	return out
 }
 
-// toolActor checks that c may run a tool of a, and gives the actor of the record: the name of the agent, person, or assistant. Errors: ErrNotAllowed.
-func (s *Service) toolActor(ctx context.Context, a App, c Caller) (string, error) {
+// actor checks that c may use a, to run a tool or to reach its records, and gives the actor of the record: the name of the agent, person, or assistant. Errors: ErrNotAllowed.
+func (s *Service) actor(ctx context.Context, a App, c Caller) (string, error) {
+	if c.Chat {
+		return chatActor, nil // Operations.Call checks what the chat can do
+	}
 	if c.Person {
-		return personActor, nil
+		return cmp.Or(c.Name, personActor), nil
 	}
 	if c.Assistant {
 		return assistantActor, nil
+	}
+	if c.Schedule != "" {
+		return scheduleActor + c.Schedule, nil
+	}
+	if c.Events {
+		return eventsActor, nil
 	}
 	agent, err := s.agentOf(ctx, c.JobID)
 	if err != nil {
@@ -481,7 +548,12 @@ func (s *Service) ToolEnd(ctx context.Context, id, tool string, e ToolEnd) error
 		map[string]any{"agent": rec.Actor, "tool": tool, "exit_code": e.ExitCode, "duration_ms": e.DurationMS}); err != nil {
 		return err
 	}
-	for _, note := range slices.Clip(e.Activities)[:min(len(e.Activities), maxToolNotes)] {
+	return s.addNotes(ctx, id, tool, rec, e.Activities)
+}
+
+// addNotes adds the notes of one tool run to the activity of an app, at most 20.
+func (s *Service) addNotes(ctx context.Context, id, tool string, rec launchRec, notes []string) error {
+	for _, note := range notes[:min(len(notes), maxToolNotes)] {
 		if note == "" {
 			continue
 		}

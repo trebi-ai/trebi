@@ -198,6 +198,7 @@ func TestMCPDocsDocumentConfirmOnGatedActions(t *testing.T) {
 // dump mode of GET /v1/stream is covered by system.bus_poll; only its
 // follow mode (a query parameter, not a pattern) stays out.
 var mcpExcluded = map[string]string{
+	"POST /v1/apps/{id}/notify":         "the service of an app sends notices; an agent tells a person with its own escalation",
 	"GET /v1/templates/{name}/export":   "binary download; the tool action export writes the bundle into the workspace",
 	"PUT /v1/system/notifications":      "tray-only report",
 	"GET /v1/secrets/exec/{request_id}": "the CLI of a command polls it; a tool call never runs a command",
@@ -223,6 +224,7 @@ var mcpExcluded = map[string]string{
 	"POST /v1/skills/{name}/update":                 "alias of refresh (same handler)",
 	"POST /v1/apps/{id}/tools/{tool}/launch":        "the CLI of a run starts the tool in its own process; a tool call never runs a program",
 	"POST /v1/apps/{id}/tools/{tool}/end":           "the CLI of a run reports the end of its own tool",
+	"POST /v1/apps/{id}/mcp":                        "the MCP server of an app chat; only its session reaches it",
 	"POST /v1/artifacts/{id}/bridge":                "a page calls it through the host shell; the assistant uses the connector and data tools",
 	"POST /v1/artifacts/{id}/bridge/confirm":        "the confirm dialog of a page write; only a person in the host shell answers it",
 	"POST /v1/share-passwords/{ref}/reveal":         "copying a saved password is a UI and CLI affordance; the assistant shares with it by name",
@@ -373,6 +375,8 @@ var knownFields = []tools.DocField{ //nolint:gochecknoglobals // static probe li
 	{Name: "due_before", Type: "string"}, {Name: "every", Type: "string"}, {Name: "cron", Type: "string"},
 	{Name: "name", Type: "string"}, {Name: "app", Type: "string"}, {Name: "before", Type: "string"},
 	{Name: "agents", Type: "array"},
+	{Name: "record", Type: "string"}, {Name: "id", Type: "string"}, {Name: "where", Type: "array"}, {Name: "sort", Type: "string"},
+	{Name: "count", Type: "boolean"}, {Name: "group", Type: "array"}, {Name: "measure", Type: "array"}, {Name: "if_revision", Type: "number"},
 }
 
 // probeValue returns a value that differs from what the sample carries, so a
@@ -538,7 +542,8 @@ func assertKnownFieldsDocumented(t *testing.T, tool, action string, entry tools.
 func clientSideField(tool, action, name string) bool {
 	return tool == "secret" && action == "set" && name == "value_file" ||
 		tool == "tool" && action == "env_set" && name == "value_file" ||
-		tool == "email" && action == "attachment" && name == "out"
+		tool == "email" && action == "attachment" && name == "out" ||
+		tool == "app" && action == "file_put" && name == "path"
 }
 
 // readsResponseField reports whether one field steers the response transform

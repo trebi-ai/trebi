@@ -1,0 +1,23 @@
+import { deepStrictEqual as equal, throws } from "node:assert";
+import { test } from "node:test";
+import { ItemsCli } from "../src/cli.ts";
+import { newRecords } from "./fixture.ts";
+
+test("add writes the activity line and the item", (): void => {
+  const out: string[] = [];
+  new ItemsCli(newRecords(), (line) => out.push(line)).run(["add", "Chair"]);
+  equal(out[0], '{"activity":"Added Chair"}');
+  equal(out[1]?.endsWith("  Chair"), true);
+});
+
+test("list --json prints the items", (): void => {
+  const records = newRecords();
+  const item = records.add("item", { name: "Chair" });
+  const out: string[] = [];
+  new ItemsCli(records, (line) => out.push(line)).run(["list", "--json"]);
+  equal(out.map((line) => JSON.parse(line)), [[item]]);
+});
+
+test("an unknown command fails", (): void => {
+  throws(() => new ItemsCli(newRecords()).run(["drop"]), /usage/);
+});

@@ -3756,14 +3756,14 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				Input{"workspace": "ws1", "title": "sync check"},
 				[]Input{{"workspace": "ws1", "connector": "cli", "room": "fritz"}},
 				func(in Input) (request.HTTPRequest, error) {
-					v, err := in.head("workspace", "title", "origin_channel", "connector", "room", "operator")
+					v, err := in.head("workspace", "title", "origin_channel", "connector", "room", "operator", "model", "effort")
 					if err != nil {
 						return request.HTTPRequest{}, err
 					}
 					if v[2] == "" {
 						v[2] = "mcp" // the service rejects an empty origin channel
 					}
-					return request.BuildConversationCreate(v[0], v[1], v[2], v[3], v[4], v[5]), nil
+					return request.BuildConversationCreate(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]), nil
 				}),
 			"agent_list": act("GET /v1/workspaces/{id}/agents/{name}/conversations", Input{"workspace": "ws1", "name": "cmo"}, func(in Input) (request.HTTPRequest, error) {
 				v, err := in.reqStrs("workspace", "name")

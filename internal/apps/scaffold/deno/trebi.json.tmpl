@@ -1,0 +1,25 @@
+{
+  "schema": "trebi-app/1",
+  "kind": "app",
+  "title": {{quote .Title}},
+  "description": {{quote .Description}},
+  "design": {"color": {{quote .Color}}, "icon": {{quote .Icon}}, "short_name": {{quote .ShortName}}, "theme": "auto"},
+  "entry": "web/index.html",
+  "icon": "web/icon.svg",
+  "runtime": { "deno": {} },
+  "tools": [{ "name": {{quote .Name}}, "script": "src/cli.ts", "description": "Add and list items" }],{{if .Service}}
+  "service": {
+    "script": "src/server.ts",
+    "start": "on_demand",
+    "idle_stop": "30m",
+    "restart": "on-failure",
+    "health": "/healthz",
+    "routes": ["/api/"]
+  },{{end}}
+  {{template "records.json.tmpl"}},
+  "data": { "database": "app.db", "serve": [] },
+  "access": "local",
+  "skill": "skill/",
+  "capabilities": { "connectors": { "read": [], "write": [] }, "ask": false },
+  "secrets": []
+}

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/oklog/ulid/v2"
 	"github.com/trebi-ai/trebi/internal/assistant"
 	"github.com/trebi-ai/trebi/internal/conversations"
 	"github.com/trebi-ai/trebi/internal/dispatch"
@@ -45,6 +46,10 @@ func (s *Server) handleConversations(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
+	// The threads of an app chat are private to their viewers.
+	if q.Get("channel") == conversations.ChannelApp && rejectAnyRunToken(w, r, "list the chats of an app") {
+		return
+	}
 	wsID := s.workspaceID(r.Context(), q.Get("workspace"))
 	operatorID := q.Get("operator")
 	if operatorID != "" && !job.LooksLikeID(operatorID) {
@@ -59,7 +64,13 @@ func (s *Server) handleConversations(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	seen, ok := s.viewFor(w, r)
+	if !ok {
+		return
+	}
+	person, _ := personOf(r)
 	list, err := s.conv.List(r.Context(), conversations.ListOpts{
+		Reach:      seen.conversations(person),
 		Workspace:  wsID,
 		Channel:    q.Get("channel"),
 		OperatorID: operatorID,
@@ -103,22 +114,38 @@ func (s *Server) handleConversationCreate(w http.ResponseWriter, r *http.Request
 		OriginChannel string                 `json:"origin_channel"`
 		Harness       string                 `json:"harness"`
 		Mode          string                 `json:"mode"`
+		Model         string                 `json:"model"`
+		Effort        string                 `json:"effort"`
 		Activate      *conversations.Address `json:"activate"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil && err != io.EOF {
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
 		return
 	}
+	// The key of a thread that a phone starts names its person.
+	var key string
+	person, phone := personOf(r)
+	if phone {
+		key = conversations.PersonKeyPrefix(person) + ulid.Make().String()
+	}
 	operator := body.Operator
 	if operator != "" {
-		// Harness and mode pin the first assistant prompt only (plan F.2).
-		if body.Harness != "" || body.Mode != "" {
-			writeErr(w, http.StatusBadRequest, "validation", "harness and mode apply only to assistant conversations")
+		// The pins apply to the first assistant prompt only (plan F.2).
+		if body.Harness != "" || body.Mode != "" || body.Model != "" || body.Effort != "" {
+			writeErr(w, http.StatusBadRequest, "validation", "harness, mode, model, and effort apply only to assistant conversations")
 			return
 		}
 		row, err := s.findAgentRow(r.Context(), body.Workspace, operator)
 		if err != nil {
 			writeResolveErr(w, err, "agent")
+			return
+		}
+		seen, ok := s.viewFor(w, r)
+		if !ok {
+			return
+		}
+		if !seen.agent(row) {
+			writeResolveErr(w, errJobNotFound, "agent")
 			return
 		}
 		operator = row.ID
@@ -133,21 +160,37 @@ func (s *Server) handleConversationCreate(w http.ResponseWriter, r *http.Request
 			writeErr(w, http.StatusBadRequest, "validation", fmt.Sprintf("mode %q not in [ask, auto_edit, auto]", body.Mode))
 			return
 		}
+		if body.Effort != "" {
+			harness := body.Harness
+			if harness == "" {
+				eff, err := s.asstResolve.Effective(r.Context(), body.Workspace)
+				if err != nil {
+					writeErr(w, http.StatusBadRequest, "validation", err.Error())
+					return
+				}
+				harness = eff.Resolved
+			}
+			if err := assistant.CheckEffort(harness, body.Effort); err != nil {
+				writeErr(w, http.StatusBadRequest, "validation", err.Error())
+				return
+			}
+		}
 	}
 	c, err := s.conv.Create(r.Context(), conversations.CreateOpts{
-		Workspace: body.Workspace, Title: body.Title,
+		Workspace: body.Workspace, Title: body.Title, Key: key,
 		OperatorID: operator, OriginChannel: body.OriginChannel, Activate: body.Activate,
 	})
 	if s.convErr(w, err, "workspace not found") {
 		return
 	}
-	// The picked harness and mode sit on the session row, so the manager
+	// The picked harness, mode, model, and effort sit on the session row, so the manager
 	// reads them at the first prompt (plan F.2: the process starts then).
 	// An empty mode keeps the effective setting.
-	if operator == "" && (body.Harness != "" || body.Mode != "") {
+	if operator == "" && (body.Harness != "" || body.Mode != "" || body.Model != "" || body.Effort != "") {
 		rec := assistant.Record{
 			ConversationID: c.ID, WorkspaceID: c.Workspace,
-			Harness: body.Harness, Mode: body.Mode, Status: assistant.StatusClosed,
+			Harness: body.Harness, Mode: body.Mode, Model: body.Model, Effort: body.Effort,
+			Status: assistant.StatusClosed,
 		}
 		if err := s.asstStore.Create(r.Context(), rec); err != nil && !errors.Is(err, assistant.ErrNoSession) {
 			s.log.Warn("assistant session pin", "conversation", c.ID, "error", err)
@@ -243,8 +286,22 @@ func (s *Server) requireConversationCovered(w http.ResponseWriter, r *http.Reque
 		if run, err := s.runs.Get(r.Context(), a.RunID); err == nil && run.ConversationID == c.ID {
 			return true
 		}
+		if c.OriginChannel == conversations.ChannelApp {
+			writeErr(w, http.StatusNotFound, "not_found", "conversation not found")
+			return false
+		}
 	}
 	return s.requireCovered(w, r, c.Workspace, c.AudienceID, "", "conversation")
+}
+
+// requireThreadUse guards a call that names a thread in its body and gets its
+// recap. A phone needs the thread in the view of its person. A run needs the
+// gate of an app chat.
+func (s *Server) requireThreadUse(w http.ResponseWriter, r *http.Request, c *conversations.Conversation) bool {
+	if person, ok := personOf(r); ok && !s.personReads(w, r, person, c) {
+		return false
+	}
+	return c.OriginChannel != conversations.ChannelApp || s.requireConversationCovered(w, r, c)
 }
 
 // conversationOwned rejects an agent caller on a conversation it does not
@@ -328,6 +385,10 @@ func (s *Server) handlePointerPut(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.ConversationID == "" {
 		writeErr(w, http.StatusBadRequest, "validation", "conversation_id is required")
+		return
+	}
+	c, err := s.conv.Get(r.Context(), body.ConversationID)
+	if s.convErr(w, err, "conversation not found") || !s.requireThreadUse(w, r, c) {
 		return
 	}
 	p, err := s.conv.PutPointer(r.Context(), body.Workspace, conversations.Address{

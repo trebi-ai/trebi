@@ -6,13 +6,19 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"maps"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
+	"path"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -24,6 +30,7 @@ import (
 	"github.com/adrg/frontmatter"
 	"gopkg.in/yaml.v3"
 
+	"github.com/trebi-ai/trebi/internal/apps/records"
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/connectors/protocol"
 	"github.com/trebi-ai/trebi/internal/home"
@@ -51,6 +58,8 @@ type CheckReport struct {
 	Steps  []CheckResult `json:"steps"`
 	TookMS int64         `json:"took_ms"`
 	Reused bool          `json:"reused,omitempty"`
+	// Render is set when the render step ran.
+	Render *RenderReport `json:"render,omitempty"`
 }
 
 // CheckError is a check that failed. Report holds each step that ran.
@@ -66,17 +75,21 @@ type CheckOptions struct {
 	Parallel int
 	// Now is the clock of a check. Nil is time.Now.
 	Now func() time.Time
+	// Render runs the render step. Nil skips it.
+	Render *Renderer
 }
 
-// healthProber starts the service of an app for the health step, asks its health path, and stops the service. *Supervisor implements it.
+// healthProber starts the service of an app for the health step, asks its health path, calls while with its address and its database, and stops the service. *Supervisor implements it.
 type healthProber interface {
-	Probe(ctx context.Context, dir string, a App) ([]byte, error)
+	Probe(ctx context.Context, dir string, a App, seed string, while func(ctx context.Context, addr, db string) error) ([]byte, error)
 }
 
-// checkCommand is one step of the plan of a check: the step, and the arguments of uv. The bundle step and the health step run no command of uv.
+// checkCommand is one step of a plan: the step, and the arguments of the program of the runtime. The bundle step, the health step, and the render step have no arguments.
 type checkCommand struct {
 	step CheckStep
 	args []string
+	// compare is the bundle file that the output file of the command must equal, or empty.
+	compare string
 }
 
 // checkBundle is the bundle of one check: its folder, its files, the name of the app, and its manifest.
@@ -85,11 +98,31 @@ type checkBundle struct {
 	fsys fs.FS
 	name string
 	m    Manifest
+	run  CheckRun
+	// render is the state of the render step. It is nil when the step does not run.
+	render *renderRun
 }
 
-// Checker runs the check of an app version: the rules of the bundle files, then the commands of uv, then the health of a service. At most CheckOptions.Parallel checks run at one time. It keeps the keys of the checks that passed in this process.
+// renderRun holds the result of the render step. The health step runs it while the service runs.
+type renderRun struct {
+	db     string // the records of the check
+	result *CheckResult
+	report *RenderReport
+}
+
+// CheckRun holds the input of one check.
+type CheckRun struct {
+	// SeedDB is a copy of the data of the app that the check runs on; empty runs on no data.
+	SeedDB string
+	// ID is the artifact of the app; the render step shows a copy of its records. It is empty for a new app.
+	ID string
+	// Out is the folder of the screenshots. Empty skips the render step.
+	Out string
+}
+
+// Checker runs the check of an app version: the rules of the bundle files, then the commands of the runtime, then the health of a service. At most CheckOptions.Parallel checks run at one time. It keeps the keys of the checks that passed in this process.
 type Checker struct {
-	uv     *UV
+	tc     Toolchains
 	probe  healthProber
 	sem    chan struct{}
 	opts   CheckOptions
@@ -128,14 +161,16 @@ func (m *checkMemory) add(key string) {
 
 // The steps of a check, in the order of the check.
 const (
-	StepBundle CheckStep = "bundle"
-	StepLock   CheckStep = "lock"
-	StepSync   CheckStep = "sync"
-	StepFormat CheckStep = "format"
-	StepLint   CheckStep = "lint"
-	StepTypes  CheckStep = "types"
-	StepTests  CheckStep = "tests"
-	StepHealth CheckStep = "health"
+	StepRecords CheckStep = "records" // only with CheckRun.SeedDB
+	StepBundle  CheckStep = "bundle"
+	StepLock    CheckStep = "lock"
+	StepSync    CheckStep = "sync"
+	StepFormat  CheckStep = "format"
+	StepLint    CheckStep = "lint"
+	StepTypes   CheckStep = "types"
+	StepTests   CheckStep = "tests"
+	StepPage    CheckStep = "page"
+	StepHealth  CheckStep = "health"
 )
 
 // The results of one step of a check. A step that does not apply to an app is skip.
@@ -166,6 +201,8 @@ const (
 	projectFile   = "pyproject.toml"
 	// timeoutNote ends the message of a step that timed out.
 	timeoutNote = "This step did not end in time."
+	useLog      = "Use log from trebi-app, not print or console."
+	stalePage   = denoBundle + " is not the build of " + denoPage + ". Run `trebi app check --fix <dir>`, then save again."
 )
 
 var (
@@ -173,25 +210,18 @@ var (
 
 	// migrationName is the name of a file of migrations: three digits, an underscore, and a lower-case name.
 	migrationName = regexp.MustCompile(`^[0-9]{3}_[a-z0-9_]+\.sql$`)
+	sqlComment    = regexp.MustCompile(`--[^\n]*|/\*(?s:.*?)\*/`)
+	// printRule is the name of a lint rule that refuses print or console, in the output of a linter.
+	printRule = regexp.MustCompile(`no-console|\bT20[13]\b`)
+	// madeTable finds the name of each table that a SQL text makes. A temporary table is not one.
+	madeTable = regexp.MustCompile(`(?i)\bcreate\s+(?:virtual\s+)?table\s+(?:if\s+not\s+exists\s+)?(?:main\s*\.\s*)?["'\x60\[]?(\w+)`)
 )
 
-// checkCommands is the plan of a check: each step in its order.
-var checkCommands = []checkCommand{ //nolint:gochecknoglobals // the static plan of a check, never mutated
-	{StepBundle, nil},
-	{StepLock, []string{"lock", "--check"}},
-	{StepSync, []string{"sync", "--frozen"}},
-	{StepFormat, []string{"run", "--frozen", "ruff", "format", "--check"}},
-	{StepLint, []string{"run", "--frozen", "ruff", "check"}},
-	{StepTypes, []string{"run", "--frozen", "ty", "check"}},
-	{StepTests, []string{"run", "--frozen", "pytest", "-q"}},
-	{StepHealth, nil},
-}
-
-// NewChecker makes the checker. uv is the runtime of uv. probe starts the service for the health step, and nil skips the step.
-func NewChecker(uv *UV, probe healthProber, o CheckOptions) *Checker {
+// NewChecker makes the checker. tc holds the runtimes. probe starts the service for the health step, and nil skips the step.
+func NewChecker(tc Toolchains, probe healthProber, o CheckOptions) *Checker {
 	o = o.withDefaults()
 	return &Checker{
-		uv:    uv,
+		tc:    tc,
 		probe: probe,
 		sem:   make(chan struct{}, o.Parallel),
 		opts:  o,
@@ -199,35 +229,457 @@ func NewChecker(uv *UV, probe healthProber, o CheckOptions) *Checker {
 	}
 }
 
-// Check runs the check of the bundle in dir. name is the name of the app. The steps run in the order of the plan and stop at the first failure. A bundle with no tool, no service, and no pyproject.toml passes, and each step is skip. A check waits for a free slot of Parallel within Timeout. Errors: *CheckError (a step failed or timed out), the end of the context of the caller (or no free slot within Timeout), artifacts.ErrNoUV.
-func (c *Checker) Check(ctx context.Context, dir, name string, m Manifest) (CheckReport, error) {
+// Check runs the check of the bundle in dir. name is the name of the app. The steps run in the order of the plan of the runtime and stop at the first failure. A bundle with no tool, no service, and no pyproject.toml passes, and each step is skip; with a render step, its bundle step and its render step run. A check waits for a free slot of Parallel within Timeout. Errors: *CheckError (a step failed or timed out), the end of the context of the caller (or no free slot within Timeout), artifacts.ErrNoUV, artifacts.ErrNoDeno.
+func (c *Checker) Check(ctx context.Context, dir, name string, m Manifest, o CheckRun) (CheckReport, error) {
 	start := c.opts.Now()
 	report := CheckReport{Passed: true}
-	if _, err := os.Stat(dir); err != nil {
+	// Deno compares its permissions with resolved paths, and the temp folder of macOS is a link.
+	dir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
 		return report, err
 	}
-	b := checkBundle{dir: dir, fsys: os.DirFS(dir), name: name, m: m}
-	if !m.HasCode() {
-		if _, err := fs.Stat(b.fsys, projectFile); errors.Is(err, fs.ErrNotExist) {
-			return c.skipped(start), nil
+	b := c.bundle(dir, name, m, o)
+	if o.SeedDB != "" && m.HasRecords() {
+		r := c.recordsStep(ctx, b)
+		report.Steps = append(report.Steps, r)
+		if r.failed() {
+			report.Passed, report.TookMS = false, c.took(start)
+			return report, &CheckError{Report: report}
 		}
 	}
-	if c.uv == nil {
-		return report, artifacts.ErrNoUV
+	if !b.hasCode() && b.render == nil {
+		skipped := c.skipped(start, b)
+		skipped.Steps = append(report.Steps, skipped.Steps...)
+		return skipped, nil
 	}
 	caller := ctx
-	ctx, cancel := context.WithTimeout(ctx, c.opts.Timeout)
-	defer cancel()
-	select {
-	case c.sem <- struct{}{}:
-		defer func() { <-c.sem }()
-	case <-ctx.Done():
-		return report, ctx.Err()
+	var tc toolchain
+	var done func()
+	if b.hasCode() {
+		ctx, tc, done, err = c.open(ctx, m)
+	} else {
+		tc = m.planner()
+		ctx, done, err = c.slot(ctx)
 	}
-	for _, cmd := range checkCommands {
-		r, err := c.step(ctx, b, cmd)
+	if err != nil {
+		return report, err
+	}
+	defer done()
+	return c.steps(caller, ctx, start, tc, b, tc.checkPlan(b.fsys, dir, m), report)
+}
+
+// Fix formats the code of the bundle in dir and builds its page, in place. A failed command gives a fail result, and the next command runs. Errors: artifacts.ErrNoUV, artifacts.ErrNoDeno, a command that does not start, and the end of ctx.
+func (c *Checker) Fix(ctx context.Context, dir string, m Manifest) ([]CheckResult, error) {
+	b := checkBundle{dir: dir, fsys: os.DirFS(dir), m: m}
+	if !b.hasCode() {
+		return nil, nil
+	}
+	caller := ctx
+	ctx, tc, done, err := c.open(ctx, m)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	var out []CheckResult
+	for _, cmd := range tc.fixPlan(b.fsys, dir, m) {
+		r, err := c.commandStep(ctx, tc, b, cmd)
+		out = append(out, r)
+		if err := cmp.Or(caller.Err(), err); err != nil {
+			return out, err
+		}
+	}
+	return out, nil
+}
+
+// hasCode reports whether the bundle has code to check.
+func (b checkBundle) hasCode() bool {
+	if b.m.HasCode() {
+		return true
+	}
+	_, err := fs.Stat(b.fsys, projectFile)
+	return !errors.Is(err, fs.ErrNotExist)
+}
+
+// CheckSave runs the check of a save. When key is not empty and a check of the same key passed in this process, the code did not change: it runs the bundle step, and the render step with the start of the service that it needs, and sets Reused. Else it runs Check, and keeps key after a full pass. Errors: *CheckError, the errors of Check.
+func (c *Checker) CheckSave(ctx context.Context, dir, name string, m Manifest, key string, o CheckRun) (CheckReport, error) {
+	if key == "" || !c.memory.passed(key) {
+		report, err := c.Check(ctx, dir, name, m, o)
+		if err == nil && report.Passed {
+			c.memory.add(key)
+		}
+		return report, err
+	}
+	start := c.opts.Now()
+	report := CheckReport{Passed: true, Reused: true}
+	// Deno compares its permissions with resolved paths, and the temp folder of macOS is a link.
+	dir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return report, err
+	}
+	b := c.bundle(dir, name, m, o)
+	plan := []checkCommand{{step: StepBundle}}
+	caller, tc := ctx, m.planner()
+	if b.render != nil {
+		var done func()
+		if m.Service != nil {
+			plan = append(plan, checkCommand{step: StepHealth})
+			ctx, tc, done, err = c.open(ctx, m)
+		} else {
+			ctx, done, err = c.slot(ctx)
+		}
+		if err != nil {
+			return report, err
+		}
+		defer done()
+		plan = append(plan, checkCommand{step: StepRender})
+	}
+	return c.steps(caller, ctx, start, tc, b, plan, report)
+}
+
+// planner is the toolchain of m for its plan only. A plan reads no field of its toolchain.
+func (m Manifest) planner() toolchain {
+	if m.RuntimeKind() == RuntimeDeno {
+		return (*Deno)(nil)
+	}
+	return (*UV)(nil)
+}
+
+// codeKey is the key of the code of a bundle: sha256 in hex over the format tag "code/1", the app name, and the sum of each file that the code can read. For uv, it leaves out the files under WebRoot() that are not Python. It gives "" for nil sums, an empty WebRoot(), or a WebRoot() in or above src/, tests/, migrations/, or the skill folder.
+func (m Manifest) codeKey(name string, sums map[string]string) string {
+	root := m.WebRoot()
+	if sums == nil || root == "" {
+		return ""
+	}
+	skill := strings.TrimSuffix(cmp.Or(m.Skill, defaultSkill), "/") + "/"
+	for _, folder := range []string{srcFolder + "/", "tests/", migrationsDir + "/", skill} {
+		if strings.HasPrefix(root, folder) || strings.HasPrefix(folder, root) {
+			return ""
+		}
+	}
+	h := sha256.New()
+	h.Write([]byte("code/1\x00" + name))
+	// The check of Deno reads each page file, so each one is in the key.
+	python := m.RuntimeKind() != RuntimeDeno
+	for _, p := range slices.Sorted(maps.Keys(sums)) {
+		if python && strings.HasPrefix(p, root) && !strings.HasSuffix(p, ".py") &&
+			!strings.HasSuffix(p, ".pyi") && !strings.HasSuffix(p, ".ipynb") {
+			continue
+		}
+		h.Write([]byte("\x00" + p + "\x00" + sums[p]))
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// bundleStep is the static step: it reads the files of the bundle and runs no command. Each line of the output names the file of one failure.
+func (c *Checker) bundleStep(fsys fs.FS, name string, m Manifest) CheckResult {
+	start := c.opts.Now()
+	r := c.result(StepBundle, start)
+	rules := []func(fs.FS, string, Manifest) []string{skillLines, testLines, migrationLines, dependencyLines, moduleLines, warningLines, runtimePackageLines, colorLines}
+	if m.RuntimeKind() == RuntimeDeno {
+		rules = []func(fs.FS, string, Manifest) []string{skillLines, testLines, migrationLines, dependencyLines, moduleLines, denoConfigLines, denoReferenceLines, runtimePackageLines, colorLines}
+	}
+	var lines []string
+	for _, rule := range rules {
+		lines = append(lines, rule(fsys, name, m)...)
+	}
+	if len(lines) > 0 {
+		r.Status, r.Output = CheckFail, strings.Join(lines, "\n")
+	} else {
+		_, r.Output = runtimePackage(fsys, m) // a note of a pass
+	}
+	return r
+}
+
+// holds reports whether the bundle file has the bytes of the file at built.
+func (b checkBundle) holds(file, built string) bool {
+	want, err := os.ReadFile(built)
+	if err != nil {
+		return false
+	}
+	got, err := fs.ReadFile(b.fsys, file)
+	return err == nil && bytes.Equal(got, want)
+}
+
+// apiFault is a sentence that the person of a check reads as it is.
+type apiFault string
+
+func (f apiFault) Error() string { return string(f) }
+
+const errNoOperationsList apiFault = "The service does not list its operations. Use the route helper of trebi-app."
+
+// compareAPI fails when the routes that the service lists are not those of api.json.
+func (b checkBundle) compareAPI(ctx context.Context, addr string) error {
+	live, err := liveAPI(ctx, addr, b.name)
+	if err != nil {
+		return err
+	}
+	file, err := fs.ReadFile(b.fsys, apiFile)
+	if err != nil {
+		return apiFault(apiFile + " is missing. Run `trebi app spec <dir>`.")
+	}
+	want, err := CanonicalAPI(file)
+	if err != nil {
+		return fmt.Errorf("%s: %w", apiFile, err)
+	}
+	if got, err := CanonicalAPI(live); err == nil && bytes.Equal(got, want) {
+		return nil
+	}
+	msg := apiFile + " is not the same as the routes of the service. Run `trebi app spec <dir>`."
+	if ids := ChangedOperations(file, live); len(ids) > 0 {
+		msg += " Different: " + strings.Join(ids[:min(len(ids), nearOperations)], ", ")
+	}
+	return apiFault(msg)
+}
+
+// liveAPI reads the list of operations of the service of the app name on addr.
+func liveAPI(ctx context.Context, addr, name string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+appBase(name)+trebiFolder+"operations", nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("the list of operations of the service: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, errNoOperationsList
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxAPIBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("the list of operations of the service: %w", err)
+	}
+	if len(raw) > maxAPIBytes {
+		return nil, errors.New("the list of operations of the service is more than 256 KiB")
+	}
+	return raw, nil
+}
+
+// Spec starts the service of the bundle in dir and gives the text of api.json from its routes. Errors: ErrNoService, the faults of the list (*artifacts.InvalidError), the errors of the probe, artifacts.ErrNoUV, artifacts.ErrNoDeno.
+func (c *Checker) Spec(ctx context.Context, dir, name string, m Manifest) ([]byte, error) {
+	if m.Service == nil {
+		return nil, ErrNoService
+	}
+	ctx, _, done, err := c.open(ctx, m)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	ctx, cancel := context.WithTimeout(ctx, c.opts.HealthWait)
+	defer cancel()
+	var live []byte
+	if _, err := c.probe.Probe(ctx, dir, App{Name: name, Manifest: m}, "", func(ctx context.Context, addr, _ string) (err error) {
+		live, err = liveAPI(ctx, addr, name)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	if _, errs := ParseAPI(live); len(errs) > 0 {
+		return nil, &artifacts.InvalidError{Fields: errs}
+	}
+	canonical, err := CanonicalAPI(live)
+	if err != nil {
+		return nil, err
+	}
+	var out bytes.Buffer
+	if err := json.Indent(&out, canonical, "", "  "); err != nil {
+		return nil, err
+	}
+	out.WriteByte('\n')
+	return out.Bytes(), nil
+}
+
+// open gives the toolchain of m with its program ready, and a free slot of Parallel. The context has the limit of Timeout. done frees the slot.
+func (c *Checker) open(ctx context.Context, m Manifest) (context.Context, toolchain, func(), error) {
+	if m.RuntimeKind() == "" {
+		m.Runtime.UV = &UVRuntime{} // a page with pyproject.toml
+	}
+	tc, err := c.tc.For(m)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	ctx, done, err := c.slot(ctx)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if err := tc.Ready(ctx, true); err != nil {
+		done()
+		return nil, nil, nil, err
+	}
+	return ctx, tc, done, nil
+}
+
+// recordsStep checks that the tables of the data hold each type and field that the version names.
+func (c *Checker) recordsStep(ctx context.Context, b checkBundle) CheckResult {
+	start := c.opts.Now()
+	r := c.result(StepRecords, start)
+	applied, _, err := records.NewMigrator(nil).Applied(ctx, b.run.SeedDB) // a read uses no pool
+	if err != nil {
+		r.Status, r.Output = CheckFail, err.Error()
+	} else if misses := records.RestoreFits(applied, b.m.Records); len(misses) > 0 {
+		lines := make([]string, len(misses))
+		for i, miss := range misses {
+			lines[i] = miss.String()
+		}
+		r.Status, r.Output = CheckFail, strings.Join(lines, "\n")
+	}
+	r.TookMS = c.took(start)
+	return r
+}
+
+// step runs one step of the plan. The health step is skip when the app has no service or the checker has no prober, and each code step is skip for an app with no code. Errors: a command that does not start.
+func (c *Checker) step(ctx context.Context, tc toolchain, b checkBundle, cmd checkCommand) (CheckResult, error) {
+	skip := c.result(cmd.step, c.opts.Now())
+	skip.Status = CheckSkip
+	switch {
+	case cmd.step == StepBundle:
+		return c.bundleStep(b.fsys, b.name, b.m), nil
+	case cmd.step == StepRender:
+		switch {
+		case b.render == nil:
+			return skip, nil
+		case b.render.result != nil:
+			return *b.render.result, nil // it ran with the service
+		}
+		return c.renderStep(ctx, b, 0, b.render.db), nil
+	case !b.hasCode():
+		return skip, nil
+	case cmd.step == StepHealth:
+		if b.m.Service == nil || c.probe == nil {
+			return skip, nil
+		}
+		return c.health(ctx, tc, b), nil
+	default:
+		return c.commandStep(ctx, tc, b, cmd)
+	}
+}
+
+// commandStep runs one command of tc in the folder of b. A command that ends with an error gives fail, and a command that the limit of the check ends gives timeout. With compare, the command writes its output file to a temporary folder, and other bytes than the bundle file give fail. The result carries each failure of the command. Errors: a command that does not start.
+func (c *Checker) commandStep(ctx context.Context, tc toolchain, b checkBundle, cmd checkCommand) (CheckResult, error) {
+	start := c.opts.Now()
+	r := c.result(cmd.step, start)
+	r.Command = tc.Name() + " " + strings.Join(cmd.args, " ")
+	args, built := cmd.args, ""
+	if cmd.compare != "" {
+		tmp, err := os.MkdirTemp("", "trebi-app-build-")
+		if err != nil {
+			return r, err
+		}
+		defer func() { _ = os.RemoveAll(tmp) }() // a temporary folder
+		built = filepath.Join(tmp, path.Base(cmd.compare))
+		args = append(slices.Clone(args), "-o", built)
+	}
+	run, err := tc.Command(b.dir, c.env(b.m.python()), args...)
+	if err != nil {
+		return r, err
+	}
+	out, err := run.Run(ctx, checkOutput)
+	r.Output, r.TookMS = strings.TrimSpace(string(out)), c.took(start)
+	if err == nil {
+		if built != "" && !b.holds(cmd.compare, built) {
+			r.Status, r.Output = CheckFail, stalePage
+		}
+		return r, nil
+	}
+	var exit *exec.ExitError
+	switch {
+	case ctx.Err() != nil:
+		r.Status, r.ExitCode = CheckTimeout, killed
+	case errors.As(err, &exit):
+		r.Status, r.ExitCode = CheckFail, exit.ExitCode()
+	default:
+		r.Status = CheckFail
+		r.Output = cmp.Or(r.Output, err.Error()) // the command did not start
+	}
+	if cmd.step == StepLint && r.Status == CheckFail && printRule.MatchString(r.Output) {
+		r.Output = useLog + "\n" + r.Output
+	}
+	return r, nil
+}
+
+// health is the health step: the prober starts the service, asks its health path, and stops the service. With a render step, the render runs while the service runs, with no limit of HealthWait. A service that crashes gives fail, and the end of HealthWait gives timeout. The result carries the failure: the step gives no error.
+func (c *Checker) health(ctx context.Context, tc toolchain, b checkBundle) CheckResult {
+	start := c.opts.Now()
+	r := c.result(StepHealth, start)
+	a := App{Name: b.name, Manifest: b.m}
+	// The probe makes the folders, so the command shows their place only.
+	r.Command = tc.Name() + " " + strings.Join(tc.ServeArgs(b.dir, a, Grant{Bundle: b.dir, Data: "<data>", Tmp: "<tmp>"}), " ")
+	hctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	limit := time.AfterFunc(c.opts.HealthWait, func() { cancel(context.DeadlineExceeded) })
+	defer limit.Stop()
+	seed := b.run.SeedDB
+	if b.render != nil {
+		seed = cmp.Or(seed, b.render.db)
+	}
+	healthy := int64(-1)
+	var fault error
+	out, err := c.probe.Probe(hctx, b.dir, a, seed, func(hctx context.Context, addr, db string) error {
+		if fault = b.compareAPI(hctx, addr); fault != nil || b.render == nil {
+			return fault
+		}
+		limit.Stop() // the render has the limit of the check only
+		healthy = c.took(start)
+		_, p, err := net.SplitHostPort(addr)
+		if err != nil {
+			return err
+		}
+		port, err := strconv.Atoi(p)
+		if err != nil {
+			return err
+		}
+		if !b.m.HasRecords() {
+			db = ""
+		}
+		res := c.renderStep(ctx, b, port, db)
+		b.render.result = &res
+		return nil
+	})
+	r.Output, r.TookMS = strings.TrimSpace(string(out)), c.took(start)
+	if healthy >= 0 {
+		r.TookMS = healthy
+	}
+	switch {
+	case fault != nil:
+		r.Status, r.Output = CheckFail, strings.TrimSpace(fault.Error()+"\n"+r.Output)
+	case err == nil:
+	case errors.Is(context.Cause(hctx), context.DeadlineExceeded):
+		r.Status, r.ExitCode = CheckTimeout, killed
+	default:
+		r.Status = CheckFail
+	}
+	return r
+}
+
+// bundle is the input of one check of the bundle in dir.
+func (c *Checker) bundle(dir, name string, m Manifest, o CheckRun) checkBundle {
+	b := checkBundle{dir: dir, fsys: os.DirFS(dir), name: name, m: m, run: o}
+	if c.opts.Render != nil && o.Out != "" {
+		b.render = &renderRun{}
+	}
+	return b
+}
+
+// steps runs the plan and adds its results to report. It stops at the first failure.
+func (c *Checker) steps(caller, ctx context.Context, start time.Time, tc toolchain, b checkBundle, plan []checkCommand, report CheckReport) (CheckReport, error) {
+	if b.render != nil && b.m.HasRecords() {
+		tmp, err := os.MkdirTemp("", "trebi-app-render-")
+		if err != nil {
+			return report, err
+		}
+		defer func() { _ = os.RemoveAll(tmp) }() // a temporary folder
+		// Data that the check cannot copy leaves the pages with no records, and their errors say so.
+		if b.render.db, err = checkData(ctx, b.run.ID, b.name, b.m, tmp); err != nil {
+			c.log.WarnContext(ctx, "app render data", "name", b.name, "err", err)
+		}
+	}
+	for _, cmd := range plan {
+		r, err := c.step(ctx, tc, b, cmd)
 		report.Steps = append(report.Steps, r)
-		c.log.DebugContext(ctx, "app check step", "name", name, "step", r.Step, "status", r.Status, "took_ms", r.TookMS)
+		if cmd.step == StepRender && b.render != nil {
+			report.Render = b.render.report
+		}
+		c.log.DebugContext(ctx, "app check step", "name", b.name, "step", r.Step, "status", r.Status, "took_ms", r.TookMS)
 		if err := caller.Err(); err != nil {
 			return report, err // the caller ended the check
 		}
@@ -244,138 +696,41 @@ func (c *Checker) Check(ctx context.Context, dir, name string, m Manifest) (Chec
 	return report, nil
 }
 
-// CheckSave runs the check of a save. When key is not empty and a check of the same key passed in this process, it runs only the bundle step and sets Reused. Else it runs Check, and keeps key after a full pass. Errors: *CheckError, the errors of Check.
-func (c *Checker) CheckSave(ctx context.Context, dir, name string, m Manifest, key string) (CheckReport, error) {
-	if key == "" || !c.memory.passed(key) {
-		report, err := c.Check(ctx, dir, name, m)
-		if err == nil && report.Passed {
-			c.memory.add(key)
-		}
-		return report, err
+// slot waits for a free slot of Parallel. The context has the limit of Timeout. done frees the slot.
+func (c *Checker) slot(ctx context.Context) (context.Context, func(), error) {
+	ctx, cancel := context.WithTimeout(ctx, c.opts.Timeout)
+	select {
+	case c.sem <- struct{}{}:
+	case <-ctx.Done():
+		cancel()
+		return nil, nil, ctx.Err()
 	}
+	return ctx, func() {
+		<-c.sem
+		cancel()
+	}, nil
+}
+
+// renderStep opens the pages of the bundle. port is the port of the running service, or 0.
+func (c *Checker) renderStep(ctx context.Context, b checkBundle, port int, db string) CheckResult {
 	start := c.opts.Now()
-	report := CheckReport{Passed: true, Reused: true}
-	if _, err := os.Stat(dir); err != nil {
-		return report, err
-	}
-	b := checkBundle{dir: dir, fsys: os.DirFS(dir), name: name, m: m}
-	r := c.bundleStep(b.fsys, b.name, b.m)
-	report.Steps = []CheckResult{r}
-	c.log.DebugContext(ctx, "app check step", "name", name, "step", r.Step, "status", r.Status, "took_ms", r.TookMS)
-	report.TookMS = c.took(start)
-	if err := ctx.Err(); err != nil {
-		return report, err
-	}
-	if r.failed() {
-		report.Passed = false
-		return report, &CheckError{Report: report}
-	}
-	return report, nil
-}
-
-// codeKey is the key of the code of a bundle: sha256 in hex over the format tag "code/1", the app name, and the sum of each file that the code can read. It leaves out the files under WebRoot() that are not Python. It gives "" for nil sums, an empty WebRoot(), or a WebRoot() in or above src/, tests/, migrations/, or the skill folder.
-func (m Manifest) codeKey(name string, sums map[string]string) string {
-	root := m.WebRoot()
-	if sums == nil || root == "" {
-		return ""
-	}
-	skill := strings.TrimSuffix(cmp.Or(m.Skill, defaultSkill), "/") + "/"
-	for _, folder := range []string{srcFolder + "/", "tests/", migrationsDir + "/", skill} {
-		if strings.HasPrefix(root, folder) || strings.HasPrefix(folder, root) {
-			return ""
-		}
-	}
-	h := sha256.New()
-	h.Write([]byte("code/1\x00" + name))
-	for _, p := range slices.Sorted(maps.Keys(sums)) {
-		if strings.HasPrefix(p, root) && !strings.HasSuffix(p, ".py") &&
-			!strings.HasSuffix(p, ".pyi") && !strings.HasSuffix(p, ".ipynb") {
-			continue
-		}
-		h.Write([]byte("\x00" + p + "\x00" + sums[p]))
-	}
-	return hex.EncodeToString(h.Sum(nil))
-}
-
-// step runs one step of the plan. The health step is skip when the app has no service or the checker has no prober. Errors: artifacts.ErrNoUV, and a command that does not start.
-func (c *Checker) step(ctx context.Context, b checkBundle, cmd checkCommand) (CheckResult, error) {
-	switch cmd.step {
-	case StepBundle:
-		return c.bundleStep(b.fsys, b.name, b.m), nil
-	case StepHealth:
-		if b.m.Service == nil || c.probe == nil {
-			r := c.result(StepHealth, c.opts.Now())
-			r.Status = CheckSkip
-			return r, nil
-		}
-		return c.health(ctx, b.dir, b.name, b.m), nil
+	r := c.result(StepRender, start)
+	rep, err := c.opts.Render.Render(ctx, b.dir, App{ArtifactID: b.run.ID, Name: b.name, Manifest: b.m}, port, db, b.run.Out)
+	r.TookMS = c.took(start)
+	switch {
+	case ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded):
+		r.Status, r.ExitCode = CheckTimeout, killed
+	case err != nil:
+		r.Status, r.Output = CheckFail, err.Error()
 	default:
-		return c.commandStep(ctx, b, cmd)
-	}
-}
-
-// bundleStep is the static step: it reads the files of the bundle and runs no command. Each line of the output names the file of one failure.
-func (c *Checker) bundleStep(fsys fs.FS, name string, m Manifest) CheckResult {
-	start := c.opts.Now()
-	r := c.result(StepBundle, start)
-	rules := []func(fs.FS, string, Manifest) []string{skillLines, testLines, migrationLines, dependencyLines, moduleLines, warningLines}
-	var lines []string
-	for _, rule := range rules {
-		lines = append(lines, rule(fsys, name, m)...)
-	}
-	if len(lines) > 0 {
-		r.Status, r.Output = CheckFail, strings.Join(lines, "\n")
+		b.render.report = &rep
+		out := strings.Join(rep.Lines(), "\n")
+		r.Status, r.Output = rep.Status, out[:min(len(out), checkOutput)]
 	}
 	return r
 }
 
-// commandStep runs one command of uv in the folder of b, with the Python of its app. A command that ends with an error gives fail, and a command that the limit of the check ends gives timeout. The result carries each failure of the command. Errors: artifacts.ErrNoUV, and a command that does not start.
-func (c *Checker) commandStep(ctx context.Context, b checkBundle, cmd checkCommand) (CheckResult, error) {
-	start := c.opts.Now()
-	r := c.result(cmd.step, start)
-	r.Command = "uv " + strings.Join(cmd.args, " ")
-	run, err := c.uv.Command(b.dir, c.env(b.m.python()), cmd.args...)
-	if err != nil {
-		return r, err
-	}
-	out, err := run.Run(ctx, checkOutput)
-	r.Output, r.TookMS = strings.TrimSpace(string(out)), c.took(start)
-	if err == nil {
-		return r, nil
-	}
-	var exit *exec.ExitError
-	switch {
-	case ctx.Err() != nil:
-		r.Status, r.ExitCode = CheckTimeout, killed
-	case errors.As(err, &exit):
-		r.Status, r.ExitCode = CheckFail, exit.ExitCode()
-	default:
-		r.Status = CheckFail
-		r.Output = cmp.Or(r.Output, err.Error()) // the command did not start
-	}
-	return r, nil
-}
-
-// health is the health step: the prober starts the service, asks its health path, and stops the service. A service that crashes gives fail, and the end of HealthWait gives timeout. The result carries the failure: the step gives no error.
-func (c *Checker) health(ctx context.Context, dir, name string, m Manifest) CheckResult {
-	start := c.opts.Now()
-	r := c.result(StepHealth, start)
-	r.Command = "uv run --frozen " + m.Service.Script
-	hctx, cancel := context.WithTimeout(ctx, c.opts.HealthWait)
-	defer cancel()
-	out, err := c.probe.Probe(hctx, dir, App{Name: name, Manifest: m})
-	r.Output, r.TookMS = strings.TrimSpace(string(out)), c.took(start)
-	switch {
-	case err == nil:
-	case errors.Is(err, context.DeadlineExceeded):
-		r.Status, r.ExitCode = CheckTimeout, killed
-	default:
-		r.Status = CheckFail
-	}
-	return r
-}
-
-// env is the environment of each command of a check: the base environment of a connector process, the PATH of this process, the cache folder of the tools, and UV_PYTHON when python is not empty. UV_PYTHON is the Python of the app, because UV_NO_CONFIG stops uv from reading .python-version. UV.Env adds the variables of uv. The environment holds no secret and no address of the daemon.
+// env is the environment of each command of a check: the base environment of a connector process, the PATH of this process, the cache folder of the tools, and UV_PYTHON when python is not empty. UV_PYTHON is the Python of the app, because UV_NO_CONFIG stops uv from reading .python-version. The toolchain adds its own variables. The environment holds no secret and no address of the daemon.
 func (c *Checker) env(python string) []string {
 	env := append(protocol.BaseEnv(os.Environ()), "PATH="+os.Getenv("PATH"), "XDG_CACHE_HOME="+home.AppsCacheDir())
 	if python != "" {
@@ -390,9 +745,9 @@ func (c *Checker) result(step CheckStep, start time.Time) CheckResult {
 }
 
 // skipped is the report of a bundle with no code to check: the check passes, and each step is skip.
-func (c *Checker) skipped(start time.Time) CheckReport {
-	report := CheckReport{Passed: true, Steps: make([]CheckResult, 0, len(checkCommands))}
-	for _, cmd := range checkCommands {
+func (c *Checker) skipped(start time.Time, b checkBundle) CheckReport {
+	report := CheckReport{Passed: true}
+	for _, cmd := range b.m.planner().checkPlan(b.fsys, b.dir, b.m) {
 		report.Steps = append(report.Steps, CheckResult{Step: cmd.step, Status: CheckSkip})
 	}
 	report.TookMS = c.took(start)
@@ -412,6 +767,18 @@ func (r CheckReport) Failed() (CheckResult, bool) {
 		}
 	}
 	return CheckResult{}, false
+}
+
+// logLine is the line of the check of a save in the log of the app. err is the error of the check.
+func (r CheckReport) logLine(err error) LogLine {
+	if err == nil {
+		return LogLine{Level: LogInfo, Event: "check.pass", Msg: "The check passed."}
+	}
+	x := LogLine{Level: LogError, Event: "check.fail", Msg: err.Error()}
+	if failed, ok := r.Failed(); ok {
+		x.Err, x.Fields = failed.message(), map[string]any{"step": failed.Step}
+	}
+	return x
 }
 
 // Error is one line: the step that failed, and the first line of its output.
@@ -564,19 +931,26 @@ func renameSkill(raw []byte, from, to string) ([]byte, bool) {
 }
 
 // testLines requires a test file in tests: an app with code has a test.
-func testLines(fsys fs.FS, _ string, _ Manifest) []string {
-	tests, err := fs.Glob(fsys, testsGlob)
+func testLines(fsys fs.FS, _ string, m Manifest) []string {
+	if !(checkBundle{fsys: fsys, m: m}).hasCode() {
+		return nil // the render step checks a bundle with no code
+	}
+	glob := testsGlob
+	if m.RuntimeKind() == RuntimeDeno {
+		glob = denoTests
+	}
+	tests, err := fs.Glob(fsys, glob)
 	if err != nil {
-		return []string{testsGlob + ": " + err.Error()}
+		return []string{glob + ": " + err.Error()}
 	}
 	if len(tests) == 0 {
-		return []string{testsGlob + ": the bundle has no test; an app with code has one"}
+		return []string{glob + ": the bundle has no test; an app with code has one"}
 	}
 	return nil
 }
 
-// migrationLines requires each file of migrations to have the name of a migration, and the numbers to run 001, 002, 003, with no gap.
-func migrationLines(fsys fs.FS, _ string, _ Manifest) []string {
+// migrationLines requires each file of migrations to have the name of a migration, and the numbers to run 001, 002, 003, with no gap. A file must not make the table of a record type.
+func migrationLines(fsys fs.FS, _ string, m Manifest) []string {
 	entries, err := fs.ReadDir(fsys, migrationsDir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -597,22 +971,39 @@ func migrationLines(fsys fs.FS, _ string, _ Manifest) []string {
 			lines = append(lines, fmt.Sprintf("%s: its number is not %03d; the migrations run 001, 002, 003, with no gap", p, want))
 		}
 		want = n + 1
+		raw, err := fs.ReadFile(fsys, p)
+		if err != nil {
+			lines = append(lines, p+": "+err.Error())
+			continue
+		}
+		for _, made := range madeTable.FindAllSubmatch(sqlComment.ReplaceAll(raw, []byte(" ")), -1) {
+			table := strings.ToLower(string(made[1])) // SQLite ignores the case of a name
+			if _, ok := m.Records.Type(table); ok {
+				lines = append(lines, fmt.Sprintf("%s: this app makes its own table %s, which a record type also names", p, table))
+			}
+		}
 	}
 	return lines
 }
 
-// dependencyLines refuses the dependency files that uv does not read. pyproject.toml and uv.lock hold each dependency of an app.
-func dependencyLines(fsys fs.FS, _ string, _ Manifest) []string {
+// dependencyLines refuses the dependency files that the runtime does not read. For Deno, denoBundleLines refuses package.json.
+func dependencyLines(fsys fs.FS, _ string, m Manifest) []string {
+	deno := m.RuntimeKind() == RuntimeDeno
+	holds := projectFile + " and uv.lock hold"
+	if deno {
+		holds = denoConfig + " holds"
+	}
 	entries, err := fs.ReadDir(fsys, ".")
 	if err != nil {
 		return []string{".: " + err.Error()}
 	}
 	var lines []string
 	for _, e := range entries {
-		if e.IsDir() || !otherDependency(e.Name()) {
+		python := deno && (e.Name() == projectFile || e.Name() == "uv.lock")
+		if e.IsDir() || !python && !otherDependency(e.Name()) {
 			continue
 		}
-		lines = append(lines, e.Name()+": is not admitted; pyproject.toml and uv.lock hold each dependency of an app")
+		lines = append(lines, e.Name()+": is not admitted; "+holds+" each dependency of an app")
 	}
 	return lines
 }
@@ -623,14 +1014,18 @@ func otherDependency(name string) bool {
 		(strings.HasPrefix(name, "requirements") && strings.HasSuffix(name, ".txt"))
 }
 
-// moduleLines refuses a module of src with a name that says nothing: utils.py or helpers.py.
-func moduleLines(fsys fs.FS, _ string, _ Manifest) []string {
+// moduleLines refuses a module of src with a name that says nothing: utils or helpers.
+func moduleLines(fsys fs.FS, _ string, m Manifest) []string {
+	ext := ".py"
+	if m.RuntimeKind() == RuntimeDeno {
+		ext = ".ts"
+	}
 	var lines []string
 	err := fs.WalkDir(fsys, srcFolder, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if !d.IsDir() && (d.Name() == "utils.py" || d.Name() == "helpers.py") {
+		if !d.IsDir() && (d.Name() == "utils"+ext || d.Name() == "helpers"+ext) {
 			lines = append(lines, p+": the name is not admitted; the name of a module says what the module holds")
 		}
 		return nil

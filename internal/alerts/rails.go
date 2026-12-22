@@ -331,10 +331,14 @@ func (s *Service) sendRailStep(ctx context.Context, b *railBook, it InboxItem, n
 // pushStep sends an app step: one push to the cloud phones of the person.
 // The summary is the item title only: no job input, no output, and no
 // secret. quiet sends a push with no sound. The cloud takes a push for an
-// approval or a request item only, so another item is in the Inbox of the
-// app and the step gives errNoStep.
+// approval or a request item only, so a notice of an app goes as a request.
+// Another item is in the Inbox of the app and the step gives errNoStep.
 func (s *Service) pushStep(ctx context.Context, b *railBook, it InboxItem, name string, quiet bool) error {
-	if it.Kind != InboxApproval && it.Kind != InboxRequest {
+	kind := it.Kind
+	if it.AlertKind == string(KindAppNotice) {
+		kind = InboxRequest
+	}
+	if kind != InboxApproval && kind != InboxRequest {
 		return fmt.Errorf("%w: the app takes a push for an approval or a request item only", errNoStep)
 	}
 	clients := b.clients(ctx, name)
@@ -345,7 +349,7 @@ func (s *Service) pushStep(ctx context.Context, b *railBook, it InboxItem, name 
 		return fmt.Errorf("%w: no phone of %s has a cloud client id", errNoStep, name)
 	}
 	err := s.opts.Push.SendAlert(ctx, cloudlink.Alert{
-		Cursor: s.pushCursor(ctx, it.ID), Kind: string(it.Kind), Summary: it.Title, MessageID: it.ID, Clients: clients, Silent: quiet,
+		Cursor: s.pushCursor(ctx, it.ID), Kind: string(kind), Summary: it.Title, MessageID: it.ID, Clients: clients, Silent: quiet,
 	})
 	if err != nil {
 		return fmt.Errorf("push to %s: %w", name, err)

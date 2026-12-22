@@ -134,16 +134,20 @@ func TestScopeHidesConnection(t *testing.T) {
 	}
 }
 
-// TestScopeWebhookWorkspace proves a hosted webhook fires only the triggers
-// of the workspace of its hook.
-func TestScopeWebhookWorkspace(t *testing.T) {
-	s := newScopeStack(t, "webhook")
-	ctx := context.Background()
-	if _, err := s.svc.InjectNative(ctx, "webhook", map[string]any{"workspace_id": s.a.ID}, connectors.NativeMeta{SourceID: "f1"}); err != nil {
-		t.Fatal(err)
-	}
-	if a, b := s.queued(t, s.a.ID), s.queued(t, s.b.ID); a != 1 || b != 0 {
-		t.Fatalf("queued a=%d b=%d", a, b)
+// TestScopeNativeWorkspace proves a hosted webhook and an app event fire only
+// the triggers of the workspace in their payload.
+func TestScopeNativeWorkspace(t *testing.T) {
+	for _, name := range []string{connectors.NativeWebhook, connectors.NativeApp} {
+		t.Run(name, func(t *testing.T) {
+			s := newScopeStack(t, name)
+			ctx := context.Background()
+			if _, err := s.svc.InjectNative(ctx, name, map[string]any{"workspace_id": s.a.ID}, connectors.NativeMeta{SourceID: "f1"}); err != nil {
+				t.Fatal(err)
+			}
+			if a, b := s.queued(t, s.a.ID), s.queued(t, s.b.ID); a != 1 || b != 0 {
+				t.Fatalf("queued a=%d b=%d", a, b)
+			}
+		})
 	}
 }
 

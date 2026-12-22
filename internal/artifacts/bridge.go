@@ -55,13 +55,15 @@ const (
 	CapAssets     = core.CapAssets
 	CapComments   = core.CapComments
 	CapUser       = core.CapUser
+	CapChat       = core.CapChat
+	CapLog        = core.CapLog
 )
 
 // bridgeCaps lists the capabilities that the daemon or the host answers, in
 // the order of the Ready frame.
 //
 //nolint:gochecknoglobals // static table, never mutated
-var bridgeCaps = []Capability{CapData, CapConnectors, CapDB, CapAsk, CapDownloads, CapAssets, CapComments, CapUser}
+var bridgeCaps = []Capability{CapData, CapConnectors, CapDB, CapAsk, CapDownloads, CapAssets, CapComments, CapUser, CapChat}
 
 // Event names. The daemon side or the host sends dataset.changed,
 // access.changed, theme, params, comments.changed, snapshot, canvas.play, and
@@ -109,6 +111,7 @@ const (
 	CodeConflict       = core.CodeConflict
 	// CodeNotPicked: the owner did not pick this write for a guest viewer.
 	CodeNotPicked = core.CodeNotPicked
+	CodeInUse     = core.CodeInUse
 )
 
 // ErrorCodes lists every error code of the protocol.
@@ -299,6 +302,7 @@ const (
 	dbWritesPerMinute = 120
 	assetsPerMinute   = 20
 	commentsPerMinute = 30
+	logLinesPerMinute = 60 // for each viewer of an app
 	sendsPerMinute    = 10
 	denyLimit         = 3 // denials within denyWindow that stop the writes for denyOff
 	denyWindow        = 10 * time.Minute
@@ -318,6 +322,14 @@ type limiter struct {
 	mu   sync.Mutex
 	hits map[string][]time.Time
 	off  map[string]time.Time
+}
+
+// Limiter is the sliding window count for a caller outside this package.
+type Limiter struct{ l limiter }
+
+// Allow records a call of key when fewer than n calls came within per. Else it returns a *RateLimitError.
+func (l *Limiter) Allow(key string, n int, per time.Duration) error {
+	return l.l.allow(key, time.Now(), rate{n, per})
 }
 
 // allow records a call of key when every rule has room. Else it returns a
@@ -455,6 +467,30 @@ type Bridge struct {
 	share  *Share       // the share of a share bridge: its handlers apply its rules
 	p      *page        // the page of this request, once loaded
 	viewer *AppViewer   // the person who opens a page of an app on the app address
+	chats  Chatter      // nil: chat is unavailable
+	logs   PageLogger   // nil: log is unavailable
+}
+
+// Chatter answers the chat calls of a page of an app. It owns the rules of the viewers.
+type Chatter interface {
+	Call(ctx context.Context, p AppPage, method string, args json.RawMessage) (any, error)
+}
+
+// WithChat sets the chats of the apps.
+func (b *Bridge) WithChat(c Chatter) *Bridge {
+	b.chats = c
+	return b
+}
+
+// PageLogger writes a line of a page of an app to the log of the app.
+type PageLogger interface {
+	WritePage(ctx context.Context, artifactID, viewer string, line core.PageLogLine) error
+}
+
+// WithLog sets the log of the apps.
+func (b *Bridge) WithLog(l PageLogger) *Bridge {
+	b.logs = l
+	return b
 }
 
 // Bridge returns a bridge over ops. m answers the ask capability.
@@ -489,6 +525,11 @@ func (b *Bridge) Hello(ctx context.Context, artifactID string, c BridgeCall) (Re
 	if !slices.Contains(p.declared(), CapDownloads) {
 		ready.Capabilities = slices.DeleteFunc(ready.Capabilities, func(c Capability) bool { return c == CapDownloads })
 	}
+	// The module reads the viewer of the cap, which does not name a person.
+	if b.viewer != nil && b.viewer.Person != "" {
+		p.app = b.viewer
+		ready.Viewer = p.viewer()
+	}
 	return ready, nil
 }
 
@@ -514,16 +555,29 @@ func (b *Bridge) Call(ctx context.Context, artifactID string, c BridgeCall) (Res
 	return module.Call(ctx, c.Cap, *c.Request)
 }
 
-// AppViewer is the person who opens a page of an app on the app address. An
-// empty Login is the owner on this machine. Else the person is of the private
-// network: Login is the login that the network sends, and Name is the name
-// that it sends, or "".
+// AppViewer is the person who opens a page of an app on the app address. The
+// zero value is the owner on this machine. Login is the login that the private
+// network sends, and Name is the name that it sends, or "". Person is the Trebi
+// person, or "" for a guest. Role is admin, member, or guest.
 type AppViewer struct {
-	Login, Name string
+	Login, Name, Person, Role string
+	Guest, ReadOnly, Phone    bool
 }
 
-// network reports whether v is a person of the private network.
-func (v *AppViewer) network() bool { return v != nil && v.Login != "" }
+// ID is the viewer id of v: tailnet:<login>, person:<name> for a phone, or ""
+// for the owner.
+func (v AppViewer) ID() string {
+	switch {
+	case v.Login != "":
+		return core.NetworkViewer(v.Login)
+	case v.Phone:
+		return "person:" + v.Person
+	}
+	return ""
+}
+
+// Network reports whether v is a person of the private network or of a phone.
+func (v *AppViewer) Network() bool { return v != nil && (v.Login != "" || v.Phone) }
 
 // AppPage is a page of an app on the app address: the version that the
 // listener serves, and the person who opens it.
@@ -603,6 +657,62 @@ func (b *Bridge) Confirm(ctx context.Context, artifactID string, c ConfirmCall) 
 	return respond(pc.requestID, res)
 }
 
+// chat is the chat capability. Only a page on the app address has it.
+func (b *Bridge) chat(ctx context.Context, p page, req *Request) (any, error) {
+	if b.viewer == nil {
+		return nil, &NotDeclaredError{Capability: string(CapChat)}
+	}
+	if b.chats == nil {
+		return nil, ErrUnavailable
+	}
+	return b.chats.Call(ctx, AppPage{ArtifactID: p.a.ID, N: p.cap.N, Viewer: *b.viewer}, req.Method, req.Args)
+}
+
+// log is the log capability. Only a page on the app address has it. A viewer
+// over the limit loses the lines, and the log gets one log.dropped line a minute.
+func (b *Bridge) log(ctx context.Context, p page, req *Request) (any, error) {
+	if b.viewer == nil {
+		return nil, &NotDeclaredError{Capability: string(CapLog)}
+	}
+	if b.logs == nil {
+		return nil, ErrUnavailable
+	}
+	if req.Method != core.LogWrite {
+		return nil, invalid("method", "log has no method %q", req.Method)
+	}
+	var args core.LogWriteArgs
+	if err := decodeArgs(req.Args, &args); err != nil {
+		return nil, err
+	}
+	if err := args.Check(); err != nil {
+		return nil, err
+	}
+	viewer := cmp.Or(b.viewer.ID(), "owner")
+	key, now := p.a.ID+"|log|"+viewer, b.svc.now()
+	n := 0
+	var full error
+	for _, line := range args.Lines {
+		if full = b.svc.lim.allow(key, now, rate{logLinesPerMinute, time.Minute}); full != nil {
+			break
+		}
+		if err := b.logs.WritePage(ctx, p.a.ID, viewer, line); err != nil {
+			return nil, err
+		}
+		n++
+	}
+	if full != nil && b.svc.lim.allow(key+"|dropped", now, rate{1, time.Minute}) == nil {
+		dropped := core.PageLogLine{Level: "warn", Event: "log.dropped", Msg: "The page wrote too many lines.",
+			Fields: json.RawMessage(fmt.Sprintf(`{"count":%d}`, len(args.Lines)-n))}
+		if err := b.logs.WritePage(ctx, p.a.ID, viewer, dropped); err != nil {
+			return nil, err
+		}
+	}
+	if full != nil && n == 0 {
+		return nil, full
+	}
+	return core.LogWriteResult{Accepted: n}, nil
+}
+
 // appPageCap mints the cap of a page of an app for p and keeps its viewer on
 // the bridge. The cap never leaves the daemon: the person comes from the
 // request, and not from the page. A person of the private network is the
@@ -611,13 +721,9 @@ func (b *Bridge) appPageCap(p AppPage) (string, error) {
 	if b.svc.linker == nil {
 		return "", ErrUnavailable
 	}
-	var viewer string
-	if p.Viewer.Login != "" {
-		viewer = core.NetworkViewer(p.Viewer.Login)
-	}
 	now := time.Now() // the linker checks the expiry against the clock of the system
 	b.viewer = &p.Viewer
-	return b.svc.linker.Mint(Cap{ArtifactID: p.ArtifactID, N: p.N, Viewer: viewer, Expires: now.Add(appCapTTL)}), nil
+	return b.svc.linker.Mint(Cap{ArtifactID: p.ArtifactID, N: p.N, Viewer: p.Viewer.ID(), Expires: now.Add(appCapTTL)}), nil
 }
 
 // page is what a content link, a share, or an app address opens: the
@@ -627,14 +733,23 @@ type page struct {
 	a        Artifact
 	cap      Cap
 	manifest Manifest
-	share    *Share // set for a viewer of a hosted share
+	share    *Share     // set for a viewer of a hosted share
+	app      *AppViewer // set for a page of an app on the app address
 }
 
-// viewer is the owner, the viewers of a hosted share as one viewer, or a
-// person of the private network as the viewer tailnet:<login>.
+// viewer is the owner, the viewers of a hosted share as one viewer, the person
+// of a page of an app as person:<name>, or a guest of the private network as
+// tailnet:<login>.
 func (p page) viewer() Viewer {
 	if p.share != nil {
 		return Viewer{Kind: "share", ID: shareViewer(p.share.ID)}
+	}
+	if v := p.app; v != nil && v.Person != "" {
+		kind := "owner"
+		if v.Network() {
+			kind = core.ViewerNetwork
+		}
+		return Viewer{Kind: kind, ID: "person:" + v.Person}
 	}
 	if _, ok := p.cap.Network(); ok {
 		return Viewer{Kind: core.ViewerNetwork, ID: p.cap.Viewer}
@@ -661,8 +776,11 @@ func (p page) declared() []Capability {
 // checkNetwork applies the rules of a viewer of the private network to a
 // request, as the rules of a share viewer with no picked action: no ask, and
 // no write of a connection. A read of a connection passes, and db passes in
-// both scopes.
+// both scopes. A read-only viewer writes nothing.
 func (p page) checkNetwork(req *Request) error {
+	if p.app != nil && p.app.ReadOnly && writes(req) {
+		return fmt.Errorf("%w: you can only read the data of this app", ErrNotAllowed)
+	}
 	switch req.Capability {
 	case CapAsk:
 		return fmt.Errorf("%w: ask is off for a viewer on the private network", ErrNotAllowed)
@@ -678,6 +796,17 @@ func (p page) checkNetwork(req *Request) error {
 		}
 	}
 	return nil
+}
+
+// writes reports whether req changes stored data. A connection has its own rule.
+func writes(req *Request) bool {
+	switch req.Capability {
+	case CapDB:
+		return req.Method == "put" || req.Method == "delete"
+	case CapAssets, CapComments:
+		return req.Method != "list"
+	}
+	return false
 }
 
 // bridge returns the module bridge of b. Its handlers are the capabilities of
@@ -788,6 +917,8 @@ func (b *Bridge) handlers() map[Capability]core.Handler {
 		CapConnectors: handler{b: b, body: b.connectors},
 		CapDB:         handler{b: b, body: b.db},
 		CapAsk:        handler{b: b, body: b.ask},
+		CapChat:       handler{b: b, body: b.chat},
+		CapLog:        handler{b: b, body: b.log},
 		CapAssets:     handler{b: b, body: b.assets},
 		CapComments:   handler{b: b, body: b.comments},
 		CapUser:       handler{b: b, body: func(ctx context.Context, p page, req *Request) (any, error) { return b.user(p, req) }},
@@ -797,7 +928,7 @@ func (b *Bridge) handlers() map[Capability]core.Handler {
 			out[c] = shareGate{b: b, next: h}
 		}
 	}
-	if b.viewer.network() {
+	if b.viewer.Network() {
 		for c, h := range out {
 			out[c] = networkGate{b: b, next: h}
 		}
@@ -816,7 +947,7 @@ func (b *Bridge) pageOf(ctx context.Context, cp core.Page) (page, error) {
 	if err != nil {
 		return page{}, err
 	}
-	p := page{a: a, cap: cp.Cap, share: b.share}
+	p := page{a: a, cap: cp.Cap, share: b.share, app: b.viewer}
 	if cp.Version.Manifest != nil {
 		p.manifest = *cp.Version.Manifest
 	}
@@ -970,10 +1101,18 @@ type dbCall struct {
 	coll   string
 	viewer string
 	write  bool
+	types  map[string]json.RawMessage // the record types; nil for page documents
 }
 
-// scope checks name against the manifest and sets the viewer of the records.
+// scope checks name against the manifest and sets the viewer of the documents.
 func (c *dbCall) scope(name string) error {
+	if c.types != nil {
+		if _, ok := c.types[name]; !ok {
+			return &NotDeclaredError{Capability: string(CapDB), Name: name}
+		}
+		c.coll, c.ev.Operation = name, name
+		return nil
+	}
 	scopes := collectionsOf(&c.p.manifest)
 	sc, ok := scopes[name]
 	if !ok {
@@ -1030,23 +1169,26 @@ func dbRun[A any](ctx context.Context, c *dbCall, req *Request, collection func(
 	return res, err
 }
 
-// db runs one method of the db capability.
+// db runs one method of the db capability. A page of an app with records
+// reads and writes the records, and any other page its own documents.
 func (b *Bridge) db(ctx context.Context, p page, req *Request) (any, error) {
 	c := &dbCall{b: b, p: p, write: req.Method == "put" || req.Method == "delete",
 		ev: calledEvent{Artifact: p.a.ID, Workspace: p.a.Workspace, Viewer: p.viewer().ID, Version: p.cap.N, Capability: CapDB, Method: req.Method}}
+	var store AppRecords = pageDocs{c}
+	v := b.viewer
+	if v == nil && strings.HasPrefix(p.cap.Viewer, "app:") {
+		v = &AppViewer{Name: p.cap.Viewer} // the service of the app, with its token
+	}
+	if v != nil && b.svc.appRecords != nil && p.manifest.Records != nil {
+		store, c.types = b.svc.appRecords, map[string]json.RawMessage{}
+		_ = json.Unmarshal(p.manifest.Records, &c.types) // the save checked the block
+	}
 	id := p.a.ID
 	switch req.Method {
 	case "get":
 		return dbRun(ctx, c, req, func(a DBGetArgs) string { return a.Collection }, func(a DBGetArgs) (any, error) {
-			r, err := b.svc.RecordGet(ctx, id, c.coll, c.viewer, a.Key)
-			if errors.Is(err, ErrNotFound) {
-				return DBGetResult{}, nil
-			}
-			if err != nil {
-				return nil, err
-			}
-			rec := r.dbRecord()
-			return DBGetResult{Record: &rec}, nil
+			r, err := store.DBGet(ctx, id, v, c.coll, a.Key)
+			return DBGetResult{Record: r}, err
 		})
 	case "put":
 		return dbRun(ctx, c, req, func(a DBPutArgs) string { return a.Collection }, func(a DBPutArgs) (any, error) {
@@ -1054,28 +1196,56 @@ func (b *Bridge) db(ctx context.Context, p page, req *Request) (any, error) {
 			if a.IfRevision != nil {
 				rev = *a.IfRevision
 			}
-			r, err := b.svc.RecordPut(ctx, id, Record{Collection: c.coll, Viewer: c.viewer, Key: a.Key, Doc: a.Doc}, rev)
-			return r.dbRecord(), err
+			return store.DBPut(ctx, id, v, c.coll, a.Key, a.Doc, rev)
 		})
 	case "list":
 		return dbRun(ctx, c, req, func(a DBListArgs) string { return a.Collection }, func(a DBListArgs) (any, error) {
-			recs, next, err := b.svc.RecordList(ctx, id, RecordListOpts{Collection: c.coll, Viewer: &c.viewer, After: a.After, Limit: a.Limit})
-			out := DBListResult{Items: make([]DBRecord, len(recs)), NextAfter: next}
-			for i, r := range recs {
-				out.Items[i] = r.dbRecord()
-			}
-			return out, err
+			return store.DBList(ctx, id, v, c.coll, a.After, a.Limit)
 		})
 	case "delete":
 		return dbRun(ctx, c, req, func(a DBDeleteArgs) string { return a.Collection }, func(a DBDeleteArgs) (any, error) {
-			err := b.svc.RecordDelete(ctx, id, c.coll, c.viewer, a.Key)
-			if errors.Is(err, ErrNotFound) {
-				return DBDeleteResult{}, nil
-			}
-			return DBDeleteResult{Deleted: err == nil}, err
+			deleted, err := store.DBDelete(ctx, id, v, c.coll, a.Key)
+			return DBDeleteResult{Deleted: deleted}, err
 		})
 	}
 	return nil, invalid("method", "db has no method %q", req.Method)
+}
+
+// pageDocs is the documents of a page, for the viewer that the scope of the call sets.
+type pageDocs struct{ c *dbCall }
+
+func (d pageDocs) DBGet(ctx context.Context, id string, _ *AppViewer, coll, key string) (*DBRecord, error) {
+	r, err := d.c.b.svc.RecordGet(ctx, id, coll, d.c.viewer, key)
+	if errors.Is(err, ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	rec := r.dbRecord()
+	return &rec, nil
+}
+
+func (d pageDocs) DBPut(ctx context.Context, id string, _ *AppViewer, coll, key string, doc json.RawMessage, ifRevision int64) (DBRecord, error) {
+	r, err := d.c.b.svc.RecordPut(ctx, id, Record{Collection: coll, Viewer: d.c.viewer, Key: key, Doc: doc}, ifRevision)
+	return r.dbRecord(), err
+}
+
+func (d pageDocs) DBList(ctx context.Context, id string, _ *AppViewer, coll, after string, limit int) (DBListResult, error) {
+	recs, next, err := d.c.b.svc.RecordList(ctx, id, RecordListOpts{Collection: coll, Viewer: &d.c.viewer, After: after, Limit: limit})
+	out := DBListResult{Items: make([]DBRecord, len(recs)), NextAfter: next}
+	for i, r := range recs {
+		out.Items[i] = r.dbRecord()
+	}
+	return out, err
+}
+
+func (d pageDocs) DBDelete(ctx context.Context, id string, _ *AppViewer, coll, key string) (bool, error) {
+	err := d.c.b.svc.RecordDelete(ctx, id, coll, d.c.viewer, key)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // assets runs one method of the assets capability.
@@ -1151,10 +1321,21 @@ func (b *Bridge) user(p page, req *Request) (any, error) {
 	if p.share != nil {
 		return UserGetResult{Name: "viewer", Role: "viewer"}, nil
 	}
-	if b.viewer.network() {
+	if v := b.viewer; v != nil && v.Role != "" {
+		return appUser{Name: cmp.Or(v.Person, v.Name, v.Login, "owner"), Role: v.Role, Person: v.Person, Guest: v.Guest}, nil
+	}
+	if b.viewer.Network() {
 		return UserGetResult{Name: cmp.Or(b.viewer.Name, b.viewer.Login), Role: "viewer"}, nil
 	}
 	return UserGetResult{Name: p.viewer().ID, Role: p.viewer().Kind}, nil
+}
+
+// appUser is user.get for a page of an app. It adds to UserGetResult.
+type appUser struct {
+	Name   string `json:"name"`
+	Role   string `json:"role"`
+	Person string `json:"person"`
+	Guest  bool   `json:"guest"`
 }
 
 // decodeArgs reads the args of a request and refuses an unknown field.
