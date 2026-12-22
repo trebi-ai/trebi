@@ -142,3 +142,18 @@ func export(t *testing.T, rec *Records, id string, o ExportOpts) (int64, *writes
 	}
 	return n, out
 }
+
+func TestExportEachPersonViewer(t *testing.T) {
+	_, rec, id := eachRig(t)
+	addNote(t, rec, id, "note", "a1", person("Ana"))
+	addNote(t, rec, id, "note", "b1", person("Ben"))
+	for _, c := range []struct {
+		who  RecordActor
+		want int64
+	}{{person("Ana"), 1}, {admin(), 2}} {
+		var out writes
+		if n, err := rec.Export(context.Background(), id, ExportOpts{Type: "note", Format: ExportCSV, Who: c.who}, &out); err != nil || n != c.want {
+			t.Errorf("%+v: %d %v %s", c.who, n, err, out.String())
+		}
+	}
+}

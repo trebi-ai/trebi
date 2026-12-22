@@ -342,6 +342,9 @@ func (o *Operations) callRecord(ctx context.Context, a App, op Operation, input 
 	}
 	parts := strings.Split(op.ID, ".") // record.<type>.<verb>
 	typ, who := parts[1], RecordActor{Caller: c}
+	if raw, ok := fields["as"]; ok {
+		who.As = textOf(raw)
+	}
 	var out any
 	var err error
 	switch parts[2] {
@@ -832,12 +835,19 @@ func recordOperations(spec records.Spec) []Operation {
 				required = append(required, f.Name)
 			}
 		}
+		each := t.Scope == records.ScopeEachPerson
+		if each {
+			fields["owner"] = jsonObject{"type": "string", "description": "The person who owns the record"}
+		}
 		where := texts("Filters, each field:op:value")
 		q := jsonObject{"type": "string", "description": "A text in the text fields"}
 		limit := jsonObject{"type": "integer"}
 		revision := jsonObject{"type": "integer", "description": "Fail when the record is not at this revision"}
 		values := func(required []string) json.RawMessage { return objectSchema(fields, required...) }
 		add := func(verb, title, effect string, props jsonObject, required ...string) {
+			if each {
+				props["as"] = jsonObject{"type": "string", "description": "The person for whom you act"}
+			}
 			out = append(out, Operation{ID: KindRecord + "." + t.Name + "." + verb, Kind: KindRecord,
 				Title: fmt.Sprintf(title, t.Label), Effect: effect, Input: objectSchema(props, required...)})
 		}
@@ -866,6 +876,8 @@ func fieldNote(f records.Field) string {
 		return "The id of a " + f.To + " record"
 	case records.FieldImage, records.FieldFile:
 		return "A file path under files/"
+	case records.FieldPerson:
+		return "The name of a person of the workspace"
 	case records.FieldRepeat:
 		return "A repeat rule, such as FREQ=MONTHLY;INTERVAL=6"
 	}

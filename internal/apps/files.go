@@ -3,6 +3,7 @@ package apps
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -233,8 +234,8 @@ func (f *Files) Put(ctx context.Context, a App, in PutFile) (FileRef, error) { /
 	return ref, nil
 }
 
-// Open gives a stored file, or its thumbnail of size thumb: 0, 256, or 1024. A picture with no thumbnail of this size gives the file. The reference is that of the reply. Errors: artifacts.ErrNotFound, *artifacts.InvalidError.
-func (f *Files) Open(ctx context.Context, a App, p string, thumb int) (*os.File, FileRef, error) {
+// Open gives a stored file to who, or its thumbnail of size thumb: 0, 256, or 1024. A picture with no thumbnail of this size gives the file. The reference is that of the reply. Errors: artifacts.ErrNotFound, also for a file that who does not see, and *artifacts.InvalidError.
+func (f *Files) Open(ctx context.Context, a App, p string, thumb int, who RecordActor) (*os.File, FileRef, error) { //nolint:gocyclo // the checks of one read, in order
 	var ref FileRef
 	if thumb != 0 && !slices.Contains(thumbSizes, thumb) {
 		return nil, ref, invalidField("thumb", "must be 256 or 1024")
@@ -243,9 +244,9 @@ func (f *Files) Open(ctx context.Context, a App, p string, thumb int) (*os.File,
 	if err != nil || db == nil {
 		return nil, ref, errors.Join(artifacts.ErrNotFound, err)
 	}
-	var at string
-	err = db.QueryRowContext(ctx, `SELECT path, mime, size, sha256, COALESCE(width,0), COALESCE(height,0), COALESCE(name,''), "by", created_at FROM _trebi_files WHERE path=?`, p).
-		Scan(&ref.Path, &ref.MIME, &ref.Size, &ref.SHA256, &ref.Width, &ref.Height, &ref.Name, &ref.By, &at)
+	var at, typ, field string
+	err = db.QueryRowContext(ctx, `SELECT type, field, path, mime, size, sha256, COALESCE(width,0), COALESCE(height,0), COALESCE(name,''), "by", created_at FROM _trebi_files WHERE path=?`, p).
+		Scan(&typ, &field, &ref.Path, &ref.MIME, &ref.Size, &ref.SHA256, &ref.Width, &ref.Height, &ref.Name, &ref.By, &at)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ref, artifacts.ErrNotFound
 	}
@@ -253,6 +254,12 @@ func (f *Files) Open(ctx context.Context, a App, p string, thumb int) (*os.File,
 		return nil, ref, err
 	}
 	ref.CreatedAt, _ = time.Parse(fileTimeStamp, at) // Put wrote it
+	if f.apps != nil && f.apps.records != nil {
+		sees, err := f.apps.records.seesFile(ctx, a, who, typ, field, ref.Path, ref.By)
+		if err != nil || !sees {
+			return nil, FileRef{}, cmp.Or(err, artifacts.ErrNotFound)
+		}
+	}
 	root, err := os.OpenRoot(home.AppDataDir(a.ArtifactID))
 	if err != nil {
 		return nil, ref, artifacts.ErrNotFound

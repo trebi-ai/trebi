@@ -88,7 +88,7 @@ type file struct {
 
 func (f file) apply(next string, allow bool) {
 	f.t.Helper()
-	if _, err := f.m.Apply(context.Background(), f.path, spec(f.t, next), 2, allow); err != nil {
+	if _, err := f.m.Apply(context.Background(), f.path, spec(f.t, next), 2, "", allow); err != nil {
 		f.t.Fatal(err)
 	}
 }
@@ -134,7 +134,7 @@ func TestApply(t *testing.T) {
 	t.Run("destructive with no allow", func(t *testing.T) {
 		t.Parallel()
 		f := newFile(t)
-		if _, err := f.m.Apply(ctx, f.path, spec(t, dropPlate), 2, false); !errors.Is(err, ErrDestructive) {
+		if _, err := f.m.Apply(ctx, f.path, spec(t, dropPlate), 2, "", false); !errors.Is(err, ErrDestructive) {
 			t.Fatal(err)
 		}
 		if got := f.one(f.db, `SELECT plate FROM car`); got != "ABC" {
@@ -186,7 +186,7 @@ func TestApply(t *testing.T) {
 		if err := f.m.Check(ctx, f.path); !errors.As(err, &drift) || drift.Type != "car" {
 			t.Fatal(err)
 		}
-		if _, err := f.m.Apply(ctx, f.path, spec(t, dropPlate), 2, true); !errors.As(err, &drift) {
+		if _, err := f.m.Apply(ctx, f.path, spec(t, dropPlate), 2, "", true); !errors.As(err, &drift) {
 			t.Fatal(err)
 		}
 	})
@@ -196,7 +196,7 @@ func TestApply(t *testing.T) {
 		f.exec(`CREATE TABLE Shop (a TEXT)`)
 		var taken *TableTakenError
 		next := spec(t, strings.TrimSuffix(carV1, "}")+`,"shop":{"fields":{"a":{"type":"text"}}}}`)
-		if _, err := f.m.Apply(ctx, f.path, next, 2, false); !errors.As(err, &taken) || taken.Table != "Shop" {
+		if _, err := f.m.Apply(ctx, f.path, next, 2, "", false); !errors.As(err, &taken) || taken.Table != "Shop" {
 			t.Fatal(err)
 		}
 	})
@@ -205,7 +205,7 @@ func TestApply(t *testing.T) {
 		f := newFile(t)
 		next := strings.Replace(carV1, `"plate":{"type":"text"}`, `"plate":{"type":"text"},"year":{"type":"number","required":true}`, 1)
 		var req *RequiredError
-		if _, err := f.m.Apply(ctx, f.path, spec(t, next), 2, false); !errors.As(err, &req) || req.Field != "year" || req.Count != 1 {
+		if _, err := f.m.Apply(ctx, f.path, spec(t, next), 2, "", false); !errors.As(err, &req) || req.Field != "year" || req.Count != 1 {
 			t.Fatal(err)
 		}
 		f.apply(strings.Replace(next, `"required":true`, `"required":true,"default":2020`, 1), false)

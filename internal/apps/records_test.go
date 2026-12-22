@@ -14,6 +14,8 @@ import (
 
 	"github.com/trebi-ai/trebi/internal/apps/records"
 	"github.com/trebi-ai/trebi/internal/artifacts"
+	"github.com/trebi-ai/trebi/internal/audience"
+	"github.com/trebi-ai/trebi/internal/runs"
 )
 
 // withRecords wires the records of the apps to the service.
@@ -369,4 +371,178 @@ func saveCosts(t *testing.T, s *appServices) string {
 		t.Fatal(err)
 	}
 	return v.ArtifactID
+}
+
+const eachManifest = `{"schema":"trebi-app/1","kind":"app","title":"Notes","entry":"index.html","records":{` +
+	`"note":{"scope":"each_person","fields":{"text":{"type":"text"}}},"plan":{"fields":{"text":{"type":"text"}}}}}`
+
+// allowJobs is fakeJobs whose agents may act for names.
+type allowJobs struct {
+	fakeJobs
+	names []string
+}
+
+func (j allowJobs) AgentPeople(context.Context, string, string) ([]string, error) {
+	return j.names, nil
+}
+
+var scopePeople = fakePeople{ //nolint:gochecknoglobals // read-only
+	{Name: "Max", Role: audience.RoleAdmin},
+	{Name: "Ana", IDs: []string{"ana@example.com"}},
+	{Name: "Ben", IDs: []string{"ben@example.com"}},
+}
+
+func TestEachPersonList(t *testing.T) {
+	_, rec, id := eachRig(t)
+	addNote(t, rec, id, "note", "a1", person("Ana"))
+	addNote(t, rec, id, "note", "a2", person("Ana"))
+	addNote(t, rec, id, "note", "b1", person("Ben"))
+	guest := RecordActor{Viewer: &artifacts.AppViewer{Guest: true}}
+	for _, c := range []struct {
+		who  RecordActor
+		want string
+	}{{person("Ana"), "a1 a2"}, {person("Ben"), "b1"}, {admin(), "a1 a2 b1"}, {guest, ""}} {
+		if got := seen(t, rec, id, "note", c.who); got != c.want {
+			t.Errorf("%+v: %q, want %q", c.who, got, c.want)
+		}
+	}
+	if _, err := rec.Get(context.Background(), id, "note", "a1", person("Ben")); !errors.Is(err, records.ErrNotFound) {
+		t.Fatalf("a record of another person: %v", err)
+	}
+}
+
+func TestOwnerChangeNeedsAdmin(t *testing.T) {
+	_, rec, id := eachRig(t)
+	addNote(t, rec, id, "note", "a1", person("Ana"))
+	give := func(to string, who RecordActor) error {
+		_, err := rec.Change(context.Background(), id, "note", "a1", recordWrite(map[string]string{"owner": to}), who)
+		return err
+	}
+	var invalid *core.InvalidError
+	if err := give("Ben", person("Ben")); !errors.Is(err, records.ErrNotFound) {
+		t.Fatalf("another person takes: %v", err)
+	}
+	if err := give("Nobody", person("Ana")); !errors.As(err, &invalid) {
+		t.Fatalf("to nobody: %v", err)
+	}
+	if err := give("Ben", person("Ana")); err != nil || seen(t, rec, id, "note", person("Ben")) != "a1" || seen(t, rec, id, "note", person("Ana")) != "" {
+		t.Fatalf("the owner gives: %v", err)
+	}
+	if err := give("Ana", admin()); err != nil || seen(t, rec, id, "note", person("Ana")) != "a1" {
+		t.Fatalf("an admin gives: %v", err)
+	}
+}
+
+func TestSharedTypeAllWrite(t *testing.T) {
+	_, rec, id := eachRig(t)
+	addNote(t, rec, id, "plan", "p1", person("Ana"))
+	if _, err := rec.Change(context.Background(), id, "plan", "p1", recordWrite(map[string]string{"text": "new"}), person("Ben")); err != nil || seen(t, rec, id, "plan", person("Ben")) != "p1" {
+		t.Fatal(err)
+	}
+}
+
+func TestAgentActsAsAllowedPerson(t *testing.T) {
+	r, rec, id := eachRig(t)
+	addNote(t, rec, id, "note", "a1", person("Ana"))
+	addNote(t, rec, id, "note", "b1", person("Ben"))
+	jobs := fakeJobs{"agt_ellis": {ID: "agt_ellis", WorkspaceID: "ws1", Name: "ellis", Kind: runs.KindAgent}}
+	r.apps.WithAgents(allowJobs{jobs, []string{"Ana"}})
+	run := func(as string) RecordActor { return RecordActor{Caller: ownerRun(), As: as} }
+	if got := seen(t, rec, id, "note", run("Ana")); got != "a1" {
+		t.Fatalf("as Ana: %q", got)
+	}
+	var invalid *core.InvalidError
+	for as, check := range map[string]func(error) bool{
+		"Ben": func(err error) bool { return errors.Is(err, artifacts.ErrNotAllowed) },
+		"":    func(err error) bool { return errors.As(err, &invalid) && invalid.Fields[0].Field == "as" },
+	} {
+		if _, err := rec.List(context.Background(), id, "note", records.Query{Limit: 10}, run(as)); !check(err) {
+			t.Errorf("as %q: %v", as, err)
+		}
+	}
+}
+
+func TestMigrationAddsOwner(t *testing.T) {
+	r, rec, id := eachRig(t)
+	ctx := context.Background()
+	addNote(t, rec, id, "note", "a1", person("Ana"))
+	a, err := r.apps.Get(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The tables from before the owner column.
+	db, err := rec.pool.Open(ctx, a.Manifest.recordsPath(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := db.QueryContext(ctx, `SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='note'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var drops []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatal(err)
+		}
+		drops = append(drops, `DROP TRIGGER "`+name+`"`)
+	}
+	_ = rows.Close()
+	for _, q := range append(drops, `ALTER TABLE note DROP COLUMN owner`) {
+		if _, err := db.ExecContext(ctx, q); err != nil {
+			t.Fatal(q, err)
+		}
+	}
+	item, err := rec.Get(ctx, id, "note", "a1", admin())
+	if err != nil || string(item.Fields["owner"]) != `"Max"` {
+		t.Fatalf("%s %v", item.Fields["owner"], err)
+	}
+}
+
+func eachFiles() map[string]string {
+	return map[string]string{"trebi.json": eachManifest, "index.html": "<!doctype html><title>Notes</title>"}
+}
+
+// eachRig is an app of the agent ellis with a type of each person and a shared type.
+func eachRig(t *testing.T) (*approvalRig, *Records, string) {
+	t.Helper()
+	r := newApprovalRig(t, false, nil)
+	r.apps.WithPeople(scopePeople)
+	rec := r.withRecords(t)
+	v, err := saveAs(r.appServices, "ws1", "notes", eachFiles(), ellisOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.approvals.Decide(context.Background(), v.ArtifactID, DecideOpts{Allow: true}); err != nil {
+		t.Fatal(err)
+	}
+	return r, rec, v.ArtifactID
+}
+
+func person(name string) RecordActor {
+	return RecordActor{Viewer: &artifacts.AppViewer{Person: name, Role: string(audience.RoleMember)}}
+}
+
+func admin() RecordActor { return RecordActor{Caller: Caller{Person: true}} }
+
+func addNote(t *testing.T, rec *Records, id, typ, rid string, who RecordActor) {
+	t.Helper()
+	w := recordWrite(map[string]string{"text": rid})
+	w.ID = rid
+	if _, err := rec.Add(context.Background(), id, typ, w, who); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func seen(t *testing.T, rec *Records, id, typ string, who RecordActor) string {
+	t.Helper()
+	page, err := rec.List(context.Background(), id, typ, records.Query{Sort: []records.SortKey{{Field: "id"}}, Limit: 10}, who)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := []string{}
+	for _, item := range page.Items {
+		out = append(out, item.ID)
+	}
+	return strings.Join(out, " ")
 }

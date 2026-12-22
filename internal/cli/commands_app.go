@@ -241,6 +241,7 @@ func appCommand(run toolRunner, tools exactTools, browser func() (apps.Inspector
 					&cli.StringFlag{Name: "format", Value: string(apps.ExportCSV), Usage: "csv, json, or ndjson"},
 					&cli.BoolFlag{Name: "labels", Usage: "name the CSV columns with the field labels"},
 					&cli.StringFlag{Name: "out", Usage: "the file to write; without it, the records go to the output"},
+					asFlag(),
 				},
 				Action: runAppExport,
 			},
@@ -440,7 +441,7 @@ func runAppCall(_ context.Context, c *cli.Command) error {
 func appRecordsCommand(ws func() cli.Flag) *cli.Command {
 	sub := func(name, args, usage string, action cli.ActionFunc, flags ...cli.Flag) *cli.Command {
 		return &cli.Command{Name: name, ArgsUsage: args, Usage: usage, Action: action, DisableSliceFlagSeparator: true,
-			Flags: append(flags, ws(), &cli.BoolFlag{Name: "json", Usage: "emit JSON"})}
+			Flags: append(flags, ws(), asFlag(), &cli.BoolFlag{Name: "json", Usage: "emit JSON"})}
 	}
 	where := func() cli.Flag {
 		return &cli.StringSliceFlag{Name: "where", Usage: "a filter, field:op:value; give it again to add one"}
@@ -475,6 +476,10 @@ func appRecordsCommand(ws func() cli.Flag) *cli.Command {
 	}
 }
 
+func asFlag() cli.Flag {
+	return &cli.StringFlag{Name: "as", Usage: "the person for whom you act, when each person has their own records"}
+}
+
 // recordArgs reads <app> <type>, and <id> when n is 3, and gives the client.
 func recordArgs(c *cli.Command, n int) (request.AppRef, *APIClient, error) {
 	usage := "records " + c.Name + " <app> <type>"
@@ -488,6 +493,7 @@ func recordArgs(c *cli.Command, n int) (request.AppRef, *APIClient, error) {
 	if err != nil {
 		return a, nil, err
 	}
+	a.As = c.String("as")
 	client, err := clientFor(c)
 	return a, client, err
 }
@@ -1763,6 +1769,7 @@ func runAppExport(ctx context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
+	a.As = c.String("as")
 	resp, err := client.openStream(ctx, a.ExportPath(c.Args().Get(1), c.String("format"), c.Bool("labels")))
 	if err != nil {
 		return err

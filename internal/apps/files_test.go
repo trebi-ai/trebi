@@ -39,7 +39,7 @@ func TestFilesPutImage(t *testing.T) {
 		t.Fatal(got)
 	}
 	for thumb, mime := range map[int]string{0: "image/jpeg", 256: "image/jpeg", 1024: "image/jpeg"} {
-		file, got, err := f.Open(context.Background(), a, ref.Path, thumb)
+		file, got, err := f.Open(context.Background(), a, ref.Path, thumb, RecordActor{Caller: Caller{Person: true}})
 		if err != nil || got.MIME != mime || (thumb > 0) == (got.Size == ref.Size) {
 			t.Fatal(thumb, got, err)
 		}
@@ -101,7 +101,7 @@ func TestRecordsTakeUploadedFiles(t *testing.T) {
 	f, a, pool := filesApp(t)
 	ctx := context.Background()
 	path := a.Manifest.recordsPath(a.ArtifactID)
-	if _, err := records.NewMigrator(pool).Apply(ctx, path, a.Manifest.Records, 1, false); err != nil {
+	if _, err := records.NewMigrator(pool).Apply(ctx, path, a.Manifest.Records, 1, "", false); err != nil {
 		t.Fatal(err)
 	}
 	store := records.NewStore(pool)
@@ -139,7 +139,7 @@ func TestRecordsTakeUploadedFiles(t *testing.T) {
 	if got := dataFiles(t, a); len(got) != 1 || !strings.HasSuffix(got[0], filepath.Base(named.Path)) {
 		t.Fatal(got)
 	}
-	if _, _, err := f.Open(ctx, a, unnamed.Path, 0); err == nil {
+	if _, _, err := f.Open(ctx, a, unnamed.Path, 0, RecordActor{Caller: Caller{Person: true}}); err == nil {
 		t.Fatal("the swept file opens")
 	}
 }

@@ -221,6 +221,18 @@ func (s *Server) handleAppData(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// The data folder holds each record, so only this machine and the assistant read it when records have one owner each.
+	if c := appCaller(r); !c.Assistant && artifactActor(r) != nil {
+		app, err := s.apps.Get(r.Context(), a.ID)
+		if err != nil {
+			writeAppErr(w, err)
+			return
+		}
+		if app.Manifest.Records.EachPerson() {
+			writeForbidden(w, "the data of this app has one owner for each record; read its records instead")
+			return
+		}
+	}
 	entries, f, err := s.apps.Data(r.Context(), a.ID, r.URL.Query().Get("path"))
 	if err != nil {
 		writeAppErr(w, err)
@@ -960,7 +972,7 @@ func (s *Server) handleAppChatMCP(w http.ResponseWriter, r *http.Request) {
 
 // recordsFor resolves the app and the caller of a record route.
 func (s *Server) recordsFor(w http.ResponseWriter, r *http.Request) (string, apps.RecordActor, bool) {
-	who := apps.RecordActor{Caller: appCaller(r)}
+	who := apps.RecordActor{Caller: appCaller(r), As: r.URL.Query().Get("as")}
 	if s.appRecords == nil {
 		writeErr(w, http.StatusServiceUnavailable, "unavailable", "the data of the apps of this machine is not available now")
 		return "", who, false
@@ -1301,7 +1313,7 @@ func (s *Server) handleAppFileGet(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		thumb = -1 // Open refuses it
 	}
-	f, ref, err := s.appFiles.Open(r.Context(), a, r.PathValue("path"), thumb)
+	f, ref, err := s.appFiles.Open(r.Context(), a, r.PathValue("path"), thumb, apps.RecordActor{Caller: appCaller(r), As: q.Get("as")})
 	if err != nil {
 		apps.WriteFileError(w, err)
 		return

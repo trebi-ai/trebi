@@ -219,11 +219,11 @@ func (s *Snapshots) state(artifactID, recordType string) *snapshotState {
 	return s.states[key]
 }
 
-// prune deletes the copies of each type that the tables of a have, and its version does not. It waits for a build of the type.
+// prune deletes the copies of each type that the tables of a have, and its version does not copy. It waits for a build of the type.
 func (s *Snapshots) prune(ctx context.Context, a App) {
 	applied, _, err := s.apps.records.migrator.Applied(ctx, a.Manifest.recordsPath(a.ArtifactID))
 	for _, t := range applied.Types() {
-		if _, ok := a.Manifest.Records.Type(t.Name); ok {
+		if rt, ok := a.Manifest.Records.Type(t.Name); ok && rt.Scope != records.ScopeEachPerson {
 			continue
 		}
 		st := s.state(a.ArtifactID, t.Name)
@@ -249,10 +249,12 @@ func removeSnapshot(artifactID, recordType string) error {
 // source maps the fields of a type to the columns of its copy.
 func (s *Snapshots) source(ctx context.Context, a App, recordType string) (snapshotSource, error) { //nolint:gocyclo // one case for each kind of column
 	var spec records.SnapshotSpec
-	if t, ok := a.Manifest.Records.Type(recordType); ok && t.Snapshot != nil {
-		spec = *t.Snapshot
+	saved, ok := a.Manifest.Records.Type(recordType)
+	if ok && saved.Snapshot != nil {
+		spec = *saved.Snapshot
 	}
-	if spec.Off {
+	// A copy has no reader, so a type with one owner for each record has none.
+	if spec.Off || saved.Scope == records.ScopeEachPerson {
 		return snapshotSource{}, ErrSnapshotOff
 	}
 	target, err := s.apps.records.Target(ctx, a.ArtifactID)
@@ -262,6 +264,9 @@ func (s *Snapshots) source(ctx context.Context, a App, recordType string) (snaps
 	rt, ok := target.Spec.Type(recordType)
 	if !ok {
 		return snapshotSource{}, records.ErrNoType
+	}
+	if rt.Scope == records.ScopeEachPerson {
+		return snapshotSource{}, ErrSnapshotOff
 	}
 	db, head, err := s.feed.open(ctx, a)
 	if err != nil {
@@ -295,7 +300,7 @@ func (s *Snapshots) source(ctx context.Context, a App, recordType string) (snaps
 			continue
 		}
 		var title records.Field
-		if tf, ok := to.Field(to.Title); ok {
+		if tf, ok := to.Field(to.Title); ok && to.Scope != records.ScopeEachPerson {
 			title = tf
 			expr = `COALESCE((SELECT "` + tf.Name + `" FROM "` + to.Name + `" WHERE "id"=` + expr + `), ` + expr + `)`
 		}
@@ -519,7 +524,7 @@ func (l *Listener) serveSnapshot(w http.ResponseWriter, r *http.Request, a App, 
 			l.serveSnapshotIndex(w, r, a, name, v)
 			return
 		}
-		if rt.Snapshot != nil && rt.Snapshot.Off {
+		if rt.Scope == records.ScopeEachPerson || rt.Snapshot != nil && rt.Snapshot.Off {
 			l.notFound(w)
 			return
 		}
@@ -534,7 +539,7 @@ func (l *Listener) serveSnapshot(w http.ResponseWriter, r *http.Request, a App, 
 func (l *Listener) serveSnapshotIndex(w http.ResponseWriter, r *http.Request, a App, recordType string, v Viewer) {
 	w.Header().Set("Cache-Control", "no-store")
 	pv := v.page()
-	_, _, err := l.opts.Records.open(r.Context(), a.ArtifactID, RecordActor{Viewer: &pv}, false)
+	_, _, err := l.opts.Records.open(r.Context(), a.ArtifactID, recordType, RecordActor{Viewer: &pv}, false)
 	var idx SnapshotIndex
 	if err == nil {
 		idx, err = l.opts.Snapshots.Index(r.Context(), a, recordType)

@@ -80,7 +80,7 @@ var ErrDestructive = errors.New("records: the change renames or deletes data, an
 var metaTables = []string{ //nolint:gochecknoglobals // read-only statements
 	`CREATE TABLE IF NOT EXISTS _trebi_schema (id INTEGER PRIMARY KEY, spec_json TEXT NOT NULL, hash TEXT NOT NULL, app_version INTEGER NOT NULL, updated_at TEXT NOT NULL) STRICT`,
 	`CREATE TABLE IF NOT EXISTS _trebi_migrations (id INTEGER PRIMARY KEY, app_version INTEGER NOT NULL, from_hash TEXT NOT NULL, to_hash TEXT NOT NULL, steps_json TEXT NOT NULL, applied_at TEXT NOT NULL) STRICT`,
-	`CREATE TABLE IF NOT EXISTS _trebi_changes (seq INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT NOT NULL, id TEXT NOT NULL, action TEXT NOT NULL, revision INTEGER NOT NULL, at TEXT NOT NULL) STRICT`,
+	`CREATE TABLE IF NOT EXISTS _trebi_changes (seq INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT NOT NULL, id TEXT NOT NULL, action TEXT NOT NULL, revision INTEGER NOT NULL, at TEXT NOT NULL, owner TEXT) STRICT`,
 }
 
 // NewMigrator makes a migrator on the handles of p.
@@ -92,7 +92,7 @@ func NewMigrator(p *Pool) *Migrator {
 func Prepare(ctx context.Context, path string, s Spec) error {
 	p := NewPool()
 	defer p.CloseAll()
-	_, err := NewMigrator(p).Apply(ctx, path, s, 0, false)
+	_, err := NewMigrator(p).Apply(ctx, path, s, 0, "", false)
 	return err
 }
 
@@ -153,6 +153,10 @@ func (p *planner) add(kind StepKind, typ, field, from, text string) {
 func (p *planner) changeType(old, t Type) { //nolint:gocyclo // one check for each kind of change
 	at := rootField + "." + t.Name
 	used, rebuild := map[string]bool{}, false
+	if old.noOwner {
+		p.add(StepAddField, t.Name, ownerColumn, "", "Add the owner to "+t.Name)
+		p.add(StepFillDefault, t.Name, ownerColumn, "", "Give the records of "+t.Name+" an owner")
+	}
 	for _, f := range t.Fields {
 		o, had := old.Field(f.Name)
 		if !had && f.Was != "" {
@@ -268,8 +272,8 @@ func (m *Migrator) WentBack(ctx context.Context, path string, next Spec) (bool, 
 	return len(found) > 0, err
 }
 
-// Apply changes the tables of the file at path to next, in one transaction. A destructive plan needs allowDestructive. The caller copies the file first. Errors: ErrDestructive, *SpecError, *DriftError, *TableTakenError, *RequiredError.
-func (m *Migrator) Apply(ctx context.Context, path string, next Spec, appVersion int, allowDestructive bool) (Plan, error) {
+// Apply changes the tables of the file at path to next, in one transaction. owner gets the records that have no owner column yet. A destructive plan needs allowDestructive. The caller copies the file first. Errors: ErrDestructive, *SpecError, *DriftError, *TableTakenError, *RequiredError.
+func (m *Migrator) Apply(ctx context.Context, path string, next Spec, appVersion int, owner string, allowDestructive bool) (Plan, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	old, _, err := m.Applied(ctx, path)
@@ -304,7 +308,7 @@ func (m *Migrator) Apply(ctx context.Context, path string, next Spec, appVersion
 		return plan, err
 	}
 	defer func() { _ = tx.Rollback() }() // no effect after the commit
-	if err := migrate(ctx, tx, old, next.live(), plan, appVersion); err != nil {
+	if err := migrate(ctx, tx, old, next.live(), plan, appVersion, owner); err != nil {
 		return plan, err
 	}
 	return plan, tx.Commit()
@@ -363,6 +367,9 @@ func (f Field) column() string {
 // columns are the column names of the table of t, with their SQL types.
 func (t Type) columns() map[string]string {
 	out := map[string]string{"id": "TEXT", "revision": "INTEGER", "created_at": "TEXT", "updated_at": "TEXT"}
+	if !t.noOwner {
+		out[ownerColumn] = "TEXT"
+	}
 	for _, f := range t.Fields {
 		out[f.Name] = f.sqlType()
 	}
@@ -370,7 +377,7 @@ func (t Type) columns() map[string]string {
 }
 
 func (t Type) createTable(name string) string {
-	cols := []string{`"id" TEXT NOT NULL PRIMARY KEY`, `"revision" INTEGER NOT NULL`, `"created_at" TEXT NOT NULL`, `"updated_at" TEXT NOT NULL`}
+	cols := []string{`"id" TEXT NOT NULL PRIMARY KEY`, `"revision" INTEGER NOT NULL`, `"created_at" TEXT NOT NULL`, `"updated_at" TEXT NOT NULL`, `"owner" TEXT`}
 	for _, f := range t.Fields {
 		cols = append(cols, f.column())
 	}
@@ -400,9 +407,17 @@ func (t Type) extras() []string {
 		}
 		out = append(out, index("_sort", strings.Join(cols, ", ")))
 	}
+	feed := func(action, row, owner, cond string) string {
+		return fmt.Sprintf(`INSERT INTO _trebi_changes (type, id, action, revision, at, owner) SELECT '%s', %s."id", '%s', %s."revision", strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ','now'), %s."owner"%s; `,
+			t.Name, row, action, row, owner, cond)
+	}
 	for _, tr := range [][3]string{{"INSERT", "added", "NEW"}, {"UPDATE", "changed", "NEW"}, {"DELETE", "removed", "OLD"}} {
-		out = append(out, fmt.Sprintf(`CREATE TRIGGER %s AFTER %s ON %s BEGIN INSERT INTO _trebi_changes (type, id, action, revision, at) VALUES ('%s', %s."id", '%s', %s."revision", strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ','now')); END`,
-			quote("_trebi_tr."+t.Name+"."+tr[1]), tr[0], table, t.Name, tr[2], tr[1], tr[2]))
+		body := feed(tr[1], tr[2], tr[2], "")
+		if tr[0] == "UPDATE" && t.Scope == ScopeEachPerson {
+			// The old owner learns that the record left.
+			body = feed(actionLeft, "NEW", "OLD", ` WHERE OLD."owner" IS NOT NEW."owner"`) + body
+		}
+		out = append(out, "CREATE TRIGGER "+quote("_trebi_tr."+t.Name+"."+tr[1])+" AFTER "+tr[0]+" ON "+table+" BEGIN "+body+"END")
 	}
 	return out
 }
@@ -420,7 +435,7 @@ func Copy(ctx context.Context, src, dst string) error {
 }
 
 // migrate runs the steps of plan in tx. next has no migration steps.
-func migrate(ctx context.Context, tx *sql.Tx, old, next Spec, plan Plan, appVersion int) error { //nolint:gocyclo // the parts of one transaction, in order
+func migrate(ctx context.Context, tx *sql.Tx, old, next Spec, plan Plan, appVersion int, owner string) error { //nolint:gocyclo,funlen // the parts of one transaction, in order
 	exec := func(query string, args ...any) error {
 		if _, err := tx.ExecContext(ctx, query, args...); err != nil {
 			return fmt.Errorf("records migration: %w", err)
@@ -434,6 +449,16 @@ func migrate(ctx context.Context, tx *sql.Tx, old, next Spec, plan Plan, appVers
 	}
 	if err := checkDrift(ctx, tx, old); err != nil {
 		return err
+	}
+	// A file from before the owner column has a feed without it.
+	feed, err := names(ctx, tx, `SELECT name FROM pragma_table_info('_trebi_changes') WHERE name='owner'`)
+	if err != nil {
+		return err
+	}
+	if len(feed) == 0 {
+		if err := exec(`ALTER TABLE _trebi_changes ADD COLUMN owner TEXT`); err != nil {
+			return err
+		}
 	}
 	// Each index and trigger is made again at the end: a rename or a drop then has nothing in its way.
 	extras, err := names(ctx, tx, `SELECT type || ' ' || name FROM sqlite_master WHERE type IN ('index','trigger') AND substr(name,1,7)='_trebi_'`)
@@ -460,7 +485,7 @@ func migrate(ctx context.Context, tx *sql.Tx, old, next Spec, plan Plan, appVers
 				continue
 			}
 			t, _ := next.Type(s.Type)
-			if err := runStep(ctx, tx, s, t); err != nil {
+			if err := runStep(ctx, tx, s, t, owner); err != nil {
 				return fmt.Errorf("records migration: %w", err)
 			}
 		}
@@ -501,7 +526,7 @@ func migrate(ctx context.Context, tx *sql.Tx, old, next Spec, plan Plan, appVers
 }
 
 // runStep runs one step of a plan. t is the next form of its type.
-func runStep(ctx context.Context, tx *sql.Tx, s Step, t Type) error { //nolint:gocyclo // one case for each kind of step
+func runStep(ctx context.Context, tx *sql.Tx, s Step, t Type, owner string) error { //nolint:gocyclo // one case for each kind of step
 	table, f := quote(s.Type), Field{}
 	if s.Field != "" {
 		f, _ = t.Field(s.Field)
@@ -524,8 +549,16 @@ func runStep(ctx context.Context, tx *sql.Tx, s Step, t Type) error { //nolint:g
 		}
 		queries = []string{t.createTable(s.Type)}
 	case StepAddField:
+		if s.Field == ownerColumn { // no field can have this name
+			queries = []string{"ALTER TABLE " + table + " ADD COLUMN " + quote(ownerColumn) + " TEXT"}
+			break
+		}
 		queries = []string{"ALTER TABLE " + table + " ADD COLUMN " + f.column()}
 	case StepFillDefault:
+		if s.Field == ownerColumn {
+			queries, args = []string{"UPDATE " + table + " SET " + quote(ownerColumn) + "=NULLIF(?,'')"}, []any{owner}
+			break
+		}
 		v, err := f.Store(f.Default)
 		if err != nil {
 			return err
@@ -534,7 +567,7 @@ func runStep(ctx context.Context, tx *sql.Tx, s Step, t Type) error { //nolint:g
 	case StepDropField:
 		queries = []string{"ALTER TABLE " + table + " DROP COLUMN " + quote(s.Field)}
 	case StepRebuild:
-		cols := []string{`"id"`, `"revision"`, `"created_at"`, `"updated_at"`}
+		cols := []string{`"id"`, `"revision"`, `"created_at"`, `"updated_at"`, `"owner"`}
 		for _, f := range t.Fields {
 			cols = append(cols, quote(f.Name))
 		}
@@ -645,7 +678,19 @@ func applied(ctx context.Context, q querier) (Spec, int, error) {
 	if len(errs) > 0 {
 		return Spec{}, 0, fmt.Errorf("records: the applied description is not valid: %w", &SpecError{Fields: errs})
 	}
+	for i, t := range s.types {
+		cols, err := names(ctx, q, `SELECT name FROM pragma_table_info(?)`, t.Name)
+		if err != nil {
+			return Spec{}, 0, err
+		}
+		s.types[i].noOwner = len(cols) > 0 && !slices.Contains(cols, ownerColumn)
+	}
 	return s, version, nil
+}
+
+// NeedsOwner reports a table from before the owner column.
+func (s Spec) NeedsOwner() bool {
+	return slices.ContainsFunc(s.types, func(t Type) bool { return t.noOwner })
 }
 
 // openRead opens the file for a read, and changes nothing in it. An absent file gives nil.

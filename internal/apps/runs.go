@@ -27,6 +27,7 @@ import (
 type agentDirectory interface {
 	JobByID(ctx context.Context, id string) (*workspaces.JobRow, error)
 	JobByName(ctx context.Context, workspaceID, name string) (*workspaces.JobRow, error)
+	AgentPeople(ctx context.Context, workspaceID, agent string) ([]string, error)
 }
 
 // Names and limits of the apps in the runs.
@@ -271,6 +272,9 @@ func (s *Service) appAction(ctx context.Context, a App) (runs.ConnectorAction, b
 			types = append(types, t.Name)
 		}
 		fmt.Fprintf(&b, " Read and write its records with `trebi app records list|get|add|change|remove %s <type>`. Types: %s.", a.Name, strings.Join(types, ", "))
+		if m.Records.EachPerson() {
+			b.WriteString(" Each person has their own records in some types: add `--as <person>`.")
+		}
 	}
 	if ops {
 		if !strings.HasSuffix(b.String(), ".") && !strings.HasSuffix(b.String(), ":") {

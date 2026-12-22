@@ -13,6 +13,8 @@ import (
 type AppRef struct {
 	Ref       string
 	Workspace string
+	// As is the person for whom a record route acts.
+	As string
 }
 
 // Reserved reports whether a ref by name reaches no app: it is the name of another view, GET /v1/apps/network or GET /v1/apps/design. An app with that name is reachable only by its id.
@@ -253,6 +255,9 @@ func (a AppRef) RecordRemove(typ, rid string, ifRevision *int64) HTTPRequest {
 
 // recordPath builds a route under the records of one type. many holds the keys that repeat.
 func (a AppRef) recordPath(typ, suffix string, many url.Values, one map[string]string, limit int) string {
+	if a.As != "" {
+		many.Set("as", a.As)
+	}
 	for k, s := range one {
 		if s != "" {
 			many.Set(k, s)

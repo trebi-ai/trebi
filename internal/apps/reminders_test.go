@@ -187,3 +187,20 @@ func recordWrite(fields map[string]string) core.RecordWrite {
 	}
 	return w
 }
+
+func TestReminderToRecordOwner(t *testing.T) {
+	x := newReminderRig(t, userOrigin)
+	x.r.apps.WithPeople(noticePeople)
+	nextVersion(t, x.r.appServices, x.id, carFiles(`{"name":"mine","record":"service","date":"next_due","to":"record_owner","text":"{kind}"}`), userOrigin)
+	if _, err := x.rec.Add(context.Background(), x.id, "service", recordWrite(map[string]string{"kind": "Oil", "next_due": "2027-01-10"}), person("Emma")); err != nil {
+		t.Fatal(err)
+	}
+	next := x.follow()
+	if len(next) != 1 {
+		t.Fatalf("%+v", next)
+	}
+	x.fire(next[0].DueAt, 1)
+	if len(x.raiser.raised) != 1 || x.raiser.raised[0].For.Person != "Emma" {
+		t.Fatalf("%+v", x.raiser.raised)
+	}
+}

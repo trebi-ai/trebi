@@ -203,8 +203,11 @@ An app with a `records` block keeps typed records. The actions below read and wr
 | `image`, `file` | path under `files/` in the data folder | same |
 | `tags` | array of strings | `a,b,c` |
 | `repeat` | rule such as `FREQ=MONTHLY;INTERVAL=6` | same |
+| `person` | the name of a person of the workspace | as is |
 
 A record is `{"id", "type", "revision", "created_at", "updated_at", "title", "fields"}`.
+
+A type has a `scope`: `shared` (the default) or `each_person`. For an `each_person` type, each record has an owner in `fields.owner`. A person sees and changes only the records that the person owns. An admin sees and changes all of them. The assistant acts as an admin, and with `as` it acts as that person only. A run acts as a person only with `as`, and only for a person that its agent works for: another person gets `not_allowed`. A run without `as` gets `invalid` on `as`. To give a record to another person, change `fields.owner`: only the owner or an admin can do it. The lists and totals take the filter `owner` with `me` or `all`.
 
 Errors: `not_found` (no such app, type, or record), `invalid` (422: a value fails its check, see `details.fields`), `validation` (400: a bad query or body), `conflict` (412: `if_revision` does not match, see `details.revision`), `in_use` (409: a link of another record uses the record), `needs_approval` (403: a change of the data of the app waits for a person in the Inbox; tell the user), `not_allowed` (403), and `too_large` (413: a body over 256 KiB).
 
@@ -218,6 +221,7 @@ List records of one type. The reply is `{"items": [...], "next_cursor", "total"}
 - `app` (string, required): id or name of the app.
 - `workspace` (string, optional): workspace id. It finds an app by its name.
 - `record` (string, required): the name of the record type.
+- `as` (string, optional): a person of the workspace. The action reads and writes as that person. A run needs it for an `each_person` type.
 - `where` (array, optional): filters that all apply. Each is `field:op:value`, or `{"field", "op", "value"}`. The ops are `eq`, `ne`, `lt`, `lte`, `gt`, `gte`, `in` (values split by `|`, or a list), `has` (tags), `contains` (text), and `empty` (`true` or `false`).
 - `q` (string, optional): a text in the text fields, in any case.
 - `sort` (string, optional): at most 3 fields, split by commas. A `-` before a field sorts from high to low.
@@ -230,6 +234,7 @@ Read one record.
 - `app` (string, required): id or name of the app.
 - `workspace` (string, optional): workspace id. It finds an app by its name.
 - `record` (string, required): the name of the record type.
+- `as` (string, optional): a person of the workspace. The action reads and writes as that person. A run needs it for an `each_person` type.
 - `id` (string, required): the id of the record.
 
 ### record_add
@@ -237,6 +242,7 @@ Add one record. The reply is the record.
 - `app` (string, required): id or name of the app.
 - `workspace` (string, optional): workspace id. It finds an app by its name.
 - `record` (string, required): the name of the record type.
+- `as` (string, optional): a person of the workspace. The action reads and writes as that person. A run needs it for an `each_person` type.
 - `fields` (object, required): the values, by field name.
 - `id` (string, optional): your own id for the record. Trebi makes one when you give none.
 
@@ -245,6 +251,7 @@ Change one record. A field with `null` loses its value. A field that is absent s
 - `app` (string, required): id or name of the app.
 - `workspace` (string, optional): workspace id. It finds an app by its name.
 - `record` (string, required): the name of the record type.
+- `as` (string, optional): a person of the workspace. The action reads and writes as that person. A run needs it for an `each_person` type.
 - `id` (string, required): the id of the record.
 - `fields` (object, required): the values to change, by field name.
 - `if_revision` (number, optional): the `revision` that you read. The change fails when another write came first.
@@ -254,6 +261,7 @@ Remove one record. The reply is `{"id", "removed": true}`.
 - `app` (string, required): id or name of the app.
 - `workspace` (string, optional): workspace id. It finds an app by its name.
 - `record` (string, required): the name of the record type.
+- `as` (string, optional): a person of the workspace. The action reads and writes as that person. A run needs it for an `each_person` type.
 - `id` (string, required): the id of the record.
 - `if_revision` (number, optional): the `revision` that you read.
 
@@ -262,6 +270,7 @@ Totals of the records of one type, in groups. The reply is `{"groups": [{"key", 
 - `app` (string, required): id or name of the app.
 - `workspace` (string, optional): workspace id. It finds an app by its name.
 - `record` (string, required): the name of the record type.
+- `as` (string, optional): a person of the workspace. The action reads and writes as that person. A run needs it for an `each_person` type.
 - `measure` (array, required): 1 to 5 of `count`, `sum(f)`, `avg(f)`, `min(f)`, and `max(f)`. `sum` and `avg` work on number, money, and duration fields.
 - `group` (array, optional): at most 2 fields. A date field can take `:day`, `:week`, `:month`, or `:year`.
 - `where` (array, optional): filters, as for `record_list`.
@@ -273,6 +282,7 @@ All records of one type as one text, oldest first. A reply over 1 MiB fails with
 - `app` (string, required): id or name of the app.
 - `workspace` (string, optional): workspace id. It finds an app by its name.
 - `record` (string, required): the name of the record type.
+- `as` (string, optional): a person of the workspace. The action reads and writes as that person. A run needs it for an `each_person` type.
 - `format` (string, optional): `csv` (the default), `json`, or `ndjson`.
 - `labels` (boolean, optional): `true` names the CSV columns with the field labels.
 
