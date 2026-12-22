@@ -2,8 +2,12 @@ package apps
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -96,4 +100,152 @@ func TestOperationsList(t *testing.T) {
 // apiDoc is an api.json with one path /x of the method and the operation.
 func apiDoc(method, op string) string {
 	return `{"openapi":"3.1.0","paths":{"/x":{"` + method + `":` + op + `}}}`
+}
+
+func TestOperationsCallRecords(t *testing.T) {
+	r := newApprovalRig(t, false, nil)
+	r.withRecords(t)
+	v, err := saveAs(r.appServices, "ws1", "notes", noteFiles(t, false), userOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ops, ctx, person := r.apps.Operations(), context.Background(), Caller{Person: true}
+	for _, c := range []struct{ op, input, want string }{
+		{"record.note.add", `{"id":"n1","fields":{"text":"milk","done":true}}`, `"text":"milk"`},
+		{"record.note.change", `{"id":"n1","fields":{"done":null,"text":"eggs"}}`, `"text":"eggs"`},
+		{"record.note.get", `{"id":"n1"}`, `"id":"n1"`},
+		{"record.note.list", `{"where":["text:eq:eggs"],"count":true,"limit":5}`, `"total":1`},
+		{"record.note.aggregate", `{"measure":["count"]}`, `"groups"`},
+		{"record.note.remove", `{"id":"n1"}`, `"removed":true`},
+	} {
+		out, err := ops.Call(ctx, v.ArtifactID, c.op, json.RawMessage(c.input), person)
+		if err != nil || !strings.Contains(string(out), c.want) {
+			t.Errorf("%s: %s %v, want %s", c.op, out, err, c.want)
+		}
+	}
+	var bad *InputError
+	if _, err := ops.Call(ctx, v.ArtifactID, "record.note.get", nil, person); !errors.As(err, &bad) || len(bad.Schema) == 0 {
+		t.Errorf("a get with no id: %v", err)
+	}
+}
+
+func TestOperationsCallAPI(t *testing.T) {
+	var seen []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		h := r.Header
+		seen = []string{r.Method + " " + r.URL.RequestURI(), string(body), h.Get("X-Forwarded-Prefix"),
+			h.Get("X-Trebi-Trace"), h.Get("X-Trebi-Caller"), h.Get("X-Trebi-Viewer")}
+		if strings.Contains(r.URL.Path, "refuse") {
+			http.Error(w, "no", http.StatusUnprocessableEntity)
+			return
+		}
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	}))
+	t.Cleanup(srv.Close)
+	r := newApprovalRig(t, false, nil)
+	dir := home.AppVersionDir("art_api", 1)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	str := `{"type":"string"}`
+	api := `{"openapi":"3.1.0","paths":{
+		"/items/{id}":{"get":{"operationId":"read","summary":"Read","parameters":[{"name":"id","in":"path","required":true,"schema":` + str + `}]}},
+		"/items":{"post":{"operationId":"add","summary":"Add"}},
+		"/refuse":{"post":{"operationId":"refuse","summary":"Refuse"}}}}`
+	if err := os.WriteFile(filepath.Join(dir, apiFile), []byte(api), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	back := &fakeBackends{addr: strings.TrimPrefix(srv.URL, "http://")}
+	ops := &Operations{apps: oneApp{App{ArtifactID: "art_api", Name: "shop", InstalledVersion: 1}}, svc: r.apps, back: back}
+	ctx := context.Background()
+	for _, c := range []struct {
+		op, input string
+		caller    Caller
+		want      []string
+	}{
+		{"api.read", `{"id":"a b","tag":["x","y"]}`, Caller{Person: true, Trace: "tr_1"},
+			[]string{"GET /apps/shop/items/a%20b?tag=x&tag=y", "", "/apps/shop", "tr_1", "person", "owner"}},
+		{"api.add", `{"name":"milk"}`, Caller{Assistant: true, Trace: "tr_2", Viewer: "owner"},
+			[]string{"POST /apps/shop/items", `{"name":"milk"}`, "/apps/shop", "tr_2", "assistant", "owner"}},
+	} {
+		out, err := ops.Call(ctx, "art_api", c.op, json.RawMessage(c.input), c.caller)
+		if err != nil || string(out) != `{"ok":true}` || !slices.Equal(seen, c.want) {
+			t.Errorf("%s: %s %v, sent %q, want %q", c.op, out, err, seen, c.want)
+		}
+	}
+	var failed *OperationError
+	if _, err := ops.Call(ctx, "art_api", "api.refuse", nil, Caller{Person: true}); !errors.As(err, &failed) || failed.Status != 422 || failed.Body != "no\n" {
+		t.Errorf("a 422: %v", err)
+	}
+	if acquired, released := back.counts(); acquired != 3 || released != 3 {
+		t.Errorf("Acquire ran %d times and release %d times", acquired, released)
+	}
+	var bad *InputError
+	if _, err := ops.Call(ctx, "art_api", "api.read", json.RawMessage(`{"id":".."}`), Caller{Person: true}); !errors.As(err, &bad) {
+		t.Errorf("a path value of dots: %v", err)
+	}
+	back.err = ErrAppStopped
+	if _, err := ops.Call(ctx, "art_api", "api.add", nil, Caller{Person: true}); !errors.Is(err, ErrServiceDown) || !errors.Is(err, ErrAppStopped) {
+		t.Errorf("a stopped service: %v", err)
+	}
+}
+
+// TestOperationsCallTool runs a Deno tool, and checks who can run what.
+func TestOperationsCallTool(t *testing.T) {
+	r, id := newRunsRig(t)
+	ctx := context.Background()
+	uvRead := withManifest(t, designsManifest, func(m map[string]any) { m["tools"].([]any)[0].(map[string]any)["effect"] = "read" })
+	nextVersion(t, r.appServices, id, withFile(designsFiles(), "trebi.json", uvRead), ellisOrigin)
+	viewer := Caller{Person: true, Viewer: "tailnet:bob"}
+	if _, err := r.apps.Operations().Call(ctx, id, "tool.designs", nil, viewer); !errors.Is(err, ErrNotAllowed) {
+		t.Errorf("a uv tool for a viewer: %v", err)
+	}
+
+	f := newFakeDeno(t)
+	if err := os.WriteFile(filepath.Join(f.dir, "echo"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	d := NewDeno(f, home.DenoDir())
+	r.apps.tc.Deno, r.sup.tc.Deno = d, d
+	manifest := withManifest(t, designsManifest, func(m map[string]any) {
+		m["runtime"] = map[string]any{"deno": map[string]any{}}
+		tool := m["tools"].([]any)[0].(map[string]any)
+		tool["script"], tool["effect"] = "src/cli.ts", "destructive"
+	})
+	nextVersion(t, r.appServices, id, map[string]string{
+		"trebi.json": manifest, "web/index.html": designsFiles()["web/index.html"], "skill/SKILL.md": designsFiles()["skill/SKILL.md"],
+		"deno.json": "{}\n", "deno.lock": `{"version":"5"}`, "src/cli.ts": "export {};\n",
+	}, ellisOrigin)
+	ops := r.apps.Operations()
+	out, err := ops.Call(ctx, id, "tool.designs", json.RawMessage(`{"n":1}`), Caller{Assistant: true})
+	if err != nil || string(out) != `{"n":1}` {
+		t.Fatalf("the tool: %s %v", out, err)
+	}
+	var rows []string
+	for _, a := range r.activityRows(t, id) {
+		if a.Kind == ActivityOperation || a.Kind == ActivityNote {
+			rows = append(rows, string(a.Kind)+" "+a.Text)
+		}
+	}
+	slices.Sort(rows)
+	if want := []string{"app.activity Drew one", "app.operation_called Called designs"}; !slices.Equal(rows, want) {
+		t.Errorf("the activity: %q, want %q", rows, want)
+	}
+
+	r.apps.WithApprovals(NewApprovals(r.st, nil, nil, r.apps))
+	for _, c := range []struct {
+		name   string
+		caller Caller
+		want   error
+	}{
+		{"a run of another agent", Caller{RunID: "run-2", JobID: "agt_ops", WorkspaceID: "ws1"}, ErrNotAllowed},
+		{"a viewer who writes", viewer, ErrNotAllowed},
+		{"a chat of an app with no chat", Caller{Chat: true}, ErrNotAllowed},
+		{"a run with no grant for a delete", ownerRun(), ErrNeedsApproval},
+	} {
+		if _, err := ops.Call(ctx, id, "tool.designs", nil, c.caller); !errors.Is(err, c.want) {
+			t.Errorf("%s: %v, want %v", c.name, err, c.want)
+		}
+	}
 }

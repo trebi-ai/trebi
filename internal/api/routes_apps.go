@@ -29,7 +29,8 @@ import (
 // person added, may start a tool of the app and report its end: the CLI of
 // the run calls both routes from this machine. A run that reaches the app may
 // change its look. A person, the assistant, and a run of an agent that uses the
-// app read and write its records. The other reads are for all.
+// app read and write its records. A call of an operation follows these rules.
+// The other reads are for all.
 func (s *Server) routeApps(mux *http.ServeMux) { //nolint:dupl // a route table, not logic
 	mux.HandleFunc("GET /v1/apps", s.handleAppList)
 	mux.HandleFunc("GET /v1/apps/network", s.handleAppNetworkGet)
@@ -51,6 +52,9 @@ func (s *Server) routeApps(mux *http.ServeMux) { //nolint:dupl // a route table,
 	mux.HandleFunc("POST /v1/apps/{id}/points/{point}/restore", s.handleAppPointRestore)
 	mux.HandleFunc("POST /v1/apps/{id}/rename", s.handleAppRename)
 	mux.HandleFunc("GET /v1/apps/{id}/activity", s.handleAppActivity)
+	mux.HandleFunc("GET /v1/apps/{id}/operations", s.handleAppOperations)
+	mux.HandleFunc("GET /v1/apps/{id}/operations/{op}", s.handleAppOperation)
+	mux.HandleFunc("POST /v1/apps/{id}/operations/{op}/call", s.handleAppOperationCall)
 	mux.HandleFunc("POST /v1/apps/{id}/tools/{tool}/launch", s.handleAppToolLaunch)
 	mux.HandleFunc("POST /v1/apps/{id}/tools/{tool}/end", s.handleAppToolEnd)
 	mux.HandleFunc("PUT /v1/apps/{id}/agents", s.handleAppAgentsSet)
@@ -626,6 +630,70 @@ func (s *Server) appFor(w http.ResponseWriter, r *http.Request) (artifacts.Artif
 	return a, true
 }
 
+func (s *Server) handleAppOperations(w http.ResponseWriter, r *http.Request) {
+	a, ok := s.appFor(w, r)
+	if !ok {
+		return
+	}
+	q := r.URL.Query()
+	items, next, err := s.apps.Operations().Search(r.Context(), a.ID, q.Get("q"), q.Get("kind"), q.Get("cursor"), nil)
+	if err != nil {
+		writeAppErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items, "next_cursor": next})
+}
+
+func (s *Server) handleAppOperation(w http.ResponseWriter, r *http.Request) {
+	a, ok := s.appFor(w, r)
+	if !ok {
+		return
+	}
+	op, err := s.apps.Operations().Get(r.Context(), a.ID, r.PathValue("op"))
+	if err != nil {
+		writeAppErr(w, err)
+		return
+	}
+	op.Method, op.Path = "", ""
+	writeJSON(w, http.StatusOK, op)
+}
+
+// handleAppOperationCall runs one operation. A destructive one needs confirm.
+func (s *Server) handleAppOperationCall(w http.ResponseWriter, r *http.Request) {
+	a, ok := s.appFor(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Input   json.RawMessage `json:"input"`
+		Confirm bool            `json:"confirm"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, bridgeBodyCap)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+		writeErr(w, http.StatusBadRequest, "validation", err.Error())
+		return
+	}
+	ops := s.apps.Operations()
+	op, err := ops.Get(r.Context(), a.ID, r.PathValue("op"))
+	if err != nil {
+		writeAppErr(w, err)
+		return
+	}
+	if op.Effect == apps.EffectDestructive && !body.Confirm && !confirmed(r) {
+		writeConfirmRequired(w, "deletes data of app "+a.Name+" with "+op.Title)
+		return
+	}
+	out, err := ops.Call(r.Context(), a.ID, op.ID, body.Input, appCaller(r))
+	var input *apps.InputError
+	switch {
+	case err == nil:
+		writeJSON(w, http.StatusOK, map[string]any{"output": out})
+	case op.Kind == apps.KindRecord && !errors.As(err, &input) && !errors.Is(err, apps.ErrNeedsApproval) && !errors.Is(err, apps.ErrApprovalDenied):
+		writeRecords(w, http.StatusOK, nil, err)
+	default:
+		writeAppErr(w, err)
+	}
+}
+
 // recordsFor resolves the app and the caller of a record route.
 func (s *Server) recordsFor(w http.ResponseWriter, r *http.Request) (string, apps.RecordActor, bool) {
 	who := apps.RecordActor{Caller: appCaller(r)}
@@ -784,7 +852,15 @@ func writeAppErr(w http.ResponseWriter, err error) {
 	var missing *apps.MissingSecretsError
 	var locked *secrets.LockedError
 	var refused *apps.RestoreCheckError
+	var input *apps.InputError
+	var failed *apps.OperationError
 	switch {
+	case errors.Is(err, apps.ErrNoOperation):
+		writeErr(w, http.StatusNotFound, "not_found", err.Error())
+	case errors.As(err, &input):
+		writeErrDetails(w, http.StatusBadRequest, "invalid", err.Error(), map[string]any{"schema": input.Schema})
+	case errors.As(err, &failed):
+		writeErrDetails(w, http.StatusBadGateway, "app_failed", err.Error(), map[string]any{"status": failed.Status, "body": failed.Body})
 	case errors.As(err, &refused):
 		writeErrDetails(w, http.StatusConflict, "restore_check_failed", err.Error(), map[string]any{"report": refused.Report})
 	case errors.Is(err, apps.ErrPointsFull):
@@ -797,6 +873,8 @@ func writeAppErr(w http.ResponseWriter, err error) {
 		writeErr(w, http.StatusConflict, "conflict", err.Error())
 	case errors.Is(err, apps.ErrApprovalDenied), errors.Is(err, apps.ErrNotAllowed):
 		writeErr(w, http.StatusForbidden, "not_allowed", err.Error())
+	case errors.Is(err, apps.ErrServiceDown):
+		writeErr(w, http.StatusServiceUnavailable, "unavailable", err.Error())
 	case errors.As(err, &no):
 		writeErrDetails(w, http.StatusNotFound, "not_found", err.Error(),
 			map[string]any{"fields": []artifacts.FieldError{{Field: "tool", Message: err.Error()}}})

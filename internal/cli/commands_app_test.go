@@ -1438,3 +1438,23 @@ func writeFiles(t *testing.T, files map[string]string) {
 		}
 	}
 }
+
+func TestAppOpsCommands(t *testing.T) {
+	s := newAppServer(t)
+	client := &APIClient{base: s.URL, httpClient: s.Client()}
+	for _, tc := range []struct {
+		args          []string
+		request, body string
+	}{
+		{[]string{"ops", "designs", "old", "items", "--kind", "api"}, "GET /v1/apps/designs/operations?kind=api&q=old+items", ""},
+		{[]string{"call", "designs", "api.add", "--input", `{"a":1}`, "--set", "n=2", "--set", "name=milk", "--yes"},
+			"POST /v1/apps/designs/operations/api.add/call", `{"confirm":true,"input":{"a":1,"n":2,"name":"milk"}}`},
+	} {
+		if out, err := runCLI(t, client, append([]string{"app"}, tc.args...)...); err != nil {
+			t.Errorf("%v: %v\n%s", tc.args, err, out)
+		}
+		if got, want := s.take(), [][2]string{{tc.request, tc.body}}; !slices.Equal(got, want) {
+			t.Errorf("%v: sent %v, want %v", tc.args, got, want)
+		}
+	}
+}

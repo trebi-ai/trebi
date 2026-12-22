@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"strconv"
@@ -65,6 +66,7 @@ func appActions() map[string]Action {
 		"design_reset": act("DELETE /v1/apps/{id}/design", one, appControl(request.AppRef.DesignReset)),
 	}
 	maps.Copy(actions, recordActions())
+	maps.Copy(actions, operationActions())
 	return actions
 }
 
@@ -164,6 +166,54 @@ func recordActions() map[string]Action { //nolint:funlen,gocyclo // one builder 
 	rm.Destructive = true
 	actions["record_remove"] = rm
 	return actions
+}
+
+// operationActions are the actions of the app tool on the operations of an app.
+func operationActions() map[string]Action {
+	list := Input{"app": "car-care", "workspace": "ws1", "q": "service", "kind": "record", "cursor": "record.car.list"}
+	one := Input{"app": "car-care", "workspace": "ws1", "op": "record.car.list"}
+	run := Input{"app": "car-care", "workspace": "ws1", "op": "record.car.remove", "input": map[string]any{"id": "rec_1"}, "confirm": true}
+	call := act("POST /v1/apps/{id}/operations/{op}/call", run, func(in Input) (request.HTTPRequest, error) {
+		a, err := in.appRef()
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		op, err := in.reqStr("op")
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		var input json.RawMessage
+		if in["input"] != nil {
+			if input, err = json.Marshal(in["input"]); err != nil {
+				return request.HTTPRequest{}, err
+			}
+		}
+		confirm, err := in.flag("confirm")
+		return a.OperationCall(op, input, confirm), err
+	})
+	call.Destructive = true
+	return map[string]Action{
+		"operations": act("GET /v1/apps/{id}/operations", list, func(in Input) (request.HTTPRequest, error) {
+			a, err := in.appRef()
+			if err != nil {
+				return request.HTTPRequest{}, err
+			}
+			v, err := in.strs("q", "kind", "cursor")
+			if err != nil {
+				return request.HTTPRequest{}, err
+			}
+			return mcpGet(a.OperationsPath(v[0], v[1], v[2])), nil
+		}),
+		"describe": act("GET /v1/apps/{id}/operations/{op}", one, func(in Input) (request.HTTPRequest, error) {
+			a, err := in.appRef()
+			if err != nil {
+				return request.HTTPRequest{}, err
+			}
+			op, err := in.reqStr("op")
+			return mcpGet(a.OperationPath(op)), err
+		}),
+		"call": call,
+	}
 }
 
 // recordAction is an action on the records of one type: it reads app, workspace, and record.

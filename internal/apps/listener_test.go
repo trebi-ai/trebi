@@ -389,7 +389,7 @@ func TestProxyTrace(t *testing.T) {
 	l, s, a := newListener(t, ListenerOptions{})
 	backend := newFakeBackend(t, http.StatusOK)
 	l.SetBackends(&fakeBackends{addr: backend.Listener.Addr().String()})
-	outside := http.Header{"X-Trebi-Trace": {"tr_outside"}, "X-Trebi-Detail": {"1"}, "X-Trebi-Actor": {"forged"}}
+	outside := http.Header{"X-Trebi-Trace": {"tr_outside"}, "X-Trebi-Detail": {"1"}, "X-Trebi-Actor": {"forged"}, "X-Trebi-Caller": {"person"}, "X-Trebi-Viewer": {"owner"}}
 	for i, detail := range []string{"", "1"} {
 		if detail != "" {
 			if _, err := s.apps.AppLog().Detail(context.Background(), a.ArtifactID, time.Minute); err != nil {
@@ -402,7 +402,7 @@ func TestProxyTrace(t *testing.T) {
 		if len(trace) != len("tr_")+16 || !strings.HasPrefix(trace, "tr_") || w.Header().Get("X-Trebi-Trace") != trace {
 			t.Fatalf("the trace of the service %q and of the answer %q", trace, w.Header().Get("X-Trebi-Trace"))
 		}
-		if got.Get("X-Trebi-Detail") != detail || got.Get("X-Trebi-Actor") != "" {
+		if got.Get("X-Trebi-Detail") != detail || got.Get("X-Trebi-Actor") != "" || got.Get("X-Trebi-Caller") != "" || got.Get("X-Trebi-Viewer") != "" {
 			t.Errorf("detail %q: the service got %v", detail, got)
 		}
 	}

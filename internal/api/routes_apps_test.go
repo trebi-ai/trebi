@@ -1876,3 +1876,29 @@ func TestServeAppBridgeChatPendingAccess(t *testing.T) {
 		t.Fatalf("a send while the approval waits: %d %v, want 409 pending_access", code, body)
 	}
 }
+
+func TestAppOperationRoutes(t *testing.T) {
+	r := startAppRig(t)
+	id, _ := r.records(t)
+	base := r.base + "/v1/apps/" + id + "/operations"
+	for _, c := range []struct {
+		method, path string
+		body         any
+		status       int
+		want         string
+	}{
+		{"GET", "?q=car+add&kind=record", nil, 200, `"id":"record.car.add"`},
+		{"GET", "/record.car.add", nil, 200, `"input":`},
+		{"GET", "/record.car.nope", nil, 404, `"not_found"`},
+		{"POST", "/record.car.add/call", map[string]any{"input": map[string]any{"id": "civic", "fields": map[string]any{"name": "Civic"}}}, 200, `"output":`},
+		{"POST", "/record.car.add/call", map[string]any{"input": map[string]any{}}, 400, `"schema"`},
+		{"POST", "/record.car.get/call", map[string]any{"input": map[string]any{"id": "none"}}, 404, `"not_found"`},
+		{"POST", "/record.car.remove/call", map[string]any{"input": map[string]any{"id": "civic"}}, 400, `"confirm_required":true`},
+		{"POST", "/record.car.remove/call", map[string]any{"input": map[string]any{"id": "civic"}, "confirm": true}, 200, `"removed":true`},
+	} {
+		code, out, _ := doJSON(t, c.method, base+c.path, c.body)
+		if raw, _ := json.Marshal(out); code != c.status || !strings.Contains(string(raw), c.want) {
+			t.Errorf("%s %s: %d %s, want %d %s", c.method, c.path, code, raw, c.status, c.want)
+		}
+	}
+}

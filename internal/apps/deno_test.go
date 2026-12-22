@@ -53,6 +53,7 @@ if [ "$1" = bundle ]; then
 		out="$a"
 	done
 fi
+if [ "$1" = run ] && [ -f "$d/echo" ]; then echo '{"activity":"Drew one"}'; cat; exit 0; fi
 if [ "$1" = run ] && [ -f "$d/service" ]; then
 	mkdir -p "$TREBI_APP_DATA"
 	TREBI_TEST_ISOLATED="$(cat "$d/isolated")" exec "$(cat "$d/service")" -test.run=^TestHelperService -- --trebi-test-service "$@"

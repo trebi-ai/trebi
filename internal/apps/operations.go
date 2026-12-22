@@ -10,17 +10,25 @@ import (
 	"io"
 	"io/fs"
 	"maps"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	core "github.com/trebi-ai/trebi-artifacts"
 
 	"github.com/trebi-ai/trebi/internal/apps/records"
 	"github.com/trebi-ai/trebi/internal/artifacts"
+	"github.com/trebi-ai/trebi/internal/connectors/protocol"
 	"github.com/trebi-ai/trebi/internal/home"
+	"github.com/trebi-ai/trebi/internal/procgroup"
+	"github.com/trebi-ai/trebi/internal/redact"
 	"github.com/trebi-ai/trebi/internal/routing"
 )
 
@@ -35,10 +43,15 @@ type Operation struct {
 	Output      json.RawMessage `json:"output,omitempty"`
 	Method      string          `json:"method,omitempty"`
 	Path        string          `json:"path,omitempty"`
+	wholeBody   bool            // the field body of the input is the body of the request
 }
 
 // Operations lists what an app can do: its records, the routes of its service, its tools, and the actions of the open page.
-type Operations struct{ apps appReader }
+type Operations struct {
+	apps appReader
+	svc  *Service // nil: the lists only
+	back backends // nil: no service runs
+}
 
 // The kinds of an operation.
 const (
@@ -62,6 +75,25 @@ const (
 	maxAPIBytes      = 256 << 10
 	maxAPIOperations = 200
 	nearOperations   = 3
+	operationsPage   = 50
+)
+
+// Limits of a call.
+const (
+	apiCallTime   = 30 * time.Second
+	toolCallTime  = time.Minute
+	maxCallOutput = 64 << 10
+	maxToolStdout = 1 << 20
+	maxErrorBody  = 4 << 10
+)
+
+const (
+	chatActor     = "chat"
+	ownerViewer   = "owner"
+	tailnetViewer = "tailnet:"
+	// The headers of a call to a service, after trebiHeaders.
+	callerHeader = trebiHeaders + "Caller"
+	viewerHeader = trebiHeaders + "Viewer"
 )
 
 var (
@@ -73,8 +105,45 @@ var (
 	apiMethods    = []string{"get", "put", "post", "delete", "patch"} //nolint:gochecknoglobals // read-only: the methods of api.json
 )
 
-// NewOperations makes the operation lists of the apps.
+// NewOperations makes the operation lists of the apps. Service.Operations gives one that can also call them.
 func NewOperations(apps appReader) *Operations { return &Operations{apps: apps} }
+
+// Operations gives the operations of the apps of s, with their calls.
+func (s *Service) Operations() *Operations {
+	o := &Operations{apps: s, svc: s}
+	if s.sup != nil {
+		o.back = s.sup
+	}
+	return o
+}
+
+// Search gives one page of the operations of the app that hold each word of q in the id, the title, or the description. An empty kind is each kind. The items have no schema and no route. cursor is the id of the last item of the page before. Errors: those of List, *artifacts.InvalidError on the field cursor.
+func (o *Operations) Search(ctx context.Context, artifactID, q, kind, cursor string, page []core.PageAction) ([]Operation, string, error) {
+	all, err := o.List(ctx, artifactID, page)
+	if err != nil {
+		return nil, "", err
+	}
+	words := strings.Fields(strings.ToLower(q))
+	found := []Operation{}
+	for _, op := range all {
+		text := strings.ToLower(op.ID + " " + op.Title + " " + op.Description)
+		if (kind == "" || op.Kind == kind) && !slices.ContainsFunc(words, func(w string) bool { return !strings.Contains(text, w) }) {
+			op.Input, op.Output, op.Method, op.Path = nil, nil, "", ""
+			found = append(found, op)
+		}
+	}
+	if cursor != "" {
+		i := slices.IndexFunc(found, func(op Operation) bool { return op.ID == cursor })
+		if i < 0 {
+			return nil, "", &artifacts.InvalidError{Fields: []artifacts.FieldError{{Field: "cursor", Message: "is not a cursor of this list"}}}
+		}
+		found = found[i+1:]
+	}
+	if len(found) > operationsPage {
+		return found[:operationsPage], found[operationsPage-1].ID, nil
+	}
+	return found, "", nil
+}
 
 // List gives the operations of the app: the records, the routes of the installed version, the tools, then the actions of page. Each kind is sorted by id. Errors: artifacts.ErrNotFound, *artifacts.InvalidError when api.json does not parse.
 func (o *Operations) List(ctx context.Context, artifactID string, page []core.PageAction) ([]Operation, error) {
@@ -117,6 +186,352 @@ func (o *Operations) Get(ctx context.Context, artifactID, id string) (Operation,
 		err = fmt.Errorf("%w; the closest are %s", err, strings.Join(ids[:min(len(ids), nearOperations)], ", "))
 	}
 	return Operation{}, err
+}
+
+// ErrServiceDown is a call of a service that does not run or does not answer.
+var ErrServiceDown = errors.New("the service of the app does not answer")
+
+var pathParamRE = regexp.MustCompile(`\{([^{}/]+)\}`)
+
+// InputError is an input that does not fit the operation. Schema is the input schema of the operation.
+type InputError struct {
+	Operation string
+	Schema    json.RawMessage
+	Err       error
+}
+
+func (e *InputError) Error() string {
+	return fmt.Sprintf("the input of %s does not fit: %v", e.Operation, e.Err)
+}
+
+func (e *InputError) Unwrap() error { return e.Err }
+
+// OperationError is the failure of the app itself. Status is the HTTP status of its service, or 0 for a tool.
+type OperationError struct {
+	Status int
+	Body   string
+}
+
+func (e *OperationError) Error() string {
+	if e.Status == 0 {
+		return "the tool of the app failed: " + e.Body
+	}
+	return fmt.Sprintf("the app answered %d: %s", e.Status, e.Body)
+}
+
+// refusal is a call that the caller cannot make. It matches ErrNotAllowed.
+type refusal string
+
+func (r refusal) Error() string        { return string(r) }
+func (r refusal) Is(target error) bool { return target == ErrNotAllowed }
+
+// Call runs one operation of an app for c, and gives its output as JSON. An output over 64 KiB is cut, with a note. A destructive call of a run or of a chat needs that a person allowed it. Errors: ErrNoOperation, *InputError, ErrNotAllowed, ErrNeedsApproval, ErrApprovalDenied, *OperationError, ErrServiceDown, the end of ctx, and the errors of Records and of ToolLaunch.
+func (o *Operations) Call(ctx context.Context, artifactID, id string, input json.RawMessage, c Caller) (json.RawMessage, error) {
+	op, err := o.Get(ctx, artifactID, id)
+	if err != nil {
+		return nil, err
+	}
+	if len(bytes.TrimSpace(input)) == 0 || string(bytes.TrimSpace(input)) == "null" {
+		input = json.RawMessage("{}")
+	}
+	if err := op.checkInput(input); err != nil {
+		return nil, err
+	}
+	a, err := o.apps.Get(ctx, artifactID)
+	if err != nil {
+		return nil, err
+	}
+	actor, err := o.allow(ctx, a, op, c)
+	if err != nil {
+		return nil, err
+	}
+	ctx = WithTrace(ctx, cmp.Or(c.Trace, TraceFrom(ctx), NewTrace()))
+	var out []byte
+	switch op.Kind {
+	case KindRecord:
+		out, err = o.callRecord(ctx, a, op, input, c)
+	case KindAPI:
+		out, err = o.callAPI(ctx, a, op, input, c, actor)
+	case KindTool:
+		out, err = o.callTool(ctx, a, op, input, c)
+	}
+	if err != nil {
+		return nil, err
+	}
+	// The records add their own row of the activity.
+	if op.Kind != KindRecord && op.Effect != EffectRead && !c.Person {
+		o.noteCall(ctx, artifactID, op, actor, c.Thread)
+	}
+	return cutOutput(out), nil
+}
+
+// noteCall adds the row of a change to the activity. The call is done, so a failed row does not fail it.
+func (o *Operations) noteCall(ctx context.Context, artifactID string, op Operation, actor, thread string) {
+	attrs := map[string]any{"agent": actor, "operation": op.ID}
+	if thread != "" {
+		attrs["thread"] = thread
+	}
+	if err := o.svc.RecordActivity(context.WithoutCancel(ctx), artifactID,
+		Activity{Kind: ActivityOperation, Actor: actor, Text: "Called " + op.Title}, attrs); err != nil {
+		o.svc.log.WarnContext(ctx, "app operation activity", "artifact_id", artifactID, "err", err)
+	}
+}
+
+// checkInput checks input against the input schema of op.
+func (op Operation) checkInput(input json.RawMessage) error {
+	fail := func(err error) error { return &InputError{Operation: op.ID, Schema: op.Input, Err: err} }
+	var v any
+	if err := json.Unmarshal(input, &v); err != nil {
+		return fail(err)
+	}
+	// A null removes a value of a record, and the field schemas do not admit it.
+	if m, ok := v.(jsonObject); ok && op.Kind == KindRecord && strings.HasSuffix(op.ID, ".change") {
+		if fields, ok := m["fields"].(jsonObject); ok {
+			maps.DeleteFunc(fields, func(_ string, x any) bool { return x == nil })
+		}
+	}
+	var schema jsonschema.Schema
+	if err := json.Unmarshal(op.Input, &schema); err != nil {
+		return fmt.Errorf("the schema of %s: %w", op.ID, err)
+	}
+	resolved, err := schema.Resolve(nil)
+	if err != nil {
+		return fmt.Errorf("the schema of %s: %w", op.ID, err)
+	}
+	if err := resolved.Validate(v); err != nil {
+		return fail(err)
+	}
+	return nil
+}
+
+// allow checks that c may run op, and gives the actor of the call.
+func (o *Operations) allow(ctx context.Context, a App, op Operation, c Caller) (string, error) {
+	if op.Effect != EffectRead {
+		if strings.HasPrefix(c.Viewer, tailnetViewer) {
+			return "", refusal("a person on the private network can only read the data of this app")
+		}
+	}
+	if c.Chat {
+		tools := ChatToolsNone
+		if spec := a.Manifest.Capabilities.Chat; spec != nil {
+			tools = cmp.Or(spec.Tools, ChatToolsNone)
+		}
+		if tools == ChatToolsNone || tools == ChatToolsRead && op.Effect != EffectRead {
+			return "", refusal("the chat of this app cannot do " + op.Title)
+		}
+	}
+	actor, err := o.svc.actor(ctx, a, c)
+	if err != nil {
+		return "", err
+	}
+	if op.Effect == EffectDestructive && !c.Person && !c.Assistant && o.svc.approvals != nil {
+		if err := o.svc.approvals.Check(ctx, a.ArtifactID, Needs{Destructive: []string{op.ID}}); err != nil {
+			return "", err
+		}
+	}
+	return actor, nil
+}
+
+func (o *Operations) callRecord(ctx context.Context, a App, op Operation, input json.RawMessage, c Caller) ([]byte, error) {
+	r := o.svc.records
+	if r == nil {
+		return nil, fmt.Errorf("%w: the records of the apps", artifacts.ErrUnavailable)
+	}
+	var fields map[string]json.RawMessage
+	var w core.RecordWrite
+	if err := errors.Join(json.Unmarshal(input, &fields), json.Unmarshal(input, &w)); err != nil {
+		return nil, &InputError{Operation: op.ID, Schema: op.Input, Err: err}
+	}
+	parts := strings.Split(op.ID, ".") // record.<type>.<verb>
+	typ, who := parts[1], RecordActor{Caller: c}
+	var out any
+	var err error
+	switch parts[2] {
+	case "list":
+		var q records.Query
+		v := queryOf(fields)
+		if v.Get("count") == "true" {
+			v.Set("count", "1") // the form of the query
+		} else {
+			v.Del("count")
+		}
+		if q, err = records.ParseQuery(v); err == nil {
+			out, err = r.List(ctx, a.ArtifactID, typ, q, who)
+		}
+	case "aggregate":
+		var q records.AggQuery
+		if q, err = records.ParseAggQuery(queryOf(fields)); err == nil {
+			out, err = r.Aggregate(ctx, a.ArtifactID, typ, q, who)
+		}
+	case "get":
+		out, err = r.Get(ctx, a.ArtifactID, typ, w.ID, who)
+	case "add":
+		out, err = r.Add(ctx, a.ArtifactID, typ, w, who)
+	case "change":
+		id := w.ID
+		w.ID = ""
+		out, err = r.Change(ctx, a.ArtifactID, typ, id, w, who)
+	case "remove":
+		out, err = r.Remove(ctx, a.ArtifactID, typ, w.ID, w.IfRevision, who)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(out)
+}
+
+func (o *Operations) callAPI(ctx context.Context, a App, op Operation, input json.RawMessage, c Caller, actor string) ([]byte, error) {
+	if o.back == nil {
+		return nil, ErrServiceDown
+	}
+	path, body, err := op.request(input)
+	if err != nil {
+		return nil, err
+	}
+	callCtx, cancel := context.WithTimeout(ctx, apiCallTime)
+	defer cancel()
+	// down gives the end of ctx, or else why the service does not answer.
+	down := func(err error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("%w: %w", ErrServiceDown, err)
+	}
+	addr, release, err := o.back.Acquire(callCtx, a.ArtifactID)
+	if errors.Is(err, ErrNeedsApproval) {
+		return nil, err
+	}
+	if err != nil {
+		return nil, down(err)
+	}
+	defer release()
+	req, err := http.NewRequestWithContext(callCtx, op.Method, "http://"+addr+appsPrefix+a.Name+path, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	if len(body) > 0 {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if c.Assistant || c.Person || c.Chat {
+		req.Header.Set(callerHeader, actor)
+	} else {
+		req.Header.Set(callerHeader, "agent:"+actor)
+	}
+	req.Header.Set(viewerHeader, cmp.Or(c.Viewer, ownerViewer))
+	req.Header.Set("X-Forwarded-Prefix", appsPrefix+a.Name)
+	req.Header.Set(traceHeader, TraceFrom(ctx))
+	// A redirect stays an answer: a service cannot send the call to another address.
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	res, err := client.Do(req)
+	if err != nil {
+		return nil, down(err)
+	}
+	defer res.Body.Close()
+	out, err := io.ReadAll(io.LimitReader(res.Body, maxCallOutput+1))
+	if err != nil {
+		return nil, down(err)
+	}
+	if res.StatusCode >= http.StatusBadRequest {
+		return nil, &OperationError{Status: res.StatusCode, Body: string(out[:min(len(out), maxErrorBody)])}
+	}
+	return out, nil
+}
+
+// request gives the path under the base of the app and the body of a call of a route: the path parameters, then the query for GET and DELETE, else a JSON body.
+func (op Operation) request(input json.RawMessage) (string, []byte, error) {
+	var fields map[string]json.RawMessage
+	_ = json.Unmarshal(input, &fields) // nil for an input that is not an object: the body is then the input
+	path := op.Path
+	for _, m := range pathParamRE.FindAllStringSubmatch(op.Path, -1) {
+		v := textOf(fields[m[1]])
+		if v == "" || v == "." || v == ".." {
+			return "", nil, &InputError{Operation: op.ID, Schema: op.Input, Err: fmt.Errorf("%s needs a value", m[1])}
+		}
+		path = strings.Replace(path, m[0], url.PathEscape(v), 1)
+		delete(fields, m[1])
+	}
+	switch {
+	case op.Method == http.MethodGet || op.Method == http.MethodDelete:
+		if q := queryOf(fields).Encode(); q != "" {
+			path += "?" + q
+		}
+		return path, nil, nil
+	case op.wholeBody:
+		return path, fields["body"], nil
+	case fields == nil:
+		return path, input, nil
+	}
+	body, err := json.Marshal(fields)
+	return path, body, err
+}
+
+// callTool runs a tool of an app in Trebi, with the input on stdin. The lines of its stdout that are notes go to the activity, and the rest is the output.
+func (o *Operations) callTool(ctx context.Context, a App, op Operation, input json.RawMessage, c Caller) ([]byte, error) {
+	name := strings.TrimPrefix(op.ID, KindTool+".")
+	if strings.HasPrefix(c.Viewer, tailnetViewer) && o.svc.sup != nil {
+		tc, err := o.svc.sup.tc.For(a.Manifest)
+		if err != nil {
+			return nil, err
+		}
+		// uv has no sandbox.
+		if tc.Name() == string(RuntimeUV) {
+			return nil, refusal("only the owner of this machine can do " + op.Title)
+		}
+	}
+	launch, used, err := o.svc.ToolLaunch(ctx, a.ArtifactID, name, c, "")
+	if err != nil {
+		return nil, err
+	}
+	defer o.svc.sup.tokens.Revoke(launch.Env["TREBI_APP_TOKEN"])
+	rec, _ := o.svc.launches.take(launch.LaunchID, a.ArtifactID, name, time.Now()) // no CLI reports the end
+	env := append(protocol.BaseEnv(os.Environ()), "PATH="+os.Getenv("PATH"))
+	for k, v := range launch.Env {
+		env = append(env, k+"="+v)
+	}
+	callCtx, cancel := context.WithTimeout(ctx, toolCallTime)
+	defer cancel()
+	cmd, stdout, stderr, err := procgroup.Command{Args: launch.Argv, Dir: launch.Dir, Env: env, Stdin: bytes.NewReader(input)}.Start(callCtx)
+	if err != nil {
+		return nil, &OperationError{Body: err.Error()}
+	}
+	var errOut []byte
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		errOut, _ = io.ReadAll(io.LimitReader(stderr, maxErrorBody)) // the exit code tells of a failure
+		_, _ = io.Copy(io.Discard, stderr)
+	})
+	out, readErr := io.ReadAll(io.LimitReader(stdout, maxToolStdout))
+	_, _ = io.Copy(io.Discard, stdout)
+	wg.Wait()
+	err = errors.Join(cmd.Wait(), readErr)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	secret := redact.New(used)
+	out, errOut = secret.Bytes(out), secret.Bytes(errOut)
+	var rest, notes []string
+	for _, line := range strings.Split(string(out), "\n") {
+		var n struct {
+			Activity string `json:"activity"`
+		}
+		if json.Unmarshal([]byte(line), &n) == nil && n.Activity != "" {
+			notes = append(notes, n.Activity)
+			continue
+		}
+		rest = append(rest, line)
+	}
+	if err := o.svc.addNotes(ctx, a.ArtifactID, name, rec, notes); err != nil {
+		o.svc.log.WarnContext(ctx, "app tool notes", "artifact_id", a.ArtifactID, "err", err)
+	}
+	out = []byte(strings.TrimSpace(strings.Join(rest, "\n")))
+	if err != nil {
+		if callCtx.Err() != nil {
+			err = fmt.Errorf("it did not end in %s", toolCallTime)
+		}
+		body := cmp.Or(strings.TrimSpace(string(errOut)), string(out), err.Error())
+		return nil, &OperationError{Body: body[:min(len(body), maxErrorBody)]}
+	}
+	return out, nil
 }
 
 // checkAPI checks api.json of an app with a service.
@@ -328,6 +743,7 @@ func (op apiOperation) operation(method, path string) Operation {
 			required = b.Required
 		} else {
 			props["body"], required = body, []string{"body"}
+			out.wholeBody = true
 		}
 	}
 	for _, p := range op.Parameters {
@@ -428,7 +844,8 @@ func recordOperations(spec records.Spec) []Operation {
 		add("aggregate", "Total %s records", EffectRead, jsonObject{"where": where, "q": q, "limit": limit,
 			"group": texts("A field, or field:day|week|month|year"), "measure": texts("count, sum(f), avg(f), min(f), or max(f)")})
 		add("add", "Add %s record", EffectWrite, jsonObject{"id": text, "fields": values(required)}, "fields")
-		add("change", "Change %s record", EffectWrite, jsonObject{"id": text, "fields": values(nil), "if_revision": revision}, "id", "fields")
+		changed := jsonObject{"type": "object", "properties": fields, "description": "The values to change; null removes a value"}
+		add("change", "Change %s record", EffectWrite, jsonObject{"id": text, "fields": changed, "if_revision": revision}, "id", "fields")
 		add("remove", "Remove %s record", EffectDestructive, jsonObject{"id": text, "if_revision": revision}, "id")
 	}
 	return out
@@ -528,4 +945,47 @@ func holdsRef(v any) bool {
 		return slices.ContainsFunc(x, holdsRef)
 	}
 	return false
+}
+
+// textOf is a JSON value as a path or a query holds it: a string with no quotes.
+func textOf(raw json.RawMessage) string {
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return s
+	}
+	return string(raw)
+}
+
+// queryOf is the fields of an input as a query. A list gives its key once for each item.
+func queryOf(fields map[string]json.RawMessage) url.Values {
+	q := url.Values{}
+	for name, raw := range fields {
+		var list []json.RawMessage
+		if json.Unmarshal(raw, &list) != nil {
+			list = []json.RawMessage{raw}
+		}
+		for _, item := range list {
+			if v := textOf(item); v != "null" {
+				q.Add(name, v)
+			}
+		}
+	}
+	return q
+}
+
+// cutOutput makes out one JSON value of at most about 64 KiB.
+func cutOutput(out []byte) json.RawMessage {
+	var v any
+	switch {
+	case len(out) == 0:
+		return json.RawMessage("null")
+	case len(out) > maxCallOutput:
+		v = jsonObject{"truncated": true, "note": "The output is longer than 64 KiB and is cut.", "text": strings.ToValidUTF8(string(out[:maxCallOutput]), "")}
+	case json.Valid(out):
+		return out
+	default:
+		v = string(out)
+	}
+	raw, _ := json.Marshal(v) // strings and booleans marshal
+	return raw
 }
