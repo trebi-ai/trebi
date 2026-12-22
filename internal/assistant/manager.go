@@ -1,6 +1,7 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -55,6 +57,32 @@ type memoryReader interface {
 // inboxOpener opens the headless permission timeout item.
 type inboxOpener interface {
 	OpenPermissionTimeout(ctx context.Context, workspaceID, conversationID, tool string) error
+}
+
+// Profile replaces the workspace session of one conversation: its folder,
+// instructions, tools, and live pool.
+type Profile struct {
+	WorkingDir   string
+	Instructions string
+	MCPServers   []agentwire.MCPServer
+	AllowTools   []string
+	Only         bool
+	// Pool is the live pool. Empty is the assistant pool.
+	Pool string
+	// PoolKey groups sessions inside the pool, and PoolCap caps one key.
+	PoolKey string
+	PoolCap int
+	// PoolMax caps the whole pool. Zero is defaultPoolMax.
+	PoolMax int
+	// Headless lets a pending permission time out.
+	Headless bool
+}
+
+const defaultPoolMax = 4
+
+// profiler gives the profile of a conversation, or false for none.
+type profiler interface {
+	Profile(ctx context.Context, conv *conversations.Conversation, token string) (Profile, bool, error)
 }
 
 // Wire errors the API maps to HTTP statuses.
@@ -116,6 +144,7 @@ type Manager struct {
 	secrets  secretExpander
 	opts     Options
 	log      *slog.Logger
+	profiler profiler
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -275,16 +304,53 @@ func (m *Manager) openSession(ctx context.Context, conv *conversations.Conversat
 	if harness == "" {
 		return nil, fmt.Errorf("%w: no supported harness and no native model/key", errUnavailable)
 	}
+	var prof *Profile
+	token, tokenHash, err := MintSessionToken()
+	if err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	profiles := m.profiler
+	m.mu.Unlock()
+	if profiles != nil {
+		p, ok, err := profiles.Profile(ctx, conv, token)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			prof, mode = &p, ModeAsk
+		}
+	}
 	// The effective model belongs to the harness the workspace resolved. A
 	// conversation that pins another harness uses the model of that harness
 	// (tools.<name>.model): a model of one vendor is not valid on another,
 	// so a claude model must not reach codex.
 	eff.Model = modelForSession(eff, harness)
+	// A stored or picked model and effort win over the workspace values.
+	model, effort := in.Model, in.Effort
+	if fixed {
+		model, effort = rec.Model, rec.Effort
+	}
+	eff.Model = cmp.Or(model, eff.Model)
+	if effort != "" {
+		// A later start holds a stored value, which can be a workspace
+		// value. Only the first start checks a pick.
+		if rec.Prompts == 0 && effort != eff.Effort {
+			if err := CheckEffort(harness, effort); err != nil {
+				return nil, err
+			}
+		}
+		eff.Effort = effort
+	}
 	if err := checkApprovalMode(harness, mode); err != nil {
 		return nil, err
 	}
 
-	if err := m.evictForCap(ctx); err != nil {
+	pool, poolKey, keyCap, poolCap := "", "", 0, m.settings.Timing().MaxLive
+	if prof != nil && prof.Pool != "" {
+		pool, poolKey, keyCap, poolCap = prof.Pool, prof.PoolKey, prof.PoolCap, cmp.Or(prof.PoolMax, defaultPoolMax)
+	}
+	if err := m.evictForCap(ctx, pool, poolKey, keyCap, poolCap); err != nil {
 		return nil, err
 	}
 
@@ -313,7 +379,17 @@ func (m *Manager) openSession(ctx context.Context, conv *conversations.Conversat
 		}
 		rec.Harness = harness
 	}
-	return m.startSession(ctx, conv, eff, harness, mode, rec.VendorID, in.Headless)
+	return m.startSession(ctx, conv, eff, harness, mode, rec.VendorID, token, tokenHash, prof, in.Headless)
+}
+
+// CheckEffort refuses an effort that harness does not have. A harness with
+// no level list takes any text.
+func CheckEffort(harness, effort string) error {
+	levels := config.HarnessEffortLevels(wire.BaseHarness(harness))
+	if effort == "" || levels == nil || slices.Contains(levels, effort) {
+		return nil
+	}
+	return fmt.Errorf("%w: effort %s is not an effort of %s", errValidation, effort, harness)
 }
 
 // modelForSession gives the model of a session on harness. The effective
@@ -341,30 +417,52 @@ func modelForSession(eff Effective, harness string) string {
 	return ""
 }
 
-// evictForCap closes the least recently used idle session when max_live live
-// processes are open. When none is idle it refuses (plan D.5 step 2).
-func (m *Manager) evictForCap(ctx context.Context) error {
-	cap := m.settings.Timing().MaxLive
+// evictForCap makes room for one session of pool. It applies keyCap to the
+// sessions of key, then poolCap to the pool. It closes the idle session used
+// least recently, and refuses when none is idle (plan D.5 step 2).
+func (m *Manager) evictForCap(ctx context.Context, pool, key string, keyCap, poolCap int) error {
+	var inPool, inKey int
+	var oldest, oldestOfKey string
+	var oldestAt, oldestOfKeyAt time.Time
 	m.mu.Lock()
-	liveCount := len(m.live)
-	var oldestID string
-	var oldestAt time.Time
 	for id, s := range m.live {
+		if s.pool != pool {
+			continue
+		}
+		sameKey := key != "" && s.poolKey == key
+		inPool++
+		if sameKey {
+			inKey++
+		}
 		rec, err := m.store.Get(ctx, s.convID)
-		if err == nil && rec.Status == StatusIdle {
-			if oldestID == "" || rec.UpdatedAt.Before(oldestAt) {
-				oldestID, oldestAt = id, rec.UpdatedAt
-			}
+		if err != nil || rec.Status != StatusIdle {
+			continue
+		}
+		if oldest == "" || rec.UpdatedAt.Before(oldestAt) {
+			oldest, oldestAt = id, rec.UpdatedAt
+		}
+		if sameKey && (oldestOfKey == "" || rec.UpdatedAt.Before(oldestOfKeyAt)) {
+			oldestOfKey, oldestOfKeyAt = id, rec.UpdatedAt
 		}
 	}
 	m.mu.Unlock()
-	if liveCount < cap {
+	var victim string
+	switch {
+	case key != "" && keyCap > 0 && inKey >= keyCap:
+		victim = oldestOfKey
+	case inPool >= poolCap:
+		victim = oldest
+	default:
 		return nil
 	}
-	if oldestID == "" {
-		return fmt.Errorf("%w: too many live assistant sessions", errConflict)
+	if victim == "" {
+		what := "assistant sessions"
+		if pool != "" {
+			what = "sessions in this pool"
+		}
+		return fmt.Errorf("%w: too many live %s", errConflict, what)
 	}
-	_ = m.closeWith(ctx, oldestID, "evicted")
+	_ = m.closeWith(ctx, victim, "evicted")
 	return nil
 }
 
@@ -727,6 +825,13 @@ func (m *Manager) now() time.Time {
 		return m.opts.Now()
 	}
 	return time.Now()
+}
+
+// SetProfiler sets the source of the session profiles.
+func (m *Manager) SetProfiler(p profiler) {
+	m.mu.Lock()
+	m.profiler = p
+	m.mu.Unlock()
 }
 
 // SetMCPURL updates the /mcp endpoint new sessions receive. The server

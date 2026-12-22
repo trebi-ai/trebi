@@ -103,6 +103,8 @@ func (s *Server) handleConversationCreate(w http.ResponseWriter, r *http.Request
 		OriginChannel string                 `json:"origin_channel"`
 		Harness       string                 `json:"harness"`
 		Mode          string                 `json:"mode"`
+		Model         string                 `json:"model"`
+		Effort        string                 `json:"effort"`
 		Activate      *conversations.Address `json:"activate"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil && err != io.EOF {
@@ -111,9 +113,9 @@ func (s *Server) handleConversationCreate(w http.ResponseWriter, r *http.Request
 	}
 	operator := body.Operator
 	if operator != "" {
-		// Harness and mode pin the first assistant prompt only (plan F.2).
-		if body.Harness != "" || body.Mode != "" {
-			writeErr(w, http.StatusBadRequest, "validation", "harness and mode apply only to assistant conversations")
+		// The pins apply to the first assistant prompt only (plan F.2).
+		if body.Harness != "" || body.Mode != "" || body.Model != "" || body.Effort != "" {
+			writeErr(w, http.StatusBadRequest, "validation", "harness, mode, model, and effort apply only to assistant conversations")
 			return
 		}
 		row, err := s.findAgentRow(r.Context(), body.Workspace, operator)
@@ -133,6 +135,21 @@ func (s *Server) handleConversationCreate(w http.ResponseWriter, r *http.Request
 			writeErr(w, http.StatusBadRequest, "validation", fmt.Sprintf("mode %q not in [ask, auto_edit, auto]", body.Mode))
 			return
 		}
+		if body.Effort != "" {
+			harness := body.Harness
+			if harness == "" {
+				eff, err := s.asstResolve.Effective(r.Context(), body.Workspace)
+				if err != nil {
+					writeErr(w, http.StatusBadRequest, "validation", err.Error())
+					return
+				}
+				harness = eff.Resolved
+			}
+			if err := assistant.CheckEffort(harness, body.Effort); err != nil {
+				writeErr(w, http.StatusBadRequest, "validation", err.Error())
+				return
+			}
+		}
 	}
 	c, err := s.conv.Create(r.Context(), conversations.CreateOpts{
 		Workspace: body.Workspace, Title: body.Title,
@@ -141,13 +158,14 @@ func (s *Server) handleConversationCreate(w http.ResponseWriter, r *http.Request
 	if s.convErr(w, err, "workspace not found") {
 		return
 	}
-	// The picked harness and mode sit on the session row, so the manager
+	// The picked harness, mode, model, and effort sit on the session row, so the manager
 	// reads them at the first prompt (plan F.2: the process starts then).
 	// An empty mode keeps the effective setting.
-	if operator == "" && (body.Harness != "" || body.Mode != "") {
+	if operator == "" && (body.Harness != "" || body.Mode != "" || body.Model != "" || body.Effort != "") {
 		rec := assistant.Record{
 			ConversationID: c.ID, WorkspaceID: c.Workspace,
-			Harness: body.Harness, Mode: body.Mode, Status: assistant.StatusClosed,
+			Harness: body.Harness, Mode: body.Mode, Model: body.Model, Effort: body.Effort,
+			Status: assistant.StatusClosed,
 		}
 		if err := s.asstStore.Create(r.Context(), rec); err != nil && !errors.Is(err, assistant.ErrNoSession) {
 			s.log.Warn("assistant session pin", "conversation", c.ID, "error", err)

@@ -953,3 +953,64 @@ func newAudFixtureOf(t *testing.T, people peopleOf) audFixture {
 	svc.WithAssistant(stubPrompter{svc: svc})
 	return audFixture{svc: svc, st: st, aud: aud, runs: r}
 }
+
+func newAppThreads(t *testing.T, keys ...string) *conversations.Service {
+	t.Helper()
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "c.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	svc := conversations.New(st)
+	for _, key := range keys {
+		if _, err := svc.Create(t.Context(), conversations.CreateOpts{Workspace: "ws", OriginChannel: conversations.ChannelApp, Key: key}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return svc
+}
+
+func TestCreateWithKey(t *testing.T) {
+	svc := newAppThreads(t, "app:art_1:owner:cth_1")
+	if _, err := svc.GetByKey(t.Context(), "ws", "app:art_1:owner:cth_1"); err != nil {
+		t.Fatal(err)
+	}
+	_, err := svc.Create(t.Context(), conversations.CreateOpts{Workspace: "ws", OriginChannel: conversations.ChannelApp, Key: "app:art_1:owner:cth_1"})
+	if !errors.Is(err, conversations.ErrConflict) {
+		t.Fatalf("second create: %v", err)
+	}
+}
+
+func TestListHidesAppChannel(t *testing.T) {
+	svc := newAppThreads(t, "app:art_1:owner:cth_1", "app:art_1:owner:cth_2", "app:art_1:tailnet:a_b:cth_3", "app:art_1:tailnet:A_B:cth_4")
+	count := func(list []conversations.Conversation, err error) int {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(list)
+	}
+	if n := count(svc.List(t.Context(), conversations.ListOpts{Workspace: "ws"})); n != 0 {
+		t.Fatalf("default list: %d", n)
+	}
+	if n := count(svc.List(t.Context(), conversations.ListOpts{Workspace: "ws", Channel: conversations.ChannelApp})); n != 4 {
+		t.Fatalf("app list: %d", n)
+	}
+	if n := count(svc.ListByKeyPrefix(t.Context(), "ws", "app:art_1:tailnet:a_b:", conversations.ListOpts{})); n != 1 {
+		t.Fatalf("one viewer: %d", n)
+	}
+	first, err := svc.ListByKeyPrefix(t.Context(), "ws", "app:art_1:owner:", conversations.ListOpts{Limit: 1})
+	if count(first, err) != 1 || !strings.HasSuffix(first[0].Key, "cth_2") {
+		t.Fatalf("first page: %v", first)
+	}
+	next, err := svc.ListByKeyPrefix(t.Context(), "ws", "app:art_1:owner:", conversations.ListOpts{Limit: 1, Cursor: first[0].ID})
+	if count(next, err) != 1 || !strings.HasSuffix(next[0].Key, "cth_1") {
+		t.Fatalf("next page: %v", next)
+	}
+	if n, err := svc.DeleteByKeyPrefix(t.Context(), "ws", "app:art_1:owner:"); err != nil || n != 2 {
+		t.Fatalf("delete: %d %v", n, err)
+	}
+	if n := count(svc.List(t.Context(), conversations.ListOpts{Workspace: "ws", Channel: conversations.ChannelApp})); n != 2 {
+		t.Fatalf("after delete: %d", n)
+	}
+}

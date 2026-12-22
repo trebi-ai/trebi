@@ -9,7 +9,7 @@ Call shape: `{"action": "<name>", "input": {…}}`. Errors return the HTTP error
 ### list
 List conversations.
 - `workspace` (string, optional): filter by workspace id or name.
-- `channel` (string, optional): filter by channel reference.
+- `channel` (string, optional): filter by channel reference. The list leaves out app threads unless this is `app`.
 - `operator` (string, optional): filter by operator; empty is the assistant, an agent name is an agent.
 - `cursor` (string, optional): pagination cursor from a prior page.
 - `limit` (number, optional): page size.
@@ -37,6 +37,8 @@ Create one conversation.
 - `connector` (string, optional, with `room`): connector name. Both together activate the conversation on that room.
 - `room` (string, optional, with `connector`): room on the connector, such as a chat id.
 - `operator` (string, optional): target operator; an agent name. Empty is the assistant.
+- `model` (string, optional): model of the assistant conversation. Empty keeps the workspace model. Not with `operator`.
+- `effort` (string, optional): effort of the assistant conversation. It must be a level of the harness. Not with `operator`.
 
 ### patch
 Change one conversation.
