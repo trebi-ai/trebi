@@ -1,10 +1,13 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"log/slog"
 	"mime"
 	"net/http"
 	"path/filepath"
@@ -59,6 +62,7 @@ func (s *Server) routeApps(mux *http.ServeMux) { //nolint:dupl // a route table,
 	mux.HandleFunc("GET /v1/apps/{id}/records/{type}", s.handleAppRecordList)
 	mux.HandleFunc("POST /v1/apps/{id}/records/{type}", s.handleAppRecordAdd)
 	mux.HandleFunc("GET /v1/apps/{id}/records/{type}/aggregate", s.handleAppRecordAggregate)
+	mux.HandleFunc("GET /v1/apps/{id}/records/{type}/export", s.handleAppRecordExport)
 	mux.HandleFunc("GET /v1/apps/{id}/records/{type}/{rid}", s.handleAppRecordGet)
 	mux.HandleFunc("PATCH /v1/apps/{id}/records/{type}/{rid}", s.handleAppRecordChange)
 	mux.HandleFunc("DELETE /v1/apps/{id}/records/{type}/{rid}", s.handleAppRecordRemove)
@@ -709,6 +713,48 @@ func (s *Server) handleAppRecordAggregate(w http.ResponseWriter, r *http.Request
 		out, err = s.appRecords.Aggregate(r.Context(), id, r.PathValue("type"), q, who)
 	}
 	writeRecords(w, http.StatusOK, out, err)
+}
+
+// exportTypes is the content type of each format of an export.
+var exportTypes = map[apps.ExportFormat]string{ //nolint:gochecknoglobals // read-only
+	apps.ExportCSV: "text/csv; charset=utf-8", apps.ExportJSON: "application/json", apps.ExportNDJSON: "application/x-ndjson"}
+
+// exportWriter records that a part of the file left.
+type exportWriter struct {
+	http.ResponseWriter
+	started bool
+}
+
+func (w *exportWriter) Write(p []byte) (int, error) {
+	w.started = true
+	return w.ResponseWriter.Write(p)
+}
+
+func (s *Server) handleAppRecordExport(w http.ResponseWriter, r *http.Request) {
+	id, who, ok := s.recordsFor(w, r)
+	if !ok {
+		return
+	}
+	a, err := s.apps.Get(r.Context(), id)
+	if err != nil {
+		writeAppErr(w, err)
+		return
+	}
+	q := r.URL.Query()
+	o := apps.ExportOpts{Type: r.PathValue("type"), Format: apps.ExportFormat(cmp.Or(q.Get("format"), string(apps.ExportCSV))),
+		Labels: q.Get("labels") == "1" || q.Get("labels") == "true", Who: who}
+	w.Header().Set("Content-Type", exportTypes[o.Format])
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", a.Name+"-"+o.Type+"-"+time.Now().Format(time.DateOnly)+"."+string(o.Format)))
+	out := &exportWriter{ResponseWriter: w}
+	if _, err := s.appRecords.Export(r.Context(), id, o, out); err != nil {
+		if out.started {
+			// A cut connection, so that the client does not keep a part of the file as the whole.
+			slog.WarnContext(r.Context(), "app.records_export_failed", "source", "apps", "artifact_id", id, "err", err)
+			panic(http.ErrAbortHandler)
+		}
+		w.Header().Del("Content-Disposition")
+		writeRecords(w, http.StatusOK, nil, err)
+	}
 }
 
 func (s *Server) handleAppRecordGet(w http.ResponseWriter, r *http.Request) {

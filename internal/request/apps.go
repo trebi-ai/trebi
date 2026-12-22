@@ -191,6 +191,15 @@ func (a AppRef) RecordAggregatePath(typ string, q RecordAggQuery) string {
 	return a.recordPath(typ, "/aggregate", v, map[string]string{"q": q.Q}, q.Limit)
 }
 
+// ExportPath builds GET /v1/apps/{id}/records/{type}/export.
+func (a AppRef) ExportPath(recordType, format string, labels bool) string {
+	one := map[string]string{"format": format}
+	if labels {
+		one["labels"] = "1"
+	}
+	return a.recordPath(recordType, "/export", url.Values{}, one, 0)
+}
+
 // RecordGetPath builds GET /v1/apps/{id}/records/{type}/{rid}.
 func (a AppRef) RecordGetPath(typ, rid string) string {
 	return a.recordPath(typ, "/"+url.PathEscape(rid), url.Values{}, nil, 0)

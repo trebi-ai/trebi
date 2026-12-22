@@ -234,6 +234,14 @@ Totals of the records of one type, in groups. The reply is `{"groups": [{"key", 
 - `q` (string, optional): a text, as for `record_list`.
 - `limit` (number, optional): the number of groups. The default is 500, the most is 1000.
 
+### export
+All records of one type as one text, oldest first. A reply over 1 MiB fails with `too_large`; then use `trebi app export --out`.
+- `app` (string, required): id or name of the app.
+- `workspace` (string, optional): workspace id. It finds an app by its name.
+- `record` (string, required): the name of the record type.
+- `format` (string, optional): `csv` (the default), `json`, or `ndjson`.
+- `labels` (boolean, optional): `true` names the CSV columns with the field labels.
+
 ## Related guides
 
 `apps`

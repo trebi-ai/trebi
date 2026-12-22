@@ -1,6 +1,10 @@
 package tools
 
-import "testing"
+import (
+	"context"
+	"strings"
+	"testing"
+)
 
 func TestRecordActionInputs(t *testing.T) {
 	t.Parallel()
@@ -16,5 +20,14 @@ func TestRecordActionInputs(t *testing.T) {
 	}
 	if _, err := list.Build(Input{"app": "car-care"}); err == nil {
 		t.Fatal("a list with no record type passes")
+	}
+}
+
+func TestExportTooLarge(t *testing.T) {
+	t.Parallel()
+	disp := &fakeDisp{status: 200, body: make([]byte, maxInlineExport+1)}
+	res := NewRegistry(disp).Call(context.Background(), "app", "export", Input{"app": "car-care", "record": "service"})
+	if res.Status != 413 || !strings.Contains(string(res.Body), `"too_large"`) || !strings.Contains(string(res.Body), "--out") {
+		t.Fatalf("%d %s", res.Status, res.Body)
 	}
 }
