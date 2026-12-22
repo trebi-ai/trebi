@@ -264,6 +264,12 @@ func (s *Service) AppendUser(ctx context.Context, convID string, in UserTurn) (M
 	return msg, false, nil
 }
 
+// ReleaseKey removes the idempotency key of a message that reached nothing, so that a retry is not a duplicate.
+func (s *Service) ReleaseKey(ctx context.Context, messageID string) error {
+	_, err := s.st.DB().ExecContext(ctx, `UPDATE conversation_messages SET idempotency_key=NULL WHERE id=?`, messageID)
+	return err
+}
+
 // AppendAssistant stores one assistant reply row of a session turn
 // (plan 2026-09-26 D.6).
 func (s *Service) AppendAssistant(ctx context.Context, convID string, turn int, text string) (Message, error) {

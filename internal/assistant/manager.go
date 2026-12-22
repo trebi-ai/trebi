@@ -47,6 +47,7 @@ type conversationLog interface {
 	LastUserMessage(ctx context.Context, convID string) (*conversations.Message, error)
 	MessagesAfter(ctx context.Context, convID, afterID string, limit int) ([]conversations.Message, error)
 	Delete(ctx context.Context, convID string) error
+	ReleaseKey(ctx context.Context, messageID string) error
 }
 
 // memoryReader renders <workspace>/MEMORY.md for the instructions.
@@ -238,6 +239,10 @@ func (m *Manager) prompt(ctx context.Context, convID string, in wire.PromptInput
 	if s == nil {
 		s, err = m.openSession(ctx, conv, eff, in, rec)
 		if err != nil {
+			// Nothing got the message, so a retry with the same key must send it.
+			if in.IdempotencyKey != "" {
+				err = errors.Join(err, m.conv.ReleaseKey(context.WithoutCancel(ctx), msg.ID))
+			}
 			return wire.PromptResult{}, err
 		}
 	}

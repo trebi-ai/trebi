@@ -1,13 +1,18 @@
 package apps
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -266,8 +271,27 @@ func TestChatsPool(t *testing.T) {
 			return err == nil && rec.Status == assistant.StatusRunning
 		})
 	}
-	if err := r.send(t, "", r.open(t, ""), "three"); !isRateLimit(err) {
+	third := r.open(t, "")
+	args := core.ChatSendArgs{Thread: third, Text: "three", IdempotencyKey: "k1"}
+	if err := r.call(t, "", core.ChatSend, args, nil); !isRateLimit(err) {
 		t.Fatalf("third live thread of the app: %v", err)
+	}
+	// A retry after a slot is free sends the message.
+	var list core.ChatThreadsResult
+	if err := r.call(t, "", core.ChatThreads, struct{}{}, &list); err != nil {
+		t.Fatal(err)
+	}
+	for _, th := range list.Threads {
+		if th.Thread != third {
+			if err := r.call(t, "", core.ChatClose, core.ChatThreadArgs{Thread: th.Thread}, nil); err != nil {
+				t.Fatal(err)
+			}
+			break
+		}
+	}
+	var sent core.ChatSendResult
+	if err := r.call(t, "", core.ChatSend, args, &sent); err != nil || sent.Delivery == "" {
+		t.Fatalf("the retry: %+v %v", sent, err)
 	}
 	drawer, err := r.conv.Create(context.Background(), conversations.CreateOpts{Workspace: r.ws, OriginChannel: conversations.ChannelUI,
 		Activate: &conversations.Address{Connector: conversations.ChannelUI, Room: "ui-1"}})
@@ -276,6 +300,136 @@ func TestChatsPool(t *testing.T) {
 	}
 	if _, err := r.mgr.Prompt(context.Background(), drawer.ID, wire.PromptInput{Text: "hi", Connector: conversations.ChannelUI, Room: "ui-1"}); err != nil {
 		t.Fatalf("the assistant: %v", err)
+	}
+}
+
+func TestChatsStreamNoGap(t *testing.T) {
+	r := newChatRig(t, map[string]any{}, ChatOptions{PingEvery: 10 * time.Millisecond})
+	thread := r.open(t, "")
+	id := r.conversationOf(t, chatOwner, thread).ID
+	r.store(t, id, "one")
+	g := &gapEngine{chatEngine: r.chats.engine, events: make(chan assistant.Event, 8)}
+	g.during = func() {
+		g.events <- assistant.Event{Type: "assistant", Text: "old delta", Delta: true}
+		g.events <- r.store(t, id, "two")
+	}
+	r.chats.engine = g
+	s := openChatSSE(t, r.serveStream(t)+"?thread="+thread)
+	want := func(texts ...string) {
+		t.Helper()
+		for _, text := range texts {
+			if f := s.frame(); f.Text != text {
+				t.Fatalf("frame %+v, want %q", f, text)
+			}
+		}
+	}
+	want("one", "two")
+	g.events <- r.store(t, id, "three")
+	want("three")
+	r.store(t, id, "dropped") // a slow stream lost it
+	g.events <- r.store(t, id, "four")
+	want("dropped", "four")
+	r.store(t, id, "last") // no event follows it, so the ping reads it
+	want("last")
+	s.until(": ping")
+}
+
+func TestChatsPageCall(t *testing.T) {
+	r := newChatRig(t, map[string]any{"network": true}, ChatOptions{})
+	ctx := context.Background()
+	thread := r.open(t, "")
+	id := r.conversationOf(t, chatOwner, thread).ID
+	attach := core.ChatAttachArgs{Thread: thread, View: "cars", Actions: []core.PageAction{{Name: "open_view", Title: "Open a view"}}}
+	input := json.RawMessage(`{"view":"hidden-value"}`)
+	closed := func(when string) {
+		t.Helper()
+		if _, err := r.chats.PageCall(ctx, id, "open_view", input); !errors.Is(err, ErrPageClosed) {
+			t.Fatalf("%s: %v", when, err)
+		}
+	}
+	closed("with no attach")
+	var first, second core.ChatAttachResult
+	if err := r.call(t, "", core.ChatAttach, attach, &first); err != nil {
+		t.Fatal(err)
+	}
+	closed("with no stream")
+	url := r.serveStream(t) + "?thread=" + thread
+	s := openChatSSE(t, url)
+	if actions, view := r.chats.PageActions(id); len(actions) != 1 || view != "cars" {
+		t.Fatal(actions, view)
+	}
+
+	run := func(attachID string) {
+		t.Helper()
+		done := make(chan error, 1)
+		go func() {
+			out, err := r.chats.PageCall(ctx, id, "open_view", input)
+			if err == nil && (!out.OK || string(out.Output) != `"done"`) {
+				err = fmt.Errorf("result %+v", out)
+			}
+			done <- err
+		}()
+		f := s.frame()
+		if f.Type != "page_action" || f.Seq != 0 || f.PageCall == nil || f.PageCall.AttachID != attachID || string(f.PageCall.Input) != string(input) {
+			t.Fatalf("frame %+v", f)
+		}
+		if err := r.call(t, "", core.ChatPageResult, core.ChatPageResultArgs{Thread: thread, CallID: f.PageCall.CallID, OK: true, Output: json.RawMessage(`"done"`)}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	run(first.AttachID)
+	if err := r.call(t, "", core.ChatAttach, attach, &second); err != nil {
+		t.Fatal(err)
+	}
+	run(second.AttachID)
+
+	var invalid *artifacts.InvalidError
+	if _, err := r.chats.PageCall(ctx, id, "erase", nil); !errors.As(err, &invalid) {
+		t.Fatalf("an action that the page does not have: %v", err)
+	}
+	if err := r.call(t, "", core.ChatPageResult, core.ChatPageResultArgs{Thread: thread, CallID: "pcl_gone", OK: true}, nil); err != nil {
+		t.Fatalf("a result of an ended call: %v", err)
+	}
+	if err := r.call(t, "ana@home", core.ChatAttach, attach, nil); !errors.Is(err, artifacts.ErrNotAllowed) {
+		t.Fatalf("a viewer attaches to the thread of the owner: %v", err)
+	}
+	for name, actions := range map[string][]core.PageAction{
+		"a bad name":   {{Name: "Open", Title: "x"}},
+		"two times":    {{Name: "a", Title: "x"}, {Name: "a", Title: "x"}},
+		"not a schema": {{Name: "a", Title: "x", Input: json.RawMessage(`[1]`)}},
+		"too many":     make([]core.PageAction, maxPageActions+1),
+	} {
+		if err := r.call(t, "", core.ChatAttach, core.ChatAttachArgs{Thread: thread, Actions: actions}, nil); !errors.As(err, &invalid) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+
+	r.chats.opts.PageWait = time.Millisecond
+	if _, err := r.chats.PageCall(ctx, id, "open_view", input); !errors.Is(err, ErrPageTimeout) {
+		t.Fatalf("no answer: %v", err)
+	}
+	lines, _, err := r.apps.AppLog().Read(ctx, r.app, LogQuery{Sources: []string{SourceTrebi}, Thread: thread})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(lines)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(lines) != 5 || lines[0].Event != "page_action.call" || lines[0].Op != "page.open_view" || strings.Contains(string(raw), "hidden-value") {
+		t.Fatalf("log %s", raw)
+	}
+
+	s.close()
+	waittest.Until(t, "the stream ends", func() bool { actions, _ := r.chats.PageActions(id); return actions == nil })
+	closed("after the stream")
+	// A page opens its stream again and does not attach again.
+	openChatSSE(t, url)
+	if actions, _ := r.chats.PageActions(id); len(actions) != 1 {
+		t.Fatal("the attach is gone")
 	}
 }
 
@@ -436,4 +590,91 @@ func newChatRig(t *testing.T, chat map[string]any, o ChatOptions) *chatRig {
 func isRateLimit(err error) bool {
 	var limit *artifacts.RateLimitError
 	return errors.As(err, &limit)
+}
+
+// gapEngine gives the stream an event that lands between the subscribe and the replay.
+type gapEngine struct {
+	chatEngine
+	events chan assistant.Event
+	during func()
+	once   sync.Once
+}
+
+func (g *gapEngine) Subscribe(string) (<-chan assistant.Event, func()) { return g.events, func() {} }
+
+func (g *gapEngine) Events(ctx context.Context, convID string, after int64, limit int) ([]assistant.Event, error) {
+	g.once.Do(g.during)
+	return g.chatEngine.Events(ctx, convID, after, limit)
+}
+
+// chatSSE reads the lines of one stream.
+type chatSSE struct {
+	t     *testing.T
+	lines *bufio.Scanner
+	close func()
+}
+
+func openChatSSE(t *testing.T, url string) chatSSE {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), waittest.D(waittest.Default))
+	t.Cleanup(cancel)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = res.Body.Close() })
+	if res.StatusCode != http.StatusOK || res.Header.Get("Content-Type") != "text/event-stream" || res.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("stream %d %v", res.StatusCode, res.Header)
+	}
+	s := chatSSE{t: t, lines: bufio.NewScanner(res.Body), close: func() { cancel(); _ = res.Body.Close() }}
+	s.until(": open")
+	return s
+}
+
+func (s chatSSE) until(line string) {
+	s.t.Helper()
+	for s.lines.Scan() {
+		if s.lines.Text() == line {
+			return
+		}
+	}
+	s.t.Fatalf("no line %q: %v", line, s.lines.Err())
+}
+
+func (s chatSSE) frame() core.ChatFrame {
+	s.t.Helper()
+	for s.lines.Scan() {
+		if data, ok := strings.CutPrefix(s.lines.Text(), "data: "); ok {
+			var f core.ChatFrame
+			if err := json.Unmarshal([]byte(data), &f); err != nil {
+				s.t.Fatal(err)
+			}
+			return f
+		}
+	}
+	s.t.Fatalf("no frame: %v", s.lines.Err())
+	return core.ChatFrame{}
+}
+
+// serveStream serves the stream of the owner with no listener.
+func (r *chatRig) serveStream(t *testing.T) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		r.chats.ServeStream(w, req, artifacts.AppPage{ArtifactID: r.app})
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+func (r *chatRig) store(t *testing.T, convID, text string) assistant.Event {
+	t.Helper()
+	e := assistant.Event{Type: "user", Text: text}
+	if _, err := assistant.NewStore(r.st).AppendEvent(context.Background(), convID, &e); err != nil {
+		t.Error(err)
+	}
+	return e
 }
