@@ -148,6 +148,8 @@ var tables = []tableSpec{ //nolint:gochecknoglobals // read-only table list; the
 	{name: "app_design", where: inArtifact},
 	// The cursors move with the records, so the target does not send old events again.
 	{name: "app_feed_cursors", where: inArtifact},
+	// The cursor of the reminders moves, so the rows move too: a sent one stays sent, and a pending one stays.
+	{name: "app_reminders", where: inArtifact},
 	// An app moves with the workspace. Its install is made again on the target, so the install fields start empty.
 	{name: "apps", where: inArtifact, clear: map[string]any{"installed_version": 0, "installed_rev": 0, "install_error": ""}},
 	{name: "app_activity", where: inArtifact},
