@@ -214,7 +214,8 @@ func TestNeedsLines(t *testing.T) {
 		{Needs{Network: true}, []string{"Opens on your private network"}},
 		{Needs{Secrets: []string{"SHOP_KEY"}}, []string{"Uses the secret SHOP_KEY"}},
 		{Needs{Ask: true}, []string{"Can ask the AI questions"}},
-		{Needs{Notify: []string{"Emma", "owner"}}, []string{"Send notices to: Emma, owner"}},
+		{Needs{Notify: []string{"Emma", "admins", "everyone", "field:done_by", "members", "owner", "record_owner"}},
+			[]string{`Send notices to: Emma, the admins, everyone, the person in the record field "done by", the members, the owner of the record`}},
 		{Needs{Service: "always", Network: true, Secrets: []string{"A", "B"}, Ask: true}, []string{
 			"Runs on this machine all the time", "Opens on your private network", "Uses the secret A", "Uses the secret B", "Can ask the AI questions"}},
 	} {

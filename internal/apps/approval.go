@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -717,7 +718,7 @@ func (n Needs) Lines() []string {
 		lines = append(lines, lineAsk)
 	}
 	if len(n.Notify) > 0 {
-		lines = append(lines, lineNotify+strings.Join(n.Notify, ", "))
+		lines = append(lines, lineNotify+notifyWords(n.Notify))
 	}
 	if n.Chat != nil {
 		lines = append(lines, n.Chat.lines()...)
@@ -738,6 +739,27 @@ func (n Needs) Lines() []string {
 		}
 	}
 	return lines
+}
+
+// notifyWords names the notify targets as a person reads them. An app has no owner person, so owner is the admins.
+func notifyWords(targets []string) string {
+	var words []string
+	for _, t := range targets {
+		field, isField := strings.CutPrefix(t, fieldTarget)
+		switch {
+		case t == targetOwner || t == targetAdmins:
+			words = appendNew(words, "the admins")
+		case t == targetMembers:
+			words = append(words, "the members")
+		case t == targetRecordOwner:
+			words = append(words, "the owner of the record")
+		case isField:
+			words = append(words, "the person in the record field "+strconv.Quote(strings.ReplaceAll(field, "_", " ")))
+		default: // "everyone" or a person name
+			words = append(words, t)
+		}
+	}
+	return strings.Join(words, ", ")
 }
 
 // Needs is what a version of the app asks for: its service, the private network, the AI, its secrets, and its notices.
