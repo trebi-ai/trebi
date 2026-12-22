@@ -246,3 +246,22 @@ All records of one type as one text, oldest first. A reply over 1 MiB fails with
 
 `apps`
 `artifacts`
+
+## Files
+
+A record holds the path of a file, not the file. Send the file first with `file_put`, then add or change the record with the path that the reply gives. A file that no record names goes after one day.
+
+### file_put
+Keep a file or a photo for an `image` or `file` field. Trebi checks the type and removes the location from a photo. The reply holds `path`, `mime`, `size`, `sha256`, `width`, `height`, `name`, `created_at`, and `by`. It works only on the machine of the file. Errors: `too_large` (413), `unsupported_media_type` (415), `invalid` (422), and `files_full` (507).
+- `app` (string, required): id or name of the app.
+- `workspace` (string, optional): workspace id. It finds an app by its name.
+- `type` (string, required): the name of the record type.
+- `field` (string, required): the name of the `image` or `file` field.
+- `path` (string, required): the file on your machine.
+
+### file_get
+Read a stored file. The reply holds the fields of the file and `content_base64`. A file over 1 MiB returns `too_large` (413): use `trebi app file get`.
+- `app` (string, required): id or name of the app.
+- `workspace` (string, optional): workspace id. It finds an app by its name.
+- `path` (string, required): the path of the file, such as `files/service/x.jpg`.
+- `thumb` (number, optional): `256` or `1024` for a small copy of a photo.

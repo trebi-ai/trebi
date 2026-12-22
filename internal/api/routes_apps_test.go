@@ -1758,6 +1758,7 @@ func startAppRig(t *testing.T) *appRig {
 	r.apps.WithRecords(rec).WithPoints(apps.NewPoints(r.apps, pool, r.sup))
 	r.appr.WithMigrations(rec)
 	srv.BindAppRecords(rec)
+	srv.BindAppFiles(apps.NewFiles(r.apps, pool))
 	t.Cleanup(pool.CloseAll)
 	r.sup.StartAll(r.ctx)
 	r.apl = apps.NewListener(r.apps, art, apps.ListenerOptions{Tailnet: apps.NewTailnet(r.bin), Approvals: r.appr, Viewers: apps.NewViewers(appPeople{}, srv.Alerts())})
@@ -1966,5 +1967,48 @@ func TestAppScheduleRunRoute(t *testing.T) {
 	}
 	if code, body := run("morning"); code != http.StatusConflict || errCode(body) != "needs_approval" {
 		t.Fatalf("an app that waits: %d %v", code, body)
+	}
+}
+
+func TestAppFileRoutes(t *testing.T) {
+	r := startAppRig(t)
+	id := r.save(t, "car-care", appFiles(`{"schema":"trebi-app/1","kind":"app","title":"Car care","entry":"index.html","records":{`+
+		`"service":{"fields":{"sheet":{"type":"file","accept":["csv"]}}}}}`, false), nil)
+	send := func(method, path, body string, headers ...string) (int, string) {
+		t.Helper()
+		req, err := http.NewRequest(method, r.base+"/v1/apps/"+id+"/files"+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i+1 < len(headers); i += 2 {
+			req.Header.Set(headers[i], headers[i+1])
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		out, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(out)
+	}
+	status, body := send("POST", "?type=service&field=sheet&name=cost.csv", "a,b\n")
+	var ref apps.FileRef
+	if status != 201 || json.Unmarshal([]byte(body), &ref) != nil {
+		t.Fatal(status, body)
+	}
+	if status, body := send("GET", "/"+ref.Path, ""); status != 200 || body != "a,b\n" {
+		t.Fatal(status, body)
+	}
+	if status, body := send("GET", "/"+ref.Path+"?inline=1", ""); status != 200 || !strings.Contains(body, `"content_base64":"YSxiCg=="`) {
+		t.Fatal(status, body)
+	}
+	for _, path := range []string{"?type=service&field=sheet", "/" + ref.Path} {
+		method := "GET"
+		if path[0] == '?' {
+			method = "POST"
+		}
+		if status, body := send(method, path, "a", "X-Forwarded-For", "203.0.113.9"); status != 403 {
+			t.Error(path, status, body)
+		}
 	}
 }

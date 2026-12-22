@@ -244,6 +244,23 @@ func (a AppRef) recordPath(typ, suffix string, many url.Values, one map[string]s
 	return path
 }
 
+// FilePut builds POST /v1/apps/{id}/files with the bytes of one file. name is the file name that a download gives.
+func (a AppRef) FilePut(recordType, field, name string, body []byte) HTTPRequest {
+	return HTTPRequest{Method: "POST", Path: a.path("/files", map[string]string{"type": recordType, "field": field, "name": name}), Raw: body}
+}
+
+// FileGet builds GET /v1/apps/{id}/files/{path}. A thumb over 0 asks for that thumbnail. inline asks for one object with the bytes, not the file.
+func (a AppRef) FileGet(path string, thumb int, inline bool) HTTPRequest {
+	q := map[string]string{}
+	if thumb > 0 {
+		q["thumb"] = strconv.Itoa(thumb)
+	}
+	if inline {
+		q["inline"] = "1"
+	}
+	return HTTPRequest{Method: "GET", Path: a.path("/files/"+(&url.URL{Path: path}).EscapedPath(), q)}
+}
+
 // post builds a POST with no body.
 func (a AppRef) post(suffix string) HTTPRequest {
 	return HTTPRequest{Method: "POST", Path: a.path(suffix, nil)}

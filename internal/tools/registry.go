@@ -163,6 +163,12 @@ func (r *Registry) Call(ctx context.Context, tool, action string, in Input) Resu
 		in = resolved
 	}
 	built, err := entry.Build(in)
+	if err == nil && tool == "app" && action == "file_put" {
+		if !r.clientFiles {
+			return fail("validation", "file_put works only through the trebi mcp bridge on your machine")
+		}
+		built, err = FileRequest(in)
+	}
 	if err != nil {
 		return fail("validation", err.Error())
 	}

@@ -231,6 +231,9 @@ const (
 	foldFunc                 = "trebi_fold"
 )
 
+// FilesSchema makes the table of the uploaded files. The files of an app write it, and a write of a record reads it.
+const FilesSchema = `CREATE TABLE IF NOT EXISTS _trebi_files (path TEXT PRIMARY KEY, type TEXT NOT NULL, field TEXT NOT NULL, mime TEXT NOT NULL, size INTEGER NOT NULL, sha256 TEXT NOT NULL, width INTEGER, height INTEGER, name TEXT, "by" TEXT NOT NULL, created_at TEXT NOT NULL)`
+
 // Errors of the store.
 var (
 	ErrNoType   = errors.New("no such record type")
@@ -752,9 +755,11 @@ func (s *Store) stamp() string { return s.now().UTC().Format(datetimeLayout) }
 
 func (s *Store) insert(ctx context.Context, tx *sql.Tx, rt Type, id string, fields map[string]json.RawMessage) (string, error) {
 	vals, errs := rt.values(fields)
+	defaults := record{}
 	for _, f := range rt.Fields {
 		if _, given := fields[f.Name]; !given && f.Default != nil {
 			vals[f.Name], _ = f.Store(f.Default) // ParseSpec checked the default
+			defaults[f.Name] = vals[f.Name]
 		}
 	}
 	switch {
@@ -767,7 +772,7 @@ func (s *Store) insert(ctx context.Context, tx *sql.Tx, rt Type, id string, fiel
 			return "", cmp.Or(err, ErrIDTaken)
 		}
 	}
-	if err := rt.check(ctx, tx, vals, vals, errs); err != nil {
+	if err := rt.check(ctx, tx, defaults, vals, vals, errs); err != nil {
 		return "", err
 	}
 	now := s.stamp()
@@ -783,7 +788,7 @@ func (s *Store) update(ctx context.Context, tx *sql.Tx, rt Type, old record, fie
 	vals, errs := rt.values(fields)
 	merged := maps.Clone(old)
 	maps.Copy(merged, vals)
-	if err := rt.check(ctx, tx, vals, merged, errs); err != nil {
+	if err := rt.check(ctx, tx, old, vals, merged, errs); err != nil {
 		return err
 	}
 	sets, args := []string{`"revision"="revision"+1`, `"updated_at"=?`}, []any{s.stamp()}
@@ -814,8 +819,8 @@ func (t Type) values(fields map[string]json.RawMessage) (record, []core.FieldErr
 	return vals, errs
 }
 
-// check adds the faults of the required fields of a record as it will be, and of the links that a write names.
-func (t Type) check(ctx context.Context, q querier, written, after record, errs faults) error {
+// check adds the faults of the required fields of a record as it will be, and of the links and the files that a write names. A file that the record had passes: a service can write one with no upload.
+func (t Type) check(ctx context.Context, q querier, had, written, after record, errs faults) error { //nolint:funlen,gocyclo // one case for each rule
 	for _, f := range t.Fields {
 		at := "fields." + f.Name
 		if slices.ContainsFunc(errs, func(e core.FieldError) bool { return e.Field == at }) {
@@ -833,11 +838,30 @@ func (t Type) check(ctx context.Context, q querier, written, after record, errs 
 				errs.add(at, "no record has the id "+id)
 			}
 		}
+		if p, ok := written[f.Name].(string); ok && (f.Type == FieldImage || f.Type == FieldFile) && had[f.Name] != written[f.Name] {
+			sent, err := t.uploaded(ctx, q, f.Name, p)
+			if err != nil {
+				return err
+			}
+			if !sent {
+				errs.add(at, "is not a file of this field. Send the file first")
+			}
+		}
 	}
 	if len(errs) > 0 {
 		return &core.InvalidError{Fields: errs}
 	}
 	return nil
+}
+
+// uploaded reports whether p is a file that was sent for this field.
+func (t Type) uploaded(ctx context.Context, q querier, field, p string) (bool, error) {
+	found, err := names(ctx, q, "SELECT name FROM sqlite_master WHERE name='_trebi_files'")
+	if err != nil || len(found) == 0 {
+		return false, err
+	}
+	found, err = names(ctx, q, "SELECT path FROM _trebi_files WHERE path=? AND type=? AND field=?", p, t.Name, field)
+	return len(found) > 0, err
 }
 
 // read gives the rows of the table that match the end of a query.

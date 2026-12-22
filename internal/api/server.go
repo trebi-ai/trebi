@@ -130,6 +130,7 @@ type Server struct {
 	appSup     *apps.Supervisor // nil until bound
 	approvals  *apps.Approvals  // nil until bound: no person can allow or deny an app
 	appRecords *apps.Records    // nil until bound
+	appFiles   *apps.Files
 
 	appSchedules *apps.ScheduleRunner      // nil until bound
 	appChats     *apps.Chats               // nil until bound: chat is unavailable

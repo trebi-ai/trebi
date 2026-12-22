@@ -22,6 +22,20 @@ const exportManifest = `{"schema":"trebi-app/1","kind":"app","title":"Shop","ent
 
 func TestExportCSVTypes(t *testing.T) {
 	rec, id, add := exportRig(t)
+	// The record takes only an image that Trebi keeps.
+	a, err := rec.apps.Get(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := rec.pool.Open(context.Background(), a.Manifest.recordsPath(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{records.FilesSchema, `INSERT INTO _trebi_files (path,type,field,mime,size,sha256,"by",created_at) VALUES ('files/car.jpg','job','photo','image/jpeg',1,'','owner','')`} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
 	add("job", "one", `{"car":"civic","cost":"-320.50","day":"2026-12-20","at":"2026-12-20T13:05:00Z","tags":["oil","a,b"],"photo":"files/car.jpg","note":"@sum \"x\""}`)
 	add("job", "two", `{}`)
 	want := "car,car_title,cost,day,at,tags,photo,note\r\n" +

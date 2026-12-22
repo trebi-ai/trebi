@@ -192,6 +192,16 @@ func appCommand(run toolRunner, tools exactTools) *cli.Command { //nolint:funlen
 			appLogsCommand(ws),
 			appRecordsCommand(ws),
 			{
+				Name:  "file",
+				Usage: "keep and read the files and photos of an app",
+				Commands: []*cli.Command{
+					{Name: "put", ArgsUsage: "<app> <type> <field> <path>", Usage: "keep a file for a field, and print the path for the record",
+						Flags: []cli.Flag{ws(), jsonFlag()}, Action: runAppFilePut},
+					{Name: "get", ArgsUsage: "<app> <path>", Usage: "read a stored file",
+						Flags: []cli.Flag{ws(), &cli.StringFlag{Name: "out", Usage: "the file to write; without it, the bytes go to the output"}}, Action: runAppFileGet},
+				},
+			},
+			{
 				Name:      "export",
 				ArgsUsage: "<app> <type>",
 				Usage:     "write all records of one type as CSV, JSON, or NDJSON",
@@ -1406,8 +1416,59 @@ func runAppData(_ context.Context, c *cli.Command) error {
 	return nil
 }
 
+// runAppFilePut is `trebi app file put`.
+func runAppFilePut(_ context.Context, c *cli.Command) error {
+	const usage = "file put <app> <type> <field> <path>"
+	if c.Args().Len() != 4 {
+		return errors.New("usage: trebi app " + usage)
+	}
+	a, err := appRef(c, usage)
+	if err != nil {
+		return err
+	}
+	data, err := os.ReadFile(c.Args().Get(3))
+	if err != nil {
+		return err
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	var ref apps.FileRef
+	if err := client.DoHTTP(a.FilePut(c.Args().Get(1), c.Args().Get(2), filepath.Base(c.Args().Get(3)), data), &ref); err != nil {
+		return err
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, ref)
+	}
+	_, err = fmt.Fprintln(outWriter(c), ref.Path)
+	return err
+}
+
+// runAppFileGet is `trebi app file get`.
+func runAppFileGet(ctx context.Context, c *cli.Command) error {
+	const usage = "file get <app> <path>"
+	if c.Args().Len() != 2 {
+		return errors.New("usage: trebi app " + usage)
+	}
+	a, err := appRef(c, usage)
+	if err != nil {
+		return err
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	resp, err := client.openStream(ctx, a.FileGet(c.Args().Get(1), 0, false).Path)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	return saveDownload(c, resp.Body)
+}
+
 // runAppExport is `trebi app export`. A file of --out appears only when the export is complete.
-func runAppExport(ctx context.Context, c *cli.Command) (err error) {
+func runAppExport(ctx context.Context, c *cli.Command) error {
 	if c.Args().Len() != 2 {
 		return errors.New("usage: trebi app export <app> <type>")
 	}
@@ -1424,12 +1485,17 @@ func runAppExport(ctx context.Context, c *cli.Command) (err error) {
 		return err
 	}
 	defer resp.Body.Close()
+	return saveDownload(c, resp.Body)
+}
+
+// saveDownload copies body to --out, or to the output. A file of --out appears only when the copy is complete.
+func saveDownload(c *cli.Command, body io.Reader) (err error) {
 	out := c.String("out")
 	if out == "" {
-		_, err = io.Copy(outWriter(c), resp.Body)
+		_, err = io.Copy(outWriter(c), body)
 		return err
 	}
-	f, err := os.CreateTemp(filepath.Dir(out), ".export-*")
+	f, err := os.CreateTemp(filepath.Dir(out), ".download-*")
 	if err != nil {
 		return err
 	}
@@ -1438,7 +1504,7 @@ func runAppExport(ctx context.Context, c *cli.Command) (err error) {
 			_ = os.Remove(f.Name())
 		}
 	}()
-	_, err = io.Copy(f, resp.Body)
+	_, err = io.Copy(f, body)
 	if err = errors.Join(err, f.Close()); err != nil {
 		return err
 	}

@@ -70,6 +70,18 @@ trebi app export cars car --format csv --out cars.csv
 
 The tool `app` of the assistant has the same actions: `records`, `record_list`, `record_get`, `record_add`, `record_change`, `record_remove`, `record_aggregate`, and `export`. Open pages of the app show each change at once.
 
+## Files and photos
+
+An `image` or `file` field holds the path of a file. Put the file, then add the record with the path that the command prints:
+
+```bash
+trebi app file put cars car photo ./civic.jpg
+trebi app records add cars car --set name=Civic --set photo=files/car/<id>.jpg
+trebi app file get cars files/car/<id>.jpg --out civic.jpg
+```
+
+Trebi checks the real type of the file and removes the location from a photo. A file that no record names goes after one day. The tool `app` has the actions `file_put` and `file_get`.
+
 ## Change the record types
 
 Change the `records` block and save the folder. A new type or a new field applies at the save. A change that can lose data is a rename (`was`), a deleted field (`drop`), or a deleted type (`remove`). Such a change waits for a person in the Inbox. Trebi copies the database file before it applies the change. Until then, the records of the app do not answer. A save refuses a type or a field that is gone with none of these keys, and a change of the kind of a value.

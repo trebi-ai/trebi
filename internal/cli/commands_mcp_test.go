@@ -151,6 +151,29 @@ func TestMCPServeSendsValueFileAsPut(t *testing.T) {
 	}
 }
 
+// The bridge reads the file of app file_put, so /mcp never gets the path.
+func TestMCPServeSendsAppFile(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "cost.csv")
+	if err := os.WriteFile(path, []byte("a,b\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var got request.HTTPRequest
+	bridge := newMCPBridge(mcpclient.Target{})
+	bridge.filePut = func(r request.HTTPRequest) ([]byte, error) {
+		got = r
+		return []byte(`{"path":"files/service/1.csv"}`), nil
+	}
+	msg := fmt.Sprintf(`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"app","arguments":{"action":"file_put","input":{"app":"car","workspace":"ws1","type":"service","field":"sheet","path":%q}}}}`, path)
+	reply, handled, err := bridge.secretFileCall([]byte(msg))
+	if err != nil || !handled || !strings.Contains(string(reply), "files/service/1.csv") {
+		t.Fatalf("%v %v %s", handled, err, reply)
+	}
+	if got.Path != "/v1/apps/car/files?field=sheet&name=cost.csv&type=service&workspace=ws1" || string(got.Raw) != "a,b\n" {
+		t.Fatalf("request %+v", got)
+	}
+}
+
 // A daemon error comes back as an isError result. A missing file does too.
 func TestMCPServeValueFileErrors(t *testing.T) {
 	t.Parallel()
