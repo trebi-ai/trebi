@@ -55,6 +55,7 @@ type Bed interface {
 	Pin(ctx context.Context, tool string, o atb.PinOptions) (atb.PinResult, error)
 	Doctor(ctx context.Context, o atb.DoctorOptions) (atb.Report, error)
 	View(ctx context.Context, needs []string) (string, error)
+	Exact(ctx context.Context, e atb.Exact, o atb.ExactOptions) (atb.ExactCopy, error)
 	PruneViews(maxAge time.Duration, now time.Time) ([]string, error)
 	Owners(ctx context.Context, managers, commands []string) (map[string][]manager.Package, error)
 	Managers(ctx context.Context) ([]*manager.Manager, error)
@@ -1552,6 +1553,19 @@ func (s *Service) appendView(ctx context.Context, n runs.ToolNeeds, wsFile strin
 		}
 	}
 	return view
+}
+
+// Exact returns the program of one exact tool version that Trebi needs for
+// itself. It reads no store, so the CLI can use it with the daemon down.
+func (s *Service) Exact(ctx context.Context, e atb.Exact, install bool) (string, error) {
+	o := s.bedOptions("", nil)
+	o.Path = cmp.Or(o.Path, os.Getenv("PATH"))
+	b, err := s.open(ctx, o)
+	if err != nil {
+		return "", err
+	}
+	c, err := b.Exact(ctx, e, atb.ExactOptions{Install: install})
+	return c.Path, err
 }
 
 // openBed opens the bed of a work folder with the needs files.

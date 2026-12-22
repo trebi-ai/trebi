@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -1636,6 +1637,33 @@ func TestArtifactSaveNoUV(t *testing.T) {
 	}
 	if code, m, _ = doJSON(t, http.MethodGet, base+"/v1/artifacts?workspace="+wsID, nil); code != http.StatusOK || len(m["items"].([]any)) != 0 {
 		t.Fatalf("a version stayed: %d %v", code, m)
+	}
+}
+
+// noDenoHooks refuses each app save, as a machine with no Deno does.
+type noDenoHooks struct{ artifacts.AppHooks }
+
+func (noDenoHooks) Stage(context.Context, artifacts.AppBundle) (artifacts.AppStage, error) {
+	return artifacts.AppStage{}, artifacts.ErrNoDeno
+}
+
+// TestArtifactSaveNoDeno proves that a save that needs Deno answers 503
+// unavailable on a machine with no Deno.
+func TestArtifactSaveNoDeno(t *testing.T) {
+	var st *store.Store
+	srv, base := startTestServerSeeded(t, api.Options{}, func(s *store.Store) { st = s })
+	srv.BindArtifacts(artifacts.NewService(st, artifacts.NewBlobs(t.TempDir(), 1<<20), nil, nil, artifacts.Config{}).WithApps(noDenoHooks{}))
+	wsID := addWorkspace(t, base, t.TempDir(), "no-deno-ws")
+	files := []any{
+		map[string]any{"path": "trebi.json", "content": `{"schema":"trebi-app/1","kind":"app","title":"Designs","entry":"web/index.html"}`},
+		map[string]any{"path": "web/index.html", "content": "<p>Designs</p>"},
+	}
+	code, m, _ := doJSON(t, http.MethodPost, base+"/v1/artifacts", map[string]any{"workspace": wsID, "name": "designs", "owner": "assistant", "files": files})
+	if code != http.StatusServiceUnavailable || errCode(m) != "unavailable" {
+		t.Fatalf("save with no Deno: %d %v", code, m)
+	}
+	if got := m["error"].(map[string]any)["message"]; got != "Deno is not on this machine; Trebi installs it with toolbed" {
+		t.Fatalf("message %q", got)
 	}
 }
 

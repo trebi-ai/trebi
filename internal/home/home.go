@@ -210,6 +210,10 @@ func UVPythonDir() string { return filepath.Join(Base(), "uv", "python") }
 // daemon removes each folder there that has no apps row.
 func AppsCacheDir() string { return filepath.Join(Base(), "uv", "tools") }
 
+// DenoDir is the one DENO_DIR of all apps: their modules and esbuild. Only
+// Trebi uses it.
+func DenoDir() string { return filepath.Join(Base(), "deno") }
+
 // UploadsDir holds the images that a person adds to a message, one folder
 // per workspace.
 func UploadsDir() string { return filepath.Join(Base(), "uploads") }

@@ -145,6 +145,10 @@ func (b *routeBed) Doctor(context.Context, atb.DoctorOptions) (atb.Report, error
 
 func (b *routeBed) View(context.Context, []string) (string, error) { return "", nil }
 
+func (b *routeBed) Exact(context.Context, atb.Exact, atb.ExactOptions) (atb.ExactCopy, error) {
+	return atb.ExactCopy{}, nil
+}
+
 func (b *routeBed) PruneViews(time.Duration, time.Time) ([]string, error) { return nil, nil }
 
 // Managers gives the managers of the fake bed; it has none.

@@ -3,12 +3,9 @@ package apps
 import (
 	"context"
 	"errors"
-	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
-	"strings"
 
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/connectors/protocol"
@@ -67,19 +64,7 @@ func (u *UV) Env(base []string) []string {
 		"UV_NO_CONFIG":          "1",
 		"UV_NO_PROGRESS":        "1",
 	}
-	out := make([]string, 0, len(base)+len(own))
-	for _, kv := range base {
-		k, _, ok := strings.Cut(kv, "=")
-		_, mine := own[k]
-		if !ok || mine {
-			continue
-		}
-		out = append(out, kv)
-	}
-	for _, k := range slices.Sorted(maps.Keys(own)) {
-		out = append(out, k+"="+own[k])
-	}
-	return out
+	return mergeEnv(base, own)
 }
 
 // Sync runs `uv sync --frozen` in dir with the Python of the app. It
