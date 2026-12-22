@@ -1,10 +1,28 @@
 import { DatabaseSync } from "node:sqlite";
-import { Migrator } from "@trebi/app";
-import { ItemStore } from "../src/items.ts";
+import { Records } from "@trebi/app";
 
-/** A store on a database in memory with the migrations applied. */
-export function newStore(): ItemStore {
+type Types = Record<string, { fields: Record<string, { type: string }> }>;
+
+const COLUMNS: Record<string, string> = {
+  number: "REAL",
+  money: "INTEGER",
+  duration: "INTEGER",
+  yes_no: "INTEGER",
+};
+
+/** Records in memory, with the tables that Trebi makes from trebi.json. */
+export function newRecords(): Records {
+  const manifest = JSON.parse(Deno.readTextFileSync(new URL("../trebi.json", import.meta.url)));
   const db = new DatabaseSync(":memory:");
-  new Migrator(db, new URL("../migrations/", import.meta.url)).apply();
-  return new ItemStore(db);
+  db.exec("CREATE TABLE _trebi_schema (id INTEGER PRIMARY KEY, spec_json TEXT)");
+  db.prepare("INSERT INTO _trebi_schema VALUES (1, ?)").run(JSON.stringify(manifest.records));
+  for (const [type, { fields }] of Object.entries(manifest.records as Types)) {
+    const columns = Object.entries(fields)
+      .map(([name, field]) => `, "${name}" ${COLUMNS[field.type] ?? "TEXT"}`);
+    db.exec(
+      `CREATE TABLE "${type}" (id TEXT PRIMARY KEY, revision INTEGER, ` +
+        `created_at TEXT, updated_at TEXT${columns.join("")})`,
+    );
+  }
+  return new Records(db);
 }

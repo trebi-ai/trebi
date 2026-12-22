@@ -8,7 +8,7 @@ description: What an app is, how to make it, check it, approve it, start it, rea
 
 An app is a page with a program of its own. Trebi serves it at its own address on this machine, and it can serve it on the private network. An agent makes an app as an artifact: the `trebi.json` of the bundle has the schema `trebi-app/1`. A page with no such description stays a plain artifact, and it is not in the list of the apps.
 
-An app has one of three levels. A `page` app is a page only. A `tool` app also has tools: scripts that the agents of the app run. A `service` app also has a service: a program that Trebi starts, watches, and stops. The owner of an app is the agent or the assistant that saved it. Its data is in a folder of its own, and a new version keeps the data.
+An app has one of four levels. A `page` app is a page only. A `records` app is a page with typed records that Trebi keeps, and it has no code. A `tool` app also has tools: scripts that the agents of the app run. A `service` app also has a service: a program that Trebi starts, watches, and stops. The owner of an app is the agent or the assistant that saved it. Its data is in a folder of its own, and a new version keeps the data.
 
 ## Make an app
 
@@ -16,16 +16,46 @@ Read the skill `trebi-apps` before you build. It has the rules of an app: the ch
 
 ```bash
 trebi app new designs
-trebi app new report --runtime uv
+trebi app new imports --level code
+trebi app new report --level code --runtime uv
 trebi app new shop --service --title "Shop" --description "A shopping list"
 trebi app new designs --dir ./apps/designs --json
 ```
 
-`trebi app new <name>` is **local only** and needs no daemon. It writes a small complete app into a folder: a page, a tool that an agent runs, tests, and the skill of the app. With `--service`, the app also has a service with an API. The runtime is Deno (TypeScript). Use `--runtime uv` only for a Python app that needs the Python data or ML libraries. Then the runtime makes the lock file. Trebi downloads its Deno one time, at the first use. uv must be on the machine. The app passes `trebi app check` as it is. The folder is `./<name>`, or `--dir`, and it must be empty. With no `--title`, the title comes from the name: `my-shop` gives "My shop".
+`trebi app new <name>` is **local only** and needs no daemon. It writes a small complete app into a folder. `--level` says what the app has. `records` is the default: `trebi.json` with one record type, a page that lists and adds records and follows live changes, and the skill of the app. It has no code. `code` adds a tool that an agent runs, and tests. `service`, or `--service`, also adds a service with an API. The runtime of an app with code is Deno (TypeScript). Use `--runtime uv` only for a Python app that needs the Python data or ML libraries. The runtime makes the lock file. Trebi downloads its Deno one time, at the first use. uv must be on the machine for a Python app. The app passes `trebi app check` as it is. The folder is `./<name>`, or `--dir`, and it must be empty. With no `--title`, the title comes from the name: `my-shop` gives "My shop".
 
 Set `icon` in `trebi.json` (for example `web/icon.svg`, at most 64 KiB). The Apps list shows it, also when the app is stopped. With no icon, the list shows the first letters of the title. A save refuses an icon that is not in the bundle or is above 64 KiB.
 
 Then change the code in that folder and save the folder as one version: `trebi artifact put <name> --dir <folder> --mode replace --note "<what changed>"`. To change an app that exists, get its files first with `trebi app pull`.
+
+## Describe the records of an app
+
+The `records` block of `trebi.json` names the record types and their fields. Trebi makes the tables from it in the database of the app, and it checks each write. The skill `trebi-apps` has the field types and their options.
+
+```json
+"records": {"car": {"label": "Car", "title": "name", "fields": {
+  "name": {"type": "text", "required": true},
+  "cost": {"type": "money", "currency": "BRL"}}}}
+```
+
+## Read and write records
+
+A person and the assistant use the records of an app with no tool of the app. A run can use them in an app that its agent uses.
+
+```bash
+trebi app records types cars
+trebi app records add cars car --set name=Civic --set cost=320
+trebi app records list cars car --where cost:gt:100 --sort -cost --json
+trebi app records change cars car <id> --set cost=350
+trebi app records remove cars car <id>
+trebi app records aggregate cars car --measure "sum(cost)" --group created_at:month
+```
+
+The tool `app` of the assistant has the same actions: `records`, `record_list`, `record_get`, `record_add`, `record_change`, `record_remove`, and `record_aggregate`. Open pages of the app show each change at once.
+
+## Change the record types
+
+Change the `records` block and save the folder. A new type or a new field applies at the save. A change that can lose data is a rename (`was`), a deleted field (`drop`), or a deleted type (`remove`). Such a change waits for a person in the Inbox. Trebi copies the database file before it applies the change. Until then, the records of the app do not answer. A save refuses a type or a field that is gone with none of these keys, and a change of the kind of a value.
 
 ## Check an app before its save
 

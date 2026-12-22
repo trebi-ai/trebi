@@ -1,6 +1,7 @@
 // The code of the page. web/app.js is its build.
 // A page that opens a socket closes it when the page is hidden.
-import type { Item } from "../../src/items.ts";
+/** The parts of a record that the page shows. */
+type Item = { title: string; created_at: string };
 
 class ItemsPage {
   private readonly form = document.querySelector<HTMLFormElement>("#add")!;
@@ -24,7 +25,7 @@ class ItemsPage {
       const response = await fetch("api/items", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title: this.title.value }),
+        body: JSON.stringify({ name: this.title.value }),
       });
       if (!response.ok) {
         throw new Error(`The app did not add the item (HTTP ${response.status}).`);

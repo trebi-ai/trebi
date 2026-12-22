@@ -1,42 +1,40 @@
 """The tests of the tool."""
 
 import json
-from dataclasses import asdict
 
+from trebi_app import Records
 from typer.testing import CliRunner
 
 from {{.Package}}.cli import ItemsCli, build
-from {{.Package}}.items import ItemStore
 
 runner = CliRunner()
 
 
-def test_add_writes_the_activity_line_and_the_item(store: ItemStore) -> None:
-    result = runner.invoke(build(ItemsCli(store)), ["add", "Chair"])
+def test_add_writes_the_activity_line_and_the_item(records: Records) -> None:
+    result = runner.invoke(build(ItemsCli(records)), ["add", "Chair"])
     assert result.exit_code == 0
     lines = result.stdout.splitlines()
     assert lines[0] == '{"activity": "Added Chair"}'
-    assert lines[1].endswith("1  Chair")
-    assert [item.title for item in store.all()] == ["Chair"]
+    assert lines[1].endswith("  Chair")
+    assert [item["title"] for item in records.list("item")["items"]] == ["Chair"]
 
 
-def test_add_json_prints_the_item(store: ItemStore) -> None:
-    result = runner.invoke(build(ItemsCli(store)), ["add", "Chair", "--json"])
+def test_add_json_prints_the_item(records: Records) -> None:
+    result = runner.invoke(build(ItemsCli(records)), ["add", "Chair", "--json"])
     assert result.exit_code == 0
-    assert json.loads(result.stdout) == asdict(store.all()[0])
+    assert [json.loads(result.stdout)] == records.list("item")["items"]
 
 
-def test_list_json_prints_the_items(store: ItemStore) -> None:
-    first = store.add("Chair")
-    second = store.add("Table")
-    result = runner.invoke(build(ItemsCli(store)), ["list", "--json"])
+def test_list_json_prints_the_items(records: Records) -> None:
+    item = records.add("item", {"name": "Chair"})
+    result = runner.invoke(build(ItemsCli(records)), ["list", "--json"])
     assert result.exit_code == 0
-    assert json.loads(result.stdout) == [asdict(first), asdict(second)]
+    assert json.loads(result.stdout) == [item]
 
 
-def test_list_prints_one_line_for_each_item(store: ItemStore) -> None:
-    store.add("Chair")
-    store.add("Table")
-    result = runner.invoke(build(ItemsCli(store)), ["list"])
+def test_list_prints_one_line_for_each_item(records: Records) -> None:
+    records.add("item", {"name": "Chair"})
+    records.add("item", {"name": "Table"})
+    result = runner.invoke(build(ItemsCli(records)), ["list"])
     assert result.exit_code == 0
-    assert [line.split("  ")[-1] for line in result.stdout.splitlines()] == ["Chair", "Table"]
+    assert sorted(line.split("  ")[-1] for line in result.stdout.splitlines()) == ["Chair", "Table"]

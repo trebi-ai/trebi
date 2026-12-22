@@ -201,7 +201,7 @@ func TestScaffoldUVUsesPackage(t *testing.T) {
 // TestScaffoldWriteNames proves the scaffold on a name with hyphens, and on a title and a description with characters that JSON, TOML, YAML, and HTML must escape.
 func TestScaffoldWriteNames(t *testing.T) {
 	t.Run("a name with hyphens", func(t *testing.T) {
-		o := ScaffoldOpts{Name: "my-shop", Title: "My Shop", Description: "Keep a list", Service: true, Runtime: RuntimeUV}
+		o := ScaffoldOpts{Name: "my-shop", Title: "My Shop", Description: "Keep a list", Level: ScaffoldService, Runtime: RuntimeUV}
 		dir, paths := scaffoldDir(t, scaffoldUV(newFakeUV(t)), o)
 		for _, p := range []string{"src/my_shop/cli.py", "src/my_shop/server.py", "tests/test_server.py"} {
 			if !slices.Contains(paths, p) {
@@ -219,7 +219,7 @@ func TestScaffoldWriteNames(t *testing.T) {
 		if !maps.Equal(p.Project.Scripts, want) || p.Tool.UV.BuildBackend.ModuleName != "my_shop" {
 			t.Fatalf("the scripts %v and the module %q, want %v and my_shop", p.Project.Scripts, p.Tool.UV.BuildBackend.ModuleName, want)
 		}
-		if cli := fileOf(t, filepath.Join(dir, "src", "my_shop", "cli.py")); !strings.Contains(cli, "from my_shop.items import MIGRATIONS, ItemStore") {
+		if cli := fileOf(t, filepath.Join(dir, "src", "my_shop", "cli.py")); !strings.Contains(cli, "open_records()") {
 			t.Errorf("cli.py does not import the package:\n%s", cli)
 		}
 		m := scaffoldManifest(t, dir)
@@ -232,7 +232,7 @@ func TestScaffoldWriteNames(t *testing.T) {
 	})
 
 	t.Run("a title and a description with characters to escape", func(t *testing.T) {
-		o := ScaffoldOpts{Name: "designs", Title: `The "Chair" <shop> & more`, Description: "Two lines:\nthe second \"line\"\tends here.\x7f", Runtime: RuntimeUV}
+		o := ScaffoldOpts{Name: "designs", Title: `The "Chair" <shop> & more`, Description: "Two lines:\nthe second \"line\"\tends here.\x7f", Level: ScaffoldCode, Runtime: RuntimeUV}
 		dir, _ := scaffoldDir(t, scaffoldUV(newFakeUV(t)), o)
 		m := scaffoldManifest(t, dir)
 		if m.Title != o.Title || m.Description != o.Description {
@@ -336,7 +336,7 @@ func TestScaffoldRefuses(t *testing.T) {
 		}
 		// A soft word of Python is a good name, and so is a word inside a longer name.
 		for _, name := range []string{"match", "case", "type", "klass", "imports", "pass-word", "python", "not-a-package", "raise-children"} {
-			if o := (ScaffoldOpts{Name: name, Title: name, Runtime: RuntimeUV}); o.Check() != nil {
+			if o := (ScaffoldOpts{Name: name, Title: name, Level: ScaffoldCode, Runtime: RuntimeUV}); o.Check() != nil {
 				t.Errorf("%q: %v, want no failure", name, o.Check())
 			}
 		}
@@ -440,8 +440,8 @@ func TestScaffoldDenoFiles(t *testing.T) {
 	for _, service := range []bool{false, true} {
 		t.Run(map[bool]string{false: "tool", true: "service"}[service], func(t *testing.T) {
 			want := []string{
-				"deno.json", "deno.lock", "migrations/001_init.sql", "skill/SKILL.md", "src/cli.ts", "src/items.ts",
-				"tests/cli_test.ts", "tests/fixture.ts", "tests/items_test.ts",
+				"deno.json", "deno.lock", "skill/SKILL.md", "src/cli.ts",
+				"tests/cli_test.ts", "tests/fixture.ts",
 				"trebi-app/database.ts", "trebi-app/deno.json", "trebi-app/logs.ts", "trebi-app/mod.ts",
 				"trebi-app/records.ts",
 				"trebi-app/server.ts", "trebi-app/settings.ts",
@@ -530,18 +530,22 @@ func TestScaffoldNoDenoWritesNothing(t *testing.T) {
 func TestScaffoldRuntimeCheck(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
+		level   ScaffoldLevel
 		runtime RuntimeKind
 		field   string
 	}{
-		{"shop", "", ""},
-		{"shop", "go", "runtime"},
-		{"class", "", ""},
-		{"class", RuntimeDeno, ""},
-		{"class", RuntimeUV, "name"},
-		{"trebi-app", RuntimeDeno, ""},
-		{"trebi-app", RuntimeUV, "name"},
+		{"shop", ScaffoldCode, "", ""},
+		{"shop", ScaffoldCode, "go", "runtime"},
+		{"class", ScaffoldCode, "", ""},
+		{"class", ScaffoldCode, RuntimeDeno, ""},
+		{"class", ScaffoldCode, RuntimeUV, "name"},
+		{"trebi-app", ScaffoldService, RuntimeDeno, ""},
+		{"trebi-app", ScaffoldService, RuntimeUV, "name"},
+		{"class", "", "", ""},
+		{"shop", "", RuntimeDeno, "runtime"},
+		{"shop", "page", "", "level"},
 	} {
-		err := ScaffoldOpts{Name: tc.name, Title: "Shop", Runtime: tc.runtime}.Check()
+		err := ScaffoldOpts{Name: tc.name, Title: "Shop", Level: tc.level, Runtime: tc.runtime}.Check()
 		var inv *artifacts.InvalidError
 		if tc.field == "" && err != nil || tc.field != "" && (!errors.As(err, &inv) || len(inv.Fields) != 1 || inv.Fields[0].Field != tc.field) {
 			t.Errorf("%s on %q: %v, want a failure on %q", tc.name, tc.runtime, err, tc.field)
@@ -563,17 +567,21 @@ func denoScaffold(t *testing.T, service bool) (string, *fakeDeno, []string) {
 	return dir, f, paths
 }
 
-// scaffoldOpts is the app designs of the tests of the scaffold. With service, the app has a service.
+// scaffoldOpts is the app designs of the tests of the scaffold. With service, the app has a service; else it has a tool.
 func scaffoldOpts(service bool) ScaffoldOpts {
-	return ScaffoldOpts{Name: "designs", Title: "Designs", Description: "Keep the designs of the furniture", Service: service, Runtime: RuntimeUV}
+	level := ScaffoldCode
+	if service {
+		level = ScaffoldService
+	}
+	return ScaffoldOpts{Name: "designs", Title: "Designs", Description: "Keep the designs of the furniture", Level: level, Runtime: RuntimeUV}
 }
 
 // scaffoldFiles is the list of the paths of the files that the scaffold writes for the uv app designs, in order.
 func scaffoldFiles(service bool) []string {
 	files := []string{
-		".python-version", "migrations/001_init.sql", "pyproject.toml", "skill/SKILL.md",
-		"src/designs/__init__.py", "src/designs/cli.py", "src/designs/items.py",
-		"tests/conftest.py", "tests/test_cli.py", "tests/test_items.py",
+		".python-version", "pyproject.toml", "skill/SKILL.md",
+		"src/designs/__init__.py", "src/designs/cli.py",
+		"tests/conftest.py", "tests/test_cli.py",
 		"trebi-app/pyproject.toml", "trebi-app/src/trebi_app/__init__.py", "trebi-app/src/trebi_app/activity.py",
 		"trebi-app/src/trebi_app/database.py", "trebi-app/src/trebi_app/logs.py", "trebi-app/src/trebi_app/py.typed", "trebi-app/src/trebi_app/records.py",
 		"trebi-app/src/trebi_app/settings.py",
@@ -584,6 +592,94 @@ func scaffoldFiles(service bool) []string {
 		slices.Sort(files)
 	}
 	return files
+}
+
+// TestScaffoldRecordsDefault proves that a new app with no level has its records, a skill, and a page only, and needs no runtime.
+func TestScaffoldRecordsDefault(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "designs")
+	paths, err := NewScaffold(Toolchains{}).Write(t.Context(), dir, ScaffoldOpts{Name: "designs", Title: `The "Designs" <&>`, Description: "Keep them"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"skill/SKILL.md", "trebi.json", "web/index.html"}
+	if !slices.Equal(paths, want) || !slices.Equal(filesUnder(t, dir), want) {
+		t.Fatalf("the files: %v", paths)
+	}
+	m := scaffoldManifest(t, dir)
+	types := m.Records.Types()
+	if m.HasCode() || m.RuntimeKind() != "" || len(types) != 1 || types[0].Name != "item" || m.Access != AccessLocal {
+		t.Fatalf("the app description: %+v", m)
+	}
+	if errs := m.CheckBundle(os.DirFS(dir)); len(errs) > 0 {
+		t.Fatalf("the check of the bundle: %v", errs)
+	}
+	if fm := scaffoldFrontMatter(t, dir); fm.Name != "designs" {
+		t.Fatalf("the skill of the app: %+v", fm)
+	}
+	page := fileOf(t, filepath.Join(dir, "web", "index.html"))
+	for _, part := range []string{`src="/_t/elements@1/trebi.js"`, `records("item")`, "recordTypes()", "trebi.live(", "&lt;&amp;&gt;"} {
+		if !strings.Contains(page, part) {
+			t.Errorf("the page does not hold %s", part)
+		}
+	}
+	if strings.Contains(page, `rel="icon"`) || strings.Contains(page, "{{") {
+		t.Errorf("the page links a file that is not there, or holds a template action:\n%s", page)
+	}
+}
+
+// TestScaffoldRecordsSaves proves that a save of a new records app passes with no check step and no runtime, and makes its tables.
+func TestScaffoldRecordsSaves(t *testing.T) {
+	s := newAppServices(t, true, Options{})
+	s.withChecker()
+	rec := s.withRecords(t)
+	dir := filepath.Join(t.TempDir(), "designs")
+	paths, err := NewScaffold(Toolchains{}).Write(t.Context(), dir, ScaffoldOpts{Name: "designs", Title: "Designs"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{}
+	for _, p := range paths {
+		files[p] = fileOf(t, filepath.Join(dir, filepath.FromSlash(p)))
+	}
+	v, err := saveAs(s, "ws1", "designs", files, userOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := s.apps.Get(t.Context(), v.ArtifactID)
+	if err != nil || a.Manifest.Level() != LevelRecords {
+		t.Fatalf("the app: %v %+v", err, a)
+	}
+	applied, _, err := rec.migrator.Applied(t.Context(), a.Manifest.recordsPath(a.ArtifactID))
+	if err != nil || applied.Hash() != a.Manifest.Records.Hash() {
+		t.Fatalf("the save did not make the tables: %v", err)
+	}
+	if calls := s.uv.calls(t); len(calls) != 0 {
+		t.Fatalf("uv ran: %v", argv(calls))
+	}
+}
+
+// TestScaffoldCodeLevelHasRecords proves that the code levels of each runtime have the records block of a records app.
+func TestScaffoldCodeLevelHasRecords(t *testing.T) {
+	want := func() string {
+		dir := filepath.Join(t.TempDir(), "designs")
+		if _, err := NewScaffold(Toolchains{}).Write(t.Context(), dir, ScaffoldOpts{Name: "designs", Title: "Designs"}); err != nil {
+			t.Fatal(err)
+		}
+		return scaffoldManifest(t, dir).Records.Hash()
+	}()
+	for _, level := range []ScaffoldLevel{ScaffoldCode, ScaffoldService} {
+		for _, runtime := range []RuntimeKind{RuntimeDeno, RuntimeUV} {
+			o := ScaffoldOpts{Name: "designs", Title: "Designs", Level: level, Runtime: runtime}
+			dir := filepath.Join(t.TempDir(), "designs")
+			tc := Toolchains{UV: scaffoldUV(newFakeUV(t)), Deno: NewDeno(newFakeDeno(t), t.TempDir())}
+			if _, err := NewScaffold(tc).Write(t.Context(), dir, o); err != nil {
+				t.Fatal(err)
+			}
+			if got := scaffoldManifest(t, dir).Records.Hash(); got != want {
+				t.Errorf("%s on %s: the records block differs from that of a records app", level, runtime)
+			}
+		}
+	}
 }
 
 // scaffoldDir writes the app o with the scaffold on uv, in a new folder under a temp folder. It gives the folder and the paths of the files.

@@ -1,0 +1,12 @@
+{
+  "schema": "trebi-app/1",
+  "kind": "app",
+  "title": {{quote .Title}},
+  "description": {{quote .Description}},
+  "entry": "web/index.html",
+  {{template "records.json.tmpl"}},
+  "access": "local",
+  "skill": "skill/",
+  "capabilities": { "connectors": { "read": [], "write": [] }, "ask": false },
+  "secrets": []
+}

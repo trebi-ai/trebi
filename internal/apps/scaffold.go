@@ -21,13 +21,23 @@ import (
 	"github.com/trebi-ai/trebi/internal/artifacts"
 )
 
-// ScaffoldOpts is one new app: its name, its title, its description, whether it has a service, and its runtime.
+// ScaffoldLevel says what a new app has.
+type ScaffoldLevel string
+
+// The levels of a new app. ScaffoldCode adds a tool to the records, and ScaffoldService adds a service too.
+const (
+	ScaffoldRecords ScaffoldLevel = "records"
+	ScaffoldCode    ScaffoldLevel = "code"
+	ScaffoldService ScaffoldLevel = "service"
+)
+
+// ScaffoldOpts is one new app: its name, its title, its description, its level, and its runtime.
 type ScaffoldOpts struct {
 	Name        string
 	Title       string
 	Description string
-	Service     bool
-	Runtime     RuntimeKind // empty is RuntimeDeno
+	Level       ScaffoldLevel // empty is ScaffoldRecords
+	Runtime     RuntimeKind   // empty is RuntimeDeno; a records app has none
 }
 
 // scaffoldFile is one file of a new app: its path in the folder, and its text.
@@ -48,12 +58,14 @@ type Scaffold struct {
 	tc Toolchains
 }
 
-// The layout of the templates: scaffold/shared/ and scaffold/<runtime>/.
+// The layout of the templates: scaffold/records/ is a records app. An app with code has scaffold/shared/, scaffold/<runtime>/, and one page: that of the records, or that of scaffold/service/.
 const (
 	scaffoldRoot   = "scaffold"
 	scaffoldShared = scaffoldRoot + "/shared"
-	manifestFile   = "trebi.json"
-	tmplSuffix     = ".tmpl"
+	// scaffoldBlock is the records block of each new app.
+	scaffoldBlock = scaffoldRoot + "/records.json.tmpl"
+	manifestFile  = "trebi.json"
+	tmplSuffix    = ".tmpl"
 	// scaffoldPython is the Python of a new app. Each template names it, and the lock of uv asks for it.
 	scaffoldPython = "3.12"
 	// packageDir is the folder of the templates that becomes src/<package>/.
@@ -69,7 +81,7 @@ var ErrDirNotEmpty = errors.New("the folder is not empty")
 // scaffoldNameRE is the name of a new app: an artifact name that starts with a letter, so that it is also a Python package name.
 var scaffoldNameRE = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
 
-// scaffoldServiceFiles are the templates of a service of each runtime. Write writes them only with ScaffoldOpts.Service.
+// scaffoldServiceFiles are the templates of a service of each runtime. Write writes them only for ScaffoldService.
 var scaffoldServiceFiles = map[RuntimeKind][]string{ //nolint:gochecknoglobals // static table, never mutated
 	RuntimeDeno: {"src/api.ts", "src/server.ts", "tests/api_test.ts", "web/deno.json", "web/src/main.ts"},
 	RuntimeUV:   {packageDir + "/server.py", "tests/test_server.py"},
@@ -78,7 +90,7 @@ var scaffoldServiceFiles = map[RuntimeKind][]string{ //nolint:gochecknoglobals /
 // NewScaffold makes the scaffold. tc makes the lock file and the built page of the new folder.
 func NewScaffold(tc Toolchains) *Scaffold { return &Scaffold{tc: tc} }
 
-// Write writes the app o into dir, then makes its lock file and, for a Deno service, its built page. dir must be absent or empty. It returns the paths of the files that it wrote, relative to dir and in alphabetical order. Errors: *artifacts.InvalidError, ErrDirNotEmpty, artifacts.ErrNoUV or artifacts.ErrNoDeno (then it writes no file), the end of ctx, and a failure of the runtime: the files stay, and the error says how to make the lock file.
+// Write writes the app o into dir. For an app with code, it then makes its lock file and, for a Deno service, its built page. A records app needs no runtime. dir must be absent or empty. It returns the paths of the files that it wrote, relative to dir and in alphabetical order. Errors: *artifacts.InvalidError, ErrDirNotEmpty, artifacts.ErrNoUV or artifacts.ErrNoDeno (then it writes no file), the end of ctx, and a failure of the runtime: the files stay, and the error says how to make the lock file.
 func (s *Scaffold) Write(ctx context.Context, dir string, o ScaffoldOpts) ([]string, error) {
 	if err := o.Check(); err != nil {
 		return nil, err
@@ -86,7 +98,10 @@ func (s *Scaffold) Write(ctx context.Context, dir string, o ScaffoldOpts) ([]str
 	if err := checkEmptyDir(dir); err != nil {
 		return nil, err
 	}
-	o.Runtime = o.runtime()
+	o.Level = o.level()
+	if o.Level != ScaffoldRecords {
+		o.Runtime = o.runtime()
+	}
 	files, err := o.render()
 	if err != nil {
 		return nil, err
@@ -96,12 +111,14 @@ func (s *Scaffold) Write(ctx context.Context, dir string, o ScaffoldOpts) ([]str
 	if len(errs) > 0 {
 		return nil, &artifacts.InvalidError{Fields: errs}
 	}
-	tc, err := s.tc.For(m)
-	if err != nil {
-		return nil, err
-	}
-	if err := tc.Ready(ctx, true); err != nil {
-		return nil, err
+	if m.HasCode() {
+		tc, err := s.tc.For(m)
+		if err != nil {
+			return nil, err
+		}
+		if err := tc.Ready(ctx, true); err != nil {
+			return nil, err
+		}
 	}
 	paths := make([]string, 0, len(files))
 	for _, f := range files {
@@ -113,6 +130,10 @@ func (s *Scaffold) Write(ctx context.Context, dir string, o ScaffoldOpts) ([]str
 			return paths, err
 		}
 		paths = append(paths, f.path)
+	}
+	if !m.HasCode() {
+		slices.Sort(paths)
+		return paths, nil
 	}
 	if _, err := WritePackage(dir, o.Runtime); err != nil {
 		return paths, err
@@ -163,11 +184,17 @@ func (s *Scaffold) lock(ctx context.Context, dir string, m Manifest) error {
 		step, dir, err, strings.TrimSpace(string(out)), dir, help)
 }
 
-// Check refuses a runtime that is not deno or uv, a name that is not an artifact name that starts with a letter, a name that Python cannot use for a uv app, and a title that the app description does not admit. Errors: *artifacts.InvalidError.
+// Check refuses a level that is not records, code, or service, a runtime for a records app, a runtime that is not deno or uv, a name that is not an artifact name that starts with a letter, a name that Python cannot use for a uv app, and a title that the app description does not admit. Errors: *artifacts.InvalidError.
 func (o ScaffoldOpts) Check() error {
 	var errs []artifacts.FieldError
 	kind := o.runtime()
-	if kind != RuntimeDeno && kind != RuntimeUV {
+	switch level := o.level(); {
+	case level != ScaffoldRecords && level != ScaffoldCode && level != ScaffoldService:
+		errs = append(errs, artifacts.FieldError{Field: "level", Message: "must be records, code, or service"})
+	case level == ScaffoldRecords && o.Runtime != "":
+		errs = append(errs, artifacts.FieldError{Field: "runtime", Message: "a records app has no code; use the level code or service"})
+		kind = ""
+	case kind != RuntimeDeno && kind != RuntimeUV:
 		errs = append(errs, artifacts.FieldError{Field: "runtime", Message: "must be deno or uv"})
 	}
 	switch {
@@ -194,6 +221,12 @@ func (o ScaffoldOpts) Check() error {
 // Package is the name of the Python package of the app: the name with an underscore in place of each hyphen.
 func (o ScaffoldOpts) Package() string { return strings.ReplaceAll(o.Name, "-", "_") }
 
+// Service reports whether the app has a service.
+func (o ScaffoldOpts) Service() bool { return o.Level == ScaffoldService }
+
+// level is the level of the app: records when none is named.
+func (o ScaffoldOpts) level() ScaffoldLevel { return cmp.Or(o.Level, ScaffoldRecords) }
+
 // runtime is the runtime of the app: Deno when none is named.
 func (o ScaffoldOpts) runtime() RuntimeKind { return cmp.Or(o.Runtime, RuntimeDeno) }
 
@@ -205,21 +238,25 @@ func (o ScaffoldOpts) target(rel string) string {
 	return strings.ReplaceAll(rel, packageDir+"/", "src/"+o.Package()+"/")
 }
 
-// render gives each file of the new app from the shared templates and those of its runtime. The templates of a service are there only with Service. o.Runtime is set.
+// render gives each file of the new app from the templates of its level. The templates of a service are there only for ScaffoldService. o.Level is set, and o.Runtime for an app with code.
 func (o ScaffoldOpts) render() ([]scaffoldFile, error) {
 	root := template.New("scaffold").Funcs(template.FuncMap{"quote": quote, "html": html.EscapeString})
+	if _, err := root.ParseFS(scaffoldFS, scaffoldBlock); err != nil {
+		return nil, fmt.Errorf("template %s: %w", scaffoldBlock, err)
+	}
 	mark := ""
 	if r := []rune(strings.TrimSpace(o.Title)); len(r) > 0 {
 		mark = string(unicode.ToUpper(r[0]))
 	}
 	var files []scaffoldFile
-	for _, dir := range []string{scaffoldShared, scaffoldRoot + "/" + string(o.Runtime)} {
-		err := fs.WalkDir(scaffoldFS, dir, func(p string, d fs.DirEntry, err error) error {
+	for _, set := range o.templates() {
+		base, start := set[0], set[1]
+		err := fs.WalkDir(scaffoldFS, start, func(p string, d fs.DirEntry, err error) error {
 			if err != nil || d.IsDir() || !strings.HasSuffix(p, tmplSuffix) {
 				return err
 			}
-			rel := strings.TrimSuffix(strings.TrimPrefix(p, dir+"/"), tmplSuffix)
-			if !o.Service && slices.Contains(scaffoldServiceFiles[o.Runtime], rel) {
+			rel := strings.TrimSuffix(strings.TrimPrefix(p, base+"/"), tmplSuffix)
+			if !o.Service() && slices.Contains(scaffoldServiceFiles[o.Runtime], rel) {
 				return nil
 			}
 			raw, err := fs.ReadFile(scaffoldFS, p)
@@ -242,6 +279,20 @@ func (o ScaffoldOpts) render() ([]scaffoldFile, error) {
 		}
 	}
 	return files, nil
+}
+
+// templates are the folders of the level. Each pair is the base of the paths, and the folder to read.
+func (o ScaffoldOpts) templates() [][2]string {
+	records := scaffoldRoot + "/records"
+	if o.Level == ScaffoldRecords {
+		return [][2]string{{records, records}}
+	}
+	runtime := scaffoldRoot + "/" + string(o.Runtime)
+	page := [2]string{records, records + "/web"}
+	if o.Service() {
+		page = [2]string{scaffoldRoot + "/service", scaffoldRoot + "/service"}
+	}
+	return [][2]string{{scaffoldShared, scaffoldShared}, {runtime, runtime}, page}
 }
 
 // pythonKeyword reports whether name is a word of Python. Such a word cannot be the name of a module, so uv cannot build the app.

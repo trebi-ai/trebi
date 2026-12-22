@@ -4,7 +4,7 @@ Read this file for an app with the runtime `uv`. The rules of `SKILL.md` apply t
 
 ## Layout
 
-Keep this layout: `trebi.json`, `pyproject.toml`, `uv.lock`, `.python-version`, `trebi-app/`, `migrations/`, `src/<package>/`, `web/`, `tests/test_*.py`, `skill/SKILL.md`. Put no data in the bundle. Name the script of each tool and of the service as an entry of `[project.scripts]` in `pyproject.toml`.
+Keep this layout: `trebi.json`, `pyproject.toml`, `uv.lock`, `.python-version`, `trebi-app/`, `migrations/` (only for tables of your own), `src/<package>/`, `web/`, `tests/test_*.py`, `skill/SKILL.md`. Put no data in the bundle. Name the script of each tool and of the service as an entry of `[project.scripts]` in `pyproject.toml`.
 
 ## uv only
 

@@ -224,7 +224,7 @@ fi
 	}
 }
 
-// TestAppNewRuntime proves `trebi app new`: the default is Deno, --runtime uv gives the Python files, the daemon is down, the folder is ./<name>, the title comes from the name, the flags change the app, --json lists the files, and each refusal says why.
+// TestAppNewRuntime proves `trebi app new`: an app with code has Deno by default, --runtime uv gives the Python files, the daemon is down, the folder is ./<name>, the title comes from the name, the flags change the app, --json lists the files, and each refusal says why.
 func TestAppNewRuntime(t *testing.T) {
 	_, calls := appUVHome(t)
 	// The paths are physical: the command makes its folder absolute, and the shell prints its physical folder.
@@ -235,8 +235,8 @@ func TestAppNewRuntime(t *testing.T) {
 	t.Chdir(parent)
 	appFiles := func(service bool) []string {
 		files := []string{
-			".python-version", "migrations/001_init.sql", "pyproject.toml", "skill/SKILL.md", "src/shop/__init__.py", "src/shop/cli.py",
-			"src/shop/items.py", "tests/conftest.py", "tests/test_cli.py", "tests/test_items.py",
+			".python-version", "pyproject.toml", "skill/SKILL.md", "src/shop/__init__.py", "src/shop/cli.py",
+			"tests/conftest.py", "tests/test_cli.py",
 			"trebi-app/pyproject.toml", "trebi-app/src/trebi_app/__init__.py", "trebi-app/src/trebi_app/activity.py",
 			"trebi-app/src/trebi_app/database.py", "trebi-app/src/trebi_app/logs.py", "trebi-app/src/trebi_app/py.typed", "trebi-app/src/trebi_app/records.py",
 			"trebi-app/src/trebi_app/settings.py", "trebi.json", "web/icon.svg", "web/index.html",
@@ -256,12 +256,12 @@ func TestAppNewRuntime(t *testing.T) {
 		return m
 	}
 
-	// The daemon is down, and the default runtime is Deno.
+	// The daemon is down, and the default runtime of the code is Deno.
 	bin := filepath.Join(t.TempDir(), "deno")
 	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o755); err != nil { //nolint:gosec // the fake must run
 		t.Fatal(err)
 	}
-	denoOut, err := runCLIOptions(t, nil, Options{ExactTools: denoBin(bin)}, "", "app", "new", "notes", "--json")
+	denoOut, err := runCLIOptions(t, nil, Options{ExactTools: denoBin(bin)}, "", "app", "new", "notes", "--level", "code", "--json")
 	var denoReply appNewReply
 	if err != nil || json.Unmarshal([]byte(denoOut), &denoReply) != nil || denoReply.Runtime != "deno" ||
 		!slices.Contains(denoReply.Files, "src/cli.ts") || slices.Contains(denoReply.Files, "pyproject.toml") {
@@ -269,7 +269,7 @@ func TestAppNewRuntime(t *testing.T) {
 	}
 
 	// --runtime uv: the folder is ./<name>, the title comes from the name, and uv made the lock file.
-	out, err := runCLI(t, nil, "app", "new", "shop", "--runtime", "uv", "--description", "Keep a shopping list")
+	out, err := runCLI(t, nil, "app", "new", "shop", "--level", "code", "--runtime", "uv", "--description", "Keep a shopping list")
 	if err != nil {
 		t.Fatalf("app new with no daemon: %v\n%s", err, out)
 	}
@@ -316,12 +316,12 @@ func TestAppNewRuntime(t *testing.T) {
 
 	// --json lists the files.
 	dir = filepath.Join(parent, "as-json")
-	out, err = runCLI(t, nil, "app", "new", "shop", "--runtime", "uv", "--json", "--dir", dir)
+	out, err = runCLI(t, nil, "app", "new", "shop", "--level", "code", "--runtime", "uv", "--json", "--dir", dir)
 	var reply appNewReply
 	if err != nil || json.Unmarshal([]byte(out), &reply) != nil {
 		t.Fatalf("app new --json: %v\n%s", err, out)
 	}
-	if reply.Name != "shop" || reply.Title != "Shop" || reply.Runtime != "uv" || reply.Service || reply.Dir != dir || !slices.Equal(reply.Files, appFiles(false)) {
+	if reply.Name != "shop" || reply.Title != "Shop" || reply.Runtime != "uv" || reply.Level != "code" || reply.Dir != dir || !slices.Equal(reply.Files, appFiles(false)) {
 		t.Fatalf("app new --json: %+v", reply)
 	}
 	// The title of a name with hyphens: each hyphen is a space, and the first letter is a capital.
@@ -338,8 +338,8 @@ func TestAppNewRuntime(t *testing.T) {
 		{"no name", []string{"app", "new"}, "usage: trebi app new <name>"},
 		{"two names", []string{"app", "new", "a", "b"}, "usage: trebi app new <name>"},
 		{"a name that starts with a digit", []string{"app", "new", "3d", "--dir", filepath.Join(parent, "digit")}, "name: must match"},
-		{"a word of Python", []string{"app", "new", "class", "--runtime", "uv", "--dir", filepath.Join(parent, "word")}, `"class" is a word of Python`},
-		{"a folder with a file", []string{"app", "new", "shop", "--runtime", "uv"}, "the folder is not empty: " + filepath.Join(parent, "shop")},
+		{"a word of Python", []string{"app", "new", "class", "--level", "code", "--runtime", "uv", "--dir", filepath.Join(parent, "word")}, `"class" is a word of Python`},
+		{"a folder with a file", []string{"app", "new", "shop", "--level", "code", "--runtime", "uv"}, "the folder is not empty: " + filepath.Join(parent, "shop")},
 	} {
 		if out, err := runCLI(t, nil, tc.args...); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: %v %s, want an error with %q", tc.name, err, out, tc.want)
@@ -353,11 +353,55 @@ func TestAppNewRuntime(t *testing.T) {
 	// A machine with no uv writes no file.
 	t.Setenv("TOOLBED_HOME", t.TempDir())
 	t.Setenv("PATH", "")
-	if out, err := runCLI(t, nil, "app", "new", "shop", "--runtime", "uv", "--dir", filepath.Join(parent, "no-uv")); err == nil || !strings.Contains(err.Error(), "uv is not on this machine") {
+	if out, err := runCLI(t, nil, "app", "new", "shop", "--level", "code", "--runtime", "uv", "--dir", filepath.Join(parent, "no-uv")); err == nil || !strings.Contains(err.Error(), "uv is not on this machine") {
 		t.Fatalf("a machine with no uv: %v %s", err, out)
 	}
 	if _, err := os.Stat(filepath.Join(parent, "no-uv")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the scaffold wrote files with no uv: %v", err)
+	}
+}
+
+// TestAppNewLevelFlag proves the levels of `trebi app new`: records is the default and needs no runtime, --service is --level service, and a bad level is refused.
+func TestAppNewLevelFlag(t *testing.T) {
+	t.Chdir(t.TempDir())
+	bin := filepath.Join(t.TempDir(), "deno")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o755); err != nil { //nolint:gosec // the fake must run
+		t.Fatal(err)
+	}
+	run := func(args ...string) (string, error) {
+		return runCLIOptions(t, nil, Options{ExactTools: denoBin(bin)}, "", append([]string{"app", "new"}, args...)...)
+	}
+	for _, tc := range []struct {
+		name    string
+		args    []string
+		level   string
+		runtime string
+	}{
+		{"default", nil, "records", ""},
+		{"alias", []string{"--service"}, "service", "deno"},
+		{"both", []string{"--service", "--level", "service"}, "service", "deno"},
+	} {
+		out, err := run(append([]string{tc.name, "--json"}, tc.args...)...)
+		var reply appNewReply
+		if err != nil || json.Unmarshal([]byte(out), &reply) != nil || reply.Level != tc.level || reply.Runtime != tc.runtime {
+			t.Errorf("%s: %v\n%s", tc.name, err, out)
+		}
+	}
+	out, err := run("text")
+	if err != nil || !strings.Contains(out, "trebi artifact put text") || !strings.Contains(out, "trebi app records list text item") || strings.Contains(out, "lock file") {
+		t.Errorf("the next steps of a records app: %v\n%s", err, out)
+	}
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"a", "--level", "page"}, "level: must be records, code, or service"},
+		{[]string{"b", "--service", "--level", "code"}, "give one level"},
+		{[]string{"c", "--runtime", "uv"}, "runtime: a records app has no code"},
+	} {
+		if out, err := run(tc.args...); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%v: %v %s, want an error with %q", tc.args, err, out, tc.want)
+		}
 	}
 }
 

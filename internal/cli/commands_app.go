@@ -66,13 +66,14 @@ func appCommand(run toolRunner, tools exactTools) *cli.Command { //nolint:funlen
 			{
 				Name:      "new",
 				ArgsUsage: "<name>",
-				Usage:     "write a new app into a folder: a page, a tool, and with --service a service, with tests; the app passes the check of a save as it is; needs no daemon; the folder is ./<name> when --dir is not set",
+				Usage:     "write a new app into a folder: records and a page, and with --level code or service also code with tests; the app passes the check of a save as it is; needs no daemon; the folder is ./<name> when --dir is not set",
 				Flags: []cli.Flag{
 					&cli.StringFlag{Name: "dir", Usage: "the folder to write the app into"},
 					&cli.StringFlag{Name: "title", Usage: "the title of the app; the default comes from the name"},
 					&cli.StringFlag{Name: "description", Usage: "the description of the app"},
-					&cli.BoolFlag{Name: "service", Usage: "the app also has a service, with an API and a page that uses it"},
-					&cli.StringFlag{Name: "runtime", Value: string(apps.RuntimeDeno), Usage: "deno (TypeScript) or uv (Python, for the Python data libraries)"},
+					&cli.StringFlag{Name: "level", Value: string(apps.ScaffoldRecords), Usage: "records (records and a page, no code), code (also a tool), or service (also a service with an API)"},
+					&cli.BoolFlag{Name: "service", Usage: "the short form of --level service"},
+					&cli.StringFlag{Name: "runtime", Usage: "for code and service: deno (TypeScript, the default) or uv (Python, for the Python data libraries)"},
 					jsonFlag(),
 				},
 				Action: func(ctx context.Context, c *cli.Command) error { return runAppNew(ctx, c, tools) },
@@ -719,19 +720,29 @@ type appNewReply struct {
 	Name        string   `json:"name"`
 	Title       string   `json:"title"`
 	Description string   `json:"description,omitempty"`
-	Service     bool     `json:"service,omitempty"`
-	Runtime     string   `json:"runtime"`
+	Level       string   `json:"level"`
+	Runtime     string   `json:"runtime,omitempty"`
 	Dir         string   `json:"dir"`
 	Files       []string `json:"files"`
 }
 
-// runAppNew is `trebi app new`. The command needs no daemon. It writes the files of a new app into a folder, and the runtime of the app makes its lock file there. With no --title, the title comes from the name. The command prints the files and the next steps. --json prints the files as JSON.
+// runAppNew is `trebi app new`. The command needs no daemon. It writes the files of a new app into a folder, and the runtime of an app with code makes its lock file there. With no --title, the title comes from the name. The command prints the files and the next steps. --json prints the files as JSON.
 func runAppNew(ctx context.Context, c *cli.Command, tools exactTools) error {
 	if c.Args().Len() != 1 {
-		return errors.New("usage: trebi app new <name> [--dir DIR] [--title TITLE] [--description TEXT] [--service] [--runtime deno|uv] [--json]")
+		return errors.New("usage: trebi app new <name> [--dir DIR] [--title TITLE] [--description TEXT] [--level records|code|service] [--service] [--runtime deno|uv] [--json]")
 	}
-	o := apps.ScaffoldOpts{Name: c.Args().First(), Description: c.String("description"), Service: c.Bool("service"),
+	level := apps.ScaffoldLevel(c.String("level"))
+	if c.Bool("service") {
+		if c.IsSet("level") && level != apps.ScaffoldService {
+			return errors.New("--service is the same as --level service; give one level")
+		}
+		level = apps.ScaffoldService
+	}
+	o := apps.ScaffoldOpts{Name: c.Args().First(), Description: c.String("description"), Level: level,
 		Runtime: apps.RuntimeKind(c.String("runtime"))}
+	if level != apps.ScaffoldRecords {
+		o.Runtime = cmp.Or(o.Runtime, apps.RuntimeDeno)
+	}
 	o.Title = cmp.Or(c.String("title"), appTitle(o.Name))
 	dir, err := filepath.Abs(cmp.Or(c.String("dir"), o.Name))
 	if err != nil {
@@ -750,16 +761,25 @@ func runAppNew(ctx context.Context, c *cli.Command, tools exactTools) error {
 		return err
 	}
 	if c.Bool("json") {
-		return encodeJSON(c, appNewReply{Name: o.Name, Title: o.Title, Description: o.Description, Service: o.Service, Runtime: string(o.Runtime), Dir: dir, Files: paths})
+		return encodeJSON(c, appNewReply{Name: o.Name, Title: o.Title, Description: o.Description, Level: string(o.Level), Runtime: string(o.Runtime), Dir: dir, Files: paths})
 	}
 	w := outWriter(c)
-	fmt.Fprintf(w, "Wrote the app %s in %s. %s made its lock file there.\n\n", o.Name, dir, o.Runtime)
+	fmt.Fprintf(w, "Wrote the app %s in %s.", o.Name, dir)
+	if o.Runtime != "" {
+		fmt.Fprintf(w, " %s made its lock file there.", o.Runtime)
+	}
+	fmt.Fprint(w, "\n\n")
 	for _, p := range paths {
 		fmt.Fprintf(w, "  %s\n", p)
 	}
 	fmt.Fprintf(w, "\nNext steps:\n")
-	fmt.Fprintln(w, "  1. Change the code in that folder. The skill trebi-apps has the rules of an app.")
-	fmt.Fprintf(w, "  2. Save it as one version (the save runs the check): `trebi artifact put %s --dir %s --mode replace --note \"<what changed>\"`.\n", o.Name, dir)
+	change, check := "the code", " (the save runs the check)"
+	if o.Runtime == "" {
+		change, check = "the records in trebi.json and the page", ""
+	}
+	fmt.Fprintf(w, "  1. Change %s in that folder. The skill trebi-apps has the rules of an app.\n", change)
+	fmt.Fprintf(w, "  2. Save it as one version%s: `trebi artifact put %s --dir %s --mode replace --note \"<what changed>\"`.\n", check, o.Name, dir)
+	fmt.Fprintf(w, "  3. Read and write its records: `trebi app records list %s item`.\n", o.Name)
 	return nil
 }
 

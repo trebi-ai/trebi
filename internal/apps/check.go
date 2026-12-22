@@ -185,6 +185,9 @@ var (
 
 	// migrationName is the name of a file of migrations: three digits, an underscore, and a lower-case name.
 	migrationName = regexp.MustCompile(`^[0-9]{3}_[a-z0-9_]+\.sql$`)
+	sqlComment    = regexp.MustCompile(`--[^\n]*|/\*(?s:.*?)\*/`)
+	// madeTable finds the name of each table that a SQL text makes. A temporary table is not one.
+	madeTable = regexp.MustCompile(`(?i)\bcreate\s+(?:virtual\s+)?table\s+(?:if\s+not\s+exists\s+)?(?:main\s*\.\s*)?["'\x60\[]?(\w+)`)
 )
 
 // NewChecker makes the checker. tc holds the runtimes. probe starts the service for the health step, and nil skips the step.
@@ -706,8 +709,8 @@ func testLines(fsys fs.FS, _ string, m Manifest) []string {
 	return nil
 }
 
-// migrationLines requires each file of migrations to have the name of a migration, and the numbers to run 001, 002, 003, with no gap.
-func migrationLines(fsys fs.FS, _ string, _ Manifest) []string {
+// migrationLines requires each file of migrations to have the name of a migration, and the numbers to run 001, 002, 003, with no gap. A file must not make the table of a record type.
+func migrationLines(fsys fs.FS, _ string, m Manifest) []string {
 	entries, err := fs.ReadDir(fsys, migrationsDir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -728,6 +731,17 @@ func migrationLines(fsys fs.FS, _ string, _ Manifest) []string {
 			lines = append(lines, fmt.Sprintf("%s: its number is not %03d; the migrations run 001, 002, 003, with no gap", p, want))
 		}
 		want = n + 1
+		raw, err := fs.ReadFile(fsys, p)
+		if err != nil {
+			lines = append(lines, p+": "+err.Error())
+			continue
+		}
+		for _, made := range madeTable.FindAllSubmatch(sqlComment.ReplaceAll(raw, []byte(" ")), -1) {
+			table := strings.ToLower(string(made[1])) // SQLite ignores the case of a name
+			if _, ok := m.Records.Type(table); ok {
+				lines = append(lines, fmt.Sprintf("%s: this app makes its own table %s, which a record type also names", p, table))
+			}
+		}
 	}
 	return lines
 }
