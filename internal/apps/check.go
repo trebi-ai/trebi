@@ -265,7 +265,7 @@ func (c *Checker) Check(ctx context.Context, dir, name string, m Manifest, o Che
 		return report, err
 	}
 	defer done()
-	return c.steps(caller, ctx, start, tc, b, tc.CheckPlan(b.fsys, dir, m), report)
+	return c.steps(caller, ctx, start, tc, b, tc.checkPlan(b.fsys, dir, m), report)
 }
 
 // Fix formats the code of the bundle in dir and builds its page, in place. A failed command gives a fail result, and the next command runs. Errors: artifacts.ErrNoUV, artifacts.ErrNoDeno, a command that does not start, and the end of ctx.
@@ -281,7 +281,7 @@ func (c *Checker) Fix(ctx context.Context, dir string, m Manifest) ([]CheckResul
 	}
 	defer done()
 	var out []CheckResult
-	for _, cmd := range tc.FixPlan(b.fsys, dir, m) {
+	for _, cmd := range tc.fixPlan(b.fsys, dir, m) {
 		r, err := c.commandStep(ctx, tc, b, cmd)
 		out = append(out, r)
 		if err := cmp.Or(caller.Err(), err); err != nil {
@@ -289,26 +289,6 @@ func (c *Checker) Fix(ctx context.Context, dir string, m Manifest) ([]CheckResul
 		}
 	}
 	return out, nil
-}
-
-// open gives the toolchain of m with its program ready, and a free slot of Parallel. The context has the limit of Timeout. done frees the slot.
-func (c *Checker) open(ctx context.Context, m Manifest) (context.Context, toolchain, func(), error) {
-	if m.RuntimeKind() == "" {
-		m.Runtime.UV = &UVRuntime{} // a page with pyproject.toml
-	}
-	tc, err := c.tc.For(m)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	ctx, done, err := c.slot(ctx)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	if err := tc.Ready(ctx, true); err != nil {
-		done()
-		return nil, nil, nil, err
-	}
-	return ctx, tc, done, nil
 }
 
 // hasCode reports whether the bundle has code to check.
@@ -364,24 +344,6 @@ func (m Manifest) planner() toolchain {
 	return (*UV)(nil)
 }
 
-// recordsStep checks that the tables of the data hold each type and field that the version names.
-func (c *Checker) recordsStep(ctx context.Context, b checkBundle) CheckResult {
-	start := c.opts.Now()
-	r := c.result(StepRecords, start)
-	applied, _, err := records.NewMigrator(nil).Applied(ctx, b.run.SeedDB) // a read uses no pool
-	if err != nil {
-		r.Status, r.Output = CheckFail, err.Error()
-	} else if misses := records.RestoreFits(applied, b.m.Records); len(misses) > 0 {
-		lines := make([]string, len(misses))
-		for i, miss := range misses {
-			lines[i] = miss.String()
-		}
-		r.Status, r.Output = CheckFail, strings.Join(lines, "\n")
-	}
-	r.TookMS = c.took(start)
-	return r
-}
-
 // codeKey is the key of the code of a bundle: sha256 in hex over the format tag "code/1", the app name, and the sum of each file that the code can read. For uv, it leaves out the files under WebRoot() that are not Python. It gives "" for nil sums, an empty WebRoot(), or a WebRoot() in or above src/, tests/, migrations/, or the skill folder.
 func (m Manifest) codeKey(name string, sums map[string]string) string {
 	root := m.WebRoot()
@@ -408,33 +370,6 @@ func (m Manifest) codeKey(name string, sums map[string]string) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// step runs one step of the plan. The health step is skip when the app has no service or the checker has no prober, and each code step is skip for an app with no code. Errors: a command that does not start.
-func (c *Checker) step(ctx context.Context, tc toolchain, b checkBundle, cmd checkCommand) (CheckResult, error) {
-	skip := c.result(cmd.step, c.opts.Now())
-	skip.Status = CheckSkip
-	switch {
-	case cmd.step == StepBundle:
-		return c.bundleStep(b.fsys, b.name, b.m), nil
-	case cmd.step == StepRender:
-		switch {
-		case b.render == nil:
-			return skip, nil
-		case b.render.result != nil:
-			return *b.render.result, nil // it ran with the service
-		}
-		return c.renderStep(ctx, b, 0, b.render.db), nil
-	case !b.hasCode():
-		return skip, nil
-	case cmd.step == StepHealth:
-		if b.m.Service == nil || c.probe == nil {
-			return skip, nil
-		}
-		return c.health(ctx, tc, b), nil
-	default:
-		return c.commandStep(ctx, tc, b, cmd)
-	}
-}
-
 // bundleStep is the static step: it reads the files of the bundle and runs no command. Each line of the output names the file of one failure.
 func (c *Checker) bundleStep(fsys fs.FS, name string, m Manifest) CheckResult {
 	start := c.opts.Now()
@@ -455,49 +390,6 @@ func (c *Checker) bundleStep(fsys fs.FS, name string, m Manifest) CheckResult {
 	return r
 }
 
-// commandStep runs one command of tc in the folder of b. A command that ends with an error gives fail, and a command that the limit of the check ends gives timeout. With compare, the command writes its output file to a temporary folder, and other bytes than the bundle file give fail. The result carries each failure of the command. Errors: a command that does not start.
-func (c *Checker) commandStep(ctx context.Context, tc toolchain, b checkBundle, cmd checkCommand) (CheckResult, error) {
-	start := c.opts.Now()
-	r := c.result(cmd.step, start)
-	r.Command = tc.Name() + " " + strings.Join(cmd.args, " ")
-	args, built := cmd.args, ""
-	if cmd.compare != "" {
-		tmp, err := os.MkdirTemp("", "trebi-app-build-")
-		if err != nil {
-			return r, err
-		}
-		defer func() { _ = os.RemoveAll(tmp) }() // a temporary folder
-		built = filepath.Join(tmp, path.Base(cmd.compare))
-		args = append(slices.Clone(args), "-o", built)
-	}
-	run, err := tc.Command(b.dir, c.env(b.m.python()), args...)
-	if err != nil {
-		return r, err
-	}
-	out, err := run.Run(ctx, checkOutput)
-	r.Output, r.TookMS = strings.TrimSpace(string(out)), c.took(start)
-	if err == nil {
-		if built != "" && !b.holds(cmd.compare, built) {
-			r.Status, r.Output = CheckFail, stalePage
-		}
-		return r, nil
-	}
-	var exit *exec.ExitError
-	switch {
-	case ctx.Err() != nil:
-		r.Status, r.ExitCode = CheckTimeout, killed
-	case errors.As(err, &exit):
-		r.Status, r.ExitCode = CheckFail, exit.ExitCode()
-	default:
-		r.Status = CheckFail
-		r.Output = cmp.Or(r.Output, err.Error()) // the command did not start
-	}
-	if cmd.step == StepLint && r.Status == CheckFail && printRule.MatchString(r.Output) {
-		r.Output = useLog + "\n" + r.Output
-	}
-	return r, nil
-}
-
 // holds reports whether the bundle file has the bytes of the file at built.
 func (b checkBundle) holds(file, built string) bool {
 	want, err := os.ReadFile(built)
@@ -506,60 +398,6 @@ func (b checkBundle) holds(file, built string) bool {
 	}
 	got, err := fs.ReadFile(b.fsys, file)
 	return err == nil && bytes.Equal(got, want)
-}
-
-// health is the health step: the prober starts the service, asks its health path, and stops the service. With a render step, the render runs while the service runs, with no limit of HealthWait. A service that crashes gives fail, and the end of HealthWait gives timeout. The result carries the failure: the step gives no error.
-func (c *Checker) health(ctx context.Context, tc toolchain, b checkBundle) CheckResult {
-	start := c.opts.Now()
-	r := c.result(StepHealth, start)
-	a := App{Name: b.name, Manifest: b.m}
-	// The probe makes the folders, so the command shows their place only.
-	r.Command = tc.Name() + " " + strings.Join(tc.ServeArgs(b.dir, a, Grant{Bundle: b.dir, Data: "<data>", Tmp: "<tmp>"}), " ")
-	hctx, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
-	limit := time.AfterFunc(c.opts.HealthWait, func() { cancel(context.DeadlineExceeded) })
-	defer limit.Stop()
-	seed := b.run.SeedDB
-	if b.render != nil {
-		seed = cmp.Or(seed, b.render.db)
-	}
-	healthy := int64(-1)
-	var fault error
-	out, err := c.probe.Probe(hctx, b.dir, a, seed, func(hctx context.Context, addr, db string) error {
-		if fault = b.compareAPI(hctx, addr); fault != nil || b.render == nil {
-			return fault
-		}
-		limit.Stop() // the render has the limit of the check only
-		healthy = c.took(start)
-		_, p, err := net.SplitHostPort(addr)
-		if err != nil {
-			return err
-		}
-		port, err := strconv.Atoi(p)
-		if err != nil {
-			return err
-		}
-		if !b.m.HasRecords() {
-			db = ""
-		}
-		res := c.renderStep(ctx, b, port, db)
-		b.render.result = &res
-		return nil
-	})
-	r.Output, r.TookMS = strings.TrimSpace(string(out)), c.took(start)
-	if healthy >= 0 {
-		r.TookMS = healthy
-	}
-	switch {
-	case fault != nil:
-		r.Status, r.Output = CheckFail, strings.TrimSpace(fault.Error()+"\n"+r.Output)
-	case err == nil:
-	case errors.Is(context.Cause(hctx), context.DeadlineExceeded):
-		r.Status, r.ExitCode = CheckTimeout, killed
-	default:
-		r.Status = CheckFail
-	}
-	return r
 }
 
 // apiFault is a sentence that the person of a check reads as it is.
@@ -649,6 +487,168 @@ func (c *Checker) Spec(ctx context.Context, dir, name string, m Manifest) ([]byt
 	}
 	out.WriteByte('\n')
 	return out.Bytes(), nil
+}
+
+// open gives the toolchain of m with its program ready, and a free slot of Parallel. The context has the limit of Timeout. done frees the slot.
+func (c *Checker) open(ctx context.Context, m Manifest) (context.Context, toolchain, func(), error) {
+	if m.RuntimeKind() == "" {
+		m.Runtime.UV = &UVRuntime{} // a page with pyproject.toml
+	}
+	tc, err := c.tc.For(m)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	ctx, done, err := c.slot(ctx)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if err := tc.Ready(ctx, true); err != nil {
+		done()
+		return nil, nil, nil, err
+	}
+	return ctx, tc, done, nil
+}
+
+// recordsStep checks that the tables of the data hold each type and field that the version names.
+func (c *Checker) recordsStep(ctx context.Context, b checkBundle) CheckResult {
+	start := c.opts.Now()
+	r := c.result(StepRecords, start)
+	applied, _, err := records.NewMigrator(nil).Applied(ctx, b.run.SeedDB) // a read uses no pool
+	if err != nil {
+		r.Status, r.Output = CheckFail, err.Error()
+	} else if misses := records.RestoreFits(applied, b.m.Records); len(misses) > 0 {
+		lines := make([]string, len(misses))
+		for i, miss := range misses {
+			lines[i] = miss.String()
+		}
+		r.Status, r.Output = CheckFail, strings.Join(lines, "\n")
+	}
+	r.TookMS = c.took(start)
+	return r
+}
+
+// step runs one step of the plan. The health step is skip when the app has no service or the checker has no prober, and each code step is skip for an app with no code. Errors: a command that does not start.
+func (c *Checker) step(ctx context.Context, tc toolchain, b checkBundle, cmd checkCommand) (CheckResult, error) {
+	skip := c.result(cmd.step, c.opts.Now())
+	skip.Status = CheckSkip
+	switch {
+	case cmd.step == StepBundle:
+		return c.bundleStep(b.fsys, b.name, b.m), nil
+	case cmd.step == StepRender:
+		switch {
+		case b.render == nil:
+			return skip, nil
+		case b.render.result != nil:
+			return *b.render.result, nil // it ran with the service
+		}
+		return c.renderStep(ctx, b, 0, b.render.db), nil
+	case !b.hasCode():
+		return skip, nil
+	case cmd.step == StepHealth:
+		if b.m.Service == nil || c.probe == nil {
+			return skip, nil
+		}
+		return c.health(ctx, tc, b), nil
+	default:
+		return c.commandStep(ctx, tc, b, cmd)
+	}
+}
+
+// commandStep runs one command of tc in the folder of b. A command that ends with an error gives fail, and a command that the limit of the check ends gives timeout. With compare, the command writes its output file to a temporary folder, and other bytes than the bundle file give fail. The result carries each failure of the command. Errors: a command that does not start.
+func (c *Checker) commandStep(ctx context.Context, tc toolchain, b checkBundle, cmd checkCommand) (CheckResult, error) {
+	start := c.opts.Now()
+	r := c.result(cmd.step, start)
+	r.Command = tc.Name() + " " + strings.Join(cmd.args, " ")
+	args, built := cmd.args, ""
+	if cmd.compare != "" {
+		tmp, err := os.MkdirTemp("", "trebi-app-build-")
+		if err != nil {
+			return r, err
+		}
+		defer func() { _ = os.RemoveAll(tmp) }() // a temporary folder
+		built = filepath.Join(tmp, path.Base(cmd.compare))
+		args = append(slices.Clone(args), "-o", built)
+	}
+	run, err := tc.Command(b.dir, c.env(b.m.python()), args...)
+	if err != nil {
+		return r, err
+	}
+	out, err := run.Run(ctx, checkOutput)
+	r.Output, r.TookMS = strings.TrimSpace(string(out)), c.took(start)
+	if err == nil {
+		if built != "" && !b.holds(cmd.compare, built) {
+			r.Status, r.Output = CheckFail, stalePage
+		}
+		return r, nil
+	}
+	var exit *exec.ExitError
+	switch {
+	case ctx.Err() != nil:
+		r.Status, r.ExitCode = CheckTimeout, killed
+	case errors.As(err, &exit):
+		r.Status, r.ExitCode = CheckFail, exit.ExitCode()
+	default:
+		r.Status = CheckFail
+		r.Output = cmp.Or(r.Output, err.Error()) // the command did not start
+	}
+	if cmd.step == StepLint && r.Status == CheckFail && printRule.MatchString(r.Output) {
+		r.Output = useLog + "\n" + r.Output
+	}
+	return r, nil
+}
+
+// health is the health step: the prober starts the service, asks its health path, and stops the service. With a render step, the render runs while the service runs, with no limit of HealthWait. A service that crashes gives fail, and the end of HealthWait gives timeout. The result carries the failure: the step gives no error.
+func (c *Checker) health(ctx context.Context, tc toolchain, b checkBundle) CheckResult {
+	start := c.opts.Now()
+	r := c.result(StepHealth, start)
+	a := App{Name: b.name, Manifest: b.m}
+	// The probe makes the folders, so the command shows their place only.
+	r.Command = tc.Name() + " " + strings.Join(tc.ServeArgs(b.dir, a, Grant{Bundle: b.dir, Data: "<data>", Tmp: "<tmp>"}), " ")
+	hctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	limit := time.AfterFunc(c.opts.HealthWait, func() { cancel(context.DeadlineExceeded) })
+	defer limit.Stop()
+	seed := b.run.SeedDB
+	if b.render != nil {
+		seed = cmp.Or(seed, b.render.db)
+	}
+	healthy := int64(-1)
+	var fault error
+	out, err := c.probe.Probe(hctx, b.dir, a, seed, func(hctx context.Context, addr, db string) error {
+		if fault = b.compareAPI(hctx, addr); fault != nil || b.render == nil {
+			return fault
+		}
+		limit.Stop() // the render has the limit of the check only
+		healthy = c.took(start)
+		_, p, err := net.SplitHostPort(addr)
+		if err != nil {
+			return err
+		}
+		port, err := strconv.Atoi(p)
+		if err != nil {
+			return err
+		}
+		if !b.m.HasRecords() {
+			db = ""
+		}
+		res := c.renderStep(ctx, b, port, db)
+		b.render.result = &res
+		return nil
+	})
+	r.Output, r.TookMS = strings.TrimSpace(string(out)), c.took(start)
+	if healthy >= 0 {
+		r.TookMS = healthy
+	}
+	switch {
+	case fault != nil:
+		r.Status, r.Output = CheckFail, strings.TrimSpace(fault.Error()+"\n"+r.Output)
+	case err == nil:
+	case errors.Is(context.Cause(hctx), context.DeadlineExceeded):
+		r.Status, r.ExitCode = CheckTimeout, killed
+	default:
+		r.Status = CheckFail
+	}
+	return r
 }
 
 // bundle is the input of one check of the bundle in dir.
@@ -747,7 +747,7 @@ func (c *Checker) result(step CheckStep, start time.Time) CheckResult {
 // skipped is the report of a bundle with no code to check: the check passes, and each step is skip.
 func (c *Checker) skipped(start time.Time, b checkBundle) CheckReport {
 	report := CheckReport{Passed: true}
-	for _, cmd := range b.m.planner().CheckPlan(b.fsys, b.dir, b.m) {
+	for _, cmd := range b.m.planner().checkPlan(b.fsys, b.dir, b.m) {
 		report.Steps = append(report.Steps, CheckResult{Step: cmd.step, Status: CheckSkip})
 	}
 	report.TookMS = c.took(start)
@@ -757,6 +757,16 @@ func (c *Checker) skipped(start time.Time, b checkBundle) CheckReport {
 // took is the time from start to now, in milliseconds.
 func (c *Checker) took(start time.Time) int64 {
 	return max(0, c.opts.Now().Sub(start).Milliseconds())
+}
+
+// Failed is the first step that failed or timed out.
+func (r CheckReport) Failed() (CheckResult, bool) {
+	for _, s := range r.Steps {
+		if s.failed() {
+			return s, true
+		}
+	}
+	return CheckResult{}, false
 }
 
 // logLine is the line of the check of a save in the log of the app. err is the error of the check.
@@ -769,16 +779,6 @@ func (r CheckReport) logLine(err error) LogLine {
 		x.Err, x.Fields = failed.message(), map[string]any{"step": failed.Step}
 	}
 	return x
-}
-
-// Failed is the first step that failed or timed out.
-func (r CheckReport) Failed() (CheckResult, bool) {
-	for _, s := range r.Steps {
-		if s.failed() {
-			return s, true
-		}
-	}
-	return CheckResult{}, false
 }
 
 // Error is one line: the step that failed, and the first line of its output.

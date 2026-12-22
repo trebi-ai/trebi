@@ -438,6 +438,28 @@ func (f Field) Scale() int {
 	return scale
 }
 
+// MaxBytes is the most bytes of an upload to an image or a file field.
+func (f Field) MaxBytes() int64 {
+	switch {
+	case f.MaxMB > 0:
+		return int64(f.MaxMB) << 20
+	case f.Type == FieldImage:
+		return 15 << 20
+	}
+	return 25 << 20
+}
+
+// Accepts gives the kinds of file that an image or a file field takes.
+func (f Field) Accepts() []string {
+	switch {
+	case f.Type == FieldImage:
+		return []string{"image"}
+	case len(f.Accept) > 0:
+		return f.Accept
+	}
+	return []string{"image", "pdf"}
+}
+
 // value checks one decoded JSON value.
 func (f Field) value(v any) (any, error) { //nolint:gocyclo // one case for each field type
 	text, isText := v.(string)
@@ -606,28 +628,6 @@ func (f Field) tags(v any) (any, error) {
 
 func (f Field) notAnOption(s string) error {
 	return fmt.Errorf("%q is not one of: %s", s, strings.Join(f.Options, ", "))
-}
-
-// MaxBytes is the most bytes of an upload to an image or a file field.
-func (f Field) MaxBytes() int64 {
-	switch {
-	case f.MaxMB > 0:
-		return int64(f.MaxMB) << 20
-	case f.Type == FieldImage:
-		return 15 << 20
-	}
-	return 25 << 20
-}
-
-// Accepts gives the kinds of file that an image or a file field takes.
-func (f Field) Accepts() []string {
-	switch {
-	case f.Type == FieldImage:
-		return []string{"image"}
-	case len(f.Accept) > 0:
-		return f.Accept
-	}
-	return []string{"image", "pdf"}
 }
 
 // filePath checks a path under files/ of the data folder.

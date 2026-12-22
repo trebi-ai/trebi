@@ -97,11 +97,6 @@ func TestOperationsList(t *testing.T) {
 	}
 }
 
-// apiDoc is an api.json with one path /x of the method and the operation.
-func apiDoc(method, op string) string {
-	return `{"openapi":"3.1.0","paths":{"/x":{"` + method + `":` + op + `}}}`
-}
-
 func TestOperationsCallRecords(t *testing.T) {
 	r := newApprovalRig(t, false, nil)
 	r.withRecords(t)
@@ -276,4 +271,9 @@ func TestOperationsCallTool(t *testing.T) {
 			t.Errorf("the launch of %s: %v, want %v", c.name, err, c.want)
 		}
 	}
+}
+
+// apiDoc is an api.json with one path /x of the method and the operation.
+func apiDoc(method, op string) string {
+	return `{"openapi":"3.1.0","paths":{"/x":{"` + method + `":` + op + `}}}`
 }

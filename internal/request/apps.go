@@ -253,29 +253,6 @@ func (a AppRef) RecordRemove(typ, rid string, ifRevision *int64) HTTPRequest {
 	return HTTPRequest{Method: "DELETE", Path: a.recordPath(typ, "/"+url.PathEscape(rid), url.Values{}, map[string]string{"if_revision": rev}, 0)}
 }
 
-// recordPath builds a route under the records of one type. many holds the keys that repeat.
-func (a AppRef) recordPath(typ, suffix string, many url.Values, one map[string]string, limit int) string {
-	if a.As != "" {
-		many.Set("as", a.As)
-	}
-	for k, s := range one {
-		if s != "" {
-			many.Set(k, s)
-		}
-	}
-	if limit > 0 {
-		many.Set("limit", strconv.Itoa(limit))
-	}
-	if a.Workspace != "" {
-		many.Set("workspace", a.Workspace)
-	}
-	path := "/v1/apps/" + url.PathEscape(a.Ref) + "/records/" + url.PathEscape(typ) + suffix
-	if enc := many.Encode(); enc != "" {
-		path += "?" + enc
-	}
-	return path
-}
-
 // OperationsPath builds GET /v1/apps/{id}/operations.
 func (a AppRef) OperationsPath(q, kind, cursor string) string {
 	return a.path("/operations", map[string]string{"q": q, "kind": kind, "cursor": cursor})
@@ -327,6 +304,29 @@ func (a AppRef) FileGet(path string, thumb int, inline bool) HTTPRequest {
 		q["inline"] = "1"
 	}
 	return HTTPRequest{Method: "GET", Path: a.path("/files/"+(&url.URL{Path: path}).EscapedPath(), q)}
+}
+
+// recordPath builds a route under the records of one type. many holds the keys that repeat.
+func (a AppRef) recordPath(typ, suffix string, many url.Values, one map[string]string, limit int) string {
+	if a.As != "" {
+		many.Set("as", a.As)
+	}
+	for k, s := range one {
+		if s != "" {
+			many.Set(k, s)
+		}
+	}
+	if limit > 0 {
+		many.Set("limit", strconv.Itoa(limit))
+	}
+	if a.Workspace != "" {
+		many.Set("workspace", a.Workspace)
+	}
+	path := "/v1/apps/" + url.PathEscape(a.Ref) + "/records/" + url.PathEscape(typ) + suffix
+	if enc := many.Encode(); enc != "" {
+		path += "?" + enc
+	}
+	return path
 }
 
 // post builds a POST with no body.

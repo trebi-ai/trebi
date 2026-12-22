@@ -1592,33 +1592,6 @@ func shopFiles() map[string]string {
 	}
 }
 
-// shopDenoFiles is the shop app with its service on Deno.
-func shopDenoFiles(t *testing.T) map[string]string {
-	t.Helper()
-	files := withoutFile(withoutFile(shopFiles(), "pyproject.toml"), "uv.lock")
-	files["trebi.json"] = withManifest(t, shopManifest, func(m map[string]any) {
-		m["runtime"] = map[string]any{"deno": map[string]any{}}
-		m["service"].(map[string]any)["script"] = "src/server.ts"
-	})
-	files["deno.json"], files["deno.lock"], files["src/server.ts"] = "{}\n", `{"version":"5"}`, "export {};\n"
-	return files
-}
-
-// newDenoRig is a rig whose supervisor and app service run the fake Deno, with the shop app on Deno saved.
-func newDenoRig(t *testing.T) (*supRig, *fakeDeno, string) {
-	t.Helper()
-	r := newSupRig(t, testSupOptions(), true)
-	f := newFakeDeno(t)
-	f.serve(t)
-	d := NewDeno(f, home.DenoDir())
-	r.apps.tc.Deno, r.sup.tc.Deno = d, d
-	v, err := saveApp(r.appServices, "ws1", "run-1", shopName, shopDenoFiles(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return r, f, v.ArtifactID
-}
-
 // TestSupervisorStartsDeno proves that a Deno service starts with the flags of ServeArgs and the DENO_DIR of Trebi.
 func TestSupervisorStartsDeno(t *testing.T) {
 	r, f, id := newDenoRig(t)
@@ -1805,4 +1778,31 @@ func TestHaltKeepsStoppedUntilReload(t *testing.T) {
 	}
 	r.sup.Reload(r.ctx, a)
 	r.waitReady(t, id, 1)
+}
+
+// shopDenoFiles is the shop app with its service on Deno.
+func shopDenoFiles(t *testing.T) map[string]string {
+	t.Helper()
+	files := withoutFile(withoutFile(shopFiles(), "pyproject.toml"), "uv.lock")
+	files["trebi.json"] = withManifest(t, shopManifest, func(m map[string]any) {
+		m["runtime"] = map[string]any{"deno": map[string]any{}}
+		m["service"].(map[string]any)["script"] = "src/server.ts"
+	})
+	files["deno.json"], files["deno.lock"], files["src/server.ts"] = "{}\n", `{"version":"5"}`, "export {};\n"
+	return files
+}
+
+// newDenoRig is a rig whose supervisor and app service run the fake Deno, with the shop app on Deno saved.
+func newDenoRig(t *testing.T) (*supRig, *fakeDeno, string) {
+	t.Helper()
+	r := newSupRig(t, testSupOptions(), true)
+	f := newFakeDeno(t)
+	f.serve(t)
+	d := NewDeno(f, home.DenoDir())
+	r.apps.tc.Deno, r.sup.tc.Deno = d, d
+	v, err := saveApp(r.appServices, "ws1", "run-1", shopName, shopDenoFiles(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r, f, v.ArtifactID
 }

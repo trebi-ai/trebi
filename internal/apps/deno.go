@@ -172,26 +172,6 @@ func (d *Deno) BuildPage(ctx context.Context, dir string) ([]byte, error) {
 	return d.run(ctx, dir, append(denoBundleArgs(), "-o", denoBundle, denoPage)...)
 }
 
-// CheckPlan is the plan of a check of a Deno app.
-func (d *Deno) CheckPlan(fsys fs.FS, dir string, m Manifest) []checkCommand {
-	lock := "--lock=" + denoLock
-	plan := []checkCommand{
-		{step: StepBundle},
-		{step: StepLock, args: denoInstallArgs(denoConfig, denoLock, denoEntrypoints(fsys, m), "--frozen")},
-		{step: StepFormat, args: []string{"fmt", "--check"}},
-		{step: StepLint, args: []string{"lint", denoLintInclude(fsys)}},
-		{step: StepTypes, args: []string{"check", "--frozen", lock}},
-		{step: StepTests, args: []string{"test", "--no-prompt", "--frozen", "--cached-only", lock, "--allow-read=" + denoList([]string{dir})}},
-	}
-	if _, err := fs.Stat(fsys, denoPage); err == nil {
-		plan = append(plan, checkCommand{step: StepPage, args: append(denoBundleArgs(), denoPage), compare: denoBundle})
-	}
-	if m.Service != nil {
-		plan = append(plan, checkCommand{step: StepHealth})
-	}
-	return append(plan, checkCommand{step: StepRender})
-}
-
 // denoLintInclude adds no-console to the rules of the config of the bundle. The flag replaces the include list of the config, so it holds that list too.
 func denoLintInclude(fsys fs.FS) string {
 	var c struct {
@@ -205,18 +185,6 @@ func denoLintInclude(fsys fs.FS) string {
 		_ = json.Unmarshal(raw, &c) // the bundle step names a config that is not valid
 	}
 	return "--rules-include=" + strings.Join(append(c.Lint.Rules.Include, "no-console"), ",")
-}
-
-// FixPlan formats the code and builds the page.
-func (d *Deno) FixPlan(fsys fs.FS, _ string, _ Manifest) []checkCommand {
-	plan := []checkCommand{
-		{step: StepFormat, args: []string{"fmt"}},
-		{step: StepLint, args: []string{"lint", "--fix"}},
-	}
-	if _, err := fs.Stat(fsys, denoPage); err == nil {
-		plan = append(plan, checkCommand{step: StepPage, args: append(denoBundleArgs(), "-o", denoBundle, denoPage)})
-	}
-	return plan
 }
 
 // Command is a command of the installed Deno in dir. It installs nothing.
@@ -240,6 +208,38 @@ func (d *Deno) ToolArgs(dir string, _ App, t Tool, g Grant) []string {
 }
 
 func (d *Deno) Label(Manifest) string { return "deno " + DenoVersion }
+
+// checkPlan is the plan of a check of a Deno app.
+func (d *Deno) checkPlan(fsys fs.FS, dir string, m Manifest) []checkCommand {
+	lock := "--lock=" + denoLock
+	plan := []checkCommand{
+		{step: StepBundle},
+		{step: StepLock, args: denoInstallArgs(denoConfig, denoLock, denoEntrypoints(fsys, m), "--frozen")},
+		{step: StepFormat, args: []string{"fmt", "--check"}},
+		{step: StepLint, args: []string{"lint", denoLintInclude(fsys)}},
+		{step: StepTypes, args: []string{"check", "--frozen", lock}},
+		{step: StepTests, args: []string{"test", "--no-prompt", "--frozen", "--cached-only", lock, "--allow-read=" + denoList([]string{dir})}},
+	}
+	if _, err := fs.Stat(fsys, denoPage); err == nil {
+		plan = append(plan, checkCommand{step: StepPage, args: append(denoBundleArgs(), denoPage), compare: denoBundle})
+	}
+	if m.Service != nil {
+		plan = append(plan, checkCommand{step: StepHealth})
+	}
+	return append(plan, checkCommand{step: StepRender})
+}
+
+// fixPlan formats the code and builds the page.
+func (d *Deno) fixPlan(fsys fs.FS, _ string, _ Manifest) []checkCommand {
+	plan := []checkCommand{
+		{step: StepFormat, args: []string{"fmt"}},
+		{step: StepLint, args: []string{"lint", "--fix"}},
+	}
+	if _, err := fs.Stat(fsys, denoPage); err == nil {
+		plan = append(plan, checkCommand{step: StepPage, args: append(denoBundleArgs(), "-o", denoBundle, denoPage)})
+	}
+	return plan
+}
 
 func (d *Deno) install(ctx context.Context, dir string, m Manifest, flags ...string) ([]byte, error) {
 	// The entry points are necessary: without them, Deno downloads nothing and exits 0.

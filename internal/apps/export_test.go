@@ -96,6 +96,34 @@ func TestExportNDJSONStreams(t *testing.T) {
 	}
 }
 
+var exportWho = RecordActor{Caller: Caller{Person: true}}
+
+// writes counts the writes of an export.
+type writes struct {
+	bytes.Buffer
+	n int
+}
+
+func (w *writes) Write(p []byte) (int, error) {
+	w.n++
+	return w.Buffer.Write(p)
+}
+
+func TestExportEachPersonViewer(t *testing.T) {
+	_, rec, id := eachRig(t)
+	addNote(t, rec, id, "note", "a1", person("Ana"))
+	addNote(t, rec, id, "note", "b1", person("Ben"))
+	for _, c := range []struct {
+		who  RecordActor
+		want int64
+	}{{person("Ana"), 1}, {admin(), 2}} {
+		var out writes
+		if n, err := rec.Export(context.Background(), id, ExportOpts{Type: "note", Format: ExportCSV, Who: c.who}, &out); err != nil || n != c.want {
+			t.Errorf("%+v: %d %v %s", c.who, n, err, out.String())
+		}
+	}
+}
+
 // exportRig saves the shop and adds one car. add gives a job with the fields.
 func exportRig(t *testing.T) (rec *Records, id string, add func(typ, rid, fields string)) {
 	t.Helper()
@@ -119,19 +147,6 @@ func exportRig(t *testing.T) (rec *Records, id string, add func(typ, rid, fields
 	return rec, v.ArtifactID, add
 }
 
-var exportWho = RecordActor{Caller: Caller{Person: true}}
-
-// writes counts the writes of an export.
-type writes struct {
-	bytes.Buffer
-	n int
-}
-
-func (w *writes) Write(p []byte) (int, error) {
-	w.n++
-	return w.Buffer.Write(p)
-}
-
 func export(t *testing.T, rec *Records, id string, o ExportOpts) (int64, *writes) {
 	t.Helper()
 	o.Who = exportWho
@@ -141,19 +156,4 @@ func export(t *testing.T, rec *Records, id string, o ExportOpts) (int64, *writes
 		t.Fatal(err)
 	}
 	return n, out
-}
-
-func TestExportEachPersonViewer(t *testing.T) {
-	_, rec, id := eachRig(t)
-	addNote(t, rec, id, "note", "a1", person("Ana"))
-	addNote(t, rec, id, "note", "b1", person("Ben"))
-	for _, c := range []struct {
-		who  RecordActor
-		want int64
-	}{{person("Ana"), 1}, {admin(), 2}} {
-		var out writes
-		if n, err := rec.Export(context.Background(), id, ExportOpts{Type: "note", Format: ExportCSV, Who: c.who}, &out); err != nil || n != c.want {
-			t.Errorf("%+v: %d %v %s", c.who, n, err, out.String())
-		}
-	}
 }

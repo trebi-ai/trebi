@@ -60,15 +60,6 @@ if [ "$1" = run ] && [ -f "$d/service" ]; then
 fi
 `
 
-func newFakeDeno(t *testing.T) *fakeDeno {
-	t.Helper()
-	f := &fakeDeno{dir: t.TempDir()}
-	if err := os.WriteFile(filepath.Join(f.dir, "deno"), []byte(fakeDenoScript), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	return f
-}
-
 func (f *fakeDeno) Exact(_ context.Context, _ atb.Exact, install bool) (string, error) {
 	if f.gone.Load() {
 		if install {
@@ -249,4 +240,13 @@ func TestDenoEntrypoints(t *testing.T) {
 	if got := denoEntrypoints(fsys, m); !slices.Equal(got, want) {
 		t.Fatalf("entry points %q, want %q", got, want)
 	}
+}
+
+func newFakeDeno(t *testing.T) *fakeDeno {
+	t.Helper()
+	f := &fakeDeno{dir: t.TempDir()}
+	if err := os.WriteFile(filepath.Join(f.dir, "deno"), []byte(fakeDenoScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return f
 }

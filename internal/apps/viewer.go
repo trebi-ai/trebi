@@ -137,13 +137,6 @@ func NewViewers(people peopleReader, raiser noticeRaiser) *Viewers {
 		log: slog.Default().With("source", "apps")}
 }
 
-func (v *Viewers) peopleOf(ctx context.Context, a App) (audience.People, error) {
-	if v.people == nil {
-		return audience.People{}, nil
-	}
-	return v.people.People(ctx, a.Workspace)
-}
-
 // Local is the viewer on this machine: the first admin of the workspace of a.
 func (v *Viewers) Local(ctx context.Context, a App) (Viewer, error) {
 	people, err := v.peopleOf(ctx, a)
@@ -185,6 +178,13 @@ func (v *Viewers) Phone(ctx context.Context, a App, actor tools.Actor) (Viewer, 
 	}
 	return Viewer{Via: ViaPhone, Kind: ViewerPerson, Person: p.Name, Role: p.Role,
 		ReadOnly: !slices.Contains(actor.Scopes, mobile.ScopeFull)}, nil
+}
+
+func (v *Viewers) peopleOf(ctx context.Context, a App) (audience.People, error) {
+	if v.people == nil {
+		return audience.People{}, nil
+	}
+	return v.people.People(ctx, a.Workspace)
 }
 
 // chatID is the ID, as the page proxy gives it, of a viewer of a chat: owner or "" for this machine, tailnet:<login>, or person:<name>.

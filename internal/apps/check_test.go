@@ -647,31 +647,6 @@ const denoCheckManifest = `{"schema":"trebi-app/1","kind":"app","title":"Shop","
 
 const denoCheckConfig = `{"compilerOptions":{"lib":["esnext","dom","dom.iterable","dom.asynciterable"],"strict":true},"lint":{"rules":{"include":["explicit-function-return-type","explicit-module-boundary-types"]}}}`
 
-// denoFiles is a Deno bundle of the app shop that passes each rule of the bundle step. Its web/app.js is the build of the fake.
-func denoFiles() map[string]string {
-	return map[string]string{
-		"web/index.html":     "<!doctype html><title>Shop</title>",
-		"web/src/main.ts":    "export {};\n",
-		"web/app.js":         "built\n",
-		"api.json":           emptyAPI,
-		"deno.json":          denoCheckConfig,
-		"deno.lock":          `{"version":"5"}`,
-		"src/cli.ts":         "export {};\n",
-		"src/server.ts":      "export {};\n",
-		"tests/shop_test.ts": "export {};\n",
-		"skill/SKILL.md":     "---\nname: shop\ndescription: Keep a list.\n---\n\nUse the shop tool.\n",
-	}
-}
-
-// newDenoChecker makes the checker on the fake Deno. The supervisor is its prober.
-func newDenoChecker(t *testing.T) (*Checker, *fakeDeno) {
-	t.Helper()
-	f := newFakeDeno(t)
-	f.serve(t)
-	tc := Toolchains{Deno: NewDeno(f, filepath.Join(t.TempDir(), "deno"))}
-	return NewChecker(tc, NewSupervisor(nil, nil, tc, nil, nil, testSupOptions()), CheckOptions{}), f
-}
-
 func TestDenoCheckPlan(t *testing.T) {
 	t.Parallel()
 	const (
@@ -698,7 +673,7 @@ func TestDenoCheckPlan(t *testing.T) {
 		{"tools only", tools, fstest.MapFS{}, []string{bundle, strings.TrimSpace(lock), rules, render}},
 	} {
 		var got []string
-		for _, cmd := range (*Deno)(nil).CheckPlan(tc.files, "/b", tc.m) {
+		for _, cmd := range (*Deno)(nil).checkPlan(tc.files, "/b", tc.m) {
 			line := strings.TrimSpace(string(cmd.step) + " " + strings.Join(cmd.args, " "))
 			if cmd.compare != "" {
 				line += " =" + cmd.compare
@@ -1106,6 +1081,31 @@ func TestMigrationLinesWarnsOnRecordTable(t *testing.T) {
 			t.Errorf("%q: %q, want %q", tc.sql, lines, want)
 		}
 	}
+}
+
+// denoFiles is a Deno bundle of the app shop that passes each rule of the bundle step. Its web/app.js is the build of the fake.
+func denoFiles() map[string]string {
+	return map[string]string{
+		"web/index.html":     "<!doctype html><title>Shop</title>",
+		"web/src/main.ts":    "export {};\n",
+		"web/app.js":         "built\n",
+		"api.json":           emptyAPI,
+		"deno.json":          denoCheckConfig,
+		"deno.lock":          `{"version":"5"}`,
+		"src/cli.ts":         "export {};\n",
+		"src/server.ts":      "export {};\n",
+		"tests/shop_test.ts": "export {};\n",
+		"skill/SKILL.md":     "---\nname: shop\ndescription: Keep a list.\n---\n\nUse the shop tool.\n",
+	}
+}
+
+// newDenoChecker makes the checker on the fake Deno. The supervisor is its prober.
+func newDenoChecker(t *testing.T) (*Checker, *fakeDeno) {
+	t.Helper()
+	f := newFakeDeno(t)
+	f.serve(t)
+	tc := Toolchains{Deno: NewDeno(f, filepath.Join(t.TempDir(), "deno"))}
+	return NewChecker(tc, NewSupervisor(nil, nil, tc, nil, nil, testSupOptions()), CheckOptions{}), f
 }
 
 // lastStep is the last step of a report.

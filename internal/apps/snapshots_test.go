@@ -198,6 +198,24 @@ func TestSnapshotOfRemovedType(t *testing.T) {
 	}
 }
 
+func TestSnapshotEachPersonOff(t *testing.T) {
+	r, svc := newSnapshotRig(t, 30_000)
+	r.index(t)
+	nextVersion(t, svc, r.app.ArtifactID, map[string]string{"trebi.json": strings.Replace(snapshotManifest, `"job":{`, `"job":{"scope":"each_person",`, 1),
+		"index.html": "<!doctype html><title>Shop</title>"}, userOrigin)
+	a, err := svc.apps.Get(context.Background(), r.app.ArtifactID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.app = a
+	if _, err := r.s.Index(context.Background(), a, "job"); !errors.Is(err, ErrSnapshotOff) {
+		t.Fatal(err)
+	}
+	if got := r.files(t); len(got) != 0 {
+		t.Fatalf("copies stay: %v", got)
+	}
+}
+
 // newSnapshotRig saves the app shop with rows records of the type job.
 func newSnapshotRig(t *testing.T, rows int) (*snapshotRig, *appServices) {
 	t.Helper()
@@ -219,22 +237,4 @@ func newSnapshotRig(t *testing.T, rows int) (*snapshotRig, *appServices) {
 		INSERT INTO job (id, revision, created_at, updated_at, car, day, cost, "count", score, done, took)
 		SELECT printf('j%06d', i), 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', 'c1', date('2026-01-01', '+'||(i/1000)||' day'), 1250, i, 1.5, 1, 60 FROM n`, rows)
 	return r, svc
-}
-
-func TestSnapshotEachPersonOff(t *testing.T) {
-	r, svc := newSnapshotRig(t, 30_000)
-	r.index(t)
-	nextVersion(t, svc, r.app.ArtifactID, map[string]string{"trebi.json": strings.Replace(snapshotManifest, `"job":{`, `"job":{"scope":"each_person",`, 1),
-		"index.html": "<!doctype html><title>Shop</title>"}, userOrigin)
-	a, err := svc.apps.Get(context.Background(), r.app.ArtifactID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.app = a
-	if _, err := r.s.Index(context.Background(), a, "job"); !errors.Is(err, ErrSnapshotOff) {
-		t.Fatal(err)
-	}
-	if got := r.files(t); len(got) != 0 {
-		t.Fatalf("copies stay: %v", got)
-	}
 }

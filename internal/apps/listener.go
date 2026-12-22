@@ -800,7 +800,7 @@ func injectDesignHead(page []byte, d Design, up string) []byte {
 // page sits under __build/. Each other file is in the folder of the entry. A
 // GET of the entry is the opening of the app by a viewer: it makes a row of
 // the activity.
-func (l *Listener) servePage(w http.ResponseWriter, r *http.Request, a App, rest string, v Viewer) {
+func (l *Listener) servePage(w http.ResponseWriter, r *http.Request, a App, rest string, v Viewer) { //nolint:gocyclo // one branch for each kind of file and fault
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		l.writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "use GET or HEAD")
 		return
@@ -1194,7 +1194,7 @@ func (l *Listener) serveRecords(w http.ResponseWriter, r *http.Request, a App, r
 }
 
 // serveLive sends the changes of the records of a to one page, over a WebSocket. The page reads each record again.
-func (l *Listener) serveLive(w http.ResponseWriter, r *http.Request, a App, v Viewer) { //nolint:gocyclo // the checks, then the loop of one socket
+func (l *Listener) serveLive(w http.ResponseWriter, r *http.Request, a App, v Viewer) { //nolint:gocyclo,funlen // the checks, then the loop of one socket
 	if r.Method != http.MethodGet {
 		l.writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "use GET")
 		return
@@ -1358,7 +1358,7 @@ func (l *Listener) writeRecordsError(w http.ResponseWriter, err error) {
 // identity headers pass only for a request from the private network. The
 // X-Trebi- headers name the viewer v. release runs once, when the answer ends
 // or when a connection that changed protocol closes.
-func (l *Listener) proxy(w http.ResponseWriter, r *http.Request, a App, v Viewer) {
+func (l *Listener) proxy(w http.ResponseWriter, r *http.Request, a App, v Viewer) { //nolint:gocyclo // the checks, then the rules of one request
 	// A socket can send, so it counts as a change.
 	change := r.Header.Get("Upgrade") != "" || (r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions)
 	if change && !l.sameOrigin(r, v) {

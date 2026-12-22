@@ -494,7 +494,7 @@ func (s *Snapshots) build(ctx context.Context, src snapshotSource, recordType st
 }
 
 // serveSnapshot serves the fast copies of a. Trebi writes those of the record types, and the service those of its own tables.
-func (l *Listener) serveSnapshot(w http.ResponseWriter, r *http.Request, a App, rest string, v Viewer) {
+func (l *Listener) serveSnapshot(w http.ResponseWriter, r *http.Request, a App, rest string, v Viewer) { //nolint:gocyclo // the checks of one request
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		l.writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "use GET or HEAD")
 		return

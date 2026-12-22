@@ -954,22 +954,6 @@ func newAudFixtureOf(t *testing.T, people peopleOf) audFixture {
 	return audFixture{svc: svc, st: st, aud: aud, runs: r}
 }
 
-func newAppThreads(t *testing.T, keys ...string) *conversations.Service {
-	t.Helper()
-	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "c.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	svc := conversations.New(st)
-	for _, key := range keys {
-		if _, err := svc.Create(t.Context(), conversations.CreateOpts{Workspace: "ws", OriginChannel: conversations.ChannelApp, Key: key}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	return svc
-}
-
 func TestCreateWithKey(t *testing.T) {
 	svc := newAppThreads(t, "app:art_1:owner:cth_1")
 	if _, err := svc.GetByKey(t.Context(), "ws", "app:art_1:owner:cth_1"); err != nil {
@@ -1013,4 +997,20 @@ func TestListHidesAppChannel(t *testing.T) {
 	if n := count(svc.List(t.Context(), conversations.ListOpts{Workspace: "ws", Channel: conversations.ChannelApp})); n != 2 {
 		t.Fatalf("after delete: %d", n)
 	}
+}
+
+func newAppThreads(t *testing.T, keys ...string) *conversations.Service {
+	t.Helper()
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "c.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	svc := conversations.New(st)
+	for _, key := range keys {
+		if _, err := svc.Create(t.Context(), conversations.CreateOpts{Workspace: "ws", OriginChannel: conversations.ChannelApp, Key: key}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return svc
 }

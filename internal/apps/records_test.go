@@ -202,94 +202,6 @@ func TestRecordWriteLine(t *testing.T) {
 	}
 }
 
-// noteFiles is the bundle of the records app. drop removes the field done.
-func noteFiles(t *testing.T, drop bool) map[string]string {
-	t.Helper()
-	manifest := recordsManifest
-	if drop {
-		manifest = strings.Replace(manifest, `,"done":{"type":"yes_no"}}`, `},"drop":["done"]`, 1)
-	}
-	return map[string]string{"trebi.json": manifest, "index.html": "<!doctype html><title>Notes</title><h1>Notes</h1>"}
-}
-
-// hasColumn reports whether the table of the records app has a column.
-func hasColumn(t *testing.T, r *Records, id, column string) bool {
-	t.Helper()
-	a, err := r.apps.Get(context.Background(), id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s, _, err := r.migrator.Applied(context.Background(), a.Manifest.recordsPath(id))
-	if err != nil {
-		t.Fatal(err)
-	}
-	note, _ := s.Type("note")
-	_, ok := note.Field(column)
-	return ok
-}
-
-// recordsRig is the approvals rig with records, and a saved records app.
-func recordsRig(t *testing.T) (*approvalRig, *Records, string) {
-	t.Helper()
-	r := newApprovalRig(t, false, nil)
-	rec := r.withRecords(t)
-	r.approvals.WithMigrations(rec)
-	v, err := saveAs(r.appServices, "ws1", "notes", noteFiles(t, false), agentOrigin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !hasColumn(t, rec, v.ArtifactID, "done") {
-		t.Fatal("an additive change applies with no question")
-	}
-	// The first version asks about the delete of records. The person allows it.
-	if _, err := r.approvals.Decide(context.Background(), v.ArtifactID, DecideOpts{Allow: true}); err != nil {
-		t.Fatal(err)
-	}
-	r.inbox.got = nil
-	return r, rec, v.ArtifactID
-}
-
-// onLog calls fn at each log record with the message msg, from a logger that is made after this call.
-func onLog(t *testing.T, msg string, fn func()) {
-	t.Helper()
-	old := slog.Default()
-	slog.SetDefault(slog.New(&logHook{Handler: old.Handler(), msg: msg, fn: fn}))
-	t.Cleanup(func() { slog.SetDefault(old) })
-}
-
-// migrationStates saves the shop with records, then the next records, and gives the state of the service at each change of the tables.
-func migrationStates(t *testing.T, next string) ([]Status, int) {
-	t.Helper()
-	var mu sync.Mutex
-	var seen []Status
-	var rig *supRig
-	var id string
-	onLog(t, "app.records_migrated", func() {
-		if id != "" {
-			mu.Lock()
-			defer mu.Unlock()
-			seen = append(seen, rig.sup.Status(id))
-		}
-	})
-	rig = newSupRig(t, testSupOptions(), true)
-	rig.withRecords(t)
-	shop := func(block string) map[string]string {
-		return withFile(shopFiles(), "trebi.json", strings.Replace(shopManifest, `"access":"local"`, `"access":"local","records":`+block, 1))
-	}
-	v, err := saveAs(rig.appServices, "ws1", shopName, shop(shopRecords), userOrigin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	id = v.ArtifactID
-	_, release := rig.acquire(t, id)
-	release()
-	saved := nextVersion(t, rig.appServices, id, shop(next), userOrigin)
-	rig.waitReady(t, id, saved.N)
-	mu.Lock()
-	defer mu.Unlock()
-	return seen, v.N
-}
-
 func TestRecordsDBPut(t *testing.T) {
 	r := newApprovalRig(t, false, nil)
 	rec := r.withRecords(t)
@@ -359,18 +271,6 @@ func TestRecordsDBListAfter(t *testing.T) {
 		}
 		after = out.NextAfter
 	}
-}
-
-// saveCosts saves an app with one record type, service.
-func saveCosts(t *testing.T, s *appServices) string {
-	t.Helper()
-	v, err := saveAs(s, "ws1", "costs", map[string]string{"index.html": "<!doctype html><title>Costs</title><h1>Costs</h1>",
-		"trebi.json": `{"schema":"trebi-app/1","kind":"app","title":"Costs","entry":"index.html",
-  "records":{"service":{"fields":{"kind":{"type":"text"},"cost":{"type":"money","currency":"BRL"}}}}}`}, userOrigin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return v.ArtifactID
 }
 
 const eachManifest = `{"schema":"trebi-app/1","kind":"app","title":"Notes","entry":"index.html","records":{` +
@@ -497,6 +397,106 @@ func TestMigrationAddsOwner(t *testing.T) {
 	if err != nil || string(item.Fields["owner"]) != `"Max"` {
 		t.Fatalf("%s %v", item.Fields["owner"], err)
 	}
+}
+
+// noteFiles is the bundle of the records app. drop removes the field done.
+func noteFiles(t *testing.T, drop bool) map[string]string {
+	t.Helper()
+	manifest := recordsManifest
+	if drop {
+		manifest = strings.Replace(manifest, `,"done":{"type":"yes_no"}}`, `},"drop":["done"]`, 1)
+	}
+	return map[string]string{"trebi.json": manifest, "index.html": "<!doctype html><title>Notes</title><h1>Notes</h1>"}
+}
+
+// hasColumn reports whether the table of the records app has a column.
+func hasColumn(t *testing.T, r *Records, id, column string) bool {
+	t.Helper()
+	a, err := r.apps.Get(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, _, err := r.migrator.Applied(context.Background(), a.Manifest.recordsPath(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	note, _ := s.Type("note")
+	_, ok := note.Field(column)
+	return ok
+}
+
+// recordsRig is the approvals rig with records, and a saved records app.
+func recordsRig(t *testing.T) (*approvalRig, *Records, string) {
+	t.Helper()
+	r := newApprovalRig(t, false, nil)
+	rec := r.withRecords(t)
+	r.approvals.WithMigrations(rec)
+	v, err := saveAs(r.appServices, "ws1", "notes", noteFiles(t, false), agentOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasColumn(t, rec, v.ArtifactID, "done") {
+		t.Fatal("an additive change applies with no question")
+	}
+	// The first version asks about the delete of records. The person allows it.
+	if _, err := r.approvals.Decide(context.Background(), v.ArtifactID, DecideOpts{Allow: true}); err != nil {
+		t.Fatal(err)
+	}
+	r.inbox.got = nil
+	return r, rec, v.ArtifactID
+}
+
+// onLog calls fn at each log record with the message msg, from a logger that is made after this call.
+func onLog(t *testing.T, msg string, fn func()) {
+	t.Helper()
+	old := slog.Default()
+	slog.SetDefault(slog.New(&logHook{Handler: old.Handler(), msg: msg, fn: fn}))
+	t.Cleanup(func() { slog.SetDefault(old) })
+}
+
+// migrationStates saves the shop with records, then the next records, and gives the state of the service at each change of the tables.
+func migrationStates(t *testing.T, next string) ([]Status, int) {
+	t.Helper()
+	var mu sync.Mutex
+	var seen []Status
+	var rig *supRig
+	var id string
+	onLog(t, "app.records_migrated", func() {
+		if id != "" {
+			mu.Lock()
+			defer mu.Unlock()
+			seen = append(seen, rig.sup.Status(id))
+		}
+	})
+	rig = newSupRig(t, testSupOptions(), true)
+	rig.withRecords(t)
+	shop := func(block string) map[string]string {
+		return withFile(shopFiles(), "trebi.json", strings.Replace(shopManifest, `"access":"local"`, `"access":"local","records":`+block, 1))
+	}
+	v, err := saveAs(rig.appServices, "ws1", shopName, shop(shopRecords), userOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id = v.ArtifactID
+	_, release := rig.acquire(t, id)
+	release()
+	saved := nextVersion(t, rig.appServices, id, shop(next), userOrigin)
+	rig.waitReady(t, id, saved.N)
+	mu.Lock()
+	defer mu.Unlock()
+	return seen, v.N
+}
+
+// saveCosts saves an app with one record type, service.
+func saveCosts(t *testing.T, s *appServices) string {
+	t.Helper()
+	v, err := saveAs(s, "ws1", "costs", map[string]string{"index.html": "<!doctype html><title>Costs</title><h1>Costs</h1>",
+		"trebi.json": `{"schema":"trebi-app/1","kind":"app","title":"Costs","entry":"index.html",
+  "records":{"service":{"fields":{"kind":{"type":"text"},"cost":{"type":"money","currency":"BRL"}}}}}`}, userOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v.ArtifactID
 }
 
 func eachFiles() map[string]string {

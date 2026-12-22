@@ -155,6 +155,23 @@ func TestRebuildDropsRemovedReminder(t *testing.T) {
 	}
 }
 
+func TestReminderToRecordOwner(t *testing.T) {
+	x := newReminderRig(t, userOrigin)
+	x.r.apps.WithPeople(noticePeople)
+	nextVersion(t, x.r.appServices, x.id, carFiles(`{"name":"mine","record":"service","date":"next_due","to":"record_owner","text":"{kind}"}`), userOrigin)
+	if _, err := x.rec.Add(context.Background(), x.id, "service", recordWrite(map[string]string{"kind": "Oil", "next_due": "2027-01-10"}), person("Emma")); err != nil {
+		t.Fatal(err)
+	}
+	next := x.follow()
+	if len(next) != 1 {
+		t.Fatalf("%+v", next)
+	}
+	x.fire(next[0].DueAt, 1)
+	if len(x.raiser.raised) != 1 || x.raiser.raised[0].For.Person != "Emma" {
+		t.Fatalf("%+v", x.raiser.raised)
+	}
+}
+
 func carFiles(reminders string) map[string]string {
 	return map[string]string{"index.html": "<!doctype html><title>Car</title>", "trebi.json": `{"schema":"trebi-app/1","kind":"app","title":"Car care",
 		"description":"The service dates of the car","entry":"index.html","records":{
@@ -186,21 +203,4 @@ func recordWrite(fields map[string]string) core.RecordWrite {
 		w.Fields[k], _ = json.Marshal(v)
 	}
 	return w
-}
-
-func TestReminderToRecordOwner(t *testing.T) {
-	x := newReminderRig(t, userOrigin)
-	x.r.apps.WithPeople(noticePeople)
-	nextVersion(t, x.r.appServices, x.id, carFiles(`{"name":"mine","record":"service","date":"next_due","to":"record_owner","text":"{kind}"}`), userOrigin)
-	if _, err := x.rec.Add(context.Background(), x.id, "service", recordWrite(map[string]string{"kind": "Oil", "next_due": "2027-01-10"}), person("Emma")); err != nil {
-		t.Fatal(err)
-	}
-	next := x.follow()
-	if len(next) != 1 {
-		t.Fatalf("%+v", next)
-	}
-	x.fire(next[0].DueAt, 1)
-	if len(x.raiser.raised) != 1 || x.raiser.raised[0].For.Person != "Emma" {
-		t.Fatalf("%+v", x.raiser.raised)
-	}
 }

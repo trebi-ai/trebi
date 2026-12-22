@@ -424,7 +424,7 @@ func (b *launchBook) take(id, artifactID, tool string, now time.Time) (launchRec
 }
 
 // ToolLaunch prepares the run of a tool of an app for a caller. The caller is a person, the assistant, or a run of the owner agent or of an agent that a person added. The needs of the tool must be allowed: its secrets and the AI, and for a run or a chat, the delete of a destructive tool. The second result holds the values of the secrets that the tool reads. It goes to the redactor of the run and never on the wire. Errors: artifacts.ErrNotFound when the app is not there, or *NoToolError when the app has no such tool; ErrNotAllowed; ErrNeedsApproval; ErrApprovalDenied; *MissingSecretsError; artifacts.ErrNoUV; artifacts.ErrNoDeno; *artifacts.InvalidError on the field install when the saved version is not installed. workDir is the absolute folder of the caller, or empty; a Deno tool can read and write it.
-func (s *Service) ToolLaunch(ctx context.Context, id, tool string, c Caller, workDir string) (ToolLaunch, map[string]secrets.Secret, error) {
+func (s *Service) ToolLaunch(ctx context.Context, id, tool string, c Caller, workDir string) (ToolLaunch, map[string]secrets.Secret, error) { //nolint:gocyclo // the checks of one launch in their order
 	a, err := s.Get(ctx, id)
 	if err != nil {
 		return ToolLaunch{}, nil, err

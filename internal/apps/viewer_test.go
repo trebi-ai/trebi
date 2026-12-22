@@ -36,13 +36,6 @@ var viewerPeople = fakePeople{
 
 var viewerApp = App{ArtifactID: "art_1", Name: "notes", Workspace: "ws1"}
 
-func wantViewer(t *testing.T, got Viewer, err error, want Viewer) {
-	t.Helper()
-	if err != nil || got != want {
-		t.Fatalf("viewer: %+v %v, want %+v", got, err, want)
-	}
-}
-
 func TestLocalViewerIsMainAdmin(t *testing.T) {
 	t.Parallel()
 	got, err := NewViewers(viewerPeople, nil).Local(context.Background(), viewerApp)
@@ -112,5 +105,12 @@ func TestPhoneViewerReadScope(t *testing.T) {
 		if av := got.page(); !av.Network() || av.ID() != "person:Emma" {
 			t.Fatalf("a phone on the page bridge is not the owner: %+v", av)
 		}
+	}
+}
+
+func wantViewer(t *testing.T, got Viewer, err error, want Viewer) {
+	t.Helper()
+	if err != nil || got != want {
+		t.Fatalf("viewer: %+v %v, want %+v", got, err, want)
 	}
 }

@@ -422,55 +422,6 @@ func modelForSession(eff Effective, harness string) string {
 	return ""
 }
 
-// evictForCap makes room for one session of pool. It applies keyCap to the
-// sessions of key, then poolCap to the pool. It closes the idle session used
-// least recently, and refuses when none is idle (plan D.5 step 2).
-func (m *Manager) evictForCap(ctx context.Context, pool, key string, keyCap, poolCap int) error {
-	var inPool, inKey int
-	var oldest, oldestOfKey string
-	var oldestAt, oldestOfKeyAt time.Time
-	m.mu.Lock()
-	for id, s := range m.live {
-		if s.pool != pool {
-			continue
-		}
-		sameKey := key != "" && s.poolKey == key
-		inPool++
-		if sameKey {
-			inKey++
-		}
-		rec, err := m.store.Get(ctx, s.convID)
-		if err != nil || rec.Status != StatusIdle {
-			continue
-		}
-		if oldest == "" || rec.UpdatedAt.Before(oldestAt) {
-			oldest, oldestAt = id, rec.UpdatedAt
-		}
-		if sameKey && (oldestOfKey == "" || rec.UpdatedAt.Before(oldestOfKeyAt)) {
-			oldestOfKey, oldestOfKeyAt = id, rec.UpdatedAt
-		}
-	}
-	m.mu.Unlock()
-	var victim string
-	switch {
-	case key != "" && keyCap > 0 && inKey >= keyCap:
-		victim = oldestOfKey
-	case inPool >= poolCap:
-		victim = oldest
-	default:
-		return nil
-	}
-	if victim == "" {
-		what := "assistant sessions"
-		if pool != "" {
-			what = "sessions in this pool"
-		}
-		return fmt.Errorf("%w: too many live %s", errConflict, what)
-	}
-	_ = m.closeWith(ctx, victim, "evicted")
-	return nil
-}
-
 // Ask is Prompt plus a wait for the turn result. Email, triggers, and agent
 // escalation use it (plan D.3).
 func (m *Manager) Ask(ctx context.Context, convID string, in wire.PromptInput, wait time.Duration) (wire.AskResult, error) {
@@ -1232,6 +1183,55 @@ func (m *Manager) SetSecrets(x secretExpander) {
 	m.mu.Lock()
 	m.secrets = x
 	m.mu.Unlock()
+}
+
+// evictForCap makes room for one session of pool. It applies keyCap to the
+// sessions of key, then poolCap to the pool. It closes the idle session used
+// least recently, and refuses when none is idle (plan D.5 step 2).
+func (m *Manager) evictForCap(ctx context.Context, pool, key string, keyCap, poolCap int) error { //nolint:gocyclo // one scan for the two caps
+	var inPool, inKey int
+	var oldest, oldestOfKey string
+	var oldestAt, oldestOfKeyAt time.Time
+	m.mu.Lock()
+	for id, s := range m.live {
+		if s.pool != pool {
+			continue
+		}
+		sameKey := key != "" && s.poolKey == key
+		inPool++
+		if sameKey {
+			inKey++
+		}
+		rec, err := m.store.Get(ctx, s.convID)
+		if err != nil || rec.Status != StatusIdle {
+			continue
+		}
+		if oldest == "" || rec.UpdatedAt.Before(oldestAt) {
+			oldest, oldestAt = id, rec.UpdatedAt
+		}
+		if sameKey && (oldestOfKey == "" || rec.UpdatedAt.Before(oldestOfKeyAt)) {
+			oldestOfKey, oldestOfKeyAt = id, rec.UpdatedAt
+		}
+	}
+	m.mu.Unlock()
+	var victim string
+	switch {
+	case key != "" && keyCap > 0 && inKey >= keyCap:
+		victim = oldestOfKey
+	case inPool >= poolCap:
+		victim = oldest
+	default:
+		return nil
+	}
+	if victim == "" {
+		what := "assistant sessions"
+		if pool != "" {
+			what = "sessions in this pool"
+		}
+		return fmt.Errorf("%w: too many live %s", errConflict, what)
+	}
+	_ = m.closeWith(ctx, victim, "evicted")
+	return nil
 }
 
 // harnessEnv is the env of a harness (the base env, then the variant env),

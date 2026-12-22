@@ -652,6 +652,75 @@ func (s *Service) nameTaken(ctx context.Context, artifactID, name string) (bool,
 	return err == nil && other != artifactID, err
 }
 
+// approve is the approval step of a save. With no approvals, it does nothing. An error leaves the version saved.
+func (s *Service) approve(ctx context.Context, st artifacts.AppStage, a artifacts.Artifact, v artifacts.Version) {
+	if s.approvals == nil {
+		return
+	}
+	var m Manifest
+	if err := json.Unmarshal(st.Manifest, &m); err != nil {
+		s.log.WarnContext(ctx, "app approval", "artifact_id", a.ID, "err", err)
+		return
+	}
+	if err := s.approvals.Saved(ctx, a, v, m); err != nil {
+		s.log.WarnContext(ctx, "app approval", "artifact_id", a.ID, "err", err)
+	}
+}
+
+// reload tells the supervisor that the install of an app changed: a save
+// installed a version, or the reconcile at the start repaired one. A failed
+// install changes nothing for a service that runs.
+func (s *Service) reload(ctx context.Context, id, installErr string) {
+	if s.sup == nil || installErr != "" {
+		return
+	}
+	app, err := s.Get(ctx, id)
+	if err != nil {
+		s.log.ErrorContext(ctx, "app reload", "artifact_id", id, "err", err)
+		return
+	}
+	s.sup.Reload(ctx, app)
+}
+
+// storedRender is render_json of the row of an app: the report of one version.
+type storedRender struct {
+	Version int `json:"version"`
+	RenderReport
+}
+
+// RenderReport is the report of the render step of version n of an app. n 0 is the current version. Errors: artifacts.ErrNotFound.
+func (s *Service) RenderReport(ctx context.Context, id string, n int) (RenderReport, error) {
+	var out RenderReport
+	dir, err := s.renderDir(ctx, id, n)
+	if err != nil {
+		return out, err
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, renderReportFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return out, artifacts.ErrNotFound
+	}
+	if err != nil {
+		return out, err
+	}
+	return out, json.Unmarshal(raw, &out)
+}
+
+// RenderShot opens the screenshot of one size of version n of an app. n 0 is the current version. Errors: artifacts.ErrNotFound.
+func (s *Service) RenderShot(ctx context.Context, id string, n int, size string) (*os.File, error) {
+	if !slices.ContainsFunc(renderSizes, func(r RenderSize) bool { return r.Name == size }) {
+		return nil, artifacts.ErrNotFound
+	}
+	dir, err := s.renderDir(ctx, id, n)
+	if err != nil {
+		return nil, err
+	}
+	f, err := os.Open(filepath.Join(dir, size+".png"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, artifacts.ErrNotFound
+	}
+	return f, err
+}
+
 // warmDesign resolves the look of a after a change and draws its icons.
 func (s *Service) warmDesign(ctx context.Context, a App) (Design, error) {
 	d, g, err := s.Design(ctx, a)
@@ -727,36 +796,6 @@ func (s *Service) designSettings(ctx context.Context, q querier, ids ...string) 
 	return out, rows.Err()
 }
 
-// approve is the approval step of a save. With no approvals, it does nothing. An error leaves the version saved.
-func (s *Service) approve(ctx context.Context, st artifacts.AppStage, a artifacts.Artifact, v artifacts.Version) {
-	if s.approvals == nil {
-		return
-	}
-	var m Manifest
-	if err := json.Unmarshal(st.Manifest, &m); err != nil {
-		s.log.WarnContext(ctx, "app approval", "artifact_id", a.ID, "err", err)
-		return
-	}
-	if err := s.approvals.Saved(ctx, a, v, m); err != nil {
-		s.log.WarnContext(ctx, "app approval", "artifact_id", a.ID, "err", err)
-	}
-}
-
-// reload tells the supervisor that the install of an app changed: a save
-// installed a version, or the reconcile at the start repaired one. A failed
-// install changes nothing for a service that runs.
-func (s *Service) reload(ctx context.Context, id, installErr string) {
-	if s.sup == nil || installErr != "" {
-		return
-	}
-	app, err := s.Get(ctx, id)
-	if err != nil {
-		s.log.ErrorContext(ctx, "app reload", "artifact_id", id, "err", err)
-		return
-	}
-	s.sup.Reload(ctx, app)
-}
-
 // install runs one install of the code of m in dir under the limit of
 // Options.SyncTimeout.
 func (s *Service) install(ctx context.Context, dir string, m Manifest) ([]byte, error) {
@@ -770,45 +809,6 @@ func (s *Service) install(ctx context.Context, dir string, m Manifest) ([]byte, 
 		return nil, err
 	}
 	return tc.Install(ctx, dir, m)
-}
-
-// storedRender is render_json of the row of an app: the report of one version.
-type storedRender struct {
-	Version int `json:"version"`
-	RenderReport
-}
-
-// RenderReport is the report of the render step of version n of an app. n 0 is the current version. Errors: artifacts.ErrNotFound.
-func (s *Service) RenderReport(ctx context.Context, id string, n int) (RenderReport, error) {
-	var out RenderReport
-	dir, err := s.renderDir(ctx, id, n)
-	if err != nil {
-		return out, err
-	}
-	raw, err := os.ReadFile(filepath.Join(dir, renderReportFile))
-	if errors.Is(err, fs.ErrNotExist) {
-		return out, artifacts.ErrNotFound
-	}
-	if err != nil {
-		return out, err
-	}
-	return out, json.Unmarshal(raw, &out)
-}
-
-// RenderShot opens the screenshot of one size of version n of an app. n 0 is the current version. Errors: artifacts.ErrNotFound.
-func (s *Service) RenderShot(ctx context.Context, id string, n int, size string) (*os.File, error) {
-	if !slices.ContainsFunc(renderSizes, func(r RenderSize) bool { return r.Name == size }) {
-		return nil, artifacts.ErrNotFound
-	}
-	dir, err := s.renderDir(ctx, id, n)
-	if err != nil {
-		return nil, err
-	}
-	f, err := os.Open(filepath.Join(dir, size+".png"))
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, artifacts.ErrNotFound
-	}
-	return f, err
 }
 
 func (s *Service) renderDir(ctx context.Context, id string, n int) (string, error) {

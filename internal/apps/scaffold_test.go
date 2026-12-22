@@ -565,20 +565,6 @@ func TestScaffoldRuntimeCheck(t *testing.T) {
 	}
 }
 
-// denoScaffold writes the Deno app designs with a fake Deno. It gives the folder, the fake, and the paths of the files.
-func denoScaffold(t *testing.T, service bool) (string, *fakeDeno, []string) {
-	t.Helper()
-	f := newFakeDeno(t)
-	o := scaffoldOpts(service)
-	o.Runtime = ""
-	dir := filepath.Join(t.TempDir(), o.Name)
-	paths, err := NewScaffold(Toolchains{Deno: NewDeno(f, t.TempDir())}).Write(t.Context(), dir, o)
-	if err != nil {
-		t.Fatalf("the scaffold: %v", err)
-	}
-	return dir, f, paths
-}
-
 // scaffoldOpts is the app designs of the tests of the scaffold. With service, the app has a service; else it has a tool.
 func scaffoldOpts(service bool) ScaffoldOpts {
 	level := ScaffoldCode
@@ -684,6 +670,20 @@ func TestScaffoldCodeLevelHasRecords(t *testing.T) {
 			}
 		}
 	}
+}
+
+// denoScaffold writes the Deno app designs with a fake Deno. It gives the folder, the fake, and the paths of the files.
+func denoScaffold(t *testing.T, service bool) (string, *fakeDeno, []string) {
+	t.Helper()
+	f := newFakeDeno(t)
+	o := scaffoldOpts(service)
+	o.Runtime = ""
+	dir := filepath.Join(t.TempDir(), o.Name)
+	paths, err := NewScaffold(Toolchains{Deno: NewDeno(f, t.TempDir())}).Write(t.Context(), dir, o)
+	if err != nil {
+		t.Fatalf("the scaffold: %v", err)
+	}
+	return dir, f, paths
 }
 
 // scaffoldDir writes the app o with the scaffold on uv, in a new folder under a temp folder. It gives the folder and the paths of the files.

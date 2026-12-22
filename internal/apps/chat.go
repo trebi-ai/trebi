@@ -222,6 +222,17 @@ func (c *Chats) Call(ctx context.Context, p artifacts.AppPage, method string, ar
 	return nil, chatInvalid("method", "chat has no method %q", method)
 }
 
+// ParseThreadKey splits app:<artifact_id>:<viewer>:<thread>.
+func ParseThreadKey(key string) (artifactID, viewer, thread string, ok bool) {
+	rest, ok := strings.CutPrefix(key, "app:")
+	artifactID, rest, found := strings.Cut(rest, ":")
+	i := strings.LastIndexByte(rest, ':')
+	if !ok || !found || i < 0 {
+		return "", "", "", false
+	}
+	return artifactID, rest[:i], rest[i+1:], true
+}
+
 // chatArgs decodes the args of a method and runs it.
 func chatArgs[T any](raw json.RawMessage, run func(T) (any, error)) (any, error) {
 	var in T
@@ -345,17 +356,6 @@ func toolInput(in string) json.RawMessage {
 	}
 	out, _ := json.Marshal(in) // a string always marshals
 	return out
-}
-
-// ParseThreadKey splits app:<artifact_id>:<viewer>:<thread>.
-func ParseThreadKey(key string) (artifactID, viewer, thread string, ok bool) {
-	rest, ok := strings.CutPrefix(key, "app:")
-	artifactID, rest, found := strings.Cut(rest, ":")
-	i := strings.LastIndexByte(rest, ':')
-	if !ok || !found || i < 0 {
-		return "", "", "", false
-	}
-	return artifactID, rest[:i], rest[i+1:], true
 }
 
 // Profile is the session of a thread of an app: an empty folder, the instructions of the app, and the one tool server of the app. It gives false for another conversation.

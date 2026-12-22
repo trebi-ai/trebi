@@ -1475,19 +1475,6 @@ func TestAppRecordsCommands(t *testing.T) {
 	}
 }
 
-// writeFiles writes each file, which can run.
-func writeFiles(t *testing.T, files map[string]string) {
-	t.Helper()
-	for p, body := range files {
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(p, []byte(body), 0o755); err != nil { //nolint:gosec // a fake must run
-			t.Fatal(err)
-		}
-	}
-}
-
 func TestAppOpsCommands(t *testing.T) {
 	s := newAppServer(t)
 	client := &APIClient{base: s.URL, httpClient: s.Client()}
@@ -1523,6 +1510,19 @@ func TestAppChatsCLI(t *testing.T) {
 		}
 		if got, want := s.take(), [][2]string{{tc.request, ""}}; !slices.Equal(got, want) {
 			t.Errorf("%v: sent %v, want %v", tc.args, got, want)
+		}
+	}
+}
+
+// writeFiles writes each file, which can run.
+func writeFiles(t *testing.T, files map[string]string) {
+	t.Helper()
+	for p, body := range files {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o755); err != nil { //nolint:gosec // a fake must run
+			t.Fatal(err)
 		}
 	}
 }

@@ -453,7 +453,7 @@ func (s *Service) control(ctx context.Context, id string, call func(*Supervisor,
 }
 
 // view maps an app and its artifact to the view. A nil supervisor gives ready for an app with no service, and stopped for an app with a service. Errors: store errors.
-func (s *Service) view(ctx context.Context, a artifacts.Artifact, row App, set DesignSetting) (View, error) {
+func (s *Service) view(ctx context.Context, a artifacts.Artifact, row App, set DesignSetting) (View, error) { //nolint:gocyclo // one branch for each part of the view
 	m := row.Manifest
 	v := View{ID: a.ID, Workspace: a.Workspace, Name: row.Name, Title: m.Title, Description: m.Description,
 		OwnerKind: a.OwnerKind, OwnerID: a.OwnerID, Version: row.Version, Level: m.Level(), Access: m.Access,

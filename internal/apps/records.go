@@ -325,7 +325,7 @@ func (r *Records) MigrationNeed(ctx context.Context, artifactID string, m Manife
 }
 
 // Migrate applies the change of the tables of the installed version. A destructive change needs the allow of a person, else the error is ErrNeedsApproval.
-func (r *Records) Migrate(ctx context.Context, a App) error {
+func (r *Records) Migrate(ctx context.Context, a App) error { //nolint:gocyclo // one migration: the plan, the apply, and the report
 	// With an install error, the code of the last version still runs on its tables.
 	if a.InstallError != "" || a.Manifest.Records.IsZero() {
 		return nil

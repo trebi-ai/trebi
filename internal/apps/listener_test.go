@@ -1808,53 +1808,6 @@ func TestRecordsRouteNoService(t *testing.T) {
 	}
 }
 
-// pageWithLook is the page body as the app designs serves it.
-func pageWithLook(t *testing.T, l *Listener, body string) string {
-	t.Helper()
-	a, err := l.apps.ByName(context.Background(), "designs")
-	if err != nil {
-		t.Fatal(err)
-	}
-	d, _, err := l.apps.Design(context.Background(), a)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(injectDesignHead([]byte(body), d, ""))
-}
-
-// recordsCall sends one request of the records API to l.
-func recordsCall(l *Listener, method, target, body string, header http.Header) *httptest.ResponseRecorder {
-	r := httptest.NewRequest(method, target, strings.NewReader(body))
-	if body != "" {
-		r.Header.Set("Content-Type", "application/json")
-	}
-	for k, vs := range header {
-		r.Header[k] = vs
-	}
-	setHost(r)
-	w := httptest.NewRecorder()
-	l.ServeHTTP(w, r)
-	return w
-}
-
-// newRecordsListener saves the records app notes, then makes the listener that serves its records.
-func newRecordsListener(t *testing.T, access Access) (*Listener, *approvalRig, string) {
-	t.Helper()
-	r := newApprovalRig(t, false, nil)
-	rec := r.withRecords(t)
-	files := noteFiles(t, false)
-	files["trebi.json"] = strings.Replace(files["trebi.json"], `"records":`, `"access":"`+string(access)+`","records":`, 1)
-	v, err := saveAs(r.appServices, "ws1", "notes", files, userOrigin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f := newFakeTailscale(t)
-	f.answer(t, "node.json", nodeStatus)
-	l := NewListener(r.apps, r.art, ListenerOptions{Records: rec, Approvals: openApprovals{}, Tailnet: NewTailnet(f.dir)})
-	l.addr = config.DefaultAppsListen
-	return l, r, v.ArtifactID
-}
-
 func TestBridgeDBAndRecordsAPISameRow(t *testing.T) {
 	l, r, id := newRecordsListener(t, AccessLocal)
 	if _, err := r.art.WithHost(bytes.Repeat([]byte{1}, 32)); err != nil {
@@ -2023,27 +1976,6 @@ func TestLiveSocketKeepsServiceAsleep(t *testing.T) {
 	}
 }
 
-func newLiveRig(t *testing.T, access Access, opts func(*Listener)) liveRig {
-	t.Helper()
-	l, r, id := newRecordsListener(t, access)
-	if opts != nil {
-		opts(l)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() { defer close(done); l.opts.Records.Run(ctx, time.Hour) }()
-	addr, err := l.ListenAndServe("127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		_ = l.Shutdown(context.Background())
-		cancel()
-		<-done
-	})
-	return liveRig{t, l, r, id, addr}
-}
-
 func TestListenerChatStream(t *testing.T) {
 	r, l, url := chatListener(t)
 	thread, theirs := r.open(t, ""), r.open(t, "ana@home")
@@ -2094,42 +2026,6 @@ func TestListenerChatStream(t *testing.T) {
 	if err := l.Shutdown(ctx); err != nil {
 		t.Fatalf("shutdown with an open stream: %v", err)
 	}
-}
-
-// chatListener serves the app of a chat rig on an address.
-func chatListener(t *testing.T) (*chatRig, *Listener, string) {
-	t.Helper()
-	r := newChatRig(t, map[string]any{"network": true}, ChatOptions{})
-	l := NewListener(r.apps, r.art, ListenerOptions{})
-	l.SetChat(r.chats)
-	addr, err := l.ListenAndServe("127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = l.Shutdown(context.Background()) })
-	return r, l, "http://" + addr + "/apps/pantry/_trebi/chat"
-}
-
-// viewsListener saves the car care app with a title and an entry of the test, and makes its listener.
-func viewsListener(t *testing.T, lib *elements.Library, title, entry string) *Listener {
-	t.Helper()
-	s := newAppServices(t, false, Options{})
-	if _, err := s.art.WithHost(bytes.Repeat([]byte{1}, 32)); err != nil {
-		t.Fatal(err)
-	}
-	manifest := withManifest(t, carManifest, func(v map[string]any) {
-		v["title"] = title
-		if entry != "" {
-			v["entry"] = entry
-		}
-	})
-	files := map[string]string{"trebi.json": manifest, "web/map.js": "map", "web/index.html": "<!doctype html><title>Own</title>", "notes.txt": "private"}
-	if _, err := saveApp(s, "ws1", "run-1", "cars", files); err != nil {
-		t.Fatal(err)
-	}
-	l := NewListener(s.apps, s.art, ListenerOptions{Elements: lib, Approvals: openApprovals{}})
-	l.addr = config.DefaultAppsListen
-	return l
 }
 
 func TestServeFiles(t *testing.T) {
@@ -2298,6 +2194,127 @@ func TestServeRelayWebSocket(t *testing.T) {
 	}
 }
 
+func TestLiveUpdateFiltered(t *testing.T) {
+	r := newLiveRig(t, AccessPrivateNetwork, func(l *Listener) { l.opts.Viewers = NewViewers(scopePeople, nil) })
+	files := noteFiles(t, false)
+	files["trebi.json"] = strings.NewReplacer(`"records":`, `"access":"private_network","records":`, `"note":{`, `"note":{"scope":"each_person",`).Replace(files["trebi.json"])
+	nextVersion(t, r.r.appServices, r.id, files, userOrigin)
+	ben, status := r.dial(tailnetMark+"notes/_trebi/live", http.Header{"Host": {nodeName}, "Origin": {"https://" + nodeName}, loginHeader: {"ben@example.com"}})
+	if ben == nil {
+		t.Fatal(status)
+	}
+	r.frame(ben)
+	addNote(t, r.l.opts.Records, r.id, "note", "a1", person("Ana"))
+	addNote(t, r.l.opts.Records, r.id, "note", "b1", person("Ben"))
+	if f := r.frame(ben); f.ID != "b1" {
+		t.Fatalf("Ben gets %+v", f)
+	}
+}
+
+// pageWithLook is the page body as the app designs serves it.
+func pageWithLook(t *testing.T, l *Listener, body string) string {
+	t.Helper()
+	a, err := l.apps.ByName(context.Background(), "designs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, _, err := l.apps.Design(context.Background(), a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(injectDesignHead([]byte(body), d, ""))
+}
+
+// recordsCall sends one request of the records API to l.
+func recordsCall(l *Listener, method, target, body string, header http.Header) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, target, strings.NewReader(body))
+	if body != "" {
+		r.Header.Set("Content-Type", "application/json")
+	}
+	for k, vs := range header {
+		r.Header[k] = vs
+	}
+	setHost(r)
+	w := httptest.NewRecorder()
+	l.ServeHTTP(w, r)
+	return w
+}
+
+// newRecordsListener saves the records app notes, then makes the listener that serves its records.
+func newRecordsListener(t *testing.T, access Access) (*Listener, *approvalRig, string) {
+	t.Helper()
+	r := newApprovalRig(t, false, nil)
+	rec := r.withRecords(t)
+	files := noteFiles(t, false)
+	files["trebi.json"] = strings.Replace(files["trebi.json"], `"records":`, `"access":"`+string(access)+`","records":`, 1)
+	v, err := saveAs(r.appServices, "ws1", "notes", files, userOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := newFakeTailscale(t)
+	f.answer(t, "node.json", nodeStatus)
+	l := NewListener(r.apps, r.art, ListenerOptions{Records: rec, Approvals: openApprovals{}, Tailnet: NewTailnet(f.dir)})
+	l.addr = config.DefaultAppsListen
+	return l, r, v.ArtifactID
+}
+
+func newLiveRig(t *testing.T, access Access, opts func(*Listener)) liveRig {
+	t.Helper()
+	l, r, id := newRecordsListener(t, access)
+	if opts != nil {
+		opts(l)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); l.opts.Records.Run(ctx, time.Hour) }()
+	addr, err := l.ListenAndServe("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = l.Shutdown(context.Background())
+		cancel()
+		<-done
+	})
+	return liveRig{t, l, r, id, addr}
+}
+
+// chatListener serves the app of a chat rig on an address.
+func chatListener(t *testing.T) (*chatRig, *Listener, string) {
+	t.Helper()
+	r := newChatRig(t, map[string]any{"network": true}, ChatOptions{})
+	l := NewListener(r.apps, r.art, ListenerOptions{})
+	l.SetChat(r.chats)
+	addr, err := l.ListenAndServe("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Shutdown(context.Background()) })
+	return r, l, "http://" + addr + "/apps/pantry/_trebi/chat"
+}
+
+// viewsListener saves the car care app with a title and an entry of the test, and makes its listener.
+func viewsListener(t *testing.T, lib *elements.Library, title, entry string) *Listener {
+	t.Helper()
+	s := newAppServices(t, false, Options{})
+	if _, err := s.art.WithHost(bytes.Repeat([]byte{1}, 32)); err != nil {
+		t.Fatal(err)
+	}
+	manifest := withManifest(t, carManifest, func(v map[string]any) {
+		v["title"] = title
+		if entry != "" {
+			v["entry"] = entry
+		}
+	})
+	files := map[string]string{"trebi.json": manifest, "web/map.js": "map", "web/index.html": "<!doctype html><title>Own</title>", "notes.txt": "private"}
+	if _, err := saveApp(s, "ws1", "run-1", "cars", files); err != nil {
+		t.Fatal(err)
+	}
+	l := NewListener(s.apps, s.art, ListenerOptions{Elements: lib, Approvals: openApprovals{}})
+	l.addr = config.DefaultAppsListen
+	return l
+}
+
 // filesListener serves the app of filesRecords, with its tables.
 func filesListener(t *testing.T) (*Listener, string) {
 	t.Helper()
@@ -2322,21 +2339,4 @@ func relayRequest(l *Listener, method, path, person, scope string, header http.H
 	w := httptest.NewRecorder()
 	l.ServeRelay(w, r, tools.Actor{Kind: tools.ActorMobile, Person: person, Scopes: []string{scope}})
 	return w
-}
-
-func TestLiveUpdateFiltered(t *testing.T) {
-	r := newLiveRig(t, AccessPrivateNetwork, func(l *Listener) { l.opts.Viewers = NewViewers(scopePeople, nil) })
-	files := noteFiles(t, false)
-	files["trebi.json"] = strings.NewReplacer(`"records":`, `"access":"private_network","records":`, `"note":{`, `"note":{"scope":"each_person",`).Replace(files["trebi.json"])
-	nextVersion(t, r.r.appServices, r.id, files, userOrigin)
-	ben, status := r.dial(tailnetMark+"notes/_trebi/live", http.Header{"Host": {nodeName}, "Origin": {"https://" + nodeName}, loginHeader: {"ben@example.com"}})
-	if ben == nil {
-		t.Fatal(status)
-	}
-	r.frame(ben)
-	addNote(t, r.l.opts.Records, r.id, "note", "a1", person("Ana"))
-	addNote(t, r.l.opts.Records, r.id, "note", "b1", person("Ben"))
-	if f := r.frame(ben); f.ID != "b1" {
-		t.Fatalf("Ben gets %+v", f)
-	}
 }

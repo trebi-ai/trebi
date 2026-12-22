@@ -80,7 +80,7 @@ var (
 
 // startSession builds the session around a live agent process and starts the
 // pump. It stores the row with the minted token hash before the pump runs.
-func (m *Manager) startSession(ctx context.Context, conv *conversations.Conversation, eff Effective, harness, mode, vendorID, token, tokenHash string, prof *Profile, headless bool) (*session, error) {
+func (m *Manager) startSession(ctx context.Context, conv *conversations.Conversation, eff Effective, harness, mode, vendorID, token, tokenHash string, prof *Profile, headless bool) (*session, error) { //nolint:gocyclo,funlen // one start: the request, the session, and the row
 	wsInfo, err := m.ws.WorkspaceInfo(ctx, conv.Workspace)
 	if err != nil {
 		return nil, err

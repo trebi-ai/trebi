@@ -381,7 +381,7 @@ func (o *Operations) callRecord(ctx context.Context, a App, op Operation, input 
 	return json.Marshal(out)
 }
 
-func (o *Operations) callAPI(ctx context.Context, a App, op Operation, input json.RawMessage, c Caller, actor string) ([]byte, error) {
+func (o *Operations) callAPI(ctx context.Context, a App, op Operation, input json.RawMessage, c Caller, actor string) ([]byte, error) { //nolint:gocyclo // one call: its headers and its faults
 	if o.back == nil {
 		return nil, ErrServiceDown
 	}

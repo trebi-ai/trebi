@@ -362,7 +362,7 @@ func (r *Reminders) put(ctx context.Context, artifactID string, t records.Target
 }
 
 // fire sends the notice of one due row. It gives false when it sends nothing.
-func (r *Reminders) fire(ctx context.Context, row reminderRow, now time.Time) (bool, error) {
+func (r *Reminders) fire(ctx context.Context, row reminderRow, now time.Time) (bool, error) { //nolint:gocyclo // one notice: each check can stop it
 	a, err := r.apps.Get(ctx, row.artifactID)
 	if err != nil && !errors.Is(err, artifacts.ErrNotFound) {
 		return false, err

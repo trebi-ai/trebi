@@ -104,29 +104,6 @@ func (u *UV) Install(ctx context.Context, dir string, m Manifest) ([]byte, error
 	return u.Sync(ctx, dir, m.python())
 }
 
-// CheckPlan is the plan of a check of a Python app.
-func (u *UV) CheckPlan(fs.FS, string, Manifest) []checkCommand {
-	return []checkCommand{
-		{step: StepBundle},
-		{step: StepLock, args: []string{"lock", "--check"}},
-		{step: StepSync, args: []string{"sync", "--frozen"}},
-		{step: StepFormat, args: []string{"run", "--frozen", "ruff", "format", "--check"}},
-		{step: StepLint, args: []string{"run", "--frozen", "ruff", "check", "--extend-select", "T20"}},
-		{step: StepTypes, args: []string{"run", "--frozen", "ty", "check"}},
-		{step: StepTests, args: []string{"run", "--frozen", "pytest", "-q"}},
-		{step: StepHealth},
-		{step: StepRender},
-	}
-}
-
-// FixPlan formats the code.
-func (u *UV) FixPlan(fs.FS, string, Manifest) []checkCommand {
-	return []checkCommand{
-		{step: StepFormat, args: []string{"run", "--frozen", "ruff", "format"}},
-		{step: StepLint, args: []string{"run", "--frozen", "ruff", "check", "--fix"}},
-	}
-}
-
 // ServeArgs runs the service of a. uv has no sandbox.
 func (u *UV) ServeArgs(_ string, a App, _ Grant) []string {
 	return []string{"run", "--frozen", a.Manifest.Service.Script}
@@ -143,6 +120,29 @@ func (u *UV) Label(m Manifest) string {
 		return "uv " + p
 	}
 	return ""
+}
+
+// checkPlan is the plan of a check of a Python app.
+func (u *UV) checkPlan(fs.FS, string, Manifest) []checkCommand {
+	return []checkCommand{
+		{step: StepBundle},
+		{step: StepLock, args: []string{"lock", "--check"}},
+		{step: StepSync, args: []string{"sync", "--frozen"}},
+		{step: StepFormat, args: []string{"run", "--frozen", "ruff", "format", "--check"}},
+		{step: StepLint, args: []string{"run", "--frozen", "ruff", "check", "--extend-select", "T20"}},
+		{step: StepTypes, args: []string{"run", "--frozen", "ty", "check"}},
+		{step: StepTests, args: []string{"run", "--frozen", "pytest", "-q"}},
+		{step: StepHealth},
+		{step: StepRender},
+	}
+}
+
+// fixPlan formats the code.
+func (u *UV) fixPlan(fs.FS, string, Manifest) []checkCommand {
+	return []checkCommand{
+		{step: StepFormat, args: []string{"run", "--frozen", "ruff", "format"}},
+		{step: StepLint, args: []string{"run", "--frozen", "ruff", "check", "--fix"}},
+	}
 }
 
 func (u *UV) run(ctx context.Context, dir string, args ...string) ([]byte, error) {
