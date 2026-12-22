@@ -53,7 +53,7 @@ var (
 
 // For gives the toolchain of the runtime of m. Errors: artifacts.ErrNoUV,
 // artifacts.ErrNoDeno, errNoRuntime.
-func (t Toolchains) For(m Manifest) (toolchain, error) {
+func (t Toolchains) For(m Manifest) (toolchain, error) { //nolint:revive // callers use only its methods
 	switch m.RuntimeKind() {
 	case RuntimeUV:
 		if t.UV == nil {

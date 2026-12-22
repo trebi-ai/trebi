@@ -2426,11 +2426,6 @@ func TestRelayApps(t *testing.T) {
 	}
 }
 
-// asActor is sendActor with an empty object.
-func asActor(srv *api.Server, actor *tools.Actor, method, path string) (int, map[string]any) {
-	return sendActor(srv, actor, method, path, map[string]any{})
-}
-
 // TestAppPeopleRoutes proves that a phone acts as its person, that a linked machine acts as the user of this machine, and that each caller sees only the reminders of its records.
 func TestAppPeopleRoutes(t *testing.T) {
 	r := startAppRig(t)
@@ -2547,4 +2542,9 @@ func sendActor(srv *api.Server, actor *tools.Actor, method, path string, body an
 	var out map[string]any
 	_ = json.Unmarshal(rec.Body.Bytes(), &out)
 	return rec.Code, out
+}
+
+// asActor is sendActor with an empty object.
+func asActor(srv *api.Server, actor *tools.Actor, method, path string) (int, map[string]any) {
+	return sendActor(srv, actor, method, path, map[string]any{})
 }

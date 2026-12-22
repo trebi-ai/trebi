@@ -485,7 +485,7 @@ func (op Operation) request(input json.RawMessage) (string, []byte, error) {
 }
 
 // callTool runs a tool of an app in Trebi, with the input on stdin. The lines of its stdout that are notes go to the activity, and the rest is the output.
-func (o *Operations) callTool(ctx context.Context, a App, op Operation, input json.RawMessage, c Caller) ([]byte, error) {
+func (o *Operations) callTool(ctx context.Context, a App, op Operation, input json.RawMessage, c Caller) ([]byte, error) { //nolint:gocyclo // one check for each refusal
 	name := strings.TrimPrefix(op.ID, KindTool+".")
 	// A tool sees all data of its app, so it cannot act as one person.
 	if c.Name != "" && a.Manifest.Records.EachPerson() {
