@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"testing"
+	"time"
 
 	core "github.com/trebi-ai/trebi-artifacts"
 	"github.com/trebi-ai/trebi/internal/apps"
@@ -94,5 +95,48 @@ func TestAppFeed(t *testing.T) {
 	}
 	if err := cp.AppFeedOnce(ctx); err == nil || count(cursor) != 2 {
 		t.Fatalf("a failed event: %v, cursor %d", err, count(cursor))
+	}
+}
+
+func TestAppReminderSendsDue(t *testing.T) {
+	dir := t.TempDir()
+	home.SetBase(dir)
+	t.Cleanup(func() { home.SetBase("") })
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	cp := daemon.New(st, daemon.Options{Shadow: true})
+	const manifest = `{"schema":"trebi-app/1","kind":"app","title":"Car care","entry":"index.html",
+		"records":{"service":{"title":"kind","fields":{"kind":{"type":"text"},"next_due":{"type":"datetime"}}}},
+		"reminders":[{"record":"service","date":"next_due","to":"owner","text":"{kind} is due"}]}`
+	ws, err := cp.Workspaces.Add(ctx, t.TempDir(), "car-ws")
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := cp.Artifacts.Put(ctx, artifacts.PutOpts{Workspace: ws.ID, Name: "car-care",
+		Origin: artifacts.Origin{Kind: artifacts.OriginUser, OwnerKind: artifacts.OwnerAssistant},
+		Files:  []artifacts.FileInput{{Path: "trebi.json", Data: []byte(manifest)}, {Path: "index.html", Data: []byte("<p>Cars</p>")}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	due := time.Now().Add(time.Hour)
+	if _, err := cp.AppRecords.Add(ctx, v.ArtifactID, "service", core.RecordWrite{Fields: map[string]json.RawMessage{
+		"kind": json.RawMessage(`"Oil"`), "next_due": json.RawMessage(`"` + due.UTC().Format(time.RFC3339) + `"`)}},
+		apps.RecordActor{Caller: apps.Caller{Person: true}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cp.AppFeedOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	n, err := cp.AppReminders.FireDue(ctx, due.Add(time.Minute), 50)
+	if err != nil || n != 1 {
+		t.Fatalf("fire: %d %v", n, err)
+	}
+	var title string
+	if err := st.DB().QueryRow(`SELECT title FROM inbox_items WHERE title LIKE 'Car care:%'`).Scan(&title); err != nil || title != "Car care: Oil is due" {
+		t.Fatalf("item: %q %v", title, err)
 	}
 }

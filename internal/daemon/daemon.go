@@ -94,6 +94,8 @@ type Options struct {
 	AppFeedInterval time.Duration
 	// AppEventsInterval is the time between two deliveries of events to the apps (default 5s).
 	AppEventsInterval time.Duration
+	// ReminderInterval is the time between two looks for due reminders of the apps (default 30s).
+	ReminderInterval time.Duration
 	// DoctorInterval overrides the longest time between two doctor syncs (default 60s).
 	DoctorInterval time.Duration
 	// TurnWatchInterval overrides the transcript watcher tick (default 2s).
@@ -198,6 +200,8 @@ type ControlPlane struct {
 	AppSchedules *apps.ScheduleRunner
 	// AppNotifier sends the notices of the apps.
 	AppNotifier *apps.Notifier
+	// AppReminders sends the reminders of the records.
+	AppReminders *apps.Reminders
 	// AppRecords are the records of the apps. The listener of the app address serves them.
 	AppRecords *apps.Records
 	// AppFeed is the change feed of the records.
@@ -566,6 +570,8 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	appsSvc.WithApprovals(c.AppApprovals)
 	c.AppSchedules = apps.NewScheduleRunner(appsSvc, c.AppSupervisor, c.Alerts)
 	c.AppNotifier = apps.NewNotifier(appsSvc, c.Audience, c.Alerts, c.AppApprovals)
+	c.AppReminders = apps.NewReminders(appsSvc, c.AppNotifier, c.AppFeed, userTimeZone)
+	appsSvc.WithReminders(c.AppReminders)
 	appSup.WithGate(c.AppApprovals)
 	appRecords.OnWrite(c.KickAppFeed)
 	c.Alerts.SetProposalContent(func(ctx context.Context, id string) (string, string, bool) {
@@ -891,6 +897,11 @@ func (c *ControlPlane) Start(parent context.Context) {
 		go func() {
 			defer c.wg.Done()
 			c.appEventsTicker(ctx)
+		}()
+		c.wg.Add(1)
+		go func() {
+			defer c.wg.Done()
+			c.reminderTicker(ctx)
 		}()
 	}
 

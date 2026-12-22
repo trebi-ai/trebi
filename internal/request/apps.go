@@ -100,6 +100,15 @@ func (a AppRef) ScheduleRun(name string) HTTPRequest {
 	return a.post("/schedules/" + url.PathEscape(name) + "/run")
 }
 
+// Reminders builds GET /v1/apps/{id}/reminders. A limit of 0 is the default.
+func (a AppRef) Reminders(limit int) HTTPRequest {
+	q := map[string]string{}
+	if limit > 0 {
+		q["limit"] = strconv.Itoa(limit)
+	}
+	return HTTPRequest{Method: "GET", Path: a.path("/reminders", q)}
+}
+
 // Notify builds POST /v1/apps/{id}/notify.
 func (a AppRef) Notify(to []string, title, body string) HTTPRequest {
 	r := a.post("/notify")

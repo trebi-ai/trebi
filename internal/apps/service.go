@@ -81,6 +81,7 @@ type Service struct {
 	approvals *Approvals     // nil: a save asks no question, and a view carries no approval
 	records   *Records       // nil: a save changes no table
 	points    *Points        // nil: no restore points
+	reminders *Reminders     // nil: the reminders of the apps do not run
 	agents    agentDirectory // nil: a view names no agent, a run gets no app, and no list can be set
 	opts      Options
 	log       *slog.Logger
@@ -159,6 +160,15 @@ func (s *Service) WithApprovals(a *Approvals) *Service {
 // WithRecords wires the records of the apps. A save then changes the tables of an app, and a delete closes them.
 func (s *Service) WithRecords(r *Records) *Service {
 	s.records = r
+	return s
+}
+
+// Reminders gives the reminders of the apps, or nil.
+func (s *Service) Reminders() *Reminders { return s.reminders }
+
+// WithReminders wires the reminders of the apps. The view of an app then has them.
+func (s *Service) WithReminders(r *Reminders) *Service {
+	s.reminders = r
 	return s
 }
 
@@ -413,6 +423,9 @@ func (s *Service) Removed(ctx context.Context, artifactID string) {
 	}
 	if _, err := s.st.DB().ExecContext(ctx, `DELETE FROM app_feed_cursors WHERE artifact_id=?`, artifactID); err != nil {
 		s.log.WarnContext(ctx, "app feed remove", "artifact_id", artifactID, "err", err)
+	}
+	if _, err := s.st.DB().ExecContext(ctx, `DELETE FROM app_reminders WHERE artifact_id=?`, artifactID); err != nil {
+		s.log.WarnContext(ctx, "app reminders remove", "artifact_id", artifactID, "err", err)
 	}
 	if err := os.RemoveAll(home.AppDir(artifactID)); err != nil {
 		s.log.WarnContext(ctx, "app folder remove", "artifact_id", artifactID, "err", err)

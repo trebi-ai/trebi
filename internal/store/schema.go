@@ -3,7 +3,7 @@ package store
 import _ "embed"
 
 // SchemaVersion is the head migration version this binary expects.
-const SchemaVersion = 124
+const SchemaVersion = 125
 
 // baseVersion is the version of baseSchema. A store below it does not open.
 const baseVersion = 80
@@ -645,6 +645,21 @@ func migrations() []string {
 			updated_at  TEXT NOT NULL,
 			PRIMARY KEY (artifact_id, consumer)
 		);`,
+		// 125: the time of each reminder of a record of an app.
+		`CREATE TABLE app_reminders (
+			artifact_id TEXT NOT NULL,
+			reminder    TEXT NOT NULL,
+			record_type TEXT NOT NULL,
+			record_id   TEXT NOT NULL,
+			target_at   TEXT NOT NULL,
+			due_at      TEXT NOT NULL,
+			state       TEXT NOT NULL,
+			sent_at     TEXT,
+			items_json  TEXT,
+			updated_at  TEXT NOT NULL,
+			PRIMARY KEY (artifact_id, reminder, record_id)
+		);
+		CREATE INDEX app_reminders_due ON app_reminders (state, due_at);`,
 	}
 }
 

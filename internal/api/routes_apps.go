@@ -65,6 +65,7 @@ func (s *Server) routeApps(mux *http.ServeMux) { //nolint:dupl // a route table,
 	mux.HandleFunc("POST /v1/apps/{id}/tools/{tool}/end", s.handleAppToolEnd)
 	mux.HandleFunc("PUT /v1/apps/{id}/agents", s.handleAppAgentsSet)
 	mux.HandleFunc("POST /v1/apps/{id}/schedules/{name}/run", s.handleAppScheduleRun)
+	mux.HandleFunc("GET /v1/apps/{id}/reminders", s.handleAppReminders)
 	mux.HandleFunc("POST /v1/apps/{id}/notify", s.handleAppNotify)
 	mux.HandleFunc("GET /v1/apps/{id}/records", s.handleAppRecordTypes)
 	mux.HandleFunc("GET /v1/apps/{id}/records/{type}", s.handleAppRecordList)
@@ -526,6 +527,29 @@ func (s *Server) handleAppScheduleRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"started": true})
+}
+
+// handleAppReminders lists the reminders of an app that wait. They show titles of records, so they follow the rule of the tools.
+func (s *Server) handleAppReminders(w http.ResponseWriter, r *http.Request) {
+	a, ok := s.appFor(w, r)
+	if !ok {
+		return
+	}
+	reminders := s.apps.Reminders()
+	if reminders == nil {
+		writeErr(w, http.StatusServiceUnavailable, "unavailable", "The reminders of the apps do not run here.")
+		return
+	}
+	err := s.apps.MayUse(r.Context(), a.ID, appCaller(r))
+	var items []apps.ReminderDue
+	if err == nil {
+		items, err = reminders.Next(r.Context(), a.ID, parseLimit(r))
+	}
+	if err != nil {
+		writeAppErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
 // handleAppNotify sends a notice of an app. The caller is the service of the app, or a person on this machine.

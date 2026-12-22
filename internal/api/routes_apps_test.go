@@ -2046,3 +2046,44 @@ func TestAppNotifyRoute(t *testing.T) {
 		t.Fatalf("a target with no grant: %d %v", code, body)
 	}
 }
+
+func TestAppRemindersRoute(t *testing.T) {
+	r := startAppRig(t)
+	pool := records.NewPool()
+	t.Cleanup(pool.CloseAll)
+	reminders := apps.NewReminders(r.apps, apps.NewNotifier(r.apps, appPeople{}, r.srv.Alerts(), r.appr), apps.NewChangeFeed(r.apps, pool),
+		func() string { return "UTC" })
+	r.apps.WithReminders(reminders)
+	manifest := strings.Replace(appToolManifest, `"skill":"skill/"}`, `"skill":"skill/",
+		"records":{"service":{"title":"kind","fields":{"kind":{"type":"text"},"next_due":{"type":"date"}}}},
+		"reminders":[{"record":"service","date":"next_due","to":"owner","text":"{kind}"}]}`, 1)
+	id := r.save(t, "designs", appWithFile(appToolFiles(), "trebi.json", manifest), nil)
+	day := time.Now().AddDate(0, 1, 0).Format(time.DateOnly)
+	if code, body, _ := doJSON(t, http.MethodPost, r.base+"/v1/apps/"+id+"/records/service",
+		map[string]any{"fields": map[string]any{"kind": "Oil", "next_due": day}}); code >= 300 {
+		t.Fatalf("add: %d %v", code, body)
+	}
+	a, err := r.apps.Get(r.ctx, id)
+	if err == nil {
+		err = reminders.Follow(r.ctx, a)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, body, _ := doJSON(t, http.MethodGet, r.base+"/v1/apps/"+id+"/reminders?limit=5", nil)
+	items, _ := body["items"].([]any)
+	if code != http.StatusOK || len(items) != 1 {
+		t.Fatalf("reminders: %d %v", code, body)
+	}
+	if item, _ := items[0].(map[string]any); item["title"] != "Oil" || item["reminder"] != "service-next_due" || item["due_at"] != day+"T09:00:00Z" {
+		t.Fatalf("item: %v", item)
+	}
+	_, view, _ := doJSON(t, http.MethodGet, r.base+"/v1/apps/"+id, nil)
+	if list, _ := view["reminders"].([]any); len(list) != 1 {
+		t.Fatalf("view: %v", view["reminders"])
+	}
+	other := r.run(t, "beta", "agent", "other-agent")
+	if code, body, _ := doJSONHeaders(t, http.MethodGet, r.base+"/v1/apps/"+id+"/reminders", nil, map[string]string{tools.HeaderRunToken: other}); code != http.StatusForbidden {
+		t.Fatalf("a run of another agent: %d %v", code, body)
+	}
+}

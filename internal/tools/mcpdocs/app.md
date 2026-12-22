@@ -48,6 +48,12 @@ Run one schedule of an app now, to test it. The reply is `{"started": true}` bef
 - `name` (string, required): the name of the schedule.
 - `workspace` (string, optional): workspace id. It finds an app by its name.
 
+### reminders
+List the reminders of an app that wait, the nearest first. The reply is `{"items": [...]}`: each has `reminder`, `record_id`, `title`, `due_at`, and `state`. A run of a job or of an agent can do it only for an app that its agent uses. The view of an app also has `reminders`: each has `name`, `record`, `date`, `to`, and `next` (at most 5).
+- `app` (string, required): id or name of the app.
+- `limit` (number, optional): the most items, 50 by default and 200 at most.
+- `workspace` (string, optional): workspace id. It finds an app by its name.
+
 ### approval_decide
 Allow or deny what an app asks for: its service, the private network, its secrets, the AI, and its connection operations. An allow starts a service with the start `always`. The reply is the `approval` of the app. Only the user can decide: the assistant and a run get `forbidden`. Tell the user to decide in the Inbox. An approval that is not `pending` returns `invalid` (422).
 - `app` (string, required): id or name of the app.
