@@ -473,12 +473,18 @@ func (s *Service) Reconcile(ctx context.Context) error {
 
 // Hold stops the services of the apps of a workspace, and keeps them stopped
 // until the result ends the hold. A move calls it before it reads the data
-// folders of the apps: a service writes there. With no supervisor, it stops
-// nothing. Errors: store errors.
+// folders of the apps: a service writes there. It also closes the record
+// handles of the apps. With no supervisor, it stops no service. Errors: store
+// errors.
 func (s *Service) Hold(ctx context.Context, workspaceID string) (func(), error) {
 	list, err := s.ofWorkspace(ctx, workspaceID)
 	if err != nil {
 		return nil, err
+	}
+	if s.records != nil {
+		for _, a := range list {
+			s.records.pool.Close(home.AppDataDir(a.ArtifactID))
+		}
 	}
 	if s.sup == nil {
 		return func() {}, nil
