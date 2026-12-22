@@ -24,6 +24,8 @@ trebi app records change {{.Name}} item <id> --set done=true
 
 Another agent can use the app after a person adds it: `trebi app agents {{.Name}} --add <agent>`.
 
+The look of this app is in `design`. Change it with `trebi app design {{.Name}}`.
+
 ## Change the app
 
 1. Get the files of the newest version: `trebi app pull {{.Name}}`. They go into `./{{.Name}}`.
