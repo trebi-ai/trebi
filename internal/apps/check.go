@@ -180,6 +180,7 @@ const (
 	projectFile   = "pyproject.toml"
 	// timeoutNote ends the message of a step that timed out.
 	timeoutNote = "This step did not end in time."
+	useLog      = "Use log from trebi-app, not print or console."
 	stalePage   = denoBundle + " is not the build of " + denoPage + ". Run `trebi app check --fix <dir>`, then save again."
 )
 
@@ -189,6 +190,8 @@ var (
 	// migrationName is the name of a file of migrations: three digits, an underscore, and a lower-case name.
 	migrationName = regexp.MustCompile(`^[0-9]{3}_[a-z0-9_]+\.sql$`)
 	sqlComment    = regexp.MustCompile(`--[^\n]*|/\*(?s:.*?)\*/`)
+	// printRule is the name of a lint rule that refuses print or console, in the output of a linter.
+	printRule = regexp.MustCompile(`no-console|\bT20[13]\b`)
 	// madeTable finds the name of each table that a SQL text makes. A temporary table is not one.
 	madeTable = regexp.MustCompile(`(?i)\bcreate\s+(?:virtual\s+)?table\s+(?:if\s+not\s+exists\s+)?(?:main\s*\.\s*)?["'\x60\[]?(\w+)`)
 )
@@ -457,6 +460,9 @@ func (c *Checker) commandStep(ctx context.Context, tc toolchain, b checkBundle, 
 	default:
 		r.Status = CheckFail
 		r.Output = cmp.Or(r.Output, err.Error()) // the command did not start
+	}
+	if cmd.step == StepLint && r.Status == CheckFail && printRule.MatchString(r.Output) {
+		r.Output = useLog + "\n" + r.Output
 	}
 	return r, nil
 }

@@ -38,7 +38,7 @@ case "$*" in
 "lock --check") step=lock ;;
 "sync --frozen") step=sync ;;
 "run --frozen ruff format --check") step=format ;;
-"run --frozen ruff check") step=lint ;;
+"run --frozen ruff check --extend-select T20") step=lint ;;
 "run --frozen ty check") step=types ;;
 "run --frozen pytest -q") step=tests ;;
 *) step="" ;;
@@ -63,7 +63,7 @@ var appCheckArgv = []string{
 	"lock --check",
 	"sync --frozen",
 	"run --frozen ruff format --check",
-	"run --frozen ruff check",
+	"run --frozen ruff check --extend-select T20",
 	"run --frozen ty check",
 	"run --frozen pytest -q",
 }
@@ -95,7 +95,7 @@ func TestAppCheckCommand(t *testing.T) {
 	if *exit != 1 {
 		t.Fatalf("a step that fails: exit code %d, want 1\n%v\n%s", *exit, err, out)
 	}
-	for _, want := range []string{"fail", "$ uv run --frozen ruff check", "fake uv: lint failed on purpose"} {
+	for _, want := range []string{"fail", "$ uv run --frozen ruff check --extend-select T20", "fake uv: lint failed on purpose"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("no %q in\n%s", want, out)
 		}

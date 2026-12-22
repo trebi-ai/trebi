@@ -39,7 +39,7 @@ var frameworkRules = []struct {
 	{"classes", []string{"constructor", "`main()`", "`utils`", "`helpers`"}},
 	{"types", []string{"missing type"}},
 	{"settings", []string{"`Settings` class", "TREBI_APP_*", "PORT", "TREBI_APP_URL"}},
-	{"service", []string{"127.0.0.1", "TREBI_APP_BASE", "X-Forwarded-Prefix", "healthz", "SIGTERM", "JSON lines", "never in a `GET` route",
+	{"service", []string{"127.0.0.1", "TREBI_APP_BASE", "X-Forwarded-Prefix", "healthz", "SIGTERM", "never in a `GET` route",
 		"`visibilitychange`", "WebSocket code 1012", "End each open stream",
 		"Do not keep a clock in the service", "`schedules`", "each weekday at HH:MM"}},
 	{"check mode", []string{"TREBI_APP_CHECK=1", "no Trebi token"}},
@@ -52,6 +52,8 @@ var frameworkRules = []struct {
 	{"save", []string{"trebi artifact put <name> --dir <dir> --mode replace --note", "`--mode replace`", "one version", "one save", "base64", "curl"}},
 	{"when a check fails", []string{"Fix the cause, not the check", "save again"}},
 	{"activity", []string{`{"activity": "<text>"}`, "at most 200 characters"}},
+	{"logs", []string{"`new JsonLog()`", "`Log.get()`", "`print` or `console.*`", "do not log them again", "`TraceMiddleware`", "`noun.verb`",
+		"Never log record content", "`debug`", "--level warn", "--trace <id>"}},
 }
 
 // frameworkReferences is the reference file of each runtime, and the phrases that it must hold.

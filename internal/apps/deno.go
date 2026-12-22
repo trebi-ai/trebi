@@ -173,7 +173,7 @@ func (d *Deno) CheckPlan(fsys fs.FS, dir string, m Manifest) []checkCommand {
 		{step: StepBundle},
 		{step: StepLock, args: denoInstallArgs(denoConfig, denoLock, denoEntrypoints(fsys, m), "--frozen")},
 		{step: StepFormat, args: []string{"fmt", "--check"}},
-		{step: StepLint, args: []string{"lint"}},
+		{step: StepLint, args: []string{"lint", denoLintInclude(fsys)}},
 		{step: StepTypes, args: []string{"check", "--frozen", lock}},
 		{step: StepTests, args: []string{"test", "--no-prompt", "--frozen", "--cached-only", lock, "--allow-read=" + denoList([]string{dir})}},
 	}
@@ -184,6 +184,21 @@ func (d *Deno) CheckPlan(fsys fs.FS, dir string, m Manifest) []checkCommand {
 		plan = append(plan, checkCommand{step: StepHealth})
 	}
 	return plan
+}
+
+// denoLintInclude adds no-console to the rules of the config of the bundle. The flag replaces the include list of the config, so it holds that list too.
+func denoLintInclude(fsys fs.FS) string {
+	var c struct {
+		Lint struct {
+			Rules struct {
+				Include []string `json:"include"`
+			} `json:"rules"`
+		} `json:"lint"`
+	}
+	if raw, err := fs.ReadFile(fsys, denoConfig); err == nil {
+		_ = json.Unmarshal(raw, &c) // the bundle step names a config that is not valid
+	}
+	return "--rules-include=" + strings.Join(append(c.Lint.Rules.Include, "no-console"), ",")
 }
 
 // FixPlan formats the code and builds the page.
@@ -395,7 +410,7 @@ func denoConfigLines(fsys fs.FS, _ string, m Manifest) []string {
 	}
 	off("strict", c.CompilerOptions.Strict)
 	off("noImplicitAny", c.CompilerOptions.NoImplicitAny)
-	for _, rule := range append([]string{"no-explicit-any"}, denoExplicitRules...) {
+	for _, rule := range append([]string{"no-explicit-any", "no-console"}, denoExplicitRules...) {
 		if slices.Contains(c.Lint.Rules.Exclude, rule) {
 			add(`"lint.rules.exclude" must not name ` + rule)
 		}

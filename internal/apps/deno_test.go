@@ -39,13 +39,13 @@ if [ "$1" = install ] && [ -e "$d/fail" ]; then echo "fake deno: failed on purpo
 case "$*" in
 "install "*) step=lock ;;
 "fmt --check") step=format ;;
-lint) step=lint ;;
+"lint "*) step=lint ;;
 "check "*) step=types ;;
 "test "*) step=tests ;;
 "bundle "*) step=page ;;
 *) step="" ;;
 esac
-if [ -n "$step" ] && [ "$(cat tests/FAKE_FAIL 2>/dev/null)" = "$step" ]; then echo "fake deno: $step failed on purpose" >&2; exit 1; fi
+if [ -n "$step" ] && [ "$(cat tests/FAKE_FAIL 2>/dev/null)" = "$step" ]; then cat tests/FAKE_OUTPUT >&2 2>/dev/null; echo "fake deno: $step failed on purpose" >&2; exit 1; fi
 if [ "$1" = bundle ]; then
 	out=""
 	for a in "$@"; do

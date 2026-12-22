@@ -1,5 +1,13 @@
 import { deepStrictEqual as equal, ok, throws } from "node:assert";
-import { Database, JsonLog, Migrator, Router, Settings, viewer } from "../deno/mod.ts";
+import {
+  AppServer,
+  Database,
+  JsonLog,
+  Migrator,
+  Router,
+  Settings,
+  viewer,
+} from "../deno/mod.ts";
 
 const env: Record<string, string> = {
   TREBI_APP_DATA: "/d",
@@ -62,16 +70,90 @@ Deno.test("Database sets the pragmas", () => {
   Deno.removeSync(root, { recursive: true });
 });
 
-Deno.test("JsonLog writes JSON lines and cuts an activity", () => {
+Deno.test("JsonLog writes a line, hides a secret, and cuts an activity", () => {
   const lines: string[] = [];
   const log = new JsonLog({ write: (line) => lines.push(line) });
-  log.info("hello", { n: 1 });
-  log.error("bad");
+  log.info("order.add", { msg: "added", n: 1, auth: { Token: "t" } });
+  log.debug("order.read");
+  log.error("order.fail", { error: new Error("bad"), password: "p" });
   log.activity("é".repeat(201));
-  const [info, error, activity] = lines.map((line) => JSON.parse(line));
-  equal([info.level, info.message, info.n], ["INFO", "hello", 1]);
-  equal(error.level, "ERROR");
+  const [info, error, activity, ...rest] = lines.map((line) =>
+    JSON.parse(line)
+  );
+  equal(
+    [info.level, info.event, info.msg, info.n, info.auth, info.trace],
+    ["info", "order.add", "added", 1, { Token: "‹hidden›" }, undefined],
+  );
+  equal(
+    [error.level, error.err, error.password],
+    ["error", "Error: bad", "‹hidden›"],
+  );
+  ok(error.stack.includes("Error: bad"));
   equal(activity, { activity: "é".repeat(200) });
+  equal(rest, []);
+});
+
+Deno.test("AppServer gives each request its trace and one request line", async () => {
+  const lines: Record<string, unknown>[] = [];
+  const log = new JsonLog({ write: (line) => lines.push(JSON.parse(line)) });
+  const deep = async (path: string) => {
+    // The first request waits for the second.
+    await new Promise((done) => setTimeout(done, path === "/a" ? 40 : 1));
+    log.debug("deep.step", { path });
+    log.info("deep.done", { path });
+  };
+  const router = new Router().route(
+    { method: "GET", path: "/items/:id", id: "get_item", title: "Get" },
+    () => new Response("ok"),
+  );
+  const server = new AppServer(
+    { ...read, base: "/apps/shop/" },
+    async (req, path) => {
+      if (path === "/boom") throw new Error("boom");
+      await deep(path);
+      return await router.handle(req, path) ?? new Response("ok");
+    },
+    log,
+    "/healthz",
+    router,
+  ).serve();
+  const { port } = server.addr as Deno.NetAddr;
+  const get = async (path: string, headers: Record<string, string>) => {
+    const res = await fetch(`http://127.0.0.1:${port}/apps/shop${path}`, {
+      headers,
+    });
+    await res.text();
+    return res.status;
+  };
+  equal(
+    await Promise.all([
+      get("/a", { "X-Trebi-Trace": "tr_a" }),
+      get("/b", { "X-Trebi-Trace": "tr_b", "X-Trebi-Detail": "1" }),
+    ]),
+    [200, 200],
+  );
+  equal(await get("/items/rec_01jabcdefg", {}), 200);
+  equal(await get("/boom", { "X-Trebi-Trace": "tr_c" }), 500);
+  equal(await get("/x/42", {}), 200);
+  await server.shutdown();
+
+  const of = (event: string) => lines.filter((line) => line.event === event);
+  equal(
+    of("deep.done").slice(0, 2).map((l) => [l.path, l.trace]),
+    [["/b", "tr_b"], ["/a", "tr_a"]],
+  );
+  equal(of("deep.step").map((l) => l.path), ["/b"]);
+  equal(
+    of("request").map((l) => [l.level, l.route, l.status, l.trace]),
+    [
+      ["info", "/b", 200, "tr_b"],
+      ["info", "/a", 200, "tr_a"],
+      ["info", "/items/:id", 200, undefined],
+      ["error", "/boom", 500, "tr_c"],
+      ["info", "/x/:id", 200, undefined],
+    ],
+  );
+  ok(String(of("request")[3]!.stack).includes("Error: boom"));
 });
 
 Deno.test("AppServer serves under the Trebi permissions", async () => {

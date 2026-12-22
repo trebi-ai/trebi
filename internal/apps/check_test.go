@@ -30,7 +30,7 @@ var checkArgv = [][]string{
 	{"lock", "--check"},
 	{"sync", "--frozen"},
 	{"run", "--frozen", "ruff", "format", "--check"},
-	{"run", "--frozen", "ruff", "check"},
+	{"run", "--frozen", "ruff", "check", "--extend-select", "T20"},
 	{"run", "--frozen", "ty", "check"},
 	{"run", "--frozen", "pytest", "-q"},
 }
@@ -638,7 +638,7 @@ func TestDenoCheckPlan(t *testing.T) {
 	const (
 		bundle  = "bundle"
 		lock    = "lock install --frozen --config=deno.json --lock=deno.lock --entrypoint src/cli.ts "
-		rules   = "format fmt --check;lint lint;types check --frozen --lock=deno.lock;tests test --no-prompt --frozen --cached-only --lock=deno.lock --allow-read=/b"
+		rules   = "format fmt --check;lint lint --rules-include=no-console;types check --frozen --lock=deno.lock;tests test --no-prompt --frozen --cached-only --lock=deno.lock --allow-read=/b"
 		page    = "page bundle --frozen --lock=deno.lock --platform browser --minify web/src/main.ts =web/app.js"
 		health  = "health"
 		service = "src/server.ts "
@@ -750,6 +750,7 @@ func TestBundleStepDeno(t *testing.T) {
 		{"pyproject.toml", with(mapFS(denoFiles()), "pyproject.toml", ""), "pyproject.toml: is not admitted; deno.json holds"},
 		{"strict false", config(strings.Replace(denoCheckConfig, `"strict":true`, `"strict":false`, 1)), `"compilerOptions.strict" must not be false`},
 		{"an excluded rule", config(strings.Replace(denoCheckConfig, `"include"`, `"exclude":["no-explicit-any"],"include"`, 1)), "must not name no-explicit-any"},
+		{"no-console off", config(strings.Replace(denoCheckConfig, `"include"`, `"exclude":["no-console"],"include"`, 1)), "must not name no-console"},
 		{"a missing rule", config(strings.Replace(denoCheckConfig, `"explicit-function-return-type",`, "", 1)), "must name explicit-function-return-type"},
 		{"a migration gap", with(mapFS(denoFiles()), "migrations/002_b.sql", ""), "migrations/002_b.sql: its number is not 001"},
 	} {
@@ -785,6 +786,28 @@ func TestCheckerFix(t *testing.T) {
 		"deno bundle --frozen --lock=deno.lock --platform browser --minify -o web/app.js web/src/main.ts fail"}
 	if !slices.Equal(got, wantFix) || len(d.all(t)) != 4 {
 		t.Fatalf("the fix of Deno: %q %q", got, d.all(t))
+	}
+}
+
+// TestCheckNoConsole proves that each runtime refuses print and console on the command line, and says what to use.
+func TestCheckNoConsole(t *testing.T) {
+	uv, _ := newChecker(t, CheckOptions{})
+	deno, _ := newDenoChecker(t)
+	for _, tc := range []struct {
+		c            *Checker
+		name, raw    string
+		files        map[string]string
+		output, args string
+	}{
+		{uv, "designs", designsManifest, checkFiles(), "T201 `print` found", "--extend-select T20"},
+		{deno, shopName, denoCheckManifest, denoFiles(), "error[no-console]", "--rules-include=explicit-function-return-type,explicit-module-boundary-types,no-console"},
+	} {
+		files := withFile(withFile(tc.files, "tests/FAKE_FAIL", "lint\n"), "tests/FAKE_OUTPUT", tc.output+"\n")
+		report, _ := tc.c.Check(context.Background(), writeBundle(t, files), tc.name, mustManifest(t, tc.raw), CheckRun{})
+		failed, ok := report.Failed()
+		if !ok || failed.Step != StepLint || !strings.HasSuffix(failed.Command, tc.args) || !strings.HasPrefix(failed.Output, useLog+"\n") {
+			t.Errorf("%s:\n%s", tc.name, reportText(report))
+		}
 	}
 }
 

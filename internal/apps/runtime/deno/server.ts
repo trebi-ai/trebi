@@ -22,12 +22,14 @@ export class AppServer {
     const server = Deno.serve({
       hostname: "127.0.0.1",
       port: this.settings.port,
-      onListen: ({ port }) => this.log.info("listening", { port }),
-      onError: (error) => {
-        this.log.error("request failed", { error: String(error) });
-        return Response.json({ error: "internal error" }, { status: 500 });
-      },
-    }, (req) => this.answer(req));
+      onListen: ({ port }) => this.log.info("server.listen", { port }),
+    }, (req) => this.log.inRequest(req, () => this.logged(req)));
+    addEventListener("error", (event) => {
+      this.log.error("error.uncaught", { error: event.error });
+    });
+    addEventListener("unhandledrejection", (event) => {
+      this.log.error("error.uncaught", { error: event.reason });
+    });
     Deno.addSignalListener("SIGTERM", () => {
       // An open stream must not hold the stop.
       setTimeout(() => Deno.exit(0), 2000);
@@ -36,13 +38,41 @@ export class AppServer {
     return server;
   }
 
-  private answer(req: Request): Response | Promise<Response> {
-    const base = this.settings.base.replace(/\/$/, "");
+  /** Answers, then writes the request line. */
+  private async logged(req: Request): Promise<Response> {
+    const start = performance.now();
     const { pathname } = new URL(req.url);
-    if (!pathname.startsWith(base + "/")) {
-      return Response.json({ error: "not found" }, { status: 404 });
+    const base = this.settings.base.replace(/\/$/, "");
+    const path = pathname.startsWith(base + "/")
+      ? pathname.slice(base.length)
+      : undefined;
+    let response: Response;
+    let fault: unknown;
+    try {
+      response = path === undefined
+        ? Response.json({ error: "not found" }, { status: 404 })
+        : await this.answer(req, path);
+    } catch (error) {
+      fault = error;
+      response = Response.json({ error: "internal error" }, { status: 500 });
     }
-    const path = pathname.slice(base.length);
+    const { status } = response;
+    this.log[status >= 500 ? "error" : "info"]("request", {
+      method: req.method,
+      route: this.router?.pattern(req.method, path ?? pathname) ??
+        // A part with a digit that is long, or only digits, is an id.
+        (path ?? pathname).replace(
+          /\/(\d+|(?=[^/]*\d)[\w-]{8,})(?=\/|$)/g,
+          "/:id",
+        ),
+      status,
+      ms: Math.round(performance.now() - start),
+      ...(fault === undefined ? {} : { error: fault }),
+    });
+    return response;
+  }
+
+  private answer(req: Request, path: string): Response | Promise<Response> {
     if (path === this.health) return Response.json({ ok: true });
     // The app address never forwards _trebi/, so only Trebi asks this path.
     if (this.router && path === "/_trebi/operations") {

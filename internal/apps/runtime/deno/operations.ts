@@ -85,6 +85,13 @@ export class Router {
     return undefined;
   }
 
+  /** The path of the route of the method and the path, as route() got it. */
+  pattern(method: string, path: string): string | undefined {
+    return this.routes.find((r) =>
+      r.spec.method === method && r.pattern.test({ pathname: path })
+    )?.spec.path;
+  }
+
   operations(): OperationsDoc {
     const doc: OperationsDoc = { openapi: "3.1.0", paths: {} };
     for (const { spec } of this.routes) {
