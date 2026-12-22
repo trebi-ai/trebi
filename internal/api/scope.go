@@ -376,6 +376,11 @@ func (s *Server) personConversation(w http.ResponseWriter, r *http.Request, pers
 	if s.convErr(w, err, "conversation not found") {
 		return false
 	}
+	return s.personReads(w, r, person, c)
+}
+
+// personReads writes 404 when the person may not see the thread.
+func (s *Server) personReads(w http.ResponseWriter, r *http.Request, person string, c *conversations.Conversation) bool {
 	v, ok := s.viewFor(w, r)
 	if !ok {
 		return false

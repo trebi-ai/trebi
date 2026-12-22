@@ -2234,6 +2234,11 @@ func TestAppChatsRoutes(t *testing.T) {
 			t.Errorf("run %s %s: %d %v, want %d", c.method, c.url, code, body, c.want)
 		}
 	}
+	// A pointer writes the recap of a thread into a room. An agent run cannot set one, and a job run cannot read an app chat.
+	if code, body := doScoped(t, http.MethodPut, r.base+"/v1/channel-pointers/whatsapp/11@lid", r.run(t, "ops/report", "job", "some-job"),
+		map[string]any{"workspace": r.wsID, "conversation_id": convs[1]}); code != http.StatusNotFound {
+		t.Errorf("a job run points a room at an app chat: %d %v", code, body)
+	}
 
 	del := base + "/" + thread + r.q()
 	if code, body, _ := doJSON(t, http.MethodDelete, del, nil); code == http.StatusNoContent {

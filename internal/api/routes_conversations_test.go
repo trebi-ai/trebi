@@ -342,4 +342,20 @@ func TestConversationsOfPerson(t *testing.T) {
 	}); code != http.StatusNotFound {
 		t.Errorf("start with a hidden agent %d %v", code, m)
 	}
+	// A run gets the recap of its thread, and a channel pointer writes it into a room.
+	for _, tc := range []struct {
+		thread string
+		want   int
+	}{{hidden, http.StatusNotFound}, {mine, http.StatusOK}} {
+		if code, m := r.as(t, phoneOf("Emma"), http.MethodPost, "/v1/runs", map[string]any{
+			"workspace": r.ws, "job": "ops", "kind": "agent", "conversation_id": tc.thread, "dry_run": true,
+		}); code != tc.want {
+			t.Errorf("run in thread: %d %v, want %d", code, m, tc.want)
+		}
+		if code, m := r.as(t, phoneOf("Emma"), http.MethodPut, "/v1/channel-pointers/whatsapp/11@lid", map[string]any{
+			"workspace": r.ws, "conversation_id": tc.thread,
+		}); code != tc.want {
+			t.Errorf("point a room at a thread: %d %v, want %d", code, m, tc.want)
+		}
+	}
 }

@@ -294,6 +294,16 @@ func (s *Server) requireConversationCovered(w http.ResponseWriter, r *http.Reque
 	return s.requireCovered(w, r, c.Workspace, c.AudienceID, "", "conversation")
 }
 
+// requireThreadUse guards a call that names a thread in its body and gets its
+// recap. A phone needs the thread in the view of its person. A run needs the
+// gate of an app chat.
+func (s *Server) requireThreadUse(w http.ResponseWriter, r *http.Request, c *conversations.Conversation) bool {
+	if person, ok := personOf(r); ok && !s.personReads(w, r, person, c) {
+		return false
+	}
+	return c.OriginChannel != conversations.ChannelApp || s.requireConversationCovered(w, r, c)
+}
+
 // conversationOwned rejects an agent caller on a conversation it does not
 // operate, and an assistant caller on another workspace. It reports true
 // when the handler may go on.
@@ -375,6 +385,10 @@ func (s *Server) handlePointerPut(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.ConversationID == "" {
 		writeErr(w, http.StatusBadRequest, "validation", "conversation_id is required")
+		return
+	}
+	c, err := s.conv.Get(r.Context(), body.ConversationID)
+	if s.convErr(w, err, "conversation not found") || !s.requireThreadUse(w, r, c) {
 		return
 	}
 	p, err := s.conv.PutPointer(r.Context(), body.Workspace, conversations.Address{

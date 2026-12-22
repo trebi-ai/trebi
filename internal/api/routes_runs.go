@@ -22,7 +22,6 @@ import (
 	"github.com/trebi-ai/trebi/internal/agentcli"
 	"github.com/trebi-ai/trebi/internal/chains"
 	"github.com/trebi-ai/trebi/internal/config"
-	"github.com/trebi-ai/trebi/internal/conversations"
 	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/job"
@@ -604,9 +603,8 @@ func launchOpts(body runCreateRequest, reason runs.RunReason, rt pauses.Route, p
 	return lopts
 }
 
-// bindConversation gives the run the lane key of its conversation. A caller
-// that may not read the chat of an app cannot start a run in it: the run gets
-// the recap of the chat.
+// bindConversation gives the run the lane key of its conversation. The run gets
+// the recap of the thread, so requireThreadUse guards it.
 func (s *Server) bindConversation(w http.ResponseWriter, r *http.Request, body *runCreateRequest) bool {
 	if body.ConversationID == "" || s.conv == nil {
 		return true
@@ -616,7 +614,7 @@ func (s *Server) bindConversation(w http.ResponseWriter, r *http.Request, body *
 		writeErr(w, http.StatusNotFound, "not_found", "conversation not found")
 		return false
 	}
-	if conv.OriginChannel == conversations.ChannelApp && !s.requireConversationCovered(w, r, conv) {
+	if !s.requireThreadUse(w, r, conv) {
 		return false
 	}
 	body.conversationKey = conv.Key
