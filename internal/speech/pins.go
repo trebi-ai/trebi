@@ -7,12 +7,12 @@ import (
 )
 
 // programDigests holds the SHA-256 of each program archive of the release
-// speech-1. A platform with an empty digest has no speech.
+// speech-1. A platform with no digest has no speech.
 var programDigests = map[atb.Platform]string{ //nolint:gochecknoglobals // pinned release facts
-	"darwin-arm64": "",
-	"darwin-amd64": "",
-	"linux-amd64":  "",
-	"linux-arm64":  "",
+	"darwin-arm64": "20a95917b082f00ce10ec1931ad46bd021984d1baba91e12969ed99dde7570cb",
+	"darwin-amd64": "83b6a093209349f77544e25761dd9fe4d1bf9b4990a886203c6c555aefdd95b2",
+	"linux-amd64":  "6d5310a03dc39457c4c1208c5eb6e3d1327902437d08263d44caf7a706cb194c",
+	"linux-arm64":  "0793bc1a56352f1365eaf745fc3c5aaeffc3a52f27dcece5e635d44b697b13fe",
 }
 
 const (

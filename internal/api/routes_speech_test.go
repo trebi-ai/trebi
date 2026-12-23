@@ -130,7 +130,9 @@ func TestSpeech_Member(t *testing.T) {
 
 func TestHealth_SpeechFeature(t *testing.T) {
 	with, _ := startSpeechRig(t, "", false)
-	without := startViewRig(t)
+	without := &viewRig{}
+	none := speech.New(speechProgram(""), t.TempDir(), speech.Pins{Platform: "test-arm64"})
+	without.Server, without.base = startTestServerSeeded(t, api.Options{Speech: none}, func(st *store.Store) { without.st = st })
 	for name, tc := range map[string]struct {
 		r    *viewRig
 		want bool
