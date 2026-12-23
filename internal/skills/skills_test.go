@@ -76,7 +76,7 @@ func TestSkillCRUDAndProjection(t *testing.T) {
 }
 
 // fakeSkillsPlacer keeps the links of each skill by name. harnesses is the
-// list of SkillHarnesses, and harnessesErr makes that call fail.
+// installed harnesses of SkillHarnesses, and harnessesErr makes that call fail.
 type fakeSkillsPlacer struct {
 	placed       map[string][]tbh.ID
 	harnesses    []tbh.ID
@@ -107,8 +107,12 @@ func (p *fakeSkillsPlacer) SkillPlacement(_ context.Context, name string) (map[t
 	return out, nil
 }
 
-func (p *fakeSkillsPlacer) SkillHarnesses(context.Context) ([]tbh.ID, error) {
-	return p.harnesses, p.harnessesErr
+func (p *fakeSkillsPlacer) SkillHarnesses(context.Context) (map[tbh.ID]bool, error) {
+	out := map[tbh.ID]bool{}
+	for _, h := range p.harnesses {
+		out[h] = true
+	}
+	return out, p.harnessesErr
 }
 
 type fakeToolbedSource struct{ list []skills.ExternalSkill }

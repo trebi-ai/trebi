@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -52,8 +53,8 @@ type Placer interface {
 	PlaceSkill(ctx context.Context, name, dir string, harnesses []tbh.ID) error
 	UnplaceSkill(ctx context.Context, name string) error
 	SkillPlacement(ctx context.Context, name string) (map[tbh.ID]bool, error)
-	// SkillHarnesses gives each harness that reads a skill folder.
-	SkillHarnesses(ctx context.Context) ([]tbh.ID, error)
+	// SkillHarnesses gives each harness that reads a skill folder. The value is true when the harness is installed.
+	SkillHarnesses(ctx context.Context) (map[tbh.ID]bool, error)
 }
 
 // ExternalSkill is one skill that toolbed keeps outside the Trebi layer.
@@ -157,6 +158,9 @@ var ErrToolbed = errors.New("Change this skill in your toolbed file or with the 
 
 // ErrToolsNotReady is a harness placement request with no toolbed seam wired.
 var ErrToolsNotReady = errors.New("tools are not ready")
+
+// ErrHarnessAbsent refuses a switch to on for a harness that is not installed. The text is a part of the reply.
+var ErrHarnessAbsent = errors.New("is not on this machine")
 
 // A skill name is one directory name under a skills folder.
 var nameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
@@ -408,6 +412,9 @@ func (s *Service) Update(ctx context.Context, r Ref, skillMD, ifMatch string, ha
 	}
 	if harnesses != nil && cur.ArchivedAt != "" {
 		return nil, fmt.Errorf("%w: unarchive it to change the harness links", ErrArchived)
+	}
+	if err := s.requireInstalled(ctx, harnesses); err != nil {
+		return nil, err
 	}
 	if skillMD != "" {
 		old, _ := os.ReadFile(filepath.Join(cur.Path, "SKILL.md"))
@@ -1482,7 +1489,7 @@ func (s *Service) placementState(ctx context.Context, name string) map[string]bo
 	ids, placed := tbh.IDs(), map[tbh.ID]bool{}
 	if s.placer != nil {
 		if list, err := s.placer.SkillHarnesses(ctx); err == nil {
-			ids = list
+			ids = slices.Collect(maps.Keys(list))
 		}
 		if p, err := s.placer.SkillPlacement(ctx, name); err == nil {
 			placed = p
@@ -1496,6 +1503,24 @@ func (s *Service) placementState(ctx context.Context, name string) map[string]bo
 		out[string(id)] = on
 	}
 	return out
+}
+
+// requireInstalled refuses a change that turns on a harness that is not installed.
+func (s *Service) requireInstalled(ctx context.Context, change map[string]bool) error {
+	if len(change) == 0 || s.placer == nil {
+		return nil
+	}
+	installed, err := s.placer.SkillHarnesses(ctx)
+	if err != nil {
+		return err
+	}
+	for _, id := range tbh.IDs() {
+		if on, listed := installed[id]; listed && !on && change[string(id)] {
+			label := harness.Label(string(id))
+			return fmt.Errorf("%s %w. Install %s first.", label, ErrHarnessAbsent, label) //nolint:staticcheck // exact product copy
+		}
+	}
+	return nil
 }
 
 // upsertManaged writes the index row of a managed skill and emits topic. prov is its provenance, and sourceKind with source say who holds it.

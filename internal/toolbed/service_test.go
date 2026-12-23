@@ -1212,7 +1212,7 @@ func TestPlaceSkillWritesTrebiLayer(t *testing.T) {
 }
 
 // TestSkillHarnessesHasSkillFolder: SkillHarnesses gives only the harnesses
-// that read a skill folder that toolbed can write, in the order of the list.
+// that read a skill folder that toolbed can write.
 // The harness package of agent-toolbed has no input for test folders, so the
 // test uses the folders of agent-wire. A bed that does not open gives its
 // error.
@@ -1226,8 +1226,8 @@ func TestSkillHarnessesHasSkillFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	// claude-desktop reads no skill folder. The only folder of cursor is for the vendor.
-	want := []tbh.ID{tbh.Claude, tbh.Codex, tbh.OpenCode, tbh.OMP, tbh.Grok, tbh.Pi}
-	if !slices.Equal(got, want) {
+	want := map[tbh.ID]bool{tbh.Claude: false, tbh.Codex: false, tbh.OpenCode: false, tbh.OMP: false, tbh.Grok: false, tbh.Pi: false}
+	if !maps.Equal(got, want) {
 		t.Fatalf("SkillHarnesses = %v, want %v", got, want)
 	}
 	if len(f.bed.opens) != 1 {
