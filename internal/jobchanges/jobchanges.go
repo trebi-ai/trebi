@@ -160,13 +160,13 @@ type RecordOpts struct {
 	BeforeHash, AfterHash         string
 }
 
-// ListOpts filters the changes of a workspace or of one job. An empty Status
-// keeps the open changes; "all" keeps each one.
+// ListOpts lists the changes of one job. An empty Status keeps the open
+// changes; "all" keeps each one.
 type ListOpts struct {
-	WorkspaceID, JobID string
-	Status             Status
-	Limit              int
-	Cursor             string
+	JobID  string
+	Status Status
+	Limit  int
+	Cursor string
 }
 
 // Decision is who keeps or undoes a change.
@@ -243,14 +243,11 @@ func (s *Service) Record(ctx context.Context, o RecordOpts) (Change, error) {
 	return c, nil
 }
 
-// List gives the changes of a workspace or of one job, newest first. The
+// List gives the changes of a job, newest first. The
 // cursor is the id of the last change of a page; a cursor that is no change
 // gives ErrBadCursor.
 func (s *Service) List(ctx context.Context, o ListOpts) ([]Change, string, error) {
 	where, args := []string{"1=1"}, []any{}
-	if o.WorkspaceID != "" {
-		where, args = append(where, "workspace_id=?"), append(args, o.WorkspaceID)
-	}
 	if o.JobID != "" {
 		where, args = append(where, "job_id=?"), append(args, o.JobID)
 	}
@@ -525,7 +522,7 @@ func (s *Service) openAfter(ctx context.Context, c Change) ([]string, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []string
+	out := []string{}
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {

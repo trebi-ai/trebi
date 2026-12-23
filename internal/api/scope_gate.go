@@ -34,11 +34,14 @@ func newScopeGate(mux *http.ServeMux) *scopeGate {
 		"POST /v1/jobs/{name}/unarchive": true,
 		"POST /v1/jobs/{name}/validate":  true,
 		"POST /v1/jobs/validate":         true,
-		// The step handlers limit an agent run to a job of its agent.
+		// The step handlers limit an agent run to a job of its agent. The change handlers refuse a run
+		// token that keeps a change, and limit an undo to the agent that made the change.
 		"POST /v1/jobs/{name}/steps":                      true,
 		"PATCH /v1/jobs/{name}/steps/{id}":                true,
 		"DELETE /v1/jobs/{name}/steps/{id}":               true,
 		"POST /v1/jobs/{name}/steps/{id}/move":            true,
+		"POST /v1/jobs/{name}/changes/{id}/keep":          true,
+		"POST /v1/jobs/{name}/changes/{id}/undo":          true,
 		"PUT /v1/workspaces/{id}/files/{path...}":         true,
 		"DELETE /v1/workspaces/{id}/files/{path...}":      true,
 		"POST /v1/workspaces/{id}/uploads":                true,
@@ -212,7 +215,8 @@ func agentOwnMarkdown(path, agent string) bool {
 
 // allowedJobSubtreeMutation permits the owned-job routes whose handlers
 // check ownership: the job itself, memory, files, folders, validate, run,
-// pause, unpause, archive, unarchive, and steps.
+// pause, unpause, archive, unarchive, steps, and changes. The change handlers
+// refuse a run that may not keep or undo the change.
 func allowedJobSubtreeMutation(path string) bool {
 	parts := strings.Split(strings.Trim(strings.TrimPrefix(path, "/v1/jobs/"), "/"), "/")
 	// <owner>/<job>[/<action>/...]
@@ -223,7 +227,7 @@ func allowedJobSubtreeMutation(path string) bool {
 		return true
 	}
 	switch parts[2] {
-	case "memory", "files", "folders", "validate", "run", "pause", "unpause", "archive", "unarchive", "steps":
+	case "memory", "files", "folders", "validate", "run", "pause", "unpause", "archive", "unarchive", "steps", "changes":
 		return true
 	}
 	return false

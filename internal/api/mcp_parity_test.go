@@ -300,6 +300,7 @@ func mcpTestMux() *http.ServeMux {
 	s.routeMobile(mux)
 	s.routeQueue(mux)
 	s.routeProposals(mux)
+	s.routeJobChanges(mux)
 	s.routeRequests(mux)
 	s.routeRuns(mux)
 	s.routeSettings(mux)
@@ -334,7 +335,7 @@ var knownFields = []tools.DocField{ //nolint:gochecknoglobals // static probe li
 	{Name: "channel_type", Type: "string"}, {Name: "channel_ref", Type: "string"},
 	{Name: "content", Type: "string"}, {Name: "force", Type: "boolean"}, {Name: "at", Type: "string"},
 	{Name: "text", Type: "string"}, {Name: "body", Type: "string"}, {Name: "entry_id", Type: "string"},
-	{Name: "status", Type: "string"}, {Name: "note", Type: "string"},
+	{Name: "status", Type: "string"}, {Name: "note", Type: "string"}, {Name: "change", Type: "string"},
 	{Name: "owner", Type: "string"}, {Name: "effective_for", Type: "string"}, {Name: "to_scope", Type: "string"},
 	{Name: "to_owner", Type: "string"}, {Name: "to_workspace", Type: "string"}, {Name: "replace", Type: "boolean"},
 	{Name: "step", Type: "string"}, {Name: "set", Type: "object"}, {Name: "after", Type: "string"},

@@ -175,11 +175,11 @@ func TestListPages(t *testing.T) {
 	first := f.record(t, changedMD, "upload")
 	second := f.record(t, strings.Replace(changedMD, "rclone copy", "rclone sync", 1), "upload")
 	third := f.record(t, strings.Replace(changedMD, "rclone copy", "rclone move", 1), "upload")
-	page, next, err := f.svc.List(ctx, jobchanges.ListOpts{WorkspaceID: "ws1", Limit: 2})
+	page, next, err := f.svc.List(ctx, jobchanges.ListOpts{JobID: "job_1", Limit: 2})
 	if err != nil || len(page) != 2 || page[0].ID != third.ID || page[1].ID != second.ID || next != second.ID {
 		t.Fatalf("page 1: %v %s %+v", err, next, page)
 	}
-	if page, next, err = f.svc.List(ctx, jobchanges.ListOpts{WorkspaceID: "ws1", Limit: 2, Cursor: next}); err != nil ||
+	if page, next, err = f.svc.List(ctx, jobchanges.ListOpts{JobID: "job_1", Limit: 2, Cursor: next}); err != nil ||
 		len(page) != 1 || page[0].ID != first.ID || next != "" {
 		t.Fatalf("page 2: %v %s %+v", err, next, page)
 	}
@@ -421,7 +421,7 @@ func TestPrune(t *testing.T) {
 	if n, err := f.svc.Prune(ctx, time.Now().Add(time.Hour)); err != nil || n != 2 {
 		t.Fatalf("a cutoff after the decisions: %d %v, want 2", n, err)
 	}
-	if list, _, err := f.svc.List(ctx, jobchanges.ListOpts{WorkspaceID: "ws1", Status: "all"}); err != nil || len(list) != 1 || list[0].ID != open.ID {
+	if list, _, err := f.svc.List(ctx, jobchanges.ListOpts{JobID: "job_1", Status: "all"}); err != nil || len(list) != 1 || list[0].ID != open.ID {
 		t.Fatalf("after the prune: %v %+v", err, list)
 	}
 }

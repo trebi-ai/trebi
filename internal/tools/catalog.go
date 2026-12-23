@@ -1654,6 +1654,38 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 					}
 					return request.BuildJobStepMove(name, ws, step, pos, o), nil
 				}),
+			"step_changes": func() Action {
+				e := multiAct(Input{"name": "nightly-sync"}, func(in Input) (request.HTTPRequest, error) {
+					v, err := in.head("name", "workspace", "change", "status", "cursor")
+					if err != nil {
+						return request.HTTPRequest{}, err
+					}
+					limit, _, err := in.num("limit")
+					if err != nil {
+						return request.HTTPRequest{}, err
+					}
+					if v[2] != "" {
+						return mcpGet(request.BuildJobChangeGetPath(v[0], v[1], v[2])), nil
+					}
+					return mcpGet(request.BuildJobChangesPath(v[0], v[1], v[3], v[4], limit)), nil
+				}, "GET /v1/jobs/{name}/changes", "GET /v1/jobs/{name}/changes/{id}")
+				e.Samples = []Input{{"name": "nightly-sync", "change": "latest"}}
+				return e
+			}(),
+			"step_keep": act("POST /v1/jobs/{name}/changes/{id}/keep", Input{"name": "nightly-sync", "change": "latest"}, func(in Input) (request.HTTPRequest, error) {
+				v, err := in.head("name", "workspace", "change")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return request.BuildJobChangeKeep(v[0], v[1], v[2]), nil
+			}),
+			"step_undo": act("POST /v1/jobs/{name}/changes/{id}/undo", Input{"name": "nightly-sync", "change": "latest"}, func(in Input) (request.HTTPRequest, error) {
+				v, err := in.head("name", "workspace", "change")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return request.BuildJobChangeUndo(v[0], v[1], v[2]), nil
+			}),
 			"pause":     act("POST /v1/jobs/{name}/pause", Input{"name": "nightly-sync"}, jobPauseAction(true)),
 			"unpause":   act("POST /v1/jobs/{name}/unpause", Input{"name": "nightly-sync"}, jobPauseAction(false)),
 			"archive":   act("POST /v1/jobs/{name}/archive", Input{"name": "nightly-sync"}, jobArchiveAction(true)),
