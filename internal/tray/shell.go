@@ -22,7 +22,7 @@ const (
 
 // Shell starts the window helper inside the app bundle.
 type Shell struct {
-	app string // …/Trebi.app/Contents/Helpers/TrebiShell.app; "" when absent
+	app string // …/Trebi.app/Contents/Helpers/Trebi.app; "" when absent
 }
 
 // NewShell finds the helper in the bundle that holds exe.
@@ -34,11 +34,12 @@ func NewShell(exe string) Shell {
 	if bundle == "" {
 		return Shell{}
 	}
-	app := filepath.Join(bundle, "Contents", "Helpers", "TrebiShell.app")
-	if st, err := os.Stat(app); err != nil || !st.IsDir() {
+	// The bundle puts only the window shell in Helpers, so its name is free.
+	apps, err := filepath.Glob(filepath.Join(bundle, "Contents", "Helpers", "*.app"))
+	if err != nil || len(apps) == 0 {
 		return Shell{}
 	}
-	return Shell{app: app}
+	return Shell{app: apps[0]}
 }
 
 func (s Shell) Available() bool { return s.app != "" }

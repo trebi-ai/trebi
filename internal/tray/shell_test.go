@@ -70,7 +70,7 @@ func TestNewShell(t *testing.T) {
 	if NewShell(exe).Available() {
 		t.Fatal("shell found in a bundle with no helper")
 	}
-	if err := os.MkdirAll(filepath.Join(dir, "Trebi.app", "Contents", "Helpers", "TrebiShell.app"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, "Trebi.app", "Contents", "Helpers", "Trebi.app"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if !NewShell(exe).Available() {
