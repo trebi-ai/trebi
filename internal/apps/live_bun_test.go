@@ -225,7 +225,7 @@ func TestLiveBunScaffoldPassesCheck(t *testing.T) {
 			if err != nil || !report.Passed {
 				t.Fatalf("the live check of the scaffold:\n%v\n%s", err, reportText(report))
 			}
-			want := []string{"bundle pass", "lock pass", "format pass", "lint pass", "types pass", "tests pass"}
+			want := []string{"bundle pass", "lock pass", "packages pass", "format pass", "lint pass", "types pass", "tests pass"}
 			if service {
 				want = append(want, "page pass", "health pass")
 			}
