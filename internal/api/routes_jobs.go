@@ -141,6 +141,7 @@ func (s *Server) handleJobsList(w http.ResponseWriter, r *http.Request) {
 		var parsed *job.Job
 		if j, err := s.ws.Load(r.Context(), row); err == nil {
 			parsed = j
+			item["runtime"] = j.Runtime
 			item["description"] = j.Description
 			item["link"], item["template"], item["unlinked_from"] = linkState(j), j.Link.View(), j.UnlinkedFrom
 		}
@@ -279,7 +280,15 @@ func (s *Server) handleJobGet(w http.ResponseWriter, r *http.Request) {
 		handoff.Setting = j.Team.Handoff
 	}
 	sends, _ := s.connectors.SendPaths(r.Context(), row.WorkspaceID, kit, j)
+	steps := []job.StepView{}
+	if j.IsSteps() {
+		steps = j.StepViews()
+		s.fillJobAgents(r.Context(), row.WorkspaceID, row.Name, steps)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
+		"runtime":         j.Runtime,
+		"on_fail":         j.OnFail,
+		"steps":           steps,
 		"sends":           orEmpty(sends),
 		"archived_skills": s.archivedSkillNotes(r.Context(), skills.RunScope{WorkspaceID: row.WorkspaceID, JobID: row.ID}, names),
 		"id":              row.ID, "name": row.Name, "workspace": row.WorkspaceID, "path": row.Path,
@@ -1129,25 +1138,28 @@ func (s *Server) purgeFolder(w http.ResponseWriter, r *http.Request, ws *workspa
 // (content or markdown) or the structured fields the server composes into
 // front matter.
 type jobCreateRequest struct {
-	Workspace   string            `json:"workspace"`
-	Name        string            `json:"name"`
-	Content     string            `json:"content"`
-	Markdown    string            `json:"markdown"`
-	Idem        string            `json:"idempotency_key"`
-	Prompt      string            `json:"prompt"`
-	Harness     string            `json:"harness"`
-	Model       string            `json:"model"`
-	Effort      string            `json:"effort"`
-	Description string            `json:"description"`
-	Folder      string            `json:"folder"`
-	Cron        string            `json:"cron"`
-	Every       string            `json:"every"`
-	Inputs      job.Inputs        `json:"inputs"`
-	Outputs     job.Outputs       `json:"outputs"`
-	Session     job.SessionYAML   `json:"session"`
-	Env         map[string]string `json:"env"`
-	Agent       string            `json:"agent"` // agent name; file lands under agents/<agent>/
-	Kind        string            `json:"kind"`  // validate only: job (default) or agent
+	Workspace   string      `json:"workspace"`
+	Name        string      `json:"name"`
+	Content     string      `json:"content"`
+	Markdown    string      `json:"markdown"`
+	Idem        string      `json:"idempotency_key"`
+	Prompt      string      `json:"prompt"`
+	Harness     string      `json:"harness"`
+	Model       string      `json:"model"`
+	Effort      string      `json:"effort"`
+	Description string      `json:"description"`
+	Folder      string      `json:"folder"`
+	Cron        string      `json:"cron"`
+	Every       string      `json:"every"`
+	Inputs      job.Inputs  `json:"inputs"`
+	Outputs     job.Outputs `json:"outputs"`
+	// Steps makes a job that runs steps in place of a prompt. A present empty
+	// list makes a step job with no step.
+	Steps   *job.Steps        `json:"steps"`
+	Session job.SessionYAML   `json:"session"`
+	Env     map[string]string `json:"env"`
+	Agent   string            `json:"agent"` // agent name; file lands under agents/<agent>/
+	Kind    string            `json:"kind"`  // validate only: job (default) or agent
 }
 
 // splitOwner moves an <x>/ prefix of the name into Agent. It
@@ -1164,8 +1176,9 @@ func (b *jobCreateRequest) splitOwner() bool {
 	return true
 }
 
-// markdown renders the JOB.md text of the request. A body with neither text nor
-// a prompt gets the placeholder job, which keeps the old bare-create working.
+// markdown renders the JOB.md text of the request. A body with neither text,
+// a prompt, nor steps gets the placeholder job, which keeps the old
+// bare-create working.
 func (b jobCreateRequest) markdown() (string, error) {
 	spec := job.Spec{
 		Content: cmp.Or(b.Markdown, b.Content), Prompt: b.Prompt, Harness: b.Harness,
@@ -1173,7 +1186,10 @@ func (b jobCreateRequest) markdown() (string, error) {
 		Description: b.Description, Folder: b.Folder, Cron: b.Cron, Every: b.Every,
 		Session: b.Session, Env: b.Env, Inputs: b.Inputs, Outputs: []job.Input(b.Outputs),
 	}
-	if spec.Content == "" && spec.Prompt == "" {
+	if b.Steps != nil {
+		spec.StepJob, spec.Steps = true, *b.Steps
+	}
+	if spec.Content == "" && spec.Prompt == "" && !spec.StepJob {
 		spec.Prompt = "Do the task."
 	}
 	return spec.Render()
@@ -1247,6 +1263,13 @@ func (s *Server) createJob(w http.ResponseWriter, r *http.Request, body jobCreat
 	wireName := agentRow.Name + "/" + body.Name
 	rel := filepath.ToSlash(filepath.Join(job.Dir(agentRow.Name), body.Name, "JOB.md"))
 	newPath := filepath.Join(ws.Path, filepath.FromSlash(rel))
+	if body.Steps != nil {
+		// A create gets no change record. The steps must be valid before the file is written.
+		if err := s.ws.CreateStepsCheck(newPath, []byte(md)); err != nil {
+			writeStepsErr(w, workspaces.JobRow{Path: newPath}, err)
+			return
+		}
+	}
 	if !s.guardHandoffKey(w, r, "", handoffOf(newPath, md), true) ||
 		!s.guardContactsKey(w, r, "", contactsOf(newPath, md), true) ||
 		!s.guardSendKey(w, r, "", sendModesOf(newPath, md), true) {
@@ -1453,6 +1476,36 @@ func (s *Server) handleJobPut(w http.ResponseWriter, r *http.Request) {
 		!s.guardSendKey(w, r, row.Path, sendModesOf(row.Path, md), true) {
 		return
 	}
+	// A step job keeps the one write path of its steps: the new file is
+	// checked before it lands.
+	old, _ := job.ParseFile(row.Path)
+	next, _ := job.ParseBytes(row.Path, []byte(md))
+	if (old != nil && old.IsSteps()) || (next != nil && next.IsSteps()) {
+		out, err := s.writeSteps(r.Context(), row, job.StepEdit{Op: job.StepOpFile, Content: []byte(md)},
+			stepWriteOpts{IfMatch: ifMatchHeader(r), Note: r.Header.Get("X-Trebi-Note"), Action: "job_set"})
+		if err != nil {
+			writeStepsErr(w, row, err)
+			return
+		}
+		hash := out.Write.AfterHash
+		if err := job.KeepArchived(row.Path, row.ArchivedAt); err != nil {
+			writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+			return
+		}
+		if info, statErr := s.files.Stat(r.Context(), ws.Path, rel); statErr == nil && info.Hash != hash {
+			// The archive stamp came back: the index reads the file again.
+			if _, err := s.ws.RebuildIndexPath(r.Context(), ws, row.Path); err != nil {
+				writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+				return
+			}
+			hash = info.Hash
+		}
+		setETagHash(w, hash)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"name": name, "path": row.Path, "hash": hash, "change_id": out.ChangeID,
+		})
+		return
+	}
 	info, _, err := s.files.Write(r.Context(), ws.Path, rel, []byte(md), ifMatchHeader(r))
 	if err != nil {
 		writeFilesErr(w, err)
@@ -1502,6 +1555,21 @@ func (s *Server) handleJobPatch(w http.ResponseWriter, r *http.Request) {
 	if raw, set := body["connectors"]; !s.guardSendKey(w, r, row.Path, job.SendModesOf(raw), set) {
 		return
 	}
+	// A patch of the steps, or any patch of a step job, keeps the one write
+	// path of its steps (D5).
+	if _, has := body["steps"]; has || s.jobRunsSteps(r.Context(), row) {
+		out, err := s.writeSteps(r.Context(), row, job.StepEdit{Op: job.StepOpPatch, Patch: body},
+			stepWriteOpts{IfMatch: ifMatchHeader(r), Note: r.Header.Get("X-Trebi-Note"), Action: "job_patch"})
+		if err != nil {
+			writeStepsErr(w, row, err)
+			return
+		}
+		setETagHash(w, out.Write.AfterHash)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"name": name, "patched": true, "hash": out.Write.AfterHash, "change_id": out.ChangeID,
+		})
+		return
+	}
 	hash, ok := s.patchIndexedMarkdown(w, r, ws, row.Path, rel, body)
 	if !ok {
 		return
@@ -1509,6 +1577,12 @@ func (s *Server) handleJobPatch(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"name": name, "patched": true, "hash": hash,
 	})
+}
+
+// jobRunsSteps reports whether the job of the row is a job that runs steps.
+func (s *Server) jobRunsSteps(ctx context.Context, row workspaces.JobRow) bool {
+	j, err := s.ws.Load(ctx, row)
+	return err == nil && j != nil && j.IsSteps()
 }
 
 func (s *Server) handleJobDelete(w http.ResponseWriter, r *http.Request) {
@@ -1656,6 +1730,12 @@ func (s *Server) handleJobsSubtree(w http.ResponseWriter, r *http.Request) {
 	tail := "/" + strings.Join(parts, "/")
 	if len(parts) == 0 {
 		tail = "/"
+	}
+	// The steps of an owned job name: the single-segment {name} patterns
+	// cannot match it.
+	if len(parts) > 0 && parts[0] == "steps" {
+		s.handleJobStepsSubtree(w, r, parts[1:])
+		return
 	}
 	if len(parts) == 2 && parts[0] == "files" && parts[1] == "move" && r.Method == http.MethodPost {
 		s.inJobFiles(s.filesMove)(w, r)

@@ -239,6 +239,11 @@ func (r Retry) Retries(exit int, timedOut bool) bool {
 	return !timedOut && slices.Contains(r.OnExit, exit)
 }
 
+// isZero reports whether the file sets no retry key.
+func (r Retry) isZero() bool {
+	return r.Attempts == 0 && r.Delay == "" && r.Backoff == 0 && len(r.OnExit) == 0
+}
+
 // Get returns the step of an id with its position in the list.
 func (l Steps) Get(id string) (Step, int, bool) {
 	for i, s := range l {

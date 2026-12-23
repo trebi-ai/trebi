@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -44,6 +45,8 @@ type RunSpec struct {
 	IdempotencyKey string
 	DryRun         bool
 	WaitMS         int // long-poll: return when the run ends or the time elapses
+	// SkipChecks passes the check steps of a run of a step job.
+	SkipChecks bool
 }
 
 // Build renders the spec as POST /v1/jobs/{name}/run.
@@ -68,9 +71,9 @@ func (r RunSpec) BuildRunsCreate() HTTPRequest {
 
 // BuildAgentWake renders the spec as POST /v1/workspaces/{id}/agents/{name}/wake.
 // Job carries the agent short name; the daemon pins job, kind, and workspace.
-// A wake has no event.
+// A wake has no event, and no check steps to pass.
 func (r RunSpec) BuildAgentWake() HTTPRequest {
-	r.Event, r.RouteID, r.Force = "", "", false
+	r.Event, r.RouteID, r.Force, r.SkipChecks = "", "", false, false
 	return HTTPRequest{
 		Method: "POST",
 		Path: withQuery("/v1/workspaces/"+url.PathEscape(r.Workspace)+
@@ -111,6 +114,9 @@ func (r RunSpec) body() map[string]any {
 	}
 	if r.Force {
 		body["force"] = true
+	}
+	if r.SkipChecks {
+		body["skip_checks"] = true
 	}
 	return body
 }
@@ -167,12 +173,17 @@ func BuildRunsKillBulk(ids []string) HTTPRequest {
 	return HTTPRequest{Method: "POST", Path: "/v1/runs/kill", Body: map[string]any{"ids": ids}}
 }
 
-// BuildRunsRetry builds POST /v1/runs/{id}/retry.
-func BuildRunsRetry(id string) HTTPRequest {
-	return HTTPRequest{
+// BuildRunsRetry builds POST /v1/runs/{id}/retry. A fromStep starts a step
+// run again at that step.
+func BuildRunsRetry(id, fromStep string) HTTPRequest {
+	req := HTTPRequest{
 		Method: "POST",
 		Path:   "/v1/runs/" + url.PathEscape(id) + "/retry",
 	}
+	if fromStep != "" {
+		req.Body = map[string]any{"from_step": fromStep}
+	}
+	return req
 }
 
 // BuildRunMark builds POST /v1/runs/{id}/mark. clear drops the outcome;
@@ -229,6 +240,28 @@ func BuildRunOutputsPath(id, step string, try int) string {
 		q["try"] = strconv.Itoa(try)
 	}
 	return withQuery("/v1/runs/"+url.PathEscape(id)+"/outputs", q)
+}
+
+// BuildRunStepsPath builds GET /v1/runs/{id}/steps.
+func BuildRunStepsPath(id string) string {
+	return "/v1/runs/" + url.PathEscape(id) + "/steps"
+}
+
+// BuildRunStepLogPath builds GET /v1/runs/{id}/steps/{step}/log. try 0 is
+// the newest try. stdout reads the printed output in place of the log;
+// follow adds follow=1 (SSE).
+func BuildRunStepLogPath(id, step string, try int, stdout, follow bool) string {
+	q := map[string]string{}
+	if try > 0 {
+		q["try"] = strconv.Itoa(try)
+	}
+	if stdout {
+		q["stream"] = "stdout"
+	}
+	if follow {
+		q["follow"] = "1"
+	}
+	return withQuery("/v1/runs/"+url.PathEscape(id)+"/steps/"+url.PathEscape(step)+"/log", q)
 }
 
 // BuildUploadPut builds POST /v1/workspaces/{id}/uploads with the image bytes.
@@ -2735,8 +2768,11 @@ type RunsQuery struct {
 	Q            string
 	Since        string
 	Until        string
-	Parent       string
-	Limit        int
+	// Role filters by the role of the run: test keeps the test runs, all
+	// keeps every role. Empty keeps the normal runs only.
+	Role   string
+	Parent string
+	Limit  int
 }
 
 // Path renders the query as GET /v1/runs.
@@ -2757,6 +2793,7 @@ func (r RunsQuery) Path() string {
 		"since":        r.Since,
 		"until":        r.Until,
 		"parent":       r.Parent,
+		"role":         r.Role,
 	}
 	if r.Limit > 0 {
 		kv["limit"] = strconv.Itoa(r.Limit)
@@ -2800,6 +2837,10 @@ type JobSpec struct {
 	Inputs []any
 	// Outputs is the outputs block: the same entries, with no default.
 	Outputs []any
+	// Steps is the steps block: a list of step objects in order. StepJob
+	// makes a job that runs steps when Steps is empty.
+	Steps   []any
+	StepJob bool
 }
 
 // Build renders the spec as POST /v1/jobs.
@@ -2830,6 +2871,12 @@ func (j JobSpec) body() map[string]any {
 	}
 	if len(j.Outputs) > 0 {
 		body["outputs"] = j.Outputs
+	}
+	if len(j.Steps) > 0 || j.StepJob {
+		body["steps"] = j.Steps
+		if j.Steps == nil {
+			body["steps"] = []any{}
+		}
 	}
 	return body
 }
@@ -2935,6 +2982,156 @@ func BuildJobPutMarkdown(name, workspace, markdown, ifMatch string) HTTPRequest 
 		Body:    map[string]any{"markdown": markdown},
 		IfMatch: ifMatch,
 	}
+}
+
+// StepPos is where a step write puts a step in the list: after or before a
+// step id, or to first or last.
+type StepPos struct {
+	After, Before, To string
+}
+
+// Body gives the position as the keys of a step write.
+func (p StepPos) Body() map[string]any {
+	switch {
+	case p.After != "":
+		return map[string]any{"after": p.After}
+	case p.Before != "":
+		return map[string]any{"before": p.Before}
+	case p.To != "":
+		return map[string]any{"to": p.To}
+	}
+	return map[string]any{}
+}
+
+// StepWriteOpts are the guards of a write to a step: the hash that the
+// file must have, and a note on the change.
+type StepWriteOpts struct {
+	IfMatch, Note string
+}
+
+// BuildJobStepsListPath builds GET /v1/jobs/{name}/steps?workspace=.
+func BuildJobStepsListPath(job, workspace string) string {
+	return withQuery(stepBase(job)+"/steps", workspaceQ(workspace))
+}
+
+// BuildJobStepGetPath builds GET /v1/jobs/{name}/steps/{id}?workspace=.
+func BuildJobStepGetPath(job, workspace, step string) string {
+	return withQuery(stepBase(job)+"/steps/"+url.PathEscape(step), workspaceQ(workspace))
+}
+
+// BuildJobStepAdd builds POST /v1/jobs/{name}/steps with a definition and
+// its position.
+func BuildJobStepAdd(job, workspace string, def map[string]any, pos StepPos, o StepWriteOpts) HTTPRequest {
+	body := pos.Body()
+	body["definition"] = def
+	if o.Note != "" {
+		body["note"] = o.Note
+	}
+	return HTTPRequest{Method: "POST", Path: withQuery(stepBase(job)+"/steps", workspaceQ(workspace)), Body: body, IfMatch: o.IfMatch}
+}
+
+// BuildJobStepSet builds PATCH /v1/jobs/{name}/steps/{id} with the keys to
+// change.
+func BuildJobStepSet(job, workspace, step string, set map[string]any, o StepWriteOpts) HTTPRequest {
+	body := map[string]any{"set": set}
+	if o.Note != "" {
+		body["note"] = o.Note
+	}
+	return HTTPRequest{Method: "PATCH", Path: BuildJobStepGetPath(job, workspace, step), Body: body, IfMatch: o.IfMatch}
+}
+
+// BuildJobStepRemove builds DELETE /v1/jobs/{name}/steps/{id}. The confirm
+// gate and the note go in the query.
+func BuildJobStepRemove(job, workspace, step string, confirm bool, o StepWriteOpts) HTTPRequest {
+	kv := mergeQ(workspaceQ(workspace), confirmQ(confirm), map[string]string{"note": o.Note})
+	return HTTPRequest{Method: "DELETE", Path: withQuery(stepBase(job)+"/steps/"+url.PathEscape(step), kv), IfMatch: o.IfMatch}
+}
+
+// BuildJobStepMove builds POST /v1/jobs/{name}/steps/{id}/move.
+func BuildJobStepMove(job, workspace, step string, pos StepPos, o StepWriteOpts) HTTPRequest {
+	body := pos.Body()
+	if o.Note != "" {
+		body["note"] = o.Note
+	}
+	return HTTPRequest{Method: "POST", Path: withQuery(stepBase(job)+"/steps/"+url.PathEscape(step)+"/move", workspaceQ(workspace)), Body: body, IfMatch: o.IfMatch}
+}
+
+// The types of the output of a step in the CLI form. line is a one-line
+// string, text is a string with more than one line, and one-of:a,b,c is a
+// string with those choices.
+const (
+	outputString  = "string"
+	outputNumber  = "number"
+	outputInteger = "integer"
+	outputBoolean = "boolean"
+)
+
+var outputNameRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`) //nolint:gochecknoglobals // compiled pattern
+
+// ParseStepOutput reads the CLI form of an output, name=type. The result is
+// the outputs entry of a step.
+func ParseStepOutput(spec string) (map[string]any, error) {
+	name, typ, ok := strings.Cut(spec, "=")
+	name, typ = strings.TrimSpace(name), strings.TrimSpace(typ)
+	if !ok || !outputNameRE.MatchString(name) {
+		return nil, fmt.Errorf("output %q: want name=type", spec)
+	}
+	out := map[string]any{"type": outputString}
+	switch {
+	case typ == outputString, typ == "line":
+	case typ == "text":
+		out["format"] = "multiline"
+	case typ == outputNumber, typ == outputInteger, typ == outputBoolean:
+		out["type"] = typ
+	case strings.HasPrefix(typ, "one-of:"):
+		var choices []any
+		for _, c := range strings.Split(strings.TrimPrefix(typ, "one-of:"), ",") {
+			if c = strings.TrimSpace(c); c == "" {
+				return nil, fmt.Errorf("output %q: one-of needs at least one choice", spec)
+			}
+			choices = append(choices, c)
+		}
+		out["enum"] = choices
+	default:
+		return nil, fmt.Errorf("output %q: unknown type %q; use string, number, integer, boolean, line, text, or one-of:a,b,c", spec, typ)
+	}
+	return out, nil
+}
+
+// StepSetValue reads one KEY=VALUE of a step set. Empty or null removes the
+// key. The attempts and the backoff are numbers; the exit codes are a list
+// of numbers; a JSON list or object is that value; each other value is text.
+func StepSetValue(key, v string) any {
+	if v == "" || v == "null" {
+		return nil
+	}
+	if strings.HasPrefix(v, "[") || strings.HasPrefix(v, "{") {
+		var out any
+		if json.Unmarshal([]byte(v), &out) == nil {
+			return out
+		}
+	}
+	whole := func(s string) (any, bool) {
+		if f, err := strconv.ParseFloat(s, 64); err == nil {
+			return f, true
+		}
+		return nil, false
+	}
+	switch key {
+	case "retry.attempts", "retry.backoff":
+		if n, ok := whole(v); ok {
+			return n
+		}
+	case "retry.on_exit", "allow_exit":
+		var codes []any
+		for _, part := range strings.Split(v, ",") {
+			if n, ok := whole(strings.TrimSpace(part)); ok {
+				codes = append(codes, n)
+			}
+		}
+		return codes
+	}
+	return v
 }
 
 // ApplyScheduleMarkdown replaces time-based triggers (cron/every) with value.
@@ -5699,4 +5896,10 @@ func JobTemplate(name, workspace string) HTTPRequest {
 
 func jobLinkPath(name, workspace, verb string) string {
 	return withQuery("/v1/jobs/"+url.PathEscape(name)+"/"+verb, workspaceQ(workspace))
+}
+
+// stepBase is the path of the steps routes of a job. An owned job name
+// has a slash, which goes in the path escaped.
+func stepBase(job string) string {
+	return "/v1/jobs/" + url.PathEscape(job)
 }

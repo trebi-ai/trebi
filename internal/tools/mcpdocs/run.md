@@ -28,6 +28,7 @@ List runs, newest first.
 - `parent` (string, optional): a run id; list only the child runs of its Prompt steps, oldest first.
 - `cursor` (string, optional): pagination cursor from a prior page.
 - `limit` (number, optional): page size.
+- `role` (string, optional): `test` keeps the runs that test a step, `all` keeps every role. Without it, the list has the normal runs only. The reply of the first page adds `counts`, the number of runs of each status that match the filter.
 
 ### create
 Launch one run now. This action is the canonical launch; `job.run` calls it with the job in the path. To launch a folder agent, set `kind` to `agent` and pass the agent name as `job`.
@@ -46,6 +47,7 @@ Launch one run now. This action is the canonical launch; `job.run` calls it with
 - `idempotency_key` (string, optional): repeat-safe key; a repeat returns the first run.
 - `dry_run` (boolean, optional): evaluate gates and return the plan without launching.
 - `wait_ms` (number, optional): long-poll until the run ends, up to 120000 ms. The response is the final run row.
+- `skip_checks` (boolean, optional): passes the check steps of a job that runs steps.
 
 ### show
 Read one run. `folder_env` lists the key names that the run got from the `.env` file in its working dir, the skipped lines, and `overridden` (keys that a job value replaced). It never holds a value.
@@ -94,8 +96,9 @@ Replay one finished run from its first prompt.
 - `id` (string, required): run id.
 
 ### retry
-Retry one failed run from the point of failure.
+Retry one failed run from the point of failure. For a job that runs steps, the new run starts again at the step that failed, with the results of the steps before it. The reply is `{action: "retry_from_step", run, from_step, copied_steps}`.
 - `id` (string, required): run id.
+- `from_step` (string, optional): a step id: start again at this step. The steps before it must have a result in the run. The job file must still have the step.
 
 ### mark
 Override the outcome of a finished run, or clear an override. The machine
@@ -116,6 +119,18 @@ Read what a run gave, or what one step of a steps run gave. The response has `ru
 - `id` (string, required): run id.
 - `step` (string, optional): a step id of a steps run.
 - `try` (number, optional): the try of the step; the default is the last try.
+
+### steps
+List the steps of a run of a job that runs steps. The reply is `{run_id, runtime, steps, help}`. Each step has `step`, `index`, `name`, `type`, `status` (`pending`, `running`, `ok`, `failed`, `skipped`, `copied`, or `not_run`), `outputs`, `summary` (the short result), `duration_ms`, `cost_usd`, `max_tries`, `inputs`, `secrets`, `match`, `tries`, `copied_from`, `child_run_id`, and `job_agent`. Each try has `try`, `status`, `end_reason`, `exit_code`, `error`, `started_at`, `ended_at`, `duration_ms`, `retry_at`, `log_bytes`, `out_bytes`, `stdout` (the start of the printed output), `outputs`, and `match`. `help` is the run that answers the help message about the failure of the run: `{agent, status, end_reason, duration_ms, cost_usd, text}`, or null. A run with no steps returns 409 `conflict`.
+- `id` (string, required): run id.
+
+### step_log
+Read the log of one try of one step of a run. The reply is `{log, source, stream, offset, total, step, try, tries}`. `source` is `file`. A pruned run returns 410 `pruned`.
+- `id` (string, required): run id.
+- `step` (string, required): step id.
+- `try` (number, optional): the try of the step; the default is the last try.
+- `stream` (string, optional): `stdout` reads the printed output in place of the log. Use it when the log does not show what the step wrote.
+- `max_bytes` (number, optional): cap the body at this size; default 64 KB. A cut body returns `{"content": "…", "truncated": true}`.
 
 ### message
 Send one message to a run. A running run gets it in its current turn (`steered`), as a new turn (`prompted`), or after its current turn (`held`). A run that ended or waits on a request continues its session with the message (`resumed`). A request stays open. The reply is `{delivery, run_id, turn}`. A run with no session returns `resume_unsupported`. A run that starts or stops at that moment returns `conflict`.

@@ -1,6 +1,7 @@
 package job
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -130,23 +131,41 @@ func MergePatchFrontmatter(path string, patch map[string]any) error {
 	if _, _, err := locateFrontmatter(orig); err != nil {
 		return fmt.Errorf("%s: %w", path, err)
 	}
-	dir, err := os.MkdirTemp("", "trebi-patch-*")
-	if err != nil {
-		return err
-	}
-	defer func() { _ = os.RemoveAll(dir) }() // scratch dir; nothing to report
-	scratch := filepath.Join(dir, filepath.Base(path))
-	if err := os.WriteFile(scratch, orig, 0o600); err != nil {
-		return err
-	}
-	if err := mergePatchSteps(scratch, patch); err != nil {
-		return err
-	}
-	out, err := os.ReadFile(scratch)
+	out, err := mergePatchBytes(orig, filepath.Base(path), patch)
 	if err != nil {
 		return err
 	}
 	return WriteAtomic(path, out)
+}
+
+// MergePatchBytes is MergePatchFrontmatter on the bytes of a JOB.md. It
+// writes nothing to a job path.
+func MergePatchBytes(data []byte, patch map[string]any) ([]byte, error) {
+	if len(patch) == 0 {
+		return data, nil
+	}
+	if _, _, err := locateFrontmatter(data); err != nil {
+		return nil, err
+	}
+	return mergePatchBytes(data, "JOB.md", patch)
+}
+
+// mergePatchBytes runs the patch steps on a scratch copy of data, a file of
+// the base name name, and gives the new bytes.
+func mergePatchBytes(data []byte, name string, patch map[string]any) ([]byte, error) {
+	dir, err := os.MkdirTemp("", "trebi-patch-*")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = os.RemoveAll(dir) }() // scratch dir; nothing to report
+	scratch := filepath.Join(dir, name)
+	if err := os.WriteFile(scratch, data, 0o600); err != nil {
+		return nil, err
+	}
+	if err := mergePatchSteps(scratch, patch); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(scratch)
 }
 
 func mergePatchSteps(path string, patch map[string]any) error {
@@ -1111,9 +1130,11 @@ type Spec struct {
 	// Inputs and Outputs are the inputs and the outputs block in order.
 	Inputs  Inputs
 	Outputs []Input
-	// Steps is the steps block in order. With steps, Prompt is the notes of
-	// the job and is optional.
+	// Steps is the steps block in order. StepJob makes a job that runs steps,
+	// also when it has none. Notes is the body of a step job.
 	Steps   Steps
+	StepJob bool
+	Notes   string
 	OnFail  OnFail
 	Session SessionYAML
 	Env     map[string]string
@@ -1139,8 +1160,16 @@ func (s Spec) Render() (string, error) {
 		out, err := WithID([]byte(s.Content), s.ID)
 		return string(out), err
 	}
-	if strings.TrimSpace(s.Prompt) == "" && len(s.Steps) == 0 {
+	steps := s.StepJob || len(s.Steps) > 0
+	if !steps && strings.TrimSpace(s.Prompt) == "" {
 		return "", errors.New("prompt or content is required")
+	}
+	if steps && (s.Prompt != "" || s.Harness != "" || s.Model != "" || s.Effort != "") {
+		return "", errors.New("a step job has no prompt and no harness; set them on a prompt step")
+	}
+	body := s.Prompt
+	if steps {
+		body = s.Notes
 	}
 	fm := Frontmatter{
 		ID:          s.ID,
@@ -1156,6 +1185,9 @@ func (s Spec) Render() (string, error) {
 		Outputs:     Outputs(s.Outputs),
 		Steps:       s.Steps,
 		OnFail:      string(s.OnFail),
+	}
+	if steps {
+		fm.Runtime = RuntimeSteps
 	}
 	other, err := contacts.ParseOther(s.ContactsOther)
 	if err != nil {
@@ -1187,9 +1219,14 @@ func (s Spec) Render() (string, error) {
 	if err != nil {
 		return "", err
 	}
+	// A step job with no step keeps the steps key: ParseBytes reads runtime:
+	// steps with no steps as a step job that waits for its first step.
+	if steps && len(s.Steps) == 0 {
+		block = bytes.Replace(block, []byte("runtime: "+RuntimeSteps+"\n"), []byte("runtime: "+RuntimeSteps+"\nsteps: []\n"), 1)
+	}
 	out := "---\n" + string(block) + "---\n"
-	if body := strings.TrimSpace(s.Prompt); body != "" {
-		out += "\n" + body + "\n"
+	if strings.TrimSpace(body) != "" {
+		out += "\n" + strings.TrimSpace(body) + "\n"
 	}
 	return out, nil
 }

@@ -49,9 +49,13 @@ func TestRunsListParent(t *testing.T) {
 	if code, body := call(http.MethodGet, "/v1/runs?parent="+parent.ID, "", nil); code != http.StatusOK || body["next_cursor"] != nil || !reflect.DeepEqual(listIDs(body), want) {
 		t.Fatalf("children of the run: %d %v, want %v in start order", code, body, want)
 	}
-	// The default list leaves each child of a step out. A run of another role stays.
-	if code, body := call(http.MethodGet, "/v1/runs", "", nil); code != http.StatusOK || !reflect.DeepEqual(listIDs(body), []string{want[0], parent.ID}) {
-		t.Fatalf("the default list: %d %v, want the parent run and the child of the other role", code, listIDs(body))
+	// The default list has the normal runs only (T3a): no child of a step, and
+	// no run of a test. The role test lists the child of that role.
+	if code, body := call(http.MethodGet, "/v1/runs", "", nil); code != http.StatusOK || !reflect.DeepEqual(listIDs(body), []string{parent.ID}) {
+		t.Fatalf("the default list: %d %v, want the parent run only", code, listIDs(body))
+	}
+	if code, body := call(http.MethodGet, "/v1/runs?role=test", "", nil); code != http.StatusOK || !reflect.DeepEqual(listIDs(body), []string{want[0]}) {
+		t.Fatalf("the runs of a test: %d %v, want the child of the test role", code, listIDs(body))
 	}
 	code, body := call(http.MethodGet, "/v1/runs/"+want[1], "", nil)
 	if code != http.StatusOK || body["role"] != runs.RoleStep || body["parent_run_id"] != parent.ID || body["parent_step_id"] != "s1" || body["kind"] != runs.KindJob {

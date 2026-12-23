@@ -1,0 +1,552 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/jedib0t/go-pretty/v6/table"
+	"github.com/trebi-ai/trebi/internal/job"
+	"github.com/trebi-ai/trebi/internal/request"
+	"github.com/urfave/cli/v3"
+)
+
+// jobStepsReply is GET /v1/jobs/{name}/steps.
+type jobStepsReply struct {
+	Job    string         `json:"job"`
+	Hash   string         `json:"hash"`
+	Steps  []job.StepView `json:"steps"`
+	Issues job.IssueList  `json:"issues"`
+}
+
+// stepSend sends a write to the steps. With --json it gives the reply as the
+// daemon sent it, else as a stepWriteReply.
+func stepSend(c *cli.Command, client *APIClient, req request.HTTPRequest) (stepWriteReply, map[string]any, error) {
+	if c.Bool("json") {
+		var raw map[string]any
+		return stepWriteReply{}, raw, stepWriteErr(c, client.DoHTTP(req, &raw))
+	}
+	var out stepWriteReply
+	return out, nil, stepWriteErr(c, client.DoHTTP(req, &out))
+}
+
+// stepWriteReply is the reply of a write to the steps.
+type stepWriteReply struct {
+	Job     string        `json:"job"`
+	Step    string        `json:"step"`
+	Changed []string      `json:"changed"`
+	Index   int           `json:"index"`
+	Hash    string        `json:"hash"`
+	Issues  job.IssueList `json:"issues"`
+}
+
+// jobStepSubcommand is `trebi job step`: the steps of a job that runs steps.
+func jobStepSubcommand() *cli.Command {
+	return &cli.Command{
+		Name:  "step",
+		Usage: "list and change the steps of a job that runs steps",
+		Commands: []*cli.Command{
+			{
+				Name: "list", Usage: "list the steps of a job", ArgsUsage: "<job>",
+				Flags: stepReadFlags(), Action: runJobStepList,
+			},
+			{
+				Name: "show", Usage: "show one step of a job", ArgsUsage: "<job> <step>",
+				Flags: stepReadFlags(), Action: runJobStepShow,
+			},
+			{
+				Name: "add", Usage: "add a step to a job", ArgsUsage: "<job> [<id>]",
+				Flags: stepAddFlags(), Action: runJobStepAdd,
+			},
+			{
+				Name: "set", Usage: "change keys of one step; an empty value or null removes a key", ArgsUsage: "<job> <step> KEY=VALUE…",
+				Flags: stepWriteFlags(false), Action: runJobStepSet,
+			},
+			{
+				Name: "remove", Aliases: []string{"rm"}, Usage: "remove a step from a job", ArgsUsage: "<job> <step>",
+				Flags: stepWriteFlags(true), Action: runJobStepRemove,
+			},
+			{
+				Name: "move", Usage: "move a step", ArgsUsage: "<job> <step> (--after <step> | --before <step> | --first | --last)",
+				Flags: stepMoveFlags(), Action: runJobStepMove,
+			},
+		},
+	}
+}
+
+// stepReadFlags are the flags of the step reads.
+func stepReadFlags() []cli.Flag {
+	return []cli.Flag{
+		&cli.StringFlag{Name: "workspace", Aliases: []string{"w"}, Usage: "workspace id/name"},
+		&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
+	}
+}
+
+// stepWriteFlags are the flags of a step write. confirm adds the force flag
+// of a destructive write.
+func stepWriteFlags(confirm bool) []cli.Flag {
+	flags := []cli.Flag{
+		&cli.StringFlag{Name: "workspace", Aliases: []string{"w"}, Usage: "workspace id/name"},
+		&cli.StringFlag{Name: "note", Usage: "why the step changed"},
+		&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
+		ifMatchFlag(),
+	}
+	if confirm {
+		flags = append(flags, forceFlag("required; removes the step"))
+	}
+	return flags
+}
+
+// stepMoveFlags are the flags of a step move.
+func stepMoveFlags() []cli.Flag {
+	return append(stepWriteFlags(false),
+		&cli.StringFlag{Name: "after", Usage: "put the step after this step"},
+		&cli.StringFlag{Name: "before", Usage: "put the step before this step"},
+		&cli.BoolFlag{Name: "first", Usage: "put the step first"},
+		&cli.BoolFlag{Name: "last", Usage: "put the step last"},
+	)
+}
+
+// stepAddFlags are the flags of a step add.
+func stepAddFlags() []cli.Flag {
+	return append(stepWriteFlags(false),
+		&cli.StringFlag{Name: "name", Usage: "the name that a person reads"},
+		&cli.StringFlag{Name: "run", Usage: "the command of a command step"},
+		&cli.StringFlag{Name: "check", Usage: "the command of a check step; needs --match"},
+		&cli.StringFlag{Name: "match", Usage: "the check: a condition that reads event.exit, event.stdout, event.stderr, or event.lines"},
+		&cli.StringFlag{Name: "extract", Usage: "read the outputs from what the command wrote"},
+		&cli.StringFlag{Name: "prompt", Usage: "the prompt of a prompt step; the agent of the job runs it"},
+		&cli.StringFlag{Name: "prompt-file", Usage: "a file of the job folder with the prompt"},
+		&cli.StringFlag{Name: "job", Usage: "a job of the workspace that the step starts and waits for"},
+		&cli.StringFlag{Name: "harness", Usage: "the agent tool of a prompt step"},
+		&cli.StringFlag{Name: "model", Usage: "the model of a prompt step"},
+		&cli.StringSliceFlag{Name: "input", Usage: "step input, name=reference or name=value (repeatable)"},
+		&cli.StringSliceFlag{Name: "output", Usage: "step output, name=type; types: string, number, integer, boolean, line, text, one-of:a,b,c (repeatable)"},
+		&cli.StringFlag{Name: "required", Usage: "the outputs that must have a value, comma-separated"},
+		&cli.IntFlag{Name: "retry", Usage: "the number of tries of the step, 1 to 10"},
+		&cli.StringFlag{Name: "retry-delay", Usage: "the time between two tries, for example 30s"},
+		&cli.Float64Flag{Name: "retry-backoff", Usage: "each next wait is this times longer"},
+		&cli.StringFlag{Name: "retry-on-exit", Usage: "retry only these exit codes, comma-separated"},
+		&cli.StringFlag{Name: "allow-exit", Usage: "the exit codes that count as success, comma-separated"},
+		&cli.StringFlag{Name: "timeout", Usage: "the time limit of the step, for example 20m"},
+		&cli.StringFlag{Name: "if", Usage: "a condition that reads the steps before it"},
+		&cli.StringFlag{Name: "on-fail", Usage: "stop, continue, or agent"},
+		&cli.StringFlag{Name: "cwd", Usage: "the folder of the command"},
+		&cli.StringSliceFlag{Name: "env", Usage: "an environment value of the command, NAME=value (repeatable)"},
+		&cli.StringFlag{Name: "after", Usage: "put the step after this step"},
+		&cli.StringFlag{Name: "before", Usage: "put the step before this step"},
+		&cli.BoolFlag{Name: "first", Usage: "put the step first"},
+	)
+}
+
+// stepOpts reads the guards of a step write from the flags.
+func stepOpts(c *cli.Command) request.StepWriteOpts {
+	return request.StepWriteOpts{IfMatch: c.String("if-match"), Note: c.String("note")}
+}
+
+// stepDone prints the result of a step write: text, or the reply as JSON.
+func stepDone(c *cli.Command, out stepWriteReply, raw map[string]any, text string) error {
+	if raw != nil {
+		return encodeJSON(c, raw)
+	}
+	fmt.Fprintln(outWriter(c), text)
+	return issueNotes(c, out.Issues)
+}
+
+func runJobStepList(_ context.Context, c *cli.Command) error {
+	name := c.Args().Get(0)
+	if name == "" {
+		return fmt.Errorf("usage: trebi job step list <job>")
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	path := request.BuildJobStepsListPath(name, workspaceFlag(c))
+	if c.Bool("json") {
+		var raw map[string]any
+		if err := client.GetJSON(path, &raw); err != nil {
+			return err
+		}
+		return encodeJSON(c, raw)
+	}
+	var body jobStepsReply
+	if err := client.GetJSON(path, &body); err != nil {
+		return err
+	}
+	tbl := newTable(outWriter(c), []string{"#", "ID", "Type", "Name", "Rules"})
+	for _, s := range body.Steps {
+		tbl.AppendRow(table.Row{s.Index, s.ID, dash(string(s.Type)), dash(s.Name), dash(s.Rules)})
+	}
+	renderTable(tbl)
+	return nil
+}
+
+// runJobStepShow shows one step: each key that is set, then the steps that
+// read a value of it.
+func runJobStepShow(_ context.Context, c *cli.Command) error {
+	name, step := c.Args().Get(0), c.Args().Get(1)
+	if name == "" || step == "" {
+		return fmt.Errorf("usage: trebi job step show <job> <step>")
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	path := request.BuildJobStepGetPath(name, workspaceFlag(c), step)
+	if c.Bool("json") {
+		var raw map[string]any
+		if err := client.GetJSON(path, &raw); err != nil {
+			return err
+		}
+		return encodeJSON(c, raw)
+	}
+	var s job.StepView
+	if err := client.GetJSON(path, &s); err != nil {
+		return err
+	}
+	w := outWriter(c)
+	for _, line := range stepShowLines(s) {
+		fmt.Fprintf(w, "%s: %s\n", line[0], line[1])
+	}
+	if uses := stepUsedBy(s); uses != "" {
+		fmt.Fprintf(w, "Used by: %s\n", uses)
+	}
+	return nil
+}
+
+// stepShowLines gives each key of the step that is set, with its value.
+func stepShowLines(s job.StepView) [][2]string {
+	lines := [][2]string{
+		{"id", s.ID}, {"index", strconv.Itoa(s.Index)}, {"name", s.Name}, {"type", string(s.Type)}, {"run", s.Run},
+		{"match", s.Match}, {"extract", s.Extract}, {"prompt", s.Prompt}, {"prompt_file", s.PromptFile}, {"job", s.Job},
+		{"job_agent", s.JobAgent}, {"harness", s.Harness}, {"model", s.Model}, {"timeout", s.Timeout},
+		{"on_fail", string(s.OnFail)}, {"if", s.If}, {"rules", s.Rules},
+	}
+	lines = append(lines, [][2]string{{"inputs", jsonText(s.Inputs)}, {"outputs", jsonText(s.Outputs)}, {"retry", jsonText(s.Retry)}}...)
+	out := lines[:0]
+	for _, line := range lines {
+		// on_fail stop is the default; an empty block is not set.
+		if line[1] != "" && line[1] != "stop" && line[1] != "{}" && line[1] != "[]" && line[1] != "null" {
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
+// stepUsedBy lists the steps that read a value of the step, with the fields.
+func stepUsedBy(s job.StepView) string {
+	uses := make([]string, len(s.UsedBy))
+	for i, u := range s.UsedBy {
+		uses[i] = u.Step + " (" + strings.Join(u.Fields, ", ") + ")"
+	}
+	return strings.Join(uses, ", ")
+}
+
+// jsonText writes a value as JSON, or "" for nil.
+func jsonText(v any) string {
+	if v == nil {
+		return ""
+	}
+	b, _ := json.Marshal(v)
+	return string(b)
+}
+
+// runJobStepAdd adds a step to a job.
+func runJobStepAdd(_ context.Context, c *cli.Command) error {
+	name := c.Args().Get(0)
+	if name == "" {
+		return fmt.Errorf("usage: trebi job step add <job> [<id>]")
+	}
+	def, err := stepDefinition(c)
+	if err != nil {
+		return err
+	}
+	pos, err := stepPos(c)
+	if err != nil {
+		return err
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	out, raw, err := stepSend(c, client, request.BuildJobStepAdd(name, workspaceFlag(c), def, pos, stepOpts(c)))
+	if err != nil {
+		return err
+	}
+	if raw != nil {
+		return encodeJSON(c, raw)
+	}
+	var steps jobStepsReply
+	if err := client.GetJSON(request.BuildJobStepsListPath(name, workspaceFlag(c)), &steps); err != nil {
+		return err
+	}
+	fmt.Fprintf(outWriter(c), "Added step %s (%d of %d).\n", out.Step, out.Index, len(steps.Steps))
+	if outputs := sortedKeys(def["outputs"]); len(outputs) > 0 {
+		fmt.Fprintf(outWriter(c), "Outputs: %s.\n", strings.Join(outputs, ", "))
+	}
+	return issueNotes(c, out.Issues)
+}
+
+// stepPos reads the position flags of a step add or move.
+func stepPos(c *cli.Command) (request.StepPos, error) {
+	pos := request.StepPos{After: c.String("after"), Before: c.String("before")}
+	switch {
+	case c.Bool("first"):
+		pos.To = "first"
+	case c.Bool("last"):
+		pos.To = "last"
+	}
+	return pos, job.StepPos(pos).Validate()
+}
+
+// stepDefinition reads the flags of a step add into the definition object.
+func stepDefinition(c *cli.Command) (map[string]any, error) {
+	def := map[string]any{}
+	if id := c.Args().Get(1); id != "" {
+		def["id"] = id
+	}
+	for flag, key := range map[string]string{
+		"name": "name", "run": "run", "match": "match", "extract": "extract", "prompt": "prompt",
+		"prompt-file": "prompt_file", "job": "job", "harness": "harness", "model": "model", "timeout": "timeout",
+		"if": "if", "on-fail": "on_fail", "cwd": "cwd",
+	} {
+		if v := c.String(flag); v != "" {
+			def[key] = v
+		}
+	}
+	if check := c.String("check"); check != "" {
+		if def["match"] == nil {
+			return nil, fmt.Errorf("--check needs --match: the condition that must be true")
+		}
+		def["run"] = check
+	}
+	for key, flag := range map[string]string{"inputs": "input", "env": "env"} {
+		kv, err := parseKeyValues(c.StringSlice(flag))
+		if err != nil {
+			return nil, err
+		}
+		if len(kv) > 0 {
+			def[key] = kv
+		}
+	}
+	outputs, err := stepOutputs(c)
+	if err != nil {
+		return nil, err
+	}
+	if len(outputs) > 0 {
+		def["outputs"] = outputs
+	}
+	if v := c.String("allow-exit"); v != "" {
+		if def["allow_exit"], err = exitCodes(v, "--allow-exit"); err != nil {
+			return nil, err
+		}
+	}
+	retry, err := stepRetry(c)
+	if err != nil {
+		return nil, err
+	}
+	if retry != nil {
+		def["retry"] = retry
+	}
+	return def, nil
+}
+
+// stepOutputs reads the --output flags, with the required names.
+func stepOutputs(c *cli.Command) (map[string]any, error) {
+	outs := map[string]any{}
+	for _, spec := range c.StringSlice("output") {
+		name, _, _ := strings.Cut(spec, "=")
+		out, err := request.ParseStepOutput(spec)
+		if err != nil {
+			return nil, err
+		}
+		outs[strings.TrimSpace(name)] = out
+	}
+	for _, name := range strings.Split(c.String("required"), ",") {
+		out, ok := outs[strings.TrimSpace(name)].(map[string]any)
+		if name = strings.TrimSpace(name); name != "" && !ok {
+			return nil, fmt.Errorf("--required names %q, which is not an --output", name)
+		}
+		if ok {
+			out["required"] = true
+		}
+	}
+	return outs, nil
+}
+
+// sortedKeys lists the keys of a map in order. A nil map gives nil.
+func sortedKeys(m any) []string {
+	v, _ := m.(map[string]any)
+	keys := make([]string, 0, len(v))
+	for k := range v {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	return keys
+}
+
+// exitCodes reads a comma-separated list of whole numbers. flag names the
+// flag in the error.
+func exitCodes(v, flag string) ([]int, error) {
+	var out []int
+	for _, part := range strings.Split(v, ",") {
+		n, err := strconv.Atoi(strings.TrimSpace(part))
+		if err != nil {
+			return nil, fmt.Errorf("%s %q: want whole numbers, comma-separated", flag, v)
+		}
+		out = append(out, n)
+	}
+	return out, nil
+}
+
+// stepRetry reads the retry flags: one number when only the attempts are
+// set, else a map.
+func stepRetry(c *cli.Command) (any, error) {
+	attempts, delay, backoff, onExit := c.Int("retry"), c.String("retry-delay"), c.Float64("retry-backoff"), c.String("retry-on-exit")
+	retry := map[string]any{}
+	if c.IsSet("retry") {
+		if attempts < 1 || attempts > 10 {
+			return nil, fmt.Errorf("--retry must be a number from 1 to 10")
+		}
+		retry["attempts"] = attempts
+	}
+	if delay != "" {
+		retry["delay"] = delay
+	}
+	if backoff != 0 {
+		retry["backoff"] = backoff
+	}
+	if onExit != "" {
+		codes, err := exitCodes(onExit, "--retry-on-exit")
+		if err != nil {
+			return nil, err
+		}
+		retry["on_exit"] = codes
+	}
+	if _, ok := retry["attempts"]; ok && len(retry) == 1 {
+		return attempts, nil
+	}
+	if len(retry) == 0 {
+		return nil, nil
+	}
+	return retry, nil
+}
+
+// runJobStepSet changes keys of one step.
+func runJobStepSet(_ context.Context, c *cli.Command) error {
+	name, step := c.Args().Get(0), c.Args().Get(1)
+	if name == "" || step == "" || c.NArg() < 3 {
+		return fmt.Errorf("usage: trebi job step set <job> <step> KEY=VALUE…")
+	}
+	fields, err := parseKeyValues(c.Args().Slice()[2:])
+	if err != nil {
+		return err
+	}
+	set := make(map[string]any, len(fields))
+	for k, v := range fields {
+		set[k] = request.StepSetValue(k, v)
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	out, raw, err := stepSend(c, client, request.BuildJobStepSet(name, workspaceFlag(c), step, set, stepOpts(c)))
+	if err != nil {
+		return err
+	}
+	if len(out.Changed) == 0 {
+		return stepDone(c, out, raw, "No change to step "+step+".")
+	}
+	return stepDone(c, out, raw, "Changed "+strings.Join(out.Changed, ", ")+" of step "+step+".")
+}
+
+// runJobStepRemove removes a step.
+func runJobStepRemove(_ context.Context, c *cli.Command) error {
+	name, step := c.Args().Get(0), c.Args().Get(1)
+	if name == "" || step == "" {
+		return fmt.Errorf("usage: trebi job step remove <job> <step>")
+	}
+	confirm, err := confirmed(c, "removes step "+step+" from job "+name)
+	if err != nil {
+		return err
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	out, raw, err := stepSend(c, client, request.BuildJobStepRemove(name, workspaceFlag(c), step, confirm, stepOpts(c)))
+	if err != nil {
+		return err
+	}
+	return stepDone(c, out, raw, "Removed step "+step+" from job "+name+".")
+}
+
+// runJobStepMove moves a step.
+func runJobStepMove(_ context.Context, c *cli.Command) error {
+	name, step := c.Args().Get(0), c.Args().Get(1)
+	if name == "" || step == "" {
+		return fmt.Errorf("usage: trebi job step move <job> <step> (--after <step> | --before <step> | --first | --last)")
+	}
+	pos, err := stepPos(c)
+	if err != nil || pos == (request.StepPos{}) {
+		return fmt.Errorf("give one of --after, --before, --first, or --last")
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	out, raw, err := stepSend(c, client, request.BuildJobStepMove(name, workspaceFlag(c), step, pos, stepOpts(c)))
+	if err != nil {
+		return err
+	}
+	return stepDone(c, out, raw, "Moved step "+step+" to position "+strconv.Itoa(out.Index)+".")
+}
+
+// issueNotes prints each warning issue of a write of a job file.
+func issueNotes(c *cli.Command, issues job.IssueList) error {
+	for _, is := range issues {
+		if is.Severity != job.SeverityError {
+			fmt.Fprintf(errWriter(c), "warning: %s\n", issueText(is))
+		}
+	}
+	return nil
+}
+
+// issueText is one issue as "path: message".
+func issueText(is job.Issue) string {
+	if is.Path == "" {
+		return is.Message
+	}
+	return is.Path + ": " + is.Message
+}
+
+// stepWriteErr turns a refused step write into one error line for each
+// error issue of its details.
+func stepWriteErr(c *cli.Command, err error) error {
+	se, ok := err.(*StatusError)
+	if !ok || se.Code != http.StatusBadRequest {
+		return err
+	}
+	var body struct {
+		Error struct {
+			Details struct {
+				Issues job.IssueList `json:"issues"`
+			} `json:"details"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(se.Body, &body) != nil || len(body.Error.Details.Issues) == 0 {
+		return err
+	}
+	w := errWriter(c)
+	for _, is := range body.Error.Details.Issues {
+		if is.Severity == job.SeverityError {
+			fmt.Fprintln(w, "error: "+issueText(is))
+		}
+	}
+	return cli.Exit("", 1)
+}

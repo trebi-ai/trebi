@@ -3,11 +3,13 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/url"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -17,6 +19,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/request"
 	"github.com/trebi-ai/trebi/internal/runs"
+	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/urfave/cli/v3"
 	"golang.org/x/term"
 )
@@ -336,9 +339,19 @@ func (w *runWatch) watch(ctx context.Context, runID string) error {
 	if !w.json {
 		fmt.Fprintf(w.out, "watching run %s (%s). Ctrl-C stops watching; the run continues.\n", runID, mapStr(run, "job"))
 	}
-	if events && !runs.Status(mapStr(run, "status")).IsTerminal() {
-		if err := w.stream(ctx, runID); err != nil {
-			return err
+	if !runs.Status(mapStr(run, "status")).IsTerminal() {
+		switch mapStr(run, "runtime") {
+		case runs.RuntimeSteps:
+			// A step run has no event stream: each step prints one line.
+			if err := w.followSteps(ctx, runID); err != nil {
+				return err
+			}
+		default:
+			if events {
+				if err := w.stream(ctx, runID); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	// The remaining time bounds a pane run; a stopped watch polls once.
@@ -409,6 +422,134 @@ func (w *runWatch) stream(ctx context.Context, runID string) error {
 			return fmt.Errorf("%v", m["data"])
 		}
 	}
+}
+
+// followSteps prints one line for each step of a step run when its newest
+// try ends. It reads the steps of the run once and on each bus frame of
+// the run, and returns when the run ends or ctx ends.
+func (w *runWatch) followSteps(ctx context.Context, runID string) error {
+	p := &stepPrint{out: w.out, json: w.json, runID: runID, shown: map[string]bool{}, failed: map[string]int{}}
+	read := func() error {
+		var body runStepsReply
+		if err := w.client.GetJSON(request.BuildRunStepsPath(runID), &body); err != nil {
+			return err
+		}
+		p.lines(body.Steps)
+		return nil
+	}
+	if err := read(); err != nil {
+		return err
+	}
+	ended := errors.New("the run ended")
+	err := w.client.StreamEvents(ctx, "/v1/stream?topics=run.step.started,run.step.ended,run.updated,run.failed,run.skipped&follow=1",
+		func(ev store.StreamEvent) error {
+			if ev.Entity != "run" || ev.ID != runID {
+				return nil
+			}
+			if stepRunEnded(ev) {
+				_ = read() // the last frames and the end of the run can be one read apart
+				return ended
+			}
+			return read()
+		})
+	if errors.Is(err, ended) || errors.Is(err, io.EOF) || ctx.Err() != nil {
+		return nil
+	}
+	return err
+}
+
+// stepRunEnded reports whether a bus frame ends the run: the failure and
+// the skip topics, or an update to a status that is final.
+func stepRunEnded(ev store.StreamEvent) bool {
+	if ev.Topic == "run.failed" || ev.Topic == "run.skipped" {
+		return true
+	}
+	if ev.Topic != "run.updated" || len(ev.Attrs) == 0 {
+		return false
+	}
+	var attrs struct {
+		Status string `json:"status"`
+	}
+	return json.Unmarshal(ev.Attrs, &attrs) == nil && runs.Status(attrs.Status) != "" && runs.Status(attrs.Status).IsTerminal()
+}
+
+// stepPrint prints the step lines of one step run. A step prints its line
+// when its newest try ends; a failed try that gets another try prints a
+// line of its own.
+type stepPrint struct {
+	out    io.Writer
+	json   bool
+	runID  string
+	shown  map[string]bool // step id: its end line is out
+	failed map[string]int  // step id: the failed try that the last line named
+	began  bool
+}
+
+// lines prints what is new in views.
+func (p *stepPrint) lines(views []runs.RunStepView) {
+	if !p.began {
+		p.began = true
+		if !p.json {
+			fmt.Fprintf(p.out, "run %s started · %d steps\n", p.runID, len(views))
+		}
+	}
+	for _, v := range views {
+		if len(v.Tries) == 0 {
+			continue
+		}
+		last := v.Tries[len(v.Tries)-1]
+		if last.Status == runs.StepRunning {
+			continue
+		}
+		if last.Status == runs.StepFailed && last.RetryAt != nil {
+			if p.failed[v.Step] < last.Try {
+				p.failed[v.Step] = last.Try
+				p.emit(v, fmt.Sprintf("✕ %d %s try %d of %d failed", v.Index, v.Step, last.Try, v.MaxTries))
+			}
+			continue
+		}
+		if !p.shown[v.Step] {
+			p.shown[v.Step] = true
+			p.emit(v, stepLine(v))
+		}
+	}
+}
+
+// stepLine is the end line of a step.
+func stepLine(v runs.RunStepView) string {
+	parts := []string{stepMark(v.Status), strconv.Itoa(v.Index), v.Step}
+	if v.Name != "" {
+		parts = append(parts, v.Name)
+	}
+	if d := stepDuration(v); d != "" {
+		parts = append(parts, d)
+	}
+	if text := stepResult(v); text != "" {
+		parts = append(parts, text)
+	}
+	return strings.Join(parts, " ")
+}
+
+// stepMark is the mark of the status of a step.
+func stepMark(status runs.StepStatus) string {
+	switch status {
+	case runs.StepOK:
+		return "✓"
+	case runs.StepFailed:
+		return "✕"
+	case runs.StepCopied:
+		return "↻"
+	}
+	return "–"
+}
+
+// emit writes the step as a JSON line, else the text.
+func (p *stepPrint) emit(v runs.RunStepView, text string) {
+	if p.json {
+		_ = json.NewEncoder(p.out).Encode(v)
+		return
+	}
+	fmt.Fprintln(p.out, text)
 }
 
 // emit writes the raw frame in JSON mode, else calls text.

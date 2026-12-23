@@ -40,6 +40,7 @@ func runsCommand() *cli.Command {
 					&cli.StringFlag{Name: "end-reason", Usage: "end reason filter (sentinel, kill, auth, …)"},
 					&cli.StringFlag{Name: "trigger", Usage: "reason filter (follow-up or follow_up)"},
 					&cli.StringFlag{Name: "search", Usage: "text match on prompt preview, job, or id"},
+					&cli.StringFlag{Name: "role", Usage: "test keeps the runs that test a step; all keeps every role"},
 					&cli.StringFlag{Name: "since", Usage: "RFC3339 time or a duration such as 24h"},
 					&cli.StringFlag{Name: "until", Usage: "RFC3339 time or a duration such as 1h"},
 					&cli.StringFlag{Name: "parent", Usage: "child runs of this run id, oldest first"},
@@ -133,24 +134,22 @@ func runsCommand() *cli.Command {
 			{
 				Name:      "logs",
 				Aliases:   []string{"log"},
-				Usage:     "print the harness log of one run",
+				Usage:     "print the log of a run, or the log or the printed output of one try of one step",
 				ArgsUsage: "<id>",
-				Action: func(_ context.Context, c *cli.Command) error {
-					id := c.Args().Get(0)
-					if id == "" {
-						return fmt.Errorf("usage: trebi runs logs <id>")
-					}
-					client, err := clientFor(c)
-					if err != nil {
-						return err
-					}
-					text, err := client.RunLogText(id)
-					if err != nil {
-						return err
-					}
-					fmt.Fprint(outWriter(c), text)
-					return nil
+				Flags: []cli.Flag{
+					&cli.StringFlag{Name: "step", Usage: "one step of a run that runs steps"},
+					&cli.IntFlag{Name: "try", Usage: "the try of the step; 0 is the last try"},
+					&cli.BoolFlag{Name: "output", Usage: "print the printed output of the step in place of its log"},
+					&cli.BoolFlag{Name: "follow", Usage: "print each new line until the run ends"},
 				},
+				Action: runRunsLogs,
+			},
+			{
+				Name:      "steps",
+				Usage:     "show the steps of a run and the tries of each step",
+				ArgsUsage: "<id>",
+				Flags:     []cli.Flag{&cli.BoolFlag{Name: "json", Usage: "emit JSON"}},
+				Action:    runRunsSteps,
 			},
 			{
 				Name:      "kill",
@@ -172,8 +171,9 @@ func runsCommand() *cli.Command {
 			},
 			{
 				Name:      "retry",
-				Usage:     "retry a failed run (resume, park, or rerun by end_reason)",
+				Usage:     "retry a failed run (resume, park, or rerun by end_reason); --from starts a run that runs steps again at a step",
 				ArgsUsage: "<id>",
+				Flags:     []cli.Flag{&cli.StringFlag{Name: "from", Usage: "a run that runs steps: start again at this step"}},
 				Action:    runRunsRetry,
 			},
 			{
@@ -744,17 +744,177 @@ func runRunsRetry(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	req := request.BuildRunsRetry(id)
+	req := request.BuildRunsRetry(id, c.String("from"))
 	var out map[string]any
 	if err := client.DoHTTP(req, &out); err != nil {
 		return err
 	}
-	if action := mapStr(out, "action"); action != "" {
-		fmt.Fprintf(outWriter(c), "retry %s action=%s\n", id, action)
+	w := outWriter(c)
+	switch action := mapStr(out, "action"); action {
+	case "retry_from_step":
+		run, _ := out["run"].(map[string]any)
+		line := fmt.Sprintf("Started %s at step %s.", mapStr(run, "id"), mapStr(out, "from_step"))
+		if copied, _ := out["copied_steps"].([]any); len(copied) > 0 {
+			ids := make([]string, len(copied))
+			for i, id := range copied {
+				ids[i], _ = id.(string)
+			}
+			line += " Steps " + joinAnd(ids) + " reuse their outputs."
+		} else {
+			line += " No step reuses outputs."
+		}
+		fmt.Fprintln(w, line)
+	case "":
+		fmt.Fprintf(w, "run %v status=%v\n", out["id"], out["status"])
+	default:
+		fmt.Fprintf(w, "retry %s action=%s\n", id, action)
+	}
+	return nil
+}
+
+// joinAnd joins a list as "a, b and c".
+func joinAnd(list []string) string {
+	switch len(list) {
+	case 0:
+		return ""
+	case 1:
+		return list[0]
+	}
+	return strings.Join(list[:len(list)-1], ", ") + " and " + list[len(list)-1]
+}
+
+// runRunsLogs prints the log of a run. With --step it reads one try of one
+// step of a run that runs steps; --output reads the printed output. With
+// --follow it prints each new line until the run ends.
+func runRunsLogs(ctx context.Context, c *cli.Command) error {
+	id := c.Args().Get(0)
+	if id == "" {
+		return fmt.Errorf("usage: trebi runs logs <id> [--step <step>]")
+	}
+	step, output := c.String("step"), c.Bool("output")
+	if step == "" && (c.IsSet("try") || output) {
+		return fmt.Errorf("--try and --output need --step")
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	w := outWriter(c)
+	if c.Bool("follow") {
+		path := request.BuildRunLogPath(id, true)
+		if step != "" {
+			path = request.BuildRunStepLogPath(id, step, c.Int("try"), output, true)
+		}
+		return client.StreamSSE(ctx, path, func(event, data string) error {
+			switch event {
+			case "ready":
+			case "try":
+				var f struct {
+					Try int `json:"try"`
+				}
+				_ = json.Unmarshal([]byte(data), &f)
+				fmt.Fprintf(w, "— try %d —\n", f.Try)
+			default:
+				fmt.Fprintln(w, data)
+			}
+			return nil
+		})
+	}
+	if step != "" {
+		var body struct {
+			Log string `json:"log"`
+		}
+		if err := client.GetJSON(request.BuildRunStepLogPath(id, step, c.Int("try"), output, false), &body); err != nil {
+			return err
+		}
+		fmt.Fprint(w, body.Log)
 		return nil
 	}
-	fmt.Fprintf(outWriter(c), "run %v status=%v\n", out["id"], out["status"])
+	text, err := client.RunLogText(id)
+	if err != nil {
+		return err
+	}
+	fmt.Fprint(w, text)
 	return nil
+}
+
+// runStepsReply is GET /v1/runs/{id}/steps.
+type runStepsReply struct {
+	RunID   string             `json:"run_id"`
+	Runtime string             `json:"runtime"`
+	Steps   []runs.RunStepView `json:"steps"`
+	Help    *struct {
+		RunID      string         `json:"run_id"`
+		Agent      string         `json:"agent"`
+		Status     runs.Status    `json:"status"`
+		EndReason  runs.EndReason `json:"end_reason"`
+		DurationMS int64          `json:"duration_ms"`
+		CostUSD    float64        `json:"cost_usd"`
+		Text       string         `json:"text"`
+	} `json:"help"`
+}
+
+// runRunsSteps lists the steps of a run and the tries of each step.
+func runRunsSteps(_ context.Context, c *cli.Command) error {
+	id := c.Args().Get(0)
+	if id == "" {
+		return fmt.Errorf("usage: trebi runs steps <id>")
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	if c.Bool("json") {
+		var raw map[string]any
+		if err := client.GetJSON(request.BuildRunStepsPath(id), &raw); err != nil {
+			return err
+		}
+		return encodeJSON(c, raw)
+	}
+	var body runStepsReply
+	if err := client.GetJSON(request.BuildRunStepsPath(id), &body); err != nil {
+		return err
+	}
+	w := outWriter(c)
+	tbl := newTable(w, []string{"#", "Step", "Type", "Status", "Tries", "Time", "Result"})
+	for _, v := range body.Steps {
+		tbl.AppendRow(table.Row{v.Index, v.Step, dash(string(v.Type)), string(v.Status), len(v.Tries), dash(stepDuration(v)), dash(stepResult(v))})
+	}
+	renderTable(tbl)
+	if body.Help != nil {
+		line, _, _ := strings.Cut(body.Help.Text, "\n")
+		fmt.Fprintf(w, "%s answered: %s (run %s)\n", dash(body.Help.Agent), line, body.Help.RunID)
+	}
+	return nil
+}
+
+// stepDuration is the active time of a step, or "".
+func stepDuration(v runs.RunStepView) string {
+	return formatDurationMS(float64(v.DurationMS))
+}
+
+// stepResult is the short result of a step of a run: its summary, else its
+// outputs as name=value, cut at 60 characters. The cost follows it.
+func stepResult(v runs.RunStepView) string {
+	text := v.Summary
+	if text == "" && len(v.Outputs) > 0 {
+		parts := make([]string, 0, len(v.Outputs))
+		for name, val := range v.Outputs {
+			parts = append(parts, name+"="+job.RenderValue(val))
+		}
+		sort.Strings(parts)
+		text = strings.Join(parts, " ")
+	}
+	if len(text) > 60 {
+		text = text[:60] + "…"
+	}
+	if v.CostUSD > 0 {
+		if text != "" {
+			text += " · "
+		}
+		text += fmt.Sprintf("$%.4f", v.CostUSD)
+	}
+	return text
 }
 
 func runRunsMark(_ context.Context, c *cli.Command) error {
@@ -1116,7 +1276,7 @@ func runRunsList(_ context.Context, c *cli.Command) error {
 		Status: c.String("status"), Job: c.String("job"), Owner: c.String("owner"), Workspace: ws, Kind: kind,
 		Cursor: c.String("cursor"), Harness: c.String("harness"), Model: c.String("model"),
 		EndReason: c.String("end-reason"), Reason: trigger, Q: c.String("search"),
-		Since: c.String("since"), Until: c.String("until"), Parent: c.String("parent"), Limit: c.Int("limit"),
+		Since: c.String("since"), Until: c.String("until"), Parent: c.String("parent"), Role: c.String("role"), Limit: c.Int("limit"),
 	}
 	// Fetch a wider page when conversation filter needs post-filter.
 	conv := c.String("conversation")
@@ -1211,6 +1371,7 @@ func runCommand() *cli.Command {
 			&cli.BoolFlag{Name: "force", Usage: "with --event: skip the match check of the trigger"},
 			&cli.StringFlag{Name: "harness", Usage: "agent tool to run with"},
 			&cli.BoolFlag{Name: "test", Aliases: []string{"dry-run"}, Usage: "dry_run: fill the inputs, evaluate gates, print plan, do not launch"},
+			&cli.BoolFlag{Name: "skip-checks", Usage: "pass the check steps of a job that runs steps"},
 			&cli.BoolFlag{Name: "attach", Aliases: []string{"a"}, Usage: "after launch: attach (local pane or remote WebSocket screen)"},
 			&cli.StringFlag{Name: "workspace", Aliases: []string{"w"}, Usage: "workspace id/name"},
 			&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
@@ -1246,6 +1407,7 @@ func launchAndMaybeAttach(ctx context.Context, c *cli.Command, client *APIClient
 	spec.Harness = c.String("harness")
 	spec.ConversationID = c.String("conversation")
 	spec.DryRun = c.Bool("test")
+	spec.SkipChecks = c.Bool("skip-checks")
 	var out map[string]any
 	if err := client.DoHTTP(build(spec), &out); err != nil {
 		return err
