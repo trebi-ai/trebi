@@ -122,6 +122,35 @@ func TestEditStepsLinkedJob(t *testing.T) {
 	fileUnchanged(t, row.Path, before)
 }
 
+// TestRestoreSteps: a right hash writes the old bytes and the index reads
+// them again. A stale hash gives ErrPrecondition and the file stays.
+func TestRestoreSteps(t *testing.T) {
+	t.Parallel()
+	svc, _, _, row := stepsFixture(t)
+	ctx := context.Background()
+	before, _ := os.ReadFile(row.Path)
+	w, err := svc.EditSteps(ctx, row, job.StepEdit{Op: job.StepOpSet, Step: "dump", Set: map[string]any{"timeout": "5m"}}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.RestoreSteps(ctx, row, before, "stale"); !errors.Is(err, workspaces.ErrPrecondition) {
+		t.Fatalf("a stale hash: %v, want ErrPrecondition", err)
+	}
+	fileUnchanged(t, row.Path, w.After)
+	if err := svc.RestoreSteps(ctx, row, before, w.AfterHash); err != nil {
+		t.Fatalf("the right hash: %v", err)
+	}
+	fileUnchanged(t, row.Path, before)
+	if j, err := svc.StepJob(ctx, row.ID); err != nil || j.Steps[0].Timeout != "" {
+		t.Fatalf("the index still reads the new step: %v %+v", err, j.Steps[0])
+	}
+	// A file that does not parse is refused and the file stays.
+	if err := svc.RestoreSteps(ctx, row, []byte("---\nsteps: [a, b\n---\n"), job.ContentHash(before)); err == nil {
+		t.Fatal("a file that does not parse came back")
+	}
+	fileUnchanged(t, row.Path, before)
+}
+
 // stepsFixture is a workspace with one step job. It gives the service, the
 // store, the workspace id, and the index row of the job.
 func stepsFixture(t *testing.T) (*workspaces.Service, *store.Store, string, workspaces.JobRow) {

@@ -330,6 +330,10 @@ func AllEvents() []EventMeta { //nolint:funlen // static data table
 		{Name: "job.deleted", Bus: true, Log: true},
 		{Name: "job.parse_failed", Bus: false, Log: true},
 		{Name: "job.id_assigned", Bus: true, Log: true},
+		// the change records of the step jobs: a write by an agent or the assistant, then Keep or Undo
+		{Name: "job.change.created", Bus: true, Log: true},
+		{Name: "job.change.kept", Bus: true, Log: true},
+		{Name: "job.change.undone", Bus: true, Log: true},
 		// routing (routes files)
 		{Name: "routing.updated", Bus: true, Log: true},
 		{Name: "memory.updated", Bus: false, Log: true},

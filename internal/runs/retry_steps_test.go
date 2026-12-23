@@ -192,6 +192,20 @@ func TestHelpRunID(t *testing.T) {
 	}
 }
 
+// TestFailedRunForQueue is the reverse: the queue id of a help run gives the
+// failed run. A prefix of a queue id is no match, and an unknown id gives "".
+func TestFailedRunForQueue(t *testing.T) {
+	svc, _, _ := stepsFixture(t, stepJobs{})
+	ctx := context.Background()
+	svc.AddEvent(ctx, "run-failed", "failure_routed", "escalation", map[string]string{"queue_id": "q_1", "agent_id": "owner"})
+	svc.AddEvent(ctx, "run-failed-2", "failure_routed", "escalation", map[string]string{"queue_id": "q_12", "agent_id": "owner"})
+	for queue, want := range map[string]string{"q_1": "run-failed", "q_12": "run-failed-2", "q_123": "", "q_": "", "": ""} {
+		if id, err := svc.FailedRunForQueue(ctx, queue); err != nil || id != want {
+			t.Errorf("FailedRunForQueue(%q) = %q, %v, want %q", queue, id, err, want)
+		}
+	}
+}
+
 // retryText is a step job with the steps before, then a step two that runs
 // two and a step three that runs three. Step three runs only when step one
 // ended well.

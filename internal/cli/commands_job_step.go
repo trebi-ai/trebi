@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -11,7 +12,9 @@ import (
 
 	"github.com/jedib0t/go-pretty/v6/table"
 	"github.com/trebi-ai/trebi/internal/job"
+	"github.com/trebi-ai/trebi/internal/jobchanges"
 	"github.com/trebi-ai/trebi/internal/request"
+	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/urfave/cli/v3"
 )
 
@@ -74,6 +77,18 @@ func jobStepSubcommand() *cli.Command {
 				Name: "move", Usage: "move a step", ArgsUsage: "<job> <step> (--after <step> | --before <step> | --first | --last)",
 				Flags: stepMoveFlags(), Action: runJobStepMove,
 			},
+			{
+				Name: "changes", Usage: "list the changes of a job that an agent or the assistant made", ArgsUsage: "<job>",
+				Flags: stepChangeFlags(true), Action: runJobStepChanges,
+			},
+			{
+				Name: "keep", Usage: "keep one change of a job", ArgsUsage: "<job> [<change>]",
+				Flags: stepChangeFlags(false), Action: runJobStepKeep,
+			},
+			{
+				Name: "undo", Usage: "put the job file back as it was before a change", ArgsUsage: "<job> [<change>]",
+				Flags: stepChangeFlags(false), Action: runJobStepUndo,
+			},
 		},
 	}
 }
@@ -109,6 +124,16 @@ func stepMoveFlags() []cli.Flag {
 		&cli.BoolFlag{Name: "first", Usage: "put the step first"},
 		&cli.BoolFlag{Name: "last", Usage: "put the step last"},
 	)
+}
+
+// stepChangeFlags are the flags of the change commands. status adds the
+// filter of the list.
+func stepChangeFlags(status bool) []cli.Flag {
+	flags := []cli.Flag{&cli.StringFlag{Name: "workspace", Aliases: []string{"w"}, Usage: "workspace id/name"}}
+	if status {
+		flags = append(flags, &cli.StringFlag{Name: "status", Usage: "open (default), kept, undone, or all"})
+	}
+	return append(flags, &cli.BoolFlag{Name: "json", Usage: "emit JSON"})
 }
 
 // stepAddFlags are the flags of a step add.
@@ -505,6 +530,126 @@ func runJobStepMove(_ context.Context, c *cli.Command) error {
 		return err
 	}
 	return stepDone(c, out, raw, "Moved step "+step+" to position "+strconv.Itoa(out.Index)+".")
+}
+
+// runJobStepChanges lists the changes of a job, newest first. Check is the
+// result of the first run after the change.
+func runJobStepChanges(_ context.Context, c *cli.Command) error {
+	name := c.Args().Get(0)
+	if name == "" {
+		return fmt.Errorf("usage: trebi job step changes <job>")
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	path := request.BuildJobChangesPath(name, workspaceFlag(c), c.String("status"), "", 0)
+	if c.Bool("json") {
+		var raw map[string]any
+		if err := client.GetJSON(path, &raw); err != nil {
+			return err
+		}
+		return encodeJSON(c, raw)
+	}
+	var body struct {
+		Changes []jobchanges.Change `json:"changes"`
+	}
+	if err := client.GetJSON(path, &body); err != nil {
+		return err
+	}
+	tbl := newTable(outWriter(c), []string{"ID", "When", "Who", "Steps", "Status", "Check"})
+	for _, ch := range body.Changes {
+		tbl.AppendRow(table.Row{ch.ID, ch.CreatedAt.Local().Format("2006-01-02 15:04"), dash(ch.Author.Name),
+			dash(strings.Join(ch.StepIDs, " ")), ch.Status, checkText(ch.CheckRun)})
+	}
+	renderTable(tbl)
+	return nil
+}
+
+// checkText is the Check column of the changes table: the result of the check
+// run of a change.
+func checkText(cr *jobchanges.CheckRun) string {
+	if cr == nil {
+		return "– no run yet"
+	}
+	switch runs.Status(cr.Status) {
+	case runs.StatusComplete:
+		return "✓ Complete"
+	case runs.StatusFailed:
+		return "✕ Failed"
+	}
+	return cr.Status
+}
+
+// runJobStepKeep keeps one change of a job. The change is the argument, or
+// the newest open one.
+func runJobStepKeep(_ context.Context, c *cli.Command) error {
+	name := c.Args().Get(0)
+	if name == "" {
+		return fmt.Errorf("usage: trebi job step keep <job> [<change>]")
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	var ch jobchanges.Change
+	if err := client.DoHTTP(request.BuildJobChangeKeep(name, workspaceFlag(c), c.Args().Get(1)), &ch); err != nil {
+		return err
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, ch)
+	}
+	fmt.Fprintf(outWriter(c), "Kept change %s of %s.\n", ch.ID, name)
+	return nil
+}
+
+// runJobStepUndo puts the job file back as it was before one change. The
+// change is the argument, or the newest open one.
+func runJobStepUndo(_ context.Context, c *cli.Command) error {
+	name := c.Args().Get(0)
+	if name == "" {
+		return fmt.Errorf("usage: trebi job step undo <job> [<change>]")
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	var body struct {
+		Change jobchanges.Change `json:"change"`
+		Hash   string            `json:"hash"`
+	}
+	if err := client.DoHTTP(request.BuildJobChangeUndo(name, workspaceFlag(c), c.Args().Get(1)), &body); err != nil {
+		return undoErr(err)
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, body)
+	}
+	if len(body.Change.StepIDs) > 0 {
+		fmt.Fprintf(outWriter(c), "Undid change %s. Steps %s are back as they were.\n", body.Change.ID, strings.Join(body.Change.StepIDs, ", "))
+	} else {
+		fmt.Fprintf(outWriter(c), "Undid change %s of %s.\n", body.Change.ID, name)
+	}
+	return nil
+}
+
+// undoErr turns the 409 of a blocked undo into one line that names the
+// changes to undo first.
+func undoErr(err error) error {
+	var se *StatusError
+	if !errors.As(err, &se) || se.Code != http.StatusConflict {
+		return err
+	}
+	var body struct {
+		Error struct {
+			Details struct {
+				BlockedBy []string `json:"blocked_by"`
+			} `json:"details"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(se.Body, &body) != nil || len(body.Error.Details.BlockedBy) == 0 {
+		return err
+	}
+	return fmt.Errorf("the job changed after this change; undo these first: %s", strings.Join(body.Error.Details.BlockedBy, ", "))
 }
 
 // issueNotes prints each warning issue of a write of a job file.

@@ -2389,6 +2389,27 @@ func TestJobStepBuilders(t *testing.T) {
 	}
 }
 
+func TestJobChangeBuilders(t *testing.T) {
+	t.Parallel()
+	if p := BuildJobChangesPath("nightly-sync", "", "", "", 0); p != "/v1/jobs/nightly-sync/changes" {
+		t.Errorf("list path %q", p)
+	}
+	if p := BuildJobChangesPath("ops/report", "ws1", "kept", "chg_1", 7); p != "/v1/jobs/ops%2Freport/changes?cursor=chg_1&limit=7&status=kept&workspace=ws1" {
+		t.Errorf("filtered list path %q", p)
+	}
+	if p := BuildJobChangeGetPath("ops/report", "ws1", ""); p != "/v1/jobs/ops%2Freport/changes/latest?workspace=ws1" {
+		t.Errorf("get path %q", p)
+	}
+	for verb, build := range map[string]func(string, string, string) HTTPRequest{"keep": BuildJobChangeKeep, "undo": BuildJobChangeUndo} {
+		if req := build("ops/report", "ws1", "chg_1"); req.Method != "POST" || req.Path != "/v1/jobs/ops%2Freport/changes/chg_1/"+verb+"?workspace=ws1" || req.Body != nil {
+			t.Errorf("%s %+v", verb, req)
+		}
+		if req := build("nightly-sync", "", ""); req.Path != "/v1/jobs/nightly-sync/changes/latest/"+verb {
+			t.Errorf("%s with no change %+v", verb, req)
+		}
+	}
+}
+
 func TestParseStepOutput(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

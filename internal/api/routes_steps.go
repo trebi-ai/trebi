@@ -16,7 +16,9 @@ import (
 	"time"
 
 	"github.com/trebi-ai/trebi/internal/job"
+	"github.com/trebi-ai/trebi/internal/jobchanges"
 	"github.com/trebi-ai/trebi/internal/runs"
+	"github.com/trebi-ai/trebi/internal/tools"
 	"github.com/trebi-ai/trebi/internal/workspaces"
 )
 
@@ -130,10 +132,65 @@ func (s *Server) requireStepScope(w http.ResponseWriter, r *http.Request, row wo
 // answer.
 func (s *Server) writeSteps(ctx context.Context, row workspaces.JobRow, edit job.StepEdit, o stepWriteOpts) (stepWriteOutcome, error) {
 	w, err := s.ws.EditSteps(ctx, row, edit, o.IfMatch)
-	if err == nil {
-		s.log.Debug("job.updated", "job", w.Job, "action", o.Action, "step", w.Step, "note", o.Note)
+	if err != nil {
+		return stepWriteOutcome{Write: w}, err
 	}
-	return stepWriteOutcome{Write: w}, err
+	s.log.Debug("job.updated", "job", w.Job, "action", o.Action, "step", w.Step, "note", o.Note)
+	return stepWriteOutcome{Write: w, ChangeID: s.recordChange(ctx, row, w, o)}, nil
+}
+
+// recordChange keeps the change record of a write that an agent or the
+// assistant made. A person makes no record. A record that fails is logged: the
+// write stays, and the id is "".
+func (s *Server) recordChange(ctx context.Context, row workspaces.JobRow, wr workspaces.StepsWrite, o stepWriteOpts) string {
+	author, trigger, ok := s.changeAuthor(ctx)
+	if !ok {
+		return ""
+	}
+	c, err := s.changes.Record(ctx, jobchanges.RecordOpts{
+		WorkspaceID: row.WorkspaceID, JobID: row.ID, Job: row.Name, Path: wr.Rel, Author: author, TriggerRunID: trigger,
+		Action: o.Action, StepIDs: wr.Steps, Keys: wr.Changed, Note: o.Note,
+		Before: wr.Before, After: wr.After, BeforeHash: wr.BeforeHash, AfterHash: wr.AfterHash,
+	})
+	if err != nil {
+		if !errors.Is(err, jobchanges.ErrNoChange) {
+			s.log.Warn("jobchanges.record_failed", "job", row.Name, "action", o.Action, "err", err)
+		}
+		return ""
+	}
+	return c.ID
+}
+
+// changeAuthor is the author of a change record for the caller, with the
+// failed run that woke the caller. ok is false for a person: on this machine,
+// and on a phone. A remote client is recorded as the assistant.
+func (s *Server) changeAuthor(ctx context.Context) (jobchanges.Author, string, bool) {
+	a, ok := tools.ActorFrom(ctx)
+	if !ok || a.Kind == tools.ActorMobile {
+		return jobchanges.Author{}, "", false
+	}
+	switch a.Kind {
+	case "assistant":
+		return jobchanges.Author{Kind: jobchanges.AuthorAssistant, Name: "assistant", ConversationID: a.Conversation}, "", true
+	case tools.ActorRemote, tools.ActorAppChat:
+		return jobchanges.Author{Kind: jobchanges.AuthorAssistant, Name: a.Name, ConversationID: a.Conversation}, "", true
+	}
+	author := jobchanges.Author{Kind: jobchanges.AuthorAgent, Name: a.Job, RunID: a.RunID}
+	if scope, ok := scopeFrom(ctx); ok {
+		author.Name, author.Agent, author.AgentID = scope.agent, scope.agent, scope.agentID
+	}
+	if a.RunID == "" {
+		return author, "", true
+	}
+	run, err := s.runs.Get(ctx, a.RunID)
+	if err != nil || run.QueueID == "" {
+		return author, "", true
+	}
+	trigger, err := s.runs.FailedRunForQueue(ctx, run.QueueID)
+	if err != nil {
+		s.log.Warn("jobchanges.trigger_run_failed", "run", a.RunID, "err", err)
+	}
+	return author, trigger, true
 }
 
 // writeStepsErr maps an error of a write to the steps to its status.
@@ -168,6 +225,7 @@ func fileHash(path string) string {
 
 // writeStepResult answers a write to the steps. The new hash is the ETag.
 func writeStepResult(w http.ResponseWriter, code int, o stepWriteOutcome, action string) {
+	var undo any
 	setETagHash(w, o.Write.AfterHash)
 	if o.Write.Changed == nil {
 		o.Write.Changed = []string{}
@@ -175,9 +233,13 @@ func writeStepResult(w http.ResponseWriter, code int, o stepWriteOutcome, action
 	if o.Write.Issues == nil {
 		o.Write.Issues = job.IssueList{}
 	}
+	if o.ChangeID != "" {
+		// The command that takes the change back.
+		undo = "job.step_undo {name: " + o.Write.Job + ", change: " + o.ChangeID + "}"
+	}
 	writeJSON(w, code, stepWriteResult{
 		Job: o.Write.Job, Step: o.Write.Step, Action: action, Changed: o.Write.Changed, Index: o.Write.Index,
-		Hash: o.Write.AfterHash, Issues: o.Write.Issues, ChangeID: o.ChangeID,
+		Hash: o.Write.AfterHash, Issues: o.Write.Issues, ChangeID: o.ChangeID, Undo: undo,
 	})
 }
 
@@ -238,9 +300,15 @@ func (s *Server) handleJobStepsList(w http.ResponseWriter, r *http.Request) {
 	}
 	steps := doc.Job.StepViews()
 	s.fillJobAgents(r.Context(), row.WorkspaceID, row.Name, steps)
+	s.fillStepChanges(r.Context(), row, steps)
 	issues := stepIssues(s.jobIssues(r.Context(), row.WorkspaceID, row.Name, doc.Job))
+	changes, _, err := s.changes.List(r.Context(), jobchanges.ListOpts{JobID: row.ID})
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"job": row.Name, "workspace": row.WorkspaceID, "hash": doc.Hash, "steps": steps, "issues": issues, "open_changes": []any{},
+		"job": row.Name, "workspace": row.WorkspaceID, "hash": doc.Hash, "steps": steps, "issues": issues, "open_changes": changes,
 	})
 }
 
@@ -252,10 +320,26 @@ func (s *Server) handleJobStepGet(w http.ResponseWriter, r *http.Request) {
 	steps := doc.Job.StepViews()
 	if i := slices.IndexFunc(steps, func(v job.StepView) bool { return v.ID == r.PathValue("id") }); i >= 0 {
 		s.fillJobAgents(r.Context(), row.WorkspaceID, row.Name, steps)
+		s.fillStepChanges(r.Context(), row, steps[i:i+1])
 		writeJSON(w, http.StatusOK, steps[i])
 		return
 	}
 	writeErr(w, http.StatusNotFound, "not_found", "step "+r.PathValue("id")+" not found")
+}
+
+// fillStepChanges sets changed_by of each step: the newest open change of the
+// job that names it.
+func (s *Server) fillStepChanges(ctx context.Context, row workspaces.JobRow, steps []job.StepView) {
+	byStep, err := s.changes.OpenByStep(ctx, row.ID)
+	if err != nil {
+		s.log.Warn("jobchanges.open_by_step_failed", "job", row.Name, "err", err)
+		return
+	}
+	for i := range steps {
+		if c, ok := byStep[steps[i].ID]; ok {
+			steps[i].ChangedBy = &job.StepChange{ChangeID: c.ID, AuthorKind: c.Author.Kind, AuthorName: c.Author.Name, At: c.CreatedAt}
+		}
+	}
 }
 
 func (s *Server) handleJobStepAdd(w http.ResponseWriter, r *http.Request) {

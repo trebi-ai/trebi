@@ -4,6 +4,7 @@
 package request
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -3056,6 +3057,30 @@ func BuildJobStepMove(job, workspace, step string, pos StepPos, o StepWriteOpts)
 	return HTTPRequest{Method: "POST", Path: withQuery(stepBase(job)+"/steps/"+url.PathEscape(step)+"/move", workspaceQ(workspace)), Body: body, IfMatch: o.IfMatch}
 }
 
+// BuildJobChangesPath builds GET /v1/jobs/{name}/changes?workspace=&status=&limit=&cursor=.
+// An empty status keeps the open changes; "all" keeps each one.
+func BuildJobChangesPath(job, workspace, status, cursor string, limit int) string {
+	return withQuery(listQuery(stepBase(job)+"/changes", cursor, limit), mergeQ(workspaceQ(workspace), map[string]string{"status": status}))
+}
+
+// BuildJobChangeGetPath builds GET /v1/jobs/{name}/changes/{id}?workspace=.
+// The id "latest" is the newest open change.
+func BuildJobChangeGetPath(job, workspace, change string) string {
+	return withQuery(changeBase(job, change), workspaceQ(workspace))
+}
+
+// BuildJobChangeKeep builds POST /v1/jobs/{name}/changes/{id}/keep. An empty
+// change is "latest".
+func BuildJobChangeKeep(job, workspace, change string) HTTPRequest {
+	return HTTPRequest{Method: "POST", Path: withQuery(changeBase(job, change)+"/keep", workspaceQ(workspace))}
+}
+
+// BuildJobChangeUndo builds POST /v1/jobs/{name}/changes/{id}/undo. An empty
+// change is "latest".
+func BuildJobChangeUndo(job, workspace, change string) HTTPRequest {
+	return HTTPRequest{Method: "POST", Path: withQuery(changeBase(job, change)+"/undo", workspaceQ(workspace))}
+}
+
 // The types of the output of a step in the CLI form. line is a one-line
 // string, text is a string with more than one line, and one-of:a,b,c is a
 // string with those choices.
@@ -5902,4 +5927,8 @@ func jobLinkPath(name, workspace, verb string) string {
 // has a slash, which goes in the path escaped.
 func stepBase(job string) string {
 	return "/v1/jobs/" + url.PathEscape(job)
+}
+
+func changeBase(job, change string) string {
+	return stepBase(job) + "/changes/" + url.PathEscape(cmp.Or(change, "latest"))
 }

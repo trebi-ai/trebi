@@ -389,10 +389,10 @@ func TestJobPutPatchStepJobUsesWriteSteps(t *testing.T) {
 	if after := mustRead(t, path); string(after) != string(before) {
 		t.Fatalf("the bad PUT wrote the file:\n%s", after)
 	}
-	// A PATCH with steps by the assistant writes through the same path.
+	// A PATCH with steps by the assistant writes through the same path, and keeps a change record.
 	one := []any{map[string]any{"id": "dump", "run": "pg_dump", "timeout": "20m"}}
 	code, m = doScoped(t, "PATCH", a.base+"/v1/jobs/ops%2Fnightly", a.stepAssistant(t), map[string]any{"steps": one, "title": "Nightly"})
-	if code != http.StatusOK || m["patched"] != true || m["hash"] == "" || m["change_id"] != "" {
+	if code != http.StatusOK || m["patched"] != true || m["hash"] == "" || !strings.HasPrefix(fmt.Sprint(m["change_id"]), "chg_") {
 		t.Fatalf("a PATCH with steps: %d %v", code, m)
 	}
 	if ids := stepIDs(t, path); fmt.Sprint(ids) != "[dump]" || m["hash"] != job.ContentHash(mustRead(t, path)) {

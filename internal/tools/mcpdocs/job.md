@@ -218,7 +218,7 @@ Launch one run of the job now. Trebi fills each input in this order: the `inputs
 - `skip_checks` (boolean, optional): passes the check steps of a job that runs steps. Each check step is `skipped` with the end reason `bypass`. The daemon ignores it for a job with a prompt.
 
 ### step_list
-List the steps of a job that runs steps. The reply is `{job, workspace, hash, steps, issues, open_changes}`. Each step has `id`, `index` (1 is first), `name`, `type` (`command`, `check`, `prompt`, or `job`), `run`, `match`, `extract`, `allow_exit`, `prompt`, `prompt_file`, `job`, `job_agent` (the agent that owns the called job), `harness`, `model`, `inputs` (name to its reference or its value), `outputs`, `retry`, `timeout`, `on_fail`, `if`, `rules` (one plain sentence for each rule), `used_by` (the steps that read a value of this step), and `changed_by`. `issues` lists the problems of the steps. A job that runs a prompt returns 409 `conflict`.
+List the steps of a job that runs steps. The reply is `{job, workspace, hash, steps, issues, open_changes}`. `open_changes` lists the open changes of the job, in the shape of the items of `step_changes`. Each step has `id`, `index` (1 is first), `name`, `type` (`command`, `check`, `prompt`, or `job`), `run`, `match`, `extract`, `allow_exit`, `prompt`, `prompt_file`, `job`, `job_agent` (the agent that owns the called job), `harness`, `model`, `inputs` (name to its reference or its value), `outputs`, `retry`, `timeout`, `on_fail`, `if`, `rules` (one plain sentence for each rule), and `used_by` (the steps that read a value of this step). `changed_by` is the newest open change that names the step, with `change_id`, `author_kind`, `author_name`, and `at`; it is null when no agent or the assistant changed it. `issues` lists the problems of the steps. A job that runs a prompt returns 409 `conflict`.
 - `name` (string, required): job name.
 - `workspace` (string, optional): workspace id.
 
@@ -230,6 +230,8 @@ Read one step of a job, in the shape of an item of `step_list`. An unknown step 
 
 ### step_add
 Add one step to a job that runs steps. The daemon edits only the steps of the job file, checks the new file, and then writes it. A step that reads a value which no earlier step gives returns 400 `validation` with `details.issues`, and the file does not change. The reply is `{job, step, action, changed, index, hash, issues, change_id, undo}`: `index` is the position of the new step, `hash` is the new hash of the file, and `issues` holds the warnings of the new file. A job that follows a template returns 409 `conflict`: unlink it first. When a step reads a value of another step, put the step that gives the value first. Ask the user what each step does and in which order.
+
+A write by an agent or the assistant makes a change record; the reply has `change_id`. Give a `note` that says why.
 - `name` (string, required): job name.
 - `definition` (object, required): the new step. Its keys are:
   - `id`: lowercase letters, digits, and `_`, at most 40 characters. Empty makes the id from `name`.
@@ -258,6 +260,8 @@ Examples of each type: a command step `{"id": "dump", "run": "pg_dump -Fc out.du
 
 ### step_set
 Change keys of one step. The daemon changes only these keys, so the other keys and the comments of the step stay. The reply is as `step_add`, and `changed` lists the keys that changed.
+
+A write by an agent or the assistant makes a change record; the reply has `change_id`. Give a `note` that says why.
 - `name` (string, required): job name.
 - `step` (string, required): step id.
 - `set` (object, required): key to its new value. A key is one of the keys of `definition` in `step_add`, or a dotted key: `retry.attempts`, `retry.delay`, `retry.backoff`, `retry.on_exit`, `inputs.<name>`, and `env.<name>`. The value `null` removes the key.
@@ -267,6 +271,8 @@ Change keys of one step. The daemon changes only these keys, so the other keys a
 
 ### step_remove
 Remove one step of a job that runs steps. Destructive. When a later step reads a value of this step, the daemon returns 400 `validation` with `details.issues` and the step stays.
+
+A write by an agent or the assistant makes a change record; the reply has `change_id`. Give a `note` that says why.
 - `name` (string, required): job name.
 - `step` (string, required): step id.
 - `confirm` (boolean, required): ask the user first. Without it the call returns `validation` with `details.confirm_required`.
@@ -276,6 +282,8 @@ Remove one step of a job that runs steps. Destructive. When a later step reads a
 
 ### step_move
 Move one step to another position. The reply is as `step_add`, and `index` is the new position. Give one of `after`, `before`, and `to`.
+
+A write by an agent or the assistant makes a change record; the reply has `change_id`. Give a `note` that says why.
 - `name` (string, required): job name.
 - `step` (string, required): step id.
 - `after` (string, optional): put the step after this step id.
@@ -283,6 +291,27 @@ Move one step to another position. The reply is as `step_add`, and `index` is th
 - `to` (string, optional): `first` or `last`.
 - `note` (string, optional): why the step moved.
 - `if_match` (string, optional): current hash from `step_list` or `show`; a stale value returns 412.
+- `workspace` (string, optional): workspace id.
+
+### step_changes
+List the changes of a job that runs steps, or read one change. A change is a write that an agent or the assistant made. It says who made it, why, what is different, and how the first run after it went (the check run). A person keeps a change or undoes it. The list answer is `{changes, next_cursor}`. Each change has `id`, `job`, `path`, `action`, `steps` (the ids of the changed steps), `keys`, `author` (`kind` is `agent` or `assistant`, with `name`, `agent`, `agent_id`, `run_id`, and `conversation_id`), `trigger_run_id` (the failed run that woke the agent), `note`, `status` (`open`, `kept`, or `undone`), `before_hash`, `after_hash`, `added`, `removed`, `can_undo`, `undo_blocked_by` (the open changes to undo first), `check_run`, `decided_by`, `decided_at`, `created_at`, and `revision`. `check_run` is null until a run of the job starts after the change; else it has `id`, `kind`, `status`, `end_reason`, `started_at`, `ended_at`, and `steps` (the changed steps, each with `step`, `name`, `status`, and `tries`). One change adds `diff` (a unified diff of the job file, cut at 400 lines) and `truncated`.
+- `name` (string, required): job name.
+- `change` (string, optional): the id of one change. Without it, the action lists the changes.
+- `status` (string, optional): `open` (the default), `kept`, `undone`, or `all`.
+- `limit` (number, optional): page size.
+- `cursor` (string, optional): the `next_cursor` of the last page.
+- `workspace` (string, optional): workspace id.
+
+### step_keep
+Keep one change of a job that runs steps. The change closes, and its check run stays as it is now. An open change stays open when a newer change comes: keep each one. A run token gets 403 `forbidden`, because an agent does not approve its own change. An unknown change returns 404 `not_found`. A change that is kept or undone returns 409 `conflict`.
+- `name` (string, required): job name.
+- `change` (string, optional): the id of the change. `latest` (the default) is the newest open change.
+- `workspace` (string, optional): workspace id.
+
+### step_undo
+Put the job file back as it was before one change, and close the change. Undo puts back the whole job file as it was before the change. It fails when the job changed after it; undo the newer change first. A 409 `conflict` has `details.blocked_by` with the changes to undo first. The undo makes no new change record. The answer is `{change, hash}`; `hash` is the new hash of the file. Only the agent that made the change, the assistant, and a person can undo. Another agent gets 403 `forbidden`. With no open change, `latest` returns 404 `not_found`.
+- `name` (string, required): job name.
+- `change` (string, optional): the id of the change. `latest` (the default) is the newest open change.
 - `workspace` (string, optional): workspace id.
 
 ### pause

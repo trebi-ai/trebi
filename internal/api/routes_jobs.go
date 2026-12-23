@@ -1733,6 +1733,12 @@ func (s *Server) handleJobsSubtree(w http.ResponseWriter, r *http.Request) {
 	}
 	// The steps of an owned job name: the single-segment {name} patterns
 	// cannot match it.
+	// The changes of an owned job name: the single-segment {name} patterns
+	// cannot match it either.
+	if len(parts) > 0 && parts[0] == "changes" {
+		s.handleJobChangesSubtree(w, r, parts[1:])
+		return
+	}
 	if len(parts) > 0 && parts[0] == "steps" {
 		s.handleJobStepsSubtree(w, r, parts[1:])
 		return

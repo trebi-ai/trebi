@@ -49,6 +49,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/githublink"
 	"github.com/trebi-ai/trebi/internal/harness"
 	"github.com/trebi-ai/trebi/internal/home"
+	"github.com/trebi-ai/trebi/internal/jobchanges"
 	"github.com/trebi-ai/trebi/internal/journal"
 	"github.com/trebi-ai/trebi/internal/launch"
 	"github.com/trebi-ai/trebi/internal/machines"
@@ -125,6 +126,7 @@ type Server struct {
 	hooks      *webhooks.Service
 	folders    *folders.Service
 	proposals  *proposals.Service
+	changes    *jobchanges.Service
 	requests   *requests.Service
 	chains     *chains.Service
 	artifacts  *artifacts.Service
@@ -317,6 +319,7 @@ func New(st *store.Store, opts Options) *Server {
 		pauses:       pz,
 		email:        email.New(st),
 		proposals:    proposals.NewService(st, fs, ws, st, r),
+		changes:      jobchanges.New(st, ws, r, st),
 		launch:       l,
 		state:        stateStore,
 		onboarding:   onboarding.New(st),
@@ -550,6 +553,7 @@ func (s *Server) BindControlPlane(runsSvc *runs.Service, ws *workspaces.Service,
 	bind(&s.email, emailSvc)
 	if runsSvc != nil && ws != nil && filesSvc != nil {
 		s.proposals = proposals.NewService(s.st, s.files, s.ws, s.st, s.runs)
+		s.changes = jobchanges.New(s.st, s.ws, s.runs, s.st)
 	}
 	if cloudSvc != nil {
 		s.cloud = cloudSvc.WithMCP(s).WithShares(s)
@@ -736,6 +740,7 @@ func (s *Server) Handler() http.Handler {
 	s.routeSteps(mux)
 	s.routeRuns(mux)
 	s.routeProposals(mux)
+	s.routeJobChanges(mux)
 	s.routeRequests(mux)
 	s.routeQueue(mux)
 	s.routeEvents(mux)

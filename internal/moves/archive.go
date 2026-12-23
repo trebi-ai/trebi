@@ -142,6 +142,8 @@ var tables = []tableSpec{ //nolint:gochecknoglobals // read-only table list; the
 	{name: "chains", where: byWS},
 	{name: "chain_hops", where: byWS, clear: map[string]any{"claimed_at": nil}},
 	{name: "agent_proposals", where: byWS},
+	// A change record keeps its job id, which moves with the workspace.
+	{name: "job_changes", where: byWS},
 	{name: "artifacts", where: byWS},
 	{name: "artifact_versions", where: inArtifact},
 	{name: "artifact_files", where: inArtifact},

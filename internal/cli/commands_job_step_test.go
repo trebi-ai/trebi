@@ -247,6 +247,73 @@ func TestJobCreateSteps(t *testing.T) {
 	}
 }
 
+// TestJobStepChangesTable: the list prints the Check column for a complete,
+// a failed and a missing check run. Keep prints the change, and a blocked undo
+// names the newer changes.
+func TestJobStepChangesTable(t *testing.T) {
+	client, calls := stepServer(t, func(stepCall) (int, string) {
+		return ok(`{"changes":[
+			{"id":"chg_1","job":"ops/nightly","action":"step_set","steps":["upload"],"author":{"kind":"agent","name":"ops"},"status":"open","created_at":"2026-12-23T10:00:00Z","check_run":{"id":"01A","status":"complete","steps":[{"step":"upload","name":"Upload","status":"ok","tries":1}]},"undo_blocked_by":[]},
+			{"id":"chg_2","job":"ops/nightly","action":"step_add","steps":["prune"],"author":{"kind":"assistant","name":"assistant"},"status":"open","created_at":"2026-12-23T09:00:00Z","check_run":{"id":"01B","status":"failed"}},
+			{"id":"chg_3","job":"ops/nightly","action":"job_patch","steps":[],"author":{"kind":"agent","name":"ops"},"status":"kept","created_at":"2026-12-23T08:00:00Z"}],"next_cursor":""}`)
+	})
+	out, err := runCLI(t, client, "job", "step", "changes", "ops/nightly", "--status", "all", "-w", "ws1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"ID", "WHEN", "WHO", "STEPS", "STATUS", "CHECK", "chg_1", "upload", "✓ Complete", "✕ Failed", "– no run yet", "assistant", "kept"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the table lacks %q:\n%s", want, out)
+		}
+	}
+	if sent := daemonCalls(calls); sent[0].path != "/v1/jobs/ops%2Fnightly/changes?status=all&workspace=ws1" {
+		t.Fatalf("list path: %v", sent)
+	}
+	*calls = nil
+	if out, err = runCLI(t, client, "job", "step", "changes", "ops/nightly", "--json"); err != nil || !strings.Contains(out, `"next_cursor": ""`) ||
+		daemonCalls(calls)[0].path != "/v1/jobs/ops%2Fnightly/changes" {
+		t.Fatalf("list json: %v\n%s", err, out)
+	}
+	client, calls = stepServer(t, func(c stepCall) (int, string) {
+		if strings.HasSuffix(c.path, "/undo") {
+			return http.StatusConflict, `{"error":{"code":"conflict","message":"job changed after chg_1; undo chg_2 first","details":{"blocked_by":["chg_2","chg_3"]}}}`
+		}
+		return ok(`{"id":"chg_1","job":"ops/nightly","status":"kept"}`)
+	})
+	if out, err = runCLI(t, client, "job", "step", "keep", "ops/nightly", "chg_1"); err != nil || !strings.Contains(out, "Kept change chg_1 of ops/nightly.") {
+		t.Fatalf("keep: %v\n%s", err, out)
+	}
+	if sent := daemonCalls(calls); sent[0].method != "POST" || sent[0].path != "/v1/jobs/ops%2Fnightly/changes/chg_1/keep" {
+		t.Errorf("keep call: %+v", sent)
+	}
+	if _, err = runCLI(t, client, "job", "step", "undo", "ops/nightly", "chg_1"); err == nil || !strings.Contains(err.Error(), "undo these first: chg_2, chg_3") {
+		t.Fatalf("a blocked undo: %v", err)
+	}
+	if sent := daemonCalls(calls); sent[1].method != "POST" || sent[1].path != "/v1/jobs/ops%2Fnightly/changes/chg_1/undo" {
+		t.Errorf("undo call: %+v", sent)
+	}
+}
+
+// TestJobStepUndoLatest: no change argument calls …/changes/latest/undo and
+// prints the steps that are back.
+func TestJobStepUndoLatest(t *testing.T) {
+	client, calls := stepServer(t, func(stepCall) (int, string) {
+		return ok(`{"change":{"id":"chg_9","job":"ops/nightly","steps":["upload","load"],"status":"undone"},"hash":"abc"}`)
+	})
+	out, err := runCLI(t, client, "job", "step", "undo", "ops/nightly", "-w", "ws1")
+	if err != nil || !strings.Contains(out, "Undid change chg_9. Steps upload, load are back as they were.") {
+		t.Fatalf("undo: %v\n%s", err, out)
+	}
+	if sent := daemonCalls(calls); len(sent) != 1 || sent[0].method != "POST" || sent[0].path != "/v1/jobs/ops%2Fnightly/changes/latest/undo?workspace=ws1" {
+		t.Fatalf("calls: %+v", sent)
+	}
+	// --json gives the reply as it came.
+	*calls = nil
+	if out, err = runCLI(t, client, "job", "step", "undo", "ops/nightly", "--json"); err != nil || !strings.Contains(out, `"hash": "abc"`) {
+		t.Fatalf("undo json: %v\n%s", err, out)
+	}
+}
+
 // stepServer is a fake daemon. It records each call, and reply gives the
 // status and the answer to a call.
 func stepServer(t *testing.T, reply func(stepCall) (int, string)) (*APIClient, *[]stepCall) {
