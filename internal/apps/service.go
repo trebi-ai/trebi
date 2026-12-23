@@ -98,6 +98,8 @@ type Service struct {
 	// hidden holds the secret values of each app that its log hides.
 	hiddenMu sync.Mutex
 	hidden   map[string]*redact.Set
+	// scheduleInbox takes the item of a failed schedule. NewScheduleRunner sets it.
+	scheduleInbox raiser
 }
 
 // installFolder is a folder v<n> of an app.
@@ -438,6 +440,7 @@ func (s *Service) Removed(ctx context.Context, artifactID string) {
 		s.records.Forget(artifactID)
 	}
 	if s.opts.Schedules != nil {
+		s.closeScheduleItems(ctx, artifactID, nil)
 		if err := s.opts.Schedules.DeleteArtifact(ctx, artifactID); err != nil {
 			s.log.WarnContext(ctx, "app schedules remove", "artifact_id", artifactID, "err", err)
 		}

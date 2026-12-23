@@ -190,12 +190,16 @@ func TestScheduleCall(t *testing.T) {
 	fire(http.StatusOK, 5)
 	waittest.Until(t, "the resolve", func() bool { return slices.Contains(inbox.closes(), subject) })
 
-	// A version with no schedules removes the rows.
+	// A version with no schedules removes the rows, and closes the item of a removed schedule.
+	closed := len(inbox.closes())
 	if _, err := saveApp(s, "ws1", "run-1", shopName, shopFiles()); err != nil {
 		t.Fatal(err)
 	}
 	if rows, err := s.apps.opts.Schedules.AppScheduleRows(ctx, id); err != nil || len(rows) != 0 {
 		t.Fatalf("the rows after the removal: %+v %v", rows, err)
+	}
+	if got := inbox.closes()[closed:]; !slices.Contains(got, subject) {
+		t.Fatalf("the closes after the removal: %q", got)
 	}
 	if err := r.Run(ctx, id, "morning"); !errors.Is(err, ErrNoSchedule) {
 		t.Fatal(err)

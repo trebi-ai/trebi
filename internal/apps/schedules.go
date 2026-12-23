@@ -218,6 +218,7 @@ func (s *Service) setSchedules(ctx context.Context, id string) {
 			specs = append(specs, schedule.AppSchedule{Name: sc.Name, Spec: spec, TimeZone: sc.TimeZone})
 		}
 		if err == nil {
+			s.closeScheduleItems(ctx, id, a.Manifest.Schedules)
 			err = s.opts.Schedules.SetAppSchedules(ctx, a.Workspace, id, specs)
 		}
 	}
@@ -225,6 +226,24 @@ func (s *Service) setSchedules(ctx context.Context, id string) {
 		s.log.ErrorContext(ctx, "app schedules", "artifact_id", id, "err", err)
 	}
 }
+
+// closeScheduleItems closes the Inbox item of each schedule of the app that keep does not name. Call it before the rows go.
+func (s *Service) closeScheduleItems(ctx context.Context, id string, keep []ScheduleSpec) {
+	if s.scheduleInbox == nil {
+		return
+	}
+	rows, err := s.opts.Schedules.AppScheduleRows(ctx, id)
+	for _, row := range rows {
+		if !slices.ContainsFunc(keep, func(sc ScheduleSpec) bool { return sc.Name == row.AppSchedule }) {
+			err = errors.Join(err, s.scheduleInbox.ResolveSubject(ctx, scheduleSubject(id, row.AppSchedule), "the app has no such schedule"))
+		}
+	}
+	if err != nil {
+		s.log.WarnContext(ctx, "app schedule alerts", "artifact_id", id, "err", err)
+	}
+}
+
+func scheduleSubject(id, name string) string { return "app/" + id + "/schedule/" + name }
 
 // scheduleViews gives the schedules of an app with their times and their last result.
 func (s *Service) scheduleViews(ctx context.Context, a App) ([]ScheduleView, error) {
@@ -354,6 +373,7 @@ type ScheduleRunner struct {
 func NewScheduleRunner(s *Service, backend backends, inbox raiser) *ScheduleRunner {
 	r := &ScheduleRunner{apps: s, backend: backend, inbox: inbox, running: map[string]int{}}
 	r.ctx, r.cancel = context.WithCancel(context.Background())
+	s.scheduleInbox = inbox
 	return r
 }
 
@@ -522,7 +542,7 @@ func (r *ScheduleRunner) record(a App, spec ScheduleSpec, failure string) {
 	if r.inbox == nil {
 		return
 	}
-	subject := "app/" + id + "/schedule/" + spec.Name
+	subject := scheduleSubject(id, spec.Name)
 	if failure == "" {
 		if err := r.inbox.ResolveSubject(ctx, subject, "the schedule ran"); err != nil {
 			log.WarnContext(ctx, "app schedule alert", "err", err)
@@ -536,7 +556,9 @@ func (r *ScheduleRunner) record(a App, spec ScheduleSpec, failure string) {
 		log.WarnContext(ctx, "app schedule failures", "err", err)
 		return
 	}
-	if failed < scheduleFailures {
+	// A version or a delete during the run can remove the schedule. Its item must not open again.
+	now, err := r.apps.Get(ctx, id)
+	if failed < scheduleFailures || err != nil || !slices.ContainsFunc(now.Manifest.Schedules, func(s ScheduleSpec) bool { return s.Name == spec.Name }) {
 		return
 	}
 	if _, err := r.inbox.Raise(ctx, alerts.RaiseOpts{Kind: alerts.KindAppScheduleFailed, Subject: subject, WorkspaceID: a.Workspace,
