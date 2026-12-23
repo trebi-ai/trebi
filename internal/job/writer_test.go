@@ -469,6 +469,85 @@ func TestMergePatchSteps(t *testing.T) {
 	}
 }
 
+// TestMergePatchOutputs: a patch sets, changes, and removes the outputs
+// block. A default and a bad entry are errors before any write, and only a
+// JOB.md holds the block.
+func TestMergePatchOutputs(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "reply", "JOB.md")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("---\nharness: claude\n# keep me\n---\n\nReply.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	set := func(entries ...map[string]any) error {
+		list := make([]any, len(entries))
+		for i, e := range entries {
+			list[i] = e
+		}
+		return job.MergePatchFrontmatter(path, map[string]any{"outputs": list})
+	}
+	severity := map[string]any{"name": "severity", "type": "string", "required": true, "enum": []any{"none", "low", "high"}}
+	if err := set(severity, map[string]any{"name": "count", "type": "integer", "min": 1}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := string(data); !strings.Contains(s, "# keep me\noutputs:\n  severity: {type: string, required: true, enum: [none, low, high]}\n") {
+		t.Fatalf("file:\n%s", s)
+	}
+	j, err := job.ParseFile(path)
+	if err != nil || len(j.Outputs) != 2 || j.Outputs[1].Name != "count" || j.Issues(false).Err() != nil {
+		t.Fatalf("parsed: %v %+v issues %+v", err, j.Outputs, j.Issues(false))
+	}
+	// A change replaces the whole block.
+	if err := set(map[string]any{"name": "title", "type": "string"}); err != nil {
+		t.Fatal(err)
+	}
+	if j, _ = job.ParseFile(path); strings.Join(j.Outputs.Names(), ",") != "title" {
+		t.Fatalf("after the change: %+v", j.Outputs)
+	}
+	before, _ := os.ReadFile(path)
+	for name, bad := range map[string]map[string]any{
+		"default": {"name": "severity", "type": "string", "default": "low"},
+		"type":    {"name": "severity", "type": "date"},
+		"name":    {"type": "string"},
+	} {
+		if err := set(bad); err == nil {
+			t.Fatalf("a bad %s is accepted", name)
+		}
+	}
+	if err := job.MergePatchFrontmatter(path, map[string]any{"outputs": map[string]any{"name": "severity"}}); err == nil || !strings.Contains(err.Error(), "want a list of outputs") {
+		t.Fatalf("a map of outputs: %v", err)
+	}
+	if err := job.MergePatchFrontmatter(path, map[string]any{"outputs": []any{map[string]any{"name": "severity", "type": "string", "default": "low"}}}); err == nil ||
+		!strings.Contains(err.Error(), "outputs.severity: an output has no default") {
+		t.Fatalf("a default on an output: %v", err)
+	}
+	if after, _ := os.ReadFile(path); string(after) != string(before) {
+		t.Fatalf("a failed patch wrote the file:\n%s", after)
+	}
+	if err := job.MergePatchFrontmatter(path, map[string]any{"outputs": nil}); err != nil {
+		t.Fatal(err)
+	}
+	if data, _ = os.ReadFile(path); strings.Contains(string(data), "outputs") || !strings.Contains(string(data), "# keep me") {
+		t.Fatalf("after remove:\n%s", data)
+	}
+	agent := filepath.Join(t.TempDir(), "AGENT.md")
+	if err := os.WriteFile(agent, []byte("---\ndescription: Test.\n---\nbody\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := job.MergePatchFrontmatter(agent, map[string]any{"outputs": []any{severity}}); err == nil || !strings.Contains(err.Error(), "outputs: belongs in a JOB.md") {
+		t.Fatalf("an outputs patch on an agent: %v", err)
+	}
+	if data, _ = os.ReadFile(agent); strings.Contains(string(data), "outputs") {
+		t.Fatalf("the agent file holds outputs:\n%s", data)
+	}
+}
+
 func TestSpecRenderSteps(t *testing.T) {
 	t.Parallel()
 	spec := job.Spec{Title: "Backup", OnFail: job.OnFailAlert, Steps: job.Steps{{ID: "dump", Run: "pg_dump out.dump", Outputs: job.Outputs{{Name: "size", Type: job.InputInteger}}}}}

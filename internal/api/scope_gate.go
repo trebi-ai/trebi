@@ -72,6 +72,7 @@ func newScopeGate(mux *http.ServeMux) *scopeGate {
 		"POST /v1/runs/{id}/replay":                       true,
 		"POST /v1/runs/{id}/mark":                         true,
 		"POST /v1/runs/{id}/message":                      true,
+		"POST /v1/runs/{id}/answer":                       true,
 		"POST /v1/queue/{id}/requeue":                     true,
 		"POST /v1/queue/{id}/cancel":                      true,
 		"POST /v1/conversations/{id}/messages":            true,

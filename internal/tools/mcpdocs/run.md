@@ -105,6 +105,17 @@ read the outcome. This starts nothing.
 - `note` (string, optional): why the outcome changed.
 - `clear` (boolean, optional): drop the override and restore the machine status.
 
+### answer
+Give the outputs of this run. Each call checks the values; end the turn after the reply says Outputs valid. Only a run can call it, and only for itself: the job declares the outputs in its `outputs:` block. The reply is `{valid, given, total, missing, message}`: `given` of `total` declared outputs have a valid value, and `missing` lists the required ones with no value. A later call adds to the earlier values, and `null` removes one. A name that the job does not declare, or a value that does not fit its field, returns 400 `validation` with `details.problems` and saves nothing: fix it and call again. When the turn ends with outputs that do not fit, the run gets one more turn with the reason, and then it fails with the end reason `output`. A run with no `outputs:` block returns 409 `no_outputs`.
+- `id` (string, optional): run id; `self` or empty is the run that calls.
+- `fields` (object, required): output name to value. A string value fits a number or boolean output when it parses.
+
+### outputs
+Read what a run gave, or what one step of a steps run gave. The response has `run_id`, `state` (`pending`, `valid`, or `invalid`), `values`, `fields` (the declared outputs, as the `inputs` of `job` `show`), and `problems` (`field`, `code`, `message`) after the outputs of the run did not fit. With `step`, it adds `step` and `try`. An unknown run, step or try returns 404. A run or a step with no outputs returns 409 `no_outputs`.
+- `id` (string, required): run id.
+- `step` (string, optional): a step id of a steps run.
+- `try` (number, optional): the try of the step; the default is the last try.
+
 ### message
 Send one message to a run. A running run gets it in its current turn (`steered`), as a new turn (`prompted`), or after its current turn (`held`). A run that ended or waits on a request continues its session with the message (`resumed`). A request stays open. The reply is `{delivery, run_id, turn}`. A run with no session returns `resume_unsupported`. A run that starts or stops at that moment returns `conflict`.
 The text must not contain the run completion sentinel (`TREBI_RUN_COMPLETE...`): only the agent reports that it finished, and a sentinel from you ends the run as complete with the work undone. If a run stalled, read its log and fix the blocker instead.

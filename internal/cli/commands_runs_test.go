@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -377,3 +378,151 @@ func TestRunsResourcesCommand(t *testing.T) {
 		t.Error("a missing id must fail")
 	}
 }
+
+func TestRunsAnswerFlags(t *testing.T) {
+	s := newOutputsServer(t)
+	file := filepath.Join(t.TempDir(), "b.txt")
+	if err := os.WriteFile(file, []byte("from the file\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TREBI_RUN_ID", "")
+	// @- reads stdin: a pipe stands in for it.
+	oldStdin := os.Stdin
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte("from stdin")); err != nil {
+		t.Fatal(err)
+	}
+	_ = w.Close()
+	os.Stdin = r
+	t.Cleanup(func() { os.Stdin = oldStdin; _ = r.Close() })
+	out, err := runCLI(t, s.APIClient, "runs", "answer", "--run", testRunA,
+		"--field", "a=1", "--field", "b=@"+file, "--field", "c=@-", "--values", `{"d": 4}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	method, path, body := s.last()
+	fields, _ := body["fields"].(map[string]any)
+	if method != http.MethodPost || path != "/v1/runs/"+testRunA+"/answer" || len(body) != 1 || len(fields) != 4 ||
+		fields["a"] != "1" || fields["b"] != "from the file" || fields["c"] != "from stdin" || fields["d"] != float64(4) {
+		t.Fatalf("%s %s body %v", method, path, body)
+	}
+	if out != answerOK {
+		t.Fatalf("out = %q", out)
+	}
+	if out, err = runCLI(t, s.APIClient, "runs", "answer", "--run", testRunA, "--field", "a=1", "--json"); err != nil || !strings.Contains(out, `"valid": true`) {
+		t.Fatalf("json: %v %q", err, out)
+	}
+	// The run of this process is the default run.
+	t.Setenv("TREBI_RUN_ID", testRunB)
+	if _, err = runCLI(t, s.APIClient, "runs", "answer", "--field", "a=1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, got, _ := s.last(); got != "/v1/runs/"+testRunB+"/answer" {
+		t.Fatalf("path = %s, want the run of the environment", got)
+	}
+	t.Setenv("TREBI_RUN_ID", "")
+	if _, err = runCLI(t, s.APIClient, "runs", "answer", "--field", "a=1"); err == nil || !strings.Contains(err.Error(), "run answer works only inside a run; pass --run") {
+		t.Fatalf("no run: %v", err)
+	}
+	if _, err = runCLI(t, s.APIClient, "runs", "answer", "--run", testRunA, "--values", "[1]"); err == nil || !strings.Contains(err.Error(), "must be a JSON object") {
+		t.Fatalf("a bad --values: %v", err)
+	}
+	// A refused answer prints one line for each problem and exits with 1.
+	code := captureExit(t)
+	out, _ = runCLI(t, s.APIClient, "runs", "answer", "--run", "refused", "--field", "severity=urgent")
+	if *code != 1 || out != "error: severity: must be one of none, low, high\nerror: this run has no output severity2\n" {
+		t.Fatalf("exit %d out %q", *code, out)
+	}
+}
+
+// TestRunsOutputsJSON: the text lists each field and the state; --json
+// prints only the values object.
+func TestRunsOutputsJSON(t *testing.T) {
+	s := newOutputsServer(t)
+	out, err := runCLI(t, s.APIClient, "runs", "outputs", testRunA)
+	if err != nil || out != "severity  high\ncount  3\nnone  -\nstate: valid\n" {
+		t.Fatalf("text: %v %q", err, out)
+	}
+	if _, got, _ := s.last(); got != "/v1/runs/"+testRunA+"/outputs" {
+		t.Fatalf("path = %s", got)
+	}
+	out, err = runCLI(t, s.APIClient, "runs", "outputs", testRunA, "--json")
+	var values map[string]any
+	if err != nil || json.Unmarshal([]byte(out), &values) != nil || len(values) != 2 || values["severity"] != "high" || values["count"] != float64(3) {
+		t.Fatalf("json: %v %q", err, out)
+	}
+	if _, err = runCLI(t, s.APIClient, "runs", "outputs", testRunA, "--step", "triage", "--try", "2"); err != nil {
+		t.Fatal(err)
+	}
+	if _, got, _ := s.last(); got != "/v1/runs/"+testRunA+"/outputs?step=triage&try=2" {
+		t.Fatalf("path with a step and a try = %s", got)
+	}
+}
+
+// TestRunAliasAnswer: trebi run is trebi runs. run answer and run outputs
+// reach the same routes.
+func TestRunAliasAnswer(t *testing.T) {
+	s := newOutputsServer(t)
+	out, err := runCLI(t, s.APIClient, "run", "answer", "--run", testRunA, "--field", "a=1")
+	if err != nil || out != answerOK {
+		t.Fatalf("run answer: %v %q", err, out)
+	}
+	if _, got, _ := s.last(); got != "/v1/runs/"+testRunA+"/answer" {
+		t.Fatalf("path = %s", got)
+	}
+	if _, err = runCLI(t, s.APIClient, "run", "outputs", testRunA); err != nil {
+		t.Fatal(err)
+	}
+	if _, got, _ := s.last(); got != "/v1/runs/"+testRunA+"/outputs" {
+		t.Fatalf("path = %s", got)
+	}
+}
+
+// outputsServer is a fake daemon for run answer and runs outputs. It keeps
+// the method, the path, and the body of the last call.
+type outputsServer struct {
+	*APIClient
+	mu     sync.Mutex
+	method string
+	path   string
+	body   map[string]any
+}
+
+func newOutputsServer(t *testing.T) *outputsServer {
+	t.Helper()
+	s := &outputsServer{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		s.method, s.path, s.body = r.Method, r.URL.RequestURI(), nil
+		_ = json.NewDecoder(r.Body).Decode(&s.body)
+		s.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/refused/answer"):
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"code":"validation","message":"The outputs do not match their fields.","details":{"problems":[` +
+				`{"field":"severity","code":"enum","message":"must be one of none, low, high"},` +
+				`{"field":"severity2","code":"unknown","message":"this run has no output severity2"}]}}}`))
+		case strings.HasSuffix(r.URL.Path, "/answer"):
+			_, _ = w.Write([]byte(`{"valid":true,"given":2,"total":2,"message":"Outputs valid (2 of 2). End your turn."}`))
+		default:
+			_, _ = w.Write([]byte(`{"run_id":"01RUN","state":"valid","values":{"severity":"high","count":3},` +
+				`"fields":[{"name":"severity","type":"string"},{"name":"count","type":"integer"},{"name":"none","type":"string"}]}`))
+		}
+	}))
+	t.Cleanup(srv.Close)
+	s.APIClient = &APIClient{base: srv.URL, httpClient: srv.Client()}
+	return s
+}
+
+// last gives the method, the path, and the body of the last call.
+func (s *outputsServer) last() (method, path string, body map[string]any) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.method, s.path, s.body
+}
+
+const answerOK = "Outputs valid (2 of 2). End your turn.\n"

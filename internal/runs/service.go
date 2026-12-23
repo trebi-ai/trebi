@@ -239,6 +239,7 @@ type Service struct {
 	kits       KitSource
 	email      EmailSource
 	stepSrc    StepSource
+	outRes     OutputsResolver
 	parker     *Parker
 	viewers    viewerSource      // nil: runs get no viewer
 	aud        *audience.Service // nil: runs get no audience
@@ -528,6 +529,8 @@ type CreateOpts struct {
 	FromStep string
 	// StepsJSON is the plan snapshot of a step run. It stays in the store.
 	StepsJSON []byte
+	// Outputs is the outputs contract of the run at its launch.
+	Outputs job.Outputs
 }
 
 // applyDefaults fills zero-valued launch fields.
@@ -700,7 +703,7 @@ const runCols = `SELECT id, workspace_id, job_id, ` + jobNameSQL + `, kind, COAL
 	COALESCE(harness_version,''), trigger_batch_json, folder_env, trigger_route_id, COALESCE(trigger_source,''), pruned_at, backup_for, audience_id, viewer_id,
 	COALESCE(template_id,''), COALESCE(template_ref,''), COALESCE(template_title,''), COALESCE(template_revision,0),
 	COALESCE(follow_up_id,''), COALESCE(role,''), COALESCE(parent_run_id,''), COALESCE(parent_step_id,''),
-	COALESCE(from_step,''), outputs_json`
+	COALESCE(from_step,''), outputs_json, COALESCE(outputs_spec_json,''), COALESCE(outputs_state,''), COALESCE(output_fixes,0)`
 
 // HarnessActive reports whether a running run uses the harness name.
 func (s *Service) HarnessActive(ctx context.Context, name string) bool {
@@ -1925,6 +1928,8 @@ func newRun(id string, now time.Time, opts CreateOpts) *Run {
 		ParentRunID:     opts.ParentRunID,
 		ParentStepID:    opts.ParentStepID,
 		FromStep:        opts.FromStep,
+		OutputsState:    launchOutputsState(opts.Outputs),
+		OutputSpec:      opts.Outputs,
 		Session: SessionSpec{
 			MaxDurationMS: opts.MaxDurationMS,
 			IdleTimeoutMS: opts.IdleTimeoutMS,
@@ -1972,6 +1977,11 @@ func insertRunRow(tx *sql.Tx, run *Run, opts CreateOpts, nowStr string) error {
 	if len(opts.StepsJSON) > 0 {
 		stepsJSON = string(opts.StepsJSON)
 	}
+	outputsSpec := ""
+	if len(opts.Outputs) > 0 {
+		b, _ := json.Marshal(opts.Outputs)
+		outputsSpec = string(b)
+	}
 
 	_, err := tx.Exec(`INSERT INTO runs (
 		id, workspace_id, job_id, kind, reason, status, prompt_preview, inputs_json,
@@ -1981,8 +1991,9 @@ func insertRunRow(tx *sql.Tx, run *Run, opts CreateOpts, nowStr string) error {
 		started_at, max_duration_ms, idle_timeout_ms, keep_alive_ms, nudge_ms,
 		previous_run_id, resume_attempts, queue_id, trace_id, memory_hash, revision, updated_at,
 		connectors_json, turn_count, turn_started_at, tokens_model, folder_env, backup_for, send_json,
-		viewer_id, audience_id, follow_up_id, role, parent_run_id, parent_step_id, from_step, steps_json
-	) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		viewer_id, audience_id, follow_up_id, role, parent_run_id, parent_step_id, from_step, steps_json,
+		outputs_spec_json, outputs_state, output_fixes
+	) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		run.ID, opts.WorkspaceID, opts.JobID, opts.Kind, string(opts.Reason), string(StatusRunning),
 		run.PromptPreview, inputsJSON, trigEventID, trigInteg, capJSON, varsJSON, batchJSON,
 		store.NullStr(opts.ConversationKey), store.NullStr(opts.ConversationID), store.NullStr(opts.WorkingDir), store.NullStr(opts.SessionID), opts.Runtime, opts.Harness, store.NullStr(opts.PaneSession),
@@ -1992,6 +2003,7 @@ func insertRunRow(tx *sql.Tx, run *Run, opts CreateOpts, nowStr string) error {
 		connectorsJSON, 1, nowStr, store.NullStr(opts.Model), folderEnvJSON, opts.BackupFor, sendJSON,
 		run.ViewerID, run.AudienceID, store.NullStr(opts.FollowUpID),
 		opts.Role, store.NullStr(opts.ParentRunID), store.NullStr(opts.ParentStepID), store.NullStr(opts.FromStep), stepsJSON,
+		outputsSpec, string(run.OutputsState), 0,
 	)
 	if err != nil {
 		return err
@@ -2066,16 +2078,19 @@ func (s *Service) Reopen(ctx context.Context, id string, opts CreateOpts) (*Run,
 		}
 		n++
 		rev++
+		// The values of the outputs stay. A new turn gets its own fix turn.
 		_, err := tx.Exec(`UPDATE runs SET status=?, end_reason=NULL, ended_at=NULL,
 			outcome=NULL, outcome_note='', outcome_at=NULL,
 			turn_count=?, turn_started_at=?, actor_token_hash=?, runtime=?, pane_session=?, attach_kind=?,
 			runtime_pid=NULL, session_id=COALESCE(NULLIF(?,''), session_id), memory_hash=?,
 			max_duration_ms=?, idle_timeout_ms=?, keep_alive_ms=?, nudge_ms=?, resume_attempts=?,
 			follow_up_id=COALESCE(NULLIF(?,''), follow_up_id),
+			output_fixes=0, outputs_state=CASE WHEN outputs_state=? THEN ? ELSE outputs_state END,
 			revision=?, updated_at=?, viewer_id=COALESCE(NULLIF(?,''), viewer_id), audience_id=COALESCE(NULLIF(?,''), audience_id) WHERE id=?`,
 			string(StatusRunning), n, nowStr, opts.ActorTokenHash, opts.Runtime, store.NullStr(opts.PaneSession),
 			store.NullStr(attachKindFor(opts)), opts.SessionID, opts.MemoryHash,
 			opts.MaxDurationMS, opts.IdleTimeoutMS, opts.KeepAliveMS, opts.NudgeMS, opts.ResumeAttempts, opts.FollowUpID,
+			OutputsInvalid, OutputsPending,
 			rev, nowStr, viewerID, audienceID, id)
 		if err != nil {
 			return err
@@ -2419,7 +2434,8 @@ func (s *Service) scanRun(row rowScanner) (*Run, error) {
 	var outcomeStatus, outcomeNote, outcomeAt, prunedAt sql.NullString
 	var tplID, tplRef, tplTitle, followUpID string
 	var tplRev int
-	var outputsJSON sql.NullString
+	var outputsJSON, outputsSpec sql.NullString
+	var outputFixes int64
 	err := row.Scan(
 		&r.ID, &ws, &r.JobID, &r.JobName, &kind, &reason, &status, &endReason,
 		&prompt, &sess, &harness, &runtime, &pane,
@@ -2431,6 +2447,7 @@ func (s *Service) scanRun(row rowScanner) (*Run, error) {
 		&harnessVersion, &batchJSON, &folderEnvJSON, &trigRoute, &trigSource, &prunedAt, &r.BackupFor, &r.AudienceID, &r.ViewerID,
 		&tplID, &tplRef, &tplTitle, &tplRev, &followUpID,
 		&r.Role, &r.ParentRunID, &r.ParentStepID, &r.FromStep, &outputsJSON,
+		&outputsSpec, &r.OutputsState, &outputFixes,
 	)
 	if err != nil {
 		return nil, err
@@ -2438,6 +2455,10 @@ func (s *Service) scanRun(row rowScanner) (*Run, error) {
 	if outputsJSON.Valid && outputsJSON.String != "" {
 		_ = json.Unmarshal([]byte(outputsJSON.String), &r.Outputs)
 	}
+	if outputsSpec.Valid && outputsSpec.String != "" {
+		_ = json.Unmarshal([]byte(outputsSpec.String), &r.OutputSpec)
+	}
+	r.OutputFixes = int(outputFixes)
 	if tplID != "" {
 		r.Template = &TemplateUse{ID: tplID, Ref: tplRef, Title: tplTitle, Revision: tplRev}
 	}

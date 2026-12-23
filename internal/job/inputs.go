@@ -128,6 +128,38 @@ func (in Input) coerce(v any) (any, *fieldFault) {
 	return s, nil
 }
 
+// Rule is what a value of the input must fit, in words. A plain string with
+// no other rule is "string"; a string with a rule leaves the type out.
+func (in Input) Rule() string {
+	parts := in.rule()
+	if in.Type != InputString || len(parts) == 0 {
+		parts = append([]string{in.Type}, parts...)
+	}
+	return strings.Join(parts, ", ")
+}
+
+// rule lists in words what a value of the input must fit: required, the
+// choices, the range, and the multiline format.
+func (in Input) rule() []string {
+	var out []string
+	if in.Required {
+		out = append(out, "required")
+	}
+	if len(in.Enum) > 0 {
+		out = append(out, "one of "+strings.Join(in.Enum, ", "))
+	}
+	if in.Min != nil {
+		out = append(out, "at least "+RenderValue(*in.Min))
+	}
+	if in.Max != nil {
+		out = append(out, "at most "+RenderValue(*in.Max))
+	}
+	if in.Format == FormatMultiline {
+		out = append(out, "multiline")
+	}
+	return out
+}
+
 func (in Input) coerceNumber(v any) (any, *fieldFault) {
 	n, err := toNumber(v)
 	if err != nil {

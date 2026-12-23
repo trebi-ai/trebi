@@ -208,6 +208,29 @@ func BuildRunMessage(id, text string, attachments ...string) HTTPRequest {
 	}
 }
 
+// BuildRunAnswer builds POST /v1/runs/{id}/answer with the outputs of a run.
+// An empty id is the run of the caller.
+func BuildRunAnswer(id string, fields map[string]any) HTTPRequest {
+	if id == "" {
+		id = "self"
+	}
+	return HTTPRequest{
+		Method: "POST",
+		Path:   "/v1/runs/" + url.PathEscape(id) + "/answer",
+		Body:   map[string]any{"fields": fields},
+	}
+}
+
+// BuildRunOutputsPath builds GET /v1/runs/{id}/outputs. A step and a try
+// select one try of a step of a steps run; try 0 is the last try.
+func BuildRunOutputsPath(id, step string, try int) string {
+	q := map[string]string{"step": step}
+	if try > 0 {
+		q["try"] = strconv.Itoa(try)
+	}
+	return withQuery("/v1/runs/"+url.PathEscape(id)+"/outputs", q)
+}
+
 // BuildUploadPut builds POST /v1/workspaces/{id}/uploads with the image bytes.
 func BuildUploadPut(workspaceID string, content []byte) HTTPRequest {
 	return HTTPRequest{
@@ -2773,6 +2796,8 @@ type JobSpec struct {
 	Kind           string // validate only: job (default) or agent
 	// Inputs is the inputs block: a list of input entries in order.
 	Inputs []any
+	// Outputs is the outputs block: the same entries, with no default.
+	Outputs []any
 }
 
 // Build renders the spec as POST /v1/jobs.
@@ -2800,6 +2825,9 @@ func (j JobSpec) body() map[string]any {
 	}
 	if len(j.Inputs) > 0 {
 		body["inputs"] = j.Inputs
+	}
+	if len(j.Outputs) > 0 {
+		body["outputs"] = j.Outputs
 	}
 	return body
 }

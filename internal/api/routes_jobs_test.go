@@ -459,6 +459,70 @@ func TestJobGetReturnsIndexName(t *testing.T) {
 	}
 }
 
+// TestJobGetOutputs: the job GET lists the declared outputs in file order,
+// with the keys of an input and no default. A job with no outputs gives [].
+func TestJobGetOutputs(t *testing.T) {
+	_, base, _ := startAPI(t)
+	wsDir := t.TempDir()
+	writeAgentFile(t, wsDir, "ops")
+	wsID := addWorkspace(t, base, wsDir, "outputs-ws")
+	md := "---\nharness: fake\noutputs:\n  severity: {type: string, required: true, enum: [none, low, high]}\n  count: {type: integer, min: 1}\n---\n\nTriage.\n"
+	if code, created, _ := doJSON(t, "POST", base+"/v1/jobs", map[string]any{"workspace": wsID, "name": "ops/triage", "markdown": md}); code != http.StatusCreated {
+		t.Fatalf("create %d %v", code, created)
+	}
+	code, got, _ := doJSON(t, "GET", base+"/v1/jobs/ops%2Ftriage?workspace="+wsID, nil)
+	outputs, _ := got["outputs"].([]any)
+	if code != http.StatusOK || len(outputs) != 2 {
+		t.Fatalf("get %d outputs %v", code, got["outputs"])
+	}
+	first, _ := outputs[0].(map[string]any)
+	enum, _ := first["enum"].([]any)
+	if first["name"] != "severity" || first["type"] != "string" || first["required"] != true || len(enum) != 3 {
+		t.Fatalf("outputs[0] = %v", first)
+	}
+	if _, has := first["default"]; has {
+		t.Fatalf("an output has a default: %v", first)
+	}
+	if code, created, _ := doJSON(t, "POST", base+"/v1/jobs", map[string]any{"workspace": wsID, "name": "ops/plain", "agent": "ops", "harness": "fake", "prompt": "Go."}); code != http.StatusCreated {
+		t.Fatalf("create a job with no outputs %d %v", code, created)
+	}
+	code, got, _ = doJSON(t, "GET", base+"/v1/jobs/ops%2Fplain?workspace="+wsID, nil)
+	if outputs, ok := got["outputs"].([]any); code != http.StatusOK || !ok || len(outputs) != 0 {
+		t.Fatalf("outputs of a job with none = %v, want []", got["outputs"])
+	}
+}
+
+// TestJobCreateWithOutputs: POST /v1/jobs writes the outputs block from the
+// structured field, and the text check renders the same block.
+func TestJobCreateWithOutputs(t *testing.T) {
+	_, base, _ := startAPI(t)
+	wsDir := t.TempDir()
+	writeAgentFile(t, wsDir, "ops")
+	wsID := addWorkspace(t, base, wsDir, "create-outputs-ws")
+	body := map[string]any{
+		"workspace": wsID, "name": "ops/triage", "agent": "ops", "harness": "fake", "prompt": "Triage.",
+		"outputs": []any{map[string]any{"name": "severity", "type": "string", "required": true, "enum": []any{"none", "low", "high"}}},
+	}
+	code, created, _ := doJSON(t, "POST", base+"/v1/jobs", body)
+	if code != http.StatusCreated {
+		t.Fatalf("create %d %v", code, created)
+	}
+	data, err := os.ReadFile(created["path"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if md := string(data); !strings.Contains(md, "\noutputs:\n    severity: {type: string, required: true, enum: [none, low, high]}\n---") ||
+		!strings.HasSuffix(md, "---\n\nTriage.\n") {
+		t.Fatalf("file:\n%s", md)
+	}
+	code, v, _ := doJSON(t, "POST", base+"/v1/jobs/validate", map[string]any{
+		"prompt": "Triage.", "harness": "fake", "agent": "ops", "outputs": body["outputs"],
+	})
+	if code != http.StatusOK || v["ok"] != true || !strings.Contains(v["markdown"].(string), "severity: {type: string, required: true, enum: [none, low, high]}") {
+		t.Fatalf("validate %d %v", code, v)
+	}
+}
+
 // writeJobFile writes a job under an agent: ops/<name> when the name
 // has no agent, plus the AGENT.md of the agent when it is missing.
 func writeJobFile(t *testing.T, wsDir, jobName string) string {

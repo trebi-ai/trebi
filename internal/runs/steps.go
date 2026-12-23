@@ -414,6 +414,7 @@ func (s *Service) launchSteps(ctx context.Context, opts LaunchOpts) (*Run, strin
 		return run, "", ferr
 	}
 	opts.Harness, opts.WorkingDir, opts.FromStep = "", plan.WorkingDir, plan.StartAt
+	opts.Outputs = j.Outputs
 	if opts.StepsJSON, err = json.Marshal(plan); err != nil {
 		return nil, "", err
 	}
@@ -668,7 +669,39 @@ func (r *stepRun) act(ctx context.Context, m stepMove) bool {
 	case moveSkip:
 		return r.skipStep(ctx, m)
 	case moveEnd:
+		if m.Status == StatusComplete && r.endOutputs(ctx) {
+			m.Status, m.End = StatusFailed, EndOutput
+		}
 		_ = r.svc.Terminate(ctx, r.run.ID, m.Status, m.End, nil) // the reaper ends a run that stays open
+		return true
+	}
+	return false
+}
+
+// endOutputs gives the run the values that its steps gave, when the job
+// declares outputs. Each step gives what its newest ok or copied row holds.
+// It gives true when the values do not fit their fields.
+func (r *stepRun) endOutputs(ctx context.Context) bool {
+	if len(r.run.OutputSpec) == 0 {
+		return false
+	}
+	rows, err := r.svc.RunSteps(ctx, r.run.ID)
+	if err != nil {
+		r.svc.log.Warn("outputs of the steps", "id", r.run.ID, "err", err)
+		return false
+	}
+	var given []job.StepValues
+	for _, st := range r.plan.Steps {
+		var values map[string]any
+		for _, row := range rows {
+			if row.StepID == st.ID && (row.Status == StepOK || row.Status == StepCopied) {
+				values = row.Outputs
+			}
+		}
+		given = append(given, job.StepValues{StepID: st.ID, Values: values})
+	}
+	if problems := r.svc.setOutputs(ctx, r.run.ID, r.run.OutputSpec.FromSteps(given)); len(problems) > 0 {
+		r.svc.recordOutputsInvalid(ctx, r.run, "steps", problems)
 		return true
 	}
 	return false
