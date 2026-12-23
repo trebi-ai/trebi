@@ -6,7 +6,7 @@ description: From a registered workspace to a job that runs on cron, interval, o
 
 # Create and schedule jobs
 
-A job is a `JOB.md`: YAML frontmatter plus a prompt body. See `trebi guide getting-started` for the first launch.
+A job is a `JOB.md`: YAML frontmatter plus a prompt body. See `trebi guide getting-started` for the first launch. A job can run a list of steps in place of a prompt. See `trebi guide step-jobs`.
 
 ## JOB.md shape
 
