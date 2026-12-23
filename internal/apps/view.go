@@ -96,7 +96,9 @@ type View struct {
 	Agents       []AgentRef   `json:"agents"`
 	InstallError string       `json:"install_error"`
 	// Approval is the approval of the app. It is nil when the service has no approvals.
-	Approval  *Approval `json:"approval,omitempty"`
+	Approval *Approval `json:"approval,omitempty"`
+	// Installed is the version and revision that the install holds, such as 3.2. An open page loads again when it changes.
+	Installed string    `json:"installed"`
 	Revision  int64     `json:"revision"`
 	UpdatedAt time.Time `json:"updated_at"`
 
@@ -457,7 +459,8 @@ func (s *Service) view(ctx context.Context, a artifacts.Artifact, row App, set D
 	m := row.Manifest
 	v := View{ID: a.ID, Workspace: a.Workspace, Name: row.Name, Title: m.Title, Description: m.Description,
 		OwnerKind: a.OwnerKind, OwnerID: a.OwnerID, Version: row.Version, Level: m.Level(), Access: m.Access,
-		Tools: []Tool{}, InstallError: row.InstallError, Revision: row.Revision, UpdatedAt: row.UpdatedAt}
+		Tools: []Tool{}, InstallError: row.InstallError, Revision: row.Revision, UpdatedAt: row.UpdatedAt,
+		Installed: fmt.Sprintf("%d.%d", row.InstalledVersion, row.InstalledRev)}
 	var stored storedRender
 	if json.Unmarshal([]byte(row.renderJSON), &stored) == nil {
 		sum := RenderSummary{Version: stored.Version, Status: stored.Status, Reason: stored.Reason, CheckedAt: stored.CheckedAt,

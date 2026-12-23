@@ -97,7 +97,7 @@ const (
 
 // viewKeys are the keys of the view of an app on the wire.
 var viewKeys = []string{ //nolint:gochecknoglobals // static list, never mutated
-	"access", "agents", "approval", "description", "design", "icon", "id", "install_error", "level", "name", "network_url", "owner_id", "owner_kind", "owner_name",
+	"access", "agents", "approval", "description", "design", "icon", "id", "install_error", "installed", "level", "name", "network_url", "owner_id", "owner_kind", "owner_name",
 	"reason", "revision", "runtime", "service", "skill", "state", "title", "tools", "updated_at", "url", "version", "workspace",
 }
 
