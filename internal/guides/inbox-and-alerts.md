@@ -135,7 +135,7 @@ For email, `to` is `recipients` (the default), `admins` (the admins of the works
 
 ## Alert levels
 
-An alert kind belongs to one of six groups: `failures`, `needs_you`, `health`, `usage`, `updates`, `email`. `trebi notify groups` lists each group with its kinds, the alerts of today, and the presets. Each kind has one level:
+An alert kind belongs to one of seven groups: `failures`, `needs_you`, `health`, `usage`, `updates`, `email`, `apps`. `trebi notify groups` lists each group with its kinds, the alerts of today, and the presets. Each kind has one level:
 
 - `message` (the default): the item shows in the inbox and Trebi sends it along the route.
 - `inbox`: the item shows in the inbox only. The item shows `delivery: level_inbox`, and the bus event `alert.delivered` has `status: level_inbox` and `level_source`.

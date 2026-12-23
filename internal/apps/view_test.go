@@ -11,11 +11,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/home"
-	"github.com/trebi-ai/trebi/internal/streamlog"
 	"github.com/trebi-ai/trebi/internal/waittest"
 )
 
@@ -35,6 +33,14 @@ func TestManifestLevel(t *testing.T) {
 		if got := m.Level(); got != want {
 			t.Errorf("Level() = %q, want %q", got, want)
 		}
+	}
+}
+
+func TestManifestLevelRecords(t *testing.T) {
+	t.Parallel()
+	m, errs := ParseManifest([]byte(recordsManifest))
+	if len(errs) > 0 || m.Level() != LevelRecords {
+		t.Fatalf("Level() = %q %v", m.Level(), errs)
 	}
 }
 
@@ -95,7 +101,7 @@ func TestServiceView(t *testing.T) {
 	}
 	if v.ID != id || v.Workspace != "ws1" || v.Name != shopName || v.Title != "Shop" || v.Description != "A shopping list with its own API" ||
 		v.Version != 1 || v.Level != LevelService || v.State != StateReady || v.Reason != "" || v.Access != AccessLocal || v.URL != "" || v.NetworkURL != "" ||
-		v.Runtime != "uv 3.12" || v.Tools == nil || v.Agents == nil || v.Skill != "skill/" || v.InstallError != "" || v.Revision != row.Revision || v.UpdatedAt.IsZero() {
+		v.Runtime != "uv 3.12" || v.Tools == nil || v.Agents == nil || v.Skill != "skill/" || v.Icon != "web/icon.svg" || v.InstallError != "" || v.Revision != row.Revision || v.UpdatedAt.IsZero() {
 		t.Fatalf("the view of the shop: %+v", v)
 	}
 	if svc := v.Service; svc == nil || svc.Start != "always" || svc.IdleStop != "" || svc.Restart != "on-failure" || svc.Health != "/healthz" ||
@@ -110,7 +116,7 @@ func TestServiceView(t *testing.T) {
 	if _, err := r.apps.Stop(ctx, id); err != nil {
 		t.Fatal(err)
 	}
-	if v, err = r.apps.View(ctx, id); err != nil || v.State != StateStopped || v.Reason != ReasonUser || v.Service.Port != 0 || v.Service.StartedAt != nil {
+	if v, err = r.apps.View(ctx, id); err != nil || v.State != StateStopped || v.Reason != ReasonUser || v.Service.Port != 0 || v.Service.StartedAt != nil || v.Icon != "web/icon.svg" {
 		t.Fatalf("the view of a stopped service: %+v %v", v, err)
 	}
 
@@ -132,8 +138,8 @@ func TestServiceView(t *testing.T) {
 		!slices.Equal(v.Agents, []AgentRef{{ID: "agt_ellis", Name: "ellis", Owner: true}}) {
 		t.Fatalf("the owner agent of the view: %+v", v)
 	}
-	// A page has no service, no runtime, and no skill folder in its bundle.
-	if v.Level != LevelPage || v.Service != nil || v.Runtime != "" || v.Skill != "" || v.State != StateReady {
+	// A page has no service, no runtime, no skill folder in its bundle, and no icon.
+	if v.Level != LevelPage || v.Service != nil || v.Runtime != "" || v.Skill != "" || v.Icon != "" || v.State != StateReady {
 		t.Fatalf("the view of a page: %+v", v)
 	}
 
@@ -151,7 +157,6 @@ func TestServiceView(t *testing.T) {
 		"start":   func() error { _, err := s.apps.Start(ctx, shop.ArtifactID); return err },
 		"stop":    func() error { _, err := s.apps.Stop(ctx, shop.ArtifactID); return err },
 		"restart": func() error { _, err := s.apps.Restart(ctx, shop.ArtifactID); return err },
-		"logs":    func() error { _, err := s.apps.Logs(ctx, shop.ArtifactID, 0); return err },
 	} {
 		if err := call(); !errors.Is(err, ErrNoService) {
 			t.Errorf("%s with no supervisor: %v, want ErrNoService", name, err)
@@ -159,57 +164,6 @@ func TestServiceView(t *testing.T) {
 	}
 	if _, err := s.apps.Start(ctx, "art_none"); !errors.Is(err, artifacts.ErrNotFound) {
 		t.Fatalf("a start of an app that is not there: %v, want ErrNotFound", err)
-	}
-}
-
-// TestServiceLogs proves the tail of the stream log of a service, and that an app with no service has no log.
-func TestServiceLogs(t *testing.T) {
-	r := newSupRig(t, testSupOptions(), true)
-	ctx := context.Background()
-	id := r.saveShop(t, always).ArtifactID
-	r.waitReady(t, id, 1)
-	log := streamlog.New(home.AppLogPath(id))
-	for i := range 5 {
-		if err := log.Append(time.Now(), "stdout", fmt.Sprintf("line %d", i)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// The lines are the raw rows of the log, newest last.
-	lines, err := r.apps.Logs(ctx, id, 2)
-	if err != nil || len(lines) != 2 {
-		t.Fatalf("two lines: %d %v", len(lines), err)
-	}
-	for i, want := range []string{`"line":"line 3"`, `"line":"line 4"`} {
-		var row streamlog.Row
-		if json.Unmarshal([]byte(lines[i]), &row) != nil || !strings.Contains(lines[i], want) || row.T == "" || row.Stream != "stdout" {
-			t.Errorf("line %d: %s", i, lines[i])
-		}
-	}
-	if lines, err = r.apps.Logs(ctx, id, 0); err != nil || len(lines) < 7 {
-		t.Fatalf("the default tail: %d lines %v", len(lines), err)
-	}
-	if lines, err = r.apps.Logs(ctx, id, maxLogLines*2); err != nil || len(lines) != 7 {
-		t.Fatalf("a limit over the most: %d lines %v", len(lines), err)
-	}
-
-	// An app with no service, an app that is not there, and an app with no log yet.
-	notes, err := saveApp(r.appServices, "ws1", "run-1", "notes", pageFiles())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = r.apps.Logs(ctx, notes.ArtifactID, 0); !errors.Is(err, ErrNoService) {
-		t.Fatalf("the log of a page: %v, want ErrNoService", err)
-	}
-	if _, err = r.apps.Logs(ctx, "art_none", 0); !errors.Is(err, artifacts.ErrNotFound) {
-		t.Fatalf("the log of an app that is not there: %v, want ErrNotFound", err)
-	}
-	idle, err := saveApp(r.appServices, "ws1", "run-2", "idle", withFile(shopFiles(), "trebi.json",
-		withManifest(t, shopManifest, func(m map[string]any) { m["service"].(map[string]any)["start"] = "on_demand" })))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if lines, err = r.apps.Logs(ctx, idle.ArtifactID, 0); err != nil || lines == nil || len(lines) != 0 {
-		t.Fatalf("the log of a service that did not run: %v %v, want an empty list", lines, err)
 	}
 }
 
@@ -240,21 +194,21 @@ func TestServiceRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	var inv *artifacts.InvalidError
-	if _, err = s.apps.Restore(ctx, id, 3, user); !errors.As(err, &inv) || len(inv.Fields) != 1 || inv.Fields[0].Field != "version" {
+	if _, err = s.apps.Restore(ctx, id, 3, user, RestoreOpts{}); !errors.As(err, &inv) || len(inv.Fields) != 1 || inv.Fields[0].Field != "version" {
 		t.Fatalf("a restore of the newest version: %v, want an invalid version", err)
 	}
-	if _, err = s.apps.Restore(ctx, id, 0, user); !errors.As(err, &inv) || inv.Fields[0].Field != "version" {
+	if _, err = s.apps.Restore(ctx, id, 0, user, RestoreOpts{}); !errors.As(err, &inv) || inv.Fields[0].Field != "version" {
 		t.Fatalf("a restore of version 0: %v, want an invalid version", err)
 	}
-	if _, err = s.apps.Restore(ctx, id, 9, user); !errors.Is(err, artifacts.ErrNotFound) {
+	if _, err = s.apps.Restore(ctx, id, 9, user, RestoreOpts{}); !errors.Is(err, artifacts.ErrNotFound) {
 		t.Fatalf("a restore of a version that is not there: %v, want ErrNotFound", err)
 	}
-	if _, err = s.apps.Restore(ctx, "art_none", 1, user); !errors.Is(err, artifacts.ErrNotFound) {
+	if _, err = s.apps.Restore(ctx, "art_none", 1, user, RestoreOpts{}); !errors.Is(err, artifacts.ErrNotFound) {
 		t.Fatalf("a restore of an app that is not there: %v, want ErrNotFound", err)
 	}
 
 	// Version 3 is the open session of the same person. The restore still makes version 4.
-	v, err := s.apps.Restore(ctx, id, 1, user)
+	v, err := s.apps.Restore(ctx, id, 1, user, RestoreOpts{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -677,7 +631,7 @@ func TestServiceRestoreCheck(t *testing.T) {
 	s.withChecker()
 
 	// The old version does not come back: the save stops at its check, and nothing of the save stays.
-	_, err := s.apps.Restore(ctx, id, 1, user)
+	_, err := s.apps.Restore(ctx, id, 1, user, RestoreOpts{})
 	var chk *CheckError
 	if !errors.As(err, &chk) {
 		t.Fatalf("a restore of a version that fails the check: %v, want *CheckError", err)
@@ -694,7 +648,7 @@ func TestServiceRestoreCheck(t *testing.T) {
 
 	// The version that passes comes back, and its check runs first.
 	before := s.uvCalls(t, "lock", "--check")
-	view, err := s.apps.Restore(ctx, id, 2, user)
+	view, err := s.apps.Restore(ctx, id, 2, user, RestoreOpts{})
 	if err != nil || view.Version != 4 || view.InstallError != "" {
 		t.Fatalf("the restore of a version that passes the check: %+v %v", view, err)
 	}
@@ -804,7 +758,7 @@ func TestServiceRestoreApproval(t *testing.T) {
 	r.apps.WithApprovals(r.approvals)
 
 	// A run goes back to the first version: the private network was never allowed, so the restore asks.
-	view, err := r.apps.Restore(ctx, id, one, agentOrigin)
+	view, err := r.apps.Restore(ctx, id, one, agentOrigin, RestoreOpts{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -816,7 +770,7 @@ func TestServiceRestoreApproval(t *testing.T) {
 		t.Fatalf("the items after the restore of a run: %+v", items)
 	}
 	// A person goes back to the second version: no question, and the version is allowed.
-	view, err = r.apps.Restore(ctx, id, 2, userOrigin)
+	view, err = r.apps.Restore(ctx, id, 2, userOrigin, RestoreOpts{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -829,5 +783,34 @@ func TestServiceRestoreApproval(t *testing.T) {
 	}
 	if got := r.inbox.closes(); !slices.Equal(got, []string{ApprovalSubject(id)}) {
 		t.Fatalf("the closed items: %v", got)
+	}
+}
+
+func TestViewRuntimeDeno(t *testing.T) {
+	s := newAppServices(t, false, Options{})
+	s.apps.tc.Deno = NewDeno(newFakeDeno(t), home.DenoDir())
+	v, err := saveApp(s, "ws1", "run-1", shopName, shopDenoFiles(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, err := s.apps.View(context.Background(), v.ArtifactID)
+	if err != nil || view.Runtime != "deno "+DenoVersion {
+		t.Fatalf("runtime %q %v", view.Runtime, err)
+	}
+}
+
+func TestAppViewChat(t *testing.T) {
+	r := newChatRig(t, map[string]any{}, ChatOptions{DailyTokensMax: 1000})
+	thread := r.open(t, "")
+	r.open(t, "")
+	r.turn(t, "", thread, "hi")
+	v, err := r.apps.View(t.Context(), r.app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := v.Chat
+	if c == nil || len(c.Options) != 1 || c.Options[0].Harness != "claude" || c.Tools != ChatToolsNone || c.DailyTokens != 1000 ||
+		c.UsedToday == 0 || c.UsedToday != int64(r.used(t)) || c.Threads != 2 {
+		t.Fatalf("the chat of the view: %+v", c)
 	}
 }

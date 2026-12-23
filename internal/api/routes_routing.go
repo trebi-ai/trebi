@@ -9,7 +9,6 @@ import (
 
 	"github.com/trebi-ai/trebi/internal/agentcli"
 	"github.com/trebi-ai/trebi/internal/connectors"
-	"github.com/trebi-ai/trebi/internal/connectors/manifest"
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/routing"
 	"github.com/trebi-ai/trebi/internal/workspaces"
@@ -103,7 +102,7 @@ func patchRule(m map[string]any) (routing.Rule, error) {
 // routingConnection finds the connection of {ref}. A native name is its own
 // connection.
 func (s *Server) routingConnection(ref string) (routingConn, error) {
-	if manifest.Reserved(ref) {
+	if connectors.Native(ref) {
 		return routingConn{ID: ref, Slug: ref, Type: ref}, nil
 	}
 	c, err := s.connectors.Lookup(ref)
@@ -255,7 +254,7 @@ func (s *Server) routingConnections(wsID string, files []routing.File) []routing
 		out = append(out, routingConn{ID: id, Slug: slug, Type: typ})
 	}
 	for _, f := range files {
-		if manifest.Reserved(f.Connection) && !slices.ContainsFunc(out, func(c routingConn) bool { return c.Slug == f.Connection }) {
+		if connectors.Native(f.Connection) && !slices.ContainsFunc(out, func(c routingConn) bool { return c.Slug == f.Connection }) {
 			out = append(out, routingConn{ID: f.Connection, Slug: f.Connection, Type: f.Connection})
 		}
 	}

@@ -1,0 +1,25 @@
+{
+  "schema": "trebi-app/1",
+  "kind": "app",
+  "title": {{quote .Title}},
+  "description": {{quote .Description}},
+  "design": {"color": {{quote .Color}}, "icon": {{quote .Icon}}, "short_name": {{quote .ShortName}}, "theme": "auto"},
+  {{template "records.json.tmpl"}},
+  "views": [
+    { "type": "list", "name": "Items", "record": "item" },
+    { "type": "form", "name": "New item", "record": "item" }{{if .Chat}},
+    { "type": "custom", "name": "Chat", "element": "app-chat", "module": "web/chat.js" }{{end}}
+  ],
+  "access": "local",
+  "skill": "skill/",
+  "capabilities": {
+    "connectors": { "read": [], "write": [] },
+    "ask": false{{if .Chat}},
+    "chat": {
+      "options": [{ "harness": "claude", "models": ["haiku"], "efforts": ["low"] }],
+      "instructions": "skill/CHAT.md",
+      "tools": "read"
+    }{{end}}
+  },
+  "secrets": []
+}

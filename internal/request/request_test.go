@@ -309,6 +309,27 @@ func TestBuildJobDelete(t *testing.T) {
 	}
 }
 
+func TestBuildMobilePairing(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		req          HTTPRequest
+		method, path string
+	}{
+		{BuildMobilePending(), "GET", "/v1/mobile/pairings/pending"},
+		{BuildMobileApprove("p 1", MobileApprove{Person: "Fritz"}), "POST", "/v1/mobile/pairings/pending/p%201/approve"},
+		{BuildMobileApprove("p1", MobileApprove{Person: "Fritz", Confirm: true}), "POST", "/v1/mobile/pairings/pending/p1/approve?confirm=1"},
+		{BuildMobileDeny("p1"), "POST", "/v1/mobile/pairings/pending/p1/deny"},
+	} {
+		if tc.req.Method != tc.method || tc.req.Path != tc.path {
+			t.Errorf("%s %s, want %s %s", tc.req.Method, tc.req.Path, tc.method, tc.path)
+		}
+	}
+	raw, err := json.Marshal(BuildMobileApprove("p1", MobileApprove{Person: "Fritz", Scope: "read", Confirm: true}).Body)
+	if err != nil || string(raw) != `{"person":"Fritz","scope":"read"}` {
+		t.Fatalf("body %s %v", raw, err)
+	}
+}
+
 func TestPlanJobSchedule(t *testing.T) {
 	t.Parallel()
 	p, err := PlanJobSchedule("j", "ws", "enable")
@@ -876,21 +897,21 @@ func TestConversationSessionBuilders(t *testing.T) {
 
 func TestBuildConversationChatRequests(t *testing.T) {
 	t.Parallel()
-	path := BuildConversationsListPath("ws1", "cli", "", "01C", 10)
+	path := BuildConversationsListPath("ws1", "cli", "", "01C", 10, false)
 	if !strings.Contains(path, "workspace=ws1") || !strings.Contains(path, "channel=cli") {
 		t.Fatalf("list %s", path)
 	}
-	req := BuildConversationCreate("ws1", "t", "cli", "cli", "ws1", "")
+	req := BuildConversationCreate("ws1", "t", "cli", "cli", "ws1", "", "", "")
 	if req.Method != "POST" || req.Path != "/v1/conversations" {
 		t.Fatalf("create %+v", req)
 	}
 	title, summary, empty := "n", "s", ""
-	req = BuildConversationPatch("01C", &title, &summary, 2)
+	req = BuildConversationPatch("01C", ConversationPatch{Title: &title, Summary: &summary, Revision: 2})
 	if req.Method != "PATCH" || req.Path != "/v1/conversations/01C" {
 		t.Fatalf("patch %+v", req)
 	}
 	// Presence, not emptiness: a pointer to "" clears; nil leaves alone.
-	patch, _ := BuildConversationPatch("01C", &empty, nil, 0).Body.(map[string]any)
+	patch, _ := BuildConversationPatch("01C", ConversationPatch{Title: &empty}).Body.(map[string]any)
 	if v, ok := patch["title"]; !ok || v != "" {
 		t.Fatalf("clear title %+v", patch)
 	}

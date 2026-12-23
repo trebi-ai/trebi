@@ -54,6 +54,20 @@ The prompt body. This is what the harness receives.
 - Only `harness` (name, or a `{name, model, effort}` map), `triggers`, `env` (inline map), and `session.idle_timeout` are canonical frontmatter; keep other fields minimal.
 - To run a job with other accounts, services, or models of the same program, make a harness variant (`trebi harness add`) and set `harness` to its name. A variant keeps its own env and secrets. `env` adds values for one job, and a job value wins over a harness value.
 
+- `thread` is a conversation id. Trebi adds the result of each complete run of the job to that thread. The thread is of the same workspace, and it has no agent or the agent that owns the job.
+
+## Make a repeated job from a thread
+
+A chat with an agent can become a job. Trebi proposes it, and nothing changes until a person accepts it.
+
+```bash
+trebi job from-thread <conversation-id> --cadence daily   # or weekly
+trebi agent draft <draft-id>                              # until status is ready or failed
+trebi job accept-draft <draft-id>                         # --proposal '<json>' sends a changed proposal
+```
+
+The job belongs to the agent of the thread, and its `thread` key posts each result there.
+
 ## Create, inspect, validate
 
 Each job belongs to one agent and lives in `agents/<agent>/<job>/`. `--agent` is required. A `JOB.md` outside an agent folder is a parse error: it does not run, and `trebi doctor` names it. The name of a job is `<agent>/<job>`. The name of a job outside the agent layout is `/` plus its folder, for example `/reports/digest`. When the workspace has no agent, make one first (`trebi guide agents`).

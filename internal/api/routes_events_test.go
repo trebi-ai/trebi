@@ -85,6 +85,15 @@ func TestRulesTestStages(t *testing.T) {
 	}
 }
 
+func TestRulesTestAppEvent(t *testing.T) {
+	_, base, _ := startAPI(t)
+	code, out, _ := doJSON(t, "POST", base+"/v1/rules/test", map[string]any{"connector": "app", "match": "event.type === 'car-care.service.created'",
+		"event": map[string]any{"type": "car-care.service.created"}})
+	if code != 200 || out["matched"] != true {
+		t.Fatalf("app event: %d %v", code, out)
+	}
+}
+
 func TestRulesTestBatch(t *testing.T) {
 	_, base, dir := startAPI(t)
 	seedGateEvents(t, dir)
@@ -1036,4 +1045,16 @@ func rerouteFixture(t *testing.T) (s *api.Server, base, wsID, evID, inboxID stri
 		t.Fatal(err)
 	}
 	return s, base, wsID, evID, inboxID
+}
+
+func TestRulesTestRouteTypes(t *testing.T) {
+	routes := twoHandRoutes()
+	routes[1].Filter.Types = []string{"mail.sent"}
+	base, wsID, evID := routeEventFixture(t, routes)
+	for route, stage := range map[string]string{"rt_00000000a1": "", "rt_00000000a2": "type"} {
+		code, out, _ := doJSON(t, "POST", base+"/v1/rules/test", map[string]any{"event_id": evID, "workspace": wsID, "job": "ops/reply", "route_id": route})
+		if code != 200 || out["stage"] != stage {
+			t.Errorf("%s: %d %v, want stage %q", route, code, out, stage)
+		}
+	}
 }

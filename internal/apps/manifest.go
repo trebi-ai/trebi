@@ -1,6 +1,6 @@
 // Package apps owns the apps of this machine. An app is an artifact whose
 // trebi.json is an app description (schema trebi-app/1). The package checks
-// the description, installs each version with uv, keeps the data folder of
+// the description, installs each version with uv or Deno, keeps the data folder of
 // an app, and holds the rows of the apps table.
 package apps
 
@@ -8,10 +8,12 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -19,7 +21,11 @@ import (
 
 	"github.com/BurntSushi/toml"
 
+	agentwire "github.com/trebi-ai/agent-wire"
 	core "github.com/trebi-ai/trebi-artifacts"
+	"github.com/trebi-ai/trebi/internal/apps/records"
+	"github.com/trebi-ai/trebi/internal/assistant/wire"
+	config "github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/secrets"
 )
 
@@ -30,6 +36,7 @@ type Manifest struct {
 	Kind         string       `json:"kind"`
 	Title        string       `json:"title"`
 	Description  string       `json:"description,omitempty"`
+	Design       DesignSpec   `json:"design,omitzero"`
 	Entry        string       `json:"entry"`
 	Icon         string       `json:"icon,omitempty"`
 	Runtime      Runtime      `json:"runtime,omitempty"`
@@ -40,26 +47,51 @@ type Manifest struct {
 	Skill        string       `json:"skill,omitempty"`
 	Capabilities Capabilities `json:"capabilities,omitempty"`
 	Secrets      []string     `json:"secrets,omitempty"`
+	Records      records.Spec `json:"records,omitzero"`
+	Views        []ViewSpec   `json:"views,omitempty"`
+	// Schedules says when Trebi runs a tool or calls the service.
+	Schedules []ScheduleSpec `json:"schedules,omitempty"`
+	// On says which events the app gets.
+	On []OnSpec `json:"on,omitempty"`
+	// Reminders says which dates of records send a notice.
+	Reminders []ReminderSpec `json:"reminders,omitempty"`
 
 	// skillNamed is true when the manifest sets skill. The default hides it else.
 	skillNamed bool
 }
 
-// Runtime is the runtime of the Python part of an app.
+// Runtime is the runtime of the code of an app: one of the two.
 type Runtime struct {
-	UV *UVRuntime `json:"uv"`
+	UV   *UVRuntime   `json:"uv,omitempty"`
+	Deno *DenoRuntime `json:"deno,omitempty"`
 }
+
+// DenoRuntime names no version: Trebi runs its pinned Deno.
+type DenoRuntime struct{}
+
+// RuntimeKind names a runtime.
+type RuntimeKind string
+
+// The runtimes of an app.
+const (
+	RuntimeUV   RuntimeKind = "uv"
+	RuntimeDeno RuntimeKind = "deno"
+)
 
 // UVRuntime is the Python that uv installs for an app.
 type UVRuntime struct {
 	Python string `json:"python"` // a minor version of Python 3, such as 3.12
 }
 
-// Tool is one tool of an app: a script of pyproject.toml that an agent runs.
+// Tool is one tool of an app that an agent runs. Script is a script of
+// pyproject.toml for uv, and a module path for Deno.
 type Tool struct {
 	Name        string `json:"name"`
 	Script      string `json:"script"`
 	Description string `json:"description"`
+	// Input is the JSON Schema of a call, and Effect is read, write (the default), or destructive.
+	Input  json.RawMessage `json:"input,omitempty"`
+	Effect string          `json:"effect,omitempty"`
 }
 
 // ServiceSpec is the service of an app. ParseManifest sets the defaults.
@@ -82,7 +114,7 @@ type StartMode string
 // RestartPolicy says when Trebi starts the service of an app again after it ends.
 type RestartPolicy string
 
-// Duration is a Go duration in JSON, such as "30m" or "1h".
+// Duration is a Go duration in JSON that also takes days, such as "30m" or "7d". It is at most 366 days.
 type Duration time.Duration
 
 // DataSpec is the data of an app: its database, and the folders of its data
@@ -90,6 +122,8 @@ type Duration time.Duration
 type DataSpec struct {
 	Database string   `json:"database"`
 	Serve    []string `json:"serve,omitempty"`
+	// FilesMax is the most bytes of the uploaded files of the app. 0 is 2 GiB.
+	FilesMax int64 `json:"files_max,omitempty"`
 }
 
 // Access says who can reach an app.
@@ -102,9 +136,41 @@ type Capabilities struct {
 		Read  []json.RawMessage `json:"read,omitempty"`
 		Write []json.RawMessage `json:"write,omitempty"`
 	} `json:"connectors,omitempty"`
-	Ask bool            `json:"ask,omitempty"`
-	DB  json.RawMessage `json:"db,omitempty"`
+	Ask  bool            `json:"ask,omitempty"`
+	DB   json.RawMessage `json:"db,omitempty"`
+	Chat *ChatSpec       `json:"chat,omitempty"`
+	// Notify lets the app send notices to people.
+	Notify *NotifySpec `json:"notify,omitempty"`
 }
+
+// ChatSpec is the chat of an app: the AI programs that a page can pick, or the agent whose choice it takes.
+type ChatSpec struct {
+	Options      []ChatOptionSpec `json:"options,omitempty"`
+	Agent        string           `json:"agent,omitempty"`
+	Default      *core.ChatChoice `json:"default,omitempty"`
+	Instructions string           `json:"instructions,omitempty"`
+	Tools        ChatTools        `json:"tools,omitempty"`
+	Network      bool             `json:"network,omitempty"`
+	DailyTokens  *int             `json:"daily_tokens,omitempty"`
+	DailyTurns   int              `json:"daily_turns,omitempty"`
+}
+
+// ChatOptionSpec is one AI program of a chat.
+type ChatOptionSpec struct {
+	Harness string   `json:"harness"`
+	Models  []string `json:"models,omitempty"`
+	Efforts []string `json:"efforts,omitempty"`
+}
+
+// ChatTools says what the AI of a chat may do with the data of the app.
+type ChatTools string
+
+// The tool levels of a chat. An empty level is none.
+const (
+	ChatToolsNone   ChatTools = "none"
+	ChatToolsRead   ChatTools = "read"
+	ChatToolsChange ChatTools = "change"
+)
 
 // pyVersion is the major and minor number of a Python version.
 type pyVersion struct{ major, minor int }
@@ -138,6 +204,9 @@ const (
 	maxIdleStop      = 24 * time.Hour
 	maxTitleRunes    = 80
 	maxToolDescRunes = 200
+	maxIconBytes     = 64 << 10
+	maxToolInput     = 8 << 10
+	maxDurationDays  = 366
 	skillFile        = "SKILL.md"
 	// kindApp is the only kind of an app description.
 	kindApp = "app"
@@ -152,6 +221,7 @@ var (
 	scriptRE   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
 	pythonRE   = regexp.MustCompile(`^3\.[0-9]{1,2}$`)
 	databaseRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}\.db$`)
+	daysRE     = regexp.MustCompile(`^([0-9]{1,4})d(.*)$`)
 	// specRE is one clause of requires-python: an operator and a version of two or three numbers.
 	specRE = regexp.MustCompile(`^(>=|<=|==|!=|~=|>|<)?\s*([0-9]+)(?:\.([0-9]+))?(?:\.([0-9]+))?`)
 )
@@ -159,19 +229,36 @@ var (
 // ParseManifest reads an app description, checks it, and sets its defaults.
 // Each failure is one FieldError on a field under manifest.
 func ParseManifest(data []byte) (Manifest, []core.FieldError) {
+	return parseManifest(data, DefaultDesignKit())
+}
+
+// parseManifest is ParseManifest with the kit of the design check. A nil kit
+// skips that check: a later kit can lose an icon or a color of a stored row,
+// and Resolve then takes the default.
+func parseManifest(data []byte, kit *DesignKit) (Manifest, []core.FieldError) {
 	var m Manifest
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&m); err != nil {
+		var spec *records.SpecError
+		if errors.As(err, &spec) {
+			return Manifest{}, spec.Fields
+		}
+		if te, ok := errors.AsType[*json.UnmarshalTypeError](err); ok && te.Field == "design" {
+			return Manifest{}, []core.FieldError{{Field: "manifest.design", Message: "must be an object"}}
+		}
 		return Manifest{}, []core.FieldError{{Field: "manifest", Message: "is not valid: " + err.Error()}}
 	}
 	m.noteNamed(data)
-	if errs := m.check(); len(errs) > 0 {
+	if errs := m.check(kit); len(errs) > 0 {
 		return Manifest{}, errs
 	}
 	m.Access = cmp.Or(m.Access, AccessLocal)
 	m.Skill = cmp.Or(m.Skill, defaultSkill)
 	m.Data.Database = cmp.Or(m.Data.Database, defaultDatabase)
+	for i := range m.Reminders {
+		m.Reminders[i].Name = m.Reminders[i].name()
+	}
 	if svc := m.Service; svc != nil {
 		svc.Start = cmp.Or(svc.Start, StartOnDemand)
 		if svc.Start == StartOnDemand {
@@ -183,8 +270,19 @@ func ParseManifest(data []byte) (Manifest, []core.FieldError) {
 	return m, nil
 }
 
-// HasCode reports whether the app has a tool or a service. Then it has a
-// Python part to install.
+// RuntimeKind is the runtime that m names, or "".
+func (m Manifest) RuntimeKind() RuntimeKind {
+	switch {
+	case m.Runtime.Deno != nil:
+		return RuntimeDeno
+	case m.Runtime.UV != nil:
+		return RuntimeUV
+	}
+	return ""
+}
+
+// HasCode reports whether the app has a tool or a service. Then it has code
+// to install.
 func (m Manifest) HasCode() bool { return len(m.Tools) > 0 || m.Service != nil }
 
 // WebRoot is the folder of the bundle that holds the entry, with a trailing
@@ -198,10 +296,14 @@ func (m Manifest) WebRoot() string {
 }
 
 // CheckBundle checks the files of the bundle against the manifest. The field
-// of an error is the file.
+// of an error is the file, except the errors of the icon, which use
+// manifest.icon as core.Check does.
 func (m Manifest) CheckBundle(fsys fs.FS) []core.FieldError {
 	if !m.HasCode() {
-		return m.checkSkill(fsys)
+		return m.checkFiles(fsys)
+	}
+	if m.RuntimeKind() == RuntimeDeno {
+		return append(m.checkDenoBundle(fsys), m.checkFiles(fsys)...)
 	}
 	var errs []core.FieldError
 	for _, p := range []string{"pyproject.toml", "uv.lock"} {
@@ -210,7 +312,7 @@ func (m Manifest) CheckBundle(fsys fs.FS) []core.FieldError {
 		}
 	}
 	if len(errs) > 0 {
-		return append(errs, m.checkSkill(fsys)...)
+		return append(errs, m.checkFiles(fsys)...)
 	}
 	var project struct {
 		Project struct {
@@ -224,16 +326,9 @@ func (m Manifest) CheckBundle(fsys fs.FS) []core.FieldError {
 	}
 	if err != nil {
 		errs = append(errs, core.FieldError{Field: "pyproject.toml", Message: "is not valid: " + err.Error()})
-		return append(errs, m.checkSkill(fsys)...)
+		return append(errs, m.checkFiles(fsys)...)
 	}
-	scripts := make([]string, 0, len(m.Tools)+1)
-	for _, t := range m.Tools {
-		scripts = append(scripts, t.Script)
-	}
-	if m.Service != nil {
-		scripts = append(scripts, m.Service.Script)
-	}
-	for _, script := range scripts {
+	for _, script := range m.scripts() {
 		if _, ok := project.Project.Scripts[script]; !ok {
 			errs = append(errs, core.FieldError{Field: "pyproject.toml",
 				Message: fmt.Sprintf("[project.scripts] has no entry %q", script)})
@@ -243,7 +338,108 @@ func (m Manifest) CheckBundle(fsys fs.FS) []core.FieldError {
 		errs = append(errs, core.FieldError{Field: "pyproject.toml",
 			Message: fmt.Sprintf("requires-python %q does not admit Python %s", project.Project.RequiresPython, python)})
 	}
-	return append(errs, m.checkSkill(fsys)...)
+	return append(errs, m.checkFiles(fsys)...)
+}
+
+// checkFiles checks the files that each app can have: the skill, the icon, the chat instructions, and api.json.
+func (m Manifest) checkFiles(fsys fs.FS) []core.FieldError {
+	return slices.Concat(m.checkSkill(fsys), m.checkIcon(fsys), m.checkChatBundle(fsys), m.checkAPI(fsys))
+}
+
+// checkChatBundle checks the instructions file of the chat, and its token cap against the cap of this machine.
+func (m Manifest) checkChatBundle(fsys fs.FS) []core.FieldError {
+	c := m.Capabilities.Chat
+	if c == nil {
+		return nil
+	}
+	var errs []core.FieldError
+	if c.Instructions != "" {
+		switch info, err := fs.Stat(fsys, c.Instructions); {
+		case err != nil:
+			errs = append(errs, core.FieldError{Field: c.Instructions, Message: "is not in the bundle"})
+		case info.Size() > maxChatInstructions:
+			errs = append(errs, core.FieldError{Field: c.Instructions, Message: "must be at most 16 KiB"})
+		}
+	}
+	limit := defaultDailyTokens
+	if cfg, err := config.Load(); err == nil {
+		limit = cfg.Apps.Chat.DailyTokensLimit()
+	}
+	if c.DailyTokens != nil && *c.DailyTokens > limit {
+		errs = append(errs, core.FieldError{Field: "manifest.capabilities.chat.daily_tokens", Message: fmt.Sprintf("must be at most %d", limit)})
+	}
+	return errs
+}
+
+// check checks the chat block. writable says that the app has an operation that changes its data.
+func (c ChatSpec) check(writable bool) []core.FieldError {
+	var errs []core.FieldError
+	add := func(key, format string, args ...any) {
+		errs = append(errs, core.FieldError{Field: "manifest.capabilities.chat." + key, Message: fmt.Sprintf(format, args...)})
+	}
+	if (len(c.Options) == 0) == (c.Agent == "") {
+		add("options", "set options or agent, one of them")
+	}
+	c.checkOptions(add)
+	if c.Instructions != "" && (!cleanPath(c.Instructions) || path.Ext(c.Instructions) != ".md") {
+		add("instructions", "%q must be a .md file of the bundle", c.Instructions)
+	}
+	switch {
+	case c.Tools != "" && c.Tools != ChatToolsNone && c.Tools != ChatToolsRead && c.Tools != ChatToolsChange:
+		add("tools", "%q must be %s, %s, or %s", c.Tools, ChatToolsNone, ChatToolsRead, ChatToolsChange)
+	case c.Tools == ChatToolsChange && !writable:
+		add("tools", "the app has nothing to change")
+	}
+	if c.DailyTokens != nil && *c.DailyTokens < 1 {
+		add("daily_tokens", "must be 1 or more")
+	}
+	if c.DailyTurns < 0 {
+		add("daily_turns", "must be 1 or more")
+	}
+	return errs
+}
+
+// checkOptions checks each AI program of the options, and the default.
+func (c ChatSpec) checkOptions(add func(key, format string, args ...any)) {
+	seen := map[string]bool{}
+	for i, o := range c.Options {
+		field := fmt.Sprintf("options[%d]", i)
+		base := wire.BaseHarness(o.Harness)
+		switch {
+		case !wire.KnownHarness(o.Harness):
+			add(field+".harness", "%q is not an AI program", o.Harness)
+			continue
+		case base == string(agentwire.Codex):
+			add(field+".harness", "Codex cannot chat in an app")
+		case seen[o.Harness]:
+			add(field+".harness", "%q is there twice", o.Harness)
+		}
+		seen[o.Harness] = true
+		if levels := config.HarnessEffortLevels(base); levels != nil {
+			for _, e := range o.Efforts {
+				if !slices.Contains(levels, e) {
+					add(field+".efforts", "%q is not an effort of %s", e, o.Harness)
+				}
+			}
+		}
+	}
+	if d := c.Default; d != nil && !slices.ContainsFunc(c.Options, func(o ChatOptionSpec) bool {
+		return o.Harness == d.Harness && (d.Model == "" || slices.Contains(o.Models, d.Model)) && (d.Effort == "" || slices.Contains(o.Efforts, d.Effort))
+	}) {
+		add("default", "is not one of the options")
+	}
+}
+
+// scripts lists the script of each tool, then that of the service.
+func (m Manifest) scripts() []string {
+	out := make([]string, 0, len(m.Tools)+1)
+	for _, t := range m.Tools {
+		out = append(out, t.Script)
+	}
+	if m.Service != nil {
+		out = append(out, m.Service.Script)
+	}
+	return out
 }
 
 // Wider reports whether a lets more people reach the app than b.
@@ -252,15 +448,23 @@ func (a Access) Wider(b Access) bool { return a.rank() > b.rank() }
 // MarshalJSON writes the duration as a Go duration string.
 func (d Duration) MarshalJSON() ([]byte, error) { return json.Marshal(time.Duration(d).String()) }
 
-// UnmarshalJSON reads a Go duration string.
+// UnmarshalJSON reads a duration string.
 func (d *Duration) UnmarshalJSON(b []byte) error {
 	var s string
 	if err := json.Unmarshal(b, &s); err != nil {
 		return fmt.Errorf("must be a duration string such as 30m, not %s", b)
 	}
-	v, err := time.ParseDuration(s)
+	days, rest := 0, s
+	if m := daysRE.FindStringSubmatch(s); m != nil {
+		days, _ = strconv.Atoi(m[1]) // the expression takes digits only
+		rest = cmp.Or(m[2], "0s")
+	}
+	v, err := time.ParseDuration(rest)
 	if err != nil {
-		return fmt.Errorf("must be a Go duration such as 30m or 1h, not %q", s)
+		return fmt.Errorf("must be a duration such as 30m, 1h or 7d, not %q", s)
+	}
+	if v += time.Duration(days) * 24 * time.Hour; v > maxDurationDays*24*time.Hour {
+		return fmt.Errorf("must be at most %d days, not %q", maxDurationDays, s)
 	}
 	*d = Duration(v)
 	return nil
@@ -293,13 +497,31 @@ func (m Manifest) python() string {
 	return m.Runtime.UV.Python
 }
 
-func (m Manifest) check() []core.FieldError {
+func (m Manifest) check(kit *DesignKit) []core.FieldError {
 	errs := m.checkHead()
+	if kit != nil {
+		for _, e := range m.Design.check(kit) {
+			errs = append(errs, core.FieldError{Field: "manifest.design." + e.Field, Message: e.Message})
+		}
+	}
 	errs = append(errs, m.checkRuntime()...)
 	errs = append(errs, m.checkTools()...)
 	errs = append(errs, m.checkService()...)
 	errs = append(errs, m.checkData()...)
 	errs = append(errs, m.checkRoutes()...)
+	errs = append(errs, m.checkSchedules()...)
+	errs = append(errs, m.checkOn()...)
+	errs = append(errs, m.checkReminders()...)
+	if n := m.Capabilities.Notify; n != nil {
+		errs = append(errs, n.check()...)
+	}
+	if chat := m.Capabilities.Chat; chat != nil {
+		errs = append(errs, chat.check(m.HasRecords())...)
+	}
+	if m.HasRecords() && m.Capabilities.DB != nil {
+		errs = append(errs, core.FieldError{Field: "manifest.capabilities.db",
+			Message: "an app with records keeps the data of its page in records; remove capabilities.db"})
+	}
 	switch m.Access {
 	case "", AccessLocal, AccessPrivateNetwork:
 	case "public":
@@ -331,6 +553,7 @@ func (m Manifest) checkHead() []core.FieldError {
 		add("manifest.title", fmt.Sprintf("must be 1 to %d characters", maxTitleRunes))
 	}
 	switch {
+	case m.HasViewsPage():
 	case !cleanPath(m.Entry):
 		add("manifest.entry", fmt.Sprintf("%q must be a clean relative path", m.Entry))
 	case m.HasCode() && path.Dir(m.Entry) == ".":
@@ -341,7 +564,16 @@ func (m Manifest) checkHead() []core.FieldError {
 
 func (m Manifest) checkRuntime() []core.FieldError {
 	const field = "manifest.runtime.uv.python"
+	fault := func(msg string) []core.FieldError {
+		return []core.FieldError{{Field: "manifest.runtime", Message: msg}}
+	}
 	switch python := m.python(); {
+	case m.Runtime.UV != nil && m.Runtime.Deno != nil:
+		return fault("name one runtime: deno or uv")
+	case m.RuntimeKind() == "" && m.HasCode():
+		return fault("is required for an app with a tool or a service: deno or uv")
+	case m.RuntimeKind() != RuntimeUV:
+		return nil
 	case python == "" && m.HasCode():
 		return []core.FieldError{{Field: field, Message: "is required for an app with a tool or a service"}}
 	case python != "" && !pythonRE.MatchString(python):
@@ -359,14 +591,21 @@ func (m Manifest) checkTools() []core.FieldError {
 			errs = append(errs, core.FieldError{Field: field + ".name", Message: fmt.Sprintf("%q must match %s and be unique", t.Name, toolNameRE)})
 		}
 		seen[t.Name] = true
-		if !scriptRE.MatchString(t.Script) {
-			errs = append(errs, core.FieldError{Field: field + ".script", Message: fmt.Sprintf("%q must match %s", t.Script, scriptRE)})
+		if msg := m.scriptFault(t.Script); msg != "" {
+			errs = append(errs, core.FieldError{Field: field + ".script", Message: msg})
 		}
 		switch n := utf8.RuneCountInString(strings.TrimSpace(t.Description)); {
 		case n == 0:
 			errs = append(errs, core.FieldError{Field: field + ".description", Message: "is required"})
 		case n > maxToolDescRunes:
 			errs = append(errs, core.FieldError{Field: field + ".description", Message: fmt.Sprintf("must be 1 to %d characters", maxToolDescRunes)})
+		}
+		var schema map[string]any
+		if isSet(t.Input) && (len(t.Input) > maxToolInput || json.Unmarshal(t.Input, &schema) != nil) {
+			errs = append(errs, core.FieldError{Field: field + ".input", Message: "must be a JSON Schema object of at most 8 KiB"})
+		}
+		if e := t.Effect; e != "" && e != EffectRead && e != EffectWrite && e != EffectDestructive {
+			errs = append(errs, core.FieldError{Field: field + ".effect", Message: fmt.Sprintf("%q must be %s, %s, or %s", e, EffectRead, EffectWrite, EffectDestructive)})
 		}
 	}
 	return errs
@@ -381,8 +620,8 @@ func (m Manifest) checkService() []core.FieldError {
 	add := func(key, msg string) {
 		errs = append(errs, core.FieldError{Field: "manifest.service." + key, Message: msg})
 	}
-	if !scriptRE.MatchString(s.Script) {
-		add("script", fmt.Sprintf("%q must match %s", s.Script, scriptRE))
+	if msg := m.scriptFault(s.Script); msg != "" {
+		add("script", msg)
 	}
 	switch s.Start {
 	case "", StartAlways, StartOnDemand:
@@ -407,10 +646,27 @@ func (m Manifest) checkService() []core.FieldError {
 	return errs
 }
 
+// scriptFault says why script is not one of the runtime of m, or "".
+func (m Manifest) scriptFault(script string) string {
+	if m.RuntimeKind() != RuntimeDeno {
+		if scriptRE.MatchString(script) {
+			return ""
+		}
+		return fmt.Sprintf("%q must match %s", script, scriptRE)
+	}
+	if cleanPath(script) && strings.HasPrefix(script, srcFolder+"/") && strings.HasSuffix(script, ".ts") {
+		return ""
+	}
+	return fmt.Sprintf("%q must be a TypeScript file under %s/, such as %s/server.ts", script, srcFolder, srcFolder)
+}
+
 func (m Manifest) checkData() []core.FieldError {
 	var errs []core.FieldError
 	if m.Data.Database != "" && !databaseRE.MatchString(m.Data.Database) {
 		errs = append(errs, core.FieldError{Field: "manifest.data.database", Message: fmt.Sprintf("%q must match %s", m.Data.Database, databaseRE)})
+	}
+	if m.Data.FilesMax < 0 {
+		errs = append(errs, core.FieldError{Field: "manifest.data.files_max", Message: "must be a number of bytes above 0"})
 	}
 	for i, dir := range m.Data.Serve {
 		field := fmt.Sprintf("manifest.data.serve[%d]", i)
@@ -478,6 +734,33 @@ func (m Manifest) checkSecrets() []core.FieldError {
 	return errs
 }
 
+// iconIn is the icon path when files holds that file at most maxIconBytes, else "".
+func (m Manifest) iconIn(files []core.File) string {
+	if m.Icon == "" {
+		return ""
+	}
+	for _, f := range files {
+		if f.Path == m.Icon && f.SizeBytes <= maxIconBytes {
+			return m.Icon
+		}
+	}
+	return ""
+}
+
+// skillIn is the skill folder when files holds its SKILL.md, else "".
+func (m Manifest) skillIn(files []core.File) string {
+	if m.Skill == "" {
+		return ""
+	}
+	p := m.skillPath()
+	for _, f := range files {
+		if f.Path == p {
+			return m.Skill
+		}
+	}
+	return ""
+}
+
 // checkSkill requires SKILL.md in the skill folder when the bundle has that
 // folder, or when the manifest names the folder.
 func (m Manifest) checkSkill(fsys fs.FS) []core.FieldError {
@@ -493,6 +776,23 @@ func (m Manifest) checkSkill(fsys fs.FS) []core.FieldError {
 		return []core.FieldError{{Field: p, Message: "is not in the bundle; the skill folder of an app holds " + skillFile}}
 	}
 	return nil
+}
+
+// checkIcon checks the icon files of the bundle: the icon of the design
+// block, and the icon of the host page, at most 64 KiB.
+func (m Manifest) checkIcon(fsys fs.FS) []core.FieldError {
+	if m.Icon == "" {
+		return m.checkGlyphFile(fsys)
+	}
+	info, err := fs.Stat(fsys, m.Icon)
+	if err != nil {
+		return append(m.checkGlyphFile(fsys), core.FieldError{Field: "manifest.icon", Message: fmt.Sprintf("file %s is not in the bundle", m.Icon)})
+	}
+	if info.Size() > maxIconBytes {
+		return append(m.checkGlyphFile(fsys), core.FieldError{Field: "manifest.icon",
+			Message: fmt.Sprintf("is %d KiB; the icon of an app is at most 64 KiB", (info.Size()+1023)/1024)})
+	}
+	return m.checkGlyphFile(fsys)
 }
 
 func (a Access) rank() int {
@@ -562,10 +862,10 @@ func atoi(s string) int {
 // secret cannot use it.
 func setEnv(name string) bool {
 	switch name {
-	case "PORT", "PATH", "HOME", "TMPDIR":
+	case "PORT", "PATH", "HOME", "TMPDIR", "NO_COLOR":
 		return true
 	}
-	return strings.HasPrefix(name, "TREBI_") || strings.HasPrefix(name, "UV_")
+	return strings.HasPrefix(name, "TREBI_") || strings.HasPrefix(name, "UV_") || strings.HasPrefix(name, "DENO_")
 }
 
 // cleanPath reports whether p is a clean relative path: no slash at the

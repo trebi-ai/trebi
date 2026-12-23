@@ -142,6 +142,20 @@ func jobCommand() *cli.Command {
 func jobManageSubcommands() []*cli.Command {
 	return []*cli.Command{
 		{
+			Name:      "from-thread",
+			Usage:     "propose a repeated job from a thread; make it with job accept-draft",
+			ArgsUsage: "<conversation id>",
+			Flags:     []cli.Flag{&cli.StringFlag{Name: "cadence", Usage: "daily or weekly"}},
+			Action: func(_ context.Context, c *cli.Command) error {
+				client, err := clientFor(c)
+				if err != nil {
+					return err
+				}
+				return printDraft(c, client, request.BuildJobDraft(c.Args().First(), c.String("cadence")))
+			},
+		},
+		acceptDraftCommand("job"),
+		{
 			Name:  "list",
 			Usage: "list jobs",
 			Flags: []cli.Flag{

@@ -1,0 +1,14 @@
+{
+  "field": {"type": "number", "min": 0, "max": 100000, "decimals": 1},
+  "cases": [
+    {"name": "json", "in": 45200, "stored": 45200},
+    {"name": "text", "in": "45200.5", "stored": 45200.5},
+    {"name": "low", "in": -1, "error": "must be at least 0"},
+    {"name": "high", "in": 100001, "error": "must be at most 100000"},
+    {"name": "decimals", "in": 1.25, "error": "must have at most 1 decimals"},
+    {"name": "word", "in": "ten", "error": "must be a number"},
+    {"name": "nan", "in": "NaN", "error": "must be a number"},
+    {"name": "hex", "in": "0x10", "error": "must be a number"},
+    {"name": "boolean", "in": true, "error": "must be a number"}
+  ]
+}

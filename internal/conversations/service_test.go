@@ -20,11 +20,13 @@ import (
 	"github.com/trebi-ai/trebi/internal/conversations"
 	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/journal"
+	"github.com/trebi-ai/trebi/internal/mobile"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/storetest"
 	"github.com/trebi-ai/trebi/internal/visor"
 	"github.com/trebi-ai/trebi/internal/waittest"
+	"github.com/trebi-ai/trebi/internal/workspaces"
 )
 
 // TestMain lets the test binary run as the holder of a visor session.
@@ -77,6 +79,77 @@ func TestConversationCRUDAndMessages(t *testing.T) {
 	_, err = svc.Patch(ctx, c.ID, conversations.PatchOpts{Title: &title, Revision: 1})
 	if !errors.Is(err, conversations.ErrConflict) {
 		t.Fatalf("stale revision %v", err)
+	}
+}
+
+func TestConversationMarkPerPerson(t *testing.T) {
+	t.Parallel()
+	svc, c := markRig(t)
+	for _, on := range []bool{true, false} {
+		if err := svc.Mark(context.Background(), c.ID, "Emma", conversations.MarkInput{Pinned: &on}); err != nil {
+			t.Fatal(err)
+		}
+		if got := listed(t, svc, "emma", false); len(got) != 1 || got[0].Pinned != on {
+			t.Errorf("Emma, pinned %v: %+v", on, got)
+		}
+		for _, other := range []string{"Fritz", ""} {
+			if got := listed(t, svc, other, false); len(got) != 1 || got[0].Pinned {
+				t.Errorf("%q must not see the pin of Emma: %+v", other, got)
+			}
+		}
+	}
+}
+
+func TestArchivedHiddenByDefault(t *testing.T) {
+	t.Parallel()
+	svc, c := markRig(t)
+	yes := true
+	if err := svc.Mark(context.Background(), c.ID, "Emma", conversations.MarkInput{Archived: &yes}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		person   string
+		archived bool
+		want     int
+	}{{"Emma", false, 0}, {"Emma", true, 1}, {"Fritz", false, 1}, {"Fritz", true, 0}} {
+		if got := listed(t, svc, tc.person, tc.archived); len(got) != tc.want {
+			t.Errorf("%s archived=%v: %d threads, want %d", tc.person, tc.archived, len(got), tc.want)
+		}
+	}
+	// A list with no reader keeps every thread, for example for a delete.
+	if list, err := svc.List(context.Background(), conversations.ListOpts{}); err != nil || len(list) != 1 {
+		t.Errorf("list %v %v", list, err)
+	}
+}
+
+func TestSharePeople(t *testing.T) {
+	t.Parallel()
+	svc, c := markRig(t)
+	ctx := context.Background()
+	if err := svc.SetPeople(ctx, c.ID, []string{"Emma", "Leo"}, nil, "Fritz"); !errors.Is(err, mobile.ErrPersonUnknown) {
+		t.Fatalf("unknown person: %v", err)
+	}
+	for _, step := range []struct {
+		add, remove, want []string
+	}{
+		{add: []string{"emma", "Fritz"}, want: []string{"Emma", "Fritz"}},
+		{add: []string{"Emma"}, remove: []string{"fritz"}, want: []string{"Emma"}},
+		{remove: []string{"Emma"}},
+	} {
+		if err := svc.SetPeople(ctx, c.ID, step.add, step.remove, "Fritz"); err != nil {
+			t.Fatal(err)
+		}
+		got, err := svc.Get(ctx, c.ID)
+		if err != nil || !slices.Equal(got.People, step.want) {
+			t.Fatalf("people %v %v, want %v", got, err, step.want)
+		}
+	}
+	app, err := svc.Create(ctx, conversations.CreateOpts{Workspace: c.Workspace, OriginChannel: conversations.ChannelApp})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.SetPeople(ctx, app.ID, []string{"Emma"}, nil, ""); !errors.Is(err, conversations.ErrValidation) {
+		t.Fatalf("app chat: %v", err)
 	}
 }
 
@@ -952,4 +1025,99 @@ func newAudFixtureOf(t *testing.T, people peopleOf) audFixture {
 	r.WithViewers(svc, aud)
 	svc.WithAssistant(stubPrompter{svc: svc})
 	return audFixture{svc: svc, st: st, aud: aud, runs: r}
+}
+
+func TestCreateWithKey(t *testing.T) {
+	svc := newAppThreads(t, "app:art_1:owner:cth_1")
+	if _, err := svc.GetByKey(t.Context(), "ws", "app:art_1:owner:cth_1"); err != nil {
+		t.Fatal(err)
+	}
+	_, err := svc.Create(t.Context(), conversations.CreateOpts{Workspace: "ws", OriginChannel: conversations.ChannelApp, Key: "app:art_1:owner:cth_1"})
+	if !errors.Is(err, conversations.ErrConflict) {
+		t.Fatalf("second create: %v", err)
+	}
+}
+
+func TestListHidesAppChannel(t *testing.T) {
+	svc := newAppThreads(t, "app:art_1:owner:cth_1", "app:art_1:owner:cth_2", "app:art_1:tailnet:a_b:cth_3", "app:art_1:tailnet:A_B:cth_4")
+	count := func(list []conversations.Conversation, err error) int {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(list)
+	}
+	if n := count(svc.List(t.Context(), conversations.ListOpts{Workspace: "ws"})); n != 0 {
+		t.Fatalf("default list: %d", n)
+	}
+	if n := count(svc.List(t.Context(), conversations.ListOpts{Workspace: "ws", Channel: conversations.ChannelApp})); n != 4 {
+		t.Fatalf("app list: %d", n)
+	}
+	if n := count(svc.ListByKeyPrefix(t.Context(), "ws", "app:art_1:tailnet:a_b:", conversations.ListOpts{})); n != 1 {
+		t.Fatalf("one viewer: %d", n)
+	}
+	first, err := svc.ListByKeyPrefix(t.Context(), "ws", "app:art_1:owner:", conversations.ListOpts{Limit: 1})
+	if count(first, err) != 1 || !strings.HasSuffix(first[0].Key, "cth_2") {
+		t.Fatalf("first page: %v", first)
+	}
+	next, err := svc.ListByKeyPrefix(t.Context(), "ws", "app:art_1:owner:", conversations.ListOpts{Limit: 1, Cursor: first[0].ID})
+	if count(next, err) != 1 || !strings.HasSuffix(next[0].Key, "cth_1") {
+		t.Fatalf("next page: %v", next)
+	}
+	if n, err := svc.DeleteByKeyPrefix(t.Context(), "ws", "app:art_1:owner:"); err != nil || n != 2 {
+		t.Fatalf("delete: %d %v", n, err)
+	}
+	if n := count(svc.List(t.Context(), conversations.ListOpts{Workspace: "ws", Channel: conversations.ChannelApp})); n != 2 {
+		t.Fatalf("after delete: %d", n)
+	}
+}
+
+func newAppThreads(t *testing.T, keys ...string) *conversations.Service {
+	t.Helper()
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "c.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	svc := conversations.New(st)
+	for _, key := range keys {
+		if _, err := svc.Create(t.Context(), conversations.CreateOpts{Workspace: "ws", OriginChannel: conversations.ChannelApp, Key: key}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return svc
+}
+
+// markRig is one thread in a workspace with the people Fritz and Emma.
+func markRig(t *testing.T) (*conversations.Service, *conversations.Conversation) {
+	t.Helper()
+	ctx := context.Background()
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	ws := workspaces.New(st)
+	w, err := ws.AddWith(ctx, workspaces.AddOpts{Path: t.TempDir(), Name: "home", People: []audience.Person{
+		{Name: "Fritz", IDs: []string{"fritz@x.io"}, Role: audience.RoleAdmin}, {Name: "Emma", IDs: []string{"emma@x.io"}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := conversations.New(st).WithWorkspaces(ws)
+	c, err := svc.Create(ctx, conversations.CreateOpts{Workspace: w.ID, OriginChannel: "ui"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return svc, c
+}
+
+// listed gives the threads that person lists, with their marks.
+func listed(t *testing.T, svc *conversations.Service, person string, archived bool) []conversations.Conversation {
+	t.Helper()
+	list, err := svc.List(context.Background(), conversations.ListOpts{Marks: &conversations.Marks{Person: person, Archived: archived}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return list
 }

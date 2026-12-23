@@ -9,10 +9,13 @@ Call shape: `{"action": "<name>", "input": {…}}`. Errors return the HTTP error
 ### list
 List conversations.
 - `workspace` (string, optional): filter by workspace id or name.
-- `channel` (string, optional): filter by channel reference.
+- `channel` (string, optional): filter by channel reference. The list leaves out app threads unless this is `app`.
 - `operator` (string, optional): filter by operator; empty is the assistant, an agent name is an agent.
 - `cursor` (string, optional): pagination cursor from a prior page.
 - `limit` (number, optional): page size.
+- `archived` (boolean, optional): list the archived conversations instead. The default list leaves them out.
+
+Each conversation carries `pinned` and `archived`, and `people` when it is shared.
 
 ### agent_list
 List one agent's conversations.
@@ -37,6 +40,8 @@ Create one conversation.
 - `connector` (string, optional, with `room`): connector name. Both together activate the conversation on that room.
 - `room` (string, optional, with `connector`): room on the connector, such as a chat id.
 - `operator` (string, optional): target operator; an agent name. Empty is the assistant.
+- `model` (string, optional): model of the assistant conversation. Empty keeps the workspace model. Not with `operator`.
+- `effort` (string, optional): effort of the assistant conversation. It must be a level of the harness. Not with `operator`.
 
 ### patch
 Change one conversation.
@@ -44,6 +49,22 @@ Change one conversation.
 - `title` (string, optional): new title.
 - `summary` (string, optional): new summary.
 - `revision` (number, optional): current revision; a stale value returns 412.
+
+### pin
+Pin one conversation, or unpin it. The pin is for the current person only.
+- `id` (string, required): conversation id.
+- `pinned` (boolean, optional): `false` unpins. Default true.
+
+### archive
+Archive one conversation, or bring it back. It is for the current person only; nothing is deleted.
+- `id` (string, required): conversation id.
+- `archived` (boolean, optional): `false` brings it back. Default true.
+
+### share
+Share one conversation with people of its workspace, or stop that. A shared person sees the chat and can write in it, but cannot delete it, change its approval mode, or share it. Ask the user first.
+- `id` (string, required): conversation id.
+- `add` (array, optional): names of the people to add.
+- `remove` (array, optional): names of the people to remove. Give `add`, `remove`, or both.
 
 ### send
 Send one message in a conversation.

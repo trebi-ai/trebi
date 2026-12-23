@@ -331,10 +331,14 @@ func (s *Service) sendRailStep(ctx context.Context, b *railBook, it InboxItem, n
 // pushStep sends an app step: one push to the cloud phones of the person.
 // The summary is the item title only: no job input, no output, and no
 // secret. quiet sends a push with no sound. The cloud takes a push for an
-// approval or a request item only, so another item is in the Inbox of the
-// app and the step gives errNoStep.
+// approval or a request item only, so a notice of an app goes as a request.
+// Another item is in the Inbox of the app and the step gives errNoStep.
 func (s *Service) pushStep(ctx context.Context, b *railBook, it InboxItem, name string, quiet bool) error {
-	if it.Kind != InboxApproval && it.Kind != InboxRequest {
+	kind := it.Kind
+	if it.AlertKind == string(KindAppNotice) {
+		kind = InboxRequest
+	}
+	if kind != InboxApproval && kind != InboxRequest {
 		return fmt.Errorf("%w: the app takes a push for an approval or a request item only", errNoStep)
 	}
 	clients := b.clients(ctx, name)
@@ -344,13 +348,43 @@ func (s *Service) pushStep(ctx context.Context, b *railBook, it InboxItem, name 
 	if len(clients) == 0 {
 		return fmt.Errorf("%w: no phone of %s has a cloud client id", errNoStep, name)
 	}
-	err := s.opts.Push.SendAlert(ctx, cloudlink.Alert{
-		Cursor: s.pushCursor(ctx, it.ID), Kind: string(it.Kind), Summary: it.Title, MessageID: it.ID, Clients: clients, Silent: quiet,
-	})
-	if err != nil {
+	alert := cloudlink.Alert{
+		Cursor: s.pushCursor(ctx, it.ID), Kind: string(kind), Summary: it.Title, MessageID: it.ID, Clients: clients, Silent: quiet,
+	}
+	s.setButtons(ctx, it, &alert)
+	if counts, err := s.Counts(ctx, "", name); err != nil {
+		s.log.Warn("push badge", "person", name, "error", err)
+	} else {
+		alert.Badge = &counts.Inbox
+	}
+	if err := s.opts.Push.SendAlert(ctx, alert); err != nil {
 		return fmt.Errorf("push to %s: %w", name, err)
 	}
 	return nil
+}
+
+// setButtons gives the push Approve and Deny when those two answer the item:
+// a run with one pending approval, or an open yes-or-no request. With more
+// approvals, the buttons could answer another one than the push shows.
+func (s *Service) setButtons(ctx context.Context, it InboxItem, a *cloudlink.Alert) {
+	switch Kind(it.AlertKind) {
+	case KindWaiting:
+		var n int
+		var id string
+		err := s.st.DB().QueryRowContext(ctx, `SELECT count(*), COALESCE(max(id),'') FROM approvals
+			WHERE run_id=? AND status='pending'`, it.RunID).Scan(&n, &id)
+		if err != nil || n != 1 {
+			return
+		}
+		a.ApprovalID = id
+	case KindRequest, KindRequestReminder:
+		if r, ok := s.request(ctx, it.RequestID); !ok || !r.YesNo() {
+			return
+		}
+	default:
+		return
+	}
+	a.Actions = []string{cloudlink.ActionApprove, cloudlink.ActionDeny}
 }
 
 // mailStep sends an email step to the address of the person. The mail is

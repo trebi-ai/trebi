@@ -196,6 +196,27 @@ jobs:
           go test -tags ui ./internal/ui/...
           go test -tags ui -run '^TestRootServesUI$' ./internal/api
 
+  # The shared packages of the apps, and the live tests of both runtimes.
+  runtime-packages:
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          install_args: deno@2.9.9 uv@0.9
+          cache: false
+      - name: Test the packages
+        run: |
+          mise x deno@2.9.9 uv@0.9 -- deno test --no-lock --allow-read --allow-write --allow-net=127.0.0.1 --allow-env --allow-run internal/apps/runtime/deno_test
+          mise x uv@0.9 -- uv run --no-project --python 3.12 --with pytest pytest -p no:cacheprovider internal/apps/runtime/python_tests
+      - name: Test with the real runtimes
+        run: mise x deno@2.9.9 uv@0.9 -- bash -c 'TREBI_TEST_DENO="$(command -v deno)" TREBI_TEST_UV="$(command -v uv)" go test -tags live_deno,live_uv -run "^TestLive" ./internal/apps'
+
   # internal/templates/official is a vendored copy of the signed official
   # template snapshot of the public catalog. The catalog is public, so the job
   # needs no token. After a catalog publish, run scripts/vendor-templates.sh.

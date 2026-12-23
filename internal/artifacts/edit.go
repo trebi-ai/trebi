@@ -50,6 +50,9 @@ func (s *Service) Edit(ctx context.Context, o EditOpts) (Version, error) {
 		return Version{}, err
 	}
 	p := cmp.Or(o.Path, v.Entry)
+	if p == "" {
+		return Version{}, invalid("path", "is required: this app has no entry file")
+	}
 	text, err := s.readText(ctx, a.ID, o.Base, p)
 	if err != nil {
 		return Version{}, err

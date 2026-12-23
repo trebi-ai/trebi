@@ -1277,3 +1277,16 @@ func TestStepsConflictIssues(t *testing.T) {
 		t.Fatalf("route triggers = %v, want %v", got, want)
 	}
 }
+
+func TestThreadKey(t *testing.T) {
+	j, err := job.ParseBytes("/ws/demo/JOB.md", []byte("---\nthread: 01ABC\n---\nBody\n"))
+	if err != nil || j.Thread != "01ABC" {
+		t.Fatalf("thread = %q, %v", j.Thread, err)
+	}
+	if got := j.ThreadIssues(func(string) bool { return true }); len(got) != 0 {
+		t.Fatalf("known thread issues = %v", got)
+	}
+	if got := j.ThreadIssues(func(string) bool { return false }); len(got) != 1 || got[0].Code != job.CodeThreadUnknown {
+		t.Fatalf("unknown thread issues = %v", got)
+	}
+}

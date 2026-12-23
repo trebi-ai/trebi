@@ -102,24 +102,26 @@ type Frontmatter struct {
 	Disabled       bool              `yaml:"disabled,omitempty"`
 	ArchivedAt     string            `yaml:"archived_at,omitempty"`
 	ContinuePrompt string            `yaml:"continue_prompt,omitempty"`
-	Name           string            `yaml:"name,omitempty"` // verified then ignored for JOB.md identity
-	Description    string            `yaml:"description,omitempty"`
-	Folder         string            `yaml:"folder,omitempty"`
-	Inputs         Inputs            `yaml:"inputs,omitempty"`
-	Steps          Steps             `yaml:"steps,omitempty"`
-	OnFail         string            `yaml:"on_fail,omitempty"`
-	Skills         any               `yaml:"skills,omitempty"`
-	Connectors     any               `yaml:"connectors,omitempty"`
-	Email          *EmailYAML        `yaml:"email,omitempty"`
-	Contacts       []string          `yaml:"contacts,omitempty"`
-	ContactsOther  string            `yaml:"contacts_other,omitempty"`
-	Kit            *KitYAML          `yaml:"kit,omitempty"`
-	Budget         *BudgetYAML       `yaml:"budget,omitempty"`
-	Report         *ReportYAML       `yaml:"report,omitempty"`
-	Team           *TeamYAML         `yaml:"team,omitempty"`
-	Artifacts      []ArtifactYAML    `yaml:"artifacts,omitempty"`
-	KeepRuns       *int              `yaml:"keep_runs,omitempty"`
-	Related        *bool             `yaml:"related,omitempty"`
+	// Thread is the conversation that gets the result of each run.
+	Thread        string         `yaml:"thread,omitempty"`
+	Name          string         `yaml:"name,omitempty"` // verified then ignored for JOB.md identity
+	Description   string         `yaml:"description,omitempty"`
+	Folder        string         `yaml:"folder,omitempty"`
+	Inputs        Inputs         `yaml:"inputs,omitempty"`
+	Steps         Steps          `yaml:"steps,omitempty"`
+	OnFail        string         `yaml:"on_fail,omitempty"`
+	Skills        any            `yaml:"skills,omitempty"`
+	Connectors    any            `yaml:"connectors,omitempty"`
+	Email         *EmailYAML     `yaml:"email,omitempty"`
+	Contacts      []string       `yaml:"contacts,omitempty"`
+	ContactsOther string         `yaml:"contacts_other,omitempty"`
+	Kit           *KitYAML       `yaml:"kit,omitempty"`
+	Budget        *BudgetYAML    `yaml:"budget,omitempty"`
+	Report        *ReportYAML    `yaml:"report,omitempty"`
+	Team          *TeamYAML      `yaml:"team,omitempty"`
+	Artifacts     []ArtifactYAML `yaml:"artifacts,omitempty"`
+	KeepRuns      *int           `yaml:"keep_runs,omitempty"`
+	Related       *bool          `yaml:"related,omitempty"`
 	// Notify is the alert route; Alerts holds the recipients and the group
 	// switches. See internal/notify. Contact is the removed key; Parse
 	// refuses it.
@@ -338,6 +340,7 @@ type Job struct {
 	ArchivedAt      string
 	OwnerArchivedAt string
 	ContinuePrompt  string
+	Thread          string
 	Skills          []string
 	Connectors      []string
 	// ConnectorSend holds the send mode of each connection that the
@@ -1166,6 +1169,7 @@ func ParseBytes(filePath string, data []byte) (*Job, error) {
 		Disabled:       fm.Disabled,
 		ArchivedAt:     fm.ArchivedAt,
 		ContinuePrompt: fm.ContinuePrompt,
+		Thread:         strings.TrimSpace(fm.Thread),
 		Skills:         stringList(fm.Skills),
 		Connectors:     connNames,
 		ConnectorSend:  connSend,

@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -147,10 +148,10 @@ func TestLiveUVService(t *testing.T) {
 		t.Fatal(errs)
 	}
 	a := App{Name: "pulse", Manifest: m}
-	sup := NewSupervisor(nil, nil, u, nil, nil, SupervisorOptions{})
+	sup := NewSupervisor(nil, nil, Toolchains{UV: u}, nil, nil, SupervisorOptions{})
 
 	t.Run("probe", func(t *testing.T) {
-		out, err := sup.Probe(ctx, dir, a)
+		out, err := sup.Probe(ctx, dir, a, "", nil)
 		if err != nil {
 			t.Fatalf("the probe of the FastAPI service: %v\n%s", err, out)
 		}
@@ -169,13 +170,14 @@ func TestLiveUVService(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		env, _, err := sup.Env(ctx, a, EnvOpts{Port: port, Check: true, DataDir: data})
+		o := EnvOpts{Port: port, Check: true, DataDir: data}
+		env, _, err := sup.Env(ctx, a, o)
 		if err != nil {
 			t.Fatal(err)
 		}
 		runCtx, stop := context.WithCancel(ctx)
 		defer stop() // SIGTERM, then SIGKILL after ExitWait
-		r, err := sup.startRunner(runCtx, a, dir, env, port, "", 0)
+		r, err := sup.startRunner(runCtx, a, dir, env, sup.grant(a, dir, o), "", 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -239,8 +241,8 @@ func killedBy(err error) bool {
 	return errors.As(err, &exit) && exit.String() == "signal: killed"
 }
 
-// TestCheckerLive runs the checker with the real uv on the scaffold of a new app, with a tool and with a service. Each step passes, and the health step starts the real service of the scaffold. Set TREBI_TEST_UV to the path of uv. The test skips when the variable is not set. The scaffold makes the lock file with the real uv, and the cache and the Python of uv stay under the Trebi home of the test.
-func TestCheckerLive(t *testing.T) {
+// TestLiveUVScaffoldPassesCheck runs the checker with the real uv on the scaffold of a new app, with a tool and with a service. Each step passes, and the health step starts the real service of the scaffold. Set TREBI_TEST_UV to the path of uv. The test skips when the variable is not set. The scaffold makes the lock file with the real uv, and the cache and the Python of uv stay under the Trebi home of the test.
+func TestLiveUVScaffoldPassesCheck(t *testing.T) {
 	uvPath := os.Getenv("TREBI_TEST_UV")
 	if uvPath == "" {
 		t.Skip("TREBI_TEST_UV is not set")
@@ -250,28 +252,39 @@ func TestCheckerLive(t *testing.T) {
 	u := NewUV(filepath.Dir(uvPath), home.UVCacheDir(), home.UVPythonDir())
 	ctx, cancel := context.WithTimeout(context.Background(), waittest.D(20*time.Minute))
 	defer cancel()
-	c := NewChecker(u, NewSupervisor(nil, nil, u, nil, nil, SupervisorOptions{}), CheckOptions{Timeout: waittest.D(10 * time.Minute)})
+	c := NewChecker(Toolchains{UV: u}, NewSupervisor(nil, nil, Toolchains{UV: u}, nil, nil, SupervisorOptions{}), CheckOptions{Timeout: waittest.D(10 * time.Minute)})
 	for _, service := range []bool{false, true} {
 		t.Run(fmt.Sprint(service), func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "designs")
-			o := ScaffoldOpts{Name: "designs", Title: "Designs", Description: "Keep the designs", Service: service}
-			if _, err := NewScaffold(u).Write(ctx, dir, o); err != nil {
+			level := ScaffoldCode
+			if service {
+				level = ScaffoldService
+			}
+			o := ScaffoldOpts{Name: "designs", Title: "Designs", Description: "Keep the designs", Level: level, Runtime: RuntimeUV}
+			if _, err := NewScaffold(Toolchains{UV: u}).Write(ctx, dir, o); err != nil {
 				t.Fatalf("the scaffold with the real uv: %v", err)
 			}
-			want := []string{"bundle pass", "lock pass", "sync pass", "format pass", "lint pass", "types pass", "tests pass", "health pass"}
+			want := []string{"bundle pass", "lock pass", "sync pass", "format pass", "lint pass", "types pass", "tests pass", "health pass", "render skip"}
 			if !service {
-				want[len(want)-1] = "health skip" // a tool app has no service to start
+				want[len(want)-2] = "health skip" // a tool app has no service to start
 			}
-			report, err := c.Check(ctx, dir, "designs", mustManifest(t, fileOf(t, filepath.Join(dir, "trebi.json"))))
+			report, err := c.Check(ctx, dir, "designs", mustManifest(t, fileOf(t, filepath.Join(dir, "trebi.json"))), CheckRun{})
 			if err != nil || !report.Passed {
 				t.Fatalf("the live check of the scaffold:\n%v\n%s", err, reportText(report))
 			}
 			if got := stepStatuses(report); !slices.Equal(got, want) {
 				t.Fatalf("the steps are %v", got)
 			}
+			if service {
+				doc, err := c.Spec(ctx, dir, "designs", mustManifest(t, fileOf(t, filepath.Join(dir, "trebi.json"))))
+				if err != nil || string(doc) != fileOf(t, filepath.Join(dir, "api.json")) {
+					t.Fatalf("api.json of the scaffold is not that of its service: %v\n%s", err, doc)
+				}
+			}
 			// Each command of uv uses the Python of the app, so the venv of
 			// the check is that of a save.
-			if cfg := fileOf(t, filepath.Join(dir, ".venv", "pyvenv.cfg")); !strings.Contains(cfg, "version_info = 3.12.") {
+			// uv 0.14 writes no patch number.
+			if cfg := fileOf(t, filepath.Join(dir, ".venv", "pyvenv.cfg")); !regexp.MustCompile(`(?m)^version_info = 3\.12(\.|$)`).MatchString(cfg) {
 				t.Errorf("the venv of the check is not on Python 3.12:\n%s", cfg)
 			}
 		})

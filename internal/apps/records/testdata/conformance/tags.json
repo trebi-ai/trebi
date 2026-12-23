@@ -1,0 +1,11 @@
+{
+  "field": {"type": "tags"},
+  "cases": [
+    {"name": "list", "in": ["a", "b"], "stored": "[\"a\",\"b\"]"},
+    {"name": "text", "in": "a, b,c", "stored": "[\"a\",\"b\",\"c\"]"},
+    {"name": "empty list", "in": [], "stored": null},
+    {"name": "repeat", "in": "a,b,a", "error": "\"a\" is listed twice"},
+    {"name": "empty tag", "in": "a,,b", "error": "each tag must be 1 to 64 characters"},
+    {"name": "number", "in": [1], "error": "must be a list of text"}
+  ]
+}

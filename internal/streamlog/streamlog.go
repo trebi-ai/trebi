@@ -31,12 +31,18 @@ type Row struct {
 }
 
 // File is the stream log of one started program.
-type File struct{ path string }
+type File struct {
+	path string
+	size int64
+}
 
 // New returns the log at path.
-func New(path string) File { return File{path: path} }
+func New(path string) File { return NewCapped(path, sizeCap) }
 
-// Append appends one row to the stream log. At sizeCap it moves the log to
+// NewCapped returns the log at path, which rotates at size bytes.
+func NewCapped(path string, size int64) File { return File{path: path, size: size} }
+
+// Append appends one row to the stream log. At its cap it moves the log to
 // stream.jsonl.1 first. The caller serializes the calls.
 func (f File) Append(at time.Time, stream, line string) error {
 	if len(line) > LineCap {
@@ -51,7 +57,7 @@ func (f File) Append(at time.Time, stream, line string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	if st, err := os.Stat(path); err == nil && st.Size()+int64(len(b)) > sizeCap {
+	if st, err := os.Stat(path); err == nil && st.Size()+int64(len(b)) > f.size {
 		if err := os.Rename(path, path+".1"); err != nil {
 			return err
 		}

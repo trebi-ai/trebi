@@ -1,0 +1,29 @@
+import { readFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { Records } from "@trebi/app";
+
+type Types = Record<string, { fields: Record<string, { type: string }> }>;
+
+const COLUMNS: Record<string, string> = {
+  number: "REAL",
+  money: "INTEGER",
+  duration: "INTEGER",
+  yes_no: "INTEGER",
+};
+
+/** Records in memory, with the tables that Trebi makes from trebi.json. */
+export function newRecords(): Records {
+  const manifest = JSON.parse(readFileSync(new URL("../trebi.json", import.meta.url), "utf8"));
+  const db = new DatabaseSync(":memory:");
+  db.exec("CREATE TABLE _trebi_schema (id INTEGER PRIMARY KEY, spec_json TEXT)");
+  db.prepare("INSERT INTO _trebi_schema VALUES (1, ?)").run(JSON.stringify(manifest.records));
+  for (const [type, { fields }] of Object.entries(manifest.records as Types)) {
+    const columns = Object.entries(fields)
+      .map(([name, field]) => `, "${name}" ${COLUMNS[field.type] ?? "TEXT"}`);
+    db.exec(
+      `CREATE TABLE "${type}" (id TEXT PRIMARY KEY, revision INTEGER, ` +
+        `created_at TEXT, updated_at TEXT${columns.join("")})`,
+    );
+  }
+  return new Records(db);
+}

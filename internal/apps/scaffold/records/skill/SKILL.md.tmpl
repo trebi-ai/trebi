@@ -1,0 +1,39 @@
+---
+name: {{.Name}}
+description: {{printf "%s app. Use when you add, list, or change the records of %s, or when you change the app." .Title .Title | quote}}
+---
+
+# {{.Title}}
+
+{{if .Description}}{{.Description}}
+
+{{end}}The app keeps records. It has no {{if .Chat}}service and no tool{{else}}code and no page of its own{{end}}: `trebi.json` describes the records and the views, and Trebi makes the page from the views.{{if .Chat}} The view Chat is in `web/chat.js`, and the instructions of its AI are in `skill/CHAT.md`.{{end}}
+
+## Records
+
+| Type | Fields |
+| --- | --- |
+| `item` | `name` (text, required), `done` (yes_no), `due` (date, such as 2026-12-20), `note` (long_text) |
+
+## Use the app
+
+```bash
+trebi app records types {{.Name}}
+trebi app records add {{.Name}} item --set name=Chair --set due=2026-12-20
+trebi app records list {{.Name}} item --where done:ne:true --json
+trebi app records change {{.Name}} item <id> --set done=true
+trebi app records remove {{.Name}} item <id>
+```
+
+`trebi app show {{.Name}}` gives the address of the app on this machine. Open the address to see the page of the app.
+
+The look of this app is in `design`. Change it with `trebi app design {{.Name}}`.
+
+## Change the app
+
+1. Get the files of the newest version: `trebi app pull {{.Name}}`. They go into `./{{.Name}}`.
+2. Read the skill `trebi-apps`. It has the rules of the record types.
+3. Change the record types and the views in `trebi.json`.
+4. In the folder of the app, save it as one version: `trebi artifact put {{.Name}} --dir . --mode replace --note "<what changed>"`.
+
+When you change a type or a behavior, change this file in the same version.

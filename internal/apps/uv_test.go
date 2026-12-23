@@ -65,7 +65,7 @@ case "$*" in
 "lock --check") step=lock ;;
 "sync --frozen") step=sync ;;
 "run --frozen ruff format --check") step=format ;;
-"run --frozen ruff check") step=lint ;;
+"run --frozen ruff check --extend-select T20") step=lint ;;
 "run --frozen ty check") step=types ;;
 "run --frozen pytest -q") step=tests ;;
 *) step="" ;;
@@ -75,6 +75,7 @@ if [ -n "$step" ] && [ "$(cat tests/FAKE_HOLD 2>/dev/null)" = "$step" ]; then
 fi
 echo "end $$" >> "$d/marks"
 if [ -n "$step" ] && [ "$(cat tests/FAKE_FAIL 2>/dev/null)" = "$step" ]; then
+	cat tests/FAKE_OUTPUT >&2 2>/dev/null
 	echo "fake uv: $step failed on purpose" >&2
 	exit 1
 fi

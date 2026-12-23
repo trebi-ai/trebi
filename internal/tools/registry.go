@@ -163,6 +163,12 @@ func (r *Registry) Call(ctx context.Context, tool, action string, in Input) Resu
 		in = resolved
 	}
 	built, err := entry.Build(in)
+	if err == nil && tool == "app" && action == "file_put" {
+		if !r.clientFiles {
+			return fail("validation", "file_put works only through the trebi mcp bridge on your machine")
+		}
+		built, err = FileRequest(in)
+	}
 	if err != nil {
 		return fail("validation", err.Error())
 	}
@@ -181,6 +187,12 @@ func (r *Registry) Call(ctx context.Context, tool, action string, in Input) Resu
 	if status < 400 {
 		if entry.Transform != nil {
 			body, err = entry.Transform(in, status, body)
+			var large errTooLarge
+			if errors.As(err, &large) {
+				res := fail("too_large", large.Error())
+				res.Status = http.StatusRequestEntityTooLarge
+				return res
+			}
 			if err != nil {
 				return fail("internal", "transform: "+err.Error())
 			}
@@ -194,6 +206,11 @@ func (r *Registry) Call(ctx context.Context, tool, action string, in Input) Resu
 	}
 	return Result{Status: status, Body: body}
 }
+
+// errTooLarge is a reply that a transform refuses for its size.
+type errTooLarge string
+
+func (e errTooLarge) Error() string { return string(e) }
 
 // Docs is the docs action: signatures plus embedded prose.
 func (r *Registry) Docs(tool string) (string, error) {
@@ -276,10 +293,16 @@ type Actor struct {
 	// Person is who uses a paired phone, by name. Every other actor, and
 	// another machine of the account, has none.
 	Person string
+	// App is the artifact id of an app chat actor. Viewer is who chats: owner,
+	// tailnet:<login>, or person:<name>.
+	App, Viewer string
 }
 
 // ActorRemote is the Kind of a remote MCP client that the cloud forwards.
 const ActorRemote = "remote"
+
+// ActorAppChat is the Kind of the AI of the chat of an app.
+const ActorAppChat = "app_chat"
 
 // ActorMobile is the Kind of a paired phone, or of another machine of the
 // account, on the relay.

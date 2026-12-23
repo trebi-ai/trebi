@@ -62,6 +62,8 @@ triggers:
     inputs: {body: '{{text}}', tone: short}
 ```
 
+A job with `thread: <conversation id>` adds the result of each complete run to that thread. Set it with `patch`.
+
 ## Actions
 
 ### list
@@ -109,6 +111,16 @@ more than one, ask the user which agent gets the job.
 - `agent` (string, required): agent name. The job lands in the folder of the agent and the name becomes `<agent>/<name>`. A `name` that starts with `<agent>/` can take its place. With neither, the reply is `validation`. An unknown agent returns `not_found`.
 - `folder` (string, optional): the folder of the job under its agent, for example `SEO`. One level; a `/` is an error. Use `content` with a `folder:` key instead when you give `content`.
 
+### from_thread
+Propose a repeated job from a chat with an agent. Nothing is made until `accept_draft`. The reply is a draft; read it with `agent.draft` until it is `ready` or `failed`.
+- `conversation_id` (string, required): the thread.
+- `cadence` (string, optional): `daily` or `weekly`; empty lets the proposal choose.
+
+### accept_draft
+Make the job of a ready draft. Its `thread` key posts each result to the thread. The reply carries `agent`, `conversation`, and `job`.
+- `draft_id` (string, required): draft id.
+- `proposal` (object, optional): the changed proposal; it replaces the stored one in full.
+
 ### move
 Give a job another owner agent, another folder, or both. Use this action to move a job; never move a job folder on disk by hand, because the index does not follow it. With a new agent, the job folder moves to the folder of the new agent, under its last segment. The job keeps its ID, its schedules, its state, its memory, and its earlier runs. With the same agent, only the folder changes. The job runs with the settings, the connectors, and the email address of its new agent, so call it first with `dry_run: true` and show `changes` to the user. A live run returns `conflict`; so does an existing target. An unknown agent returns `not_found`. A job at the workspace root returns `validation`. A job outside an agent folder has a parse error and does not run; move it to an agent with this action to fix it. The reply is `{"id", "from", "to", "from_agent", "to_agent", "folder", "moved", "changes"}`; `changes` lists, in plain words, what the new agent changes for the job.
 - `name` (string, required): job name.
@@ -155,6 +167,7 @@ field returns `validation`; it is never a silent success.
 - `backup` (boolean or null, optional): `false` keeps the job on its harness near a usage limit; `true` or `null` removes the key, so the agent value or the default (move to the backup) applies.
 - `title` (string, optional): display title.
 - `description` (string, optional): description text.
+- `thread` (string, optional): conversation id that gets the result of each complete run; empty clears it.
 - `working_dir` (string, optional): run directory.
 - `env_file` (boolean or null, optional): `false` stops the load of the `.env` file in the working dir; `true` loads it; `null` removes the key, so the agent value or the default (on) applies.
 - `connectors` (list, optional): connector names that carry an `actions` block. A list that is not empty replaces the kit list; `[]` clears it. `kit` is not a patch field; the owner agent holds the kit.

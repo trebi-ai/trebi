@@ -10,10 +10,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/trebi-ai/trebi/internal/assistant"
+	"github.com/trebi-ai/trebi/internal/conversations"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/storetest"
 	"github.com/trebi-ai/trebi/internal/toolbed"
 	"github.com/trebi-ai/trebi/internal/tools"
+	"github.com/trebi-ai/trebi/internal/workspaces"
 )
 
 func TestMCPClientAddLocality(t *testing.T) {
@@ -169,5 +172,44 @@ func TestRunUseNoterCounts(t *testing.T) {
 		if fmt.Sprint(got) != fmt.Sprint(counts) {
 			t.Fatalf("%s: rows %v, want %v", tc.name, got, counts)
 		}
+	}
+}
+
+func TestAppChatActor(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("TREBI_HOME", t.TempDir())
+	ctx := context.Background()
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "trebi.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	root := t.TempDir()
+	ws, err := workspaces.New(st).WithRoot(filepath.Dir(root)).Add(ctx, root, "home")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{st: st, conv: conversations.New(st), asstStore: assistant.NewStore(st)}
+	session := func(channel, key, token string) string {
+		t.Helper()
+		conv, err := s.conv.Create(ctx, conversations.CreateOpts{Workspace: ws.ID, OriginChannel: channel, Key: key})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.asstStore.Create(ctx, assistant.Record{ConversationID: conv.ID, WorkspaceID: ws.ID, Harness: "claude",
+			Mode: assistant.ModeAsk, Status: assistant.StatusIdle, ActorTokenHash: runs.HashActorToken(token)}); err != nil {
+			t.Fatal(err)
+		}
+		return conv.ID
+	}
+	session(conversations.ChannelApp, "app:art_1:tailnet:ana@home:cth_1", "app-token")
+	drawer := session(conversations.ChannelUI, "drawer", "drawer-token")
+	got, err := s.assistantActor(ctx, "app-token")
+	if err != nil || got.Kind != tools.ActorAppChat || got.App != "art_1" || got.Viewer != "tailnet:ana@home" || got.WorkspaceID != ws.ID {
+		t.Fatalf("%+v %v", got, err)
+	}
+	got, err = s.assistantActor(ctx, "drawer-token")
+	if err != nil || got.Kind != "assistant" || got.Conversation != drawer || got.App != "" {
+		t.Fatalf("%+v %v", got, err)
 	}
 }

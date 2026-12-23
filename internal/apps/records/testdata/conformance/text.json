@@ -1,0 +1,12 @@
+{
+  "field": {"type": "text", "max": 5},
+  "cases": [
+    {"name": "trimmed", "in": "  Oil ", "stored": "Oil"},
+    {"name": "empty is no value", "in": "   ", "stored": null},
+    {"name": "null", "in": null, "stored": null},
+    {"name": "five runes", "in": "éééée", "stored": "éééée"},
+    {"name": "too long", "in": "abcdef", "error": "must be at most 5 characters"},
+    {"name": "nul", "in": "a\u0000b", "error": "must not hold a NUL character"},
+    {"name": "number", "in": 3, "error": "must be text"}
+  ]
+}

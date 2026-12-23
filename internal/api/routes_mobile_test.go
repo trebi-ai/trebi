@@ -297,6 +297,17 @@ func TestPeopleGateMemberPhone(t *testing.T) {
 			t.Fatalf("a member on %s: %d %v", req.url, code, body)
 		}
 	}
+	for _, req := range []struct {
+		method, url string
+		body        any
+	}{
+		{http.MethodPatch, wsURL, map[string]any{"contacts": []string{"emma@example.com"}}},
+		{http.MethodPost, "/v1/workspaces", map[string]any{"path": t.TempDir(), "name": "mine", "people": flipped}},
+	} {
+		if code, body := as(member, req.method, req.url, req.body); code != http.StatusForbidden || errCode(body) != "forbidden" {
+			t.Fatalf("a member on %s %s: %d %v", req.method, req.url, code, body)
+		}
+	}
 	// A read stays open to the member, and the refused writes changed nothing.
 	if code, body := as(member, http.MethodGet, wsURL, nil); code != http.StatusOK || body["name"] != "gate-ws" {
 		t.Fatalf("a member reads the workspace: %d %v", code, body)
@@ -322,6 +333,134 @@ func TestPeopleGateMemberPhone(t *testing.T) {
 	}
 }
 
+// TestPhoneRunApproval: only the people that the push of an approval goes to
+// can answer it from a phone.
+func TestPhoneRunApproval(t *testing.T) {
+	var st *store.Store
+	s, base := startTestServerSeeded(t, api.Options{}, func(opened *store.Store) { st = opened })
+	code, ws, _ := doJSON(t, http.MethodPost, base+"/v1/workspaces", map[string]any{
+		"path": t.TempDir(), "name": "approve-ws", "people": []map[string]any{
+			{"name": "Fritz", "ids": []string{"fritz@example.com"}, "role": "admin"},
+			{"name": "Emma", "ids": []string{"emma@example.com"}, "role": "member"},
+		},
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("workspace: %d %v", code, ws)
+	}
+	if _, err := st.DB().Exec(`INSERT INTO runs (id, status, harness, workspace_id, job_id, trace_id, updated_at, started_at) VALUES ('run1','running','fake',?,'','','2026-08-28T00:00:00Z','2026-08-28T00:00:00Z')`, ws["id"]); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		person string
+		want   int
+	}{
+		{"Emma", http.StatusNotFound},
+		{"Stranger", http.StatusNotFound},
+		{"Fritz", http.StatusOK},
+	} {
+		actor := tools.Actor{Kind: tools.ActorMobile, Name: "mobile:" + tc.person, Scopes: []string{"full"}, Person: tc.person}
+		req := httptest.NewRequest(http.MethodPost, "/v1/runs/run1/approve", strings.NewReader(`{"decision":"allow"}`))
+		rec := httptest.NewRecorder()
+		s.Root().ServeHTTP(rec, req.WithContext(tools.WithActor(req.Context(), actor)))
+		if rec.Code != tc.want {
+			t.Errorf("%s: %d %s, want %d", tc.person, rec.Code, rec.Body, tc.want)
+		}
+	}
+}
+
+// TestPairApproveRoutes: an approval needs a person, and only an admin
+// answers a pairing request.
+func TestPairApproveRoutes(t *testing.T) {
+	dir := t.TempDir()
+	home.SetBase(dir)
+	t.Setenv("TREBI_HOME", dir)
+	t.Cleanup(func() { home.SetBase("") })
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	s := api.New(st, api.Options{})
+	people := phonePeople(t, st)
+	if _, err := people.AddWith(t.Context(), workspaces.AddOpts{Path: t.TempDir(), Name: "other-ws", People: []audience.Person{
+		{Name: "Greta", IDs: []string{"greta@example.com"}, Role: audience.RoleAdmin},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	svc := mobile.New(st, &phoneCloud{target: mobile.Target{MobileOn: true}}, people)
+	s.BindMobile(svc)
+
+	as := func(a *tools.Actor, method, url, body string) (int, map[string]any) {
+		t.Helper()
+		req := httptest.NewRequest(method, "/v1/mobile/pairings/pending"+url, strings.NewReader(body))
+		if a != nil {
+			req = req.WithContext(tools.WithActor(req.Context(), *a))
+		}
+		rec := httptest.NewRecorder()
+		s.Root().ServeHTTP(rec, req)
+		var m map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &m)
+		return rec.Code, m
+	}
+	phone := func(person string) *tools.Actor {
+		return &tools.Actor{Kind: tools.ActorMobile, Name: "mobile:phone", Scopes: []string{"full"}, Person: person}
+	}
+	ask := func() string {
+		t.Helper()
+		if _, err := svc.Request(t.Context(), mobile.PairRequest{Name: "Pixel", Platform: mobile.PlatformAndroid, Via: mobile.ViaLocal,
+			PublicKey: bytes.Repeat([]byte{3}, 32), Words: [3]string{"ocean", "lamp", "tiger"}}); err != nil {
+			t.Fatal(err)
+		}
+		code, body := as(nil, http.MethodGet, "", "")
+		items, _ := body["items"].([]any)
+		if code != http.StatusOK || len(items) == 0 {
+			t.Fatalf("pending: %d %v", code, body)
+		}
+		return "/" + items[len(items)-1].(map[string]any)["id"].(string)
+	}
+	id := ask()
+	approve := `{"person":"Fritz"}`
+	for _, tc := range []struct {
+		name  string
+		actor *tools.Actor
+		url   string
+		body  string
+		want  int
+	}{
+		{"no person", nil, id + "/approve", `{}`, http.StatusBadRequest},
+		{"unknown person", nil, id + "/approve", `{"person":"Nobody"}`, http.StatusBadRequest},
+		{"unknown request", nil, "/nope/approve", approve, http.StatusNotFound},
+		{"a member approves", phone("Emma"), id + "/approve", approve, http.StatusForbidden},
+		{"a member denies", phone("Emma"), id + "/deny", "", http.StatusForbidden},
+		{"a phone with no person", phone(""), id + "/approve", approve, http.StatusForbidden},
+		{"an admin gives a workspace of another admin", phone("Fritz"), id + "/approve", `{"person":"Greta"}`, http.StatusForbidden},
+		{"a run", &tools.Actor{Kind: "job", RunID: "run1"}, id + "/approve", approve, http.StatusForbidden},
+		{"the assistant with no confirm", &tools.Actor{Kind: "assistant", RunID: "run1"}, id + "/approve", approve, http.StatusBadRequest},
+	} {
+		if code, body := as(tc.actor, http.MethodPost, tc.url, tc.body); code != tc.want {
+			t.Errorf("%s: %d %v, want %d", tc.name, code, body, tc.want)
+		}
+	}
+	if code, body := as(phone("Emma"), http.MethodGet, "", ""); code != http.StatusForbidden {
+		t.Fatalf("a member lists: %d %v", code, body)
+	}
+	code, body := as(phone("Fritz"), http.MethodPost, id+"/approve", `{"person":"Emma","scope":"read","name":"Kitchen"}`)
+	if code != http.StatusCreated || body["person"] != "Emma" || body["scope"] != "read" || body["name"] != "Kitchen" || body["psk"] != nil {
+		t.Fatalf("an admin approves: %d %v", code, body)
+	}
+	id = ask()
+	if code, body := as(&tools.Actor{Kind: "assistant", RunID: "run1"}, http.MethodPost, id+"/approve?confirm=1", approve); code != http.StatusCreated {
+		t.Fatalf("the assistant with confirm: %d %v", code, body)
+	}
+	id = ask()
+	if code, body := as(nil, http.MethodPost, id+"/deny", ""); code != http.StatusNoContent {
+		t.Fatalf("deny: %d %v", code, body)
+	}
+	if code, body := as(nil, http.MethodPost, id+"/approve", approve); code != http.StatusNotFound {
+		t.Fatalf("approve after deny: %d %v", code, body)
+	}
+}
+
 // phonePeople makes a workspace on st that holds Fritz as an admin and Emma
 // as a member. The person checks of the phone service read it.
 func phonePeople(t *testing.T, st *store.Store) *workspaces.Service {
@@ -335,4 +474,127 @@ func phonePeople(t *testing.T, st *store.Store) *workspaces.Service {
 		t.Fatal(err)
 	}
 	return ws
+}
+
+// TestPhoneClientGate: only an admin changes a paired phone, so the phone of a
+// member cannot give itself the person of an admin.
+func TestPhoneClientGate(t *testing.T) {
+	dir := t.TempDir()
+	home.SetBase(dir)
+	t.Setenv("TREBI_HOME", dir)
+	t.Setenv("HOME", dir)
+	t.Cleanup(func() { home.SetBase("") })
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	s := api.New(st, api.Options{})
+	svc := mobile.New(st, &phoneCloud{target: mobile.Target{Linked: true, RemoteAccess: true, MobileOn: true}}, phonePeople(t, st))
+	s.BindMobile(svc)
+	offer, err := svc.Pair(t.Context(), mobile.PairInput{Person: "Emma"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	psk, _ := svc.OfferPSK(offer.ID)
+	own, err := svc.Redeem(t.Context(), offer.ID, mobile.Enrollment{CloudClientID: "cl_e", Platform: mobile.PlatformIOS, PublicKey: bytes.Repeat([]byte{7}, 32)}, psk)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	phone := func(person string) *tools.Actor {
+		return &tools.Actor{Kind: tools.ActorMobile, Name: "mobile:phone", Scopes: []string{"full"}, Person: person}
+	}
+	remote := &tools.Actor{Kind: tools.ActorRemote, Scopes: []string{"mcp:read", "mcp:write"}}
+	assistant := &tools.Actor{Kind: "assistant", RunID: "run1"}
+	as := func(a *tools.Actor, method, url, body string) (int, string) {
+		req := httptest.NewRequest(method, "/v1/mobile/"+url, strings.NewReader(body))
+		if a != nil {
+			req = req.WithContext(tools.WithActor(req.Context(), *a))
+		}
+		rec := httptest.NewRecorder()
+		s.Root().ServeHTTP(rec, req)
+		return rec.Code, rec.Body.String()
+	}
+	client := "clients/" + own.ID
+	toAdmin := `{"person":"Fritz"}`
+	// A tool call of a phone keeps the phone as its actor.
+	call := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"mobile","arguments":{"action":"update","input":{"id":"`+own.ID+`","person":"Fritz","confirm":true}}}}`))
+	call.Header.Set("Content-Type", "application/json")
+	call.Header.Set("Accept", "application/json, text/event-stream")
+	rec := httptest.NewRecorder()
+	s.Root().ServeHTTP(rec, call.WithContext(tools.WithActor(call.Context(), *phone("Emma"))))
+	if !strings.Contains(rec.Body.String(), "forbidden") {
+		t.Errorf("a member uses the tool: %d %s", rec.Code, rec.Body.String())
+	}
+	for _, tc := range []struct {
+		name              string
+		actor             *tools.Actor
+		method, url, body string
+		want              int
+	}{
+		{"a member takes an admin", phone("Emma"), http.MethodPatch, client, toAdmin, http.StatusForbidden},
+		{"a member changes the scope", phone("Emma"), http.MethodPatch, client, `{"scope":"read"}`, http.StatusForbidden},
+		{"a member renames", phone("Emma"), http.MethodPatch, client, `{"name":"x"}`, http.StatusForbidden},
+		{"a member removes", phone("Emma"), http.MethodDelete, client + "?confirm=1", "", http.StatusForbidden},
+		{"a member pairs", phone("Emma"), http.MethodPost, "pairings", toAdmin, http.StatusForbidden},
+		{"a member cancels", phone("Emma"), http.MethodDelete, "pairings/x", "", http.StatusForbidden},
+		{"a phone with no person", phone(""), http.MethodPatch, client, toAdmin, http.StatusForbidden},
+		{"a run", &tools.Actor{Kind: "job", RunID: "run2"}, http.MethodPatch, client, toAdmin, http.StatusForbidden},
+		{"a remote patch", remote, http.MethodPatch, client, toAdmin, http.StatusForbidden},
+		{"a remote pair", remote, http.MethodPost, "pairings", toAdmin, http.StatusForbidden},
+		{"the assistant moves a phone", assistant, http.MethodPatch, client, toAdmin, http.StatusBadRequest},
+		{"the assistant pairs", assistant, http.MethodPost, "pairings", toAdmin, http.StatusBadRequest},
+		{"the assistant renames", assistant, http.MethodPatch, client, `{"name":"Kitchen"}`, http.StatusOK},
+		{"the assistant with confirm", assistant, http.MethodPatch, client + "?confirm=1", `{"scope":"read"}`, http.StatusOK},
+		{"an admin phone", phone("Fritz"), http.MethodPatch, client, `{"scope":"full"}`, http.StatusOK},
+		{"this machine", nil, http.MethodPatch, client, toAdmin, http.StatusOK},
+		{"an admin phone removes", phone("Fritz"), http.MethodDelete, client + "?confirm=1", "", http.StatusNoContent},
+	} {
+		if code, body := as(tc.actor, tc.method, tc.url, tc.body); code != tc.want {
+			t.Errorf("%s: %d %s, want %d", tc.name, code, body, tc.want)
+		}
+	}
+}
+
+// TestForwardPhoneGate: another machine sees a forwarded call as a machine
+// with full access, so the limits of the phone apply before the forward.
+func TestForwardPhoneGate(t *testing.T) {
+	dir := t.TempDir()
+	home.SetBase(dir)
+	t.Setenv("TREBI_HOME", dir)
+	t.Setenv("HOME", dir)
+	t.Cleanup(func() { home.SetBase("") })
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	phonePeople(t, st)
+	if _, err := st.DB().Exec(`INSERT INTO machines (id, name, is_self, created_at, updated_at) VALUES ('mch_other', 'Studio', 0, '2026-12-22T00:00:00Z', '2026-12-22T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	s := api.New(st, api.Options{})
+	// 409 not_connected means that the call passed the gate.
+	for _, tc := range []struct {
+		name, person, scope, method, url string
+		want                             int
+	}{
+		{"read only writes", "Fritz", "read", http.MethodPost, "/v1/jobs", http.StatusForbidden},
+		{"read only reads", "Fritz", "read", http.MethodGet, "/v1/jobs", http.StatusConflict},
+		{"a member changes a role", "Emma", "full", http.MethodPatch, "/v1/workspaces/ws1/people/Emma", http.StatusForbidden},
+		{"a member changes the people", "Emma", "full", http.MethodPatch, "/v1/workspaces/ws1", http.StatusForbidden},
+		{"a member adds a workspace", "Emma", "full", http.MethodPost, "/v1/workspaces", http.StatusForbidden},
+		{"a member adds a job", "Emma", "full", http.MethodPost, "/v1/jobs", http.StatusConflict},
+		{"an admin changes a role", "Fritz", "full", http.MethodPatch, "/v1/workspaces/ws1/people/Emma", http.StatusConflict},
+	} {
+		req := httptest.NewRequest(tc.method, tc.url, strings.NewReader(`{}`))
+		req.Header.Set("X-Trebi-Machine", "mch_other")
+		req = req.WithContext(tools.WithActor(req.Context(), tools.Actor{Kind: tools.ActorMobile, Name: "mobile:phone", Scopes: []string{tc.scope}, Person: tc.person}))
+		rec := httptest.NewRecorder()
+		s.Root().ServeHTTP(rec, req)
+		if rec.Code != tc.want {
+			t.Errorf("%s: %d %s, want %d", tc.name, rec.Code, rec.Body.String(), tc.want)
+		}
+	}
 }

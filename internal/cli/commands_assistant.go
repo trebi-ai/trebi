@@ -351,7 +351,7 @@ func chatLine(c *cli.Command, client *APIClient, wsID string, convID *string, li
 		return false, nil
 	case line == "/new":
 		var out map[string]any
-		if err := client.DoHTTP(request.BuildConversationCreate(wsID, "", "cli", "cli", wsID, ""), &out); err != nil {
+		if err := client.DoHTTP(request.BuildConversationCreate(wsID, "", "cli", "cli", wsID, "", "", ""), &out); err != nil {
 			return false, err
 		}
 		*convID = mapStr(out, "id")
@@ -539,7 +539,7 @@ func runAssistantSessions(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	path := request.BuildConversationsListPath(wsID, "", "", "", 200)
+	path := request.BuildConversationsListPath(wsID, "", "", "", 200, false)
 	var body struct {
 		Conversations []map[string]any `json:"conversations"`
 	}

@@ -2,6 +2,8 @@ package api_test
 
 import (
 	"fmt"
+	"net/http"
+	"slices"
 	"time"
 
 	"os"
@@ -10,10 +12,12 @@ import (
 	"testing"
 
 	"github.com/oklog/ulid/v2"
+
 	"github.com/trebi-ai/trebi/internal/api"
 	"github.com/trebi-ai/trebi/internal/assistant"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/storetest"
+	"github.com/trebi-ai/trebi/internal/tools"
 	"github.com/trebi-ai/trebi/internal/waittest"
 )
 
@@ -270,6 +274,237 @@ func TestConversationListWorkspaceName(t *testing.T) {
 		code, body, _ := doJSON(t, "GET", base+"/v1/conversations?workspace="+ws, nil)
 		if list, _ := body["conversations"].([]any); code != 200 || len(list) != want {
 			t.Fatalf("workspace=%s: %d %v want %d", ws, code, body, want)
+		}
+	}
+}
+
+func TestConversationCreateModelEffort(t *testing.T) {
+	_, base := startTestServer(t)
+	wsID := addWorkspace(t, base, t.TempDir(), "model-ws")
+	body := map[string]any{"workspace": wsID, "origin_channel": "ui", "harness": "claude", "model": "m1", "effort": "high"}
+	code, conv, _ := doJSON(t, "POST", base+"/v1/conversations", body)
+	sess, _ := conv["session"].(map[string]any)
+	if code != 201 || sess["model"] != "m1" {
+		t.Fatalf("create %d %v", code, conv)
+	}
+	body["effort"] = "xhigh2"
+	code, res, _ := doJSON(t, "POST", base+"/v1/conversations", body)
+	if code != 400 || errCode(res) != "validation" {
+		t.Fatalf("bad effort %d %v", code, res)
+	}
+}
+
+// TestConversationsOfPerson: a member phone reads the threads of its agents
+// and the threads that it started.
+func TestConversationsOfPerson(t *testing.T) {
+	r := startViewRig(t)
+	create := func(actor *tools.Actor, title, operator string) string {
+		t.Helper()
+		code, c := r.as(t, actor, http.MethodPost, "/v1/conversations", map[string]any{
+			"workspace": r.ws, "operator": operator, "title": title, "origin_channel": "ui",
+		})
+		id, _ := c["id"].(string)
+		if code != http.StatusCreated {
+			t.Fatalf("create %s: %d %v", title, code, c)
+		}
+		return id
+	}
+	create(nil, "ops", "ops")
+	hidden := create(nil, "finance", "finance")
+	create(nil, "desk", "")
+	mine := create(phoneOf("Emma"), "mine", "")
+	all := []string{"desk", "finance", "mine", "ops"}
+	for _, tc := range []struct {
+		name   string
+		actor  *tools.Actor
+		want   []string
+		hidden int
+	}{
+		{"the UI on this machine", nil, all, 200},
+		{"an admin phone", phoneOf("Fritz"), all, 200},
+		{"a member phone", phoneOf("Emma"), []string{"mine", "ops"}, 404},
+	} {
+		_, page := r.as(t, tc.actor, http.MethodGet, "/v1/conversations", nil)
+		if got := names(page, "conversations", "title"); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
+		for _, path := range []string{"", "/messages", "/outbox"} {
+			if code, m := r.as(t, tc.actor, http.MethodGet, "/v1/conversations/"+hidden+path, nil); code != tc.hidden {
+				t.Errorf("%s: hidden%s %d %v, want %d", tc.name, path, code, m, tc.hidden)
+			}
+		}
+	}
+	if code, m := r.as(t, phoneOf("Emma"), http.MethodGet, "/v1/conversations/"+mine, nil); code != http.StatusOK {
+		t.Errorf("own thread %d %v", code, m)
+	}
+	if code, m := r.as(t, phoneOf("Emma"), http.MethodPost, "/v1/conversations", map[string]any{
+		"workspace": r.ws, "operator": "finance", "origin_channel": "ui",
+	}); code != http.StatusNotFound {
+		t.Errorf("start with a hidden agent %d %v", code, m)
+	}
+	// A run gets the recap of its thread, and a channel pointer writes it into a room.
+	for _, tc := range []struct {
+		thread string
+		want   int
+	}{{hidden, http.StatusNotFound}, {mine, http.StatusOK}} {
+		if code, m := r.as(t, phoneOf("Emma"), http.MethodPost, "/v1/runs", map[string]any{
+			"workspace": r.ws, "job": "ops", "kind": "agent", "conversation_id": tc.thread, "dry_run": true,
+		}); code != tc.want {
+			t.Errorf("run in thread: %d %v, want %d", code, m, tc.want)
+		}
+		if code, m := r.as(t, phoneOf("Emma"), http.MethodPut, "/v1/channel-pointers/whatsapp/11@lid", map[string]any{
+			"workspace": r.ws, "conversation_id": tc.thread,
+		}); code != tc.want {
+			t.Errorf("point a room at a thread: %d %v, want %d", code, m, tc.want)
+		}
+	}
+}
+
+// call sends a request as the actor. A nil actor is the UI on this machine,
+// which needs a loopback connection.
+func (r *viewRig) call(t *testing.T, actor *tools.Actor, method, path string, body any) (int, map[string]any) {
+	t.Helper()
+	if actor == nil {
+		return doScoped(t, method, r.base+path, "", body)
+	}
+	return r.as(t, actor, method, path, body)
+}
+
+// threadOf gives the row of one thread in the list of the actor, or nil.
+func (r *viewRig) threadOf(t *testing.T, actor *tools.Actor, id, query string) map[string]any {
+	t.Helper()
+	code, page := r.call(t, actor, http.MethodGet, "/v1/conversations?workspace="+r.ws+query, nil)
+	if code != http.StatusOK {
+		t.Fatalf("list %d %v", code, page)
+	}
+	rows, _ := page["conversations"].([]any)
+	for _, v := range rows {
+		if row, _ := v.(map[string]any); row["id"] == id {
+			return row
+		}
+	}
+	return nil
+}
+
+func (r *viewRig) thread(t *testing.T) string {
+	t.Helper()
+	code, c := r.call(t, nil, http.MethodPost, "/v1/conversations", map[string]any{"workspace": r.ws, "origin_channel": "ui"})
+	id, _ := c["id"].(string)
+	if code != http.StatusCreated || id == "" {
+		t.Fatalf("create %d %v", code, c)
+	}
+	return id
+}
+
+func TestSharedThreadVisibleToPerson(t *testing.T) {
+	r := startViewRig(t)
+	id := r.thread(t)
+	path := "/v1/conversations/" + id
+	for _, tc := range []struct {
+		name  string
+		share map[string]any
+		want  int
+	}{
+		{"before the share", nil, http.StatusNotFound},
+		{"shared", map[string]any{"add": []string{"Emma"}}, http.StatusOK},
+		{"after the share ends", map[string]any{"remove": []string{"Emma"}}, http.StatusNotFound},
+	} {
+		if tc.share != nil {
+			if code, m := r.call(t, phoneOf("Fritz"), http.MethodPatch, path, map[string]any{"people": tc.share}); code != http.StatusOK {
+				t.Fatalf("%s: %d %v", tc.name, code, m)
+			}
+		}
+		for _, sub := range []string{"", "/messages"} {
+			if code, m := r.call(t, phoneOf("Emma"), http.MethodGet, path+sub, nil); code != tc.want {
+				t.Errorf("%s: get %q %d %v, want %d", tc.name, sub, code, m, tc.want)
+			}
+		}
+		if row := r.threadOf(t, phoneOf("Emma"), id, ""); (row != nil) != (tc.want == http.StatusOK) {
+			t.Errorf("%s: list %v", tc.name, row)
+		}
+	}
+	// A person cannot share a thread that they cannot see with themselves.
+	add := map[string]any{"people": map[string]any{"add": []string{"Emma"}}}
+	if code, m := r.call(t, phoneOf("Emma"), http.MethodPatch, path, add); code != http.StatusNotFound {
+		t.Errorf("self share %d %v", code, m)
+	}
+	unknown := map[string]any{"people": map[string]any{"add": []string{"Leo"}}}
+	if code, m := r.call(t, nil, http.MethodPatch, path, unknown); code != http.StatusBadRequest {
+		t.Errorf("unknown person %d %v", code, m)
+	}
+}
+
+func TestPatchMarksNeedPerson(t *testing.T) {
+	r := startViewRig(t)
+	id := r.thread(t)
+	path := "/v1/conversations/" + id
+	for _, tc := range []struct {
+		name  string
+		actor *tools.Actor
+		body  map[string]any
+		want  int
+	}{
+		{"a linked machine cannot pin", linkedMachine(), map[string]any{"pinned": true}, 403},
+		{"nor share", linkedMachine(), map[string]any{"people": map[string]any{"add": []string{"Emma"}}}, 403},
+		{"a job run cannot archive", &tools.Actor{Kind: "job", RunID: "run_x", WorkspaceID: r.ws}, map[string]any{"archived": true}, 403},
+		{"an assistant of another workspace cannot pin", &tools.Actor{Kind: "assistant", WorkspaceID: "other"}, map[string]any{"pinned": true}, 403},
+		{"a phone pins for its person", phoneOf("Fritz"), map[string]any{"pinned": true}, 200},
+		{"the UI archives for this machine", nil, map[string]any{"archived": true}, 200},
+	} {
+		if code, m := r.call(t, tc.actor, http.MethodPatch, path, tc.body); code != tc.want {
+			t.Errorf("%s: %d %v, want %d", tc.name, code, m, tc.want)
+		}
+	}
+	if row := r.threadOf(t, phoneOf("Fritz"), id, ""); row == nil || row["pinned"] != true || row["archived"] != false {
+		t.Errorf("Fritz: %v", row)
+	}
+	if row := r.threadOf(t, nil, id, ""); row != nil {
+		t.Errorf("the UI lists an archived thread: %v", row)
+	}
+	if row := r.threadOf(t, nil, id, "&archived=true"); row == nil || row["pinned"] != false || row["archived"] != true {
+		t.Errorf("the archive of the UI: %v", row)
+	}
+}
+
+// A person who sees a thread only because it is shared can use it, but cannot
+// delete it, set its mode, or share it.
+func TestSharedThreadLimits(t *testing.T) {
+	r := startViewRig(t)
+	id := r.thread(t)
+	path := "/v1/conversations/" + id
+	share := map[string]any{"people": map[string]any{"add": []string{"Emma"}}}
+	if code, m := r.call(t, nil, http.MethodPatch, path, share); code != http.StatusOK {
+		t.Fatalf("share %d %v", code, m)
+	}
+	code, own := r.call(t, phoneOf("Emma"), http.MethodPost, "/v1/conversations", map[string]any{"workspace": r.ws, "origin_channel": "ui"})
+	if code != http.StatusCreated {
+		t.Fatalf("create %d %v", code, own)
+	}
+	ownPath := "/v1/conversations/" + own["id"].(string)
+	mode := map[string]any{"mode": "auto"}
+	unshare := map[string]any{"people": map[string]any{"remove": []string{"Emma"}}}
+	for _, tc := range []struct {
+		name         string
+		actor        *tools.Actor
+		method, path string
+		body         any
+		forbidden    bool
+	}{
+		{"shared reads", phoneOf("Emma"), http.MethodGet, path + "/messages", nil, false},
+		{"shared renames", phoneOf("Emma"), http.MethodPatch, path, map[string]any{"title": "x"}, false},
+		{"shared writes", phoneOf("Emma"), http.MethodPost, path + "/messages", map[string]any{"text": "hi", "connector": "ui", "room": r.ws}, false},
+		{"shared answers", phoneOf("Emma"), http.MethodPost, path + "/permissions/p1", map[string]any{"decision": "deny"}, false},
+		{"shared sets the mode", phoneOf("Emma"), http.MethodPost, path + "/mode", mode, true},
+		{"shared changes the people", phoneOf("Emma"), http.MethodPatch, path, unshare, true},
+		{"shared deletes", phoneOf("Emma"), http.MethodDelete, path, nil, true},
+		{"the starter sets the mode", phoneOf("Emma"), http.MethodPost, ownPath + "/mode", mode, false},
+		{"the starter shares", phoneOf("Emma"), http.MethodPatch, ownPath, share, false},
+		{"the starter deletes", phoneOf("Emma"), http.MethodDelete, ownPath, nil, false},
+		{"an admin changes the people", phoneOf("Fritz"), http.MethodPatch, path, share, false},
+		{"this machine deletes", nil, http.MethodDelete, path, nil, false},
+	} {
+		if code, m := r.call(t, tc.actor, tc.method, tc.path, tc.body); (code == http.StatusForbidden) != tc.forbidden {
+			t.Errorf("%s: %d %v", tc.name, code, m)
 		}
 	}
 }

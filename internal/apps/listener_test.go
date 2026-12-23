@@ -8,8 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image/jpeg"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -24,11 +26,14 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	core "github.com/trebi-ai/trebi-artifacts"
 	"github.com/trebi-ai/trebi-artifacts/elements"
 
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/home"
+	"github.com/trebi-ai/trebi/internal/mobile"
+	"github.com/trebi-ai/trebi/internal/tools"
 	"github.com/trebi-ai/trebi/internal/waittest"
 )
 
@@ -48,7 +53,7 @@ func TestListenerServesEntry(t *testing.T) {
 	l, _, _ := newListener(t, ListenerOptions{})
 	files := listenerFiles()
 	for path, want := range map[string]struct{ body, mime string }{
-		"/apps/designs/":       {files["web/index.html"], "text/html; charset=utf-8"},
+		"/apps/designs/":       {pageWithLook(t, l, files["web/index.html"]), "text/html; charset=utf-8"},
 		"/apps/designs/app.js": {files["web/app.js"], "text/javascript"},
 	} {
 		w := serve(l, http.MethodGet, path, nil)
@@ -60,12 +65,13 @@ func TestListenerServesEntry(t *testing.T) {
 		if !strings.HasPrefix(csp, pageCSPHead) || !strings.Contains(csp, "frame-ancestors 'self';") {
 			t.Errorf("GET %s: CSP %q", path, csp)
 		}
-		if h.Get("X-Content-Type-Options") != "nosniff" || h.Get("Cache-Control") != "no-cache" || h.Get("ETag") != etag(w.Body.String()) {
+		if h.Get("X-Content-Type-Options") != "nosniff" || h.Get("Cache-Control") != "no-cache" || h.Get("ETag") == "" {
 			t.Errorf("GET %s: headers %v", path, h)
 		}
 	}
 
-	w := serve(l, http.MethodGet, "/apps/designs/", http.Header{"If-None-Match": {etag(files["web/index.html"])}})
+	tag := serve(l, http.MethodGet, "/apps/designs/", nil).Header().Get("ETag")
+	w := serve(l, http.MethodGet, "/apps/designs/", http.Header{"If-None-Match": {tag}})
 	if w.Code != http.StatusNotModified || w.Body.Len() != 0 {
 		t.Errorf("a known ETag: %d %q", w.Code, w.Body.String())
 	}
@@ -98,6 +104,54 @@ func TestListenerFrameAncestors(t *testing.T) {
 		if w.Code != http.StatusOK || !strings.Contains(csp, c.want) {
 			t.Errorf("origins %v: %d, CSP %q, want %q", c.origins, w.Code, csp, c.want)
 		}
+	}
+}
+
+func TestListenerViewsPage(t *testing.T) {
+	lib, err := elements.New(elements.FS())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const title = "Cars </script><b>"
+	l := viewsListener(t, lib, title, "")
+	w := serve(l, http.MethodGet, "/apps/cars/", nil)
+	body := w.Body.String()
+	_, rest, ok := strings.Cut(body, `<script type="application/json" id="trebi-app">`)
+	config, _, closed := strings.Cut(rest, "</script>")
+	var cfg struct {
+		Title string
+		Views []map[string]any
+	}
+	if w.Code != http.StatusOK || !ok || !closed || strings.Contains(body, "<!--trebi:app-->") {
+		t.Fatalf("the views page: %d %s", w.Code, body)
+	}
+	if err := json.Unmarshal([]byte(config), &cfg); err != nil || cfg.Title != title || len(cfg.Views) != 7 || cfg.Views[0]["sort"] != "-done_on" {
+		t.Fatalf("the config %s: %v", config, err)
+	}
+	if h := w.Header(); h.Get("Content-Security-Policy") != l.csp || h.Get("Cache-Control") != "no-cache" || h.Get("ETag") == "" {
+		t.Errorf("headers %v", w.Header())
+	}
+	if !strings.Contains(body, "_trebi/") {
+		t.Error("the page has no look of the app")
+	}
+	for path, code := range map[string]int{
+		"/apps/cars/web/map.js": http.StatusOK,
+		"/apps/cars/notes.txt":  http.StatusNotFound,
+		"/_t/app@1/index.js":    http.StatusOK,
+	} {
+		if w := serve(l, http.MethodGet, path, nil); w.Code != code {
+			t.Errorf("GET %s: %d, want %d", path, w.Code, code)
+		}
+	}
+
+	own := viewsListener(t, lib, "Cars", "web/index.html")
+	if w := serve(own, http.MethodGet, "/apps/cars/", nil); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "<title>Own</title>") {
+		t.Errorf("an own entry wins: %d %s", w.Code, w.Body.String())
+	}
+
+	bare := viewsListener(t, nil, "Cars", "")
+	if w := serve(bare, http.MethodGet, "/apps/cars/", nil); w.Code != http.StatusServiceUnavailable {
+		t.Errorf("no kit: %d %s", w.Code, w.Body.String())
 	}
 }
 
@@ -144,7 +198,7 @@ func TestListenerNewestVersion(t *testing.T) {
 	if err != nil || v.N != 2 {
 		t.Fatalf("the second version: %+v %v", v, err)
 	}
-	if w := serve(l, http.MethodGet, "/apps/designs/", nil); w.Code != http.StatusOK || w.Body.String() != second {
+	if w := serve(l, http.MethodGet, "/apps/designs/", nil); w.Code != http.StatusOK || w.Body.String() != pageWithLook(t, l, second) {
 		t.Fatalf("the page of version 2: %d %q", w.Code, w.Body.String())
 	}
 }
@@ -331,6 +385,30 @@ func TestListenerProxyPathAndHeaders(t *testing.T) {
 	}
 	if acquired, released := f.counts(); acquired != 1 || released != 1 {
 		t.Errorf("acquired %d, released %d", acquired, released)
+	}
+}
+
+// TestProxyTrace proves the trace of a request to a service, and that the X-Trebi- headers come from Trebi only.
+func TestProxyTrace(t *testing.T) {
+	l, s, a := newListener(t, ListenerOptions{})
+	backend := newFakeBackend(t, http.StatusOK)
+	l.SetBackends(&fakeBackends{addr: backend.Listener.Addr().String()})
+	outside := http.Header{"X-Trebi-Trace": {"tr_outside"}, "X-Trebi-Detail": {"1"}, "X-Trebi-Actor": {"forged"}, "X-Trebi-Caller": {"person"}, "X-Trebi-Viewer": {"tailnet:forged"}}
+	for i, detail := range []string{"", "1"} {
+		if detail != "" {
+			if _, err := s.apps.AppLog().Detail(context.Background(), a.ArtifactID, time.Minute); err != nil {
+				t.Fatal(err)
+			}
+		}
+		w := serve(l, http.MethodGet, "/apps/designs/api/x", outside)
+		got := backend.requests()[i].Header
+		trace := got.Get("X-Trebi-Trace")
+		if len(trace) != len("tr_")+16 || !strings.HasPrefix(trace, "tr_") || w.Header().Get("X-Trebi-Trace") != trace {
+			t.Fatalf("the trace of the service %q and of the answer %q", trace, w.Header().Get("X-Trebi-Trace"))
+		}
+		if got.Get("X-Trebi-Detail") != detail || got.Get("X-Trebi-Actor") != "" || got.Get("X-Trebi-Caller") != "" || got.Get("X-Trebi-Viewer") != "owner" {
+			t.Errorf("detail %q: the service got %v", detail, got)
+		}
 	}
 }
 
@@ -766,6 +844,57 @@ func TestListenerNetworkMark(t *testing.T) {
 	}
 }
 
+func TestProxySetsPersonHeaders(t *testing.T) {
+	l, s, _ := newListener(t, ListenerOptions{Viewers: NewViewers(viewerPeople, nil)})
+	saveNetworkApp(t, s)
+	backend := newFakeBackend(t, http.StatusTeapot)
+	l.SetBackends(&fakeBackends{addr: backend.Listener.Addr().String()})
+	forged := func(login string) http.Header {
+		h := http.Header{}
+		h.Set("X-Trebi-Person", "Ana")
+		h.Set("X-Trebi-Role", "admin")
+		h.Set("X-Trebi-Via", "local")
+		if login != "" {
+			h.Set("Tailscale-User-Login", login)
+		}
+		return h
+	}
+	for _, c := range []struct {
+		target, login             string
+		person, role, viewer, via string
+	}{
+		{"/_tailnet/apps/gallery/api/who", "emma@example.com", "Emma", "member", "person:Emma", "network"},
+		{"/_tailnet/apps/gallery/api/who", "sam@example.com", "", "guest", "guest:sam@example.com", "network"},
+		{"/_tailnet/apps/gallery/api/who", "", "", "guest", "guest", "network"},
+		{"/apps/gallery/api/who", "emma@example.com", "Ana", "admin", "person:Ana", "local"},
+	} {
+		if w := serve(l, http.MethodGet, c.target, forged(c.login)); w.Code != http.StatusTeapot {
+			t.Fatalf("%s: %d %q", c.target, w.Code, w.Body.String())
+		}
+		seen := backend.requests()
+		h := seen[len(seen)-1].Header
+		got := []string{h.Get("X-Trebi-Person"), h.Get("X-Trebi-Role"), h.Get("X-Trebi-Viewer"), h.Get("X-Trebi-Via")}
+		if want := []string{c.person, c.role, c.viewer, c.via}; !slices.Equal(got, want) {
+			t.Errorf("%s as %q: %q, want %q", c.target, c.login, got, want)
+		}
+	}
+}
+
+func TestRecordOpenActorIsPerson(t *testing.T) {
+	l, s, _ := newListener(t, ListenerOptions{Viewers: NewViewers(viewerPeople, nil)})
+	a := saveNetworkApp(t, s)
+	identity := http.Header{"Tailscale-User-Login": {"emma@example.com"}}
+	for _, target := range []string{"/_tailnet/apps/gallery/", "/apps/gallery/"} {
+		if w := serve(l, http.MethodGet, target, identity); w.Code != http.StatusOK {
+			t.Fatalf("%s: %d", target, w.Code)
+		}
+	}
+	rows, err := s.apps.Activity(context.Background(), a.ArtifactID, ActivityOpts{})
+	if err != nil || len(rows) != 2 || rows[0].Actor != "Ana" || rows[1].Actor != "Emma" {
+		t.Fatalf("the openings: %+v %v", rows, err)
+	}
+}
+
 // TestListenerHostCheck proves the rule of the host: each path of the address answers its own host names only, with no case. The loopback names answer a request from this machine, the name of the node answers a marked request, and the library answers both. A refused request reaches no service and wakes none.
 func TestListenerHostCheck(t *testing.T) {
 	lib, err := elements.New(elements.FS())
@@ -978,22 +1107,22 @@ func TestListenerRecordsOpen(t *testing.T) {
 	if w := serve(l, http.MethodGet, "/_tailnet/apps/gallery/", nil); w.Code != http.StatusOK {
 		t.Fatalf("the entry from the network with no login: %d", w.Code)
 	}
-	// The list is newest first: the owner came last.
+	// The list is newest first: the viewer with no login came last.
 	rows := activity(gallery.ArtifactID)
-	if len(rows) != 2 || rows[0].Kind != ActivityOpened || rows[0].Actor != ownerActor || rows[1].Actor != "emma@example.com" {
+	if len(rows) != 2 || rows[0].Kind != ActivityOpened || rows[0].Actor != "guest" || rows[1].Actor != "guest:emma@example.com" {
 		t.Fatalf("two viewers of the app on the network: %+v", rows)
 	}
 	// A request from this machine is the owner, also when it carries the header of a login.
 	if w := serve(l, http.MethodGet, "/apps/gallery/", identity); w.Code != http.StatusOK {
 		t.Fatalf("the entry from this machine: %d", w.Code)
 	}
-	if rows := activity(gallery.ArtifactID); len(rows) != 2 {
-		t.Fatalf("the owner made a second row in the hour: %+v", rows)
+	if rows := activity(gallery.ArtifactID); len(rows) != 3 || rows[0].Actor != ownerActor {
+		t.Fatalf("the owner from this machine: %+v", rows)
 	}
 
 	// Each row is one thin frame on the bus.
 	evs, err := s.st.ListBus(ctx, 0, []string{string(ActivityOpened)}, 10)
-	if err != nil || len(evs) != 3 {
+	if err != nil || len(evs) != 4 {
 		t.Fatalf("the frames of the openings: %+v %v", evs, err)
 	}
 	for _, ev := range evs {
@@ -1157,14 +1286,18 @@ func TestListenerBridgeRoute(t *testing.T) {
 			t.Errorf("%s: %d %q", c.name, w.Code, w.Body.String())
 		}
 	}
+	owner := artifacts.AppViewer{Role: "admin"}
+	guest := func(login, name string) artifacts.AppViewer {
+		return artifacts.AppViewer{Login: login, Name: name, Role: "guest", Guest: true, ReadOnly: true}
+	}
 	want := []artifacts.AppPage{
-		{ArtifactID: designs.ArtifactID, N: designs.Version},
-		{ArtifactID: designs.ArtifactID, N: designs.Version},
-		{ArtifactID: designs.ArtifactID, N: designs.Version},
-		{ArtifactID: gallery.ArtifactID, N: gallery.Version, Viewer: artifacts.AppViewer{Login: "emma@example.com", Name: "Emma"}},
-		{ArtifactID: gallery.ArtifactID, N: gallery.Version, Viewer: artifacts.AppViewer{Login: "sam@example.com"}},
-		{ArtifactID: gallery.ArtifactID, N: gallery.Version, Viewer: artifacts.AppViewer{Login: "sam@example.com"}},
-		{ArtifactID: gallery.ArtifactID, N: gallery.Version, Viewer: artifacts.AppViewer{Login: "emma@example.com"}},
+		{ArtifactID: designs.ArtifactID, N: designs.Version, Viewer: owner},
+		{ArtifactID: designs.ArtifactID, N: designs.Version, Viewer: owner},
+		{ArtifactID: designs.ArtifactID, N: designs.Version, Viewer: owner},
+		{ArtifactID: gallery.ArtifactID, N: gallery.Version, Viewer: guest("emma@example.com", "Emma")},
+		{ArtifactID: gallery.ArtifactID, N: gallery.Version, Viewer: guest("sam@example.com", "")},
+		{ArtifactID: gallery.ArtifactID, N: gallery.Version, Viewer: guest("sam@example.com", "")},
+		{ArtifactID: gallery.ArtifactID, N: gallery.Version, Viewer: guest("emma@example.com", "")},
 	}
 	if pages := bridge.pages(); !slices.Equal(pages, want) {
 		t.Fatalf("the pages that the bridge got: %+v, want %+v", pages, want)
@@ -1187,9 +1320,132 @@ func TestListenerBridgeRoute(t *testing.T) {
 
 // listenerFiles is the bundle of the app designs: a page in web/, and the
 // Python part that its service needs.
+// TestListenerDesignFiles serves the files of the look, with and with no renderer. A save draws the icons.
+func TestListenerDesignFiles(t *testing.T) {
+	types := map[string]string{
+		"icon.svg": "image/svg+xml", "icon-32.png": "image/png", "apple-touch-icon.png": "image/png", "icon-192.png": "image/png",
+		"icon-512.png": "image/png", "icon-maskable-512.png": "image/png", "manifest.webmanifest": "application/manifest+json",
+		"design.css": "text/css; charset=utf-8",
+	}
+	for name, icons := range map[string]*Icons{"renderer": NewIcons(DefaultDesignKit(), &fakeRaster{}), "no renderer": nil} {
+		t.Run(name, func(t *testing.T) {
+			l, s, _ := newListener(t, ListenerOptions{Icons: icons})
+			s.apps.WithIcons(icons)
+			files := networkFilesOf("garden")
+			files["trebi.json"] = strings.Replace(files["trebi.json"], `"access":`, `"design":{"color":"green","icon":"leaf"},"access":`, 1)
+			v, err := saveApp(s, "ws1", "run-1", "garden", files)
+			if err != nil {
+				t.Fatal(err)
+			}
+			a, err := s.apps.Get(context.Background(), v.ArtifactID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			d, _, err := s.apps.Design(context.Background(), a)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if icons != nil {
+				if got := filesUnder(t, home.AppDesignDir(v.ArtifactID, d.Hash)); len(got) != 6 {
+					t.Errorf("the save drew %v", got)
+				}
+			}
+			tags := map[string]bool{}
+			for file, mime := range types {
+				path := "/apps/garden/_trebi/" + file
+				w := serve(l, http.MethodGet, path, nil)
+				if icons == nil && mime == "image/png" {
+					if w.Code != http.StatusNotFound {
+						t.Errorf("GET %s with no renderer: %d", path, w.Code)
+					}
+					continue
+				}
+				h := w.Header()
+				if w.Code != http.StatusOK || h.Get("Content-Type") != mime || h.Get("X-Content-Type-Options") != "nosniff" ||
+					h.Get("Cache-Control") != "no-cache" || w.Body.Len() == 0 {
+					t.Errorf("GET %s: %d %v", path, w.Code, h)
+				}
+				if mime == "image/svg+xml" && h.Get("Content-Security-Policy") != "default-src 'none'; style-src 'unsafe-inline'" {
+					t.Errorf("GET %s: CSP %q", path, h.Get("Content-Security-Policy"))
+				}
+				tags[h.Get("ETag")] = true
+				if w := serve(l, http.MethodGet, path, http.Header{"If-None-Match": {h.Get("ETag")}}); w.Code != http.StatusNotModified {
+					t.Errorf("GET %s with its ETag: %d", path, w.Code)
+				}
+			}
+			if len(tags) != 1 || tags[""] {
+				t.Errorf("the ETags %v", tags)
+			}
+			if w := serve(l, http.MethodGet, "/apps/garden/_trebi/other", nil); w.Code != http.StatusNotFound {
+				t.Errorf("an unknown file: %d", w.Code)
+			}
+		})
+	}
+}
+
+// TestListenerPageFollowsDesign serves the entry with the tags, and a change of the look changes its ETag.
+func TestListenerPageFollowsDesign(t *testing.T) {
+	l, s, a := newListener(t, ListenerOptions{})
+	first := serve(l, http.MethodGet, "/apps/designs/", nil)
+	if body := first.Body.String(); !strings.HasPrefix(body, `<!doctype html><link rel="icon" href="_trebi/icon.svg"`) || !strings.HasSuffix(body, "<h1>Designs</h1>") {
+		t.Fatalf("the entry: %q", body)
+	}
+	blue := "blue"
+	if _, err := s.apps.SetDesign(context.Background(), a.ArtifactID, DesignPatch{Color: &blue}, artifacts.OriginUser); err != nil {
+		t.Fatal(err)
+	}
+	w := serve(l, http.MethodGet, "/apps/designs/", http.Header{"If-None-Match": {first.Header().Get("ETag")}})
+	if w.Code != http.StatusOK || w.Header().Get("ETag") == first.Header().Get("ETag") {
+		t.Fatalf("after the change: %d %q", w.Code, w.Header().Get("ETag"))
+	}
+}
+
+func TestListenerDesignOnNetwork(t *testing.T) {
+	l, s, _ := newListener(t, ListenerOptions{})
+	saveNetworkApp(t, s)
+	for name, want := range map[string]int{"gallery": http.StatusOK, "designs": http.StatusNotFound} {
+		if w := serve(l, http.MethodGet, tailnetMark+name+"/_trebi/design.css", nil); w.Code != want {
+			t.Errorf("%s from the network: %d, want %d", name, w.Code, want)
+		}
+	}
+}
+
+func TestInjectDesignHead(t *testing.T) {
+	d := Design{ShortName: `A&"B`, Theme: ThemeDark, Light: Colors{Primary: "#112233"}}
+	const (
+		icons = `<link rel="icon" href="_trebi/icon.svg" type="image/svg+xml"><link rel="icon" href="_trebi/icon-32.png" sizes="32x32">`
+		apple = `<link rel="apple-touch-icon" href="_trebi/apple-touch-icon.png">`
+		web   = `<link rel="manifest" href="_trebi/manifest.webmanifest">`
+		rest  = `<meta name="theme-color" content="#112233"><meta name="apple-mobile-web-app-title" content="A&amp;&#34;B">` +
+			`<link rel="stylesheet" href="_trebi/design.css">`
+		all = icons + apple + web + rest
+	)
+	// ^ marks the place of the tags.
+	cases := []struct{ name, page, want string }{
+		{"head", `<!doctype html><html lang="en"><head></head></html>`, `<!doctype html><html data-theme="dark" lang="en"><head>` + all + `</head></html>`},
+		{"upper case with attributes", `<HEAD data-x=">">x`, `<HEAD data-x=">">` + all + `x`},
+		{"a header element first", `<header></header><head></head>`, `<header></header><head>` + all + `</head>`},
+		{"a comment with the text", `<!-- <head> --><head></head>`, `<!-- <head> --><head>` + all + `</head>`},
+		{"no head", `<!doctype html><p>x`, `<!doctype html>` + all + `<p>x`},
+		{"a fragment", `<p>x`, all + `<p>x`},
+		{"a theme of the page", `<html data-theme="light"><head>`, `<html data-theme="light"><head>` + all},
+		{"own links", `<head><link rel="shortcut icon" href="a"><link rel="manifest" href="b">`,
+			`<head>` + apple + rest + `<link rel="shortcut icon" href="a"><link rel="manifest" href="b">`},
+	}
+	for _, c := range cases {
+		if got := string(injectDesignHead([]byte(c.page), d, "")); got != c.want {
+			t.Errorf("%s:\n got %s\nwant %s", c.name, got, c.want)
+		}
+	}
+	if got := string(injectDesignHead(nil, d, "../")); !strings.Contains(got, `href="../_trebi/design.css"`) {
+		t.Errorf("a page in a folder: %s", got)
+	}
+}
+
 func listenerFiles() map[string]string {
 	return map[string]string{
 		"trebi.json":              listenerManifest,
+		"api.json":                emptyAPI,
 		"web/index.html":          "<!doctype html><title>Designs</title><h1>Designs</h1>",
 		"web/app.js":              "console.log('designs')",
 		"pyproject.toml":          "[project]\nname = \"designs\"\nversion = \"0.1.0\"\nrequires-python = \">=3.12,<3.13\"\ndependencies = []\n\n[project.scripts]\ndesigns = \"designs.cli:main\"\n",
@@ -1427,4 +1683,660 @@ func (f *fakeBridge) pages() []artifacts.AppPage {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.seen)
+}
+
+const notesRecords = "/apps/notes/_trebi/records"
+
+func TestRecordsRouteOwner(t *testing.T) {
+	l, _, _ := newRecordsListener(t, AccessLocal)
+	for _, c := range []struct {
+		method, path, body string
+		status             int
+		want               string
+	}{
+		{"GET", "", "", 200, `"app_version":1,"types":[{"name":"note"`},
+		{"POST", "/note", `{"id":"n1","fields":{"text":"milk"}}`, 201, `"id":"n1","type":"note","revision":1`},
+		{"GET", "/note", "", 200, `"items":[{"id":"n1"`},
+		{"GET", "/note?where=done:empty:true&count=1", "", 200, `"total":1`},
+		{"GET", "/note/n1", "", 200, `"fields":{"done":null,"text":"milk"}`},
+		{"PATCH", "/note/n1", `{"fields":{"done":true},"if_revision":1}`, 200, `"revision":2`},
+		{"GET", "/note/aggregate?measure=count&group=done", "", 200, `{"groups":[{"key":{"done":true},"values":{"count":1}}],"truncated":false}`},
+		{"POST", "/note", `{"id":"n1","fields":{}}`, 412, `"code":"conflict"`},
+		{"PATCH", "/note/n1", `{"fields":{},"if_revision":1}`, 412, `"details":{"revision":2}`},
+		{"DELETE", "/note/n1?if_revision=1", "", 412, `"code":"conflict"`},
+		{"DELETE", "/note/n1?if_revision=x", "", 400, `"code":"validation"`},
+		{"GET", "/note?cursor=x", "", 400, `"code":"validation"`},
+		{"GET", "/note?a=%zz", "", 400, `"code":"validation"`},
+		{"POST", "/note", `{"feilds":{}}`, 400, `"code":"validation"`},
+		{"POST", "/note", `{"fields":{"done":"maybe"}}`, 422, `"fields":[{"field":"fields.done"`},
+		{"POST", "/note", `{"fields":{"text":"` + strings.Repeat("a", maxRecordsBody) + `"}}`, 413, `"code":"too_large"`},
+		{"GET", "/boat", "", 404, `"code":"not_found"`},
+		{"GET", "/note/n9", "", 404, `"code":"not_found"`},
+		{"GET", "/note/n1/x", "", 404, `"code":"not_found"`},
+		{"PUT", "/note/n1", "", 405, `"code":"method_not_allowed"`},
+		{"POST", "", `{}`, 405, `"code":"method_not_allowed"`},
+		{"POST", "/note/aggregate", `{}`, 405, `"code":"method_not_allowed"`},
+		{"DELETE", "/note/n1?if_revision=2", "", 200, `{"id":"n1","removed":true}`},
+	} {
+		w := recordsCall(l, c.method, notesRecords+c.path, c.body, nil)
+		if w.Code != c.status || !strings.Contains(w.Body.String(), c.want) || w.Header().Get("Cache-Control") != "no-store" {
+			t.Errorf("%s %.60s: %d %.200s, want %d %s", c.method, c.path, w.Code, w.Body.String(), c.status, c.want)
+		}
+	}
+	l.opts.Records = nil
+	if w := recordsCall(l, http.MethodGet, notesRecords, "", nil); w.Code != http.StatusNotFound {
+		t.Errorf("no records: %d", w.Code)
+	}
+}
+
+func TestRecordsRouteNetworkViewer(t *testing.T) {
+	const marked = "/_tailnet/apps/notes/_trebi/records/note"
+	l, _, _ := newRecordsListener(t, AccessPrivateNetwork)
+	l.opts.Viewers = NewViewers(viewerPeople, nil)
+	identity := http.Header{"Tailscale-User-Login": {"emma@example.com"}}
+	// A guest reads, and writes nothing.
+	guest := http.Header{"Tailscale-User-Login": {"sam@example.com"}}
+	if w := recordsCall(l, http.MethodPost, marked, `{"fields":{"text":"b"}}`, guest); w.Code != http.StatusForbidden || errorCode(w) != "not_allowed" {
+		t.Fatalf("a guest write: %d %s", w.Code, w.Body.String())
+	}
+	if w := recordsCall(l, http.MethodGet, marked, "", guest); w.Code != http.StatusOK {
+		t.Fatalf("a guest read: %d %s", w.Code, w.Body.String())
+	}
+	if w := recordsCall(l, http.MethodPost, marked, `{"fields":{"text":"a"}}`, identity); w.Code != http.StatusCreated {
+		t.Fatalf("write: %d %s", w.Code, w.Body.String())
+	}
+	if w := recordsCall(l, http.MethodGet, marked, "", identity); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"text":"a"`) {
+		t.Fatalf("read: %d %s", w.Code, w.Body.String())
+	}
+	if w := recordsCall(l, http.MethodGet, marked, "", nil); w.Code != http.StatusUnauthorized || errorCode(w) != "unauthorized" {
+		t.Fatalf("no login: %d %s", w.Code, w.Body.String())
+	}
+	local, _, _ := newRecordsListener(t, AccessLocal)
+	if w := recordsCall(local, http.MethodGet, marked, "", identity); w.Code != http.StatusNotFound {
+		t.Fatalf("an app not on the network: %d", w.Code)
+	}
+}
+
+func TestRecordsRouteCrossSite(t *testing.T) {
+	l, _, _ := newRecordsListener(t, AccessLocal)
+	for _, header := range []http.Header{{"Sec-Fetch-Site": {"cross-site"}}, {"Sec-Fetch-Site": {"same-site"}}, {"Origin": {"http://evil.example"}}} {
+		for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodDelete} {
+			if w := recordsCall(l, method, notesRecords+"/note", `{"fields":{}}`, header); w.Code != http.StatusForbidden || errorCode(w) != "forbidden" {
+				t.Errorf("%s %v: %d %s", method, header, w.Code, w.Body.String())
+			}
+		}
+	}
+	w := recordsCall(l, http.MethodPost, notesRecords+"/note", `{"fields":{}}`, http.Header{"Content-Type": {"text/plain"}})
+	if w.Code != http.StatusUnsupportedMediaType {
+		t.Errorf("a text body: %d", w.Code)
+	}
+}
+
+func TestRecordsRouteNeedsApproval(t *testing.T) {
+	l, r, id := newRecordsListener(t, AccessLocal)
+	nextVersion(t, r.appServices, id, noteFiles(t, true), agentOrigin)
+	if w := recordsCall(l, http.MethodGet, notesRecords+"/note", "", nil); w.Code != http.StatusForbidden || errorCode(w) != "needs_approval" {
+		t.Fatalf("%d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestRecordsRouteRateLimit(t *testing.T) {
+	l, _, _ := newRecordsListener(t, AccessLocal)
+	for i := range recordWrites {
+		if w := recordsCall(l, http.MethodPost, notesRecords+"/note", `{"fields":{}}`, nil); w.Code != http.StatusCreated {
+			t.Fatalf("write %d: %d %s", i, w.Code, w.Body.String())
+		}
+	}
+	w := recordsCall(l, http.MethodPost, notesRecords+"/note", `{"fields":{}}`, nil)
+	if w.Code != http.StatusTooManyRequests || errorCode(w) != "rate_limited" || w.Header().Get("Retry-After") == "" || !strings.Contains(w.Body.String(), "retry_after_ms") {
+		t.Fatalf("%d %v %s", w.Code, w.Header(), w.Body.String())
+	}
+	if w := recordsCall(l, http.MethodGet, notesRecords+"/note", "", nil); w.Code != http.StatusOK {
+		t.Fatalf("a read has its own limit: %d", w.Code)
+	}
+}
+
+func TestRecordsRouteNoService(t *testing.T) {
+	l, _, _ := newRecordsListener(t, AccessLocal)
+	back := &fakeBackends{}
+	l.SetBackends(back)
+	if w := recordsCall(l, http.MethodGet, notesRecords+"/note", "", nil); w.Code != http.StatusOK {
+		t.Fatalf("%d %s", w.Code, w.Body.String())
+	}
+	if acquired, _ := back.counts(); acquired != 0 {
+		t.Fatal("a records app has no service to start")
+	}
+}
+
+func TestBridgeDBAndRecordsAPISameRow(t *testing.T) {
+	l, r, id := newRecordsListener(t, AccessLocal)
+	if _, err := r.art.WithHost(bytes.Repeat([]byte{1}, 32)); err != nil {
+		t.Fatal(err)
+	}
+	r.art.WithAppRecords(l.opts.Records)
+	res, err := r.art.Bridge(nil, nil).AppCall(context.Background(), artifacts.AppPage{ArtifactID: id, N: 1},
+		artifacts.BridgeCall{Request: &artifacts.Request{V: artifacts.Protocol, Type: artifacts.FrameRequest, ID: "c1", Capability: artifacts.CapDB,
+			Method: "put", Args: json.RawMessage(`{"collection":"note","key":"n1","doc":{"text":"milk"}}`)}})
+	if err != nil {
+		t.Fatalf("put %+v %v", res, err)
+	}
+	w := recordsCall(l, http.MethodGet, notesRecords+"/note/n1", "", nil)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"fields":{"done":null,"text":"milk"}`) {
+		t.Fatalf("%d %s", w.Code, w.Body.String())
+	}
+}
+
+// liveRig serves the app notes with records on a real address, and runs its live changes.
+type liveRig struct {
+	t    *testing.T
+	l    *Listener
+	r    *approvalRig
+	id   string
+	addr string
+}
+
+// dial opens the live socket, and gives the status of a refused upgrade.
+func (r liveRig) dial(path string, header http.Header) (*websocket.Conn, int) {
+	r.t.Helper()
+	dialer := websocket.Dialer{HandshakeTimeout: waittest.D(waittest.Default)}
+	c, res, err := dialer.Dial("ws://"+r.addr+path, header)
+	if res != nil && res.Body != nil {
+		res.Body.Close()
+	}
+	if err != nil {
+		if res == nil {
+			r.t.Fatal(err)
+		}
+		return nil, res.StatusCode
+	}
+	r.t.Cleanup(func() { _ = c.Close() })
+	_ = c.SetReadDeadline(time.Now().Add(waittest.D(waittest.Default)))
+	return c, res.StatusCode
+}
+
+// open is dial of the owner, after the hello.
+func (r liveRig) open() *websocket.Conn {
+	r.t.Helper()
+	c, status := r.dial(notesLive, nil)
+	if c == nil {
+		r.t.Fatal(status)
+	}
+	if f := r.frame(c); f.Type != core.LiveHello || f.AppVersion != 1 || f.V != core.Protocol {
+		r.t.Fatalf("first frame %+v", f)
+	}
+	return c
+}
+
+func (r liveRig) frame(c *websocket.Conn) core.LiveFrame {
+	r.t.Helper()
+	var f core.LiveFrame
+	if err := c.ReadJSON(&f); err != nil {
+		r.t.Fatal(err)
+	}
+	return f
+}
+
+func (r liveRig) closed(c *websocket.Conn, code int) {
+	r.t.Helper()
+	if _, _, err := c.ReadMessage(); !websocket.IsCloseError(err, code) {
+		r.t.Fatalf("close %v, want %d", err, code)
+	}
+}
+
+const notesLive = "/apps/notes/_trebi/live"
+
+func TestLiveSocketHelloAndChange(t *testing.T) {
+	r := newLiveRig(t, AccessLocal, nil)
+	c := r.open()
+	// The write of the records that /v1 calls.
+	item, err := r.l.opts.Records.Add(context.Background(), r.id, "note", core.RecordWrite{Fields: map[string]json.RawMessage{"text": json.RawMessage(`"milk"`)}},
+		RecordActor{Caller: Caller{Person: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f := r.frame(c); f.Type != core.LiveChange || f.ID != item.ID || f.Record != "note" || f.Action != core.RecordActionAdded || f.Seq != 1 {
+		t.Fatalf("%+v", f)
+	}
+}
+
+func TestLiveSocketBadOrigin(t *testing.T) {
+	r := newLiveRig(t, AccessLocal, nil)
+	for name, h := range map[string]http.Header{
+		"origin": {"Origin": {"https://evil.example"}},
+		"site":   {"Sec-Fetch-Site": {"cross-site"}},
+	} {
+		if c, status := r.dial(notesLive, h); c != nil || status != http.StatusForbidden {
+			t.Errorf("%s: %d", name, status)
+		}
+	}
+}
+
+func TestLiveSocketNetworkViewer(t *testing.T) {
+	r := newLiveRig(t, AccessPrivateNetwork, nil)
+	path := tailnetMark + "notes/_trebi/live"
+	h := http.Header{"Host": {nodeName}, "Origin": {"https://" + nodeName}}
+	if c, status := r.dial(path, h.Clone()); c != nil || status != http.StatusUnauthorized {
+		t.Fatalf("no login: %d", status)
+	}
+	h.Set(loginHeader, "ana@example.com")
+	viewer, status := r.dial(path, h)
+	if viewer == nil {
+		t.Fatal(status)
+	}
+	r.frame(viewer)
+	owner := r.open()
+	r.l.opts.Records.CloseNetwork(r.id)
+	r.closed(viewer, core.ClosePolicy)
+	r.l.opts.Records.Forget(r.id)
+	r.closed(owner, core.CloseGone)
+}
+
+func TestLiveSocketNewVersion1012(t *testing.T) {
+	r := newLiveRig(t, AccessLocal, nil)
+	c := r.open()
+	nextVersion(t, r.r.appServices, r.id, noteFiles(t, false), userOrigin)
+	r.closed(c, core.CloseNewVersion)
+}
+
+func TestLiveSocketShutdown1012(t *testing.T) {
+	r := newLiveRig(t, AccessLocal, nil)
+	c := r.open()
+	done := make(chan error, 1)
+	go func() { done <- r.l.Shutdown(context.Background()) }()
+	r.closed(c, core.CloseNewVersion)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLiveSocketKeepsServiceAsleep(t *testing.T) {
+	rig := newSupRig(t, testSupOptions(), true)
+	rec := rig.withRecords(t)
+	files := withFile(shopFiles(), "trebi.json", strings.Replace(shopManifest, `"access":"local"`, `"access":"local","records":{"item":{"fields":{"name":{"type":"text"}}}}`, 1))
+	v, err := saveAs(rig.appServices, "ws1", shopName, files, userOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig.waitState(t, v.ArtifactID, StateSleeping)
+	l := NewListener(rig.apps, rig.art, ListenerOptions{Records: rec})
+	l.SetBackends(rig.sup)
+	addr, err := l.ListenAndServe("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Shutdown(context.Background()) })
+	r := liveRig{t: t, addr: addr}
+	c, status := r.dial("/apps/shop/_trebi/live", nil)
+	if c == nil {
+		t.Fatal(status)
+	}
+	r.frame(c)
+	if st := rig.sup.Status(v.ArtifactID); st.State != StateSleeping {
+		t.Fatalf("the socket started the service: %+v", st)
+	}
+}
+
+func TestListenerChatStream(t *testing.T) {
+	r, l, url := chatListener(t)
+	thread, theirs := r.open(t, ""), r.open(t, "ana@home")
+	id := r.conversationOf(t, chatOwner, thread).ID
+	r.store(t, id, "one")
+	r.store(t, id, "two")
+
+	for _, c := range []struct {
+		name, method, query, header, value string
+		status                             int
+	}{
+		{"a write", http.MethodPost, "?thread=" + thread, "", "", http.StatusMethodNotAllowed},
+		{"another site", http.MethodGet, "?thread=" + thread, "Sec-Fetch-Site", "cross-site", http.StatusForbidden},
+		{"another origin", http.MethodGet, "?thread=" + thread, "Origin", "https://evil.example", http.StatusForbidden},
+		{"a thread of another viewer", http.MethodGet, "?thread=" + theirs, "", "", http.StatusForbidden},
+		{"a bad thread", http.MethodGet, "?thread=x", "", "", http.StatusBadRequest},
+		{"a bad cursor", http.MethodGet, "?thread=" + thread + "&after=-1", "", "", http.StatusBadRequest},
+	} {
+		req, err := http.NewRequest(c.method, url+c.query, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.header != "" {
+			req.Header.Set(c.header, c.value)
+		}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = res.Body.Close()
+		if res.StatusCode != c.status {
+			t.Errorf("%s: %d", c.name, res.StatusCode)
+		}
+	}
+
+	s := openChatSSE(t, url+"?thread="+thread+"&after=1")
+	if f := s.frame(); f.Text != "two" || f.Seq != 2 {
+		t.Fatalf("replay %+v", f)
+	}
+	if err := r.send(t, "", thread, "live"); err != nil {
+		t.Fatal(err)
+	}
+	if f := s.frame(); f.Text != "live" || f.Type != "user" {
+		t.Fatalf("live %+v", f)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), waittest.D(waittest.Default))
+	defer cancel()
+	if err := l.Shutdown(ctx); err != nil {
+		t.Fatalf("shutdown with an open stream: %v", err)
+	}
+}
+
+func TestServeFiles(t *testing.T) {
+	l, _ := filesListener(t)
+	const route = "/apps/car/_trebi/files"
+	send := func(method, target, site string, body []byte, set ...string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, target, bytes.NewReader(body))
+		req.Host = config.DefaultAppsListen
+		req.Header.Set("Sec-Fetch-Site", site)
+		for i := 0; i+1 < len(set); i += 2 {
+			req.Header.Set(set[i], set[i+1])
+		}
+		w := httptest.NewRecorder()
+		l.ServeHTTP(w, req)
+		return w
+	}
+	photo := testJPEG(t, 400, 300)
+	if w := send(http.MethodPost, route+"?type=service&field=photo", "cross-site", photo); w.Code != http.StatusForbidden {
+		t.Fatal(w.Code, w.Body)
+	}
+	w := send(http.MethodPost, route+"?type=service&field=photo", "same-origin", photo, fileNameHeader, "my%20car.jpg")
+	var ref FileRef
+	if w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &ref) != nil || ref.Name != "my car.jpg" || ref.By != ownerActor {
+		t.Fatal(w.Code, w.Body)
+	}
+	w = send(http.MethodGet, route+"/"+ref.Path, "same-origin", nil, "Range", "bytes=0-1")
+	if w.Code != http.StatusPartialContent || w.Body.String() != "\xff\xd8" || w.Header().Get("X-Content-Type-Options") != "nosniff" ||
+		!strings.Contains(w.Header().Get("Cache-Control"), "immutable") || w.Header().Get("Content-Disposition") != "" {
+		t.Fatal(w.Code, w.Header())
+	}
+	w = send(http.MethodGet, route+"/"+ref.Path+"?thumb=256", "", nil)
+	if cfg, err := jpeg.DecodeConfig(w.Body); err != nil || cfg.Height != 256 {
+		t.Fatal(cfg, err)
+	}
+	w = send(http.MethodPost, route+"?type=service&field=sheet", "same-origin", []byte("a,b\n"), fileNameHeader, "cost.csv")
+	if w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &ref) != nil {
+		t.Fatal(w.Code, w.Body)
+	}
+	w = send(http.MethodGet, route+"/"+ref.Path, "", nil)
+	if got := w.Header().Get("Content-Disposition"); got != "attachment; filename=cost.csv" {
+		t.Fatal(got)
+	}
+	for _, c := range []struct {
+		method, target string
+		status         int
+		code           string
+	}{
+		{http.MethodPost, route + "?type=service&field=none", 422, "invalid"},
+		{http.MethodPost, route + "?type=service&field=receipt", 415, "unsupported_media_type"},
+		{http.MethodGet, route + "/files/service/none.jpg", 404, "not_found"},
+		{http.MethodGet, route + "/app.db", 404, "not_found"},
+	} {
+		if w := send(c.method, c.target, "same-origin", []byte("x")); w.Code != c.status || !strings.Contains(w.Body.String(), `"code":"`+c.code+`"`) {
+			t.Error(c.target, w.Code, w.Body)
+		}
+	}
+	// Four uploads went above; the 61st of a minute waits.
+	for i := 4; i < uploadsAMinute; i++ {
+		send(http.MethodPost, route+"?type=service&field=none", "same-origin", nil)
+	}
+	if w := send(http.MethodPost, route+"?type=service&field=sheet", "same-origin", []byte("a")); w.Code != http.StatusTooManyRequests {
+		t.Fatal(w.Code, w.Body)
+	}
+}
+
+func TestServeRelay(t *testing.T) {
+	l, s, _ := newListener(t, ListenerOptions{Viewers: NewViewers(viewerPeople, nil)})
+	saveNetworkApp(t, s)
+	got := make(chan http.Header, 1)
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got <- r.Header.Clone()
+	}))
+	t.Cleanup(backend.Close)
+	l.SetBackends(&fakeBackends{addr: backend.Listener.Addr().String()})
+
+	raw, err := os.ReadFile("../relay/testdata/contract/apps.v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var contract struct {
+		Removed []string `json:"headers_removed"`
+	}
+	if err := json.Unmarshal(raw, &contract); err != nil || len(contract.Removed) == 0 {
+		t.Fatal(err)
+	}
+	forged := http.Header{}
+	for _, h := range contract.Removed {
+		forged.Set(h, "forged")
+	}
+	if w := relayRequest(l, http.MethodGet, "/_relay/apps/gallery/api/items", "Emma", mobile.ScopeFull, forged); w.Code != http.StatusOK {
+		t.Fatalf("the service route: %d %s", w.Code, w.Body)
+	}
+	h := <-got
+	for _, name := range contract.Removed {
+		if h.Get(name) == "forged" {
+			t.Errorf("%s reached the service", name)
+		}
+	}
+	if h.Get("X-Trebi-Person") != "Emma" || h.Get("X-Trebi-Via") != "phone" || h.Get("X-Forwarded-Proto") == "https" {
+		t.Errorf("the headers of the service: %v", h)
+	}
+
+	own := http.Header{"Origin": {"http://127.0.0.1:50000"}, "Sec-Fetch-Site": {"same-origin"}}
+	other := http.Header{"Origin": {"http://127.0.0.1:50001"}}
+	for _, c := range []struct {
+		name, method, path, person, scope string
+		header                            http.Header
+		status                            int
+		code                              string
+	}{
+		{"the page", http.MethodGet, "/_relay/apps/gallery/", "Emma", mobile.ScopeFull, nil, http.StatusOK, ""},
+		{"a local app", http.MethodGet, "/_relay/apps/designs/", "Emma", mobile.ScopeFull, nil, http.StatusNotFound, "not_found"},
+		{"another person", http.MethodGet, "/_relay/apps/gallery/", "Zed", mobile.ScopeFull, nil, http.StatusNotFound, "not_found"},
+		{"no such app", http.MethodGet, "/_relay/apps/none/", "Emma", mobile.ScopeFull, nil, http.StatusNotFound, "not_found"},
+		{"a write of its own page", http.MethodPost, "/_relay/apps/gallery/api/items", "Emma", mobile.ScopeFull, own, http.StatusOK, ""},
+		{"a write of another origin", http.MethodPost, "/_relay/apps/gallery/api/items", "Emma", mobile.ScopeFull, other, http.StatusForbidden, "forbidden"},
+		{"a write of a read phone", http.MethodPost, "/_relay/apps/gallery/api/items", "Emma", mobile.ScopeRead, own, http.StatusForbidden, "read_only"},
+		{"a socket of a read phone", http.MethodGet, "/_relay/apps/gallery/api/ws", "Emma", mobile.ScopeRead,
+			http.Header{"Upgrade": {"websocket"}}, http.StatusForbidden, "read_only"},
+		{"a read of a read phone", http.MethodGet, "/_relay/apps/gallery/api/items", "Emma", mobile.ScopeRead, nil, http.StatusOK, ""},
+	} {
+		w := relayRequest(l, c.method, c.path, c.person, c.scope, c.header)
+		if w.Code != c.status || (c.code != "" && !strings.Contains(w.Body.String(), `"`+c.code+`"`)) {
+			t.Errorf("%s: %d %s, want %d %s", c.name, w.Code, w.Body, c.status, c.code)
+		}
+		select {
+		case <-got:
+		default:
+		}
+	}
+}
+
+func TestServeRelayWebSocket(t *testing.T) {
+	l, s, _ := newListener(t, ListenerOptions{Viewers: NewViewers(viewerPeople, nil)})
+	saveNetworkApp(t, s)
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		_ = c.WriteMessage(websocket.TextMessage, []byte("hello"))
+	}))
+	t.Cleanup(backend.Close)
+	l.SetBackends(&fakeBackends{addr: backend.Listener.Addr().String()})
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		l.ServeRelay(w, r, tools.Actor{Kind: tools.ActorMobile, Person: "Emma", Scopes: []string{mobile.ScopeFull}})
+	}))
+	t.Cleanup(front.Close)
+
+	dialer := websocket.Dialer{HandshakeTimeout: waittest.D(waittest.Default)}
+	c, res, err := dialer.Dial("ws://"+front.Listener.Addr().String()+"/_relay/apps/gallery/api/ws", nil)
+	if err != nil {
+		if res != nil {
+			res.Body.Close()
+		}
+		t.Fatalf("the upgrade: %v", err)
+	}
+	defer c.Close()
+	if err := c.SetReadDeadline(time.Now().Add(waittest.D(waittest.Default))); err != nil {
+		t.Fatal(err)
+	}
+	if _, msg, err := c.ReadMessage(); err != nil || string(msg) != "hello" {
+		t.Fatalf("the answer of the service: %q %v", msg, err)
+	}
+}
+
+func TestLiveUpdateFiltered(t *testing.T) {
+	r := newLiveRig(t, AccessPrivateNetwork, func(l *Listener) { l.opts.Viewers = NewViewers(scopePeople, nil) })
+	files := noteFiles(t, false)
+	files["trebi.json"] = strings.NewReplacer(`"records":`, `"access":"private_network","records":`, `"note":{`, `"note":{"scope":"each_person",`).Replace(files["trebi.json"])
+	nextVersion(t, r.r.appServices, r.id, files, userOrigin)
+	ben, status := r.dial(tailnetMark+"notes/_trebi/live", http.Header{"Host": {nodeName}, "Origin": {"https://" + nodeName}, loginHeader: {"ben@example.com"}})
+	if ben == nil {
+		t.Fatal(status)
+	}
+	r.frame(ben)
+	addNote(t, r.l.opts.Records, r.id, "note", "a1", person("Ana"))
+	addNote(t, r.l.opts.Records, r.id, "note", "b1", person("Ben"))
+	if f := r.frame(ben); f.ID != "b1" {
+		t.Fatalf("Ben gets %+v", f)
+	}
+}
+
+// pageWithLook is the page body as the app designs serves it.
+func pageWithLook(t *testing.T, l *Listener, body string) string {
+	t.Helper()
+	a, err := l.apps.ByName(context.Background(), "designs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, _, err := l.apps.Design(context.Background(), a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(injectDesignHead([]byte(body), d, ""))
+}
+
+// recordsCall sends one request of the records API to l.
+func recordsCall(l *Listener, method, target, body string, header http.Header) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, target, strings.NewReader(body))
+	if body != "" {
+		r.Header.Set("Content-Type", "application/json")
+	}
+	for k, vs := range header {
+		r.Header[k] = vs
+	}
+	setHost(r)
+	w := httptest.NewRecorder()
+	l.ServeHTTP(w, r)
+	return w
+}
+
+// newRecordsListener saves the records app notes, then makes the listener that serves its records.
+func newRecordsListener(t *testing.T, access Access) (*Listener, *approvalRig, string) {
+	t.Helper()
+	r := newApprovalRig(t, false, nil)
+	rec := r.withRecords(t)
+	files := noteFiles(t, false)
+	files["trebi.json"] = strings.Replace(files["trebi.json"], `"records":`, `"access":"`+string(access)+`","records":`, 1)
+	v, err := saveAs(r.appServices, "ws1", "notes", files, userOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := newFakeTailscale(t)
+	f.answer(t, "node.json", nodeStatus)
+	l := NewListener(r.apps, r.art, ListenerOptions{Records: rec, Approvals: openApprovals{}, Tailnet: NewTailnet(f.dir)})
+	l.addr = config.DefaultAppsListen
+	return l, r, v.ArtifactID
+}
+
+func newLiveRig(t *testing.T, access Access, opts func(*Listener)) liveRig {
+	t.Helper()
+	l, r, id := newRecordsListener(t, access)
+	if opts != nil {
+		opts(l)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); l.opts.Records.Run(ctx, time.Hour) }()
+	addr, err := l.ListenAndServe("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = l.Shutdown(context.Background())
+		cancel()
+		<-done
+	})
+	return liveRig{t, l, r, id, addr}
+}
+
+// chatListener serves the app of a chat rig on an address.
+func chatListener(t *testing.T) (*chatRig, *Listener, string) {
+	t.Helper()
+	r := newChatRig(t, map[string]any{"network": true}, ChatOptions{})
+	l := NewListener(r.apps, r.art, ListenerOptions{})
+	l.SetChat(r.chats)
+	addr, err := l.ListenAndServe("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Shutdown(context.Background()) })
+	return r, l, "http://" + addr + "/apps/pantry/_trebi/chat"
+}
+
+// viewsListener saves the car care app with a title and an entry of the test, and makes its listener.
+func viewsListener(t *testing.T, lib *elements.Library, title, entry string) *Listener {
+	t.Helper()
+	s := newAppServices(t, false, Options{})
+	if _, err := s.art.WithHost(bytes.Repeat([]byte{1}, 32)); err != nil {
+		t.Fatal(err)
+	}
+	manifest := withManifest(t, carManifest, func(v map[string]any) {
+		v["title"] = title
+		if entry != "" {
+			v["entry"] = entry
+		}
+	})
+	files := map[string]string{"trebi.json": manifest, "web/map.js": "map", "web/index.html": "<!doctype html><title>Own</title>", "notes.txt": "private"}
+	if _, err := saveApp(s, "ws1", "run-1", "cars", files); err != nil {
+		t.Fatal(err)
+	}
+	l := NewListener(s.apps, s.art, ListenerOptions{Elements: lib, Approvals: openApprovals{}})
+	l.addr = config.DefaultAppsListen
+	return l
+}
+
+// filesListener serves the app of filesRecords, with its tables.
+func filesListener(t *testing.T) (*Listener, string) {
+	t.Helper()
+	r := newApprovalRig(t, false, nil)
+	rec := r.withRecords(t)
+	files := noteFiles(t, false)
+	files["trebi.json"] = `{"schema":"trebi-app/1","kind":"app","title":"Car","views":[{"name":"All","type":"list","record":"service"}],` + filesRecords + `}`
+	v, err := saveAs(r.appServices, "ws1", "car", map[string]string{"trebi.json": files["trebi.json"]}, userOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := NewListener(r.apps, r.art, ListenerOptions{Records: rec, Files: NewFiles(r.apps, rec.pool), Approvals: openApprovals{}})
+	l.addr = config.DefaultAppsListen
+	return l, v.ArtifactID
+}
+
+// relayRequest sends one request of the phone of person to the apps path of l.
+func relayRequest(l *Listener, method, path, person, scope string, header http.Header) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, path, nil)
+	r.Host = "127.0.0.1:50000" // the loopback address of the phone
+	maps.Copy(r.Header, header)
+	w := httptest.NewRecorder()
+	l.ServeRelay(w, r, tools.Actor{Kind: tools.ActorMobile, Person: person, Scopes: []string{scope}})
+	return w
 }

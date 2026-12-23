@@ -1,0 +1,13 @@
+// The chat view of the app.
+customElements.define(
+  "app-chat",
+  class extends HTMLElement {
+    connectedCallback() {
+      if (this.firstChild) return;
+      const chat = document.createElement("t-chat");
+      chat.setAttribute("list", "");
+      chat.setAttribute("placeholder", "Ask about your items");
+      this.append(chat);
+    }
+  },
+);

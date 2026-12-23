@@ -18,6 +18,7 @@ const (
 
 // Issue codes. An error stops validate; a warning and an info do not.
 const (
+	CodeThreadUnknown         = "thread_unknown"
 	CodeInputInvalid          = "input_invalid"
 	CodeInputType             = "input_type"
 	CodeInputUnknown          = "input_unknown"
@@ -187,6 +188,14 @@ func (j *Job) onFailIssues(stepJob bool) IssueList {
 		return IssueList{{Path: "on_fail", Code: CodeStepInvalid, Severity: SeverityError, Message: "use agent or alert"}}
 	}
 	return nil
+}
+
+// ThreadIssues gives an error when known does not take the thread key.
+func (j *Job) ThreadIssues(known func(id string) bool) IssueList {
+	if j.Thread == "" || known(j.Thread) {
+		return nil
+	}
+	return IssueList{{Path: "thread", Code: CodeThreadUnknown, Severity: SeverityError, Message: "thread " + j.Thread + " is not a chat that this job can post in"}}
 }
 
 // CompletionPrefix is the start of the run completion sentinel. The runtime

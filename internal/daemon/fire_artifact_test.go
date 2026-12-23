@@ -116,3 +116,20 @@ func putManifest(t *testing.T, cp *ControlPlane, manifest string) artifacts.Vers
 	}
 	return v
 }
+
+// TestFireAppScheduleOrphan: a row of an app schedule whose app is gone loses its rows.
+func TestFireAppScheduleOrphan(t *testing.T) {
+	cp := artifactCP(t, Options{Shadow: true})
+	ctx := context.Background()
+	if err := cp.Schedule.SetAppSchedules(ctx, "ws1", "art_gone", []schedule.AppSchedule{{Name: "morning", Spec: "@every 1h"}}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := cp.Schedule.AppScheduleRows(ctx, "art_gone")
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("rows = %+v, %v", rows, err)
+	}
+	cp.fireArtifact(ctx, rows[0])
+	if rows, err = cp.Schedule.AppScheduleRows(ctx, "art_gone"); err != nil || len(rows) != 0 {
+		t.Fatalf("rows after the fire = %+v, %v", rows, err)
+	}
+}

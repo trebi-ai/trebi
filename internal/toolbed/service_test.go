@@ -73,6 +73,10 @@ func (f *fakeBed) Lookup(name string) (atb.Declared, bool) {
 
 func (f *fakeBed) Set() atb.Set { return f.set }
 
+func (f *fakeBed) Exact(_ context.Context, e atb.Exact, _ atb.ExactOptions) (atb.ExactCopy, error) {
+	return atb.ExactCopy{Name: e.Name, Version: e.Version, Path: "/fake/" + e.Name}, nil
+}
+
 func (f *fakeBed) Logins() LoginBed {
 	if f.logins == nil {
 		return nil
@@ -1340,5 +1344,13 @@ func TestFindToolsMCP(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("items = %+v, want %+v", got, want)
+	}
+}
+
+func TestServiceExactNoStore(t *testing.T) {
+	s := New(nil, Options{Open: func(context.Context, atb.Options) (Bed, error) { return &fakeBed{}, nil }})
+	path, err := s.Exact(t.Context(), atb.Exact{Name: "deno", Version: "2.9.9"}, true)
+	if err != nil || path != "/fake/deno" {
+		t.Fatalf("path %q, err %v", path, err)
 	}
 }

@@ -79,12 +79,16 @@ type MobileConfig struct {
 
 // MobileDirect is the direct listener for phones on the same network.
 type MobileDirect struct {
-	Enabled *bool `yaml:"enabled,omitempty"` // nil → true
-	Port    *int  `yaml:"port,omitempty"`    // nil → DefaultDirectPort
+	Enabled  *bool `yaml:"enabled,omitempty"`  // nil → true
+	Port     *int  `yaml:"port,omitempty"`     // nil → DefaultDirectPort
+	Discover *bool `yaml:"discover,omitempty"` // nil → true
 }
 
 // On reports whether the daemon opens the direct listener.
 func (d MobileDirect) On() bool { return d.Enabled == nil || *d.Enabled }
+
+// DiscoverOn reports whether the daemon tells phones on the same network that this machine is here.
+func (d MobileDirect) DiscoverOn() bool { return d.Discover == nil || *d.Discover }
 
 // PortOrDefault returns the configured port or the default.
 func (d MobileDirect) PortOrDefault() int {

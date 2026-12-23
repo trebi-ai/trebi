@@ -578,6 +578,7 @@ func (l *pathEntryList) addCloud(cfg *Config) {
 	d := cfg.Mobile.Direct
 	l.add("mobile.direct.enabled", strconv.FormatBool(d.On()), "true")
 	l.add("mobile.direct.port", strconv.Itoa(d.PortOrDefault()), strconv.Itoa(DefaultDirectPort))
+	l.add("mobile.direct.discover", strconv.FormatBool(d.DiscoverOn()), "true")
 }
 
 // addEmail adds the email block rows.
@@ -1102,6 +1103,16 @@ func (c *Config) setCloudKey(path, value string) (handled bool, err error) {
 			return true, fmt.Errorf("mobile.direct.port: want a TCP port (1 to 65535)")
 		}
 		c.Mobile.Direct.Port = &n
+	case "mobile.direct.discover":
+		if value == "" || value == "-" {
+			c.Mobile.Direct.Discover = nil
+			return true, nil
+		}
+		b, err := parseBoolish(value)
+		if err != nil {
+			return true, fmt.Errorf("mobile.direct.discover: %w", err)
+		}
+		c.Mobile.Direct.Discover = &b
 	default:
 		return false, nil
 	}
@@ -1503,6 +1514,9 @@ func pathKeyDescriptions() map[string]string {
 		"toolbed.check_interval":        "Cadence of the check for tools that changed on this machine (default 5m)",
 		"apps.listen":                   "Address of the app listener on this machine, as an IPv4 loopback address (default 127.0.0.1:7435; needs a restart)",
 		"apps.network":                  "Put the app address on the private network through Tailscale: off or tailnet (default off)",
+		"apps.chat.max_live":            "Live chat sessions of all apps at one time (default 4; needs a restart)",
+		"apps.chat.per_app":             "Live chat sessions of one app at one time (default 2; needs a restart)",
+		"apps.chat.daily_tokens_max":    "Highest daily tokens that an app can set for its chat, and the cap of an app that sets none (default 1000000; needs a restart)",
 		"apps.check_timeout":            "Time limit of one check of an app version on save, from its install to its tests (default 10m; needs a restart)",
 		"apps.ui_origins":               "Origins of a UI that another server serves, such as http://localhost:5173 for a development server: each may show an app page in a frame (default none; needs a restart)",
 		"notify.route":                  `Copies of each alert to explicit addresses and rooms, as JSON, e.g. [{"via":"whatsapp","to":"+1555"},{"via":"email","to":"ops@acme.com"}]. Each person also gets the item on the channels of their own order`,
@@ -1557,6 +1571,7 @@ func pathKeyDescriptions() map[string]string {
 		"cloud.mobile":                  "Allow paired phones and tablets to use this machine through Trebi Cloud (default true)",
 		"mobile.direct.enabled":         "Let paired phones and tablets on the same network connect to this machine directly, which is faster. Trebi Cloud stays the fallback (default true; needs a restart)",
 		"mobile.direct.port":            "Port for phones and tablets on the same network (default 7434; needs a restart)",
+		"mobile.direct.discover":        "Tell phones and tablets on the same network that this machine is here, so that they find it at once (default true; needs a restart)",
 		"connectors.registries":         `MCP registries the connector catalog reads: name=url pairs, or JSON [{"name","url","kind"}] with kind mcp-registry, smithery, or docker`,
 	}
 }

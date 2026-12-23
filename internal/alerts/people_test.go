@@ -72,7 +72,69 @@ func (f fakePhones) ForPerson(_ context.Context, name string) ([]mobile.Client, 
 	return f[strings.ToLower(name)], nil
 }
 
+func (f fakePhones) Pending(context.Context) ([]mobile.PendingPair, error) { return nil, nil }
+
 func (f fakePhones) devices() func() alerts.Devices { return func() alerts.Devices { return f } }
+
+// pairList lists the pairing requests that wait.
+type pairList struct {
+	fakePhones
+	waiting []mobile.PendingPair
+}
+
+func (f *pairList) Pending(context.Context) ([]mobile.PendingPair, error) { return f.waiting, nil }
+
+// TestPairInboxItemForAdmins: a request that waits raises one item for the
+// admins with its words. The item closes when the request ends, and at the
+// next start of the daemon.
+func TestPairInboxItemForAdmins(t *testing.T) {
+	t.Parallel()
+	phones := &pairList{}
+	svc, st := testSvc(t, alerts.Options{People: household(), Devices: func() alerts.Devices { return phones }})
+	ctx := context.Background()
+	open := func() []alerts.InboxItem {
+		t.Helper()
+		page, err := svc.List(ctx, alerts.ListOpts{InboxFilter: alerts.InboxFilter{AlertKind: string(alerts.KindPhonePair)}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return page.Items
+	}
+	change := func(action string) {
+		svc.HandleEvent(ctx, store.StreamEvent{Topic: mobile.TopicPairPending, ID: "p1", Action: action})
+	}
+	phones.waiting = []mobile.PendingPair{{ID: "p1", Name: "Pixel", Words: []string{"ocean", "lamp", "tiger"}}}
+	change("added")
+	items := open()
+	if len(items) != 1 || items[0].Title != "A phone asks to pair" {
+		t.Fatalf("items = %+v", items)
+	}
+	item, err := svc.Get(ctx, items[0].ID)
+	if err != nil || !strings.Contains(item.Body, "Pixel") || !strings.Contains(item.Body, "ocean lamp tiger") {
+		t.Fatalf("item = %+v %v", item, err)
+	}
+	var people []string
+	for _, r := range railRows(t, st, item.ID) {
+		people = append(people, r.person)
+	}
+	if !slices.Equal(people, []string{"Fritz", "Greta"}) {
+		t.Fatalf("people = %v", people)
+	}
+	phones.waiting = nil
+	change("denied")
+	if items = open(); len(items) != 0 {
+		t.Fatalf("after the request ended: %+v", items)
+	}
+
+	phones.waiting = []mobile.PendingPair{{ID: "p1", Name: "Pixel", Words: []string{"a", "b", "c"}}}
+	change("added")
+	run, stop := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() { defer close(done); svc.Run(run) }()
+	waittest.Until(t, "the stale item closes", func() bool { return len(open()) == 0 })
+	stop()
+	<-done
+}
 
 // personLister lists the open items of a service.
 type personLister struct{ svc *alerts.Service }

@@ -12,6 +12,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
+	"github.com/trebi-ai/trebi/internal/conversations"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/notify"
 	"github.com/trebi-ai/trebi/internal/storetest"
@@ -179,6 +180,50 @@ func TestPeopleSourceThreadFirst(t *testing.T) {
 	}
 	if _, err := (peopleSource{aud: aud}).PlacePeople(ctx, "ws", audience.Place{Instance: "con_wa", Room: "none"}, ""); !errors.Is(err, audience.ErrNotFound) {
 		t.Errorf("a place with no audience: %v, want ErrNotFound", err)
+	}
+}
+
+// TestPlacePeopleUsesThreadPeople: a shared thread gives its people, its
+// sharer, and its starter. A thread that is not shared gives the member set of
+// the place.
+func TestPlacePeopleUsesThreadPeople(t *testing.T) {
+	ctx := context.Background()
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	ws := workspaces.New(st)
+	w, err := ws.AddWith(ctx, workspaces.AddOpts{Path: t.TempDir(), Name: "home", People: []audience.Person{
+		{Name: "Fritz", IDs: []string{"fritz@x.io"}, Role: audience.RoleAdmin}, {Name: "Emma", IDs: []string{"emma@x.io"}},
+		{Name: "Leo", IDs: []string{"leo@x.io"}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	aud := audience.New(st, peopleStub{}, nil)
+	room := audience.Place{Instance: "con_wa", Room: "g1"}
+	if _, err := aud.Stamp(ctx, room, []audience.Member{audience.ChannelMember("whatsapp", "11@lid")}); err != nil {
+		t.Fatal(err)
+	}
+	conv := conversations.New(st).WithWorkspaces(ws)
+	c, err := conv.Create(ctx, conversations.CreateOpts{
+		Workspace: w.ID, OriginChannel: "ui", Key: conversations.PersonKeyPrefix("Leo") + "1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := peopleSource{ws: ws, aud: aud, threads: conv.Recipients}
+	for _, step := range []struct {
+		add, want []string
+	}{{want: []string{"Fritz"}}, {add: []string{"Emma"}, want: []string{"Emma", "Fritz", "Leo"}}} {
+		if err := conv.SetPeople(ctx, c.ID, step.add, nil, "Fritz"); err != nil {
+			t.Fatal(err)
+		}
+		got, err := source.PlacePeople(ctx, w.ID, room, c.ID)
+		if err != nil || !slices.Equal(got, step.want) {
+			t.Errorf("shared with %v: people %v %v, want %v", step.add, got, err, step.want)
+		}
 	}
 }
 

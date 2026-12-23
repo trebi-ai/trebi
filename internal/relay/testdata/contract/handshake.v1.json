@@ -11,8 +11,8 @@
   "psk_hex": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
   "message1_payload": "{\"v\":1,\"client_id\":\"01JA2B3C4D5E6F7G8H9J0K1CLT\",\"offer\":\"01JA2B3C4D5E6F7G8H9J0K1OFR\",\"name\":\"Studio iPad\",\"platform\":\"ios\",\"app_version\":\"1.0.0\"}",
   "message1_hex": "79a631eede1bf9c98f12032cdeadd0e7a079398fc786b88cc846ec89af85a51af0225eb421886af8f54fb31289d49dcd82b0f6f3279d40d7cff913fece0c64ad97002aa0244652d093302f9a308b0157438538b1215df7aaec9885a4c68454b0354d1c2ba88db3c767ca91fe631b0987788c668f10af4012fbbff7bb1c19343a83c18e1a7b864c4465a67514b3f2ac57d05758bd7b5766fc7e3536f3143d8697420e3eefbca688abb358a096f56110c8fc145321776fea6d3b30bf66a66291dd7aecdfa102315d675e3fc9be41d62b33192ee6c2069e6f709cd103a43c671d0d6cff8cc1267795e57d707a8ff9eca447d7",
-  "message2_payload": "{\"v\":1,\"machine\":\"Studio Mac\",\"daemon_version\":\"0.40.0\",\"scope\":\"full\",\"client_psk\":\"oKGio6SlpqeoqaqrrK2ur7CxsrO0tba3uLm6u7y9vr8=\"}",
-  "message2_hex": "675dd574ed7789310b3d2e7681f3790b466c773b1521fecf36577958371ea52f452b7928367b6cbafd07c5d85dc78187a5008dc1f8109f1f75ff0414d29b27df6f50eb434b7d46a8bc9a4fb4008d388a7019c9652027d55b18582f4db245b43b7734d088d26f8c75ecad9f030b0188498f3adea550c0e5ba88eae243095d92c7317d63123a5249fbcab9318a431bb683b7f7d4bf0b7be479ca597b4654cfefa0c2bddd2ce02fbe40c71d8dd709103f47ea8105",
+  "message2_payload": "{\"v\":1,\"machine\":\"Studio Mac\",\"daemon_version\":\"0.40.0\",\"min_app_version\":\"1.0.0\",\"scope\":\"full\",\"client_psk\":\"oKGio6SlpqeoqaqrrK2ur7CxsrO0tba3uLm6u7y9vr8=\"}",
+  "message2_hex": "675dd574ed7789310b3d2e7681f3790b466c773b1521fecf36577958371ea52f452b7928367b6cbafd07c5d85dc78187a5008dc1f8109f1f75ff0414d29b27df6f50eb434b7d46a8bc9a4fb4008d388a7019c9652027d55b1846254c9d41e6710a24c096cd24cf39adfbd4574b45f909de7ddeec11c0de98c3bff67610418f80722e610f21456cbde0bb75a21952e6a3ccc4dfb10e5dc4648d49234e0cc8efeab4add5100e05466e094b68eb96ee73a9d9ffc0062b9983fb304820de21a2da0dcd0dcb0f4325507c24b86f061e",
   "transport": [
     {
       "dir": "i2r",

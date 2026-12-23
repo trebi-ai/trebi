@@ -24,6 +24,7 @@ import (
 	core "github.com/trebi-ai/trebi-artifacts"
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/home"
+	"github.com/trebi-ai/trebi/internal/redact"
 	"github.com/trebi-ai/trebi/internal/store"
 )
 
@@ -44,11 +45,15 @@ type App struct {
 	Revision  int64     `json:"revision"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
+	// renderJSON is the storedRender of the newest version that has one.
+	renderJSON string
 }
 
 // Options holds the limits of the service. The zero value gives the defaults.
 type Options struct {
-	SyncTimeout time.Duration // the limit of one uv sync; the default is 10 minutes
+	SyncTimeout time.Duration // the limit of one install; the default is 10 minutes
+	ToolTimeout time.Duration // the limit of one tool run inside the daemon; the default is 10 minutes
+	Schedules   appSchedules  // nil: the schedules of the apps do not run
 }
 
 // ListOpts filters List. An empty Workspace lists the apps of every workspace.
@@ -71,23 +76,41 @@ type VersionFiles interface {
 // implementer of artifacts.AppHooks.
 type Service struct {
 	st        *store.Store
-	uv        *UV
+	tc        Toolchains
 	files     VersionFiles
 	sup       *Supervisor    // nil: no service starts, and no tool runs
 	checker   *Checker       // nil: a save has no check
 	approvals *Approvals     // nil: a save asks no question, and a view carries no approval
+	records   *Records       // nil: a save changes no table
+	points    *Points        // nil: no restore points
+	reminders *Reminders     // nil: the reminders of the apps do not run
 	agents    agentDirectory // nil: a view names no agent, a run gets no app, and no list can be set
+	viewers   *Viewers       // names the viewer of a chat
 	opts      Options
 	log       *slog.Logger
 	// filesMu holds the writes of the files of a version into an install folder, so that two launches do not write one folder.
 	filesMu  sync.Mutex
 	launches launchBook
+	applog   *AppLog
+	icons    *Icons       // nil: a change of the look draws no icon
+	chats    *Chats       // nil: an app has no chat
+	catalog  *ViewCatalog // nil: a save does not check the views or the kit elements
+	// hidden holds the secret values of each app that its log hides.
+	hiddenMu sync.Mutex
+	hidden   map[string]*redact.Set
+	// scheduleInbox takes the item of a failed schedule. NewScheduleRunner sets it.
+	scheduleInbox raiser
 }
 
 // installFolder is a folder v<n> of an app.
 type installFolder struct {
 	name string
 	n    int
+}
+
+// querier is the database or a transaction.
+type querier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }
 
 // scanner is the row reader of the store.
@@ -99,24 +122,27 @@ const (
 	defaultListLimit   = 50
 	maxListLimit       = 200
 	keepInstalls       = 2
+	keepRenders        = 20
 	installField       = "install"
 	venvFolder         = ".venv"
 )
 
 // appSelect reads each column of an app.
 const appSelect = `SELECT artifact_id, workspace_id, name, version, rev, installed_version, installed_rev, install_error, stopped, manifest_json,
-	revision, created_at, updated_at FROM apps`
+	revision, created_at, updated_at, render_json FROM apps`
 
 var _ artifacts.AppHooks = (*Service)(nil)
 
 // New makes the app service. It has no supervisor, no checker, and no
 // approvals.
-func New(st *store.Store, uv *UV, files VersionFiles, opts Options) *Service {
+func New(st *store.Store, tc Toolchains, files VersionFiles, opts Options) *Service {
 	if opts.SyncTimeout <= 0 {
 		opts.SyncTimeout = defaultSyncTimeout
 	}
-	return &Service{st: st, uv: uv, files: files, opts: opts, launches: launchBook{byID: map[string]launchRec{}},
-		log: slog.Default().With("source", "apps")}
+	s := &Service{st: st, tc: tc, files: files, opts: opts, launches: launchBook{byID: map[string]launchRec{}},
+		log: slog.Default().With("source", "apps"), viewers: NewViewers(nil, nil)}
+	s.applog = NewAppLog(s, s)
+	return s
 }
 
 // WithSupervisor wires the supervisor of the app services. A save of a new version then restarts a service, and a delete stops it.
@@ -137,15 +163,139 @@ func (s *Service) WithApprovals(a *Approvals) *Service {
 	return s
 }
 
+// WithPeople wires the people of the workspaces. A call of a chat then names its viewer as a person.
+func (s *Service) WithPeople(p peopleReader) *Service {
+	s.viewers = NewViewers(p, nil)
+	return s
+}
+
+// WithRecords wires the records of the apps. A save then changes the tables of an app, and a delete closes them.
+func (s *Service) WithRecords(r *Records) *Service {
+	s.records = r
+	return s
+}
+
+// Reminders gives the reminders of the apps, or nil.
+func (s *Service) Reminders() *Reminders { return s.reminders }
+
+// WithReminders wires the reminders of the apps. The view of an app then has them.
+func (s *Service) WithReminders(r *Reminders) *Service {
+	s.reminders = r
+	return s
+}
+
+// Points gives the restore points of the apps, or nil.
+func (s *Service) Points() *Points { return s.points }
+
+// WithPoints wires the restore points of the apps.
+func (s *Service) WithPoints(p *Points) *Service {
+	s.points = p
+	return s
+}
+
+// WithIcons wires the icon files of the apps. A change of the look then draws them.
+func (s *Service) WithIcons(i *Icons) *Service {
+	s.icons = i
+	return s
+}
+
+// WithChats wires the chats of the apps. A delete then deletes their threads.
+func (s *Service) WithChats(c *Chats) *Service {
+	s.chats = c
+	return s
+}
+
+// WithCatalog wires the view catalog. A save then checks the views and the kit elements of the pages.
+func (s *Service) WithCatalog(c *ViewCatalog) *Service {
+	s.catalog = c
+	return s
+}
+
+// Design gives the look of an app that shows, and its glyph. Errors: store errors.
+func (s *Service) Design(ctx context.Context, a App) (Design, Glyph, error) {
+	sets, err := s.designSettings(ctx, s.st.DB(), a.ArtifactID)
+	if err != nil {
+		return Design{}, Glyph{}, err
+	}
+	return s.design(ctx, a, sets[a.ArtifactID])
+}
+
+// SetDesign changes the look that a person sets. It is a setting and not a
+// version: the app does not restart, and no check runs. Errors:
+// artifacts.ErrNotFound, *artifacts.InvalidError, and artifacts.ErrConflict
+// for a stale revision.
+func (s *Service) SetDesign(ctx context.Context, artifactID string, p DesignPatch, by string) (Design, error) {
+	a, err := s.Get(ctx, artifactID)
+	if err != nil {
+		return Design{}, err
+	}
+	if errs := p.check(DefaultDesignKit()); len(errs) > 0 {
+		return Design{}, &artifacts.InvalidError{Fields: errs}
+	}
+	if p.Color != nil && strings.HasPrefix(*p.Color, "#") {
+		low := strings.ToLower(*p.Color)
+		p.Color = &low
+	}
+	err = s.st.WithBusTx(ctx, func(tx *sql.Tx) error {
+		sets, err := s.designSettings(ctx, tx, artifactID)
+		if err != nil {
+			return err
+		}
+		set := sets[artifactID]
+		if p.Revision != 0 && p.Revision != set.Revision {
+			return artifacts.ErrConflict
+		}
+		set.apply(p)
+		set.Revision++
+		if _, err := tx.ExecContext(ctx, `INSERT INTO app_design (artifact_id, color, icon, short_name, theme, updated_by, revision, updated_at)
+			VALUES (?,?,?,?,?,?,?,?) ON CONFLICT (artifact_id) DO UPDATE SET color=excluded.color, icon=excluded.icon, short_name=excluded.short_name,
+			theme=excluded.theme, updated_by=excluded.updated_by, revision=excluded.revision, updated_at=excluded.updated_at`,
+			artifactID, set.Color, set.Icon, set.ShortName, set.Theme, by, set.Revision, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+			return err
+		}
+		_, err = store.AppendInTx(tx, designEvent(a, set.Revision))
+		return err
+	})
+	if err != nil {
+		return Design{}, err
+	}
+	return s.warmDesign(ctx, a)
+}
+
+// ResetDesign removes the look that a person set. Errors: artifacts.ErrNotFound.
+func (s *Service) ResetDesign(ctx context.Context, artifactID, by string) (Design, error) {
+	a, err := s.Get(ctx, artifactID)
+	if err != nil {
+		return Design{}, err
+	}
+	_, err = s.st.AppendEntity(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `DELETE FROM app_design WHERE artifact_id=?`, artifactID)
+		return err
+	}, designEvent(a, 0))
+	if err != nil {
+		return Design{}, err
+	}
+	s.log.InfoContext(ctx, "app.design_reset", "artifact_id", artifactID, "by", by)
+	return s.warmDesign(ctx, a)
+}
+
+// designEvent is the thin frame of a change of the look.
+func designEvent(a App, revision int64) store.BusEvent {
+	return store.BusEvent{Topic: "app.design_changed", Entity: approvalEntity, EntityID: a.ArtifactID, Action: "updated", Revision: revision,
+		Attrs: map[string]any{"workspace": a.Workspace, "artifact_id": a.ArtifactID}}
+}
+
 // Stage checks an app save and makes its staging folder. It parses the
 // description, checks the bundle, and refuses the name of another app on
 // this machine. An app with a tool or a service gets a copy of the files in
-// a staging folder and one uv sync there; a failed sync refuses the save and
-// gives the output of uv on the field install. With a checker, the stage
+// a staging folder and one install there; a failed install refuses the save
+// and gives its output on the field install. With a checker, the stage
 // then runs the check in that folder, and a failed step refuses the save
-// with *CheckError. An app with no code gets no folder and no check.
+// with *CheckError. With a render step, an app with no code is checked in a
+// staging folder too, and only its screenshots stay. With no render step, it
+// gets no folder and no check.
 // Errors: *artifacts.InvalidError, *CheckError, artifacts.ErrAppNameTaken,
-// artifacts.ErrNoUV.
+// artifacts.ErrNoUV, artifacts.ErrNoDeno.
 func (s *Service) Stage(ctx context.Context, b artifacts.AppBundle) (artifacts.AppStage, error) {
 	m, errs := ParseManifest(b.Manifest)
 	if len(errs) > 0 {
@@ -154,6 +304,12 @@ func (s *Service) Stage(ctx context.Context, b artifacts.AppBundle) (artifacts.A
 	if errs = m.CheckBundle(b.Files); len(errs) > 0 {
 		return artifacts.AppStage{}, &artifacts.InvalidError{Fields: errs}
 	}
+	if c := s.catalog; c != nil {
+		errs = append(c.CheckViews(m.Views, m.Records, b.Files), c.CheckPages(b.Files, m.WebRoot())...)
+		if len(errs) > 0 {
+			return artifacts.AppStage{}, &artifacts.InvalidError{Fields: errs}
+		}
+	}
 	taken, err := s.nameTaken(ctx, b.ArtifactID, b.Name)
 	if err != nil {
 		return artifacts.AppStage{}, err
@@ -161,36 +317,52 @@ func (s *Service) Stage(ctx context.Context, b artifacts.AppBundle) (artifacts.A
 	if taken {
 		return artifacts.AppStage{}, artifacts.ErrAppNameTaken
 	}
+	if s.records != nil {
+		if err := s.records.stage(ctx, b.ArtifactID, m); err != nil {
+			return artifacts.AppStage{}, err
+		}
+	}
 	raw, err := json.Marshal(m)
 	if err != nil {
 		return artifacts.AppStage{}, err
 	}
-	if !m.HasCode() {
+	renders := s.checker != nil && s.checker.opts.Render != nil
+	if !m.HasCode() && !renders {
 		return artifacts.AppStage{Manifest: raw}, nil
 	}
-	dir := home.AppStagingDir(strings.ToLower(ulid.Make().String()))
+	id := strings.ToLower(ulid.Make().String())
+	dir := home.AppStagingDir(id)
 	paths, err := filesOf(b.Files)
 	if err == nil {
 		err = unpack(dir, paths, func(p string) (io.ReadCloser, error) { return b.Files.Open(p) })
 	}
 	var out []byte
-	if err == nil {
-		out, err = s.sync(ctx, dir, m.python())
+	if err == nil && m.HasCode() {
+		out, err = s.install(ctx, dir, m)
 	}
 	if err != nil {
 		_ = os.RemoveAll(dir) // the stage failed; nothing keeps the folder
 		var inv *core.InvalidError
 		switch {
-		case errors.As(err, &inv), errors.Is(err, artifacts.ErrNoUV):
+		case errors.As(err, &inv), errors.Is(err, artifacts.ErrNoUV), errors.Is(err, artifacts.ErrNoDeno):
 			return artifacts.AppStage{}, err
 		}
-		return artifacts.AppStage{}, invalidInstall(s.failure(out, err))
+		return artifacts.AppStage{}, invalidInstall(s.failure(string(m.RuntimeKind()), out, err))
 	}
-	if err := s.check(ctx, dir, b, m); err != nil {
+	renderDir := ""
+	if renders {
+		renderDir = home.AppRenderStagingDir(id)
+	}
+	if err := s.check(ctx, dir, b, m, renderDir); err != nil {
 		_ = os.RemoveAll(dir) // the check refused the save; nothing keeps the folder
+		_ = os.RemoveAll(renderDir)
 		return artifacts.AppStage{}, err
 	}
-	return artifacts.AppStage{Dir: dir, Manifest: raw, HasCode: true}, nil
+	if !m.HasCode() {
+		_ = os.RemoveAll(dir) // only the render stays
+		dir = ""
+	}
+	return artifacts.AppStage{Dir: dir, Manifest: raw, HasCode: m.HasCode(), RenderDir: renderDir}, nil
 }
 
 // RecordTx writes the apps row of a saved version. It runs inside the
@@ -221,20 +393,40 @@ func (s *Service) Activate(ctx context.Context, st artifacts.AppStage, a artifac
 		s.log.ErrorContext(ctx, "app data folder", "artifact_id", a.ID, "err", err)
 	}
 	installErr := ""
+	if st.HasCode && s.points != nil {
+		s.points.beforeVersion(ctx, a.ID, st.Dir)
+	}
 	if st.HasCode {
 		installErr = s.place(ctx, st, a.ID, v.N)
 	}
+	s.keepRender(ctx, st.RenderDir, a.ID, v.N)
 	s.recordInstall(ctx, a.ID, a.Name, v.N, v.Rev, installErr)
+	s.setSchedules(ctx, a.ID)
 	if !st.Rename {
 		s.approve(ctx, st, a, v)
 	}
+	if s.records != nil {
+		s.records.activate(ctx, a.ID)
+		s.records.hub.CloseApp(a.ID, core.CloseNewVersion) // the pages of the last version connect again
+	}
 	s.reload(ctx, a.ID, installErr)
+	if s.icons != nil {
+		app, err := s.Get(ctx, a.ID)
+		if err == nil {
+			_, err = s.warmDesign(ctx, app)
+		}
+		if err != nil {
+			s.log.WarnContext(ctx, "app icon draw", "artifact_id", a.ID, "err", err)
+		}
+	}
 }
 
-// Drop removes the staging folder of a save that made no version.
+// Drop removes the staging folders of a save that made no version.
 func (s *Service) Drop(st artifacts.AppStage) {
-	if st.Dir != "" {
-		_ = os.RemoveAll(st.Dir)
+	for _, dir := range []string{st.Dir, st.RenderDir} {
+		if dir != "" {
+			_ = os.RemoveAll(dir)
+		}
 	}
 }
 
@@ -243,6 +435,26 @@ func (s *Service) Drop(st artifacts.AppStage) {
 func (s *Service) Removed(ctx context.Context, artifactID string) {
 	if s.sup != nil {
 		s.sup.Forget(ctx, artifactID) // the service must end before its folder goes
+	}
+	if s.records != nil {
+		s.records.Forget(artifactID)
+	}
+	if s.opts.Schedules != nil {
+		s.closeScheduleItems(ctx, artifactID, nil)
+		if err := s.opts.Schedules.DeleteArtifact(ctx, artifactID); err != nil {
+			s.log.WarnContext(ctx, "app schedules remove", "artifact_id", artifactID, "err", err)
+		}
+	}
+	if s.chats != nil {
+		if err := s.chats.Forget(ctx, artifactID); err != nil {
+			s.log.WarnContext(ctx, "app chat remove", "artifact_id", artifactID, "err", err)
+		}
+	}
+	if _, err := s.st.DB().ExecContext(ctx, `DELETE FROM app_feed_cursors WHERE artifact_id=?`, artifactID); err != nil {
+		s.log.WarnContext(ctx, "app feed remove", "artifact_id", artifactID, "err", err)
+	}
+	if _, err := s.st.DB().ExecContext(ctx, `DELETE FROM app_reminders WHERE artifact_id=?`, artifactID); err != nil {
+		s.log.WarnContext(ctx, "app reminders remove", "artifact_id", artifactID, "err", err)
 	}
 	if err := os.RemoveAll(home.AppDir(artifactID)); err != nil {
 		s.log.WarnContext(ctx, "app folder remove", "artifact_id", artifactID, "err", err)
@@ -347,18 +559,25 @@ func (s *Service) Reconcile(ctx context.Context) error {
 			return err
 		}
 		s.repair(ctx, a)
+		s.setSchedules(ctx, a.ArtifactID)
 	}
 	return nil
 }
 
 // Hold stops the services of the apps of a workspace, and keeps them stopped
 // until the result ends the hold. A move calls it before it reads the data
-// folders of the apps: a service writes there. With no supervisor, it stops
-// nothing. Errors: store errors.
+// folders of the apps: a service writes there. It also closes the record
+// handles of the apps. With no supervisor, it stops no service. Errors: store
+// errors.
 func (s *Service) Hold(ctx context.Context, workspaceID string) (func(), error) {
 	list, err := s.ofWorkspace(ctx, workspaceID)
 	if err != nil {
 		return nil, err
+	}
+	if s.records != nil {
+		for _, a := range list {
+			s.records.pool.Close(home.AppDataDir(a.ArtifactID))
+		}
 	}
 	if s.sup == nil {
 		return func() {}, nil
@@ -412,6 +631,7 @@ func (s *Service) Adopt(ctx context.Context, workspaceID string) error {
 			s.log.ErrorContext(ctx, "app data folder", "artifact_id", a.ArtifactID, "err", err)
 		}
 		s.repair(ctx, a)
+		s.setSchedules(ctx, a.ArtifactID)
 	}
 	return nil
 }
@@ -465,39 +685,223 @@ func (s *Service) reload(ctx context.Context, id, installErr string) {
 	s.sup.Reload(ctx, app)
 }
 
-// sync runs one uv sync in dir under the limit of Options.SyncTimeout.
-func (s *Service) sync(ctx context.Context, dir, python string) ([]byte, error) {
+// storedRender is render_json of the row of an app: the report of one version.
+type storedRender struct {
+	Version int `json:"version"`
+	RenderReport
+}
+
+// RenderReport is the report of the render step of version n of an app. n 0 is the current version. Errors: artifacts.ErrNotFound.
+func (s *Service) RenderReport(ctx context.Context, id string, n int) (RenderReport, error) {
+	var out RenderReport
+	dir, err := s.renderDir(ctx, id, n)
+	if err != nil {
+		return out, err
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, renderReportFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return out, artifacts.ErrNotFound
+	}
+	if err != nil {
+		return out, err
+	}
+	return out, json.Unmarshal(raw, &out)
+}
+
+// RenderShot opens the screenshot of one size of version n of an app. n 0 is the current version. Errors: artifacts.ErrNotFound.
+func (s *Service) RenderShot(ctx context.Context, id string, n int, size string) (*os.File, error) {
+	if !slices.ContainsFunc(renderSizes, func(r RenderSize) bool { return r.Name == size }) {
+		return nil, artifacts.ErrNotFound
+	}
+	dir, err := s.renderDir(ctx, id, n)
+	if err != nil {
+		return nil, err
+	}
+	f, err := os.Open(filepath.Join(dir, size+".png"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, artifacts.ErrNotFound
+	}
+	return f, err
+}
+
+// warmDesign resolves the look of a after a change and draws its icons.
+func (s *Service) warmDesign(ctx context.Context, a App) (Design, error) {
+	d, g, err := s.Design(ctx, a)
+	if err == nil && s.icons != nil {
+		s.icons.Warm(context.WithoutCancel(ctx), a.ArtifactID, d, g)
+	}
+	return d, err
+}
+
+// design resolves the look of a with the setting set.
+func (s *Service) design(ctx context.Context, a App, set DesignSetting) (Design, Glyph, error) {
+	var custom Glyph
+	if file, ok := strings.CutPrefix(a.Manifest.Design.Icon, glyphFile); ok && set.Icon == nil {
+		var err error
+		if custom, err = s.glyphOf(ctx, a, file); err != nil {
+			return Design{}, Glyph{}, err
+		}
+	}
+	kit := DefaultDesignKit()
+	d := kit.Resolve(a.Manifest.Title, a.Manifest.Design, custom, set)
+	g, _ := kit.glyphFor(d.Icon, custom) // Resolve checked it
+	return d, g, nil
+}
+
+// glyphOf reads the icon file of the version of a. A file that is gone or
+// that does not pass gives no glyph, so the look takes the default icon.
+func (s *Service) glyphOf(ctx context.Context, a App, file string) (Glyph, error) {
+	rc, _, err := s.files.OpenFile(ctx, a.ArtifactID, a.Version, file)
+	var raw []byte
+	if err == nil {
+		raw, err = io.ReadAll(io.LimitReader(rc, maxGlyphBytes+1))
+		err = errors.Join(err, rc.Close())
+	}
+	if errors.Is(err, artifacts.ErrNotFound) {
+		s.log.WarnContext(ctx, "app icon file", "artifact_id", a.ArtifactID, "file", file, "err", err)
+		return Glyph{}, nil
+	}
+	if err != nil {
+		return Glyph{}, err
+	}
+	g, err := ParseGlyph(raw)
+	if err != nil {
+		s.log.WarnContext(ctx, "app icon file", "artifact_id", a.ArtifactID, "file", file, "err", err)
+	}
+	return g, nil
+}
+
+// designSettings reads the settings of the apps in ids, by id, in one query.
+func (s *Service) designSettings(ctx context.Context, q querier, ids ...string) (map[string]DesignSetting, error) {
+	out := make(map[string]DesignSetting, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	rows, err := q.QueryContext(ctx, `SELECT artifact_id, color, icon, short_name, theme, updated_by, revision, updated_at
+		FROM app_design WHERE artifact_id IN (?`+strings.Repeat(",?", len(ids)-1)+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, updated string
+		var set DesignSetting
+		if err := rows.Scan(&id, &set.Color, &set.Icon, &set.ShortName, &set.Theme, &set.UpdatedBy, &set.Revision, &updated); err != nil {
+			return nil, err
+		}
+		set.UpdatedAt = store.ParseTS(updated)
+		out[id] = set
+	}
+	return out, rows.Err()
+}
+
+// install runs one install of the code of m in dir under the limit of
+// Options.SyncTimeout.
+func (s *Service) install(ctx context.Context, dir string, m Manifest) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, s.opts.SyncTimeout)
 	defer cancel()
-	return s.uv.Sync(ctx, dir, python)
+	tc, err := s.tc.For(m)
+	if err != nil {
+		return nil, err
+	}
+	if err := tc.Ready(ctx, true); err != nil {
+		return nil, err
+	}
+	return tc.Install(ctx, dir, m)
+}
+
+func (s *Service) renderDir(ctx context.Context, id string, n int) (string, error) {
+	a, err := s.Get(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	return home.AppRenderDir(id, cmp.Or(n, a.Version)), nil
+}
+
+// failure is the text of a failed install of the runtime name: its output,
+// or the reason when it wrote nothing.
+func (s *Service) failure(name string, out []byte, err error) string {
+	reason := cmp.Or(strings.TrimSpace(string(out)), err.Error())
+	if errors.Is(err, context.DeadlineExceeded) {
+		reason += "\nThe install did not end in " + s.opts.SyncTimeout.String() + "."
+	}
+	return name + " install failed:\n" + reason
 }
 
 // check runs the checker of a save on the staged bundle in dir and logs
 // app.checked. With no checker, it returns nil. It returns the error of the
 // checker unchanged: *CheckError when a step failed.
-func (s *Service) check(ctx context.Context, dir string, b artifacts.AppBundle, m Manifest) error {
+func (s *Service) check(ctx context.Context, dir string, b artifacts.AppBundle, m Manifest, renderDir string) error {
 	if s.checker == nil {
 		return nil
 	}
 	start := time.Now()
-	report, err := s.checker.CheckSave(ctx, dir, b.Name, m, m.codeKey(b.Name, b.Sums))
+	report, err := s.checker.CheckSave(ctx, dir, b.Name, m, m.codeKey(b.Name, b.Sums), CheckRun{ID: b.ArtifactID, Out: renderDir})
 	step := ""
 	if failed, ok := report.Failed(); ok {
 		step = string(failed.Step)
 	}
+	var render CheckStatus
+	if report.Render != nil {
+		render = report.Render.Status
+	}
 	s.log.InfoContext(ctx, "app.checked", "artifact_id", b.ArtifactID, "workspace", b.Workspace, "name", b.Name,
-		"passed", err == nil, "step", step, "reused", report.Reused, "took_ms", time.Since(start).Milliseconds())
+		"passed", err == nil, "step", step, "reused", report.Reused, "render", render, "took_ms", time.Since(start).Milliseconds())
+	// A new app has no log yet.
+	if _, gone := s.Get(context.WithoutCancel(ctx), b.ArtifactID); gone == nil {
+		s.writeTrebi(ctx, b.ArtifactID, report.logLine(err))
+	}
 	return err
 }
 
-// failure is the text of a failed install: the output of uv, or the reason
-// when uv wrote nothing.
-func (s *Service) failure(out []byte, err error) string {
-	reason := cmp.Or(strings.TrimSpace(string(out)), err.Error())
-	if errors.Is(err, context.DeadlineExceeded) {
-		reason += "\nThe install did not end in " + s.opts.SyncTimeout.String() + "."
+// keepRender moves the screenshots of a save to the folder of version n, writes the report on the row, and keeps the folders of the newest versions. A failure is logged: the version is saved.
+func (s *Service) keepRender(ctx context.Context, staged, id string, n int) {
+	if staged == "" {
+		return
 	}
-	return "uv sync failed:\n" + reason
+	final := home.AppRenderDir(id, n)
+	err := os.MkdirAll(filepath.Dir(final), 0o700)
+	if err == nil {
+		_ = os.RemoveAll(final) // a revision of the version
+		err = os.Rename(staged, final)
+	}
+	var stored storedRender
+	var raw []byte
+	if err == nil {
+		raw, err = os.ReadFile(filepath.Join(final, renderReportFile))
+	}
+	if err == nil {
+		err = json.Unmarshal(raw, &stored)
+	}
+	if err == nil {
+		stored.Version = n
+		raw, err = json.Marshal(stored)
+	}
+	if err == nil {
+		_, err = s.st.DB().ExecContext(ctx, `UPDATE apps SET render_json=? WHERE artifact_id=?`, string(raw), id)
+	}
+	if err != nil {
+		s.log.WarnContext(ctx, "app render keep", "artifact_id", id, "version", n, "err", err)
+		return
+	}
+	entries, err := os.ReadDir(filepath.Dir(final))
+	if err != nil {
+		return
+	}
+	var versions []int
+	for _, e := range entries {
+		if v, err := strconv.Atoi(strings.TrimPrefix(e.Name(), "v")); err == nil {
+			versions = append(versions, v)
+		}
+	}
+	slices.Sort(versions)
+	for _, v := range versions[:max(0, len(versions)-keepRenders)] {
+		_ = os.RemoveAll(home.AppRenderDir(id, v))
+	}
 }
 
 // place moves the staging folder of st to v<n> and installs it there again.
@@ -514,14 +918,16 @@ func (s *Service) place(ctx context.Context, st artifacts.AppStage, id string, n
 	if err := os.Rename(st.Dir, final); err != nil {
 		return err.Error()
 	}
-	_ = os.RemoveAll(filepath.Join(final, venvFolder)) // the staging venv names the staging folder
 	var m Manifest
 	if err := json.Unmarshal(st.Manifest, &m); err != nil {
 		return err.Error()
 	}
-	out, err := s.sync(ctx, final, m.python())
+	if m.RuntimeKind() == RuntimeUV {
+		_ = os.RemoveAll(filepath.Join(final, venvFolder)) // the staging venv names the staging folder
+	}
+	out, err := s.install(ctx, final, m)
 	if err != nil {
-		return s.failure(out, err)
+		return s.failure(string(m.RuntimeKind()), out, err)
 	}
 	keepFolders(id, keepInstalls)
 	_ = os.RemoveAll(home.AppTrashDir(id))
@@ -571,11 +977,11 @@ func (s *Service) reinstall(ctx context.Context, a *App) string {
 	var out []byte
 	err := s.unpackVersion(ctx, *a, n)
 	if err == nil {
-		out, err = s.sync(ctx, dir, a.Manifest.python())
+		out, err = s.install(ctx, dir, a.Manifest)
 	}
 	if err != nil {
 		_ = os.RemoveAll(dir)
-		return s.failure(out, err)
+		return s.failure(string(a.Manifest.RuntimeKind()), out, err)
 	}
 	return ""
 }
@@ -729,11 +1135,11 @@ func scanApp(row scanner) (App, error) {
 	var a App
 	var manifest, created, updated string
 	err := row.Scan(&a.ArtifactID, &a.Workspace, &a.Name, &a.Version, &a.Rev, &a.InstalledVersion, &a.InstalledRev, &a.InstallError, &a.Stopped,
-		&manifest, &a.Revision, &created, &updated)
+		&manifest, &a.Revision, &created, &updated, &a.renderJSON)
 	if err != nil {
 		return App{}, err
 	}
-	m, errs := ParseManifest([]byte(manifest))
+	m, errs := parseManifest([]byte(manifest), nil)
 	if len(errs) > 0 {
 		return App{}, fmt.Errorf("app %s: %s", a.ArtifactID, errs[0])
 	}

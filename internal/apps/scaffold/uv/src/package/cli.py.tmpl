@@ -1,0 +1,56 @@
+"""The tool of the app: add and list the items."""
+
+import json
+import sys
+from typing import Annotated, Any
+
+import typer
+from trebi_app import Activity, Records, open_records
+
+
+class ItemsCli:
+    """The commands of the tool."""
+
+    def __init__(self, records: Records) -> None:
+        self.records = records
+
+    def add(
+        self,
+        name: Annotated[str, typer.Argument(help="The name of the new item.")],
+        as_json: Annotated[bool, typer.Option("--json", help="Print the item as JSON.")] = False,
+    ) -> None:
+        """Add one item."""
+        item = self.records.add("item", {"name": name})
+        if as_json:
+            typer.echo(json.dumps(item))
+            return
+        Activity(sys.stdout).note(f"Added {item['title']}")
+        typer.echo(self._line(item))
+
+    def list(
+        self,
+        as_json: Annotated[bool, typer.Option("--json", help="Print the items as JSON.")] = False,
+    ) -> None:
+        """List the items, the oldest first."""
+        items = self.records.list("item", {"sort": ["created_at"]})["items"]
+        if as_json:
+            typer.echo(json.dumps(items))
+            return
+        for item in items:
+            typer.echo(self._line(item))
+
+    def _line(self, item: dict[str, Any]) -> str:
+        return f"{item['created_at']}  {item['id']}  {item['title']}"
+
+
+def build(cli: ItemsCli) -> typer.Typer:
+    """Make the typer app from the commands of the tool."""
+    app = typer.Typer()
+    app.command()(cli.add)
+    app.command()(cli.list)
+    return app
+
+
+def main() -> None:
+    """Build the objects, then run the tool."""
+    build(ItemsCli(open_records()))()

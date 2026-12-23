@@ -1813,9 +1813,12 @@ func BuildEventReroute(id string, b EventReroute) HTTPRequest {
 	return HTTPRequest{Method: "POST", Path: "/v1/events/" + url.PathEscape(id) + "/reroute", Body: body}
 }
 
-// BuildConversationsListPath builds GET /v1/conversations?workspace=&channel=&cursor=&limit=.
-func BuildConversationsListPath(workspace, channel, operator, cursor string, limit int) string {
+// BuildConversationsListPath builds GET /v1/conversations?workspace=&channel=&cursor=&limit=&archived=.
+func BuildConversationsListPath(workspace, channel, operator, cursor string, limit int, archived bool) string {
 	kv := map[string]string{"workspace": workspace, "channel": channel, "operator": operator, "cursor": cursor}
+	if archived {
+		kv["archived"] = "true"
+	}
 	if limit > 0 {
 		kv["limit"] = strconv.Itoa(limit)
 	}
@@ -1828,7 +1831,7 @@ func BuildConversationGet(id string) HTTPRequest {
 }
 
 // BuildConversationCreate builds POST /v1/conversations.
-func BuildConversationCreate(workspace, title, originChannel, connector, room, operator string) HTTPRequest {
+func BuildConversationCreate(workspace, title, originChannel, connector, room, operator, model, effort string) HTTPRequest {
 	body := map[string]any{"workspace": workspace, "origin_channel": originChannel}
 	if title != "" {
 		body["title"] = title
@@ -1839,6 +1842,12 @@ func BuildConversationCreate(workspace, title, originChannel, connector, room, o
 	if operator != "" {
 		body["operator"] = operator
 	}
+	if model != "" {
+		body["model"] = model
+	}
+	if effort != "" {
+		body["effort"] = effort
+	}
 	return HTTPRequest{Method: "POST", Path: "/v1/conversations", Body: body}
 }
 
@@ -1848,18 +1857,39 @@ func BuildAgentConversationsPath(workspace, agent string) string {
 		url.PathEscape(agent) + "/conversations"
 }
 
+// ConversationPatch is the body of a thread change. A nil field is left
+// alone; a pointer to "" clears the title or the summary.
+type ConversationPatch struct {
+	Title    *string
+	Summary  *string
+	Revision int64
+	Pinned   *bool
+	Archived *bool
+	// Add and Remove name the people that the thread is shared with.
+	Add    []string
+	Remove []string
+}
+
 // BuildConversationPatch builds PATCH /v1/conversations/{id}.
-// A nil title or summary is left alone; a pointer to "" clears the field.
-func BuildConversationPatch(id string, title, summary *string, revision int64) HTTPRequest {
+func BuildConversationPatch(id string, p ConversationPatch) HTTPRequest {
 	body := map[string]any{}
-	if title != nil {
-		body["title"] = *title
+	if p.Title != nil {
+		body["title"] = *p.Title
 	}
-	if summary != nil {
-		body["summary"] = *summary
+	if p.Summary != nil {
+		body["summary"] = *p.Summary
 	}
-	if revision > 0 {
-		body["revision"] = revision
+	if p.Revision > 0 {
+		body["revision"] = p.Revision
+	}
+	if p.Pinned != nil {
+		body["pinned"] = *p.Pinned
+	}
+	if p.Archived != nil {
+		body["archived"] = *p.Archived
+	}
+	if len(p.Add)+len(p.Remove) > 0 {
+		body["people"] = map[string]any{"add": p.Add, "remove": p.Remove}
 	}
 	return HTTPRequest{Method: "PATCH", Path: "/v1/conversations/" + url.PathEscape(id), Body: body}
 }
@@ -1918,6 +1948,31 @@ func BuildConversationInterrupt(id string) HTTPRequest {
 // conversation stays; the process goes.
 func BuildConversationClose(id string) HTTPRequest {
 	return HTTPRequest{Method: "POST", Path: "/v1/conversations/" + url.PathEscape(id) + "/close"}
+}
+
+// BuildAgentDraft builds POST /v1/agent-drafts.
+func BuildAgentDraft(workspace, description string) HTTPRequest {
+	return HTTPRequest{Method: "POST", Path: "/v1/agent-drafts", Body: map[string]any{"workspace": workspace, "description": description}}
+}
+
+// BuildDraftGet builds GET /v1/drafts/{id}.
+func BuildDraftGet(id string) HTTPRequest {
+	return HTTPRequest{Method: "GET", Path: "/v1/drafts/" + url.PathEscape(id)}
+}
+
+// BuildJobDraft builds POST /v1/conversations/{id}/job-draft.
+func BuildJobDraft(conversation, cadence string) HTTPRequest {
+	return HTTPRequest{Method: "POST", Path: "/v1/conversations/" + url.PathEscape(conversation) + "/job-draft", Body: map[string]any{"cadence": cadence}}
+}
+
+// BuildDraftAccept builds POST /v1/agent-drafts/{id}/accept or
+// /v1/job-drafts/{id}/accept. A nil proposal keeps the stored one.
+func BuildDraftAccept(kind, id string, proposal any) HTTPRequest {
+	body := map[string]any{}
+	if proposal != nil {
+		body["proposal"] = proposal
+	}
+	return HTTPRequest{Method: "POST", Path: "/v1/" + kind + "-drafts/" + url.PathEscape(id) + "/accept", Body: body}
 }
 
 // BuildConversationPermission builds POST /v1/conversations/{id}/permissions/{pid}.
@@ -2156,6 +2211,8 @@ type MobilePair struct {
 	Person string
 	TTL    string // Go duration, for example 10m
 	Uses   int
+	// Confirm is for a caller that asked the user first.
+	Confirm bool
 }
 
 // BuildMobilePair builds POST /v1/mobile/pairings.
@@ -2173,12 +2230,46 @@ func BuildMobilePair(p MobilePair) HTTPRequest {
 	if p.Uses != 0 {
 		body["uses"] = p.Uses
 	}
-	return HTTPRequest{Method: "POST", Path: "/v1/mobile/pairings", Body: body}
+	return HTTPRequest{Method: "POST", Path: withQuery("/v1/mobile/pairings", confirmQ(p.Confirm)), Body: body}
 }
 
 // BuildMobilePairCancel builds DELETE /v1/mobile/pairings/{id}.
 func BuildMobilePairCancel(id string) HTTPRequest {
 	return HTTPRequest{Method: "DELETE", Path: "/v1/mobile/pairings/" + url.PathEscape(id)}
+}
+
+// MobileApprove is what an admin chooses for a waiting device. Confirm is for
+// a caller that asked the user first.
+type MobileApprove struct {
+	Person  string
+	Scope   string
+	Name    string
+	Confirm bool
+}
+
+// BuildMobilePending builds GET /v1/mobile/pairings/pending.
+func BuildMobilePending() HTTPRequest {
+	return HTTPRequest{Method: "GET", Path: "/v1/mobile/pairings/pending"}
+}
+
+// BuildMobileApprove builds POST /v1/mobile/pairings/pending/{id}/approve.
+func BuildMobileApprove(id string, a MobileApprove) HTTPRequest {
+	body := map[string]any{}
+	if a.Person != "" {
+		body["person"] = a.Person
+	}
+	if a.Scope != "" {
+		body["scope"] = a.Scope
+	}
+	if a.Name != "" {
+		body["name"] = a.Name
+	}
+	return HTTPRequest{Method: "POST", Path: withQuery("/v1/mobile/pairings/pending/"+url.PathEscape(id)+"/approve", confirmQ(a.Confirm)), Body: body}
+}
+
+// BuildMobileDeny builds POST /v1/mobile/pairings/pending/{id}/deny.
+func BuildMobileDeny(id string) HTTPRequest {
+	return HTTPRequest{Method: "POST", Path: "/v1/mobile/pairings/pending/" + url.PathEscape(id) + "/deny"}
 }
 
 // BuildMachinesPath builds GET /v1/machines.
@@ -2404,7 +2495,7 @@ func BuildToolEnvRemove(name, key string) HTTPRequest {
 func BuildMobileClientsPath() string { return "/v1/mobile/clients" }
 
 // BuildMobileUpdate builds PATCH /v1/mobile/clients/{id}. A nil field stays.
-func BuildMobileUpdate(id string, name, scope, person *string) HTTPRequest {
+func BuildMobileUpdate(id string, name, scope, person *string, confirm bool) HTTPRequest {
 	body := map[string]any{}
 	if name != nil {
 		body["name"] = *name
@@ -2415,7 +2506,7 @@ func BuildMobileUpdate(id string, name, scope, person *string) HTTPRequest {
 	if person != nil {
 		body["person"] = *person
 	}
-	return HTTPRequest{Method: "PATCH", Path: "/v1/mobile/clients/" + url.PathEscape(id), Body: body}
+	return HTTPRequest{Method: "PATCH", Path: withQuery("/v1/mobile/clients/"+url.PathEscape(id), confirmQ(confirm)), Body: body}
 }
 
 // BuildMobileRemove builds DELETE /v1/mobile/clients/{id}.

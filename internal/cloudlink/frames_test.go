@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -80,6 +81,12 @@ func TestContractFixtures(t *testing.T) {
 	if silentAlert.V != ContractV || silentAlert.Type != "alert" || !silentAlert.Silent || silentAlert.MessageID == "" ||
 		len(silentAlert.Clients) != 1 || silentAlert.Summary == "" {
 		t.Errorf("silent alert = %+v", silentAlert)
+	}
+	var actionAlert Alert
+	mustDecodeStrict(t, dir, "alert-actions.v1.json", &actionAlert)
+	if actionAlert.Kind != "approval" || !slices.Equal(actionAlert.Actions, []string{ActionApprove, ActionDeny}) ||
+		len(actionAlert.Clients) != 1 || actionAlert.ApprovalID == "" || actionAlert.Badge == nil || *actionAlert.Badge != 3 {
+		t.Errorf("alert with actions = %+v", actionAlert)
 	}
 	var claimReq ClaimMintRequest
 	mustDecodeStrict(t, dir, "claim-mint-request.v1.json", &claimReq)

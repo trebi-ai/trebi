@@ -178,8 +178,25 @@ func AppDir(id string) string { return filepath.Join(AppsDir(), id) }
 // AppDataDir holds the data of one app. It stays across versions.
 func AppDataDir(id string) string { return filepath.Join(AppDir(id), "data") }
 
+// AppChatDir is the empty working folder of the chat of one app.
+func AppChatDir(id string) string { return filepath.Join(AppDir(id), "chat") }
+
+// AppPointsDir holds the restore points of one app. Its service cannot write there.
+func AppPointsDir(id string) string { return filepath.Join(AppDir(id), "points") }
+
+// AppDesignDir holds the icon files of one look of an app.
+func AppDesignDir(id, hash string) string { return filepath.Join(AppDir(id), "design", hash) }
+
 // AppVersionDir is the install folder of version n of one app.
 func AppVersionDir(id string, n int) string { return filepath.Join(AppDir(id), "v"+strconv.Itoa(n)) }
+
+// AppRenderDir holds the screenshots of version n of one app.
+func AppRenderDir(id string, n int) string {
+	return filepath.Join(AppDir(id), "renders", "v"+strconv.Itoa(n))
+}
+
+// AppRenderStagingDir holds the screenshots of one save of an app.
+func AppRenderStagingDir(name string) string { return AppStagingDir(name + ".render") }
 
 // AppTrashDir holds an install folder that a new install replaces, until that install ends.
 func AppTrashDir(id string) string { return filepath.Join(AppDir(id), ".trash") }
@@ -196,6 +213,12 @@ func AppTmpDir(id string) string { return filepath.Join(AppDir(id), "tmp") }
 // AppLogPath is the stream log of the service of one app.
 func AppLogPath(id string) string { return filepath.Join(AppDir(id), "logs", "service.jsonl") }
 
+// AppTrebiLogPath is the log of what Trebi does for one app.
+func AppTrebiLogPath(id string) string { return filepath.Join(AppDir(id), "logs", "trebi.jsonl") }
+
+// AppPageLogPath is the log of the pages of one app.
+func AppPageLogPath(id string) string { return filepath.Join(AppDir(id), "logs", "page.jsonl") }
+
 // AppProcessPath records the process group of the last started service of one app.
 func AppProcessPath(id string) string { return filepath.Join(AppDir(id), "process.json") }
 
@@ -209,6 +232,10 @@ func UVPythonDir() string { return filepath.Join(Base(), "uv", "python") }
 // It is next to the folders of uv, and not under apps: the start of the
 // daemon removes each folder there that has no apps row.
 func AppsCacheDir() string { return filepath.Join(Base(), "uv", "tools") }
+
+// DenoDir is the one DENO_DIR of all apps: their modules and esbuild. Only
+// Trebi uses it.
+func DenoDir() string { return filepath.Join(Base(), "deno") }
 
 // UploadsDir holds the images that a person adds to a message, one folder
 // per workspace.

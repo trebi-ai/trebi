@@ -2,6 +2,7 @@ package relay
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -18,6 +20,7 @@ import (
 	"github.com/flynn/noise"
 	"github.com/hashicorp/yamux"
 	"github.com/trebi-ai/trebi/internal/mobile"
+	"golang.org/x/crypto/blake2s"
 	"golang.org/x/crypto/curve25519"
 )
 
@@ -232,7 +235,7 @@ func buildHandshake(t *testing.T) (handshakeVector, vectorCiphers) {
 	is, ie, rs, re := fixedKey(0x00), fixedKey(0x40), fixedKey(0x20), fixedKey(0x60)
 	psk := seq(0x80)
 	hello := `{"v":1,"client_id":"01JA2B3C4D5E6F7G8H9J0K1CLT","offer":"01JA2B3C4D5E6F7G8H9J0K1OFR","name":"Studio iPad","platform":"ios","app_version":"1.0.0"}`
-	welcome := `{"v":1,"machine":"Studio Mac","daemon_version":"0.40.0","scope":"full","client_psk":"oKGio6SlpqeoqaqrrK2ur7CxsrO0tba3uLm6u7y9vr8="}`
+	welcome := `{"v":1,"machine":"Studio Mac","daemon_version":"0.40.0","min_app_version":"1.0.0","scope":"full","client_psk":"oKGio6SlpqeoqaqrrK2ur7CxsrO0tba3uLm6u7y9vr8="}`
 
 	ini, err := noise.NewHandshakeState(HandshakeConfig(true, deviceID, is, rs.Public, psk, &ie))
 	if err != nil {
@@ -546,5 +549,155 @@ func writeOrCheck(t *testing.T, name string, v any) {
 	}
 	if !bytes.Equal(raw, want) {
 		t.Fatalf("%s drifts from the Go code; run with -update and re-vendor", name)
+	}
+}
+
+func TestAppsFixture(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile(filepath.Join(contractDir, "apps.v1.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var f struct {
+		Prefix     string `json:"prefix"`
+		PhonePaths []struct {
+			Phone  string `json:"phone"`
+			Stream string `json:"stream"`
+		} `json:"phone_paths"`
+	}
+	if err := json.Unmarshal(raw, &f); err != nil {
+		t.Fatal(err)
+	}
+	if f.Prefix != "/_relay/apps/" || len(f.PhonePaths) == 0 {
+		t.Fatalf("fixture: %+v", f)
+	}
+	for _, c := range f.PhonePaths {
+		_, rest, _ := strings.Cut(strings.TrimPrefix(c.Phone, "/m/"), "/")
+		want := "/" + rest
+		if app, ok := strings.CutPrefix(rest, "apps/"); ok {
+			want = f.Prefix + app
+		}
+		if c.Stream != want {
+			t.Errorf("%s maps to %s, want %s", c.Phone, c.Stream, want)
+		}
+	}
+}
+
+type pairVector struct {
+	Protocol               string       `json:"protocol"`
+	MarkerHex              string       `json:"marker_hex"`
+	PrologueHex            string       `json:"prologue_hex"`
+	InitiatorStaticPrivate string       `json:"initiator_static_private_hex"`
+	InitiatorEphemeral     string       `json:"initiator_ephemeral_private_hex"`
+	ResponderStaticPrivate string       `json:"responder_static_private_hex"`
+	ResponderStaticPublic  string       `json:"responder_static_public_hex"`
+	ResponderEphemeral     string       `json:"responder_ephemeral_private_hex"`
+	Message1               string       `json:"message1_hex"`
+	Message2Payload        string       `json:"message2_payload"`
+	Message2               string       `json:"message2_hex"`
+	Message3Payload        string       `json:"message3_payload"`
+	Message3               string       `json:"message3_hex"`
+	HandshakeHash          string       `json:"handshake_hash_hex"`
+	Nonce                  string       `json:"nonce_hex"`
+	Words                  [3]string    `json:"words"`
+	Records                []pairRecord `json:"records"`
+}
+
+// pairRecord is one daemon record. Each case starts at nonce 0 after the
+// records that "after" names.
+type pairRecord struct {
+	Name       string `json:"name"`
+	After      string `json:"after,omitempty"`
+	Plaintext  string `json:"plaintext"`
+	Ciphertext string `json:"ciphertext_hex"`
+}
+
+func TestPairVectors(t *testing.T) {
+	t.Parallel()
+	ik, ie, rk, re := fixedKey(0x00), fixedKey(0x40), fixedKey(0x20), fixedKey(0x60)
+	ih, err := noise.NewHandshakeState(PairConfig(true, ik, &ie))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rh, err := noise.NewHandshakeState(PairConfig(false, rk, &re))
+	if err != nil {
+		t.Fatal(err)
+	}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	nonce := bytes.Repeat([]byte{0x5a}, pairNonceLen)
+	commit := blake2s.Sum256(nonce)
+	p2, _ := json.Marshal(PairCommit{V: PairV, Commit: base64.StdEncoding.EncodeToString(commit[:])})
+	p3, _ := json.Marshal(PairHello{V: PairV, Name: "Kitchen phone", Platform: "ios", AppVersion: "1.0.0",
+		Nonce: base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0xa5}, pairNonceLen))})
+	m1, _, _, err := ih.WriteMessage(nil, nil)
+	must(err)
+	_, _, _, err = rh.ReadMessage(nil, m1)
+	must(err)
+	m2, _, _, err := rh.WriteMessage(nil, p2)
+	must(err)
+	_, _, _, err = ih.ReadMessage(nil, m2)
+	must(err)
+	m3, _, _, err := ih.WriteMessage(nil, p3)
+	must(err)
+	_, _, send, err := rh.ReadMessage(nil, m3)
+	must(err)
+
+	h := hex.EncodeToString
+	v := pairVector{
+		Protocol: "Noise_XX_25519_ChaChaPoly_BLAKE2s", MarkerHex: h([]byte{0, 0, PairV}), PrologueHex: h([]byte(PairProtocol)),
+		InitiatorStaticPrivate: h(ik.Private), InitiatorEphemeral: h(ie.Private),
+		ResponderStaticPrivate: h(rk.Private), ResponderStaticPublic: h(rk.Public), ResponderEphemeral: h(re.Private),
+		Message1: h(m1), Message2Payload: string(p2), Message2: h(m2), Message3Payload: string(p3), Message3: h(m3),
+		HandshakeHash: h(rh.ChannelBinding()), Nonce: h(nonce), Words: SASWords(append(rh.ChannelBinding(), nonce...)),
+	}
+	cred := PairCredentials{Type: "credentials", ClientID: "01JB8PAIR0000000000000CLNT", PSK: base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{9}, 32)),
+		Machine: "Studio", Scope: "full", Person: "Fritz", DaemonKey: base64.StdEncoding.EncodeToString(rk.Public), API: "https://api.trebi.ai"}
+	linked := cred
+	linked.DeviceID = testDevice
+	key := send.UnsafeKey()
+	seal := func(name, after string, n uint64, rec any) {
+		t.Helper()
+		cs := noise.UnsafeNewCipherState(CipherSuite, key, n)
+		plain, err := json.Marshal(rec)
+		must(err)
+		msg, err := SealControl(cs, rec)
+		must(err)
+		v.Records = append(v.Records, pairRecord{Name: name, After: after, Plaintext: string(plain), Ciphertext: h(msg)})
+	}
+	seal("pair_wait", "", 0, PairWait{Type: "pair_wait", Nonce: base64.StdEncoding.EncodeToString(nonce)})
+	seal("pair_ok", "pair_wait", 1, Control{Type: "pair_ok"})
+	seal("credentials_no_link", "pair_ok", 2, cred)
+	seal("credentials_linked", "pair_ok", 2, linked)
+	for _, code := range []string{codePairDenied, codePairExpired, codePairRefused} {
+		seal(code, "pair_wait", 1, Control{Type: "error", Code: code})
+	}
+	writeOrCheck(t, "pair.v2.json", v)
+}
+
+// TestSASWordsVector checks the words of the published inputs.
+func TestSASWordsVector(t *testing.T) {
+	t.Parallel()
+	var doc struct {
+		Vectors []struct {
+			Input string    `json:"input_hex"`
+			Words [3]string `json:"words"`
+		} `json:"vectors"`
+	}
+	if err := json.Unmarshal(sasWordsJSON, &doc); err != nil || len(doc.Vectors) != 3 {
+		t.Fatalf("vectors = %d %v", len(doc.Vectors), err)
+	}
+	for _, v := range doc.Vectors {
+		in, err := hex.DecodeString(v.Input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := SASWords(in); got != v.Words {
+			t.Errorf("%s = %v, want %v", v.Input, got, v.Words)
+		}
 	}
 }

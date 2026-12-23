@@ -191,13 +191,13 @@ func reportUnchanged(rows map[int]Row, spec string) bool {
 	return ok && old.Spec == spec
 }
 
-const scheduleCols = `workspace_id, job_id, COALESCE((SELECT ji.name FROM job_index ji WHERE ji.id = schedules.job_id), ''), idx, spec, timezone, catch_up, next_due_at, last_fired_at, artifact_id, dataset`
+const scheduleCols = `workspace_id, job_id, COALESCE((SELECT ji.name FROM job_index ji WHERE ji.id = schedules.job_id), ''), idx, spec, timezone, catch_up, next_due_at, last_fired_at, artifact_id, dataset, app_schedule`
 
 func scanSchedule(rows *sql.Rows) (Row, error) {
 	var r Row
 	var next, last sql.NullString
 	var catch int
-	if err := rows.Scan(&r.WorkspaceID, &r.JobID, &r.JobName, &r.Idx, &r.Spec, &r.Timezone, &catch, &next, &last, &r.ArtifactID, &r.Dataset); err != nil {
+	if err := rows.Scan(&r.WorkspaceID, &r.JobID, &r.JobName, &r.Idx, &r.Spec, &r.Timezone, &catch, &next, &last, &r.ArtifactID, &r.Dataset, &r.AppSchedule); err != nil {
 		return Row{}, err
 	}
 	r.CatchUp = catch == 1
@@ -329,6 +329,7 @@ type Row struct {
 	LastFiredAt string
 	ArtifactID  string // an artifact row; JobID is the artifact id
 	Dataset     string // set: the refresh of this dataset; empty: the send schedule
+	AppSchedule string // set: the schedule of this name of an app
 }
 
 // MarkFired updates last_fired_at and next_due_at after a fire.
@@ -615,9 +616,82 @@ func (s *Service) SetDatasets(ctx context.Context, workspaceID, artifactID strin
 				return err
 			}
 		}
-		_, err = tx.Exec(`DELETE FROM schedules WHERE workspace_id=? AND job_id=? AND idx > ?`, workspaceID, artifactID, len(names))
+		_, err = tx.Exec(`DELETE FROM schedules WHERE workspace_id=? AND job_id=? AND idx > ? AND app_schedule = ''`, workspaceID, artifactID, len(names))
 		return err
 	})
+}
+
+// AppSchedule is one schedule of an app.
+type AppSchedule struct{ Name, Spec, TimeZone string }
+
+// appIdx starts the indexes of the app rows, above those of the datasets.
+const appIdx = 1000
+
+// SetAppSchedules makes the rows of the schedules of an app. A schedule that
+// does not change keeps its due time. A schedule that specs does not have
+// loses its row.
+func (s *Service) SetAppSchedules(ctx context.Context, workspaceID, artifactID string, specs []AppSchedule) error {
+	for _, sc := range specs {
+		if err := ParseSpec(sc.Spec); err != nil {
+			return fmt.Errorf("schedule %s: %w", sc.Name, err)
+		}
+	}
+	now := time.Now().UTC()
+	return s.st.WithTx(ctx, func(tx *sql.Tx) error {
+		rows, err := loadRows(tx, workspaceID, artifactID)
+		if err != nil {
+			return err
+		}
+		old := map[string]Row{}
+		for _, r := range rows {
+			if r.AppSchedule != "" {
+				old[r.AppSchedule] = r
+			}
+		}
+		if _, err := tx.Exec(`DELETE FROM schedules WHERE workspace_id=? AND job_id=? AND app_schedule <> ''`, workspaceID, artifactID); err != nil {
+			return err
+		}
+		for i, sc := range specs {
+			var next, last *string
+			if r, ok := old[sc.Name]; ok && r.Spec == sc.Spec && r.Timezone == sc.TimeZone {
+				next, last = &r.NextDueAt, nonEmpty(r.LastFiredAt)
+			} else if t := s.due(sc.Spec, now, sc.TimeZone); !t.IsZero() {
+				v := t.Format(time.RFC3339)
+				next = &v
+			}
+			if _, err := tx.Exec(`INSERT INTO schedules (workspace_id, job_id, idx, spec, timezone, catch_up, next_due_at,
+  last_fired_at, updated_at, artifact_id, app_schedule) VALUES (?,?,?,?,?,0,?,?,?,?,?)`,
+				workspaceID, artifactID, appIdx+i, sc.Spec, sc.TimeZone, next, last, now.Format(time.RFC3339), artifactID, sc.Name); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// AppScheduleRows returns the rows of the schedules of an app.
+func (s *Service) AppScheduleRows(ctx context.Context, artifactID string) ([]Row, error) {
+	rows, err := s.st.DB().QueryContext(ctx, `SELECT `+scheduleCols+` FROM schedules WHERE artifact_id=? AND app_schedule <> ''`, artifactID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Row
+	for rows.Next() {
+		r, err := scanSchedule(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func nonEmpty(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
 }
 
 // zone resolves the stored zone of a row. An empty zone follows the default.

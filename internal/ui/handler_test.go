@@ -35,6 +35,7 @@ func TestHandler(t *testing.T) {
 		{name: "content link is delegated", method: "GET", path: "/a/x/index.html", wantCode: 200, wantBody: "api", wantAPI: true},
 		{name: "host page is delegated", method: "GET", path: "/h/tok/", wantCode: 200, wantBody: "api", wantAPI: true},
 		{name: "elements is delegated", method: "GET", path: "/_t/9/x.js", wantCode: 200, wantBody: "api", wantAPI: true},
+		{name: "relay apps are delegated", method: "GET", path: "/_relay/apps/x/", wantCode: 200, wantBody: "api", wantAPI: true},
 		{name: "healthz is delegated", method: "GET", path: "/healthz", wantCode: 200, wantBody: "api", wantAPI: true},
 		{name: "login return is delegated", method: "GET", path: "/login/done", wantCode: 200, wantBody: "api", wantAPI: true},
 		{name: "asset rejects POST", method: "POST", path: "/jobs", wantCode: 405},

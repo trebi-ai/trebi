@@ -294,6 +294,8 @@ type ListOpts struct {
 	JobID     string
 	Workspace string
 	Source    string
+	ID        string
+	Person    string // only the requests whose inbox item names this person
 	After     string // the id cursor: rows older than this id
 	Limit     int
 }
@@ -308,12 +310,17 @@ func (s *Service) List(ctx context.Context, o ListOpts) ([]Request, string, erro
 	var args []any
 	for _, f := range []struct{ col, v string }{
 		{"status", string(o.Status)}, {"run_id", o.RunID}, {"job_id", o.JobID}, {"workspace_id", o.Workspace},
-		{"source", o.Source},
+		{"source", o.Source}, {"id", o.ID},
 	} {
 		if f.v != "" {
 			where = append(where, f.col+"=?")
 			args = append(args, f.v)
 		}
+	}
+	if o.Person != "" {
+		where = append(where, `id IN (SELECT i.request_id FROM inbox_items i
+			JOIN inbox_people p ON p.inbox_id = i.id WHERE LOWER(p.person) = LOWER(?))`)
+		args = append(args, o.Person)
 	}
 	if o.After != "" {
 		where = append(where, "id<?")

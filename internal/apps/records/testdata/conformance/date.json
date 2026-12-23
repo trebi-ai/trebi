@@ -1,0 +1,9 @@
+{
+  "field": {"type": "date"},
+  "cases": [
+    {"name": "date", "in": "2026-12-20", "stored": "2026-12-20"},
+    {"name": "not real", "in": "2026-02-30", "error": "must be a date, such as 2026-12-20"},
+    {"name": "form", "in": "20/12/2026", "error": "must be a date, such as 2026-12-20"},
+    {"name": "empty", "in": "", "error": "must be a date, such as 2026-12-20"}
+  ]
+}

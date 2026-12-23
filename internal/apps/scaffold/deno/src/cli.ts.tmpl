@@ -1,0 +1,51 @@
+// The tool of the app: add and list the items.
+import process from "node:process";
+import { parseArgs } from "node:util";
+import { JsonLog, openRecords, type RecordItem, type Records } from "@trebi/app";
+
+/** The commands of the tool. */
+export class ItemsCli {
+  constructor(
+    private readonly records: Records,
+    private readonly print: (line: string) => void = (line) => process.stdout.write(line + "\n"),
+  ) {}
+
+  run(args: string[]): void {
+    const { values, positionals } = parseArgs({
+      args,
+      allowPositionals: true,
+      options: { json: { type: "boolean" } },
+    });
+    const [command, name, ...rest] = positionals;
+    if (command === "add" && name !== undefined && rest.length === 0) {
+      this.add(name, values.json === true);
+    } else if (command === "list" && name === undefined) {
+      this.list(values.json === true);
+    } else {
+      throw new Error("usage: add <name> [--json] | list [--json]");
+    }
+  }
+
+  private add(name: string, json: boolean): void {
+    const item = this.records.add("item", { name });
+    if (json) return this.print(JSON.stringify(item));
+    new JsonLog({ write: this.print }).activity(`Added ${item.title}`);
+    this.print(this.line(item));
+  }
+
+  private list(json: boolean): void {
+    const { items } = this.records.list("item", { sort: ["created_at"] });
+    if (json) return this.print(JSON.stringify(items));
+    for (const item of items) this.print(this.line(item));
+  }
+
+  private line(item: RecordItem): string {
+    return `${item.created_at}  ${item.id}  ${item.title}`;
+  }
+}
+
+function main(): void {
+  new ItemsCli(openRecords()).run(process.argv.slice(2));
+}
+
+if (import.meta.main) main();

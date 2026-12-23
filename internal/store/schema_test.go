@@ -1824,10 +1824,10 @@ func TestMigration119(t *testing.T) {
 	}
 }
 
-// TestMigration120 proves the rows of a step run: the table and its key are
+// TestMigration129 proves the rows of a step run: the table and its key are
 // there, an old run has the default role and no parent, and a row takes the
 // step columns.
-func TestMigration120(t *testing.T) {
+func TestMigration129(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "trebi.db")
 	d, err := sql.Open("sqlite", path)
@@ -1841,7 +1841,7 @@ func TestMigration120(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i, step := range migrations() {
-		if baseVersion+1+i >= 120 {
+		if baseVersion+1+i >= 129 {
 			break
 		}
 		if err := applyStep(d, baseVersion+1+i, step); err != nil {
@@ -1899,5 +1899,19 @@ func TestMigration120(t *testing.T) {
 	if err := s.DB().QueryRow(`SELECT end_reason, exit_code, error, retry_at FROM run_steps WHERE run_id = 'run_1' AND step_id = 'build'`).
 		Scan(&end, &exit, &errText, &retry); err != nil || end != "exit" || exit != 3 || errText != "" || retry.Valid {
 		t.Fatalf("the step row: end %q exit %d error %q retry %v (err %v)", end, exit, errText, retry, err)
+	}
+}
+
+// TestAppDesignMigration proves the table of the look that a person sets.
+func TestAppDesignMigration(t *testing.T) {
+	t.Parallel()
+	golden, err := os.ReadFile(goldenPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"CREATE TABLE app_design ( artifact_id TEXT PRIMARY KEY REFERENCES artifacts(id) ON DELETE CASCADE, color TEXT, icon TEXT"} {
+		if !strings.Contains(string(golden), want) {
+			t.Errorf("no %q in the golden schema", want)
+		}
 	}
 }

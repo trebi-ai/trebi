@@ -73,6 +73,7 @@ func TestRemoteGateMobile(t *testing.T) {
 		"POST /v1/mobile/pairings", "PATCH /v1/config", "POST /v1/jobs", "GET /v1/jobs", "GET /v1/events",
 		"POST /v1/state/{owner}/{collection}/query", "POST /v1/workspaces/{id}/move", "POST /v1/workspaces/{id}/move-check",
 		"POST /v1/workspaces/{id}/move-fix", "POST /v1/mcp/clients/{client}/add",
+		"POST /v1/artifacts/{id}/versions/{n}/link",
 	} {
 		mux.HandleFunc(p, ok)
 	}
@@ -96,6 +97,7 @@ func TestRemoteGateMobile(t *testing.T) {
 		{"read events follow", phone("read"), "GET", "/v1/events?after=01A&follow=1", "", 204, ""},
 		{"read post", phone("read"), "POST", "/v1/jobs", "{}", 403, "remote_read_only"},
 		{"read state query", phone("read"), "POST", "/v1/state/a/b/query", "{}", 403, "remote_read_only"},
+		{"read content link", phone("read"), "POST", "/v1/artifacts/a/versions/1/link", "{}", 204, ""},
 		{"shutdown", phone("full"), "POST", "/v1/system/shutdown", "", 403, "remote_denied"},
 		{"link", phone("full"), "POST", "/v1/cloud/link", "", 403, "remote_denied"},
 		{"unlink", phone("full"), "DELETE", "/v1/cloud/link", "", 403, "remote_denied"},
@@ -109,6 +111,7 @@ func TestRemoteGateMobile(t *testing.T) {
 		{"move check", phone("full"), "POST", "/v1/workspaces/ws1/move-check", `{"machine":"Studio"}`, 403, "remote_denied"},
 		{"move fix", phone("full"), "POST", "/v1/workspaces/ws1/move-fix?confirm=1", `{"machine":"Studio"}`, 403, "remote_denied"},
 		{"add to app", phone("full"), "POST", "/v1/mcp/clients/claude-desktop/add", "{}", 403, "remote_denied"},
+		{"config escaped key", phone("full"), "PATCH", "/v1/config", `{"set":{"cloud.mo\u0062ile":"false"}}`, 403, "remote_denied"},
 		{"remote config mobile", &tools.Actor{Kind: tools.ActorRemote, Scopes: []string{"mcp:read", "mcp:write"}}, "PATCH", "/v1/config", `{"set":{"cloud.mobile":"false"}}`, 403, "remote_denied"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

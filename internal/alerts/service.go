@@ -85,6 +85,14 @@ const (
 	// KindAppApproval is an app that waits for the user to allow what a
 	// version asks for: a service, the private network, a secret, or more.
 	KindAppApproval Kind = "app_approval"
+	// KindAppScheduleFailed is a schedule of an app that failed several times in a row.
+	KindAppScheduleFailed Kind = "app_schedule_failed"
+	// KindAppGuest is an unknown network login that opened an app.
+	KindAppGuest Kind = "app_guest"
+	// KindAppNotice is a message from an app to a person.
+	KindAppNotice Kind = "app_notice"
+	// KindAppErrors is an app that has many errors in a short time.
+	KindAppErrors Kind = "app_errors"
 	// KindEmailHeld is a reply to an agent thread that waits for the user.
 	KindEmailHeld Kind = "email_held"
 	// KindSendHeld is a send to a person outside the contacts that waits for
@@ -125,6 +133,8 @@ const (
 	// KindQuestion is a question that a job or an agent asked a person in a
 	// chat. An answer, a close, or an expiry closes it.
 	KindQuestion Kind = "question"
+	// KindPhonePair is a device that waits for an admin to pair it.
+	KindPhonePair Kind = "phone_pair"
 	// KindDoctor is a setup check item. The doctor sync writes it, so it has
 	// no registry row and Raise refuses it.
 	KindDoctor Kind = "doctor"
@@ -163,14 +173,16 @@ const (
 const (
 	ActionOpenSession = "open_session"
 	ActionViewRun     = "view_run"
-	ActionRetry       = "retry"
-	ActionReAuth      = "re_auth"
-	ActionFix         = "fix"
-	ActionReview      = "review"
-	ActionViewOutbox  = "view_outbox"
-	ActionLogIn       = "log_in"
-	ActionUpdate      = "update"
-	ActionStopRun     = "stop_run"
+	// ActionOpen opens a page of an app at its address.
+	ActionOpen       = "open"
+	ActionRetry      = "retry"
+	ActionReAuth     = "re_auth"
+	ActionFix        = "fix"
+	ActionReview     = "review"
+	ActionViewOutbox = "view_outbox"
+	ActionLogIn      = "log_in"
+	ActionUpdate     = "update"
+	ActionStopRun    = "stop_run"
 	// ActionResume is a POST route that ends a pause now.
 	ActionResume = "resume"
 	// ActionHold is a POST route that keeps the jobs of a harness on it.
@@ -338,9 +350,11 @@ type PeopleSource interface {
 	PlacePeople(ctx context.Context, ws string, p audience.Place, conversation string) ([]string, error)
 }
 
-// Devices lists the phones of a person. mobile.Service implements it.
+// Devices lists the phones of a person, and the devices that ask to pair.
+// mobile.Service implements it.
 type Devices interface {
 	ForPerson(ctx context.Context, name string) ([]mobile.Client, error)
+	Pending(ctx context.Context) ([]mobile.PendingPair, error)
 }
 
 // Options configures the consumer and notifier.
@@ -1131,6 +1145,19 @@ func kindSpecs() map[Kind]KindSpec { //nolint:funlen // static §7 table
 		KindAppApproval: {
 			Kind: KindAppApproval, Severity: SeverityAttention, InboxKind: InboxApproval,
 		},
+		KindAppScheduleFailed: {
+			Kind: KindAppScheduleFailed, Severity: SeverityError, InboxKind: InboxFailure,
+			Cooldown: 24 * time.Hour, DismissCooldown: true,
+		},
+		KindAppGuest: {
+			Kind: KindAppGuest, Severity: SeverityAttention, InboxKind: InboxApproval,
+		},
+		KindAppNotice: {
+			Kind: KindAppNotice, Severity: SeverityAttention, InboxKind: InboxEscalation,
+		},
+		KindAppErrors: {
+			Kind: KindAppErrors, Severity: SeverityError, InboxKind: InboxFailure,
+		},
 		KindEmailHeld: {
 			Kind: KindEmailHeld, Severity: SeverityAttention, InboxKind: InboxApproval,
 		},
@@ -1175,6 +1202,9 @@ func kindSpecs() map[Kind]KindSpec { //nolint:funlen // static §7 table
 		},
 		KindToolNeeded: {
 			Kind: KindToolNeeded, Severity: SeverityAttention, InboxKind: InboxApproval,
+		},
+		KindPhonePair: {
+			Kind: KindPhonePair, Severity: SeverityAttention, InboxKind: InboxApproval,
 		},
 		KindToolChanged: {
 			Kind: KindToolChanged, Severity: SeverityAttention, InboxKind: InboxHealth, DismissCooldown: true,
@@ -1358,6 +1388,8 @@ func (o RaiseOpts) defaultTitle() string { //nolint:gocyclo,cyclop,funlen // one
 		return "An artifact wants to use a connection"
 	case KindAppApproval:
 		return "An app waits for you"
+	case KindAppScheduleFailed:
+		return "A schedule of an app fails"
 	case KindEmailHeld:
 		return "A reply waits for you"
 	case KindSendHeld:
@@ -1396,6 +1428,8 @@ func (o RaiseOpts) defaultTitle() string { //nolint:gocyclo,cyclop,funlen // one
 		return cmp.Or(toolOfChange(o.Subject).tool, "A tool") + " changed on this machine"
 	case KindQuestion:
 		return who + " asks a question"
+	case KindPhonePair:
+		return "A phone asks to pair"
 	}
 	return string(o.Kind)
 }
@@ -1462,6 +1496,9 @@ func (o RaiseOpts) defaultActions(id string) []InboxAction {
 		return artifactAccessActions(strings.TrimSuffix(strings.TrimPrefix(o.Subject, "artifact/"), "/access"))
 	case KindAppApproval:
 		return AppApprovalActions(strings.TrimSuffix(strings.TrimPrefix(o.Subject, "app/"), "/approval"), false)
+	case KindAppScheduleFailed:
+		id, _, _ := strings.Cut(strings.TrimPrefix(o.Subject, "app/"), "/")
+		return []InboxAction{{Kind: ActionReview, Route: "/apps/" + url.PathEscape(id), Label: "Open the app"}}
 	case KindEmailHeld:
 		return emailHeldActions(strings.TrimPrefix(o.Subject, "email/held/"))
 	case KindSendHeld:

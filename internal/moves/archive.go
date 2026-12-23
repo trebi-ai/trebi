@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/trebi-ai/trebi/internal/apps/records"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/state"
@@ -108,6 +109,8 @@ var tables = []tableSpec{ //nolint:gochecknoglobals // read-only table list; the
 	{name: "conversation_messages", where: inConvs},
 	{name: "conversation_events", where: inConvs},
 	{name: "conversation_channels", where: inConvs},
+	{name: "conversation_marks", where: inConvs},
+	{name: "conversation_people", where: inConvs},
 	{name: "channel_pointers", where: byWS},
 	{name: "assistant_sessions", where: byWS, clear: map[string]any{
 		"status": "closed", "vendor_id": "", "actor_token_hash": "", "visor_session_id": nil, "visor_seq": 0,
@@ -144,12 +147,18 @@ var tables = []tableSpec{ //nolint:gochecknoglobals // read-only table list; the
 	{name: "artifact_access", where: inArtifact},
 	{name: "app_agents", where: inArtifact},
 	{name: "app_approvals", where: inArtifact},
+	{name: "app_design", where: inArtifact},
+	// The cursors move with the records, so the target does not send old events again.
+	{name: "app_feed_cursors", where: inArtifact},
+	// The cursor of the reminders moves, so the rows move too: a sent one stays sent, and a pending one stays.
+	{name: "app_reminders", where: inArtifact},
 	// An app moves with the workspace. Its install is made again on the target, so the install fields start empty.
 	{name: "apps", where: inArtifact, clear: map[string]any{"installed_version": 0, "installed_rev": 0, "install_error": ""}},
 	{name: "app_activity", where: inArtifact},
 	{name: "artifact_records", where: inArtifact},
 	{name: "artifact_comments", where: inArtifact},
 	{name: "artifact_ask_usage", where: inArtifact},
+	{name: "app_chat_usage", where: inArtifact},
 	{name: "artifact_datasets", where: inArtifact},
 	{name: "dataset_versions", where: inArtifact},
 	{name: "dataset_files", where: inArtifact},
@@ -174,6 +183,7 @@ var tables = []tableSpec{ //nolint:gochecknoglobals // read-only table list; the
 // skipped are the tables that stay on the source.
 var skipped = []Skipped{ //nolint:gochecknoglobals // read-only list, written into each manifest
 	{"event_log", "the bus history of the source machine"},
+	{"drafts", "a proposal lives for one day"},
 	{"idempotency_keys", "request keys of the source machine"},
 	{"channel_threads", "connections are per machine"},
 	{"connection_event_counts", "connections are per machine"},
@@ -234,6 +244,50 @@ func appData(rel string) bool {
 var secretRefRE = regexp.MustCompile(`secret:([A-Za-z0-9_][A-Za-z0-9_.@-]{0,127})`)
 
 const scanMaxBytes = 4 << 20
+
+// packData changes the entries of the data folder of one app, whose names
+// start with root. It leaves out what Trebi makes again. The database of the
+// manifest goes as a copy, so its side files stay.
+func packData(in []entry, root, manifest string) ([]entry, error) {
+	var m struct {
+		Data struct {
+			Database string `json:"database"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal([]byte(manifest), &m) // no database name: the files go as they are
+	db := root + m.Data.Database
+	isDB := false
+	if i := slices.IndexFunc(in, func(e entry) bool { return e.name == db && e.info.Mode().IsRegular() }); i >= 0 {
+		var err error
+		// A service can keep another format in this file.
+		if isDB, err = sqliteFile(in[i].path); err != nil {
+			return nil, err
+		}
+		in[i].database = isDB
+	}
+	return slices.DeleteFunc(in, func(e entry) bool {
+		rel := strings.TrimPrefix(e.name, root)
+		if isDB && (e.name == db+"-wal" || e.name == db+"-shm" || e.name == db+"-journal") {
+			return true
+		}
+		return rel == "snapshots" || strings.HasPrefix(rel, "snapshots/") || strings.HasPrefix(rel, "files/.tmp-")
+	}), nil
+}
+
+func sqliteFile(pth string) (bool, error) {
+	f, err := os.Open(pth)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	head := make([]byte, 16)
+	if _, err := io.ReadFull(f, head); errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	return string(head) == "SQLite format 3\x00", nil
+}
 
 // packer writes the archive of one workspace.
 type packer struct {
@@ -306,7 +360,7 @@ func (p packer) pack(ctx context.Context, w io.Writer, m Manifest, sent func()) 
 		if err := ctx.Err(); err != nil {
 			return m, err
 		}
-		if err := f.write(tw); err != nil {
+		if err := f.write(ctx, tw); err != nil {
 			return m, err
 		}
 	}
@@ -382,9 +436,11 @@ type entry struct {
 	name string // archive name
 	path string // local path
 	info fs.FileInfo
+	// database marks an SQLite file of an app: the archive gets a consistent copy.
+	database bool
 }
 
-func (e entry) write(tw *tar.Writer) error {
+func (e entry) write(ctx context.Context, tw *tar.Writer) error {
 	link := ""
 	if e.info.Mode()&fs.ModeSymlink != 0 {
 		l, err := os.Readlink(e.path)
@@ -399,18 +455,35 @@ func (e entry) write(tw *tar.Writer) error {
 	}
 	h.Name = e.name
 	h.Uname, h.Gname = "", ""
+	src := e.path
+	if e.database {
+		dir, err := os.MkdirTemp("", "trebi-move-*")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(dir)
+		src = filepath.Join(dir, "copy.db")
+		if err := records.Copy(ctx, e.path, src); err != nil {
+			return fmt.Errorf("copy %s: %w", e.name, err)
+		}
+		info, err := os.Stat(src)
+		if err != nil {
+			return err
+		}
+		h.Size = info.Size()
+	}
 	if err := tw.WriteHeader(h); err != nil {
 		return err
 	}
 	if !e.info.Mode().IsRegular() {
 		return nil
 	}
-	f, err := os.Open(e.path)
+	f, err := os.Open(src)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	_, err = io.CopyN(tw, f, e.info.Size())
+	_, err = io.CopyN(tw, f, h.Size)
 	return err
 }
 
@@ -451,6 +524,9 @@ func (p packer) files(wsPath string, dumps []dumped) ([]entry, error) { //nolint
 				return err
 			}
 			info, err := d.Info()
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil // a temporary file that ended during the walk
+			}
 			if err != nil {
 				return err
 			}
@@ -494,7 +570,12 @@ func (p packer) files(wsPath string, dumps []dumped) ([]entry, error) { //nolint
 				}
 			case "apps":
 				if id := str(r["artifact_id"]); id != "" {
-					err = add(path.Join(apps, id, "data"))
+					data, from := path.Join(apps, id, "data"), len(out)
+					if err = add(data); err == nil {
+						var kept []entry
+						kept, err = packData(out[from:], "home/"+data+"/", str(r["manifest_json"]))
+						out = append(out[:from], kept...)
+					}
 				}
 			case "artifact_files":
 				shas[str(r["sha256"])] = true

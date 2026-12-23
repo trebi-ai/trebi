@@ -18,10 +18,12 @@ import (
 	atb "github.com/trebi-ai/agent-toolbed"
 	mcpauth "github.com/trebi-ai/agent-toolbed/mcpauth"
 	agentwire "github.com/trebi-ai/agent-wire"
+	"github.com/trebi-ai/trebi-artifacts/elements"
 	"github.com/trebi-ai/trebi/ext"
 	"github.com/trebi-ai/trebi/internal/agentcli"
 	"github.com/trebi-ai/trebi/internal/alerts"
 	"github.com/trebi-ai/trebi/internal/apps"
+	"github.com/trebi-ai/trebi/internal/apps/records"
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/assistant"
 	"github.com/trebi-ai/trebi/internal/assistant/wire"
@@ -35,6 +37,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/conversations"
 	"github.com/trebi-ai/trebi/internal/decisions"
 	"github.com/trebi-ai/trebi/internal/dispatch"
+	"github.com/trebi-ai/trebi/internal/drafts"
 	"github.com/trebi-ai/trebi/internal/email"
 	"github.com/trebi-ai/trebi/internal/entitle"
 	"github.com/trebi-ai/trebi/internal/files"
@@ -87,6 +90,14 @@ type Options struct {
 	QueueInterval time.Duration
 	// AlertsInterval overrides the AlertService poll tick (default 2s).
 	AlertsInterval time.Duration
+	// RecordsTick is the read of the live changes of the app records (default 250ms).
+	RecordsTick time.Duration
+	// AppFeedInterval is the longest time between two reads of the record change feeds (default 5s).
+	AppFeedInterval time.Duration
+	// AppEventsInterval is the time between two deliveries of events to the apps (default 5s).
+	AppEventsInterval time.Duration
+	// ReminderInterval is the time between two looks for due reminders of the apps (default 30s).
+	ReminderInterval time.Duration
 	// DoctorInterval overrides the longest time between two doctor syncs (default 60s).
 	DoctorInterval time.Duration
 	// TurnWatchInterval overrides the transcript watcher tick (default 2s).
@@ -131,6 +142,8 @@ type Options struct {
 	Ext ext.Set
 	// Version is the daemon version a connector sees in initialize.
 	Version string
+	// Elements holds the page library of the render check of apps. Nil renders none.
+	Elements *elements.Library
 }
 
 // ControlPlane wires workers to services.
@@ -157,6 +170,10 @@ type ControlPlane struct {
 	Questions *questions.Service
 	// FollowUps holds the one-time agent wakes.
 	FollowUps *followups.Service
+	// Drafts proposes agents and jobs.
+	Drafts *drafts.Service
+	// resultSeq is the last bus event that postThreadResults read.
+	resultSeq int64
 	Channels  *channels.Service
 	Outbox    *outbox.Service
 	// Router resolves alert and test routes.
@@ -187,10 +204,27 @@ type ControlPlane struct {
 	Apps *apps.Service
 	// AppSupervisor runs the service of each app. The listener of the app address asks it for a service that sleeps.
 	AppSupervisor *apps.Supervisor
+	// AppSchedules runs the schedules of the apps.
+	AppSchedules *apps.ScheduleRunner
+	// AppNotifier sends the notices of the apps.
+	AppNotifier *apps.Notifier
+	// AppReminders sends the reminders of the records.
+	AppReminders *apps.Reminders
+	// AppRecords are the records of the apps. The listener of the app address serves them.
+	AppRecords *apps.Records
+	AppFiles   *apps.Files
+	// AppFeed is the change feed of the records.
+	AppFeed *apps.ChangeFeed
+	// AppSnapshots are the fast copies of the records.
+	AppSnapshots *apps.Snapshots
+	appFeedKick  chan struct{}
+	events       appEvents
 	// AppTokens holds the tokens that let a service open the bridge of its artifact.
 	AppTokens *apps.Tokens
 	// AppApprovals asks a person before the first start of a service and before an app opens on the private network. It is the gate of AppSupervisor.
 	AppApprovals *apps.Approvals
+	// AppChats runs the chat threads of the apps.
+	AppChats *apps.Chats
 	// Shares keeps the hosted share of each artifact in the cloud.
 	Shares *artifacts.Shares
 	// SharePasswords keeps the saved passwords that shares use.
@@ -425,23 +459,34 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	} else if _, err := artSvc.WithHost(key); err != nil {
 		slog.Error("artifacts.host", "source", "daemon", "err", err)
 	}
-	// uv comes from the bin folder of toolbed first, then from the PATH of the daemon.
-	uv := apps.ToolbedUV()
-	appsSvc := apps.New(st, uv, artSvc, apps.Options{})
+	// uv comes from the bin folder of toolbed first, then from the PATH of the daemon. Trebi installs its own Deno.
+	tc := apps.Toolchains{UV: apps.ToolbedUV(), Deno: apps.NewDeno(tb, home.DenoDir())}
+	appsSvc := apps.New(st, tc, artSvc, apps.Options{Schedules: sched})
 	artSvc.WithApps(appsSvc)
 	// The runs of an agent get the apps that it uses: the jobs service names the agent of a run, and the runs ask the apps at each launch.
-	appsSvc.WithAgents(ws)
+	appsSvc.WithAgents(ws).WithPeople(aud)
 	r.WithAppActions(appsSvc)
 	// The supervisor waits for the address of Trebi on this machine: the server of /v1 sets it when it listens.
 	appTokens := apps.NewTokens()
-	appSup := apps.NewSupervisor(st, appsSvc, uv, sec, appTokens, apps.SupervisorOptions{Shadow: opts.Shadow})
+	appSup := apps.NewSupervisor(st, appsSvc, tc, sec, appTokens, apps.SupervisorOptions{Shadow: opts.Shadow})
 	appsSvc.WithSupervisor(appSup)
+	appDBs := records.NewPool()
+	appRecords := apps.NewRecords(appsSvc, appDBs)
+	appsSvc.WithRecords(appRecords).WithPoints(apps.NewPoints(appsSvc, appDBs, appSup))
+	appFiles := apps.NewFiles(appsSvc, appDBs)
+	artSvc.WithAppRecords(appRecords)
+	appFeed := apps.NewChangeFeed(appsSvc, appDBs)
 	// The gate of a save: the supervisor probes the health step. With no config, the checker uses its default limit.
 	checkTimeout := time.Duration(0)
 	if cfg != nil {
 		checkTimeout = cfg.Apps.CheckTimeoutDuration()
 	}
-	appsSvc.WithChecker(apps.NewChecker(uv, appSup, apps.CheckOptions{Timeout: checkTimeout}))
+	checkOpts := apps.CheckOptions{Timeout: checkTimeout}
+	// A page needs the library of the build, so a daemon with none does not render.
+	if opts.Elements != nil {
+		checkOpts.Render = apps.NewRenderer(apps.RenderOptions{Elements: opts.Elements})
+	}
+	appsSvc.WithChecker(apps.NewChecker(tc, appSup, checkOpts))
 	artSvc.WithAppTokens(appTokens)
 	ws.WithReportLayouts(artSvc)
 	artGate := artifacts.NewRunGate(artSvc, r, nil)
@@ -481,6 +526,12 @@ func New(st *store.Store, opts Options) *ControlPlane {
 		Artifacts:      artSvc,
 		Apps:           appsSvc,
 		AppSupervisor:  appSup,
+		AppRecords:     appRecords,
+		AppFiles:       appFiles,
+		AppFeed:        appFeed,
+		AppSnapshots:   apps.NewSnapshots(appsSvc, appFeed),
+		appFeedKick:    make(chan struct{}, 1),
+		events:         appEvents{backend: appSup},
 		AppTokens:      appTokens,
 		Shares:         shares,
 		SharePasswords: sharePws,
@@ -522,7 +573,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	pushAllowed := func() bool { return cl.Status().Linked && cl.Entitlement().Has(entitle.RemoteAccess) }
 	c.Alerts = newAlerts(st, opts, cfg, alerts.Options{Email: em, Push: cl, Router: c.Router, Outbox: ob, Actions: r, Skills: sk, MCPFinder: tb, ApprovalQuestion: approvalQuestion, Request: reqSvc.Get, HarnessVersion: c.Harness.Version, BackupTakes: c.backupTakesRun,
 		ConnectionTitle: connector.Title, ConnectionSees: func(ref, ws string) bool { return connector.HiddenIn(ref, ws) == nil }, SecretSource: c.secretSource,
-		People: peopleSource{ws: ws, aud: aud}, Devices: c.devices, PushAllowed: pushAllowed})
+		People: peopleSource{ws: ws, aud: aud, threads: conv.Recipients}, Devices: c.devices, PushAllowed: pushAllowed})
 	alertsSvc = c.Alerts
 	tb.WithAlerts(c.Alerts)
 	c.Toolbed = tb
@@ -535,9 +586,15 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	artGate.WithAlerts(c.Alerts)
 	artSvc.WithAlerts(c.Alerts)
 	// The approvals need the alerts: their Inbox item asks the person. They are the gate of the supervisor, and the listener asks them before an answer on the private network.
-	c.AppApprovals = apps.NewApprovals(st, artSvc, c.Alerts, appsSvc).WithRefresher(appSup)
+	c.AppApprovals = apps.NewApprovals(st, artSvc, c.Alerts, appsSvc).WithRefresher(appSup).WithMigrations(appRecords).WithAgents(ws)
 	appsSvc.WithApprovals(c.AppApprovals)
+	c.AppSchedules = apps.NewScheduleRunner(appsSvc, c.AppSupervisor, c.Alerts)
+	c.AppNotifier = apps.NewNotifier(appsSvc, c.Audience, c.Alerts, c.AppApprovals)
+	appsSvc.AppLog().NotifyErrors(c.AppNotifier)
+	c.AppReminders = apps.NewReminders(appsSvc, c.AppNotifier, c.AppFeed, userTimeZone)
+	appsSvc.WithReminders(c.AppReminders)
 	appSup.WithGate(c.AppApprovals)
+	appRecords.OnWrite(c.KickAppFeed)
 	c.Alerts.SetProposalContent(func(ctx context.Context, id string) (string, string, bool) {
 		p, err := c.Proposals.Get(ctx, id)
 		if err != nil {
@@ -549,6 +606,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	connector.OnFlood(c.raiseFlood)
 	ws.SetBudgetAlerter(c)
 	c.buildAssistant(cfg, ws, conv, maxBytes)
+	c.buildAppChats(cfg, appsSvc, conv)
 	c.asst.SetSecrets(sec)
 	c.buildDecisions(artBlobs)
 	c.configureCloud(cfg)
@@ -810,6 +868,10 @@ func (c *ControlPlane) Start(parent context.Context) {
 
 	// Turn watcher is a consumer: persist assistant replies even under
 	// shadow and drain so chat history is complete.
+	// Only the runs that end from now on post their result.
+	if seq, err := c.Store.LatestSeq(ctx); err == nil {
+		c.resultSeq = seq
+	}
 	c.wg.Add(1)
 	go func() {
 		defer c.wg.Done()
@@ -843,6 +905,31 @@ func (c *ControlPlane) Start(parent context.Context) {
 		defer c.wg.Done()
 		c.stateSweep(ctx)
 	}()
+
+	c.wg.Add(1)
+	go func() {
+		defer c.wg.Done()
+		c.AppRecords.Run(ctx, c.Opts.RecordsTick)
+	}()
+	c.AppSnapshots.Start(ctx) // a build starts on a read only
+
+	if !c.Opts.Shadow {
+		c.wg.Add(1)
+		go func() {
+			defer c.wg.Done()
+			c.appFeedTicker(ctx)
+		}()
+		c.wg.Add(1)
+		go func() {
+			defer c.wg.Done()
+			c.appEventsTicker(ctx)
+		}()
+		c.wg.Add(1)
+		go func() {
+			defer c.wg.Done()
+			c.reminderTicker(ctx)
+		}()
+	}
 
 	// The installs of the apps come back at the start, and so does the question of an app that nobody was asked about. The reconcile starts no service, so it runs in shadow mode too.
 	c.wg.Add(1)
@@ -896,7 +983,9 @@ func (c *ControlPlane) Stop() {
 		c.Relay.CloseAll(relay.CodeDaemonStopping)
 	}
 	c.Links.Close()
+	c.Drafts.Close()
 	c.Cloud.Stop()
+	c.AppSnapshots.Stop()
 	c.Reaper.Stop()
 	// Runs and assistant turns pause at the same time, so that the stop
 	// stays under the launchd ExitTimeOut.
@@ -929,6 +1018,7 @@ func (c *ControlPlane) Stop() {
 		cancel()
 	}
 	// The app address stopped before, so no request reaches a service of an app now.
+	c.AppSchedules.Close()
 	if c.AppSupervisor != nil {
 		c.AppSupervisor.StopAll()
 		ctx, cancel := context.WithTimeout(context.Background(), connectorStopWait)
@@ -938,6 +1028,18 @@ func (c *ControlPlane) Stop() {
 		cancel()
 	}
 	c.wg.Wait()
+}
+
+// buildAppChats wires the chats of the apps to the assistant engine. A thread runs with the profile of its app.
+func (c *ControlPlane) buildAppChats(cfg *config.Config, appsSvc *apps.Service, conv *conversations.Service) {
+	opts := apps.ChatOptions{MCPURL: c.asst.MCPURL}
+	if cfg != nil {
+		opts.MaxLive, opts.PerApp, opts.DailyTokensMax = cfg.Apps.Chat.MaxLive, cfg.Apps.Chat.PerApp, cfg.Apps.Chat.DailyTokensMax
+	}
+	c.AppChats = apps.NewChats(c.Store, appsSvc, c.AppApprovals, conv, c.asst, c.asstStore, c.asstResolve, opts)
+	c.asst.SetProfiler(c.AppChats)
+	c.asst.OnTurnEnd(c.AppChats.TurnEnded)
+	appsSvc.WithChats(c.AppChats)
 }
 
 // configureEmail maps the email config block onto the service and picks
@@ -1361,6 +1463,9 @@ func (c *ControlPlane) busPrune(ctx context.Context) {
 				c.log.Warn("upload prune", "error", err)
 			} else if n > 0 {
 				c.log.Info("uploads pruned", "rows", n)
+			}
+			if c.AppFiles != nil {
+				c.AppFiles.SweepAll(ctx, time.Now().UTC())
 			}
 			if _, err := c.Store.PruneIdempotent(ctx, 24*time.Hour); err != nil {
 				c.log.Warn("idempotency prune", "error", err)

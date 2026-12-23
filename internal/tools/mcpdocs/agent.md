@@ -45,6 +45,20 @@ Read one agent. The response carries `name`, the document fields, `memory`, `dis
 Read the status of one AGENT.md change proposal. An agent can check only its own proposal; deciding is human-only.
 - `proposal_id` (string, required): proposal id from the `202` write response.
 
+### propose
+Propose a new agent from words. Nothing is made until `accept_draft`. The reply is a draft with `status: drafting`; read it with `draft` until it is `ready` or `failed` (`error` says why).
+- `workspace` (string, required): workspace id.
+- `description` (string, required): what the agent is for, in plain words.
+
+### draft
+Read one draft. It has `id`, `kind` (`agent` or `job`), `workspace`, `status` (`drafting`, `ready`, `failed`, `accepted`), `error`, and `agent` (`name`, `title`, `description`, `instructions`, `people`, `jobs`, `connections`, `skills`) or `job` (`name`, `title`, `schedule`, `prompt`, `thread`). A draft stays for 24 hours.
+- `draft_id` (string, required): draft id.
+
+### accept_draft
+Make the agent of a ready draft, its jobs, and its first thread. Show the proposal to the user before you accept it. The reply carries `agent`, `conversation`, and `jobs`.
+- `draft_id` (string, required): draft id.
+- `proposal` (object, optional): the changed proposal; it replaces the stored one in full.
+
 ### create
 Create one agent. Give `prompt` and the daemon composes the document, or give `content` for full control. With neither, the daemon seeds a default document and a memory ledger.
 - `workspace` (string, required): workspace id.

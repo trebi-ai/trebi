@@ -247,6 +247,23 @@ func (dv *discovery) agent(path string) *Job {
 
 var agentNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 
+// newAgentNameRe bounds the name of a new agent. The 24 character cap is the
+// email tag budget: the name becomes a subaddress.
+var newAgentNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,23}$`)
+
+// NewAgentNameFault returns why a name cannot name a new agent, or "".
+func NewAgentNameFault(name string) string {
+	switch {
+	case !newAgentNameRe.MatchString(name):
+		return "agent name must match " + newAgentNameRe.String()
+	case name == ReservedAgentNobody:
+		return fmt.Sprintf("agent name %q is reserved for routing rules", name)
+	case name == AssistantName:
+		return fmt.Sprintf("agent name %q is reserved for the assistant", name)
+	}
+	return ""
+}
+
 // ValidateAgent checks that parsed AGENT.md content is valid for one agent
 // folder. Proposal approval reuses discovery's rules so an agent cannot
 // propose content that changes its kind or violates its naming contract.

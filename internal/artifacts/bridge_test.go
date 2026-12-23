@@ -125,6 +125,13 @@ func TestBridgeNotDeclared(t *testing.T) {
 		{Connection: "db", Operation: "query", Label: "Run query", Access: AccessAllowed, Gate: "on"},
 		{Connection: "db", Operation: "send", Label: "Send message", Write: true, Access: AccessAllowed, Gate: "ask"},
 	}, list.Operations)
+
+	// The records of an app answer on the app address only, so a content link lists no db.
+	r = newBridgeRig(t, nil, user, `{"schema":"trebi-app/1","kind":"app","title":"Notes","entry":"index.html","records":{"note":{"fields":{"text":{"type":"text"}}}}}`)
+	ready, err = r.b.Hello(context.Background(), r.id, BridgeCall{Cap: r.token(r.id, time.Now().Add(time.Hour)),
+		Hello: &Hello{V: Protocol, Type: FrameHello, Runtime: "trebi.js/1"}})
+	mustNoErr(t, err)
+	expectEqual(t, []Capability{CapUser, CapLog}, ready.Capabilities)
 }
 
 func TestBridgeFrameChecks(t *testing.T) {
@@ -284,6 +291,93 @@ const appManifest = `{"schema":"trebi-app/1","kind":"app","title":"Shopping list
   "connectors":{"read":[{"connection":"db","operation":"query"}],"write":["db.send"]},"ask":true,
   "db":{"collections":{"notes":{"scope":"viewer"},"list":{"scope":"shared"}}}}}`
 
+// fakeRecords is the records of an app: it keeps the calls and gives one record.
+type fakeRecords struct {
+	rec   DBRecord
+	calls []string
+}
+
+func (f *fakeRecords) DBGet(_ context.Context, _ string, v *AppViewer, typ, id string) (*DBRecord, error) {
+	f.call("get", v, typ, id)
+	return &f.rec, nil
+}
+
+func (f *fakeRecords) DBPut(_ context.Context, _ string, v *AppViewer, typ, id string, _ json.RawMessage, rev int64) (DBRecord, error) {
+	f.call("put", v, typ, fmt.Sprint(id, " ", rev))
+	return f.rec, nil
+}
+
+func (f *fakeRecords) DBList(_ context.Context, _ string, v *AppViewer, typ, after string, _ int) (DBListResult, error) {
+	f.call("list", v, typ, after)
+	return DBListResult{Items: []DBRecord{f.rec}}, nil
+}
+
+func (f *fakeRecords) DBDelete(_ context.Context, _ string, v *AppViewer, typ, id string) (bool, error) {
+	f.call("delete", v, typ, id)
+	return true, nil
+}
+
+func (f *fakeRecords) call(method string, v *AppViewer, typ, arg string) {
+	f.calls = append(f.calls, strings.TrimSpace(strings.Join([]string{method, v.ID(), typ, arg}, " ")))
+}
+
+func TestAppBridgeDBOnRecords(t *testing.T) {
+	t.Parallel()
+	raw, err := fs.ReadFile(contract.FS(), "response.db.get.records.json")
+	mustNoErr(t, err)
+	var fixture Response
+	mustNoErr(t, json.Unmarshal(raw, &fixture))
+	var want DBGetResult
+	mustNoErr(t, json.Unmarshal(fixture.Result, &want))
+
+	r := newBridgeRig(t, nil, user, `{"schema":"trebi-app/1","kind":"app","title":"Car log","entry":"index.html",
+  "records":{"service":{"fields":{"kind":{"type":"text"}}}}}`)
+	recs := &fakeRecords{rec: *want.Record}
+	r.s.WithAppRecords(recs)
+
+	ready, err := r.appHello(AppViewer{})
+	mustNoErr(t, err)
+	expectEqual(t, []Capability{CapDB, CapUser, CapLog}, ready.Capabilities)
+
+	emma := AppViewer{Login: "emma@example.com"}
+	res, err := r.appRequest(t, emma, CapDB, "get", DBGetArgs{Collection: "service", Key: want.Record.Key})
+	mustNoErr(t, err)
+	got, err := json.Marshal(resultOf[DBGetResult](t, res))
+	mustNoErr(t, err)
+	wantJSON, err := json.Marshal(want)
+	mustNoErr(t, err)
+	expectEqual(t, string(wantJSON), string(got))
+	for method, args := range map[string]any{
+		"put":    DBPutArgs{Collection: "service", Key: "a", Doc: json.RawMessage(`{}`)},
+		"list":   DBListArgs{Collection: "service", After: "a"},
+		"delete": DBDeleteArgs{Collection: "service", Key: "a"},
+	} {
+		_, err := r.appRequest(t, AppViewer{}, CapDB, method, args)
+		mustNoErr(t, err, method)
+	}
+	slices.Sort(recs.calls)
+	expectEqual(t, []string{"delete  service a", "get " + emma.ID() + " service " + want.Record.Key, "list  service a", "put  service a -1"}, recs.calls)
+	expectEqual(t, []string{"service:ok", "service:ok"}, r.calledOutcomes(t))
+
+	_, err = r.appRequest(t, AppViewer{}, CapDB, "get", DBGetArgs{Collection: "notes", Key: "a"})
+	var nd *NotDeclaredError
+	mustErrorAs(t, err, &nd)
+	expectEqual(t, 4, len(recs.calls))
+}
+
+func TestPlainArtifactDBUnchanged(t *testing.T) {
+	t.Parallel()
+	r := newBridgeRig(t, nil, user, appManifest)
+	recs := &fakeRecords{}
+	r.s.WithAppRecords(recs)
+	_, err := r.appRequest(t, AppViewer{}, CapDB, "put", DBPutArgs{Collection: "list", Key: "a", Doc: json.RawMessage(`{"n":1}`)})
+	mustNoErr(t, err)
+	got, err := r.s.RecordGet(context.Background(), r.id, "list", "", "a")
+	mustNoErr(t, err)
+	expectEqual(t, `{"n":1}`, string(got.Doc))
+	expectEqual(t, 0, len(recs.calls))
+}
+
 func TestAppBridgeOwnerLocal(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -294,7 +388,7 @@ func TestAppBridgeOwnerLocal(t *testing.T) {
 	mustNoErr(t, err)
 	expectEqual(t, Viewer{Kind: "owner", ID: "owner"}, ready.Viewer)
 	expectEqual(t, ReadyArtifact{ID: r.id, Version: 1, Title: "Pipeline review", Type: "app"}, ready.Artifact)
-	expectEqual(t, []Capability{CapConnectors, CapDB, CapAsk, CapUser}, ready.Capabilities)
+	expectEqual(t, []Capability{CapConnectors, CapDB, CapAsk, CapUser, CapLog}, ready.Capabilities)
 	res, err := r.appRequest(t, AppViewer{}, CapUser, "get", nil)
 	mustNoErr(t, err)
 	expectEqual(t, UserGetResult{Name: "owner", Role: "owner"}, resultOf[UserGetResult](t, res))
@@ -327,7 +421,7 @@ func TestAppBridgeNetworkViewer(t *testing.T) {
 	mustNoErr(t, err)
 	expectEqual(t, Viewer{Kind: "network", ID: "tailnet:emma@x"}, ready.Viewer)
 	// A network viewer is a guest: no ask.
-	expectEqual(t, []Capability{CapConnectors, CapDB, CapUser}, ready.Capabilities)
+	expectEqual(t, []Capability{CapConnectors, CapDB, CapUser, CapLog}, ready.Capabilities)
 
 	// user.get gives the name of the network, or the login with no name.
 	for v, want := range map[AppViewer]UserGetResult{emma: {Name: "Emma", Role: "viewer"}, sam: {Name: "sam@x", Role: "viewer"}} {
@@ -358,6 +452,45 @@ func TestAppBridgeNetworkViewer(t *testing.T) {
 			t.Fatalf("%+v lists %d records of the shared collection, want 2", v, len(items))
 		}
 	}
+}
+
+func TestUserGetPerson(t *testing.T) {
+	t.Parallel()
+	r := newBridgeRig(t, nil, user, appManifest)
+	for _, c := range []struct {
+		v    AppViewer
+		want string
+		id   string
+		kind string
+	}{
+		{AppViewer{Person: "Ana", Role: "admin"}, `{"name":"Ana","role":"admin","person":"Ana","guest":false}`, "person:Ana", "owner"},
+		{AppViewer{Login: "emma@x", Person: "Emma", Role: "member"}, `{"name":"Emma","role":"member","person":"Emma","guest":false}`, "person:Emma", "network"},
+		{AppViewer{Login: "sam@x", Role: "guest", Guest: true, ReadOnly: true}, `{"name":"sam@x","role":"guest","person":"","guest":true}`, "tailnet:sam@x", "network"},
+	} {
+		ready, err := r.appHello(c.v)
+		mustNoErr(t, err)
+		expectEqual(t, Viewer{Kind: c.kind, ID: c.id}, ready.Viewer)
+		res, err := r.appRequest(t, c.v, CapUser, "get", nil)
+		mustNoErr(t, err)
+		got, err := json.Marshal(res.Result)
+		mustNoErr(t, err)
+		expectJSONEq(t, c.want, string(got))
+	}
+}
+
+func TestReadOnlyViewerNoDBWrite(t *testing.T) {
+	t.Parallel()
+	r := newBridgeRig(t, nil, user, appManifest)
+	v := AppViewer{Login: "sam@x", Role: "guest", Guest: true, ReadOnly: true}
+	for method, args := range map[string]any{
+		"put":    DBPutArgs{Collection: "list", Key: "a", Doc: json.RawMessage(`1`)},
+		"delete": DBDeleteArgs{Collection: "list", Key: "a"},
+	} {
+		_, err := r.appRequest(t, v, CapDB, method, args)
+		mustErrorIs(t, err, ErrNotAllowed)
+	}
+	_, err := r.appRequest(t, v, CapDB, "list", DBListArgs{Collection: "list"})
+	mustNoErr(t, err)
 }
 
 func TestAppBridgeNetworkGates(t *testing.T) {
@@ -972,4 +1105,29 @@ func expectJSONEq(t *testing.T, want, got string, msg ...any) {
 	mustNoErr(t, json.Unmarshal([]byte(want), &w), msg...)
 	mustNoErr(t, json.Unmarshal([]byte(got), &g), msg...)
 	expectEqual(t, w, g, msg...)
+}
+
+// fakeChats is the chats of the apps: it keeps the viewer of the last call.
+type fakeChats struct{ viewer string }
+
+func (f *fakeChats) Call(_ context.Context, p AppPage, _ string, _ json.RawMessage) (any, error) {
+	f.viewer = p.Viewer.ID()
+	return struct{}{}, nil
+}
+
+func TestBridgeChatCapability(t *testing.T) {
+	t.Parallel()
+	const manifest = `{"schema":"trebi-app/1","kind":"app","title":"Talk","entry":"index.html","capabilities":{"chat":{"options":[{"harness":"claude"}]}}}`
+	r := newBridgeRig(t, nil, user, manifest)
+	var nd *NotDeclaredError
+	_, err := r.request(CapChat, core.ChatThreads, nil)
+	mustErrorAs(t, err, &nd)
+	_, err = r.appRequest(t, AppViewer{}, CapChat, core.ChatThreads, nil)
+	mustErrorIs(t, err, ErrUnavailable)
+
+	chats := &fakeChats{}
+	_, err = r.appBridge().WithChat(chats).AppCall(context.Background(), r.appPage(AppViewer{Login: "emma@x"}), BridgeCall{
+		Request: &Request{V: Protocol, Type: FrameRequest, ID: "c1", Capability: CapChat, Method: core.ChatThreads}})
+	mustNoErr(t, err)
+	expectEqual(t, "tailnet:emma@x", chats.viewer)
 }

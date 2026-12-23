@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
 	"net/http"
 	"slices"
@@ -17,6 +18,9 @@ const (
 
 // scopeMobileFull is mobile.ScopeFull. A phone without it is read only.
 const scopeMobileFull = "full"
+
+// contentLinkRoute lets a reader load the content of a version.
+const contentLinkRoute = "POST /v1/artifacts/{id}/versions/{n}/link"
 
 const readOnlyMessage = "This connection is read only. Ask the owner of the machine for full control."
 
@@ -39,6 +43,10 @@ func newRemoteGate(mux *http.ServeMux) *remoteGate {
 		"POST /v1/workspaces/import":        true,
 		"PUT /v1/system/notifications":      true,
 		"POST /v1/mcp/clients/{client}/add": true,
+		// A device gets access only from the machine or the app of an admin.
+		"POST /v1/mobile/pairings":                      true,
+		"PATCH /v1/mobile/clients/{id}":                 true,
+		"POST /v1/mobile/pairings/pending/{id}/approve": true,
 	}, denyMobile: map[string]bool{
 		"POST /v1/system/shutdown":          true,
 		"POST /v1/cloud/link":               true,
@@ -53,6 +61,7 @@ func newRemoteGate(mux *http.ServeMux) *remoteGate {
 		"POST /v1/state/{owner}/{collection}/query": true,
 		"POST /v1/state/{owner}/{collection}/get":   true,
 		"POST /v1/state/{owner}/{collection}/has":   true,
+		contentLinkRoute: true,
 	}}
 }
 
@@ -98,11 +107,11 @@ func (g *remoteGate) mobile(w http.ResponseWriter, r *http.Request, a tools.Acto
 		next.ServeHTTP(w, r)
 		return
 	}
-	if !slices.Contains(a.Scopes, scopeMobileFull) {
+	_, pattern := g.mux.Handler(r)
+	if !slices.Contains(a.Scopes, scopeMobileFull) && pattern != contentLinkRoute {
 		writeErr(w, http.StatusForbidden, "remote_read_only", readOnlyMessage)
 		return
 	}
-	_, pattern := g.mux.Handler(r)
 	if g.denyMobile[pattern] || (pattern == "PATCH /v1/config" && touchesRemoteSwitch(r)) || movesToMachine(pattern, r) {
 		writeErr(w, http.StatusForbidden, "remote_denied",
 			"A phone cannot do this. Use the Trebi app on this machine.")
@@ -119,6 +128,14 @@ func touchesRemoteSwitch(r *http.Request) bool {
 		return true
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
+	// A second encode removes the escapes that hide a key from the match.
+	var v any
+	if json.Unmarshal(body, &v) != nil {
+		return true
+	}
+	if body, err = json.Marshal(v); err != nil {
+		return true
+	}
 	return bytes.Contains(body, []byte("remote_mcp")) || bytes.Contains(body, []byte("cloud.mobile")) || bytes.Contains(body, []byte("mobile.direct")) || bytes.Contains(body, []byte(`"mobile"`))
 }
 

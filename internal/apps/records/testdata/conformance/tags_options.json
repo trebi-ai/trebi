@@ -1,0 +1,7 @@
+{
+  "field": {"type": "tags", "options": ["red", "blue"]},
+  "cases": [
+    {"name": "options", "in": ["blue"], "stored": "[\"blue\"]"},
+    {"name": "other", "in": "green", "error": "\"green\" is not one of: red, blue"}
+  ]
+}

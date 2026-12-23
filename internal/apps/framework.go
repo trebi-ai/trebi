@@ -5,6 +5,8 @@ import (
 	"io/fs"
 )
 
+//go:generate go run ./gencatalog
+
 //go:embed framework
 var frameworkFS embed.FS
 

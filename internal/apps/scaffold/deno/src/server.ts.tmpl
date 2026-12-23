@@ -1,0 +1,12 @@
+// The service of the app. The package answers the health path.
+import { AppServer, JsonLog, openRecords, Settings } from "@trebi/app";
+import { ItemsApi } from "./api.ts";
+
+function main(): void {
+  const log = new JsonLog();
+  const api = new ItemsApi(openRecords(), log);
+  const handler = (req: Request, path: string): Promise<Response> => api.handle(req, path);
+  new AppServer(Settings.fromEnv(), handler, log, "/healthz", api.router).serve();
+}
+
+if (import.meta.main) main();

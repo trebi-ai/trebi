@@ -249,6 +249,8 @@ type mcpBridge struct {
 	secretPut func(request.HTTPRequest) ([]byte, error)
 	// envPut sends the PUT of a tool env set. Tests inject a stub.
 	envPut func(request.HTTPRequest) ([]byte, error)
+	// filePut sends the file of app file_put. Tests inject a stub.
+	filePut func(request.HTTPRequest) ([]byte, error)
 	// refresh re-reads api.json. Tests inject a stub; production uses mcpConn.
 	refresh func() (mcpclient.Target, error)
 }
@@ -319,21 +321,27 @@ func (b *mcpBridge) secretFileCall(msg json.RawMessage) (reply []byte, handled b
 	}
 	isSecret := frame.Params.Name == "secret" && frame.Params.Arguments.Action == "set"
 	isToolEnv := frame.Params.Name == "tool" && frame.Params.Arguments.Action == "env_set"
-	if !isSecret && !isToolEnv {
+	isAppFile := frame.Params.Name == "app" && frame.Params.Arguments.Action == "file_put"
+	if !isSecret && !isToolEnv && !isAppFile {
 		return nil, false, nil
 	}
 	input := frame.Params.Arguments.Input
-	if path, _ := input["value_file"].(string); path == "" {
-		return nil, false, nil
-	}
-	if _, raw := input["value"]; raw {
-		return nil, false, nil // the daemon refuses a raw value
+	if !isAppFile {
+		if path, _ := input["value_file"].(string); path == "" {
+			return nil, false, nil
+		}
+		if _, raw := input["value"]; raw {
+			return nil, false, nil // the daemon refuses a raw value
+		}
 	}
 	var text string
 	var isErr bool
-	if isToolEnv {
+	switch {
+	case isAppFile:
+		text, isErr = b.putAppFile(input)
+	case isToolEnv:
 		text, isErr = b.putToolEnvFile(input)
-	} else {
+	default:
 		text, isErr = b.putSecretFile(input)
 	}
 	out, err := json.Marshal(map[string]any{
@@ -400,6 +408,31 @@ func (b *mcpBridge) putToolEnvFile(input map[string]any) (string, bool) {
 	value, _ := resolved["value"].(string)
 	req := request.BuildToolEnvSet(name, key, value)
 	do := b.envPut
+	if do == nil {
+		do = putViaClient
+	}
+	body, err := do(req)
+	var se *StatusError
+	switch {
+	case errors.As(err, &se):
+		return string(se.Body), true
+	case err != nil:
+		return fail("internal", err.Error())
+	}
+	return string(body), false
+}
+
+// putAppFile reads the file of app file_put on this machine and sends it. It returns the reply text.
+func (b *mcpBridge) putAppFile(input map[string]any) (string, bool) {
+	fail := func(code, msg string) (string, bool) {
+		body, _ := json.Marshal(map[string]any{"error": map[string]any{"code": code, "message": msg}})
+		return string(body), true
+	}
+	req, err := tools.FileRequest(input)
+	if err != nil {
+		return fail("validation", err.Error())
+	}
+	do := b.filePut
 	if do == nil {
 		do = putViaClient
 	}

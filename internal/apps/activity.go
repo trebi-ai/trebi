@@ -21,9 +21,20 @@ type ActivityKind string
 
 // The kinds of the activity of an app.
 const (
-	ActivityOpened  ActivityKind = "app.opened"
-	ActivityToolRun ActivityKind = "app.tool_run"
-	ActivityNote    ActivityKind = "app.activity"
+	ActivityOpened    ActivityKind = "app.opened"
+	ActivityToolRun   ActivityKind = "app.tool_run"
+	ActivityNote      ActivityKind = "app.activity"
+	ActivityRecord    ActivityKind = "app.record_written"
+	ActivityOperation ActivityKind = "app.operation_called"
+
+	ActivityDataRestored ActivityKind = "app.data_restored"
+
+	ActivityScheduleRun     ActivityKind = "app.schedule_run"
+	ActivityScheduleSkipped ActivityKind = "app.schedule_skipped"
+
+	ActivityNotice ActivityKind = "app.notice"
+
+	ActivityEventsSkipped ActivityKind = "app.events_skipped"
 )
 
 // Activity is one row of the activity of an app.

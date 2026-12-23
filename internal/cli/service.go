@@ -780,10 +780,15 @@ func runDaemon(parent context.Context, c *cli.Command) error {
 	shadow := c.Bool("shadow")
 	drain := drainFlag == "1" || shadow
 	extSet := appStateFor(c).ext
-	cp := daemon.New(st, daemon.Options{Shadow: shadow, Drain: drain, Ext: extSet, Version: api.Version})
 	lib, err := elements.New(elements.FS())
 	if err != nil {
 		return err
+	}
+	cp := daemon.New(st, daemon.Options{Shadow: shadow, Drain: drain, Ext: extSet, Version: api.Version, Elements: lib})
+	if cat, err := apps.LoadViewCatalog(lib); err != nil {
+		slog.Warn("app views are not checked", "source", "apps", "err", err)
+	} else {
+		cp.Apps.WithCatalog(cat)
 	}
 	opts := api.Options{Shadow: shadow, Drain: drain, Ext: extSet, Elements: lib}
 	// Only a daemon that launchd runs can restart itself.
@@ -794,12 +799,21 @@ func runDaemon(parent context.Context, c *cli.Command) error {
 	// Share control-plane services so API and workers see the same state.
 	srv.BindControlPlane(cp.Runs, cp.Workspaces, cp.Connectors, cp.Schedule, cp.Alerts, cp.Files, cp.Skills, cp.Conversations, cp.Audience, cp.Harness, cp.Email, cp.Cloud, cp.Webhooks, cp.Launcher, cp.Requests, cp.ArtifactModel, cp.Journal, cp.Questions)
 	srv.BindFollowUps(cp.FollowUps)
+	srv.BindDrafts(cp.Drafts)
 	srv.BindSecrets(cp.Secrets)
 	srv.BindChains(cp.Chains)
 	srv.BindArtifacts(cp.Artifacts)
 	srv.BindApps(cp.Apps)
+	// A nil renderer is safe: it then draws no PNG.
+	icons := apps.NewIcons(apps.DefaultDesignKit(), srv.Charts())
+	cp.Apps.WithIcons(icons)
 	srv.BindAppSupervisor(cp.AppSupervisor)
 	srv.BindAppApprovals(cp.AppApprovals)
+	srv.BindAppRecords(cp.AppRecords)
+	srv.BindAppFiles(cp.AppFiles)
+	srv.BindAppSchedules(cp.AppSchedules)
+	srv.BindAppNotices(cp.AppNotifier, cp.AppTokens)
+	srv.BindAppChats(cp.AppChats)
 	srv.BindShares(cp.Shares.WithRuntime(lib))
 	srv.BindSharePasswords(cp.SharePasswords)
 	srv.BindDecisions(cp.Decisions)
@@ -863,12 +877,13 @@ func runDaemon(parent context.Context, c *cli.Command) error {
 	// program of another version than the server warns before its JSON, and Tailnet reads past
 	// that line.
 	search := os.Getenv("PATH") + string(os.PathListSeparator) + tailscaleAppDir
-	apl := apps.NewListener(cp.Apps, cp.Artifacts, apps.ListenerOptions{Elements: lib, Tailnet: apps.NewTailnet(search),
+	apl := apps.NewListener(cp.Apps, cp.Artifacts, apps.ListenerOptions{Elements: lib, Icons: icons, Records: cp.AppRecords, Files: cp.AppFiles, Snapshots: cp.AppSnapshots, Viewers: apps.NewViewers(cp.Audience, cp.Alerts), Tailnet: apps.NewTailnet(search),
 		UIOrigins: slices.Concat(apps.UIOrigins(bind.Scheme, addr), bind.Cfg.Apps.UIOriginList()), Approvals: cp.AppApprovals})
 	// The listener answers writes of apps.network, also when its bind failed.
 	srv.BindAppsListener(apl)
 	// The server answers the page bridge of the apps on the app address.
 	apl.SetBridge(srv)
+	apl.SetChat(cp.AppChats)
 	if _, err := apl.ListenAndServe(bind.Cfg.Apps.ListenAddr()); err != nil {
 		slog.Default().Error("apps.listen_failed", "source", "apps", "addr", bind.Cfg.Apps.ListenAddr(), "err", err)
 	} else if shadow {

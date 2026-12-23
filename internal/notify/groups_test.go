@@ -15,8 +15,8 @@ import (
 // updates. The other two groups reach a member too.
 func TestGroupAdminOnly(t *testing.T) {
 	t.Parallel()
-	if len(notify.Groups()) != 6 {
-		t.Fatalf("groups %d, want 6: the table below needs each one", len(notify.Groups()))
+	if len(notify.Groups()) != 7 {
+		t.Fatalf("groups %d, want 7: the table below needs each one", len(notify.Groups()))
 	}
 	for _, tc := range []struct {
 		group notify.Group
@@ -28,6 +28,7 @@ func TestGroupAdminOnly(t *testing.T) {
 		{notify.GroupUsage, true},
 		{notify.GroupUpdates, true},
 		{notify.GroupEmail, false},
+		{notify.GroupApps, false},
 	} {
 		if got := tc.group.AdminOnly(); got != tc.want {
 			t.Errorf("%s.AdminOnly() = %v, want %v", tc.group, got, tc.want)
@@ -48,10 +49,10 @@ func TestGroupsOrderAndLabels(t *testing.T) {
 			t.Errorf("group %q is incomplete", g.Group)
 		}
 	}
-	if want := "failures needs_you health usage updates email"; strings.Join(names, " ") != want {
+	if want := "failures needs_you health usage updates email apps"; strings.Join(names, " ") != want {
 		t.Fatalf("order %v", names)
 	}
-	if want := "Failures|Waiting for you|Health|Usage and budget|Updates|Email held"; strings.Join(labels, "|") != want {
+	if want := "Failures|Waiting for you|Health|Usage and budget|Updates|Email held|Apps"; strings.Join(labels, "|") != want {
 		t.Fatalf("labels %v", labels)
 	}
 	// The result is a copy.
@@ -63,7 +64,7 @@ func TestGroupsOrderAndLabels(t *testing.T) {
 
 func TestKindCatalog(t *testing.T) {
 	t.Parallel()
-	locked := []string{"waiting", "request", "question", "route_wait", "artifact_access", "app_approval", "send_held", "tool_needed", "email_held", "agent_proposal"}
+	locked := []string{"waiting", "request", "question", "route_wait", "artifact_access", "app_approval", "send_held", "tool_needed", "email_held", "agent_proposal", "phone_pair"}
 	banned := []string{"terminal", "cli", "daemon", "cron", "yaml", "env", "harness"}
 	seen := map[string]bool{}
 	var gotLocked []string

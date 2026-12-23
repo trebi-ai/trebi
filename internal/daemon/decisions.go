@@ -16,6 +16,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/decisions"
 	"github.com/trebi-ai/trebi/internal/decisions/policies"
+	"github.com/trebi-ai/trebi/internal/drafts"
 	"github.com/trebi-ai/trebi/internal/email"
 	"github.com/trebi-ai/trebi/internal/harness"
 	"github.com/trebi-ai/trebi/internal/job"
@@ -36,6 +37,10 @@ func (c *ControlPlane) buildDecisions(blobs *artifacts.Blobs) {
 	c.Decisions.Register(policies.EmailReply())
 	c.Decisions.Register(policies.Route())
 	c.Decisions.AddDecider("harness", harnessDecider{cfg: liveCfg})
+	c.Drafts = drafts.New(drafts.Deps{
+		Store: c.Store, Ask: harnessDecider{cfg: liveCfg}, Workspaces: c.Workspaces, Files: c.Files,
+		Conversations: c.Conversations, Connectors: c.Connectors, Skills: c.Skills,
+	})
 	c.Decisions.AddDecider("native", decisions.NewNative(decisions.NativeDeps{
 		Config: assistant.LiveNativeConfig,
 		Model: func() string {
@@ -64,6 +69,16 @@ func (h harnessDecider) Decide(ctx context.Context, r decisions.Request) (decisi
 		return decisions.Result{}, fmt.Errorf("harness %s is not installed", name)
 	}
 	return decisions.NewHarness(name, bin, "", env).Decide(ctx, r)
+}
+
+// Ask makes one call of the default harness. It is the asker of drafts.
+func (h harnessDecider) Ask(ctx context.Context, prompt string) (decisions.Result, error) {
+	name := h.name()
+	bin, env := agentcli.Process(name)
+	if bin == "" {
+		return decisions.Result{}, fmt.Errorf("harness %s is not installed", name)
+	}
+	return decisions.NewHarness(name, bin, "", env).Ask(ctx, prompt)
 }
 
 // artifactModel answers the ask capability of a page with the harness of the

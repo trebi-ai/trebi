@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -17,6 +18,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/apps"
 	"github.com/trebi-ai/trebi/internal/cloudlink"
 	"github.com/trebi-ai/trebi/internal/home"
+	"github.com/trebi-ai/trebi/internal/relay"
 	"github.com/trebi-ai/trebi/internal/routing"
 	"github.com/trebi-ai/trebi/internal/routing/routingtest"
 	"github.com/trebi-ai/trebi/internal/secrets"
@@ -69,6 +71,23 @@ func TestSystemVersionFields(t *testing.T) {
 	code, body, _ = doJSON(t, "GET", base+"/v1/system/overview", nil)
 	if code != 200 || body["ui_version"] != "0.5.3" {
 		t.Fatalf("overview with ui %d %v", code, body)
+	}
+}
+
+// TestHealthMinAppVersionAndFeatures pins the two fields that the app reads
+// before it connects.
+func TestHealthMinAppVersionAndFeatures(t *testing.T) {
+	_, base := startTestServer(t)
+	code, body, _ := doJSON(t, "GET", base+"/v1/system/health", nil)
+	if code != 200 {
+		t.Fatalf("health %d %v", code, body)
+	}
+	if body["min_app_version"] != relay.MinAppVersion {
+		t.Fatalf("health min_app_version=%v", body["min_app_version"])
+	}
+	features, _ := body["features"].([]any)
+	if !slices.Contains(features, any("discovery")) || !slices.Contains(features, any("direct.free")) {
+		t.Fatalf("health features=%v", body["features"])
 	}
 }
 

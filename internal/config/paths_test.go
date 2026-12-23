@@ -49,6 +49,9 @@ tools:
     bridge:
       resources:
         user_memory: false
+mobile:
+  direct:
+    discover: false
 `)
 	cfg := defaultConfig()
 	if err := decodeConfig(yaml, cfg); err != nil {
@@ -66,6 +69,9 @@ tools:
 	}
 	if by["defaults.command"].Value != "grok" || by["defaults.command"].Source != PathSourceFile {
 		t.Fatalf("command: %+v", by["defaults.command"])
+	}
+	if by["mobile.direct.discover"].Value != "false" || by["mobile.direct.discover"].Source != PathSourceFile {
+		t.Fatalf("discover: %+v", by["mobile.direct.discover"])
 	}
 	if by["defaults.session.timeout"].Value != "30m" || by["defaults.session.timeout"].Source != PathSourceFile {
 		t.Fatalf("timeout: %+v", by["defaults.session.timeout"])
@@ -225,6 +231,12 @@ func TestSetPath_RoundTrip(t *testing.T) {
 	if err := cfg.SetPath("notify.approval_after", "soon"); err == nil {
 		t.Fatal("bad approval_after must fail")
 	}
+	if err := cfg.SetPath("mobile.direct.discover", "false"); err != nil || cfg.Mobile.Direct.DiscoverOn() {
+		t.Fatalf("set discover: %v %v", err, cfg.Mobile.Direct.DiscoverOn())
+	}
+	if err := cfg.UnsetPath("mobile.direct.discover"); err != nil || !cfg.Mobile.Direct.DiscoverOn() {
+		t.Fatalf("reset discover: %v %v", err, cfg.Mobile.Direct.DiscoverOn())
+	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)
 	}
@@ -381,6 +393,8 @@ func sampleSetValue(key string) string {
 		return "true"
 	case key == "toolbed.check_interval":
 		return "5m"
+	case strings.HasPrefix(key, "apps.chat."):
+		return "1"
 	case key == "apps.listen":
 		return DefaultAppsListen
 	case key == "apps.network":
@@ -419,7 +433,7 @@ func sampleSetValue(key string) string {
 		return "https://staging-api.trebi.ai"
 	case key == "cloud.fallback_urls":
 		return "https://trebi-cloud-api-staging.ocral.workers.dev"
-	case key == "cloud.enabled", key == "cloud.remote_mcp", key == "cloud.mobile", key == "mobile.direct.enabled":
+	case key == "cloud.enabled", key == "cloud.remote_mcp", key == "cloud.mobile", key == "mobile.direct.enabled", key == "mobile.direct.discover":
 		return "true"
 	case key == "mobile.direct.port":
 		return "7435"

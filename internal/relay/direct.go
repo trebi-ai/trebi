@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -30,7 +31,6 @@ const (
 	directMaxAddrs         = 8
 	directWriteTimeout     = 30 * time.Second
 	defaultAddrInterval    = 30 * time.Second
-	defaultGateInterval    = 5 * time.Second
 )
 
 var errFrame = errors.New("relay: bad direct frame")
@@ -94,24 +94,30 @@ func LocalAddrs() ([]netip.Addr, error) {
 	}
 	var out []netip.Addr
 	for _, ifc := range ifs {
-		if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 {
-			continue
-		}
-		addrs, err := ifc.Addrs()
-		if err != nil {
-			continue
-		}
-		for _, a := range addrs {
-			pn, ok := a.(*net.IPNet)
-			if !ok {
-				continue
-			}
-			if ip, ok := netip.AddrFromSlice(pn.IP); ok && directAddr(ip) {
-				out = append(out, ip.Unmap())
-			}
+		if ifc.Flags&net.FlagUp != 0 && ifc.Flags&net.FlagLoopback == 0 {
+			out = append(out, ifcAddrs(ifc)...)
 		}
 	}
 	return out, nil
+}
+
+// ifcAddrs lists the direct addresses of one interface.
+func ifcAddrs(ifc net.Interface) []netip.Addr {
+	addrs, err := ifc.Addrs()
+	if err != nil {
+		return nil
+	}
+	var out []netip.Addr
+	for _, a := range addrs {
+		pn, ok := a.(*net.IPNet)
+		if !ok {
+			continue
+		}
+		if ip, ok := netip.AddrFromSlice(pn.IP); ok && directAddr(ip) {
+			out = append(out, ip.Unmap())
+		}
+	}
+	return out
 }
 
 // directAddr reports whether a phone on the same network can reach ip.
@@ -135,7 +141,6 @@ type DirectOptions struct {
 	// Addrs lists the addresses to announce; default LocalAddrs.
 	Addrs        func() ([]netip.Addr, error)
 	AddrInterval time.Duration
-	GateInterval time.Duration
 }
 
 // Direct serves paired phones on the same network over TCP. The hub owns
@@ -167,9 +172,6 @@ func (h *Hub) ServeDirect(ctx context.Context, o DirectOptions) error {
 	if o.AddrInterval == 0 {
 		o.AddrInterval = defaultAddrInterval
 	}
-	if o.GateInterval == 0 {
-		o.GateInterval = defaultGateInterval
-	}
 	var lc net.ListenConfig
 	ln, err := lc.Listen(ctx, "tcp", o.Listen)
 	h.mu.Lock()
@@ -191,7 +193,7 @@ func (h *Hub) ServeDirect(ctx context.Context, o DirectOptions) error {
 	wg.Add(1)
 	go func() { // stop: ctx ends
 		defer wg.Done()
-		d.watch(ctx, o.AddrInterval, o.GateInterval)
+		d.watch(ctx, o.AddrInterval)
 	}()
 	stop := context.AfterFunc(ctx, func() { _ = ln.Close() }) // Accept returns net.ErrClosed
 	defer stop()
@@ -270,13 +272,38 @@ func (d *Direct) serve(ctx context.Context, conn net.Conn) {
 		_ = conn.Close()
 		return
 	}
-	go s.run(ctx)      // stop: s.done closes, or ctx ends
-	go s.readTCP(conn) // stop: the connection closes
+	go d.route(ctx, s, conn) // stop: s.done closes, or ctx ends
+}
+
+// route reads the first 2 bytes. A length of 0, which no session sends, marks
+// a pairing. Other bytes start the session of a paired phone.
+func (d *Direct) route(ctx context.Context, s *session, conn net.Conn) {
+	stop := context.AfterFunc(ctx, func() { s.end("", "") })
+	defer stop()
+	deadline := time.Now().Add(s.hsTimeout)
+	_ = conn.SetReadDeadline(deadline) // a failed deadline shows on the read
+	var head [2]byte
+	_, err := io.ReadFull(conn, head[:])
+	if err == nil && head != [2]byte{} {
+		_ = conn.SetReadDeadline(time.Time{})
+		s.hsTimeout = time.Until(deadline)
+		go s.readTCP(io.MultiReader(bytes.NewReader(head[:]), conn)) // stop: the connection closes
+		s.run(ctx)
+		return
+	}
+	if err == nil {
+		if err := d.servePair(ctx, s, conn); err != nil {
+			d.log.Info("mobile.pair.refused", "sid", s.sid, "remote", s.remote, "err", err)
+		}
+	}
+	s.afterHandshake()
+	s.end("", "")
+	d.hub.drop(s)
 }
 
 // readTCP feeds the framed messages of a direct connection into the
 // session. It blocks on a full queue, so TCP pushes back on the phone.
-func (s *session) readTCP(conn net.Conn) {
+func (s *session) readTCP(conn io.Reader) {
 	for {
 		msg, err := ReadFrame(conn)
 		if err != nil {
@@ -316,13 +343,10 @@ func (d *Direct) list() []string {
 	return slices.Clone(d.current)
 }
 
-// watch checks the addresses and the gate. A new address list goes to
-// every relay session; a closed gate ends the direct sessions.
-func (d *Direct) watch(ctx context.Context, addrEvery, gateEvery time.Duration) {
+// watch sends a new address list to every relay session.
+func (d *Direct) watch(ctx context.Context, addrEvery time.Duration) {
 	addrT := time.NewTicker(addrEvery)
 	defer addrT.Stop()
-	gateT := time.NewTicker(gateEvery)
-	defer gateT.Stop()
 	for {
 		select {
 		case <-ctx.Done():
@@ -331,12 +355,6 @@ func (d *Direct) watch(ctx context.Context, addrEvery, gateEvery time.Duration) 
 			if d.refresh() {
 				for _, s := range d.hub.matching(func(s *session) bool { return !s.direct && s.clientID() != "" }) {
 					d.announce(s)
-				}
-			}
-		case <-gateT.C:
-			if !d.hub.gate.MobileAllowed() {
-				for _, s := range d.hub.matching(func(s *session) bool { return s.direct }) {
-					s.end("", "")
 				}
 			}
 		}

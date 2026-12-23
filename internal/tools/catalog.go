@@ -1092,6 +1092,17 @@ func idReq(route, key, sampleVal string, build func(string) request.HTTPRequest)
 	})
 }
 
+// acceptDraft is the accept action of a draft of kind agent or job.
+func acceptDraft(kind string) Action {
+	return act("POST /v1/"+kind+"-drafts/{id}/accept", Input{"draft_id": "dr_01ABC"}, func(in Input) (request.HTTPRequest, error) {
+		id, err := in.reqStr("draft_id")
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		return request.BuildDraftAccept(kind, id, in["proposal"]), nil
+	})
+}
+
 // memoryOwner is one owner of a memory document: the route prefix, the base
 // sample input, and the reader of its root from the input.
 type memoryOwner struct {
@@ -1347,6 +1358,14 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 		},
 
 		"job": {
+			"from_thread": act("POST /v1/conversations/{id}/job-draft", Input{"conversation_id": "01ABC", "cadence": "daily"}, func(in Input) (request.HTTPRequest, error) {
+				v, err := in.head("conversation_id", "cadence")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return request.BuildJobDraft(v[0], v[1]), nil
+			}),
+			"accept_draft": acceptDraft("job"),
 			"list": act("GET /v1/jobs", Input{}, func(in Input) (request.HTTPRequest, error) {
 				v, err := in.strs("workspace", "q", "harness", "active", "archived")
 				if err != nil {
@@ -1925,6 +1944,15 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 		},
 
 		"agent": {
+			"propose": act("POST /v1/agent-drafts", Input{"workspace": "ws1", "description": "An agent that sorts my invoices."}, func(in Input) (request.HTTPRequest, error) {
+				v, err := in.reqStrs("workspace", "description")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return request.BuildAgentDraft(v[0], v[1]), nil
+			}),
+			"draft":        idReq("GET /v1/drafts/{id}", "draft_id", "dr_01ABC", request.BuildDraftGet),
+			"accept_draft": acceptDraft("agent"),
 			"list": act("GET /v1/agents", Input{"workspace": "ws1", "for": "invoices"}, func(in Input) (request.HTTPRequest, error) {
 				v, err := in.strs("workspace", "for", "archived")
 				if err != nil {
@@ -3641,7 +3669,7 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 		},
 
 		"mobile": {
-			"pair": act("POST /v1/mobile/pairings", Input{"name": "Studio iPad", "person": "Fritz", "ttl": "10m", "uses": float64(1)}, func(in Input) (request.HTTPRequest, error) {
+			"pair": act("POST /v1/mobile/pairings", Input{"name": "Studio iPad", "person": "Fritz", "ttl": "10m", "uses": float64(1), "confirm": true}, func(in Input) (request.HTTPRequest, error) {
 				v, err := in.strs("name", "person", "ttl")
 				if err != nil {
 					return request.HTTPRequest{}, err
@@ -3650,7 +3678,11 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				if err != nil {
 					return request.HTTPRequest{}, err
 				}
-				return request.BuildMobilePair(request.MobilePair{Name: v[0], Person: v[1], TTL: v[2], Uses: uses}), nil
+				confirm, err := in.flag("confirm")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return request.BuildMobilePair(request.MobilePair{Name: v[0], Person: v[1], TTL: v[2], Uses: uses, Confirm: confirm}), nil
 			}),
 			"cancel_pairing": act("DELETE /v1/mobile/pairings/{id}", Input{"id": "01JB8ABC"}, func(in Input) (request.HTTPRequest, error) {
 				id, err := in.reqStr("id")
@@ -3659,10 +3691,35 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				}
 				return request.BuildMobilePairCancel(id), nil
 			}),
+			"pending": act("GET /v1/mobile/pairings/pending", Input{}, func(Input) (request.HTTPRequest, error) {
+				return mcpGet(request.BuildMobilePending().Path), nil
+			}),
+			"approve": act("POST /v1/mobile/pairings/pending/{id}/approve", Input{"id": "01JB8ABC", "person": "Fritz", "scope": "full", "name": "Studio iPad", "confirm": true}, func(in Input) (request.HTTPRequest, error) { //nolint:dupl // same decode steps as another action, not the same work
+				id, err := in.reqStr("id")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				v, err := in.strs("person", "scope", "name")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				confirm, err := in.flag("confirm")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return request.BuildMobileApprove(id, request.MobileApprove{Person: v[0], Scope: v[1], Name: v[2], Confirm: confirm}), nil
+			}),
+			"deny": act("POST /v1/mobile/pairings/pending/{id}/deny", Input{"id": "01JB8ABC"}, func(in Input) (request.HTTPRequest, error) {
+				id, err := in.reqStr("id")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return request.BuildMobileDeny(id), nil
+			}),
 			"list": act("GET /v1/mobile/clients", Input{}, func(Input) (request.HTTPRequest, error) {
 				return mcpGet(request.BuildMobileClientsPath()), nil
 			}),
-			"update": act("PATCH /v1/mobile/clients/{id}", Input{"id": "01JB8ABC", "name": "Studio iPad", "scope": "read", "person": "Fritz"}, func(in Input) (request.HTTPRequest, error) {
+			"update": act("PATCH /v1/mobile/clients/{id}", Input{"id": "01JB8ABC", "name": "Studio iPad", "scope": "read", "person": "Fritz", "confirm": true}, func(in Input) (request.HTTPRequest, error) {
 				id, err := in.reqStr("id")
 				if err != nil {
 					return request.HTTPRequest{}, err
@@ -3678,7 +3735,11 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 					}
 					*dst = &v
 				}
-				return request.BuildMobileUpdate(id, name, scope, person), nil
+				confirm, err := in.flag("confirm")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return request.BuildMobileUpdate(id, name, scope, person, confirm), nil
 			}),
 			"remove": del("DELETE /v1/mobile/clients/{id}", Input{"id": "01JB8ABC", "confirm": true}, func(in Input) (request.HTTPRequest, error) {
 				id, err := in.reqStr("id")
@@ -3738,7 +3799,11 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				if err != nil {
 					return request.HTTPRequest{}, err
 				}
-				return mcpGet(request.BuildConversationsListPath(v[0], v[1], v[2], v[3], limit)), nil
+				archived, err := in.flag("archived")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return mcpGet(request.BuildConversationsListPath(v[0], v[1], v[2], v[3], limit, archived)), nil
 			}),
 			"show": idReq("GET /v1/conversations/{id}", "id", "01ABC", request.BuildConversationGet),
 			"messages": act("GET /v1/conversations/{id}/messages", Input{"id": "01ABC"}, func(in Input) (request.HTTPRequest, error) {
@@ -3756,14 +3821,14 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				Input{"workspace": "ws1", "title": "sync check"},
 				[]Input{{"workspace": "ws1", "connector": "cli", "room": "fritz"}},
 				func(in Input) (request.HTTPRequest, error) {
-					v, err := in.head("workspace", "title", "origin_channel", "connector", "room", "operator")
+					v, err := in.head("workspace", "title", "origin_channel", "connector", "room", "operator", "model", "effort")
 					if err != nil {
 						return request.HTTPRequest{}, err
 					}
 					if v[2] == "" {
 						v[2] = "mcp" // the service rejects an empty origin channel
 					}
-					return request.BuildConversationCreate(v[0], v[1], v[2], v[3], v[4], v[5]), nil
+					return request.BuildConversationCreate(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]), nil
 				}),
 			"agent_list": act("GET /v1/workspaces/{id}/agents/{name}/conversations", Input{"workspace": "ws1", "name": "cmo"}, func(in Input) (request.HTTPRequest, error) {
 				v, err := in.reqStrs("workspace", "name")
@@ -3789,7 +3854,27 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				if err != nil {
 					return request.HTTPRequest{}, err
 				}
-				return request.BuildConversationPatch(id, title, summary, int64(revision)), nil
+				return request.BuildConversationPatch(id, request.ConversationPatch{Title: title, Summary: summary, Revision: int64(revision)}), nil
+			}),
+			"pin":     conversationMark("pinned", func(p *request.ConversationPatch, on *bool) { p.Pinned = on }),
+			"archive": conversationMark("archived", func(p *request.ConversationPatch, on *bool) { p.Archived = on }),
+			"share": act("PATCH /v1/conversations/{id}", Input{"id": "01ABC", "add": []any{"Emma"}, "remove": []any{"Leo"}}, func(in Input) (request.HTTPRequest, error) {
+				id, err := in.reqStr("id")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				add, err := in.strList("add")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				remove, err := in.strList("remove")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				if len(add)+len(remove) == 0 {
+					return request.HTTPRequest{}, errors.New(`input field "add" or "remove" is required`)
+				}
+				return request.BuildConversationPatch(id, request.ConversationPatch{Add: add, Remove: remove}), nil
 			}),
 			"send": act("POST /v1/conversations/{id}/messages", Input{"id": "01ABC", "text": "run the sync"}, func(in Input) (request.HTTPRequest, error) {
 				v, err := in.head("id", "text", "connector", "room", "idempotency_key")
@@ -4498,13 +4583,15 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 // connectors is a list.
 // alerts, contacts, notify, env_file, backup, keep_runs, related, memory, and team.handoff take null to remove the key (inherit).
 var jobPatchFields = []string{ //nolint:gochecknoglobals // static field list, never mutated
-	"disabled", "harness", "model", "effort", "backup", "title", "description", "working_dir", "env_file", "connectors", "continue_prompt", "folder", "session", "alerts", "contacts", "notify", "inputs", "triggers", "keep_runs", "related", "memory", "team.handoff",
+	"disabled", "harness", "model", "effort", "backup", "title", "description", "working_dir", "env_file", "connectors", "continue_prompt", "thread", "folder", "session", "alerts", "contacts", "notify", "inputs", "triggers", "keep_runs", "related", "memory", "team.handoff",
 }
 
 // agentPatchFields add kit, which only an agent self-patch accepts: the
 // daemon renders it into a proposal, and contacts_other, which belongs in
-// AGENT.md. folder, inputs, triggers, and team.handoff apply only to a job.
-var agentPatchFields = append(slices.DeleteFunc(slices.Clone(jobPatchFields), func(f string) bool { return f == "folder" || f == "inputs" || f == "triggers" || f == "team.handoff" }), "kit", "contacts_other") //nolint:gochecknoglobals // static field list, never mutated
+// AGENT.md. folder, thread, inputs, triggers, and team.handoff apply only to a job.
+var agentPatchFields = append(slices.DeleteFunc(slices.Clone(jobPatchFields), func(f string) bool { //nolint:gochecknoglobals // static field list, never mutated
+	return f == "folder" || f == "thread" || f == "inputs" || f == "triggers" || f == "team.handoff"
+}), "kit", "contacts_other")
 
 // assistantSetFields are the flat fields assistant.set accepts. They mirror
 // the assistant.Override keys; email and triggers stay YAML-only in
@@ -5617,4 +5704,26 @@ func decisionActions() map[string]Action {
 				return request.BuildDecisionFeedback(v[0], v[1]), nil
 			}),
 	}
+}
+
+// conversationMark is the action that sets one mark of a thread. An absent
+// field sets the mark.
+func conversationMark(field string, set func(*request.ConversationPatch, *bool)) Action {
+	return act("PATCH /v1/conversations/{id}", Input{"id": "01ABC", field: false}, func(in Input) (request.HTTPRequest, error) {
+		id, err := in.reqStr("id")
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		on, err := in.optBool(field)
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		if on == nil {
+			yes := true
+			on = &yes
+		}
+		var p request.ConversationPatch
+		set(&p, on)
+		return request.BuildConversationPatch(id, p), nil
+	})
 }

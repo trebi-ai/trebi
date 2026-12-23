@@ -1,0 +1,8 @@
+{
+  "field": {"type": "file"},
+  "cases": [
+    {"name": "path", "in": "files/a/receipt.pdf", "stored": "files/a/receipt.pdf"},
+    {"name": "absolute", "in": "/etc/passwd", "error": "must be a file path under files/, such as files/car-1.jpg"},
+    {"name": "backslash", "in": "files\\a", "error": "must be a file path under files/, such as files/car-1.jpg"}
+  ]
+}

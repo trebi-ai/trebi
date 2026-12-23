@@ -989,7 +989,13 @@ func (s *Server) evalRule(ctx context.Context, ev connectors.GateEvent, g ruleGa
 			return connectors.GateResult{}, err
 		}
 	}
-	res := ev.Eval(ctx, g.gate(), continues)
+	gate := g.gate()
+	if g.RouteID != "" { // the body has no types: they are the ones of the route
+		if tr := s.ruleTrigger(ctx, g, row); tr != nil {
+			gate.Types = tr.Types
+		}
+	}
+	res := ev.Eval(ctx, gate, continues)
 	res.Continues = continues
 	return res, nil
 }

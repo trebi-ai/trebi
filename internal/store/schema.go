@@ -3,7 +3,7 @@ package store
 import _ "embed"
 
 // SchemaVersion is the head migration version this binary expects.
-const SchemaVersion = 120
+const SchemaVersion = 129
 
 // baseVersion is the version of baseSchema. A store below it does not open.
 const baseVersion = 80
@@ -613,7 +613,83 @@ func migrations() []string {
 		ALTER TABLE inbox_items ADD COLUMN signals TEXT NOT NULL DEFAULT '{}';
 		ALTER TABLE requests ADD COLUMN payment INTEGER NOT NULL DEFAULT 0;
 		ALTER TABLE requests ADD COLUMN urgent INTEGER NOT NULL DEFAULT 0;`,
-		// 120: step runs. run_steps holds one row for each try of each step; the runs columns hold the role, the parent run, the start step and the plan snapshot.
+		// 120: the end of the detailed logs of an app. Empty is off.
+		`ALTER TABLE apps ADD COLUMN log_detail_until TEXT NOT NULL DEFAULT '';`,
+		// 121: the look that a person sets for an app. A NULL column means that the person set no value.
+		`CREATE TABLE app_design (
+			artifact_id TEXT PRIMARY KEY REFERENCES artifacts(id) ON DELETE CASCADE,
+			color       TEXT,
+			icon        TEXT,
+			short_name  TEXT,
+			theme       TEXT,
+			updated_by  TEXT NOT NULL,
+			revision    INTEGER NOT NULL DEFAULT 1,
+			updated_at  TEXT NOT NULL
+		);`,
+		// 122: the daily tokens and turns of the chats of an app. The viewer * is the total of the app.
+		`CREATE TABLE app_chat_usage (
+			artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
+			viewer      TEXT NOT NULL,
+			day         TEXT NOT NULL,
+			tokens      INTEGER NOT NULL DEFAULT 0,
+			turns       INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY (artifact_id, viewer, day)
+		);`,
+		// 123: the schedule of an app that a row runs. Empty for each other row.
+		`ALTER TABLE schedules ADD COLUMN app_schedule TEXT NOT NULL DEFAULT '';`,
+		// 124: the report of the render check of the newest version of an app.
+		`ALTER TABLE apps ADD COLUMN render_json TEXT NOT NULL DEFAULT '';`,
+		// 125: the last record change of an app that each reader of its feed got.
+		`CREATE TABLE app_feed_cursors (
+			artifact_id TEXT NOT NULL,
+			consumer    TEXT NOT NULL,
+			change_seq  INTEGER NOT NULL DEFAULT 0,
+			updated_at  TEXT NOT NULL,
+			PRIMARY KEY (artifact_id, consumer)
+		);`,
+		// 126: the time of each reminder of a record of an app.
+		`CREATE TABLE app_reminders (
+			artifact_id TEXT NOT NULL,
+			reminder    TEXT NOT NULL,
+			record_type TEXT NOT NULL,
+			record_id   TEXT NOT NULL,
+			target_at   TEXT NOT NULL,
+			due_at      TEXT NOT NULL,
+			state       TEXT NOT NULL,
+			sent_at     TEXT,
+			items_json  TEXT,
+			updated_at  TEXT NOT NULL,
+			PRIMARY KEY (artifact_id, reminder, record_id)
+		);
+		CREATE INDEX app_reminders_due ON app_reminders (state, due_at);`,
+		// 127: the pin and archive of each person, and the people that a thread is shared with. The person "" is the UI on this machine.
+		`CREATE TABLE conversation_marks (
+			conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+			person          TEXT NOT NULL,
+			pinned_at       TEXT,
+			archived_at     TEXT,
+			PRIMARY KEY (conversation_id, person)
+		);
+		CREATE TABLE conversation_people (
+			conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+			person          TEXT NOT NULL,
+			added_by        TEXT NOT NULL,
+			added_at        TEXT NOT NULL,
+			PRIMARY KEY (conversation_id, person)
+		);`,
+		// 128: the proposals of an agent from words and of a job from a thread.
+		`CREATE TABLE drafts (
+			id           TEXT PRIMARY KEY,
+			kind         TEXT NOT NULL,
+			workspace_id TEXT NOT NULL,
+			input        TEXT NOT NULL,
+			status       TEXT NOT NULL,
+			proposal     TEXT,
+			error        TEXT,
+			created_by   TEXT NOT NULL,
+			created_at   TEXT NOT NULL
+		);`,
+		// 129: step runs. run_steps holds one row for each try of each step; the runs columns hold the role, the parent run, the start step and the plan snapshot.
 		`CREATE TABLE run_steps (
 			run_id           TEXT    NOT NULL,
 			step_id          TEXT    NOT NULL,

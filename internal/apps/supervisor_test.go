@@ -53,6 +53,7 @@ const (
 // shopManifest is an app description with a service that starts on demand and reads one secret.
 const shopManifest = `{"schema":"trebi-app/1","kind":"app","title":"Shop",
   "description":"A shopping list with its own API","entry":"web/index.html",
+  "icon":"web/icon.svg",
   "runtime":{"uv":{"python":"3.12"}},
   "service":{"script":"shop","routes":["/api/"]},
   "data":{"database":"app.db"},"access":"local","skill":"skill/","secrets":["SHOP_KEY"]}`
@@ -488,7 +489,7 @@ func TestSupervisorHealthTimeout(t *testing.T) {
 		t.Fatalf("a crashed service keeps its process: %+v", st)
 	}
 	// The log of the service says why.
-	rows := logRows(t, r.sup.OpenLog(id))
+	rows := logRows(t, streamlog.New(home.AppLogPath(id)).Open())
 	if !slices.ContainsFunc(rows, func(row streamlog.Row) bool {
 		return row.Stream == "system" && strings.Contains(row.Line, "no health answer")
 	}) {
@@ -833,7 +834,7 @@ func TestSupervisorPersonStop(t *testing.T) {
 	}
 
 	// A new supervisor on the same store does not start the app: the stop stays.
-	late := NewSupervisor(r.st, r.apps, r.apps.uv, r.sec, NewTokens(), testSupOptions()).WithGate(allowGate{})
+	late := NewSupervisor(r.st, r.apps, r.apps.tc, r.sec, NewTokens(), testSupOptions()).WithGate(allowGate{})
 	r.apps.WithSupervisor(late)
 	t.Cleanup(func() {
 		r.cancel() // ends the StartAll of the late supervisor below
@@ -950,7 +951,7 @@ func TestSupervisorLogFile(t *testing.T) {
 	r.waitReady(t, id, 1)
 	var rows []streamlog.Row
 	waittest.Until(t, "the log holds the two streams", func() bool {
-		rows = logRows(t, r.sup.OpenLog(id))
+		rows = logRows(t, streamlog.New(home.AppLogPath(id)).Open())
 		return slices.ContainsFunc(rows, func(row streamlog.Row) bool { return row.Stream == "stderr" })
 	})
 	stdout := slices.ContainsFunc(rows, func(row streamlog.Row) bool { return row.Stream == "stdout" && strings.HasPrefix(row.Line, "env {") })
@@ -976,7 +977,7 @@ func TestSupervisorActivityLine(t *testing.T) {
 	// The log is the proof that the reader read each line: a line reaches the log before its note.
 	var lines []streamlog.Row
 	waittest.Until(t, "the log holds each line of the service", func() bool {
-		lines = logRows(t, r.sup.OpenLog(id))
+		lines = logRows(t, streamlog.New(home.AppLogPath(id)).Open())
 		return slices.ContainsFunc(lines, func(row streamlog.Row) bool { return row.Stream == "stdout" && row.Line == "Added sugar" })
 	})
 	rows, err := r.apps.Activity(r.ctx, id, ActivityOpts{})
@@ -991,6 +992,34 @@ func TestSupervisorActivityLine(t *testing.T) {
 	evs, err := r.st.ListBus(context.Background(), 0, []string{string(ActivityNote)}, 10)
 	if err != nil || len(evs) != 1 || evs[0].ID != id || evs[0].Action != "activity" {
 		t.Fatalf("the frames of the note: %+v %v", evs, err)
+	}
+}
+
+// TestSupervisorTrebiLines proves that a start, a crash, a restart, and a stop each write one line of Trebi.
+func TestSupervisorTrebiLines(t *testing.T) {
+	r := newSupRig(t, testSupOptions(), true)
+	id := r.saveShop(t, nil).ArtifactID
+	r.crashRestart(t, id)
+	if err := r.sup.Stop(r.ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	lines, _, err := r.apps.AppLog().Read(r.ctx, id, LogQuery{Sources: []string{SourceTrebi}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var events []string
+	for _, x := range lines {
+		events = append(events, x.Event)
+	}
+	want := []string{"service.start", "service.crash", "service.restart", "service.start", "service.stop"}
+	if !slices.Equal(events, want) {
+		t.Fatalf("the lines of Trebi: %v, want %v", events, want)
+	}
+	if crash := lines[1]; crash.Level != LogError || crash.Err == "" || !strings.Contains(crash.Stack, "helper: listening on port") {
+		t.Errorf("the crash line: %+v", crash)
+	}
+	if lines[4].Fields["reason"] != string(ReasonUser) {
+		t.Errorf("the stop line: %+v", lines[4])
 	}
 }
 
@@ -1277,7 +1306,7 @@ func TestSupervisorEnvTool(t *testing.T) {
 	}
 }
 
-func TestSupervisorProbe(t *testing.T) {
+func TestSupervisorServe(t *testing.T) {
 	r := newSupRig(t, testSupOptions(), false)
 	m, errs := ParseManifest([]byte(shopManifest))
 	if len(errs) > 0 {
@@ -1286,8 +1315,19 @@ func TestSupervisorProbe(t *testing.T) {
 	a := App{Name: shopName, Manifest: m} // a new app has no artifact id
 	dir := t.TempDir()
 	// A supervisor with only the uv runtime can probe: no store, no secret, and no token.
-	sup := NewSupervisor(nil, nil, r.apps.uv, nil, nil, testSupOptions())
-	out, err := sup.Probe(r.ctx, dir, a)
+	sup := NewSupervisor(nil, nil, r.apps.tc, nil, nil, testSupOptions())
+	// fn runs while the service answers, with its database.
+	served := ""
+	out, err := sup.Probe(r.ctx, dir, a, "", func(_ context.Context, addr, db string) error {
+		_, served = previewGet(t, "http://"+addr, m.Service.Health, "")
+		if filepath.Base(db) != "app.db" {
+			t.Errorf("the database of the service: %q", db)
+		}
+		return nil
+	})
+	if err == nil && served == "" {
+		t.Error("fn did not reach the service")
+	}
 	if err != nil {
 		t.Fatalf("the probe of a healthy service: %v\n%s", err, out)
 	}
@@ -1313,12 +1353,12 @@ func TestSupervisorProbe(t *testing.T) {
 
 	// A service that crashes gives ErrAppCrashed, and the error holds its output.
 	r.uv.mode(modeCrash)
-	out, err = sup.Probe(r.ctx, dir, a)
+	out, err = sup.Probe(r.ctx, dir, a, "", nil)
 	if !errors.Is(err, ErrAppCrashed) || !strings.Contains(err.Error(), "crashes on purpose") || !strings.Contains(string(out), "status 2") {
 		t.Fatalf("the probe of a crash: %v\n%s", err, out)
 	}
 	// An app with no service has nothing to probe.
-	if _, err := sup.Probe(r.ctx, dir, App{Name: "notes"}); !errors.Is(err, ErrNoService) {
+	if _, err := sup.Probe(r.ctx, dir, App{Name: "notes"}, "", nil); !errors.Is(err, ErrNoService) {
 		t.Fatalf("the probe of an app with no service: %v, want ErrNoService", err)
 	}
 }
@@ -1500,6 +1540,14 @@ func helperService() int {
 			exit.Do(func() { go func() { time.Sleep(100 * time.Millisecond); os.Exit(2) }() })
 		}
 	})
+	mux.HandleFunc(base+"_trebi/operations", func(w http.ResponseWriter, _ *http.Request) {
+		// The helper runs in its bundle, and lists the routes that the bundle names.
+		if raw, err := os.ReadFile(apiFile); err == nil {
+			_, _ = w.Write(raw)
+			return
+		}
+		fmt.Fprint(w, emptyAPI)
+	})
 	mux.HandleFunc(base+"api/env", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(environ()) //nolint:errcheck // a closed connection ends the answer
@@ -1528,14 +1576,69 @@ func environ() map[string]string {
 	return out
 }
 
+// emptyAPI is the api.json of a service with no API.
+const emptyAPI = `{"openapi":"3.1.0","paths":{}}`
+
 // shopFiles is the bundle of the shop app.
 func shopFiles() map[string]string {
 	return map[string]string{
 		"trebi.json":     shopManifest,
+		"api.json":       emptyAPI,
 		"web/index.html": "<!doctype html><title>Shop</title><h1>Shop</h1>",
+		"web/icon.svg":   "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 64 64\"></svg>\n",
 		"pyproject.toml": "[project]\nname = \"shop\"\nversion = \"0.1.0\"\nrequires-python = \">=3.12\"\ndependencies = []\n\n[project.scripts]\nshop = \"shop.service:main\"\n",
 		"uv.lock":        "version = 1\nrequire-python = \">=3.12\"\n",
 		"skill/SKILL.md": "---\nname: shop\ndescription: Keep a shopping list.\n---\n\nUse the shop tool.\n",
+	}
+}
+
+// TestSupervisorStartsDeno proves that a Deno service starts with the flags of ServeArgs and the DENO_DIR of Trebi.
+func TestSupervisorStartsDeno(t *testing.T) {
+	r, f, id := newDenoRig(t)
+	_, release := r.acquire(t, id)
+	defer release()
+	st := r.waitReady(t, id, 1)
+	a, err := r.apps.Get(r.ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := home.AppVersionDir(id, 1)
+	want := r.sup.tc.Deno.ServeArgs(dir, a, r.sup.grant(a, dir, EnvOpts{Port: st.Port, Token: "any"}))
+	calls := f.calls(t, "run")
+	if len(calls) != 1 || calls[0].args != strings.Join(want, " ") || calls[0].denoDir != home.DenoDir() {
+		t.Fatalf("the start of the service: %+v, want %q", calls, want)
+	}
+}
+
+// TestSupervisorNoDeno proves that a start with no Deno crashes with no_deno and downloads nothing.
+func TestSupervisorNoDeno(t *testing.T) {
+	r, f, id := newDenoRig(t)
+	f.gone.Store(true)
+	if _, _, err := r.sup.Acquire(r.ctx, id); err == nil {
+		t.Fatal("the service started with no Deno")
+	}
+	if st := r.waitState(t, id, StateCrashed); st.Reason != ReasonNoDeno {
+		t.Fatalf("the state: %+v", st)
+	}
+	if n := f.downloads.Load(); n != 0 || len(f.calls(t, "run")) != 0 {
+		t.Fatalf("a start with no Deno asked for %d downloads", n)
+	}
+}
+
+// TestProbeDenoCheckMode proves that the health step of a Deno service gets no address of Trebi.
+func TestProbeDenoCheckMode(t *testing.T) {
+	r, f, id := newDenoRig(t)
+	a, err := r.apps.Get(r.ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Manifest.Capabilities.Ask = true
+	if out, err := r.sup.Probe(r.ctx, home.AppVersionDir(id, 1), a, "", nil); err != nil {
+		t.Fatalf("the probe: %v\n%s", err, out)
+	}
+	calls := f.calls(t, "run")
+	if len(calls) != 1 || calls[0].check != "1" || calls[0].url != "" || strings.Contains(calls[0].args, "7433") {
+		t.Fatalf("the probe: %+v", calls)
 	}
 }
 
@@ -1545,7 +1648,7 @@ func newSupRig(t *testing.T, opts SupervisorOptions, start bool) *supRig {
 	s := newAppServices(t, true, Options{})
 	s.uv.serve(t)
 	r := &supRig{appServices: s, sec: &fakeSecrets{values: map[string]secrets.Secret{shopKey: "shop-secret-value"}}, tokens: NewTokens()}
-	r.sup = NewSupervisor(s.st, s.apps, s.apps.uv, r.sec, r.tokens, opts).WithGate(allowGate{})
+	r.sup = NewSupervisor(s.st, s.apps, s.apps.tc, r.sec, r.tokens, opts).WithGate(allowGate{})
 	s.apps.WithSupervisor(r.sup)
 	r.ctx, r.cancel = context.WithCancel(context.Background())
 	t.Cleanup(func() {
@@ -1653,4 +1756,53 @@ func logRows(t *testing.T, rd *streamlog.Reader) []streamlog.Row {
 		}
 	}
 	return out
+}
+
+// TestHaltKeepsStoppedUntilReload proves that Halt stops a service that runs, and that the next Reload starts it.
+func TestHaltKeepsStoppedUntilReload(t *testing.T) {
+	r := newSupRig(t, testSupOptions(), true)
+	id := r.saveShop(t, nil).ArtifactID
+	_, release := r.acquire(t, id)
+	release()
+	r.sup.Halt(r.ctx, id)
+	if st := r.sup.Status(id); st.State != StateStopped || st.Reason != ReasonNewVersion {
+		t.Fatalf("after the halt: %+v", st)
+	}
+	quiet(100 * time.Millisecond)
+	if st := r.sup.Status(id); st.State != StateStopped {
+		t.Fatalf("a halt starts nothing: %+v", st)
+	}
+	a, err := r.apps.Get(r.ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.sup.Reload(r.ctx, a)
+	r.waitReady(t, id, 1)
+}
+
+// shopDenoFiles is the shop app with its service on Deno.
+func shopDenoFiles(t *testing.T) map[string]string {
+	t.Helper()
+	files := withoutFile(withoutFile(shopFiles(), "pyproject.toml"), "uv.lock")
+	files["trebi.json"] = withManifest(t, shopManifest, func(m map[string]any) {
+		m["runtime"] = map[string]any{"deno": map[string]any{}}
+		m["service"].(map[string]any)["script"] = "src/server.ts"
+	})
+	files["deno.json"], files["deno.lock"], files["src/server.ts"] = "{}\n", `{"version":"5"}`, "export {};\n"
+	return files
+}
+
+// newDenoRig is a rig whose supervisor and app service run the fake Deno, with the shop app on Deno saved.
+func newDenoRig(t *testing.T) (*supRig, *fakeDeno, string) {
+	t.Helper()
+	r := newSupRig(t, testSupOptions(), true)
+	f := newFakeDeno(t)
+	f.serve(t)
+	d := NewDeno(f, home.DenoDir())
+	r.apps.tc.Deno, r.sup.tc.Deno = d, d
+	v, err := saveApp(r.appServices, "ws1", "run-1", shopName, shopDenoFiles(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r, f, v.ArtifactID
 }

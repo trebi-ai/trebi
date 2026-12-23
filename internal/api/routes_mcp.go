@@ -239,7 +239,9 @@ func (s *Server) Dispatch(ctx context.Context, built request.HTTPRequest) (int, 
 		}
 	}
 	rec := &mcpRecorder{header: http.Header{}}
-	s.apiWrapped.ServeHTTP(rec, req)
+	if err := serveInProcess(s.apiWrapped, rec, req); err != nil {
+		return 0, nil, err
+	}
 	code := rec.code
 	if code == 0 {
 		code = http.StatusOK
@@ -248,6 +250,21 @@ func (s *Server) Dispatch(ctx context.Context, built request.HTTPRequest) (int, 
 }
 
 var _ tools.Dispatcher = (*Server)(nil)
+
+// serveInProcess makes an error of the abort that a handler uses to cut a connection: no server takes the panic here.
+func serveInProcess(h http.Handler, w http.ResponseWriter, r *http.Request) (err error) {
+	defer func() {
+		switch v := recover(); v {
+		case nil:
+		case http.ErrAbortHandler:
+			err = errors.New("dispatch: the reply stopped before its end")
+		default:
+			panic(v)
+		}
+	}()
+	h.ServeHTTP(w, r)
+	return nil
+}
 
 // mcpRecorder captures one in-process response. Flush exists because the
 // /v1/stream dump handler requires an http.Flusher.

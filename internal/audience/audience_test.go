@@ -14,6 +14,24 @@ import (
 
 type m = audience.Member
 
+func TestByLogin(t *testing.T) {
+	t.Parallel()
+	people := audience.NewPeople([]audience.Person{
+		{Name: "Ana", IDs: []string{"slack:sam@x.com", "tailscale:Ana@x.com"}},
+		{Name: "Ben", IDs: []string{"Ben@x.com", "tailscale:ana@x.com"}},
+	}, nil)
+	for _, c := range []struct{ login, want string }{
+		{"ana@x.com", "Ana"}, // the first in workspace order
+		{"ben@x.com", "Ben"},
+		{"sam@x.com", ""},
+		{"", ""},
+	} {
+		if got, ok := people.ByLogin(c.login); got.Name != c.want || ok != (c.want != "") {
+			t.Errorf("%q: %q %v, want %q", c.login, got.Name, ok, c.want)
+		}
+	}
+}
+
 func TestAudienceCovers(t *testing.T) {
 	t.Parallel()
 	fritz, emma := m("person:fritz"), m("person:emma")
