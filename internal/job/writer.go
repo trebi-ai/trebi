@@ -1138,6 +1138,14 @@ type Spec struct {
 	OnFail  OnFail
 	Session SessionYAML
 	Env     map[string]string
+	// WorkingDir is working_dir. EnvFile is env_file. Backup is the backup
+	// flag of the harness.
+	WorkingDir string
+	EnvFile    *bool
+	Backup     *bool
+	// Skills, Connectors, Memory, and State are the keys of a job that an
+	// extraction copies from its source job, as the file holds them.
+	Skills, Connectors, Memory, State any
 	// Alerts nil or empty leaves the key out.
 	Alerts *notify.Alerts
 	// Notify nil leaves the key out; an empty list writes notify: [].
@@ -1173,13 +1181,19 @@ func (s Spec) Render() (string, error) {
 	}
 	fm := Frontmatter{
 		ID:          s.ID,
+		WorkingDir:  s.WorkingDir,
+		EnvFile:     s.EnvFile,
+		Harness:     HarnessSpec{Name: s.Harness, Model: s.Model, Effort: s.Effort, Backup: s.Backup},
 		Title:       s.Title,
-		Harness:     HarnessSpec{Name: s.Harness, Model: s.Model, Effort: s.Effort},
+		Memory:      s.Memory,
+		State:       s.State,
 		Description: s.Description,
 		Folder:      folder,
 		Contacts:    s.Contacts,
 		Session:     s.Session,
 		Env:         s.Env,
+		Skills:      s.Skills,
+		Connectors:  s.Connectors,
 		Triggers:    s.triggers(),
 		Inputs:      s.Inputs,
 		Outputs:     Outputs(s.Outputs),
