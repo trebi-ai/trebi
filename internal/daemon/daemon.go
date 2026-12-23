@@ -1256,7 +1256,7 @@ func (c *ControlPlane) foldRuns(ctx context.Context) {
 }
 
 // pruneRuns removes the details of the runs past the keep_runs count of
-// each job and agent.
+// each job and agent, then the Skipped rows past keep_skips.
 func (c *ControlPlane) pruneRuns(ctx context.Context) {
 	cfg, err := config.Load()
 	if err != nil {
@@ -1280,6 +1280,11 @@ func (c *ControlPlane) pruneRuns(ctx context.Context) {
 	}
 	if n > 0 {
 		c.log.Info("runs.pruned", "runs", n)
+	}
+	if n, err = c.Runs.PruneSkips(ctx, cfg.Defaults.KeepSkips); err != nil {
+		c.log.Warn("skip prune", "error", err)
+	} else if n > 0 {
+		c.log.Info("runs.skips_pruned", "runs", n)
 	}
 }
 

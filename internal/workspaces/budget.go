@@ -116,7 +116,8 @@ func (s *Service) ReportBlock(ctx context.Context, workspaceID, owner string, si
 	var runsTotal, failures, openItems int
 	err = s.st.DB().QueryRowContext(ctx, `
 SELECT COUNT(*), COALESCE(SUM(CASE WHEN COALESCE(outcome,status) IN ('failed','timed_out','exited') THEN 1 ELSE 0 END),0)
-FROM runs WHERE workspace_id=? AND started_at>=? AND `+store.OwnerRefSQL("runs.job_id", "runs.workspace_id"),
+FROM runs WHERE workspace_id=? AND started_at>=? AND `+store.OwnerRefSQL("runs.job_id", "runs.workspace_id")+
+		` AND NOT `+store.SkippedRunSQL("runs.status", "runs.end_reason"),
 		workspaceID, since.Format(time.RFC3339), owner, owner, owner, owner).Scan(&runsTotal, &failures)
 	if err != nil {
 		return "", err

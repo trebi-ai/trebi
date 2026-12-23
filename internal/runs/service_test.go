@@ -593,6 +593,43 @@ func TestMarkOutcomeOverridesMachineStatus(t *testing.T) {
 	}
 }
 
+// TestGateSkipIsNoRunOfTheJob: a run that a when: gate or a check step
+// skipped is in the run list. It is not the last run of its job, and the
+// stats do not count it.
+func TestGateSkipIsNoRunOfTheJob(t *testing.T) {
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	svc := runs.New(st, nil, nil)
+	ctx := context.Background()
+	for _, end := range []runs.EndReason{runs.EndFailed, runs.EndWhen, runs.EndCheck} {
+		run, err := svc.Create(ctx, runs.CreateOpts{WorkspaceID: "ws", JobID: "j", JobName: "j", Harness: "claude"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		status := runs.StatusSkipped
+		if end == runs.EndFailed {
+			status = runs.StatusFailed
+		}
+		if err := svc.Terminate(ctx, run.ID, status, end, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	last, live, err := svc.StatusByJob(ctx)
+	if err != nil || last["j"] != runs.StatusFailed || len(live["j"]) != 0 {
+		t.Fatalf("last run of the job: %v %v %v, want failed", last, live, err)
+	}
+	stats, err := svc.Stats(ctx, runs.StatsOpts{Range: "30d"})
+	if err != nil || stats.Totals.Runs != 1 || stats.Totals.Failed != 1 {
+		t.Fatalf("totals: %+v %v, want one run and one failure", stats.Totals, err)
+	}
+	if list, err := svc.List(ctx, runs.ListOpts{Workspace: "ws", Limit: 10}); err != nil || len(list) != 3 {
+		t.Fatalf("list: %d runs %v, want all three", len(list), err)
+	}
+}
+
 // TestResumeCap errors when the chain hits MaxResumeAttempts.
 func TestResumeCap(t *testing.T) {
 	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "t.db"))
@@ -2269,5 +2306,21 @@ func TestTerminateTurnJournalsRunEnd(t *testing.T) {
 	}
 	if got := rowsOf(parked.ID); len(got) != 1 || !strings.Contains(got[0], "ellis/a complete ("+string(runs.EndRequestDismissed)+")") {
 		t.Fatalf("unparked rows = %q", got)
+	}
+
+	// A run that a check step skipped did no work: the journal has no row,
+	// and the end frame is run.skipped.
+	skipped, err := svc.Create(ctx, runs.CreateOpts{WorkspaceID: "ws1", JobID: "jb_a", JobName: "ellis/a", Harness: "claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.TerminateTurn(ctx, skipped.ID, 0, runs.StatusSkipped, runs.EndCheck, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := rowsOf(skipped.ID); len(got) != 0 {
+		t.Fatalf("skipped rows = %q", got)
+	}
+	if busCount(t, st, "run.skipped", skipped.ID) != 1 || busCount(t, st, "run.updated", skipped.ID) != 0 {
+		t.Fatal("the skipped run did not end with one run.skipped frame")
 	}
 }

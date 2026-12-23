@@ -82,6 +82,22 @@ func TestNextMove(t *testing.T) {
 	}
 }
 
+// TestNextMoveSkipChecks: a launch with SkipChecks passes each check step
+// with a skipped row, and the loop goes on after that row.
+func TestNextMoveSkipChecks(t *testing.T) {
+	t.Parallel()
+	plan := movePlan(t, "- {id: a, run: pg_isready, match: exit === 0}\n- {id: b, run: echo}\n", StepRunPlan{SkipChecks: true})
+	now := time.Now()
+	m := nextMove(plan, nil, moveScope(plan, nil, now))
+	if m.Kind != moveSkip || m.Step.ID != "a" || m.Index != 0 || !m.Bypass || m.Fault != "" {
+		t.Fatalf("move = %+v, want the passed check", m)
+	}
+	rows := []RunStep{stepRow("a", 1, StepSkipped, StepEndBypass, nil)}
+	if m = nextMove(plan, rows, moveScope(plan, rows, now)); m.Kind != moveRun || m.Step.ID != "b" || m.Index != 1 || m.Try != 1 {
+		t.Fatalf("move after the passed check = %+v", m)
+	}
+}
+
 // TestNextMoveAfterFailure pins the steps that run after a step fails with
 // stop: only a step whose if: reads failed() or always() gets a row, and the
 // run ends failed. Each other step after the failure ends with no row.

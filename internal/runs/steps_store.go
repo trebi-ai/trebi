@@ -118,13 +118,16 @@ func (s *Service) stepFile(ctx context.Context, runID, stepID string, try int, p
 
 // insertStep writes a new step row with its bus row in one transaction.
 func (s *Service) insertStep(ctx context.Context, row RunStep, ev store.BusEvent) error {
-	_, err := s.st.AppendEntity(ctx, func(tx *sql.Tx) error {
-		args := append([]any{row.RunID, row.StepID, row.Try}, stepArgs(row)...)
-		_, err := tx.ExecContext(ctx, `INSERT INTO run_steps (run_id, step_id, try, idx, type, status, end_reason, exit_code,
-			started_at, ended_at, duration_ms, outputs_json, error, log_bytes, log_truncated, out_bytes, out_truncated,
-			retry_at, visor_session_id, child_run_id, copied_from, match_json) VALUES (`+inMarks(len(args))+`)`, args...)
-		return err
-	}, ev)
+	_, err := s.st.AppendEntity(ctx, func(tx *sql.Tx) error { return insertStepTx(ctx, tx, row) }, ev)
+	return err
+}
+
+// insertStepTx writes a new step row in the transaction of the caller.
+func insertStepTx(ctx context.Context, tx *sql.Tx, row RunStep) error {
+	args := append([]any{row.RunID, row.StepID, row.Try}, stepArgs(row)...)
+	_, err := tx.ExecContext(ctx, `INSERT INTO run_steps (run_id, step_id, try, idx, type, status, end_reason, exit_code,
+		started_at, ended_at, duration_ms, outputs_json, error, log_bytes, log_truncated, out_bytes, out_truncated,
+		retry_at, visor_session_id, child_run_id, copied_from, match_json) VALUES (`+inMarks(len(args))+`)`, args...)
 	return err
 }
 

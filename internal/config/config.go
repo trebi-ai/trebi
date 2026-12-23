@@ -271,10 +271,16 @@ type Defaults struct {
 	// KeepRuns is the count of finished runs that keep their details for
 	// each job or agent; 0 keeps all. defaultConfig seeds it.
 	KeepRuns int `yaml:"keep_runs"`
+	// KeepSkips is the count of Skipped runs (a when: gate or a check step)
+	// that each job or agent keeps; 0 keeps all. defaultConfig seeds it.
+	KeepSkips int `yaml:"keep_skips"`
 }
 
 // DefaultKeepRuns is defaults.keep_runs when config omits it.
 const DefaultKeepRuns = 30
+
+// DefaultKeepSkips is defaults.keep_skips when config omits it.
+const DefaultKeepSkips = 20
 
 // StateDefaults cap the state store of each job or agent. 0 takes the default.
 type StateDefaults struct {
@@ -1085,6 +1091,7 @@ defaults:
   #   min_normal: 2        # words that are not rare that a line must match
   #   max_terms: 24        # 4 to 64
   # keep_runs: 30          # finished runs that keep their details, per job or agent; 0 = all
+  # keep_skips: 20         # Skipped runs that each job or agent keeps; 0 = all
 
 # api:
 #   host: 127.0.0.1        # 0.0.0.0 or a LAN/Tailscale IP opens remote access
@@ -1242,9 +1249,10 @@ func expandTilde(p string) string {
 func defaultConfig() *Config {
 	return &Config{
 		Defaults: Defaults{
-			Command:  "claude",
-			Memory:   DefaultMemory(),
-			KeepRuns: DefaultKeepRuns,
+			Command:   "claude",
+			Memory:    DefaultMemory(),
+			KeepRuns:  DefaultKeepRuns,
+			KeepSkips: DefaultKeepSkips,
 		},
 	}
 }
@@ -1373,6 +1381,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Defaults.KeepRuns < 0 {
 		ce.add("defaults.keep_runs", "must be >= 0")
+	}
+	if c.Defaults.KeepSkips < 0 {
+		ce.add("defaults.keep_skips", "must be >= 0")
 	}
 	ce.checkRelated(c.Defaults.Related)
 	ce.checkRequests(c.Requests)

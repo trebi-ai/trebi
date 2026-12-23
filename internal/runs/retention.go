@@ -113,14 +113,72 @@ func (s *Service) PruneHistory(ctx context.Context, r Retention, now time.Time) 
 	return pruned, nil
 }
 
+// PruneSkips deletes the Skipped runs of a when: gate or of a check step that
+// are past the keep count of their job, oldest first. The run row goes with
+// its steps, events, turns, segments and resources, and with its files. The
+// files go first: a run whose files do not go waits for a later pass. keep 0
+// keeps all.
+func (s *Service) PruneSkips(ctx context.Context, keep int) (int, error) {
+	if keep <= 0 {
+		return 0, nil
+	}
+	q, err := s.st.DB().QueryContext(ctx, `
+SELECT id FROM (SELECT id, started_at, ROW_NUMBER() OVER (PARTITION BY job_id ORDER BY started_at DESC, id DESC) AS n
+	FROM runs WHERE `+store.SkippedRunSQL("status", "end_reason")+`) ranked
+WHERE n > ?
+ORDER BY started_at, id`, keep)
+	if err != nil {
+		return 0, fmt.Errorf("skip prune candidates: %w", err)
+	}
+	var ids []string
+	for q.Next() {
+		var id string
+		if err := q.Scan(&id); err != nil {
+			q.Close()
+			return 0, err
+		}
+		ids = append(ids, id)
+	}
+	err = errors.Join(q.Err(), q.Close())
+	if err != nil {
+		return 0, err
+	}
+	pruned := 0
+	for start := 0; start < len(ids); start += pruneBatch {
+		done := make([]string, 0, pruneBatch)
+		for _, id := range ids[start:min(start+pruneBatch, len(ids))] {
+			if err := pruneRunFiles(id); err != nil {
+				s.log.Warn("skip prune", "run_id", id, "err", err)
+				continue
+			}
+			done = append(done, id)
+		}
+		if len(done) == 0 {
+			continue
+		}
+		if err := s.deleteRuns(ctx, done); err != nil {
+			return pruned, err
+		}
+		pruned += len(done)
+	}
+	if pruned > 0 {
+		if err := s.st.IncrementalVacuum(ctx); err != nil {
+			return pruned, fmt.Errorf("incremental vacuum: %w", err)
+		}
+	}
+	return pruned, nil
+}
+
 // pruneCandidates lists the runs that are not pruned and are past the keep
 // count of their job. A run in its resumable window waits for a later pass.
+// A run that a when: gate or a check step skipped does not count: keep_runs
+// keeps the real runs of the job.
 func (s *Service) pruneCandidates(ctx context.Context, r Retention, least int, now time.Time) ([]pruneRow, error) {
 	q, err := s.st.DB().QueryContext(ctx, `
 SELECT id, job_id, COALESCE(session_id,''), COALESCE(harness,''), COALESCE(visor_session_id,''),
 	COALESCE(pane_session,''), COALESCE(conversation_key,''), started_at, COALESCE(ended_at,''), resumable_ms, n
 FROM (SELECT runs.*, ROW_NUMBER() OVER (PARTITION BY job_id ORDER BY started_at DESC, id DESC) AS n
-	FROM runs WHERE status IN (`+finishedStatuses+`)) ranked
+	FROM runs WHERE status IN (`+finishedStatuses+`) AND NOT `+store.SkippedRunSQL("status", "end_reason")+`) ranked
 WHERE pruned_at IS NULL AND n > ?
 ORDER BY started_at, id`, least)
 	if err != nil {
@@ -178,15 +236,20 @@ func (s *Service) pruneFiles(ctx context.Context, purger sessionPurger, row prun
 			}
 		}
 	}
+	return pruneRunFiles(row.id)
+}
+
+// pruneRunFiles removes the run log, the step files and the private files of
+// one run.
+func pruneRunFiles(id string) error {
 	var errs []error
 	// The step files of a run sit in their own folder next to the run log.
-	for _, path := range []string{filepath.Join(home.RunsLogDir(), row.id+".log"), home.RunLogDir(row.id), home.RunDir(row.id)} {
+	for _, path := range []string{filepath.Join(home.RunsLogDir(), id+".log"), home.RunLogDir(id), home.RunDir(id)} {
 		if err := os.RemoveAll(path); err != nil {
 			errs = append(errs, err)
 		}
 	}
-	errs = append(errs, runFiles(row.id).Remove())
-	return errors.Join(errs...)
+	return errors.Join(append(errs, runFiles(id).Remove())...)
 }
 
 // vendorSessionKept reports if a run that is not pruned uses the vendor
@@ -226,6 +289,22 @@ func (s *Service) markPruned(ctx context.Context, ids []string, now time.Time) e
 			return fmt.Errorf("delete run events: %w", err)
 		}
 		_, err := tx.ExecContext(ctx, `UPDATE runs SET pruned_at=? WHERE id IN `+in, append([]any{now.UTC().Format(time.RFC3339Nano)}, args...)...)
+		return err
+	})
+}
+
+// deleteRuns removes the runs of ids with the rows that belong to them in
+// the tables with a run_id column. No table has a foreign key to runs.
+func (s *Service) deleteRuns(ctx context.Context, ids []string) error {
+	args := idArgs(ids)
+	in := ` IN (` + inMarks(len(ids)) + `)`
+	return s.st.WithTx(ctx, func(tx *sql.Tx) error {
+		for _, table := range []string{"run_steps", "run_events", "run_turns", "run_segments", "run_resources"} {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE run_id`+in, args...); err != nil {
+				return fmt.Errorf("delete %s: %w", table, err)
+			}
+		}
+		_, err := tx.ExecContext(ctx, `DELETE FROM runs WHERE id`+in, args...)
 		return err
 	})
 }
