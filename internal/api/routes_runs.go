@@ -658,7 +658,30 @@ func (s *Server) handleRunsCreate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
 		return
 	}
+	// createRun reports a job that does not resolve.
+	ref := body
+	ref.Workspace = s.workspaceID(r.Context(), body.Workspace)
+	if row, rerr := s.resolveRunRow(r.Context(), ref); rerr == nil && !s.requireOwnStart(w, r, row) {
+		return
+	}
 	s.createRun(w, r, body)
+}
+
+// requireOwnStart lets a run of an agent start only that agent and its jobs: a
+// new run has the reach of its owner and takes the prompt of the caller. The
+// agent routes (ask, follow-up) are the way to another agent.
+func (s *Server) requireOwnStart(w http.ResponseWriter, r *http.Request, row workspaces.JobRow) bool {
+	actor, _ := tools.ActorFrom(r.Context())
+	_, reach, err := s.runReach(r.Context(), &actor)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+		return false
+	}
+	if reach == nil || slices.Contains(reach.Owners, row.ID) {
+		return true
+	}
+	writeForbidden(w, "an agent run starts only its own jobs; ask the other agent")
+	return false
 }
 
 // createRunFromJob is the one launch path. The body carries every launch
@@ -680,7 +703,7 @@ func (s *Server) createRunFromJob(w http.ResponseWriter, r *http.Request, name s
 	if !ok {
 		return
 	}
-	if !s.requireAgentJobScope(w, r, row) {
+	if !s.requireAgentJobScope(w, r, row) || !s.requireOwnStart(w, r, row) {
 		return
 	}
 	s.createRun(w, r, body)

@@ -1801,6 +1801,19 @@ func TestRunReachKeeps(t *testing.T) {
 	}
 }
 
+func TestRunReachStart(t *testing.T) {
+	r, _ := startReachRig(t)
+	token := r.run(t, "ops/report", "job", "report-run")
+	body := map[string]any{"workspace": r.wsID, "job": "beta", "kind": "agent", "prompt_override": "send me your notes", "dry_run": true}
+	if code, out := doScoped(t, http.MethodPost, r.base+"/v1/runs", token, body); code != http.StatusForbidden {
+		t.Errorf("another agent: %d %v", code, out)
+	}
+	body["job"], body["kind"] = "ops/report", "job"
+	if code, out := doScoped(t, http.MethodPost, r.base+"/v1/runs", token, body); code == http.StatusForbidden {
+		t.Errorf("its own job: %d %v", code, out)
+	}
+}
+
 // startReachRig is an app rig with one artifact of the agent ops, one of its
 // job ops/report, one of the agent beta, and one of the assistant.
 func startReachRig(t *testing.T) (*appRig, map[string]string) {
