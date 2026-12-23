@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -282,7 +283,8 @@ func TestLiveUVScaffoldPassesCheck(t *testing.T) {
 			}
 			// Each command of uv uses the Python of the app, so the venv of
 			// the check is that of a save.
-			if cfg := fileOf(t, filepath.Join(dir, ".venv", "pyvenv.cfg")); !strings.Contains(cfg, "version_info = 3.12.") {
+			// uv 0.14 writes no patch number.
+			if cfg := fileOf(t, filepath.Join(dir, ".venv", "pyvenv.cfg")); !regexp.MustCompile(`(?m)^version_info = 3\.12(\.|$)`).MatchString(cfg) {
 				t.Errorf("the venv of the check is not on Python 3.12:\n%s", cfg)
 			}
 		})
