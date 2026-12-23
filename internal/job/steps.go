@@ -85,6 +85,18 @@ type Step struct {
 // Steps is the steps block in file order.
 type Steps []Step
 
+// OutputMode is how a step gives its outputs.
+type OutputMode string
+
+// StdinValues are the values that the inputs block of a step reads. Declared
+// is the inputs block of the job: it gives the type of a run input.
+type StdinValues struct {
+	Inputs   map[string]string
+	Declared Inputs
+	Steps    map[string]map[string]any
+	Run      map[string]string
+}
+
 // StepRef is one value of a step that another step reads.
 type StepRef struct {
 	From  string // the step that reads the value
@@ -120,6 +132,16 @@ const (
 	OnFailAlert    OnFail = "alert"    // job level only: no wake, the inbox alert as today
 )
 
+// The output modes of a step.
+const (
+	OutputNone OutputMode = "none" // no outputs; the printed output is kept as it is
+	OutputJSON OutputMode = "json" // the printed output is one object
+	OutputText OutputMode = "text" // extract reads the printed output
+)
+
+// MaxStepInput is the most that the input of a step holds.
+const MaxStepInput = 1 << 20
+
 // RuntimeSteps is the runtime of a job that holds steps in place of a prompt.
 const RuntimeSteps = "steps"
 
@@ -136,6 +158,9 @@ var (
 	stepIDRe       = regexp.MustCompile(`^[a-z][a-z0-9_]{0,39}$`)
 	stepInputRefRe = regexp.MustCompile(`^(steps\.[a-z][a-z0-9_]*\.[A-Za-z_]\w*|inputs\.[A-Za-z_]\w*|run\.(id|date|job))$`)
 	ifStepRefRe    = regexp.MustCompile(`\bsteps\.([a-z][a-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)`)
+
+	// ErrStepValueMissing is an input of a step that reads a value which no earlier step gave.
+	ErrStepValueMissing = errors.New("the step needs a value that is not there")
 )
 
 // stepKeys are the keys of one step, in the order that the writer uses.
@@ -394,6 +419,86 @@ func (p FieldProblems) Error() string {
 		lines[i] = "outputs." + pr.Field + ": " + pr.Message
 	}
 	return strings.Join(lines, "\n")
+}
+
+// OutputMode says how the step gives its outputs. A step with no outputs
+// gives none; that is also a check step.
+func (s Step) OutputMode() OutputMode {
+	switch {
+	case len(s.Outputs) == 0:
+		return OutputNone
+	case s.Extract != "":
+		return OutputText
+	}
+	return OutputJSON
+}
+
+// Stdin is the input of the step: one object with a value for each entry of
+// its inputs block. It is nil when the step has no inputs.
+func (s Step) Stdin(v StdinValues) ([]byte, error) {
+	if len(s.Inputs) == 0 {
+		return nil, nil
+	}
+	obj := make(map[string]any, len(s.Inputs))
+	for _, in := range s.Inputs {
+		val, err := v.inputValue(in)
+		if err != nil {
+			return nil, err
+		}
+		obj[in.Name] = val
+	}
+	b, err := json.Marshal(obj)
+	if err != nil {
+		return nil, fmt.Errorf("the input of the step: %w", err)
+	}
+	if len(b) > MaxStepInput {
+		return nil, errors.New("the input of the step is over 1 MiB")
+	}
+	return b, nil
+}
+
+// inputValue is the value of one entry of the inputs block. A reference keeps
+// the type of its value; a literal keeps the type that the file gives it.
+func (v StdinValues) inputValue(in StepInput) (any, error) {
+	if in.Ref != "" {
+		scope, path, _ := strings.Cut(in.Ref, ".")
+		switch scope {
+		case "steps":
+			return stepValue(v.Steps, in.Ref, ErrStepValueMissing)
+		case "inputs":
+			if d, ok := v.Declared.Get(path); ok {
+				return d.Coerce(v.Inputs[path])
+			}
+			return v.Inputs[path], nil
+		case "run":
+			return v.Run[path], nil
+		}
+		return nil, fmt.Errorf("%w: %s", ErrStepValueMissing, in.Ref)
+	}
+	if text, ok := in.Value.(string); ok && strings.Contains(text, "{{") {
+		return v.render(text)
+	}
+	return in.Value, nil
+}
+
+// render fills the {{ }} parts of a literal with their values as plain text.
+// A secret has no text: it goes in with env and never into the input.
+func (v StdinValues) render(text string) (string, error) {
+	c := CommandValues{Inputs: v.Inputs, Steps: v.Steps, Run: v.Run}
+	var err error
+	out := templateRe.ReplaceAllStringFunc(text, func(m string) string {
+		scope, path, _ := strings.Cut(strings.TrimSpace(m[2:len(m)-2]), ".")
+		if scope == "secrets" {
+			err = errors.New("a secret cannot go into the input of a step; pass it with env")
+			return ""
+		}
+		var s string
+		if s, err = c.text(scope, path); err != nil {
+			return ""
+		}
+		return s
+	})
+	return out, err
 }
 
 // issues checks each step and each value that a step reads. inputs are the

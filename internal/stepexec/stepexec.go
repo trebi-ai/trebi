@@ -26,6 +26,9 @@ import (
 // DefaultLogCap is the most that each output file of a try keeps.
 const DefaultLogCap int64 = 10 << 20
 
+// DefaultParseCap is the most that the raw copy of the printed output keeps.
+const DefaultParseCap int64 = 1 << 20
+
 // maxLine is the longest line that the output reader accepts.
 const maxLine = 4 << 20
 
@@ -41,17 +44,24 @@ var (
 // Spec is the work of one try of a step. The daemon writes it before the
 // session starts.
 type Spec struct {
-	RunID      string            `json:"run_id"`
-	StepID     string            `json:"step_id"`
-	Try        int               `json:"try"`
-	Script     string            `json:"script"`
-	Dir        string            `json:"dir"`
-	LogPath    string            `json:"log_path"`
-	OutPath    string            `json:"out_path"`
-	ResultPath string            `json:"result_path"`
-	Deadline   time.Time         `json:"deadline,omitempty"`
-	LogCap     int64             `json:"log_cap,omitempty"`
-	SecretEnv  map[string]string `json:"secret_env,omitempty"`
+	RunID      string `json:"run_id"`
+	StepID     string `json:"step_id"`
+	Try        int    `json:"try"`
+	Script     string `json:"script"`
+	Dir        string `json:"dir"`
+	LogPath    string `json:"log_path"`
+	OutPath    string `json:"out_path"`
+	ResultPath string `json:"result_path"`
+	// StdinPath is the file that the script reads as its input. Empty closes
+	// the input: the script reads the null device.
+	StdinPath string `json:"stdin_path,omitempty"`
+	// ParsePath takes a raw copy of stdout, not redacted, for the outputs and
+	// the match. Empty writes no copy.
+	ParsePath string            `json:"parse_path,omitempty"`
+	ParseCap  int64             `json:"parse_cap,omitempty"`
+	Deadline  time.Time         `json:"deadline,omitempty"`
+	LogCap    int64             `json:"log_cap,omitempty"`
+	SecretEnv map[string]string `json:"secret_env,omitempty"`
 }
 
 // Result is how a try ended. The shim writes it before it exits.
@@ -67,6 +77,10 @@ type Result struct {
 	LogTruncated bool      `json:"log_truncated,omitempty"`
 	OutBytes     int64     `json:"out_bytes"`
 	OutTruncated bool      `json:"out_truncated,omitempty"`
+	// ParseBytes is the size of stdout. ParseOver is true when it passed
+	// ParseCap; the raw copy then holds the first ParseCap bytes.
+	ParseBytes int64 `json:"parse_bytes"`
+	ParseOver  bool  `json:"parse_over,omitempty"`
 }
 
 // ReadSpec reads the spec of a try.
@@ -137,14 +151,18 @@ func (s Spec) Run(parent context.Context) (res Result) {
 		defer dcancel()
 		ctx = dctx
 	}
-	// The output files sit in the folder of their run. A first step makes it.
-	for _, p := range []string{s.OutPath, s.LogPath} {
-		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-			res.SpawnError = err.Error()
-			return res
-		}
+	// A first step makes the folder of its output files.
+	in, raw, err := s.openFiles()
+	if err != nil {
+		res.SpawnError = err.Error()
+		return res
 	}
-	cmd, stdout, stderr, err := procgroup.Command{Script: s.Script, Dir: s.Dir, Env: os.Environ()}.Start(ctx)
+	proc := procgroup.Command{Script: s.Script, Dir: s.Dir, Env: os.Environ()}
+	if in != nil {
+		proc.Stdin = in
+		defer in.Close()
+	}
+	cmd, stdout, stderr, err := proc.Start(ctx)
 	if err != nil {
 		res.SpawnError = err.Error()
 		return res
@@ -153,9 +171,14 @@ func (s Spec) Run(parent context.Context) (res Result) {
 	// The copies end when every process that holds the output ends. Then
 	// Wait reads the exit state; Wait must not run while the pipes are read.
 	var copied sync.WaitGroup
-	copied.Go(func() { res.OutBytes, res.OutTruncated = copyLines(stdout, s.OutPath, s.cap(), red) })
-	copied.Go(func() { res.LogBytes, res.LogTruncated = copyLines(stderr, s.LogPath, s.cap(), red) })
+	copied.Go(func() {
+		res.OutBytes, res.OutTruncated = copyLines(raw.tee(stdout), s.OutPath, capOf(s.LogCap, DefaultLogCap), red)
+	})
+	copied.Go(func() {
+		res.LogBytes, res.LogTruncated = copyLines(stderr, s.LogPath, capOf(s.LogCap, DefaultLogCap), red)
+	})
 	copied.Wait()
+	raw.finish(&res)
 	werr := cmd.Wait()
 	res.TimedOut = errors.Is(context.Cause(ctx), errTimeout) || errors.Is(werr, context.DeadlineExceeded)
 	res.Killed = errors.Is(context.Cause(ctx), errKilled)
@@ -184,12 +207,31 @@ func Main(args []string) (int, bool) {
 	return 0, true
 }
 
-// cap is the size limit of each output file.
-func (s Spec) cap() int64 {
-	if s.LogCap > 0 {
-		return s.LogCap
+// capOf is a size limit of the spec: the value that it sets, else def.
+func capOf(set, def int64) int64 {
+	if set > 0 {
+		return set
 	}
-	return DefaultLogCap
+	return def
+}
+
+// openFiles makes the folders of the output files, opens the input file of
+// the script and starts the raw copy of the printed output. A spec that sets
+// no path gives nil for that file.
+func (s Spec) openFiles() (*os.File, *rawCopy, error) {
+	for _, p := range []string{s.OutPath, s.LogPath} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			return nil, nil, err
+		}
+	}
+	var in *os.File
+	var err error
+	if s.StdinPath != "" {
+		if in, err = os.Open(s.StdinPath); err != nil {
+			return nil, nil, err
+		}
+	}
+	return in, newRawCopy(s.ParsePath, capOf(s.ParseCap, DefaultParseCap)), nil
 }
 
 // redactor hides the values of the secrets of the env of the shim.
@@ -237,6 +279,60 @@ func copyLines(r io.Reader, path string, limit int64, red *redact.Set) (int64, b
 	}
 	_ = w.Flush()
 	return n, truncated
+}
+
+// rawCopy takes the bytes of stdout as they come. It writes the first limit
+// bytes to its file, not redacted, and counts all of them. A file that did
+// not open only counts. A nil copy takes nothing.
+type rawCopy struct {
+	f                 *os.File
+	w                 *bufio.Writer
+	limit, n, written int64
+}
+
+// newRawCopy starts the raw copy at path. An empty path gives no copy.
+func newRawCopy(path string, limit int64) *rawCopy {
+	if path == "" {
+		return nil
+	}
+	c := &rawCopy{limit: limit}
+	if f, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600); err == nil {
+		c.f, c.w = f, bufio.NewWriter(f)
+	}
+	return c
+}
+
+func (c *rawCopy) Write(p []byte) (int, error) {
+	n := len(p)
+	c.n += int64(n)
+	if room := c.limit - c.written; c.w != nil && room > 0 {
+		head := p[:min(room, int64(n))]
+		c.written += int64(len(head))
+		_, _ = c.w.Write(head) // bufio keeps the error for close
+	}
+	return n, nil
+}
+
+// tee gives a reader that sends each byte of r to the copy.
+func (c *rawCopy) tee(r io.Reader) io.Reader {
+	if c == nil {
+		return r
+	}
+	return io.TeeReader(r, c)
+}
+
+// finish puts the size of stdout on res, then closes the copy.
+func (c *rawCopy) finish(res *Result) {
+	if c == nil {
+		return
+	}
+	res.ParseBytes, res.ParseOver = c.n, c.n > c.limit
+	if c.f == nil {
+		return
+	}
+	// A short file fails the outputs read; nothing here can change that.
+	_ = c.w.Flush()
+	_ = c.f.Close()
 }
 
 // writeFile writes b to path through a temp file and a rename, so a crash

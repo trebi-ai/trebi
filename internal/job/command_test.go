@@ -1,12 +1,122 @@
 package job_test
 
 import (
+	"errors"
+	"os/exec"
 	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/trebi-ai/trebi/internal/job"
 )
+
+// TestCommandRender: each form of a {{ }} part gives the literal value when
+// the rendered command runs, whatever quotes and special characters the value
+// holds.
+func TestCommandRender(t *testing.T) {
+	t.Parallel()
+	const value = "he'llo \"q\" $(id) `id`\nnext line"
+	v := job.CommandValues{
+		Inputs: map[string]string{"x": value},
+		Steps:  map[string]map[string]any{"a": {"n": int64(3)}},
+		Run:    map[string]string{"id": "r1"},
+	}
+	cases := []struct {
+		name, cmd, want string
+	}{
+		{"bare", "printf %s {{ inputs.x }}", value},
+		{"in double quotes", `printf %s "{{ inputs.x }}"`, value},
+		{"glued to text", "printf %s pre-{{ inputs.x }}-post", "pre-" + value + "-post"},
+		{"glued in double quotes", `printf %s "pre-{{ inputs.x }}-post"`, "pre-" + value + "-post"},
+		{"two parts", "printf %s {{ inputs.x }}{{ inputs.x }}", value + value},
+		{"an output of a step", "printf %s {{ steps.a.n }}", "3"},
+		{"a value of the run", "printf %s {{ run.id }}", "r1"},
+		{"an empty input", "printf [%s] {{ inputs.none }}", "[]"},
+		{"no part", "printf %s plain", "plain"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := job.Command(tc.cmd).Render(v)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, err := exec.Command("sh", "-c", got.Script).Output()
+			if err != nil || string(out) != tc.want {
+				t.Fatalf("sh -c %q gave %q (err %v), want %q", got.Script, out, err, tc.want)
+			}
+			if got.Env == nil || got.SecretEnv == nil || len(got.Env) > 0 {
+				t.Fatalf("env of a command with no secret: %v %v", got.Env, got.SecretEnv)
+			}
+		})
+	}
+	bare, _ := job.Command("printf %s {{ inputs.x }}").Render(v)
+	if !strings.HasPrefix(bare.Script, "printf %s 'he'\\''llo") {
+		t.Fatalf("a bare value is not in single quotes: %q", bare.Script)
+	}
+	if _, err := job.Command(`'echo {{ inputs.x }}'`).Render(v); !errors.Is(err, job.ErrCommandQuote) {
+		t.Fatalf("a part in single quotes: err = %v, want ErrCommandQuote", err)
+	}
+}
+
+// TestCommandRenderSecret: a secret is the env key that holds it, in both
+// quote contexts. The env holds the reference and the name, and the script
+// holds no reference and no value.
+func TestCommandRenderSecret(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name, cmd, secret, key, want string
+	}{
+		{"bare", "echo {{ secrets.db-pass }}", "db-pass", "TREBI_SECRET_DB_PASS", `echo "${TREBI_SECRET_DB_PASS}"`},
+		{"in double quotes", `curl -H "auth: {{ secrets.db-pass }}" x`, "db-pass", "TREBI_SECRET_DB_PASS", `curl -H "auth: ${TREBI_SECRET_DB_PASS}" x`},
+		{"a name with a dot", "echo {{ secrets.a.b }}", "a.b", "TREBI_SECRET_A_B", `echo "${TREBI_SECRET_A_B}"`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := job.Command(tc.cmd).Render(job.CommandValues{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Script != tc.want {
+				t.Fatalf("script = %q, want %q", got.Script, tc.want)
+			}
+			if strings.Contains(got.Script, "secret:") {
+				t.Fatalf("the script holds a secret reference: %q", got.Script)
+			}
+			if !reflect.DeepEqual(got.Env, map[string]string{tc.key: "secret:" + tc.secret}) || !reflect.DeepEqual(got.SecretEnv, map[string]string{tc.key: tc.secret}) {
+				t.Fatalf("env = %v, secret env = %v, want the reference and the name of %s under %s", got.Env, got.SecretEnv, tc.secret, tc.key)
+			}
+		})
+	}
+}
+
+// TestCommandRenderMissing: a value that is not there stops the render, and
+// the error names the reference.
+func TestCommandRenderMissing(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name, cmd, ref string
+		v              job.CommandValues
+	}{
+		{"no step", "echo {{ steps.a.x }}", "steps.a.x", job.CommandValues{}},
+		{"a step without the field", "echo {{ steps.a.x }}", "steps.a.x", job.CommandValues{Steps: map[string]map[string]any{"a": {"y": int64(1)}}}},
+		{"a nil value", "echo {{ steps.a.x }}", "steps.a.x", job.CommandValues{Steps: map[string]map[string]any{"a": {"x": nil}}}},
+		{"an unknown scope", "echo {{ foo.x }}", "foo.x", job.CommandValues{}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := job.Command(tc.cmd).Render(tc.v)
+			if !errors.Is(err, job.ErrCommandRef) || !strings.Contains(err.Error(), tc.ref) {
+				t.Fatalf("err = %v, want ErrCommandRef that names %s", err, tc.ref)
+			}
+			if got.Script != "" {
+				t.Fatalf("a command that does not render gave a script: %q", got.Script)
+			}
+		})
+	}
+}
 
 func TestCommandRefs(t *testing.T) {
 	t.Parallel()

@@ -1,6 +1,12 @@
 package job
 
-import "strings"
+import (
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/trebi-ai/trebi/internal/secrets"
+)
 
 // Command is the run: text of a step.
 type Command string
@@ -27,10 +33,34 @@ type commandScan struct {
 	issues []Issue
 }
 
+// CommandValues are the values that the {{ }} parts of a command read. The
+// run inputs are text; the outputs of the steps keep their type.
+type CommandValues struct {
+	Inputs map[string]string
+	Steps  map[string]map[string]any
+	Run    map[string]string
+}
+
+// RenderedCommand is a command with each {{ }} part replaced. A secret is an
+// env reference and never a value: Env maps TREBI_SECRET_<NAME> to the
+// reference that the launch expands, and SecretEnv maps the same key to the
+// name of the secret.
+type RenderedCommand struct {
+	Script    string
+	Env       map[string]string
+	SecretEnv map[string]string
+}
+
 const (
 	QuoteNone   QuoteContext = iota // bare text
 	QuoteDouble                     // inside "..."
 	QuoteSingle                     // inside '...'
+)
+
+// The errors of a command that cannot render.
+var (
+	ErrCommandQuote = errors.New("a value of the command is in single quotes; remove the quotes, Trebi quotes the value")
+	ErrCommandRef   = errors.New("the command reads a value that is not there")
 )
 
 // Refs lists each {{ scope.path }} part of the command with its quote. The
@@ -56,6 +86,105 @@ func (c Command) Refs() ([]CommandRef, []Issue) {
 		s.fault(CodeStepInvalid, "a quote does not close")
 	}
 	return s.refs, s.issues
+}
+
+// Render replaces each {{ scope.path }} part of the command with its value.
+// The value is one word in the quote of its part: in single quotes when the
+// part is bare, and with \, ", $ and the back quote escaped inside double
+// quotes. A secret becomes the env key that holds it.
+func (c Command) Render(v CommandValues) (RenderedCommand, error) {
+	refs, _ := c.Refs()
+	out := RenderedCommand{Env: map[string]string{}, SecretEnv: map[string]string{}}
+	text := string(c)
+	var b strings.Builder
+	last := 0
+	for _, ref := range refs {
+		part, err := v.part(ref)
+		if err != nil {
+			return RenderedCommand{}, err
+		}
+		if ref.Scope == "secrets" {
+			key := secretEnvKey(ref.Path)
+			out.Env[key], out.SecretEnv[key] = secrets.RefPrefix+ref.Path, ref.Path
+		}
+		b.WriteString(text[last:ref.Start])
+		b.WriteString(part)
+		last = ref.End
+	}
+	b.WriteString(text[last:])
+	out.Script = b.String()
+	return out, nil
+}
+
+// part is the text that takes the place of one reference of a command.
+func (v CommandValues) part(ref CommandRef) (string, error) {
+	switch {
+	case ref.Quote == QuoteSingle:
+		return "", fmt.Errorf("%w: {{ %s.%s }}", ErrCommandQuote, ref.Scope, ref.Path)
+	case ref.Scope == "secrets":
+		if ref.Quote == QuoteDouble {
+			return "${" + secretEnvKey(ref.Path) + "}", nil
+		}
+		return `"${` + secretEnvKey(ref.Path) + `}"`, nil
+	}
+	text, err := v.text(ref.Scope, ref.Path)
+	if err != nil {
+		return "", err
+	}
+	if ref.Quote == QuoteDouble {
+		return escapeDouble(text), nil
+	}
+	return "'" + strings.ReplaceAll(text, "'", `'\''`) + "'", nil
+}
+
+// text is the value of one reference as plain text.
+func (v CommandValues) text(scope, path string) (string, error) {
+	switch scope {
+	case "inputs":
+		return v.Inputs[path], nil
+	case "steps":
+		val, err := stepValue(v.Steps, "steps."+path, ErrCommandRef)
+		return RenderValue(val), err
+	case "run":
+		return v.Run[path], nil
+	}
+	return "", fmt.Errorf("%w: %s.%s is not a value that a step can read", ErrCommandRef, scope, path)
+}
+
+// stepValue is the output field that the step of a steps.<id>.<field>
+// reference gave. err wraps missing when no step gave it.
+func stepValue(steps map[string]map[string]any, ref string, missing error) (any, error) {
+	id, field, _ := strings.Cut(strings.TrimPrefix(ref, "steps."), ".")
+	val, ok := steps[id][field]
+	if !ok || val == nil {
+		return nil, fmt.Errorf("%w: step %s did not give %s", missing, id, ref)
+	}
+	return val, nil
+}
+
+// secretEnvKey is the env key that holds the secret of a command. The name is
+// upper case, and each character that an env key cannot hold becomes _.
+func secretEnvKey(name string) string {
+	return "TREBI_SECRET_" + strings.Map(func(r rune) rune {
+		if r == '_' || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
+			return r
+		}
+		return '_'
+	}, strings.ToUpper(name))
+}
+
+// escapeDouble puts a backslash before each \, ", $ and back quote, so that
+// the text stays one value inside double quotes.
+func escapeDouble(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '\\', '"', '$', '`':
+			b.WriteByte('\\')
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
 }
 
 // endsWith reports whether ch closes a quote of the context.
