@@ -5,11 +5,13 @@ package launch
 import (
 	"cmp"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
 	"strings"
 
+	"github.com/trebi-ai/trebi/internal/chains"
 	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/followups"
 	"github.com/trebi-ai/trebi/internal/job"
@@ -20,10 +22,15 @@ import (
 // ErrJobMissing reports a run whose job file is gone or does not parse.
 var ErrJobMissing = errors.New("job file for run no longer resolvable")
 
+// ErrNoStepQueue reports a Job step of a launcher that has no queue.
+var ErrNoStepQueue = errors.New("the step has no queue")
+
 type Launcher struct {
 	ws        *workspaces.Service
 	runs      *runs.Service
 	followUps *followups.Service
+	queue     *dispatch.Queue
+	chains    StepChains
 }
 
 func NewLauncher(ws *workspaces.Service, rs *runs.Service) *Launcher {
@@ -33,6 +40,18 @@ func NewLauncher(ws *workspaces.Service, rs *runs.Service) *Launcher {
 // WithFollowUps sets the follow-up service that replay reads.
 func (l *Launcher) WithFollowUps(f *followups.Service) *Launcher {
 	l.followUps = f
+	return l
+}
+
+// StepChains checks the call of a job from a Job step. *chains.Service
+// satisfies it.
+type StepChains interface {
+	StepCall(ctx context.Context, o chains.StepCallOpts) (*chains.StepCall, error)
+}
+
+// WithSteps wires the queue and the chain service that a Job step uses.
+func (l *Launcher) WithSteps(q *dispatch.Queue, c StepChains) *Launcher {
+	l.queue, l.chains = q, c
 	return l
 }
 
@@ -160,6 +179,66 @@ func (l *Launcher) PromptStep(ctx context.Context, sl runs.StepLaunch) (*runs.Ru
 	}
 	run, _, err := l.runs.CreateAndLaunch(ctx, lopts)
 	return run, err
+}
+
+// JobStep queues the run of the job that a Job step calls. The called job
+// runs as its own owner agent, in the chain of the parent run, and starts
+// when the queue takes its row. It gives the id of the queue row.
+func (l *Launcher) JobStep(ctx context.Context, sl runs.StepLaunch) (string, error) {
+	if l.queue == nil || l.chains == nil {
+		return "", ErrNoStepQueue
+	}
+	parent, st := sl.Parent, sl.Step
+	ref := job.ResolveStepRef(parent.JobName, st.Job)
+	row, err := l.ws.JobByName(ctx, parent.Workspace, ref)
+	switch {
+	case errors.Is(err, sql.ErrNoRows), err == nil && row.Kind == "agent":
+		return "", fmt.Errorf("job %s is gone", ref)
+	case err != nil:
+		return "", err
+	}
+	target, err := l.ws.Load(ctx, *row)
+	if err != nil || target == nil {
+		return "", fmt.Errorf("job %s does not parse: %w", ref, err)
+	}
+	if target.Disabled {
+		return "", fmt.Errorf("job %s is paused", ref)
+	}
+	filled := target.Fill(nil, nil, sl.StepInputs)
+	if msg := filled.Problem(target.InputList(false)); msg != "" {
+		return "", errors.New(msg)
+	}
+	call, err := l.chains.StepCall(ctx, chains.StepCallOpts{ParentRunID: parent.ID, Target: *row})
+	if err != nil {
+		return "", err
+	}
+	text := filled.Text()
+	prompt := ""
+	if !target.IsSteps() {
+		prompt = job.ExpandPrompt(target.Prompt, target.Dir, l.wsPath(ctx, parent.Workspace), text)
+	}
+	item := dispatch.QueueItem{
+		Connector: dispatch.ConnectorStep, WorkspaceID: parent.Workspace, JobID: row.ID, JobName: row.Name, Kind: dispatch.KindJob,
+		TraceID: call.TraceID, Inputs: text,
+		Launch: &dispatch.LaunchRequest{
+			Reason: string(runs.ReasonStep), Prompt: prompt, Inputs: text, ChainPath: call.Path, Routed: true,
+			ParentRunID: parent.ID, ParentStepID: st.ID,
+		},
+	}
+	if err := l.queue.Enqueue(ctx, &item); err != nil {
+		return "", err
+	}
+	return item.ID, nil
+}
+
+// JobStepState reads the queue row of a called job.
+func (l *Launcher) JobStepState(ctx context.Context, queueID string) (dispatch.QueueState, error) {
+	return l.queue.State(ctx, queueID)
+}
+
+// CancelJobStep cancels the queue row of a called job.
+func (l *Launcher) CancelJobStep(ctx context.Context, queueID string) error {
+	return l.queue.Cancel(ctx, queueID)
 }
 
 // stepPrompt is the prompt of a Prompt step: the text of the step, or the

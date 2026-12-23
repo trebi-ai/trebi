@@ -35,6 +35,9 @@ func (j stepJobs) StepJob(_ context.Context, id string) (*job.Job, error) {
 	return job.ParseBytes(filepath.Join(string(filepath.Separator), "jobs", id, "JOB.md"), []byte(text))
 }
 
+// StepJobErrors gives no issue: this job source sees no other job.
+func (j stepJobs) StepJobErrors(context.Context, *job.Job) job.IssueList { return nil }
+
 // TestStepRunComplete: two steps end ok, each with its printed output in
 // the .out file and its log in the .log file (D11), and the bus tells when
 // each try starts and ends.

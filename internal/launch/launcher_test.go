@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/trebi-ai/trebi/internal/chains"
+	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/hometest"
 
 	"github.com/trebi-ai/trebi/internal/home"
@@ -349,6 +351,153 @@ func TestFromRunStepChild(t *testing.T) {
 	if _, err = l.FromRun(ctx, prev, runs.ReasonRequest); !errors.Is(err, ErrJobMissing) {
 		t.Fatalf("a step that the job no longer has: err = %v, want ErrJobMissing", err)
 	}
+}
+
+// pickText is a job that a Job step calls: it takes the input count and
+// gives the output title.
+const pickText = "---\ninputs:\n  count: {type: integer, required: true, label: Count}\noutputs: {title: {type: string}}\n---\n\nPick {{count}} errors.\n"
+
+// callText is a step job whose Job step pick calls the job pick of the same agent.
+const callText = "---\nruntime: steps\nsteps:\n  - id: pick\n    job: pick\n    inputs: {count: 3}\n---\n"
+
+// TestJobStepEnqueue: a Job step queues the run of its called job with the
+// inputs, the trace, the path of the chain, and the link to its parent.
+func TestJobStepEnqueue(t *testing.T) {
+	ctx := context.Background()
+	wss, rs, ws, row, st := promptSetup(t, callText, map[string]string{"agents/ops/pick/JOB.md": pickText})
+	l := stepLauncher(wss, rs, st)
+	parent, step := callStep(t, wss, rs, ws, row)
+	pick, err := wss.JobByName(ctx, ws.ID, "ops/pick")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inputs := map[string]any{"count": int64(3)}
+	id, err := l.JobStep(ctx, runs.StepLaunch{Parent: parent, Step: step, Try: 1, StepInputs: inputs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, err := dispatch.NewQueue(st).ClaimNext(ctx, pick.ID, dispatch.KindJob, "")
+	if err != nil || item == nil {
+		t.Fatalf("the queue row: %v %v", item, err)
+	}
+	lr := item.Launch
+	if item.ID != id || item.Connector != dispatch.ConnectorStep || item.WorkspaceID != ws.ID || item.JobName != "ops/pick" ||
+		item.TraceID != parent.TraceID || item.Inputs["count"] != "3" || lr == nil || lr.Reason != string(runs.ReasonStep) ||
+		lr.Prompt != "Pick 3 errors." || lr.Inputs["count"] != "3" || !lr.Routed || !reflect.DeepEqual(lr.ChainPath, []string{row.ID, pick.ID}) ||
+		lr.ParentRunID != parent.ID || lr.ParentStepID != "pick" {
+		t.Fatalf("queue row: %+v launch %+v", item, lr)
+	}
+	if state, err := dispatch.NewQueue(st).State(ctx, id); err != nil || state.Status != dispatch.QueueClaimed {
+		t.Fatalf("state: %+v %v", state, err)
+	}
+	if _, err := dispatch.NewQueue(st).State(ctx, "nope"); !errors.Is(err, dispatch.ErrNotFound) {
+		t.Fatalf("a missing queue row: %v", err)
+	}
+	// A launcher with no queue cannot run a Job step.
+	if _, err := NewLauncher(wss, rs).JobStep(ctx, runs.StepLaunch{Parent: parent, Step: step, Try: 1, StepInputs: inputs}); !errors.Is(err, ErrNoStepQueue) {
+		t.Fatalf("a launcher with no queue: %v", err)
+	}
+}
+
+// TestJobStepOtherAgent: a step of a job of agent ops calls a job of agent b.
+// The queue row names the job of b.
+func TestJobStepOtherAgent(t *testing.T) {
+	ctx := context.Background()
+	wss, rs, ws, row, st := promptSetup(t, callText, map[string]string{
+		"agents/b/AGENT.md":    "---\ndescription: B.\nharness: fake\n---\n\nRun.\n",
+		"agents/b/pick/JOB.md": pickText,
+	})
+	l := stepLauncher(wss, rs, st)
+	parent, step := callStep(t, wss, rs, ws, row)
+	step.Job = "b/pick"
+	id, err := l.JobStep(ctx, runs.StepLaunch{Parent: parent, Step: step, Try: 1, StepInputs: map[string]any{"count": int64(3)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pick, err := wss.JobByName(ctx, ws.ID, "b/pick")
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, err := dispatch.NewQueue(st).ClaimNext(ctx, pick.ID, dispatch.KindJob, "")
+	if err != nil || item == nil || item.ID != id || item.JobID != pick.ID || item.JobName != "b/pick" || item.WorkspaceID != ws.ID {
+		t.Fatalf("queue row: %+v %v", item, err)
+	}
+}
+
+// TestJobStepBadInputs: an input that the called job needs, or that does not
+// fit, stops the step before the queue. A job that is gone stops it too.
+func TestJobStepBadInputs(t *testing.T) {
+	ctx := context.Background()
+	wss, rs, ws, row, st := promptSetup(t, callText, map[string]string{"agents/ops/pick/JOB.md": pickText})
+	l := stepLauncher(wss, rs, st)
+	parent, step := callStep(t, wss, rs, ws, row)
+	pick, err := wss.JobByName(ctx, ws.ID, "ops/pick")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		inputs map[string]any
+		want   string
+	}{
+		{nil, "Count is empty"},
+		{map[string]any{"count": "abc"}, "Count: must be a number"},
+	} {
+		if _, err := l.JobStep(ctx, runs.StepLaunch{Parent: parent, Step: step, Try: 1, StepInputs: tc.inputs}); err == nil || err.Error() != tc.want {
+			t.Fatalf("inputs %v: err %v, want %q", tc.inputs, err, tc.want)
+		}
+	}
+	step.Job = "nope"
+	if _, err := l.JobStep(ctx, runs.StepLaunch{Parent: parent, Step: step, Try: 1, StepInputs: map[string]any{"count": 3}}); err == nil || err.Error() != "job ops/nope is gone" {
+		t.Fatalf("a job that is gone: %v", err)
+	}
+	if item, err := dispatch.NewQueue(st).ClaimNext(ctx, pick.ID, dispatch.KindJob, ""); err != nil || item != nil {
+		t.Fatalf("a refused call queued a row: %+v %v", item, err)
+	}
+}
+
+// TestJobStepPausedTarget: a paused job, or a job that does not parse, stops
+// the step before the queue.
+func TestJobStepPausedTarget(t *testing.T) {
+	ctx := context.Background()
+	wss, rs, ws, row, st := promptSetup(t, callText, map[string]string{"agents/ops/pick/JOB.md": "---\ndisabled: true\n---\n\nGo.\n"})
+	parent, step := callStep(t, wss, rs, ws, row)
+	sl := runs.StepLaunch{Parent: parent, Step: step, Try: 1, StepInputs: map[string]any{"count": 3}}
+	if _, err := stepLauncher(wss, rs, st).JobStep(ctx, sl); err == nil || err.Error() != "job ops/pick is paused" {
+		t.Fatalf("a paused job: %v", err)
+	}
+	broken := filepath.Join(ws.Path, "agents", "ops", "pick", "JOB.md")
+	if err := os.WriteFile(broken, []byte("---\ninputs: [\n---\n\nGo.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := wss.RebuildIndex(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stepLauncher(wss, rs, st).JobStep(ctx, sl); err == nil || !strings.HasPrefix(err.Error(), "job ops/pick does not parse: ") {
+		t.Fatalf("a job that does not parse: %v", err)
+	}
+}
+
+// stepLauncher is a launcher with the queue and the chain service of a Job step.
+func stepLauncher(wss *workspaces.Service, rs *runs.Service, st *store.Store) *Launcher {
+	return NewLauncher(wss, rs).WithSteps(dispatch.NewQueue(st), chains.NewService(st, wss, nil, rs, nil, nil))
+}
+
+// callStep gives the Job step pick of the job ops/demo and a parent run of it.
+func callStep(t *testing.T, wss *workspaces.Service, rs *runs.Service, ws *workspaces.Workspace, row *workspaces.JobRow) (*runs.Run, job.Step) {
+	t.Helper()
+	parent, err := rs.Create(context.Background(), runs.CreateOpts{WorkspaceID: ws.ID, JobID: row.ID, JobName: "ops/demo", Kind: runs.KindJob, Runtime: runs.RuntimeSteps})
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, err := wss.StepJob(context.Background(), row.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, _, ok := j.Steps.Get("pick")
+	if !ok {
+		t.Fatalf("the job has no step pick: %+v", j.Steps)
+	}
+	return parent, st
 }
 
 // promptSetup opens a store and a workspace with the agent ops, whose kit

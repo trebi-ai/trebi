@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/store"
 )
 
@@ -352,6 +353,37 @@ func TestJobCannotWakeAgent(t *testing.T) {
 		if code, body = doScoped(t, "POST", wake, tok, map[string]any{}); code != http.StatusCreated && code != http.StatusAccepted {
 			t.Fatalf("%s wake: %d %v", name, code, body)
 		}
+	}
+}
+
+// TestCreateRunJobCallerAgent403: the launch rule of a run keeps its replies.
+// A job run token that starts an agent run gets 403, and a job with no owner
+// gets 400. A job run token can still dry-run a job of another agent.
+func TestCreateRunJobCallerAgent403(t *testing.T) {
+	_, base, dir := startAPI(t)
+	wsDir := t.TempDir()
+	writeTeamFixture(t, wsDir)
+	writeFiles(t, map[string]string{
+		filepath.Join(wsDir, "agents", "cfo", "digest", "JOB.md"): "---\nharness: fake\n---\n\nCount.\n",
+		filepath.Join(wsDir, "loose", "JOB.md"):                   "---\nharness: fake\n---\n\nLoose.\n",
+	})
+	wsID := addWorkspace(t, base, wsDir, "launch-rule")
+	st := mustOpenStore(t, filepath.Join(dir, "trebi.db"))
+	jobTok := "job-rule-token-000000000000000000000"
+	insertRunCaller(t, st, wsID, "cfo/digest", "job", jobTok)
+	runs := base + "/v1/runs"
+	code, body := doScoped(t, "POST", runs, jobTok, map[string]any{"workspace": wsID, "job": "ceo", "kind": "agent"})
+	if code != http.StatusForbidden || errCode(body) != "forbidden" || errMsg(body) != "A job cannot wake an agent. Use trebi agent handoff." {
+		t.Fatalf("a job run token that starts an agent: %d %v", code, body)
+	}
+	for _, caller := range []string{"", jobTok} {
+		code, body = doScoped(t, "POST", runs, caller, map[string]any{"workspace": wsID, "job": "/loose", "dry_run": true})
+		if code != http.StatusBadRequest || errCode(body) != "validation" || errMsg(body) != job.ErrNoOwner.Error() {
+			t.Fatalf("a job with no owner (caller %q): %d %v", caller, code, body)
+		}
+	}
+	if code, body = doScoped(t, "POST", runs, jobTok, map[string]any{"workspace": wsID, "job": "cfo/digest", "dry_run": true}); code != http.StatusOK {
+		t.Fatalf("a dry run of a job of another agent: %d %v", code, body)
 	}
 }
 

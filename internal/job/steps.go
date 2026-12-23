@@ -567,8 +567,12 @@ func (l Steps) refIssues(i int, r valueRef, inputs Inputs) IssueList {
 		if r.key == "if" && (field == "status" || field == "exit") {
 			return nil
 		}
-		if _, ok := Inputs(target.Outputs).Get(field); !ok {
-			return one(CodeStepOutputUnknown, SeverityError, fmt.Sprintf("a value from step %s that it does not give (%s)", id, field))
+		// The outputs of a Job step are those of the job that it calls. This
+		// check cannot see that job: StepJobIssues reads them.
+		if target.Type() != StepJob {
+			if _, ok := Inputs(target.Outputs).Get(field); !ok {
+				return one(CodeStepOutputUnknown, SeverityError, fmt.Sprintf("a value from step %s that it does not give (%s)", id, field))
+			}
 		}
 		if target.OnFail == OnFailContinue || target.If != "" {
 			return one(CodeStepRefMaybeEmpty, SeverityWarning, fmt.Sprintf("a value from step %s, which can fail and go on or can be skipped; the value can be empty", id))

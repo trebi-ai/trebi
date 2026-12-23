@@ -523,6 +523,155 @@ func TestJobCreateWithOutputs(t *testing.T) {
 	}
 }
 
+// TestJobGetUsedBy: the job detail lists the Job steps of the workspace that
+// call the job, each with the name of its job, its owner and its step. A job
+// that nobody calls gives an empty list.
+func TestJobGetUsedBy(t *testing.T) {
+	_, base, _ := startAPI(t)
+	wsID := callerWorkspace(t, base)
+	code, body, _ := doJSON(t, "GET", base+"/v1/jobs/ops%2Fpick?workspace="+wsID, nil)
+	if code != http.StatusOK {
+		t.Fatalf("get %d %v", code, body)
+	}
+	used := callerRows(body["used_by"])
+	if len(used) != 2 || used[0]["job"] != "b/other" || used[0]["owner"] != "b" || used[1]["job"] != "ops/flow" ||
+		used[1]["owner"] != "ops" || used[0]["step"] != "pick" || used[1]["step"] != "pick" {
+		t.Fatalf("used_by = %v", body["used_by"])
+	}
+	for _, c := range used {
+		if c["ok"] != true || c["issues"] != nil || c["job_id"] == "" {
+			t.Fatalf("a caller that fits: %v", c)
+		}
+	}
+	code, body, _ = doJSON(t, "GET", base+"/v1/jobs/ops%2Fflow?workspace="+wsID, nil)
+	if used, ok := body["used_by"].([]any); code != http.StatusOK || !ok || len(used) != 0 {
+		t.Fatalf("a job that nobody calls: %d used_by = %v", code, body["used_by"])
+	}
+}
+
+// TestJobPatchCallerReport: a patch that drops an output is written. The
+// reply names each Job step that calls the job, and the one that read the
+// output is not OK with the issue of its step.
+func TestJobPatchCallerReport(t *testing.T) {
+	_, base, _ := startAPI(t)
+	wsID := callerWorkspace(t, base)
+	code, body, _ := doJSON(t, "PATCH", base+"/v1/jobs/ops%2Fpick?workspace="+wsID, map[string]any{"outputs": nil})
+	if code != http.StatusOK || body["patched"] != true || len(callerRows(body["callers"])) != 2 {
+		t.Fatalf("patch %d %v", code, body)
+	}
+	fine, broken := callerRows(body["callers"])[0], callerRows(body["callers"])[1]
+	if fine["job"] != "b/other" || fine["ok"] != true || fine["issues"] != nil {
+		t.Fatalf("the caller that only calls the job: %v", fine)
+	}
+	issues, _ := broken["issues"].([]any)
+	first, _ := issues[0].(map[string]any)
+	if broken["job"] != "ops/flow" || broken["step"] != "pick" || broken["ok"] != false || len(issues) != 1 ||
+		first["code"] != job.CodeStepOutputUnknown || first["path"] != "steps.tell.run" {
+		t.Fatalf("the caller that read the output: %v", broken)
+	}
+	// The write stayed: the job has no outputs now.
+	if code, body, _ = doJSON(t, "GET", base+"/v1/jobs/ops%2Fpick?workspace="+wsID, nil); code != http.StatusOK || len(body["outputs"].([]any)) != 0 {
+		t.Fatalf("the job after the patch: %d %v", code, body["outputs"])
+	}
+	// A job that nobody calls gets no callers key.
+	if code, body, _ = doJSON(t, "PATCH", base+"/v1/jobs/ops%2Fflow?workspace="+wsID, map[string]any{"description": "Flow."}); code != http.StatusOK {
+		t.Fatalf("patch flow %d %v", code, body)
+	}
+	if _, has := body["callers"]; has {
+		t.Fatalf("a job that nobody calls has callers: %v", body["callers"])
+	}
+}
+
+// TestJobIssuesStepJob: after a change of the called job, the validate route
+// of the caller shows the issue of the step that read the dropped output.
+func TestJobIssuesStepJob(t *testing.T) {
+	_, base, dir := startAPI(t)
+	// The validate route reads the harness of the job: the test home has none on.
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte("tools:\n  claude: {enabled: true}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wsID := callerWorkspace(t, base)
+	validate := func() map[string]any {
+		code, body, _ := doJSON(t, "POST", base+"/v1/jobs/ops%2Fflow/validate?workspace="+wsID, nil)
+		if code != http.StatusOK {
+			t.Fatalf("validate %d %v", code, body)
+		}
+		return body
+	}
+	if body := validate(); body["ok"] != true || len(body["issues"].([]any)) != 0 {
+		t.Fatalf("before the change: %v", body)
+	}
+	if code, body, _ := doJSON(t, "PATCH", base+"/v1/jobs/ops%2Fpick?workspace="+wsID, map[string]any{"outputs": nil}); code != http.StatusOK {
+		t.Fatalf("patch %d %v", code, body)
+	}
+	body := validate()
+	issues, _ := body["issues"].([]any)
+	first, _ := issues[0].(map[string]any)
+	if body["ok"] != false || len(issues) != 1 || first["code"] != job.CodeStepOutputUnknown ||
+		first["message"] != "ops/pick gives no output title." || !strings.Contains(body["error"].(string), "ops/pick gives no output title.") {
+		t.Fatalf("after the change: %v", body)
+	}
+}
+
+// TestJobWritesCallerReport: the reply of a rename, of an archive and of a
+// delete names the Job steps that call the job. A renamed job is gone under
+// its old name, so each caller then lacks its job. An archived job still
+// resolves, so its callers keep their fit.
+func TestJobWritesCallerReport(t *testing.T) {
+	cases := []struct {
+		name, path string
+		body       map[string]any
+		query      string
+		check      func(code int, body map[string]any)
+	}{
+		{"rename", "/v1/jobs/ops%2Fpick/rename", map[string]any{"to": "choice"}, "", func(code int, body map[string]any) {
+			if code != http.StatusOK || body["to"] != "ops/choice" {
+				t.Fatalf("rename %d %v", code, body)
+			}
+			for _, c := range callerRows(body["callers"]) {
+				if c["ok"] != false || c["issues"] == nil {
+					t.Fatalf("a caller after the rename: %v", c)
+				}
+			}
+		}},
+		{"archive", "/v1/jobs/ops%2Fpick/archive", nil, "", func(code int, body map[string]any) {
+			if code != http.StatusOK || body["archived_at"] == "" {
+				t.Fatalf("archive %d %v", code, body)
+			}
+			for _, c := range callerRows(body["callers"]) {
+				if c["ok"] != true || c["issues"] != nil {
+					t.Fatalf("a caller of an archived job: %v", c)
+				}
+			}
+		}},
+		{"delete", "/v1/jobs/ops%2Fpick", nil, "&confirm=1", func(code int, body map[string]any) {
+			if code != http.StatusOK || body["deleted"] != "ops/pick" {
+				t.Fatalf("delete %d %v", code, body)
+			}
+			for _, c := range callerRows(body["callers"]) {
+				if c["ok"] != false {
+					t.Fatalf("a caller after the delete: %v", c)
+				}
+			}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, base, _ := startAPI(t)
+			wsID := callerWorkspace(t, base)
+			method, path := http.MethodPost, tc.path
+			if tc.name == "delete" {
+				method = http.MethodDelete
+			}
+			code, body, _ := doJSON(t, method, base+path+"?workspace="+wsID+tc.query, tc.body)
+			if callers := callerRows(body["callers"]); len(callers) != 2 || callers[0]["job"] != "b/other" || callers[1]["job"] != "ops/flow" {
+				t.Fatalf("%s: %d callers = %v", tc.name, code, body["callers"])
+			}
+			tc.check(code, body)
+		})
+	}
+}
+
 // writeJobFile writes a job under an agent: ops/<name> when the name
 // has no agent, plus the AGENT.md of the agent when it is missing.
 func writeJobFile(t *testing.T, wsDir, jobName string) string {
@@ -1441,4 +1590,29 @@ func TestJobUsageRoute(t *testing.T) {
 			t.Fatalf("GET %s: %d %v, want 404 not_found", path, code, body)
 		}
 	}
+}
+
+// callerWorkspace is a workspace where two jobs call ops/pick. ops/flow
+// reads the output title of its call, and b/other only makes the call.
+func callerWorkspace(t *testing.T, base string) string {
+	t.Helper()
+	wsDir := t.TempDir()
+	writeFiles(t, map[string]string{
+		filepath.Join(wsDir, "agents", "ops", "AGENT.md"):       "---\ndescription: Ops.\nharness: fake\n---\n\nRun.\n",
+		filepath.Join(wsDir, "agents", "b", "AGENT.md"):         "---\ndescription: B.\nharness: fake\n---\n\nRun.\n",
+		filepath.Join(wsDir, "agents", "ops", "pick", "JOB.md"): "---\ninputs:\n  count: {type: integer}\noutputs: {title: {type: string}}\n---\n\nPick {{count}} errors.\n",
+		filepath.Join(wsDir, "agents", "ops", "flow", "JOB.md"): "---\nruntime: steps\nsteps:\n  - {id: pick, job: pick, inputs: {count: 3}}\n  - {id: tell, run: 'echo {{ steps.pick.title }}'}\n---\n",
+		filepath.Join(wsDir, "agents", "b", "other", "JOB.md"):  "---\nruntime: steps\nsteps:\n  - {id: pick, job: ops/pick, inputs: {count: 3}}\n---\n",
+	})
+	return addWorkspace(t, base, wsDir, "callers-ws")
+}
+
+// callerRows gives the callers of a reply as maps.
+func callerRows(v any) []map[string]any {
+	rows, _ := v.([]any)
+	out := make([]map[string]any, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, row.(map[string]any))
+	}
+	return out
 }

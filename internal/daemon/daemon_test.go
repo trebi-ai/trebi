@@ -1049,6 +1049,95 @@ func TestPromptStepChildDaemon(t *testing.T) {
 	}
 }
 
+// TestJobStepDaemon proves that the daemon wires a Job step end to end. The
+// step queues the called job. The queue starts its run as a run of its own
+// job, with the kit of the owner agent of that job, in the chain of the
+// workflow run, and with the link to that run. The step takes the outputs of
+// the called run.
+func TestJobStepDaemon(t *testing.T) {
+	dir := t.TempDir()
+	home.SetBase(dir)
+	t.Setenv("TREBI_HOME", dir)
+	t.Setenv("TREBI_FAKE_HARNESS", "1")
+	t.Setenv("TREBI_FAKE_HARNESS_CMD", `printf %s "$TREBI_FAKE_PROMPT" > prompt.txt; printf '%s' '{"title":"Disk full on db-1"}' > "$TREBI_FAKE_ANSWER"; echo "$TREBI_RUN_COMPLETE"`)
+	t.Cleanup(func() { home.SetBase("") })
+
+	wsPath := filepath.Join(dir, "ws")
+	writeFileAt(t, filepath.Join(wsPath, "agents", "lead", "AGENT.md"), "---\ndescription: Test agent.\nharness: fake\n---\n\nLead.\n")
+	writeFileAt(t, filepath.Join(wsPath, "agents", "lead", "flow", "JOB.md"), "---\nruntime: steps\nsteps:\n  - {id: pick, job: b/pick, inputs: {count: 3}}\n---\n")
+	writeFileAt(t, filepath.Join(wsPath, "agents", "b", "AGENT.md"), "---\ndescription: B.\nharness: fake\nworking_dir: runs\n---\n\nRun.\n")
+	writeFileAt(t, filepath.Join(wsPath, "agents", "b", "pick", "JOB.md"),
+		"---\ninputs:\n  count: {type: integer}\noutputs: {title: {type: string, required: true}}\n---\n\nPick the worst of {{count}} errors.\n")
+	if err := os.MkdirAll(filepath.Join(wsPath, "agents", "b", "runs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	cp := daemon.New(st, daemon.Options{QueueInterval: 30 * time.Millisecond})
+	ctx := context.Background()
+	ws, err := cp.Workspaces.Add(ctx, wsPath, "ws")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cp.Workspaces.RebuildIndex(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cp.Runs.DetachStepRuns(ctx) })
+	run, _, err := cp.Runs.CreateAndLaunch(ctx, runs.LaunchOpts{CreateOpts: runs.CreateOpts{
+		WorkspaceID: ws.ID, JobID: indexID(t, st, ws.ID, "lead/flow"), JobName: "lead/flow", Kind: runs.KindJob,
+		Runtime: runs.RuntimeSteps, Reason: runs.ReasonManual, WorkingDir: wsPath,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cp.Start(runCtx)
+	defer cp.Stop()
+	done, err := cp.Runs.WaitFor(ctx, run.ID, waittest.D(20*time.Second))
+	if err != nil || done.Status != runs.StatusComplete {
+		t.Fatalf("run: %+v %v", done, err)
+	}
+	rows, err := cp.Runs.RunSteps(ctx, run.ID)
+	if err != nil || len(rows) != 1 || rows[0].Status != runs.StepOK || rows[0].EndReason != runs.StepEndExit ||
+		rows[0].Outputs["title"] != "Disk full on db-1" || rows[0].ChildQueueID == "" || rows[0].ChildRunID == "" {
+		t.Fatalf("rows: %+v %v", rows, err)
+	}
+	called, err := cp.Runs.Get(ctx, rows[0].ChildRunID)
+	if err != nil || called.Role != "" || called.Kind != runs.KindJob || called.Reason != runs.ReasonStep || called.ParentRunID != run.ID ||
+		called.ParentStepID != "pick" || called.JobName != "b/pick" || called.JobID != indexID(t, st, ws.ID, "b/pick") ||
+		called.TraceID != run.TraceID || called.Harness != "fake" || called.OutputsState != runs.OutputsValid ||
+		called.WorkingDir != filepath.Join(wsPath, "agents", "b", "runs") {
+		t.Fatalf("the called run: %+v %v", called, err)
+	}
+	// The prompt of the called job got the input of the step, and the hint
+	// names the owner agent of that job.
+	prompt, err := os.ReadFile(filepath.Join(wsPath, "agents", "b", "runs", "prompt.txt"))
+	if err != nil || !strings.HasPrefix(string(prompt), "Pick the worst of 3 errors.") || !strings.Contains(string(prompt), "This job runs for agent b.") {
+		t.Errorf("the prompt of the called run: %q %v", prompt, err)
+	}
+	// The called run is a turn of the chain of the workflow.
+	var depth int
+	var path string
+	if err := st.DB().QueryRow(`SELECT depth, path_json FROM run_turns WHERE run_id=? AND n=1`, called.ID).Scan(&depth, &path); err != nil {
+		t.Fatal(err)
+	}
+	if depth != 1 || path != `["`+run.JobID+`","`+called.JobID+`"]` {
+		t.Fatalf("the turn of the called run: depth %d path %s", depth, path)
+	}
+	// The queue row names the called run.
+	if n := queueCount(t, st, `connector='step' AND run_id='`+called.ID+`' AND result='launched'`); n != 1 {
+		t.Fatalf("queue rows of the call: %d, want 1", n)
+	}
+	if list, err := cp.Runs.List(ctx, runs.ListOpts{Job: called.JobID}); err != nil || len(list) != 1 || list[0].ID != called.ID {
+		t.Fatalf("the run list of the called job: %+v %v", list, err)
+	}
+}
+
 // stopHolders stops the visor sessions under dir when the test ends. A
 // stopped daemon leaves its session holders alive on purpose, and a holder
 // of a test would otherwise run after the test binary.

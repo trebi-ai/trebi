@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/trebi-ai/trebi/internal/launch"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/tools"
 )
@@ -221,7 +220,8 @@ func TestDeliverNoSession(t *testing.T) {
 func TestDeliverFailed(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	h.launch.resumeErr = launch.ErrJobMissing
+	// Any other error of the launch fails the delivery.
+	h.launch.resumeErr = errors.New("job file for run no longer resolvable")
 	r := h.create(t, h.run(t, "RUN1"), CreateOpts{})
 	h.park(t, "RUN1")
 	h.approve(t, r.ID)

@@ -244,10 +244,6 @@ func (s *Server) createRun(w http.ResponseWriter, r *http.Request, body runCreat
 		writeErr(w, http.StatusBadRequest, "validation", "job is required")
 		return
 	}
-	if a, ok := tools.ActorFrom(r.Context()); ok && a.Kind == chains.EndJob && body.Kind == runs.KindAgent {
-		writeForbidden(w, "A job cannot wake an agent. Use trebi agent handoff.")
-		return
-	}
 	reason := runs.RunReason(body.Reason)
 	if reason == "" {
 		reason = runs.ReasonManual
@@ -274,8 +270,14 @@ func (s *Server) createRun(w http.ResponseWriter, r *http.Request, body runCreat
 		writeResolveErr(w, rerr, "job")
 		return
 	}
-	if row.Kind == "job" && job.OwnerOf(row.Name) == "" {
-		writeErr(w, http.StatusBadRequest, "validation", job.ErrNoOwner.Error())
+	caller, _ := tools.ActorFrom(r.Context())
+	if err := chains.CheckRunLaunch(&caller, row); err != nil {
+		var ce *chains.Error
+		if errors.As(err, &ce) {
+			writeChainErr(w, err)
+		} else {
+			writeErr(w, http.StatusBadRequest, "validation", err.Error())
+		}
 		return
 	}
 	if aerr := archivedLaunchErr(row); aerr != nil && !body.DryRun && !runs.RunAllowedWhenArchived(reason) {
@@ -345,7 +347,6 @@ func (s *Server) createRun(w http.ResponseWriter, r *http.Request, body runCreat
 	lopts.Wake = wake
 	lopts.Memory = mem
 	lopts.Kit = kit
-	caller, _ := tools.ActorFrom(r.Context())
 	trace, path, terr := s.chains.LaunchTrace(r.Context(), &caller, body.Workspace, body.jobID)
 	if terr != nil {
 		writeChainErr(w, terr)

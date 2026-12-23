@@ -3,7 +3,7 @@ package store
 import _ "embed"
 
 // SchemaVersion is the head migration version this binary expects.
-const SchemaVersion = 131
+const SchemaVersion = 132
 
 // baseVersion is the version of baseSchema. A store below it does not open.
 const baseVersion = 80
@@ -757,6 +757,8 @@ func migrations() []string {
 		);
 		CREATE INDEX job_changes_job ON job_changes(job_id, created_at);
 		CREATE INDEX job_changes_open ON job_changes(workspace_id, status);`,
+		// 132: the queue row of a try of a Job step. child_queue_id links the try to the run of the job that it calls until that run starts.
+		`ALTER TABLE run_steps ADD COLUMN child_queue_id TEXT NOT NULL DEFAULT '';`,
 	}
 }
 
