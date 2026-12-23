@@ -108,7 +108,7 @@ func TestPhoneViewerReadScope(t *testing.T) {
 	}
 }
 
-type waitingApprovals struct{ openApprovals }
+type waitingApprovals struct{}
 
 func (waitingApprovals) Check(context.Context, string, Needs) error { return ErrNeedsApproval }
 
