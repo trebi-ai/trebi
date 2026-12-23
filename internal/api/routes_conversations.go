@@ -39,6 +39,7 @@ func (s *Server) routeConversations(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/conversations/{id}/revert", s.handleConversationRevert)
 	mux.HandleFunc("GET /v1/conversations/{id}/outbox", s.handleConversationOutbox)
 	mux.HandleFunc("POST /v1/conversations/{id}/outbox/{row}/retry", s.handleConversationOutboxRetry)
+	s.routeConversationView(mux)
 	mux.HandleFunc("GET /v1/channel-pointers/{connector}/{room}", s.handlePointerGet)
 	mux.HandleFunc("PUT /v1/channel-pointers/{connector}/{room}", s.handlePointerPut)
 }
@@ -402,6 +403,8 @@ func (s *Server) handleConversationSend(w http.ResponseWriter, r *http.Request) 
 		conversations.Address
 		IdempotencyKey string   `json:"idempotency_key"`
 		Attachments    []string `json:"attachments"`
+		// ViewID is the window of the app that sends the message.
+		ViewID string `json:"view_id"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil && err != io.EOF {
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
@@ -429,11 +432,20 @@ func (s *Server) handleConversationSend(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	}
-	out, err := s.conv.Send(r.Context(), r.PathValue("id"), conversations.SendOpts{
-		Text: body.Text, Address: body.Address, IdempotencyKey: body.IdempotencyKey, Attachments: atts,
-	})
+	opts := conversations.SendOpts{Text: body.Text, Address: body.Address, IdempotencyKey: body.IdempotencyKey, Attachments: atts}
+	id := r.PathValue("id")
+	var window screenBinding
+	if person, ok := s.screenPerson(r); ok && body.ViewID != "" && len(body.ViewID) <= maxViewID && body.IdempotencyKey != "" {
+		window = screenBinding{key: screenKey(id, person, body.ViewID), idem: body.IdempotencyKey}
+		opts.Note = s.screens.note(id, window.key)
+	}
+	out, err := s.conv.Send(r.Context(), id, opts)
 	if s.convErr(w, err, "conversation not found") {
 		return
+	}
+	// A repeat of an earlier message has no delivery, and moves nothing.
+	if window.key != "" && out.Delivery != "" {
+		s.screens.bind(id, window)
 	}
 	writeJSON(w, http.StatusCreated, out)
 }

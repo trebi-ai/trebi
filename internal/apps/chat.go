@@ -100,25 +100,7 @@ type Chats struct {
 	counted   sync.Map // conversation id to its last turnUsage
 	opts      ChatOptions
 	log       *slog.Logger
-
-	mu       sync.Mutex // guards attached, pending, and streams
-	attached map[string]pageAttach
-	pending  map[string]pendingCall
-	streams  map[string]map[chan core.ChatFrame]struct{} // of each conversation: the page actions of its streams
-}
-
-// pageAttach is the page that runs the page actions of a thread.
-type pageAttach struct {
-	AttachID, Viewer, View string
-	Actions                []core.PageAction
-	At                     time.Time
-	artifactID, threadID   string
-}
-
-// pendingCall is a page action that waits for its result.
-type pendingCall struct {
-	convID string
-	result chan core.ChatPageResultArgs
+	pages     *PageLinks // the key is the conversation id
 }
 
 const (
@@ -169,13 +151,11 @@ func NewChats(st *store.Store, apps *Service, approvals *Approvals, conv chatCon
 	o.SendsPerMinute = cmp.Or(o.SendsPerMinute, defaultSends)
 	o.DailyTokensMax = cmp.Or(o.DailyTokensMax, defaultDailyTokens)
 	o.PingEvery = cmp.Or(o.PingEvery, defaultPing)
-	o.PageWait = cmp.Or(o.PageWait, defaultPageWait)
 	if o.Now == nil {
 		o.Now = time.Now
 	}
 	return &Chats{st: st, apps: apps, approvals: approvals, conv: conv, engine: engine, pins: pins, harnesses: h, opts: o,
-		log:      slog.Default().With("source", "apps"),
-		attached: map[string]pageAttach{}, pending: map[string]pendingCall{}, streams: map[string]map[chan core.ChatFrame]struct{}{}}
+		log: slog.Default().With("source", "apps"), pages: NewPageLinks(o.PageWait)}
 }
 
 // chatCall is one call of a page: the app, its chat block, and the viewer.
@@ -505,8 +485,8 @@ func (c *Chats) ServeStream(w http.ResponseWriter, r *http.Request, p artifacts.
 	// Subscribe before the replay, so that no event is lost.
 	events, cancel := c.engine.Subscribe(conv.ID)
 	defer cancel()
-	actions := c.join(conv.ID)
-	defer c.leave(conv.ID, actions)
+	actions, leave := c.pages.Join(conv.ID)
+	defer leave()
 
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream")
@@ -529,39 +509,17 @@ func (c *Chats) ServeStream(w http.ResponseWriter, r *http.Request, p artifacts.
 
 // PageActions gives the actions and the view of the open page of a thread. With no open page it gives none.
 func (c *Chats) PageActions(convID string) ([]core.PageAction, string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	a, ok := c.attached[convID]
-	if !ok || c.streams[convID] == nil {
-		return nil, ""
-	}
+	a, _ := c.pages.Open(convID)
 	return a.Actions, a.View
 }
 
 // PageCall runs one page action on the page of a thread and waits for its result. Errors: ErrPageClosed, ErrPageTimeout, *artifacts.InvalidError.
 func (c *Chats) PageCall(ctx context.Context, convID, name string, input json.RawMessage) (core.ChatPageResultArgs, error) {
 	start := time.Now()
-	id, result := "pcl_"+ulid.Make().String(), make(chan core.ChatPageResultArgs, 1)
-	a, err := c.startPageCall(convID, id, name, input, result)
-	if a.AttachID == "" {
-		return core.ChatPageResultArgs{}, err
+	a, out, err := c.pages.Call(ctx, convID, name, input)
+	if a.AttachID != "" {
+		c.logPageCall(ctx, a, name, input, out, err, time.Since(start))
 	}
-	var out core.ChatPageResultArgs
-	if err == nil {
-		wait := time.NewTimer(c.opts.PageWait)
-		defer wait.Stop()
-		select {
-		case out = <-result:
-		case <-wait.C:
-			err = ErrPageTimeout
-		case <-ctx.Done():
-			err = ctx.Err()
-		}
-		c.mu.Lock()
-		delete(c.pending, id)
-		c.mu.Unlock()
-	}
-	c.logPageCall(ctx, a, name, input, out, err, time.Since(start))
 	return out, err
 }
 
@@ -1031,27 +989,6 @@ func (c *Chats) follow(ctx context.Context, s *chatStream, events <-chan assista
 	}
 }
 
-// join adds a stream of a conversation. The channel gets its page actions.
-func (c *Chats) join(convID string) chan core.ChatFrame {
-	ch := make(chan core.ChatFrame, 16)
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.streams[convID] == nil {
-		c.streams[convID] = map[chan core.ChatFrame]struct{}{}
-	}
-	c.streams[convID][ch] = struct{}{}
-	return ch
-}
-
-func (c *Chats) leave(convID string, ch chan core.ChatFrame) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	delete(c.streams[convID], ch)
-	if len(c.streams[convID]) == 0 {
-		delete(c.streams, convID)
-	}
-}
-
 // attach makes the page of the call the one that runs the page actions of a thread. The last attach wins.
 func (c *Chats) attach(ctx context.Context, call chatCall, in core.ChatAttachArgs) (core.ChatAttachResult, error) {
 	var out core.ChatAttachResult
@@ -1059,80 +996,25 @@ func (c *Chats) attach(ctx context.Context, call chatCall, in core.ChatAttachArg
 	if err != nil {
 		return out, err
 	}
-	if len(in.Actions) > maxPageActions {
-		return out, chatInvalid("actions", "are at most %d", maxPageActions)
-	}
-	names := map[string]bool{}
-	for _, a := range in.Actions {
-		var schema map[string]any
-		switch {
-		case !actionNameRE.MatchString(a.Name) || names[a.Name]:
-			return out, chatInvalid("actions", "have a bad or a repeated name %q", a.Name)
-		case a.Title == "":
-			return out, chatInvalid("actions", "%s has no title", a.Name)
-		case len(a.Input) > maxActionSchema:
-			return out, fmt.Errorf("%w: the input of %s is at most 8 KiB", artifacts.ErrTooLarge, a.Name)
-		case len(a.Input) > 0 && json.Unmarshal(a.Input, &schema) != nil:
-			return out, chatInvalid("actions", "%s has an input that is not a schema", a.Name)
-		}
-		names[a.Name] = true
-	}
-	out.AttachID = "pat_" + ulid.Make().String()
-	now := c.opts.Now()
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	maps.DeleteFunc(c.attached, func(id string, a pageAttach) bool { return c.streams[id] == nil && now.Sub(a.At) > attachKeep })
-	c.attached[conv.ID] = pageAttach{AttachID: out.AttachID, Viewer: call.viewer, View: in.View, Actions: in.Actions, At: now,
-		artifactID: call.app.ArtifactID, threadID: in.Thread}
-	return out, nil
+	out.AttachID, err = c.pages.Attach(conv.ID, PageAttach{Viewer: call.viewer, View: in.View, Actions: in.Actions, At: c.opts.Now(),
+		ArtifactID: call.app.ArtifactID, ThreadID: in.Thread})
+	return out, err
 }
 
-// pageResult gives the result of a page action to the call that waits for it. A result of an ended call does nothing.
+// pageResult gives the result of a page action to the call that waits for it.
 func (c *Chats) pageResult(ctx context.Context, call chatCall, in core.ChatPageResultArgs) error {
 	conv, err := c.thread(ctx, call, in.Thread)
 	if err != nil {
 		return err
 	}
-	if len(in.Output) > maxPageOutput {
-		return fmt.Errorf("%w: the output is at most 16 KiB", artifacts.ErrTooLarge)
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if p, ok := c.pending[in.CallID]; ok && p.convID == conv.ID {
-		delete(c.pending, in.CallID)
-		p.result <- in // one send for each call, into a buffer of one
-	}
-	return nil
-}
-
-// startPageCall sends the page_action frame to the streams of a thread. With no attach, the result is zero.
-func (c *Chats) startPageCall(convID, id, name string, input json.RawMessage, result chan core.ChatPageResultArgs) (pageAttach, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	a, ok := c.attached[convID]
-	switch {
-	case !ok || c.streams[convID] == nil:
-		return a, ErrPageClosed
-	case !slices.ContainsFunc(a.Actions, func(x core.PageAction) bool { return x.Name == name }):
-		return a, chatInvalid("name", "the page has no action %q", name)
-	}
-	c.pending[id] = pendingCall{convID: convID, result: result}
-	f := core.ChatFrame{Type: "page_action", At: c.opts.Now().UTC().Format(time.RFC3339),
-		PageCall: &core.PageCall{CallID: id, AttachID: a.AttachID, Name: name, Input: input}}
-	for ch := range c.streams[convID] {
-		select {
-		case ch <- f:
-		default: // a stream that reads nothing gives a timeout
-		}
-	}
-	return a, nil
+	return c.pages.Result(conv.ID, in)
 }
 
 // logPageCall writes the page_action.call line. It holds the names and the size of the input. The values go in only with detailed logs.
-func (c *Chats) logPageCall(ctx context.Context, a pageAttach, name string, input json.RawMessage, out core.ChatPageResultArgs, err error, took time.Duration) {
+func (c *Chats) logPageCall(ctx context.Context, a PageAttach, name string, input json.RawMessage, out core.ChatPageResultArgs, err error, took time.Duration) {
 	var values map[string]json.RawMessage
 	_ = json.Unmarshal(input, &values) // an input that is not an object has no names
-	x := LogLine{Level: LogInfo, Event: "page_action.call", Msg: name, Op: "page." + name, Trace: TraceFrom(ctx), Thread: a.threadID,
+	x := LogLine{Level: LogInfo, Event: "page_action.call", Msg: name, Op: "page." + name, Trace: TraceFrom(ctx), Thread: a.ThreadID,
 		Viewer: a.Viewer, Status: "ok", MS: took.Milliseconds(),
 		Fields: map[string]any{"input_keys": slices.Sorted(maps.Keys(values)), "input_bytes": len(input)}}
 	switch {
@@ -1141,11 +1023,11 @@ func (c *Chats) logPageCall(ctx context.Context, a pageAttach, name string, inpu
 	case !out.OK:
 		x.Level, x.Status = LogWarn, "failed"
 	}
-	if c.apps.applog.Detailed(ctx, a.artifactID) {
+	if c.apps.applog.Detailed(ctx, a.ArtifactID) {
 		x.Fields["input"], x.Fields["output"] = cutText(string(input), maxLogDetail), cutText(string(out.Output), maxLogDetail)
 		x.Err = cmp.Or(x.Err, out.Error)
 	}
-	c.apps.writeTrebi(ctx, a.artifactID, x)
+	c.apps.writeTrebi(ctx, a.ArtifactID, x)
 }
 
 func (c *Chats) addUsage(ctx context.Context, te assistant.TurnEnd) error {

@@ -75,8 +75,10 @@ func newScopeGate(mux *http.ServeMux) *scopeGate {
 		"POST /v1/queue/{id}/requeue":                     true,
 		"POST /v1/queue/{id}/cancel":                      true,
 		"POST /v1/conversations/{id}/messages":            true,
-		"POST /v1/email/send":                             true,
-		"POST /v1/agent-hook/{event}":                     true,
+		// The handler lets only a run of the chat move the view.
+		"POST /v1/conversations/{id}/view/actions": true,
+		"POST /v1/email/send":                      true,
+		"POST /v1/agent-hook/{event}":              true,
 		// The artifact and operation handlers limit a run to its workspace.
 		"POST /v1/artifacts":                          true,
 		"PATCH /v1/artifacts/{id}":                    true,

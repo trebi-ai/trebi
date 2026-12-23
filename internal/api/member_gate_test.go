@@ -65,6 +65,8 @@ func TestMemberPhoneRoutes(t *testing.T) {
 		"POST /v1/conversations",
 		"POST /v1/conversations/{id}/interrupt",
 		"POST /v1/conversations/{id}/messages",
+		"POST /v1/conversations/{id}/view",
+		"POST /v1/conversations/{id}/view/results",
 		"POST /v1/inbox/apply",
 		"POST /v1/questions/{id}/answer",
 		"POST /v1/requests/{id}/answer",
