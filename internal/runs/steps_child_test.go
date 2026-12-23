@@ -623,6 +623,74 @@ func TestJobStepOutputsFlow(t *testing.T) {
 	}
 }
 
+// TestJobStepRunsAsOwner: a Job step of a job of the agent ops calls a job
+// of the agent b. The queue row names the job of b, and the called run is a
+// normal run of that job: it is in the run list of b/pick, and the step takes
+// its outputs. The daemon gives that run the kit of b (TestJobStepDaemon).
+func TestJobStepRunsAsOwner(t *testing.T) {
+	p := promptFixture(t, stepText("id: pick\n    job: b/pick\n    inputs: {count: 3}"), titleAnswer+`echo "$TREBI_RUN_COMPLETE"`, nil,
+		map[string]string{
+			"agents/b/AGENT.md":    "---\ndescription: B.\nharness: fake\n---\n\nRun.\n",
+			"agents/b/pick/JOB.md": pickText,
+		})
+	ctx := context.Background()
+	run := launchPrompt(t, p)
+	queueID := waitStepQueue(t, p.svc, run.ID, "pick")
+	pick, err := p.wss.JobByName(ctx, p.ws.ID, "b/pick")
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, err := p.q.ClaimNext(ctx, pick.ID, dispatch.KindJob, "")
+	if err != nil || item == nil || item.ID != queueID || item.JobID != pick.ID || item.JobName != "b/pick" {
+		t.Fatalf("the queue row: %+v %v", item, err)
+	}
+	if attrs := busAttrs(t, p.st, "step.job_queued", run.ID); !strings.Contains(attrs, `"job":"b/pick"`) || !strings.Contains(attrs, `"owner":"b"`) {
+		t.Fatalf("step.job_queued attrs %s", attrs)
+	}
+	called := p.callCalled(t, queueID, "b/pick", run, "fake")
+	done := waitTerminal(t, p.svc, run.ID)
+	if done.Status != runs.StatusComplete || done.EndReason != runs.EndResult {
+		t.Fatalf("run: %s/%s", done.Status, done.EndReason)
+	}
+	rows := stepRows(t, p.svc, run.ID)
+	if len(rows) != 1 || rows[0].Status != runs.StepOK || rows[0].Outputs["title"] != "Disk full on db-1" ||
+		rows[0].ChildQueueID != queueID || rows[0].ChildRunID != called.ID {
+		t.Fatalf("rows: %+v", rows)
+	}
+	if called.Role != "" || called.JobID != pick.ID || called.JobName != "b/pick" || called.TraceID != run.TraceID {
+		t.Fatalf("the called run: %+v", called)
+	}
+	if list, err := p.svc.List(ctx, runs.ListOpts{Job: pick.ID}); err != nil || len(list) != 1 || list[0].ID != called.ID {
+		t.Fatalf("the run list of b/pick: %+v %v", list, err)
+	}
+}
+
+// TestJobStepChainStop: a stop of the chain of the workflow ends the called
+// run, and the step fails as killed.
+func TestJobStepChainStop(t *testing.T) {
+	p := promptFixture(t, stepText(callStep), fakeDone, agentwire.FakeDriver{Script: cliScript(filepath.Join(t.TempDir(), "go"))})
+	ctx := context.Background()
+	run := launchPrompt(t, p)
+	called := p.callCalled(t, waitStepQueue(t, p.svc, run.ID, "pick"), "ops/pick", run, "claude")
+	waittest.Until(t, "the row to link its called run", func() bool {
+		rows := stepRows(t, p.svc, run.ID)
+		return len(rows) == 1 && rows[0].ChildRunID == called.ID
+	})
+	if _, err := p.chain.Stop(ctx, run.TraceID, "user", "Stop."); err != nil {
+		t.Fatal(err)
+	}
+	if done := waitTerminal(t, p.svc, run.ID); !done.Status.IsTerminal() {
+		t.Fatalf("the workflow: %s/%s", done.Status, done.EndReason)
+	}
+	rows := stepRows(t, p.svc, run.ID)
+	if len(rows) != 1 || rows[0].Status != runs.StepFailed || rows[0].EndReason != runs.StepEndKill || rows[0].ChildRunID != called.ID {
+		t.Fatalf("rows: %+v", rows)
+	}
+	if got, _ := p.svc.Get(ctx, called.ID); got.Status != runs.StatusExited || got.EndReason != runs.EndKill {
+		t.Fatalf("the called run: %s/%s", got.Status, got.EndReason)
+	}
+}
+
 // TestJobStepCalledRunFails: a called run that gives no valid outputs fails
 // on them. The step fails with output and the run fails.
 func TestJobStepCalledRunFails(t *testing.T) {
