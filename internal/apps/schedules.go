@@ -243,8 +243,6 @@ func (s *Service) closeScheduleItems(ctx context.Context, id string, keep []Sche
 	}
 }
 
-func scheduleSubject(id, name string) string { return "app/" + id + "/schedule/" + name }
-
 // scheduleViews gives the schedules of an app with their times and their last result.
 func (s *Service) scheduleViews(ctx context.Context, a App) ([]ScheduleView, error) {
 	if len(a.Manifest.Schedules) == 0 {
@@ -567,3 +565,5 @@ func (r *ScheduleRunner) record(a App, spec ScheduleSpec, failure string) {
 		log.WarnContext(ctx, "app schedule alert", "err", err)
 	}
 }
+
+func scheduleSubject(id, name string) string { return "app/" + id + "/schedule/" + name }
