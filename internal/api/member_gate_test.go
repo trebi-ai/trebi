@@ -113,7 +113,7 @@ func TestMemberPhoneScreens(t *testing.T) {
 	ws := rig.home
 	for _, path := range []string{
 		"/v1/system/health", "/v1/system/overview", "/v1/cloud/status", "/v1/stream",
-		"/v1/workspaces", "/v1/workspaces/" + ws, "/v1/workspaces/" + ws + "/agents", "/v1/agents",
+		"/v1/workspaces", "/v1/workspaces/" + ws, "/v1/workspaces/" + ws + "/agents", "/v1/agents", "/v1/jobs",
 		"/v1/conversations", "/v1/conversations?workspace=" + ws, "/v1/inbox", "/v1/requests",
 		"/v1/approvals?state=pending", "/v1/artifacts",
 	} {

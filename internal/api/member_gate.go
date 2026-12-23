@@ -32,6 +32,7 @@ var memberRoutes = map[string]bool{
 	"GET /v1/workspaces/{id}/agents/{name}":               true,
 	"GET /v1/workspaces/{id}/agents/{name}/conversations": true,
 	"GET /v1/agents":                                      true,
+	"GET /v1/jobs":                                        true,
 	"GET /v1/conversations":                               true,
 	"GET /v1/conversations/{id}":                          true,
 	"GET /v1/conversations/{id}/messages":                 true,

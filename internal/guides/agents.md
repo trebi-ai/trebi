@@ -255,7 +255,7 @@ trebi note delete <note-id>
 
 The kinds are `asked`, `decided`, `booked`, `done`, and `note` (the default). Text that is exactly `list` or `delete` needs `--text`. A job with `require_note` (the default) must write at least one note when its run sends a message, changes a record, or saves an artifact. Each job launch shows the newest notes of the job under `## Recent notes`.
 
-Recall searches what the other chats and runs of the agent said, did, and recorded: the messages, the run ends, the record changes, the artifact saves, the notes, and the current state records. Search before you ask a person something that an earlier chat can answer.
+Recall searches what the other chats and runs of the agent said, did, and recorded: the messages, the run ends, the record changes, the artifact saves, the notes, and the current state records. Search before you ask a person something that an earlier chat can answer. When a person asks about an old talk in another channel, such as WhatsApp or email, search with recall.
 
 ```bash
 trebi recall "serra verde train"

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1120,4 +1121,58 @@ func listed(t *testing.T, svc *conversations.Service, person string, archived bo
 		t.Fatal(err)
 	}
 	return list
+}
+
+// TestViewerOfPersonThread: the app windows of a chat that a person started
+// are for that person and the persons of the share.
+func TestViewerOfPersonThread(t *testing.T) {
+	t.Parallel()
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "p.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	wss := workspaces.New(st)
+	ws, err := wss.AddWith(t.Context(), workspaces.AddOpts{Path: t.TempDir(), Name: "home", People: []audience.Person{
+		{Name: "Fritz", IDs: []string{"fritz@x.io"}, Role: audience.RoleAdmin},
+		{Name: "Emma", IDs: []string{"emma@x.io"}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := conversations.New(st).WithWorkspaces(wss).WithAudience(audience.New(st, wss, func(string) string { return "" }))
+	var owner string
+	svc.BindOwner(func() string { return owner })
+	n := 0
+	for _, tc := range []struct {
+		name, key, owner string
+		share            []string
+		want             []audience.Member
+	}{
+		{"no person", "", "", nil, []audience.Member{audience.Admins}},
+		{"a person", conversations.PersonKeyPrefix("Emma"), "", nil, []audience.Member{"person:Emma"}},
+		{"shared", conversations.PersonKeyPrefix("Emma"), "", []string{"fritz"}, []audience.Member{"person:Emma", "person:Fritz"}},
+		{"the owner", conversations.PersonKeyPrefix(""), "fritz", nil, []audience.Member{"person:Fritz"}},
+		{"an unknown owner", conversations.PersonKeyPrefix(""), "Leo", nil, []audience.Member{audience.Admins}},
+		{"no owner", conversations.PersonKeyPrefix(""), "", nil, []audience.Member{audience.Admins}},
+		{"a person who left", conversations.PersonKeyPrefix("Leo"), "", nil, []audience.Member{"person:leo"}},
+	} {
+		owner = tc.owner
+		opts := conversations.CreateOpts{Workspace: ws.ID, OriginChannel: conversations.ChannelUI}
+		if tc.key != "" {
+			n++
+			opts.Key = tc.key + strconv.Itoa(n)
+		}
+		c, err := svc.Create(t.Context(), opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.SetPeople(t.Context(), c.ID, tc.share, nil, ""); err != nil {
+			t.Fatal(err)
+		}
+		v, err := svc.Viewer(t.Context(), ws.ID, c.ID)
+		if err != nil || !slices.Equal(v.Members, tc.want) {
+			t.Errorf("%s: %v %v, want %v", tc.name, v.Members, err, tc.want)
+		}
+	}
 }

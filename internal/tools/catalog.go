@@ -3791,7 +3791,7 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 
 		"conversation": {
 			"list": act("GET /v1/conversations", Input{}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.strs("workspace", "channel", "operator", "cursor")
+				v, err := in.strs("workspace", "channel", "operator", "cursor", "q")
 				if err != nil {
 					return request.HTTPRequest{}, err
 				}
@@ -3803,7 +3803,7 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				if err != nil {
 					return request.HTTPRequest{}, err
 				}
-				return mcpGet(request.BuildConversationsListPath(v[0], v[1], v[2], v[3], limit, archived)), nil
+				return mcpGet(request.BuildConversationsListPath(v[0], v[1], v[2], v[3], v[4], limit, archived)), nil
 			}),
 			"show": idReq("GET /v1/conversations/{id}", "id", "01ABC", request.BuildConversationGet),
 			"messages": act("GET /v1/conversations/{id}/messages", Input{"id": "01ABC"}, func(in Input) (request.HTTPRequest, error) {
@@ -3858,6 +3858,7 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 			}),
 			"pin":     conversationMark("pinned", func(p *request.ConversationPatch, on *bool) { p.Pinned = on }),
 			"archive": conversationMark("archived", func(p *request.ConversationPatch, on *bool) { p.Archived = on }),
+			"unread":  conversationMark("unread", func(p *request.ConversationPatch, on *bool) { p.Unread = on }),
 			"share": act("PATCH /v1/conversations/{id}", Input{"id": "01ABC", "add": []any{"Emma"}, "remove": []any{"Leo"}}, func(in Input) (request.HTTPRequest, error) {
 				id, err := in.reqStr("id")
 				if err != nil {

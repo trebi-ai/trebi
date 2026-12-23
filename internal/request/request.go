@@ -1813,9 +1813,9 @@ func BuildEventReroute(id string, b EventReroute) HTTPRequest {
 	return HTTPRequest{Method: "POST", Path: "/v1/events/" + url.PathEscape(id) + "/reroute", Body: body}
 }
 
-// BuildConversationsListPath builds GET /v1/conversations?workspace=&channel=&cursor=&limit=&archived=.
-func BuildConversationsListPath(workspace, channel, operator, cursor string, limit int, archived bool) string {
-	kv := map[string]string{"workspace": workspace, "channel": channel, "operator": operator, "cursor": cursor}
+// BuildConversationsListPath builds GET /v1/conversations?workspace=&channel=&cursor=&q=&limit=&archived=.
+func BuildConversationsListPath(workspace, channel, operator, cursor, q string, limit int, archived bool) string {
+	kv := map[string]string{"workspace": workspace, "channel": channel, "operator": operator, "cursor": cursor, "q": q}
 	if archived {
 		kv["archived"] = "true"
 	}
@@ -1865,6 +1865,7 @@ type ConversationPatch struct {
 	Revision int64
 	Pinned   *bool
 	Archived *bool
+	Unread   *bool
 	// Add and Remove name the people that the thread is shared with.
 	Add    []string
 	Remove []string
@@ -1887,6 +1888,9 @@ func BuildConversationPatch(id string, p ConversationPatch) HTTPRequest {
 	}
 	if p.Archived != nil {
 		body["archived"] = *p.Archived
+	}
+	if p.Unread != nil {
+		body["unread"] = *p.Unread
 	}
 	if len(p.Add)+len(p.Remove) > 0 {
 		body["people"] = map[string]any{"add": p.Add, "remove": p.Remove}

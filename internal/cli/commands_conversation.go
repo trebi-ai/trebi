@@ -20,6 +20,7 @@ func conversationCommand() *cli.Command {
 				Flags: []cli.Flag{
 					&cli.StringFlag{Name: "channel", Usage: "origin or connector filter"},
 					&cli.StringFlag{Name: "cursor", Usage: "pagination cursor (conversation id)"},
+					&cli.StringFlag{Name: "q", Usage: "text in the title or in a message"},
 					&cli.IntFlag{Name: "limit", Aliases: []string{"l"}, Value: 50, Usage: "max rows"},
 					&cli.BoolFlag{Name: "archived", Usage: "list the archived conversations instead"},
 					&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
@@ -77,6 +78,8 @@ func conversationCommand() *cli.Command {
 			markCommand("unpin", "remove the pin", request.ConversationPatch{Pinned: new(false)}),
 			markCommand("archive", "hide a conversation from your list", request.ConversationPatch{Archived: new(true)}),
 			markCommand("unarchive", "bring a conversation back to your list", request.ConversationPatch{Archived: new(false)}),
+			markCommand("read", "mark a conversation as read for you", request.ConversationPatch{Unread: new(false)}),
+			markCommand("unread", "mark a conversation as unread for you", request.ConversationPatch{Unread: new(true)}),
 			{
 				Name:      "share",
 				Usage:     "share a conversation with people of its workspace",
@@ -128,7 +131,7 @@ func runConversationList(_ context.Context, c *cli.Command) error {
 	}
 	ws, _ := resolveWorkspaceID(c, client)
 	path := request.BuildConversationsListPath(ws, c.String("channel"),
-		c.String("agent"), c.String("cursor"), c.Int("limit"), c.Bool("archived"))
+		c.String("agent"), c.String("cursor"), c.String("q"), c.Int("limit"), c.Bool("archived"))
 	var body struct {
 		Conversations []map[string]any `json:"conversations"`
 		NextCursor    string           `json:"next_cursor"`

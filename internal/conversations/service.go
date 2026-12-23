@@ -41,8 +41,12 @@ const (
 	DeliveryInjected = "injected"
 	DeliveryQueued   = "queued"
 
-	defaultRecapN = 10
-	titleMaxRunes = 60
+	defaultRecapN   = 10
+	titleMaxRunes   = 60
+	previewMaxRunes = 140
+
+	// spokenSQL keeps the messages of a person or an agent.
+	spokenSQL = `role IN ('` + RoleUser + `','` + RoleAssistant + `')`
 )
 
 var (
@@ -73,9 +77,13 @@ type Conversation struct {
 	// Shared is true when a room of the conversation is shared with the
 	// household. It also opens the earlier rows.
 	Shared bool `json:"shared"`
-	// Pinned and Archived are the marks of the reader. LoadMarks sets them.
+	// Pinned, Archived, and Unread are the marks of the reader. LoadMarks
+	// sets them.
 	Pinned   bool `json:"pinned"`
 	Archived bool `json:"archived"`
+	Unread   bool `json:"unread"`
+	// Preview is the start of the last message on one line. List sets it.
+	Preview string `json:"preview,omitempty"`
 	// People are the persons that the thread is shared with.
 	People []string `json:"people,omitempty"`
 	// AudienceID is the viewer of the conversation at its last row. It is
@@ -170,6 +178,8 @@ type ListOpts struct {
 	Channel    string
 	Limit      int
 	Cursor     string
+	// Query keeps the threads with the text in the title or in a message.
+	Query string
 	// Visible keeps the conversations that the reader may read; nil keeps all.
 	Visible *audience.Visibility
 	// Reach keeps the conversations of one person; nil keeps all.
@@ -181,35 +191,46 @@ type ListOpts struct {
 	keyPrefix string
 }
 
-// Reach is what one person may see: all threads of Workspaces, the threads
-// of Operators, and in Listed the threads that the person started or that
-// are shared with the person.
+// Reach is what one person may see in the Listed workspaces: the threads
+// that the person started and the threads that are shared with the person. An
+// app chat is only for the person who views it.
 type Reach struct {
-	Person     string // an app chat is only for the person who views it
-	Workspaces []string
-	Listed     []string
-	Operators  []string
-	KeyPrefix  string   // PersonKeyPrefix of the person
-	Shared     []string // ids of the threads that are shared with the person
+	Person      string
+	Listed      []string
+	KeyPrefixes []string // PersonKeyPrefix of each name that started a thread
+	Shared      []string // ids of the threads that are shared with the person
 }
 
-// PersonKeyPrefix starts the key of a thread that a person started.
+// PersonKeyPrefix starts the key of a thread that a person started. The person
+// "" is the compact app on this machine.
 func PersonKeyPrefix(person string) string {
 	return "person:" + base64.RawURLEncoding.EncodeToString([]byte(strings.ToLower(person))) + ":"
 }
 
+// KeyPerson gives the lower case person of the key of a thread that a person
+// started. An empty name with ok is the compact app on this machine.
+func KeyPerson(key string) (name string, ok bool) {
+	rest, ok := strings.CutPrefix(key, "person:")
+	if !ok {
+		return "", false
+	}
+	encoded, _, ok := strings.Cut(rest, ":")
+	raw, err := base64.RawURLEncoding.DecodeString(encoded)
+	return string(raw), ok && err == nil
+}
+
 // Allows reports whether the reach holds c.
 func (r *Reach) Allows(c *Conversation) bool {
+	if !slices.Contains(r.Listed, c.Workspace) {
+		return false
+	}
 	if c.OriginChannel == ChannelApp {
 		// The key is app:<artifact>:<viewer>:<thread>.
 		head := c.Key[:max(strings.LastIndexByte(c.Key, ':'), 0)]
-		if !strings.HasSuffix(strings.ToLower(head), ":person:"+strings.ToLower(r.Person)) {
-			return false
-		}
+		return strings.HasSuffix(strings.ToLower(head), ":person:"+strings.ToLower(r.Person))
 	}
-	return slices.Contains(r.Workspaces, c.Workspace) || slices.Contains(r.Operators, c.OperatorID) ||
-		(slices.Contains(r.Listed, c.Workspace) &&
-			(strings.HasPrefix(c.Key, r.KeyPrefix) || slices.Contains(r.Shared, c.ID)))
+	return slices.Contains(r.Shared, c.ID) ||
+		slices.ContainsFunc(r.KeyPrefixes, func(p string) bool { return strings.HasPrefix(c.Key, p) })
 }
 
 // where is Allows as an SQL condition.
@@ -224,14 +245,17 @@ func (r *Reach) where() (string, []any) {
 		}
 		return col + " IN (?" + strings.Repeat(",?", len(ids)-1) + ")"
 	}
-	q := "(" + in("workspace_id", r.Workspaces) + " OR " + in("operator_id", r.Operators) +
-		" OR (" + in("workspace_id", r.Listed) + " AND (substr(key,1,?)=?"
-	args = append(args, len(r.KeyPrefix), r.KeyPrefix)
-	q += " OR " + in("id", r.Shared) + ")))"
+	q := "(" + in("workspace_id", r.Listed) + " AND ((origin_channel<>? AND ("
+	args = append(args, ChannelApp)
+	q += in("id", r.Shared)
+	for _, p := range r.KeyPrefixes {
+		q += " OR substr(key,1,?)=?"
+		args = append(args, len(p), p)
+	}
 	person := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(strings.ToLower(r.Person))
-	q += ` AND (origin_channel<>? OR LOWER(key) LIKE ? ESCAPE '\')`
+	q += `)) OR (origin_channel=? AND LOWER(key) LIKE ? ESCAPE '\')))`
 	args = append(args, ChannelApp, "app:%:person:"+person+`:cth\_%`)
-	return "(" + q + ")", args
+	return q, args
 }
 
 // MessageListOpts pages messages in ascending ULID order.
@@ -348,6 +372,7 @@ type Service struct {
 	handlers  ChatHandlers
 	aud       *audience.Service
 	jr        *journal.Service
+	owner     func() string
 }
 
 // New builds a conversations service. Bind runs/queue/workspaces before Send.
@@ -386,13 +411,19 @@ func (s *Service) WithWorkspaces(ws *workspaces.Service) *Service {
 	return s
 }
 
+// BindOwner gives the name of the owner of this machine, who starts the chats
+// of the compact app here.
+func (s *Service) BindOwner(name func() string) {
+	s.owner = name
+}
+
 // WithAssistant injects the session manager used by operator="" sends.
 func (s *Service) WithAssistant(p assistantPrompter) *Service {
 	s.assistant = p
 	return s
 }
 
-// List returns conversations newest-id first.
+// List returns conversations, newest activity first.
 func (s *Service) List(ctx context.Context, opts ListOpts) ([]Conversation, error) {
 	if opts.Limit <= 0 {
 		opts.Limit = 50
@@ -416,24 +447,33 @@ func (s *Service) List(ctx context.Context, opts ListOpts) ([]Conversation, erro
 		q += ` AND operator_id=?`
 		args = append(args, opts.OperatorID)
 	}
-	switch {
-	case opts.keyPrefix != "":
+	if opts.keyPrefix != "" {
 		// substr is exact; LIKE ignores the case of a viewer login.
 		q += ` AND substr(key,1,?)=?`
 		args = append(args, utf8.RuneCountInString(opts.keyPrefix), opts.keyPrefix)
-		if opts.Cursor != "" {
-			q += ` AND (COALESCE(last_activity_at, created_at), id) <
-				(SELECT COALESCE(last_activity_at, created_at), id FROM conversations WHERE id=?)`
-			args = append(args, opts.Cursor)
-		}
-	case opts.Cursor != "":
-		q += ` AND id < ?`
+	}
+	if opts.Cursor != "" {
+		q += ` AND (COALESCE(last_activity_at, created_at), id) <
+			(SELECT COALESCE(last_activity_at, created_at), id FROM conversations WHERE id=?)`
 		args = append(args, opts.Cursor)
 	}
 	if opts.Visible != nil {
 		cond, vals := opts.Visible.Where("audience_id")
 		q += ` AND ` + cond
 		args = append(args, vals...)
+	}
+	if opts.Query != "" {
+		title, vals := store.ContainsSQL(opts.Query, "title")
+		args = append(args, vals...)
+		text, vals := store.ContainsSQL(opts.Query, "m.text")
+		args = append(args, vals...)
+		if opts.Visible != nil {
+			cond, vals := opts.Visible.Where("m.audience_id")
+			text += ` AND ` + cond
+			args = append(args, vals...)
+		}
+		q += ` AND (` + title + ` OR EXISTS (SELECT 1 FROM conversation_messages m
+			WHERE m.conversation_id=conversations.id AND m.` + spokenSQL + ` AND ` + text + `))`
 	}
 	if opts.Reach != nil {
 		cond, vals := opts.Reach.where()
@@ -477,6 +517,9 @@ func (s *Service) List(ctx context.Context, opts ListOpts) ([]Conversation, erro
 		if err := s.LoadMarks(ctx, opts.Marks.Person, refs...); err != nil {
 			return nil, err
 		}
+	}
+	if err := s.loadPreviews(ctx, opts.Visible, refs); err != nil {
+		return nil, err
 	}
 	return out, s.markShared(ctx, out)
 }
@@ -1064,7 +1107,11 @@ func (s *Service) viewer(ctx context.Context, conv *Conversation, extra *Address
 func (s *Service) windowAudience(ctx context.Context, conv *Conversation, a Address) (string, error) {
 	a = a.normal()
 	if uiWindow(a) == 1 {
-		return s.aud.Stamp(ctx, audience.UIPlace(conv.ID), []audience.Member{audience.Admins})
+		members, err := s.uiMembers(ctx, conv)
+		if err != nil {
+			return "", err
+		}
+		return s.aud.Stamp(ctx, audience.UIPlace(conv.ID), members)
 	}
 	switch a.Instance {
 	case ChannelEmail:
@@ -1081,8 +1128,37 @@ func (s *Service) windowAudience(ctx context.Context, conv *Conversation, a Addr
 	return cur.ID, err
 }
 
-// uiWindow is 1 for a UI, CLI, or assistant window, whose people are the
-// admins, else 0.
+// uiMembers are the people of the app windows of conv: the person who started
+// the chat and the persons that it is shared with. A chat that no person
+// started is for the admins, and so is a chat of an unknown owner.
+func (s *Service) uiMembers(ctx context.Context, conv *Conversation) ([]audience.Member, error) {
+	admins := []audience.Member{audience.Admins}
+	name, ok := KeyPerson(conv.Key)
+	if !ok || s.ws == nil {
+		return admins, nil
+	}
+	owner := name == ""
+	if owner && s.owner != nil {
+		name = s.owner()
+	}
+	p, found, err := s.ws.Person(ctx, conv.Workspace, name)
+	switch {
+	case err != nil:
+		return nil, err
+	case found:
+		name = p.Name
+	case owner:
+		return admins, nil
+	}
+	// A starter who left the workspace keeps the chat private.
+	members := []audience.Member{audience.PersonMember(name)}
+	for _, shared := range conv.People {
+		members = append(members, audience.PersonMember(shared))
+	}
+	return members, nil
+}
+
+// uiWindow is 1 for a UI, CLI, or assistant window, else 0.
 func uiWindow(a Address) int {
 	switch a.normal().Instance {
 	case ChannelUI, ChannelCLI, ChannelAssistant:
@@ -1159,4 +1235,39 @@ func (s *Service) outPlace(ctx context.Context, conv *Conversation, viewer audie
 		}
 	}
 	return audience.UIPlace(conv.ID)
+}
+
+// loadPreviews sets the Preview of each thread from the messages that the
+// reader may read.
+func (s *Service) loadPreviews(ctx context.Context, vis *audience.Visibility, convs []*Conversation) error {
+	if len(convs) == 0 {
+		return nil
+	}
+	byID := make(map[string]*Conversation, len(convs))
+	args := make([]any, 0, len(convs))
+	for _, c := range convs {
+		byID[c.ID] = c
+		args = append(args, c.ID)
+	}
+	cond := spokenSQL + ` AND conversation_id IN (?` + strings.Repeat(",?", len(convs)-1) + `)`
+	if vis != nil {
+		seen, vals := vis.Where("audience_id")
+		cond += ` AND ` + seen
+		args = append(args, vals...)
+	}
+	rows, err := s.st.DB().QueryContext(ctx, `SELECT conversation_id, text FROM conversation_messages
+		WHERE id IN (SELECT MAX(id) FROM conversation_messages WHERE `+cond+` GROUP BY conversation_id)`, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, text string
+		if err := rows.Scan(&id, &text); err != nil {
+			return err
+		}
+		line := []rune(strings.Join(strings.Fields(text), " "))
+		byID[id].Preview = string(line[:min(len(line), previewMaxRunes)])
+	}
+	return rows.Err()
 }
