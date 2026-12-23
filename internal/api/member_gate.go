@@ -37,6 +37,7 @@ var memberRoutes = map[string]bool{
 	"GET /v1/conversations/{id}":                          true,
 	"GET /v1/conversations/{id}/messages":                 true,
 	"GET /v1/conversations/{id}/events":                   true,
+	"GET /v1/speech":                                      true,
 	"GET /v1/conversations/{id}/view/stream":              true,
 	"GET /v1/conversations/{id}/outbox":                   true,
 	"GET /v1/inbox":                                       true,
@@ -81,6 +82,7 @@ var memberRoutes = map[string]bool{
 	"POST /v1/conversations/{id}/interrupt":    true,
 	"POST /v1/conversations/{id}/view":         true,
 	"POST /v1/conversations/{id}/view/results": true,
+	"POST /v1/speech/transcriptions":           true,
 	"POST /v1/workspaces/{id}/uploads":         true,
 	// answers and the inbox
 	"POST /v1/requests/{id}/answer":  true,

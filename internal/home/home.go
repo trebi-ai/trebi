@@ -240,6 +240,9 @@ func AppsCacheDir() string { return filepath.Join(Base(), "uv", "tools") }
 // Trebi uses it.
 func DenoDir() string { return filepath.Join(Base(), "deno") }
 
+// SpeechDir holds the speech model.
+func SpeechDir() string { return filepath.Join(Base(), "speech") }
+
 // UploadsDir holds the images that a person adds to a message, one folder
 // per workspace.
 func UploadsDir() string { return filepath.Join(Base(), "uploads") }

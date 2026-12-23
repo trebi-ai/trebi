@@ -44,6 +44,16 @@ firing until it starts again.
 Restart Trebi so that a changed setting that needs a restart takes effect. Destructive. Live runs and assistant sessions stop; Trebi comes back in a few seconds. Answers 202 `{ok: true}`. A Trebi that does not run as a service answers 501 `unavailable`.
 - `confirm` (boolean, required): ask the user first. Without it the call returns `validation` with `details.confirm_required`.
 
+### speech
+Read the state of speech to text on this machine: `{state, done_bytes, total_bytes, error}`. `state` is `unsupported`, `absent`, `downloading`, `ready`, or `failed`. No input fields.
+
+### speech_install
+Download the speech program and model (about 190 MB) in the background. Answers 202 with the state. A machine with no speech program answers 503 `unavailable`. No input fields.
+
+### speech_remove
+Delete the speech model. Destructive. A download in progress answers 409 `conflict`.
+- `confirm` (boolean, required): ask the user first. Without it the call returns `validation` with `details.confirm_required`.
+
 ### notifications_status
 Read the notification permission of the Trebi app: `status` (`not_determined`, `denied`, `allowed`, or `unknown`) and `tray` (false when the app has not reported). No input fields.
 

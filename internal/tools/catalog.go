@@ -4465,6 +4465,19 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				}
 				return request.BuildSystemRestart(confirm), nil
 			}),
+			"speech": act("GET /v1/speech", Input{}, func(Input) (request.HTTPRequest, error) {
+				return mcpGet(request.BuildSpeechPath()), nil
+			}),
+			"speech_install": act("POST /v1/speech/install", Input{}, func(Input) (request.HTTPRequest, error) {
+				return request.BuildSpeechInstall(), nil
+			}),
+			"speech_remove": del("DELETE /v1/speech", Input{"confirm": true}, func(in Input) (request.HTTPRequest, error) {
+				confirm, err := in.flag("confirm")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return request.BuildSpeechRemove(confirm), nil
+			}),
 			"overview": act("GET /v1/system/overview", Input{"workspace": "ws1"}, func(in Input) (request.HTTPRequest, error) {
 				ws, err := in.str("workspace")
 				if err != nil {
