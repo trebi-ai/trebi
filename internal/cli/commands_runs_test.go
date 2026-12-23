@@ -2,10 +2,12 @@ package cli
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"sync"
@@ -526,3 +528,205 @@ func (s *outputsServer) last() (method, path string, body map[string]any) {
 }
 
 const answerOK = "Outputs valid (2 of 2). End your turn.\n"
+
+func TestRunsLogsStepPath(t *testing.T) {
+	client, calls := stepServer(t, func(stepCall) (int, string) {
+		return ok(`{"log":"line one\nline two\n","source":"file","stream":"stdout","offset":0,"total":2,"step":"upload","try":2,"tries":2}`)
+	})
+	out, err := runCLI(t, client, "runs", "logs", testRunA, "--step", "upload", "--try", "2", "--output")
+	if err != nil || out != "line one\nline two\n" {
+		t.Fatalf("step log: %v %q", err, out)
+	}
+	if path := daemonCalls(calls)[0].path; path != "/v1/runs/"+testRunA+"/steps/upload/log?stream=stdout&try=2" {
+		t.Fatalf("path: %s", path)
+	}
+	*calls = nil
+	for _, args := range [][]string{{"runs", "logs", testRunA, "--try", "2"}, {"runs", "logs", testRunA, "--output"}} {
+		if _, err := runCLI(t, client, args...); err == nil || len(daemonCalls(calls)) != 0 {
+			t.Errorf("%v: err %v, calls %d; want an error and no call", args, err, len(daemonCalls(calls)))
+		}
+	}
+	// --follow prints each new line, and names a try that takes over.
+	var got string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.URL.RequestURI()
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("event: ready\ndata: {\"offset\":0,\"total\":1,\"try\":1}\n\ndata: first\n\nevent: try\ndata: {\"try\":2}\n\ndata: second\n\n"))
+	}))
+	t.Cleanup(srv.Close)
+	client = &APIClient{base: srv.URL, httpClient: srv.Client()}
+	out, err = runCLI(t, client, "runs", "logs", testRunA, "--step", "upload", "--follow")
+	if err != nil || out != "first\n— try 2 —\nsecond\n" || got != "/v1/runs/"+testRunA+"/steps/upload/log?follow=1" {
+		t.Fatalf("follow: %v %q %s", err, out, got)
+	}
+	out, err = runCLI(t, client, "runs", "logs", testRunA, "--follow")
+	if err != nil || out != "first\n— try 2 —\nsecond\n" || got != "/v1/runs/"+testRunA+"/log?follow=1" {
+		t.Fatalf("follow the run log: %v %q %s", err, out, got)
+	}
+}
+
+func TestRunsRetryFrom(t *testing.T) {
+	client, calls := stepServer(t, func(stepCall) (int, string) {
+		return ok(`{"action":"retry_from_step","from_step":"upload","run":{"id":"01NEW","status":"running"},"copied_steps":["dump","check"]}`)
+	})
+	out, err := runCLI(t, client, "runs", "retry", "01RUN", "--from", "upload")
+	if err != nil || out != "Started 01NEW at step upload. Steps dump and check reuse their outputs.\n" {
+		t.Fatalf("retry from: %v %q", err, out)
+	}
+	if call := daemonCalls(calls)[0]; call.path != "/v1/runs/01RUN/retry" || !reflect.DeepEqual(call.body, map[string]any{"from_step": "upload"}) {
+		t.Fatalf("retry call: %+v", call)
+	}
+	client, calls = stepServer(t, func(stepCall) (int, string) {
+		return ok(`{"action":"retry_from_step","from_step":"upload","run":{"id":"01NEW2","status":"running"},"copied_steps":[]}`)
+	})
+	if out, err = runCLI(t, client, "runs", "retry", "01RUN", "--from", "upload"); err != nil || out != "Started 01NEW2 at step upload. No step reuses outputs.\n" {
+		t.Fatalf("retry with no copied step: %v %q", err, out)
+	}
+	*calls = nil
+	if _, err = runCLI(t, client, "runs", "retry", "01RUN"); err != nil || daemonCalls(calls)[0].body != nil {
+		t.Fatalf("retry with no step sends a body: %v %v", err, daemonCalls(calls))
+	}
+}
+
+func TestJobRunSkipChecks(t *testing.T) {
+	client, calls := stepServer(t, func(stepCall) (int, string) {
+		return ok(`{"id":"` + testRunA + `","status":"complete"}`)
+	})
+	for _, tc := range []struct {
+		args []string
+		want bool
+	}{
+		{[]string{"job", "run", "report"}, false},
+		{[]string{"job", "run", "report", "--skip-checks"}, true},
+	} {
+		*calls = nil
+		if _, err := runCLI(t, client, tc.args...); err != nil {
+			t.Fatal(err)
+		}
+		sent := daemonCalls(calls)
+		if len(sent) != 1 || sent[0].path != "/v1/jobs/report/run" {
+			t.Fatalf("%v: calls %+v", tc.args, sent)
+		}
+		if got, has := sent[0].body["skip_checks"]; has != tc.want || has && got != true {
+			t.Errorf("%v: skip_checks %v (set %v)", tc.args, got, has)
+		}
+	}
+}
+
+func TestRunsSteps(t *testing.T) {
+	client, calls := stepServer(t, func(stepCall) (int, string) {
+		return ok(`{"run_id":"` + testRunA + `","runtime":"steps","help":{"run_id":"01HELP","agent":"ops","status":"complete","end_reason":"result","text":"The dump failed: the disk is full.\nMore."},"steps":[
+			{"step":"dump","index":1,"type":"command","status":"ok","duration_ms":1500,"summary":"412 rows","max_tries":1,"tries":[{"try":1,"status":"ok"}]},
+			{"step":"load","index":2,"name":"Load","type":"prompt","status":"failed","duration_ms":0,"cost_usd":0.0123,"max_tries":3,"tries":[{"try":1,"status":"failed"},{"try":2,"status":"failed"}]},
+			{"step":"notify","index":3,"type":"job","status":"ok","outputs":{"title":"Disk full","n":3},"tries":[{"try":1,"status":"ok"}]}]}`)
+	})
+	out, err := runCLI(t, client, "runs", "steps", testRunA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"#", "STEP", "TYPE", "STATUS", "TRIES", "TIME", "RESULT", "1s", "412 rows", "load", "prompt", "failed", "$0.0123", "n=3 title=Disk full", "ops answered: The dump failed: the disk is full. (run 01HELP)"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the table lacks %q:\n%s", want, out)
+		}
+	}
+	if sent := daemonCalls(calls); sent[0].path != "/v1/runs/"+testRunA+"/steps" {
+		t.Fatalf("path: %v", sent)
+	}
+	*calls = nil
+	if out, err = runCLI(t, client, "runs", "steps", testRunA, "--json"); err != nil || !strings.Contains(out, `"run_id": "`+testRunA+`"`) || !strings.Contains(out, `"help": {`) {
+		t.Fatalf("json: %v\n%s", err, out)
+	}
+}
+
+func TestRunsListRole(t *testing.T) {
+	client, calls := stepServer(t, func(stepCall) (int, string) { return ok(`{"runs":[]}`) })
+	if _, err := runCLI(t, client, "runs", "list", "--role", "test"); err != nil || !strings.Contains(daemonCalls(calls)[0].path, "role=test") {
+		t.Fatalf("role: %v %v", err, daemonCalls(calls))
+	}
+}
+
+// TestRunWatchFollowSteps: a step run prints one line for each step when
+// its newest try ends, then the end of the run. --json prints each step as
+// one JSON line.
+func TestRunWatchFollowSteps(t *testing.T) {
+	var mu sync.Mutex
+	reads := 0
+	stepList := []string{
+		`{"run_id":"` + testRunA + `","runtime":"steps","help":null,"steps":[
+			{"step":"dump","index":1,"type":"command","status":"ok","duration_ms":10,"summary":"412 rows","max_tries":1,"tries":[{"try":1,"status":"ok"}]},
+			{"step":"load","index":2,"name":"Load","type":"command","status":"failed","duration_ms":5,"summary":"","max_tries":3,"tries":[{"try":1,"status":"failed","end_reason":"exit","retry_at":"2026-12-23T07:00:00Z"}]},
+			{"step":"notify","index":3,"type":"command","status":"pending","max_tries":1,"tries":[]},
+			{"step":"copied","index":4,"type":"command","status":"copied","duration_ms":3,"tries":[{"try":0,"status":"copied"}]}]}`,
+		`{"run_id":"` + testRunA + `","runtime":"steps","help":null,"steps":[
+			{"step":"dump","index":1,"type":"command","status":"ok","duration_ms":10,"summary":"412 rows","max_tries":1,"tries":[{"try":1,"status":"ok"}]},
+			{"step":"load","index":2,"name":"Load","type":"command","status":"ok","duration_ms":2000,"max_tries":3,"tries":[{"try":1,"status":"failed","end_reason":"exit","retry_at":"2026-12-23T07:00:00Z"},{"try":2,"status":"ok"}]},
+			{"step":"notify","index":3,"type":"command","status":"pending","max_tries":1,"tries":[]},
+			{"step":"copied","index":4,"type":"command","status":"copied","duration_ms":3,"tries":[{"try":0,"status":"copied"}]}]}`,
+		`{"run_id":"` + testRunA + `","runtime":"steps","help":null,"steps":[
+			{"step":"notify","index":3,"type":"command","status":"skipped","end_reason":"if","max_tries":1,"summary":"Skipped: the condition was false","tries":[{"try":1,"status":"skipped","end_reason":"if"}]}]}`,
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case r.URL.Path == "/v1/stream":
+			if !strings.Contains(r.URL.Query().Get("topics"), "run.step.ended") {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = fmt.Fprintf(w, "data: {\"seq\":1,\"topic\":\"run.step.ended\",\"entity\":\"run\",\"id\":%q}\n\n", testRunA)
+			_, _ = fmt.Fprintf(w, "data: {\"seq\":2,\"topic\":\"run.updated\",\"entity\":\"run\",\"id\":%q,\"attrs\":{\"status\":\"complete\",\"end_reason\":\"result\"}}\n\n", testRunA)
+		case strings.HasSuffix(r.URL.Path, "/steps"):
+			reads++
+			_, _ = w.Write([]byte(stepList[min(reads, len(stepList))-1]))
+		case strings.HasSuffix(r.URL.Path, testRunA):
+			status := "running"
+			if r.URL.Query().Get("wait_ms") != "" {
+				status = "complete"
+			}
+			_, _ = w.Write([]byte(`{"id":"` + testRunA + `","job":"report","status":"` + status + `","runtime":"steps"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	client := &APIClient{base: srv.URL, httpClient: srv.Client()}
+	code := captureExit(t)
+	out, err := runCLI(t, client, "runs", "watch", testRunA)
+	if err != nil || *code != -1 {
+		t.Fatalf("watch: exit %d err %v\n%s", *code, err, out)
+	}
+	for _, want := range []string{
+		"run " + testRunA + " started · 4 steps\n",
+		"✓ 1 dump 10ms 412 rows\n", "✕ 2 load try 1 of 3 failed\n", "↻ 4 copied 3ms\n",
+		"✓ 2 load Load 2s\n", "– 3 notify Skipped: the condition was false\n",
+		"run " + testRunA + " status=complete\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the watch output lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Count(out, "✕ 2 load") != 1 || strings.Count(out, "✓ 2 load") != 1 {
+		t.Errorf("a line must print one time for each try:\n%s", out)
+	}
+	reads = 0
+	out, err = runCLI(t, client, "runs", "watch", testRunA, "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	steps := map[string]int{}
+	for _, line := range lines {
+		var m map[string]any
+		if err := json.Unmarshal([]byte(line), &m); err != nil {
+			t.Fatalf("not a JSON line: %q", line)
+		}
+		if step, ok := m["step"].(string); ok {
+			steps[step]++
+		}
+	}
+	if steps["dump"] != 1 || steps["load"] != 2 || steps["notify"] != 1 || steps["copied"] != 1 || len(lines) != 6 {
+		t.Fatalf("json lines: %v of %d lines", steps, len(lines))
+	}
+}

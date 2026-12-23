@@ -1,0 +1,295 @@
+package cli
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+// stepCall is one request that the fake daemon had.
+type stepCall struct {
+	method, path string
+	body         map[string]any
+	header       http.Header
+}
+
+// stepServer is a fake daemon. It records each call, and reply gives the
+// status and the answer to a call.
+func stepServer(t *testing.T, reply func(stepCall) (int, string)) (*APIClient, *[]stepCall) {
+	t.Helper()
+	calls := &[]stepCall{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		*calls = append(*calls, stepCall{method: r.Method, path: r.URL.RequestURI(), body: body, header: r.Header.Clone()})
+		status, text := reply(stepCall{method: r.Method, path: r.URL.RequestURI()})
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(text))
+	}))
+	t.Cleanup(srv.Close)
+	return &APIClient{base: srv.URL, httpClient: srv.Client()}, calls
+}
+
+// daemonCalls gives the calls of a recording after the lookups of the
+// workspace hint, which the client makes before each call.
+func daemonCalls(calls *[]stepCall) []stepCall {
+	out := []stepCall{}
+	for _, c := range *calls {
+		if c.path != "/v1/workspaces" {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// ok is an answer of the fake daemon with the status 200.
+func ok(text string) (int, string) { return http.StatusOK, text }
+
+// roundTrip gives a value as the daemon decodes it from JSON.
+func roundTrip(t *testing.T, v any) any {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func TestJobStepAddBody(t *testing.T) {
+	client, calls := stepServer(t, func(c stepCall) (int, string) {
+		if c.method == http.MethodGet {
+			return ok(`{"job":"ops/nightly","steps":[{"id":"dump"},{"id":"upload"}]}`)
+		}
+		return ok(`{"job":"ops/nightly","step":"upload","action":"step_add","changed":[],"index":2,"hash":"abc","issues":[{"path":"inputs.size","severity":"warning","message":"no step uses it"}],"change_id":"","undo":null}`)
+	})
+	out, err := runCLI(t, client, "job", "step", "add", "ops/nightly", "upload",
+		"--run", "./upload.sh", "--input", "size=steps.dump.size", "--output", "count=integer", "--output", "note=text", "--required", "count",
+		"--retry", "3", "--retry-delay", "30s", "--retry-backoff", "2", "--retry-on-exit", "1,75", "--allow-exit", "0,75", "--timeout", "20m",
+		"--if", "steps.dump.size > 0", "--on-fail", "continue", "--cwd", "out", "--env", "A=1", "--after", "dump", "--note", "why", "--if-match", "h1", "-w", "ws1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Added step upload (2 of 2).", "Outputs: count, note."} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+	if sent := daemonCalls(calls); len(sent) != 2 || sent[0].method != "POST" || sent[0].path != "/v1/jobs/ops%2Fnightly/steps?workspace=ws1" || sent[0].header.Get("If-Match") != "h1" {
+		t.Fatalf("calls: %+v", sent)
+	}
+	def := map[string]any{
+		"id": "upload", "run": "./upload.sh", "inputs": map[string]any{"size": "steps.dump.size"}, "env": map[string]any{"A": "1"}, "cwd": "out",
+		"outputs": map[string]any{
+			"count": map[string]any{"type": "integer", "required": true},
+			"note":  map[string]any{"type": "string", "format": "multiline"},
+		},
+		"retry":      map[string]any{"attempts": 3, "delay": "30s", "backoff": 2, "on_exit": []int{1, 75}},
+		"allow_exit": []int{0, 75}, "timeout": "20m", "if": "steps.dump.size > 0", "on_fail": "continue",
+	}
+	if body := daemonCalls(calls)[0].body; !reflect.DeepEqual(body["definition"], roundTrip(t, def)) || body["after"] != "dump" || body["note"] != "why" {
+		t.Errorf("add body: %v", body)
+	}
+
+	// Each step type, and the short forms of the flags.
+	for _, tc := range []struct {
+		args []string
+		def  map[string]any
+		pos  map[string]any
+	}{
+		{
+			[]string{"--check", "pg_isready", "--match", "event.exit === 0", "--first"},
+			map[string]any{"id": "ready", "run": "pg_isready", "match": "event.exit === 0"},
+			map[string]any{"to": "first"},
+		},
+		{
+			[]string{"--prompt", "Read the tickets.", "--harness", "claude", "--model", "opus", "--before", "dump"},
+			map[string]any{"id": "triage", "prompt": "Read the tickets.", "harness": "claude", "model": "opus"},
+			map[string]any{"before": "dump"},
+		},
+		{
+			[]string{"--job", "notify", "--input", "title=steps.triage.title"},
+			map[string]any{"id": "send", "job": "notify", "inputs": map[string]any{"title": "steps.triage.title"}},
+			nil,
+		},
+		{
+			[]string{"--name", "Prune old copies", "--run", "rclone delete", "--retry", "2"},
+			map[string]any{"name": "Prune old copies", "run": "rclone delete", "retry": 2},
+			nil,
+		},
+	} {
+		args := []string{"job", "step", "add", "ops/nightly"}
+		if id, ok := tc.def["id"]; ok {
+			args = append(args, id.(string))
+		}
+		args = append(args, tc.args...)
+		*calls = nil
+		if _, err := runCLI(t, client, args...); err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+		sent := daemonCalls(calls)
+		body := sent[0].body
+		if len(sent) != 2 || !reflect.DeepEqual(body["definition"], roundTrip(t, tc.def)) {
+			t.Errorf("%v: definition %v", args, body["definition"])
+		}
+		for k, v := range tc.pos {
+			if body[k] != v {
+				t.Errorf("%v: %s = %v, want %v", args, k, body[k], v)
+			}
+		}
+	}
+
+	// A flag that does not fit stops the command before the call.
+	for _, args := range [][]string{
+		{"job", "step", "add", "ops/nightly", "x", "--check", "pg_isready"},
+		{"job", "step", "add", "ops/nightly", "x", "--required", "nope", "--output", "count=integer"},
+		{"job", "step", "add", "ops/nightly", "x", "--output", "count=strange"},
+		{"job", "step", "add", "ops/nightly", "x", "--retry", "11", "--run", "echo"},
+		{"job", "step", "add", "ops/nightly", "x", "--run", "echo", "--after", "a", "--first"},
+	} {
+		*calls = nil
+		if _, err := runCLI(t, client, args...); err == nil || len(daemonCalls(calls)) != 0 {
+			t.Errorf("%v: err %v, calls %d; want an error and no call", args, err, len(daemonCalls(calls)))
+		}
+	}
+	// --json gives the reply as it came.
+	*calls = nil
+	out, err = runCLI(t, client, "job", "step", "add", "ops/nightly", "upload", "--run", "./upload.sh", "--json")
+	if err != nil || !strings.Contains(out, `"action": "step_add"`) || !strings.Contains(out, `"change_id": ""`) || len(daemonCalls(calls)) != 1 {
+		t.Fatalf("json: %v\n%s", err, out)
+	}
+}
+
+func TestJobStepSetBody(t *testing.T) {
+	client, calls := stepServer(t, func(stepCall) (int, string) {
+		return ok(`{"job":"ops/nightly","step":"upload","action":"step_set","changed":["if","retry.on_exit","timeout"],"index":0,"hash":"abc","issues":[]}`)
+	})
+	out, err := runCLI(t, client, "job", "step", "set", "ops/nightly", "upload", "timeout=5m", "retry.on_exit=1,75", "if=", "--note", "n", "--if-match", "h2")
+	if err != nil || !strings.Contains(out, "Changed if, retry.on_exit, timeout of step upload.") {
+		t.Fatalf("set: %v\n%s", err, out)
+	}
+	call := daemonCalls(calls)[0]
+	want := map[string]any{"timeout": "5m", "retry.on_exit": []int{1, 75}, "if": nil}
+	if call.method != "PATCH" || call.path != "/v1/jobs/ops%2Fnightly/steps/upload" || call.header.Get("If-Match") != "h2" ||
+		!reflect.DeepEqual(call.body["set"], roundTrip(t, want)) || call.body["note"] != "n" {
+		t.Fatalf("set call: %+v", call)
+	}
+	*calls = nil
+	if out, err = runCLI(t, client, "job", "step", "set", "ops/nightly", "upload", "run=echo", "--json"); err != nil || strings.Contains(out, "Changed") || !strings.Contains(out, `"action": "step_set"`) {
+		t.Fatalf("set json: %v\n%s", err, out)
+	}
+}
+
+func TestJobStepListTable(t *testing.T) {
+	client, calls := stepServer(t, func(stepCall) (int, string) {
+		return ok(`{"job":"ops/nightly","workspace":"ws1","hash":"abc","open_changes":[],"issues":[],"steps":[
+			{"id":"dump","index":1,"type":"command","name":"Dump","rules":"No retry · Time limit 20 min · Stops the run if it fails, then wakes the agent"},
+			{"id":"ready","index":2,"type":"check","rules":"Goes on when the result is true. Else the run is Skipped."}]}`)
+	})
+	out, err := runCLI(t, client, "job", "step", "list", "ops/nightly", "-w", "ws1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"#", "ID", "TYPE", "NAME", "RULES", "dump", "Dump", "check", "Time limit 20 min", "Goes on when the result is true"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the table lacks %q:\n%s", want, out)
+		}
+	}
+	if sent := daemonCalls(calls); sent[0].path != "/v1/jobs/ops%2Fnightly/steps?workspace=ws1" {
+		t.Fatalf("list path: %v", sent)
+	}
+	*calls = nil
+	out, err = runCLI(t, client, "job", "step", "show", "ops/nightly", "dump", "--json")
+	if err != nil || !strings.Contains(out, `"rules": "No retry`) || daemonCalls(calls)[0].path != "/v1/jobs/ops%2Fnightly/steps/dump" {
+		t.Fatalf("show json: %v\n%s", err, out)
+	}
+	client, _ = stepServer(t, func(stepCall) (int, string) {
+		return ok(`{"id":"dump","index":1,"type":"command","run":"pg_dump","on_fail":"stop","timeout":"20m","inputs":{"size":"steps.x.size"},"outputs":[],"used_by":[{"step":"load","fields":["size"]}]}`)
+	})
+	out, err = runCLI(t, client, "job", "step", "show", "ops/nightly", "dump")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"id: dump\n", "run: pg_dump\n", "timeout: 20m\n", "inputs: {\"size\":\"steps.x.size\"}\n", "Used by: load (size)\n"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("show lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "on_fail") {
+		t.Errorf("show prints a key that is not set:\n%s", out)
+	}
+}
+
+func TestJobStepRemoveAlias(t *testing.T) {
+	client, calls := stepServer(t, func(stepCall) (int, string) {
+		return ok(`{"job":"ops/nightly","step":"prune","action":"step_remove","changed":[],"index":2,"hash":"abc","issues":[]}`)
+	})
+	for _, name := range []string{"remove", "rm"} {
+		*calls = nil
+		out, err := runCLI(t, client, "job", "step", name, "ops/nightly", "prune", "--force", "--note", "old")
+		if err != nil || !strings.Contains(out, "Removed step prune from job ops/nightly.") {
+			t.Fatalf("%s: %v\n%s", name, err, out)
+		}
+		if sent := daemonCalls(calls); len(sent) != 1 || sent[0].path != "/v1/jobs/ops%2Fnightly/steps/prune?confirm=1&note=old" {
+			t.Errorf("%s: calls %+v", name, sent)
+		}
+	}
+	*calls = nil
+	_, err := runCLI(t, client, "job", "step", "rm", "ops/nightly", "prune")
+	if err == nil || !strings.Contains(err.Error(), "--force") || len(daemonCalls(calls)) != 0 {
+		t.Fatalf("with no --force: %v, calls %v", err, daemonCalls(calls))
+	}
+	client, calls = stepServer(t, func(stepCall) (int, string) {
+		return ok(`{"job":"ops/nightly","step":"prune","action":"step_move","changed":[],"index":1,"hash":"abc","issues":[]}`)
+	})
+	out, err := runCLI(t, client, "job", "step", "move", "ops/nightly", "prune", "--first")
+	if sent := daemonCalls(calls); err != nil || !strings.Contains(out, "Moved step prune to position 1.") || !reflect.DeepEqual(sent[0].body, map[string]any{"to": "first"}) {
+		t.Fatalf("move: %v\n%s%v", err, out, sent)
+	}
+	*calls = nil
+	if _, err = runCLI(t, client, "job", "step", "move", "ops/nightly", "prune", "--after", "a", "--last"); err == nil || len(daemonCalls(calls)) != 0 {
+		t.Fatalf("two positions: %v, calls %v", err, daemonCalls(calls))
+	}
+}
+
+// TestJobStepWriteRefused: a refused write prints the message of each error
+// issue, and exits with 1.
+func TestJobStepWriteRefused(t *testing.T) {
+	client, _ := stepServer(t, func(stepCall) (int, string) {
+		return http.StatusBadRequest, `{"error":{"code":"validation","message":"steps.ticket.if: reads a value from step triage","details":{"issues":[{"path":"steps.ticket.if","code":"step_ref","severity":"error","message":"reads a value from step triage"}]}}}`
+	})
+	code := captureExit(t)
+	out, _ := runCLI(t, client, "job", "step", "set", "ops/nightly", "ticket", "if=steps.triage.cost > 0")
+	if *code != 1 || !strings.Contains(out, "error: steps.ticket.if: reads a value from step triage\n") {
+		t.Fatalf("exit %d out %q", *code, out)
+	}
+}
+
+func TestJobCreateSteps(t *testing.T) {
+	client, calls := stepServer(t, func(stepCall) (int, string) {
+		return ok(`{"name":"ops/nightly","path":"/x/JOB.md","hash":"abc"}`)
+	})
+	out, err := runCLI(t, client, "job", "create", "nightly", "--agent", "ops", "--steps")
+	if err != nil || !strings.Contains(out, "Created ops/nightly (steps, 0 steps). Add a step with trebi job step add.") {
+		t.Fatalf("create: %v\n%s", err, out)
+	}
+	if body := daemonCalls(calls)[0].body; !reflect.DeepEqual(body["steps"], []any{}) || body["prompt"] != nil {
+		t.Fatalf("create body: %v", body)
+	}
+	*calls = nil
+	for _, args := range [][]string{
+		{"job", "create", "nightly", "--agent", "ops", "--steps", "--prompt", "x"},
+		{"job", "create", "nightly", "--agent", "ops", "--steps", "--harness", "claude"},
+	} {
+		if _, err := runCLI(t, client, args...); err == nil || len(daemonCalls(calls)) != 0 {
+			t.Errorf("%v: err %v, calls %d; want an error and no call", args, err, len(daemonCalls(calls)))
+		}
+	}
+}

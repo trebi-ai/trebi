@@ -864,7 +864,7 @@ func runRunsSteps(_ context.Context, c *cli.Command) error {
 	w := outWriter(c)
 	tbl := newTable(w, []string{"#", "Step", "Type", "Status", "Tries", "Time", "Result"})
 	for _, v := range body.Steps {
-		tbl.AppendRow(table.Row{v.Index, v.Step, dash(string(v.Type)), string(v.Status), len(v.Tries), dash(formatDurationMS(v.DurationMS)), dash(stepResult(v))})
+		tbl.AppendRow(table.Row{v.Index, v.Step, dash(string(v.Type)), string(v.Status), len(v.Tries), dash(stepDuration(v)), dash(stepResult(v))})
 	}
 	renderTable(tbl)
 	if body.Help != nil {
@@ -872,6 +872,11 @@ func runRunsSteps(_ context.Context, c *cli.Command) error {
 		fmt.Fprintf(w, "%s answered: %s (run %s)\n", dash(body.Help.Agent), line, body.Help.RunID)
 	}
 	return nil
+}
+
+// stepDuration is the active time of a step, or "".
+func stepDuration(v runs.RunStepView) string {
+	return formatDurationMS(float64(v.DurationMS))
 }
 
 // stepResult is the short result of a step of a run: its summary, else its
@@ -890,7 +895,10 @@ func stepResult(v runs.RunStepView) string {
 		text = text[:60] + "…"
 	}
 	if v.CostUSD > 0 {
-		text += fmt.Sprintf(" · $%.4f", v.CostUSD)
+		if text != "" {
+			text += " · "
+		}
+		text += fmt.Sprintf("$%.4f", v.CostUSD)
 	}
 	return text
 }

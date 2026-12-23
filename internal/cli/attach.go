@@ -521,7 +521,7 @@ func stepLine(v runs.RunStepView) string {
 	if v.Name != "" {
 		parts = append(parts, v.Name)
 	}
-	if d := formatDurationMS(v.DurationMS); d != "" {
+	if d := stepDuration(v); d != "" {
 		parts = append(parts, d)
 	}
 	if text := stepResult(v); text != "" {

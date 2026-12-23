@@ -23,6 +23,17 @@ type jobStepsReply struct {
 	Issues job.IssueList  `json:"issues"`
 }
 
+// stepSend sends a write to the steps. With --json it gives the reply as the
+// daemon sent it, else as a stepWriteReply.
+func stepSend(c *cli.Command, client *APIClient, req request.HTTPRequest) (stepWriteReply, map[string]any, error) {
+	if c.Bool("json") {
+		var raw map[string]any
+		return stepWriteReply{}, raw, stepWriteErr(c, client.DoHTTP(req, &raw))
+	}
+	var out stepWriteReply
+	return out, nil, stepWriteErr(c, client.DoHTTP(req, &out))
+}
+
 // stepWriteReply is the reply of a write to the steps.
 type stepWriteReply struct {
 	Job     string        `json:"job"`
@@ -138,9 +149,9 @@ func stepOpts(c *cli.Command) request.StepWriteOpts {
 }
 
 // stepDone prints the result of a step write: text, or the reply as JSON.
-func stepDone(c *cli.Command, out stepWriteReply, text string) error {
-	if c.Bool("json") {
-		return encodeJSON(c, out)
+func stepDone(c *cli.Command, out stepWriteReply, raw map[string]any, text string) error {
+	if raw != nil {
+		return encodeJSON(c, raw)
 	}
 	fmt.Fprintln(outWriter(c), text)
 	return issueNotes(c, out.Issues)
@@ -251,12 +262,12 @@ func runJobStepAdd(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	var out stepWriteReply
-	if err := client.DoHTTP(request.BuildJobStepAdd(name, workspaceFlag(c), def, pos, stepOpts(c)), &out); err != nil {
-		return stepWriteErr(c, err)
+	out, raw, err := stepSend(c, client, request.BuildJobStepAdd(name, workspaceFlag(c), def, pos, stepOpts(c)))
+	if err != nil {
+		return err
 	}
-	if c.Bool("json") {
-		return encodeJSON(c, out)
+	if raw != nil {
+		return encodeJSON(c, raw)
 	}
 	var steps jobStepsReply
 	if err := client.GetJSON(request.BuildJobStepsListPath(name, workspaceFlag(c)), &steps); err != nil {
@@ -323,8 +334,12 @@ func stepDefinition(c *cli.Command) (map[string]any, error) {
 			return nil, err
 		}
 	}
-	if def["retry"], err = stepRetry(c); err != nil {
+	retry, err := stepRetry(c)
+	if err != nil {
 		return nil, err
+	}
+	if retry != nil {
+		def["retry"] = retry
 	}
 	return def, nil
 }
@@ -387,9 +402,13 @@ func stepRetry(c *cli.Command) (any, error) {
 	case c.IsSet("retry") && (attempts < 1 || attempts > 10):
 		return nil, fmt.Errorf("--retry must be a number from 1 to 10")
 	}
-	codes, err := exitCodes(onExit, "--retry-on-exit")
-	if err != nil {
-		return nil, err
+	var codes []int
+	if onExit != "" {
+		parsed, err := exitCodes(onExit, "--retry-on-exit")
+		if err != nil {
+			return nil, err
+		}
+		codes = parsed
 	}
 	if c.IsSet("retry") && delay == "" && backoff == 0 && onExit == "" {
 		return attempts, nil
@@ -428,14 +447,14 @@ func runJobStepSet(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	var out stepWriteReply
-	if err := client.DoHTTP(request.BuildJobStepSet(name, workspaceFlag(c), step, set, stepOpts(c)), &out); err != nil {
-		return stepWriteErr(c, err)
+	out, raw, err := stepSend(c, client, request.BuildJobStepSet(name, workspaceFlag(c), step, set, stepOpts(c)))
+	if err != nil {
+		return err
 	}
 	if len(out.Changed) == 0 {
-		return stepDone(c, out, "No change to step "+step+".")
+		return stepDone(c, out, raw, "No change to step "+step+".")
 	}
-	return stepDone(c, out, "Changed "+strings.Join(out.Changed, ", ")+" of step "+step+".")
+	return stepDone(c, out, raw, "Changed "+strings.Join(out.Changed, ", ")+" of step "+step+".")
 }
 
 // runJobStepRemove removes a step.
@@ -452,11 +471,11 @@ func runJobStepRemove(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	var out stepWriteReply
-	if err := client.DoHTTP(request.BuildJobStepRemove(name, workspaceFlag(c), step, confirm, stepOpts(c)), &out); err != nil {
-		return stepWriteErr(c, err)
+	out, raw, err := stepSend(c, client, request.BuildJobStepRemove(name, workspaceFlag(c), step, confirm, stepOpts(c)))
+	if err != nil {
+		return err
 	}
-	return stepDone(c, out, "Removed step "+step+" from job "+name+".")
+	return stepDone(c, out, raw, "Removed step "+step+" from job "+name+".")
 }
 
 // runJobStepMove moves a step.
@@ -473,11 +492,11 @@ func runJobStepMove(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	var out stepWriteReply
-	if err := client.DoHTTP(request.BuildJobStepMove(name, workspaceFlag(c), step, pos, stepOpts(c)), &out); err != nil {
-		return stepWriteErr(c, err)
+	out, raw, err := stepSend(c, client, request.BuildJobStepMove(name, workspaceFlag(c), step, pos, stepOpts(c)))
+	if err != nil {
+		return err
 	}
-	return stepDone(c, out, "Moved step "+step+" to position "+strconv.Itoa(out.Index)+".")
+	return stepDone(c, out, raw, "Moved step "+step+" to position "+strconv.Itoa(out.Index)+".")
 }
 
 // issueNotes prints each warning issue of a write of a job file.
