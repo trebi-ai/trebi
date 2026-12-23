@@ -1827,11 +1827,13 @@ func (s *Service) Counts(ctx context.Context) (total, running int, err error) {
 // StatusByJob returns the newest run status and live run ids per job ID.
 // A human outcome overrides the newest run's machine status, so a marked run
 // shows through in job health and last_status. A run that a when: gate or a
-// check step skipped is not the newest run: it changes no job status.
+// check step skipped is not the newest run: it changes no job status. A test
+// of a step is neither.
 func (s *Service) StatusByJob(ctx context.Context) (last map[string]Status, live map[string][]string, err error) {
+	notTest := notTestSQL("runs")
 	rows, err := s.st.DB().QueryContext(ctx, `
-		SELECT job_id, id, status, COALESCE(outcome,'') FROM runs WHERE kind='job' AND (
-			status='running' OR id IN (SELECT MAX(id) FROM runs WHERE kind='job' AND NOT `+store.SkippedRunSQL("status", "end_reason")+` GROUP BY job_id)
+		SELECT job_id, id, status, COALESCE(outcome,'') FROM runs WHERE kind='job' AND `+notTest+` AND (
+			status='running' OR id IN (SELECT MAX(id) FROM runs WHERE kind='job' AND `+notTest+` AND NOT `+store.SkippedRunSQL("status", "end_reason")+` GROUP BY job_id)
 		)`)
 	if err != nil {
 		return nil, nil, err
@@ -2323,7 +2325,8 @@ func dailyStats(rows []statsRow, from, now time.Time) []StatsDay {
 // on the day it started; each turn is priced on the day it started. A human
 // outcome overrides the machine status here, so a marked run counts as its
 // verdict in the ok/fail totals and day buckets. A run that a when: gate or a
-// check step skipped is no run of the report.
+// check step skipped is no run of the report. A test of a step is no run
+// either, but its turns cost.
 func (s *Service) statsRows(ctx context.Context, opts StatsOpts, from time.Time) ([]statsRow, error) {
 	filter := ` AND NOT ` + store.SkippedRunSQL("r.status", "r.end_reason")
 	var fargs []any
@@ -2341,7 +2344,7 @@ func (s *Service) statsRows(ctx context.Context, opts StatsOpts, from time.Time)
 	}
 	fromStr := from.Format(time.RFC3339)
 	rows, err := s.st.DB().QueryContext(ctx, `SELECT r.started_at, r.status, COALESCE(r.outcome,'')
-		FROM runs r WHERE r.started_at >= ?`+filter, append([]any{fromStr}, fargs...)...)
+		FROM runs r WHERE r.started_at >= ?`+filter+` AND `+notTestSQL("r"), append([]any{fromStr}, fargs...)...)
 	if err != nil {
 		return nil, err
 	}

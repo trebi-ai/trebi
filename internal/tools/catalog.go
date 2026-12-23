@@ -1686,6 +1686,12 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				}
 				return request.BuildJobChangeUndo(v[0], v[1], v[2]), nil
 			}),
+			"step_test": actSamples("POST /v1/jobs/{name}/steps/{id}/test", Input{"name": "nightly-sync", "step": "upload", "show": true},
+				[]Input{
+					{"name": "nightly-sync", "step": "upload", "from_run": "01ABC"},
+					{"name": "nightly-sync", "step": "upload", "run_earlier": true},
+					{"name": "nightly-sync", "step": "upload", "inputs": map[string]any{"path": "/tmp/dump.sql"}},
+				}, jobStepTestAction),
 			"pause":     act("POST /v1/jobs/{name}/pause", Input{"name": "nightly-sync"}, jobPauseAction(true)),
 			"unpause":   act("POST /v1/jobs/{name}/unpause", Input{"name": "nightly-sync"}, jobPauseAction(false)),
 			"archive":   act("POST /v1/jobs/{name}/archive", Input{"name": "nightly-sync"}, jobArchiveAction(true)),
@@ -5714,6 +5720,32 @@ func jobStepLogAction(in Input) (request.HTTPRequest, error) {
 		return request.HTTPRequest{}, err
 	}
 	return mcpGet(request.BuildRunStepLogPath(v[0], v[1], try, stream == "stdout", false)), nil
+}
+
+// jobStepTestAction adapts job.step_test: the typed inputs, the past run,
+// or the steps before the tested step.
+func jobStepTestAction(in Input) (request.HTTPRequest, error) {
+	v, err := in.reqStrs("name", "step")
+	if err != nil {
+		return request.HTTPRequest{}, err
+	}
+	s, err := in.strs("workspace", "from_run")
+	if err != nil {
+		return request.HTTPRequest{}, err
+	}
+	inputs, err := in.obj("inputs")
+	if err != nil {
+		return request.HTTPRequest{}, err
+	}
+	b, err := in.flags("run_earlier", "show")
+	if err != nil {
+		return request.HTTPRequest{}, err
+	}
+	wait, _, err := in.num("wait_ms")
+	if err != nil {
+		return request.HTTPRequest{}, err
+	}
+	return request.BuildJobStepTest(v[0], s[0], v[1], request.StepTest{Inputs: inputs, FromRun: s[1], RunEarlier: b[0], Show: b[1], WaitMS: wait}), nil
 }
 
 // jobRetryAction adapts run.retry. A from_step starts a step run again at

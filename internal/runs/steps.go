@@ -147,7 +147,12 @@ type StepRunPlan struct {
 	StartAt    string            `json:"start_at,omitempty"`
 	StopAfter  string            `json:"stop_after,omitempty"`
 	SeedRunID  string            `json:"seed_run_id,omitempty"`
-	SkipChecks bool              `json:"skip_checks,omitempty"`
+	// Seed holds the outputs of the steps before StartAt that a person typed
+	// for a test. A step with no row reads them.
+	Seed       StepSeed `json:"seed,omitempty"`
+	SkipChecks bool     `json:"skip_checks,omitempty"`
+	// Test marks a test of its StopAfter step: a false if: does not skip it.
+	Test bool `json:"test,omitempty"`
 }
 
 // StepSeed holds the typed outputs of the steps before StartAt.
@@ -215,12 +220,14 @@ type stepMove struct {
 	Bypass bool
 	// Scope holds the values that a run move reads.
 	Scope stepScope
+	// Note is the first line of the log of the try.
+	Note string
 }
 
 // stepScope holds the values that an if: expression reads. Steps holds the
 // typed outputs of each step that ended, with its status and its exit.
 type stepScope struct {
-	Inputs  map[string]any
+	Inputs  map[string]string
 	Steps   map[string]map[string]any
 	Status  map[string]StepStatus
 	Run     map[string]string
@@ -254,6 +261,10 @@ const (
 	stepIfText    = "The condition of this step has an error: "
 	stepTimeText  = "The step did not end in its time limit"
 	stepCheckText = "The check has an error: "
+
+	// The first line of the log of a step that a test runs.
+	stepIfTestTrueText  = "The condition %s is true."
+	stepIfTestFalseText = "The condition %s is false. The test runs the step anyway."
 )
 
 // logHead is the part of the log (stderr) of a try that the match of a check
@@ -301,8 +312,8 @@ func (p StepRunPlan) Issues() job.IssueList {
 		add("start_at", "the run starts at step "+p.StartAt+", which is not in this job")
 	case p.StopAfter != "" && !hasStop:
 		add("stop_after", "the run stops after step "+p.StopAfter+", which is not in this job")
-	case hasStart && hasStop && stopI <= si:
-		add("stop_after", "the run stops after step "+p.StopAfter+", which is not after the start step "+start.ID)
+	case hasStart && hasStop && stopI < si:
+		add("stop_after", "the run stops after step "+p.StopAfter+", which is before the start step "+start.ID)
 	}
 	return out
 }
@@ -423,13 +434,17 @@ func (s *Service) launchSteps(ctx context.Context, opts LaunchOpts) (*Run, strin
 	}
 	wd, _ := j.ResolvedWorkingDir(kit)
 	plan := newStepRunPlan(j, opts.Steps, cmp.Or(opts.WorkingDir, wd), stepEnv(j, kit))
-	plan.SkipChecks = opts.SkipChecks
+	plan.SkipChecks, plan.Test = opts.SkipChecks, opts.Role == RoleTest
 	if is := slices.Concat(j.Issues(false), plan.Issues()).Err(); is != nil {
 		run, ferr := s.FailBeforeLaunch(ctx, opts, EndStep, map[string]string{"message": is.Message})
 		return run, "", ferr
 	}
-	opts.Harness, opts.WorkingDir, opts.FromStep = "", plan.WorkingDir, plan.StartAt
-	opts.Outputs = j.Outputs
+	// A test names its step, also when it runs the steps before it.
+	opts.Harness, opts.WorkingDir, opts.FromStep = "", plan.WorkingDir, cmp.Or(opts.FromStep, plan.StartAt)
+	// A test of one step is no run of the job: it has no outputs contract.
+	if opts.Role != RoleTest {
+		opts.Outputs = j.Outputs
+	}
 	if opts.StepsJSON, err = json.Marshal(plan); err != nil {
 		return nil, "", err
 	}
@@ -467,7 +482,7 @@ func (s *Service) launchSteps(ctx context.Context, opts LaunchOpts) (*Run, strin
 func newStepRunPlan(j *job.Job, sp *StepPlan, wd string, env map[string]string) StepRunPlan {
 	p := StepRunPlan{Steps: j.Steps, Inputs: j.Inputs, OnFail: j.OnFail, WorkingDir: wd, Env: env}
 	if sp != nil {
-		p.StartAt, p.StopAfter, p.SeedRunID = sp.StartAt, sp.StopAfter, sp.SeedRunID
+		p.StartAt, p.StopAfter, p.SeedRunID, p.Seed = sp.StartAt, sp.StopAfter, sp.SeedRunID, sp.Seed
 	}
 	return p
 }
@@ -697,7 +712,7 @@ func (r *stepRun) move(ctx context.Context) (stepMove, error) {
 func (r *stepRun) act(ctx context.Context, m stepMove) bool {
 	switch m.Kind {
 	case moveRun:
-		return r.runTry(ctx, m.Step, m.Index, m.Try, m.Scope)
+		return r.runTry(ctx, m)
 	case moveWait:
 		return !r.wait(ctx, m.At)
 	case moveSkip:
@@ -754,10 +769,14 @@ func (r *stepRun) failRun(ctx context.Context, err error) {
 // is in the local time of this machine.
 func (r *stepRun) scope(rows []RunStep) stepScope {
 	v := StepScope(r.run, rows)
-	sc := stepScope{Inputs: map[string]any{}, Steps: v.Steps, Status: map[string]StepStatus{}, Now: time.Now(), Run: v.Run}
-	for k, val := range r.run.Inputs {
-		sc.Inputs[k] = val
+	// A step that a person typed outputs for has no row: the seed is what
+	// it gave.
+	for id, fields := range r.plan.Seed {
+		if len(v.Steps[id]) == 0 {
+			v.Steps[id] = fields
+		}
 	}
+	sc := stepScope{Inputs: r.run.Inputs, Steps: v.Steps, Status: map[string]StepStatus{}, Now: time.Now(), Run: v.Run}
 	for _, row := range rows {
 		sc.Status[row.StepID] = row.Status
 	}
@@ -779,12 +798,23 @@ func stepFailing(plan StepRunPlan, rows []RunStep) bool {
 	return false
 }
 
+// IfGlobals binds what the if: expression of a step reads: the steps, the
+// inputs and the run of v, then failed(), success() and always(). failing
+// says whether a step of the run failed before this one.
+func IfGlobals(v job.CommandValues, failing bool) map[string]any {
+	inputs := make(map[string]any, len(v.Inputs))
+	for k, val := range v.Inputs {
+		inputs[k] = val
+	}
+	return map[string]any{
+		"steps": v.Steps, "inputs": inputs, "run": v.Run,
+		"failed": func() bool { return failing }, "success": func() bool { return !failing }, "always": func() bool { return true },
+	}
+}
+
 // globals binds the values of the scope for an if: expression.
 func (sc stepScope) globals() map[string]any {
-	return map[string]any{
-		"steps": sc.Steps, "inputs": sc.Inputs, "run": sc.Run,
-		"failed": func() bool { return sc.Failing }, "success": func() bool { return !sc.Failing }, "always": func() bool { return true },
-	}
+	return IfGlobals(job.CommandValues{Inputs: sc.Inputs, Steps: sc.Steps, Run: sc.Run}, sc.Failing)
 }
 
 // nextMove is the decision of the loop from the plan, the rows and the scope.
@@ -813,20 +843,30 @@ func nextMove(plan StepRunPlan, rows []RunStep, sc stepScope) stepMove {
 		if failing && !cleanupIf.MatchString(st.If) {
 			continue
 		}
+		var note string
 		if st.If != "" {
 			sc.Failing = failing
 			ok, err := dispatch.EvalExpr(context.Background(), st.If, sc.globals())
 			if err != nil {
 				return stepMove{Kind: moveSkip, Step: st, Index: i, Fault: stepIfText + err.Error()}
 			}
-			if !ok {
+			// A test runs its step also when the condition is false. The
+			// first line of the log of the try says which it was.
+			tested := plan.Test && st.ID == plan.StopAfter
+			if !ok && !tested {
 				return stepMove{Kind: moveSkip, Step: st, Index: i}
+			}
+			if tested {
+				note = fmt.Sprintf(stepIfTestFalseText, st.If)
+				if ok {
+					note = fmt.Sprintf(stepIfTestTrueText, st.If)
+				}
 			}
 		}
 		if plan.SkipChecks && st.Type() == job.StepCheck {
 			return stepMove{Kind: moveSkip, Step: st, Index: i, Bypass: true}
 		}
-		return stepMove{Kind: moveRun, Step: st, Index: i, Try: 1}
+		return stepMove{Kind: moveRun, Step: st, Index: i, Try: 1, Note: note}
 	}
 	if failing {
 		return stepMove{Kind: moveEnd, Status: StatusFailed, End: EndStep}
@@ -901,7 +941,8 @@ func (r *stepRun) skipStep(ctx context.Context, m stepMove) bool {
 
 // runTry runs one try of a step: it writes the spec, the row and the session,
 // then it waits for the end. stopped is true when ctx ended.
-func (r *stepRun) runTry(ctx context.Context, st job.Step, idx, try int, sc stepScope) bool {
+func (r *stepRun) runTry(ctx context.Context, m stepMove) bool {
+	st, idx, try, sc := m.Step, m.Index, m.Try, m.Scope
 	now := time.Now().UTC()
 	row := RunStep{RunID: r.run.ID, StepID: st.ID, Try: try, Index: idx, Type: st.Type(), Status: StepRunning, StartedAt: now}
 	if st.Type() == job.StepPrompt {
@@ -910,7 +951,7 @@ func (r *stepRun) runTry(ctx context.Context, st job.Step, idx, try int, sc step
 	if st.Type() == job.StepJob {
 		return r.spawnFail(ctx, row, stepNewerText, false)
 	}
-	spec, start, err := r.trySpec(ctx, st, try, now, sc)
+	spec, start, err := r.trySpec(ctx, m, now)
 	if err != nil {
 		return r.spawnFail(ctx, row, stepSpawnText+err.Error(), false)
 	}
@@ -943,13 +984,14 @@ func (r *stepRun) runTry(ctx context.Context, st job.Step, idx, try int, sc step
 
 // trySpec writes the spec of one try and gives it with the start spec of its
 // visor session. The spec file holds no secret value.
-func (r *stepRun) trySpec(ctx context.Context, st job.Step, try int, now time.Time, sc stepScope) (stepexec.Spec, agentvisor.StartSpec, error) {
+func (r *stepRun) trySpec(ctx context.Context, m stepMove, now time.Time) (stepexec.Spec, agentvisor.StartSpec, error) {
+	st, try := m.Step, m.Try
 	run := r.run
-	spec, extra, err := r.prepareTry(st, try, sc)
+	spec, extra, err := r.prepareTry(st, try, m.Scope)
 	if err != nil {
 		return spec, agentvisor.StartSpec{}, err
 	}
-	spec.RunID, spec.StepID, spec.Try, spec.Dir = run.ID, st.ID, try, stepDir(st, r.plan.WorkingDir)
+	spec.RunID, spec.StepID, spec.Try, spec.Dir, spec.Note = run.ID, st.ID, try, stepDir(st, r.plan.WorkingDir), m.Note
 	if d := st.TimeoutD(); d > 0 {
 		spec.Deadline = now.Add(d)
 	}

@@ -61,6 +61,11 @@ type runCreateRequest struct {
 	followUpID      string
 	conversationKey string
 	jobID           string
+	// stepPlan, role and fromStep make the run a test of one step (T3c).
+	// A client cannot set them: the step test route fills them.
+	stepPlan *runs.StepPlan
+	role     string
+	fromStep string
 	// inputs is the prompt text of the filled inputs; trigger is the
 	// stored event of a run from an event.
 	inputs  map[string]string
@@ -252,7 +257,9 @@ func (s *Server) createRun(w http.ResponseWriter, r *http.Request, body runCreat
 		writeErr(w, http.StatusServiceUnavailable, "draining", "daemon is draining")
 		return
 	}
-	if key := idempotencyKey(r, body.IdempotencyKey); key != "" && !body.DryRun {
+	test := body.role == runs.RoleTest
+	// A test of a step has no idempotency key: each call is a new test.
+	if key := idempotencyKey(r, body.IdempotencyKey); key != "" && !body.DryRun && !test {
 		if run, ok := s.runForKey(w, r, key); ok {
 			if run != nil {
 				writeJSON(w, http.StatusCreated, run)
@@ -319,7 +326,9 @@ func (s *Server) createRun(w http.ResponseWriter, r *http.Request, body runCreat
 		return
 	}
 	var budgetWarning string
-	if reason == runs.ReasonManual && r.Header.Get(tools.HeaderRunToken) == "" && s.ws != nil {
+	// A test warns about no budget and no pause: a person asks for it, and a
+	// paused job can be tested.
+	if reason == runs.ReasonManual && !test && r.Header.Get(tools.HeaderRunToken) == "" && s.ws != nil {
 		if ok, blockingReason, err := s.ws.Allow(r.Context(), body.Workspace, body.Job, body.Kind); err == nil && !ok {
 			budgetWarning = blockingReason
 		}
@@ -643,6 +652,9 @@ func launchOpts(body runCreateRequest, reason runs.RunReason, rt pauses.Route, p
 		lopts.Runtime = body.Runtime
 	}
 	lopts.SkipChecks = body.SkipChecks
+	// A test of a step starts at its step and runs next to a live run of the job.
+	lopts.Steps, lopts.Role, lopts.FromStep = body.stepPlan, body.role, body.fromStep
+	lopts.BypassOverlap = body.role == runs.RoleTest
 	if harness == "fake" || os.Getenv("TREBI_FAKE_HARNESS") != "" {
 		// Test/e2e harness: shell that emits the run-scoped completion sentinel.
 		cmd := os.Getenv("TREBI_FAKE_HARNESS_CMD")
@@ -1745,6 +1757,12 @@ func (s *Server) handleRunRetry(w http.ResponseWriter, r *http.Request) {
 	}
 	if prev.Role == runs.RoleStep {
 		writeErr(w, http.StatusConflict, "step_run", "Retry the step from its workflow run.")
+		return
+	}
+	// A retry starts a real run from the rows of a run. A test is no run of
+	// the job.
+	if prev.Role == runs.RoleTest {
+		writeErr(w, http.StatusConflict, "test_run", "This run is a test of step "+prev.FromStep+". Test the step again, or run the job.")
 		return
 	}
 	if row, err := s.ws.JobByID(r.Context(), prev.JobID); err == nil {

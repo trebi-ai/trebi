@@ -314,6 +314,26 @@ Put the job file back as it was before one change, and close the change. Undo pu
 - `change` (string, optional): the id of the change. `latest` (the default) is the newest open change.
 - `workspace` (string, optional): workspace id.
 
+### step_test
+Test one saved step of a job that runs steps. A test runs the step for real. A step that sends mail or writes files does so in a test too. Use `show` first. An unknown step returns 404 `not_found`: apply a change to the step first.
+
+The test is a run with the role `test`. It shows on the job page only. It is in no run count, it sends no alert, and it wakes no agent. Its cost stays in the cost of the job. A paused job can be tested. The step runs also when its `if:` is false, and the first line of its log says so.
+
+The inputs of the step come from one of three sources:
+1. Type them in `inputs`. A key is an input name of the step, a full reference `steps.<id>.<field>`, or an input name of the job. A value for `steps.<id>.<field>` must fit the type of that output, else the reply is 400 `validation` and the message names the key.
+2. `from_run`: the steps before the tested step are the rows of a past run of this job. The run must be of this job and must run steps, else 400 `validation`.
+3. `run_earlier`: the steps before the tested step run first, then the run stops.
+
+Give `from_run` or `run_earlier`, not both. When a value that the step reads has no source, the reply is 400 `validation` with `details.missing`, the list of its references (for example `["steps.dump.path"]`). With `show`, the reply is 200 with the same `missing`.
+- `name` (string, required): job name.
+- `step` (string, required): step id.
+- `inputs` (object, optional): input name or reference to its typed value.
+- `from_run` (string, optional): the id of a past run of this job.
+- `run_earlier` (boolean, optional): run the steps before the tested step first.
+- `show` (boolean, optional): print what the step starts with, and run nothing. The reply is `{show: true, step, type, command, stdin, prompt, job, inputs, env, working_dir, if, if_result, missing}`. `env` holds names, never a value. `if_result` is null when the step has no `if:` or when a value that it reads is not there.
+- `wait_ms` (number, optional): wait for the test to end, up to 60000 ms. The reply is then `{run, step, show: false}` with the run as it is after the wait.
+- `workspace` (string, optional): workspace id.
+
 ### pause
 Stop automatic scheduling of one job.
 - `name` (string, required): job name.

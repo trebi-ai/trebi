@@ -1262,7 +1262,8 @@ func (c *ControlPlane) foldRuns(ctx context.Context) {
 }
 
 // pruneRuns removes the details of the runs past the keep_runs count of
-// each job and agent, then the Skipped rows past keep_skips.
+// each job and agent, then the Skipped rows past keep_skips, then the tests
+// of steps past their own count.
 func (c *ControlPlane) pruneRuns(ctx context.Context) {
 	cfg, err := config.Load()
 	if err != nil {
@@ -1297,6 +1298,11 @@ func (c *ControlPlane) pruneRuns(ctx context.Context) {
 		c.log.Warn("change prune", "error", err)
 	} else if n > 0 {
 		c.log.Info("changes pruned", "rows", n)
+	}
+	if n, err = c.Runs.PruneTests(ctx, runs.DefaultKeepTests); err != nil {
+		c.log.Warn("test prune", "error", err)
+	} else if n > 0 {
+		c.log.Info("runs.tests_pruned", "runs", n)
 	}
 }
 

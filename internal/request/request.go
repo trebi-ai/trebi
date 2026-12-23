@@ -3081,6 +3081,38 @@ func BuildJobChangeUndo(job, workspace, change string) HTTPRequest {
 	return HTTPRequest{Method: "POST", Path: withQuery(changeBase(job, change)+"/undo", workspaceQ(workspace))}
 }
 
+// StepTest is the body of POST /v1/jobs/{name}/steps/{id}/test. The inputs
+// of the step come from Inputs, from the past run FromRun, or from the
+// steps before it with RunEarlier. Show prints what the step starts with
+// and runs nothing. WaitMS waits for the test to end, 60000 at most.
+type StepTest struct {
+	Inputs           map[string]any
+	FromRun          string
+	RunEarlier, Show bool
+	WaitMS           int
+}
+
+// BuildJobStepTest builds POST /v1/jobs/{name}/steps/{id}/test.
+func BuildJobStepTest(job, workspace, step string, t StepTest) HTTPRequest {
+	body := map[string]any{}
+	if len(t.Inputs) > 0 {
+		body["inputs"] = t.Inputs
+	}
+	if t.FromRun != "" {
+		body["from_run"] = t.FromRun
+	}
+	if t.RunEarlier {
+		body["run_earlier"] = true
+	}
+	if t.Show {
+		body["show"] = true
+	}
+	if t.WaitMS > 0 {
+		body["wait_ms"] = t.WaitMS
+	}
+	return HTTPRequest{Method: "POST", Path: withQuery(stepBase(job)+"/steps/"+url.PathEscape(step)+"/test", workspaceQ(workspace)), Body: body}
+}
+
 // The types of the output of a step in the CLI form. line is a one-line
 // string, text is a string with more than one line, and one-of:a,b,c is a
 // string with those choices.

@@ -89,7 +89,27 @@ func jobStepSubcommand() *cli.Command {
 				Name: "undo", Usage: "put the job file back as it was before a change", ArgsUsage: "<job> [<change>]",
 				Flags: stepChangeFlags(false), Action: runJobStepUndo,
 			},
+			{
+				Name: "test", Usage: "run one step with the values you give, the values of a past run, or after the steps before it",
+				ArgsUsage: "<job> <step>",
+				// A typed value can hold a comma, as a list does: each --input is one value.
+				DisableSliceFlagSeparator: true,
+				Flags:                     stepTestFlags(), Action: runJobStepTest,
+			},
 		},
+	}
+}
+
+// stepTestFlags are the flags of a step test.
+func stepTestFlags() []cli.Flag {
+	return []cli.Flag{
+		&cli.StringSliceFlag{Name: "input", Usage: "a value of the step: an input name of the step, steps.<id>.<field>, or an input name of the job, as KEY=VALUE (repeatable)"},
+		&cli.StringFlag{Name: "from-run", Usage: "take the steps before this step from this run"},
+		&cli.BoolFlag{Name: "run-earlier", Usage: "run the steps before this step first"},
+		&cli.BoolFlag{Name: "show", Usage: "print what the step starts with; nothing runs"},
+		&cli.BoolFlag{Name: "follow", Aliases: []string{"f"}, Usage: "after the start: print progress until the test ends; the exit code follows runs watch"},
+		&cli.StringFlag{Name: "workspace", Aliases: []string{"w"}, Usage: "workspace id/name"},
+		&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
 	}
 }
 
@@ -650,6 +670,144 @@ func undoErr(err error) error {
 		return err
 	}
 	return fmt.Errorf("the job changed after this change; undo these first: %s", strings.Join(body.Error.Details.BlockedBy, ", "))
+}
+
+// stepPreviewReply is the show reply of a step test.
+type stepPreviewReply struct {
+	Step       string          `json:"step"`
+	Type       string          `json:"type"`
+	Command    string          `json:"command"`
+	Stdin      json.RawMessage `json:"stdin"`
+	Prompt     string          `json:"prompt"`
+	Job        string          `json:"job"`
+	Env        []string        `json:"env"`
+	WorkingDir string          `json:"working_dir"`
+	If         string          `json:"if"`
+	IfResult   *bool           `json:"if_result"`
+	Missing    []string        `json:"missing"`
+}
+
+// runJobStepTest tests one saved step of a job. A test runs the step for
+// real; show prints what the step starts with and runs nothing.
+func runJobStepTest(ctx context.Context, c *cli.Command) error {
+	name, step := c.Args().Get(0), c.Args().Get(1)
+	if name == "" || step == "" {
+		return fmt.Errorf("usage: trebi job step test <job> <step> [--input KEY=VALUE]…")
+	}
+	if c.String("from-run") != "" && c.Bool("run-earlier") {
+		return fmt.Errorf("give --from-run or --run-earlier, not both")
+	}
+	kv, err := parseKeyValues(c.StringSlice("input"))
+	if err != nil {
+		return err
+	}
+	inputs := make(map[string]any, len(kv))
+	for k, v := range kv {
+		inputs[k] = request.StepSetValue(k, v)
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	t := request.StepTest{Inputs: inputs, FromRun: c.String("from-run"), RunEarlier: c.Bool("run-earlier"), Show: c.Bool("show")}
+	req := request.BuildJobStepTest(name, workspaceFlag(c), step, t)
+	if t.Show {
+		return stepTestPreview(c, client, req)
+	}
+	var out map[string]any
+	if err := client.DoHTTP(req, &out); err != nil {
+		return stepTestRefused(c, err)
+	}
+	if c.Bool("json") && !c.Bool("follow") {
+		return encodeJSON(c, out)
+	}
+	run, _ := out["run"].(map[string]any)
+	runID := mapStr(run, "id")
+	if !c.Bool("json") {
+		fmt.Fprintf(outWriter(c), "Started test %s of step %s.\n", runID, step)
+	}
+	if c.Bool("follow") && runID != "" {
+		w := &runWatch{client: client, out: outWriter(c), json: c.Bool("json")}
+		return w.watch(ctx, runID)
+	}
+	return nil
+}
+
+// stepTestPreview prints what the step starts with: as text, or as the
+// reply of the daemon with --json.
+func stepTestPreview(c *cli.Command, client *APIClient, req request.HTTPRequest) error {
+	if c.Bool("json") {
+		var raw map[string]any
+		if err := client.DoHTTP(req, &raw); err != nil {
+			return err
+		}
+		return encodeJSON(c, raw)
+	}
+	var v stepPreviewReply
+	if err := client.DoHTTP(req, &v); err != nil {
+		return stepTestRefused(c, err)
+	}
+	stepTestShow(c, v)
+	stepTestMissing(c, v.Missing)
+	return nil
+}
+
+// stepTestShow prints what the step starts with.
+func stepTestShow(c *cli.Command, v stepPreviewReply) {
+	w := outWriter(c)
+	fmt.Fprintf(w, "step %s (%s)\n", v.Step, v.Type)
+	for _, line := range [][2]string{{"command", v.Command}, {"prompt", v.Prompt}, {"job", v.Job}} {
+		if line[1] != "" {
+			fmt.Fprintf(w, "%s %s\n", line[0], line[1])
+		}
+	}
+	if len(v.Stdin) != 0 && string(v.Stdin) != "null" {
+		fmt.Fprintf(w, "stdin %s\n", v.Stdin)
+	}
+	if len(v.Env) > 0 {
+		fmt.Fprintf(w, "env %s\n", strings.Join(v.Env, " "))
+	}
+	if v.WorkingDir != "" {
+		fmt.Fprintf(w, "working dir %s\n", v.WorkingDir)
+	}
+	if v.If != "" {
+		result := "not known, a value is missing"
+		if v.IfResult != nil {
+			result = strconv.FormatBool(*v.IfResult)
+		}
+		fmt.Fprintf(w, "if %s → %s\n", v.If, result)
+	}
+	fmt.Fprintln(w, "(--show: nothing runs)")
+}
+
+// stepTestRefused turns the refusal of a test that lacks a value into the
+// hint of the command and exit 1. Each other error stays as it is.
+func stepTestRefused(c *cli.Command, err error) error {
+	se, ok := err.(*StatusError)
+	if !ok {
+		return err
+	}
+	var body struct {
+		Error struct {
+			Details struct {
+				Missing []string `json:"missing"`
+			} `json:"details"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(se.Body, &body) != nil || len(body.Error.Details.Missing) == 0 {
+		return err
+	}
+	stepTestMissing(c, body.Error.Details.Missing)
+	return cli.Exit("", 1)
+}
+
+// stepTestMissing prints the values that the step needs and that no source
+// gives.
+func stepTestMissing(c *cli.Command, missing []string) {
+	if len(missing) == 0 {
+		return
+	}
+	fmt.Fprintf(errWriter(c), "Missing: %s. Use --input, --from-run or --run-earlier.\n", strings.Join(missing, ", "))
 }
 
 // issueNotes prints each warning issue of a write of a job file.

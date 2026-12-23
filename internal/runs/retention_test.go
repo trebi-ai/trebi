@@ -34,9 +34,9 @@ func (h *purgeHost) Purge(_ context.Context, p agentvisor.PurgeSpec) error {
 }
 
 type pruneSeed struct {
-	id, job, status, session, visorID, conversation string
-	age                                             time.Duration
-	resumableMS                                     int64
+	id, job, status, session, visorID, conversation, role string
+	age                                                   time.Duration
+	resumableMS                                           int64
 }
 
 func TestPruneHistory(t *testing.T) {
@@ -255,6 +255,70 @@ func TestPruneHistoryIgnoresSkips(t *testing.T) {
 	}
 }
 
+// TestPruneTests: each job keeps its newest tests of a step. A test past the
+// count goes with its steps, its events and its files, and the real runs of
+// the job stay. keep_runs does not count a test, and 0 keeps all.
+func TestPruneTests(t *testing.T) {
+	svc, st := pruneFixture(t)
+	now := time.Now().UTC()
+	seeds := make([]pruneSeed, 0, 30)
+	for i := 1; i <= 25; i++ {
+		seeds = append(seeds, pruneSeed{id: fmt.Sprintf("t%02d", i), job: "a", status: "failed", role: runs.RoleTest, age: time.Duration(40-i) * time.Minute})
+	}
+	for i := 1; i <= 5; i++ {
+		seeds = append(seeds, pruneSeed{id: fmt.Sprintf("c%02d", i), job: "a", status: "complete", age: time.Duration(40-i) * time.Minute})
+	}
+	seedRuns(t, st, now, seeds)
+	for _, s := range seeds[:25] {
+		if _, err := st.DB().Exec(`INSERT INTO run_steps (run_id, step_id, try, idx, type, status, end_reason, started_at) VALUES (?, 'b', 1, 0, 'command', 'failed', 'exit', 't')`, s.id); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(home.RunStepDir(s.id), "b.1.json")
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := svc.PruneTests(t.Context(), 0); err != nil || n != 0 {
+		t.Fatalf("keep all: %d %v", n, err)
+	}
+	if n, err := svc.PruneTests(t.Context(), 20); err != nil || n != 5 {
+		t.Fatalf("pruned %d %v, want 5", n, err)
+	}
+	for _, id := range []string{"t01", "t05"} {
+		var runsN, steps, events int
+		if err := st.DB().QueryRow(`SELECT (SELECT COUNT(*) FROM runs WHERE id=?), (SELECT COUNT(*) FROM run_steps WHERE run_id=?),
+			(SELECT COUNT(*) FROM run_events WHERE run_id=?)`, id, id, id).Scan(&runsN, &steps, &events); err != nil {
+			t.Fatal(err)
+		}
+		if runsN != 0 || steps != 0 || events != 0 {
+			t.Errorf("%s left: runs %d steps %d events %d", id, runsN, steps, events)
+		}
+		if _, err := os.Stat(home.RunStepDir(id)); !os.IsNotExist(err) {
+			t.Errorf("%s: its step folder exists, want gone (%v)", id, err)
+		}
+	}
+	for table, want := range map[string]int{"runs": 25, "run_steps": 20} {
+		var n int
+		if err := st.DB().QueryRow(`SELECT COUNT(*) FROM ` + table).Scan(&n); err != nil || n != want {
+			t.Errorf("%s: %d %v, want %d", table, n, err, want)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(home.RunStepDir("t06"), "b.1.json")); err != nil {
+		t.Fatalf("a kept test lost its file: %v", err)
+	}
+	// A second pass does no work.
+	if n, err := svc.PruneTests(t.Context(), 20); err != nil || n != 0 {
+		t.Fatalf("second pass: %d %v", n, err)
+	}
+	// keep_runs counts the real runs only: 5 stay, 3 may, so the 2 oldest go.
+	if n, err := svc.PruneHistory(t.Context(), runs.Retention{Default: 3}, now); err != nil || n != 2 || !slices.Equal(prunedIDs(t, st), []string{"c01", "c02"}) {
+		t.Fatalf("keep_runs: pruned %d %v %v, want c01 and c02", n, prunedIDs(t, st), err)
+	}
+}
+
 func pruneFixture(t *testing.T) (*runs.Service, *store.Store) {
 	t.Helper()
 	dir := t.TempDir()
@@ -274,9 +338,9 @@ func seedRuns(t *testing.T, st *store.Store, now time.Time, seeds []pruneSeed) {
 		started := now.Add(-s.age).Format(time.RFC3339Nano)
 		ended := now.Add(-s.age + time.Minute).Format(time.RFC3339Nano)
 		if _, err := st.DB().Exec(`INSERT INTO runs (id, workspace_id, job_id, status, started_at, ended_at, trace_id, updated_at,
-			session_id, harness, visor_session_id, conversation_key, resumable_ms, tokens_input)
-			VALUES (?, 'ws', ?, ?, ?, ?, 'tr', ?, NULLIF(?,''), 'claude', NULLIF(?,''), NULLIF(?,''), ?, 42)`,
-			s.id, s.job, s.status, started, ended, started, s.session, s.visorID, s.conversation, s.resumableMS); err != nil {
+			session_id, harness, visor_session_id, conversation_key, resumable_ms, tokens_input, role)
+			VALUES (?, 'ws', ?, ?, ?, ?, 'tr', ?, NULLIF(?,''), 'claude', NULLIF(?,''), NULLIF(?,''), ?, 42, ?)`,
+			s.id, s.job, s.status, started, ended, started, s.session, s.visorID, s.conversation, s.resumableMS, s.role); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := st.DB().Exec(`INSERT INTO run_events (run_id, at, kind, source) VALUES (?, ?, 'assistant', 'wire')`, s.id, started); err != nil {

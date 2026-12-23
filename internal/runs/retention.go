@@ -114,21 +114,37 @@ func (s *Service) PruneHistory(ctx context.Context, r Retention, now time.Time) 
 }
 
 // PruneSkips deletes the Skipped runs of a when: gate or of a check step that
-// are past the keep count of their job, oldest first. The run row goes with
-// its steps, events, turns, segments and resources, and with its files. The
-// files go first: a run whose files do not go waits for a later pass. keep 0
-// keeps all.
+// are past the keep count of their job, oldest first. keep 0 keeps all.
 func (s *Service) PruneSkips(ctx context.Context, keep int) (int, error) {
+	return s.prunePerJob(ctx, "skip prune", store.SkippedRunSQL("status", "end_reason"), keep)
+}
+
+// DefaultKeepTests is the count of tests of a step that each job keeps.
+const DefaultKeepTests = 20
+
+// PruneTests deletes the tests of steps that are past the keep count of
+// their job, oldest first. A test that did not end is never a candidate.
+// keep 0 keeps all.
+func (s *Service) PruneTests(ctx context.Context, keep int) (int, error) {
+	return s.prunePerJob(ctx, "test prune", "role = '"+RoleTest+"' AND status IN ("+finishedStatuses+")", keep)
+}
+
+// prunePerJob deletes the finished runs that match cond, past the newest
+// keep of each job, oldest first. The run row goes with its steps, events,
+// turns, segments and resources, and with its files. The files go first: a
+// run whose files do not go waits for a later pass. what names the prune in
+// a log line.
+func (s *Service) prunePerJob(ctx context.Context, what, cond string, keep int) (int, error) {
 	if keep <= 0 {
 		return 0, nil
 	}
 	q, err := s.st.DB().QueryContext(ctx, `
 SELECT id FROM (SELECT id, started_at, ROW_NUMBER() OVER (PARTITION BY job_id ORDER BY started_at DESC, id DESC) AS n
-	FROM runs WHERE `+store.SkippedRunSQL("status", "end_reason")+`) ranked
+	FROM runs WHERE `+cond+`) ranked
 WHERE n > ?
 ORDER BY started_at, id`, keep)
 	if err != nil {
-		return 0, fmt.Errorf("skip prune candidates: %w", err)
+		return 0, fmt.Errorf("%s candidates: %w", what, err)
 	}
 	var ids []string
 	for q.Next() {
@@ -148,7 +164,7 @@ ORDER BY started_at, id`, keep)
 		done := make([]string, 0, pruneBatch)
 		for _, id := range ids[start:min(start+pruneBatch, len(ids))] {
 			if err := pruneRunFiles(id); err != nil {
-				s.log.Warn("skip prune", "run_id", id, "err", err)
+				s.log.Warn(what, "run_id", id, "err", err)
 				continue
 			}
 			done = append(done, id)
@@ -176,15 +192,15 @@ const pruneCols = `id, job_id, COALESCE(session_id,''), COALESCE(harness,''), CO
 // pruneCandidates lists the runs that are not pruned and are past the keep
 // count of their job. A run in its resumable window waits for a later pass.
 // A run that a when: gate or a check step skipped does not count: keep_runs
-// keeps the real runs of the job. The child runs of a Prompt step do not
-// count either: each goes with its parent.
+// keeps the real runs of the job. The child runs of a Prompt step and the
+// tests of steps do not count either: each has its own prune.
 func (s *Service) pruneCandidates(ctx context.Context, r Retention, least int, now time.Time) ([]pruneRow, error) {
 	q, err := s.st.DB().QueryContext(ctx, `
 SELECT `+pruneCols+`, resumable_ms, n
 FROM (SELECT runs.*, ROW_NUMBER() OVER (PARTITION BY job_id ORDER BY started_at DESC, id DESC) AS n
-	FROM runs WHERE status IN (`+finishedStatuses+`) AND COALESCE(role,'') <> ? AND NOT `+store.SkippedRunSQL("status", "end_reason")+`) ranked
+	FROM runs WHERE status IN (`+finishedStatuses+`) AND COALESCE(role,'') NOT IN (?, ?) AND NOT `+store.SkippedRunSQL("status", "end_reason")+`) ranked
 WHERE pruned_at IS NULL AND n > ?
-ORDER BY started_at, id`, RoleStep, least)
+ORDER BY started_at, id`, RoleStep, RoleTest, least)
 	if err != nil {
 		return nil, fmt.Errorf("prune candidates: %w", err)
 	}

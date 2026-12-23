@@ -28,42 +28,55 @@ func TestNextMove(t *testing.T) {
 		rows      []RunStep
 		want      stepMove
 		wantFault bool
+		wantNote  string // the first line of the log of the try
 	}{
 		{"no rows", "- {id: a, run: echo}\n- {id: b, run: echo}\n", StepRunPlan{}, nil,
-			stepMove{Kind: moveRun, Step: job.Step{ID: "a"}, Index: 0, Try: 1}, false},
+			stepMove{Kind: moveRun, Step: job.Step{ID: "a"}, Index: 0, Try: 1}, false, ""},
 		{"step 1 ok", "- {id: a, run: echo}\n- {id: b, run: echo}\n", StepRunPlan{}, []RunStep{okRow("a", 1)},
-			stepMove{Kind: moveRun, Step: two, Index: 1, Try: 1}, false},
+			stepMove{Kind: moveRun, Step: two, Index: 1, Try: 1}, false, ""},
 		{"retry in the future", "- {id: a, run: echo, retry: {attempts: 3, delay: 30s}}\n", StepRunPlan{}, []RunStep{failedRow("a", 1, &soon)},
-			stepMove{Kind: moveWait, At: soon}, false},
+			stepMove{Kind: moveWait, At: soon}, false, ""},
 		{"retry time passed", "- {id: a, run: echo, retry: {attempts: 3, delay: 30s}}\n", StepRunPlan{}, []RunStep{failedRow("a", 1, &late)},
-			stepMove{Kind: moveRun, Step: retried, Index: 0, Try: 2}, false},
+			stepMove{Kind: moveRun, Step: retried, Index: 0, Try: 2}, false, ""},
 		{"failed and stop", "- {id: a, run: echo}\n- {id: b, run: echo}\n- {id: c, run: echo, if: failed()}\n- {id: d, run: echo}\n",
 			StepRunPlan{}, []RunStep{failedRow("a", 1, nil)},
-			stepMove{Kind: moveRun, Step: job.Step{ID: "c", If: "failed()"}, Index: 2, Try: 1}, false},
+			stepMove{Kind: moveRun, Step: job.Step{ID: "c", If: "failed()"}, Index: 2, Try: 1}, false, ""},
 		{"failed and continue", "- {id: a, run: echo, on_fail: continue}\n- {id: b, run: echo}\n", StepRunPlan{},
 			[]RunStep{failedRow("a", 1, nil)},
-			stepMove{Kind: moveRun, Step: two, Index: 1, Try: 1}, false},
+			stepMove{Kind: moveRun, Step: two, Index: 1, Try: 1}, false, ""},
 		{"the last step failed", "- {id: a, run: echo}\n- {id: b, run: echo}\n", StepRunPlan{},
 			[]RunStep{okRow("a", 1), failedRow("b", 1, nil)},
-			stepMove{Kind: moveEnd, Status: StatusFailed, End: EndStep}, false},
+			stepMove{Kind: moveEnd, Status: StatusFailed, End: EndStep}, false, ""},
 		{"all ok", "- {id: a, run: echo}\n- {id: b, run: echo}\n", StepRunPlan{}, []RunStep{okRow("a", 1), okRow("b", 1)},
-			stepMove{Kind: moveEnd, Status: StatusComplete, End: EndResult}, false},
+			stepMove{Kind: moveEnd, Status: StatusComplete, End: EndResult}, false, ""},
 		{"if false", "- {id: a, run: echo}\n- {id: b, run: echo, if: steps.a.nope == \"x\"}\n", StepRunPlan{},
 			[]RunStep{okRow("a", 1)},
-			stepMove{Kind: moveSkip, Step: job.Step{ID: "b", If: `steps.a.nope == "x"`}, Index: 1}, false},
+			stepMove{Kind: moveSkip, Step: job.Step{ID: "b", If: `steps.a.nope == "x"`}, Index: 1}, false, ""},
 		{"if true", "- {id: a, run: echo}\n- {id: b, run: echo, if: steps.a.nope != \"x\"}\n", StepRunPlan{},
 			[]RunStep{okRow("a", 1)},
-			stepMove{Kind: moveRun, Step: job.Step{ID: "b", If: `steps.a.nope != "x"`}, Index: 1, Try: 1}, false},
+			stepMove{Kind: moveRun, Step: job.Step{ID: "b", If: `steps.a.nope != "x"`}, Index: 1, Try: 1}, false, ""},
 		{"check false", "- {id: a, run: pg_isready, match: exit === 0}\n- {id: b, run: echo}\n", StepRunPlan{},
 			[]RunStep{stepRow("a", 1, StepFailed, StepEndNoMatch, nil)},
-			stepMove{Kind: moveEnd, Status: StatusSkipped, End: EndCheck}, false},
+			stepMove{Kind: moveEnd, Status: StatusSkipped, End: EndCheck}, false, ""},
 		{"start at a step", "- {id: a, run: echo}\n- {id: b, run: echo}\n", StepRunPlan{StartAt: "b"},
 			[]RunStep{{RunID: "run", StepID: "a", Status: StepCopied, EndReason: StepEndExit, CopiedFrom: "old"}},
-			stepMove{Kind: moveRun, Step: two, Index: 1, Try: 1}, false},
+			stepMove{Kind: moveRun, Step: two, Index: 1, Try: 1}, false, ""},
 		{"stop after a step", "- {id: a, run: echo}\n- {id: b, run: echo}\n", StepRunPlan{StopAfter: "a"}, []RunStep{okRow("a", 1)},
-			stepMove{Kind: moveEnd, Status: StatusComplete, End: EndResult}, false},
+			stepMove{Kind: moveEnd, Status: StatusComplete, End: EndResult}, false, ""},
 		{"if has an error", "- {id: a, run: echo}\n- {id: b, run: echo, if: steps.a.nope.x == 1}\n", StepRunPlan{}, []RunStep{okRow("a", 1)},
-			stepMove{Kind: moveSkip, Step: job.Step{ID: "b", If: "steps.a.nope.x == 1"}, Index: 1}, true},
+			stepMove{Kind: moveSkip, Step: job.Step{ID: "b", If: "steps.a.nope.x == 1"}, Index: 1}, true, ""},
+		// A test runs its last step also when its if: is false. The first
+		// line of the log says which the condition was.
+		{"a test runs a step whose if: is false", "- {id: a, run: echo}\n- {id: b, run: echo, if: steps.a.nope == \"x\"}\n", StepRunPlan{Test: true, StopAfter: "b"},
+			[]RunStep{okRow("a", 1)},
+			stepMove{Kind: moveRun, Step: job.Step{ID: "b", If: `steps.a.nope == "x"`}, Index: 1, Try: 1}, false,
+			"The condition steps.a.nope == \"x\" is false. The test runs the step anyway."},
+		{"a test runs a step whose if: is true", "- {id: a, run: echo}\n- {id: b, run: echo, if: steps.a.nope != \"x\"}\n", StepRunPlan{Test: true, StopAfter: "b"},
+			[]RunStep{okRow("a", 1)},
+			stepMove{Kind: moveRun, Step: job.Step{ID: "b", If: `steps.a.nope != "x"`}, Index: 1, Try: 1}, false,
+			"The condition steps.a.nope != \"x\" is true."},
+		{"an earlier step of a test keeps its if:", "- {id: a, run: echo, if: steps.nope == \"x\"}\n- {id: b, run: echo}\n", StepRunPlan{Test: true, StopAfter: "b"},
+			nil, stepMove{Kind: moveSkip, Step: job.Step{ID: "a", If: `steps.nope == "x"`}, Index: 0}, false, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -72,7 +85,7 @@ func TestNextMove(t *testing.T) {
 			got := nextMove(plan, tc.rows, moveScope(plan, tc.rows, now))
 			if got.Kind != tc.want.Kind || got.Step.ID != tc.want.Step.ID || got.Index != tc.want.Index || got.Try != tc.want.Try ||
 				got.Status != tc.want.Status || got.End != tc.want.End || !got.At.Equal(tc.want.At) ||
-				(got.Fault != "") != tc.wantFault {
+				(got.Fault != "") != tc.wantFault || got.Note != tc.wantNote {
 				t.Fatalf("move = %+v, want %+v", got, tc.want)
 			}
 			if tc.wantFault && !strings.HasPrefix(got.Fault, stepIfText) {

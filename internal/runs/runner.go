@@ -2478,13 +2478,15 @@ func (s *Service) stampHarnessLimit(ctx context.Context, name string, exceeded b
 // and, for skip/coalesce, the run row the caller must return instead of a launch.
 func (s *Service) applyIfRunning(ctx context.Context, opts *LaunchOpts) (string, *Run, error) {
 	// Overlap is per conversation (plan E.3): an empty key matches only runs
-	// with an empty key, so one busy chat does not block another.
+	// with an empty key, so one busy chat does not block another. A test of
+	// a step is no live run of its job: a launch does not wait for it.
 	live, err := s.List(ctx, ListOpts{
 		Workspace:            opts.WorkspaceID,
 		Job:                  opts.JobID,
 		Status:               string(StatusRunning),
 		ConversationKey:      opts.ConversationKey,
 		ConversationKeyExact: true,
+		Roles:                []string{""},
 		Limit:                20,
 	})
 	if err != nil {

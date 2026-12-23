@@ -341,6 +341,7 @@ var knownFields = []tools.DocField{ //nolint:gochecknoglobals // static probe li
 	{Name: "step", Type: "string"}, {Name: "set", Type: "object"}, {Name: "after", Type: "string"},
 	{Name: "from_step", Type: "string"}, {Name: "try", Type: "number"}, {Name: "steps", Type: "array"},
 	{Name: "skip_checks", Type: "boolean"}, {Name: "stream", Type: "string"},
+	{Name: "from_run", Type: "string"}, {Name: "run_earlier", Type: "boolean"}, {Name: "show", Type: "boolean"},
 	{Name: "rename", Type: "string"}, {Name: "skill_scope", Type: "string"}, {Name: "skill_owner", Type: "string"},
 	{Name: "reveal", Type: "boolean"},
 	{Name: "direction", Type: "string"}, {Name: "thread", Type: "string"},
