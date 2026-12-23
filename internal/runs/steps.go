@@ -440,9 +440,14 @@ func (s *Service) launchSteps(ctx context.Context, opts LaunchOpts) (*Run, strin
 	if err = os.MkdirAll(dir, 0o700); err == nil {
 		err = os.WriteFile(filepath.Join(dir, stepTokenFile), []byte(opts.ActorToken), 0o600)
 	}
+	// The rows of the steps before StartAt must be there before the loop
+	// reads them: an if: of a step reads their outputs.
+	if err == nil && plan.SeedRunID != "" {
+		err = s.copySeedRows(ctx, run.ID, plan.SeedRunID, plan)
+	}
 	if err != nil {
 		_ = s.TerminateTurn(ctx, run.ID, run.TurnCount, StatusFailed, EndLaunch, nil) // the write error is the one to report
-		return nil, "", fmt.Errorf("write the token of run %s: %w", run.ID, err)
+		return nil, "", fmt.Errorf("prepare step run %s: %w", run.ID, err)
 	}
 	r := newStepRun(s, run, plan, opts.ActorToken, opts.Tools, folderEnv(opts))
 	// The turn is open. A request that ends now must not stop the loop.
@@ -747,7 +752,7 @@ func (r *stepRun) scope(rows []RunStep) stepScope {
 			sc.Steps[row.StepID] = st
 		}
 		maps.Copy(st, row.Outputs)
-		st["status"] = string(row.Status)
+		st["status"] = string(originStatus(row))
 		if row.ExitCode != nil {
 			st["exit"] = *row.ExitCode
 		}

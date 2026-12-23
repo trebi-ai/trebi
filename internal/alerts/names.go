@@ -294,6 +294,8 @@ var endReasons = map[string]string{ //nolint:gochecknoglobals // static table
 	"restart":           "Trebi restarted during the run.",
 	"when":              "Its start check gave false.",
 	"check":             "A check step gave false.",
+	"step":              "A step failed.",
+	"output":            "The outputs did not match their fields.",
 }
 
 // endReasonText is the end reason in plain words.

@@ -1633,6 +1633,21 @@ func writeLaunchErr(w http.ResponseWriter, err error) {
 	}
 }
 
+// writeRetryStepErr maps the error of a retry from a step to its status and
+// code.
+func writeRetryStepErr(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, runs.ErrRunLive), errors.Is(err, runs.ErrStepNotDone):
+		writeErr(w, http.StatusConflict, "conflict", err.Error())
+	case errors.Is(err, runs.ErrStepUnknown):
+		writeErr(w, http.StatusNotFound, "not_found", "this run has no failed step; name a step")
+	case errors.Is(err, sql.ErrNoRows), errors.Is(err, launch.ErrJobMissing):
+		writeErr(w, http.StatusNotFound, "not_found", "job file for run no longer resolvable")
+	default:
+		writeLaunchErr(w, err)
+	}
+}
+
 // writeQueueFull answers a launch or an event that finds its queue full.
 func writeQueueFull(w http.ResponseWriter) {
 	writeErr(w, http.StatusTooManyRequests, "queue_full",
@@ -1648,6 +1663,7 @@ func (s *Server) handleRunRetry(w http.ResponseWriter, r *http.Request) {
 	// - auth/limit → park (blocked resume intent)
 	// - session_gone / infra → fresh rerun (replay-like)
 	// - restart → resume with the restart prompt
+	// - when / check (a Skipped run) → fresh rerun from the start
 	prev, err := s.runs.Get(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeErr(w, http.StatusNotFound, "not_found", "run not found")
@@ -1664,6 +1680,23 @@ func (s *Server) handleRunRetry(w http.ResponseWriter, r *http.Request) {
 			writeLaunchErr(w, aerr)
 			return
 		}
+	}
+	// A Skipped run has nothing to continue: a when: gate or a check step
+	// gave false. A retry asks for the job again, from the start.
+	if prev.EndReason == runs.EndWhen || prev.EndReason == runs.EndCheck {
+		s.handleRunReplay(w, r)
+		return
+	}
+	// A step run has no session to continue: it starts again at the step
+	// that failed, with the rows of the steps before it.
+	if prev.Runtime == runs.RuntimeSteps {
+		run, err := s.launch.RetryFromStep(r.Context(), prev.ID, "")
+		if err != nil {
+			writeRetryStepErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusCreated, map[string]any{"action": "retry_from_step", "from_step": run.FromStep, "run": run})
+		return
 	}
 	switch prev.EndReason {
 	case runs.EndAuth, runs.EndLimit:

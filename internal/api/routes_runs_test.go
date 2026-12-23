@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -20,6 +21,8 @@ import (
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/storetest"
 	"github.com/trebi-ai/trebi/internal/tools"
+	"github.com/trebi-ai/trebi/internal/visor"
+	"github.com/trebi-ai/trebi/internal/waittest"
 )
 
 // The run tokens of the outputs tests. A token has 32 characters or more.
@@ -448,4 +451,160 @@ func outputsServer(t *testing.T) (s *Server, call func(method, path, token strin
 		return rec.Code, m
 	}
 	return s, call, run.ID
+}
+
+// TestRunRetryStepRun: the retry route of a failed step run starts a new
+// run at the step that failed. A complete step run, a live step run, and a
+// failed step run with no failed step refuse.
+func TestRunRetryStepRun(t *testing.T) {
+	dir := t.TempDir()
+	home.SetBase(dir)
+	t.Setenv("TREBI_HOME", dir)
+	t.Cleanup(func() { home.SetBase("") })
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	s := New(st, Options{})
+	ctx := context.Background()
+	host, err := s.runs.SessionHost(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.runs.DetachStepRuns(ctx); _ = s.Shutdown(ctx) })
+	wsDir := t.TempDir()
+	jobDir := filepath.Join(wsDir, "agents", "ops", "bad")
+	if err := os.MkdirAll(jobDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	agent := filepath.Join(wsDir, "agents", "ops", "AGENT.md")
+	if err := os.WriteFile(agent, []byte("---\ndescription: Test agent.\nharness: fake\n---\n\nRun.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	steps := "---\nruntime: steps\nsteps:\n  - id: one\n    run: echo one\n  - id: two\n    run: exit 1\n  - id: three\n    run: echo three\n---\n"
+	if err := os.WriteFile(filepath.Join(jobDir, "JOB.md"), []byte(steps), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ws, err := s.ws.Add(ctx, wsDir, "steps-ws")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ws.RebuildIndex(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	jobRow, err := s.ws.JobByName(ctx, ws.ID, "ops/bad")
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, err := s.ws.StepJob(ctx, jobRow.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := json.Marshal(runs.StepRunPlan{Steps: j.Steps})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	// put adds a step run of the job in the state status with the end
+	// reason end. rows is the state of its steps: "failed" is a step one
+	// that ended well and a step two that failed, "ok" is two steps that
+	// ended well, "" is no row.
+	put := func(id, status, end, rows string) {
+		t.Helper()
+		var stepsJSON any
+		if rows != "" {
+			stepsJSON = string(plan)
+		}
+		if _, err := st.DB().Exec(`INSERT INTO runs (id,workspace_id,job_id,kind,reason,status,end_reason,trace_id,started_at,updated_at,runtime,steps_json)
+			VALUES (?,?,?,'job','manual',?,?,'t',?,?,'steps',?)`, id, ws.ID, jobRow.ID, status, end, now, now, stepsJSON); err != nil {
+			t.Fatal(err)
+		}
+		if rows == "" {
+			return
+		}
+		two := "'two',1,1,'command','ok','exit',0"
+		if rows == "failed" {
+			two = "'two',1,1,'command','failed','exit',1"
+		}
+		if _, err := st.DB().Exec(`INSERT INTO run_steps (run_id, step_id, try, idx, type, status, end_reason, exit_code, started_at, ended_at, duration_ms)
+			VALUES (?,'one',1,0,'command','ok','exit',0,?,?,10), (?,`+two+`,?,?,10)`, id, now, now, id, now, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("01FAILED", "failed", "step", "failed")
+	put("01DONE", "complete", "result", "")
+	put("01NOSTEP", "failed", "step", "")
+	put("01OUTPUTS", "failed", "output", "ok")
+	put("01SKIPPED", "skipped", "when", "")
+
+	h := s.Handler()
+	call := func(method, path string) (int, map[string]any) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(method, path, nil))
+		var m map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &m)
+		return rec.Code, m
+	}
+	retry := func(id string) (int, map[string]any) {
+		t.Helper()
+		return call(http.MethodPost, "/v1/runs/"+id+"/retry")
+	}
+	errCode := func(m map[string]any) string {
+		e, _ := m["error"].(map[string]any)
+		return fmt.Sprint(e["code"])
+	}
+	// waitEnd waits for the run id to end. The job fails at its second step.
+	waitEnd := func(id string) {
+		t.Helper()
+		waittest.Until(t, "run "+id+" to end", func() bool {
+			_, m := call(http.MethodGet, "/v1/runs/"+id)
+			status, _ := m["status"].(string)
+			return status == "failed"
+		})
+	}
+
+	code, body := retry("01FAILED")
+	run, _ := body["run"].(map[string]any)
+	if code != http.StatusCreated || body["action"] != "retry_from_step" || body["from_step"] != "two" ||
+		run["id"] == "01FAILED" || run["previous_run_id"] != "01FAILED" || run["from_step"] != "two" {
+		t.Fatalf("retry of a failed step run: %d %v", code, body)
+	}
+	// The new run starts with a copy of the steps before the failed step,
+	// and fails again at that step.
+	waitEnd(run["id"].(string))
+	rows, err := s.runs.RunSteps(ctx, run["id"].(string))
+	if err != nil || len(rows) != 2 || rows[0].StepID != "one" || rows[0].Status != runs.StepCopied || rows[0].CopiedFrom != "01FAILED" ||
+		rows[1].StepID != "two" || rows[1].Status != runs.StepFailed {
+		t.Fatalf("rows of the new run: %+v %v", rows, err)
+	}
+	// A run that no step failed starts again at its first step.
+	code, body = retry("01OUTPUTS")
+	run, _ = body["run"].(map[string]any)
+	if code != http.StatusCreated || body["action"] != "retry_from_step" || body["from_step"] != "one" ||
+		run["id"] == "01OUTPUTS" || run["previous_run_id"] != "01OUTPUTS" {
+		t.Fatalf("retry of a run that the outputs check ended: %d %v", code, body)
+	}
+	waitEnd(run["id"].(string))
+	// A Skipped run is a replay of the job.
+	code, body = retry("01SKIPPED")
+	if code != http.StatusCreated || body["id"] == "01SKIPPED" || body["reason"] != "replay" {
+		t.Fatalf("retry of a Skipped run: %d %v, want a replay", code, body)
+	}
+	waitEnd(body["id"].(string))
+
+	put("01LIVE", "running", "", "")
+	for _, tc := range []struct {
+		id   string
+		code int
+		name string
+	}{{"01DONE", http.StatusConflict, "conflict"}, {"01LIVE", http.StatusConflict, "conflict"}, {"01NOSTEP", http.StatusNotFound, "not_found"}} {
+		if code, body := retry(tc.id); code != tc.code || errCode(body) != tc.name {
+			t.Fatalf("retry of %s: %d %v, want %d %s", tc.id, code, body, tc.code, tc.name)
+		}
+	}
+	// A holder of a step session writes its last files after its step ends.
+	// Each holder must be gone before the cleanup removes the home.
+	waittest.Until(t, "the holders of the step sessions to exit", func() bool { return visor.HoldersGone(ctx, host) })
 }

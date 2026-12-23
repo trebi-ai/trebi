@@ -149,6 +149,20 @@ func (l *Launcher) Fresh(ctx context.Context, prevID string, o runs.ResumeOpts) 
 	return run, err
 }
 
+// RetryFromStep starts a new run of the job of prevID at stepID, with the
+// current job file. An empty stepID is the step that failed.
+func (l *Launcher) RetryFromStep(ctx context.Context, prevID, stepID string) (*runs.Run, error) {
+	prev, err := l.runs.Get(ctx, prevID)
+	if err != nil {
+		return nil, err
+	}
+	base, err := l.FromRun(ctx, prev, runs.ReasonRetry)
+	if err != nil {
+		return nil, err
+	}
+	return l.runs.RetryFrom(ctx, prev, stepID, base)
+}
+
 // jobRow resolves the markdown that produced prev: JOB.md for a job run,
 // AGENT.md for an agent run.
 func (l *Launcher) jobRow(ctx context.Context, prev *runs.Run) (workspaces.JobRow, error) {
