@@ -301,6 +301,16 @@ func TestSkillHarnessSwitches(t *testing.T) {
 	if got := switches(); !got["codex"] || !got["claude"] || !linked(".codex") || !linked(".claude") {
 		t.Fatalf("claude on keeps codex: %v", got)
 	}
+	// grok has no folder, so it is not installed.
+	before := switches()
+	code, body, _ := doJSON(t, "PUT", base+"/v1/skills/linked", map[string]any{"harnesses": map[string]bool{"grok": true}})
+	if code != http.StatusConflict || errCode(body) != "conflict" ||
+		!strings.Contains(fmt.Sprint(body), "Grok is not on this machine. Install Grok first.") {
+		t.Fatalf("grok on: %d %v", code, body)
+	}
+	if got := switches(); !maps.Equal(got, before) {
+		t.Fatalf("a refused switch changes nothing: %v", got)
+	}
 	put(map[string]bool{"codex": false})
 	if got := switches(); got["codex"] || !got["claude"] {
 		t.Fatalf("codex off keeps claude: %v", got)

@@ -24,7 +24,6 @@ type placerCall struct {
 type fakePlacer struct {
 	calls     []placerCall
 	placement map[tbh.ID]bool
-	harnesses []tbh.ID
 }
 
 func (p *fakePlacer) PlaceSkill(_ context.Context, name, dir string, harnesses []tbh.ID) error {
@@ -50,7 +49,9 @@ func (p *fakePlacer) SkillPlacement(context.Context, string) (map[tbh.ID]bool, e
 	return out, nil
 }
 
-func (p *fakePlacer) SkillHarnesses(context.Context) ([]tbh.ID, error) { return p.harnesses, nil }
+func (p *fakePlacer) SkillHarnesses(context.Context) (map[tbh.ID]bool, error) {
+	return map[tbh.ID]bool{}, nil
+}
 
 type fakeOwners struct{ dir string }
 
