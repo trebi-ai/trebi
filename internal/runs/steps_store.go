@@ -158,6 +158,13 @@ func (s *Service) setStepSession(ctx context.Context, runID, stepID string, try 
 	return err
 }
 
+// setStepChild records the child run of one try of a Prompt step.
+func (s *Service) setStepChild(ctx context.Context, runID, stepID string, try int, childID string) error {
+	_, err := s.st.DB().ExecContext(ctx, `UPDATE run_steps SET child_run_id=? WHERE run_id=? AND step_id=? AND try=?`,
+		childID, runID, stepID, try)
+	return err
+}
+
 func scanStep(row rowScanner) (RunStep, error) {
 	var r RunStep
 	var kind, status, end, started, ended, errText, session, retry, outputs, match sql.NullString

@@ -124,6 +124,8 @@ const (
 	ReasonFollowUp RunReason = "follow_up"
 	// ReasonRetry starts a run again from one of its steps.
 	ReasonRetry RunReason = "retry"
+	// ReasonStep is the child run of a Prompt step.
+	ReasonStep RunReason = "step"
 )
 
 // Kind for runs: job | agent. Declared in dispatch, the lowest
@@ -399,6 +401,9 @@ type Run struct {
 	OutputsState OutputsState `json:"outputs_state,omitempty"`
 	OutputSpec   job.Outputs  `json:"-"`
 	OutputFixes  int          `json:"-"`
+	// StepCostUSD is the sum of the cost of the child runs of a steps run.
+	// Only Get fills it.
+	StepCostUSD float64 `json:"step_cost_usd,omitempty"`
 }
 
 // OutputsState is the state of the outputs of a run.

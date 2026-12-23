@@ -1689,9 +1689,9 @@ func closeCLISession(sess *visor.Session) {
 // end reason restart (session_gone when it has no session), so that it
 // resumes after boot. While the visor does not answer, for example during its
 // upgrade, a live run stays live, the reaper leaves it alone, and the
-// reconcile tries again.
+// reconcile tries again. The child runs of Prompt steps are live runs too.
 func (s *Service) RecoverCLI(ctx context.Context) {
-	list, err := s.List(ctx, ListOpts{Status: string(StatusRunning), Limit: 500})
+	list, err := s.List(ctx, ListOpts{Status: string(StatusRunning), Limit: 500, Roles: sweepRoles()})
 	if err != nil {
 		s.log.Warn("list live runs", "error", err)
 		return

@@ -551,8 +551,10 @@ func (s *Service) parkStatus(ctx context.Context, runID string, status Status, e
 	return status, end
 }
 
-// runEnded tells each gate that a turn ended, then wakes the run.
+// runEnded tells each gate that a turn ended, then wakes the run. The loop of
+// the parent of a child run wakes also with no parker.
 func (s *Service) runEnded(ctx context.Context, runID string, st Status) {
+	s.childEnded(ctx, runID)
 	p := s.parkerOf()
 	if p == nil {
 		return
@@ -616,6 +618,9 @@ func (s *Service) endParked(ctx context.Context, runID string, status Status, en
 	})
 	if err == nil {
 		s.forgetGrants(runID)
+		if status.IsTerminal() {
+			s.childEnded(ctx, runID)
+		}
 	}
 	return err
 }

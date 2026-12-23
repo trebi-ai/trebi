@@ -239,6 +239,7 @@ type Service struct {
 	kits       KitSource
 	email      EmailSource
 	stepSrc    StepSource
+	children   StepChildren
 	outRes     OutputsResolver
 	parker     *Parker
 	viewers    viewerSource      // nil: runs get no viewer
@@ -722,7 +723,11 @@ func (s *Service) Get(ctx context.Context, id string) (*Run, error) {
 	s.fillAccess(ctx, r)
 	s.fillTools(ctx, r)
 	list := []*Run{r}
-	return r, errors.Join(s.fillBlockers(ctx, list), s.fillStepSummaries(ctx, list))
+	var cost error
+	if r.Runtime == RuntimeSteps {
+		r.StepCostUSD, cost = s.stepCost(ctx, r.ID)
+	}
+	return r, errors.Join(cost, s.fillBlockers(ctx, list), s.fillStepSummaries(ctx, list))
 }
 
 // Approval is a decided permission prompt for a run.
@@ -799,14 +804,19 @@ func (o ListOpts) pseudoStatus() bool {
 	return o.Status == "idle" || o.Status == "waiting"
 }
 
-// query builds the SQL and args for List.
+// query builds the SQL and args for List. The children of a run are in start
+// order; every other list is newest first.
 func (o ListOpts) query() (string, []any) {
 	q, args := o.where()
+	op, order := "<", "DESC"
+	if o.ParentRunID != "" {
+		op, order = ">", "ASC"
+	}
 	if o.Cursor != "" {
-		q += ` AND id < ?`
+		q += ` AND id ` + op + ` ?`
 		args = append(args, o.Cursor)
 	}
-	q = runCols + q + ` ORDER BY id DESC LIMIT ?`
+	q = runCols + q + ` ORDER BY id ` + order + ` LIMIT ?`
 	return q, append(args, o.Limit)
 }
 
@@ -1848,7 +1858,7 @@ func (s *Service) RebuildRedactors(ctx context.Context) {
 	if s.secrets == nil {
 		return
 	}
-	list, err := s.List(ctx, ListOpts{Status: string(StatusRunning), Limit: 500})
+	list, err := s.List(ctx, ListOpts{Status: string(StatusRunning), Limit: 500, Roles: sweepRoles()})
 	if err != nil {
 		s.log.Warn("list live runs for redaction", "err", err)
 		return

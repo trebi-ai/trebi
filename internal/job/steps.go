@@ -436,6 +436,23 @@ func (s Step) OutputMode() OutputMode {
 // Stdin is the input of the step: one object with a value for each entry of
 // its inputs block. It is nil when the step has no inputs.
 func (s Step) Stdin(v StdinValues) ([]byte, error) {
+	obj, err := s.InputValues(v)
+	if err != nil || obj == nil {
+		return nil, err
+	}
+	b, err := json.Marshal(obj)
+	if err != nil {
+		return nil, fmt.Errorf("the input of the step: %w", err)
+	}
+	if len(b) > MaxStepInput {
+		return nil, errors.New("the input of the step is over 1 MiB")
+	}
+	return b, nil
+}
+
+// InputValues is the input of the step as a map: one value for each entry
+// of its inputs block. It is nil when the step has no inputs.
+func (s Step) InputValues(v StdinValues) (map[string]any, error) {
 	if len(s.Inputs) == 0 {
 		return nil, nil
 	}
@@ -447,14 +464,7 @@ func (s Step) Stdin(v StdinValues) ([]byte, error) {
 		}
 		obj[in.Name] = val
 	}
-	b, err := json.Marshal(obj)
-	if err != nil {
-		return nil, fmt.Errorf("the input of the step: %w", err)
-	}
-	if len(b) > MaxStepInput {
-		return nil, errors.New("the input of the step is over 1 MiB")
-	}
-	return b, nil
+	return obj, nil
 }
 
 // inputValue is the value of one entry of the inputs block. A reference keeps
@@ -523,6 +533,7 @@ func (l Steps) issues(inputs Inputs) IssueList {
 		out = append(out, s.typeIssues(at, label)...)
 		out = append(out, s.ruleIssues(at, label)...)
 		out = append(out, s.exprIssues(at, label)...)
+		out = append(out, s.promptIssues(i, inputs)...)
 		for _, r := range refs {
 			out = append(out, l.refIssues(i, r, inputs)...)
 		}
@@ -565,13 +576,22 @@ func (l Steps) refIssues(i int, r valueRef, inputs Inputs) IssueList {
 	return nil
 }
 
-// refs lists the values that the step reads: run:, then if:, then inputs:.
-// The issues are those of the run: text.
+// refs lists the values that the step reads: run:, the parts of an inline
+// prompt: that have a scope, then if:, then inputs:. The issues are those of
+// the run: text.
 func (s Step) refs() ([]valueRef, []Issue) {
 	cmd, issues := Command(s.Run).Refs()
 	var out []valueRef
 	for _, r := range cmd {
 		out = append(out, valueRef{key: "run", scope: r.Scope, path: r.Path})
+	}
+	if s.Type() == StepPrompt {
+		parts, _ := PromptRefs(s.Prompt)
+		for _, r := range parts {
+			if r.Path != "" {
+				out = append(out, valueRef{key: "prompt", scope: r.Scope, path: r.Path})
+			}
+		}
 	}
 	for _, m := range ifStepRefRe.FindAllStringSubmatch(s.If, -1) {
 		out = append(out, valueRef{key: "if", scope: "steps", path: m[1] + "." + m[2]})

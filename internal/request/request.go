@@ -2719,7 +2719,7 @@ func AppendExtraPrompt(base, extra string) string {
 
 // RunsQuery is the filter set of GET /v1/runs. Harness filters runs.harness;
 // Model filters tokens_model. Since and Until take RFC3339 or a duration such
-// as 24h.
+// as 24h. Parent keeps the child runs of that run, in start order.
 type RunsQuery struct {
 	Status       string
 	Job          string
@@ -2735,6 +2735,7 @@ type RunsQuery struct {
 	Q            string
 	Since        string
 	Until        string
+	Parent       string
 	Limit        int
 }
 
@@ -2755,6 +2756,7 @@ func (r RunsQuery) Path() string {
 		"q":            r.Q,
 		"since":        r.Since,
 		"until":        r.Until,
+		"parent":       r.Parent,
 	}
 	if r.Limit > 0 {
 		kv["limit"] = strconv.Itoa(r.Limit)
