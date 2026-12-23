@@ -69,24 +69,6 @@ var (
 	ErrStepEdit    = errors.New("bad step edit")
 )
 
-// Validate gives ErrStepEdit when more than one field is set or To has
-// another value than first and last.
-func (p StepPos) Validate() error {
-	set := 0
-	for _, s := range []string{p.After, p.Before, p.To} {
-		if s != "" {
-			set++
-		}
-	}
-	switch {
-	case set > 1:
-		return fmt.Errorf("%w: give only one of after, before, and to", ErrStepEdit)
-	case p.To != "" && p.To != "first" && p.To != "last":
-		return fmt.Errorf("%w: to must be first or last", ErrStepEdit)
-	}
-	return nil
-}
-
 // ParseStepsDoc reads the steps block of a step job. A file with no
 // top-level steps key gives ErrNotStepJob.
 func ParseStepsDoc(data []byte) (*StepsDoc, error) {
@@ -124,30 +106,57 @@ func ParseStepsDoc(data []byte) (*StepsDoc, error) {
 	return nil, ErrNotStepJob
 }
 
-// blockRange gives the bytes of a top-level block in fm: from the line of
-// its key to the end of its last line. next is the line of the next
-// top-level key, or 0 for the end of the front matter. Blank lines and
-// comments before next stay out: they belong to the next key.
-func blockRange(fm []byte, keyLine, next int) (start, end int) {
-	starts := []int{0}
-	for i, c := range fm {
-		if c == '\n' && i+1 < len(fm) {
-			starts = append(starts, i+1)
+// NewStepID makes a step id of a name: lower case, each run of other
+// characters as _, and at most 40 characters. A taken id gets _2, _3, and
+// so on. The result follows the id rule of a step.
+func NewStepID(name string, taken []string) string {
+	var b strings.Builder
+	space := false
+	for _, r := range strings.ToLower(name) {
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
+			if space && b.Len() > 0 {
+				b.WriteByte('_')
+			}
+			space = false
+			b.WriteRune(r)
+			continue
+		}
+		space = b.Len() > 0
+	}
+	id := b.String()
+	switch {
+	case id == "" || id == StepWhenID:
+		id = "step"
+	case id[0] >= '0' && id[0] <= '9':
+		id = "step_" + id
+	}
+	if id = cut(id, 40); !slices.Contains(taken, id) {
+		return id
+	}
+	for n := 2; ; n++ {
+		suffix := "_" + strconv.Itoa(n)
+		if cand := cut(id, 40-len(suffix)) + suffix; !slices.Contains(taken, cand) {
+			return cand
 		}
 	}
-	starts = append(starts, len(fm))
-	start, end = starts[keyLine-1], len(fm)
-	if next > 0 {
-		end = starts[next-1]
-	}
-	for i := sort.SearchInts(starts, end); i > keyLine; i-- {
-		line := strings.TrimSpace(string(fm[starts[i-1]:end]))
-		if line != "" && !strings.HasPrefix(line, "#") {
-			break
+}
+
+// Validate gives ErrStepEdit when more than one field is set or To has
+// another value than first and last.
+func (p StepPos) Validate() error {
+	set := 0
+	for _, s := range []string{p.After, p.Before, p.To} {
+		if s != "" {
+			set++
 		}
-		end = starts[i-1]
 	}
-	return start, end
+	switch {
+	case set > 1:
+		return fmt.Errorf("%w: give only one of after, before, and to", ErrStepEdit)
+	case p.To != "" && p.To != "first" && p.To != "last":
+		return fmt.Errorf("%w: to must be first or last", ErrStepEdit)
+	}
+	return nil
 }
 
 // IDs lists the ids of the steps in file order.
@@ -279,42 +288,6 @@ func (d *StepsDoc) Bytes() ([]byte, error) {
 	return splice(d.data, d.start, d.end, head+"\n"+string(buf.Bytes()[len("steps:\n"):])), nil
 }
 
-// splice puts block in the place of data[start:end].
-func splice(data []byte, start, end int, block string) []byte {
-	out := append([]byte(nil), data[:start]...)
-	out = append(out, block...)
-	return append(out, data[end:]...)
-}
-
-// tidyFeet keeps each comment after a value in one place. The parser puts
-// it on the key, on the value, and on the mapping that holds them; the
-// encoder would then write it more than once.
-func tidyFeet(n *yaml.Node) {
-	for _, c := range n.Content {
-		tidyFeet(c)
-	}
-	for i := 0; i+1 < len(n.Content); i += 2 {
-		k, v := n.Content[i], n.Content[i+1]
-		if v.FootComment == "" {
-			v.FootComment = k.FootComment
-		}
-		k.FootComment = ""
-	}
-	if n.FootComment != "" && hasFoot(n, n.FootComment) {
-		n.FootComment = ""
-	}
-}
-
-// hasFoot reports whether a node under n carries the foot comment.
-func hasFoot(n *yaml.Node, foot string) bool {
-	for _, c := range n.Content {
-		if c.FootComment == foot || hasFoot(c, foot) {
-			return true
-		}
-	}
-	return false
-}
-
 // Apply gives the file after the edit. For patch and file, Steps lists the
 // step ids that differ between the two files.
 func (e StepEdit) Apply(data []byte) (after []byte, res StepEditResult, err error) {
@@ -361,39 +334,66 @@ func (e StepEdit) Apply(data []byte) (after []byte, res StepEditResult, err erro
 	return after, res, nil
 }
 
-// NewStepID makes a step id of a name: lower case, each run of other
-// characters as _, and at most 40 characters. A taken id gets _2, _3, and
-// so on. The result follows the id rule of a step.
-func NewStepID(name string, taken []string) string {
-	var b strings.Builder
-	space := false
-	for _, r := range strings.ToLower(name) {
-		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
-			if space && b.Len() > 0 {
-				b.WriteByte('_')
-			}
-			space = false
-			b.WriteRune(r)
-			continue
-		}
-		space = b.Len() > 0
-	}
-	id := b.String()
-	switch {
-	case id == "" || id == StepWhenID:
-		id = "step"
-	case id[0] >= '0' && id[0] <= '9':
-		id = "step_" + id
-	}
-	if id = cut(id, 40); !slices.Contains(taken, id) {
-		return id
-	}
-	for n := 2; ; n++ {
-		suffix := "_" + strconv.Itoa(n)
-		if cand := cut(id, 40-len(suffix)) + suffix; !slices.Contains(taken, cand) {
-			return cand
+// blockRange gives the bytes of a top-level block in fm: from the line of
+// its key to the end of its last line. next is the line of the next
+// top-level key, or 0 for the end of the front matter. Blank lines and
+// comments before next stay out: they belong to the next key.
+func blockRange(fm []byte, keyLine, next int) (start, end int) {
+	starts := []int{0}
+	for i, c := range fm {
+		if c == '\n' && i+1 < len(fm) {
+			starts = append(starts, i+1)
 		}
 	}
+	starts = append(starts, len(fm))
+	start, end = starts[keyLine-1], len(fm)
+	if next > 0 {
+		end = starts[next-1]
+	}
+	for i := sort.SearchInts(starts, end); i > keyLine; i-- {
+		line := strings.TrimSpace(string(fm[starts[i-1]:end]))
+		if line != "" && !strings.HasPrefix(line, "#") {
+			break
+		}
+		end = starts[i-1]
+	}
+	return start, end
+}
+
+// splice puts block in the place of data[start:end].
+func splice(data []byte, start, end int, block string) []byte {
+	out := append([]byte(nil), data[:start]...)
+	out = append(out, block...)
+	return append(out, data[end:]...)
+}
+
+// tidyFeet keeps each comment after a value in one place. The parser puts
+// it on the key, on the value, and on the mapping that holds them; the
+// encoder would then write it more than once.
+func tidyFeet(n *yaml.Node) {
+	for _, c := range n.Content {
+		tidyFeet(c)
+	}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		k, v := n.Content[i], n.Content[i+1]
+		if v.FootComment == "" {
+			v.FootComment = k.FootComment
+		}
+		k.FootComment = ""
+	}
+	if n.FootComment != "" && hasFoot(n, n.FootComment) {
+		n.FootComment = ""
+	}
+}
+
+// hasFoot reports whether a node under n carries the foot comment.
+func hasFoot(n *yaml.Node, foot string) bool {
+	for _, c := range n.Content {
+		if c.FootComment == foot || hasFoot(c, foot) {
+			return true
+		}
+	}
+	return false
 }
 
 // cut shortens s to n bytes.

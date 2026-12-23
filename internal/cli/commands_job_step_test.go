@@ -16,53 +16,6 @@ type stepCall struct {
 	header       http.Header
 }
 
-// stepServer is a fake daemon. It records each call, and reply gives the
-// status and the answer to a call.
-func stepServer(t *testing.T, reply func(stepCall) (int, string)) (*APIClient, *[]stepCall) {
-	t.Helper()
-	calls := &[]stepCall{}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body map[string]any
-		_ = json.NewDecoder(r.Body).Decode(&body)
-		*calls = append(*calls, stepCall{method: r.Method, path: r.URL.RequestURI(), body: body, header: r.Header.Clone()})
-		status, text := reply(stepCall{method: r.Method, path: r.URL.RequestURI()})
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(status)
-		_, _ = w.Write([]byte(text))
-	}))
-	t.Cleanup(srv.Close)
-	return &APIClient{base: srv.URL, httpClient: srv.Client()}, calls
-}
-
-// daemonCalls gives the calls of a recording after the lookups of the
-// workspace hint, which the client makes before each call.
-func daemonCalls(calls *[]stepCall) []stepCall {
-	out := []stepCall{}
-	for _, c := range *calls {
-		if c.path != "/v1/workspaces" {
-			out = append(out, c)
-		}
-	}
-	return out
-}
-
-// ok is an answer of the fake daemon with the status 200.
-func ok(text string) (int, string) { return http.StatusOK, text }
-
-// roundTrip gives a value as the daemon decodes it from JSON.
-func roundTrip(t *testing.T, v any) any {
-	t.Helper()
-	raw, err := json.Marshal(v)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var out any
-	if err := json.Unmarshal(raw, &out); err != nil {
-		t.Fatal(err)
-	}
-	return out
-}
-
 func TestJobStepAddBody(t *testing.T) {
 	client, calls := stepServer(t, func(c stepCall) (int, string) {
 		if c.method == http.MethodGet {
@@ -292,4 +245,51 @@ func TestJobCreateSteps(t *testing.T) {
 			t.Errorf("%v: err %v, calls %d; want an error and no call", args, err, len(daemonCalls(calls)))
 		}
 	}
+}
+
+// stepServer is a fake daemon. It records each call, and reply gives the
+// status and the answer to a call.
+func stepServer(t *testing.T, reply func(stepCall) (int, string)) (*APIClient, *[]stepCall) {
+	t.Helper()
+	calls := &[]stepCall{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		*calls = append(*calls, stepCall{method: r.Method, path: r.URL.RequestURI(), body: body, header: r.Header.Clone()})
+		status, text := reply(stepCall{method: r.Method, path: r.URL.RequestURI()})
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(text))
+	}))
+	t.Cleanup(srv.Close)
+	return &APIClient{base: srv.URL, httpClient: srv.Client()}, calls
+}
+
+// daemonCalls gives the calls of a recording after the lookups of the
+// workspace hint, which the client makes before each call.
+func daemonCalls(calls *[]stepCall) []stepCall {
+	out := []stepCall{}
+	for _, c := range *calls {
+		if c.path != "/v1/workspaces" {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// ok is an answer of the fake daemon with the status 200.
+func ok(text string) (int, string) { return http.StatusOK, text }
+
+// roundTrip gives a value as the daemon decodes it from JSON.
+func roundTrip(t *testing.T, v any) any {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	return out
 }

@@ -32,25 +32,6 @@ on_fail: alert
 Notes of the job.
 `
 
-// cutAround splits s at the start and the end of the steps block.
-func cutAround(t *testing.T, s string) (before, block, after string) {
-	t.Helper()
-	start, end := strings.Index(s, "steps:"), strings.Index(s, "# what happens")
-	if start < 0 || end < start {
-		t.Fatalf("no steps block in:\n%s", s)
-	}
-	return s[:start], s[start:end], s[end:]
-}
-
-func edit(t *testing.T, data string, e job.StepEdit) ([]byte, job.StepEditResult) {
-	t.Helper()
-	after, res, err := e.Apply([]byte(data))
-	if err != nil {
-		t.Fatalf("apply %s: %v", e.Op, err)
-	}
-	return after, res
-}
-
 func TestStepsDocKeepsRestOfFile(t *testing.T) {
 	t.Parallel()
 	before, _, after := cutAround(t, commentedSteps)
@@ -138,7 +119,7 @@ func TestStepsDocAddID(t *testing.T) {
 	t.Parallel()
 	base := "---\nsteps:\n  - {id: dump, name: Dump the database, run: pg_dump}\n---\n"
 	def := map[string]any{"name": "Dump again", "run": "pg_dump"}
-	after, res, err := (job.StepEdit{Op: job.StepOpAdd, Definition: def}).Apply([]byte(base))
+	_, res, err := (job.StepEdit{Op: job.StepOpAdd, Definition: def}).Apply([]byte(base))
 	if err != nil || res.Step != "dump_again" {
 		t.Fatalf("no id: step %q err %v", res.Step, err)
 	}
@@ -164,7 +145,7 @@ func TestStepsDocAddID(t *testing.T) {
 	}
 	// Inputs use the file form: a reference as text, a literal in braces.
 	def = map[string]any{"id": "use", "run": "echo", "inputs": map[string]any{"size": "steps.dump.size", "lit": map[string]any{"value": "steps.dump.size"}, "n": float64(3)}}
-	after, _, err = (job.StepEdit{Op: job.StepOpAdd, Definition: def}).Apply([]byte(base))
+	after, _, err := (job.StepEdit{Op: job.StepOpAdd, Definition: def}).Apply([]byte(base))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -387,4 +368,23 @@ func TestJobStepViewsUsedBy(t *testing.T) {
 			t.Errorf("wire lacks %s: %s", key, raw)
 		}
 	}
+}
+
+// cutAround splits s at the start and the end of the steps block.
+func cutAround(t *testing.T, s string) (before, block, after string) {
+	t.Helper()
+	start, end := strings.Index(s, "steps:"), strings.Index(s, "# what happens")
+	if start < 0 || end < start {
+		t.Fatalf("no steps block in:\n%s", s)
+	}
+	return s[:start], s[start:end], s[end:]
+}
+
+func edit(t *testing.T, data string, e job.StepEdit) ([]byte, job.StepEditResult) {
+	t.Helper()
+	after, res, err := e.Apply([]byte(data))
+	if err != nil {
+		t.Fatalf("apply %s: %v", e.Op, err)
+	}
+	return after, res
 }

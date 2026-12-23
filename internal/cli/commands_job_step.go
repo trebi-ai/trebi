@@ -210,29 +210,41 @@ func runJobStepShow(_ context.Context, c *cli.Command) error {
 		return err
 	}
 	w := outWriter(c)
-	for _, line := range [][2]string{
+	for _, line := range stepShowLines(s) {
+		fmt.Fprintf(w, "%s: %s\n", line[0], line[1])
+	}
+	if uses := stepUsedBy(s); uses != "" {
+		fmt.Fprintf(w, "Used by: %s\n", uses)
+	}
+	return nil
+}
+
+// stepShowLines gives each key of the step that is set, with its value.
+func stepShowLines(s job.StepView) [][2]string {
+	lines := [][2]string{
 		{"id", s.ID}, {"index", strconv.Itoa(s.Index)}, {"name", s.Name}, {"type", string(s.Type)}, {"run", s.Run},
 		{"match", s.Match}, {"extract", s.Extract}, {"prompt", s.Prompt}, {"prompt_file", s.PromptFile}, {"job", s.Job},
 		{"job_agent", s.JobAgent}, {"harness", s.Harness}, {"model", s.Model}, {"timeout", s.Timeout},
 		{"on_fail", string(s.OnFail)}, {"if", s.If}, {"rules", s.Rules},
-	} {
-		if line[1] != "" && line[1] != "stop" {
-			fmt.Fprintf(w, "%s: %s\n", line[0], line[1])
+	}
+	lines = append(lines, [][2]string{{"inputs", jsonText(s.Inputs)}, {"outputs", jsonText(s.Outputs)}, {"retry", jsonText(s.Retry)}}...)
+	out := lines[:0]
+	for _, line := range lines {
+		// on_fail stop is the default; an empty block is not set.
+		if line[1] != "" && line[1] != "stop" && line[1] != "{}" && line[1] != "[]" && line[1] != "null" {
+			out = append(out, line)
 		}
 	}
-	for _, line := range [][2]string{{"inputs", jsonText(s.Inputs)}, {"outputs", jsonText(s.Outputs)}, {"retry", jsonText(s.Retry)}} {
-		if line[1] != "" && line[1] != "{}" && line[1] != "[]" && line[1] != "null" {
-			fmt.Fprintf(w, "%s: %s\n", line[0], line[1])
-		}
+	return out
+}
+
+// stepUsedBy lists the steps that read a value of the step, with the fields.
+func stepUsedBy(s job.StepView) string {
+	uses := make([]string, len(s.UsedBy))
+	for i, u := range s.UsedBy {
+		uses[i] = u.Step + " (" + strings.Join(u.Fields, ", ") + ")"
 	}
-	if len(s.UsedBy) > 0 {
-		uses := make([]string, len(s.UsedBy))
-		for i, u := range s.UsedBy {
-			uses[i] = u.Step + " (" + strings.Join(u.Fields, ", ") + ")"
-		}
-		fmt.Fprintf(w, "Used by: %s\n", strings.Join(uses, ", "))
-	}
-	return nil
+	return strings.Join(uses, ", ")
 }
 
 // jsonText writes a value as JSON, or "" for nil.
@@ -396,25 +408,11 @@ func exitCodes(v, flag string) ([]int, error) {
 // set, else a map.
 func stepRetry(c *cli.Command) (any, error) {
 	attempts, delay, backoff, onExit := c.Int("retry"), c.String("retry-delay"), c.Float64("retry-backoff"), c.String("retry-on-exit")
-	switch {
-	case !c.IsSet("retry") && delay == "" && backoff == 0 && onExit == "":
-		return nil, nil
-	case c.IsSet("retry") && (attempts < 1 || attempts > 10):
-		return nil, fmt.Errorf("--retry must be a number from 1 to 10")
-	}
-	var codes []int
-	if onExit != "" {
-		parsed, err := exitCodes(onExit, "--retry-on-exit")
-		if err != nil {
-			return nil, err
-		}
-		codes = parsed
-	}
-	if c.IsSet("retry") && delay == "" && backoff == 0 && onExit == "" {
-		return attempts, nil
-	}
 	retry := map[string]any{}
 	if c.IsSet("retry") {
+		if attempts < 1 || attempts > 10 {
+			return nil, fmt.Errorf("--retry must be a number from 1 to 10")
+		}
 		retry["attempts"] = attempts
 	}
 	if delay != "" {
@@ -423,8 +421,18 @@ func stepRetry(c *cli.Command) (any, error) {
 	if backoff != 0 {
 		retry["backoff"] = backoff
 	}
-	if len(codes) > 0 {
+	if onExit != "" {
+		codes, err := exitCodes(onExit, "--retry-on-exit")
+		if err != nil {
+			return nil, err
+		}
 		retry["on_exit"] = codes
+	}
+	if _, ok := retry["attempts"]; ok && len(retry) == 1 {
+		return attempts, nil
+	}
+	if len(retry) == 0 {
+		return nil, nil
 	}
 	return retry, nil
 }

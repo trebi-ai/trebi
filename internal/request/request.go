@@ -3007,12 +3007,6 @@ type StepWriteOpts struct {
 	IfMatch, Note string
 }
 
-// stepBase is the path of the steps routes of a job. An owned job name
-// has a slash, which goes in the path escaped.
-func stepBase(job string) string {
-	return "/v1/jobs/" + url.PathEscape(job)
-}
-
 // BuildJobStepsListPath builds GET /v1/jobs/{name}/steps?workspace=.
 func BuildJobStepsListPath(job, workspace string) string {
 	return withQuery(stepBase(job)+"/steps", workspaceQ(workspace))
@@ -5900,4 +5894,10 @@ func JobTemplate(name, workspace string) HTTPRequest {
 
 func jobLinkPath(name, workspace, verb string) string {
 	return withQuery("/v1/jobs/"+url.PathEscape(name)+"/"+verb, workspaceQ(workspace))
+}
+
+// stepBase is the path of the steps routes of a job. An owned job name
+// has a slash, which goes in the path escaped.
+func stepBase(job string) string {
+	return "/v1/jobs/" + url.PathEscape(job)
 }

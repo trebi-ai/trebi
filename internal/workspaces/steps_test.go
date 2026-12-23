@@ -27,33 +27,6 @@ steps:
 ---
 `
 
-// stepsFixture is a workspace with one step job. It gives the service, the
-// store, the workspace id, and the index row of the job.
-func stepsFixture(t *testing.T) (*workspaces.Service, *store.Store, string, workspaces.JobRow) {
-	t.Helper()
-	st := openTest(t)
-	svc := workspaces.New(st)
-	root := t.TempDir()
-	writeFile(t, filepath.Join(root, "agents", "ops", "AGENT.md"), "---\ndescription: Test agent.\nharness: fake\n---\n\nRun.\n")
-	writeFile(t, filepath.Join(root, "agents", "ops", "nightly", "JOB.md"), stepsJobMD)
-	ws, err := svc.Add(context.Background(), root, "steps-ws")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := svc.RebuildIndex(context.Background(), ws); err != nil {
-		t.Fatal(err)
-	}
-	return svc, st, ws.ID, rowOf(t, svc, ws.ID, "ops/nightly")
-}
-
-func fileUnchanged(t *testing.T, path string, want []byte) {
-	t.Helper()
-	got, err := os.ReadFile(path)
-	if err != nil || !bytes.Equal(got, want) {
-		t.Fatalf("the file changed (err %v):\n%s", err, got)
-	}
-}
-
 func TestEditStepsChecksBeforeWrite(t *testing.T) {
 	t.Parallel()
 	svc, _, _, row := stepsFixture(t)
@@ -147,4 +120,31 @@ func TestEditStepsLinkedJob(t *testing.T) {
 		}
 	}
 	fileUnchanged(t, row.Path, before)
+}
+
+// stepsFixture is a workspace with one step job. It gives the service, the
+// store, the workspace id, and the index row of the job.
+func stepsFixture(t *testing.T) (*workspaces.Service, *store.Store, string, workspaces.JobRow) {
+	t.Helper()
+	st := openTest(t)
+	svc := workspaces.New(st)
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "agents", "ops", "AGENT.md"), "---\ndescription: Test agent.\nharness: fake\n---\n\nRun.\n")
+	writeFile(t, filepath.Join(root, "agents", "ops", "nightly", "JOB.md"), stepsJobMD)
+	ws, err := svc.Add(context.Background(), root, "steps-ws")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.RebuildIndex(context.Background(), ws); err != nil {
+		t.Fatal(err)
+	}
+	return svc, st, ws.ID, rowOf(t, svc, ws.ID, "ops/nightly")
+}
+
+func fileUnchanged(t *testing.T, path string, want []byte) {
+	t.Helper()
+	got, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("the file changed (err %v):\n%s", err, got)
+	}
 }

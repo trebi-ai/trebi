@@ -22,6 +22,32 @@ import (
 	"github.com/trebi-ai/trebi/internal/waittest"
 )
 
+// stepAPI is the API with a workspace and its agent ops.
+type stepAPI struct {
+	s                 *api.Server
+	st                *store.Store
+	base, wsID, wsDir string
+	ops               string // the index id of the agent ops
+}
+
+// stepRow is one row of run_steps for a seeded run.
+type stepRow struct {
+	step        string
+	try, idx    int
+	typ, status string // command or check
+	end         string
+	exit        *int
+	ended       bool
+	match       string // the JSON of the match result of a check
+}
+
+// sseStream reads one SSE answer until it ends.
+type sseStream struct {
+	mu     sync.Mutex
+	text   strings.Builder
+	closed bool
+}
+
 const stepsJobMD = `---
 runtime: steps
 steps:
@@ -43,98 +69,6 @@ steps:
   - {id: three, run: "sleep 0.5; echo three"}
 ---
 `
-
-// stepAPI is the API with a workspace and its agent ops.
-type stepAPI struct {
-	s                 *api.Server
-	st                *store.Store
-	base, wsID, wsDir string
-	ops               string // the index id of the agent ops
-}
-
-func newStepAPI(t *testing.T) *stepAPI {
-	t.Helper()
-	s, base, dir := startAPI(t)
-	wsDir := t.TempDir()
-	writeAgentFile(t, wsDir, "ops")
-	a := &stepAPI{s: s, st: mustOpenStore(t, filepath.Join(dir, "trebi.db")), base: base, wsDir: wsDir}
-	a.wsID = addWorkspace(t, base, wsDir, "steps-ws")
-	a.ops = indexedJobID(t, a.st, a.wsID, "ops")
-	return a
-}
-
-func (a *stepAPI) call(t *testing.T, method, path string, body any) (int, map[string]any, http.Header) {
-	t.Helper()
-	return doJSON(t, method, a.base+path, body)
-}
-
-// jobID gives the index id of a job of ops.
-func (a *stepAPI) jobID(t *testing.T, name string) string {
-	t.Helper()
-	return indexedJobID(t, a.st, a.wsID, "ops/"+name)
-}
-
-// stepJob creates a step job of ops from its file text and gives its path.
-func (a *stepAPI) stepJob(t *testing.T, name, md string) string {
-	t.Helper()
-	code, body, _ := a.call(t, "POST", "/v1/jobs", map[string]any{"workspace": a.wsID, "name": name, "agent": "ops", "markdown": md})
-	if code != http.StatusCreated {
-		t.Fatalf("create job %s: %d %v", name, code, body)
-	}
-	path, _ := body["path"].(string)
-	return path
-}
-
-// jobFile is the path of the JOB.md of a job of ops.
-func (a *stepAPI) jobFile(name string) string {
-	return filepath.Join(a.wsDir, "agents", "ops", name, "JOB.md")
-}
-
-// stepIDs lists the ids of the steps of a JOB.md.
-func stepIDs(t *testing.T, path string) []string {
-	t.Helper()
-	j, err := job.ParseFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ids := make([]string, 0, len(j.Steps))
-	for _, st := range j.Steps {
-		ids = append(ids, st.ID)
-	}
-	return ids
-}
-
-func issuePath(body map[string]any, i int) string {
-	e, _ := body["error"].(map[string]any)
-	d, _ := e["details"].(map[string]any)
-	issues, _ := d["issues"].([]any)
-	if i >= len(issues) {
-		return ""
-	}
-	is, _ := issues[i].(map[string]any)
-	return fmt.Sprint(is["path"])
-}
-
-// runsOf lists the ids of the runs of a list reply.
-func runsOf(m map[string]any) []string {
-	out := []string{}
-	runs, _ := m["runs"].([]any)
-	for _, raw := range runs {
-		out = append(out, raw.(map[string]any)["id"].(string))
-	}
-	return out
-}
-
-// waitRunEnded polls a run until it ends, and gives its last reply.
-func (a *stepAPI) waitRunEnded(t *testing.T, id string) map[string]any {
-	t.Helper()
-	var m map[string]any
-	waittest.Until(t, "run "+id+" to end", func() bool {
-		_, m, _ = a.call(t, "GET", "/v1/runs/"+id, nil)
-		return m != nil && runs.Status(fmt.Sprint(m["status"])).IsTerminal()
-	})
-	return m
-}
 
 func TestJobStepsCRUD(t *testing.T) {
 	a := newStepAPI(t)
@@ -345,34 +279,6 @@ func TestJobStepWriteLinkedJob(t *testing.T) {
 	}
 }
 
-func mustRead(t *testing.T, path string) []byte {
-	t.Helper()
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return data
-}
-
-// stepAssistant starts an assistant session in the workspace and gives its token.
-func (a *stepAPI) stepAssistant(t *testing.T) string {
-	t.Helper()
-	code, conv, _ := a.call(t, "POST", "/v1/conversations", map[string]any{"workspace": a.wsID, "origin_channel": "cli", "harness": "fake"})
-	if code != http.StatusCreated {
-		t.Fatalf("conversation %d %v", code, conv)
-	}
-	tok, hash, err := assistant.MintSessionToken()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := a.s.AssistantStore().Update(context.Background(), fmt.Sprint(conv["id"]), func(r *assistant.Record) {
-		r.ActorTokenHash, r.Status = hash, assistant.StatusRunning
-	}); err != nil {
-		t.Fatal(err)
-	}
-	return tok
-}
-
 func TestJobStepDeleteConfirm(t *testing.T) {
 	a := newStepAPI(t)
 	a.stepJob(t, "nightly", stepsJobMD)
@@ -399,17 +305,6 @@ func TestJobStepDeleteConfirm(t *testing.T) {
 	}
 	if ids := stepIDs(t, a.jobFile("nightly")); fmt.Sprint(ids) != "[dump]" {
 		t.Fatalf("file steps: %v", ids)
-	}
-}
-
-// stepJobRun inserts a live job run of the job with a token, so that its
-// run token acts on the API.
-func (a *stepAPI) stepJobRun(t *testing.T, name, token string) {
-	t.Helper()
-	now := time.Now().UTC().Format(time.RFC3339Nano)
-	if _, err := a.st.DB().Exec(`INSERT INTO runs (id,workspace_id,job_id,kind,status,trace_id,started_at,updated_at,actor_token_hash)
-		VALUES (?,?,?,'job','running','trace',?,?,?)`, "run-"+name+"-"+token[:6], a.wsID, a.jobID(t, name), now, now, runs.HashActorToken(token)); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -504,71 +399,6 @@ func TestJobPutPatchStepJobUsesWriteSteps(t *testing.T) {
 	code, m, _ = a.call(t, "PUT", "/v1/jobs/ops%2Fprompt", map[string]any{"markdown": md})
 	if code != http.StatusOK || m["change_id"] != nil || m["hash"] == "" {
 		t.Fatalf("a PUT of a prompt job: %d %v", code, m)
-	}
-}
-
-// planJSON is the plan snapshot of the steps of a JOB.md.
-func planJSON(t *testing.T, path string) string {
-	t.Helper()
-	j, err := job.ParseFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw, _ := json.Marshal(runs.StepRunPlan{Steps: j.Steps})
-	return string(raw)
-}
-
-// seedRun inserts a run row of a job, with more columns in extra.
-func (a *stepAPI) seedRun(t *testing.T, id, jobID, kind, status, end string, extra map[string]any) {
-	t.Helper()
-	now := time.Now().UTC().Format(time.RFC3339Nano)
-	cols := []string{"id", "workspace_id", "job_id", "kind", "reason", "status", "end_reason", "trace_id", "started_at", "updated_at"}
-	vals := []any{id, a.wsID, jobID, kind, "manual", status, end, "trace", now, now}
-	for k, v := range extra {
-		cols, vals = append(cols, k), append(vals, v)
-	}
-	marks := strings.TrimSuffix(strings.Repeat("?,", len(vals)), ",")
-	if _, err := a.st.DB().Exec(`INSERT INTO runs (`+strings.Join(cols, ",")+`) VALUES (`+marks+`)`, vals...); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// stepRow is one row of run_steps for a seeded run.
-type stepRow struct {
-	step        string
-	try, idx    int
-	typ, status string // command or check
-	end         string
-	exit        *int
-	ended       bool
-	match       string // the JSON of the match result of a check
-}
-
-func (a *stepAPI) seedSteps(t *testing.T, runID string, rows ...stepRow) {
-	t.Helper()
-	now := time.Now().UTC().Format(time.RFC3339Nano)
-	for _, r := range rows {
-		var ended, match any
-		if r.ended {
-			ended = now
-		}
-		if r.match != "" {
-			match = r.match
-		}
-		if _, err := a.st.DB().Exec(`INSERT INTO run_steps (run_id, step_id, try, idx, type, status, end_reason, exit_code, started_at, ended_at,
-			duration_ms, match_json) VALUES (?,?,?,?,?,?,?,?,?,?,5,?)`, runID, r.step, r.try, r.idx, r.typ, r.status, r.end, r.exit, now, ended, match); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
-func writeFile(t *testing.T, path, text string) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -702,49 +532,6 @@ func TestRunStepLog(t *testing.T) {
 	if code != http.StatusNotFound || errCode(m) != "not_found" {
 		t.Fatalf("a file that is gone: %d %v", code, m)
 	}
-}
-
-// sseStream reads one SSE answer until it ends.
-type sseStream struct {
-	mu     sync.Mutex
-	text   strings.Builder
-	closed bool
-}
-
-func (s *sseStream) String() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.text.String()
-}
-
-func (s *sseStream) done() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.closed
-}
-
-// follow opens an SSE answer and reads it in the background.
-func (a *stepAPI) follow(t *testing.T, path string) *sseStream {
-	t.Helper()
-	resp, err := http.DefaultClient.Get(a.base + path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	st := &sseStream{}
-	go func() {
-		defer resp.Body.Close()
-		sc := bufio.NewScanner(resp.Body)
-		for sc.Scan() {
-			s := sc.Text() + "\n"
-			st.mu.Lock()
-			st.text.WriteString(s)
-			st.mu.Unlock()
-		}
-		st.mu.Lock()
-		st.closed = true
-		st.mu.Unlock()
-	}()
-	return st
 }
 
 func TestRunStepLogFollow(t *testing.T) {
@@ -913,5 +700,218 @@ func TestRunsListRoleAndCounts(t *testing.T) {
 	}
 	if code, m := list("&role=bogus"); code != http.StatusBadRequest || errCode(m) != "validation" {
 		t.Fatalf("an unknown role: %d %v", code, m)
+	}
+}
+
+func (a *stepAPI) call(t *testing.T, method, path string, body any) (int, map[string]any, http.Header) {
+	t.Helper()
+	return doJSON(t, method, a.base+path, body)
+}
+
+// jobID gives the index id of a job of ops.
+func (a *stepAPI) jobID(t *testing.T, name string) string {
+	t.Helper()
+	return indexedJobID(t, a.st, a.wsID, "ops/"+name)
+}
+
+// stepJob creates a step job of ops from its file text and gives its path.
+func (a *stepAPI) stepJob(t *testing.T, name, md string) string {
+	t.Helper()
+	code, body, _ := a.call(t, "POST", "/v1/jobs", map[string]any{"workspace": a.wsID, "name": name, "agent": "ops", "markdown": md})
+	if code != http.StatusCreated {
+		t.Fatalf("create job %s: %d %v", name, code, body)
+	}
+	path, _ := body["path"].(string)
+	return path
+}
+
+// jobFile is the path of the JOB.md of a job of ops.
+func (a *stepAPI) jobFile(name string) string {
+	return filepath.Join(a.wsDir, "agents", "ops", name, "JOB.md")
+}
+
+// waitRunEnded polls a run until it ends, and gives its last reply.
+func (a *stepAPI) waitRunEnded(t *testing.T, id string) map[string]any {
+	t.Helper()
+	var m map[string]any
+	waittest.Until(t, "run "+id+" to end", func() bool {
+		_, m, _ = a.call(t, "GET", "/v1/runs/"+id, nil)
+		return m != nil && runs.Status(fmt.Sprint(m["status"])).IsTerminal()
+	})
+	return m
+}
+
+// stepAssistant starts an assistant session in the workspace and gives its token.
+func (a *stepAPI) stepAssistant(t *testing.T) string {
+	t.Helper()
+	code, conv, _ := a.call(t, "POST", "/v1/conversations", map[string]any{"workspace": a.wsID, "origin_channel": "cli", "harness": "fake"})
+	if code != http.StatusCreated {
+		t.Fatalf("conversation %d %v", code, conv)
+	}
+	tok, hash, err := assistant.MintSessionToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.s.AssistantStore().Update(context.Background(), fmt.Sprint(conv["id"]), func(r *assistant.Record) {
+		r.ActorTokenHash, r.Status = hash, assistant.StatusRunning
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return tok
+}
+
+// stepJobRun inserts a live job run of the job with a token, so that its
+// run token acts on the API.
+func (a *stepAPI) stepJobRun(t *testing.T, name, token string) {
+	t.Helper()
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if _, err := a.st.DB().Exec(`INSERT INTO runs (id,workspace_id,job_id,kind,status,trace_id,started_at,updated_at,actor_token_hash)
+		VALUES (?,?,?,'job','running','trace',?,?,?)`, "run-"+name+"-"+token[:6], a.wsID, a.jobID(t, name), now, now, runs.HashActorToken(token)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// seedRun inserts a run row of a job, with more columns in extra.
+func (a *stepAPI) seedRun(t *testing.T, id, jobID, kind, status, end string, extra map[string]any) {
+	t.Helper()
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	cols := []string{"id", "workspace_id", "job_id", "kind", "reason", "status", "end_reason", "trace_id", "started_at", "updated_at"}
+	vals := []any{id, a.wsID, jobID, kind, "manual", status, end, "trace", now, now}
+	for k, v := range extra {
+		cols, vals = append(cols, k), append(vals, v)
+	}
+	marks := strings.TrimSuffix(strings.Repeat("?,", len(vals)), ",")
+	if _, err := a.st.DB().Exec(`INSERT INTO runs (`+strings.Join(cols, ",")+`) VALUES (`+marks+`)`, vals...); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (a *stepAPI) seedSteps(t *testing.T, runID string, rows ...stepRow) {
+	t.Helper()
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	for _, r := range rows {
+		var ended, match any
+		if r.ended {
+			ended = now
+		}
+		if r.match != "" {
+			match = r.match
+		}
+		if _, err := a.st.DB().Exec(`INSERT INTO run_steps (run_id, step_id, try, idx, type, status, end_reason, exit_code, started_at, ended_at,
+			duration_ms, match_json) VALUES (?,?,?,?,?,?,?,?,?,?,5,?)`, runID, r.step, r.try, r.idx, r.typ, r.status, r.end, r.exit, now, ended, match); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func (s *sseStream) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.text.String()
+}
+
+func (s *sseStream) done() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closed
+}
+
+// follow opens an SSE answer and reads it in the background.
+func (a *stepAPI) follow(t *testing.T, path string) *sseStream {
+	t.Helper()
+	resp, err := http.DefaultClient.Get(a.base + path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := &sseStream{}
+	go func() {
+		defer resp.Body.Close()
+		sc := bufio.NewScanner(resp.Body)
+		for sc.Scan() {
+			s := sc.Text() + "\n"
+			st.mu.Lock()
+			st.text.WriteString(s)
+			st.mu.Unlock()
+		}
+		st.mu.Lock()
+		st.closed = true
+		st.mu.Unlock()
+	}()
+	return st
+}
+
+func newStepAPI(t *testing.T) *stepAPI {
+	t.Helper()
+	s, base, dir := startAPI(t)
+	wsDir := t.TempDir()
+	writeAgentFile(t, wsDir, "ops")
+	a := &stepAPI{s: s, st: mustOpenStore(t, filepath.Join(dir, "trebi.db")), base: base, wsDir: wsDir}
+	a.wsID = addWorkspace(t, base, wsDir, "steps-ws")
+	a.ops = indexedJobID(t, a.st, a.wsID, "ops")
+	return a
+}
+
+// stepIDs lists the ids of the steps of a JOB.md.
+func stepIDs(t *testing.T, path string) []string {
+	t.Helper()
+	j, err := job.ParseFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := make([]string, 0, len(j.Steps))
+	for _, st := range j.Steps {
+		ids = append(ids, st.ID)
+	}
+	return ids
+}
+
+func issuePath(body map[string]any, i int) string {
+	e, _ := body["error"].(map[string]any)
+	d, _ := e["details"].(map[string]any)
+	issues, _ := d["issues"].([]any)
+	if i >= len(issues) {
+		return ""
+	}
+	is, _ := issues[i].(map[string]any)
+	return fmt.Sprint(is["path"])
+}
+
+// runsOf lists the ids of the runs of a list reply.
+func runsOf(m map[string]any) []string {
+	out := []string{}
+	runs, _ := m["runs"].([]any)
+	for _, raw := range runs {
+		out = append(out, raw.(map[string]any)["id"].(string))
+	}
+	return out
+}
+
+func mustRead(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+// planJSON is the plan snapshot of the steps of a JOB.md.
+func planJSON(t *testing.T, path string) string {
+	t.Helper()
+	j, err := job.ParseFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(runs.StepRunPlan{Steps: j.Steps})
+	return string(raw)
+}
+
+func writeFile(t *testing.T, path, text string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
