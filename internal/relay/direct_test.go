@@ -396,6 +396,9 @@ func TestDirectRecordAnnounce(t *testing.T) {
 	if a := next(); !slices.Equal(a, []string{pp("192.168.1.10"), pp("fd7a:115c:a1e0::1")}) {
 		t.Fatalf("first = %v", a)
 	}
+	if a := r.hub.DirectAddrs(); !slices.Equal(a, []string{pp("192.168.1.10"), pp("fd7a:115c:a1e0::1")}) {
+		t.Fatalf("listener = %v", a)
+	}
 	addrs.set("100.101.102.103")
 	if a := next(); !slices.Equal(a, []string{pp("100.101.102.103")}) {
 		t.Fatalf("change = %v", a)

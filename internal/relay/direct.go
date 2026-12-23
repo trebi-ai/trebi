@@ -216,6 +216,14 @@ func (h *Hub) DirectError() error {
 	return h.directErr
 }
 
+// DirectAddrs lists the host:port addresses of the open direct listener.
+func (h *Hub) DirectAddrs() []string {
+	if d := h.directServer(); d != nil {
+		return d.list()
+	}
+	return nil
+}
+
 // DirectAddr is the bound address of the direct listener, or nil when it
 // is closed.
 func (h *Hub) DirectAddr() net.Addr {

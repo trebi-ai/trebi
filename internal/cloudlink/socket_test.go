@@ -525,6 +525,8 @@ func (r *relaySink) ClientRevoked(_ context.Context, clientID string) {
 
 func (r *relaySink) Count() int { return 0 }
 
+func (r *relaySink) DirectAddrs() []string { return nil }
+
 func (r *relaySink) snapshot(fn func(r *relaySink) bool) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
