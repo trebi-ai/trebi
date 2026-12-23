@@ -803,7 +803,7 @@ func (s *Server) writeAppAfter(w http.ResponseWriter, r *http.Request, id string
 	s.writeAppView(w, r, view)
 }
 
-// appCaller is who asks for a tool of an app. No actor is a person, and so is a phone or a linked machine. The assistant has no run. A run names its job, so that the app service finds its agent.
+// appCaller is who asks for a tool of an app. No actor is a person, and so is a phone, a linked machine, or a remote client. The assistant has no run. A run names its job, so that the app service finds its agent.
 func appCaller(r *http.Request) apps.Caller {
 	a := artifactActor(r)
 	switch {
@@ -813,6 +813,8 @@ func appCaller(r *http.Request) apps.Caller {
 		return apps.Caller{Assistant: true}
 	case a.Kind == tools.ActorMobile:
 		return apps.Caller{Person: true, Name: a.Person}
+	case a.Kind == tools.ActorRemote:
+		return apps.Caller{Person: true}
 	}
 	return apps.Caller{RunID: a.RunID, JobID: a.JobID, WorkspaceID: a.WorkspaceID}
 }
