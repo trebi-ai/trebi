@@ -29,8 +29,8 @@ type toolchain interface {
 
 // Toolchains holds the runtimes of this machine.
 type Toolchains struct {
-	UV   *UV
-	Bun  *Bun
+	UV  *UV
+	Bun *Bun
 }
 
 var (

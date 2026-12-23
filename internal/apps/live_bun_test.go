@@ -409,7 +409,7 @@ func TestLiveRuntimeRecordsConformance(t *testing.T) {
 	store := records.NewStore(pool)
 	for name, argv := range map[string][]string{
 		"bun": {bun, "run", "--no-install", "add.ts"},
-		"uv":   {uv, "run", "--no-project", "--python", "3.12", "add.py"},
+		"uv":  {uv, "run", "--no-project", "--python", "3.12", "add.py"},
 	} {
 		target := records.Target{Path: filepath.Join(dir, name+".db"), Spec: spec}
 		if err := records.Prepare(t.Context(), target.Path, spec); err != nil {

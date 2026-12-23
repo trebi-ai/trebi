@@ -77,8 +77,8 @@ type RuntimeKind string
 
 // The runtimes of an app.
 const (
-	RuntimeUV   RuntimeKind = "uv"
-	RuntimeBun  RuntimeKind = "bun"
+	RuntimeUV  RuntimeKind = "uv"
+	RuntimeBun RuntimeKind = "bun"
 )
 
 // UVRuntime is the Python that uv installs for an app.
