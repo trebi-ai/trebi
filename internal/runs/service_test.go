@@ -751,6 +751,13 @@ func TestDecideApprovalAtomicWithBus(t *testing.T) {
 		t.Fatalf("frame %+v", evs[0])
 	}
 
+	// The first decision stays, with the id of the approval or without it.
+	for _, id := range []string{a.ID, ""} {
+		if _, err := svc.DecideApproval(ctx, run.ID, id, "deny"); !errors.Is(err, runs.ErrApprovalDecided) {
+			t.Fatalf("second decision with id %q: %v", id, err)
+		}
+	}
+
 	if _, err := svc.DecideApproval(ctx, run.ID, "", ""); err == nil {
 		t.Fatal("expected empty decision rejected")
 	}

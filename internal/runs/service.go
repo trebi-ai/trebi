@@ -312,6 +312,8 @@ var (
 	ErrInvalidDecision = errors.New("decision must be allow or deny")
 	// ErrApprovalRunMismatch reports an approval_id that belongs to another run.
 	ErrApprovalRunMismatch = errors.New("approval belongs to a different run")
+	// ErrApprovalDecided reports a second decision. The first one stays.
+	ErrApprovalDecided = errors.New("the approval is already decided")
 	// ErrNotRunning reports a live write to a run that is not live.
 	ErrNotRunning = errors.New("run is not running")
 	// ErrSentinelInMessage reports a message carrying the run's own completion
@@ -1099,6 +1101,9 @@ func (s *Service) DecideApproval(ctx context.Context, runID, approvalID, decisio
 	if err != nil {
 		return nil, err
 	}
+	if a.Status == "decided" {
+		return nil, ErrApprovalDecided
+	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	a.Status, a.Decision, a.DecidedAt = "decided", decision, now
 	a.Revision++
@@ -1112,9 +1117,16 @@ func (s *Service) DecideApproval(ctx context.Context, runID, approvalID, decisio
 				VALUES (?,?,'','decided',?,?,?,?)`, a.ID, runID, decision, now, now, a.Revision)
 			return err
 		}
-		_, err := tx.Exec(`UPDATE approvals SET status='decided', decision=?, decided_at=?, revision=? WHERE id=?`,
+		// A decision that came in between wins.
+		res, err := tx.Exec(`UPDATE approvals SET status='decided', decision=?, decided_at=?, revision=? WHERE id=? AND status<>'decided'`,
 			decision, now, a.Revision, a.ID)
-		return err
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n == 0 {
+			return cmp.Or(err, ErrApprovalDecided)
+		}
+		return nil
 	}, store.BusEvent{
 		Topic: "approval.decided", Entity: "approval", EntityID: a.ID, Action: "updated",
 		Revision: a.Revision,
@@ -2294,6 +2306,14 @@ func (s *Service) approvalToDecide(ctx context.Context, runID, approvalID string
 		return nil, err
 	} else if a != nil {
 		return a, nil
+	}
+	// With no pending row, a second call is for the decided one.
+	var decided int
+	if err := s.st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM approvals WHERE run_id=?`, runID).Scan(&decided); err != nil {
+		return nil, err
+	}
+	if decided > 0 {
+		return nil, ErrApprovalDecided
 	}
 	return &Approval{ID: ulid.Make().String(), RunID: runID}, nil
 }
