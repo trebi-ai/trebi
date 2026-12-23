@@ -303,6 +303,7 @@ func (s *Server) handleJobGet(w http.ResponseWriter, r *http.Request) {
 		"link": linkState(j), "template": j.Link.View(), "unlinked_from": j.UnlinkedFrom, "notes": j.Notes,
 		"readiness":   s.readiness(r.Context(), row.WorkspaceID, j, kit),
 		"held_by":     heldBy,
+		"used_by":     orEmpty(s.callerReport(r.Context(), row.WorkspaceID, row.Name)),
 		"archived_at": row.EffectiveArchivedAt(), "archived_with_agent": row.ArchivedAt == "" && row.OwnerArchivedAt != "",
 		"run_count": runCount,
 		"handoff":   map[string]any{"setting": handoff.Setting, "routed": routed, "allowed": handoff.Allowed(false)},
@@ -486,6 +487,7 @@ func (s *Server) handleJobRename(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.recomputeMoved(r.Context(), row.WorkspaceID, moved)
+	res.Callers = s.callerReport(r.Context(), row.WorkspaceID, row.Name)
 	writeJSON(w, http.StatusOK, res)
 }
 
@@ -536,6 +538,7 @@ func (s *Server) handleJobMove(w http.ResponseWriter, r *http.Request) {
 			_ = s.ws.RebuildIndex(r.Context(), ws) // the move already wrote the index; this picks up a folder-only change
 		}
 		s.recomputeMoved(r.Context(), row.WorkspaceID, moved)
+		res.Callers = s.callerReport(r.Context(), row.WorkspaceID, row.Name)
 	}
 	writeJSON(w, http.StatusOK, res)
 }
@@ -619,15 +622,36 @@ func (s *Server) handleJobValidate(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+// callerReport lists the Job steps of the jobs of the workspace that call
+// target. A failed read logs and gives none.
+func (s *Server) callerReport(ctx context.Context, wsID, target string) []workspaces.StepCaller {
+	callers, err := s.ws.StepCallers(ctx, wsID, target)
+	if err != nil {
+		s.log.Warn("step callers", "workspace", wsID, "job", target, "err", err)
+		return nil
+	}
+	return callers
+}
+
+// withCallers adds the Job steps that call target to the reply of a job
+// write, when the workspace has some.
+func (s *Server) withCallers(ctx context.Context, out map[string]any, wsID, target string) map[string]any {
+	if callers := s.callerReport(ctx, wsID, target); len(callers) > 0 {
+		out["callers"] = callers
+	}
+	return out
+}
+
 // jobIssues lists the issues of a parsed job at the index name: the file
-// checks, then the problems of the routes that name the job.
+// checks, the Job steps against the jobs that they call, then the problems
+// of the routes that name the job.
 func (s *Server) jobIssues(ctx context.Context, wsID, name string, j *job.Job) job.IssueList {
 	var routed bool
 	var route job.IssueList
 	if s.connectors != nil {
 		routed, route = s.connectors.JobRouteIssues(ctx, wsID, name)
 	}
-	out := slices.Concat(j.Issues(routed), route)
+	out := slices.Concat(j.Issues(routed), j.StepJobIssues(s.ws.StepJobs(ctx, wsID)), route)
 	if s.connectors != nil {
 		out = append(out, s.connectors.KitSendIssues(ctx, wsID, name, j)...)
 	}
@@ -1469,9 +1493,9 @@ func (s *Server) handleJobPut(w http.ResponseWriter, r *http.Request) {
 	// Frontmatter drives job_index; a full replace can change harness or active.
 	_ = s.ws.RebuildIndex(r.Context(), ws)
 	setETagHash(w, info.Hash)
-	writeJSON(w, http.StatusOK, map[string]any{
+	writeJSON(w, http.StatusOK, s.withCallers(r.Context(), map[string]any{
 		"name": name, "path": row.Path, "hash": info.Hash,
-	})
+	}, row.WorkspaceID, row.Name))
 }
 
 func (s *Server) handleJobPatch(w http.ResponseWriter, r *http.Request) {
@@ -1506,9 +1530,9 @@ func (s *Server) handleJobPatch(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	writeJSON(w, http.StatusOK, s.withCallers(r.Context(), map[string]any{
 		"name": name, "patched": true, "hash": hash,
-	})
+	}, row.WorkspaceID, row.Name))
 }
 
 func (s *Server) handleJobDelete(w http.ResponseWriter, r *http.Request) {
@@ -1567,7 +1591,7 @@ func (s *Server) deleteJobFile(w http.ResponseWriter, r *http.Request, name stri
 	if remaining > 0 {
 		out["files_remaining"] = remaining
 	}
-	writeJSON(w, http.StatusOK, out)
+	writeJSON(w, http.StatusOK, s.withCallers(r.Context(), out, row.WorkspaceID, name))
 }
 
 func (s *Server) purgeJob(w http.ResponseWriter, r *http.Request, name string, row workspaces.JobRow, ws *workspaces.Workspace, rel string) {
@@ -1587,9 +1611,9 @@ func (s *Server) purgeJob(w http.ResponseWriter, r *http.Request, name string, r
 	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	writeJSON(w, http.StatusOK, s.withCallers(r.Context(), map[string]any{
 		"deleted": name, "purged": true, "files_removed": n,
-	})
+	}, row.WorkspaceID, name))
 }
 
 func (s *Server) purgeBlockers(ctx context.Context, row workspaces.JobRow, jobDir string) string {

@@ -92,7 +92,7 @@ func (s *Server) setJobArchived(w http.ResponseWriter, r *http.Request, archived
 	if archived {
 		out["queue_dropped"] = res.dropped
 	}
-	writeJSON(w, http.StatusOK, out)
+	writeJSON(w, http.StatusOK, s.withCallers(r.Context(), out, row.WorkspaceID, row.Name))
 }
 
 type archiveOutcome struct {
