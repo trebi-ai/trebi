@@ -67,11 +67,10 @@ func (s *Server) handleConversations(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	seen, ok := s.viewFor(w, r)
+	reach, ok := s.chatReach(w, r)
 	if !ok {
 		return
 	}
-	person, _ := personOf(r)
 	var marks *conversations.Marks
 	if reader, ok := marksOf(r); ok {
 		archived, _ := strconv.ParseBool(q.Get("archived"))
@@ -79,7 +78,8 @@ func (s *Server) handleConversations(w http.ResponseWriter, r *http.Request) {
 	}
 	list, err := s.conv.List(r.Context(), conversations.ListOpts{
 		Marks:      marks,
-		Reach:      seen.conversations(person),
+		Reach:      reach,
+		Query:      strings.TrimSpace(q.Get("q")),
 		Workspace:  wsID,
 		Channel:    q.Get("channel"),
 		OperatorID: operatorID,
@@ -158,11 +158,10 @@ func (s *Server) handleConversationCreate(w http.ResponseWriter, r *http.Request
 			return
 		}
 	}
-	// The key of a thread that a phone starts names its person.
+	// The key of a thread that a person starts in the app names the person.
 	var key string
-	person, phone := personOf(r)
-	if phone {
-		key = conversations.PersonKeyPrefix(person) + ulid.Make().String()
+	if prefix := chatPrefix(r); prefix != "" {
+		key = prefix + ulid.Make().String()
 	}
 	operator := body.Operator
 	if operator != "" {
@@ -253,8 +252,12 @@ func (s *Server) handleAgentConversations(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
+	reach, ok := s.chatReach(w, r)
+	if !ok {
+		return
+	}
 	list, err := s.conv.List(r.Context(), conversations.ListOpts{
-		Workspace: ws.ID, OperatorID: row.ID,
+		Reach: reach, Workspace: ws.ID, OperatorID: row.ID,
 		Limit: parseLimit(r), Cursor: cursor, Visible: vis,
 	})
 	if err != nil {
@@ -365,13 +368,10 @@ func (s *Server) requireConversationCovered(w http.ResponseWriter, r *http.Reque
 }
 
 // requireThreadUse guards a call that names a thread in its body and gets its
-// recap. A phone needs the thread in the view of its person. A run needs a
+// recap. A person of the app needs the thread in their reach. A run needs a
 // thread of its audience.
 func (s *Server) requireThreadUse(w http.ResponseWriter, r *http.Request, c *conversations.Conversation) bool {
-	if person, ok := personOf(r); ok && !s.personReads(w, r, person, c) {
-		return false
-	}
-	return s.requireConversationCovered(w, r, c)
+	return s.personReads(w, r, c) && s.requireConversationCovered(w, r, c)
 }
 
 // conversationOwned rejects an agent caller on a conversation it does not

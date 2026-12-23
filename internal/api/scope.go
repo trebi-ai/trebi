@@ -12,6 +12,7 @@ import (
 
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/audience"
+	"github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/conversations"
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/journal"
@@ -247,6 +248,7 @@ type personView struct {
 	agents  []string // visible agent ids
 	owners  []string // the agents and their jobs
 	shared  []string // thread ids
+	own     []string // key prefixes of the threads that the person started
 }
 
 // memberIn reports whether the member rules apply in the workspace: the
@@ -314,6 +316,11 @@ func (s *Server) personView(ctx context.Context, person string) (*personView, er
 			return nil, err
 		}
 	}
+	v.own = []string{conversations.PersonKeyPrefix(person)}
+	// The phone of the owner also holds the chats of the compact app on this machine.
+	if v.machineAdmin() && strings.EqualFold(person, ownerName()) {
+		v.own = append(v.own, conversations.PersonKeyPrefix(""))
+	}
 	return v, nil
 }
 
@@ -350,15 +357,65 @@ func (v *personView) agent(row workspaces.JobRow) bool {
 	return v == nil || slices.Contains(v.admin, row.WorkspaceID) || slices.Contains(v.agents, row.ID)
 }
 
-// conversations is the thread filter of the view of person; nil for no view.
+// conversations is the thread filter of the view of person.
 func (v *personView) conversations(person string) *conversations.Reach {
-	if v == nil {
-		return nil
+	return &conversations.Reach{Person: person, Listed: v.listed, KeyPrefixes: v.own, Shared: v.shared}
+}
+
+// isCompact reports whether the compact app on this machine makes the call.
+// The header only narrows the result, so a false one gives nothing.
+func isCompact(r *http.Request) bool {
+	return r.Header.Get("X-Trebi-Client") == "compact" && onThisMachine(r)
+}
+
+// ownerName is user.name of the config, or "".
+func ownerName() string {
+	c, err := config.Load()
+	if err != nil || c == nil {
+		return ""
 	}
-	return &conversations.Reach{
-		Person: person, Workspaces: v.admin, Listed: v.listed, Operators: v.agents,
-		KeyPrefix: conversations.PersonKeyPrefix(person), Shared: v.shared,
+	return strings.TrimSpace(c.User.Name)
+}
+
+// chatReach is the thread filter of the caller: that of the person of a phone,
+// or of the owner for the compact app on this machine. Nil keeps all. It
+// writes 500 on an error.
+func (s *Server) chatReach(w http.ResponseWriter, r *http.Request) (*conversations.Reach, bool) {
+	if person, ok := personOf(r); ok {
+		v, ok := s.viewFor(w, r)
+		if !ok {
+			return nil, false
+		}
+		return v.conversations(person), true
 	}
+	if !isCompact(r) {
+		return nil, true
+	}
+	owner := ownerName()
+	reach := &conversations.Reach{Person: owner, KeyPrefixes: []string{conversations.PersonKeyPrefix("")}}
+	all, err := s.ws.List(r.Context())
+	if err == nil && owner != "" {
+		reach.KeyPrefixes = append(reach.KeyPrefixes, conversations.PersonKeyPrefix(owner))
+		reach.Shared, err = s.conv.SharedWith(r.Context(), owner)
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+		return nil, false
+	}
+	for _, ws := range all {
+		reach.Listed = append(reach.Listed, ws.ID)
+	}
+	return reach, true
+}
+
+// chatPrefix starts the key of a chat that the caller starts in the compact
+// app, or is "".
+func chatPrefix(r *http.Request) string {
+	person, phone := personOf(r)
+	if !phone && !isCompact(r) {
+		return ""
+	}
+	return conversations.PersonKeyPrefix(person)
 }
 
 // artifacts is the artifact filter of the view; nil for no view.
@@ -370,8 +427,9 @@ func (v *personView) artifacts() *artifacts.Reach {
 }
 
 // personViewGate answers 404 to a phone on each route of one agent, thread,
-// request, run approval, question, app, or artifact that its person may not see. A missing object passes,
-// so the handler words the answer.
+// request, run approval, question, app, or artifact that its person may not see,
+// and to the compact app on this machine on a thread of another. A missing
+// object passes, so the handler words the answer.
 func (s *Server) personViewGate(next http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/", next)
@@ -385,7 +443,13 @@ func (s *Server) personViewGate(next http.Handler) http.Handler {
 		mux.Handle(pattern+"/{rest...}", h)
 	}
 	gate("/v1/workspaces/{id}/agents/{name}", s.personAgent)
-	gate("/v1/conversations/{id}", s.personConversation)
+	thread := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.personConversation(w, r) {
+			next.ServeHTTP(w, r)
+		}
+	})
+	mux.Handle("/v1/conversations/{id}", thread)
+	mux.Handle("/v1/conversations/{id}/{rest...}", thread)
 	gate("/v1/requests/{id}", s.personRequest)
 	gate("/v1/questions/{id}", s.personQuestion)
 	gate("/v1/runs/{id}/approve", s.personApproval)
@@ -413,7 +477,10 @@ func (s *Server) personAgent(w http.ResponseWriter, r *http.Request, person stri
 	return true
 }
 
-func (s *Server) personConversation(w http.ResponseWriter, r *http.Request, person string) bool {
+func (s *Server) personConversation(w http.ResponseWriter, r *http.Request) bool {
+	if _, phone := personOf(r); !phone && !isCompact(r) {
+		return true
+	}
 	c, err := s.conv.Get(r.Context(), r.PathValue("id"))
 	if errors.Is(err, conversations.ErrNotFound) {
 		return true
@@ -425,40 +492,35 @@ func (s *Server) personConversation(w http.ResponseWriter, r *http.Request, pers
 		writeForbidden(w, assistantMessage)
 		return false
 	}
-	return s.personReads(w, r, person, c)
+	return s.personReads(w, r, c)
 }
 
-// threadOwned writes 403 to a phone whose person sees the thread only because
-// it is shared. Such a person cannot delete it, set its mode, or share it.
+// threadOwned writes 403 to a person who sees the thread only because it is
+// shared. Such a person cannot delete it, set its mode, or share it.
 func (s *Server) threadOwned(w http.ResponseWriter, r *http.Request, id string) bool {
-	person, ok := personOf(r)
-	if !ok {
-		return true
+	reach, ok := s.chatReach(w, r)
+	if !ok || reach == nil {
+		return ok
 	}
 	c, err := s.conv.Get(r.Context(), id)
 	if s.convErr(w, err, "conversation not found") {
 		return false
 	}
-	v, ok := s.viewFor(w, r)
-	if !ok {
-		return false
-	}
-	reach := v.conversations(person)
 	reach.Shared = nil
 	if !reach.Allows(c) {
-		writeForbidden(w, "Only an admin or the person who started this chat can do this.")
+		writeForbidden(w, "Only the person who started this chat can do this.")
 		return false
 	}
 	return true
 }
 
-// personReads writes 404 when the person may not see the thread.
-func (s *Server) personReads(w http.ResponseWriter, r *http.Request, person string, c *conversations.Conversation) bool {
-	v, ok := s.viewFor(w, r)
+// personReads writes 404 when the thread is outside the reach of the caller.
+func (s *Server) personReads(w http.ResponseWriter, r *http.Request, c *conversations.Conversation) bool {
+	reach, ok := s.chatReach(w, r)
 	if !ok {
 		return false
 	}
-	if !v.conversations(person).Allows(c) {
+	if reach != nil && !reach.Allows(c) {
 		writeErr(w, http.StatusNotFound, "not_found", "conversation not found")
 		return false
 	}

@@ -170,6 +170,8 @@ type ListOpts struct {
 	Channel    string
 	Limit      int
 	Cursor     string
+	// Query keeps the threads with the text in the title or in a message.
+	Query string
 	// Visible keeps the conversations that the reader may read; nil keeps all.
 	Visible *audience.Visibility
 	// Reach keeps the conversations of one person; nil keeps all.
@@ -181,35 +183,34 @@ type ListOpts struct {
 	keyPrefix string
 }
 
-// Reach is what one person may see: all threads of Workspaces, the threads
-// of Operators, and in Listed the threads that the person started or that
-// are shared with the person.
+// Reach is what one person may see in the Listed workspaces: the threads
+// that the person started and the threads that are shared with the person. An
+// app chat is only for the person who views it.
 type Reach struct {
-	Person     string // an app chat is only for the person who views it
-	Workspaces []string
-	Listed     []string
-	Operators  []string
-	KeyPrefix  string   // PersonKeyPrefix of the person
-	Shared     []string // ids of the threads that are shared with the person
+	Person      string
+	Listed      []string
+	KeyPrefixes []string // PersonKeyPrefix of each name that started a thread
+	Shared      []string // ids of the threads that are shared with the person
 }
 
-// PersonKeyPrefix starts the key of a thread that a person started.
+// PersonKeyPrefix starts the key of a thread that a person started. The person
+// "" is the compact app on this machine.
 func PersonKeyPrefix(person string) string {
 	return "person:" + base64.RawURLEncoding.EncodeToString([]byte(strings.ToLower(person))) + ":"
 }
 
 // Allows reports whether the reach holds c.
 func (r *Reach) Allows(c *Conversation) bool {
+	if !slices.Contains(r.Listed, c.Workspace) {
+		return false
+	}
 	if c.OriginChannel == ChannelApp {
 		// The key is app:<artifact>:<viewer>:<thread>.
 		head := c.Key[:max(strings.LastIndexByte(c.Key, ':'), 0)]
-		if !strings.HasSuffix(strings.ToLower(head), ":person:"+strings.ToLower(r.Person)) {
-			return false
-		}
+		return strings.HasSuffix(strings.ToLower(head), ":person:"+strings.ToLower(r.Person))
 	}
-	return slices.Contains(r.Workspaces, c.Workspace) || slices.Contains(r.Operators, c.OperatorID) ||
-		(slices.Contains(r.Listed, c.Workspace) &&
-			(strings.HasPrefix(c.Key, r.KeyPrefix) || slices.Contains(r.Shared, c.ID)))
+	return slices.Contains(r.Shared, c.ID) ||
+		slices.ContainsFunc(r.KeyPrefixes, func(p string) bool { return strings.HasPrefix(c.Key, p) })
 }
 
 // where is Allows as an SQL condition.
@@ -224,14 +225,17 @@ func (r *Reach) where() (string, []any) {
 		}
 		return col + " IN (?" + strings.Repeat(",?", len(ids)-1) + ")"
 	}
-	q := "(" + in("workspace_id", r.Workspaces) + " OR " + in("operator_id", r.Operators) +
-		" OR (" + in("workspace_id", r.Listed) + " AND (substr(key,1,?)=?"
-	args = append(args, len(r.KeyPrefix), r.KeyPrefix)
-	q += " OR " + in("id", r.Shared) + ")))"
+	q := "(" + in("workspace_id", r.Listed) + " AND ((origin_channel<>? AND ("
+	args = append(args, ChannelApp)
+	q += in("id", r.Shared)
+	for _, p := range r.KeyPrefixes {
+		q += " OR substr(key,1,?)=?"
+		args = append(args, len(p), p)
+	}
 	person := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(strings.ToLower(r.Person))
-	q += ` AND (origin_channel<>? OR LOWER(key) LIKE ? ESCAPE '\')`
+	q += `)) OR (origin_channel=? AND LOWER(key) LIKE ? ESCAPE '\')))`
 	args = append(args, ChannelApp, "app:%:person:"+person+`:cth\_%`)
-	return "(" + q + ")", args
+	return q, args
 }
 
 // MessageListOpts pages messages in ascending ULID order.
@@ -434,6 +438,19 @@ func (s *Service) List(ctx context.Context, opts ListOpts) ([]Conversation, erro
 		cond, vals := opts.Visible.Where("audience_id")
 		q += ` AND ` + cond
 		args = append(args, vals...)
+	}
+	if opts.Query != "" {
+		title, vals := store.ContainsSQL(opts.Query, "title")
+		args = append(args, vals...)
+		text, vals := store.ContainsSQL(opts.Query, "m.text")
+		args = append(args, vals...)
+		if opts.Visible != nil {
+			cond, vals := opts.Visible.Where("m.audience_id")
+			text += ` AND ` + cond
+			args = append(args, vals...)
+		}
+		q += ` AND (` + title + ` OR EXISTS (SELECT 1 FROM conversation_messages m
+			WHERE m.conversation_id=conversations.id AND m.role IN ('` + RoleUser + `','` + RoleAssistant + `') AND ` + text + `))`
 	}
 	if opts.Reach != nil {
 		cond, vals := opts.Reach.where()

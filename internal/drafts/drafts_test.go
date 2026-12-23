@@ -82,7 +82,7 @@ func TestAcceptAgent(t *testing.T) {
 
 	p := *d.Agent
 	p.Name = "bills"
-	res, err := f.Accept(ctx, d.ID, "", &p, nil)
+	res, err := f.Accept(ctx, d.ID, "", "", &p, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +103,7 @@ func TestAcceptAgent(t *testing.T) {
 	if err != nil || conv.OperatorName != "bills" {
 		t.Fatalf("thread = %+v, %v", conv, err)
 	}
-	if _, err := f.Accept(ctx, d.ID, "", nil, nil); !errors.Is(err, ErrNotReady) {
+	if _, err := f.Accept(ctx, d.ID, "", "", nil, nil); !errors.Is(err, ErrNotReady) {
 		t.Fatalf("second accept = %v", err)
 	}
 }
@@ -142,10 +142,10 @@ func TestMemberMakesAgentOnlyForSelf(t *testing.T) {
 	}
 	p := *d.Agent
 	p.People = []string{"Emma", "Fritz"}
-	if _, err := f.Accept(ctx, d.ID, "Emma", &p, nil); !errors.Is(err, ErrForbidden) {
+	if _, err := f.Accept(ctx, d.ID, "Emma", "", &p, nil); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("more people = %v", err)
 	}
-	res, err := f.Accept(ctx, d.ID, "Emma", nil, nil)
+	res, err := f.Accept(ctx, d.ID, "Emma", conversations.PersonKeyPrefix("Emma"), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +162,7 @@ func TestJobDraftFromThread(t *testing.T) {
 	d = f.done(t, d, err)
 	p := *d.Agent
 	p.People = []string{"Fritz"}
-	res, err := f.Accept(ctx, d.ID, "", &p, nil)
+	res, err := f.Accept(ctx, d.ID, "", "", &p, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +188,7 @@ func TestJobDraftFromThread(t *testing.T) {
 	}
 	jp := *jd.Job
 	jp.Thread = plain.ID
-	out, err := f.Accept(ctx, jd.ID, "", nil, &jp)
+	out, err := f.Accept(ctx, jd.ID, "", "", nil, &jp)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -205,7 +205,7 @@ func TestDraftsExpire(t *testing.T) {
 	d, err := f.ProposeAgent(t.Context(), f.ws, "words", "")
 	d = f.done(t, d, err)
 	f.now = func() time.Time { return time.Now().Add(lifetime + time.Hour) }
-	if _, err := f.Accept(t.Context(), d.ID, "", nil, nil); !errors.Is(err, ErrExpired) {
+	if _, err := f.Accept(t.Context(), d.ID, "", "", nil, nil); !errors.Is(err, ErrExpired) {
 		t.Fatalf("accept = %v", err)
 	}
 }

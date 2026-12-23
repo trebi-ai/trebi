@@ -20,6 +20,7 @@ func conversationCommand() *cli.Command {
 				Flags: []cli.Flag{
 					&cli.StringFlag{Name: "channel", Usage: "origin or connector filter"},
 					&cli.StringFlag{Name: "cursor", Usage: "pagination cursor (conversation id)"},
+					&cli.StringFlag{Name: "q", Usage: "text in the title or in a message"},
 					&cli.IntFlag{Name: "limit", Aliases: []string{"l"}, Value: 50, Usage: "max rows"},
 					&cli.BoolFlag{Name: "archived", Usage: "list the archived conversations instead"},
 					&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
@@ -128,7 +129,7 @@ func runConversationList(_ context.Context, c *cli.Command) error {
 	}
 	ws, _ := resolveWorkspaceID(c, client)
 	path := request.BuildConversationsListPath(ws, c.String("channel"),
-		c.String("agent"), c.String("cursor"), c.Int("limit"), c.Bool("archived"))
+		c.String("agent"), c.String("cursor"), c.String("q"), c.Int("limit"), c.Bool("archived"))
 	var body struct {
 		Conversations []map[string]any `json:"conversations"`
 		NextCursor    string           `json:"next_cursor"`

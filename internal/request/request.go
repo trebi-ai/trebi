@@ -1813,9 +1813,9 @@ func BuildEventReroute(id string, b EventReroute) HTTPRequest {
 	return HTTPRequest{Method: "POST", Path: "/v1/events/" + url.PathEscape(id) + "/reroute", Body: body}
 }
 
-// BuildConversationsListPath builds GET /v1/conversations?workspace=&channel=&cursor=&limit=&archived=.
-func BuildConversationsListPath(workspace, channel, operator, cursor string, limit int, archived bool) string {
-	kv := map[string]string{"workspace": workspace, "channel": channel, "operator": operator, "cursor": cursor}
+// BuildConversationsListPath builds GET /v1/conversations?workspace=&channel=&cursor=&q=&limit=&archived=.
+func BuildConversationsListPath(workspace, channel, operator, cursor, q string, limit int, archived bool) string {
+	kv := map[string]string{"workspace": workspace, "channel": channel, "operator": operator, "cursor": cursor, "q": q}
 	if archived {
 		kv["archived"] = "true"
 	}

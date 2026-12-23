@@ -12,6 +12,7 @@ List conversations.
 - `channel` (string, optional): filter by channel reference. The list leaves out app threads unless this is `app`.
 - `operator` (string, optional): filter by operator; empty is the assistant, an agent name is an agent.
 - `cursor` (string, optional): pagination cursor from a prior page.
+- `q` (string, optional): text to find, with no case, in the title or in a user or agent message.
 - `limit` (number, optional): page size.
 - `archived` (boolean, optional): list the archived conversations instead. The default list leaves them out.
 
