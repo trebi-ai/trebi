@@ -1692,6 +1692,17 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 					{"name": "nightly-sync", "step": "upload", "run_earlier": true},
 					{"name": "nightly-sync", "step": "upload", "inputs": map[string]any{"path": "/tmp/dump.sql"}},
 				}, jobStepTestAction),
+			"step_extract": act("POST /v1/jobs/{name}/steps/{id}/extract", Input{"name": "error-triage", "step": "triage", "to": "pick-worst-error"}, func(in Input) (request.HTTPRequest, error) {
+				v, err := in.reqStrs("name", "step", "to")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				name, ws, o, err := in.stepWrite()
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return request.BuildJobStepExtract(name, v[1], v[2], o.Note, o.IfMatch, ws), nil
+			}),
 			"pause":     act("POST /v1/jobs/{name}/pause", Input{"name": "nightly-sync"}, jobPauseAction(true)),
 			"unpause":   act("POST /v1/jobs/{name}/unpause", Input{"name": "nightly-sync"}, jobPauseAction(false)),
 			"archive":   act("POST /v1/jobs/{name}/archive", Input{"name": "nightly-sync"}, jobArchiveAction(true)),

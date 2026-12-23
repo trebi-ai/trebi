@@ -334,6 +334,19 @@ Give `from_run` or `run_earlier`, not both. When a value that the step reads has
 - `wait_ms` (number, optional): wait for the test to end, up to 60000 ms. The reply is then `{run, step, show: false}` with the run as it is after the wait.
 - `workspace` (string, optional): workspace id.
 
+### step_extract
+Move a Prompt step into a new job ("make it a job"). Give only a name. The new job is in the same agent as the source job, and it runs in the same folder, so its prompt reads the same files. It gets the prompt, the outputs, and the settings of the step. Each value that the prompt took from an earlier step, from an input of the job, or from the run becomes an input of the new job. The step becomes a Job step that calls the new job with those values. The step keeps its id, so the later steps do not change. The reply is `{job, path, hash, step, source_hash, inputs, outputs, warnings, change_id}`: `job` is the full name of the new job, `hash` is the hash of its file, `source_hash` is the new hash of the source job, `inputs` and `outputs` are the contract of the new job, and `warnings` is text for the person.
+
+Only a Prompt step can become a job: another step returns 409 `conflict`. A name that another job of the agent has returns 409 `conflict`. A prompt that uses a value that a called job cannot get (for example an event field) returns 400 `validation` with `details.refs`: give each value to the step as an input first. A later step that reads a field that the step does not give returns 400 `validation` with `details.issues`, and nothing is written. An agent run cannot copy a connection that sends directly: it gets 403 `forbidden`. Ask the person to do it.
+
+A write by an agent or the assistant makes a change record; the reply has `change_id`. Give a `note` that says why. Undo puts back the Prompt step. The new job stays as a job that no step calls.
+- `name` (string, required): job name.
+- `step` (string, required): the id of the Prompt step.
+- `to` (string, required): the short name of the new job. It has no slash and does not start with a dot.
+- `note` (string, optional): why the step became a job.
+- `if_match` (string, optional): current hash from `step_list` or `show`; a stale value returns 412.
+- `workspace` (string, optional): workspace id.
+
 ### pause
 Stop automatic scheduling of one job.
 - `name` (string, required): job name.
