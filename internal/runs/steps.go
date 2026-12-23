@@ -138,6 +138,7 @@ type StepsSummary struct {
 // runs.steps_json.
 type StepRunPlan struct {
 	Steps      job.Steps         `json:"steps"`
+	Inputs     job.Inputs        `json:"inputs,omitempty"` // the inputs block of the job; it types a run input
 	OnFail     job.OnFail        `json:"on_fail,omitempty"`
 	WorkingDir string            `json:"working_dir,omitempty"`
 	Env        map[string]string `json:"env,omitempty"` // secret references, never values
@@ -205,9 +206,12 @@ type stepMove struct {
 	End    EndReason
 	// Fault is the error of a step whose condition fails.
 	Fault string
+	// Scope holds the values that a run move reads.
+	Scope stepScope
 }
 
-// stepScope holds the values that an if: expression reads.
+// stepScope holds the values that an if: expression reads. Steps holds the
+// typed outputs of each step that ended, with its status and its exit.
 type stepScope struct {
 	Inputs  map[string]any
 	Steps   map[string]map[string]any
@@ -229,6 +233,8 @@ const (
 	stepTokenFile    = "token"
 	stepSpecSuffix   = ".json"
 	stepResultSuffix = ".result.json"
+	stepStdinSuffix  = ".in.json"
+	stepRawSuffix    = ".raw"
 )
 
 // Texts of a step row (D6: plain words).
@@ -360,14 +366,10 @@ func stepSecrets(st job.Step) []string {
 	return out
 }
 
-// stepSpecPath is the spec file of one try.
-func stepSpecPath(runID, stepID string, try int) string {
-	return filepath.Join(home.RunStepDir(runID), stepID+"."+strconv.Itoa(try)+stepSpecSuffix)
-}
-
-// stepResultPath is the result file of one try.
-func stepResultPath(runID, stepID string, try int) string {
-	return filepath.Join(home.RunStepDir(runID), stepID+"."+strconv.Itoa(try)+stepResultSuffix)
+// stepTryPath is a file of one try in the steps folder of its run: its spec,
+// its result, its input or its raw printed output.
+func stepTryPath(runID, stepID string, try int, suffix string) string {
+	return filepath.Join(home.RunStepDir(runID), stepID+"."+strconv.Itoa(try)+suffix)
 }
 
 // stepEndedEvent is the bus row of the end of a try.
@@ -444,7 +446,7 @@ func (s *Service) launchSteps(ctx context.Context, opts LaunchOpts) (*Run, strin
 
 // newStepRunPlan takes the snapshot of the steps of j for a launch with sp.
 func newStepRunPlan(j *job.Job, sp *StepPlan, wd string, env map[string]string) StepRunPlan {
-	p := StepRunPlan{Steps: j.Steps, OnFail: j.OnFail, WorkingDir: wd, Env: env}
+	p := StepRunPlan{Steps: j.Steps, Inputs: j.Inputs, OnFail: j.OnFail, WorkingDir: wd, Env: env}
 	if sp != nil {
 		p.StartAt, p.StopAfter, p.SeedRunID = sp.StartAt, sp.StopAfter, sp.SeedRunID
 	}
@@ -540,7 +542,7 @@ func (s *Service) recoverStepRun(ctx context.Context, run *Run) error {
 // when there is one, else as lost.
 func (s *Service) endLostTry(ctx context.Context, r *stepRun, row RunStep) {
 	st, _, _ := r.plan.Steps.Get(row.StepID)
-	res, found, err := stepexec.ReadResult(stepResultPath(row.RunID, row.StepID, row.Try))
+	res, found, err := stepexec.ReadResult(stepTryPath(row.RunID, row.StepID, row.Try, stepResultSuffix))
 	if err != nil || !found {
 		res = stepexec.Result{StartedAt: row.StartedAt}
 		r.endRow(ctx, st, row, res, StepEndLost)
@@ -649,20 +651,24 @@ func (r *stepRun) loop(ctx context.Context) {
 	}
 }
 
-// move reads the rows and decides the next move.
+// move reads the rows and decides the next move. The move holds the values
+// that its try reads.
 func (r *stepRun) move(ctx context.Context) (stepMove, error) {
 	rows, err := r.svc.RunSteps(ctx, r.run.ID)
 	if err != nil {
 		return stepMove{}, fmt.Errorf("read the steps of run %s: %w", r.run.ID, err)
 	}
-	return nextMove(r.plan, rows, r.scope(rows)), nil
+	sc := r.scope(rows)
+	m := nextMove(r.plan, rows, sc)
+	m.Scope = sc
+	return m, nil
 }
 
 // act does one move. It gives true when the run ended or ctx ended.
 func (r *stepRun) act(ctx context.Context, m stepMove) bool {
 	switch m.Kind {
 	case moveRun:
-		return r.runTry(ctx, m.Step, m.Index, m.Try)
+		return r.runTry(ctx, m.Step, m.Index, m.Try, m.Scope)
 	case moveWait:
 		return !r.wait(ctx, m.At)
 	case moveSkip:
@@ -683,10 +689,11 @@ func (r *stepRun) failRun(ctx context.Context, err error) {
 	_ = r.svc.Terminate(ctx, r.run.ID, StatusFailed, EndFailed, nil) // the reaper ends a run that stays open
 }
 
-// scope builds the values that an if: expression of the plan reads.
+// scope builds the values that an if: expression of the plan reads. The date
+// is in the local time of this machine.
 func (r *stepRun) scope(rows []RunStep) stepScope {
 	sc := stepScope{Inputs: map[string]any{}, Steps: map[string]map[string]any{}, Status: map[string]StepStatus{}, Now: time.Now(),
-		Run: map[string]string{"id": r.run.ID, "date": r.run.StartedAt.Format(time.DateOnly), "job": r.run.JobName}}
+		Run: map[string]string{"id": r.run.ID, "date": r.run.StartedAt.Local().Format(time.DateOnly), "job": r.run.JobName}}
 	for k, v := range r.run.Inputs {
 		sc.Inputs[k] = v
 	}
@@ -836,13 +843,13 @@ func (r *stepRun) skipStep(ctx context.Context, m stepMove) bool {
 
 // runTry runs one try of a step: it writes the spec, the row and the session,
 // then it waits for the end. stopped is true when ctx ended.
-func (r *stepRun) runTry(ctx context.Context, st job.Step, idx, try int) bool {
+func (r *stepRun) runTry(ctx context.Context, st job.Step, idx, try int, sc stepScope) bool {
 	now := time.Now().UTC()
 	row := RunStep{RunID: r.run.ID, StepID: st.ID, Try: try, Index: idx, Type: st.Type(), Status: StepRunning, StartedAt: now}
 	if st.Type() == job.StepPrompt || st.Type() == job.StepJob {
 		return r.spawnFail(ctx, row, stepNewerText, false)
 	}
-	spec, start, err := r.trySpec(ctx, st, try, now)
+	spec, start, err := r.trySpec(ctx, st, try, now, sc)
 	if err != nil {
 		return r.spawnFail(ctx, row, stepSpawnText+err.Error(), false)
 	}
@@ -857,6 +864,11 @@ func (r *stepRun) runTry(ctx context.Context, st job.Step, idx, try int) bool {
 		sess, err = visor.Start(ctx, host, start)
 	}
 	if err != nil {
+		// A script that ends at once can end its holder before the visor
+		// reaches it. The result file is there: the row ends from it.
+		if res, found, rerr := stepexec.ReadResult(spec.ResultPath); rerr == nil && found {
+			return r.endRow(ctx, st, row, res, "")
+		}
 		return r.spawnFail(ctx, row, stepSpawnText+err.Error(), true)
 	}
 	r.setCurrent(sess)
@@ -870,19 +882,23 @@ func (r *stepRun) runTry(ctx context.Context, st job.Step, idx, try int) bool {
 
 // trySpec writes the spec of one try and gives it with the start spec of its
 // visor session. The spec file holds no secret value.
-func (r *stepRun) trySpec(ctx context.Context, st job.Step, try int, now time.Time) (stepexec.Spec, agentvisor.StartSpec, error) {
+func (r *stepRun) trySpec(ctx context.Context, st job.Step, try int, now time.Time, sc stepScope) (stepexec.Spec, agentvisor.StartSpec, error) {
 	run := r.run
-	spec := r.paths(st.ID, try)
-	spec.RunID, spec.StepID, spec.Try, spec.Script, spec.Dir = run.ID, st.ID, try, st.Run, r.stepDir(st)
+	spec, extra, err := r.prepareTry(st, try, sc)
+	if err != nil {
+		return spec, agentvisor.StartSpec{}, err
+	}
+	spec.RunID, spec.StepID, spec.Try, spec.Dir = run.ID, st.ID, try, stepDir(st, r.plan.WorkingDir)
 	if d := st.TimeoutD(); d > 0 {
 		spec.Deadline = now.Add(d)
 	}
-	env, secret, err := r.tryEnv(ctx, st, try)
+	env, secret, err := r.tryEnv(ctx, st, try, extra)
 	if err != nil {
 		return spec, agentvisor.StartSpec{}, err
 	}
 	spec.SecretEnv = secret
-	if err := spec.Write(stepSpecPath(run.ID, st.ID, try)); err != nil {
+	specPath := stepTryPath(run.ID, st.ID, try, stepSpecSuffix)
+	if err := spec.Write(specPath); err != nil {
 		return spec, agentvisor.StartSpec{}, err
 	}
 	exe, err := os.Executable()
@@ -891,7 +907,7 @@ func (r *stepRun) trySpec(ctx context.Context, st job.Step, try int, now time.Ti
 	}
 	start := agentvisor.StartSpec{
 		Kind: agentvisor.KindPTY, Role: agentvisor.RoleScript, Title: run.JobName + " · " + stepLabel(st),
-		Command: []string{exe, "step-exec", stepSpecPath(run.ID, st.ID, try)}, WorkingDir: spec.Dir, Env: env,
+		Command: []string{exe, "step-exec", specPath}, WorkingDir: spec.Dir, Env: env,
 		Labels: map[string]string{
 			LabelRun: run.ID, LabelJob: run.JobID, LabelWorkspace: run.Workspace,
 			LabelStep: st.ID + "." + strconv.Itoa(try),
@@ -904,28 +920,31 @@ func (r *stepRun) trySpec(ctx context.Context, st job.Step, try int, now time.Ti
 func (r *stepRun) paths(stepID string, try int) stepexec.Spec {
 	return stepexec.Spec{
 		LogPath: home.RunStepLogPath(r.run.ID, stepID, try), OutPath: home.RunStepOutPath(r.run.ID, stepID, try),
-		ResultPath: stepResultPath(r.run.ID, stepID, try), LogCap: stepexec.DefaultLogCap,
+		ResultPath: stepTryPath(r.run.ID, stepID, try, stepResultSuffix), LogCap: stepexec.DefaultLogCap,
 	}
 }
 
-// stepDir is the working dir of a step: its cwd, else the dir of the plan.
-func (r *stepRun) stepDir(st job.Step) string {
+// stepDir is the working dir of a step: its cwd, else base, the dir of the
+// plan.
+func stepDir(st job.Step, base string) string {
 	switch {
 	case st.Cwd == "":
-		return r.plan.WorkingDir
+		return base
 	case filepath.IsAbs(st.Cwd):
 		return st.Cwd
 	}
-	return filepath.Join(r.plan.WorkingDir, st.Cwd)
+	return filepath.Join(base, st.Cwd)
 }
 
-// tryEnv builds the env of a try and expands its secret references. It also
+// tryEnv builds the env of a try and expands its secret references. extra
+// holds the secret references that the command of the step reads. It also
 // gives the env keys that hold a secret, by secret name.
-func (r *stepRun) tryEnv(ctx context.Context, st job.Step, try int) (map[string]string, map[string]string, error) {
+func (r *stepRun) tryEnv(ctx context.Context, st job.Step, try int, extra map[string]string) (map[string]string, map[string]string, error) {
 	merged := map[string]string{}
 	maps.Copy(merged, r.folder)
 	maps.Copy(merged, r.plan.Env)
 	maps.Copy(merged, st.Env)
+	maps.Copy(merged, extra)
 	secret := map[string]string{}
 	for k, v := range merged {
 		if name, ok := secrets.RefName(v); ok {
@@ -1047,6 +1066,12 @@ func (r *stepRun) endRow(ctx context.Context, st job.Step, row RunStep, res step
 	default:
 		row.Status, row.EndReason, row.Error = StepFailed, StepEndExit, stepExitText
 	}
+	switch {
+	case row.Status == StepOK:
+		row = r.readOutputs(ctx, st, row, res)
+	case forced == "" && st.OutputMode() != job.OutputNone:
+		_ = os.Remove(stepTryPath(row.RunID, row.StepID, row.Try, stepRawSuffix)) // no read uses the raw copy of a try that failed
+	}
 	if at, ok := retryAt(st, row, res, forced, end); ok {
 		row.RetryAt = &at
 	}
@@ -1089,7 +1114,7 @@ func (r *stepRun) killLeft(ctx context.Context) {
 		if row.Status != StepRunning {
 			continue
 		}
-		res, _, _ := stepexec.ReadResult(stepResultPath(row.RunID, row.StepID, row.Try))
+		res, _, _ := stepexec.ReadResult(stepTryPath(row.RunID, row.StepID, row.Try, stepResultSuffix))
 		r.endRow(ctx, r.stepOf(row), row, res, StepEndKill)
 	}
 }

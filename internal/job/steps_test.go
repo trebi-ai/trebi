@@ -2,6 +2,7 @@ package job_test
 
 import (
 	"encoding/json"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -296,6 +297,87 @@ func TestOutputsValidate(t *testing.T) {
 	two := job.FieldProblems{{Field: "a", Message: "must be a number"}, {Field: "b", Message: "is required and has no value"}}
 	if got, want := two.Error(), "outputs.a: must be a number\noutputs.b: is required and has no value"; got != want {
 		t.Fatalf("Error() = %q, want %q", got, want)
+	}
+}
+
+// TestStepStdin: the input of a step is one object with a value for each
+// entry of its inputs block, and it is nil when the step has no inputs.
+func TestStepStdin(t *testing.T) {
+	t.Parallel()
+	steps := map[string]map[string]any{"a": {"count": int64(3), "title": "hi"}}
+	integer := job.Inputs{{Name: "x", Type: job.InputInteger}}
+	cases := []struct {
+		name string
+		yaml string
+		v    job.StdinValues
+		want string // the input as JSON; empty is no input
+		err  error  // the error that err holds; a nil err wants no error unless bad is set
+		bad  bool   // some error
+		note string // the text that the error names
+	}{
+		{"no inputs", "- {id: a, run: echo}\n", job.StdinValues{}, "", nil, false, ""},
+		{"an integer output stays a number", "- {id: b, inputs: {n: steps.a.count}}\n", job.StdinValues{Steps: steps}, `{"n":3}`, nil, false, ""},
+		{"a string output", "- {id: b, inputs: {t: steps.a.title}}\n", job.StdinValues{Steps: steps}, `{"t":"hi"}`, nil, false, ""},
+		{"a declared integer input", "- {id: b, inputs: {n: inputs.x}}\n", job.StdinValues{Inputs: map[string]string{"x": "5"}, Declared: integer}, `{"n":5}`, nil, false, ""},
+		{"an input that the job does not declare", "- {id: b, inputs: {n: inputs.x}}\n", job.StdinValues{Inputs: map[string]string{"x": "5"}}, `{"n":"5"}`, nil, false, ""},
+		{"a value of the run", "- {id: b, inputs: {r: run.id}}\n", job.StdinValues{Run: map[string]string{"id": "r1"}}, `{"r":"r1"}`, nil, false, ""},
+		{"a literal keeps the type of the file", "- {id: b, inputs: {on: true, n: 3, f: 1.5, s: ok}}\n", job.StdinValues{}, `{"f":1.5,"n":3,"on":true,"s":"ok"}`, nil, false, ""},
+		{"a literal that reads as a reference", "- {id: b, inputs: {lit: {value: steps.a.count}}}\n", job.StdinValues{Steps: steps}, `{"lit":"steps.a.count"}`, nil, false, ""},
+		{"a literal with parts", "- {id: b, inputs: {s: 'n = {{ steps.a.count }} and {{ inputs.x }}', r: '{{ run.id }}'}}\n", job.StdinValues{Steps: steps, Inputs: map[string]string{"x": "y"}, Run: map[string]string{"id": "r1"}}, `{"r":"r1","s":"n = 3 and y"}`, nil, false, ""},
+		{"a value that no step gave", "- {id: b, inputs: {n: steps.a.nope}}\n", job.StdinValues{Steps: steps}, "", job.ErrStepValueMissing, true, "steps.a.nope"},
+		{"a step that has no values", "- {id: b, inputs: {n: steps.a.count}}\n", job.StdinValues{}, "", job.ErrStepValueMissing, true, "steps.a.count"},
+		{"a secret in a literal", "- {id: b, inputs: {s: '{{ secrets.tok }}'}}\n", job.StdinValues{}, "", nil, true, ""},
+		{"an input that is not a number", "- {id: b, inputs: {n: inputs.x}}\n", job.StdinValues{Inputs: map[string]string{"x": "abc"}, Declared: integer}, "", nil, true, ""},
+		{"an input over 1 MiB", "- {id: b, inputs: {s: inputs.x}}\n", job.StdinValues{Inputs: map[string]string{"x": strings.Repeat("a", job.MaxStepInput)}}, "", nil, true, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var list job.Steps
+			if err := yaml.Unmarshal([]byte(tc.yaml), &list); err != nil {
+				t.Fatal(err)
+			}
+			got, err := list[0].Stdin(tc.v)
+			switch {
+			case tc.bad:
+				if err == nil || (tc.err != nil && !errors.Is(err, tc.err)) || (tc.note != "" && !strings.Contains(err.Error(), tc.note)) {
+					t.Fatalf("err = %v, want one that holds %v and names %q", err, tc.err, tc.note)
+				}
+			case err != nil:
+				t.Fatal(err)
+			case tc.want == "" && got != nil, tc.want != "" && string(got) != tc.want:
+				t.Fatalf("input = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestStepOutputMode: a step gives no outputs, one object, or text that its
+// extract reads.
+func TestStepOutputMode(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		yaml string
+		want job.OutputMode
+	}{
+		{"no outputs", "- {id: a, run: echo}\n", job.OutputNone},
+		{"outputs", "- {id: a, run: echo, outputs: {size: {type: integer}}}\n", job.OutputJSON},
+		{"outputs and extract", "- {id: a, run: echo, extract: '({size: Number(stdout)})', outputs: {size: {type: integer}}}\n", job.OutputText},
+		{"a check step", "- {id: a, run: echo, match: 'true'}\n", job.OutputNone},
+		{"a prompt step", "- {id: a, prompt: hi}\n", job.OutputNone},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var list job.Steps
+			if err := yaml.Unmarshal([]byte(tc.yaml), &list); err != nil {
+				t.Fatal(err)
+			}
+			if got := list[0].OutputMode(); got != tc.want {
+				t.Fatalf("OutputMode() = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

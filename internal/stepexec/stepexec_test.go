@@ -103,6 +103,62 @@ func TestSpecRunCap(t *testing.T) {
 	}
 }
 
+// TestSpecRunStdinClosed: with no StdinPath the script reads the null
+// device, so a script that reads its input ends at once.
+func TestSpecRunStdinClosed(t *testing.T) {
+	t.Parallel()
+	s := testSpec(t.TempDir(), "cat")
+	if res := s.Run(context.Background()); res.Exit != 0 || res.SpawnError != "" || res.OutBytes != 0 {
+		t.Fatalf("cat with a closed input: %+v, want exit 0 and no output", res)
+	}
+}
+
+// TestSpecRunStdinFile: with a StdinPath the script reads that file, and a
+// file that is not there is a spawn error.
+func TestSpecRunStdinFile(t *testing.T) {
+	t.Parallel()
+	s := testSpec(t.TempDir(), "cat")
+	s.StdinPath = filepath.Join(s.Dir, "in.json")
+	if err := os.WriteFile(s.StdinPath, []byte(`{"n":3}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if res := s.Run(context.Background()); res.Exit != 0 || res.SpawnError != "" {
+		t.Fatalf("cat with an input file: %+v", res)
+	}
+	assertFile(t, s.OutPath, `{"n":3}`+"\n")
+	s.StdinPath = filepath.Join(s.Dir, "missing")
+	if res := s.Run(context.Background()); res.SpawnError == "" || res.Exit >= 0 {
+		t.Fatalf("an input file that is not there: %+v, want a spawn error", res)
+	}
+}
+
+// TestSpecRunParseCopy: ParsePath holds the raw stdout, with no redaction,
+// and OutPath holds the redacted copy. ParseCap cuts the raw copy and sets
+// ParseOver.
+func TestSpecRunParseCopy(t *testing.T) {
+	const value = "secret-value-12345"
+	t.Setenv("TOKEN", value)
+	s := testSpec(t.TempDir(), `echo "$TOKEN"; echo err >&2`)
+	s.SecretEnv = map[string]string{"TOKEN": "db-pass"}
+	s.ParsePath = filepath.Join(s.Dir, "try.raw")
+	res := s.Run(context.Background())
+	if res.Exit != 0 || res.SpawnError != "" || res.ParseOver || res.ParseBytes != int64(len(value)+1) {
+		t.Fatalf("result %+v, want exit 0 and %d parsed bytes", res, len(value)+1)
+	}
+	assertFile(t, s.ParsePath, value+"\n")
+	assertFile(t, s.OutPath, redact.Marker("db-pass")+"\n")
+	assertFile(t, s.LogPath, "err\n")
+
+	s = testSpec(t.TempDir(), "printf 'abcdef\\n'")
+	s.ParsePath, s.ParseCap = filepath.Join(s.Dir, "try.raw"), 3
+	res = s.Run(context.Background())
+	if res.Exit != 0 || !res.ParseOver || res.ParseBytes != 7 || res.OutTruncated {
+		t.Fatalf("result over the cap: %+v, want ParseOver with 7 bytes", res)
+	}
+	assertFile(t, s.ParsePath, "abc")
+	assertFile(t, s.OutPath, "abcdef\n")
+}
+
 // TestMainArgs proves that Main runs the spec of the shim args and reports
 // the other arg lists as not its own.
 func TestMainArgs(t *testing.T) {

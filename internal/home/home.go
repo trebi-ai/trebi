@@ -170,8 +170,8 @@ func RunStepOutPath(runID, stepID string, try int) string {
 	return filepath.Join(RunLogDir(runID), stepID+"."+strconv.Itoa(try)+".out")
 }
 
-// RunStepDir holds the spec, the result and the token files of the tries of
-// the steps of one run.
+// RunStepDir holds the spec, the result, the input and the raw printed output
+// of each try of the steps of one run, and the token file.
 func RunStepDir(runID string) string { return filepath.Join(RunDir(runID), "steps") }
 
 // RequestsDir holds the report snapshots of requests, one folder per id.
