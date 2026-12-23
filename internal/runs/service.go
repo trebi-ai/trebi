@@ -1502,7 +1502,7 @@ func (s *Service) Timeline(ctx context.Context, id string) (*Timeline, error) {
 	rows.Close()
 
 	erows, err := s.st.DB().QueryContext(ctx, `
-		SELECT at, kind, COALESCE(source,''), detail_json FROM run_events WHERE run_id=? ORDER BY at, id`, id)
+		SELECT at, kind, COALESCE(source,''), detail_json FROM run_events WHERE run_id=? ORDER BY id`, id)
 	if err != nil {
 		return nil, err
 	}
