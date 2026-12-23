@@ -49,8 +49,8 @@ user links it in the UI. The full scheme is
 `../docs/plans/2026-09-18-release-versioning.md` plus
 `../docs/plans/2026-09-19-open-core-build.md`.
 
-`.github/workflows/check.yml` is the gate: test, lint, and the fixture-backed
-`-tags ui` build. It runs on PRs and on branch pushes. On `main` it runs
+`.github/workflows/check.yml` is the gate: test, lint, and side checks such as
+the fixture-backed `-tags ui` build. It runs on PRs and on branch pushes. On `main` it runs
 inside `.github/workflows/dispatch.yml`, which then tells `trebi-pro` to
 release that commit. `trebi-pro` builds that exact commit and tags it here
 after its builds pass.
