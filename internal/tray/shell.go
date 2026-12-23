@@ -50,15 +50,16 @@ func (s Shell) OpenURL(base, path string) string {
 }
 
 // Open starts the shell, or sends the URL to the running shell.
-func (s Shell) Open(base, path string) error {
-	if s.app == "" {
-		return fmt.Errorf("no window shell in this build")
-	}
-	if out, err := exec.Command("open", "-a", s.app, s.OpenURL(base, path)).CombinedOutput(); err != nil {
-		return fmt.Errorf("open shell: %s: %w", out, err)
-	}
-	return nil
-}
+func (s Shell) Open(base, path string) error { return s.open(s.OpenURL(base, path)) }
+
+// ChooseURL returns the private URL that tells the shell to ask how to use Trebi here.
+func (s Shell) ChooseURL() string { return ShellScheme + "://choose" }
+
+// Choose shows the question of the first start.
+func (s Shell) Choose() error { return s.open(s.ChooseURL()) }
+
+// Activate starts the shell, or brings the running shell to the front.
+func (s Shell) Activate() error { return s.open() }
 
 // StartStep is a step that the start page of the shell shows.
 type StartStep string
@@ -75,11 +76,13 @@ func (s Shell) ProgressURL(step StartStep) string {
 }
 
 // Progress tells the running shell which start step is active.
-func (s Shell) Progress(step StartStep) error {
+func (s Shell) Progress(step StartStep) error { return s.open(s.ProgressURL(step)) }
+
+func (s Shell) open(link ...string) error {
 	if s.app == "" {
 		return fmt.Errorf("no window shell in this build")
 	}
-	if out, err := exec.Command("open", "-a", s.app, s.ProgressURL(step)).CombinedOutput(); err != nil {
+	if out, err := exec.Command("open", append([]string{"-a", s.app}, link...)...).CombinedOutput(); err != nil {
 		return fmt.Errorf("open shell: %s: %w", out, err)
 	}
 	return nil

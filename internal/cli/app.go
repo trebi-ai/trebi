@@ -4,6 +4,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -17,6 +18,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/api"
 	"github.com/trebi-ai/trebi/internal/apps"
 	"github.com/trebi-ai/trebi/internal/config"
+	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/platform"
 	"github.com/trebi-ai/trebi/internal/tray"
 	"github.com/urfave/cli/v3"
@@ -459,7 +461,8 @@ func readFileOrStdin(path string) (string, error) {
 // runRoot runs when no command is given. Opened as Trebi.app, it installs
 // the service when needed and starts it with the tray. After a new install,
 // the window shows the start page and then the steps. It opens the window
-// when the tray already runs. Otherwise it shows help.
+// when the tray already runs. A new Mac with a window shell asks first how to
+// use Trebi. Otherwise it shows help.
 func runRoot(ctx context.Context, c *cli.Command) error {
 	if c.NArg() > 0 {
 		return fmt.Errorf("unknown command %q; run: trebi --help", c.Args().First())
@@ -468,8 +471,7 @@ func runRoot(ctx context.Context, c *cli.Command) error {
 	if err != nil || platform.AppBundle(exe) == "" {
 		return cli.ShowAppHelp(c)
 	}
-	state := appStateFor(c)
-	return appStart{exe: exe, svc: state.platform, shell: tray.NewShell(exe), url: tray.DaemonURL, log: state.log}.run()
+	return newAppStart(exe, appStateFor(c)).run()
 }
 
 type appService interface {
@@ -478,38 +480,102 @@ type appService interface {
 	Install(platform.InstallOpts) error
 	RefreshPath() (bool, error)
 	Start() error
+	Uninstall() error
 }
 
 type appShell interface {
 	Available() bool
 	Open(base, path string) error
 	Progress(tray.StartStep) error
+	Choose() error
+	Activate() error
 }
 
-// appStart is the start of Trebi.app: install, start, and show the window.
+// appStart is the start of Trebi.app: ask, install, start, and show the window.
 type appStart struct {
-	exe   string
-	svc   appService
-	shell appShell
-	url   func() string // the daemon URL
-	log   *slog.Logger
+	exe     string
+	svc     appService
+	shell   appShell
+	url     func() string // the daemon URL
+	appOnly func() bool   // the person chose "Only the app"
+	hasData func() bool   // this Mac ran Trebi before
+	log     *slog.Logger
+}
+
+func newAppStart(exe string, state *appState) appStart {
+	return appStart{
+		exe: exe, svc: state.platform, shell: tray.NewShell(exe), url: tray.DaemonURL, log: state.log,
+		appOnly: func() bool {
+			_, err := os.Stat(home.AppOnlyPath())
+			return err == nil
+		},
+		// An unreadable database counts as data: such a Mac gets no question.
+		hasData: func() bool {
+			_, err := os.Stat(home.DBPath())
+			return !errors.Is(err, os.ErrNotExist)
+		},
+	}
 }
 
 func (a appStart) run() error {
-	fresh := !a.svc.Installed()
-	running := a.svc.TrayRunning()
-	if !fresh {
-		if _, err := a.svc.RefreshPath(); err != nil {
-			a.log.Warn("app start: refresh the service path failed", "err", err)
+	if !a.svc.Installed() {
+		// A build with no window shell cannot ask, so it installs.
+		if a.shell.Available() {
+			if a.appOnly() {
+				return a.shell.Activate()
+			}
+			if !a.hasData() {
+				return a.shell.Choose()
+			}
 		}
-		if err := a.svc.Start(); err != nil {
+		return a.install()
+	}
+	running := a.svc.TrayRunning()
+	if _, err := a.svc.RefreshPath(); err != nil {
+		a.log.Warn("app start: refresh the service path failed", "err", err)
+	}
+	if err := a.svc.Start(); err != nil {
+		return err
+	}
+	if !running || !a.shell.Available() {
+		return nil
+	}
+	return a.shell.Open(a.url(), "/")
+}
+
+// mode does the choice of the person: "server" runs Trebi on this Mac, "app"
+// installs nothing.
+func (a appStart) mode(choice string) error {
+	switch choice {
+	case "app":
+		if a.svc.Installed() {
+			return errors.New("this Mac already runs Trebi")
+		}
+		if err := os.MkdirAll(home.Base(), 0o755); err != nil {
 			return err
 		}
-		if !running || !a.shell.Available() {
-			return nil
+		return os.WriteFile(home.AppOnlyPath(), nil, 0o644)
+	case "server":
+		if err := os.Remove(home.AppOnlyPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
 		}
-		return a.shell.Open(a.url(), "/")
+		if a.svc.Installed() {
+			if err := a.svc.Start(); err != nil {
+				return err
+			}
+			return a.shell.Open(a.url(), "/")
+		}
+		err := a.install()
+		// A half install would block the choice "app".
+		if err != nil && a.svc.Installed() {
+			err = errors.Join(err, a.svc.Uninstall())
+		}
+		return err
 	}
+	return fmt.Errorf("unknown mode %q; use server or app", choice)
+}
+
+func (a appStart) install() error {
 	// The start page opens first and names each step. The window is
 	// optional, so a shell error never stops the install.
 	show := a.shell.Available()

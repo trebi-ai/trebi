@@ -315,6 +315,21 @@ func (u *Updater) ApplyWhenIdle(ctx context.Context, st Staged) error {
 	return u.swap(context.WithoutCancel(ctx), st)
 }
 
+// Replace puts the staged bundle in place for a copy with no daemon. A failed
+// move keeps the old bundle.
+func (u *Updater) Replace(st Staged) error {
+	defer u.busy.Store(false)
+	defer os.RemoveAll(st.Dir)
+	old, err := u.exchange(st)
+	if err != nil {
+		return err
+	}
+	if err := os.RemoveAll(old); err != nil {
+		u.log.Warn("remove old app failed", "error", err)
+	}
+	return nil
+}
+
 // drainWhenIdle polls until no run is active, then drains. A run can start
 // between the poll and the drain, so it counts again after the drain.
 func (u *Updater) drainWhenIdle(ctx context.Context) error {
@@ -339,20 +354,12 @@ func (u *Updater) drainWhenIdle(ctx context.Context) error {
 }
 
 func (u *Updater) swap(ctx context.Context, st Staged) error {
-	old := u.bundle + ".old"
-	_ = os.RemoveAll(old)
 	if err := u.agents.Stop(); err != nil {
 		return u.resumeAfter(ctx, fmt.Errorf("stop daemon: %w", err))
 	}
-	if err := os.Rename(u.bundle, old); err != nil {
-		return u.resumeAfter(ctx, fmt.Errorf("move old app: %w", err))
-	}
-	if err := os.Rename(st.App, u.bundle); err != nil {
-		cause := fmt.Errorf("move new app: %w", err)
-		if rerr := os.Rename(old, u.bundle); rerr != nil {
-			cause = errors.Join(cause, fmt.Errorf("restore old app: %w", rerr))
-		}
-		return u.resumeAfter(ctx, cause)
+	old, err := u.exchange(st)
+	if err != nil {
+		return u.resumeAfter(ctx, err)
 	}
 	if err := u.agents.StartDaemon(); err != nil {
 		return u.rollback(ctx, old, fmt.Errorf("start daemon: %w", err))
@@ -371,6 +378,24 @@ func (u *Updater) swap(ctx context.Context, st Staged) error {
 		errs = append(errs, fmt.Errorf("restart tray: %w", err))
 	}
 	return errors.Join(errs...)
+}
+
+// exchange moves the installed bundle aside and the staged bundle into its
+// place. It returns the path of the old bundle.
+func (u *Updater) exchange(st Staged) (string, error) {
+	old := u.bundle + ".old"
+	_ = os.RemoveAll(old)
+	if err := os.Rename(u.bundle, old); err != nil {
+		return "", fmt.Errorf("move old app: %w", err)
+	}
+	if err := os.Rename(st.App, u.bundle); err != nil {
+		cause := fmt.Errorf("move new app: %w", err)
+		if rerr := os.Rename(old, u.bundle); rerr != nil {
+			cause = errors.Join(cause, fmt.Errorf("restore old app: %w", rerr))
+		}
+		return "", cause
+	}
+	return old, nil
 }
 
 // rollback puts the old bundle back and starts the old daemon.

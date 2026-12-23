@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -122,6 +123,19 @@ func TestServiceCommandRegistration(t *testing.T) {
 		if !found {
 			t.Fatalf("logs missing flag %s", name)
 		}
+	}
+}
+
+func TestServiceAppUpdateNeedsMarker(t *testing.T) {
+	home.SetBase(t.TempDir())
+	t.Cleanup(func() { home.SetBase("") })
+	var out bytes.Buffer
+	app := NewApp(Options{})
+	app.Writer = &out
+	// The check of the marker comes before any request for a release.
+	err := app.Run(t.Context(), []string{"trebi", "service", "app-update"})
+	if !errors.Is(err, os.ErrNotExist) || out.Len() != 0 {
+		t.Fatalf("err %v, stdout %q", err, out.String())
 	}
 }
 
