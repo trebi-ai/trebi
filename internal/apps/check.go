@@ -90,6 +90,8 @@ type checkCommand struct {
 	args []string
 	// compare is the bundle file that the output file of the command must equal, or empty.
 	compare string
+	// out is the flag of the output file of a command with compare. A flag that ends with = takes the path in the same argument.
+	out string
 }
 
 // checkBundle is the bundle of one check: its folder, its files, the name of the app, and its manifest.
@@ -229,7 +231,7 @@ func NewChecker(tc Toolchains, probe healthProber, o CheckOptions) *Checker {
 	}
 }
 
-// Check runs the check of the bundle in dir. name is the name of the app. The steps run in the order of the plan of the runtime and stop at the first failure. A bundle with no tool, no service, and no pyproject.toml passes, and each step is skip; with a render step, its bundle step and its render step run. A check waits for a free slot of Parallel within Timeout. Errors: *CheckError (a step failed or timed out), the end of the context of the caller (or no free slot within Timeout), artifacts.ErrNoUV, artifacts.ErrNoDeno.
+// Check runs the check of the bundle in dir. name is the name of the app. The steps run in the order of the plan of the runtime and stop at the first failure. A bundle with no tool, no service, and no pyproject.toml passes, and each step is skip; with a render step, its bundle step and its render step run. A check waits for a free slot of Parallel within Timeout. Errors: *CheckError (a step failed or timed out), the end of the context of the caller (or no free slot within Timeout), artifacts.ErrNoUV, artifacts.ErrNoDeno, artifacts.ErrNoBun.
 func (c *Checker) Check(ctx context.Context, dir, name string, m Manifest, o CheckRun) (CheckReport, error) {
 	start := c.opts.Now()
 	report := CheckReport{Passed: true}
@@ -338,8 +340,11 @@ func (c *Checker) CheckSave(ctx context.Context, dir, name string, m Manifest, k
 
 // planner is the toolchain of m for its plan only. A plan reads no field of its toolchain.
 func (m Manifest) planner() toolchain {
-	if m.RuntimeKind() == RuntimeDeno {
+	switch m.RuntimeKind() {
+	case RuntimeDeno:
 		return (*Deno)(nil)
+	case RuntimeBun:
+		return (*Bun)(nil)
 	}
 	return (*UV)(nil)
 }
@@ -358,8 +363,8 @@ func (m Manifest) codeKey(name string, sums map[string]string) string {
 	}
 	h := sha256.New()
 	h.Write([]byte("code/1\x00" + name))
-	// The check of Deno reads each page file, so each one is in the key.
-	python := m.RuntimeKind() != RuntimeDeno
+	// The check of Deno and of Bun reads each page file, so each one is in the key.
+	python := m.RuntimeKind() != RuntimeDeno && m.RuntimeKind() != RuntimeBun
 	for _, p := range slices.Sorted(maps.Keys(sums)) {
 		if python && strings.HasPrefix(p, root) && !strings.HasSuffix(p, ".py") &&
 			!strings.HasSuffix(p, ".pyi") && !strings.HasSuffix(p, ".ipynb") {
@@ -375,8 +380,11 @@ func (c *Checker) bundleStep(fsys fs.FS, name string, m Manifest) CheckResult {
 	start := c.opts.Now()
 	r := c.result(StepBundle, start)
 	rules := []func(fs.FS, string, Manifest) []string{skillLines, testLines, migrationLines, dependencyLines, moduleLines, warningLines, runtimePackageLines, colorLines}
-	if m.RuntimeKind() == RuntimeDeno {
+	switch m.RuntimeKind() {
+	case RuntimeDeno:
 		rules = []func(fs.FS, string, Manifest) []string{skillLines, testLines, migrationLines, dependencyLines, moduleLines, denoConfigLines, denoReferenceLines, runtimePackageLines, colorLines}
+	case RuntimeBun: // CheckBundle holds the rules of the config, because they run before the install
+		rules = []func(fs.FS, string, Manifest) []string{skillLines, testLines, migrationLines, dependencyLines, moduleLines, runtimePackageLines, colorLines}
 	}
 	var lines []string
 	for _, rule := range rules {
@@ -567,7 +575,12 @@ func (c *Checker) commandStep(ctx context.Context, tc toolchain, b checkBundle, 
 		}
 		defer func() { _ = os.RemoveAll(tmp) }() // a temporary folder
 		built = filepath.Join(tmp, path.Base(cmd.compare))
-		args = append(slices.Clone(args), "-o", built)
+		args = slices.Clone(args)
+		if strings.HasSuffix(cmd.out, "=") {
+			args = append(args, cmd.out+built)
+		} else {
+			args = append(args, cmd.out, built)
+		}
 	}
 	run, err := tc.Command(b.dir, c.env(b.m.python()), args...)
 	if err != nil {
@@ -936,7 +949,7 @@ func testLines(fsys fs.FS, _ string, m Manifest) []string {
 		return nil // the render step checks a bundle with no code
 	}
 	glob := testsGlob
-	if m.RuntimeKind() == RuntimeDeno {
+	if kind := m.RuntimeKind(); kind == RuntimeDeno || kind == RuntimeBun {
 		glob = denoTests
 	}
 	tests, err := fs.Glob(fsys, glob)
@@ -987,11 +1000,15 @@ func migrationLines(fsys fs.FS, _ string, m Manifest) []string {
 }
 
 // dependencyLines refuses the dependency files that the runtime does not read. For Deno, denoBundleLines refuses package.json.
+// Bun reads package.json and bun.lock only.
 func dependencyLines(fsys fs.FS, _ string, m Manifest) []string {
-	deno := m.RuntimeKind() == RuntimeDeno
 	holds := projectFile + " and uv.lock hold"
-	if deno {
-		holds = denoConfig + " holds"
+	var others []string // the files of another runtime
+	switch m.RuntimeKind() {
+	case RuntimeDeno:
+		holds, others = denoConfig+" holds", []string{projectFile, "uv.lock"}
+	case RuntimeBun:
+		holds, others = bunConfig+" and "+bunLockFile+" hold", []string{denoConfig, denoLock, projectFile, "uv.lock", "package-lock.json", "yarn.lock", "pnpm-lock.yaml"}
 	}
 	entries, err := fs.ReadDir(fsys, ".")
 	if err != nil {
@@ -999,8 +1016,7 @@ func dependencyLines(fsys fs.FS, _ string, m Manifest) []string {
 	}
 	var lines []string
 	for _, e := range entries {
-		python := deno && (e.Name() == projectFile || e.Name() == "uv.lock")
-		if e.IsDir() || !python && !otherDependency(e.Name()) {
+		if e.IsDir() || !slices.Contains(others, e.Name()) && !otherDependency(e.Name()) {
 			continue
 		}
 		lines = append(lines, e.Name()+": is not admitted; "+holds+" each dependency of an app")
@@ -1017,7 +1033,7 @@ func otherDependency(name string) bool {
 // moduleLines refuses a module of src with a name that says nothing: utils or helpers.
 func moduleLines(fsys fs.FS, _ string, m Manifest) []string {
 	ext := ".py"
-	if m.RuntimeKind() == RuntimeDeno {
+	if kind := m.RuntimeKind(); kind == RuntimeDeno || kind == RuntimeBun {
 		ext = ".ts"
 	}
 	var lines []string

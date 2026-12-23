@@ -1610,18 +1610,29 @@ func TestSupervisorStartsDeno(t *testing.T) {
 	}
 }
 
-// TestSupervisorNoDeno proves that a start with no Deno crashes with no_deno and downloads nothing.
+// TestSupervisorNoDeno proves that a start with no Deno or no Bun crashes with its reason and downloads nothing.
 func TestSupervisorNoDeno(t *testing.T) {
-	r, f, id := newDenoRig(t)
-	f.gone.Store(true)
-	if _, _, err := r.sup.Acquire(r.ctx, id); err == nil {
-		t.Fatal("the service started with no Deno")
-	}
-	if st := r.waitState(t, id, StateCrashed); st.Reason != ReasonNoDeno {
-		t.Fatalf("the state: %+v", st)
-	}
-	if n := f.downloads.Load(); n != 0 || len(f.calls(t, "run")) != 0 {
-		t.Fatalf("a start with no Deno asked for %d downloads", n)
+	for _, tc := range []struct {
+		name   string
+		rig    func(*testing.T) (*supRig, *fakeDeno, string)
+		reason Reason
+	}{
+		{"no Deno", newDenoRig, ReasonNoDeno},
+		{"no Bun", newBunRig, ReasonNoBun},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, f, id := tc.rig(t)
+			f.gone.Store(true)
+			if _, _, err := r.sup.Acquire(r.ctx, id); err == nil {
+				t.Fatal("the service started with no runtime")
+			}
+			if st := r.waitState(t, id, StateCrashed); st.Reason != tc.reason {
+				t.Fatalf("the state: %+v", st)
+			}
+			if n := f.downloads.Load(); n != 0 || len(f.calls(t, "run")) != 0 {
+				t.Fatalf("a start with no runtime asked for %d downloads", n)
+			}
+		})
 	}
 }
 
@@ -1801,6 +1812,26 @@ func newDenoRig(t *testing.T) (*supRig, *fakeDeno, string) {
 	d := NewDeno(f, home.DenoDir())
 	r.apps.tc.Deno, r.sup.tc.Deno = d, d
 	v, err := saveApp(r.appServices, "ws1", "run-1", shopName, shopDenoFiles(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r, f, v.ArtifactID
+}
+
+// newBunRig is newDenoRig on Bun.
+func newBunRig(t *testing.T) (*supRig, *fakeDeno, string) {
+	t.Helper()
+	r := newSupRig(t, testSupOptions(), true)
+	f := newFakeBun(t)
+	f.serve(t)
+	b := NewBun(f, home.BunDir())
+	r.apps.tc.Bun, r.sup.tc.Bun = b, b
+	files := shopDenoFiles(t)
+	delete(files, "deno.json")
+	delete(files, "deno.lock")
+	files["package.json"], files["bun.lock"] = "{}\n", `{"packages":{}}`
+	files["trebi.json"] = strings.Replace(files["trebi.json"], `"deno"`, `"bun"`, 1)
+	v, err := saveApp(r.appServices, "ws1", "run-1", shopName, files)
 	if err != nil {
 		t.Fatal(err)
 	}

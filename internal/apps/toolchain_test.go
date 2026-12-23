@@ -10,7 +10,8 @@ import (
 func TestToolchainsFor(t *testing.T) {
 	t.Parallel()
 	uv, deno := Manifest{Runtime: Runtime{UV: &UVRuntime{}}}, Manifest{Runtime: Runtime{Deno: &DenoRuntime{}}}
-	all := Toolchains{UV: NewUV("", "", ""), Deno: NewDeno(nil, "")}
+	bun := Manifest{Runtime: Runtime{Bun: &BunRuntime{}}}
+	all := Toolchains{UV: NewUV("", "", ""), Deno: NewDeno(nil, ""), Bun: NewBun(nil, "")}
 	for _, tc := range []struct {
 		t    Toolchains
 		m    Manifest
@@ -19,8 +20,10 @@ func TestToolchainsFor(t *testing.T) {
 	}{
 		{all, uv, "uv", nil},
 		{all, deno, "deno", nil},
+		{all, bun, "bun", nil},
 		{Toolchains{}, uv, "", artifacts.ErrNoUV},
 		{Toolchains{}, deno, "", artifacts.ErrNoDeno},
+		{Toolchains{}, bun, "", artifacts.ErrNoBun},
 		{all, Manifest{}, "", errNoRuntime},
 	} {
 		got, err := tc.t.For(tc.m)
