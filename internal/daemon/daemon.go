@@ -374,6 +374,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	ws.Templates().WithSources(templates.Sources{GitHub: gh, Connections: connector, Connectors: catalog, Secrets: sec, Catalog: catalog})
 	aud := audience.New(st, ws, connector.IDOf)
 	conv.WithAudience(aud)
+	conv.BindOwner(config.OwnerName)
 	connector.WithAudience(aud)
 	r.WithViewers(conv, aud)
 	r.WithActions(connector).WithSkills(sk).WithTemplates(ws)

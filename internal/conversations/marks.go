@@ -3,7 +3,6 @@ package conversations
 import (
 	"context"
 	"database/sql"
-	"encoding/base64"
 	"fmt"
 	"slices"
 	"strings"
@@ -141,17 +140,11 @@ func (s *Service) Recipients(ctx context.Context, id string) ([]string, error) {
 	if err := rows.Err(); err != nil || len(out) == 0 {
 		return nil, err
 	}
-	if rest, ok := strings.CutPrefix(key, "person:"); ok {
-		encoded, _, _ := strings.Cut(rest, ":")
-		starter, err := base64.RawURLEncoding.DecodeString(encoded)
-		if err != nil {
-			return nil, err
-		}
-		others = append(others, string(starter))
-	}
+	starter, _ := KeyPerson(key)
+	others = append(others, starter)
 	for _, name := range others {
 		if name == "" {
-			continue // this machine
+			continue // no person, or this machine
 		}
 		p, found, err := s.ws.Person(ctx, workspace, name)
 		if err != nil {

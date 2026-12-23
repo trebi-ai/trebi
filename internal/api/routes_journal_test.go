@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/trebi-ai/trebi/internal/audience"
+	"github.com/trebi-ai/trebi/internal/conversations"
 	"github.com/trebi-ai/trebi/internal/journal"
 )
 
@@ -252,4 +253,32 @@ func hitIDs(m map[string]any) []string {
 		out = append(out, id)
 	}
 	return out
+}
+
+// TestRecallFromPersonChat: a run on the chat that a member started in the app
+// finds the own channel talk of the member, and not a record of the admins.
+func TestRecallFromPersonChat(t *testing.T) {
+	a := newAudienceFixture(t)
+	execAll(t, a.e.st,
+		`INSERT INTO conversations (id, workspace_id, key, created_at, updated_at) VALUES
+			('cown', '`+a.ws+`', '`+conversations.PersonKeyPrefix("Emma")+`1', 't', 't')`,
+		`INSERT INTO audiences (id, instance, room, members, created_at) VALUES ('aud_adm', 'ui', 'cfdm', 'admins', 't')`,
+		`UPDATE runs SET conversation_id = 'cown', viewer_id = '' WHERE id = 'run-emma'`)
+	jr := journal.New(a.e.st)
+	asker := indexedJobID(t, a.e.st, a.ws, "asker")
+	add := func(e journal.Entry) string {
+		t.Helper()
+		e.WorkspaceID, e.OwnerID, e.Kind, e.Dir = a.ws, asker, journal.KindMessage, journal.DirIn
+		id, err := jr.Append(t.Context(), e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	own := add(journal.Entry{ConversationID: "cdm", Place: audience.Place{Instance: a.inst, Room: "22@lid"}, Text: "pharmacy order"})
+	add(journal.Entry{ConversationID: "cfdm", Place: audience.UIPlace("cfdm"), AudienceID: "aud_adm", Text: "pharmacy budget"})
+	code, m := doScoped(t, http.MethodGet, a.e.base+"/v1/journal?q=pharmacy", a.emma, nil)
+	if got := hitIDs(m); code != http.StatusOK || !slices.Equal(got, []string{own}) {
+		t.Fatalf("recall %d %v", code, m)
+	}
 }

@@ -318,7 +318,7 @@ func (s *Server) personView(ctx context.Context, person string) (*personView, er
 	}
 	v.own = []string{conversations.PersonKeyPrefix(person)}
 	// The phone of the owner also holds the chats of the compact app on this machine.
-	if v.machineAdmin() && strings.EqualFold(person, ownerName()) {
+	if v.machineAdmin() && strings.EqualFold(person, config.OwnerName()) {
 		v.own = append(v.own, conversations.PersonKeyPrefix(""))
 	}
 	return v, nil
@@ -368,15 +368,6 @@ func isCompact(r *http.Request) bool {
 	return r.Header.Get("X-Trebi-Client") == "compact" && onThisMachine(r)
 }
 
-// ownerName is user.name of the config, or "".
-func ownerName() string {
-	c, err := config.Load()
-	if err != nil || c == nil {
-		return ""
-	}
-	return strings.TrimSpace(c.User.Name)
-}
-
 // chatReach is the thread filter of the caller: that of the person of a phone,
 // or of the owner for the compact app on this machine. Nil keeps all. It
 // writes 500 on an error.
@@ -391,7 +382,7 @@ func (s *Server) chatReach(w http.ResponseWriter, r *http.Request) (*conversatio
 	if !isCompact(r) {
 		return nil, true
 	}
-	owner := ownerName()
+	owner := config.OwnerName()
 	reach := &conversations.Reach{Person: owner, KeyPrefixes: []string{conversations.PersonKeyPrefix("")}}
 	all, err := s.ws.List(r.Context())
 	if err == nil && owner != "" {

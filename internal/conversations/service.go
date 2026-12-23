@@ -199,6 +199,18 @@ func PersonKeyPrefix(person string) string {
 	return "person:" + base64.RawURLEncoding.EncodeToString([]byte(strings.ToLower(person))) + ":"
 }
 
+// KeyPerson gives the lower case person of the key of a thread that a person
+// started. An empty name with ok is the compact app on this machine.
+func KeyPerson(key string) (name string, ok bool) {
+	rest, ok := strings.CutPrefix(key, "person:")
+	if !ok {
+		return "", false
+	}
+	encoded, _, ok := strings.Cut(rest, ":")
+	raw, err := base64.RawURLEncoding.DecodeString(encoded)
+	return string(raw), ok && err == nil
+}
+
 // Allows reports whether the reach holds c.
 func (r *Reach) Allows(c *Conversation) bool {
 	if !slices.Contains(r.Listed, c.Workspace) {
@@ -352,6 +364,7 @@ type Service struct {
 	handlers  ChatHandlers
 	aud       *audience.Service
 	jr        *journal.Service
+	owner     func() string
 }
 
 // New builds a conversations service. Bind runs/queue/workspaces before Send.
@@ -388,6 +401,12 @@ func (s *Service) WithJournal(j *journal.Service) *Service {
 func (s *Service) WithWorkspaces(ws *workspaces.Service) *Service {
 	s.ws = ws
 	return s
+}
+
+// BindOwner gives the name of the owner of this machine, who starts the chats
+// of the compact app here.
+func (s *Service) BindOwner(name func() string) {
+	s.owner = name
 }
 
 // WithAssistant injects the session manager used by operator="" sends.
@@ -1081,7 +1100,11 @@ func (s *Service) viewer(ctx context.Context, conv *Conversation, extra *Address
 func (s *Service) windowAudience(ctx context.Context, conv *Conversation, a Address) (string, error) {
 	a = a.normal()
 	if uiWindow(a) == 1 {
-		return s.aud.Stamp(ctx, audience.UIPlace(conv.ID), []audience.Member{audience.Admins})
+		members, err := s.uiMembers(ctx, conv)
+		if err != nil {
+			return "", err
+		}
+		return s.aud.Stamp(ctx, audience.UIPlace(conv.ID), members)
 	}
 	switch a.Instance {
 	case ChannelEmail:
@@ -1098,8 +1121,37 @@ func (s *Service) windowAudience(ctx context.Context, conv *Conversation, a Addr
 	return cur.ID, err
 }
 
-// uiWindow is 1 for a UI, CLI, or assistant window, whose people are the
-// admins, else 0.
+// uiMembers are the people of the app windows of conv: the person who started
+// the chat and the persons that it is shared with. A chat that no person
+// started is for the admins, and so is a chat of an unknown owner.
+func (s *Service) uiMembers(ctx context.Context, conv *Conversation) ([]audience.Member, error) {
+	admins := []audience.Member{audience.Admins}
+	name, ok := KeyPerson(conv.Key)
+	if !ok || s.ws == nil {
+		return admins, nil
+	}
+	owner := name == ""
+	if owner && s.owner != nil {
+		name = s.owner()
+	}
+	p, found, err := s.ws.Person(ctx, conv.Workspace, name)
+	switch {
+	case err != nil:
+		return nil, err
+	case found:
+		name = p.Name
+	case owner:
+		return admins, nil
+	}
+	// A starter who left the workspace keeps the chat private.
+	members := []audience.Member{audience.PersonMember(name)}
+	for _, shared := range conv.People {
+		members = append(members, audience.PersonMember(shared))
+	}
+	return members, nil
+}
+
+// uiWindow is 1 for a UI, CLI, or assistant window, else 0.
 func uiWindow(a Address) int {
 	switch a.normal().Instance {
 	case ChannelUI, ChannelCLI, ChannelAssistant:

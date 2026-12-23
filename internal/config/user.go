@@ -17,6 +17,15 @@ type UserConfig struct {
 	Interests []string `yaml:"interests,omitempty" json:"interests,omitempty"`
 }
 
+// OwnerName is user.name of the config on disk, or "".
+func OwnerName() string {
+	c, err := Load()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(c.User.Name)
+}
+
 // UserInterests are the valid user.interests ids. The UI owns the labels.
 var UserInterests = []string{"email", "reports", "code", "research", "sales", "watch"} //nolint:gochecknoglobals // fixed list of ids
 
