@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"time"
 
 	"os"
@@ -661,5 +662,96 @@ func TestConversationSearch(t *testing.T) {
 		if got := names(page, "conversations", "title"); !slices.Equal(got, want) {
 			t.Errorf("q=%s: %v, want %v", q, got, want)
 		}
+	}
+}
+
+// TestConversationListPages: threads whose activity order differs from the id
+// order come once each over the pages.
+func TestConversationListPages(t *testing.T) {
+	r := startViewRig(t)
+	svc := conversations.New(r.st)
+	ids := []string{r.thread(t), r.thread(t), r.thread(t)}
+	if _, err := svc.AppendAssistant(t.Context(), ids[0], 1, "again"); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for cursor := ""; len(got) <= len(ids); {
+		_, page := r.call(t, nil, http.MethodGet, "/v1/conversations?limit=1&cursor="+cursor, nil)
+		got = append(got, names(page, "conversations", "id")...)
+		if cursor, _ = page["next_cursor"].(string); cursor == "" {
+			break
+		}
+	}
+	if want := []string{ids[0], ids[2], ids[1]}; !slices.Equal(got, want) {
+		t.Errorf("pages %v, want %v", got, want)
+	}
+}
+
+func TestConversationUnread(t *testing.T) {
+	r := startViewRig(t)
+	svc := conversations.New(r.st)
+	id := r.chat(t, phoneOf("Emma"), false, "news")
+	path := "/v1/conversations/" + id
+	if code, m := r.call(t, nil, http.MethodPatch, path, map[string]any{"people": map[string]any{"add": []string{"Fritz"}}}); code != http.StatusOK {
+		t.Fatalf("share %d %v", code, m)
+	}
+	answer := 0
+	say := func() {
+		t.Helper()
+		answer++
+		if _, err := svc.AppendAssistant(t.Context(), id, answer, "done"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mark := func(unread bool) {
+		t.Helper()
+		if code, m := r.call(t, phoneOf("Emma"), http.MethodPatch, path, map[string]any{"unread": unread}); code != http.StatusOK || m["unread"] != unread {
+			t.Fatalf("mark %v: %d %v", unread, code, m)
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		do   func()
+		want bool
+	}{
+		{"never opened", say, false},
+		{"read", func() { mark(false) }, false},
+		{"a new message", say, true},
+		{"read again", func() { mark(false) }, false},
+		{"marked unread", func() { mark(true) }, true},
+	} {
+		tc.do()
+		if row := r.threadOf(t, phoneOf("Emma"), id, ""); row["unread"] != tc.want {
+			t.Errorf("%s: unread %v, want %v", tc.name, row["unread"], tc.want)
+		}
+	}
+	if row := r.threadOf(t, phoneOf("Fritz"), id, ""); row["unread"] != false {
+		t.Errorf("another person has the mark: %v", row)
+	}
+}
+
+func TestConversationPreview(t *testing.T) {
+	a := newAudienceFixture(t)
+	execAll(t, a.e.st, `INSERT INTO conversation_messages (id, conversation_id, role, text, created_at, audience_id) VALUES
+		('m3', 'clf', 'assistant', 'two
+   lines `+strings.Repeat("x", 200)+`', 't', 'aud_lf'),
+		('m4', 'clf', 'system', 'a recap', 't', 'aud_lf'),
+		('m5', 'clf', 'user', 'hidden from the run', 't', 'aud_dm')`)
+	preview := func(tok string) string {
+		t.Helper()
+		_, m := a.get(t, tok, "/v1/conversations?workspace="+a.ws)
+		for _, v := range m["conversations"].([]any) {
+			if row := v.(map[string]any); row["id"] == "clf" {
+				s, _ := row["preview"].(string)
+				return s
+			}
+		}
+		return ""
+	}
+	if got, want := preview(a.larco), "two lines "+strings.Repeat("x", 130); got != want {
+		t.Errorf("run preview %q", got)
+	}
+	if got := preview(""); got != "hidden from the run" {
+		t.Errorf("person preview %q", got)
 	}
 }

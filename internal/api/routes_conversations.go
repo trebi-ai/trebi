@@ -278,6 +278,7 @@ func (s *Server) handleConversationPatch(w http.ResponseWriter, r *http.Request)
 		Revision int64   `json:"revision"`
 		Pinned   *bool   `json:"pinned"`
 		Archived *bool   `json:"archived"`
+		Unread   *bool   `json:"unread"`
 		People   *struct {
 			Add    []string `json:"add"`
 			Remove []string `json:"remove"`
@@ -288,11 +289,11 @@ func (s *Server) handleConversationPatch(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	ctx, id := r.Context(), r.PathValue("id")
-	marked := body.Pinned != nil || body.Archived != nil
+	marked := body.Pinned != nil || body.Archived != nil || body.Unread != nil
 	person, known := marksOf(r)
 	if marked || body.People != nil {
 		if !known {
-			writeForbidden(w, "only a person can pin, archive, or share a chat")
+			writeForbidden(w, "only a person can mark or share a chat")
 			return
 		}
 		if !s.conversationOwned(w, r) {
@@ -312,7 +313,7 @@ func (s *Server) handleConversationPatch(w http.ResponseWriter, r *http.Request)
 		err = s.conv.SetPeople(ctx, id, body.People.Add, body.People.Remove, person)
 	}
 	if err == nil && marked {
-		err = s.conv.Mark(ctx, id, person, conversations.MarkInput{Pinned: body.Pinned, Archived: body.Archived})
+		err = s.conv.Mark(ctx, id, person, conversations.MarkInput{Pinned: body.Pinned, Archived: body.Archived, Unread: body.Unread})
 	}
 	if s.convErr(w, err, "conversation not found") {
 		return

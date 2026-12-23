@@ -3858,6 +3858,7 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 			}),
 			"pin":     conversationMark("pinned", func(p *request.ConversationPatch, on *bool) { p.Pinned = on }),
 			"archive": conversationMark("archived", func(p *request.ConversationPatch, on *bool) { p.Archived = on }),
+			"unread":  conversationMark("unread", func(p *request.ConversationPatch, on *bool) { p.Unread = on }),
 			"share": act("PATCH /v1/conversations/{id}", Input{"id": "01ABC", "add": []any{"Emma"}, "remove": []any{"Leo"}}, func(in Input) (request.HTTPRequest, error) {
 				id, err := in.reqStr("id")
 				if err != nil {

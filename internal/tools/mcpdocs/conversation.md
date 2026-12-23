@@ -16,7 +16,7 @@ List conversations.
 - `limit` (number, optional): page size.
 - `archived` (boolean, optional): list the archived conversations instead. The default list leaves them out.
 
-Each conversation carries `pinned` and `archived`, and `people` when it is shared.
+Each conversation carries `pinned`, `archived`, and `unread` of the current person, `preview` (the start of the last message), and `people` when it is shared.
 
 ### agent_list
 List one agent's conversations.
@@ -60,6 +60,11 @@ Pin one conversation, or unpin it. The pin is for the current person only.
 Archive one conversation, or bring it back. It is for the current person only; nothing is deleted.
 - `id` (string, required): conversation id.
 - `archived` (boolean, optional): `false` brings it back. Default true.
+
+### unread
+Mark one conversation as unread, or as read. It is for the current person only.
+- `id` (string, required): conversation id.
+- `unread` (boolean, optional): `false` marks it as read. Default true.
 
 ### share
 Share one conversation with people of its workspace, or stop that. A shared person sees the chat and can write in it, but cannot delete it, change its approval mode, or share it. Ask the user first.

@@ -78,6 +78,8 @@ func conversationCommand() *cli.Command {
 			markCommand("unpin", "remove the pin", request.ConversationPatch{Pinned: new(false)}),
 			markCommand("archive", "hide a conversation from your list", request.ConversationPatch{Archived: new(true)}),
 			markCommand("unarchive", "bring a conversation back to your list", request.ConversationPatch{Archived: new(false)}),
+			markCommand("read", "mark a conversation as read for you", request.ConversationPatch{Unread: new(false)}),
+			markCommand("unread", "mark a conversation as unread for you", request.ConversationPatch{Unread: new(true)}),
 			{
 				Name:      "share",
 				Usage:     "share a conversation with people of its workspace",

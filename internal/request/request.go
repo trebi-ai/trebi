@@ -1865,6 +1865,7 @@ type ConversationPatch struct {
 	Revision int64
 	Pinned   *bool
 	Archived *bool
+	Unread   *bool
 	// Add and Remove name the people that the thread is shared with.
 	Add    []string
 	Remove []string
@@ -1887,6 +1888,9 @@ func BuildConversationPatch(id string, p ConversationPatch) HTTPRequest {
 	}
 	if p.Archived != nil {
 		body["archived"] = *p.Archived
+	}
+	if p.Unread != nil {
+		body["unread"] = *p.Unread
 	}
 	if len(p.Add)+len(p.Remove) > 0 {
 		body["people"] = map[string]any{"add": p.Add, "remove": p.Remove}

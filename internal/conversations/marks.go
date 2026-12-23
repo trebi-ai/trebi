@@ -32,9 +32,10 @@ func (m Marks) where() (string, []any) {
 type MarkInput struct {
 	Pinned   *bool
 	Archived *bool
+	Unread   *bool
 }
 
-// Mark pins or archives a thread for one person only.
+// Mark pins, archives, or marks a thread as read for one person only.
 func (s *Service) Mark(ctx context.Context, id, person string, in MarkInput) error {
 	person = strings.ToLower(person)
 	now := time.Now().UTC().Format(time.RFC3339Nano)
@@ -58,7 +59,16 @@ func (s *Service) Mark(ctx context.Context, id, person string, in MarkInput) err
 				return err
 			}
 		}
-		return nil
+		if in.Unread == nil {
+			return nil
+		}
+		// A thread that is read before all activity is unread.
+		read := now
+		if *in.Unread {
+			read = time.Time{}.Format(time.RFC3339Nano)
+		}
+		_, err := tx.Exec(`UPDATE conversation_marks SET read_at=? WHERE conversation_id=? AND person=?`, read, id, person)
+		return err
 	})
 }
 
@@ -178,17 +188,24 @@ func (s *Service) SharedWith(ctx context.Context, person string) ([]string, erro
 	return out, rows.Err()
 }
 
-// LoadMarks sets Pinned and Archived of each thread for person.
+// LoadMarks sets Pinned, Archived, and Unread of each thread for person. A
+// thread that the person never read is not unread.
 func (s *Service) LoadMarks(ctx context.Context, person string, convs ...*Conversation) error {
-	return s.scanOf(ctx, `SELECT conversation_id, pinned_at IS NOT NULL, archived_at IS NOT NULL
+	return s.scanOf(ctx, `SELECT conversation_id, pinned_at IS NOT NULL, archived_at IS NOT NULL, COALESCE(read_at,'')
 		FROM conversation_marks WHERE person=? AND conversation_id`, []any{strings.ToLower(person)}, convs,
 		func(rows *sql.Rows, byID map[string]*Conversation) error {
-			var id string
+			var id, read string
 			var pinned, archived bool
-			if err := rows.Scan(&id, &pinned, &archived); err != nil {
+			if err := rows.Scan(&id, &pinned, &archived, &read); err != nil {
 				return err
 			}
-			byID[id].Pinned, byID[id].Archived = pinned, archived
+			c := byID[id]
+			last := c.CreatedAt
+			if c.LastActivityAt != nil {
+				last = *c.LastActivityAt
+			}
+			c.Pinned, c.Archived = pinned, archived
+			c.Unread = read != "" && last.After(parseTime(read))
 			return nil
 		})
 }

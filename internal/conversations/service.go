@@ -41,8 +41,12 @@ const (
 	DeliveryInjected = "injected"
 	DeliveryQueued   = "queued"
 
-	defaultRecapN = 10
-	titleMaxRunes = 60
+	defaultRecapN   = 10
+	titleMaxRunes   = 60
+	previewMaxRunes = 140
+
+	// spokenSQL keeps the messages of a person or an agent.
+	spokenSQL = `role IN ('` + RoleUser + `','` + RoleAssistant + `')`
 )
 
 var (
@@ -73,9 +77,13 @@ type Conversation struct {
 	// Shared is true when a room of the conversation is shared with the
 	// household. It also opens the earlier rows.
 	Shared bool `json:"shared"`
-	// Pinned and Archived are the marks of the reader. LoadMarks sets them.
+	// Pinned, Archived, and Unread are the marks of the reader. LoadMarks
+	// sets them.
 	Pinned   bool `json:"pinned"`
 	Archived bool `json:"archived"`
+	Unread   bool `json:"unread"`
+	// Preview is the start of the last message on one line. List sets it.
+	Preview string `json:"preview,omitempty"`
 	// People are the persons that the thread is shared with.
 	People []string `json:"people,omitempty"`
 	// AudienceID is the viewer of the conversation at its last row. It is
@@ -415,7 +423,7 @@ func (s *Service) WithAssistant(p assistantPrompter) *Service {
 	return s
 }
 
-// List returns conversations newest-id first.
+// List returns conversations, newest activity first.
 func (s *Service) List(ctx context.Context, opts ListOpts) ([]Conversation, error) {
 	if opts.Limit <= 0 {
 		opts.Limit = 50
@@ -439,18 +447,14 @@ func (s *Service) List(ctx context.Context, opts ListOpts) ([]Conversation, erro
 		q += ` AND operator_id=?`
 		args = append(args, opts.OperatorID)
 	}
-	switch {
-	case opts.keyPrefix != "":
+	if opts.keyPrefix != "" {
 		// substr is exact; LIKE ignores the case of a viewer login.
 		q += ` AND substr(key,1,?)=?`
 		args = append(args, utf8.RuneCountInString(opts.keyPrefix), opts.keyPrefix)
-		if opts.Cursor != "" {
-			q += ` AND (COALESCE(last_activity_at, created_at), id) <
-				(SELECT COALESCE(last_activity_at, created_at), id FROM conversations WHERE id=?)`
-			args = append(args, opts.Cursor)
-		}
-	case opts.Cursor != "":
-		q += ` AND id < ?`
+	}
+	if opts.Cursor != "" {
+		q += ` AND (COALESCE(last_activity_at, created_at), id) <
+			(SELECT COALESCE(last_activity_at, created_at), id FROM conversations WHERE id=?)`
 		args = append(args, opts.Cursor)
 	}
 	if opts.Visible != nil {
@@ -469,7 +473,7 @@ func (s *Service) List(ctx context.Context, opts ListOpts) ([]Conversation, erro
 			args = append(args, vals...)
 		}
 		q += ` AND (` + title + ` OR EXISTS (SELECT 1 FROM conversation_messages m
-			WHERE m.conversation_id=conversations.id AND m.role IN ('` + RoleUser + `','` + RoleAssistant + `') AND ` + text + `))`
+			WHERE m.conversation_id=conversations.id AND m.` + spokenSQL + ` AND ` + text + `))`
 	}
 	if opts.Reach != nil {
 		cond, vals := opts.Reach.where()
@@ -513,6 +517,9 @@ func (s *Service) List(ctx context.Context, opts ListOpts) ([]Conversation, erro
 		if err := s.LoadMarks(ctx, opts.Marks.Person, refs...); err != nil {
 			return nil, err
 		}
+	}
+	if err := s.loadPreviews(ctx, opts.Visible, refs); err != nil {
+		return nil, err
 	}
 	return out, s.markShared(ctx, out)
 }
@@ -1228,4 +1235,39 @@ func (s *Service) outPlace(ctx context.Context, conv *Conversation, viewer audie
 		}
 	}
 	return audience.UIPlace(conv.ID)
+}
+
+// loadPreviews sets the Preview of each thread from the messages that the
+// reader may read.
+func (s *Service) loadPreviews(ctx context.Context, vis *audience.Visibility, convs []*Conversation) error {
+	if len(convs) == 0 {
+		return nil
+	}
+	byID := make(map[string]*Conversation, len(convs))
+	args := make([]any, 0, len(convs))
+	for _, c := range convs {
+		byID[c.ID] = c
+		args = append(args, c.ID)
+	}
+	cond := spokenSQL + ` AND conversation_id IN (?` + strings.Repeat(",?", len(convs)-1) + `)`
+	if vis != nil {
+		seen, vals := vis.Where("audience_id")
+		cond += ` AND ` + seen
+		args = append(args, vals...)
+	}
+	rows, err := s.st.DB().QueryContext(ctx, `SELECT conversation_id, text FROM conversation_messages
+		WHERE id IN (SELECT MAX(id) FROM conversation_messages WHERE `+cond+` GROUP BY conversation_id)`, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, text string
+		if err := rows.Scan(&id, &text); err != nil {
+			return err
+		}
+		line := []rune(strings.Join(strings.Fields(text), " "))
+		byID[id].Preview = string(line[:min(len(line), previewMaxRunes)])
+	}
+	return rows.Err()
 }
