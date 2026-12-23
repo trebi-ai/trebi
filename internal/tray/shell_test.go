@@ -50,6 +50,13 @@ func TestShellOpenURL(t *testing.T) {
 	}
 }
 
+func TestShellChooseURL(t *testing.T) {
+	t.Parallel()
+	if got := (Shell{}).ChooseURL(); got != "ai.trebi.shell://choose" {
+		t.Fatalf("url %q", got)
+	}
+}
+
 func TestNewShell(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

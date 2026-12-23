@@ -47,6 +47,9 @@ func ConfigPath() string     { return filepath.Join(Base(), "config.yaml") }
 func APIJSONPath() string    { return filepath.Join(Base(), "api.json") }
 func DaemonLockPath() string { return filepath.Join(Base(), "daemon.lock") }
 
+// AppOnlyPath is the marker of the choice "Only the app". The window shell reads it.
+func AppOnlyPath() string { return filepath.Join(Base(), "app-only") }
+
 // RelayLoopbackPath holds the phone tokens of the relaytest loopback.
 func RelayLoopbackPath() string { return filepath.Join(Base(), "relay-loopback.json") }
 

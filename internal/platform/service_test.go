@@ -486,6 +486,26 @@ func TestServiceInstallPath(t *testing.T) {
 	}
 }
 
+func TestInstallRemovesAppOnly(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("install is darwin-only")
+	}
+	home.SetBase(t.TempDir())
+	t.Cleanup(func() { home.SetBase("") })
+	bin := filepath.Join(t.TempDir(), "trebi")
+	for _, path := range []string{bin, home.AppOnlyPath()} {
+		if err := os.WriteFile(path, nil, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := NewService(t.TempDir()).Install(InstallOpts{Bin: bin}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(home.AppOnlyPath()); !os.IsNotExist(err) {
+		t.Fatalf("the marker stays: %v", err)
+	}
+}
+
 func TestRefreshPath(t *testing.T) {
 	agents := t.TempDir()
 	svc := NewService(agents)
