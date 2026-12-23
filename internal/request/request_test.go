@@ -2439,6 +2439,19 @@ func TestBuildRunsRetryFromStep(t *testing.T) {
 	}
 }
 
+func TestBuildJobStepTest(t *testing.T) {
+	t.Parallel()
+	req := BuildJobStepTest("ops/nightly", "", "upload", StepTest{})
+	if body, _ := json.Marshal(req.Body); req.Method != "POST" || req.Path != "/v1/jobs/ops%2Fnightly/steps/upload/test" || string(body) != "{}" {
+		t.Fatalf("the bare test: %+v %s", req, body)
+	}
+	req = BuildJobStepTest("ops/nightly", "ws1", "upload", StepTest{Inputs: map[string]any{"path": "/tmp/dump.sql"}, FromRun: "01ABC", RunEarlier: true, Show: true, WaitMS: 5000})
+	want := `{"from_run":"01ABC","inputs":{"path":"/tmp/dump.sql"},"run_earlier":true,"show":true,"wait_ms":5000}`
+	if body, _ := json.Marshal(req.Body); req.Path != "/v1/jobs/ops%2Fnightly/steps/upload/test?workspace=ws1" || string(body) != want {
+		t.Fatalf("the test with each field: %s %s", req.Path, body)
+	}
+}
+
 func TestRunSpecSkipChecks(t *testing.T) {
 	t.Parallel()
 	body := func(r HTTPRequest) map[string]any {

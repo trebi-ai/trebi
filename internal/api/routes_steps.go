@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"slices"
@@ -15,13 +16,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/workspaces"
 )
 
-// The steps of a job that runs steps: the steps of its file, and the steps
-// and tries of its runs.
+// The steps of a job that runs steps: the steps of its file, the steps
+// and tries of its runs, and a test of one step.
 func (s *Server) routeSteps(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/jobs/{name}/steps", s.handleJobStepsList)
 	mux.HandleFunc("POST /v1/jobs/{name}/steps", s.handleJobStepAdd)
@@ -29,6 +31,7 @@ func (s *Server) routeSteps(mux *http.ServeMux) {
 	mux.HandleFunc("PATCH /v1/jobs/{name}/steps/{id}", s.handleJobStepSet)
 	mux.HandleFunc("DELETE /v1/jobs/{name}/steps/{id}", s.handleJobStepDelete)
 	mux.HandleFunc("POST /v1/jobs/{name}/steps/{id}/move", s.handleJobStepMove)
+	mux.HandleFunc("POST /v1/jobs/{name}/steps/{id}/test", s.handleJobStepTest)
 	mux.HandleFunc("GET /v1/runs/{id}/steps", s.handleRunSteps)
 	mux.HandleFunc("GET /v1/runs/{id}/steps/{step}/log", s.handleRunStepLog)
 }
@@ -73,6 +76,47 @@ type stepAddRequest struct {
 type stepMoveRequest struct {
 	Set                     map[string]any `json:"set"`
 	After, Before, To, Note string
+}
+
+// stepTestRequest is the body of POST /v1/jobs/{name}/steps/{id}/test. The
+// inputs of the step come from the typed values, from the rows of a past
+// run (from_run), or from the steps before it (run_earlier). show prints
+// what the step starts with and runs nothing.
+type stepTestRequest struct {
+	Workspace  string         `json:"workspace"`
+	Inputs     map[string]any `json:"inputs"`
+	FromRun    string         `json:"from_run"`
+	RunEarlier bool           `json:"run_earlier"`
+	Show       bool           `json:"show"`
+	WaitMS     int            `json:"wait_ms"`
+}
+
+// stepTestMaxWaitMS is the longest wait of a step test.
+const stepTestMaxWaitMS = 60_000
+
+// stepTestResult is the reply of a step test that started a run.
+type stepTestResult struct {
+	Run  json.RawMessage `json:"run"`
+	Step string          `json:"step"`
+	Show bool            `json:"show"`
+}
+
+// stepPreviewView is the reply of the show mode of a step test: what a try
+// of the step starts with. It holds the names of secrets, never a value.
+type stepPreviewView struct {
+	Show       bool            `json:"show"`
+	Step       string          `json:"step"`
+	Type       job.StepType    `json:"type"`
+	Command    string          `json:"command"`
+	Stdin      json.RawMessage `json:"stdin"`
+	Prompt     string          `json:"prompt"`
+	Job        string          `json:"job"`
+	Inputs     map[string]any  `json:"inputs"`
+	Env        []string        `json:"env"`
+	WorkingDir string          `json:"working_dir"`
+	If         string          `json:"if"`
+	IfResult   *bool           `json:"if_result"`
+	Missing    []string        `json:"missing"`
 }
 
 // runHelp is the run that answers the help message about the failure of
@@ -344,6 +388,219 @@ func (s *Server) handleJobStepMove(w http.ResponseWriter, r *http.Request) {
 	writeStepResult(w, http.StatusOK, out, "step_move")
 }
 
+// handleJobStepTest tests one saved step of a job (D12: a change to the
+// step applies first). show prints what the step starts with and writes no
+// run row. Without show, the test is a run with the role test.
+func (s *Server) handleJobStepTest(w http.ResponseWriter, r *http.Request) {
+	row, doc, ok := s.stepJob(w, r)
+	if !ok {
+		return
+	}
+	stepID := r.PathValue("id")
+	st, _, inJob := doc.Job.Steps.Get(stepID)
+	if !inJob {
+		writeErr(w, http.StatusNotFound, "not_found", "step "+stepID+" not found")
+		return
+	}
+	if !s.requireStepScope(w, r, row) {
+		return
+	}
+	var body stepTestRequest
+	if !decodeStepBody(w, r, &body) {
+		return
+	}
+	plan, seed, inputs, missing, err := s.stepTestSeed(r.Context(), doc.Job, row, stepID, body)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "validation", err.Error())
+		return
+	}
+	if body.Show {
+		writeJSON(w, http.StatusOK, stepPreview(r.Context(), doc.Job, st, seed, inputs, missing))
+		return
+	}
+	if len(missing) > 0 {
+		writeErrDetails(w, http.StatusBadRequest, "validation",
+			"step "+stepID+" needs "+strings.Join(missing, ", ")+"; type them, pick a run, or run the earlier steps first",
+			map[string]any{"missing": missing})
+		return
+	}
+	launch := make(map[string]any, len(inputs))
+	for k, v := range inputs {
+		launch[k] = v
+	}
+	// createRun reads the wait of a run from the query.
+	if body.WaitMS > 0 {
+		q := r.URL.Query()
+		q.Set("wait_ms", strconv.Itoa(min(body.WaitMS, stepTestMaxWaitMS)))
+		r.URL.RawQuery = q.Encode()
+	}
+	// createRun writes the run. A test wraps it with the step.
+	rec := &responseCapture{header: http.Header{}}
+	s.createRun(rec, r, runCreateRequest{Workspace: row.WorkspaceID, Job: row.Name, Kind: runs.KindJob, Reason: string(runs.ReasonManual),
+		Inputs: launch, stepPlan: &plan, role: runs.RoleTest, fromStep: stepID})
+	if rec.status != http.StatusCreated {
+		replayCapture(w, rec)
+		return
+	}
+	writeJSON(w, http.StatusCreated, stepTestResult{Run: rec.body.Bytes(), Step: stepID})
+}
+
+// stepTestSeed builds the start of a test of stepID of job j from the body.
+// It gives the plan of the run, the outputs of the steps before the tested
+// step that are not rows of the run, the inputs of the job, and each value
+// that the tested step reads and that no source gives, by its reference.
+func (s *Server) stepTestSeed(ctx context.Context, j *job.Job, row workspaces.JobRow, stepID string, body stepTestRequest) (runs.StepPlan, runs.StepSeed, map[string]string, []string, error) {
+	plan, seed := runs.StepPlan{StartAt: stepID, StopAfter: stepID}, runs.StepSeed{}
+	inputs, missing := map[string]string{}, []string{}
+	st, _, _ := j.Steps.Get(stepID)
+	var fail = func(err error) (runs.StepPlan, runs.StepSeed, map[string]string, []string, error) {
+		return plan, nil, nil, nil, err
+	}
+	switch {
+	case body.FromRun != "" && body.RunEarlier:
+		return fail(errors.New("give from_run or run_earlier, not both"))
+	case body.RunEarlier:
+		// The steps before the tested step run first.
+		plan = runs.StepPlan{StopAfter: stepID}
+	case body.FromRun != "":
+		// The rows of the steps before the tested step are copied from that run.
+		prev, err := s.runs.Get(ctx, body.FromRun)
+		if errors.Is(err, sql.ErrNoRows) {
+			return fail(fmt.Errorf("run %s is not found", body.FromRun))
+		} else if err != nil {
+			return fail(err)
+		}
+		if prev.JobID != row.ID || prev.Runtime != runs.RuntimeSteps {
+			return fail(fmt.Errorf("run %s is not a run of job %s", body.FromRun, row.Name))
+		}
+		rows, err := s.runs.RunSteps(ctx, prev.ID)
+		if err != nil {
+			return fail(err)
+		}
+		if err := runs.SeedErr(j.Steps, stepID, rows); err != nil {
+			return fail(fmt.Errorf("run %s did not finish the steps before %s; type the values, or run the earlier steps first", prev.ID, stepID))
+		}
+		plan.SeedRunID = prev.ID
+		seed = runs.StepScope(prev, rows).Steps
+		inputs = maps.Clone(prev.Inputs)
+	}
+	typed := body.FromRun == "" && !body.RunEarlier
+	for _, k := range slices.Sorted(maps.Keys(body.Inputs)) {
+		if typed {
+			if err := typedStepValue(j, st, k, body.Inputs[k], seed, inputs); err != nil {
+				return fail(err)
+			}
+		} else if _, ok := j.Inputs.Get(k); !ok {
+			return fail(fmt.Errorf("inputs.%s is not an input of job %s", k, row.Name))
+		} else {
+			inputs[k] = job.RenderValue(body.Inputs[k])
+		}
+	}
+	if typed {
+		plan.Seed = seed
+	}
+	// The steps before the tested step give their outputs when they run first.
+	if !body.RunEarlier {
+		for _, ref := range j.StepRefs() {
+			// The status and the exit of a step are no typed values.
+			reference := "steps." + ref.Step + "." + ref.Field
+			if ref.From == stepID && ref.Field != "status" && ref.Field != "exit" && seed[ref.Step][ref.Field] == nil && !slices.Contains(missing, reference) {
+				missing = append(missing, reference)
+			}
+		}
+	}
+	for _, in := range j.Inputs {
+		if in.Required && strings.TrimSpace(inputs[in.Name]) == "" {
+			missing = append(missing, "inputs."+in.Name)
+		}
+	}
+	return plan, seed, inputs, missing, nil
+}
+
+// typedStepValue puts one typed value where the tested step reads it. key
+// is a full reference steps.<id>.<field>, an input name of the step, or an
+// input name of the job. A reference goes into the seed, typed by the
+// output field of its step. A value that does not fit is an error.
+func typedStepValue(j *job.Job, st job.Step, key string, val any, seed runs.StepSeed, inputs map[string]string) error {
+	ref := key
+	if !strings.HasPrefix(key, "steps.") {
+		if i := slices.IndexFunc(st.Inputs, func(in job.StepInput) bool { return in.Name == key }); i >= 0 &&
+			(strings.HasPrefix(st.Inputs[i].Ref, "steps.") || strings.HasPrefix(st.Inputs[i].Ref, "inputs.")) {
+			ref = st.Inputs[i].Ref
+		} else if _, ok := j.Inputs.Get(key); ok {
+			inputs[key] = job.RenderValue(val)
+			return nil
+		} else {
+			return fmt.Errorf("inputs.%s is not an input of job %s, an input of step %s that reads a reference, or a steps.<id>.<field> value", key, j.Name, st.ID)
+		}
+	}
+	if name, ok := strings.CutPrefix(ref, "inputs."); ok {
+		inputs[name] = job.RenderValue(val)
+		return nil
+	}
+	id, field, _ := strings.Cut(strings.TrimPrefix(ref, "steps."), ".")
+	target, _, ok := j.Steps.Get(id)
+	if !ok {
+		return fmt.Errorf("%s names step %s, which is not in job %s", ref, id, j.Name)
+	}
+	if _, declared := target.Outputs.Get(field); len(target.Outputs) > 0 && !declared {
+		return fmt.Errorf("step %s does not give %s", id, field)
+	}
+	typed, problems := target.Outputs.Validate(map[string]any{field: val})
+	if len(problems) > 0 {
+		return fmt.Errorf("inputs.%s: %s %s", key, problems[0].Field, problems[0].Message)
+	}
+	if typed[field] != nil {
+		if seed[id] == nil {
+			seed[id] = map[string]any{}
+		}
+		seed[id][field] = typed[field]
+	}
+	return nil
+}
+
+// stepPreview is what a try of the step starts with. A value that no source
+// gives shows as its reference, so the command keeps its shape. if_result is
+// nil when the step has no if: or a value that it reads is not there.
+func stepPreview(ctx context.Context, j *job.Job, st job.Step, seed runs.StepSeed, inputs map[string]string, missing []string) stepPreviewView {
+	values := job.StdinValues{Inputs: inputs, Declared: j.Inputs, Steps: seed, Run: map[string]string{"date": time.Now().Format(time.DateOnly), "job": j.Name}}
+	v := stepPreviewView{Show: true, Step: st.ID, Type: st.Type(), Job: st.Job, If: st.If, Inputs: map[string]any{}, Env: []string{}, Missing: missing}
+	v.Prompt = st.Prompt
+	if st.PromptFile != "" {
+		if b, err := os.ReadFile(j.ExpandPath(st.PromptFile)); err == nil {
+			v.Prompt = string(b)
+		}
+	}
+	for _, in := range st.Inputs {
+		// One entry of the inputs block alone, so that a value that is not
+		// there leaves the other entries in the object.
+		if one, err := (job.Step{Inputs: job.StepInputs{in}}).InputValues(values); err == nil {
+			v.Inputs[in.Name] = one[in.Name]
+		}
+	}
+	shown := runs.StepSeed{}
+	for id, fields := range seed {
+		shown[id] = maps.Clone(fields)
+	}
+	for _, ref := range missing {
+		if id, field, _ := strings.Cut(strings.TrimPrefix(ref, "steps."), "."); strings.HasPrefix(ref, "steps.") {
+			if shown[id] == nil {
+				shown[id] = map[string]any{}
+			}
+			shown[id][field] = "{{ " + ref + " }}"
+		}
+	}
+	pv, _ := runs.PreviewStep(j, st.ID, shown, inputs, "")
+	v.Command, v.Stdin, v.WorkingDir = pv.Command, pv.Stdin, pv.Dir
+	v.Env = append(v.Env, pv.EnvKeys...)
+	if st.If != "" {
+		if ok, err := dispatch.EvalExpr(ctx, st.If, runs.IfGlobals(job.CommandValues{Inputs: inputs, Steps: seed, Run: values.Run}, false)); err == nil {
+			v.IfResult = &ok
+		}
+	}
+	return v
+}
+
 // handleJobStepsSubtree routes the steps tails of an owned job name, which
 // the single-segment {name} patterns cannot match. parts follows "steps".
 func (s *Server) handleJobStepsSubtree(w http.ResponseWriter, r *http.Request, parts []string) {
@@ -363,6 +620,8 @@ func (s *Server) handleJobStepsSubtree(w http.ResponseWriter, r *http.Request, p
 		s.handleJobStepDelete(w, r)
 	case len(parts) == 3 && parts[2] == "move" && r.Method == http.MethodPost:
 		s.handleJobStepMove(w, r)
+	case len(parts) == 3 && parts[2] == "test" && r.Method == http.MethodPost:
+		s.handleJobStepTest(w, r)
 	default:
 		writeErr(w, http.StatusNotFound, "not_found", "job route not found")
 	}

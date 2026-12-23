@@ -227,7 +227,7 @@ type stepMove struct {
 // stepScope holds the values that an if: expression reads. Steps holds the
 // typed outputs of each step that ended, with its status and its exit.
 type stepScope struct {
-	Inputs  map[string]any
+	Inputs  map[string]string
 	Steps   map[string]map[string]any
 	Status  map[string]StepStatus
 	Run     map[string]string
@@ -776,10 +776,7 @@ func (r *stepRun) scope(rows []RunStep) stepScope {
 			v.Steps[id] = fields
 		}
 	}
-	sc := stepScope{Inputs: map[string]any{}, Steps: v.Steps, Status: map[string]StepStatus{}, Now: time.Now(), Run: v.Run}
-	for k, val := range r.run.Inputs {
-		sc.Inputs[k] = val
-	}
+	sc := stepScope{Inputs: r.run.Inputs, Steps: v.Steps, Status: map[string]StepStatus{}, Now: time.Now(), Run: v.Run}
 	for _, row := range rows {
 		sc.Status[row.StepID] = row.Status
 	}
@@ -801,12 +798,23 @@ func stepFailing(plan StepRunPlan, rows []RunStep) bool {
 	return false
 }
 
+// IfGlobals binds what the if: expression of a step reads: the steps, the
+// inputs and the run of v, then failed(), success() and always(). failing
+// says whether a step of the run failed before this one.
+func IfGlobals(v job.CommandValues, failing bool) map[string]any {
+	inputs := make(map[string]any, len(v.Inputs))
+	for k, val := range v.Inputs {
+		inputs[k] = val
+	}
+	return map[string]any{
+		"steps": v.Steps, "inputs": inputs, "run": v.Run,
+		"failed": func() bool { return failing }, "success": func() bool { return !failing }, "always": func() bool { return true },
+	}
+}
+
 // globals binds the values of the scope for an if: expression.
 func (sc stepScope) globals() map[string]any {
-	return map[string]any{
-		"steps": sc.Steps, "inputs": sc.Inputs, "run": sc.Run,
-		"failed": func() bool { return sc.Failing }, "success": func() bool { return !sc.Failing }, "always": func() bool { return true },
-	}
+	return IfGlobals(job.CommandValues{Inputs: sc.Inputs, Steps: sc.Steps, Run: sc.Run}, sc.Failing)
 }
 
 // nextMove is the decision of the loop from the plan, the rows and the scope.

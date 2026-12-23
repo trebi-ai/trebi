@@ -166,6 +166,7 @@ func TestJobStepsOwnedName(t *testing.T) {
 		{"POST", "", map[string]any{"definition": map[string]any{"id": "load", "run": "rclone"}}, 201},
 		{"PATCH", "/load", map[string]any{"set": map[string]any{"timeout": "5m"}}, 200},
 		{"POST", "/load/move", map[string]any{"to": "first"}, 200},
+		{"POST", "/dump/test", map[string]any{"show": true}, 200},
 		{"GET", "", nil, 200},
 		{"GET", "/dump", nil, 200},
 		{"GET", "/dump/nope", nil, 404},
@@ -319,6 +320,7 @@ func TestJobStepsOnPromptJob(t *testing.T) {
 		{"GET", "/steps", nil}, {"POST", "/steps", map[string]any{"definition": map[string]any{"id": "dump", "run": "pg_dump"}}},
 		{"GET", "/steps/dump", nil}, {"PATCH", "/steps/dump", map[string]any{"set": map[string]any{"run": "x"}}},
 		{"DELETE", "/steps/dump?confirm=1", nil}, {"POST", "/steps/dump/move", map[string]any{"to": "first"}},
+		{"POST", "/steps/dump/test", nil},
 	} {
 		code, m, _ := a.call(t, tc.method, root+tc.tail, tc.body)
 		if code != http.StatusConflict || errCode(m) != "conflict" || !strings.Contains(errMsg(m), "runs a prompt") {
@@ -673,6 +675,348 @@ func TestRunSkipChecks(t *testing.T) {
 	}
 	if look, next := rows(id); look != "no_match" || next != "not_run" {
 		t.Fatalf("without skip_checks: look %s next %s", look, next)
+	}
+}
+
+// testPipeline is a step job whose second step reads the outputs of the
+// first and runs only while a size is above 0. A step that a test runs
+// waits a moment, so that it does not end before its session starts.
+const testPipeline = `---
+runtime: steps
+steps:
+  - id: dump
+    run: 'sleep 0.3; echo "{\"path\":\"/tmp/dump.sql\",\"size\":42}"'
+    outputs: {path: {type: string}, size: {type: integer}}
+  - id: upload
+    run: 'sleep 0.3; echo "upload {{ steps.dump.path }}"'
+    inputs: {path: steps.dump.path, size: steps.dump.size}
+    if: steps.dump.size > 0
+  - id: notify
+    run: 'sleep 0.3; echo notified'
+---
+`
+
+// testGated is a step job with a required input that its second step reads.
+const testGated = `---
+runtime: steps
+inputs: {bucket: {type: string, required: true}}
+steps:
+  - id: dump
+    run: echo dumping
+    outputs: {path: {type: string}}
+  - id: upload
+    run: 'echo "upload {{ steps.dump.path }} to {{ inputs.bucket }}"'
+    inputs: {path: steps.dump.path, bucket: inputs.bucket}
+---
+`
+
+// stepTest posts a test of a step of a job of ops.
+func (a *stepAPI) stepTest(t *testing.T, job, step string, body any) (int, map[string]any) {
+	t.Helper()
+	code, m, _ := a.call(t, "POST", "/v1/jobs/ops%2F"+job+"/steps/"+step+"/test", body)
+	return code, m
+}
+
+// stepStatuses gives the status of each step of a run, by step id.
+func stepStatuses(t *testing.T, m map[string]any) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	steps, _ := m["steps"].([]any)
+	for _, raw := range steps {
+		if v, ok := raw.(map[string]any); ok {
+			out[fmt.Sprint(v["step"])] = fmt.Sprint(v["status"])
+		}
+	}
+	return out
+}
+
+// TestStepTestShowTyped: show prints what the step starts with, from typed
+// values by input name and by full reference. It writes no run row.
+func TestStepTestShowTyped(t *testing.T) {
+	a := newStepAPI(t)
+	a.stepJob(t, "pipeline", testPipeline)
+	for _, tc := range []struct {
+		inputs   map[string]any
+		stdin    string
+		ifResult any
+		written  string // in the command
+	}{
+		{map[string]any{"path": "/tmp/dump.sql", "size": 42}, `map[path:/tmp/dump.sql size:42]`, true, "/tmp/dump.sql"},
+		{map[string]any{"steps.dump.path": "/tmp/other.sql", "steps.dump.size": 7}, `map[path:/tmp/other.sql size:7]`, true, "/tmp/other.sql"},
+		{map[string]any{"steps.dump.path": "/tmp/dump.sql", "size": 0}, `map[path:/tmp/dump.sql size:0]`, false, "/tmp/dump.sql"},
+	} {
+		code, m := a.stepTest(t, "pipeline", "upload", map[string]any{"inputs": tc.inputs, "show": true})
+		if code != http.StatusOK || m["show"] != true || m["step"] != "upload" || m["type"] != "command" || m["job"] != "" || m["prompt"] != "" {
+			t.Fatalf("show: %d %v", code, m)
+		}
+		if fmt.Sprint(m["stdin"]) != tc.stdin || fmt.Sprint(m["inputs"]) != tc.stdin || !strings.Contains(fmt.Sprint(m["command"]), tc.written) ||
+			m["if_result"] != tc.ifResult || m["if"] != "steps.dump.size > 0" || fmt.Sprint(m["missing"]) != "[]" || m["working_dir"] == "" {
+			t.Fatalf("show with %v: %v", tc.inputs, m)
+		}
+	}
+	var runs int
+	if err := a.st.DB().QueryRow(`SELECT COUNT(*) FROM runs`).Scan(&runs); err != nil || runs != 0 {
+		t.Fatalf("show wrote %d run rows (err %v)", runs, err)
+	}
+	// An unknown step is not in the saved job: apply a change first (D12).
+	if code, m := a.stepTest(t, "pipeline", "nope", map[string]any{"show": true}); code != http.StatusNotFound || errCode(m) != "not_found" {
+		t.Fatalf("an unknown step: %d %v", code, m)
+	}
+}
+
+// TestStepTestMissing: a value that the step reads and that no source gives
+// stops the test with the list of the missing values. show answers the
+// same list and nothing runs.
+func TestStepTestMissing(t *testing.T) {
+	a := newStepAPI(t)
+	a.stepJob(t, "gated", testGated)
+	const missing = "[steps.dump.path inputs.bucket]"
+	code, m := a.stepTest(t, "gated", "upload", nil)
+	if code != http.StatusBadRequest || errCode(m) != "validation" || fmt.Sprint(errDetails(m)["missing"]) != missing ||
+		!strings.Contains(errMsg(m), "step upload needs steps.dump.path, inputs.bucket; type them, pick a run, or run the earlier steps first") {
+		t.Fatalf("no inputs: %d %v", code, m)
+	}
+	code, m = a.stepTest(t, "gated", "upload", map[string]any{"show": true})
+	if code != http.StatusOK || fmt.Sprint(m["missing"]) != missing || fmt.Sprint(m["inputs"]) != "map[bucket:<nil>]" ||
+		!strings.Contains(fmt.Sprint(m["command"]), `{{ steps.dump.path }}`) || m["if_result"] != nil {
+		t.Fatalf("show with no inputs: %d %v", code, m)
+	}
+	// The required input alone leaves the outputs of the earlier step missing.
+	if code, m = a.stepTest(t, "gated", "upload", map[string]any{"inputs": map[string]any{"bucket": "reports"}}); code != http.StatusBadRequest ||
+		fmt.Sprint(errDetails(m)["missing"]) != "[steps.dump.path]" {
+		t.Fatalf("the job input alone: %d %v", code, m)
+	}
+	var runs int
+	if err := a.st.DB().QueryRow(`SELECT COUNT(*) FROM runs`).Scan(&runs); err != nil || runs != 0 {
+		t.Fatalf("a refused test wrote %d run rows (err %v)", runs, err)
+	}
+}
+
+// TestStepTestBadType: a typed value that does not fit its output field, a
+// key that no source reads, and both sources at once are refused. No run
+// starts.
+func TestStepTestBadType(t *testing.T) {
+	a := newStepAPI(t)
+	a.stepJob(t, "pipeline", testPipeline)
+	for _, tc := range []struct {
+		name string
+		body map[string]any
+		text string
+	}{
+		{"a string for a number", map[string]any{"inputs": map[string]any{"path": "/x", "steps.dump.size": "big"}}, "inputs.steps.dump.size: size must be a number"},
+		{"a field that the step does not give", map[string]any{"inputs": map[string]any{"steps.dump.nope": "x"}}, "step dump does not give nope"},
+		{"a step that is not in the job", map[string]any{"inputs": map[string]any{"steps.nope.x": "x"}}, "steps.nope.x names step nope"},
+		{"a key that no source reads", map[string]any{"inputs": map[string]any{"colour": "red"}}, "inputs.colour is not an input of job ops/pipeline"},
+		{"both sources", map[string]any{"from_run": "01PAST", "run_earlier": true}, "not both"},
+		{"an input of the job with run_earlier that the job does not have", map[string]any{"run_earlier": true, "inputs": map[string]any{"colour": "red"}}, "inputs.colour is not an input of job"},
+	} {
+		if code, m := a.stepTest(t, "pipeline", "upload", tc.body); code != http.StatusBadRequest || errCode(m) != "validation" || !strings.Contains(errMsg(m), tc.text) {
+			t.Errorf("%s: %d %v, want 400 with %q", tc.name, code, m, tc.text)
+		}
+	}
+	var runs int
+	if err := a.st.DB().QueryRow(`SELECT COUNT(*) FROM runs`).Scan(&runs); err != nil || runs != 0 {
+		t.Fatalf("a refused test wrote %d run rows (err %v)", runs, err)
+	}
+}
+
+// TestStepTestFromRun: the rows of the steps before the tested step come
+// from a past run. The test runs that step only, with its outputs, and the
+// run list shows it with role=test only.
+func TestStepTestFromRun(t *testing.T) {
+	a := newStepAPI(t)
+	path := a.stepJob(t, "pipeline", testPipeline)
+	jobID := a.jobID(t, "pipeline")
+	zero := 0
+	a.seedRun(t, "01PAST", jobID, "job", "complete", "result", map[string]any{"runtime": "steps", "steps_json": planJSON(t, path)})
+	a.seedSteps(t, "01PAST",
+		stepRow{step: "dump", try: 1, idx: 0, typ: "command", status: "ok", end: "exit", exit: &zero, ended: true},
+		stepRow{step: "upload", try: 1, idx: 1, typ: "command", status: "ok", end: "exit", exit: &zero, ended: true},
+		stepRow{step: "notify", try: 1, idx: 2, typ: "command", status: "ok", end: "exit", exit: &zero, ended: true},
+	)
+	if _, err := a.st.DB().Exec(`UPDATE run_steps SET outputs_json='{"path":"/tmp/dump.sql","size":42}' WHERE run_id='01PAST' AND step_id='dump'`); err != nil {
+		t.Fatal(err)
+	}
+	code, m := a.stepTest(t, "pipeline", "upload", map[string]any{"from_run": "01PAST"})
+	run, _ := m["run"].(map[string]any)
+	if code != http.StatusCreated || m["step"] != "upload" || m["show"] != false || run["role"] != "test" || run["from_step"] != "upload" || run["id"] == "" {
+		t.Fatalf("a test from a run: %d %v", code, m)
+	}
+	id := fmt.Sprint(run["id"])
+	if done := a.waitRunEnded(t, id); done["status"] != "complete" {
+		t.Fatalf("the test ends %v", done["status"])
+	}
+	_, views, _ := a.call(t, "GET", "/v1/runs/"+id+"/steps", nil)
+	if got := stepStatuses(t, views); fmt.Sprint(got) != "map[dump:copied notify:not_run upload:ok]" {
+		t.Fatalf("the steps of the test: %v", views)
+	}
+	// The input object of the step holds the outputs of the past run.
+	if b, err := os.ReadFile(filepath.Join(home.RunStepDir(id), "upload.1.in.json")); err != nil || string(b) != `{"path":"/tmp/dump.sql","size":42}` {
+		t.Fatalf("the input of upload: %q (err %v)", b, err)
+	}
+	// The run list leaves the test out. The role filter lists it.
+	_, list, _ := a.call(t, "GET", "/v1/runs?workspace="+a.wsID, nil)
+	if fmt.Sprint(runsOf(list)) != "[01PAST]" {
+		t.Fatalf("the run list has the test: %v", runsOf(list))
+	}
+	_, list, _ = a.call(t, "GET", "/v1/runs?workspace="+a.wsID+"&role=test&job="+jobID, nil)
+	if fmt.Sprint(runsOf(list)) != "["+id+"]" {
+		t.Fatalf("the test runs of the job: %v", runsOf(list))
+	}
+}
+
+// TestStepTestFromRunOtherJob: a past run of another job, a run that is not
+// there, and a run that stopped before the steps of the tested step give
+// 400.
+func TestStepTestFromRunOtherJob(t *testing.T) {
+	a := newStepAPI(t)
+	path := a.stepJob(t, "pipeline", testPipeline)
+	createTestJob(t, a.base, a.wsID, "other")
+	a.seedRun(t, "01OTHER", a.jobID(t, "other"), "job", "failed", "sentinel", nil)
+	a.seedRun(t, "01STOPPED", a.jobID(t, "pipeline"), "job", "failed", "step", map[string]any{"runtime": "steps", "steps_json": planJSON(t, path)})
+	for _, tc := range []struct{ from, text string }{
+		{"01OTHER", "run 01OTHER is not a run of job ops/pipeline"},
+		{"01NOPE", "run 01NOPE is not found"},
+		{"01STOPPED", "run 01STOPPED did not finish the steps before upload"},
+	} {
+		if code, m := a.stepTest(t, "pipeline", "upload", map[string]any{"from_run": tc.from}); code != http.StatusBadRequest || !strings.Contains(errMsg(m), tc.text) {
+			t.Errorf("from %s: %d %v, want 400 with %q", tc.from, code, m, tc.text)
+		}
+	}
+}
+
+// TestStepTestRunEarlier: the steps before the tested step run first, then
+// the run stops. The step after has no row.
+func TestStepTestRunEarlier(t *testing.T) {
+	a := newStepAPI(t)
+	a.stepJob(t, "pipeline", testPipeline)
+	code, m := a.stepTest(t, "pipeline", "upload", map[string]any{"run_earlier": true})
+	run, _ := m["run"].(map[string]any)
+	if code != http.StatusCreated || run["role"] != "test" || run["from_step"] != "upload" {
+		t.Fatalf("a test with run_earlier: %d %v", code, m)
+	}
+	id := fmt.Sprint(run["id"])
+	if done := a.waitRunEnded(t, id); done["status"] != "complete" {
+		t.Fatalf("the test ends %v", done["status"])
+	}
+	_, views, _ := a.call(t, "GET", "/v1/runs/"+id+"/steps", nil)
+	if got := stepStatuses(t, views); fmt.Sprint(got) != "map[dump:ok notify:not_run upload:ok]" {
+		t.Fatalf("the steps of the test: %v", views)
+	}
+	if b, err := os.ReadFile(filepath.Join(home.RunStepDir(id), "upload.1.in.json")); err != nil || string(b) != `{"path":"/tmp/dump.sql","size":42}` {
+		t.Fatalf("the input of upload: %q (err %v)", b, err)
+	}
+}
+
+// TestStepTestIgnoresIf: a test runs its step also when the condition of
+// the step is false. The first line of the log of the try says which the
+// condition was.
+func TestStepTestIgnoresIf(t *testing.T) {
+	a := newStepAPI(t)
+	a.stepJob(t, "pipeline", testPipeline)
+	for _, tc := range []struct{ size, line string }{
+		{"0", "The condition steps.dump.size > 0 is false. The test runs the step anyway."},
+		{"42", "The condition steps.dump.size > 0 is true."},
+	} {
+		code, m := a.stepTest(t, "pipeline", "upload", map[string]any{"inputs": map[string]any{"path": "/tmp/dump.sql", "steps.dump.size": tc.size}})
+		run, _ := m["run"].(map[string]any)
+		if code != http.StatusCreated {
+			t.Fatalf("size %s: %d %v", tc.size, code, m)
+		}
+		id := fmt.Sprint(run["id"])
+		if done := a.waitRunEnded(t, id); done["status"] != "complete" {
+			t.Fatalf("size %s: the test ends %v", tc.size, done["status"])
+		}
+		if b, err := os.ReadFile(home.RunStepLogPath(id, "upload", 1)); err != nil || !strings.HasPrefix(string(b), tc.line+"\n") {
+			t.Fatalf("size %s: the log of upload starts with %q (err %v)", tc.size, b, err)
+		}
+	}
+}
+
+// TestStepTestScope: the owner agent of the job may test a step, by the
+// name of the job and by its id. Another agent gets 403.
+func TestStepTestScope(t *testing.T) {
+	a := newStepAPI(t)
+	a.stepJob(t, "pipeline", testPipeline)
+	ensureAgent(t, a.base, a.wsID, "cmo")
+	other, owner := "other-token-00000000000000000000000", "owner-token-00000000000000000000000"
+	insertAgentCaller(t, a.st, a.wsID, "cmo", other, "running")
+	insertAgentCaller(t, a.st, a.wsID, "ops", owner, "running")
+	body := map[string]any{"inputs": map[string]any{"steps.dump.path": "/x", "steps.dump.size": 1}, "show": true}
+	if code, m := doScoped(t, "POST", a.base+"/v1/jobs/ops%2Fpipeline/steps/upload/test", other, body); code != http.StatusForbidden || errCode(m) != "forbidden" {
+		t.Fatalf("another agent: %d %v, want 403", code, m)
+	}
+	if code, m := doScoped(t, "POST", a.base+"/v1/jobs/ops%2Fpipeline/steps/upload/test", owner, body); code != http.StatusOK || m["step"] != "upload" {
+		t.Fatalf("the owner agent: %d %v", code, m)
+	}
+	if code, m := doScoped(t, "POST", a.base+"/v1/jobs/"+a.jobID(t, "pipeline")+"/steps/upload/test", owner, body); code != http.StatusOK || m["step"] != "upload" {
+		t.Fatalf("the owner agent by the id of the job: %d %v", code, m)
+	}
+}
+
+// TestStepTestPausedJob: a pause that covers the job does not stop a test.
+// The owner agent starts it, and the reply has no pause text.
+func TestStepTestPausedJob(t *testing.T) {
+	a := newStepAPI(t)
+	a.stepJob(t, "pipeline", testPipeline)
+	if code, p, _ := a.call(t, "POST", "/v1/pauses", map[string]any{"scope": "agent", "target": "ops", "workspace": a.wsID}); code != http.StatusCreated {
+		t.Fatalf("the pause: %d %v", code, p)
+	}
+	owner := "owner-token-00000000000000000000000"
+	insertAgentCaller(t, a.st, a.wsID, "ops", owner, "running")
+	code, m := doScoped(t, "POST", a.base+"/v1/jobs/ops%2Fpipeline/steps/upload/test", owner,
+		map[string]any{"inputs": map[string]any{"steps.dump.path": "/x", "steps.dump.size": 1}})
+	run, _ := m["run"].(map[string]any)
+	if code != http.StatusCreated || run["role"] != "test" || m["warning"] != nil {
+		t.Fatalf("a test of a paused job: %d %v", code, m)
+	}
+	if done := a.waitRunEnded(t, fmt.Sprint(run["id"])); done["status"] != "complete" {
+		t.Fatalf("the test ends %v", done["status"])
+	}
+}
+
+// TestStepTestNextToLiveRun: a test starts while a run of the job is live,
+// and a run of the job starts while a test is live. Neither waits.
+func TestStepTestNextToLiveRun(t *testing.T) {
+	a := newStepAPI(t)
+	a.stepJob(t, "race", "---\nruntime: steps\nsteps:\n  - {id: first, run: 'sleep 0.5; exit 1'}\n  - {id: last, run: 'sleep 1.5; echo last'}\n---\n")
+	launch := func() map[string]any {
+		t.Helper()
+		code, m, _ := a.call(t, "POST", "/v1/jobs/ops%2Frace/run?workspace="+a.wsID, nil)
+		if code != http.StatusCreated {
+			t.Fatalf("a run of the job: %d %v", code, m)
+		}
+		return m
+	}
+	real := launch()
+	code, m := a.stepTest(t, "race", "last", nil)
+	test, _ := m["run"].(map[string]any)
+	if code != http.StatusCreated || test["role"] != "test" {
+		t.Fatalf("a test next to a live run: %d %v", code, m)
+	}
+	testID := fmt.Sprint(test["id"])
+	if done := a.waitRunEnded(t, fmt.Sprint(real["id"])); done["status"] != "failed" {
+		t.Fatalf("the first run ends %v", done["status"])
+	}
+	// The test is live for a moment after the first run.
+	if _, still, _ := a.call(t, "GET", "/v1/runs/"+testID, nil); still["status"] != "running" {
+		t.Fatalf("the test ended before the second run: %v", still["status"])
+	}
+	launch()
+	if done := a.waitRunEnded(t, testID); done["status"] != "complete" {
+		t.Fatalf("the test ends %v", done["status"])
+	}
+}
+
+// TestStepTestWait: wait_ms holds the reply until the test ends, 60 s at
+// the most. The reply holds the run as it is after the wait.
+func TestStepTestWait(t *testing.T) {
+	a := newStepAPI(t)
+	a.stepJob(t, "pipeline", testPipeline)
+	code, m := a.stepTest(t, "pipeline", "upload", map[string]any{"inputs": map[string]any{"steps.dump.path": "/x", "steps.dump.size": 3}, "wait_ms": 600000})
+	run, _ := m["run"].(map[string]any)
+	if code != http.StatusCreated || run["status"] != "complete" || run["role"] != "test" {
+		t.Fatalf("a test with a wait: %d %v", code, m)
 	}
 }
 
