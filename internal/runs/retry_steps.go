@@ -116,6 +116,23 @@ func (s *Service) HelpRunID(ctx context.Context, runID string) (string, error) {
 	return read(`SELECT id FROM runs WHERE queue_id=? ORDER BY started_at DESC, id DESC LIMIT 1`, d.QueueID)
 }
 
+// FailedRunForQueue gives the run whose failure_routed event holds queueID:
+// the failed run that woke the agent of that queue row. It gives "" when
+// there is none. It is the reverse of HelpRunID.
+func (s *Service) FailedRunForQueue(ctx context.Context, queueID string) (string, error) {
+	if queueID == "" {
+		return "", nil
+	}
+	// AddEvent stores the detail as compact JSON, so the key and the value are one text.
+	var runID string
+	err := s.st.DB().QueryRowContext(ctx, `SELECT run_id FROM run_events WHERE kind='failure_routed' AND detail_json LIKE ?
+		ORDER BY id DESC LIMIT 1`, `%"queue_id":"`+queueID+`"%`).Scan(&runID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return runID, err
+}
+
 // stepsBefore gives the steps of the plan before start.
 func stepsBefore(steps job.Steps, start string) job.Steps {
 	_, at, _ := steps.Get(start)

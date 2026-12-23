@@ -1588,6 +1588,53 @@ func TestTurnAfter(t *testing.T) {
 	}
 }
 
+// TestFirstRunSince: the check run of a job change is the oldest run of the
+// job after a time. A test and a step child do not count, and neither does
+// the run that made the change.
+func TestFirstRunSince(t *testing.T) {
+	t.Parallel()
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	svc := runs.New(st, nil, nil)
+	ctx := context.Background()
+	mk := func(role string) *runs.Run {
+		t.Helper()
+		run, err := svc.Create(ctx, runs.CreateOpts{WorkspaceID: "ws1", JobID: "demo", JobName: "demo", Harness: "fake", Role: role})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return run
+	}
+	old := mk("")
+	since := time.Now().UTC()
+	if _, err := st.DB().Exec(`UPDATE runs SET started_at=? WHERE id=?`, since.Add(-time.Hour).Format(time.RFC3339Nano), old.ID); err != nil {
+		t.Fatal(err)
+	}
+	mk(runs.RoleTest)
+	mk(runs.RoleStep)
+	author := mk("")
+	first := mk("")
+	second := mk("")
+	for _, tc := range []struct {
+		exclude, want string
+	}{
+		{author.ID, first.ID}, {"", author.ID}, {second.ID, author.ID},
+	} {
+		if run, err := svc.FirstRunSince(ctx, "demo", since, tc.exclude); err != nil || run == nil || run.ID != tc.want {
+			t.Errorf("FirstRunSince(demo, since, %s) = %v, %v, want %s", tc.exclude, run, err, tc.want)
+		}
+	}
+	if run, err := svc.FirstRunSince(ctx, "demo", since.Add(time.Hour), ""); err != nil || run != nil {
+		t.Errorf("a since in the future: %v, %v, want no run", run, err)
+	}
+	if run, err := svc.FirstRunSince(ctx, "other", since, ""); err != nil || run != nil {
+		t.Errorf("another job: %v, %v, want no run", run, err)
+	}
+}
+
 // seedIndex adds a job_index row, so that the name and owner of id resolve.
 func seedIndex(t *testing.T, st *store.Store, id, ws, name, kind, ownerID string) {
 	t.Helper()

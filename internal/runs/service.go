@@ -730,6 +730,22 @@ func (s *Service) Get(ctx context.Context, id string) (*Run, error) {
 	return r, errors.Join(cost, s.fillBlockers(ctx, list), s.fillStepSummaries(ctx, list))
 }
 
+// FirstRunSince gives the oldest run of the job that started at or after
+// since. A test and a step child are not runs of their own, and the run
+// excludeRunID is left out. It gives nil when the job has no such run.
+func (s *Service) FirstRunSince(ctx context.Context, jobID string, since time.Time, excludeRunID string) (*Run, error) {
+	var id string
+	err := s.st.DB().QueryRowContext(ctx, `SELECT id FROM runs WHERE job_id=? AND role='' AND id<>? AND started_at>=?
+		ORDER BY started_at, id LIMIT 1`, jobID, excludeRunID, since.UTC().Format(time.RFC3339Nano)).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return s.Get(ctx, id)
+}
+
 // Approval is a decided permission prompt for a run.
 type Approval struct {
 	ID       string `json:"id"`

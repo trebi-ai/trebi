@@ -90,6 +90,37 @@ func (s *Service) EditSteps(ctx context.Context, row JobRow, edit job.StepEdit, 
 	return w, s.RebuildIndex(ctx, ws)
 }
 
+// RestoreSteps puts the old bytes of a job file back. It is the undo of a
+// change record: the file must still have the hash ifHash (ErrPrecondition
+// when it does not), and a job that follows a template refuses. The old file
+// parsed when it was written, so the step reference check does not run again.
+// The index is rebuilt after the write, so the change emits job.updated.
+func (s *Service) RestoreSteps(ctx context.Context, row JobRow, before []byte, ifHash string) error {
+	s.stepsMu.Lock()
+	defer s.stepsMu.Unlock()
+	if row.TemplateRef != "" {
+		return ErrLinkedJob
+	}
+	ws, err := s.Get(ctx, row.WorkspaceID)
+	if err != nil {
+		return err
+	}
+	current, err := os.ReadFile(row.Path)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", row.Path, err)
+	}
+	if hash := job.ContentHash(current); ifHash != "" && ifHash != hash {
+		return ErrPrecondition
+	}
+	if _, err := job.ParseBytes(row.Path, before); err != nil {
+		return err
+	}
+	if err := job.WriteAtomic(row.Path, before); err != nil {
+		return fmt.Errorf("write %s: %w", row.Path, err)
+	}
+	return s.RebuildIndex(ctx, ws)
+}
+
 // CreateStepsCheck is the step check of EditSteps for a new job file. It
 // runs before createJob writes the file.
 func (s *Service) CreateStepsCheck(path string, md []byte) error {
