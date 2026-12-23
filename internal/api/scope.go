@@ -357,6 +357,12 @@ func (v *personView) agent(row workspaces.JobRow) bool {
 	return v == nil || slices.Contains(v.admin, row.WorkspaceID) || slices.Contains(v.agents, row.ID)
 }
 
+// job reports whether the view holds the job: the jobs of the agents that it
+// holds. A nil view holds all.
+func (v *personView) job(row workspaces.JobRow) bool {
+	return v == nil || slices.Contains(v.admin, row.WorkspaceID) || slices.Contains(v.agents, row.OwnerID)
+}
+
 // conversations is the thread filter of the view of person.
 func (v *personView) conversations(person string) *conversations.Reach {
 	return &conversations.Reach{Person: person, Listed: v.listed, KeyPrefixes: v.own, Shared: v.shared}
