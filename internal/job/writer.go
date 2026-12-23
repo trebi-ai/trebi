@@ -112,8 +112,8 @@ var patchSessionFields = map[string]string{ //nolint:gochecknoglobals // static 
 // MergePatchFrontmatter applies a JSON-merge-patch of known scalar frontmatter fields.
 // Supports: disabled, harness, title, connectors, description,
 // working_dir, env_file, keep_runs, related, memory, continue_prompt, thread, folder, on_fail,
-// and session.* scalars; connectors is always a list. The inputs, triggers, and steps blocks
-// take a full list; a null value removes the key. A nested "session" map is flattened
+// and session.* scalars; connectors is always a list. The inputs, outputs, triggers, and steps
+// blocks take a full list; a null value removes the key. A nested "session" map is flattened
 // to session.idle_timeout etc. via line rewrite. An unknown key is an error:
 // a silent success would tell the caller a change landed when it did not.
 //
@@ -182,7 +182,7 @@ func checkPatchKeys(patch map[string]any) error {
 	if _, ok := patch["contact"]; ok {
 		return errors.New("contact is removed: each person has an order (trebi notify person)")
 	}
-	known := map[string]bool{"disabled": true, "harness": true, "alerts": true, "notify": true, "contacts": true, "contacts_other": true, "folder": true, "env_file": true, "keep_runs": true, "related": true, "inputs": true, "triggers": true, "steps": true, "on_fail": true, "team.handoff": true, "memory": true}
+	known := map[string]bool{"disabled": true, "harness": true, "alerts": true, "notify": true, "contacts": true, "contacts_other": true, "folder": true, "env_file": true, "keep_runs": true, "related": true, "inputs": true, "outputs": true, "triggers": true, "steps": true, "on_fail": true, "team.handoff": true, "memory": true}
 	for k := range patchHarnessFields {
 		known[k] = true
 	}
@@ -203,7 +203,7 @@ func checkPatchKeys(patch map[string]any) error {
 	}
 	sort.Strings(unknown)
 	valid := append([]string{"disabled", "harness", "model", "effort", "backup"}, patchScalars...)
-	valid = append(valid, "alerts", "notify", "contacts", "contacts_other", "folder", "env_file", "keep_runs", "related", "memory", "inputs", "triggers", "steps", "on_fail", "session", "team.handoff")
+	valid = append(valid, "alerts", "notify", "contacts", "contacts_other", "folder", "env_file", "keep_runs", "related", "memory", "inputs", "outputs", "triggers", "steps", "on_fail", "session", "team.handoff")
 	return fmt.Errorf("unknown patch field(s) %s; valid fields are %s",
 		strings.Join(unknown, ", "), strings.Join(valid, ", "))
 }
@@ -439,12 +439,16 @@ func patchFieldText(key string, v any) (string, error) {
 	return "[" + strings.Join(items, ", ") + "]", nil
 }
 
-// applyBlockPatch replaces the inputs block, the triggers list, and the steps
-// list. Each value is the full list. A null value removes the key. A value
-// that does not parse is an error before any write.
+// applyBlockPatch replaces the inputs block, the outputs block, the triggers
+// list, and the steps list. Each value is the full list. A null value removes
+// the key. A value that does not parse is an error before any write. Only a
+// JOB.md holds an outputs block.
 func applyBlockPatch(path string, patch map[string]any) error {
-	writers := map[string]func(any) (string, error){"inputs": inputsPatchText, "triggers": triggersPatchText, "steps": stepsPatchText}
-	for _, k := range []string{"inputs", "triggers", "steps"} {
+	if v, ok := patch["outputs"]; ok && v != nil && isAgentFile(path) {
+		return errors.New("outputs: belongs in a JOB.md")
+	}
+	writers := map[string]func(any) (string, error){"inputs": inputsPatchText, "outputs": outputsPatchText, "triggers": triggersPatchText, "steps": stepsPatchText}
+	for _, k := range []string{"inputs", "outputs", "triggers", "steps"} {
 		v, ok := patch[k]
 		if !ok {
 			continue
@@ -475,7 +479,13 @@ func applyOnFailPatch(path string, patch map[string]any) error {
 	return setTopLevelField(path, "on_fail", text)
 }
 
-func inputsPatchText(v any) (string, error) {
+func inputsPatchText(v any) (string, error) { return fieldsPatchText(v, fieldInput) }
+
+func outputsPatchText(v any) (string, error) { return fieldsPatchText(v, fieldOutput) }
+
+// fieldsPatchText renders a JSON list of fields as the inputs or the outputs
+// block. The YAML round trip checks each entry as the file does.
+func fieldsPatchText(v any, k fieldKind) (string, error) {
 	if v == nil {
 		return "", nil
 	}
@@ -483,24 +493,32 @@ func inputsPatchText(v any) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	var list Inputs
+	var list []Input
 	if err := json.Unmarshal(raw, &list); err != nil {
-		return "", errors.New("want a list of inputs with name, type, and label")
+		return "", errors.New("want a list of " + k.noun() + "s with name, type, and label")
 	}
 	if len(list) == 0 {
 		return "", nil
 	}
 	for _, in := range list {
-		if in.Name == "" {
-			return "", errors.New("each input needs a name")
+		switch {
+		case in.Name == "":
+			return "", errors.New("each " + k.noun() + " needs a name")
+		case k == fieldOutput && in.Default != nil:
+			return "", fmt.Errorf("outputs.%s: an output has no default", in.Name)
 		}
 	}
-	block, err := yaml.Marshal(list)
+	block, err := yaml.Marshal(Inputs(list))
 	if err != nil {
 		return "", err
 	}
-	var check Inputs
-	if err := yaml.Unmarshal(block, &check); err != nil {
+	var check []Input
+	if k == fieldOutput {
+		err = yaml.Unmarshal(block, (*Outputs)(&check))
+	} else {
+		err = yaml.Unmarshal(block, (*Inputs)(&check))
+	}
+	if err != nil {
 		return "", err
 	}
 	for _, in := range check {
@@ -1090,8 +1108,9 @@ type Spec struct {
 	ContactsOther string
 	Cron          string
 	Every         string
-	// Inputs is the inputs block in order.
-	Inputs Inputs
+	// Inputs and Outputs are the inputs and the outputs block in order.
+	Inputs  Inputs
+	Outputs []Input
 	// Steps is the steps block in order. With steps, Prompt is the notes of
 	// the job and is optional.
 	Steps   Steps
@@ -1134,6 +1153,7 @@ func (s Spec) Render() (string, error) {
 		Env:         s.Env,
 		Triggers:    s.triggers(),
 		Inputs:      s.Inputs,
+		Outputs:     Outputs(s.Outputs),
 		Steps:       s.Steps,
 		OnFail:      string(s.OnFail),
 	}

@@ -293,6 +293,7 @@ func (s *Server) handleJobGet(w http.ResponseWriter, r *http.Request) {
 		"active":      !j.Disabled, "disabled": j.Disabled, "memory": j.Memory, "kit": ownerKit, "hash": doc.Hash,
 		"parse_error": parseErr, "prompt": j.Prompt, "description": j.Description,
 		"inputs":   j.InputList(routed),
+		"outputs":  orEmpty(j.Outputs),
 		"contacts": orEmpty(j.Contacts), "thread": j.Thread,
 		"triggers": orEmpty(j.Triggers), "routes": s.targetRoutes(r.Context(), row.WorkspaceID, row.Name), "session": j.Session,
 		"kit_source":  kitSourceFrom(ownerKit, j),
@@ -1142,6 +1143,7 @@ type jobCreateRequest struct {
 	Cron        string            `json:"cron"`
 	Every       string            `json:"every"`
 	Inputs      job.Inputs        `json:"inputs"`
+	Outputs     job.Outputs       `json:"outputs"`
 	Session     job.SessionYAML   `json:"session"`
 	Env         map[string]string `json:"env"`
 	Agent       string            `json:"agent"` // agent name; file lands under agents/<agent>/
@@ -1169,7 +1171,7 @@ func (b jobCreateRequest) markdown() (string, error) {
 		Content: cmp.Or(b.Markdown, b.Content), Prompt: b.Prompt, Harness: b.Harness,
 		Model: b.Model, Effort: b.Effort,
 		Description: b.Description, Folder: b.Folder, Cron: b.Cron, Every: b.Every,
-		Session: b.Session, Env: b.Env, Inputs: b.Inputs,
+		Session: b.Session, Env: b.Env, Inputs: b.Inputs, Outputs: []job.Input(b.Outputs),
 	}
 	if spec.Content == "" && spec.Prompt == "" {
 		spec.Prompt = "Do the task."

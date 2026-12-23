@@ -3,14 +3,17 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/jedib0t/go-pretty/v6/table"
+	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/request"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/urfave/cli/v3"
@@ -18,8 +21,9 @@ import (
 
 func runsCommand() *cli.Command {
 	return &cli.Command{
-		Name:  "runs",
-		Usage: "list and inspect runs",
+		Name:    "runs",
+		Aliases: []string{"run"},
+		Usage:   "list and inspect runs",
 		Commands: []*cli.Command{
 			{
 				Name:  "list",
@@ -200,6 +204,28 @@ func runsCommand() *cli.Command {
 					&cli.StringSliceFlag{Name: "attach", Usage: "image file to send with the message (repeatable)"},
 				},
 				Action: runRunsMessage,
+			},
+			{
+				Name:  "answer",
+				Usage: "give the outputs of a run; each call checks the values",
+				Flags: []cli.Flag{
+					&cli.StringSliceFlag{Name: "field", Usage: "output name=value (repeatable); @file reads a file, @- reads stdin"},
+					&cli.StringFlag{Name: "values", Usage: "a JSON object of output name to value"},
+					&cli.StringFlag{Name: "run", Usage: "run id (default $TREBI_RUN_ID)"},
+					&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
+				},
+				Action: runRunsAnswer,
+			},
+			{
+				Name:      "outputs",
+				Usage:     "show what a run gave",
+				ArgsUsage: "<id>",
+				Flags: []cli.Flag{
+					&cli.StringFlag{Name: "step", Usage: "one step of a steps run"},
+					&cli.IntFlag{Name: "try", Usage: "the try of the step; 0 is the last try"},
+					&cli.BoolFlag{Name: "json", Usage: "emit only the values object"},
+				},
+				Action: runRunsOutputs,
 			},
 			{
 				Name:  "stats",
@@ -804,6 +830,119 @@ func runRunsMessage(_ context.Context, c *cli.Command) error {
 		return err
 	}
 	fmt.Fprintf(outWriter(c), "%s: run %s, turn %d\n", res.Delivery, res.RunID, res.Turn)
+	return nil
+}
+
+// runRunsAnswer gives the outputs of the run of this process, or of --run.
+// A refused answer prints each problem and exits with 1.
+func runRunsAnswer(_ context.Context, c *cli.Command) error {
+	id := c.String("run")
+	if id == "" {
+		id = os.Getenv("TREBI_RUN_ID")
+	}
+	if id == "" {
+		return errors.New("run answer works only inside a run; pass --run")
+	}
+	fields, err := answerFields(c)
+	if err != nil {
+		return err
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	var out runs.AnswerResult
+	if err := client.DoHTTP(request.BuildRunAnswer(id, fields), &out); err != nil {
+		return answerErr(c, err)
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, out)
+	}
+	fmt.Fprintln(outWriter(c), out.Message)
+	return nil
+}
+
+// answerFields reads the outputs of run answer: --field name=value, where
+// @file reads a file and @- reads stdin, over --values, a JSON object.
+func answerFields(c *cli.Command) (map[string]any, error) {
+	fields := map[string]any{}
+	if v := c.String("values"); v != "" {
+		if err := json.Unmarshal([]byte(v), &fields); err != nil {
+			return nil, fmt.Errorf("--values must be a JSON object: %w", err)
+		}
+	}
+	kv, err := parseKeyValues(c.StringSlice("field"))
+	if err != nil {
+		return nil, err
+	}
+	for k, v := range kv {
+		if strings.HasPrefix(v, "@") {
+			path := strings.TrimPrefix(v, "@")
+			if path == "-" {
+				path = ""
+			}
+			if v, err = readFileOrStdin(path); err != nil {
+				return nil, err
+			}
+			v = strings.TrimRight(v, "\r\n")
+		}
+		fields[k] = v
+	}
+	return fields, nil
+}
+
+// answerErr prints one line for each problem of a refused answer and exits
+// with 1. Any other error goes to the caller.
+func answerErr(c *cli.Command, err error) error {
+	var se *StatusError
+	if !errors.As(err, &se) || se.Code != http.StatusBadRequest {
+		return err
+	}
+	var body struct {
+		Error struct {
+			Details struct {
+				Problems []struct {
+					Field, Code, Message string
+				} `json:"problems"`
+			} `json:"details"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(se.Body, &body) != nil || len(body.Error.Details.Problems) == 0 {
+		return err
+	}
+	w := errWriter(c)
+	for _, p := range body.Error.Details.Problems {
+		if p.Field != "" && p.Code != "unknown" {
+			fmt.Fprintf(w, "error: %s: %s\n", p.Field, p.Message)
+		} else {
+			fmt.Fprintln(w, "error: "+p.Message)
+		}
+	}
+	return cli.Exit("", 1)
+}
+
+// runRunsOutputs shows what a run gave. --json prints only the values object.
+func runRunsOutputs(_ context.Context, c *cli.Command) error {
+	id := c.Args().Get(0)
+	if id == "" {
+		return fmt.Errorf("usage: trebi runs outputs <id>")
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	var out runs.RunOutputs
+	if err := client.GetJSON(request.BuildRunOutputsPath(id, c.String("step"), c.Int("try")), &out); err != nil {
+		return err
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, out.Values)
+	}
+	w := outWriter(c)
+	for _, f := range out.Fields {
+		fmt.Fprintf(w, "%s  %s\n", f.Name, dash(job.RenderValue(out.Values[f.Name])))
+	}
+	fmt.Fprintf(w, "state: %s\n", out.State)
 	return nil
 }
 

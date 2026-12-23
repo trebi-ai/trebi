@@ -108,6 +108,7 @@ type Frontmatter struct {
 	Description   string         `yaml:"description,omitempty"`
 	Folder        string         `yaml:"folder,omitempty"`
 	Inputs        Inputs         `yaml:"inputs,omitempty"`
+	Outputs       Outputs        `yaml:"outputs,omitempty"`
 	Steps         Steps          `yaml:"steps,omitempty"`
 	OnFail        string         `yaml:"on_fail,omitempty"`
 	Skills        any            `yaml:"skills,omitempty"`
@@ -329,9 +330,11 @@ type Job struct {
 	Env        map[string]string
 	Session    SessionYAML
 	Triggers   []Trigger
-	// Inputs is the declared inputs block in file order. Steps is the steps
-	// block in file order. OnFail is the job level on_fail key.
+	// Inputs is the declared inputs block in file order. Outputs is the
+	// declared outputs block in file order. Steps is the steps block in file
+	// order. OnFail is the job level on_fail key.
 	Inputs   Inputs
+	Outputs  Outputs
 	Steps    Steps
 	OnFail   OnFail
 	Disabled bool
@@ -1065,6 +1068,9 @@ func ParseBytes(filePath string, data []byte) (*Job, error) {
 	if fm.ContactsOther != "" && !isAgentFile(filePath) {
 		return parseFail(filePath, data, hash, errors.New("contacts_other: belongs in AGENT.md"))
 	}
+	if len(fm.Outputs) > 0 && isAgentFile(filePath) {
+		return parseFail(filePath, data, hash, errors.New("outputs: belongs in a JOB.md"))
+	}
 	contactsOther, err := contacts.ParseOther(fm.ContactsOther)
 	if err != nil {
 		return parseFail(filePath, data, hash, err)
@@ -1164,6 +1170,7 @@ func ParseBytes(filePath string, data []byte) (*Job, error) {
 		Session:        fm.Session,
 		Triggers:       triggers,
 		Inputs:         fm.Inputs,
+		Outputs:        fm.Outputs,
 		Steps:          fm.Steps,
 		OnFail:         OnFail(fm.OnFail),
 		Disabled:       fm.Disabled,

@@ -581,13 +581,14 @@ const EventRequest = "request"
 
 // Prompt origins on a user event: what made trebi write the prompt.
 const (
-	OriginLaunch    = "launch"
-	OriginResume    = "resume"
-	OriginMessage   = "message"
-	OriginRequest   = "request"
-	OriginAsk       = "ask"
-	OriginMemoryFix = "memory_fix"
-	OriginCoalesce  = "coalesce"
+	OriginLaunch     = "launch"
+	OriginResume     = "resume"
+	OriginMessage    = "message"
+	OriginRequest    = "request"
+	OriginAsk        = "ask"
+	OriginMemoryFix  = "memory_fix"
+	OriginOutputsFix = "outputs_fix"
+	OriginCoalesce   = "coalesce"
 )
 
 // origin is the prompt origin of the first prompt of a turn with reason r.
@@ -1382,6 +1383,22 @@ func (s *Service) finishCLIResult(ctx context.Context, runID string, opts Launch
 			s.recordMemoryValid(ctx, run)
 		}
 	}
+	// Outputs gate: the fix is one more prompt on the same session, and a run
+	// whose outputs stay invalid fails.
+	if cur, problems, fix := s.outputsCheck(ctx, run); len(problems) > 0 {
+		if fix {
+			text := outputsFixMessage(cur.OutputSpec, problems, "")
+			if s.requestOutputsFix(ctx, cur, "wire", problems, text) == nil {
+				if _, err := s.promptCLI(ctx, runID, cr, agentwire.Prompt{Text: text, Kind: "outputs_fix"}, nil, OriginOutputsFix); err == nil {
+					cr.result = nil
+					return
+				}
+			}
+		}
+		s.recordOutputsInvalid(ctx, cur, "wire", problems)
+		s.terminateCLI(ctx, runID, cr, StatusFailed, EndOutput, tokens)
+		return
+	}
 	// A run that waits for a request answer parks at once: keep-alive would
 	// hold the session for nothing. An open background task holds the session
 	// also with no keep_alive: the session end stops the task.
@@ -1499,6 +1516,15 @@ func (s *Service) afterCLIExit(ctx context.Context, runID string, opts LaunchOpt
 				s.recordMemoryInvalid(ctx, run, issues, "wire")
 			} else {
 				s.recordMemoryValid(ctx, run)
+			}
+		}
+		// The session is gone: a run whose outputs are not valid fails here,
+		// with no fix turn.
+		if run.OutputsState != OutputsValid {
+			if cur, problems, _ := s.outputsCheck(ctx, run); len(problems) > 0 {
+				s.recordOutputsInvalid(ctx, cur, "wire", problems)
+				_ = s.TerminateTurn(ctx, runID, cr.turn, StatusFailed, EndOutput, cr.usageSoFar())
+				return
 			}
 		}
 		end := EndResult

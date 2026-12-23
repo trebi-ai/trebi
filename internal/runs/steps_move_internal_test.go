@@ -1,12 +1,16 @@
 package runs
 
 import (
+	"context"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/job"
+	"github.com/trebi-ai/trebi/internal/storetest"
 	"gopkg.in/yaml.v3"
 )
 
@@ -164,6 +168,58 @@ func TestStepsSummaryPure(t *testing.T) {
 }
 
 // movePlan parses the steps block of a job into a plan. extra sets the other
+// that no ok or copied row gives ends the run on its outputs.
+func TestStepRunEndOutputs(t *testing.T) {
+	dir := t.TempDir()
+	home.SetBase(dir)
+	t.Cleanup(func() { home.SetBase("") })
+	_ = home.EnsureDirs()
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	svc := New(st, nil, nil)
+	ctx := context.Background()
+	cases := []struct {
+		name  string
+		rows  []RunStep
+		end   EndReason
+		state OutputsState
+		value any
+	}{
+		{"the later step wins", []RunStep{gave(okRow("a", 1), "first"), gave(okRow("b", 1), "second")}, EndResult, OutputsValid, "second"},
+		{"a failed try does not give", []RunStep{failedRow("a", 1, nil), gave(okRow("a", 2), "retry"), gave(okRow("b", 1), "later")}, EndResult, OutputsValid, "later"},
+		{"a copied row gives", []RunStep{gave(copiedRow("a"), "old")}, EndResult, OutputsValid, "old"},
+		{"no row gives it", []RunStep{okRow("a", 1), okRow("b", 1)}, EndOutput, OutputsInvalid, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			run, err := svc.Create(ctx, CreateOpts{
+				WorkspaceID: "ws", JobID: "demo", JobName: "demo", Runtime: RuntimeSteps,
+				Outputs: job.Outputs{{Name: "title", Type: job.InputString, Required: true}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan := StepRunPlan{Steps: job.Steps{{ID: "a", Run: "echo"}, {ID: "b", Run: "echo"}}}
+			for _, row := range tc.rows {
+				row.RunID = run.ID
+				if err := svc.insertStep(ctx, row, stepEndedEvent(run, row)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !newStepRun(svc, run, plan, "token", ToolView{}, nil).act(ctx, stepMove{Kind: moveEnd, Status: StatusComplete, End: EndResult}) {
+				t.Fatal("the loop went on")
+			}
+			got, err := svc.Get(ctx, run.ID)
+			if err != nil || got.EndReason != tc.end || got.OutputsState != tc.state || got.Outputs["title"] != tc.value {
+				t.Fatalf("run: %s/%s state %s values %v (err %v), want %s/%s %v", got.Status, got.EndReason, got.OutputsState, got.Outputs, err, tc.end, tc.state, tc.value)
+			}
+		})
+	}
+}
+
 // keys of the plan.
 func movePlan(t *testing.T, steps string, extra StepRunPlan) StepRunPlan {
 	t.Helper()
@@ -204,3 +260,17 @@ func failedRow(step string, try int, retryAt *time.Time) RunStep {
 
 // runningRow is a try of a step that runs now.
 func runningRow(step string, try int) RunStep { return stepRow(step, try, StepRunning, "", nil) }
+
+// gave is a row that gave the output title.
+func gave(row RunStep, title string) RunStep {
+	row.Outputs = map[string]any{"title": title}
+	return row
+}
+
+// copiedRow is the row of a step that an earlier run gave.
+func copiedRow(step string) RunStep {
+	return RunStep{StepID: step, Status: StepCopied, EndReason: StepEndExit, CopiedFrom: "old"}
+}
+
+// TestStepRunEndOutputs: the end of a steps run gives the run the outputs of
+// its steps. A later step that gives a field wins, and a required output

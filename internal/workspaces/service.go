@@ -1189,6 +1189,16 @@ func (s *Service) StepJob(ctx context.Context, id string) (*job.Job, error) {
 	return s.Load(ctx, *row)
 }
 
+// JobOutputs gives the declared outputs of the current file of job id. A job
+// with no outputs gives nil. An unknown job gives sql.ErrNoRows.
+func (s *Service) JobOutputs(ctx context.Context, id string) (job.Outputs, error) {
+	j, err := s.StepJob(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return j.Outputs, nil
+}
+
 // JobByName returns the live job_index row of name in a workspace.
 func (s *Service) JobByName(ctx context.Context, workspaceID, name string) (*JobRow, error) {
 	rows, err := s.queryJobRows(ctx, jobRowSelect+` WHERE j.workspace_id=? AND j.name=? AND j.retired_at IS NULL`, workspaceID, name)

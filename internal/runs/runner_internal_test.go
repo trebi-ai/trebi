@@ -45,7 +45,7 @@ func TestMemoryIssues(t *testing.T) {
 	if got := (memoryIssues{noteIssue}).lines(); len(got) != 1 || got[0] != noteIssue.Msg {
 		t.Errorf("note lines = %q", got)
 	}
-	if got := (memoryIssues{noteIssue}).fix("end."); got != noteFixAsk+"end." || !IsMemoryFix(got) {
+	if got := (memoryIssues{noteIssue}).fix("end."); got != noteFixAsk+"end." || !IsGateFix(got) {
 		t.Errorf("note fix = %q", got)
 	}
 	if got := (memoryIssues{missing, noteIssue}).fix("end."); !strings.Contains(got, "MEMORY.md:8") || !strings.HasSuffix(got, memoryFixAsk+"end.") {

@@ -360,11 +360,17 @@ func (r *Reaper) gateCompletion(ctx context.Context, run *Run, screen string, no
 	issues := r.svc.gateMemory(ctx, run, r.svc.memoryFor(ctx, run))
 	if len(issues) == 0 {
 		r.svc.recordMemoryValid(ctx, run)
+		if r.gateOutputs(ctx, run) {
+			return
+		}
 		r.finishComplete(ctx, run, now)
 		return
 	}
 	if attempts >= maxMemoryFixes {
 		r.svc.recordMemoryInvalid(ctx, run, issues, "reaper")
+		if r.gateOutputs(ctx, run) {
+			return
+		}
 		r.finishComplete(ctx, run, now)
 		return
 	}
@@ -381,6 +387,33 @@ func (r *Reaper) gateCompletion(ctx context.Context, run *Run, screen string, no
 	}
 	time.Sleep(300 * time.Millisecond)
 	_ = r.svc.panes.Key(ctx, run.PaneSession, "enter")
+}
+
+// gateOutputs runs the outputs gate at a fresh completion sentinel. It gives
+// true when the gate owned the end of the turn: a fix went to the pane, or
+// the run failed on its outputs.
+func (r *Reaper) gateOutputs(ctx context.Context, run *Run) bool {
+	cur, problems, fix := r.svc.outputsCheck(ctx, run)
+	if len(problems) == 0 {
+		return false
+	}
+	text := outputsFixMessage(cur.OutputSpec, problems, run.sentinelKey())
+	if !fix || r.svc.requestOutputsFix(ctx, cur, "reaper", problems, text) != nil {
+		r.svc.recordOutputsInvalid(ctx, cur, "reaper", problems)
+		r.finish(ctx, cur, StatusFailed, EndOutput)
+		return true
+	}
+	if err := r.svc.panes.Send(ctx, run.PaneSession, text); err != nil {
+		r.log.Warn("outputs fix send", "run", run.ID, "error", err)
+		return true
+	}
+	time.Sleep(300 * time.Millisecond)
+	_ = r.svc.panes.Key(ctx, run.PaneSession, "enter")
+	// The fix keeps the pane busy; reset the idle clock.
+	r.mu.Lock()
+	delete(r.idleSince, run.ID)
+	r.mu.Unlock()
+	return true
 }
 
 // finishComplete ends a completed run; keep_alive lets the session linger first.

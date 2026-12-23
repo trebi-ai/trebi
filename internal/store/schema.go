@@ -3,7 +3,7 @@ package store
 import _ "embed"
 
 // SchemaVersion is the head migration version this binary expects.
-const SchemaVersion = 129
+const SchemaVersion = 130
 
 // baseVersion is the version of baseSchema. A store below it does not open.
 const baseVersion = 80
@@ -722,6 +722,10 @@ func migrations() []string {
 		ALTER TABLE runs ADD COLUMN steps_json TEXT;
 		ALTER TABLE runs ADD COLUMN outputs_json TEXT;
 		CREATE INDEX runs_parent ON runs(parent_run_id) WHERE parent_run_id IS NOT NULL;`,
+		// 130: the outputs of a run. outputs_spec_json holds the contract at launch, outputs_state is pending, valid or invalid, and output_fixes counts the fix turns that the run got.
+		`ALTER TABLE runs ADD COLUMN outputs_spec_json TEXT NOT NULL DEFAULT '';
+		ALTER TABLE runs ADD COLUMN outputs_state TEXT NOT NULL DEFAULT '';
+		ALTER TABLE runs ADD COLUMN output_fixes INTEGER NOT NULL DEFAULT 0;`,
 	}
 }
 

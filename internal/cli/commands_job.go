@@ -916,7 +916,7 @@ func runJobTail(_ context.Context, c *cli.Command) error {
 var structuredPatchKeys = map[string]bool{ //nolint:gochecknoglobals // static key set, never mutated
 	"alerts": true, "notify": true, "env_file": true, "keep_runs": true, "related": true, "backup": true,
 	"contacts": true, "contacts_other": true, "admins": true, "people": true, "team.handoff": true,
-	"triggers": true, "inputs": true, "connectors": true, "memory": true, "disabled": true,
+	"triggers": true, "inputs": true, "outputs": true, "connectors": true, "memory": true, "disabled": true,
 }
 
 // patchValue decodes the value of a structured key as YAML. A value that does

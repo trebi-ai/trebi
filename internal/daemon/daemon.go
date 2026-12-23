@@ -344,6 +344,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	r.SetBudgetGate(ws)
 	r.SetKitSource(ws)
 	r.SetStepSource(ws)
+	r.SetOutputsResolver(ws)
 	pz := pauses.New(st)
 	r.SetPauseGate(pz)
 	limits := state.DefaultLimits()

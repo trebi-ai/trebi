@@ -47,6 +47,7 @@ const (
 	CodeStepQuote         = "step_quote"
 	CodeStepRefMaybeEmpty = "step_ref_maybe_empty"
 	CodeStepsConflict     = "steps_conflict"
+	CodeOutputSource      = "output_source"
 
 	// Codes of the link of an agent or a job to a template.
 	CodeTemplateUnknown         = "template_unknown"
@@ -111,6 +112,10 @@ func (j *Job) Issues(routed bool) IssueList {
 	for _, in := range j.Inputs {
 		out = append(out, in.faults...)
 	}
+	for _, in := range j.Outputs {
+		out = append(out, in.faults...)
+	}
+	out = append(out, j.outputsIssues()...)
 	out = append(out, j.stepsIssues()...)
 	for i, tr := range j.Triggers {
 		out = append(out, j.triggerIssues(fmt.Sprintf("triggers[%d]", i), tr, false)...)
@@ -119,6 +124,36 @@ func (j *Job) Issues(routed bool) IssueList {
 	out = append(out, j.SentinelIssues()...)
 	out = append(out, j.ReportIssues()...)
 	return out
+}
+
+// outputsIssues checks that a step job has a step that can give each job
+// output: a prompt or command step that declares the field, or a job step,
+// whose job gives what it declares.
+func (j *Job) outputsIssues() IssueList {
+	if !j.IsSteps() {
+		return nil
+	}
+	var out IssueList
+	for _, o := range j.Outputs {
+		if !j.stepGives(o.Name) {
+			out = append(out, Issue{Path: "outputs." + o.Name, Code: CodeOutputSource, Severity: SeverityError, Message: "no step gives this output"})
+		}
+	}
+	return out
+}
+
+func (j *Job) stepGives(name string) bool {
+	for _, s := range j.Steps {
+		switch s.Type() {
+		case StepJob:
+			return true
+		case StepPrompt, StepCommand:
+			if _, ok := s.Outputs.Get(name); ok {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // stepsIssues checks the job keys that a step job refuses, then the steps. A

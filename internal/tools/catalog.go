@@ -714,6 +714,13 @@ func (in Input) jobSpec() (request.JobSpec, error) {
 		}
 		spec.Inputs = list
 	}
+	if raw, ok := in["outputs"]; ok && raw != nil {
+		list, isList := raw.([]any)
+		if !isList {
+			return request.JobSpec{}, fmt.Errorf("input field %q must be a list of outputs", "outputs")
+		}
+		spec.Outputs = list
+	}
 	return spec, nil
 }
 
@@ -1294,6 +1301,31 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 					return request.HTTPRequest{}, err
 				}
 				return request.BuildRunMark(id, status, note, clear), nil
+			}),
+			"answer": act("POST /v1/runs/{id}/answer", Input{"id": "self", "fields": map[string]any{"severity": "high", "title": "Disk full on db-1"}}, func(in Input) (request.HTTPRequest, error) {
+				id, err := in.str("id")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				fields, err := in.obj("fields")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				if fields == nil {
+					return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "fields")
+				}
+				return request.BuildRunAnswer(id, fields), nil
+			}),
+			"outputs": act("GET /v1/runs/{id}/outputs", Input{"id": "01ABC", "step": "triage"}, func(in Input) (request.HTTPRequest, error) {
+				v, err := in.head("id", "step")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				try, _, err := in.num("try")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return mcpGet(request.BuildRunOutputsPath(v[0], v[1], try)), nil
 			}),
 			"message": actSamples("POST /v1/runs/{id}/message", Input{"id": "01ABC", "text": "ship it"}, []Input{{"id": "01ABC", "attachments": []any{"upl_01ABC"}}}, func(in Input) (request.HTTPRequest, error) {
 				id, err := in.reqStr("id")
@@ -4583,14 +4615,15 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 // connectors is a list.
 // alerts, contacts, notify, env_file, backup, keep_runs, related, memory, and team.handoff take null to remove the key (inherit).
 var jobPatchFields = []string{ //nolint:gochecknoglobals // static field list, never mutated
-	"disabled", "harness", "model", "effort", "backup", "title", "description", "working_dir", "env_file", "connectors", "continue_prompt", "thread", "folder", "session", "alerts", "contacts", "notify", "inputs", "triggers", "keep_runs", "related", "memory", "team.handoff",
+	"disabled", "harness", "model", "effort", "backup", "title", "description", "working_dir", "env_file", "connectors", "continue_prompt", "thread", "folder", "session", "alerts", "contacts", "notify", "inputs", "outputs", "triggers", "keep_runs", "related", "memory", "team.handoff",
 }
 
 // agentPatchFields add kit, which only an agent self-patch accepts: the
 // daemon renders it into a proposal, and contacts_other, which belongs in
-// AGENT.md. folder, thread, inputs, triggers, and team.handoff apply only to a job.
+// AGENT.md. folder, thread, inputs, outputs, triggers, and team.handoff apply
+// only to a job.
 var agentPatchFields = append(slices.DeleteFunc(slices.Clone(jobPatchFields), func(f string) bool { //nolint:gochecknoglobals // static field list, never mutated
-	return f == "folder" || f == "thread" || f == "inputs" || f == "triggers" || f == "team.handoff"
+	return f == "folder" || f == "thread" || f == "inputs" || f == "outputs" || f == "triggers" || f == "team.handoff"
 }), "kit", "contacts_other")
 
 // assistantSetFields are the flat fields assistant.set accepts. They mirror

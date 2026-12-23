@@ -27,6 +27,28 @@ import (
 
 const jobMD = "---\nharness: claude\n---\n\nDo the task.\n"
 
+// TestJobOutputs: the outputs contract is the one of the current job file.
+// A job with no outputs and an unknown job give nil.
+func TestJobOutputs(t *testing.T) {
+	t.Parallel()
+	svc, wsID, _ := wakeFixture(t, map[string]string{
+		"agents/cmo/AGENT.md":      "---\ndescription: Test agent.\nharness: fake\n---\n\nRun growth.\n",
+		"agents/cmo/triage/JOB.md": "---\nharness: fake\noutputs: {severity: {type: string, required: true, enum: [none, low, high]}}\n---\n\nTriage.\n",
+		"agents/cmo/weekly/JOB.md": "---\nharness: fake\n---\n\nWrite the plan.\n",
+	})
+	ctx := context.Background()
+	out, err := svc.JobOutputs(ctx, rowOf(t, svc, wsID, "cmo/triage").ID)
+	if err != nil || len(out) != 1 || out[0].Name != "severity" || !out[0].Required || strings.Join(out[0].Enum, ",") != "none,low,high" {
+		t.Fatalf("outputs of the triage job = %+v (err %v)", out, err)
+	}
+	if out, err = svc.JobOutputs(ctx, rowOf(t, svc, wsID, "cmo/weekly").ID); err != nil || out != nil {
+		t.Fatalf("outputs of a job with none = %+v (err %v), want nil", out, err)
+	}
+	if _, err = svc.JobOutputs(ctx, "jb_nope"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("an unknown job: err %v, want sql.ErrNoRows", err)
+	}
+}
+
 func TestRebuildIndexIdempotent(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

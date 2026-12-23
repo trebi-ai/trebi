@@ -84,6 +84,7 @@ func (s *Server) routeRuns(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/runs/{id}/transcript", s.handleRunTranscript)
 	mux.HandleFunc("GET /v1/runs/{id}/chapters", s.handleRunChapters)
 	mux.HandleFunc("GET /v1/runs/{id}/resources", s.handleRunResources)
+	mux.HandleFunc("GET /v1/runs/{id}/outputs", s.handleRunOutputs)
 	mux.HandleFunc("GET /v1/runs/{id}/log", s.handleRunLog)
 	mux.HandleFunc("POST /v1/runs/{id}/kill", s.handleRunKill)
 	mux.HandleFunc("POST /v1/runs/kill", s.handleRunsKill)
@@ -92,6 +93,7 @@ func (s *Server) routeRuns(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/runs/{id}/retry", s.handleRunRetry)
 	mux.HandleFunc("POST /v1/runs/{id}/mark", s.handleRunMark)
 	mux.HandleFunc("POST /v1/runs/{id}/message", s.handleRunMessage)
+	mux.HandleFunc("POST /v1/runs/{id}/answer", s.handleRunAnswer)
 	mux.HandleFunc("POST /v1/runs/{id}/approve", s.handleRunApprove)
 	mux.HandleFunc("GET /v1/runs/{id}/attach", s.handleRunAttach)
 	mux.HandleFunc("GET /v1/approvals", s.handleApprovals)
@@ -738,6 +740,66 @@ func (s *Server) handleRunResources(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
 	default:
 		writeJSON(w, http.StatusOK, res)
+	}
+}
+
+// handleRunAnswer takes the outputs of the run that calls. The path id self
+// is the run of the caller; any other run is refused.
+func (s *Server) handleRunAnswer(w http.ResponseWriter, r *http.Request) {
+	a, ok := tools.ActorFrom(r.Context())
+	if !ok || a.RunID == "" || (r.PathValue("id") != "self" && r.PathValue("id") != a.RunID) {
+		writeForbidden(w, "Only the run itself can give its outputs.")
+		return
+	}
+	var body struct {
+		Fields map[string]any `json:"fields"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "validation", err.Error())
+		return
+	}
+	res, err := s.runs.Answer(r.Context(), a.RunID, body.Fields)
+	var oe *runs.OutputsError
+	switch {
+	case errors.As(err, &oe):
+		writeErrDetails(w, http.StatusBadRequest, "validation", "The outputs do not match their fields.", map[string]any{"problems": oe.Problems})
+	case errors.Is(err, sql.ErrNoRows):
+		writeErr(w, http.StatusNotFound, "not_found", "run not found")
+	case errors.Is(err, runs.ErrNoOutputs):
+		writeErr(w, http.StatusConflict, "no_outputs", runs.ErrNoOutputs.Error())
+	case errors.Is(err, runs.ErrNotRunning):
+		writeErr(w, http.StatusConflict, "run_ended", runs.ErrNotRunning.Error())
+	case err != nil:
+		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+	default:
+		writeJSON(w, http.StatusOK, res)
+	}
+}
+
+// handleRunOutputs reads what a run gave, or what one step of a steps run gave.
+func (s *Server) handleRunOutputs(w http.ResponseWriter, r *http.Request) {
+	if !s.requireRunCovered(w, r, r.PathValue("id")) {
+		return
+	}
+	try := 0
+	if v := r.URL.Query().Get("try"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			writeErr(w, http.StatusBadRequest, "validation", "try must be a whole number of 0 or more")
+			return
+		}
+		try = n
+	}
+	out, err := s.runs.Outputs(r.Context(), r.PathValue("id"), runs.OutputsQuery{Step: r.URL.Query().Get("step"), Try: try})
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		writeErr(w, http.StatusNotFound, "not_found", "run, step or try not found")
+	case errors.Is(err, runs.ErrNoOutputs):
+		writeErr(w, http.StatusConflict, "no_outputs", runs.ErrNoOutputs.Error())
+	case err != nil:
+		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+	default:
+		writeJSON(w, http.StatusOK, out)
 	}
 }
 

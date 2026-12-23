@@ -146,7 +146,7 @@ type Turn struct {
 	// RunTurn is the run turn (harness launch) the entry belongs to.
 	RunTurn int `json:"run_turn,omitempty"`
 	// Origin tells why trebi wrote a user prompt: launch|resume|message|
-	// request|ask|memory_fix|coalesce. Empty for a vendor user turn.
+	// request|ask|memory_fix|outputs_fix|coalesce. Empty for a vendor user turn.
 	Origin string `json:"origin,omitempty"`
 	// Delivery tells how a prompt reached the session: steered|prompted|held.
 	Delivery string `json:"delivery,omitempty"`

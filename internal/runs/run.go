@@ -8,6 +8,7 @@ import (
 
 	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/folderenv"
+	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/pricing"
 )
 
@@ -391,7 +392,25 @@ type Run struct {
 	Steps *StepsSummary `json:"steps,omitempty"`
 	// Outputs is the output contract of the run.
 	Outputs map[string]any `json:"outputs,omitempty"`
+	// OutputsState is pending, valid or invalid for a run that declares
+	// outputs, and empty for a run that declares none. OutputSpec is the
+	// contract at launch. OutputFixes counts the fix turns that the run got.
+	// Neither is on the wire.
+	OutputsState OutputsState `json:"outputs_state,omitempty"`
+	OutputSpec   job.Outputs  `json:"-"`
+	OutputFixes  int          `json:"-"`
 }
+
+// OutputsState is the state of the outputs of a run.
+type OutputsState string
+
+// The states of the outputs of a run. A run that declares no outputs has none.
+const (
+	OutputsNone    OutputsState = ""
+	OutputsPending OutputsState = "pending"
+	OutputsValid   OutputsState = "valid"
+	OutputsInvalid OutputsState = "invalid"
+)
 
 // SkipBlock is the run that blocked a skipped run, as it is now.
 type SkipBlock struct {
