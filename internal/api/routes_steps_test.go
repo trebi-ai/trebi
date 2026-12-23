@@ -219,6 +219,70 @@ func TestJobStepWriteRefusesBadReference(t *testing.T) {
 	}
 }
 
+// TestJobStepWriteChecksJobStep: each write to the steps checks a Job step
+// against the job that it calls. A step that calls a missing job is refused
+// and the file does not change. A step that calls a job of the workspace is
+// written. A new job with such a step gets the same check.
+func TestJobStepWriteChecksJobStep(t *testing.T) {
+	a := newStepAPI(t)
+	path := a.stepJob(t, "nightly", "---\nruntime: steps\nsteps: []\n---\n")
+	before := mustRead(t, path)
+	root := "/v1/jobs/ops%2Fnightly/steps"
+	code, body, _ := a.call(t, "POST", root, map[string]any{"definition": map[string]any{"id": "pick", "job": "nope"}})
+	if code != http.StatusBadRequest || errCode(body) != "validation" || issuePath(body, 0) != "steps.pick.job" ||
+		errMsg(body) != "steps.pick.job: no job ops/nope in this workspace." {
+		t.Fatalf("a missing job: %d %v", code, body)
+	}
+	if after := mustRead(t, path); string(after) != string(before) {
+		t.Fatalf("the refused add wrote the file:\n%s", after)
+	}
+	createTestJob(t, a.base, a.wsID, "pick")
+	code, body, _ = a.call(t, "POST", root, map[string]any{"definition": map[string]any{"id": "pick", "job": "pick"}})
+	if code != http.StatusCreated || body["step"] != "pick" || body["index"] != float64(1) {
+		t.Fatalf("a job of the workspace: %d %v", code, body)
+	}
+	// A new job with a Job step gets the same check before its file is written.
+	create := func(ref string) (int, map[string]any) {
+		code, body, _ := a.call(t, "POST", "/v1/jobs", map[string]any{
+			"workspace": a.wsID, "name": "flow", "agent": "ops", "steps": []any{map[string]any{"id": "pick", "job": ref}},
+		})
+		return code, body
+	}
+	if code, body = create("nope"); code != http.StatusBadRequest || issuePath(body, 0) != "steps.pick.job" {
+		t.Fatalf("a new job that calls a missing job: %d %v", code, body)
+	}
+	if _, err := os.Stat(a.jobFile("flow")); !os.IsNotExist(err) {
+		t.Fatalf("the refused job is on disk: %v", err)
+	}
+	// A short ref is a job of the agent of the new job.
+	if code, body = create("pick"); code != http.StatusCreated {
+		t.Fatalf("a new job that calls a job of its agent: %d %v", code, body)
+	}
+}
+
+// TestJobStepWriteToBrokenCaller: after a change of the called job breaks a
+// caller, a step write to that caller is refused while its steps still read
+// what is gone. The write that repairs the caller lands, and so does the
+// edit after it.
+func TestJobStepWriteToBrokenCaller(t *testing.T) {
+	_, base, _ := startAPI(t)
+	wsID := callerWorkspace(t, base)
+	if code, body, _ := doJSON(t, "PATCH", base+"/v1/jobs/ops%2Fpick?workspace="+wsID, map[string]any{"outputs": nil}); code != http.StatusOK {
+		t.Fatalf("patch the called job %d %v", code, body)
+	}
+	root := base + "/v1/jobs/ops%2Fflow/steps"
+	limit := map[string]any{"set": map[string]any{"timeout": "5m"}}
+	if code, body, _ := doJSON(t, "PATCH", root+"/pick?workspace="+wsID, limit); code != http.StatusBadRequest || issuePath(body, 0) != "steps.tell.run" {
+		t.Fatalf("an edit of a broken caller: %d %v", code, body)
+	}
+	if code, body, _ := doJSON(t, "PATCH", root+"/tell?workspace="+wsID, map[string]any{"set": map[string]any{"run": "echo done"}}); code != http.StatusOK || body["action"] != "step_set" {
+		t.Fatalf("the repair of the caller: %d %v", code, body)
+	}
+	if code, body, _ := doJSON(t, "PATCH", root+"/pick?workspace="+wsID, limit); code != http.StatusOK {
+		t.Fatalf("an edit after the repair: %d %v", code, body)
+	}
+}
+
 func TestJobStepWriteIfMatch(t *testing.T) {
 	a := newStepAPI(t)
 	path := a.stepJob(t, "nightly", stepsJobMD)

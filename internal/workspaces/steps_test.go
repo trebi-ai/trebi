@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 
@@ -40,12 +41,75 @@ func TestEditStepsChecksBeforeWrite(t *testing.T) {
 	fileUnchanged(t, row.Path, before)
 	// A file that does not parse is also a refusal.
 	for _, bad := range []string{"---\nsteps: [a, b\n---\n", "---\nsteps: []\nsteps: []\n---\n", "---\nsteps:\n\t- id: a\n---\n"} {
-		if err := svc.CreateStepsCheck("/x/JOB.md", []byte(bad)); err == nil {
+		if err := svc.CreateStepsCheck(context.Background(), row, []byte(bad)); err == nil {
 			t.Errorf("a file that does not parse passes the check:\n%s", bad)
 		}
 	}
-	if err := svc.CreateStepsCheck("/x/JOB.md", []byte(stepsJobMD)); err != nil {
+	if err := svc.CreateStepsCheck(context.Background(), row, []byte(stepsJobMD)); err != nil {
 		t.Fatalf("a good file: %v", err)
+	}
+}
+
+// TestEditStepsChecksJobSteps: the write path of the steps checks each Job
+// step against the job that it calls, with the jobs of the workspace. A
+// missing job, a job that does not parse, and a required input with no
+// value are refused, and the file does not change. A step that fits is
+// written, and a later write cannot take its required input out. A new file
+// gets the same check under the name that it will have.
+func TestEditStepsChecksJobSteps(t *testing.T) {
+	t.Parallel()
+	svc, _, wsID, row := stepsFixture(t)
+	ctx := context.Background()
+	ws, err := svc.Get(ctx, wsID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent := filepath.Join(ws.Path, "agents", "ops")
+	writeFile(t, filepath.Join(agent, "pick", "JOB.md"), "---\ninputs:\n  count: {type: integer, required: true}\noutputs: {title: {type: string}}\n---\n\nPick {{ count }} errors.\n")
+	writeFile(t, filepath.Join(agent, "broken", "JOB.md"), "---\ninputs: [\n---\n\nGo.\n")
+	if err := svc.RebuildIndex(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	row = rowOf(t, svc, wsID, "ops/nightly")
+	before, _ := os.ReadFile(row.Path)
+	for _, tc := range []struct {
+		name string
+		def  map[string]any
+		code string
+		text string
+	}{
+		{"a missing job", map[string]any{"id": "pick", "job": "nope"}, job.CodeStepJobMissing, "steps.pick.job: no job ops/nope in this workspace."},
+		{"a job that does not parse", map[string]any{"id": "pick", "job": "broken"}, job.CodeStepJobMissing, "steps.pick.job: ops/broken has an error in its file: "},
+		{"a required input with no value", map[string]any{"id": "pick", "job": "pick"}, job.CodeStepJobRequired, "steps.pick.inputs: ops/pick needs count."},
+	} {
+		_, err := svc.EditSteps(ctx, row, job.StepEdit{Op: job.StepOpAdd, Definition: tc.def}, "")
+		var check *workspaces.StepsCheckError
+		if !errors.As(err, &check) || check.Issues[0].Code != tc.code || !strings.Contains(check.Error(), tc.text) {
+			t.Errorf("%s: %v, want a StepsCheckError with %q", tc.name, err, tc.text)
+		}
+	}
+	fileUnchanged(t, row.Path, before)
+	// A step that fits is written. A later write cannot take its required input out.
+	fit := job.StepEdit{Op: job.StepOpAdd, Definition: map[string]any{"id": "pick", "job": "pick", "inputs": map[string]any{"count": 3}}}
+	if w, err := svc.EditSteps(ctx, row, fit, ""); err != nil || w.AfterHash == "" {
+		t.Fatalf("a step that fits: %v %+v", err, w)
+	}
+	drop := job.StepEdit{Op: job.StepOpSet, Step: "pick", Set: map[string]any{"inputs.count": nil}}
+	_, err = svc.EditSteps(ctx, row, drop, "")
+	var check *workspaces.StepsCheckError
+	if !errors.As(err, &check) || check.Issues[0].Code != job.CodeStepJobRequired {
+		t.Fatalf("take the required input out: %v", err)
+	}
+	// A new file gets the same check. A short ref is a job of the agent of its name.
+	newRow := workspaces.JobRow{WorkspaceID: wsID, Name: "ops/flow", Path: filepath.Join(agent, "flow", "JOB.md")}
+	md := func(ref string) []byte {
+		return []byte("---\nruntime: steps\nsteps:\n  - {id: pick, job: " + ref + ", inputs: {count: 3}}\n---\n")
+	}
+	if err := svc.CreateStepsCheck(ctx, newRow, md("nope")); !errors.As(err, &check) || check.Issues[0].Code != job.CodeStepJobMissing {
+		t.Fatalf("a new file that calls a missing job: %v", err)
+	}
+	if err := svc.CreateStepsCheck(ctx, newRow, md("pick")); err != nil {
+		t.Fatalf("a new file that calls a job of its agent: %v", err)
 	}
 }
 

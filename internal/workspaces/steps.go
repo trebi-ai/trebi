@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/trebi-ai/trebi/internal/job"
@@ -79,7 +80,7 @@ func (s *Service) EditSteps(ctx context.Context, row JobRow, edit job.StepEdit, 
 	if res.Step != "" {
 		w.Step = res.Step
 	}
-	w.Issues, _ = stepFileIssues(row.Path, after, row.Name)
+	w.Issues, _ = s.stepFileIssues(ctx, row, after)
 	if err := stepsRefused(w.Issues); err != nil {
 		return w, err
 	}
@@ -122,9 +123,10 @@ func (s *Service) RestoreSteps(ctx context.Context, row JobRow, before []byte, i
 }
 
 // CreateStepsCheck is the step check of EditSteps for a new job file. It
-// runs before createJob writes the file.
-func (s *Service) CreateStepsCheck(path string, md []byte) error {
-	issues, _ := stepFileIssues(path, md, "")
+// runs before createJob writes the file. row gives the workspace, the name
+// that the job will have, and the path where the file lands.
+func (s *Service) CreateStepsCheck(ctx context.Context, row JobRow, md []byte) error {
+	issues, _ := s.stepFileIssues(ctx, row, md)
 	return stepsRefused(issues)
 }
 
@@ -146,16 +148,18 @@ func stepsRefused(issues job.IssueList) error {
 	return &StepsCheckError{Issues: issues}
 }
 
-// stepFileIssues lists the issues of a job file text that is not on disk.
-// A file that does not parse gives one error issue at steps. name is the
-// index name of the job; it gives the owner agent.
-func stepFileIssues(path string, data []byte, name string) (job.IssueList, error) {
-	j, err := job.ParseBytes(path, data)
+// stepFileIssues lists the issues of a job file text that is not on disk:
+// the file checks, then each Job step against the job that it calls, with
+// the jobs of the workspace as the resolver. A file that does not parse
+// gives one error issue at steps. row gives the path and the index name of
+// the job (the name gives the owner agent), and its workspace.
+func (s *Service) stepFileIssues(ctx context.Context, row JobRow, data []byte) (job.IssueList, error) {
+	j, err := job.ParseBytes(row.Path, data)
 	if err != nil {
 		return job.IssueList{{Path: "steps", Code: job.CodeStepInvalid, Severity: job.SeverityError, Message: err.Error()}}, err
 	}
-	j.Name, j.Owner = name, job.OwnerOf(name)
-	return j.Issues(false), nil
+	j.Name, j.Owner, j.WorkspaceID = row.Name, job.OwnerOf(row.Name), row.WorkspaceID
+	return slices.Concat(j.Issues(false), s.StepJobErrors(ctx, j)), nil
 }
 
 // stepError gives the first error issue of the steps of a job, or nil.

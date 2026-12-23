@@ -574,11 +574,52 @@ func TestJobPatchCallerReport(t *testing.T) {
 		t.Fatalf("the job after the patch: %d %v", code, body["outputs"])
 	}
 	// A job that nobody calls gets no callers key.
-	if code, body, _ = doJSON(t, "PATCH", base+"/v1/jobs/ops%2Fflow?workspace="+wsID, map[string]any{"description": "Flow."}); code != http.StatusOK {
-		t.Fatalf("patch flow %d %v", code, body)
+	if code, body, _ = doJSON(t, "PATCH", base+"/v1/jobs/b%2Fother?workspace="+wsID, map[string]any{"description": "Other."}); code != http.StatusOK {
+		t.Fatalf("patch other %d %v", code, body)
 	}
 	if _, has := body["callers"]; has {
 		t.Fatalf("a job that nobody calls has callers: %v", body["callers"])
+	}
+}
+
+// stepPickMD is a job that runs steps, takes the input count, and gives the
+// output title. A Job step can call it.
+const stepPickMD = "---\ninputs:\n  count: {type: integer}\noutputs: {title: {type: string}}\nruntime: steps\nsteps:\n  - {id: say, run: echo hi, outputs: {title: {type: string}}}\n---\n"
+
+// TestJobStepWriteCallerReport: a job that runs steps and that another job
+// calls goes through the write path of the steps on a PATCH and on a PUT.
+// Each reply names the caller: it is not OK after the change drops the
+// output that it reads, and it is OK after a PUT puts that output back.
+func TestJobStepWriteCallerReport(t *testing.T) {
+	_, base, _ := startAPI(t)
+	wsDir := t.TempDir()
+	writeFiles(t, map[string]string{
+		filepath.Join(wsDir, "agents", "ops", "AGENT.md"):       "---\ndescription: Ops.\nharness: fake\n---\n\nRun.\n",
+		filepath.Join(wsDir, "agents", "ops", "pick", "JOB.md"): stepPickMD,
+		filepath.Join(wsDir, "agents", "ops", "flow", "JOB.md"): "---\nruntime: steps\nsteps:\n  - {id: pick, job: pick, inputs: {count: 3}}\n  - {id: tell, run: 'echo {{ steps.pick.title }}'}\n---\n",
+	})
+	wsID := addWorkspace(t, base, wsDir, "step-callers-ws")
+	url := base + "/v1/jobs/ops%2Fpick?workspace=" + wsID
+	code, body, _ := doJSON(t, "PATCH", url, map[string]any{"outputs": nil})
+	if code != http.StatusOK || body["patched"] != true || body["change_id"] != "" {
+		t.Fatalf("patch %d %v", code, body)
+	}
+	callers := callerRows(body["callers"])
+	if len(callers) != 1 || callers[0]["job"] != "ops/flow" || callers[0]["owner"] != "ops" || callers[0]["step"] != "pick" || callers[0]["ok"] != false {
+		t.Fatalf("the callers of the patch: %v", body["callers"])
+	}
+	issues, _ := callers[0]["issues"].([]any)
+	if len(issues) != 1 || issues[0].(map[string]any)["code"] != job.CodeStepOutputUnknown {
+		t.Fatalf("the issue of the caller: %v", callers[0])
+	}
+	// A PUT writes through the same path: the output is back, and the caller is OK again.
+	code, body, _ = doJSON(t, "PUT", url, map[string]any{"markdown": stepPickMD})
+	if code != http.StatusOK || body["change_id"] != "" || body["hash"] == "" {
+		t.Fatalf("put %d %v", code, body)
+	}
+	callers = callerRows(body["callers"])
+	if len(callers) != 1 || callers[0]["job"] != "ops/flow" || callers[0]["ok"] != true || callers[0]["issues"] != nil {
+		t.Fatalf("the callers of the put: %v", body["callers"])
 	}
 }
 

@@ -67,6 +67,11 @@ func (j *Job) stepCallIssues(sj StepJobs, i int) (*Job, IssueList) {
 		return nil, IssueList{{Path: at + ".job", Code: CodeStepJobMissing, Severity: SeverityError,
 			Message: fmt.Sprintf("no job %s in this workspace.", ref)}}
 	}
+	if target.ParseError != "" {
+		// A job that does not parse declares no step, input, or output that a caller can use.
+		return target, IssueList{{Path: at + ".job", Code: CodeStepJobMissing, Severity: SeverityError,
+			Message: fmt.Sprintf("%s has an error in its file: %s", ref, strings.SplitN(target.ParseError, "\n", 2)[0])}}
+	}
 	if target.Name == j.Name {
 		return target, IssueList{{Path: at + ".job", Code: CodeStepJobSelf, Severity: SeverityError, Message: "a job cannot call itself."}}
 	}

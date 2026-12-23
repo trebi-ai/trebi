@@ -1289,8 +1289,9 @@ func (s *Server) createJob(w http.ResponseWriter, r *http.Request, body jobCreat
 	newPath := filepath.Join(ws.Path, filepath.FromSlash(rel))
 	if body.Steps != nil {
 		// A create gets no change record. The steps must be valid before the file is written.
-		if err := s.ws.CreateStepsCheck(newPath, []byte(md)); err != nil {
-			writeStepsErr(w, workspaces.JobRow{Path: newPath}, err)
+		newRow := workspaces.JobRow{WorkspaceID: ws.ID, Name: wireName, Path: newPath}
+		if err := s.ws.CreateStepsCheck(r.Context(), newRow, []byte(md)); err != nil {
+			writeStepsErr(w, newRow, err)
 			return
 		}
 	}
@@ -1525,9 +1526,9 @@ func (s *Server) handleJobPut(w http.ResponseWriter, r *http.Request) {
 			hash = info.Hash
 		}
 		setETagHash(w, hash)
-		writeJSON(w, http.StatusOK, map[string]any{
+		writeJSON(w, http.StatusOK, s.withCallers(r.Context(), map[string]any{
 			"name": name, "path": row.Path, "hash": hash, "change_id": out.ChangeID,
-		})
+		}, row.WorkspaceID, row.Name))
 		return
 	}
 	info, _, err := s.files.Write(r.Context(), ws.Path, rel, []byte(md), ifMatchHeader(r))
@@ -1589,9 +1590,9 @@ func (s *Server) handleJobPatch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		setETagHash(w, out.Write.AfterHash)
-		writeJSON(w, http.StatusOK, map[string]any{
+		writeJSON(w, http.StatusOK, s.withCallers(r.Context(), map[string]any{
 			"name": name, "patched": true, "hash": out.Write.AfterHash, "change_id": out.ChangeID,
-		})
+		}, row.WorkspaceID, row.Name))
 		return
 	}
 	hash, ok := s.patchIndexedMarkdown(w, r, ws, row.Path, rel, body)
