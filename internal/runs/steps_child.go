@@ -35,11 +35,6 @@ type StepChildren interface {
 // SetStepChildren wires the launcher of the child runs of Prompt steps.
 func (s *Service) SetStepChildren(c StepChildren) { s.children = c }
 
-// sweepRoles are the roles of the runs that a sweep of the live runs reads:
-// the normal runs and the child runs of steps. The default list leaves the
-// children out.
-func sweepRoles() []string { return []string{RoleStep, ""} }
-
 // Texts of the child of a Prompt step (D6: plain words).
 const (
 	errNoStepChildren  = "the step has no launcher"
@@ -67,6 +62,11 @@ func StepScope(run *Run, rows []RunStep) job.CommandValues {
 	}
 	return v
 }
+
+// sweepRoles are the roles of the runs that a sweep of the live runs reads:
+// the normal runs and the child runs of steps. The default list leaves the
+// children out.
+func sweepRoles() []string { return []string{RoleStep, ""} }
 
 // runPromptTry runs one try of a Prompt step: it starts the child run of the
 // step, links it to the row, and ends the row from the child. stopped is true
@@ -99,9 +99,21 @@ func (r *stepRun) runPromptTry(ctx context.Context, st job.Step, idx, try int, s
 	case ctx.Err() != nil:
 		return true // a stop or a detach: the row is theirs
 	case err != nil:
+		// A child that stays live has no step left to end it.
+		if child != nil {
+			r.killChild(context.WithoutCancel(ctx), child.ID)
+		}
 		return r.spawnFail(ctx, row, stepSpawnText+err.Error(), true)
 	}
 	return r.followChild(ctx, st, row)
+}
+
+// killChild stops the child run of a step when it is live. A child that ended
+// stays as it is.
+func (r *stepRun) killChild(ctx context.Context, childID string) {
+	if err := r.svc.Kill(ctx, childID); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		r.svc.log.Warn("kill the child of a step", "run_id", r.run.ID, "child", childID, "err", err)
+	}
 }
 
 // linkChild writes the child of a running row to the store and tells the bus.
@@ -170,9 +182,7 @@ func (r *stepRun) waitChild(ctx context.Context, childID string, deadline time.T
 		case <-ctx.Done():
 			return nil, ""
 		case <-timeout:
-			if kerr := r.svc.Kill(context.WithoutCancel(ctx), childID); kerr != nil && !errors.Is(kerr, sql.ErrNoRows) {
-				r.svc.log.Warn("kill the child of a step", "run_id", r.run.ID, "child", childID, "err", kerr)
-			}
+			r.killChild(context.WithoutCancel(ctx), childID)
 			return nil, StepEndTimeout
 		case <-r.childDone:
 		case <-retry:

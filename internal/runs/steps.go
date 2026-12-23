@@ -3,7 +3,6 @@ package runs
 import (
 	"cmp"
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1231,10 +1230,9 @@ func (r *stepRun) killLeft(ctx context.Context) {
 		if row.Status != StepRunning {
 			continue
 		}
+		// The child run of a Prompt step goes before its row.
 		if row.ChildRunID != "" {
-			if kerr := r.svc.Kill(ctx, row.ChildRunID); kerr != nil && !errors.Is(kerr, sql.ErrNoRows) {
-				r.svc.log.Warn("kill the child of a step", "run_id", r.run.ID, "step", row.StepID, "err", kerr)
-			}
+			r.killChild(ctx, row.ChildRunID)
 		}
 		res, _, _ := stepexec.ReadResult(stepTryPath(row.RunID, row.StepID, row.Try, stepResultSuffix))
 		r.endRow(ctx, r.stepOf(row), row, res, StepEndKill)

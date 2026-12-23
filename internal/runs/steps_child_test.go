@@ -59,66 +59,6 @@ type promptStack struct {
 	dir  string // the folder of the job
 }
 
-// promptFixture builds the stack with the job ops/demo of md. cmd is the
-// script of the fake harness.
-func promptFixture(t *testing.T, md, cmd string, drv agentwire.Driver) *promptStack {
-	t.Helper()
-	dir := t.TempDir()
-	home.SetBase(dir)
-	t.Setenv("TREBI_HOME", dir)
-	t.Setenv("TREBI_FAKE_HARNESS_CMD", cmd)
-	t.Cleanup(func() { home.SetBase("") })
-	wsDir := filepath.Join(dir, "ws")
-	jobDir := filepath.Join(wsDir, "agents", "ops", "demo")
-	for path, body := range map[string]string{
-		filepath.Join(dir, "config.yaml"):                 "tools:\n  claude: {enabled: true}\n",
-		filepath.Join(dir, "bin", "claude"):               "#!/bin/sh\nexit 0\n",
-		filepath.Join(wsDir, "agents", "ops", "AGENT.md"): "---\ndescription: Test agent.\nharness: fake\n---\n\nRun.\n",
-		filepath.Join(jobDir, "JOB.md"):                   md,
-	} {
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	t.Setenv("PATH", filepath.Join(dir, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
-	st, err := storetest.OpenPath(filepath.Join(dir, "r.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	p := &promptStack{st: st, wss: workspaces.New(st), dir: jobDir, drv: drv}
-	p.svc = runs.New(st, nil, files.New(files.DefaultMaxBytes))
-	p.svc.SetStepSource(p.wss)
-	p.svc.SetStepChildren(launch.NewLauncher(p.wss, p.svc))
-	if drv != nil {
-		p.svc.SetCLIDriver(drv)
-	}
-	ctx := context.Background()
-	if p.ws, err = p.wss.Add(ctx, wsDir, "prompt-ws"); err != nil {
-		t.Fatal(err)
-	}
-	if err := p.wss.RebuildIndex(ctx, p.ws); err != nil {
-		t.Fatal(err)
-	}
-	if p.row, err = p.wss.JobByName(ctx, p.ws.ID, "ops/demo"); err != nil || p.row == nil {
-		t.Fatalf("job ops/demo: %v", err)
-	}
-	if p.host, err = p.svc.SessionHost(ctx); err != nil {
-		t.Fatal(err)
-	}
-	// The holders of the sessions of the visor must be gone before the visor
-	// and the home of the test go.
-	t.Cleanup(func() {
-		p.svc.DetachStepRuns(ctx)
-		waittest.Until(t, "the holders of the sessions to exit", func() bool { return visor.HoldersGone(ctx, p.host) })
-		p.svc.CloseCLIRuns(ctx)
-	})
-	return p
-}
-
 // restart builds the service of the next daemon on the store and the visor
 // of the stack.
 func (p *promptStack) restart(t *testing.T) *runs.Service {
@@ -132,71 +72,6 @@ func (p *promptStack) restart(t *testing.T) *runs.Service {
 	svc.SetSessionHost(p.host)
 	t.Cleanup(func() { svc.DetachStepRuns(context.Background()) })
 	return svc
-}
-
-// launchPrompt starts a step run of the job of the stack.
-func launchPrompt(t *testing.T, p *promptStack, opts ...func(*runs.LaunchOpts)) *runs.Run {
-	t.Helper()
-	lopts := runs.LaunchOpts{CreateOpts: runs.CreateOpts{
-		WorkspaceID: p.ws.ID, JobID: p.row.ID, JobName: "ops/demo", Kind: runs.KindJob,
-		Runtime: runs.RuntimeSteps, Reason: runs.ReasonManual, WorkingDir: t.TempDir(),
-	}}
-	for _, fn := range opts {
-		fn(&lopts)
-	}
-	run, outcome, err := p.svc.CreateAndLaunch(context.Background(), lopts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if outcome != "" {
-		t.Fatalf("overlap outcome %q, want none", outcome)
-	}
-	return run
-}
-
-// children lists the child runs of a run.
-func children(t *testing.T, svc *runs.Service, parentID string) []*runs.Run {
-	t.Helper()
-	list, err := svc.List(context.Background(), runs.ListOpts{ParentRunID: parentID, Limit: 50})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return list
-}
-
-// waitChild waits until the newest row of a Prompt step has its child run.
-func waitChild(t *testing.T, svc *runs.Service, runID, stepID string) *runs.Run {
-	t.Helper()
-	var child *runs.Run
-	waittest.Until(t, "the child of step "+stepID, func() bool {
-		rows := stepRows(t, svc, runID)
-		if len(rows) == 0 || rows[len(rows)-1].ChildRunID == "" {
-			return false
-		}
-		child, _ = svc.Get(context.Background(), rows[len(rows)-1].ChildRunID)
-		return child != nil
-	})
-	return child
-}
-
-// busAttrs gives the attrs of the newest bus row of a topic.
-func busAttrs(t *testing.T, st *store.Store, topic, id string) string {
-	t.Helper()
-	var attrs string
-	if err := st.DB().QueryRow(`SELECT attrs_json FROM event_log WHERE topic=? AND entity_id=? ORDER BY seq DESC LIMIT 1`, topic, id).Scan(&attrs); err != nil {
-		t.Fatal(err)
-	}
-	return attrs
-}
-
-// cliScript is the script of the fake subprocess driver of a child: it ends
-// at once, or when the gate file is there.
-func cliScript(gate string) string {
-	script := `read -r line; echo '{"type":"init","session_id":"s1"}'; `
-	if gate != "" {
-		script += `while [ ! -f ` + gate + ` ]; do sleep 0.02; done; `
-	}
-	return script + `echo '{"type":"result","subtype":"success"}'`
 }
 
 // TestPromptStepChildRun: a Prompt step starts a child run of the owner
@@ -491,35 +366,6 @@ func TestRecoverPromptRowNoChildID(t *testing.T) {
 	}
 }
 
-// insertStepRun puts a running step run of the job of the stack in the store,
-// with a running row of its Prompt step and no child.
-func insertStepRun(t *testing.T, p *promptStack, id string, plan *runs.StepRunPlan) string {
-	t.Helper()
-	raw, err := json.Marshal(plan)
-	if err != nil {
-		t.Fatal(err)
-	}
-	now := time.Now().UTC().Format(time.RFC3339Nano)
-	db := p.st.DB()
-	if _, err := db.Exec(`INSERT INTO runs (id,workspace_id,job_id,kind,reason,status,trace_id,started_at,updated_at,runtime,steps_json)
-		VALUES (?,?,?,'job','manual','running','t',?,?,'steps',?)`, id, p.ws.ID, p.row.ID, now, now, string(raw)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(`INSERT INTO run_steps (run_id, step_id, try, idx, type, status, started_at)
-		VALUES (?, 'ask', 1, 0, 'prompt', 'running', ?)`, id, now); err != nil {
-		t.Fatal(err)
-	}
-	// The next daemon gives the steps that are left the run token of the file.
-	dir := home.RunStepDir(id)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "token"), []byte("lost-token"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return id
-}
-
 // parkGate is a request gate that waits while set.
 type parkGate struct{ waiting atomic.Bool }
 
@@ -688,4 +534,158 @@ waitfix
 	if data, _ := os.ReadFile(filepath.Join(p.dir, "MEMORY.md")); !strings.Contains(string(data), "## Lessons") {
 		t.Fatalf("MEMORY.md after the fix:\n%s", data)
 	}
+}
+
+// promptFixture builds the stack with the job ops/demo of md. cmd is the
+// script of the fake harness.
+func promptFixture(t *testing.T, md, cmd string, drv agentwire.Driver) *promptStack {
+	t.Helper()
+	dir := t.TempDir()
+	home.SetBase(dir)
+	t.Setenv("TREBI_HOME", dir)
+	t.Setenv("TREBI_FAKE_HARNESS_CMD", cmd)
+	t.Cleanup(func() { home.SetBase("") })
+	wsDir := filepath.Join(dir, "ws")
+	jobDir := filepath.Join(wsDir, "agents", "ops", "demo")
+	for path, body := range map[string]string{
+		filepath.Join(dir, "config.yaml"):                 "tools:\n  claude: {enabled: true}\n",
+		filepath.Join(dir, "bin", "claude"):               "#!/bin/sh\nexit 0\n",
+		filepath.Join(wsDir, "agents", "ops", "AGENT.md"): "---\ndescription: Test agent.\nharness: fake\n---\n\nRun.\n",
+		filepath.Join(jobDir, "JOB.md"):                   md,
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", filepath.Join(dir, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
+	st, err := storetest.OpenPath(filepath.Join(dir, "r.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	p := &promptStack{st: st, wss: workspaces.New(st), dir: jobDir, drv: drv}
+	p.svc = runs.New(st, nil, files.New(files.DefaultMaxBytes))
+	p.svc.SetStepSource(p.wss)
+	p.svc.SetStepChildren(launch.NewLauncher(p.wss, p.svc))
+	if drv != nil {
+		p.svc.SetCLIDriver(drv)
+	}
+	ctx := context.Background()
+	if p.ws, err = p.wss.Add(ctx, wsDir, "prompt-ws"); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.wss.RebuildIndex(ctx, p.ws); err != nil {
+		t.Fatal(err)
+	}
+	if p.row, err = p.wss.JobByName(ctx, p.ws.ID, "ops/demo"); err != nil || p.row == nil {
+		t.Fatalf("job ops/demo: %v", err)
+	}
+	if p.host, err = p.svc.SessionHost(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// The holders of the sessions of the visor must be gone before the visor
+	// and the home of the test go.
+	t.Cleanup(func() {
+		p.svc.DetachStepRuns(ctx)
+		waittest.Until(t, "the holders of the sessions to exit", func() bool { return visor.HoldersGone(ctx, p.host) })
+		p.svc.CloseCLIRuns(ctx)
+	})
+	return p
+}
+
+// launchPrompt starts a step run of the job of the stack.
+func launchPrompt(t *testing.T, p *promptStack, opts ...func(*runs.LaunchOpts)) *runs.Run {
+	t.Helper()
+	lopts := runs.LaunchOpts{CreateOpts: runs.CreateOpts{
+		WorkspaceID: p.ws.ID, JobID: p.row.ID, JobName: "ops/demo", Kind: runs.KindJob,
+		Runtime: runs.RuntimeSteps, Reason: runs.ReasonManual, WorkingDir: t.TempDir(),
+	}}
+	for _, fn := range opts {
+		fn(&lopts)
+	}
+	run, outcome, err := p.svc.CreateAndLaunch(context.Background(), lopts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outcome != "" {
+		t.Fatalf("overlap outcome %q, want none", outcome)
+	}
+	return run
+}
+
+// children lists the child runs of a run.
+func children(t *testing.T, svc *runs.Service, parentID string) []*runs.Run {
+	t.Helper()
+	list, err := svc.List(context.Background(), runs.ListOpts{ParentRunID: parentID, Limit: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return list
+}
+
+// waitChild waits until the newest row of a Prompt step has its child run.
+func waitChild(t *testing.T, svc *runs.Service, runID, stepID string) *runs.Run {
+	t.Helper()
+	var child *runs.Run
+	waittest.Until(t, "the child of step "+stepID, func() bool {
+		rows := stepRows(t, svc, runID)
+		if len(rows) == 0 || rows[len(rows)-1].ChildRunID == "" {
+			return false
+		}
+		child, _ = svc.Get(context.Background(), rows[len(rows)-1].ChildRunID)
+		return child != nil
+	})
+	return child
+}
+
+// busAttrs gives the attrs of the newest bus row of a topic.
+func busAttrs(t *testing.T, st *store.Store, topic, id string) string {
+	t.Helper()
+	var attrs string
+	if err := st.DB().QueryRow(`SELECT attrs_json FROM event_log WHERE topic=? AND entity_id=? ORDER BY seq DESC LIMIT 1`, topic, id).Scan(&attrs); err != nil {
+		t.Fatal(err)
+	}
+	return attrs
+}
+
+// cliScript is the script of the fake subprocess driver of a child: it ends
+// at once, or when the gate file is there.
+func cliScript(gate string) string {
+	script := `read -r line; echo '{"type":"init","session_id":"s1"}'; `
+	if gate != "" {
+		script += `while [ ! -f ` + gate + ` ]; do sleep 0.02; done; `
+	}
+	return script + `echo '{"type":"result","subtype":"success"}'`
+}
+
+// insertStepRun puts a running step run of the job of the stack in the store,
+// with a running row of its Prompt step and no child.
+func insertStepRun(t *testing.T, p *promptStack, id string, plan *runs.StepRunPlan) string {
+	t.Helper()
+	raw, err := json.Marshal(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	db := p.st.DB()
+	if _, err := db.Exec(`INSERT INTO runs (id,workspace_id,job_id,kind,reason,status,trace_id,started_at,updated_at,runtime,steps_json)
+		VALUES (?,?,?,'job','manual','running','t',?,?,'steps',?)`, id, p.ws.ID, p.row.ID, now, now, string(raw)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO run_steps (run_id, step_id, try, idx, type, status, started_at)
+		VALUES (?, 'ask', 1, 0, 'prompt', 'running', ?)`, id, now); err != nil {
+		t.Fatal(err)
+	}
+	// The next daemon gives the steps that are left the run token of the file.
+	dir := home.RunStepDir(id)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "token"), []byte("lost-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return id
 }

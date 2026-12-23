@@ -81,6 +81,12 @@ func TestPromptRefsIssues(t *testing.T) {
 	if _, issues := job.PromptRefs("Open {{ severity"); len(issues) != 1 || issues[0].Code != job.CodeStepInvalid {
 		t.Fatalf("a part that does not close: %+v", issues)
 	}
+	// StepRefs lists a value of an earlier step that the prompt reads.
+	steps := parseStepsJob(t, "---\nsteps:\n  - {id: a, run: echo, outputs: {size: {type: integer}}}\n  - {id: b, prompt: \"Use {{ steps.a.size }}\"}\n---\n")
+	want := []job.StepRef{{From: "b", Key: "prompt", Step: "a", Field: "size"}}
+	if got := steps.StepRefs(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("refs = %+v, want %+v", got, want)
+	}
 
 	step := func(keys string) string { return "steps:\n  - id: a\n    " + keys }
 	cases := []struct {

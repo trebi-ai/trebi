@@ -3,8 +3,11 @@ package launch
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +15,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/hometest"
 
 	"github.com/trebi-ai/trebi/internal/home"
+	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/stepexec"
 	"github.com/trebi-ai/trebi/internal/store"
@@ -206,6 +210,189 @@ func launchSetupWithStore(t *testing.T, md string) (*workspaces.Service, *runs.S
 	row, err := wss.JobByName(ctx, ws.ID, "/x")
 	if err != nil {
 		t.Fatal(err)
+	}
+	return wss, runs.New(st, nil, nil), ws, row, st
+}
+
+// promptJob is the step job of the tests of a Prompt step: a command step
+// gives a size, a Prompt step reads it from a file with its own harness and
+// model, and a second Prompt step has no outputs.
+const promptJob = `---
+runtime: steps
+memory: true
+session: {max_duration: 2h, idle_timeout: 30m}
+outputs: {size: {type: integer}}
+inputs:
+  region: {type: string}
+steps:
+  - id: dump
+    run: echo
+    outputs: {size: {type: integer}}
+  - id: triage
+    prompt_file: prompts/triage.md
+    harness: {name: codex, effort: high}
+    model: o3
+    timeout: 1m
+    outputs: {severity: {type: string, required: true}}
+  - id: ask
+    prompt: Say hi.
+---
+`
+
+// TestPromptStepOptions: the launch of the child of a Prompt step has the
+// kit of the owner agent, the harness and the model of the step when it sets
+// them, its prompt file from the job folder, and the values of the try.
+func TestPromptStepOptions(t *testing.T) {
+	const prompt = "Triage {{ severity }} alerts from {{ inputs.region }}: {{ steps.dump.size }} bytes. Folder {{ job_dir }}. Run {{ run.id }}.\n"
+	wss, rs, ws, row, _ := promptSetup(t, promptJob, map[string]string{"agents/ops/demo/prompts/triage.md": prompt})
+	l := NewLauncher(wss, rs)
+	ctx := context.Background()
+	parent, err := rs.Create(ctx, runs.CreateOpts{WorkspaceID: ws.ID, JobID: row.ID, JobName: "ops/demo", Kind: runs.KindJob,
+		Reason: runs.ReasonManual, Inputs: map[string]string{"region": "eu-west"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, err := l.jobOf(ctx, parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	values := job.CommandValues{Inputs: parent.Inputs, Steps: map[string]map[string]any{"dump": {"size": int64(42)}},
+		Run: map[string]string{"id": parent.ID}}
+	triage, _, _ := j.Steps.Get("triage")
+	lopts, err := l.stepLaunch(ctx, parent, j, triage, map[string]any{"severity": "high"}, values, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf("Triage high alerts from eu-west: 42 bytes. Folder %s. Run %s.\n", filepath.Join(ws.Path, "agents", "ops", "demo"), parent.ID)
+	c := lopts.CreateOpts
+	if lopts.Prompt != want || c.PromptPreview != want || c.Harness != "codex" || c.Model != "o3" || lopts.Effort != "high" ||
+		c.Kind != runs.KindJob || c.Reason != runs.ReasonStep || c.Role != runs.RoleStep || c.ParentRunID != parent.ID ||
+		c.ParentStepID != "triage" || c.TraceID != parent.TraceID || c.WorkspaceID != ws.ID || c.JobID != row.ID ||
+		c.JobName != "ops/demo" || len(c.Inputs) != 1 || c.Inputs["region"] != "eu-west" {
+		t.Fatalf("child opts: prompt %q, %+v, effort %q", lopts.Prompt, c, lopts.Effort)
+	}
+	if len(c.Outputs) != 1 || c.Outputs[0].Name != "severity" || c.MaxDurationMS != 60_000 || c.IdleTimeoutMS != 1_800_000 ||
+		c.KeepAliveMS != 0 || c.Runtime != "" || c.Runtime == runs.RuntimeSteps || !lopts.BypassOverlap {
+		t.Fatalf("outputs %+v, duration %d, idle %d, keep %d, runtime %q, bypass %v",
+			c.Outputs, c.MaxDurationMS, c.IdleTimeoutMS, c.KeepAliveMS, c.Runtime, lopts.BypassOverlap)
+	}
+	if c.WorkingDir != filepath.Join(ws.Path, "agents", "ops", "runs") || lopts.Env["KIT"] != "from-kit" || lopts.Kit == nil ||
+		lopts.Memory == nil || lopts.Memory.Rel != filepath.Join("agents", "ops", "demo", "MEMORY.md") {
+		t.Fatalf("working dir %q, env %v, kit %v, memory %+v", c.WorkingDir, lopts.Env, lopts.Kit, lopts.Memory)
+	}
+	// With no harness and no model, the step takes the kit of the owner
+	// agent, and the time limit of the job.
+	ask, _, _ := j.Steps.Get("ask")
+	if lopts, err = l.stepLaunch(ctx, parent, j, ask, nil, values, ""); err != nil {
+		t.Fatal(err)
+	}
+	c = lopts.CreateOpts
+	if c.Harness != "claude" || c.Model != "opus" || lopts.Effort != "high" || c.MaxDurationMS != 7_200_000 || lopts.Prompt != "Say hi." {
+		t.Fatalf("second step: harness %q model %q effort %q max %d prompt %q", c.Harness, c.Model, lopts.Effort, c.MaxDurationMS, lopts.Prompt)
+	}
+	// A step with no outputs gives the child an empty contract, not the outputs of the job.
+	if c.Outputs == nil || len(c.Outputs) != 0 {
+		t.Fatalf("outputs of a step with none: %v", c.Outputs)
+	}
+	child, err := l.PromptStep(ctx, runs.StepLaunch{Parent: parent, Step: ask, Try: 1, Values: values})
+	if err != nil || child.Role != runs.RoleStep || child.ParentRunID != parent.ID || child.ParentStepID != "ask" ||
+		child.Reason != runs.ReasonStep || child.JobID != row.ID || child.OutputsState != runs.OutputsNone || child.Status != runs.StatusComplete {
+		t.Fatalf("child: %+v %v", child, err)
+	}
+	// A prompt file that is not there stops the launch.
+	triage.PromptFile = "nope.md"
+	if _, err := l.PromptStep(ctx, runs.StepLaunch{Parent: parent, Step: triage, Try: 1, Values: values}); err == nil || !strings.Contains(err.Error(), "prompt_file nope.md: not found") {
+		t.Fatalf("a missing prompt file: err = %v", err)
+	}
+}
+
+// TestFromRunStepChild: the options of a child of a Prompt step keep the
+// link to the parent, the step, the outputs of its launch, and its runtime.
+// The prompt reads the rows of the parent. A step that the job no longer
+// has gives ErrJobMissing.
+func TestFromRunStepChild(t *testing.T) {
+	const prompt = "Triage {{ severity }}: {{ steps.dump.size }} bytes from {{ inputs.region }}.\n"
+	wss, rs, ws, row, st := promptSetup(t, promptJob, map[string]string{"agents/ops/demo/prompts/triage.md": prompt})
+	l := NewLauncher(wss, rs)
+	ctx := context.Background()
+	parent, err := rs.Create(ctx, runs.CreateOpts{WorkspaceID: ws.ID, JobID: row.ID, JobName: "ops/demo", Kind: runs.KindJob,
+		Inputs: map[string]string{"region": "eu-west"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := job.Outputs{{Name: "severity", Type: job.InputString, Required: true}}
+	prev := &runs.Run{ID: "01CHILD0000000000000000000", Workspace: ws.ID, JobID: row.ID, JobName: "ops/demo", Kind: runs.KindJob,
+		Reason: runs.ReasonRequest, Role: runs.RoleStep, ParentRunID: parent.ID, ParentStepID: "triage", Runtime: "cli",
+		Inputs: parent.Inputs, OutputSpec: spec}
+	// The prompt takes the outputs of the steps of the parent from its rows.
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if _, err := st.DB().Exec(`INSERT INTO run_steps (run_id, step_id, try, idx, type, status, end_reason, exit_code, started_at, ended_at, duration_ms, outputs_json)
+		VALUES (?, 'dump', 1, 0, 'command', 'ok', 'exit', 0, ?, ?, 10, '{"size":42}')`, parent.ID, now, now); err != nil {
+		t.Fatal(err)
+	}
+	lopts, err := l.FromRun(ctx, prev, runs.ReasonRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The input severity has no value, so its name stays as it is.
+	c := lopts.CreateOpts
+	if c.Role != runs.RoleStep || c.ParentRunID != parent.ID || c.ParentStepID != "triage" || c.Runtime != "cli" || c.Reason != runs.ReasonRequest ||
+		c.Harness != "codex" || !reflect.DeepEqual(c.Outputs, spec) || lopts.Prompt != "Triage {{ severity }}: 42 bytes from eu-west.\n" {
+		t.Fatalf("opts: prompt %q, %+v", lopts.Prompt, c)
+	}
+	// A child with no contract keeps none: the launch does not read the outputs of the job.
+	prev.OutputSpec, prev.ParentStepID = nil, "ask"
+	if lopts, err = l.FromRun(ctx, prev, runs.ReasonRequest); err != nil || lopts.Outputs == nil || len(lopts.Outputs) != 0 {
+		t.Fatalf("a child with no contract: outputs %v, %v", lopts.Outputs, err)
+	}
+	prev.ParentStepID = "nope"
+	if _, err = l.FromRun(ctx, prev, runs.ReasonRequest); !errors.Is(err, ErrJobMissing) {
+		t.Fatalf("a step that the job no longer has: err = %v, want ErrJobMissing", err)
+	}
+}
+
+// promptSetup opens a store and a workspace with the agent ops, whose kit
+// sets a harness, an env value, and a working folder, and its step job
+// ops/demo of md. files are more files of the workspace folder.
+func promptSetup(t *testing.T, md string, files map[string]string) (*workspaces.Service, *runs.Service, *workspaces.Workspace, *workspaces.JobRow, *store.Store) {
+	t.Helper()
+	dir := t.TempDir()
+	home.SetBase(dir)
+	t.Setenv("TREBI_HOME", dir)
+	t.Setenv("TREBI_FAKE_HARNESS", "1")
+	t.Cleanup(func() { home.SetBase("") })
+	st, err := storetest.OpenPath(filepath.Join(dir, "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	wsDir := t.TempDir()
+	files["agents/ops/AGENT.md"] = "---\ndescription: Ops.\nworking_dir: runs\nharness: {name: claude, model: opus, effort: high}\nkit:\n  env: {KIT: from-kit}\n---\n\nRun.\n"
+	files["agents/ops/demo/JOB.md"] = md
+	for name, body := range files {
+		path := filepath.Join(wsDir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(wsDir, "agents", "ops", "runs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	wss := workspaces.New(st)
+	ws, err := wss.Add(ctx, wsDir, "prompt-ws")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := wss.RebuildIndex(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	row, err := wss.JobByName(ctx, ws.ID, "ops/demo")
+	if err != nil || row == nil {
+		t.Fatalf("job ops/demo: %v", err)
 	}
 	return wss, runs.New(st, nil, nil), ws, row, st
 }

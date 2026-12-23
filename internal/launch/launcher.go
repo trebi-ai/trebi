@@ -162,6 +162,34 @@ func (l *Launcher) PromptStep(ctx context.Context, sl runs.StepLaunch) (*runs.Ru
 	return run, err
 }
 
+// stepPrompt is the prompt of a Prompt step: the text of the step, or the
+// file that it names in the job folder, with the values of the try.
+func stepPrompt(j *job.Job, st job.Step, wsPath string, inputs map[string]any, values job.CommandValues) (string, error) {
+	text := st.Prompt
+	if st.PromptFile != "" {
+		b, err := os.ReadFile(j.ExpandPath(st.PromptFile))
+		if err != nil {
+			return "", fmt.Errorf("prompt_file %s: not found", st.PromptFile)
+		}
+		text = string(b)
+	}
+	return job.RenderPrompt(text, job.PromptValues{StepInputs: inputs, Values: values, JobDir: j.Dir, WorkspaceDir: wsPath})
+}
+
+// RetryFromStep starts a new run of the job of prevID at stepID, with the
+// current job file. An empty stepID is the step that failed.
+func (l *Launcher) RetryFromStep(ctx context.Context, prevID, stepID string) (*runs.Run, error) {
+	prev, err := l.runs.Get(ctx, prevID)
+	if err != nil {
+		return nil, err
+	}
+	base, err := l.FromRun(ctx, prev, runs.ReasonRetry)
+	if err != nil {
+		return nil, err
+	}
+	return l.runs.RetryFrom(ctx, prev, stepID, base)
+}
+
 // stepChild is FromRun for the child of a Prompt step: the launch of the step
 // of the current job file, with the values of the rows of the parent. The run
 // keeps its link to the parent, the outputs of its launch, and its runtime.
@@ -237,34 +265,6 @@ func (l *Launcher) stepLaunch(ctx context.Context, parent *runs.Run, j *job.Job,
 		// The parent is a live run of the same job.
 		BypassOverlap: true,
 	}, nil
-}
-
-// stepPrompt is the prompt of a Prompt step: the text of the step, or the
-// file that it names in the job folder, with the values of the try.
-func stepPrompt(j *job.Job, st job.Step, wsPath string, inputs map[string]any, values job.CommandValues) (string, error) {
-	text := st.Prompt
-	if st.PromptFile != "" {
-		b, err := os.ReadFile(j.ExpandPath(st.PromptFile))
-		if err != nil {
-			return "", fmt.Errorf("prompt_file %s: not found", st.PromptFile)
-		}
-		text = string(b)
-	}
-	return job.RenderPrompt(text, job.PromptValues{StepInputs: inputs, Values: values, JobDir: j.Dir, WorkspaceDir: wsPath})
-}
-
-// RetryFromStep starts a new run of the job of prevID at stepID, with the
-// current job file. An empty stepID is the step that failed.
-func (l *Launcher) RetryFromStep(ctx context.Context, prevID, stepID string) (*runs.Run, error) {
-	prev, err := l.runs.Get(ctx, prevID)
-	if err != nil {
-		return nil, err
-	}
-	base, err := l.FromRun(ctx, prev, runs.ReasonRetry)
-	if err != nil {
-		return nil, err
-	}
-	return l.runs.RetryFrom(ctx, prev, stepID, base)
 }
 
 // jobOf loads the current job file of prev.
