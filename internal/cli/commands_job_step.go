@@ -567,20 +567,7 @@ func runJobStepTest(ctx context.Context, c *cli.Command) error {
 	t := request.StepTest{Inputs: inputs, FromRun: c.String("from-run"), RunEarlier: c.Bool("run-earlier"), Show: c.Bool("show")}
 	req := request.BuildJobStepTest(name, workspaceFlag(c), step, t)
 	if t.Show {
-		if c.Bool("json") {
-			var raw map[string]any
-			if err := client.DoHTTP(req, &raw); err != nil {
-				return err
-			}
-			return encodeJSON(c, raw)
-		}
-		var v stepPreviewReply
-		if err := client.DoHTTP(req, &v); err != nil {
-			return stepTestRefused(c, err)
-		}
-		stepTestShow(c, v)
-		stepTestMissing(c, v.Missing)
-		return nil
+		return stepTestPreview(c, client, req)
 	}
 	var out map[string]any
 	if err := client.DoHTTP(req, &out); err != nil {
@@ -598,6 +585,25 @@ func runJobStepTest(ctx context.Context, c *cli.Command) error {
 		w := &runWatch{client: client, out: outWriter(c), json: c.Bool("json")}
 		return w.watch(ctx, runID)
 	}
+	return nil
+}
+
+// stepTestPreview prints what the step starts with: as text, or as the
+// reply of the daemon with --json.
+func stepTestPreview(c *cli.Command, client *APIClient, req request.HTTPRequest) error {
+	if c.Bool("json") {
+		var raw map[string]any
+		if err := client.DoHTTP(req, &raw); err != nil {
+			return err
+		}
+		return encodeJSON(c, raw)
+	}
+	var v stepPreviewReply
+	if err := client.DoHTTP(req, &v); err != nil {
+		return stepTestRefused(c, err)
+	}
+	stepTestShow(c, v)
+	stepTestMissing(c, v.Missing)
 	return nil
 }
 

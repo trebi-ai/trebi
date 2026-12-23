@@ -81,7 +81,8 @@ type stepMoveRequest struct {
 // stepTestRequest is the body of POST /v1/jobs/{name}/steps/{id}/test. The
 // inputs of the step come from the typed values, from the rows of a past
 // run (from_run), or from the steps before it (run_earlier). show prints
-// what the step starts with and runs nothing.
+// what the step starts with and runs nothing. The workspace that resolves
+// the job name rides the query, as on each step route.
 type stepTestRequest struct {
 	Workspace  string         `json:"workspace"`
 	Inputs     map[string]any `json:"inputs"`
@@ -450,57 +451,82 @@ func (s *Server) handleJobStepTest(w http.ResponseWriter, r *http.Request) {
 // step that are not rows of the run, the inputs of the job, and each value
 // that the tested step reads and that no source gives, by its reference.
 func (s *Server) stepTestSeed(ctx context.Context, j *job.Job, row workspaces.JobRow, stepID string, body stepTestRequest) (runs.StepPlan, runs.StepSeed, map[string]string, []string, error) {
-	plan, seed := runs.StepPlan{StartAt: stepID, StopAfter: stepID}, runs.StepSeed{}
-	inputs, missing := map[string]string{}, []string{}
+	plan, seed, inputs := runs.StepPlan{StartAt: stepID, StopAfter: stepID}, runs.StepSeed{}, map[string]string{}
 	st, _, _ := j.Steps.Get(stepID)
-	var fail = func(err error) (runs.StepPlan, runs.StepSeed, map[string]string, []string, error) {
-		return plan, nil, nil, nil, err
-	}
+	typed := body.FromRun == "" && !body.RunEarlier
+	var err error
 	switch {
 	case body.FromRun != "" && body.RunEarlier:
-		return fail(errors.New("give from_run or run_earlier, not both"))
+		err = errors.New("give from_run or run_earlier, not both")
 	case body.RunEarlier:
 		// The steps before the tested step run first.
 		plan = runs.StepPlan{StopAfter: stepID}
-	case body.FromRun != "":
-		// The rows of the steps before the tested step are copied from that run.
-		prev, err := s.runs.Get(ctx, body.FromRun)
-		if errors.Is(err, sql.ErrNoRows) {
-			return fail(fmt.Errorf("run %s is not found", body.FromRun))
-		} else if err != nil {
-			return fail(err)
-		}
-		if prev.JobID != row.ID || prev.Runtime != runs.RuntimeSteps {
-			return fail(fmt.Errorf("run %s is not a run of job %s", body.FromRun, row.Name))
-		}
-		rows, err := s.runs.RunSteps(ctx, prev.ID)
-		if err != nil {
-			return fail(err)
-		}
-		if err := runs.SeedErr(j.Steps, stepID, rows); err != nil {
-			return fail(fmt.Errorf("run %s did not finish the steps before %s; type the values, or run the earlier steps first", prev.ID, stepID))
-		}
-		plan.SeedRunID = prev.ID
-		seed = runs.StepScope(prev, rows).Steps
-		inputs = maps.Clone(prev.Inputs)
+	case !typed:
+		// The rows of the steps before the tested step come from that run.
+		plan.SeedRunID = body.FromRun
+		seed, inputs, err = s.pastRunSeed(ctx, j, row, stepID, body.FromRun)
 	}
-	typed := body.FromRun == "" && !body.RunEarlier
-	for _, k := range slices.Sorted(maps.Keys(body.Inputs)) {
-		if typed {
-			if err := typedStepValue(j, st, k, body.Inputs[k], seed, inputs); err != nil {
-				return fail(err)
-			}
-		} else if _, ok := j.Inputs.Get(k); !ok {
-			return fail(fmt.Errorf("inputs.%s is not an input of job %s", k, row.Name))
-		} else {
-			inputs[k] = job.RenderValue(body.Inputs[k])
-		}
+	if err == nil {
+		err = typeStepInputs(j, st, row, body.Inputs, seed, inputs, typed)
+	}
+	if err != nil {
+		return plan, nil, nil, nil, err
 	}
 	if typed {
 		plan.Seed = seed
 	}
-	// The steps before the tested step give their outputs when they run first.
-	if !body.RunEarlier {
+	return plan, seed, inputs, stepMissing(j, stepID, seed, inputs, body.RunEarlier), nil
+}
+
+// pastRunSeed gives the outputs of each step of a past run of a test, and
+// the inputs of that run. The run must be of the job, run steps, and have
+// finished the steps before the tested one.
+func (s *Server) pastRunSeed(ctx context.Context, j *job.Job, row workspaces.JobRow, stepID, runID string) (runs.StepSeed, map[string]string, error) {
+	prev, err := s.runs.Get(ctx, runID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil, fmt.Errorf("run %s is not found", runID)
+	} else if err != nil {
+		return nil, nil, err
+	}
+	if prev.JobID != row.ID || prev.Runtime != runs.RuntimeSteps {
+		return nil, nil, fmt.Errorf("run %s is not a run of job %s", runID, row.Name)
+	}
+	rows, err := s.runs.RunSteps(ctx, prev.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := runs.SeedErr(j.Steps, stepID, rows); err != nil {
+		return nil, nil, fmt.Errorf("run %s did not finish the steps before %s; type the values, or run the earlier steps first", prev.ID, stepID)
+	}
+	inputs := map[string]string{}
+	maps.Copy(inputs, prev.Inputs)
+	return runs.StepScope(prev, rows).Steps, inputs, nil
+}
+
+// typeStepInputs puts each given value into the inputs of the job. A typed
+// value goes where the tested step reads it. A test from a past run or
+// with the steps before it takes inputs of the job only.
+func typeStepInputs(j *job.Job, st job.Step, row workspaces.JobRow, values map[string]any, seed runs.StepSeed, inputs map[string]string, typed bool) error {
+	for _, k := range slices.Sorted(maps.Keys(values)) {
+		if typed {
+			if err := typedStepValue(j, st, k, values[k], seed, inputs); err != nil {
+				return err
+			}
+		} else if _, ok := j.Inputs.Get(k); !ok {
+			return fmt.Errorf("inputs.%s is not an input of job %s", k, row.Name)
+		} else {
+			inputs[k] = job.RenderValue(values[k])
+		}
+	}
+	return nil
+}
+
+// stepMissing lists each value that the tested step reads and that no
+// source gives, by its reference. The outputs of the steps before the
+// tested step are not missing when those steps run first.
+func stepMissing(j *job.Job, stepID string, seed runs.StepSeed, inputs map[string]string, earlier bool) []string {
+	missing := []string{}
+	if !earlier {
 		for _, ref := range j.StepRefs() {
 			// The status and the exit of a step are no typed values.
 			reference := "steps." + ref.Step + "." + ref.Field
@@ -514,7 +540,7 @@ func (s *Server) stepTestSeed(ctx context.Context, j *job.Job, row workspaces.Jo
 			missing = append(missing, "inputs."+in.Name)
 		}
 	}
-	return plan, seed, inputs, missing, nil
+	return missing
 }
 
 // typedStepValue puts one typed value where the tested step reads it. key

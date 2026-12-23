@@ -717,19 +717,6 @@ func (a *stepAPI) stepTest(t *testing.T, job, step string, body any) (int, map[s
 	return code, m
 }
 
-// stepStatuses gives the status of each step of a run, by step id.
-func stepStatuses(t *testing.T, m map[string]any) map[string]string {
-	t.Helper()
-	out := map[string]string{}
-	steps, _ := m["steps"].([]any)
-	for _, raw := range steps {
-		if v, ok := raw.(map[string]any); ok {
-			out[fmt.Sprint(v["step"])] = fmt.Sprint(v["status"])
-		}
-	}
-	return out
-}
-
 // TestStepTestShowTyped: show prints what the step starts with, from typed
 // values by input name and by full reference. It writes no run row.
 func TestStepTestShowTyped(t *testing.T) {
@@ -847,7 +834,7 @@ func TestStepTestFromRun(t *testing.T) {
 		t.Fatalf("the test ends %v", done["status"])
 	}
 	_, views, _ := a.call(t, "GET", "/v1/runs/"+id+"/steps", nil)
-	if got := stepStatuses(t, views); fmt.Sprint(got) != "map[dump:copied notify:not_run upload:ok]" {
+	if got := stepStatuses(views); fmt.Sprint(got) != "map[dump:copied notify:not_run upload:ok]" {
 		t.Fatalf("the steps of the test: %v", views)
 	}
 	// The input object of the step holds the outputs of the past run.
@@ -900,7 +887,7 @@ func TestStepTestRunEarlier(t *testing.T) {
 		t.Fatalf("the test ends %v", done["status"])
 	}
 	_, views, _ := a.call(t, "GET", "/v1/runs/"+id+"/steps", nil)
-	if got := stepStatuses(t, views); fmt.Sprint(got) != "map[dump:ok notify:not_run upload:ok]" {
+	if got := stepStatuses(views); fmt.Sprint(got) != "map[dump:ok notify:not_run upload:ok]" {
 		t.Fatalf("the steps of the test: %v", views)
 	}
 	if b, err := os.ReadFile(filepath.Join(home.RunStepDir(id), "upload.1.in.json")); err != nil || string(b) != `{"path":"/tmp/dump.sql","size":42}` {
@@ -1257,6 +1244,18 @@ func planJSON(t *testing.T, path string) string {
 	}
 	raw, _ := json.Marshal(runs.StepRunPlan{Steps: j.Steps})
 	return string(raw)
+}
+
+// stepStatuses gives the status of each step of a run, by step id.
+func stepStatuses(m map[string]any) map[string]string {
+	out := map[string]string{}
+	steps, _ := m["steps"].([]any)
+	for _, raw := range steps {
+		if v, ok := raw.(map[string]any); ok {
+			out[fmt.Sprint(v["step"])] = fmt.Sprint(v["status"])
+		}
+	}
+	return out
 }
 
 func writeFile(t *testing.T, path, text string) {
