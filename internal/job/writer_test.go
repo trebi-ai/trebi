@@ -565,14 +565,70 @@ func TestSpecRenderSteps(t *testing.T) {
 	if dump := j.Steps[0]; dump.Run != "pg_dump out.dump" || len(dump.Outputs) != 1 || j.Issues(false).Err() != nil {
 		t.Fatalf("step = %+v, issues = %+v", dump, j.Issues(false))
 	}
-	// The prompt is the notes of the step job.
-	if md, err = (job.Spec{Steps: job.Steps{{ID: "dump", Run: "pg_dump"}}, Prompt: "Only on Sundays."}).Render(); err != nil {
+	// A step job has no prompt: Notes is its body.
+	if md, err = (job.Spec{Steps: job.Steps{{ID: "dump", Run: "pg_dump"}}, Notes: "Only on Sundays."}).Render(); err != nil {
 		t.Fatal(err)
 	}
 	if j, _ = job.ParseBytes("agents/ops/backup/JOB.md", []byte(md)); !strings.HasSuffix(md, "---\n\nOnly on Sundays.\n") || j.Notes != "Only on Sundays." {
 		t.Fatalf("notes: %q\n%s", j.Notes, md)
 	}
+	// A step job with no step keeps runtime: steps and steps: [].
+	md, err = (job.Spec{ID: "jb_0123456789", StepJob: true}).Render()
+	if err != nil || !strings.HasPrefix(md, "---\nid: jb_0123456789\n") || !strings.Contains(md, "runtime: steps\nsteps: []\n---\n") || strings.Contains(md, "harness") {
+		t.Fatalf("empty step job: %v\n%s", err, md)
+	}
+	if j, err = job.ParseBytes("agents/ops/backup/JOB.md", []byte(md)); err != nil || !j.IsSteps() || len(j.Steps) != 0 || j.Notes != "" || j.Issues(false).Err() != nil {
+		t.Fatalf("parsed empty step job: %v %+v issues %+v", err, j, j.Issues(false))
+	}
+	// A prompt or a harness with steps is an error.
+	for _, bad := range []job.Spec{
+		{StepJob: true, Prompt: "Do it."},
+		{Steps: job.Steps{{ID: "dump", Run: "pg_dump"}}, Prompt: "Do it."},
+		{StepJob: true, Harness: "claude"},
+		{StepJob: true, Model: "opus"},
+		{StepJob: true, Effort: "high"},
+	} {
+		if _, err = bad.Render(); err == nil || !strings.Contains(err.Error(), "a step job has no prompt and no harness") {
+			t.Errorf("%+v: %v", bad, err)
+		}
+	}
 	if _, err := (job.Spec{}).Render(); err == nil || !strings.Contains(err.Error(), "prompt or content is required") {
 		t.Fatalf("an empty spec: %v", err)
+	}
+}
+
+func TestMergePatchBytes(t *testing.T) {
+	t.Parallel()
+	orig := "---\n# keep me\nharness: claude\non_fail: alert\nsteps:\n  - id: a\n    run: pg_dump\n---\n\nNotes.\n"
+	patch := func() map[string]any {
+		return map[string]any{"title": "Nightly", "steps": []any{map[string]any{"id": "a", "run": "pg_dump", "timeout": "20m"}}}
+	}
+	data := []byte(orig)
+	out, err := job.MergePatchBytes(data, patch())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != orig {
+		t.Fatalf("MergePatchBytes changed its input:\n%s", data)
+	}
+	path := filepath.Join(t.TempDir(), "JOB.md")
+	if err := os.WriteFile(path, []byte(orig), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := job.MergePatchFrontmatter(path, patch()); err != nil {
+		t.Fatal(err)
+	}
+	file, _ := os.ReadFile(path)
+	if string(out) != string(file) || !strings.Contains(string(out), "# keep me") || !strings.Contains(string(out), "timeout: 20m") {
+		t.Fatalf("bytes and file differ:\n%s\n%s", out, file)
+	}
+	if same, err := job.MergePatchBytes(data, nil); err != nil || string(same) != orig {
+		t.Fatalf("an empty patch: %v %s", err, same)
+	}
+	if _, err := job.MergePatchBytes(data, map[string]any{"nope": 1}); err == nil || !strings.Contains(err.Error(), "unknown patch field") {
+		t.Fatalf("an unknown field: %v", err)
+	}
+	if _, err := job.MergePatchBytes([]byte("no front matter"), patch()); err == nil {
+		t.Fatal("a file with no front matter")
 	}
 }

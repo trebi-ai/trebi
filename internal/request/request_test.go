@@ -697,8 +697,8 @@ func TestBuildRunMark(t *testing.T) {
 
 func TestBuildContractGapRequests(t *testing.T) {
 	t.Parallel()
-	req := BuildRunsRetry("01ABC")
-	if req.Method != "POST" || req.Path != "/v1/runs/01ABC/retry" {
+	req := BuildRunsRetry("01ABC", "")
+	if req.Method != "POST" || req.Path != "/v1/runs/01ABC/retry" || req.Body != nil {
 		t.Fatalf("retry %+v", req)
 	}
 	req = BuildEventsRetrigger("01EV")
@@ -2338,5 +2338,137 @@ func TestBuildWorkspaceMoveToMachineRoutes(t *testing.T) {
 	body, _ = req.Body.(map[string]any)
 	if !reflect.DeepEqual(body["tools"], []string{"nodex"}) || body["since"] != "7d" || body["machine"] != "mini" {
 		t.Fatalf("fix body %+v", body)
+	}
+}
+
+func TestJobStepBuilders(t *testing.T) {
+	t.Parallel()
+	opts := StepWriteOpts{IfMatch: "abc", Note: "why"}
+	if p := BuildJobStepsListPath("nightly-sync", "ws1"); p != "/v1/jobs/nightly-sync/steps?workspace=ws1" || BuildJobStepsListPath("ops/report", "") != "/v1/jobs/ops%2Freport/steps" {
+		t.Fatalf("list path %q", p)
+	}
+	if p := BuildJobStepGetPath("ops/report", "ws1", "upload"); p != "/v1/jobs/ops%2Freport/steps/upload?workspace=ws1" {
+		t.Fatalf("get path %q", p)
+	}
+	def := map[string]any{"id": "upload", "run": "./upload.sh"}
+	for pos, want := range map[StepPos]string{{After: "dump"}: `"after":"dump"`, {Before: "dump"}: `"before":"dump"`, {To: "first"}: `"to":"first"`, {}: ``} {
+		req := BuildJobStepAdd("nightly-sync", "ws1", def, pos, opts)
+		body, _ := json.Marshal(req.Body)
+		if req.Method != "POST" || req.Path != "/v1/jobs/nightly-sync/steps?workspace=ws1" || req.IfMatch != "abc" ||
+			!strings.Contains(string(body), want) || !strings.Contains(string(body), `"definition":{"id":"upload","run":"./upload.sh"}`) || !strings.Contains(string(body), `"note":"why"`) {
+			t.Fatalf("add %+v %s", pos, body)
+		}
+	}
+	req := BuildJobStepSet("nightly-sync", "ws1", "upload", map[string]any{"timeout": "10m"}, opts)
+	if body, _ := json.Marshal(req.Body); req.Method != "PATCH" || req.Path != "/v1/jobs/nightly-sync/steps/upload?workspace=ws1" || req.IfMatch != "abc" || string(body) != `{"note":"why","set":{"timeout":"10m"}}` {
+		t.Fatalf("set %+v %s", req, body)
+	}
+	req = BuildJobStepRemove("nightly-sync", "ws1", "upload", true, StepWriteOpts{IfMatch: "abc", Note: "why not"})
+	if req.Method != "DELETE" || req.Path != "/v1/jobs/nightly-sync/steps/upload?confirm=1&note=why+not&workspace=ws1" || req.IfMatch != "abc" || req.Body != nil {
+		t.Fatalf("remove %+v", req)
+	}
+	req = BuildJobStepMove("nightly-sync", "ws1", "prune", StepPos{After: "upload"}, StepWriteOpts{})
+	if body, _ := json.Marshal(req.Body); req.Method != "POST" || req.Path != "/v1/jobs/nightly-sync/steps/prune/move?workspace=ws1" || string(body) != `{"after":"upload"}` {
+		t.Fatalf("move %+v %s", req, body)
+	}
+	if p := BuildRunStepsPath("01ABC"); p != "/v1/runs/01ABC/steps" {
+		t.Fatalf("run steps path %q", p)
+	}
+	for _, tc := range []struct {
+		try        int
+		stdout     bool
+		follow     bool
+		wantSuffix string
+	}{
+		{0, false, false, ""}, {2, false, false, "?try=2"}, {0, true, false, "?stream=stdout"},
+		{1, true, true, "?follow=1&stream=stdout&try=1"},
+	} {
+		if p := BuildRunStepLogPath("01ABC", "upload", tc.try, tc.stdout, tc.follow); p != "/v1/runs/01ABC/steps/upload/log"+tc.wantSuffix {
+			t.Errorf("log path try %d stdout %v follow %v = %q", tc.try, tc.stdout, tc.follow, p)
+		}
+	}
+}
+
+func TestParseStepOutput(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		spec string
+		want string
+	}{
+		{"rows=integer", `{"type":"integer"}`}, {"size=number", `{"type":"number"}`}, {"ok=boolean", `{"type":"boolean"}`},
+		{"title=string", `{"type":"string"}`}, {"title=line", `{"type":"string"}`},
+		{"body=text", `{"format":"multiline","type":"string"}`}, {"tone=one-of: friendly, formal", `{"enum":["friendly","formal"],"type":"string"}`},
+	} {
+		got, err := ParseStepOutput(tc.spec)
+		raw, _ := json.Marshal(got)
+		if err != nil || string(raw) != tc.want {
+			t.Errorf("ParseStepOutput(%q) = %s, %v; want %s", tc.spec, raw, err, tc.want)
+		}
+	}
+	for _, bad := range []string{"rows", "9rows=integer", "rows=str", "tone=one-of:", "tone=one-of:a,,b"} {
+		if _, err := ParseStepOutput(bad); err == nil {
+			t.Errorf("ParseStepOutput(%q) parses", bad)
+		}
+	}
+}
+
+func TestStepSetValue(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ key, v, want string }{
+		{"timeout", "5m", `"5m"`}, {"timeout", "", `null`}, {"timeout", "null", `null`},
+		{"retry.attempts", "3", `3`}, {"retry.backoff", "1.5", `1.5`}, {"retry.attempts", "many", `"many"`},
+		{"retry.on_exit", "1,75", `[1,75]`}, {"allow_exit", "1, 75", `[1,75]`}, {"retry.on_exit", "null", `null`},
+		{"retry", `{"attempts": 2, "delay": "30s"}`, `{"attempts":2,"delay":"30s"}`}, {"inputs", `["a"]`, `["a"]`},
+		{"run", "[not json", `"[not json"`}, {"if", "steps.a.status == 'ok'", `"steps.a.status == 'ok'"`},
+	} {
+		raw, _ := json.Marshal(StepSetValue(tc.key, tc.v))
+		if string(raw) != tc.want {
+			t.Errorf("StepSetValue(%q, %q) = %s, want %s", tc.key, tc.v, raw, tc.want)
+		}
+	}
+}
+
+func TestBuildRunsRetryFromStep(t *testing.T) {
+	t.Parallel()
+	if req := BuildRunsRetry("01ABC", ""); req.Body != nil {
+		t.Fatalf("no step: body %+v", req.Body)
+	}
+	req := BuildRunsRetry("01ABC", "upload")
+	if body, _ := json.Marshal(req.Body); req.Method != "POST" || req.Path != "/v1/runs/01ABC/retry" || string(body) != `{"from_step":"upload"}` {
+		t.Fatalf("retry from a step %+v %s", req, body)
+	}
+}
+
+func TestRunSpecSkipChecks(t *testing.T) {
+	t.Parallel()
+	body := func(r HTTPRequest) map[string]any {
+		raw, _ := json.Marshal(r.Body)
+		var m map[string]any
+		_ = json.Unmarshal(raw, &m)
+		return m
+	}
+	if _, has := body(RunSpec{Job: "demo"}.Build())["skip_checks"]; has {
+		t.Fatal("the body has skip_checks when it is not set")
+	}
+	for _, r := range []HTTPRequest{RunSpec{Job: "demo", SkipChecks: true}.Build(), RunSpec{Job: "demo", SkipChecks: true}.BuildRunsCreate()} {
+		if body(r)["skip_checks"] != true {
+			t.Fatalf("%s %s: body %+v has no skip_checks", r.Method, r.Path, r.Body)
+		}
+	}
+	// An agent wake has no check steps: the body leaves the key out.
+	if _, has := body(RunSpec{Job: "cmo", SkipChecks: true}.BuildAgentWake())["skip_checks"]; has {
+		t.Fatal("an agent wake carries skip_checks")
+	}
+	if _, has := body(JobSpec{Name: "a"}.Build())["steps"]; has {
+		t.Fatal("a prompt job has steps")
+	}
+	if steps := body(JobSpec{Name: "a", StepJob: true}.Build())["steps"]; len(steps.([]any)) != 0 {
+		t.Fatalf("an empty step job: %+v", body(JobSpec{Name: "a", StepJob: true}.Build()))
+	}
+	if steps := body(JobSpec{Name: "a", Steps: []any{map[string]any{"id": "dump"}}}.Build())["steps"]; len(steps.([]any)) != 1 {
+		t.Fatalf("steps: %+v", steps)
+	}
+	if q := (RunsQuery{Role: "test"}).Path(); q != "/v1/runs?role=test" {
+		t.Fatalf("role query %q", q)
 	}
 }

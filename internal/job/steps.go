@@ -220,6 +220,11 @@ func (r Retry) Tries() int {
 	return 1
 }
 
+// isZero reports whether the file sets no retry key.
+func (r Retry) isZero() bool {
+	return r.Attempts == 0 && r.Delay == "" && r.Backoff == 0 && len(r.OnExit) == 0
+}
+
 // Wait is the time between the end of try failedTry and the start of the next
 // try. Each next wait is Backoff times longer.
 func (r Retry) Wait(failedTry int) time.Duration {

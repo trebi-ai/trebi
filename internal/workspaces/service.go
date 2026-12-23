@@ -107,6 +107,8 @@ type Service struct {
 
 	routeMu     sync.Mutex        // each read-modify-write of a routes file
 	routeWrites map[string]string // routes file path -> hash of the last API write
+	// stepsMu makes each write to the steps of a job file wait for the one before.
+	stepsMu sync.Mutex
 
 	templates *templates.Service
 	layouts   ReportLayouts

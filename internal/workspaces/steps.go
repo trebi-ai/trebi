@@ -1,0 +1,139 @@
+package workspaces
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/trebi-ai/trebi/internal/job"
+)
+
+// CreatedFile is a new job file that an extract makes (T2d): its path is
+// relative to the workspace.
+type CreatedFile struct {
+	Path string
+	Hash string
+}
+
+// StepsWrite is one write to the steps of a job file. Before and After are
+// for the change record (T3b).
+type StepsWrite struct {
+	Job, JobID            string
+	Rel                   string // the job file, relative to the workspace
+	Op, Step              string
+	Index                 int
+	Changed               []string
+	Steps                 []string
+	Before, After         []byte
+	BeforeHash, AfterHash string
+	// Issues holds the issues of the new file. An error issue stops the write.
+	Issues job.IssueList
+}
+
+// StepsCheckError refuses a job file whose steps have an error.
+type StepsCheckError struct {
+	Issues job.IssueList
+}
+
+func (e *StepsCheckError) Error() string {
+	if is := e.Issues.Err(); is != nil {
+		return is.Path + ": " + is.Message
+	}
+	return "the job has an error"
+}
+
+var ErrLinkedJob = errors.New("job follows a template")
+
+// EditSteps applies one edit to the steps of a job file. It refuses a job
+// that follows a template, and a stale ifMatch. It checks the new file
+// before it writes it: an error in the steps of the new file gives a
+// *StepsCheckError and the file does not change. The index is rebuilt after
+// the write, so the change emits job.updated.
+func (s *Service) EditSteps(ctx context.Context, row JobRow, edit job.StepEdit, ifMatch string) (StepsWrite, error) {
+	s.stepsMu.Lock()
+	defer s.stepsMu.Unlock()
+	if row.TemplateRef != "" {
+		return StepsWrite{}, ErrLinkedJob
+	}
+	ws, err := s.Get(ctx, row.WorkspaceID)
+	if err != nil {
+		return StepsWrite{}, err
+	}
+	before, err := os.ReadFile(row.Path)
+	if err != nil {
+		return StepsWrite{}, fmt.Errorf("read %s: %w", row.Path, err)
+	}
+	w := StepsWrite{Job: row.Name, JobID: row.ID, Rel: relPath(ws.Path, row.Path), Op: edit.Op, Step: edit.Step,
+		Before: before, BeforeHash: job.ContentHash(before)}
+	if ifMatch != "" && ifMatch != w.BeforeHash {
+		return w, ErrPrecondition
+	}
+	after, res, err := edit.Apply(before)
+	if err != nil {
+		return w, err
+	}
+	w.Index, w.Changed, w.Steps = res.Index, res.Changed, res.Steps
+	if res.Step != "" {
+		w.Step = res.Step
+	}
+	w.Issues, _ = stepFileIssues(row.Path, after, row.Name)
+	if err := stepsRefused(w.Issues); err != nil {
+		return w, err
+	}
+	if err := job.WriteAtomic(row.Path, after); err != nil {
+		return w, fmt.Errorf("write %s: %w", row.Path, err)
+	}
+	w.After, w.AfterHash = after, job.ContentHash(after)
+	return w, s.RebuildIndex(ctx, ws)
+}
+
+// CreateStepsCheck is the step check of EditSteps for a new job file. It
+// runs before createJob writes the file.
+func (s *Service) CreateStepsCheck(path string, md []byte) error {
+	issues, _ := stepFileIssues(path, md, "")
+	return stepsRefused(issues)
+}
+
+// relPath gives path relative to the workspace root, in slash form.
+func relPath(root, path string) string {
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		return path
+	}
+	return filepath.ToSlash(rel)
+}
+
+// stepsRefused gives a *StepsCheckError when the file does not parse or an
+// error issue is in its steps.
+func stepsRefused(issues job.IssueList) error {
+	if stepError(issues) == nil {
+		return nil
+	}
+	return &StepsCheckError{Issues: issues}
+}
+
+// stepFileIssues lists the issues of a job file text that is not on disk.
+// A file that does not parse gives one error issue at steps. name is the
+// index name of the job; it gives the owner agent.
+func stepFileIssues(path string, data []byte, name string) (job.IssueList, error) {
+	j, err := job.ParseBytes(path, data)
+	if err != nil {
+		return job.IssueList{{Path: "steps", Code: job.CodeStepInvalid, Severity: job.SeverityError, Message: err.Error()}}, err
+	}
+	j.Name, j.Owner = name, job.OwnerOf(name)
+	return j.Issues(false), nil
+}
+
+// stepError gives the first error issue of the steps of a job, or nil.
+func stepError(issues job.IssueList) *job.Issue {
+	for i := range issues {
+		is := &issues[i]
+		if is.Severity == job.SeverityError && (strings.HasPrefix(is.Path, "steps") || is.Code == job.CodeStepsConflict) {
+			return is
+		}
+	}
+	return nil
+}

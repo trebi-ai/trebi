@@ -721,7 +721,35 @@ func (in Input) jobSpec() (request.JobSpec, error) {
 		}
 		spec.Outputs = list
 	}
+	if raw, ok := in["steps"]; ok && raw != nil {
+		list, isList := raw.([]any)
+		if !isList {
+			return request.JobSpec{}, fmt.Errorf("input field %q must be a list of steps", "steps")
+		}
+		spec.Steps, spec.StepJob = list, true
+	}
 	return spec, nil
+}
+
+// stepPos reads the position keys of a step write.
+func (in Input) stepPos() (request.StepPos, error) {
+	v, err := in.strs("after", "before", "to")
+	if err != nil {
+		return request.StepPos{}, err
+	}
+	return request.StepPos{After: v[0], Before: v[1], To: v[2]}, nil
+}
+
+// stepWrite reads the job, the workspace, and the guards of a step write.
+func (in Input) stepWrite() (name, workspace string, o request.StepWriteOpts, err error) {
+	v, err := in.strs("workspace", "note", "if_match")
+	if err != nil {
+		return "", "", o, err
+	}
+	if name, err = in.reqStr("name"); err != nil {
+		return "", "", o, err
+	}
+	return name, v[0], request.StepWriteOpts{IfMatch: v[2], Note: v[1]}, nil
 }
 
 // ruleTest reads the trigger side of event.rules_test and rules_test_batch.
@@ -855,11 +883,15 @@ func (in Input) runSpec() (request.RunSpec, error) {
 	if err != nil {
 		return request.RunSpec{}, err
 	}
+	skipChecks, err := in.flag("skip_checks")
+	if err != nil {
+		return request.RunSpec{}, err
+	}
 	return request.RunSpec{
 		Job: v[0], Workspace: v[2], Prompt: v[3], ExtraPrompt: v[4],
 		Harness: v[5], Kind: v[6], Reason: v[7], ConversationID: v[8],
 		IdempotencyKey: v[9], Inputs: inputs, DryRun: dryRun, WaitMS: wait,
-		Event: v[10], RouteID: routeID, Force: force,
+		Event: v[10], RouteID: routeID, Force: force, SkipChecks: skipChecks,
 	}, nil
 }
 
@@ -1223,7 +1255,7 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				if err != nil {
 					return request.HTTPRequest{}, err
 				}
-				f, err := in.strs("conversation", "end_reason", "reason", "q", "since", "until")
+				f, err := in.strs("conversation", "end_reason", "reason", "q", "since", "until", "role")
 				if err != nil {
 					return request.HTTPRequest{}, err
 				}
@@ -1234,10 +1266,10 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				return mcpGet(request.RunsQuery{
 					Status: v[0], Job: v[1], Workspace: v[2], Kind: v[3], Cursor: v[4],
 					Harness: v[5], Model: v[6], Owner: v[7], Conversation: f[0], EndReason: f[1],
-					Reason: f[2], Q: f[3], Since: f[4], Until: f[5], Limit: limit,
+					Reason: f[2], Q: f[3], Since: f[4], Until: f[5], Role: f[6], Limit: limit,
 				}.Path()), nil
 			}),
-			"create": act("POST /v1/runs", Input{"job": "nightly-sync", "event": "01ABC", "route_id": "rt_0123456789"}, func(in Input) (request.HTTPRequest, error) {
+			"create": act("POST /v1/runs", Input{"job": "nightly-sync", "event": "01ABC", "route_id": "rt_0123456789", "skip_checks": true}, func(in Input) (request.HTTPRequest, error) {
 				spec, err := in.runSpec()
 				if err != nil {
 					return request.HTTPRequest{}, err
@@ -1282,7 +1314,7 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 			}(),
 			"resume": idReq("POST /v1/runs/{id}/resume", "id", "01ABC", request.BuildRunResume),
 			"replay": idReq("POST /v1/runs/{id}/replay", "id", "01ABC", request.BuildRunReplay),
-			"retry":  idReq("POST /v1/runs/{id}/retry", "id", "01ABC", request.BuildRunsRetry),
+			"retry":  actSamples("POST /v1/runs/{id}/retry", Input{"id": "01ABC"}, []Input{{"id": "01ABC", "from_step": "upload"}}, jobRetryAction),
 			"mark": act("POST /v1/runs/{id}/mark", Input{"id": "01ABC", "status": "success", "note": "digest was sent"}, func(in Input) (request.HTTPRequest, error) {
 				id, err := in.reqStr("id")
 				if err != nil {
@@ -1327,6 +1359,8 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				}
 				return mcpGet(request.BuildRunOutputsPath(v[0], v[1], try)), nil
 			}),
+			"steps":    idGet("GET /v1/runs/{id}/steps", "id", "01ABC", request.BuildRunStepsPath),
+			"step_log": bound(act("GET /v1/runs/{id}/steps/{step}/log", Input{"id": "01ABC", "step": "upload"}, jobStepLogAction), true),
 			"message": actSamples("POST /v1/runs/{id}/message", Input{"id": "01ABC", "text": "ship it"}, []Input{{"id": "01ABC", "attachments": []any{"upl_01ABC"}}}, func(in Input) (request.HTTPRequest, error) {
 				id, err := in.reqStr("id")
 				if err != nil {
@@ -1429,6 +1463,7 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 					{"name": "on-mail", "workspace": "ws1", "agent": "ops", "prompt": "Read it.", "event": "mail"},
 					{"name": "weekly-digest", "workspace": "ws1", "prompt": "Write the digest.", "agent": "cmo", "folder": "Reports"},
 					{"name": "reply", "workspace": "ws1", "agent": "cs", "prompt": "Reply to {{body}}.", "event": "gmail", "types": []any{"mail.received"}, "manual": true, "event_inputs": map[string]any{"body": "{{text}}"}, "inputs": []any{map[string]any{"name": "body", "type": "string", "required": true}}},
+					{"name": "nightly-sync", "workspace": "ws1", "agent": "ops", "steps": []any{map[string]any{"id": "dump", "run": "pg_dump -Fc out.dump"}}},
 				},
 				func(in Input) (request.HTTPRequest, error) {
 					spec, err := in.jobSpec()
@@ -1443,14 +1478,15 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 					if spec.Agent == "" && job.OwnerOf(spec.Name) == "" {
 						return request.HTTPRequest{}, errors.New(`input field "agent" is required: a job belongs to an agent. Pick one with agent.list and ask the user which agent to use. When the workspace has no agent, make one first with agent.create`)
 					}
-					if spec.Content == "" && spec.Prompt == "" {
+					if spec.Content == "" && spec.Prompt == "" && !spec.StepJob {
 						return request.HTTPRequest{}, fmt.Errorf("input field %q or %q is required", "prompt", "content")
 					}
 					return spec.Build(), nil
 				}),
 			"validate_text": actSamples("POST /v1/jobs/validate",
 				Input{"prompt": "Run the sync.", "cron": "0 3 * * *"},
-				[]Input{{"prompt": "Read it.", "event": "mail"}, {"name": "reply", "workspace": "ws1", "prompt": "Reply to {{body}}.", "event": "gmail", "types": []any{"mail.received"}, "manual": true, "event_inputs": map[string]any{"body": "{{text}}"}, "inputs": []any{map[string]any{"name": "body", "type": "string", "required": true}}}},
+				[]Input{{"prompt": "Read it.", "event": "mail"}, {"name": "reply", "workspace": "ws1", "prompt": "Reply to {{body}}.", "event": "gmail", "types": []any{"mail.received"}, "manual": true, "event_inputs": map[string]any{"body": "{{text}}"}, "inputs": []any{map[string]any{"name": "body", "type": "string", "required": true}}},
+					{"name": "nightly-sync", "agent": "ops", "steps": []any{map[string]any{"id": "dump", "run": "pg_dump -Fc out.dump"}}}},
 				func(in Input) (request.HTTPRequest, error) {
 					spec, err := in.jobSpec()
 					if err != nil {
@@ -1513,7 +1549,7 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				}
 				return request.BuildJobDelete(name, ws, ifMatch, purge, confirm), nil
 			}),
-			"run": act("POST /v1/jobs/{name}/run", Input{"name": "nightly-sync", "event": "01ABC", "route_id": "rt_0123456789"}, func(in Input) (request.HTTPRequest, error) {
+			"run": act("POST /v1/jobs/{name}/run", Input{"name": "nightly-sync", "event": "01ABC", "route_id": "rt_0123456789", "skip_checks": true}, func(in Input) (request.HTTPRequest, error) {
 				spec, err := in.runSpec()
 				if err != nil {
 					return request.HTTPRequest{}, err
@@ -1523,6 +1559,101 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				}
 				return spec.Build(), nil
 			}),
+			"step_list": act("GET /v1/jobs/{name}/steps", Input{"name": "nightly-sync"}, func(in Input) (request.HTTPRequest, error) {
+				v, err := in.head("name", "workspace")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return mcpGet(request.BuildJobStepsListPath(v[0], v[1])), nil
+			}),
+			"step_show": act("GET /v1/jobs/{name}/steps/{id}", Input{"name": "nightly-sync", "step": "upload"}, func(in Input) (request.HTTPRequest, error) {
+				v, err := in.reqStrs("name", "step")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				ws, err := in.str("workspace")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return mcpGet(request.BuildJobStepGetPath(v[0], ws, v[1])), nil
+			}),
+			"step_add": actSamples("POST /v1/jobs/{name}/steps",
+				Input{"name": "nightly-sync", "definition": map[string]any{"id": "upload", "run": "./upload.sh"}},
+				[]Input{
+					{"name": "nightly-sync", "definition": map[string]any{"id": "upload", "run": "./upload.sh"}, "after": "dump"},
+					{"name": "nightly-sync", "definition": map[string]any{"id": "upload", "run": "./upload.sh"}, "to": "first"},
+				},
+				func(in Input) (request.HTTPRequest, error) {
+					def, err := in.obj("definition")
+					if err != nil {
+						return request.HTTPRequest{}, err
+					}
+					if def == nil {
+						return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "definition")
+					}
+					pos, err := in.stepPos()
+					if err != nil {
+						return request.HTTPRequest{}, err
+					}
+					name, ws, o, err := in.stepWrite()
+					if err != nil {
+						return request.HTTPRequest{}, err
+					}
+					return request.BuildJobStepAdd(name, ws, def, pos, o), nil
+				}),
+			"step_set": act("PATCH /v1/jobs/{name}/steps/{id}", Input{"name": "nightly-sync", "step": "upload", "set": map[string]any{"timeout": "10m"}}, func(in Input) (request.HTTPRequest, error) {
+				step, err := in.reqStr("step")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				set, err := in.obj("set")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				if set == nil {
+					return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "set")
+				}
+				name, ws, o, err := in.stepWrite()
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return request.BuildJobStepSet(name, ws, step, set, o), nil
+			}),
+			"step_remove": del("DELETE /v1/jobs/{name}/steps/{id}", Input{"name": "nightly-sync", "step": "prune", "confirm": true}, func(in Input) (request.HTTPRequest, error) {
+				step, err := in.reqStr("step")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				confirm, err := in.flag("confirm")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				name, ws, o, err := in.stepWrite()
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return request.BuildJobStepRemove(name, ws, step, confirm, o), nil
+			}),
+			"step_move": actSamples("POST /v1/jobs/{name}/steps/{id}/move", Input{"name": "nightly-sync", "step": "prune", "after": "upload"},
+				[]Input{{"name": "nightly-sync", "step": "prune", "before": "dump"}, {"name": "nightly-sync", "step": "prune", "to": "last"}},
+				func(in Input) (request.HTTPRequest, error) {
+					step, err := in.reqStr("step")
+					if err != nil {
+						return request.HTTPRequest{}, err
+					}
+					pos, err := in.stepPos()
+					if err != nil {
+						return request.HTTPRequest{}, err
+					}
+					if pos == (request.StepPos{}) {
+						return request.HTTPRequest{}, errors.New("give after, before, or to")
+					}
+					name, ws, o, err := in.stepWrite()
+					if err != nil {
+						return request.HTTPRequest{}, err
+					}
+					return request.BuildJobStepMove(name, ws, step, pos, o), nil
+				}),
 			"pause":     act("POST /v1/jobs/{name}/pause", Input{"name": "nightly-sync"}, jobPauseAction(true)),
 			"unpause":   act("POST /v1/jobs/{name}/unpause", Input{"name": "nightly-sync"}, jobPauseAction(false)),
 			"archive":   act("POST /v1/jobs/{name}/archive", Input{"name": "nightly-sync"}, jobArchiveAction(true)),
@@ -5533,6 +5664,38 @@ func jobArchiveAction(archive bool) func(Input) (request.HTTPRequest, error) {
 		}
 		return request.BuildJobArchive(v[0], v[1], v[2], archive), nil
 	}
+}
+
+// jobStepLogAction adapts run.step_log. stream stdout reads the printed
+// output of the try in place of its log.
+func jobStepLogAction(in Input) (request.HTTPRequest, error) {
+	v, err := in.reqStrs("id", "step")
+	if err != nil {
+		return request.HTTPRequest{}, err
+	}
+	try, _, err := in.num("try")
+	if err != nil {
+		return request.HTTPRequest{}, err
+	}
+	stream, err := in.str("stream")
+	if err != nil {
+		return request.HTTPRequest{}, err
+	}
+	return mcpGet(request.BuildRunStepLogPath(v[0], v[1], try, stream == "stdout", false)), nil
+}
+
+// jobRetryAction adapts run.retry. A from_step starts a step run again at
+// that step.
+func jobRetryAction(in Input) (request.HTTPRequest, error) {
+	id, err := in.reqStr("id")
+	if err != nil {
+		return request.HTTPRequest{}, err
+	}
+	from, err := in.str("from_step")
+	if err != nil {
+		return request.HTTPRequest{}, err
+	}
+	return request.BuildRunsRetry(id, from), nil
 }
 
 // skillArchiveAction adapts the shared skill archive/unarchive builder.

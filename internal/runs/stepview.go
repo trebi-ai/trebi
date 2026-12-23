@@ -1,0 +1,182 @@
+package runs
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"time"
+
+	"github.com/trebi-ai/trebi/internal/job"
+)
+
+// Statuses of a step view that no row holds.
+const (
+	StepPending StepStatus = "pending" // the run is live and the step did not start
+	StepNotRun  StepStatus = "not_run" // the run ended before the step
+)
+
+// stdoutHead is the part of the printed output of a try that a view holds.
+const stdoutHead = 64 << 10
+
+// RunStepView is one step of a run as the steps route reads it.
+type RunStepView struct {
+	Step       string         `json:"step"`
+	Index      int            `json:"index"` // 1-based, in the order of the plan
+	Name       string         `json:"name"`
+	Type       job.StepType   `json:"type"`
+	Status     StepStatus     `json:"status"`
+	Outputs    map[string]any `json:"outputs"`
+	CopiedFrom string         `json:"copied_from"`
+	ChildRunID string         `json:"child_run_id"`
+	JobAgent   string         `json:"job_agent"` // the owner agent of the child run of a job step
+	DurationMS int64          `json:"duration_ms"`
+	Summary    string         `json:"summary"`
+	CostUSD    float64        `json:"cost_usd"`
+	MaxTries   int            `json:"max_tries"`
+	Inputs     []string       `json:"inputs"`
+	Secrets    []string       `json:"secrets"`
+	Match      *MatchResult   `json:"match"`
+	Tries      []StepTryView  `json:"tries"`
+}
+
+// StepTryView is one try of a step of a run. Stdout is the start of its
+// printed output.
+type StepTryView struct {
+	Try          int            `json:"try"`
+	Status       StepStatus     `json:"status"`
+	ExitCode     *int           `json:"exit_code"`
+	EndReason    StepEnd        `json:"end_reason"`
+	Error        string         `json:"error"`
+	StartedAt    time.Time      `json:"started_at"`
+	EndedAt      *time.Time     `json:"ended_at"`
+	DurationMS   int64          `json:"duration_ms"`
+	RetryAt      *time.Time     `json:"retry_at"`
+	LogBytes     int64          `json:"log_bytes"`
+	LogTruncated bool           `json:"log_truncated"`
+	OutBytes     int64          `json:"out_bytes"`
+	OutTruncated bool           `json:"out_truncated"`
+	Stdout       string         `json:"stdout"`
+	Outputs      map[string]any `json:"outputs"`
+	Match        *MatchResult   `json:"match"`
+}
+
+// StepViews lists the steps of a run. A step run joins its plan with its
+// rows: a planned step with no row is pending while the run is live and
+// not_run after it. A run with no plan, an agent run that a when: gate
+// skipped, gives one view for each row.
+func (s *Service) StepViews(ctx context.Context, run *Run) ([]RunStepView, error) {
+	rows, err := s.RunSteps(ctx, run.ID)
+	if err != nil {
+		return nil, err
+	}
+	plan, err := s.RunStepPlan(ctx, run.ID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	if plan == nil {
+		out := make([]RunStepView, 0, len(rows))
+		for _, row := range rows {
+			v := RunStepView{Step: row.StepID, Index: row.Index + 1, Type: row.Type, Status: row.Status, Match: row.Match,
+				DurationMS: row.DurationMS, MaxTries: 1, Summary: StepSummary(PlannedStep{}, row), Tries: []StepTryView{s.stepTryView(ctx, row)}}
+			v.Outputs = orEmptyMap(row.Outputs)
+			s.fillChild(ctx, &v, row)
+			out = append(out, v)
+		}
+		return out, nil
+	}
+	out := make([]RunStepView, 0, len(plan.Steps))
+	for _, p := range plan.Planned() {
+		v := RunStepView{Step: p.ID, Index: p.Index + 1, Name: p.Name, Type: p.Type, MaxTries: p.Tries,
+			Inputs: listOrEmpty(p.Inputs), Secrets: listOrEmpty(p.Secrets), Tries: []StepTryView{}}
+		var mine []RunStep
+		for _, row := range rows {
+			if row.StepID == p.ID {
+				mine = append(mine, row)
+			}
+		}
+		if len(mine) == 0 {
+			if run.Status.IsTerminal() {
+				v.Status = StepNotRun
+			} else {
+				v.Status = StepPending
+			}
+			v.Outputs = map[string]any{}
+			out = append(out, v)
+			continue
+		}
+		newest := mine[len(mine)-1]
+		v.Status, v.Match, v.Outputs = newest.Status, newest.Match, orEmptyMap(newest.Outputs)
+		v.Summary, v.CopiedFrom = StepSummary(p, newest), newest.CopiedFrom
+		for _, row := range mine {
+			v.DurationMS += row.DurationMS
+			v.Tries = append(v.Tries, s.stepTryView(ctx, row))
+		}
+		s.fillChild(ctx, &v, newest)
+		out = append(out, v)
+	}
+	return out, nil
+}
+
+// stepTryView reads one row with the start of its printed output. A copied
+// row reads the file of the run it copies.
+func (s *Service) stepTryView(ctx context.Context, row RunStep) StepTryView {
+	v := StepTryView{Try: row.Try, Status: row.Status, ExitCode: row.ExitCode, EndReason: row.EndReason, Error: row.Error,
+		StartedAt: row.StartedAt, EndedAt: row.EndedAt, DurationMS: row.DurationMS, RetryAt: row.RetryAt,
+		LogBytes: row.LogBytes, LogTruncated: row.LogTruncated, OutBytes: row.OutBytes, OutTruncated: row.OutTruncated,
+		Outputs: row.Outputs, Match: row.Match}
+	runID, try := row.RunID, row.Try
+	if row.CopiedFrom != "" {
+		runID, try = row.CopiedFrom, 0
+	}
+	if path, _, err := s.StepStdout(ctx, runID, row.StepID, try); err == nil {
+		v.Stdout = string(fileHead(path, stdoutHead))
+	}
+	return v
+}
+
+// fillChild links the view to the child run of a job or a prompt step.
+func (s *Service) fillChild(ctx context.Context, v *RunStepView, row RunStep) {
+	if row.ChildRunID == "" {
+		return
+	}
+	v.ChildRunID = row.ChildRunID
+	v.CostUSD, v.JobAgent = s.childOf(ctx, row.ChildRunID)
+}
+
+// childOf gives the cost and the owner agent of a child run.
+func (s *Service) childOf(ctx context.Context, runID string) (cost float64, agent string) {
+	err := s.st.DB().QueryRowContext(ctx, `SELECT COALESCE(r.tokens_cost_usd,0), COALESCE(o.name,'')
+		FROM runs r JOIN job_index j ON j.id = r.job_id LEFT JOIN job_index o ON o.id = j.owner_id AND j.owner_id <> '' WHERE r.id = ?`, runID).
+		Scan(&cost, &agent)
+	if err != nil {
+		return 0, ""
+	}
+	return cost, agent
+}
+
+// StepSummary is the short result of a step: its one output, or why it did
+// not run.
+func StepSummary(p PlannedStep, newest RunStep) string {
+	if len(newest.Outputs) == 1 {
+		for name, v := range newest.Outputs {
+			return job.RenderValue(v) + " " + name
+		}
+	}
+	switch newest.EndReason {
+	case StepEndIf:
+		return "Skipped: the condition was false"
+	case StepEndBypass:
+		return "Passed by Run anyway"
+	case StepEndNoMatch:
+		return "Not true"
+	}
+	return ""
+}
+
+// listOrEmpty gives list, or an empty list.
+func listOrEmpty(list []string) []string {
+	if list == nil {
+		return []string{}
+	}
+	return list
+}

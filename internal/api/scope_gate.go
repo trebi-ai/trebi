@@ -23,17 +23,22 @@ func newScopeGate(mux *http.ServeMux) *scopeGate {
 	allow := map[string]bool{
 		// The handler owns path/resource ownership. The table is the explicit
 		// allow-list; every unlisted mutating pattern fails closed.
-		"POST /v1/jobs":                                   true,
-		"PUT /v1/jobs/{name}":                             true,
-		"PATCH /v1/jobs/{name}":                           true,
-		"DELETE /v1/jobs/{name}":                          true,
-		"POST /v1/jobs/{name}/run":                        true,
-		"POST /v1/jobs/{name}/pause":                      true,
-		"POST /v1/jobs/{name}/unpause":                    true,
-		"POST /v1/jobs/{name}/archive":                    true,
-		"POST /v1/jobs/{name}/unarchive":                  true,
-		"POST /v1/jobs/{name}/validate":                   true,
-		"POST /v1/jobs/validate":                          true,
+		"POST /v1/jobs":                  true,
+		"PUT /v1/jobs/{name}":            true,
+		"PATCH /v1/jobs/{name}":          true,
+		"DELETE /v1/jobs/{name}":         true,
+		"POST /v1/jobs/{name}/run":       true,
+		"POST /v1/jobs/{name}/pause":     true,
+		"POST /v1/jobs/{name}/unpause":   true,
+		"POST /v1/jobs/{name}/archive":   true,
+		"POST /v1/jobs/{name}/unarchive": true,
+		"POST /v1/jobs/{name}/validate":  true,
+		"POST /v1/jobs/validate":         true,
+		// The step handlers limit an agent run to a job of its agent.
+		"POST /v1/jobs/{name}/steps":                      true,
+		"PATCH /v1/jobs/{name}/steps/{id}":                true,
+		"DELETE /v1/jobs/{name}/steps/{id}":               true,
+		"POST /v1/jobs/{name}/steps/{id}/move":            true,
 		"PUT /v1/workspaces/{id}/files/{path...}":         true,
 		"DELETE /v1/workspaces/{id}/files/{path...}":      true,
 		"POST /v1/workspaces/{id}/uploads":                true,
@@ -206,8 +211,8 @@ func agentOwnMarkdown(path, agent string) bool {
 }
 
 // allowedJobSubtreeMutation permits the owned-job routes whose handlers
-// check ownership: the job itself, memory, files, validate, run, pause,
-// unpause, archive, and unarchive.
+// check ownership: the job itself, memory, files, folders, validate, run,
+// pause, unpause, archive, unarchive, and steps.
 func allowedJobSubtreeMutation(path string) bool {
 	parts := strings.Split(strings.Trim(strings.TrimPrefix(path, "/v1/jobs/"), "/"), "/")
 	// <owner>/<job>[/<action>/...]
@@ -218,7 +223,7 @@ func allowedJobSubtreeMutation(path string) bool {
 		return true
 	}
 	switch parts[2] {
-	case "memory", "files", "folders", "validate", "run", "pause", "unpause", "archive", "unarchive":
+	case "memory", "files", "folders", "validate", "run", "pause", "unpause", "archive", "unarchive", "steps":
 		return true
 	}
 	return false

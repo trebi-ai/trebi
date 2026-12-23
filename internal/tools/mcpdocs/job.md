@@ -111,6 +111,7 @@ more than one, ask the user which agent gets the job.
 - `idempotency_key` (string, optional): repeat-safe key; a repeat returns the first job.
 - `agent` (string, required): agent name. The job lands in the folder of the agent and the name becomes `<agent>/<name>`. A `name` that starts with `<agent>/` can take its place. With neither, the reply is `validation`. An unknown agent returns `not_found`.
 - `folder` (string, optional): the folder of the job under its agent, for example `SEO`. One level; a `/` is an error. Use `content` with a `folder:` key instead when you give `content`.
+- `steps` (array, optional): the steps of a job that runs steps in place of a prompt. Each item is a step object with the keys of `definition` in `step_add`. `[]` makes a step job with no step; add steps with `step_add`. With `steps`, give no `prompt` and no `harness`: the daemon returns `validation`.
 
 ### from_thread
 Propose a repeated job from a chat with an agent. Nothing is made until `accept_draft`. The reply is a draft; read it with `agent.draft` until it is `ready` or `failed`.
@@ -150,6 +151,7 @@ compose a definition yourself. The response is `{ok, error, markdown, issues}`, 
 - `folder` (string, optional): the folder of the job under its agent, for example `SEO`. One level; a `/` is an error.
 - `workspace` (string, optional): workspace id.
 - `idempotency_key` (string, optional): accepted and ignored; validation writes nothing.
+- `steps` (array, optional): the steps of a step job, as in `create`. The reply lists the issues of the steps.
 
 ### set
 Replace one job definition.
@@ -213,6 +215,75 @@ Launch one run of the job now. Trebi fills each input in this order: the `inputs
 - `conversation_id` (string, optional): attach the run to one conversation.
 - `idempotency_key` (string, optional): repeat-safe key; a repeat returns the first run.
 - `wait_ms` (number, optional): long-poll until the run ends, up to 120000 ms. The response is the final run row.
+- `skip_checks` (boolean, optional): passes the check steps of a job that runs steps. Each check step is `skipped` with the end reason `bypass`. The daemon ignores it for a job with a prompt.
+
+### step_list
+List the steps of a job that runs steps. The reply is `{job, workspace, hash, steps, issues, open_changes}`. Each step has `id`, `index` (1 is first), `name`, `type` (`command`, `check`, `prompt`, or `job`), `run`, `match`, `extract`, `allow_exit`, `prompt`, `prompt_file`, `job`, `job_agent` (the agent that owns the called job), `harness`, `model`, `inputs` (name to its reference or its value), `outputs`, `retry`, `timeout`, `on_fail`, `if`, `rules` (one plain sentence for each rule), `used_by` (the steps that read a value of this step), and `changed_by`. `issues` lists the problems of the steps. A job that runs a prompt returns 409 `conflict`.
+- `name` (string, required): job name.
+- `workspace` (string, optional): workspace id.
+
+### step_show
+Read one step of a job, in the shape of an item of `step_list`. An unknown step returns 404 `not_found`.
+- `name` (string, required): job name.
+- `step` (string, required): step id.
+- `workspace` (string, optional): workspace id.
+
+### step_add
+Add one step to a job that runs steps. The daemon edits only the steps of the job file, checks the new file, and then writes it. A step that reads a value which no earlier step gives returns 400 `validation` with `details.issues`, and the file does not change. The reply is `{job, step, action, changed, index, hash, issues, change_id, undo}`: `index` is the position of the new step, `hash` is the new hash of the file, and `issues` holds the warnings of the new file. A job that follows a template returns 409 `conflict`: unlink it first. When a step reads a value of another step, put the step that gives the value first. Ask the user what each step does and in which order.
+- `name` (string, required): job name.
+- `definition` (object, required): the new step. Its keys are:
+  - `id`: lowercase letters, digits, and `_`, at most 40 characters. Empty makes the id from `name`.
+  - `name`: the name that a person reads.
+  - `run`: the command of a command step. Give a command step exactly one output object on its last line when it declares `outputs`.
+  - `match`: a check. A step with `run` and `match` is a check step: the run goes on when the match is true, and is `skipped` when it is false. The match reads `event.exit` (the exit code), `event.stdout`, `event.stderr`, and `event.lines`. Write `event.exit === 0`, not `exit === 0`.
+  - `extract`: reads the printed output of `run` as the outputs, for a text output.
+  - `prompt`: the prompt of a prompt step. The owner agent runs it. `prompt_file` reads the prompt from a file of the job folder.
+  - `job`: the name of a job of the workspace. The step waits for the outputs of that job.
+  - `harness` and `model`: the agent tool and the model of a prompt step. The default is the agent of the job.
+  - `inputs`: input name to a reference (`steps.<id>.<output>`, `inputs.<name>`, or `run.id`, `run.date`, `run.job`) or to a value. `{value: <text>}` gives a text that reads as a reference.
+  - `outputs`: output name to `{type, label, required, enum, format, min, max}`, as the `outputs` of `create`.
+  - `allow_exit`: the exit codes that count as success.
+  - `retry`: `{attempts, delay, backoff, on_exit}` or one number of attempts. `attempts` is the total number of tries, 10 at most.
+  - `timeout`: the time limit of the step, for example `20m`.
+  - `on_fail`: `stop`, `continue`, or `agent`.
+  - `if`: a condition that reads the steps before it, for example `steps.triage.severity == "high"` or `failed()`.
+  - `cwd` and `env`: the folder and the environment values of the command.
+- `after` (string, optional): put the step after this step id.
+- `before` (string, optional): put the step before this step id.
+- `to` (string, optional): `first` or `last`. With none of the three, the step goes last.
+- `note` (string, optional): why the step changed. The job keeps it with the change.
+- `if_match` (string, optional): current hash from `step_list` or `show`; a stale value returns 412.
+- `workspace` (string, optional): workspace id.
+Examples of each type: a command step `{"id": "dump", "run": "pg_dump -Fc out.dump", "outputs": {"size": {"type": "integer"}}}`; a check step `{"id": "ready", "run": "pg_isready", "match": "event.exit === 0"}`; a prompt step `{"id": "triage", "prompt": "Read the tickets and set severity.", "outputs": {"severity": {"type": "string", "enum": ["none", "low", "high"]}}}`; a job step `{"id": "send", "job": "ops/notify", "inputs": {"title": "steps.triage.title"}}`.
+
+### step_set
+Change keys of one step. The daemon changes only these keys, so the other keys and the comments of the step stay. The reply is as `step_add`, and `changed` lists the keys that changed.
+- `name` (string, required): job name.
+- `step` (string, required): step id.
+- `set` (object, required): key to its new value. A key is one of the keys of `definition` in `step_add`, or a dotted key: `retry.attempts`, `retry.delay`, `retry.backoff`, `retry.on_exit`, `inputs.<name>`, and `env.<name>`. The value `null` removes the key.
+- `note` (string, optional): why the step changed.
+- `if_match` (string, optional): current hash from `step_list` or `show`; a stale value returns 412.
+- `workspace` (string, optional): workspace id.
+
+### step_remove
+Remove one step of a job that runs steps. Destructive. When a later step reads a value of this step, the daemon returns 400 `validation` with `details.issues` and the step stays.
+- `name` (string, required): job name.
+- `step` (string, required): step id.
+- `confirm` (boolean, required): ask the user first. Without it the call returns `validation` with `details.confirm_required`.
+- `note` (string, optional): why the step was removed.
+- `if_match` (string, optional): current hash from `step_list` or `show`; a stale value returns 412.
+- `workspace` (string, optional): workspace id.
+
+### step_move
+Move one step to another position. The reply is as `step_add`, and `index` is the new position. Give one of `after`, `before`, and `to`.
+- `name` (string, required): job name.
+- `step` (string, required): step id.
+- `after` (string, optional): put the step after this step id.
+- `before` (string, optional): put the step before this step id.
+- `to` (string, optional): `first` or `last`.
+- `note` (string, optional): why the step moved.
+- `if_match` (string, optional): current hash from `step_list` or `show`; a stale value returns 412.
+- `workspace` (string, optional): workspace id.
 
 ### pause
 Stop automatic scheduling of one job.
