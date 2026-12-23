@@ -15,7 +15,10 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 
+	"golang.org/x/sync/errgroup"
 	"gopkg.in/yaml.v3"
 
 	atb "github.com/trebi-ai/agent-toolbed"
@@ -26,6 +29,12 @@ import (
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/procgroup"
 )
+
+// minPackageAge is how old a package version must be. The registry removes most bad versions within that time.
+const minPackageAge = 72 * time.Hour
+
+// packageViews is how many requests to the registry run at one time.
+const packageViews = 8
 
 // BunVersion is the one Bun that Trebi runs.
 const BunVersion = "1.5.0"
@@ -72,10 +81,13 @@ type exactTools interface {
 type Bun struct {
 	tools exactTools
 	dir   string
+	aged  agedPackages
 }
 
 // NewBun makes the Bun runtime. bunDir is under the Trebi home.
-func NewBun(tools exactTools, bunDir string) *Bun { return &Bun{tools: tools, dir: bunDir} }
+func NewBun(tools exactTools, bunDir string) *Bun {
+	return &Bun{tools: tools, dir: bunDir, aged: agedPackages{path: filepath.Join(bunDir, "aged.json")}}
+}
 
 // Bin returns the path of Bun. With install, it installs a missing Bun.
 // Errors: artifacts.ErrNoBun and the end of ctx.
@@ -138,10 +150,16 @@ func (b *Bun) Install(ctx context.Context, dir string, _ Manifest) ([]byte, erro
 	return b.run(ctx, dir, append(bunInstallArgs(), "--frozen-lockfile")...)
 }
 
-// Relock is Install that writes the lock file. It returns the output and the
-// errors as Install does.
-func (b *Bun) Relock(ctx context.Context, dir string) ([]byte, error) {
-	return b.run(ctx, dir, bunInstallArgs()...)
+// Relock is Install that writes the lock file. It picks no version that is
+// less than minPackageAge old, except for a package of runtime.bun.recent. It
+// returns the output and the errors as Install does.
+func (b *Bun) Relock(ctx context.Context, dir string, m Manifest) ([]byte, error) {
+	args := append(bunInstallArgs(), fmt.Sprintf("--minimum-release-age=%d", int(minPackageAge.Seconds())))
+	for _, entry := range m.recent() {
+		name, _ := splitPackage(entry)
+		args = append(args, "--minimum-release-age-excludes="+name)
+	}
+	return b.run(ctx, dir, args...)
 }
 
 // Format formats the files of the app in dir. It returns the output and the
@@ -197,6 +215,7 @@ func (b *Bun) checkPlan(fsys fs.FS, _ string, m Manifest) []checkCommand {
 	plan := []checkCommand{
 		{step: StepBundle},
 		{step: StepLock, args: append(bunInstallArgs(), "--frozen-lockfile")},
+		{step: StepPackages},
 		{step: StepFormat, args: append(bunFormatArgs(), "--check")},
 		{step: StepLint, args: bunLintArgs()},
 		{step: StepTypes, args: append(types, bunSources(fsys)...)},
@@ -365,29 +384,20 @@ func bunLockLines(fsys fs.FS) []string {
 	return lines
 }
 
-// bunFileLines refuses a file that changes what Bun reads. It leaves out each
-// path that a save leaves out, such as node_modules.
+// bunFileLines refuses a file that changes what Bun reads.
 func bunFileLines(fsys fs.FS) []string {
 	var lines []string
-	err := fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
-		switch {
-		case err != nil:
-			return err
-		case core.Skip(p) && d.IsDir():
-			return fs.SkipDir
-		case core.Skip(p) || d.IsDir():
-			return nil
-		}
-		switch name, dir := d.Name(), path.Dir(p); {
+	paths, err := filesOf(fsys)
+	if err != nil {
+		return []string{"Bun file check: " + err.Error()}
+	}
+	for _, p := range paths {
+		switch name, dir := path.Base(p), path.Dir(p); {
 		case name == "bunfig.toml" || name == ".npmrc" || name == ".env" || strings.HasPrefix(name, ".env."):
 			lines = append(lines, p+": is not admitted; Trebi makes each setting of Bun")
 		case (name == bunConfig || name == bunLockFile) && dir != "." && dir != runtimeFolder:
 			lines = append(lines, p+": is not admitted; an app has one "+name+" at its root")
 		}
-		return nil
-	})
-	if err != nil {
-		lines = append(lines, "Bun file check: "+err.Error())
 	}
 	return lines
 }
@@ -430,6 +440,220 @@ func referenceLines(fsys fs.FS, _ string, _ Manifest) []string {
 		return append(lines, "Bun reference check: "+err.Error())
 	}
 	return lines
+}
+
+// packageLines is the faults of the installed packages of the app in dir,
+// sorted, one line each that starts with the package. Errors: artifacts.ErrNoBun,
+// the exit error of Bun with its output, and the end of ctx.
+func (b *Bun) packageLines(ctx context.Context, dir string, m Manifest) ([]string, error) {
+	lock, err := readBunLock(os.DirFS(dir))
+	if err != nil {
+		return nil, err
+	}
+	held := map[string]bool{}
+	for _, entry := range lock.Packages {
+		if len(entry) > 0 {
+			if id, ok := entry[0].(string); ok && id != bunPackageEntry {
+				held[id] = true
+			}
+		}
+	}
+	lines, err := nativeLines(dir)
+	if err != nil {
+		return nil, err
+	}
+	recent := m.recent()
+	var young []string // the versions whose age counts
+	for id := range held {
+		if !slices.Contains(recent, id) {
+			young = append(young, id)
+		}
+	}
+	for _, entry := range recent {
+		if !held[entry] {
+			lines = append(lines, entry+": is in runtime.bun.recent, but bun.lock does not hold it")
+		}
+	}
+	old, err := b.ageLines(ctx, dir, young)
+	lines = append(lines, old...)
+	slices.Sort(lines)
+	return lines, err
+}
+
+// ageLines is one line for each version of ids, <name>@<version>, that is not
+// minPackageAge old. It asks the registry only about a version that did not
+// pass before. Errors: those of packageLines.
+func (b *Bun) ageLines(ctx context.Context, dir string, ids []string) ([]string, error) {
+	aged, err := b.aged.load()
+	if err != nil {
+		return nil, err
+	}
+	ask := map[string][]string{} // the name of a package, and its versions to ask about
+	for _, id := range ids {
+		if !aged[id] {
+			name, version := splitPackage(id)
+			ask[name] = append(ask[name], version)
+		}
+	}
+	var (
+		mu            sync.Mutex
+		lines, passed []string
+	)
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(packageViews)
+	for name, versions := range ask {
+		g.Go(func() error {
+			times, err := b.published(gctx, dir, name)
+			if err != nil {
+				return err
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			for _, v := range versions {
+				id := name + "@" + v
+				switch at, ok := times[v]; {
+				case !ok:
+					lines = append(lines, id+": the registry does not say when it was published")
+				case time.Since(at) < minPackageAge:
+					lines = append(lines, id+": was published "+at.UTC().Format(time.RFC3339)+", less than 3 days ago. "+
+						"Use an older version, wait, or name it in runtime.bun.recent of trebi.json for an urgent update")
+				default:
+					passed = append(passed, id)
+				}
+			}
+			return nil
+		})
+	}
+	err = g.Wait()
+	// The versions that passed stay, also when another request failed.
+	if addErr := b.aged.add(passed); err == nil {
+		err = addErr
+	}
+	return lines, err
+}
+
+// published gives each version of the package name with its publish time. A
+// name that Bun can read as a flag has none. Errors: those of packageLines.
+func (b *Bun) published(ctx context.Context, dir, name string) (map[string]time.Time, error) {
+	if strings.HasPrefix(name, "-") {
+		return nil, nil
+	}
+	c, err := b.Command(dir, protocol.BaseEnv(os.Environ()), append([]string{"pm", "view", name, "time", "--json"}, bunQuiet()...)...)
+	if err != nil {
+		return nil, err
+	}
+	// Stdout is whole: a package with many versions is large. Run gives stderr.
+	var out bytes.Buffer
+	c.Stdout = &out
+	msg, err := c.Run(ctx, syncOutput)
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("bun pm view %s: %w: %s", name, err, bytes.TrimSpace(append(msg, out.Bytes()...))), ctx.Err())
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(out.Bytes(), &raw); err != nil {
+		return nil, fmt.Errorf("bun pm view %s: %w", name, err)
+	}
+	times := map[string]time.Time{}
+	for version, v := range raw {
+		s, _ := v.(string)
+		if at, err := time.Parse(time.RFC3339, s); err == nil {
+			times[version] = at
+		}
+	}
+	return times, nil
+}
+
+// splitPackage splits <name>@<version>. The name of a scoped package starts with @.
+func splitPackage(id string) (name, version string) {
+	if i := strings.LastIndex(id, "@"); i > 0 {
+		return id[:i], id[i+1:]
+	}
+	return id, ""
+}
+
+// nativeLines is one line for each package under node_modules of dir that holds native code.
+func nativeLines(dir string) ([]string, error) {
+	found := map[string]string{} // the name of a package, and its first native file
+	err := fs.WalkDir(os.DirFS(dir), "node_modules", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !nativeFile(p) {
+			return err
+		}
+		parts := strings.Split(p[strings.LastIndex(p, "node_modules/")+len("node_modules/"):], "/")
+		n := 1
+		if strings.HasPrefix(parts[0], "@") {
+			n = 2
+		}
+		name := strings.Join(parts[:min(n, len(parts))], "/")
+		if _, ok := found[name]; !ok {
+			found[name] = p
+		}
+		return nil
+	})
+	if errors.Is(err, fs.ErrNotExist) {
+		err = nil // no package is installed
+	}
+	var lines []string
+	for name, file := range found {
+		lines = append(lines, name+": holds native code ("+file+"), and an app cannot load it")
+	}
+	return lines, err
+}
+
+// agedPackages is the memory of the package versions that are old enough, which
+// stay so. Two processes can lose an entry of each other; the next check asks
+// the registry again.
+type agedPackages struct {
+	path string
+	mu   sync.Mutex
+}
+
+// load reads the versions. A file that is not there or does not parse holds none.
+func (a *agedPackages) load() (map[string]bool, error) {
+	raw, err := os.ReadFile(a.path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	var names []string
+	if json.Unmarshal(raw, &names) != nil {
+		names = nil
+	}
+	out := make(map[string]bool, len(names))
+	for _, n := range names {
+		out[n] = true
+	}
+	return out, nil
+}
+
+func (a *agedPackages) add(names []string) error {
+	if len(names) == 0 {
+		return nil
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	have, err := a.load()
+	if err != nil {
+		return err
+	}
+	for _, n := range names {
+		have[n] = true
+	}
+	raw, err := json.Marshal(slices.Sorted(maps.Keys(have)))
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(a.path), 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(a.path), filepath.Base(a.path)+"-")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(tmp.Name()) }() // gone after the rename
+	_, werr := tmp.Write(raw)
+	if err := errors.Join(werr, tmp.Close()); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), a.path)
 }
 
 // mergeEnv returns base plus own. A variable of own replaces that of base.

@@ -72,6 +72,7 @@ const fakeBunScript = `#!/bin/sh
 d="$(dirname "$0")"
 echo "$PWD|$BUN_INSTALL_CACHE_DIR|$TREBI_APP_CHECK|$TREBI_URL|$*" >> "$d/calls"
 if [ "$1" = install ] && [ -e "$d/fail" ]; then echo "fake bun: failed on purpose" >&2; exit 1; fi
+if [ "$1 $2" = "pm view" ]; then cat "$d/times" 2>/dev/null || { echo "fake bun: no network" >&2; exit 1; }; exit 0; fi
 case "$*" in *--frozen-lockfile) ;; "install "*) echo '{"packages":{}}' > bun.lock ;; esac
 case "$*" in
 "install "*) step=lock ;;

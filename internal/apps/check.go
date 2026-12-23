@@ -161,16 +161,17 @@ func (m *checkMemory) add(key string) {
 
 // The steps of a check, in the order of the check.
 const (
-	StepRecords CheckStep = "records" // only with CheckRun.SeedDB
-	StepBundle  CheckStep = "bundle"
-	StepLock    CheckStep = "lock"
-	StepSync    CheckStep = "sync"
-	StepFormat  CheckStep = "format"
-	StepLint    CheckStep = "lint"
-	StepTypes   CheckStep = "types"
-	StepTests   CheckStep = "tests"
-	StepPage    CheckStep = "page"
-	StepHealth  CheckStep = "health"
+	StepRecords  CheckStep = "records" // only with CheckRun.SeedDB
+	StepBundle   CheckStep = "bundle"
+	StepLock     CheckStep = "lock"
+	StepPackages CheckStep = "packages" // Bun only
+	StepSync     CheckStep = "sync"
+	StepFormat   CheckStep = "format"
+	StepLint     CheckStep = "lint"
+	StepTypes    CheckStep = "types"
+	StepTests    CheckStep = "tests"
+	StepPage     CheckStep = "page"
+	StepHealth   CheckStep = "health"
 )
 
 // The results of one step of a check. A step that does not apply to an app is skip.
@@ -551,9 +552,29 @@ func (c *Checker) step(ctx context.Context, tc toolchain, b checkBundle, cmd che
 			return skip, nil
 		}
 		return c.health(ctx, tc, b), nil
+	case cmd.step == StepPackages:
+		return c.packagesStep(ctx, b), nil
 	default:
 		return c.commandStep(ctx, tc, b, cmd)
 	}
+}
+
+// packagesStep checks the installed packages: their age and no native code.
+func (c *Checker) packagesStep(ctx context.Context, b checkBundle) CheckResult {
+	start := c.opts.Now()
+	r := c.result(StepPackages, start)
+	lines, err := c.tc.Bun.packageLines(ctx, b.dir, b.m)
+	out := strings.Join(lines, "\n")
+	switch {
+	case ctx.Err() != nil:
+		r.Status, r.ExitCode = CheckTimeout, killed
+	case err != nil:
+		r.Status, out = CheckFail, strings.TrimSpace(out+"\n"+err.Error())
+	case len(lines) > 0:
+		r.Status = CheckFail
+	}
+	r.Output, r.TookMS = out[:min(len(out), checkOutput)], c.took(start)
+	return r
 }
 
 // commandStep runs one command of tc in the folder of b. A command that ends with an error gives fail, and a command that the limit of the check ends gives timeout. With compare, the command writes its output file to a temporary folder, and other bytes than the bundle file give fail. The result carries each failure of the command. Errors: a command that does not start.

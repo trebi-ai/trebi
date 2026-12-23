@@ -1392,7 +1392,7 @@ func TestAppUpgrade(t *testing.T) {
 	run := func(args ...string) (string, error) {
 		return runCLIOptions(t, nil, Options{ExactTools: bunBin(bun)}, "", append([]string{"app", "upgrade"}, args...)...)
 	}
-	bunManifest := strings.Replace(appCheckManifest, `"uv":{"python":"3.12"}`, `"bun":{}`, 1)
+	bunManifest := strings.Replace(appCheckManifest, `"uv":{"python":"3.12"}`, `"bun":{"recent":["hono@5.0.1"]}`, 1)
 	bunManifest = strings.Replace(bunManifest, `"script":"shop"`, `"script":"src/cli.ts"`, 1)
 	for _, tc := range []struct {
 		kind           apps.RuntimeKind
@@ -1423,6 +1423,8 @@ func TestAppUpgrade(t *testing.T) {
 		}
 		if raw := appFileText(t, tc.calls); !strings.Contains(raw, "|"+tc.lock) || strings.Contains(raw, "--frozen") {
 			t.Errorf("%s: calls %q", tc.kind, raw)
+		} else if tc.kind == apps.RuntimeBun && !strings.Contains(raw, "--minimum-release-age=259200 --minimum-release-age-excludes=hono") {
+			t.Errorf("the age flags: %q", raw)
 		}
 		// The next upgrade names the version that it replaces.
 		if out, err = run(dir); err != nil || !strings.Contains(out, "from version "+current.Version+" to version "+current.Version) {

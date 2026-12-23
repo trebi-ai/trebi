@@ -123,6 +123,8 @@ The folder `trebi-app/` holds the common code of an app: the settings, the datab
 
 An app has no sandbox: no wall holds a service or a tool. It has the access of the user of this machine. Thus keep these rules yourself. A service reads only its bundle, its data folder, and its temporary folder (`TMPDIR`). It writes only the data folder and the temporary folder. It answers only on its port. It reads only the Trebi variables and its declared secrets. It does not run a program, load native code, or call the internet. It calls Trebi only for a connection operation or `ask` that the manifest declares. A tool keeps the same rules, it has no port, and it can also read and write the folder of the command. Put each file that stays in the data folder. Declare each secret.
 
+Put no key or token in a file of the app: a save refuses a text with the form of a known key. Name the secret in `secrets` of `trebi.json`, set its value with `trebi secret set`, and read it by its name from the environment.
+
 ## 9. Data
 
 Keep all records in SQLite at the path in `TREBI_APP_DB`. Open it with the database class of the Trebi package, which turns on WAL mode. Do not keep records in JSON files. Put large files (images, models, exports) in the data folder at `TREBI_APP_DATA`. Keep their paths in SQLite. The data folder stays when a version changes. It stays when a person goes back to an old version.

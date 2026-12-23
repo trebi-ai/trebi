@@ -968,7 +968,7 @@ func runAppUpgrade(ctx context.Context, c *cli.Command, tools exactTools) error 
 		if _, err := bun.Bin(ctx, true); err != nil {
 			return err
 		}
-		out, err = bun.Relock(ctx, dir)
+		out, err = bun.Relock(ctx, dir, m)
 	} else {
 		out, err = apps.ToolbedUV().Lock(ctx, dir, m)
 	}
