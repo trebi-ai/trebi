@@ -20,13 +20,16 @@ func TestSpecRun(t *testing.T) {
 		name   string
 		script string
 		exit   int
+		note   string // the line that goes first in the log
 	}{
-		{"ok", "echo out; echo err >&2", 0},
-		{"exit 3", "echo out; echo err >&2; exit 3", 3},
+		{"ok", "echo out; echo err >&2", 0, ""},
+		{"exit 3", "echo out; echo err >&2; exit 3", 3, ""},
+		{"a note first", "echo out; echo err >&2", 0, "The condition is true."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			s := testSpec(t.TempDir(), tc.script)
+			s.Note = tc.note
 			res := s.Run(context.Background())
 			if res.Exit != tc.exit || res.SpawnError != "" || res.TimedOut || res.Killed || res.Signal != "" {
 				t.Fatalf("result %+v, want exit %d", res, tc.exit)
@@ -35,11 +38,15 @@ func TestSpecRun(t *testing.T) {
 			if err != nil || !found || got.Exit != tc.exit || got.OutBytes != res.OutBytes || got.LogBytes != res.LogBytes {
 				t.Fatalf("result file: %+v found %v (err %v), want exit %d and the sizes %+v", got, found, err, tc.exit, res)
 			}
-			if res.OutBytes != 4 || res.LogBytes != 4 {
-				t.Fatalf("sizes: out %d log %d, want 4 and 4", res.OutBytes, res.LogBytes)
+			wantLog := "err\n"
+			if tc.note != "" {
+				wantLog = tc.note + "\n" + wantLog
+			}
+			if res.OutBytes != 4 || res.LogBytes != int64(len(wantLog)) {
+				t.Fatalf("sizes: out %d log %d, want 4 and %d", res.OutBytes, res.LogBytes, len(wantLog))
 			}
 			assertFile(t, s.OutPath, "out\n")
-			assertFile(t, s.LogPath, "err\n")
+			assertFile(t, s.LogPath, wantLog)
 		})
 	}
 }

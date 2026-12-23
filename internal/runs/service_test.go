@@ -630,6 +630,78 @@ func TestGateSkipIsNoRunOfTheJob(t *testing.T) {
 	}
 }
 
+// TestStatsLeaveOutTests: a test of a step is in no count of its job: not
+// in the run totals, the last status, the activity, or the run counts of
+// the job. Its cost is in the totals and in the activity.
+func TestStatsLeaveOutTests(t *testing.T) {
+	t.Parallel()
+	svc, st, ctx := openTurnSvc(t)
+	seedIndex(t, st, "agt_a", "ws", "a", "agent", "")
+	seedIndex(t, st, "jb_a1", "ws", "a/one", "job", "agt_a")
+	put := func(role string, status runs.Status, end runs.EndReason, cost float64) {
+		t.Helper()
+		run, err := svc.Create(ctx, runs.CreateOpts{WorkspaceID: "ws", JobID: "jb_a1", JobName: "a/one", Kind: runs.KindJob, Harness: "fake", Role: role})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.Terminate(ctx, run.ID, status, end, &pricing.TokenUsage{HarnessUSD: cost}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	totals := func() runs.StatsTotals {
+		t.Helper()
+		rep, err := svc.Stats(ctx, runs.StatsOpts{Range: "24h"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rep.Totals
+	}
+	activity := func() runs.ActivityBin {
+		t.Helper()
+		now := time.Now()
+		a, err := svc.Activity(ctx, runs.ActivityOpts{Workspace: "ws", From: now.Add(-time.Hour), To: now.Add(time.Hour), Bin: time.Hour, Group: runs.ActivityByJob})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var sum runs.ActivityBin
+		for _, r := range a.Rows {
+			if r.Key != "jb_a1" {
+				t.Fatalf("a row of another job: %+v", r)
+			}
+			for _, b := range r.Bins {
+				sum.Done, sum.Failed, sum.CostUSD = sum.Done+b.Done, sum.Failed+b.Failed, sum.CostUSD+b.CostUSD
+			}
+		}
+		return sum
+	}
+	put("", runs.StatusComplete, runs.EndResult, 1)
+	cost := totals().CostUSD
+	if cost <= 0 {
+		t.Fatalf("the cost of the real run is not in the totals: %v", cost)
+	}
+	put(runs.RoleTest, runs.StatusFailed, runs.EndStep, 9)
+
+	if got := totals(); got.Runs != 1 || got.OK != 1 || got.Failed != 0 || got.CostUSD <= cost {
+		t.Fatalf("totals: %+v, want one run, no failure, and the cost of the test", got)
+	}
+	if last, live, err := svc.StatusByJob(ctx); err != nil || last["jb_a1"] != runs.StatusComplete || len(live["jb_a1"]) != 0 {
+		t.Fatalf("last run of the job: %v %v %v, want complete", last, live, err)
+	}
+	ja, err := svc.JobActivity(ctx, "ws", 14, time.Now().Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := ja["jb_a1"]; a.RunCount != 1 || len(a.Recent) != 1 || a.LastStatus != runs.StatusComplete {
+		t.Fatalf("job activity: %+v, want the one real run", a)
+	}
+	if n, err := svc.JobRunCount(ctx, "jb_a1"); err != nil || n != 1 {
+		t.Fatalf("JobRunCount: %d %v, want 1", n, err)
+	}
+	if a := activity(); a.Done != 1 || a.Failed != 0 || a.CostUSD <= 1 {
+		t.Fatalf("activity: %+v, want one done run, no failure, and the cost of the test", a)
+	}
+}
+
 // TestResumeCap errors when the chain hits MaxResumeAttempts.
 func TestResumeCap(t *testing.T) {
 	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "t.db"))

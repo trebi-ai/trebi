@@ -469,6 +469,32 @@ func TestPromptStepFailOneAlert(t *testing.T) {
 	}
 }
 
+// TestRunUpdatedTestNoResolve: a test of a step that ends well changes no
+// item. The run_failed item of its job stays until a real run ends well.
+func TestRunUpdatedTestNoResolve(t *testing.T) {
+	t.Parallel()
+	svc, st := testSvc(t, alerts.Options{})
+	router := &passRouter{}
+	svc.SetFailureRouter(router)
+	frame := map[string]string{"job_id": "jb_00000000d1", "job_name": "demo", "workspace": "ws", "owner_id": "agt_owner", "kind": "job"}
+	put := func(id, topic string, extra map[string]string) {
+		t.Helper()
+		attrs := maps.Clone(frame)
+		maps.Copy(attrs, extra)
+		if _, err := st.Append(t.Context(), store.BusEvent{Topic: topic, Entity: "run", EntityID: id, Action: "updated", Attrs: attrs}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("01REAL", "run.failed", map[string]string{"end_reason": "failed", "status": "failed"})
+	put("01TEST", "run.updated", map[string]string{"end_reason": "result", "status": "complete", "role": "test"})
+	put("01TEST", "run.updated", map[string]string{"status": "timed_out", "role": "test"})
+	svc.Consume(t.Context())
+	items, err := listAll(t.Context(), svc, alerts.ListOpts{})
+	if router.n != 1 || router.f.RunID != "01REAL" || err != nil || len(items) != 1 || items[0].RunID != "01REAL" || items[0].Done {
+		t.Fatalf("routes=%d failure=%+v items=%+v %v, want one open item for the real run", router.n, router.f, items, err)
+	}
+}
+
 // passRouter is a failure router that lets each failure go to the inbox. It
 // keeps the last failure.
 type passRouter struct {

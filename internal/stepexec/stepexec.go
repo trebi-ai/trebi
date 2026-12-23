@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -62,6 +63,9 @@ type Spec struct {
 	Deadline  time.Time         `json:"deadline,omitempty"`
 	LogCap    int64             `json:"log_cap,omitempty"`
 	SecretEnv map[string]string `json:"secret_env,omitempty"`
+	// Note is one line that goes first in the log of the try, before what
+	// the command writes. Empty writes none.
+	Note string `json:"note,omitempty"`
 }
 
 // Result is how a try ended. The shim writes it before it exits.
@@ -171,11 +175,15 @@ func (s Spec) Run(parent context.Context) (res Result) {
 	// The copies end when every process that holds the output ends. Then
 	// Wait reads the exit state; Wait must not run while the pipes are read.
 	var copied sync.WaitGroup
+	note := s.Note
+	if note != "" && !strings.HasSuffix(note, "\n") {
+		note += "\n"
+	}
 	copied.Go(func() {
-		res.OutBytes, res.OutTruncated = copyLines(raw.tee(stdout), s.OutPath, capOf(s.LogCap, DefaultLogCap), red)
+		res.OutBytes, res.OutTruncated = copyLines(raw.tee(stdout), s.OutPath, capOf(s.LogCap, DefaultLogCap), red, "")
 	})
 	copied.Go(func() {
-		res.LogBytes, res.LogTruncated = copyLines(stderr, s.LogPath, capOf(s.LogCap, DefaultLogCap), red)
+		res.LogBytes, res.LogTruncated = copyLines(stderr, s.LogPath, capOf(s.LogCap, DefaultLogCap), red, note)
 	})
 	copied.Wait()
 	raw.finish(&res)
@@ -245,10 +253,11 @@ func (s Spec) redactor() *redact.Set {
 	return redact.New(used)
 }
 
-// copyLines writes the lines of r to path, redacted, up to cap bytes. It
-// reads on after the limit, so the writer never blocks. It gives the size of
-// the file and whether the limit cut it.
-func copyLines(r io.Reader, path string, limit int64, red *redact.Set) (int64, bool) {
+// copyLines writes the lines of r to path, redacted, up to cap bytes. head is
+// one line that goes first, as it is. It reads on after the limit, so the
+// writer never blocks. It gives the size of the file and whether the limit
+// cut it.
+func copyLines(r io.Reader, path string, limit int64, red *redact.Set, head string) (int64, bool) {
 	var n int64
 	var truncated bool
 	defer func() {
@@ -260,6 +269,10 @@ func copyLines(r io.Reader, path string, limit int64, red *redact.Set) (int64, b
 	}
 	defer f.Close()
 	w := bufio.NewWriter(f)
+	if head != "" {
+		_, _ = w.WriteString(head)
+		n = int64(len(head))
+	}
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64<<10), maxLine)
 	for sc.Scan() {

@@ -64,9 +64,9 @@ func StepScope(run *Run, rows []RunStep) job.CommandValues {
 }
 
 // sweepRoles are the roles of the runs that a sweep of the live runs reads:
-// the normal runs and the child runs of steps. The default list leaves the
-// children out.
-func sweepRoles() []string { return []string{RoleStep, ""} }
+// the normal runs, the tests of steps, and the child runs of steps. The
+// default list leaves the children out.
+func sweepRoles() []string { return []string{RoleStep, "", RoleTest} }
 
 // runPromptTry runs one try of a Prompt step: it starts the child run of the
 // step, links it to the row, and ends the row from the child. stopped is true

@@ -352,7 +352,7 @@ func TestStepRunLost(t *testing.T) {
 }
 
 // TestReaperStepsMaxDuration: the run limit ends a step run that runs past
-// it. The try ends as killed.
+// it, a test of a step included. The try ends as killed.
 func TestReaperStepsMaxDuration(t *testing.T) {
 	svc, _, _ := stepsFixture(t, stepJobs{"demo": stepText("id: a\n    run: sleep 5")})
 	ctx, cancel := context.WithCancel(context.Background())
@@ -360,17 +360,67 @@ func TestReaperStepsMaxDuration(t *testing.T) {
 	r := runs.NewReaper(svc).WithInterval(20 * time.Millisecond)
 	go r.Start(ctx)
 	defer r.Stop()
-	run := launchSteps(t, svc, "demo", func(o *runs.LaunchOpts) { o.MaxDurationMS = 200 })
-	done := waitTerminal(t, svc, run.ID)
-	if done.Status != runs.StatusTimedOut || done.EndReason != runs.EndMaxDuration {
-		t.Fatalf("run: status=%s end=%s", done.Status, done.EndReason)
+	for _, role := range []string{"", runs.RoleTest} {
+		run := launchSteps(t, svc, "demo", func(o *runs.LaunchOpts) { o.MaxDurationMS, o.Role = 200, role })
+		done := waitTerminal(t, svc, run.ID)
+		if done.Status != runs.StatusTimedOut || done.EndReason != runs.EndMaxDuration {
+			t.Fatalf("role %q: status=%s end=%s", role, done.Status, done.EndReason)
+		}
+		rows := stepRows(t, svc, run.ID)
+		if len(rows) != 1 || rows[0].Status != runs.StepFailed || rows[0].EndReason != runs.StepEndKill {
+			t.Fatalf("role %q: rows %+v", role, rows)
+		}
+		if svc.StepRunActive(run.ID) {
+			t.Fatalf("role %q: the loop of the run is still live", role)
+		}
 	}
-	rows := stepRows(t, svc, run.ID)
-	if len(rows) != 1 || rows[0].Status != runs.StepFailed || rows[0].EndReason != runs.StepEndKill {
-		t.Fatalf("rows: %+v", rows)
-	}
-	if svc.StepRunActive(run.ID) {
-		t.Fatal("the loop of the run is still live")
+}
+
+// TestStepRunTest: a test of one step has the role test and names its step,
+// also when it runs the steps before it. It runs the step also when its if:
+// is false, and the first line of its log says so. It has no outputs
+// contract: the typed values of the steps before it have no row.
+func TestStepRunTest(t *testing.T) {
+	svc, _, _ := stepsFixture(t, stepJobs{"demo": `---
+runtime: steps
+outputs: {x: {type: string}}
+steps:
+  - id: a
+    run: 'echo "{\"x\":\"hi\"}"'
+    outputs: {x: {type: string}}
+  - id: b
+    run: 'echo "{{ steps.a.x }} later"'
+    if: steps.a.x == "nope"
+---
+`})
+	for _, tc := range []struct {
+		name string
+		plan runs.StepPlan
+		rows int
+		out  string
+	}{
+		{"typed values", runs.StepPlan{StartAt: "b", StopAfter: "b", Seed: runs.StepSeed{"a": {"x": "typed"}}}, 1, "typed later"},
+		{"the steps before it", runs.StepPlan{StopAfter: "b"}, 2, "hi later"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run := launchSteps(t, svc, "demo", func(o *runs.LaunchOpts) {
+				o.Role, o.FromStep, o.BypassOverlap, o.Steps = runs.RoleTest, "b", true, &tc.plan
+			})
+			done := waitTerminal(t, svc, run.ID)
+			if done.Status != runs.StatusComplete || done.Role != runs.RoleTest || done.FromStep != "b" || done.OutputsState != "" || len(done.Outputs) != 0 {
+				t.Fatalf("run: status=%s role=%q from_step=%q outputs_state=%q outputs=%v", done.Status, done.Role, done.FromStep, done.OutputsState, done.Outputs)
+			}
+			rows := stepRows(t, svc, run.ID)
+			if len(rows) != tc.rows || rows[len(rows)-1].StepID != "b" || rows[len(rows)-1].Status != runs.StepOK {
+				t.Fatalf("rows: %+v, want %d rows and b ok", rows, tc.rows)
+			}
+			if out := stepFile(t, svc, run.ID, "b", false); out != tc.out {
+				t.Fatalf("printed output of b: %q, want %q", out, tc.out)
+			}
+			if lg := stepFile(t, svc, run.ID, "b", true); lg != `The condition steps.a.x == "nope" is false. The test runs the step anyway.` {
+				t.Fatalf("log of b: %q", lg)
+			}
+		})
 	}
 }
 
