@@ -73,24 +73,6 @@ type fixture struct {
 	files *fakeFiles
 }
 
-func newFixture(t *testing.T) *fixture {
-	t.Helper()
-	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "t.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	path := filepath.Join(t.TempDir(), "JOB.md")
-	if err := os.WriteFile(path, []byte(stepsMD), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	f := &fixture{st: st, row: workspaces.JobRow{ID: "job_1", WorkspaceID: "ws1", Name: "ops/nightly", Path: path}}
-	f.runs = runs.New(st, nil, nil)
-	f.files = &fakeFiles{row: f.row}
-	f.svc = jobchanges.New(st, f.files, f.runs, st)
-	return f
-}
-
 // record keeps one write of the job: its file becomes next. steps names the
 // steps that the write changed.
 func (f *fixture) record(t *testing.T, next string, steps ...string) jobchanges.Change {
@@ -126,15 +108,6 @@ func (f *fixture) newRun(t *testing.T, set func(*runs.CreateOpts)) *runs.Run {
 		t.Fatal(err)
 	}
 	return run
-}
-
-func count(t *testing.T, st *store.Store, query string, args ...any) int {
-	t.Helper()
-	var n int
-	if err := st.DB().QueryRow(query, args...).Scan(&n); err != nil {
-		t.Fatal(err)
-	}
-	return n
 }
 
 func TestRecordAndGet(t *testing.T) {
@@ -393,15 +366,6 @@ func TestLatestAndOpenByStep(t *testing.T) {
 	}
 }
 
-// stepIDs lists each step of the map with the id of its change.
-func stepIDs(m map[string]jobchanges.Change) string {
-	out := make([]string, 0, len(m))
-	for step, c := range m {
-		out = append(out, step+"="+c.ID)
-	}
-	return strings.Join(out, " ")
-}
-
 func TestPrune(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
@@ -424,4 +388,40 @@ func TestPrune(t *testing.T) {
 	if list, _, err := f.svc.List(ctx, jobchanges.ListOpts{JobID: "job_1", Status: "all"}); err != nil || len(list) != 1 || list[0].ID != open.ID {
 		t.Fatalf("after the prune: %v %+v", err, list)
 	}
+}
+
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	path := filepath.Join(t.TempDir(), "JOB.md")
+	if err := os.WriteFile(path, []byte(stepsMD), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f := &fixture{st: st, row: workspaces.JobRow{ID: "job_1", WorkspaceID: "ws1", Name: "ops/nightly", Path: path}}
+	f.runs = runs.New(st, nil, nil)
+	f.files = &fakeFiles{row: f.row}
+	f.svc = jobchanges.New(st, f.files, f.runs, st)
+	return f
+}
+
+func count(t *testing.T, st *store.Store, query string, args ...any) int {
+	t.Helper()
+	var n int
+	if err := st.DB().QueryRow(query, args...).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// stepIDs lists each step of the map with the id of its change.
+func stepIDs(m map[string]jobchanges.Change) string {
+	out := make([]string, 0, len(m))
+	for step, c := range m {
+		out = append(out, step+"="+c.ID)
+	}
+	return strings.Join(out, " ")
 }

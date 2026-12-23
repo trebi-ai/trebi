@@ -3081,10 +3081,6 @@ func BuildJobChangeUndo(job, workspace, change string) HTTPRequest {
 	return HTTPRequest{Method: "POST", Path: withQuery(changeBase(job, change)+"/undo", workspaceQ(workspace))}
 }
 
-func changeBase(job, change string) string {
-	return stepBase(job) + "/changes/" + url.PathEscape(cmp.Or(change, "latest"))
-}
-
 // The types of the output of a step in the CLI form. line is a one-line
 // string, text is a string with more than one line, and one-of:a,b,c is a
 // string with those choices.
@@ -5931,4 +5927,8 @@ func jobLinkPath(name, workspace, verb string) string {
 // has a slash, which goes in the path escaped.
 func stepBase(job string) string {
 	return "/v1/jobs/" + url.PathEscape(job)
+}
+
+func changeBase(job, change string) string {
+	return stepBase(job) + "/changes/" + url.PathEscape(cmp.Or(change, "latest"))
 }

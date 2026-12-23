@@ -60,15 +60,6 @@ func (a *stepAPI) busRows(t *testing.T, topic, id string) int {
 	return n
 }
 
-func authorOf(t *testing.T, c map[string]any) map[string]any {
-	t.Helper()
-	author, ok := c["author"].(map[string]any)
-	if !ok {
-		t.Fatalf("the change has no author: %v", c)
-	}
-	return author
-}
-
 func TestStepWriteByAgentRecordsChange(t *testing.T) {
 	a := newStepAPI(t)
 	a.stepJob(t, "nightly", uploadJob)
@@ -462,4 +453,13 @@ func TestJobChangesOwnedName(t *testing.T) {
 	if file := mustRead(t, path); len(file) <= len(before) || !strings.Contains(string(file), "load") {
 		t.Fatalf("the add did not change the file:\n%s", file)
 	}
+}
+
+func authorOf(t *testing.T, c map[string]any) map[string]any {
+	t.Helper()
+	author, ok := c["author"].(map[string]any)
+	if !ok {
+		t.Fatalf("the change has no author: %v", c)
+	}
+	return author
 }
