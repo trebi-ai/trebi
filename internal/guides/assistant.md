@@ -62,10 +62,10 @@ trebi conversation list --json --limit 20
 trebi conversation show <id> --json
 trebi conversation messages <id> --json --limit 50
 trebi conversation new --title "CI firefight"
+trebi conversation unread <id>
 trebi conversation switch <id>
 trebi conversation pin <id>
 trebi conversation archive <id>
-trebi conversation unread <id>
 trebi conversation share <id> --person Emma
 ```
 
