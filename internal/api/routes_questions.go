@@ -463,7 +463,8 @@ func (s *Server) questionChange(w http.ResponseWriter, r *http.Request) (questio
 	case a.Kind == "assistant":
 		in.By = cmp.Or(in.By, "assistant")
 	default:
-		in.By = cmp.Or(in.By, a.Person, string(audience.Admins))
+		// A phone answers as its person, whatever the body says.
+		in.By = cmp.Or(a.Person, in.By, string(audience.Admins))
 	}
 	return body, in, scope, true
 }

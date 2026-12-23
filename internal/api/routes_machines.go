@@ -228,6 +228,14 @@ func writeLinkErr(w http.ResponseWriter, err error) {
 // mayForward applies the limits of a phone before a forward: the other machine
 // sees a machine with full access and no person.
 func (s *Server) mayForward(w http.ResponseWriter, r *http.Request, phone tools.Actor) bool {
+	v, ok := s.viewFor(w, r)
+	if !ok {
+		return false
+	}
+	if v != nil && !v.machineAdmin() {
+		writeForbidden(w, "Only the phone of an admin of each workspace can use another machine.")
+		return false
+	}
 	switch r.Method {
 	case http.MethodGet, http.MethodHead, http.MethodOptions:
 		return true
@@ -235,15 +243,6 @@ func (s *Server) mayForward(w http.ResponseWriter, r *http.Request, phone tools.
 	if !slices.Contains(phone.Scopes, scopeMobileFull) {
 		writeErr(w, http.StatusForbidden, "remote_read_only", readOnlyMessage)
 		return false
-	}
-	switch _, pattern := s.apiMux.Handler(r); pattern {
-	case "POST /v1/workspaces", "PATCH /v1/workspaces/{id}", "PATCH /v1/workspaces/{id}/people/{name}":
-		v, ok := s.viewFor(w, r)
-		if ok && v != nil && len(v.admin) == 0 {
-			writeForbidden(w, "Only the phone of an admin can change the people of another machine.")
-			return false
-		}
-		return ok
 	}
 	return true
 }

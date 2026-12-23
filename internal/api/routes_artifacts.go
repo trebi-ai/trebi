@@ -387,6 +387,11 @@ func (s *Server) handleArtifactPut(w http.ResponseWriter, r *http.Request) {
 		writeArtifactErr(w, err)
 		return
 	}
+	// An admin of another workspace is a member in this one.
+	if s.memberIn(r, ws) {
+		writeForbidden(w, memberMessage)
+		return
+	}
 	v, err := s.artifactSave(r, actor, o, body)
 	if err != nil {
 		writeArtifactErr(w, err)

@@ -424,6 +424,7 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	// Resolve cursor=latest before the headers go out, so no event that a
 	// client causes after it sees the headers falls before the cursor.
 	cursor, topics, reset := s.streamOpts(r)
+	member := s.memberIn(r, "")
 	w.WriteHeader(http.StatusOK)
 	// WebKit holds a fetch until the first body byte, so a quiet bus would
 	// look offline until the keepalive.
@@ -450,8 +451,14 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for _, ev := range events {
-			fmt.Fprintf(w, "data: %s\n\n", mustJSON(ev))
 			cursor = ev.Seq
+			if member {
+				var ok bool
+				if ev, ok = memberFrame(ev); !ok {
+					continue
+				}
+			}
+			fmt.Fprintf(w, "data: %s\n\n", mustJSON(ev))
 		}
 		if len(events) > 0 {
 			flusher.Flush()

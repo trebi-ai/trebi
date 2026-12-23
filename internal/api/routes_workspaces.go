@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -60,6 +61,14 @@ func (s *Server) handleWorkspacesList(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
+	seen, ok := s.viewFor(w, r)
+	if !ok {
+		return
+	}
+	// The phone of a member lists only the workspaces that name its person.
+	if seen != nil && len(seen.admin) == 0 {
+		list = slices.DeleteFunc(list, func(ws workspaces.Workspace) bool { return !slices.Contains(seen.listed, ws.ID) })
+	}
 	limit := parseLimit(r)
 	truncated := len(list) > limit
 	if truncated {
@@ -99,13 +108,6 @@ func (s *Server) handleWorkspacesAdd(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.Admins != nil {
 		writeAdminsGone(w)
-		return
-	}
-	// The phone of a member cannot make itself an admin of a new workspace.
-	if v, ok := s.viewFor(w, r); !ok {
-		return
-	} else if v != nil && len(v.admin) == 0 {
-		writeForbidden(w, "Only an admin can add a workspace.")
 		return
 	}
 	// A new workspace needs an admin. The check runs before AddWith makes a folder.

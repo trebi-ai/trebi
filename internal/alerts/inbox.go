@@ -203,6 +203,14 @@ func (f InboxFilter) Check() error {
 // personSQL keeps the items that name one person, with no regard for case.
 const personSQL = ` AND EXISTS (SELECT 1 FROM inbox_people p WHERE p.inbox_id = inbox_items.id AND LOWER(p.person) = LOWER(?))`
 
+// Names reports whether an inbox item of the subject names the person.
+func (s *Service) Names(ctx context.Context, subject, person string) (bool, error) {
+	var n int
+	err := s.st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM inbox_items WHERE subject = ?`+personSQL,
+		subject, person).Scan(&n)
+	return n > 0, err
+}
+
 // where is the SQL condition of the filter, after "WHERE 1=1".
 func (f InboxFilter) where() (string, []any) {
 	q := ` AND done_at IS NULL`

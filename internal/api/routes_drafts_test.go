@@ -27,8 +27,7 @@ func (a draftAsker) Ask(context.Context, string) (decisions.Result, error) {
 	return decisions.Result{Raw: []byte(a)}, nil
 }
 
-// TestPhoneDraftRights: a member phone gets no more rights through a draft
-// than it has directly.
+// TestPhoneDraftRights: a member phone makes no draft and accepts none.
 func TestPhoneDraftRights(t *testing.T) {
 	dir := t.TempDir()
 	home.SetBase(dir)
@@ -87,19 +86,12 @@ func TestPhoneDraftRights(t *testing.T) {
 		return id
 	}
 
-	// A draft of this machine is for Fritz. Emma cannot see or accept it.
+	// Only an admin makes an agent or a job.
 	local := ready("")
-	call("Emma", request.BuildDraftGet(local), http.StatusNotFound)
-	call("Emma", request.BuildDraftAccept("agent", local, nil), http.StatusNotFound)
-	call("", request.BuildDraftAccept("job", local, nil), http.StatusNotFound)
+	call("Emma", request.BuildDraftGet(local), http.StatusForbidden)
+	call("Emma", request.BuildDraftAccept("agent", local, nil), http.StatusForbidden)
+	call("Emma", request.BuildAgentDraft(wsID, "Sort my invoices."), http.StatusForbidden)
 
-	// Emma's own proposal cannot name more people.
-	own := ready("Emma")
-	call("Emma", request.BuildDraftAccept("agent", own, map[string]any{
-		"name": "invoices", "instructions": "Sort.", "people": []string{"Emma", "Fritz"},
-	}), http.StatusForbidden)
-
-	// Fritz makes an agent for himself. Emma cannot make a job from its thread.
 	res := call("Fritz", request.BuildDraftAccept("agent", local, nil), http.StatusOK)
-	call("Emma", request.BuildJobDraft(res["conversation"].(string), "daily"), http.StatusNotFound)
+	call("Emma", request.BuildJobDraft(res["conversation"].(string), "daily"), http.StatusForbidden)
 }

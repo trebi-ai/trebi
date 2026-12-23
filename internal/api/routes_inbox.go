@@ -47,6 +47,9 @@ func (s *Server) handleInbox(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
+	for i := range page.Items {
+		s.memberActions(r, &page.Items[i])
+	}
 	writeJSON(w, http.StatusOK, page)
 }
 
@@ -65,6 +68,7 @@ func (s *Server) handleInboxGet(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "not_found", "inbox item not found")
 		return
 	}
+	s.memberActions(r, item)
 	writeJSON(w, http.StatusOK, item)
 }
 

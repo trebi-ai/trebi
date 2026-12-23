@@ -382,11 +382,6 @@ func TestPairApproveRoutes(t *testing.T) {
 	t.Cleanup(func() { _ = st.Close() })
 	s := api.New(st, api.Options{})
 	people := phonePeople(t, st)
-	if _, err := people.AddWith(t.Context(), workspaces.AddOpts{Path: t.TempDir(), Name: "other-ws", People: []audience.Person{
-		{Name: "Greta", IDs: []string{"greta@example.com"}, Role: audience.RoleAdmin},
-	}}); err != nil {
-		t.Fatal(err)
-	}
 	svc := mobile.New(st, &phoneCloud{target: mobile.Target{MobileOn: true}}, people)
 	s.BindMobile(svc)
 
@@ -433,7 +428,6 @@ func TestPairApproveRoutes(t *testing.T) {
 		{"a member approves", phone("Emma"), id + "/approve", approve, http.StatusForbidden},
 		{"a member denies", phone("Emma"), id + "/deny", "", http.StatusForbidden},
 		{"a phone with no person", phone(""), id + "/approve", approve, http.StatusForbidden},
-		{"an admin gives a workspace of another admin", phone("Fritz"), id + "/approve", `{"person":"Greta"}`, http.StatusForbidden},
 		{"a run", &tools.Actor{Kind: "job", RunID: "run1"}, id + "/approve", approve, http.StatusForbidden},
 		{"the assistant with no confirm", &tools.Actor{Kind: "assistant", RunID: "run1"}, id + "/approve", approve, http.StatusBadRequest},
 	} {
@@ -458,6 +452,15 @@ func TestPairApproveRoutes(t *testing.T) {
 	}
 	if code, body := as(nil, http.MethodPost, id+"/approve", approve); code != http.StatusNotFound {
 		t.Fatalf("approve after deny: %d %v", code, body)
+	}
+	// An admin of one workspace only does not see the pairing requests.
+	if _, err := people.AddWith(t.Context(), workspaces.AddOpts{Path: t.TempDir(), Name: "other-ws", People: []audience.Person{
+		{Name: "Greta", IDs: []string{"greta@example.com"}, Role: audience.RoleAdmin},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := as(phone("Fritz"), http.MethodGet, "", ""); code != http.StatusForbidden {
+		t.Fatalf("a partial admin lists: %d %v", code, body)
 	}
 }
 
@@ -585,7 +588,8 @@ func TestForwardPhoneGate(t *testing.T) {
 		{"a member changes a role", "Emma", "full", http.MethodPatch, "/v1/workspaces/ws1/people/Emma", http.StatusForbidden},
 		{"a member changes the people", "Emma", "full", http.MethodPatch, "/v1/workspaces/ws1", http.StatusForbidden},
 		{"a member adds a workspace", "Emma", "full", http.MethodPost, "/v1/workspaces", http.StatusForbidden},
-		{"a member adds a job", "Emma", "full", http.MethodPost, "/v1/jobs", http.StatusConflict},
+		{"a member adds a job", "Emma", "full", http.MethodPost, "/v1/jobs", http.StatusForbidden},
+		{"a member reads", "Emma", "full", http.MethodGet, "/v1/jobs", http.StatusForbidden},
 		{"an admin changes a role", "Fritz", "full", http.MethodPatch, "/v1/workspaces/ws1/people/Emma", http.StatusConflict},
 	} {
 		req := httptest.NewRequest(tc.method, tc.url, strings.NewReader(`{}`))

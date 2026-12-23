@@ -14,6 +14,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/conversations"
 	"github.com/trebi-ai/trebi/internal/job"
+	"github.com/trebi-ai/trebi/internal/journal"
 	"github.com/trebi-ai/trebi/internal/requests"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/tools"
@@ -241,9 +242,29 @@ func (s *Server) agentVisible(ctx context.Context, person, workspaceID, agent st
 type personView struct {
 	admin  []string // workspace ids
 	listed []string // workspace ids
-	agents []string // visible agent ids
-	owners []string // the agents and their jobs
-	shared []string // thread ids
+	// limited holds the workspaces with people where the person is not an admin.
+	limited []string
+	agents  []string // visible agent ids
+	owners  []string // the agents and their jobs
+	shared  []string // thread ids
+}
+
+// memberIn reports whether the member rules apply in the workspace: the
+// person is an admin of no workspace, or not of this one.
+func (v *personView) memberIn(workspaceID string) bool {
+	return len(v.admin) == 0 || slices.Contains(v.limited, workspaceID)
+}
+
+// machineAdmin reports whether the person is an admin of each workspace that
+// has people. Only such a phone pairs a device or uses another machine.
+func (v *personView) machineAdmin() bool {
+	return len(v.admin) > 0 && len(v.limited) == 0
+}
+
+// answers reports whether the person may answer for the run: a run of their
+// agent, or of a workspace that they are admin of.
+func (v *personView) answers(run *runs.Run) bool {
+	return slices.Contains(v.admin, run.Workspace) || slices.Contains(v.owners, run.JobID)
 }
 
 // viewFor returns the view of the person of a phone, or nil for a caller
@@ -252,6 +273,9 @@ func (s *Server) viewFor(w http.ResponseWriter, r *http.Request) (*personView, b
 	person, ok := personOf(r)
 	if !ok {
 		return nil, true
+	}
+	if v, ok := r.Context().Value(phoneViewKey{}).(*personView); ok {
+		return v, true
 	}
 	v, err := s.personView(r.Context(), person)
 	if err != nil {
@@ -274,6 +298,9 @@ func (s *Server) personView(ctx context.Context, person string) (*personView, er
 		role, found, err := s.ws.Role(ctx, ws.ID, person)
 		if err != nil {
 			return nil, err
+		}
+		if len(ws.People) > 0 && role != audience.RoleAdmin {
+			v.limited = append(v.limited, ws.ID)
 		}
 		if !found {
 			continue
@@ -321,7 +348,7 @@ func (v *personView) conversations(person string) *conversations.Reach {
 		return nil
 	}
 	return &conversations.Reach{
-		Workspaces: v.admin, Listed: v.listed, Operators: v.agents,
+		Person: person, Workspaces: v.admin, Listed: v.listed, Operators: v.agents,
 		KeyPrefix: conversations.PersonKeyPrefix(person), Shared: v.shared,
 	}
 }
@@ -335,7 +362,7 @@ func (v *personView) artifacts() *artifacts.Reach {
 }
 
 // personViewGate answers 404 to a phone on each route of one agent, thread,
-// request, run approval, app, or artifact that its person may not see. A missing object passes,
+// request, run approval, question, app, or artifact that its person may not see. A missing object passes,
 // so the handler words the answer.
 func (s *Server) personViewGate(next http.Handler) http.Handler {
 	mux := http.NewServeMux()
@@ -352,6 +379,7 @@ func (s *Server) personViewGate(next http.Handler) http.Handler {
 	gate("/v1/workspaces/{id}/agents/{name}", s.personAgent)
 	gate("/v1/conversations/{id}", s.personConversation)
 	gate("/v1/requests/{id}", s.personRequest)
+	gate("/v1/questions/{id}", s.personQuestion)
 	gate("/v1/runs/{id}/approve", s.personApproval)
 	gate("/v1/artifacts/{id}", s.personArtifact)
 	// These two name no app.
@@ -383,6 +411,10 @@ func (s *Server) personConversation(w http.ResponseWriter, r *http.Request, pers
 		return true
 	}
 	if s.convErr(w, err, "conversation not found") {
+		return false
+	}
+	if r.Method == http.MethodPost && c.OperatorID == "" && s.memberIn(r, c.Workspace) {
+		writeForbidden(w, assistantMessage)
 		return false
 	}
 	return s.personReads(w, r, person, c)
@@ -435,12 +467,45 @@ func (s *Server) personRequest(w http.ResponseWriter, r *http.Request, person st
 		writeRequestErr(w, requests.Request{}, err)
 		return false
 	}
+	// Only an admin saves a secret.
+	secret := func(f requests.Form) bool { return f.Type == requests.TypeSecret || f.Payload.Secret != nil }
+	if r.Method == http.MethodPost && s.memberIn(r, named[0].WorkspaceID) && slices.ContainsFunc(named[0].Forms, secret) {
+		writeForbidden(w, memberMessage)
+		return false
+	}
 	return true
 }
 
-// personApproval lets a person answer the approval of a run of their agent,
-// or of a workspace that they are admin of. They are the people that the
-// push of the approval goes to.
+// personQuestion lets a person read and answer a question of the inbox items
+// that name them, or of a workspace that they are admin of.
+func (s *Server) personQuestion(w http.ResponseWriter, r *http.Request, person string) bool {
+	if s.qs == nil {
+		return true
+	}
+	q, err := s.qs.Get(r.Context(), r.PathValue("id"), journal.ReadScope{})
+	if err != nil {
+		return true
+	}
+	v, ok := s.viewFor(w, r)
+	if !ok {
+		return false
+	}
+	if slices.Contains(v.admin, q.WorkspaceID) {
+		return true
+	}
+	named, err := s.alerts.Names(r.Context(), "question/"+q.ID, person)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+		return false
+	}
+	if !named {
+		writeErr(w, http.StatusNotFound, "not_found", "question not found")
+	}
+	return named
+}
+
+// personApproval lets a person answer the approval of a run of answers. They
+// are the people that the push of the approval goes to.
 func (s *Server) personApproval(w http.ResponseWriter, r *http.Request, _ string) bool {
 	run, err := s.runs.Get(r.Context(), r.PathValue("id"))
 	if err != nil {
@@ -450,7 +515,7 @@ func (s *Server) personApproval(w http.ResponseWriter, r *http.Request, _ string
 	if !ok {
 		return false
 	}
-	if !slices.Contains(v.admin, run.Workspace) && !slices.Contains(v.owners, run.JobID) {
+	if !v.answers(run) {
 		writeErr(w, http.StatusNotFound, "not_found", "run or approval not found")
 		return false
 	}

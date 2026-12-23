@@ -12,6 +12,7 @@ import (
 
 	"github.com/oklog/ulid/v2"
 	"github.com/trebi-ai/trebi/internal/assistant"
+	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/conversations"
 	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/job"
@@ -146,6 +147,16 @@ func (s *Server) handleConversationCreate(w http.ResponseWriter, r *http.Request
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil && err != io.EOF {
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
 		return
+	}
+	if s.memberIn(r, s.workspaceID(r.Context(), body.Workspace)) {
+		if body.Operator == "" {
+			writeForbidden(w, assistantMessage)
+			return
+		}
+		if body.Activate != nil && body.Activate.Connector != audience.InstanceUI {
+			writeForbidden(w, memberMessage)
+			return
+		}
 	}
 	// The key of a thread that a phone starts names its person.
 	var key string
@@ -354,13 +365,13 @@ func (s *Server) requireConversationCovered(w http.ResponseWriter, r *http.Reque
 }
 
 // requireThreadUse guards a call that names a thread in its body and gets its
-// recap. A phone needs the thread in the view of its person. A run needs the
-// gate of an app chat.
+// recap. A phone needs the thread in the view of its person. A run needs a
+// thread of its audience.
 func (s *Server) requireThreadUse(w http.ResponseWriter, r *http.Request, c *conversations.Conversation) bool {
 	if person, ok := personOf(r); ok && !s.personReads(w, r, person, c) {
 		return false
 	}
-	return c.OriginChannel != conversations.ChannelApp || s.requireConversationCovered(w, r, c)
+	return s.requireConversationCovered(w, r, c)
 }
 
 // conversationOwned rejects an agent caller on a conversation it does not
@@ -393,6 +404,11 @@ func (s *Server) handleConversationSend(w http.ResponseWriter, r *http.Request) 
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil && err != io.EOF {
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
+		return
+	}
+	// A member cannot send the chat to a channel.
+	if s.memberIn(r, "") && body.Connector != "" && body.Connector != audience.InstanceUI {
+		writeForbidden(w, memberMessage)
 		return
 	}
 	var atts uploads.Attachments

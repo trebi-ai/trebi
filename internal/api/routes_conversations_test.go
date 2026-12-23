@@ -312,7 +312,7 @@ func TestConversationsOfPerson(t *testing.T) {
 	create(nil, "ops", "ops")
 	hidden := create(nil, "finance", "finance")
 	create(nil, "desk", "")
-	mine := create(phoneOf("Emma"), "mine", "")
+	mine := create(phoneOf("Emma"), "mine", "ops")
 	all := []string{"desk", "finance", "mine", "ops"}
 	for _, tc := range []struct {
 		name   string
@@ -342,11 +342,11 @@ func TestConversationsOfPerson(t *testing.T) {
 	}); code != http.StatusNotFound {
 		t.Errorf("start with a hidden agent %d %v", code, m)
 	}
-	// A run gets the recap of its thread, and a channel pointer writes it into a room.
+	// A member starts no run and points no room at a thread.
 	for _, tc := range []struct {
 		thread string
 		want   int
-	}{{hidden, http.StatusNotFound}, {mine, http.StatusOK}} {
+	}{{hidden, http.StatusForbidden}, {mine, http.StatusForbidden}} {
 		if code, m := r.as(t, phoneOf("Emma"), http.MethodPost, "/v1/runs", map[string]any{
 			"workspace": r.ws, "job": "ops", "kind": "agent", "conversation_id": tc.thread, "dry_run": true,
 		}); code != tc.want {
@@ -476,7 +476,7 @@ func TestSharedThreadLimits(t *testing.T) {
 	if code, m := r.call(t, nil, http.MethodPatch, path, share); code != http.StatusOK {
 		t.Fatalf("share %d %v", code, m)
 	}
-	code, own := r.call(t, phoneOf("Emma"), http.MethodPost, "/v1/conversations", map[string]any{"workspace": r.ws, "origin_channel": "ui"})
+	code, own := r.call(t, phoneOf("Emma"), http.MethodPost, "/v1/conversations", map[string]any{"workspace": r.ws, "operator": "ops", "origin_channel": "ui"})
 	if code != http.StatusCreated {
 		t.Fatalf("create %d %v", code, own)
 	}
@@ -492,12 +492,13 @@ func TestSharedThreadLimits(t *testing.T) {
 	}{
 		{"shared reads", phoneOf("Emma"), http.MethodGet, path + "/messages", nil, false},
 		{"shared renames", phoneOf("Emma"), http.MethodPatch, path, map[string]any{"title": "x"}, false},
-		{"shared writes", phoneOf("Emma"), http.MethodPost, path + "/messages", map[string]any{"text": "hi", "connector": "ui", "room": r.ws}, false},
-		{"shared answers", phoneOf("Emma"), http.MethodPost, path + "/permissions/p1", map[string]any{"decision": "deny"}, false},
+		{"shared writes", phoneOf("Emma"), http.MethodPost, path + "/messages", map[string]any{"text": "hi", "connector": "ui", "room": r.ws}, true},
+		{"shared answers", phoneOf("Emma"), http.MethodPost, path + "/permissions/p1", map[string]any{"decision": "deny"}, true},
 		{"shared sets the mode", phoneOf("Emma"), http.MethodPost, path + "/mode", mode, true},
 		{"shared changes the people", phoneOf("Emma"), http.MethodPatch, path, unshare, true},
 		{"shared deletes", phoneOf("Emma"), http.MethodDelete, path, nil, true},
-		{"the starter sets the mode", phoneOf("Emma"), http.MethodPost, ownPath + "/mode", mode, false},
+		{"the starter sets the mode", phoneOf("Emma"), http.MethodPost, ownPath + "/mode", mode, true},
+		{"the starter writes", phoneOf("Emma"), http.MethodPost, ownPath + "/messages", map[string]any{"text": "hi"}, false},
 		{"the starter shares", phoneOf("Emma"), http.MethodPatch, ownPath, share, false},
 		{"the starter deletes", phoneOf("Emma"), http.MethodDelete, ownPath, nil, false},
 		{"an admin changes the people", phoneOf("Fritz"), http.MethodPatch, path, share, false},

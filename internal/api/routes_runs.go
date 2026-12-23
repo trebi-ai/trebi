@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -1780,6 +1781,10 @@ func (s *Server) handleRunApprove(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "not_found", "run or approval not found")
 		return
 	}
+	if errors.Is(err, runs.ErrApprovalDecided) {
+		writeErr(w, http.StatusConflict, "conflict", err.Error())
+		return
+	}
 	if errors.Is(err, runs.ErrInvalidDecision) || errors.Is(err, runs.ErrApprovalRunMismatch) {
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
 		return
@@ -1810,10 +1815,21 @@ func (s *Server) handleApprovals(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
-	resp := map[string]any{"approvals": list}
+	resp := map[string]any{}
 	if len(list) == limit {
 		resp["next_cursor"] = list[len(list)-1].ID
 	}
+	seen, ok := s.viewFor(w, r)
+	if !ok {
+		return
+	}
+	if seen != nil {
+		list = slices.DeleteFunc(list, func(a runs.Approval) bool {
+			run, err := s.runs.Get(r.Context(), a.RunID)
+			return err != nil || !seen.answers(run)
+		})
+	}
+	resp["approvals"] = list
 	writeJSON(w, http.StatusOK, resp)
 }
 

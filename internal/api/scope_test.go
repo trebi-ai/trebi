@@ -558,8 +558,8 @@ func TestAgentVisible(t *testing.T) {
 		{"a member reads an agent of the contacts", phoneOf("Emma"), http.MethodGet, "ops", 200},
 		{"a member does not read another agent", phoneOf("Emma"), http.MethodGet, "finance", 404},
 		{"nor a sub-route of it", phoneOf("Emma"), http.MethodGet, "finance/conversations", 404},
-		{"nor its memory", phoneOf("Emma"), http.MethodGet, "finance/memory", 404},
-		{"nor writes to it", phoneOf("Emma"), http.MethodPost, "finance/archive", 404},
+		{"nor its memory", phoneOf("Emma"), http.MethodGet, "finance/memory", 403},
+		{"nor writes to it", phoneOf("Emma"), http.MethodPost, "finance/archive", 403},
 		{"a missing agent reads the same", phoneOf("Emma"), http.MethodGet, "nobody", 404},
 		{"an admin reads every agent", phoneOf("Fritz"), http.MethodGet, "finance", 200},
 		{"the UI reads every agent", nil, http.MethodGet, "finance", 200},
@@ -605,4 +605,17 @@ func names(page map[string]any, list, field string) []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+// TestRunThreadUse: a run cannot name a thread outside its audience.
+func TestRunThreadUse(t *testing.T) {
+	a := newAudienceFixture(t)
+	for conv, want := range map[string]int{a.fritzConv: http.StatusNotFound, a.larcoGrp: http.StatusOK} {
+		code, m := doScoped(t, http.MethodPost, a.e.base+"/v1/runs", a.larco, map[string]any{
+			"workspace": a.ws, "job": "asker/digest", "conversation_id": conv, "dry_run": true,
+		})
+		if code != want {
+			t.Errorf("thread %s: %d %v, want %d", conv, code, m, want)
+		}
+	}
 }

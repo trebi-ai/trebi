@@ -185,6 +185,7 @@ type ListOpts struct {
 // of Operators, and in Listed the threads that the person started or that
 // are shared with the person.
 type Reach struct {
+	Person     string // an app chat is only for the person who views it
 	Workspaces []string
 	Listed     []string
 	Operators  []string
@@ -199,6 +200,13 @@ func PersonKeyPrefix(person string) string {
 
 // Allows reports whether the reach holds c.
 func (r *Reach) Allows(c *Conversation) bool {
+	if c.OriginChannel == ChannelApp {
+		// The key is app:<artifact>:<viewer>:<thread>.
+		head := c.Key[:max(strings.LastIndexByte(c.Key, ':'), 0)]
+		if !strings.HasSuffix(strings.ToLower(head), ":person:"+strings.ToLower(r.Person)) {
+			return false
+		}
+	}
 	return slices.Contains(r.Workspaces, c.Workspace) || slices.Contains(r.Operators, c.OperatorID) ||
 		(slices.Contains(r.Listed, c.Workspace) &&
 			(strings.HasPrefix(c.Key, r.KeyPrefix) || slices.Contains(r.Shared, c.ID)))
@@ -220,7 +228,10 @@ func (r *Reach) where() (string, []any) {
 		" OR (" + in("workspace_id", r.Listed) + " AND (substr(key,1,?)=?"
 	args = append(args, len(r.KeyPrefix), r.KeyPrefix)
 	q += " OR " + in("id", r.Shared) + ")))"
-	return q, args
+	person := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(strings.ToLower(r.Person))
+	q += ` AND (origin_channel<>? OR LOWER(key) LIKE ? ESCAPE '\')`
+	args = append(args, ChannelApp, "app:%:person:"+person+`:cth\_%`)
+	return "(" + q + ")", args
 }
 
 // MessageListOpts pages messages in ascending ULID order.

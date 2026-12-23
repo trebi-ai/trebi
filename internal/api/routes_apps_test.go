@@ -2392,13 +2392,15 @@ func TestAppsForPhonePerson(t *testing.T) {
 			if sub != "" {
 				path += "/" + sub
 			}
-			if code, body := asActor(r.srv, c.actor, method, path+c.q); code != http.StatusNotFound || errCode(body) != "not_found" {
+			// A route that only an admin uses is refused before the look at the app.
+			code, body := asActor(r.srv, c.actor, method, path+c.q)
+			if (code != http.StatusNotFound || errCode(body) != "not_found") && (code != http.StatusForbidden || errCode(body) != "forbidden") {
 				t.Errorf("%s: %s: %d %v", name, route, code, body)
 			}
 		}
 	}
 	for _, path := range []string{"/v1/apps/network", "/v1/apps/design"} {
-		if code, body := asActor(r.srv, emma, http.MethodGet, path); code != http.StatusOK {
+		if code, body := asActor(r.srv, emma, http.MethodGet, path); code != http.StatusForbidden {
 			t.Errorf("%s: %d %v", path, code, body)
 		}
 	}
