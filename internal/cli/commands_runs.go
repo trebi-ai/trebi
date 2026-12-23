@@ -107,14 +107,14 @@ func runsCommand() *cli.Command {
 				},
 			},
 			{
-				Name:      "activity",
+				Name:      "actions",
 				Usage:     "show the state of a run and the actions of the agent in plain terms",
 				ArgsUsage: "<id>",
 				Flags:     []cli.Flag{&cli.BoolFlag{Name: "json", Usage: "emit JSON"}},
 				Action: func(_ context.Context, c *cli.Command) error {
 					id := c.Args().Get(0)
 					if id == "" {
-						return fmt.Errorf("usage: trebi runs activity <id>")
+						return fmt.Errorf("usage: trebi runs actions <id>")
 					}
 					return showJSON(c, request.BuildRunActivity(id))
 				},
