@@ -14,7 +14,7 @@ const mdnsPort = 5353
 
 var (
 	groupV4 = &net.UDPAddr{IP: net.IPv4(224, 0, 0, 251), Port: mdnsPort} //nolint:gochecknoglobals // fixed mDNS address, never mutated
-	groupV6 = &net.UDPAddr{IP: net.ParseIP("ff02::fb"), Port: mdnsPort} //nolint:gochecknoglobals // fixed mDNS address, never mutated
+	groupV6 = &net.UDPAddr{IP: net.ParseIP("ff02::fb"), Port: mdnsPort}  //nolint:gochecknoglobals // fixed mDNS address, never mutated
 )
 
 // responder answers the queries of one interface and one group. The server
