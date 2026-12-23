@@ -464,4 +464,4 @@ Rewrite job memory as the empty skeleton. Destructive.
 
 ## Related guides
 
-`jobs-and-scheduling`, `getting-started`
+`jobs-and-scheduling`, `getting-started`, `step-jobs`

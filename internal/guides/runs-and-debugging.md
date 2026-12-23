@@ -10,6 +10,8 @@ A run is one harness session of a job. Resume reopens the same run as a new turn
 
 `job run` returns when the session exists. To wait for the end, pass `--wait` (or use `runs wait`) instead of a poll loop. To see progress while it runs, pass `--follow` (or use `runs watch`). Do not kill a live run to "unstick" it.
 
+A run of a step job has a log and a printed output for each try of each step. See `trebi guide step-jobs`.
+
 ## List and inspect
 
 ```bash
