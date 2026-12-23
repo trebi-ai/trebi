@@ -341,6 +341,19 @@ func (l *Listener) PhoneSees(ctx context.Context, a App, actor tools.Actor) (boo
 	return err == nil, err
 }
 
+// PhoneLists reports whether the person of a phone finds a in the list: an app
+// that they see, or one that waits for approval. A waiting app does not open.
+func (l *Listener) PhoneLists(ctx context.Context, a App, actor tools.Actor) (bool, error) {
+	_, err := l.phoneViewer(ctx, a, actor)
+	if errors.Is(err, ErrNotYourApp) || errors.Is(err, errNotOnNetwork) {
+		return false, nil
+	}
+	if errors.Is(err, ErrNeedsApproval) {
+		return true, nil
+	}
+	return err == nil, err
+}
+
 // ListenAndServe binds addr and serves until Shutdown. It returns the address
 // that bound. A bind failure returns the error and leaves no address.
 func (l *Listener) ListenAndServe(addr string) (string, error) {

@@ -108,6 +108,23 @@ func TestPhoneViewerReadScope(t *testing.T) {
 	}
 }
 
+type waitingApprovals struct{ openApprovals }
+
+func (waitingApprovals) Check(context.Context, string, Needs) error { return ErrNeedsApproval }
+
+func TestPhoneListsWaitingApp(t *testing.T) {
+	t.Parallel()
+	l := NewListener(nil, nil, ListenerOptions{Viewers: NewViewers(viewerPeople, nil), Approvals: waitingApprovals{}})
+	app := viewerApp
+	app.Manifest.Access = AccessPrivateNetwork
+	emma := tools.Actor{Person: "Emma"}
+	listed, err := l.PhoneLists(context.Background(), app, emma)
+	sees, err2 := l.PhoneSees(context.Background(), app, emma)
+	if err != nil || err2 != nil || !listed || sees {
+		t.Fatalf("listed %v %v, sees %v %v", listed, err, sees, err2)
+	}
+}
+
 func wantViewer(t *testing.T, got Viewer, err error, want Viewer) {
 	t.Helper()
 	if err != nil || got != want {

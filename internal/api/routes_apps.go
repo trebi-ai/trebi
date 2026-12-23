@@ -177,7 +177,7 @@ func (s *Server) handleAppList(w http.ResponseWriter, r *http.Request) {
 	if _, phone := personOf(r); phone {
 		seen := views[:0]
 		for _, v := range views {
-			ok, err := s.phoneSees(r, v.ID)
+			ok, err := s.phoneLists(r, v.ID)
 			if err != nil {
 				writeAppErr(w, err)
 				return
@@ -1180,6 +1180,15 @@ func (s *Server) withURLs(ctx context.Context, views []apps.View) {
 
 // phoneSees reports whether the person of the phone of r may see the app id.
 func (s *Server) phoneSees(r *http.Request, id string) (bool, error) {
+	return s.phoneApp(r, id, (*apps.Listener).PhoneSees)
+}
+
+// phoneLists reports whether the app list of that phone has the app id.
+func (s *Server) phoneLists(r *http.Request, id string) (bool, error) {
+	return s.phoneApp(r, id, (*apps.Listener).PhoneLists)
+}
+
+func (s *Server) phoneApp(r *http.Request, id string, may func(*apps.Listener, context.Context, apps.App, tools.Actor) (bool, error)) (bool, error) {
 	l := s.appsListener.Load()
 	if l == nil {
 		return false, nil
@@ -1189,7 +1198,7 @@ func (s *Server) phoneSees(r *http.Request, id string) (bool, error) {
 		return false, err
 	}
 	actor, _ := tools.ActorFrom(r.Context())
-	return l.PhoneSees(r.Context(), app, actor)
+	return may(l, r.Context(), app, actor)
 }
 
 // serveRelayApps answers the apps address of a paired phone. It is not a route
