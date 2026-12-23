@@ -48,6 +48,10 @@ func (s *Server) handleUploadPut(w http.ResponseWriter, r *http.Request) {
 		err error
 	)
 	if p := r.URL.Query().Get("path"); p != "" {
+		if s.memberIn(r, ws.ID) {
+			writeForbidden(w, memberMessage)
+			return
+		}
 		u, err = s.uploadFromPath(r.Context(), ws, p)
 	} else {
 		if r.ContentLength > s.uploads.MaxBytes() {
@@ -114,6 +118,11 @@ func writeUploadErr(w http.ResponseWriter, err error) {
 	}
 }
 
+// isFilePath reports whether an attachment names a workspace file and not an upload.
+func isFilePath(item string) bool {
+	return !strings.HasPrefix(strings.TrimSpace(item), uploads.IDPrefix)
+}
+
 // attachUploads resolves the attachments of one message in workspace wsID.
 // An item is an upload id or a workspace file path. An unknown id, an id of
 // another workspace, or a bad file is a validation error.
@@ -125,7 +134,7 @@ func (s *Server) attachUploads(ctx context.Context, w http.ResponseWriter, wsID 
 	var ws *workspaces.Workspace
 	for _, it := range items {
 		it = strings.TrimSpace(it)
-		if strings.HasPrefix(it, uploads.IDPrefix) {
+		if !isFilePath(it) {
 			ids = append(ids, it)
 			continue
 		}

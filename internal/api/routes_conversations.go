@@ -7,12 +7,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/oklog/ulid/v2"
 	"github.com/trebi-ai/trebi/internal/assistant"
-	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/conversations"
 	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/job"
@@ -153,7 +153,7 @@ func (s *Server) handleConversationCreate(w http.ResponseWriter, r *http.Request
 			writeForbidden(w, assistantMessage)
 			return
 		}
-		if body.Activate != nil && body.Activate.Connector != audience.InstanceUI {
+		if body.Activate != nil && !ownScreen(*body.Activate) {
 			writeForbidden(w, memberMessage)
 			return
 		}
@@ -406,10 +406,16 @@ func (s *Server) handleConversationSend(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
 		return
 	}
-	// A member cannot send the chat to a channel.
-	if s.memberIn(r, "") && body.Connector != "" && body.Connector != audience.InstanceUI {
-		writeForbidden(w, memberMessage)
-		return
+	// A member cannot send the chat to a channel, or attach a workspace file.
+	if _, phone := personOf(r); phone {
+		conv, err := s.conv.Get(r.Context(), r.PathValue("id"))
+		if s.convErr(w, err, "conversation not found") {
+			return
+		}
+		if s.memberIn(r, conv.Workspace) && (!ownScreen(body.Address) || slices.ContainsFunc(body.Attachments, isFilePath)) {
+			writeForbidden(w, memberMessage)
+			return
+		}
 	}
 	var atts uploads.Attachments
 	if len(body.Attachments) > 0 {

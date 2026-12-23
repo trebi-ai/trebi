@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"github.com/trebi-ai/trebi/internal/alerts"
+	"github.com/trebi-ai/trebi/internal/audience"
+	"github.com/trebi-ai/trebi/internal/conversations"
 	"github.com/trebi-ai/trebi/internal/store"
 )
 
@@ -132,6 +134,12 @@ func (s *Server) memberGate(mux *http.ServeMux, next http.Handler) http.Handler 
 func (s *Server) memberIn(r *http.Request, workspaceID string) bool {
 	v, ok := r.Context().Value(phoneViewKey{}).(*personView)
 	return ok && v.memberIn(workspaceID)
+}
+
+// ownScreen reports whether the address is a chat screen of Trebi, the only
+// place that a member can send a chat to. An empty address is one.
+func ownScreen(a conversations.Address) bool {
+	return (a.Connector == "" || a.Connector == audience.InstanceUI) && a.Instance == "" && a.Thread == ""
 }
 
 // memberActions removes from an inbox item each action that the phone of a

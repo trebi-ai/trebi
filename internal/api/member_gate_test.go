@@ -149,6 +149,7 @@ func TestPersonPhoneLimits(t *testing.T) {
 	emmaApp := thread(rig.home, conversations.ChannelApp, "app:art1:person:Emma:"+cth)
 	fritzApp := thread(rig.home, conversations.ChannelApp, "app:art1:person:Fritz:"+cth)
 	assistant := thread(rig.home, "ui", "")
+	sideChat := thread(rig.side, conversations.ChannelApp, "app:art1:person:Fritz:side")
 	if _, err := rig.st.DB().Exec(`INSERT INTO runs (id, status, harness, workspace_id, job_id, trace_id, updated_at, started_at)
 		VALUES ('run1','running','fake',?,'','','2026-12-22T00:00:00Z','2026-12-22T00:00:00Z')`, rig.home); err != nil {
 		t.Fatal(err)
@@ -185,6 +186,10 @@ func TestPersonPhoneLimits(t *testing.T) {
 		{"a member of this workspace starts one", "Fritz", http.MethodPost, "/v1/conversations", `{"workspace":"` + rig.side + `","origin_channel":"ui"}`, http.StatusForbidden},
 		{"an admin starts an assistant chat", "Fritz", http.MethodPost, "/v1/conversations", `{"workspace":"` + rig.home + `","origin_channel":"ui"}`, http.StatusCreated},
 		{"a member talks to the assistant", "Emma", http.MethodPost, assistant + "/messages", `{"text":"add a job"}`, http.StatusForbidden},
+		{"a member sends the chat to a channel", "Emma", http.MethodPost, emmaApp + "/messages", `{"text":"hi","connector":"ui","instance":"slack1","room":"C1"}`, http.StatusForbidden},
+		{"a partial admin does that where they are not one", "Fritz", http.MethodPost, sideChat + "/messages", `{"text":"hi","connector":"slack","room":"C9"}`, http.StatusForbidden},
+		{"a member attaches a workspace file", "Emma", http.MethodPost, emmaApp + "/messages", `{"text":"hi","attachments":["private.png"]}`, http.StatusForbidden},
+		{"a member copies a workspace file", "Emma", http.MethodPost, "/v1/workspaces/" + rig.home + "/uploads?path=private.png", "", http.StatusForbidden},
 		{"a member reads the question that names them", "Emma", http.MethodGet, "/v1/questions/qs_emma", "", http.StatusOK},
 		{"a member reads another question", "Emma", http.MethodGet, "/v1/questions/qs_other", "", http.StatusNotFound},
 		{"an admin reads it", "Fritz", http.MethodGet, "/v1/questions/qs_other", "", http.StatusOK},
