@@ -520,38 +520,11 @@ func (c *Chats) ServeStream(w http.ResponseWriter, r *http.Request, p artifacts.
 	if s.settle(ctx, events) != nil {
 		return
 	}
-	ping := time.NewTicker(c.opts.PingEvery)
-	defer ping.Stop()
 	// A person can take the approval back while the stream is open. The page then connects again and gets the reason.
-	allowed := func() error {
+	c.follow(ctx, s, events, actions, func() error {
 		_, err := c.callOf(ctx, p)
 		return err
-	}
-	for err == nil {
-		select {
-		case <-ctx.Done():
-			return
-		case e := <-events:
-			if e.Seq > 0 { // not for each delta
-				err = allowed()
-			}
-			if err == nil {
-				err = s.live(ctx, e)
-			}
-		case f := <-actions:
-			if err = allowed(); err == nil {
-				err = s.frame(f)
-			}
-		case <-ping.C:
-			// A slow stream drops events. The replay gets a last one that no other event follows.
-			if err = allowed(); err != nil {
-				return
-			}
-			if err = s.replay(ctx); err == nil {
-				err = s.write(": ping\n\n")
-			}
-		}
-	}
+	})
 }
 
 // PageActions gives the actions and the view of the open page of a thread. With no open page it gives none.
@@ -1024,6 +997,38 @@ func (s *chatStream) settle(ctx context.Context, events <-chan assistant.Event) 
 		}
 	}
 	return nil
+}
+
+// follow writes the live frames of a stream until ctx ends, a write fails, or allowed gives an error.
+func (c *Chats) follow(ctx context.Context, s *chatStream, events <-chan assistant.Event, actions <-chan core.ChatFrame, allowed func() error) {
+	ping := time.NewTicker(c.opts.PingEvery)
+	defer ping.Stop()
+	var err error
+	for err == nil {
+		select {
+		case <-ctx.Done():
+			return
+		case e := <-events:
+			if e.Seq > 0 { // not for each delta
+				err = allowed()
+			}
+			if err == nil {
+				err = s.live(ctx, e)
+			}
+		case f := <-actions:
+			if err = allowed(); err == nil {
+				err = s.frame(f)
+			}
+		case <-ping.C:
+			// A slow stream drops events. The replay gets a last one that no other event follows.
+			if err = allowed(); err != nil {
+				return
+			}
+			if err = s.replay(ctx); err == nil {
+				err = s.write(": ping\n\n")
+			}
+		}
+	}
 }
 
 // join adds a stream of a conversation. The channel gets its page actions.

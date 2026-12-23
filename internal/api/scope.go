@@ -310,31 +310,39 @@ func (s *Server) personView(ctx context.Context, person string) (*personView, er
 			v.admin = append(v.admin, ws.ID)
 			continue
 		}
-		rows, err := s.ws.ListJobs(ctx, ws.ID)
-		if err != nil {
+		if err := s.ownAgents(ctx, v, person, ws.ID); err != nil {
 			return nil, err
-		}
-		for _, row := range rows {
-			if row.Kind != "agent" {
-				continue
-			}
-			visible, err := s.agentVisible(ctx, person, ws.ID, row.ID)
-			if err != nil {
-				return nil, err
-			}
-			if !visible {
-				continue
-			}
-			v.agents = append(v.agents, row.ID)
-			v.owners = append(v.owners, row.ID)
-			for _, j := range rows {
-				if j.OwnerID == row.ID {
-					v.owners = append(v.owners, j.ID)
-				}
-			}
 		}
 	}
 	return v, nil
+}
+
+// ownAgents adds to v the agents of person in a workspace that they are not admin of, with their jobs.
+func (s *Server) ownAgents(ctx context.Context, v *personView, person, wsID string) error {
+	rows, err := s.ws.ListJobs(ctx, wsID)
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		if row.Kind != "agent" {
+			continue
+		}
+		visible, err := s.agentVisible(ctx, person, wsID, row.ID)
+		if err != nil {
+			return err
+		}
+		if !visible {
+			continue
+		}
+		v.agents = append(v.agents, row.ID)
+		v.owners = append(v.owners, row.ID)
+		for _, j := range rows {
+			if j.OwnerID == row.ID {
+				v.owners = append(v.owners, j.ID)
+			}
+		}
+	}
+	return nil
 }
 
 // agent reports whether the view holds the agent. A nil view holds all.

@@ -570,6 +570,19 @@ func TestAgentVisible(t *testing.T) {
 	}
 }
 
+// TestRunThreadUse: a run cannot name a thread outside its audience.
+func TestRunThreadUse(t *testing.T) {
+	a := newAudienceFixture(t)
+	for conv, want := range map[string]int{a.fritzConv: http.StatusNotFound, a.larcoGrp: http.StatusOK} {
+		code, m := doScoped(t, http.MethodPost, a.e.base+"/v1/runs", a.larco, map[string]any{
+			"workspace": a.ws, "job": "asker/digest", "conversation_id": conv, "dry_run": true,
+		})
+		if code != want {
+			t.Errorf("thread %s: %d %v, want %d", conv, code, m, want)
+		}
+	}
+}
+
 func startViewRig(t *testing.T) *viewRig {
 	t.Helper()
 	r := &viewRig{}
@@ -605,17 +618,4 @@ func names(page map[string]any, list, field string) []string {
 	}
 	slices.Sort(out)
 	return out
-}
-
-// TestRunThreadUse: a run cannot name a thread outside its audience.
-func TestRunThreadUse(t *testing.T) {
-	a := newAudienceFixture(t)
-	for conv, want := range map[string]int{a.fritzConv: http.StatusNotFound, a.larcoGrp: http.StatusOK} {
-		code, m := doScoped(t, http.MethodPost, a.e.base+"/v1/runs", a.larco, map[string]any{
-			"workspace": a.ws, "job": "asker/digest", "conversation_id": conv, "dry_run": true,
-		})
-		if code != want {
-			t.Errorf("thread %s: %d %v, want %d", conv, code, m, want)
-		}
-	}
 }
