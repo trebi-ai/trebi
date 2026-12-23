@@ -786,6 +786,8 @@ func TestAppToolCommand(t *testing.T) {
 	client := &APIClient{base: s.URL, httpClient: s.Client()}
 	exit := captureExit(t) // the code of the tool is the code of the command; the capture keeps the test alive
 	t.Setenv("TREBI_APP_TOOL_TEST", "from-the-cli")
+	t.Setenv("SHOP_TOKEN", "a secret of the run")
+	t.Setenv("TREBI_RUN_TOKEN", "rt_test")
 	var argv, envOfTool []string
 	run := func(_ context.Context, gotArgv, gotEnv []string, out io.Writer) (int, error) {
 		argv, envOfTool = gotArgv, gotEnv
@@ -800,7 +802,7 @@ func TestAppToolCommand(t *testing.T) {
 	if want := "/fake/bin/uv|run|--frozen|--project|/apps/art_1/v1|list|--json|a chair"; strings.Join(argv, "|") != want {
 		t.Fatalf("the argv of the tool: %v, want %s", argv, want)
 	}
-	// The tool sees the env of the command, with the values of the launch over it.
+	// The tool sees the base env and the PATH of the command with the launch over them, and no other variable.
 	seen := map[string]bool{}
 	for _, kv := range envOfTool {
 		k, v, _ := strings.Cut(kv, "=")
@@ -819,6 +821,11 @@ func TestAppToolCommand(t *testing.T) {
 	for _, k := range []string{"HOME", "PATH"} {
 		if !seen[k] {
 			t.Errorf("the env of the tool has no %s", k)
+		}
+	}
+	for _, k := range []string{"SHOP_TOKEN", "TREBI_RUN_TOKEN"} {
+		if seen[k] {
+			t.Errorf("the env of the tool holds %s of the caller", k)
 		}
 	}
 	if out != "chair 1\n{\"activity\": \"Added a chair\"}\n{\"activity\": \"Added a table\"}\nplain {\"activity\": \"x\"}\nlast line with no end" {

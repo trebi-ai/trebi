@@ -247,6 +247,16 @@ func TestToolLaunch(t *testing.T) {
 	if len(used) != 1 || used[shopKey] != "shop-secret-value" {
 		t.Fatalf("the used secrets: %v", used)
 	}
+	// The env of the launch replaces a variable of the base, and no other variable of the caller stays.
+	got := l.Environ([]string{"HOME=/caller", "PATH=/bin", "TMPDIR=/caller", "SHOP_TOKEN=secret"})
+	for _, want := range []string{"HOME=/caller", "PATH=/bin", "TMPDIR=" + l.Env["TMPDIR"]} {
+		if !slices.Contains(got, want) {
+			t.Errorf("Environ has no %s: %v", want, got)
+		}
+	}
+	if slices.Contains(got, "TMPDIR=/caller") || slices.Contains(got, "SHOP_TOKEN=secret") {
+		t.Errorf("Environ keeps a variable of the caller: %v", got)
+	}
 	if g, ok := r.tokens.Resolve(l.Env["TREBI_APP_TOKEN"]); !ok || g.ArtifactID != id || g.N != 1 {
 		t.Fatalf("the token opens %+v %v", g, ok)
 	}

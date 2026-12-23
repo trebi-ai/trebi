@@ -310,7 +310,7 @@ trebi app tool designs add "Wing chair"
 trebi --workspace reports app tool designs add "Wing chair"
 ```
 
-`tool` runs one tool of the app. The tool gets the data folder of the app, its secrets, and its access. It runs in the folder of the command. A tool has no sandbox: it has the access of the user of the machine. Its output is the output of the command, and its exit code is the exit code of the command. Trebi records the run in the activity of the app, and a tool can add a note there: a line of its output that is a JSON object with an `activity` field, for example `{"activity": "Added the Wing chair"}`.
+`tool` runs one tool of the app. The tool gets the data folder of the app, its secrets, and its access. It gets no other variable of the caller: only the user, the locale, the proxies, `PATH`, and the variables of the app. It runs in the folder of the command. A tool has no sandbox: it has the access of the user of the machine. Its output is the output of the command, and its exit code is the exit code of the command. Trebi records the run in the activity of the app, and a tool can add a note there: a line of its output that is a JSON object with an `activity` field, for example `{"activity": "Added the Wing chair"}`.
 
 Each argument after the tool goes to the tool as it is, `--json` included. Thus give the flags of Trebi before `app`, as in the last example. `<app>` is the id of the artifact, or its name with the workspace.
 
