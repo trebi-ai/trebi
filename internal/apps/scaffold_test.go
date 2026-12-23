@@ -447,23 +447,23 @@ func TestScaffoldRefuses(t *testing.T) {
 	})
 }
 
-// TestScaffoldDenoFiles proves the files of a new Deno app, with a tool and with a service.
-func TestScaffoldDenoFiles(t *testing.T) {
+// TestScaffoldBunFiles proves the files of a new Bun app, with a tool and with a service.
+func TestScaffoldBunFiles(t *testing.T) {
 	for _, service := range []bool{false, true} {
 		t.Run(map[bool]string{false: "tool", true: "service"}[service], func(t *testing.T) {
 			want := []string{
-				"deno.json", "deno.lock", "skill/SKILL.md", "src/cli.ts",
+				"package.json", "skill/SKILL.md", "src/cli.ts",
 				"tests/cli_test.ts", "tests/fixture.ts",
-				"trebi-app/database.ts", "trebi-app/deno.json", "trebi-app/logs.ts", "trebi-app/mod.ts", "trebi-app/notify.ts",
-				"trebi-app/operations.ts", "trebi-app/records.ts",
+				"trebi-app/database.ts", "trebi-app/logs.ts", "trebi-app/mod.ts", "trebi-app/notify.ts",
+				"trebi-app/operations.ts", "trebi-app/package.json", "trebi-app/records.ts",
 				"trebi-app/server.ts", "trebi-app/settings.ts", "trebi-app/viewer.ts",
-				"trebi.json", "web/icon.svg", "web/index.html",
+				"trebi.json", "tsconfig.json", "web/icon.svg", "web/index.html",
 			}
 			if service {
 				want = append(want, "api.json", "src/api.ts", "src/server.ts", "tests/api_test.ts", "web/src/main.ts")
-				slices.Sort(want)
 			}
-			_, _, paths := denoScaffold(t, service)
+			slices.Sort(want)
+			_, _, paths := bunScaffold(t, service)
 			if !slices.Equal(paths, want) {
 				t.Fatalf("the paths of the scaffold:\n got %v\nwant %v", paths, want)
 			}
@@ -471,21 +471,21 @@ func TestScaffoldDenoFiles(t *testing.T) {
 	}
 }
 
-// TestScaffoldDenoManifest proves that the bundle of a new Deno app passes the rules of a save.
-func TestScaffoldDenoManifest(t *testing.T) {
+// TestScaffoldBunManifest proves that the bundle of a new Bun app passes the rules of a save.
+func TestScaffoldBunManifest(t *testing.T) {
 	for _, service := range []bool{false, true} {
 		t.Run(map[bool]string{false: "tool", true: "service"}[service], func(t *testing.T) {
-			dir, _, _ := denoScaffold(t, service)
+			dir, _, _ := bunScaffold(t, service)
 			m := scaffoldManifest(t, dir)
-			if m.Runtime.Deno == nil || len(m.Tools) != 1 || m.Tools[0].Script != "src/cli.ts" || (m.Service != nil) != service ||
+			if m.Runtime.Bun == nil || len(m.Tools) != 1 || m.Tools[0].Script != "src/cli.ts" || (m.Service != nil) != service ||
 				(service && m.Service.Script != "src/server.ts") {
 				t.Fatalf("the app description: %+v", m)
 			}
 			if errs := m.CheckBundle(os.DirFS(dir)); len(errs) > 0 {
 				t.Fatalf("the check of the bundle: %v", errs)
 			}
-			if lines := m.denoBundleLines(os.DirFS(dir)); len(lines) > 0 {
-				t.Fatalf("the Deno rules: %v", lines)
+			if lines := m.bunBundleLines(os.DirFS(dir)); len(lines) > 0 {
+				t.Fatalf("the Bun rules: %v", lines)
 			}
 			if r := NewChecker(Toolchains{}, nil, CheckOptions{}).bundleStep(os.DirFS(dir), "designs", m); r.Status != CheckPass || r.Output != "" {
 				t.Fatalf("the bundle step: %+v", r)
@@ -494,25 +494,25 @@ func TestScaffoldDenoManifest(t *testing.T) {
 	}
 }
 
-// TestScaffoldDenoLockCommands proves that Deno formats the files and installs the packages, then builds the page of a service.
-func TestScaffoldDenoLockCommands(t *testing.T) {
+// TestScaffoldBunLockCommands proves that Bun installs the packages, builds the page of a service, then formats the files.
+func TestScaffoldBunLockCommands(t *testing.T) {
 	for _, service := range []bool{false, true} {
 		t.Run(map[bool]string{false: "tool", true: "service"}[service], func(t *testing.T) {
-			dir, f, _ := denoScaffold(t, service)
+			dir, f, _ := bunScaffold(t, service)
 			var got []string
 			for _, args := range f.all(t) {
 				verb, _, _ := strings.Cut(args, " ")
 				got = append(got, verb)
 			}
-			want := []string{"bundle", "fmt", "install"} // the first bundle warms Deno
+			want := []string{"install", "fmt"}
 			if service {
-				want = append(want, "bundle")
+				want = []string{"install", "build", "fmt"}
 			}
 			if !slices.Equal(got, want) {
-				t.Fatalf("the calls of Deno: %v", f.all(t))
+				t.Fatalf("the calls of Bun: %v", f.all(t))
 			}
-			if call := f.calls(t, "install")[0]; call.dir != realPath(t, dir) || strings.Contains(call.args, "--frozen") {
-				t.Fatalf("deno install: %+v", call)
+			if call := f.calls(t, "install")[0]; call.dir != realPath(t, dir) || strings.Contains(call.args, "--frozen-lockfile") {
+				t.Fatalf("bun install: %+v", call)
 			}
 			if service && fileOf(t, filepath.Join(dir, "web", "app.js")) != "built\n" {
 				t.Fatal("the scaffold did not build the page")
@@ -521,16 +521,16 @@ func TestScaffoldDenoLockCommands(t *testing.T) {
 	}
 }
 
-// TestScaffoldNoDenoWritesNothing proves that a machine with no Deno gets no file.
-func TestScaffoldNoDenoWritesNothing(t *testing.T) {
-	gone := &fakeDeno{}
+// TestScaffoldNoBunWritesNothing proves that a machine with no Bun gets no file.
+func TestScaffoldNoBunWritesNothing(t *testing.T) {
+	gone := &fakeBun{}
 	gone.gone.Store(true)
-	for _, tc := range []Toolchains{{}, {Deno: NewDeno(gone, t.TempDir())}} {
+	for _, tc := range []Toolchains{{}, {Bun: NewBun(gone, t.TempDir())}} {
 		dir := t.TempDir()
 		o := scaffoldOpts(true)
 		o.Runtime = ""
-		if _, err := NewScaffold(tc).Write(t.Context(), dir, o); !errors.Is(err, artifacts.ErrNoDeno) {
-			t.Errorf("a machine with no Deno: %v, want ErrNoDeno", err)
+		if _, err := NewScaffold(tc).Write(t.Context(), dir, o); !errors.Is(err, artifacts.ErrNoBun) {
+			t.Errorf("a machine with no Bun: %v, want ErrNoBun", err)
 		}
 		if got := folderNames(t, dir); len(got) != 0 {
 			t.Errorf("the folder holds %v", got)
@@ -549,12 +549,12 @@ func TestScaffoldRuntimeCheck(t *testing.T) {
 		{"shop", ScaffoldCode, "", ""},
 		{"shop", ScaffoldCode, "go", "runtime"},
 		{"class", ScaffoldCode, "", ""},
-		{"class", ScaffoldCode, RuntimeDeno, ""},
+		{"class", ScaffoldCode, RuntimeBun, ""},
 		{"class", ScaffoldCode, RuntimeUV, "name"},
-		{"trebi-app", ScaffoldService, RuntimeDeno, ""},
+		{"trebi-app", ScaffoldService, RuntimeBun, ""},
 		{"trebi-app", ScaffoldService, RuntimeUV, "name"},
 		{"class", "", "", ""},
-		{"shop", "", RuntimeDeno, "runtime"},
+		{"shop", "", RuntimeBun, "runtime"},
 		{"shop", "page", "", "level"},
 	} {
 		err := ScaffoldOpts{Name: tc.name, Title: "Shop", Level: tc.level, Runtime: tc.runtime}.Check()
@@ -658,10 +658,10 @@ func TestScaffoldCodeLevelHasRecords(t *testing.T) {
 		return scaffoldManifest(t, dir).Records.Hash()
 	}()
 	for _, level := range []ScaffoldLevel{ScaffoldCode, ScaffoldService} {
-		for _, runtime := range []RuntimeKind{RuntimeDeno, RuntimeUV} {
+		for _, runtime := range []RuntimeKind{RuntimeBun, RuntimeUV} {
 			o := ScaffoldOpts{Name: "designs", Title: "Designs", Level: level, Runtime: runtime}
 			dir := filepath.Join(t.TempDir(), "designs")
-			tc := Toolchains{UV: scaffoldUV(newFakeUV(t)), Deno: NewDeno(newFakeDeno(t), t.TempDir())}
+			tc := Toolchains{UV: scaffoldUV(newFakeUV(t)), Bun: NewBun(newFakeBun(t), t.TempDir())}
 			if _, err := NewScaffold(tc).Write(t.Context(), dir, o); err != nil {
 				t.Fatal(err)
 			}
@@ -672,14 +672,14 @@ func TestScaffoldCodeLevelHasRecords(t *testing.T) {
 	}
 }
 
-// denoScaffold writes the Deno app designs with a fake Deno. It gives the folder, the fake, and the paths of the files.
-func denoScaffold(t *testing.T, service bool) (string, *fakeDeno, []string) {
+// bunScaffold writes the Bun app designs with a fake Bun. It gives the folder, the fake, and the paths of the files.
+func bunScaffold(t *testing.T, service bool) (string, *fakeBun, []string) {
 	t.Helper()
-	f := newFakeDeno(t)
+	f := newFakeBun(t)
 	o := scaffoldOpts(service)
 	o.Runtime = ""
 	dir := filepath.Join(t.TempDir(), o.Name)
-	paths, err := NewScaffold(Toolchains{Deno: NewDeno(f, t.TempDir())}).Write(t.Context(), dir, o)
+	paths, err := NewScaffold(Toolchains{Bun: NewBun(f, t.TempDir())}).Write(t.Context(), dir, o)
 	if err != nil {
 		t.Fatalf("the scaffold: %v", err)
 	}

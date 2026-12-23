@@ -1,6 +1,9 @@
 import { deepStrictEqual as equal, throws } from "node:assert";
+import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
-import { openRecords, RecordsError } from "../deno/mod.ts";
+import { test } from "node:test";
+import { openRecords, RecordsError } from "../bun/mod.ts";
 
 const fixtures = new URL(
   "../../records/testdata/conformance/",
@@ -18,7 +21,7 @@ type Spec = Record<
 
 /** Makes the file that the daemon makes: the description and the tables. */
 function prepare(spec: Spec): { path: string; db: DatabaseSync } {
-  const path = Deno.makeTempDirSync() + "/app.db";
+  const path = mkdtempSync(tmpdir() + "/records-") + "/app.db";
   const db = new DatabaseSync(path);
   db.exec(
     "CREATE TABLE _trebi_schema (id INTEGER PRIMARY KEY, spec_json TEXT)",
@@ -49,10 +52,10 @@ const fault = (code: string, details?: unknown) => (e: unknown) => {
   return true;
 };
 
-Deno.test("Records takes and refuses the values of the daemon", () => {
-  for (const entry of Deno.readDirSync(fixtures)) {
+test("Records takes and refuses the values of the daemon", () => {
+  for (const entry of readdirSync(fixtures)) {
     const { field, cases } = JSON.parse(
-      Deno.readTextFileSync(new URL(entry.name, fixtures)),
+      readFileSync(new URL(entry, fixtures), "utf8"),
     );
     const { path, db } = prepare({
       car: { fields: { name: { type: "text" } } },
@@ -61,7 +64,7 @@ Deno.test("Records takes and refuses the values of the daemon", () => {
     db.exec("INSERT INTO car (id, revision) VALUES ('rec_01jfx3a', 1)");
     const records = openRecords(path);
     for (const c of cases) {
-      const where = `${entry.name} ${c.name}`;
+      const where = `${entry} ${c.name}`;
       if (c.error) {
         throws(
           () => records.add("x", { f: c.in }),
@@ -85,7 +88,7 @@ Deno.test("Records takes and refuses the values of the daemon", () => {
   }
 });
 
-Deno.test("Records writes, lists, and removes", () => {
+test("Records writes, lists, and removes", () => {
   const { path, db } = prepare({
     car: {
       title: "name",
@@ -168,7 +171,7 @@ Deno.test("Records writes, lists, and removes", () => {
   db.close();
 });
 
-Deno.test("Records sets an owner and checks the names", () => {
+test("Records sets an owner and checks the names", () => {
   const fields = { name: { type: "text" }, driver: { type: "person" } };
   const { path, db } = prepare({ trip: { scope: "each_person", fields } });
   const records = openRecords(path);

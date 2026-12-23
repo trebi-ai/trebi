@@ -1,4 +1,4 @@
-import { AppServer, JsonLog, Settings } from "../deno/mod.ts";
+import { AppServer, JsonLog, Settings } from "../bun/mod.ts";
 
 const settings = Settings.fromEnv();
 const log = new JsonLog();

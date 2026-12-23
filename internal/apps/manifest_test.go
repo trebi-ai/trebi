@@ -3,7 +3,6 @@ package apps
 import (
 	"encoding/json"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -472,18 +471,9 @@ func fieldNames(errs []core.FieldError) []string {
 
 func TestParseManifestRuntime(t *testing.T) {
 	t.Parallel()
-	denoRuntime := map[string]any{"deno": map[string]any{}}
 	bun := func(script string) func(map[string]any) {
 		return func(m map[string]any) {
 			m["runtime"] = map[string]any{"bun": map[string]any{}}
-			delete(m, "tools")
-			m["service"] = map[string]any{"script": script}
-		}
-	}
-	// deno is the Designs app on Deno with a service of script.
-	deno := func(script string) func(map[string]any) {
-		return func(m map[string]any) {
-			m["runtime"] = denoRuntime
 			delete(m, "tools")
 			m["service"] = map[string]any{"script": script}
 		}
@@ -494,21 +484,14 @@ func TestParseManifestRuntime(t *testing.T) {
 	}{
 		{"uv only", "", func(map[string]any) {}},
 		{"a uv script name", "", func(m map[string]any) { m["service"] = map[string]any{"script": "shop-serve"} }},
-		{"deno only", "", deno("src/server.ts")},
-		{"both", "manifest.runtime", func(m map[string]any) { m["runtime"].(map[string]any)["deno"] = map[string]any{}; delete(m, "tools") }},
+		{"both", "manifest.runtime", func(m map[string]any) { m["runtime"].(map[string]any)["bun"] = map[string]any{}; delete(m, "tools") }},
 		{"none with a tool", "manifest.runtime", func(m map[string]any) { delete(m, "runtime") }},
 		{"none on a page", "", func(m map[string]any) { delete(m, "runtime"); delete(m, "tools") }},
-		{"a name", "manifest.service.script", deno("server")},
-		{"a path that leaves", "manifest.service.script", deno("src/../x.ts")},
-		{"a module of the page", "manifest.service.script", deno("web/x.ts")},
-		{"JavaScript", "manifest.service.script", deno("src/x.js")},
-		{"a deno version", "manifest", func(m map[string]any) { m["runtime"] = map[string]any{"deno": map[string]any{"version": "2.9.9"}} }},
-		{"a secret of Deno", "manifest.secrets[0]", withSecrets("DENO_DIR")},
+		{"a name", "manifest.service.script", bun("server")},
+		{"a path that leaves", "manifest.service.script", bun("src/../x.ts")},
+		{"JavaScript", "manifest.service.script", bun("src/x.js")},
+		{"a bun version", "manifest", func(m map[string]any) { m["runtime"] = map[string]any{"bun": map[string]any{"version": "1.5.0"}} }},
 		{"bun only", "", bun("src/server.ts")},
-		{"bun and deno", "manifest.runtime", func(m map[string]any) {
-			m["runtime"] = map[string]any{"bun": map[string]any{}, "deno": map[string]any{}}
-			delete(m, "tools")
-		}},
 		{"a module of the page of Bun", "manifest.service.script", bun("web/x.ts")},
 		{"a secret of Bun", "manifest.secrets[0]", withSecrets("BUN_OPTIONS")},
 		{"a secret of Node", "manifest.secrets[0]", withSecrets("NODE_OPTIONS")},
@@ -517,20 +500,6 @@ func TestParseManifestRuntime(t *testing.T) {
 		_, errs := ParseManifest([]byte(withManifest(t, designsManifest, tc.change)))
 		if tc.field == "" && len(errs) > 0 || tc.field != "" && (len(errs) != 1 || errs[0].Field != tc.field) {
 			t.Errorf("%s: %v, want %q", tc.name, errs, tc.field)
-		}
-	}
-}
-
-func TestCheckBundleDeno(t *testing.T) {
-	t.Parallel()
-	m := Manifest{Runtime: Runtime{Deno: &DenoRuntime{}}, Service: &ServiceSpec{Script: "src/server.ts"}}
-	all := fstest.MapFS{"deno.json": {Data: []byte("{}")}, "deno.lock": {Data: []byte("{}")}, "src/server.ts": {}, "api.json": {Data: []byte(emptyAPI)}}
-	if errs := m.CheckBundle(all); len(errs) > 0 {
-		t.Fatalf("a whole bundle: %v", errs)
-	}
-	for p := range all {
-		if errs := m.CheckBundle(without(maps.Clone(all), p)); len(errs) != 1 || errs[0].Field != p {
-			t.Errorf("no %s: %v", p, errs)
 		}
 	}
 }

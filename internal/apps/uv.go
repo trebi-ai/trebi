@@ -105,12 +105,12 @@ func (u *UV) Install(ctx context.Context, dir string, m Manifest) ([]byte, error
 }
 
 // ServeArgs runs the service of a. uv has no sandbox.
-func (u *UV) ServeArgs(_ string, a App, _ Grant) []string {
+func (u *UV) ServeArgs(_ string, a App) []string {
 	return []string{"run", "--frozen", a.Manifest.Service.Script}
 }
 
 // ToolArgs runs the tool t from any folder.
-func (u *UV) ToolArgs(dir string, _ App, t Tool, _ Grant) []string {
+func (u *UV) ToolArgs(dir string, _ App, t Tool) []string {
 	return []string{"run", "--frozen", "--project", dir, t.Script}
 }
 

@@ -10,7 +10,6 @@ const requests = new AsyncLocalStorage<{ trace: string; detail: boolean }>();
 export class JsonLog {
   constructor(
     private readonly out: { write(line: string): void } = {
-      // deno-lint-ignore no-console
       write: (line) => console.log(line),
     },
   ) {}

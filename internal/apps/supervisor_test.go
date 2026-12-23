@@ -1592,53 +1592,42 @@ func shopFiles() map[string]string {
 	}
 }
 
-// TestSupervisorStartsDeno proves that a Deno service starts with the flags of ServeArgs and the DENO_DIR of Trebi.
-func TestSupervisorStartsDeno(t *testing.T) {
-	r, f, id := newDenoRig(t)
+// TestSupervisorStartsBun proves that a Bun service starts with the flags of ServeArgs and the cache of Trebi.
+func TestSupervisorStartsBun(t *testing.T) {
+	r, f, id := newBunRig(t)
 	_, release := r.acquire(t, id)
 	defer release()
-	st := r.waitReady(t, id, 1)
+	r.waitReady(t, id, 1)
 	a, err := r.apps.Get(r.ctx, id)
 	if err != nil {
 		t.Fatal(err)
 	}
 	dir := home.AppVersionDir(id, 1)
-	want := r.sup.tc.Deno.ServeArgs(dir, a, r.sup.grant(a, dir, EnvOpts{Port: st.Port, Token: "any"}))
+	want := r.sup.tc.Bun.ServeArgs(dir, a)
 	calls := f.calls(t, "run")
-	if len(calls) != 1 || calls[0].args != strings.Join(want, " ") || calls[0].denoDir != home.DenoDir() {
+	if len(calls) != 1 || calls[0].args != strings.Join(want, " ") || calls[0].cacheDir != filepath.Join(home.BunDir(), "cache") {
 		t.Fatalf("the start of the service: %+v, want %q", calls, want)
 	}
 }
 
-// TestSupervisorNoDeno proves that a start with no Deno or no Bun crashes with its reason and downloads nothing.
-func TestSupervisorNoDeno(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		rig    func(*testing.T) (*supRig, *fakeDeno, string)
-		reason Reason
-	}{
-		{"no Deno", newDenoRig, ReasonNoDeno},
-		{"no Bun", newBunRig, ReasonNoBun},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r, f, id := tc.rig(t)
-			f.gone.Store(true)
-			if _, _, err := r.sup.Acquire(r.ctx, id); err == nil {
-				t.Fatal("the service started with no runtime")
-			}
-			if st := r.waitState(t, id, StateCrashed); st.Reason != tc.reason {
-				t.Fatalf("the state: %+v", st)
-			}
-			if n := f.downloads.Load(); n != 0 || len(f.calls(t, "run")) != 0 {
-				t.Fatalf("a start with no runtime asked for %d downloads", n)
-			}
-		})
+// TestSupervisorNoBun proves that a start with no Bun crashes with its reason and downloads nothing.
+func TestSupervisorNoBun(t *testing.T) {
+	r, f, id := newBunRig(t)
+	f.gone.Store(true)
+	if _, _, err := r.sup.Acquire(r.ctx, id); err == nil {
+		t.Fatal("the service started with no runtime")
+	}
+	if st := r.waitState(t, id, StateCrashed); st.Reason != ReasonNoBun {
+		t.Fatalf("the state: %+v", st)
+	}
+	if n := f.downloads.Load(); n != 0 || len(f.calls(t, "run")) != 0 {
+		t.Fatalf("a start with no runtime asked for %d downloads", n)
 	}
 }
 
-// TestProbeDenoCheckMode proves that the health step of a Deno service gets no address of Trebi.
-func TestProbeDenoCheckMode(t *testing.T) {
-	r, f, id := newDenoRig(t)
+// TestProbeBunCheckMode proves that the health step of a Bun service gets no address of Trebi.
+func TestProbeBunCheckMode(t *testing.T) {
+	r, f, id := newBunRig(t)
 	a, err := r.apps.Get(r.ctx, id)
 	if err != nil {
 		t.Fatal(err)
@@ -1791,47 +1780,27 @@ func TestHaltKeepsStoppedUntilReload(t *testing.T) {
 	r.waitReady(t, id, 1)
 }
 
-// shopDenoFiles is the shop app with its service on Deno.
-func shopDenoFiles(t *testing.T) map[string]string {
+// shopBunFiles is the shop app with its service on Bun.
+func shopBunFiles(t *testing.T) map[string]string {
 	t.Helper()
 	files := withoutFile(withoutFile(shopFiles(), "pyproject.toml"), "uv.lock")
 	files["trebi.json"] = withManifest(t, shopManifest, func(m map[string]any) {
-		m["runtime"] = map[string]any{"deno": map[string]any{}}
+		m["runtime"] = map[string]any{"bun": map[string]any{}}
 		m["service"].(map[string]any)["script"] = "src/server.ts"
 	})
-	files["deno.json"], files["deno.lock"], files["src/server.ts"] = "{}\n", `{"version":"5"}`, "export {};\n"
+	files["package.json"], files["bun.lock"], files["src/server.ts"] = "{}\n", `{"packages":{}}`, "export {};\n"
 	return files
 }
 
-// newDenoRig is a rig whose supervisor and app service run the fake Deno, with the shop app on Deno saved.
-func newDenoRig(t *testing.T) (*supRig, *fakeDeno, string) {
-	t.Helper()
-	r := newSupRig(t, testSupOptions(), true)
-	f := newFakeDeno(t)
-	f.serve(t)
-	d := NewDeno(f, home.DenoDir())
-	r.apps.tc.Deno, r.sup.tc.Deno = d, d
-	v, err := saveApp(r.appServices, "ws1", "run-1", shopName, shopDenoFiles(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return r, f, v.ArtifactID
-}
-
-// newBunRig is newDenoRig on Bun.
-func newBunRig(t *testing.T) (*supRig, *fakeDeno, string) {
+// newBunRig is a rig whose supervisor and app service run the fake Bun, with the shop app on Bun saved.
+func newBunRig(t *testing.T) (*supRig, *fakeBun, string) {
 	t.Helper()
 	r := newSupRig(t, testSupOptions(), true)
 	f := newFakeBun(t)
 	f.serve(t)
 	b := NewBun(f, home.BunDir())
 	r.apps.tc.Bun, r.sup.tc.Bun = b, b
-	files := shopDenoFiles(t)
-	delete(files, "deno.json")
-	delete(files, "deno.lock")
-	files["package.json"], files["bun.lock"] = "{}\n", `{"packages":{}}`
-	files["trebi.json"] = strings.Replace(files["trebi.json"], `"deno"`, `"bun"`, 1)
-	v, err := saveApp(r.appServices, "ws1", "run-1", shopName, files)
+	v, err := saveApp(r.appServices, "ws1", "run-1", shopName, shopBunFiles(t))
 	if err != nil {
 		t.Fatal(err)
 	}

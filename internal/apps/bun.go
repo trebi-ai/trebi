@@ -44,6 +44,9 @@ var bunPin = atb.Exact{ //nolint:gochecknoglobals // pinned release facts
 
 // The files of a Bun app that Trebi reads.
 const (
+	pageSource  = "web/src/main.ts"
+	pageBuilt   = "web/app.js"
+	testFiles   = "tests/*_test.ts"
 	bunConfig   = "package.json"
 	bunLockFile = "bun.lock"
 	bunLintFile = "lint.json"
@@ -52,11 +55,18 @@ const (
 	bunPackageEntry = bunPackage + "@workspace:" + runtimeFolder
 )
 
+// bunReferenceRE finds a reference directive to the Bun types, by name or by path.
+var bunReferenceRE = regexp.MustCompile(`(?m)^\s*///\s*<reference\s+(types\s*=\s*["']bun|path\s*=\s*["'][^"']*\bbun\b)`)
+
 //go:embed bun_lint.json
 var bunLint []byte
 
 // bunRangeRE admits a version or a range of the npm registry, and no tag, path, or address.
 var bunRangeRE = regexp.MustCompile(`^(\s*(\|\||-|[<>=^~]*\s*v?(\d+|[xX*])(\.(\d+|[xX*])){0,2}(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?))+\s*$`)
+
+type exactTools interface {
+	Exact(ctx context.Context, e atb.Exact, install bool) (string, error)
+}
 
 // Bun is the pinned Bun of Trebi. All apps share the caches of its folder.
 type Bun struct {
@@ -125,15 +135,25 @@ func (b *Bun) Ready(ctx context.Context, install bool) error {
 // install script. It returns the combined output, at most 64 KiB. Errors:
 // artifacts.ErrNoBun, the exit error of Bun, and the end of ctx.
 func (b *Bun) Install(ctx context.Context, dir string, _ Manifest) ([]byte, error) {
-	c, err := b.Command(dir, protocol.BaseEnv(os.Environ()), bunInstallArgs()...)
-	if err != nil {
-		return nil, err
-	}
-	out, err := c.Run(ctx, syncOutput)
-	if err != nil && ctx.Err() != nil {
-		err = errors.Join(err, ctx.Err())
-	}
-	return out, err
+	return b.run(ctx, dir, append(bunInstallArgs(), "--frozen-lockfile")...)
+}
+
+// Relock is Install that writes the lock file. It returns the output and the
+// errors as Install does.
+func (b *Bun) Relock(ctx context.Context, dir string) ([]byte, error) {
+	return b.run(ctx, dir, bunInstallArgs()...)
+}
+
+// Format formats the files of the app in dir. It returns the output and the
+// errors as Install does.
+func (b *Bun) Format(ctx context.Context, dir string) ([]byte, error) {
+	return b.run(ctx, dir, bunFormatArgs()...)
+}
+
+// BuildPage writes the built page of the app in dir. It returns the output and
+// the errors as Install does.
+func (b *Bun) BuildPage(ctx context.Context, dir string) ([]byte, error) {
+	return b.run(ctx, dir, append(bunBuildArgs(), "--outfile="+pageBuilt)...)
 }
 
 // Command is a command of the installed Bun in dir. It installs nothing.
@@ -146,17 +166,29 @@ func (b *Bun) Command(dir string, env []string, args ...string) (procgroup.Comma
 	return procgroup.Command{Args: append([]string{bin}, args...), Dir: dir, Env: b.Env(env)}, nil
 }
 
-// ServeArgs runs the service of a. Bun has no sandbox, so the grant adds no flag.
-func (b *Bun) ServeArgs(dir string, a App, _ Grant) []string {
+// ServeArgs runs the service of a. Bun has no sandbox.
+func (b *Bun) ServeArgs(dir string, a App) []string {
 	return bunRunArgs(dir, a.Manifest.Service.Script)
 }
 
 // ToolArgs runs the tool t.
-func (b *Bun) ToolArgs(dir string, _ App, t Tool, _ Grant) []string {
+func (b *Bun) ToolArgs(dir string, _ App, t Tool) []string {
 	return bunRunArgs(dir, t.Script)
 }
 
 func (b *Bun) Label(Manifest) string { return "bun " + BunVersion }
+
+func (b *Bun) run(ctx context.Context, dir string, args ...string) ([]byte, error) {
+	c, err := b.Command(dir, protocol.BaseEnv(os.Environ()), args...)
+	if err != nil {
+		return nil, err
+	}
+	out, err := c.Run(ctx, syncOutput)
+	if err != nil && ctx.Err() != nil {
+		err = errors.Join(err, ctx.Err())
+	}
+	return out, err
+}
 
 // checkPlan is the plan of a check of a Bun app. Trebi names each file and each option, so no config of the app changes a step.
 func (b *Bun) checkPlan(fsys fs.FS, _ string, m Manifest) []checkCommand {
@@ -164,14 +196,14 @@ func (b *Bun) checkPlan(fsys fs.FS, _ string, m Manifest) []checkCommand {
 		"--noEmit", "--strict", "--noUncheckedIndexedAccess", "--types", "node", "--lib", "esnext,dom,dom.iterable,dom.asynciterable"}
 	plan := []checkCommand{
 		{step: StepBundle},
-		{step: StepLock, args: bunInstallArgs()},
+		{step: StepLock, args: append(bunInstallArgs(), "--frozen-lockfile")},
 		{step: StepFormat, args: append(bunFormatArgs(), "--check")},
 		{step: StepLint, args: bunLintArgs()},
 		{step: StepTypes, args: append(types, bunSources(fsys)...)},
 		{step: StepTests, args: append(append([]string{"test"}, bunQuiet()...), "--no-install", "--no-macros", "./tests")},
 	}
-	if _, err := fs.Stat(fsys, denoPage); err == nil {
-		plan = append(plan, checkCommand{step: StepPage, args: bunBuildArgs(), compare: denoBundle, out: "--outfile="})
+	if _, err := fs.Stat(fsys, pageSource); err == nil {
+		plan = append(plan, checkCommand{step: StepPage, args: bunBuildArgs(), compare: pageBuilt})
 	}
 	if m.Service != nil {
 		plan = append(plan, checkCommand{step: StepHealth})
@@ -185,8 +217,8 @@ func (b *Bun) fixPlan(fsys fs.FS, _ string, _ Manifest) []checkCommand {
 		{step: StepFormat, args: bunFormatArgs()},
 		{step: StepLint, args: append(bunLintArgs(), "--fix")},
 	}
-	if _, err := fs.Stat(fsys, denoPage); err == nil {
-		plan = append(plan, checkCommand{step: StepPage, args: append(bunBuildArgs(), "--outfile="+denoBundle)})
+	if _, err := fs.Stat(fsys, pageSource); err == nil {
+		plan = append(plan, checkCommand{step: StepPage, args: append(bunBuildArgs(), "--outfile="+pageBuilt)})
 	}
 	return plan
 }
@@ -194,25 +226,25 @@ func (b *Bun) fixPlan(fsys fs.FS, _ string, _ Manifest) []checkCommand {
 // bunQuiet stops Bun from the read of bunfig.toml and .env of the current folder.
 func bunQuiet() []string { return []string{"--config=/dev/null", "--no-env-file"} }
 
-// bunInstallArgs installs the lock as it is.
+// bunInstallArgs installs the packages and runs no install script.
 func bunInstallArgs() []string {
-	return append(append([]string{"install"}, bunQuiet()...), "--ignore-scripts", "--no-progress", "--frozen-lockfile")
+	return append(append([]string{"install"}, bunQuiet()...), "--ignore-scripts", "--no-progress")
 }
 
 func bunFormatArgs() []string {
 	return []string{"fmt", "--no-script", "--no-config", "--no-editorconfig", "--ignore-path=/dev/null", "--print-width=100",
-		"--ignore-pattern", runtimeFolder + "/**", "--ignore-pattern", denoBundle, "--ignore-pattern", apiFile}
+		"--ignore-pattern", runtimeFolder + "/**", "--ignore-pattern", pageBuilt, "--ignore-pattern", apiFile}
 }
 
 func bunLintArgs() []string {
 	return []string{"lint", "--no-script", "--config=" + filepath.Join(home.BunDir(), bunLintFile), "--no-inline-config",
 		"--max-warnings=0", "--ignore-path=/dev/null", "--ignore-pattern", "node_modules/**",
-		"--ignore-pattern", runtimeFolder + "/**", "--ignore-pattern", denoBundle}
+		"--ignore-pattern", runtimeFolder + "/**", "--ignore-pattern", pageBuilt}
 }
 
 // bunBuildArgs builds a page. The check and the fix must give the same bytes.
 func bunBuildArgs() []string {
-	return []string{"build", "--no-macros", "--target=browser", "--minify", denoPage}
+	return []string{"build", "--no-macros", "--target=browser", "--minify", pageSource}
 }
 
 // bunRunArgs runs a script. The path is absolute, because a tool runs in the folder of its caller.
@@ -225,7 +257,7 @@ func bunRunArgs(dir, script string) []string {
 // bunSources lists each TypeScript file of the app, sorted.
 func bunSources(fsys fs.FS) []string {
 	var out []string
-	for _, root := range []string{srcFolder, "tests", path.Dir(denoPage)} {
+	for _, root := range []string{srcFolder, "tests", path.Dir(pageSource)} {
 		// A folder that is not there holds no file, and the bundle step reads the same files.
 		_ = fs.WalkDir(fsys, root, func(p string, d fs.DirEntry, err error) error {
 			if err == nil && !d.IsDir() && path.Ext(p) == ".ts" {
@@ -373,4 +405,46 @@ func readBunLock(fsys fs.FS) (bunLock, error) {
 		return lock, err
 	}
 	return lock, yaml.Unmarshal(raw, &lock)
+}
+
+// referenceLines refuses a line that brings the Bun types into app code: the
+// types step then admits the Bun global. The sum of the package protects its folder.
+func referenceLines(fsys fs.FS, _ string, _ Manifest) []string {
+	var lines []string
+	err := fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
+		switch {
+		case err != nil:
+			return err
+		case d.IsDir() && (core.Skip(p+"/") || p == runtimeFolder):
+			return fs.SkipDir
+		case d.IsDir() || core.Skip(p) || path.Ext(p) != ".ts" && path.Ext(p) != ".tsx":
+			return nil
+		}
+		raw, err := fs.ReadFile(fsys, p)
+		if err == nil && bunReferenceRE.Match(raw) {
+			lines = append(lines, p+`: remove the "/// <reference" line of the Bun types; app code does not use the Bun API`)
+		}
+		return err
+	})
+	if err != nil {
+		return append(lines, "Bun reference check: "+err.Error())
+	}
+	return lines
+}
+
+// mergeEnv returns base plus own. A variable of own replaces that of base.
+func mergeEnv(base []string, own map[string]string) []string {
+	out := make([]string, 0, len(base)+len(own))
+	for _, kv := range base {
+		k, _, ok := strings.Cut(kv, "=")
+		_, mine := own[k]
+		if !ok || mine {
+			continue
+		}
+		out = append(out, kv)
+	}
+	for _, k := range slices.Sorted(maps.Keys(own)) {
+		out = append(out, k+"="+own[k])
+	}
+	return out
 }

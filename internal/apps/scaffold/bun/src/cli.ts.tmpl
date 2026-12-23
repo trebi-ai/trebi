@@ -7,7 +7,7 @@ import { JsonLog, openRecords, type RecordItem, type Records } from "@trebi/app"
 export class ItemsCli {
   constructor(
     private readonly records: Records,
-    private readonly print: (line: string) => void = (line) => process.stdout.write(line + "\n"),
+    private readonly print: (line: string) => void = (line): void => void process.stdout.write(line + "\n"),
   ) {}
 
   run(args: string[]): void {

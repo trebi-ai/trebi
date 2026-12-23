@@ -1349,8 +1349,8 @@ func TestFindToolsMCP(t *testing.T) {
 
 func TestServiceExactNoStore(t *testing.T) {
 	s := New(nil, Options{Open: func(context.Context, atb.Options) (Bed, error) { return &fakeBed{}, nil }})
-	path, err := s.Exact(t.Context(), atb.Exact{Name: "deno", Version: "2.9.9"}, true)
-	if err != nil || path != "/fake/deno" {
+	path, err := s.Exact(t.Context(), atb.Exact{Name: "bun", Version: "1.5.0"}, true)
+	if err != nil || path != "/fake/bun" {
 		t.Fatalf("path %q, err %v", path, err)
 	}
 }

@@ -6,7 +6,7 @@
   "design": {"color": {{quote .Color}}, "icon": {{quote .Icon}}, "short_name": {{quote .ShortName}}, "theme": "auto"},
   "entry": "web/index.html",
   "icon": "web/icon.svg",
-  "runtime": { "deno": {} },
+  "runtime": { "bun": {} },
   "tools": [{ "name": {{quote .Name}}, "script": "src/cli.ts", "description": "Add and list items" }],{{if .Service}}
   "service": {
     "script": "src/server.ts",

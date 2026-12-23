@@ -786,15 +786,15 @@ func TestServiceRestoreApproval(t *testing.T) {
 	}
 }
 
-func TestViewRuntimeDeno(t *testing.T) {
+func TestViewRuntimeBun(t *testing.T) {
 	s := newAppServices(t, false, Options{})
-	s.apps.tc.Deno = NewDeno(newFakeDeno(t), home.DenoDir())
-	v, err := saveApp(s, "ws1", "run-1", shopName, shopDenoFiles(t))
+	s.apps.tc.Bun = NewBun(newFakeBun(t), home.BunDir())
+	v, err := saveApp(s, "ws1", "run-1", shopName, shopBunFiles(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	view, err := s.apps.View(context.Background(), v.ArtifactID)
-	if err != nil || view.Runtime != "deno "+DenoVersion {
+	if err != nil || view.Runtime != "bun 1.5.0" {
 		t.Fatalf("runtime %q %v", view.Runtime, err)
 	}
 }

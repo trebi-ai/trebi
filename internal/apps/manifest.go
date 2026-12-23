@@ -1,6 +1,6 @@
 // Package apps owns the apps of this machine. An app is an artifact whose
 // trebi.json is an app description (schema trebi-app/1). The package checks
-// the description, installs each version with uv, Deno, or Bun, keeps the data folder of
+// the description, installs each version with uv or Bun, keeps the data folder of
 // an app, and holds the rows of the apps table.
 package apps
 
@@ -60,15 +60,11 @@ type Manifest struct {
 	skillNamed bool
 }
 
-// Runtime is the runtime of the code of an app: one of the three.
+// Runtime is the runtime of the code of an app: one of the two.
 type Runtime struct {
-	UV   *UVRuntime   `json:"uv,omitempty"`
-	Deno *DenoRuntime `json:"deno,omitempty"`
-	Bun  *BunRuntime  `json:"bun,omitempty"`
+	UV  *UVRuntime  `json:"uv,omitempty"`
+	Bun *BunRuntime `json:"bun,omitempty"`
 }
-
-// DenoRuntime names no version: Trebi runs its pinned Deno.
-type DenoRuntime struct{}
 
 // BunRuntime names no version: Trebi runs its pinned Bun.
 type BunRuntime struct{}
@@ -79,7 +75,6 @@ type RuntimeKind string
 // The runtimes of an app.
 const (
 	RuntimeUV   RuntimeKind = "uv"
-	RuntimeDeno RuntimeKind = "deno"
 	RuntimeBun  RuntimeKind = "bun"
 )
 
@@ -89,7 +84,7 @@ type UVRuntime struct {
 }
 
 // Tool is one tool of an app that an agent runs. Script is a script of
-// pyproject.toml for uv, and a module path for Deno.
+// pyproject.toml for uv, and a module path for Bun.
 type Tool struct {
 	Name        string `json:"name"`
 	Script      string `json:"script"`
@@ -278,8 +273,6 @@ func parseManifest(data []byte, kit *DesignKit) (Manifest, []core.FieldError) {
 // RuntimeKind is the runtime that m names, or "".
 func (m Manifest) RuntimeKind() RuntimeKind {
 	switch {
-	case m.Runtime.Deno != nil:
-		return RuntimeDeno
 	case m.Runtime.Bun != nil:
 		return RuntimeBun
 	case m.Runtime.UV != nil:
@@ -310,8 +303,6 @@ func (m Manifest) CheckBundle(fsys fs.FS) []core.FieldError {
 		return m.checkFiles(fsys)
 	}
 	switch m.RuntimeKind() {
-	case RuntimeDeno:
-		return append(m.checkDenoBundle(fsys), m.checkFiles(fsys)...)
 	case RuntimeBun:
 		return append(m.checkBunBundle(fsys), m.checkFiles(fsys)...)
 	}
@@ -595,16 +586,16 @@ func (m Manifest) checkRuntime() []core.FieldError {
 		return []core.FieldError{{Field: "manifest.runtime", Message: msg}}
 	}
 	named := 0
-	for _, ok := range []bool{m.Runtime.UV != nil, m.Runtime.Deno != nil, m.Runtime.Bun != nil} {
+	for _, ok := range []bool{m.Runtime.UV != nil, m.Runtime.Bun != nil} {
 		if ok {
 			named++
 		}
 	}
 	switch python := m.python(); {
 	case named > 1:
-		return fault("name one runtime: deno, bun or uv")
+		return fault("name one runtime: bun or uv")
 	case m.RuntimeKind() == "" && m.HasCode():
-		return fault("is required for an app with a tool or a service: deno, bun or uv")
+		return fault("is required for an app with a tool or a service: bun or uv")
 	case m.RuntimeKind() != RuntimeUV:
 		return nil
 	case python == "" && m.HasCode():
@@ -681,7 +672,7 @@ func (m Manifest) checkService() []core.FieldError {
 
 // scriptFault says why script is not one of the runtime of m, or "".
 func (m Manifest) scriptFault(script string) string {
-	if kind := m.RuntimeKind(); kind != RuntimeDeno && kind != RuntimeBun {
+	if m.RuntimeKind() != RuntimeBun {
 		if scriptRE.MatchString(script) {
 			return ""
 		}
@@ -898,7 +889,7 @@ func setEnv(name string) bool {
 	case "PORT", "PATH", "HOME", "TMPDIR", "NO_COLOR", "NODE_OPTIONS":
 		return true
 	}
-	return strings.HasPrefix(name, "TREBI_") || strings.HasPrefix(name, "UV_") || strings.HasPrefix(name, "DENO_") || strings.HasPrefix(name, "BUN_")
+	return strings.HasPrefix(name, "TREBI_") || strings.HasPrefix(name, "UV_") || strings.HasPrefix(name, "BUN_")
 }
 
 // cleanPath reports whether p is a clean relative path: no slash at the

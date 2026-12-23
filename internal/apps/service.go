@@ -295,7 +295,7 @@ func designEvent(a App, revision int64) store.BusEvent {
 // staging folder too, and only its screenshots stay. With no render step, it
 // gets no folder and no check.
 // Errors: *artifacts.InvalidError, *CheckError, artifacts.ErrAppNameTaken,
-// artifacts.ErrNoUV, artifacts.ErrNoDeno.
+// artifacts.ErrNoUV, artifacts.ErrNoBun.
 func (s *Service) Stage(ctx context.Context, b artifacts.AppBundle) (artifacts.AppStage, error) {
 	m, errs := ParseManifest(b.Manifest)
 	if len(errs) > 0 {
@@ -344,7 +344,7 @@ func (s *Service) Stage(ctx context.Context, b artifacts.AppBundle) (artifacts.A
 		_ = os.RemoveAll(dir) // the stage failed; nothing keeps the folder
 		var inv *core.InvalidError
 		switch {
-		case errors.As(err, &inv), errors.Is(err, artifacts.ErrNoUV), errors.Is(err, artifacts.ErrNoDeno), errors.Is(err, artifacts.ErrNoBun):
+		case errors.As(err, &inv), errors.Is(err, artifacts.ErrNoUV), errors.Is(err, artifacts.ErrNoBun):
 			return artifacts.AppStage{}, err
 		}
 		return artifacts.AppStage{}, invalidInstall(s.failure(string(m.RuntimeKind()), out, err))

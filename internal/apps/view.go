@@ -353,7 +353,7 @@ func (s *Service) restoreCheck(ctx context.Context, row App, files []artifacts.F
 // version before stay. Errors: artifacts.ErrNotFound; *artifacts.InvalidError
 // on the field name for a bad name or the name of the app now;
 // artifacts.ErrAppNameTaken; artifacts.ErrNameTaken; *artifacts.StaleError;
-// *CheckError; artifacts.ErrNoUV; artifacts.ErrNoDeno.
+// *CheckError; artifacts.ErrNoUV; artifacts.ErrNoBun.
 func (s *Service) Rename(ctx context.Context, id, name string, origin artifacts.Origin) (View, error) {
 	row, err := s.Get(ctx, id)
 	if err != nil {

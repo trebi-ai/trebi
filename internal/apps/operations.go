@@ -496,12 +496,12 @@ func (o *Operations) callTool(ctx context.Context, a App, op Operation, input js
 		if err != nil {
 			return nil, err
 		}
-		// uv has no sandbox.
+		// A Python tool stays with the owner; a Bun tool runs as its service does.
 		if tc.Name() == string(RuntimeUV) {
 			return nil, refusal("only the owner of this machine can do " + op.Title)
 		}
 	}
-	launch, used, err := o.svc.ToolLaunch(ctx, a.ArtifactID, name, c, "")
+	launch, used, err := o.svc.ToolLaunch(ctx, a.ArtifactID, name, c)
 	if err != nil {
 		return nil, err
 	}

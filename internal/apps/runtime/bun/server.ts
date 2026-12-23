@@ -15,16 +15,19 @@ export interface AppListener {
   shutdown(): Promise<void>;
 }
 
-// The one use of Deno in the package. Another runtime changes only this.
-interface Host {
-  serve(
-    options: {
-      hostname: string;
-      port: number;
-      onListen(addr: { port: number }): void;
-    },
-    handler: (req: Request) => Promise<Response>,
-  ): AppListener;
+// The one use of Bun in the package. Another runtime changes only this.
+interface BunServer {
+  readonly port: number;
+  stop(): Promise<void>;
+}
+
+interface BunHost {
+  serve(options: {
+    hostname: string;
+    port: number;
+    idleTimeout: number;
+    fetch(req: Request): Promise<Response>;
+  }): BunServer;
 }
 
 /** The service of the app on 127.0.0.1 and on the port of Trebi. */
@@ -38,12 +41,18 @@ export class AppServer {
   ) {}
 
   serve(): AppListener {
-    const host = (globalThis as unknown as { Deno: Host }).Deno;
-    const server = host.serve({
+    const host = (globalThis as unknown as { Bun: BunHost }).Bun;
+    const bun = host.serve({
       hostname: "127.0.0.1",
       port: this.settings.port,
-      onListen: ({ port }) => this.log.info("server.listen", { port }),
-    }, (req) => this.log.inRequest(req, () => this.logged(req)));
+      idleTimeout: 0, // a long stream stays open
+      fetch: (req) => this.log.inRequest(req, () => this.logged(req)),
+    });
+    this.log.info("server.listen", { port: bun.port });
+    const server: AppListener = {
+      addr: { port: bun.port },
+      shutdown: () => bun.stop(),
+    };
     addEventListener("error", (event) => {
       this.log.error("error.uncaught", { error: event.error });
     });

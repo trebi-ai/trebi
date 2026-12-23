@@ -53,7 +53,7 @@ func (o oneApp) Get(context.Context, string) (App, error)              { return 
 func (o oneApp) List(context.Context, ListOpts) ([]App, string, error) { return []App{o.a}, "", nil }
 
 func TestOperationsList(t *testing.T) {
-	m := mustManifest(t, `{"schema":"trebi-app/1","kind":"app","title":"Car","entry":"web/index.html","runtime":{"deno":{}},
+	m := mustManifest(t, `{"schema":"trebi-app/1","kind":"app","title":"Car","entry":"web/index.html","runtime":{"bun":{}},
 		"tools":[{"name":"wipe","script":"src/cli.ts","description":"Wipe all","effect":"destructive"}],
 		"records":{"visit":{"fields":{"cost":{"type":"number"}}},"car":{"fields":{"name":{"type":"text","required":true}}}}}`)
 	dir := home.AppVersionDir("art_ops", 2)
@@ -201,7 +201,7 @@ func TestOperationsCallAPI(t *testing.T) {
 	}
 }
 
-// TestOperationsCallTool runs a Deno tool, and checks who can run what.
+// TestOperationsCallTool runs a Bun tool, and checks who can run what.
 func TestOperationsCallTool(t *testing.T) {
 	r, id := newRunsRig(t)
 	ctx := context.Background()
@@ -215,22 +215,30 @@ func TestOperationsCallTool(t *testing.T) {
 		t.Errorf("a uv tool for a phone: %v", err)
 	}
 
-	f := newFakeDeno(t)
+	f := newFakeBun(t)
 	if err := os.WriteFile(filepath.Join(f.dir, "echo"), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	d := NewDeno(f, home.DenoDir())
-	r.apps.tc.Deno, r.sup.tc.Deno = d, d
+	b := NewBun(f, home.BunDir())
+	r.apps.tc.Bun, r.sup.tc.Bun = b, b
 	manifest := withManifest(t, designsManifest, func(m map[string]any) {
-		m["runtime"] = map[string]any{"deno": map[string]any{}}
+		m["runtime"] = map[string]any{"bun": map[string]any{}}
 		tool := m["tools"].([]any)[0].(map[string]any)
 		tool["script"], tool["effect"] = "src/cli.ts", "destructive"
 	})
-	nextVersion(t, r.appServices, id, map[string]string{
+	files := map[string]string{
 		"trebi.json": manifest, "web/index.html": designsFiles()["web/index.html"], "skill/SKILL.md": designsFiles()["skill/SKILL.md"],
-		"deno.json": "{}\n", "deno.lock": `{"version":"5"}`, "src/cli.ts": "export {};\n",
-	}, ellisOrigin)
+		"package.json": "{}\n", "bun.lock": `{"packages":{}}`, "src/cli.ts": "export {};\n",
+	}
 	ops := r.apps.Operations()
+	// A person on the private network can run a Bun tool.
+	nextVersion(t, r.appServices, id, withFile(files, "trebi.json", strings.Replace(manifest, "destructive", "read", 1)), ellisOrigin)
+	for _, c := range []Caller{viewer, {Person: true, Name: "Emma"}} {
+		if _, err := ops.Call(ctx, id, "tool.designs", nil, c); err != nil {
+			t.Errorf("a Bun tool for %+v: %v", c, err)
+		}
+	}
+	nextVersion(t, r.appServices, id, files, ellisOrigin)
 	out, err := ops.Call(ctx, id, "tool.designs", json.RawMessage(`{"n":1}`), Caller{Assistant: true})
 	if err != nil || string(out) != `{"n":1}` {
 		t.Fatalf("the tool: %s %v", out, err)
@@ -242,7 +250,7 @@ func TestOperationsCallTool(t *testing.T) {
 		}
 	}
 	slices.Sort(rows)
-	if want := []string{"app.activity Drew one", "app.operation_called Called designs"}; !slices.Equal(rows, want) {
+	if want := []string{"app.activity Drew one", "app.operation_called Called designs"}; !slices.Equal(slices.Compact(rows), want) {
 		t.Errorf("the activity: %q, want %q", rows, want)
 	}
 
@@ -273,7 +281,7 @@ func TestOperationsCallTool(t *testing.T) {
 		{"the assistant", Caller{Assistant: true}, nil},
 		{"a schedule", Caller{Schedule: "morning"}, nil},
 	} {
-		if _, _, err := r.apps.ToolLaunch(ctx, id, "designs", c.caller, ""); !errors.Is(err, c.want) {
+		if _, _, err := r.apps.ToolLaunch(ctx, id, "designs", c.caller); !errors.Is(err, c.want) {
 			t.Errorf("the launch of %s: %v, want %v", c.name, err, c.want)
 		}
 	}

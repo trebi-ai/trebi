@@ -19,7 +19,7 @@ import (
 
 // The patterns name each kind of file, so no cache or lock of a local run goes into the binary.
 //
-//go:embed runtime/releases.json runtime/deno/*.json runtime/deno/*.ts
+//go:embed runtime/releases.json runtime/bun/*.json runtime/bun/*.ts
 //go:embed runtime/python/pyproject.toml runtime/python/src/trebi_app/*.py runtime/python/src/trebi_app/py.typed
 var runtimeFS embed.FS
 
@@ -48,10 +48,10 @@ var runtimeReleases = func() (out []RuntimePackage) { //nolint:gochecknoglobals 
 // CurrentPackage is the package of this Trebi, and its files.
 func CurrentPackage(kind RuntimeKind) (RuntimePackage, fs.FS, error) {
 	p := RuntimePackage{Kind: kind}
-	if kind != RuntimeDeno && kind != RuntimeUV {
+	if kind != RuntimeBun && kind != RuntimeUV {
 		return p, nil, errNoRuntime
 	}
-	folder := map[RuntimeKind]string{RuntimeDeno: "deno", RuntimeUV: "python"}[kind]
+	folder := map[RuntimeKind]string{RuntimeBun: "bun", RuntimeUV: "python"}[kind]
 	files, err := fs.Sub(runtimeFS, "runtime/"+folder)
 	if err != nil {
 		return p, nil, err
@@ -148,7 +148,7 @@ func packageVersion(files fs.FS, kind RuntimeKind) (string, error) {
 			Version string `toml:"version"`
 		} `toml:"project"`
 	}
-	name, decode := "deno.json", json.Unmarshal
+	name, decode := bunConfig, json.Unmarshal
 	if kind == RuntimeUV {
 		name, decode = "pyproject.toml", toml.Unmarshal
 	}

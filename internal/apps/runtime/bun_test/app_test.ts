@@ -1,4 +1,18 @@
 import { deepStrictEqual as equal, ok, throws } from "node:assert";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import process from "node:process";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import process from "node:process";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   AppServer,
   Database,
@@ -7,7 +21,7 @@ import {
   Router,
   Settings,
   viewer,
-} from "../deno/mod.ts";
+} from "../bun/mod.ts";
 
 const env: Record<string, string> = {
   TREBI_APP_DATA: "/d",
@@ -29,16 +43,16 @@ const read = {
   appId: "art_1",
 };
 
-Deno.test("Settings reads each name", () => {
+test("Settings reads each name", () => {
   equal({ ...Settings.fromEnv((name) => env[name]) }, read);
 });
 
-Deno.test("Migrator applies each file once and rolls back a failed file", () => {
-  const root = Deno.makeTempDirSync();
+test("Migrator applies each file once and rolls back a failed file", () => {
+  const root = mkdtempSync(tmpdir() + "/app-");
   const folder = root + "/migrations";
-  Deno.mkdirSync(folder);
+  mkdirSync(folder);
   const write = (name: string, sql: string) =>
-    Deno.writeTextFileSync(`${folder}/${name}`, sql);
+    writeFileSync(`${folder}/${name}`, sql);
   write("001_init.sql", "CREATE TABLE a (x);\nCREATE TABLE b (x);");
   const db = new Database(root + "/data/app.db").open();
   const migrator = new Migrator(db, new URL(`file://${folder}`));
@@ -54,11 +68,11 @@ Deno.test("Migrator applies each file once and rolls back a failed file", () => 
   );
   equal(new Migrator(db, root + "/none").apply(), []);
   db.close();
-  Deno.removeSync(root, { recursive: true });
+  rmSync(root, { recursive: true });
 });
 
-Deno.test("Database sets the pragmas", () => {
-  const root = Deno.makeTempDirSync();
+test("Database sets the pragmas", () => {
+  const root = mkdtempSync(tmpdir() + "/app-");
   const db = new Database(root + "/app.db").open();
   const pragma = (name: string) =>
     Object.values(db.prepare(`PRAGMA ${name}`).get()!)[0];
@@ -67,10 +81,10 @@ Deno.test("Database sets the pragmas", () => {
   equal(pragma("foreign_keys"), 1);
   equal(pragma("busy_timeout"), 5000);
   db.close();
-  Deno.removeSync(root, { recursive: true });
+  rmSync(root, { recursive: true });
 });
 
-Deno.test("JsonLog writes a line, hides a secret, and cuts an activity", () => {
+test("JsonLog writes a line, hides a secret, and cuts an activity", () => {
   const lines: string[] = [];
   const log = new JsonLog({ write: (line) => lines.push(line) });
   log.info("order.add", { msg: "added", n: 1, auth: { Token: "t" } });
@@ -93,7 +107,7 @@ Deno.test("JsonLog writes a line, hides a secret, and cuts an activity", () => {
   equal(rest, []);
 });
 
-Deno.test("AppServer gives each request its trace and one request line", async () => {
+test("AppServer gives each request its trace and one request line", async () => {
   const lines: Record<string, unknown>[] = [];
   const log = new JsonLog({ write: (line) => lines.push(JSON.parse(line)) });
   const deep = async (path: string) => {
@@ -156,26 +170,13 @@ Deno.test("AppServer gives each request its trace and one request line", async (
   ok(String(of("request")[3]!.stack).includes("Error: boom"));
 });
 
-Deno.test("AppServer serves under the Trebi permissions", async () => {
-  // The names that Trebi allows to a service.
-  const allowed = [...Object.keys(env), "TMPDIR", "TREBI_URL"];
-  const child = new Deno.Command(Deno.execPath(), {
-    args: [
-      "run",
-      "--no-prompt",
-      `--allow-env=${allowed.join(",")},TREBI_APP_TOKEN`,
-      "--allow-net=127.0.0.1",
-      new URL("./serve_fixture.ts", import.meta.url).pathname,
-    ],
-    env,
-    stdout: "piped",
-  }).spawn();
-  const reader = child.stdout.pipeThrough(new TextDecoderStream()).getReader();
+test("AppServer serves as a process and stops on SIGTERM", async () => {
+  const fixture = fileURLToPath(new URL("./serve_fixture.ts", import.meta.url));
+  const child = spawn(process.execPath, [fixture], { env, stdio: ["ignore", "pipe", "inherit"] });
   let out = "";
   while (out.split("\n").length < 3) {
-    const { value, done } = await reader.read();
-    ok(!done, out);
-    out += value;
+    const [chunk] = await once(child.stdout, "data");
+    out += chunk;
   }
   const [settings, listening] = out.trim().split("\n").map((l) =>
     JSON.parse(l)
@@ -189,11 +190,10 @@ Deno.test("AppServer serves under the Trebi permissions", async () => {
   equal(await get("/apps/shop/api/x"), [200, { path: "/api/x" }]);
   equal(await get("/healthz"), [404, { error: "not found" }]);
   child.kill("SIGTERM");
-  equal((await child.status).code, 0);
-  await reader.cancel();
+  equal((await once(child, "exit"))[0], 0);
 });
 
-Deno.test("Router matches a route, and lists the operations", async () => {
+test("Router matches a route, and lists the operations", async () => {
   const seen: unknown[] = [];
   const router = new Router()
     .route({
@@ -267,7 +267,7 @@ Deno.test("Router matches a route, and lists the operations", async () => {
   equal(paths["/find"]!.post!["x-trebi-effect"], "read");
 });
 
-Deno.test("viewer reads the headers of Trebi", () => {
+test("viewer reads the headers of Trebi", () => {
   const of = (headers: Record<string, string>) =>
     viewer(new Request("http://127.0.0.1/", { headers }));
   equal(
