@@ -347,6 +347,7 @@ func New(st *store.Store, opts Options) *Server {
 	s.links = machines.NewLinks(st, cl, Version)
 	s.bindMachines()
 	s.chains = chains.NewService(st, ws, s.conv, r, s.requests, slog.Default().With("source", "chains"))
+	l.WithSteps(q, s.chains)
 	s.chains.WithAlerts(s.alerts)
 	s.requests.WithDecider(requests.SourceChain, s.chains)
 	artConf, _ := config.Load()

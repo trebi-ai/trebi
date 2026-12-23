@@ -183,6 +183,19 @@ func TestStepsSummaryPure(t *testing.T) {
 	})
 }
 
+// TestJobStepDeadline is the end of the wait of a Job step: the time limit
+// of the step, else ten minutes from the start of the try.
+func TestJobStepDeadline(t *testing.T) {
+	t.Parallel()
+	started := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	if got := jobStepDeadline(job.Step{ID: "pick", Job: "pick"}, started); !got.Equal(started.Add(10 * time.Minute)) {
+		t.Fatalf("the default deadline: %v", got)
+	}
+	if got := jobStepDeadline(job.Step{ID: "pick", Job: "pick", Timeout: "90s"}, started); !got.Equal(started.Add(90 * time.Second)) {
+		t.Fatalf("the deadline of the step: %v", got)
+	}
+}
+
 // movePlan parses the steps block of a job into a plan. extra sets the other
 // that no ok or copied row gives ends the run on its outputs.
 func TestStepRunEndOutputs(t *testing.T) {

@@ -99,6 +99,7 @@ type RunStep struct {
 	OutTruncated bool           `json:"out_truncated,omitempty"`
 	RetryAt      *time.Time     `json:"retry_at,omitempty"` // set on a failed try that gets another try
 	ChildRunID   string         `json:"child_run_id,omitempty"`
+	ChildQueueID string         `json:"child_queue_id,omitempty"` // the queue row of a Job step, until its run starts
 	CopiedFrom   string         `json:"copied_from,omitempty"`
 	Match        *MatchResult   `json:"match,omitempty"`
 
@@ -162,10 +163,11 @@ type StepPlan struct {
 	SeedRunID string // copy the final rows of the steps before StartAt from this run
 }
 
-// StepSource loads the current job file of a job. *workspaces.Service
-// satisfies it.
+// StepSource loads the current job file of a job and checks its Job steps.
+// *workspaces.Service satisfies it.
 type StepSource interface {
 	StepJob(ctx context.Context, jobID string) (*job.Job, error)
+	StepJobErrors(ctx context.Context, j *job.Job) job.IssueList
 }
 
 // stepRun is the loop of one live step run.
@@ -182,7 +184,7 @@ type stepRun struct {
 	resumeSess *visor.Session
 	cancel     context.CancelFunc
 	done       chan struct{}
-	// childDone gets a signal when the child run of a Prompt step ends.
+	// childDone gets a signal when the child run of a step ends.
 	childDone chan struct{}
 
 	mu  sync.Mutex
@@ -246,7 +248,6 @@ const (
 
 // Texts of a step row (D6: plain words).
 const (
-	stepNewerText = "this step type needs a newer Trebi"
 	stepSpawnText = "The step did not start: "
 	stepExitText  = "The step failed"
 	stepKillText  = "Trebi stopped this step"
@@ -325,8 +326,9 @@ func (s *Service) DetachStepRuns(ctx context.Context) {
 
 // RecoverSteps is the boot reconcile of the step runs. It rebuilds the loop
 // of each running step run. A try that a holder still runs is followed, a
-// try with a result file ends from that file, and any other running row is
-// lost. A run that it cannot rebuild ends failed with session_gone.
+// try with a result file ends from that file, a child run of a step is read
+// again, and any other running row is lost. A run that it cannot rebuild
+// ends failed with session_gone.
 func (s *Service) RecoverSteps(ctx context.Context) {
 	list, err := s.List(ctx, ListOpts{Status: string(StatusRunning), Limit: 500})
 	if err != nil {
@@ -424,7 +426,7 @@ func (s *Service) launchSteps(ctx context.Context, opts LaunchOpts) (*Run, strin
 	wd, _ := j.ResolvedWorkingDir(kit)
 	plan := newStepRunPlan(j, opts.Steps, cmp.Or(opts.WorkingDir, wd), stepEnv(j, kit))
 	plan.SkipChecks = opts.SkipChecks
-	if is := slices.Concat(j.Issues(false), plan.Issues()).Err(); is != nil {
+	if is := slices.Concat(j.Issues(false), plan.Issues(), s.stepSrc.StepJobErrors(ctx, j)).Err(); is != nil {
 		run, ferr := s.FailBeforeLaunch(ctx, opts, EndStep, map[string]string{"message": is.Message})
 		return run, "", ferr
 	}
@@ -544,8 +546,12 @@ func (s *Service) recoverStepRun(ctx context.Context, run *Run) error {
 		if row.Status != StepRunning {
 			continue
 		}
-		if st, _, _ := plan.Steps.Get(row.StepID); st.Type() == job.StepPrompt {
+		switch st, _, _ := plan.Steps.Get(row.StepID); st.Type() {
+		case job.StepPrompt:
 			r.recoverChild(ctx, st, row)
+			continue
+		case job.StepJob:
+			r.recoverJobChild(ctx, row)
 			continue
 		}
 		if vs, ok := s.followTry(ctx, row); ok {
@@ -657,7 +663,7 @@ func (r *stepRun) loop(ctx context.Context) {
 	defer close(r.done)
 	defer r.svc.unregisterStepRun(r.run.ID, r)
 	if r.resume != nil {
-		if st := r.stepOf(*r.resume); st.Type() == job.StepPrompt {
+		if st := r.stepOf(*r.resume); st.Type() == job.StepPrompt || st.Type() == job.StepJob {
 			if r.followChild(ctx, st, *r.resume) {
 				return
 			}
@@ -908,7 +914,7 @@ func (r *stepRun) runTry(ctx context.Context, st job.Step, idx, try int, sc step
 		return r.runPromptTry(ctx, st, idx, try, sc)
 	}
 	if st.Type() == job.StepJob {
-		return r.spawnFail(ctx, row, stepNewerText, false)
+		return r.runJobTry(ctx, st, idx, try, sc)
 	}
 	spec, start, err := r.trySpec(ctx, st, try, now, sc)
 	if err != nil {
@@ -1198,7 +1204,8 @@ func stepEndText(end StepEnd) string {
 
 // retryAt gives the time of the next try of a failed row when the retry rule
 // allows it. A command step tries again after an exit or a timeout; a Prompt
-// step after its child failed or the time limit of the step ended.
+// step or a Job step after its child failed or the time limit of the step
+// ended.
 func retryAt(st job.Step, row RunStep, res stepexec.Result, forced StepEnd, now time.Time) (time.Time, bool) {
 	if row.Try >= st.Retry.Tries() {
 		return time.Time{}, false
@@ -1210,7 +1217,7 @@ func retryAt(st job.Step, row RunStep, res stepexec.Result, forced StepEnd, now 
 		return time.Time{}, false
 	}
 	again := row.EndReason == StepEndExit || row.EndReason == StepEndTimeout
-	if st.Type() == job.StepPrompt {
+	if st.Type() == job.StepPrompt || st.Type() == job.StepJob {
 		again = row.EndReason == StepEndChild || row.EndReason == StepEndTimeout
 	}
 	if row.Status == StepFailed && again && st.Retry.Retries(res.Exit, res.TimedOut) {
@@ -1220,7 +1227,8 @@ func retryAt(st job.Step, row RunStep, res stepexec.Result, forced StepEnd, now 
 }
 
 // killLeft ends each row of the run that still runs, after the loop stopped.
-// The child run of a Prompt step goes before its row.
+// The child run of a step goes before its row, and the queue row of a Job
+// step that still waits is cancelled.
 func (r *stepRun) killLeft(ctx context.Context) {
 	rows, err := r.svc.RunSteps(ctx, r.run.ID)
 	if err != nil {
@@ -1230,9 +1238,11 @@ func (r *stepRun) killLeft(ctx context.Context) {
 		if row.Status != StepRunning {
 			continue
 		}
-		// The child run of a Prompt step goes before its row.
-		if row.ChildRunID != "" {
+		switch {
+		case row.ChildRunID != "":
 			r.killChild(ctx, row.ChildRunID)
+		case row.ChildQueueID != "":
+			r.cancelJobStep(ctx, row.ChildQueueID)
 		}
 		res, _, _ := stepexec.ReadResult(stepTryPath(row.RunID, row.StepID, row.Try, stepResultSuffix))
 		r.endRow(ctx, r.stepOf(row), row, res, StepEndKill)

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/store"
@@ -19,7 +20,7 @@ import (
 // stepCols is the select list that scanStep reads.
 const stepCols = `SELECT run_id, step_id, try, idx, type, status, end_reason, exit_code, started_at, ended_at, duration_ms,
 	COALESCE(outputs_json,''), error, log_bytes, log_truncated, out_bytes, out_truncated, retry_at, visor_session_id,
-	child_run_id, copied_from, COALESCE(match_json,'')`
+	child_run_id, COALESCE(child_queue_id,''), copied_from, COALESCE(match_json,'')`
 
 // RunSteps lists the tries of the steps of a run, in the order of the plan and
 // of the tries.
@@ -127,7 +128,7 @@ func insertStepTx(ctx context.Context, tx *sql.Tx, row RunStep) error {
 	args := append([]any{row.RunID, row.StepID, row.Try}, stepArgs(row)...)
 	_, err := tx.ExecContext(ctx, `INSERT INTO run_steps (run_id, step_id, try, idx, type, status, end_reason, exit_code,
 		started_at, ended_at, duration_ms, outputs_json, error, log_bytes, log_truncated, out_bytes, out_truncated,
-		retry_at, visor_session_id, child_run_id, copied_from, match_json) VALUES (`+inMarks(len(args))+`)`, args...)
+		retry_at, visor_session_id, child_run_id, child_queue_id, copied_from, match_json) VALUES (`+inMarks(len(args))+`)`, args...)
 	return err
 }
 
@@ -138,7 +139,7 @@ func (s *Service) updateStep(ctx context.Context, row RunStep, ev store.BusEvent
 		args := append(stepArgs(row), row.RunID, row.StepID, row.Try)
 		res, err := tx.ExecContext(ctx, `UPDATE run_steps SET idx=?, type=?, status=?, end_reason=?, exit_code=?,
 			started_at=?, ended_at=?, duration_ms=?, outputs_json=?, error=?, log_bytes=?, log_truncated=?,
-			out_bytes=?, out_truncated=?, retry_at=?, visor_session_id=?, child_run_id=?, copied_from=?, match_json=?
+			out_bytes=?, out_truncated=?, retry_at=?, visor_session_id=?, child_run_id=?, child_queue_id=?, copied_from=?, match_json=?
 			WHERE run_id=? AND step_id=? AND try=?`, args...)
 		if err != nil {
 			return err
@@ -158,11 +159,31 @@ func (s *Service) setStepSession(ctx context.Context, runID, stepID string, try 
 	return err
 }
 
-// setStepChild records the child run of one try of a Prompt step.
+// setStepChild records the child run of one try of a step.
 func (s *Service) setStepChild(ctx context.Context, runID, stepID string, try int, childID string) error {
 	_, err := s.st.DB().ExecContext(ctx, `UPDATE run_steps SET child_run_id=? WHERE run_id=? AND step_id=? AND try=?`,
 		childID, runID, stepID, try)
 	return err
+}
+
+// setStepQueue records the queue row of one try of a Job step.
+func (s *Service) setStepQueue(ctx context.Context, runID, stepID string, try int, queueID string) error {
+	_, err := s.st.DB().ExecContext(ctx, `UPDATE run_steps SET child_queue_id=? WHERE run_id=? AND step_id=? AND try=?`,
+		queueID, runID, stepID, try)
+	return err
+}
+
+// stepQueueRow finds the queue row that a try of a Job step started: the
+// newest row of the step connector whose launch names the run and the step.
+func (s *Service) stepQueueRow(ctx context.Context, row RunStep) (string, bool) {
+	var id string
+	err := s.st.DB().QueryRowContext(ctx, `SELECT id FROM event_queue WHERE connector = ?
+		AND json_extract(launch_json, '$.parent_run_id') = ? AND json_extract(launch_json, '$.parent_step_id') = ?
+		ORDER BY id DESC LIMIT 1`, dispatch.ConnectorStep, row.RunID, row.StepID).Scan(&id)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		s.log.Warn("find the queue row of a step", "run_id", row.RunID, "step", row.StepID, "err", err)
+	}
+	return id, id != ""
 }
 
 func scanStep(row rowScanner) (RunStep, error) {
@@ -170,7 +191,7 @@ func scanStep(row rowScanner) (RunStep, error) {
 	var kind, status, end, started, ended, errText, session, retry, outputs, match sql.NullString
 	err := row.Scan(&r.RunID, &r.StepID, &r.Try, &r.Index, &kind, &status, &end, &r.ExitCode, &started, &ended, &r.DurationMS,
 		&outputs, &errText, &r.LogBytes, &r.LogTruncated, &r.OutBytes, &r.OutTruncated, &retry, &session,
-		&r.ChildRunID, &r.CopiedFrom, &match)
+		&r.ChildRunID, &r.ChildQueueID, &r.CopiedFrom, &match)
 	if err != nil {
 		return r, err
 	}
@@ -329,7 +350,7 @@ func stepArgs(r RunStep) []any {
 	return []any{r.Index, string(r.Type), string(r.Status), string(r.EndReason), r.ExitCode,
 		r.StartedAt.UTC().Format(time.RFC3339Nano), stepTime(r.EndedAt), r.DurationMS, stepJSON(r.Outputs), r.Error,
 		r.LogBytes, r.LogTruncated, r.OutBytes, r.OutTruncated, stepTime(r.RetryAt), r.session,
-		r.ChildRunID, r.CopiedFrom, stepJSON(r.Match)}
+		r.ChildRunID, r.ChildQueueID, r.CopiedFrom, stepJSON(r.Match)}
 }
 
 // inMarks builds the placeholders of an IN list.

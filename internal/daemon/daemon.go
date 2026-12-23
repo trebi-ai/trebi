@@ -448,6 +448,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	ops.WithSettler(ra)
 	reqSvc.WithActions(ra)
 	chainSvc := chains.NewService(st, ws, conv, r, reqSvc, slog.Default().With("source", "chains"))
+	launcher.WithSteps(q, chainSvc)
 	reqSvc.WithDecider(requests.SourceChain, chainSvc)
 	sec.SetTrebiActions(config.SecretActionStore{})
 	requests.NewSecretBridge(reqSvc, sec).Wire()
