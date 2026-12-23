@@ -76,6 +76,11 @@ func TestIsRegistered(t *testing.T) {
 	if !IsBusTopic("run.failed") {
 		t.Fatal("run.failed is a bus topic")
 	}
+	for _, topic := range []string{"run.step.started", "run.step.output", "run.step.ended", "run.skipped"} {
+		if !IsBusTopic(topic) {
+			t.Fatalf("%s is a bus topic", topic)
+		}
+	}
 }
 
 func TestListBusExactTopic(t *testing.T) {

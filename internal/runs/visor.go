@@ -21,6 +21,8 @@ const (
 	LabelRun       = "trebi.run"
 	LabelJob       = "trebi.job"
 	LabelWorkspace = "trebi.workspace"
+	// LabelStep names the step and the try of a step session: "<step>.<try>".
+	LabelStep = "trebi.step"
 )
 
 // SetSessionHost sets the agent-visor that runs the cli sessions. The daemon

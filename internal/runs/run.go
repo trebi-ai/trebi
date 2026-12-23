@@ -88,6 +88,14 @@ const (
 	// EndTemplate is a launch that stops because the template of the agent
 	// or the job does not resolve, or a required input has no value.
 	EndTemplate EndReason = "template"
+	// EndStep is a run that a failed step stopped.
+	EndStep EndReason = "step"
+	// EndCheck is a run that a check step ended as skipped.
+	EndCheck EndReason = "check"
+	// EndWhen is a run that a when: gate ended as skipped.
+	EndWhen EndReason = "when"
+	// EndOutput is a run whose outputs are not valid.
+	EndOutput EndReason = "output"
 )
 
 // RunReason — launch producer.
@@ -113,6 +121,8 @@ const (
 	ReasonMessage RunReason = "message"
 	// ReasonFollowUp starts an agent wake when a follow-up is due.
 	ReasonFollowUp RunReason = "follow_up"
+	// ReasonRetry starts a run again from one of its steps.
+	ReasonRetry RunReason = "retry"
 )
 
 // Kind for runs: job | agent. Declared in dispatch, the lowest
@@ -180,7 +190,7 @@ func ValidEndReason(r string) bool {
 	case EndSentinel, EndResult, EndKeepAlive, EndKeepAliveIdle, EndIdleTimeout, EndMaxDuration,
 		EndAuth, EndLimit, EndKill, EndReplace, EndSkip, EndLaunch, EndFailed, EndSessionGone, EndUpdate,
 		EndRequest, EndAsk, EndRequestDismissed, EndHarnessOff, EndRestart, EndConnectorLogin, EndSecretsLocked,
-		EndToolsMissing, EndTool, EndToolDeclined, EndTemplate:
+		EndToolsMissing, EndTool, EndToolDeclined, EndTemplate, EndStep, EndCheck, EndWhen, EndOutput:
 		return true
 	}
 	return false
@@ -369,6 +379,18 @@ type Run struct {
 	// audience that the run reads with. Neither is on the wire.
 	AudienceID string `json:"-"`
 	ViewerID   string `json:"-"`
+	// Role is the role of a child run: step or test. Empty is a normal run.
+	Role string `json:"role,omitempty"`
+	// ParentRunID and ParentStepID name the run and the step that started a
+	// child run.
+	ParentRunID  string `json:"parent_run_id,omitempty"`
+	ParentStepID string `json:"parent_step_id,omitempty"`
+	// FromStep is the step that a retry of a step run starts at.
+	FromStep string `json:"from_step,omitempty"`
+	// Steps is the step summary of a step run. Get and List fill it.
+	Steps *StepsSummary `json:"steps,omitempty"`
+	// Outputs is the output contract of the run.
+	Outputs map[string]any `json:"outputs,omitempty"`
 }
 
 // SkipBlock is the run that blocked a skipped run, as it is now.

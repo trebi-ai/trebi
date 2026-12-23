@@ -450,6 +450,11 @@ func AllEvents() []EventMeta { //nolint:funlen // static data table
 		{Name: "run.resume_exhausted", Bus: true, Log: true},
 		{Name: "run.auto_resumed", Bus: false, Log: true},
 		{Name: "run.event", Bus: true, Log: true},
+		// Step runs: a try starts, writes output, and ends. A false when: gate or check ends a run as skipped.
+		{Name: "run.step.started", Bus: true, Log: true},
+		{Name: "run.step.output", Bus: true, Log: true},
+		{Name: "run.step.ended", Bus: true, Log: true},
+		{Name: "run.skipped", Bus: true, Log: true},
 		// schedule
 		{Name: "schedule.updated", Bus: true, Log: true},
 		{Name: "schedule.fired", Bus: false, Log: true},

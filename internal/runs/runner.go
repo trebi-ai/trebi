@@ -212,6 +212,11 @@ type LaunchOpts struct {
 	Routed bool
 	// Hot is the input of the related-now match; nil makes none.
 	Hot *HotInput
+	// Steps says where a step run starts and ends (T1e, T3c); nil runs the
+	// whole plan.
+	Steps *StepPlan
+	// SkipChecks passes the check steps of a launch (T1d).
+	SkipChecks bool
 
 	// cfg is the config of this launch. CreateAndLaunch loads it once.
 	cfg *config.Config
@@ -403,8 +408,8 @@ func (s *Service) CreateAndLaunch(ctx context.Context, opts LaunchOpts) (*Run, s
 		return nil, "", err
 	}
 	// Actions resolve before the overlap policy: a launch that then fails
-	// must not replace a live run.
-	if !opts.wantsFake() {
+	// must not replace a live run. A step run uses no connector.
+	if !opts.wantsFake() && opts.Runtime != RuntimeSteps {
 		if err := s.resolveActions(ctx, &opts); err != nil {
 			var le *ConnectorLoginError
 			if errors.As(err, &le) {
@@ -443,6 +448,9 @@ func (s *Service) CreateAndLaunch(ctx context.Context, opts LaunchOpts) (*Run, s
 	}
 	if opts.MaxDurationMS == 0 && (opts.Kind == KindJob || opts.Kind == KindAgent || opts.Kind == "") {
 		opts.MaxDurationMS = defaultMaxDurationMS(opts.cfg)
+	}
+	if opts.Runtime == RuntimeSteps {
+		return s.launchSteps(ctx, opts)
 	}
 	var fallback map[string]string
 	if opts.Conversation && opts.ResumeSessionID == "" && (opts.ContinueMS > 0 || opts.Continuation != nil) {

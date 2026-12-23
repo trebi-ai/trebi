@@ -40,6 +40,14 @@ const (
 	CodeSendModeUnused        = "send_mode_unused"
 	CodeEmailHTMLByHand       = "email_html_by_hand"
 
+	// Codes of the steps block.
+	CodeStepInvalid       = "step_invalid"
+	CodeStepRef           = "step_ref"
+	CodeStepOutputUnknown = "step_output_unknown"
+	CodeStepQuote         = "step_quote"
+	CodeStepRefMaybeEmpty = "step_ref_maybe_empty"
+	CodeStepsConflict     = "steps_conflict"
+
 	// Codes of the link of an agent or a job to a template.
 	CodeTemplateUnknown         = "template_unknown"
 	CodeTemplateJobUnknown      = "template_job_unknown"
@@ -91,9 +99,10 @@ func (l IssueList) Messages(severity string) []string {
 }
 
 // Issues lists the problems of a parsed job that need no connection: the
-// inputs block, the schedule keys, and the prompt placeholders. routed is
-// true when a route names the job, so the prompt may use the event vars.
-// The checks that read a connector manifest are in the connectors package.
+// inputs block, the steps block, the schedule keys, and the prompt
+// placeholders. routed is true when a route names the job, so the prompt may
+// use the event vars. The checks that read a connector manifest are in the
+// connectors package.
 func (j *Job) Issues(routed bool) IssueList {
 	var out IssueList
 	if _, err := time.Parse(time.RFC3339, j.ArchivedAt); j.ArchivedAt != "" && err != nil {
@@ -102,6 +111,7 @@ func (j *Job) Issues(routed bool) IssueList {
 	for _, in := range j.Inputs {
 		out = append(out, in.faults...)
 	}
+	out = append(out, j.stepsIssues()...)
 	for i, tr := range j.Triggers {
 		out = append(out, j.triggerIssues(fmt.Sprintf("triggers[%d]", i), tr, false)...)
 	}
@@ -109,6 +119,75 @@ func (j *Job) Issues(routed bool) IssueList {
 	out = append(out, j.SentinelIssues()...)
 	out = append(out, j.ReportIssues()...)
 	return out
+}
+
+// stepsIssues checks the job keys that a step job refuses, then the steps. A
+// job with steps is a step job, also when its runtime key says another
+// runtime: the conflict is an issue.
+func (j *Job) stepsIssues() IssueList {
+	var out IssueList
+	hasSteps, isSteps := len(j.Steps) > 0, j.IsSteps()
+	if isSteps && !hasSteps {
+		out = append(out, Issue{Path: "steps", Code: CodeStepsConflict, Severity: SeverityWarning, Message: "add a step; the job does not run until it has one"})
+	}
+	if hasSteps {
+		switch {
+		case j.Kind != "job":
+			out = append(out, Issue{Path: "steps", Code: CodeStepsConflict, Severity: SeverityError, Message: "steps belong in a job; an agent has no steps"})
+		case j.Link != nil:
+			out = append(out, Issue{Path: "steps", Code: CodeStepsConflict, Severity: SeverityError, Message: "a job that follows a template has no steps; unlink it first"})
+		}
+		if !isSteps && j.Runtime != "" {
+			out = append(out, Issue{Path: "steps", Code: CodeStepsConflict, Severity: SeverityError, Message: "a job with runtime: " + j.Runtime + " cannot hold steps; remove the runtime key"})
+		}
+	}
+	if hasSteps || isSteps {
+		out = append(out, j.stepJobIssues()...)
+		out = append(out, j.Steps.issues(j.Inputs)...)
+	}
+	return append(out, j.onFailIssues(hasSteps || isSteps)...)
+}
+
+// stepJobIssues checks the keys of a step job that need a conversation or a
+// harness at the job level.
+func (j *Job) stepJobIssues() IssueList {
+	var out IssueList
+	add := func(path, msg string) {
+		out = append(out, Issue{Path: path, Code: CodeStepsConflict, Severity: SeverityError, Message: msg})
+	}
+	if j.Harness != "" {
+		add("harness", "a step job has no harness; set the harness on the prompt step")
+	}
+	if j.ContinuePrompt != "" {
+		add("continue_prompt", "a step job has no conversation to continue; remove continue_prompt")
+	}
+	for i, tr := range j.Triggers {
+		switch {
+		case tr.Continues():
+			add(fmt.Sprintf("triggers[%d].replies", i), "a step job has no conversation to continue; remove replies: continue")
+		case tr.RepliesInChat():
+			add(fmt.Sprintf("triggers[%d].chat", i), "a step job has no chat to answer in; remove chat: reply")
+		}
+	}
+	return out
+}
+
+// onFailIssues checks the job on_fail key. stepJob is true for a job with
+// steps or with runtime: steps.
+func (j *Job) onFailIssues(stepJob bool) IssueList {
+	switch j.OnFail {
+	case "":
+	case OnFailAgent, OnFailAlert:
+		switch {
+		case !stepJob:
+			return IssueList{{Path: "on_fail", Code: CodeStepInvalid, Severity: SeverityWarning, Message: "on_fail applies only to step jobs"}}
+		case j.OnFail == OnFailAgent && j.Owner == "":
+			return IssueList{{Path: "on_fail", Code: CodeStepInvalid, Severity: SeverityWarning, Message: "no agent owns this job; failures go to the inbox"}}
+		}
+	default:
+		return IssueList{{Path: "on_fail", Code: CodeStepInvalid, Severity: SeverityError, Message: "use agent or alert"}}
+	}
+	return nil
 }
 
 // ThreadIssues gives an error when known does not take the thread key.
@@ -247,11 +326,14 @@ func (j *Job) triggerIssues(path string, tr Trigger, routed bool) IssueList {
 }
 
 // promptIssues checks the placeholders of the prompt against the inputs
-// block.
+// block. A step job has no prompt: it checks that a step reads each input.
 func (j *Job) promptIssues(routed bool) IssueList {
 	var out IssueList
 	if len(j.Inputs) == 0 {
 		return out
+	}
+	if j.IsSteps() {
+		return j.stepInputIssues()
 	}
 	keys := DiscoverInputKeys(j.Prompt)
 	for _, k := range j.undeclaredPlaceholders(routed) {
@@ -262,6 +344,27 @@ func (j *Job) promptIssues(routed bool) IssueList {
 		if !slices.Contains(keys, in.Name) {
 			out = append(out, Issue{Path: "inputs." + in.Name, Code: CodeInputUnused, Severity: SeverityWarning,
 				Message: fmt.Sprintf("the prompt does not use {{%s}}", in.Name)})
+		}
+	}
+	return out
+}
+
+// stepInputIssues warns about each input that no step reads.
+func (j *Job) stepInputIssues() IssueList {
+	var out IssueList
+	used := map[string]bool{}
+	for _, s := range j.Steps {
+		refs, _ := s.refs()
+		for _, r := range refs {
+			if r.scope == "inputs" {
+				used[r.path] = true
+			}
+		}
+	}
+	for _, in := range j.Inputs {
+		if !used[in.Name] {
+			out = append(out, Issue{Path: "inputs." + in.Name, Code: CodeInputUnused, Severity: SeverityWarning,
+				Message: "no step uses inputs." + in.Name})
 		}
 	}
 	return out

@@ -1179,6 +1179,16 @@ func (s *Service) JobByID(ctx context.Context, id string) (*JobRow, error) {
 	return &rows[0], nil
 }
 
+// StepJob reads the current job file of id. It gives sql.ErrNoRows for an
+// unknown job.
+func (s *Service) StepJob(ctx context.Context, id string) (*job.Job, error) {
+	row, err := s.JobByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return s.Load(ctx, *row)
+}
+
 // JobByName returns the live job_index row of name in a workspace.
 func (s *Service) JobByName(ctx context.Context, workspaceID, name string) (*JobRow, error) {
 	rows, err := s.queryJobRows(ctx, jobRowSelect+` WHERE j.workspace_id=? AND j.name=? AND j.retired_at IS NULL`, workspaceID, name)

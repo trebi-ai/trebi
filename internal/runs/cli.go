@@ -1560,6 +1560,10 @@ func (s *Service) stopCLIRun(runID string, cr *cliRun) {
 // CLI run first. The caller writes the terminal row.
 func (s *Service) teardownRuntime(ctx context.Context, run *Run) *pricing.TokenUsage {
 	removeRunEnvFile(run)
+	if run.Runtime == RuntimeSteps {
+		s.stopStepRun(ctx, run.ID)
+		return nil
+	}
 	var usage *pricing.TokenUsage
 	if cr := s.cliRunFor(run.ID); cr != nil && (run.TurnCount == 0 || cr.turn == run.TurnCount) {
 		usage = cr.usageSoFar()

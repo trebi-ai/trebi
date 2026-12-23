@@ -108,6 +108,8 @@ type Frontmatter struct {
 	Description   string         `yaml:"description,omitempty"`
 	Folder        string         `yaml:"folder,omitempty"`
 	Inputs        Inputs         `yaml:"inputs,omitempty"`
+	Steps         Steps          `yaml:"steps,omitempty"`
+	OnFail        string         `yaml:"on_fail,omitempty"`
 	Skills        any            `yaml:"skills,omitempty"`
 	Connectors    any            `yaml:"connectors,omitempty"`
 	Email         *EmailYAML     `yaml:"email,omitempty"`
@@ -327,8 +329,11 @@ type Job struct {
 	Env        map[string]string
 	Session    SessionYAML
 	Triggers   []Trigger
-	// Inputs is the declared inputs block in file order.
+	// Inputs is the declared inputs block in file order. Steps is the steps
+	// block in file order. OnFail is the job level on_fail key.
 	Inputs   Inputs
+	Steps    Steps
+	OnFail   OnFail
 	Disabled bool
 	// ArchivedAt is the archived_at key. OwnerArchivedAt is the archive time
 	// of the owner agent; the index sets it, the file does not hold it.
@@ -559,8 +564,12 @@ type HarnessChoice struct {
 // Harness: job, then agent, then the template job, then the template, then
 // defaults.command, then "claude". Model and effort: job, then agent when the
 // agent has the same resolved harness, then the template job and the template
-// on the same terms, then tools.<harness>, then "".
+// on the same terms, then tools.<harness>, then "". A step job has no
+// harness: the result is empty.
 func (j *Job) Choice(kit *KitYAML) HarnessChoice {
+	if j.IsSteps() {
+		return HarnessChoice{}
+	}
 	cfg, _ := config.Load()
 	fallback := "claude"
 	if cfg != nil && cfg.Defaults.Command != "" {
@@ -642,7 +651,7 @@ func (j *Job) BackupAllowed(kit *KitYAML) bool {
 // harness has its own models.
 func (j *Job) ChoiceOn(kit *KitYAML, h string) HarnessChoice {
 	c := j.Choice(kit)
-	if h == "" || h == c.Harness {
+	if j.IsSteps() || h == "" || h == c.Harness {
 		return c
 	}
 	cfg, _ := config.Load()
@@ -1130,6 +1139,12 @@ func ParseBytes(filePath string, data []byte) (*Job, error) {
 	if err != nil {
 		return parseFail(filePath, data, hash, err)
 	}
+	// Steps make a job a step job when it names no runtime. A file that is
+	// not a job keeps its runtime: steps there are an issue, not a type.
+	runtime := fm.Runtime
+	if len(fm.Steps) > 0 && runtime == "" && kindFromPath(filePath) == "job" {
+		runtime = RuntimeSteps
+	}
 	j := &Job{
 		Name:           name,
 		FilePath:       filePath,
@@ -1140,7 +1155,7 @@ func ParseBytes(filePath string, data []byte) (*Job, error) {
 		Model:          fm.Harness.Model,
 		Effort:         fm.Harness.Effort,
 		Backup:         fm.Harness.Backup,
-		Runtime:        fm.Runtime,
+		Runtime:        runtime,
 		Title:          fm.Title,
 		Memory:         memCfg.Enabled,
 		MemoryOpts:     memCfg,
@@ -1149,6 +1164,8 @@ func ParseBytes(filePath string, data []byte) (*Job, error) {
 		Session:        fm.Session,
 		Triggers:       triggers,
 		Inputs:         fm.Inputs,
+		Steps:          fm.Steps,
+		OnFail:         OnFail(fm.OnFail),
 		Disabled:       fm.Disabled,
 		ArchivedAt:     fm.ArchivedAt,
 		ContinuePrompt: fm.ContinuePrompt,
@@ -1180,6 +1197,9 @@ func ParseBytes(filePath string, data []byte) (*Job, error) {
 	}
 	if link != nil {
 		j.Link, j.Notes, j.Prompt = link, j.Prompt, ""
+	}
+	if j.IsSteps() {
+		j.Notes, j.Prompt = j.Prompt, ""
 	}
 	j.setID(fm.ID)
 	return j, nil

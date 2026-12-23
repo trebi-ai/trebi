@@ -343,6 +343,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	}
 	r.SetBudgetGate(ws)
 	r.SetKitSource(ws)
+	r.SetStepSource(ws)
 	pz := pauses.New(st)
 	r.SetPauseGate(pz)
 	limits := state.DefaultLimits()
@@ -726,6 +727,7 @@ func (c *ControlPlane) Start(parent context.Context) {
 	}
 	c.Runs.RebuildRedactors(ctx)
 	c.Runs.RecoverCLI(ctx)
+	c.Runs.RecoverSteps(ctx)
 	if n, err := c.Runs.ExpireStaleApprovals(ctx); err != nil {
 		c.log.Warn("expire stale approvals", "err", err)
 	} else if n > 0 {
@@ -996,6 +998,7 @@ func (c *ControlPlane) Stop() {
 			defer stops.Done()
 			// The reaper stopped first, so it cannot end a run during the
 			// detach. The sessions stay alive in the visor.
+			c.Runs.DetachStepRuns(context.Background())
 			c.Runs.DetachCLIRuns(context.Background())
 			c.Runs.CloseCLIRuns(context.Background())
 		}()

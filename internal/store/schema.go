@@ -3,7 +3,7 @@ package store
 import _ "embed"
 
 // SchemaVersion is the head migration version this binary expects.
-const SchemaVersion = 128
+const SchemaVersion = 129
 
 // baseVersion is the version of baseSchema. A store below it does not open.
 const baseVersion = 80
@@ -689,6 +689,39 @@ func migrations() []string {
 			created_by   TEXT NOT NULL,
 			created_at   TEXT NOT NULL
 		);`,
+		// 129: step runs. run_steps holds one row for each try of each step; the runs columns hold the role, the parent run, the start step and the plan snapshot.
+		`CREATE TABLE run_steps (
+			run_id           TEXT    NOT NULL,
+			step_id          TEXT    NOT NULL,
+			try              INTEGER NOT NULL,
+			idx              INTEGER NOT NULL,
+			type             TEXT    NOT NULL,
+			status           TEXT    NOT NULL,
+			end_reason       TEXT    NOT NULL DEFAULT '',
+			exit_code        INTEGER,
+			started_at       TEXT    NOT NULL,
+			ended_at         TEXT,
+			duration_ms      INTEGER NOT NULL DEFAULT 0,
+			outputs_json     TEXT,
+			error            TEXT    NOT NULL DEFAULT '',
+			log_bytes        INTEGER NOT NULL DEFAULT 0,
+			log_truncated    INTEGER NOT NULL DEFAULT 0,
+			out_bytes        INTEGER NOT NULL DEFAULT 0,
+			out_truncated    INTEGER NOT NULL DEFAULT 0,
+			retry_at         TEXT,
+			visor_session_id TEXT    NOT NULL DEFAULT '',
+			child_run_id     TEXT    NOT NULL DEFAULT '',
+			copied_from      TEXT    NOT NULL DEFAULT '',
+			match_json       TEXT,
+			PRIMARY KEY (run_id, step_id, try)
+		);
+		ALTER TABLE runs ADD COLUMN role TEXT NOT NULL DEFAULT '';
+		ALTER TABLE runs ADD COLUMN parent_run_id TEXT;
+		ALTER TABLE runs ADD COLUMN parent_step_id TEXT;
+		ALTER TABLE runs ADD COLUMN from_step TEXT;
+		ALTER TABLE runs ADD COLUMN steps_json TEXT;
+		ALTER TABLE runs ADD COLUMN outputs_json TEXT;
+		CREATE INDEX runs_parent ON runs(parent_run_id) WHERE parent_run_id IS NOT NULL;`,
 	}
 }
 

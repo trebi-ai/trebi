@@ -179,7 +179,8 @@ func (s *Service) pruneFiles(ctx context.Context, purger sessionPurger, row prun
 		}
 	}
 	var errs []error
-	for _, path := range []string{filepath.Join(home.RunsLogDir(), row.id+".log"), home.RunDir(row.id)} {
+	// The step files of a run sit in their own folder next to the run log.
+	for _, path := range []string{filepath.Join(home.RunsLogDir(), row.id+".log"), home.RunLogDir(row.id), home.RunDir(row.id)} {
 		if err := os.RemoveAll(path); err != nil {
 			errs = append(errs, err)
 		}
