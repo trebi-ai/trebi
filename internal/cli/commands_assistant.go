@@ -79,7 +79,7 @@ func assistantCommand() *cli.Command {
 			},
 			{
 				Name:      "interrupt",
-				Usage:     "interrupt the running assistant turn of a conversation",
+				Usage:     "stop the running turn of a conversation; for an agent chat, also remove its queued work",
 				ArgsUsage: "<conversation id>",
 				Action:    runAssistantInterrupt,
 			},

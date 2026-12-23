@@ -54,6 +54,7 @@ var (
 	ErrConflict         = errors.New("conflict")
 	ErrValidation       = errors.New("validation")
 	ErrOperatorConflict = fmt.Errorf("%w: channel belongs to a different operator", ErrConflict)
+	ErrNothingRuns      = errors.New("nothing runs in this chat")
 )
 
 // Conversation is the §3.11 wire struct plus workspace/key for the lane.

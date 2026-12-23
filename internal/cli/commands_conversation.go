@@ -36,6 +36,19 @@ func conversationCommand() *cli.Command {
 				Action:    runConversationShow,
 			},
 			{
+				Name:      "activity",
+				Usage:     "show the live work of a conversation: the actions of the agent",
+				ArgsUsage: "<id>",
+				Flags:     []cli.Flag{&cli.BoolFlag{Name: "json", Usage: "emit JSON"}},
+				Action: func(_ context.Context, c *cli.Command) error {
+					id := c.Args().Get(0)
+					if id == "" {
+						return fmt.Errorf("usage: trebi conversation activity <id>")
+					}
+					return showJSON(c, request.BuildConversationActivity(id))
+				},
+			},
+			{
 				Name:      "messages",
 				Usage:     "list messages in a conversation",
 				ArgsUsage: "<id>",

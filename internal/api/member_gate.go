@@ -72,6 +72,7 @@ var memberRoutes = map[string]bool{
 	"GET /v1/artifacts/{id}/datasets/{name}/versions":     true,
 	"GET /v1/artifacts/{id}/share":                        true,
 	"GET /v1/runs/{id}/artifacts":                         true,
+	"GET /v1/runs/{id}/activity":                          true,
 	contentLinkRoute:                                      true,
 
 	// chats with agents
@@ -80,6 +81,7 @@ var memberRoutes = map[string]bool{
 	"DELETE /v1/conversations/{id}":            true,
 	"POST /v1/conversations/{id}/messages":     true,
 	"POST /v1/conversations/{id}/interrupt":    true,
+	"GET /v1/conversations/{id}/activity":      true,
 	"POST /v1/conversations/{id}/view":         true,
 	"POST /v1/conversations/{id}/view/results": true,
 	"POST /v1/speech/transcriptions":           true,

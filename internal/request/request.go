@@ -262,6 +262,11 @@ func BuildRunChaptersPath(id string) string {
 	return "/v1/runs/" + url.PathEscape(id) + "/chapters"
 }
 
+// BuildRunActivity builds GET /v1/runs/{id}/activity.
+func BuildRunActivity(id string) HTTPRequest {
+	return HTTPRequest{Method: "GET", Path: "/v1/runs/" + url.PathEscape(id) + "/activity"}
+}
+
 // BuildRunResourcesPath builds GET /v1/runs/{id}/resources.
 func BuildRunResourcesPath(id string) string {
 	return "/v1/runs/" + url.PathEscape(id) + "/resources"
@@ -1828,6 +1833,11 @@ func BuildConversationsListPath(workspace, channel, operator, cursor, q string, 
 // BuildConversationGet builds GET /v1/conversations/{id}.
 func BuildConversationGet(id string) HTTPRequest {
 	return HTTPRequest{Method: "GET", Path: "/v1/conversations/" + url.PathEscape(id)}
+}
+
+// BuildConversationActivity builds GET /v1/conversations/{id}/activity.
+func BuildConversationActivity(id string) HTTPRequest {
+	return HTTPRequest{Method: "GET", Path: "/v1/conversations/" + url.PathEscape(id) + "/activity"}
 }
 
 // BuildConversationCreate builds POST /v1/conversations.
