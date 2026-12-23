@@ -506,7 +506,7 @@ func (s *Service) launchCLI(ctx context.Context, opts LaunchOpts) (*Run, error) 
 		Binary:      harnessProgram(bin, env["PATH"], os.Getenv("PATH")),
 		WorkingDir:  opts.WorkingDir,
 		Env:         env,
-		MCPServers:  mcpServers(opts.Actions, opts.Tools),
+		MCPServers:  mcpServers(opts.Actions, opts.Tools, s.runTrebiMCP(ctx, tool.Name(), "cli", opts.ActorToken)...),
 		Skills:      requestSkills(opts),
 		SessionID:   opts.SessionID,
 		Model:       opts.Model,

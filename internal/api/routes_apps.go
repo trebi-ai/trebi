@@ -35,8 +35,10 @@ import (
 // run may go back to a version of the app of its owner. Only a person can
 // allow or deny an app. A run of the owner agent, or of an agent that a
 // person added, may start a tool of the app and report its end: the CLI of
-// the run calls both routes from this machine. A run that reaches the app may
-// change its look. The service of an app sends notices with its app token, and a person on
+// the run calls both routes from this machine. The run of an agent reaches only
+// the apps of the agent and of its jobs, and the apps that a person added it
+// to. Each other app is not found. Only the owner can change the look or go
+// back to a version. The service of an app sends notices with its app token, and a person on
 // this machine can send one as a test. A person, the assistant, and a run of an agent that uses the
 // app read and write its records. A call of an operation follows these rules.
 // The chat threads are private: a person and the assistant list and delete
@@ -178,6 +180,24 @@ func (s *Server) handleAppList(w http.ResponseWriter, r *http.Request) {
 		seen := views[:0]
 		for _, v := range views {
 			ok, err := s.phoneLists(r, v.ID)
+			if err != nil {
+				writeAppErr(w, err)
+				return
+			}
+			if ok {
+				seen = append(seen, v)
+			}
+		}
+		views = seen
+	}
+	if actor := artifactActor(r); actor != nil && actor.RunID != "" {
+		seen := views[:0]
+		for _, v := range views {
+			a, err := s.artifacts.Get(r.Context(), v.ID)
+			var ok bool
+			if err == nil {
+				ok, err = s.usesApp(r.Context(), actor, a)
+			}
 			if err != nil {
 				writeAppErr(w, err)
 				return
@@ -375,7 +395,7 @@ func (s *Server) handleAppNetworkPut(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAppRestore(w http.ResponseWriter, r *http.Request) {
-	a, ok := s.appFor(w, r)
+	a, ok := s.ownAppFor(w, r)
 	if !ok {
 		return
 	}
@@ -755,7 +775,7 @@ func (s *Server) handleAppDesignKit(w http.ResponseWriter, _ *http.Request) {
 // handleAppDesignSet changes the look of an app. The agent that makes an app
 // picks its look, so a run passes too.
 func (s *Server) handleAppDesignSet(w http.ResponseWriter, r *http.Request) {
-	a, ok := s.appFor(w, r)
+	a, ok := s.ownAppFor(w, r)
 	if !ok {
 		return
 	}
@@ -771,7 +791,7 @@ func (s *Server) handleAppDesignSet(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAppDesignReset(w http.ResponseWriter, r *http.Request) {
-	a, ok := s.appFor(w, r)
+	a, ok := s.ownAppFor(w, r)
 	if !ok {
 		return
 	}
@@ -836,13 +856,43 @@ func (s *Server) appControl(w http.ResponseWriter, r *http.Request, call func(*a
 	s.writeAppView(w, r, view)
 }
 
-// appFor resolves {id} as artifactFor does, then answers 404 for an artifact that is not an app.
+// usesApp reports whether the caller can use the app a. The run of an agent uses
+// the apps in its reach, and the apps that a person added the agent to.
+func (s *Server) usesApp(ctx context.Context, actor *tools.Actor, a artifacts.Artifact) (bool, error) {
+	agent, reach, err := s.runReach(ctx, actor)
+	if err != nil || reach == nil || reach.Allows(a) {
+		return err == nil, err
+	}
+	if s.apps == nil { // no apps service, so no person added the agent to an app
+		return false, nil
+	}
+	return s.apps.Uses(ctx, a.ID, agent)
+}
+
+// ownAppFor is appFor for a change of the content or of the design: the app
+// must be in the reach of the run. An added agent cannot do this.
+func (s *Server) ownAppFor(w http.ResponseWriter, r *http.Request) (artifacts.Artifact, bool) {
+	if a, ok := s.artifactFor(w, r); !ok {
+		return a, false
+	}
+	return s.appFor(w, r)
+}
+
+// appFor resolves {id} to an app that the caller can use, and answers 404 for an artifact that is not an app.
 func (s *Server) appFor(w http.ResponseWriter, r *http.Request) (artifacts.Artifact, bool) {
 	if !s.appsBound(w) {
 		return artifacts.Artifact{}, false
 	}
-	a, ok := s.artifactFor(w, r)
+	a, ok := s.artifactRef(w, r)
 	if !ok {
+		return a, false
+	}
+	uses, err := s.usesApp(r.Context(), artifactActor(r), a)
+	if err == nil && !uses {
+		err = artifacts.ErrNotFound
+	}
+	if err != nil {
+		writeArtifactErr(w, err)
 		return a, false
 	}
 	if _, err := s.apps.Get(r.Context(), a.ID); err != nil {

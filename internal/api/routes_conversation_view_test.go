@@ -168,6 +168,63 @@ func TestViewCallers(t *testing.T) {
 	}
 }
 
+func TestViewRunReach(t *testing.T) {
+	r := startViewRig(t)
+	conv := newViewChat(t, r, nil)
+	now, token := time.Now().UTC().Format(time.RFC3339Nano), strings.Repeat("a", 32)
+	if _, err := r.st.DB().Exec(`INSERT INTO runs (id,workspace_id,job_id,kind,status,trace_id,started_at,updated_at,actor_token_hash,conversation_id)
+		VALUES ('run-view',?,?,'agent','running','t',?,?,?,?)`, r.ws, r.ops, now, now, runs.HashActorToken(token), conv); err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]string{}
+	for name, owner := range map[string]string{"mine": "agent:ops", "house": "assistant"} {
+		code, m := r.call(t, nil, http.MethodPost, "/v1/artifacts", map[string]any{"workspace": r.ws, "name": name, "owner": owner,
+			"files": []any{map[string]any{"path": "a.md", "content": "# " + name + "\n"}}})
+		a, _ := m["artifact"].(map[string]any)
+		if ids[name], _ = a["id"].(string); code != http.StatusCreated {
+			t.Fatalf("save %d %v", code, m)
+		}
+	}
+	w := startViewPage(t, r, nil, conv, "w1")
+	w.send(t, "k1")
+	shows := func(name string) {
+		t.Helper()
+		object := map[string]any{"type": "object"}
+		if code, out := r.call(t, nil, http.MethodPost, w.base, map[string]any{"view_id": "w1", "view": "item", "title": name, "artifact_id": ids[name],
+			"actions": []map[string]any{{"name": "open_item", "title": "Open", "input": object}}}); code != http.StatusOK {
+			t.Fatalf("attach %d %v", code, out)
+		}
+	}
+	view := r.base + "/v1/conversations/" + conv + "/view"
+	open := func(name string) int {
+		t.Helper()
+		code, _ := doScoped(t, http.MethodPost, view+"/actions", token, map[string]any{"name": "open_item", "input": map[string]any{"artifact_id": ids[name]}})
+		return code
+	}
+
+	shows("mine")
+	if _, out := doScoped(t, http.MethodGet, view, token, nil); out["open"] != true || out["title"] != "mine" {
+		t.Errorf("the view of an own item: %v", out)
+	}
+	if code := open("house"); code != http.StatusNotFound {
+		t.Errorf("open an item of another owner: %d", code)
+	}
+	done := make(chan struct{})
+	go func() { defer close(done); w.answer(t) }()
+	if code := open("mine"); code != http.StatusOK {
+		t.Errorf("open an own item: %d", code)
+	}
+	<-done
+
+	shows("house")
+	if _, out := doScoped(t, http.MethodGet, view, token, nil); out["open"] != false || out["title"] != "" {
+		t.Errorf("the view of an item of another owner: %v", out)
+	}
+	if code := open("mine"); code != http.StatusNotFound {
+		t.Errorf("an action on an item of another owner: %d", code)
+	}
+}
+
 func TestSendNoteNotStored(t *testing.T) {
 	r := startViewRig(t)
 	conv := newViewChat(t, r, nil)

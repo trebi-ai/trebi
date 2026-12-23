@@ -95,7 +95,11 @@ func (g *RunGate) RunEnded(ctx context.Context, runID string, st runs.Status) {
 		if saved[e.Name] {
 			continue
 		}
-		if a, ok := g.reportFor(ctx, run.Workspace, origin, e.Name); ok {
+		if a, ok, foreign := g.reportFor(ctx, run.Workspace, origin, e.Name); foreign {
+			// A save under this name would make a second artifact and hide the gap.
+			notes = append(notes, fmt.Sprintf("Artifact %s was not saved: the report %s has another owner.", e.Path, e.Name))
+			continue
+		} else if ok {
 			if err := g.fill(ctx, a, run.WorkingDir, e.Path, origin); err != nil {
 				notes = append(notes, gateNote(e, err))
 			}
@@ -114,13 +118,14 @@ func (g *RunGate) RunEnded(ctx context.Context, runID string, st runs.Status) {
 }
 
 // reportFor finds the report that an entry names. A report keeps its
-// template, so the run fills its data and does not replace its files.
-func (g *RunGate) reportFor(ctx context.Context, ws string, origin Origin, name string) (Artifact, bool) {
+// template, so the run fills its data and does not replace its files. foreign
+// is true when the run is of an agent and the agent does not own the report.
+func (g *RunGate) reportFor(ctx context.Context, ws string, origin Origin, name string) (a Artifact, ok, foreign bool) {
 	a, _, err := g.svc.Resolve(ctx, ws, origin, name)
 	if err != nil || !a.IsReport() {
-		return Artifact{}, false
+		return Artifact{}, false, false
 	}
-	return a, true
+	return a, true, origin.OwnerKind == OwnerAgent && !g.svc.agentOwns(ctx, &a, origin.OwnerID)
 }
 
 // fill reads the data file of an entry from the working dir and fills the report.

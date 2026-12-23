@@ -100,11 +100,10 @@ const emailSendBodyCap = 8 << 20
 // emailArtifact resolves the artifact of a send in the workspace of the
 // caller, with its version.
 func (s *Server) emailArtifact(r *http.Request, ws string, in request.EmailArtifact) (*email.ArtifactRef, artifacts.Artifact, artifacts.Version, error) {
-	owner, err := s.artifacts.OriginFor(r.Context(), artifactActor(r), "", "")
-	if err != nil {
-		return nil, artifacts.Artifact{}, artifacts.Version{}, err
+	a, n, err := s.resolveName(r.Context(), artifactActor(r), ws, in.Ref)
+	if err == nil {
+		err = s.checkReach(r.Context(), artifactActor(r), a)
 	}
-	a, n, err := s.artifacts.Resolve(r.Context(), ws, owner, in.Ref)
 	if err != nil {
 		return nil, artifacts.Artifact{}, artifacts.Version{}, err
 	}

@@ -758,12 +758,19 @@ func TestAppRoutesRestore(t *testing.T) {
 	if code, body := restore(r.assistant(t), 1); code != http.StatusOK || body["version"] != float64(7) || body["url"] != "http://"+r.apl.Addr()+"/apps/notes/" {
 		t.Fatalf("the restore by the assistant: %d %v", code, body)
 	}
-	// Another agent cannot, and neither can a job of another agent.
+	// Another agent does not find the app, and neither does a job of another agent. A job with no owner agent finds it, but cannot go back.
 	for _, token := range []string{r.run(t, "beta", "agent", "other-agent"), r.run(t, "beta/other", "job", "other-job")} {
-		if code, body := restore(token, 1); code != http.StatusForbidden || errCode(body) != "not_allowed" ||
-			!strings.Contains(errMsg(body), "only the owner agent of the app can go back to a version") {
+		if code, body := restore(token, 1); code != http.StatusNotFound || errCode(body) != "not_found" {
 			t.Fatalf("the restore by another run: %d %v", code, body)
 		}
+	}
+	if _, err := r.st.DB().Exec(`INSERT INTO job_index (id, workspace_id, name, path, kind, owner_id, updated_at)
+		VALUES ('jb_loose', ?, 'loose', 'jobs/loose', 'job', '', '2026-12-22T00:00:00Z')`, r.wsID); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := restore(r.run(t, "loose", "job", "lone-job"), 1); code != http.StatusForbidden || errCode(body) != "not_allowed" ||
+		!strings.Contains(errMsg(body), "only the owner agent of the app can go back to a version") {
+		t.Fatalf("the restore by a job with no owner: %d %v", code, body)
 	}
 	if list := versions(); len(list) != 7 {
 		t.Fatalf("a refused restore made a version: %d versions", len(list))
@@ -1336,12 +1343,11 @@ func TestAppToolLaunchRoute(t *testing.T) {
 	if code, _, _ := appLaunch(t, r.base, designs, "designs", r.assistant(t)); code != http.StatusOK {
 		t.Fatalf("the assistant: %d", code)
 	}
-	// A run of another agent, and a job of another agent, cannot.
+	// A run of another agent, and a job of another agent, do not find the app.
 	added := r.run(t, "beta", "agent", "other-agent")
 	for _, token := range []string{added, r.run(t, "beta/other", "job", "other-job")} {
-		if code, body, _ := appLaunch(t, r.base, designs, "designs", token); code != http.StatusForbidden || errCode(body) != "not_allowed" ||
-			!strings.Contains(errMsg(body), "does not use the app designs; ask a person to add it") {
-			t.Errorf("a run of another agent: %d %v, want 403 not_allowed", code, body)
+		if code, body, _ := appLaunch(t, r.base, designs, "designs", token); code != http.StatusNotFound || errCode(body) != "not_found" {
+			t.Errorf("a run of another agent: %d %v, want 404", code, body)
 		}
 	}
 	// Once a person adds the agent, its run starts the tool.
@@ -1357,7 +1363,7 @@ func TestAppToolLaunchRoute(t *testing.T) {
 		!strings.Contains(errMsg(body), "its tools are designs") {
 		t.Fatalf("an unknown tool: %d %v", code, body)
 	}
-	notes := r.save(t, "notes", appFiles(appPageManifest, false), nil)
+	notes := r.save(t, "notes", appFiles(appPageManifest, false), map[string]any{"owner": "agent:ops"})
 	if code, body, _ := appLaunch(t, r.base, notes, "designs", owner); code != http.StatusNotFound || fieldOf(t, body) != "tool" {
 		t.Fatalf("a tool of a page: %d %v", code, body)
 	}
@@ -1592,7 +1598,8 @@ func TestAppRecordRunAccess(t *testing.T) {
 		VALUES ('jb_loose', ?, 'loose', 'jobs/loose', 'job', '', '2026-12-22T00:00:00Z')`, r.wsID); err != nil {
 		t.Fatal(err)
 	}
-	others := []string{r.run(t, "beta", "agent", "beta-agent"), r.run(t, "loose", "job", "lone-job")}
+	// Another agent does not find the app. A job with no owner agent finds it, but cannot write.
+	others := map[string]int{r.run(t, "beta", "agent", "beta-agent"): http.StatusNotFound, r.run(t, "loose", "job", "lone-job"): http.StatusForbidden}
 	for _, c := range []struct {
 		method, path string
 		body         any
@@ -1602,8 +1609,8 @@ func TestAppRecordRunAccess(t *testing.T) {
 		{"PATCH", "/car/civic", map[string]any{"fields": map[string]any{"name": "Fit"}}, 200},
 		{"DELETE", "/car/civic", nil, 200},
 	} {
-		for _, token := range others {
-			if code, out := call(token, c.method, c.path, c.body); code != http.StatusForbidden || errCode(out) != "not_allowed" {
+		for token, status := range others {
+			if code, out := call(token, c.method, c.path, c.body); code != status {
 				t.Errorf("%s %s by another run: %d %v", c.method, c.path, code, out)
 			}
 		}
@@ -2029,7 +2036,7 @@ func appBridgeCall(t *testing.T, l *apps.Listener, target string, headers map[st
 
 func TestAppDesignRoutes(t *testing.T) {
 	r := startAppRig(t)
-	id := r.save(t, "notes", appWithFile(appFiles(`{"schema":"trebi-app/1","kind":"app","title":"Notes","description":"Notes","entry":"web/index.html","design":{"color":"green"}}`, false), "web/index.html", "<h1>Notes</h1>"), nil)
+	id := r.save(t, "notes", appWithFile(appFiles(`{"schema":"trebi-app/1","kind":"app","title":"Notes","description":"Notes","entry":"web/index.html","design":{"color":"green"}}`, false), "web/index.html", "<h1>Notes</h1>"), map[string]any{"owner": "agent:ops"})
 	code, kit, _ := doJSON(t, http.MethodGet, r.base+"/v1/apps/design", nil)
 	if code != http.StatusOK || len(kit["colors"].([]any)) != 13 || len(kit["icons"].([]any)) == 0 {
 		t.Fatalf("kit: %d", code)
@@ -2338,7 +2345,7 @@ func TestAppRemindersRoute(t *testing.T) {
 		t.Fatalf("view: %v", view["reminders"])
 	}
 	other := r.run(t, "beta", "agent", "other-agent")
-	if code, body, _ := doJSONHeaders(t, http.MethodGet, r.base+"/v1/apps/"+id+"/reminders", nil, map[string]string{tools.HeaderRunToken: other}); code != http.StatusForbidden {
+	if code, body, _ := doJSONHeaders(t, http.MethodGet, r.base+"/v1/apps/"+id+"/reminders", nil, map[string]string{tools.HeaderRunToken: other}); code != http.StatusNotFound {
 		t.Fatalf("a run of another agent: %d %v", code, body)
 	}
 }
@@ -2549,4 +2556,70 @@ func sendActor(srv *api.Server, actor *tools.Actor, method, path string, body an
 // asActor is sendActor with an empty object.
 func asActor(srv *api.Server, actor *tools.Actor, method, path string) (int, map[string]any) {
 	return sendActor(srv, actor, method, path, map[string]any{})
+}
+
+// TestRunReachApps proves a run of an agent does not reach the app of another
+// agent until a person adds the agent, and that the added agent cannot change
+// the content or the design of the app.
+func TestRunReachApps(t *testing.T) {
+	r := startAppRig(t)
+	cars := r.save(t, "car-care", appFiles(appRecordsManifest, false), map[string]any{"owner": "agent:beta"})
+	designs := r.save(t, "designs", appToolFiles(), map[string]any{"owner": "agent:beta"})
+	if code, body, _ := doJSON(t, http.MethodPost, r.base+"/v1/apps/"+cars+"/records/car", map[string]any{"id": "civic", "fields": map[string]any{"name": "Civic"}}); code != http.StatusCreated {
+		t.Fatalf("the record: %d %v", code, body)
+	}
+	tokens := []string{r.run(t, "ops", "agent", "ops-agent"), r.run(t, "ops/report", "job", "ops-job-run")}
+	at := "/v1/apps/" + cars
+	// use lists the calls that an added agent can do, and change those that only the owner can do.
+	use := []struct {
+		method, path string
+		body         any
+	}{
+		{http.MethodGet, at, nil},
+		{http.MethodGet, at + "/activity", nil},
+		{http.MethodGet, at + "/records/car", nil},
+		{http.MethodPost, at + "/files?type=car&field=name&name=a.txt", "x"},
+		{http.MethodPost, at + "/operations/record.car.get/call", map[string]any{"input": map[string]any{"id": "civic"}}},
+		{http.MethodPost, "/v1/apps/" + designs + "/tools/designs/launch", map[string]any{}},
+	}
+	change := []struct {
+		method, path string
+		body         any
+	}{
+		{http.MethodPut, at + "/design", map[string]any{}},
+		{http.MethodDelete, at + "/design", nil},
+		{http.MethodPost, at + "/restore", map[string]any{"version": 1}},
+		{http.MethodPost, "/v1/artifacts/" + cars + "/edit", map[string]any{"base": 1}},
+		{http.MethodPost, "/v1/artifacts", map[string]any{"artifact_id": cars, "content": "x"}},
+	}
+	check := func(added bool) {
+		t.Helper()
+		want := []string{}
+		if added {
+			want = []string{"car-care", "designs"}
+		}
+		for _, token := range tokens {
+			code, page := doScoped(t, http.MethodGet, r.base+"/v1/apps", token, nil)
+			if got := names(page, "items", "name"); code != http.StatusOK || !slices.Equal(got, want) {
+				t.Errorf("added %v: list %d %v", added, code, got)
+			}
+			for _, c := range use {
+				if code, out := doScoped(t, c.method, r.base+c.path, token, c.body); added == (code == http.StatusNotFound) {
+					t.Errorf("added %v: %s %s: %d %v", added, c.method, c.path, code, out)
+				}
+			}
+			for _, c := range change {
+				if code, out := doScoped(t, c.method, r.base+c.path, token, c.body); code != http.StatusNotFound {
+					t.Errorf("added %v: %s %s: %d %v, want 404", added, c.method, c.path, code, out)
+				}
+			}
+		}
+	}
+	check(false)
+	for _, id := range []string{cars, designs} {
+		if code, body, _ := doJSON(t, http.MethodPut, r.base+"/v1/apps/"+id+"/agents", map[string]any{"agents": []string{"ops"}}); code != http.StatusOK {
+			t.Fatalf("the agents: %d %v", code, body)
+		}
+	}
+	check(true)
 }

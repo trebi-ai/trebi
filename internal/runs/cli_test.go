@@ -2177,3 +2177,34 @@ func resourceOf(t *testing.T, list []runs.Resource, name string) runs.Resource {
 	t.Fatalf("no %s in %+v", name, list)
 	return runs.Resource{}
 }
+
+// TestCLIRunTrebiMCP proves a run gets the trebi server with its token, in
+// place of a trebi entry of the user, when the harness takes a server.
+func TestCLIRunTrebiMCP(t *testing.T) {
+	drv := &captureDriver{}
+	svc, _, _ := cliFixture(t, drv)
+	svc.SetTrebiMCP(func(token, _ string) []agentwire.MCPServer {
+		return []agentwire.MCPServer{{Name: "trebi", URL: "http://run/mcp", Headers: map[string]string{tools.HeaderRunToken: token}}}
+	})
+	svc.WithTools(viewResolver{view: runs.ToolView{MCP: []runs.ToolMCP{{Tool: "trebi", Server: agentwire.MCPServer{Name: "trebi", URL: "http://user/mcp"}}}}})
+	fakeBinaries(t, "claude", "gemini", "pi")
+	for _, c := range []struct{ harness, url string }{
+		{"claude", "http://run/mcp"}, // flags
+		{"gemini", "http://run/mcp"}, // session
+		{"pi", "http://user/mcp"},    // no injection on the cli runtime
+	} {
+		run := launchCLIJob(t, svc, func(o *runs.LaunchOpts) { o.Harness = c.harness })
+		req := drv.last(t)
+		if len(req.MCPServers) != 1 || req.MCPServers[0].URL != c.url {
+			t.Fatalf("%s servers = %+v", c.harness, req.MCPServers)
+		}
+		if tok := req.MCPServers[0].Headers[tools.HeaderRunToken]; c.url == "http://run/mcp" {
+			if a, err := svc.ActorForToken(context.Background(), tok); err == nil && a.RunID != run.ID {
+				t.Fatalf("%s: token of run %s, want %s", c.harness, a.RunID, run.ID)
+			} else if tok == "" {
+				t.Fatalf("%s: no token", c.harness)
+			}
+		}
+		waitTerminal(t, svc, run.ID)
+	}
+}

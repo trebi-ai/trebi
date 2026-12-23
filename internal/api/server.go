@@ -444,6 +444,7 @@ func (s *Server) buildAssistantStack(filesMaxBytes int64) {
 			Log:          s.log,
 		})
 	s.asst.SetSecrets(s.secrets)
+	s.runs.SetTrebiMCP(s.asst.TrebiMCP)
 	s.conv.WithAssistant(s.asst)
 	s.bindSecretRequests()
 }

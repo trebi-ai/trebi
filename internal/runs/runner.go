@@ -1318,7 +1318,7 @@ func (s *Service) launchPane(ctx context.Context, opts LaunchOpts) (*Run, error)
 	if err != nil {
 		return nil, err
 	}
-	if err := injectMCPPlan(tool, &plan, &opts); err != nil {
+	if err := injectMCPPlan(tool, &plan, &opts, s.runTrebiMCP(ctx, tool.Name(), "tui", opts.ActorToken)...); err != nil {
 		return nil, err
 	}
 	command = plan.Command
@@ -1999,8 +1999,8 @@ func preparePlan(tool agentcli.Tool, command string, opts *LaunchOpts) (agentcli
 // resume. The CLI runtime never calls it: agent-wire takes the servers from
 // StartRequest.MCPServers. A tool without the injector cannot reach this
 // point: resolveActions already refused the launch.
-func injectMCPPlan(tool agentcli.Tool, plan *agentcli.LaunchPlan, opts *LaunchOpts) error {
-	servers := mcpServers(opts.Actions, opts.Tools)
+func injectMCPPlan(tool agentcli.Tool, plan *agentcli.LaunchPlan, opts *LaunchOpts, own ...agentwire.MCPServer) error {
+	servers := mcpServers(opts.Actions, opts.Tools, own...)
 	if len(servers) == 0 {
 		return nil
 	}
