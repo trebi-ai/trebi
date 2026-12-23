@@ -325,6 +325,15 @@ func TestJobStepsOnPromptJob(t *testing.T) {
 			t.Errorf("%s %s%s: %d %v, want 409 conflict", tc.method, root, tc.tail, code, m)
 		}
 	}
+	// A file that does not parse names the error of its file.
+	code, _, _ := a.call(t, "POST", "/v1/jobs", map[string]any{"workspace": a.wsID, "name": "broken", "agent": "ops", "markdown": "---\nsteps:\n\t- id: a\n---\n"})
+	if code != http.StatusCreated {
+		t.Fatalf("create a broken job: %d", code)
+	}
+	code, m, _ := a.call(t, "GET", "/v1/jobs/ops%2Fbroken/steps", nil)
+	if code != http.StatusConflict || !strings.Contains(errMsg(m), "job ops/broken has an error in its file: ") {
+		t.Fatalf("a broken file: %d %v", code, m)
+	}
 }
 
 func TestJobCreateStepJob(t *testing.T) {

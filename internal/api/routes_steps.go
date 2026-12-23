@@ -107,6 +107,10 @@ func (s *Server) stepJob(w http.ResponseWriter, r *http.Request) (workspaces.Job
 		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
 		return row, indexedDoc{}, false
 	}
+	if doc.Job.ParseError != "" {
+		writeErr(w, http.StatusConflict, "conflict", "job "+row.Name+" has an error in its file: "+doc.Job.ParseError)
+		return row, indexedDoc{}, false
+	}
 	if !doc.Job.IsSteps() {
 		writeErr(w, http.StatusConflict, "conflict", "job "+row.Name+" runs a prompt; it has no steps")
 		return row, indexedDoc{}, false
