@@ -8,6 +8,7 @@ package procgroup
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,8 +17,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"time"
 
+	"github.com/shirou/gopsutil/v4/net"
 	"github.com/shirou/gopsutil/v4/process"
 )
 
@@ -155,19 +158,57 @@ func Snapshot(ctx context.Context) (*Tree, error) {
 // RSS returns the resident memory in bytes of pid and its descendants. The
 // started pid is the shell, so the real program is often a child.
 func (t *Tree) RSS(ctx context.Context, pid int) (uint64, error) {
-	root, ok := t.procs[int32(pid)] //nolint:gosec // a pid fits in int32
-	if !ok {
-		return 0, fmt.Errorf("process %d not found", pid)
-	}
 	var total uint64
-	for queue := []*process.Process{root}; len(queue) > 0; queue = queue[1:] {
-		p := queue[0]
+	err := t.each(pid, func(p *process.Process) {
 		if m, err := p.MemoryInfoWithContext(ctx); err == nil {
 			total += m.RSS
 		}
+	})
+	return total, err
+}
+
+// Listener is the local address of a TCP socket that listens. IP is "*" or an
+// unspecified address for a socket on all addresses.
+type Listener struct {
+	IP   string
+	Port int
+}
+
+// Listeners returns the TCP listeners of pid and its descendants, sorted. On
+// macOS it runs lsof.
+func (t *Tree) Listeners(ctx context.Context, pid int) ([]Listener, error) {
+	var out []Listener
+	var failed error
+	if err := t.each(pid, func(p *process.Process) {
+		conns, err := net.ConnectionsPidWithContext(ctx, "tcp", p.Pid)
+		failed = cmp.Or(failed, err)
+		for _, c := range conns {
+			if c.Status == "LISTEN" {
+				out = append(out, Listener{IP: c.Laddr.IP, Port: int(c.Laddr.Port)})
+			}
+		}
+	}); err != nil {
+		return nil, err
+	}
+	if failed != nil {
+		return nil, failed
+	}
+	slices.SortFunc(out, func(a, b Listener) int { return cmp.Or(cmp.Compare(a.IP, b.IP), cmp.Compare(a.Port, b.Port)) })
+	return slices.Compact(out), nil // a child can inherit the socket of its parent
+}
+
+// each visits pid and its descendants.
+func (t *Tree) each(pid int, visit func(*process.Process)) error {
+	root, ok := t.procs[int32(pid)] //nolint:gosec // a pid fits in int32
+	if !ok {
+		return fmt.Errorf("process %d not found", pid)
+	}
+	for queue := []*process.Process{root}; len(queue) > 0; queue = queue[1:] {
+		p := queue[0]
+		visit(p)
 		queue = append(queue, t.kids[p.Pid]...)
 	}
-	return total, nil
+	return nil
 }
 
 // capped is a writer that keeps the first max bytes. exec serializes the

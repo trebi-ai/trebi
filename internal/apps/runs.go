@@ -16,6 +16,7 @@ import (
 	"github.com/oklog/ulid/v2"
 
 	"github.com/trebi-ai/trebi/internal/artifacts"
+	"github.com/trebi-ai/trebi/internal/connectors/protocol"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/secrets"
@@ -361,12 +362,23 @@ func (c Caller) needsDeleteGrant() bool {
 	return !c.Person && !c.Assistant && c.Schedule == "" && !c.Events
 }
 
-// ToolLaunch is what starts one tool of an app. The CLI of the run runs Argv with Env over its own env. Dir is the install folder of the version, the project of the tool. LaunchID names the end of the run.
+// ToolLaunch is what starts one tool of an app. The CLI of the run runs Argv with Environ. Dir is the install folder of the version, the project of the tool. LaunchID names the end of the run.
 type ToolLaunch struct {
 	LaunchID string            `json:"launch_id"`
 	Dir      string            `json:"dir"`
 	Argv     []string          `json:"argv"`
 	Env      map[string]string `json:"env"`
+}
+
+// Environ is the environment of the tool: the base env and the PATH of environ, and Env over them. No other variable of environ goes to the tool.
+func (l ToolLaunch) Environ(environ []string) []string {
+	base := protocol.BaseEnv(environ)
+	for _, kv := range environ {
+		if strings.HasPrefix(kv, "PATH=") {
+			base = append(base, kv)
+		}
+	}
+	return mergeEnv(base, l.Env)
 }
 
 // ToolEnd is the end of a tool run, as the CLI of the run reports it. Activities are the notes of the tool: lines of its stdout that are JSON objects with a string field activity.

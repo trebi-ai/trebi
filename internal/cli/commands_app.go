@@ -1284,7 +1284,7 @@ func runAppShow(_ context.Context, c *cli.Command) error {
 // maxToolNotes is the count of notes of one tool run that the CLI reports to the daemon.
 const maxToolNotes = 20
 
-// runAppTool is `trebi app tool`. It asks the daemon for the launch of the tool, then runs the tool in the folder of the command. The output of the tool is the output of the command, and its exit code is the exit code of the command. The env of the run stays: the daemon gives only what the app adds, and it goes over the env of the command. After the end, the command reports the run to the daemon. A report that fails changes nothing.
+// runAppTool is `trebi app tool`. It asks the daemon for the launch of the tool, then runs the tool in the folder of the command. The output of the tool is the output of the command, and its exit code is the exit code of the command. The tool gets ToolLaunch.Environ: no secret and no token of the run. After the end, the command reports the run to the daemon. A report that fails changes nothing.
 func runAppTool(ctx context.Context, c *cli.Command, run toolRunner) error {
 	if c.Args().Len() < 2 {
 		return errors.New("usage: trebi app tool <app> <tool> [args...]")
@@ -1309,7 +1309,7 @@ func runAppTool(ctx context.Context, c *cli.Command, run toolRunner) error {
 	var notes []string
 	out := &toolOutput{out: outWriter(c), notes: &notes}
 	started := time.Now()
-	code, err := run(ctx, argv, mergeEnv(os.Environ(), launch.Env), out)
+	code, err := run(ctx, argv, launch.Environ(os.Environ()), out)
 	out.end()
 	if err != nil {
 		return fmt.Errorf("run the tool %s of %s: %w", tool, a.Ref, err)

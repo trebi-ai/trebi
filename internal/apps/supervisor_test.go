@@ -10,8 +10,10 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -48,6 +50,10 @@ const (
 	modeIgnoreTerm = "ignore-term"
 	// modeActivity writes notes of the app before it serves.
 	modeActivity = "activity"
+	// The modes that open a second port: on 127.0.0.1, on all addresses, and in a child process.
+	modePortLocal = "port-local"
+	modePortAll   = "port-all"
+	modePortChild = "port-child"
 )
 
 // shopManifest is an app description with a service that starts on demand and reads one secret.
@@ -1512,6 +1518,32 @@ func helperService() int {
 		fmt.Println(`{"activity": ""}`)
 		fmt.Println(`{"tool": "designs"}`)
 		fmt.Println("Added sugar")
+	case modePortLocal, modePortAll, modePortChild:
+		addr := net.JoinHostPort(appHost, "0")
+		if mode == modePortAll {
+			addr = ":0"
+		}
+		extra, err := net.Listen("tcp", addr)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "helper:", err)
+			return 1
+		}
+		defer extra.Close() //nolint:errcheck // it lives as long as the service
+		if mode == modePortChild {
+			// Only the child holds the socket after the close here.
+			file, err := extra.(*net.TCPListener).File()
+			if err == nil {
+				child := exec.Command("sleep", "60") //nolint:noctx // the kill of the group ends it
+				child.ExtraFiles = []*os.File{file}
+				err = child.Start()
+				_ = file.Close()
+				_ = extra.Close()
+			}
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "helper:", err)
+				return 1
+			}
+		}
 	}
 	// The file crashed says that this app crashed once.
 	crashed := filepath.Join(os.Getenv("TREBI_APP_DATA"), "crashed")
@@ -1756,6 +1788,83 @@ func logRows(t *testing.T, rd *streamlog.Reader) []streamlog.Row {
 		}
 	}
 	return out
+}
+
+// TestSupervisorOpenPort proves that a service that listens on more than its port stops, with the address and with no restart. A check that cannot run stops nothing.
+func TestSupervisorOpenPort(t *testing.T) {
+	for _, tc := range []struct {
+		name, mode, addr string
+		lister           listenLister
+	}{
+		{name: "a second port on this machine", mode: modePortLocal, addr: "127.0.0.1:"},
+		{name: "a port on all addresses", mode: modePortAll, addr: "*:"},
+		{name: "a port of a child", mode: modePortChild, addr: "127.0.0.1:"},
+		{name: "the check cannot run", mode: modePortLocal, lister: func(context.Context, int) ([]procgroup.Listener, error) {
+			return nil, errors.New("no lsof")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := testSupOptions()
+			opts.listeners = tc.lister
+			r := newSupRig(t, opts, false)
+			id := r.saveShop(t, func(m map[string]any) { always(m); restartWith(string(RestartAlways))(m) }).ArtifactID
+			r.uv.mode(tc.mode)
+			r.start()
+			if tc.lister != nil {
+				r.waitReady(t, id, 1)
+				return
+			}
+			st := r.waitState(t, id, StateStopped)
+			want := tc.addr
+			if runtime.GOOS == "linux" && tc.mode == modePortAll {
+				want = "[::]:"
+			}
+			if st.Reason != ReasonOpenPort || !strings.Contains(st.Message, "The service listens on "+want) || st.Restarts != 0 || st.PID != 0 {
+				t.Fatalf("a service with a second port: %+v", st)
+			}
+			quiet(300 * time.Millisecond)
+			if n := len(r.runCalls(t)); n != 1 {
+				t.Fatalf("the service started %d times", n)
+			}
+			pids := r.uv.begun(t)
+			waitGroupGone(t, pids[len(pids)-1]) // the last call is the service
+		})
+	}
+}
+
+// TestSupervisorOpenPortStarts proves that only a person or a new version starts a service again after an open port.
+func TestSupervisorOpenPortStarts(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		again func(t *testing.T, r *supRig, id string)
+	}{
+		{"a person", func(t *testing.T, r *supRig, id string) {
+			if err := r.sup.Start(r.ctx, id); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"a new version", func(t *testing.T, r *supRig, _ string) {
+			r.saveShop(t, restartWith(string(RestartNever))) // a change, so the save installs again
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newSupRig(t, testSupOptions(), true)
+			id := r.saveShop(t, nil).ArtifactID
+			r.uv.mode(modePortLocal)
+			ctx, cancel := context.WithTimeout(r.ctx, waittest.D(15*time.Second))
+			defer cancel()
+			if _, _, err := r.sup.Acquire(ctx, id); err == nil {
+				t.Fatal("acquire of a service with a second port gives no error")
+			}
+			r.waitState(t, id, StateStopped)
+			if _, _, err := r.sup.Acquire(ctx, id); !errors.Is(err, ErrAppStopped) {
+				t.Fatalf("a request after an open port: %v, want ErrAppStopped", err)
+			}
+			r.uv.mode("")
+			tc.again(t, r, id)
+			r.waitReady(t, id, 1) // a save of the same run changes the version 1
+		})
+	}
 }
 
 // TestHaltKeepsStoppedUntilReload proves that Halt stops a service that runs, and that the next Reload starts it.

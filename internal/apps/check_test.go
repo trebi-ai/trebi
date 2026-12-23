@@ -426,6 +426,20 @@ func TestCheckerHealthFails(t *testing.T) {
 		}
 		assertGone(t, "a service with no answer", f.begun(t))
 	})
+	t.Run("a second port", func(t *testing.T) {
+		c, f := newProbingChecker(t, CheckOptions{})
+		f.mode(modePortLocal)
+		report, err := c.Check(context.Background(), writeBundle(t, shopCheckFiles()), shopName, m, CheckRun{})
+		var chk *CheckError
+		if !errors.As(err, &chk) {
+			t.Fatalf("the check of a service with a second port: %v\n%s", err, reportText(report))
+		}
+		last := lastStep(report)
+		if last.Status != CheckFail || !strings.Contains(last.Output, "The service listens on 127.0.0.1:") {
+			t.Fatalf("the health step of a second port: %+v", last)
+		}
+		assertGone(t, "a service with a second port", f.begun(t))
+	})
 }
 
 func TestCheckerPageOnlySkips(t *testing.T) {

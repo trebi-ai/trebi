@@ -90,7 +90,11 @@ type SupervisorOptions struct {
 	// IdleStop replaces the idle time of each service with start on_demand. Zero is the idle time of the manifest.
 	IdleStop time.Duration
 	Backoff  procgroup.Backoff
+	// listeners gives the TCP listeners of a service; a test can give a list.
+	listeners listenLister
 }
+
+type listenLister func(ctx context.Context, pid int) ([]procgroup.Listener, error)
 
 // EnvOpts holds what changes between two starts of one service.
 type EnvOpts struct {
@@ -98,7 +102,7 @@ type EnvOpts struct {
 	Token string
 	// Check is the probe of a check: no address of Trebi, no token, and no secret value.
 	Check bool
-	// Tool is the run of a tool of the app. Env then gives only what Trebi adds: the CLI of the run sets it over its own env.
+	// Tool is the run of a tool of the app. Env then gives only what Trebi adds: ToolLaunch.Environ puts it over the base env.
 	Tool bool
 	// DataDir replaces the data folder of the app. Empty is that folder.
 	DataDir string
@@ -255,6 +259,7 @@ const (
 	ReasonShadow        Reason = "shadow"
 	ReasonNewVersion    Reason = "new_version"
 	ReasonDenied        Reason = "denied"
+	ReasonOpenPort      Reason = "open_port"
 )
 
 // The kinds of end of one run.
@@ -442,7 +447,7 @@ func (s *Supervisor) Restart(ctx context.Context, artifactID string) error {
 	return nil
 }
 
-// Reload tells the supervisor that a save installed a new version of the app. A service that runs, starts, or waits for a restart stops and starts on the new version. A service with start always starts. A service that sleeps, and one that a person stopped, stays as it is. The old tokens of the app end.
+// Reload tells the supervisor that a save installed a new version of the app. A service that runs, starts, or waits for a restart stops and starts on the new version. A service with start always starts. A service that sleeps, and one that a person stopped, stays as it is. A service that stopped for an open port starts on the new version. The old tokens of the app end.
 func (s *Supervisor) Reload(ctx context.Context, a App) {
 	if a.Manifest.Service == nil {
 		s.Forget(ctx, a.ArtifactID) // the new version has no service
@@ -460,7 +465,7 @@ func (s *Supervisor) Reload(ctx context.Context, a App) {
 		s.log.InfoContext(ctx, "app.restarted", "artifact_id", a.ArtifactID, "name", a.Name, "reason", ReasonNewVersion)
 	} else {
 		switch {
-		case st == StateStopped && reason == ReasonNewVersion: // Halt stopped it: it starts again
+		case st == StateStopped && (reason == ReasonNewVersion || reason == ReasonOpenPort): // Halt or the port check stopped it
 		case st == StateStopped && reason != ReasonExit:
 			return // a stop that a person, the shadow mode, or the gate holds
 		case !always:
@@ -676,8 +681,8 @@ func (s *Supervisor) Env(ctx context.Context, a App, o EnvOpts) ([]string, map[s
 	return env, used, nil
 }
 
-// Probe is the health step of a check: it starts the service of a in dir with a temporary data folder, waits for its health answer, calls while (when not nil) with the address and the database of the service, stops the group, and returns the start of its output. A probe needs no approval, no store, no secret, and no token. a needs its name and its manifest only. Errors: ErrNoService, ErrAppCrashed (the error text holds the output), the error of while, and the end of ctx.
-func (s *Supervisor) Probe(ctx context.Context, dir string, a App, seed string, while func(ctx context.Context, addr, db string) error) ([]byte, error) {
+// Probe is the health step of a check: it starts the service of a in dir with a temporary data folder, waits for its health answer, checks its open ports, calls while (when not nil) with the address and the database of the service, stops the group, and returns the start of its output. A probe needs no approval, no store, no secret, and no token. a needs its name and its manifest only. Errors: ErrNoService, ErrAppCrashed (the error text holds the output), the error of while, and the end of ctx.
+func (s *Supervisor) Probe(ctx context.Context, dir string, a App, seed string, while func(ctx context.Context, addr, db string) error) ([]byte, error) { //nolint:gocyclo // the steps of one probe in their order
 	if a.Manifest.Service == nil {
 		return nil, ErrNoService
 	}
@@ -711,20 +716,26 @@ func (s *Supervisor) Probe(ctx context.Context, dir string, a App, seed string, 
 	wait, endWait := context.WithTimeout(runCtx, s.opts.StartWait)
 	healthErr := s.awaitHealthy(wait, r)
 	endWait()
+	var fault string
 	var whileErr error
-	if healthErr == nil && while != nil {
-		whileErr = while(ctx, net.JoinHostPort(appHost, strconv.Itoa(port)), db)
+	if healthErr == nil {
+		if fault, err = r.listenFault(ctx); err != nil {
+			fault = "check the open ports of the service: " + err.Error()
+		}
+		if fault == "" && while != nil {
+			whileErr = while(ctx, net.JoinHostPort(appHost, strconv.Itoa(port)), db)
+		}
 	}
 	cancel()
 	exitErr := r.wait()
-	if healthErr == nil {
+	if healthErr == nil && fault == "" {
 		return r.out.bytes(), whileErr
 	}
 	if ctx.Err() != nil {
 		return r.out.bytes(), ctx.Err()
 	}
-	// The output says why the service gave no health answer: the person of a check reads it.
-	why := noHealthText + s.opts.StartWait.String()
+	// The output says why the probe failed: the person of a check reads it.
+	why := cmp.Or(fault, noHealthText+s.opts.StartWait.String())
 	if errors.Is(healthErr, errServiceEnded) {
 		why = exitText(exitErr)
 	}
@@ -779,6 +790,15 @@ func (o SupervisorOptions) withDefaults() SupervisorOptions {
 	}
 	if o.Backoff.Base <= 0 {
 		o.Backoff = procgroup.Backoff{Base: time.Second, Cap: time.Minute}
+	}
+	if o.listeners == nil {
+		o.listeners = func(ctx context.Context, pid int) ([]procgroup.Listener, error) {
+			tree, err := procgroup.Snapshot(ctx)
+			if err != nil {
+				return nil, err
+			}
+			return tree.Listeners(ctx, pid)
+		}
 	}
 	return o
 }
@@ -912,6 +932,26 @@ func (r *runner) healthURL() string {
 	return "http://" + net.JoinHostPort(appHost, strconv.Itoa(r.port)) + appBase(r.app.Name) + strings.TrimPrefix(r.app.Manifest.Service.Health, "/")
 }
 
+// listenFault names each TCP listener of the service that is not on 127.0.0.1 and its port, or "". It is one look after the health answer: it finds mistakes and does not isolate an app.
+func (r *runner) listenFault(ctx context.Context) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, r.s.opts.StartWait)
+	defer cancel()
+	list, err := r.s.opts.listeners(ctx, pidOf(r.cmd))
+	if err != nil {
+		return "", err
+	}
+	var wrong []string
+	for _, l := range list {
+		if l.IP != appHost || l.Port != r.port {
+			wrong = append(wrong, net.JoinHostPort(l.IP, strconv.Itoa(l.Port)))
+		}
+	}
+	if len(wrong) == 0 {
+		return "", nil
+	}
+	return "The service listens on " + strings.Join(wrong, ", ") + ". An app listens only on " + appHost + " and on the port in PORT", nil
+}
+
 // kill sends SIGKILL to the process group.
 func (r *runner) kill() { _ = procgroup.Kill(r.cmd, syscall.SIGKILL) } //nolint:errcheck // the group can be gone already
 
@@ -973,6 +1013,17 @@ func (s *Supervisor) runOnce(ctx context.Context, p *proc, l *loop) exit {
 	endWait()
 	switch {
 	case healthErr == nil:
+		fault, err := r.listenFault(runCtx)
+		if err != nil && runCtx.Err() == nil {
+			s.log.Warn("app open ports", "artifact_id", p.id, "name", r.app.Name, "err", err)
+		}
+		if fault != "" {
+			r.kill()
+			_ = r.wait()
+			s.apps.writeTrebi(ctx, p.id, LogLine{Level: LogError, Event: "service.refused", Msg: "Trebi stopped the service.", Err: fault})
+			s.loopState(p, l, StateStopped, ReasonOpenPort, fault, time.Time{})
+			return exit{how: endRefused}
+		}
 		s.apps.writeTrebi(ctx, p.id, LogLine{Level: LogInfo, Event: "service.start", Msg: "The service started.",
 			Fields: map[string]any{"version": r.version, "pid": pidOf(r.cmd), "port": r.port}})
 		s.ready(p, l, r)
