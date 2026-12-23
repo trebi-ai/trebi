@@ -381,10 +381,47 @@ func (m Manifest) denoBundleLines(fsys fs.FS) []string {
 	return lines
 }
 
+// denoMemberLines refuses a config in a subfolder that changes the rules of the
+// root. Deno merges the config of a workspace member over the root.
+func denoMemberLines(fsys fs.FS) []string {
+	var lines []string
+	err := fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
+		switch {
+		case err != nil:
+			return err
+		case d.IsDir() && p == runtimeFolder: // the sum of the package protects it
+			return fs.SkipDir
+		case d.Name() == denoConfig+"c":
+			lines = append(lines, p+": is not admitted; name it "+denoConfig)
+			return nil
+		case d.IsDir() || d.Name() != denoConfig || p == denoConfig:
+			return nil
+		}
+		raw, err := fs.ReadFile(fsys, p)
+		if err != nil {
+			return err
+		}
+		var c map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &c); err != nil {
+			lines = append(lines, p+": must be plain JSON with no comment: "+err.Error())
+		}
+		for _, key := range []string{"compilerOptions", "lint", "exclude"} {
+			if _, ok := c[key]; ok {
+				lines = append(lines, p+`: remove "`+key+`"; only the root `+denoConfig+" sets it")
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		lines = append(lines, "Deno config check: "+err.Error())
+	}
+	return lines
+}
+
 // denoConfigLines is denoBundleLines plus the settings of deno.json that turn
 // a strict rule off.
 func denoConfigLines(fsys fs.FS, _ string, m Manifest) []string {
-	lines := m.denoBundleLines(fsys)
+	lines := append(m.denoBundleLines(fsys), denoMemberLines(fsys)...)
 	raw, err := fs.ReadFile(fsys, denoConfig)
 	if err != nil {
 		return lines
@@ -396,11 +433,15 @@ func denoConfigLines(fsys fs.FS, _ string, m Manifest) []string {
 			Lib           []string `json:"lib"`
 		} `json:"compilerOptions"`
 		Lint struct {
-			Rules struct {
-				Include []string `json:"include"`
-				Exclude []string `json:"exclude"`
+			Include []string `json:"include"`
+			Exclude []string `json:"exclude"`
+			Rules   struct {
+				Tags    *[]string `json:"tags"`
+				Include []string  `json:"include"`
+				Exclude []string  `json:"exclude"`
 			} `json:"rules"`
 		} `json:"lint"`
+		Exclude []string `json:"exclude"`
 	}
 	if err := json.Unmarshal(raw, &c); err != nil {
 		var syntax *json.SyntaxError
@@ -430,6 +471,19 @@ func denoConfigLines(fsys fs.FS, _ string, m Manifest) []string {
 	for _, rule := range denoExplicitRules {
 		if !slices.Contains(c.Lint.Rules.Include, rule) {
 			add(`"lint.rules.include" must name ` + rule)
+		}
+	}
+	// Each of these hides code or rules from the lint step.
+	if tags := c.Lint.Rules.Tags; tags != nil && !slices.Contains(*tags, "recommended") {
+		add(`"lint.rules.tags" must name recommended`)
+	}
+	if c.Lint.Include != nil {
+		add(`"lint.include" is not admitted; the lint step reads each file`)
+	}
+	for _, e := range slices.Concat(c.Exclude, c.Lint.Exclude) {
+		if clean := path.Clean(e); clean != runtimeFolder && clean != denoBundle {
+			add(`"exclude" must name only ` + runtimeFolder + "/ and " + denoBundle)
+			break
 		}
 	}
 	return lines

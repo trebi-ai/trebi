@@ -770,6 +770,14 @@ func TestBundleStepDeno(t *testing.T) {
 		{"a migration gap", with(mapFS(denoFiles()), "migrations/002_b.sql", ""), "migrations/002_b.sql: its number is not 001"},
 		{"no lib", config(strings.Replace(denoCheckConfig, `"lib":["esnext","dom","dom.iterable","dom.asynciterable"],`, "", 1)), `"compilerOptions.lib" must name no Deno library`},
 		{"a Deno lib", config(strings.Replace(denoCheckConfig, `"esnext"`, `"deno.window"`, 1)), `"compilerOptions.lib" must name no Deno library`},
+		{"a member with a lib", with(mapFS(denoFiles()), "web/deno.json", `{"compilerOptions":{"lib":["deno.window"]}}`), `web/deno.json: remove "compilerOptions"`},
+		{"a member with lint", with(mapFS(denoFiles()), "src/deno.json", `{"lint":{"exclude":["."]}}`), `src/deno.json: remove "lint"`},
+		{"a jsonc config", with(mapFS(denoFiles()), "web/deno.jsonc", "{}"), "web/deno.jsonc: is not admitted"},
+		{"a member with imports", with(mapFS(denoFiles()), "web/deno.json", `{"imports":{}}`), ""},
+		{"the generated files excluded", config(strings.Replace(denoCheckConfig, `"rules"`, `"exclude":["trebi-app/","./web/app.js"],"rules"`, 1)), ""},
+		{"a lint exclude", config(strings.Replace(denoCheckConfig, `"rules"`, `"exclude":["src/"],"rules"`, 1)), `"exclude" must name only`},
+		{"a lint include", config(strings.Replace(denoCheckConfig, `"rules"`, `"include":["web/"],"rules"`, 1)), `"lint.include" is not admitted`},
+		{"no recommended rules", config(strings.Replace(denoCheckConfig, `"include"`, `"tags":[],"include"`, 1)), `"lint.rules.tags" must name recommended`},
 		{"a Deno reference", with(mapFS(denoFiles()), "src/cli.ts", "/// <reference lib=\"deno.ns\" />\n"), "src/cli.ts: remove"},
 	} {
 		r := c.bundleStep(tc.files, shopName, m)
