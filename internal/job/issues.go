@@ -49,6 +49,13 @@ const (
 	CodeStepsConflict     = "steps_conflict"
 	CodeOutputSource      = "output_source"
 
+	// Codes of a Job step against the job that it calls.
+	CodeStepJobMissing  = "step_job_missing"
+	CodeStepJobSelf     = "step_job_self"
+	CodeStepJobCycle    = "step_job_cycle"
+	CodeStepJobInput    = "step_job_input"
+	CodeStepJobRequired = "step_job_required"
+
 	// Codes of the link of an agent or a job to a template.
 	CodeTemplateUnknown         = "template_unknown"
 	CodeTemplateJobUnknown      = "template_job_unknown"
@@ -127,26 +134,31 @@ func (j *Job) Issues(routed bool) IssueList {
 }
 
 // outputsIssues checks that a step job has a step that can give each job
-// output: a prompt or command step that declares the field, or a job step,
-// whose job gives what it declares.
+// output: a prompt or command step that declares the field, or a job step.
+// The outputs of a job step are those of the job that it calls: StepJobIssues
+// checks them when that job is known.
 func (j *Job) outputsIssues() IssueList {
 	if !j.IsSteps() {
 		return nil
 	}
 	var out IssueList
 	for _, o := range j.Outputs {
-		if !j.stepGives(o.Name) {
+		if !j.stepGives(o.Name, true) {
 			out = append(out, Issue{Path: "outputs." + o.Name, Code: CodeOutputSource, Severity: SeverityError, Message: "no step gives this output"})
 		}
 	}
 	return out
 }
 
-func (j *Job) stepGives(name string) bool {
+// stepGives reports whether a step declares the job output name: a prompt or
+// command step in its outputs block, and a job step when jobSteps is set.
+func (j *Job) stepGives(name string, jobSteps bool) bool {
 	for _, s := range j.Steps {
 		switch s.Type() {
 		case StepJob:
-			return true
+			if jobSteps {
+				return true
+			}
 		case StepPrompt, StepCommand:
 			if _, ok := s.Outputs.Get(name); ok {
 				return true

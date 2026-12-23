@@ -89,17 +89,19 @@ func (item *QueueItem) PromptVars() map[string]string {
 	return out
 }
 
-// Connectors of queue rows that are not events.
+// Connectors of queue rows that are not events. A step row is the run of the
+// job that a Job step of a workflow calls.
 const (
 	ConnectorManual   = "manual"
 	ConnectorSchedule = "schedule"
 	ConnectorFollowUp = "follow_up"
 	ConnectorChain    = "chain"
+	ConnectorStep     = "step"
 )
 
 // LaunchRequest is a manual or scheduled launch that waits for a live run.
 type LaunchRequest struct {
-	Reason         string            `json:"reason"` // manual | schedule | report
+	Reason         string            `json:"reason"` // manual | schedule | report | step
 	Harness        string            `json:"harness,omitempty"`
 	Runtime        string            `json:"runtime,omitempty"`
 	Prompt         string            `json:"prompt,omitempty"` // expanded prompt of a job run
@@ -115,6 +117,9 @@ type LaunchRequest struct {
 	PreviousRunID string `json:"previous_run_id,omitempty"`
 	// FollowUpID is the follow-up that started this launch.
 	FollowUpID string `json:"follow_up_id,omitempty"`
+	// ParentRunID and ParentStepID are the run and the Job step that started this launch.
+	ParentRunID  string `json:"parent_run_id,omitempty"`
+	ParentStepID string `json:"parent_step_id,omitempty"`
 }
 
 // LaunchEvent is the stored event of a run that a person starts from it.
@@ -526,6 +531,28 @@ func (q *Queue) MarkAttempt(ctx context.Context, id string) (int, error) {
 		Attrs: map[string]string{"status": string(QueueClaimed)},
 	})
 	return n, err
+}
+
+// QueueState is the state of one queue row.
+type QueueState struct {
+	Status       QueueStatus
+	Result       QueueResult
+	RunID        string
+	ErrorMessage string
+	BlockReason  BlockReason
+}
+
+// State reads one queue row. A missing row gives ErrNotFound.
+func (q *Queue) State(ctx context.Context, id string) (QueueState, error) {
+	var st QueueState
+	var status, result, block string
+	err := q.st.DB().QueryRowContext(ctx, `SELECT status, COALESCE(result,''), COALESCE(run_id,''), COALESCE(error_message,''),
+		COALESCE(block_reason,'') FROM event_queue WHERE id=?`, id).Scan(&status, &result, &st.RunID, &st.ErrorMessage, &block)
+	if errors.Is(err, sql.ErrNoRows) {
+		return st, fmt.Errorf("%w: %s", ErrNotFound, id)
+	}
+	st.Status, st.Result, st.BlockReason = QueueStatus(status), QueueResult(result), BlockReason(block)
+	return st, err
 }
 
 // RecordDone inserts item as a finished row with result and run_id: the
