@@ -1389,46 +1389,82 @@ func kindFromPath(path string) string {
 	}
 }
 
-// WhenResult is the outcome of a schedule when: gate.
+// WhenEnd is how a when: gate ended when it did not fire. The values are
+// the end reasons of the step row of the gate (runs.StepEnd).
+type WhenEnd string
+
+// The ends of a when: gate.
+const (
+	WhenFire     WhenEnd = ""         // the match was true, or the gate has no match
+	WhenNoMatch  WhenEnd = "no_match" // the match was false
+	WhenMatchErr WhenEnd = "match"    // the match or the extract has an error
+	WhenExit     WhenEnd = "exit"     // the command ended with a code outside 0 and allow_exit
+	WhenTimeout  WhenEnd = "timeout"  // the command did not end in its time limit
+	WhenSpawn    WhenEnd = "spawn"    // the command did not start
+)
+
+// WhenResult is the outcome of a schedule when: gate. Fire or Skip says
+// whether it fires. A result that fires has WhenFire; a result that skips
+// says why in End and keeps what the command wrote.
 type WhenResult struct {
 	Fire   bool
 	Skip   bool
 	Vars   map[string]string
 	Error  string
 	Stdout string
+	// Stderr is what the command wrote to its error output.
+	Stderr string
+	// Exit is how the command ended: its code, or -1 when a signal ended it.
+	Exit int
+	// Matched is the result of the match. It is false when the match did not run.
+	Matched bool
+	// Command is the run: text of the gate. The times bound the command and
+	// the match.
+	Command   string
+	StartedAt time.Time
+	EndedAt   time.Time
+	End       WhenEnd
 }
 
 // EvalWhen runs the shell gate and JS match/extract (B25).
-func EvalWhen(ctx context.Context, w *WhenYAML, cwd string, env map[string]string) WhenResult {
+func EvalWhen(ctx context.Context, w *WhenYAML, cwd string, env map[string]string) (res WhenResult) {
 	if w == nil || strings.TrimSpace(w.Match) == "" {
 		return WhenResult{Fire: true}
 	}
 	cctx, cancel := context.WithTimeout(ctx, w.gateTimeout())
 	defer cancel()
 
+	res = WhenResult{Command: w.command(), StartedAt: time.Now()}
+	defer func() { res.EndedAt = time.Now() }()
 	var stdout, stderr bytes.Buffer
 	exitCode := 0
-	if runCmd := w.command(); runCmd != "" {
+	if runCmd := res.Command; runCmd != "" {
 		var skip *WhenResult
 		exitCode, skip = w.runGate(cctx, runCmd, cwd, env, &stdout, &stderr)
 		if skip != nil {
+			skip.Command, skip.StartedAt = runCmd, res.StartedAt
 			return *skip
 		}
 	}
+	res.Exit, res.Stdout, res.Stderr = exitCode, stdout.String(), stderr.String()
 	event := map[string]any{
-		"stdout": stdout.String(),
-		"stderr": stderr.String(),
+		"stdout": res.Stdout,
+		"stderr": res.Stderr,
 		"exit":   exitCode,
-		"lines":  strings.Split(stdout.String(), "\n"),
+		"lines":  strings.Split(res.Stdout, "\n"),
 	}
-	res := dispatch.EvalMatch(cctx, w.Match, w.Extract, event)
-	if res.Error != "" {
-		return WhenResult{Error: res.Error, Skip: true, Stdout: stdout.String()}
+	m := dispatch.EvalMatch(cctx, w.Match, w.Extract, event)
+	if m.Error != "" {
+		res.Error, res.Skip, res.End = m.Error, true, WhenMatchErr
+		return res
 	}
-	if !res.Matched {
-		return WhenResult{Skip: true, Stdout: stdout.String(), Vars: res.Vars}
+	res.Matched, res.Vars = m.Matched, m.Vars
+	if !m.Matched {
+		res.Skip, res.End = true, WhenNoMatch
+		return res
 	}
-	return WhenResult{Fire: true, Vars: res.Vars, Stdout: stdout.String()}
+	res.Fire = true
+	return res
 }
 
 // gateTimeout returns the configured timeout or the 30s default.
@@ -1480,14 +1516,20 @@ func (w *WhenYAML) runGate(ctx context.Context, runCmd, cwd string, env map[stri
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 	exitCode := 0
-	err := cmd.Run()
-	if err != nil {
-		if ee, ok := err.(*exec.ExitError); ok {
-			exitCode = ee.ExitCode()
-		} else if ctx.Err() != nil {
-			return exitCode, &WhenResult{Error: "when: timeout", Skip: true}
-		} else {
-			return exitCode, &WhenResult{Error: err.Error(), Skip: true}
+	skip := func(end WhenEnd, text string) *WhenResult {
+		return &WhenResult{Skip: true, End: end, Error: text, Exit: exitCode, Stdout: stdout.String(), Stderr: stderr.String()}
+	}
+	if err := cmd.Run(); err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			exitCode = exitErr.ExitCode()
+		}
+		switch {
+		case ctx.Err() != nil:
+			// The time limit of the gate ended the command.
+			return exitCode, skip(WhenTimeout, "when: timeout")
+		case exitErr == nil:
+			return exitCode, skip(WhenSpawn, err.Error())
 		}
 	}
 	allowed := map[int]bool{0: true}
@@ -1495,7 +1537,7 @@ func (w *WhenYAML) runGate(ctx context.Context, runCmd, cwd string, env map[stri
 		allowed[c] = true
 	}
 	if !allowed[exitCode] {
-		return exitCode, &WhenResult{Skip: true, Stdout: stdout.String(), Error: fmt.Sprintf("exit %d", exitCode)}
+		return exitCode, skip(WhenExit, fmt.Sprintf("exit %d", exitCode))
 	}
 	return exitCode, nil
 }

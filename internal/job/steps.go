@@ -145,8 +145,8 @@ const MaxStepInput = 1 << 20
 // RuntimeSteps is the runtime of a job that holds steps in place of a prompt.
 const RuntimeSteps = "steps"
 
-// stepWhenID is the id of the row of a when: gate. A step cannot use it.
-const stepWhenID = "when"
+// StepWhenID is the id of the step row of a when: gate. A step cannot use it.
+const StepWhenID = "when"
 
 // Limits of the retry key.
 const (
@@ -592,7 +592,7 @@ func (s Step) idIssues(at, label string, seen map[string]bool) IssueList {
 		msg = "add an id"
 	case !stepIDRe.MatchString(s.ID):
 		msg = "the id must start with a lowercase letter, use lowercase letters, digits, and _ only, and have at most 40 characters"
-	case s.ID == stepWhenID:
+	case s.ID == StepWhenID:
 		msg = `"when" is a name that Trebi uses; use another id`
 	case seen[s.ID]:
 		msg = "another step has this id; each step needs its own"

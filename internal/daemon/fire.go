@@ -56,7 +56,7 @@ func (c *ControlPlane) scheduleTicker(ctx context.Context) {
 // fireOne launches one claimed schedule entry. ClaimDue already advanced next_due_at.
 // The lookup carries no kind filter: assistant and agent rows fire with their own
 // kind instead of being orphan-deleted. Auth/limit gates create a failed run so
-// the attempt is visible; a false when: gate still skips without a run.
+// the attempt is visible; a false when: gate ends a Skipped run and launches nothing.
 func (c *ControlPlane) fireOne(ctx context.Context, r schedule.Row) {
 	if r.ArtifactID != "" {
 		c.fireArtifact(ctx, r)
@@ -94,8 +94,8 @@ func (c *ControlPlane) fireOne(ctx context.Context, r schedule.Row) {
 			c.log.Warn("report block", "job", r.JobName, "error", err)
 			return
 		}
-		_, _, gateSkip := c.evalWhenGate(ctx, j, r, path)
-		if gateSkip {
+		if _, _, wr := c.evalWhenGate(ctx, j, r, path); wr != nil {
+			c.recordWhenSkip(ctx, j, r, *wr)
 			return
 		}
 		_, _, err = c.launchAgentWake(ctx, agentWake{
@@ -111,8 +111,9 @@ func (c *ControlPlane) fireOne(ctx context.Context, r schedule.Row) {
 		c.markFired(ctx, r)
 		return
 	}
-	prompt, inputs, gateSkip := c.evalWhenGate(ctx, j, r, path)
-	if gateSkip {
+	prompt, inputs, gate := c.evalWhenGate(ctx, j, r, path)
+	if gate != nil {
+		c.recordWhenSkip(ctx, j, r, *gate)
 		return
 	}
 	d := j.LaunchDefaultsOn(kit, rt.Harness)
@@ -462,7 +463,9 @@ func (c *ControlPlane) markFired(ctx context.Context, r schedule.Row) {
 
 // evalWhenGate runs the when: gate of the matching cron/every trigger, and
 // fills the prompt with the when vars and the fixed inputs of the trigger.
-func (c *ControlPlane) evalWhenGate(ctx context.Context, j *job.Job, r schedule.Row, path string) (string, map[string]string, bool) {
+// The result is nil when the gate fired or the trigger has none. Else it is
+// the result of the gate, for the Skipped run row.
+func (c *ControlPlane) evalWhenGate(ctx context.Context, j *job.Job, r schedule.Row, path string) (string, map[string]string, *job.WhenResult) {
 	prompt := j.Prompt
 	cwd, _ := j.ResolvedWorkingDir(c.Workspaces.OwnerKit(ctx, r.WorkspaceID, r.JobName))
 	if cwd == "" {
@@ -476,11 +479,11 @@ func (c *ControlPlane) evalWhenGate(ctx context.Context, j *job.Job, r schedule.
 			wr := job.EvalWhen(ctx, tr.When, cwd, j.Env)
 			if wr.Error != "" {
 				c.log.Warn("when gate error", "job", r.JobName, "error", wr.Error)
-				return prompt, nil, true
+				return prompt, nil, &wr
 			}
 			if wr.Skip || !wr.Fire {
 				c.log.Info("when gate skip", "job", r.JobName)
-				return prompt, nil, true
+				return prompt, nil, &wr
 			}
 			for k, v := range wr.Vars {
 				prompt = replaceVar(prompt, k, v)
@@ -490,9 +493,26 @@ func (c *ControlPlane) evalWhenGate(ctx context.Context, j *job.Job, r schedule.
 		for k, v := range inputs {
 			prompt = replaceVar(prompt, k, v)
 		}
-		return prompt, inputs, false
+		return prompt, inputs, nil
 	}
-	return prompt, nil, false
+	return prompt, nil, nil
+}
+
+// recordWhenSkip writes the Skipped run of a when: gate that did not fire. A
+// store error is a log line: the schedule goes on as before the row.
+func (c *ControlPlane) recordWhenSkip(ctx context.Context, j *job.Job, r schedule.Row, wr job.WhenResult) {
+	reason := runs.ReasonSchedule
+	if r.Idx == -1 {
+		reason = runs.ReasonReport
+	}
+	_, err := c.Runs.RecordSkip(ctx, runs.SkipRecord{
+		WorkspaceID: r.WorkspaceID, JobID: r.JobID, JobName: r.JobName, Kind: j.Kind, Reason: reason,
+		Runtime: j.Runtime, Harness: j.LaunchDefaultsOn(c.Workspaces.OwnerKit(ctx, r.WorkspaceID, r.JobName), "").Harness,
+		Trigger: &runs.TriggerCapture{Connector: dispatch.ConnectorSchedule}, When: wr,
+	})
+	if err != nil {
+		c.log.Warn("when gate skip row", "job", r.JobName, "error", err)
+	}
 }
 
 // fireArtifact refreshes the datasets of an artifact with no LLM. A dataset

@@ -334,6 +334,27 @@ func TestConsumeRunFailed(t *testing.T) {
 	}
 }
 
+// TestRunSkippedNoAlert: a run that a when: gate or a check step skipped
+// raises nothing, on the bus and through the single-event seam.
+func TestRunSkippedNoAlert(t *testing.T) {
+	t.Parallel()
+	svc, st := testSvc(t, alerts.Options{})
+	ctx := context.Background()
+	svc.HandleEvent(ctx, store.StreamEvent{Topic: "run.skipped", ID: "run1", Action: "updated",
+		Attrs: json.RawMessage(`{"end_reason":"when","status":"skipped","kind":"job","job_id":"jb_00000000d1","job_name":"demo","workspace":"ws"}`)})
+	if _, err := st.Append(ctx, store.BusEvent{
+		Topic: "run.skipped", Entity: "run", EntityID: "run1", Action: "updated",
+		Attrs: map[string]string{"end_reason": "check", "status": "skipped", "turn": "1", "job_id": "jb_00000000d1",
+			"job_name": "demo", "workspace": "ws", "kind": "job", "runtime": "steps", "role": ""},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	svc.Consume(ctx)
+	if items, err := listAll(ctx, svc, alerts.ListOpts{}); err != nil || len(items) != 0 {
+		t.Fatalf("a skipped run raised %d items: %v %v", len(items), items, err)
+	}
+}
+
 // TestConsumeRunFailedReportedReason puts the reason of a reported failure in
 // the alert body.
 func TestConsumeRunFailedReportedReason(t *testing.T) {

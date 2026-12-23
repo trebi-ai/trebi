@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -206,6 +208,8 @@ type stepMove struct {
 	End    EndReason
 	// Fault is the error of a step whose condition fails.
 	Fault string
+	// Bypass is a check step that a launch with SkipChecks passes.
+	Bypass bool
 	// Scope holds the values that a run move reads.
 	Scope stepScope
 }
@@ -246,7 +250,12 @@ const (
 	stepLostText  = "Trebi restarted and this step did not finish"
 	stepIfText    = "The condition of this step has an error: "
 	stepTimeText  = "The step did not end in its time limit"
+	stepCheckText = "The check has an error: "
 )
+
+// logHead is the part of the log (stderr) of a try that the match of a check
+// step reads.
+const logHead = 64 << 10
 
 var (
 	// ErrNoSteps is a launch of the steps runtime for a job that has no steps.
@@ -411,6 +420,7 @@ func (s *Service) launchSteps(ctx context.Context, opts LaunchOpts) (*Run, strin
 	}
 	wd, _ := j.ResolvedWorkingDir(kit)
 	plan := newStepRunPlan(j, opts.Steps, cmp.Or(opts.WorkingDir, wd), stepEnv(j, kit))
+	plan.SkipChecks = opts.SkipChecks
 	if is := slices.Concat(j.Issues(false), plan.Issues()).Err(); is != nil {
 		run, ferr := s.FailBeforeLaunch(ctx, opts, EndStep, map[string]string{"message": is.Message})
 		return run, "", ferr
@@ -772,6 +782,9 @@ func nextMove(plan StepRunPlan, rows []RunStep, sc stepScope) stepMove {
 				return stepMove{Kind: moveSkip, Step: st, Index: i}
 			}
 		}
+		if plan.SkipChecks && st.Type() == job.StepCheck {
+			return stepMove{Kind: moveSkip, Step: st, Index: i, Bypass: true}
+		}
 		return stepMove{Kind: moveRun, Step: st, Index: i, Try: 1}
 	}
 	if failing {
@@ -828,15 +841,19 @@ func (r *stepRun) wait(ctx context.Context, at time.Time) bool {
 	return true
 }
 
-// skipStep writes the skipped row of a step whose if: was false, or the failed
-// row of a step whose condition has an error.
+// skipStep writes the row of a step that does not run: a skipped row for a
+// step whose if: was false or for a check step that the launch passed, and a
+// failed row for a step whose condition has an error.
 func (r *stepRun) skipStep(ctx context.Context, m stepMove) bool {
 	now := time.Now().UTC()
 	row := RunStep{RunID: r.run.ID, StepID: m.Step.ID, Try: 1, Type: m.Step.Type(), Index: m.Index, StartedAt: now, EndedAt: &now}
-	if m.Fault == "" {
-		row.Status, row.EndReason = StepSkipped, StepEndIf
-	} else {
+	switch {
+	case m.Fault != "":
 		row.Status, row.EndReason, row.Error = StepFailed, StepEndMatch, m.Fault
+	case m.Bypass:
+		row.Status, row.EndReason = StepSkipped, StepEndBypass
+	default:
+		row.Status, row.EndReason = StepSkipped, StepEndIf
 	}
 	return r.write(ctx, row, false, stepEndedEvent(r.run, row))
 }
@@ -1040,6 +1057,17 @@ func fileSizes(paths ...string) (int64, int64) {
 	return out[0], out[1]
 }
 
+// fileHead reads the first n bytes of a file. A missing file reads as empty.
+func fileHead(path string, n int64) []byte {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	b, _ := io.ReadAll(io.LimitReader(f, n))
+	return b
+}
+
 // endRow writes the end of a try from its result. forced is the end reason of
 // a stop or a restart; empty maps the result. stopped is true when ctx ended.
 func (r *stepRun) endRow(ctx context.Context, st job.Step, row RunStep, res stepexec.Result, forced StepEnd) bool {
@@ -1061,6 +1089,8 @@ func (r *stepRun) endRow(ctx context.Context, st job.Step, row RunStep, res step
 		row.Status, row.EndReason, row.Error = StepFailed, StepEndTimeout, stepTimeText
 	case res.Killed:
 		row.Status, row.EndReason, row.Error = StepFailed, StepEndKill, stepKillText
+	case st.Type() == job.StepCheck:
+		row = r.evalCheck(ctx, st, row, res)
 	case res.Exit == 0:
 		row.Status, row.EndReason = StepOK, StepEndExit
 	default:
@@ -1069,13 +1099,49 @@ func (r *stepRun) endRow(ctx context.Context, st job.Step, row RunStep, res step
 	switch {
 	case row.Status == StepOK:
 		row = r.readOutputs(ctx, st, row, res)
-	case forced == "" && st.OutputMode() != job.OutputNone:
+	case forced == "" && parses(st):
 		_ = os.Remove(stepTryPath(row.RunID, row.StepID, row.Try, stepRawSuffix)) // no read uses the raw copy of a try that failed
 	}
 	if at, ok := retryAt(st, row, res, forced, end); ok {
 		row.RetryAt = &at
 	}
 	return r.write(ctx, row, true, stepEndedEvent(r.run, row))
+}
+
+// evalCheck ends the try of a check step from its result. The match of the
+// step reads the printed output, the log, the exit code and the lines as
+// event.stdout, event.stderr, event.exit and event.lines. A false match ends
+// the row skipped. An exit that allow_exit does not list and a match with an
+// error end the row failed. The row keeps the match result.
+func (r *stepRun) evalCheck(ctx context.Context, st job.Step, row RunStep, res stepexec.Result) RunStep {
+	raw := stepTryPath(row.RunID, row.StepID, row.Try, stepRawSuffix)
+	defer func() { _ = os.Remove(raw) }() // a work file; the redacted copy of the printed output stays
+	stdout, _ := os.ReadFile(raw)         // a missing file reads as an empty printed output
+	m := MatchResult{Exit: res.Exit, Stdout: string(stdout),
+		Stderr: string(fileHead(home.RunStepLogPath(row.RunID, row.StepID, row.Try), logHead))}
+	if spec, err := stepexec.ReadSpec(stepTryPath(row.RunID, row.StepID, row.Try, stepSpecSuffix)); err == nil {
+		m.Command = spec.Script
+	}
+	if exit := res.Exit; exit != 0 && !slices.Contains(st.AllowExit, exit) {
+		row.Status, row.EndReason, row.Error = StepFailed, StepEndExit, stepExitText
+	} else {
+		out := dispatch.EvalMatch(ctx, st.Match, st.Extract, map[string]any{
+			"stdout": m.Stdout, "stderr": m.Stderr, "exit": res.Exit, "lines": strings.Split(m.Stdout, "\n"),
+		})
+		m.Matched, m.Vars, m.Error = out.Matched, out.Vars, out.Error
+		switch {
+		case out.Error != "":
+			row.Status, row.EndReason, row.Error = StepFailed, StepEndMatch, stepCheckText+out.Error
+		case !out.Matched:
+			row.Status, row.EndReason = StepSkipped, StepEndNoMatch
+		default:
+			row.Status, row.EndReason = StepOK, StepEndExit
+		}
+	}
+	red := r.svc.Redactor(r.run.ID)
+	m.Stdout, m.Stderr, m.Command = trunc(red.String(m.Stdout), matchCap), trunc(red.String(m.Stderr), matchCap), red.String(m.Command)
+	row.Match = &m
+	return row
 }
 
 // stepEndText is the error text of a forced end.

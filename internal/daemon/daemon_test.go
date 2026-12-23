@@ -202,7 +202,8 @@ func TestControlPlane_ScheduleFireDue(t *testing.T) {
 }
 
 // TestScheduleWhenGateSkips proves a gated-off due entry advances the
-// schedule and does not launch (A1/B25 regression).
+// schedule and does not launch (A1/B25 regression). It leaves one Skipped
+// run row.
 func TestScheduleWhenGateSkips(t *testing.T) {
 	dir := t.TempDir()
 	home.SetBase(dir)
@@ -250,9 +251,13 @@ func TestScheduleWhenGateSkips(t *testing.T) {
 	cp.FireDue(ctx)
 
 	var n int
-	_ = st.DB().QueryRow(`SELECT COUNT(*) FROM runs WHERE job_id=?`, j.ID).Scan(&n)
+	_ = st.DB().QueryRow(`SELECT COUNT(*) FROM runs WHERE job_id=? AND status <> 'skipped'`, j.ID).Scan(&n)
 	if n != 0 {
 		t.Fatalf("gated job launched %d run(s); want 0", n)
+	}
+	_ = st.DB().QueryRow(`SELECT COUNT(*) FROM runs WHERE job_id=? AND status='skipped' AND end_reason='when'`, j.ID).Scan(&n)
+	if n != 1 {
+		t.Fatalf("gated job made %d Skipped row(s); want 1", n)
 	}
 	var nextDue string
 	if err := st.DB().QueryRow(`SELECT next_due_at FROM schedules WHERE workspace_id=? AND job_id=?`, ws.ID, j.ID).Scan(&nextDue); err != nil {

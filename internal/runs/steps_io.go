@@ -146,10 +146,16 @@ func (r *stepRun) prepareTry(st job.Step, try int, sc stepScope) (stepexec.Spec,
 			return spec, nil, err
 		}
 	}
-	if st.OutputMode() != job.OutputNone || st.Type() == job.StepCheck {
+	if parses(st) {
 		spec.ParsePath = stepTryPath(r.run.ID, st.ID, try, stepRawSuffix)
 	}
 	return spec, in.env, nil
+}
+
+// parses reports whether a try of the step keeps a raw copy of its printed
+// output: for its outputs, or for the match of a check step.
+func parses(st job.Step) bool {
+	return st.OutputMode() != job.OutputNone || st.Type() == job.StepCheck
 }
 
 // readOutputs reads the outputs of a try that ended with exit 0 from its raw

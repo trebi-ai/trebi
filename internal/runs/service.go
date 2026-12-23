@@ -798,7 +798,19 @@ func (o ListOpts) pseudoStatus() bool {
 
 // query builds the SQL and args for List.
 func (o ListOpts) query() (string, []any) {
-	q := runCols + ` FROM runs WHERE 1=1`
+	q, args := o.where()
+	if o.Cursor != "" {
+		q += ` AND id < ?`
+		args = append(args, o.Cursor)
+	}
+	q = runCols + q + ` ORDER BY id DESC LIMIT ?`
+	return q, append(args, o.Limit)
+}
+
+// where is the WHERE clause of List from its filters, and its arguments. The
+// cursor and the limit are not in it.
+func (o ListOpts) where() (string, []any) { //nolint:gocyclo,funlen // one branch per filter of the list
+	q := ` FROM runs WHERE 1=1`
 	var args []any
 	if o.Workspace != "" {
 		q += ` AND workspace_id = ?`
@@ -894,12 +906,6 @@ func (o ListOpts) query() (string, []any) {
 		q += ` AND (` + cond + ` OR id = ?)`
 		args = append(append(args, vals...), o.Self)
 	}
-	if o.Cursor != "" {
-		q += ` AND id < ?`
-		args = append(args, o.Cursor)
-	}
-	q += ` ORDER BY id DESC LIMIT ?`
-	args = append(args, o.Limit)
 	return q, args
 }
 
@@ -1257,18 +1263,14 @@ func (s *Service) TerminateTurn(ctx context.Context, id string, turn int, status
 		if err := te.write(tx); err != nil {
 			return err
 		}
-		s.journalEnd(ctx, tx, id, status, end)
-		topic := "run.updated"
-		if status == StatusFailed {
-			topic = "run.failed"
+		// A run that a when: gate or a check step skipped did no work, so the journal has no row for it.
+		if !gateSkip(status, end) {
+			s.journalEnd(ctx, tx, id, status, end)
 		}
+		frame := endFrame{jobID: jobID, jobName: jobName, ws: wsID, harness: harness, kind: kind, owner: ownerID, runtime: runtime, role: role}
 		_, err = store.AppendInTx(tx, store.BusEvent{
-			Topic: topic, Entity: "run", EntityID: id, Action: "updated", Revision: rev,
-			Attrs: map[string]string{
-				"end_reason": string(end), "status": string(status), "turn": strconv.Itoa(turnCount),
-				"job_id": jobID, "job_name": jobName, "workspace": wsID, "harness": harness, "kind": kind, "owner_id": ownerID,
-				"runtime": runtime, "role": role,
-			},
+			Topic: endTopic(status, end), Entity: "run", EntityID: id, Action: "updated", Revision: rev,
+			Attrs: frame.attrs(status, end, turnCount),
 		})
 		return err
 	})
@@ -1795,11 +1797,12 @@ func (s *Service) Counts(ctx context.Context) (total, running int, err error) {
 
 // StatusByJob returns the newest run status and live run ids per job ID.
 // A human outcome overrides the newest run's machine status, so a marked run
-// shows through in job health and last_status.
+// shows through in job health and last_status. A run that a when: gate or a
+// check step skipped is not the newest run: it changes no job status.
 func (s *Service) StatusByJob(ctx context.Context) (last map[string]Status, live map[string][]string, err error) {
 	rows, err := s.st.DB().QueryContext(ctx, `
 		SELECT job_id, id, status, COALESCE(outcome,'') FROM runs WHERE kind='job' AND (
-			status='running' OR id IN (SELECT MAX(id) FROM runs WHERE kind='job' GROUP BY job_id)
+			status='running' OR id IN (SELECT MAX(id) FROM runs WHERE kind='job' AND NOT `+store.SkippedRunSQL("status", "end_reason")+` GROUP BY job_id)
 		)`)
 	if err != nil {
 		return nil, nil, err
@@ -2278,9 +2281,10 @@ func dailyStats(rows []statsRow, from, now time.Time) []StatsDay {
 // statsRows reads the runs and the turns of the report window. A run counts
 // on the day it started; each turn is priced on the day it started. A human
 // outcome overrides the machine status here, so a marked run counts as its
-// verdict in the ok/fail totals and day buckets.
+// verdict in the ok/fail totals and day buckets. A run that a when: gate or a
+// check step skipped is no run of the report.
 func (s *Service) statsRows(ctx context.Context, opts StatsOpts, from time.Time) ([]statsRow, error) {
-	filter := ""
+	filter := ` AND NOT ` + store.SkippedRunSQL("r.status", "r.end_reason")
 	var fargs []any
 	if opts.Workspace != "" {
 		filter += ` AND r.workspace_id = ?`

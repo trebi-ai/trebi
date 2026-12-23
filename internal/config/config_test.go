@@ -439,6 +439,35 @@ defaults:
 	}
 }
 
+// TestKeepSkipsDefault: a file with no keep_skips gives the default, an
+// empty value gives it again, and a negative value is a check error.
+func TestKeepSkipsDefault(t *testing.T) {
+	dir := withTempBase(t)
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte("defaults:\n  keep_runs: 5\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Defaults.KeepSkips != DefaultKeepSkips {
+		t.Fatalf("keep_skips: %d, want %d", cfg.Defaults.KeepSkips, DefaultKeepSkips)
+	}
+	if err := cfg.SetPath("defaults.keep_skips", "3"); err != nil || cfg.Defaults.KeepSkips != 3 {
+		t.Fatalf("keep_skips 3: %v %d", err, cfg.Defaults.KeepSkips)
+	}
+	if err := cfg.SetPath("defaults.keep_skips", ""); err != nil || cfg.Defaults.KeepSkips != DefaultKeepSkips {
+		t.Fatalf("keep_skips clear: %v %d", err, cfg.Defaults.KeepSkips)
+	}
+	if err := cfg.SetPath("defaults.keep_skips", "-1"); err == nil {
+		t.Fatal("keep_skips -1 accepted")
+	}
+	cfg.Defaults.KeepSkips = -1
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "defaults.keep_skips") {
+		t.Fatalf("validate negative keep_skips: %v", err)
+	}
+}
+
 func TestRemovedMemoryKeys(t *testing.T) {
 	for _, key := range []string{"max_logs", "inject_logs", "require_update"} {
 		dir := withTempBase(t)
