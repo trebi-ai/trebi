@@ -42,17 +42,19 @@ type Grant struct {
 type Toolchains struct {
 	UV   *UV
 	Deno *Deno
+	Bun  *Bun
 }
 
 var (
 	_ toolchain = (*UV)(nil)
 	_ toolchain = (*Deno)(nil)
+	_ toolchain = (*Bun)(nil)
 
 	errNoRuntime = errors.New("the app names no runtime")
 )
 
 // For gives the toolchain of the runtime of m. Errors: artifacts.ErrNoUV,
-// artifacts.ErrNoDeno, errNoRuntime.
+// artifacts.ErrNoDeno, artifacts.ErrNoBun, errNoRuntime.
 func (t Toolchains) For(m Manifest) (toolchain, error) { //nolint:revive // callers use only its methods
 	switch m.RuntimeKind() {
 	case RuntimeUV:
@@ -65,6 +67,11 @@ func (t Toolchains) For(m Manifest) (toolchain, error) { //nolint:revive // call
 			return nil, artifacts.ErrNoDeno
 		}
 		return t.Deno, nil
+	case RuntimeBun:
+		if t.Bun == nil {
+			return nil, artifacts.ErrNoBun
+		}
+		return t.Bun, nil
 	}
 	return nil, errNoRuntime
 }

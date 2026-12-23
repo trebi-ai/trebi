@@ -253,6 +253,7 @@ const (
 	ReasonSecretsLocked Reason = "secrets_locked"
 	ReasonNoUV          Reason = "no_uv"
 	ReasonNoDeno        Reason = "no_deno"
+	ReasonNoBun         Reason = "no_bun"
 	ReasonInstallFailed Reason = "install_failed"
 	ReasonShadow        Reason = "shadow"
 	ReasonNewVersion    Reason = "new_version"
@@ -1656,6 +1657,9 @@ func reasonOfStart(err error) Reason {
 	}
 	if errors.Is(err, artifacts.ErrNoDeno) {
 		return ReasonNoDeno
+	}
+	if errors.Is(err, artifacts.ErrNoBun) {
+		return ReasonNoBun
 	}
 	return ""
 }

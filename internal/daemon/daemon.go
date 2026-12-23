@@ -459,8 +459,8 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	} else if _, err := artSvc.WithHost(key); err != nil {
 		slog.Error("artifacts.host", "source", "daemon", "err", err)
 	}
-	// uv comes from the bin folder of toolbed first, then from the PATH of the daemon. Trebi installs its own Deno.
-	tc := apps.Toolchains{UV: apps.ToolbedUV(), Deno: apps.NewDeno(tb, home.DenoDir())}
+	// uv comes from the bin folder of toolbed first, then from the PATH of the daemon. Trebi installs its own Deno and Bun.
+	tc := apps.Toolchains{UV: apps.ToolbedUV(), Deno: apps.NewDeno(tb, home.DenoDir()), Bun: apps.NewBun(tb, home.BunDir())}
 	appsSvc := apps.New(st, tc, artSvc, apps.Options{Schedules: sched})
 	artSvc.WithApps(appsSvc)
 	// The runs of an agent get the apps that it uses: the jobs service names the agent of a run, and the runs ask the apps at each launch.

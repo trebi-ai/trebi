@@ -221,7 +221,7 @@ func (d *Deno) checkPlan(fsys fs.FS, dir string, m Manifest) []checkCommand {
 		{step: StepTests, args: []string{"test", "--no-prompt", "--frozen", "--cached-only", lock, "--allow-read=" + denoList([]string{dir})}},
 	}
 	if _, err := fs.Stat(fsys, denoPage); err == nil {
-		plan = append(plan, checkCommand{step: StepPage, args: append(denoBundleArgs(), denoPage), compare: denoBundle})
+		plan = append(plan, checkCommand{step: StepPage, args: append(denoBundleArgs(), denoPage), compare: denoBundle, out: "-o"})
 	}
 	if m.Service != nil {
 		plan = append(plan, checkCommand{step: StepHealth})
@@ -321,19 +321,7 @@ func denoEntrypoints(fsys fs.FS, m Manifest) []string {
 
 // checkDenoBundle is CheckBundle for the code of a Deno app.
 func (m Manifest) checkDenoBundle(fsys fs.FS) []core.FieldError {
-	var errs []core.FieldError
-	scripts := m.scripts()
-	slices.Sort(scripts)
-	for _, p := range append([]string{denoConfig, denoLock}, slices.Compact(scripts)...) {
-		if _, err := fs.Stat(fsys, p); err != nil {
-			errs = append(errs, core.FieldError{Field: p, Message: "is not in the bundle; an app with a tool or a service needs it"})
-		}
-	}
-	for _, line := range m.denoBundleLines(fsys) {
-		file, msg, _ := strings.Cut(line, ": ")
-		errs = append(errs, core.FieldError{Field: file, Message: msg})
-	}
-	return errs
+	return m.codeBundleErrors(fsys, m.denoBundleLines(fsys), denoConfig, denoLock)
 }
 
 // denoBundleLines refuses the settings that change what Deno installs or

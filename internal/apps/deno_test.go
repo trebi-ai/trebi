@@ -42,7 +42,7 @@ case "$*" in
 "lint "*) step=lint ;;
 "check "*) step=types ;;
 "test "*) step=tests ;;
-"bundle "*) step=page ;;
+"bundle "*|"build "*) step=page ;;
 *) step="" ;;
 esac
 if [ -n "$step" ] && [ "$(cat tests/FAKE_FAIL 2>/dev/null)" = "$step" ]; then cat tests/FAKE_OUTPUT >&2 2>/dev/null; echo "fake deno: $step failed on purpose" >&2; exit 1; fi
@@ -53,6 +53,7 @@ if [ "$1" = bundle ]; then
 		out="$a"
 	done
 fi
+for a in "$@"; do case "$a" in --outfile=*) echo built > "${a#--outfile=}" ;; esac; done
 if [ "$1" = run ] && [ -f "$d/echo" ]; then echo '{"activity":"Drew one"}'; cat; exit 0; fi
 if [ "$1" = run ] && [ -f "$d/service" ]; then
 	mkdir -p "$TREBI_APP_DATA"

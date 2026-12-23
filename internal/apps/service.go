@@ -344,7 +344,7 @@ func (s *Service) Stage(ctx context.Context, b artifacts.AppBundle) (artifacts.A
 		_ = os.RemoveAll(dir) // the stage failed; nothing keeps the folder
 		var inv *core.InvalidError
 		switch {
-		case errors.As(err, &inv), errors.Is(err, artifacts.ErrNoUV), errors.Is(err, artifacts.ErrNoDeno):
+		case errors.As(err, &inv), errors.Is(err, artifacts.ErrNoUV), errors.Is(err, artifacts.ErrNoDeno), errors.Is(err, artifacts.ErrNoBun):
 			return artifacts.AppStage{}, err
 		}
 		return artifacts.AppStage{}, invalidInstall(s.failure(string(m.RuntimeKind()), out, err))

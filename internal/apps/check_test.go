@@ -508,6 +508,17 @@ func TestBundleStep(t *testing.T) {
 			}
 		})
 	}
+	bun := mustManifest(t, bunCheckManifest)
+	for _, file := range []string{"", "deno.json", "package-lock.json"} {
+		files, status := mapFS(bunFiles()), CheckPass
+		if file != "" {
+			with(files, file, "{}")
+			status = CheckFail
+		}
+		if r := c.bundleStep(files, shopName, bun); r.Status != status || file != "" && r.Output != file+": is not admitted; package.json and bun.lock hold each dependency of an app" {
+			t.Errorf("Bun %q: %s %q", file, r.Status, r.Output)
+		}
+	}
 	// Each line of the output names its file.
 	both := without(with(mapFS(checkFiles()), "requirements.txt", "fastapi\n"), "skill/SKILL.md")
 	if r := c.bundleStep(both, "designs", m); r.Status != CheckFail || strings.Count(r.Output, "\n") != 1 ||
@@ -645,6 +656,9 @@ func TestCheckerParallelLimit(t *testing.T) {
 const denoCheckManifest = `{"schema":"trebi-app/1","kind":"app","title":"Shop","entry":"web/index.html","runtime":{"deno":{}},
 	"tools":[{"name":"shop","script":"src/cli.ts","description":"Shop"}],"service":{"script":"src/server.ts"}}`
 
+const bunCheckManifest = `{"schema":"trebi-app/1","kind":"app","title":"Shop","entry":"web/index.html","runtime":{"bun":{}},
+	"tools":[{"name":"shop","script":"src/cli.ts","description":"Shop"}],"service":{"script":"src/server.ts"}}`
+
 const denoCheckConfig = `{"compilerOptions":{"lib":["esnext","dom","dom.iterable","dom.asynciterable"],"strict":true},"lint":{"rules":{"include":["explicit-function-return-type","explicit-module-boundary-types"]}}}`
 
 func TestDenoCheckPlan(t *testing.T) {
@@ -681,6 +695,45 @@ func TestDenoCheckPlan(t *testing.T) {
 			got = append(got, line)
 		}
 		if want := strings.Join(tc.want, ";"); strings.Join(got, ";") != want {
+			t.Errorf("%s:\n got %s\nwant %s", tc.name, strings.Join(got, ";"), want)
+		}
+	}
+}
+
+func TestBunCheckPlan(t *testing.T) {
+	t.Parallel()
+	lint := " --config=" + filepath.Join(home.BunDir(), "lint.json")
+	const (
+		lock  = "lock install --config=/dev/null --no-env-file --ignore-scripts --no-progress --frozen-lockfile"
+		form  = "format fmt --no-script --no-config --no-editorconfig --ignore-path=/dev/null --print-width=100 --ignore-pattern trebi-app/** --ignore-pattern web/app.js --ignore-pattern api.json --check"
+		rest  = " --no-inline-config --max-warnings=0 --ignore-path=/dev/null --ignore-pattern node_modules/** --ignore-pattern trebi-app/** --ignore-pattern web/app.js"
+		types = "types check --no-script --module preserve --moduleResolution bundler --allowImportingTsExtensions --noEmit --strict --noUncheckedIndexedAccess --types node --lib esnext,dom,dom.iterable,dom.asynciterable "
+		tests = "tests test --config=/dev/null --no-env-file --no-install --no-macros ./tests"
+		page  = "page build --no-macros --target=browser --minify web/src/main.ts =web/app.js --outfile="
+	)
+	rules := []string{"bundle", lock, form, "lint lint --no-script" + lint + rest}
+	both := mustManifest(t, bunCheckManifest)
+	tools := both
+	tools.Service = nil
+	for _, tc := range []struct {
+		name  string
+		m     Manifest
+		files map[string]string
+		want  []string
+	}{
+		{"a service with a page", both, map[string]string{"web/src/main.ts": "", "src/server.ts": "", "src/a/b.ts": "", "tests/shop_test.ts": "", "src/notes.md": ""},
+			[]string{types + "src/a/b.ts src/server.ts tests/shop_test.ts web/src/main.ts", tests, page, "health", "render"}},
+		{"tools only", tools, map[string]string{"src/cli.ts": ""}, []string{types + "src/cli.ts", tests, "render"}},
+	} {
+		var got []string
+		for _, cmd := range (*Bun)(nil).checkPlan(mapFS(tc.files), "/b", tc.m) {
+			line := strings.TrimSpace(string(cmd.step) + " " + strings.Join(cmd.args, " "))
+			if cmd.compare != "" {
+				line += " =" + cmd.compare + " " + cmd.out
+			}
+			got = append(got, line)
+		}
+		if want := strings.Join(append(slices.Clone(rules), tc.want...), ";"); strings.Join(got, ";") != want {
 			t.Errorf("%s:\n got %s\nwant %s", tc.name, strings.Join(got, ";"), want)
 		}
 	}
@@ -726,21 +779,24 @@ func TestCheckerDenoStopsAtFirstFailure(t *testing.T) {
 }
 
 func TestCheckerPageCompare(t *testing.T) {
-	m := mustManifest(t, denoCheckManifest)
-	m.Service = nil
+	m, bun := mustManifest(t, denoCheckManifest), mustManifest(t, bunCheckManifest)
+	m.Service, bun.Service = nil, nil
 	missing := denoFiles()
 	delete(missing, "web/app.js")
 	for _, tc := range []struct {
 		name  string
+		m     Manifest
 		files map[string]string
 		want  CheckStatus
 	}{
-		{"equal bytes", denoFiles(), CheckPass},
-		{"other bytes", withFile(denoFiles(), "web/app.js", "stale\n"), CheckFail},
-		{"no file", missing, CheckFail},
+		{"equal bytes", m, denoFiles(), CheckPass},
+		{"other bytes", m, withFile(denoFiles(), "web/app.js", "stale\n"), CheckFail},
+		{"no file", m, missing, CheckFail},
+		{"equal bytes of Bun", bun, bunFiles(), CheckPass},
+		{"other bytes of Bun", bun, withFile(bunFiles(), "web/app.js", "stale\n"), CheckFail},
 	} {
 		c, _ := newDenoChecker(t)
-		report, _ := c.Check(context.Background(), writeBundle(t, tc.files), shopName, m, CheckRun{})
+		report, _ := c.Check(context.Background(), writeBundle(t, tc.files), shopName, tc.m, CheckRun{})
 		last := lastStep(report)
 		if last.Step != StepPage || last.Status != tc.want || (tc.want == CheckFail && last.Output != stalePage) {
 			t.Errorf("%s:\n%s", tc.name, reportText(report))
@@ -1112,7 +1168,7 @@ func newDenoChecker(t *testing.T) (*Checker, *fakeDeno) {
 	t.Helper()
 	f := newFakeDeno(t)
 	f.serve(t)
-	tc := Toolchains{Deno: NewDeno(f, filepath.Join(t.TempDir(), "deno"))}
+	tc := Toolchains{Deno: NewDeno(f, filepath.Join(t.TempDir(), "deno")), Bun: NewBun(f, filepath.Join(t.TempDir(), "bun"))}
 	return NewChecker(tc, NewSupervisor(nil, nil, tc, nil, nil, testSupOptions()), CheckOptions{}), f
 }
 
@@ -1123,4 +1179,10 @@ func lastStep(r CheckReport) CheckResult {
 		return last
 	}
 	return r.Steps[len(r.Steps)-2]
+}
+
+// bunFiles is denoFiles on Bun.
+func bunFiles() map[string]string {
+	files := withoutFile(withoutFile(denoFiles(), "deno.json"), "deno.lock")
+	return withFile(withFile(files, "package.json", "{}"), "bun.lock", `{"packages":{}}`)
 }

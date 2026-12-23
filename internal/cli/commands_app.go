@@ -867,7 +867,7 @@ func appToolchains(tools exactTools) apps.Toolchains {
 	if tools == nil {
 		tools = toolbed.New(nil, toolbed.Options{})
 	}
-	return apps.Toolchains{UV: apps.ToolbedUV(), Deno: apps.NewDeno(tools, home.DenoDir())}
+	return apps.Toolchains{UV: apps.ToolbedUV(), Deno: apps.NewDeno(tools, home.DenoDir()), Bun: apps.NewBun(tools, home.BunDir())}
 }
 
 // appCheckTarget gives the folder of the bundle, the name of the app, and its description. The folder is the argument, or the current folder.

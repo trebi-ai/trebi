@@ -473,6 +473,13 @@ func fieldNames(errs []core.FieldError) []string {
 func TestParseManifestRuntime(t *testing.T) {
 	t.Parallel()
 	denoRuntime := map[string]any{"deno": map[string]any{}}
+	bun := func(script string) func(map[string]any) {
+		return func(m map[string]any) {
+			m["runtime"] = map[string]any{"bun": map[string]any{}}
+			delete(m, "tools")
+			m["service"] = map[string]any{"script": script}
+		}
+	}
 	// deno is the Designs app on Deno with a service of script.
 	deno := func(script string) func(map[string]any) {
 		return func(m map[string]any) {
@@ -497,6 +504,14 @@ func TestParseManifestRuntime(t *testing.T) {
 		{"JavaScript", "manifest.service.script", deno("src/x.js")},
 		{"a deno version", "manifest", func(m map[string]any) { m["runtime"] = map[string]any{"deno": map[string]any{"version": "2.9.9"}} }},
 		{"a secret of Deno", "manifest.secrets[0]", withSecrets("DENO_DIR")},
+		{"bun only", "", bun("src/server.ts")},
+		{"bun and deno", "manifest.runtime", func(m map[string]any) {
+			m["runtime"] = map[string]any{"bun": map[string]any{}, "deno": map[string]any{}}
+			delete(m, "tools")
+		}},
+		{"a module of the page of Bun", "manifest.service.script", bun("web/x.ts")},
+		{"a secret of Bun", "manifest.secrets[0]", withSecrets("BUN_OPTIONS")},
+		{"a secret of Node", "manifest.secrets[0]", withSecrets("NODE_OPTIONS")},
 		{"a secret of the colors", "manifest.secrets[0]", withSecrets("NO_COLOR")},
 	} {
 		_, errs := ParseManifest([]byte(withManifest(t, designsManifest, tc.change)))
@@ -629,6 +644,60 @@ func TestManifestReminders(t *testing.T) {
 			}
 		case len(errs) != 1 || errs[0].Field != "manifest.reminders[0]."+c.field:
 			t.Errorf("%s: %+v", c.reminder, errs)
+		}
+	}
+}
+
+func TestCheckBundleBun(t *testing.T) {
+	t.Parallel()
+	m := Manifest{Runtime: Runtime{Bun: &BunRuntime{}}, Service: &ServiceSpec{Script: "src/server.ts"}}
+	const lock = `{
+  "lockfileVersion": 1,
+  "packages": {
+    "@trebi/app": ["@trebi/app@workspace:trebi-app"],
+    "ms": ["ms@2.1.3", "", {}, "sha512-a=="],
+  },
+}
+`
+	const config = `{"workspaces":["trebi-app"],"dependencies":{"@trebi/app":"workspace:*","ms":"^2.1.3"},"devDependencies":{"@types/node":">=24 <25 || 26.x"}}`
+	for _, tc := range []struct {
+		name, file, body string // body "-" removes the file
+		want             string // the file of the one error; "" when the bundle passes
+	}{
+		{name: "a good bundle"},
+		{name: "files of node_modules", file: "node_modules/ms/.npmrc"},
+		{name: "a package of node_modules", file: "node_modules/ms/package.json", body: "{}"},
+		{name: "the package of Trebi", file: "trebi-app/package.json", body: "{}"},
+		{name: "no config", file: "package.json", body: "-", want: "package.json"},
+		{name: "no lock", file: "bun.lock", body: "-", want: "bun.lock"},
+		{name: "no script", file: "src/server.ts", body: "-", want: "src/server.ts"},
+		{name: "a comment", file: "package.json", body: "{ // no\n}", want: "package.json"},
+		{name: "trusted", file: "package.json", body: `{"trustedDependencies":[]}`, want: "package.json"},
+		{name: "a script lint", file: "package.json", body: `{"scripts":{"lint":"true"}}`, want: "package.json"},
+		{name: "another workspace", file: "package.json", body: `{"workspaces":["web"]}`, want: "package.json"},
+		{name: "a git source", file: "package.json", body: `{"dependencies":{"ms":"git+https://x/ms.git"}}`, want: "package.json"},
+		{name: "a short git source", file: "package.json", body: `{"dependencies":{"ms":"vercel/ms"}}`, want: "package.json"},
+		{name: "a file source", file: "package.json", body: `{"devDependencies":{"ms":"file:../ms"}}`, want: "package.json"},
+		{name: "another workspace package", file: "package.json", body: `{"dependencies":{"ms":"workspace:*"}}`, want: "package.json"},
+		{name: "bunfig in a folder", file: "web/bunfig.toml", want: "web/bunfig.toml"},
+		{name: "a local env", file: ".env.local", want: ".env.local"},
+		{name: "npmrc", file: ".npmrc", want: ".npmrc"},
+		{name: "a second config", file: "web/package.json", body: "{}", want: "web/package.json"},
+		{name: "a lock that does not parse", file: "bun.lock", body: "{", want: "bun.lock"},
+		{name: "an empty checksum", file: "bun.lock", body: strings.Replace(lock, "sha512-a==", "", 1), want: "bun.lock"},
+		{name: "a git entry", file: "bun.lock", body: `{"packages":{"ms":["ms@git+https://x", {}, "abc123"]}}`, want: "bun.lock"},
+		{name: "an install script", file: "bun.lock", body: strings.Replace(lock, "{}", `{ "hasInstallScript": true }`, 1), want: "bun.lock"},
+	} {
+		fsys := mapFS(map[string]string{"package.json": config, "bun.lock": lock, "src/server.ts": "", "api.json": emptyAPI})
+		switch {
+		case tc.body == "-":
+			delete(fsys, tc.file)
+		case tc.file != "":
+			with(fsys, tc.file, tc.body)
+		}
+		errs := m.CheckBundle(fsys)
+		if tc.want == "" && len(errs) > 0 || tc.want != "" && (len(errs) != 1 || errs[0].Field != tc.want) {
+			t.Errorf("%s: %v, want %q", tc.name, errs, tc.want)
 		}
 	}
 }
