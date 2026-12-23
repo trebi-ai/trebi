@@ -1563,7 +1563,7 @@ func TestAppRecordExportRoute(t *testing.T) {
 	}
 	resp, body := get("/car/export", "")
 	name := `attachment; filename="car-care-car-` + time.Now().Format(time.DateOnly) + `.csv"`
-	if resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "text/csv; charset=utf-8" || resp.Header.Get("Content-Disposition") != name || body != "name\r\nCivic\r\n" {
+	if resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "text/csv; charset=utf-8" || resp.Header.Get("Content-Disposition") != name || !strings.HasPrefix(body, "id,name\r\n") || !strings.HasSuffix(body, ",Civic\r\n") {
 		t.Fatalf("%d %v %q", resp.StatusCode, resp.Header, body)
 	}
 	if resp, body := get("/car/export?format=ndjson", ""); resp.Header.Get("Content-Type") != "application/x-ndjson" || !strings.Contains(body, `"name":"Civic"`) {

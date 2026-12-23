@@ -114,7 +114,7 @@ func jsonRow(buf *bytes.Buffer, format ExportFormat, item core.RecordItem, first
 	return nil
 }
 
-// csvRows writes one row for each record. A link also gets the title of its record.
+// csvRows writes one row for each record, with its id first. A link also gets the title of its record.
 func (r *Records) csvRows(ctx context.Context, t records.Target, rt records.Type, items []core.RecordItem, table *csv.Writer) error {
 	titles := map[string]map[string]string{} // by field
 	for _, f := range rt.Fields {
@@ -133,7 +133,7 @@ func (r *Records) csvRows(ctx context.Context, t records.Target, rt records.Type
 		}
 	}
 	for _, item := range items {
-		var row []string
+		row := []string{item.ID}
 		for _, f := range rt.Fields {
 			raw := item.Fields[f.Name]
 			cell := exportCell(raw)
@@ -156,7 +156,10 @@ func (r *Records) csvRows(ctx context.Context, t records.Target, rt records.Type
 
 // exportHeader names the columns of a CSV export.
 func exportHeader(rt records.Type, labels bool) []string {
-	var out []string
+	out := []string{"id"}
+	if labels {
+		out[0] = "ID"
+	}
 	for _, f := range rt.Fields {
 		name, title := f.Name, f.Name+"_title"
 		if labels {

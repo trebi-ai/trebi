@@ -38,9 +38,9 @@ func TestExportCSVTypes(t *testing.T) {
 	}
 	add("job", "one", `{"car":"civic","cost":"-320.50","day":"2026-12-20","at":"2026-12-20T13:05:00Z","tags":["oil","a,b"],"photo":"files/car.jpg","note":"@sum \"x\""}`)
 	add("job", "two", `{}`)
-	want := "car,car_title,cost,day,at,tags,photo,note\r\n" +
-		"civic,'=Civic,-320.5,2026-12-20,2026-12-20T13:05:00.000Z,\"oil; a,b\",files/car.jpg,\"'@sum \"\"x\"\"\"\r\n" +
-		",,,,,,,\r\n"
+	want := "id,car,car_title,cost,day,at,tags,photo,note\r\n" +
+		"one,civic,'=Civic,-320.5,2026-12-20,2026-12-20T13:05:00.000Z,\"oil; a,b\",files/car.jpg,\"'@sum \"\"x\"\"\"\r\n" +
+		"two,,,,,,,,\r\n"
 	if n, out := export(t, rec, id, ExportOpts{Type: "job", Format: ExportCSV}); n != 2 || out.String() != want {
 		t.Fatalf("%d %q", n, out.String())
 	}
@@ -49,7 +49,7 @@ func TestExportCSVTypes(t *testing.T) {
 func TestExportLabels(t *testing.T) {
 	rec, id, _ := exportRig(t)
 	_, out := export(t, rec, id, ExportOpts{Type: "job", Format: ExportCSV, Labels: true})
-	if want := "The car,The car title,Cost,Day,At,Tags,Photo,Note\r\n"; out.String() != want {
+	if want := "ID,The car,The car title,Cost,Day,At,Tags,Photo,Note\r\n"; out.String() != want {
 		t.Fatalf("%q", out.String())
 	}
 }
