@@ -740,6 +740,7 @@ func TestUIOrigins(t *testing.T) {
 		"0.0.0.0:7433": {"http://127.0.0.1:7433", "http://localhost:7433"},
 		":7433":        {"http://127.0.0.1:7433", "http://localhost:7433"},
 	} {
+		want = append(want, ShellOrigin)
 		if got := UIOrigins("http", addr); !slices.Equal(got, want) {
 			t.Errorf("UIOrigins(%q) = %v, want %v", addr, got, want)
 		}
