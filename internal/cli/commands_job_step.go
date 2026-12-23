@@ -96,6 +96,11 @@ func jobStepSubcommand() *cli.Command {
 				DisableSliceFlagSeparator: true,
 				Flags:                     stepTestFlags(), Action: runJobStepTest,
 			},
+			{
+				Name: "extract", Usage: "move a Prompt step into a new job of the same agent", ArgsUsage: "<job> <step> --to <name>",
+				Flags:  append(stepWriteFlags(false), &cli.StringFlag{Name: "to", Usage: "the short name of the new job"}),
+				Action: runJobStepExtract,
+			},
 		},
 	}
 }
@@ -550,6 +555,41 @@ func runJobStepMove(_ context.Context, c *cli.Command) error {
 		return err
 	}
 	return stepDone(c, out, raw, "Moved step "+step+" to position "+strconv.Itoa(out.Index)+".")
+}
+
+// runJobStepExtract moves a Prompt step into a new job of the same agent.
+func runJobStepExtract(_ context.Context, c *cli.Command) error {
+	name, step, to := c.Args().Get(0), c.Args().Get(1), c.String("to")
+	if name == "" || step == "" {
+		return fmt.Errorf("usage: trebi job step extract <job> <step> --to <name>")
+	}
+	if to == "" {
+		return fmt.Errorf("--to is required: give the short name of the new job")
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	req := request.BuildJobStepExtract(name, step, to, c.String("note"), c.String("if-match"), workspaceFlag(c))
+	if c.Bool("json") {
+		var raw map[string]any
+		if err := stepWriteErr(c, client.DoHTTP(req, &raw)); err != nil {
+			return err
+		}
+		return encodeJSON(c, raw)
+	}
+	var out struct {
+		Warnings []string `json:"warnings"`
+	}
+	if err := stepWriteErr(c, client.DoHTTP(req, &out)); err != nil {
+		return err
+	}
+	w := outWriter(c)
+	fmt.Fprintf(w, "Made job %s from step %s. Step %s now runs it.\n", to, step, step)
+	for _, warning := range out.Warnings {
+		fmt.Fprintln(w, warning)
+	}
+	return nil
 }
 
 // runJobStepChanges lists the changes of a job, newest first. Check is the

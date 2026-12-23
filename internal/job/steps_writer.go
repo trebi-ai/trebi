@@ -442,8 +442,11 @@ func setStepKey(item *yaml.Node, key string, v any) (bool, error) {
 	if !slices.Contains(stepKeys, key) {
 		return false, unknownKey()
 	}
-	if err := checkValue(map[string]any{key: v}); err != nil {
-		return false, err
+	// A nil value only removes the key: the parser need not read it.
+	if v != nil {
+		if err := checkValue(map[string]any{key: v}); err != nil {
+			return false, err
+		}
 	}
 	return putChild(item, key, v)
 }

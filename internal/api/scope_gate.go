@@ -40,6 +40,7 @@ func newScopeGate(mux *http.ServeMux) *scopeGate {
 		"PATCH /v1/jobs/{name}/steps/{id}":                true,
 		"DELETE /v1/jobs/{name}/steps/{id}":               true,
 		"POST /v1/jobs/{name}/steps/{id}/move":            true,
+		"POST /v1/jobs/{name}/steps/{id}/extract":         true,
 		"POST /v1/jobs/{name}/changes/{id}/keep":          true,
 		"POST /v1/jobs/{name}/changes/{id}/undo":          true,
 		"POST /v1/jobs/{name}/steps/{id}/test":            true,

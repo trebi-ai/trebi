@@ -3057,6 +3057,16 @@ func BuildJobStepMove(job, workspace, step string, pos StepPos, o StepWriteOpts)
 	return HTTPRequest{Method: "POST", Path: withQuery(stepBase(job)+"/steps/"+url.PathEscape(step)+"/move", workspaceQ(workspace)), Body: body, IfMatch: o.IfMatch}
 }
 
+// BuildJobStepExtract builds POST /v1/jobs/{name}/steps/{id}/extract. to is
+// the short name of the new job.
+func BuildJobStepExtract(name, step, to, note, ifMatch, workspace string) HTTPRequest {
+	body := map[string]any{"to": to}
+	if note != "" {
+		body["note"] = note
+	}
+	return HTTPRequest{Method: "POST", Path: withQuery(stepBase(name)+"/steps/"+url.PathEscape(step)+"/extract", workspaceQ(workspace)), Body: body, IfMatch: ifMatch}
+}
+
 // BuildJobChangesPath builds GET /v1/jobs/{name}/changes?workspace=&status=&limit=&cursor=.
 // An empty status keeps the open changes; "all" keeps each one.
 func BuildJobChangesPath(job, workspace, status, cursor string, limit int) string {

@@ -130,6 +130,24 @@ func (s *Service) CreateStepsCheck(ctx context.Context, row JobRow, md []byte) e
 	return stepsRefused(issues)
 }
 
+// StepJobCheck is the check of the Job steps for a new file of a job that is
+// not on disk yet. It runs each Job step against the job that it calls, with
+// the jobs of the workspace and extra, a job that is not on disk yet. An
+// error issue gives a *StepsCheckError. The rest of the file is not checked:
+// it was on disk before.
+func (s *Service) StepJobCheck(ctx context.Context, row JobRow, data []byte, extra *job.Job) error {
+	j, err := job.ParseBytes(row.Path, data)
+	if err != nil {
+		return err
+	}
+	j.Name, j.Owner, j.WorkspaceID = row.Name, job.OwnerOf(row.Name), row.WorkspaceID
+	res := s.StepJobs(ctx, row.WorkspaceID)
+	if res == nil {
+		return nil
+	}
+	return stepsRefused(j.StepJobIssues(stepJobsWith{res, extra}))
+}
+
 // relPath gives path relative to the workspace root, in slash form.
 func relPath(root, path string) string {
 	rel, err := filepath.Rel(root, path)

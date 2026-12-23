@@ -214,6 +214,27 @@ func TestJobStepRemoveAlias(t *testing.T) {
 	}
 }
 
+// TestJobStepExtractFlags: --to is required. The body and the header are right.
+func TestJobStepExtractFlags(t *testing.T) {
+	client, calls := stepServer(t, func(stepCall) (int, string) {
+		return ok(`{"job":"ops/pick-worst-error","path":"/x/JOB.md","hash":"abc","step":"triage","source_hash":"def","inputs":[],"outputs":[],"warnings":["Undo puts back the step. The job pick-worst-error stays."],"change_id":""}`)
+	})
+	if _, err := runCLI(t, client, "job", "step", "extract", "ops/nightly", "triage"); err == nil || !strings.Contains(err.Error(), "--to") || len(daemonCalls(calls)) != 0 {
+		t.Fatalf("with no --to: %v, calls %v", err, daemonCalls(calls))
+	}
+	out, err := runCLI(t, client, "job", "step", "extract", "ops/nightly", "triage", "--to", "pick-worst-error", "--note", "why", "--if-match", "h1", "-w", "ws1")
+	sent := daemonCalls(calls)
+	if err != nil || !strings.Contains(out, "Made job pick-worst-error from step triage. Step triage now runs it.\nUndo puts back the step. The job pick-worst-error stays.\n") ||
+		len(sent) != 1 || sent[0].method != "POST" || sent[0].path != "/v1/jobs/ops%2Fnightly/steps/triage/extract?workspace=ws1" ||
+		sent[0].header.Get("If-Match") != "h1" || !reflect.DeepEqual(sent[0].body, map[string]any{"to": "pick-worst-error", "note": "why"}) {
+		t.Fatalf("extract: %v\n%s%+v", err, out, sent)
+	}
+	*calls = nil
+	if out, err = runCLI(t, client, "job", "step", "extract", "ops/nightly", "triage", "--to", "pick-worst-error", "--json"); err != nil || !strings.Contains(out, `"source_hash": "def"`) || len(daemonCalls(calls)) != 1 {
+		t.Fatalf("extract --json: %v\n%s", err, out)
+	}
+}
+
 // TestJobStepWriteRefused: a refused write prints the message of each error
 // issue, and exits with 1.
 func TestJobStepWriteRefused(t *testing.T) {
