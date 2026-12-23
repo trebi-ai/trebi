@@ -9,7 +9,11 @@ const fixtures = new URL(
 
 type Spec = Record<
   string,
-  { title?: string; fields: Record<string, Record<string, unknown>> }
+  {
+    title?: string;
+    scope?: string;
+    fields: Record<string, Record<string, unknown>>;
+  }
 >;
 
 /** Makes the file that the daemon makes: the description and the tables. */
@@ -33,7 +37,7 @@ function prepare(spec: Spec): { path: string; db: DatabaseSync } {
       `"${field}" ${sql[f.type as string] ?? "TEXT"}`
     );
     db.exec(
-      `CREATE TABLE "${name}" (id TEXT PRIMARY KEY, revision INTEGER, created_at TEXT, updated_at TEXT, ${columns}) STRICT`,
+      `CREATE TABLE "${name}" (id TEXT PRIMARY KEY, revision INTEGER, created_at TEXT, updated_at TEXT, owner TEXT, ${columns}) STRICT`,
     );
   }
   return { path, db };
@@ -160,6 +164,33 @@ Deno.test("Records writes, lists, and removes", () => {
   equal(records.remove("car", "civic"), { id: "civic", removed: true });
   const cleared = records.get("trip", trip.id);
   equal([cleared.fields.car, cleared.revision], [null, 2]);
+  records.close();
+  db.close();
+});
+
+Deno.test("Records sets an owner and checks the names", () => {
+  const fields = { name: { type: "text" }, driver: { type: "person" } };
+  const { path, db } = prepare({ trip: { scope: "each_person", fields } });
+  const records = openRecords(path);
+  // With no list of Trebi, each name passes and no record gets an owner.
+  equal(records.add("trip", { driver: "Nobody" }).fields.owner, null);
+  db.exec("CREATE TABLE _trebi_people (id INTEGER PRIMARY KEY, names TEXT)");
+  db.prepare("INSERT INTO _trebi_people VALUES (1, ?)").run(
+    JSON.stringify(["Ana", "Ana", "Bo"]),
+  );
+  const trip = records.add("trip", { driver: "bo" });
+  equal([trip.fields.driver, trip.fields.owner], ["Bo", "Ana"]);
+  equal(records.change("trip", trip.id, { owner: "BO" }).fields.owner, "Bo");
+  for (
+    const values of [
+      { owner: "Cy" },
+      { owner: "" },
+      { owner: null },
+      { driver: "Cy" },
+    ]
+  ) {
+    throws(() => records.add("trip", values), fault("invalid"));
+  }
   records.close();
   db.close();
 });

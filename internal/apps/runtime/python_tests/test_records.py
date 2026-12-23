@@ -21,7 +21,7 @@ def prepare(path: Path, spec: dict[str, Any]) -> sqlite3.Connection:
         )
         db.execute(
             f'CREATE TABLE "{name}" (id TEXT PRIMARY KEY, revision INTEGER, created_at TEXT,'
-            f" updated_at TEXT, {columns}) STRICT"
+            f" updated_at TEXT, owner TEXT, {columns}) STRICT"
         )
     return db
 
@@ -107,3 +107,20 @@ def test_writes_lists_and_removes(tmp_path: Path) -> None:
     assert records.remove("car", "civic") == {"id": "civic", "removed": True}
     cleared = records.get("trip", trip["id"])
     assert (cleared["fields"]["car"], cleared["revision"]) == (None, 2)
+
+
+def test_sets_an_owner_and_checks_the_names(tmp_path: Path) -> None:
+    fields = {"name": {"type": "text"}, "driver": {"type": "person"}}
+    db = prepare(tmp_path / "app.db", {"trip": {"scope": "each_person", "fields": fields}})
+    records = open_records(tmp_path / "app.db")
+    # With no list of Trebi, each name passes and no record gets an owner.
+    assert records.add("trip", {"driver": "Nobody"})["fields"]["owner"] is None
+    db.execute("CREATE TABLE _trebi_people (id INTEGER PRIMARY KEY, names TEXT)")
+    db.execute("INSERT INTO _trebi_people VALUES (1, ?)", [json.dumps(["Ana", "Ana", "Bo"])])
+    trip = records.add("trip", {"driver": "bo"})
+    assert (trip["fields"]["driver"], trip["fields"]["owner"]) == ("Bo", "Ana")
+    assert records.change("trip", trip["id"], {"owner": "BO"})["fields"]["owner"] == "Bo"
+    for values in ({"owner": "Cy"}, {"owner": ""}, {"owner": None}, {"driver": "Cy"}):
+        with pytest.raises(RecordsError) as raised:
+            records.add("trip", values)
+        assert raised.value.code == "invalid", values

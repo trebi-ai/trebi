@@ -518,6 +518,28 @@ func (s *Store) Get(ctx context.Context, t Target, typ, id string) (core.RecordI
 	return rt.item(r), nil
 }
 
+// SetPeople keeps the names of the people in the file at path, for the runtime packages. It writes only a change.
+func (s *Store) SetPeople(ctx context.Context, path string, people []string, main string) error {
+	db, err := s.pool.Open(ctx, path)
+	if err != nil {
+		return err
+	}
+	want, err := json.Marshal(append([]string{main}, people...))
+	if err != nil {
+		return err
+	}
+	// The first row is the main admin, or "".
+	var have string
+	if err := db.QueryRowContext(ctx, `SELECT names FROM _trebi_people WHERE id=1`).Scan(&have); err == nil && have == string(want) {
+		return nil
+	}
+	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS _trebi_people (id INTEGER PRIMARY KEY, names TEXT NOT NULL) STRICT`); err != nil {
+		return err
+	}
+	_, err = db.ExecContext(ctx, `INSERT OR REPLACE INTO _trebi_people (id, names) VALUES (1,?)`, string(want))
+	return err
+}
+
 // Owner gives the owner of a record, or "". Errors: ErrNoType, ErrNotFound.
 func (s *Store) Owner(ctx context.Context, t Target, typ, id string) (string, error) {
 	rt, db, err := s.open(ctx, t, typ)

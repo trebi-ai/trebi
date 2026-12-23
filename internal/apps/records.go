@@ -350,6 +350,9 @@ func (r *Records) Migrate(ctx context.Context, a App) error { //nolint:gocyclo /
 			if base, _, err = r.people(ctx, a); err == nil {
 				_, err = r.migrator.Apply(ctx, a.Manifest.recordsPath(a.ArtifactID), a.Manifest.Records, a.Version, base.Main, allowed)
 			}
+			if err == nil {
+				err = r.SyncPeople(ctx, a)
+			}
 		}
 	}
 	if errors.Is(err, records.ErrDestructive) {
@@ -375,6 +378,25 @@ func (r *Records) Migrate(ctx context.Context, a App) error { //nolint:gocyclo /
 		r.log.InfoContext(ctx, "app.records_migrated", "artifact_id", a.ArtifactID, "name", a.Name, "version", a.Version, "steps", len(plan.Steps))
 	}
 	return err
+}
+
+// SyncPeople writes the people of the workspace into the records of an app with code. Its runtime package checks an owner and a person field against them.
+func (r *Records) SyncPeople(ctx context.Context, a App) error {
+	if !a.Manifest.HasRecords() || (a.Manifest.Service == nil && len(a.Manifest.Tools) == 0) {
+		return nil
+	}
+	base, _, err := r.people(ctx, a)
+	if err != nil || base.People == nil {
+		return err
+	}
+	t, err := r.Target(ctx, a.ArtifactID)
+	if errors.Is(err, ErrNeedsApproval) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return r.store.SetPeople(ctx, t.Path, base.People, base.Main)
 }
 
 // Target gives the file and the types of the records of an app. Its Reader is zero: the caller sets who reads. Errors: artifacts.ErrNotFound, ErrNeedsApproval when the tables are not those of the version.

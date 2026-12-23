@@ -18,7 +18,7 @@ Use `node:sqlite` and the `Database` class of `@trebi/app` for data. Never use `
 
 ## The Trebi package
 
-Import from `@trebi/app`: `Settings.fromEnv()`, `new Database(path).open()`, `new Migrator(db, folder).apply()`, `JsonLog` for the log (`debug`, `info`, `warn`, `error`) and for `activity(text)`, `openRecords()`, and `AppServer`. `openRecords()` gives `list`, `get`, `add`, `change`, and `remove` for the record types of the manifest, with the checks of Trebi. A fault is a `RecordsError` with a `code`. `AppServer` binds to `127.0.0.1`, serves under `TREBI_APP_BASE`, answers the health path, and stops on SIGTERM. Read a secret with `process.env.<NAME>` of `node:process`. Do not read all variables at one time: the sandbox refuses it.
+Import from `@trebi/app`: `Settings.fromEnv()`, `new Database(path).open()`, `new Migrator(db, folder).apply()`, `JsonLog` for the log (`debug`, `info`, `warn`, `error`) and for `activity(text)`, `openRecords()`, and `AppServer`. `openRecords()` gives `list`, `get`, `add`, `change`, and `remove` for the record types of the manifest, with the checks of Trebi. A fault is a `RecordsError` with a `code`. Set `owner` in the values to give a record to a person, for example the person of the viewer of a request. With no `owner`, the main admin owns a new record. An owner and a `person` field take only a person of the workspace. `AppServer` binds to `127.0.0.1`, serves under `TREBI_APP_BASE`, answers the health path, and stops on SIGTERM. Read a secret with `process.env.<NAME>` of `node:process`. Do not read all variables at one time: the sandbox refuses it.
 
 ## Code
 

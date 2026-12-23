@@ -362,6 +362,28 @@ func TestAgentActsAsAllowedPerson(t *testing.T) {
 	}
 }
 
+// The runtime packages read this list to set an owner.
+func TestSyncPeople(t *testing.T) {
+	r, rec, id := eachRig(t)
+	ctx := context.Background()
+	a, err := r.apps.Get(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Manifest.Tools = []Tool{{Name: "add"}} // only an app with code gets the list
+	if err := rec.SyncPeople(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	db, err := rec.pool.Open(ctx, a.Manifest.recordsPath(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names string
+	if err := db.QueryRowContext(ctx, `SELECT names FROM _trebi_people`).Scan(&names); err != nil || names != `["Max","Max","Ana","Ben"]` {
+		t.Fatalf("%s %v", names, err)
+	}
+}
+
 func TestMigrationAddsOwner(t *testing.T) {
 	r, rec, id := eachRig(t)
 	ctx := context.Background()

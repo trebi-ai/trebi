@@ -57,7 +57,7 @@ func (c *ControlPlane) AppFeedOnce(ctx context.Context) error {
 		}
 		for _, a := range page {
 			if a.Manifest.HasRecords() {
-				errs = append(errs, c.feedApp(ctx, a), c.AppReminders.Follow(ctx, a))
+				errs = append(errs, c.feedApp(ctx, a), c.AppReminders.Follow(ctx, a), c.AppRecords.SyncPeople(ctx, a))
 			}
 		}
 		if next == "" {

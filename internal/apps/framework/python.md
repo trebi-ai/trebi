@@ -20,7 +20,7 @@ Use FastAPI and uvicorn for a service. Use typer for a tool. Use the standard `s
 
 ## The Trebi package
 
-Keep `trebi-app` in the dependencies, with `trebi-app = { path = "trebi-app" }` in `[tool.uv.sources]`. Import from `trebi_app`: `Settings.from_env(os.environ)`, `Database(path).connect()`, `Migrator(conn, folder).apply()`, `Log.get()` for the log (`debug`, `info`, `warn`, `error`), `TraceMiddleware` for the request lines of a service, and `Activity(sys.stdout).note(text)`. `open_records()` gives `list`, `get`, `add`, `change`, and `remove` for the record types of the manifest, with the checks of Trebi. A fault is a `RecordsError` with a `code`.
+Keep `trebi-app` in the dependencies, with `trebi-app = { path = "trebi-app" }` in `[tool.uv.sources]`. Import from `trebi_app`: `Settings.from_env(os.environ)`, `Database(path).connect()`, `Migrator(conn, folder).apply()`, `Log.get()` for the log (`debug`, `info`, `warn`, `error`), `TraceMiddleware` for the request lines of a service, and `Activity(sys.stdout).note(text)`. `open_records()` gives `list`, `get`, `add`, `change`, and `remove` for the record types of the manifest, with the checks of Trebi. A fault is a `RecordsError` with a `code`. Set `owner` in the values to give a record to a person, for example the person of the viewer of a request. With no `owner`, the main admin owns a new record. An owner and a `person` field take only a person of the workspace.
 
 ## Records
 

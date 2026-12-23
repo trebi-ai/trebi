@@ -460,6 +460,10 @@ class RecordType {
     return quote(this.name);
   }
 
+  get eachPerson(): boolean {
+    return this.spec.scope === "each_person";
+  }
+
   get sort(): string[] {
     return ((this.spec.sort as string) || "-created_at").split(",");
   }
@@ -481,6 +485,7 @@ class RecordType {
     const fields: Record<string, RecordValue> = {};
     for (const f of this.fields) fields[f.name] = f.wire(row[f.name]!);
     const title = fields[this.spec.title as string] ?? row.id;
+    if (this.eachPerson) fields.owner = row.owner as string | null;
     return {
       id: row.id as string,
       type: this.name,
@@ -647,7 +652,9 @@ export class Records {
 
   add(type: string, values: Values, opts: { id?: string } = {}): RecordItem {
     return this.tx("BEGIN IMMEDIATE", type, (rt) => {
-      const [vals, faults] = this.values(rt, values);
+      const [vals, faults] = this.values(rt, values, {});
+      const main = this.people()?.[0];
+      if (values.owner === undefined && main) vals.owner = main;
       for (const f of rt.fields) {
         if (values[f.name] === undefined && f.spec.default !== undefined) {
           vals[f.name] = f.store(f.spec.default);
@@ -695,7 +702,7 @@ export class Records {
           { revision },
         );
       }
-      const [vals, faults] = this.values(rt, values);
+      const [vals, faults] = this.values(rt, values, old);
       this.check(rt, vals, { ...old, ...vals }, faults);
       const sets = [
         `"revision"="revision"+1`,
@@ -784,6 +791,24 @@ export class Records {
     ).map(([name, spec]) => new RecordType(name, spec));
   }
 
+  /** The main admin, then each person, as Trebi wrote them. Undefined with no list. */
+  private people(): string[] | undefined {
+    const made = this.db.prepare(
+      "SELECT 1 FROM sqlite_master WHERE type='table' AND name='_trebi_people'",
+    ).get();
+    const row = made &&
+      this.db.prepare("SELECT names FROM _trebi_people WHERE id=1").get();
+    return row ? JSON.parse(row.names as string) : undefined;
+  }
+
+  /** The name of a person in its own case, or undefined. With no list, each name. */
+  private person(name: string): string | undefined {
+    const people = this.people();
+    if (!people) return name;
+    const lower = name.toLowerCase();
+    return people.slice(1).find((p) => p.toLowerCase() === lower);
+  }
+
   private rows(rt: RecordType, tail: string, args: Stored[]): Row[] {
     const cols = [
       "id",
@@ -791,6 +816,7 @@ export class Records {
       "created_at",
       "updated_at",
       ...rt.fields.map((f) => f.name),
+      ...(rt.eachPerson ? ["owner"] : []),
     ];
     const query = this.db.prepare(
       `SELECT ${cols.map(quote).join(", ")} FROM ${rt.table} WHERE ${tail}`,
@@ -806,18 +832,38 @@ export class Records {
   }
 
   /** Checks the given values. It gives the value to store of each one that passes. */
-  private values(rt: RecordType, values: Values): [Row, Fault[]] {
+  private values(rt: RecordType, values: Values, old: Row): [Row, Fault[]] {
     const vals: Row = {}, faults: Fault[] = [];
     for (const name of Object.keys(values).sort()) {
       if (values[name] === undefined) continue;
       const field = `fields.${name}`;
+      if (name === "owner") { // no field can have this name
+        const text = typeof values[name] === "string" ? values[name].trim() : "";
+        const person = text && this.person(text);
+        if (person) vals[name] = person;
+        else {
+          faults.push({
+            field,
+            message: "must be the name of a person of this workspace",
+          });
+        }
+        continue;
+      }
       const f = rt.field(name);
       if (!f) {
         faults.push({ field, message: `is not a field of ${rt.name}` });
         continue;
       }
       try {
-        vals[name] = f.store(values[name]);
+        let value = f.store(values[name]);
+        if (f.type === "person" && value !== null && value !== old[name]) {
+          const person = this.person(value as string);
+          if (!person) {
+            throw new Error(`${value} is not a person of this workspace`);
+          }
+          value = person;
+        }
+        vals[name] = value;
       } catch (e) {
         faults.push({ field, message: (e as Error).message });
       }

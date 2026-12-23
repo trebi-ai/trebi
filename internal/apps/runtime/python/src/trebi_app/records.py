@@ -346,6 +346,7 @@ class RecordType:
     def __init__(self, name: str, spec: Mapping[str, Any]) -> None:
         self.name = name
         self.table = quote(name)
+        self.each_person = spec.get("scope") == "each_person"
         self.title: str = spec.get("title", "")
         self.sort: list[str] = str(spec.get("sort") or "-created_at").split(",")
         self.fields = {n: Field(n, f) for n, f in spec["fields"].items()}
@@ -363,6 +364,8 @@ class RecordType:
         title = fields.get(self.title)
         if title is None:
             title = row["id"]
+        if self.each_person:
+            fields["owner"] = row["owner"]
         keys = ("id", "revision", "created_at", "updated_at")
         return {
             **{k: row[k] for k in keys},
@@ -517,7 +520,9 @@ class Records:
         self, type_: str, values: Mapping[str, object], *, id: str | None = None
     ) -> dict[str, Any]:
         with self._tx("BEGIN IMMEDIATE", type_) as (rt, _):
-            vals, faults = self._values(rt, values)
+            vals, faults = self._values(rt, values, {})
+            if "owner" not in values and (main := (self._people() or [""])[0]):
+                vals["owner"] = main
             for name, f in rt.fields.items():
                 if name not in values and "default" in f.spec:
                     vals[name] = f.store(f.spec["default"])
@@ -551,7 +556,7 @@ class Records:
             if if_revision is not None and if_revision != old["revision"]:
                 message = "the record changed since it was read"
                 raise RecordsError("conflict", message, {"revision": old["revision"]})
-            vals, faults = self._values(rt, values)
+            vals, faults = self._values(rt, values, old)
             self._check(rt, vals, {**old, **vals}, faults)
             sets = ['"revision"="revision"+1', '"updated_at"=?']
             sets += [f"{quote(n)}=?" for n in vals]
@@ -619,8 +624,27 @@ class Records:
             return {}
         return {name: RecordType(name, spec) for name, spec in json.loads(row[0]).items()}
 
+    def _people(self) -> Sequence[str] | None:
+        """The main admin, then each person, as Trebi wrote them. None with no list."""
+        made = self.conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='_trebi_people'"
+        ).fetchone()
+        if not made:
+            return None
+        row = self.conn.execute("SELECT names FROM _trebi_people WHERE id=1").fetchone()
+        return json.loads(row[0]) if row else None
+
+    def _person(self, name: str) -> str | None:
+        """The name of a person in its own case, or None. With no list, each name."""
+        people = self._people()
+        if people is None:
+            return name
+        return next((p for p in people[1:] if p.casefold() == name.casefold()), None)
+
     def _rows(self, rt: RecordType, tail: str, args: Sequence[Stored]) -> Sequence[Row]:
         names = ["id", "revision", "created_at", "updated_at", *rt.fields]
+        if rt.each_person:
+            names.append("owner")
         sql = f"SELECT {', '.join(map(quote, names))} FROM {rt.table} WHERE {tail}"
         return [dict(zip(names, row, strict=True)) for row in self.conn.execute(sql, args)]
 
@@ -630,17 +654,33 @@ class Records:
             raise RecordsError("not_found", "no such record")
         return rows[0]
 
-    def _values(self, rt: RecordType, values: Mapping[str, object]) -> tuple[Row, Any]:
+    def _values(
+        self, rt: RecordType, values: Mapping[str, object], old: Row
+    ) -> tuple[Row, Any]:
         """Check the given values. Give the value to store of each one that passes."""
         vals: Row = {}
         faults: Any = []
         for name in sorted(values):
             field = f"fields.{name}"
+            if name == "owner":  # no field can have this name
+                text = values[name].strip() if isinstance(values[name], str) else ""
+                if person := text and self._person(text):
+                    vals[name] = person
+                else:
+                    message = "must be the name of a person of this workspace"
+                    faults.append({"field": field, "message": message})
+                continue
             if name not in rt.fields:
                 faults.append({"field": field, "message": f"is not a field of {rt.name}"})
                 continue
             try:
-                vals[name] = rt.fields[name].store(values[name])
+                value = rt.fields[name].store(values[name])
+                if rt.fields[name].type == "person" and value and value != old.get(name):
+                    person = self._person(str(value))
+                    if not person:
+                        raise ValueError(f"{value} is not a person of this workspace")
+                    value = person
+                vals[name] = value
             except ValueError as e:
                 faults.append({"field": field, "message": str(e)})
         return vals, faults
