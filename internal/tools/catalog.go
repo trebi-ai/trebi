@@ -3903,6 +3903,18 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				// follow=1 blocks forever; only the paged replay is exposed.
 				return mcpGet(request.BuildConversationEventsPath(id, int64(after), limit, false)), nil
 			}),
+			"view": idReq("GET /v1/conversations/{id}/view", "id", "01ABC", request.BuildConversationView),
+			"act": act("POST /v1/conversations/{id}/view/actions", Input{"id": "01ABC", "name": "open_item", "input": map[string]any{"artifact_id": "art_01"}}, func(in Input) (request.HTTPRequest, error) {
+				v, err := in.reqStrs("id", "name")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				input, err := in.obj("input")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return request.BuildConversationAct(v[0], v[1], input), nil
+			}),
 			"interrupt": idReq("POST /v1/conversations/{id}/interrupt", "id", "01ABC", request.BuildConversationInterrupt),
 			"delete":    confirmDel("DELETE /v1/conversations/{id}", "id", "01ABC", request.BuildConversationDelete),
 			"outbox": act("GET /v1/conversations/{id}/outbox", Input{"id": "01ABC"}, func(in Input) (request.HTTPRequest, error) {

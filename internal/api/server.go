@@ -139,6 +139,7 @@ type Server struct {
 	appNotifier  *apps.Notifier            // nil until bound
 	appTokens    *apps.Tokens              // bound with appNotifier
 	appChats     *apps.Chats               // nil until bound: chat is unavailable
+	screens      *screens                  // the open windows of the agent chats
 	shares       *artifacts.Shares         // nil until bound
 	sharePws     *artifacts.SharePasswords // nil until bound
 	elements     *elements.Library         // nil answers 404 at /_t/
@@ -234,6 +235,8 @@ type Options struct {
 	Elements *elements.Library
 	// FindBrowser gives the browser of the render check of apps, for the doctor. Nil is chrome.FindBrowser.
 	FindBrowser func() (string, error)
+	// PageWait is the wait for the result of an action on an open view. Zero takes the default.
+	PageWait time.Duration
 }
 
 // New builds an API server.
@@ -304,6 +307,7 @@ func New(st *store.Store, opts Options) *Server {
 		connectors:   conn,
 		secrets:      sec,
 		conv:         conv,
+		screens:      newScreens(opts.PageWait),
 		drafts:       drafts.New(drafts.Deps{Store: st, Workspaces: ws, Files: fs, Conversations: conv, Connectors: conn, Skills: sk}),
 		aud:          aud,
 		jr:           jr,

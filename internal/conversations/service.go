@@ -275,6 +275,8 @@ type SendOpts struct {
 	Attachments    uploads.Attachments
 	// Sender is the raw sender key of a channel row: <instance>:<identity>.
 	Sender string
+	// Note is text that the run of an agent chat gets after the message. The message does not store it.
+	Note string
 	// audienceID overrides the viewer of the conversation for this row.
 	audienceID string
 	// noJournal keeps the row out of the journal.

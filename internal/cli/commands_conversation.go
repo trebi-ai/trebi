@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 
 	"github.com/jedib0t/go-pretty/v6/table"
@@ -114,6 +115,41 @@ func conversationCommand() *cli.Command {
 				},
 			},
 			{
+				Name:      "view",
+				Usage:     "show what the person has open in the app",
+				ArgsUsage: "<id>",
+				Flags:     []cli.Flag{&cli.BoolFlag{Name: "json", Usage: "emit JSON"}},
+				Action: func(_ context.Context, c *cli.Command) error {
+					id := c.Args().Get(0)
+					if id == "" {
+						return fmt.Errorf("usage: trebi conversation view <id>")
+					}
+					return showJSON(c, request.BuildConversationView(id))
+				},
+			},
+			{
+				Name:      "act",
+				Usage:     "run one action on the open view of the person",
+				ArgsUsage: "<id> <name>",
+				Flags: []cli.Flag{
+					&cli.StringFlag{Name: "input", Usage: "the input as one JSON object"},
+					&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
+				},
+				Action: func(_ context.Context, c *cli.Command) error {
+					id, name := c.Args().Get(0), c.Args().Get(1)
+					if id == "" || name == "" {
+						return fmt.Errorf("usage: trebi conversation act <id> <name> [--input <json>]")
+					}
+					var input map[string]any
+					if raw := c.String("input"); raw != "" {
+						if err := json.Unmarshal([]byte(raw), &input); err != nil {
+							return fmt.Errorf("--input is not a JSON object: %w", err)
+						}
+					}
+					return showJSON(c, request.BuildConversationAct(id, name, input))
+				},
+			},
+			{
 				Name:      "delete",
 				Usage:     "delete a conversation with its messages (closes the assistant session)",
 				ArgsUsage: "<id>",
@@ -160,12 +196,17 @@ func runConversationShow(_ context.Context, c *cli.Command) error {
 	if id == "" {
 		return fmt.Errorf("usage: trebi conversation show <id>")
 	}
+	return showJSON(c, request.BuildConversationGet(id))
+}
+
+// showJSON sends one request and prints the reply.
+func showJSON(c *cli.Command, req request.HTTPRequest) error {
 	client, err := clientFor(c)
 	if err != nil {
 		return err
 	}
 	var body map[string]any
-	if err := client.DoHTTP(request.BuildConversationGet(id), &body); err != nil {
+	if err := client.DoHTTP(req, &body); err != nil {
 		return err
 	}
 	return encodeJSON(c, body)

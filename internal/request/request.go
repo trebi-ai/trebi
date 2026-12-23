@@ -1916,6 +1916,20 @@ func BuildConversationSend(id, text, connector, room, idempotencyKey string) HTT
 	}
 }
 
+// BuildConversationView builds GET /v1/conversations/{id}/view.
+func BuildConversationView(id string) HTTPRequest {
+	return HTTPRequest{Method: "GET", Path: "/v1/conversations/" + url.PathEscape(id) + "/view"}
+}
+
+// BuildConversationAct builds POST /v1/conversations/{id}/view/actions.
+func BuildConversationAct(id, name string, input any) HTTPRequest {
+	return HTTPRequest{
+		Method: "POST",
+		Path:   "/v1/conversations/" + url.PathEscape(id) + "/view/actions",
+		Body:   map[string]any{"name": name, "input": input},
+	}
+}
+
 // BuildConversationDelete builds DELETE /v1/conversations/{id}. It closes the
 // assistant process and deletes the conversation with its messages, events,
 // and session row. confirm rides the shared destructive gate.

@@ -37,6 +37,7 @@ var memberRoutes = map[string]bool{
 	"GET /v1/conversations/{id}":                          true,
 	"GET /v1/conversations/{id}/messages":                 true,
 	"GET /v1/conversations/{id}/events":                   true,
+	"GET /v1/conversations/{id}/view/stream":              true,
 	"GET /v1/conversations/{id}/outbox":                   true,
 	"GET /v1/inbox":                                       true,
 	"GET /v1/inbox/{id}":                                  true,
@@ -73,12 +74,14 @@ var memberRoutes = map[string]bool{
 	contentLinkRoute:                                      true,
 
 	// chats with agents
-	"POST /v1/conversations":                true,
-	"PATCH /v1/conversations/{id}":          true,
-	"DELETE /v1/conversations/{id}":         true,
-	"POST /v1/conversations/{id}/messages":  true,
-	"POST /v1/conversations/{id}/interrupt": true,
-	"POST /v1/workspaces/{id}/uploads":      true,
+	"POST /v1/conversations":                   true,
+	"PATCH /v1/conversations/{id}":             true,
+	"DELETE /v1/conversations/{id}":            true,
+	"POST /v1/conversations/{id}/messages":     true,
+	"POST /v1/conversations/{id}/interrupt":    true,
+	"POST /v1/conversations/{id}/view":         true,
+	"POST /v1/conversations/{id}/view/results": true,
+	"POST /v1/workspaces/{id}/uploads":         true,
 	// answers and the inbox
 	"POST /v1/requests/{id}/answer":  true,
 	"POST /v1/requests/{id}/dismiss": true,
