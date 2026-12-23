@@ -175,7 +175,7 @@ func (s *Scaffold) lock(ctx context.Context, dir string, m Manifest) error {
 		out, err = s.tc.UV.Lock(ctx, dir, m)
 	} else {
 		step, help = "bun install", "Run `trebi app upgrade "+dir+"`, then `trebi app check --fix "+dir+"`, when Bun works"
-		out, err = s.tc.Bun.Relock(ctx, dir)
+		out, err = s.tc.Bun.Relock(ctx, dir, m)
 		if err == nil && m.Service != nil {
 			step = "bun build"
 			out, err = s.tc.Bun.BuildPage(ctx, dir)

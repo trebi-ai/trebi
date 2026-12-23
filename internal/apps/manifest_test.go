@@ -478,6 +478,12 @@ func TestParseManifestRuntime(t *testing.T) {
 			m["service"] = map[string]any{"script": script}
 		}
 	}
+	recent := func(entries ...string) func(map[string]any) {
+		return func(m map[string]any) {
+			bun("src/server.ts")(m)
+			m["runtime"] = map[string]any{"bun": map[string]any{"recent": entries}}
+		}
+	}
 	for _, tc := range []struct {
 		name, field string
 		change      func(map[string]any)
@@ -492,6 +498,9 @@ func TestParseManifestRuntime(t *testing.T) {
 		{"JavaScript", "manifest.service.script", bun("src/x.js")},
 		{"a bun version", "manifest", func(m map[string]any) { m["runtime"] = map[string]any{"bun": map[string]any{"version": "1.5.0"}} }},
 		{"bun only", "", bun("src/server.ts")},
+		{"a recent version", "", recent("@a/hono@5.0.1")},
+		{"a recent name with no version", "manifest.runtime.bun.recent[0]", recent("hono")},
+		{"a recent version two times", "manifest.runtime.bun.recent[1]", recent("hono@5.0.1", "hono@5.0.1")},
 		{"a module of the page of Bun", "manifest.service.script", bun("web/x.ts")},
 		{"a secret of Bun", "manifest.secrets[0]", withSecrets("BUN_OPTIONS")},
 		{"a secret of Node", "manifest.secrets[0]", withSecrets("NODE_OPTIONS")},
@@ -617,6 +626,43 @@ func TestManifestReminders(t *testing.T) {
 	}
 }
 
+func TestCheckBundleSecretText(t *testing.T) {
+	t.Parallel()
+	a := strings.Repeat("A", 60)
+	// Each key has two parts, so that a scanner of the repository finds none.
+	for _, tc := range []struct {
+		kind, file, text string
+	}{
+		{"a private key", "src/a.ts", "-----BEGIN RSA " + "PRIVATE KEY-----"},
+		{"an Anthropic key", "src/a.ts", "sk-" + "ant-" + a},
+		{"an OpenAI project key", "src/a.ts", "sk-" + "proj-" + a},
+		{"a GitHub token", "src/a.ts", "ghp" + "_" + a},
+		{"a GitHub token", "src/a.ts", "github" + "_pat_" + a},
+		{"a GitLab token", "src/a.ts", "glp" + "at-" + a},
+		{"an AWS key ID", "src/a.ts", "AKI" + "A" + a},
+		{"a Google API key", "src/a.ts", "AI" + "za" + a},
+		{"a Slack token", "src/a.ts", "xox" + "b-" + a},
+		{"a Stripe live key", "src/a.ts", "sk" + "_live_" + a},
+		{"an npm token", "skill/SKILL.md", "---\nname: designs\ndescription: A page.\n---\nnpm" + "_" + a},
+		{"", "web/index.html", `<div class="sk-loading-spinner">9f86d081884c7d659a2feaa0c55ad015a3bf4f1b</div> task-ant-` + a},
+		{"", "node_modules/x/key.js", "sk-" + "ant-" + a},
+	} {
+		// An app with no code.
+		errs := Manifest{}.CheckBundle(fstest.MapFS{tc.file: &fstest.MapFile{Data: []byte("key = " + tc.text)}})
+		errs = slices.DeleteFunc(errs, func(e core.FieldError) bool { return !strings.Contains(e.Message, "form of") })
+		if tc.kind == "" {
+			if len(errs) > 0 {
+				t.Errorf("%s: %v", tc.file, errs)
+			}
+			continue
+		}
+		if len(errs) != 1 || errs[0].Field != tc.file || !strings.Contains(errs[0].Message, "form of "+tc.kind+".") ||
+			strings.Contains(errs[0].Message, a[:20]) {
+			t.Errorf("%s: %v", tc.kind, errs)
+		}
+	}
+}
+
 func TestCheckBundleBun(t *testing.T) {
 	t.Parallel()
 	m := Manifest{Runtime: Runtime{Bun: &BunRuntime{}}, Service: &ServiceSpec{Script: "src/server.ts"}}
@@ -637,6 +683,7 @@ func TestCheckBundleBun(t *testing.T) {
 		{name: "files of node_modules", file: "node_modules/ms/.npmrc"},
 		{name: "a package of node_modules", file: "node_modules/ms/package.json", body: "{}"},
 		{name: "the package of Trebi", file: "trebi-app/package.json", body: "{}"},
+		{name: "native code", file: "lib/x.node", want: "lib/x.node"},
 		{name: "no config", file: "package.json", body: "-", want: "package.json"},
 		{name: "no lock", file: "bun.lock", body: "-", want: "bun.lock"},
 		{name: "no script", file: "src/server.ts", body: "-", want: "src/server.ts"},

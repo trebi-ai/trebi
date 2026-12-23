@@ -511,7 +511,8 @@ func TestScaffoldBunLockCommands(t *testing.T) {
 			if !slices.Equal(got, want) {
 				t.Fatalf("the calls of Bun: %v", f.all(t))
 			}
-			if call := f.calls(t, "install")[0]; call.dir != realPath(t, dir) || strings.Contains(call.args, "--frozen-lockfile") {
+			if call := f.calls(t, "install")[0]; call.dir != realPath(t, dir) || strings.Contains(call.args, "--frozen-lockfile") ||
+				!strings.HasSuffix(call.args, "--minimum-release-age=259200") {
 				t.Fatalf("bun install: %+v", call)
 			}
 			if service && fileOf(t, filepath.Join(dir, "web", "app.js")) != "built\n" {

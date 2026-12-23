@@ -8,11 +8,13 @@ Keep this layout: `trebi.json`, `package.json`, `tsconfig.json`, `bun.lock`, `tr
 
 ## Packages
 
-Add a package from the npm registry only, with a version or a range. Trebi puts its Bun on no `PATH`. Thus write the package in `dependencies` or `devDependencies` of `package.json`, then run `trebi app upgrade <dir>`: it updates `bun.lock`. Keep `bun.lock` in the bundle. Keep `"workspaces": ["trebi-app"]` and `"@trebi/app": "workspace:*"`. A package with an install script does not work.
+Add a package from the npm registry only, with a version or a range. Trebi puts its Bun on no `PATH`. Thus write the package in `dependencies` or `devDependencies` of `package.json`, then run `trebi app upgrade <dir>`: it updates `bun.lock`. Keep `bun.lock` in the bundle. Keep `"workspaces": ["trebi-app"]` and `"@trebi/app": "workspace:*"`. A package with an install script does not work. A package with native code (a `.node`, `.so`, `.dylib`, or `.dll` file) does not work; use a package in plain code or WebAssembly.
+
+A version must be at least 3 days old. `trebi app upgrade <dir>` picks an older version of a range by itself, but it keeps a version that `bun.lock` already names. To close a security fault, and only then, name the exact new version in `trebi.json`: `"runtime": {"bun": {"recent": ["hono@5.0.1"]}}` (10 at most). Remove the entry when `bun.lock` no longer holds the version: a save refuses it.
 
 ## What a save refuses
 
-A save refuses `trustedDependencies`; a `check`, `fmt`, or `lint` script; a dependency from a link, a path, or a tag; a package of `bun.lock` with no checksum; `bunfig.toml`, `.npmrc`, and `.env` files; a second `package.json` or `bun.lock` in a folder; and the dependency files of another runtime or package manager.
+A save refuses `trustedDependencies`; a `check`, `fmt`, or `lint` script; a dependency from a link, a path, or a tag; a package of `bun.lock` with no checksum; `bunfig.toml`, `.npmrc`, and `.env` files; a second `package.json` or `bun.lock` in a folder; and the dependency files of another runtime or package manager. It also refuses a version that is less than 3 days old, native code, and a file that holds a key.
 
 ## Libraries
 

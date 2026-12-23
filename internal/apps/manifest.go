@@ -67,7 +67,10 @@ type Runtime struct {
 }
 
 // BunRuntime names no version: Trebi runs its pinned Bun.
-type BunRuntime struct{}
+type BunRuntime struct {
+	// Recent is package versions, <name>@<version>, that the app needs before they are minPackageAge old.
+	Recent []string `json:"recent,omitempty"`
+}
 
 // RuntimeKind names a runtime.
 type RuntimeKind string
@@ -206,6 +209,7 @@ const (
 	maxToolDescRunes = 200
 	maxIconBytes     = 64 << 10
 	maxToolInput     = 8 << 10
+	maxRecent        = 10
 	maxDurationDays  = 366
 	skillFile        = "SKILL.md"
 	// kindApp is the only kind of an app description.
@@ -220,6 +224,7 @@ var (
 	toolNameRE = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 	scriptRE   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
 	pythonRE   = regexp.MustCompile(`^3\.[0-9]{1,2}$`)
+	recentRE   = regexp.MustCompile(`^(@[a-z0-9._~-]+/)?[a-z0-9._~-]+@[0-9][0-9A-Za-z.+-]*$`)
 	databaseRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}\.db$`)
 	daysRE     = regexp.MustCompile(`^([0-9]{1,4})d(.*)$`)
 	// specRE is one clause of requires-python: an operator and a version of two or three numbers.
@@ -359,9 +364,10 @@ func (m Manifest) codeBundleErrors(fsys fs.FS, lines []string, files ...string) 
 	return errs
 }
 
-// checkFiles checks the files that each app can have: the skill, the icon, the chat instructions, and api.json.
+// checkFiles checks the files that each app can have: the skill, the icon, the chat instructions, and api.json. No file holds a key or native code.
 func (m Manifest) checkFiles(fsys fs.FS) []core.FieldError {
-	return slices.Concat(m.checkSkill(fsys), m.checkIcon(fsys), m.checkChatBundle(fsys), m.checkAPI(fsys))
+	return slices.Concat(m.checkSkill(fsys), m.checkIcon(fsys), m.checkChatBundle(fsys), m.checkAPI(fsys),
+		m.checkSecretText(fsys), m.checkNative(fsys))
 }
 
 // checkChatBundle checks the instructions file of the chat, and its token cap against the cap of this machine.
@@ -596,6 +602,8 @@ func (m Manifest) checkRuntime() []core.FieldError {
 		return fault("name one runtime: bun or uv")
 	case m.RuntimeKind() == "" && m.HasCode():
 		return fault("is required for an app with a tool or a service: bun or uv")
+	case m.RuntimeKind() == RuntimeBun:
+		return m.checkRecent()
 	case m.RuntimeKind() != RuntimeUV:
 		return nil
 	case python == "" && m.HasCode():
@@ -604,6 +612,30 @@ func (m Manifest) checkRuntime() []core.FieldError {
 		return []core.FieldError{{Field: field, Message: fmt.Sprintf("%q must be a minor version of Python 3, such as 3.12", python)}}
 	}
 	return nil
+}
+
+// recent is runtime.bun.recent.
+func (m Manifest) recent() []string {
+	if m.Runtime.Bun == nil {
+		return nil
+	}
+	return m.Runtime.Bun.Recent
+}
+
+func (m Manifest) checkRecent() []core.FieldError {
+	const field = "manifest.runtime.bun.recent"
+	var errs []core.FieldError
+	recent := m.recent()
+	if len(recent) > maxRecent {
+		errs = append(errs, core.FieldError{Field: field, Message: fmt.Sprintf("must hold at most %d versions", maxRecent)})
+	}
+	for i, entry := range recent {
+		if !recentRE.MatchString(entry) || slices.Contains(recent[:i], entry) {
+			errs = append(errs, core.FieldError{Field: fmt.Sprintf("%s[%d]", field, i),
+				Message: fmt.Sprintf("%q must be one exact <package>@<version> and be unique", entry)})
+		}
+	}
+	return errs
 }
 
 func (m Manifest) checkTools() []core.FieldError {

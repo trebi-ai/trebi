@@ -1029,14 +1029,18 @@ func copyFile(dst, p string, open func(string) (io.ReadCloser, error)) error {
 	return nil
 }
 
-// filesOf lists the files of a bundle.
+// filesOf lists the files of a bundle. It leaves out each path that a save leaves out, such as node_modules.
 func filesOf(fsys fs.FS) ([]string, error) {
 	var out []string
 	err := fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
 		switch {
 		case err != nil:
 			return err
-		case d.IsDir() || p == ".":
+		case p == ".":
+			return nil
+		case d.IsDir() && core.Skip(p):
+			return fs.SkipDir
+		case d.IsDir() || core.Skip(p):
 			return nil
 		}
 		out = append(out, p)

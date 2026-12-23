@@ -665,7 +665,7 @@ func TestBunCheckPlan(t *testing.T) {
 	t.Parallel()
 	lint := " --config=" + filepath.Join(home.BunDir(), "lint.json")
 	const (
-		lock  = "lock install --config=/dev/null --no-env-file --ignore-scripts --no-progress --frozen-lockfile"
+		lock  = "lock install --config=/dev/null --no-env-file --ignore-scripts --no-progress --frozen-lockfile;packages"
 		form  = "format fmt --no-script --no-config --no-editorconfig --ignore-path=/dev/null --print-width=100 --ignore-pattern trebi-app/** --ignore-pattern web/app.js --ignore-pattern api.json --check"
 		rest  = " --no-inline-config --max-warnings=0 --ignore-path=/dev/null --ignore-pattern node_modules/** --ignore-pattern trebi-app/** --ignore-pattern web/app.js"
 		types = "types check --no-script --module preserve --moduleResolution bundler --allowImportingTsExtensions --noEmit --strict --noUncheckedIndexedAccess --types node --lib esnext,dom,dom.iterable,dom.asynciterable "
@@ -704,7 +704,7 @@ func TestCheckerBunAllPass(t *testing.T) {
 	c, f := newBunChecker(t)
 	dir := writeBundle(t, bunFiles())
 	report, err := c.Check(context.Background(), dir, shopName, mustManifest(t, bunCheckManifest), CheckRun{})
-	want := []string{"bundle pass", "lock pass", "format pass", "lint pass", "types pass", "tests pass", "page pass", "health pass", "render skip"}
+	want := []string{"bundle pass", "lock pass", "packages pass", "format pass", "lint pass", "types pass", "tests pass", "page pass", "health pass", "render skip"}
 	if got := stepStatuses(report); err != nil || !slices.Equal(got, want) {
 		t.Fatalf("the check: %v\n%s", err, reportText(report))
 	}
@@ -732,9 +732,96 @@ func TestCheckerBunStopsAtFirstFailure(t *testing.T) {
 		report, err := c.Check(context.Background(), dir, shopName, m, CheckRun{})
 		var chk *CheckError
 		failed, ok := report.Failed()
-		if !errors.As(err, &chk) || !ok || failed.Step != step || failed.ExitCode != 1 || len(report.Steps) != i+2 {
+		steps := i + 2
+		if i > 0 {
+			steps++ // the packages step runs no command that fails here
+		}
+		if !errors.As(err, &chk) || !ok || failed.Step != step || failed.ExitCode != 1 || len(report.Steps) != steps {
 			t.Errorf("%s: %v %v\n%s", step, err, stepStatuses(report), reportText(report))
 		}
+	}
+}
+
+func TestCheckerPackages(t *testing.T) {
+	m := mustManifest(t, bunCheckManifest)
+	m.Service = nil
+	at := func(age time.Duration) string {
+		return time.Now().Add(-age).UTC().Format("2006-01-02T15:04:05.000Z07:00")
+	}
+	times := fmt.Sprintf(`{"created":%q,"1.0.0":%q,"2.0.0":%q}`, at(1000*time.Hour), at(100*time.Hour), at(time.Hour))
+	lock := func(ids ...string) string {
+		entries := make([]string, len(ids))
+		for i, id := range ids {
+			entries[i] = fmt.Sprintf(`"p%d": [%q, "", {}, "sha512-a=="],`, i, id)
+		}
+		return `{"packages":{"@trebi/app": ["@trebi/app@workspace:trebi-app"],` + strings.Join(entries, "") + `}}`
+	}
+	for _, tc := range []struct {
+		name, lock, times, native string
+		recent                    []string
+		want                      []string // a part of each line of the output
+	}{
+		{name: "all old", lock: lock("ms@1.0.0", "@a/b@1.0.0"), times: times},
+		{name: "one new", lock: lock("ms@1.0.0", "hono@2.0.0"), times: times, want: []string{"hono@2.0.0: was published "}},
+		{name: "a new one that recent names", lock: lock("hono@2.0.0"), times: times, recent: []string{"hono@2.0.0"}},
+		{name: "recent not in the lock", lock: lock("ms@1.0.0"), times: times, recent: []string{"hono@2.0.0"},
+			want: []string{"hono@2.0.0: is in runtime.bun.recent, but bun.lock does not hold it"}},
+		{name: "no time", lock: lock("ms@3.0.0"), times: times, want: []string{"ms@3.0.0: the registry does not say"}},
+		{name: "native code", lock: lock("ms@1.0.0"), times: times, native: "node_modules/.bun/x/node_modules/@a/b/lib/x.node",
+			want: []string{"@a/b: holds native code ("}},
+		{name: "no network", lock: lock("ms@1.0.0"), want: []string{"fake bun: no network"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, f := newBunChecker(t)
+			if tc.times != "" {
+				if err := os.WriteFile(filepath.Join(f.dir, "times"), []byte(tc.times), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			files := withFile(bunFiles(), "bun.lock", tc.lock)
+			if tc.native != "" {
+				files = withFile(files, tc.native, "x")
+			}
+			m := m
+			m.Runtime.Bun = &BunRuntime{Recent: tc.recent}
+			report, _ := c.Check(context.Background(), writeBundle(t, files), shopName, m, CheckRun{})
+			i := slices.IndexFunc(report.Steps, func(r CheckResult) bool { return r.Step == StepPackages })
+			if i < 0 {
+				t.Fatalf("no packages step:\n%s", reportText(report))
+			}
+			r := report.Steps[i]
+			var lines []string
+			if r.Output != "" {
+				lines = strings.Split(r.Output, "\n")
+			}
+			if (r.Status == CheckPass) != (len(tc.want) == 0) || len(lines) != len(tc.want) {
+				t.Fatalf("%s %q, want %q", r.Status, r.Output, tc.want)
+			}
+			for i, want := range tc.want {
+				if !strings.Contains(lines[i], want) {
+					t.Errorf("line %q, want %q", lines[i], want)
+				}
+			}
+		})
+	}
+}
+
+// TestCheckerPackagesMemory proves that a version that passed is not asked again.
+func TestCheckerPackagesMemory(t *testing.T) {
+	c, f := newBunChecker(t)
+	m := mustManifest(t, bunCheckManifest)
+	m.Service = nil
+	if err := os.WriteFile(filepath.Join(f.dir, "times"), []byte(`{"1.0.0":"2020-01-01T00:00:00.000Z"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dir := writeBundle(t, withFile(bunFiles(), "bun.lock", `{"packages":{"ms":["ms@1.0.0","",{},"sha512-a=="]}}`))
+	for range 2 {
+		if report, err := c.Check(context.Background(), dir, shopName, m, CheckRun{}); err != nil {
+			t.Fatalf("%v\n%s", err, reportText(report))
+		}
+	}
+	if calls := f.calls(t, "pm"); len(calls) != 1 || !strings.HasPrefix(calls[0].args, "pm view ms time --json ") {
+		t.Fatalf("the calls of pm view: %+v", calls)
 	}
 }
 
