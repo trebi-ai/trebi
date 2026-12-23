@@ -14,12 +14,6 @@ import (
 	"github.com/trebi-ai/trebi/internal/waittest"
 )
 
-// testSpec is a spec in dir that runs script.
-func testSpec(dir, script string) Spec {
-	return Spec{Script: script, Dir: dir,
-		LogPath: filepath.Join(dir, "try.log"), OutPath: filepath.Join(dir, "try.out"), ResultPath: filepath.Join(dir, "try.result.json")}
-}
-
 func TestSpecRun(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -157,4 +151,10 @@ func gone(t *testing.T, pid string) {
 	waittest.Until(t, "the process group of the script is gone", func() bool {
 		return syscall.Kill(id, 0) == syscall.ESRCH
 	})
+}
+
+// testSpec is a spec in dir that runs script.
+func testSpec(dir, script string) Spec {
+	return Spec{Script: script, Dir: dir,
+		LogPath: filepath.Join(dir, "try.log"), OutPath: filepath.Join(dir, "try.out"), ResultPath: filepath.Join(dir, "try.result.json")}
 }

@@ -126,6 +126,8 @@ func TestStepsIssues(t *testing.T) {
 			"step can be skipped", "steps:\n  - {id: dump, run: echo, if: \"true\", outputs: {size: {type: integer}}}\n  - {id: upload, run: echo, if: steps.dump.size > 3}\n",
 			[]string{"steps.upload.if step_ref_maybe_empty/warning"},
 		},
+		{"status in if", "steps:\n  - {id: dump, run: echo, on_fail: continue}\n  - {id: upload, run: echo, if: 'steps.dump.status == \"ok\"'}\n", nil},
+		{"exit in if", "steps:\n  - {id: dump, run: echo}\n  - {id: upload, run: echo, if: steps.dump.exit == 0}\n", nil},
 		{"unknown key", step("    run: echo\n    colour: red\n"), []string{"steps.a.colour step_invalid/error"}},
 		{"bad value", step("    run: [a, b]\n"), []string{"steps.a.run step_invalid/error", "steps.a step_invalid/error"}},
 		{"inputs not a map", step("    run: echo\n    inputs: [a]\n"), []string{"steps.a.inputs step_invalid/error"}},

@@ -137,6 +137,13 @@ func (s Spec) Run(parent context.Context) (res Result) {
 		defer dcancel()
 		ctx = dctx
 	}
+	// The output files sit in the folder of their run. A first step makes it.
+	for _, p := range []string{s.OutPath, s.LogPath} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			res.SpawnError = err.Error()
+			return res
+		}
+	}
 	cmd, stdout, stderr, err := procgroup.Command{Script: s.Script, Dir: s.Dir, Env: os.Environ()}.Start(ctx)
 	if err != nil {
 		res.SpawnError = err.Error()

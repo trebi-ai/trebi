@@ -134,6 +134,14 @@ func (r *Reaper) livePanes(ctx context.Context) (map[string]struct{}, bool) {
 }
 
 func (r *Reaper) checkOne(ctx context.Context, run *Run, now time.Time, sessions map[string]struct{}, listOK bool) {
+	if run.Runtime == RuntimeSteps {
+		// The boot reconcile owns the run until its loop is back.
+		if r.svc.isRecovering(run.ID) {
+			return
+		}
+		r.checkSteps(ctx, run, now)
+		return
+	}
 	// The boot reconcile owns the run until it attaches or parks it.
 	if run.Runtime == "cli" && r.svc.isRecovering(run.ID) {
 		return
@@ -454,6 +462,23 @@ func (r *Reaper) finish(ctx context.Context, run *Run, status Status, end EndRea
 	delete(r.turns, run.ID)
 	r.mu.Unlock()
 	// Terminate records the finish ("run finished"); nothing to add here.
+}
+
+// checkSteps checks a step run. Its loop owns the steps, so only the run
+// limit applies: a run with no loop is gone, and a run past its max duration
+// ends. No idle or keep-alive rule applies.
+func (r *Reaper) checkSteps(ctx context.Context, run *Run, now time.Time) {
+	if !r.svc.StepRunActive(run.ID) {
+		// A sweep can race the launch window (row open, loop not yet started).
+		if now.Sub(run.turnStart()) < cliLaunchGrace {
+			return
+		}
+		r.finish(ctx, run, StatusFailed, EndSessionGone)
+		return
+	}
+	if run.Session.MaxDurationMS > 0 && now.Sub(run.turnStart()) >= time.Duration(run.Session.MaxDurationMS)*time.Millisecond {
+		r.finish(ctx, run, StatusTimedOut, EndMaxDuration)
+	}
 }
 
 // forgetLocked drops the per-turn state of a run. The caller holds r.mu.

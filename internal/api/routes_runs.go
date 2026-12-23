@@ -245,6 +245,12 @@ func (s *Server) createRun(w http.ResponseWriter, r *http.Request, body runCreat
 	}
 	kit := s.ws.OwnerKit(r.Context(), body.Workspace, body.Job)
 	harness, prompt, spec := s.runSpec(r.Context(), row, body.Harness, body.PromptOverride, kit)
+	// A step job keeps its runtime: a body runtime turns a prompt job into
+	// another prompt runtime only.
+	if body.Runtime == runs.RuntimeSteps && !spec.IsSteps() {
+		writeErr(w, http.StatusBadRequest, "validation", "this job has no steps")
+		return
+	}
 	rt := s.routeRun(r.Context(), body, harness, spec, kit)
 	harness = rt.Harness
 	if !s.fillRun(w, r, &body, spec) {
@@ -341,7 +347,10 @@ func (s *Server) createRun(w http.ResponseWriter, r *http.Request, body runCreat
 // queueLaunch puts a manual launch in the queue behind the live run of its
 // job and answers 202. The queue lane launches it when the live run ends.
 func (s *Server) queueLaunch(w http.ResponseWriter, r *http.Request, body runCreateRequest, lopts runs.LaunchOpts) {
-	lopts.Runtime = body.Runtime
+	// A step run keeps its runtime; the queue lane falls back to the job runtime.
+	if lopts.Runtime != runs.RuntimeSteps {
+		lopts.Runtime = body.Runtime
+	}
 	connector := dispatch.ConnectorManual
 	if lopts.Reason == runs.ReasonFollowUp {
 		connector = dispatch.ConnectorFollowUp
@@ -588,7 +597,8 @@ func launchOpts(body runCreateRequest, reason runs.RunReason, rt pauses.Route, p
 		lopts.Runtime = spec.Runtime
 		lopts.StateDecl = spec.State
 	}
-	if body.Runtime != "" {
+	// A step job keeps its runtime: the body runtime is for a prompt job.
+	if body.Runtime != "" && !spec.IsSteps() {
 		lopts.Runtime = body.Runtime
 	}
 	if harness == "fake" || os.Getenv("TREBI_FAKE_HARNESS") != "" {

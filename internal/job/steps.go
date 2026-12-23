@@ -442,6 +442,10 @@ func (l Steps) refIssues(i int, r valueRef, inputs Inputs) IssueList {
 		case ti >= i:
 			return one(CodeStepRef, SeverityError, fmt.Sprintf("reads a value from step %s, which is not before this step; a step reads only the steps before it", id))
 		}
+		// An if: expression also reads the status and the exit of a step.
+		if r.key == "if" && (field == "status" || field == "exit") {
+			return nil
+		}
 		if _, ok := Inputs(target.Outputs).Get(field); !ok {
 			return one(CodeStepOutputUnknown, SeverityError, fmt.Sprintf("a value from step %s that it does not give (%s)", id, field))
 		}

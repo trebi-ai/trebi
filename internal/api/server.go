@@ -250,6 +250,7 @@ func New(st *store.Store, opts Options) *Server {
 	pz := pauses.New(st)
 	r.SetPauseGate(pz)
 	r.SetKitSource(ws)
+	r.SetStepSource(ws)
 	q := dispatch.NewQueue(st)
 	sk := skills.New(st).WithOwners(ws).WithUsage(r)
 	r.WithSkills(sk).WithTemplates(ws)
