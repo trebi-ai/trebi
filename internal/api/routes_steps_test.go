@@ -850,6 +850,15 @@ func TestStepTestFromRun(t *testing.T) {
 	if fmt.Sprint(runsOf(list)) != "["+id+"]" {
 		t.Fatalf("the test runs of the job: %v", runsOf(list))
 	}
+	// A retry starts a real run from the rows of a run. A test is no run
+	// of the job.
+	if code, m, _ := a.call(t, "POST", "/v1/runs/"+id+"/retry", map[string]any{"from_step": "upload"}); code != http.StatusConflict ||
+		errCode(m) != "test_run" || !strings.Contains(errMsg(m), "This run is a test of step upload") {
+		t.Fatalf("a retry of a test: %d %v", code, m)
+	}
+	if _, list, _ := a.call(t, "GET", "/v1/runs?workspace="+a.wsID, nil); len(runsOf(list)) != 1 {
+		t.Fatalf("%d runs after the retry, want the past run only", len(runsOf(list)))
+	}
 }
 
 // TestStepTestFromRunOtherJob: a past run of another job, a run that is not

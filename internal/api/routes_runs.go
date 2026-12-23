@@ -1759,6 +1759,12 @@ func (s *Server) handleRunRetry(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, "step_run", "Retry the step from its workflow run.")
 		return
 	}
+	// A retry starts a real run from the rows of a run. A test is no run of
+	// the job.
+	if prev.Role == runs.RoleTest {
+		writeErr(w, http.StatusConflict, "test_run", "This run is a test of step "+prev.FromStep+". Test the step again, or run the job.")
+		return
+	}
 	if row, err := s.ws.JobByID(r.Context(), prev.JobID); err == nil {
 		if aerr := archivedLaunchErr(*row); aerr != nil {
 			writeLaunchErr(w, aerr)
