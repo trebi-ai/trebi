@@ -2,10 +2,12 @@ package cli
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -243,6 +245,128 @@ func TestJobCreateSteps(t *testing.T) {
 	} {
 		if _, err := runCLI(t, client, args...); err == nil || len(daemonCalls(calls)) != 0 {
 			t.Errorf("%v: err %v, calls %d; want an error and no call", args, err, len(daemonCalls(calls)))
+		}
+	}
+}
+
+// TestJobStepTestShow: --show prints what the step starts with and says
+// that nothing runs. The typed values take their JSON form, and --json
+// gives the reply as it came.
+func TestJobStepTestShow(t *testing.T) {
+	client, calls := stepServer(t, func(stepCall) (int, string) {
+		return ok(`{"show":true,"step":"upload","type":"command","command":"rclone copy '/tmp/dump.sql' remote:bucket","stdin":{"path":"/tmp/dump.sql","size":42},
+			"prompt":"","job":"","inputs":{"path":"/tmp/dump.sql","size":42},"env":["TREBI_SECRET_api-key"],"working_dir":"/w/agents/ops/nightly","if":"steps.dump.size > 0","if_result":true,"missing":[]}`)
+	})
+	out, err := runCLI(t, client, "job", "step", "test", "ops/nightly", "upload", "--show",
+		"--input", "path=/tmp/dump.sql", "--input", "steps.dump.size=42", "--input", "flag=true", "--input", "tags=[\"a\",\"b\"]", "-w", "ws1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"step upload (command)\n", "command rclone copy '/tmp/dump.sql' remote:bucket\n", `stdin {"path":"/tmp/dump.sql","size":42}` + "\n",
+		"env TREBI_SECRET_api-key\n", "working dir /w/agents/ops/nightly\n", "if steps.dump.size > 0 → true\n", "(--show: nothing runs)\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the output lacks %q:\n%s", want, out)
+		}
+	}
+	sent := daemonCalls(calls)[0]
+	// The daemon types each text. A JSON list or object keeps its form.
+	want := map[string]any{"path": "/tmp/dump.sql", "steps.dump.size": "42", "flag": "true", "tags": []any{"a", "b"}}
+	if sent.method != "POST" || sent.path != "/v1/jobs/ops%2Fnightly/steps/upload/test?workspace=ws1" || sent.body["show"] != true ||
+		!reflect.DeepEqual(sent.body["inputs"], roundTrip(t, want)) {
+		t.Fatalf("the call: %+v", sent)
+	}
+	// A value that is not there is a hint, and the condition has no result.
+	client, _ = stepServer(t, func(stepCall) (int, string) {
+		return ok(`{"show":true,"step":"upload","type":"command","command":"rclone copy","if":"steps.dump.size > 0","if_result":null,"missing":["steps.dump.size"]}`)
+	})
+	code := captureExit(t)
+	if out, err = runCLI(t, client, "job", "step", "test", "ops/nightly", "upload", "--show"); err != nil || *code != -1 ||
+		!strings.Contains(out, "if steps.dump.size > 0 → not known, a value is missing\n") ||
+		!strings.Contains(out, "Missing: steps.dump.size. Use --input, --from-run or --run-earlier.\n") || !strings.Contains(out, "command rclone copy\n") {
+		t.Fatalf("show with a missing value: exit %d %v\n%s", *code, err, out)
+	}
+	*calls = nil
+	if _, err = runCLI(t, client, "job", "step", "test", "ops/nightly", "upload", "--show", "--json"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestJobStepTestMissing: a test that lacks a value prints the list and
+// the hint, and exits with 1.
+func TestJobStepTestMissing(t *testing.T) {
+	client, calls := stepServer(t, func(stepCall) (int, string) {
+		return http.StatusBadRequest, `{"error":{"code":"validation","message":"step upload needs steps.dump.path, steps.dump.size; type them, pick a run, or run the earlier steps first","details":{"missing":["steps.dump.path","steps.dump.size"]}}}`
+	})
+	code := captureExit(t)
+	out, _ := runCLI(t, client, "job", "step", "test", "ops/nightly", "upload")
+	if *code != 1 || !strings.Contains(out, "Missing: steps.dump.path, steps.dump.size. Use --input, --from-run or --run-earlier.\n") {
+		t.Fatalf("exit %d out %q", *code, out)
+	}
+	// Both sources stop the command before the call. So does a missing step.
+	*calls = nil
+	if _, err := runCLI(t, client, "job", "step", "test", "ops/nightly", "upload", "--from-run", "01ABC", "--run-earlier"); err == nil || len(daemonCalls(calls)) != 0 {
+		t.Fatalf("both sources: err %v, calls %d; want an error and no call", err, len(daemonCalls(calls)))
+	}
+	*calls = nil
+	if _, err := runCLI(t, client, "job", "step", "test", "ops/nightly"); err == nil || len(daemonCalls(calls)) != 0 {
+		t.Fatalf("no step: err %v, calls %d", err, len(daemonCalls(calls)))
+	}
+	// The sources ride the body, and the start prints the run.
+	client, calls = stepServer(t, func(stepCall) (int, string) {
+		return ok(`{"run":{"id":"01TEST","status":"running","role":"test"},"step":"upload","show":false}`)
+	})
+	out, err := runCLI(t, client, "job", "step", "test", "ops/nightly", "upload", "--from-run", "01ABC")
+	if err != nil || out != "Started test 01TEST of step upload.\n" {
+		t.Fatalf("the start: %v %q", err, out)
+	}
+	if sent := daemonCalls(calls)[0]; !reflect.DeepEqual(sent.body, map[string]any{"from_run": "01ABC"}) {
+		t.Fatalf("the call: %+v", sent)
+	}
+	*calls = nil
+	out, err = runCLI(t, client, "job", "step", "test", "ops/nightly", "upload", "--run-earlier", "--json")
+	if err != nil || !strings.Contains(out, `"show": false`) || daemonCalls(calls)[0].body["run_earlier"] != true {
+		t.Fatalf("json: %v %s %v", err, out, daemonCalls(calls))
+	}
+}
+
+// TestJobStepTestFollow: --follow prints the step lines of the test until
+// it ends, then the end of the run. The exit code is that of the run.
+func TestJobStepTestFollow(t *testing.T) {
+	const id = "01MAHCPJDKXGMMCQBG9A5C7ZD6"
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/steps/upload/test"):
+			_, _ = fmt.Fprintf(w, `{"run":{"id":%q,"job":"ops/nightly","status":"running","runtime":"steps","role":"test"},"step":"upload","show":false}`, id)
+		case r.URL.Path == "/v1/stream":
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = fmt.Fprintf(w, "data: {\"seq\":1,\"topic\":\"run.updated\",\"entity\":\"run\",\"id\":%q,\"attrs\":{\"status\":\"complete\",\"end_reason\":\"result\"}}\n\n", id)
+		case strings.HasSuffix(r.URL.Path, "/steps"):
+			_, _ = fmt.Fprintf(w, `{"run_id":%q,"runtime":"steps","help":null,"steps":[{"step":"upload","index":1,"type":"command","status":"ok","duration_ms":300,"max_tries":1,"tries":[{"try":1,"status":"ok"}]}]}`, id)
+		case strings.HasSuffix(r.URL.Path, id):
+			status := "running"
+			if r.URL.Query().Get("wait_ms") != "" {
+				status = "complete"
+			}
+			_, _ = fmt.Fprintf(w, `{"id":%q,"job":"ops/nightly","status":%q,"runtime":"steps"}`, id, status)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	client := &APIClient{base: srv.URL, httpClient: srv.Client()}
+	code := captureExit(t)
+	out, err := runCLI(t, client, "job", "step", "test", "ops/nightly", "upload", "--follow")
+	if err != nil || *code != -1 {
+		t.Fatalf("follow: exit %d err %v\n%s", *code, err, out)
+	}
+	for _, want := range []string{"Started test " + id + " of step upload.\n", "✓ 1 upload 300ms\n", "run " + id + " status=complete\n"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the output lacks %q:\n%s", want, out)
 		}
 	}
 }
