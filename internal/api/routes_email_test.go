@@ -34,6 +34,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/storetest"
+	"github.com/trebi-ai/trebi/internal/tools"
 )
 
 // emailWorkerFake serves the trebi-mail contract endpoints the routes need:
@@ -1238,9 +1239,57 @@ func TestEmailSendReportRecipients(t *testing.T) {
 	}
 }
 
+// TestRunReachEmail proves a run cannot send or render the artifact of another owner.
+func TestRunReachEmail(t *testing.T) {
+	e := startEmailAPI(t)
+	wsPath := filepath.Join(t.TempDir(), "ws")
+	writeTestFile(t, filepath.Join(wsPath, "TREBI.md"), "---\nharness: fake\n---\n\nAssistant.\n")
+	writeJobFile(t, wsPath, "research/digest")
+	writeAgentFile(t, wsPath, "sales")
+	wsID := addWorkspace(t, e.base, wsPath, "reach")
+	to := []string{"ops@example.com"}
+	putReport(t, e, wsID, "mine", to, true, "agent:research")
+	putReport(t, e, wsID, "theirs", to, true, "agent:sales")
+	putReport(t, e, wsID, "house", to, true)
+	token := "job-token-00000000000000000000000000"
+	insertRunCaller(t, e.st, wsID, "research/digest", "job", token)
+	for name, own := range map[string]bool{"mine": true, "theirs": false, "house": false} {
+		for _, call := range []struct {
+			path string
+			body map[string]any
+		}{
+			{"/v1/email/send", map[string]any{"workspace": wsID, "artifact": map[string]any{"ref": name}}},
+			{"/v1/artifacts/" + name + "/versions/latest/render", map[string]any{"format": "md"}},
+		} {
+			code, m := doScoped(t, http.MethodPost, e.base+call.path, token, call.body)
+			if own && code != http.StatusOK || !own && code != http.StatusNotFound {
+				t.Errorf("%s: %s: %d %v", name, call.path, code, m)
+			}
+		}
+	}
+	if e.fw.sends != 1 {
+		t.Errorf("sends %d, want 1", e.fw.sends)
+	}
+}
+
+// TestRunTrebiMCP proves a run gets the Trebi MCP server with its own token.
+func TestRunTrebiMCP(t *testing.T) {
+	st := newRequestStack(t)
+	_, token := st.launch(t)
+	defer st.endTurn(t)
+	reqs := st.drv.all()
+	if len(reqs) != 1 {
+		t.Fatalf("start requests %d", len(reqs))
+	}
+	servers := reqs[0].MCPServers
+	if len(servers) != 1 || servers[0].Name != "trebi" || servers[0].URL != st.base+"/mcp" || servers[0].Headers[tools.HeaderRunToken] != token {
+		t.Fatalf("servers %+v", servers)
+	}
+}
+
 // putReport saves a report with one card. to is its report.to; no data
 // leaves the placeholder.
-func putReport(t *testing.T, e *emailAPIServer, wsID, name string, to []string, data bool) {
+func putReport(t *testing.T, e *emailAPIServer, wsID, name string, to []string, data bool, owner ...string) {
 	t.Helper()
 	spec, _ := json.Marshal(map[string]any{"type": "doc", "report": map[string]any{"subject": "Cars in {{.city}}", "to": to}})
 	file := func(p, content string) map[string]any { return map[string]any{"path": p, "content": content} }
@@ -1252,7 +1301,7 @@ func putReport(t *testing.T, e *emailAPIServer, wsID, name string, to []string, 
 	if data {
 		files = append(files, file("data.json", `{"city":"Lapa","model":"Uno"}`))
 	}
-	if code, m := e.do(t, http.MethodPost, "/v1/artifacts", map[string]any{"workspace": wsID, "name": name, "files": files}); code != 201 {
+	if code, m := e.do(t, http.MethodPost, "/v1/artifacts", map[string]any{"workspace": wsID, "name": name, "files": files, "owner": strings.Join(owner, "")}); code != 201 {
 		t.Fatalf("put %s: %d %v", name, code, m)
 	}
 }

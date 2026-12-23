@@ -225,6 +225,7 @@ type Service struct {
 	memRes     MemoryResolver
 	templates  TemplateResolver
 	briefer    StateBriefer
+	trebiMCP   func(token, harness string) []agentwire.MCPServer
 	budgetGate BudgetGate
 	pauseGate  PauseGate
 	limitHook  LimitHook
@@ -399,6 +400,9 @@ type StateBriefer interface {
 
 // SetStateBriefer wires the state block of job prompts.
 func (s *Service) SetStateBriefer(b StateBriefer) { s.briefer = b }
+
+// SetTrebiMCP wires the builder of the trebi MCP server of a run.
+func (s *Service) SetTrebiMCP(f func(token, harness string) []agentwire.MCPServer) { s.trebiMCP = f }
 
 // SetMemoryResolver wires the gate-time memory seam. Both daemon and api hold
 // the workspaces service at their runs.New call sites.

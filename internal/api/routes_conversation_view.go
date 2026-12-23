@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -129,6 +130,27 @@ func (s *Server) viewAgent(w http.ResponseWriter, r *http.Request, c *conversati
 	return false
 }
 
+// checkItem is artifacts.ErrNotFound when the run of the caller cannot use the
+// artifact or the app that a window shows or opens. An unknown id is not found.
+func (s *Server) checkItem(ctx context.Context, id string) error {
+	actor, ok := tools.ActorFrom(ctx)
+	if !ok {
+		return nil
+	}
+	if _, reach, err := s.runReach(ctx, &actor); err != nil || reach == nil {
+		return err
+	}
+	a, err := s.artifacts.Get(ctx, id)
+	if err != nil {
+		return err
+	}
+	uses, err := s.usesApp(ctx, &actor, a)
+	if err == nil && !uses {
+		err = artifacts.ErrNotFound
+	}
+	return err
+}
+
 // boundWindow gives the page key that the agent of the chat of the path can
 // move now, or "": the newest user message names it. It answers the error and
 // reports false.
@@ -182,10 +204,11 @@ func (s *Server) handleViewStream(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleViewAttach(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		ViewID  string            `json:"view_id"`
-		View    string            `json:"view"`
-		Title   string            `json:"title"`
-		Actions []core.PageAction `json:"actions"`
+		ViewID     string            `json:"view_id"`
+		View       string            `json:"view"`
+		Title      string            `json:"title"`
+		Actions    []core.PageAction `json:"actions"`
+		ArtifactID string            `json:"artifact_id"` // the artifact or app that the window shows
 	}
 	if !decodeBody(w, r, &body) {
 		return
@@ -194,7 +217,7 @@ func (s *Server) handleViewAttach(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	id, err := s.screens.pages.Attach(key, apps.PageAttach{View: body.View, Title: body.Title, Actions: body.Actions})
+	id, err := s.screens.pages.Attach(key, apps.PageAttach{View: body.View, Title: body.Title, Actions: body.Actions, ArtifactID: body.ArtifactID})
 	if err != nil {
 		writeViewErr(w, err)
 		return
@@ -232,6 +255,15 @@ func (s *Server) handleViewGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a, open := s.screens.pages.Open(key)
+	if a.ArtifactID != "" {
+		switch err := s.checkItem(r.Context(), a.ArtifactID); {
+		case errors.Is(err, artifacts.ErrNotFound):
+			a, open = apps.PageAttach{}, false
+		case err != nil:
+			writeArtifactErr(w, err)
+			return
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"open": open, "view": a.View, "title": a.Title, "actions": append([]core.PageAction{}, a.Actions...),
 	})
@@ -248,6 +280,24 @@ func (s *Server) handleViewAct(w http.ResponseWriter, r *http.Request) {
 	key, ok := s.boundWindow(w, r)
 	if !ok {
 		return
+	}
+	// A run does no action on an item that it cannot use, and opens none.
+	var items []string
+	if a, _ := s.screens.pages.Open(key); a.ArtifactID != "" {
+		items = append(items, a.ArtifactID)
+	}
+	if body.Name == "open_item" {
+		var in struct {
+			ArtifactID string `json:"artifact_id"`
+		}
+		_ = json.Unmarshal(body.Input, &in) // a bad input has no id, which a run cannot open
+		items = append(items, in.ArtifactID)
+	}
+	for _, id := range items {
+		if err := s.checkItem(r.Context(), id); err != nil {
+			writeArtifactErr(w, err)
+			return
+		}
 	}
 	_, out, err := s.screens.pages.Call(r.Context(), key, body.Name, body.Input)
 	if err != nil {

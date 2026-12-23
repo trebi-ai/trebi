@@ -19,7 +19,7 @@ import (
 // PageAttach is the page that runs page actions.
 type PageAttach struct {
 	AttachID, Viewer, View, Title string
-	// ArtifactID and ThreadID are those of an app chat.
+	// ArtifactID and ThreadID are those of an app chat. A window of an agent chat sets ArtifactID to the item that it shows.
 	ArtifactID, ThreadID string
 	Actions              []core.PageAction
 	At                   time.Time
