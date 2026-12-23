@@ -42,6 +42,7 @@ func runsCommand() *cli.Command {
 					&cli.StringFlag{Name: "search", Usage: "text match on prompt preview, job, or id"},
 					&cli.StringFlag{Name: "since", Usage: "RFC3339 time or a duration such as 24h"},
 					&cli.StringFlag{Name: "until", Usage: "RFC3339 time or a duration such as 1h"},
+					&cli.StringFlag{Name: "parent", Usage: "child runs of this run id, oldest first"},
 					&cli.StringFlag{Name: "cursor", Usage: "pagination cursor (run id)"},
 					&cli.IntFlag{Name: "limit", Aliases: []string{"l"}, Value: 20, Usage: "max rows"},
 					&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
@@ -295,7 +296,20 @@ func runRunsShow(_ context.Context, c *cli.Command) error {
 	if err := client.GetJSON(request.BuildRunGetPath(c.Args().Get(0), 0), &body); err != nil {
 		return err
 	}
+	// The lines go to the error stream: the output is JSON.
+	runPlace(errWriter(c), body)
 	return encodeJSON(c, body)
+}
+
+// runPlace says where a run stands in a workflow: a child names its step and
+// its parent run, and a steps run shows the cost of its Prompt steps.
+func runPlace(w io.Writer, run map[string]any) {
+	if step, parent := mapStr(run, "parent_step_id"), mapStr(run, "parent_run_id"); step != "" && parent != "" {
+		fmt.Fprintf(w, "step: %s of run %s\n", step, parent)
+	}
+	if mapStr(run, "runtime") == runs.RuntimeSteps {
+		fmt.Fprintf(w, "prompt steps cost: $%.4f\n", run["step_cost_usd"])
+	}
 }
 
 // Exit codes of runs wait, runs watch, and job run --wait / --follow.
@@ -1102,7 +1116,7 @@ func runRunsList(_ context.Context, c *cli.Command) error {
 		Status: c.String("status"), Job: c.String("job"), Owner: c.String("owner"), Workspace: ws, Kind: kind,
 		Cursor: c.String("cursor"), Harness: c.String("harness"), Model: c.String("model"),
 		EndReason: c.String("end-reason"), Reason: trigger, Q: c.String("search"),
-		Since: c.String("since"), Until: c.String("until"), Limit: c.Int("limit"),
+		Since: c.String("since"), Until: c.String("until"), Parent: c.String("parent"), Limit: c.Int("limit"),
 	}
 	// Fetch a wider page when conversation filter needs post-filter.
 	conv := c.String("conversation")

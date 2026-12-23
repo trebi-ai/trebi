@@ -44,6 +44,41 @@ func TestRunsShowAcceptsJSON(t *testing.T) {
 	}
 }
 
+// TestRunsChildPlace: runs show says where a child run stands and what the
+// Prompt steps of a steps run cost. runs list --parent lists the children.
+func TestRunsChildPlace(t *testing.T) {
+	var query string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1/runs/01CHILD":
+			_, _ = w.Write([]byte(`{"id":"01CHILD","status":"complete","role":"step","parent_run_id":"01PARENT","parent_step_id":"triage"}`))
+		case "/v1/runs/01PARENT":
+			_, _ = w.Write([]byte(`{"id":"01PARENT","status":"complete","runtime":"steps","step_cost_usd":0.125}`))
+		case "/v1/runs":
+			query = r.URL.Query().Get("parent")
+			_, _ = w.Write([]byte(`{"runs":[{"id":"01CHILD","job":"ops/triage","status":"complete"}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	client := &APIClient{base: srv.URL, httpClient: srv.Client()}
+	for _, tc := range []struct{ id, want string }{
+		{"01CHILD", "step: triage of run 01PARENT\n"},
+		{"01PARENT", "prompt steps cost: $0.1250\n"},
+	} {
+		out, err := runCLI(t, client, "runs", "show", tc.id)
+		if err != nil || !strings.HasPrefix(out, tc.want) || !strings.Contains(out, `"id": "`+tc.id+`"`) {
+			t.Fatalf("runs show %s = %q, %v; want %q then the JSON", tc.id, out, err, tc.want)
+		}
+	}
+	out, err := runCLI(t, client, "runs", "list", "--parent", "01PARENT")
+	if err != nil || query != "01PARENT" || !strings.Contains(out, "01CHILD") {
+		t.Fatalf("runs list --parent: query %q out %q err %v", query, out, err)
+	}
+}
+
 func TestJobValidateJSON(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "POST" || !strings.HasSuffix(r.URL.Path, "/validate") {

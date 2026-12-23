@@ -83,9 +83,9 @@ func (r *Reaper) Stop() {
 	}
 }
 
-// Sweep checks all running runs once.
+// Sweep checks all running runs once, the child runs of steps included.
 func (r *Reaper) Sweep(ctx context.Context) {
-	list, err := r.svc.List(ctx, ListOpts{Status: string(StatusRunning), Limit: reaperSweepLimit})
+	list, err := r.svc.List(ctx, ListOpts{Status: string(StatusRunning), Limit: reaperSweepLimit, Roles: sweepRoles()})
 	if err != nil {
 		r.log.Warn("reaper list", "error", err)
 		return

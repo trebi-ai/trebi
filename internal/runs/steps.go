@@ -177,10 +177,13 @@ type stepRun struct {
 	tools  ToolView
 	folder map[string]string // the .env values of the launch; memory only
 	// resume and resumeSess name the try that a restart found in progress.
+	// resumeSess is nil for the child of a Prompt step.
 	resume     *RunStep
 	resumeSess *visor.Session
 	cancel     context.CancelFunc
 	done       chan struct{}
+	// childDone gets a signal when the child run of a Prompt step ends.
+	childDone chan struct{}
 
 	mu  sync.Mutex
 	cur *visor.Session
@@ -398,7 +401,7 @@ func stepEndedEvent(run *Run, row RunStep) store.BusEvent {
 
 // newStepRun builds the loop of one step run.
 func newStepRun(s *Service, run *Run, plan StepRunPlan, token string, tools ToolView, folder map[string]string) *stepRun {
-	return &stepRun{svc: s, run: run, plan: plan, token: token, tools: tools, folder: folder, done: make(chan struct{})}
+	return &stepRun{svc: s, run: run, plan: plan, token: token, tools: tools, folder: folder, done: make(chan struct{}), childDone: make(chan struct{}, 1)}
 }
 
 // launchSteps opens a step run and starts its loop. It returns the run and no
@@ -541,6 +544,10 @@ func (s *Service) recoverStepRun(ctx context.Context, run *Run) error {
 		if row.Status != StepRunning {
 			continue
 		}
+		if st, _, _ := plan.Steps.Get(row.StepID); st.Type() == job.StepPrompt {
+			r.recoverChild(ctx, st, row)
+			continue
+		}
 		if vs, ok := s.followTry(ctx, row); ok {
 			r.resume, r.resumeSess = &row, vs
 			continue
@@ -650,9 +657,15 @@ func (r *stepRun) loop(ctx context.Context) {
 	defer close(r.done)
 	defer r.svc.unregisterStepRun(r.run.ID, r)
 	if r.resume != nil {
-		r.setCurrent(r.resumeSess)
-		if r.watchTry(ctx, r.stepOf(*r.resume), *r.resume, r.resumeSess, r.paths(r.resume.StepID, r.resume.Try)) {
-			return
+		if st := r.stepOf(*r.resume); st.Type() == job.StepPrompt {
+			if r.followChild(ctx, st, *r.resume) {
+				return
+			}
+		} else {
+			r.setCurrent(r.resumeSess)
+			if r.watchTry(ctx, r.stepOf(*r.resume), *r.resume, r.resumeSess, r.paths(r.resume.StepID, r.resume.Try)) {
+				return
+			}
 		}
 	}
 	for {
@@ -740,22 +753,12 @@ func (r *stepRun) failRun(ctx context.Context, err error) {
 // scope builds the values that an if: expression of the plan reads. The date
 // is in the local time of this machine.
 func (r *stepRun) scope(rows []RunStep) stepScope {
-	sc := stepScope{Inputs: map[string]any{}, Steps: map[string]map[string]any{}, Status: map[string]StepStatus{}, Now: time.Now(),
-		Run: map[string]string{"id": r.run.ID, "date": r.run.StartedAt.Local().Format(time.DateOnly), "job": r.run.JobName}}
-	for k, v := range r.run.Inputs {
-		sc.Inputs[k] = v
+	v := StepScope(r.run, rows)
+	sc := stepScope{Inputs: map[string]any{}, Steps: v.Steps, Status: map[string]StepStatus{}, Now: time.Now(), Run: v.Run}
+	for k, val := range r.run.Inputs {
+		sc.Inputs[k] = val
 	}
 	for _, row := range rows {
-		st := sc.Steps[row.StepID]
-		if st == nil {
-			st = map[string]any{}
-			sc.Steps[row.StepID] = st
-		}
-		maps.Copy(st, row.Outputs)
-		st["status"] = string(originStatus(row))
-		if row.ExitCode != nil {
-			st["exit"] = *row.ExitCode
-		}
 		sc.Status[row.StepID] = row.Status
 	}
 	sc.Failing = stepFailing(r.plan, rows)
@@ -901,7 +904,10 @@ func (r *stepRun) skipStep(ctx context.Context, m stepMove) bool {
 func (r *stepRun) runTry(ctx context.Context, st job.Step, idx, try int, sc stepScope) bool {
 	now := time.Now().UTC()
 	row := RunStep{RunID: r.run.ID, StepID: st.ID, Try: try, Index: idx, Type: st.Type(), Status: StepRunning, StartedAt: now}
-	if st.Type() == job.StepPrompt || st.Type() == job.StepJob {
+	if st.Type() == job.StepPrompt {
+		return r.runPromptTry(ctx, st, idx, try, sc)
+	}
+	if st.Type() == job.StepJob {
 		return r.spawnFail(ctx, row, stepNewerText, false)
 	}
 	spec, start, err := r.trySpec(ctx, st, try, now, sc)
@@ -1191,7 +1197,8 @@ func stepEndText(end StepEnd) string {
 }
 
 // retryAt gives the time of the next try of a failed row when the retry rule
-// allows it.
+// allows it. A command step tries again after an exit or a timeout; a Prompt
+// step after its child failed or the time limit of the step ended.
 func retryAt(st job.Step, row RunStep, res stepexec.Result, forced StepEnd, now time.Time) (time.Time, bool) {
 	if row.Try >= st.Retry.Tries() {
 		return time.Time{}, false
@@ -1202,13 +1209,18 @@ func retryAt(st job.Step, row RunStep, res stepexec.Result, forced StepEnd, now 
 	case StepEndKill:
 		return time.Time{}, false
 	}
-	if row.Status == StepFailed && (row.EndReason == StepEndExit || row.EndReason == StepEndTimeout) && st.Retry.Retries(res.Exit, res.TimedOut) {
+	again := row.EndReason == StepEndExit || row.EndReason == StepEndTimeout
+	if st.Type() == job.StepPrompt {
+		again = row.EndReason == StepEndChild || row.EndReason == StepEndTimeout
+	}
+	if row.Status == StepFailed && again && st.Retry.Retries(res.Exit, res.TimedOut) {
 		return now.Add(st.Retry.Wait(row.Try)), true
 	}
 	return time.Time{}, false
 }
 
 // killLeft ends each row of the run that still runs, after the loop stopped.
+// The child run of a Prompt step goes before its row.
 func (r *stepRun) killLeft(ctx context.Context) {
 	rows, err := r.svc.RunSteps(ctx, r.run.ID)
 	if err != nil {
@@ -1217,6 +1229,10 @@ func (r *stepRun) killLeft(ctx context.Context) {
 	for _, row := range rows {
 		if row.Status != StepRunning {
 			continue
+		}
+		// The child run of a Prompt step goes before its row.
+		if row.ChildRunID != "" {
+			r.killChild(ctx, row.ChildRunID)
 		}
 		res, _, _ := stepexec.ReadResult(stepTryPath(row.RunID, row.StepID, row.Try, stepResultSuffix))
 		r.endRow(ctx, r.stepOf(row), row, res, StepEndKill)

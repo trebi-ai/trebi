@@ -159,6 +159,7 @@ func (s *Server) handleRunsList(w http.ResponseWriter, r *http.Request) {
 		Q:            q.Get("q"),
 		Since:        since,
 		Until:        until,
+		ParentRunID:  q.Get("parent"),
 		Limit:        limit,
 		Cursor:       cursor,
 	})
@@ -1675,6 +1676,10 @@ func (s *Server) handleRunRetry(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, "conflict", "run finished successfully; replay it for a fresh run")
 		return
 	}
+	if prev.Role == runs.RoleStep {
+		writeErr(w, http.StatusConflict, "step_run", "Retry the step from its workflow run.")
+		return
+	}
 	if row, err := s.ws.JobByID(r.Context(), prev.JobID); err == nil {
 		if aerr := archivedLaunchErr(*row); aerr != nil {
 			writeLaunchErr(w, aerr)
@@ -1847,7 +1852,16 @@ func (s *Server) handleRunMark(w http.ResponseWriter, r *http.Request) {
 	if body.Clear {
 		status = ""
 	}
-	run, err := s.runs.Mark(r.Context(), runs.MarkOpts{
+	run, err := s.runs.Get(r.Context(), r.PathValue("id"))
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	if run != nil && run.Role == runs.RoleStep {
+		writeErr(w, http.StatusConflict, "step_run", "This run is the prompt step "+run.ParentStepID+" of run "+run.ParentRunID+": its result is the result of the step.")
+		return
+	}
+	run, err = s.runs.Mark(r.Context(), runs.MarkOpts{
 		ID: r.PathValue("id"), Status: status, Note: body.Note, Clear: body.Clear,
 	})
 	switch {

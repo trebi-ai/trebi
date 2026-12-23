@@ -1,0 +1,160 @@
+package job
+
+import (
+	"cmp"
+	"errors"
+	"fmt"
+	"strings"
+)
+
+// PromptValues are the values that the {{ }} parts of the prompt of a
+// Prompt step read: the inputs of the step, the values of the workflow, and
+// the two folders that a built-in name gives.
+type PromptValues struct {
+	StepInputs           map[string]any
+	Values               CommandValues
+	JobDir, WorkspaceDir string
+}
+
+// promptBuiltins are the names that the prompt of a step reads with no scope.
+var promptBuiltins = map[string]bool{"job_dir": true, "workspace_dir": true} //nolint:gochecknoglobals // static set
+
+// promptReserved are the names that an input of a Prompt step cannot have:
+// the built-ins and the scopes.
+var promptReserved = map[string]bool{ //nolint:gochecknoglobals // static set
+	"job_dir": true, "workspace_dir": true, "steps": true, "inputs": true, "run": true, "secrets": true,
+}
+
+// PromptRefs lists each {{ }} part of the prompt of a Prompt step. A prompt
+// is not a command: a quote is text, and a bare name is an input of the
+// step. The issues have no path: the caller sets it.
+func PromptRefs(text string) ([]CommandRef, []Issue) {
+	s := commandScan{text: text}
+	for ; s.i < len(s.text); s.i++ {
+		if strings.HasPrefix(s.text[s.i:], "{{") {
+			s.template()
+		}
+	}
+	var issues []Issue
+	// The scanner faults each scope that a command cannot read. A prompt
+	// reads other scopes, so the issue of a scope starts here.
+	for _, is := range s.issues {
+		if is.Code != CodeStepRef {
+			issues = append(issues, is)
+		}
+	}
+	for _, ref := range s.refs {
+		switch {
+		case ref.Path == "":
+		case ref.Scope == "secrets":
+			issues = append(issues, Issue{Code: CodeStepRef, Severity: SeverityError, Message: "a prompt cannot read a secret"})
+		case ref.Scope != "inputs" && ref.Scope != "steps" && ref.Scope != "run":
+			issues = append(issues, Issue{Code: CodeStepRef, Severity: SeverityError,
+				Message: fmt.Sprintf("{{ %s.%s }} is not a value that a prompt can read; use an input of the step, steps.<id>.<field>, inputs.<name>, or run.<key>", ref.Scope, ref.Path)})
+		}
+	}
+	return s.refs, issues
+}
+
+// RenderPrompt replaces each {{ }} part of the prompt of a Prompt step with
+// its value as plain text: an input of the step by its name, steps.<id>.<field>,
+// inputs.<name>, run.<key>, and the folders job_dir and workspace_dir. A
+// name that no value gives stays as it is. A value that an earlier step did
+// not give is ErrCommandRef. A prompt cannot read a secret.
+func RenderPrompt(text string, v PromptValues) (string, error) {
+	refs, issues := PromptRefs(text)
+	for _, is := range issues {
+		if is.Code == CodeStepRef {
+			return "", errors.New(is.Message)
+		}
+	}
+	var b strings.Builder
+	last := 0
+	for _, ref := range refs {
+		part, err := v.part(ref)
+		if err != nil {
+			return "", err
+		}
+		if part == nil {
+			continue // a name that no value gives stays as it is
+		}
+		b.WriteString(text[last:ref.Start])
+		b.WriteString(*part)
+		last = ref.End
+	}
+	b.WriteString(text[last:])
+	return b.String(), nil
+}
+
+// part is the text that takes the place of one reference of a prompt. A
+// bare name is an input of the step, a built-in, or an input of the job.
+func (v PromptValues) part(ref CommandRef) (*string, error) {
+	if ref.Path != "" {
+		s, err := v.Values.text(ref.Scope, ref.Path)
+		return &s, err
+	}
+	if val, ok := v.StepInputs[ref.Scope]; ok {
+		s := RenderValue(val)
+		return &s, nil
+	}
+	switch ref.Scope {
+	case "job_dir":
+		return &v.JobDir, nil
+	case "workspace_dir":
+		return &v.WorkspaceDir, nil
+	}
+	if s, ok := v.Values.Inputs[ref.Scope]; ok {
+		return &s, nil
+	}
+	return nil, nil
+}
+
+// promptIssues checks the inline prompt of a Prompt step: the parts that a
+// prompt cannot read, the names that no value gives, the names of its inputs
+// that a prompt uses, and on_exit, which a command step alone can use.
+func (s Step) promptIssues(i int, inputs Inputs) IssueList {
+	if s.Type() != StepPrompt {
+		return nil
+	}
+	at, label := stepPos(i, s.ID)
+	var out IssueList
+	add := func(key, code, sev, msg string) {
+		out = append(out, stepIssue(at, label, key, code, sev, msg))
+	}
+	refs, issues := PromptRefs(s.Prompt)
+	for _, is := range issues {
+		add("prompt", is.Code, is.Severity, is.Message)
+	}
+	declared := map[string]bool{}
+	for _, in := range s.Inputs {
+		declared[in.Name] = true
+		if promptReserved[in.Name] {
+			add("inputs."+in.Name, CodeStepInvalid, SeverityError, in.Name+" is a name that Trebi uses in a prompt; use another name for this input")
+		}
+	}
+	for _, ref := range refs {
+		if ref.Path != "" || declared[ref.Scope] || promptBuiltins[ref.Scope] {
+			continue
+		}
+		if _, ok := inputs.Get(ref.Scope); !ok {
+			add("prompt", CodeStepRef, SeverityWarning, fmt.Sprintf("the prompt uses %s, which no input gives", ref.Scope))
+		}
+	}
+	if len(s.Retry.OnExit) > 0 {
+		add("retry.on_exit", CodeStepInvalid, SeverityError, "on_exit applies only to command steps")
+	}
+	return out
+}
+
+// StepChoice is the harness, model, and effort of a Prompt step: the values
+// of the step in the place of the job values, then the order of Choice.
+func (j *Job) StepChoice(kit *KitYAML, st Step) HarnessChoice {
+	if j == nil {
+		return HarnessChoice{}
+	}
+	s := *j
+	s.Runtime = ""
+	s.Harness, s.Effort, s.Backup = st.Harness.Name, st.Harness.Effort, st.Harness.Backup
+	s.Model = cmp.Or(st.Model, st.Harness.Model)
+	return s.Choice(kit)
+}

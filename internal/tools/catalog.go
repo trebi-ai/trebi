@@ -1218,12 +1218,12 @@ func memoryActions(o memoryOwner) map[string]Action {
 func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, one literal per action
 	return Catalog{
 		"run": {
-			"list": act("GET /v1/runs", Input{}, func(in Input) (request.HTTPRequest, error) {
+			"list": act("GET /v1/runs", Input{"parent": "01ABC"}, func(in Input) (request.HTTPRequest, error) {
 				v, err := in.strs("status", "job", "workspace", "kind", "cursor", "harness", "model", "owner")
 				if err != nil {
 					return request.HTTPRequest{}, err
 				}
-				f, err := in.strs("conversation", "end_reason", "reason", "q", "since", "until")
+				f, err := in.strs("conversation", "end_reason", "reason", "q", "since", "until", "parent")
 				if err != nil {
 					return request.HTTPRequest{}, err
 				}
@@ -1234,7 +1234,7 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				return mcpGet(request.RunsQuery{
 					Status: v[0], Job: v[1], Workspace: v[2], Kind: v[3], Cursor: v[4],
 					Harness: v[5], Model: v[6], Owner: v[7], Conversation: f[0], EndReason: f[1],
-					Reason: f[2], Q: f[3], Since: f[4], Until: f[5], Limit: limit,
+					Reason: f[2], Q: f[3], Since: f[4], Until: f[5], Parent: f[6], Limit: limit,
 				}.Path()), nil
 			}),
 			"create": act("POST /v1/runs", Input{"job": "nightly-sync", "event": "01ABC", "route_id": "rt_0123456789"}, func(in Input) (request.HTTPRequest, error) {

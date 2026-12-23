@@ -281,6 +281,7 @@ func New(st *store.Store, opts Options) *Server {
 	cl := cloudlink.New(st)
 	fu := followups.New(st, followups.WithDefaultTimeZone(followUpTimeZone))
 	l := launch.NewLauncher(ws, r).WithFollowUps(fu)
+	r.SetStepChildren(l)
 	stateStore := state.NewStore(st.DB(), stateLimits(), r, nil).WithJournal(jr)
 	jr.WithRecords(stateStore)
 	r.SetStateBriefer(stateStore)

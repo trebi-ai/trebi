@@ -169,18 +169,22 @@ ORDER BY started_at, id`, keep)
 	return pruned, nil
 }
 
+// pruneCols is the select list of a prune query, before its last columns.
+const pruneCols = `id, job_id, COALESCE(session_id,''), COALESCE(harness,''), COALESCE(visor_session_id,''),
+	COALESCE(pane_session,''), COALESCE(conversation_key,''), started_at, COALESCE(ended_at,'')`
+
 // pruneCandidates lists the runs that are not pruned and are past the keep
 // count of their job. A run in its resumable window waits for a later pass.
 // A run that a when: gate or a check step skipped does not count: keep_runs
-// keeps the real runs of the job.
+// keeps the real runs of the job. The child runs of a Prompt step do not
+// count either: each goes with its parent.
 func (s *Service) pruneCandidates(ctx context.Context, r Retention, least int, now time.Time) ([]pruneRow, error) {
 	q, err := s.st.DB().QueryContext(ctx, `
-SELECT id, job_id, COALESCE(session_id,''), COALESCE(harness,''), COALESCE(visor_session_id,''),
-	COALESCE(pane_session,''), COALESCE(conversation_key,''), started_at, COALESCE(ended_at,''), resumable_ms, n
+SELECT `+pruneCols+`, resumable_ms, n
 FROM (SELECT runs.*, ROW_NUMBER() OVER (PARTITION BY job_id ORDER BY started_at DESC, id DESC) AS n
-	FROM runs WHERE status IN (`+finishedStatuses+`) AND NOT `+store.SkippedRunSQL("status", "end_reason")+`) ranked
+	FROM runs WHERE status IN (`+finishedStatuses+`) AND COALESCE(role,'') <> ? AND NOT `+store.SkippedRunSQL("status", "end_reason")+`) ranked
 WHERE pruned_at IS NULL AND n > ?
-ORDER BY started_at, id`, least)
+ORDER BY started_at, id`, RoleStep, least)
 	if err != nil {
 		return nil, fmt.Errorf("prune candidates: %w", err)
 	}
@@ -203,7 +207,42 @@ ORDER BY started_at, id`, least)
 		}
 		out = append(out, row)
 	}
-	return out, q.Err()
+	if err := q.Err(); err != nil {
+		return nil, err
+	}
+	children, err := s.pruneChildren(ctx, out)
+	return append(out, children...), err
+}
+
+// pruneChildren lists the child runs of the steps runs of a prune. A child
+// that still runs or waits is never pruned.
+func (s *Service) pruneChildren(ctx context.Context, parents []pruneRow) ([]pruneRow, error) {
+	if len(parents) == 0 {
+		return nil, nil
+	}
+	ids := make([]any, len(parents))
+	for i, p := range parents {
+		ids[i] = p.id
+	}
+	rows, err := s.st.DB().QueryContext(ctx, `SELECT `+pruneCols+` FROM runs
+		WHERE parent_run_id IN (`+strings.Repeat("?,", len(ids)-1)+`?) AND role = ?
+			AND status IN (`+finishedStatuses+`) AND pruned_at IS NULL
+		ORDER BY started_at, id`, append(ids, RoleStep)...)
+	if err != nil {
+		return nil, fmt.Errorf("prune children: %w", err)
+	}
+	defer rows.Close() //nolint:errcheck // read-only rows
+	var out []pruneRow
+	for rows.Next() {
+		var row pruneRow
+		var endedAt string
+		if err := rows.Scan(&row.id, &row.jobID, &row.sessionID, &row.harness, &row.visorID,
+			&row.pane, &row.conversation, &row.startedAt, &endedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, row)
+	}
+	return out, rows.Err()
 }
 
 // pruneFiles removes the files of one run. It keeps the vendor files when

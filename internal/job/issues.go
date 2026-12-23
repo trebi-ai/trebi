@@ -395,6 +395,16 @@ func (j *Job) stepInputIssues() IssueList {
 				used[r.path] = true
 			}
 		}
+		if s.Type() != StepPrompt {
+			continue
+		}
+		// The prompt of a step also reads an input of the job by its name.
+		parts, _ := PromptRefs(s.Prompt)
+		for _, r := range parts {
+			if r.Path == "" {
+				used[r.Scope] = true
+			}
+		}
 	}
 	for _, in := range j.Inputs {
 		if !used[in.Name] {

@@ -312,7 +312,7 @@ func TestCommandRegistration(t *testing.T) {
 		t.Fatal("job run flags")
 	}
 	runsList := findCmd(findCmd(app.Commands, "runs").Commands, "list")
-	for _, f := range []string{"status", "job", "kind", "workspace", "harness", "model", "conversation", "limit"} {
+	for _, f := range []string{"status", "job", "kind", "workspace", "harness", "model", "conversation", "limit", "parent"} {
 		if !hasFlag(runsList, f) {
 			t.Fatalf("runs list missing flag %s", f)
 		}

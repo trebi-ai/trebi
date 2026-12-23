@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -432,6 +433,39 @@ func TestRunFailedStepsAlertOnly(t *testing.T) {
 	got, err := svc.Get(t.Context(), items[0].ID)
 	if err != nil || !strings.Contains(got.Body, "A step failed.") {
 		t.Fatalf("body %q %v", got.Body, err)
+	}
+}
+
+// TestPromptStepFailOneAlert: the child of a Prompt step that fails raises
+// nothing. Its parent run raises one item. A child that ends well clears no
+// item of the job: the parent run does.
+func TestPromptStepFailOneAlert(t *testing.T) {
+	t.Parallel()
+	svc, st := testSvc(t, alerts.Options{})
+	router := &passRouter{}
+	svc.SetFailureRouter(router)
+	frame := map[string]string{"status": "failed", "job_id": "jb_00000000d1", "job_name": "demo", "workspace": "ws",
+		"owner_id": "agt_owner", "kind": "job"}
+	put := func(id, topic string, extra map[string]string) {
+		t.Helper()
+		attrs := maps.Clone(frame)
+		maps.Copy(attrs, extra)
+		if _, err := st.Append(t.Context(), store.BusEvent{Topic: topic, Entity: "run", EntityID: id, Action: "updated", Attrs: attrs}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("01CHILD", "run.failed", map[string]string{"end_reason": "output", "role": "step"})
+	put("01PARENT", "run.failed", map[string]string{"end_reason": "step", "runtime": "steps"})
+	svc.Consume(t.Context())
+	items, err := listAll(t.Context(), svc, alerts.ListOpts{})
+	if router.n != 1 || router.f.RunID != "01PARENT" || err != nil || len(items) != 1 || items[0].RunID != "01PARENT" ||
+		items[0].AlertKind != string(alerts.KindRunFailed) {
+		t.Fatalf("routes=%d failure=%+v items=%v %v, want one item for the parent", router.n, router.f, items, err)
+	}
+	put("01CHILD", "run.updated", map[string]string{"end_reason": "sentinel", "status": "complete", "role": "step"})
+	svc.Consume(t.Context())
+	if items, err = listAll(t.Context(), svc, alerts.ListOpts{}); err != nil || len(items) != 1 || items[0].Done {
+		t.Fatalf("a child that ended well changed the item of its job: %+v %v", items, err)
 	}
 }
 

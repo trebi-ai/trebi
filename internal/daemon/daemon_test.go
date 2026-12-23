@@ -999,6 +999,56 @@ func TestJobTakesAgentHarness(t *testing.T) {
 	}
 }
 
+// TestPromptStepChildDaemon proves that the daemon wires the launcher of the
+// child runs of Prompt steps: the step starts its child and takes its result.
+func TestPromptStepChildDaemon(t *testing.T) {
+	dir := t.TempDir()
+	home.SetBase(dir)
+	t.Setenv("TREBI_HOME", dir)
+	t.Setenv("TREBI_FAKE_HARNESS", "1")
+	t.Setenv("TREBI_FAKE_HARNESS_CMD", `echo "$TREBI_RUN_COMPLETE"`)
+	t.Cleanup(func() { home.SetBase("") })
+
+	wsPath := filepath.Join(dir, "ws")
+	writeFileAt(t, filepath.Join(wsPath, "agents", "lead", "AGENT.md"), "---\ndescription: Test agent.\nharness: fake\n---\n\nLead.\n")
+	writeFileAt(t, filepath.Join(wsPath, "agents", "lead", "flow", "JOB.md"), "---\nruntime: steps\nsteps:\n  - id: ask\n    prompt: Say hi.\n---\n")
+
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	cp := daemon.New(st, daemon.Options{QueueInterval: 30 * time.Millisecond})
+	ctx := context.Background()
+	ws, err := cp.Workspaces.Add(ctx, wsPath, "ws")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cp.Workspaces.RebuildIndex(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cp.Runs.DetachStepRuns(ctx) })
+	jobID := indexID(t, st, ws.ID, "lead/flow")
+	run, _, err := cp.Runs.CreateAndLaunch(ctx, runs.LaunchOpts{CreateOpts: runs.CreateOpts{
+		WorkspaceID: ws.ID, JobID: jobID, JobName: "lead/flow", Kind: runs.KindJob, Runtime: runs.RuntimeSteps, Reason: runs.ReasonManual,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done, err := cp.Runs.WaitFor(ctx, run.ID, waittest.D(10*time.Second))
+	if err != nil || done.Status != runs.StatusComplete {
+		t.Fatalf("run: %+v %v", done, err)
+	}
+	rows, err := cp.Runs.RunSteps(ctx, run.ID)
+	if err != nil || len(rows) != 1 || rows[0].Status != runs.StepOK || rows[0].ChildRunID == "" {
+		t.Fatalf("rows: %+v %v", rows, err)
+	}
+	child, err := cp.Runs.Get(ctx, rows[0].ChildRunID)
+	if err != nil || child.Role != runs.RoleStep || child.ParentRunID != run.ID || child.ParentStepID != "ask" || child.Reason != runs.ReasonStep {
+		t.Fatalf("child: %+v %v", child, err)
+	}
+}
+
 // stopHolders stops the visor sessions under dir when the test ends. A
 // stopped daemon leaves its session holders alive on purpose, and a holder
 // of a test would otherwise run after the test binary.

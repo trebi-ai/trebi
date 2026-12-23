@@ -124,8 +124,11 @@ type PauseGate interface {
 func (s *Service) SetPauseGate(g PauseGate) { s.pauseGate = g }
 
 // holdsFor reports whether a pause can hold this launch. A launch by a
-// person and the next turn of existing work pass.
+// person, the next turn of existing work, and the child of a running step pass.
 func (o *LaunchOpts) holdsFor() bool {
+	if o.Role == RoleStep {
+		return false
+	}
 	if o.ActorToken == "" && (o.Reason == ReasonManual || o.Reason == ReasonReplay) {
 		return false
 	}

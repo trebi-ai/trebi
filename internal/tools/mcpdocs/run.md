@@ -25,6 +25,7 @@ List runs, newest first.
 - `q` (string, optional): text match on the prompt preview, the job, or the id.
 - `since` (string, optional): RFC3339 time, or a duration such as `24h` meaning "that long ago".
 - `until` (string, optional): RFC3339 time, or a duration such as `1h`.
+- `parent` (string, optional): a run id; list only the child runs of its Prompt steps, oldest first.
 - `cursor` (string, optional): pagination cursor from a prior page.
 - `limit` (number, optional): page size.
 
