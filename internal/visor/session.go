@@ -133,6 +133,22 @@ func Quiet(host Host, id string) *Session {
 	return &Session{host: host, id: id, pid: 1, ch: make(chan Event), cancel: func() {}, done: make(chan struct{})}
 }
 
+// HoldersGone reports whether no holder process of a session of host is
+// alive. A test waits for it before it removes the home of the visor: a
+// holder writes its last files after its session ends.
+func HoldersGone(ctx context.Context, host Host) bool {
+	sessions, err := host.Sessions(ctx, agentvisor.Filter{})
+	if err != nil {
+		return false
+	}
+	for _, sess := range sessions {
+		if p, err := os.FindProcess(sess.PID); err == nil && p.Signal(syscall.Signal(0)) == nil {
+			return false
+		}
+	}
+	return true
+}
+
 // Local wraps an agent-wire session that runs in this process.
 func Local(sess agentwire.Session) *Session {
 	ctx, cancel := context.WithCancel(context.Background())

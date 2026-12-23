@@ -534,6 +534,8 @@ type RunFailure struct {
 	RunID, WorkspaceID, JobID, JobName, OwnerID, EndReason string
 	// Reason is the reason that the run reported, else "".
 	Reason string
+	// Runtime is the runtime of the run: tui, cli, or steps.
+	Runtime string
 }
 
 func (s *Service) SetFailureRouter(r FailureRouter) { s.failureRouter = r }
@@ -1072,7 +1074,7 @@ func kindSpecs() map[Kind]KindSpec { //nolint:funlen // static §7 table
 		KindRunFailed: {
 			Kind: KindRunFailed, Severity: SeverityError, InboxKind: InboxFailure,
 			Cooldown:   time.Hour,
-			EndReasons: []string{"idle_timeout", "max_duration", "failed", "session_gone", "launch"},
+			EndReasons: []string{"idle_timeout", "max_duration", "failed", "session_gone", "launch", "step", "output"},
 		},
 		KindAgentEscalation: {
 			Kind: KindAgentEscalation, Severity: SeverityAttention, InboxKind: InboxEscalation,

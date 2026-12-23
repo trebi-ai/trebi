@@ -292,6 +292,8 @@ var endReasons = map[string]string{ //nolint:gochecknoglobals // static table
 	"connector_login":   "A connection of the job needs a new login.",
 	"request_dismissed": "Someone dismissed its question.",
 	"restart":           "Trebi restarted during the run.",
+	"step":              "A step failed.",
+	"output":            "The outputs did not match their fields.",
 }
 
 // endReasonText is the end reason in plain words.

@@ -364,6 +364,69 @@ func TestConsumeRunFailedReportedReason(t *testing.T) {
 	}
 }
 
+// TestRunFailedRoleNoAlert: a child run of a step, and a test run, wake no
+// agent and raise no item. The parent run alerts.
+func TestRunFailedRoleNoAlert(t *testing.T) {
+	t.Parallel()
+	for _, role := range []string{"step", "test"} {
+		svc, st := testSvc(t, alerts.Options{})
+		router := &passRouter{}
+		svc.SetFailureRouter(router)
+		if _, err := st.Append(t.Context(), store.BusEvent{
+			Topic: "run.failed", Entity: "run", EntityID: "run-" + role, Action: "updated",
+			Attrs: map[string]string{"end_reason": "step", "status": "failed", "job_id": "jb_00000000d1", "job_name": "demo",
+				"workspace": "ws", "owner_id": "agt_owner", "kind": "job", "runtime": "steps", "role": role},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		svc.Consume(t.Context())
+		items, err := listAll(t.Context(), svc, alerts.ListOpts{})
+		if router.n != 0 || err != nil || len(items) != 0 {
+			t.Fatalf("role %s: routes=%d items=%v %v, want none", role, router.n, items, err)
+		}
+	}
+}
+
+// TestRunFailedStepsAlertOnly: a step job whose owner does not take the
+// failure raises one run_failed item that says that a step failed. The
+// router gets the runtime of the run.
+func TestRunFailedStepsAlertOnly(t *testing.T) {
+	t.Parallel()
+	svc, st := testSvc(t, alerts.Options{})
+	router := &passRouter{}
+	svc.SetFailureRouter(router)
+	if _, err := st.Append(t.Context(), store.BusEvent{
+		Topic: "run.failed", Entity: "run", EntityID: "run1", Action: "updated",
+		Attrs: map[string]string{"end_reason": "step", "status": "failed", "job_id": "jb_00000000d1", "job_name": "demo",
+			"workspace": "ws", "owner_id": "agt_owner", "kind": "job", "runtime": "steps"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	svc.Consume(t.Context())
+	items, err := listAll(t.Context(), svc, alerts.ListOpts{})
+	if router.n != 1 || router.f.Runtime != "steps" || router.f.OwnerID != "agt_owner" || err != nil || len(items) != 1 ||
+		items[0].AlertKind != string(alerts.KindRunFailed) {
+		t.Fatalf("routes=%d failure=%+v items=%v %v", router.n, router.f, items, err)
+	}
+	got, err := svc.Get(t.Context(), items[0].ID)
+	if err != nil || !strings.Contains(got.Body, "A step failed.") {
+		t.Fatalf("body %q %v", got.Body, err)
+	}
+}
+
+// passRouter is a failure router that lets each failure go to the inbox. It
+// keeps the last failure.
+type passRouter struct {
+	n int
+	f alerts.RunFailure
+}
+
+func (r *passRouter) RouteFailure(_ context.Context, f alerts.RunFailure) (bool, error) {
+	r.n++
+	r.f = f
+	return false, nil
+}
+
 // TestConsumeRunMarkedCompleteResolves: a human marking a failed run complete
 // clears the run_failed item, same as a successful retry.
 func TestConsumeRunMarkedCompleteResolves(t *testing.T) {

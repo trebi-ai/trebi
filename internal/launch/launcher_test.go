@@ -2,6 +2,7 @@ package launch
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,18 +13,74 @@ import (
 
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/runs"
+	"github.com/trebi-ai/trebi/internal/stepexec"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/storetest"
 	"github.com/trebi-ai/trebi/internal/visor"
+	"github.com/trebi-ai/trebi/internal/waittest"
 	"github.com/trebi-ai/trebi/internal/workspaces"
 )
 
-// TestMain lets the test binary run as the holder of a visor session.
+// TestMain lets the test binary run as the holder of a visor session and as
+// the program of one try of a step.
 func TestMain(m *testing.M) {
+	if code, ok := stepexec.Main(os.Args); ok {
+		os.Exit(code)
+	}
 	if code, ok := visor.Hold(os.Args); ok {
 		os.Exit(code)
 	}
 	hometest.Main(m)
+}
+
+// TestLauncherRetryFromStepDefault: a retry with no step starts again at the
+// step that failed, and the new run follows the failed run.
+func TestLauncherRetryFromStepDefault(t *testing.T) {
+	steps := "---\nruntime: steps\nsteps:\n  - id: one\n    run: echo one\n  - id: two\n    run: exit 1\n---\n"
+	wss, rs, ws, row, st := launchSetupWithStore(t, steps)
+	rs.SetStepSource(wss)
+	ctx := context.Background()
+	host, err := rs.SessionHost(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { rs.DetachStepRuns(ctx); rs.CloseCLIRuns(ctx) })
+	// A failed run of the job: step one ended well and step two failed.
+	j, err := wss.StepJob(ctx, row.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := json.Marshal(runs.StepRunPlan{Steps: j.Steps})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	db := st.DB()
+	if _, err := db.Exec(`INSERT INTO runs (id,workspace_id,job_id,kind,reason,status,end_reason,trace_id,started_at,updated_at,runtime,steps_json)
+		VALUES ('01FAILED',?,?,'job','manual','failed','step','t',?,?,'steps',?)`, ws.ID, row.ID, now, now, string(plan)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO run_steps (run_id, step_id, try, idx, type, status, end_reason, exit_code, started_at, ended_at, duration_ms)
+		VALUES ('01FAILED','one',1,0,'command','ok','exit',0,?,?,10), ('01FAILED','two',1,1,'command','failed','exit',1,?,?,10)`, now, now, now, now); err != nil {
+		t.Fatal(err)
+	}
+	run, err := NewLauncher(wss, rs).RetryFromStep(ctx, "01FAILED", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.FromStep != "two" || run.PreviousRunID != "01FAILED" || run.Reason != runs.ReasonRetry || run.JobID != row.ID {
+		t.Fatalf("retry run %s: from_step=%q previous=%q reason=%s job=%q", run.ID, run.FromStep, run.PreviousRunID, run.Reason, run.JobID)
+	}
+	// The new run starts with a copy of step one and fails again at step two.
+	if done, err := rs.WaitFor(ctx, run.ID, waittest.D(10*time.Second)); err != nil || done.Status != runs.StatusFailed {
+		t.Fatalf("retry run: %+v %v", done, err)
+	}
+	rows, err := rs.RunSteps(ctx, run.ID)
+	if err != nil || len(rows) != 2 || rows[0].StepID != "one" || rows[0].Status != runs.StepCopied || rows[0].CopiedFrom != "01FAILED" ||
+		rows[1].StepID != "two" || rows[1].Status != runs.StepFailed {
+		t.Fatalf("rows of the retry run: %+v %v", rows, err)
+	}
+	waittest.Until(t, "the holders of the step sessions to exit", func() bool { return visor.HoldersGone(ctx, host) })
 }
 
 // TestFreshNewRun: Fresh makes a new run with a new session that follows the
