@@ -450,6 +450,7 @@ func (s *Server) personViewGate(next http.Handler) http.Handler {
 	gate("/v1/requests/{id}", s.personRequest)
 	gate("/v1/questions/{id}", s.personQuestion)
 	gate("/v1/runs/{id}/approve", s.personApproval)
+	gate("/v1/runs/{id}/activity", s.personApproval) // the runs of the agents of the person
 	gate("/v1/artifacts/{id}", s.personArtifact)
 	// These two name no app.
 	mux.Handle("/v1/apps/network", next)

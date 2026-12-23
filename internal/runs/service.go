@@ -1254,8 +1254,14 @@ func (s *Service) TerminateTurn(ctx context.Context, id string, turn int, status
 	// loop, reaper, or kill). The Log tab filters the daemon log by run id.
 	s.log.Info("run finished", "id", id, "status", string(status), "end_reason", string(end))
 	s.mu.Lock()
+	prev := s.sessions[id]
 	delete(s.sessions, id)
 	s.mu.Unlock()
+	state := endedState(status, end)
+	if prev.State == SessionIdle && state == WorkDone {
+		state = "" // the turn was done before the run ended
+	}
+	s.publishActivity(context.WithoutCancel(ctx), id, state)
 	s.runEnded(context.WithoutCancel(ctx), id, status)
 	return nil
 }
@@ -1701,6 +1707,11 @@ func (s *Service) SetSessionState(ctx context.Context, runID string, state Sessi
 	}); err != nil {
 		s.log.Warn("session.state append", "run", runID, "error", err)
 	}
+	work := sessionState(state)
+	if cr := s.cliRunFor(runID); state == SessionIdle && cr != nil && cr.isStopped() {
+		work = WorkStopped
+	}
+	s.publishActivity(ctx, runID, work)
 }
 
 // SessionState returns the current agent state for a run (empty if unknown).
@@ -1835,6 +1846,10 @@ func (s *Service) AddEvent(ctx context.Context, runID, kind, source string, deta
 		Attrs: map[string]any{"run_id": runID, "kind": kind, "source": source},
 	}); err != nil {
 		s.log.Warn("run.event append", "run", runID, "error", err)
+	}
+	switch kind {
+	case "user", "tool", "assistant", eventTurnStopped, eventTurnStarted:
+		s.publishActivity(ctx, runID, "")
 	}
 }
 

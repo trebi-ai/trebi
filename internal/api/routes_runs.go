@@ -83,6 +83,7 @@ func (s *Server) routeRuns(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/runs/{id}/turns", s.handleRunTurns)
 	mux.HandleFunc("GET /v1/runs/{id}/transcript", s.handleRunTranscript)
 	mux.HandleFunc("GET /v1/runs/{id}/chapters", s.handleRunChapters)
+	mux.HandleFunc("GET /v1/runs/{id}/activity", s.handleRunActivity)
 	mux.HandleFunc("GET /v1/runs/{id}/resources", s.handleRunResources)
 	mux.HandleFunc("GET /v1/runs/{id}/log", s.handleRunLog)
 	mux.HandleFunc("POST /v1/runs/{id}/kill", s.handleRunKill)
@@ -1204,6 +1205,60 @@ func (s *Server) transcriptTurns(ctx context.Context, run *runs.Run) ([]agentcli
 	return tool.ParseTranscript(bytes.NewReader(data))
 }
 
+// runSummary is the run of GET /v1/runs/{id}/activity, in plain terms.
+type runSummary struct {
+	ID        string         `json:"id"`
+	JobName   string         `json:"job_name"`
+	Workspace string         `json:"workspace"`
+	State     runs.WorkState `json:"state"`
+	StartedAt time.Time      `json:"started_at"`
+	EndedAt   *time.Time     `json:"ended_at,omitempty"`
+	Why       string         `json:"why,omitempty"`
+}
+
+func (s *Server) handleRunActivity(w http.ResponseWriter, r *http.Request) {
+	if !s.requireRunCovered(w, r, r.PathValue("id")) {
+		return
+	}
+	ctx := r.Context()
+	run, err := s.runs.Get(ctx, r.PathValue("id"))
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "not_found", "run not found")
+		return
+	}
+	// The run of a chat shows its words, so a member also needs the chat.
+	if run.ConversationID != "" && s.memberIn(r, run.Workspace) {
+		if c, err := s.conv.Get(ctx, run.ConversationID); err == nil && !s.personReads(w, r, c) {
+			return
+		}
+	}
+	if run.PrunedAt != nil {
+		writePruned(w)
+		return
+	}
+	works, err := s.runs.Works(ctx, run)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	sum := runSummary{
+		ID: run.ID, JobName: run.JobName, Workspace: run.Workspace, State: works[len(works)-1].State,
+		StartedAt: run.StartedAt, EndedAt: run.EndedAt,
+	}
+	switch sum.State {
+	case runs.WorkFailed:
+		sum.Why = s.alerts.RunWhy(ctx, run.ID, string(run.EndReason))
+	case runs.WorkStopped:
+		sum.Why = s.alerts.RunWhy(ctx, run.ID, string(runs.EndKill)) // a stopped turn can leave the run live
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"run": sum, "works": works})
+}
+
+// writePruned answers 410 for a run that keep_runs pruned.
+func writePruned(w http.ResponseWriter) {
+	writeErr(w, http.StatusGone, "pruned", "the details of this run were removed: its job keeps only its newest runs (keep_runs)")
+}
+
 func (s *Server) handleRunChapters(w http.ResponseWriter, r *http.Request) {
 	if !s.requireRunCovered(w, r, r.PathValue("id")) {
 		return
@@ -1215,7 +1270,7 @@ func (s *Server) handleRunChapters(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if run.PrunedAt != nil {
-		writeErr(w, http.StatusGone, "pruned", "the details of this run were removed: its job keeps only its newest runs (keep_runs)")
+		writePruned(w)
 		return
 	}
 	turns, err := s.transcriptTurns(ctx, run)
@@ -1319,7 +1374,7 @@ func (s *Server) handleRunLog(w http.ResponseWriter, r *http.Request) {
 	if !follow {
 		if text == "" {
 			if run, err := s.runs.Get(r.Context(), id); err == nil && run.PrunedAt != nil {
-				writeErr(w, http.StatusGone, "pruned", "the details of this run were removed: its job keeps only its newest runs (keep_runs)")
+				writePruned(w)
 				return
 			}
 			writeErr(w, http.StatusNotFound, "not_found", "log not found")

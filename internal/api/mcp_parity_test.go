@@ -212,6 +212,8 @@ var mcpExcluded = map[string]string{
 	"POST /v1/conversations/{id}/mode":              "the mode picker lives in the drawer",
 	"POST /v1/conversations/{id}/revert":            "revert runs from the drawer diff card",
 	"GET /v1/conversations/{id}/view/stream":        "only the screen of a person calls it",
+	"GET /v1/conversations/{id}/activity":           "the run transcript gives the assistant the same data",
+	"GET /v1/runs/{id}/activity":                    "the run transcript gives the assistant the same data",
 	"POST /v1/conversations/{id}/view":              "only the screen of a person calls it",
 	"POST /v1/conversations/{id}/view/results":      "only the screen of a person calls it",
 	"POST /v1/speech/transcriptions":                "the recording of a person; an agent receives the text",

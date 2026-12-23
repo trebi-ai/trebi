@@ -440,6 +440,11 @@ func (l *Listener) RecentNetworkStatus(ctx context.Context) TailnetStatus {
 	return l.opts.Tailnet.Recent(ctx, l.addr)
 }
 
+// TailnetHost is the name of this machine on the tailnet, or "".
+func (l *Listener) TailnetHost(ctx context.Context) string {
+	return l.opts.Tailnet.Host(ctx, l.addr)
+}
+
 // WarmNetwork reads the node in the background when no answer of it is here.
 func (l *Listener) WarmNetwork(ctx context.Context) {
 	l.opts.Tailnet.Warm(ctx, l.addr)

@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"hash/crc32"
 	"math"
+	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -30,6 +32,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/relay"
 	"github.com/trebi-ai/trebi/internal/schedule"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/tools"
 	"github.com/trebi-ai/trebi/internal/ui"
 	"github.com/trebi-ai/trebi/internal/update"
 )
@@ -138,7 +141,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		// The app reads these two before it connects: the lowest app version
 		// that this daemon supports, and its features.
 		"min_app_version": relay.MinAppVersion,
-		"features":        []string{"discovery", "direct.free", "person.view", "conversation.marks", "apps.relay", "pair.v2", "drafts"},
+		"features":        []string{"discovery", "direct.free", "person.view", "conversation.marks", "apps.relay", "pair.v2", "drafts", "chat.activity"},
 		"uptime_ms":       time.Since(s.startedAt).Milliseconds(),
 		"schema_version":  schema,
 		"drain_state":     map[string]any{"draining": s.isDraining(), "running_count": running},
@@ -154,6 +157,12 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		body["member"] = true
 		body["features"] = slices.DeleteFunc(body["features"].([]string), func(f string) bool { return f == "drafts" })
 	}
+	// The paired app of an admin links to the admin UI.
+	if a, ok := tools.ActorFrom(r.Context()); ok && a.Kind == tools.ActorMobile && !s.memberIn(r, "") {
+		if u := s.adminURL(r.Context()); u != "" {
+			body["admin_url"] = u
+		}
+	}
 	if s.ext.EditionVersion != "" {
 		body["edition_version"] = s.ext.EditionVersion
 	}
@@ -168,6 +177,26 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		body["elements"] = versions
 	}
 	writeJSON(w, http.StatusOK, body)
+}
+
+// adminURL is the base address of the admin UI on the tailnet. It is empty
+// when the tailnet cannot reach the server.
+func (s *Server) adminURL(ctx context.Context) string {
+	ln, apps := s.listener, s.appsListener.Load()
+	cfg, err := config.Load()
+	if err != nil || ln == nil || apps == nil || cfg.API.Loopback() {
+		return ""
+	}
+	// One address outside the tailnet (a LAN address) does not answer there.
+	if ip, err := netip.ParseAddr(cfg.API.HostOrDefault()); err == nil && !ip.IsUnspecified() && !netip.MustParsePrefix("100.64.0.0/10").Contains(ip) {
+		return ""
+	}
+	node := apps.TailnetHost(ctx)
+	_, port, err := net.SplitHostPort(ln.Addr().String())
+	if node == "" || err != nil {
+		return ""
+	}
+	return s.scheme + "://" + net.JoinHostPort(node, port)
 }
 
 func (s *Server) handleDrain(w http.ResponseWriter, r *http.Request) {
