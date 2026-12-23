@@ -77,16 +77,17 @@ func TestStepExtractRefused(t *testing.T) {
 	a.stepJob(t, "error-triage", strings.Replace(triageJob, "    outputs: {severity: {type: string, required: true}}\n",
 		"    outputs: {severity: {type: string, required: true}}\n  - {id: notify, run: 'echo {{ steps.triage.title }}'}\n", 1))
 	a.stepJob(t, "there", "---\nruntime: steps\n---\n")
+	a.stepJob(t, "clean", triageJob)
 	a.stepJob(t, "file", "---\nruntime: steps\nsteps:\n  - {id: triage, prompt_file: prompts/none.md}\n---\n")
 	for _, tc := range []struct {
 		src, step, to, code, msg string
 		want                     int
 	}{
 		{"error-triage", "triage", "pick-worst-error", "validation", "steps.notify.run: ops/pick-worst-error gives no output title.", http.StatusBadRequest},
-		{"error-triage", "triage", "there", "conflict", "A job named there already exists.", http.StatusConflict},
+		{"clean", "triage", "there", "conflict", "A job named there already exists.", http.StatusConflict},
 		{"error-triage", "triage", "a/b", "validation", "The name of the new job cannot be empty, hold a slash, or start with a dot.", http.StatusBadRequest},
 		{"error-triage", "triage", "", "validation", "The name of the new job cannot be empty, hold a slash, or start with a dot.", http.StatusBadRequest},
-		{"error-triage", "collect", "pick-worst-error", "conflict", "Only a Prompt step can become a job.", http.StatusConflict},
+		{"error-triage", "collect", "pick-worst-error", "conflict", "only a Prompt step can become a job", http.StatusConflict},
 		{"error-triage", "nope", "pick-worst-error", "not_found", "step nope not found", http.StatusNotFound},
 		{"file", "triage", "pick-worst-error", "validation", "The prompt file prompts/none.md is missing.", http.StatusBadRequest},
 	} {

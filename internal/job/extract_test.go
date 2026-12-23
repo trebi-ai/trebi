@@ -40,94 +40,6 @@ const (
 	newPath     = "/ws/agents/ops/pick-worst-error/JOB.md"
 )
 
-// parsed is triageSrc as the job ops/error-triage.
-func parsed(t *testing.T) *job.Job {
-	t.Helper()
-	j, err := job.ParseBytes(extractPath, []byte(triageSrc))
-	if err != nil {
-		t.Fatal(err)
-	}
-	j.Name = "ops/error-triage"
-	return j
-}
-
-// extract parses src and moves its step triage into the job pick-worst-error
-// of the same agent.
-func extract(src string, o job.ExtractOpts) (*job.Job, *job.Extraction, error) {
-	j, err := job.ParseBytes(extractPath, []byte(src))
-	if err != nil {
-		return nil, nil, err
-	}
-	j.Name = "ops/error-triage"
-	o.StepID, o.Name, o.SourceText = cmp.Or(o.StepID, "triage"), cmp.Or(o.Name, "pick-worst-error"), src
-	o.SourceDirRel = cmp.Or(o.SourceDirRel, "../error-triage")
-	ex, err := j.ExtractStep(o)
-	return j, ex, err
-}
-
-// extracted is extract, and the test ends when the extraction fails.
-func extracted(t *testing.T, src string, o job.ExtractOpts) *job.Extraction {
-	t.Helper()
-	_, ex, err := extract(src, o)
-	if err != nil {
-		t.Fatalf("extract: %v", err)
-	}
-	return ex
-}
-
-// newJob parses the JOB.md of an extraction.
-func newJob(t *testing.T, ex *job.Extraction) *job.Job {
-	t.Helper()
-	nj, err := job.ParseBytes(newPath, []byte(ex.JobMarkdown))
-	if err != nil {
-		t.Fatalf("the new JOB.md:\n%s\n%v", ex.JobMarkdown, err)
-	}
-	return nj
-}
-
-// applied puts the edit of an extraction on the steps of src and parses the
-// file that comes out.
-func applied(t *testing.T, src, step string, set map[string]any) *job.Job {
-	t.Helper()
-	d, err := job.ParseStepsDoc([]byte(src))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := d.Set(step, set); err != nil {
-		t.Fatal(err)
-	}
-	after, err := d.Bytes()
-	if err != nil {
-		t.Fatal(err)
-	}
-	j, err := job.ParseBytes(extractPath, after)
-	if err != nil {
-		t.Fatalf("the source after the edit:\n%s\n%v", after, err)
-	}
-	return j
-}
-
-// stepNames lists each input of a step as name=ref or name=<a literal>.
-func stepNames(list job.StepInputs) []string {
-	out := make([]string, len(list))
-	for i, in := range list {
-		out[i] = in.Name + "=<a literal>"
-		if in.Ref != "" {
-			out[i] = in.Name + "=" + in.Ref
-		}
-	}
-	return out
-}
-
-// contracts lists each input of a job as name:type, with ! when required.
-func contracts(list job.Inputs) []string {
-	out := make([]string, len(list))
-	for i, in := range list {
-		out[i] = fmt.Sprintf("%s:%s%s", in.Name, in.Type, map[bool]string{true: "!", false: ""}[in.Required])
-	}
-	return out
-}
-
 func TestExtractPromptAndOutputs(t *testing.T) {
 	ex := extracted(t, triageSrc, job.ExtractOpts{})
 	nj := newJob(t, ex)
@@ -403,4 +315,92 @@ other: 1
 			t.Errorf("the file after the edit has no %q:\n%s", text, after)
 		}
 	}
+}
+
+// parsed is triageSrc as the job ops/error-triage.
+func parsed(t *testing.T) *job.Job {
+	t.Helper()
+	j, err := job.ParseBytes(extractPath, []byte(triageSrc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.Name = "ops/error-triage"
+	return j
+}
+
+// extract parses src and moves its step triage into the job pick-worst-error
+// of the same agent.
+func extract(src string, o job.ExtractOpts) (*job.Job, *job.Extraction, error) {
+	j, err := job.ParseBytes(extractPath, []byte(src))
+	if err != nil {
+		return nil, nil, err
+	}
+	j.Name = "ops/error-triage"
+	o.StepID, o.Name, o.SourceText = cmp.Or(o.StepID, "triage"), cmp.Or(o.Name, "pick-worst-error"), src
+	o.SourceDirRel = cmp.Or(o.SourceDirRel, "../error-triage")
+	ex, err := j.ExtractStep(o)
+	return j, ex, err
+}
+
+// extracted is extract, and the test ends when the extraction fails.
+func extracted(t *testing.T, src string, o job.ExtractOpts) *job.Extraction {
+	t.Helper()
+	_, ex, err := extract(src, o)
+	if err != nil {
+		t.Fatalf("extract: %v", err)
+	}
+	return ex
+}
+
+// newJob parses the JOB.md of an extraction.
+func newJob(t *testing.T, ex *job.Extraction) *job.Job {
+	t.Helper()
+	nj, err := job.ParseBytes(newPath, []byte(ex.JobMarkdown))
+	if err != nil {
+		t.Fatalf("the new JOB.md:\n%s\n%v", ex.JobMarkdown, err)
+	}
+	return nj
+}
+
+// applied puts the edit of an extraction on the steps of src and parses the
+// file that comes out.
+func applied(t *testing.T, src, step string, set map[string]any) *job.Job {
+	t.Helper()
+	d, err := job.ParseStepsDoc([]byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Set(step, set); err != nil {
+		t.Fatal(err)
+	}
+	after, err := d.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, err := job.ParseBytes(extractPath, after)
+	if err != nil {
+		t.Fatalf("the source after the edit:\n%s\n%v", after, err)
+	}
+	return j
+}
+
+// stepNames lists each input of a step as name=ref or name=<a literal>.
+func stepNames(list job.StepInputs) []string {
+	out := make([]string, len(list))
+	for i, in := range list {
+		out[i] = in.Name + "=<a literal>"
+		if in.Ref != "" {
+			out[i] = in.Name + "=" + in.Ref
+		}
+	}
+	return out
+}
+
+// contracts lists each input of a job as name:type, with ! when required.
+func contracts(list job.Inputs) []string {
+	out := make([]string, len(list))
+	for i, in := range list {
+		out[i] = fmt.Sprintf("%s:%s%s", in.Name, in.Type, map[bool]string{true: "!", false: ""}[in.Required])
+	}
+	return out
 }

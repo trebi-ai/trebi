@@ -44,7 +44,7 @@ type Extraction struct {
 
 var (
 	// ErrNotPromptStep says that only a Prompt step can become a job.
-	ErrNotPromptStep = errors.New("Only a Prompt step can become a job.")
+	ErrNotPromptStep = errors.New("only a Prompt step can become a job")
 	// ErrBadJobName says that the name of the new job is empty, has a slash,
 	// or starts with a dot.
 	ErrBadJobName = errors.New("the name is empty, has a slash, or starts with a dot")
@@ -75,10 +75,8 @@ func (j *Job) ExtractStep(o ExtractOpts) (*Extraction, error) {
 	if o.Name == "" || strings.ContainsAny(o.Name, `/\`) || strings.HasPrefix(o.Name, ".") {
 		return nil, ErrBadJobName
 	}
-	var copied struct{ Skills, Connectors, Memory, State any }
-	if start, end, err := locateFrontmatter([]byte(o.SourceText)); err != nil {
-		return nil, err
-	} else if err := yaml.Unmarshal([]byte(o.SourceText[start:end]), &copied); err != nil {
+	copied, err := settingsOf(o.SourceText)
+	if err != nil {
 		return nil, err
 	}
 	e := &extract{j: j, newName: o.Name, stepIn: slices.Clone(st.Inputs),
@@ -90,28 +88,16 @@ func (j *Job) ExtractStep(o ExtractOpts) (*Extraction, error) {
 		}
 		e.inputs = append(e.inputs, j.stepInput(in))
 	}
-	body := cmp.Or(o.PromptFileText, st.Prompt)
-	prompt, err := e.rewrite(body)
+	prompt, err := e.rewrite(cmp.Or(o.PromptFileText, st.Prompt))
 	if err != nil {
 		return nil, err
-	}
-	// The prompt must read the same files. A relative working_dir of the
-	// source now starts at the folder of the new job.
-	wd := ""
-	switch {
-	case j.WorkingDir != "":
-		if wd = filepath.ToSlash(j.WorkingDir); !strings.HasPrefix(wd, "~") && !filepath.IsAbs(wd) {
-			wd = path.Clean(o.SourceDirRel + "/" + wd)
-		}
-	case o.AgentWorkingDir == "":
-		wd = o.SourceDirRel
 	}
 	md, err := Spec{
 		Prompt: prompt, Harness: st.Harness.Name, Model: cmp.Or(st.Model, st.Harness.Model),
 		Effort: st.Harness.Effort, Backup: st.Harness.Backup,
 		Description: "Made from step " + st.ID + " of " + j.Name + ".",
 		Session:     SessionYAML{MaxDuration: st.Timeout}, Inputs: e.inputs, Outputs: st.Outputs,
-		WorkingDir: wd, EnvFile: j.EnvFile, Env: j.Env,
+		WorkingDir: j.extractedWorkingDir(o), EnvFile: j.EnvFile, Env: j.Env,
 		Skills: copied.Skills, Connectors: copied.Connectors, Memory: copied.Memory, State: copied.State,
 	}.Render()
 	if err != nil {
@@ -125,6 +111,38 @@ func (j *Job) ExtractStep(o ExtractOpts) (*Extraction, error) {
 		set["inputs"] = e.stepIn
 	}
 	return &Extraction{JobMarkdown: md, Set: set, Inputs: e.inputs, StepInputs: e.stepIn, Outputs: st.Outputs, Warnings: e.warnings}, nil
+}
+
+// extractSettings holds the keys of a source JOB.md that the parsed job holds
+// in another form. The new job gets them as the file has them.
+type extractSettings struct{ Skills, Connectors, Memory, State any }
+
+// settingsOf reads the settings of the front matter of a JOB.md text.
+func settingsOf(text string) (extractSettings, error) {
+	var s extractSettings
+	start, end, err := locateFrontmatter([]byte(text))
+	if err != nil {
+		return s, err
+	}
+	return s, yaml.Unmarshal([]byte(text[start:end]), &s)
+}
+
+// extractedWorkingDir is the working_dir of the new job, so that its prompt
+// reads the files of the source job. A relative folder of the source starts
+// at the folder of the new job. With no folder on the source, and none on
+// the agent, the new job runs in the folder of the source.
+func (j *Job) extractedWorkingDir(o ExtractOpts) string {
+	switch {
+	case j.WorkingDir != "":
+		wd := filepath.ToSlash(j.WorkingDir)
+		if strings.HasPrefix(wd, "~") || filepath.IsAbs(wd) {
+			return wd
+		}
+		return path.Clean(o.SourceDirRel + "/" + wd)
+	case o.AgentWorkingDir == "":
+		return o.SourceDirRel
+	}
+	return ""
 }
 
 // extract is the state of one extraction: the inputs of the new job, the
