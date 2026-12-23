@@ -703,7 +703,7 @@ func openRead(path string) (*sql.DB, error) {
 	} else if err != nil {
 		return nil, err
 	}
-	return sql.Open("sqlite", "file:"+path+"?mode=ro&_pragma=busy_timeout(5000)")
+	return openFile(path, "mode=ro&_pragma=busy_timeout(5000)", "")
 }
 
 // names reads a result of one text column.

@@ -119,7 +119,7 @@ func (p *Pool) Open(ctx context.Context, path string) (*sql.DB, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", "file:"+path+"?_txlock=immediate&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(1)")
+	db, err := openFile(path, "_txlock=immediate&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(1)", "PRAGMA journal_mode(WAL)")
 	if err != nil {
 		return nil, fmt.Errorf("open %s: %w", path, err)
 	}
@@ -1414,6 +1414,66 @@ func checkLinks(path string) error {
 		}
 	}
 	return nil
+}
+
+// recordFile connects to the file of one app. SQLite follows a link that appears after checkLinks, so each connection checks the file that SQLite opened.
+type recordFile struct {
+	driver     driver.Driver
+	dsn, first string
+	want       string // the file with no link in its data folder
+}
+
+// openFile is sql.Open for a record file. first runs on a connection after the check.
+func openFile(path, query, first string) (*sql.DB, error) {
+	dir, err := filepath.Abs(filepath.Dir(path))
+	if err != nil {
+		return nil, err
+	}
+	app, err := filepath.EvalSymlinks(filepath.Dir(dir))
+	if err != nil {
+		return nil, err
+	}
+	registered, err := sql.Open("sqlite", "")
+	if err != nil {
+		return nil, err
+	}
+	defer registered.Close()
+	return sql.OpenDB(recordFile{driver: registered.Driver(), dsn: "file:" + path + "?" + query, first: first,
+		want: filepath.Join(app, filepath.Base(dir), filepath.Base(path))}), nil
+}
+
+func (f recordFile) Driver() driver.Driver { return f.driver }
+
+func (f recordFile) Connect(ctx context.Context) (driver.Conn, error) {
+	conn, err := f.driver.Open(f.dsn)
+	if err != nil {
+		return nil, err
+	}
+	if err := f.check(ctx, conn); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	return conn, nil
+}
+
+func (f recordFile) check(ctx context.Context, conn driver.Conn) error {
+	rows, err := conn.(driver.QueryerContext).QueryContext(ctx, "PRAGMA database_list", nil)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	main := make([]driver.Value, len(rows.Columns())) // seq, name, file
+	if err := rows.Next(main); err != nil {
+		return err
+	}
+	if main[2] != f.want {
+		return fmt.Errorf("%w: %s", errLinked, filepath.Base(f.want))
+	}
+	if f.first == "" {
+		return nil
+	}
+	_, err = conn.(driver.ExecerContext).ExecContext(ctx, f.first, nil)
+	return err
 }
 
 // parseOwner reads owner=me|all.

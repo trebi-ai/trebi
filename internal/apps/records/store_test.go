@@ -340,6 +340,19 @@ func TestPoolRefusesLinks(t *testing.T) {
 			t.Errorf("app.db%s: %v %v", suffix, err, readErr)
 		}
 	}
+	// A link in place of the data folder.
+	target, data := t.TempDir(), filepath.Join(t.TempDir(), "data")
+	if err := os.WriteFile(filepath.Join(target, "app.db"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, data); err != nil {
+		t.Fatal(err)
+	}
+	_, err := p.Open(ctx, filepath.Join(data, "app.db"))
+	_, _, readErr := NewMigrator(p).Applied(ctx, filepath.Join(data, "app.db"))
+	if !errors.Is(err, errLinked) || !errors.Is(readErr, errLinked) {
+		t.Errorf("a linked folder: %v %v", err, readErr)
+	}
 	if raw, err := os.ReadFile(other); err != nil || len(raw) != 0 {
 		t.Fatal("the other file changed", err)
 	}
