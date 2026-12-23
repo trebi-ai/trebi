@@ -121,6 +121,13 @@ func TestMemberPhoneScreens(t *testing.T) {
 			t.Errorf("%s: %d %s", path, code, body)
 		}
 	}
+	// The app learns the role from health.
+	for person, member := range map[string]bool{"Emma": true, "Fritz": false} {
+		_, body := rig.call(t, person, http.MethodGet, "/v1/system/health", "")
+		if strings.Contains(body, `"member":true`) != member || strings.Contains(body, `"drafts"`) == member {
+			t.Errorf("health of %s: %s", person, body)
+		}
+	}
 	if code, body := rig.call(t, "Emma", http.MethodPost, "/v1/inbox/apply", `{"op":"read","ids":["x"]}`); code == http.StatusForbidden {
 		t.Errorf("mark read: %d %s", code, body)
 	}

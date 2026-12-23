@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -143,6 +144,12 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"drain_state":     map[string]any{"draining": s.isDraining(), "running_count": running},
 		"waiting_count":   s.runs.WaitingCount(),
 		"shadow":          s.shadow,
+	}
+	// The app hides from a member what only an admin does. An installed app
+	// hides "New agent" and "Make this a job" without the drafts feature.
+	if s.memberIn(r, "") {
+		body["member"] = true
+		body["features"] = slices.DeleteFunc(body["features"].([]string), func(f string) bool { return f == "drafts" })
 	}
 	if s.ext.EditionVersion != "" {
 		body["edition_version"] = s.ext.EditionVersion
