@@ -125,6 +125,13 @@ func TestBridgeNotDeclared(t *testing.T) {
 		{Connection: "db", Operation: "query", Label: "Run query", Access: AccessAllowed, Gate: "on"},
 		{Connection: "db", Operation: "send", Label: "Send message", Write: true, Access: AccessAllowed, Gate: "ask"},
 	}, list.Operations)
+
+	// The records of an app answer on the app address only, so a content link lists no db.
+	r = newBridgeRig(t, nil, user, `{"schema":"trebi-app/1","kind":"app","title":"Notes","entry":"index.html","records":{"note":{"fields":{"text":{"type":"text"}}}}}`)
+	ready, err = r.b.Hello(context.Background(), r.id, BridgeCall{Cap: r.token(r.id, time.Now().Add(time.Hour)),
+		Hello: &Hello{V: Protocol, Type: FrameHello, Runtime: "trebi.js/1"}})
+	mustNoErr(t, err)
+	expectEqual(t, []Capability{CapUser, CapLog}, ready.Capabilities)
 }
 
 func TestBridgeFrameChecks(t *testing.T) {

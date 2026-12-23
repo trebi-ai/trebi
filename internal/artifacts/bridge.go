@@ -525,6 +525,10 @@ func (b *Bridge) Hello(ctx context.Context, artifactID string, c BridgeCall) (Re
 	if !slices.Contains(p.declared(), CapDownloads) {
 		ready.Capabilities = slices.DeleteFunc(ready.Capabilities, func(c Capability) bool { return c == CapDownloads })
 	}
+	// The records of an app answer on the app address only, so another page has no db.
+	if p.manifest.Records != nil && b.viewer == nil {
+		ready.Capabilities = slices.DeleteFunc(ready.Capabilities, func(c Capability) bool { return c == CapDB })
+	}
 	// The module reads the viewer of the cap, which does not name a person.
 	if b.viewer != nil && b.viewer.Person != "" {
 		p.app = b.viewer
