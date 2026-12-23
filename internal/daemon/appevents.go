@@ -3,10 +3,11 @@ package daemon
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strconv"
 	"sync"
 	"time"
 
@@ -18,6 +19,8 @@ const (
 	appEventsBatch           = 50
 	appEventsPage            = 200
 	appEventsGiveUp          = 24 * time.Hour
+	// appEventsHourly is the most deliveries to one entry in an hour. It ends the loop of an app that reacts to its own events.
+	appEventsHourly = 300
 	// busConsumer is the cursor, with no artifact, where a new on entry starts.
 	busConsumer = "bus"
 	onConsumer  = "on:"
@@ -40,6 +43,9 @@ type appEntry struct {
 	busy        bool
 	fails       int
 	since, next time.Time // the first failure and the next try
+	hour        time.Time // the start of the hour that calls counts
+	calls       int
+	limited     bool // the activity tells about the limit of this hour
 }
 
 // claim gives the state of an entry, or nil while another pass delivers to it.
@@ -111,11 +117,12 @@ func (c *ControlPlane) AppEventsOnce(ctx context.Context) error {
 			return errors.Join(append(errs, err)...)
 		}
 		for _, a := range page {
-			// A removed entry loses its position, so a later entry does not get old events.
-			errs = append(errs, c.AppFeed.Trim(ctx, a.ArtifactID, onConsumer, len(a.Manifest.On)))
+			consumers := make([]string, len(a.Manifest.On))
 			for i, on := range a.Manifest.On {
-				errs = append(errs, c.feedAppEvents(ctx, a, i, on, start, head))
+				consumers[i] = onPosition(on)
+				errs = append(errs, c.feedAppEvents(ctx, a, consumers[i], on, start, head))
 			}
+			errs = append(errs, c.AppFeed.Keep(ctx, a.ArtifactID, onConsumer, consumers))
 		}
 		if next == "" {
 			return errors.Join(errs...)
@@ -124,9 +131,15 @@ func (c *ControlPlane) AppEventsOnce(ctx context.Context) error {
 	}
 }
 
+// onPosition names the position of an entry by its content, so that a version that reorders the entries moves no position.
+func onPosition(on apps.OnSpec) string {
+	raw, _ := json.Marshal(on) // strings only
+	sum := sha256.Sum256(raw)
+	return onConsumer + hex.EncodeToString(sum[:8])
+}
+
 // feedAppEvents delivers the events of one entry after its position, in batches. After a day of failures, it skips them.
-func (c *ControlPlane) feedAppEvents(ctx context.Context, a apps.App, i int, on apps.OnSpec, start, head int64) error {
-	consumer := onConsumer + strconv.Itoa(i)
+func (c *ControlPlane) feedAppEvents(ctx context.Context, a apps.App, consumer string, on apps.OnSpec, start, head int64) error {
 	state := c.events.claim(a.ArtifactID + "/" + consumer)
 	if state == nil {
 		return nil
@@ -169,6 +182,7 @@ type appDelivery struct {
 	giveUp   bool
 	batch    []apps.EventFrame
 	skipped  int
+	over     bool // the limit of the hour dropped a batch
 }
 
 func (d *appDelivery) move(ctx context.Context, seq int64) error {
@@ -200,6 +214,12 @@ func (d *appDelivery) run(ctx context.Context, patterns []string) error {
 	}
 	if err := d.send(ctx); err != nil {
 		return err
+	}
+	if d.over && !d.state.limited {
+		d.state.limited = true
+		if err := d.skip(ctx, "Skipped events: the app got too many in one hour", nil); err != nil {
+			return err
+		}
 	}
 	if !d.giveUp {
 		return nil
@@ -244,8 +264,13 @@ func (d *appDelivery) send(ctx context.Context) error {
 		return nil
 	}
 	last := d.batch[len(d.batch)-1].Seq
+	if d.now.Sub(d.state.hour) >= time.Hour {
+		d.state.hour, d.state.calls, d.state.limited = d.now, 0, false
+	}
 	if d.giveUp {
 		d.skipped += len(d.batch)
+	} else if d.state.calls >= appEventsHourly {
+		d.over = true
 	} else if err := d.c.Apps.DeliverEvents(ctx, d.c.events.backend, d.app, d.on, d.batch); err != nil {
 		if ctx.Err() == nil { // a stop of Trebi is not a failure of the app
 			if d.state.since.IsZero() {
@@ -257,6 +282,7 @@ func (d *appDelivery) send(ctx context.Context) error {
 		return fmt.Errorf("events of %s: %w", d.app.Name, err)
 	} else {
 		d.state.fails, d.state.since, d.state.next = 0, time.Time{}, time.Time{}
+		d.state.calls++
 	}
 	d.batch = d.batch[:0]
 	return d.move(ctx, last)

@@ -103,6 +103,34 @@ func TestAppEventsRetryAndSkip(t *testing.T) {
 	}
 }
 
+// An app that writes on its own events gets a limit of deliveries, and the next hour it gets events again.
+func TestAppEventsLimit(t *testing.T) {
+	r := newEventsRig(t, artifacts.OriginUser)
+	var want []int
+	for range appEventsHourly {
+		r.emit(1, "ws1")
+		want = append(want, 1)
+		if err := r.pass(want...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		r.emit(1, "ws1")
+		if err := r.pass(want...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := r.cp.Apps.Activity(context.Background(), r.id, apps.ActivityOpts{})
+	if err != nil || len(slices.DeleteFunc(rows, func(a apps.Activity) bool { return a.Kind != apps.ActivityEventsSkipped })) != 1 {
+		t.Fatalf("activity %+v %v", rows, err)
+	}
+	r.clock = r.clock.Add(time.Hour)
+	r.emit(1, "ws1")
+	if err := r.pass(append(want, 1)...); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestAppEventsNeedsApproval(t *testing.T) {
 	r := newEventsRig(t, artifacts.OriginRun)
 	r.emit(1, "ws1")
