@@ -337,6 +337,13 @@ func TestChatsStreamNoGap(t *testing.T) {
 	r.store(t, id, "last") // no event follows it, so the ping reads it
 	want("last")
 	s.until(": ping")
+	// The stream ends when a new version waits for a person.
+	nextVersion(t, r.appServices, r.app, chatFiles(t, map[string]any{"options": []any{map[string]any{"harness": "claude", "models": []string{"haiku"}}}}), agentOrigin)
+	for s.lines.Scan() {
+	}
+	if err := s.lines.Err(); err != nil {
+		t.Fatalf("the stream stayed open: %v", err)
+	}
 }
 
 func TestChatsPageCall(t *testing.T) {

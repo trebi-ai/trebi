@@ -522,16 +522,31 @@ func (c *Chats) ServeStream(w http.ResponseWriter, r *http.Request, p artifacts.
 	}
 	ping := time.NewTicker(c.opts.PingEvery)
 	defer ping.Stop()
+	// A person can take the approval back while the stream is open. The page then connects again and gets the reason.
+	allowed := func() error {
+		_, err := c.callOf(ctx, p)
+		return err
+	}
 	for err == nil {
 		select {
 		case <-ctx.Done():
 			return
 		case e := <-events:
-			err = s.live(ctx, e)
+			if e.Seq > 0 { // not for each delta
+				err = allowed()
+			}
+			if err == nil {
+				err = s.live(ctx, e)
+			}
 		case f := <-actions:
-			err = s.frame(f)
+			if err = allowed(); err == nil {
+				err = s.frame(f)
+			}
 		case <-ping.C:
 			// A slow stream drops events. The replay gets a last one that no other event follows.
+			if err = allowed(); err != nil {
+				return
+			}
 			if err = s.replay(ctx); err == nil {
 				err = s.write(": ping\n\n")
 			}
