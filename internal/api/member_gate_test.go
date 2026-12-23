@@ -72,6 +72,7 @@ func TestMemberPhoneRoutes(t *testing.T) {
 		"POST /v1/requests/{id}/answer",
 		"POST /v1/requests/{id}/dismiss",
 		"POST /v1/runs/{id}/approve",
+		"POST /v1/speech/transcriptions",
 		"POST /v1/workspaces/{id}/uploads",
 	}
 	universe := mcpRouteUniverse(t)

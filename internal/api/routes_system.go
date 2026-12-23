@@ -145,6 +145,9 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"waiting_count":   s.runs.WaitingCount(),
 		"shadow":          s.shadow,
 	}
+	if s.speech.Supported() {
+		body["features"] = append(body["features"].([]string), "speech")
+	}
 	// The app hides from a member what only an admin does. An installed app
 	// hides "New agent" and "Make this a job" without the drafts feature.
 	if s.memberIn(r, "") {

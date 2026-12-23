@@ -68,6 +68,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/secretsvc"
 	"github.com/trebi-ai/trebi/internal/skills"
+	"github.com/trebi-ai/trebi/internal/speech"
 	"github.com/trebi-ai/trebi/internal/state"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/templates"
@@ -140,6 +141,7 @@ type Server struct {
 	appTokens    *apps.Tokens              // bound with appNotifier
 	appChats     *apps.Chats               // nil until bound: chat is unavailable
 	screens      *screens                  // the open windows of the agent chats
+	speech       *speech.Service           // speech to text on this machine
 	shares       *artifacts.Shares         // nil until bound
 	sharePws     *artifacts.SharePasswords // nil until bound
 	elements     *elements.Library         // nil answers 404 at /_t/
@@ -237,6 +239,8 @@ type Options struct {
 	FindBrowser func() (string, error)
 	// PageWait is the wait for the result of an action on an open view. Zero takes the default.
 	PageWait time.Duration
+	// Speech overrides the speech service, for tests. Nil makes that of this machine.
+	Speech *speech.Service
 }
 
 // New builds an API server.
@@ -376,6 +380,9 @@ func New(st *store.Store, opts Options) *Server {
 	toolsCfg, _ := config.Load()
 	s.toolbed = toolbed.New(st, toolbed.Options{Home: home.ToolbedDir(), Strict: toolsCfg != nil && toolsCfg.Toolbed.Strict(),
 		Path: os.Getenv("PATH"), Build: Version}).WithWorkspaces(ws).WithRuns(r).WithAlerts(s.alerts).WithConnectors(s.connectors)
+	if s.speech = opts.Speech; s.speech == nil {
+		s.speech = speech.New(s.toolbed, home.SpeechDir(), speech.DefaultPins())
+	}
 	// The machines service reads the tools for the needs check of a move.
 	s.bindMachines()
 	sk.WithPlacer(s.toolbed).WithToolbed(s.toolbed)
@@ -741,6 +748,7 @@ func (s *Server) Handler() http.Handler {
 	s.routeEvents(mux)
 	s.routeInbox(mux)
 	s.routeConversations(mux)
+	s.routeSpeech(mux)
 	s.routeDrafts(mux)
 	s.routeConnectors(mux)
 	s.routeRouting(mux)

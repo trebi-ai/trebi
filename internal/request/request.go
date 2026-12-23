@@ -2078,6 +2078,17 @@ func BuildSystemRestart(confirm bool) HTTPRequest {
 	return HTTPRequest{Method: "POST", Path: withQuery("/v1/system/restart", confirmQ(confirm))}
 }
 
+// BuildSpeechPath builds GET /v1/speech.
+func BuildSpeechPath() string { return "/v1/speech" }
+
+// BuildSpeechInstall builds POST /v1/speech/install.
+func BuildSpeechInstall() HTTPRequest { return HTTPRequest{Method: "POST", Path: "/v1/speech/install"} }
+
+// BuildSpeechRemove builds DELETE /v1/speech.
+func BuildSpeechRemove(confirm bool) HTTPRequest {
+	return HTTPRequest{Method: "DELETE", Path: withQuery("/v1/speech", confirmQ(confirm))}
+}
+
 // BuildSystemHealthPath builds GET /v1/system/health.
 func BuildSystemHealthPath() string {
 	return "/v1/system/health"
