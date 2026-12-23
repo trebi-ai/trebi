@@ -19,6 +19,20 @@ func (s stepJobs) StepJob(ref string) (*job.Job, bool) {
 	return j, ok
 }
 
+// stepJobsWith is the resolver of a workspace and one job that is not on
+// disk yet.
+type stepJobsWith struct {
+	job.StepJobs
+	extra *job.Job
+}
+
+func (s stepJobsWith) StepJob(ref string) (*job.Job, bool) {
+	if ref == s.extra.Name {
+		return s.extra, true
+	}
+	return s.StepJobs.StepJob(ref)
+}
+
 // newStepJobs builds the resolver of a workspace over its parsed jobs.
 func newStepJobs(jobs []*job.Job) stepJobs {
 	byName := make(map[string]*job.Job, len(jobs))

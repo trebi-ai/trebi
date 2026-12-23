@@ -33,6 +33,7 @@ func (s *Server) routeSteps(mux *http.ServeMux) {
 	mux.HandleFunc("PATCH /v1/jobs/{name}/steps/{id}", s.handleJobStepSet)
 	mux.HandleFunc("DELETE /v1/jobs/{name}/steps/{id}", s.handleJobStepDelete)
 	mux.HandleFunc("POST /v1/jobs/{name}/steps/{id}/move", s.handleJobStepMove)
+	mux.HandleFunc("POST /v1/jobs/{name}/steps/{id}/extract", s.handleJobStepExtract)
 	mux.HandleFunc("POST /v1/jobs/{name}/steps/{id}/test", s.handleJobStepTest)
 	mux.HandleFunc("GET /v1/runs/{id}/steps", s.handleRunSteps)
 	mux.HandleFunc("GET /v1/runs/{id}/steps/{step}/log", s.handleRunStepLog)
@@ -473,6 +474,45 @@ func (s *Server) handleJobStepMove(w http.ResponseWriter, r *http.Request) {
 	writeStepResult(w, http.StatusOK, out, "step_move")
 }
 
+// stepExtractBody is the body of POST /v1/jobs/{name}/steps/{id}/extract.
+// To is the short name of the new job.
+type stepExtractBody struct {
+	To   string `json:"to"`
+	Note string `json:"note"`
+}
+
+func (s *Server) handleJobStepExtract(w http.ResponseWriter, r *http.Request) {
+	row, _, ok := s.stepJob(w, r)
+	if !ok || !s.requireStepScope(w, r, row) {
+		return
+	}
+	var body stepExtractBody
+	if !decodeStepBody(w, r, &body) {
+		return
+	}
+	res, err := s.extractStep(withStepNote(r.Context(), body.Note), row, r.PathValue("id"),
+		stepExtractRequest{Name: body.To, IfMatch: ifMatchHeader(r)})
+	if err != nil {
+		writeExtractErr(w, row, err)
+		return
+	}
+	setETagHash(w, res.SourceHash)
+	writeJSON(w, http.StatusCreated, res)
+}
+
+// stepNote is the note of a step write in the context of its request.
+type stepNote struct{}
+
+func withStepNote(ctx context.Context, note string) context.Context {
+	return context.WithValue(ctx, stepNote{}, note)
+}
+
+// stepNoteFrom is the note that the request of ctx carries.
+func stepNoteFrom(ctx context.Context) string {
+	note, _ := ctx.Value(stepNote{}).(string)
+	return note
+}
+
 // handleJobStepTest tests one saved step of a job (D12: a change to the
 // step applies first). show prints what the step starts with and writes no
 // run row. Without show, the test is a run with the role test.
@@ -730,6 +770,8 @@ func (s *Server) handleJobStepsSubtree(w http.ResponseWriter, r *http.Request, p
 		s.handleJobStepDelete(w, r)
 	case len(parts) == 3 && parts[2] == "move" && r.Method == http.MethodPost:
 		s.handleJobStepMove(w, r)
+	case len(parts) == 3 && parts[2] == "extract" && r.Method == http.MethodPost:
+		s.handleJobStepExtract(w, r)
 	case len(parts) == 3 && parts[2] == "test" && r.Method == http.MethodPost:
 		s.handleJobStepTest(w, r)
 	default:
