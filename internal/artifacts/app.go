@@ -68,8 +68,6 @@ var (
 	ErrAppNameTaken = errors.New("another app on this machine has this name")
 	// ErrNoUV is a save of an app with code on a machine that has no uv.
 	ErrNoUV = errors.New("uv is not on this machine")
-	// ErrNoDeno is a save of an app with Deno code on a machine that has no Deno.
-	ErrNoDeno = errors.New("deno is not on this machine")
 	// ErrNoBun is a save of an app with Bun code on a machine that has no Bun.
 	ErrNoBun = errors.New("bun is not on this machine")
 )

@@ -37,7 +37,7 @@ type ScaffoldOpts struct {
 	Title       string
 	Description string
 	Level       ScaffoldLevel // empty is ScaffoldRecords
-	Runtime     RuntimeKind   // empty is RuntimeDeno; a records app has none
+	Runtime     RuntimeKind   // empty is RuntimeBun; a records app has none
 	Chat        bool          // adds a chat; only a records app
 	// The look of the app. An empty field takes the default.
 	Color     string
@@ -58,7 +58,7 @@ type scaffoldData struct {
 	Mark   string
 }
 
-// Scaffold writes a new app into a folder: the files of the templates, the runtime package, then the format, the lock file and the built page that the runtime makes. It does not call `uv init` or `deno init`, so the files are fixed. The app passes the check of a save as it is.
+// Scaffold writes a new app into a folder: the files of the templates, the runtime package, then the format, the lock file and the built page that the runtime makes. It does not call `uv init` or `bun init`, so the files are fixed. The app passes the check of a save as it is.
 type Scaffold struct {
 	tc Toolchains
 }
@@ -88,7 +88,7 @@ var scaffoldNameRE = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
 
 // scaffoldServiceFiles are the templates of a service of each runtime. Write writes them only for ScaffoldService.
 var scaffoldServiceFiles = map[RuntimeKind][]string{ //nolint:gochecknoglobals // static table, never mutated
-	RuntimeDeno: {"api.json", "src/api.ts", "src/server.ts", "tests/api_test.ts", "web/src/main.ts"},
+	RuntimeBun: {"api.json", "src/api.ts", "src/server.ts", "tests/api_test.ts", "web/src/main.ts"},
 	RuntimeUV:   {"api.json", packageDir + "/server.py", "tests/test_server.py"},
 }
 
@@ -98,7 +98,7 @@ var scaffoldChatFiles = []string{"skill/CHAT.md", "web/chat.js"} //nolint:gochec
 // NewScaffold makes the scaffold. tc makes the lock file and the built page of the new folder.
 func NewScaffold(tc Toolchains) *Scaffold { return &Scaffold{tc: tc} }
 
-// Write writes the app o into dir. For an app with code, it then makes its lock file and, for a Deno service, its built page. A records app needs no runtime. dir must be absent or empty. It returns the paths of the files that it wrote, relative to dir and in alphabetical order. Errors: *artifacts.InvalidError, ErrDirNotEmpty, artifacts.ErrNoUV or artifacts.ErrNoDeno (then it writes no file), the end of ctx, and a failure of the runtime: the files stay, and the error says how to make the lock file.
+// Write writes the app o into dir. For an app with code, it then makes its lock file and, for a Bun service, its built page. A records app needs no runtime. dir must be absent or empty. It returns the paths of the files that it wrote, relative to dir and in alphabetical order. Errors: *artifacts.InvalidError, ErrDirNotEmpty, artifacts.ErrNoUV or artifacts.ErrNoBun (then it writes no file), the end of ctx, and a failure of the runtime: the files stay, and the error says how to make the lock file.
 func (s *Scaffold) Write(ctx context.Context, dir string, o ScaffoldOpts) ([]string, error) {
 	if err := o.Check(); err != nil {
 		return nil, err
@@ -163,7 +163,7 @@ func (s *Scaffold) Write(ctx context.Context, dir string, o ScaffoldOpts) ([]str
 	return paths, s.lock(ctx, dir, m)
 }
 
-// lock makes the lock file of the app in dir, and the built page of a Deno service. A failure leaves the files in dir, and the error says how to make the lock file.
+// lock makes the lock file of the app in dir, and the built page of a Bun service. A failure leaves the files in dir, and the error says how to make the lock file.
 func (s *Scaffold) lock(ctx context.Context, dir string, m Manifest) error {
 	var (
 		step, help string
@@ -174,16 +174,16 @@ func (s *Scaffold) lock(ctx context.Context, dir string, m Manifest) error {
 		step, help = "uv lock", "Run `uv lock` in "+dir+" when uv works"
 		out, err = s.tc.UV.Lock(ctx, dir, m)
 	} else {
-		step, help = "deno fmt", "Run `trebi app upgrade "+dir+"`, then `trebi app check --fix "+dir+"`, when Deno works"
-		// The title and the description can make a line that the format step of a check refuses.
-		out, err = s.tc.Deno.Format(ctx, dir)
-		if err == nil {
-			step = "deno install"
-			out, err = s.tc.Deno.Relock(ctx, dir, m)
-		}
+		step, help = "bun install", "Run `trebi app upgrade "+dir+"`, then `trebi app check --fix "+dir+"`, when Bun works"
+		out, err = s.tc.Bun.Relock(ctx, dir)
 		if err == nil && m.Service != nil {
-			step = "deno bundle"
-			out, err = s.tc.Deno.BuildPage(ctx, dir)
+			step = "bun build"
+			out, err = s.tc.Bun.BuildPage(ctx, dir)
+		}
+		if err == nil {
+			// The title and the description can make a line that the format step of a check refuses.
+			step = "bun fmt"
+			out, err = s.tc.Bun.Format(ctx, dir)
 		}
 	}
 	switch {
@@ -196,7 +196,7 @@ func (s *Scaffold) lock(ctx context.Context, dir string, m Manifest) error {
 		step, dir, err, strings.TrimSpace(string(out)), dir, help)
 }
 
-// Check refuses a level that is not records, code, or service, a runtime for a records app, a runtime that is not deno or uv, a name that is not an artifact name that starts with a letter, a name that Python cannot use for a uv app, and a title that the app description does not admit. Errors: *artifacts.InvalidError.
+// Check refuses a level that is not records, code, or service, a runtime for a records app, a runtime that is not bun or uv, a name that is not an artifact name that starts with a letter, a name that Python cannot use for a uv app, and a title that the app description does not admit. Errors: *artifacts.InvalidError.
 func (o ScaffoldOpts) Check() error {
 	var errs []artifacts.FieldError
 	kind := o.runtime()
@@ -206,8 +206,8 @@ func (o ScaffoldOpts) Check() error {
 	case level == ScaffoldRecords && o.Runtime != "":
 		errs = append(errs, artifacts.FieldError{Field: "runtime", Message: "a records app has no code; use the level code or service"})
 		kind = ""
-	case kind != RuntimeDeno && kind != RuntimeUV:
-		errs = append(errs, artifacts.FieldError{Field: "runtime", Message: "must be deno or uv"})
+	case kind != RuntimeBun && kind != RuntimeUV:
+		errs = append(errs, artifacts.FieldError{Field: "runtime", Message: "must be bun or uv"})
 	}
 	if o.Chat && o.level() != ScaffoldRecords {
 		errs = append(errs, artifacts.FieldError{Field: "chat", Message: "is for a records app; in an app with code, add the chat by hand"})
@@ -242,8 +242,8 @@ func (o ScaffoldOpts) Service() bool { return o.Level == ScaffoldService }
 // level is the level of the app: records when none is named.
 func (o ScaffoldOpts) level() ScaffoldLevel { return cmp.Or(o.Level, ScaffoldRecords) }
 
-// runtime is the runtime of the app: Deno when none is named.
-func (o ScaffoldOpts) runtime() RuntimeKind { return cmp.Or(o.Runtime, RuntimeDeno) }
+// runtime is the runtime of the app: Bun when none is named.
+func (o ScaffoldOpts) runtime() RuntimeKind { return cmp.Or(o.Runtime, RuntimeBun) }
 
 // target is the path in the folder of the new app for the template at rel.
 func (o ScaffoldOpts) target(rel string) string {

@@ -90,8 +90,6 @@ type checkCommand struct {
 	args []string
 	// compare is the bundle file that the output file of the command must equal, or empty.
 	compare string
-	// out is the flag of the output file of a command with compare. A flag that ends with = takes the path in the same argument.
-	out string
 }
 
 // checkBundle is the bundle of one check: its folder, its files, the name of the app, and its manifest.
@@ -204,7 +202,7 @@ const (
 	// timeoutNote ends the message of a step that timed out.
 	timeoutNote = "This step did not end in time."
 	useLog      = "Use log from trebi-app, not print or console."
-	stalePage   = denoBundle + " is not the build of " + denoPage + ". Run `trebi app check --fix <dir>`, then save again."
+	stalePage   = pageBuilt + " is not the build of " + pageSource + ". Run `trebi app check --fix <dir>`, then save again."
 )
 
 var (
@@ -231,11 +229,11 @@ func NewChecker(tc Toolchains, probe healthProber, o CheckOptions) *Checker {
 	}
 }
 
-// Check runs the check of the bundle in dir. name is the name of the app. The steps run in the order of the plan of the runtime and stop at the first failure. A bundle with no tool, no service, and no pyproject.toml passes, and each step is skip; with a render step, its bundle step and its render step run. A check waits for a free slot of Parallel within Timeout. Errors: *CheckError (a step failed or timed out), the end of the context of the caller (or no free slot within Timeout), artifacts.ErrNoUV, artifacts.ErrNoDeno, artifacts.ErrNoBun.
+// Check runs the check of the bundle in dir. name is the name of the app. The steps run in the order of the plan of the runtime and stop at the first failure. A bundle with no tool, no service, and no pyproject.toml passes, and each step is skip; with a render step, its bundle step and its render step run. A check waits for a free slot of Parallel within Timeout. Errors: *CheckError (a step failed or timed out), the end of the context of the caller (or no free slot within Timeout), artifacts.ErrNoUV, artifacts.ErrNoBun.
 func (c *Checker) Check(ctx context.Context, dir, name string, m Manifest, o CheckRun) (CheckReport, error) {
 	start := c.opts.Now()
 	report := CheckReport{Passed: true}
-	// Deno compares its permissions with resolved paths, and the temp folder of macOS is a link.
+	// The temp folder of macOS is a link, and the commands get the resolved path.
 	dir, err := filepath.EvalSymlinks(dir)
 	if err != nil {
 		return report, err
@@ -270,7 +268,7 @@ func (c *Checker) Check(ctx context.Context, dir, name string, m Manifest, o Che
 	return c.steps(caller, ctx, start, tc, b, tc.checkPlan(b.fsys, dir, m), report)
 }
 
-// Fix formats the code of the bundle in dir and builds its page, in place. A failed command gives a fail result, and the next command runs. Errors: artifacts.ErrNoUV, artifacts.ErrNoDeno, a command that does not start, and the end of ctx.
+// Fix formats the code of the bundle in dir and builds its page, in place. A failed command gives a fail result, and the next command runs. Errors: artifacts.ErrNoUV, artifacts.ErrNoBun, a command that does not start, and the end of ctx.
 func (c *Checker) Fix(ctx context.Context, dir string, m Manifest) ([]CheckResult, error) {
 	b := checkBundle{dir: dir, fsys: os.DirFS(dir), m: m}
 	if !b.hasCode() {
@@ -313,7 +311,7 @@ func (c *Checker) CheckSave(ctx context.Context, dir, name string, m Manifest, k
 	}
 	start := c.opts.Now()
 	report := CheckReport{Passed: true, Reused: true}
-	// Deno compares its permissions with resolved paths, and the temp folder of macOS is a link.
+	// The temp folder of macOS is a link, and the commands get the resolved path.
 	dir, err := filepath.EvalSymlinks(dir)
 	if err != nil {
 		return report, err
@@ -341,8 +339,6 @@ func (c *Checker) CheckSave(ctx context.Context, dir, name string, m Manifest, k
 // planner is the toolchain of m for its plan only. A plan reads no field of its toolchain.
 func (m Manifest) planner() toolchain {
 	switch m.RuntimeKind() {
-	case RuntimeDeno:
-		return (*Deno)(nil)
 	case RuntimeBun:
 		return (*Bun)(nil)
 	}
@@ -363,8 +359,8 @@ func (m Manifest) codeKey(name string, sums map[string]string) string {
 	}
 	h := sha256.New()
 	h.Write([]byte("code/1\x00" + name))
-	// The check of Deno and of Bun reads each page file, so each one is in the key.
-	python := m.RuntimeKind() != RuntimeDeno && m.RuntimeKind() != RuntimeBun
+	// The check of Bun reads each page file, so each one is in the key.
+	python := m.RuntimeKind() != RuntimeBun
 	for _, p := range slices.Sorted(maps.Keys(sums)) {
 		if python && strings.HasPrefix(p, root) && !strings.HasSuffix(p, ".py") &&
 			!strings.HasSuffix(p, ".pyi") && !strings.HasSuffix(p, ".ipynb") {
@@ -381,10 +377,8 @@ func (c *Checker) bundleStep(fsys fs.FS, name string, m Manifest) CheckResult {
 	r := c.result(StepBundle, start)
 	rules := []func(fs.FS, string, Manifest) []string{skillLines, testLines, migrationLines, dependencyLines, moduleLines, warningLines, runtimePackageLines, colorLines}
 	switch m.RuntimeKind() {
-	case RuntimeDeno:
-		rules = []func(fs.FS, string, Manifest) []string{skillLines, testLines, migrationLines, dependencyLines, moduleLines, denoConfigLines, denoReferenceLines, runtimePackageLines, colorLines}
 	case RuntimeBun: // CheckBundle holds the rules of the config, because they run before the install
-		rules = []func(fs.FS, string, Manifest) []string{skillLines, testLines, migrationLines, dependencyLines, moduleLines, runtimePackageLines, colorLines}
+		rules = []func(fs.FS, string, Manifest) []string{skillLines, testLines, migrationLines, dependencyLines, moduleLines, referenceLines, runtimePackageLines, colorLines}
 	}
 	var lines []string
 	for _, rule := range rules {
@@ -463,7 +457,7 @@ func liveAPI(ctx context.Context, addr, name string) ([]byte, error) {
 	return raw, nil
 }
 
-// Spec starts the service of the bundle in dir and gives the text of api.json from its routes. Errors: ErrNoService, the faults of the list (*artifacts.InvalidError), the errors of the probe, artifacts.ErrNoUV, artifacts.ErrNoDeno.
+// Spec starts the service of the bundle in dir and gives the text of api.json from its routes. Errors: ErrNoService, the faults of the list (*artifacts.InvalidError), the errors of the probe, artifacts.ErrNoUV, artifacts.ErrNoBun.
 func (c *Checker) Spec(ctx context.Context, dir, name string, m Manifest) ([]byte, error) {
 	if m.Service == nil {
 		return nil, ErrNoService
@@ -576,11 +570,7 @@ func (c *Checker) commandStep(ctx context.Context, tc toolchain, b checkBundle, 
 		defer func() { _ = os.RemoveAll(tmp) }() // a temporary folder
 		built = filepath.Join(tmp, path.Base(cmd.compare))
 		args = slices.Clone(args)
-		if strings.HasSuffix(cmd.out, "=") {
-			args = append(args, cmd.out+built)
-		} else {
-			args = append(args, cmd.out, built)
-		}
+		args = append(args, "--outfile="+built)
 	}
 	run, err := tc.Command(b.dir, c.env(b.m.python()), args...)
 	if err != nil {
@@ -615,8 +605,7 @@ func (c *Checker) health(ctx context.Context, tc toolchain, b checkBundle) Check
 	start := c.opts.Now()
 	r := c.result(StepHealth, start)
 	a := App{Name: b.name, Manifest: b.m}
-	// The probe makes the folders, so the command shows their place only.
-	r.Command = tc.Name() + " " + strings.Join(tc.ServeArgs(b.dir, a, Grant{Bundle: b.dir, Data: "<data>", Tmp: "<tmp>"}), " ")
+	r.Command = tc.Name() + " " + strings.Join(tc.ServeArgs(b.dir, a), " ")
 	hctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	limit := time.AfterFunc(c.opts.HealthWait, func() { cancel(context.DeadlineExceeded) })
@@ -949,8 +938,8 @@ func testLines(fsys fs.FS, _ string, m Manifest) []string {
 		return nil // the render step checks a bundle with no code
 	}
 	glob := testsGlob
-	if kind := m.RuntimeKind(); kind == RuntimeDeno || kind == RuntimeBun {
-		glob = denoTests
+	if m.RuntimeKind() == RuntimeBun {
+		glob = testFiles
 	}
 	tests, err := fs.Glob(fsys, glob)
 	if err != nil {
@@ -999,16 +988,13 @@ func migrationLines(fsys fs.FS, _ string, m Manifest) []string {
 	return lines
 }
 
-// dependencyLines refuses the dependency files that the runtime does not read. For Deno, denoBundleLines refuses package.json.
-// Bun reads package.json and bun.lock only.
+// dependencyLines refuses the dependency files that the runtime does not read.
 func dependencyLines(fsys fs.FS, _ string, m Manifest) []string {
 	holds := projectFile + " and uv.lock hold"
 	var others []string // the files of another runtime
 	switch m.RuntimeKind() {
-	case RuntimeDeno:
-		holds, others = denoConfig+" holds", []string{projectFile, "uv.lock"}
 	case RuntimeBun:
-		holds, others = bunConfig+" and "+bunLockFile+" hold", []string{denoConfig, denoLock, projectFile, "uv.lock", "package-lock.json", "yarn.lock", "pnpm-lock.yaml"}
+		holds, others = bunConfig+" and "+bunLockFile+" hold", []string{projectFile, "uv.lock", "package-lock.json", "yarn.lock", "pnpm-lock.yaml"}
 	}
 	entries, err := fs.ReadDir(fsys, ".")
 	if err != nil {
@@ -1033,7 +1019,7 @@ func otherDependency(name string) bool {
 // moduleLines refuses a module of src with a name that says nothing: utils or helpers.
 func moduleLines(fsys fs.FS, _ string, m Manifest) []string {
 	ext := ".py"
-	if kind := m.RuntimeKind(); kind == RuntimeDeno || kind == RuntimeBun {
+	if m.RuntimeKind() == RuntimeBun {
 		ext = ".ts"
 	}
 	var lines []string

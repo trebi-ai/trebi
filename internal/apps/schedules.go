@@ -274,7 +274,7 @@ func (s *Service) scheduleViews(ctx context.Context, a App) ([]ScheduleView, err
 
 // RunTool runs a tool of an app inside the daemon, with no shell, in its own process group. stdin is its input, or nil. Errors: the errors of ToolLaunch, ErrToolTimeout, and the error of the start.
 func (s *Service) RunTool(ctx context.Context, id, tool string, c Caller, stdin io.Reader) (ToolResult, error) {
-	launch, used, err := s.ToolLaunch(ctx, id, tool, c, "")
+	launch, used, err := s.ToolLaunch(ctx, id, tool, c)
 	if err != nil {
 		return ToolResult{}, err
 	}

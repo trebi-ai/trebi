@@ -33,7 +33,7 @@ type Options struct {
 	Exec func(path string, argv, env []string) error
 	// ToolRun runs a tool of an app for `trebi app tool`. Nil starts the tool as a child process.
 	ToolRun toolRunner
-	// ExactTools gives the Deno of `trebi app check` and `trebi app upgrade`. Nil is toolbed.
+	// ExactTools gives the Bun of `trebi app check` and `trebi app upgrade`. Nil is toolbed.
 	ExactTools exactTools
 	// Browser gives the browser of the render step of `trebi app check`. Nil is the Chrome or Chromium of this machine.
 	Browser func() (apps.Inspector, error)

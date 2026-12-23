@@ -102,8 +102,6 @@ type EnvOpts struct {
 	Tool bool
 	// DataDir replaces the data folder of the app. Empty is that folder.
 	DataDir string
-	// WorkDir is the folder of the caller of a tool. A sandboxed tool can use it.
-	WorkDir string
 	Use     secrets.Use
 }
 
@@ -252,7 +250,6 @@ const (
 	ReasonSecretMissing Reason = "secret_missing"
 	ReasonSecretsLocked Reason = "secrets_locked"
 	ReasonNoUV          Reason = "no_uv"
-	ReasonNoDeno        Reason = "no_deno"
 	ReasonNoBun         Reason = "no_bun"
 	ReasonInstallFailed Reason = "install_failed"
 	ReasonShadow        Reason = "shadow"
@@ -707,7 +704,7 @@ func (s *Supervisor) Probe(ctx context.Context, dir string, a App, seed string, 
 	}
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel() // SIGTERM, then SIGKILL after ExitWait
-	r, err := s.startRunner(runCtx, a, dir, env, s.grant(a, dir, o), "", probeOutput)
+	r, err := s.startRunner(runCtx, a, dir, env, port, "", probeOutput)
 	if err != nil {
 		return nil, fmt.Errorf("%w: the start of the service: %v", ErrAppCrashed, err)
 	}
@@ -1073,7 +1070,7 @@ func (s *Supervisor) startOnce(ctx context.Context, p *proc, l *loop) (*runner, 
 		return nil, refused, false
 	}
 	dir := home.AppVersionDir(a.ArtifactID, a.InstalledVersion)
-	r, err := s.startRunner(ctx, a, dir, env, s.grant(a, dir, o), token, 0)
+	r, err := s.startRunner(ctx, a, dir, env, port, token, 0)
 	if err != nil {
 		s.loopState(p, l, StateCrashed, cmp.Or(reasonOfStart(err), ""), "start the service: "+err.Error(), time.Time{})
 		return nil, refused, false
@@ -1121,9 +1118,9 @@ func gateRule(err error) *startRule {
 	return &startRule{state: StateStopped, msg: err.Error()}
 }
 
-// startRunner starts the process of the service of a in dir with the grant g. The output goes to the log of the app and, when keep is over zero, to the buffer.
-func (s *Supervisor) startRunner(ctx context.Context, a App, dir string, env []string, g Grant, token string, keep int) (*runner, error) {
-	r := &runner{s: s, app: a, version: a.InstalledVersion, port: g.Port, token: token, waited: make(chan error, 1), out: &output{keep: keep}}
+// startRunner starts the process of the service of a in dir, which listens on port. The output goes to the log of the app and, when keep is over zero, to the buffer.
+func (s *Supervisor) startRunner(ctx context.Context, a App, dir string, env []string, port int, token string, keep int) (*runner, error) {
+	r := &runner{s: s, app: a, version: a.InstalledVersion, port: port, token: token, waited: make(chan error, 1), out: &output{keep: keep}}
 	if a.ArtifactID != "" {
 		r.out.log = streamlog.New(home.AppLogPath(a.ArtifactID))
 		if s.apps != nil {
@@ -1135,7 +1132,7 @@ func (s *Supervisor) startRunner(ctx context.Context, a App, dir string, env []s
 	if err != nil {
 		return nil, err
 	}
-	c, err := tc.Command(dir, env, tc.ServeArgs(dir, a, g)...)
+	c, err := tc.Command(dir, env, tc.ServeArgs(dir, a)...)
 	if err != nil {
 		return nil, err
 	}
@@ -1654,9 +1651,6 @@ func reasonOfSecrets(err error) Reason {
 func reasonOfStart(err error) Reason {
 	if errors.Is(err, artifacts.ErrNoUV) {
 		return ReasonNoUV
-	}
-	if errors.Is(err, artifacts.ErrNoDeno) {
-		return ReasonNoDeno
 	}
 	if errors.Is(err, artifacts.ErrNoBun) {
 		return ReasonNoBun

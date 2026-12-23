@@ -11,7 +11,7 @@ import (
 	"testing/fstest"
 )
 
-var runtimeKinds = []RuntimeKind{RuntimeDeno, RuntimeUV}
+var runtimeKinds = []RuntimeKind{RuntimeBun, RuntimeUV}
 
 func TestRuntimeReleasesHaveCurrent(t *testing.T) {
 	t.Parallel()
@@ -82,7 +82,7 @@ func TestPackageSum(t *testing.T) {
 
 func TestRuntimePackageLines(t *testing.T) {
 	uv := Manifest{Runtime: Runtime{UV: &UVRuntime{}}}
-	deno := Manifest{Runtime: Runtime{Deno: &DenoRuntime{}}}
+	bun := Manifest{Runtime: Runtime{Bun: &BunRuntime{}}}
 	const changed = "trebi-app/: is changed. Do not edit it. Run `trebi app upgrade <dir>` to restore it."
 	edit := func(dir string) string {
 		if err := os.WriteFile(filepath.Join(dir, "trebi-app", "mod.ts"), []byte("//"), 0o644); err != nil {
@@ -95,11 +95,11 @@ func TestRuntimePackageLines(t *testing.T) {
 		m    Manifest
 		want []string
 	}{
-		"no folder":    {t.TempDir(), deno, nil},
-		"current deno": {writeCopy(t, RuntimeDeno), deno, nil},
+		"no folder":    {t.TempDir(), bun, nil},
+		"current bun":  {writeCopy(t, RuntimeBun), bun, nil},
 		"current uv":   {writeCopy(t, RuntimeUV), uv, nil},
-		"changed file": {edit(writeCopy(t, RuntimeDeno)), deno, []string{changed}},
-		"deno in uv":   {writeCopy(t, RuntimeDeno), uv, []string{changed}},
+		"changed file": {edit(writeCopy(t, RuntimeBun)), bun, []string{changed}},
+		"bun in uv":    {writeCopy(t, RuntimeBun), uv, []string{changed}},
 	} {
 		if got := runtimePackageLines(os.DirFS(tc.dir), "shop", tc.m); !slices.Equal(got, tc.want) {
 			t.Errorf("%s: %q, want %q", name, got, tc.want)
@@ -107,15 +107,15 @@ func TestRuntimePackageLines(t *testing.T) {
 	}
 
 	// An older release passes with a note.
-	dir := edit(writeCopy(t, RuntimeDeno))
+	dir := edit(writeCopy(t, RuntimeBun))
 	sum, err := PackageSum(os.DirFS(filepath.Join(dir, "trebi-app")))
 	if err != nil {
 		t.Fatal(err)
 	}
 	releases := runtimeReleases
 	t.Cleanup(func() { runtimeReleases = releases })
-	runtimeReleases = append(slices.Clone(releases), RuntimePackage{Kind: RuntimeDeno, Version: "0.9.0", Sum: sum})
-	if fault, note := runtimePackage(os.DirFS(dir), deno); fault != "" || !strings.Contains(note, "version 0.9.0 is older") {
+	runtimeReleases = append(slices.Clone(releases), RuntimePackage{Kind: RuntimeBun, Version: "0.9.0", Sum: sum})
+	if fault, note := runtimePackage(os.DirFS(dir), bun); fault != "" || !strings.Contains(note, "version 0.9.0 is older") {
 		t.Errorf("fault %q, note %q", fault, note)
 	}
 }
@@ -142,8 +142,8 @@ func TestWritePackage(t *testing.T) {
 			t.Errorf("%s: entries %v %v", kind, entries, err)
 		}
 		m := Manifest{}
-		if kind == RuntimeDeno {
-			m.Runtime.Deno = &DenoRuntime{}
+		if kind == RuntimeBun {
+			m.Runtime.Bun = &BunRuntime{}
 		} else {
 			m.Runtime.UV = &UVRuntime{}
 		}

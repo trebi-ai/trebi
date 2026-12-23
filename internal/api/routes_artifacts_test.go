@@ -1641,29 +1641,29 @@ func TestArtifactSaveNoUV(t *testing.T) {
 	}
 }
 
-// noDenoHooks refuses each app save, as a machine with no Deno does.
-type noDenoHooks struct{ artifacts.AppHooks }
+// noBunHooks refuses each app save, as a machine with no Bun does.
+type noBunHooks struct{ artifacts.AppHooks }
 
-func (noDenoHooks) Stage(context.Context, artifacts.AppBundle) (artifacts.AppStage, error) {
-	return artifacts.AppStage{}, artifacts.ErrNoDeno
+func (noBunHooks) Stage(context.Context, artifacts.AppBundle) (artifacts.AppStage, error) {
+	return artifacts.AppStage{}, artifacts.ErrNoBun
 }
 
-// TestArtifactSaveNoDeno proves that a save that needs Deno answers 503
-// unavailable on a machine with no Deno.
-func TestArtifactSaveNoDeno(t *testing.T) {
+// TestArtifactSaveNoBun proves that a save that needs Bun answers 503
+// unavailable on a machine with no Bun.
+func TestArtifactSaveNoBun(t *testing.T) {
 	var st *store.Store
 	srv, base := startTestServerSeeded(t, api.Options{}, func(s *store.Store) { st = s })
-	srv.BindArtifacts(artifacts.NewService(st, artifacts.NewBlobs(t.TempDir(), 1<<20), nil, nil, artifacts.Config{}).WithApps(noDenoHooks{}))
-	wsID := addWorkspace(t, base, t.TempDir(), "no-deno-ws")
+	srv.BindArtifacts(artifacts.NewService(st, artifacts.NewBlobs(t.TempDir(), 1<<20), nil, nil, artifacts.Config{}).WithApps(noBunHooks{}))
+	wsID := addWorkspace(t, base, t.TempDir(), "no-bun-ws")
 	files := []any{
 		map[string]any{"path": "trebi.json", "content": `{"schema":"trebi-app/1","kind":"app","title":"Designs","entry":"web/index.html"}`},
 		map[string]any{"path": "web/index.html", "content": "<p>Designs</p>"},
 	}
 	code, m, _ := doJSON(t, http.MethodPost, base+"/v1/artifacts", map[string]any{"workspace": wsID, "name": "designs", "owner": "assistant", "files": files})
 	if code != http.StatusServiceUnavailable || errCode(m) != "unavailable" {
-		t.Fatalf("save with no Deno: %d %v", code, m)
+		t.Fatalf("save with no Bun: %d %v", code, m)
 	}
-	if got := m["error"].(map[string]any)["message"]; got != "Deno is not on this machine; Trebi installs it with toolbed" {
+	if got := m["error"].(map[string]any)["message"]; got != "Bun is not on this machine; Trebi installs it with toolbed" {
 		t.Fatalf("message %q", got)
 	}
 }

@@ -141,8 +141,6 @@ func tryWriteArtifactErr(w http.ResponseWriter, err error) bool {
 		writeErr(w, http.StatusConflict, "conflict", err.Error())
 	case errors.Is(err, artifacts.ErrNoUV):
 		writeErr(w, http.StatusServiceUnavailable, "unavailable", "uv is not on this machine; Trebi installs it with toolbed")
-	case errors.Is(err, artifacts.ErrNoDeno):
-		writeErr(w, http.StatusServiceUnavailable, "unavailable", "Deno is not on this machine; Trebi installs it with toolbed")
 	case errors.Is(err, artifacts.ErrNoBun):
 		writeErr(w, http.StatusServiceUnavailable, "unavailable", "Bun is not on this machine; Trebi installs it with toolbed")
 	case errors.Is(err, artifacts.ErrConflict):

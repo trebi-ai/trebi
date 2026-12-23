@@ -1308,7 +1308,7 @@ func TestAppToolLaunchRoute(t *testing.T) {
 		}
 	}
 	// A tool call has no socket: the assistant cannot start a tool.
-	status, out, err := r.srv.Dispatch(tools.WithActor(t.Context(), tools.Actor{Kind: "assistant"}), (request.AppRef{Ref: designs}).ToolLaunch("designs", ""))
+	status, out, err := r.srv.Dispatch(tools.WithActor(t.Context(), tools.Actor{Kind: "assistant"}), (request.AppRef{Ref: designs}).ToolLaunch("designs"))
 	if err != nil || status != http.StatusForbidden || strings.Contains(string(out), appKeyValue) {
 		t.Fatalf("a tool call of the assistant: %d %s %v", status, out, err)
 	}
@@ -1830,36 +1830,11 @@ func keys(m map[string]any) []string {
 	return out
 }
 
-// appDeno gives the stand-in Deno of the folder. It does nothing and ends well.
-type appDeno string
+// appBun gives the stand-in Bun of the folder. It does nothing and ends well.
+type appBun string
 
-func (d appDeno) Exact(context.Context, atb.Exact, bool) (string, error) {
-	return filepath.Join(string(d), "deno"), nil
-}
-
-// TestAppToolLaunchWorkDir proves that the folder of the caller in the body reaches the sandbox of a Deno tool.
-func TestAppToolLaunchWorkDir(t *testing.T) {
-	r := startAppRig(t)
-	files := appWithFile(appWithFile(appFiles(strings.Replace(strings.Replace(appToolManifest, `{"uv":{"python":"3.12"}}`, `{"deno":{}}`, 1),
-		`"script":"designs"`, `"script":"src/cli.ts"`, 1), false), "skill/SKILL.md", appSkill), "web/icon.svg", appIcon)
-	for p, body := range map[string]string{"web/index.html": "<!doctype html><title>App</title>", "deno.json": "{}", "deno.lock": "{}", "src/cli.ts": "export {};"} {
-		files[p] = body
-	}
-	delete(files, "index.html")
-	id := r.save(t, "designs", files, map[string]any{"owner": "agent:ops"})
-	url := r.base + "/v1/apps/" + id + "/tools/designs/launch"
-	code, body, _ := doJSONHeaders(t, http.MethodPost, url, map[string]any{"work_dir": "/work"}, nil)
-	argv, _ := body["argv"].([]any)
-	found := slices.ContainsFunc(argv, func(a any) bool {
-		s, _ := a.(string)
-		return strings.HasPrefix(s, "--allow-write=") && strings.HasSuffix(s, ",/work")
-	})
-	if code != http.StatusOK || !found {
-		t.Fatalf("the launch with a work folder: %d %v", code, body)
-	}
-	if code, body, _ = doJSONHeaders(t, http.MethodPost, url, map[string]any{"work_dir": "sub"}, nil); code != http.StatusBadRequest || errCode(body) != "validation" {
-		t.Fatalf("a relative work folder: %d %v", code, body)
-	}
+func (b appBun) Exact(context.Context, atb.Exact, bool) (string, error) {
+	return filepath.Join(string(b), "bun"), nil
 }
 
 // startAppRig starts the rig of the apps. Its cleanup stops the listener and the services before the server and the store go.
@@ -1870,13 +1845,13 @@ func startAppRig(t *testing.T) *appRig {
 	o := api.Options{FindBrowser: func() (string, error) { return "", core.ErrNoRenderer }}
 	srv, base := startTestServerSeeded(t, o, func(s *store.Store) { st = s })
 	r := &appRig{srv: srv, base: base, st: st, bin: t.TempDir()}
-	for name, body := range map[string]string{"uv": appUV, "deno": "#!/bin/sh\n", "tailscale": appTailscale} {
+	for name, body := range map[string]string{"uv": appUV, "bun": "#!/bin/sh\n", "tailscale": appTailscale} {
 		if err := os.WriteFile(filepath.Join(r.bin, name), []byte(body), 0o755); err != nil { //nolint:gosec // the stand-ins must run
 			t.Fatal(err)
 		}
 	}
 	r.ctx, r.cancel = context.WithCancel(context.Background())
-	tc := apps.Toolchains{UV: apps.NewUV(r.bin, home.UVCacheDir(), home.UVPythonDir()), Deno: apps.NewDeno(appDeno(r.bin), home.DenoDir())}
+	tc := apps.Toolchains{UV: apps.NewUV(r.bin, home.UVCacheDir(), home.UVPythonDir()), Bun: apps.NewBun(appBun(r.bin), home.BunDir())}
 	// As in the daemon, the artifact service knows the runs and the jobs: the origin of a run names the agent that owns it.
 	art := artifacts.NewService(st, artifacts.NewBlobs(t.TempDir(), 1<<20), srv.Runs(), srv.Workspaces(), artifacts.Config{})
 	r.apps = apps.New(st, tc, art, apps.Options{})

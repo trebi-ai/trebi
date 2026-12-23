@@ -27,14 +27,14 @@ var frameworkRules = []struct {
 	{"describe records first", []string{"Records alone", "`--level code`", "`--level service`", "`was`", "`drop`", "`remove`", "Inbox",
 		"/_t/elements@1/trebi.js", "trebi.records(", "trebi.live(", "No own table"}},
 	{"what an app is", []string{"kind `app`", "launchd job", "cron line", "`tailscale serve`"}},
-	{"choose the runtime", []string{"Deno (TypeScript) for each app by default", "pandas, polars, numpy, DuckDB, scikit-learn", "1 million rows", "version note", "never the `Deno` global"}},
+	{"choose the runtime", []string{"Bun (TypeScript) for each app by default", "pandas, polars, numpy, DuckDB, scikit-learn", "1 million rows", "version note", "never the `Bun` global"}},
 	{"start", []string{"trebi app new <name>", "--runtime uv", "--service", "trebi app pull <name>", "./<name>", "@<version>"}},
-	{"the reference of the runtime", []string{"`deno.md`", "`python.md`"}},
-	{"manifest", []string{"trebi-app/1", `{"deno": {}}`, "`ask`", "narrowest `access`", "`icon`", "64 KiB", `rel="icon"`}},
+	{"the reference of the runtime", []string{"`bun.md`", "`python.md`"}},
+	{"manifest", []string{"trebi-app/1", `{"bun": {}}`, "`ask`", "narrowest `access`", "`icon`", "64 KiB", `rel="icon"`}},
 	{"look", []string{"`design` block", "`trebi app design-options`", "1 to 12 characters", "`theme: auto`", "`app.design_set`", "`apple-touch-icon`",
 		"`--t-primary`", "offer a change", "_trebi/design.css"}},
 	{"the Trebi package", []string{"Do not edit `trebi-app/`", "trebi app upgrade <dir>"}},
-	{"the sandbox of a Deno app", []string{"`TMPDIR`", "only on its port", "declared secrets", "native code", "call the internet", "`deno.lock` fails"}},
+	{"what an app can do", []string{"no sandbox", "`TMPDIR`", "only on its port", "declared secrets", "native code", "call the internet"}},
 	{"data", []string{"TREBI_APP_DB", "WAL", "JSON files", "TREBI_APP_DATA"}},
 	{"one store", []string{"one store class"}},
 	{"migrations", []string{"migrations/", "001_init.sql", "002_<what>.sql"}},
@@ -62,8 +62,8 @@ var frameworkRules = []struct {
 
 // frameworkReferences is the reference file of each runtime, and the phrases that it must hold.
 var frameworkReferences = map[string][]string{
-	"deno.md": {"`deno.lock`", "`trebi-app/`", "tests/*_test.ts", "process.env", "node:test", "never the `Deno` global", "deno add", `"lock": false`, "nodeModulesDir", "importMap", "package.json", "deno task", "deno compile",
-		"`permissions`", "node:sqlite", "jsr:@db/sqlite", "@duckdb/node-api", "AppServer", "jsr:@hono/hono", "`import type`", "web/app.js", "trebi app check --fix", ":memory:"},
+	"bun.md": {"`bun.lock`", "`tsconfig.json`", "`trebi-app/`", "tests/*_test.ts", "process.env", "node:test", "never the `Bun` global", "trebi app upgrade <dir>", "npm registry", "`package.json`", `"workspaces": ["trebi-app"]`,
+		"`trustedDependencies`", "install script", "`bunfig.toml`", "`.npmrc`", "`.env`", "node:sqlite", "@duckdb/node-api", "AppServer", "`hono`", "`import type`", "web/app.js", "trebi app check --fix", "return type", ":memory:"},
 	"python.md": {"uv add <package>", "uv add --dev <tool>", "uv run --frozen", "requirements.txt", "setup.py", "Python 3.12", "src layout", "[project.scripts]",
 		"FastAPI", "uvicorn", "typer", "sqlite3", "pytest", "trebi_app", "frozen dataclasses", "`timeout_graceful_shutdown`", "`websockets` package",
 		"line-length = 100", `["E", "F", "I", "B", "UP", "SIM", "N", "RUF", "PL", "PT", "ANN"]`, "[tool.ty.terminal] error-on-warning = true", "`ruff`, `ty`, `pytest`"},
@@ -85,7 +85,7 @@ func TestFrameworkSkillText(t *testing.T) {
 	for _, e := range entries {
 		names = append(names, e.Name())
 	}
-	if want := []string{"SKILL.md", "catalog.md", "deno.md", "python.md"}; !slices.Equal(names, want) {
+	if want := []string{"SKILL.md", "bun.md", "catalog.md", "python.md"}; !slices.Equal(names, want) {
 		t.Fatalf("the folder of the skill holds %v, want %v", names, want)
 	}
 	for name, phrases := range frameworkReferences {
@@ -166,7 +166,7 @@ func TestFrameworkSkillCommandsExist(t *testing.T) {
 			app = c
 		}
 	}
-	for _, name := range []string{"SKILL.md", "deno.md", "python.md"} {
+	for _, name := range []string{"SKILL.md", "bun.md", "python.md"} {
 		for _, m := range appCommandRE.FindAllStringSubmatch(frameworkFile(t, name, nil), -1) {
 			cmd := app.Command(m[1])
 			if cmd == nil {

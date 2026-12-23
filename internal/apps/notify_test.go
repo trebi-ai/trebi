@@ -36,10 +36,6 @@ func TestNotifierSendsOneItemPerPerson(t *testing.T) {
 			t.Errorf("item %d: %+v", i, o)
 		}
 	}
-	// The service of an app with notices reaches Trebi.
-	if d := (&Supervisor{localURL: "http://127.0.0.1:7433"}).grant(a, "d", EnvOpts{Token: "t"}).Daemon; d != "127.0.0.1:7433" {
-		t.Fatalf("the daemon of the grant: %q", d)
-	}
 	for _, spec := range []map[string]any{{"to": []string{}}, {"to": []string{"owner"}, "per_hour": 121}} {
 		if _, errs := ParseManifest([]byte(notifyFiles(t, spec)["trebi.json"])); len(errs) != 1 {
 			t.Errorf("notify %v: %+v", spec, errs)

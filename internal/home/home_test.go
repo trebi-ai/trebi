@@ -174,7 +174,6 @@ func TestAppPaths(t *testing.T) {
 		AppStagingDir("01ABC"):    filepath.Join(Base(), "apps", ".staging", "01ABC"),
 		UVCacheDir():              filepath.Join(Base(), "uv", "cache"),
 		UVPythonDir():             filepath.Join(Base(), "uv", "python"),
-		DenoDir():                 filepath.Join(Base(), "deno"),
 		BunDir():                  filepath.Join(Base(), "bun"),
 		AppsCacheDir():            filepath.Join(Base(), "uv", "tools"),
 		AppTmpDir("art_1"):        filepath.Join(Base(), "apps", "art_1", "tmp"),

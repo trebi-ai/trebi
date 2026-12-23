@@ -1110,12 +1110,12 @@ func wantDesigns() []string {
 	return out
 }
 
-// TestStageDenoInstall proves that a save of a Deno app installs in the staging folder and again in v<n>, and that a failed install refuses the save.
-func TestStageDenoInstall(t *testing.T) {
+// TestStageBunInstall proves that a save of a Bun app installs in the staging folder and again in v<n>, and that a failed install refuses the save.
+func TestStageBunInstall(t *testing.T) {
 	s := newAppServices(t, false, Options{})
-	f := newFakeDeno(t)
-	s.apps.tc.Deno = NewDeno(f, home.DenoDir())
-	v, err := saveApp(s, "ws1", "run-1", shopName, shopDenoFiles(t))
+	f := newFakeBun(t)
+	s.apps.tc.Bun = NewBun(f, home.BunDir())
+	v, err := saveApp(s, "ws1", "run-1", shopName, shopBunFiles(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1124,15 +1124,15 @@ func TestStageDenoInstall(t *testing.T) {
 		t.Fatalf("the installs: %+v", calls)
 	}
 	for _, c := range calls {
-		if !strings.HasPrefix(c.args, "install --frozen --config=") || !strings.HasSuffix(c.args, "/deno.lock --entrypoint src/server.ts") {
+		if !strings.HasPrefix(c.args, "install ") || !strings.HasSuffix(c.args, " --frozen-lockfile") {
 			t.Fatalf("the install: %q", c.args)
 		}
 	}
 
 	f.fail(t)
-	_, err = saveApp(s, "ws1", "run-2", "other", shopDenoFiles(t))
+	_, err = saveApp(s, "ws1", "run-2", "other", shopBunFiles(t))
 	var inv *artifacts.InvalidError
-	if !errors.As(err, &inv) || inv.Fields[0].Field != installField || !strings.HasPrefix(inv.Fields[0].Message, "deno install failed:\n") {
+	if !errors.As(err, &inv) || inv.Fields[0].Field != installField || !strings.HasPrefix(inv.Fields[0].Message, "bun install failed:\n") {
 		t.Fatalf("a failed install: %v", err)
 	}
 }
