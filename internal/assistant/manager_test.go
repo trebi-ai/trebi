@@ -210,6 +210,31 @@ func TestFirstPromptStartsAndSecondReuses(t *testing.T) {
 	if !env.mgr.Live(convID) {
 		t.Fatal("session should still be live after one turn")
 	}
+	// Each event of a message has the id of its row.
+	events, err := env.mgr.Events(ctx, convID, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := env.conv.ListMessages(ctx, convID, listOpts50())
+	if err != nil {
+		t.Fatal(err)
+	}
+	roles := map[string]string{}
+	for _, m := range msgs {
+		roles[m.ID] = m.Role
+	}
+	seen := map[string]bool{}
+	for _, e := range events {
+		if e.Type == "user" || e.Type == "assistant" {
+			if roles[e.MessageID] != e.Type {
+				t.Fatalf("%s event has message id %q of %q", e.Type, e.MessageID, roles[e.MessageID])
+			}
+			seen[e.Type] = true
+		}
+	}
+	if !seen["user"] || !seen["assistant"] {
+		t.Fatalf("events %+v", events)
+	}
 	if _, err := env.mgr.Prompt(ctx, convID, assistant.PromptInput{Text: "again"}); err != nil {
 		t.Fatal(err)
 	}

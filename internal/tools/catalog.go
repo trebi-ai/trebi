@@ -4033,6 +4033,18 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				}
 				return mcpGet(request.BuildConversationMessagesPath(v[0], v[1], limit, latest)), nil
 			}),
+			"media_get": func() Action {
+				e := act("GET /v1/conversations/{id}/messages/{message}/media/{media}",
+					Input{"id": "01ABC", "message": "01DEF", "media": "upl_01ABC"}, func(in Input) (request.HTTPRequest, error) {
+						v, err := in.reqStrs("id", "message", "media")
+						if err != nil {
+							return request.HTTPRequest{}, err
+						}
+						return mcpGet(request.BuildConversationMediaPath(v[0], v[1], v[2])), nil
+					})
+				e.Transform = fileGetTransform
+				return bound(e, false)
+			}(),
 			"create": actSamples("POST /v1/conversations",
 				Input{"workspace": "ws1", "title": "sync check"},
 				[]Input{{"workspace": "ws1", "connector": "cli", "room": "fritz"}},

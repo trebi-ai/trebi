@@ -571,6 +571,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	pz.SetEndHook(c)
 	r.SetLimitHook(c)
 	ch.WithLiveTurns(c)
+	conv.WithUploads(c.uploads)
 	c.media = channels.NewMedia(st, c.uploads, ch, c.Speech, nil, c.log)
 	c.media.OnReady(c.releaseMedia)
 	conv.BindChatHandlers(c)

@@ -1978,6 +1978,11 @@ func BuildConversationMessagesPath(id, cursor string, limit int, latest bool) st
 	return withQuery("/v1/conversations/"+url.PathEscape(id)+"/messages", q)
 }
 
+// BuildConversationMediaPath builds GET /v1/conversations/{id}/messages/{message}/media/{media}.
+func BuildConversationMediaPath(id, message, media string) string {
+	return "/v1/conversations/" + url.PathEscape(id) + "/messages/" + url.PathEscape(message) + "/media/" + url.PathEscape(media)
+}
+
 // BuildConversationSend builds POST /v1/conversations/{id}/messages.
 func BuildConversationSend(id, text, connector, room, idempotencyKey string) HTTPRequest {
 	body := map[string]any{"text": text, "connector": connector, "room": room}

@@ -260,7 +260,7 @@ func (m *Manager) prompt(ctx context.Context, convID string, in wire.PromptInput
 		// A restart stopped the last turn; the agent must know.
 		text = runs.RestartPrompt + "\n\n" + text
 	}
-	s.appendUserEvent(rec.Prompts+1, in, agentwire.DeliveryPrompted)
+	s.appendUserEvent(rec.Prompts+1, msg.ID, in, agentwire.DeliveryPrompted)
 
 	delivery, perr := s.send(ctx, text, in.Attachments)
 	if perr != nil {
@@ -965,7 +965,7 @@ func (m *Manager) sendDuringTurn(ctx context.Context, s *session, msg conversati
 		turn = rec.Prompts + 1
 		_, _ = m.store.Update(ctx, s.convID, func(r *Record) { r.Prompts++ })
 	}
-	s.appendUserEvent(turn, in, delivery)
+	s.appendUserEvent(turn, msg.ID, in, delivery)
 	s.resetIdleTimer()
 	rec, _ = m.store.Get(ctx, s.convID)
 	return wire.PromptResult{Message: convMsg(msg), Status: rec.Status, Delivery: string(delivery)}, nil

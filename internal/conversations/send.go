@@ -65,10 +65,14 @@ func (s *Service) ListMessages(ctx context.Context, convID string, opts MessageL
 		}
 		out = append(out, m)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	_ = rows.Close() // read-only; the next read needs the connection
 	if opts.Latest {
 		slices.Reverse(out)
 	}
-	return out, rows.Err()
+	return out, s.fillChannel(ctx, out)
 }
 
 // askPoll is the interval between reply reads inside Ask.
@@ -283,7 +287,9 @@ func (s *Service) AppendUser(ctx context.Context, convID string, in UserTurn) (M
 		return Message{}, false, err
 	}
 	s.maybeAutoTitle(ctx, convID)
-	return msg, false, nil
+	msgs := []Message{msg}
+	err = s.fillChannel(ctx, msgs)
+	return msgs[0], false, err
 }
 
 // ReleaseKey removes the idempotency key of a message that reached nothing, so that a retry is not a duplicate.
@@ -405,7 +411,12 @@ func (s *Service) messageByID(ctx context.Context, id string) (Message, error) {
 	if errors.Is(err, sql.ErrNoRows) {
 		return Message{}, ErrNotFound
 	}
-	return m, err
+	if err != nil {
+		return m, err
+	}
+	msgs := []Message{m}
+	err = s.fillChannel(ctx, msgs)
+	return msgs[0], err
 }
 
 // Delete removes one conversation, its messages, and its channels

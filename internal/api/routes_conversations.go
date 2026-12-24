@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"slices"
 	"strconv"
@@ -35,6 +36,7 @@ func (s *Server) routeConversations(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /v1/conversations/{id}", s.handleConversationDelete)
 	mux.HandleFunc("GET /v1/conversations/{id}/messages", s.handleConversationMessages)
 	mux.HandleFunc("POST /v1/conversations/{id}/messages", s.handleConversationSend)
+	mux.HandleFunc("GET /v1/conversations/{id}/messages/{message}/media/{media}", s.handleMessageMedia)
 	mux.HandleFunc("GET /v1/conversations/{id}/events", s.handleConversationEvents)
 	mux.HandleFunc("GET /v1/conversations/{id}/activity", s.handleConversationActivity)
 	mux.HandleFunc("POST /v1/conversations/{id}/interrupt", s.handleConversationInterrupt)
@@ -497,12 +499,48 @@ func (s *Server) handleConversationMessages(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	s.email.Decorate(r.Context(), list)
+	for i := range list {
+		if list[i].Sender != "" {
+			list[i].Channel = s.connectors.Title(list[i].Instance)
+		}
+	}
 	resp := map[string]any{"messages": list}
 	// The newest page has no next page.
 	if len(list) == limit && !latest {
 		resp["next_cursor"] = list[len(list)-1].ID
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// handleMessageMedia serves one file of a channel message, with ranges, to a
+// caller that can read the message.
+func (s *Server) handleMessageMedia(w http.ResponseWriter, r *http.Request) {
+	c, err := s.conv.Get(r.Context(), r.PathValue("id"))
+	if s.convErr(w, err, "conversation not found") || !s.requireConversationCovered(w, r, c) {
+		return
+	}
+	vis, ok := s.visibleTo(w, r, c.Workspace)
+	if !ok {
+		return
+	}
+	f, media, err := s.conv.MessageMedia(r.Context(), c.ID, r.PathValue("message"), r.PathValue("media"), vis)
+	if s.convErr(w, err, "file not found") {
+		return
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	h := w.Header()
+	h.Set("Content-Type", media.Mime)
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Cache-Control", "private")
+	if media.Kind == uploads.KindFile {
+		h.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": media.Name}))
+	}
+	http.ServeContent(w, r, "", info.ModTime(), f)
 }
 
 // requireConversationCovered writes 404 when a run caller may not read the

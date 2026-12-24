@@ -30,6 +30,8 @@ type Event struct {
 	Error       *Error      `json:"error,omitempty"`
 	Status      string      `json:"status,omitempty"`
 	ExitCode    *int        `json:"exit_code,omitempty"`
+	// MessageID is the message row of a user or an assistant event.
+	MessageID string `json:"message_id,omitempty"`
 }
 
 // Tool is one tool invocation.

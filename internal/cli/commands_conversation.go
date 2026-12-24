@@ -61,6 +61,13 @@ func conversationCommand() *cli.Command {
 				Action: runConversationMessages,
 			},
 			{
+				Name:      "media",
+				Usage:     "get a voice message, photo, video, or file of a channel message",
+				ArgsUsage: "<id> <message> <media>",
+				Flags:     []cli.Flag{&cli.StringFlag{Name: "out", Usage: "the file to write; without it, the bytes go to the output"}},
+				Action:    runConversationMedia,
+			},
+			{
 				Name:    "create",
 				Aliases: []string{"new"},
 				Usage:   "create a conversation and point the cli channel at it",
@@ -172,6 +179,23 @@ func conversationCommand() *cli.Command {
 			},
 		},
 	}
+}
+
+func runConversationMedia(ctx context.Context, c *cli.Command) error {
+	a := c.Args()
+	if a.Len() != 3 {
+		return fmt.Errorf("usage: trebi conversation media <id> <message> <media> [--out <file>]")
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	resp, err := client.openStream(ctx, request.BuildConversationMediaPath(a.Get(0), a.Get(1), a.Get(2)))
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	return saveDownload(c, resp.Body)
 }
 
 func runConversationList(_ context.Context, c *cli.Command) error {
