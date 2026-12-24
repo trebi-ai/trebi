@@ -212,6 +212,13 @@ func TestInboxApplyPending(t *testing.T) {
 	if p.ID != f.approval || p.Kind != alerts.InboxApproval || p.AlertKind != string(alerts.KindWaiting) || p.RunID != "r1" {
 		t.Fatalf("pending %+v", p)
 	}
+	reminder, err := f.svc.Raise(context.Background(), alerts.RaiseOpts{Kind: alerts.KindRequestReminder, RequestID: "req1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res = f.apply(t, alerts.OpArchive, ids(reminder)); len(res.Updated) != 0 || len(res.Pending) != 1 {
+		t.Fatalf("reminder %+v", res)
+	}
 }
 
 func TestInboxApplyErrors(t *testing.T) {

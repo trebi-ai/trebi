@@ -33,6 +33,7 @@ type fakeActions struct {
 	ambiguous         int      // replies that named both decisions
 	request           requests.Request
 	answers           []requests.AnswerIn // request answers, in answer order
+	answerErr         error
 }
 
 func (f *fakeActions) RouteEnvFor(_ context.Context, ws string) (RouteEnv, error) {
@@ -83,7 +84,7 @@ func (f *fakeActions) Request(_ context.Context, id string) (requests.Request, e
 
 func (f *fakeActions) AnswerRequest(_ context.Context, _ string, in requests.AnswerIn) error {
 	f.answers = append(f.answers, in)
-	return nil
+	return f.answerErr
 }
 
 func (f *fakeActions) ResolveInbox(_ context.Context, inboxID string) error {

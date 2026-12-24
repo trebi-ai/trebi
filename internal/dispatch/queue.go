@@ -170,10 +170,12 @@ const (
 	DeferRetry         DeferReason = "retry"
 	// DeferPaused waits while a pause holds the job.
 	DeferPaused DeferReason = "paused"
+	// DeferMedia waits while Trebi copies the files of a channel message.
+	DeferMedia DeferReason = "media"
 )
 
 // waitReasons is the SQL list of defer reasons that are waits, not errors.
-const waitReasons = `('policy','turn_active','run_active','harness_update','paused')`
+const waitReasons = `('policy','turn_active','run_active','harness_update','paused','media')`
 
 const (
 	BlockAuthMissing   BlockReason = "auth_missing"
@@ -231,6 +233,9 @@ func NewQueueWithClock(st *store.Store, now func() time.Time) *Queue {
 	}
 	return &Queue{st: st, log: slog.Default().With("source", "queue"), now: now}
 }
+
+// Now is the time of the clock of the queue.
+func (q *Queue) Now() time.Time { return q.now() }
 
 // Enqueue inserts a pending queue row + bus event. A pending row that is not
 // a resume returns ErrLaneFull and inserts nothing when its lane holds

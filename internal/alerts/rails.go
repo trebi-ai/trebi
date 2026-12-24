@@ -355,7 +355,8 @@ func (s *Service) pushStep(ctx context.Context, b *railBook, it InboxItem, name 
 	if counts, err := s.Counts(ctx, "", name); err != nil {
 		s.log.Warn("push badge", "person", name, "error", err)
 	} else {
-		alert.Badge = &counts.Inbox
+		unread := counts.UnreadTotal()
+		alert.Badge = &unread
 	}
 	if err := s.opts.Push.SendAlert(ctx, alert); err != nil {
 		return fmt.Errorf("push to %s: %w", name, err)

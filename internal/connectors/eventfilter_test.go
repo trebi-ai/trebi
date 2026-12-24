@@ -17,7 +17,7 @@ import (
 
 func TestEventFilterKeeps(t *testing.T) {
 	t.Parallel()
-	declared := []string{"a", "b"}
+	declared := []string{"a", "b", "reaction"}
 	some := &EventFilter{Mode: ReceiveSome, Types: []string{"a"}}
 	cases := []struct {
 		name string
@@ -34,6 +34,8 @@ func TestEventFilterKeeps(t *testing.T) {
 		{"some empty type off", some, "", false},
 		{"some other on", &EventFilter{Mode: ReceiveSome, Other: true}, "x", true},
 		{"other does not keep a declared type", &EventFilter{Mode: ReceiveSome, Other: true}, "b", false},
+		{"a removed reaction follows the reaction", &EventFilter{Mode: ReceiveSome, Types: []string{"reaction"}}, "reaction.removed", true},
+		{"a removed reaction has no own choice", &EventFilter{Mode: ReceiveSome, Types: []string{"a"}}, "reaction.removed", false},
 	}
 	for _, tc := range cases {
 		if got := tc.f.Keeps(tc.typ, declared); got != tc.want {

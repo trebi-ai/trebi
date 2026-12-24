@@ -224,9 +224,20 @@ func (s *Server) requireRunCovered(w http.ResponseWriter, r *http.Request, runID
 
 // personOf returns the person of a paired phone. The UI on this machine, a
 // run, the assistant, and a linked machine have none: they keep their rules.
+// An empty person is never a phone: personGate refuses that one.
 func personOf(r *http.Request) (string, bool) {
 	a, _ := tools.ActorFrom(r.Context())
 	return a.Person, a.Kind == tools.ActorMobile && a.Person != ""
+}
+
+// reactor is the reaction key of a caller. The phone of the owner, this
+// machine, and the assistant share the key of the owner.
+func (s *Server) reactor(r *http.Request) conversations.Reactor {
+	owner := config.OwnerName()
+	if person, ok := personOf(r); ok && !strings.EqualFold(person, owner) {
+		return conversations.Reactor{Who: conversations.PersonReactor(person), Name: person}
+	}
+	return conversations.Reactor{Who: conversations.ReactorOwner, Name: owner}
 }
 
 // agentVisible reports whether an active agent, by name or id, is for person.
@@ -270,7 +281,7 @@ func (v *personView) answers(run *runs.Run) bool {
 }
 
 // viewFor returns the view of the person of a phone, or nil for a caller
-// with no person. It writes 500 on an error.
+// with no person, which is never a phone. It writes 500 on an error.
 func (s *Server) viewFor(w http.ResponseWriter, r *http.Request) (*personView, bool) {
 	person, ok := personOf(r)
 	if !ok {

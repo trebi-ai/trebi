@@ -63,7 +63,7 @@ type CapabilityItem struct {
 // Silent sends a push with no sound and no banner, for a step that must not
 // disturb the person. Actions are the buttons of the push; the cloud shows
 // them only with Clients. ApprovalID is the run approval that they answer.
-// Badge is the number of open items of the person.
+// Badge is the number of unread open items of the person.
 type Alert struct {
 	V          int      `json:"v"`
 	Type       string   `json:"type"`

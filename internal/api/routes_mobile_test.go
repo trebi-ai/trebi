@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -323,13 +326,12 @@ func TestPeopleGateMemberPhone(t *testing.T) {
 	if code, body := as(phone("mobile:Fritz phone", "Fritz"), http.MethodPatch, roleURL+"Emma", map[string]any{"role": "admin"}); code != http.StatusOK || body["role"] != "admin" {
 		t.Fatalf("an admin on the role route: %d %v", code, body)
 	}
-	for _, a := range []*tools.Actor{phone("machine:Studio", ""), phone("mobile:Old phone", "")} {
-		if code, body := as(a, http.MethodPatch, roleURL+"Fritz", map[string]any{"role": "member"}); code != http.StatusOK || body["role"] != "member" {
-			t.Fatalf("%s on the role route: %d %v", a.Name, code, body)
-		}
-		if code, body := as(a, http.MethodPatch, roleURL+"Fritz", map[string]any{"role": "admin"}); code != http.StatusOK || body["role"] != "admin" {
-			t.Fatalf("%s on the role route again: %d %v", a.Name, code, body)
-		}
+	machine := phone("machine:Studio", "")
+	if code, body := as(machine, http.MethodPatch, roleURL+"Fritz", map[string]any{"role": "member"}); code != http.StatusOK || body["role"] != "member" {
+		t.Fatalf("a machine on the role route: %d %v", code, body)
+	}
+	if code, body := as(machine, http.MethodPatch, roleURL+"Fritz", map[string]any{"role": "admin"}); code != http.StatusOK || body["role"] != "admin" {
+		t.Fatalf("a machine on the role route again: %d %v", code, body)
 	}
 }
 
@@ -464,6 +466,119 @@ func TestPairApproveRoutes(t *testing.T) {
 	}
 }
 
+// TestMobileLog: a phone sends its health log and writes only its own one. A
+// person on this machine, the assistant, and an admin of each workspace read it.
+func TestMobileLog(t *testing.T) {
+	dir := t.TempDir()
+	home.SetBase(dir)
+	t.Setenv("TREBI_HOME", dir)
+	t.Setenv("HOME", dir)
+	t.Cleanup(func() { home.SetBase("") })
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	people := phonePeople(t, st)
+	// Greta is an admin of one workspace only, and Emma is a member of both.
+	if _, err := people.AddWith(t.Context(), workspaces.AddOpts{Path: t.TempDir(), Name: "side-ws", People: []audience.Person{
+		{Name: "Fritz", IDs: []string{"fritz@example.com"}, Role: audience.RoleAdmin},
+		{Name: "Greta", IDs: []string{"greta@example.com"}, Role: audience.RoleAdmin},
+		{Name: "Emma", IDs: []string{"emma@example.com"}, Role: audience.RoleMember},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	s := api.New(st, api.Options{})
+	svc := mobile.New(st, &phoneCloud{target: mobile.Target{Linked: true, RemoteAccess: true, MobileOn: true}}, people)
+	s.BindMobile(svc)
+	pair := func(person, platform string, key byte) mobile.Client {
+		t.Helper()
+		offer, err := svc.Pair(t.Context(), mobile.PairInput{Person: person})
+		if err != nil {
+			t.Fatal(err)
+		}
+		psk, _ := svc.OfferPSK(offer.ID)
+		c, err := svc.Redeem(t.Context(), offer.ID, mobile.Enrollment{CloudClientID: "cl_" + string(key), Platform: platform, PublicKey: bytes.Repeat([]byte{key}, 32)}, psk)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	own := pair("Emma", mobile.PlatformIOS, 'a')
+	machine := pair("", mobile.PlatformMachine, 'b')
+
+	actor := func(name, person, scope, clientID string) *tools.Actor {
+		return &tools.Actor{Kind: tools.ActorMobile, Name: name, Scopes: []string{scope}, Person: person, ClientID: clientID}
+	}
+	phone := actor("mobile:iPad", "Emma", "full", own.ID)
+	run := &tools.Actor{Kind: "job", RunID: "run1"}
+	as := func(a *tools.Actor, method, url, body string) (int, string) {
+		req := httptest.NewRequest(method, "/v1/mobile/"+url, strings.NewReader(body))
+		if a != nil {
+			req = req.WithContext(tools.WithActor(req.Context(), *a))
+		}
+		rec := httptest.NewRecorder()
+		s.Root().ServeHTTP(rec, req)
+		return rec.Code, rec.Body.String()
+	}
+	entry := func(kind, text string) string {
+		return `{"at":"2026-12-24T10:00:00.5Z","kind":"` + kind + `","text":"` + text + `"}`
+	}
+	send := func(entries ...string) string { return `{"entries":[` + strings.Join(entries, ",") + `]}` }
+	logURL := "clients/" + own.ID + "/log"
+
+	if code, body := as(phone, http.MethodPost, "log", send(entry("app", "1.0.0 ios"), entry("link", "ready direct"))); code != http.StatusNoContent {
+		t.Fatalf("send: %d %s", code, body)
+	}
+	code, body := as(nil, http.MethodGet, logURL, "")
+	want := `{"items":[` + entry("app", "1.0.0 ios") + `,` + entry("link", "ready direct") + `]}`
+	if code != http.StatusOK || strings.TrimSpace(body) != want {
+		t.Fatalf("read: %d %s, want %s", code, body, want)
+	}
+
+	for _, tc := range []struct {
+		name              string
+		actor             *tools.Actor
+		method, url, body string
+		want              int
+		code              string
+	}{
+		{"a read only phone sends", actor("mobile:iPad", "Emma", "read", own.ID), http.MethodPost, "log", send(entry("app", "x")), 204, ""},
+		{"a linked machine sends", actor("machine:Mac", "", "full", machine.ID), http.MethodPost, "log", send(), 403, "forbidden"},
+		{"a run sends", run, http.MethodPost, "log", send(), 403, "forbidden"},
+		{"this machine sends", nil, http.MethodPost, "log", send(), 403, "forbidden"},
+		{"too many entries", phone, http.MethodPost, "log", send(slices.Repeat([]string{entry("app", "x")}, 201)...), 400, "validation"},
+		{"a wrong kind", phone, http.MethodPost, "log", send(entry("app", "kept out"), entry("No Kind", "x")), 400, "validation"},
+		{"a long text", phone, http.MethodPost, "log", send(entry("app", strings.Repeat("x", 2001))), 400, "validation"},
+		{"a large body", phone, http.MethodPost, "log", send(entry("app", strings.Repeat("x", 256<<10))), 413, "too_large"},
+		{"a member reads", actor("mobile:iPad", "Emma", "full", own.ID), http.MethodGet, logURL, "", 403, "forbidden"},
+		{"an admin of one workspace reads", actor("mobile:iPad", "Greta", "full", own.ID), http.MethodGet, logURL, "", 403, "forbidden"},
+		{"an admin of each workspace reads", actor("mobile:iPad", "Fritz", "full", own.ID), http.MethodGet, logURL, "", 200, ""},
+		{"a run reads", run, http.MethodGet, logURL, "", 403, "forbidden"},
+		{"the assistant reads", &tools.Actor{Kind: "assistant", RunID: "run2"}, http.MethodGet, logURL, "", 200, ""},
+		{"no such phone", nil, http.MethodGet, "clients/01NOPE/log", "", 404, "not_found"},
+		{"no lines", nil, http.MethodGet, logURL + "?lines=0", "", 400, "validation"},
+	} {
+		if code, body := as(tc.actor, tc.method, tc.url, tc.body); code != tc.want || !strings.Contains(body, tc.code) {
+			t.Errorf("%s: %d %s, want %d %s", tc.name, code, body, tc.want, tc.code)
+		}
+	}
+	// A wrong entry wrote nothing, also not the good one before it.
+	if _, body := as(nil, http.MethodGet, logURL+"?lines=1", ""); strings.Contains(body, "kept out") || !strings.Contains(body, `"text":"x"`) {
+		t.Errorf("after the wrong entries: %s", body)
+	}
+
+	if _, err := os.Stat(home.PhoneLogPath(own.ID)); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := as(nil, http.MethodDelete, "clients/"+own.ID+"?confirm=1", ""); code != http.StatusNoContent {
+		t.Fatalf("remove: %d %s", code, body)
+	}
+	if _, err := os.Stat(home.PhoneLogPath(own.ID)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the log stays after the remove: %v", err)
+	}
+}
+
 // phonePeople makes a workspace on st that holds Fritz as an admin and Emma
 // as a member. The person checks of the phone service read it.
 func phonePeople(t *testing.T, st *store.Store) *workspaces.Service {
@@ -590,6 +705,7 @@ func TestForwardPhoneGate(t *testing.T) {
 		{"a member adds a workspace", "Emma", "full", http.MethodPost, "/v1/workspaces", http.StatusForbidden},
 		{"a member adds a job", "Emma", "full", http.MethodPost, "/v1/jobs", http.StatusForbidden},
 		{"a member uses another machine", "Emma", "full", http.MethodGet, "/v1/jobs", http.StatusForbidden},
+		{"a phone with no person", "", "full", http.MethodGet, "/v1/jobs", http.StatusForbidden},
 		{"an admin changes a role", "Fritz", "full", http.MethodPatch, "/v1/workspaces/ws1/people/Emma", http.StatusConflict},
 	} {
 		req := httptest.NewRequest(tc.method, tc.url, strings.NewReader(`{}`))

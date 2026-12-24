@@ -3930,6 +3930,17 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 			"list": act("GET /v1/mobile/clients", Input{}, func(Input) (request.HTTPRequest, error) {
 				return mcpGet(request.BuildMobileClientsPath()), nil
 			}),
+			"log": bound(act("GET /v1/mobile/clients/{id}/log", Input{"id": "01JB8ABC", "lines": float64(200)}, func(in Input) (request.HTTPRequest, error) {
+				id, err := in.reqStr("id")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				lines, _, err := in.num("lines")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return mcpGet(request.BuildMobileLogPath(id, lines)), nil
+			}), true),
 			"update": act("PATCH /v1/mobile/clients/{id}", Input{"id": "01JB8ABC", "name": "Studio iPad", "scope": "read", "person": "Fritz", "confirm": true}, func(in Input) (request.HTTPRequest, error) {
 				id, err := in.reqStr("id")
 				if err != nil {
@@ -4026,8 +4037,24 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				if err != nil {
 					return request.HTTPRequest{}, err
 				}
-				return mcpGet(request.BuildConversationMessagesPath(v[0], v[1], limit)), nil
+				latest, err := in.flag("latest")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return mcpGet(request.BuildConversationMessagesPath(v[0], v[1], limit, latest)), nil
 			}),
+			"media_get": func() Action {
+				e := act("GET /v1/conversations/{id}/messages/{message}/media/{media}",
+					Input{"id": "01ABC", "message": "01DEF", "media": "upl_01ABC"}, func(in Input) (request.HTTPRequest, error) {
+						v, err := in.reqStrs("id", "message", "media")
+						if err != nil {
+							return request.HTTPRequest{}, err
+						}
+						return mcpGet(request.BuildConversationMediaPath(v[0], v[1], v[2])), nil
+					})
+				e.Transform = fileGetTransform
+				return bound(e, false)
+			}(),
 			"create": actSamples("POST /v1/conversations",
 				Input{"workspace": "ws1", "title": "sync check"},
 				[]Input{{"workspace": "ws1", "connector": "cli", "room": "fritz"}},
@@ -4125,6 +4152,20 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 					return request.HTTPRequest{}, err
 				}
 				return request.BuildConversationAct(v[0], v[1], input), nil
+			}),
+			"react": act("PUT /v1/conversations/{id}/messages/{message}/reaction", Input{"id": "01ABC", "message": "01DEF", "emoji": "👍"}, func(in Input) (request.HTTPRequest, error) {
+				v, err := in.reqStrs("id", "message", "emoji")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return request.BuildConversationReact(v[0], v[1], v[2]), nil
+			}),
+			"unreact": act("DELETE /v1/conversations/{id}/messages/{message}/reaction", Input{"id": "01ABC", "message": "01DEF"}, func(in Input) (request.HTTPRequest, error) {
+				v, err := in.reqStrs("id", "message")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return request.BuildConversationUnreact(v[0], v[1]), nil
 			}),
 			"interrupt": idReq("POST /v1/conversations/{id}/interrupt", "id", "01ABC", request.BuildConversationInterrupt),
 			"delete":    confirmDel("DELETE /v1/conversations/{id}", "id", "01ABC", request.BuildConversationDelete),

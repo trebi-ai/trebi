@@ -437,21 +437,22 @@ const (
 
 // Channel features (Part D.5).
 const (
-	FeatureRoomsList      = "rooms.list"
-	FeatureRoomsOpen      = "rooms.open"
-	FeatureThreads        = "threads"
-	FeatureThreadsCreate  = "threads.create"
-	FeatureThreadsArchive = "threads.archive"
-	FeatureHistory        = "history"
-	FeatureReplay         = "replay"
-	FeatureTyping         = "typing"
-	FeatureSeen           = "seen"
-	FeatureReactions      = "reactions"
-	FeatureEdit           = "edit"
-	FeatureAttachmentsIn  = "attachments.in"
-	FeatureAttachmentsOut = "attachments.out"
-	FeatureAttachmentsGet = "attachments.get"
-	FeatureReplies        = "replies"
+	FeatureRoomsList       = "rooms.list"
+	FeatureRoomsOpen       = "rooms.open"
+	FeatureThreads         = "threads"
+	FeatureThreadsCreate   = "threads.create"
+	FeatureThreadsArchive  = "threads.archive"
+	FeatureHistory         = "history"
+	FeatureReplay          = "replay"
+	FeatureTyping          = "typing"
+	FeatureSeen            = "seen"
+	FeatureReactions       = "reactions"
+	FeatureReactionsRemove = "reactions.remove"
+	FeatureEdit            = "edit"
+	FeatureAttachmentsIn   = "attachments.in"
+	FeatureAttachmentsOut  = "attachments.out"
+	FeatureAttachmentsGet  = "attachments.get"
+	FeatureReplies         = "replies"
 
 	FeatureSubscriptions = "subscriptions"
 	FeatureWebhooks      = "webhooks"
@@ -1487,7 +1488,7 @@ func SecretFeatures() []string {
 func ChannelFeatures() []string {
 	return []string{
 		FeatureRoomsList, FeatureRoomsOpen, FeatureThreads, FeatureThreadsCreate, FeatureThreadsArchive, FeatureHistory,
-		FeatureReplay, FeatureTyping, FeatureSeen, FeatureReactions, FeatureEdit,
+		FeatureReplay, FeatureTyping, FeatureSeen, FeatureReactions, FeatureReactionsRemove, FeatureEdit,
 		FeatureAttachmentsIn, FeatureAttachmentsOut, FeatureAttachmentsGet, FeatureReplies,
 	}
 }

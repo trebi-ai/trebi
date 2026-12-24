@@ -409,12 +409,22 @@ func (s *session) checkpoint(seq uint64) {
 func (s *session) deliver(evt agentwire.Event) {
 	if evt.Type == agentwire.EventAssistant && evt.Delta {
 		s.mu.Lock()
+		before := s.delta.String()
 		s.delta.WriteString(evt.Text)
+		text := s.delta.String()
 		if !s.deltaOpen {
 			s.deltaOpen = true
 			s.deltaTurn = s.currentTurn()
 		}
 		s.mu.Unlock()
+		// The app never shows the no-reply token, so live text waits while it
+		// can still be that token.
+		if canBeNoReply(text) {
+			return
+		}
+		if canBeNoReply(before) {
+			evt.Text = text
+		}
 		live := eventFrom(evt)
 		live.Seq = 0
 		live.Turn = s.currentTurn()
@@ -498,20 +508,26 @@ func (s *session) deliver(evt agentwire.Event) {
 	s.observe(e)
 }
 
+func canBeNoReply(text string) bool {
+	return runs.IsNoReply(text) || strings.HasPrefix(runs.NoReplyToken, strings.TrimSpace(text))
+}
+
 // persistAssistant stores one closed assistant text block, appends the
 // conversation row, and keeps the list fields current.
 func (s *session) persistAssistant(text string, turn int) {
-	if strings.TrimSpace(text) == "" {
+	if strings.TrimSpace(text) == "" || runs.IsNoReply(text) {
 		return
 	}
 	text = s.m.store.Redactor(s.convID).String(text)
-	e := Event{Type: "assistant", Turn: turn, At: time.Now().UTC(), Text: text}
+	// The row comes first, so that the event carries its id. A row that fails
+	// leaves an event with no id.
+	msg, err := s.m.conv.AppendAssistant(s.ctx, s.convID, turn, text)
+	e := Event{Type: "assistant", Turn: turn, At: time.Now().UTC(), Text: text, MessageID: msg.ID}
 	if seq, err := s.m.store.AppendEvent(s.ctx, s.convID, &e); err == nil {
 		e.Seq = seq
 	}
 	s.m.broadcast(s.convID, e)
 	s.observe(e)
-	msg, err := s.m.conv.AppendAssistant(s.ctx, s.convID, turn, text)
 	if err != nil {
 		return
 	}
@@ -786,12 +802,19 @@ func (s *session) markHeld() bool {
 func (s *session) takePrompt(in wire.PromptInput) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	text := in.Text
+	prompt := in.Text
+	switch {
+	case noteOnly(in):
+		prompt = in.Note
+	case in.Note != "":
+		prompt += "\n\n" + in.Note
+	}
+	text := prompt
 	if s.pendingRecap != "" {
 		text = s.pendingRecap + text
 		s.pendingRecap = ""
 	}
-	s.lastPrompt = in.Text
+	s.lastPrompt = prompt // a harness can echo it
 	s.lastChannel = in.Connector
 	s.headless = in.Headless
 	return text
@@ -816,9 +839,13 @@ func (s *session) appendSystemEvent(text string) {
 // appendUserEvent records the prompt as a `user` event. A new turn records
 // it before the harness sees it (plan 2026-09-26 A). The drawer builds its transcript from events,
 // so the prompt reaches it only through this event.
-func (s *session) appendUserEvent(turn int, in wire.PromptInput, d agentwire.Delivery) {
+func (s *session) appendUserEvent(turn int, messageID string, in wire.PromptInput, d agentwire.Delivery) {
+	if noteOnly(in) {
+		return
+	}
 	e := Event{
 		Type:        "user",
+		MessageID:   messageID,
 		Turn:        turn,
 		At:          time.Now().UTC(),
 		Text:        displayOf(in),

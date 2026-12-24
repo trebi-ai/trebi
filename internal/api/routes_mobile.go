@@ -3,8 +3,10 @@
 package api
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -22,6 +24,79 @@ func (s *Server) routeMobile(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/mobile/clients", s.handleMobileList)
 	mux.HandleFunc("PATCH /v1/mobile/clients/{id}", s.handleMobileUpdate)
 	mux.HandleFunc("DELETE /v1/mobile/clients/{id}", s.handleMobileRemove)
+	mux.HandleFunc(phoneLogRoute, s.handleMobileLogAdd)
+	mux.HandleFunc("GET /v1/mobile/clients/{id}/log", s.handleMobileLog)
+}
+
+// phoneLogRoute takes the log of the calling phone. It changes no object of the
+// user, so each phone can use it.
+const phoneLogRoute = "POST /v1/mobile/log"
+
+// phoneLogBody is the largest body of one send of a log.
+const phoneLogBody = 256 << 10
+
+// handleMobileLogAdd takes the health log of the calling phone. A phone writes
+// only its own log.
+func (s *Server) handleMobileLogAdd(w http.ResponseWriter, r *http.Request) {
+	if s.mobileOff(w) {
+		return
+	}
+	const onlyPhone = "Only the Trebi app on a phone can send its log."
+	a, _ := tools.ActorFrom(r.Context())
+	if a.ClientID == "" {
+		writeForbidden(w, onlyPhone)
+		return
+	}
+	c, err := s.mobile.Get(r.Context(), a.ClientID)
+	if err != nil {
+		writeMobileErr(w, err)
+		return
+	}
+	if c.Platform == mobile.PlatformMachine {
+		writeForbidden(w, onlyPhone)
+		return
+	}
+	var body struct {
+		Entries []mobile.LogEntry `json:"entries"`
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, phoneLogBody)
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeErr(w, http.StatusRequestEntityTooLarge, "too_large", "the log is over 256 KiB")
+			return
+		}
+		writeErr(w, http.StatusBadRequest, "validation", err.Error())
+		return
+	}
+	if err := s.mobile.AppendLog(r.Context(), c.ID, body.Entries); err != nil {
+		writeMobileErr(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleMobileLog gives the end of the log of one phone. It has the gate of the
+// pairing routes, because the member gate lets an admin of one workspace pass.
+func (s *Server) handleMobileLog(w http.ResponseWriter, r *http.Request) {
+	if s.mobileOff(w) || !s.pairGate(w, r) {
+		return
+	}
+	lines := 200
+	if q := r.URL.Query().Get("lines"); q != "" {
+		n, err := strconv.Atoi(q)
+		if err != nil || n < 1 || n > 1000 {
+			writeErr(w, http.StatusBadRequest, "validation", "lines must be from 1 to 1000")
+			return
+		}
+		lines = n
+	}
+	items, err := s.mobile.Log(r.Context(), r.PathValue("id"), lines)
+	if err != nil {
+		writeMobileErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
 // handleMobilePair opens a pairing offer. The link carries the psk and the
@@ -127,10 +202,10 @@ func assistantConfirmed(w http.ResponseWriter, r *http.Request, message string) 
 }
 
 // pairGate lets only a person on this machine, the assistant, or the phone of
-// an admin of each workspace pair and change phones. A phone of another admin
+// an admin of each workspace pair, change, and read phones. A phone of another admin
 // could else give itself the person of this admin.
 func (s *Server) pairGate(w http.ResponseWriter, r *http.Request) bool {
-	if rejectAnyRunToken(w, r, "pair or change a phone") {
+	if rejectAnyRunToken(w, r, "pair, change, or read a phone") {
 		return false
 	}
 	a, ok := tools.ActorFrom(r.Context())
@@ -142,7 +217,7 @@ func (s *Server) pairGate(w http.ResponseWriter, r *http.Request) bool {
 	case err != nil:
 		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
 	case a.Person == "" || !v.machineAdmin():
-		writeForbidden(w, "Only an admin of each workspace can pair or change a phone. Use the Trebi app on this machine.")
+		writeForbidden(w, "Only an admin of each workspace can pair, change, or read a phone. Use the Trebi app on this machine.")
 	default:
 		return true
 	}

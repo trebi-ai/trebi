@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"slices"
 	"strconv"
@@ -16,6 +17,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/agentcli"
 	"github.com/trebi-ai/trebi/internal/assistant"
 	"github.com/trebi-ai/trebi/internal/audience"
+	"github.com/trebi-ai/trebi/internal/channels"
 	"github.com/trebi-ai/trebi/internal/conversations"
 	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/job"
@@ -35,6 +37,9 @@ func (s *Server) routeConversations(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /v1/conversations/{id}", s.handleConversationDelete)
 	mux.HandleFunc("GET /v1/conversations/{id}/messages", s.handleConversationMessages)
 	mux.HandleFunc("POST /v1/conversations/{id}/messages", s.handleConversationSend)
+	mux.HandleFunc("GET /v1/conversations/{id}/messages/{message}/media/{media}", s.handleMessageMedia)
+	mux.HandleFunc("PUT /v1/conversations/{id}/messages/{message}/reaction", s.handleMessageReact)
+	mux.HandleFunc("DELETE /v1/conversations/{id}/messages/{message}/reaction", s.handleMessageUnreact)
 	mux.HandleFunc("GET /v1/conversations/{id}/events", s.handleConversationEvents)
 	mux.HandleFunc("GET /v1/conversations/{id}/activity", s.handleConversationActivity)
 	mux.HandleFunc("POST /v1/conversations/{id}/interrupt", s.handleConversationInterrupt)
@@ -481,6 +486,7 @@ func (s *Server) handleConversationMessages(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	limit := parseLimit(r)
+	latest := r.URL.Query().Get("latest") == "true"
 	c, err := s.conv.Get(r.Context(), r.PathValue("id"))
 	if s.convErr(w, err, "conversation not found") || !s.requireConversationCovered(w, r, c) {
 		return
@@ -490,17 +496,123 @@ func (s *Server) handleConversationMessages(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	list, err := s.conv.ListMessages(r.Context(), c.ID, conversations.MessageListOpts{
-		Limit: limit, Cursor: cursor, Visible: vis,
+		Limit: limit, Cursor: cursor, Latest: latest, Visible: vis, Who: s.reactor(r).Who,
 	})
 	if s.convErr(w, err, "conversation not found") {
 		return
 	}
 	s.email.Decorate(r.Context(), list)
+	for i := range list {
+		if list[i].Sender != "" {
+			list[i].Channel = s.connectors.Title(list[i].Instance)
+		}
+	}
 	resp := map[string]any{"messages": list}
-	if len(list) == limit {
+	// The newest page has no next page.
+	if len(list) == limit && !latest {
 		resp["next_cursor"] = list[len(list)-1].ID
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleMessageReact(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Emoji string `json:"emoji"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Emoji == "" {
+		writeErr(w, http.StatusBadRequest, "validation", "emoji is required")
+		return
+	}
+	s.react(w, r, body.Emoji)
+}
+
+func (s *Server) handleMessageUnreact(w http.ResponseWriter, r *http.Request) {
+	s.react(w, r, "")
+}
+
+// react sets the reaction of the caller on one message, or removes it with an
+// empty emoji. It tells the agent of the chat, and the channel of the message.
+// A run reacts on the connector route instead.
+func (s *Server) react(w http.ResponseWriter, r *http.Request, emoji string) {
+	if rejectAnyRunToken(w, r, "react to a chat message") {
+		return
+	}
+	ctx := r.Context()
+	c, err := s.conv.Get(ctx, r.PathValue("id"))
+	if s.convErr(w, err, "conversation not found") || !s.assistantScoped(w, r, c.Workspace) {
+		return
+	}
+	member := s.memberIn(r, c.Workspace)
+	by := s.reactor(r)
+	by.OnChannel = !member
+	res, err := s.conv.React(ctx, c.ID, r.PathValue("message"), by, emoji)
+	if s.convErr(w, err, "message not found") {
+		return
+	}
+	a, _ := tools.ActorFrom(ctx)
+	if res.Added != "" && a.Kind != "assistant" && (!member || c.OperatorID != "") {
+		if err := s.conv.TellAgent(ctx, c.ID, res.Added); err != nil {
+			s.log.WarnContext(ctx, "tell the agent of a reaction", "conversation", c.ID, "error", err)
+		}
+	}
+	channel := ""
+	if !member {
+		channel = s.syncReaction(ctx, c.Workspace, res)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"message": res.Message, "channel": channel})
+}
+
+// syncReaction shows a reaction on the channel of its message. It gives "" for
+// a message that no channel has. An error does not undo the reaction.
+func (s *Server) syncReaction(ctx context.Context, workspaceID string, res conversations.ReactResult) string {
+	addr, source, ok, err := s.conv.ChannelRef(ctx, res.Message.ID)
+	if err == nil && !ok {
+		return ""
+	}
+	if err == nil {
+		err = s.channels.SyncReaction(ctx, channels.RoomOpts{
+			WorkspaceID: workspaceID, Connection: addr.Instance, Room: addr.Room, Thread: addr.Thread, MessageID: source,
+		}, res.Account)
+	}
+	switch {
+	case err == nil:
+		return "sent"
+	case errors.Is(err, channels.ErrFeature):
+		return "unsupported"
+	}
+	s.log.WarnContext(ctx, "reaction on the channel", "message", res.Message.ID, "error", err)
+	return "failed"
+}
+
+// handleMessageMedia serves one file of a channel message, with ranges, to a
+// caller that can read the message.
+func (s *Server) handleMessageMedia(w http.ResponseWriter, r *http.Request) {
+	c, err := s.conv.Get(r.Context(), r.PathValue("id"))
+	if s.convErr(w, err, "conversation not found") || !s.requireConversationCovered(w, r, c) {
+		return
+	}
+	vis, ok := s.visibleTo(w, r, c.Workspace)
+	if !ok {
+		return
+	}
+	f, media, err := s.conv.MessageMedia(r.Context(), c.ID, r.PathValue("message"), r.PathValue("media"), vis)
+	if s.convErr(w, err, "file not found") {
+		return
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	h := w.Header()
+	h.Set("Content-Type", media.Mime)
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Cache-Control", "private")
+	if media.Kind == uploads.KindFile {
+		h.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": media.Name}))
+	}
+	http.ServeContent(w, r, "", info.ModTime(), f)
 }
 
 // requireConversationCovered writes 404 when a run caller may not read the

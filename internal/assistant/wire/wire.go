@@ -34,6 +34,9 @@ type PromptInput struct {
 	Display string
 	// Context holds the chip labels of the context blocks.
 	Context []string
+	// Note goes to the session after Text. The message row, the shown text,
+	// and the user event do not have it.
+	Note string
 	// Connector, Instance, Room, and Thread mark where the turn came from.
 	Connector string
 	Instance  string

@@ -35,6 +35,7 @@ func (r phoneRig) call(t *testing.T, person, method, path, body string) (int, st
 	return r.as(t, tools.Actor{Kind: tools.ActorMobile, Name: "mobile:phone", Scopes: []string{"full"}, Person: person}, method, path, body)
 }
 
+// as sends a request as the actor. An actor with no kind is this machine.
 func (r phoneRig) as(t *testing.T, actor tools.Actor, method, path, body string) (int, string) {
 	t.Helper()
 	// The bus stream ends only with its context.
@@ -42,8 +43,11 @@ func (r phoneRig) as(t *testing.T, actor tools.Actor, method, path, body string)
 	if strings.HasPrefix(path, "/v1/stream") {
 		limit = time.Second
 	}
-	ctx, cancel := context.WithTimeout(tools.WithActor(t.Context(), actor), limit)
+	ctx, cancel := context.WithTimeout(t.Context(), limit)
 	defer cancel()
+	if actor.Kind != "" {
+		ctx = tools.WithActor(ctx, actor)
+	}
 	rec := httptest.NewRecorder()
 	r.s.Root().ServeHTTP(rec, httptest.NewRequestWithContext(ctx, method, path, strings.NewReader(body)))
 	return rec.Code, rec.Body.String()
@@ -55,6 +59,7 @@ func TestMemberPhoneRoutes(t *testing.T) {
 	writes := []string{
 		"DELETE /v1/apps/{id}/records/{type}/{rid}",
 		"DELETE /v1/conversations/{id}",
+		"DELETE /v1/conversations/{id}/messages/{message}/reaction",
 		"PATCH /v1/apps/{id}/records/{type}/{rid}",
 		"PATCH /v1/conversations/{id}",
 		"PATCH /v1/workspaces/{id}/people/{name}",
@@ -68,12 +73,14 @@ func TestMemberPhoneRoutes(t *testing.T) {
 		"POST /v1/conversations/{id}/view",
 		"POST /v1/conversations/{id}/view/results",
 		"POST /v1/inbox/apply",
+		"POST /v1/mobile/log",
 		"POST /v1/questions/{id}/answer",
 		"POST /v1/requests/{id}/answer",
 		"POST /v1/requests/{id}/dismiss",
 		"POST /v1/runs/{id}/approve",
 		"POST /v1/speech/transcriptions",
 		"POST /v1/workspaces/{id}/uploads",
+		"PUT /v1/conversations/{id}/messages/{message}/reaction",
 	}
 	universe := mcpRouteUniverse(t)
 	var got []string

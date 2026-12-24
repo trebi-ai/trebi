@@ -165,6 +165,19 @@ func TestMessagePaginationAndIdempotency(t *testing.T) {
 	if len(all) != 4 { // 3 + 1 unique idempotent
 		t.Fatalf("count %d", len(all))
 	}
+
+	// Of 5 rows, Latest with a limit of 2 gives rows 4 and 5 in that order.
+	fifth, err := svc.Send(ctx, c.ID, conversations.SendOpts{Text: "m", Address: conversations.Address{Connector: "ui", Room: "ws"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	newest, err := svc.ListMessages(ctx, c.ID, conversations.MessageListOpts{Limit: 2, Latest: true})
+	if err != nil || len(newest) != 2 || newest[0].ID != dup.Message.ID || newest[1].ID != fifth.Message.ID {
+		t.Fatalf("latest %v %v", newest, err)
+	}
+	if _, err := svc.ListMessages(ctx, c.ID, conversations.MessageListOpts{Latest: true, Cursor: ids[0]}); !errors.Is(err, conversations.ErrValidation) {
+		t.Fatalf("latest with a cursor: %v", err)
+	}
 }
 
 func TestWatcherIdempotencyAndAutoTitle(t *testing.T) {

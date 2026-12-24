@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -279,6 +280,70 @@ func TestDeltasStreamedButStoredOnce(t *testing.T) {
 	}
 	if assistantRows != 1 {
 		t.Fatalf("assistant rows=%d", assistantRows)
+	}
+}
+
+// TestNoReplyBlock: a block with only the no-reply token gives no live text,
+// event, or row. A block that starts like the token shows in full.
+func TestNoReplyBlock(t *testing.T) {
+	for name, tc := range map[string]struct {
+		deltas []string
+		want   string
+	}{
+		"only the token":   {deltas: []string{"TREBI_", "NO_REPLY"}},
+		"like the token":   {deltas: []string{"TRE", "BI works"}, want: "TREBI works"},
+		"an other message": {deltas: []string{"Do", "ne"}, want: "Done"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newPumpHarness(t, func() *scriptedSession {
+				s := newScriptedSession("v1")
+				var script []agentwire.Event
+				for _, d := range tc.deltas {
+					script = append(script, evt(assistantDelta(d)))
+				}
+				s.setScript(append(script, evt(assistantText(strings.Join(tc.deltas, ""))), evt(assistantText("end")), evt(resultOK()))...)
+				return s
+			})
+			ctx := context.Background()
+			convID := h.newConversation(t)
+			ch, cancel := h.mgr.Subscribe(convID)
+			defer cancel()
+			if _, err := h.mgr.Prompt(ctx, convID, promptInput("hi")); err != nil {
+				t.Fatal(err)
+			}
+			live, stored := "", ""
+			waittest.Until(t, "the last block", func() bool {
+				for {
+					select {
+					case e := <-ch:
+						switch {
+						case e.Type != "assistant":
+						case e.Delta:
+							live += e.Text
+						case e.Text == "end":
+							return true
+						default:
+							stored += e.Text
+						}
+					default:
+						return false
+					}
+				}
+			})
+			msgs, err := h.conv.ListMessages(ctx, convID, conversations.MessageListOpts{Limit: 50})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rows := ""
+			for _, m := range msgs {
+				if m.Role == conversations.RoleAssistant && m.Text != "end" {
+					rows += m.Text
+				}
+			}
+			if live != tc.want || stored != tc.want || rows != tc.want {
+				t.Fatalf("live %q, event %q, row %q; want %q", live, stored, rows, tc.want)
+			}
+		})
 	}
 }
 

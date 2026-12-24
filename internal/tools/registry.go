@@ -293,6 +293,8 @@ type Actor struct {
 	// Person is who uses a paired phone, by name. Every other actor, and
 	// another machine of the account, has none.
 	Person string
+	// ClientID is the id of the phone or machine client, else empty.
+	ClientID string
 	// App is the artifact id of an app chat actor. Viewer is who chats: owner,
 	// tailnet:<login>, or person:<name>.
 	App, Viewer string
@@ -307,6 +309,17 @@ const ActorAppChat = "app_chat"
 // ActorMobile is the Kind of a paired phone, or of another machine of the
 // account, on the relay.
 const ActorMobile = "mobile"
+
+// IsMachine reports whether the actor is another machine of the account. The
+// name of a phone starts with "mobile:", so a phone cannot imitate one.
+func (a Actor) IsMachine() bool {
+	return a.Kind == ActorMobile && strings.HasPrefix(a.Name, "machine:")
+}
+
+// NeedsPerson reports whether the actor is a phone that is linked to no person.
+func (a Actor) NeedsPerson() bool {
+	return a.Kind == ActorMobile && a.Person == "" && !a.IsMachine()
+}
 
 // ActorShare is the Kind of the viewers of a hosted share. A call of a viewer
 // reaches the artifact bridge only; it has no /v1 token.

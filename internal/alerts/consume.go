@@ -450,14 +450,17 @@ func (s *Service) onRequestCreated(ctx context.Context, ev store.StreamEvent, at
 	}
 }
 
-// onRequestUpdated sets the body of the open item after a form joins the
-// request.
+// onRequestUpdated sets the text of the open item after a form joins the
+// request. A reminder keeps its body.
 func (s *Service) onRequestUpdated(ctx context.Context, ev store.StreamEvent) {
 	r, ok := s.request(ctx, ev.ID)
 	if !ok {
 		return
 	}
 	item, err := s.findActive(ctx, KindRequest, "request/"+ev.ID)
+	if err == nil && item == nil {
+		item, err = s.findActive(ctx, KindRequestReminder, "request-reminder/"+ev.ID)
+	}
 	if err != nil || item == nil {
 		return
 	}
@@ -467,8 +470,9 @@ func (s *Service) onRequestUpdated(ctx context.Context, ev store.StreamEvent) {
 	}
 	nowStr := s.opts.Now().UTC().Format(time.RFC3339Nano)
 	_, err = s.st.AppendEntity(ctx, func(tx *sql.Tx) error {
-		_, err := tx.Exec(`UPDATE inbox_items SET title=?, body=?, revision=revision+1, updated_at=? WHERE id=?`,
-			sanitizeText(requestTitle(opts.names, r.Title)), sanitizeText(requestBody(r)), nowStr, item.ID)
+		_, err := tx.Exec(`UPDATE inbox_items SET title=?, body=CASE WHEN alert_kind=? THEN body ELSE ? END,
+			revision=revision+1, updated_at=? WHERE id=?`,
+			sanitizeText(requestTitle(opts.names, r.Title)), string(KindRequestReminder), sanitizeText(requestBody(r)), nowStr, item.ID)
 		return err
 	}, inboxUpdated(OpUpdate, []string{item.ID}, ""))
 	if err != nil {

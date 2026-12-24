@@ -32,6 +32,9 @@ func (s *Service) ListMessages(ctx context.Context, convID string, opts MessageL
 	if opts.Limit <= 0 {
 		opts.Limit = 50
 	}
+	if opts.Latest && opts.Cursor != "" {
+		return nil, fmt.Errorf("%w: latest does not take a cursor", ErrValidation)
+	}
 	q := `SELECT ` + msgCols + ` FROM conversation_messages WHERE conversation_id=?`
 	args := []any{convID}
 	if opts.Cursor != "" {
@@ -43,7 +46,11 @@ func (s *Service) ListMessages(ctx context.Context, convID string, opts MessageL
 		q += ` AND ` + cond
 		args = append(args, vals...)
 	}
-	q += ` ORDER BY id ASC LIMIT ?`
+	if opts.Latest {
+		q += ` ORDER BY id DESC LIMIT ?`
+	} else {
+		q += ` ORDER BY id ASC LIMIT ?`
+	}
 	args = append(args, opts.Limit)
 	rows, err := s.st.DB().QueryContext(ctx, q, args...)
 	if err != nil {
@@ -58,7 +65,17 @@ func (s *Service) ListMessages(ctx context.Context, convID string, opts MessageL
 		}
 		out = append(out, m)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	_ = rows.Close() // read-only; the next read needs the connection
+	if opts.Latest {
+		slices.Reverse(out)
+	}
+	if err := s.fillReactions(ctx, out, opts.Who); err != nil {
+		return nil, err
+	}
+	return out, s.fillChannel(ctx, out)
 }
 
 // askPoll is the interval between reply reads inside Ask.
@@ -273,7 +290,9 @@ func (s *Service) AppendUser(ctx context.Context, convID string, in UserTurn) (M
 		return Message{}, false, err
 	}
 	s.maybeAutoTitle(ctx, convID)
-	return msg, false, nil
+	msgs := []Message{msg}
+	err = s.fillChannel(ctx, msgs)
+	return msgs[0], false, err
 }
 
 // ReleaseKey removes the idempotency key of a message that reached nothing, so that a retry is not a duplicate.
@@ -395,7 +414,12 @@ func (s *Service) messageByID(ctx context.Context, id string) (Message, error) {
 	if errors.Is(err, sql.ErrNoRows) {
 		return Message{}, ErrNotFound
 	}
-	return m, err
+	if err != nil {
+		return m, err
+	}
+	msgs := []Message{m}
+	err = s.fillChannel(ctx, msgs)
+	return msgs[0], err
 }
 
 // Delete removes one conversation, its messages, and its channels
@@ -406,6 +430,13 @@ func (s *Service) Delete(ctx context.Context, convID string) error {
 		return err
 	}
 	_, err = s.st.AppendEntity(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`DELETE FROM conversation_reactions WHERE conversation_id=?`, convID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM conversation_message_refs WHERE message_id IN
+			(SELECT id FROM conversation_messages WHERE conversation_id=?)`, convID); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(`DELETE FROM conversation_messages WHERE conversation_id=?`, convID); err != nil {
 			return err
 		}
@@ -641,6 +672,17 @@ func (s *Service) enqueueWake(ctx context.Context, conv *Conversation, text stri
 	}
 	// The raw text rides the queue; dispatch composes the wake with a fresh
 	// recap (Part F.3). item.Prompt is the wake message.
+	item := s.wakeItem(ctx, conv)
+	item.Prompt = text
+	if err := s.queue.Enqueue(ctx, item); err != nil {
+		s.log.Warn("enqueue wake", "conversation", conv.ID, "error", err)
+		return "", err
+	}
+	return item.ID, nil
+}
+
+// wakeItem is the queue row that wakes the agent of a chat.
+func (s *Service) wakeItem(ctx context.Context, conv *Conversation) *dispatch.QueueItem {
 	item := &dispatch.QueueItem{
 		Connector:       ConnectorConversation,
 		WorkspaceID:     conv.Workspace,
@@ -648,18 +690,13 @@ func (s *Service) enqueueWake(ctx context.Context, conv *Conversation, text stri
 		JobName:         conv.OperatorName,
 		Kind:            runs.KindAgent,
 		ConversationKey: conv.Key,
-		Prompt:          text,
 		Status:          dispatch.QueuePending,
 	}
 	if jobID, jobName, ok := s.handlerJob(ctx, conv); ok {
 		// The job that replies in the chat also answers in the app.
 		item.Kind, item.JobID, item.JobName = runs.KindJob, jobID, jobName
 	}
-	if err := s.queue.Enqueue(ctx, item); err != nil {
-		s.log.Warn("enqueue wake", "conversation", conv.ID, "error", err)
-		return "", err
-	}
-	return item.ID, nil
+	return item
 }
 
 // PendingWakes gives the queue rows of each agent chat that wait for a run,
@@ -967,19 +1004,27 @@ func (s *Service) messageByIdem(ctx context.Context, convID, key string) (Messag
 	return m, true, nil
 }
 
-// LastUserMessage returns the newest user message on one conversation,
-// or nil when it has none. Reply-by-mail reads the channel the exchange
-// began on (plan I.2).
+// LastUserMessage returns the newest user message on one conversation, or the
+// reaction that the agent got after it, which has its place and its sentence.
+// It gives nil when the conversation has neither.
 func (s *Service) LastUserMessage(ctx context.Context, conversationID string) (*Message, error) {
 	row := s.st.DB().QueryRowContext(ctx,
 		`SELECT `+msgCols+` FROM conversation_messages WHERE conversation_id=? AND role='user' ORDER BY id DESC LIMIT 1`,
 		conversationID)
 	m, err := scanMsg(row)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
+	found := err == nil
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
 	}
+	note, ok, err := s.lastReaction(ctx, conversationID)
 	if err != nil {
 		return nil, err
+	}
+	if ok && (!found || note.ID > m.ID) {
+		return note.message(conversationID), nil
+	}
+	if !found {
+		return nil, nil
 	}
 	return &m, nil
 }

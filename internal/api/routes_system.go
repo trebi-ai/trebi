@@ -141,7 +141,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		// The app reads these two before it connects: the lowest app version
 		// that this daemon supports, and its features.
 		"min_app_version": relay.MinAppVersion,
-		"features":        []string{"discovery", "direct.free", "person.view", "conversation.marks", "apps.relay", "pair.v2", "drafts", "chat.activity"},
+		"features":        []string{"discovery", "direct.free", "person.view", "conversation.marks", "apps.relay", "pair.v2", "drafts", "chat.activity", "chat.media", "chat.reactions"},
 		"uptime_ms":       time.Since(s.startedAt).Milliseconds(),
 		"schema_version":  schema,
 		"drain_state":     map[string]any{"draining": s.isDraining(), "running_count": running},
@@ -158,7 +158,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		body["features"] = slices.DeleteFunc(body["features"].([]string), func(f string) bool { return f == "drafts" })
 	}
 	// The paired app of an admin links to the admin UI.
-	if a, ok := tools.ActorFrom(r.Context()); ok && a.Kind == tools.ActorMobile && !s.memberIn(r, "") {
+	if a, ok := tools.ActorFrom(r.Context()); ok && a.Kind == tools.ActorMobile && !a.NeedsPerson() && !s.memberIn(r, "") {
 		if u := s.adminURL(r.Context()); u != "" {
 			body["admin_url"] = u
 		}
@@ -419,9 +419,7 @@ func (s *Server) inboxCounts(ctx context.Context, workspace, person string) map[
 	if err != nil {
 		return out
 	}
-	for _, n := range c.Unread {
-		out["unread"] += n
-	}
+	out["unread"] = c.UnreadTotal()
 	out["approvals"] = c.Unread[alerts.InboxApproval]
 	return out
 }

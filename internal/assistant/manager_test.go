@@ -212,6 +212,31 @@ func TestFirstPromptStartsAndSecondReuses(t *testing.T) {
 	if !env.mgr.Live(convID) {
 		t.Fatal("session should still be live after one turn")
 	}
+	// Each event of a message has the id of its row.
+	events, err := env.mgr.Events(ctx, convID, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := env.conv.ListMessages(ctx, convID, listOpts50())
+	if err != nil {
+		t.Fatal(err)
+	}
+	roles := map[string]string{}
+	for _, m := range msgs {
+		roles[m.ID] = m.Role
+	}
+	seen := map[string]bool{}
+	for _, e := range events {
+		if e.Type == "user" || e.Type == "assistant" {
+			if roles[e.MessageID] != e.Type {
+				t.Fatalf("%s event has message id %q of %q", e.Type, e.MessageID, roles[e.MessageID])
+			}
+			seen[e.Type] = true
+		}
+	}
+	if !seen["user"] || !seen["assistant"] {
+		t.Fatalf("events %+v", events)
+	}
 	if _, err := env.mgr.Prompt(ctx, convID, assistant.PromptInput{Text: "again"}); err != nil {
 		t.Fatal(err)
 	}
@@ -532,12 +557,15 @@ func TestSendDuringTurn(t *testing.T) {
 		name      string
 		steer     bool
 		want      agentwire.Delivery
-		wantTurn  int // turn of the second user event
-		prompts   int // records after the second send
-		sentTurns int // Prompt calls on the harness after the turn ends
+		wantTurn  int  // turn of the second user event
+		prompts   int  // records after the second send
+		sentTurns int  // Prompt calls on the harness after the turn ends
+		reaction  bool // the second send is a note with no message
 	}{
 		{name: "steered", steer: true, want: agentwire.DeliverySteered, wantTurn: 1, prompts: 1, sentTurns: 1},
 		{name: "held", steer: false, want: agentwire.DeliveryHeld, wantTurn: 2, prompts: 2, sentTurns: 2},
+		{name: "steered reaction", steer: true, want: agentwire.DeliverySteered, prompts: 1, sentTurns: 1, reaction: true},
+		{name: "held reaction", steer: false, want: agentwire.DeliveryHeld, prompts: 2, sentTurns: 2, reaction: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -560,7 +588,11 @@ func TestSendDuringTurn(t *testing.T) {
 				return err == nil && rec.Turn == 1
 			})
 
-			second, err := env.mgr.Prompt(ctx, convID, promptInput("also check the logs"))
+			in := promptInput("also check the logs")
+			if tc.reaction {
+				in.Text, in.Note = "", in.Text
+			}
+			second, err := env.mgr.Prompt(ctx, convID, in)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -572,13 +604,17 @@ func TestSendDuringTurn(t *testing.T) {
 				t.Fatalf("prompts=%d turn=%d", rec.Prompts, rec.Turn)
 			}
 			users := countUserEvents(t, env, convID)
-			if len(users) != 2 {
+			want := 2
+			if tc.reaction {
+				want = 1
+			}
+			if len(users) != want {
 				t.Fatalf("user events=%d", len(users))
 			}
 			if users[0].Delivery != string(agentwire.DeliveryPrompted) || users[0].Turn != 1 {
 				t.Fatalf("first user event=%+v", users[0])
 			}
-			if users[1].Delivery != string(tc.want) || users[1].Turn != tc.wantTurn {
+			if !tc.reaction && (users[1].Delivery != string(tc.want) || users[1].Turn != tc.wantTurn) {
 				t.Fatalf("second user event=%+v", users[1])
 			}
 
@@ -597,6 +633,24 @@ func TestSendDuringTurn(t *testing.T) {
 			})
 			if n, _ := sess.counts(); n != tc.sentTurns {
 				t.Fatalf("harness turns=%d, want %d", n, tc.sentTurns)
+			}
+			if !tc.reaction {
+				return
+			}
+			// A note alone also starts a turn, and it adds no message.
+			if _, err := env.mgr.Prompt(ctx, convID, in); err != nil {
+				t.Fatal(err)
+			}
+			if got := sess.texts(); slices.IndexFunc(got, func(s string) bool { return s != got[0] && s != in.Note }) >= 0 || len(got) != 3 {
+				t.Fatalf("harness got %q", got)
+			}
+			rows, err := env.conv.ListMessages(ctx, convID, listOpts50())
+			if err != nil {
+				t.Fatal(err)
+			}
+			mine := slices.DeleteFunc(rows, func(m conversations.Message) bool { return m.Role != conversations.RoleUser })
+			if len(mine) != 1 || len(countUserEvents(t, env, convID)) != 1 {
+				t.Fatalf("user rows %+v", mine)
 			}
 		})
 	}
@@ -669,6 +723,17 @@ func (s *scriptSession) counts() (prompts, steered int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return len(s.prompts), len(s.steered)
+}
+
+// texts is the text of each prompt that the harness got, the steers last.
+func (s *scriptSession) texts() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []string
+	for _, p := range slices.Concat(s.prompts, s.steered) {
+		out = append(out, p.Text)
+	}
+	return out
 }
 
 // TestPromptAttachments: an image reaches the harness on a new turn and on a

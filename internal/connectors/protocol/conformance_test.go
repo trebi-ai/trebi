@@ -42,7 +42,7 @@ func TestConformanceSandboxReference(t *testing.T) {
 	sb := sandbox()
 	sb.Reference = true
 	sb.LoggedIn = false
-	sb.Result.Features = []string{"rooms.list", "rooms.open", "threads", "threads.create", "threads.archive", "history", "replay", "typing", "seen", "reactions", "edit", "attachments.out", "replies"}
+	sb.Result.Features = []string{"rooms.list", "rooms.open", "threads", "threads.create", "threads.archive", "history", "replay", "typing", "seen", "reactions", "reactions.remove", "edit", "attachments.out", "replies"}
 	sb.Result.Limits = protocol.Limits{MaxText: 1000, Formats: []string{"text"}}
 	c := &protocol.Checker{
 		Features: sb.Result.Features, EventTypes: []string{"message"}, Methods: declared(),
@@ -61,7 +61,7 @@ func TestConformanceSandboxReference(t *testing.T) {
 			t.Errorf("%s = %+v, want %s", check, r, want)
 		}
 	}
-	for _, check := range []string{"status", "limits", "sandbox login", "feature edit", "feature attachments.out", "feature replies", "events from send", "replay cursor", "error codes", "clean stdout"} {
+	for _, check := range []string{"status", "limits", "sandbox login", "feature edit", "feature reactions.remove", "feature attachments.out", "feature replies", "events from send", "replay cursor", "error codes", "clean stdout"} {
 		if _, ok := res[check]; !ok {
 			t.Errorf("no row %q", check)
 		}
@@ -87,6 +87,11 @@ func TestConformanceNewFailures(t *testing.T) {
 			sb.Result.Features = append(sb.Result.Features, "replies")
 			c.Features = []string{"replies"}
 		}, "feature replies"},
+		{"refuses reactions/remove", func(sb *fakeadapter.Sandbox, c *protocol.Checker) {
+			sb.Errors = map[string]string{protocol.MethodReactionsRemove: protocol.CodeUnsupported}
+			sb.Result.Features = append(sb.Result.Features, "reactions.remove")
+			c.Features = []string{"reactions.remove"}
+		}, "feature reactions.remove"},
 		{"unavailable with no reason", func(sb *fakeadapter.Sandbox, _ *protocol.Checker) { sb.Methods[0].Reason = "" }, "login"},
 		{"type differs from the manifest", func(sb *fakeadapter.Sandbox, _ *protocol.Checker) { sb.Methods[1].Type = protocol.LoginBrowser }, "login"},
 		{"method missing from auth/methods", func(sb *fakeadapter.Sandbox, _ *protocol.Checker) { sb.Methods = sb.Methods[1:] }, "login"},

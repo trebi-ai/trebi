@@ -1,5 +1,7 @@
-// Package uploads owns the images that a person adds to a message: the
-// bytes on disk under home.UploadsDir, one row per upload in SQLite.
+// Package uploads owns the files of messages: the images that a person adds in
+// the app, and the files of channel messages. The bytes are on disk under
+// home.UploadsDir, with one row per file in SQLite. A row with an event_id is a
+// channel item.
 package uploads
 
 import (
@@ -12,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -38,6 +41,52 @@ const Keep = 30 * 24 * time.Hour
 
 // IDPrefix starts every upload id.
 const IDPrefix = "upl_"
+
+// The limits of the channel items. The oldest item goes first.
+const (
+	MediaMaxFile  = 50 << 20
+	MediaMaxTotal = 1 << 30
+)
+
+// mediaUnused is how long an item whose event has no message stays.
+const mediaUnused = 24 * time.Hour
+
+// sweepAge keeps a file that a copy writes now.
+const sweepAge = time.Hour
+
+// The kinds of a channel item.
+const (
+	KindAudio = "audio"
+	KindImage = "image"
+	KindVideo = "video"
+	KindFile  = "file"
+)
+
+// The states of a channel item with no file.
+const (
+	StateTooLarge = "too_large"
+	StateMissing  = "missing"
+	StateRemoved  = "removed"
+)
+
+// Media is the wire form of one channel item. An empty State means that the
+// file is there.
+type Media struct {
+	ID         string `json:"id"`
+	Kind       string `json:"kind"`
+	Name       string `json:"name"`
+	Mime       string `json:"mime"`
+	Size       int64  `json:"size,omitempty"`
+	DurationMS int64  `json:"duration_ms,omitempty"`
+	State      string `json:"state,omitempty"`
+}
+
+// MediaFile is one file to copy. An empty Path needs a State.
+type MediaFile struct {
+	Name, Mime, Path  string
+	DurationMS        int64
+	Transcript, State string
+}
 
 // extByMIME is the allowlist of upload types and their file extensions.
 var extByMIME = map[string]string{ //nolint:gochecknoglobals // static allowlist, never mutated
@@ -170,7 +219,7 @@ func (s *Store) Get(ctx context.Context, ws, id string) (Upload, error) {
 	u := Upload{ID: id, WorkspaceID: ws}
 	var created string
 	err := s.st.DB().QueryRowContext(ctx, `SELECT mime, size, sha256, created_at FROM uploads
-		WHERE id = ? AND workspace_id = ?`, id, ws).Scan(&u.MIME, &u.Size, &u.SHA256, &created)
+		WHERE id = ? AND workspace_id = ? AND event_id = ''`, id, ws).Scan(&u.MIME, &u.Size, &u.SHA256, &created)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Upload{}, fmt.Errorf("%w: %s", ErrNotFound, id)
 	}
@@ -218,35 +267,269 @@ func (s *Store) Attach(ctx context.Context, ws string, ids []string) (Attachment
 	return out, nil
 }
 
-// Prune removes the uploads older than Keep that no message used.
+// PutMedia copies the files of one channel event and writes all rows in one
+// transaction. A second call for the same event gives the stored rows. When
+// ctx ends, it removes its copies and writes no row.
+func (s *Store) PutMedia(ctx context.Context, ws, eventID string, files []MediaFile) (out []Media, err error) {
+	if stored, err := s.MediaOf(ctx, eventID); err != nil || len(stored[eventID]) > 0 {
+		return stored[eventID], err
+	}
+	dir := filepath.Join(s.dir, ws)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	var copies []string
+	written := false
+	defer func() {
+		if !written {
+			for _, f := range copies {
+				_ = os.Remove(f) // no row points at it
+			}
+		}
+	}()
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	rows := make([][]any, 0, len(files))
+	for i, f := range files {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		m := Media{ID: IDPrefix + ulid.Make().String(), Name: filepath.Base(f.Name), Mime: baseMIME(f.Mime), DurationMS: f.DurationMS, State: f.State}
+		m.Kind = mediaKind(m.Mime)
+		var digest string
+		if m.State == "" {
+			dst := filepath.Join(dir, m.ID)
+			copies = append(copies, dst)
+			if m.Size, digest, m.State, err = copyMedia(f.Path, dst); err != nil {
+				return nil, fmt.Errorf("copy file of event %s: %w", eventID, err)
+			}
+		}
+		out = append(out, m)
+		rows = append(rows, []any{m.ID, ws, m.Mime, m.Size, digest, now, eventID, i, m.Kind, m.Name, m.DurationMS, f.Transcript, m.State})
+	}
+	err = s.st.WithTx(ctx, func(tx *sql.Tx) error {
+		for _, r := range rows {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO uploads (id, workspace_id, mime, size, sha256, created_at,
+				event_id, position, kind, name, duration_ms, transcript, state) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, r...); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		// Another call can win the unique index.
+		if stored, serr := s.MediaOf(ctx, eventID); serr == nil && len(stored[eventID]) > 0 {
+			return stored[eventID], nil
+		}
+		return nil, fmt.Errorf("save files of event %s: %w", eventID, err)
+	}
+	written = true
+	return out, nil
+}
+
+// KindOf is the kind of a channel item with a media type.
+func KindOf(mimeType string) string { return mediaKind(baseMIME(mimeType)) }
+
+// copyMedia copies src to dst. A source that does not open gives StateMissing,
+// and a file above MediaMaxFile gives StateTooLarge.
+func copyMedia(src, dst string) (size int64, digest, state string, err error) {
+	in, err := os.Open(src)
+	if err != nil {
+		return 0, "", StateMissing, nil //nolint:nilerr // the row records it
+	}
+	defer in.Close()
+	info, err := in.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return 0, "", StateMissing, nil //nolint:nilerr // the row records it
+	}
+	if info.Size() > MediaMaxFile {
+		return info.Size(), "", StateTooLarge, nil
+	}
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return 0, "", "", err
+	}
+	h := sha256.New()
+	size, err = io.Copy(io.MultiWriter(out, h), in)
+	if err := errors.Join(err, out.Close()); err != nil {
+		return 0, "", "", err
+	}
+	return size, hex.EncodeToString(h.Sum(nil)), "", nil
+}
+
+// baseMIME is the media type with no parameters.
+func baseMIME(v string) string {
+	t, _, err := mime.ParseMediaType(v)
+	if err != nil {
+		return "application/octet-stream"
+	}
+	return t
+}
+
+// mediaKind picks how the app shows a type. Only the picture types that each
+// app draws are images.
+func mediaKind(t string) string {
+	switch {
+	case extByMIME[t] != "":
+		return KindImage
+	case strings.HasPrefix(t, "audio/"):
+		return KindAudio
+	case strings.HasPrefix(t, "video/"):
+		return KindVideo
+	}
+	return KindFile
+}
+
+// MediaOf gives the channel items of each event, in their order.
+func (s *Store) MediaOf(ctx context.Context, eventIDs ...string) (map[string][]Media, error) {
+	out := map[string][]Media{}
+	args := make([]any, 0, len(eventIDs))
+	for _, id := range eventIDs {
+		if id != "" {
+			args = append(args, id)
+		}
+	}
+	if len(args) == 0 {
+		return out, nil
+	}
+	rows, err := s.st.DB().QueryContext(ctx, `SELECT event_id, id, kind, name, mime, size, duration_ms, state FROM uploads
+		WHERE event_id != '' AND event_id IN (?`+strings.Repeat(",?", len(args)-1)+`) ORDER BY event_id, position`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var event string
+		var m Media
+		if err := rows.Scan(&event, &m.ID, &m.Kind, &m.Name, &m.Mime, &m.Size, &m.DurationMS, &m.State); err != nil {
+			return nil, err
+		}
+		out[event] = append(out[event], m)
+	}
+	return out, rows.Err()
+}
+
+// OpenMedia returns the bytes of one item of an event. ErrNotFound when the
+// item is not of that event or has no file.
+func (s *Store) OpenMedia(ctx context.Context, eventID, id string) (*os.File, Media, error) {
+	m := Media{ID: id}
+	var ws string
+	err := s.st.DB().QueryRowContext(ctx, `SELECT workspace_id, kind, name, mime, size, duration_ms, state FROM uploads
+		WHERE id = ? AND event_id = ? AND event_id != ''`, id, eventID).
+		Scan(&ws, &m.Kind, &m.Name, &m.Mime, &m.Size, &m.DurationMS, &m.State)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && m.State != "") {
+		return nil, Media{}, fmt.Errorf("%w: %s", ErrNotFound, id)
+	}
+	if err != nil {
+		return nil, Media{}, err
+	}
+	f, err := os.Open(filepath.Join(s.dir, ws, id))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, Media{}, fmt.Errorf("%w: %s", ErrNotFound, id)
+	}
+	return f, m, err
+}
+
+// Prune removes the uploads older than Keep that no message used, and the
+// channel items whose event has no message for a day. Then it removes the files
+// of the oldest channel items until their total is at most MediaMaxTotal; those
+// rows stay with StateRemoved. It returns the count of rows that it changed.
 func (s *Store) Prune(ctx context.Context, now time.Time) (int, error) {
-	rows, err := s.st.DB().QueryContext(ctx, `SELECT id, workspace_id, mime FROM uploads
-		WHERE attached_at IS NULL AND created_at < ?`, now.Add(-Keep).UTC().Format(time.RFC3339Nano))
+	stale, err := s.files(ctx, `SELECT id, workspace_id, mime, event_id, size FROM uploads
+		WHERE (event_id = '' AND attached_at IS NULL AND created_at < ?) OR (event_id != '' AND created_at < ?
+		AND event_id NOT IN (SELECT idempotency_key FROM conversation_messages WHERE idempotency_key IS NOT NULL))`,
+		now.Add(-Keep).UTC().Format(time.RFC3339Nano), now.Add(-mediaUnused).UTC().Format(time.RFC3339Nano))
 	if err != nil {
 		return 0, err
 	}
-	var old []Upload
-	for rows.Next() {
-		var u Upload
-		if err := rows.Scan(&u.ID, &u.WorkspaceID, &u.MIME); err != nil {
-			_ = rows.Close() // the scan error wins
-			return 0, err
-		}
-		old = append(old, u)
-	}
-	if err := rows.Close(); err != nil {
-		return 0, err
-	}
 	n := 0
-	for _, u := range old {
-		if err := os.Remove(s.Path(u)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			s.log.Warn("upload prune", "id", u.ID, "err", err)
-			continue
+	for _, u := range stale {
+		if s.removeFile(u.path) {
+			if _, err := s.st.DB().ExecContext(ctx, `DELETE FROM uploads WHERE id = ?`, u.id); err != nil {
+				return n, err
+			}
+			n++
 		}
-		if _, err := s.st.DB().ExecContext(ctx, `DELETE FROM uploads WHERE id = ?`, u.ID); err != nil {
-			return n, err
+	}
+	items, err := s.files(ctx, `SELECT id, workspace_id, mime, event_id, size FROM uploads
+		WHERE event_id != '' AND state = '' ORDER BY created_at, id`)
+	if err != nil {
+		return n, err
+	}
+	var total int64
+	for _, u := range items {
+		total += u.size
+	}
+	for _, u := range items {
+		if total <= MediaMaxTotal {
+			break
 		}
-		n++
+		if s.removeFile(u.path) {
+			if _, err := s.st.DB().ExecContext(ctx, `UPDATE uploads SET state = ? WHERE id = ?`, StateRemoved, u.id); err != nil {
+				return n, err
+			}
+			total -= u.size
+			n++
+		}
 	}
 	return n, nil
+}
+
+// Sweep deletes each file of the upload folder that has no row and is older
+// than one hour. A stop in the middle of a copy leaves such a file.
+func (s *Store) Sweep(ctx context.Context) error {
+	paths, err := filepath.Glob(filepath.Join(s.dir, "*", IDPrefix+"*"))
+	if err != nil {
+		return err
+	}
+	for _, p := range paths {
+		info, err := os.Stat(p)
+		if err != nil || time.Since(info.ModTime()) < sweepAge {
+			continue
+		}
+		id, _, _ := strings.Cut(filepath.Base(p), ".")
+		var found bool
+		if err := s.st.DB().QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM uploads WHERE id = ?)`, id).Scan(&found); err != nil {
+			return err
+		}
+		if !found {
+			s.removeFile(p)
+		}
+	}
+	return nil
+}
+
+type storedFile struct {
+	id, path string
+	size     int64
+}
+
+// files reads the rows of a query of id, workspace_id, mime, event_id, size.
+func (s *Store) files(ctx context.Context, query string, args ...any) ([]storedFile, error) {
+	rows, err := s.st.DB().QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []storedFile
+	for rows.Next() {
+		var u Upload
+		var event string
+		if err := rows.Scan(&u.ID, &u.WorkspaceID, &u.MIME, &event, &u.Size); err != nil {
+			return nil, err
+		}
+		f := storedFile{id: u.ID, path: s.Path(u), size: u.Size}
+		if event != "" {
+			f.path = filepath.Join(s.dir, u.WorkspaceID, u.ID) // a channel item has no extension
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) removeFile(path string) bool {
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		s.log.Warn("upload prune", "path", path, "err", err)
+		return false
+	}
+	return true
 }

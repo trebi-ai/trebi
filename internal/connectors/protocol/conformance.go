@@ -593,7 +593,7 @@ func (w *writer) feature(ctx context.Context, f string) (string, error) {
 		key := "conformance-reply-" + strconv.FormatInt(time.Now().UnixNano(), 36)
 		p := SendParams{Room: w.room, Text: "Trebi conformance reply", Format: "text", ReplyTo: id, Key: key}
 		return "", w.conn.Call(ctx, MethodMessagesSend, p, &SendResult{})
-	case "seen", "reactions", "edit":
+	case "seen", "reactions", "reactions.remove", "edit":
 		id, err := w.message(ctx)
 		if err != nil {
 			return "", err
@@ -603,6 +603,8 @@ func (w *writer) feature(ctx context.Context, f string) (string, error) {
 			return "", w.conn.Call(ctx, MethodMessagesSeen, SeenParams{Room: w.room, MessageID: id}, nil)
 		case "reactions":
 			return "", w.conn.Call(ctx, MethodReactionsAdd, ReactionParams{Room: w.room, MessageID: id, Emoji: "👍"}, nil)
+		case "reactions.remove":
+			return "", w.conn.Call(ctx, MethodReactionsRemove, ReactionParams{Room: w.room, MessageID: id, Emoji: "👍"}, nil)
 		default:
 			return "", w.conn.Call(ctx, MethodMessagesEdit, EditParams{Room: w.room, MessageID: id, Text: "Trebi conformance check (edited)"}, nil)
 		}
@@ -705,6 +707,7 @@ type probe struct {
 var probes = []probe{ //nolint:gochecknoglobals // immutable probe table
 	{MethodMessagesEdit, EditParams{Room: "conformance", MessageID: "conformance", Text: "x"}},
 	{MethodReactionsAdd, ReactionParams{Room: "conformance", MessageID: "conformance", Emoji: "+1"}},
+	{MethodReactionsRemove, ReactionParams{Room: "conformance", MessageID: "conformance", Emoji: "+1"}},
 	{MethodMessagesSeen, SeenParams{Room: "conformance", MessageID: "conformance"}},
 	{MethodThreadsCreate, ThreadCreateParams{Room: "conformance"}},
 	{MethodThreadsArchive, ThreadArchiveParams{Room: "conformance", Thread: "conformance"}},

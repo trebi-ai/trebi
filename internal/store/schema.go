@@ -3,7 +3,7 @@ package store
 import _ "embed"
 
 // SchemaVersion is the head migration version this binary expects.
-const SchemaVersion = 136
+const SchemaVersion = 138
 
 // baseVersion is the version of baseSchema. A store below it does not open.
 const baseVersion = 80
@@ -823,6 +823,40 @@ func migrations() []string {
 		);
 		-- the servers behind the proxy that a conversation was given
 		ALTER TABLE assistant_sessions ADD COLUMN tool_mcp_json TEXT NOT NULL DEFAULT '[]';`,
+		// 137: a file of a channel message is an upload with an event_id. state says why a row has no file.
+		`ALTER TABLE uploads ADD COLUMN event_id TEXT NOT NULL DEFAULT '';
+		ALTER TABLE uploads ADD COLUMN position INTEGER NOT NULL DEFAULT 0;
+		ALTER TABLE uploads ADD COLUMN kind TEXT NOT NULL DEFAULT '';
+		ALTER TABLE uploads ADD COLUMN name TEXT NOT NULL DEFAULT '';
+		ALTER TABLE uploads ADD COLUMN duration_ms INTEGER NOT NULL DEFAULT 0;
+		ALTER TABLE uploads ADD COLUMN transcript TEXT NOT NULL DEFAULT '';
+		ALTER TABLE uploads ADD COLUMN state TEXT NOT NULL DEFAULT '';
+		CREATE UNIQUE INDEX uploads_event ON uploads(event_id, position) WHERE event_id != '';`,
+		// 138: the reactions to chat messages. conversation_message_refs keeps the channel ids of the answers. last_reaction is the place of the last reaction that the agent of a chat got.
+		`CREATE TABLE conversation_reactions (
+			id              TEXT NOT NULL,
+			message_id      TEXT NOT NULL,
+			conversation_id TEXT NOT NULL,
+			who             TEXT NOT NULL,
+			name            TEXT NOT NULL DEFAULT '',
+			emoji           TEXT NOT NULL,
+			on_channel      INTEGER NOT NULL DEFAULT 0,
+			created_at      TEXT NOT NULL,
+			PRIMARY KEY (message_id, who)
+		);
+		CREATE INDEX conversation_reactions_id ON conversation_reactions(id);
+		CREATE INDEX conversation_reactions_conv ON conversation_reactions(conversation_id);
+		CREATE TABLE conversation_message_refs (
+			instance   TEXT NOT NULL,
+			source_id  TEXT NOT NULL,
+			message_id TEXT NOT NULL,
+			room       TEXT NOT NULL DEFAULT '',
+			thread     TEXT NOT NULL DEFAULT '',
+			PRIMARY KEY (instance, source_id)
+		);
+		CREATE INDEX conversation_message_refs_message ON conversation_message_refs(message_id);
+		CREATE INDEX idx_convmsg_key ON conversation_messages(idempotency_key) WHERE idempotency_key IS NOT NULL;
+		ALTER TABLE conversations ADD COLUMN last_reaction TEXT NOT NULL DEFAULT '';`,
 	}
 }
 

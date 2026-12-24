@@ -18,6 +18,10 @@ func (s *Server) routeSpeech(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/speech/transcriptions", s.handleTranscription)
 }
 
+// BindSpeech swaps in the daemon's speech service, which also reads the voice
+// messages of channels.
+func (s *Server) BindSpeech(sp *speech.Service) { bind(&s.speech, sp) }
+
 func (s *Server) handleSpeech(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, s.speech.Status())
 }

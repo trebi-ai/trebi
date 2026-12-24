@@ -1962,8 +1962,31 @@ func BuildConversationPatch(id string, p ConversationPatch) HTTPRequest {
 }
 
 // BuildConversationMessagesPath builds GET /v1/conversations/{id}/messages.
-func BuildConversationMessagesPath(id, cursor string, limit int) string {
-	return listQuery("/v1/conversations/"+url.PathEscape(id)+"/messages", cursor, limit)
+// latest asks for the newest rows.
+func BuildConversationMessagesPath(id, cursor string, limit int, latest bool) string {
+	q := map[string]string{"cursor": cursor}
+	if limit > 0 {
+		q["limit"] = strconv.Itoa(limit)
+	}
+	if latest {
+		q["latest"] = "true"
+	}
+	return withQuery("/v1/conversations/"+url.PathEscape(id)+"/messages", q)
+}
+
+// BuildConversationMediaPath builds GET /v1/conversations/{id}/messages/{message}/media/{media}.
+func BuildConversationMediaPath(id, message, media string) string {
+	return "/v1/conversations/" + url.PathEscape(id) + "/messages/" + url.PathEscape(message) + "/media/" + url.PathEscape(media)
+}
+
+// BuildConversationReact builds PUT .../messages/{message}/reaction.
+func BuildConversationReact(id, message, emoji string) HTTPRequest {
+	return HTTPRequest{Method: "PUT", Path: conversationReactionPath(id, message), Body: map[string]any{"emoji": emoji}}
+}
+
+// BuildConversationUnreact builds DELETE .../messages/{message}/reaction.
+func BuildConversationUnreact(id, message string) HTTPRequest {
+	return HTTPRequest{Method: "DELETE", Path: conversationReactionPath(id, message)}
 }
 
 // BuildConversationSend builds POST /v1/conversations/{id}/messages.
@@ -2601,6 +2624,16 @@ func BuildToolItemLogout(id string) HTTPRequest {
 
 // BuildMobileClientsPath builds GET /v1/mobile/clients.
 func BuildMobileClientsPath() string { return "/v1/mobile/clients" }
+
+// BuildMobileLogPath builds GET /v1/mobile/clients/{id}/log. Lines 0 is the
+// default of the daemon.
+func BuildMobileLogPath(id string, lines int) string {
+	q := map[string]string{}
+	if lines != 0 {
+		q["lines"] = strconv.Itoa(lines)
+	}
+	return withQuery("/v1/mobile/clients/"+url.PathEscape(id)+"/log", q)
+}
 
 // BuildMobileUpdate builds PATCH /v1/mobile/clients/{id}. A nil field stays.
 func BuildMobileUpdate(id string, name, scope, person *string, confirm bool) HTTPRequest {
@@ -6018,6 +6051,10 @@ func stepBase(job string) string {
 
 func changeBase(job, change string) string {
 	return stepBase(job) + "/changes/" + url.PathEscape(cmp.Or(change, "latest"))
+}
+
+func conversationReactionPath(id, message string) string {
+	return "/v1/conversations/" + url.PathEscape(id) + "/messages/" + url.PathEscape(message) + "/reaction"
 }
 
 func toolItemPath(id string) string { return "/v1/tool-items/" + url.PathEscape(id) }

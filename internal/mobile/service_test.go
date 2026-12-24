@@ -7,9 +7,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -742,4 +744,70 @@ func request(ctx context.Context, t *testing.T, svc *Service, r PairRequest) (st
 		t.Fatalf("pending = %v %v", list, err)
 	}
 	return list[len(list)-1].ID, ch
+}
+
+// TestMobileLogBound: the two files of a log stay below their limit, and a
+// read goes on into the old file.
+func TestMobileLogBound(t *testing.T) {
+	dir := t.TempDir()
+	home.SetBase(dir)
+	t.Setenv("TREBI_HOME", dir)
+	t.Cleanup(func() { home.SetBase("") })
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	if _, err := st.DB().Exec(`INSERT INTO mobile_clients (id, cloud_client_id, name, platform, public_key, scope, person, created_at)
+		VALUES ('ph1', 'cl1', 'iPad', 'ios', x'01', 'full', 'Fritz', '2026-12-24T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	svc := New(st, &fakeCloud{}, fakePeople{})
+	path := home.PhoneLogPath("ph1")
+	at := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	n := 0
+	add := func() {
+		t.Helper()
+		n++
+		text := fmt.Sprintf("%d %s", n, strings.Repeat("x", 1900))
+		if err := svc.AppendLog(t.Context(), "ph1", []LogEntry{{At: at, Kind: "app", Text: text}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	numbers := func(lines int) []int {
+		t.Helper()
+		got, err := svc.Log(t.Context(), "ph1", lines)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := make([]int, len(got))
+		for i, e := range got {
+			num, _, _ := strings.Cut(e.Text, " ")
+			out[i], _ = strconv.Atoi(num) //nolint:errcheck // a wrong text gives 0, and the compare fails
+		}
+		return out
+	}
+	// Until the second rotation, so that the oldest file went away.
+	var turns int
+	var before int64
+	for turns < 2 {
+		add()
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Size() < before {
+			turns++
+		}
+		before = info.Size()
+	}
+	for _, p := range []string{path, path + ".1"} {
+		if info, err := os.Stat(p); err != nil || info.Size() > logFileCap {
+			t.Fatalf("%s: %v %v", p, info, err)
+		}
+	}
+	// The new file has one line: the other two come from the old file.
+	if got := numbers(3); !slices.Equal(got, []int{n - 2, n - 1, n}) {
+		t.Fatalf("last lines = %v, newest %d", got, n)
+	}
 }

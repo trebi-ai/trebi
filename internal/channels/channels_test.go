@@ -44,7 +44,8 @@ type fakeSessions struct {
 	errs     map[string]error  // instance → error of every call
 	slugs    map[string]string // slug → connection id; "" is turned off
 	info     map[string]connectors.ChannelInfo
-	rooms    map[string]protocol.Room // room id → answer of rooms/get
+	rooms    map[string]protocol.Room       // room id → answer of rooms/get
+	files    map[string]protocol.Attachment // attachment id → answer of attachments/get
 	calls    []call
 }
 
@@ -56,6 +57,12 @@ func (f *fakeSessions) Call(_ context.Context, instance, method string, params, 
 		return err
 	}
 	switch r := result.(type) {
+	case *protocol.AttachmentResult:
+		a, ok := f.files[params.(protocol.AttachmentGetParams).AttachmentID]
+		if !ok {
+			return errors.New("file not found")
+		}
+		r.Attachment = a
 	case *protocol.SendResult:
 		r.MessageID = "m" + ulid.Make().String()
 	case *protocol.RoomResult:
@@ -440,6 +447,15 @@ func TestDeliverSendsParts(t *testing.T) {
 	sends := f.sess.count(protocol.MethodMessagesSend)
 	if len(sends) != 2 {
 		t.Fatalf("sends %+v", sends)
+	}
+	// A reaction to each part finds the one answer.
+	var refs, answers int
+	if err := f.st.DB().QueryRow(`SELECT COUNT(*), COUNT(DISTINCT r.message_id) FROM conversation_message_refs r
+		JOIN conversation_messages m ON m.id=r.message_id AND m.role='assistant' WHERE r.room='chat1'`).Scan(&refs, &answers); err != nil {
+		t.Fatal(err)
+	}
+	if refs != 2 || answers != 1 {
+		t.Fatalf("%d channel ids of %d answers, want 2 of 1", refs, answers)
 	}
 	for i, want := range []string{"first part", "second"} {
 		p := sends[i].Params.(protocol.SendParams)
