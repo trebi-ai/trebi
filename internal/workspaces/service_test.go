@@ -1232,6 +1232,20 @@ func TestPeoplePatchRoundTrip(t *testing.T) {
 	if cur, _ := svc.Get(ctx, ws.ID); !reflect.DeepEqual(cur.People, want) {
 		t.Fatalf("a refused clear changed the people: %+v", cur.People)
 	}
+	// A file that does not load matters only for a name that no workspace holds.
+	other := t.TempDir()
+	if _, err := svc.AddWith(ctx, workspaces.AddOpts{Path: other, Name: "work", People: []audience.Person{admin("ann@example.com")}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(other, "trebi.yaml"), []byte("people: [}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if known, err := svc.PersonKnown(ctx, "EMMA"); !known || err != nil {
+		t.Fatalf("Emma: %v, %v", known, err)
+	}
+	if known, err := svc.PersonKnown(ctx, "Nobody"); known || !errors.Is(err, audience.ErrPeopleUnread) {
+		t.Fatalf("Nobody: %v, %v", known, err)
+	}
 }
 
 // admin is the admin person of one address; the local part is the name.

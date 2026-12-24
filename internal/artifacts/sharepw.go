@@ -110,7 +110,7 @@ func (p *SharePasswords) Add(ctx context.Context, name, password string) (ShareP
 		if password, err = GeneratePassword(); err != nil {
 			return SharePassword{}, err
 		}
-	} else if err := checkPasswordValue(password); err != nil {
+	} else if err := CheckPasswordValue(password); err != nil {
 		return SharePassword{}, err
 	}
 	p.mu.Lock()
@@ -399,7 +399,8 @@ func checkPasswordName(name string) error {
 	return nil
 }
 
-func checkPasswordValue(v string) error {
+// CheckPasswordValue checks a password that a person chose. Errors: *InvalidError on password.
+func CheckPasswordValue(v string) error {
 	if n := utf8.RuneCountInString(v); n < MinSharePassword || n > sharePasswordMax {
 		return invalid("password", "must have %d to %d characters", MinSharePassword, sharePasswordMax)
 	}
@@ -415,7 +416,7 @@ func (pt SharePasswordPatch) check() error {
 		}
 	}
 	if pt.Password != nil {
-		return checkPasswordValue(*pt.Password)
+		return CheckPasswordValue(*pt.Password)
 	}
 	return nil
 }

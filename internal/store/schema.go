@@ -3,7 +3,7 @@ package store
 import _ "embed"
 
 // SchemaVersion is the head migration version this binary expects.
-const SchemaVersion = 138
+const SchemaVersion = 139
 
 // baseVersion is the version of baseSchema. A store below it does not open.
 const baseVersion = 80
@@ -857,6 +857,28 @@ func migrations() []string {
 		CREATE INDEX conversation_message_refs_message ON conversation_message_refs(message_id);
 		CREATE INDEX idx_convmsg_key ON conversation_messages(idempotency_key) WHERE idempotency_key IS NOT NULL;
 		ALTER TABLE conversations ADD COLUMN last_reaction TEXT NOT NULL DEFAULT '';`,
+		// 139: sign-in to an app. A password row stays after a removal, so its revision never goes back. A browser session is of a person, or of a guest of one app. open_to_json says who can open an app.
+		`CREATE TABLE person_passwords (
+			person     TEXT PRIMARY KEY,
+			hash       TEXT NOT NULL DEFAULT '',
+			changed_at TEXT NOT NULL,
+			changed_by TEXT NOT NULL DEFAULT '',
+			revision   INTEGER NOT NULL DEFAULT 1
+		);
+		CREATE TABLE browser_sessions (
+			id           TEXT PRIMARY KEY,
+			token_sha256 TEXT NOT NULL UNIQUE,
+			person       TEXT NOT NULL DEFAULT '',
+			artifact_id  TEXT REFERENCES artifacts(id) ON DELETE CASCADE,
+			browser      TEXT NOT NULL DEFAULT '',
+			kept         INTEGER NOT NULL DEFAULT 0,
+			created_at   TEXT NOT NULL,
+			last_seen_at TEXT NOT NULL,
+			expires_at   TEXT NOT NULL
+		);
+		CREATE INDEX browser_sessions_person ON browser_sessions(person);
+		ALTER TABLE apps ADD COLUMN open_to_json TEXT NOT NULL DEFAULT '{"everyone":true}';
+		ALTER TABLE apps ADD COLUMN guest_password_json TEXT NOT NULL DEFAULT '{}';`,
 	}
 }
 

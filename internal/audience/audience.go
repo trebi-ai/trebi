@@ -47,6 +47,8 @@ var (
 	ErrInvalid = errors.New("audience invalid")
 	// ErrRoleInvalid reports a role that is neither admin nor member.
 	ErrRoleInvalid = errors.New("role: use admin or member")
+	// ErrPeopleUnread is a workspace file that does not load, so its people are not known.
+	ErrPeopleUnread = errors.New("the people of a workspace do not load")
 )
 
 // Role is the part a person has in a workspace.
