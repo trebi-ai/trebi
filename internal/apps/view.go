@@ -337,8 +337,8 @@ func (s *Service) restoreCheck(ctx context.Context, row App, files []artifacts.F
 		return err
 	}
 	if m.HasCode() {
-		if out, err := s.install(ctx, dir, m); err != nil {
-			return invalidInstall(s.failure(string(m.RuntimeKind()), out, err))
+		if out, err := s.install(ctx, dir); err != nil {
+			return invalidInstall(s.failure(out, err))
 		}
 	}
 	_, err := s.checker.Check(ctx, dir, row.Name, m, CheckRun{SeedDB: seed})
@@ -355,7 +355,7 @@ func (s *Service) restoreCheck(ctx context.Context, row App, files []artifacts.F
 // version before stay. Errors: artifacts.ErrNotFound; *artifacts.InvalidError
 // on the field name for a bad name or the name of the app now;
 // artifacts.ErrAppNameTaken; artifacts.ErrNameTaken; *artifacts.StaleError;
-// *CheckError; artifacts.ErrNoUV; artifacts.ErrNoBun.
+// *CheckError; artifacts.ErrNoBun.
 func (s *Service) Rename(ctx context.Context, id, name string, origin artifacts.Origin) (View, error) {
 	row, err := s.Get(ctx, id)
 	if err != nil {
@@ -478,8 +478,8 @@ func (s *Service) view(ctx context.Context, a artifacts.Artifact, row App, set D
 	if tools := m.Tools; len(tools) > 0 {
 		v.Tools = slices.Clone(tools)
 	}
-	if tc, err := s.tc.For(m); err == nil {
-		v.Runtime = tc.Label(m)
+	if m.Runtime.Bun != nil {
+		v.Runtime = s.bun.Label()
 	}
 	st := Status{State: StateReady}
 	if m.Service != nil {

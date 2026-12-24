@@ -16,8 +16,8 @@ import (
 const designsManifest = `{"schema":"trebi-app/1","kind":"app","title":"Designs",
   "description":"Furniture designs in 3D, with sizes, cut lists and parts",
   "entry":"web/index.html",
-  "runtime":{"uv":{"python":"3.12"}},
-  "tools":[{"name":"designs","script":"designs","description":"Make, check and build a design"}],
+  "runtime":{"bun":{}},
+  "tools":[{"name":"designs","script":"src/cli.ts","description":"Make, check and build a design"}],
   "service":null,
   "data":{"database":"app.db","serve":["designs/"]},
   "access":"private_network","skill":"skill/",
@@ -27,8 +27,8 @@ const designsManifest = `{"schema":"trebi-app/1","kind":"app","title":"Designs",
 // pulseManifest is an app description with a service.
 const pulseManifest = `{"schema":"trebi-app/1","kind":"app","title":"Pulse",
   "description":"Counts the pulses of the day","entry":"web/index.html",
-  "runtime":{"uv":{"python":"3.12"}},
-  "service":{"script":"pulse","start":"always","restart":"on-failure","health":"/healthz","routes":["/api/"]},
+  "runtime":{"bun":{}},
+  "service":{"script":"src/server.ts","start":"always","restart":"on-failure","health":"/healthz","routes":["/api/"]},
   "data":{"database":"app.db","serve":["out/"]},"access":"local","skill":"skill/",
   "capabilities":{"ask":true},"secrets":["PULSE_KEY"]}`
 
@@ -43,7 +43,7 @@ func TestParseManifest(t *testing.T) {
 		t.Fatalf("the manifest of the brief: %v", errs)
 	}
 	if m.Schema != core.AppSchema || m.Kind != "app" || m.Title != "Designs" || m.Entry != "web/index.html" || m.WebRoot() != "web/" ||
-		!m.HasCode() || m.python() != "3.12" || len(m.Tools) != 1 || m.Tools[0].Name != "designs" || m.Tools[0].Script != "designs" ||
+		!m.HasCode() || m.Runtime.Bun == nil || len(m.Tools) != 1 || m.Tools[0].Name != "designs" || m.Tools[0].Script != "src/cli.ts" ||
 		m.Tools[0].Description != "Make, check and build a design" || m.Service != nil || m.Data.Database != "app.db" ||
 		!slices.Equal(m.Data.Serve, []string{"designs/"}) || m.Access != AccessPrivateNetwork || m.Skill != "skill/" || m.Capabilities.Ask {
 		t.Fatalf("manifest %+v", m)
@@ -95,7 +95,7 @@ func TestParseManifest(t *testing.T) {
 
 	// A duration that the manifest sets by hand stays, and it survives the JSON form of the row.
 	hand := withManifest(t, designsManifest, func(v map[string]any) {
-		v["service"] = map[string]any{"script": "designs", "idle_stop": "45m", "start": "on_demand"}
+		v["service"] = map[string]any{"script": "src/server.ts", "idle_stop": "45m", "start": "on_demand"}
 	})
 	m, errs = ParseManifest([]byte(hand))
 	if svc := m.Service; len(errs) > 0 || svc == nil || svc.IdleStop != Duration(45*time.Minute) || svc.Start != StartOnDemand {
@@ -134,32 +134,35 @@ func TestParseManifest(t *testing.T) {
 		{"a tool name that repeats", "manifest.tools[1].name", "must match", func(m map[string]any) {
 			m["tools"] = []any{m["tools"].([]any)[0], m["tools"].([]any)[0]}
 		}},
-		{"a tool script with a space", "manifest.tools[0].script", "must match", func(m map[string]any) { m["tools"].([]any)[0].(map[string]any)["script"] = "run it" }},
+		{"a tool script with a space", "manifest.tools[0].script", "must be a TypeScript file", func(m map[string]any) { m["tools"].([]any)[0].(map[string]any)["script"] = "run it" }},
 		{"a tool with no description", "manifest.tools[0].description", "is required", func(m map[string]any) { m["tools"].([]any)[0].(map[string]any)["description"] = "" }},
 		{"a long tool description", "manifest.tools[0].description", "1 to 200", func(m map[string]any) {
 			m["tools"].([]any)[0].(map[string]any)["description"] = strings.Repeat("a", 201)
 		}},
-		{"no python for a tool", "manifest.runtime.uv.python", "is required", func(m map[string]any) { m["runtime"] = map[string]any{"uv": map[string]any{}} }},
-		{"a major version only", "manifest.runtime.uv.python", "3.12", func(m map[string]any) { m["runtime"] = map[string]any{"uv": map[string]any{"python": "3"}} }},
-		{"a patch version", "manifest.runtime.uv.python", "3.12", func(m map[string]any) { m["runtime"] = map[string]any{"uv": map[string]any{"python": "3.12.1"}} }},
-		{"another start mode", "manifest.service.start", "always or on_demand", func(m map[string]any) { m["service"] = map[string]any{"script": "designs", "start": "sometimes"} }},
+		{"no runtime for a tool", "manifest.runtime", "is required", func(m map[string]any) { delete(m, "runtime") }},
+		{"a runtime of Python", "manifest", "is not valid", func(m map[string]any) { m["runtime"] = map[string]any{"uv": map[string]any{"python": "3.12"}} }},
+		{"another start mode", "manifest.service.start", "always or on_demand", func(m map[string]any) { m["service"] = map[string]any{"script": "src/server.ts", "start": "sometimes"} }},
 		{"idle_stop with a service that always runs", "manifest.service.idle_stop", "only with start on_demand", func(m map[string]any) {
-			m["service"] = map[string]any{"script": "designs", "start": "always", "idle_stop": "30m"}
+			m["service"] = map[string]any{"script": "src/server.ts", "start": "always", "idle_stop": "30m"}
 		}},
-		{"a short idle_stop", "manifest.service.idle_stop", "1m to 24h", func(m map[string]any) { m["service"] = map[string]any{"script": "designs", "idle_stop": "30s"} }},
-		{"a long idle_stop", "manifest.service.idle_stop", "1m to 24h", func(m map[string]any) { m["service"] = map[string]any{"script": "designs", "idle_stop": "25h"} }},
-		{"an idle_stop that is not a duration", "manifest", `not "soon"`, func(m map[string]any) { m["service"] = map[string]any{"script": "designs", "idle_stop": "soon"} }},
-		{"an idle_stop that is not a string", "manifest", "not 30", func(m map[string]any) { m["service"] = map[string]any{"script": "designs", "idle_stop": 30} }},
-		{"another restart policy", "manifest.service.restart", "on-failure", func(m map[string]any) { m["service"] = map[string]any{"script": "designs", "restart": "maybe"} }},
-		{"a health path with no slash", "manifest.service.health", "must start with /", func(m map[string]any) { m["service"] = map[string]any{"script": "designs", "health": "healthz"} }},
-		{"a health path that goes up", "manifest.service.health", "no ..", func(m map[string]any) { m["service"] = map[string]any{"script": "designs", "health": "/../healthz"} }},
-		{"a route with no slashes", "manifest.service.routes[0]", "must start and end with /", func(m map[string]any) { m["service"] = map[string]any{"script": "designs", "routes": []any{"api"}} }},
-		{"the root route", "manifest.service.routes[0]", "must not be /", func(m map[string]any) { m["service"] = map[string]any{"script": "designs", "routes": []any{"/"}} }},
+		{"a short idle_stop", "manifest.service.idle_stop", "1m to 24h", func(m map[string]any) { m["service"] = map[string]any{"script": "src/server.ts", "idle_stop": "30s"} }},
+		{"a long idle_stop", "manifest.service.idle_stop", "1m to 24h", func(m map[string]any) { m["service"] = map[string]any{"script": "src/server.ts", "idle_stop": "25h"} }},
+		{"an idle_stop that is not a duration", "manifest", `not "soon"`, func(m map[string]any) { m["service"] = map[string]any{"script": "src/server.ts", "idle_stop": "soon"} }},
+		{"an idle_stop that is not a string", "manifest", "not 30", func(m map[string]any) { m["service"] = map[string]any{"script": "src/server.ts", "idle_stop": 30} }},
+		{"another restart policy", "manifest.service.restart", "on-failure", func(m map[string]any) { m["service"] = map[string]any{"script": "src/server.ts", "restart": "maybe"} }},
+		{"a health path with no slash", "manifest.service.health", "must start with /", func(m map[string]any) { m["service"] = map[string]any{"script": "src/server.ts", "health": "healthz"} }},
+		{"a health path that goes up", "manifest.service.health", "no ..", func(m map[string]any) {
+			m["service"] = map[string]any{"script": "src/server.ts", "health": "/../healthz"}
+		}},
+		{"a route with no slashes", "manifest.service.routes[0]", "must start and end with /", func(m map[string]any) {
+			m["service"] = map[string]any{"script": "src/server.ts", "routes": []any{"api"}}
+		}},
+		{"the root route", "manifest.service.routes[0]", "must not be /", func(m map[string]any) { m["service"] = map[string]any{"script": "src/server.ts", "routes": []any{"/"}} }},
 		{"a route under another route", "manifest.service.routes[1]", "is a prefix of this route and of another route", func(m map[string]any) {
-			m["service"] = map[string]any{"script": "designs", "routes": []any{"/api/", "/api/v1/"}}
+			m["service"] = map[string]any{"script": "src/server.ts", "routes": []any{"/api/", "/api/v1/"}}
 		}},
 		{"a route over a served data folder", "manifest.service.routes[0]", "is a prefix of this route and of the data folder designs/", func(m map[string]any) {
-			m["service"] = map[string]any{"script": "designs", "routes": []any{"/designs/"}}
+			m["service"] = map[string]any{"script": "src/server.ts", "routes": []any{"/designs/"}}
 		}},
 		{"a database in capitals", "manifest.data.database", "must match", func(m map[string]any) { m["data"].(map[string]any)["database"] = "App.db" }},
 		{"a database with a folder", "manifest.data.database", "must match", func(m map[string]any) { m["data"].(map[string]any)["database"] = "data/app.db" }},
@@ -177,7 +180,6 @@ func TestParseManifest(t *testing.T) {
 		{"a secret named HOME", "manifest.secrets[0]", "Trebi sets this name", func(m map[string]any) { m["secrets"] = []any{"HOME"} }},
 		{"a secret named TMPDIR", "manifest.secrets[0]", "Trebi sets this name", func(m map[string]any) { m["secrets"] = []any{"TMPDIR"} }},
 		{"a secret with a TREBI_ prefix", "manifest.secrets[0]", "Trebi sets this name", func(m map[string]any) { m["secrets"] = []any{"TREBI_APP_TOKEN"} }},
-		{"a secret with a UV_ prefix", "manifest.secrets[0]", "Trebi sets this name", func(m map[string]any) { m["secrets"] = []any{"UV_CACHE_DIR"} }},
 		{"an unknown key", "manifest", "is not valid", func(m map[string]any) { m["colour"] = "blue" }},
 		{"a page key", "manifest", "is not valid", func(m map[string]any) { m["type"] = "app" }},
 		{"a capability that only a page uses", "manifest", "is not valid", func(m map[string]any) { m["capabilities"] = map[string]any{"downloads": true} }},
@@ -201,10 +203,10 @@ func TestParseManifestReservedTrebiPath(t *testing.T) {
 		change      func(m map[string]any)
 	}{
 		{"the reserved route", "manifest.service.routes[1]", func(m map[string]any) {
-			m["service"] = map[string]any{"script": "designs", "routes": []any{"/api/", "/_trebi/"}}
+			m["service"] = map[string]any{"script": "src/server.ts", "routes": []any{"/api/", "/_trebi/"}}
 		}},
 		{"a route under the reserved route", "manifest.service.routes[0]", func(m map[string]any) {
-			m["service"] = map[string]any{"script": "designs", "routes": []any{"/_trebi/bridge/"}}
+			m["service"] = map[string]any{"script": "src/server.ts", "routes": []any{"/_trebi/bridge/"}}
 		}},
 		{"the reserved folder", "manifest.data.serve[0]", func(m map[string]any) {
 			m["data"].(map[string]any)["serve"] = []any{"_trebi/"}
@@ -254,13 +256,6 @@ func TestCheckBundle(t *testing.T) {
 		field string
 		want  string
 	}{
-		{"no lock file", m, without(designsBundle(t, designsManifest), "uv.lock"), "uv.lock", "is not in the bundle"},
-		{"no pyproject", m, without(designsBundle(t, designsManifest), "pyproject.toml"), "pyproject.toml", "is not in the bundle"},
-		{"a tool script that pyproject does not define", m, with(designsBundle(t, designsManifest), "pyproject.toml",
-			"[project]\nrequires-python = \">=3.12\"\n\n[project.scripts]\nother = \"designs.cli:main\"\n"), "pyproject.toml", `[project.scripts] has no entry "designs"`},
-		{"a requires-python that refuses the app", m, with(designsBundle(t, designsManifest), "pyproject.toml",
-			"[project]\nrequires-python = \">=3.13\"\n\n[project.scripts]\ndesigns = \"designs.cli:main\"\n"), "pyproject.toml", `does not admit Python 3.12`},
-		{"a pyproject that does not parse", m, with(designsBundle(t, designsManifest), "pyproject.toml", "[project\n"), "pyproject.toml", "is not valid"},
 		{"an icon above 64 KiB", mIcon, with(designsBundle(t, iconManifest), "web/icon.svg", strings.Repeat("x", maxIconBytes+1)), "manifest.icon", "at most 64 KiB"},
 		{"an icon that is not in the bundle", mIcon, designsBundle(t, withManifest(t, designsManifest, func(v map[string]any) { v["icon"] = "web/none.svg" })), "manifest.icon", "is not in the bundle"},
 	} {
@@ -277,23 +272,15 @@ func TestCheckBundle(t *testing.T) {
 	if errs := m.CheckBundle(skill); len(errs) != 1 || errs[0].Field != "skill/SKILL.md" {
 		t.Fatalf("a skill folder with no SKILL.md: %v", errs)
 	}
-	// A service runs a script too, and pyproject.toml must define it.
-	withService := withManifest(t, designsManifest, func(v map[string]any) { v["service"] = map[string]any{"script": "missing"} })
-	svc, _ := ParseManifest([]byte(withService))
-	errs = svc.CheckBundle(with(with(designsBundle(t, withService), "api.json", emptyAPI), "pyproject.toml",
-		"[project]\nrequires-python = \">=3.12\"\n\n[project.scripts]\ndesigns = \"designs.cli:main\"\n"))
-	if len(errs) != 1 || errs[0].Field != "pyproject.toml" || !strings.Contains(errs[0].Message, `has no entry "missing"`) {
-		t.Fatalf("a service script that pyproject does not define: %v", errs)
-	}
 	// The manifest names the skill folder, and the bundle has no skill folder at all.
 	errs = m.CheckBundle(without(designsBundle(t, designsManifest), "skill/SKILL.md"))
 	if len(errs) != 1 || errs[0].Field != "skill/SKILL.md" {
 		t.Fatalf("a named skill folder with no SKILL.md: %v", errs)
 	}
-	// A page app names no skill folder and has none: nothing to check. It needs no pyproject.toml.
+	// A page app names no skill folder and has none: nothing to check.
 	page, _ := ParseManifest([]byte(pageManifest))
 	if errs := page.CheckBundle(fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("<p>Notes</p>")}}); len(errs) > 0 {
-		t.Fatalf("a page app with no pyproject.toml passes: %v", errs)
+		t.Fatalf("a page app with no package.json: %v", errs)
 	}
 	// The manifest names no skill folder, and the bundle has the folder without SKILL.md.
 	errs = page.CheckBundle(fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("<p>Notes</p>")}, "skill/other.md": &fstest.MapFile{Data: []byte("x\n")}})
@@ -314,12 +301,12 @@ func TestCheckBundle(t *testing.T) {
 	if errs := pageIcon.CheckBundle(pageIconBundle(maxIconBytes + 1)); len(errs) != 1 || errs[0].Field != "manifest.icon" || !strings.Contains(errs[0].Message, "at most 64 KiB") {
 		t.Fatalf("a page app with an icon above 64 KiB: %v", errs)
 	}
-	if got := fieldNames(m.CheckBundle(without(without(designsBundle(t, designsManifest), "uv.lock"), "skill/SKILL.md"))); !slices.Equal(got, []string{"uv.lock", "skill/SKILL.md"}) {
+	if got := fieldNames(m.CheckBundle(without(without(designsBundle(t, designsManifest), "bun.lock"), "skill/SKILL.md"))); !slices.Equal(got, []string{"bun.lock", "skill/SKILL.md"}) {
 		t.Fatalf("each file error shows: %v", got)
 	}
 	// An app with a tool and an icon above 64 KiB gives the icon error with the other errors.
-	tooBigIcon := with(without(without(designsBundle(t, iconManifest), "uv.lock"), "skill/SKILL.md"), "web/icon.svg", strings.Repeat("x", maxIconBytes+1))
-	if got := fieldNames(mIcon.CheckBundle(tooBigIcon)); !slices.Equal(got, []string{"uv.lock", "skill/SKILL.md", "manifest.icon"}) {
+	tooBigIcon := with(without(without(designsBundle(t, iconManifest), "bun.lock"), "skill/SKILL.md"), "web/icon.svg", strings.Repeat("x", maxIconBytes+1))
+	if got := fieldNames(mIcon.CheckBundle(tooBigIcon)); !slices.Equal(got, []string{"bun.lock", "skill/SKILL.md", "manifest.icon"}) {
 		t.Fatalf("each file error and the icon error shows: %v", got)
 	}
 }

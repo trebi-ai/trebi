@@ -84,7 +84,6 @@ func appCommand(run toolRunner, tools exactTools, browser func() (apps.Inspector
 					&cli.StringFlag{Name: "level", Value: string(apps.ScaffoldRecords), Usage: "records (records and a page, no code), code (also a tool), or service (also a service with an API)"},
 					&cli.BoolFlag{Name: "service", Usage: "the short form of --level service"},
 					&cli.BoolFlag{Name: "chat", Usage: "add a chat about the records; only for the level records"},
-					&cli.StringFlag{Name: "runtime", Usage: "for code and service: bun (TypeScript, the default) or uv (Python, for the Python data libraries)"},
 					&cli.StringFlag{Name: "color", Usage: "the color of the app: a color name, or #rrggbb"},
 					&cli.StringFlag{Name: "icon", Usage: "the icon name of the app"},
 					&cli.StringFlag{Name: "short-name", Usage: "the name under the Home Screen icon, at most 12 characters"},
@@ -770,8 +769,8 @@ func runAppCheck(ctx context.Context, c *cli.Command, tools exactTools, browser 
 
 // appChecker is the checker of a command that needs no daemon. Its probe reads no store, no secret, and no token.
 func appChecker(tools exactTools, o apps.CheckOptions) *apps.Checker {
-	tc := appToolchains(tools)
-	return apps.NewChecker(tc, apps.NewSupervisor(nil, nil, tc, nil, nil, apps.SupervisorOptions{}), o)
+	bun := appBun(tools)
+	return apps.NewChecker(bun, apps.NewSupervisor(nil, nil, bun, nil, nil, apps.SupervisorOptions{}), o)
 }
 
 // appSpecReply is the JSON of `trebi app spec`. Operations counts the routes by effect.
@@ -862,12 +861,12 @@ func appRender(c *cli.Command, browser func() (apps.Inspector, error)) (opts app
 	return opts, run, err
 }
 
-// appToolchains is the runtimes of this machine for a command that needs no daemon.
-func appToolchains(tools exactTools) apps.Toolchains {
+// appBun is the Bun of a command that needs no daemon.
+func appBun(tools exactTools) *apps.Bun {
 	if tools == nil {
 		tools = toolbed.New(nil, toolbed.Options{})
 	}
-	return apps.Toolchains{UV: apps.ToolbedUV(), Bun: apps.NewBun(tools, home.BunDir())}
+	return apps.NewBun(tools, home.BunDir())
 }
 
 // appCheckTarget gives the folder of the bundle, the name of the app, and its description. The folder is the argument, or the current folder.
@@ -933,11 +932,10 @@ func invalidApp(dir string, errs []core.FieldError) error {
 
 // appUpgradeReply is the JSON of `trebi app upgrade`.
 type appUpgradeReply struct {
-	Name    string `json:"name"`
-	Runtime string `json:"runtime"`
-	From    string `json:"from"`
-	To      string `json:"to"`
-	Dir     string `json:"dir"`
+	Name string `json:"name"`
+	From string `json:"from"`
+	To   string `json:"to"`
+	Dir  string `json:"dir"`
 }
 
 // runAppUpgrade is `trebi app upgrade`. It writes the package of this Trebi into the folder of an app, then updates the lock file. It needs no daemon.
@@ -955,23 +953,17 @@ func runAppUpgrade(ctx context.Context, c *cli.Command, tools exactTools) error 
 	if !m.HasCode() {
 		return errors.New("this app has no code")
 	}
-	kind := m.RuntimeKind()
-	reply := appUpgradeReply{Name: filepath.Base(dir), Runtime: string(kind), From: apps.PackageVersion(os.DirFS(dir), kind), Dir: dir}
-	pkg, err := apps.WritePackage(dir, kind)
+	reply := appUpgradeReply{Name: filepath.Base(dir), From: apps.PackageVersion(os.DirFS(dir)), Dir: dir}
+	pkg, err := apps.WritePackage(dir)
 	if err != nil {
 		return err
 	}
 	reply.To = pkg.Version
-	var out []byte
-	if kind == apps.RuntimeBun {
-		bun := appToolchains(tools).Bun
-		if _, err := bun.Bin(ctx, true); err != nil {
-			return err
-		}
-		out, err = bun.Relock(ctx, dir, m)
-	} else {
-		out, err = apps.ToolbedUV().Lock(ctx, dir, m)
+	bun := appBun(tools)
+	if _, err := bun.Bin(ctx, true); err != nil {
+		return err
 	}
+	out, err := bun.Relock(ctx, dir, m)
 	if err != nil {
 		return fmt.Errorf("update the lock file: %w\n%s", err, strings.TrimSpace(string(out)))
 	}
@@ -1073,15 +1065,14 @@ type appNewReply struct {
 	Title       string   `json:"title"`
 	Description string   `json:"description,omitempty"`
 	Level       string   `json:"level"`
-	Runtime     string   `json:"runtime,omitempty"`
 	Dir         string   `json:"dir"`
 	Files       []string `json:"files"`
 }
 
-// runAppNew is `trebi app new`. The command needs no daemon. It writes the files of a new app into a folder, and the runtime of an app with code makes its lock file there. With no --title, the title comes from the name. The command prints the files and the next steps. --json prints the files as JSON.
+// runAppNew is `trebi app new`. The command needs no daemon. It writes the files of a new app into a folder, and Bun makes the lock file of an app with code there. With no --title, the title comes from the name. The command prints the files and the next steps. --json prints the files as JSON.
 func runAppNew(ctx context.Context, c *cli.Command, tools exactTools) error {
 	if c.Args().Len() != 1 {
-		return errors.New("usage: trebi app new <name> [--dir DIR] [--title TITLE] [--description TEXT] [--level records|code|service] [--service] [--chat] [--runtime bun|uv] [--color COLOR] [--icon ICON] [--short-name NAME] [--json]")
+		return errors.New("usage: trebi app new <name> [--dir DIR] [--title TITLE] [--description TEXT] [--level records|code|service] [--service] [--chat] [--color COLOR] [--icon ICON] [--short-name NAME] [--json]")
 	}
 	level := apps.ScaffoldLevel(c.String("level"))
 	if c.Bool("service") {
@@ -1091,17 +1082,13 @@ func runAppNew(ctx context.Context, c *cli.Command, tools exactTools) error {
 		level = apps.ScaffoldService
 	}
 	o := apps.ScaffoldOpts{Name: c.Args().First(), Description: c.String("description"), Level: level,
-		Runtime: apps.RuntimeKind(c.String("runtime")), Chat: c.Bool("chat"),
-		Color: c.String("color"), Icon: c.String("icon"), ShortName: c.String("short-name")}
-	if level != apps.ScaffoldRecords {
-		o.Runtime = cmp.Or(o.Runtime, apps.RuntimeBun)
-	}
+		Chat: c.Bool("chat"), Color: c.String("color"), Icon: c.String("icon"), ShortName: c.String("short-name")}
 	o.Title = cmp.Or(c.String("title"), appTitle(o.Name))
 	dir, err := filepath.Abs(cmp.Or(c.String("dir"), o.Name))
 	if err != nil {
 		return err
 	}
-	paths, err := apps.NewScaffold(appToolchains(tools)).Write(ctx, dir, o)
+	paths, err := apps.NewScaffold(appBun(tools)).Write(ctx, dir, o)
 	var inv *artifacts.InvalidError
 	if errors.As(err, &inv) {
 		lines := make([]string, len(inv.Fields))
@@ -1114,22 +1101,20 @@ func runAppNew(ctx context.Context, c *cli.Command, tools exactTools) error {
 		return err
 	}
 	if c.Bool("json") {
-		return encodeJSON(c, appNewReply{Name: o.Name, Title: o.Title, Description: o.Description, Level: string(o.Level), Runtime: string(o.Runtime), Dir: dir, Files: paths})
+		return encodeJSON(c, appNewReply{Name: o.Name, Title: o.Title, Description: o.Description, Level: string(o.Level), Dir: dir, Files: paths})
 	}
 	w := outWriter(c)
 	fmt.Fprintf(w, "Wrote the app %s in %s.", o.Name, dir)
-	if o.Runtime != "" {
-		fmt.Fprintf(w, " %s made its lock file there.", o.Runtime)
+	change, check := "the records in trebi.json and the page", ""
+	if o.Level != apps.ScaffoldRecords {
+		fmt.Fprint(w, " Trebi made its lock file there.")
+		change, check = "the code", " (the save runs the check)"
 	}
 	fmt.Fprint(w, "\n\n")
 	for _, p := range paths {
 		fmt.Fprintf(w, "  %s\n", p)
 	}
 	fmt.Fprintf(w, "\nNext steps:\n")
-	change, check := "the code", " (the save runs the check)"
-	if o.Runtime == "" {
-		change, check = "the records in trebi.json and the page", ""
-	}
 	fmt.Fprintf(w, "  1. Change %s in that folder. The skill trebi-apps has the rules of an app.\n", change)
 	fmt.Fprintf(w, "  2. Save it as one version%s: `trebi artifact put %s --dir %s --mode replace --note \"<what changed>\"`.\n", check, o.Name, dir)
 	fmt.Fprintf(w, "  3. Read and write its records: `trebi app records list %s item`.\n", o.Name)

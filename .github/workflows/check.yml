@@ -234,16 +234,14 @@ jobs:
       - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         if: steps.changed.outputs.runtimes
         with:
-          install_args: uv@0.9 bun@1.5.0
+          install_args: bun@1.5.0
           cache: false
-      - name: Test the shared packages of the apps
+      - name: Test the shared package of the apps
         if: steps.changed.outputs.runtimes
-        run: |
-          mise x uv@0.9 bun@1.5.0 -- bun test ./internal/apps/runtime/bun_test
-          mise x uv@0.9 -- uv run --no-project --python 3.12 --with pytest pytest -p no:cacheprovider internal/apps/runtime/python_tests
-      - name: Test with the real runtimes
+        run: mise x bun@1.5.0 -- bun test ./internal/apps/runtime/bun_test
+      - name: Test with the real Bun
         if: steps.changed.outputs.runtimes
-        run: mise x uv@0.9 bun@1.5.0 -- bash -c 'TREBI_TEST_UV="$(command -v uv)" TREBI_TEST_BUN="$(command -v bun)" go test -tags live_uv,live_bun -run "^TestLive(Bun|UV|Runtime)" ./internal/apps'
+        run: mise x bun@1.5.0 -- bash -c 'TREBI_TEST_BUN="$(command -v bun)" go test -tags live_bun -run "^TestLive(Bun|Runtime)" ./internal/apps'
       # internal/templates/official is a vendored copy of the signed official
       # template snapshot of the public catalog. The catalog is public, so the
       # step needs no token. After a catalog publish, run scripts/vendor-templates.sh.

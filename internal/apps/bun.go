@@ -36,6 +36,9 @@ const minPackageAge = 72 * time.Hour
 // packageViews is how many requests to the registry run at one time.
 const packageViews = 8
 
+// syncOutput is the most output of one install that a caller keeps.
+const syncOutput = 64 << 10
+
 // BunVersion is the one Bun that Trebi runs.
 const BunVersion = "1.5.0"
 
@@ -115,8 +118,6 @@ func (b *Bun) Env(base []string) []string {
 	})
 }
 
-func (b *Bun) Name() string { return string(RuntimeBun) }
-
 // Ready finds Bun. With install, it installs Bun and writes the lint config
 // of Trebi. Errors: those of Bin and of the write.
 func (b *Bun) Ready(ctx context.Context, install bool) error {
@@ -146,7 +147,7 @@ func (b *Bun) Ready(ctx context.Context, install bool) error {
 // Install downloads the packages of the lock of the app in dir, and runs no
 // install script. It returns the combined output, at most 64 KiB. Errors:
 // artifacts.ErrNoBun, the exit error of Bun, and the end of ctx.
-func (b *Bun) Install(ctx context.Context, dir string, _ Manifest) ([]byte, error) {
+func (b *Bun) Install(ctx context.Context, dir string) ([]byte, error) {
 	return b.run(ctx, dir, append(bunInstallArgs(), "--frozen-lockfile")...)
 }
 
@@ -190,11 +191,12 @@ func (b *Bun) ServeArgs(dir string, a App) []string {
 }
 
 // ToolArgs runs the tool t.
-func (b *Bun) ToolArgs(dir string, _ App, t Tool) []string {
+func (b *Bun) ToolArgs(dir string, t Tool) []string {
 	return bunRunArgs(dir, t.Script)
 }
 
-func (b *Bun) Label(Manifest) string { return "bun " + BunVersion }
+// Label is the runtime that a person sees.
+func (b *Bun) Label() string { return "bun " + BunVersion }
 
 func (b *Bun) run(ctx context.Context, dir string, args ...string) ([]byte, error) {
 	c, err := b.Command(dir, protocol.BaseEnv(os.Environ()), args...)
@@ -209,7 +211,7 @@ func (b *Bun) run(ctx context.Context, dir string, args ...string) ([]byte, erro
 }
 
 // checkPlan is the plan of a check of a Bun app. Trebi names each file and each option, so no config of the app changes a step.
-func (b *Bun) checkPlan(fsys fs.FS, _ string, m Manifest) []checkCommand {
+func (b *Bun) checkPlan(fsys fs.FS, m Manifest) []checkCommand {
 	types := []string{"check", "--no-script", "--module", "preserve", "--moduleResolution", "bundler", "--allowImportingTsExtensions",
 		"--noEmit", "--strict", "--noUncheckedIndexedAccess", "--types", "node", "--lib", "esnext,dom,dom.iterable,dom.asynciterable"}
 	plan := []checkCommand{
@@ -231,7 +233,7 @@ func (b *Bun) checkPlan(fsys fs.FS, _ string, m Manifest) []checkCommand {
 }
 
 // fixPlan formats the code and builds the page.
-func (b *Bun) fixPlan(fsys fs.FS, _ string, _ Manifest) []checkCommand {
+func (b *Bun) fixPlan(fsys fs.FS) []checkCommand {
 	plan := []checkCommand{
 		{step: StepFormat, args: bunFormatArgs()},
 		{step: StepLint, args: append(bunLintArgs(), "--fix")},

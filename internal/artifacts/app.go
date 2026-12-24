@@ -66,8 +66,6 @@ type appStage struct {
 var (
 	// ErrAppNameTaken is a save of an app with the name of another app on this machine.
 	ErrAppNameTaken = errors.New("another app on this machine has this name")
-	// ErrNoUV is a save of an app with code on a machine that has no uv.
-	ErrNoUV = errors.New("uv is not on this machine")
 	// ErrNoBun is a save of an app with Bun code on a machine that has no Bun.
 	ErrNoBun = errors.New("bun is not on this machine")
 )

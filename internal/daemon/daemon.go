@@ -468,16 +468,15 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	} else if _, err := artSvc.WithHost(key); err != nil {
 		slog.Error("artifacts.host", "source", "daemon", "err", err)
 	}
-	// uv comes from the bin folder of toolbed first, then from the PATH of the daemon. Trebi installs its own Bun.
-	tc := apps.Toolchains{UV: apps.ToolbedUV(), Bun: apps.NewBun(tb, home.BunDir())}
-	appsSvc := apps.New(st, tc, artSvc, apps.Options{Schedules: sched})
+	bun := apps.NewBun(tb, home.BunDir())
+	appsSvc := apps.New(st, bun, artSvc, apps.Options{Schedules: sched})
 	artSvc.WithApps(appsSvc)
 	// The runs of an agent get the apps that it uses: the jobs service names the agent of a run, and the runs ask the apps at each launch.
 	appsSvc.WithAgents(ws).WithPeople(aud)
 	r.WithAppActions(appsSvc)
 	// The supervisor waits for the address of Trebi on this machine: the server of /v1 sets it when it listens.
 	appTokens := apps.NewTokens()
-	appSup := apps.NewSupervisor(st, appsSvc, tc, sec, appTokens, apps.SupervisorOptions{Shadow: opts.Shadow})
+	appSup := apps.NewSupervisor(st, appsSvc, bun, sec, appTokens, apps.SupervisorOptions{Shadow: opts.Shadow})
 	appsSvc.WithSupervisor(appSup)
 	appDBs := records.NewPool()
 	appRecords := apps.NewRecords(appsSvc, appDBs)
@@ -495,7 +494,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	if opts.Elements != nil {
 		checkOpts.Render = apps.NewRenderer(apps.RenderOptions{Elements: opts.Elements})
 	}
-	appsSvc.WithChecker(apps.NewChecker(tc, appSup, checkOpts))
+	appsSvc.WithChecker(apps.NewChecker(bun, appSup, checkOpts))
 	artSvc.WithAppTokens(appTokens)
 	ws.WithReportLayouts(artSvc)
 	artGate := artifacts.NewRunGate(artSvc, r, nil)

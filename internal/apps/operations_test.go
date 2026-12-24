@@ -201,44 +201,26 @@ func TestOperationsCallAPI(t *testing.T) {
 	}
 }
 
-// TestOperationsCallTool runs a Bun tool, and checks who can run what.
+// TestOperationsCallTool runs a tool, and checks who can run what.
 func TestOperationsCallTool(t *testing.T) {
 	r, id := newRunsRig(t)
 	ctx := context.Background()
-	uvRead := withManifest(t, designsManifest, func(m map[string]any) { m["tools"].([]any)[0].(map[string]any)["effect"] = "read" })
-	nextVersion(t, r.appServices, id, withFile(designsFiles(), "trebi.json", uvRead), ellisOrigin)
 	viewer := Caller{Person: true, Viewer: "tailnet:bob"}
-	if _, err := r.apps.Operations().Call(ctx, id, "tool.designs", nil, viewer); !errors.Is(err, ErrNotAllowed) {
-		t.Errorf("a uv tool for a viewer: %v", err)
-	}
-	if _, err := r.apps.Operations().Call(ctx, id, "tool.designs", nil, Caller{Person: true, Name: "Emma"}); !errors.Is(err, ErrNotAllowed) {
-		t.Errorf("a uv tool for a phone: %v", err)
-	}
-
-	f := newFakeBun(t)
-	if err := os.WriteFile(filepath.Join(f.dir, "echo"), nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	b := NewBun(f, home.BunDir())
-	r.apps.tc.Bun, r.sup.tc.Bun = b, b
-	manifest := withManifest(t, designsManifest, func(m map[string]any) {
-		m["runtime"] = map[string]any{"bun": map[string]any{}}
-		tool := m["tools"].([]any)[0].(map[string]any)
-		tool["script"], tool["effect"] = "src/cli.ts", "destructive"
-	})
-	files := map[string]string{
-		"trebi.json": manifest, "web/index.html": designsFiles()["web/index.html"], "skill/SKILL.md": designsFiles()["skill/SKILL.md"],
-		"package.json": "{}\n", "bun.lock": `{"packages":{}}`, "src/cli.ts": "export {};\n",
+	r.bun.write("echo", "")
+	withEffect := func(effect string) map[string]string {
+		return withFile(designsFiles(), "trebi.json", withManifest(t, designsManifest, func(m map[string]any) {
+			m["tools"].([]any)[0].(map[string]any)["effect"] = effect
+		}))
 	}
 	ops := r.apps.Operations()
-	// A person on the private network can run a Bun tool.
-	nextVersion(t, r.appServices, id, withFile(files, "trebi.json", strings.Replace(manifest, "destructive", "read", 1)), ellisOrigin)
+	// A person on the private network can run a tool that reads.
+	nextVersion(t, r.appServices, id, withEffect("read"), ellisOrigin)
 	for _, c := range []Caller{viewer, {Person: true, Name: "Emma"}} {
 		if _, err := ops.Call(ctx, id, "tool.designs", nil, c); err != nil {
-			t.Errorf("a Bun tool for %+v: %v", c, err)
+			t.Errorf("a tool for %+v: %v", c, err)
 		}
 	}
-	nextVersion(t, r.appServices, id, files, ellisOrigin)
+	nextVersion(t, r.appServices, id, withEffect("destructive"), ellisOrigin)
 	out, err := ops.Call(ctx, id, "tool.designs", json.RawMessage(`{"n":1}`), Caller{Assistant: true})
 	if err != nil || string(out) != `{"n":1}` {
 		t.Fatalf("the tool: %s %v", out, err)

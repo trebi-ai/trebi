@@ -1,7 +1,7 @@
 // Package apps owns the apps of this machine. An app is an artifact whose
 // trebi.json is an app description (schema trebi-app/1). The package checks
-// the description, installs each version with uv or Bun, keeps the data folder of
-// an app, and holds the rows of the apps table.
+// the description, installs each version with Bun, keeps the data folder of an
+// app, and holds the rows of the apps table.
 package apps
 
 import (
@@ -18,8 +18,6 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
-
-	"github.com/BurntSushi/toml"
 
 	agentwire "github.com/trebi-ai/agent-wire"
 
@@ -61,9 +59,8 @@ type Manifest struct {
 	skillNamed bool
 }
 
-// Runtime is the runtime of the code of an app: one of the two.
+// Runtime is the runtime of the code of an app.
 type Runtime struct {
-	UV  *UVRuntime  `json:"uv,omitempty"`
 	Bun *BunRuntime `json:"bun,omitempty"`
 }
 
@@ -73,22 +70,7 @@ type BunRuntime struct {
 	Recent []string `json:"recent,omitempty"`
 }
 
-// RuntimeKind names a runtime.
-type RuntimeKind string
-
-// The runtimes of an app.
-const (
-	RuntimeUV  RuntimeKind = "uv"
-	RuntimeBun RuntimeKind = "bun"
-)
-
-// UVRuntime is the Python that uv installs for an app.
-type UVRuntime struct {
-	Python string `json:"python"` // a minor version of Python 3, such as 3.12
-}
-
-// Tool is one tool of an app that an agent runs. Script is a script of
-// pyproject.toml for uv, and a module path for Bun.
+// Tool is one tool of an app that an agent runs. Script is a TypeScript file under src/.
 type Tool struct {
 	Name        string `json:"name"`
 	Script      string `json:"script"`
@@ -176,9 +158,6 @@ const (
 	ChatToolsChange ChatTools = "change"
 )
 
-// pyVersion is the major and minor number of a Python version.
-type pyVersion struct{ major, minor int }
-
 // The start modes of a service.
 const (
 	StartAlways   StartMode = "always"
@@ -223,13 +202,9 @@ const (
 
 var (
 	toolNameRE = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
-	scriptRE   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
-	pythonRE   = regexp.MustCompile(`^3\.[0-9]{1,2}$`)
 	recentRE   = regexp.MustCompile(`^(@[a-z0-9._~-]+/)?[a-z0-9._~-]+@[0-9][0-9A-Za-z.+-]*$`)
 	databaseRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}\.db$`)
 	daysRE     = regexp.MustCompile(`^([0-9]{1,4})d(.*)$`)
-	// specRE is one clause of requires-python: an operator and a version of two or three numbers.
-	specRE = regexp.MustCompile(`^(>=|<=|==|!=|~=|>|<)?\s*([0-9]+)(?:\.([0-9]+))?(?:\.([0-9]+))?`)
 )
 
 // ParseManifest reads an app description, checks it, and sets its defaults.
@@ -276,17 +251,6 @@ func parseManifest(data []byte, kit *DesignKit) (Manifest, []core.FieldError) {
 	return m, nil
 }
 
-// RuntimeKind is the runtime that m names, or "".
-func (m Manifest) RuntimeKind() RuntimeKind {
-	switch {
-	case m.Runtime.Bun != nil:
-		return RuntimeBun
-	case m.Runtime.UV != nil:
-		return RuntimeUV
-	}
-	return ""
-}
-
 // HasCode reports whether the app has a tool or a service. Then it has code
 // to install.
 func (m Manifest) HasCode() bool { return len(m.Tools) > 0 || m.Service != nil }
@@ -308,44 +272,7 @@ func (m Manifest) CheckBundle(fsys fs.FS) []core.FieldError {
 	if !m.HasCode() {
 		return m.checkFiles(fsys)
 	}
-	switch m.RuntimeKind() {
-	case RuntimeBun:
-		return append(m.checkBunBundle(fsys), m.checkFiles(fsys)...)
-	}
-	var errs []core.FieldError
-	for _, p := range []string{"pyproject.toml", "uv.lock"} {
-		if _, err := fs.Stat(fsys, p); err != nil {
-			errs = append(errs, core.FieldError{Field: p, Message: "is not in the bundle; an app with a tool or a service needs it"})
-		}
-	}
-	if len(errs) > 0 {
-		return append(errs, m.checkFiles(fsys)...)
-	}
-	var project struct {
-		Project struct {
-			RequiresPython string            `toml:"requires-python"`
-			Scripts        map[string]string `toml:"scripts"`
-		} `toml:"project"`
-	}
-	raw, err := fs.ReadFile(fsys, "pyproject.toml")
-	if err == nil {
-		err = toml.Unmarshal(raw, &project)
-	}
-	if err != nil {
-		errs = append(errs, core.FieldError{Field: "pyproject.toml", Message: "is not valid: " + err.Error()})
-		return append(errs, m.checkFiles(fsys)...)
-	}
-	for _, script := range m.scripts() {
-		if _, ok := project.Project.Scripts[script]; !ok {
-			errs = append(errs, core.FieldError{Field: "pyproject.toml",
-				Message: fmt.Sprintf("[project.scripts] has no entry %q", script)})
-		}
-	}
-	if python := m.python(); !admitsPython(project.Project.RequiresPython, python) {
-		errs = append(errs, core.FieldError{Field: "pyproject.toml",
-			Message: fmt.Sprintf("requires-python %q does not admit Python %s", project.Project.RequiresPython, python)})
-	}
-	return append(errs, m.checkFiles(fsys)...)
+	return append(m.checkBunBundle(fsys), m.checkFiles(fsys)...)
 }
 
 // codeBundleErrors is one error for each file of files and each script of m that is not in the bundle, and one for each line, which is "<file>: <fault>".
@@ -511,14 +438,6 @@ func (m *Manifest) noteNamed(data []byte) {
 	}
 }
 
-// python is the Python of the runtime, or "" when the manifest names none.
-func (m Manifest) python() string {
-	if m.Runtime.UV == nil {
-		return ""
-	}
-	return m.Runtime.UV.Python
-}
-
 func (m Manifest) check(kit *DesignKit) []core.FieldError {
 	errs := m.checkHead()
 	if kit != nil {
@@ -585,31 +504,10 @@ func (m Manifest) checkHead() []core.FieldError {
 }
 
 func (m Manifest) checkRuntime() []core.FieldError {
-	const field = "manifest.runtime.uv.python"
-	fault := func(msg string) []core.FieldError {
-		return []core.FieldError{{Field: "manifest.runtime", Message: msg}}
+	if m.Runtime.Bun == nil && m.HasCode() {
+		return []core.FieldError{{Field: "manifest.runtime", Message: `is required for an app with a tool or a service: {"bun": {}}`}}
 	}
-	named := 0
-	for _, ok := range []bool{m.Runtime.UV != nil, m.Runtime.Bun != nil} {
-		if ok {
-			named++
-		}
-	}
-	switch python := m.python(); {
-	case named > 1:
-		return fault("name one runtime: bun or uv")
-	case m.RuntimeKind() == "" && m.HasCode():
-		return fault("is required for an app with a tool or a service: bun or uv")
-	case m.RuntimeKind() == RuntimeBun:
-		return m.checkRecent()
-	case m.RuntimeKind() != RuntimeUV:
-		return nil
-	case python == "" && m.HasCode():
-		return []core.FieldError{{Field: field, Message: "is required for an app with a tool or a service"}}
-	case python != "" && !pythonRE.MatchString(python):
-		return []core.FieldError{{Field: field, Message: fmt.Sprintf("%q must be a minor version of Python 3, such as 3.12", python)}}
-	}
-	return nil
+	return m.checkRecent()
 }
 
 // recent is runtime.bun.recent.
@@ -645,7 +543,7 @@ func (m Manifest) checkTools() []core.FieldError {
 			errs = append(errs, core.FieldError{Field: field + ".name", Message: fmt.Sprintf("%q must match %s and be unique", t.Name, toolNameRE)})
 		}
 		seen[t.Name] = true
-		if msg := m.scriptFault(t.Script); msg != "" {
+		if msg := scriptFault(t.Script); msg != "" {
 			errs = append(errs, core.FieldError{Field: field + ".script", Message: msg})
 		}
 		switch n := utf8.RuneCountInString(strings.TrimSpace(t.Description)); {
@@ -674,7 +572,7 @@ func (m Manifest) checkService() []core.FieldError {
 	add := func(key, msg string) {
 		errs = append(errs, core.FieldError{Field: "manifest.service." + key, Message: msg})
 	}
-	if msg := m.scriptFault(s.Script); msg != "" {
+	if msg := scriptFault(s.Script); msg != "" {
 		add("script", msg)
 	}
 	switch s.Start {
@@ -700,14 +598,8 @@ func (m Manifest) checkService() []core.FieldError {
 	return errs
 }
 
-// scriptFault says why script is not one of the runtime of m, or "".
-func (m Manifest) scriptFault(script string) string {
-	if m.RuntimeKind() != RuntimeBun {
-		if scriptRE.MatchString(script) {
-			return ""
-		}
-		return fmt.Sprintf("%q must match %s", script, scriptRE)
-	}
+// scriptFault says why script is not a script of an app, or "".
+func scriptFault(script string) string {
 	if cleanPath(script) && strings.HasPrefix(script, srcFolder+"/") && strings.HasSuffix(script, ".ts") {
 		return ""
 	}
@@ -859,59 +751,6 @@ func (a Access) rank() int {
 	return 0
 }
 
-// admitsPython reports whether requires-python lets the app run on python.
-// It reads the plain clauses, such as >=3.12 and <3.13. A clause of another
-// form passes, and uv decides.
-func admitsPython(requires, python string) bool {
-	major, minor, ok := strings.Cut(python, ".")
-	if !ok {
-		return true
-	}
-	have := pyVersion{major: atoi(major), minor: atoi(minor)}
-	for _, clause := range strings.Split(requires, ",") {
-		spec := specRE.FindStringSubmatch(strings.TrimSpace(clause))
-		if spec == nil {
-			return true
-		}
-		want := pyVersion{major: atoi(spec[2]), minor: atoi(spec[3])}
-		// A ~= clause keeps each number that it names but its last one.
-		lockMinor := spec[4] != ""
-		if !admits(spec[1], have, want, lockMinor) {
-			return false
-		}
-	}
-	return true
-}
-
-// admits reports whether the clause op lets have run. A ~= clause keeps the
-// minor number when it names three numbers, as ~=3.11.1.
-func admits(op string, have, want pyVersion, lockMinor bool) bool {
-	switch op {
-	case ">=":
-		return !have.less(want)
-	case ">":
-		return want.less(have)
-	case "<":
-		return have.less(want)
-	case "<=":
-		return !want.less(have)
-	case "!=":
-		return have != want
-	case "~=":
-		return !have.less(want) && have.major == want.major && (!lockMinor || have.minor == want.minor)
-	}
-	return have == want // no operator, or ==
-}
-
-func (v pyVersion) less(w pyVersion) bool {
-	return v.major < w.major || (v.major == w.major && v.minor < w.minor)
-}
-
-func atoi(s string) int {
-	n, _ := strconv.Atoi(s) // the regular expression admits digits only
-	return n
-}
-
 // setEnv reports a name that Trebi sets in the environment of a service. A
 // secret cannot use it.
 func setEnv(name string) bool {
@@ -919,7 +758,7 @@ func setEnv(name string) bool {
 	case "PORT", "PATH", "HOME", "TMPDIR", "NO_COLOR", "NODE_OPTIONS":
 		return true
 	}
-	return strings.HasPrefix(name, "TREBI_") || strings.HasPrefix(name, "UV_") || strings.HasPrefix(name, "BUN_")
+	return strings.HasPrefix(name, "TREBI_") || strings.HasPrefix(name, "BUN_")
 }
 
 // cleanPath reports whether p is a clean relative path: no slash at the

@@ -17,22 +17,11 @@ import (
 
 	"github.com/trebi-ai/trebi/internal/apps/records"
 	"github.com/trebi-ai/trebi/internal/artifacts"
-	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/waittest"
 )
 
-// uvSteps is the number of steps of a check of a Python app.
-const uvSteps = 9
-
-// checkArgv is the call of uv of each command step of a check, in the order of the check.
-var checkArgv = [][]string{
-	{"lock", "--check"},
-	{"sync", "--frozen"},
-	{"run", "--frozen", "ruff", "format", "--check"},
-	{"run", "--frozen", "ruff", "check", "--extend-select", "T20"},
-	{"run", "--frozen", "ty", "check"},
-	{"run", "--frozen", "pytest", "-q"},
-}
+// checkVerbs is the call of Bun of each command step of a check, in the order of the check.
+const checkVerbs = "install fmt lint check test build"
 
 func TestCheckerAllPass(t *testing.T) {
 	t.Setenv("TREBI_CHECK_TEST_ONLY", "a value of the test process")
@@ -43,30 +32,46 @@ func TestCheckerAllPass(t *testing.T) {
 	if err != nil || !report.Passed {
 		t.Fatalf("the check of a good bundle: %v\n%s", err, reportText(report))
 	}
-	// The app has no service, so the health step is skip.
-	want := []string{"bundle pass", "lock pass", "sync pass", "format pass", "lint pass", "types pass", "tests pass", "health skip", "render skip"}
+	// The app has no service, so it has no health step.
+	want := []string{"bundle pass", "lock pass", "packages pass", "format pass", "lint pass", "types pass", "tests pass", "page pass", "render skip"}
 	if got := stepStatuses(report); !slices.Equal(got, want) {
 		t.Fatalf("the steps are %v, want %v", got, want)
 	}
 	calls := f.calls(t)
-	if got := argv(calls); !sameArgv(got, checkArgv) {
-		t.Fatalf("the calls of uv are %v, want %v", got, checkArgv)
+	if got := verbs(calls); got != checkVerbs {
+		t.Fatalf("the calls of Bun are %s, want %s", got, checkVerbs)
 	}
 	real := realPath(t, dir)
 	for i, call := range calls {
 		env := call.env
-		if call.dir != real || env["UV_CACHE_DIR"] != home.UVCacheDir() || env["UV_PYTHON_INSTALL_DIR"] != home.UVPythonDir() ||
-			env["UV_PYTHON"] != "3.12" || env["XDG_CACHE_HOME"] != home.AppsCacheDir() || env["PATH"] != os.Getenv("PATH") || env["TREBI_CHECK_TEST_ONLY"] != "" {
+		if call.dir != real || env["BUN_INSTALL_CACHE_DIR"] != filepath.Join(c.bun.dir, "cache") || env["PATH"] != os.Getenv("PATH") || env["TREBI_CHECK_TEST_ONLY"] != "" {
 			t.Errorf("call %d: the folder or the environment is wrong: %q %v", i, call.dir, env)
 		}
 	}
-	if len(report.Steps) != 9 || report.Steps[0].Command != "" || report.Steps[1].Command != "uv lock --check" || report.Steps[6].Command != "uv run --frozen pytest -q" {
-		t.Fatalf("the commands of the steps: %v", stepStatuses(report))
+	if report.Steps[0].Command != "" || report.Steps[1].Command != "bun "+calls[0].args {
+		t.Fatalf("the commands of the steps: %q %q", report.Steps[0].Command, report.Steps[1].Command)
 	}
-	// With no uv on the machine, a check of a bundle with code gives ErrNoUV.
-	for _, none := range []*Checker{NewChecker(Toolchains{UV: NewUV("", "", "")}, nil, CheckOptions{}), NewChecker(Toolchains{}, nil, CheckOptions{})} {
-		if _, err := none.Check(context.Background(), dir, "designs", m, CheckRun{}); !errors.Is(err, artifacts.ErrNoUV) {
-			t.Errorf("a check with no uv: %v, want ErrNoUV", err)
+	// With no Bun on the machine, a check of a bundle with code gives ErrNoBun.
+	f.err = errors.New("no copy")
+	if _, err := c.Check(context.Background(), dir, "designs", m, CheckRun{}); !errors.Is(err, artifacts.ErrNoBun) {
+		t.Errorf("a check with no Bun: %v, want ErrNoBun", err)
+	}
+}
+
+func TestCheckerStopsAtFirstFailure(t *testing.T) {
+	m := mustManifest(t, designsManifest)
+	for i, step := range []CheckStep{StepLock, StepFormat, StepLint, StepTypes, StepTests, StepPage} {
+		c, _ := newChecker(t, CheckOptions{})
+		dir := writeBundle(t, withFile(checkFiles(), "tests/FAKE_FAIL", string(step)+"\n"))
+		report, err := c.Check(context.Background(), dir, "designs", m, CheckRun{})
+		var chk *CheckError
+		failed, ok := report.Failed()
+		steps := i + 2
+		if i > 0 {
+			steps++ // the packages step runs no command that fails here
+		}
+		if !errors.As(err, &chk) || !ok || failed.Step != step || failed.ExitCode != 1 || len(report.Steps) != steps {
+			t.Errorf("%s: %v %v\n%s", step, err, stepStatuses(report), reportText(report))
 		}
 	}
 }
@@ -91,11 +96,11 @@ func TestCheckerTimeout(t *testing.T) {
 	}
 	// No later step ran, and the process group of the step is gone.
 	if calls := f.calls(t); len(calls) != 1 {
-		t.Fatalf("uv ran after the limit: %v", argv(calls))
+		t.Fatalf("Bun ran after the limit: %s", verbs(calls))
 	}
 	begun := f.begun(t)
 	if len(begun) != 1 {
-		t.Fatalf("the calls of the fake: %v", f.marks(t))
+		t.Fatalf("the calls of the fake: %v", begun)
 	}
 	waitGroupGone(t, begun[0])
 
@@ -128,21 +133,18 @@ func TestCheckerHealth(t *testing.T) {
 	if last := lastStep(report); err != nil || !report.Passed || last.Step != StepHealth || last.Status != CheckSkip {
 		t.Fatalf("the check of a service with no prober: %v\n%s", err, reportText(report))
 	}
-	if calls := f.calls(t); len(calls) != len(checkArgv) {
-		t.Fatalf("uv calls: %v", argv(calls))
+	if calls := f.calls(t, "run"); len(calls) != 0 {
+		t.Fatalf("the service ran: %+v", calls)
 	}
 
 	// The supervisor of the services is the prober. The helper answers the health path.
 	c, f = newProbingChecker(t, CheckOptions{})
 	report, err = c.Check(context.Background(), dir, shopName, m, CheckRun{})
 	last := lastStep(report)
-	if err != nil || !report.Passed || last.Step != StepHealth || last.Status != CheckPass || last.Command != "uv run --frozen shop" ||
-		!strings.Contains(last.Output, "listening on port") {
+	calls := f.calls(t, "run")
+	if err != nil || !report.Passed || last.Step != StepHealth || last.Status != CheckPass || len(calls) != 1 || last.Command != "bun "+calls[0].args ||
+		calls[0].dir != realPath(t, dir) || !strings.Contains(last.Output, "listening on port") {
 		t.Fatalf("the check of a healthy service: %v\n%s", err, reportText(report))
-	}
-	calls := f.calls(t)
-	if len(calls) != len(checkArgv)+1 || !slices.Equal(calls[6].args, []string{"run", "--frozen", "shop"}) || calls[6].dir != realPath(t, dir) {
-		t.Fatalf("the calls of uv: %v", argv(calls))
 	}
 	// The probe stopped the helper service: no process of the check is left.
 	assertGone(t, "the check of a service", f.begun(t))
@@ -151,9 +153,8 @@ func TestCheckerHealth(t *testing.T) {
 func TestBundleStep(t *testing.T) {
 	t.Parallel()
 	m := mustManifest(t, designsManifest)
-	c := NewChecker(Toolchains{}, nil, CheckOptions{})
+	c := NewChecker(nil, nil, CheckOptions{})
 	skill := designsFiles()["skill/SKILL.md"]
-	project := designsFiles()["pyproject.toml"]
 	for _, tc := range []struct {
 		name  string
 		files fstest.MapFS
@@ -166,26 +167,21 @@ func TestBundleStep(t *testing.T) {
 		{name: "no description", files: with(mapFS(designsFiles()), "skill/SKILL.md", strings.Replace(skill, "description: Make, check and build a furniture design.", "description:", 1)),
 			want: "skill/SKILL.md: its front matter has no description"},
 		{name: "no front matter", files: with(mapFS(designsFiles()), "skill/SKILL.md", "# Designs\n\nUse the designs tool.\n"), want: "skill/SKILL.md: the front matter"},
-		{name: "no tests", files: mapFS(designsFiles()), want: "tests/test_*.py: the bundle has no test"},
+		{name: "no tests", files: mapFS(designsFiles()), want: testFiles + ": the bundle has no test"},
 		{name: "a migration gap", files: with(with(mapFS(designsFiles()), "migrations/001_init.sql", "CREATE TABLE a (id INTEGER);\n"),
 			"migrations/003_add_kids.sql", "ALTER TABLE a ADD COLUMN kids INTEGER;\n"), want: "migrations/003_add_kids.sql: its number is not 002"},
 		{name: "a bad migration name", files: with(mapFS(designsFiles()), "migrations/1_init.sql", "CREATE TABLE a (id INTEGER);\n"),
 			want: "migrations/1_init.sql: the name must match " + migrationName.String()},
 		{name: "two migrations in order", files: with(with(mapFS(checkFiles()), "migrations/001_init.sql", "CREATE TABLE a (id INTEGER);\n"),
 			"migrations/002_add_kids.sql", "ALTER TABLE a ADD COLUMN kids INTEGER;\n")},
-		{name: "requirements.txt", files: with(mapFS(designsFiles()), "requirements.txt", "fastapi\n"), want: "requirements.txt:"},
-		{name: "requirements-dev.txt", files: with(mapFS(designsFiles()), "requirements-dev.txt", "pytest\n"), want: "requirements-dev.txt:"},
-		{name: "setup.py", files: with(mapFS(designsFiles()), "setup.py", ""), want: "setup.py:"},
-		{name: "setup.cfg", files: with(mapFS(designsFiles()), "setup.cfg", ""), want: "setup.cfg:"},
-		{name: "Pipfile", files: with(mapFS(designsFiles()), "Pipfile", ""), want: "Pipfile:"},
-		{name: "a utils module", files: with(mapFS(designsFiles()), "src/designs/utils.py", ""), want: "src/designs/utils.py:"},
-		{name: "a helpers module", files: with(mapFS(designsFiles()), "src/helpers.py", ""), want: "src/helpers.py:"},
-		{name: "error-on-warning false", files: with(mapFS(designsFiles()), "pyproject.toml", project+"\n[tool.ty.terminal]\nerror-on-warning = false\n"),
-			want: "pyproject.toml: [tool.ty.terminal] error-on-warning must not be false"},
-		{name: "error-on-warning true", files: with(mapFS(checkFiles()), "pyproject.toml", project+"\n[tool.ty.terminal]\nerror-on-warning = true\n")},
+		{name: "pyproject.toml", files: with(mapFS(checkFiles()), "pyproject.toml", ""), want: "pyproject.toml: is not admitted; package.json and bun.lock hold each dependency of an app"},
+		{name: "uv.lock", files: with(mapFS(checkFiles()), "uv.lock", ""), want: "uv.lock: is not admitted"},
+		{name: "requirements-dev.txt", files: with(mapFS(checkFiles()), "requirements-dev.txt", "pytest\n"), want: "requirements-dev.txt: is not admitted"},
+		{name: "package-lock.json", files: with(mapFS(checkFiles()), "package-lock.json", "{}"), want: "package-lock.json: is not admitted"},
+		{name: "a utils module", files: with(mapFS(checkFiles()), "src/designs/utils.ts", ""), want: "src/designs/utils.ts:"},
+		{name: "a helpers module", files: with(mapFS(checkFiles()), "src/helpers.ts", ""), want: "src/helpers.ts:"},
 		{name: "a fixed color", files: with(mapFS(checkFiles()), "web/index.html", "<style>\nbody { color: #fff }\n</style>\n"),
 			want: `web/index.html:2: a fixed color "#fff"; use a var(--t-…) token`},
-		{name: "a pyproject that does not parse", files: with(mapFS(designsFiles()), "pyproject.toml", "[project\n"), want: "pyproject.toml: is not valid"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -201,20 +197,9 @@ func TestBundleStep(t *testing.T) {
 			}
 		})
 	}
-	bun := mustManifest(t, bunCheckManifest)
-	for _, file := range []string{"", "package-lock.json"} {
-		files, status := mapFS(bunFiles()), CheckPass
-		if file != "" {
-			with(files, file, "{}")
-			status = CheckFail
-		}
-		if r := c.bundleStep(files, shopName, bun); r.Status != status || file != "" && r.Output != file+": is not admitted; package.json and bun.lock hold each dependency of an app" {
-			t.Errorf("Bun %q: %s %q", file, r.Status, r.Output)
-		}
-	}
-	ref := with(mapFS(bunFiles()), "src/cli.ts", "/// <reference types=\"bun-types\" />\n")
+	ref := with(mapFS(checkFiles()), "src/cli.ts", "/// <reference types=\"bun-types\" />\n")
 	with(ref, "node_modules/x/index.d.ts", "/// <reference types=\"bun\" />\n")
-	if r := c.bundleStep(ref, shopName, bun); r.Status != CheckFail || !strings.HasPrefix(r.Output, "src/cli.ts: remove") || strings.Contains(r.Output, "\n") {
+	if r := c.bundleStep(ref, "designs", m); r.Status != CheckFail || !strings.HasPrefix(r.Output, "src/cli.ts: remove") || strings.Contains(r.Output, "\n") {
 		t.Errorf("a reference to the Bun types: %s %q", r.Status, r.Output)
 	}
 	// Each line of the output names its file.
@@ -234,59 +219,16 @@ func TestBundleStep(t *testing.T) {
 	}
 }
 
-const bunCheckManifest = `{"schema":"trebi-app/1","kind":"app","title":"Shop","entry":"web/index.html","runtime":{"bun":{}},
-	"tools":[{"name":"shop","script":"src/cli.ts","description":"Shop"}],"service":{"script":"src/server.ts"}}`
-
-func TestCheckerBunAllPass(t *testing.T) {
-	c, f := newBunChecker(t)
-	dir := writeBundle(t, bunFiles())
-	report, err := c.Check(context.Background(), dir, shopName, mustManifest(t, bunCheckManifest), CheckRun{})
-	want := []string{"bundle pass", "lock pass", "packages pass", "format pass", "lint pass", "types pass", "tests pass", "page pass", "health pass", "render skip"}
-	if got := stepStatuses(report); err != nil || !slices.Equal(got, want) {
-		t.Fatalf("the check: %v\n%s", err, reportText(report))
-	}
-	calls := f.all(t)
-	verbs := make([]string, len(calls))
-	for i, call := range calls {
-		verbs[i], _, _ = strings.Cut(call, " ")
-	}
-	if got := strings.Join(verbs, " "); got != "install fmt lint check test build run" {
-		t.Fatalf("the calls of Bun: %s", got)
-	}
-	if cmd := report.Steps[1].Command; !strings.HasPrefix(cmd, "bun install ") {
-		t.Errorf("the command of the lock step: %s", cmd)
-	}
-	if cmd := lastStep(report).Command; !strings.HasPrefix(cmd, "bun run --config=/dev/null ") {
-		t.Errorf("the command of the health step: %s", cmd)
-	}
-}
-
-func TestCheckerBunStopsAtFirstFailure(t *testing.T) {
-	m := mustManifest(t, bunCheckManifest)
-	for i, step := range []CheckStep{StepLock, StepFormat, StepLint, StepTypes, StepTests, StepPage} {
-		c, _ := newBunChecker(t)
-		dir := writeBundle(t, withFile(bunFiles(), "tests/FAKE_FAIL", string(step)+"\n"))
-		report, err := c.Check(context.Background(), dir, shopName, m, CheckRun{})
-		var chk *CheckError
-		failed, ok := report.Failed()
-		steps := i + 2
-		if i > 0 {
-			steps++ // the packages step runs no command that fails here
-		}
-		if !errors.As(err, &chk) || !ok || failed.Step != step || failed.ExitCode != 1 || len(report.Steps) != steps {
-			t.Errorf("%s: %v %v\n%s", step, err, stepStatuses(report), reportText(report))
-		}
-	}
-}
-
-// checkFiles is the bundle of the app designs with its test. It passes each rule of the bundle step.
+// checkFiles is the bundle of the app designs with its test and its built page. It passes each rule of the bundle step. web/app.js is the build of the fake.
 func checkFiles() map[string]string {
-	return withFile(designsFiles(), "tests/test_designs.py", "def test_designs():\n    assert True\n")
+	files := withFile(designsFiles(), "tests/designs_test.ts", "export {};\n")
+	files["web/src/main.ts"], files["web/app.js"] = "export {};\n", "built\n"
+	return files
 }
 
 // shopCheckFiles is the bundle of the shop app with its test.
 func shopCheckFiles() map[string]string {
-	return withFile(shopFiles(), "tests/test_shop.py", "def test_shop():\n    assert True\n")
+	return withFile(shopFiles(), "tests/shop_test.ts", "export {};\n")
 }
 
 // writeBundle writes the files of a bundle to a new folder, and gives the folder.
@@ -324,23 +266,6 @@ func mustManifest(t *testing.T, raw string) Manifest {
 	return m
 }
 
-// newChecker makes the checker on the fake uv. It has no prober, so its health step is skip.
-func newChecker(t *testing.T, o CheckOptions) (*Checker, *fakeUV) {
-	t.Helper()
-	f := newFakeUV(t)
-	return NewChecker(Toolchains{UV: NewUV(f.dir, home.UVCacheDir(), home.UVPythonDir())}, nil, o), f
-}
-
-// newProbingChecker makes the checker on the fake uv, whose `uv run` starts the helper service. The supervisor is its prober.
-func newProbingChecker(t *testing.T, o CheckOptions) (*Checker, *fakeUV) {
-	t.Helper()
-	f := newFakeUV(t)
-	f.serve(t)
-	uv := NewUV(f.dir, home.UVCacheDir(), home.UVPythonDir())
-	tc := Toolchains{UV: uv}
-	return NewChecker(tc, NewSupervisor(nil, nil, tc, nil, nil, portSupOptions()), o), f
-}
-
 // stepStatuses lists "<step> <status>" for each step of a report.
 func stepStatuses(r CheckReport) []string {
 	out := make([]string, len(r.Steps))
@@ -357,20 +282,6 @@ func reportText(r CheckReport) string {
 		fmt.Fprintf(&b, "%s %s exit=%d\n%s\n", s.Step, s.Status, s.ExitCode, s.Output)
 	}
 	return b.String()
-}
-
-// argv lists the arguments of each call.
-func argv(calls []uvCall) [][]string {
-	out := make([][]string, len(calls))
-	for i, c := range calls {
-		out[i] = c.args
-	}
-	return out
-}
-
-// sameArgv reports whether two lists of calls have the same arguments.
-func sameArgv(a, b [][]string) bool {
-	return slices.EqualFunc(a, b, slices.Equal)
 }
 
 // assertGone fails when a process of pids still runs.
@@ -405,7 +316,7 @@ func TestCheckerRender(t *testing.T) {
 		"no out folder": {testRenderer(t, &fakeInspector{}), "", CheckSkip},
 	} {
 		t.Run(name, func(t *testing.T) {
-			report, err := NewChecker(Toolchains{}, nil, CheckOptions{Render: tc.render}).Check(context.Background(), dir, "notes", m, CheckRun{Out: tc.out})
+			report, err := NewChecker(nil, nil, CheckOptions{Render: tc.render}).Check(context.Background(), dir, "notes", m, CheckRun{Out: tc.out})
 			var failed *CheckError
 			if errors.As(err, &failed) != (tc.status == CheckFail) || (err != nil && failed == nil) {
 				t.Fatal(err)
@@ -427,7 +338,7 @@ func TestCheckRecordsIncompatible(t *testing.T) {
 	if err := records.Prepare(context.Background(), seed, block(`{"type":"text"}`).Records); err != nil {
 		t.Fatal(err)
 	}
-	c := NewChecker(Toolchains{}, nil, CheckOptions{})
+	c := NewChecker(nil, nil, CheckOptions{})
 	report, err := c.Check(context.Background(), t.TempDir(), "car", block(`{"type":"money","currency":"BRL"}`), CheckRun{SeedDB: seed})
 	var failed *CheckError
 	if !errors.As(err, &failed) || report.Passed || report.Steps[0].Step != StepRecords || !strings.Contains(report.Steps[0].Output, "cost") {
@@ -480,11 +391,11 @@ func TestCheckerFailedCheckIsNotReused(t *testing.T) {
 	}
 	before := len(f.calls(t))
 	second, err := c.CheckSave(ctx, dir, "designs", m, key, CheckRun{})
-	if err != nil || !second.Passed || second.Reused || len(second.Steps) != uvSteps {
+	if err != nil || !second.Passed || second.Reused || !slices.Contains(stepStatuses(second), "tests pass") {
 		t.Fatalf("the second check: %v\n%s", err, reportText(second))
 	}
-	if got := len(f.calls(t)) - before; got != len(checkArgv) {
-		t.Fatalf("the second check made %d calls of uv, want %d", got, len(checkArgv))
+	if got := verbs(f.calls(t)[before:]); got != checkVerbs {
+		t.Fatalf("the second check made the calls %s, want %s", got, checkVerbs)
 	}
 }
 
@@ -542,8 +453,7 @@ func TestCheckerHealthFails(t *testing.T) {
 }
 
 func TestCheckerPackages(t *testing.T) {
-	m := mustManifest(t, bunCheckManifest)
-	m.Service = nil
+	m := mustManifest(t, designsManifest)
 	at := func(age time.Duration) string {
 		return time.Now().Add(-age).UTC().Format("2006-01-02T15:04:05.000Z07:00")
 	}
@@ -571,19 +481,19 @@ func TestCheckerPackages(t *testing.T) {
 		{name: "no network", lock: lock("ms@1.0.0"), want: []string{"fake bun: no network"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c, f := newBunChecker(t)
+			c, f := newChecker(t, CheckOptions{})
 			if tc.times != "" {
 				if err := os.WriteFile(filepath.Join(f.dir, "times"), []byte(tc.times), 0o644); err != nil {
 					t.Fatal(err)
 				}
 			}
-			files := withFile(bunFiles(), "bun.lock", tc.lock)
+			files := withFile(checkFiles(), "bun.lock", tc.lock)
 			if tc.native != "" {
 				files = withFile(files, tc.native, "x")
 			}
 			m := m
 			m.Runtime.Bun = &BunRuntime{Recent: tc.recent}
-			report, _ := c.Check(context.Background(), writeBundle(t, files), shopName, m, CheckRun{})
+			report, _ := c.Check(context.Background(), writeBundle(t, files), "designs", m, CheckRun{})
 			i := slices.IndexFunc(report.Steps, func(r CheckResult) bool { return r.Step == StepPackages })
 			if i < 0 {
 				t.Fatalf("no packages step:\n%s", reportText(report))
@@ -607,15 +517,14 @@ func TestCheckerPackages(t *testing.T) {
 
 // TestCheckerPackagesMemory proves that a version that passed is not asked again.
 func TestCheckerPackagesMemory(t *testing.T) {
-	c, f := newBunChecker(t)
-	m := mustManifest(t, bunCheckManifest)
-	m.Service = nil
+	c, f := newChecker(t, CheckOptions{})
+	m := mustManifest(t, designsManifest)
 	if err := os.WriteFile(filepath.Join(f.dir, "times"), []byte(`{"1.0.0":"2020-01-01T00:00:00.000Z"}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	dir := writeBundle(t, withFile(bunFiles(), "bun.lock", `{"packages":{"ms":["ms@1.0.0","",{},"sha512-a=="]}}`))
+	dir := writeBundle(t, withFile(checkFiles(), "bun.lock", `{"packages":{"ms":["ms@1.0.0","",{},"sha512-a=="]}}`))
 	for range 2 {
-		if report, err := c.Check(context.Background(), dir, shopName, m, CheckRun{}); err != nil {
+		if report, err := c.Check(context.Background(), dir, "designs", m, CheckRun{}); err != nil {
 			t.Fatalf("%v\n%s", err, reportText(report))
 		}
 	}
@@ -633,27 +542,17 @@ func lastStep(r CheckReport) CheckResult {
 	return r.Steps[len(r.Steps)-2]
 }
 
-// bunFiles is a Bun bundle of the app shop that passes each rule of the bundle step. Its web/app.js is the build of the fake.
-func bunFiles() map[string]string {
-	return map[string]string{
-		"web/index.html":     "<!doctype html><title>Shop</title>",
-		"web/src/main.ts":    "export {};\n",
-		"web/app.js":         "built\n",
-		"api.json":           emptyAPI,
-		"package.json":       "{}",
-		"bun.lock":           `{"packages":{}}`,
-		"src/cli.ts":         "export {};\n",
-		"src/server.ts":      "export {};\n",
-		"tests/shop_test.ts": "export {};\n",
-		"skill/SKILL.md":     "---\nname: shop\ndescription: Keep a list.\n---\n\nUse the shop tool.\n",
-	}
+// newChecker makes the checker on the fake Bun. It has no prober, so its health step is skip.
+func newChecker(t *testing.T, o CheckOptions) (*Checker, *fakeBun) {
+	t.Helper()
+	f := newFakeBun(t)
+	return NewChecker(f.bun(), nil, o), f
 }
 
-// newBunChecker makes the checker on the fake Bun. The supervisor is its prober.
-func newBunChecker(t *testing.T) (*Checker, *fakeBun) {
+// newProbingChecker makes the checker on the fake Bun, whose `run` starts the helper service. The supervisor is its prober.
+func newProbingChecker(t *testing.T, o CheckOptions) (*Checker, *fakeBun) {
 	t.Helper()
 	f := newFakeBun(t)
 	f.serve(t)
-	tc := Toolchains{Bun: NewBun(f, filepath.Join(t.TempDir(), "bun"))}
-	return NewChecker(tc, NewSupervisor(nil, nil, tc, nil, nil, testSupOptions()), CheckOptions{}), f
+	return NewChecker(f.bun(), NewSupervisor(nil, nil, f.bun(), nil, nil, portSupOptions()), o), f
 }

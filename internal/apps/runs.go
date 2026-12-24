@@ -321,7 +321,7 @@ func (s *Service) skillDir(ctx context.Context, a App) string {
 	return skill
 }
 
-// unpackVersion writes the files of version n of a into its install folder. It makes no venv.
+// unpackVersion writes the files of version n of a into its install folder.
 func (s *Service) unpackVersion(ctx context.Context, a App, n int) error {
 	id := a.ArtifactID
 	files, err := s.files.Files(ctx, id, n)
@@ -436,7 +436,7 @@ func (b *launchBook) take(id, artifactID, tool string, now time.Time) (launchRec
 	return rec, true
 }
 
-// ToolLaunch prepares the run of a tool of an app for a caller. The caller is a person, the assistant, or a run of the owner agent or of an agent that a person added. The needs of the tool must be allowed: its secrets and the AI, and for a run or a chat, the delete of a destructive tool. The second result holds the values of the secrets that the tool reads. It goes to the redactor of the run and never on the wire. Errors: artifacts.ErrNotFound when the app is not there, or *NoToolError when the app has no such tool; ErrNotAllowed; ErrNeedsApproval; ErrApprovalDenied; *MissingSecretsError; artifacts.ErrNoUV; artifacts.ErrNoBun; *artifacts.InvalidError on the field install when the saved version is not installed.
+// ToolLaunch prepares the run of a tool of an app for a caller. The caller is a person, the assistant, or a run of the owner agent or of an agent that a person added. The needs of the tool must be allowed: its secrets and the AI, and for a run or a chat, the delete of a destructive tool. The second result holds the values of the secrets that the tool reads. It goes to the redactor of the run and never on the wire. Errors: artifacts.ErrNotFound when the app is not there, or *NoToolError when the app has no such tool; ErrNotAllowed; ErrNeedsApproval; ErrApprovalDenied; *MissingSecretsError; artifacts.ErrNoBun; *artifacts.InvalidError on the field install when the saved version is not installed.
 func (s *Service) ToolLaunch(ctx context.Context, id, tool string, c Caller) (ToolLaunch, map[string]secrets.Secret, error) { //nolint:gocyclo // the checks of one launch in their order
 	a, err := s.Get(ctx, id)
 	if err != nil {
@@ -471,11 +471,8 @@ func (s *Service) ToolLaunch(ctx context.Context, id, tool string, c Caller) (To
 	if !installReady(a) {
 		return ToolLaunch{}, nil, invalidInstall(installProblem(a))
 	}
-	tc, err := s.sup.tc.For(a.Manifest)
-	if err == nil {
-		err = tc.Ready(ctx, false)
-	}
-	if err != nil {
+	bun := s.sup.bun
+	if err := bun.Ready(ctx, false); err != nil {
 		return ToolLaunch{}, nil, err
 	}
 	dir := home.AppVersionDir(a.ArtifactID, a.InstalledVersion)
@@ -488,7 +485,7 @@ func (s *Service) ToolLaunch(ctx context.Context, id, tool string, c Caller) (To
 		s.sup.tokens.Revoke(token)
 		return ToolLaunch{}, nil, err
 	}
-	cmd, err := tc.Command(dir, nil, tc.ToolArgs(dir, a, *spec)...)
+	cmd, err := bun.Command(dir, nil, bun.ToolArgs(dir, *spec)...)
 	if err != nil {
 		s.sup.tokens.Revoke(token)
 		return ToolLaunch{}, nil, err

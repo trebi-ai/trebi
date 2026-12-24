@@ -175,7 +175,7 @@ func TestScheduleSkips(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			r.apps.WithSupervisor(NewSupervisor(r.st, r.apps, r.apps.tc, nil, NewTokens(), SupervisorOptions{}))
+			r.apps.WithSupervisor(NewSupervisor(r.st, r.apps, r.apps.bun, nil, NewTokens(), SupervisorOptions{}))
 			if _, err := r.apps.Hold(ctx, "ws1"); err != nil {
 				t.Fatal(err)
 			}
@@ -218,19 +218,19 @@ func shopSchedule(t *testing.T) map[string]string {
 	})
 }
 
-// toolApp saves an app with a tool that a schedule runs, then makes the fake uv run script for the tool.
+// toolApp saves an app with a tool that a schedule runs, then makes the fake Bun run script for the tool.
 func toolApp(t *testing.T, s *appServices, script string) string {
 	t.Helper()
 	files := designsFiles()
 	files["trebi.json"] = withManifest(t, designsManifest, func(m map[string]any) {
 		m["schedules"] = []any{map[string]any{"name": "morning", "when": "each 2 hours", "tool": "designs"}}
 	})
-	s.apps.WithSupervisor(NewSupervisor(s.st, s.apps, s.apps.tc, &fakeSecrets{}, NewTokens(), SupervisorOptions{}))
+	s.apps.WithSupervisor(NewSupervisor(s.st, s.apps, s.apps.bun, &fakeSecrets{}, NewTokens(), SupervisorOptions{}))
 	v, err := saveApp(s, "ws1", "run-1", "designs", files)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(s.uv.dir, "uv"), []byte("#!/bin/sh\n"+script), 0o755); err != nil { //nolint:gosec // the fake must run
+	if err := os.WriteFile(filepath.Join(s.bun.dir, "bun"), []byte("#!/bin/sh\n"+script), 0o755); err != nil { //nolint:gosec // the fake must run
 		t.Fatal(err)
 	}
 	return v.ArtifactID

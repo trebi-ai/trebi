@@ -35,8 +35,8 @@ import (
 // listenerManifest is an app description with a page in a folder, a served
 // data folder, and a service route.
 const listenerManifest = `{"schema":"trebi-app/1","kind":"app","title":"Designs","entry":"web/index.html",
-  "runtime":{"uv":{"python":"3.12"}},
-  "service":{"script":"designs","start":"on_demand","idle_stop":"30m","restart":"on-failure","health":"/healthz","routes":["/api/"]},
+  "runtime":{"bun":{}},
+  "service":{"script":"src/server.ts","start":"on_demand","idle_stop":"30m","restart":"on-failure","health":"/healthz","routes":["/api/"]},
   "data":{"database":"app.db","serve":["designs/"]},"access":"local"}`
 
 // pageCSPHead is the start of the Content-Security-Policy of an app page.
@@ -154,12 +154,12 @@ func TestListenerWebRootOnly(t *testing.T) {
 	l, _, _ := newListener(t, ListenerOptions{})
 	for _, path := range []string{
 		"/apps/designs/../trebi.json",
-		"/apps/designs/%2e%2e/uv.lock",
-		"/apps/designs/..%2Fpyproject.toml",
+		"/apps/designs/%2e%2e/bun.lock",
+		"/apps/designs/..%2Fpackage.json",
 		"/apps/designs/.env",
 		"/apps/designs/web/.env",
 		"/apps/designs/trebi.json",     // outside the folder of the entry
-		"/apps/designs/uv.lock",        // outside the folder of the entry
+		"/apps/designs/bun.lock",       // outside the folder of the entry
 		"/apps/designs/web/index.html", // the folder of the entry is not in the address
 		"/apps/designs/nope.js",
 	} {
@@ -944,13 +944,13 @@ func TestListenerBridgeRoute(t *testing.T) {
 
 func listenerFiles() map[string]string {
 	return map[string]string{
-		"trebi.json":              listenerManifest,
-		"api.json":                emptyAPI,
-		"web/index.html":          "<!doctype html><title>Designs</title><h1>Designs</h1>",
-		"web/app.js":              "console.log('designs')",
-		"pyproject.toml":          "[project]\nname = \"designs\"\nversion = \"0.1.0\"\nrequires-python = \">=3.12,<3.13\"\ndependencies = []\n\n[project.scripts]\ndesigns = \"designs.cli:main\"\n",
-		"uv.lock":                 "version = 1\nrequire-python = \">=3.12\"\n",
-		"src/designs/__init__.py": "\"\"\"Designs.\"\"\"\n",
+		"trebi.json":     listenerManifest,
+		"api.json":       emptyAPI,
+		"web/index.html": "<!doctype html><title>Designs</title><h1>Designs</h1>",
+		"web/app.js":     "console.log('designs')",
+		"package.json":   "{}\n",
+		"bun.lock":       `{"packages":{}}`,
+		"src/server.ts":  "export {};\n",
 	}
 }
 

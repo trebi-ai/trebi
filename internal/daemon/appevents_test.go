@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	atb "github.com/trebi-ai/agent-toolbed"
+
 	"github.com/trebi-ai/trebi/internal/apps"
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/home"
@@ -147,6 +149,11 @@ func TestAppEventsNeedsApproval(t *testing.T) {
 	}
 }
 
+// eventsBun is the path of the stand-in for Bun.
+type eventsBun string
+
+func (b eventsBun) Exact(context.Context, atb.Exact, bool) (string, error) { return string(b), nil }
+
 func newEventsRig(t *testing.T, origin string) *eventsRig {
 	t.Helper()
 	dir := t.TempDir()
@@ -154,12 +161,8 @@ func newEventsRig(t *testing.T, origin string) *eventsRig {
 	t.Setenv("TREBI_HOME", dir)
 	home.SetBase(dir)
 	t.Cleanup(func() { home.SetBase("") })
-	// The install of the app runs a stand-in for uv.
-	uv := filepath.Join(home.ToolbedDir(), "bin", "uv")
-	if err := os.MkdirAll(filepath.Dir(uv), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(uv, []byte("#!/bin/sh\n"), 0o755); err != nil { //nolint:gosec // the fake must run
+	bun := filepath.Join(t.TempDir(), "bun")
+	if err := os.WriteFile(bun, []byte("#!/bin/sh\n"), 0o755); err != nil { //nolint:gosec // the fake must run
 		t.Fatal(err)
 	}
 	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
@@ -170,11 +173,12 @@ func newEventsRig(t *testing.T, origin string) *eventsRig {
 	r := &eventsRig{t: t, clock: time.Now(), status: http.StatusOK}
 	r.cp = New(st, Options{Shadow: true, Now: func() time.Time { return r.clock }})
 	r.cp.events.backend = r
-	r.cp.Apps.WithChecker(nil) // the service is a stand-in, so no check starts it
-	const manifest = `{"schema":"trebi-app/1","kind":"app","title":"Fleet","entry":"web/index.html","runtime":{"uv":{"python":"3.12"}},
-		"service":{"script":"fleet","routes":["/api/"]},"on":[{"events":["app.car-care.service.*","run.failed"],"call":"/api/events"}]}`
-	files := map[string]string{"trebi.json": manifest, "web/index.html": "<p>Fleet</p>", "skill/SKILL.md": "---\nname: fleet\ndescription: The fleet.\n---\n", "uv.lock": "version = 1\n", "api.json": `{"openapi":"3.1.0","paths":{}}`,
-		"pyproject.toml": "[project]\nname = \"fleet\"\nversion = \"0.1.0\"\nrequires-python = \">=3.12\"\n\n[project.scripts]\nfleet = \"fleet:main\"\n"}
+	// The save goes through an app service with a stand-in for Bun and no checker, because the service of the app is a stand-in too.
+	r.cp.Artifacts.WithApps(apps.New(st, apps.NewBun(eventsBun(bun), home.BunDir()), r.cp.Artifacts, apps.Options{}).WithApprovals(r.cp.AppApprovals))
+	const manifest = `{"schema":"trebi-app/1","kind":"app","title":"Fleet","entry":"web/index.html","runtime":{"bun":{}},
+		"service":{"script":"src/fleet.ts","routes":["/api/"]},"on":[{"events":["app.car-care.service.*","run.failed"],"call":"/api/events"}]}`
+	files := map[string]string{"trebi.json": manifest, "web/index.html": "<p>Fleet</p>", "skill/SKILL.md": "---\nname: fleet\ndescription: The fleet.\n---\n", "bun.lock": `{"packages":{}}`, "api.json": `{"openapi":"3.1.0","paths":{}}`,
+		"package.json": `{"private":true}`, "src/fleet.ts": "export {};\n"}
 	var inputs []artifacts.FileInput
 	for p, data := range files {
 		inputs = append(inputs, artifacts.FileInput{Path: p, Data: []byte(data)})

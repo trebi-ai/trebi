@@ -39,21 +39,12 @@ import (
 	"github.com/trebi-ai/trebi/internal/workspaces"
 )
 
-// appUV is the stand-in for uv in the tests of the apps. Each call adds its arguments to the file uv-calls, then ends at once with no output, so a service that starts runs nothing. The file tests/FAKE_FAIL of the folder of a call names the step of a check that fails.
-const appUV = `#!/bin/sh
+// appBunScript is the stand-in for Bun in the tests of the apps. Each call adds its arguments to the file bun-calls, then ends at once with no output, so a service that starts runs nothing. The file tests/FAKE_FAIL of the folder of a call names the step of a check that fails.
+const appBunScript = `#!/bin/sh
 d="$(dirname "$0")"
-echo "$*" >> "$d/uv-calls"
-case "$*" in
-"lock --check") step=lock ;;
-"sync --frozen") step=sync ;;
-"run --frozen ruff format --check") step=format ;;
-"run --frozen ruff check --extend-select T20") step=lint ;;
-"run --frozen ty check") step=types ;;
-"run --frozen pytest -q") step=tests ;;
-*) step="" ;;
-esac
-if [ -n "$step" ] && [ "$(cat tests/FAKE_FAIL 2>/dev/null)" = "$step" ]; then
-	echo "fake uv: $step failed on purpose" >&2
+echo "$*" >> "$d/bun-calls"
+if [ "$1" = "$(cat tests/FAKE_FAIL 2>/dev/null)" ]; then
+	echo "fake bun: $1 failed on purpose" >&2
 	exit 1
 fi
 exit 0
@@ -91,9 +82,9 @@ const (
 // The app descriptions of the tests: a page, a page with a tool, and a page with a service.
 const (
 	appToolManifest = `{"schema":"trebi-app/1","kind":"app","title":"Designs","description":"Furniture designs","entry":"web/index.html","icon":"web/icon.svg",` +
-		`"runtime":{"uv":{"python":"3.12"}},"tools":[{"name":"designs","script":"designs","description":"Make a design"}],"skill":"skill/"}`
+		`"runtime":{"bun":{}},"tools":[{"name":"designs","script":"src/designs.ts","description":"Make a design"}],"skill":"skill/"}`
 	appServiceManifest = `{"schema":"trebi-app/1","kind":"app","title":"Shop","description":"A shopping list with its own API","entry":"web/index.html",` +
-		`"runtime":{"uv":{"python":"3.12"}},"service":{"script":"shop","routes":["/api/"]}}`
+		`"runtime":{"bun":{}},"service":{"script":"src/shop.ts","routes":["/api/"]}}`
 )
 
 // viewKeys are the keys of the view of an app on the wire.
@@ -134,7 +125,7 @@ func (appSecrets) Expand(_ context.Context, env map[string]string, _ secrets.Use
 	return out, nil
 }
 
-// appRig is a test server with the apps of a machine: the artifact service with the app hooks, a stand-in for uv, a supervisor with an open gate, and the app listener with a stand-in for the program of Tailscale. The workspace has the agents ops and beta, the job ops/report, and the job beta/other.
+// appRig is a test server with the apps of a machine: the artifact service with the app hooks, a stand-in for Bun, a supervisor with an open gate, and the app listener with a stand-in for the program of Tailscale. The workspace has the agents ops and beta, the job ops/report, and the job beta/other.
 type appRig struct {
 	srv    *api.Server
 	base   string
@@ -223,10 +214,10 @@ func (r *appRig) answer(t *testing.T, name, body string) {
 	}
 }
 
-// uvcalls counts the calls of the stand-in for uv whose arguments are args, as one text.
-func (r *appRig) uvcalls(t *testing.T, args string) int {
+// testRuns counts the calls of the stand-in for Bun that run the tests of an app: one for each check that passes.
+func (r *appRig) testRuns(t *testing.T) int {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join(r.bin, "uv-calls"))
+	raw, err := os.ReadFile(filepath.Join(r.bin, "bun-calls"))
 	if errors.Is(err, os.ErrNotExist) {
 		return 0
 	}
@@ -235,7 +226,7 @@ func (r *appRig) uvcalls(t *testing.T, args string) int {
 	}
 	n := 0
 	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
-		if line == args {
+		if strings.HasPrefix(line, "test ") {
 			n++
 		}
 	}
@@ -338,7 +329,7 @@ func TestAppRoutesGetByName(t *testing.T) {
 	if code != http.StatusOK || body["id"] != designs {
 		t.Fatalf("by name: %d %v", code, body)
 	}
-	if body["level"] != "tool" || body["title"] != "Designs" || body["description"] != "Furniture designs" || body["runtime"] != "uv 3.12" ||
+	if body["level"] != "tool" || body["title"] != "Designs" || body["description"] != "Furniture designs" || body["runtime"] != "bun "+apps.BunVersion ||
 		body["tools"].([]any)[0].(map[string]any)["name"] != "designs" || body["skill"] != "skill/" || body["service"] != nil ||
 		body["owner_kind"] != "assistant" || body["install_error"] != "" || body["version"] != float64(1) || body["url"] != "http://"+r.apl.Addr()+"/apps/designs/" {
 		t.Fatalf("the view of the app with a tool: %v", body)
@@ -408,7 +399,7 @@ func TestAppRoutesStartStop(t *testing.T) {
 	}
 
 	// While the gate of the supervisor refuses each start, a start asks for the approval of a person.
-	refusing := apps.NewSupervisor(r.st, r.apps, apps.Toolchains{UV: apps.NewUV(r.bin, home.UVCacheDir(), home.UVPythonDir())}, nil, nil, apps.SupervisorOptions{})
+	refusing := apps.NewSupervisor(r.st, r.apps, apps.NewBun(appBun(r.bin), home.BunDir()), nil, nil, apps.SupervisorOptions{})
 	refusing.SetLocalURL(r.base)
 	refusing.StartAll(r.ctx)
 	r.apps.WithSupervisor(refusing)
@@ -779,7 +770,7 @@ func TestAppRoutesRestore(t *testing.T) {
 
 	// The save of a restore runs the check of the app, as any save. The first version of an app with a tool fails the lint step of the check of today. No checker is set for these saves, as before the gate.
 	// The bundle holds a test, as the rules of a save with a check ask.
-	tool := appWithFile(appToolFiles(), "tests/test_designs.py", "def test_designs():\n    assert True\n")
+	tool := appWithFile(appToolFiles(), "tests/designs_test.ts", "export {};\n")
 	designs := r.save(t, "designs", appWithFile(tool, "tests/FAKE_FAIL", "lint\n"), nil)
 	for n := 2; n <= 3; n++ {
 		if code, body, _ := doJSON(t, http.MethodPost, r.base+"/v1/artifacts/"+designs+"/versions/"+strconv.Itoa(n-1)+"/pin", nil); code != http.StatusOK {
@@ -788,7 +779,7 @@ func TestAppRoutesRestore(t *testing.T) {
 		// A save that replaces drops the file that orders the lint step to fail.
 		r.saveBody(t, map[string]any{"artifact_id": designs, "base": n - 1, "mode": "replace", "files": appFileBody(tool)})
 	}
-	r.apps.WithChecker(apps.NewChecker(apps.Toolchains{UV: apps.NewUV(r.bin, home.UVCacheDir(), home.UVPythonDir())}, nil, apps.CheckOptions{}))
+	r.apps.WithChecker(apps.NewChecker(apps.NewBun(appBun(r.bin), home.BunDir()), nil, apps.CheckOptions{}))
 	designVersions := func() []map[string]any {
 		t.Helper()
 		code, body, _ := doJSON(t, http.MethodGet, r.base+"/v1/artifacts/"+designs+"/versions", nil)
@@ -824,8 +815,8 @@ func TestAppRoutesRestore(t *testing.T) {
 		t.Fatalf("the refused restore changed the versions: %v", list)
 	}
 	// The version that passes comes back, and its check runs first.
-	before := r.uvcalls(t, "lock --check")
-	if code, body := restoreFor(designs, 2); code != http.StatusOK || body["version"] != float64(4) || body["install_error"] != "" || r.uvcalls(t, "lock --check") != before+1 {
+	before := r.testRuns(t)
+	if code, body := restoreFor(designs, 2); code != http.StatusOK || body["version"] != float64(4) || body["install_error"] != "" || r.testRuns(t) != before+1 {
 		t.Fatalf("the restore of a version that passes the check: %d %v", code, body)
 	}
 }
@@ -899,7 +890,7 @@ func TestAppRoutesRename(t *testing.T) {
 	}
 }
 
-// appFiles are the files of an app of the tests: its description and its page. withCode adds the Python part that a tool or a service needs. The page of an app with code sits in web/, as the rules of a save ask.
+// appFiles are the files of an app of the tests: its description and its page. withCode adds the code that a tool or a service needs. The page of an app with code sits in web/, as the rules of a save ask.
 // TestAppApprovalDecideRoute proves the decision on the approval of an app. A run of an agent saves a service, and its approval waits in the Inbox. A person decides and gets the approval. A run and the assistant get 403, a bad decision is 400, and an approval that waits no more is 422.
 func TestAppApprovalDecideRoute(t *testing.T) {
 	r := startAppRig(t)
@@ -1233,7 +1224,7 @@ func TestAppToolLaunchRoute(t *testing.T) {
 		t.Fatalf("the env of the tool: %v %v", env, body["dir"])
 	}
 	argv, _ := body["argv"].([]any)
-	if len(argv) != 6 || argv[1] != "run" || argv[2] != "--frozen" || argv[3] != "--project" || argv[5] != "designs" || !strings.HasSuffix(argv[0].(string), "/uv") {
+	if len(argv) < 3 || argv[1] != "run" || argv[len(argv)-1] != filepath.Join(home.AppVersionDir(designs, 1), "src", "designs.ts") || !strings.HasSuffix(argv[0].(string), "/bun") {
 		t.Fatalf("the argv of the tool: %v", argv)
 	}
 	if red := r.srv.Runs().Redactor("run-" + owner[:8]); red == nil || strings.Contains(red.String("out "+appKeyValue), appKeyValue) {
@@ -1561,7 +1552,7 @@ func TestAppRecordNeedsApproval(t *testing.T) {
 
 func TestAppRestorePoints(t *testing.T) {
 	r := startAppRig(t)
-	r.apps.WithChecker(apps.NewChecker(apps.Toolchains{}, nil, apps.CheckOptions{}))
+	r.apps.WithChecker(apps.NewChecker(nil, nil, apps.CheckOptions{}))
 	id, call := r.records(t)
 	if code, out := call("", "POST", "/car", map[string]any{"fields": map[string]any{"name": "Civic"}}); code != http.StatusCreated {
 		t.Fatalf("the add: %d %v", code, out)
@@ -1629,8 +1620,8 @@ func appFiles(manifest string, withCode bool) map[string]string {
 	out := map[string]string{"trebi.json": manifest}
 	if withCode {
 		out["web/index.html"] = page
-		out["pyproject.toml"] = "[project]\nname = \"app\"\nversion = \"0.1.0\"\nrequires-python = \">=3.12\"\ndependencies = []\n\n[project.scripts]\ndesigns = \"designs.cli:main\"\nshop = \"shop.service:main\"\n"
-		out["uv.lock"] = "version = 1\nrequire-python = \">=3.12\"\n"
+		out["package.json"], out["bun.lock"] = `{"private":true}`, `{"packages":{}}`
+		out["src/designs.ts"], out["src/shop.ts"] = "export {};\n", "export {};\n"
 		if strings.Contains(manifest, `"service"`) {
 			out["api.json"] = `{"openapi":"3.1.0","paths":{}}`
 		}
@@ -1675,7 +1666,7 @@ func keys(m map[string]any) []string {
 	return out
 }
 
-// appBun gives the stand-in Bun of the folder. It does nothing and ends well.
+// appBun gives the stand-in Bun of the folder.
 type appBun string
 
 func (b appBun) Exact(context.Context, atb.Exact, bool) (string, error) {
@@ -1690,16 +1681,16 @@ func startAppRig(t *testing.T) *appRig {
 	o := api.Options{FindBrowser: func() (string, error) { return "", core.ErrNoRenderer }}
 	srv, base := startTestServerSeeded(t, o, func(s *store.Store) { st = s })
 	r := &appRig{srv: srv, base: base, st: st, bin: t.TempDir()}
-	for name, body := range map[string]string{"uv": appUV, "bun": "#!/bin/sh\n", "tailscale": appTailscale} {
+	for name, body := range map[string]string{"bun": appBunScript, "tailscale": appTailscale} {
 		if err := os.WriteFile(filepath.Join(r.bin, name), []byte(body), 0o755); err != nil { //nolint:gosec // the stand-ins must run
 			t.Fatal(err)
 		}
 	}
 	r.ctx, r.cancel = context.WithCancel(context.Background())
-	tc := apps.Toolchains{UV: apps.NewUV(r.bin, home.UVCacheDir(), home.UVPythonDir()), Bun: apps.NewBun(appBun(r.bin), home.BunDir())}
+	bun := apps.NewBun(appBun(r.bin), home.BunDir())
 	// As in the daemon, the artifact service knows the runs and the jobs: the origin of a run names the agent that owns it.
 	art := artifacts.NewService(st, artifacts.NewBlobs(t.TempDir(), 1<<20), srv.Runs(), srv.Workspaces(), artifacts.Config{})
-	r.apps = apps.New(st, tc, art, apps.Options{})
+	r.apps = apps.New(st, bun, art, apps.Options{})
 	art.WithApps(r.apps)
 	// As in the daemon, the page host signs the caps of the page bridge.
 	if _, err := art.WithHost([]byte(strings.Repeat("k", 32))); err != nil {
@@ -1708,7 +1699,7 @@ func startAppRig(t *testing.T) *appRig {
 	srv.BindArtifacts(art)
 	srv.BindApps(r.apps)
 	// The gate allows each start: the approval of a service is not a subject of this rig. The secrets of the apps come from the stand-in.
-	r.sup = apps.NewSupervisor(st, r.apps, tc, appSecrets{}, nil, apps.SupervisorOptions{StartWait: waittest.D(2 * time.Second), ExitWait: waittest.D(time.Second)})
+	r.sup = apps.NewSupervisor(st, r.apps, bun, appSecrets{}, nil, apps.SupervisorOptions{StartWait: waittest.D(2 * time.Second), ExitWait: waittest.D(time.Second)})
 	r.apps.WithSupervisor(r.sup)
 	srv.BindAppSupervisor(r.sup) // the server listens, so the supervisor knows the address of Trebi
 	// As in the daemon, the app service reads the jobs: it names the agents of an app and finds the agent of a run.

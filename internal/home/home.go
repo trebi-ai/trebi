@@ -246,16 +246,11 @@ func AppPageLogPath(id string) string { return filepath.Join(AppDir(id), "logs",
 // AppProcessPath records the process group of the last started service of one app.
 func AppProcessPath(id string) string { return filepath.Join(AppDir(id), "process.json") }
 
-// UVCacheDir holds the package cache of uv. Only Trebi uses it.
+// UVCacheDir holds the package cache of uv for the runs.
 func UVCacheDir() string { return filepath.Join(Base(), "uv", "cache") }
 
-// UVPythonDir holds the Python installs that uv makes. Only Trebi uses them.
+// UVPythonDir holds the Python installs that uv makes for the runs.
 func UVPythonDir() string { return filepath.Join(Base(), "uv", "python") }
-
-// AppsCacheDir holds the caches of the tools that check an app, such as ruff.
-// It is next to the folders of uv, and not under apps: the start of the
-// daemon removes each folder there that has no apps row.
-func AppsCacheDir() string { return filepath.Join(Base(), "uv", "tools") }
 
 // BunDir holds the caches of Bun and the lint config of the apps. Only Trebi uses it.
 func BunDir() string { return filepath.Join(Base(), "bun") }

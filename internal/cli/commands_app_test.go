@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	atb "github.com/trebi-ai/agent-toolbed"
+	core "github.com/trebi-ai/trebi-artifacts"
 	"github.com/trebi-ai/trebi-artifacts/chrome"
 
 	"github.com/trebi-ai/trebi/internal/apps"
@@ -24,59 +25,58 @@ import (
 	"github.com/trebi-ai/trebi/internal/request"
 )
 
-// fakeAppUV is a stand-in for uv for `trebi app check` and `trebi app new`.
-// The command looks for uv in the bin folder of toolbed first, so the fake
-// lives in the bin folder of a toolbed home of the test. Each call adds its
-// folder and its arguments to the file calls. The file tests/FAKE_FAIL of the
-// bundle names the step that fails. On `lock --python 3.12`, it writes
-// uv.lock, as the scaffold of a new app calls it.
-const fakeAppUV = `#!/bin/sh
-d="$(dirname "$0")"
-echo "$PWD|$*" >> "$d/../calls"
-case "$*" in
-"lock --check") step=lock ;;
-"sync --frozen") step=sync ;;
-"run --frozen ruff format --check") step=format ;;
-"run --frozen ruff check --extend-select T20") step=lint ;;
-"run --frozen ty check") step=types ;;
-"run --frozen pytest -q") step=tests ;;
-*) step="" ;;
-esac
-if [ -n "$step" ] && [ "$(cat tests/FAKE_FAIL 2>/dev/null)" = "$step" ]; then
-	echo "fake uv: $step failed on purpose" >&2
+// fakeAppBun is a stand-in for Bun. Each call adds its folder and its arguments
+// to the file calls next to it. The file tests/FAKE_FAIL of the bundle names
+// the verb that fails.
+const fakeAppBun = `#!/bin/sh
+echo "$PWD|$*" >> "$(dirname "$0")/calls"
+if [ "$1" = "$(cat tests/FAKE_FAIL 2>/dev/null)" ]; then
+	echo "fake bun: $1 failed on purpose" >&2
 	exit 1
 fi
-if [ "$*" = "lock --python 3.12" ]; then echo "version = 1" > uv.lock; fi
-exit 0
 `
+
+// bunBin is the Bun of a test: the path of a stand-in, or "" for a machine with no Bun.
+type bunBin string
+
+func (b bunBin) Exact(context.Context, atb.Exact, bool) (string, error) {
+	if b == "" {
+		return "", errors.New("no copy")
+	}
+	return string(b), nil
+}
+
+// calls gives the calls of the stand-in: folder|arguments.
+func (b bunBin) calls(t *testing.T) []string {
+	t.Helper()
+	return strings.Split(strings.TrimSpace(appFileText(t, filepath.Join(filepath.Dir(string(b)), "calls"))), "\n")
+}
 
 // appCheckManifest is the description of an app with a tool and no service.
 const appCheckManifest = `{"schema":"trebi-app/1","kind":"app","title":"Shop",
   "description":"A shopping list with its own tool","entry":"web/index.html",
-  "runtime":{"uv":{"python":"3.12"}},
-  "tools":[{"name":"shop","script":"shop","description":"Keep a shopping list"}],
+  "runtime":{"bun":{}},
+  "tools":[{"name":"shop","script":"src/cli.ts","description":"Keep a shopping list"}],
   "access":"local","skill":"skill/"}`
 
-// appCheckArgv is the call of uv of each command step, in the order of the check.
-var appCheckArgv = []string{
-	"lock --check",
-	"sync --frozen",
-	"run --frozen ruff format --check",
-	"run --frozen ruff check --extend-select T20",
-	"run --frozen ty check",
-	"run --frozen pytest -q",
-}
+// appCheckVerbs is the call of Bun of each command step, in the order of the check.
+var appCheckVerbs = []string{"install", "fmt", "lint", "check", "test"}
 
 func TestAppCheckCommand(t *testing.T) {
-	dir, calls := writeAppCheckBundle(t)
+	dir := writeAppCheckBundle(t)
+	bun := newBunBin(t)
+	noBrowser := func() (apps.Inspector, error) { return nil, core.ErrNoRenderer } // the test starts no browser of the machine
+	check := func(args ...string) (string, error) {
+		return runCLIOptions(t, nil, Options{ExactTools: bun, Browser: noBrowser}, "", append([]string{"app", "check"}, args...)...)
+	}
 	exit := captureExit(t) // a failing check exits 1; the capture keeps the test alive
 
 	// The daemon is down. The command runs offline, and each step passes.
-	out, err := runCLI(t, nil, "app", "check", dir)
+	out, err := check(dir)
 	if err != nil {
 		t.Fatalf("app check with no daemon: %v\n%s", err, out)
 	}
-	for _, want := range []string{"STEP", "STATUS", "bundle", "lock", "sync", "format", "lint", "types", "tests", "health", "skip"} {
+	for _, want := range []string{"STEP", "STATUS", "bundle", "lock", "packages", "format", "lint", "types", "tests", "render", "skip"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("no %q in\n%s", want, out)
 		}
@@ -84,17 +84,17 @@ func TestAppCheckCommand(t *testing.T) {
 	if strings.Count(out, "pass") != 7 || strings.Contains(out, "fail") {
 		t.Errorf("want 7 steps that pass and none that fails:\n%s", out)
 	}
-	assertAppCheckCalls(t, calls, dir, appCheckArgv)
+	assertAppCheckCalls(t, bun, dir, appCheckVerbs)
 
 	// A step that fails gives exit code 1, and the command shows its output.
 	if err := os.WriteFile(filepath.Join(dir, "tests", "FAKE_FAIL"), []byte("lint\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	out, err = runCLI(t, nil, "app", "check", dir)
+	out, err = check(dir)
 	if *exit != 1 {
 		t.Fatalf("a step that fails: exit code %d, want 1\n%v\n%s", *exit, err, out)
 	}
-	for _, want := range []string{"fail", "$ uv run --frozen ruff check --extend-select T20", "fake uv: lint failed on purpose"} {
+	for _, want := range []string{"fail", "$ bun lint", "fake bun: lint failed on purpose"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("no %q in\n%s", want, out)
 		}
@@ -102,22 +102,22 @@ func TestAppCheckCommand(t *testing.T) {
 	if strings.Contains(out, "types") {
 		t.Errorf("a step after the failure ran:\n%s", out)
 	}
-	assertAppCheckCalls(t, calls, dir, appCheckArgv[:4])
+	assertAppCheckCalls(t, bun, dir, appCheckVerbs[:3])
 	if err := os.Remove(filepath.Join(dir, "tests", "FAKE_FAIL")); err != nil {
 		t.Fatal(err)
 	}
 	*exit = -1
 
 	// --json prints the report.
-	out, err = runCLI(t, nil, "app", "check", dir, "--json")
+	out, err = check(dir, "--json")
 	var report apps.CheckReport
-	if err != nil || json.Unmarshal([]byte(out), &report) != nil || !report.Passed || len(report.Steps) != 9 || report.Steps[1].Command != "uv lock --check" {
+	if err != nil || json.Unmarshal([]byte(out), &report) != nil || !report.Passed || len(report.Steps) != 8 || !strings.HasPrefix(report.Steps[1].Command, "bun install") {
 		t.Fatalf("app check --json: %v\n%s", err, out)
 	}
 
 	// The render step writes the screenshots into --shots, and --no-render skips it.
 	shots := t.TempDir()
-	opts := Options{Browser: func() (apps.Inspector, error) { return shotInspector{}, nil }}
+	opts := Options{ExactTools: bun, Browser: func() (apps.Inspector, error) { return shotInspector{}, nil }}
 	out, err = runCLIOptions(t, nil, opts, "", "app", "check", dir, "--shots", shots)
 	if err != nil || strings.Count(out, "pass") != 8 || !strings.Contains(out, filepath.Join(shots, "phone.png")) {
 		t.Fatalf("app check with a browser: %v\n%s", err, out)
@@ -138,11 +138,11 @@ func TestAppCheckCommand(t *testing.T) {
 	if err := os.WriteFile(skillPath, []byte(strings.Replace(string(skill), "name: shop", "name: notes", 1)), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	out, err = runCLI(t, nil, "app", "check", dir)
+	out, err = check(dir)
 	if err == nil || *exit != 1 || !strings.Contains(out, `skill/SKILL.md: its front matter names "notes", but the app is "shop"`) {
 		t.Fatalf("a skill that names another app: %v, exit code %d\n%s", err, *exit, out)
 	}
-	if out, err = runCLI(t, nil, "app", "check", dir, "--name", "notes"); err != nil {
+	if out, err = check(dir, "--name", "notes"); err != nil {
 		t.Fatalf("app check with the name of the skill: %v\n%s", err, out)
 	}
 	if err := os.WriteFile(skillPath, skill, 0o644); err != nil {
@@ -152,41 +152,40 @@ func TestAppCheckCommand(t *testing.T) {
 
 	// The folder is the current folder when the argument is missing.
 	t.Chdir(dir)
-	if out, err = runCLI(t, nil, "app", "check"); err != nil {
+	if out, err = check(); err != nil {
 		t.Fatalf("app check of the current folder: %v\n%s", err, out)
 	}
 
-	// Errors before a step: no app description, a bad description, and no uv.
+	// Errors before a step: no app description, a bad description, and no Bun.
 	empty := t.TempDir()
-	if out, err = runCLI(t, nil, "app", "check", empty); err == nil || !strings.Contains(err.Error(), "is not an app bundle") {
+	if out, err = check(empty); err == nil || !strings.Contains(err.Error(), "is not an app bundle") {
 		t.Fatalf("a folder with no app description: %v\n%s", err, out)
 	}
 	if err := os.WriteFile(filepath.Join(empty, "trebi.json"), []byte(`{"schema":"trebi-app/1","kind":"app"}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if out, err = runCLI(t, nil, "app", "check", empty); err == nil || !strings.Contains(err.Error(), "is not valid:") || !strings.Contains(err.Error(), "manifest.title: is required") {
+	if out, err = check(empty); err == nil || !strings.Contains(err.Error(), "is not valid:") || !strings.Contains(err.Error(), "manifest.title: is required") {
 		t.Fatalf("a bad app description: %v\n%s", err, out)
 	}
-	// The rules of a save hold here too: a tool needs pyproject.toml and uv.lock.
-	if err := os.WriteFile(filepath.Join(empty, "trebi.json"), []byte(`{"schema":"trebi-app/1","kind":"app","title":"Shop","entry":"web/index.html","runtime":{"uv":{"python":"3.12"}},"tools":[{"name":"shop","script":"shop","description":"Shop"}]}`), 0o644); err != nil {
+	// The rules of a save hold here too: a tool needs package.json and bun.lock.
+	if err := os.WriteFile(filepath.Join(empty, "trebi.json"), []byte(`{"schema":"trebi-app/1","kind":"app","title":"Shop","entry":"web/index.html","runtime":{"bun":{}},"tools":[{"name":"shop","script":"src/cli.ts","description":"Shop"}]}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if out, err = runCLI(t, nil, "app", "check", empty); err == nil || !strings.Contains(err.Error(), "is not valid:") || !strings.Contains(err.Error(), "uv.lock") {
+	if out, err = check(empty); err == nil || !strings.Contains(err.Error(), "is not valid:") || !strings.Contains(err.Error(), "bun.lock") {
 		t.Fatalf("a bundle with a tool and no lock file: %v\n%s", err, out)
 	}
 	// The views are checked too.
 	if err := os.WriteFile(filepath.Join(empty, "trebi.json"), []byte(`{"schema":"trebi-app/1","kind":"app","title":"Shop","views":[{"name":"Items","type":"list","record":"item"}]}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if out, err = runCLI(t, nil, "app", "check", empty); err == nil || !strings.Contains(err.Error(), "manifest.views[0].record") {
+	if out, err = check(empty); err == nil || !strings.Contains(err.Error(), "manifest.views[0].record") {
 		t.Fatalf("a bad view: %v\n%s", err, out)
 	}
-	t.Setenv("TOOLBED_HOME", t.TempDir())
-	t.Setenv("PATH", "")
-	if out, err = runCLI(t, nil, "app", "check", dir); err == nil || !strings.Contains(err.Error(), "uv is not on this machine") {
-		t.Fatalf("a machine with no uv: %v\n%s", err, out)
+	bun = ""
+	if out, err = check(dir); err == nil || !strings.Contains(err.Error(), "bun is not on this machine") {
+		t.Fatalf("a machine with no Bun: %v\n%s", err, out)
 	}
-	if out, err = runCLI(t, nil, "app", "check", dir, "and-another"); err == nil || !strings.Contains(err.Error(), "usage: trebi app check") {
+	if out, err = check(dir, "and-another"); err == nil || !strings.Contains(err.Error(), "usage: trebi app check") {
 		t.Fatalf("two folders: %v\n%s", err, out)
 	}
 }
@@ -202,146 +201,57 @@ func (shotInspector) Inspect(_ context.Context, _ string, o chrome.InspectOption
 	return res, nil
 }
 
-// bunBin is the Bun of a test: a shell script.
-type bunBin string
-
-func (b bunBin) Exact(context.Context, atb.Exact, bool) (string, error) { return string(b), nil }
-
-// TestAppNewRuntime proves `trebi app new`: an app with code has Bun by default, --runtime uv gives the Python files, the daemon is down, the folder is ./<name>, the title comes from the name, the flags change the app, --json lists the files, and each refusal says why.
-func TestAppNewRuntime(t *testing.T) {
-	_, calls := appUVHome(t)
-	// The paths are physical: the command makes its folder absolute, and the shell prints its physical folder.
-	parent, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+// TestAppNew proves `trebi app new` with the daemon down: the folder is ./<name>, the title comes from the name, the flags change the app, --json lists the files, and each refusal says why.
+func TestAppNew(t *testing.T) {
+	parent := t.TempDir()
 	t.Chdir(parent)
-	appFiles := func(service bool) []string {
-		files := []string{
-			".python-version", "pyproject.toml", "skill/SKILL.md", "src/shop/__init__.py", "src/shop/cli.py",
-			"tests/conftest.py", "tests/test_cli.py",
-			"trebi-app/pyproject.toml", "trebi-app/src/trebi_app/__init__.py", "trebi-app/src/trebi_app/activity.py",
-			"trebi-app/src/trebi_app/database.py", "trebi-app/src/trebi_app/logs.py", "trebi-app/src/trebi_app/notify.py", "trebi-app/src/trebi_app/operations.py", "trebi-app/src/trebi_app/py.typed", "trebi-app/src/trebi_app/records.py",
-			"trebi-app/src/trebi_app/settings.py", "trebi-app/src/trebi_app/viewer.py", "trebi.json", "web/icon.svg", "web/index.html",
-		}
-		if service {
-			files = append(files, "api.json", "src/shop/server.py", "tests/test_server.py")
-			slices.Sort(files)
-		}
-		return files
+	bun := newBunBin(t)
+	run := func(args ...string) (string, error) {
+		return runCLIOptions(t, nil, Options{ExactTools: bun}, "", append([]string{"app", "new"}, args...)...)
 	}
-	manifest := func(t *testing.T, dir string) map[string]any {
-		t.Helper()
-		var m map[string]any
-		if err := json.Unmarshal([]byte(appFileText(t, filepath.Join(dir, "trebi.json"))), &m); err != nil {
-			t.Fatal(err)
-		}
-		return m
-	}
-
-	// The daemon is down, and the default runtime of the code is Bun.
-	bin := filepath.Join(t.TempDir(), "bun")
-	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o755); err != nil { //nolint:gosec // the fake must run
-		t.Fatal(err)
-	}
-	bunOut, err := runCLIOptions(t, nil, Options{ExactTools: bunBin(bin)}, "", "app", "new", "notes", "--level", "code", "--json")
-	var bunReply appNewReply
-	if err != nil || json.Unmarshal([]byte(bunOut), &bunReply) != nil || bunReply.Runtime != "bun" ||
-		!slices.Contains(bunReply.Files, "src/cli.ts") || slices.Contains(bunReply.Files, "pyproject.toml") {
-		t.Fatalf("app new with the default runtime: %v\n%s", err, bunOut)
-	}
-
-	// --runtime uv: the folder is ./<name>, the title comes from the name, and uv made the lock file.
-	out, err := runCLI(t, nil, "app", "new", "shop", "--level", "code", "--runtime", "uv", "--description", "Keep a shopping list")
-	if err != nil {
-		t.Fatalf("app new with no daemon: %v\n%s", err, out)
-	}
-	dir := filepath.Join(parent, "shop")
-	for _, want := range append(slices.Clone(appFiles(false)), "uv.lock") {
-		if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(want))); err != nil {
-			t.Errorf("%s is not in the new app: %v", want, err)
-		}
-	}
-	if m := manifest(t, dir); m["title"] != "Shop" || m["description"] != "Keep a shopping list" || m["service"] != nil {
-		t.Fatalf("the app description of a tool app: %v", m)
-	}
-	for _, want := range []string{"Wrote the app shop in " + dir + ". uv made its lock file there.", "Next steps:", "the save runs the check",
-		`trebi artifact put shop --dir ` + dir + ` --mode replace --note "<what changed>"`, "trebi-apps", "  trebi.json\n", "  web/icon.svg\n", "  web/index.html\n"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("no %q in the output:\n%s", want, out)
-		}
-	}
-	if strings.Contains(out, "trebi app check <dir>") || strings.Contains(out, "trebi app check "+dir) {
-		t.Errorf("the next steps tell the assistant to check before the save:\n%s", out)
-	}
-	// The command names the Python of the app, so uv downloads no other Python.
-	if raw, err := os.ReadFile(calls); err != nil || string(raw) != dir+"|lock --python 3.12\n" {
-		t.Fatalf("the calls of uv: %q %v, want one lock with the Python in %s", raw, err, dir)
-	}
-
-	// --title, --service, and --dir.
-	dir = filepath.Join(parent, "with-service")
-	out, err = runCLI(t, nil, "app", "new", "shop", "--runtime", "uv", "--service", "--title", "The shop", "--dir", dir)
-	if err != nil {
-		t.Fatalf("app new with a service: %v\n%s", err, out)
-	}
-	if m := manifest(t, dir); m["title"] != "The shop" || m["service"] == nil {
-		t.Fatalf("the app description of a service app: %v", m)
-	}
-	for _, want := range appFiles(true) {
-		if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(want))); err != nil {
-			t.Errorf("%s is not in the new app with a service: %v", want, err)
-		}
-	}
-	if _, err := os.Stat(filepath.Join(dir, "src", "shop", "server.py")); err != nil {
-		t.Fatal(err)
-	}
-
-	// --json lists the files.
-	dir = filepath.Join(parent, "as-json")
-	out, err = runCLI(t, nil, "app", "new", "shop", "--level", "code", "--runtime", "uv", "--json", "--dir", dir)
+	out, err := run("my-shop", "--level", "code", "--description", "Keep a shopping list", "--json")
 	var reply appNewReply
 	if err != nil || json.Unmarshal([]byte(out), &reply) != nil {
 		t.Fatalf("app new --json: %v\n%s", err, out)
 	}
-	if reply.Name != "shop" || reply.Title != "Shop" || reply.Runtime != "uv" || reply.Level != "code" || reply.Dir != dir || !slices.Equal(reply.Files, appFiles(false)) {
-		t.Fatalf("app new --json: %+v", reply)
+	files := reply.Files
+	if reply.Files = nil; !slices.Contains(files, "src/cli.ts") || slices.Contains(files, "src/server.ts") || filepath.Base(reply.Dir) != "my-shop" ||
+		reply.Title != "My shop" || reply.Description != "Keep a shopping list" || reply.Level != "code" || strings.Contains(out, `"runtime"`) {
+		t.Fatalf("app new --json: %+v %v", reply, files)
 	}
-	// The title of a name with hyphens: each hyphen is a space, and the first letter is a capital.
-	if got := appTitle("my-shop"); got != "My shop" {
-		t.Errorf("the title of my-shop is %q", got)
+	for _, p := range files {
+		if _, err := os.Stat(filepath.Join(parent, "my-shop", filepath.FromSlash(p))); err != nil {
+			t.Error(err)
+		}
 	}
 
-	// The refusals: the usage, a bad name, a word of Python, and a folder with a file in it. Each says why.
+	dir := filepath.Join(parent, "with-service")
+	if out, err = run("shop", "--service", "--title", "The shop", "--dir", dir); err != nil {
+		t.Fatalf("app new with a service: %v\n%s", err, out)
+	}
+	for _, want := range []string{"Wrote the app shop in " + dir + ". Trebi made its lock file there.", "  src/server.ts\n", "Next steps:", "the save runs the check",
+		`trebi artifact put shop --dir ` + dir + ` --mode replace --note "<what changed>"`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("no %q in the output:\n%s", want, out)
+		}
+	}
+	if raw := appFileText(t, filepath.Join(dir, "trebi.json")); !strings.Contains(raw, `"title": "The shop"`) {
+		t.Errorf("the app description:\n%s", raw)
+	}
+
 	for _, tc := range []struct {
 		name string
 		args []string
 		want string
 	}{
-		{"no name", []string{"app", "new"}, "usage: trebi app new <name>"},
-		{"two names", []string{"app", "new", "a", "b"}, "usage: trebi app new <name>"},
-		{"a runtime that is gone", []string{"app", "new", "shop", "--level", "code", "--runtime", "deno", "--dir", filepath.Join(parent, "gone")}, "must be bun or uv"},
-		{"a name that starts with a digit", []string{"app", "new", "3d", "--dir", filepath.Join(parent, "digit")}, "name: must match"},
-		{"a word of Python", []string{"app", "new", "class", "--level", "code", "--runtime", "uv", "--dir", filepath.Join(parent, "word")}, `"class" is a word of Python`},
-		{"a folder with a file", []string{"app", "new", "shop", "--level", "code", "--runtime", "uv"}, "the folder is not empty: " + filepath.Join(parent, "shop")},
+		{"no name", nil, "usage: trebi app new <name>"},
+		{"two names", []string{"a", "b"}, "usage: trebi app new <name>"},
+		{"a name that starts with a digit", []string{"3d", "--dir", filepath.Join(parent, "digit")}, "name: must match"},
+		{"a folder with a file", []string{"my-shop", "--level", "code"}, "the folder is not empty: "},
 	} {
-		if out, err := runCLI(t, nil, tc.args...); err == nil || !strings.Contains(err.Error(), tc.want) {
+		if out, err := run(tc.args...); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: %v %s, want an error with %q", tc.name, err, out, tc.want)
 		}
-	}
-	for _, gone := range []string{"digit", "gone", "word"} {
-		if _, err := os.Stat(filepath.Join(parent, gone)); !errors.Is(err, os.ErrNotExist) {
-			t.Errorf("a refused app left a folder %s: %v", gone, err)
-		}
-	}
-	// A machine with no uv writes no file.
-	t.Setenv("TOOLBED_HOME", t.TempDir())
-	t.Setenv("PATH", "")
-	if out, err := runCLI(t, nil, "app", "new", "shop", "--level", "code", "--runtime", "uv", "--dir", filepath.Join(parent, "no-uv")); err == nil || !strings.Contains(err.Error(), "uv is not on this machine") {
-		t.Fatalf("a machine with no uv: %v %s", err, out)
-	}
-	if _, err := os.Stat(filepath.Join(parent, "no-uv")); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("the scaffold wrote files with no uv: %v", err)
 	}
 }
 
@@ -370,7 +280,7 @@ type appFailure struct {
 
 // refusedCheckReply is the answer of a save whose app check failed, as the daemon writes it.
 const refusedCheckReply = `{"error":{"code":"invalid","message":"app check lint failed: F401 unused import","details":{"fields":[{"field":"check.lint","message":"F401 unused import"}],` +
-	`"checks":{"passed":false,"steps":[{"step":"lint","status":"fail","command":"uv run --frozen ruff check","exit_code":1,"output":"F401 unused import","took_ms":12}],"took_ms":12}}}}`
+	`"checks":{"passed":false,"steps":[{"step":"lint","status":"fail","command":"bun lint","exit_code":1,"output":"F401 unused import","took_ms":12}],"took_ms":12}}}}`
 
 // take lists the requests that the stand-in got since its last answer: the method and the path with its query, each with the body.
 func (s *appServer) take() [][2]string {
@@ -635,7 +545,7 @@ func TestAppToolCommand(t *testing.T) {
 	if *exit != 3 || (err != nil && err.Error() != "") {
 		t.Fatalf("app tool: %v, exit code %d\n%s", err, *exit, out)
 	}
-	if want := "/fake/bin/uv|run|--frozen|--project|/apps/art_1/v1|list|--json|a chair"; strings.Join(argv, "|") != want {
+	if want := "/fake/bin/bun|run|/apps/art_1/v1/src/list.ts|--json|a chair"; strings.Join(argv, "|") != want {
 		t.Fatalf("the argv of the tool: %v, want %s", argv, want)
 	}
 	// The tool sees the base env and the PATH of the command with the launch over them, and no other variable.
@@ -680,14 +590,11 @@ func TestAppToolCommand(t *testing.T) {
 	*exit = -1
 
 	// A flag after the tool goes to the tool, flags of trebi included. The workspace goes before `app`.
-	s.mu.Lock()
-	s.launch.Argv = s.launch.Argv[:5] // with no script: each argument after the tool comes from the command
-	s.mu.Unlock()
 	if _, err := runCLIOptions(t, client, Options{ToolRun: run}, "", "-w", "ws1", "app", "tool", "designs", "list", "--json", "-w", "other"); *exit != 3 || (err != nil && err.Error() != "") {
 		t.Fatalf("app tool with flags: %v, exit code %d", err, *exit)
 	}
 	*exit = -1
-	if want := "/fake/bin/uv|run|--frozen|--project|/apps/art_1/v1|--json|-w|other"; strings.Join(argv, "|") != want {
+	if want := "/fake/bin/bun|run|/apps/art_1/v1/src/list.ts|--json|-w|other"; strings.Join(argv, "|") != want {
 		t.Fatalf("the argv of the tool: %v, want %s", argv, want)
 	}
 	if got := s.take(); len(got) != 2 || got[0] != [2]string{"POST /v1/apps/designs/tools/list/launch?workspace=ws1", ""} ||
@@ -898,75 +805,12 @@ func TestStartTool(t *testing.T) {
 	}
 }
 
-// writeAppCheckBundle writes a bundle that passes the check to a folder named shop. It gives the folder of the bundle and the file of the calls of the fake uv, which appUVHome put on the machine of the test.
-func writeAppCheckBundle(t *testing.T) (dir, calls string) {
-	t.Helper()
-	_, calls = appUVHome(t)
-	dir = filepath.Join(t.TempDir(), "shop")
-	for p, body := range map[string]string{
-		"trebi.json":         appCheckManifest,
-		"web/index.html":     "<!doctype html><title>Shop</title><h1>Shop</h1>",
-		"pyproject.toml":     "[project]\nname = \"shop\"\nversion = \"0.1.0\"\nrequires-python = \">=3.12\"\ndependencies = []\n\n[project.scripts]\nshop = \"shop.cli:main\"\n",
-		"uv.lock":            "version = 1\nrequire-python = \">=3.12\"\n",
-		"skill/SKILL.md":     "---\nname: shop\ndescription: Keep a shopping list.\n---\n\nUse the shop tool.\n",
-		"tests/test_shop.py": "def test_shop():\n    assert True\n",
-	} {
-		dst := filepath.Join(dir, filepath.FromSlash(p))
-		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(dst, []byte(body), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	return dir, calls
-}
-
-// appUVHome puts the fake uv in the bin folder of a toolbed home of the test, where the commands of the apps look for uv first. It gives that home and the file of the calls of the fake.
-func appUVHome(t *testing.T) (toolbed, calls string) {
-	t.Helper()
-	toolbed = t.TempDir()
-	if err := os.MkdirAll(filepath.Join(toolbed, "bin"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(toolbed, "bin", "uv"), []byte(fakeAppUV), 0o755); err != nil { //nolint:gosec // the fake must run
-		t.Fatal(err)
-	}
-	t.Setenv("TOOLBED_HOME", toolbed)
-	return toolbed, filepath.Join(toolbed, "calls")
-}
-
-// assertAppCheckCalls fails when the calls of the fake uv are not want, each in the folder of the bundle.
-func assertAppCheckCalls(t *testing.T, callsFile, dir string, want []string) {
-	t.Helper()
-	raw, err := os.ReadFile(callsFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	real, err := filepath.EvalSymlinks(dir) // the shell gives the physical folder
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got []string
-	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
-		folder, args, _ := strings.Cut(line, "|")
-		if folder != real {
-			t.Errorf("uv ran in %s, want %s", folder, real)
-		}
-		got = append(got, args)
-	}
-	// The file holds the calls of each run of the command; the last ones are of the last run.
-	if got = got[max(0, len(got)-len(want)):]; !slices.Equal(got, want) {
-		t.Errorf("the calls of uv are %v, want %v", got, want)
-	}
-}
-
 func newAppServer(t *testing.T) *appServer {
 	t.Helper()
 	s := &appServer{view: apps.View{ID: "art_1", Workspace: "ws1", Name: "designs", Title: "Designs", Level: apps.LevelTool,
-		OwnerKind: "assistant", State: apps.StateReady, Access: apps.AccessLocal, Tools: []apps.Tool{{Name: "designs", Script: "designs", Description: "Make a design"}},
+		OwnerKind: "assistant", State: apps.StateReady, Access: apps.AccessLocal, Tools: []apps.Tool{{Name: "designs", Script: "src/designs.ts", Description: "Make a design"}},
 		Agents: []apps.AgentRef{}, Skill: "skill/", Icon: "web/icon.svg", Version: 4, Revision: 3},
-		launch: apps.ToolLaunch{LaunchID: "01LAUNCH", Dir: "/apps/art_1/v1", Argv: []string{"/fake/bin/uv", "run", "--frozen", "--project", "/apps/art_1/v1", "list"},
+		launch: apps.ToolLaunch{LaunchID: "01LAUNCH", Dir: "/apps/art_1/v1", Argv: []string{"/fake/bin/bun", "run", "/apps/art_1/v1/src/list.ts"},
 			Env: map[string]string{"TREBI_APP_DATA": "/apps/art_1/data", "TREBI_APP_TOOL_TEST": "from-the-launch"}},
 		network: apps.NetworkView{Mode: "tailnet", Listen: "127.0.0.1:7435", Address: "https://mini.tail1234.ts.net/apps/", State: apps.NetworkOn}}
 	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1112,11 +956,7 @@ func appFileText(t *testing.T, path string) string {
 }
 
 func TestAppUpgrade(t *testing.T) {
-	_, calls := appUVHome(t)
-	bun := filepath.Join(t.TempDir(), "bun")
-	if err := os.WriteFile(bun, []byte("#!/bin/sh\necho \"$PWD|$*\" >> \"$(dirname \"$0\")/calls\"\n"), 0o755); err != nil { //nolint:gosec // the fake must run
-		t.Fatal(err)
-	}
+	bun := newBunBin(t)
 	app := func(manifest string) string {
 		dir := filepath.Join(t.TempDir(), "shop")
 		for p, body := range map[string]string{"trebi.json": manifest, "trebi-app/old.ts": "old"} {
@@ -1131,46 +971,34 @@ func TestAppUpgrade(t *testing.T) {
 		return dir
 	}
 	run := func(args ...string) (string, error) {
-		return runCLIOptions(t, nil, Options{ExactTools: bunBin(bun)}, "", append([]string{"app", "upgrade"}, args...)...)
+		return runCLIOptions(t, nil, Options{ExactTools: bun}, "", append([]string{"app", "upgrade"}, args...)...)
 	}
-	bunManifest := strings.Replace(appCheckManifest, `"uv":{"python":"3.12"}`, `"bun":{"recent":["hono@5.0.1"]}`, 1)
-	bunManifest = strings.Replace(bunManifest, `"script":"shop"`, `"script":"src/cli.ts"`, 1)
-	for _, tc := range []struct {
-		kind           apps.RuntimeKind
-		manifest, copy string
-		calls, lock    string
-	}{
-		{apps.RuntimeUV, appCheckManifest, "trebi-app/pyproject.toml", calls, "lock --python 3.12"},
-		{apps.RuntimeBun, bunManifest, "trebi-app/package.json", filepath.Join(filepath.Dir(bun), "calls"), "install --config="},
-	} {
-		dir := app(tc.manifest)
-		out, err := run(dir, "--json")
-		var reply appUpgradeReply
-		if err != nil || json.Unmarshal([]byte(out), &reply) != nil {
-			t.Fatalf("%s: %v\n%s", tc.kind, err, out)
-		}
-		current, _, err := apps.CurrentPackage(tc.kind)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if want := (appUpgradeReply{Name: "shop", Runtime: string(tc.kind), To: current.Version, Dir: dir}); reply != want {
-			t.Errorf("%s: reply %+v, want %+v", tc.kind, reply, want)
-		}
-		if _, err := os.Stat(filepath.Join(dir, "trebi-app", "old.ts")); !errors.Is(err, os.ErrNotExist) {
-			t.Errorf("%s: the old copy stays: %v", tc.kind, err)
-		}
-		if _, err := os.Stat(filepath.Join(dir, tc.copy)); err != nil {
-			t.Errorf("%s: %v", tc.kind, err)
-		}
-		if raw := appFileText(t, tc.calls); !strings.Contains(raw, "|"+tc.lock) || strings.Contains(raw, "--frozen") {
-			t.Errorf("%s: calls %q", tc.kind, raw)
-		} else if tc.kind == apps.RuntimeBun && !strings.Contains(raw, "--minimum-release-age=259200 --minimum-release-age-excludes=hono") {
-			t.Errorf("the age flags: %q", raw)
-		}
-		// The next upgrade names the version that it replaces.
-		if out, err = run(dir); err != nil || !strings.Contains(out, "from version "+current.Version+" to version "+current.Version) {
-			t.Errorf("%s: %v\n%s", tc.kind, err, out)
-		}
+	dir := app(strings.Replace(appCheckManifest, `"bun":{}`, `"bun":{"recent":["hono@5.0.1"]}`, 1))
+	out, err := run(dir, "--json")
+	var reply appUpgradeReply
+	if err != nil || json.Unmarshal([]byte(out), &reply) != nil {
+		t.Fatalf("app upgrade: %v\n%s", err, out)
+	}
+	current, _, err := apps.CurrentPackage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (appUpgradeReply{Name: "shop", To: current.Version, Dir: dir}); reply != want || strings.Contains(out, `"runtime"`) {
+		t.Errorf("reply %+v, want %+v", reply, want)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "trebi-app", "old.ts")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the old copy stays: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "trebi-app", "package.json")); err != nil {
+		t.Error(err)
+	}
+	if calls := strings.Join(bun.calls(t), "\n"); !strings.Contains(calls, "|install --config=") || strings.Contains(calls, "--frozen") ||
+		!strings.Contains(calls, "--minimum-release-age=259200 --minimum-release-age-excludes=hono") {
+		t.Errorf("calls %q", calls)
+	}
+	// The next upgrade names the version that it replaces.
+	if out, err = run(dir); err != nil || !strings.Contains(out, "from version "+current.Version+" to version "+current.Version) {
+		t.Errorf("%v\n%s", err, out)
 	}
 	page := app(`{"schema":"trebi-app/1","kind":"app","title":"Shop","entry":"web/index.html"}`)
 	if out, err := run(page); err == nil || err.Error() != "this app has no code" {
@@ -1178,5 +1006,59 @@ func TestAppUpgrade(t *testing.T) {
 	}
 	if out, err := run(t.TempDir()); err == nil || !strings.Contains(err.Error(), "it has no trebi.json") {
 		t.Errorf("no app: %v\n%s", err, out)
+	}
+}
+
+func newBunBin(t *testing.T) bunBin {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "bun")
+	if err := os.WriteFile(bin, []byte(fakeAppBun), 0o755); err != nil { //nolint:gosec // the stand-in must run
+		t.Fatal(err)
+	}
+	return bunBin(bin)
+}
+
+// writeAppCheckBundle writes a bundle that passes the check to a folder named shop. It gives the folder.
+func writeAppCheckBundle(t *testing.T) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "shop")
+	for p, body := range map[string]string{
+		"trebi.json":         appCheckManifest,
+		"web/index.html":     "<!doctype html><title>Shop</title><h1>Shop</h1>",
+		"package.json":       `{"private":true}`,
+		"bun.lock":           `{"packages":{}}`,
+		"src/cli.ts":         "export {};\n",
+		"skill/SKILL.md":     "---\nname: shop\ndescription: Keep a shopping list.\n---\n\nUse the shop tool.\n",
+		"tests/shop_test.ts": "export {};\n",
+	} {
+		dst := filepath.Join(dir, filepath.FromSlash(p))
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dst, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+// assertAppCheckCalls fails when the last calls of the stand-in are not the verbs of want, each in the folder of the bundle.
+func assertAppCheckCalls(t *testing.T, bun bunBin, dir string, want []string) {
+	t.Helper()
+	real, err := filepath.EvalSymlinks(dir) // the shell gives the physical folder
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, line := range bun.calls(t) {
+		folder, args, _ := strings.Cut(line, "|")
+		if folder != real {
+			t.Errorf("bun ran in %s, want %s", folder, real)
+		}
+		verb, _, _ := strings.Cut(args, " ")
+		got = append(got, verb)
+	}
+	if got = got[max(0, len(got)-len(want)):]; !slices.Equal(got, want) {
+		t.Errorf("the calls of bun are %v, want %v", got, want)
 	}
 }

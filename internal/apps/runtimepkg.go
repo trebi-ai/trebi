@@ -1,7 +1,6 @@
 package apps
 
 import (
-	"cmp"
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
@@ -12,25 +11,21 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/BurntSushi/toml"
-
 	core "github.com/trebi-ai/trebi-artifacts"
 )
 
 // The patterns name each kind of file, so no cache or lock of a local run goes into the binary.
 //
 //go:embed runtime/releases.json runtime/bun/*.json runtime/bun/*.ts
-//go:embed runtime/python/pyproject.toml runtime/python/src/trebi_app/*.py runtime/python/src/trebi_app/py.typed
 var runtimeFS embed.FS
 
 // runtimeFolder holds the copy of the package at the root of a bundle.
 const runtimeFolder = "trebi-app"
 
-// RuntimePackage is one version of the common code of the apps of one runtime.
+// RuntimePackage is one version of the common code of the apps.
 type RuntimePackage struct {
-	Kind    RuntimeKind `json:"kind"`
-	Version string      `json:"version"`
-	Sum     string      `json:"sha256"`
+	Version string `json:"version"`
+	Sum     string `json:"sha256"`
 }
 
 // runtimeReleases is each released package. releases.json is append only.
@@ -46,17 +41,13 @@ var runtimeReleases = func() (out []RuntimePackage) { //nolint:gochecknoglobals 
 }()
 
 // CurrentPackage is the package of this Trebi, and its files.
-func CurrentPackage(kind RuntimeKind) (RuntimePackage, fs.FS, error) {
-	p := RuntimePackage{Kind: kind}
-	if kind != RuntimeBun && kind != RuntimeUV {
-		return p, nil, errNoRuntime
-	}
-	folder := map[RuntimeKind]string{RuntimeBun: "bun", RuntimeUV: "python"}[kind]
-	files, err := fs.Sub(runtimeFS, "runtime/"+folder)
+func CurrentPackage() (RuntimePackage, fs.FS, error) {
+	var p RuntimePackage
+	files, err := fs.Sub(runtimeFS, "runtime/bun")
 	if err != nil {
 		return p, nil, err
 	}
-	if p.Version, err = packageVersion(files, kind); err != nil {
+	if p.Version, err = packageVersion(files); err != nil {
 		return p, nil, err
 	}
 	p.Sum, err = PackageSum(files)
@@ -96,10 +87,10 @@ func PackageSum(fsys fs.FS) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// KnownPackage finds the release of kind with the sum.
-func KnownPackage(kind RuntimeKind, sum string) (RuntimePackage, bool) {
+// KnownPackage finds the release with the sum.
+func KnownPackage(sum string) (RuntimePackage, bool) {
 	for _, p := range runtimeReleases {
-		if p.Kind == kind && p.Sum == sum {
+		if p.Sum == sum {
 			return p, true
 		}
 	}
@@ -107,8 +98,8 @@ func KnownPackage(kind RuntimeKind, sum string) (RuntimePackage, bool) {
 }
 
 // WritePackage replaces <dir>/trebi-app/ with the package of this Trebi.
-func WritePackage(dir string, kind RuntimeKind) (RuntimePackage, error) {
-	p, files, err := CurrentPackage(kind)
+func WritePackage(dir string) (RuntimePackage, error) {
+	p, files, err := CurrentPackage()
 	if err != nil {
 		return p, err
 	}
@@ -132,39 +123,32 @@ func WritePackage(dir string, kind RuntimeKind) (RuntimePackage, error) {
 
 // PackageVersion is the version that the copy in the bundle names, changed or
 // not. It is "" when the bundle has no readable copy.
-func PackageVersion(bundle fs.FS, kind RuntimeKind) string {
+func PackageVersion(bundle fs.FS) string {
 	files, err := fs.Sub(bundle, runtimeFolder)
 	if err != nil {
 		return ""
 	}
-	v, _ := packageVersion(files, kind) // no version is ""
+	v, _ := packageVersion(files) // no version is ""
 	return v
 }
 
-func packageVersion(files fs.FS, kind RuntimeKind) (string, error) {
-	var meta struct {
-		Version string `json:"version"`
-		Project struct {
-			Version string `toml:"version"`
-		} `toml:"project"`
-	}
-	name, decode := bunConfig, json.Unmarshal
-	if kind == RuntimeUV {
-		name, decode = "pyproject.toml", toml.Unmarshal
-	}
-	raw, err := fs.ReadFile(files, name)
+func packageVersion(files fs.FS) (string, error) {
+	raw, err := fs.ReadFile(files, bunConfig)
 	if err != nil {
 		return "", err
 	}
-	if err := decode(raw, &meta); err != nil {
-		return "", fmt.Errorf("%s: %w", name, err)
+	var meta struct {
+		Version string `json:"version"`
 	}
-	return cmp.Or(meta.Version, meta.Project.Version), nil
+	if err := json.Unmarshal(raw, &meta); err != nil {
+		return "", fmt.Errorf("%s: %w", bunConfig, err)
+	}
+	return meta.Version, nil
 }
 
 // runtimePackage checks the copy of the package in a bundle. fault refuses the
 // save. note names a newer version.
-func runtimePackage(bundle fs.FS, m Manifest) (fault, note string) {
+func runtimePackage(bundle fs.FS) (fault, note string) {
 	info, err := fs.Lstat(bundle, runtimeFolder)
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", ""
@@ -181,11 +165,11 @@ func runtimePackage(bundle fs.FS, m Manifest) (fault, note string) {
 	if err != nil {
 		return changed, ""
 	}
-	known, ok := KnownPackage(m.RuntimeKind(), sum)
+	known, ok := KnownPackage(sum)
 	if !ok {
 		return changed, ""
 	}
-	current, _, err := CurrentPackage(known.Kind)
+	current, _, err := CurrentPackage()
 	if err != nil || current.Version == known.Version {
 		return "", ""
 	}
@@ -193,8 +177,8 @@ func runtimePackage(bundle fs.FS, m Manifest) (fault, note string) {
 }
 
 // runtimePackageLines is the bundle rule of the package.
-func runtimePackageLines(fsys fs.FS, _ string, m Manifest) []string {
-	if fault, _ := runtimePackage(fsys, m); fault != "" {
+func runtimePackageLines(fsys fs.FS, _ string, _ Manifest) []string {
+	if fault, _ := runtimePackage(fsys); fault != "" {
 		return []string{fault}
 	}
 	return nil

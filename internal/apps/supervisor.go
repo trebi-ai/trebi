@@ -116,7 +116,7 @@ type MissingSecretsError struct{ Names []string }
 type Supervisor struct {
 	st      *store.Store
 	apps    *Service
-	tc      Toolchains
+	bun     *Bun
 	secrets SecretExpander
 	tokens  *Tokens
 	gate    Gate
@@ -253,7 +253,6 @@ const (
 	ReasonHealthTimeout Reason = "health_timeout"
 	ReasonSecretMissing Reason = "secret_missing"
 	ReasonSecretsLocked Reason = "secrets_locked"
-	ReasonNoUV          Reason = "no_uv"
 	ReasonNoBun         Reason = "no_bun"
 	ReasonInstallFailed Reason = "install_failed"
 	ReasonShadow        Reason = "shadow"
@@ -292,13 +291,13 @@ var (
 )
 
 // NewSupervisor makes the supervisor. Its gate refuses each start until WithGate sets another one: a person approves a service before its first start.
-func NewSupervisor(st *store.Store, apps *Service, tc Toolchains, sec SecretExpander, tokens *Tokens, opts SupervisorOptions) *Supervisor {
+func NewSupervisor(st *store.Store, apps *Service, bun *Bun, sec SecretExpander, tokens *Tokens, opts SupervisorOptions) *Supervisor {
 	opts = opts.withDefaults()
 	if tokens == nil {
 		tokens = NewTokens()
 	}
 	return &Supervisor{
-		st: st, apps: apps, tc: tc, secrets: sec, tokens: tokens, gate: closedGate{}, opts: opts,
+		st: st, apps: apps, bun: bun, secrets: sec, tokens: tokens, gate: closedGate{}, opts: opts,
 		procs: map[string]*proc{}, held: map[string]bool{}, urlSet: make(chan struct{}),
 		client: &http.Client{Timeout: min(opts.StartWait, healthLimit)},
 		log:    slog.Default().With("source", "apps"),
@@ -669,9 +668,7 @@ func (s *Supervisor) Env(ctx context.Context, a App, o EnvOpts) ([]string, map[s
 	if !o.Tool {
 		env = append(protocol.BaseEnv(os.Environ()), "PATH="+os.Getenv("PATH"))
 	}
-	if tc, err := s.tc.For(a.Manifest); err == nil {
-		env = tc.Env(env)
-	}
+	env = s.bun.Env(env)
 	for _, k := range slices.Sorted(maps.Keys(vals)) {
 		env = append(env, k+"="+vals[k])
 	}
@@ -685,9 +682,6 @@ func (s *Supervisor) Env(ctx context.Context, a App, o EnvOpts) ([]string, map[s
 func (s *Supervisor) Probe(ctx context.Context, dir string, a App, seed string, while func(ctx context.Context, addr, db string) error) ([]byte, error) { //nolint:gocyclo // the steps of one probe in their order
 	if a.Manifest.Service == nil {
 		return nil, ErrNoService
-	}
-	if _, err := s.tc.For(a.Manifest); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrAppCrashed, err)
 	}
 	data, err := os.MkdirTemp("", "trebi-app-check-")
 	if err != nil {
@@ -1132,6 +1126,15 @@ func (s *Supervisor) startOnce(ctx context.Context, p *proc, l *loop) (*runner, 
 	return r, exit{policy: a.Manifest.Service.Restart, onDemand: a.Manifest.Service.Start == StartOnDemand}, true
 }
 
+// folders gives the data folder and the temporary folder of a process.
+func (o EnvOpts) folders(artifactID string) (data, tmp string) {
+	if o.DataDir != "" {
+		// A probe gets its data folder from the check. Its temporary folder sits in it, so the removal of the folder removes both.
+		return o.DataDir, filepath.Join(o.DataDir, "tmp")
+	}
+	return home.AppDataDir(artifactID), home.AppTmpDir(artifactID)
+}
+
 // startRule is the first start rule that stops the start of a, or nil when each rule passes.
 func (s *Supervisor) startRule(ctx context.Context, a App) *startRule {
 	switch {
@@ -1148,11 +1151,7 @@ func (s *Supervisor) startRule(ctx context.Context, a App) *startRule {
 	if msg := installProblem(a); msg != "" {
 		return &startRule{StateCrashed, ReasonInstallFailed, msg}
 	}
-	tc, err := s.tc.For(a.Manifest)
-	if err == nil {
-		err = tc.Ready(ctx, false) // a start downloads nothing
-	}
-	if err != nil {
+	if err := s.bun.Ready(ctx, false); err != nil { // a start downloads nothing
 		return &startRule{StateCrashed, reasonOfStart(err), err.Error()}
 	}
 	return nil
@@ -1179,11 +1178,7 @@ func (s *Supervisor) startRunner(ctx context.Context, a App, dir string, env []s
 			r.out.count = s.apps.applog.countService(a.ArtifactID)
 		}
 	}
-	tc, err := s.tc.For(a.Manifest)
-	if err != nil {
-		return nil, err
-	}
-	c, err := tc.Command(dir, env, tc.ServeArgs(dir, a)...)
+	c, err := s.bun.Command(dir, env, s.bun.ServeArgs(dir, a)...)
 	if err != nil {
 		return nil, err
 	}
@@ -1579,18 +1574,17 @@ func (s *Supervisor) expandSecrets(ctx context.Context, a App, u secrets.Use) (m
 	return exp.Used, nil
 }
 
-// appValues is what Trebi sets for the service of a, apart from the base env, uv, and the secrets. data is its data folder and tmp its temporary folder. With o.Check, no secret has a value, and Trebi gives no address and no token.
+// appValues is what Trebi sets for the service of a, apart from the base env, the variables of Bun, and the secrets. data is its data folder and tmp its temporary folder. With o.Check, no secret has a value, and Trebi gives no address and no token.
 func (s *Supervisor) appValues(ctx context.Context, a App, o EnvOpts, data, tmp string) map[string]string {
 	s.mu.Lock()
 	localURL, addrs := s.localURL, s.addrs
 	s.mu.Unlock()
 	vals := map[string]string{
-		"PYTHONUNBUFFERED": "1",
-		"TMPDIR":           tmp,
-		"TREBI_APP_BASE":   appBase(a.Name),
-		"TREBI_APP_DATA":   data,
-		"TREBI_APP_DB":     filepath.Join(data, a.Manifest.Data.Database),
-		"TREBI_APP_URL":    "", // empty when the app is not on the private network, or when nothing gives the address
+		"TMPDIR":         tmp,
+		"TREBI_APP_BASE": appBase(a.Name),
+		"TREBI_APP_DATA": data,
+		"TREBI_APP_DB":   filepath.Join(data, a.Manifest.Data.Database),
+		"TREBI_APP_URL":  "", // empty when the app is not on the private network, or when nothing gives the address
 	}
 	if a.ArtifactID != "" {
 		vals["TREBI_APP_ID"] = a.ArtifactID
@@ -1698,11 +1692,8 @@ func reasonOfSecrets(err error) Reason {
 	}
 }
 
-// reasonOfStart is the reason of a failed start of the process: the runtime is not on this machine.
+// reasonOfStart is the reason of a failed start of the process: Bun is not on this machine.
 func reasonOfStart(err error) Reason {
-	if errors.Is(err, artifacts.ErrNoUV) {
-		return ReasonNoUV
-	}
 	if errors.Is(err, artifacts.ErrNoBun) {
 		return ReasonNoBun
 	}

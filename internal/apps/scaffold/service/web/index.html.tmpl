@@ -116,66 +116,6 @@
 
     <ul id="items" aria-live="polite"></ul>
   </main>
-{{if eq .Runtime "bun"}}
   <script type="module" src="app.js"></script>
-{{else}}
-  <script>
-    const add = document.querySelector("#add");
-    const title = document.querySelector("#title");
-    const items = document.querySelector("#items");
-    const error = document.querySelector("#error");
-
-    function row(item) {
-      const li = document.createElement("li");
-      const name = document.createElement("span");
-      name.textContent = item.title;
-      const time = document.createElement("time");
-      time.dateTime = item.created_at;
-      time.textContent = item.created_at.slice(0, 10);
-      li.append(name, time);
-      return li;
-    }
-
-    function empty() {
-      const li = document.createElement("li");
-      li.id = "empty";
-      li.textContent = "No items yet.";
-      return li;
-    }
-
-    async function load() {
-      const response = await fetch("api/items");
-      if (!response.ok) {
-        throw new Error("The app did not list the items (HTTP " + response.status + ").");
-      }
-      const found = await response.json();
-      items.replaceChildren(...(found.length > 0 ? found.map(row) : [empty()]));
-    }
-
-    add.addEventListener("submit", async (event) => {
-      event.preventDefault();
-      error.textContent = "";
-      const button = add.querySelector("button");
-      button.disabled = true;
-      try {
-        const response = await fetch("api/items", {
-          method: "POST",
-          headers: {"Content-Type": "application/json"},
-          body: JSON.stringify({name: title.value})
-        });
-        if (!response.ok) {
-          throw new Error("The app did not add the item (HTTP " + response.status + ").");
-        }
-        title.value = "";
-        await load();
-      } catch (err) {
-        error.textContent = err.message;
-      } finally {
-        button.disabled = false;
-      }
-    });
-
-    load().catch((err) => (error.textContent = err.message));
-  </script>
-{{end}}</body>
+</body>
 </html>

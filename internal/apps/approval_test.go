@@ -833,16 +833,6 @@ func artifactOf(a App) artifacts.Artifact {
 	return artifacts.Artifact{ID: a.ArtifactID, Workspace: a.Workspace, OwnerKind: artifacts.OwnerAssistant, Title: a.Manifest.Title, LatestVersion: a.Version}
 }
 
-// newApprovalRig makes the rig. jobs names the owners of the runs; nil makes each run a run of the assistant.
-func newApprovalRig(t *testing.T, withUV bool, jobs fakeJobs) *approvalRig {
-	t.Helper()
-	s := newAppServicesJobs(t, withUV, Options{}, jobs)
-	r := &approvalRig{appServices: s, inbox: &fakeInbox{}, book: &recordingBook{Service: s.art}, sup: &fakeRefresher{}}
-	r.approvals = NewApprovals(s.st, r.book, r.inbox, s.apps).WithRefresher(r.sup)
-	s.apps.WithApprovals(r.approvals)
-	return r
-}
-
 // chatAgents is the agents of the apps that name an agent for their chat. harness is the AI program of each one.
 type chatAgents struct {
 	fakeJobs
@@ -985,4 +975,14 @@ func TestNeedsDestructive(t *testing.T) {
 	if err := r.approvals.CanStart(ctx, a); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// newApprovalRig makes the rig. jobs names the owners of the runs; nil makes each run a run of the assistant.
+func newApprovalRig(t *testing.T, withBun bool, jobs fakeJobs) *approvalRig {
+	t.Helper()
+	s := newAppServicesJobs(t, withBun, Options{}, jobs)
+	r := &approvalRig{appServices: s, inbox: &fakeInbox{}, book: &recordingBook{Service: s.art}, sup: &fakeRefresher{}}
+	r.approvals = NewApprovals(s.st, r.book, r.inbox, s.apps).WithRefresher(r.sup)
+	s.apps.WithApprovals(r.approvals)
+	return r
 }

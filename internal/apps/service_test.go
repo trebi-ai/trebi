@@ -42,10 +42,10 @@ func TestSaveAppInstalls(t *testing.T) {
 	if fi, err := os.Stat(home.AppDataDir(v.ArtifactID)); err != nil || fi.Mode().Perm() != 0o700 {
 		t.Fatalf("data folder: %v %v", err, fi)
 	}
-	calls := s.uv.calls(t)
+	calls := s.bun.calls(t)
 	staging := realPath(t, home.AppStagingRoot())
 	if len(calls) != 2 || !strings.HasPrefix(calls[0].dir, staging+string(os.PathSeparator)) || calls[1].dir != realPath(t, final) {
-		t.Fatalf("two sync calls, the first in a staging folder and the second in v1: %+v", calls)
+		t.Fatalf("two installs, the first in a staging folder and the second in v1: %+v", calls)
 	}
 	if got := folderNames(t, home.AppStagingRoot()); len(got) != 0 {
 		t.Fatalf("staging folders stay: %v", got)
@@ -53,7 +53,7 @@ func TestSaveAppInstalls(t *testing.T) {
 	if got := folderNames(t, home.AppDir(v.ArtifactID)); !slices.Equal(got, []string{"data", "v1"}) {
 		t.Fatalf("the app folder holds %v, want [data v1]", got)
 	}
-	if got := fileOf(t, filepath.Join(final, "src", "designs", "__init__.py")); got != designsFiles()["src/designs/__init__.py"] {
+	if got := fileOf(t, filepath.Join(final, "src", "cli.ts")); got != designsFiles()["src/cli.ts"] {
 		t.Fatalf("a file in a sub-folder changed: %q", got)
 	}
 }
@@ -79,15 +79,15 @@ func TestStageRefusesBadViews(t *testing.T) {
 	}
 }
 
-func TestSaveAppSyncFails(t *testing.T) {
-	t.Setenv("FAKE_UV_EXIT", "1")
+func TestSaveAppInstallFails(t *testing.T) {
 	s := newAppServices(t, true, Options{})
+	s.bun.fail()
 	ctx := context.Background()
 	v, err := saveApp(s, "ws1", "run-1", "designs", designsFiles())
 	var inv *artifacts.InvalidError
 	if !errors.As(err, &inv) || len(inv.Fields) != 1 || inv.Fields[0].Field != "install" ||
-		!strings.HasPrefix(inv.Fields[0].Message, "uv install failed:\n") || !strings.Contains(inv.Fields[0].Message, "failed on purpose") {
-		t.Fatalf("a failed sync: %v %+v", err, v)
+		!strings.HasPrefix(inv.Fields[0].Message, "bun install failed:\n") || !strings.Contains(inv.Fields[0].Message, "failed on purpose") {
+		t.Fatalf("a failed install: %v %+v", err, v)
 	}
 	if list, _, err := s.art.List(ctx, artifacts.ListFilter{Workspace: "ws1"}); err != nil || len(list) != 0 {
 		t.Fatalf("a version stayed: %v %v", list, err)
@@ -99,8 +99,8 @@ func TestSaveAppSyncFails(t *testing.T) {
 		t.Fatalf("a staging folder stays: %v", got)
 	}
 
-	// With uv well again, the same save passes.
-	s.uv.exit("0")
+	// With Bun well again, the same save passes.
+	s.bun.heal()
 	if v, err = saveApp(s, "ws1", "run-1", "designs", designsFiles()); err != nil || v.N != 1 {
 		t.Fatalf("the save after the failure: %v %+v", err, v)
 	}
@@ -143,18 +143,18 @@ func TestSaveAppNameTaken(t *testing.T) {
 func TestSaveAppNameTakenInTransaction(t *testing.T) {
 	s := newAppServices(t, true, Options{})
 	ctx := context.Background()
-	s.uv.hold()
+	s.bun.hold()
 	done := make(chan error, 1)
 	go func() { // ends when the save returns; the test reads done
 		_, err := saveApp(s, "ws1", "run-1", "designs", designsFiles())
 		done <- err
 	}()
-	waittest.Until(t, "the staging sync of the first save", func() bool { return len(s.uv.calls(t)) == 1 })
+	waittest.Until(t, "the staging install of the first save", func() bool { return len(s.bun.calls(t)) == 1 })
 	second, err := saveApp(s, "ws2", "run-2", "designs", designsFiles())
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.uv.release()
+	s.bun.release()
 	if err := <-done; !errors.Is(err, artifacts.ErrAppNameTaken) {
 		t.Fatalf("the save that lands second: %v", err)
 	}
@@ -176,19 +176,19 @@ func TestSaveAppStaleWhenHeadMoves(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The second save stops in its staging sync. The third lands in that time.
-	s.uv.hold()
+	// The second save stops in its staging install. The third lands in that time.
+	s.bun.hold()
 	done := make(chan error, 1)
 	go func() { // ends when the save returns; the test reads done
 		_, err := saveApp(s, "ws1", "run-1", "designs", designsFiles())
 		done <- err
 	}()
-	waittest.Until(t, "the staging sync of the second save", func() bool { return len(s.uv.calls(t)) == 3 })
-	staged := s.uv.calls(t)[2].dir
+	waittest.Until(t, "the staging install of the second save", func() bool { return len(s.bun.calls(t)) == 3 })
+	staged := s.bun.calls(t)[2].dir
 	if _, err = saveApp(s, "ws1", "run-1", "designs", withFile(designsFiles(), "web/index.html", "<p>third</p>")); err != nil {
 		t.Fatal(err)
 	}
-	s.uv.release()
+	s.bun.release()
 	var stale *artifacts.StaleError
 	if err := <-done; !errors.As(err, &stale) || stale.Latest != 1 {
 		t.Fatalf("the save whose head moved: %v", err)
@@ -228,7 +228,7 @@ func TestStageCheckRefuses(t *testing.T) {
 	if !errors.As(err, &chk) {
 		t.Fatalf("a save whose lint step fails: %v", err)
 	}
-	if failed, ok := chk.Report.Failed(); !ok || failed.Step != StepLint || failed.Output != "fake uv: lint failed on purpose" {
+	if failed, ok := chk.Report.Failed(); !ok || failed.Step != StepLint || failed.Output != "fake bun: lint failed on purpose" {
 		t.Fatalf("the failed step: %+v", failed)
 	}
 	if list, _, err := s.art.List(ctx, artifacts.ListFilter{Workspace: "ws1"}); err != nil || len(list) != 0 {
@@ -248,10 +248,8 @@ func TestStageCheckRefuses(t *testing.T) {
 		t.Fatalf("%d new bus events; a refused save writes none", after-before)
 	}
 	// The check stops at lint. The save ends before its install.
-	want := [][]string{{"sync", "--frozen", "--python", "3.12"}, {"lock", "--check"}, {"sync", "--frozen"},
-		{"run", "--frozen", "ruff", "format", "--check"}, {"run", "--frozen", "ruff", "check", "--extend-select", "T20"}}
-	if got := argv(s.uv.calls(t)); !sameArgv(got, want) {
-		t.Fatalf("the calls of uv are %v, want %v", got, want)
+	if got, want := verbs(s.bun.calls(t)), "install install fmt lint"; got != want {
+		t.Fatalf("the calls of Bun are %s, want %s", got, want)
 	}
 	for _, want := range []string{"msg=app.checked", "artifact_id=", "workspace=ws1", "name=designs", "passed=false", "step=lint"} {
 		if !strings.Contains(logs.String(), want) {
@@ -279,10 +277,10 @@ func TestStageCheckRefuses(t *testing.T) {
 	}
 }
 
-// TestStageCheckReusesForPageEdit proves that a patch save of only page
-// files reuses the passed check, and that a patch of a Python file runs the
-// full check again. It also proves that runStage gives the sums of the files.
-func TestStageCheckReusesForPageEdit(t *testing.T) {
+// TestStageCheckReuse proves that a save with no changed file reuses the
+// passed check, and that a patch of a page file runs the full check again. It
+// also proves that runStage gives the sums of the files.
+func TestStageCheckReuse(t *testing.T) {
 	s := newAppServices(t, true, Options{})
 	s.withChecker()
 	var logs bytes.Buffer
@@ -293,22 +291,20 @@ func TestStageCheckReusesForPageEdit(t *testing.T) {
 		t.Fatal(err)
 	}
 	origin := artifacts.Origin{Kind: artifacts.OriginRun, RunID: "run-1", OwnerKind: artifacts.OwnerAssistant}
-	if v, err = s.art.Put(ctx, artifacts.PutOpts{Workspace: "ws1", ArtifactID: v.ArtifactID,
-		Files: fileInputs(map[string]string{"web/index.html": "<p>About</p>"}), Origin: origin}); err != nil || v.Rev != 2 {
-		t.Fatalf("a page patch: %v %+v", err, v)
-	}
-	if got := s.uvCalls(t, "run", "--frozen", "pytest", "-q"); got != 1 {
-		t.Fatalf("%d pytest calls after a page patch, want 1: the passed check was not reused", got)
+	for _, tc := range []struct {
+		page   string
+		checks int
+	}{{checkFiles()["web/index.html"], 1}, {"<p>About</p>", 2}} {
+		if v, err = s.art.Put(ctx, artifacts.PutOpts{Workspace: "ws1", ArtifactID: v.ArtifactID,
+			Files: fileInputs(map[string]string{"web/index.html": tc.page}), Origin: origin}); err != nil {
+			t.Fatalf("a patch with the page %q: %v", tc.page, err)
+		}
+		if got := len(s.bun.calls(t, "test")); got != tc.checks {
+			t.Fatalf("%d full checks after a patch with the page %q, want %d", got, tc.page, tc.checks)
+		}
 	}
 	if !strings.Contains(logs.String(), "reused=true") {
 		t.Errorf("the log has no reused=true: %s", logs.String())
-	}
-	if v, err = s.art.Put(ctx, artifacts.PutOpts{Workspace: "ws1", ArtifactID: v.ArtifactID,
-		Files: fileInputs(map[string]string{"src/designs/cli.py": "def main():\n    pass\n"}), Origin: origin}); err != nil || v.Rev != 3 {
-		t.Fatalf("a code patch: %v %+v", err, v)
-	}
-	if got := s.uvCalls(t, "run", "--frozen", "pytest", "-q"); got != 2 {
-		t.Fatalf("%d pytest calls after a code patch, want 2: a code change runs the full check", got)
 	}
 }
 
@@ -322,8 +318,8 @@ func TestStageCheckEditPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := artifacts.EditOpts{Workspace: "ws1", ArtifactID: v.ArtifactID, Base: 1, Path: "src/designs/__init__.py",
-		Edits:  []artifacts.TextEdit{{Old: `"""Designs."""`, New: `"""The designs tool."""`}},
+	e := artifacts.EditOpts{Workspace: "ws1", ArtifactID: v.ArtifactID, Base: 1, Path: "src/cli.ts",
+		Edits:  []artifacts.TextEdit{{Old: "export {};", New: "export default {};"}},
 		Origin: artifacts.Origin{Kind: artifacts.OriginRun, RunID: "run-1", OwnerKind: artifacts.OwnerAssistant}}
 	if v, err = s.art.Edit(ctx, e); err != nil || v.N != 1 || v.Rev != 2 {
 		t.Fatalf("an edit that passes the check: %v %+v", err, v)
@@ -337,14 +333,14 @@ func TestStageCheckEditPath(t *testing.T) {
 	if failed, ok := chk.Report.Failed(); !ok || failed.Step != StepLint {
 		t.Fatalf("the failed step: %+v", failed)
 	}
-	if got := s.uvCalls(t, "lock", "--check"); got != 3 {
+	if got := len(s.bun.calls(t, "fmt")); got != 3 {
 		t.Fatalf("%d checks ran, want 3: the first save and each edit", got)
 	}
 	app, err := s.apps.Get(ctx, v.ArtifactID)
 	if err != nil || app.Rev != 2 || app.InstalledRev != 2 {
 		t.Fatalf("the app: %+v %v", app, err)
 	}
-	if got := fileOf(t, filepath.Join(home.AppVersionDir(v.ArtifactID, 1), "src", "designs", "__init__.py")); got != `"""The designs tool."""`+"\n" {
+	if got := fileOf(t, filepath.Join(home.AppVersionDir(v.ArtifactID, 1), "src", "cli.ts")); got != "export default {};\n" {
 		t.Fatalf("v1 holds %q, want the file of the edit that passed", got)
 	}
 	if got := fileOf(t, filepath.Join(home.AppVersionDir(v.ArtifactID, 1), "tests", "FAKE_FAIL")); got != "none\n" {
@@ -464,9 +460,9 @@ func TestReconcileInstallsMissing(t *testing.T) {
 	if got := filesUnder(t, v1); !slices.Equal(got, wantDesigns()) {
 		t.Fatalf("v1 holds %v after the reconcile, want %v", got, wantDesigns())
 	}
-	calls := s.uv.calls(t)
+	calls := s.bun.calls(t)
 	if len(calls) != 3 || calls[2].dir != realPath(t, v1) {
-		t.Fatalf("the reconcile runs one sync in v1: %d calls %+v", len(calls), calls)
+		t.Fatalf("the reconcile runs one install in v1: %d calls %+v", len(calls), calls)
 	}
 	for _, gone := range []string{home.AppStagingDir("left"), filepath.Join(home.AppTrashDir(v.ArtifactID), "old"), home.AppDir("art_orphan")} {
 		if _, err := os.Stat(gone); !errors.Is(err, fs.ErrNotExist) {
@@ -480,11 +476,11 @@ func TestReconcileInstallsMissing(t *testing.T) {
 	if err := s.apps.Reconcile(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if calls := s.uv.calls(t); len(calls) != 3 {
-		t.Fatalf("a second reconcile runs uv: %d calls", len(calls))
+	if calls := s.bun.calls(t); len(calls) != 3 {
+		t.Fatalf("a second reconcile runs Bun: %d calls", len(calls))
 	}
 	// An install that fails at boot goes on the row.
-	s.uv.exit("1")
+	s.bun.fail()
 	if err := os.RemoveAll(v1); err != nil {
 		t.Fatal(err)
 	}
@@ -492,14 +488,14 @@ func TestReconcileInstallsMissing(t *testing.T) {
 		t.Fatal(err)
 	}
 	app, err := s.apps.Get(ctx, v.ArtifactID)
-	if err != nil || !strings.HasPrefix(app.InstallError, "uv install failed:") || app.InstalledVersion != 1 {
+	if err != nil || !strings.HasPrefix(app.InstallError, "bun install failed:") || app.InstalledVersion != 1 {
 		t.Fatalf("a failed install at boot: %+v %v", app, err)
 	}
 	if _, err := os.Stat(v1); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("a failed install left its folder: %v", err)
 	}
 	// The next boot tries again.
-	s.uv.exit("0")
+	s.bun.heal()
 	if err := s.apps.Reconcile(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -528,7 +524,7 @@ func TestServiceAdoptInstalls(t *testing.T) {
 	}
 	// The rows as a move brings them: no install, and a stop of a person. The folders of the source machine are not here.
 	for _, q := range []string{
-		`UPDATE apps SET installed_version = 0, installed_rev = 0, install_error = 'uv sync failed' WHERE workspace_id = 'ws1'`,
+		`UPDATE apps SET installed_version = 0, installed_rev = 0, install_error = 'bun install failed' WHERE workspace_id = 'ws1'`,
 		`UPDATE apps SET stopped = 1 WHERE artifact_id = '` + designs.ArtifactID + `'`,
 	} {
 		if _, err := s.st.DB().Exec(q); err != nil {
@@ -540,7 +536,7 @@ func TestServiceAdoptInstalls(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	calls := len(s.uv.calls(t))
+	calls := len(s.bun.calls(t))
 	if err := s.apps.Adopt(ctx, "ws1"); err != nil {
 		t.Fatal(err)
 	}
@@ -562,15 +558,15 @@ func TestServiceAdoptInstalls(t *testing.T) {
 	if _, err := os.Stat(home.AppVersionDir(notes.ArtifactID, 1)); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("a page app got an install folder: %v", err)
 	}
-	if got := s.uv.calls(t); len(got) != calls+1 || got[calls].dir != realPath(t, home.AppVersionDir(designs.ArtifactID, 1)) {
-		t.Fatalf("the adopt runs one sync, in v1 of the app with code: %d calls %+v", len(got), got)
+	if got := s.bun.calls(t); len(got) != calls+1 || got[calls].dir != realPath(t, home.AppVersionDir(designs.ArtifactID, 1)) {
+		t.Fatalf("the adopt runs one install, in v1 of the app with code: %d calls %+v", len(got), got)
 	}
 	// A second adopt finds nothing to do, and an app of another workspace stays as it was.
 	if err := s.apps.Adopt(ctx, "ws1"); err != nil {
 		t.Fatal(err)
 	}
-	if got := s.uv.calls(t); len(got) != calls+1 {
-		t.Fatalf("a second adopt runs uv: %d calls", len(got))
+	if got := s.bun.calls(t); len(got) != calls+1 {
+		t.Fatalf("a second adopt runs Bun: %d calls", len(got))
 	}
 	if app, err := s.apps.Get(ctx, other.ArtifactID); err != nil || app.InstalledVersion != 1 || app.InstalledRev != 1 {
 		t.Fatalf("the app of another workspace: %+v %v", app, err)
@@ -622,12 +618,12 @@ func TestSetStopped(t *testing.T) {
 // designsFiles is the Designs bundle of the brief.
 func designsFiles() map[string]string {
 	return map[string]string{
-		"trebi.json":              designsManifest,
-		"web/index.html":          "<!doctype html><title>Designs</title><h1>Designs</h1>",
-		"pyproject.toml":          "[project]\nname = \"designs\"\nversion = \"0.1.0\"\nrequires-python = \">=3.12,<3.13\"\ndependencies = []\n\n[project.scripts]\ndesigns = \"designs.cli:main\"\n",
-		"uv.lock":                 "version = 1\nrequire-python = \">=3.12\"\n",
-		"src/designs/__init__.py": `"""Designs."""` + "\n",
-		"skill/SKILL.md":          "---\nname: designs\ndescription: Make, check and build a furniture design.\n---\n\nUse the designs tool.\n",
+		"trebi.json":     designsManifest,
+		"web/index.html": "<!doctype html><title>Designs</title><h1>Designs</h1>",
+		"package.json":   "{}\n",
+		"bun.lock":       `{"packages":{}}`,
+		"src/cli.ts":     "export {};\n",
+		"skill/SKILL.md": "---\nname: designs\ndescription: Make, check and build a furniture design.\n---\n\nUse the designs tool.\n",
 	}
 }
 
@@ -639,55 +635,14 @@ func pageFiles() map[string]string {
 // appServices is an artifacts service with the app hooks, on one store.
 type appServices struct {
 	st   *store.Store
-	uv   *fakeUV // nil when no uv is on the machine
+	bun  *fakeBun
 	apps *Service
 	art  *artifacts.Service
 }
 
-// newAppServices makes the services in a Trebi home of this test. With uv,
-// the fake uv answers each install. Without it, no uv is on the machine.
-func newAppServices(t *testing.T, withUV bool, opts Options) *appServices {
-	t.Helper()
-	return newAppServicesJobs(t, withUV, opts, nil)
-}
-
-// newAppServicesJobs is newAppServices with the jobs of the artifact service: the owner of a run names its agent.
-func newAppServicesJobs(t *testing.T, withUV bool, opts Options, jobs artifacts.Jobs) *appServices {
-	t.Helper()
-	home.SetBase(t.TempDir())
-	t.Cleanup(func() { home.SetBase("") })
-	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "trebi.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	f, search := (*fakeUV)(nil), ""
-	if withUV {
-		f = newFakeUV(t)
-		search = f.dir
-	}
-	svc := New(st, Toolchains{UV: NewUV(search, home.UVCacheDir(), home.UVPythonDir())}, nil, opts)
-	art := artifacts.NewService(st, artifacts.NewBlobs(t.TempDir(), 1<<20), nil, jobs,
-		artifacts.Config{MaxBytes: 1 << 20, KeepVersions: 3}).WithApps(svc)
-	svc.files = art
-	return &appServices{st: st, uv: f, apps: svc, art: art}
-}
-
-// withChecker gives the app service a checker on its fake uv. The checker has no prober, so its health step is skip.
+// withChecker gives the app service a checker on its fake Bun. The checker has no prober, so its health step is skip.
 func (s *appServices) withChecker() {
-	s.apps.WithChecker(NewChecker(Toolchains{UV: NewUV(s.uv.dir, home.UVCacheDir(), home.UVPythonDir())}, nil, CheckOptions{}))
-}
-
-// uvCalls counts the calls of the fake uv whose arguments are args.
-func (s *appServices) uvCalls(t *testing.T, args ...string) int {
-	t.Helper()
-	n := 0
-	for _, c := range s.uv.calls(t) {
-		if slices.Equal(c.args, args) {
-			n++
-		}
-	}
-	return n
+	s.apps.WithChecker(NewChecker(s.bun.bun(), nil, CheckOptions{}))
 }
 
 // saveApp saves files as the app name of a workspace, as the run runID.
@@ -777,33 +732,6 @@ func wantDesigns() []string {
 	return out
 }
 
-// TestStageBunInstall proves that a save of a Bun app installs in the staging folder and again in v<n>, and that a failed install refuses the save.
-func TestStageBunInstall(t *testing.T) {
-	s := newAppServices(t, false, Options{})
-	f := newFakeBun(t)
-	s.apps.tc.Bun = NewBun(f, home.BunDir())
-	v, err := saveApp(s, "ws1", "run-1", shopName, shopBunFiles(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	calls := f.calls(t, "install")
-	if len(calls) != 2 || !strings.Contains(calls[0].dir, filepath.Base(home.AppStagingDir(""))) || !strings.HasSuffix(calls[1].dir, home.AppVersionDir(v.ArtifactID, 1)) {
-		t.Fatalf("the installs: %+v", calls)
-	}
-	for _, c := range calls {
-		if !strings.HasPrefix(c.args, "install ") || !strings.HasSuffix(c.args, " --frozen-lockfile") {
-			t.Fatalf("the install: %q", c.args)
-		}
-	}
-
-	f.fail(t)
-	_, err = saveApp(s, "ws1", "run-2", "other", shopBunFiles(t))
-	var inv *artifacts.InvalidError
-	if !errors.As(err, &inv) || inv.Fields[0].Field != installField || !strings.HasPrefix(inv.Fields[0].Message, "bun install failed:\n") {
-		t.Fatalf("a failed install: %v", err)
-	}
-}
-
 func TestServiceSetDesign(t *testing.T) {
 	s := newAppServices(t, false, Options{})
 	ctx := context.Background()
@@ -887,4 +815,32 @@ func TestServiceDesignSurvivesSave(t *testing.T) {
 	if err != nil || len(list) != 1 || list[0].Design.Source.Icon != "default" || list[0].Design.Source.Color != "default" {
 		t.Fatalf("a stored row with an unknown icon: %+v, err %v", list, err)
 	}
+}
+
+// newAppServices makes the services in a Trebi home of this test. With bun,
+// the fake Bun answers each install. Without it, no Bun is on the machine.
+func newAppServices(t *testing.T, withBun bool, opts Options) *appServices {
+	t.Helper()
+	return newAppServicesJobs(t, withBun, opts, nil)
+}
+
+// newAppServicesJobs is newAppServices with the jobs of the artifact service: the owner of a run names its agent.
+func newAppServicesJobs(t *testing.T, withBun bool, opts Options, jobs artifacts.Jobs) *appServices {
+	t.Helper()
+	home.SetBase(t.TempDir())
+	t.Cleanup(func() { home.SetBase("") })
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "trebi.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	f := newFakeBun(t)
+	if !withBun {
+		f.err = errors.New("no copy")
+	}
+	svc := New(st, f.bun(), nil, opts)
+	art := artifacts.NewService(st, artifacts.NewBlobs(t.TempDir(), 1<<20), nil, jobs,
+		artifacts.Config{MaxBytes: 1 << 20, KeepVersions: 3}).WithApps(svc)
+	svc.files = art
+	return &appServices{st: st, bun: f, apps: svc, art: art}
 }

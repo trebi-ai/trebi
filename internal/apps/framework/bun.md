@@ -1,6 +1,6 @@
-# Bun apps
+# Apps with code
 
-Read this file for an app with the runtime `bun`. The rules of `SKILL.md` apply too.
+Read this file for an app with a tool or a service. Its code is TypeScript on Bun. The rules of `SKILL.md` apply too.
 
 ## Layout
 
@@ -14,7 +14,7 @@ A version must be at least 3 days old. `trebi app upgrade <dir>` picks an older 
 
 ## What a save refuses
 
-A save refuses `trustedDependencies`; a `check`, `fmt`, or `lint` script; a dependency from a link, a path, or a tag; a package of `bun.lock` with no checksum or with the address of another registry; `bunfig.toml`, `.npmrc`, and `.env` files; a second `package.json` or `bun.lock` in a folder; and the dependency files of another runtime or package manager. It also refuses a version that is less than 3 days old, native code, and a file that holds a key.
+A save refuses `trustedDependencies`; a `check`, `fmt`, or `lint` script; a dependency from a link, a path, or a tag; a package of `bun.lock` with no checksum or with the address of another registry; `bunfig.toml`, `.npmrc`, and `.env` files; a second `package.json` or `bun.lock` in a folder; and the dependency files of Python or of another package manager. It also refuses a version that is less than 3 days old, native code, and a file that holds a key.
 
 ## Libraries
 

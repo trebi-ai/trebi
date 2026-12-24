@@ -30,13 +30,13 @@ import (
 	"github.com/trebi-ai/trebi/internal/waittest"
 )
 
-// helperFlag is the first argument after `--` when the fake uv starts the helper service.
+// helperFlag is the first argument after `--` when the fake Bun starts the helper service.
 const helperFlag = "--trebi-test-service"
 
-// TestHelperService is not a test. It is the service of an app in the tests of the supervisor: the fake uv starts the test binary in place of the program of the app. It skips when the helper flag is not in argv.
+// TestHelperService is not a test. It is the service of an app in the tests of the supervisor: the fake Bun starts the test binary in place of the program of the app. It skips when the helper flag is not in argv.
 func TestHelperService(t *testing.T) {
 	if args := flag.Args(); len(args) == 0 || args[0] != helperFlag {
-		t.Skip("only the fake uv starts the helper service")
+		t.Skip("only the fake Bun starts the helper service")
 	}
 	os.Exit(helperService())
 }
@@ -60,8 +60,8 @@ const (
 const shopManifest = `{"schema":"trebi-app/1","kind":"app","title":"Shop",
   "description":"A shopping list with its own API","entry":"web/index.html",
   "icon":"web/icon.svg",
-  "runtime":{"uv":{"python":"3.12"}},
-  "service":{"script":"shop","routes":["/api/"]},
+  "runtime":{"bun":{}},
+  "service":{"script":"src/server.ts","routes":["/api/"]},
   "data":{"database":"app.db"},"access":"local","skill":"skill/","secrets":["SHOP_KEY"]}`
 
 const (
@@ -118,7 +118,7 @@ func (f *fakeSecrets) Expand(_ context.Context, env map[string]string, u secrets
 	return out, nil
 }
 
-// supRig is an app service with its supervisor, on one store. The fake uv starts the helper service for each `uv run`.
+// supRig is an app service with its supervisor, on one store. The fake Bun starts the helper service for each `run`.
 type supRig struct {
 	*appServices
 	sup    *Supervisor
@@ -197,7 +197,7 @@ func (r *supRig) restart(t *testing.T, id string) {
 // crashRestart starts the service with one request, makes it crash after its first health answer, and waits until its restart is ready with no request in flight.
 func (r *supRig) crashRestart(t *testing.T, id string) {
 	t.Helper()
-	r.uv.mode(modeCrashOnce)
+	r.bun.mode(modeCrashOnce)
 	_, release := r.acquire(t, id)
 	release()
 	waittest.Until(t, "the service is ready after its crash", func() bool {
@@ -206,10 +206,10 @@ func (r *supRig) crashRestart(t *testing.T, id string) {
 	})
 }
 
-// runCalls lists the calls of the fake uv that start a service.
-func (r *supRig) runCalls(t *testing.T) []uvCall {
+// runCalls lists the calls of the fake Bun that start a service.
+func (r *supRig) runCalls(t *testing.T) []bunCall {
 	t.Helper()
-	return slices.DeleteFunc(slices.Clone(r.uv.calls(t)), func(c uvCall) bool { return c.args[0] != "run" })
+	return r.bun.calls(t, "run")
 }
 
 // runDirs lists the folders of the calls that start a service, with their symbolic links resolved.
@@ -332,10 +332,15 @@ func TestSupervisorStartAlways(t *testing.T) {
 	if got, want := strings.Join(toStrings(states[max(0, len(states)-2):]), ","), "starting,ready"; got != want {
 		t.Fatalf("the states on the bus end with %s, want %s (all: %v)", got, want, states)
 	}
-	// The service runs `uv run --frozen <script>` in the install folder of its version.
+	// The service runs with the flags of ServeArgs in the install folder of its version.
+	a, err := r.apps.Get(r.ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := home.AppVersionDir(id, 1)
 	calls := r.runCalls(t)
-	if len(calls) != 1 || !slices.Equal(calls[0].args, []string{"run", "--frozen", "shop"}) || calls[0].dir != realPath(t, home.AppVersionDir(id, 1)) {
-		t.Fatalf("the calls that start the service: %+v", calls)
+	if want := strings.Join(r.bun.bun().ServeArgs(dir, a), " "); len(calls) != 1 || calls[0].args != want || calls[0].dir != realPath(t, dir) {
+		t.Fatalf("the calls that start the service: %+v, want %s", calls, want)
 	}
 }
 
@@ -351,9 +356,8 @@ func TestSupervisorEnv(t *testing.T) {
 		"PORT": strconv.Itoa(st.Port), "TREBI_APP_ID": id, "TREBI_APP_BASE": appBase(shopName),
 		"TREBI_APP_DATA": home.AppDataDir(id), "TREBI_APP_DB": filepath.Join(home.AppDataDir(id), "app.db"),
 		"TREBI_URL": rigURL, "TREBI_APP_URL": "", shopKey: "shop-secret-value",
-		"PYTHONUNBUFFERED": "1", "TMPDIR": home.AppTmpDir(id), "PATH": os.Getenv("PATH"), "HOME": os.Getenv("HOME"),
-		"UV_CACHE_DIR": home.UVCacheDir(), "UV_PYTHON_INSTALL_DIR": home.UVPythonDir(),
-		"UV_PYTHON_PREFERENCE": "only-managed", "UV_NO_CONFIG": "1", "UV_NO_PROGRESS": "1",
+		"TMPDIR": home.AppTmpDir(id), "PATH": os.Getenv("PATH"), "HOME": os.Getenv("HOME"),
+		"BUN_INSTALL_CACHE_DIR": filepath.Join(r.apps.bun.dir, "cache"),
 	}
 	for k, w := range want {
 		if env[k] != w {
@@ -410,7 +414,7 @@ func TestSupervisorSecretMissing(t *testing.T) {
 
 func TestSupervisorHealthTimeout(t *testing.T) {
 	r := newSupRig(t, testSupOptions(), true)
-	r.uv.mode(modeSlow)
+	r.bun.mode(modeSlow)
 	id := r.saveShop(t, func(m map[string]any) { always(m); restartWith(string(RestartNever))(m) }).ArtifactID
 	st := r.waitState(t, id, StateCrashed)
 	if st.Reason != ReasonHealthTimeout || st.NextStartAt != nil {
@@ -446,7 +450,7 @@ func TestSupervisorRestartPolicy(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newSupRig(t, testSupOptions(), true)
-			r.uv.mode(tc.mode)
+			r.bun.mode(tc.mode)
 			id := r.saveShop(t, func(m map[string]any) { always(m); restartWith(tc.restart)(m) }).ArtifactID
 			switch tc.restart {
 			case string(RestartNever):
@@ -696,7 +700,7 @@ func TestSupervisorPersonStop(t *testing.T) {
 	}
 
 	// A new supervisor on the same store does not start the app: the stop stays.
-	late := NewSupervisor(r.st, r.apps, r.apps.tc, r.sec, NewTokens(), testSupOptions()).WithGate(allowGate{})
+	late := NewSupervisor(r.st, r.apps, r.apps.bun, r.sec, NewTokens(), testSupOptions()).WithGate(allowGate{})
 	r.apps.WithSupervisor(late)
 	t.Cleanup(func() {
 		r.cancel() // ends the StartAll of the late supervisor below
@@ -736,7 +740,7 @@ func TestSupervisorPersonStop(t *testing.T) {
 
 func TestSupervisorIgnoresTerm(t *testing.T) {
 	r := newSupRig(t, testSupOptions(), true)
-	r.uv.mode(modeIgnoreTerm)
+	r.bun.mode(modeIgnoreTerm)
 	id := r.saveShop(t, always).ArtifactID
 	pid := r.waitReady(t, id, 1).PID
 	began := time.Now()
@@ -848,7 +852,7 @@ func TestSupervisorHold(t *testing.T) {
 	pid := r.waitReady(t, id, 1).PID
 	shopDir := realPath(t, home.AppVersionDir(id, 1))
 	shopRuns := func() int {
-		runs := slices.DeleteFunc(slices.Clone(r.uv.calls(t)), func(c uvCall) bool { return c.args[0] != "run" || c.dir != shopDir })
+		runs := slices.DeleteFunc(r.runCalls(t), func(c bunCall) bool { return c.dir != shopDir })
 		return len(runs)
 	}
 
@@ -979,10 +983,9 @@ func TestSupervisorEnvTool(t *testing.T) {
 		"TREBI_APP_ID": "art_1", "TREBI_APP_BASE": appBase(shopName),
 		"TREBI_APP_DATA": home.AppDataDir("art_1"), "TREBI_APP_DB": filepath.Join(home.AppDataDir("art_1"), "app.db"),
 		"TREBI_URL": rigURL, "TREBI_APP_URL": "", "TREBI_APP_TOKEN": "tat_test", shopKey: "shop-secret-value",
-		"PYTHONUNBUFFERED": "1", "TMPDIR": home.AppTmpDir("art_1"),
-		"UV_CACHE_DIR": home.UVCacheDir(), "UV_PYTHON_INSTALL_DIR": home.UVPythonDir(),
-		"UV_PYTHON_PREFERENCE": "only-managed", "UV_NO_CONFIG": "1", "UV_NO_PROGRESS": "1",
+		"TMPDIR": home.AppTmpDir("art_1"),
 	}
+	maps.Copy(want, envMap(r.bun.bun().Env(nil)))
 	if got := envMap(env); !maps.Equal(got, want) {
 		t.Fatalf("the env of a tool: %v, want %v", got, want)
 	}
@@ -1011,8 +1014,8 @@ func TestSupervisorServe(t *testing.T) {
 	}
 	a := App{Name: shopName, Manifest: m} // a new app has no artifact id
 	dir := t.TempDir()
-	// A supervisor with only the uv runtime can probe: no store, no secret, and no token.
-	sup := NewSupervisor(nil, nil, r.apps.tc, nil, nil, testSupOptions())
+	// A supervisor with only Bun can probe: no store, no secret, and no token.
+	sup := NewSupervisor(nil, nil, r.apps.bun, nil, nil, testSupOptions())
 	// fn runs while the service answers, with its database.
 	served := ""
 	out, err := sup.Probe(r.ctx, dir, a, "", func(_ context.Context, addr, db string) error {
@@ -1049,7 +1052,7 @@ func TestSupervisorServe(t *testing.T) {
 	}
 
 	// A service that crashes gives ErrAppCrashed, and the error holds its output.
-	r.uv.mode(modeCrash)
+	r.bun.mode(modeCrash)
 	out, err = sup.Probe(r.ctx, dir, a, "", nil)
 	if !errors.Is(err, ErrAppCrashed) || !strings.Contains(err.Error(), "crashes on purpose") || !strings.Contains(string(out), "status 2") {
 		t.Fatalf("the probe of a crash: %v\n%s", err, out)
@@ -1078,14 +1081,14 @@ func TestSupervisorAcquireWaitsForRestart(t *testing.T) {
 			opts := testSupOptions()
 			opts.Backoff = procgroup.Backoff{Base: waittest.D(600 * time.Millisecond), Cap: waittest.D(2 * time.Second)}
 			r := newSupRig(t, opts, true)
-			r.uv.mode(modeCrashOnce)
+			r.bun.mode(modeCrashOnce)
 			id := r.saveShop(t, nil).ArtifactID
 			r.waitState(t, id, StateSleeping)
 			_, release := r.acquire(t, id) // the service crashes after its first health answer
 			release()
 			first := r.sup.Status(id)
 			if tc.mode != "" {
-				r.uv.mode(tc.mode) // the fake uv gives the mode to the helper at each start
+				r.bun.mode(tc.mode) // the fake Bun gives the mode to the helper at each start
 			}
 			crashed := r.waitState(t, id, StateCrashed)
 			if crashed.NextStartAt == nil {
@@ -1118,7 +1121,7 @@ func TestSupervisorAcquireWaitsForRestart(t *testing.T) {
 
 func TestSupervisorStopWhileStarting(t *testing.T) {
 	r := newSupRig(t, testSupOptions(), true)
-	r.uv.mode(modeSlow)
+	r.bun.mode(modeSlow)
 	id := r.saveShop(t, always).ArtifactID
 	r.waitState(t, id, StateStarting)
 	// The process runs and gives no health answer. A stop ends the start.
@@ -1255,27 +1258,10 @@ func shopFiles() map[string]string {
 		"api.json":       emptyAPI,
 		"web/index.html": "<!doctype html><title>Shop</title><h1>Shop</h1>",
 		"web/icon.svg":   "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 64 64\"></svg>\n",
-		"pyproject.toml": "[project]\nname = \"shop\"\nversion = \"0.1.0\"\nrequires-python = \">=3.12\"\ndependencies = []\n\n[project.scripts]\nshop = \"shop.service:main\"\n",
-		"uv.lock":        "version = 1\nrequire-python = \">=3.12\"\n",
+		"package.json":   "{}\n",
+		"bun.lock":       `{"packages":{}}`,
+		"src/server.ts":  "export {};\n",
 		"skill/SKILL.md": "---\nname: shop\ndescription: Keep a shopping list.\n---\n\nUse the shop tool.\n",
-	}
-}
-
-// TestSupervisorStartsBun proves that a Bun service starts with the flags of ServeArgs and the cache of Trebi.
-func TestSupervisorStartsBun(t *testing.T) {
-	r, f, id := newBunRig(t)
-	_, release := r.acquire(t, id)
-	defer release()
-	r.waitReady(t, id, 1)
-	a, err := r.apps.Get(r.ctx, id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := home.AppVersionDir(id, 1)
-	want := r.sup.tc.Bun.ServeArgs(dir, a)
-	calls := f.calls(t, "run")
-	if len(calls) != 1 || calls[0].args != strings.Join(want, " ") || calls[0].cacheDir != filepath.Join(home.BunDir(), "cache") {
-		t.Fatalf("the start of the service: %+v, want %q", calls, want)
 	}
 }
 
@@ -1283,9 +1269,9 @@ func TestSupervisorStartsBun(t *testing.T) {
 func newSupRig(t *testing.T, opts SupervisorOptions, start bool) *supRig {
 	t.Helper()
 	s := newAppServices(t, true, Options{})
-	s.uv.serve(t)
+	s.bun.serve(t)
 	r := &supRig{appServices: s, sec: &fakeSecrets{values: map[string]secrets.Secret{shopKey: "shop-secret-value"}}, tokens: NewTokens()}
-	r.sup = NewSupervisor(s.st, s.apps, s.apps.tc, r.sec, r.tokens, opts).WithGate(allowGate{})
+	r.sup = NewSupervisor(s.st, s.apps, s.apps.bun, r.sec, r.tokens, opts).WithGate(allowGate{})
 	s.apps.WithSupervisor(r.sup)
 	r.ctx, r.cancel = context.WithCancel(context.Background())
 	t.Cleanup(func() {
@@ -1437,7 +1423,7 @@ func TestSupervisorOpenPort(t *testing.T) {
 			opts.listeners = tc.lister
 			r := newSupRig(t, opts, false)
 			id := r.saveShop(t, func(m map[string]any) { always(m); restartWith(string(RestartAlways))(m) }).ArtifactID
-			r.uv.mode(tc.mode)
+			r.bun.mode(tc.mode)
 			r.start()
 			if tc.lister != nil {
 				r.waitReady(t, id, 1)
@@ -1455,7 +1441,7 @@ func TestSupervisorOpenPort(t *testing.T) {
 			if n := len(r.runCalls(t)); n != 1 {
 				t.Fatalf("the service started %d times", n)
 			}
-			pids := r.uv.begun(t)
+			pids := r.bun.begun(t)
 			waitGroupGone(t, pids[len(pids)-1]) // the last call is the service
 		})
 	}
@@ -1479,7 +1465,7 @@ func TestSupervisorOpenPortStarts(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newSupRig(t, portSupOptions(), true)
 			id := r.saveShop(t, nil).ArtifactID
-			r.uv.mode(modePortLocal)
+			r.bun.mode(modePortLocal)
 			ctx, cancel := context.WithTimeout(r.ctx, waittest.D(15*time.Second))
 			defer cancel()
 			if _, _, err := r.sup.Acquire(ctx, id); err == nil {
@@ -1489,7 +1475,7 @@ func TestSupervisorOpenPortStarts(t *testing.T) {
 			if _, _, err := r.sup.Acquire(ctx, id); !errors.Is(err, ErrAppStopped) {
 				t.Fatalf("a request after an open port: %v, want ErrAppStopped", err)
 			}
-			r.uv.mode("")
+			r.bun.mode("")
 			tc.again(t, r, id)
 			r.waitReady(t, id, 1) // a save of the same run changes the version 1
 		})
@@ -1501,31 +1487,4 @@ func portSupOptions() SupervisorOptions {
 	o := testSupOptions()
 	o.listeners = nil
 	return o
-}
-
-// shopBunFiles is the shop app with its service on Bun.
-func shopBunFiles(t *testing.T) map[string]string {
-	t.Helper()
-	files := withoutFile(withoutFile(shopFiles(), "pyproject.toml"), "uv.lock")
-	files["trebi.json"] = withManifest(t, shopManifest, func(m map[string]any) {
-		m["runtime"] = map[string]any{"bun": map[string]any{}}
-		m["service"].(map[string]any)["script"] = "src/server.ts"
-	})
-	files["package.json"], files["bun.lock"], files["src/server.ts"] = "{}\n", `{"packages":{}}`, "export {};\n"
-	return files
-}
-
-// newBunRig is a rig whose supervisor and app service run the fake Bun, with the shop app on Bun saved.
-func newBunRig(t *testing.T) (*supRig, *fakeBun, string) {
-	t.Helper()
-	r := newSupRig(t, testSupOptions(), true)
-	f := newFakeBun(t)
-	f.serve(t)
-	b := NewBun(f, home.BunDir())
-	r.apps.tc.Bun, r.sup.tc.Bun = b, b
-	v, err := saveApp(r.appServices, "ws1", "run-1", shopName, shopBunFiles(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return r, f, v.ArtifactID
 }

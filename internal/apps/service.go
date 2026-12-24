@@ -76,7 +76,7 @@ type VersionFiles interface {
 // implementer of artifacts.AppHooks.
 type Service struct {
 	st        *store.Store
-	tc        Toolchains
+	bun       *Bun
 	files     VersionFiles
 	sup       *Supervisor    // nil: no service starts, and no tool runs
 	checker   *Checker       // nil: a save has no check
@@ -124,7 +124,6 @@ const (
 	keepInstalls       = 2
 	keepRenders        = 20
 	installField       = "install"
-	venvFolder         = ".venv"
 )
 
 // appSelect reads each column of an app.
@@ -135,11 +134,11 @@ var _ artifacts.AppHooks = (*Service)(nil)
 
 // New makes the app service. It has no supervisor, no checker, and no
 // approvals.
-func New(st *store.Store, tc Toolchains, files VersionFiles, opts Options) *Service {
+func New(st *store.Store, bun *Bun, files VersionFiles, opts Options) *Service {
 	if opts.SyncTimeout <= 0 {
 		opts.SyncTimeout = defaultSyncTimeout
 	}
-	s := &Service{st: st, tc: tc, files: files, opts: opts, launches: launchBook{byID: map[string]launchRec{}},
+	s := &Service{st: st, bun: bun, files: files, opts: opts, launches: launchBook{byID: map[string]launchRec{}},
 		log: slog.Default().With("source", "apps"), viewers: NewViewers(nil, nil)}
 	s.applog = NewAppLog(s, s)
 	return s
@@ -295,7 +294,7 @@ func designEvent(a App, revision int64) store.BusEvent {
 // staging folder too, and only its screenshots stay. With no render step, it
 // gets no folder and no check.
 // Errors: *artifacts.InvalidError, *CheckError, artifacts.ErrAppNameTaken,
-// artifacts.ErrNoUV, artifacts.ErrNoBun.
+// artifacts.ErrNoBun.
 func (s *Service) Stage(ctx context.Context, b artifacts.AppBundle) (artifacts.AppStage, error) {
 	m, errs := ParseManifest(b.Manifest)
 	if len(errs) > 0 {
@@ -338,16 +337,16 @@ func (s *Service) Stage(ctx context.Context, b artifacts.AppBundle) (artifacts.A
 	}
 	var out []byte
 	if err == nil && m.HasCode() {
-		out, err = s.install(ctx, dir, m)
+		out, err = s.install(ctx, dir)
 	}
 	if err != nil {
 		_ = os.RemoveAll(dir) // the stage failed; nothing keeps the folder
 		var inv *core.InvalidError
 		switch {
-		case errors.As(err, &inv), errors.Is(err, artifacts.ErrNoUV), errors.Is(err, artifacts.ErrNoBun):
+		case errors.As(err, &inv), errors.Is(err, artifacts.ErrNoBun):
 			return artifacts.AppStage{}, err
 		}
-		return artifacts.AppStage{}, invalidInstall(s.failure(string(m.RuntimeKind()), out, err))
+		return artifacts.AppStage{}, invalidInstall(s.failure(out, err))
 	}
 	renderDir := ""
 	if renders {
@@ -799,19 +798,15 @@ func (s *Service) designSettings(ctx context.Context, q querier, ids ...string) 
 	return out, rows.Err()
 }
 
-// install runs one install of the code of m in dir under the limit of
+// install runs one install of the app in dir under the limit of
 // Options.SyncTimeout.
-func (s *Service) install(ctx context.Context, dir string, m Manifest) ([]byte, error) {
+func (s *Service) install(ctx context.Context, dir string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, s.opts.SyncTimeout)
 	defer cancel()
-	tc, err := s.tc.For(m)
-	if err != nil {
+	if err := s.bun.Ready(ctx, true); err != nil {
 		return nil, err
 	}
-	if err := tc.Ready(ctx, true); err != nil {
-		return nil, err
-	}
-	return tc.Install(ctx, dir, m)
+	return s.bun.Install(ctx, dir)
 }
 
 func (s *Service) renderDir(ctx context.Context, id string, n int) (string, error) {
@@ -822,14 +817,14 @@ func (s *Service) renderDir(ctx context.Context, id string, n int) (string, erro
 	return home.AppRenderDir(id, cmp.Or(n, a.Version)), nil
 }
 
-// failure is the text of a failed install of the runtime name: its output,
-// or the reason when it wrote nothing.
-func (s *Service) failure(name string, out []byte, err error) string {
+// failure is the text of a failed install: its output, or the reason when it
+// wrote nothing.
+func (s *Service) failure(out []byte, err error) string {
 	reason := cmp.Or(strings.TrimSpace(string(out)), err.Error())
 	if errors.Is(err, context.DeadlineExceeded) {
 		reason += "\nThe install did not end in " + s.opts.SyncTimeout.String() + "."
 	}
-	return name + " install failed:\n" + reason
+	return "bun install failed:\n" + reason
 }
 
 // check runs the checker of a save on the staged bundle in dir and logs
@@ -905,8 +900,7 @@ func (s *Service) keepRender(ctx context.Context, staged, id string, n int) {
 }
 
 // place moves the staging folder of st to v<n> and installs it there again.
-// A venv holds absolute paths, so it does not move. The result is the text
-// of a failed install, or "".
+// The result is the text of a failed install, or "".
 func (s *Service) place(ctx context.Context, st artifacts.AppStage, id string, n int) string {
 	if err := makeRoom(id, n); err != nil {
 		return err.Error()
@@ -918,16 +912,9 @@ func (s *Service) place(ctx context.Context, st artifacts.AppStage, id string, n
 	if err := os.Rename(st.Dir, final); err != nil {
 		return err.Error()
 	}
-	var m Manifest
-	if err := json.Unmarshal(st.Manifest, &m); err != nil {
-		return err.Error()
-	}
-	if m.RuntimeKind() == RuntimeUV {
-		_ = os.RemoveAll(filepath.Join(final, venvFolder)) // the staging venv names the staging folder
-	}
-	out, err := s.install(ctx, final, m)
+	out, err := s.install(ctx, final)
 	if err != nil {
-		return s.failure(string(m.RuntimeKind()), out, err)
+		return s.failure(out, err)
 	}
 	keepFolders(id, keepInstalls)
 	_ = os.RemoveAll(home.AppTrashDir(id))
@@ -982,11 +969,11 @@ func (s *Service) reinstall(ctx context.Context, a *App) string {
 	var out []byte
 	err := s.unpackVersion(ctx, *a, n)
 	if err == nil {
-		out, err = s.install(ctx, dir, a.Manifest)
+		out, err = s.install(ctx, dir)
 	}
 	if err != nil {
 		_ = os.RemoveAll(dir)
-		return s.failure(string(a.Manifest.RuntimeKind()), out, err)
+		return s.failure(out, err)
 	}
 	return ""
 }

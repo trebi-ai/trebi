@@ -13,7 +13,6 @@ import (
 	core "github.com/trebi-ai/trebi-artifacts"
 
 	"github.com/trebi-ai/trebi/internal/artifacts"
-	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/tools"
 	"github.com/trebi-ai/trebi/internal/waittest"
 )
@@ -147,6 +146,7 @@ func TestAppChatWriteAsks(t *testing.T) {
 func garageFiles(t *testing.T, level ChatTools, paths string) map[string]string {
 	t.Helper()
 	files := shopFiles()
+	files["src/cli.ts"] = "export {};\n"
 	files["api.json"] = `{"openapi":"3.1.0","paths":{` + paths + `}}`
 	files["trebi.json"] = withManifest(t, shopManifest, func(m map[string]any) {
 		delete(m, "secrets")
@@ -154,7 +154,7 @@ func garageFiles(t *testing.T, level ChatTools, paths string) map[string]string 
 			"car":     map[string]any{"fields": map[string]any{"name": map[string]any{"type": "text"}}},
 			"service": map[string]any{"fields": map[string]any{"cost": map[string]any{"type": "number"}}},
 		}
-		m["tools"] = []any{map[string]any{"name": "report", "script": "shop", "description": "Make a report", "effect": "read"}}
+		m["tools"] = []any{map[string]any{"name": "report", "script": "src/cli.ts", "description": "Make a report", "effect": "read"}}
 		m["capabilities"] = map[string]any{"chat": map[string]any{"tools": level, "network": true,
 			"options": []any{map[string]any{"harness": "claude"}}}}
 	})
@@ -165,7 +165,7 @@ func newGarageRig(t *testing.T, level ChatTools) *garageRig {
 	t.Helper()
 	r := &garageRig{chatRig: newChatRig(t, map[string]any{}, ChatOptions{})}
 	r.withRecords(t)
-	r.apps.tc.UV = NewUV(newFakeUV(t).dir, home.UVCacheDir(), home.UVPythonDir()) // the service needs uv to install
+	r.apps.bun = newFakeBun(t).bun() // the service needs Bun to install
 	r.save(t, level, garageDue)
 	r.thread = r.open(t, "")
 	r.convID = r.conversationOf(t, chatOwner, r.thread).ID

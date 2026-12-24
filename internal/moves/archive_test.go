@@ -186,7 +186,7 @@ func TestMoveCarriesApps(t *testing.T) {
 		`INSERT INTO artifacts (id, workspace_id, owner_kind, name, title, kind, latest_version, created_at, updated_at) VALUES ('art_a', 'w1', 'assistant', 'notes', 'Notes', 'app', 2, 't', 't')`,
 		`INSERT INTO artifacts (id, workspace_id, owner_kind, name, title, kind, latest_version, created_at, updated_at) VALUES ('art_b', 'w2', 'assistant', 'other', 'Other', 'app', 1, 't', 't')`,
 		`INSERT INTO apps (artifact_id, workspace_id, name, version, rev, installed_version, installed_rev, install_error, stopped, manifest_json, created_at, updated_at)
-		 VALUES ('art_a', 'w1', 'notes', 2, 5, 2, 4, 'uv sync failed', 1, '{}', 't', 't')`,
+		 VALUES ('art_a', 'w1', 'notes', 2, 5, 2, 4, 'bun install failed', 1, '{}', 't', 't')`,
 		`INSERT INTO apps (artifact_id, workspace_id, name, version, rev, installed_version, installed_rev, install_error, stopped, manifest_json, created_at, updated_at)
 		 VALUES ('art_b', 'w2', 'other', 1, 1, 1, 1, '', 0, '{}', 't', 't')`,
 		`INSERT INTO app_activity (id, artifact_id, kind, actor, text, at) VALUES ('act_a', 'art_a', 'opened', 'owner', 'Opened the app', 't')`,

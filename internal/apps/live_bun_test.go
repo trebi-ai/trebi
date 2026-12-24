@@ -37,8 +37,8 @@ func (b realBun) Exact(context.Context, atb.Exact, bool) (string, error) { retur
 
 // TestLiveBunScaffoldPassesCheck proves that a new Bun app passes the check as it is, with and without a service, and that its tool runs. Set TREBI_TEST_BUN to the Bun of BunVersion.
 func TestLiveBunScaffoldPassesCheck(t *testing.T) {
-	tc := Toolchains{Bun: liveBun(t)}
-	c := NewChecker(tc, NewSupervisor(nil, nil, tc, nil, nil, SupervisorOptions{}), CheckOptions{})
+	bun := liveBun(t)
+	c := NewChecker(bun, NewSupervisor(nil, nil, bun, nil, nil, SupervisorOptions{}), CheckOptions{})
 	// Long texts and marks: no template can leave a file that the format step changes.
 	long := `The "Chair" <shop> & more, with a *long* description that goes on and on past the width of one line, _twice_ as long as that.`
 	for _, service := range []bool{false, true} {
@@ -49,7 +49,7 @@ func TestLiveBunScaffoldPassesCheck(t *testing.T) {
 				level = ScaffoldService
 			}
 			o := ScaffoldOpts{Name: "designs", Title: `The "Designs" & <more>`, Description: long, Level: level}
-			if _, err := NewScaffold(tc).Write(t.Context(), dir, o); err != nil {
+			if _, err := NewScaffold(bun).Write(t.Context(), dir, o); err != nil {
 				t.Fatalf("the scaffold with the real Bun: %v", err)
 			}
 			m := mustManifest(t, fileOf(t, filepath.Join(dir, "trebi.json")))
@@ -85,7 +85,7 @@ func TestLiveBunScaffoldPassesCheck(t *testing.T) {
 			env := append(protocol.BaseEnv(os.Environ()), "TREBI_APP_DATA="+data, "TREBI_APP_DB="+filepath.Join(data, "app.db"))
 			var out []byte
 			for _, args := range [][]string{{"add", "Chair"}, {"list", "--json"}} {
-				cmd, err := tc.Bun.Command(dir, env, append(tc.Bun.ToolArgs(dir, App{Manifest: m}, m.Tools[0]), args...)...)
+				cmd, err := bun.Command(dir, env, append(bun.ToolArgs(dir, m.Tools[0]), args...)...)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -100,7 +100,7 @@ func TestLiveBunScaffoldPassesCheck(t *testing.T) {
 	}
 }
 
-// recordsBun and recordsPython add each case of the conformance fixtures with the records module, and print the results.
+// recordsBun adds each case of the conformance fixtures with the records module, and prints the results.
 const recordsBun = `import { readFileSync } from "node:fs";
 import process from "node:process";
 import { openRecords } from %q;
@@ -115,25 +115,11 @@ const out = JSON.parse(readFileSync(process.argv[3], "utf8")).map((c) => {
 process.stdout.write(JSON.stringify(out));
 `
 
-const recordsPython = `import json, sys
-from pathlib import Path
-from trebi_app import RecordsError, open_records
-
-records = open_records(sys.argv[1])
-out = []
-for c in json.loads(Path(sys.argv[2]).read_text(encoding="utf-8")):
-    try:
-        out.append({"item": records.add(c["type"], {c["field"]: c["in"]})})
-    except RecordsError as e:
-        out.append({"code": e.code, "message": e.details["fields"][0]["message"]})
-print(json.dumps(out))
-`
-
-// TestLiveRuntimeRecordsConformance proves that the records modules of both runtimes take and refuse the values that the daemon does, in a database that the daemon prepared. Set TREBI_TEST_BUN and TREBI_TEST_UV.
+// TestLiveRuntimeRecordsConformance proves that the records module takes and refuses the values that the daemon does, in a database that the daemon prepared. Set TREBI_TEST_BUN.
 func TestLiveRuntimeRecordsConformance(t *testing.T) {
-	bun, uv := os.Getenv("TREBI_TEST_BUN"), os.Getenv("TREBI_TEST_UV")
-	if bun == "" || uv == "" {
-		t.Skip("TREBI_TEST_BUN or TREBI_TEST_UV is not set")
+	bun := os.Getenv("TREBI_TEST_BUN")
+	if bun == "" {
+		t.Skip("TREBI_TEST_BUN is not set")
 	}
 	type testCase struct {
 		Type  string          `json:"type"`
@@ -168,7 +154,7 @@ func TestLiveRuntimeRecordsConformance(t *testing.T) {
 			cases = append(cases, testCase{typ, "f", c.Name, c.In})
 		}
 	}
-	// Each currency, so that the modules keep the decimals of the daemon.
+	// Each currency, so that the module keeps the decimals of the daemon.
 	var money []string
 	currencies := func() {
 		if len(money) > 0 {
@@ -198,14 +184,13 @@ func TestLiveRuntimeRecordsConformance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pkg, err := filepath.Abs("runtime")
+	module, err := filepath.Abs("runtime/bun/records.ts")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for name, body := range map[string]string{
 		"cases.json": string(input),
-		"add.ts":     fmt.Sprintf(recordsBun, filepath.Join(pkg, "bun", "records.ts")),
-		"add.py":     recordsPython,
+		"add.ts":     fmt.Sprintf(recordsBun, module),
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
 			t.Fatal(err)
@@ -214,55 +199,49 @@ func TestLiveRuntimeRecordsConformance(t *testing.T) {
 	pool := records.NewPool()
 	defer pool.CloseAll()
 	store := records.NewStore(pool)
-	for name, argv := range map[string][]string{
-		"bun": {bun, "run", "--no-install", "add.ts"},
-		"uv":  {uv, "run", "--no-project", "--python", "3.12", "add.py"},
-	} {
-		target := records.Target{Path: filepath.Join(dir, name+".db"), Spec: spec}
-		if err := records.Prepare(t.Context(), target.Path, spec); err != nil {
-			t.Fatal(err)
+	target := records.Target{Path: filepath.Join(dir, "app.db"), Spec: spec}
+	if err := records.Prepare(t.Context(), target.Path, spec); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Add(t.Context(), target, "car", core.RecordWrite{ID: "rec_01jfx3a"}); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), bun, "run", "--no-install", "add.ts", target.Path, "cases.json")
+	cmd.Dir, cmd.Stderr = dir, os.Stderr
+	cmd.Env = protocol.BaseEnv(os.Environ())
+	raw, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []struct {
+		Item          *core.RecordItem
+		Code, Message string
+	}
+	if err := json.Unmarshal(raw, &out); err != nil || len(out) != len(cases) {
+		t.Fatalf("%v\n%s", err, raw)
+	}
+	for i, c := range cases {
+		typ, _ := spec.Type(c.Type)
+		field, _ := typ.Field(c.Field)
+		want, err := field.Store(c.In)
+		var bad *records.FieldValueError
+		if errors.As(err, &bad) {
+			if out[i].Code != core.CodeInvalid || out[i].Message != bad.Message {
+				t.Errorf("%s %s: %s %q, want invalid %q", c.Type, c.Name+" "+c.Field, out[i].Code, out[i].Message, bad.Message)
+			}
+			continue
 		}
-		if _, err := store.Add(t.Context(), target, "car", core.RecordWrite{ID: "rec_01jfx3a"}); err != nil {
-			t.Fatal(err)
+		if out[i].Item == nil {
+			t.Errorf("%s %s: %s %q", c.Type, c.Name, out[i].Code, out[i].Message)
+			continue
 		}
-		cmd := exec.CommandContext(t.Context(), argv[0], append(argv[1:], target.Path, "cases.json")...)
-		cmd.Dir, cmd.Stderr = dir, os.Stderr
-		cmd.Env = append(protocol.BaseEnv(os.Environ()), "PYTHONPATH="+filepath.Join(pkg, "python", "src"), "PYTHONDONTWRITEBYTECODE=1",
-			"UV_CACHE_DIR="+home.UVCacheDir(), "UV_PYTHON_INSTALL_DIR="+home.UVPythonDir())
-		raw, err := cmd.Output()
+		got, err := store.Get(t.Context(), target, c.Type, out[i].Item.ID)
 		if err != nil {
-			t.Fatalf("%s: %v", name, err)
+			t.Fatalf("%s %s: %v", c.Type, c.Name, err)
 		}
-		var out []struct {
-			Item          *core.RecordItem
-			Code, Message string
-		}
-		if err := json.Unmarshal(raw, &out); err != nil || len(out) != len(cases) {
-			t.Fatalf("%s: %v\n%s", name, err, raw)
-		}
-		for i, c := range cases {
-			typ, _ := spec.Type(c.Type)
-			field, _ := typ.Field(c.Field)
-			want, err := field.Store(c.In)
-			var bad *records.FieldValueError
-			if errors.As(err, &bad) {
-				if out[i].Code != core.CodeInvalid || out[i].Message != bad.Message {
-					t.Errorf("%s %s %s: %s %q, want invalid %q", name, c.Type, c.Name+" "+c.Field, out[i].Code, out[i].Message, bad.Message)
-				}
-				continue
-			}
-			if out[i].Item == nil {
-				t.Errorf("%s %s %s: %s %q", name, c.Type, c.Name, out[i].Code, out[i].Message)
-				continue
-			}
-			got, err := store.Get(t.Context(), target, c.Type, out[i].Item.ID)
-			if err != nil {
-				t.Fatalf("%s %s %s: %v", name, c.Type, c.Name, err)
-			}
-			for who, raw := range map[string]json.RawMessage{"the daemon reads": got.Fields[c.Field], "the module reads": out[i].Item.Fields[c.Field]} {
-				if !jsonEqual(raw, field.Wire(want)) {
-					t.Errorf("%s %s %s: %s %s, want %s", name, c.Type, c.Name, who, raw, field.Wire(want))
-				}
+		for who, raw := range map[string]json.RawMessage{"the daemon reads": got.Fields[c.Field], "the module reads": out[i].Item.Fields[c.Field]} {
+			if !jsonEqual(raw, field.Wire(want)) {
+				t.Errorf("%s %s: %s %s, want %s", c.Type, c.Name, who, raw, field.Wire(want))
 			}
 		}
 	}
@@ -321,7 +300,7 @@ mark();
 	env := append(protocol.BaseEnv(os.Environ()), "BUN_OPTIONS=--preload="+filepath.Join(caller, "preload.ts"))
 	run := func(script string) (string, error) {
 		t.Helper()
-		c, err := b.Command(caller, env, b.ToolArgs(dir, App{}, Tool{Script: script})...)
+		c, err := b.Command(caller, env, b.ToolArgs(dir, Tool{Script: script})...)
 		if err != nil {
 			t.Fatal(err)
 		}

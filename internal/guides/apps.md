@@ -12,17 +12,16 @@ An app has one of four levels. A `page` app is a page only. A `records` app is a
 
 ## Make an app
 
-Read the skill `trebi-apps` before you build. It has the rules of an app: the choice of the runtime, the folder layout, one database, one class that owns the data, typed code, tests, and how to check and save. Each run of a job or of an agent gets the skill. The assistant gets it when a person selects it in the settings of the assistant. It can also read it with `trebi skill show trebi-apps`. A person can archive the skill, but nobody can change it: it changes only with a release of Trebi.
+Read the skill `trebi-apps` before you build. It has the rules of an app: the folder layout, one database, one class that owns the data, typed code, tests, and how to check and save. Each run of a job or of an agent gets the skill. The assistant gets it when a person selects it in the settings of the assistant. It can also read it with `trebi skill show trebi-apps`. A person can archive the skill, but nobody can change it: it changes only with a release of Trebi.
 
 ```bash
 trebi app new designs
 trebi app new imports --level code
-trebi app new report --level code --runtime uv
 trebi app new shop --service --title "Shop" --description "A shopping list"
 trebi app new designs --dir ./apps/designs --json
 ```
 
-`trebi app new <name>` is **local only** and needs no daemon. It writes a small complete app into a folder. `--level` says what the app has. `records` is the default: `trebi.json` with one record type and two views of it (a list and a form), and the skill of the app. It has no code and no page file: Trebi makes the page from the views. `code` adds a tool that an agent runs, and tests. `service`, or `--service`, also adds a service with an API. The runtime of an app with code is Bun (TypeScript). Use `--runtime uv` only for a Python app that needs the Python data or ML libraries. The runtime makes the lock file. Trebi downloads its Bun one time, at the first use. uv must be on the machine for a Python app. The app passes `trebi app check` as it is. The folder is `./<name>`, or `--dir`, and it must be empty. With no `--title`, the title comes from the name: `my-shop` gives "My shop".
+`trebi app new <name>` is **local only** and needs no daemon. It writes a small complete app into a folder. `--level` says what the app has. `records` is the default: `trebi.json` with one record type and two views of it (a list and a form), and the skill of the app. It has no code and no page file: Trebi makes the page from the views. `code` adds a tool that an agent runs, and tests. `service`, or `--service`, also adds a service with an API. The code is TypeScript on Bun, and Bun makes the lock file. Trebi downloads its Bun one time, at the first use. The app passes `trebi app check` as it is. The folder is `./<name>`, or `--dir`, and it must be empty. With no `--title`, the title comes from the name: `my-shop` gives "My shop".
 
 The agent writes the look of the app in `design` of `trebi.json` and tells the person what it picked. `--color`, `--icon`, and `--short-name` set the look of a new app.
 
@@ -123,7 +122,7 @@ Change the `records` block and save the folder. A new type or a new field applie
 
 ## Check an app before its save
 
-A save of an app runs the check of the app: the rules of the bundle, then the steps of the runtime, then the health of the service, then the render step. An app with no tool and no service runs the rules of the bundle and the render step only. The steps of Bun are `lock`, `packages` (no version less than 3 days old, except one that `runtime.bun.recent` of `trebi.json` names, and no native code), `format`, `lint`, `types`, `tests`, and `page` (`web/app.js` must be the build of `web/src/main.ts`). The steps of uv are `lock`, `sync`, `format`, `lint`, `types`, and `tests`. A failed step refuses the save. A save also refuses a file that holds a text with the form of a known key, and a native file. The code of a Bun app uses only `node:` modules, web APIs, the Trebi package, and declared packages. The check refuses the `Bun` global. The save runs the check, so a separate check without `--fix` before the save doubles the time. For a Python app, a save that changes only page files in `web/` (no Python file) uses the last passed check of the same code on this machine. It checks only the bundle rules. `trebi app check` checks a folder with no save. With `--fix`, it first formats the code, fixes the lint faults that it can, and builds the page of a Bun app:
+A save of an app runs the check of the app: the rules of the bundle, then the steps of the code, then the health of the service, then the render step. An app with no tool and no service runs the rules of the bundle and the render step only. The steps of the code are `lock`, `packages` (no version less than 3 days old, except one that `runtime.bun.recent` of `trebi.json` names, and no native code), `format`, `lint`, `types`, `tests`, and `page` (`web/app.js` must be the build of `web/src/main.ts`). A failed step refuses the save. A save also refuses a file that holds a text with the form of a known key, and a native file. The code of an app uses only `node:` modules, web APIs, the Trebi package, and declared packages. The check refuses the `Bun` global. The save runs the check, so a separate check without `--fix` before the save doubles the time. A save that changes no file uses the last passed check on this machine. It checks only the bundle rules and the pages. `trebi app check` checks a folder with no save. With `--fix`, it first formats the code, fixes the lint faults that it can, and builds the page:
 
 ```bash
 trebi app check ./designs

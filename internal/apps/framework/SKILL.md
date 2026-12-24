@@ -38,9 +38,9 @@ Above 25,000 records of a type, Trebi writes a sorted Parquet copy for the page:
 Up to 100,000 records, the next read after a change makes a new copy. Above, a timer does (`"snapshot": {"every": "15m"}`, from `1m` to `24h`).
 `snapshot` also takes `"sort"` (a date, date and time, or number field) and `"off": true`. A copy is at most 128 MiB: for more, make a summary in the service.
 A service writes the copy of its own table to `snapshots/<name>.json` and `snapshots/<name>/<version>.parquet` of its data folder: sorted by time, snappy, 131,072 rows per row group, a temp file and then a rename. Keep the newest two versions.
-That copy needs a library of the service (`hyparquet-writer` in Bun, `duckdb` or `polars` in Python). Do not use `@duckdb/node-api`: it is native code.
+That copy needs a library of the service: `hyparquet-writer`. Do not use `@duckdb/node-api`: it is native code.
 
-No own table with the name of a record type. Code never makes or changes a record table: it uses `openRecords()` of `@trebi/app`, or `open_records()` of `trebi_app`. A save refuses a migration that makes such a table.
+No own table with the name of a record type. Code never makes or changes a record table: it uses `openRecords()` of `@trebi/app`. A save refuses a migration that makes such a table.
 
 ## 2. What an app is
 
@@ -53,23 +53,23 @@ An app is an artifact of kind `app`. It has four levels:
 
 Use the lowest level that does the work. A tool needs no service. Trebi starts and stops a service. Never start, stop, or schedule an app process yourself. Never install a launchd job, a cron line, or a `tailscale serve` rule for an app.
 
-## 3. Choose the runtime
+## 3. Code
 
-Use Bun (TypeScript) for each app by default. Use Python with uv only when the app needs pandas, polars, numpy, DuckDB, scikit-learn, or another Python data or ML library, or when it scans about 1 million rows or more. Write the choice and its reason in the version note. The code of a Bun app uses only `node:` modules, web APIs, `@trebi/app`, and declared packages, and never the `Bun` global.
+The code of an app is TypeScript on Bun. It uses only `node:` modules, web APIs, `@trebi/app`, and declared packages, and never the `Bun` global. An app has no Python code. For work on large data (about 1 million rows or more) or with a Python library, make the data with a job, and let the app show it.
 
 The kit elements and the view types are in `catalog.md`. Use only these.
 
 ## 4. Start
 
-Run `trebi app new <name>` for a new app. It writes a records app. Add `--level code` for a tool, or `--service` (the same as `--level service`) for a service. An app with code runs on Bun. Add `--runtime uv` for a Python app. Run `trebi app pull <name>` to change an app that exists. It writes the files of the newest version into `./<name>`. Add `@<version>` for an old version. After a rename, pull the app again. Work in that folder.
+Run `trebi app new <name>` for a new app. It writes a records app. Add `--level code` for a tool, or `--service` (the same as `--level service`) for a service. Run `trebi app pull <name>` to change an app that exists. It writes the files of the newest version into `./<name>`. Add `@<version>` for an old version. After a rename, pull the app again. Work in that folder.
 
-## 5. The reference of the runtime
+## 5. The reference of the code
 
-Read `bun.md` for a Bun app and `python.md` for a Python app, before you write code. They are in the folder of this skill. Each one has the layout, the tools, and the libraries of its runtime. For each library that they do not name, give the reason in the version note.
+Read `bun.md` in the folder of this skill before you write code. It has the layout, the tools, and the libraries. For each library that it does not name, give the reason in the version note.
 
 ## 6. Manifest
 
-Set `schema` to `trebi-app/1` and `kind` to `app` in `trebi.json`. Set `runtime` to `{"bun": {}}` or to `{"uv": {"python": "3.12"}}`. Name the script of each tool and of the service as the reference of the runtime says. Declare each connection operation, the `ask` capability, and each secret that the app uses. Declare nothing that the app does not use. Use the narrowest `access`. Each new capability, secret, or wider access waits for a person. Set `icon` in `trebi.json` to a square picture in `web/`, such as `web/icon.svg`. Use an SVG, or a PNG of 180 px. Keep it at most 64 KiB. The Apps list shows this picture. `trebi app new` writes a first icon; change it to a picture that fits the app. Do not link it from the page with `rel="icon"`: the browser tab shows the icon of the look (section 6a).
+Set `schema` to `trebi-app/1` and `kind` to `app` in `trebi.json`. For an app with a tool or a service, set `runtime` to `{"bun": {}}`. The script of each tool and of the service is a `.ts` file under `src/`. Declare each connection operation, the `ask` capability, and each secret that the app uses. Declare nothing that the app does not use. Use the narrowest `access`. Each new capability, secret, or wider access waits for a person. Set `icon` in `trebi.json` to a square picture in `web/`, such as `web/icon.svg`. Use an SVG, or a PNG of 180 px. Keep it at most 64 KiB. The Apps list shows this picture. `trebi app new` writes a first icon; change it to a picture that fits the app. Do not link it from the page with `rel="icon"`: the browser tab shows the icon of the look (section 6a).
 
 ## 6a. Look
 
@@ -159,7 +159,7 @@ Use `reminders` for a date of a record. The service does not need to run. It nee
 
 Do not keep a clock in the service. Put each repeated task in `schedules` of the manifest, so that the service can sleep. Each entry has `name`, `when`, one of `tool` (a tool of the app) and `call` (a path under `routes`; Trebi sends `POST`), and an optional `timezone`. The forms of `when` are `each day at HH:MM`, `each monday, thursday at HH:MM`, `each weekday at HH:MM`, `each month on day N at HH:MM`, `each N minutes` (5 or more), `each N hours`, and a 5-field cron. A run has a limit of 10 minutes for a tool and 5 minutes for a call. Test one with `trebi app schedule run <app> <name>`.
 
-To tell a person, declare `capabilities.notify` and call `notify()` from the service. Never add web push or e-mail code to an app. `notify` has `to` (`owner`, `admins`, `members`, `everyone`, or person names) and an optional `per_hour` (default 20, at most 120). `owner` is the admins of the workspace. A person allows the targets once, and a new target asks again. The call is `notify({to, title, body?, key?, link?, urgent?})` in Bun and `notify(to, title, body=None, key=None, link=None, urgent=False)` in Python. It gives the ids of the Inbox items. The same `key` updates the open item. `link` is a path of the app, such as `#/service/1`. Too many notices raise an error with the retry time.
+To tell a person, declare `capabilities.notify` and call `notify()` from the service. Never add web push or e-mail code to an app. `notify` has `to` (`owner`, `admins`, `members`, `everyone`, or person names) and an optional `per_hour` (default 20, at most 120). `owner` is the admins of the workspace. A person allows the targets once, and a new target asks again. The call is `notify({to, title, body?, key?, link?, urgent?})`. It gives the ids of the Inbox items. The same `key` updates the open item. `link` is a path of the app, such as `#/service/1`. Too many notices raise an error with the retry time.
 
 ## 16. Check mode
 
@@ -167,11 +167,11 @@ The check starts the service with `TREBI_APP_CHECK=1`. Each secret is empty, and
 
 ## 17. Tools
 
-Make each tool command thin: parse the arguments, call the store or a service class, and print the result with `typer.echo` (Python) or `process.stdout.write` (Bun). Print JSON when the caller gives `--json`. Agents run a tool with `trebi app tool <app> <tool> [args...]`. Each argument after `<tool>` goes to the tool unchanged. Thus give the flags of Trebi before `app`, for example `trebi --workspace <ws> app tool designs list --json`. The output of the tool is the output of the command. The exit code of the tool is the exit code of the command. Only an agent that uses an app can run its tools in a run: the owner agent, or an agent that a person added. When Trebi answers `not_allowed`, ask a person to add your agent to the app.
+Make each tool command thin: parse the arguments, call the store or a service class, and print the result with `process.stdout.write`. Print JSON when the caller gives `--json`. Agents run a tool with `trebi app tool <app> <tool> [args...]`. Each argument after `<tool>` goes to the tool unchanged. Thus give the flags of Trebi before `app`, for example `trebi --workspace <ws> app tool designs list --json`. The output of the tool is the output of the command. The exit code of the tool is the exit code of the command. Only an agent that uses an app can run its tools in a run: the owner agent, or an agent that a person added. When Trebi answers `not_allowed`, ask a person to add your agent to the app.
 
 ## 18. Operations
 
-Declare each route of a service with the route helper of the Trebi package (`Router` in Bun, `operation` in Python). Give each route an id, a title, a description, and an input schema in plain words, because the AI chooses by them. Set `effect` when the method does not say it. Mark a route that is not for the AI with `hidden` and a reason. Run `trebi app spec <dir>` after each route change. Give each tool an `input` and an `effect` in `trebi.json`.
+Declare each route of a service with the route helper of the Trebi package (`Router`). Give each route an id, a title, a description, and an input schema in plain words, because the AI chooses by them. Set `effect` when the method does not say it. Mark a route that is not for the AI with `hidden` and a reason. Run `trebi app spec <dir>` after each route change. Give each tool an `input` and an `effect` in `trebi.json`.
 
 ## 19. Pages
 
@@ -191,11 +191,11 @@ Write a test for each store method and for each tool command. For a service, als
 
 ## 21. Skill of the app
 
-Keep `skill/SKILL.md` correct. Its front matter `name` is the app name. It tells agents what the app does, its runtime, each tool command with an example, and how to change the app. When you change a tool or a behavior, change `skill/SKILL.md` in the same version. To change the name of an app, run `trebi app rename <app> <new-name>`. Trebi changes the `name` line of `skill/SKILL.md`. Do not make a new app to change a name. Do not copy a data folder.
+Keep `skill/SKILL.md` correct. Its front matter `name` is the app name. It tells agents what the app does, each tool command with an example, and how to change the app. When you change a tool or a behavior, change `skill/SKILL.md` in the same version. To change the name of an app, run `trebi app rename <app> <new-name>`. Trebi changes the `name` line of `skill/SKILL.md`. Do not make a new app to change a name. Do not copy a data folder.
 
 ## 22. Check before the save
 
-Run `trebi app check --fix <dir>` before a save. It formats the code, fixes the lint faults that it can, builds the page of a Bun app, and runs the check. Each save of an app also runs the check: the bundle rules, the lock, the format, the lint, the types, the tests, the health of a service, and the render step (section 19). A failed step refuses the save and shows the output of that step. Do not run `trebi app check <dir>` without `--fix` before a save: it only does the work of the save two times.
+Run `trebi app check --fix <dir>` before a save. It formats the code, fixes the lint faults that it can, builds the page, and runs the check. Each save of an app also runs the check: the bundle rules, the lock, the format, the lint, the types, the tests, the health of a service, and the render step (section 19). A failed step refuses the save and shows the output of that step. Do not run `trebi app check <dir>` without `--fix` before a save: it only does the work of the save two times.
 
 ## 23. Save
 
@@ -211,7 +211,7 @@ When a tool or a service does a thing that a person cares about, write one JSON 
 
 ## 26. Logs
 
-Use `log` from `trebi-app`: `new JsonLog()` in Bun, `Log.get()` in Python. Call `log.debug`, `log.info`, `log.warn`, or `log.error` with an event name and the fields. Do not use `print` or `console.*`: the check refuses them. The runtime logs each request and each error that nothing catches, so do not log them again. In Bun, `AppServer` does this. In Python, the service calls `Log.get()` at start and adds `TraceMiddleware` with `add_middleware`. Log one line at each decision of the app and at each failure of an outside call. Name events `noun.verb`, for example `order.send`. Put ids, counts, and times in the fields. Never log record content, personal fields, or secrets. Use `debug` for detail that helps only while you look for a fault. Read the log with `trebi app logs <app> --level warn`, then `trebi app logs <app> --trace <id>`.
+Make the log with `new JsonLog()` of `@trebi/app`. Call `log.debug`, `log.info`, `log.warn`, or `log.error` with an event name and the fields. Do not use `console.*`: the check refuses it. `AppServer` logs each request and each error that nothing catches, so do not log them again. Log one line at each decision of the app and at each failure of an outside call. Name events `noun.verb`, for example `order.send`. Put ids, counts, and times in the fields. Never log record content, personal fields, or secrets. Use `debug` for detail that helps only while you look for a fault. Read the log with `trebi app logs <app> --level warn`, then `trebi app logs <app> --trace <id>`.
 
 ## 27. Chat
 

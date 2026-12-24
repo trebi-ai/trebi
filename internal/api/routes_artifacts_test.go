@@ -1262,7 +1262,7 @@ func TestArtifactReportRoutes(t *testing.T) {
 	}
 }
 
-// appPageManifest is an app description of a page with no tool and no service. It needs no uv.
+// appPageManifest is an app description of a page with no tool and no service. It needs no Bun.
 const appPageManifest = `{"schema":"trebi-app/1","kind":"app","title":"Notes","entry":"index.html"}`
 
 // TestArtifactsOfPerson: a member phone reads the artifacts of its agents

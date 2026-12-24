@@ -754,7 +754,7 @@ func shareHTTPPath(method, path string) bool {
 }
 
 // artifactSaveHTTPPath reports a call that saves an artifact: POST /v1/artifacts, POST /v1/artifacts/{id}/edit, POST /v1/artifacts/{id}/fill, and the restore and rename of an app, POST /v1/apps/{id}/restore and POST /v1/apps/{id}/rename.
-// The save of an app installs its Python part and runs its check before it answers. The CLI cannot know that a save is an app, so each save waits.
+// The save of an app installs its packages and runs its check before it answers. The CLI cannot know that a save is an app, so each save waits.
 func artifactSaveHTTPPath(method, path string) bool {
 	if i := strings.IndexByte(path, '?'); i >= 0 {
 		path = path[:i]

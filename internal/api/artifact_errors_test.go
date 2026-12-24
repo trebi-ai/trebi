@@ -39,7 +39,7 @@ func TestArtifactAskErrors(t *testing.T) {
 func TestTryWriteArtifactErrCheck(t *testing.T) {
 	t.Parallel()
 	chk := &apps.CheckError{Report: apps.CheckReport{Steps: []apps.CheckResult{
-		{Step: apps.StepLint, Status: apps.CheckFail, Command: "uv run --frozen ruff check", ExitCode: 1, Output: "F401 unused import"},
+		{Step: apps.StepLint, Status: apps.CheckFail, Command: "bun lint", ExitCode: 1, Output: "F401 unused import"},
 	}}}
 	w := httptest.NewRecorder()
 	if !tryWriteArtifactErr(w, fmt.Errorf("save designs: %w", chk)) {

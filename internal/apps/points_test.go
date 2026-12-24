@@ -118,7 +118,7 @@ func TestRestoreOfVersionChecksData(t *testing.T) {
 	r, rec, id := recordsRig(t)
 	ctx := context.Background()
 	p := r.withPoints(rec.pool)
-	r.apps.WithChecker(NewChecker(Toolchains{}, nil, CheckOptions{}))
+	r.apps.WithChecker(NewChecker(nil, nil, CheckOptions{}))
 	nextVersion(t, r.appServices, id, noteFiles(t, true), userOrigin) // version 2 drops done
 
 	var refused *RestoreCheckError
@@ -150,7 +150,7 @@ func TestRestoreOfVersionChecksData(t *testing.T) {
 func TestRestoreBeforeAnAddedField(t *testing.T) {
 	r, rec, id := recordsRig(t)
 	ctx := context.Background()
-	r.apps.WithChecker(NewChecker(Toolchains{}, nil, CheckOptions{}))
+	r.apps.WithChecker(NewChecker(nil, nil, CheckOptions{}))
 	more := noteFiles(t, false)
 	more["trebi.json"] = withManifest(t, more["trebi.json"], func(m map[string]any) {
 		fields := m["records"].(map[string]any)["note"].(map[string]any)["fields"].(map[string]any)
@@ -241,7 +241,7 @@ func count(t *testing.T, path string) (n int) {
 
 // withPoints wires the restore points, with a supervisor that runs no service.
 func (s *appServices) withPoints(pool *records.Pool) *Points {
-	p := NewPoints(s.apps, pool, NewSupervisor(s.st, s.apps, s.apps.tc, nil, NewTokens(), SupervisorOptions{}))
+	p := NewPoints(s.apps, pool, NewSupervisor(s.st, s.apps, s.apps.bun, nil, NewTokens(), SupervisorOptions{}))
 	s.apps.WithPoints(p)
 	return p
 }

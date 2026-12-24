@@ -33,7 +33,7 @@ func TestServiceView(t *testing.T) {
 	}
 	if v.ID != id || v.Workspace != "ws1" || v.Name != shopName || v.Title != "Shop" || v.Description != "A shopping list with its own API" ||
 		v.Version != 1 || v.Level != LevelService || v.State != StateReady || v.Reason != "" || v.Access != AccessLocal || v.URL != "" || v.NetworkURL != "" ||
-		v.Runtime != "uv 3.12" || v.Tools == nil || v.Agents == nil || v.Skill != "skill/" || v.Icon != "web/icon.svg" || v.InstallError != "" || v.Revision != row.Revision || v.UpdatedAt.IsZero() {
+		v.Runtime != "bun "+BunVersion || v.Tools == nil || v.Agents == nil || v.Skill != "skill/" || v.Icon != "web/icon.svg" || v.InstallError != "" || v.Revision != row.Revision || v.UpdatedAt.IsZero() {
 		t.Fatalf("the view of the shop: %+v", v)
 	}
 	if svc := v.Service; svc == nil || svc.Start != "always" || svc.IdleStop != "" || svc.Restart != "on-failure" || svc.Health != "/healthz" ||
@@ -363,19 +363,19 @@ func TestServiceRename(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			before := len(s.uv.calls(t))
-			s.uv.hold()
+			before := len(s.bun.calls(t))
+			s.bun.hold()
 			done := make(chan error, 1)
 			go func() { // ends when the rename returns; the test reads done
 				_, err := s.apps.Rename(ctx, v.ArtifactID, "designer", user)
 				done <- err
 			}()
-			defer s.uv.release() // lets the held call end when the test fails before it
-			waittest.Until(t, "the staging sync of the rename", func() bool { return len(s.uv.calls(t)) == before+1 })
+			defer s.bun.release() // lets the held call end when the test fails before it
+			waittest.Until(t, "the staging install of the rename", func() bool { return len(s.bun.calls(t)) == before+1 })
 			if _, err := saveApp(s, "ws1", "run-1", "designs", withFile(designsFiles(), "web/index.html", "<p>new</p>")); err != nil {
 				t.Fatal(err)
 			}
-			s.uv.release()
+			s.bun.release()
 			var stale *artifacts.StaleError
 			if err := <-done; !errors.As(err, &stale) {
 				t.Fatalf("the rename whose head moved: %v", err)

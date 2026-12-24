@@ -45,7 +45,7 @@ func TestFrameworkSkillCommandsExist(t *testing.T) {
 			app = c
 		}
 	}
-	for _, name := range []string{"SKILL.md", "bun.md", "python.md"} {
+	for _, name := range []string{"SKILL.md", "bun.md"} {
 		for _, m := range appCommandRE.FindAllStringSubmatch(frameworkFile(t, name, nil), -1) {
 			cmd := app.Command(m[1])
 			if cmd == nil {

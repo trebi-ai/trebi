@@ -96,7 +96,7 @@ func TestRunActionsOwnerAndListed(t *testing.T) {
 	}
 
 	// An app whose install failed gives no action, and it comes back when the install is repaired at the start of the daemon.
-	r.uv.exit("1")
+	r.bun.fail()
 	if err := os.RemoveAll(home.AppVersionDir(designs, 1)); err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +109,7 @@ func TestRunActionsOwnerAndListed(t *testing.T) {
 	if actions, err = r.apps.RunActions(ctx, "ws1", "agt_ellis"); err != nil || len(actions) != 1 || actions[0].ID != "app:page" {
 		t.Fatalf("an app with a failed install: %+v %v", actions, err)
 	}
-	r.uv.exit("0")
+	r.bun.heal()
 	if err := r.apps.Reconcile(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +173,7 @@ func TestSetAgentsKeepsOwner(t *testing.T) {
 	}
 }
 
-// TestToolLaunch proves what starts a tool: the argv of uv in the install folder, an env with the values of the app and no port and no PATH, and the used secrets apart. It proves who may ask: the owner agent, an agent that a person added, the assistant, and a person.
+// TestToolLaunch proves what starts a tool: the argv of Bun in the install folder, an env with the values of the app and no port and no PATH, and the used secrets apart. It proves who may ask: the owner agent, an agent that a person added, the assistant, and a person.
 func TestToolLaunch(t *testing.T) {
 	r, id := newRunsRig(t, shopKey)
 	ctx := context.Background()
@@ -182,11 +182,7 @@ func TestToolLaunch(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := home.AppVersionDir(id, 1)
-	uv, err := r.apps.tc.UV.Bin()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if l.LaunchID == "" || l.Dir != dir || !slices.Equal(l.Argv, []string{uv, "run", "--frozen", "--project", dir, "designs"}) {
+	if l.LaunchID == "" || l.Dir != dir || !slices.Equal(l.Argv, append([]string{filepath.Join(r.bun.dir, "bun")}, r.apps.bun.ToolArgs(dir, Tool{Script: "src/cli.ts"})...)) {
 		t.Fatalf("the launch: %+v", l)
 	}
 	if env := l.Env; env["TREBI_APP_DATA"] != home.AppDataDir(id) || env["TREBI_APP_ID"] != id || env["TREBI_URL"] != rigURL ||
@@ -257,12 +253,12 @@ func TestToolLaunch(t *testing.T) {
 		t.Fatalf("a missing secret: %v", err)
 	}
 	r.sec.values[shopKey] = "shop-secret-value"
-	// A machine with no uv gives the error of the install.
-	r.apps.WithSupervisor(NewSupervisor(r.st, r.apps, Toolchains{UV: NewUV("", home.UVCacheDir(), home.UVPythonDir())}, r.sec, NewTokens(), SupervisorOptions{}))
-	if _, _, err = r.apps.ToolLaunch(ctx, id, "designs", ownerRun()); !errors.Is(err, artifacts.ErrNoUV) {
-		t.Fatalf("no uv: %v", err)
+	// A machine with no Bun gives the error of the install.
+	r.bun.gone.Store(true)
+	if _, _, err = r.apps.ToolLaunch(ctx, id, "designs", ownerRun()); !errors.Is(err, artifacts.ErrNoBun) {
+		t.Fatalf("no Bun: %v", err)
 	}
-	r.apps.WithSupervisor(r.sup)
+	r.bun.gone.Store(false)
 	// An app whose saved version is not installed refuses the tool on the field install.
 	if _, err := r.st.DB().Exec(`UPDATE apps SET installed_rev=0 WHERE artifact_id=?`, id); err != nil {
 		t.Fatal(err)

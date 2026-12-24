@@ -142,7 +142,7 @@ func TestWorkspaceMoveToMachine(t *testing.T) {
 	if err != nil || app.Workspace != g.wsID || app.Name != "designs" || app.Version != 1 || app.InstalledVersion != 1 || app.InstalledRev != 1 || app.InstallError != "" || app.Stopped {
 		t.Fatalf("the app on the target: %+v %v", app, err)
 	}
-	if b, err := os.ReadFile(filepath.Join(home.AppVersionDir("art_app", 1), "pyproject.toml")); err != nil || string(b) != appFiles(appToolManifest, true)["pyproject.toml"] {
+	if b, err := os.ReadFile(filepath.Join(home.AppVersionDir("art_app", 1), "package.json")); err != nil || string(b) != appFiles(appToolManifest, true)["package.json"] {
 		t.Fatalf("the install of the app on the target: %q %v", b, err)
 	}
 	if _, err := os.Stat(filepath.Join(g.tgtHome, "apps", "art_app", "v1")); !errors.Is(err, os.ErrNotExist) {
@@ -369,16 +369,16 @@ func newMoveRig(t *testing.T, failRestore bool) *moveRig {
 	}
 	t.Cleanup(func() { _ = tst.Close() })
 	g.tgtSt = tst
-	// A stand-in for uv answers the install of the app on the target.
+	// A stand-in for Bun answers the install of the app on the target.
 	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "uv"), []byte(appUV), 0o755); err != nil { //nolint:gosec // the stand-in must run
+	if err := os.WriteFile(filepath.Join(bin, "bun"), []byte(appBunScript), 0o755); err != nil { //nolint:gosec // the stand-in must run
 		t.Fatal(err)
 	}
-	uv := apps.NewUV(bin, home.UVCacheDir(), home.UVPythonDir())
+	bun := apps.NewBun(appBun(bin), home.BunDir())
 	tgt := api.New(tst, api.Options{WorkspacesRoot: g.tgtRoot, LookupLatest: func() (string, string, string, error) { return api.Version, "", "", nil }})
 	// As in the daemon, the target has the apps of a workspace that arrives. Its artifact bytes are in its home, where the move writes them.
 	tgtArt := artifacts.NewService(tst, artifacts.NewBlobs(filepath.Join(g.tgtHome, "artifacts", "blobs", "sha256"), 1<<20), nil, nil, artifacts.Config{})
-	g.tgtApps = apps.New(tst, apps.Toolchains{UV: uv}, tgtArt, apps.Options{})
+	g.tgtApps = apps.New(tst, bun, tgtArt, apps.Options{})
 	tgtArt.WithApps(g.tgtApps)
 	tgt.BindArtifacts(tgtArt)
 	tgt.BindApps(g.tgtApps)
@@ -391,7 +391,7 @@ func newMoveRig(t *testing.T, failRestore bool) *moveRig {
 	g.tgtBase = "http://" + addr
 
 	// As in the daemon, the source has the apps of its workspace. The service has no supervisor here.
-	srcApps := apps.New(g.srcSt, apps.Toolchains{UV: uv}, src.ArtifactService(), apps.Options{})
+	srcApps := apps.New(g.srcSt, bun, src.ArtifactService(), apps.Options{})
 	src.ArtifactService().WithApps(srcApps)
 	src.BindApps(srcApps)
 	g.apps = &moveApps{svc: srcApps}
