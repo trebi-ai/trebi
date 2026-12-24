@@ -337,7 +337,11 @@ func serviceDaemonSubcommands() []*cli.Command {
 func serviceShellSubcommands() []*cli.Command {
 	return []*cli.Command{
 		{Name: "mode", ArgsUsage: "server|app", Hidden: true, Action: runServiceMode},
-		{Name: "app-update", Hidden: true, Action: runServiceAppUpdate},
+		{
+			Name: "app-update", Hidden: true, Action: runServiceAppUpdate,
+			Flags: []cli.Flag{&cli.BoolFlag{Name: "install", Usage: "install a new version, also when automatic updates are off"}},
+		},
+		{Name: "auto-update", ArgsUsage: "[on|off]", Hidden: true, Action: runServiceAutoUpdate},
 	}
 }
 
@@ -353,32 +357,82 @@ func runServiceMode(_ context.Context, c *cli.Command) error {
 	return newAppStart(exe, state).mode(c.Args().First())
 }
 
-// runServiceAppUpdate updates a copy with no daemon. The shell reads stdout:
-// empty, "updated <version>", or "download <url>".
+// runServiceAppUpdate checks for a new version and installs it. The window
+// reads the state file. An older window reads stdout: empty, "updated
+// <version>", or "download <url>".
 func runServiceAppUpdate(ctx context.Context, c *cli.Command) error {
-	if _, err := os.Stat(home.AppOnlyPath()); err != nil {
-		return fmt.Errorf(`only for "Only the app"; the menu bar updates this copy: %w`, err)
-	}
 	exe, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	u := newUpdater(exe, appStateFor(c).platform)
-	plan, err := u.Prepare(ctx, true)
+	state := appStateFor(c)
+	// A config that does not load counts as on.
+	download := c.Bool("install") || state.configErr != nil || state.config.Update.AutoOn()
+	u := newUpdater(exe, state.platform)
+	plan, err := u.Prepare(ctx, download)
+	if errors.Is(err, update.ErrBusy) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
 	switch plan.Kind {
-	case update.PlanNone:
+	case update.PlanNone, update.PlanAvailable:
 	case update.PlanManual:
 		fmt.Fprintln(outWriter(c), "download", plan.Release.DMGURL)
 	case update.PlanReady:
-		if err := u.Replace(plan.Staged); err != nil {
+		// A stopped service has no run to wait for, and it stays stopped.
+		if loaded, _ := state.platform.DaemonState(); loaded {
+			err = u.ApplyWhenIdle(ctx, plan.Staged)
+		} else {
+			err = u.Replace(plan.Staged)
+		}
+		if err != nil {
 			return err
 		}
 		fmt.Fprintln(outWriter(c), "updated", plan.Staged.Version)
 	}
 	return nil
+}
+
+// runServiceAutoUpdate prints whether automatic updates are on. With a value,
+// it sets them first.
+func runServiceAutoUpdate(_ context.Context, c *cli.Command) error {
+	state := appStateFor(c)
+	if state.configErr != nil {
+		return state.configErr
+	}
+	value := c.Args().First()
+	switch value {
+	case "":
+		value = "off"
+		if state.config.Update.AutoOn() {
+			value = "on"
+		}
+	case "on", "off":
+		if err := state.setAutoUpdate(value); err != nil {
+			return err
+		}
+	default:
+		return fmt.Errorf("want on or off, got %q", value)
+	}
+	_, err := fmt.Fprintln(outWriter(c), value)
+	return err
+}
+
+// setAutoUpdate sends the value to the daemon of this machine: the client of
+// the sticky context can point at another machine. With no service here, it
+// saves the config file.
+func (a *appState) setAutoUpdate(value string) error {
+	const key = "update.auto"
+	if a.platform.Installed() {
+		client := &APIClient{base: strings.TrimRight(tray.DaemonURL(), "/"), httpClient: &http.Client{Timeout: defaultHTTPTimeout}}
+		return client.DoHTTP(request.BuildConfigSet(key, value), nil)
+	}
+	if err := a.config.SetPath(key, value); err != nil {
+		return err
+	}
+	return a.config.Save()
 }
 
 // serviceCloudSubcommands returns the hosted link command group.

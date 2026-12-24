@@ -23,6 +23,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/update"
 )
@@ -44,7 +45,7 @@ const (
 	restartBackoff = 10 * time.Second
 	// The first automatic update check waits, so it does not compete with the start.
 	updateFirst = 5 * time.Minute
-	updateEvery = 6 * time.Hour
+	updateEvery = time.Hour
 )
 
 // Run shows the tray and blocks on the main thread until the user quits.
@@ -302,8 +303,7 @@ func (t *Tray) autoUpdate() {
 	}
 }
 
-// checkUpdates stages a newer release and installs it when no run is active.
-// Only a user check shows a message.
+// checkUpdates looks for a newer release. Only a user check shows a message.
 func (t *Tray) checkUpdates(user bool) {
 	if t.up == nil {
 		if user {
@@ -311,7 +311,20 @@ func (t *Tray) checkUpdates(user bool) {
 		}
 		return
 	}
-	plan, err := t.up.Prepare(t.ctx, true)
+	// With a stopped service, an install does not restart this tray, so each
+	// automatic check would download the same version again.
+	if loaded, _ := t.ctl.DaemonState(); !loaded && !user {
+		return
+	}
+	// A config that does not load counts as on.
+	cfg, err := config.Load()
+	t.update(user, err != nil || cfg.Update.AutoOn())
+}
+
+// update stages a newer release and installs it when no run is active. With no
+// download, it only reports the release.
+func (t *Tray) update(user, download bool) {
+	plan, err := t.up.Prepare(t.ctx, download)
 	if err != nil && !errors.Is(err, update.ErrBusy) {
 		t.log.Warn("tray: update check failed", "error", err)
 	}
@@ -320,7 +333,11 @@ func (t *Tray) checkUpdates(user bool) {
 	}
 	if err == nil && plan.Kind == update.PlanReady {
 		go func() {
-			if err := t.up.ApplyWhenIdle(t.ctx, plan.Staged); err != nil {
+			install := func() error { return t.up.ApplyWhenIdle(t.ctx, plan.Staged) }
+			if loaded, _ := t.ctl.DaemonState(); !loaded {
+				install = func() error { return t.up.Replace(plan.Staged) }
+			}
+			if err := install(); err != nil {
 				t.log.Warn("tray: update failed", "error", err)
 			}
 		}()
@@ -332,8 +349,14 @@ func (t *Tray) checkUpdates(user bool) {
 	version := t.snap.Version
 	t.mu.Unlock()
 	a := NewUpdateAlert(plan, err, version)
-	if alert(a.Title, a.Info, a.OK, a.Cancel) && err == nil && plan.Kind == update.PlanManual {
+	if !alert(a.Title, a.Info, a.OK, a.Cancel) || err != nil {
+		return
+	}
+	switch plan.Kind {
+	case update.PlanManual:
 		t.open(plan.Release.DMGURL)
+	case update.PlanAvailable:
+		t.update(user, true)
 	}
 }
 

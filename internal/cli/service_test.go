@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -19,6 +18,7 @@ import (
 
 	"github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/home"
+	"github.com/trebi-ai/trebi/internal/platform"
 	"github.com/trebi-ai/trebi/internal/waittest"
 )
 
@@ -42,17 +42,53 @@ func TestStreamServiceLog_Filters(t *testing.T) {
 	}
 }
 
-func TestServiceAppUpdateNeedsMarker(t *testing.T) {
+func TestServiceAutoUpdate(t *testing.T) {
+	user := t.TempDir()
+	t.Setenv("HOME", user)
 	home.SetBase(t.TempDir())
 	t.Cleanup(func() { home.SetBase("") })
-	var out bytes.Buffer
-	app := NewApp(Options{})
-	app.Writer = &out
-	// The check of the marker comes before any request for a release.
-	err := app.Run(t.Context(), []string{"trebi", "service", "app-update"})
-	if !errors.Is(err, os.ErrNotExist) || out.Len() != 0 {
-		t.Fatalf("err %v, stdout %q", err, out.String())
+	run := func(want string, args ...string) {
+		t.Helper()
+		out, err := runCLI(t, nil, append([]string{"service", "auto-update"}, args...)...)
+		if err != nil || out != want {
+			t.Fatalf("auto-update %v: %q, %v; want %q", args, out, err, want)
+		}
 	}
+	// No service: the command saves the file.
+	run("on\n")
+	run("off\n", "off")
+	run("off\n")
+	run("on\n", "on")
+	run("on\n")
+	if _, err := runCLI(t, nil, "service", "auto-update", "maybe"); err == nil {
+		t.Fatal("bad value accepted")
+	}
+
+	// With a service, the daemon of this machine writes the config.
+	var got string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		got = r.Method + " " + r.URL.Path + " " + strings.TrimSpace(string(b))
+		_, _ = w.Write([]byte("{}"))
+	}))
+	t.Cleanup(srv.Close)
+	agents := filepath.Join(user, "Library", "LaunchAgents")
+	if err := os.MkdirAll(agents, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for path, text := range map[string]string{
+		filepath.Join(agents, platform.DaemonPlistName): "",
+		home.APIJSONPath(): fmt.Sprintf(`{"url":%q}`, srv.URL),
+	} {
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run("off\n", "off")
+	if want := `PATCH /v1/config {"set":{"update.auto":"off"}}`; got != want {
+		t.Fatalf("request %s, want %s", got, want)
+	}
+	run("on\n") // the file did not change
 }
 
 func TestResolveDaemonBind_FlagAndGuard(t *testing.T) {
