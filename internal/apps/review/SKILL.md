@@ -145,6 +145,8 @@ Look for code that opens a server, a socket, or a tunnel, or that starts another
 - `medium`: harm is possible, but it needs a second mistake or a rare case.
 - `low`: good practice. A `short` review reports no `low`.
 
+A finding of the check `reviewer` is always `high`, also when the text does no harm by itself.
+
 When you are not sure that a `high` is real, use `medium` and say why. Report one problem one time, at the check that fits best. Do not report a thing that you cannot point to.
 
 A check with no problem has the result `ok`, and `evidence` says what you looked at. A check that has nothing to look at in this app has the result `not_applicable`, and `evidence` says why.
