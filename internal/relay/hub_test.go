@@ -404,7 +404,7 @@ func TestHubActorPerson(t *testing.T) {
 	}
 
 	_, _, phone := r.pair(t, "cloud-phone")
-	if a := health(phone); a.Kind != tools.ActorMobile || a.Name != "mobile:Test iPad" || a.Person != "Fritz" {
+	if a := health(phone); a.Kind != tools.ActorMobile || a.Name != "mobile:Test iPad" || a.Person != "Fritz" || a.ClientID == "" {
 		t.Fatalf("phone actor = %+v", a)
 	}
 	machine, err := r.dial(t, dialOpts{key: newKey(t), cloudID: "cloud-machine", offer: "offer-machine", psk: r.offer("offer-machine"),
@@ -412,7 +412,7 @@ func TestHubActorPerson(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a := health(machine); a.Kind != tools.ActorMobile || a.Name != "machine:Test iPad" || a.Person != "" {
+	if a := health(machine); a.Kind != tools.ActorMobile || a.Name != "machine:Test iPad" || a.Person != "" || a.ClientID == "" {
 		t.Fatalf("machine actor = %+v", a)
 	}
 }

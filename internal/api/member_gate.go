@@ -101,6 +101,8 @@ var memberRoutes = map[string]bool{
 	"POST /v1/apps/{id}/records/{type}":         true,
 	"PATCH /v1/apps/{id}/records/{type}/{rid}":  true,
 	"DELETE /v1/apps/{id}/records/{type}/{rid}": true,
+	// the health log of the phone
+	phoneLogRoute: true,
 }
 
 const (

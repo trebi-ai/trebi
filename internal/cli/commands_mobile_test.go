@@ -32,6 +32,8 @@ func (m *mobileServer) handle(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && r.URL.Path == "/v1/mobile/clients":
 		_, _ = w.Write([]byte(`{"items":[{"id":"01PHONE","name":"Pixel","person":"Emma","platform":"ios","scope":"full","connected":false},
 			{"id":"01MAC","name":"Studio Mac","person":"","platform":"machine","scope":"full","connected":false}]}`))
+	case r.Method == http.MethodGet && r.URL.Path == "/v1/mobile/clients/01PHONE/log":
+		_, _ = w.Write([]byte(`{"items":[{"at":"2026-12-24T10:00:00Z","kind":"request","text":"GET /v1/inbox status 0 no answer after 10 s"}]}`))
 	default:
 		http.NotFound(w, r)
 	}
@@ -64,6 +66,20 @@ func TestMobilePairPersonFlag(t *testing.T) {
 	out, err := runCLI(t, client, "mobile", "pair", "--help")
 	if err != nil || !strings.Contains(out, "A link for a phone or a tablet needs --person") || !strings.Contains(out, "A link for another machine has no person") {
 		t.Fatalf("help: %v %q", err, out)
+	}
+}
+
+// TestMobileLogCommand: the log of a phone prints as one line for each entry,
+// and as the payload with --json.
+func TestMobileLogCommand(t *testing.T) {
+	client, _ := mobileClient(t)
+	out, err := runCLI(t, client, "mobile", "log", "01PHONE", "-n", "5")
+	if err != nil || out != "2026-12-24T10:00:00Z  request   GET /v1/inbox status 0 no answer after 10 s\n" {
+		t.Fatalf("text: %v %q", err, out)
+	}
+	out, err = runCLI(t, client, "mobile", "log", "01PHONE", "--json")
+	if err != nil || !strings.Contains(out, `"kind": "request"`) {
+		t.Fatalf("json: %v %q", err, out)
 	}
 }
 

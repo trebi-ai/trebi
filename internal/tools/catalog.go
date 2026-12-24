@@ -3931,6 +3931,17 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 			"list": act("GET /v1/mobile/clients", Input{}, func(Input) (request.HTTPRequest, error) {
 				return mcpGet(request.BuildMobileClientsPath()), nil
 			}),
+			"log": bound(act("GET /v1/mobile/clients/{id}/log", Input{"id": "01JB8ABC", "lines": float64(200)}, func(in Input) (request.HTTPRequest, error) {
+				id, err := in.reqStr("id")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				lines, _, err := in.num("lines")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return mcpGet(request.BuildMobileLogPath(id, lines)), nil
+			}), true),
 			"update": act("PATCH /v1/mobile/clients/{id}", Input{"id": "01JB8ABC", "name": "Studio iPad", "scope": "read", "person": "Fritz", "confirm": true}, func(in Input) (request.HTTPRequest, error) {
 				id, err := in.reqStr("id")
 				if err != nil {

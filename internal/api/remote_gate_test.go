@@ -73,7 +73,7 @@ func TestRemoteGateMobile(t *testing.T) {
 		"POST /v1/mobile/pairings", "PATCH /v1/config", "POST /v1/jobs", "GET /v1/jobs", "GET /v1/events",
 		"POST /v1/state/{owner}/{collection}/query", "POST /v1/workspaces/{id}/move", "POST /v1/workspaces/{id}/move-check",
 		"POST /v1/workspaces/{id}/move-fix", "POST /v1/mcp/clients/{client}/add",
-		"POST /v1/artifacts/{id}/versions/{n}/link",
+		"POST /v1/artifacts/{id}/versions/{n}/link", "POST /v1/mobile/log",
 	} {
 		mux.HandleFunc(p, ok)
 	}
@@ -98,6 +98,7 @@ func TestRemoteGateMobile(t *testing.T) {
 		{"read post", phone("read"), "POST", "/v1/jobs", "{}", 403, "remote_read_only"},
 		{"read state query", phone("read"), "POST", "/v1/state/a/b/query", "{}", 403, "remote_read_only"},
 		{"read content link", phone("read"), "POST", "/v1/artifacts/a/versions/1/link", "{}", 204, ""},
+		{"read own log", phone("read"), "POST", "/v1/mobile/log", "{}", 204, ""},
 		{"shutdown", phone("full"), "POST", "/v1/system/shutdown", "", 403, "remote_denied"},
 		{"link", phone("full"), "POST", "/v1/cloud/link", "", 403, "remote_denied"},
 		{"unlink", phone("full"), "DELETE", "/v1/cloud/link", "", 403, "remote_denied"},
