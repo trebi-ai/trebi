@@ -247,6 +247,21 @@ func TestHarnessDecider(t *testing.T) {
 	}
 }
 
+func TestHarnessDeciderStopsWithOpenPipes(t *testing.T) {
+	t.Parallel()
+	bin := filepath.Join(t.TempDir(), "claude")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nsleep 40 &\nwait\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := decisions.NewHarness("claude", bin, "", nil).Decide(ctx, decisions.Request{})
+	if err == nil || time.Since(start) > 20*time.Second {
+		t.Fatalf("err %v after %s; the child of the harness must not hold the call", err, time.Since(start))
+	}
+}
+
 func TestPromptFencesUntrusted(t *testing.T) {
 	t.Parallel()
 	p := decisions.BuildPrompt(decisions.Request{

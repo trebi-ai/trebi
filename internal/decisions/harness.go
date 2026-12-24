@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/harness"
@@ -80,6 +81,7 @@ func (h *Harness) run(ctx context.Context, input string) (Result, error) {
 	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	cmd.WaitDelay = 5 * time.Second // a child of the harness can keep the pipes open after the kill
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
 			return Result{}, ctx.Err()
