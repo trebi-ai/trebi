@@ -456,6 +456,8 @@ func (s *Server) personViewGate(next http.Handler) http.Handler {
 	mux.Handle("/v1/apps/network", next)
 	mux.Handle("/v1/apps/design", next)
 	gate("/v1/apps/{id}", s.personApp)
+	// A waiting app does not open, so personApp would refuse its approval.
+	gate("/v1/apps/{id}/approval/decide", s.personAppApproval)
 	return mux
 }
 
@@ -604,6 +606,23 @@ func (s *Server) personApp(w http.ResponseWriter, r *http.Request, _ string) boo
 		writeArtifactErr(w, artifacts.ErrNotFound)
 	}
 	return sees
+}
+
+// personAppApproval lets an admin of the workspace of an app answer its approval.
+func (s *Server) personAppApproval(w http.ResponseWriter, r *http.Request, _ string) bool {
+	a, ok := s.appFor(w, r)
+	if !ok {
+		return false
+	}
+	v, ok := s.viewFor(w, r)
+	if !ok {
+		return false
+	}
+	if !slices.Contains(v.admin, a.Workspace) {
+		writeArtifactErr(w, artifacts.ErrNotFound)
+		return false
+	}
+	return true
 }
 
 func (s *Server) personArtifact(w http.ResponseWriter, r *http.Request, _ string) bool {

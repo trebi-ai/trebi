@@ -36,6 +36,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/streamlog"
 	"github.com/trebi-ai/trebi/internal/tools"
 	"github.com/trebi-ai/trebi/internal/waittest"
+	"github.com/trebi-ai/trebi/internal/workspaces"
 )
 
 // appUV is the stand-in for uv in the tests of the apps. Each call adds its arguments to the file uv-calls, then ends at once with no output, so a service that starts runs nothing. The file tests/FAKE_FAIL of the folder of a call names the step of a check that fails.
@@ -2362,4 +2363,36 @@ func TestRunReachApps(t *testing.T) {
 		}
 	}
 	check(true)
+}
+
+// TestAppApprovalDecidePhone proves that the phone of an admin allows an app
+// that waits, also an app for this machine only, and that a member cannot.
+func TestAppApprovalDecidePhone(t *testing.T) {
+	r := startAppRig(t)
+	people := []audience.Person{
+		{Name: "Fritz", IDs: []string{"fritz@example.com"}, Role: audience.RoleAdmin},
+		{Name: "Emma", IDs: []string{"emma@example.com"}, Role: audience.RoleMember},
+	}
+	if _, err := r.srv.Workspaces().Patch(t.Context(), r.wsID, workspaces.Patch{People: &people}); err != nil {
+		t.Fatal(err)
+	}
+	agent := r.run(t, "ops", "agent", "some-agent")
+	for name, access := range map[string]string{"shop": "private_network", "home": "local"} {
+		manifest := strings.Replace(appServiceManifest, `"title":"Shop"`, `"title":"Shop","access":"`+access+`"`, 1)
+		code, body := doScoped(t, http.MethodPost, r.base+"/v1/artifacts?workspace="+r.wsID, agent, map[string]any{"name": name, "files": appFileBody(appFiles(manifest, true))})
+		if code != http.StatusCreated {
+			t.Fatalf("the save of %s: %d %v", name, code, body)
+		}
+		id := body["artifact"].(map[string]any)["id"].(string)
+		path, allow := "/v1/apps/"+id+"/approval/decide", map[string]any{"decision": "allow"}
+		if code, body := sendActor(r.srv, phoneOf("Emma"), http.MethodPost, path, allow); code != http.StatusForbidden {
+			t.Errorf("%s: a member decides: %d %v", name, code, body)
+		}
+		if view := r.view(t, id); view["state"] != "needs_approval" {
+			t.Errorf("%s: the state after the member: %v", name, view["state"])
+		}
+		if code, body := sendActor(r.srv, phoneOf("Fritz"), http.MethodPost, path, allow); code != http.StatusOK || body["state"] != "allowed" {
+			t.Errorf("%s: an admin decides: %d %v", name, code, body)
+		}
+	}
 }
