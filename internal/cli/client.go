@@ -341,7 +341,7 @@ func (c *APIClient) MessageIDSet(convID string) map[string]struct{} {
 	var body struct {
 		Messages []map[string]any `json:"messages"`
 	}
-	if err := c.GetJSON(request.BuildConversationMessagesPath(convID, "", 200), &body); err != nil {
+	if err := c.GetJSON(request.BuildConversationMessagesPath(convID, "", 200, true), &body); err != nil {
 		return out
 	}
 	for _, m := range body.Messages {

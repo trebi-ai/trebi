@@ -481,6 +481,7 @@ func (s *Server) handleConversationMessages(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	limit := parseLimit(r)
+	latest := r.URL.Query().Get("latest") == "true"
 	c, err := s.conv.Get(r.Context(), r.PathValue("id"))
 	if s.convErr(w, err, "conversation not found") || !s.requireConversationCovered(w, r, c) {
 		return
@@ -490,14 +491,15 @@ func (s *Server) handleConversationMessages(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	list, err := s.conv.ListMessages(r.Context(), c.ID, conversations.MessageListOpts{
-		Limit: limit, Cursor: cursor, Visible: vis,
+		Limit: limit, Cursor: cursor, Latest: latest, Visible: vis,
 	})
 	if s.convErr(w, err, "conversation not found") {
 		return
 	}
 	s.email.Decorate(r.Context(), list)
 	resp := map[string]any{"messages": list}
-	if len(list) == limit {
+	// The newest page has no next page.
+	if len(list) == limit && !latest {
 		resp["next_cursor"] = list[len(list)-1].ID
 	}
 	writeJSON(w, http.StatusOK, resp)

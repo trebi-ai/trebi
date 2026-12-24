@@ -55,6 +55,7 @@ func conversationCommand() *cli.Command {
 				Flags: []cli.Flag{
 					&cli.StringFlag{Name: "cursor", Usage: "pagination cursor (message id)"},
 					&cli.IntFlag{Name: "limit", Aliases: []string{"l"}, Value: 50, Usage: "max rows"},
+					&cli.BoolFlag{Name: "latest", Usage: "the newest rows, not the oldest"},
 					&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
 				},
 				Action: runConversationMessages,
@@ -234,7 +235,7 @@ func runConversationMessages(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	path := request.BuildConversationMessagesPath(id, c.String("cursor"), c.Int("limit"))
+	path := request.BuildConversationMessagesPath(id, c.String("cursor"), c.Int("limit"), c.Bool("latest"))
 	var body struct {
 		Messages   []map[string]any `json:"messages"`
 		NextCursor string           `json:"next_cursor"`

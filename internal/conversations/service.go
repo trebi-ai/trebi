@@ -263,6 +263,8 @@ func (r *Reach) where() (string, []any) {
 type MessageListOpts struct {
 	Limit  int
 	Cursor string
+	// Latest gives the newest Limit rows, still oldest first. It takes no Cursor.
+	Latest bool
 	// Visible keeps the rows that the reader may read; nil keeps all.
 	Visible *audience.Visibility
 }

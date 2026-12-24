@@ -4027,7 +4027,11 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				if err != nil {
 					return request.HTTPRequest{}, err
 				}
-				return mcpGet(request.BuildConversationMessagesPath(v[0], v[1], limit)), nil
+				latest, err := in.flag("latest")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return mcpGet(request.BuildConversationMessagesPath(v[0], v[1], limit, latest)), nil
 			}),
 			"create": actSamples("POST /v1/conversations",
 				Input{"workspace": "ws1", "title": "sync check"},

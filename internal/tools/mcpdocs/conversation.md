@@ -38,10 +38,11 @@ Run one action on the open view of the person, for example `open_item` or a filt
 - `input` (object, optional): input that agrees with the schema of the action.
 
 ### messages
-List messages of one conversation.
+List messages of one conversation, oldest first.
 - `id` (string, required): conversation id.
 - `cursor` (string, optional): pagination cursor from a prior page.
 - `limit` (number, optional): page size.
+- `latest` (boolean, optional): get the newest `limit` messages, still oldest first. A long conversation shows its end. Not with `cursor`, and the reply has no `next_cursor`.
 
 ### create
 Create one conversation.

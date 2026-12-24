@@ -32,6 +32,9 @@ func (s *Service) ListMessages(ctx context.Context, convID string, opts MessageL
 	if opts.Limit <= 0 {
 		opts.Limit = 50
 	}
+	if opts.Latest && opts.Cursor != "" {
+		return nil, fmt.Errorf("%w: latest does not take a cursor", ErrValidation)
+	}
 	q := `SELECT ` + msgCols + ` FROM conversation_messages WHERE conversation_id=?`
 	args := []any{convID}
 	if opts.Cursor != "" {
@@ -43,7 +46,11 @@ func (s *Service) ListMessages(ctx context.Context, convID string, opts MessageL
 		q += ` AND ` + cond
 		args = append(args, vals...)
 	}
-	q += ` ORDER BY id ASC LIMIT ?`
+	if opts.Latest {
+		q += ` ORDER BY id DESC LIMIT ?`
+	} else {
+		q += ` ORDER BY id ASC LIMIT ?`
+	}
 	args = append(args, opts.Limit)
 	rows, err := s.st.DB().QueryContext(ctx, q, args...)
 	if err != nil {
@@ -57,6 +64,9 @@ func (s *Service) ListMessages(ctx context.Context, convID string, opts MessageL
 			return nil, err
 		}
 		out = append(out, m)
+	}
+	if opts.Latest {
+		slices.Reverse(out)
 	}
 	return out, rows.Err()
 }
