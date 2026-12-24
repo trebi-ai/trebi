@@ -520,7 +520,15 @@ func (s *Reviews) RunNext(ctx context.Context) (bool, error) {
 		r.State, r.Reason, r.Error = ReviewFailed, reviewReason(err), oneLine(err.Error(), maxReviewError)
 	}
 	r.count()
-	if err := s.st.WithBusTx(ctx, func(tx *sql.Tx) error { return r.save(ctx, tx) }); err != nil {
+	if err := s.st.WithBusTx(ctx, func(tx *sql.Tx) error {
+		if err := r.save(ctx, tx); err != nil || r.State != ReviewDone {
+			return err
+		}
+		// The review that Trebi queued for the same files has nothing left to check.
+		_, err := tx.ExecContext(ctx, `DELETE FROM app_reviews WHERE artifact_id=? AND files_sha256=? AND state='queued' AND requested_by=? AND (level=? OR ?='full')`,
+			r.ArtifactID, r.FilesSHA256, reviewByTrebi, r.Level, r.Level)
+		return err
+	}); err != nil {
 		return true, err
 	}
 	s.log.InfoContext(ctx, reviewEvent, "artifact_id", r.ArtifactID, "review", r.ID, "version", r.Version, "level", r.Level, "state", r.State, "reason", r.Reason,

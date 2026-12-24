@@ -298,10 +298,19 @@ func TestReviewsSaved(t *testing.T) {
 	if got := r.end(t, id); got.ID != list[0].ID || got.State != ReviewDone {
 		t.Fatalf("the review of the person: %+v", got)
 	}
+	v = nextVersion(t, r.appServices, id, networkFiles("five"), userOrigin)
+	waits(ReviewShort, v, r.now.Add(10*time.Minute))
+	r.start(t, id, ReviewFull)
+	if ran, err := r.reviews.RunNext(t.Context()); !ran || err != nil {
+		t.Fatalf("the full review: %v %v", ran, err)
+	}
+	if list, _ := r.reviews.List(t.Context(), id); len(list) != 3 || list[0].Level != ReviewFull || list[0].State != ReviewDone {
+		t.Fatalf("a full review leaves the short one that waits: %+v", list)
+	}
 	if _, err := r.apps.Rename(t.Context(), id, "ideas", userOrigin); err != nil {
 		t.Fatal(err)
 	}
-	if list, err := r.reviews.List(t.Context(), id); err != nil || len(list) != 2 {
+	if list, err := r.reviews.List(t.Context(), id); err != nil || len(list) != 3 {
 		t.Fatalf("a rename queued a review: %+v %v", list, err)
 	}
 	if list, err := r.reviews.List(t.Context(), local.ArtifactID); err != nil || len(list) != 0 {
