@@ -96,16 +96,23 @@ func TestScan(t *testing.T) {
 	}
 	f.write(".claude/CLAUDE.md", "## Commits\nShort.\n")
 	f.write(".codex/AGENTS.md", "## Commits\nLong.\n")
-	f.write(".claude.json", `{"mcpServers":{"trebi":{"command":"trebi"},"docs":{"type":"http","url":"https://docs.dev/mcp"},"files":{"command":"npx","args":["files"]}}}`)
+	f.write(".claude.json", `{"mcpServers":{"trebi":{"command":"trebi"},"docs":{"type":"http","url":"https://docs.dev/mcp"},"files":{"command":"npx","args":["files","--mode","fast","-phunter2"]}}}`)
+	f.write(".codex/config.toml", "[mcp_servers.off]\ncommand = \"srv\"\nenabled = false\n")
+	f.write(".config/opencode/opencode.json", `{"mcp":{"both":{"type":"local","command":["old"]},"json":{"type":"local","command":["srv","--token","x"]},
+		"stopped":{"type":"local","command":["srv"]},"bad":7}}`)
+	f.write(".config/opencode/opencode.jsonc", `{"mcp":{ // two servers
+		"both":{"type":"local","command":["new"]},"stopped":{"enabled":false},}}`)
 	f.write(".cursor/mcp.json", `{"mcpServers": broken marker-text`)
 
 	for name, want := range map[string]runitems.Item{
-		"review":  {Kind: runitems.KindSkill, Origin: "machine", Description: "Read a change.", FoundIn: []string{"claude", "codex"}, On: true, RunsOn: "All harnesses"},
+		"review":  {Kind: runitems.KindSkill, Origin: "machine", Description: "Read a change.", FoundIn: []string{"claude", "opencode", "codex"}, On: true, RunsOn: "All harnesses"},
 		"spare":   {Kind: runitems.KindSkill, Origin: "machine", Description: "Kept.", Source: "Toolbed, not in a harness", FoundIn: []string{}, Kept: true, RunsOn: "Off"},
 		"vnc":     {Kind: runitems.KindSkill, Origin: "trebi", Description: "See a screen.", Source: "Added for runs", FoundIn: []string{}, On: true, RunsOn: "All harnesses", Removable: true},
 		"Commits": {Kind: runitems.KindInstruction, Origin: "machine", Description: "Short.", FoundIn: []string{"claude", "codex"}, On: true, RunsOn: "All harnesses", Instruction: &runitems.ItemInstruction{Lines: 1}},
 		"docs":    {Kind: runitems.KindMCP, Origin: "machine", FoundIn: []string{"claude"}, On: true, RunsOn: "All harnesses", MCP: &runitems.ItemMCP{Transport: "http", Address: "https://docs.dev/mcp", Login: runitems.LoginNone}},
-		"files":   {Kind: runitems.KindMCP, Origin: "machine", FoundIn: []string{"claude"}, On: true, RunsOn: "All harnesses", MCP: &runitems.ItemMCP{Transport: "stdio", Address: "npx files", Login: runitems.LoginNone}},
+		"files":   {Kind: runitems.KindMCP, Origin: "machine", FoundIn: []string{"claude"}, On: true, RunsOn: "All harnesses", MCP: &runitems.ItemMCP{Transport: "stdio", Address: "npx files --mode … -p…", Login: runitems.LoginNone}},
+		"both":    {Kind: runitems.KindMCP, Origin: "machine", FoundIn: []string{"opencode"}, On: true, RunsOn: "All harnesses", MCP: &runitems.ItemMCP{Transport: "stdio", Address: "new", Login: runitems.LoginNone}},
+		"json":    {Kind: runitems.KindMCP, Origin: "machine", FoundIn: []string{"opencode"}, On: true, RunsOn: "All harnesses", MCP: &runitems.ItemMCP{Transport: "stdio", Address: "srv --token …", HasKey: true, Login: runitems.LoginNone}},
 	} {
 		got := f.item(name)
 		want.ID, want.Name, want.Exceptions, want.OnHarnesses = got.ID, name, map[string]bool{}, []string{}
@@ -117,8 +124,8 @@ func TestScan(t *testing.T) {
 		}
 	}
 	l := f.list()
-	if len(l.Items) != 6 {
-		t.Errorf("got %d items, want 6: %+v", len(l.Items), l.Items)
+	if len(l.Items) != 8 {
+		t.Errorf("got %d items, want 8: %+v", len(l.Items), l.Items)
 	}
 	if len(l.Errors) != 1 || l.Errors[0].Harness != "cursor" || strings.Contains(l.Errors[0].Message, "marker") {
 		t.Errorf("errors = %+v", l.Errors)
@@ -234,10 +241,11 @@ func TestOwnItems(t *testing.T) {
 		"link key":     {runitems.KindSkill, "a", "https://hunter2@a.dev/repo", "source"},
 		"key address":  {runitems.KindMCP, "a", "https://a.dev/mcp?token=x", "source"},
 		"key command":  {runitems.KindMCP, "a", "srv --api-key short", "source"},
-		"short flag":   {runitems.KindMCP, "a", "srv -p hunter2", "source"},
 		"dsn":          {runitems.KindMCP, "a", "srv --dsn root:hunter2@tcp(db)/app", "source"},
 		"dsn word":     {runitems.KindMCP, "a", "srv postgres://root:hunter2@db/app", "source"},
 		"query word":   {runitems.KindMCP, "a", "srv https://a.dev/mcp?token=hunter2", "source"},
+		"dsn driver":   {runitems.KindMCP, "a", "srv jdbc:postgres://root:hunter2@db/app", "source"},
+		"header word":  {runitems.KindMCP, "a", `sh -c "srv 'Authorization: hunter2'"`, "source"},
 		"quote":        {runitems.KindMCP, "a", "srv 'x", "source"},
 		"key env word": {runitems.KindMCP, "a", "env A_TOKEN=short srv", "source"},
 	} {
@@ -249,11 +257,14 @@ func TestOwnItems(t *testing.T) {
 	}
 	for _, r := range [][3]string{
 		{"skill", "plan", filepath.Join(f.home, "src/plan")}, {"mcp", "docs", "https://docs.dev/mcp"},
-		{"mcp", "files", `npx files "/my docs"`}, {"instruction", "Style", "No emoji."},
+		{"mcp", "files", `npx files "/my docs" --mode fast --transport stdio -phunter2 https://a.dev/@a/b`}, {"instruction", "Style", "No emoji."},
 	} {
 		d, err := add(runitems.Kind(r[0]), r[1], r[2])
 		if err != nil || d.Origin != "trebi" || d.Source != "Added for runs" || !d.On || !d.Removable {
 			t.Fatalf("add %v: %+v, %v", r, d, err)
+		}
+		if d.MCP != nil && d.MCP.HasKey {
+			t.Errorf("add %v: has a key", r)
 		}
 		if _, err := add(runitems.Kind(r[0]), r[1], r[2]); !errors.Is(err, runitems.ErrNameTaken) {
 			t.Errorf("second %v: %v", r, err)

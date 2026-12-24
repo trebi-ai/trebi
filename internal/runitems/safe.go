@@ -20,10 +20,10 @@ var (
 	uuid      = regexp.MustCompile(`(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
 	wordRun   = regexp.MustCompile(`[A-Za-z0-9]{16,}`)
 	password  = regexp.MustCompile(`:.*@`)
-	envName   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-	pathValue = regexp.MustCompile(`^(?:/|~/|\.{1,2}/)[^\s=]*$`)
-	pkgValue  = regexp.MustCompile(`^@[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*(?:@[a-z0-9._^~-]+)?$`)
-	portValue = regexp.MustCompile(`^[0-9]{1,5}$`)
+	envWord   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
+	// plainValue is a path or a scoped package.
+	plainValue = regexp.MustCompile(`^(?:(?:~|\.{1,2})?/[^\s=]*|@[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*(?:@[a-z0-9._^~-]+)?)$`)
+	portValue  = regexp.MustCompile(`^[0-9]{1,5}$`)
 )
 
 // SafeAddress gives the scheme, host, and path of a server address. It drops
@@ -128,13 +128,12 @@ func safeFlag(name string, known []string) string {
 }
 
 func safeValue(flag, v string) string {
-	name, _, assigned := strings.Cut(v, "=")
 	switch {
-	case keyName.MatchString(flag) || tokenLike(v) && !assigned:
+	case keyName.MatchString(flag):
 		return hidden
-	case assigned && envName.MatchString(name) && !tokenLike(name):
-		return name + "=" + hidden
-	case pathValue.MatchString(v), pkgValue.MatchString(v), flag == "--port" && portValue.MatchString(v):
+	case envWord.MatchString(v):
+		return safeWord(v)
+	case !tokenLike(v) && (plainValue.MatchString(v) || flag == "--port" && portValue.MatchString(v)):
 		return v
 	}
 	return hidden
@@ -148,7 +147,7 @@ func safeWord(w string) string {
 		return "'" + safeWords(fields) + "'"
 	case len(fields) > 1:
 		return hidden
-	case assigned && envName.MatchString(name) && !tokenLike(name):
+	case envWord.MatchString(w) && !tokenLike(name):
 		return name + "=" + hidden
 	case strings.Contains(w, "://"):
 		return SafeAddress(w)
@@ -180,7 +179,7 @@ func urlHasKey(raw string) bool {
 			return true
 		}
 	}
-	return tokenLike(u.Host) || tokenLike(u.Path) || tokenLike(u.Fragment)
+	return tokenLike(u.Host) || tokenLike(u.Path) || tokenLike(u.Fragment) || tokenLike(u.Opaque)
 }
 
 // serverHasKey reports that the entry of a harness file can hold a key. Each
@@ -189,12 +188,48 @@ func serverHasKey(s agentwire.MCPServer) bool {
 	if s.URL != "" {
 		return len(s.Headers) > 0 || urlHasKey(s.URL)
 	}
+	var env []string
 	for name, v := range s.Env {
-		if keyName.MatchString(name) || tokenLike(v) {
+		env = append(env, name+"="+v)
+	}
+	return haveKey(env) || haveKey(append([]string{s.Command}, s.Args...))
+}
+
+// haveKey reports that a word looks like a key, or is the value of a flag, an
+// env variable, or a header with the name of a key. SafeCommand hides more,
+// because it hides each value that it does not know.
+func haveKey(words []string) bool {
+	named := false // the word before is the name of a key
+	for _, w := range words {
+		w = strings.Trim(w, `'"`)
+		if fields := strings.Fields(w); len(fields) > 1 {
+			if named || haveKey(fields) {
+				return true
+			}
+			continue
+		}
+		flag := strings.HasPrefix(w, "-")
+		if named && !flag && w != "" {
 			return true
 		}
+		if wordHasKey(w) {
+			return true
+		}
+		named = !strings.Contains(w, "=") && keyName.MatchString(w) && (flag || strings.HasSuffix(w, ":"))
 	}
-	// SafeCommand drops the user info and the query of an address.
-	return strings.Contains(SafeCommand(s.Command, s.Args), hidden) ||
-		slices.ContainsFunc(append([]string{s.Command}, s.Args...), func(w string) bool { return strings.Contains(w, "://") && urlHasKey(w) })
+	return false
+}
+
+func wordHasKey(w string) bool {
+	name, value, assigned := strings.Cut(w, "=")
+	if !assigned || strings.Contains(name, "://") {
+		name, value = "", w
+	}
+	if value != "" && keyName.MatchString(name) || tokenLike(name) {
+		return true
+	}
+	if strings.Contains(value, "://") {
+		return urlHasKey(value)
+	}
+	return tokenLike(value)
 }

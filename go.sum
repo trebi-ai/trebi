@@ -217,8 +217,8 @@ github.com/trebi-ai/agent-toolbed v0.22.0 h1:/YiJasd7AanjrLjMtJKsmydKHAkO17yoSMd
 github.com/trebi-ai/agent-toolbed v0.22.0/go.mod h1:e1QxNtTYgk4pM67ieeHCkoTOiCoAHsyjNfynZS99slY=
 github.com/trebi-ai/agent-visor v0.20.0 h1:MkOg8h6Fp3XgZBiEx/hqJiboLCSS8x3PkvOmfUCk86Y=
 github.com/trebi-ai/agent-visor v0.20.0/go.mod h1:DPEjqnlqy87WDQTKvldQn3iYm8+PWZe4ZCmR2Wpvcm0=
-github.com/trebi-ai/agent-wire v0.31.0 h1:boH2+BzhUC6Bw3Fh5kxz/JlQ+gc1JAgRR2Y49BXWTHQ=
-github.com/trebi-ai/agent-wire v0.31.0/go.mod h1:JyZ/tl2WdPn2jRdnn04exVdlvK6QEUPRCjYg8pf1Rdo=
+github.com/trebi-ai/agent-wire v0.31.1 h1:2ZryM20eiprMH9bkzRKG8jpPWCycoGzGvN0FSHn4smo=
+github.com/trebi-ai/agent-wire v0.31.1/go.mod h1:LeYX2d2lpaeZbwDeybrGNemzR2/ykP9tD8eolDBTbzU=
 github.com/trebi-ai/agent-wire/native v0.2.12 h1:nShjI1eDD7h1oXZXt9yHEEPt+Cpj6q16PydDQukQJs8=
 github.com/trebi-ai/agent-wire/native v0.2.12/go.mod h1:vlFl29mJdlznQ2bDf3Aod0PBAFNFBdhRAO2KwOL7Dpc=
 github.com/trebi-ai/agent-wire/native/provider/anthropic v0.2.4 h1:oGM32RaEE/nWKuYOypMfce6xNcp80bwnEN9KmG2Kgx8=

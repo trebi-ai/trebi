@@ -294,9 +294,9 @@ func readServer(harnessName, file, name string) (agentwire.MCPServer, error) {
 	if err != nil {
 		return agentwire.MCPServer{}, err
 	}
-	list, _ := agentwire.UserMCPServers(f, data) // a server that parses still works
+	list, _ := userServers(f, data) // a server that parses still works
 	for _, m := range list {
-		if m.Name != name {
+		if m.Name != name || m.Disabled {
 			continue
 		}
 		m.URL, m.Command = expand(m.URL), expand(m.Command)
@@ -307,7 +307,10 @@ func readServer(harnessName, file, name string) (agentwire.MCPServer, error) {
 			m.Env[k] = expand(v)
 		}
 		for k, v := range m.Headers {
-			m.Headers[k] = expand(v)
+			// A variable that is not set gives no header.
+			if m.Headers[k] = expand(v); strings.TrimSpace(strings.TrimPrefix(m.Headers[k], "Bearer")) == "" {
+				delete(m.Headers, k)
+			}
 		}
 		return m, nil
 	}

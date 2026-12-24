@@ -118,13 +118,18 @@ func TestKeyNeverLeaves(t *testing.T) {
 	var got []string
 	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		got = append(got, r.Header.Get("X-Key")+r.URL.Query().Get("key"))
+		if _, sent := r.Header["X-None"]; sent || r.Header.Get("Authorization") != "" {
+			t.Errorf("a header with no value: %v", r.Header)
+		}
 	}))
 	t.Cleanup(srv.Close)
 	f.write(".claude.json", fmt.Sprintf(`{"mcpServers":{
 		"header":{"type":"http","url":%q,"headers":{"X-Key":"%s"}},
 		"query":{"type":"http","url":%q},
 		"env":{"command":"/usr/bin/env","args":["--token=%[2]s"],"env":{"A_TOKEN":"%[2]s"}}}}`, srv.URL, marker, srv.URL+"/mcp?key="+marker))
-	f.write(".codex/config.toml", fmt.Sprintf("[mcp_servers.toml]\ncommand = \"/usr/bin/env\"\nenv = { A_TOKEN = %q }\n", marker))
+	f.write(".codex/config.toml", fmt.Sprintf("[mcp_servers.toml]\ncommand = \"/usr/bin/env\"\nenv = { A_TOKEN = %q }\n"+
+		"[mcp_servers.variable]\nurl = %q\nbearer_token_env_var = \"TEST_NOT_SET\"\nenv_http_headers = { X-Key = \"TEST_MARKER\", X-None = \"TEST_NOT_SET\" }\n", marker, srv.URL))
+	t.Setenv("TEST_MARKER", marker)
 	f.write(".cursor/mcp.json", fmt.Sprintf(`{"mcpServers":{"cur":{"command":"srv","env":{"A_TOKEN":%q}}, broken}`, marker))
 
 	run := f.forRun("claude")
@@ -142,7 +147,7 @@ func TestKeyNeverLeaves(t *testing.T) {
 		t.Fatal(err)
 	}
 	leaks["preview"] = p
-	for _, name := range []string{"header", "query"} {
+	for _, name := range []string{"header", "query", "variable"} {
 		up, err := f.svc.Upstream(t.Context(), name, "claude")
 		if err != nil {
 			t.Fatal(err)
@@ -154,11 +159,11 @@ func TestKeyNeverLeaves(t *testing.T) {
 		}
 		_ = resp.Body.Close()
 	}
-	if !slices.Equal(got, []string{marker, marker}) {
+	if !slices.Equal(got, []string{marker, marker, marker}) {
 		t.Errorf("the servers got %q", got)
 	}
 	srv.Close()
-	for _, name := range []string{"header", "query"} {
+	for _, name := range []string{"header", "query", "variable"} {
 		up, err := f.svc.Upstream(t.Context(), name, "claude")
 		if err != nil {
 			t.Fatal(err)

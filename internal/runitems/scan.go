@@ -193,12 +193,20 @@ func (m *machine) servers(id string) *part {
 	if !ok {
 		return &part{}
 	}
-	path := agentwire.UserMCPPath(f, m.userHome, runtime.GOOS, m.getenv)
-	return m.file(KindMCP, id, path, func(data []byte) ([]found, error) {
-		list, err := agentwire.UserMCPServers(f, data)
+	paths := []string{agentwire.UserMCPPath(f, m.userHome, runtime.GOOS, m.getenv)}
+	if f.Shape == agentwire.MCPShapeOpenCode {
+		paths = []string{paths[0] + "c", paths[0]} // OpenCode reads both, and the .jsonc wins
+	}
+	seen := map[string]bool{"trebi": true}
+	return m.file(KindMCP, id, paths, func(path string, data []byte) ([]found, error) {
+		list, err := userServers(f, data)
 		var out []found
 		for _, s := range list {
-			if s.Name == "trebi" || s.URL == "" && s.Command == "" {
+			if seen[s.Name] {
+				continue
+			}
+			seen[s.Name] = true
+			if s.Disabled || s.URL == "" && s.Command == "" {
 				continue
 			}
 			out = append(out, found{kind: KindMCP, name: s.Name, places: []place{{
@@ -209,12 +217,21 @@ func (m *machine) servers(id string) *part {
 	})
 }
 
+// userServers reads the servers of a harness file. OpenCode accepts comments
+// in its file.
+func userServers(f agentwire.UserMCP, data []byte) ([]agentwire.MCPServer, error) {
+	if f.Shape == agentwire.MCPShapeOpenCode {
+		data = agentwire.PlainJSON(data)
+	}
+	return agentwire.UserMCPServers(f, data)
+}
+
 func (m *machine) instructions(id string) *part {
 	path, ok := m.facts.InstructionPath(tbh.ID(id))
 	if !ok {
 		return &part{}
 	}
-	return m.file(KindInstruction, id, path, func(data []byte) ([]found, error) {
+	return m.file(KindInstruction, id, []string{path}, func(path string, data []byte) ([]found, error) {
 		var out []found
 		for _, s := range Split(data, filepath.Base(path)) {
 			out = append(out, found{kind: KindInstruction, name: s.Name, places: []place{{
@@ -225,39 +242,43 @@ func (m *machine) instructions(id string) *part {
 	})
 }
 
-// file reads path when it changed. The error of parse can quote the file,
-// so it goes nowhere.
-func (m *machine) file(kind Kind, id, path string, parse func([]byte) ([]found, error)) *part {
+// file reads all paths when one of them changed. The error of parse can quote
+// the file, so it goes nowhere.
+func (m *machine) file(kind Kind, id string, paths []string, parse func(path string, data []byte) ([]found, error)) *part {
 	key := string(kind) + "/" + id
 	p := m.parts[key]
 	if p == nil {
 		p = &part{}
 		m.parts[key] = p
 	}
-	changed := stamp(path)
+	changed := ""
+	for _, path := range paths {
+		changed += stamp(path) + "\n"
+	}
 	if p.stamp == changed {
 		return p
 	}
 	p.stamp, p.err = changed, nil
-	message := ""
-	data, err := os.ReadFile(path)
-	switch {
-	case os.IsNotExist(err):
-		p.items = nil
-	case err != nil:
-		message = "Trebi cannot open this file."
-	default:
-		items, err := parse(data)
-		if err != nil {
-			message = "Trebi cannot read this file. Its format is not correct."
-			break
+	var all []found
+	for _, path := range paths {
+		data, err := os.ReadFile(path)
+		if os.IsNotExist(err) {
+			continue
 		}
-		p.items = items
+		message := "Trebi cannot open this file."
+		if err == nil {
+			message = "Trebi cannot read this file. Its format is not correct."
+			var items []found
+			items, err = parse(path, data)
+			all = append(all, items...)
+		}
+		if err != nil {
+			p.err = &ScanError{Harness: id, Kind: kind, Path: path, Message: message}
+			m.log.Warn("harness file is not readable", "path", path)
+			return p
+		}
 	}
-	if message != "" {
-		p.err = &ScanError{Harness: id, Kind: kind, Path: path, Message: message}
-		m.log.Warn("harness file is not readable", "path", path)
-	}
+	p.items = all
 	return p
 }
 
