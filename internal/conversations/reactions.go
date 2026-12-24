@@ -41,8 +41,6 @@ type Reactor struct {
 	Who, Name string
 	// OnChannel marks a reaction that the account of the channel shows.
 	OnChannel bool
-	// Visible keeps the messages that the reader may see; nil keeps all.
-	Visible *audience.Visibility
 }
 
 // PersonReactor is the reaction key of a person who is not the owner.
@@ -110,14 +108,8 @@ func (s *Service) React(ctx context.Context, convID, messageID string, by Reacto
 	if emoji != "" && !isEmoji(emoji) {
 		return res, fmt.Errorf("%w: a reaction is one emoji", ErrValidation)
 	}
-	q := `SELECT ` + msgCols + ` FROM conversation_messages WHERE id=? AND conversation_id=? AND ` + spokenSQL
-	args := []any{messageID, convID}
-	if by.Visible != nil {
-		cond, vals := by.Visible.Where("audience_id")
-		q += ` AND ` + cond
-		args = append(args, vals...)
-	}
-	m, err := scanMsg(s.st.DB().QueryRowContext(ctx, q, args...))
+	m, err := scanMsg(s.st.DB().QueryRowContext(ctx, `SELECT `+msgCols+` FROM conversation_messages
+		WHERE id=? AND conversation_id=? AND `+spokenSQL, messageID, convID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return res, ErrNotFound
 	}

@@ -149,6 +149,25 @@ func conversationCommand() *cli.Command {
 				},
 			},
 			{
+				Name:      "react",
+				Usage:     "react to one message with an emoji; --remove takes your reaction away",
+				ArgsUsage: "<id> <message> [<emoji>]",
+				Flags: []cli.Flag{
+					&cli.BoolFlag{Name: "remove", Usage: "remove your reaction"},
+					&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
+				},
+				Action: func(_ context.Context, c *cli.Command) error {
+					id, message, emoji := c.Args().Get(0), c.Args().Get(1), c.Args().Get(2)
+					if id == "" || message == "" || (emoji == "") != c.Bool("remove") {
+						return fmt.Errorf("usage: trebi conversation react <id> <message> <emoji> | <id> <message> --remove")
+					}
+					if c.Bool("remove") {
+						return showJSON(c, request.BuildConversationUnreact(id, message))
+					}
+					return showJSON(c, request.BuildConversationReact(id, message, emoji))
+				},
+			},
+			{
 				Name:      "act",
 				Usage:     "run one action on the open view of the person",
 				ArgsUsage: "<id> <name>",

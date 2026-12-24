@@ -4143,6 +4143,20 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				}
 				return request.BuildConversationAct(v[0], v[1], input), nil
 			}),
+			"react": act("PUT /v1/conversations/{id}/messages/{message}/reaction", Input{"id": "01ABC", "message": "01DEF", "emoji": "👍"}, func(in Input) (request.HTTPRequest, error) {
+				v, err := in.reqStrs("id", "message", "emoji")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return request.BuildConversationReact(v[0], v[1], v[2]), nil
+			}),
+			"unreact": act("DELETE /v1/conversations/{id}/messages/{message}/reaction", Input{"id": "01ABC", "message": "01DEF"}, func(in Input) (request.HTTPRequest, error) {
+				v, err := in.reqStrs("id", "message")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return request.BuildConversationUnreact(v[0], v[1]), nil
+			}),
 			"interrupt": idReq("POST /v1/conversations/{id}/interrupt", "id", "01ABC", request.BuildConversationInterrupt),
 			"delete":    confirmDel("DELETE /v1/conversations/{id}", "id", "01ABC", request.BuildConversationDelete),
 			"outbox": act("GET /v1/conversations/{id}/outbox", Input{"id": "01ABC"}, func(in Input) (request.HTTPRequest, error) {
