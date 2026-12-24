@@ -759,12 +759,16 @@ func (s *session) markHeld() bool {
 func (s *session) takePrompt(in wire.PromptInput) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	text := in.Text
+	prompt := in.Text
+	if in.Note != "" {
+		prompt += "\n\n" + in.Note
+	}
+	text := prompt
 	if s.pendingRecap != "" {
 		text = s.pendingRecap + text
 		s.pendingRecap = ""
 	}
-	s.lastPrompt = in.Text
+	s.lastPrompt = prompt // a harness can echo it
 	s.lastChannel = in.Connector
 	s.headless = in.Headless
 	return text

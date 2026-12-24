@@ -70,6 +70,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/secretsvc"
 	"github.com/trebi-ai/trebi/internal/skills"
+	"github.com/trebi-ai/trebi/internal/speech"
 	"github.com/trebi-ai/trebi/internal/state"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/templates"
@@ -179,7 +180,13 @@ type ControlPlane struct {
 	// resultSeq is the last bus event that postThreadResults read.
 	resultSeq int64
 	Channels  *channels.Service
-	Outbox    *outbox.Service
+	// Speech turns voice into text on this machine. The API and the channel
+	// files share it, because it runs one recording at a time.
+	Speech *speech.Service
+	// uploads holds the files of messages, and media copies those of channel events.
+	uploads *uploads.Store
+	media   *channels.Media
+	Outbox  *outbox.Service
 	// Router resolves alert and test routes.
 	Router  *notify.Resolver
 	Harness *harness.Service
@@ -510,6 +517,8 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	parker := runs.NewParker(r, launcher, reqSvc, chainSvc, artGate, toolbed.NewGate(tb), runs.NewRestartGate(r))
 	r.SetParker(parker)
 	c := &ControlPlane{
+		Speech:         speech.New(tb, home.SpeechDir(), speech.DefaultPins()),
+		uploads:        uploads.NewStore(st, home.UploadsDir(), 0),
 		Store:          st,
 		Runs:           r,
 		Workspaces:     ws,
@@ -562,6 +571,8 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	pz.SetEndHook(c)
 	r.SetLimitHook(c)
 	ch.WithLiveTurns(c)
+	c.media = channels.NewMedia(st, c.uploads, ch, c.Speech, nil, c.log)
+	c.media.OnReady(c.releaseMedia)
 	conv.BindChatHandlers(c)
 	chainSvc.WithTranscripts(c)
 	c.Links = machines.NewLinks(st, cl, opts.Version)
@@ -793,6 +804,10 @@ func (c *ControlPlane) Start(parent context.Context) {
 	c.startTools(ctx)
 
 	if !c.Opts.Shadow {
+		// A stop in the middle of a copy leaves a file with no row.
+		if err := c.uploads.Sweep(ctx); err != nil {
+			c.log.Warn("upload sweep", "error", err)
+		}
 		// The queue reads the channel connectors, so they load before it starts.
 		if err := c.Connectors.Load(); err != nil {
 			c.log.Error("connectors load", "path", home.ConnectionsDir(), "err", err)
@@ -1047,6 +1062,7 @@ func (c *ControlPlane) Stop() {
 		}
 		cancel()
 	}
+	c.media.Close()
 	// The app address stopped before, so no request reaches a service of an app now.
 	c.AppSchedules.Close()
 	if c.AppSupervisor != nil {
@@ -1506,7 +1522,7 @@ func (c *ControlPlane) busPrune(ctx context.Context) {
 			} else if n > 0 {
 				c.log.Info("folder sessions pruned", "rows", n)
 			}
-			if n, err := uploads.NewStore(c.Store, home.UploadsDir(), 0).Prune(ctx, time.Now().UTC()); err != nil {
+			if n, err := c.uploads.Prune(ctx, time.Now().UTC()); err != nil {
 				c.log.Warn("upload prune", "error", err)
 			} else if n > 0 {
 				c.log.Info("uploads pruned", "rows", n)

@@ -76,7 +76,7 @@ type Media struct {
 	Kind       string `json:"kind"`
 	Name       string `json:"name"`
 	Mime       string `json:"mime"`
-	Size       int64  `json:"size"`
+	Size       int64  `json:"size,omitempty"`
 	DurationMS int64  `json:"duration_ms,omitempty"`
 	State      string `json:"state,omitempty"`
 }
@@ -293,7 +293,7 @@ func (s *Store) PutMedia(ctx context.Context, ws, eventID string, files []MediaF
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		m := Media{ID: IDPrefix + ulid.Make().String(), Name: f.Name, Mime: baseMIME(f.Mime), DurationMS: f.DurationMS, State: f.State}
+		m := Media{ID: IDPrefix + ulid.Make().String(), Name: filepath.Base(f.Name), Mime: baseMIME(f.Mime), DurationMS: f.DurationMS, State: f.State}
 		m.Kind = mediaKind(m.Mime)
 		var digest string
 		if m.State == "" {
@@ -325,6 +325,9 @@ func (s *Store) PutMedia(ctx context.Context, ws, eventID string, files []MediaF
 	written = true
 	return out, nil
 }
+
+// KindOf is the kind of a channel item with a media type.
+func KindOf(mimeType string) string { return mediaKind(baseMIME(mimeType)) }
 
 // copyMedia copies src to dst. A source that does not open gives StateMissing,
 // and a file above MediaMaxFile gives StateTooLarge.
@@ -471,6 +474,30 @@ func (s *Store) Prune(ctx context.Context, now time.Time) (int, error) {
 	return n, nil
 }
 
+// Sweep deletes each file of the upload folder that has no row and is older
+// than one hour. A stop in the middle of a copy leaves such a file.
+func (s *Store) Sweep(ctx context.Context) error {
+	paths, err := filepath.Glob(filepath.Join(s.dir, "*", IDPrefix+"*"))
+	if err != nil {
+		return err
+	}
+	for _, p := range paths {
+		info, err := os.Stat(p)
+		if err != nil || time.Since(info.ModTime()) < sweepAge {
+			continue
+		}
+		id, _, _ := strings.Cut(filepath.Base(p), ".")
+		var found bool
+		if err := s.st.DB().QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM uploads WHERE id = ?)`, id).Scan(&found); err != nil {
+			return err
+		}
+		if !found {
+			s.removeFile(p)
+		}
+	}
+	return nil
+}
+
 type storedFile struct {
 	id, path string
 	size     int64
@@ -505,28 +532,4 @@ func (s *Store) removeFile(path string) bool {
 		return false
 	}
 	return true
-}
-
-// Sweep deletes each file of the upload folder that has no row and is older
-// than one hour. A stop in the middle of a copy leaves such a file.
-func (s *Store) Sweep(ctx context.Context) error {
-	paths, err := filepath.Glob(filepath.Join(s.dir, "*", IDPrefix+"*"))
-	if err != nil {
-		return err
-	}
-	for _, p := range paths {
-		info, err := os.Stat(p)
-		if err != nil || time.Since(info.ModTime()) < sweepAge {
-			continue
-		}
-		id, _, _ := strings.Cut(filepath.Base(p), ".")
-		var found bool
-		if err := s.st.DB().QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM uploads WHERE id = ?)`, id).Scan(&found); err != nil {
-			return err
-		}
-		if !found {
-			s.removeFile(p)
-		}
-	}
-	return nil
 }

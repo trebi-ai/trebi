@@ -28,6 +28,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/uploads"
 	"github.com/trebi-ai/trebi/internal/workspaces"
 )
 
@@ -299,6 +300,9 @@ func (c *ControlPlane) dispatchLane(ctx context.Context, l lane) {
 	if c.policyDefer(ctx, item) {
 		return
 	}
+	if c.waitMedia(ctx, item) {
+		return
+	}
 	if kind == dispatch.KindAssistant {
 		// The assistant takes one turn at a time per conversation (plan E.4):
 		// the next item waits until the live turn ends.
@@ -404,7 +408,7 @@ func (c *ControlPlane) dispatchLane(ctx context.Context, l lane) {
 		}
 		if batch != nil {
 			wake.Body = fillTemplate(j.Prompt, batch.vars)
-		} else if meta := channelMeta(item); meta != "" {
+		} else if meta := c.channelMeta(ctx, item); meta != "" {
 			// The user turn keeps the plain text; only the agent sees the ids.
 			wake.Message += "\n\n" + meta
 		}
@@ -1280,6 +1284,33 @@ func (c *ControlPlane) Busy(ctx context.Context, convID string) bool {
 	return false
 }
 
+// waitMedia defers a channel item while Trebi copies the files of its event.
+// When the files are there, the text var gets the words of a voice message. A
+// batch does not wait.
+func (c *ControlPlane) waitMedia(ctx context.Context, item *dispatch.QueueItem) bool {
+	if item.ResumeOf != "" || dispatch.IsBatchLane(item.ConversationKey) || !c.Connectors.IsChannel(item.Connector) {
+		return false
+	}
+	text, ok := c.media.Ready(ctx, item)
+	if !ok {
+		if err := c.queue.Defer(ctx, item.ID, c.now().Add(2*time.Second), dispatch.DeferMedia); err != nil {
+			c.log.Warn("queue defer for files", "queue_id", item.ID, "error", err)
+		}
+		return true
+	}
+	if text != "" && item.Vars != nil {
+		item.Vars["text"] = text
+	}
+	return false
+}
+
+// releaseMedia makes the items that wait for files due now.
+func (c *ControlPlane) releaseMedia(string) {
+	if _, err := c.queue.Release(context.Background(), dispatch.DeferMedia); err != nil {
+		c.log.Warn("queue release for files", "error", err)
+	}
+}
+
 // waitHarnessUpdate defers item while the visor updates its harness.
 func (c *ControlPlane) waitHarnessUpdate(ctx context.Context, item *dispatch.QueueItem, harness string) bool {
 	if c.Harness == nil || !c.Harness.Updating(ctx, harness) {
@@ -1364,7 +1395,7 @@ func (c *ControlPlane) messageText(ctx context.Context, item *dispatch.QueueItem
 		item.EventID).Scan(&typ, &instance, &raw) // a missing row is a plain message
 	if typ != "reaction" {
 		msg := fillTemplate(continuationTemplate, item.Vars)
-		if meta := channelMeta(item); meta != "" {
+		if meta := c.channelMeta(ctx, item); meta != "" {
 			msg += "\n\n" + meta
 		}
 		return msg
@@ -1380,13 +1411,12 @@ func (c *ControlPlane) messageText(ctx context.Context, item *dispatch.QueueItem
 		} `json:"data"`
 	}
 	_ = json.Unmarshal([]byte(raw), &ev) // a bad payload has no quote
-	quote := strings.TrimSpace(ev.Data.MessageText)
-	if quote == "" {
-		// The adapter did not send the text; a stored message has it.
-		_ = c.Store.DB().QueryRowContext(ctx, `SELECT COALESCE(text,'') FROM events WHERE instance=? AND source_id=?`,
-			instance, target).Scan(&quote)
-		quote = strings.TrimSpace(quote)
-	}
+	// The stored text has the words of a voice message. A message that is not
+	// stored has only the text of the adapter.
+	var quote string
+	_ = c.Store.DB().QueryRowContext(ctx, `SELECT COALESCE(text,'') FROM events WHERE instance=? AND source_id=?`,
+		instance, target).Scan(&quote)
+	quote = cmp.Or(strings.TrimSpace(quote), strings.TrimSpace(ev.Data.MessageText))
 	if quote == "" {
 		return msg
 	}
@@ -1397,8 +1427,9 @@ func (c *ControlPlane) messageText(ctx context.Context, item *dispatch.QueueItem
 }
 
 // channelMeta is the id line of a channel message: the sender, the message
-// id, the quoted message, and the files. It is empty without a message id.
-func channelMeta(item *dispatch.QueueItem) string {
+// id, the quoted message, the files, and the length of a voice message. It is
+// empty without a message id.
+func (c *ControlPlane) channelMeta(ctx context.Context, item *dispatch.QueueItem) string {
 	id := item.Vars["message_id"]
 	if id == "" {
 		return ""
@@ -1423,6 +1454,16 @@ func channelMeta(item *dispatch.QueueItem) string {
 	}
 	if len(files) > 0 {
 		parts = append(parts, "files: "+strings.Join(files, "; "))
+	}
+	media, err := c.uploads.MediaOf(ctx, item.EventID)
+	if err != nil {
+		c.log.Warn("read channel files", "event_id", item.EventID, "error", err)
+	}
+	for _, m := range media[item.EventID] {
+		if m.Kind == uploads.KindAudio && m.DurationMS > 0 {
+			d := time.Duration(m.DurationMS) * time.Millisecond
+			parts = append(parts, fmt.Sprintf("voice message, %d:%02d", int(d.Minutes()), int(d.Seconds())%60))
+		}
 	}
 	return "(" + strings.Join(parts, ", ") + ")"
 }

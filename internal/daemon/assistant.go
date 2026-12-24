@@ -127,7 +127,11 @@ func (c *ControlPlane) dispatchAssistant(ctx context.Context, item *dispatch.Que
 		c.failOrRetry(ctx, item, err, nil)
 		return
 	}
-	text := expandVars(item.Prompt, item.Vars)
+	text, note := expandVars(item.Prompt, item.Vars), ""
+	if strings.TrimSpace(item.Prompt) == "" {
+		// A channel event carries the message as the text var.
+		text, note = strings.TrimSpace(item.Vars["text"]), c.channelMeta(ctx, item)
+	}
 	noJournal := false
 	if strings.TrimSpace(text) == "" {
 		noJournal = true
@@ -150,6 +154,7 @@ func (c *ControlPlane) dispatchAssistant(ctx context.Context, item *dispatch.Que
 	_, sender := c.eventSender(ctx, item.EventID)
 	if _, err := c.asst.Ask(ctx, convID, assistant.PromptInput{
 		Text:           text,
+		Note:           note,
 		Connector:      addr.Connector,
 		Instance:       addr.Instance,
 		Room:           addr.Room,
