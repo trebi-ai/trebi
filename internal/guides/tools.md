@@ -125,7 +125,7 @@ trebi tool items add instruction "Short replies" "Reply in short sentences."
 trebi tool items login docs
 ```
 
-A choice is for all harnesses, and `--harness` sets an exception for one harness. `preview` shows the text, the skills, and the servers that a run of that harness gets, and the items that it leaves out. `add` makes an item that only runs use. A server with a key stays in the file of its harness. The assistant uses `tool.items`, `tool.items_set`, `tool.items_preview`, and the `tool.item_*` actions.
+A choice is for all harnesses, and `--harness` sets an exception for one harness. `preview` shows the text, the skills, and the servers that a run of that harness gets, and the items that it leaves out. `add` makes an item that only runs use. A server with a key stays in the file of its harness. A job or an agent can read the items, but it cannot change them. The assistant uses `tool.items`, `tool.items_set`, `tool.items_preview`, and the `tool.item_*` actions.
 
 ## Instruction files of a repository
 

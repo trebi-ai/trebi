@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/trebi-ai/trebi/internal/harness"
 	"github.com/trebi-ai/trebi/internal/home"
+	"github.com/trebi-ai/trebi/internal/procgroup"
 	"github.com/trebi-ai/trebi/internal/store"
 	"gopkg.in/yaml.v3"
 )
@@ -958,12 +960,15 @@ func (src Source) ref() string {
 	return src.Path
 }
 
-// validate checks the kind and that exactly one location is set.
-func (src Source) validate() error {
+// Validate checks the kind and that exactly one location is set.
+func (src Source) Validate() error {
 	switch src.Kind {
 	case "git":
 		if src.URL == "" {
 			return fmt.Errorf("source kind git needs url")
+		}
+		if !gitURL(src.URL) {
+			return errors.New("a git source is a link that starts with https:// or ssh://, or git@host:path")
 		}
 	case "folder":
 		if src.Path == "" {
@@ -975,9 +980,23 @@ func (src Source) validate() error {
 	return nil
 }
 
+var gitAtHost = regexp.MustCompile(`^git@[A-Za-z0-9][A-Za-z0-9.-]*:[^:\s][^\s]*$`)
+
+// gitURL keeps an option, a program (ext::), and a local file away from git.
+func gitURL(raw string) bool {
+	if gitAtHost.MatchString(raw) {
+		return true
+	}
+	u, err := url.Parse(raw)
+	return err == nil && (u.Scheme == "https" || u.Scheme == "ssh") && u.Host != "" && !strings.HasPrefix(u.Host, "-")
+}
+
+// cloneWait bounds one git clone.
+const cloneWait = 2 * time.Minute
+
 // fetch copies the source into dir. An existing dir is replaced.
 func (src Source) fetch(ctx context.Context, dir string) error {
-	if err := src.validate(); err != nil {
+	if err := src.Validate(); err != nil {
 		return err
 	}
 	tmp := dir + ".fetch"
@@ -1001,7 +1020,15 @@ func (src Source) fetch(ctx context.Context, dir string) error {
 
 func (src Source) fetchInto(ctx context.Context, tmp string) error {
 	if src.Kind == "git" {
-		out, err := exec.CommandContext(ctx, "git", "clone", "--depth", "1", src.URL, tmp).CombinedOutput()
+		ctx, cancel := context.WithTimeout(ctx, cloneWait)
+		defer cancel()
+		out, err := procgroup.Command{
+			Args: []string{"git", "clone", "--depth", "1", "--", src.URL, tmp},
+			Env:  append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_ALLOW_PROTOCOL=https:ssh"),
+		}.Run(ctx, 4<<10)
+		if ctx.Err() != nil {
+			return errors.New("git clone took too long")
+		}
 		if err != nil {
 			return fmt.Errorf("git clone: %s", strings.TrimSpace(string(out)))
 		}

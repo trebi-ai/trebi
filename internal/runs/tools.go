@@ -67,9 +67,11 @@ type ToolSkill struct {
 }
 
 // ToolMCP is one MCP server of a tool of the set. RunToken turns the server
-// into a remote server that carries the run token.
+// into a remote server that carries the run token. ItemID is the run item of
+// the server, and empty for a server of the tool set.
 type ToolMCP struct {
 	Tool     string
+	ItemID   string
 	Server   agentwire.MCPServer
 	RunToken bool
 }
@@ -95,10 +97,12 @@ type ItemSource interface {
 	ForRun(ctx context.Context, harness string) (RunItems, error)
 }
 
-// RunItems are the text, the skills, and the MCP servers of one run.
+// RunItems are the text, the skills, and the MCP servers of one run. A run
+// gets a skill of OffSkills only when its job or its agent names the skill.
 type RunItems struct {
 	Instructions string
 	Skills       []ToolSkill
+	OffSkills    []ToolSkill
 	MCP          []ToolMCP
 	LeftOut      []LeftOut
 }
@@ -263,9 +267,10 @@ func (s *Service) resolveItems(ctx context.Context, opts *LaunchOpts) {
 	items, err := s.items.ForRun(ctx, opts.harnessName())
 	if err != nil {
 		s.log.Warn("run items", "job_id", opts.JobID, "err", err)
+		return // the run keeps the skills that it has
 	}
 	opts.Tools.Instructions, opts.Tools.LeftOut = items.Instructions, items.LeftOut
-	opts.addItemSkills(items.Skills)
+	opts.addItemSkills(items)
 	tool := agentcli.Detect(cmp.Or(opts.harnessCommand(), "claude"))
 	unsupported := s.ActionsSupported(ctx, tool.Name(), runRuntimeName(s, tool, *opts), true) != nil
 	taken := map[string]bool{}
@@ -276,7 +281,7 @@ func (s *Service) resolveItems(ctx context.Context, opts *LaunchOpts) {
 		switch {
 		case taken[m.Server.Name]:
 		case unsupported:
-			opts.Tools.LeftOut = append(opts.Tools.LeftOut, LeftOut{ID: "mcp:" + m.Server.Name, Kind: "mcp", Name: m.Server.Name, Reason: LeftOutUnsupported})
+			opts.Tools.LeftOut = append(opts.Tools.LeftOut, LeftOut{ID: m.ItemID, Kind: "mcp", Name: m.Tool, Reason: LeftOutUnsupported})
 		default:
 			m.Server = m.ServerFor(opts.ActorToken)
 			opts.Tools.MCP = append(opts.Tools.MCP, m)
@@ -286,13 +291,13 @@ func (s *Service) resolveItems(ctx context.Context, opts *LaunchOpts) {
 
 // addItemSkills keeps a global skill only when it is an item of the run or
 // the job or its agent names it. A skill of the tool set wins over it.
-func (o *LaunchOpts) addItemSkills(items []ToolSkill) {
+func (o *LaunchOpts) addItemSkills(items RunItems) {
 	named := slices.Clone(o.JobSkills)
 	if o.Kit != nil {
 		named = append(named, o.Kit.Skills...)
 	}
 	dirs := map[string]string{}
-	for _, sk := range items {
+	for _, sk := range items.Skills {
 		dirs[sk.Name] = sk.Dir
 	}
 	inSet := map[string]bool{}
@@ -315,7 +320,13 @@ func (o *LaunchOpts) addItemSkills(items []ToolSkill) {
 		}
 		r.Used = slices.Contains(named, r.Name) || on && !inSet[r.Name]
 	}
-	for _, sk := range items {
+	add := slices.Clone(items.Skills)
+	for _, sk := range items.OffSkills {
+		if slices.Contains(named, sk.Name) {
+			add = append(add, sk)
+		}
+	}
+	for _, sk := range add {
 		if !known[sk.Name] {
 			o.Tools.Skills = append(o.Tools.Skills, sk)
 		}

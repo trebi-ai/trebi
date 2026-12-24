@@ -2,8 +2,11 @@ package runitems
 
 import (
 	"net/url"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
+	"unicode"
 
 	agentwire "github.com/trebi-ai/agent-wire"
 )
@@ -16,6 +19,11 @@ var (
 	keyPrefix = regexp.MustCompile(`\b(?:(?:sk|pk|rk|pat|ntn|whsec)[-_]|npm_|gh[pousr]_|github_pat_|glpat-|xox[a-z]-|lin_api_|eyJ|AKIA|ASIA|AIza|ya29\.)[A-Za-z0-9_-]{10,}`)
 	uuid      = regexp.MustCompile(`(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
 	wordRun   = regexp.MustCompile(`[A-Za-z0-9]{16,}`)
+	password  = regexp.MustCompile(`:.*@`)
+	envName   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	pathValue = regexp.MustCompile(`^(?:/|~/|\.{1,2}/)[^\s=]*$`)
+	pkgValue  = regexp.MustCompile(`^@[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*(?:@[a-z0-9._^~-]+)?$`)
+	portValue = regexp.MustCompile(`^[0-9]{1,5}$`)
 )
 
 // SafeAddress gives the scheme, host, and path of a server address. It drops
@@ -38,16 +46,19 @@ func SafeAddress(raw string) string {
 	return u.Scheme + "://" + host + strings.Join(parts, "/")
 }
 
-// SafeCommand gives a command line for people. It hides env values, the
-// values of flags with a key-like name, and each word that looks like a key.
+// SafeCommand gives a command line for people. A name of a flag does not tell
+// if its value is a key, so it shows only the values that cannot be one: a
+// path, a package, or a port. It hides env values and each word that looks
+// like a key.
 func SafeCommand(cmd string, args []string) string {
 	return safeWords(append([]string{cmd}, args...))
 }
 
 // tokenLike reports that s has a part that looks like a key: a known key
-// prefix, a UUID, or a long run of letters and digits.
+// prefix, a UUID, a password before a host, or a long run of letters and
+// digits.
 func tokenLike(s string) bool {
-	if keyPrefix.MatchString(s) || uuid.MatchString(s) {
+	if keyPrefix.MatchString(s) || uuid.MatchString(s) || password.MatchString(s) {
 		return true
 	}
 	for _, r := range wordRun.FindAllString(s, -1) {
@@ -58,36 +69,103 @@ func tokenLike(s string) bool {
 	return false
 }
 
+// launcherFlags gives the flags of a program that take no value, and the flag
+// that takes a module name. They count up to the first word that is no flag.
+func launcherFlags(program string) []string {
+	switch filepath.Base(program) {
+	case "npx", "bunx":
+		return []string{"-y", "--yes"}
+	case "docker", "podman":
+		return []string{"-i", "-t", "-it", "--interactive", "--tty", "--rm", "--init"}
+	case "python", "python3":
+		return []string{"-m", "-u"}
+	}
+	return nil
+}
+
 func safeWords(words []string) string {
 	out := make([]string, 0, len(words))
-	hide := false
-	for _, w := range words {
-		name, _, assigned := strings.Cut(w, "=")
-		flag := strings.HasPrefix(w, "-")
+	known := launcherFlags(words[0])
+	before := "" // the flag that the next word can belong to
+	for i, w := range words {
+		name, value, assigned := strings.Cut(w, "=")
 		switch {
-		case hide:
-			out = append(out, hidden)
-		case assigned && !strings.Contains(name, "://") && (!flag || keyName.MatchString(name)):
-			out = append(out, safeWord(name)+"="+hidden)
+		case before != "" && (keyName.MatchString(before) || !strings.HasPrefix(w, "-")):
+			flag := before
+			if before = ""; strings.HasPrefix(w, "-") {
+				before = w // or this is a flag too, and flag takes no value
+			}
+			w = safeValue(flag, w)
+		case !strings.HasPrefix(w, "-"):
+			if i > 0 && w != "run" {
+				known = nil
+			}
+			w = safeWord(w)
+		case w == "-" || w == "--":
+		case assigned:
+			w = safeFlag(name, known) + "=" + safeValue(name, value)
 		default:
-			out = append(out, safeWord(w))
+			if !slices.Contains(known, w) {
+				before = w
+			}
+			w = safeFlag(w, known)
 		}
-		hide = flag && !assigned && keyName.MatchString(w)
+		out = append(out, w)
 	}
 	return strings.Join(out, " ")
 }
 
+// safeFlag hides a value that is in one word with its flag, for example the
+// one of -ppassword.
+func safeFlag(name string, known []string) string {
+	switch {
+	case tokenLike(name) || strings.ContainsFunc(name, unicode.IsSpace):
+		return hidden
+	case len(name) > 2 && name[1] != '-' && name != "-stdio" && name != "-jar" && !slices.Contains(known, name):
+		return name[:2] + hidden
+	}
+	return name
+}
+
+func safeValue(flag, v string) string {
+	name, _, assigned := strings.Cut(v, "=")
+	switch {
+	case keyName.MatchString(flag) || tokenLike(v) && !assigned:
+		return hidden
+	case assigned && envName.MatchString(name) && !tokenLike(name):
+		return name + "=" + hidden
+	case pathValue.MatchString(v), pkgValue.MatchString(v), flag == "--port" && portValue.MatchString(v):
+		return v
+	}
+	return hidden
+}
+
 func safeWord(w string) string {
+	name, _, assigned := strings.Cut(w, "=")
 	fields := strings.Fields(w)
 	switch {
-	case len(fields) > 1 && !keyName.MatchString(w):
+	case len(fields) > 1 && !keyName.MatchString(w) && !strings.ContainsAny(w, "'\"\\"):
 		return "'" + safeWords(fields) + "'"
-	case len(fields) > 1, !strings.Contains(w, "://") && tokenLike(w):
+	case len(fields) > 1:
 		return hidden
+	case assigned && envName.MatchString(name) && !tokenLike(name):
+		return name + "=" + hidden
 	case strings.Contains(w, "://"):
 		return SafeAddress(w)
+	case assigned || tokenLike(w):
+		return hidden
 	}
 	return w
+}
+
+// linkHasKey reports that the link of a skill holds a key. A user name with
+// no password is normal for ssh.
+func linkHasKey(raw string) bool {
+	if u, err := url.Parse(raw); err == nil && u.Scheme == "ssh" {
+		_, has := u.User.Password()
+		return has
+	}
+	return !strings.HasPrefix(raw, "git@") && urlHasKey(raw)
 }
 
 // urlHasKey reports that an address can hold a key. A query counts only when
@@ -116,5 +194,7 @@ func serverHasKey(s agentwire.MCPServer) bool {
 			return true
 		}
 	}
-	return strings.Contains(SafeCommand(s.Command, s.Args), hidden)
+	// SafeCommand drops the user info and the query of an address.
+	return strings.Contains(SafeCommand(s.Command, s.Args), hidden) ||
+		slices.ContainsFunc(append([]string{s.Command}, s.Args...), func(w string) bool { return strings.Contains(w, "://") && urlHasKey(w) })
 }

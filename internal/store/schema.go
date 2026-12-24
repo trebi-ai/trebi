@@ -805,7 +805,6 @@ func migrations() []string {
 			kind          TEXT NOT NULL,
 			name          TEXT NOT NULL,
 			body_hash     TEXT NOT NULL DEFAULT '',
-			login_need    TEXT NOT NULL DEFAULT '',
 			first_seen_at TEXT NOT NULL,
 			PRIMARY KEY (kind, name)
 		);

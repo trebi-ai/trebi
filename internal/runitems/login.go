@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -12,6 +12,7 @@ import (
 
 	"github.com/trebi-ai/trebi/internal/alerts"
 	"github.com/trebi-ai/trebi/internal/connectors"
+	"github.com/trebi-ai/trebi/internal/store"
 )
 
 const (
@@ -27,7 +28,7 @@ func (l Login) waits() bool { return l == LoginOut || l == LoginEnded }
 
 // Login starts the browser login of a server. All runs share it.
 func (s *Service) Login(ctx context.Context, id string) (connectors.LoginStart, error) {
-	name, srv, _, err := s.loginServer(ctx, id)
+	name, srv, _, err := s.loginServer(ctx, id, Login.waits)
 	if err != nil {
 		return connectors.LoginStart{}, err
 	}
@@ -40,7 +41,7 @@ func (s *Service) Login(ctx context.Context, id string) (connectors.LoginStart, 
 
 // Logout ends the login of a server.
 func (s *Service) Logout(ctx context.Context, id string) (Item, error) {
-	_, srv, login, err := s.loginServer(ctx, id)
+	_, srv, login, err := s.loginServer(ctx, id, func(l Login) bool { return l == LoginIn })
 	if err != nil {
 		return Item{}, err
 	}
@@ -61,8 +62,9 @@ func (s *Service) Logout(ctx context.Context, id string) (Item, error) {
 	return d.Item, nil
 }
 
-// loginServer gives the server of an item that needs a login.
-func (s *Service) loginServer(ctx context.Context, id string) (string, server, Login, error) {
+// loginServer gives the first address of an item whose login is as want says,
+// else the address of the default harness.
+func (s *Service) loginServer(ctx context.Context, id string, want func(Login) bool) (string, server, Login, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	v, err := s.load(ctx, false)
@@ -73,8 +75,13 @@ func (s *Service) loginServer(ctx context.Context, id string) (string, server, L
 	if err != nil {
 		return "", server{}, "", err
 	}
-	srv := e.server(v.def())
-	login := s.login(e, srv)
+	if e.kind != KindMCP {
+		return "", server{}, "", ErrNoLogin
+	}
+	servers := e.servers(v)
+	i := max(0, slices.IndexFunc(servers, func(srv server) bool { return want(s.login(v, srv)) }))
+	srv := servers[i]
+	login := s.login(v, srv)
 	if login == LoginNone {
 		return "", server{}, "", ErrNoLogin
 	}
@@ -84,7 +91,25 @@ func (s *Service) loginServer(ctx context.Context, id string) (string, server, L
 // Checks wakes the loop of Check after a new server address.
 func (s *Service) Checks() <-chan struct{} { return s.checks }
 
-// Check looks for changes of this machine. It asks each new server if it
+// askNew wakes Check for an address that no check was asked for.
+func (s *Service) askNew(v *view, e *entry) {
+	if e.kind != KindMCP {
+		return
+	}
+	for _, srv := range e.servers(v) {
+		key := stateNeed + hashOf(srv.url)
+		if srv.url == "" || v.state[key] != "" || s.asked[key] {
+			continue
+		}
+		s.asked[key] = true
+		select {
+		case s.checks <- struct{}{}:
+		default: // a check waits
+		}
+	}
+}
+
+// Check looks for changes of this machine. It asks each new address if it
 // needs a login, and raises and closes the inbox items.
 func (s *Service) Check(ctx context.Context) error {
 	s.mu.Lock()
@@ -99,16 +124,19 @@ func (s *Service) Check(ctx context.Context) error {
 		if e.kind != KindMCP || client == nil {
 			continue
 		}
-		srv := e.server(v.def())
-		if srv.url == "" || e.seen.loginNeed != "" {
-			continue
+		for _, srv := range e.servers(v) {
+			key := stateNeed + hashOf(srv.url)
+			if srv.url == "" || v.state[key] != "" {
+				continue
+			}
+			need, err := detect(ctx, client, srv.url)
+			if err != nil {
+				s.log.Info("server does not answer", "name", e.name)
+				continue // the next check asks again
+			}
+			v.state[key] = need
+			w.setState(key, need)
 		}
-		need, err := detect(ctx, client, srv.url)
-		if err != nil {
-			s.log.Info("server does not answer", "name", e.name)
-			continue // the next check asks again
-		}
-		w.add(`UPDATE run_item_seen SET login_need = ? WHERE kind = ? AND name = ? AND body_hash = ?`, need, e.kind, e.name, hashOf(srv.url))
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -134,17 +162,16 @@ func (s *Service) Check(ctx context.Context) error {
 	return nil
 }
 
-// detect asks a server if it needs a login. A server that answers but is
-// not one that Trebi can log in to needs none.
+// detect asks a server if it needs a login. An error is no clear answer: the
+// server can be down for some time.
 func detect(ctx context.Context, c *mcpauth.Client, address string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, detectWait)
 	defer cancel()
 	srv, err := c.Detect(ctx, address)
-	var down *url.Error
 	switch {
-	case errors.As(err, &down):
+	case err != nil:
 		return "", err
-	case err != nil || srv == nil:
+	case srv == nil:
 		return needNone, nil
 	}
 	return needLogin, nil
@@ -152,12 +179,12 @@ func detect(ctx context.Context, c *mcpauth.Client, address string) (string, err
 
 // settleAlerts raises one inbox item for each server that waits for a login
 // and one for the first review, and closes the items that ended. An item
-// that a person closed does not come back.
+// that a person closed comes back only when a login ends after that.
 func (s *Service) settleAlerts(ctx context.Context, v *view) {
 	if s.o.Alerts == nil {
 		return
 	}
-	open, closed, err := s.asked(ctx)
+	open, closed, err := s.inbox(ctx)
 	if err != nil {
 		s.log.Warn("inbox items", "err", err)
 		return
@@ -171,8 +198,12 @@ func (s *Service) settleAlerts(ctx context.Context, v *view) {
 				Actions: []alerts.InboxAction{{Kind: alerts.ActionReview, Route: "/settings/tools", Label: "Review"}},
 			}
 		}
-		if e.kind == KindMCP && v.inUse(e) && s.login(e, e.server(v.def())).waits() {
-			want[loginSubject(e.name)] = alerts.RaiseOpts{
+		if s.waits(v, e) {
+			subject := loginSubject(e.name)
+			if s.lastEnd(v, e).After(closed[subject]) {
+				delete(closed, subject)
+			}
+			want[subject] = alerts.RaiseOpts{
 				Kind:    alerts.KindMCPLogin,
 				Body:    "Runs do not get the MCP server " + e.name + " until you log in. One login is for all runs.",
 				Actions: []alerts.InboxAction{{Kind: alerts.ActionReAuth, Route: "/v1/tool-items/" + e.key().id() + "/login", Label: "Log in"}},
@@ -180,7 +211,7 @@ func (s *Service) settleAlerts(ctx context.Context, v *view) {
 		}
 	}
 	for subject, o := range want {
-		if open[subject] || closed[subject] {
+		if _, no := closed[subject]; no || open[subject] {
 			continue
 		}
 		o.Subject = subject
@@ -195,26 +226,39 @@ func (s *Service) settleAlerts(ctx context.Context, v *view) {
 	}
 }
 
-// asked gives the subjects of the open items, and of the items that a
-// person closed.
-func (s *Service) asked(ctx context.Context) (open, closed map[string]bool, err error) {
-	rows, err := s.st.DB().QueryContext(ctx, `SELECT subject, done_at IS NULL, COALESCE(done_by, '') FROM inbox_items WHERE alert_kind IN (?,?)`,
+// lastEnd gives the time when the last login of a server ended.
+func (s *Service) lastEnd(v *view, e *entry) time.Time {
+	var last time.Time
+	for _, srv := range e.servers(v) {
+		if s.login(v, srv) != LoginEnded {
+			continue
+		}
+		if st, err := s.status(srv); err == nil && st.Ended != nil && st.Ended.At.After(last) {
+			last = st.Ended.At
+		}
+	}
+	return last
+}
+
+// inbox gives the subjects of the open items, and the times when a person
+// closed the other ones.
+func (s *Service) inbox(ctx context.Context) (open map[string]bool, closed map[string]time.Time, err error) {
+	rows, err := s.st.DB().QueryContext(ctx, `SELECT subject, COALESCE(done_at, ''), COALESCE(done_by, '') FROM inbox_items WHERE alert_kind IN (?,?)`,
 		string(alerts.KindMCPLogin), string(alerts.KindToolsReview))
 	if err != nil {
 		return nil, nil, err
 	}
 	defer rows.Close()
-	open, closed = map[string]bool{}, map[string]bool{}
+	open, closed = map[string]bool{}, map[string]time.Time{}
 	for rows.Next() {
-		var subject, by string
-		var isOpen bool
-		if err := rows.Scan(&subject, &isOpen, &by); err != nil {
+		var subject, at, by string
+		if err := rows.Scan(&subject, &at, &by); err != nil {
 			return nil, nil, err
 		}
-		if isOpen {
+		if at == "" {
 			open[subject] = true
-		} else if by == alerts.DoneByUser {
-			closed[subject] = true
+		} else if t := store.ParseTS(at); by == alerts.DoneByUser && !t.Before(closed[subject]) {
+			closed[subject] = t
 		}
 	}
 	return open, closed, rows.Err()

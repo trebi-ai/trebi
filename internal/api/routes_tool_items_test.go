@@ -86,11 +86,32 @@ func TestRunItemRoutes(t *testing.T) {
 		}
 	}
 
+	// A run reads the items, but an item changes the runs of all agents.
+	for _, kind := range []string{"agent", "job"} {
+		run := &tools.Actor{Kind: kind, RunID: "run_1", JobID: "job_1"}
+		at := "/v1/tool-items/" + ids["files"]
+		for _, call := range [][2]string{
+			{"PATCH", "/v1/tool-items"}, {"POST", "/v1/tool-items"}, {"POST", "/v1/tool-items/seen"}, {"PUT", at + "/text"},
+			{"DELETE", at}, {"POST", at + "/copy"}, {"POST", at + "/login"}, {"POST", at + "/logout"},
+		} {
+			if code, body := asActor(srv, run, call[0], call[1]); code != 403 {
+				t.Errorf("%s %s by a run of kind %s: %d %v", call[0], call[1], kind, code, body)
+			}
+		}
+		if code, body := asActor(srv, run, "GET", at); code != 200 {
+			t.Errorf("a run of kind %s reads an item: %d %v", kind, code, body)
+		}
+	}
+	add := map[string]any{"kind": "instruction", "name": "Style", "source": "No emoji."}
+	if code, body := sendActor(srv, &tools.Actor{Kind: "assistant", Conversation: "conv_1"}, "POST", "/v1/tool-items", add); code != 201 || body["source"] != "Added by the assistant" {
+		t.Errorf("add by the assistant: %d %v", code, body)
+	}
+
 	_, body, _ = doJSON(t, "GET", items, nil)
 	for _, it := range body["items"].([]any) {
 		row, _ := it.(map[string]any)
 		if row["name"] == "docs" {
-			actor := &tools.Actor{Conversation: "conv_1"}
+			actor := &tools.Actor{Kind: "assistant", Conversation: "conv_1"}
 			if code, body := asActor(srv, actor, "DELETE", "/v1/tool-items/"+row["id"].(string)); code != 400 || errDetails(body)["confirm_required"] != true {
 				t.Errorf("remove by the assistant: %d %v", code, body)
 			}

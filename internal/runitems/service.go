@@ -60,15 +60,17 @@ type Service struct {
 	log     *slog.Logger
 	machine *machine
 	checks  chan struct{}
-	mu      sync.Mutex // guards a read of the choices with its write
-	last    string     // hash of the items of the last check
+	adds    sync.Mutex      // one download of a skill at a time
+	mu      sync.Mutex      // guards a read of the choices with its write
+	last    string          // hash of the items of the last check
+	asked   map[string]bool // addresses that a check was asked for
 }
 
 // New builds the service.
 func New(o Options) *Service {
 	log := slog.Default().With("source", "runitems")
 	user := harness.UserHome()
-	return &Service{o: o, home: user, st: o.Store, log: log, machine: newMachine(user, o.Bed, log), checks: make(chan struct{}, 1)}
+	return &Service{o: o, home: user, st: o.Store, log: log, machine: newMachine(user, o.Bed, log), checks: make(chan struct{}, 1), asked: map[string]bool{}}
 }
 
 // own is an item that Trebi holds.
@@ -116,6 +118,19 @@ func (e *entry) server(order ...string) server {
 		return serverOf(e.own.mcp)
 	}
 	return e.found.pick(order...).server
+}
+
+// servers gives each different address of the item: the one of the default
+// harness, then the ones of the other harnesses.
+func (e *entry) servers(v *view) []server {
+	out := []server{e.server(v.def())}
+	for _, h := range v.harnesses {
+		srv := e.server(h.Base, v.def())
+		if !slices.ContainsFunc(out, func(o server) bool { return o.url == srv.url }) {
+			out = append(out, srv)
+		}
+	}
+	return out
 }
 
 // bodyHash is the hash that finds an item after a new name or address.
@@ -298,7 +313,8 @@ func (s *Service) trebiItems(ctx context.Context) ([]*entry, error) {
 		if e.kind == KindInstruction {
 			e.own.text = body
 		} else if err := json.Unmarshal([]byte(body), &e.own.mcp); err != nil {
-			return nil, fmt.Errorf("read the added server %s: %w", e.name, err)
+			s.log.Warn("an added server is not readable", "name", e.name) // the other items still work
+			continue
 		}
 		e.own.mcp.Name = e.name
 		out = append(out, e)
@@ -370,7 +386,7 @@ func (s *Service) detail(v *view, e *entry) Detail {
 func (s *Service) item(v *view, e *entry) Item {
 	it := Item{
 		ID: e.id(), Kind: e.kind, Name: e.name, Origin: OriginMachine, FoundIn: []string{},
-		On: e.choice.all || e.locked(), Exceptions: map[string]bool{}, OnHarnesses: []string{},
+		On: e.choice.all || e.locked(), Exceptions: map[string]bool{},
 		Locked: e.locked(), Kept: e.kept(), New: e.own == nil && v.isNew(e),
 	}
 	maps.Copy(it.Exceptions, e.choice.except)
@@ -401,25 +417,34 @@ func (s *Service) item(v *view, e *entry) Item {
 		it.Instruction = &ItemInstruction{Lines: lines, Whole: whole}
 	case KindMCP:
 		srv := e.server(v.def())
-		login = s.login(e, srv)
+		login = s.login(v, srv)
+		if s.waits(v, e) && !login.waits() {
+			login = LoginOut // another harness has another address
+		}
 		it.MCP = &ItemMCP{Transport: "stdio", Address: srv.address, HasKey: srv.hasKey, Login: login}
 		if srv.remote {
 			it.MCP.Transport = "http"
 		}
 	}
-	it.RunsOn = v.runsOn(e, login)
-	if !login.waits() {
-		for _, h := range v.harnesses {
-			if e.runsFor(h.Name) {
-				it.OnHarnesses = append(it.OnHarnesses, h.Name)
-			}
-		}
-	}
+	it.OnHarnesses = s.onHarnesses(v, e)
+	it.RunsOn = v.runsOn(e, login.waits() && len(it.OnHarnesses) == 0)
 	return it
 }
 
-// runsOn tells in words which runs get the item.
-func (v *view) runsOn(e *entry, login Login) string {
+// onHarnesses lists the harnesses whose runs get the item now.
+func (s *Service) onHarnesses(v *view, e *entry) []string {
+	out := []string{}
+	for _, h := range v.harnesses {
+		if e.runsFor(h.Name) && (e.kind != KindMCP || !s.login(v, e.server(h.Base, v.def())).waits()) {
+			out = append(out, h.Name)
+		}
+	}
+	return out
+}
+
+// runsOn tells in words which runs get the item. waits tells that none gets
+// it before a login.
+func (v *view) runsOn(e *entry, waits bool) string {
 	if e.locked() {
 		return "Always on"
 	}
@@ -434,7 +459,7 @@ func (v *view) runsOn(e *entry, login Login) string {
 	switch {
 	case len(yes) == 0:
 		return "Off"
-	case login.waits():
+	case waits:
 		return "After you log in"
 	case len(no) == 0:
 		return "All harnesses"
@@ -446,9 +471,11 @@ func (v *view) runsOn(e *entry, login Login) string {
 	return fmt.Sprintf("%d of %d harnesses", len(yes), len(v.harnesses))
 }
 
-// inUse tells that the runs of a turned-on harness get the item.
-func (v *view) inUse(e *entry) bool {
-	return slices.ContainsFunc(v.harnesses, func(h Harness) bool { return e.runsFor(h.Name) })
+// waits tells that the runs of a harness get the server only after a login.
+func (s *Service) waits(v *view, e *entry) bool {
+	return e.kind == KindMCP && slices.ContainsFunc(v.harnesses, func(h Harness) bool {
+		return e.runsFor(h.Name) && s.login(v, e.server(h.Base, v.def())).waits()
+	})
 }
 
 func (s *Service) attention(v *view) Attention {
@@ -463,7 +490,7 @@ func (s *Service) attention(v *view) Attention {
 		}
 	}
 	for _, e := range v.entries {
-		if e.kind == KindMCP && v.inUse(e) && s.login(e, e.server(v.def())).waits() {
+		if s.waits(v, e) {
 			a.Logins++
 		}
 	}
@@ -472,34 +499,35 @@ func (s *Service) attention(v *view) Attention {
 
 // login gives the login state of a server. Only a remote server with no key
 // can need a login.
-func (s *Service) login(e *entry, srv server) Login {
+func (s *Service) login(v *view, srv server) Login {
 	client := s.o.Logins.OAuthClient()
 	if srv.url == "" || client == nil {
 		return LoginNone
 	}
-	key, err := mcpauth.KeyFor(srv.url)
-	if err != nil {
-		return LoginNone
-	}
-	st, err := client.Status(key)
+	st, err := s.status(srv)
 	switch {
 	case err != nil:
-		s.log.Warn("login of a server", "name", e.name)
+		s.log.Warn("login of a server", "address", srv.address)
 	case st.LoggedIn:
 		return LoginIn
 	case st.Ended != nil:
 		return LoginEnded
 	}
-	if e.seen.bodyHash != hashOf(srv.url) {
-		return LoginUnknown
-	}
-	switch e.seen.loginNeed {
+	switch v.state[stateNeed+hashOf(srv.url)] {
 	case needLogin:
 		return LoginOut
 	case needNone:
 		return LoginNone
 	}
 	return LoginUnknown
+}
+
+func (s *Service) status(srv server) (mcpauth.Status, error) {
+	key, err := mcpauth.KeyFor(srv.url)
+	if err != nil {
+		return mcpauth.Status{}, err
+	}
+	return s.o.Logins.OAuthClient().Status(key)
 }
 
 func (s *Service) emit(ctx context.Context, id string) {

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -41,6 +42,7 @@ func TestRunItems(t *testing.T) {
 	f.write(".codex/skills/review/SKILL.md", skillMD("review", "Codex."))
 	f.write(".trebi/skills/vnc/SKILL.md", skillMD("vnc", "Trebi."))
 	f.write(".claude/skills/vnc/SKILL.md", skillMD("vnc", "Claude."))
+	f.write(".toolbed/skills/spare/SKILL.md", skillMD("spare", "Kept."))
 	f.write(".claude.json", `{"mcpServers":{"files":{"command":"files-server"},"docs":{"type":"http","url":"https://docs.dev/mcp"}}}`)
 	if _, err := f.svc.Add(t.Context(), runitems.AddRequest{Kind: runitems.KindInstruction, Name: "Style", Source: "No emoji."}); err != nil {
 		t.Fatal(err)
@@ -60,6 +62,9 @@ func TestRunItems(t *testing.T) {
 	if want := map[string]string{"review": ".codex/skills/review", "vnc": ".trebi/skills/vnc"}; !reflect.DeepEqual(dirs(codex), want) {
 		t.Errorf("skills of codex = %v, want %v", dirs(codex), want)
 	}
+	if len(codex.OffSkills) != 1 || codex.OffSkills[0].Name != "spare" {
+		t.Errorf("skills that are off = %+v", codex.OffSkills)
+	}
 	if got := dirs(f.forRun("cursor"))["review"]; got != ".claude/skills/review" {
 		t.Errorf("cursor has no copy, so it gets the one of the default harness: %s", got)
 	}
@@ -77,6 +82,31 @@ func TestRunItems(t *testing.T) {
 	p, err := f.svc.Preview(t.Context(), "codex")
 	if err != nil || p.Text != codex.Instructions || !strings.Contains(p.MachineText, "Long.") || p.MachinePath == "" || !slices.Equal(p.MCP, []string{"files"}) {
 		t.Errorf("preview = %+v, %v", p, err)
+	}
+}
+
+// Codex puts the name of a server into a TOML path, so a run of Codex gets a
+// clean name, and the proxy finds the server by it.
+func TestCodexServerNames(t *testing.T) {
+	f := newFixture(t)
+	f.write(".claude.json", `{"mcpServers":{"my docs":{"type":"http","url":"https://a.dev/mcp","headers":{"X":"1"}},
+		"a.b":{"type":"http","url":"https://b.dev/mcp","headers":{"X":"1"}},"a_b":{"type":"http","url":"https://c.dev/mcp","headers":{"X":"1"}}}}`)
+	hosts := map[string]string{"my docs": "https://a.dev", "a.b": "https://b.dev", "a_b": "https://c.dev"}
+	for harness, clean := range map[string]bool{"codex": true, "claude": false} {
+		seen := map[string]bool{}
+		for _, m := range f.forRun(harness).MCP {
+			name := m.Server.Name
+			if seen[name] || clean == strings.ContainsAny(name, " .") && m.Tool != "a_b" || !strings.HasSuffix(m.Server.URL, "/v1/tools/"+url.PathEscape(name)+"/mcp") {
+				t.Errorf("%s: %q has the name %q and the address %s", harness, m.Tool, name, m.Server.URL)
+			}
+			seen[name] = true
+			if up, err := f.svc.Upstream(t.Context(), name, harness); err != nil || up.String() != hosts[m.Tool] {
+				t.Errorf("%s: %s goes to %v, %v", harness, name, up, err)
+			}
+		}
+		if len(seen) != 3 {
+			t.Errorf("%s: servers = %v", harness, seen)
+		}
 	}
 }
 
@@ -252,5 +282,134 @@ func TestServerLogin(t *testing.T) {
 	}
 	if _, err := svc.Login(ctx, "mcp_x"); !errors.Is(err, runitems.ErrNotFound) {
 		t.Errorf("login of an unknown item: %v", err)
+	}
+}
+
+// An item that a person closed stays closed, until a later login ends.
+func TestClosedLoginItem(t *testing.T) {
+	srv := mcpauthtest.New(t, mcpauthtest.Options{DCR: true})
+	f, box := loginFixture(t)
+	f.write(".claude.json", fmt.Sprintf(`{"mcpServers":{"remote":{"type":"http","url":%q}}}`, srv.MCPURL()))
+	open := func(step string, want bool) {
+		t.Helper()
+		f.check()
+		page, err := box.List(t.Context(), alerts.ListOpts{InboxFilter: alerts.InboxFilter{AlertKind: string(alerts.KindMCPLogin)}})
+		if err != nil || (len(page.Items) == 1) != want {
+			t.Fatalf("%s: inbox = %+v, %v", step, page.Items, err)
+		}
+	}
+	closeItems := func() {
+		t.Helper()
+		if _, err := box.Apply(t.Context(), alerts.OpArchive, alerts.InboxSelector{Filter: &alerts.InboxFilter{AlertKind: string(alerts.KindMCPLogin)}, Confirm: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	open("a new server", true)
+	closeItems()
+	open("after the close", false)
+
+	f.login(f.item("remote").ID, srv)
+	srv.ExpireAccess()
+	srv.FailRefresh(true)
+	up, err := f.svc.Upstream(t.Context(), "remote", "claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp, err := up.Do(t.Context(), http.MethodPost, "", http.Header{}, nil); err == nil {
+		_ = resp.Body.Close()
+	}
+	if it := f.item("remote"); it.MCP.Login != runitems.LoginEnded {
+		t.Fatalf("login = %+v", it.MCP)
+	}
+	open("after the end of the login", true)
+	closeItems()
+	open("after the second close", false)
+}
+
+// Two harnesses can have one name with two addresses. Each needs its login.
+func TestLoginOfEachAddress(t *testing.T) {
+	first, second := mcpauthtest.New(t, mcpauthtest.Options{DCR: true}), mcpauthtest.New(t, mcpauthtest.Options{DCR: true})
+	f, _ := loginFixture(t)
+	f.write(".claude.json", fmt.Sprintf(`{"mcpServers":{"remote":{"type":"http","url":%q}}}`, first.MCPURL()))
+	f.write(".codex/config.toml", fmt.Sprintf("[mcp_servers.remote]\nurl = %q\n", second.MCPURL()))
+	f.check()
+	state := func(step string, login runitems.Login, runsOn string, on ...string) string {
+		t.Helper()
+		it := f.item("remote")
+		if it.MCP.Login != login || it.RunsOn != runsOn || !slices.Equal(it.OnHarnesses, on) && len(it.OnHarnesses)+len(on) > 0 {
+			t.Errorf("%s: %+v %+v", step, it, it.MCP)
+		}
+		for _, h := range []string{"claude", "codex"} {
+			if got := len(f.forRun(h).MCP) == 1; got != slices.Contains(on, h) {
+				t.Errorf("%s: %s gets the server: %v", step, h, got)
+			}
+		}
+		return it.ID
+	}
+	id := state("no login", runitems.LoginOut, "After you log in")
+	f.login(id, first)
+	state("one login", runitems.LoginOut, "All harnesses", "claude", "cursor")
+	f.login(id, second)
+	state("two logins", runitems.LoginIn, "All harnesses", "claude", "codex", "cursor")
+}
+
+// A server that is down gives no answer, so the next check asks again.
+func TestLoginAskedAgain(t *testing.T) {
+	down := true
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if down {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{}`)
+	}))
+	t.Cleanup(srv.Close)
+	f, _ := loginFixture(t)
+	f.write(".claude.json", fmt.Sprintf(`{"mcpServers":{"remote":{"type":"http","url":%q}}}`, srv.URL))
+	for _, want := range []runitems.Login{runitems.LoginUnknown, runitems.LoginNone} {
+		f.check()
+		if it := f.item("remote"); it.MCP.Login != want {
+			t.Errorf("login = %s, want %s", it.MCP.Login, want)
+		}
+		down = false
+	}
+}
+
+// loginFixture gives a service with an OAuth client and the inbox of Trebi.
+func loginFixture(t *testing.T) (*fixture, *alerts.Service) {
+	t.Helper()
+	f := newFixture(t)
+	store, err := mcpauth.OpenStore(t.TempDir(), mcpauth.StoreOptions{Backend: mcpauth.BackendFile})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.logins.WithOAuth(mcpauth.NewClient(store, http.DefaultClient, mcpauth.Config{ClientName: "Trebi"}))
+	f.logins.SetLocalURL("http://127.0.0.1:1")
+	box := alerts.New(f.st, alerts.Options{})
+	f.svc = f.newService(box)
+	return f, box
+}
+
+func (f *fixture) check() {
+	f.t.Helper()
+	if err := f.svc.Check(f.t.Context()); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *fixture) login(id string, srv *mcpauthtest.Server) {
+	f.t.Helper()
+	start, err := f.svc.Login(f.t.Context(), id)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	ret, err := srv.Authorize(start.URL)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	q := ret.Query()
+	if _, err := f.logins.FinishLogin(f.t.Context(), connectors.LoginReturn{State: q.Get("state"), Code: q.Get("code"), Iss: q.Get("iss")}); err != nil {
+		f.t.Fatal(err)
 	}
 }

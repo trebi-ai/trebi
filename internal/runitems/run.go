@@ -90,24 +90,29 @@ func (s *Service) forRun(ctx context.Context, harnessName string) (runs.RunItems
 	var text []string
 	texts := map[string]bool{}
 	for _, e := range v.entries {
-		if !e.runsFor(harnessName) {
+		on := e.runsFor(harnessName)
+		if !on && e.kind != KindSkill {
 			continue
 		}
 		switch e.kind {
 		case KindSkill:
-			dir := ""
+			sk := runs.ToolSkill{Name: e.name}
 			if e.own != nil {
-				dir = e.own.dir
+				sk.Dir = e.own.dir
 			} else {
-				dir = e.found.pick(base, v.def()).dir
+				sk.Dir = e.found.pick(base, v.def()).dir
 			}
-			out.Skills = append(out.Skills, runs.ToolSkill{Name: e.name, Dir: dir})
+			if on {
+				out.Skills = append(out.Skills, sk)
+			} else {
+				out.OffSkills = append(out.OffSkills, sk)
+			}
 		case KindMCP:
-			if s.login(e, e.server(base, v.def())).waits() {
+			if s.login(v, e.server(base, v.def())).waits() {
 				out.LeftOut = append(out.LeftOut, runs.LeftOut{ID: e.id(), Kind: string(e.kind), Name: e.name, Reason: runs.LeftOutLogin})
 				continue
 			}
-			out.MCP = append(out.MCP, s.runServer(e, base, v.def()))
+			out.MCP = append(out.MCP, s.runServer(v, e, base))
 		case KindInstruction:
 			body, full, origin := "", "", OriginMachine
 			if e.own != nil {
@@ -131,23 +136,44 @@ func (s *Service) forRun(ctx context.Context, harnessName string) (runs.RunItems
 // runServer gives the way of a run to a server. A program of a harness file
 // starts through `trebi tool mcp-start`, which reads the file. A remote
 // server with a key, a query, or a login goes through the proxy.
-func (s *Service) runServer(e *entry, order ...string) runs.ToolMCP {
-	m := runs.ToolMCP{Tool: e.name, Server: agentwire.MCPServer{Name: e.name}}
-	srv := e.server(order...)
+func (s *Service) runServer(v *view, e *entry, base string) runs.ToolMCP {
+	name := v.runName(e, base)
+	m := runs.ToolMCP{Tool: e.name, ItemID: e.id(), Server: agentwire.MCPServer{Name: name}}
+	srv := e.server(base, v.def())
 	switch {
-	case srv.remote && (srv.url == "" || strings.Contains(srv.url, "?") || s.login(e, srv) == LoginIn):
-		m.RunToken, m.Server.URL = true, s.o.Bed.ToolMCPURL(e.name)
+	case srv.remote && (srv.url == "" || strings.Contains(srv.url, "?") || s.login(v, srv) == LoginIn):
+		m.RunToken, m.Server.URL = true, s.o.Bed.ToolMCPURL(name)
 	case srv.remote:
 		m.Server.URL = srv.url
 	case e.own != nil:
 		m.Server.Command, m.Server.Args = e.own.mcp.Command, e.own.mcp.Args
 	default:
-		p := e.found.pick(order...)
+		p := e.found.pick(base, v.def())
 		m.Server.Command = home.SelfExe()
 		m.Server.Args = []string{"tool", "mcp-start", "--name", e.name, "--harness", p.harnesses[0], "--file", p.path}
 	}
 	return m
 }
+
+// serverName is a name that each harness accepts.
+var serverName = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+
+// runName gives the name of a server in a run. Codex puts the name into a
+// TOML path and refuses the session when the name has another character.
+func (v *view) runName(e *entry, base string) string {
+	if base != string(agentwire.Codex) || serverName.MatchString(e.name) {
+		return e.name
+	}
+	clean := notServerName.ReplaceAllString(e.name, "_")
+	for _, o := range v.entries {
+		if o != e && o.kind == KindMCP && notServerName.ReplaceAllString(o.name, "_") == clean {
+			return clean + "_" + hashOf(e.name)[:6]
+		}
+	}
+	return clean
+}
+
+var notServerName = regexp.MustCompile(`[^A-Za-z0-9_-]`)
 
 // Upstream is a remote server with its key. Only Do uses the key.
 type Upstream struct {
@@ -201,7 +227,8 @@ func (u *Upstream) do(ctx context.Context, method, target string, hdr http.Heade
 	return c.Do(req)
 }
 
-// Upstream reads the server of an item now, for one request of a run.
+// Upstream reads the server of an item now, for one request of a run. name
+// is the name of the server in the run.
 func (s *Service) Upstream(ctx context.Context, name, harnessName string) (*Upstream, error) {
 	s.mu.Lock()
 	v, err := s.load(ctx, false)
@@ -210,15 +237,18 @@ func (s *Service) Upstream(ctx context.Context, name, harnessName string) (*Upst
 		return nil, err
 	}
 	base := v.cfg.HarnessBase(harnessName)
-	e := v.named(KindMCP, name)
-	if e == nil || !e.runsFor(harnessName) {
+	i := slices.IndexFunc(v.entries, func(e *entry) bool {
+		return e.kind == KindMCP && e.runsFor(harnessName) && v.runName(e, base) == name
+	})
+	if i < 0 {
 		return nil, fmt.Errorf("%w: %s", ErrNotFound, name)
 	}
+	e := v.entries[i]
 	srv := e.server(base, v.def())
 	switch {
 	case !srv.remote:
 		return nil, fmt.Errorf("%w: %s has no address", ErrNotFound, name)
-	case s.login(e, srv) == LoginIn:
+	case s.login(v, srv) == LoginIn:
 		key, err := mcpauth.KeyFor(srv.url)
 		if err != nil {
 			return nil, err
@@ -228,7 +258,7 @@ func (s *Service) Upstream(ctx context.Context, name, harnessName string) (*Upst
 		return &Upstream{url: srv.url}, nil
 	}
 	p := e.found.pick(base, v.def())
-	m, err := readServer(p.harnesses[0], p.path, name)
+	m, err := readServer(p.harnesses[0], p.path, e.name)
 	if err != nil {
 		return nil, err
 	}

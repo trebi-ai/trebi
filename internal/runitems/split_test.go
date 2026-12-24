@@ -65,7 +65,14 @@ func TestSafeText(t *testing.T) {
 		"two key flags":   {runitems.SafeCommand("srv", []string{"--no-auth", "--token", "short"}), "srv --no-auth … …"},
 		"env value":       {runitems.SafeCommand("env", []string{"GITHUB_TOKEN=short", "docker", "-e", "A=b"}), "env GITHUB_TOKEN=… docker -e A=…"},
 		"header":          {runitems.SafeCommand("mcp-remote", []string{"https://a.dev/sse?k=1", "-H", "X: short"}), "mcp-remote https://a.dev/sse -H …"},
-		"shell":           {runitems.SafeCommand("sh", []string{"-c", "exec srv --port 1", "MY_KEY=short srv"}), "sh -c 'exec srv --port 1' MY_KEY=…"},
+		"shell":           {runitems.SafeCommand("sh", []string{"-c", "exec srv --port 1", "MY_KEY=short srv"}), "sh -c … …"},
+		"short flag":      {runitems.SafeCommand("srv", []string{"-p", "hunter2", "-phunter2", "-v"}), "srv -p … -p… -v"},
+		"dsn":             {runitems.SafeCommand("srv", []string{"--dsn", "root:hunter2@tcp(db)/app", "root:hunter2@tcp(db)/app", "--db=root:hunter2@db"}), "srv --dsn … … --db=…"},
+		"dsn address":     {runitems.SafeCommand("srv", []string{"--db", "postgres://db/app?p=hunter2", "postgres://me:hunter2@db/app"}), "srv --db … postgres://db/app"},
+		"flag values":     {runitems.SafeCommand("srv", []string{"--dir", "/my/docs", "--pkg=@a/b", "--password", "/x", "--mode", "fast"}), "srv --dir /my/docs --pkg=@a/b --password … --mode …"},
+		"docker":          {runitems.SafeCommand("docker", []string{"run", "-i", "--rm", "-e", "A_KEY", "mcp/fetch", "-i", "hunter2"}), "docker run -i --rm -e … mcp/fetch -i …"},
+		"one string":      {runitems.SafeCommand("npx -y files -p hunter2", nil), "'npx -y files -p …'"},
+		"nested quotes":   {runitems.SafeCommand("sh", []string{`srv --x "a hunter2"`}), "sh …"},
 		"bare word":       {runitems.SafeCommand("srv", []string{key, "sk-ant-abcdefghijkl"}), "srv … …"},
 	} {
 		if tc.got != tc.want {

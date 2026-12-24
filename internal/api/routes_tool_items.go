@@ -5,24 +5,37 @@ import (
 	"net/http"
 
 	"github.com/trebi-ai/trebi/internal/runitems"
+	"github.com/trebi-ai/trebi/internal/skills"
 )
 
 func (s *Server) routeToolItems(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/tool-items", s.handleToolItems)
-	mux.HandleFunc("PATCH /v1/tool-items", s.handleToolItemsSet)
-	mux.HandleFunc("POST /v1/tool-items", s.handleToolItemAdd)
+	mux.HandleFunc("PATCH /v1/tool-items", s.toolItemWrite(s.handleToolItemsSet))
+	mux.HandleFunc("POST /v1/tool-items", s.toolItemWrite(s.handleToolItemAdd))
 	mux.HandleFunc("GET /v1/tool-items/preview", s.handleToolItemsPreview)
-	mux.HandleFunc("POST /v1/tool-items/seen", s.handleToolItemsSeen)
+	mux.HandleFunc("POST /v1/tool-items/seen", s.toolItemWrite(s.handleToolItemsSeen))
 	mux.HandleFunc("GET /v1/tool-items/{id}", s.handleToolItemGet)
-	mux.HandleFunc("PUT /v1/tool-items/{id}/text", s.handleToolItemEdit)
-	mux.HandleFunc("DELETE /v1/tool-items/{id}", s.handleToolItemRemove)
-	mux.HandleFunc("POST /v1/tool-items/{id}/copy", s.handleToolItemCopy)
-	mux.HandleFunc("POST /v1/tool-items/{id}/login", s.handleToolItemLogin)
-	mux.HandleFunc("POST /v1/tool-items/{id}/logout", s.handleToolItemLogout)
+	mux.HandleFunc("PUT /v1/tool-items/{id}/text", s.toolItemWrite(s.handleToolItemEdit))
+	mux.HandleFunc("DELETE /v1/tool-items/{id}", s.toolItemWrite(s.handleToolItemRemove))
+	mux.HandleFunc("POST /v1/tool-items/{id}/copy", s.toolItemWrite(s.handleToolItemCopy))
+	mux.HandleFunc("POST /v1/tool-items/{id}/login", s.toolItemWrite(s.handleToolItemLogin))
+	mux.HandleFunc("POST /v1/tool-items/{id}/logout", s.toolItemWrite(s.handleToolItemLogout))
 }
 
 // BindRunItems swaps in the daemon's service of the run items.
 func (s *Server) BindRunItems(i *runitems.Service) { bind(&s.runItems, i) }
+
+// toolItemWrite refuses a job and an agent. An item changes all runs of this
+// machine, so the rule is the one of a global skill.
+func (s *Server) toolItemWrite(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if s.canWriteSkill(r.Context(), skills.GlobalRef("")) != nil {
+			writeForbidden(w, "a run cannot change what runs get from this machine; only the user and the assistant can")
+			return
+		}
+		next(w, r)
+	}
+}
 
 // writeItemResult writes v, or maps the error to the error envelope.
 func writeItemResult(w http.ResponseWriter, status int, v any, err error) {

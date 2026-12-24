@@ -1038,9 +1038,12 @@ func TestRunMCPFromSet(t *testing.T) {
 	waitTerminal(t, svc, run.ID)
 }
 
-type itemSource struct{ items runs.RunItems }
+type itemSource struct {
+	items runs.RunItems
+	err   error
+}
 
-func (s itemSource) ForRun(context.Context, string) (runs.RunItems, error) { return s.items, nil }
+func (s itemSource) ForRun(context.Context, string) (runs.RunItems, error) { return s.items, s.err }
 
 type skillSet []skills.Resolved
 
@@ -1068,19 +1071,20 @@ func TestLaunchRunItems(t *testing.T) {
 		return runs.ToolMCP{Tool: name, Server: agentwire.MCPServer{Name: name, URL: url}, RunToken: true}
 	}
 	svc.WithTools(viewResolver{view: runs.ToolView{Skills: []runs.ToolSkill{{Name: "set", Dir: "/set/set"}}, MCP: []runs.ToolMCP{server("shared", "http://set/mcp")}}})
-	svc.WithItems(itemSource{runs.RunItems{
+	svc.WithItems(itemSource{items: runs.RunItems{
 		Instructions: "Be kind.",
 		Skills:       []runs.ToolSkill{{Name: "on", Dir: "/codex/on"}, {Name: "review", Dir: "/item/review"}, {Name: "set", Dir: "/item/set"}, {Name: "new", Dir: "/item/new"}},
+		OffSkills:    []runs.ToolSkill{{Name: "kept", Dir: "/kept/kept"}, {Name: "kept-named", Dir: "/kept/kept-named"}},
 		MCP:          []runs.ToolMCP{server("shared", "http://item/mcp"), server("docs", "http://docs/mcp")},
 		LeftOut:      []runs.LeftOut{{ID: "mcp_1", Kind: "mcp", Name: "linear", Reason: runs.LeftOutLogin}},
 	}})
-	run := launchCLIJob(t, svc, func(o *runs.LaunchOpts) { o.JobSkills = []string{"off-named"} })
+	run := launchCLIJob(t, svc, func(o *runs.LaunchOpts) { o.JobSkills = []string{"off-named", "kept-named"} })
 	req := drv.last(t)
 	got := map[string]string{}
 	for _, s := range req.Skills {
 		got[s.Name] = s.Dir
 	}
-	want := map[string]string{"review": "/job/review", "on": "/codex/on", "off-named": "/global/off-named", "set": "/set/set", "new": "/item/new"}
+	want := map[string]string{"review": "/job/review", "on": "/codex/on", "off-named": "/global/off-named", "kept-named": "/kept/kept-named", "set": "/set/set", "new": "/item/new"}
 	if !maps.Equal(got, want) {
 		t.Errorf("skills = %v, want %v", got, want)
 	}
@@ -1098,6 +1102,20 @@ func TestLaunchRunItems(t *testing.T) {
 	if err := st.DB().QueryRow(`SELECT COUNT(*) FROM run_events WHERE run_id = ? AND kind = 'user' AND detail_json LIKE '%linear is not available: it needs a login%'`, run.ID).Scan(&n); err != nil || n != 1 {
 		t.Errorf("the prompt does not name the login: %d %v", n, err)
 	}
+}
+
+// A run keeps the skills of Trebi when the run items are not readable.
+func TestLaunchRunItemsError(t *testing.T) {
+	drv := &captureDriver{}
+	svc, _, _ := cliFixture(t, drv)
+	fakeBinaries(t, "claude")
+	svc.WithSkills(skillSet{{Used: true, Skill: skills.Skill{Ref: "global/trebi", Name: "trebi", Scope: skills.ScopeGlobal, Provenance: skills.ProvenanceBuiltin, Path: "/global/trebi"}}})
+	svc.WithItems(itemSource{err: errors.New("no store")})
+	run := launchCLIJob(t, svc)
+	if req := drv.last(t); len(req.Skills) != 1 || req.Skills[0].Dir != "/global/trebi" {
+		t.Errorf("skills = %+v", req.Skills)
+	}
+	waitTerminal(t, svc, run.ID)
 }
 
 // TestConnectorLoginFailsBeforeLaunch proves a run that needs a connection

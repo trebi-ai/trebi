@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	atb "github.com/trebi-ai/agent-toolbed"
 	"github.com/trebi-ai/trebi/internal/config"
@@ -220,12 +221,23 @@ func TestOwnItems(t *testing.T) {
 	}{
 		"kind":         {"tool", "a", "b", "kind"},
 		"name":         {runitems.KindMCP, " ", "npx a", "name"},
+		"server name":  {runitems.KindMCP, "my.docs", "npx a", "name"},
 		"skill name":   {runitems.KindSkill, "My skill", filepath.Join(f.home, "src/plan"), "name"},
 		"source":       {runitems.KindInstruction, "a", "", "source"},
 		"no skill":     {runitems.KindSkill, "a", filepath.Join(f.home, "src"), "source"},
 		"option":       {runitems.KindSkill, "a", "--upload-pack=x", "source"},
+		"program":      {runitems.KindSkill, "a", "ext::sh -c x", "source"},
+		"git option":   {runitems.KindSkill, "a", "ssh://-oProxyCommand=x/repo", "source"},
+		"file link":    {runitems.KindSkill, "a", "file:///tmp/repo", "source"},
+		"http link":    {runitems.KindSkill, "a", "http://a.dev/repo", "source"},
+		"ssh password": {runitems.KindSkill, "a", "ssh://git:hunter2@a.dev/repo", "source"},
+		"link key":     {runitems.KindSkill, "a", "https://hunter2@a.dev/repo", "source"},
 		"key address":  {runitems.KindMCP, "a", "https://a.dev/mcp?token=x", "source"},
 		"key command":  {runitems.KindMCP, "a", "srv --api-key short", "source"},
+		"short flag":   {runitems.KindMCP, "a", "srv -p hunter2", "source"},
+		"dsn":          {runitems.KindMCP, "a", "srv --dsn root:hunter2@tcp(db)/app", "source"},
+		"dsn word":     {runitems.KindMCP, "a", "srv postgres://root:hunter2@db/app", "source"},
+		"query word":   {runitems.KindMCP, "a", "srv https://a.dev/mcp?token=hunter2", "source"},
 		"quote":        {runitems.KindMCP, "a", "srv 'x", "source"},
 		"key env word": {runitems.KindMCP, "a", "env A_TOKEN=short srv", "source"},
 	} {
@@ -276,6 +288,75 @@ func TestOwnItems(t *testing.T) {
 	}
 	if b, err := os.ReadFile(filepath.Join(f.home, ".claude/CLAUDE.md")); err != nil || string(b) != "## Commits\nShort.\n" {
 		t.Errorf("the harness file changed: %q, %v", b, err)
+	}
+}
+
+// TestAddSkillLink proves that a run starts while git gets a skill, and that
+// a git that hangs ends with the call.
+func TestAddSkillLink(t *testing.T) {
+	f := newFixture(t)
+	f.write("bin/git", `#!/bin/sh
+echo "$@" >> "$HOME/calls"
+while [ ! -e "$HOME/go" ]; do sleep 0.02; done
+for dir; do :; done
+mkdir -p "$dir" && printf -- '---\nname: x\ndescription: From git.\n---\n' > "$dir/SKILL.md"
+`)
+	if err := os.Chmod(filepath.Join(f.home, "bin/git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", filepath.Join(f.home, "bin")+":"+os.Getenv("PATH"))
+	add := func(ctx context.Context, name, link string) chan error {
+		done := make(chan error, 1)
+		go func() {
+			_, err := f.svc.Add(ctx, runitems.AddRequest{Kind: runitems.KindSkill, Name: name, Source: link})
+			done <- err
+		}()
+		for {
+			if b, _ := os.ReadFile(filepath.Join(f.home, "calls")); strings.Contains(string(b), link) {
+				return done
+			}
+			select {
+			case err := <-done:
+				t.Fatalf("git did not start: %v", err)
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	stopped := add(ctx, "slow", "https://a.dev/slow")
+	if _, err := f.svc.ForRun(t.Context(), "claude"); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	select {
+	case err := <-stopped:
+		if !errors.Is(err, runitems.ErrDownload) {
+			t.Errorf("a stopped download: %v", err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("the download did not stop")
+	}
+
+	done := add(t.Context(), "linked", "ssh://git@a.dev/repo")
+	f.write("go", "")
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if it := f.item("linked"); it.Description != "From git." || it.Source != "Added for runs" {
+		t.Errorf("item = %+v", it)
+	}
+}
+
+// One row that does not parse does not take the other items from a run.
+func TestBadOwnRow(t *testing.T) {
+	f := newFixture(t)
+	f.write(".trebi/skills/vnc/SKILL.md", skillMD("vnc", "See a screen."))
+	if _, err := f.st.DB().Exec(`INSERT INTO run_item_own (kind, name, body, created_at, updated_at) VALUES ('mcp', 'bad', '{', '', '')`); err != nil {
+		t.Fatal(err)
+	}
+	if r := f.forRun("claude"); len(r.Skills) != 1 || len(r.MCP) != 0 {
+		t.Errorf("run = %+v", r)
 	}
 }
 

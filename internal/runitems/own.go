@@ -42,6 +42,40 @@ func (s *Service) Add(ctx context.Context, r AddRequest) (Detail, error) { //nol
 	if r.Source == "" {
 		return Detail{}, badField("source", "give a source")
 	}
+	if r.Kind == KindMCP && !serverName.MatchString(r.Name) {
+		return Detail{}, badField("name", "a server name has only letters, digits, - and _")
+	}
+	by, byAssistant := tools.ActorFrom(ctx)
+	note, body := "", r.Source
+	if byAssistant {
+		note = noteAssistant
+	}
+	var w writes
+	w.add(`DELETE FROM run_item_choices WHERE kind = ? AND name = ?`, r.Kind, r.Name)
+	if r.Kind == KindSkill {
+		// A download takes time, and each run start needs s.mu.
+		s.adds.Lock()
+		defer s.adds.Unlock()
+		if err := s.nameFree(ctx, r.Kind, r.Name); err != nil {
+			return Detail{}, err
+		}
+		created := &skills.CreatedBy{ActorKind: "user"}
+		if byAssistant {
+			created = &skills.CreatedBy{ActorKind: by.Kind, Job: by.Job, RunID: by.RunID}
+		}
+		if err := s.addSkill(ctx, r, created); err != nil {
+			return Detail{}, err
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.write(ctx, w, itemKey{r.Kind, r.Name})
+	}
+	if r.Kind == KindMCP {
+		var err error
+		if body, err = serverBody(r.Source); err != nil {
+			return Detail{}, err
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	v, err := s.load(ctx, false)
@@ -51,32 +85,18 @@ func (s *Service) Add(ctx context.Context, r AddRequest) (Detail, error) { //nol
 	if v.named(r.Kind, r.Name) != nil {
 		return Detail{}, ErrNameTaken
 	}
-	note := ""
-	by, byRun := tools.ActorFrom(ctx)
-	if byRun {
-		note = noteAssistant
-	}
-	var w writes
-	w.add(`DELETE FROM run_item_choices WHERE kind = ? AND name = ?`, r.Kind, r.Name)
-	switch r.Kind {
-	case KindSkill:
-		created := &skills.CreatedBy{ActorKind: "user"}
-		if byRun {
-			created = &skills.CreatedBy{ActorKind: by.Kind, Job: by.Job, RunID: by.RunID}
-		}
-		if err := s.addSkill(ctx, r, created); err != nil {
-			return Detail{}, err
-		}
-	case KindMCP:
-		body, err := serverBody(r.Source)
-		if err != nil {
-			return Detail{}, err
-		}
-		w.insertOwn(r.Kind, r.Name, body, note)
-	case KindInstruction:
-		w.insertOwn(r.Kind, r.Name, r.Source, note)
-	}
+	w.insertOwn(r.Kind, r.Name, body, note)
 	return s.write(ctx, w, itemKey{r.Kind, r.Name})
+}
+
+func (s *Service) nameFree(ctx context.Context, kind Kind, name string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v, err := s.load(ctx, false)
+	if err == nil && v.named(kind, name) != nil {
+		return ErrNameTaken
+	}
+	return err
 }
 
 func (w *writes) insertOwn(kind Kind, name, body, note string) {
@@ -111,10 +131,9 @@ func (s *Service) addSkill(ctx context.Context, r AddRequest, by *skills.Created
 		src = skills.Source{Kind: "folder", Path: filepath.Join(s.home, r.Source[2:])}
 	case filepath.IsAbs(r.Source):
 		src = skills.Source{Kind: "folder", Path: r.Source}
-	case strings.HasPrefix(r.Source, "git@"):
-	case !strings.HasPrefix(r.Source, "https://") && !strings.HasPrefix(r.Source, "http://") && !strings.HasPrefix(r.Source, "ssh://"):
-		return badField("source", "give the full path of a folder, or a link")
-	case urlHasKey(r.Source):
+	case src.Validate() != nil:
+		return badField("source", "give the full path of a folder, or a link that starts with https://, ssh://, or git@")
+	case linkHasKey(r.Source):
 		return badField("source", "the link holds a key")
 	}
 	_, err := s.o.Skills.Create(ctx, skills.CreateOpts{Ref: skills.GlobalRef(r.Name), Source: &src, CreatedBy: by})
@@ -143,7 +162,7 @@ func serverBody(source string) (string, error) {
 		m.Command, m.Args = words[0], words[1:]
 	}
 	if serverHasKey(m) {
-		return "", badField("source", "the source holds a key. Put this server into the file of a harness")
+		return "", badField("source", "the source has a value that can be a key. Put this server into the file of a harness")
 	}
 	b, err := json.Marshal(m)
 	return string(b), err

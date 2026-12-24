@@ -15,9 +15,10 @@ import (
 const (
 	stateReviewed = "reviewed_at"
 	stateSeen     = "seen_at"
+	stateNeed     = "login_need/" // and the hash of an address
 )
 
-// Values of run_item_seen.login_need. An empty value is not known.
+// Values of stateNeed. No value is not known.
 const (
 	needNone  = "none"
 	needLogin = "login"
@@ -37,8 +38,8 @@ func (c *choice) tidy() {
 }
 
 type seen struct {
-	bodyHash, loginNeed string
-	firstAt             time.Time
+	bodyHash string
+	firstAt  time.Time
 }
 
 // isNew tells that the item was first seen after the last visit.
@@ -101,6 +102,7 @@ func (s *Service) settle(ctx context.Context, v *view) error { //nolint:gocyclo 
 		w.setState(stateSeen, at)
 	}
 	for _, e := range v.entries {
+		s.askNew(v, e)
 		hash := e.bodyHash(v.def())
 		if c, ok := choices[e.key()]; ok {
 			e.choice = c
@@ -122,15 +124,9 @@ func (s *Service) settle(ctx context.Context, v *view) error { //nolint:gocyclo 
 				}
 			}
 		}
-		e.seen.bodyHash, e.seen.loginNeed = hash, ""
-		if e.kind == KindMCP && hash != "" {
-			select {
-			case s.checks <- struct{}{}:
-			default: // a check waits
-			}
-		}
-		w.add(`INSERT INTO run_item_seen (kind, name, body_hash, login_need, first_seen_at) VALUES (?,?,?,'',?)
-			ON CONFLICT (kind, name) DO UPDATE SET body_hash = excluded.body_hash, login_need = ''`,
+		e.seen.bodyHash = hash
+		w.add(`INSERT INTO run_item_seen (kind, name, body_hash, first_seen_at) VALUES (?,?,?,?)
+			ON CONFLICT (kind, name) DO UPDATE SET body_hash = excluded.body_hash`,
 			e.kind, e.name, hash, e.seen.firstAt.Format(time.RFC3339Nano))
 	}
 	return s.commit(ctx, w)
@@ -203,7 +199,7 @@ func (s *Service) choices(ctx context.Context) (map[itemKey]choice, error) {
 }
 
 func (s *Service) seenRows(ctx context.Context) (map[itemKey]seen, error) {
-	rows, err := s.st.DB().QueryContext(ctx, `SELECT kind, name, body_hash, login_need, first_seen_at FROM run_item_seen`)
+	rows, err := s.st.DB().QueryContext(ctx, `SELECT kind, name, body_hash, first_seen_at FROM run_item_seen`)
 	if err != nil {
 		return nil, err
 	}
@@ -213,7 +209,7 @@ func (s *Service) seenRows(ctx context.Context) (map[itemKey]seen, error) {
 		var k itemKey
 		var at string
 		var r seen
-		if err := rows.Scan(&k.kind, &k.name, &r.bodyHash, &r.loginNeed, &at); err != nil {
+		if err := rows.Scan(&k.kind, &k.name, &r.bodyHash, &at); err != nil {
 			return nil, err
 		}
 		r.firstAt = store.ParseTS(at)
