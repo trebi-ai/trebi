@@ -1393,3 +1393,38 @@ func sameVerdict(a, b error) bool {
 	}
 	return a.Error() == b.Error()
 }
+
+// A job cannot fill the report of another owner, and gets no second artifact
+// with that name.
+func TestRunGateForeignReport(t *testing.T) {
+	t.Parallel()
+	for _, owner := range []Origin{{OwnerKind: OwnerAgent, OwnerID: "agt_f"}, {OwnerKind: OwnerAssistant}} {
+		ctx := context.Background()
+		dir := t.TempDir()
+		jobPath := filepath.Join(dir, "JOB.md")
+		md := "---\nharness: claude\nartifacts:\n  - {path: cars.json, name: cars}\n---\nbody\n"
+		if err := os.WriteFile(jobPath, []byte(md), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "cars.json"), []byte(`{"city":"Lapa","cars":[]}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		jobs := mapJobs{"agt_e": carJobs["agt_e"], "job1": {ID: "job1", Name: "ellis/car-hunt", Path: jobPath, OwnerID: "agt_e", OwnerName: "ellis"}}
+		run := runs.Run{ID: "run1", Workspace: "ws1", JobID: "job1", JobName: "ellis/car-hunt", Kind: runs.KindJob, WorkingDir: dir}
+		s := newTestService(t, fakeRuns{run}, jobs)
+		owner.Kind = OriginUser
+		v, err := putFiles(t, s, PutOpts{Name: "cars", Files: reportFiles(carData), Origin: owner})
+		if err != nil {
+			t.Fatal(err)
+		}
+		al := &fakeAlerts{}
+		NewRunGate(s, &fakeMark{}, al).RunEnded(ctx, "run1", runs.StatusComplete)
+		if len(al.got) != 1 || al.got[0].Kind != alerts.KindArtifactMissing {
+			t.Fatalf("%s: alerts %+v", owner.OwnerKind, al.got)
+		}
+		list, _, err := s.List(ctx, ListFilter{Workspace: "ws1"})
+		if err != nil || len(list) != 1 || list[0].ID != v.ArtifactID || list[0].LatestVersion != 1 {
+			t.Fatalf("%s: artifacts %+v %v", owner.OwnerKind, list, err)
+		}
+	}
+}

@@ -97,6 +97,10 @@ func (s *Server) handleJobsList(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "validation", errArchivedValue)
 		return
 	}
+	seen, ok := s.viewFor(w, r)
+	if !ok {
+		return
+	}
 	kits := s.agentKitsFrom(r.Context(), rows)
 	fallback := job.DefaultHarness()
 	enrich := s.jobEnrichment(r.Context(), wsID)
@@ -106,7 +110,7 @@ func (s *Server) handleJobsList(w http.ResponseWriter, r *http.Request) {
 	var counts archiveCounts
 	for _, row := range rows {
 		// B4: the assistant is a separate singleton; jobs list is jobs only.
-		if row.Kind != "job" || !filter.keep(row) {
+		if row.Kind != "job" || !seen.job(row) || !filter.keep(row) {
 			continue
 		}
 		harness, harnessSource := job.HarnessFrom(row.Harness, kits[row.OwnerName], fallback)
@@ -135,7 +139,7 @@ func (s *Server) handleJobsList(w http.ResponseWriter, r *http.Request) {
 			"owner_id": row.OwnerID, "owner_name": row.OwnerName, "folder": row.Folder,
 			"hash": row.Hash, "parse_error": row.ParseError, "status": status,
 			"last_run_at": "", "last_status": "", "next_due_at": "", "tokens_30d": pricing.TokenTotals{}, "recent_runs": []runs.RecentRun{},
-			"triggers": []string{}, "run_count": 0, "description": "",
+			"triggers": []string{}, "schedules": []any{}, "run_count": 0, "description": "",
 			"archived_at": row.EffectiveArchivedAt(), "archived_with_agent": row.ArchivedAt == "" && row.OwnerArchivedAt != "",
 		}
 		var parsed *job.Job
@@ -163,9 +167,20 @@ func (s *Server) handleJobsList(w http.ResponseWriter, r *http.Request) {
 		}
 		enrich(key, parsed, item)
 		item["kit_source"] = kitSourceFrom(kits[row.OwnerName], parsed)
+		if seen != nil && !slices.Contains(seen.admin, row.WorkspaceID) {
+			maps.DeleteFunc(item, func(k string, _ any) bool { return !slices.Contains(memberJobFields, k) })
+		}
 		out = append(out, item)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"jobs": out, "counts": counts})
+}
+
+// memberJobFields are all that a member reads of a job.
+//
+//nolint:gochecknoglobals // a fixed list, never mutated
+var memberJobFields = []string{
+	"id", "workspace_id", "name", "kind", "active", "owner_id", "owner_name", "folder", "status",
+	"last_run_at", "last_status", "next_due_at", "triggers", "schedules", "held_by",
 }
 
 // jobFilter holds the A6.5 list filters of GET /v1/jobs. The handler
@@ -199,9 +214,11 @@ func (f jobFilter) keep(row workspaces.JobRow) bool {
 // trigger kinds. It reads each table once, not once per row.
 func (s *Server) jobEnrichment(ctx context.Context, wsID string) func(key string, j *job.Job, item map[string]any) {
 	due := map[string]string{}
+	rules := map[string][]map[string]string{}
 	if rows, err := s.sched.List(ctx, schedule.ListOpts{Workspace: wsID, Limit: maxListLimit}); err == nil {
 		for _, row := range rows {
 			k := row.JobID
+			rules[k] = append(rules[k], map[string]string{"spec": row.Spec, "timezone": row.Timezone})
 			if due[k] == "" || (row.NextDueAt != "" && row.NextDueAt < due[k]) {
 				due[k] = row.NextDueAt
 			}
@@ -223,6 +240,7 @@ func (s *Server) jobEnrichment(ctx context.Context, wsID string) func(key string
 		}
 		if item["archived_at"] == "" {
 			item["next_due_at"] = due[key]
+			item["schedules"] = append([]map[string]string{}, rules[key]...)
 		}
 		if j != nil {
 			kinds := make([]string, 0, len(j.Triggers))

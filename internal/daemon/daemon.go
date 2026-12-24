@@ -379,6 +379,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	ws.Templates().WithSources(templates.Sources{GitHub: gh, Connections: connector, Connectors: catalog, Secrets: sec, Catalog: catalog})
 	aud := audience.New(st, ws, connector.IDOf)
 	conv.WithAudience(aud)
+	conv.BindOwner(config.OwnerName)
 	connector.WithAudience(aud)
 	r.WithViewers(conv, aud)
 	r.WithActions(connector).WithSkills(sk).WithTemplates(ws)
@@ -673,6 +674,7 @@ func (c *ControlPlane) buildAssistant(cfg *config.Config, ws *workspaces.Service
 			Log:          c.log,
 		})
 	conv.WithAssistant(c.asst)
+	c.Runs.SetTrebiMCP(c.asst.TrebiMCP)
 	c.asst.OnTurnEnd(c.onAssistantTurnEnd)
 	c.asst.OnBlock(c.onAssistantBlock)
 }

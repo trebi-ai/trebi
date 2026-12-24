@@ -15,6 +15,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/assistant"
 	config "github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/conversations"
+	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/skills"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/tools"
@@ -38,6 +39,8 @@ func (s *Server) routeAssistant(mux *http.ServeMux) {
 type conversationRow struct {
 	*conversations.Conversation
 	Session *assistant.SessionInfo `json:"session,omitempty"`
+	// Working is queued, working, or waiting; empty when nothing runs.
+	Working runs.WorkState `json:"working,omitempty"`
 }
 
 // assistantRow decorates one conversation with its session record.
@@ -49,8 +52,24 @@ func (s *Server) assistantRow(ctx context.Context, c *conversations.Conversation
 	if rec, err := s.asst.Session(ctx, c.ID); err == nil {
 		info := rec.Info(s.asst.Live(c.ID))
 		row.Session = &info
+		if state := assistantState(info.Status); state == runs.WorkWorking || state == runs.WorkWaiting {
+			row.Working = state
+		}
 	}
 	return row
+}
+
+// assistantState is the work state of an assistant session status.
+func assistantState(status string) runs.WorkState {
+	switch status {
+	case assistant.StatusStarting, assistant.StatusRunning, assistant.StatusPaused:
+		return runs.WorkWorking
+	case assistant.StatusWaiting:
+		return runs.WorkWaiting
+	case assistant.StatusError:
+		return runs.WorkFailed
+	}
+	return runs.WorkDone
 }
 
 // --- Settings (plan F.1) ---
@@ -418,8 +437,27 @@ func (s *Server) streamAssistantEvents(w http.ResponseWriter, r *http.Request, c
 }
 
 func (s *Server) handleConversationInterrupt(w http.ResponseWriter, r *http.Request) {
-	if err := s.asst.Interrupt(r.Context(), r.PathValue("id")); err != nil {
-		writeAssistantErr(w, err)
+	c, err := s.conv.Get(r.Context(), r.PathValue("id"))
+	if s.convErr(w, err, "conversation not found") {
+		return
+	}
+	if c.OperatorID == "" {
+		if err := s.asst.Interrupt(r.Context(), c.ID); err != nil {
+			writeAssistantErr(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if !s.requireConversationCovered(w, r, c) {
+		return
+	}
+	err = s.conv.Stop(r.Context(), c)
+	if errors.Is(err, conversations.ErrNothingRuns) {
+		writeErr(w, http.StatusConflict, "conflict", err.Error())
+		return
+	}
+	if s.convErr(w, err, "conversation not found") {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

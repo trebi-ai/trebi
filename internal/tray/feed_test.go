@@ -79,14 +79,9 @@ func TestFeedHandle(t *testing.T) {
 		pulled []string
 	}{
 		{
-			name:   "created unread posts with the first UI route",
+			name:   "created unread posts with the item route",
 			events: []busEvent{ev("inbox.created", "i1", "unread")},
-			posted: []Notice{{ID: "i1", Title: "Run needs input", Body: "Answer it", Route: "/run/r1?tab=session&request=q1"}},
-		},
-		{
-			name:   "no UI route falls back to the item",
-			events: []busEvent{ev("inbox.created", "i2", "unread")},
-			posted: []Notice{{ID: "i2", Title: "Job failed", Body: "exit 1", Route: "/inbox/i2"}},
+			posted: []Notice{{ID: "i1", Title: "Run needs input", Body: "Answer it", Route: "/inbox/i1"}},
 		},
 		{
 			name:   "created read posts nothing",
@@ -95,7 +90,7 @@ func TestFeedHandle(t *testing.T) {
 		{
 			name:   "archive withdraws a posted notice",
 			events: []busEvent{ev("inbox.created", "i1", "unread"), upd("update", "i1"), upd("unread", "i1"), upd("archive", "i1")},
-			posted: []Notice{{ID: "i1", Title: "Run needs input", Body: "Answer it", Route: "/run/r1?tab=session&request=q1"}},
+			posted: []Notice{{ID: "i1", Title: "Run needs input", Body: "Answer it", Route: "/inbox/i1"}},
 			pulled: []string{"i1"},
 		},
 		{
@@ -111,7 +106,7 @@ func TestFeedHandle(t *testing.T) {
 		{
 			name:   "prune withdraws a posted notice",
 			events: []busEvent{ev("inbox.created", "i1", "unread"), upd("prune", "i1", "i3")},
-			posted: []Notice{{ID: "i1", Title: "Run needs input", Body: "Answer it", Route: "/run/r1?tab=session&request=q1"}},
+			posted: []Notice{{ID: "i1", Title: "Run needs input", Body: "Answer it", Route: "/inbox/i1"}},
 			pulled: []string{"i1"},
 		},
 		{

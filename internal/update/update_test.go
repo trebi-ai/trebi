@@ -470,6 +470,42 @@ func TestPrepare(t *testing.T) {
 	})
 }
 
+func TestReplace(t *testing.T) {
+	t.Parallel()
+	for _, fail := range []bool{false, true} {
+		r := newRig(t)
+		u := r.updater(nil)
+		p, err := u.Prepare(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.calls = nil
+		want := "2.0.0"
+		if fail {
+			want = "1.0.0"
+			if err := os.RemoveAll(p.Staged.App); err != nil { // the second move fails
+				t.Fatal(err)
+			}
+		}
+		if err := u.Replace(p.Staged); (err != nil) != fail {
+			t.Fatalf("fail %v: err %v", fail, err)
+		}
+		if got := r.version(r.bundle); got != want {
+			t.Errorf("fail %v: bundle version %q", fail, got)
+		}
+		if got := r.callList(); got != "" {
+			t.Errorf("fail %v: calls %s", fail, got)
+		}
+		if _, err := os.Stat(r.bundle + ".old"); !os.IsNotExist(err) {
+			t.Errorf("fail %v: .old stays", fail)
+		}
+		r.noStageDir()
+		if _, err := u.Prepare(t.Context()); errors.Is(err, ErrBusy) {
+			t.Errorf("fail %v: still busy", fail)
+		}
+	}
+}
+
 func sum(s string) string {
 	h := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(h[:])

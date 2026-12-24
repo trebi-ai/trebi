@@ -51,6 +51,7 @@ type RelaySink interface {
 	CloseRelay(sid, reason string)
 	ClientRevoked(ctx context.Context, clientID string)
 	Count() int
+	DirectAddrs() []string
 }
 
 // McpSink serves one MCP request that the cloud forwards. api.Server implements it.
@@ -84,6 +85,7 @@ type Status struct {
 	DownSince      string   `json:"down_since"`      // RFC3339 start of the current outage; set only when degraded
 	Mobile         bool     `json:"mobile"`          // config cloud.mobile
 	MobileSessions int      `json:"mobile_sessions"` // open phone sessions
+	DirectAddrs    []string `json:"direct_addrs"`    // host:port of the direct listener; [] when it is off
 	Endpoint       string   `json:"endpoint"`        // host of the active cloud address
 	Fallback       bool     `json:"fallback"`        // true while this network blocks the main address
 
@@ -505,7 +507,7 @@ func (s *Service) Status() Status {
 	defer s.mu.Unlock()
 	row := s.link
 	if row == nil {
-		st := Status{Status: statusNotLinked, Features: []string{}, RemoteMCP: s.cfg.RemoteMCP, Mobile: s.cfg.Mobile}
+		st := Status{Status: statusNotLinked, Features: []string{}, DirectAddrs: s.directAddrsLocked(), RemoteMCP: s.cfg.RemoteMCP, Mobile: s.cfg.Mobile}
 		if p := s.pending; p != nil {
 			st.Pending = &PendingLink{RequestID: p.RequestID, Email: p.Email, Status: p.Status, RequestedAt: p.RequestedAt, ExpiresAt: p.ExpiresAt, Message: p.Message}
 		}
@@ -521,6 +523,7 @@ func (s *Service) Status() Status {
 		RemoteMCP:    s.cfg.RemoteMCP,
 		McpURL:       s.mcpURL,
 		Mobile:       s.cfg.Mobile,
+		DirectAddrs:  s.directAddrsLocked(),
 	}
 	if s.relay != nil {
 		st.MobileSessions = s.relay.Count()
@@ -549,6 +552,16 @@ func (s *Service) Status() Status {
 		}
 	}
 	return st
+}
+
+// directAddrsLocked is never nil, so the wire shape is an array.
+func (s *Service) directAddrsLocked() []string {
+	if s.relay != nil {
+		if addrs := s.relay.DirectAddrs(); addrs != nil {
+			return addrs
+		}
+	}
+	return []string{}
 }
 
 // Entitlement is the grant cached in the cloud_link row.

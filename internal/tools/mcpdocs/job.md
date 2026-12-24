@@ -67,12 +67,13 @@ A job with `thread: <conversation id>` adds the result of each complete run to t
 ## Actions
 
 ### list
-List jobs. Each row carries `last_run_at`, `last_status`, `next_due_at`,
+List jobs. Each row carries `last_run_at`, `last_status`, `next_due_at`, `schedules` (`spec` and `timezone` of each schedule),
 `tokens_30d` (`input`, `output`, `cache_read`, `cache_creation`, `billed`,
 `cached`; the last 30 days), `recent_runs` (the last 14 runs, oldest first, each
 with `id`, `status`, `state`, `started_at`, `duration_ms`, and `tokens`), `description`, and `triggers` beside the definition fields. `harness` is the harness
 that a run uses, and `harness_source` tells where it comes from: `job`, `agent`,
 `template`, or `default`. `link` is `linked`, `unlinked`, or `own`.
+A person who is not a machine admin gets the jobs of the workspaces that they administer and the jobs of their agents. For a workspace that they do not administer, each row has only the names, the status, the times, the triggers, and the schedules.
 - `workspace` (string, optional): filter by workspace id.
 - `q` (string, optional): substring match on the job name.
 - `harness` (string, optional): filter by the harness that a run uses.

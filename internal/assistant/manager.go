@@ -806,9 +806,9 @@ func (m *Manager) MCPURL() string {
 	return m.opts.MCPURL
 }
 
-// trebiMCP renders the Trebi MCP server for one session (plan D.8). A
-// harness whose injection cannot take a URL server gets the stdio bridge.
-func (m *Manager) trebiMCP(token, harness string) []agentwire.MCPServer {
+// TrebiMCP renders the Trebi MCP server for one session (plan D.8) and for one
+// run. A harness whose injection cannot take a URL server gets the stdio bridge.
+func (m *Manager) TrebiMCP(token, harness string) []agentwire.MCPServer {
 	capability := agentwire.MCPNone
 	if d, err := m.rt.Detect(context.Background(), agentwire.Harness(wire.BaseHarness(harness))); err == nil {
 		capability = d.Features.MCPInject

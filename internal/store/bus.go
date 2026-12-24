@@ -389,8 +389,8 @@ func AllEvents() []EventMeta { //nolint:funlen // static data table
 		{Name: "share_password.updated", Bus: true, Log: true},
 		{Name: "share_password.deleted", Bus: true, Log: true},
 		// apps: the install and the check of one version of an app. Log only: the UI follows the artifact.* frames of the save.
-		{Name: "app.installed", Bus: false, Log: true},
-		{Name: "app.install_failed", Bus: false, Log: true},
+		{Name: "app.installed", Bus: true, Log: true},
+		{Name: "app.install_failed", Bus: true, Log: true},
 		{Name: "app.checked", Bus: false, Log: true},
 		// apps: the change of the record tables. A failure rides the bus.
 		{Name: "app.records_migrated", Bus: false, Log: true},
@@ -548,6 +548,7 @@ func AllEvents() []EventMeta { //nolint:funlen // static data table
 		{Name: "conversation.deleted", Bus: true, Log: true},
 		{Name: "conversation.switched", Bus: false, Log: true},
 		{Name: "conversation.demarcated", Bus: false, Log: true},
+		{Name: "conversation.activity", Bus: true, Log: true},
 		// drafts of an agent or a job
 		{Name: "draft.updated", Bus: true, Log: true},
 		// rooms: the shared setting and the audience fill of old rows

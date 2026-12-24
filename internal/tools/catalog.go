@@ -4003,7 +4003,7 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 
 		"conversation": {
 			"list": act("GET /v1/conversations", Input{}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.strs("workspace", "channel", "operator", "cursor")
+				v, err := in.strs("workspace", "channel", "operator", "cursor", "q")
 				if err != nil {
 					return request.HTTPRequest{}, err
 				}
@@ -4015,7 +4015,7 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				if err != nil {
 					return request.HTTPRequest{}, err
 				}
-				return mcpGet(request.BuildConversationsListPath(v[0], v[1], v[2], v[3], limit, archived)), nil
+				return mcpGet(request.BuildConversationsListPath(v[0], v[1], v[2], v[3], v[4], limit, archived)), nil
 			}),
 			"show": idReq("GET /v1/conversations/{id}", "id", "01ABC", request.BuildConversationGet),
 			"messages": act("GET /v1/conversations/{id}/messages", Input{"id": "01ABC"}, func(in Input) (request.HTTPRequest, error) {
@@ -4070,6 +4070,7 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 			}),
 			"pin":     conversationMark("pinned", func(p *request.ConversationPatch, on *bool) { p.Pinned = on }),
 			"archive": conversationMark("archived", func(p *request.ConversationPatch, on *bool) { p.Archived = on }),
+			"unread":  conversationMark("unread", func(p *request.ConversationPatch, on *bool) { p.Unread = on }),
 			"share": act("PATCH /v1/conversations/{id}", Input{"id": "01ABC", "add": []any{"Emma"}, "remove": []any{"Leo"}}, func(in Input) (request.HTTPRequest, error) {
 				id, err := in.reqStr("id")
 				if err != nil {
@@ -4113,6 +4114,18 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				}
 				// follow=1 blocks forever; only the paged replay is exposed.
 				return mcpGet(request.BuildConversationEventsPath(id, int64(after), limit, false)), nil
+			}),
+			"view": idReq("GET /v1/conversations/{id}/view", "id", "01ABC", request.BuildConversationView),
+			"act": act("POST /v1/conversations/{id}/view/actions", Input{"id": "01ABC", "name": "open_item", "input": map[string]any{"artifact_id": "art_01"}}, func(in Input) (request.HTTPRequest, error) {
+				v, err := in.reqStrs("id", "name")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				input, err := in.obj("input")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return request.BuildConversationAct(v[0], v[1], input), nil
 			}),
 			"interrupt": idReq("POST /v1/conversations/{id}/interrupt", "id", "01ABC", request.BuildConversationInterrupt),
 			"delete":    confirmDel("DELETE /v1/conversations/{id}", "id", "01ABC", request.BuildConversationDelete),
@@ -4663,6 +4676,19 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 					return request.HTTPRequest{}, err
 				}
 				return request.BuildSystemRestart(confirm), nil
+			}),
+			"speech": act("GET /v1/speech", Input{}, func(Input) (request.HTTPRequest, error) {
+				return mcpGet(request.BuildSpeechPath()), nil
+			}),
+			"speech_install": act("POST /v1/speech/install", Input{}, func(Input) (request.HTTPRequest, error) {
+				return request.BuildSpeechInstall(), nil
+			}),
+			"speech_remove": del("DELETE /v1/speech", Input{"confirm": true}, func(in Input) (request.HTTPRequest, error) {
+				confirm, err := in.flag("confirm")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return request.BuildSpeechRemove(confirm), nil
 			}),
 			"overview": act("GET /v1/system/overview", Input{"workspace": "ws1"}, func(in Input) (request.HTTPRequest, error) {
 				ws, err := in.str("workspace")

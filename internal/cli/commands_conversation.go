@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 
 	"github.com/jedib0t/go-pretty/v6/table"
@@ -20,6 +21,7 @@ func conversationCommand() *cli.Command {
 				Flags: []cli.Flag{
 					&cli.StringFlag{Name: "channel", Usage: "origin or connector filter"},
 					&cli.StringFlag{Name: "cursor", Usage: "pagination cursor (conversation id)"},
+					&cli.StringFlag{Name: "q", Usage: "text in the title or in a message"},
 					&cli.IntFlag{Name: "limit", Aliases: []string{"l"}, Value: 50, Usage: "max rows"},
 					&cli.BoolFlag{Name: "archived", Usage: "list the archived conversations instead"},
 					&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
@@ -32,6 +34,19 @@ func conversationCommand() *cli.Command {
 				ArgsUsage: "<id>",
 				Flags:     []cli.Flag{&cli.BoolFlag{Name: "json", Usage: "emit JSON"}},
 				Action:    runConversationShow,
+			},
+			{
+				Name:      "activity",
+				Usage:     "show the live work of a conversation: the actions of the agent",
+				ArgsUsage: "<id>",
+				Flags:     []cli.Flag{&cli.BoolFlag{Name: "json", Usage: "emit JSON"}},
+				Action: func(_ context.Context, c *cli.Command) error {
+					id := c.Args().Get(0)
+					if id == "" {
+						return fmt.Errorf("usage: trebi conversation activity <id>")
+					}
+					return showJSON(c, request.BuildConversationActivity(id))
+				},
 			},
 			{
 				Name:      "messages",
@@ -77,6 +92,8 @@ func conversationCommand() *cli.Command {
 			markCommand("unpin", "remove the pin", request.ConversationPatch{Pinned: new(false)}),
 			markCommand("archive", "hide a conversation from your list", request.ConversationPatch{Archived: new(true)}),
 			markCommand("unarchive", "bring a conversation back to your list", request.ConversationPatch{Archived: new(false)}),
+			markCommand("read", "mark a conversation as read for you", request.ConversationPatch{Unread: new(false)}),
+			markCommand("unread", "mark a conversation as unread for you", request.ConversationPatch{Unread: new(true)}),
 			{
 				Name:      "share",
 				Usage:     "share a conversation with people of its workspace",
@@ -111,6 +128,41 @@ func conversationCommand() *cli.Command {
 				},
 			},
 			{
+				Name:      "view",
+				Usage:     "show what the person has open in the app",
+				ArgsUsage: "<id>",
+				Flags:     []cli.Flag{&cli.BoolFlag{Name: "json", Usage: "emit JSON"}},
+				Action: func(_ context.Context, c *cli.Command) error {
+					id := c.Args().Get(0)
+					if id == "" {
+						return fmt.Errorf("usage: trebi conversation view <id>")
+					}
+					return showJSON(c, request.BuildConversationView(id))
+				},
+			},
+			{
+				Name:      "act",
+				Usage:     "run one action on the open view of the person",
+				ArgsUsage: "<id> <name>",
+				Flags: []cli.Flag{
+					&cli.StringFlag{Name: "input", Usage: "the input as one JSON object"},
+					&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
+				},
+				Action: func(_ context.Context, c *cli.Command) error {
+					id, name := c.Args().Get(0), c.Args().Get(1)
+					if id == "" || name == "" {
+						return fmt.Errorf("usage: trebi conversation act <id> <name> [--input <json>]")
+					}
+					var input map[string]any
+					if raw := c.String("input"); raw != "" {
+						if err := json.Unmarshal([]byte(raw), &input); err != nil {
+							return fmt.Errorf("--input is not a JSON object: %w", err)
+						}
+					}
+					return showJSON(c, request.BuildConversationAct(id, name, input))
+				},
+			},
+			{
 				Name:      "delete",
 				Usage:     "delete a conversation with its messages (closes the assistant session)",
 				ArgsUsage: "<id>",
@@ -128,7 +180,7 @@ func runConversationList(_ context.Context, c *cli.Command) error {
 	}
 	ws, _ := resolveWorkspaceID(c, client)
 	path := request.BuildConversationsListPath(ws, c.String("channel"),
-		c.String("agent"), c.String("cursor"), c.Int("limit"), c.Bool("archived"))
+		c.String("agent"), c.String("cursor"), c.String("q"), c.Int("limit"), c.Bool("archived"))
 	var body struct {
 		Conversations []map[string]any `json:"conversations"`
 		NextCursor    string           `json:"next_cursor"`
@@ -157,12 +209,17 @@ func runConversationShow(_ context.Context, c *cli.Command) error {
 	if id == "" {
 		return fmt.Errorf("usage: trebi conversation show <id>")
 	}
+	return showJSON(c, request.BuildConversationGet(id))
+}
+
+// showJSON sends one request and prints the reply.
+func showJSON(c *cli.Command, req request.HTTPRequest) error {
 	client, err := clientFor(c)
 	if err != nil {
 		return err
 	}
 	var body map[string]any
-	if err := client.DoHTTP(request.BuildConversationGet(id), &body); err != nil {
+	if err := client.DoHTTP(req, &body); err != nil {
 		return err
 	}
 	return encodeJSON(c, body)

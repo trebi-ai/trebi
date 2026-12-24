@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/flynn/noise"
+	"github.com/miekg/dns"
 )
 
 // discoveryVector is discovery.v1.json: the service, the TXT keys, and one
@@ -78,5 +80,41 @@ func TestAdvertiseTXT(t *testing.T) {
 	svc, err = (AdvertiseOptions{Port: 8123, KeyHash: id}).service(addrs)
 	if err != nil || !slices.Equal(svc.TXT, []string{"v=1", "id=" + id, "p=8123"}) {
 		t.Fatalf("txt at port 8123 = %v, %v", svc.TXT, err)
+	}
+}
+
+// TestDiscoveryReply pins the target of an answer: the group for the mDNS
+// port, else the sender.
+func TestDiscoveryReply(t *testing.T) {
+	t.Parallel()
+	svc, err := (AdvertiseOptions{KeyHash: "0123456789abcdef"}).service([]netip.Addr{netip.MustParseAddr("192.168.1.10")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &responder{group: groupV4, zone: svc}
+	own := &net.UDPAddr{IP: net.IPv4(192, 168, 1, 20), Port: mdnsPort}
+	other := &net.UDPAddr{IP: own.IP, Port: 50000}
+	for _, tc := range []struct {
+		name     string
+		question string
+		from     *net.UDPAddr
+		response bool
+		to       *net.UDPAddr
+		id       uint16
+	}{
+		{name: "mdns port", question: "_trebi._tcp.local.", from: own, to: groupV4},
+		{name: "other port", question: "_trebi._tcp.local.", from: other, to: other, id: 7},
+		{name: "unknown name", question: "_other._tcp.local.", from: own},
+		{name: "a response", question: "_trebi._tcp.local.", from: own, response: true},
+	} {
+		query := new(dns.Msg).SetQuestion(tc.question, dns.TypePTR)
+		query.Id, query.Response = 7, tc.response
+		resp, to := r.reply(query, tc.from)
+		if to != tc.to || (resp == nil) != (tc.to == nil) {
+			t.Fatalf("%s: target = %v, want %v", tc.name, to, tc.to)
+		}
+		if resp != nil && (resp.Id != tc.id || len(resp.Answer) == 0) {
+			t.Fatalf("%s: id = %d, answers = %d", tc.name, resp.Id, len(resp.Answer))
+		}
 	}
 }

@@ -110,6 +110,9 @@ func newConfirmGate() *confirmGate {
 		"POST /v1/system/restart": {-1, func(string, *http.Request) string {
 			return "restarts Trebi; live runs and assistant sessions stop and scheduled jobs wait until it is back"
 		}, false},
+		"DELETE /v1/speech": {-1, func(string, *http.Request) string {
+			return "deletes the speech model; voice messages need a new download of about 190 MB"
+		}, false},
 		"DELETE /v1/cloud/link": {-1, func(string, *http.Request) string {
 			return "unlinks this daemon from the cloud; remote clients lose access"
 		}, false},

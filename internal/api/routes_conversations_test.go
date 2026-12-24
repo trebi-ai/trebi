@@ -1,9 +1,13 @@
 package api_test
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
+	"strings"
 	"time"
 
 	"os"
@@ -15,6 +19,7 @@ import (
 
 	"github.com/trebi-ai/trebi/internal/api"
 	"github.com/trebi-ai/trebi/internal/assistant"
+	"github.com/trebi-ai/trebi/internal/conversations"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/storetest"
 	"github.com/trebi-ai/trebi/internal/tools"
@@ -294,8 +299,8 @@ func TestConversationCreateModelEffort(t *testing.T) {
 	}
 }
 
-// TestConversationsOfPerson: a member phone reads the threads of its agents
-// and the threads that it started.
+// TestConversationsOfPerson: a phone reads the threads that its person
+// started and the threads that are shared with the person, also for an admin.
 func TestConversationsOfPerson(t *testing.T) {
 	r := startViewRig(t)
 	create := func(actor *tools.Actor, title, operator string) string {
@@ -309,11 +314,15 @@ func TestConversationsOfPerson(t *testing.T) {
 		}
 		return id
 	}
-	create(nil, "ops", "ops")
+	ops := create(nil, "ops", "ops")
 	hidden := create(nil, "finance", "finance")
 	create(nil, "desk", "")
 	mine := create(phoneOf("Emma"), "mine", "ops")
-	all := []string{"desk", "finance", "mine", "ops"}
+	create(phoneOf("Fritz"), "boss", "ops")
+	if code, m := r.call(t, nil, http.MethodPatch, "/v1/conversations/"+ops, map[string]any{"people": map[string]any{"add": []string{"Emma"}}}); code != http.StatusOK {
+		t.Fatalf("share %d %v", code, m)
+	}
+	all := []string{"boss", "desk", "finance", "mine", "ops"}
 	for _, tc := range []struct {
 		name   string
 		actor  *tools.Actor
@@ -321,7 +330,7 @@ func TestConversationsOfPerson(t *testing.T) {
 		hidden int
 	}{
 		{"the UI on this machine", nil, all, 200},
-		{"an admin phone", phoneOf("Fritz"), all, 200},
+		{"an admin phone", phoneOf("Fritz"), []string{"boss"}, 404},
 		{"a member phone", phoneOf("Emma"), []string{"mine", "ops"}, 404},
 	} {
 		_, page := r.as(t, tc.actor, http.MethodGet, "/v1/conversations", nil)
@@ -410,7 +419,7 @@ func TestSharedThreadVisibleToPerson(t *testing.T) {
 		{"after the share ends", map[string]any{"remove": []string{"Emma"}}, http.StatusNotFound},
 	} {
 		if tc.share != nil {
-			if code, m := r.call(t, phoneOf("Fritz"), http.MethodPatch, path, map[string]any{"people": tc.share}); code != http.StatusOK {
+			if code, m := r.call(t, nil, http.MethodPatch, path, map[string]any{"people": tc.share}); code != http.StatusOK {
 				t.Fatalf("%s: %d %v", tc.name, code, m)
 			}
 		}
@@ -436,7 +445,11 @@ func TestSharedThreadVisibleToPerson(t *testing.T) {
 
 func TestPatchMarksNeedPerson(t *testing.T) {
 	r := startViewRig(t)
-	id := r.thread(t)
+	code, c := r.call(t, phoneOf("Fritz"), http.MethodPost, "/v1/conversations", map[string]any{"workspace": r.ws, "operator": "ops", "origin_channel": "ui"})
+	id, _ := c["id"].(string)
+	if code != http.StatusCreated {
+		t.Fatalf("create %d %v", code, c)
+	}
 	path := "/v1/conversations/" + id
 	for _, tc := range []struct {
 		name  string
@@ -501,11 +514,244 @@ func TestSharedThreadLimits(t *testing.T) {
 		{"the starter writes", phoneOf("Emma"), http.MethodPost, ownPath + "/messages", map[string]any{"text": "hi"}, false},
 		{"the starter shares", phoneOf("Emma"), http.MethodPatch, ownPath, share, false},
 		{"the starter deletes", phoneOf("Emma"), http.MethodDelete, ownPath, nil, false},
-		{"an admin changes the people", phoneOf("Fritz"), http.MethodPatch, path, share, false},
 		{"this machine deletes", nil, http.MethodDelete, path, nil, false},
 	} {
 		if code, m := r.call(t, tc.actor, tc.method, tc.path, tc.body); (code == http.StatusForbidden) != tc.forbidden {
 			t.Errorf("%s: %d %v", tc.name, code, m)
 		}
+	}
+}
+
+// compact sends a request as the compact app on this machine.
+func (r *viewRig) compact(t *testing.T, method, path string, body any) (int, map[string]any) {
+	t.Helper()
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequest(method, r.base+path, bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("X-Trebi-Client", "compact")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var out map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&out) // an empty reply is no object
+	return resp.StatusCode, out
+}
+
+// chat starts a chat of an agent. A nil actor is this machine, as the compact
+// app or as the browser.
+func (r *viewRig) chat(t *testing.T, actor *tools.Actor, compact bool, title string) string {
+	t.Helper()
+	body := map[string]any{"workspace": r.ws, "operator": "ops", "title": title, "origin_channel": "ui"}
+	var code int
+	var c map[string]any
+	if compact {
+		code, c = r.compact(t, http.MethodPost, "/v1/conversations", body)
+	} else {
+		code, c = r.call(t, actor, http.MethodPost, "/v1/conversations", body)
+	}
+	id, _ := c["id"].(string)
+	if code != http.StatusCreated {
+		t.Fatalf("create %s: %d %v", title, code, c)
+	}
+	return id
+}
+
+func (r *viewRig) owner(t *testing.T, name string) {
+	t.Helper()
+	if code, m := r.call(t, nil, http.MethodPatch, "/v1/config", map[string]any{"set": map[string]string{"user.name": name}}); code != http.StatusOK {
+		t.Fatalf("owner %d %v", code, m)
+	}
+}
+
+func TestCompactListsOwnChats(t *testing.T) {
+	r := startViewRig(t)
+	r.owner(t, "Fritz")
+	web := r.chat(t, nil, false, "web")
+	desk := r.chat(t, nil, true, "desk")
+	r.chat(t, phoneOf("Fritz"), false, "phone")
+	emma := r.chat(t, phoneOf("Emma"), false, "emma")
+	check := func(want ...string) {
+		t.Helper()
+		_, page := r.compact(t, http.MethodGet, "/v1/conversations", nil)
+		if got := names(page, "conversations", "title"); !slices.Equal(got, want) {
+			t.Errorf("compact list %v, want %v", got, want)
+		}
+	}
+	check("desk", "phone")
+	for id, want := range map[string]int{web: 404, emma: 404, desk: 200} {
+		if code, m := r.compact(t, http.MethodGet, "/v1/conversations/"+id, nil); code != want {
+			t.Errorf("get: %d %v, want %d", code, m, want)
+		}
+	}
+	if code, m := r.call(t, nil, http.MethodPatch, "/v1/conversations/"+emma, map[string]any{"people": map[string]any{"add": []string{"Fritz"}}}); code != http.StatusOK {
+		t.Fatalf("share %d %v", code, m)
+	}
+	check("desk", "emma", "phone")
+	if code, m := r.compact(t, http.MethodDelete, "/v1/conversations/"+emma, nil); code != http.StatusForbidden {
+		t.Errorf("delete a shared chat: %d %v", code, m)
+	}
+	_, page := r.call(t, nil, http.MethodGet, "/v1/conversations", nil)
+	if got := names(page, "conversations", "title"); !slices.Equal(got, []string{"desk", "emma", "phone", "web"}) {
+		t.Errorf("web list %v", got)
+	}
+}
+
+func TestOwnerPhoneSeesDesktopChats(t *testing.T) {
+	r := startViewRig(t)
+	id := r.chat(t, nil, true, "desk")
+	for _, tc := range []struct {
+		owner, person string
+		want          int
+	}{{"fritz", "Fritz", 200}, {"Emma", "Emma", 404}, {"Leo", "Fritz", 404}} {
+		r.owner(t, tc.owner)
+		if code, m := r.call(t, phoneOf(tc.person), http.MethodGet, "/v1/conversations/"+id, nil); code != tc.want {
+			t.Errorf("owner %s, phone of %s: %d %v, want %d", tc.owner, tc.person, code, m, tc.want)
+		}
+		if row := r.threadOf(t, phoneOf(tc.person), id, ""); (row != nil) != (tc.want == 200) {
+			t.Errorf("owner %s, phone of %s: list %v", tc.owner, tc.person, row)
+		}
+	}
+}
+
+func TestAgentConversationsOfPerson(t *testing.T) {
+	r := startViewRig(t)
+	r.chat(t, nil, false, "web")
+	r.chat(t, nil, true, "desk")
+	r.chat(t, phoneOf("Emma"), false, "emma")
+	path := "/v1/workspaces/" + r.ws + "/agents/ops/conversations"
+	_, web := r.call(t, nil, http.MethodGet, path, nil)
+	_, desk := r.compact(t, http.MethodGet, path, nil)
+	_, emma := r.call(t, phoneOf("Emma"), http.MethodGet, path, nil)
+	for _, tc := range []struct {
+		page map[string]any
+		want []string
+	}{{web, []string{"desk", "emma", "web"}}, {desk, []string{"desk"}}, {emma, []string{"emma"}}} {
+		if got := names(tc.page, "conversations", "title"); !slices.Equal(got, tc.want) {
+			t.Errorf("%v, want %v", got, tc.want)
+		}
+	}
+}
+
+func TestConversationSearch(t *testing.T) {
+	r := startViewRig(t)
+	svc := conversations.New(r.st)
+	r.chat(t, phoneOf("Emma"), false, "Tax return")
+	said := r.chat(t, phoneOf("Emma"), false, "Friday")
+	r.chat(t, phoneOf("Emma"), false, "Lunch")
+	hidden := r.chat(t, nil, false, "Tax of the boss")
+	for _, id := range []string{said, hidden} {
+		if _, err := svc.AppendAssistant(t.Context(), id, 1, "Your TAX form is due."); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for q, want := range map[string][]string{
+		"tax":   {"Friday", "Tax return"},
+		"due.":  {"Friday"},
+		"%":     {},
+		"boss":  {},
+		"lunch": {"Lunch"},
+	} {
+		_, page := r.call(t, phoneOf("Emma"), http.MethodGet, "/v1/conversations?q="+url.QueryEscape(q), nil)
+		if got := names(page, "conversations", "title"); !slices.Equal(got, want) {
+			t.Errorf("q=%s: %v, want %v", q, got, want)
+		}
+	}
+}
+
+// TestConversationListPages: threads whose activity order differs from the id
+// order come once each over the pages.
+func TestConversationListPages(t *testing.T) {
+	r := startViewRig(t)
+	svc := conversations.New(r.st)
+	ids := []string{r.thread(t), r.thread(t), r.thread(t)}
+	if _, err := svc.AppendAssistant(t.Context(), ids[0], 1, "again"); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for cursor := ""; len(got) <= len(ids); {
+		_, page := r.call(t, nil, http.MethodGet, "/v1/conversations?limit=1&cursor="+cursor, nil)
+		got = append(got, names(page, "conversations", "id")...)
+		if cursor, _ = page["next_cursor"].(string); cursor == "" {
+			break
+		}
+	}
+	if want := []string{ids[0], ids[2], ids[1]}; !slices.Equal(got, want) {
+		t.Errorf("pages %v, want %v", got, want)
+	}
+}
+
+func TestConversationUnread(t *testing.T) {
+	r := startViewRig(t)
+	svc := conversations.New(r.st)
+	id := r.chat(t, phoneOf("Emma"), false, "news")
+	path := "/v1/conversations/" + id
+	if code, m := r.call(t, nil, http.MethodPatch, path, map[string]any{"people": map[string]any{"add": []string{"Fritz"}}}); code != http.StatusOK {
+		t.Fatalf("share %d %v", code, m)
+	}
+	answer := 0
+	say := func() {
+		t.Helper()
+		answer++
+		if _, err := svc.AppendAssistant(t.Context(), id, answer, "done"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mark := func(unread bool) {
+		t.Helper()
+		if code, m := r.call(t, phoneOf("Emma"), http.MethodPatch, path, map[string]any{"unread": unread}); code != http.StatusOK || m["unread"] != unread {
+			t.Fatalf("mark %v: %d %v", unread, code, m)
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		do   func()
+		want bool
+	}{
+		{"never opened", say, false},
+		{"read", func() { mark(false) }, false},
+		{"a new message", say, true},
+		{"read again", func() { mark(false) }, false},
+		{"marked unread", func() { mark(true) }, true},
+	} {
+		tc.do()
+		if row := r.threadOf(t, phoneOf("Emma"), id, ""); row["unread"] != tc.want {
+			t.Errorf("%s: unread %v, want %v", tc.name, row["unread"], tc.want)
+		}
+	}
+	if row := r.threadOf(t, phoneOf("Fritz"), id, ""); row["unread"] != false {
+		t.Errorf("another person has the mark: %v", row)
+	}
+}
+
+func TestConversationPreview(t *testing.T) {
+	a := newAudienceFixture(t)
+	execAll(t, a.e.st, `INSERT INTO conversation_messages (id, conversation_id, role, text, created_at, audience_id) VALUES
+		('m3', 'clf', 'assistant', 'two
+   lines `+strings.Repeat("x", 200)+`', 't', 'aud_lf'),
+		('m4', 'clf', 'system', 'a recap', 't', 'aud_lf'),
+		('m5', 'clf', 'user', 'hidden from the run', 't', 'aud_dm')`)
+	preview := func(tok string) string {
+		t.Helper()
+		_, m := a.get(t, tok, "/v1/conversations?workspace="+a.ws)
+		for _, v := range m["conversations"].([]any) {
+			if row := v.(map[string]any); row["id"] == "clf" {
+				s, _ := row["preview"].(string)
+				return s
+			}
+		}
+		return ""
+	}
+	if got, want := preview(a.larco), "two lines "+strings.Repeat("x", 130); got != want {
+		t.Errorf("run preview %q", got)
+	}
+	if got := preview(""); got != "hidden from the run" {
+		t.Errorf("person preview %q", got)
 	}
 }

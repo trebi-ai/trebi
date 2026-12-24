@@ -225,6 +225,7 @@ type Service struct {
 	memRes     MemoryResolver
 	templates  TemplateResolver
 	briefer    StateBriefer
+	trebiMCP   func(token, harness string) []agentwire.MCPServer
 	budgetGate BudgetGate
 	pauseGate  PauseGate
 	limitHook  LimitHook
@@ -404,6 +405,9 @@ type StateBriefer interface {
 
 // SetStateBriefer wires the state block of job prompts.
 func (s *Service) SetStateBriefer(b StateBriefer) { s.briefer = b }
+
+// SetTrebiMCP wires the builder of the trebi MCP server of a run.
+func (s *Service) SetTrebiMCP(f func(token, harness string) []agentwire.MCPServer) { s.trebiMCP = f }
 
 // SetMemoryResolver wires the gate-time memory seam. Both daemon and api hold
 // the workspaces service at their runs.New call sites.
@@ -1323,8 +1327,14 @@ func (s *Service) TerminateTurn(ctx context.Context, id string, turn int, status
 	// loop, reaper, or kill). The Log tab filters the daemon log by run id.
 	s.log.Info("run finished", "id", id, "status", string(status), "end_reason", string(end))
 	s.mu.Lock()
+	prev := s.sessions[id]
 	delete(s.sessions, id)
 	s.mu.Unlock()
+	state := endedState(status, end)
+	if prev.State == SessionIdle && state == WorkDone {
+		state = "" // the turn was done before the run ended
+	}
+	s.publishActivity(context.WithoutCancel(ctx), id, state)
 	s.runEnded(context.WithoutCancel(ctx), id, status)
 	return nil
 }
@@ -1561,7 +1571,7 @@ func (s *Service) Timeline(ctx context.Context, id string) (*Timeline, error) {
 	rows.Close()
 
 	erows, err := s.st.DB().QueryContext(ctx, `
-		SELECT at, kind, COALESCE(source,''), detail_json FROM run_events WHERE run_id=? ORDER BY at, id`, id)
+		SELECT at, kind, COALESCE(source,''), detail_json FROM run_events WHERE run_id=? ORDER BY id`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -1770,6 +1780,11 @@ func (s *Service) SetSessionState(ctx context.Context, runID string, state Sessi
 	}); err != nil {
 		s.log.Warn("session.state append", "run", runID, "error", err)
 	}
+	work := sessionState(state)
+	if cr := s.cliRunFor(runID); state == SessionIdle && cr != nil && cr.isStopped() {
+		work = WorkStopped
+	}
+	s.publishActivity(ctx, runID, work)
 }
 
 // SessionState returns the current agent state for a run (empty if unknown).
@@ -1907,6 +1922,10 @@ func (s *Service) AddEvent(ctx context.Context, runID, kind, source string, deta
 		Attrs: map[string]any{"run_id": runID, "kind": kind, "source": source},
 	}); err != nil {
 		s.log.Warn("run.event append", "run", runID, "error", err)
+	}
+	switch kind {
+	case "user", "tool", "assistant", eventTurnStopped, eventTurnStarted:
+		s.publishActivity(ctx, runID, "")
 	}
 }
 

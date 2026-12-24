@@ -1824,10 +1824,10 @@ func TestMigration119(t *testing.T) {
 	}
 }
 
-// TestMigration129 proves the rows of a step run: the table and its key are
+// TestMigration130 proves the rows of a step run: the table and its key are
 // there, an old run has the default role and no parent, and a row takes the
 // step columns.
-func TestMigration129(t *testing.T) {
+func TestMigration130(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "trebi.db")
 	d, err := sql.Open("sqlite", path)
@@ -1841,7 +1841,7 @@ func TestMigration129(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i, step := range migrations() {
-		if baseVersion+1+i >= 129 {
+		if baseVersion+1+i >= 130 {
 			break
 		}
 		if err := applyStep(d, baseVersion+1+i, step); err != nil {

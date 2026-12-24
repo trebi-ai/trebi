@@ -105,3 +105,33 @@ func TestOpenCodeLabels(t *testing.T) {
 		t.Fatalf("call: %+v", tc)
 	}
 }
+
+func TestActionOf(t *testing.T) {
+	for _, tc := range []struct {
+		name, input string
+		verb        Verb
+		subject     string
+	}{
+		{"WebSearch", `{"query":"used car\nprices"}`, VerbSearchWeb, "used car prices"},
+		{"web_search", "", VerbSearchWeb, ""},
+		{"WebSearch", `{"query":"` + strings.Repeat("a", 100) + `"}`, VerbSearchWeb, strings.Repeat("a", 79) + "…"},
+		{"WebFetch", `{"url":"https://www.example.com:8443/a/b?token=1"}`, VerbReadPage, "example.com"},
+		{"Read", `{"file_path":"/Users/x/notes/report.md"}`, VerbReadFile, "report.md"},
+		{"Read", `{"file_path":"/Users/x/agent/MEMORY.md"}`, VerbReadNotes, ""},
+		{"Write", `{"file_path":"/tmp/out/plan.md","content":"x"}`, VerbSaveFile, "plan.md"},
+		{"Grep", `{"pattern":"secret"}`, VerbSearchFiles, ""},
+		{"Bash", `{"command":"cat /etc/hosts","description":"Read the hosts"}`, VerbStep, ""},
+		{"Skill", `{"skill":"dataviz"}`, VerbUseSkill, "dataviz"},
+		{"mcp__trebi__journal", `{"action":"recall"}`, VerbReadNotes, ""},
+		{"mcp__trebi__job", `{"action":"memory_show"}`, VerbReadNotes, ""},
+		{"mcp__trebi__job", `{"action":"list"}`, VerbUseConnection, "trebi"},
+		{"mcp__gmail__send", `{"body":"hello"}`, VerbUseConnection, "gmail"},
+		{"Task", `{"prompt":"x"}`, VerbStep, ""},
+		{"TodoWrite", `{}`, "", ""},
+	} {
+		verb, subject := ActionOf(tc.name, tc.input)
+		if verb != tc.verb || subject != tc.subject {
+			t.Errorf("ActionOf(%s, %s) = %q, %q; want %q, %q", tc.name, tc.input, verb, subject, tc.verb, tc.subject)
+		}
+	}
+}

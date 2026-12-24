@@ -319,6 +319,11 @@ func BuildRunChaptersPath(id string) string {
 	return "/v1/runs/" + url.PathEscape(id) + "/chapters"
 }
 
+// BuildRunActivity builds GET /v1/runs/{id}/activity.
+func BuildRunActivity(id string) HTTPRequest {
+	return HTTPRequest{Method: "GET", Path: "/v1/runs/" + url.PathEscape(id) + "/activity"}
+}
+
 // BuildRunResourcesPath builds GET /v1/runs/{id}/resources.
 func BuildRunResourcesPath(id string) string {
 	return "/v1/runs/" + url.PathEscape(id) + "/resources"
@@ -1870,9 +1875,9 @@ func BuildEventReroute(id string, b EventReroute) HTTPRequest {
 	return HTTPRequest{Method: "POST", Path: "/v1/events/" + url.PathEscape(id) + "/reroute", Body: body}
 }
 
-// BuildConversationsListPath builds GET /v1/conversations?workspace=&channel=&cursor=&limit=&archived=.
-func BuildConversationsListPath(workspace, channel, operator, cursor string, limit int, archived bool) string {
-	kv := map[string]string{"workspace": workspace, "channel": channel, "operator": operator, "cursor": cursor}
+// BuildConversationsListPath builds GET /v1/conversations?workspace=&channel=&cursor=&q=&limit=&archived=.
+func BuildConversationsListPath(workspace, channel, operator, cursor, q string, limit int, archived bool) string {
+	kv := map[string]string{"workspace": workspace, "channel": channel, "operator": operator, "cursor": cursor, "q": q}
 	if archived {
 		kv["archived"] = "true"
 	}
@@ -1885,6 +1890,11 @@ func BuildConversationsListPath(workspace, channel, operator, cursor string, lim
 // BuildConversationGet builds GET /v1/conversations/{id}.
 func BuildConversationGet(id string) HTTPRequest {
 	return HTTPRequest{Method: "GET", Path: "/v1/conversations/" + url.PathEscape(id)}
+}
+
+// BuildConversationActivity builds GET /v1/conversations/{id}/activity.
+func BuildConversationActivity(id string) HTTPRequest {
+	return HTTPRequest{Method: "GET", Path: "/v1/conversations/" + url.PathEscape(id) + "/activity"}
 }
 
 // BuildConversationCreate builds POST /v1/conversations.
@@ -1922,6 +1932,7 @@ type ConversationPatch struct {
 	Revision int64
 	Pinned   *bool
 	Archived *bool
+	Unread   *bool
 	// Add and Remove name the people that the thread is shared with.
 	Add    []string
 	Remove []string
@@ -1945,6 +1956,9 @@ func BuildConversationPatch(id string, p ConversationPatch) HTTPRequest {
 	if p.Archived != nil {
 		body["archived"] = *p.Archived
 	}
+	if p.Unread != nil {
+		body["unread"] = *p.Unread
+	}
 	if len(p.Add)+len(p.Remove) > 0 {
 		body["people"] = map[string]any{"add": p.Add, "remove": p.Remove}
 	}
@@ -1966,6 +1980,20 @@ func BuildConversationSend(id, text, connector, room, idempotencyKey string) HTT
 		Method: "POST",
 		Path:   "/v1/conversations/" + url.PathEscape(id) + "/messages",
 		Body:   body,
+	}
+}
+
+// BuildConversationView builds GET /v1/conversations/{id}/view.
+func BuildConversationView(id string) HTTPRequest {
+	return HTTPRequest{Method: "GET", Path: "/v1/conversations/" + url.PathEscape(id) + "/view"}
+}
+
+// BuildConversationAct builds POST /v1/conversations/{id}/view/actions.
+func BuildConversationAct(id, name string, input any) HTTPRequest {
+	return HTTPRequest{
+		Method: "POST",
+		Path:   "/v1/conversations/" + url.PathEscape(id) + "/view/actions",
+		Body:   map[string]any{"name": name, "input": input},
 	}
 }
 
@@ -2115,6 +2143,17 @@ func BuildServiceShutdown(confirm bool) HTTPRequest {
 // BuildSystemRestart builds POST /v1/system/restart.
 func BuildSystemRestart(confirm bool) HTTPRequest {
 	return HTTPRequest{Method: "POST", Path: withQuery("/v1/system/restart", confirmQ(confirm))}
+}
+
+// BuildSpeechPath builds GET /v1/speech.
+func BuildSpeechPath() string { return "/v1/speech" }
+
+// BuildSpeechInstall builds POST /v1/speech/install.
+func BuildSpeechInstall() HTTPRequest { return HTTPRequest{Method: "POST", Path: "/v1/speech/install"} }
+
+// BuildSpeechRemove builds DELETE /v1/speech.
+func BuildSpeechRemove(confirm bool) HTTPRequest {
+	return HTTPRequest{Method: "DELETE", Path: withQuery("/v1/speech", confirmQ(confirm))}
 }
 
 // BuildSystemHealthPath builds GET /v1/system/health.

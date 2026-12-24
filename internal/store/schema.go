@@ -3,7 +3,7 @@ package store
 import _ "embed"
 
 // SchemaVersion is the head migration version this binary expects.
-const SchemaVersion = 132
+const SchemaVersion = 133
 
 // baseVersion is the version of baseSchema. A store below it does not open.
 const baseVersion = 80
@@ -689,7 +689,9 @@ func migrations() []string {
 			created_by   TEXT NOT NULL,
 			created_at   TEXT NOT NULL
 		);`,
-		// 129: step runs. run_steps holds one row for each try of each step; the runs columns hold the role, the parent run, the start step and the plan snapshot.
+		// 129: when a person last read a thread.
+		`ALTER TABLE conversation_marks ADD COLUMN read_at TEXT;`,
+		// 130: step runs. run_steps holds one row for each try of each step; the runs columns hold the role, the parent run, the start step and the plan snapshot.
 		`CREATE TABLE run_steps (
 			run_id           TEXT    NOT NULL,
 			step_id          TEXT    NOT NULL,
@@ -722,11 +724,11 @@ func migrations() []string {
 		ALTER TABLE runs ADD COLUMN steps_json TEXT;
 		ALTER TABLE runs ADD COLUMN outputs_json TEXT;
 		CREATE INDEX runs_parent ON runs(parent_run_id) WHERE parent_run_id IS NOT NULL;`,
-		// 130: the outputs of a run. outputs_spec_json holds the contract at launch, outputs_state is pending, valid or invalid, and output_fixes counts the fix turns that the run got.
+		// 131: the outputs of a run. outputs_spec_json holds the contract at launch, outputs_state is pending, valid or invalid, and output_fixes counts the fix turns that the run got.
 		`ALTER TABLE runs ADD COLUMN outputs_spec_json TEXT NOT NULL DEFAULT '';
 		ALTER TABLE runs ADD COLUMN outputs_state TEXT NOT NULL DEFAULT '';
 		ALTER TABLE runs ADD COLUMN output_fixes INTEGER NOT NULL DEFAULT 0;`,
-		// 131: the change records of the step jobs. A write by an agent or the assistant makes one row with the file before and after it, until a person keeps or undoes it.
+		// 132: the change records of the step jobs. A write by an agent or the assistant makes one row with the file before and after it, until a person keeps or undoes it.
 		`CREATE TABLE job_changes (
 			id              TEXT PRIMARY KEY,
 			workspace_id    TEXT NOT NULL,
@@ -757,7 +759,7 @@ func migrations() []string {
 		);
 		CREATE INDEX job_changes_job ON job_changes(job_id, created_at);
 		CREATE INDEX job_changes_open ON job_changes(workspace_id, status);`,
-		// 132: the queue row of a try of a Job step. child_queue_id links the try to the run of the job that it calls until that run starts.
+		// 133: the queue row of a try of a Job step. child_queue_id links the try to the run of the job that it calls until that run starts.
 		`ALTER TABLE run_steps ADD COLUMN child_queue_id TEXT NOT NULL DEFAULT '';`,
 	}
 }

@@ -194,8 +194,8 @@ func (s *Service) agentOf(ctx context.Context, jobID string) (string, error) {
 	return row.OwnerID, nil
 }
 
-// usesAgent reports whether the agent owns the app or a person added it to the app.
-func (s *Service) usesAgent(ctx context.Context, artifactID, agent string) (bool, error) {
+// Uses reports whether the agent owns the app or a person added it to the app.
+func (s *Service) Uses(ctx context.Context, artifactID, agent string) (bool, error) {
 	var yes bool
 	err := s.st.DB().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM artifacts WHERE id=? AND owner_kind=? AND owner_id=?)
 		OR EXISTS(SELECT 1 FROM app_agents WHERE artifact_id=? AND agent_id=?)`, artifactID, artifacts.OwnerAgent, agent, artifactID, agent).Scan(&yes)
@@ -519,7 +519,7 @@ func (s *Service) actor(ctx context.Context, a App, c Caller) (string, error) {
 	if agent == "" {
 		return "", fmt.Errorf("the run of the job %s has no agent, so it %w %s", c.JobID, ErrNotAllowed, a.Name)
 	}
-	uses, err := s.usesAgent(ctx, a.ArtifactID, agent)
+	uses, err := s.Uses(ctx, a.ArtifactID, agent)
 	if err != nil {
 		return "", err
 	}

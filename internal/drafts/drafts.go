@@ -264,8 +264,9 @@ func (s *Service) Get(ctx context.Context, id string) (Draft, error) {
 }
 
 // Accept writes the files of a ready draft. A nil proposal keeps the stored
-// one. by is the person of a phone, or empty.
-func (s *Service) Accept(ctx context.Context, id, by string, agent *AgentProposal, jp *JobProposal) (AcceptResult, error) {
+// one. by is the person of a phone, or empty. chatPrefix starts the key of the
+// chat of a new agent, or is empty.
+func (s *Service) Accept(ctx context.Context, id, by, chatPrefix string, agent *AgentProposal, jp *JobProposal) (AcceptResult, error) {
 	d, err := s.Get(ctx, id)
 	if err != nil {
 		return AcceptResult{}, err
@@ -279,7 +280,7 @@ func (s *Service) Accept(ctx context.Context, id, by string, agent *AgentProposa
 		if agent != nil {
 			d.Agent = agent
 		}
-		write, err = s.acceptAgent(ctx, d, by)
+		write, err = s.acceptAgent(ctx, d, by, chatPrefix)
 	case KindJob:
 		if jp != nil {
 			d.Job = jp
@@ -438,7 +439,7 @@ type file struct {
 	data []byte
 }
 
-func (s *Service) acceptAgent(ctx context.Context, d Draft, by string) (func() (AcceptResult, error), error) {
+func (s *Service) acceptAgent(ctx context.Context, d Draft, by, chatPrefix string) (func() (AcceptResult, error), error) {
 	p := d.Agent
 	member, err := s.member(ctx, d.Workspace, by)
 	if err != nil {
@@ -464,8 +465,8 @@ func (s *Service) acceptAgent(ctx context.Context, d Draft, by string) (func() (
 			res.Jobs = append(res.Jobs, p.Name+"/"+j.Name)
 		}
 		opts := conversations.CreateOpts{Workspace: d.Workspace, OperatorID: row.ID, Title: p.Title, OriginChannel: conversations.ChannelUI}
-		if by != "" {
-			opts.Key = conversations.PersonKeyPrefix(by) + ulid.Make().String()
+		if chatPrefix != "" {
+			opts.Key = chatPrefix + ulid.Make().String()
 		}
 		conv, err := s.Conversations.Create(ctx, opts)
 		if err != nil {

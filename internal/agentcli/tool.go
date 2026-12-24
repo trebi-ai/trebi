@@ -183,6 +183,11 @@ type ToolCall struct {
 	// AtIsStart is set when the At of the turn is the start of the call, not
 	// its end. A vendor file turn has the start; a wire event turn has the end.
 	AtIsStart bool `json:"-"`
+	// Verb and Subject say what the call does, for the activity of a run.
+	// Running is set while the call has no result.
+	Verb    Verb   `json:"-"`
+	Subject string `json:"-"`
+	Running bool   `json:"-"`
 }
 
 // EventModeCapability describes how a tool reports agent lifecycle to trebi.

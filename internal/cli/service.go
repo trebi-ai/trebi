@@ -54,6 +54,7 @@ func serviceCommand() *cli.Command {
 			serviceLifecycleSubcommands(),
 			serviceDiagnosticsSubcommands(),
 			serviceDaemonSubcommands(),
+			serviceShellSubcommands(),
 		),
 	}
 }
@@ -330,6 +331,54 @@ func serviceDaemonSubcommands() []*cli.Command {
 			},
 		},
 	}
+}
+
+// serviceShellSubcommands returns the commands that only the window shell runs.
+func serviceShellSubcommands() []*cli.Command {
+	return []*cli.Command{
+		{Name: "mode", ArgsUsage: "server|app", Hidden: true, Action: runServiceMode},
+		{Name: "app-update", Hidden: true, Action: runServiceAppUpdate},
+	}
+}
+
+func runServiceMode(_ context.Context, c *cli.Command) error {
+	state := appStateFor(c)
+	if err := state.errIfRemoteSticky(); err != nil {
+		return err
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	return newAppStart(exe, state).mode(c.Args().First())
+}
+
+// runServiceAppUpdate updates a copy with no daemon. The shell reads stdout:
+// empty, "updated <version>", or "download <url>".
+func runServiceAppUpdate(ctx context.Context, c *cli.Command) error {
+	if _, err := os.Stat(home.AppOnlyPath()); err != nil {
+		return fmt.Errorf(`only for "Only the app"; the menu bar updates this copy: %w`, err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	u := newUpdater(exe, appStateFor(c).platform)
+	plan, err := u.Prepare(ctx)
+	if err != nil {
+		return err
+	}
+	switch plan.Kind {
+	case update.PlanNone:
+	case update.PlanManual:
+		fmt.Fprintln(outWriter(c), "download", plan.Release.DMGURL)
+	case update.PlanReady:
+		if err := u.Replace(plan.Staged); err != nil {
+			return err
+		}
+		fmt.Fprintln(outWriter(c), "updated", plan.Staged.Version)
+	}
+	return nil
 }
 
 // serviceCloudSubcommands returns the hosted link command group.
@@ -1023,7 +1072,7 @@ func processAlive(pid int) bool {
 
 const githubLatestURL = "https://api.github.com/repos/trebi-ai/trebi/releases/latest"
 
-// newUpdater builds the updater of the tray for the app that holds exe.
+// newUpdater builds the updater for the app that holds exe.
 func newUpdater(exe string, agents update.Agents) *update.Updater {
 	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
 		exe = resolved

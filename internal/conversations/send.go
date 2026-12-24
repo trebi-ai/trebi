@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -170,6 +171,17 @@ func (s *Service) waitReplies(ctx context.Context, convID, after string, wait ti
 	}
 }
 
+// LastUserIdempotencyKey returns the key of the newest user message, or "".
+func (s *Service) LastUserIdempotencyKey(ctx context.Context, convID string) (string, error) {
+	var key string
+	err := s.st.DB().QueryRowContext(ctx, `SELECT COALESCE(idempotency_key,'') FROM conversation_messages
+		WHERE conversation_id=? AND role=? ORDER BY id DESC LIMIT 1`, convID, RoleUser).Scan(&key)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return key, err
+}
+
 // lastMessageID returns the newest message id, or "" for an empty conversation.
 func (s *Service) lastMessageID(ctx context.Context, convID string) (string, error) {
 	var id sql.NullString
@@ -226,7 +238,7 @@ func (s *Service) Send(ctx context.Context, convID string, opts SendOpts) (*Send
 		}
 		return nil, err
 	}
-	delivery, runID, queueID, err := s.deliver(ctx, conv, text, opts.Attachments)
+	delivery, runID, queueID, err := s.deliver(ctx, conv, strings.TrimSpace(text+"\n\n"+opts.Note), opts.Attachments)
 	if err != nil {
 		return nil, err
 	}
@@ -648,6 +660,100 @@ func (s *Service) enqueueWake(ctx context.Context, conv *Conversation, text stri
 		return "", err
 	}
 	return item.ID, nil
+}
+
+// PendingWakes gives the queue rows of each agent chat that wait for a run,
+// newest first.
+func (s *Service) PendingWakes(ctx context.Context, list []Conversation) (map[string][]dispatch.QueueItem, error) {
+	out := map[string][]dispatch.QueueItem{}
+	if s.queue == nil {
+		return out, nil
+	}
+	rows, err := s.queue.List(ctx, dispatch.ListOpts{Status: string(dispatch.QueuePending), Limit: 1000})
+	if err != nil {
+		return nil, fmt.Errorf("pending wakes: %w", err)
+	}
+	for i := range list {
+		c := &list[i]
+		for _, it := range rows {
+			if c.OperatorID == "" || it.WorkspaceID != c.Workspace || it.ConversationKey != c.Key {
+				continue
+			}
+			if it.JobID != c.OperatorID {
+				if job, _, ok := s.handlerJob(ctx, c); !ok || it.JobID != job {
+					continue
+				}
+			}
+			out[c.ID] = append(out[c.ID], it)
+		}
+	}
+	return out, nil
+}
+
+// Stop ends the current work of an agent chat: it removes the queued wakes
+// and stops the turn of the live run.
+func (s *Service) Stop(ctx context.Context, conv *Conversation) error {
+	wakes, err := s.PendingWakes(ctx, []Conversation{*conv})
+	if err != nil {
+		return err
+	}
+	stopped := false
+	for _, it := range wakes[conv.ID] {
+		switch err := s.queue.Cancel(ctx, it.ID); {
+		case err == nil:
+			stopped = true
+		case !errors.Is(err, dispatch.ErrDone) && !errors.Is(err, dispatch.ErrNotFound):
+			return fmt.Errorf("cancel wake %s: %w", it.ID, err)
+		}
+	}
+	// liveRun also finds a run that idles in its keep-alive.
+	if live := s.liveRun(ctx, conv); live != nil {
+		if state := s.runs.SessionState(live.ID); state == runs.SessionRunning || state == runs.SessionWaiting {
+			switch err := s.runs.Interrupt(ctx, live.ID); {
+			case err == nil:
+				stopped = true
+			case !errors.Is(err, runs.ErrNotRunning):
+				return err
+			}
+		}
+	}
+	if !stopped {
+		return ErrNothingRuns
+	}
+	return nil
+}
+
+// Working gives the state of each busy chat of list: queued, working, or
+// waiting.
+func (s *Service) Working(ctx context.Context, list []Conversation) (map[string]runs.WorkState, error) {
+	wakes, err := s.PendingWakes(ctx, list)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]runs.WorkState{}
+	for id := range wakes {
+		out[id] = runs.WorkQueued
+	}
+	if s.runs == nil {
+		return out, nil
+	}
+	live, err := s.runs.List(ctx, runs.ListOpts{Status: string(runs.StatusRunning), Limit: 1000})
+	if err != nil {
+		return nil, fmt.Errorf("live runs of chats: %w", err)
+	}
+	for _, r := range live {
+		if !slices.ContainsFunc(list, func(c Conversation) bool { return c.ID == r.ConversationID }) {
+			continue
+		}
+		switch s.runs.SessionState(r.ID) {
+		case runs.SessionIdle: // a keep-alive run waits for the next message
+		case runs.SessionWaiting:
+			out[r.ConversationID] = runs.WorkWaiting
+		default:
+			out[r.ConversationID] = runs.WorkWorking
+		}
+	}
+	return out, nil
 }
 
 // HopSend is one agent chain message: an ask or a hand-off.

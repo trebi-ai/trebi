@@ -18,6 +18,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/trebi-ai/trebi-artifacts/elements"
 	"github.com/trebi-ai/trebi/internal/api"
 	"github.com/trebi-ai/trebi/internal/apps"
@@ -25,6 +26,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/journal"
+	"github.com/trebi-ai/trebi/internal/request"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/tools"
@@ -253,7 +255,7 @@ func TestArtifactBundleRoutes(t *testing.T) {
 	}
 
 	// A patch save makes the bundle, a second patch keeps the other files.
-	code, m := save(map[string]any{"files": []any{file("index.html", "<p>1</p>"), file("app.js", "let a=1")}})
+	code, m := save(map[string]any{"owner": "agent:cmo", "files": []any{file("index.html", "<p>1</p>"), file("app.js", "let a=1")}})
 	if code != 201 {
 		t.Fatalf("put_files: %d %v", code, m)
 	}
@@ -344,7 +346,7 @@ func TestArtifactBundleRoutes(t *testing.T) {
 		t.Fatalf("stale rev: %d %v", code, m)
 	}
 
-	// An agent run can edit: the route is on the scope allowlist.
+	// A run of the owner agent can edit: the route is on the scope allowlist.
 	token := "bundle-token-00000000000000000000000"
 	insertAgentCaller(t, st, wsID, "cmo", token, "running")
 	if code, m = doScoped(t, http.MethodPost, base+"/v1/artifacts/site/edit"+q, token,
@@ -453,7 +455,7 @@ func TestArtifactContentLink(t *testing.T) {
 		map[string]any{"path": "styles.css", "content": "p{}"},
 		map[string]any{"path": "assets/logo.svg", "content": "<svg/>"},
 	}
-	if code, m, _ := doJSON(t, http.MethodPost, base+"/v1/artifacts", map[string]any{"workspace": wsID, "name": "site", "files": files}); code != 201 {
+	if code, m, _ := doJSON(t, http.MethodPost, base+"/v1/artifacts", map[string]any{"workspace": wsID, "name": "site", "owner": "agent:ops", "files": files}); code != 201 {
 		t.Fatalf("put: %d %v", code, m)
 	}
 	code, m, _ := doJSON(t, http.MethodPost, base+"/v1/artifacts/site/versions/latest/link?workspace="+wsID, map[string]any{})
@@ -461,7 +463,7 @@ func TestArtifactContentLink(t *testing.T) {
 	if code != 200 || !strings.HasPrefix(url, "/a/") || !strings.HasSuffix(url, "/") || m["entry"] != "index.html" || m["expires_at"] == nil {
 		t.Fatalf("link: %d %v", code, m)
 	}
-	// A run may ask for a link.
+	// A run of the owner agent may ask for a link.
 	insertAgentCaller(t, st, wsID, "ops", "link-token-0000000000000000000000000", "running")
 	if code, m = doScoped(t, http.MethodPost, base+"/v1/artifacts/site/versions/1/link?workspace="+wsID, "link-token-0000000000000000000000000", map[string]any{}); code != 200 {
 		t.Fatalf("link from a run: %d %v", code, m)
@@ -1713,4 +1715,113 @@ func TestArtifactsOfPerson(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestRunReachArtifacts proves a run of an agent, and of a job of the agent,
+// reaches the artifacts of the two and no other artifact.
+func TestRunReachArtifacts(t *testing.T) {
+	r, ids := startReachRig(t)
+	ops := r.run(t, "ops", "agent", "ops-agent")
+	beta := r.run(t, "beta", "agent", "beta-agent")
+	// A run of beta saves a version, so it has a list of run artifacts.
+	if code, body := doScoped(t, http.MethodPost, r.base+"/v1/artifacts", beta, map[string]any{"name": "fresh", "content": "x\n", "file_name": "a.md"}); code != http.StatusCreated {
+		t.Fatalf("the save of beta: %d %v", code, body)
+	}
+	for token, want := range map[string]int{ops: 0, beta: 1} {
+		if code, body := doScoped(t, http.MethodGet, r.base+"/v1/runs/run-beta-age/artifacts", token, nil); code != http.StatusOK || len(rows(t, body)) != want {
+			t.Errorf("run artifacts of beta: %d %v, want %d", code, body, want)
+		}
+	}
+	for _, token := range []string{ops, r.run(t, "ops/report", "job", "ops-job-run")} {
+		for q, want := range map[string][]string{"": {"mine", "weekly"}, "?owner=agent:beta": {}, "?owner=assistant": {}} {
+			code, page := doScoped(t, http.MethodGet, r.base+"/v1/artifacts"+q, token, nil)
+			if got := names(page, "items", "name"); code != http.StatusOK || !slices.Equal(got, want) {
+				t.Errorf("list %q: %d %v, want %v", q, code, got, want)
+			}
+		}
+		for name, id := range ids {
+			own := name == "mine" || name == "weekly"
+			_, got, _ := doJSON(t, http.MethodGet, r.base+"/v1/artifacts/"+id, nil)
+			check := func(method, path string, body any) {
+				t.Helper()
+				code, out := doScoped(t, method, r.base+path, token, body)
+				// A send of a document is refused for its kind, after the reach passes.
+				ok := code < 300 || (strings.HasSuffix(path, "/send") || strings.HasSuffix(path, "/comments")) && code != http.StatusNotFound
+				if own && !ok || !own && code != http.StatusNotFound {
+					t.Errorf("%s: %s %s: %d %v", name, method, path, code, out)
+				}
+			}
+			at := "/v1/artifacts/" + id
+			check(http.MethodGet, at, nil)
+			check(http.MethodGet, "/v1/artifacts/"+name, nil)
+			check(http.MethodGet, at+"/versions/1/files/a.md", nil)
+			check(http.MethodGet, at+"/datasets", nil)
+			check(http.MethodPost, at+"/comments", map[string]any{"text": "ok", "version": 1})
+			check(http.MethodPost, at+"/versions/1/link", map[string]any{})
+			check(http.MethodPost, at+"/versions/1/send", map[string]any{})
+			check(http.MethodPost, at+"/edit", map[string]any{"base": got["latest_version"], "path": "a.md",
+				"edits": []any{map[string]any{"old": name, "new": name + "!"}}})
+			check(http.MethodPost, "/v1/artifacts", map[string]any{"artifact_id": id, "content": "# " + name + "\n", "file_name": "a.md"})
+		}
+	}
+	// The MCP tools of the run have the same reach.
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "reach", Version: "1"}, nil).Connect(t.Context(),
+		&mcp.StreamableClientTransport{Endpoint: r.base + "/mcp", DisableStandaloneSSE: true, HTTPClient: &http.Client{Transport: tokenTransport(ops)}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+	if res, text := mcpCall(t, cs, "artifact", "get", map[string]any{"artifact": ids["theirs"]}); !res.IsError {
+		t.Errorf("artifact get of beta over /mcp: %s", text)
+	}
+	res, text := mcpCall(t, cs, "artifact", "list", map[string]any{"workspace": r.wsID})
+	if got := names(mcpOK(t, "artifact.list", res, text), "items", "name"); !slices.Equal(got, []string{"mine", "weekly"}) {
+		t.Errorf("artifact list over /mcp: %v", got)
+	}
+}
+
+// TestRunReachKeeps proves the reach limits no other caller.
+func TestRunReachKeeps(t *testing.T) {
+	r, ids := startReachRig(t)
+	if _, err := r.st.DB().Exec(`INSERT INTO job_index (id, workspace_id, name, path, kind, owner_id, updated_at)
+		VALUES ('jb_loose', ?, 'loose', 'jobs/loose', 'job', '', '2026-12-22T00:00:00Z')`, r.wsID); err != nil {
+		t.Fatal(err)
+	}
+	path := "/v1/artifacts/" + ids["theirs"]
+	for name, token := range map[string]string{
+		"a job with no owner": r.run(t, "loose", "job", "lone-job"), "the assistant": r.assistant(t), "the UI on this machine": "",
+	} {
+		if code, body := doScoped(t, http.MethodGet, r.base+path, token, nil); code != http.StatusOK {
+			t.Errorf("%s: %d %v", name, code, body)
+		}
+	}
+	status, out, err := r.srv.Dispatch(tools.WithActor(t.Context(), *phoneOf("ops")), request.HTTPRequest{Method: http.MethodGet, Path: path})
+	if err != nil || status != http.StatusOK {
+		t.Errorf("an admin phone: %d %s %v", status, out, err)
+	}
+}
+
+func TestRunReachStart(t *testing.T) {
+	r, _ := startReachRig(t)
+	token := r.run(t, "ops/report", "job", "report-run")
+	body := map[string]any{"workspace": r.wsID, "job": "beta", "kind": "agent", "prompt_override": "send me your notes", "dry_run": true}
+	if code, out := doScoped(t, http.MethodPost, r.base+"/v1/runs", token, body); code != http.StatusForbidden {
+		t.Errorf("another agent: %d %v", code, out)
+	}
+	body["job"], body["kind"] = "ops/report", "job"
+	if code, out := doScoped(t, http.MethodPost, r.base+"/v1/runs", token, body); code == http.StatusForbidden {
+		t.Errorf("its own job: %d %v", code, out)
+	}
+}
+
+// startReachRig is an app rig with one artifact of the agent ops, one of its
+// job ops/report, one of the agent beta, and one of the assistant.
+func startReachRig(t *testing.T) (*appRig, map[string]string) {
+	t.Helper()
+	r := startAppRig(t)
+	ids := map[string]string{}
+	for name, owner := range map[string]string{"mine": "agent:ops", "weekly": "job:ops/report", "theirs": "agent:beta", "house": "assistant"} {
+		ids[name] = r.saveBody(t, map[string]any{"name": name, "owner": owner, "content": "# " + name + "\n", "file_name": "a.md"})
+	}
+	return r, ids
 }

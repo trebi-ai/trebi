@@ -897,7 +897,7 @@ func TestConversationSessionBuilders(t *testing.T) {
 
 func TestBuildConversationChatRequests(t *testing.T) {
 	t.Parallel()
-	path := BuildConversationsListPath("ws1", "cli", "", "01C", 10, false)
+	path := BuildConversationsListPath("ws1", "cli", "", "01C", "tax", 10, false)
 	if !strings.Contains(path, "workspace=ws1") || !strings.Contains(path, "channel=cli") {
 		t.Fatalf("list %s", path)
 	}

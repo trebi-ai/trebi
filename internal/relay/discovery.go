@@ -4,12 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"log/slog"
 	"net"
 	"net/netip"
 	"strconv"
-	"strings"
 
 	"github.com/hashicorp/mdns"
 )
@@ -54,26 +52,28 @@ func Advertise(ctx context.Context, opts AdvertiseOptions) error {
 	if err != nil {
 		return fmt.Errorf("discovery service: %w", err)
 	}
-	libLog := log.New(mdnsWriter{logger}, "", 0)
 	var (
-		servers []*mdns.Server
-		lastErr error
+		responders []*responder
+		lastErr    error
 	)
 	for i := range ifaces {
-		s, err := mdns.NewServer(&mdns.Config{Zone: svc, Iface: &ifaces[i], Logger: libLog})
-		if err != nil {
-			lastErr = err
-			continue
+		for _, group := range []*net.UDPAddr{groupV4, groupV6} {
+			r, err := listenResponder(&ifaces[i], group, svc, logger)
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			responders = append(responders, r)
+			go r.serve()
 		}
-		servers = append(servers, s)
 	}
-	if len(servers) == 0 {
+	if len(responders) == 0 {
 		return fmt.Errorf("%w: %w", ErrNoInterface, lastErr)
 	}
-	logger.Info("mobile.discovery.listen", "service", svc.Instance+"."+discoveryService+".local.", "port", svc.Port, "ifaces", len(servers), "addrs", addrs)
+	logger.Info("mobile.discovery.listen", "service", svc.Instance+"."+discoveryService+".local.", "port", svc.Port, "ifaces", len(ifaces), "addrs", addrs)
 	<-ctx.Done()
-	for _, s := range servers {
-		_ = s.Shutdown() // the sockets close; nothing is left to fail
+	for _, r := range responders {
+		_ = r.conn.Close() // ends serve; nothing is left to fail
 	}
 	return nil
 }
@@ -92,14 +92,6 @@ func (o AdvertiseOptions) service(addrs []netip.Addr) (*mdns.MDNSService, error)
 	}
 	txt := []string{fmt.Sprintf("v=%d", discoveryV), "id=" + o.KeyHash, "p=" + strconv.Itoa(port)}
 	return mdns.NewMDNSService("Trebi-"+o.KeyHash, discoveryService, "local.", "trebi-"+o.KeyHash+".local.", port, ips, txt)
-}
-
-// mdnsWriter routes the log lines of the mDNS responder to the debug log.
-type mdnsWriter struct{ log *slog.Logger }
-
-func (w mdnsWriter) Write(p []byte) (int, error) {
-	w.log.Debug("mobile.discovery.log", "msg", strings.TrimSuffix(string(p), "\n"))
-	return len(p), nil
 }
 
 // multicastInterfaces lists the up interfaces that accept multicast and

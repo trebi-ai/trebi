@@ -920,15 +920,20 @@ func (s *Service) onRunFailed(ctx context.Context, ev store.StreamEvent, attrs m
 		s.log.Warn("raise run_failed", "run", ev.ID, "error", err)
 		return
 	}
-	why := endReasonText(attrs["end_reason"])
-	if reason != "" {
-		why = "The agent said: " + reason
-	}
-	opts.Body = strings.TrimSpace(capFirst(s.runOf(ctx, opts.names.Owner(), ev.ID)) + " failed. " + why)
+	opts.Body = strings.TrimSpace(capFirst(s.runOf(ctx, opts.names.Owner(), ev.ID)) + " failed. " + s.RunWhy(ctx, ev.ID, attrs["end_reason"]))
 	_, err := s.Raise(ctx, opts)
 	if err != nil {
 		s.log.Warn("raise run_failed", "run", ev.ID, "error", err)
 	}
+}
+
+// RunWhy says in plain words why a run ended: the reason that the run
+// reported, else the words of its end reason.
+func (s *Service) RunWhy(ctx context.Context, runID, endReason string) string {
+	if reason := s.reportedReason(ctx, runID); reason != "" {
+		return "The agent said: " + reason
+	}
+	return endReasonText(endReason)
 }
 
 // reportedReason is the reason of a run that reported it cannot do its task

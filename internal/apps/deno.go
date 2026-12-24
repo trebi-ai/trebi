@@ -418,6 +418,22 @@ func denoMemberLines(fsys fs.FS) []string {
 	return lines
 }
 
+// denoRuleLines names the strict lint rules that the lists of deno.json turn off.
+func denoRuleLines(include, exclude []string) []string {
+	var lines []string
+	for _, rule := range append([]string{"no-explicit-any", "no-console"}, denoExplicitRules...) {
+		if slices.Contains(exclude, rule) {
+			lines = append(lines, `"lint.rules.exclude" must not name `+rule)
+		}
+	}
+	for _, rule := range denoExplicitRules {
+		if !slices.Contains(include, rule) {
+			lines = append(lines, `"lint.rules.include" must name `+rule)
+		}
+	}
+	return lines
+}
+
 // denoConfigLines is denoBundleLines plus the settings of deno.json that turn
 // a strict rule off.
 func denoConfigLines(fsys fs.FS, _ string, m Manifest) []string {
@@ -463,15 +479,8 @@ func denoConfigLines(fsys fs.FS, _ string, m Manifest) []string {
 	if len(lib) == 0 || slices.ContainsFunc(lib, func(n string) bool { return strings.HasPrefix(strings.ToLower(n), "deno") }) {
 		add(`"compilerOptions.lib" must name no Deno library; use ` + denoStandardLib)
 	}
-	for _, rule := range append([]string{"no-explicit-any", "no-console"}, denoExplicitRules...) {
-		if slices.Contains(c.Lint.Rules.Exclude, rule) {
-			add(`"lint.rules.exclude" must not name ` + rule)
-		}
-	}
-	for _, rule := range denoExplicitRules {
-		if !slices.Contains(c.Lint.Rules.Include, rule) {
-			add(`"lint.rules.include" must name ` + rule)
-		}
+	for _, msg := range denoRuleLines(c.Lint.Rules.Include, c.Lint.Rules.Exclude) {
+		add(msg)
 	}
 	// Each of these hides code or rules from the lint step.
 	if tags := c.Lint.Rules.Tags; tags != nil && !slices.Contains(*tags, "recommended") {

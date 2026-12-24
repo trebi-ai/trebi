@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -13,10 +14,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/trebi-ai/trebi/internal/api"
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/request"
 	"github.com/trebi-ai/trebi/internal/routing"
 	"github.com/trebi-ai/trebi/internal/routing/routingtest"
+	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/tools"
 )
 
 func TestJobsListByWorkspaceName(t *testing.T) {
@@ -1655,5 +1659,113 @@ func callerRows(v any) []map[string]any {
 	for _, row := range rows {
 		out = append(out, row.(map[string]any))
 	}
+	return out
+}
+
+// startJobViews has the agent ops for Emma and Fritz and the agent finance for
+// no member, in a workspace of the admin Fritz and in one of the admin Greta.
+func TestMemberListsJobs(t *testing.T) {
+	r, side := startJobViews(t)
+	for _, q := range []string{"", "?workspace=" + r.ws} {
+		if got, want := r.jobsOf(t, phoneOf("Emma"), q), []string{"home:ops/daily", "home:ops/off"}; !slices.Equal(got, want) {
+			t.Errorf("Emma%s: %v, want %v", q, got, want)
+		}
+	}
+	if got := r.jobsOf(t, phoneOf("Emma"), "?workspace="+side); len(got) != 0 {
+		t.Errorf("Emma reads another workspace: %v", got)
+	}
+	_, page := r.call(t, phoneOf("Emma"), http.MethodGet, "/v1/jobs", nil)
+	for _, v := range page["jobs"].([]any) {
+		for _, key := range []string{"hash", "tokens_30d", "recent_runs", "description", "harness", "parse_error"} {
+			if _, ok := v.(map[string]any)[key]; ok {
+				t.Errorf("a member reads %s", key)
+			}
+		}
+	}
+}
+
+func TestJobsListOfWorkspaceAdmin(t *testing.T) {
+	r, _ := startJobViews(t)
+	want := []string{"home:finance/books full", "home:ops/daily full", "home:ops/off full", "side:ops/daily", "side:ops/off"}
+	if got := r.jobsOf(t, phoneOf("Fritz"), ""); !slices.Equal(got, want) {
+		t.Errorf("Fritz: %v, want %v", got, want)
+	}
+}
+
+func TestJobsListSchedules(t *testing.T) {
+	r, _ := startJobViews(t)
+	_, page := r.call(t, nil, http.MethodGet, "/v1/jobs?workspace="+r.ws, nil)
+	// The test server has no file watcher, so write the schedule row here.
+	for _, v := range page["jobs"].([]any) {
+		if row := v.(map[string]any); row["name"] == "ops/daily" {
+			if _, err := r.st.DB().Exec(`INSERT INTO schedules (workspace_id,job_id,idx,spec,timezone,updated_at) VALUES (?,?,0,'0 9 * * *','Europe/Berlin','')`, r.ws, row["id"]); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	_, page = r.call(t, nil, http.MethodGet, "/v1/jobs?workspace="+r.ws, nil)
+	got := map[string]string{}
+	for _, v := range page["jobs"].([]any) {
+		row := v.(map[string]any)
+		raw, _ := json.Marshal(row["schedules"])
+		got[row["name"].(string)] = string(raw)
+	}
+	want := map[string]string{"ops/daily": `[{"spec":"0 9 * * *","timezone":"Europe/Berlin"}]`, "ops/off": "[]", "finance/books": "[]"}
+	if !maps.Equal(got, want) {
+		t.Errorf("schedules %v, want %v", got, want)
+	}
+}
+
+func startJobViews(t *testing.T) (*viewRig, string) {
+	t.Helper()
+	r := &viewRig{}
+	r.Server, r.base = startTestServerSeeded(t, api.Options{}, func(st *store.Store) { r.st = st })
+	add := func(name string, people ...map[string]any) string {
+		dir := t.TempDir()
+		for agent, contacts := range map[string]string{"ops": "contacts: [emma@y.io, ops@example.com]\n", "finance": ""} {
+			writeTestFile(t, filepath.Join(dir, "agents", agent, "AGENT.md"), "---\ndescription: An agent.\nharness: fake\n"+contacts+"---\n\nRun.\n")
+		}
+		writeTestFile(t, filepath.Join(dir, "agents", "ops", "daily", "JOB.md"),
+			"---\ntriggers:\n  - cron: \"0 9 * * *\"\n    timezone: Europe/Berlin\n---\n\nDo it.\n")
+		writeTestFile(t, filepath.Join(dir, "agents", "ops", "off", "JOB.md"),
+			"---\ndisabled: true\ntriggers:\n  - cron: \"0 9 * * *\"\n---\n\nDo it.\n")
+		writeTestFile(t, filepath.Join(dir, "agents", "finance", "books", "JOB.md"), "---\n---\n\nDo it.\n")
+		code, ws := r.as(t, nil, http.MethodPost, "/v1/workspaces", map[string]any{"path": dir, "name": name, "people": people})
+		if code != http.StatusCreated {
+			t.Fatalf("workspace %d %v", code, ws)
+		}
+		id, _ := ws["id"].(string)
+		return id
+	}
+	fritz := map[string]any{"name": "Fritz", "ids": []string{"ops@example.com"}, "role": "admin"}
+	r.ws = add("home", fritz, map[string]any{"name": "Emma", "ids": []string{"emma@y.io"}})
+	side := add("side", map[string]any{"name": "Greta", "ids": []string{"greta@y.io"}, "role": "admin"},
+		map[string]any{"name": "Fritz", "ids": []string{"ops@example.com"}})
+	return r, side
+}
+
+// jobsOf lists the jobs of the actor as <workspace>:<name>, with "full" for an
+// item that has the path.
+func (r *viewRig) jobsOf(t *testing.T, actor *tools.Actor, query string) []string {
+	t.Helper()
+	code, page := r.call(t, actor, http.MethodGet, "/v1/jobs"+query, nil)
+	if code != http.StatusOK {
+		t.Fatalf("jobs %d %v", code, page)
+	}
+	out := []string{}
+	rows, _ := page["jobs"].([]any)
+	for _, v := range rows {
+		row, _ := v.(map[string]any)
+		ws := "side"
+		if row["workspace_id"] == r.ws {
+			ws = "home"
+		}
+		s := ws + ":" + row["name"].(string)
+		if _, ok := row["path"]; ok {
+			s += " full"
+		}
+		out = append(out, s)
+	}
+	slices.Sort(out)
 	return out
 }

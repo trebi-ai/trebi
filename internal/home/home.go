@@ -47,6 +47,9 @@ func ConfigPath() string     { return filepath.Join(Base(), "config.yaml") }
 func APIJSONPath() string    { return filepath.Join(Base(), "api.json") }
 func DaemonLockPath() string { return filepath.Join(Base(), "daemon.lock") }
 
+// AppOnlyPath is the marker of the choice "Only the app". The window shell reads it.
+func AppOnlyPath() string { return filepath.Join(Base(), "app-only") }
+
 // RelayLoopbackPath holds the phone tokens of the relaytest loopback.
 func RelayLoopbackPath() string { return filepath.Join(Base(), "relay-loopback.json") }
 
@@ -253,6 +256,9 @@ func AppsCacheDir() string { return filepath.Join(Base(), "uv", "tools") }
 // DenoDir is the one DENO_DIR of all apps: their modules and esbuild. Only
 // Trebi uses it.
 func DenoDir() string { return filepath.Join(Base(), "deno") }
+
+// SpeechDir holds the speech model.
+func SpeechDir() string { return filepath.Join(Base(), "speech") }
 
 // UploadsDir holds the images that a person adds to a message, one folder
 // per workspace.

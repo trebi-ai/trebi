@@ -86,6 +86,11 @@ func TestCheckDataSamplesAndCopies(t *testing.T) {
 		}
 	}
 
+	// The check has no service, so its records have no people.
+	if code, body := previewGet(t, base, "/apps/car/_trebi/records", ""); code != 200 {
+		t.Fatalf("the record types: %d %.300s", code, body)
+	}
+
 	// The store takes a path of a file only after an upload, so the samples enter theirs.
 	photos := mustManifest(t, `{"schema":"trebi-app/1","kind":"app","title":"Car","entry":"index.html","records":{`+
 		`"car":{"fields":{"photo":{"type":"image","required":true},"sheet":{"type":"file"}}}}}`)

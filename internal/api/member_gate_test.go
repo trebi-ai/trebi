@@ -65,11 +65,14 @@ func TestMemberPhoneRoutes(t *testing.T) {
 		"POST /v1/conversations",
 		"POST /v1/conversations/{id}/interrupt",
 		"POST /v1/conversations/{id}/messages",
+		"POST /v1/conversations/{id}/view",
+		"POST /v1/conversations/{id}/view/results",
 		"POST /v1/inbox/apply",
 		"POST /v1/questions/{id}/answer",
 		"POST /v1/requests/{id}/answer",
 		"POST /v1/requests/{id}/dismiss",
 		"POST /v1/runs/{id}/approve",
+		"POST /v1/speech/transcriptions",
 		"POST /v1/workspaces/{id}/uploads",
 	}
 	universe := mcpRouteUniverse(t)
@@ -113,7 +116,7 @@ func TestMemberPhoneScreens(t *testing.T) {
 	ws := rig.home
 	for _, path := range []string{
 		"/v1/system/health", "/v1/system/overview", "/v1/cloud/status", "/v1/stream",
-		"/v1/workspaces", "/v1/workspaces/" + ws, "/v1/workspaces/" + ws + "/agents", "/v1/agents",
+		"/v1/workspaces", "/v1/workspaces/" + ws, "/v1/workspaces/" + ws + "/agents", "/v1/agents", "/v1/jobs",
 		"/v1/conversations", "/v1/conversations?workspace=" + ws, "/v1/inbox", "/v1/requests",
 		"/v1/approvals?state=pending", "/v1/artifacts",
 	} {

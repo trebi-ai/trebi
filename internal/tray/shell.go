@@ -22,7 +22,7 @@ const (
 
 // Shell starts the window helper inside the app bundle.
 type Shell struct {
-	app string // …/Trebi.app/Contents/Helpers/TrebiShell.app; "" when absent
+	app string // …/Trebi.app/Contents/Helpers/Trebi.app; "" when absent
 }
 
 // NewShell finds the helper in the bundle that holds exe.
@@ -34,11 +34,12 @@ func NewShell(exe string) Shell {
 	if bundle == "" {
 		return Shell{}
 	}
-	app := filepath.Join(bundle, "Contents", "Helpers", "TrebiShell.app")
-	if st, err := os.Stat(app); err != nil || !st.IsDir() {
+	// The bundle puts only the window shell in Helpers, so its name is free.
+	apps, err := filepath.Glob(filepath.Join(bundle, "Contents", "Helpers", "*.app"))
+	if err != nil || len(apps) == 0 {
 		return Shell{}
 	}
-	return Shell{app: app}
+	return Shell{app: apps[0]}
 }
 
 func (s Shell) Available() bool { return s.app != "" }
@@ -50,15 +51,16 @@ func (s Shell) OpenURL(base, path string) string {
 }
 
 // Open starts the shell, or sends the URL to the running shell.
-func (s Shell) Open(base, path string) error {
-	if s.app == "" {
-		return fmt.Errorf("no window shell in this build")
-	}
-	if out, err := exec.Command("open", "-a", s.app, s.OpenURL(base, path)).CombinedOutput(); err != nil {
-		return fmt.Errorf("open shell: %s: %w", out, err)
-	}
-	return nil
-}
+func (s Shell) Open(base, path string) error { return s.open(s.OpenURL(base, path)) }
+
+// ChooseURL returns the private URL that tells the shell to ask how to use Trebi here.
+func (s Shell) ChooseURL() string { return ShellScheme + "://choose" }
+
+// Choose shows the question of the first start.
+func (s Shell) Choose() error { return s.open(s.ChooseURL()) }
+
+// Activate starts the shell, or brings the running shell to the front.
+func (s Shell) Activate() error { return s.open() }
 
 // StartStep is a step that the start page of the shell shows.
 type StartStep string
@@ -75,11 +77,13 @@ func (s Shell) ProgressURL(step StartStep) string {
 }
 
 // Progress tells the running shell which start step is active.
-func (s Shell) Progress(step StartStep) error {
+func (s Shell) Progress(step StartStep) error { return s.open(s.ProgressURL(step)) }
+
+func (s Shell) open(link ...string) error {
 	if s.app == "" {
 		return fmt.Errorf("no window shell in this build")
 	}
-	if out, err := exec.Command("open", "-a", s.app, s.ProgressURL(step)).CombinedOutput(); err != nil {
+	if out, err := exec.Command("open", append([]string{"-a", s.app}, link...)...).CombinedOutput(); err != nil {
 		return fmt.Errorf("open shell: %s: %w", out, err)
 	}
 	return nil

@@ -257,6 +257,10 @@ func (s *Service) Install(opts InstallOpts) error {
 		fmt.Printf("Installed plist: %s\n", path)
 		fmt.Printf("ProgramArguments: %s\n", strings.Join(ProgramArguments(bin, def), " "))
 	}
+	// An install ends the choice "Only the app".
+	if err := os.Remove(home.AppOnlyPath()); err != nil && !os.IsNotExist(err) {
+		return err
+	}
 	return nil
 }
 

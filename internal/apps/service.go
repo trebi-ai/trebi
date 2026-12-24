@@ -937,18 +937,23 @@ func (s *Service) place(ctx context.Context, st artifacts.AppStage, id string, n
 // recordInstall writes the result of an install on the row and logs
 // app.installed or app.install_failed.
 func (s *Service) recordInstall(ctx context.Context, id, name string, n, rev int, installErr string) {
-	err := s.st.WithTx(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE apps SET installed_version=?, installed_rev=?, install_error=?, revision=revision+1, updated_at=?
-			WHERE artifact_id=?`, n, rev, installErr, time.Now().UTC().Format(time.RFC3339Nano), id)
+	event := "app.installed"
+	if installErr != "" {
+		event = "app.install_failed"
+	}
+	err := s.st.WithBusTx(ctx, func(tx *sql.Tx) error {
+		var workspace string
+		if err := tx.QueryRowContext(ctx, `UPDATE apps SET installed_version=?, installed_rev=?, install_error=?, revision=revision+1, updated_at=?
+			WHERE artifact_id=? RETURNING workspace_id`, n, rev, installErr, time.Now().UTC().Format(time.RFC3339Nano), id).Scan(&workspace); err != nil {
+			return err
+		}
+		// An open page of the app loads again on this frame.
+		_, err := store.AppendInTx(tx, store.BusEvent{Topic: event, Attrs: map[string]any{"artifact_id": id, "name": name, "workspace": workspace}})
 		return err
 	})
 	if err != nil {
 		s.log.ErrorContext(ctx, "app install row", "artifact_id", id, "name", name, "version", n, "rev", rev, "err", err)
 		return
-	}
-	event := "app.installed"
-	if installErr != "" {
-		event = "app.install_failed"
 	}
 	s.log.InfoContext(ctx, event, "artifact_id", id, "name", name, "version", n, "rev", rev, "error", installErr)
 }
