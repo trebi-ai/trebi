@@ -7,6 +7,7 @@ package connectors
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,6 +28,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
 	"github.com/trebi-ai/trebi/internal/connectors/protocol"
+	"github.com/trebi-ai/trebi/internal/conversations"
 	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/githublink"
 	"github.com/trebi-ai/trebi/internal/harness"
@@ -138,11 +140,12 @@ type Service struct {
 	trigByConn map[string][]cachedTrig
 	claims     map[roomClaim]workspaces.JobRow // room → the job that replies in it
 
-	convs  conversationProbe  // nil: no conversation is open
-	aud    *audience.Service  // nil: events get no audience
-	jr     *journal.Service   // nil: own messages get no journal row
-	qs     *questions.Service // nil: a quoted reply marks no question
-	filled sync.Map           // audience.Place → true: FillLegacy ran for the place
+	convs     conversationProbe  // nil: no conversation is open
+	aud       *audience.Service  // nil: events get no audience
+	jr        *journal.Service   // nil: own messages get no journal row
+	qs        *questions.Service // nil: a quoted reply marks no question
+	reactions reactionLog        // nil: a channel reaction shows on no message
+	filled    sync.Map           // audience.Place → true: FillLegacy ran for the place
 
 	batchClock dispatch.BatchClock // tick times of batch triggers
 
@@ -327,6 +330,16 @@ func (s *Service) WithAudience(a *audience.Service) *Service {
 func (s *Service) WithJournal(j *journal.Service) *Service {
 	s.jr = j
 	return s
+}
+
+// reactionLog stores a reaction on the chat message that it names.
+type reactionLog interface {
+	ReactTx(ctx context.Context, tx *sql.Tx, r conversations.ChannelReaction) error
+}
+
+// BindReactions sets the store of the reactions that channels report.
+func (s *Service) BindReactions(l reactionLog) {
+	s.reactions = l
 }
 
 // WithQuestions sets the questions that a quoted reply marks as replied.

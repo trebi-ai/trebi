@@ -228,6 +228,13 @@ func (s *Service) Deliver(ctx context.Context, r outbox.Row) error {
 		s.remember(r.ID, ids)
 		s.journalSend(ctx, r, instance, room, ids)
 	}
+	// The dedupe key of a reply is its chat message.
+	if r.Purpose == outbox.PurposeReply {
+		addr := conversations.Address{Instance: instance, Room: room, Thread: r.Thread}
+		if err := s.convs.LinkSent(ctx, r.DedupeKey, addr, ids); err != nil {
+			s.log.WarnContext(ctx, "link reply", "connector", instance, "outbox_id", r.ID, "error", err)
+		}
+	}
 	return nil
 }
 

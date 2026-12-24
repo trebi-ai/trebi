@@ -3,6 +3,7 @@ package daemon_test
 import (
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,7 +11,9 @@ import (
 	"testing"
 	"time"
 
+	agentwire "github.com/trebi-ai/agent-wire"
 	"github.com/trebi-ai/trebi/internal/alerts"
+	"github.com/trebi-ai/trebi/internal/assistant"
 	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
@@ -414,42 +417,7 @@ type channelAgent struct {
 // newChannelAgent is a daemon with one chat connection and one agent "ops".
 func newChannelAgent(t *testing.T) channelAgent {
 	t.Helper()
-	dir := t.TempDir()
-	home.SetBase(dir)
-	t.Setenv("TREBI_HOME", dir)
-	t.Setenv("TREBI_FAKE_HARNESS", "1")
-	t.Cleanup(func() { home.SetBase("") })
-	agentDir := filepath.Join(dir, "ws", "agents", "ops")
-	if err := os.MkdirAll(agentDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(agentDir, "AGENT.md"),
-		[]byte("---\ntitle: Ops\nharness: fake\n---\n\nAnswer the message.\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	ctx := context.Background()
-	cp := daemon.New(st, daemon.Options{QueueInterval: 30 * time.Millisecond})
-	chat, err := cp.Connectors.Create(ctx, connectors.Connection{Type: "chat", Slug: "chat", From: connectors.FromInline, Manifest: &manifest.Manifest{
-		Schema: manifest.SchemaID, Name: "chat", Title: "Chat", Description: "Test chat", Version: "1.0.0",
-		Events:  &manifest.Events{Protocol: manifest.ProtocolConnector, Command: "sleep 60", Types: []manifest.EventType{{Type: "message"}}},
-		Channel: &manifest.Channel{},
-	}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ws, err := cp.Workspaces.Add(ctx, filepath.Join(dir, "ws"), "ws")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := cp.Workspaces.RebuildIndex(ctx, ws); err != nil {
-		t.Fatal(err)
-	}
-	return channelAgent{cp: cp, st: st, chatID: chat.ID, wsID: ws.ID, jobID: indexID(t, st, ws.ID, "ops")}
+	return newChannelAgentAt(t, nil)
 }
 
 func (a channelAgent) start(t *testing.T) {
@@ -712,4 +680,195 @@ func TestChannelVoiceMessage(t *testing.T) {
 	if !strings.HasSuffix(got, "> call me back") {
 		t.Fatalf("reaction = %q", got)
 	}
+}
+
+// TestChannelReactionItem: a reaction of a channel reaches the agent with the
+// quote, adds no chat message, and its answer goes to the channel.
+func TestChannelReactionItem(t *testing.T) {
+	a := newChannelAgent(t)
+	out := filepath.Join(t.TempDir(), "prompts")
+	t.Setenv("TREBI_FAKE_HARNESS_CMD", `printf '%s\n=====\n' "$TREBI_FAKE_PROMPT" >> `+out+`; echo "$TREBI_RUN_COMPLETE"`)
+	ctx := context.Background()
+	a.start(t)
+	q := dispatch.NewQueue(a.st)
+	event := func(id, source, typ, raw string, vars map[string]string) {
+		t.Helper()
+		if _, err := a.st.DB().ExecContext(ctx, `INSERT INTO events (id, connector, instance, received_at, raw_json, trace_id, room, identity, source_id, text, event_type)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?)`, id, "chat", a.chatID, time.Now().UTC().Format(time.RFC3339Nano), raw, "tr-"+id, "u1", "u1", source, vars["text"], typ); err != nil {
+			t.Fatal(err)
+		}
+		item := &dispatch.QueueItem{Connector: a.chatID, WorkspaceID: a.wsID, JobID: a.jobID, JobName: "ops", Kind: "agent",
+			ConversationKey: "u1", EventID: id, EventRaw: raw, Vars: vars, Status: dispatch.QueuePending}
+		if err := q.Enqueue(ctx, item); err != nil {
+			t.Fatal(err)
+		}
+		waitQueue(t, a.st, item.ID, func(s, _, _ string) bool { return s == "done" })
+	}
+	event("evt-1", "src-1", "message", `{"text":"Ship it"}`, map[string]string{"text": "Ship it", "sender": "Ana", "message_id": "src-1"})
+	var convID string
+	if err := a.st.DB().QueryRow(`SELECT conversation_id FROM conversation_messages WHERE role='user'`).Scan(&convID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := a.cp.Conversations.AppendUser(ctx, convID, conversations.UserTurn{Text: "from the app"}); err != nil {
+		t.Fatal(err)
+	}
+	event("evt-2", "src-2", "reaction", `{"reply_to":"src-1","text":"👍"}`, map[string]string{"text": "👍", "sender": "Ana", "reply_to": "src-1"})
+
+	waittest.Until(t, "the reaction sentence", func() bool {
+		b, _ := os.ReadFile(out)
+		return strings.Contains(string(b), "Ana reacted 👍 to message src-1:\n\n> Ship it")
+	})
+	var users, replies int
+	if err := a.st.DB().QueryRow(`SELECT COUNT(*) FROM conversation_messages WHERE role='user'`).Scan(&users); err != nil || users != 2 {
+		t.Fatalf("user rows %d, %v; want 2", users, err)
+	}
+	if _, err := a.cp.Conversations.AppendAssistant(ctx, convID, 1, "Noted"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.cp.Channels.SendReplies(ctx, convID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.st.DB().QueryRow(`SELECT COUNT(*) FROM outbox WHERE body='Noted' AND room='u1' AND instance=?`, a.chatID).
+		Scan(&replies); err != nil || replies != 1 {
+		t.Fatalf("channel replies %d, %v; want 1", replies, err)
+	}
+}
+
+// TestAppReactionItem: a reaction in the app reaches the agent of the chat
+// after the wait, one time for quick changes, and its answer stays in the app.
+func TestAppReactionItem(t *testing.T) {
+	clock := newTestClock()
+	a := newChannelAgentAt(t, clock.Now)
+	stopHolders(t, home.Base())
+	dir := t.TempDir()
+	out, asked := filepath.Join(dir, "prompts"), filepath.Join(dir, "asked")
+	t.Setenv("TREBI_FAKE_HARNESS_CMD", `printf '%s\n=====\n' "$TREBI_FAKE_PROMPT" >> `+out+`; echo "$TREBI_RUN_COMPLETE"`)
+	t.Setenv(agentwire.FakeScriptEnv, `while IFS= read -r line; do
+printf '%s\n' "$line" >> `+asked+`
+echo '{"type":"result","subtype":"success","text":"done"}'
+done`)
+	ctx := context.Background()
+	fake := "fake"
+	if _, err := a.cp.Workspaces.SetAssistantOverride(ctx, a.wsID, assistant.Override{Harness: &fake}, ""); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		text, operator string
+		from           conversations.Address
+		emojis         []string // one reaction each, "" removes
+		want           string   // the emoji that reaches the agent, or ""
+	}{
+		{text: "Book the flight", operator: a.jobID, from: conversations.Address{Connector: "chat", Instance: a.chatID, Room: "u1"}, emojis: []string{"👍"}, want: "👍"},
+		{text: "Send the report", operator: a.jobID, emojis: []string{"👍", "❤️", "😂"}, want: "😂"},
+		{text: "Call Ana", operator: a.jobID, emojis: []string{"👍", ""}},
+		{text: "Plan the week", emojis: []string{"🙏"}, want: "🙏"},
+	}
+	convs := make([]string, len(cases))
+	owner := conversations.Reactor{Who: conversations.ReactorOwner, Name: "Fritz"}
+	for i, tc := range cases {
+		c, err := a.cp.Conversations.Create(ctx, conversations.CreateOpts{Workspace: a.wsID, OperatorID: tc.operator, OriginChannel: conversations.ChannelUI})
+		if err != nil {
+			t.Fatal(err)
+		}
+		convs[i] = c.ID
+		m, _, err := a.cp.Conversations.AppendUser(ctx, c.ID, conversations.UserTurn{Text: tc.text, Address: tc.from})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, emoji := range tc.emojis {
+			res, err := a.cp.Conversations.React(ctx, c.ID, m.ID, owner, emoji)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Added != "" {
+				if err := a.cp.Conversations.TellAgent(ctx, c.ID, res.Added); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+	rows := func(where string, args ...any) (n int) {
+		t.Helper()
+		if err := a.st.DB().QueryRow(`SELECT COUNT(*) FROM event_queue WHERE `+where, args...).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if early := rows(`next_attempt_at IS NULL OR next_attempt_at < ?`, clock.Now().Add(3*time.Second).UTC().Format(time.RFC3339)); early != 0 {
+		t.Fatalf("%d items are due before the wait ends", early)
+	}
+	a.start(t)
+	clock.Advance(5 * time.Second)
+	waittest.Until(t, "the queue", func() bool { return rows(`status != 'done'`) == 0 })
+	if ran := rows(`COALESCE(result,'') != 'skipped'`); ran != 3 {
+		t.Fatalf("%d items ran, want 3", ran)
+	}
+	var got string
+	waittest.Until(t, "the prompts", func() bool {
+		runs, _ := os.ReadFile(out)
+		got = string(runs)
+		session, _ := os.ReadFile(asked)
+		for line := range strings.Lines(string(session)) {
+			var prompt struct{ Text string }
+			_ = json.Unmarshal([]byte(line), &prompt) // a half line adds nothing
+			got += prompt.Text + "\n"
+		}
+		return strings.Count(got, "An answer is optional.") == 3
+	})
+	for i, tc := range cases {
+		sentence := "Fritz reacted " + tc.want + " to a message in this chat:\n\n> " + tc.text
+		if (tc.want != "") != strings.Contains(got, sentence) || (tc.want == "") == strings.Contains(got, tc.text) {
+			t.Errorf("%s: prompts\n%s", tc.text, got)
+		}
+		var users int
+		if err := a.st.DB().QueryRow(`SELECT COUNT(*) FROM conversation_messages WHERE role='user' AND conversation_id=?`, convs[i]).
+			Scan(&users); err != nil || users != 1 {
+			t.Errorf("%s: user rows %d, %v; want 1", tc.text, users, err)
+		}
+		last, err := a.cp.Conversations.LastUserMessage(ctx, convs[i])
+		if err != nil || (tc.want != "" && last.Instance != "") {
+			t.Errorf("%s: the answer goes to %+v, %v; want the app", tc.text, last, err)
+		}
+	}
+}
+
+// newChannelAgentAt is newChannelAgent with a queue clock.
+func newChannelAgentAt(t *testing.T, now func() time.Time) channelAgent {
+	t.Helper()
+	dir := t.TempDir()
+	home.SetBase(dir)
+	t.Setenv("TREBI_HOME", dir)
+	t.Setenv("TREBI_FAKE_HARNESS", "1")
+	t.Cleanup(func() { home.SetBase("") })
+	agentDir := filepath.Join(dir, "ws", "agents", "ops")
+	if err := os.MkdirAll(agentDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(agentDir, "AGENT.md"),
+		[]byte("---\ntitle: Ops\nharness: fake\n---\n\nAnswer the message.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	ctx := context.Background()
+	cp := daemon.New(st, daemon.Options{QueueInterval: 30 * time.Millisecond, Now: now})
+	chat, err := cp.Connectors.Create(ctx, connectors.Connection{Type: "chat", Slug: "chat", From: connectors.FromInline, Manifest: &manifest.Manifest{
+		Schema: manifest.SchemaID, Name: "chat", Title: "Chat", Description: "Test chat", Version: "1.0.0",
+		Events:  &manifest.Events{Protocol: manifest.ProtocolConnector, Command: "sleep 60", Types: []manifest.EventType{{Type: "message"}}},
+		Channel: &manifest.Channel{},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, err := cp.Workspaces.Add(ctx, filepath.Join(dir, "ws"), "ws")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cp.Workspaces.RebuildIndex(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	return channelAgent{cp: cp, st: st, chatID: chat.ID, wsID: ws.ID, jobID: indexID(t, st, ws.ID, "ops")}
 }

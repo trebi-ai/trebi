@@ -393,6 +393,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	conv.WithAudience(aud)
 	conv.BindOwner(config.OwnerName)
 	connector.WithAudience(aud)
+	connector.BindReactions(conv)
 	r.WithViewers(conv, aud)
 	r.WithActions(connector).WithSkills(sk).WithTemplates(ws)
 	tb := toolbed.New(st, toolbed.Options{Home: home.ToolbedDir(), Strict: cfg != nil && cfg.Toolbed.Strict(),

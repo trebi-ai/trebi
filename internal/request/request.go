@@ -1983,6 +1983,16 @@ func BuildConversationMediaPath(id, message, media string) string {
 	return "/v1/conversations/" + url.PathEscape(id) + "/messages/" + url.PathEscape(message) + "/media/" + url.PathEscape(media)
 }
 
+// BuildConversationReact builds PUT .../messages/{message}/reaction.
+func BuildConversationReact(id, message, emoji string) HTTPRequest {
+	return HTTPRequest{Method: "PUT", Path: conversationReactionPath(id, message), Body: map[string]any{"emoji": emoji}}
+}
+
+// BuildConversationUnreact builds DELETE .../messages/{message}/reaction.
+func BuildConversationUnreact(id, message string) HTTPRequest {
+	return HTTPRequest{Method: "DELETE", Path: conversationReactionPath(id, message)}
+}
+
 // BuildConversationSend builds POST /v1/conversations/{id}/messages.
 func BuildConversationSend(id, text, connector, room, idempotencyKey string) HTTPRequest {
 	body := map[string]any{"text": text, "connector": connector, "room": room}
@@ -6015,4 +6025,8 @@ func stepBase(job string) string {
 
 func changeBase(job, change string) string {
 	return stepBase(job) + "/changes/" + url.PathEscape(cmp.Or(change, "latest"))
+}
+
+func conversationReactionPath(id, message string) string {
+	return "/v1/conversations/" + url.PathEscape(id) + "/messages/" + url.PathEscape(message) + "/reaction"
 }

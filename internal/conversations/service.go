@@ -140,6 +140,7 @@ type Message struct {
 	Sender    string          `json:"sender,omitempty"`
 	Channel   string          `json:"channel,omitempty"`
 	Media     []uploads.Media `json:"media,omitempty"`
+	Reactions []Reaction      `json:"reactions,omitempty"`
 	CreatedAt time.Time       `json:"created_at"`
 }
 
@@ -272,6 +273,8 @@ type MessageListOpts struct {
 	Latest bool
 	// Visible keeps the rows that the reader may read; nil keeps all.
 	Visible *audience.Visibility
+	// Who is the reaction key of the reader; it marks the own reactions.
+	Who string
 }
 
 // SendOpts is POST /v1/conversations/{id}/messages.

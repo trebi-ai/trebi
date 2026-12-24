@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
+	"github.com/trebi-ai/trebi/internal/connectors/protocol"
 )
 
 // Receive modes of a connection: the events that Trebi keeps.
@@ -33,8 +34,11 @@ type EventFilter struct {
 }
 
 // Keeps reports whether an event of type typ is stored. declared is the
-// manifest events.types.
+// manifest events.types. A removed reaction follows the choice for reactions.
 func (f *EventFilter) Keeps(typ string, declared []string) bool {
+	if typ == protocol.EventReactionRemoved {
+		typ = protocol.EventReaction
+	}
 	if f == nil {
 		return true
 	}
@@ -96,14 +100,17 @@ func (f *EventFilter) orAll() EventFilter {
 	return *f
 }
 
-// declaredTypes lists the manifest events.types.
+// declaredTypes lists the manifest events.types that a person can choose. A
+// removed reaction has no choice of its own.
 func declaredTypes(m manifest.Manifest) []string {
 	if m.Events == nil {
 		return nil
 	}
-	out := make([]string, len(m.Events.Types))
-	for i, t := range m.Events.Types {
-		out[i] = t.Type
+	out := make([]string, 0, len(m.Events.Types))
+	for _, t := range m.Events.Types {
+		if t.Type != protocol.EventReactionRemoved {
+			out = append(out, t.Type)
+		}
 	}
 	return out
 }
@@ -232,13 +239,16 @@ func eventCountsRow(m manifest.Manifest, counts map[string]typeCount) []map[stri
 	declared := declaredTypes(m)
 	if m.Events != nil {
 		for _, t := range m.Events.Types {
+			if t.Type == protocol.EventReactionRemoved {
+				continue
+			}
 			c := counts[t.Type]
 			out = append(out, map[string]any{"type": t.Type, "description": t.Description, "declared": true, "kept": c.kept, "skipped": c.skipped})
 		}
 	}
 	var other []string
 	for t, c := range counts {
-		if !slices.Contains(declared, t) && c.kept+c.skipped > 0 {
+		if t != protocol.EventReactionRemoved && !slices.Contains(declared, t) && c.kept+c.skipped > 0 {
 			other = append(other, t)
 		}
 	}

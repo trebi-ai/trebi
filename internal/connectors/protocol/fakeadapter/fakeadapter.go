@@ -367,7 +367,7 @@ func (s *Sandbox) handle(m protocol.Message) (any, *protocol.Error) {
 	case protocol.MethodWebhookReceive:
 		return s.receive(m.Params)
 	case protocol.MethodPing, protocol.MethodShutdown, protocol.MethodTyping, protocol.MethodMessagesSeen,
-		protocol.MethodReactionsAdd, protocol.MethodMessagesEdit, protocol.MethodAuthCancel:
+		protocol.MethodReactionsAdd, protocol.MethodReactionsRemove, protocol.MethodMessagesEdit, protocol.MethodAuthCancel:
 		return protocol.Empty{}, nil
 	case protocol.MethodAuthStatus:
 		return protocol.AuthStatusResult{State: s.state(), Account: s.account(), Accounts: s.Accounts}, nil

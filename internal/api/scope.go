@@ -230,6 +230,16 @@ func personOf(r *http.Request) (string, bool) {
 	return a.Person, a.Kind == tools.ActorMobile && a.Person != ""
 }
 
+// reactor is the reaction key of a caller. The phone of the owner, this
+// machine, and the assistant share the key of the owner.
+func (s *Server) reactor(r *http.Request) conversations.Reactor {
+	owner := config.OwnerName()
+	if person, ok := personOf(r); ok && !strings.EqualFold(person, owner) {
+		return conversations.Reactor{Who: conversations.PersonReactor(person), Name: person}
+	}
+	return conversations.Reactor{Who: conversations.ReactorOwner, Name: owner}
+}
+
 // agentVisible reports whether an active agent, by name or id, is for person.
 func (s *Server) agentVisible(ctx context.Context, person, workspaceID, agent string) (bool, error) {
 	people, err := s.ws.AgentPeople(ctx, workspaceID, agent)

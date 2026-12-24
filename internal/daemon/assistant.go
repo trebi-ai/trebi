@@ -113,7 +113,7 @@ func (c *ControlPlane) assistantHealthBlock(ctx context.Context, workspaceID str
 // dispatchAssistant prompts the assistant session for one trigger item and
 // marks the item done on the result (plan E). The prompt goes headless, so a
 // pending permission times out with an inbox item.
-func (c *ControlPlane) dispatchAssistant(ctx context.Context, item *dispatch.QueueItem) {
+func (c *ControlPlane) dispatchAssistant(ctx context.Context, item *dispatch.QueueItem, react *reactionTurn) {
 	if c.Conversations == nil || c.asst == nil {
 		_ = c.queue.MarkBlocked(ctx, item.ID, dispatch.BlockJobMissing)
 		return
@@ -133,7 +133,11 @@ func (c *ControlPlane) dispatchAssistant(ctx context.Context, item *dispatch.Que
 		text, note = strings.TrimSpace(item.Vars["text"]), c.channelMeta(ctx, item)
 	}
 	noJournal := false
-	if strings.TrimSpace(text) == "" {
+	switch {
+	case react != nil:
+		// A reaction stores no message: the assistant gets only the note.
+		text, note = "", react.text
+	case strings.TrimSpace(text) == "":
 		noJournal = true
 		text = "Event trigger " + item.Connector + " fired."
 		if len(item.Vars) > 0 {
@@ -151,6 +155,7 @@ func (c *ControlPlane) dispatchAssistant(ctx context.Context, item *dispatch.Que
 	if !c.markAttempt(ctx, item) {
 		return
 	}
+	c.noteReaction(ctx, convID, react)
 	_, sender := c.eventSender(ctx, item.EventID)
 	if _, err := c.asst.Ask(ctx, convID, assistant.PromptInput{
 		Text:           text,

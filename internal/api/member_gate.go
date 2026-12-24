@@ -87,6 +87,10 @@ var memberRoutes = map[string]bool{
 	"POST /v1/conversations/{id}/view/results": true,
 	"POST /v1/speech/transcriptions":           true,
 	"POST /v1/workspaces/{id}/uploads":         true,
+
+	// reactions in chats
+	"PUT /v1/conversations/{id}/messages/{message}/reaction":    true,
+	"DELETE /v1/conversations/{id}/messages/{message}/reaction": true,
 	// answers and the inbox
 	"POST /v1/requests/{id}/answer":  true,
 	"POST /v1/requests/{id}/dismiss": true,
