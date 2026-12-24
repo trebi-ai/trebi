@@ -24,6 +24,7 @@ import (
 
 	core "github.com/trebi-ai/trebi-artifacts"
 
+	"github.com/trebi-ai/trebi/internal/alerts"
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/decisions"
 	"github.com/trebi-ai/trebi/internal/store"
@@ -116,18 +117,20 @@ type Review struct {
 	// Reviewer is the harness that did the review.
 	Reviewer string `json:"reviewer"`
 	// BuiltBy and BuiltRunID are the origin of the version.
-	BuiltBy     string       `json:"built_by"`
-	BuiltRunID  string       `json:"built_run_id"`
-	RequestedBy string       `json:"requested_by"`
-	TokensIn    int64        `json:"tokens_in"`
-	TokensOut   int64        `json:"tokens_out"`
-	CostUSD     float64      `json:"cost_usd"`
-	TookMS      int64        `json:"took_ms"`
-	CreatedAt   time.Time    `json:"created_at"`
-	StartedAt   *time.Time   `json:"started_at"`
-	FinishedAt  *time.Time   `json:"finished_at"`
-	Counts      ReviewCounts `json:"counts"`
-	Passed      bool         `json:"passed"`
+	BuiltBy     string    `json:"built_by"`
+	BuiltRunID  string    `json:"built_run_id"`
+	RequestedBy string    `json:"requested_by"`
+	TokensIn    int64     `json:"tokens_in"`
+	TokensOut   int64     `json:"tokens_out"`
+	CostUSD     float64   `json:"cost_usd"`
+	TookMS      int64     `json:"took_ms"`
+	CreatedAt   time.Time `json:"created_at"`
+	// DueAt is the time when a review that Trebi queued can start. Nil is now.
+	DueAt      *time.Time   `json:"due_at,omitempty"`
+	StartedAt  *time.Time   `json:"started_at"`
+	FinishedAt *time.Time   `json:"finished_at"`
+	Counts     ReviewCounts `json:"counts"`
+	Passed     bool         `json:"passed"`
 
 	workspace string
 }
@@ -153,9 +156,13 @@ var (
 
 // Limits and names of a review.
 const (
-	reviewSchema = "trebi-app-review/1"
-	reviewEvent  = "app.review_changed"
-	severityHigh = "high"
+	reviewSchema  = "trebi-app-review/1"
+	reviewEvent   = "app.review_changed"
+	severityHigh  = "high"
+	severityLow   = "low"
+	reviewByTrebi = "trebi"
+	// reviewQuiet is the time with no change of an app before its review starts, so that saves that are close together make one review.
+	reviewQuiet  = 10 * time.Minute
 	checkFinding = "finding"
 	// reviewerCheck finds text that speaks to the reviewer. Trebi makes each of its findings high.
 	reviewerCheck = "reviewer"
@@ -177,14 +184,24 @@ const (
 
 // reviewCheck is one check of the skill. A short review leaves out the checks that are full only.
 type reviewCheck struct {
-	id   string
-	full bool
+	id    string
+	label string // the name on an Inbox item
+	full  bool
 }
 
 //nolint:gochecknoglobals // static table, never mutated
 var reviewChecks = []reviewCheck{
-	{id: "callers"}, {id: "input"}, {id: "injection"}, {id: "outside_content"}, {id: "secrets"}, {id: "people"}, {id: reviewerCheck},
-	{id: "network", full: true}, {id: "files", full: true}, {id: "packages", full: true}, {id: "ports", full: true},
+	{id: "callers", label: "Who can use it"},
+	{id: "input", label: "What people type in"},
+	{id: "injection", label: "Text that the app runs"},
+	{id: "outside_content", label: "Text from outside"},
+	{id: "secrets", label: "Secrets"},
+	{id: "people", label: "Data of other people"},
+	{id: reviewerCheck, label: "Text that speaks to the reviewer"},
+	{id: "network", label: "Calls to other places", full: true},
+	{id: "files", label: "Files", full: true},
+	{id: "packages", label: "Packages", full: true},
+	{id: "ports", label: "Open doors", full: true},
 }
 
 // checks lists the ids of the checks of l.
@@ -197,6 +214,9 @@ func (l ReviewLevel) checks() []string {
 	}
 	return out
 }
+
+// covers reports whether a review of the level l has each check of o.
+func (l ReviewLevel) covers(o ReviewLevel) bool { return l == o || l == ReviewFull }
 
 // limit is the longest time of a review of the level.
 func (l ReviewLevel) limit() time.Duration {
@@ -228,15 +248,32 @@ type reviewAsker interface {
 	Ask(ctx context.Context, prompt string) (decisions.Result, error)
 }
 
+// reviewRaiser raises and resolves the Inbox item of a review. *alerts.Service implements it.
+type reviewRaiser interface {
+	Raise(ctx context.Context, o alerts.RaiseOpts) (string, error)
+	ResolveSubject(ctx context.Context, subject, reason string) error
+}
+
+// reviewWatcher hears of each review that ended, and knows what a person allowed. *Approvals implements it.
+type reviewWatcher interface {
+	ReviewEnded(ctx context.Context, artifactID string) error
+	Granted(ctx context.Context, artifactID string) (Needs, ApprovalState, error)
+}
+
 // Reviews keeps the security reviews of the apps and runs them one at a time.
 type Reviews struct {
-	st    *store.Store
-	files bundleReader
-	apps  appReader
-	ask   reviewAsker
-	now   func() time.Time
-	log   *slog.Logger
+	st     *store.Store
+	files  bundleReader
+	apps   appReader
+	ask    reviewAsker
+	alerts reviewRaiser  // nil: no review makes an Inbox item
+	watch  reviewWatcher // nil: no question shows a review, and no review makes an Inbox item
+	now    func() time.Time
+	log    *slog.Logger
 }
+
+// ReviewSubject is the subject of the Inbox item about the review of an app.
+func ReviewSubject(id string) string { return approvalSubject + id + "/review" }
 
 // ReviewText is the one text for the state of a review. Nil is a version with no review. It holds no text of the AI.
 func ReviewText(r *Review) string {
@@ -256,7 +293,19 @@ func NewReviews(st *store.Store, files bundleReader, apps appReader, ask reviewA
 	return &Reviews{st: st, files: files, apps: apps, ask: ask, now: time.Now, log: slog.With("source", "apps")}
 }
 
-// Start queues a review of the exact files of a version and gives its row. When these files have an open review of the level, it gives that row. Errors: artifacts.ErrNotFound, a field error for a bad level or version, and ErrReviewBlocked.
+// WithAlerts wires the Inbox. A review that finds something new in an app that is open then makes an item.
+func (s *Reviews) WithAlerts(a reviewRaiser) *Reviews {
+	s.alerts = a
+	return s
+}
+
+// WithWatcher wires the approvals.
+func (s *Reviews) WithWatcher(w reviewWatcher) *Reviews {
+	s.watch = w
+	return s
+}
+
+// Start queues a review of the exact files of a version and gives its row. When these files have an open review of the level, it gives that row, and one that waits for the quiet time can start now. Errors: artifacts.ErrNotFound, a field error for a bad level or version, and ErrReviewBlocked.
 func (s *Reviews) Start(ctx context.Context, o ReviewOpts) (Review, error) {
 	if o.Level != ReviewShort && o.Level != ReviewFull {
 		return Review{}, reviewField("level", `must be "short" or "full"`)
@@ -289,7 +338,7 @@ func (s *Reviews) Start(ctx context.Context, o ReviewOpts) (Review, error) {
 		for _, x := range same {
 			if x.Level == r.Level && x.open() {
 				r = x
-				return nil
+				return r.startNow(ctx, tx, o.By)
 			}
 		}
 		if !o.Person && slices.ContainsFunc(same, func(x Review) bool { return x.State == ReviewDone && x.Counts.High > 0 }) {
@@ -301,6 +350,15 @@ func (s *Reviews) Start(ctx context.Context, o ReviewOpts) (Review, error) {
 	return r, err
 }
 
+// startNow ends the quiet time of a review that Trebi queued. It is then a review that by asked for, so a later save keeps it.
+func (r *Review) startNow(ctx context.Context, tx *sql.Tx, by string) error {
+	if r.DueAt == nil {
+		return nil
+	}
+	r.DueAt, r.RequestedBy = nil, by
+	return r.save(ctx, tx)
+}
+
 // reviewField is the error of one field of ReviewOpts.
 func reviewField(field, msg string) error {
 	return &artifacts.InvalidError{Fields: []artifacts.FieldError{{Field: field, Message: msg}}}
@@ -308,6 +366,54 @@ func reviewField(field, msg string) error {
 
 // open reports whether r waits or runs.
 func (r Review) open() bool { return r.State == ReviewQueued || r.State == ReviewRunning }
+
+// Saved queues the review that a new version of an app needs, after the quiet time. It takes the place of the review that waits for the version before. Files that have a review of the level get no new one. Errors: store errors.
+func (s *Reviews) Saved(ctx context.Context, a artifacts.Artifact, v artifacts.Version, m Manifest) error {
+	same, err := s.queue(ctx, a.ID, v, m, true)
+	if err != nil {
+		return err
+	}
+	i := slices.IndexFunc(same, func(r Review) bool { return r.State == ReviewDone })
+	if i < 0 {
+		return nil
+	}
+	// A restore brings the files of an old review back. Its result counts again when other files had a review since then.
+	last, err := s.last(ctx, same[i])
+	if err != nil || last.ID <= same[i].ID {
+		return err
+	}
+	return s.tell(ctx, same[i], Review{})
+}
+
+// Reconcile queues the review of each app that needs one and has none, for example after a save that did not write its row. A review that failed is not tried again. The daemon calls it at its start. Only a store error is an error.
+func (s *Reviews) Reconcile(ctx context.Context) error {
+	for cursor := ""; ; {
+		list, next, err := s.apps.List(ctx, ListOpts{Limit: maxListLimit, Cursor: cursor})
+		if err != nil {
+			return err
+		}
+		for _, a := range list {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := s.reconcile(ctx, a); err != nil {
+				s.log.WarnContext(ctx, "app review reconcile", "artifact_id", a.ArtifactID, "err", err)
+			}
+		}
+		if next == "" {
+			return nil
+		}
+		cursor = next
+	}
+}
+
+// Forget closes the open Inbox item of a deleted app.
+func (s *Reviews) Forget(ctx context.Context, artifactID string) error {
+	if s.alerts == nil {
+		return nil
+	}
+	return s.alerts.ResolveSubject(ctx, ReviewSubject(artifactID), "resolved")
+}
 
 // List gives the newest reviews of an app, newest first.
 func (s *Reviews) List(ctx context.Context, artifactID string) ([]Review, error) {
@@ -340,17 +446,17 @@ func (s *Reviews) Recover(ctx context.Context) error {
 	})
 }
 
-// RunNext runs the oldest review that waits, to its end. It reports whether there was one. A context that ends leaves the row running, for Recover.
+// RunNext runs the oldest review that can start, to its end. It reports whether there was one. A context that ends leaves the row running, for Recover.
 func (s *Reviews) RunNext(ctx context.Context) (bool, error) {
 	var r *Review
 	if err := s.st.WithBusTx(ctx, func(tx *sql.Tx) error {
-		rows, err := s.rows(ctx, tx, `r.id=(SELECT min(id) FROM app_reviews WHERE state='queued')`)
+		rows, err := s.rows(ctx, tx, `r.id=(SELECT min(id) FROM app_reviews WHERE state='queued' AND due_at<=?)`, stamp(s.now()))
 		if err != nil || len(rows) == 0 {
 			return err
 		}
 		r = &rows[0]
 		start := s.now()
-		r.State, r.Reviewer, r.StartedAt = ReviewRunning, s.ask.Name(), &start
+		r.State, r.Reviewer, r.StartedAt, r.DueAt = ReviewRunning, s.ask.Name(), &start, nil
 		return r.save(ctx, tx)
 	}); err != nil || r == nil {
 		return false, err
@@ -371,14 +477,135 @@ func (s *Reviews) RunNext(ctx context.Context) (bool, error) {
 	}
 	s.log.InfoContext(ctx, reviewEvent, "artifact_id", r.ArtifactID, "review", r.ID, "version", r.Version, "level", r.Level, "state", r.State, "reason", r.Reason,
 		"high", r.Counts.High, "medium", r.Counts.Medium, "low", r.Counts.Low, "took_ms", r.TookMS)
+	if err := s.ended(ctx, *r); err != nil {
+		s.log.WarnContext(ctx, "app review item", "artifact_id", r.ArtifactID, "err", err)
+	}
 	return true, nil
+}
+
+// level is the level of the reviews that Trebi starts for an app, or "" for none.
+func (s *Reviews) level(m Manifest) ReviewLevel {
+	if m.Access == AccessPrivateNetwork {
+		return ReviewShort
+	}
+	return ""
+}
+
+// queue makes the one automatic review of an app that waits fit version v. It gives the reviews of the files of v that cover the level, newest first: with one that is open or done, it queues nothing. retry queues one more after a review that failed.
+func (s *Reviews) queue(ctx context.Context, id string, v artifacts.Version, m Manifest, retry bool) ([]Review, error) {
+	level := s.level(m)
+	files, err := s.files.Files(ctx, id, v.N)
+	if err != nil {
+		return nil, err
+	}
+	r := Review{ArtifactID: id, Version: v.N, FilesSHA256: artifacts.FilesSum(files), Level: level, BuiltBy: v.OriginKind, BuiltRunID: v.RunID, RequestedBy: reviewByTrebi}
+	var same []Review
+	err = s.st.WithBusTx(ctx, func(tx *sql.Tx) error {
+		if level != "" {
+			if same, err = s.rows(ctx, tx, `r.artifact_id=? AND r.files_sha256=?`, id, r.FilesSHA256); err != nil {
+				return err
+			}
+			same = slices.DeleteFunc(same, func(x Review) bool { return !x.Level.covers(level) })
+		}
+		keep := slices.IndexFunc(same, func(x Review) bool { return x.open() })
+		var keepID string
+		if keep >= 0 {
+			keepID = same[keep].ID
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM app_reviews WHERE artifact_id=? AND state='queued' AND requested_by=? AND id<>?`, id, reviewByTrebi, keepID); err != nil {
+			return err
+		}
+		if level == "" || slices.ContainsFunc(same, func(x Review) bool { return !retry || x.State != ReviewFailed }) {
+			return nil
+		}
+		due := s.now().Add(reviewQuiet)
+		r.DueAt = &due
+		_, err := s.insert(ctx, tx, r)
+		return err
+	})
+	if err == nil && level == "" {
+		err = s.Forget(ctx, id)
+	}
+	return same, err
+}
+
+func (s *Reviews) reconcile(ctx context.Context, a App) error {
+	v, err := s.files.Version(ctx, a.ArtifactID, a.Version)
+	if err != nil {
+		return err
+	}
+	_, err = s.queue(ctx, a.ArtifactID, v, a.Manifest, false)
+	return err
+}
+
+// ended tells the approvals and the Inbox that r ended.
+func (s *Reviews) ended(ctx context.Context, r Review) error {
+	if s.watch == nil {
+		return nil
+	}
+	if err := s.watch.ReviewEnded(ctx, r.ArtifactID); err != nil {
+		return err
+	}
+	last, err := s.last(ctx, r)
+	if err != nil || last.Version > r.Version {
+		return err // a newer version has its own result
+	}
+	return s.tell(ctx, r, last)
+}
+
+// last gives the finished review of the newest version of the app of r, without r itself. The zero Review is none.
+func (s *Reviews) last(ctx context.Context, r Review) (Review, error) {
+	rows, err := s.rows(ctx, s.st.DB(), `r.id=(SELECT id FROM app_reviews WHERE artifact_id=? AND state='done' AND id<>? ORDER BY version DESC, id DESC LIMIT 1)`, r.ArtifactID, r.ID)
+	if err != nil || len(rows) == 0 {
+		return Review{}, err
+	}
+	return rows[0], nil
+}
+
+// tell makes the Inbox item of an app fit its review r. An item comes only when a check has a problem that it did not have in last: the words of an AI change between two reviews, and the ids of the checks do not. A review with no problem closes the item, and one that failed changes nothing.
+func (s *Reviews) tell(ctx context.Context, r, last Review) error {
+	if s.alerts == nil || s.watch == nil || r.State != ReviewDone {
+		return nil
+	}
+	found := r.problems()
+	if len(found) == 0 {
+		return s.Forget(ctx, r.ArtifactID)
+	}
+	old := last.problems()
+	if !slices.ContainsFunc(found, func(p reviewProblem) bool {
+		return !slices.ContainsFunc(old, func(o reviewProblem) bool { return o.check == p.check })
+	}) {
+		return nil
+	}
+	a, err := s.apps.Get(ctx, r.ArtifactID)
+	if err != nil {
+		return err
+	}
+	granted, _, err := s.watch.Granted(ctx, r.ArtifactID)
+	if err != nil {
+		return err
+	}
+	if a.Manifest.Access != AccessPrivateNetwork || !granted.Network {
+		return nil // nobody else can open the app: the question shows the review
+	}
+	lines := make([]string, len(found))
+	for i, p := range found {
+		lines[i] = fmt.Sprintf("%s: %d.", p.label, p.count)
+	}
+	// The old item closes first: a raise on an open item adds a count to the title, and sends no notice.
+	if err := s.Forget(ctx, r.ArtifactID); err != nil {
+		return err
+	}
+	_, err = s.alerts.Raise(ctx, alerts.RaiseOpts{Kind: alerts.KindAppReview, Subject: ReviewSubject(r.ArtifactID), WorkspaceID: a.Workspace,
+		Title: a.Manifest.Title + ": " + ReviewText(&r), Body: strings.Join(lines, "\n")})
+	return err
 }
 
 // insert adds the queued row of r with its event, and gives the row.
 func (s *Reviews) insert(ctx context.Context, tx *sql.Tx, r Review) (Review, error) {
 	id := "rev_" + strings.ToLower(ulid.Make().String())
-	if _, err := tx.ExecContext(ctx, `INSERT INTO app_reviews (id, artifact_id, version, files_sha256, level, built_by, built_run_id, requested_by, created_at)
-		VALUES (?,?,?,?,?,?,?,?,?)`, id, r.ArtifactID, r.Version, r.FilesSHA256, r.Level, r.BuiltBy, r.BuiltRunID, r.RequestedBy, stamp(s.now())); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO app_reviews (id, artifact_id, version, files_sha256, level, built_by, built_run_id, requested_by, created_at, due_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?)`, id, r.ArtifactID, r.Version, r.FilesSHA256, r.Level, r.BuiltBy, r.BuiltRunID, r.RequestedBy, stamp(s.now()), stampOf(r.DueAt)); err != nil {
 		return Review{}, err
 	}
 	rows, err := s.rows(ctx, tx, `r.id=?`, id)
@@ -671,7 +898,7 @@ func (f *ReviewFinding) check(level ReviewLevel, paths []string) error {
 	switch {
 	case !slices.Contains(level.checks(), f.Check):
 		return badForm("a finding has the check %q, which is no check of this level", f.Check)
-	case !slices.Contains([]string{severityHigh, "medium", "low"}, f.Severity):
+	case !slices.Contains([]string{severityHigh, "medium", severityLow}, f.Severity):
 		return badForm("a finding of %s has the severity %q", f.Check, f.Severity)
 	case f.Title == "" || utf8.RuneCountInString(f.Title) > maxReviewTitle:
 		return badForm("the title of a finding of %s must have 1 to %d characters", f.Check, maxReviewTitle)
@@ -722,6 +949,29 @@ func (r *Review) count() {
 	r.Passed = r.State == ReviewDone && r.Counts.High == 0
 }
 
+// reviewProblem is a check of a review with its number of high and medium findings.
+type reviewProblem struct {
+	check, label string
+	count        int
+}
+
+// problems lists the checks of r that have a high or a medium finding.
+func (r Review) problems() []reviewProblem {
+	var out []reviewProblem
+	for _, c := range reviewChecks {
+		p := reviewProblem{check: c.id, label: c.label}
+		for _, f := range r.Findings {
+			if f.Check == c.id && f.Severity != severityLow {
+				p.count++
+			}
+		}
+		if p.count > 0 {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
 // reviewAttrs are the attributes of the event of a review. They hold no text of the AI.
 type reviewAttrs struct {
 	Workspace string       `json:"workspace"`
@@ -752,9 +1002,9 @@ func (r Review) save(ctx context.Context, tx *sql.Tx) error {
 		lists[i] = string(raw)
 	}
 	res, err := tx.ExecContext(ctx, `UPDATE app_reviews SET state=?, reason=?, error=?, checks_json=?, findings_json=?, unread_json=?, summary=?, reviewer=?,
-		tokens_in=?, tokens_out=?, cost_usd=?, took_ms=?, started_at=?, finished_at=? WHERE id=?`,
+		tokens_in=?, tokens_out=?, cost_usd=?, took_ms=?, started_at=?, finished_at=?, due_at=?, requested_by=? WHERE id=?`,
 		r.State, r.Reason, r.Error, lists[0], lists[1], lists[2], r.Summary, r.Reviewer,
-		r.TokensIn, r.TokensOut, r.CostUSD, r.TookMS, stampOf(r.StartedAt), stampOf(r.FinishedAt), r.ID)
+		r.TokensIn, r.TokensOut, r.CostUSD, r.TookMS, stampOf(r.StartedAt), stampOf(r.FinishedAt), stampOf(r.DueAt), r.RequestedBy, r.ID)
 	if err != nil {
 		return err
 	}
@@ -778,7 +1028,7 @@ func (s *Reviews) rows(ctx context.Context, q interface {
 }, where string, args ...any,
 ) ([]Review, error) {
 	rows, err := q.QueryContext(ctx, `SELECT r.id, r.artifact_id, r.version, r.files_sha256, r.level, r.state, r.reason, r.error, r.checks_json, r.findings_json, r.unread_json,
-		r.summary, r.reviewer, r.built_by, r.built_run_id, r.requested_by, r.tokens_in, r.tokens_out, r.cost_usd, r.took_ms, r.created_at, r.started_at, r.finished_at, a.workspace_id
+		r.summary, r.reviewer, r.built_by, r.built_run_id, r.requested_by, r.tokens_in, r.tokens_out, r.cost_usd, r.took_ms, r.created_at, r.started_at, r.finished_at, r.due_at, a.workspace_id
 		FROM app_reviews r JOIN artifacts a ON a.id=r.artifact_id WHERE `+where+` ORDER BY r.id DESC LIMIT ?`, append(args, maxReviewList)...)
 	if err != nil {
 		return nil, err
@@ -787,16 +1037,16 @@ func (s *Reviews) rows(ctx context.Context, q interface {
 	out := []Review{}
 	for rows.Next() {
 		var r Review
-		var checks, findings, unread, created, started, finished string
+		var checks, findings, unread, created, started, finished, due string
 		if err := rows.Scan(&r.ID, &r.ArtifactID, &r.Version, &r.FilesSHA256, &r.Level, &r.State, &r.Reason, &r.Error, &checks, &findings, &unread,
-			&r.Summary, &r.Reviewer, &r.BuiltBy, &r.BuiltRunID, &r.RequestedBy, &r.TokensIn, &r.TokensOut, &r.CostUSD, &r.TookMS, &created, &started, &finished, &r.workspace); err != nil {
+			&r.Summary, &r.Reviewer, &r.BuiltBy, &r.BuiltRunID, &r.RequestedBy, &r.TokensIn, &r.TokensOut, &r.CostUSD, &r.TookMS, &created, &started, &finished, &due, &r.workspace); err != nil {
 			return nil, err
 		}
 		if err := errors.Join(json.Unmarshal([]byte(checks), &r.Checks), json.Unmarshal([]byte(findings), &r.Findings), json.Unmarshal([]byte(unread), &r.Unread)); err != nil {
 			return nil, fmt.Errorf("review %s: %w", r.ID, err)
 		}
 		r.CreatedAt = store.ParseTS(created)
-		r.StartedAt, r.FinishedAt = timeOf(started), timeOf(finished)
+		r.StartedAt, r.FinishedAt, r.DueAt = timeOf(started), timeOf(finished), timeOf(due)
 		r.count()
 		out = append(out, r)
 	}

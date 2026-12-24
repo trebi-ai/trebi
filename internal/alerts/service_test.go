@@ -427,6 +427,37 @@ func TestAlertTextSanitized(t *testing.T) {
 	}
 }
 
+func TestSetBody(t *testing.T) {
+	t.Parallel()
+	svc, st := testSvc(t, alerts.Options{})
+	ctx := t.Context()
+	set := func(body string) {
+		t.Helper()
+		if err := svc.SetBody(ctx, alerts.KindAppApproval, "app/art_1/approval", body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set("nothing is open")
+	id, err := svc.Raise(ctx, alerts.RaiseOpts{Kind: alerts.KindAppApproval, Subject: "app/art_1/approval", Title: "Notes asks for more", Body: "one"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Apply(ctx, alerts.OpRead, alerts.InboxSelector{IDs: []string{id}}); err != nil {
+		t.Fatal(err)
+	}
+	settle(ctx, svc)
+	before := deliveredAttrs(t, st)
+	set("two")
+	settle(ctx, svc)
+	got, err := svc.Get(ctx, id)
+	if err != nil || got.Body != "two" || got.Title != "Notes asks for more" || !got.Read || len(deliveredAttrs(t, st)) != len(before) {
+		t.Fatalf("after the change: %+v %v", got, err)
+	}
+	if items, err := listAll(ctx, svc, alerts.ListOpts{}); err != nil || len(items) != 1 {
+		t.Fatalf("the items: %+v %v", items, err)
+	}
+}
+
 // TestRouteConnectorFirst: a working connector step stops the route.
 func TestRouteConnectorFirst(t *testing.T) {
 	t.Parallel()

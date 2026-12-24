@@ -93,6 +93,8 @@ const (
 	KindAppNotice Kind = "app_notice"
 	// KindAppErrors is an app that has many errors in a short time.
 	KindAppErrors Kind = "app_errors"
+	// KindAppReview is a security review that found something new in an app that is open.
+	KindAppReview Kind = "app_review"
 	// KindEmailHeld is a reply to an agent thread that waits for the user.
 	KindEmailHeld Kind = "email_held"
 	// KindSendHeld is a send to a person outside the contacts that waits for
@@ -673,6 +675,23 @@ func (s *Service) ResolveSubject(ctx context.Context, subject, how string) error
 	return s.Close(ctx, item.ID, how)
 }
 
+// SetBody changes the text of the open item for subject. The title, the read mark, and the delivery stay. With no open item, or with the same text, it does nothing.
+func (s *Service) SetBody(ctx context.Context, kind Kind, subject, body string) error {
+	item, err := s.findActive(ctx, kind, subject)
+	if err != nil || item == nil {
+		return err
+	}
+	if body = sanitizeText(body); body == item.Body {
+		return nil
+	}
+	_, err = s.st.AppendEntity(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE inbox_items SET body=?, revision=revision+1, updated_at=? WHERE id=?`,
+			body, s.opts.Now().UTC().Format(time.RFC3339Nano), item.ID)
+		return err
+	}, inboxUpdated(OpUpdate, []string{item.ID}, ""))
+	return err
+}
+
 // level is the level of the kind of an alert in its scope. With no router,
 // every alert is message.
 func (s *Service) level(ctx context.Context, o RaiseOpts) notify.KindState {
@@ -1160,6 +1179,9 @@ func kindSpecs() map[Kind]KindSpec { //nolint:funlen // static §7 table
 		KindAppErrors: {
 			Kind: KindAppErrors, Severity: SeverityError, InboxKind: InboxFailure,
 		},
+		KindAppReview: {
+			Kind: KindAppReview, Severity: SeverityAttention, InboxKind: InboxEscalation,
+		},
 		KindEmailHeld: {
 			Kind: KindEmailHeld, Severity: SeverityAttention, InboxKind: InboxApproval,
 		},
@@ -1392,6 +1414,8 @@ func (o RaiseOpts) defaultTitle() string { //nolint:gocyclo,cyclop,funlen // one
 		return "An app waits for you"
 	case KindAppScheduleFailed:
 		return "A schedule of an app fails"
+	case KindAppReview:
+		return "An app has something to look at"
 	case KindEmailHeld:
 		return "A reply waits for you"
 	case KindSendHeld:
@@ -1498,7 +1522,7 @@ func (o RaiseOpts) defaultActions(id string) []InboxAction {
 		return artifactAccessActions(strings.TrimSuffix(strings.TrimPrefix(o.Subject, "artifact/"), "/access"))
 	case KindAppApproval:
 		return AppApprovalActions(strings.TrimSuffix(strings.TrimPrefix(o.Subject, "app/"), "/approval"), false)
-	case KindAppScheduleFailed:
+	case KindAppScheduleFailed, KindAppReview:
 		id, _, _ := strings.Cut(strings.TrimPrefix(o.Subject, "app/"), "/")
 		return []InboxAction{{Kind: ActionReview, Route: "/apps/" + url.PathEscape(id), Label: "Open the app"}}
 	case KindEmailHeld:

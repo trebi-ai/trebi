@@ -602,7 +602,8 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	// The approvals need the alerts: their Inbox item asks the person. They are the gate of the supervisor, and the listener asks them before an answer on the private network.
 	c.AppApprovals = apps.NewApprovals(st, artSvc, c.Alerts, appsSvc).WithRefresher(appSup).WithMigrations(appRecords).WithAgents(ws)
 	appsSvc.WithApprovals(c.AppApprovals)
-	c.AppReviews = apps.NewReviews(st, artSvc, appsSvc, reviewModel{cfg: liveCfg})
+	c.AppReviews = apps.NewReviews(st, artSvc, appsSvc, reviewModel{cfg: liveCfg}).WithAlerts(c.Alerts).WithWatcher(c.AppApprovals)
+	c.AppApprovals.WithReviews(c.AppReviews)
 	appsSvc.WithReviews(c.AppReviews)
 	c.AppSchedules = apps.NewScheduleRunner(appsSvc, c.AppSupervisor, c.Alerts)
 	c.AppNotifier = apps.NewNotifier(appsSvc, c.Audience, c.Alerts, c.AppApprovals)
@@ -963,6 +964,9 @@ func (c *ControlPlane) Start(parent context.Context) {
 		}
 		if err := c.AppApprovals.Reconcile(ctx); err != nil {
 			c.log.Warn("app approvals reconcile", "error", err)
+		}
+		if err := c.AppReviews.Reconcile(ctx); err != nil {
+			c.log.Warn("app reviews reconcile", "error", err)
 		}
 	}()
 

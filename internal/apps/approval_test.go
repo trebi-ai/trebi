@@ -44,6 +44,8 @@ func (f *fakeInbox) Raise(_ context.Context, o alerts.RaiseOpts) (string, error)
 	return "in_1", nil
 }
 
+func (f *fakeInbox) SetBody(context.Context, alerts.Kind, string, string) error { return nil }
+
 func (f *fakeInbox) ResolveSubject(_ context.Context, subject, _ string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -550,6 +552,47 @@ func TestApprovalsReconcile(t *testing.T) {
 	}
 	if state, _, _, _, _ := approvalRow(t, r.appServices, shop.ArtifactID); state != "denied" {
 		t.Fatalf("the denied app after the start: state %q", state)
+	}
+}
+
+func TestApprovalsReviewLine(t *testing.T) {
+	r := newInboxRig(t)
+	line := func(id, want string) {
+		t.Helper()
+		items := r.items(t, alerts.KindAppApproval)
+		if len(items) != 1 || items[0].Subject != ApprovalSubject(id) || !strings.HasSuffix(items[0].Body, want) || items[0].Title != "The assistant wants to share Notes on your private network" {
+			t.Fatalf("the question: %+v, want the end %q", items, want)
+		}
+		if state, _, _, _, _ := approvalRow(t, r.appServices, id); state != "pending" {
+			t.Fatalf("the approval: %s", state)
+		}
+	}
+	v, err := saveAs(r.appServices, "ws1", "notes", networkFiles("one"), agentOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line(v.ArtifactID, "Security review: not reviewed yet")
+	r.ai.answers = []func(string) string{good(finding("callers", "medium"), finding("people", "medium"))}
+	r.ripe(t, v.ArtifactID)
+	line(v.ArtifactID, "Security review: 2 things to look at")
+
+	nextVersion(t, r.appServices, v.ArtifactID, networkFiles("two"), agentOrigin)
+	line(v.ArtifactID, "Security review: not reviewed yet")
+	r.ai.err = context.DeadlineExceeded
+	r.ripe(t, v.ArtifactID)
+	line(v.ArtifactID, "Security review: did not finish: it took too long")
+	if items := r.items(t, alerts.KindAppReview); len(items) != 0 {
+		t.Fatalf("an app that waits has an item about its review: %+v", items)
+	}
+
+	if _, err := r.approvals.Decide(t.Context(), v.ArtifactID, DecideOpts{Allow: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := saveAs(r.appServices, "ws1", shopName, shopFiles(), agentOrigin); err != nil {
+		t.Fatal(err)
+	}
+	if items := r.items(t, alerts.KindAppApproval); len(items) != 1 || strings.Contains(items[0].Body, "Security review") {
+		t.Fatalf("the question of an app for this machine: %+v", items)
 	}
 }
 

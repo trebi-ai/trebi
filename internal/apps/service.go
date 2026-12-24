@@ -163,7 +163,7 @@ func (s *Service) WithApprovals(a *Approvals) *Service {
 	return s
 }
 
-// WithReviews wires the security reviews of the apps. The view of an app then carries the review of its newest version.
+// WithReviews wires the security reviews of the apps. A save of an app that other people can open then queues a review, and the view of an app carries the review of its newest version.
 func (s *Service) WithReviews(r *Reviews) *Service {
 	s.reviews = r
 	return s
@@ -451,6 +451,11 @@ func (s *Service) Removed(ctx context.Context, artifactID string) {
 			s.log.WarnContext(ctx, "app schedules remove", "artifact_id", artifactID, "err", err)
 		}
 	}
+	if s.reviews != nil {
+		if err := s.reviews.Forget(ctx, artifactID); err != nil {
+			s.log.WarnContext(ctx, "app review remove", "artifact_id", artifactID, "err", err)
+		}
+	}
 	if s.chats != nil {
 		if err := s.chats.Forget(ctx, artifactID); err != nil {
 			s.log.WarnContext(ctx, "app chat remove", "artifact_id", artifactID, "err", err)
@@ -661,18 +666,22 @@ func (s *Service) nameTaken(ctx context.Context, artifactID, name string) (bool,
 	return err == nil && other != artifactID, err
 }
 
-// approve is the approval step of a save. With no approvals, it does nothing. An error leaves the version saved.
+// approve is the review and the approval step of a save. The review comes first, so that the question knows its state. An error leaves the version saved.
 func (s *Service) approve(ctx context.Context, st artifacts.AppStage, a artifacts.Artifact, v artifacts.Version) {
-	if s.approvals == nil {
-		return
-	}
 	var m Manifest
 	if err := json.Unmarshal(st.Manifest, &m); err != nil {
 		s.log.WarnContext(ctx, "app approval", "artifact_id", a.ID, "err", err)
 		return
 	}
-	if err := s.approvals.Saved(ctx, a, v, m); err != nil {
-		s.log.WarnContext(ctx, "app approval", "artifact_id", a.ID, "err", err)
+	if s.reviews != nil {
+		if err := s.reviews.Saved(ctx, a, v, m); err != nil {
+			s.log.WarnContext(ctx, "app review", "artifact_id", a.ID, "err", err)
+		}
+	}
+	if s.approvals != nil {
+		if err := s.approvals.Saved(ctx, a, v, m); err != nil {
+			s.log.WarnContext(ctx, "app approval", "artifact_id", a.ID, "err", err)
+		}
 	}
 }
 

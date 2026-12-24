@@ -129,12 +129,19 @@ type accessBook interface {
 	DecideAccess(ctx context.Context, id string, o artifacts.DecideAccessOpts) ([]artifacts.Grant, error)
 	Get(ctx context.Context, id string) (artifacts.Artifact, error)
 	Version(ctx context.Context, id string, n int) (artifacts.Version, error)
+	Files(ctx context.Context, id string, n int) ([]core.File, error)
 	OwnerAgent(ctx context.Context, a *artifacts.Artifact) string
 }
 
-// raiser raises and resolves Inbox items, and gives the display name of a job or an agent. *alerts.Service implements it.
+// reviewReader gives the newest review of the files of a version, or nil. *Reviews implements it.
+type reviewReader interface {
+	Latest(ctx context.Context, artifactID, filesSHA string) (*Review, error)
+}
+
+// raiser raises, changes, and resolves Inbox items, and gives the display name of a job or an agent. *alerts.Service implements it.
 type raiser interface {
 	Raise(ctx context.Context, o alerts.RaiseOpts) (string, error)
+	SetBody(ctx context.Context, kind alerts.Kind, subject, body string) error
 	ResolveSubject(ctx context.Context, subject, reason string) error
 	OwnerTitle(ctx context.Context, workspaceID, name string) string
 }
@@ -162,6 +169,7 @@ type Approvals struct {
 
 	tables migrationPlanner // nil: no app has records
 	agents agentLoader      // nil: the chat of an app that names an agent has no AI program
+	review reviewReader     // nil: the question has no line about the review
 }
 
 // The states of an approval.
@@ -189,6 +197,7 @@ const (
 	lineMigration   = "Change the stored records: "
 	lineDestructive = "Agents and the chat can delete data with: "
 	lineEvents      = "See: "
+	lineReview      = "Security review: "
 
 	approvalSubject = "app/"
 	approvalEntity  = "app"
@@ -234,6 +243,12 @@ func (s *Approvals) WithMigrations(p migrationPlanner) *Approvals {
 // WithAgents reads the choice of the agent that a chat names.
 func (s *Approvals) WithAgents(a agentLoader) *Approvals {
 	s.agents = a
+	return s
+}
+
+// WithReviews wires the security reviews. The question for an app on the private network then has one line with the state of its review. The review never decides.
+func (s *Approvals) WithReviews(r reviewReader) *Approvals {
+	s.review = r
 	return s
 }
 
@@ -348,6 +363,9 @@ func (s *Approvals) Saved(ctx context.Context, a artifacts.Artifact, v artifacts
 	}
 	// The question is for what the person neither allowed nor heard about: the last version that asked covers its own needs.
 	if need.Missing(rec.granted.Union(rec.requested)).Empty() && len(ops) == 0 {
+		if waits {
+			return s.ReviewEnded(ctx, a.ID) // the question is now about other files
+		}
 		return nil
 	}
 	rec.state, rec.requested, rec.requestedVersion, rec.decidedBy, rec.decidedAt, rec.revision = ApprovalPending, need, v.N, "", nil, rec.revision+1
@@ -357,13 +375,29 @@ func (s *Approvals) Saved(ctx context.Context, a artifacts.Artifact, v artifacts
 	// The item lists all that an allow gives: each need that the grant does not cover.
 	missing := need.Missing(rec.granted)
 	ap := rec.view(a.ID)
-	ap.Missing, ap.Lines = missing, missing.Lines()
-	s.raise(ctx, a, ap, m, ops, first)
+	ap.Missing, ap.Lines, ap.Operations = missing, missing.Lines(), ops
+	s.raise(ctx, a, ap, v.N, m, first)
 	if s.sup != nil {
 		// The service takes the state of the question at once: a reload asks the gate only for a service that runs.
 		s.sup.Refresh(ctx, a.ID)
 	}
 	return nil
+}
+
+// ReviewEnded writes the text of the open question again, with the state of the review of the newest version. It changes nothing for an app that does not wait for a person. Errors: artifacts.ErrNotFound, store errors.
+func (s *Approvals) ReviewEnded(ctx context.Context, artifactID string) error {
+	if rec, err := s.record(ctx, artifactID); err != nil || rec.state != ApprovalPending {
+		return err
+	}
+	ap, err := s.Get(ctx, artifactID)
+	if err != nil {
+		return err
+	}
+	a, err := s.apps.Get(ctx, artifactID)
+	if err != nil {
+		return err
+	}
+	return s.alerts.SetBody(ctx, alerts.KindAppApproval, ApprovalSubject(artifactID), s.body(ctx, ap, a.Version, a.Manifest))
 }
 
 // Decide lets a person allow or deny the approval of an app. An allow adds what the version asked for to the grant. A deny keeps the grant. The connection operations that wait get the same decision. The Inbox item closes, and the supervisor asks its gate again. Errors: artifacts.ErrNotFound; *artifacts.InvalidError when nothing waits for a decision.
@@ -585,11 +619,28 @@ func (s *Approvals) put(ctx context.Context, id, workspace string, rec approvalR
 	return err
 }
 
-// raise raises the Inbox item of a pending approval. Its body lists the lines of the needs that wait and of the connection operations that wait. A raise that fails is logged: the approval stays pending.
-func (s *Approvals) raise(ctx context.Context, a artifacts.Artifact, ap Approval, m Manifest, ops []artifacts.Grant, first bool) {
-	lines := append(slices.Clone(ap.Lines), operationLines(ops)...)
+// body is the text of the question about version n: a line for each need and each connection operation that waits, and the state of the review of an app on the private network.
+func (s *Approvals) body(ctx context.Context, ap Approval, n int, m Manifest) string {
+	lines := append(slices.Clone(ap.Lines), operationLines(ap.Operations)...)
+	if s.review != nil && m.Access == AccessPrivateNetwork {
+		var r *Review
+		files, err := s.book.Files(ctx, ap.ArtifactID, n)
+		if err == nil {
+			r, err = s.review.Latest(ctx, ap.ArtifactID, artifacts.FilesSum(files))
+		}
+		if err == nil {
+			lines = append(lines, lineReview+ReviewText(r))
+		} else {
+			s.log.WarnContext(ctx, "app approval review", "artifact_id", ap.ArtifactID, "err", err)
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// raise raises the Inbox item of the pending approval of version n. A raise that fails is logged: the approval stays pending.
+func (s *Approvals) raise(ctx context.Context, a artifacts.Artifact, ap Approval, n int, m Manifest, first bool) {
 	opts := alerts.RaiseOpts{Kind: alerts.KindAppApproval, Subject: ApprovalSubject(a.ID), WorkspaceID: a.Workspace,
-		Title: s.title(ctx, a, m, first), Body: strings.Join(lines, "\n"), Actions: alerts.AppApprovalActions(a.ID, m.Service != nil)}
+		Title: s.title(ctx, a, m, first), Body: s.body(ctx, ap, n, m), Actions: alerts.AppApprovalActions(a.ID, m.Service != nil)}
 	if a.OwnerKind != artifacts.OwnerAssistant {
 		opts.JobID = a.OwnerID
 		opts.For.Agent = a.OwnerID

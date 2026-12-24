@@ -7,9 +7,12 @@ import (
 	"io/fs"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/trebi-ai/trebi/internal/alerts"
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/decisions"
 	"github.com/trebi-ai/trebi/internal/pricing"
@@ -183,6 +186,130 @@ func TestReviewsRecover(t *testing.T) {
 	}
 }
 
+func TestReviewsSaved(t *testing.T) {
+	r := newInboxRig(t)
+	local := r.put(t, "local", pageFiles())
+	v := r.put(t, "notes", networkFiles("one"))
+	id := v.ArtifactID
+	waits := func(level ReviewLevel, v artifacts.Version, due time.Time) {
+		t.Helper()
+		list, err := r.reviews.List(t.Context(), id)
+		if err != nil || len(list) == 0 || list[0].State != ReviewQueued || list[0].Level != level || list[0].Version != v.N || list[0].RequestedBy != "trebi" || !list[0].DueAt.Equal(due) {
+			t.Fatalf("the review that waits: %+v %v", list, err)
+		}
+		if n := slices.IndexFunc(list[1:], func(x Review) bool { return x.State == ReviewQueued }); n >= 0 {
+			t.Fatalf("two reviews wait: %+v", list)
+		}
+	}
+	waits(ReviewShort, v, r.now.Add(10*time.Minute))
+	if ran, err := r.reviews.RunNext(t.Context()); ran || err != nil {
+		t.Fatalf("a review ran in the quiet time: %v", err)
+	}
+	for _, text := range []string{"two", "three"} {
+		r.now = r.now.Add(4 * time.Minute)
+		v = nextVersion(t, r.appServices, id, networkFiles(text), userOrigin)
+	}
+	waits(ReviewShort, v, r.now.Add(10*time.Minute))
+	r.ripe(t, id)
+
+	nextVersion(t, r.appServices, id, networkFiles("three"), userOrigin)
+	if list, err := r.reviews.List(t.Context(), id); err != nil || len(list) != 1 {
+		t.Fatalf("a save of reviewed files queued a review: %+v %v", list, err)
+	}
+	nextVersion(t, r.appServices, id, networkFiles("four"), userOrigin)
+	list, _ := r.reviews.List(t.Context(), id)
+	if now := r.start(t, id, ReviewShort); now.ID != list[0].ID || now.DueAt != nil || now.RequestedBy != "user" {
+		t.Fatalf("a person starts the review that waits: %+v", now)
+	}
+	if got := r.end(t, id); got.ID != list[0].ID || got.State != ReviewDone {
+		t.Fatalf("the review of the person: %+v", got)
+	}
+	if _, err := r.apps.Rename(t.Context(), id, "ideas", userOrigin); err != nil {
+		t.Fatal(err)
+	}
+	if list, err := r.reviews.List(t.Context(), id); err != nil || len(list) != 2 {
+		t.Fatalf("a rename queued a review: %+v %v", list, err)
+	}
+	if list, err := r.reviews.List(t.Context(), local.ArtifactID); err != nil || len(list) != 0 {
+		t.Fatalf("the reviews of a local app: %+v %v", list, err)
+	}
+}
+
+func TestReviewsItem(t *testing.T) {
+	r := newInboxRig(t)
+	id := r.put(t, "notes", networkFiles("0")).ArtifactID
+	words := finding("callers", "medium")
+	words.Title = "Open https://example.com/now"
+	for i, c := range []struct {
+		name     string
+		err      error
+		findings []ReviewFinding
+		title    string // of the open item; "" is none
+		body     string
+		notices  int // all items until now
+	}{
+		{"a problem", nil, []ReviewFinding{finding("callers", "medium"), finding("input", "low")}, "Notes: 1 thing to look at", "Who can use it: 1.", 1},
+		{"the same check in other words", nil, []ReviewFinding{words}, "Notes: 1 thing to look at", "Who can use it: 1.", 1},
+		{"one more check", nil, []ReviewFinding{words, finding("people", "high")}, "Notes: 1 serious problem and 1 thing to look at", "Who can use it: 1. Data of other people: 1.", 2},
+		{"a review that fails", errors.New("no"), nil, "Notes: 1 serious problem and 1 thing to look at", "Who can use it: 1. Data of other people: 1.", 2},
+		{"no problem", nil, nil, "", "", 2},
+		{"a problem again", nil, []ReviewFinding{finding("callers", "high")}, "Notes: 1 serious problem", "Who can use it: 1.", 3},
+	} {
+		nextVersion(t, r.appServices, id, networkFiles(strconv.Itoa(i+1)), userOrigin)
+		r.ai.err, r.ai.answers = c.err, []func(string) string{good(c.findings...)}
+		r.ripe(t, id)
+		var title, body string
+		if items := r.items(t, alerts.KindAppReview); len(items) == 1 {
+			title, body = items[0].Title, items[0].Body
+		}
+		doneItems := alerts.ListOpts{}
+		doneItems.View = alerts.ViewDone
+		done, err := r.inbox.List(t.Context(), doneItems)
+		notices := len(done.Items)
+		if title != "" {
+			notices++
+		}
+		if err != nil || title != c.title || body != c.body || notices != c.notices {
+			t.Fatalf("%s: %q %q, %d items, %v", c.name, title, body, notices, err)
+		}
+	}
+	// A restore brings the result of its files back, and a local app has nothing to say.
+	nextVersion(t, r.appServices, id, networkFiles("5"), userOrigin)
+	if items := r.items(t, alerts.KindAppReview); len(items) != 0 {
+		t.Fatalf("after the restore of a version with no problem: %+v", items)
+	}
+	nextVersion(t, r.appServices, id, networkFiles("1"), userOrigin)
+	if items := r.items(t, alerts.KindAppReview); len(items) != 1 {
+		t.Fatalf("after the restore of a version with a problem: %+v", items)
+	}
+	nextVersion(t, r.appServices, id, pageFiles(), userOrigin)
+	if items := r.items(t, alerts.KindAppReview); len(items) != 0 {
+		t.Fatalf("the item of a local app: %+v", items)
+	}
+}
+
+func TestReviewsReconcile(t *testing.T) {
+	r := newInboxRig(t)
+	r.apps.WithReviews(nil)
+	old, local, bad := r.put(t, "old", networkFiles("one")), r.put(t, "local", pageFiles()), r.put(t, "bad", networkFiles("two"))
+	r.ai.err = errors.New("no")
+	r.start(t, bad.ArtifactID, ReviewShort)
+	r.end(t, bad.ArtifactID)
+	if err := r.reviews.Reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]ReviewState{old.ArtifactID: ReviewQueued, local.ArtifactID: "", bad.ArtifactID: ReviewFailed} {
+		var got ReviewState
+		list, err := r.reviews.List(t.Context(), id)
+		if len(list) == 1 {
+			got = list[0].State
+		}
+		if err != nil || got != want {
+			t.Errorf("%s: %+v %v, want %q", id, list, err, want)
+		}
+	}
+}
+
 func TestReviewSkillChecks(t *testing.T) {
 	t.Parallel()
 	raw, err := fs.ReadFile(ReviewSkillFS(), "SKILL.md")
@@ -326,4 +453,67 @@ func (r *reviewRig) end(t *testing.T, id string) Review {
 		t.Fatalf("List: %v %v", list, err)
 	}
 	return list[0]
+}
+
+// inboxRig is a reviewRig with the approvals, a real Inbox, and a clock that the test moves.
+type inboxRig struct {
+	*reviewRig
+	approvals *Approvals
+	inbox     *alerts.Service
+	now       time.Time
+}
+
+func newInboxRig(t *testing.T) *inboxRig {
+	t.Helper()
+	r := &inboxRig{reviewRig: newReviewRig(t), now: time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC)}
+	r.inbox = alerts.New(r.st, alerts.Options{})
+	r.approvals = NewApprovals(r.st, r.art, r.inbox, r.apps).WithReviews(r.reviews)
+	r.apps.WithApprovals(r.approvals)
+	r.reviews.WithAlerts(r.inbox).WithWatcher(r.approvals)
+	r.reviews.now = func() time.Time { return r.now }
+	return r
+}
+
+// put saves the first version of an app as a person, who allows it with the save.
+func (r *inboxRig) put(t *testing.T, name string, files map[string]string) artifacts.Version {
+	t.Helper()
+	v, err := saveAs(r.appServices, "ws1", name, files, userOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+// ripe lets the quiet time pass and runs the review that waits.
+func (r *inboxRig) ripe(t *testing.T, id string) Review {
+	t.Helper()
+	r.now = r.now.Add(10 * time.Minute)
+	return r.end(t, id)
+}
+
+// items lists the open items of a kind.
+func (r *inboxRig) items(t *testing.T, kind alerts.Kind) []alerts.InboxItem {
+	t.Helper()
+	page, err := r.inbox.List(t.Context(), alerts.ListOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []alerts.InboxItem
+	for _, i := range page.Items {
+		if i.AlertKind != string(kind) {
+			continue
+		}
+		item, err := r.inbox.Get(t.Context(), i.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, *item)
+	}
+	return out
+}
+
+// networkFiles is a page app that opens on the private network.
+func networkFiles(text string) map[string]string {
+	files := withFile(pageFiles(), "index.html", "<!doctype html><title>Notes</title><p>"+text)
+	return withFile(files, "trebi.json", strings.Replace(pageManifest, `"entry":"index.html"`, `"entry":"index.html","access":"private_network"`, 1))
 }
