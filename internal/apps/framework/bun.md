@@ -14,7 +14,7 @@ A version must be at least 3 days old. `trebi app upgrade <dir>` picks an older 
 
 ## What a save refuses
 
-A save refuses `trustedDependencies`; a `check`, `fmt`, or `lint` script; a dependency from a link, a path, or a tag; a package of `bun.lock` with no checksum; `bunfig.toml`, `.npmrc`, and `.env` files; a second `package.json` or `bun.lock` in a folder; and the dependency files of another runtime or package manager. It also refuses a version that is less than 3 days old, native code, and a file that holds a key.
+A save refuses `trustedDependencies`; a `check`, `fmt`, or `lint` script; a dependency from a link, a path, or a tag; a package of `bun.lock` with no checksum or with the address of another registry; `bunfig.toml`, `.npmrc`, and `.env` files; a second `package.json` or `bun.lock` in a folder; and the dependency files of another runtime or package manager. It also refuses a version that is less than 3 days old, native code, and a file that holds a key.
 
 ## Libraries
 

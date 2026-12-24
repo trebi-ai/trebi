@@ -352,7 +352,7 @@ func bunDependencyLines(c map[string]json.RawMessage) []string {
 	return lines
 }
 
-// bunLockLines refuses a package of the lock with no checksum or with an install script.
+// bunLockLines refuses a package of the lock with no checksum, from another registry, or with an install script.
 func bunLockLines(fsys fs.FS) []string {
 	var lines []string
 	add := func(msg string) { lines = append(lines, bunLockFile+": "+msg) }
@@ -374,6 +374,12 @@ func bunLockLines(fsys fs.FS) []string {
 		}
 		if !strings.HasPrefix(sum, "sha512-") {
 			add("the package " + name + " has no sha512 checksum of the npm registry")
+		}
+		// The second item is the address of another registry. The age check asks only npm.
+		if len(entry) > 1 {
+			if addr, ok := entry[1].(string); ok && addr != "" && addr != sum {
+				add("the package " + name + " comes from " + addr + ", and not from the npm registry")
+			}
 		}
 		for _, part := range entry {
 			if meta, ok := part.(map[string]any); ok && meta["hasInstallScript"] == true {
