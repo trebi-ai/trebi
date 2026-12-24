@@ -31,7 +31,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/routing"
 )
 
-// Operation is one thing that an app can do. Method and Path are set for the kind api only, and the AI never sees them.
+// Operation is one thing that an app can do. Method and Path are set for the kind api only, and the AI never sees them. Hidden says why only the page of the app uses it, and is empty when agents can use it. Missing names the details that it does not have: description, input, input.<name>, and output.
 type Operation struct {
 	ID          string          `json:"id"`
 	Kind        string          `json:"kind"`
@@ -42,6 +42,8 @@ type Operation struct {
 	Output      json.RawMessage `json:"output,omitempty"`
 	Method      string          `json:"method,omitempty"`
 	Path        string          `json:"path,omitempty"`
+	Hidden      string          `json:"hidden,omitempty"`
+	Missing     []string        `json:"missing,omitempty"`
 	wholeBody   bool            // the field body of the input is the body of the request
 }
 
@@ -142,26 +144,113 @@ func (o *Operations) Search(ctx context.Context, artifactID, q, kind, cursor str
 	return found, "", nil
 }
 
-// List gives the operations of the app: the records, the routes of the installed version, the tools, then the actions of page. Each kind is sorted by id. Errors: artifacts.ErrNotFound, *artifacts.InvalidError when api.json does not parse.
+// List gives the operations of the app that agents can use: those of All that are not hidden, then the actions of page. Errors: those of All.
 func (o *Operations) List(ctx context.Context, artifactID string, page []core.PageAction) ([]Operation, error) {
-	a, err := o.apps.Get(ctx, artifactID)
+	all, err := o.All(ctx, artifactID)
 	if err != nil {
 		return nil, err
 	}
-	api, err := versionAPI(artifactID, a.InstalledVersion)
-	if err != nil {
-		return nil, err
+	out := usable(all)
+	for i := range out {
+		if !isSet(out[i].Input) {
+			out[i].Input = json.RawMessage(`{"type":"object"}`)
+		}
 	}
 	actions := make([]Operation, 0, len(page))
 	for _, p := range page {
 		actions = append(actions, Operation{ID: "page." + p.Name, Kind: KindPage, Title: p.Title, Description: p.Description, Effect: EffectView, Input: p.Input})
 	}
-	var out []Operation
-	for _, kind := range [][]Operation{recordOperations(a.Manifest.Records), api, a.Manifest.toolOperations(), actions} {
-		slices.SortFunc(kind, func(x, y Operation) int { return cmp.Compare(x.ID, y.ID) })
+	sortByID(actions)
+	return append(out, actions...), nil
+}
+
+// All gives each endpoint of the app with its missing details, also the hidden ones: the records, the routes of the installed version, then the tools. Each kind is sorted by id. Errors: artifacts.ErrNotFound, *artifacts.InvalidError when api.json does not parse.
+func (o *Operations) All(ctx context.Context, artifactID string) ([]Operation, error) {
+	a, err := o.apps.Get(ctx, artifactID)
+	if err != nil {
+		return nil, err
+	}
+	api, err := versionRoutes(artifactID, a.InstalledVersion)
+	if err != nil {
+		return nil, err
+	}
+	out := []Operation{}
+	for _, kind := range [][]Operation{recordOperations(a.Manifest.Records), api, a.Manifest.toolOperations()} {
+		sortByID(kind)
 		out = append(out, kind...)
 	}
+	for i := range out {
+		out[i].Missing = out[i].gaps()
+	}
 	return out, nil
+}
+
+func sortByID(ops []Operation) {
+	slices.SortFunc(ops, func(x, y Operation) int { return cmp.Compare(x.ID, y.ID) })
+}
+
+// usable drops the hidden operations of ops.
+func usable(ops []Operation) []Operation {
+	return slices.DeleteFunc(ops, func(op Operation) bool { return op.Hidden != "" })
+}
+
+// gaps gives the keys of the details that an agent needs and that op does not have. A hidden operation needs none.
+func (op Operation) gaps() []string {
+	if op.Hidden != "" {
+		return nil
+	}
+	var out []string
+	if strings.TrimSpace(op.Description) == "" {
+		out = append(out, "description")
+	}
+	in := parseSchema(op.Input)
+	switch {
+	case in.Properties != nil:
+		for _, name := range slices.Sorted(maps.Keys(in.Properties)) {
+			if parseSchema(in.Properties[name]).Description == "" {
+				out = append(out, "input."+name)
+			}
+		}
+	case in.Type == "object" || in.Description == "":
+		out = append(out, "input")
+	}
+	if !parseSchema(op.Output).describes() {
+		out = append(out, "output")
+	}
+	return out
+}
+
+// schemaHead is the part of a JSON Schema that says what a value is.
+type schemaHead struct {
+	Type        any                        `json:"type"` // a text or a list of texts
+	Description string                     `json:"description"`
+	Properties  map[string]json.RawMessage `json:"properties"`
+	Items       json.RawMessage            `json:"items"`
+	Values      any                        `json:"additionalProperties"`
+}
+
+// parseSchema reads raw. A schema that is absent or is not an object has no head.
+func parseSchema(raw json.RawMessage) schemaHead {
+	var h schemaHead
+	if json.Unmarshal(raw, &h) != nil {
+		return schemaHead{}
+	}
+	h.Description = strings.TrimSpace(h.Description)
+	return h
+}
+
+// describes reports whether an output of the schema h is known: an object has properties, the items of a list are described, and another value or a map has a text.
+func (h schemaHead) describes() bool {
+	_, isMap := h.Values.(jsonObject)
+	switch {
+	case len(h.Properties) > 0:
+		return true
+	case h.Type == "array":
+		return parseSchema(h.Items).describes()
+	case h.Type == "object" && !isMap:
+		return false
+	}
+	return h.Description != ""
 }
 
 // Get gives one stored operation of the app. Errors: ErrNoOperation with the closest ids, and the errors of List.
@@ -534,30 +623,32 @@ func (o *Operations) callTool(ctx context.Context, a App, op Operation, input js
 
 // checkAPI checks api.json of an app with a service.
 func (m Manifest) checkAPI(fsys fs.FS) []core.FieldError {
+	_, errs := m.bundleRoutes(fsys)
+	return errs
+}
+
+// bundleRoutes gives the routes of api.json of the bundle. An app with no service has none.
+func (m Manifest) bundleRoutes(fsys fs.FS) ([]Operation, []core.FieldError) {
 	if m.Service == nil {
-		return nil
+		return nil, nil
 	}
 	f, err := fsys.Open(apiFile)
 	if err != nil {
-		return []core.FieldError{{Field: apiFile, Message: "is missing. Run `trebi app spec <dir>`."}}
+		return nil, []core.FieldError{{Field: apiFile, Message: "is missing. Run `trebi app spec <dir>`."}}
 	}
 	defer f.Close()
 	raw, err := io.ReadAll(io.LimitReader(f, maxAPIBytes+1))
 	if err != nil {
-		return []core.FieldError{{Field: apiFile, Message: err.Error()}}
+		return nil, []core.FieldError{{Field: apiFile, Message: err.Error()}}
 	}
-	_, errs := ParseAPI(raw)
-	return errs
+	return ParseAPI(raw)
 }
 
 func (m Manifest) toolOperations() []Operation {
 	out := make([]Operation, 0, len(m.Tools))
 	for _, t := range m.Tools {
-		input := t.Input
-		if !isSet(input) {
-			input = json.RawMessage(`{"type":"object"}`)
-		}
-		out = append(out, Operation{ID: "tool." + t.Name, Kind: KindTool, Title: t.Name, Description: t.Description, Effect: cmp.Or(t.Effect, EffectWrite), Input: input})
+		out = append(out, Operation{ID: "tool." + t.Name, Kind: KindTool, Title: t.Name, Description: t.Description, Effect: cmp.Or(t.Effect, EffectWrite),
+			Input: t.Input, Output: t.Output})
 	}
 	return out
 }
@@ -565,7 +656,7 @@ func (m Manifest) toolOperations() []Operation {
 // jsonObject is a JSON Schema or a part of one.
 type jsonObject = map[string]any
 
-// ParseAPI reads the subset of OpenAPI 3.1 that api.json holds, and gives the routes that are not hidden. Each fault is one FieldError on api.json:<path>.<method>.<field>.
+// ParseAPI reads the subset of OpenAPI 3.1 that api.json holds, and gives its routes, also the hidden ones. Each fault is one FieldError on api.json:<path>.<method>.<field>.
 func ParseAPI(raw []byte) ([]Operation, []core.FieldError) {
 	var errs []core.FieldError
 	add := func(at, format string, args ...any) {
@@ -613,9 +704,7 @@ func ParseAPI(raw []byte) ([]Operation, []core.FieldError) {
 			for _, f := range op.faults(doc.Paths[path][method]) {
 				add(at+"."+f.Field, "%s", f.Message)
 			}
-			if op.Hidden == "" {
-				out = append(out, op.operation(method, path))
-			}
+			out = append(out, op.operation(method, path))
 		}
 	}
 	if count > maxAPIOperations {
@@ -651,11 +740,11 @@ func (d apiDocument) faults() []core.FieldError {
 
 // apiOperation is one method of a path of api.json.
 type apiOperation struct {
-	OperationID string `json:"operationId"`
-	Summary     string `json:"summary"`
-	Description string `json:"description"`
-	Effect      string `json:"x-trebi-effect"`
-	Hidden      string `json:"x-trebi-hidden"`
+	OperationID string  `json:"operationId"`
+	Summary     string  `json:"summary"`
+	Description string  `json:"description"`
+	Effect      string  `json:"x-trebi-effect"`
+	Hidden      *string `json:"x-trebi-hidden"`
 	Parameters  []struct {
 		Name        string     `json:"name"`
 		In          string     `json:"in"`
@@ -689,6 +778,9 @@ func (op apiOperation) faults(raw json.RawMessage) []core.FieldError {
 	if e := op.Effect; e != "" && e != EffectRead && e != EffectWrite && e != EffectDestructive {
 		add("x-trebi-effect", "%q must be %s, %s, or %s", e, EffectRead, EffectWrite, EffectDestructive)
 	}
+	if op.Hidden != nil && strings.TrimSpace(*op.Hidden) == "" {
+		add("x-trebi-hidden", "must say why only the page uses the route")
+	}
 	for _, p := range op.Parameters {
 		if p.Name == "" || p.In != "path" && p.In != "query" {
 			add("parameters", "%q must have a name, and be in the path or the query", p.Name)
@@ -719,13 +811,16 @@ func (op apiOperation) operation(method, path string) Operation {
 	out := Operation{ID: KindAPI + "." + op.OperationID, Kind: KindAPI, Title: op.Summary, Description: op.Description,
 		Effect: cmp.Or(op.Effect, effect), Method: strings.ToUpper(method), Path: path,
 		Output: op.Responses["200"].Content["application/json"].Schema}
+	if op.Hidden != nil {
+		out.Hidden = *op.Hidden
+	}
 	var body json.RawMessage
 	if op.RequestBody != nil {
 		body = op.RequestBody.Content["application/json"].Schema
 	}
 	if len(op.Parameters) == 0 {
 		if out.Input = body; body == nil {
-			out.Input = json.RawMessage(`{"type":"object"}`)
+			out.Input = objectSchema(jsonObject{})
 		}
 		return out
 	}
@@ -813,10 +908,23 @@ func ChangedOperations(was, now []byte) []string {
 // recordOperations gives the six operations of each record type.
 func recordOperations(spec records.Spec) []Operation {
 	var out []Operation
-	text := jsonObject{"type": "string"}
-	texts := func(description string) jsonObject {
-		return jsonObject{"type": "array", "items": text, "description": description}
+	typed := func(typ, description string) jsonObject {
+		return jsonObject{"type": typ, "description": description}
 	}
+	texts := func(description string) jsonObject {
+		return jsonObject{"type": "array", "items": jsonObject{"type": "string"}, "description": description}
+	}
+	id := typed("string", "The id of the record")
+	item := jsonObject{"id": id, "type": typed("string", "The type of the record"), "revision": typed("integer", "It grows with each change"),
+		"created_at": typed("string", "An RFC 3339 time"), "updated_at": typed("string", "An RFC 3339 time"),
+		"title": typed("string", "The title of the record"), "fields": typed("object", "The value of each field, by name; a duration is in seconds")}
+	page := jsonObject{"items": jsonObject{"type": "array", "items": jsonObject{"type": "object", "properties": item}},
+		"next_cursor": typed("string", "The cursor of the next page; absent on the last page"),
+		"total":       typed("integer", "The number of records that match; only with count")}
+	totals := jsonObject{"groups": jsonObject{"type": "array", "items": jsonObject{"type": "object", "properties": jsonObject{
+		"key": typed("object", "The value of each group field"), "values": typed("object", "The value of each measure")}}},
+		"truncated": typed("boolean", "There are more groups")}
+	removed := jsonObject{"id": id, "removed": typed("boolean", "The record is gone")}
 	for _, t := range spec.Types() {
 		fields := jsonObject{}
 		var required []string
@@ -828,30 +936,38 @@ func recordOperations(spec records.Spec) []Operation {
 		}
 		each := t.Scope == records.ScopeEachPerson
 		if each {
-			fields["owner"] = jsonObject{"type": "string", "description": "The person who owns the record"}
+			fields["owner"] = typed("string", "The person who owns the record")
 		}
 		where := texts("Filters, each field:op:value")
-		q := jsonObject{"type": "string", "description": "A text in the text fields"}
-		limit := jsonObject{"type": "integer"}
-		revision := jsonObject{"type": "integer", "description": "Fail when the record is not at this revision"}
-		values := func(required []string) json.RawMessage { return objectSchema(fields, required...) }
-		add := func(verb, title, effect string, props jsonObject, required ...string) {
-			if each {
-				props["as"] = jsonObject{"type": "string", "description": "The person for whom you act"}
-			}
-			out = append(out, Operation{ID: KindRecord + "." + t.Name + "." + verb, Kind: KindRecord,
-				Title: fmt.Sprintf(title, t.Label), Effect: effect, Input: objectSchema(props, required...)})
+		q := typed("string", "A text in the text fields")
+		revision := typed("integer", "Fail when the record is not at this revision")
+		values := typed("object", "The value of each field")
+		values["properties"] = fields
+		if len(required) > 0 {
+			values["required"] = required
 		}
-		add("list", "List %s records", EffectRead, jsonObject{"where": where, "q": q, "limit": limit,
-			"sort":   jsonObject{"type": "string", "description": "Fields split by commas; -field sorts from high to low"},
-			"cursor": text, "count": jsonObject{"type": "boolean"}})
-		add("get", "Get %s record", EffectRead, jsonObject{"id": text}, "id")
-		add("aggregate", "Total %s records", EffectRead, jsonObject{"where": where, "q": q, "limit": limit,
+		changed := typed("object", "The values to change; null removes a value")
+		changed["properties"] = fields
+		add := func(verb, title, description, effect string, output, props jsonObject, required ...string) {
+			if each {
+				props["as"] = typed("string", "The person for whom you act")
+			}
+			out = append(out, Operation{ID: KindRecord + "." + t.Name + "." + verb, Kind: KindRecord, Title: fmt.Sprintf(title, t.Label),
+				Description: description, Effect: effect, Input: objectSchema(props, required...), Output: objectSchema(output)})
+		}
+		add("list", "List %s records", "Gives one page of the records that match the filters.", EffectRead, page, jsonObject{
+			"where": where, "q": q, "limit": typed("integer", "The most records of the page"),
+			"sort":   typed("string", "Fields split by commas; -field sorts from high to low"),
+			"cursor": typed("string", "next_cursor of the page before"), "count": typed("boolean", "Give the total too")})
+		add("get", "Get %s record", "Gives one record by its id.", EffectRead, item, jsonObject{"id": id}, "id")
+		add("aggregate", "Total %s records", "Gives counts, sums, averages, and limits of the records that match the filters, by group.", EffectRead, totals, jsonObject{
+			"where": where, "q": q, "limit": typed("integer", "The most groups"),
 			"group": texts("A field, or field:day|week|month|year"), "measure": texts("count, sum(f), avg(f), min(f), or max(f)")})
-		add("add", "Add %s record", EffectWrite, jsonObject{"id": text, "fields": values(required)}, "fields")
-		changed := jsonObject{"type": "object", "properties": fields, "description": "The values to change; null removes a value"}
-		add("change", "Change %s record", EffectWrite, jsonObject{"id": text, "fields": changed, "if_revision": revision}, "id", "fields")
-		add("remove", "Remove %s record", EffectDestructive, jsonObject{"id": text, "if_revision": revision}, "id")
+		add("add", "Add %s record", "Adds one record and gives it back.", EffectWrite, item, jsonObject{
+			"id": typed("string", "The id of the new record; Trebi makes one when it is absent"), "fields": values}, "fields")
+		add("change", "Change %s record", "Changes the named fields of one record and gives it back.", EffectWrite, item, jsonObject{
+			"id": id, "fields": changed, "if_revision": revision}, "id", "fields")
+		add("remove", "Remove %s record", "Deletes one record.", EffectDestructive, removed, jsonObject{"id": id, "if_revision": revision}, "id")
 	}
 	return out
 }
@@ -912,8 +1028,14 @@ func fieldSchema(f records.Field) jsonObject {
 	return s
 }
 
-// versionAPI gives the routes of api.json of the installed folder of version n. A version with no folder or no file has none.
+// versionAPI gives the routes of versionRoutes that are not hidden.
 func versionAPI(artifactID string, n int) ([]Operation, error) {
+	ops, err := versionRoutes(artifactID, n)
+	return usable(ops), err
+}
+
+// versionRoutes gives the routes of api.json of the installed folder of version n, also the hidden ones. A version with no folder or no file has none.
+func versionRoutes(artifactID string, n int) ([]Operation, error) {
 	raw, err := os.ReadFile(filepath.Join(home.AppVersionDir(artifactID, n), apiFile))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil

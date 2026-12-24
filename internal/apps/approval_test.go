@@ -983,7 +983,8 @@ func TestNeedsDestructive(t *testing.T) {
 	r := newApprovalRig(t, true, nil)
 	ctx := context.Background()
 	files := shopFiles()
-	files["api.json"] = apiDoc("delete", `{"operationId":"clear","summary":"Clear the list"}`)
+	files["api.json"] = `{"openapi":"3.1.0","paths":{"/x":{"delete":{"operationId":"clear","summary":"Clear the list"}},
+		"/y":{"delete":{"operationId":"drop","summary":"Drop","x-trebi-hidden":"only the page drops"}}}}`
 	v, err := saveAs(r.appServices, "ws1", shopName, files, agentOrigin)
 	if err != nil {
 		t.Fatal(err)

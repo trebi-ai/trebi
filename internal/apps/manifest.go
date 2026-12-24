@@ -75,8 +75,9 @@ type Tool struct {
 	Name        string `json:"name"`
 	Script      string `json:"script"`
 	Description string `json:"description"`
-	// Input is the JSON Schema of a call, and Effect is read, write (the default), or destructive.
+	// Input is the JSON Schema of a call, Output that of its result, and Effect is read, write (the default), or destructive.
 	Input  json.RawMessage `json:"input,omitempty"`
+	Output json.RawMessage `json:"output,omitempty"`
 	Effect string          `json:"effect,omitempty"`
 }
 
@@ -188,7 +189,7 @@ const (
 	maxTitleRunes    = 80
 	maxToolDescRunes = 200
 	maxIconBytes     = 64 << 10
-	maxToolInput     = 8 << 10
+	maxToolSchema    = 8 << 10
 	maxRecent        = 10
 	maxDurationDays  = 366
 	skillFile        = "SKILL.md"
@@ -273,6 +274,31 @@ func (m Manifest) CheckBundle(fsys fs.FS) []core.FieldError {
 		return m.checkFiles(fsys)
 	}
 	return append(m.checkBunBundle(fsys), m.checkFiles(fsys)...)
+}
+
+// CheckEndpoints gives one error for each missing detail of each endpoint that agents can use. The field is <operation id>.<gap>, such as api.read_movie.input.id. An api.json that is not valid gives the errors of ParseAPI. It is not a part of CheckBundle, because a version that exists can have gaps.
+func (m Manifest) CheckEndpoints(fsys fs.FS) []core.FieldError {
+	routes, errs := m.bundleRoutes(fsys)
+	for _, op := range append(routes, m.toolOperations()...) {
+		where := "in its route, then run `trebi app spec <dir>`"
+		if op.Kind == KindTool {
+			where = "in trebi.json"
+		}
+		for _, gap := range op.gaps() {
+			name, isInput := strings.CutPrefix(gap, "input.")
+			msg := "is missing. Say what the endpoint does"
+			switch {
+			case isInput:
+				msg = fmt.Sprintf("has no description. Say what %s is", name)
+			case gap == "input":
+				msg = "is missing. List what the endpoint takes, or give an object with empty properties"
+			case gap == "output":
+				msg = "is missing. List what the endpoint gives back"
+			}
+			errs = append(errs, core.FieldError{Field: op.ID + "." + gap, Message: msg + " " + where + "."})
+		}
+	}
+	return errs
 }
 
 // codeBundleErrors is one error for each file of files and each script of m that is not in the bundle, and one for each line, which is "<file>: <fault>".
@@ -552,9 +578,14 @@ func (m Manifest) checkTools() []core.FieldError {
 		case n > maxToolDescRunes:
 			errs = append(errs, core.FieldError{Field: field + ".description", Message: fmt.Sprintf("must be 1 to %d characters", maxToolDescRunes)})
 		}
-		var schema map[string]any
-		if isSet(t.Input) && (len(t.Input) > maxToolInput || json.Unmarshal(t.Input, &schema) != nil) {
-			errs = append(errs, core.FieldError{Field: field + ".input", Message: "must be a JSON Schema object of at most 8 KiB"})
+		for _, s := range []struct {
+			key string
+			raw json.RawMessage
+		}{{".input", t.Input}, {".output", t.Output}} {
+			var schema map[string]any
+			if isSet(s.raw) && (len(s.raw) > maxToolSchema || json.Unmarshal(s.raw, &schema) != nil) {
+				errs = append(errs, core.FieldError{Field: field + s.key, Message: "must be a JSON Schema object of at most 8 KiB"})
+			}
 		}
 		if e := t.Effect; e != "" && e != EffectRead && e != EffectWrite && e != EffectDestructive {
 			errs = append(errs, core.FieldError{Field: field + ".effect", Message: fmt.Sprintf("%q must be %s, %s, or %s", e, EffectRead, EffectWrite, EffectDestructive)})
