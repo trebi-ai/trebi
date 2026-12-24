@@ -402,7 +402,7 @@ func (s *Service) syncTool(ctx context.Context, a Ask) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	rep, err := b.Sync(ctx, atb.SyncOptions{Tools: []string{a.Tool}})
+	rep, err := b.Sync(ctx, atb.SyncOptions{NoPlace: true, Tools: []string{a.Tool}})
 	if err != nil {
 		return false, err
 	}

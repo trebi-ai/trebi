@@ -10,7 +10,6 @@ import (
 	atb "github.com/trebi-ai/agent-toolbed"
 	tbh "github.com/trebi-ai/agent-toolbed/harness"
 
-	"github.com/trebi-ai/trebi/internal/harness"
 	"github.com/trebi-ai/trebi/internal/mcpclient"
 	"github.com/trebi-ai/trebi/internal/skills"
 )
@@ -27,78 +26,6 @@ type ToolSkill struct {
 	Pointer   bool     `json:"pointer,omitempty"`
 	Harnesses []tbh.ID `json:"harnesses"`
 	Placed    bool     `json:"placed,omitempty"`
-}
-
-// PlaceSkill sets the skill part of a tool in the Trebi layer and syncs its
-// links. An empty harness list removes the part.
-func (s *Service) PlaceSkill(ctx context.Context, name, dir string, harnesses []tbh.ID) error {
-	if err := s.layerOn(); err != nil {
-		return err
-	}
-	changed := false
-	err := s.editLayer(func(c *atb.Config) (bool, error) {
-		var err error
-		if len(harnesses) == 0 {
-			changed, err = c.RemoveSkill(name)
-			return changed, err
-		}
-		changed, err = c.SetSkill(name, atb.SkillSpec{From: atb.SkillSource("local:" + dir), Harnesses: harnesses})
-		return changed, err
-	})
-	if err != nil {
-		return err
-	}
-	if !changed && len(harnesses) == 0 {
-		return nil
-	}
-	s.emit(ctx, "tool.updated", "tool", name)
-	return s.syncPart(ctx, name, atb.PartSkills)
-}
-
-// UnplaceSkill removes the skill part of a tool from the Trebi layer and
-// syncs, so toolbed removes its links.
-func (s *Service) UnplaceSkill(ctx context.Context, name string) error {
-	return s.PlaceSkill(ctx, name, "", nil)
-}
-
-// SkillPlacement gives the harness placement state of the Trebi skill of a
-// tool.
-func (s *Service) SkillPlacement(ctx context.Context, name string) (map[tbh.ID]bool, error) {
-	b, err := s.openBed(ctx, "", nil)
-	if err != nil {
-		return nil, err
-	}
-	rows, err := b.SkillList(ctx, atb.SkillListOptions{})
-	if err != nil {
-		return nil, err
-	}
-	for _, r := range rows {
-		if r.Tool == name && r.Layer == atb.LayerProduct {
-			out := make(map[tbh.ID]bool, len(r.Placed))
-			for h, on := range r.Placed {
-				out[h] = on
-			}
-			return out, nil
-		}
-	}
-	return map[tbh.ID]bool{}, nil
-}
-
-// SkillHarnesses gives each harness that reads a skill folder that toolbed
-// can write. The value is true when the harness is installed.
-func (s *Service) SkillHarnesses(ctx context.Context) (map[tbh.ID]bool, error) {
-	b, err := s.openBed(ctx, "", nil)
-	if err != nil {
-		return nil, err
-	}
-	facts := b.Facts()
-	out := map[tbh.ID]bool{}
-	for _, id := range tbh.IDs() {
-		if facts.HasSkillFolder(id) {
-			out[id] = facts.Installed(id)
-		}
-	}
-	return out, nil
 }
 
 // Skills gives the skills of the user and includes layers, excluding the
@@ -341,6 +268,40 @@ func (s *Service) AddMCPClient(ctx context.Context, id mcpclient.ID, t mcpclient
 	return mcpclient.Result{Status: st, Restart: id == mcpclient.ClaudeDesktop || id == mcpclient.OpenCode}, nil
 }
 
+// RemoveMCPClient takes the trebi MCP entry out of one AI app. An entry that
+// Trebi did not make stays.
+func (s *Service) RemoveMCPClient(ctx context.Context, id mcpclient.ID, t mcpclient.Target) (mcpclient.Status, error) {
+	tid, ok := mcpTargetID(id)
+	changed := false
+	if ok {
+		if err := s.editLayer(func(c *atb.Config) (bool, error) {
+			spec := c.Tools["trebi"].MCP
+			if spec == nil || !slices.Contains(spec.Harnesses, tid) {
+				return false, nil
+			}
+			changed = true
+			mcp := *spec
+			mcp.Harnesses = slices.DeleteFunc(slices.Clone(mcp.Harnesses), func(h tbh.ID) bool { return h == tid })
+			if len(mcp.Harnesses) == 0 { // a list of none means each harness
+				return c.RemoveMCP("trebi")
+			}
+			return c.SetMCP("trebi", mcp)
+		}); err != nil {
+			return mcpclient.Status{}, err
+		}
+	}
+	if changed {
+		if err := s.syncPart(ctx, "trebi", atb.PartMCP); err != nil {
+			return mcpclient.Status{}, err
+		}
+	}
+	b, err := s.openBed(ctx, "", nil)
+	if err != nil {
+		return mcpclient.Status{}, err
+	}
+	return s.statusOf(ctx, b, id, t)
+}
+
 func foundMCPEntry(f tbh.FoundMCP) string {
 	if f.URL != "" {
 		return f.URL
@@ -361,23 +322,11 @@ func (s *Service) statusOf(ctx context.Context, b Bed, id mcpclient.ID, t mcpcli
 	return mcpclient.Status{Client: id, Label: id.Label()}, nil
 }
 
-// FoundMCP reads the MCP entries of the installed harness configs, without
-// the trebi entry.
-func (s *Service) FoundMCP(ctx context.Context) ([]harness.MCPServer, error) {
+// ScanSkills reads the skill folders of the harnesses. It writes nothing.
+func (s *Service) ScanSkills(ctx context.Context) (atb.SkillScan, error) {
 	b, err := s.openBed(ctx, "", nil)
 	if err != nil {
-		return nil, err
+		return atb.SkillScan{}, err
 	}
-	found, err := b.FoundMCP(ctx)
-	if err != nil {
-		return nil, err
-	}
-	filtered := make([]tbh.FoundMCP, 0, len(found))
-	for _, f := range found {
-		if strings.EqualFold(f.Name, "trebi") {
-			continue
-		}
-		filtered = append(filtered, f)
-	}
-	return harness.FromFoundMCP(filtered, nil), nil
+	return b.ScanSkills(ctx, atb.ScanOptions{})
 }

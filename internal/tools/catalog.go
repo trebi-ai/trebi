@@ -2388,16 +2388,16 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 			"list": act("GET /v1/harnesses", Input{}, func(Input) (request.HTTPRequest, error) {
 				return mcpGet(request.BuildHarnessesListPath()), nil
 			}),
-			"patch": actSamples("PATCH /v1/harnesses/{name}", Input{"name": "claude", "enabled": true, "auth_mode": "shared", "model": "opus", "effort": "high", "approval": "ask", "pause_at": 99, "backup": "claude-sling", "updates": "auto", "version": "2.1.4", "compat": map[string]any{"claude": map[string]any{"hooks": false}}},
+			"patch": actSamples("PATCH /v1/harnesses/{name}", Input{"name": "claude", "enabled": true, "auth_mode": "shared", "model": "opus", "effort": "high", "approval": "ask", "pause_at": 99, "backup": "claude-sling", "updates": "auto", "version": "2.1.4", "compat": map[string]any{"claude": map[string]any{"hooks": false}}, "preferences": map[string]any{"hooks": "off"}},
 				[]Input{{"name": "codex-zai", "service": map[string]any{"address": "https://api.z.ai/api/v1", "model": "glm-5.4"}}, {"name": "codex-zai", "service": nil}},
 				func(in Input) (request.HTTPRequest, error) {
 					name, err := in.reqStr("name")
 					if err != nil {
 						return request.HTTPRequest{}, err
 					}
-					body := in.pick("enabled", "auth_mode", "model", "effort", "approval", "pause_at", "backup", "updates", "version", "compat", "label", "env", "service")
+					body := in.pick("enabled", "auth_mode", "model", "effort", "approval", "pause_at", "backup", "updates", "version", "compat", "preferences", "label", "env", "service")
 					if len(body) == 0 {
-						return request.HTTPRequest{}, fmt.Errorf("set at least one of enabled, auth_mode, model, effort, approval, pause_at, backup, updates, version, compat, label, env, service")
+						return request.HTTPRequest{}, fmt.Errorf("set at least one of enabled, auth_mode, model, effort, approval, pause_at, backup, updates, version, compat, preferences, label, env, service")
 					}
 					if err := in.checkHarnessEnv("/settings/harnesses?configure=" + url.QueryEscape(name) + "&tab=auth"); err != nil {
 						return request.HTTPRequest{}, err
@@ -3781,46 +3781,6 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				}
 				return request.BuildToolHooksSet(*on), nil
 			}),
-			"instructions": act("GET /v1/tools/instructions", Input{}, func(Input) (request.HTTPRequest, error) {
-				return request.BuildToolInstructions(), nil
-			}),
-			"instructions_diff": act("GET /v1/tools/instructions/diff", Input{"harness": "codex"}, func(in Input) (request.HTTPRequest, error) {
-				harness, err := in.str("harness")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildToolInstructionsDiff(harness), nil
-			}),
-			"instructions_set": actSamples("PUT /v1/tools/instructions", Input{"from": "own", "harnesses": []any{"claude", "codex"}},
-				[]Input{{"off": true}}, func(in Input) (request.HTTPRequest, error) {
-					var b request.ToolInstructionsSetBody
-					var err error
-					if b.From, err = in.str("from"); err != nil {
-						return request.HTTPRequest{}, err
-					}
-					if b.Harnesses, err = in.strList("harnesses"); err != nil {
-						return request.HTTPRequest{}, err
-					}
-					if b.Off, err = in.flag("off"); err != nil {
-						return request.HTTPRequest{}, err
-					}
-					b.DryRun, err = in.flag("dry_run")
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
-					return request.BuildToolInstructionsSet(b), nil
-				}),
-			"instructions_import": act("POST /v1/tools/instructions/import", Input{"harness": "claude", "confirm": true}, func(in Input) (request.HTTPRequest, error) {
-				harness, err := in.reqStr("harness")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				v, err := in.flags("confirm", "dry_run")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildToolInstructionsImport(harness, v[0], v[1]), nil
-			}),
 			"instructions_scan": act("POST /v1/tools/instructions/scan", Input{"root": "/Users/me/repo", "fix": true, "confirm": true}, func(in Input) (request.HTTPRequest, error) {
 				root, err := in.reqStr("root")
 				if err != nil {
@@ -3831,6 +3791,45 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 					return request.HTTPRequest{}, err
 				}
 				return request.BuildToolInstructionsScan(root, v[0], v[1], v[2]), nil
+			}),
+			"items": act("GET /v1/tool-items", Input{"refresh": true}, func(in Input) (request.HTTPRequest, error) {
+				refresh, err := in.flag("refresh")
+				return request.BuildToolItems(refresh), err
+			}),
+			"item_get": idReq("GET /v1/tool-items/{id}", "id", "skill_0a1b2c3d4e5f6071", request.BuildToolItem),
+			"items_set": act("PATCH /v1/tool-items", Input{"changes": []any{map[string]any{"id": "skill_0a1b2c3d4e5f6071", "on": false}}}, func(in Input) (request.HTTPRequest, error) {
+				var changes []map[string]any
+				err := in.decode("changes", &changes)
+				return request.BuildToolItemsSet(changes), err
+			}),
+			"item_add": act("POST /v1/tool-items", Input{"kind": "mcp", "name": "docs", "source": "https://docs.example.com/mcp"}, func(in Input) (request.HTTPRequest, error) {
+				v, err := in.reqStrs("kind", "name", "source")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return request.BuildToolItemAdd(v[0], v[1], v[2]), nil
+			}),
+			"item_edit": act("PUT /v1/tool-items/{id}/text", Input{"id": "ins_0a1b2c3d4e5f6071", "text": "Write short messages.", "hash": "0a1b2c3d4e5f6071"}, func(in Input) (request.HTTPRequest, error) {
+				v, err := in.reqStrs("id", "text", "hash")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return request.BuildToolItemEdit(v[0], v[1], v[2]), nil
+			}),
+			"item_remove": confirmDel("DELETE /v1/tool-items/{id}", "id", "mcp_0a1b2c3d4e5f6071", request.BuildToolItemRemove),
+			"item_copy": act("POST /v1/tool-items/{id}/copy", Input{"id": "ins_0a1b2c3d4e5f6071", "name": "Commits for runs"}, func(in Input) (request.HTTPRequest, error) {
+				v, err := in.head("id", "name")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return request.BuildToolItemCopy(v[0], v[1]), nil
+			}),
+			"item_login":    idReq("POST /v1/tool-items/{id}/login", "id", "mcp_0a1b2c3d4e5f6071", request.BuildToolItemLogin),
+			"item_logout":   idReq("POST /v1/tool-items/{id}/logout", "id", "mcp_0a1b2c3d4e5f6071", request.BuildToolItemLogout),
+			"items_preview": idReq("GET /v1/tool-items/preview", "harness", "claude", request.BuildToolItemsPreview),
+			"items_seen": act("POST /v1/tool-items/seen", Input{"reviewed": true}, func(in Input) (request.HTTPRequest, error) {
+				reviewed, err := in.flag("reviewed")
+				return request.BuildToolItemsSeen(reviewed), err
 			}),
 			"login":  idReq("POST /v1/tools/{name}/login", "name", "himalaya", request.BuildToolLogin),
 			"logout": idReq("POST /v1/tools/{name}/logout", "name", "himalaya", request.BuildToolLogout),
@@ -4261,11 +4260,7 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				if v[0] == "" {
 					return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "content")
 				}
-				harnesses, err := in.strMap("harnesses")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildSkillPut(r, v[0], harnesses, v[1]), nil
+				return request.BuildSkillPut(r, v[0], v[1]), nil
 			}),
 			"refresh": act("POST /v1/skills/{name}/refresh", Input{"name": "deploy"}, func(in Input) (request.HTTPRequest, error) {
 				r, err := in.skillRef()
@@ -4803,6 +4798,7 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				}
 				return request.BuildMCPClientAdd(client, replace), nil
 			}),
+			"mcp_remove": idDel("DELETE /v1/mcp/clients/{client}", "client", "claude", request.BuildMCPClientRemove),
 			"hook_create": act("POST /v1/hooks", Input{"workspace": "ws1", "label": "deploy"}, func(in Input) (request.HTTPRequest, error) {
 				v, err := in.reqStrs("workspace", "label")
 				if err != nil {

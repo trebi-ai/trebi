@@ -386,18 +386,21 @@ func (s *Server) handleSkillGet(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSkillPut(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		SkillMD   string          `json:"skill_md"`
-		Harnesses map[string]bool `json:"harnesses"`
+		SkillMD string `json:"skill_md"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
+		return
+	}
+	if body.SkillMD == "" {
+		writeErr(w, http.StatusBadRequest, "validation", "skill_md is required")
 		return
 	}
 	ref, ok := s.skillRef(w, r, true)
 	if !ok || !s.requireSkillWrite(w, r, ref) {
 		return
 	}
-	sk, err := s.skills.Update(r.Context(), ref, body.SkillMD, r.Header.Get("If-Match"), body.Harnesses)
+	sk, err := s.skills.Update(r.Context(), ref, body.SkillMD, r.Header.Get("If-Match"))
 	if err != nil {
 		s.writeSkillErr(w, err)
 		return
@@ -505,11 +508,8 @@ func (s *Server) writeSkillErr(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, skills.ErrInherited), errors.Is(err, skills.ErrManaged), errors.Is(err, skills.ErrBuiltin),
 		errors.Is(err, skills.ErrConflict), errors.Is(err, skills.ErrExists),
-		errors.Is(err, skills.ErrToolbed), errors.Is(err, skills.ErrToolsNotReady),
-		errors.Is(err, skills.ErrHarnessAbsent):
+		errors.Is(err, skills.ErrToolbed):
 		writeErr(w, http.StatusConflict, "conflict", err.Error())
-	case errors.Is(err, skills.ErrArchived):
-		writeErr(w, http.StatusConflict, "archived", "Unarchive the skill first.")
 	case errors.Is(err, skills.ErrPrecondition):
 		writeErr(w, http.StatusPreconditionFailed, "precondition_failed", err.Error())
 	case errors.Is(err, skills.ErrNoOwner), errors.Is(err, os.ErrNotExist), errors.Is(err, sql.ErrNoRows):

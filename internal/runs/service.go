@@ -232,6 +232,7 @@ type Service struct {
 	actions    ActionResolver
 	appActs    AppActions
 	tools      ToolResolver
+	items      ItemSource
 	missing    missingNoter
 	classify   commandClassifier
 	secrets    secretExpander

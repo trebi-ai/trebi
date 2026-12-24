@@ -50,7 +50,7 @@ func (s *Service) resolveKit(name, workspaceID string) (Resolved, error) {
 	r, err := s.Resolve(name, workspaceID)
 	if errors.Is(err, ErrNotFound) {
 		if row, gerr := s.Get(name); gerr == nil && fmt.Sprint(row["provenance"]) == "inherited" {
-			return Resolved{}, fmt.Errorf("connector %q is an inherited MCP server; the harness bridge already gives it to the run", name)
+			return Resolved{}, fmt.Errorf("connector %q is an MCP server of this machine; a run gets it when it is on in the Tools page", name)
 		}
 		return Resolved{}, fmt.Errorf("connector %q not found", name)
 	}

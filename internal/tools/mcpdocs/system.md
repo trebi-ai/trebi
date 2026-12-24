@@ -97,6 +97,10 @@ Add Trebi to the settings of one AI app on this machine. This works only for a c
 
 Other codes: `not_found` when the app is not on this machine, and `unavailable` when the add command of the app fails.
 
+### mcp_remove
+Take Trebi out of the settings of one AI app on this machine. It removes only the entry that Trebi made; an entry of the user stays. This works only for a caller on this machine. A run, a phone, and a remote client get `forbidden` or `remote_denied`. The reply is the status of the app, as `mcp_clients` gives it.
+- `client` (string, required): `claude-desktop`, `claude`, `codex`, `grok`, `opencode`, or `opencode2`.
+
 ### hook_create
 Mint one hosted webhook and return its public URL once, in full. Post events to that URL with any subpath: the first path segment becomes the event label. Handle the URL like a secret: anyone holding it can post an event.
 - `workspace` (string, required): workspace id or name the hook belongs to.

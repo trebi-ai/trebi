@@ -18,7 +18,9 @@ import (
 
 	"github.com/oklog/ulid/v2"
 	agentwire "github.com/trebi-ai/agent-wire"
+	"github.com/trebi-ai/trebi/internal/agentcli"
 	"github.com/trebi-ai/trebi/internal/home"
+	"github.com/trebi-ai/trebi/internal/skills"
 	"github.com/trebi-ai/trebi/internal/tools"
 )
 
@@ -52,6 +54,10 @@ type ToolView struct {
 	// Env is the toolbed env of the run: its home, in strict mode the
 	// read-only switch, and the folders of uv of Trebi.
 	Env map[string]string
+	// Instructions are the turned-on instructions of the machine and of Trebi.
+	Instructions string
+	// LeftOut are the turned-on items that this launch does not get.
+	LeftOut []LeftOut
 }
 
 // ToolSkill is one skill of a tool of the set.
@@ -61,11 +67,69 @@ type ToolSkill struct {
 }
 
 // ToolMCP is one MCP server of a tool of the set. RunToken turns the server
-// into a remote server that carries the run token.
+// into a remote server that carries the run token. ItemID is the run item of
+// the server, and empty for a server of the tool set.
 type ToolMCP struct {
 	Tool     string
+	ItemID   string
 	Server   agentwire.MCPServer
 	RunToken bool
+}
+
+// ServerFor gives the server of a session with this token. It passes no env
+// values: the toolbed bridge and mcp exec read them from the login store.
+func (m ToolMCP) ServerFor(token string) agentwire.MCPServer {
+	srv := m.Server
+	srv.Env = nil
+	if m.RunToken {
+		srv.Headers = maps.Clone(srv.Headers)
+		if srv.Headers == nil {
+			srv.Headers = map[string]string{}
+		}
+		srv.Headers[tools.HeaderRunToken] = token
+	}
+	return srv
+}
+
+// ItemSource gives the items of this machine and of Trebi that the runs of
+// a harness get. *runitems.Service implements it.
+type ItemSource interface {
+	ForRun(ctx context.Context, harness string) (RunItems, error)
+}
+
+// RunItems are the text, the skills, and the MCP servers of one run. A run
+// gets a skill of OffSkills only when its job or its agent names the skill.
+type RunItems struct {
+	Instructions string
+	Skills       []ToolSkill
+	OffSkills    []ToolSkill
+	MCP          []ToolMCP
+	LeftOut      []LeftOut
+}
+
+// The reasons of a LeftOut.
+const (
+	LeftOutLogin       = "login"
+	LeftOutUnsupported = "unsupported"
+)
+
+// LeftOut is an item that is on, but that the run does not get.
+type LeftOut struct {
+	ID     string `json:"id"`
+	Kind   string `json:"kind"`
+	Name   string `json:"name"`
+	Reason string `json:"reason"`
+}
+
+// LoginHint names the servers that wait for a login, or is empty.
+func LoginHint(list []LeftOut) string {
+	var lines []string
+	for _, l := range list {
+		if l.Reason == LeftOutLogin {
+			lines = append(lines, "The MCP server "+l.Name+" is not available: it needs a login. The user can log in on the Tools page of Trebi.")
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 // ToolMismatch is a tool whose version on this machine differs from the lock.
@@ -81,6 +145,7 @@ type RunTools struct {
 	Needs      []string       `json:"needs"`
 	Mismatches []ToolMismatch `json:"mismatches,omitempty"`
 	MCP        []string       `json:"mcp,omitempty"`
+	LeftOut    []LeftOut      `json:"left_out"`
 }
 
 // Cases of a tool that stops a launch.
@@ -174,20 +239,7 @@ func (s *Service) resolveTools(ctx context.Context, opts *LaunchOpts) error {
 		return err
 	}
 	for i := range v.MCP {
-		srv := v.MCP[i].Server
-		// A tool set never passes env values into the run: the toolbed
-		// bridge and mcp exec read them from the login store.
-		srv.Env = nil
-		if !v.MCP[i].RunToken {
-			v.MCP[i].Server = srv
-			continue
-		}
-		srv.Headers = maps.Clone(srv.Headers)
-		if srv.Headers == nil {
-			srv.Headers = map[string]string{}
-		}
-		srv.Headers[tools.HeaderRunToken] = opts.ActorToken
-		v.MCP[i].Server = srv
+		v.MCP[i].Server = v.MCP[i].ServerFor(opts.ActorToken)
 	}
 	// A run gets the folders of uv of Trebi, in append and in strict mode: an agent that runs uv itself uses the same cache and the same Python installs. The env of the job or of the agent wins over them.
 	if v.Env == nil {
@@ -197,6 +249,88 @@ func (s *Service) resolveTools(ctx context.Context, opts *LaunchOpts) error {
 	v.Env["UV_PYTHON_INSTALL_DIR"] = home.UVPythonDir()
 	opts.Tools = v
 	return nil
+}
+
+// WithItems wires the source of the run items. Nil gives a run only its own
+// skills and servers.
+func (s *Service) WithItems(src ItemSource) *Service {
+	s.items = src
+	return s
+}
+
+// resolveItems adds the turned-on items to a launch. What the job, the agent,
+// the template, or the workspace names wins, also over an item that is off.
+func (s *Service) resolveItems(ctx context.Context, opts *LaunchOpts) {
+	if s.items == nil || opts.wantsFake() {
+		return
+	}
+	items, err := s.items.ForRun(ctx, opts.harnessName())
+	if err != nil {
+		s.log.Warn("run items", "job_id", opts.JobID, "err", err)
+		return // the run keeps the skills that it has
+	}
+	opts.Tools.Instructions, opts.Tools.LeftOut = items.Instructions, items.LeftOut
+	opts.addItemSkills(items)
+	tool := agentcli.Detect(cmp.Or(opts.harnessCommand(), "claude"))
+	unsupported := s.ActionsSupported(ctx, tool.Name(), runRuntimeName(s, tool, *opts), true) != nil
+	taken := map[string]bool{}
+	for _, m := range mcpServers(opts.Actions, opts.Tools) {
+		taken[m.Name] = true
+	}
+	for _, m := range items.MCP {
+		switch {
+		case taken[m.Server.Name]:
+		case unsupported:
+			opts.Tools.LeftOut = append(opts.Tools.LeftOut, LeftOut{ID: m.ItemID, Kind: "mcp", Name: m.Tool, Reason: LeftOutUnsupported})
+		default:
+			m.Server = m.ServerFor(opts.ActorToken)
+			opts.Tools.MCP = append(opts.Tools.MCP, m)
+		}
+	}
+}
+
+// addItemSkills keeps a global skill only when it is an item of the run or
+// the job or its agent names it. A skill of the tool set wins over it.
+func (o *LaunchOpts) addItemSkills(items RunItems) {
+	named := slices.Clone(o.JobSkills)
+	if o.Kit != nil {
+		named = append(named, o.Kit.Skills...)
+	}
+	dirs := map[string]string{}
+	for _, sk := range items.Skills {
+		dirs[sk.Name] = sk.Dir
+	}
+	inSet := map[string]bool{}
+	for _, sk := range o.Tools.Skills {
+		inSet[sk.Name] = true
+	}
+	known := maps.Clone(inSet)
+	for i := range o.Skills {
+		r := &o.Skills[i]
+		if !r.Used {
+			continue
+		}
+		known[r.Name] = true
+		if r.Scope != skills.ScopeGlobal {
+			continue
+		}
+		dir, on := dirs[r.Name]
+		if on && r.Provenance == skills.ProvenanceInherited {
+			r.Path = dir
+		}
+		r.Used = slices.Contains(named, r.Name) || on && !inSet[r.Name]
+	}
+	add := slices.Clone(items.Skills)
+	for _, sk := range items.OffSkills {
+		if slices.Contains(named, sk.Name) {
+			add = append(add, sk)
+		}
+	}
+	for _, sk := range add {
+		if !known[sk.Name] {
+			o.Tools.Skills = append(o.Tools.Skills, sk)
+		}
+	}
 }
 
 // runAgentDir gives the agent folder of a run. *workspaces.Service
@@ -312,7 +446,7 @@ func notFoundCommand(output string) (string, bool) {
 // recordTools keeps the tools of one launch on the run. A launch with no
 // resolver has no view.
 func (s *Service) recordTools(ctx context.Context, runID string, v ToolView) {
-	if v.Floor == "" && v.BinDir == "" && len(v.MCP) == 0 && len(v.Needs) == 0 {
+	if v.Floor == "" && v.BinDir == "" && len(v.MCP) == 0 && len(v.Needs) == 0 && len(v.LeftOut) == 0 {
 		return
 	}
 	var mcp []string
@@ -321,7 +455,7 @@ func (s *Service) recordTools(ctx context.Context, runID string, v ToolView) {
 			mcp = append(mcp, m.Server.Name)
 		}
 	}
-	s.AddEvent(ctx, runID, "tools", "runner", RunTools{Needs: slices.Clone(v.Needs), Mismatches: v.Mismatches, MCP: mcp})
+	s.AddEvent(ctx, runID, "tools", "runner", RunTools{Needs: slices.Clone(v.Needs), Mismatches: v.Mismatches, MCP: mcp, LeftOut: v.LeftOut})
 }
 
 // fillTools reads the tools of the last launch of a run.
@@ -336,6 +470,9 @@ func (s *Service) fillTools(ctx context.Context, r *Run) {
 	if json.Unmarshal([]byte(raw), &d) == nil {
 		if d.Needs == nil {
 			d.Needs = []string{}
+		}
+		if d.LeftOut == nil {
+			d.LeftOut = []LeftOut{}
 		}
 		r.Tools = &d
 	}

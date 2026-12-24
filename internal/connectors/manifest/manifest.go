@@ -494,7 +494,7 @@ var (
 	ruleRE     = regexp.MustCompile(`^(query_echo:[A-Za-z0-9_.]{1,64}|json_echo:[A-Za-z0-9_]{1,64}|header_echo:[a-z0-9-]{1,64}|ok:(GET|HEAD))$`)
 )
 
-// Reserved names belong to a native channel or to the harness bridge.
+// Reserved names belong to a native channel or to Trebi.
 func Reserved(name string) bool {
 	switch name {
 	case "email", "webhook", "trebi":

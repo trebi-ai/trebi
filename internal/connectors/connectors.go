@@ -294,12 +294,12 @@ func New(st *store.Store, ws *workspaces.Service, sk *skills.Service) *Service {
 	}
 }
 
-// MCPFinder reads the MCP entries of the installed harness configs.
+// MCPFinder reads the MCP servers in the config files of the harnesses.
 type MCPFinder interface {
-	FoundMCP(ctx context.Context) ([]harness.MCPServer, error)
+	MachineServers(ctx context.Context) []harness.MCPServer
 }
 
-// WithMCPFinder wires the toolbed reader of the harness MCP files.
+// WithMCPFinder wires the reader of the harness MCP files.
 func (s *Service) WithMCPFinder(f MCPFinder) *Service {
 	s.mcpFinder = f
 	return s
@@ -887,12 +887,7 @@ func (s *Service) foundMCP(ctx context.Context) []harness.MCPServer {
 	if s.mcpFinder == nil {
 		return nil
 	}
-	list, err := s.mcpFinder.FoundMCP(ctx)
-	if err != nil {
-		s.log.Warn("find mcp", "error", err)
-		return nil
-	}
-	return list
+	return s.mcpFinder.MachineServers(ctx)
 }
 
 // row builds the List row of one managed connection with no pass over the
@@ -908,7 +903,7 @@ func (s *Service) row(c Connection, workspaceID string) map[string]any {
 	delete(row, "mcp_fingerprint")
 	if fp != "" {
 		for _, srv := range s.foundMCP(context.Background()) {
-			if srv.Fingerprint == fp {
+			if srv.FingerprintID == fp {
 				mergeInherited(row, srv)
 			}
 		}
@@ -1567,7 +1562,7 @@ func (s *Service) fillActions(row map[string]any, r Resolved, env map[string]str
 		if srv.URL != "" {
 			transport = "http"
 		}
-		row["mcp_fingerprint"] = harness.MCPFingerprint(transport, srv.Command, srv.Args, srv.URL)
+		row["mcp_fingerprint"] = harness.MCPFingerprintID(harness.MCPFingerprint(transport, srv.Command, srv.Args, srv.URL))
 	}
 }
 
@@ -1662,13 +1657,13 @@ func (s *Service) unionInherited(out []map[string]any, fpIndex map[string]int) [
 		usedNames[srv.Name]++
 	}
 	for _, srv := range discovered {
-		if i, ok := fpIndex[srv.Fingerprint]; ok && srv.Fingerprint != "" {
+		if i, ok := fpIndex[srv.FingerprintID]; ok {
 			mergeInherited(out[i], srv)
 			continue
 		}
 		id := "inherited:" + srv.Name
 		if usedNames[srv.Name] > 1 {
-			id = "inherited:" + srv.Name + "-" + harness.MCPFingerprintID(srv.Fingerprint)
+			id = "inherited:" + srv.Name + "-" + srv.FingerprintID
 		}
 		row := map[string]any{
 			"id": id, "type": "", "slug": srv.Name, "title": srv.Name, "provenance": "inherited", "managed": false,
@@ -1679,7 +1674,7 @@ func (s *Service) unionInherited(out []map[string]any, fpIndex map[string]int) [
 				"env": map[string]string{}, "headers": map[string]string{},
 			}, "cli": nil},
 			"transport": srv.Transport, "harnesses": srv.Harnesses,
-			"injected": srv.Injected, "origins": srv.Origins,
+			"origins": srv.Origins,
 		}
 		out = append(out, row)
 	}
@@ -1691,13 +1686,12 @@ func (s *Service) unionInherited(out []map[string]any, fpIndex map[string]int) [
 func mergeInherited(row map[string]any, srv harness.MCPServer) {
 	row["origins"] = srv.Origins
 	row["harnesses"] = srv.Harnesses
-	row["injected"] = srv.Injected
 	row["transport"] = srv.Transport
 }
 
 func inheritedOriginPath(row map[string]any) string {
 	switch origins := row["origins"].(type) {
-	case []harness.MCPOrigin:
+	case []harness.Origin:
 		if len(origins) > 0 {
 			return origins[0].Path
 		}

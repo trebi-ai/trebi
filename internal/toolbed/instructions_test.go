@@ -4,180 +4,17 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
 	atb "github.com/trebi-ai/agent-toolbed"
-	tbh "github.com/trebi-ai/agent-toolbed/harness"
 
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/storetest"
 )
 
-// instructionHome is a user home with Claude and Codex, and a toolbed home
-// with the config, a copy of the instructions, and the two harness files.
-type instructionHome struct {
-	user, atb     string
-	claude, codex string
-	one, config   string
-}
-
-func TestServiceInstructions(t *testing.T) {
-	h := newInstructionHome(t, "version: 1\ninstructions: own\ntools:\n")
-	svc, st := instructionService(t, h.atb)
-	ctx := t.Context()
-	link := func(p string) bool {
-		t.Helper()
-		got, err := os.Readlink(p)
-		return err == nil && got == h.one
-	}
-	plain := func(p, text string) bool {
-		t.Helper()
-		fi, err := os.Lstat(p)
-		return err == nil && fi.Mode()&os.ModeSymlink == 0 && readFile(t, p) == text
-	}
-
-	status, err := svc.Instructions(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if status.Source != atb.SkillSource(atb.SkillOwn) || status.Copy != h.one || status.Hash == "" {
-		t.Fatalf("status = %+v", status)
-	}
-	var ids []tbh.ID
-	for _, f := range status.Files {
-		ids = append(ids, f.Harness)
-		if !f.Installed || !f.Target {
-			t.Errorf("file = %+v", f)
-		}
-	}
-	if !slices.Equal(ids, []tbh.ID{tbh.Claude, tbh.Codex}) {
-		t.Fatalf("files = %+v", status.Files)
-	}
-
-	// Each file has other text than the one copy.
-	diffs, err := svc.InstructionDiff(ctx, "")
-	if err != nil || len(diffs) != 2 {
-		t.Fatalf("diffs = %+v, %v", diffs, err)
-	}
-	if diffs, err = svc.InstructionDiff(ctx, "codex"); err != nil || len(diffs) != 1 ||
-		diffs[0].Harness != tbh.Codex || string(diffs[0].Before) != "# Rules\n" || string(diffs[0].After) != "# Codex\n" {
-		t.Fatalf("diff of codex = %+v, %v", diffs, err)
-	}
-
-	// With no confirm, an import gives the plan and writes nothing.
-	var confirm *ConfirmRequiredError
-	_, err = svc.ImportInstructions(ctx, InstructionImportOpts{Harness: "claude"})
-	if !errors.As(err, &confirm) || !errors.Is(err, ErrConfirmRequired) {
-		t.Fatalf("import with no confirm: %v", err)
-	}
-	plan, ok := confirm.Plan.(atb.InstructionImportReport)
-	if !ok || plan.From != h.claude || !strings.Contains(confirm.Error(), "confirm: true") {
-		t.Fatalf("plan = %+v, err = %v", confirm.Plan, err)
-	}
-	if plan, err = svc.ImportInstructions(ctx, InstructionImportOpts{Harness: "claude", DryRun: true}); err != nil {
-		t.Fatal(err)
-	}
-	if actionText(plan.Sync) != "claude replace, codex leave" || readFile(t, h.one) != "# Rules\n" || link(h.claude) {
-		t.Fatalf("a dry run wrote a file: plan %+v", plan)
-	}
-
-	// With confirm, the import writes the copy and the link. A file with
-	// other text stays.
-	rep, err := svc.ImportInstructions(ctx, InstructionImportOpts{Harness: "claude", Confirm: true})
-	if err != nil || rep.Harness != tbh.Claude || readFile(t, h.one) != "# Claude\n" || !link(h.claude) || !plain(h.codex, "# Codex\n") {
-		t.Fatalf("import = %+v, %v", rep, err)
-	}
-	if diffs, err = svc.InstructionDiff(ctx, ""); err != nil || len(diffs) != 1 || diffs[0].Harness != tbh.Codex {
-		t.Fatalf("diffs after the import = %+v, %v", diffs, err)
-	}
-	if evs, err := st.ListBus(ctx, 0, []string{"tool.updated"}, 10); err != nil || len(evs) != 1 {
-		t.Fatalf("tool.updated after the import: %+v %v", evs, err)
-	}
-
-	// A set names the harnesses. Its dry run writes nothing.
-	rep, err = svc.SetInstructions(ctx, InstructionSetOpts{From: "own", Harnesses: []string{"claude", "codex"}, DryRun: true})
-	if err != nil || rep.Config == nil || !rep.Config.Changed || readFile(t, h.config) != "version: 1\ninstructions: own\ntools:\n" {
-		t.Fatalf("a dry run of a set wrote a file: %+v %v", rep, err)
-	}
-	rep, err = svc.SetInstructions(ctx, InstructionSetOpts{From: "own", Harnesses: []string{"claude", "codex"}})
-	if err != nil || readFile(t, h.config) != "version: 1\ninstructions: {from: own, harnesses: [claude, codex]}\ntools:\n" {
-		t.Fatalf("set = %+v, %v", rep, err)
-	}
-
-	// Off removes the entry, and each link becomes a plain file.
-	rep, err = svc.SetInstructions(ctx, InstructionSetOpts{Off: true})
-	if err != nil || actionText(rep.Sync) != "claude release" ||
-		readFile(t, h.config) != "version: 1\ntools:\n" || !plain(h.claude, "# Claude\n") {
-		t.Fatalf("off = %+v, %v", rep, err)
-	}
-	if evs, err := st.ListBus(ctx, 0, []string{"tool.updated"}, 10); err != nil || len(evs) != 3 {
-		t.Fatalf("tool.updated after each write: %+v %v", evs, err)
-	}
-
-	// A missing copy is not found.
-	if err := os.Remove(h.one); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = svc.InstructionDiff(ctx, ""); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("diff with no copy: %v, want ErrNotFound", err)
-	}
-}
-
-func TestServiceInstructionsInvalid(t *testing.T) {
-	h := newInstructionHome(t, "version: 1\ninstructions: own\ntools:\n")
-	svc, _ := instructionService(t, h.atb)
-	ctx := t.Context()
-	before := readFile(t, h.config)
-	for name, call := range map[string]func() error{
-		"set with no source": func() error {
-			_, err := svc.SetInstructions(ctx, InstructionSetOpts{})
-			return err
-		},
-		"off with a source": func() error {
-			_, err := svc.SetInstructions(ctx, InstructionSetOpts{Off: true, From: "own"})
-			return err
-		},
-		"off with a harness": func() error {
-			_, err := svc.SetInstructions(ctx, InstructionSetOpts{Off: true, Harnesses: []string{"claude"}})
-			return err
-		},
-		"set with an unknown harness": func() error {
-			_, err := svc.SetInstructions(ctx, InstructionSetOpts{From: "own", Harnesses: []string{"nope"}})
-			return err
-		},
-		"set with a bad source": func() error {
-			_, err := svc.SetInstructions(ctx, InstructionSetOpts{From: "rel"})
-			return err
-		},
-		"import with no harness": func() error {
-			_, err := svc.ImportInstructions(ctx, InstructionImportOpts{})
-			return err
-		},
-		"import of an unknown harness": func() error {
-			_, err := svc.ImportInstructions(ctx, InstructionImportOpts{Harness: "nope", Confirm: true})
-			return err
-		},
-		"diff of an unknown harness": func() error {
-			_, err := svc.InstructionDiff(ctx, "nope")
-			return err
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			if err := call(); !errors.Is(err, ErrInvalid) {
-				t.Fatalf("err = %v, want ErrInvalid", err)
-			}
-			if readFile(t, h.config) != before {
-				t.Fatal("a refused call changed the config")
-			}
-		})
-	}
-}
-
 func TestServiceInstructionScan(t *testing.T) {
-	h := newInstructionHome(t, "version: 1\ntools:\n")
-	svc, st := instructionService(t, h.atb)
+	svc, st := instructionService(t)
 	ctx := t.Context()
 	root := t.TempDir()
 	claude := filepath.Join(root, "CLAUDE.md")
@@ -248,41 +85,16 @@ func TestPlanAsker(t *testing.T) {
 	}
 }
 
-// newInstructionHome makes a user home with the folders of Claude and Codex,
-// and a toolbed home with the config and a copy of the instructions.
-func newInstructionHome(t *testing.T, config string) instructionHome {
+// instructionService gives the service on the library bed of an empty home.
+func instructionService(t *testing.T) (*Service, *store.Store) {
 	t.Helper()
 	dir := t.TempDir()
-	h := instructionHome{
-		user: filepath.Join(dir, "user"), atb: filepath.Join(dir, "atb"),
-		claude: filepath.Join(dir, "user", ".claude", "CLAUDE.md"), codex: filepath.Join(dir, "user", ".codex", "AGENTS.md"),
-		one: filepath.Join(dir, "atb", "instructions", "AGENTS.md"), config: filepath.Join(dir, "atb", "toolbed.yaml"),
-	}
-	t.Setenv("HOME", h.user)
+	t.Setenv("HOME", filepath.Join(dir, "user"))
 	t.Setenv("TREBI_HOME", filepath.Join(dir, "trebi"))
-	writeFile(t, h.claude, "# Claude\n")
-	writeFile(t, h.codex, "# Codex\n")
-	writeFile(t, h.config, config)
-	writeFile(t, h.one, "# Rules\n")
-	return h
-}
-
-// instructionService gives the service on the library bed of a toolbed home.
-func instructionService(t *testing.T, atbHome string) (*Service, *store.Store) {
-	t.Helper()
-	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "trebi.db"))
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	return New(st, Options{Home: atbHome, Path: os.Getenv("PATH")}), st
-}
-
-// actionText lists the harness and the action of each change.
-func actionText(changes []tbh.InstructionChange) string {
-	parts := make([]string, len(changes))
-	for i, ch := range changes {
-		parts[i] = string(ch.Harness) + " " + string(ch.Action)
-	}
-	return strings.Join(parts, ", ")
+	return New(st, Options{Home: filepath.Join(dir, "atb"), Path: os.Getenv("PATH")}), st
 }

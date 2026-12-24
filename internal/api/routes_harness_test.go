@@ -221,6 +221,54 @@ func TestHarnessPatchSettings(t *testing.T) {
 	}
 }
 
+func TestHarnessPreferences(t *testing.T) {
+	_, base := startTestServer(t)
+	url := base + "/v1/harnesses/"
+	if code, body, _ := doJSON(t, "POST", base+"/v1/harnesses", map[string]any{"name": "claude-work", "base": "claude"}); code != http.StatusCreated {
+		t.Fatalf("create %d %v", code, body)
+	}
+	check := func(name string, want map[string]any) {
+		t.Helper()
+		if got := harnessRows(t, base)[name]["preferences"]; !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s: %v, want %v", name, got, want)
+		}
+	}
+	check("claude", map[string]any{"prefs": "on", "local": "on", "plugins": "on", "hooks": "off", "commands": "on", "status_line": "off"})
+	check("claude-work", map[string]any{"prefs": "same", "local": "same", "plugins": "same", "hooks": "same", "commands": "same", "status_line": "same"})
+	check("opencode", map[string]any{"prefs": "off", "local": nil, "plugins": "on", "hooks": nil, "commands": nil, "status_line": nil})
+	check("omp", map[string]any{"prefs": "always", "local": "always", "plugins": "always", "hooks": "always", "commands": "always", "status_line": "always"})
+
+	for _, tc := range []struct {
+		name, pref, value string
+		code              int
+	}{
+		{"claude", "hooks", "on", 200},
+		{"claude-work", "hooks", "off", 200},
+		{"claude-work", "plugins", "off", 200},
+		{"claude-work", "plugins", "same", 200},
+		{"claude", "hooks", "same", 400},
+		{"claude", "hooks", "maybe", 400},
+		{"claude", "colors", "on", 400},
+		{"cursor", "hooks", "on", 400},
+		{"omp", "hooks", "off", 400},
+	} {
+		code, body, _ := doJSON(t, "PATCH", url+tc.name, map[string]any{"preferences": map[string]any{tc.pref: tc.value}})
+		if code != tc.code {
+			t.Fatalf("%+v: %d %v", tc, code, body)
+		}
+		if code == 400 && (errCode(body) != "validation" || errDetails(body)["field"] != "preferences."+tc.pref) {
+			t.Fatalf("%+v: %v", tc, body)
+		}
+	}
+	check("claude", map[string]any{"prefs": "on", "local": "on", "plugins": "on", "hooks": "on", "commands": "on", "status_line": "off"})
+	check("claude-work", map[string]any{"prefs": "same", "local": "same", "plugins": "same", "hooks": "off", "commands": "same", "status_line": "same"})
+	st := mustOpenStore(t, home.DBPath())
+	defer func() { _ = st.Close() }()
+	if busCount(t, st, "harness.updated") == 0 {
+		t.Fatal("no harness.updated")
+	}
+}
+
 func TestDeleteVariantRelinksBackup(t *testing.T) {
 	_, base := startTestServer(t)
 	for _, n := range []string{"claude", "codex"} {
@@ -254,7 +302,7 @@ func TestHarnessFilesRoutes(t *testing.T) {
 	files := base + "/v1/harnesses/claude/files"
 	code, body, _ := doJSON(t, "GET", files, nil)
 	list, _ := body["files"].([]any)
-	if code != 200 || len(list) != 4 {
+	if code != 200 || len(list) != 2 {
 		t.Fatalf("list: %d %v", code, body)
 	}
 	if code, body, _ = doJSON(t, "PUT", files+"/settings_prefs", map[string]any{"content": "{}"}); code != 409 {

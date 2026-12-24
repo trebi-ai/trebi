@@ -43,10 +43,6 @@ func configureHarnesses(o *agentvisor.Options, exe string) {
 		}
 		cancel()
 	}
-	cfg, err := config.Load()
-	if err != nil {
-		cfg = nil
-	}
 	if o.Harness.Enabled == nil {
 		o.Harness.Enabled = func(name string) bool {
 			c, err := config.Load()
@@ -62,7 +58,7 @@ func configureHarnesses(o *agentvisor.Options, exe string) {
 			return c.VariantBases()
 		}
 	}
-	o.Harness.Policy = harnessPolicy(cfg, exe)
+	o.Harness.Policy = harnessPolicy(exe)
 	if o.Harness.Path == "" {
 		userHome, _ := os.UserHomeDir()
 		o.Harness.Path = platform.UserPath(userHome, os.Getenv("PATH"))
@@ -144,63 +140,82 @@ func harnessFacts(f agentvisor.HarnessFacts) agentvisor.HarnessFacts {
 	return f
 }
 
-// harnessPolicy is the trebi MCP server, no user hooks, the share defaults
-// of config.yaml, the grok keys, and the policy of each harness name.
-func harnessPolicy(cfg *config.Config, exe string) agentvisor.HarnessPolicy {
+// runItemFiles are the home files of the skills, the servers, and the
+// instructions of the user. A run gets those as run items.
+var runItemFiles = []string{"skills", "user_memory", "mcp", "mcp_servers"} //nolint:gochecknoglobals // fixed list, never mutated
+
+// runItemCompat are the parts of Claude Code that Grok reads and that a run
+// gets as run items.
+var runItemCompat = []string{"skills", "rules", "mcps"} //nolint:gochecknoglobals // fixed list, never mutated
+
+// harnessPolicy is the trebi MCP server, the fixed grok keys, and the policy
+// of each harness name.
+func harnessPolicy(exe string) agentvisor.HarnessPolicy {
+	grok := []agentwire.HomeKey{
+		{File: "config.toml", Key: "telemetry.trace_upload", Value: false},
+		{File: "config.toml", Key: "harness.disable_codebase_upload", Value: true},
+	}
+	for _, k := range runItemCompat {
+		grok = append(grok, agentwire.HomeKey{File: "config.toml", Key: "compat.claude." + k, Value: false})
+	}
 	p := agentvisor.HarnessPolicy{
-		NoUserHooks: true,
-		Share:       map[string]map[string]bool{},
-		Keys:        map[string][]agentwire.HomeKey{},
+		NoUserHooks: true, // harnessNamePolicy lets them in
+		Keys:        map[string][]agentwire.HomeKey{string(agentwire.Grok): grok},
 		Name:        harnessNamePolicy,
 		Files:       harnessFiles,
 	}
 	if exe != "" {
 		p.MCPServers = []agentwire.MCPServer{{Name: "trebi", Command: exe, Args: []string{"mcp", "serve"}}}
 	}
-	for tool, keys := range config.KnownBridgeResources() {
-		for _, key := range keys {
-			if p.Share[tool] == nil {
-				p.Share[tool] = map[string]bool{}
-			}
-			p.Share[tool][key] = config.ResolveResourceInherit(tool, key, cfg) && !config.ResourceOwn(tool, key, cfg)
-		}
-	}
-	grok := string(agentwire.Grok)
-	for _, k := range config.CompatKeys(grok) {
-		p.Keys[grok] = append(p.Keys[grok], agentwire.HomeKey{File: "config.toml", Key: "compat.claude." + k, Value: cfg.ClaudeCompat(grok, k)})
-	}
-	p.Keys[grok] = append(p.Keys[grok],
-		agentwire.HomeKey{File: "config.toml", Key: "telemetry.trace_upload", Value: false},
-		agentwire.HomeKey{File: "config.toml", Key: "harness.disable_codebase_upload", Value: true},
-	)
 	return p
 }
 
 // harnessNamePolicy gives the home policy of one harness name. It reads the
-// config at each call, so that a variant made after the start gets its
-// policy. A failed load gives an empty policy.
+// config at each call, so that a change needs no restart. With no config, a
+// run shares nothing that the defaults do not share.
 func harnessNamePolicy(name string) agentvisor.HarnessNamePolicy {
 	cfg, err := config.Load()
 	if err != nil {
-		return agentvisor.HarnessNamePolicy{}
+		cfg = nil
 	}
 	base := cfg.HarnessBase(name)
-	if base == name {
-		return agentvisor.HarnessNamePolicy{}
+	p := agentvisor.HarnessNamePolicy{Share: map[string]bool{}, UserHooks: cfg.ResourceMode(name, "hooks") == "inherit"}
+	for _, key := range config.KnownBridgeResources()[base] {
+		p.Share[key] = cfg.ResourceMode(name, key) == "inherit"
 	}
+	for _, key := range runItemFiles {
+		p.Share[key] = false
+	}
+	if on, ok := p.Share["config"]; ok {
+		p.Share["config_jsonc"] = on
+	}
+	if base == string(agentwire.Grok) {
+		for _, k := range config.CompatKeys(base) {
+			p.Keys = append(p.Keys, agentwire.HomeKey{File: "config.toml", Key: "compat.claude." + k, Value: cfg.ClaudeCompat(name, k)})
+		}
+	}
+	if base != name {
+		variantPolicy(&p, cfg, name, base)
+	}
+	return p
+}
+
+// variantPolicy adds the service of a variant to p.
+func variantPolicy(p *agentvisor.HarnessNamePolicy, cfg *config.Config, name, base string) {
 	s := harness.VariantService(cfg, name)
 	switch base {
 	case "codex":
 		if s == nil {
 			// The keys of a service that went away must leave the file.
-			return agentvisor.HarnessNamePolicy{Drop: map[string][]string{"config.toml": {"model_provider", "model_catalog_json"}}}
+			p.Drop = map[string][]string{"config.toml": {"model_provider", "model_catalog_json"}}
+			return
 		}
 		// A dot in the id makes a nested table. A quoted segment keeps the id whole.
 		table := "model_providers." + s.ID + "."
 		if strings.Contains(s.ID, ".") {
 			table = `model_providers."` + s.ID + `".`
 		}
-		return agentvisor.HarnessNamePolicy{Keys: []agentwire.HomeKey{
+		p.Keys = []agentwire.HomeKey{
 			{File: "config.toml", Key: "model_provider", Value: s.ID},
 			{File: "config.toml", Key: "model", Value: s.Model},
 			// The copy of the user config must not name a model of OpenAI.
@@ -210,13 +225,12 @@ func harnessNamePolicy(name string) agentvisor.HarnessNamePolicy {
 			{File: "config.toml", Key: table + "base_url", Value: s.Address},
 			{File: "config.toml", Key: table + "wire_api", Value: cmp.Or(s.Speaks, config.ServiceSpeaks(base)[0])},
 			{File: "config.toml", Key: table + "env_key", Value: harness.ServiceKeyEnv(base)},
-		}}
+		}
 	case "pi", "omp":
 		if s != nil {
-			return agentvisor.HarnessNamePolicy{Share: map[string]bool{"models": false}}
+			p.Share["models"] = false
 		}
 	}
-	return agentvisor.HarnessNamePolicy{}
 }
 
 // harnessFiles gives the product files of the home of a service variant. The

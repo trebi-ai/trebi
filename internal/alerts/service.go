@@ -132,6 +132,10 @@ const (
 	KindToolNeeded Kind = "tool_needed"
 	// KindToolChanged is a tool on this machine that differs from the lock.
 	KindToolChanged Kind = "tool_changed"
+	// KindMCPLogin is an MCP server of this machine that runs do not get before a login.
+	KindMCPLogin Kind = "mcp_login"
+	// KindToolsReview asks once which items of this machine runs get.
+	KindToolsReview Kind = "tools_review"
 	// KindQuestion is a question that a job or an agent asked a person in a
 	// chat. An answer, a close, or an expiry closes it.
 	KindQuestion Kind = "question"
@@ -399,8 +403,6 @@ type Options struct {
 	DoneRetention time.Duration
 	// Actions checks connector actions in the doctor. Nil skips the check.
 	Actions ActionsChecker
-	// MCPFinder reads the MCP servers of the installed harness configs.
-	MCPFinder MCPFinder
 	// Push sends approval and request alerts to the paired phones through
 	// the cloud. Nil sends no push.
 	Push Pusher
@@ -510,6 +512,8 @@ type Service struct {
 	log  *slog.Logger
 	opts Options
 
+	mcpFinder MCPFinder
+
 	mu         sync.Mutex
 	lastRaised map[string]time.Time
 	digest     map[string]int
@@ -544,7 +548,7 @@ func (s *Service) SetFailureRouter(r FailureRouter) { s.failureRouter = r }
 
 // WithMCPFinder wires the reader of the harness MCP files.
 func (s *Service) WithMCPFinder(f MCPFinder) *Service {
-	s.opts.MCPFinder = f
+	s.mcpFinder = f
 	return s
 }
 
@@ -1233,6 +1237,12 @@ func kindSpecs() map[Kind]KindSpec { //nolint:funlen // static §7 table
 		KindToolChanged: {
 			Kind: KindToolChanged, Severity: SeverityAttention, InboxKind: InboxHealth, DismissCooldown: true,
 		},
+		KindMCPLogin: {
+			Kind: KindMCPLogin, Severity: SeverityAttention, InboxKind: InboxHealth,
+		},
+		KindToolsReview: {
+			Kind: KindToolsReview, Severity: SeverityAttention, InboxKind: InboxHealth,
+		},
 	}
 }
 
@@ -1452,6 +1462,10 @@ func (o RaiseOpts) defaultTitle() string { //nolint:gocyclo,cyclop,funlen // one
 		return "This job needs " + cmp.Or(toolOfAsk(o.Subject), "a tool")
 	case KindToolChanged:
 		return cmp.Or(toolOfChange(o.Subject).tool, "A tool") + " changed on this machine"
+	case KindMCPLogin:
+		return "Log in to " + cmp.Or(strings.TrimPrefix(o.Subject, "mcp-login/"), "an MCP server") + " for runs"
+	case KindToolsReview:
+		return "Choose what runs use from this machine"
 	case KindQuestion:
 		return who + " asks a question"
 	case KindPhonePair:

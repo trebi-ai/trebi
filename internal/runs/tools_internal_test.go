@@ -113,3 +113,22 @@ func toolsSvc(t *testing.T) (*Service, *Run) {
 	}
 	return svc, run
 }
+
+type fixedItems RunItems
+
+func (f fixedItems) ForRun(context.Context, string) (RunItems, error) { return RunItems(f), nil }
+
+// A pane of Grok takes no server, so the run leaves it out and still starts.
+func TestPaneItemsUnsupported(t *testing.T) {
+	svc := New(nil, nil, nil).WithItems(fixedItems{MCP: []ToolMCP{{Tool: "my docs", ItemID: "mcp_1", Server: agentwire.MCPServer{Name: "my_docs", URL: "http://docs/mcp"}}}})
+	for harness, left := range map[string]int{"grok": 1, "claude": 0} {
+		opts := LaunchOpts{CreateOpts: CreateOpts{Harness: harness, Runtime: "tui"}}
+		svc.resolveItems(t.Context(), &opts)
+		if len(opts.Tools.LeftOut) != left || len(opts.Tools.MCP) != 1-left {
+			t.Errorf("%s: %+v", harness, opts.Tools)
+		}
+		if want := (LeftOut{ID: "mcp_1", Kind: "mcp", Name: "my docs", Reason: LeftOutUnsupported}); left == 1 && opts.Tools.LeftOut[0] != want {
+			t.Errorf("%s: left out = %+v, want %+v", harness, opts.Tools.LeftOut[0], want)
+		}
+	}
+}

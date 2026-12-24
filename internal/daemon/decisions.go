@@ -24,37 +24,28 @@ import (
 	"github.com/trebi-ai/trebi/internal/workspaces"
 )
 
-// liveCfg is the config of now, or an empty one when it does not load.
-func liveCfg() *config.Config {
-	cfg, err := config.Load()
-	if err != nil || cfg == nil {
-		return &config.Config{}
-	}
-	return cfg
-}
-
 // buildDecisions wires the decisions service with its policies and
 // deciders, and gives the reply check to email.
 func (c *ControlPlane) buildDecisions(blobs *artifacts.Blobs) {
-	c.Decisions = decisions.NewService(c.Store, blobs, func() config.DecisionsConfig { return liveCfg().Decisions })
+	c.Decisions = decisions.NewService(c.Store, blobs, func() config.DecisionsConfig { return config.Live().Decisions })
 	c.Decisions.Register(policies.EmailReply())
 	c.Decisions.Register(policies.Route())
-	c.Decisions.AddDecider("harness", harnessDecider{cfg: liveCfg})
+	c.Decisions.AddDecider("harness", harnessDecider{cfg: config.Live})
 	c.Drafts = drafts.New(drafts.Deps{
-		Store: c.Store, Ask: harnessDecider{cfg: liveCfg}, Workspaces: c.Workspaces, Files: c.Files,
+		Store: c.Store, Ask: harnessDecider{cfg: config.Live}, Workspaces: c.Workspaces, Files: c.Files,
 		Conversations: c.Conversations, Connectors: c.Connectors, Skills: c.Skills,
 	})
 	c.Decisions.AddDecider("native", decisions.NewNative(decisions.NativeDeps{
 		Config: assistant.LiveNativeConfig,
 		Model: func() string {
-			return cmp.Or(liveCfg().Decisions.Model, assistant.LiveNativeConfig().Model)
+			return cmp.Or(config.Live().Decisions.Model, assistant.LiveNativeConfig().Model)
 		},
 		NewModel: assistant.NewNativeModel,
 		Guard: func(ctx context.Context) error {
 			return assistant.NativeDailyCapGuard(ctx, c.asstStore, assistant.LiveNativeConfig().Limits.DailyTokens)
 		},
 	}))
-	c.ArtifactModel = artifactModel{ws: c.Workspaces, cfg: liveCfg}
+	c.ArtifactModel = artifactModel{ws: c.Workspaces, cfg: config.Live}
 	c.Email.WithReplyChecker(c)
 	c.Connectors.WithRouteDecider(c.Decisions).OnRouteWait(c.raiseRouteWait)
 }

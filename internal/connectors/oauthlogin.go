@@ -876,3 +876,14 @@ func loopback(host string) bool {
 	ip := net.ParseIP(host)
 	return host == "localhost" || (ip != nil && ip.IsLoopback())
 }
+
+// TypeTitle gives the title of a connector type from one of its
+// connections, else the type.
+func (s *Service) TypeTitle(typ string) string {
+	for _, c := range s.snapshot() {
+		if r, err := s.Resolve(c.ID, ""); err == nil && r.Type == typ && r.Manifest.Title != "" {
+			return r.Manifest.Title
+		}
+	}
+	return typ
+}

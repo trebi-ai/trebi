@@ -517,17 +517,19 @@ func (s *Service) launchCLI(ctx context.Context, opts LaunchOpts) (*Run, error) 
 	}
 	env := mergeCLIEnv(opts.Harness, actionEnv(opts.Actions, opts.Tools), opts.SecretEnv, plan.Env, run.ID, opts.ActorToken, tool.Name())
 	req := agentwire.StartRequest{
-		Harness:     agentwire.Harness(tool.Name()),
-		Binary:      harnessProgram(bin, env["PATH"], os.Getenv("PATH")),
-		WorkingDir:  opts.WorkingDir,
-		Env:         env,
-		MCPServers:  mcpServers(opts.Actions, opts.Tools, s.runTrebiMCP(ctx, tool.Name(), "cli", opts.ActorToken)...),
-		Skills:      requestSkills(opts),
-		SessionID:   opts.SessionID,
-		Model:       opts.Model,
-		Effort:      opts.Effort,
-		Permissions: policy,
-		ExtraArgs:   extra,
+		Harness:      agentwire.Harness(tool.Name()),
+		Binary:       harnessProgram(bin, env["PATH"], os.Getenv("PATH")),
+		WorkingDir:   opts.WorkingDir,
+		Env:          env,
+		MCPServers:   mcpServers(opts.Actions, opts.Tools, s.runTrebiMCP(ctx, tool.Name(), "cli", opts.ActorToken)...),
+		Skills:       requestSkills(opts),
+		OwnSetup:     true,
+		Instructions: opts.Tools.Instructions,
+		SessionID:    opts.SessionID,
+		Model:        opts.Model,
+		Effort:       opts.Effort,
+		Permissions:  policy,
+		ExtraArgs:    extra,
 	}
 	if tool.Name() == agentcli.Codex {
 		// The wire default is workspace-write, which blocks the network and the

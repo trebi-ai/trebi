@@ -14,9 +14,7 @@ import (
 	"time"
 
 	"github.com/BurntSushi/toml"
-	agentwire "github.com/trebi-ai/agent-wire"
 	config "github.com/trebi-ai/trebi/internal/config"
-	"github.com/trebi-ai/trebi/internal/harness"
 )
 
 // Model-list sources.
@@ -89,7 +87,7 @@ func effortDefault(cfg *config.Config, name string) string {
 	if cfg.HarnessBase(name) != Codex {
 		return ""
 	}
-	path := filepath.Join(harnessConfigDir(cfg, name), "config.toml")
+	path := filepath.Join(config.HarnessDir(name), "config.toml")
 	if v := tomlStringField(path, "", "model_reasoning_effort"); v != "" {
 		return v
 	}
@@ -214,7 +212,7 @@ func parseOpencodeConfigModel(out string) string {
 // harnessConfigDefault reads the default model from the folder that a run of
 // name reads. Read-only, and "" when no config names one.
 func harnessConfigDefault(cfg *config.Config, name string) string {
-	dir := harnessConfigDir(cfg, name)
+	dir := config.HarnessDir(name)
 	switch cfg.HarnessBase(name) {
 	case Claude:
 		return jsonStringField(filepath.Join(dir, "settings.json"), "model")
@@ -225,8 +223,7 @@ func harnessConfigDefault(cfg *config.Config, name string) string {
 	case OpenCode:
 		return jsonStringField(filepath.Join(dir, "opencode.json"), "model")
 	case OpenCode2:
-		// V2 reads the operator's own config, not the trebi harness home.
-		return opencode2ConfigDefault()
+		return opencode2ConfigDefault(dir)
 	case Cursor:
 		return cursorConfigDefault(dir)
 	case Pi:
@@ -242,18 +239,6 @@ func harnessConfigDefault(cfg *config.Config, name string) string {
 		return provider + "/" + model
 	}
 	return ""
-}
-
-// harnessConfigDir is the folder whose config a run of name reads. Codex
-// reads the user folder while its login is shared, and its harness folder
-// with a separate login. Every other harness reads its harness folder, so a
-// variant reads its own folder and not the folder of its base.
-func harnessConfigDir(cfg *config.Config, name string) string {
-	separate := cfg != nil && cfg.Tools.AuthMode(name) == harness.AuthModeSeparate
-	if separate || cfg.HarnessBase(name) != Codex {
-		return config.HarnessDir(name)
-	}
-	return agentwire.UserConfigDir(agentwire.Codex, harness.UserHome(), os.Getenv)
 }
 
 // jsonStringField reads one string field of a JSON object; "" on any failure.
@@ -678,14 +663,9 @@ func opencodeModelRef(raw json.RawMessage) string {
 }
 
 // opencode2ConfigDefault reads the model a V2 run uses when trebi passes no
-// pin. The file is the operator's own config: V2 ignores the trebi config
-// directory.
-func opencode2ConfigDefault() string {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return ""
-	}
-	data, err := os.ReadFile(filepath.Join(home, ".config", "opencode", "opencode.json"))
+// pin.
+func opencode2ConfigDefault(dir string) string {
+	data, err := os.ReadFile(filepath.Join(dir, "opencode.json"))
 	if err != nil {
 		return ""
 	}

@@ -21,6 +21,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/storetest"
+	"github.com/trebi-ai/trebi/internal/tools"
 	"github.com/trebi-ai/trebi/internal/uploads"
 	"github.com/trebi-ai/trebi/internal/visor"
 	"github.com/trebi-ai/trebi/internal/waittest"
@@ -148,6 +149,7 @@ func newEnv(t *testing.T, timing assistant.ResolverTiming) *testEnv {
 			MCPURL:    "http://127.0.0.1:1/mcp",
 			TrebiExe:  "/bin/echo",
 			SkillsDir: home.SkillsDir(),
+			Items:     itemSource{},
 			Log:       nil,
 		})
 	// Stop live sessions before the store closes and TempDir is removed.
@@ -1188,6 +1190,45 @@ func TestEvictForCapPools(t *testing.T) {
 	_, err := env.mgr.Prompt(context.Background(), env.appThread(t), promptInput("hi"))
 	if err == nil || !strings.Contains(err.Error(), "too many live sessions in this pool") {
 		t.Fatalf("full pool: %v", err)
+	}
+}
+
+type itemSource struct{}
+
+func (itemSource) ForRun(context.Context, string) (runs.RunItems, error) {
+	return runs.RunItems{
+		Instructions: "Be kind.",
+		Skills:       []runs.ToolSkill{{Name: "vnc", Dir: "/s/vnc"}},
+		MCP: []runs.ToolMCP{
+			{Tool: "docs", Server: agentwire.MCPServer{Name: "docs", URL: "http://docs/mcp"}, RunToken: true},
+			{Tool: "files", Server: agentwire.MCPServer{Name: "files", Command: "trebi"}},
+		},
+		LeftOut: []runs.LeftOut{{Kind: "mcp", Name: "linear", Reason: runs.LeftOutLogin}},
+	}, nil
+}
+
+// A conversation gets the run items after its own instructions and servers.
+func TestStartSessionItems(t *testing.T) {
+	env := newEnv(t, assistant.ResolverTiming{})
+	var got agentwire.StartRequest
+	env.rt.onStart = func(req agentwire.StartRequest) { got = req }
+	convID := env.conversation(t)
+	if _, err := env.mgr.Prompt(t.Context(), convID, promptInput("hi")); err != nil {
+		t.Fatal(err)
+	}
+	own, items := strings.Index(got.Instructions, "remember the release cadence"), strings.Index(got.Instructions, "Be kind.")
+	if own < 0 || items < own || !strings.Contains(got.Instructions, "linear is not available") {
+		t.Errorf("instructions %q", got.Instructions)
+	}
+	if !slices.Contains(got.Skills, agentwire.Skill{Name: "vnc", Dir: "/s/vnc"}) {
+		t.Errorf("skills %v", got.Skills)
+	}
+	if len(got.MCPServers) != 3 || got.MCPServers[0].Name != "trebi" || got.MCPServers[1].Headers[tools.HeaderRunToken] == "" || got.MCPServers[2].Headers != nil {
+		t.Errorf("servers %+v", got.MCPServers)
+	}
+	rec, err := assistant.NewStore(env.st).Get(t.Context(), convID)
+	if err != nil || !slices.Equal(rec.ToolMCP, []string{"docs"}) {
+		t.Errorf("servers of the record %v, %v", rec.ToolMCP, err)
 	}
 }
 

@@ -39,6 +39,8 @@ type Patch struct {
 	Service ServiceChange `json:"service,omitempty"`
 	// Compat is {"claude": {"agents": true, "hooks": false, ...}}.
 	Compat map[string]map[string]bool `json:"compat,omitempty"`
+	// Preferences are the parts of the user's own setup: {"hooks": "on"}.
+	Preferences map[string]string `json:"preferences,omitempty"`
 }
 
 // ServiceChange is the service field of a patch. The zero value is an
@@ -133,6 +135,8 @@ func checkBackup(cfg *config.Config, name, backup string) error {
 
 // Apply writes p to config.yaml, applies the auth mode and the service, and
 // publishes harness.updated. Turning a harness on runs a probe.
+//
+//nolint:gocyclo // one block for each field of the patch
 func (s *Service) Apply(ctx context.Context, name string, p Patch) error {
 	if !Known(name) {
 		return fmt.Errorf("unknown harness %q", name)
@@ -238,6 +242,17 @@ func (s *Service) Apply(ctx context.Context, name string, p Patch) error {
 		}
 		for k, v := range keys {
 			if err := set("compat.claude."+k, strconv.FormatBool(v)); err != nil {
+				return err
+			}
+		}
+	}
+	for pref, value := range p.Preferences {
+		keys, mode, err := preferenceMode(cfg, name, pref, value)
+		if err != nil {
+			return err
+		}
+		for _, k := range keys {
+			if err := set("bridge.resources."+k, mode); err != nil {
 				return err
 			}
 		}

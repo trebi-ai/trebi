@@ -99,6 +99,8 @@ var groupCatalog = []GroupSpec{ //nolint:gochecknoglobals // static table, never
 		plainKind("chain_limited", "A chain of jobs reaches its limit"),
 		plainKind("machine_down", "A machine stops answering"),
 		plainKind("template_job_removed", "A template removes a job that an agent uses"),
+		plainKind("mcp_login", "An MCP server needs a login"),
+		{Kind: "tools_review", Label: "Trebi asks what runs use from this machine", NoMessage: true},
 		{Kind: "doctor", Label: "Trebi finds a problem in its setup", NoMessage: true},
 	}},
 	{GroupUsage, "Usage and budget", "An AI plan is near its limit, or an agent spent its budget.", []KindSpec{

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -91,6 +92,16 @@ func (m *Manager) startSession(ctx context.Context, conv *conversations.Conversa
 	if err != nil {
 		return nil, err
 	}
+	var items runs.RunItems
+	if prof == nil {
+		items = m.sessionItems(ctx, harness, token)
+	}
+	proxied := []string{}
+	for _, it := range items.MCP {
+		if it.RunToken {
+			proxied = append(proxied, it.Server.Name)
+		}
+	}
 	m.store.Bind(conv.ID, redact.New(used))
 	// The agent can call the trebi API while it starts (codex opens its MCP
 	// clients on thread/start), so the token must be valid first.
@@ -98,6 +109,7 @@ func (m *Manager) startSession(ctx context.Context, conv *conversations.Conversa
 	if _, err := m.store.Update(ctx, conv.ID, func(r *Record) {
 		prevStatus = r.Status
 		r.ActorTokenHash = tokenHash
+		r.ToolMCP = proxied
 		r.Status = StatusStarting
 	}); err != nil {
 		m.store.Unbind(conv.ID)
@@ -126,13 +138,24 @@ func (m *Manager) startSession(ctx context.Context, conv *conversations.Conversa
 		Model:       eff.Model,
 		Effort:      eff.Effort,
 		Env:         env,
+		OwnSetup:    true,
 		Permissions: agentwire.PermissionPolicy{Mode: agentwire.PermissionMode(mode)},
 		FS:          s.snaps,
 	}
 	if prof == nil {
 		memory, _ := m.memory.Render(s.ctx, conv.Workspace)
 		req.Skills = m.skillsFor(m.ctx, conv.Workspace, eff.Skills)
+		for _, sk := range items.Skills {
+			if !slices.ContainsFunc(req.Skills, func(o agentwire.Skill) bool { return o.Name == sk.Name }) {
+				req.Skills = append(req.Skills, agentwire.Skill{Name: sk.Name, Dir: sk.Dir})
+			}
+		}
 		req.Instructions = compose(eff.Settings, wsInfo, memory)
+		for _, text := range []string{items.Instructions, runs.LoginHint(items.LeftOut)} {
+			if text != "" {
+				req.Instructions += "\n\n" + text
+			}
+		}
 	} else {
 		s.pool, s.poolKey = prof.Pool, prof.PoolKey
 		req.Instructions, req.MCPServers = prof.Instructions, prof.MCPServers
@@ -157,6 +180,9 @@ func (m *Manager) startSession(ctx context.Context, conv *conversations.Conversa
 		if prof == nil {
 			req.Env["TREBI_RUN_TOKEN"] = token
 			req.MCPServers = m.TrebiMCP(token, harness)
+			for _, it := range items.MCP {
+				req.MCPServers = append(req.MCPServers, it.Server)
+			}
 		}
 		if wire.BaseHarness(harness) == string(agentwire.Claude) {
 			// With the claude.ai connectors and --mcp-config, the Claude CLI
@@ -276,7 +302,7 @@ func (m *Manager) startVisor(ctx context.Context, conv *conversations.Conversati
 	}
 	spec := agentvisor.StartSpec{
 		Kind: agentvisor.KindWire, Harness: string(req.Harness), WorkingDir: req.WorkingDir, Env: req.Env,
-		Model: req.Model, Effort: req.Effort, Instructions: req.Instructions, ResumeID: req.SessionID, Raw: req.Raw,
+		Model: req.Model, Effort: req.Effort, Instructions: req.Instructions, OwnSetup: req.OwnSetup, ResumeID: req.SessionID, Raw: req.Raw,
 		Permissions: agentvisor.Permissions{Mode: req.Permissions.Mode, AllowTools: req.Permissions.AllowTools},
 		Labels:      map[string]string{LabelAssistant: "true", LabelConversation: conv.ID, LabelWorkspace: conv.Workspace},
 		// A daemon at debug level keeps every stream fragment in the frame log.

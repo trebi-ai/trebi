@@ -4,12 +4,9 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
-
-	tbh "github.com/trebi-ai/agent-toolbed/harness"
 
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/skills"
@@ -101,52 +98,14 @@ func TestSkillArchive(t *testing.T) {
 	}
 }
 
-func TestSkillArchiveGlobalLinks(t *testing.T) {
-	e := newArchiveEnv(t)
-	p := &fakeSkillsPlacer{}
-	e.svc.WithPlacer(p)
-	ref := skills.GlobalRef("deploy")
-	e.create(t, ref, "# Deploy\n")
-	if _, err := e.svc.Update(e.ctx, ref, "", "", map[string]bool{"claude": true, "codex": true}); err != nil {
-		t.Fatal(err)
-	}
-	sk, err := e.svc.Archive(e.ctx, ref, "", time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(p.placed["deploy"]) != 0 {
-		t.Fatalf("links stay: %v", p.placed)
-	}
-	if md := readMD(t, sk.Path); !strings.Contains(md, "archived_links: claude,codex\n") {
-		t.Fatalf("SKILL.md %q", md)
-	}
-	if sk.Harnesses["claude"] || sk.Harnesses["codex"] {
-		t.Fatalf("harnesses %v", sk.Harnesses)
-	}
-	sk, err = e.svc.Unarchive(e.ctx, ref, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := p.placed["deploy"]; len(got) != 2 || !slices.Contains(got, tbh.Claude) || !slices.Contains(got, tbh.Codex) {
-		t.Fatalf("unarchive placed %v", got)
-	}
-	if md := readMD(t, sk.Path); strings.Contains(md, "archived") {
-		t.Fatalf("keys stay: %q", md)
-	}
-}
-
 func TestSkillRefreshKeepsArchived(t *testing.T) {
 	e := newArchiveEnv(t)
-	e.svc.WithPlacer(&fakeSkillsPlacer{})
 	src := t.TempDir()
 	if err := os.WriteFile(filepath.Join(src, "SKILL.md"), []byte("# Src\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	ref := skills.GlobalRef("synced")
 	if _, err := e.svc.Create(e.ctx, skills.CreateOpts{Ref: ref, Source: &skills.Source{Kind: "folder", Path: src}}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := e.svc.Update(e.ctx, ref, "", "", map[string]bool{"cursor": true}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.svc.Archive(e.ctx, ref, "", time.Now()); err != nil {
@@ -160,7 +119,7 @@ func TestSkillRefreshKeepsArchived(t *testing.T) {
 		t.Fatalf("refresh: updated=%v err=%v", updated, err)
 	}
 	md := readMD(t, sk.Path)
-	if sk.ArchivedAt == "" || !strings.Contains(md, "archived_links: cursor") || !strings.Contains(md, "# Src v2") {
+	if sk.ArchivedAt == "" || !strings.Contains(md, "# Src v2") {
 		t.Fatalf("skill %+v md %q", sk, md)
 	}
 	// A refresh with no change in the source is no change.
@@ -196,14 +155,6 @@ func TestResolveSkipsArchived(t *testing.T) {
 	}
 	if got := used(); got != "global/deploy" {
 		t.Fatalf("archived: %q", got)
-	}
-	dir, err := e.svc.ProjectForRun(e.ctx, rs, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	target, err := os.Readlink(filepath.Join(dir, "deploy"))
-	if err != nil || target != filepath.Join(home.SkillsDir(), "deploy") {
-		t.Fatalf("projected %q %v", target, err)
 	}
 	if _, err := e.svc.Unarchive(e.ctx, narrow, ""); err != nil {
 		t.Fatal(err)

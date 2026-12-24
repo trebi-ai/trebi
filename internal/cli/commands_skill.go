@@ -73,7 +73,6 @@ func skillCommand() *cli.Command {
 				ArgsUsage: "<name>",
 				Flags: []cli.Flag{
 					&cli.StringFlag{Name: "file", Usage: "path to SKILL.md"},
-					&cli.StringSliceFlag{Name: "harness", Usage: "HARNESS=path override (repeatable)"},
 					ifMatchFlag(),
 				},
 				Action: runSkillUpdate,
@@ -276,11 +275,7 @@ func runSkillUpdate(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	harnesses, err := parseKeyValues(c.StringSlice("harness"))
-	if err != nil {
-		return err
-	}
-	return client.DoHTTP(request.BuildSkillPut(r, md, harnesses, c.String("if-match")), nil)
+	return client.DoHTTP(request.BuildSkillPut(r, md, c.String("if-match")), nil)
 }
 
 func secretFilterFlags() []cli.Flag {

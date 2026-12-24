@@ -19,6 +19,7 @@ import (
 	agentwire "github.com/trebi-ai/agent-wire"
 
 	"github.com/trebi-ai/trebi/internal/config"
+	"github.com/trebi-ai/trebi/internal/harness"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/visor"
 	"github.com/trebi-ai/trebi/internal/waittest"
@@ -123,6 +124,59 @@ func TestConfigureHarnessesPath(t *testing.T) {
 	}
 }
 
+// The skills, servers, and instructions of the user never go into a harness
+// home. The other files follow config.yaml, with no restart.
+func TestHarnessPolicyShares(t *testing.T) {
+	p, _ := servicePolicy(t, map[string]*config.ToolPin{"work": {Base: "claude"}})
+	for _, name := range append(harness.Names(), "work") {
+		got := p.Name(name)
+		for _, key := range []string{"skills", "user_memory", "mcp", "mcp_servers"} {
+			if on, ok := got.Share[key]; !ok || on {
+				t.Errorf("%s shares %s: %v %v", name, key, on, ok)
+			}
+		}
+		if got.UserHooks {
+			t.Errorf("%s has the user hooks", name)
+		}
+	}
+	if got := p.Name("work").Share; !got["settings_prefs"] || got["status_line"] {
+		t.Fatalf("defaults of a variant: %v", got)
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := func(name string, res config.ResourceModeMap) {
+		t.Helper()
+		var pin config.ToolPin
+		if old := cfg.Tools.Pin(name); old != nil {
+			pin = *old
+		}
+		pin.Bridge = &config.BridgeConfig{Resources: res}
+		cfg.Tools.SetPin(name, &pin)
+		if err := cfg.Save(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set("claude", config.ResourceModeMap{"hooks": "inherit", "settings_prefs": "false"})
+	set("work", config.ResourceModeMap{"settings_prefs": "inherit"})
+	if got := p.Name("claude"); !got.UserHooks || got.Share["settings_prefs"] {
+		t.Fatalf("claude after a change: %+v", got)
+	}
+	if got := p.Name("work"); !got.UserHooks || !got.Share["settings_prefs"] {
+		t.Fatalf("work after a change: %+v", got)
+	}
+	want := map[any]bool{}
+	for _, k := range slices.Concat(p.Keys["grok"], p.Name("grok").Keys) {
+		want[k] = true
+	}
+	for key, on := range map[string]bool{"skills": false, "rules": false, "mcps": false, "agents": true, "hooks": false} {
+		if !want[agentwire.HomeKey{File: "config.toml", Key: "compat.claude." + key, Value: on}] {
+			t.Errorf("grok compat %s is not %v", key, on)
+		}
+	}
+}
+
 // A codex service variant gets the keys of its service in the config.toml
 // of its home. A codex variant with no service loses the keys of a service
 // that went away. A variant made after the start gets its policy.
@@ -145,15 +199,15 @@ func TestServiceHomePolicyCodex(t *testing.T) {
 		{File: "config.toml", Key: "model_providers.ZAI.wire_api", Value: "responses"},
 		{File: "config.toml", Key: "model_providers.ZAI.env_key", Value: "CODEX_SERVICE_KEY"},
 	}
-	if got := p.Name("zai"); !slices.Equal(got.Keys, want) || len(got.Drop) > 0 || len(got.Share) > 0 {
+	if got := p.Name("zai"); !slices.Equal(got.Keys, want) || len(got.Drop) > 0 {
 		t.Fatalf("policy of zai: %+v", got)
 	}
-	drop := agentvisor.HarnessNamePolicy{Drop: map[string][]string{"config.toml": {"model_provider", "model_catalog_json"}}}
-	if got := p.Name("plain"); !reflect.DeepEqual(got, drop) {
+	drop := map[string][]string{"config.toml": {"model_provider", "model_catalog_json"}}
+	if got := p.Name("plain"); !reflect.DeepEqual(got.Drop, drop) || len(got.Keys) > 0 {
 		t.Fatalf("policy of plain: %+v", got)
 	}
 	for _, name := range []string{"codex", "claude", "no-such-harness"} {
-		if got := p.Name(name); !reflect.DeepEqual(got, agentvisor.HarnessNamePolicy{}) {
+		if got := p.Name(name); len(got.Drop) > 0 || len(got.Keys) > 0 {
 			t.Errorf("policy of %s: %+v", name, got)
 		}
 	}
@@ -310,7 +364,7 @@ func TestServiceHomeFilesPi(t *testing.T) {
 			t.Errorf("%s: providers %+v", c.name, got.Providers)
 		}
 		np := p.Name(c.name)
-		if !reflect.DeepEqual(np, agentvisor.HarnessNamePolicy{Share: map[string]bool{"models": false}}) {
+		if np.Share["models"] || np.Keys != nil || np.Drop != nil {
 			t.Errorf("%s: policy %+v", c.name, np)
 		}
 
@@ -332,7 +386,7 @@ func TestServiceHomeFilesPi(t *testing.T) {
 	if files := p.Files("pi-plain", home.HarnessDir("pi-plain")); files != nil {
 		t.Fatalf("pi-plain: files %v", files)
 	}
-	if got := p.Name("pi-plain"); !reflect.DeepEqual(got, agentvisor.HarnessNamePolicy{}) {
+	if got := p.Name("pi-plain"); !got.Share["models"] || got.Keys != nil || got.Drop != nil {
 		t.Fatalf("policy of pi-plain: %+v", got)
 	}
 	if shared, ok := sharedFile(t, v, "pi-plain", "models"); !ok || !shared {

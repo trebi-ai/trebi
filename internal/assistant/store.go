@@ -50,6 +50,7 @@ type Record struct {
 	TokensCached   int64     `json:"tokens_cached"`
 	CostUSD        float64   `json:"cost_usd"`
 	ActorTokenHash string    `json:"-"`
+	ToolMCP        []string  `json:"-"` // the servers behind the proxy that the session was given
 	LastMessage    string    `json:"last_message,omitempty"`
 	CreatedAt      time.Time `json:"created_at"`
 	UpdatedAt      time.Time `json:"updated_at"`
@@ -94,21 +95,21 @@ func (s *Store) Redactor(convID string) *redact.Set {
 
 const sessionCols = `conversation_id, workspace_id, harness, model, effort, mode, vendor_id,
 	status, error, turn, prompts, tokens_in, tokens_out, tokens_cached, cost_usd,
-	COALESCE(actor_token_hash,''), last_message, created_at, updated_at`
+	COALESCE(actor_token_hash,''), last_message, tool_mcp_json, created_at, updated_at`
 
 func scanSession(row interface{ Scan(...any) error }) (Record, error) {
 	var r Record
-	var created, updated string
+	var toolMCP, created, updated string
 	err := row.Scan(&r.ConversationID, &r.WorkspaceID, &r.Harness, &r.Model, &r.Effort,
 		&r.Mode, &r.VendorID, &r.Status, &r.Error, &r.Turn, &r.Prompts,
 		&r.TokensIn, &r.TokensOut, &r.TokensCached, &r.CostUSD,
-		&r.ActorTokenHash, &r.LastMessage, &created, &updated)
+		&r.ActorTokenHash, &r.LastMessage, &toolMCP, &created, &updated)
 	if err != nil {
 		return Record{}, err
 	}
 	r.CreatedAt = store.ParseTS(created)
 	r.UpdatedAt = store.ParseTS(updated)
-	return r, nil
+	return r, json.Unmarshal([]byte(toolMCP), &r.ToolMCP)
 }
 
 // Create inserts one session row.
@@ -156,14 +157,18 @@ func (s *Store) Update(ctx context.Context, convID string, fn func(*Record)) (Re
 		}
 		fn(&r)
 		r.UpdatedAt = time.Now().UTC()
+		toolMCP, err := json.Marshal(r.ToolMCP)
+		if err != nil {
+			return err
+		}
 		_, err = tx.ExecContext(ctx, `UPDATE assistant_sessions SET
 			workspace_id=?, harness=?, model=?, effort=?, mode=?, vendor_id=?, status=?, error=?,
 			turn=?, prompts=?, tokens_in=?, tokens_out=?, tokens_cached=?, cost_usd=?,
-			actor_token_hash=?, last_message=?, updated_at=?
+			actor_token_hash=?, last_message=?, tool_mcp_json=?, updated_at=?
 			WHERE conversation_id=?`,
 			r.WorkspaceID, r.Harness, r.Model, r.Effort, r.Mode, r.VendorID, r.Status, r.Error,
 			r.Turn, r.Prompts, r.TokensIn, r.TokensOut, r.TokensCached, r.CostUSD,
-			r.ActorTokenHash, r.LastMessage, r.UpdatedAt.UTC().Format(time.RFC3339Nano), convID)
+			r.ActorTokenHash, r.LastMessage, string(toolMCP), r.UpdatedAt.UTC().Format(time.RFC3339Nano), convID)
 		if err != nil {
 			return err
 		}

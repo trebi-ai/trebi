@@ -65,6 +65,7 @@ type Bed interface {
 	WhichMCP(ctx context.Context, name string) (atb.WhichMCP, error)
 	MCPServers(ctx context.Context, o atb.MCPServersOptions) ([]atb.MCPServer, error)
 	FoundMCP(ctx context.Context) ([]tbh.FoundMCP, error)
+	ScanSkills(ctx context.Context, o atb.ScanOptions) (atb.SkillScan, error)
 	Facts() tbh.Facts
 }
 
@@ -245,6 +246,11 @@ func (s *Service) SetLocalURL(u string) {
 	if u != "" {
 		s.localURL = strings.TrimSuffix(u, "/")
 	}
+}
+
+// ToolMCPURL is the address of the Trebi proxy of an MCP server.
+func (s *Service) ToolMCPURL(name string) string {
+	return s.localURL + "/v1/tools/" + url.PathEscape(name) + "/mcp"
 }
 
 // Strict reports whether runs get the strict PATH. The default is append.
@@ -506,7 +512,7 @@ func (s *Service) List(ctx context.Context) ([]Tool, error) {
 		return nil, err
 	}
 	steps := map[string]atb.Step{}
-	if plan, err := b.Plan(ctx, atb.SyncOptions{}); err == nil {
+	if plan, err := b.Plan(ctx, atb.SyncOptions{NoPlace: true}); err == nil {
 		for _, st := range plan.Steps {
 			steps[st.Tool] = st
 		}
@@ -539,10 +545,11 @@ func (s *Service) List(ctx context.Context) ([]Tool, error) {
 				s.log.Warn("tool mcp", "tool", r.Name, "err", werr)
 			}
 		}
+		if d, ok := b.Lookup(r.Name); ok {
+			parts.login, parts.noCommands = specLoginKind(d.Spec), !d.Spec.HasCommands(d.Name)
+		}
 		if r.Login != nil {
 			parts.login = r.Login.Kind
-		} else if d, ok := b.Lookup(r.Name); ok {
-			parts.login = specLoginKind(d.Spec)
 		}
 		if s.conn != nil {
 			parts.place = s.conn.ToolLoginPlace(r.Name)
@@ -791,7 +798,7 @@ func (s *Service) Sync(ctx context.Context, workspaceID string) (SyncResult, err
 	if err != nil {
 		return SyncResult{}, err
 	}
-	rep, err := b.Sync(ctx, atb.SyncOptions{Tools: tools})
+	rep, err := b.Sync(ctx, atb.SyncOptions{NoPlace: true, Tools: tools})
 	if err != nil {
 		return SyncResult{}, err
 	}
@@ -1195,7 +1202,7 @@ func (s *Service) runMCP(ctx context.Context, b Bed, needs []string) ([]runs.Too
 		case atb.MCPStdio:
 			m.Server = agentwire.MCPServer{Name: srv.Name, Command: srv.Command, Args: slices.Clone(srv.Args)}
 		case atb.MCPOAuth, atb.MCPBearer:
-			m.Server = agentwire.MCPServer{Name: srv.Name, URL: s.localURL + "/v1/tools/" + url.PathEscape(srv.Tool) + "/mcp"}
+			m.Server = agentwire.MCPServer{Name: srv.Name, URL: s.ToolMCPURL(srv.Tool)}
 			m.RunToken = true
 		case atb.MCPHTTP:
 			m.Server = agentwire.MCPServer{Name: srv.Name, URL: srv.URL}
@@ -1391,7 +1398,7 @@ func (s *Service) fetch(ctx context.Context, files []string, name string) error 
 	if err != nil {
 		return err
 	}
-	rep, err := b.Sync(ctx, atb.SyncOptions{Tools: []string{name}})
+	rep, err := b.Sync(ctx, atb.SyncOptions{NoPlace: true, Tools: []string{name}})
 	if err != nil {
 		return fmt.Errorf("get %s: %w", name, err)
 	}
@@ -1678,6 +1685,8 @@ type toolParts struct {
 	login  atb.LoginKind
 	expiry time.Time
 	place  string
+	// noCommands is a tool that has only a server or skills.
+	noCommands bool
 }
 
 // specLoginKind gives the login kind of a tool spec, as the library does.
@@ -1707,20 +1716,12 @@ func toolOf(r atb.Row, st atb.Step, usedBy []string, parts toolParts) Tool {
 	t.Skills = toolSkillParts(parts.skills)
 	t.MCP = toolMCPPart(parts.mcp)
 	t.Login = toolLoginPart(r, parts)
-	// A tool with no commands has no version, and is here when its part is ready.
+	// A tool with no commands has no version, and is here when it has a server or a skill copy.
 	if r.Path == "" {
 		t.Version = ""
-		ready := false
-		for _, sk := range t.Skills {
-			if sk.State == PartPlaced {
-				ready = true
-			}
-		}
-		if t.MCP != nil && t.MCP.State == PartPlaced {
-			ready = true
-		}
-		t.Here = ready
-		if ready && (t.State == StateNotHere || t.State == StateInstallsOnUse) {
+		t.Here = parts.noCommands && (parts.mcp != nil ||
+			slices.ContainsFunc(parts.skills, func(sr atb.SkillRow) bool { return sr.Status != atb.SkillMissing }))
+		if t.Here {
 			t.State = StateReady
 		}
 	}
@@ -1957,7 +1958,7 @@ func (s *Service) runNeeds(wsFile, workDir string) ([]string, error) {
 // prepare plans the needs, installs the user-space tools, and gives the
 // tools that stop the launch. A system install goes to the worker.
 func (s *Service) prepare(ctx context.Context, b Bed, n runs.ToolNeeds, needs []string) ([]runs.MissingTool, error) {
-	plan, err := b.Plan(ctx, atb.SyncOptions{Tools: needs})
+	plan, err := b.Plan(ctx, atb.SyncOptions{NoPlace: true, Tools: needs})
 	if err != nil {
 		return nil, fmt.Errorf("plan the tools: %w", err)
 	}
@@ -1974,7 +1975,7 @@ func (s *Service) prepare(ctx context.Context, b Bed, n runs.ToolNeeds, needs []
 	if len(syncs) == 0 {
 		return missing, nil
 	}
-	rep, err := b.Sync(ctx, atb.SyncOptions{Tools: syncs})
+	rep, err := b.Sync(ctx, atb.SyncOptions{NoPlace: true, Tools: syncs})
 	if err != nil {
 		return nil, fmt.Errorf("get the tools: %w", err)
 	}

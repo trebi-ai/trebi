@@ -238,11 +238,32 @@ func (s *Service) Sync(ctx context.Context) error {
 		if h.Base != "" {
 			continue // a variant uses the update mode of its base
 		}
+		if err := s.dropOldCopies(ctx, v, name); err != nil {
+			errs = append(errs, fmt.Errorf("config files of %s: %w", name, err))
+		}
 		if mode, version := updatesFromConfig(cfg, name); mode != h.Updates {
 			if _, err := v.SetHarnessUpdates(ctx, name, mode, version); err != nil {
 				errs = append(errs, fmt.Errorf("update mode of %s: %w", name, err))
 			}
 		}
+	}
+	return errors.Join(errs...)
+}
+
+// dropOldCopies moves the own copy of a file that is no setting now to the
+// backups: a run gets the instructions and the MCP servers as run items.
+func (s *Service) dropOldCopies(ctx context.Context, v Visor, name string) error {
+	files, err := v.HarnessFiles(ctx, name)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, f := range files {
+		if f.OwnSince == nil || f.Key != "user_memory" && f.Key != "mcp" {
+			continue
+		}
+		_, err := v.ShareHarnessFile(ctx, name, f.Key)
+		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
 }
@@ -526,7 +547,7 @@ func (s *Service) Files(ctx context.Context, name string) ([]FileRow, error) {
 
 func fileRow(cf ConfigFile, f agentvisor.HomeFile) FileRow {
 	mode := "yours"
-	if !f.Shared {
+	if f.OwnSince != nil {
 		mode = "own"
 	}
 	return FileRow{

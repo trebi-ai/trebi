@@ -235,7 +235,7 @@ func schemaMeta(key string) keyMeta {
 		}
 	}
 	parts := strings.Split(key, ".")
-	if len(parts) >= 3 && parts[0] == "tools" && parts[1] != "bridge" {
+	if len(parts) >= 3 && parts[0] == "tools" {
 		tool, rest := parts[1], strings.Join(parts[2:], ".")
 		switch {
 		case rest == "auth":
@@ -254,8 +254,6 @@ func schemaMeta(key string) keyMeta {
 			return keyMeta{typ: TypeString} // a harness name, or empty
 		case rest == "effort":
 			return keyMeta{typ: TypeString, enum: HarnessEffortLevels(tool)}
-		case rest == "bridge.inherit":
-			return keyMeta{typ: TypeBool}
 		case strings.HasPrefix(rest, "bridge.resources."):
 			return keyMeta{typ: TypeString, enum: []string{"inherit", "off", "own"}}
 		case strings.HasPrefix(rest, "compat.claude."):
@@ -304,9 +302,6 @@ func schemaMetas() map[string]keyMeta {
 		"apps.chat.daily_tokens_max":           restart(keyMeta{typ: TypeInt}),
 		"terminal":                             {typ: TypeString, enum: []string{"Terminal", "iTerm", "Ghostty"}},
 		"tools.fallback":                       {typ: TypeString, enum: []string{"path", "require"}},
-		"tools.bridge.inherit":                 {typ: TypeBool},
-		"tools.bridge.only":                    {typ: TypeList},
-		"tools.bridge.never":                   {typ: TypeList},
 		"harness.runtime":                      {typ: TypeString, enum: []string{"cli", "tui"}},
 		"toolbed.strict_path":                  restart(keyMeta{typ: TypeBool}),
 		"toolbed.check_interval":               restart(dur),

@@ -340,7 +340,7 @@ func (s *Service) Snapshot(ctx context.Context) (*Snapshot, error) {
 		out = append(out, *sk)
 	}
 	own := len(out)
-	out = s.unionInherited(out)
+	out = s.unionInherited(ctx, out)
 	scoped, owners, err := s.scoped(ctx)
 	if err != nil {
 		return nil, err
@@ -492,11 +492,6 @@ func (s *Service) Move(ctx context.Context, from Ref, to Target, opts MoveOpts) 
 	if err != nil {
 		return nil, err
 	}
-	if from.Scope == ScopeGlobal && s.placer != nil {
-		if err := s.placer.UnplaceSkill(ctx, from.Name); err != nil {
-			return nil, err
-		}
-	}
 	if err := moveDir(srcDir, dstDir); err != nil {
 		return nil, err
 	}
@@ -578,14 +573,6 @@ func (s *Service) Approve(ctx context.Context, r Ref) (*Skill, error) {
 		return nil, err
 	}
 	return s.Get(ctx, r, true)
-}
-
-func allHarnesses(on bool) map[string]bool {
-	out := map[string]bool{}
-	for _, h := range []string{"claude", "grok", "codex", "opencode", "opencode2", "gemini", "cursor", "pi"} {
-		out[h] = on
-	}
-	return out
 }
 
 // RefFor maps a path in the global skills folder, or in the skills folder of

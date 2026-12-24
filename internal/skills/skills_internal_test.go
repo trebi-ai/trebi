@@ -4,59 +4,15 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"slices"
 	"testing"
-
-	tbh "github.com/trebi-ai/agent-toolbed/harness"
 
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/storetest"
 )
 
-type placerCall struct {
-	method    string
-	name      string
-	dir       string
-	harnesses []tbh.ID
-}
-
-type fakePlacer struct {
-	calls     []placerCall
-	placement map[tbh.ID]bool
-}
-
-func (p *fakePlacer) PlaceSkill(_ context.Context, name, dir string, harnesses []tbh.ID) error {
-	p.calls = append(p.calls, placerCall{method: "place", name: name, dir: dir, harnesses: slices.Clone(harnesses)})
-	p.placement = map[tbh.ID]bool{}
-	for _, h := range harnesses {
-		p.placement[h] = true
-	}
-	return nil
-}
-
-func (p *fakePlacer) UnplaceSkill(_ context.Context, name string) error {
-	p.calls = append(p.calls, placerCall{method: "unplace", name: name})
-	p.placement = map[tbh.ID]bool{}
-	return nil
-}
-
-func (p *fakePlacer) SkillPlacement(context.Context, string) (map[tbh.ID]bool, error) {
-	out := map[tbh.ID]bool{}
-	for h, on := range p.placement {
-		out[h] = on
-	}
-	return out, nil
-}
-
-func (p *fakePlacer) SkillHarnesses(context.Context) (map[tbh.ID]bool, error) {
-	return map[tbh.ID]bool{}, nil
-}
-
 func TestDeleteSkillKeepsUserEntry(t *testing.T) {
 	svc, userHome := newProjectionService(t)
 	ctx := context.Background()
-	p := &fakePlacer{}
-	svc.WithPlacer(p)
 	ref := GlobalRef("foo")
 	if _, err := svc.Create(ctx, CreateOpts{Ref: ref, SkillMD: "# Foo\n", Provenance: ProvenanceLocal}); err != nil {
 		t.Fatal(err)
@@ -127,5 +83,5 @@ func newProjectionService(t *testing.T) (*Service, string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	return New(st).WithUserHome(userHome), userHome
+	return New(st), userHome
 }

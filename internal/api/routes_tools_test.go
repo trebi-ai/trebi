@@ -2,7 +2,6 @@ package api_test
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -42,18 +41,11 @@ type routeBed struct {
 	logins   *routeLogins
 }
 
-// instructionBed is a routeBed with fixed answers for the instructions. An
-// import, or a scan with fix, that is not a dry run needs the yes of the
-// Asker of the bed.
+// instructionBed is a routeBed with a fixed scan. A scan with fix that is
+// not a dry run needs the yes of the Asker of the bed.
 type instructionBed struct {
 	*routeBed
-	status atb.InstructionsStatus
-	report atb.InstructionImportReport
-	opts   atb.Options
-	// dry is DryRun of each import, sets is the spec of each set, and scans
-	// is the options of each scan.
-	dry   []bool
-	sets  []atb.InstructionSpec
+	opts  atb.Options
 	scans []atb.InstructionScanOptions
 	scan  atb.InstructionScan
 }
@@ -164,33 +156,13 @@ func (b *routeBed) SkillsFor(context.Context, []string) ([]atb.SkillRow, error) 
 }
 
 func (b *routeBed) FoundMCP(context.Context) ([]tbh.FoundMCP, error) { return nil, nil }
+func (b *routeBed) ScanSkills(context.Context, atb.ScanOptions) (atb.SkillScan, error) {
+	return atb.SkillScan{}, nil
+}
 
 func (b *routeBed) Facts() tbh.Facts { return tbh.NewFacts("", "", nil) }
 
 func (b *routeBed) open(context.Context, atb.Options) (toolbed.Bed, error) { return b, nil }
-
-func (b *instructionBed) Instructions(context.Context) (atb.InstructionsStatus, error) {
-	return b.status, nil
-}
-
-func (b *instructionBed) InstructionDiff(_ context.Context, id tbh.ID) ([]atb.InstructionDiff, error) {
-	if id != tbh.Codex {
-		return []atb.InstructionDiff{}, nil
-	}
-	return []atb.InstructionDiff{{Harness: id, Path: "/home/u/.codex/AGENTS.md", State: tbh.InstructionDiffers,
-		Before: []byte("# One\n"), After: []byte("# Codex\n")}}, nil
-}
-
-func (b *instructionBed) ImportInstructions(ctx context.Context, _ tbh.ID, o atb.ImportInstructionsOptions) (atb.InstructionImportReport, error) {
-	b.dry = append(b.dry, o.DryRun)
-	if o.DryRun {
-		return b.report, nil
-	}
-	if err := b.agreed(ctx); err != nil {
-		return atb.InstructionImportReport{}, err
-	}
-	return b.report, nil
-}
 
 // ScanInstructions lists one fix with fix. A dry run names no backup.
 func (b *instructionBed) ScanInstructions(ctx context.Context, o atb.InstructionScanOptions) (atb.InstructionScan, error) {
@@ -207,11 +179,6 @@ func (b *instructionBed) ScanInstructions(ctx context.Context, o atb.Instruction
 		scan.Fixed = []atb.InstructionFix{fix}
 	}
 	return scan, nil
-}
-
-func (b *instructionBed) SetInstructions(_ context.Context, spec atb.InstructionSpec, _ atb.SetInstructionsOptions) (atb.InstructionImportReport, error) {
-	b.sets = append(b.sets, spec)
-	return b.report, nil
 }
 
 // agreed asks the Asker of the bed, as the library does before a write.
@@ -316,6 +283,7 @@ func TestAgentToolRoutes(t *testing.T) {
 // reads its bearer token from the file store, retries once after a 401, and
 // answers a missing login with the Tools page error.
 func TestToolMCPProxy(t *testing.T) {
+	user := mcpHome(t)
 	var st *store.Store
 	s, base := startTestServerSeeded(t, api.Options{}, func(st0 *store.Store) { st = st0 })
 	wsID := addWorkspace(t, base, t.TempDir(), "media")
@@ -336,7 +304,7 @@ func TestToolMCPProxy(t *testing.T) {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		if got := r.Header.Get("Authorization"); got != "Bearer "+secret {
+		if got := r.Header.Get("Authorization"); got != "Bearer "+secret && got != "Key harness-key" {
 			t.Errorf("Authorization = %q", got)
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -355,6 +323,15 @@ func TestToolMCPProxy(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.SetToolbed(toolbed.Options{Home: tbHome, Strict: true, Path: "/usr/bin"})
+	// A server of a harness file takes the key of the file.
+	t.Setenv("HARNESS_KEY", "harness-key")
+	if err := os.WriteFile(filepath.Join(user, ".claude.json"),
+		[]byte(`{"mcpServers":{"machine":{"type":"http","url":"`+upstream.URL+`","headers":{"Authorization":"Key ${HARNESS_KEY}"}}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(home.ConfigPath(), []byte("defaults:\n  command: claude\ntools:\n  claude:\n    enabled: true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	seedRun := func(id, tok string, mcp []string) {
 		t.Helper()
@@ -378,6 +355,7 @@ func TestToolMCPProxy(t *testing.T) {
 	seedRun("run-valid", validTok, []string{"remote"})
 	seedRun("run-other", otherTok, nil)
 	seedRun("run-noauth", noAuthTok, []string{"noauth"})
+	seedRun("run-machine", "run-token-machine-00000000000000", []string{"machine", "gone"})
 
 	call := func(tok, tool string) (int, string) {
 		t.Helper()
@@ -416,6 +394,13 @@ func TestToolMCPProxy(t *testing.T) {
 	code, body = call(noAuthTok, "noauth")
 	if code != http.StatusOK || !strings.Contains(body, "Log in to noauth on the Tools page") {
 		t.Fatalf("no login proxy call: %d %s", code, body)
+	}
+	code, body = call("run-token-machine-00000000000000", "machine")
+	if got, _ := authorized.Load().(string); code != http.StatusOK || got != "Key harness-key" || strings.Contains(body, "harness-key") {
+		t.Fatalf("server of a harness file: %d %s, Authorization %q", code, body, got)
+	}
+	if code, body = call("run-token-machine-00000000000000", "gone"); code != http.StatusNotFound {
+		t.Fatalf("server that left the harness file: %d %s", code, body)
 	}
 }
 
@@ -523,30 +508,10 @@ func TestToolHookRoutes(t *testing.T) {
 // the library through the Asker of the bed only when the request has
 // confirm; without it, the dry run is the plan of the reply.
 func TestToolInstructionRoutes(t *testing.T) {
-	const (
-		claude = "/home/u/.claude/CLAUDE.md"
-		codex  = "/home/u/.codex/AGENTS.md"
-		one    = "/atb/instructions/AGENTS.md"
-	)
 	bed := &instructionBed{
-		status: atb.InstructionsStatus{Source: atb.SkillSource(atb.SkillOwn), Copy: one, Files: []tbh.InstructionFile{
-			{Harness: tbh.Claude, Path: claude, State: tbh.InstructionLinked, Installed: true, Target: true},
-			{Harness: tbh.Codex, Path: codex, State: tbh.InstructionDiffers, Installed: true, Target: true, Note: "the file has other text; it stays"},
-		}},
-		report: atb.InstructionImportReport{Harness: tbh.Claude, From: claude, Copy: one,
-			Sync: []tbh.InstructionChange{{Harness: tbh.Claude, Path: claude, Action: tbh.InstructionReplace}}},
 		scan: atb.InstructionScan{Root: "/repo", Files: []atb.RepoInstructionFile{{Path: "CLAUDE.md", Name: "CLAUDE.md", State: atb.RepoInstructionDiffers, Extra: 1}}},
 	}
 	_, _, base := startToolBedServer(t, bed.open)
-	rows := func(body map[string]any, key string) []map[string]any {
-		items, _ := body[key].([]any)
-		out := make([]map[string]any, len(items))
-		for i, it := range items {
-			out[i], _ = it.(map[string]any)
-		}
-		return out
-	}
-	lastSet := func() atb.InstructionSpec { return bed.sets[len(bed.sets)-1] }
 	tests := []struct {
 		name, method, path string
 		body               map[string]any
@@ -554,52 +519,6 @@ func TestToolInstructionRoutes(t *testing.T) {
 		code               string
 		check              func(t *testing.T, body map[string]any)
 	}{
-		{"status", "GET", "/v1/tools/instructions", nil, 200, "", func(t *testing.T, body map[string]any) {
-			files := rows(body, "files")
-			if body["source"] != "own" || body["copy"] != one || len(files) != 2 ||
-				files[0]["harness"] != "claude" || files[0]["state"] != "linked" || files[1]["note"] == "" {
-				t.Fatalf("status = %v", body)
-			}
-		}},
-		{"each difference", "GET", "/v1/tools/instructions/diff", nil, 200, "", func(t *testing.T, body map[string]any) {
-			if items, ok := body["items"].([]any); !ok || len(items) != 0 {
-				t.Fatalf("items = %v, want an empty list", body["items"])
-			}
-		}},
-		{"one difference", "GET", "/v1/tools/instructions/diff?harness=codex", nil, 200, "", func(t *testing.T, body map[string]any) {
-			items := rows(body, "items")
-			after := base64.StdEncoding.EncodeToString([]byte("# Codex\n"))
-			if len(items) != 1 || items[0]["harness"] != "codex" || items[0]["path"] != codex || items[0]["after"] != after {
-				t.Fatalf("items = %v", body["items"])
-			}
-		}},
-		{"unknown harness in diff", "GET", "/v1/tools/instructions/diff?harness=nope", nil, 400, "validation", nil},
-		{"set", "PUT", "/v1/tools/instructions", map[string]any{"from": "own", "harnesses": []any{"claude", "codex"}}, 200, "", func(t *testing.T, _ map[string]any) {
-			if set := lastSet(); set.From != atb.SkillSource(atb.SkillOwn) || !slices.Equal(set.Harnesses, []tbh.ID{tbh.Claude, tbh.Codex}) {
-				t.Fatalf("set = %+v", set)
-			}
-		}},
-		{"set off", "PUT", "/v1/tools/instructions", map[string]any{"off": true}, 200, "", func(t *testing.T, _ map[string]any) {
-			if set := lastSet(); set.From != "" || len(set.Harnesses) != 0 {
-				t.Fatalf("off = %+v", set)
-			}
-		}},
-		{"set with no source", "PUT", "/v1/tools/instructions", map[string]any{}, 400, "validation", nil},
-		{"import with no confirm", "POST", "/v1/tools/instructions/import", map[string]any{"harness": "claude"}, 400, "validation", func(t *testing.T, body map[string]any) {
-			d := errDetails(body)
-			plan, _ := d["plan"].(map[string]any)
-			msg, _ := body["error"].(map[string]any)["message"].(string)
-			if d["confirm_required"] != true || plan["from"] != claude || !strings.Contains(msg, "confirm: true") {
-				t.Fatalf("reply = %v", body)
-			}
-		}},
-		{"import dry run", "POST", "/v1/tools/instructions/import", map[string]any{"harness": "claude", "dry_run": true}, 200, "", nil},
-		{"import with confirm", "POST", "/v1/tools/instructions/import", map[string]any{"harness": "claude", "confirm": true}, 200, "", func(t *testing.T, body map[string]any) {
-			if body["harness"] != "claude" || !slices.Equal(bed.dry, []bool{true, true, false}) {
-				t.Fatalf("reply = %v, imports = %v", body, bed.dry)
-			}
-		}},
-		{"import of an unknown harness", "POST", "/v1/tools/instructions/import", map[string]any{"harness": "nope", "confirm": true}, 400, "validation", nil},
 		{"scan", "POST", "/v1/tools/instructions/scan", map[string]any{"root": "/repo"}, 200, "", func(t *testing.T, body map[string]any) {
 			last := bed.scans[len(bed.scans)-1]
 			if body["root"] != "/repo" || last.Root != "/repo" || last.Fix || !last.DryRun || body["fixed"] != nil {

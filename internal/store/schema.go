@@ -3,7 +3,7 @@ package store
 import _ "embed"
 
 // SchemaVersion is the head migration version this binary expects.
-const SchemaVersion = 137
+const SchemaVersion = 138
 
 // baseVersion is the version of baseSchema. A store below it does not open.
 const baseVersion = 80
@@ -791,7 +791,39 @@ func migrations() []string {
 		CREATE UNIQUE INDEX app_reviews_open ON app_reviews(artifact_id, files_sha256, level) WHERE state IN ('queued', 'running');`,
 		// 135: the time when a queued review can start. An empty value is now.
 		`ALTER TABLE app_reviews ADD COLUMN due_at TEXT NOT NULL DEFAULT '';`,
-		// 136: a file of a channel message is an upload with an event_id. state says why a row has no file.
+		// 136: which runs get the skills, MCP servers and instructions of this machine and of Trebi. An empty harness is the choice for all. No table holds an address or a key of a harness file.
+		`CREATE TABLE run_item_choices (
+			kind       TEXT NOT NULL,
+			name       TEXT NOT NULL,
+			harness    TEXT NOT NULL DEFAULT '',
+			enabled    INTEGER NOT NULL,
+			body_hash  TEXT NOT NULL DEFAULT '',
+			updated_at TEXT NOT NULL,
+			PRIMARY KEY (kind, name, harness)
+		);
+		CREATE TABLE run_item_seen (
+			kind          TEXT NOT NULL,
+			name          TEXT NOT NULL,
+			body_hash     TEXT NOT NULL DEFAULT '',
+			first_seen_at TEXT NOT NULL,
+			PRIMARY KEY (kind, name)
+		);
+		CREATE TABLE run_item_own (
+			kind       TEXT NOT NULL,
+			name       TEXT NOT NULL,
+			body       TEXT NOT NULL,
+			note       TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL,
+			PRIMARY KEY (kind, name)
+		);
+		CREATE TABLE run_item_state (
+			key   TEXT PRIMARY KEY,
+			value TEXT NOT NULL
+		);
+		-- the servers behind the proxy that a conversation was given
+		ALTER TABLE assistant_sessions ADD COLUMN tool_mcp_json TEXT NOT NULL DEFAULT '[]';`,
+		// 137: a file of a channel message is an upload with an event_id. state says why a row has no file.
 		`ALTER TABLE uploads ADD COLUMN event_id TEXT NOT NULL DEFAULT '';
 		ALTER TABLE uploads ADD COLUMN position INTEGER NOT NULL DEFAULT 0;
 		ALTER TABLE uploads ADD COLUMN kind TEXT NOT NULL DEFAULT '';
@@ -800,7 +832,7 @@ func migrations() []string {
 		ALTER TABLE uploads ADD COLUMN transcript TEXT NOT NULL DEFAULT '';
 		ALTER TABLE uploads ADD COLUMN state TEXT NOT NULL DEFAULT '';
 		CREATE UNIQUE INDEX uploads_event ON uploads(event_id, position) WHERE event_id != '';`,
-		// 137: the reactions to chat messages. conversation_message_refs keeps the channel ids of the answers. last_reaction is the place of the last reaction that the agent of a chat got.
+		// 138: the reactions to chat messages. conversation_message_refs keeps the channel ids of the answers. last_reaction is the place of the last reaction that the agent of a chat got.
 		`CREATE TABLE conversation_reactions (
 			id              TEXT NOT NULL,
 			message_id      TEXT NOT NULL,

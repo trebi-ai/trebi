@@ -33,15 +33,20 @@ func (c *ControlPlane) startTools(ctx context.Context) {
 	}()
 }
 
-// toolsCheck raises one item for each tool that changed on this machine. It
-// stops on ctx.Done().
+// toolsCheck raises one item for each tool that changed on this machine, and
+// finds the servers that need a login. It stops on ctx.Done().
 func (c *ControlPlane) toolsCheck(ctx context.Context) {
 	t := time.NewTicker(c.Opts.toolsCheckInterval())
 	defer t.Stop()
 	for {
+		if err := c.RunItems.Check(ctx); err != nil {
+			c.log.Warn("run items check", "err", err)
+		}
 		select {
 		case <-ctx.Done():
 			return
+		case <-c.RunItems.Checks():
+			continue
 		case <-t.C:
 		}
 		if err := c.Toolbed.Check(ctx); err != nil {

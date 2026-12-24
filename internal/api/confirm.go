@@ -56,6 +56,8 @@ func newConfirmGate() *confirmGate {
 		"DELETE /v1/jobs/{name}/steps/{id}": {-1, nil, false},
 		// The room handler asks, because its text names the chat, and only a share asks.
 		"PATCH /v1/workspaces/{id}/rooms/{connection}/{room}": {-1, nil, false},
+		// The item handler asks an assistant, not a person.
+		"DELETE /v1/tool-items/{id}": {-1, nil, false},
 		// The artifact handler asks, because its text names an app and its data.
 		"DELETE /v1/artifacts/{id}": {2, nil, false},
 		"DELETE /v1/artifacts/{id}/share": {2, func(n string, _ *http.Request) string {

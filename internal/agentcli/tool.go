@@ -205,7 +205,7 @@ const (
 // list). A variant has the mode of its base.
 func EventMode(name string) EventModeCapability {
 	switch baseName(name) {
-	case Claude, Grok, OpenCode, Cursor, Pi:
+	case Claude, Grok, OpenCode, Pi:
 		return EventModeFull
 	case Codex:
 		return EventModeSoft

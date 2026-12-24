@@ -10,7 +10,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
-	"maps"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,10 +21,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/oklog/ulid/v2"
-	tbh "github.com/trebi-ai/agent-toolbed/harness"
 	"github.com/trebi-ai/trebi/internal/harness"
 	"github.com/trebi-ai/trebi/internal/home"
+	"github.com/trebi-ai/trebi/internal/procgroup"
 	"github.com/trebi-ai/trebi/internal/store"
 	"gopkg.in/yaml.v3"
 )
@@ -47,16 +46,6 @@ const (
 	ProvenanceBuiltin Provenance = "builtin"
 )
 
-// Placer is the seam that puts a global skill into the harness skill folders
-// through toolbed.
-type Placer interface {
-	PlaceSkill(ctx context.Context, name, dir string, harnesses []tbh.ID) error
-	UnplaceSkill(ctx context.Context, name string) error
-	SkillPlacement(ctx context.Context, name string) (map[tbh.ID]bool, error)
-	// SkillHarnesses gives each harness that reads a skill folder. The value is true when the harness is installed.
-	SkillHarnesses(ctx context.Context) (map[tbh.ID]bool, error)
-}
-
 // ExternalSkill is one skill that toolbed keeps outside the Trebi layer.
 type ExternalSkill struct {
 	Name    string
@@ -70,6 +59,11 @@ type ExternalSkill struct {
 // ToolbedSource gives the skills that toolbed keeps.
 type ToolbedSource interface {
 	ExternalSkills(ctx context.Context) ([]ExternalSkill, error)
+}
+
+// MachineSource gives the skills in the skill folders of the harnesses.
+type MachineSource interface {
+	MachineSkills(ctx context.Context) []harness.MachineSkill
 }
 
 // usageSource counts the runs since a time that used each skill, by ref.
@@ -108,7 +102,6 @@ type Skill struct {
 	SkillMD         string             `json:"skill_md,omitempty"`
 	Scripts         []string           `json:"scripts,omitempty"`
 	Requires        []SkillRequirement `json:"requires,omitempty"`
-	Harnesses       map[string]bool    `json:"harnesses,omitempty"`
 	UpdateAvailable bool               `json:"update_available,omitempty"`
 	Forked          bool               `json:"forked,omitempty"`
 	Jobs            []string           `json:"jobs,omitempty"`
@@ -118,19 +111,18 @@ type Skill struct {
 	ArchivedAt      string             `json:"archived_at,omitempty"`
 	// Source is set when the skill came from a git remote or a folder.
 	Source *Source `json:"source,omitempty"`
-	// Origins and Injected are set when the skill was also found in user harness dirs.
-	Origins  []harness.SkillOrigin `json:"origins,omitempty"`
-	Injected bool                  `json:"injected,omitempty"`
+	// Origins is set when the skill folders of the harnesses also hold the skill.
+	Origins []harness.Origin `json:"origins,omitempty"`
 }
 
 // Service manages skill folders + index.
 type Service struct {
 	st       *store.Store
 	log      *slog.Logger
-	userHome string // empty: skip inherited discovery (tests)
-	owners   Owners // nil: global skills only
+	userHome string
+	machine  MachineSource // nil: no inherited skills
+	owners   Owners        // nil: global skills only
 	folders  *folderCache
-	placer   Placer
 	toolbed  ToolbedSource
 	usage    usageSource // nil: Used30d stays 0
 }
@@ -150,17 +142,8 @@ var ErrManaged = errors.New("managed skill: remove the connector instead")
 // ErrBuiltin is a change or a deletion of a skill that Trebi ships.
 var ErrBuiltin = errors.New("managed skill: Trebi ships it")
 
-// ErrArchived is a change that an archived skill does not take.
-var ErrArchived = errors.New("skill archived")
-
 // ErrToolbed is a write against a skill that toolbed keeps.
 var ErrToolbed = errors.New("Change this skill in your toolbed file or with the toolbed command") //nolint:staticcheck // exact product copy
-
-// ErrToolsNotReady is a harness placement request with no toolbed seam wired.
-var ErrToolsNotReady = errors.New("tools are not ready")
-
-// ErrHarnessAbsent refuses a switch to on for a harness that is not installed. The text is a part of the reply.
-var ErrHarnessAbsent = errors.New("is not on this machine")
 
 // A skill name is one directory name under a skills folder.
 var nameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
@@ -178,18 +161,12 @@ func CheckName(name string) error {
 
 // New creates a skills service.
 func New(st *store.Store) *Service {
-	return &Service{st: st, log: slog.Default().With("source", "skills"), folders: newFolderCache()}
+	return &Service{st: st, log: slog.Default().With("source", "skills"), folders: newFolderCache(), userHome: harness.UserHome()}
 }
 
-// WithUserHome sets the home scanned for inherited skills. Empty skips.
-func (s *Service) WithUserHome(dir string) *Service {
-	s.userHome = dir
-	return s
-}
-
-// WithPlacer wires the toolbed placement seam.
-func (s *Service) WithPlacer(p Placer) *Service {
-	s.placer = p
+// WithMachine wires the source of the inherited skills.
+func (s *Service) WithMachine(m MachineSource) *Service {
+	s.machine = m
 	return s
 }
 
@@ -385,9 +362,8 @@ func (s *Service) Create(ctx context.Context, opts CreateOpts) (*Skill, error) {
 	return s.Get(ctx, opts.Ref, true)
 }
 
-// Update replaces SKILL.md (If-Match via hash) and/or harness projection.
-// Harness links exist only for global skills.
-func (s *Service) Update(ctx context.Context, r Ref, skillMD, ifMatch string, harnesses map[string]bool) (*Skill, error) {
+// Update replaces SKILL.md (If-Match via hash).
+func (s *Service) Update(ctx context.Context, r Ref, skillMD, ifMatch string) (*Skill, error) {
 	if r.Scope == ScopeGlobal && s.toolbed != nil {
 		if list, err := s.toolbed.ExternalSkills(ctx); err == nil {
 			for _, sk := range list {
@@ -407,33 +383,9 @@ func (s *Service) Update(ctx context.Context, r Ref, skillMD, ifMatch string, ha
 	if ifMatch != "" && ifMatch != cur.Hash {
 		return nil, fmt.Errorf("%w: hash mismatch", ErrPrecondition)
 	}
-	if harnesses != nil && r.Scope != ScopeGlobal {
-		return nil, fmt.Errorf("harness links are only for global skills; a %s skill is in the runs of its owner", r.Scope)
-	}
-	if harnesses != nil && cur.ArchivedAt != "" {
-		return nil, fmt.Errorf("%w: unarchive it to change the harness links", ErrArchived)
-	}
-	if err := s.requireInstalled(ctx, harnesses); err != nil {
+	old, _ := os.ReadFile(filepath.Join(cur.Path, "SKILL.md"))
+	if err := os.WriteFile(filepath.Join(cur.Path, "SKILL.md"), []byte(keepArchivedAt(string(old), skillMD)), 0o644); err != nil {
 		return nil, err
-	}
-	if skillMD != "" {
-		old, _ := os.ReadFile(filepath.Join(cur.Path, "SKILL.md"))
-		skillMD = keepArchiveKeys(string(old), skillMD)
-		if err := os.WriteFile(filepath.Join(cur.Path, "SKILL.md"), []byte(skillMD), 0o644); err != nil {
-			return nil, err
-		}
-	}
-	if harnesses != nil {
-		if s.placer == nil {
-			return nil, ErrToolsNotReady
-		}
-		placed, err := s.placer.SkillPlacement(ctx, r.Name)
-		if err != nil {
-			return nil, err
-		}
-		if err := s.placer.PlaceSkill(ctx, r.Name, cur.Path, mergeHarnesses(placed, harnesses)); err != nil {
-			return nil, err
-		}
 	}
 	if err := s.touch(ctx, cur, nil); err != nil {
 		return nil, err
@@ -460,11 +412,6 @@ func (s *Service) Delete(ctx context.Context, r Ref) error {
 	if err := guard(cur); err != nil {
 		return err
 	}
-	if r.Scope == ScopeGlobal && s.placer != nil {
-		if err := s.placer.UnplaceSkill(ctx, r.Name); err != nil {
-			return err
-		}
-	}
 	if err := os.RemoveAll(cur.Path); err != nil {
 		return err
 	}
@@ -482,15 +429,11 @@ func (s *Service) Delete(ctx context.Context, r Ref) error {
 	return err
 }
 
-const (
-	keyArchivedAt    = "archived_at"
-	keyArchivedLinks = "archived_links"
-)
+const keyArchivedAt = "archived_at"
 
 // Archive writes archived_at into SKILL.md. An archived skill stays on disk
-// but leaves every run, the harness homes, and the assistant. A global skill
-// keeps the names of its harness links in archived_links. A second archive
-// keeps the first time.
+// but leaves every run and the assistant. A second archive keeps the first
+// time.
 func (s *Service) Archive(ctx context.Context, r Ref, ifMatch string, now time.Time) (*Skill, error) {
 	cur, err := s.archiveTarget(ctx, r, ifMatch)
 	if err != nil {
@@ -500,29 +443,10 @@ func (s *Service) Archive(ctx context.Context, r Ref, ifMatch string, now time.T
 		return cur, nil
 	}
 	md := setFrontmatterKey(cur.SkillMD, keyArchivedAt, now.UTC().Format(time.RFC3339))
-	if r.Scope == ScopeGlobal {
-		var links []string
-		if s.placer != nil {
-			if placed, err := s.placer.SkillPlacement(ctx, r.Name); err == nil {
-				for h, on := range placed {
-					if on {
-						links = append(links, string(h))
-					}
-				}
-			}
-			sort.Strings(links)
-			if err := s.placer.UnplaceSkill(ctx, r.Name); err != nil {
-				return nil, err
-			}
-		}
-		if len(links) > 0 {
-			md = setFrontmatterKey(md, keyArchivedLinks, strings.Join(links, ","))
-		}
-	}
 	return s.writeArchive(ctx, r, cur, md, true)
 }
 
-// Unarchive removes archived_at and puts the harness links back.
+// Unarchive removes archived_at.
 func (s *Service) Unarchive(ctx context.Context, r Ref, ifMatch string) (*Skill, error) {
 	cur, err := s.archiveTarget(ctx, r, ifMatch)
 	if err != nil {
@@ -531,19 +455,7 @@ func (s *Service) Unarchive(ctx context.Context, r Ref, ifMatch string) (*Skill,
 	if cur.ArchivedAt == "" {
 		return cur, nil
 	}
-	meta, _ := frontmatter(cur.SkillMD)
-	md := setFrontmatterKey(setFrontmatterKey(cur.SkillMD, keyArchivedAt, ""), keyArchivedLinks, "")
-	if r.Scope == ScopeGlobal && s.placer != nil {
-		var links []tbh.ID
-		for _, h := range strings.Split(meta[keyArchivedLinks], ",") {
-			if id, err := tbh.ParseID(strings.TrimSpace(h)); err == nil && !slices.Contains(links, id) {
-				links = append(links, id)
-			}
-		}
-		if err := s.placer.PlaceSkill(ctx, r.Name, cur.Path, links); err != nil {
-			return nil, err
-		}
-	}
+	md := setFrontmatterKey(cur.SkillMD, keyArchivedAt, "")
 	return s.writeArchive(ctx, r, cur, md, false)
 }
 
@@ -557,68 +469,6 @@ func archivedAtOf(dir string) string {
 	}
 	meta, _ := frontmatter(string(md))
 	return meta[keyArchivedAt]
-}
-
-// keepArchiveKeys copies the archive keys of old into md when md lacks them.
-func keepArchiveKeys(old, md string) string {
-	oldMeta, _ := frontmatter(old)
-	newMeta, _ := frontmatter(md)
-	for _, k := range []string{keyArchivedAt, keyArchivedLinks} {
-		if _, has := newMeta[k]; !has && oldMeta[k] != "" {
-			md = setFrontmatterKey(md, k, oldMeta[k])
-		}
-	}
-	return md
-}
-
-// keepArchiveFile applies keepArchiveKeys to the SKILL.md in dir.
-func keepArchiveFile(dir, old string) error {
-	path := filepath.Join(dir, "SKILL.md")
-	cur, err := os.ReadFile(path)
-	if err != nil {
-		return err
-	}
-	md := keepArchiveKeys(old, string(cur))
-	if md == string(cur) {
-		return nil
-	}
-	return os.WriteFile(path, []byte(md), 0o644)
-}
-
-// setFrontmatterKey sets one top-level key in the frontmatter of md. An empty
-// value removes the key. A file with no frontmatter gets one.
-func setFrontmatterKey(md, key, value string) string {
-	lines := strings.SplitAfter(strings.TrimLeft(md, " \t\r\n"), "\n")
-	end := -1
-	if strings.TrimSpace(lines[0]) == "---" {
-		for i := 1; i < len(lines); i++ {
-			if strings.TrimRight(lines[i], "\r\n") == "---" {
-				end = i
-				break
-			}
-		}
-	}
-	if end < 0 {
-		if value == "" {
-			return md
-		}
-		return "---\n" + key + ": " + value + "\n---\n" + md
-	}
-	var kept []string
-	for _, l := range lines[1:end] {
-		if k, _, ok := strings.Cut(l, ":"); ok && !strings.HasPrefix(l, " ") && !strings.HasPrefix(l, "\t") && strings.EqualFold(strings.TrimSpace(k), key) {
-			continue
-		}
-		kept = append(kept, l)
-	}
-	if value != "" {
-		kept = append(kept, key+": "+value+"\n")
-	}
-	rest := strings.Join(lines[end+1:], "")
-	if len(kept) == 0 {
-		return rest
-	}
-	return "---\n" + strings.Join(kept, "") + "---\n" + rest
 }
 
 // AddConnectorSkill writes one skill a connector install contributed. The
@@ -697,7 +547,7 @@ func (s *Service) SyncConnectorSkill(ctx context.Context, name, srcDir, connecto
 // skill of the same name that another owner holds is ErrExists. A folder
 // with the same files changes nothing. A new text replaces the folder and
 // emits skill.created or skill.updated. The archive of a person stays: the
-// new SKILL.md keeps the archive keys of the old one. Builtin skills are
+// new SKILL.md keeps archived_at of the old one. Builtin skills are
 // always global.
 func (s *Service) SyncBuiltinSkill(ctx context.Context, name string, src fs.FS) (*Skill, error) {
 	r := GlobalRef(name)
@@ -806,28 +656,6 @@ func guard(sk *Skill) error {
 	return nil
 }
 
-// mergeHarnesses gives the harness IDs that are on after change is applied
-// on top of placed. An unknown name in change is skipped.
-func mergeHarnesses(placed map[tbh.ID]bool, change map[string]bool) []tbh.ID {
-	on := make(map[tbh.ID]bool, len(placed)+len(change))
-	for h, isOn := range placed {
-		on[h] = isOn
-	}
-	for h, isOn := range change {
-		if id, err := tbh.ParseID(h); err == nil {
-			on[id] = isOn
-		}
-	}
-	var out []tbh.ID
-	for id, isOn := range on {
-		if isOn {
-			out = append(out, id)
-		}
-	}
-	slices.Sort(out)
-	return out
-}
-
 func inheritedErr(sk *Skill) error {
 	path := inheritedOriginPath(sk)
 	if path != "" {
@@ -844,126 +672,6 @@ func inheritedOriginPath(sk *Skill) string {
 		return sk.Origins[0].Path
 	}
 	return sk.Path
-}
-
-func (s *Service) unionInherited(out []Skill) []Skill {
-	discovered := harness.DiscoverSkills(s.userHome, nil)
-	byName := map[string]int{}
-	for i, sk := range out {
-		byName[sk.Name] = i
-	}
-	toolbedSkills := s.toolbedSkills()
-	for _, es := range toolbedSkills {
-		if _, ok := byName[es.Name]; ok {
-			continue
-		}
-		byName[es.Name] = len(out)
-		out = append(out, s.skillFromToolbed(es))
-	}
-	for _, ds := range discovered {
-		if insideDir(ds.Path, filepath.Join(home.ToolbedDir(), "skills")) || insideDir(ds.Path, home.SkillsDir()) {
-			continue
-		}
-		if i, ok := byName[ds.Name]; ok {
-			out[i].Origins = ds.Origins
-			out[i].Injected = ds.Injected
-			continue
-		}
-		byName[ds.Name] = len(out)
-		out = append(out, *s.skillFromDiscovered(ds, false))
-	}
-	return out
-}
-
-// insideDir reports whether the resolved path p is inside dir.
-func insideDir(p, dir string) bool {
-	if p == "" || dir == "" {
-		return false
-	}
-	rp, err := realPath(p)
-	if err != nil {
-		return false
-	}
-	rd, err := realPath(dir)
-	if err != nil {
-		return false
-	}
-	rel, err := filepath.Rel(rd, rp)
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
-}
-
-func (s *Service) mergeInheritedMeta(sk *Skill) {
-	if ds := s.inheritedByName(sk.Name); ds != nil {
-		sk.Origins = ds.Origins
-		sk.Injected = ds.Injected
-	}
-}
-
-func (s *Service) inheritedByName(name string) *harness.DiscoveredSkill {
-	for _, ds := range harness.DiscoverSkills(s.userHome, nil) {
-		if ds.Name == name {
-			return &ds
-		}
-	}
-	return nil
-}
-
-func (s *Service) skillFromDiscovered(ds harness.DiscoveredSkill, includeMD bool) *Skill {
-	mdBytes := harness.ReadSkillMD(ds.Path, s.userHome)
-	updated := time.Now().UTC()
-	f, err := s.folders.read(ds.Path)
-	if err == nil {
-		updated = f.modTime.UTC()
-	}
-	harnesses := allHarnesses(false)
-	for _, h := range ds.Harnesses {
-		harnesses[h] = true
-	}
-	sk := &Skill{
-		Ref:         GlobalRef(ds.Name).String(),
-		Name:        ds.Name,
-		Scope:       ScopeGlobal,
-		Status:      StatusActive,
-		Provenance:  ProvenanceInherited,
-		Description: skillDescription(string(mdBytes)),
-		Version:     skillVersion(string(mdBytes)),
-		UpdatedAt:   updated,
-		Hash:        f.hash,
-		Path:        ds.Path,
-		Revision:    1,
-		Harnesses:   harnesses,
-		Scripts:     f.scripts,
-		Requires:    parseRequires(string(mdBytes)),
-		Origins:     ds.Origins,
-		Injected:    ds.Injected,
-	}
-	if includeMD {
-		sk.SkillMD = string(mdBytes)
-	}
-	return sk
-}
-
-// ProjectForRun links the effective skills of one run into a temp dir and
-// returns its path. allow keeps only the named skills (empty keeps all);
-// deny drops names. An overwritten skill is never linked.
-func (s *Service) ProjectForRun(ctx context.Context, rs RunScope, allow, deny []string) (string, error) {
-	resolved, err := s.Resolve(ctx, rs)
-	if err != nil {
-		return "", err
-	}
-	out := filepath.Join(os.TempDir(), "trebi-skills-"+ulid.Make().String())
-	if err := os.MkdirAll(out, 0o755); err != nil {
-		return "", err
-	}
-	for _, r := range resolved {
-		if !r.Used || slices.Contains(deny, r.Name) || (len(allow) > 0 && !slices.Contains(allow, r.Name)) {
-			continue
-		}
-		if err := os.Symlink(r.Path, filepath.Join(out, r.Name)); err != nil {
-			return "", err
-		}
-	}
-	return out, nil
 }
 
 func hashDir(dir string) string {
@@ -1077,12 +785,73 @@ func firstLine(s string) string {
 	return ""
 }
 
-func skillDescription(md string) string {
+// Description gives the description of a SKILL.md, else its first line.
+func Description(md string) string {
 	meta, body := frontmatter(md)
 	if d := strings.Join(strings.Fields(meta["description"]), " "); d != "" {
 		return d
 	}
 	return firstLine(body)
+}
+
+// keepArchivedAt copies archived_at of old into md when md lacks it.
+func keepArchivedAt(old, md string) string {
+	oldMeta, _ := frontmatter(old)
+	newMeta, _ := frontmatter(md)
+	if _, has := newMeta[keyArchivedAt]; !has && oldMeta[keyArchivedAt] != "" {
+		return setFrontmatterKey(md, keyArchivedAt, oldMeta[keyArchivedAt])
+	}
+	return md
+}
+
+// keepArchiveFile applies keepArchivedAt to the SKILL.md in dir.
+func keepArchiveFile(dir, old string) error {
+	path := filepath.Join(dir, "SKILL.md")
+	cur, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	md := keepArchivedAt(old, string(cur))
+	if md == string(cur) {
+		return nil
+	}
+	return os.WriteFile(path, []byte(md), 0o644)
+}
+
+// setFrontmatterKey sets one top-level key in the frontmatter of md. An empty
+// value removes the key. A file with no frontmatter gets one.
+func setFrontmatterKey(md, key, value string) string {
+	lines := strings.SplitAfter(strings.TrimLeft(md, " \t\r\n"), "\n")
+	end := -1
+	if strings.TrimSpace(lines[0]) == "---" {
+		for i := 1; i < len(lines); i++ {
+			if strings.TrimRight(lines[i], "\r\n") == "---" {
+				end = i
+				break
+			}
+		}
+	}
+	if end < 0 {
+		if value == "" {
+			return md
+		}
+		return "---\n" + key + ": " + value + "\n---\n" + md
+	}
+	var kept []string
+	for _, l := range lines[1:end] {
+		if k, _, ok := strings.Cut(l, ":"); ok && !strings.HasPrefix(l, " ") && !strings.HasPrefix(l, "\t") && strings.EqualFold(strings.TrimSpace(k), key) {
+			continue
+		}
+		kept = append(kept, l)
+	}
+	if value != "" {
+		kept = append(kept, key+": "+value+"\n")
+	}
+	rest := strings.Join(lines[end+1:], "")
+	if len(kept) == 0 {
+		return rest
+	}
+	return "---\n" + strings.Join(kept, "") + "---\n" + rest
 }
 
 func skillVersion(md string) string {
@@ -1191,12 +960,15 @@ func (src Source) ref() string {
 	return src.Path
 }
 
-// validate checks the kind and that exactly one location is set.
-func (src Source) validate() error {
+// Validate checks the kind and that exactly one location is set.
+func (src Source) Validate() error {
 	switch src.Kind {
 	case "git":
 		if src.URL == "" {
 			return fmt.Errorf("source kind git needs url")
+		}
+		if !gitURL(src.URL) {
+			return errors.New("a git source is a link that starts with https:// or ssh://, or git@host:path")
 		}
 	case "folder":
 		if src.Path == "" {
@@ -1208,9 +980,23 @@ func (src Source) validate() error {
 	return nil
 }
 
+var gitAtHost = regexp.MustCompile(`^git@[A-Za-z0-9][A-Za-z0-9.-]*:[^:\s][^\s]*$`)
+
+// gitURL keeps an option, a program (ext::), and a local file away from git.
+func gitURL(raw string) bool {
+	if gitAtHost.MatchString(raw) {
+		return true
+	}
+	u, err := url.Parse(raw)
+	return err == nil && (u.Scheme == "https" || u.Scheme == "ssh") && u.Host != "" && !strings.HasPrefix(u.Host, "-")
+}
+
+// cloneWait bounds one git clone.
+const cloneWait = 2 * time.Minute
+
 // fetch copies the source into dir. An existing dir is replaced.
 func (src Source) fetch(ctx context.Context, dir string) error {
-	if err := src.validate(); err != nil {
+	if err := src.Validate(); err != nil {
 		return err
 	}
 	tmp := dir + ".fetch"
@@ -1234,7 +1020,15 @@ func (src Source) fetch(ctx context.Context, dir string) error {
 
 func (src Source) fetchInto(ctx context.Context, tmp string) error {
 	if src.Kind == "git" {
-		out, err := exec.CommandContext(ctx, "git", "clone", "--depth", "1", src.URL, tmp).CombinedOutput()
+		ctx, cancel := context.WithTimeout(ctx, cloneWait)
+		defer cancel()
+		out, err := procgroup.Command{
+			Args: []string{"git", "clone", "--depth", "1", "--", src.URL, tmp},
+			Env:  append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_ALLOW_PROTOCOL=https:ssh"),
+		}.Run(ctx, 4<<10)
+		if ctx.Err() != nil {
+			return errors.New("git clone took too long")
+		}
 		if err != nil {
 			return fmt.Errorf("git clone: %s", strings.TrimSpace(string(out)))
 		}
@@ -1290,6 +1084,75 @@ func (s *Service) builtinRow(ctx context.Context, r Ref) (bool, error) {
 	return err == nil, nil
 }
 
+func (s *Service) unionInherited(ctx context.Context, out []Skill) []Skill {
+	byName := map[string]int{}
+	for i, sk := range out {
+		byName[sk.Name] = i
+	}
+	toolbedSkills := s.toolbedSkills()
+	for _, es := range toolbedSkills {
+		if _, ok := byName[es.Name]; ok {
+			continue
+		}
+		byName[es.Name] = len(out)
+		out = append(out, s.skillFromToolbed(es))
+	}
+	for _, m := range s.machineSkills(ctx) {
+		if i, ok := byName[m.Name]; ok {
+			out[i].Origins = m.Origins
+			continue
+		}
+		byName[m.Name] = len(out)
+		out = append(out, *s.skillFromMachine(m, false))
+	}
+	return out
+}
+
+func (s *Service) machineSkills(ctx context.Context) []harness.MachineSkill {
+	if s.machine == nil {
+		return nil
+	}
+	return s.machine.MachineSkills(ctx)
+}
+
+func (s *Service) inheritedByName(ctx context.Context, name string) (harness.MachineSkill, bool) {
+	all := s.machineSkills(ctx)
+	i := slices.IndexFunc(all, func(m harness.MachineSkill) bool { return m.Name == name })
+	if i < 0 {
+		return harness.MachineSkill{}, false
+	}
+	return all[i], true
+}
+
+func (s *Service) skillFromMachine(ds harness.MachineSkill, includeMD bool) *Skill {
+	mdBytes := harness.ReadSkillMD(ds.Dir, s.userHome)
+	updated := time.Now().UTC()
+	f, err := s.folders.read(ds.Dir)
+	if err == nil {
+		updated = f.modTime.UTC()
+	}
+	sk := &Skill{
+		Ref:         GlobalRef(ds.Name).String(),
+		Name:        ds.Name,
+		Scope:       ScopeGlobal,
+		Status:      StatusActive,
+		Provenance:  ProvenanceInherited,
+		Description: Description(string(mdBytes)),
+		Version:     skillVersion(string(mdBytes)),
+		UpdatedAt:   updated,
+		Hash:        f.hash,
+		Path:        ds.Dir,
+		Revision:    1,
+		Scripts:     f.scripts,
+		Requires:    parseRequires(string(mdBytes)),
+		Origins:     ds.Origins,
+	}
+	if includeMD {
+		sk.SkillMD = string(mdBytes)
+	}
+	return sk
+}
+
 func (s *Service) toolbedSkills() []ExternalSkill {
 	if s.toolbed == nil {
 		return nil
@@ -1314,7 +1177,7 @@ func (s *Service) skillFromToolbed(es ExternalSkill) Skill {
 	}
 	return Skill{
 		Ref: GlobalRef(es.Name).String(), Name: es.Name, Scope: ScopeGlobal, Status: StatusActive,
-		Provenance: ProvenanceToolbed, Description: skillDescription(string(md)),
+		Provenance: ProvenanceToolbed, Description: Description(string(md)),
 		Version: cmpOr(es.Version, skillVersion(string(md))), UpdatedAt: updated, Hash: hash,
 		Path: es.Dir, Revision: 1, Scripts: f.scripts, Requires: parseRequires(string(md)),
 	}
@@ -1358,11 +1221,13 @@ func (s *Service) get(ctx context.Context, r Ref, includeMD bool) (*Skill, error
 	sk, err := s.load(ctx, r, o, includeMD)
 	if err == nil {
 		if r.Scope == ScopeGlobal {
-			s.mergeInheritedMeta(sk)
+			if m, ok := s.inheritedByName(ctx, r.Name); ok {
+				sk.Origins = m.Origins
+			}
 		}
 	} else if r.Scope == ScopeGlobal {
-		if ds := s.inheritedByName(r.Name); ds != nil {
-			sk, err = s.skillFromDiscovered(*ds, includeMD), nil
+		if m, ok := s.inheritedByName(ctx, r.Name); ok {
+			sk, err = s.skillFromMachine(m, includeMD), nil
 		}
 	}
 	if err != nil {
@@ -1436,7 +1301,7 @@ func (s *Service) load(ctx context.Context, r Ref, o Owner, includeMD bool) (*Sk
 		Status:      Status(status),
 		Note:        note.String,
 		Provenance:  Provenance(prov),
-		Description: skillDescription(string(mdBytes)),
+		Description: Description(string(mdBytes)),
 		Version:     skillVersion(string(mdBytes)),
 		UpdatedAt:   f.modTime.UTC(),
 		Hash:        hash,
@@ -1445,9 +1310,7 @@ func (s *Service) load(ctx context.Context, r Ref, o Owner, includeMD bool) (*Sk
 		Scripts:     f.scripts,
 		Requires:    parseRequires(string(mdBytes)),
 	}
-	if r.Scope == ScopeGlobal {
-		sk.Harnesses = s.placementState(ctx, r.Name)
-	} else {
+	if r.Scope != ScopeGlobal {
 		owner := o
 		sk.Owner = &owner
 	}
@@ -1479,48 +1342,6 @@ func (s *Service) load(ctx context.Context, r Ref, o Owner, includeMD bool) (*Sk
 		ON CONFLICT(ref) DO UPDATE SET hash=excluded.hash, path=excluded.path, updated_at=excluded.updated_at, archived_at=excluded.archived_at`,
 		r.String(), r.Name, string(r.Scope), r.Owner, o.WorkspaceID, string(sk.Provenance), dir, hash, now, status, store.NullStr(sk.ArchivedAt)) // the index is a cache of the folder
 	return sk, nil
-}
-
-// placementState gives the harness map of a global skill: one key for each
-// harness that reads a skill folder, false when the skill has no link there.
-// A link to a harness outside that list keeps its key. When the list fails,
-// the keys are each harness of tbh.IDs.
-func (s *Service) placementState(ctx context.Context, name string) map[string]bool {
-	ids, placed := tbh.IDs(), map[tbh.ID]bool{}
-	if s.placer != nil {
-		if list, err := s.placer.SkillHarnesses(ctx); err == nil {
-			ids = slices.Collect(maps.Keys(list))
-		}
-		if p, err := s.placer.SkillPlacement(ctx, name); err == nil {
-			placed = p
-		}
-	}
-	out := make(map[string]bool, len(ids)+len(placed))
-	for _, id := range ids {
-		out[string(id)] = false
-	}
-	for id, on := range placed {
-		out[string(id)] = on
-	}
-	return out
-}
-
-// requireInstalled refuses a change that turns on a harness that is not installed.
-func (s *Service) requireInstalled(ctx context.Context, change map[string]bool) error {
-	if len(change) == 0 || s.placer == nil {
-		return nil
-	}
-	installed, err := s.placer.SkillHarnesses(ctx)
-	if err != nil {
-		return err
-	}
-	for _, id := range tbh.IDs() {
-		if on, listed := installed[id]; listed && !on && change[string(id)] {
-			label := harness.Label(string(id))
-			return fmt.Errorf("%s %w. Install %s first.", label, ErrHarnessAbsent, label) //nolint:staticcheck // exact product copy
-		}
-	}
-	return nil
 }
 
 // upsertManaged writes the index row of a managed skill and emits topic. prov is its provenance, and sourceKind with source say who holds it.

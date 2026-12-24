@@ -26,15 +26,12 @@ defaults:
 terminal: Terminal
 tools:
   fallback: path
-  bridge:
-    inherit: true
-    never: [user_memory]
   claude:
     auth: shared
     bridge:
       resources:
-        user_memory: false
-        skills: inherit
+        rules: false
+        settings_prefs: inherit
 `
 	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(yaml), 0644); err != nil {
 		t.Fatal(err)
@@ -52,8 +49,8 @@ tools:
 	if cfg.Tools.Claude == nil || cfg.Tools.Claude.Bridge == nil {
 		t.Fatal("expected claude bridge")
 	}
-	if cfg.Tools.Claude.Bridge.Resources["user_memory"] != "false" {
-		t.Fatalf("user_memory = %q", cfg.Tools.Claude.Bridge.Resources["user_memory"])
+	if cfg.Tools.Claude.Bridge.Resources["rules"] != "false" {
+		t.Fatalf("rules = %q", cfg.Tools.Claude.Bridge.Resources["rules"])
 	}
 }
 

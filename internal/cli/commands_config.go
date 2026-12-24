@@ -111,7 +111,7 @@ func configCommand() *cli.Command {
 			},
 			{
 				Name:  "bridge",
-				Usage: "harness resource inheritance (skills, MCP, …)",
+				Usage: "user files that a harness shares with runs",
 				Commands: []*cli.Command{
 					{
 						Name:      "status",
@@ -122,12 +122,9 @@ func configCommand() *cli.Command {
 					},
 					{
 						Name:      "set",
-						Usage:     "set bridge mode: <tool> <resource> <inherit|false> | --global never <resource>",
-						ArgsUsage: "<tool> <resource> <mode> | --global never <resource>",
-						Flags: []cli.Flag{
-							&cli.BoolFlag{Name: "global", Usage: "add resource to tools.bridge.never"},
-						},
-						Action: runConfigBridgeSet,
+						Usage:     "set bridge mode: <tool> <resource> <inherit|false>",
+						ArgsUsage: "<tool> <resource> <mode>",
+						Action:    runConfigBridgeSet,
 					},
 				},
 			},
@@ -240,17 +237,6 @@ func truncateDisplay(s string, max int) string {
 	return string(runes[:max-3]) + "..."
 }
 
-// unwrapConfigMap peels GET /v1/config {"config":{…}} so keys match local defaults.*.
-func unwrapConfigMap(body map[string]any) map[string]any {
-	if body == nil {
-		return map[string]any{}
-	}
-	if inner, ok := body["config"].(map[string]any); ok {
-		return inner
-	}
-	return body
-}
-
 func runConfigSet(_ context.Context, c *cli.Command) error {
 	if c.NArg() < 2 {
 		return fmt.Errorf("usage: trebi config set <key> <value>")
@@ -329,9 +315,7 @@ func runConfigBridgeStatus(_ context.Context, c *cli.Command) error {
 		return err
 	}
 	tool := c.Args().Get(0)
-	out := map[string]any{
-		"global": cfg.Tools.Bridge,
-	}
+	out := map[string]any{}
 	if tool != "" {
 		if pin := cfg.Tools.Pin(tool); pin != nil {
 			out["tool"] = tool
@@ -354,24 +338,6 @@ func runConfigBridgeStatus(_ context.Context, c *cli.Command) error {
 }
 
 func runConfigBridgeSet(_ context.Context, c *cli.Command) error {
-	state := appStateFor(c)
-	cfg, err := configFor(c)
-	if err != nil {
-		return err
-	}
-	if c.Bool("global") {
-		// --global never <resource> — append, do not replace.
-		if c.NArg() < 2 || c.Args().Get(0) != "never" {
-			return fmt.Errorf("usage: trebi config bridge set --global never <resource>")
-		}
-		resource := c.Args().Get(1)
-		joined, err := mergeBridgeNever(cfg, state.client, resource)
-		if err != nil {
-			return err
-		}
-		req := request.BuildConfigSet("tools.bridge.never", joined)
-		return applyConfigHTTPOrLocal(c, state, req, "tools.bridge.never", joined)
-	}
 	if c.NArg() < 3 {
 		return fmt.Errorf("usage: trebi config bridge set <tool> <resource> <inherit|false>")
 	}
@@ -381,42 +347,7 @@ func runConfigBridgeSet(_ context.Context, c *cli.Command) error {
 		return err
 	}
 	key := "tools." + tool + ".bridge.resources." + resource
-	return applyConfigHTTPOrLocal(c, state, req, key, mode)
-}
-
-// mergeBridgeNever reads current tools.bridge.never and appends resource if missing.
-func mergeBridgeNever(cfg *config.Config, client *APIClient, resource string) (string, error) {
-	var list []string
-	if cfg.Tools.Bridge != nil {
-		list = append(list, cfg.Tools.Bridge.Never...)
-	}
-	// Also try API when available (daemon may have newer state).
-	if client != nil {
-		var body map[string]any
-		if err := client.GetJSON(request.BuildConfigGet().Path, &body); err == nil {
-			doc := unwrapConfigMap(body)
-			if tools, ok := doc["tools"].(map[string]any); ok {
-				if br, ok := tools["bridge"].(map[string]any); ok {
-					switch n := br["never"].(type) {
-					case []any:
-						list = nil
-						for _, x := range n {
-							list = append(list, fmt.Sprint(x))
-						}
-					case []string:
-						list = n
-					}
-				}
-			}
-		}
-	}
-	for _, x := range list {
-		if x == resource {
-			return strings.Join(list, ","), nil
-		}
-	}
-	list = append(list, resource)
-	return strings.Join(list, ","), nil
+	return applyConfigHTTPOrLocal(c, appStateFor(c), req, key, mode)
 }
 
 func applyConfigHTTPOrLocal(c *cli.Command, state *appState, req request.HTTPRequest, key, value string) error {

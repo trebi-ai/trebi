@@ -115,7 +115,7 @@ var tables = []tableSpec{ //nolint:gochecknoglobals // read-only table list; the
 	{name: "conversation_message_refs", where: `message_id IN (SELECT id FROM conversation_messages WHERE ` + inConvs + `)`},
 	{name: "channel_pointers", where: byWS},
 	{name: "assistant_sessions", where: byWS, clear: map[string]any{
-		"status": "closed", "vendor_id": "", "actor_token_hash": "", "visor_session_id": nil, "visor_seq": 0,
+		"status": "closed", "vendor_id": "", "actor_token_hash": "", "tool_mcp_json": "[]", "visor_session_id": nil, "visor_seq": 0,
 	}},
 	{name: "events", ignore: true, where: `id IN (SELECT trigger_event_id FROM runs WHERE workspace_id = ?
 		UNION SELECT event_id FROM event_queue WHERE workspace_id = ?
@@ -201,6 +201,10 @@ var skipped = []Skipped{ //nolint:gochecknoglobals // read-only list, written in
 	{"harness_files", "harness setup is per machine"},
 	{"harness_state", "harness setup is per machine"},
 	{"harness_usage", "harness setup is per machine"},
+	{"run_item_choices", "the items of runs are per machine"},
+	{"run_item_seen", "the items of runs are per machine"},
+	{"run_item_own", "the items of runs are per machine"},
+	{"run_item_state", "the items of runs are per machine"},
 	{"pauses", "pauses hold the runs of one machine"},
 	{"pause_misses", "pauses hold the runs of one machine"},
 	{"folder_links", "folder links are per machine"},

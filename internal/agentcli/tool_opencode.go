@@ -11,7 +11,6 @@ import (
 	"time"
 
 	agentwire "github.com/trebi-ai/agent-wire"
-	"github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/harness"
 	"github.com/trebi-ai/trebi/internal/home"
 )
@@ -39,9 +38,10 @@ func (t opencodeTool) PrepareLaunch(command string) LaunchPlan {
 // InjectMCP sets OPENCODE_CONFIG_CONTENT to the fragment that carries the
 // injected servers. OpenCode merges it with the user's own config. A value
 // already in plan.Env (the job env) keeps its keys; the injected servers go
-// into its "mcp" object.
+// into its "mcp" object. A pane run also reads no Claude skills: only a run
+// with no pane can turn off the skills of the user one by one.
 func (t opencodeTool) InjectMCP(plan *LaunchPlan, servers []agentwire.MCPServer, _ RunFiles) error {
-	content, err := agentwire.OpenCodeConfigContent(servers)
+	content, err := agentwire.OpenCodeConfigContent(agentwire.OpenCodeContent{Servers: servers})
 	if err != nil {
 		return err
 	}
@@ -55,6 +55,7 @@ func (t opencodeTool) InjectMCP(plan *LaunchPlan, servers []agentwire.MCPServer,
 		}
 	}
 	plan.Env["OPENCODE_CONFIG_CONTENT"] = content
+	plan.Env["OPENCODE_DISABLE_CLAUDE_CODE_SKILLS"] = "1"
 	return nil
 }
 
@@ -175,38 +176,31 @@ func (t opencodeTool) launchEnv() map[string]string {
 	t.tool = t.home()
 	cfg, dir := t.prepare()
 	data := opencodeDataHome(t.home())
-	if t.name == OpenCode2 {
-		// V2 reads the operator's own config directories. The 1.x variables are
-		// not honored in the builds tested on 2026-09-22: `debug config` lists
-		// only the global directories, and a plugin declared in an injected
-		// directory never loads. So the trebi home stays out of a V2 launch and
-		// the bridge assets written under it do not reach V2 — the operator's
-		// own skills and config do. Re-check when the V2 config surface settles.
-		return map[string]string{"XDG_DATA_HOME": data, "OPENCODE_DISABLE_AUTOUPDATE": "1"}
-	}
-	cfgPath := filepath.Join(dir, "opencode.json")
-	if config.ResourceOwn(t.name, "config", cfg) {
-		// Trebi's copy of the user config; the run plugin still loads from
-		// OPENCODE_CONFIG_DIR.
-		cfgPath = filepath.Join(dir, harness.OpenCodeOwnConfig)
-	}
 	env := map[string]string{
-		// OPENCODE_CONFIG_DIR adds the trebi home as a config directory, so
-		// OpenCode scans the skills and plugins the bridge injects there and
-		// reads opencode.json from it. It adds to the user's config: the real
-		// XDG config dir stays in the list.
-		"OPENCODE_CONFIG_DIR": dir,
-		"XDG_DATA_HOME":       data,
-		// Kept for OpenCode builds without OPENCODE_CONFIG_DIR: the same file
-		// then merges as an explicit config.
-		"OPENCODE_CONFIG":             cfgPath,
+		// OpenCode 2 reads this folder in place of the user config folder.
+		// OpenCode 1 adds it.
+		"OPENCODE_CONFIG_DIR":         dir,
+		"XDG_DATA_HOME":               data,
 		"OPENCODE_DISABLE_AUTOUPDATE": "1",
 	}
-	if !cfg.ClaudeCompat(t.name, "agents") {
+	if !cfg.ClaudeCompat(t.home(), "agents") {
 		env["OPENCODE_DISABLE_CLAUDE_CODE_PROMPT"] = "1"
 	}
-	if !cfg.ClaudeCompat(t.name, "skills") {
-		env["OPENCODE_DISABLE_CLAUDE_CODE_SKILLS"] = "1"
+	if t.name == OpenCode2 {
+		return env
+	}
+	// Kept for OpenCode builds without OPENCODE_CONFIG_DIR: the same file
+	// then merges as an explicit config.
+	env["OPENCODE_CONFIG"] = filepath.Join(dir, "opencode.json")
+	switch user := filepath.Join(harness.UserHome(), ".config", "opencode", "opencode.json"); cfg.ResourceMode(t.home(), "config") {
+	case "own":
+		// Trebi's copy of the user config; the run plugin still loads from
+		// OPENCODE_CONFIG_DIR.
+		env["OPENCODE_CONFIG"] = filepath.Join(dir, harness.OpenCodeOwnConfig)
+	case "inherit":
+		if fileExists(user) {
+			env["OPENCODE_CONFIG"] = user
+		}
 	}
 	return env
 }
@@ -245,10 +239,6 @@ func (opencodeLifecycle) materialize(dir string) error {
 	ocJSON := map[string]any{
 		"$schema": "https://opencode.ai/config.json",
 		"plugin":  []string{"file://" + filepath.ToSlash(abs)},
-	}
-	if memory := filepath.Join(dir, "AGENTS.md"); fileExists(memory) {
-		// Trebi's own instructions file (D10 "own" mode).
-		ocJSON["instructions"] = []string{memory}
 	}
 	if s := serviceAt(dir, OpenCode); s != nil {
 		// The variant speaks to its service. The key is a reference to the

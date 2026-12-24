@@ -173,6 +173,7 @@ func (s *Server) harnessRow(ctx context.Context, cfg *config.Config, info harnes
 	row["asks_approval"] = config.HarnessAsksApproval(kind)
 	row["effort_levels"] = config.HarnessEffortLevels(kind)
 	row["own_files"] = s.harness.OwnCount(ctx, info.Name)
+	row["preferences"] = harness.Preferences(cfg, info.Name)
 	s.versionRow(ctx, cfg, info.Name, row)
 	return row
 }
@@ -367,7 +368,10 @@ func (s *Server) moveHarnessUsers(ctx context.Context, cfg *config.Config, from,
 
 // writeHarnessErr maps a harness service error to a status.
 func writeHarnessErr(w http.ResponseWriter, err error) {
+	var pref *harness.PreferenceError
 	switch {
+	case errors.As(err, &pref):
+		writeErrDetails(w, http.StatusBadRequest, "validation", pref.Message, map[string]any{"field": pref.Field})
 	case errors.Is(err, harness.ErrVariantExists):
 		writeErr(w, http.StatusConflict, "exists", err.Error())
 	case errors.Is(err, harness.ErrInvalid):

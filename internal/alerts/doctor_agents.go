@@ -37,9 +37,9 @@ type ActionsChecker interface {
 	ActionsSupported(ctx context.Context, harness, runtime string, hasMCP bool) error
 }
 
-// MCPFinder reads the MCP servers of the installed harness configs.
+// MCPFinder reads the MCP servers in the config files of the harnesses.
 type MCPFinder interface {
-	FoundMCP(ctx context.Context) ([]harness.MCPServer, error)
+	MachineServers(ctx context.Context) []harness.MCPServer
 }
 
 // CollectAgentDoctorFindings checks agent-only optional configuration against
@@ -105,10 +105,8 @@ func agentKitFindingsWithFinder(st *store.Store, sk *skills.Service, actions Act
 	}
 	inherited := map[string]bool{}
 	if finder != nil {
-		if servers, err := finder.FoundMCP(ctx); err == nil {
-			for _, server := range servers {
-				inherited[server.Name] = true
-			}
+		for _, server := range finder.MachineServers(ctx) {
+			inherited[server.Name] = true
 		}
 	}
 
@@ -724,7 +722,7 @@ func connectorFindings(ctx context.Context, actions ActionsChecker, wsID, short,
 		if inherited[name] {
 			return []DoctorFinding{{
 				ID: id, Severity: "warn", Code: "kit_connector_inherited",
-				Message: fmt.Sprintf("%s names inherited MCP server %s; the harness bridge already gives it to the run", short, name),
+				Message: fmt.Sprintf("%s names %s, an MCP server of this machine; a run gets it when it is on in the Tools page", short, name),
 			}}
 		}
 		return []DoctorFinding{{

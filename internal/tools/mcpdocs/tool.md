@@ -53,32 +53,62 @@ Read the state of "Use these tools in Claude and Codex outside Trebi". The reply
 Turn the tools on or off for Claude and Codex sessions outside Trebi. Trebi changes only the hook entry of each harness, never a shell file. The reply is the hook state.
 - `on` (boolean, required): true to turn on.
 
-### instructions
-Read the global instructions: the source, the one copy, and the global instruction file of each harness on this machine, for example `CLAUDE.md` of Claude and `AGENTS.md` of Codex. The reply is `{"source", "copy", "hash", "files": [{"harness", "path", "state", "installed", "target", "copy", "note"}], "notes"}`. `source` is `own`, `local:<path>`, or `github:<owner>/<repo>[/<path>][@<ref>]`, and empty when Trebi does not manage the instructions. `state` is `linked` (a link to the one copy), `missing`, `same` (a file with the text of the one copy), `differs` (a file with other text), or `unsupported` (the harness has no global instruction file). `target` is true for a file that sync links.
-
-### instructions_diff
-Show the text change of each harness file that has other text than the one copy. `before` is the one copy and `after` is the harness file; each is base64 of the bytes. With `harness`, only that harness. The reply is `{"items": [{"harness", "path", "state", "before", "after"}]}`. Tell the user which file differs. To make that text the one copy, use `instructions_import`.
-- `harness` (string, optional): the harness name, for example `codex`.
-
-### instructions_set
-Set the source of the global instructions and the harnesses that link to it, or remove the entry with `off`. Trebi writes the entry to the tool config of the user with a backup, then links the file of each target harness to the one copy. A file with other text stays. The reply is `{"harness", "from", "copy", "backup", "config": {"file", "changed"}, "sync": [{"harness", "path", "from", "action", "backup", "error"}]}`. `action` is `link`, `replace`, `keep`, `leave` (the file has other text and stays), or `release` (a link becomes a plain file again).
-- `from` (string, required unless `off`): the source: `own`, `local:<path>`, or `github:<owner>/<repo>[/<path>][@<ref>]`.
-- `harnesses` (array, optional): the harnesses that link to the one copy, for example `["claude", "codex"]`. With none, each harness on this machine with a global instruction file links.
-- `off` (boolean, optional): remove the entry. Each link becomes a plain file again. Send no `from` and no `harnesses` with it.
-- `dry_run` (boolean, optional): show the change and write nothing.
-
-### instructions_import
-Adopt the global instruction file of a harness as the one copy. Trebi backs up the tool config and the old copy, writes the file as the one copy, and links the file of each target harness to it. This call changes the global instructions of each target harness: call it with `dry_run` first, show the plan to the user, and repeat it with `confirm: true` only when the user agrees. Without `confirm`, the reply is `400 validation` with `details.confirm_required` and `details.plan`. The reply is the report of `instructions_set`, with `harness` and `from` of the adopted file.
-- `harness` (string, required): the harness that owns the file, for example `claude`.
-- `confirm` (boolean, optional): the user agreed to the plan.
-- `dry_run` (boolean, optional): show the plan and write nothing.
-
 ### instructions_scan
 Scan a folder for the instruction files of a repository: each `CLAUDE.md` and `GEMINI.md` below the folder. The walk skips `.git`, `node_modules`, `vendor`, and each hidden folder. With `fix`, each file that has other text than the `AGENTS.md` next to it becomes a stub with the one line `@AGENTS.md`, and Trebi backs up each old file. With `fix`, call it with `dry_run` first, show the plan (`fixed`) to the user, and repeat it with `confirm: true` only when the user agrees. Without `confirm`, the reply is `400 validation` with `details.confirm_required` and `details.plan`. Without `fix`, the call writes nothing. The reply is `{"root", "files": [{"path", "name", "state", "extra"}], "fixed": [{"path", "backup"}]}`. `state` is `stub`, `linked` (a link to the `AGENTS.md` next to it), `differs` (other text; `extra` counts the lines that `AGENTS.md` does not have), or `alone` (no `AGENTS.md` next to it).
 - `root` (string, required): the absolute path of the folder.
 - `fix` (boolean, optional): replace each file that differs with the stub.
 - `confirm` (boolean, optional): the user agreed to the plan.
 - `dry_run` (boolean, optional): list the fixes and write nothing.
+
+### items
+List the skills, the MCP servers, and the instruction sections that runs can get. Trebi reads them from the harnesses of this machine and never changes them; `origin` is `machine` for these and `trebi` for the items that Trebi keeps. The reply is `{"items": [item], "harnesses": [{"name", "label", "base", "default", "instructions", "instructions_path", "loads_itself"}], "reviewed", "attention": {"review", "logins", "new"}, "errors": [{"harness", "kind", "path", "message"}]}`. An item has `id`, `kind` (`skill`, `mcp`, or `instruction`), `name`, `description`, `origin`, `source`, `found_in` (the harnesses that hold it), `on` (the choice for all harnesses), `exceptions` (harness name to true or false), `on_harnesses`, `runs_on` (the same in words), `locked`, `kept`, `new`, `editable`, `removable`, `mcp` (`{transport, address, has_key, login}`), and `instruction` (`{lines, whole}`). `login` is `none`, `in`, `out`, `ended`, or `unknown`. `loads_itself` lists the kinds that a harness always loads from its own folder; a choice cannot stop these.
+- `refresh` (boolean, optional): read each file again.
+
+### item_get
+Read one item with its path, its text, and its hash. `variants` lists the content of each harness when the harnesses hold different content.
+- `id` (string, required): the item id, from `items`.
+
+### items_set
+Turn items on or off for runs. All changes apply, or none. A change with no `harness` sets the choice for all harnesses, and `exceptions` replaces all exceptions. A change with `harness` sets the exception of that harness; `on: null` removes it. The harness name is the exact name: a variant does not follow its base. The reply is `{"items", "undo", "attention"}`. To bring back the state of before, send `undo` as `changes`. An item that is always on replies `409 conflict`.
+- `changes` (array, required): `[{"id", "on", "harness", "exceptions"}]`.
+
+### item_add
+Add an item that only runs use. It is on for all harnesses. It does not change a file of a harness. A name that exists replies `409 conflict`. A server that needs a key belongs in the file of a harness: a `source` with a key replies `400 validation`. The reply is the item with its text.
+- `kind` (string, required): `skill`, `mcp`, or `instruction`.
+- `name` (string, required): the name. A skill name has only small letters, digits, and dashes.
+- `source` (string, required): the full path of a folder or a git link of a skill, the address or the command of a server, or the text of an instruction.
+
+### item_edit
+Change the text of an instruction that Trebi keeps. An item of this machine replies `409 conflict`: copy it with `item_copy`. When the text changed after the read, the reply is `412 precondition_failed`.
+- `id` (string, required): the item id.
+- `text` (string, required): the new text.
+- `hash` (string, required): the `hash` of `item_get`.
+
+### item_remove
+Remove an item that a person or the assistant added. An item of this machine, of a connector, or of Trebi itself replies `409 conflict`; turn it off with `items_set`. Destructive.
+- `id` (string, required): the item id.
+- `confirm` (boolean, required): ask the user first. Without it the call returns `validation` with `details.confirm_required`.
+
+### item_copy
+Make a copy of an instruction that runs use, and turn the original off. Then change the copy with `item_edit`. The file on this machine stays as it is. The reply is `{"copy", "original"}`.
+- `id` (string, required): the item id.
+- `name` (string, optional): the name of the copy. The default is "X (copy)".
+
+### item_login
+Start the login of a remote MCP server. One login is for all runs. The reply is `{url?, flow?, done}`: the user opens `url` in the browser. A server that needs no login replies `409 conflict`.
+- `id` (string, required): the item id.
+
+### item_logout
+End the login of a remote MCP server. Runs do not get the server until the next login. The reply is the item.
+- `id` (string, required): the item id.
+
+### items_preview
+Show what a run of one harness gets now. The reply is `{"harness", "text", "sections": [{"id", "name", "origin"}], "machine_text", "machine_path", "skills": [name], "mcp": [name], "left_out": [{"id", "kind", "name", "reason"}]}`. `text` is the instructions of the run, and `machine_text` is the file that the harness reads outside Trebi. `reason` is `login` or `unsupported`.
+- `harness` (string, required): the harness name.
+
+### items_seen
+Mark the new items as seen. With `reviewed`, also end the first review and close its Inbox item. Call it only when the user looked at the items.
+- `reviewed` (boolean, optional): the user agrees with the choices.
 
 ### login
 Start the login of a tool. An OAuth server returns `{url, flow?}` to open in the browser. A tool whose program has a connector starts the connector login and returns `{url?, flow?, done}`. A tool with its own `login:` command and no connector returns `409 conflict`: log in from a terminal with `toolbed login <name>`. A tool that needs a token value returns `400 validation`: set it with `env_set`. The reply is `{url?, flow?, done}`.

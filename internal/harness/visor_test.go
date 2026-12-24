@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -223,8 +224,8 @@ func TestVisorFiles(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(r.user, ".claude"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	userFile := filepath.Join(r.user, ".claude", "CLAUDE.md")
-	if err := os.WriteFile(userFile, []byte("user rules\n"), 0o600); err != nil {
+	userFile := filepath.Join(r.user, ".claude", "settings.json")
+	if err := os.WriteFile(userFile, []byte("{\"model\": \"opus\"}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.svc.persistMode(ctx, "claude", AuthModeSeparate); err != nil {
@@ -240,26 +241,26 @@ func TestVisorFiles(t *testing.T) {
 	if _, err := r.svc.ReadFile(ctx, "claude", "nope", ""); !errors.Is(err, ErrUnknownFile) {
 		t.Fatalf("unknown key: %v", err)
 	}
-	if err := r.svc.OwnFile(ctx, "claude", "user_memory", ""); err != nil {
+	if err := r.svc.OwnFile(ctx, "claude", "settings_prefs", ""); err != nil {
 		t.Fatal(err)
 	}
 	if r.svc.OwnCount(ctx, "claude") != 1 {
 		t.Fatal("own count after own")
 	}
-	fc, err := r.svc.ReadFile(ctx, "claude", "user_memory", "")
-	if err != nil || fc.Content != "user rules\n" {
+	fc, err := r.svc.ReadFile(ctx, "claude", "settings_prefs", "")
+	if err != nil || !strings.Contains(fc.Content, "opus") {
 		t.Fatalf("read own copy: %q %v", fc.Content, err)
 	}
-	if _, err := r.svc.WriteFile(ctx, "claude", "user_memory", "trebi rules\n", "stale"); !errors.Is(err, agentvisor.ErrStale) {
+	if _, err := r.svc.WriteFile(ctx, "claude", "settings_prefs", "{\"model\": \"haiku\"}\n", "stale"); !errors.Is(err, agentvisor.ErrStale) {
 		t.Fatalf("stale write: %v", err)
 	}
-	if _, err := r.svc.WriteFile(ctx, "claude", "user_memory", "trebi rules\n", fc.ETag); err != nil {
+	if _, err := r.svc.WriteFile(ctx, "claude", "settings_prefs", "{\"model\": \"haiku\"}\n", fc.ETag); err != nil {
 		t.Fatal(err)
 	}
-	if b, _ := os.ReadFile(userFile); string(b) != "user rules\n" {
+	if b, _ := os.ReadFile(userFile); string(b) != "{\"model\": \"opus\"}\n" {
 		t.Fatal("a write must not change the user file")
 	}
-	if err := r.svc.ResetFile(ctx, "claude", "user_memory"); err != nil {
+	if err := r.svc.ResetFile(ctx, "claude", "settings_prefs"); err != nil {
 		t.Fatal(err)
 	}
 	if r.svc.OwnCount(ctx, "claude") != 0 {

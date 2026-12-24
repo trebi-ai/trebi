@@ -62,9 +62,18 @@ type ToolMCPAuth interface {
 	ToolMCPToken(ctx context.Context, tool, runID string) (string, error)
 }
 
-// ToolMCPCall is one request to the proxy of a toolbed server.
+// ToolMCPCall is one request to the proxy of a toolbed server. Server is set
+// for a server that no tool of toolbed has.
 type ToolMCPCall struct {
 	Tool, Upstream, RunID string
+	Server                ToolMCPServer
+}
+
+// ToolMCPServer sends a request to a server with its own key or login. String
+// gives the origin of the server. An empty target is the server itself.
+type ToolMCPServer interface {
+	fmt.Stringer
+	Do(ctx context.Context, method, target string, hdr http.Header, body []byte) (*http.Response, error)
 }
 
 // mcpSend sends one upstream request.
@@ -142,10 +151,19 @@ func (p *MCPProxy) WithElicitWait(d time.Duration) *MCPProxy {
 // adds the bearer token from the login store and retries once on 401. It
 // applies no connector tool states.
 func (p *MCPProxy) ServeTool(w http.ResponseWriter, r *http.Request, call ToolMCPCall) error {
-	if p.tools == nil {
+	if p.tools == nil && call.Server == nil {
 		return errors.New("the tool MCP proxy has no auth source")
 	}
 	upstream := call.Upstream
+	if call.Server != nil {
+		upstream = call.Server.String()
+		if ep := r.URL.Query().Get(endpointParam); ep != "" {
+			var err error
+			if upstream, err = sameOrigin(upstream, ep); err != nil {
+				return err
+			}
+		}
+	}
 	if upstream == "" {
 		var err error
 		if upstream, err = p.tools.ToolMCPUpstream(r.Context(), call.Tool, call.RunID); err != nil {
@@ -203,6 +221,17 @@ func (p *MCPProxy) Serve(w http.ResponseWriter, r *http.Request, call MCPCall) e
 // toolSend sends one request to a toolbed MCP server and retries once with
 // a fresh token after a 401.
 func (p *MCPProxy) toolSend(ctx context.Context, call ToolMCPCall, method string, t *mcpTarget, hdr http.Header, body []byte) (*http.Response, error) {
+	if call.Server != nil {
+		target := t.upstream
+		if target == call.Server.String() {
+			target = ""
+		}
+		resp, err := call.Server.Do(ctx, method, target, mcpHeader(hdr), body)
+		if errors.Is(err, mcpauth.ErrLoginRequired) {
+			err = &upstreamError{code: rpcLogin, text: "Log in to " + call.Tool + " on the Tools page"}
+		}
+		return resp, err
+	}
 	resp, err := p.toolDo(ctx, call, method, t.upstream, hdr, body)
 	if err != nil {
 		return nil, err
@@ -213,6 +242,17 @@ func (p *MCPProxy) toolSend(ctx context.Context, call ToolMCPCall, method string
 	_, _ = io.Copy(io.Discard, resp.Body) //nolint:errcheck // retry the call
 	resp.Body.Close()                     //nolint:errcheck,gosec // read
 	return p.toolDo(ctx, call, method, t.upstream, hdr, body)
+}
+
+// mcpHeader keeps the headers that pass through the proxy.
+func mcpHeader(hdr http.Header) http.Header {
+	out := http.Header{}
+	for _, k := range mcpHeaders {
+		if v := hdr.Get(k); v != "" {
+			out.Set(k, v)
+		}
+	}
+	return out
 }
 
 func (p *MCPProxy) toolDo(ctx context.Context, call ToolMCPCall, method, upstream string, hdr http.Header, body []byte) (*http.Response, error) {
@@ -232,11 +272,7 @@ func (p *MCPProxy) toolDo(ctx context.Context, call ToolMCPCall, method, upstrea
 	if err != nil {
 		return nil, err
 	}
-	for _, k := range []string{"Content-Type", "Accept", "Mcp-Session-Id", "Mcp-Protocol-Version", "Last-Event-Id"} {
-		if v := hdr.Get(k); v != "" {
-			req.Header.Set(k, v)
-		}
-	}
+	req.Header = mcpHeader(hdr)
 	req.Header.Set("Authorization", "Bearer "+token)
 	client := p.http
 	if client == nil {

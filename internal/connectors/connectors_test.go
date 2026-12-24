@@ -22,6 +22,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
 	"github.com/trebi-ai/trebi/internal/connectors/protocol"
 	"github.com/trebi-ai/trebi/internal/connectors/protocol/fakeadapter"
+	"github.com/trebi-ai/trebi/internal/harness"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/routing"
@@ -31,7 +32,6 @@ import (
 	"github.com/trebi-ai/trebi/internal/skills"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/storetest"
-	"github.com/trebi-ai/trebi/internal/toolbed"
 	"github.com/trebi-ai/trebi/internal/waittest"
 	"github.com/trebi-ai/trebi/internal/workspaces"
 )
@@ -513,14 +513,7 @@ func TestConnectorsWorkspaceOverride(t *testing.T) {
 func TestConnectorsInheritedUnionAndGuard(t *testing.T) {
 	_, _, svc := openStack(t)
 	ctx := context.Background()
-	user := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(user, ".claude"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(user, ".claude.json"), []byte(`{"mcpServers":{"sling":{"command":"sling","args":["serve","mcp"]}}}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	svc.WithMCPFinder(toolbedFinder(t, user))
+	svc.WithMCPFinder(machineServers{{Name: "sling", Transport: "stdio", Command: "sling serve mcp"}})
 
 	list := svc.List("")
 	if len(list) != 1 {
@@ -2418,8 +2411,6 @@ func TestHeaderModeToken(t *testing.T) {
 	}
 }
 
-func toolbedFinder(t *testing.T, userHome string) *toolbed.Service {
-	t.Helper()
-	t.Setenv("HOME", userHome)
-	return toolbed.New(nil, toolbed.Options{Home: filepath.Join(t.TempDir(), "toolbed"), Path: os.Getenv("PATH")})
-}
+type machineServers []harness.MCPServer
+
+func (m machineServers) MachineServers(context.Context) []harness.MCPServer { return m }

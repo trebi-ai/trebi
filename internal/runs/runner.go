@@ -326,6 +326,14 @@ func (o *LaunchOpts) writeFiles() error {
 }
 
 // wantsFake reports the fake-harness path (contract e2e without real LLM binary).
+// harnessName is the harness of the launch. A variant keeps its own name.
+func (o *LaunchOpts) harnessName() string {
+	if o.Command == "" && o.Harness != "" && harness.Known(o.Harness) {
+		return o.Harness
+	}
+	return agentcli.Detect(cmp.Or(o.harnessCommand(), "claude")).Name()
+}
+
 func (o *LaunchOpts) wantsFake() bool {
 	return len(o.FakeCommand) > 0 || o.Harness == "fake" || os.Getenv("TREBI_FAKE_HARNESS") != ""
 }
@@ -482,10 +490,14 @@ func (s *Service) CreateAndLaunch(ctx context.Context, opts LaunchOpts) (*Run, s
 	related, relatedMode := s.applyRelated(ctx, &opts)
 	s.prepMemory(ctx, &opts)
 	s.resolveSkills(ctx, &opts)
+	s.resolveItems(ctx, &opts)
 	s.applyWakePrompt(ctx, &opts)
 	var hints []string
 	if opts.ResumeSessionID == "" {
-		hints = append(hints, connectorHint(opts.Actions), scopedSkillHint(opts.Skills), viewSkillHint(opts.Tools, opts.Skills, opts.Actions), outputsHint(opts.Outputs))
+		if t := agentcli.Detect(cmp.Or(opts.harnessCommand(), "claude")); runRuntimeName(s, t, opts) == "tui" {
+			hints = append(hints, opts.Tools.Instructions) // a pane has no other way to get them
+		}
+		hints = append(hints, connectorHint(opts.Actions), scopedSkillHint(opts.Skills), viewSkillHint(opts.Tools, opts.Skills, opts.Actions), LoginHint(opts.Tools.LeftOut), outputsHint(opts.Outputs))
 	}
 	for _, hint := range append(hints, s.promptHints(ctx, opts)...) {
 		if hint == "" {
@@ -651,10 +663,7 @@ func (s *Service) launch(ctx context.Context, opts LaunchOpts) (run *Run, err er
 	}
 	opts.cfg = opts.config()
 	command := opts.harnessCommand()
-	name := agentcli.Detect(cmp.Or(command, "claude")).Name()
-	if opts.Command == "" && opts.Harness != "" && harness.Known(opts.Harness) {
-		name = opts.Harness
-	}
+	name := opts.harnessName()
 	if !harnessOn(opts.cfg, name) {
 		return s.FailBeforeLaunch(ctx, opts, EndHarnessOff, map[string]string{"message": harness.OffMessage(name)})
 	}

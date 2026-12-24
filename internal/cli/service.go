@@ -25,7 +25,6 @@ import (
 	"github.com/trebi-ai/trebi/internal/apps"
 	config "github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/daemon"
-	"github.com/trebi-ai/trebi/internal/harness"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/platform"
 	"github.com/trebi-ai/trebi/internal/request"
@@ -928,13 +927,13 @@ func runDaemon(parent context.Context, c *cli.Command) error {
 	srv.BindPauses(cp.Pauses)
 	srv.BindToolbed(cp.Toolbed)
 	srv.BindSpeech(cp.Speech)
+	srv.BindRunItems(cp.RunItems)
 	srv.BindFolders(cp.Folders)
 	srv.BindLinks(cp.Links)
 	srv.BindOutbox(cp.Outbox)
 	srv.BindChannels(cp.Channels)
 	srv.BindRouter(cp.Router)
 	srv.BindAssistant(cp)
-	srv.Skills().WithUserHome(harness.UserHome())
 	pc, err := phoneCloud(c)
 	if err != nil {
 		return err
