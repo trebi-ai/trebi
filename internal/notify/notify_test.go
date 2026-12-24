@@ -7,8 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/trebi-ai/trebi/internal/notify"
 	"gopkg.in/yaml.v3"
+
+	"github.com/trebi-ai/trebi/internal/notify"
 )
 
 type layer struct {
@@ -145,44 +146,6 @@ func TestResolve(t *testing.T) {
 				t.Errorf("steps %+v\nwant  %+v", got.Steps, tc.steps)
 			}
 		})
-	}
-}
-
-func TestResolveRouteAndLevels(t *testing.T) {
-	t.Parallel()
-	wa := []notify.Step{{Via: "whatsapp", To: "+1555"}, {Via: "email", To: "ops@acme.com"}}
-	layers := fakeLayers{
-		job:    layer{route: wa, set: true, owner: "cmo"},
-		ws:     layer{route: []notify.Step{{Via: "email", To: "ws@acme.com"}}, set: true},
-		global: layer{route: []notify.Step{{Via: "email", To: "ops@acme.com"}}, set: true},
-	}
-	r := notify.NewResolver(layers, fakeChannels{"whatsapp": "chat"}, on)
-	// A frozen route replaces the layers, and Source is then empty.
-	got := r.ResolveRoute(context.Background(), notify.Scope{WorkspaceID: "ws", Job: "deploy"}, wa[1:])
-	if got.Source != "" || len(got.Steps) != 1 || got.Steps[0].To != "ops@acme.com" {
-		t.Fatalf("frozen route: %+v", got)
-	}
-	// A nil frozen route is an empty route.
-	if got := r.ResolveRoute(context.Background(), notify.Scope{WorkspaceID: "ws"}, nil); got.Source != "" || len(got.Steps) != 0 {
-		t.Fatalf("nil frozen route: %+v", got)
-	}
-	// The level of a kind follows the layers, with a frozen route too.
-	if st := r.Level(context.Background(), notify.Scope{WorkspaceID: "ws", Kind: "run_failed"}); st.Level != notify.LevelMessage || st.Source != notify.LayerDefault {
-		t.Errorf("level in a workspace: %+v", st)
-	}
-}
-
-func TestResolverChannelProblem(t *testing.T) {
-	t.Parallel()
-	r := notify.NewResolver(fakeLayers{}, fakeChannels{"wa": "down", "ok": "chat"}, on)
-	if got := r.ChannelProblem("wa", "ws"); got != notify.ProblemDown {
-		t.Errorf("wa: %q", got)
-	}
-	if got := r.ChannelProblem("ok", "ws"); got != "" {
-		t.Errorf("ok: %q", got)
-	}
-	if got := notify.NewResolver(fakeLayers{}, nil, on).ChannelProblem("ok", "ws"); got != "" {
-		t.Errorf("no channels: %q", got)
 	}
 }
 

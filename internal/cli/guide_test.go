@@ -9,8 +9,9 @@ import (
 	"testing"
 	"unicode"
 
-	"github.com/trebi-ai/trebi/internal/guides"
 	"github.com/urfave/cli/v3"
+
+	"github.com/trebi-ai/trebi/internal/guides"
 )
 
 func TestGuideListAndGet(t *testing.T) {
@@ -58,7 +59,7 @@ func TestGuideCommandDrift(t *testing.T) {
 
 func TestGuideCorpusLoaded(t *testing.T) {
 	t.Parallel()
-	if n := len(guides.List()); n != 20 {
+	if n := len(guides.List()); n != 21 {
 		t.Fatalf("guides.List = %d", n)
 	}
 }

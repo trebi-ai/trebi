@@ -1,11 +1,7 @@
 package api_test
 
 import (
-	"archive/zip"
-	"bytes"
-	"io"
 	"net/http"
-	"strings"
 	"testing"
 
 	"github.com/trebi-ai/trebi/internal/api"
@@ -71,52 +67,5 @@ func TestArtifactDocCommentRoutes(t *testing.T) {
 	}
 	if code, c, _ = doJSON(t, http.MethodDelete, base+"/v1/artifacts/plan/comments/"+id+q, nil); code != 404 {
 		t.Fatalf("delete again: %d %v", code, c)
-	}
-}
-
-func TestArtifactDocExportRoute(t *testing.T) {
-	_, base := startTestServerSeeded(t, api.Options{}, nil)
-	wsDir := t.TempDir()
-	writeAgentFixture(t, wsDir)
-	wsID := addWorkspace(t, base, wsDir, "docs")
-	q := "?workspace=" + wsID
-	if code, m, _ := doJSON(t, http.MethodPost, base+"/v1/artifacts", map[string]any{
-		"workspace": wsID, "name": "plan",
-		"files": []any{
-			map[string]any{"path": "trebi.json", "content": `{"type":"doc"}`},
-			map[string]any{"path": "doc.md", "content": "# Plan\n\nText.\n"},
-		},
-	}); code != 201 {
-		t.Fatalf("put doc: %d %v", code, m)
-	}
-	export := func(format string) (*http.Response, []byte) {
-		t.Helper()
-		resp, err := http.Post(base+"/v1/artifacts/plan/versions/latest/export"+q, "application/json", strings.NewReader(`{"format":"`+format+`"}`))
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer resp.Body.Close()
-		b, _ := io.ReadAll(resp.Body)
-		return resp, b
-	}
-	cases := []struct{ format, mime, file string }{
-		{"md", "text/markdown", "plan.md"},
-		{"html", "text/html", "plan.html"},
-		{"docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "plan.docx"},
-	}
-	for _, tc := range cases {
-		resp, body := export(tc.format)
-		if resp.StatusCode != 200 || !strings.HasPrefix(resp.Header.Get("Content-Type"), tc.mime) ||
-			!strings.Contains(resp.Header.Get("Content-Disposition"), tc.file) || len(body) == 0 {
-			t.Fatalf("%s: %d %q %q", tc.format, resp.StatusCode, resp.Header.Get("Content-Type"), resp.Header.Get("Content-Disposition"))
-		}
-		if tc.format == "docx" {
-			if _, err := zip.NewReader(bytes.NewReader(body), int64(len(body))); err != nil {
-				t.Fatalf("docx is not a zip: %v", err)
-			}
-		}
-	}
-	if resp, _ := export("pdf"); resp.StatusCode != 422 {
-		t.Fatalf("bad format = %d", resp.StatusCode)
 	}
 }

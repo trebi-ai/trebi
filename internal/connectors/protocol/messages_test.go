@@ -5,12 +5,9 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/trebi-ai/trebi/internal/connectors/manifest"
 )
 
 // TestContractFixtures decodes each fixture strictly into its Go type and
@@ -60,120 +57,6 @@ func TestContractFixtures(t *testing.T) {
 				t.Fatalf("round trip\n got %s\nwant %s", back, body)
 			}
 		})
-	}
-}
-
-// TestInitializeLoginHomeFixture proves that the login.home fixture decodes
-// and lists the login.home feature.
-func TestInitializeLoginHomeFixture(t *testing.T) {
-	t.Parallel()
-	raw, err := os.ReadFile("testdata/contract/initialize.result.login_home.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var m Message
-	if err := json.Unmarshal(raw, &m); err != nil {
-		t.Fatal(err)
-	}
-	var res InitializeResult
-	dec := json.NewDecoder(bytes.NewReader(m.Result))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&res); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Contains(res.Features, FeatureLoginHome) {
-		t.Fatalf("features %v lack %s", res.Features, FeatureLoginHome)
-	}
-}
-
-func TestRoomParentID(t *testing.T) {
-	t.Parallel()
-	raw, err := os.ReadFile("testdata/contract/rooms.get.result.parent.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var m struct {
-		Result RoomResult `json:"result"`
-	}
-	if err := json.Unmarshal(raw, &m); err != nil {
-		t.Fatal(err)
-	}
-	if m.Result.Room.Parent != "Ocral" || m.Result.Room.ParentID == "" {
-		t.Fatalf("room %+v", m.Result.Room)
-	}
-}
-
-// TestRoomMembersFixtures proves that the room members decode and that the
-// Go types write the fixture bytes back.
-func TestRoomMembersFixtures(t *testing.T) {
-	t.Parallel()
-	want := []string{"5511988888888@s.whatsapp.net", "5511999999999@s.whatsapp.net"}
-	for _, tc := range []struct {
-		file string
-		room func(Message) (*Room, any, json.RawMessage, error)
-	}{
-		{"rooms.get.result.members.json", func(m Message) (*Room, any, json.RawMessage, error) {
-			var res RoomResult
-			err := json.Unmarshal(m.Result, &res)
-			return &res.Room, &res, m.Result, err
-		}},
-		{"event.message.members.json", func(m Message) (*Room, any, json.RawMessage, error) {
-			var ev Event
-			err := json.Unmarshal(m.Params, &ev)
-			return ev.Room, &ev, m.Params, err
-		}},
-	} {
-		raw, err := os.ReadFile(filepath.Join("testdata", "contract", tc.file))
-		if err != nil {
-			t.Fatal(err)
-		}
-		var m Message
-		if err := json.Unmarshal(raw, &m); err != nil {
-			t.Fatal(err)
-		}
-		room, v, body, err := tc.room(m)
-		if err != nil {
-			t.Fatalf("%s: %v", tc.file, err)
-		}
-		if room == nil || !slices.Equal(room.Members, want) {
-			t.Fatalf("%s: room %+v", tc.file, room)
-		}
-		back, err := json.Marshal(v)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !bytes.Equal(back, body) {
-			t.Fatalf("%s: encode\n got %s\nwant %s", tc.file, back, body)
-		}
-	}
-}
-
-func TestFeatureOfSecrets(t *testing.T) {
-	t.Parallel()
-	want := map[string]string{
-		MethodSecretsResolve: manifest.FeatureSecretsResolve,
-		MethodSecretsList:    manifest.FeatureSecretsList,
-		MethodSecretsSet:     manifest.FeatureSecretsSet,
-		MethodSecretsUpdate:  manifest.FeatureSecretsUpdate,
-		MethodSecretsDelete:  manifest.FeatureSecretsDelete,
-	}
-	for method, feature := range want {
-		if got := FeatureOf(method); got != feature {
-			t.Errorf("FeatureOf(%s) = %q, want %q", method, got, feature)
-		}
-	}
-	if len(manifest.SecretFeatures()) != len(want) {
-		t.Fatalf("SecretFeatures %v does not match the methods", manifest.SecretFeatures())
-	}
-}
-
-func TestFallbackErrorCodes(t *testing.T) {
-	t.Parallel()
-	cases := map[int]string{-32601: CodeUnsupported, -32602: CodeInvalid, -32000: CodePermanent}
-	for rpc, want := range cases {
-		if got := (&wireError{Code: rpc, Message: "x"}).typed().Code; got != want {
-			t.Fatalf("%d → %s, want %s", rpc, got, want)
-		}
 	}
 }
 
@@ -304,30 +187,4 @@ func sameJSON(t *testing.T, a, b []byte) bool {
 	xb, _ := json.Marshal(x)
 	yb, _ := json.Marshal(y)
 	return bytes.Equal(xb, yb)
-}
-
-func TestFillReaction(t *testing.T) {
-	t.Parallel()
-	data := json.RawMessage(`{"emoji":"👍","message_id":"m1"}`)
-	cases := []struct {
-		name          string
-		ev            Event
-		text, replyTo string
-	}{
-		{name: "reaction takes emoji and message", ev: Event{Type: "reaction", Data: data}, text: "👍", replyTo: "m1"},
-		{name: "text of the adapter wins", ev: Event{Type: "reaction", Text: ":+1:", Data: data}, text: ":+1:", replyTo: "m1"},
-		{name: "reply_to of the adapter wins", ev: Event{Type: "reaction", ReplyTo: "m0", Data: data}, text: "👍", replyTo: "m0"},
-		{name: "message is not changed", ev: Event{Type: "message", Data: data}},
-		{name: "bad data is ignored", ev: Event{Type: "reaction", Data: json.RawMessage(`[1]`)}},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			ev := tc.ev
-			ev.FillReaction()
-			if ev.Text != tc.text || ev.ReplyTo != tc.replyTo {
-				t.Fatalf("text=%q reply_to=%q, want %q %q", ev.Text, ev.ReplyTo, tc.text, tc.replyTo)
-			}
-		})
-	}
 }

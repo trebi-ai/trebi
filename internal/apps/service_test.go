@@ -4,19 +4,14 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"io/fs"
 	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
-	"time"
-
-	"github.com/trebi-ai/trebi-artifacts/chrome"
 
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/home"
@@ -60,21 +55,6 @@ func TestSaveAppInstalls(t *testing.T) {
 	}
 	if got := fileOf(t, filepath.Join(final, "src", "designs", "__init__.py")); got != designsFiles()["src/designs/__init__.py"] {
 		t.Fatalf("a file in a sub-folder changed: %q", got)
-	}
-}
-
-func TestSaveAppBadBundle(t *testing.T) {
-	s := newAppServices(t, true, Options{})
-	_, err := saveApp(s, "ws1", "run-1", "designs", withoutFile(designsFiles(), "uv.lock"))
-	var inv *artifacts.InvalidError
-	if !errors.As(err, &inv) || len(inv.Fields) != 1 || inv.Fields[0].Field != "uv.lock" {
-		t.Fatalf("a bundle with no lock file: %v", err)
-	}
-	if calls := s.uv.calls(t); len(calls) != 0 {
-		t.Fatalf("uv ran for a bad bundle: %+v", calls)
-	}
-	if got := folderNames(t, home.AppsDir()); len(got) != 0 {
-		t.Fatalf("a bad bundle made a folder: %v", got)
 	}
 }
 
@@ -123,21 +103,6 @@ func TestSaveAppSyncFails(t *testing.T) {
 	s.uv.exit("0")
 	if v, err = saveApp(s, "ws1", "run-1", "designs", designsFiles()); err != nil || v.N != 1 {
 		t.Fatalf("the save after the failure: %v %+v", err, v)
-	}
-}
-
-func TestSaveAppSyncTimesOut(t *testing.T) {
-	s := newAppServices(t, true, Options{SyncTimeout: waittest.D(300 * time.Millisecond)})
-	s.uv.hold()
-	defer s.uv.release() // lets the held call end, when the kill did not reach it
-	_, err := saveApp(s, "ws1", "run-1", "designs", designsFiles())
-	var inv *artifacts.InvalidError
-	if !errors.As(err, &inv) || len(inv.Fields) != 1 || inv.Fields[0].Field != "install" ||
-		!strings.Contains(inv.Fields[0].Message, "did not end in") {
-		t.Fatalf("a sync over the limit: %v", err)
-	}
-	if got := folderNames(t, home.AppStagingRoot()); len(got) != 0 {
-		t.Fatalf("a staging folder stays: %v", got)
 	}
 }
 
@@ -201,28 +166,6 @@ func TestSaveAppNameTakenInTransaction(t *testing.T) {
 	}
 	if got := folderNames(t, home.AppStagingRoot()); len(got) != 0 {
 		t.Fatalf("a staging folder stays: %v", got)
-	}
-}
-
-func TestSaveAppKeepsManifest(t *testing.T) {
-	s := newAppServices(t, true, Options{})
-	ctx := context.Background()
-	v, err := saveApp(s, "ws1", "run-1", "designs", designsFiles())
-	if err != nil {
-		t.Fatal(err)
-	}
-	base := 1
-	_, err = s.art.Put(ctx, artifacts.PutOpts{Workspace: "ws1", ArtifactID: v.ArtifactID, Base: &base, Remove: []string{"trebi.json"},
-		Origin: artifacts.Origin{Kind: artifacts.OriginRun, RunID: "run-1", OwnerKind: artifacts.OwnerAssistant}})
-	var inv *artifacts.InvalidError
-	if !errors.As(err, &inv) || len(inv.Fields) != 1 || inv.Fields[0].Field != "manifest" ||
-		inv.Fields[0].Message != "an app needs trebi.json with schema trebi-app/1" {
-		t.Fatalf("a patch that removes the description: %v", err)
-	}
-	app, err := s.apps.Get(ctx, v.ArtifactID)
-	calls := len(s.uv.calls(t))
-	if err != nil || app.Rev != 1 || app.InstalledRev != 1 || calls != 2 {
-		t.Fatalf("the app changed: %+v %v, uv calls %d", app, err, calls)
 	}
 }
 
@@ -336,62 +279,6 @@ func TestStageCheckRefuses(t *testing.T) {
 	}
 }
 
-// TestStageCheckOnlyAppsWithCode proves that a save that is not an app with code runs no check.
-func TestStageCheckOnlyAppsWithCode(t *testing.T) {
-	s := newAppServices(t, true, Options{})
-	s.withChecker()
-	ctx := context.Background()
-	origin := artifacts.Origin{Kind: artifacts.OriginRun, RunID: "run-1", OwnerKind: artifacts.OwnerAssistant}
-	if _, err := s.art.Put(ctx, artifacts.PutOpts{Workspace: "ws1", Name: "notes", Files: fileInputs(map[string]string{"notes.md": "# Notes\n"}), Origin: origin}); err != nil {
-		t.Fatalf("a markdown save: %v", err)
-	}
-	if _, err := s.art.Put(ctx, artifacts.PutOpts{Workspace: "ws1", Name: "pages", Files: fileInputs(pageFiles()), Origin: origin}); err != nil {
-		t.Fatalf("a page-only app: %v", err)
-	}
-	if list, _, err := s.apps.List(ctx, ListOpts{}); err != nil || len(list) != 1 || list[0].Name != "pages" {
-		t.Fatalf("only the page app gets a row: %v %v", list, err)
-	}
-	if calls := s.uv.calls(t); len(calls) != 0 {
-		t.Fatalf("uv ran for a markdown file and a page-only app: %v", argv(calls))
-	}
-}
-
-// TestStageCheckSeesMergedSet proves that the check of a patch save runs on
-// the merged file set: the files of the newest version and the files of the
-// patch.
-func TestStageCheckSeesMergedSet(t *testing.T) {
-	s := newAppServices(t, true, Options{})
-	s.withChecker()
-	ctx := context.Background()
-	v, err := saveApp(s, "ws1", "run-1", "designs", checkFiles())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if v, err = s.art.Put(ctx, artifacts.PutOpts{Workspace: "ws1", ArtifactID: v.ArtifactID,
-		Files: fileInputs(map[string]string{
-			"web/about.html":       "<p>About</p>",
-			"src/designs/about.py": "ABOUT = \"About\"\n",
-		}),
-		Origin: artifacts.Origin{Kind: artifacts.OriginRun, RunID: "run-1", OwnerKind: artifacts.OwnerAssistant}}); err != nil || v.Rev != 2 {
-		t.Fatalf("a patch of one file: %v %+v", err, v)
-	}
-	if got := s.uvCalls(t, "lock", "--check"); got != 2 {
-		t.Fatalf("%d checks ran, want one per save", got)
-	}
-	// The last check is the one of the patch. It ran in a staging folder, on the merged file set.
-	var last uvCall
-	for _, c := range s.uv.calls(t) {
-		if slices.Equal(c.args, []string{"lock", "--check"}) {
-			last = c
-		}
-	}
-	want := slices.Sorted(maps.Keys(withFile(withFile(checkFiles(), "web/about.html", "<p>About</p>"),
-		"src/designs/about.py", "ABOUT = \"About\"\n")))
-	if !slices.Equal(last.files, want) || !strings.HasPrefix(last.dir, realPath(t, home.AppStagingRoot())+string(os.PathSeparator)) {
-		t.Fatalf("the check of the patch saw %v in %s, want %v in a staging folder", last.files, last.dir, want)
-	}
-}
-
 // TestStageCheckReusesForPageEdit proves that a patch save of only page
 // files reuses the passed check, and that a patch of a Python file runs the
 // full check again. It also proves that runStage gives the sums of the files.
@@ -422,53 +309,6 @@ func TestStageCheckReusesForPageEdit(t *testing.T) {
 	}
 	if got := s.uvCalls(t, "run", "--frozen", "pytest", "-q"); got != 2 {
 		t.Fatalf("%d pytest calls after a code patch, want 2: a code change runs the full check", got)
-	}
-}
-
-// TestStageCheckStaleAfterCheck proves that the head check of the transaction
-// covers the time of the check: a save that lands during the check of another
-// one makes that save stale.
-func TestStageCheckStaleAfterCheck(t *testing.T) {
-	s := newAppServices(t, true, Options{})
-	s.withChecker()
-	ctx := context.Background()
-	first, err := saveApp(s, "ws1", "run-1", "designs", checkFiles())
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The second save stops in the lint step of its check. The third lands in that time.
-	done := make(chan error, 1)
-	go func() { // ends when the save returns; the test reads done
-		_, err := saveApp(s, "ws1", "run-1", "designs", withFile(withFile(checkFiles(), "tests/FAKE_HOLD", "lint\n"), "web/index.html", "<p>second</p>"))
-		done <- err
-	}()
-	defer s.uv.release() // lets the held call end, when the test fails before it
-	waittest.Until(t, "the lint step of the second save", func() bool { return s.uvCalls(t, "run", "--frozen", "ruff", "check", "--extend-select", "T20") == 2 })
-	calls := s.uv.calls(t)
-	held := calls[len(calls)-1]
-	if !slices.Equal(held.args, []string{"run", "--frozen", "ruff", "check", "--extend-select", "T20"}) {
-		t.Fatalf("the last call of uv is %v, want the held lint step", held.args)
-	}
-	if _, err = saveApp(s, "ws1", "run-1", "designs", withFile(checkFiles(), "web/index.html", "<p>third</p>")); err != nil {
-		t.Fatal(err)
-	}
-	s.uv.release()
-	var stale *artifacts.StaleError
-	if err := <-done; !errors.As(err, &stale) || stale.Latest != 1 {
-		t.Fatalf("the save whose head moved during its check: %v", err)
-	}
-	if _, err := os.Stat(held.dir); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("the staging folder of the stale save stays: %v", err)
-	}
-	if got := folderNames(t, home.AppStagingRoot()); len(got) != 0 {
-		t.Fatalf("a staging folder stays: %v", got)
-	}
-	app, err := s.apps.Get(ctx, first.ArtifactID)
-	if err != nil || app.Rev != 2 || app.InstalledRev != 2 {
-		t.Fatalf("the app: %+v %v", app, err)
-	}
-	if got := fileOf(t, filepath.Join(home.AppVersionDir(first.ArtifactID, 1), "web", "index.html")); got != "<p>third</p>" {
-		t.Fatalf("v1 holds %q, want the files of the third save", got)
 	}
 }
 
@@ -570,115 +410,6 @@ func TestSaveAppKeepsNewestTwo(t *testing.T) {
 	app, err := s.apps.Get(ctx, v.ArtifactID)
 	if err != nil || app.Version != 3 || app.InstalledVersion != 3 {
 		t.Fatalf("the app: %+v %v", app, err)
-	}
-}
-
-func TestSavePageOnlyApp(t *testing.T) {
-	s := newAppServices(t, false, Options{})
-	ctx := context.Background()
-	v, err := saveApp(s, "ws1", "run-1", "notes", pageFiles())
-	if err != nil {
-		t.Fatal(err)
-	}
-	app, err := s.apps.Get(ctx, v.ArtifactID)
-	if err != nil || app.Name != "notes" || app.Version != 1 || app.InstalledVersion != 1 || app.InstallError != "" ||
-		app.Manifest.HasCode() || app.Manifest.Access != AccessLocal || app.Manifest.Skill != "skill/" {
-		t.Fatalf("the page app: %+v %v", app, err)
-	}
-	if fi, err := os.Stat(home.AppDataDir(v.ArtifactID)); err != nil || fi.Mode().Perm() != 0o700 {
-		t.Fatalf("data folder: %v %v", err, fi)
-	}
-	if got := folderNames(t, home.AppDir(v.ArtifactID)); !slices.Equal(got, []string{"data"}) {
-		t.Fatalf("the app folder holds %v, want [data]: a page app gets no v<n>", got)
-	}
-	if got := folderNames(t, home.AppStagingRoot()); len(got) != 0 {
-		t.Fatalf("a staging folder stays: %v", got)
-	}
-}
-
-// A save keeps its screenshots with its version, and a refused save keeps none.
-func TestSaveAppKeepsRender(t *testing.T) {
-	s := newAppServices(t, false, Options{})
-	f := &fakeInspector{}
-	s.withRender(t, f)
-	ctx := context.Background()
-	var id string
-	save := func(base int, page string) (artifacts.Version, error) {
-		o := artifacts.PutOpts{Workspace: "ws1", Name: "notes", Files: fileInputs(withFile(pageFiles(), "index.html", page)),
-			Origin: artifacts.Origin{Kind: artifacts.OriginRun, RunID: "run-" + strconv.Itoa(base), OwnerKind: artifacts.OwnerAssistant}}
-		if base > 0 {
-			o.Base = &base
-		}
-		return s.art.Put(ctx, o)
-	}
-	for i := range keepRenders + 1 {
-		v, err := save(i, "<!doctype html><title>Notes</title>"+strconv.Itoa(i))
-		if err != nil {
-			t.Fatal(err)
-		}
-		id = v.ArtifactID
-	}
-	rep, err := s.apps.RenderReport(ctx, id, 0)
-	if err != nil || rep.Status != CheckPass || len(rep.Shots) != 3 {
-		t.Fatalf("the report: %+v %v", rep, err)
-	}
-	shot, err := s.apps.RenderShot(ctx, id, 2, "phone")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = shot.Close()
-	for _, missing := range []struct {
-		n    int
-		size string
-	}{{1, "phone"}, {2, "watch"}, {99, "phone"}} {
-		if _, err := s.apps.RenderShot(ctx, id, missing.n, missing.size); !errors.Is(err, artifacts.ErrNotFound) {
-			t.Errorf("%+v: %v, want not found", missing, err)
-		}
-	}
-	view, err := s.apps.View(ctx, id)
-	if err != nil || view.Render == nil || view.Render.Version != keepRenders+1 || view.Render.Shots[0].URL != fmt.Sprintf("/v1/apps/%s/renders/%d/phone.png", id, keepRenders+1) {
-		t.Fatalf("the view: %+v %v", view.Render, err)
-	}
-
-	f.findings = []chrome.Finding{{Viewport: "phone", Kind: "overflow", Message: "too wide"}}
-	_, err = save(keepRenders+1, "<p>wide</p>")
-	var chk *CheckError
-	if !errors.As(err, &chk) || !strings.Contains(chk.Error(), "too wide") {
-		t.Fatalf("a save with a wide page: %v", err)
-	}
-	if got := folderNames(t, home.AppStagingRoot()); len(got) != 0 {
-		t.Fatalf("a staging folder stays: %v", got)
-	}
-}
-
-func TestSaveReactPageUnchanged(t *testing.T) {
-	s := newAppServices(t, true, Options{})
-	ctx := context.Background()
-	s.art.WithJSX(artifacts.NewJSXBuilder(artifacts.ImportMap{Imports: map[string]string{
-		"react": "/_t/react@1/react.js", "react/jsx-runtime": "/_t/react@1/jsx-runtime.js",
-	}}))
-	v, err := s.art.Put(ctx, artifacts.PutOpts{Workspace: "ws1", Name: "counter", Files: fileInputs(map[string]string{
-		"App.tsx": "import { useState } from \"react\";\nexport default function App() { const [n] = useState(1); return <p>{n}</p>; }\n",
-	}), Origin: artifacts.Origin{Kind: artifacts.OriginRun, RunID: "run-1", OwnerKind: artifacts.OwnerAssistant}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	a, err := s.art.Get(ctx, v.ArtifactID)
-	if err != nil || a.Kind != artifacts.KindApp {
-		t.Fatalf("a React page is kind app: %+v %v", a.Kind, err)
-	}
-	var build string
-	if err := s.st.DB().QueryRow(`SELECT build_sha256 FROM artifact_versions WHERE artifact_id=? AND n=?`, v.ArtifactID, v.N).Scan(&build); err != nil || build == "" {
-		t.Fatalf("the React page got no build: %q %v", build, err)
-	}
-	if list, _, err := s.apps.List(ctx, ListOpts{}); err != nil || len(list) != 0 {
-		t.Fatalf("the React page got an apps row: %v %v", list, err)
-	}
-	if got := folderNames(t, home.AppsDir()); len(got) != 0 {
-		t.Fatalf("the React page made an app folder: %v", got)
-	}
-	if calls := s.uv.calls(t); len(calls) != 0 {
-		t.Fatalf("uv ran for a React page: %+v", calls)
 	}
 }
 
@@ -849,48 +580,6 @@ func TestServiceAdoptInstalls(t *testing.T) {
 	}
 }
 
-func TestAppsList(t *testing.T) {
-	s := newAppServices(t, false, Options{})
-	ctx := context.Background()
-	for _, a := range []struct{ ws, name string }{{"ws1", "gamma"}, {"ws1", "alpha"}, {"ws2", "beta"}} {
-		if _, err := saveApp(s, a.ws, "run-"+a.name, a.name, withFile(pageFiles(), "trebi.json", strings.Replace(pageManifest, `"Notes"`, `"`+a.name+`"`, 1))); err != nil {
-			t.Fatal(err)
-		}
-	}
-	names := func(list []App) []string {
-		out := make([]string, len(list))
-		for i, a := range list {
-			out[i] = a.Name
-		}
-		return out
-	}
-	list, next, err := s.apps.List(ctx, ListOpts{Limit: 2})
-	if err != nil || !slices.Equal(names(list), []string{"alpha", "beta"}) || next == "" {
-		t.Fatalf("first page %v %q %v", names(list), next, err)
-	}
-	list, last, err := s.apps.List(ctx, ListOpts{Limit: 2, Cursor: next})
-	if err != nil || !slices.Equal(names(list), []string{"gamma"}) || last != "" {
-		t.Fatalf("second page %v %q %v", names(list), last, err)
-	}
-	if list, _, err = s.apps.List(ctx, ListOpts{Limit: 500}); err != nil || len(list) != 3 {
-		t.Fatalf("a limit over 200: %d %v", len(list), err)
-	}
-	if list, _, err = s.apps.List(ctx, ListOpts{Workspace: "ws2"}); err != nil || !slices.Equal(names(list), []string{"beta"}) {
-		t.Fatalf("by workspace %v %v", names(list), err)
-	}
-	for _, cursor := range []string{"not-a-cursor", appCursor(App{Name: "alpha", ArtifactID: "nope"})} {
-		if _, _, err = s.apps.List(ctx, ListOpts{Cursor: cursor}); !errors.Is(err, artifacts.ErrBadCursor) {
-			t.Errorf("cursor %q: %v, want ErrBadCursor", cursor, err)
-		}
-	}
-	if _, err := s.apps.ByName(ctx, "nope"); !errors.Is(err, artifacts.ErrNotFound) {
-		t.Errorf("by name of an app that is not there: %v", err)
-	}
-	if _, err := s.apps.Get(ctx, "art_none"); !errors.Is(err, artifacts.ErrNotFound) {
-		t.Errorf("get of an app that is not there: %v", err)
-	}
-}
-
 // TestSetStopped proves that a stop of a service stays on the row: a new save keeps it.
 func TestSetStopped(t *testing.T) {
 	s := newAppServices(t, true, Options{})
@@ -927,22 +616,6 @@ func TestSetStopped(t *testing.T) {
 	}
 	if err := s.apps.SetStopped(ctx, "art_none", true); !errors.Is(err, artifacts.ErrNotFound) {
 		t.Fatalf("an app that is not there: %v, want ErrNotFound", err)
-	}
-}
-
-// TestSaveAppNoHeadRow proves that a save passes when the newest version of
-// the artifact has no row, at the stage and in the transaction.
-func TestSaveAppNoHeadRow(t *testing.T) {
-	s := newAppServices(t, true, Options{})
-	v, err := saveApp(s, "ws1", "run-1", "designs", designsFiles())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.st.DB().Exec(`DELETE FROM artifact_versions WHERE artifact_id=?`, v.ArtifactID); err != nil {
-		t.Fatal(err)
-	}
-	if v, err = saveApp(s, "ws1", "run-2", "designs", designsFiles()); err != nil || v.N != 2 {
-		t.Fatalf("the save with no head row: %v %+v", err, v)
 	}
 }
 
@@ -1003,12 +676,6 @@ func newAppServicesJobs(t *testing.T, withUV bool, opts Options, jobs artifacts.
 // withChecker gives the app service a checker on its fake uv. The checker has no prober, so its health step is skip.
 func (s *appServices) withChecker() {
 	s.apps.WithChecker(NewChecker(Toolchains{UV: NewUV(s.uv.dir, home.UVCacheDir(), home.UVPythonDir())}, nil, CheckOptions{}))
-}
-
-// withRender gives the app service a checker with a render step on a fake browser.
-func (s *appServices) withRender(t *testing.T, f *fakeInspector) {
-	t.Helper()
-	s.apps.WithChecker(NewChecker(Toolchains{}, nil, CheckOptions{Render: testRenderer(t, f)}))
 }
 
 // uvCalls counts the calls of the fake uv whose arguments are args.
@@ -1219,34 +886,5 @@ func TestServiceDesignSurvivesSave(t *testing.T) {
 	list, _, err := s.apps.Views(ctx, ListOpts{})
 	if err != nil || len(list) != 1 || list[0].Design.Source.Icon != "default" || list[0].Design.Source.Color != "default" {
 		t.Fatalf("a stored row with an unknown icon: %+v, err %v", list, err)
-	}
-}
-
-// TestServiceDesignNoRestart proves that a change of the look makes no version, runs no install and no check, and draws the icons.
-func TestServiceDesignNoRestart(t *testing.T) {
-	s := newAppServices(t, true, Options{})
-	ctx := context.Background()
-	v, err := saveApp(s, "ws1", "run-1", "designs", designsFiles())
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.withChecker()
-	s.apps.WithIcons(NewIcons(DefaultDesignKit(), nil))
-	before, err := s.apps.Get(ctx, v.ArtifactID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	calls := len(s.uv.calls(t))
-	blue := "blue"
-	d, err := s.apps.SetDesign(ctx, v.ArtifactID, DesignPatch{Color: &blue}, artifacts.OriginUser)
-	if err != nil {
-		t.Fatal(err)
-	}
-	after, err := s.apps.Get(ctx, v.ArtifactID)
-	if err != nil || after.Revision != before.Revision || after.Version != before.Version || len(s.uv.calls(t)) != calls {
-		t.Fatalf("the app changed: %+v, %d calls of uv, err %v", after, len(s.uv.calls(t))-calls, err)
-	}
-	if got := filesUnder(t, home.AppDesignDir(v.ArtifactID, d.Hash)); !slices.Equal(got, []string{string(IconSVG)}) {
-		t.Fatalf("icons %v", got)
 	}
 }

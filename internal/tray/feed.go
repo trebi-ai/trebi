@@ -150,13 +150,10 @@ func (f *Feed) notice(ctx context.Context, id string) (Notice, error) {
 		return Notice{}, fmt.Errorf("inbox item: status %d", resp.StatusCode)
 	}
 	var item struct {
-		ID      string `json:"id"`
-		Title   string `json:"title"`
-		Body    string `json:"body"`
-		Hint    string `json:"hint"`
-		Actions []struct {
-			Route string `json:"route"`
-		} `json:"actions"`
+		ID    string `json:"id"`
+		Title string `json:"title"`
+		Body  string `json:"body"`
+		Hint  string `json:"hint"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&item); err != nil {
 		return Notice{}, fmt.Errorf("decode inbox item: %w", err)
@@ -164,13 +161,6 @@ func (f *Feed) notice(ctx context.Context, id string) (Notice, error) {
 	n := Notice{ID: item.ID, Title: item.Title, Body: item.Body, Route: "/inbox/" + url.PathEscape(item.ID)}
 	if n.Body == "" {
 		n.Body = item.Hint
-	}
-	// An action route that is not an API call is a UI path.
-	for _, a := range item.Actions {
-		if strings.HasPrefix(a.Route, "/") && !strings.HasPrefix(a.Route, "/v1/") {
-			n.Route = a.Route
-			break
-		}
 	}
 	return n, nil
 }

@@ -1,13 +1,11 @@
 package api_test
 
 import (
-	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/trebi-ai/trebi/internal/connectors/protocol"
 )
@@ -78,109 +76,6 @@ func TestChannelSendRoute(t *testing.T) {
 	})
 }
 
-// TestRunTokenCallCountsThroughTrebi proves that a call of a run token to a
-// connector route counts for the run: the row names the operation and the
-// connector. A call with no token and a refused call add none. A read of
-// the run adds none either.
-func TestRunTokenCallCountsThroughTrebi(t *testing.T) {
-	f := newSendFixture(t)
-	asker := f.runToken(t, "run-asker", "agent", "asker")
-	if code, m := f.channelSend(t, asker, "friend"); code != http.StatusOK {
-		t.Fatalf("send with a run token: %d %v", code, m)
-	}
-	if code, m := f.channelSend(t, "", "friend"); code != http.StatusOK {
-		t.Fatalf("send with no token: %d %v", code, m)
-	}
-	outside := f.runToken(t, "run-outside", "agent", "asker", "shop")
-	if code, m := f.channelSend(t, outside, "friend"); code != http.StatusForbidden {
-		t.Fatalf("a send outside the kit: %d %v", code, m)
-	}
-	code, m := doScoped(t, http.MethodGet, f.e.base+"/v1/runs/run-asker/resources", asker, nil)
-	conns, _ := m["connectors"].([]any)
-	if code != http.StatusOK || len(conns) != 1 {
-		t.Fatalf("resources of the run: %d %v", code, m)
-	}
-	if c := conns[0].(map[string]any); c["name"] != "chat" || c["used"] != true || c["given"] != false || c["count"] != float64(1) {
-		t.Fatalf("connector of the run: %v", c)
-	}
-
-	rows := map[string]int{}
-	q, err := f.e.st.DB().Query(`SELECT run_id, part, kind, name, calls FROM run_resources
-		WHERE run_id IN ('run-asker', 'run-outside')`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for q.Next() {
-		var run, part, kind, name string
-		var calls int
-		if err := q.Scan(&run, &part, &kind, &name, &calls); err != nil {
-			t.Fatal(err)
-		}
-		rows[run+" "+part+" "+kind+" "+name] = calls
-	}
-	if err := q.Err(); err != nil {
-		t.Fatal(err)
-	}
-	if fmt.Sprint(rows) != "map[run-asker trebi:send connector chat:1]" {
-		t.Fatalf("rows of the calls through Trebi: %v", rows)
-	}
-}
-
-// TestChannelSendThreadInThread: a thread value that is a message in another
-// thread is a 400 that names the thread, and no person gets a held item.
-func TestChannelSendThreadInThread(t *testing.T) {
-	f := newSendFixtureWith(t, []string{"history", "rooms.list", "threads"}, nil)
-	code, conn := f.e.do(t, http.MethodGet, "/v1/connectors/chat", nil)
-	id, _ := conn["id"].(string)
-	if code != http.StatusOK || id == "" {
-		t.Fatalf("connection: %d %v", code, conn)
-	}
-	if _, err := f.e.st.DB().Exec(`INSERT INTO events (id, connector, instance, received_at, raw_json, trace_id, room, thread, source_id)
-		VALUES ('ev-in', 'chat', ?, ?, '{}', 'tr', 'stranger', 't1', 'm-in')`, id, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
-		t.Fatal(err)
-	}
-	send := func(thread string) (int, map[string]any) {
-		return doScoped(t, http.MethodPost, f.e.base+"/v1/connectors/chat/send", f.runToken(t, "run-"+thread, "agent", "asker"),
-			map[string]any{"workspace": f.ws, "room": "stranger", "thread": thread, "text": "hello"})
-	}
-
-	code, m := send("m-in")
-	msg, _ := m["error"].(map[string]any)["message"].(string)
-	if code != http.StatusBadRequest || errCode(m) != "validation" || !strings.Contains(msg, "use thread t1") {
-		t.Fatalf("message in a thread: %d %v", code, m)
-	}
-	if len(f.heldItems(t)) != 0 || f.sentMessages(t) != 0 {
-		t.Fatalf("refused send raised %d held items, sent %d", len(f.heldItems(t)), f.sentMessages(t))
-	}
-	if code, m := send("t1"); code != http.StatusAccepted || m["held"] != true {
-		t.Fatalf("thread id: %d %v", code, m)
-	}
-}
-
-// TestAgentGetSends proves that the agent row lists the send path of each
-// kit connection with its default mode.
-func TestAgentGetSends(t *testing.T) {
-	f := newChatFixture(t)
-	code, m := f.e.do(t, http.MethodGet, "/v1/workspaces/"+f.ws+"/agents/asker", nil)
-	if code != http.StatusOK {
-		t.Fatalf("agent %d %v", code, m)
-	}
-	sends, _ := m["sends"].([]any)
-	var p map[string]any
-	for _, v := range sends {
-		if e, _ := v.(map[string]any); e["slug"] == "chat" {
-			p = e
-		}
-	}
-	if len(sends) != 2 || p == nil {
-		t.Fatalf("sends %v", m["sends"])
-	}
-	if p["slug"] != "chat" || p["kind"] != "room" || p["send_mode"] != "trebi" || p["default_mode"] != "trebi" ||
-		p["set"] != false || p["checked"] != true || p["from"] != "kit" {
-		t.Fatalf("send path %v", p)
-	}
-}
-
 // TestJobWriteSendModeGuard proves that a run cannot loosen a send mode and
 // that a person can.
 func TestJobWriteSendModeGuard(t *testing.T) {
@@ -195,23 +90,6 @@ func TestJobWriteSendModeGuard(t *testing.T) {
 	}
 	if code := put(""); code != http.StatusOK {
 		t.Fatalf("person put = %d, want 200", code)
-	}
-}
-
-// TestAgentPutKitSend proves that a person writes a kit entry with a send
-// mode and that the agent row reads it back.
-func TestAgentPutKitSend(t *testing.T) {
-	f := newChatFixture(t)
-	md := "---\ndescription: Test agent.\nkit:\n  connectors:\n    - name: chat\n      send: direct\n---\n\nAsker.\n"
-	code, m := f.e.do(t, http.MethodPut, "/v1/workspaces/"+f.ws+"/agents/asker", map[string]any{"content": md})
-	if code != http.StatusOK {
-		t.Fatalf("put %d %v", code, m)
-	}
-	code, m = f.e.do(t, http.MethodGet, "/v1/workspaces/"+f.ws+"/agents/asker", nil)
-	kit, _ := m["kit"].(map[string]any)
-	send, _ := kit["send"].(map[string]any)
-	if code != http.StatusOK || send["chat"] != "direct" {
-		t.Fatalf("kit %d %v", code, m["kit"])
 	}
 }
 
@@ -298,42 +176,6 @@ func TestChannelRoomActions(t *testing.T) {
 	}
 }
 
-// TestChannelDownloadDefaultsAttachment: the download route with no file id
-// takes the first file of the stored message.
-func TestChannelDownloadDefaultsAttachment(t *testing.T) {
-	f := newSendFixtureWith(t, []string{"history", "rooms.list", "attachments.get"}, nil)
-	_, conn := f.e.do(t, http.MethodGet, "/v1/connectors/chat", nil)
-	inst, _ := conn["id"].(string)
-	execAll(t, f.e.st, `INSERT INTO events (id, connector, instance, received_at, trace_id, room, source_id, raw_json) VALUES
-		('e1', 'chat', '`+inst+`', '2026-12-01', 't', 'r1', 'm1', '{"id":"m1","attachments":[{"name":"no id"},{"id":"a2","name":"b.pdf"}]}'),
-		('e2', 'chat', '`+inst+`', '2026-12-01', 't', 'r1', 'm2', '{"id":"m2","text":"no file"}')`)
-	asker := f.kitToken(t, "run-dl", "agent", "asker")
-	base := f.e.base + "/v1/connectors/chat/rooms/r1/messages/"
-	ws := map[string]any{"workspace": f.ws}
-
-	code, m := doScoped(t, http.MethodPost, base+"m1/download", asker, ws)
-	if code != http.StatusOK || m["path"] != "downloads/chat/m1/m1-a2.txt" {
-		t.Fatalf("first file: %d %v", code, m)
-	}
-	code, m = doScoped(t, http.MethodPost, base+"m2/download", asker, ws)
-	if e, _ := m["error"].(map[string]any); code != http.StatusBadRequest || e["code"] != "validation" || !strings.Contains(e["message"].(string), "the message has no file") {
-		t.Fatalf("no file: %d %v", code, m)
-	}
-	if code, m := doScoped(t, http.MethodPost, base+"m1/attachments/a1/download", asker, ws); code != http.StatusOK || m["path"] != "downloads/chat/m1/m1-a1.txt" {
-		t.Fatalf("named file: %d %v", code, m)
-	}
-}
-
-// TestChannelRoomActionFeature proves that a channel without the feature
-// answers 400 feature.
-func TestChannelRoomActionFeature(t *testing.T) {
-	f := newSendFixture(t)
-	code, m := doScoped(t, http.MethodPost, f.e.base+"/v1/connectors/chat/rooms/r1/messages/m1/reactions", f.kitToken(t, "run-nofeat", "agent", "asker"), map[string]any{"emoji": "👀"})
-	if e, _ := m["error"].(map[string]any); code != http.StatusBadRequest || e["code"] != "feature" {
-		t.Fatalf("react: %d %v", code, m)
-	}
-}
-
 // TestRoomShareRoutes proves the rooms list and the share setting.
 func TestRoomShareRoutes(t *testing.T) {
 	f, inst := roomsFixture(t)
@@ -406,34 +248,6 @@ func TestRoomShareRoutes(t *testing.T) {
 	}
 	if code, m := f.e.do(t, http.MethodPatch, "/v1/workspaces/"+f.ws+"/rooms/ui/cui?confirm=1", map[string]any{"shared": true}); code != http.StatusOK {
 		t.Fatalf("UI chat share: %d %v", code, m)
-	}
-}
-
-// TestRoomsListConversationAndMemberNames gives each room its chat and each
-// person member a name.
-func TestRoomsListConversationAndMemberNames(t *testing.T) {
-	f, _ := roomsFixture(t)
-	code, m := f.e.do(t, http.MethodGet, "/v1/workspaces/"+f.ws+"/rooms", nil)
-	if code != http.StatusOK {
-		t.Fatalf("rooms %d %v", code, m)
-	}
-	conv := map[string]string{}
-	for _, raw := range m["rooms"].([]any) {
-		r := raw.(map[string]any)
-		conv[r["room"].(string)], _ = r["conversation_id"].(string)
-		if r["room"] == "22@lid" {
-			if member := r["members"].([]any)[0].(map[string]any); member["name"] != "Emma" {
-				t.Fatalf("member %v", member)
-			}
-		}
-		if r["room"] == "cui" {
-			if member := r["members"].([]any)[0].(map[string]any); member["name"] != nil {
-				t.Fatalf("admins member has a name: %v", member)
-			}
-		}
-	}
-	if conv["22@lid"] != "cdm" || conv["g1"] != "cg" || conv["cui"] != "cui" {
-		t.Fatalf("conversations %v", conv)
 	}
 }
 

@@ -12,7 +12,6 @@ import (
 
 	"github.com/trebi-ai/trebi/internal/harness"
 	"github.com/trebi-ai/trebi/internal/mcpclient"
-	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/skills"
 )
 
@@ -86,17 +85,17 @@ func (s *Service) SkillPlacement(ctx context.Context, name string) (map[tbh.ID]b
 }
 
 // SkillHarnesses gives each harness that reads a skill folder that toolbed
-// can write, in the order of the harness list.
-func (s *Service) SkillHarnesses(ctx context.Context) ([]tbh.ID, error) {
+// can write. The value is true when the harness is installed.
+func (s *Service) SkillHarnesses(ctx context.Context) (map[tbh.ID]bool, error) {
 	b, err := s.openBed(ctx, "", nil)
 	if err != nil {
 		return nil, err
 	}
 	facts := b.Facts()
-	var out []tbh.ID
+	out := map[tbh.ID]bool{}
 	for _, id := range tbh.IDs() {
 		if facts.HasSkillFolder(id) {
-			out = append(out, id)
+			out[id] = facts.Installed(id)
 		}
 	}
 	return out, nil
@@ -144,15 +143,6 @@ func (s *Service) ExternalSkills(ctx context.Context) ([]skills.ExternalSkill, e
 		})
 	}
 	return out, nil
-}
-
-// toolSkills gives the run view of toolbed skill rows.
-func toolSkills(rows []atb.SkillRow) []runs.ToolSkill {
-	out := make([]runs.ToolSkill, 0, len(rows))
-	for _, r := range rows {
-		out = append(out, runs.ToolSkill{Name: r.Name, Dir: r.Path})
-	}
-	return out
 }
 
 func (s *Service) syncPart(ctx context.Context, name string, part atb.Part) error {

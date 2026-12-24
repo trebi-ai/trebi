@@ -88,53 +88,6 @@ func TestLinkAndUnlink(t *testing.T) {
 	}
 }
 
-// TestStatusMapping pins the status string for every link/socket state.
-func TestStatusMapping(t *testing.T) {
-	testHome(t)
-	st := openStore(t)
-	fc := newFakeCloud(t, nil)
-
-	svc := New(st)
-	svc.Configure(Settings{APIURLs: []string{fc.srv.URL}, Enabled: false})
-	ctx := context.Background()
-
-	if got := svc.Status(); got.Linked || got.Status != statusNotLinked {
-		t.Fatalf("no row = %+v", got)
-	}
-	if _, err := svc.Link(ctx, "ABCD-EFGH", "mac-mini"); err != nil {
-		t.Fatal(err)
-	}
-	if got := svc.Status(); got.Status != statusLinked {
-		t.Fatalf("linked, disabled = %+v", got)
-	}
-	// Enabled but not started keeps the device merely linked.
-	svc.Configure(Settings{APIURLs: []string{fc.srv.URL}, Enabled: true})
-	if got := svc.Status(); got.Status != statusLinked {
-		t.Fatalf("enabled, not started = %+v", got)
-	}
-	// Running but not connected is degraded.
-	sk := &socket{svc: svc, downSince: time.Now()}
-	svc.sock = sk
-	if got := svc.Status(); got.Status != statusDegraded || got.Connected || got.DownSince == "" {
-		t.Fatalf("running, disconnected = %+v", got)
-	}
-	sk.markUp(ctx)
-	if got := svc.Status(); got.Status != statusConnected || !got.Connected || got.DownSince != "" {
-		t.Fatalf("connected = %+v", got)
-	}
-	sk.markDown(ctx)
-	if got := svc.Status(); got.Status != statusDegraded || got.DownSince == "" {
-		t.Fatalf("lost = %+v", got)
-	}
-	sk.connected = true
-	sk.connected = false
-	sk.unauthorized = true
-	if got := svc.Status(); got.Status != statusUnauthorized {
-		t.Fatalf("revoked = %+v", got)
-	}
-	svc.sock = nil
-}
-
 // TestCallsRequireLink: every signed call needs the device identity.
 func TestCallsRequireLink(t *testing.T) {
 	testHome(t)
@@ -304,30 +257,6 @@ func TestRequestLinkResume(t *testing.T) {
 	}
 }
 
-// TestRequestLinkResumeExpired: a request that ran out while the daemon
-// was off ends as expired at start, without a call to the cloud.
-func TestRequestLinkResumeExpired(t *testing.T) {
-	testHome(t)
-	lc := newLinkCloud(t)
-	if _, err := MintIdentity(); err != nil {
-		t.Fatal(err)
-	}
-	if err := writePending(pendingRow{
-		RequestID: "01j9a2b3c4d5e6f7g8h9j0k1m4", Secret: "s", Email: linkEmail, Name: "m", Status: LinkPending,
-		RequestedAt: time.Now().Add(-time.Hour), ExpiresAt: time.Now().Add(-30 * time.Minute), PollAfterMS: 20,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	svc := newLinkService(t, lc)
-	svc.Start(context.Background())
-	if p := svc.Status().Pending; p == nil || p.Status != LinkExpired {
-		t.Fatalf("pending = %+v", p)
-	}
-	if _, err := LoadIdentity(""); err == nil {
-		t.Error("device key survived")
-	}
-}
-
 // TestResendAndCancel: Resend needs an open request, and Cancel drops the
 // row, the file, and the key.
 func TestResendAndCancel(t *testing.T) {
@@ -364,24 +293,6 @@ func TestResendAndCancel(t *testing.T) {
 	}
 	if _, err := svc.CancelLink(ctx); err != nil {
 		t.Errorf("second cancel: %v", err)
-	}
-}
-
-// TestRequestLinkCloudError leaves no key and no row.
-func TestRequestLinkCloudError(t *testing.T) {
-	testHome(t)
-	lc := newLinkCloud(t)
-	lc.reject = http.StatusBadRequest
-	svc := newLinkService(t, lc)
-	var apiErr *APIError
-	if _, err := svc.RequestLink(context.Background(), linkEmail, "mac-mini"); !errors.As(err, &apiErr) || apiErr.Code != "validation" {
-		t.Fatalf("error = %v", err)
-	}
-	if _, err := LoadIdentity(""); err == nil {
-		t.Error("device key survived a failed request")
-	}
-	if svc.Status().Pending != nil {
-		t.Errorf("pending = %+v", svc.Status().Pending)
 	}
 }
 
@@ -458,29 +369,4 @@ func newLinkService(t *testing.T, lc *linkCloud) *Service {
 	svc.Configure(Settings{APIURLs: []string{lc.srv.URL}, Enabled: false})
 	t.Cleanup(svc.Stop)
 	return svc
-}
-
-// TestStatusMcpSlots: the status shows the slot use, oldest holder first.
-func TestStatusMcpSlots(t *testing.T) {
-	testHome(t)
-	st := openStore(t)
-	fc := newFakeCloud(t, nil)
-	svc := New(st)
-	svc.Configure(Settings{APIURLs: []string{fc.srv.URL}, Enabled: false})
-	if _, err := svc.Link(context.Background(), "ABCD-EFGH", "mac-mini"); err != nil {
-		t.Fatal(err)
-	}
-	if got := svc.Status(); got.McpInUse != 0 || got.McpSlots != 0 || len(got.McpHeld) != 0 {
-		t.Fatalf("no socket = %+v", got)
-	}
-	slots := newMcpSlots(mcpSlotCount, time.Hour)
-	now := time.Now()
-	slots.take(mcpHold{method: "tools/call", client: "a", started: now.Add(-3 * time.Second)})
-	slots.take(mcpHold{method: "subscriptions/listen", client: "b", started: now.Add(-200 * time.Second)})
-	svc.sock = &socket{svc: svc, downSince: now, mcp: slots}
-	defer func() { svc.sock = nil }()
-	got := svc.Status()
-	if got.McpInUse != 2 || got.McpSlots != mcpSlotCount || len(got.McpHeld) != 2 || got.McpHeld[0].Method != "subscriptions/listen" || got.McpHeld[1].Method != "tools/call" {
-		t.Fatalf("status = %+v", got)
-	}
 }

@@ -119,9 +119,9 @@ func (s *Server) acceptDraft(w http.ResponseWriter, r *http.Request, kind drafts
 		return
 	}
 	// The thread can change hands after the proposal.
-	if person, ok := personOf(r); ok && kind == drafts.KindJob {
+	if chatPrefix(r) != "" && kind == drafts.KindJob {
 		c, err := s.conv.Get(r.Context(), d.Input)
-		if s.convErr(w, err, "conversation not found") || !s.personReads(w, r, person, c) || !s.threadOwned(w, r, c.ID) {
+		if s.convErr(w, err, "conversation not found") || !s.personReads(w, r, c) || !s.threadOwned(w, r, c.ID) {
 			return
 		}
 	}
@@ -131,7 +131,7 @@ func (s *Server) acceptDraft(w http.ResponseWriter, r *http.Request, kind drafts
 	}
 	agent, job := proposal()
 	by, _ := personOf(r)
-	out, err := s.drafts.Accept(r.Context(), d.ID, by, agent, job)
+	out, err := s.drafts.Accept(r.Context(), d.ID, by, chatPrefix(r), agent, job)
 	if err != nil {
 		writeDraftErr(w, err)
 		return

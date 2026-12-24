@@ -496,7 +496,7 @@ func (c *ControlPlane) ingestRun(ctx context.Context, run *runs.Run) {
 		text := t.Text
 		switch {
 		case t.Role == conversations.RoleUser && !t.Synthetic:
-			if fix = runs.IsMemoryFix(text); fix {
+			if fix = runs.IsGateFix(text); fix {
 				fixIsReply = unanswered
 			} else {
 				unanswered, fixIsReply = true, false

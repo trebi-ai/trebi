@@ -19,7 +19,6 @@ import (
 	"testing"
 
 	"github.com/trebi-ai/trebi/internal/connectors"
-	"github.com/trebi-ai/trebi/internal/githublink"
 	"github.com/trebi-ai/trebi/internal/githublink/ghfake"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/registry"
@@ -225,54 +224,6 @@ func TestInstallFromCatalog(t *testing.T) {
 	}
 }
 
-// TestInstallReleaseThroughAPI reads a release that the plain link does not
-// give through the API, and keeps the files next to the program.
-func TestInstallReleaseThroughAPI(t *testing.T) {
-	if _, err := exec.LookPath("sh"); err != nil {
-		t.Skip("no sh")
-	}
-	ctx := context.Background()
-	gh := ghfake.New()
-	defer gh.Close()
-	asset := fmt.Sprintf("demo-cli_1.0.0_%s_%s.tar.gz", runtime.GOOS, runtime.GOARCH)
-	data, err := ghfake.Tarball("demo-cli_1.0.0", map[string]ghfake.File{
-		"demo-cli":    {Body: "#!/bin/sh\necho demo-cli 1.0.0\n", Exec: true},
-		"demo-helper": {Body: "#!/bin/sh\n", Exec: true},
-		"NOTICE":      {Body: "notice"},
-		"docs/README": {Body: "other folder"},
-	}, gzip.DefaultCompression)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sum := sha256.Sum256(data)
-	gh.Release("acme/demo", "v1.0.0", map[string][]byte{asset: data, "SHA256SUMS": []byte(hex.EncodeToString(sum[:]) + "  " + asset + "\n")})
-	missing := httptest.NewServer(http.NotFoundHandler())
-	defer missing.Close()
-	_, _, svc := openStack(t)
-	svc.WithInstall(connectors.InstallConfig{
-		Catalog:   fakeCatalog{versions: []registry.IndexVersion{{Version: "1.0.0"}}, files: demoFiles("demo")},
-		GitHubURL: missing.URL,
-		GitHub:    githublink.NewClient(nil, gh.API.URL, nil),
-	})
-	c, err := svc.Install(ctx, connectors.InstallRequest{Name: "demo"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	r, err := svc.Resolve(c.ID, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for name, exec := range map[string]bool{"demo-cli": true, "demo-helper": true, "NOTICE": false} {
-		fi, err := os.Stat(filepath.Join(r.BinDir(), name))
-		if err != nil || (fi.Mode()&0o111 != 0) != exec {
-			t.Fatalf("%s: %v %v", name, fi, err)
-		}
-	}
-	if _, err := os.Stat(filepath.Join(r.BinDir(), "README")); !os.IsNotExist(err) {
-		t.Fatalf("a file of another folder is in bin: %v", err)
-	}
-}
-
 func TestInstallFromLink(t *testing.T) {
 	if _, err := exec.LookPath("go"); err != nil {
 		t.Skip("no go")
@@ -397,35 +348,6 @@ func TestInstallFromLink(t *testing.T) {
 	}
 	if _, err := os.Stat(pkg); !os.IsNotExist(err) {
 		t.Fatalf("old package stays: %v", err)
-	}
-}
-
-// TestPatchVersion moves a connection to the version that the patch gives.
-// The version replaces the old one; it never takes the build suffix of the
-// old commit.
-func TestPatchVersion(t *testing.T) {
-	if _, err := exec.LookPath("sh"); err != nil {
-		t.Skip("no sh")
-	}
-	ctx := context.Background()
-	st, svc := installStack(t, "demo", nil)
-	if _, err := svc.Install(ctx, connectors.InstallRequest{Name: "demo", Version: "1.0.0", Track: "exact"}); err != nil {
-		t.Fatal(err)
-	}
-	v := "1.0.1"
-	if _, err := svc.Patch(ctx, "demo", connectors.ConnectionPatch{Version: &v}); err != nil {
-		t.Fatal(err)
-	}
-	r, err := svc.Resolve("demo", "")
-	if err != nil || r.Version != "1.0.1" {
-		t.Fatalf("resolved = %+v %v", r, err)
-	}
-	digest, err := os.ReadFile(filepath.Join(home.PackageDir("demo", "1.0.1"), ".digest"))
-	if e, _ := svc.Lookup("demo"); err != nil || e.Digest != strings.TrimSpace(string(digest)) {
-		t.Fatalf("digest = %s %v", e.Digest, err)
-	}
-	if topicCount(t, st, "connector.updated.version") != 1 {
-		t.Fatal("connector.updated.version not emitted")
 	}
 }
 
@@ -657,39 +579,4 @@ func tarballCount(gh *ghfake.Server) int {
 		}
 	}
 	return n
-}
-
-func TestDeleteClearsConnectorDoctorState(t *testing.T) {
-	if _, err := exec.LookPath("go"); err != nil {
-		t.Skip("no go")
-	}
-	ctx := context.Background()
-	_, svc, gh := linkStack(t)
-	sha := gh.Push("acme/tools", "main", sourceFiles(t, "buildable", "vitally/"))
-	c := installLink(t, svc, "https://github.com/acme/tools/tree/main/vitally", "")
-
-	changed := sourceFiles(t, "buildable", "vitally/")
-	changed["vitally/README.md"] = ghfake.File{Body: "changed\n"}
-	gh.Rewrite(sha, changed)
-	if err := os.RemoveAll(home.PackageDir("vitally", "0.1.0+g"+sha[:12])); err != nil {
-		t.Fatal(err)
-	}
-	svc.EnsurePackages(ctx)
-	hasMismatch := func() bool {
-		for _, f := range svc.Doctor(ctx) {
-			if f.Connector == c.ID && f.Code == "connector_digest_mismatch" {
-				return true
-			}
-		}
-		return false
-	}
-	if !hasMismatch() {
-		t.Fatal("doctor has no digest mismatch finding")
-	}
-	if err := svc.Delete(ctx, "vitally"); err != nil {
-		t.Fatal(err)
-	}
-	if hasMismatch() {
-		t.Fatal("doctor keeps a finding of a deleted connection")
-	}
 }

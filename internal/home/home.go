@@ -160,6 +160,23 @@ func RunsDir() string    { return filepath.Join(Base(), "runs") }
 // batch run.
 func RunDir(id string) string { return filepath.Join(RunsDir(), id) }
 
+// RunLogDir holds the files of the tries of the steps of one run.
+func RunLogDir(runID string) string { return filepath.Join(RunsLogDir(), runID) }
+
+// RunStepLogPath is the log (stderr) of one try of a step.
+func RunStepLogPath(runID, stepID string, try int) string {
+	return filepath.Join(RunLogDir(runID), stepID+"."+strconv.Itoa(try)+".log")
+}
+
+// RunStepOutPath is the printed output (stdout) of one try of a step.
+func RunStepOutPath(runID, stepID string, try int) string {
+	return filepath.Join(RunLogDir(runID), stepID+"."+strconv.Itoa(try)+".out")
+}
+
+// RunStepDir holds the spec, the result, the input and the raw printed output
+// of each try of the steps of one run, and the token file.
+func RunStepDir(runID string) string { return filepath.Join(RunDir(runID), "steps") }
+
 // RequestsDir holds the report snapshots of requests, one folder per id.
 func RequestsDir() string { return filepath.Join(Base(), "requests") }
 
@@ -238,6 +255,9 @@ func AppsCacheDir() string { return filepath.Join(Base(), "uv", "tools") }
 
 // BunDir holds the caches of Bun and the lint config of the apps. Only Trebi uses it.
 func BunDir() string { return filepath.Join(Base(), "bun") }
+
+// SpeechDir holds the speech model.
+func SpeechDir() string { return filepath.Join(Base(), "speech") }
 
 // UploadsDir holds the images that a person adds to a message, one folder
 // per workspace.

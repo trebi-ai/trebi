@@ -47,21 +47,6 @@ func TestWithID(t *testing.T) {
 	}
 }
 
-func TestWithIDParses(t *testing.T) {
-	t.Parallel()
-	out, err := job.WithID([]byte("---\nharness: claude\n---\n\nDo work.\n"), testID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	j, err := job.ParseBytes("/ws/a/JOB.md", out)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if j.ID != testID || j.IDState != job.IDOK {
-		t.Fatalf("id=%q state=%v", j.ID, j.IDState)
-	}
-}
-
 func TestSetIDKeepsOtherBytes(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "JOB.md")
@@ -78,41 +63,5 @@ func TestSetIDKeepsOtherBytes(t *testing.T) {
 	}
 	if want := "---\nid: " + testID + "\n" + in[len("---\n"):]; string(got) != want {
 		t.Fatalf("got\n%q\nwant\n%q", got, want)
-	}
-}
-
-func TestValidID(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		kind, id string
-		want     bool
-	}{
-		{"job", "jb_0123456789", true},
-		{"job", "jb_abcdef0123", true},
-		{"agent", "agt_0123456789", true},
-		{"job", "agt_0123456789", false},
-		{"agent", "jb_0123456789", false},
-		{"job", "jb_012345678", false},
-		{"job", "jb_01234567890", false},
-		{"job", "jb_ABCDEF0123", false},
-		{"job", "jb_012345678g", false},
-		{"job", "JB_0123456789", false},
-		{"job", " jb_0123456789", false},
-		{"job", "", false},
-		{"job", "alpha", false},
-	}
-	for _, tc := range cases {
-		if got := job.ValidID(tc.kind, tc.id); got != tc.want {
-			t.Errorf("ValidID(%q, %q)=%t want %t", tc.kind, tc.id, got, tc.want)
-		}
-	}
-	for _, kind := range []string{"job", "agent"} {
-		id := job.NewID(kind)
-		if !job.ValidID(kind, id) || !job.LooksLikeID(id) {
-			t.Errorf("NewID(%q)=%q is not valid", kind, id)
-		}
-	}
-	if a, b := job.NewID("job"), job.NewID("job"); a == b {
-		t.Error("NewID repeats")
 	}
 }

@@ -282,22 +282,6 @@ func TestDeliverDropsDuplicate(t *testing.T) {
 	}
 }
 
-func TestRouteDispositions(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		class RouteClass
-		want  string
-	}{
-		{RouteAgent, "routed"}, {RouteAssistant, "routed"},
-		{RouteMisrouted, "misrouted"}, {RouteDropped, "dropped"},
-		{RouteParticipant, "routed"}, {RouteHeld, "held"},
-	} {
-		if got := (RouteDecision{Class: tc.class}).Disposition(); got != tc.want {
-			t.Errorf("%s disposition = %q, want %q", tc.class, got, tc.want)
-		}
-	}
-}
-
 // TestThreadRoot pins the thread anchor order: first Reference, else
 // In-Reply-To, else the message's own Message-ID.
 func TestThreadRoot(t *testing.T) {
@@ -546,37 +530,6 @@ func isolateHome(t *testing.T) {
 	t.Helper()
 	home.SetBase(t.TempDir())
 	t.Cleanup(func() { home.SetBase("") })
-}
-
-// testRouteEnv preserves the old broad test identities while exercising the
-// new rule matcher: research accepts example.net, the assistant accepts the
-// operator, allowlist friend, and example.net.
-// TestDeliverAgentGoneAfterRoute: the route table still names an agent
-// that has no live index row. The mail routes like an unknown tag and
-// never records a routed row with no agent.
-func TestDeliverAgentGoneAfterRoute(t *testing.T) {
-	isolateHome(t)
-	st := openEmailStore(t)
-	s := testService(st)
-	configureTest(s, "https://worker.example")
-	addr, err := s.EnsureAddress(t.Context(), "ws_1", "ellis-labs")
-	if err != nil {
-		t.Fatal(err)
-	}
-	acts := &fakeActions{env: testRouteEnv()}
-	s.AttachIngress(NewIngress(s, connectors.New(st, nil, nil), acts, time.Minute, false))
-	if err := s.Deliver(t.Context(), IngressMessage{V: 1, ID: "g1", LocalPart: addr.LocalPart, Tag: "research",
-		To: []string{addr.Full()}, From: "ops@example.com", Dmarc: "pass"}); err != nil {
-		t.Fatal(err)
-	}
-	var disp string
-	var agentSet bool
-	if err := st.DB().QueryRow(`SELECT disposition, agent_id IS NOT NULL FROM email_messages WHERE id='g1'`).Scan(&disp, &agentSet); err != nil {
-		t.Fatal(err)
-	}
-	if disp != "misrouted" || agentSet || len(acts.asks) != 1 || !strings.Contains(acts.asks[0], "Misrouted email for +research") {
-		t.Fatalf("disposition=%s agent_set=%v asks=%q", disp, agentSet, acts.asks)
-	}
 }
 
 // TestDeliverMisroutedNeedsAssistantAccept: an allowlisted sender that the

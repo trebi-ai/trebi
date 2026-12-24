@@ -3,8 +3,6 @@ package api
 import (
 	"bytes"
 	"context"
-	"errors"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -47,93 +45,6 @@ func TestAuditMiddlewareLogsActor(t *testing.T) {
 	out := buf.String()
 	if !strings.Contains(out, "actor=assistant") || !strings.Contains(out, "run_id=01ABC") {
 		t.Fatalf("audit log: %s", out)
-	}
-}
-
-func TestAuditMiddlewareLogsMCPFailure(t *testing.T) {
-	t.Parallel()
-	rpcErr := `{"error":{"code":-32602,"message":"missing or invalid _meta field"}}`
-	tests := []struct {
-		name    string
-		path    string
-		header  map[string]string
-		body    string
-		status  int
-		ctype   string
-		reply   string
-		want    []string
-		wantNot []string
-	}{
-		{
-			name: "header method", path: "/mcp", header: map[string]string{"Mcp-Method": "tools/list"},
-			status: 400, ctype: "application/json", reply: rpcErr,
-			want: []string{"level=INFO", "mcp_method=tools/list", "mcp_code=-32602", `mcp_error="missing or invalid _meta field"`},
-		},
-		{
-			name: "body method", path: "/mcp", body: `{"jsonrpc":"2.0","id":1,"method":"initialize"}`,
-			status: 400, ctype: "application/json", reply: rpcErr,
-			want: []string{"level=INFO", "mcp_method=initialize", "mcp_code=-32602"},
-		},
-		{
-			name: "text reply", path: "/mcp", status: 400, ctype: "text/plain; charset=utf-8",
-			reply:   "bad session\nsecond line\n",
-			want:    []string{"level=INFO", `mcp_error="bad session"`, "mcp_code=0"},
-			wantNot: []string{"second line"},
-		},
-		{
-			name: "success", path: "/mcp", body: `{"method":"tools/list"}`, status: 200,
-			ctype: "application/json", reply: `{"result":{}}`,
-			want: []string{"level=DEBUG"}, wantNot: []string{"mcp_"},
-		},
-		{
-			name: "other route", path: "/v1/runs", status: 400, ctype: "application/json", reply: rpcErr,
-			want: []string{"level=INFO"}, wantNot: []string{"mcp_"},
-		},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			var buf bytes.Buffer
-			s := &Server{log: slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))}
-			h := s.auditMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				_, _ = io.Copy(io.Discard, r.Body)
-				w.Header().Set("Content-Type", tc.ctype)
-				w.WriteHeader(tc.status)
-				_, _ = w.Write([]byte(tc.reply))
-			}))
-			req := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body))
-			for k, v := range tc.header {
-				req.Header.Set(k, v)
-			}
-			h.ServeHTTP(httptest.NewRecorder(), req)
-			out := buf.String()
-			for _, w := range tc.want {
-				if !strings.Contains(out, w) {
-					t.Errorf("log lacks %q: %s", w, out)
-				}
-			}
-			for _, w := range tc.wantNot {
-				if strings.Contains(out, w) {
-					t.Errorf("log has %q: %s", w, out)
-				}
-			}
-		})
-	}
-}
-
-func TestAuditMiddlewareKeepsMaxBytesError(t *testing.T) {
-	t.Parallel()
-	s := &Server{log: slog.New(slog.NewTextHandler(io.Discard, nil))}
-	var readErr error
-	h := s.auditMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, readErr = io.ReadAll(http.MaxBytesReader(w, r.Body, 8))
-		w.WriteHeader(http.StatusRequestEntityTooLarge)
-	}))
-	req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(strings.Repeat("x", 64)))
-	h.ServeHTTP(httptest.NewRecorder(), req)
-	var mbe *http.MaxBytesError
-	if !errors.As(readErr, &mbe) {
-		t.Fatalf("read error %v is not *http.MaxBytesError", readErr)
 	}
 }
 

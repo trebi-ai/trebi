@@ -440,6 +440,11 @@ func (l *Listener) RecentNetworkStatus(ctx context.Context) TailnetStatus {
 	return l.opts.Tailnet.Recent(ctx, l.addr)
 }
 
+// TailnetHost is the name of this machine on the tailnet, or "".
+func (l *Listener) TailnetHost(ctx context.Context) string {
+	return l.opts.Tailnet.Host(ctx, l.addr)
+}
+
 // WarmNetwork reads the node in the background when no answer of it is here.
 func (l *Listener) WarmNetwork(ctx context.Context) {
 	l.opts.Tailnet.Warm(ctx, l.addr)
@@ -498,28 +503,30 @@ func (l *Listener) NetworkAppURL(ctx context.Context, a App) string {
 	return st.URL + a.Name + "/"
 }
 
+// ShellOrigin is the origin of the desktop app. The port is PORT in
+// trebi-ui/desktop/src-tauri/src/app.rs.
+const ShellOrigin = "http://127.0.0.1:47433"
+
 // UIOrigins lists the origins of the Trebi UI at scheme://addr. They may
 // frame an app page. A loopback address also gives its localhost origin. An
 // API that binds each interface (no host, 0.0.0.0, or ::) has no one address:
 // the UI then comes from a loopback address of this machine, so the list holds
 // the two loopback forms that a content security policy accepts. The browser
-// and the shell use them. apps.ui_origins names each other address.
+// and the shell use them. apps.ui_origins names each other address. The list
+// always has ShellOrigin.
 func UIOrigins(scheme, addr string) []string {
-	host, port, err := net.SplitHostPort(addr)
-	if err != nil {
-		return []string{scheme + "://" + addr}
-	}
-	switch host {
-	case "", "0.0.0.0", "::":
-		return []string{scheme + "://127.0.0.1:" + port, scheme + "://localhost:" + port}
-	case "localhost":
-		return []string{scheme + "://localhost:" + port}
-	}
 	out := []string{scheme + "://" + addr}
-	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+	host, port, err := net.SplitHostPort(addr)
+	switch ip := net.ParseIP(host); {
+	case err != nil:
+	case host == "" || host == "0.0.0.0" || host == "::":
+		out = []string{scheme + "://127.0.0.1:" + port, scheme + "://localhost:" + port}
+	case host == "localhost":
+		out = []string{scheme + "://localhost:" + port}
+	case ip != nil && ip.IsLoopback():
 		out = append(out, scheme+"://localhost:"+port)
 	}
-	return out
+	return append(out, ShellOrigin)
 }
 
 // endStreams ends the open chat streams. A page opens its stream again.

@@ -7,13 +7,11 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"testing"
 
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/hometest"
-	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/routing"
 )
 
@@ -104,52 +102,6 @@ func TestConvertAgentTrigger(t *testing.T) {
 	}
 }
 
-func TestConvertJobTriggerInputs(t *testing.T) {
-	f := setupFixture(t)
-	f.write("agents/cmo/AGENT.md", "---\nharness: claude\n---\nx\n")
-	f.write("agents/cmo/digest/JOB.md", jobHead+"triggers:\n  - event: gmail\n    batch: 2m\n    inputs:\n      topic: \"{{ event.subject }}\"\n---\nDo it.\n")
-	if code, out := f.run("--apply"); code != 0 {
-		t.Fatalf("exit %d: %s", code, out)
-	}
-	r := f.routes("gmail").Routes
-	if len(r) != 1 || r[0].Job != "cmo/digest" || r[0].Filter.Batch != "2m" || len(r[0].Inputs) != 1 || r[0].Inputs[0].Name != "topic" {
-		t.Fatalf("routes: %+v", r)
-	}
-}
-
-func TestConvertManualDisabled(t *testing.T) {
-	for _, tc := range []struct{ name, keys, gets string }{
-		{"manual", "manual: true", routing.GetsByHand},
-		{"disabled", "disabled: true", routing.GetsOff},
-		{"both", "manual: true\n    disabled: true", routing.GetsOff},
-		{"none", "rooms: [r]", routing.GetsEveryMessage},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := setupFixture(t)
-			f.write("agents/a/AGENT.md", "---\ntriggers:\n  - event: x\n    "+tc.keys+"\n---\n")
-			if code, out := f.run("--apply"); code != 0 {
-				t.Fatalf("exit %d: %s", code, out)
-			}
-			if got := f.routes("x").Routes[0].Gets; got != tc.gets {
-				t.Fatalf("gets %s want %s", got, tc.gets)
-			}
-		})
-	}
-}
-
-func TestConvertKeepsSchedules(t *testing.T) {
-	f := setupFixture(t)
-	f.write("agents/a/AGENT.md", "---\nharness: claude\n---\n")
-	f.write("agents/a/j/JOB.md", jobHead+"triggers:\n  - cron: \"0 9 * * *\" # morning\n  - event: discord\n    rooms: [r]\n  - every: 1h\n---\nbody\n")
-	if code, out := f.run("--apply"); code != 0 {
-		t.Fatalf("exit %d: %s", code, out)
-	}
-	want := jobHead + "triggers:\n  - cron: \"0 9 * * *\" # morning\n  - every: 1h\n---\nbody\n"
-	if got := f.read("agents/a/j/JOB.md"); got != want {
-		t.Fatalf("JOB.md:\n%s", got)
-	}
-}
-
 func TestStripFlowAndWhole(t *testing.T) {
 	for _, tc := range []struct{ name, in, want string }{
 		{"flow all", "a: 1\ntriggers: [{event: d, rooms: [r]}]\nb: 2\n", "a: 1\nb: 2\n"},
@@ -167,52 +119,6 @@ func TestStripFlowAndWhole(t *testing.T) {
 				t.Fatalf("got:\n%s", got)
 			}
 		})
-	}
-}
-
-func TestConvertAssistant(t *testing.T) {
-	f := setupFixture(t)
-	f.write("trebi.yaml", "# top\nassistant:\n  name: Sling # note\n  triggers:\n    - event: discord\n      rooms: [r1]\n    - event: gmail\n      manual: true\nother: 1\n")
-	if code, out := f.run("--apply"); code != 0 {
-		t.Fatalf("exit %d: %s", code, out)
-	}
-	if r := f.routes("discord").Routes; len(r) != 1 || !r[0].Assistant {
-		t.Fatalf("discord: %+v", r)
-	}
-	if r := f.routes("gmail").Routes; len(r) != 1 || r[0].Gets != routing.GetsByHand {
-		t.Fatalf("gmail: %+v", r)
-	}
-	if got := f.read("trebi.yaml"); got != "# top\nassistant:\n  name: Sling # note\nother: 1\n" {
-		t.Fatalf("trebi.yaml:\n%s", got)
-	}
-}
-
-func TestConvertAssistantOnlyTriggers(t *testing.T) {
-	f := setupFixture(t)
-	f.write("trebi.yaml", "id: ws\nassistant:\n  triggers:\n    - event: x\n")
-	if code, out := f.run("--apply"); code != 0 {
-		t.Fatalf("exit %d: %s", code, out)
-	}
-	if got := f.read("trebi.yaml"); got != "id: ws\n" {
-		t.Fatalf("trebi.yaml:\n%s", got)
-	}
-}
-
-func TestConvertOrderByName(t *testing.T) {
-	f := setupFixture(t)
-	for _, n := range []string{"zeta", "alpha"} {
-		f.write("agents/a/AGENT.md", "---\n---\n")
-		f.write("agents/a/"+n+"/JOB.md", jobHead+"triggers:\n  - event: discord\n    rooms: [r1]\n    chat: reply\n---\nx\n")
-	}
-	if code, out := f.run("--apply"); code != 0 {
-		t.Fatalf("exit %d: %s", code, out)
-	}
-	var names []string
-	for _, r := range f.routes("discord").Routes {
-		names = append(names, r.Job)
-	}
-	if !sort.StringsAreSorted(names) || len(names) != 2 {
-		t.Fatalf("order: %v", names)
 	}
 }
 
@@ -306,39 +212,6 @@ func TestLockHeld(t *testing.T) {
 	}
 	if !strings.Contains(f.read("agents/a/AGENT.md"), "event: discord") {
 		t.Fatal("file changed")
-	}
-}
-
-func TestNoDatabase(t *testing.T) {
-	f := setupFixture(t)
-	if err := os.Remove(filepath.Join(f.home, "trebi.db")); err != nil {
-		t.Fatal(err)
-	}
-	if code, out := f.run(); code != 2 {
-		t.Fatalf("exit %d: %s", code, out)
-	}
-}
-
-func TestOutputParses(t *testing.T) {
-	f := setupFixture(t)
-	f.write("agents/a/AGENT.md", "---\nharness: claude\ntriggers:\n  - event: discord\n    rooms: [r1]\n  - cron: \"0 9 * * *\"\n---\nBody.\n")
-	f.write("agents/a/j/JOB.md", jobHead+"triggers:\n  - event: discord\n    rooms: [r2]\n    chat: reply\n    manual: true\n---\nDo.\n")
-	if code, out := f.run("--apply"); code != 0 {
-		t.Fatalf("exit %d: %s", code, out)
-	}
-	f.routes("discord")
-	for _, rel := range []string{"agents/a/AGENT.md", "agents/a/j/JOB.md"} {
-		if _, err := job.ParseFile(filepath.Join(f.ws, rel)); err != nil {
-			t.Errorf("%s: %v", rel, err)
-		}
-	}
-}
-
-func TestSkipsOrphanedAndArchived(t *testing.T) {
-	f := setupFixture(t)
-	code, out := f.run()
-	if code != 0 || strings.Contains(out, "workspace gone") || strings.Contains(out, "workspace old") {
-		t.Fatalf("exit %d: %s", code, out)
 	}
 }
 

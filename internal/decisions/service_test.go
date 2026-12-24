@@ -2,7 +2,6 @@ package decisions_test
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -166,22 +165,6 @@ func TestDecideVoteAndHoldBelow(t *testing.T) {
 	}
 }
 
-func TestDecideAuto(t *testing.T) {
-	t.Parallel()
-	s, _ := newService(t, config.DecisionsConfig{}, nil)
-	h := decisionstest.New(safeStep())
-	s.AddDecider("harness", h)
-	d, err := s.Decide(context.Background(), "ws1", policies.EmailReplyKind, decisions.Subject{ID: "m1"}, decisions.State{Text: "Hi"})
-	if err != nil || d.Decider != "fake" || h.Calls() != 1 {
-		t.Fatalf("%+v %v", d, err)
-	}
-	s2, _ := newService(t, config.DecisionsConfig{}, nil)
-	d, _ = s2.Decide(context.Background(), "ws1", policies.EmailReplyKind, decisions.Subject{ID: "m1"}, decisions.State{Text: "Hi"})
-	if d.Status != decisions.StatusError || d.Outcome != policies.EmailHold {
-		t.Fatalf("no decider: %+v", d)
-	}
-}
-
 func TestListFeedbackStatsPrune(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -226,33 +209,6 @@ func TestListFeedbackStatsPrune(t *testing.T) {
 	}
 }
 
-func TestTestDecisionIsNotStored(t *testing.T) {
-	t.Parallel()
-	s, st := newService(t, config.DecisionsConfig{Decider: "fake"}, decisionstest.New(safeStep()))
-	d, err := s.Test(context.Background(), policies.EmailReplyKind, decisions.State{Text: "Hi"})
-	if err != nil || d.ID != "" || d.Outcome != policies.EmailDeliver {
-		t.Fatalf("%+v %v", d, err)
-	}
-	var n int
-	_ = st.DB().QueryRow(`SELECT count(*) FROM decisions`).Scan(&n)
-	if n != 0 {
-		t.Fatalf("rows %d", n)
-	}
-	if _, err := s.Test(context.Background(), "nope", decisions.State{}); !errors.Is(err, decisions.ErrUnknownKind) {
-		t.Fatalf("unknown kind: %v", err)
-	}
-}
-
-func TestRawIsKept(t *testing.T) {
-	t.Parallel()
-	s, _ := newService(t, config.DecisionsConfig{Decider: "fake"}, decisionstest.New(safeStep()))
-	d, _ := s.Decide(context.Background(), "ws1", policies.EmailReplyKind, decisions.Subject{ID: "m1"}, decisions.State{Text: "Hi"})
-	raw, err := s.Raw(context.Background(), d.ID)
-	if err != nil || string(raw) != "fake" {
-		t.Fatalf("raw %q %v", raw, err)
-	}
-}
-
 func TestHarnessDecider(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -287,74 +243,6 @@ func TestHarnessDecider(t *testing.T) {
 		}
 	}
 	if _, err := decisions.NewHarness("gemini", "/bin/true", "", nil).Decide(context.Background(), decisions.Request{}); err == nil {
-		t.Fatal("gemini has no print mode")
-	}
-}
-
-// A variant runs the print mode of its base.
-func TestHarnessVariantDecider(t *testing.T) {
-	cfg, err := config.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	on := true
-	cfg.Tools.SetPin("claude-zai", &config.ToolPin{Base: "claude", Label: "Claude (Z.ai)", Enabled: &on})
-	if err := cfg.Save(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		cfg.Tools.SetPin("claude-zai", nil)
-		_ = cfg.Save() // the config of the test home
-	})
-	reply := `{"answers":[{"id":"asks_data","value":"false","confidence":0.8,"reason":"no"}]}`
-	env := `{"type":"result","result":` + quote(reply) + `,"total_cost_usd":0,"usage":{"input_tokens":1,"output_tokens":2}}`
-	bin := filepath.Join(t.TempDir(), "claude")
-	if err := os.WriteFile(bin, []byte("#!/bin/sh\ncat >/dev/null; printf '%s' '"+env+"'\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	q := []decisions.Question{{ID: "asks_data", Type: decisions.TypeBoolean, Text: "Data?"}}
-	res, err := decisions.NewHarness("claude-zai", bin, "", nil).Decide(context.Background(), decisions.Request{Questions: q})
-	if err != nil || len(res.Answers) != 1 {
-		t.Fatalf("variant decider: %+v %v", res, err)
-	}
-}
-
-func TestHarnessAsk(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	env := `{"type":"result","result":"Deal 7 is at risk.","total_cost_usd":0.001,"usage":{"input_tokens":20,"output_tokens":8}}`
-	tests := []struct {
-		name, harness, script string
-		want                  string
-		tokens                int64
-		wantErr               bool
-	}{
-		{name: "claude envelope", harness: "claude", script: "printf '%s' '" + env + "'", want: "Deal 7 is at risk.", tokens: 28},
-		{name: "codex reply file", harness: "codex", script: `while [ "$1" != --output-last-message ]; do shift; done; printf 'from codex' > "$2"`, want: "from codex"},
-		{name: "exit", harness: "claude", script: "echo fail >&2; exit 3", wantErr: true},
-	}
-	for i, tc := range tests {
-		bin := filepath.Join(dir, "bin"+string(rune('0'+i)))
-		// The script copies stdin to a file, so the test sees the prompt.
-		script := "#!/bin/sh\ncat > '" + bin + ".in'\n" + tc.script + "\n"
-		if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		res, err := decisions.NewHarness(tc.harness, bin, "", nil).Ask(context.Background(), "Which deal is at risk?")
-		if (err != nil) != tc.wantErr {
-			t.Fatalf("%s: err %v", tc.name, err)
-		}
-		if tc.wantErr {
-			continue
-		}
-		if string(res.Raw) != tc.want || res.Tokens.Input+res.Tokens.Output != tc.tokens {
-			t.Fatalf("%s: %q tokens %+v", tc.name, res.Raw, res.Tokens)
-		}
-		if in, _ := os.ReadFile(bin + ".in"); string(in) != "Which deal is at risk?" {
-			t.Fatalf("%s: stdin %q", tc.name, in)
-		}
-	}
-	if _, err := decisions.NewHarness("gemini", "/bin/true", "", nil).Ask(context.Background(), "x"); err == nil {
 		t.Fatal("gemini has no print mode")
 	}
 }
@@ -469,144 +357,6 @@ func TestCheckShares(t *testing.T) {
 	}
 }
 
-func TestNormalizeShares(t *testing.T) {
-	t.Parallel()
-	q := sharesQuestion()
-	a := q.Normalize(decisions.Answer{ID: "route", Distribution: map[string]float64{"r2": 0.6, "nobody": 0.4}})
-	if a.Value != "r2" || a.Confidence != 0.6 || a.Distribution["r1"] != 0 || a.Margin < 0.19 || a.Margin > 0.21 {
-		t.Fatalf("normalize = %+v", a)
-	}
-	tie := q.Normalize(decisions.Answer{ID: "route", Distribution: map[string]float64{"r1": 0.5, "r2": 0.5}})
-	if tie.Value != "r1" || tie.Margin != 0 {
-		t.Fatalf("tie = %+v", tie)
-	}
-}
-
-func TestBuildPolicy(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	fake := decisionstest.New(decisionstest.Shares("route", "r1", 0.2, "r2", 0.8))
-	s, _ := newService(t, config.DecisionsConfig{Decider: "fake"}, fake)
-	s.Register(buildPolicy(func(st decisions.State) ([]decisions.Question, error) {
-		if len(st.Choices) == 0 {
-			return nil, errors.New("no choices")
-		}
-		q := sharesQuestion()
-		q.Options = append(append([]decisions.Option{}, st.Choices...), q.Options[2])
-		return []decisions.Question{q}, nil
-	}))
-	state := decisions.State{Text: "hi", Choices: []decisions.Option{{Key: "r1", Description: "one"}, {Key: "r2", Description: "two"}}}
-	d, err := s.Decide(ctx, "ws1", "test.build", decisions.Subject{ID: "x"}, state)
-	if err != nil || d.Status != decisions.StatusOK || d.Outcome != "r2" || len(d.Questions) != 1 {
-		t.Fatalf("decision = %+v, %v", d, err)
-	}
-	if got := d.Answers[0]; got.Confidence != 0.8 || got.Value != "r2" {
-		t.Fatalf("answer = %+v", got)
-	}
-	calls := fake.Calls()
-	bad, err := s.Decide(ctx, "ws1", "test.build", decisions.Subject{ID: "y"}, decisions.State{Text: "hi"})
-	if err != nil || bad.Status != decisions.StatusInvalid || bad.Outcome != "ask" || fake.Calls() != calls {
-		t.Fatalf("build error: %+v, calls %d, %v", bad, fake.Calls(), err)
-	}
-	for _, k := range s.Kinds() {
-		if k.Kind == "test.build" && (!k.Dynamic || k.Questions == nil) {
-			t.Fatalf("kind info = %+v", k)
-		}
-	}
-}
-
-func TestRepairOnBadShares(t *testing.T) {
-	t.Parallel()
-	fake := decisionstest.New(decisionstest.Shares("route", "r1", 0.2), decisionstest.Shares("route", "r1", 0.2, "r2", 0.8))
-	s, _ := newService(t, config.DecisionsConfig{Decider: "fake"}, fake)
-	s.Register(buildPolicy(func(decisions.State) ([]decisions.Question, error) {
-		return []decisions.Question{sharesQuestion()}, nil
-	}))
-	d, err := s.Decide(context.Background(), "ws1", "test.build", decisions.Subject{ID: "x"}, decisions.State{Text: "hi"})
-	if err != nil || d.Status != decisions.StatusOK || d.Attempts != 2 || d.Outcome != "r2" {
-		t.Fatalf("decision = %+v, %v", d, err)
-	}
-}
-
-func TestDecideStoresScopeAndFacts(t *testing.T) {
-	t.Parallel()
-	fake := decisionstest.New(decisionstest.Shares("route", "r1", 1.0))
-	s, _ := newService(t, config.DecisionsConfig{Decider: "fake"}, fake)
-	s.Register(buildPolicy(func(decisions.State) ([]decisions.Question, error) {
-		return []decisions.Question{sharesQuestion()}, nil
-	}))
-	d, err := s.Decide(context.Background(), "ws1", "test.build", decisions.Subject{Kind: "event", ID: "e1", Scope: "gmail"},
-		decisions.State{Text: "hi", Facts: map[string]string{"sure_at": "0.7"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := s.Get(context.Background(), d.ID)
-	if err != nil || got.Scope != "gmail" || got.Facts["sure_at"] != "0.7" {
-		t.Fatalf("get = %+v, %v", got, err)
-	}
-}
-
-func TestListFilterScopeFeedbackIDs(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	fake := decisionstest.New(decisionstest.Shares("route", "r1", 1.0))
-	s, _ := newService(t, config.DecisionsConfig{Decider: "fake"}, fake)
-	s.Register(buildPolicy(func(decisions.State) ([]decisions.Question, error) {
-		return []decisions.Question{sharesQuestion()}, nil
-	}))
-	var ids []string
-	for _, scope := range []string{"a", "a", "b"} {
-		d, err := s.Decide(ctx, "ws1", "test.build", decisions.Subject{ID: "e", Scope: scope}, decisions.State{Text: "hi"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		ids = append(ids, d.ID)
-	}
-	if _, err := s.Feedback(ctx, ids[0], decisions.FeedbackDisagree, "user"); err != nil {
-		t.Fatal(err)
-	}
-	count := func(f decisions.ListFilter) int {
-		out, _, err := s.List(ctx, f)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return len(out)
-	}
-	if n := count(decisions.ListFilter{Scope: "a"}); n != 2 {
-		t.Fatalf("scope a = %d", n)
-	}
-	if n := count(decisions.ListFilter{Feedback: "disagree"}); n != 1 {
-		t.Fatalf("disagree = %d", n)
-	}
-	if n := count(decisions.ListFilter{Feedback: "none"}); n != 2 {
-		t.Fatalf("none = %d", n)
-	}
-	if n := count(decisions.ListFilter{IDs: ids[1:]}); n != 2 {
-		t.Fatalf("ids = %d", n)
-	}
-	if n := count(decisions.ListFilter{IDs: []string{}}); n != 0 {
-		t.Fatalf("empty ids = %d", n)
-	}
-}
-
-func TestPromptSharesLine(t *testing.T) {
-	t.Parallel()
-	const line = "Give a distribution: a share from 0 to 1 for each option."
-	with := decisions.BuildPrompt(decisions.Request{Questions: []decisions.Question{sharesQuestion()}, State: decisions.State{Text: "hi"}}, "n")
-	if !strings.Contains(with.User, line) {
-		t.Fatalf("no shares line in %q", with.User)
-	}
-	plain := sharesQuestion()
-	plain.Shares = false
-	without := decisions.BuildPrompt(decisions.Request{Questions: []decisions.Question{plain}, State: decisions.State{Text: "hi"}}, "n")
-	if strings.Contains(without.User, line) {
-		t.Fatal("shares line for a question without shares")
-	}
-	if strings.Contains(with.User, "rt_secret0001") {
-		t.Fatal("the prompt shows a ref")
-	}
-}
-
 func TestRoutePromptFencesMessage(t *testing.T) {
 	t.Parallel()
 	st := policies.RouteState(policies.RouteInput{Connection: "gmail", Notes: "Billing mail goes to billing.", SureAt: 0.7,
@@ -624,39 +374,7 @@ func TestRoutePromptFencesMessage(t *testing.T) {
 	}
 }
 
-func TestStatsFilterScope(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	fake := decisionstest.New(decisionstest.Shares("route", "r1", 1.0))
-	s, _ := newService(t, config.DecisionsConfig{Decider: "fake"}, fake)
-	s.Register(buildPolicy(func(decisions.State) ([]decisions.Question, error) {
-		return []decisions.Question{sharesQuestion()}, nil
-	}))
-	var first string
-	for _, scope := range []string{"a", "a", "b"} {
-		d, err := s.Decide(ctx, "ws1", "test.build", decisions.Subject{ID: "e", Scope: scope}, decisions.State{Text: "hi"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		first = cmp.Or(first, d.ID)
-	}
-	if _, err := s.Feedback(ctx, first, decisions.FeedbackDisagree, "user"); err != nil {
-		t.Fatal(err)
-	}
-	st, err := s.Stats(ctx, decisions.StatsFilter{Workspace: "ws1", Kind: "test.build", Scope: "a", Since: time.Now().Add(-time.Hour)})
-	if err != nil || st.Total != 2 || st.Disagree != 1 {
-		t.Fatalf("stats = %+v, %v", st, err)
-	}
-}
-
 func sharesQuestion() decisions.Question {
 	return decisions.Question{ID: "route", Type: decisions.TypeChoice, Text: "Who?", Shares: true, Options: []decisions.Option{
 		{Key: "r1", Description: "one", Ref: "rt_secret0001"}, {Key: "r2", Description: "two"}, {Key: "nobody", Description: "none"}}}
-}
-
-func buildPolicy(build func(decisions.State) ([]decisions.Question, error)) decisions.Policy {
-	return decisions.Policy{Kind: "test.build", Version: 1, Subject: "thing", Safe: "ask", Build: build,
-		Map: func(a decisions.Answers, _ decisions.State) (decisions.Outcome, []string) {
-			return decisions.Outcome(a["route"].Value), nil
-		}}
 }

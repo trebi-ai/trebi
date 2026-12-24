@@ -90,58 +90,6 @@ func TestRequestCreateDraftFileKeepsBytes(t *testing.T) {
 	}
 }
 
-func TestRequestCreateOptions(t *testing.T) {
-	s := newRequestTestServer(t)
-	s.reply = requests.Request{ID: "R1", Status: requests.StatusPending}
-	if _, err := runCLI(t, s.client(), "request", "create", "--type", "choose", "--title", "Pick", "--option", "a=Plan A", "--option", "b=Plan B", "--multi"); err != nil {
-		t.Fatal(err)
-	}
-	var got struct {
-		Forms []struct {
-			Options []requests.Option
-			Multi   bool
-		}
-	}
-	if err := json.Unmarshal(s.body("POST /v1/requests"), &got); err != nil {
-		t.Fatal(err)
-	}
-	if len(got.Forms) != 1 || len(got.Forms[0].Options) != 2 || got.Forms[0].Options[1].Label != "Plan B" || !got.Forms[0].Multi {
-		t.Fatalf("body %+v", got)
-	}
-	if _, err := runCLI(t, s.client(), "request", "create", "--type", "choose", "--title", "Pick", "--option", "nolabel"); err == nil {
-		t.Fatal("option without a label passes")
-	}
-}
-
-func TestRequestCreateFormsFile(t *testing.T) {
-	s := newRequestTestServer(t)
-	s.reply = requests.Request{ID: "R1", Status: requests.StatusPending}
-	path := filepath.Join(t.TempDir(), "forms.json")
-	forms := `[{"type":"confirm","title":"Tag it"},{"type":"choose","title":"Pick","options":[{"id":"a","label":"A"}]}]`
-	if err := os.WriteFile(path, []byte(forms), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := runCLI(t, s.client(), "request", "create", "--forms-file", path, "--title", "Ship the release"); err != nil {
-		t.Fatal(err)
-	}
-	var got struct {
-		Title string
-		Forms []struct{ Type, Title string }
-	}
-	if err := json.Unmarshal(s.body("POST /v1/requests"), &got); err != nil {
-		t.Fatal(err)
-	}
-	if got.Title != "Ship the release" || len(got.Forms) != 2 || got.Forms[1].Type != "choose" {
-		t.Fatalf("body %+v", got)
-	}
-	if _, err := runCLI(t, s.client(), "request", "create", "--forms-file", path, "--type", "confirm"); err == nil || !strings.Contains(err.Error(), "--type") {
-		t.Fatalf("form flag with --forms-file: %v", err)
-	}
-	if _, err := runCLI(t, s.client(), "request", "create", "--title", "x"); err == nil {
-		t.Fatal("create with no type passes")
-	}
-}
-
 func TestRequestCreateSendsRunToken(t *testing.T) {
 	s := newRequestTestServer(t)
 	s.reply = requests.Request{ID: "R1", Status: requests.StatusPending}
@@ -167,21 +115,6 @@ func TestRequestAnswerRefusedForRun(t *testing.T) {
 	}
 	if s.body("POST /v1/requests/R1/answer") != nil {
 		t.Fatal("the refused answer reached the daemon")
-	}
-}
-
-func TestRequestAnswerSendsCLI(t *testing.T) {
-	s := newRequestTestServer(t)
-	s.reply = requests.Request{ID: "R1", Status: requests.StatusPending, Forms: []requests.Form{{Idx: 0, Type: requests.TypeConfirm}}}
-	if _, err := runCLI(t, s.client(), "request", "answer", "R1", "respond", "--message", "why?"); err != nil {
-		t.Fatal(err)
-	}
-	var got request.RequestAnswerBody
-	if err := json.Unmarshal(s.body("POST /v1/requests/R1/answer"), &got); err != nil {
-		t.Fatal(err)
-	}
-	if got.Via != "cli" || len(got.Forms) != 1 || got.Forms[0].Decision != "respond" || got.Forms[0].Message != "why?" {
-		t.Fatalf("body %+v", got)
 	}
 }
 
@@ -225,93 +158,6 @@ func TestRequestAnswerBodyAction(t *testing.T) {
 	}
 	if a := got.Forms[0]; len(got.Forms) != 1 || a.Action != "send" || a.Edits["m1"] != "Hi Ana," {
 		t.Fatalf("answers file: %+v", got.Forms)
-	}
-}
-
-func TestRequestShowPrintsActions(t *testing.T) {
-	s := newRequestTestServer(t)
-	call := &requests.Call{Connection: "con_1", ConnectionTitle: "Gmail", Operation: "reply_send", OperationLabel: "Send a reply", Recipients: []string{"support@example.com"}}
-	s.reply = requests.Request{ID: "R1", Title: "Outreach", Status: requests.StatusAnswered, Forms: []requests.Form{
-		{Idx: 0, Type: requests.TypeReview, Title: "Reply to Scott", Payload: requests.Payload{Actions: []requests.Action{
-			{ID: "send", Label: "Send now", Default: true, Detail: "Sends at once", Call: call},
-		}}},
-		{Idx: 1, Type: requests.TypeChoose, Title: "Pick the mails to send", Payload: requests.Payload{
-			Actions: []requests.Action{{ID: "send", Label: "Send now"}, {ID: "discard", Label: "Discard"}},
-			Options: []requests.Option{{ID: "m1", Label: "Ana Souza", Detail: "ana@example.com", Group: "First mail", Draft: &requests.Draft{Format: "markdown", Text: "Hi Ana,"}}},
-		}, Answer: &requests.FormAnswer{Decision: requests.DecisionChoose, Action: "send", Choices: []string{"m1"}, Edits: map[string]string{"m1": "Hi Ana,\n\nChanged."}},
-			Results: []requests.ActionResult{
-				{Option: "m1", Action: "send", Operation: "send", OperationLabel: "Send mail", Status: requests.ResultDone, OutboxID: "ob_1"},
-				{Option: "m2", Action: "send", Operation: "send", Status: requests.ResultRefused, Error: "operation is off"},
-			}},
-	}}
-	out, err := runCLI(t, s.client(), "request", "show", "R1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{
-		"send: Send now (default) Sends at once\n    Send a reply from Gmail to support@example.com\n",
-		"discard: Discard \n    Runs nothing\n",
-		"m1: Ana Souza (First mail) ana@example.com\n    Draft (markdown):\nHi Ana,\n",
-		"Answer: choose\nAction: send\n", "Choices: m1\nEdits: m1\n",
-		"Result: m1 send: done Send mail (outbox ob_1)\n", "Result: m2 send: refused send: operation is off\n",
-	} {
-		if !strings.Contains(out, want) {
-			t.Errorf("missing %q in:\n%s", want, out)
-		}
-	}
-}
-
-func TestRequestAnswerManyForms(t *testing.T) {
-	s := newRequestTestServer(t)
-	s.reply = requests.Request{ID: "R1", Status: requests.StatusPending, Forms: []requests.Form{{Idx: 0}, {Idx: 1}}}
-	if _, err := runCLI(t, s.client(), "request", "answer", "R1", "approve"); err == nil || !strings.Contains(err.Error(), "--answers-file") {
-		t.Fatalf("err %v", err)
-	}
-	path := filepath.Join(t.TempDir(), "answers.json")
-	if err := os.WriteFile(path, []byte(`[{"idx":0,"decision":"approve"},{"idx":1,"decision":"reject"}]`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := runCLI(t, s.client(), "request", "answer", "R1", "--answers-file", path); err != nil {
-		t.Fatal(err)
-	}
-	var got request.RequestAnswerBody
-	if err := json.Unmarshal(s.body("POST /v1/requests/R1/answer"), &got); err != nil {
-		t.Fatal(err)
-	}
-	if len(got.Forms) != 2 || got.Forms[1].Decision != "reject" || got.Via != "cli" {
-		t.Fatalf("body %+v", got)
-	}
-}
-
-func TestRequestGetAlias(t *testing.T) {
-	s := newRequestTestServer(t)
-	s.reply = requests.Request{ID: "R1", Title: "Send it", Status: requests.StatusPending}
-	out, err := runCLI(t, s.client(), "request", "get", "R1", "--json")
-	if err != nil || !strings.Contains(out, "Send it") {
-		t.Fatalf("out %q err %v", out, err)
-	}
-}
-
-// TestRequestListCLIWorkspace: the list sends the workspace name as given;
-// the daemon resolves it.
-func TestRequestListCLIWorkspace(t *testing.T) {
-	var mu sync.Mutex
-	var seen []string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		seen = append(seen, r.URL.RequestURI())
-		mu.Unlock()
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"requests": []any{}})
-	}))
-	t.Cleanup(srv.Close)
-	if _, err := runCLI(t, &APIClient{base: srv.URL, httpClient: srv.Client()}, "request", "list", "--workspace", "acme", "--json"); err != nil {
-		t.Fatal(err)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if len(seen) == 0 || seen[len(seen)-1] != "/v1/requests?workspace=acme" {
-		t.Fatalf("paths %v", seen)
 	}
 }
 

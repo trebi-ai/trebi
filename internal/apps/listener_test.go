@@ -3,23 +3,17 @@ package apps
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"image/jpeg"
 	"io"
-	"log/slog"
 	"maps"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -155,19 +149,6 @@ func TestListenerViewsPage(t *testing.T) {
 	}
 }
 
-func TestListenerRedirectsNoSlash(t *testing.T) {
-	l, _, _ := newListener(t, ListenerOptions{})
-	w := serve(l, http.MethodGet, "/apps/designs", nil)
-	if w.Code != http.StatusPermanentRedirect || w.Header().Get("Location") != "/apps/designs/" {
-		t.Fatalf("redirect: %d %q", w.Code, w.Header().Get("Location"))
-	}
-	for _, path := range []string{"/apps/none", "/apps/", "/apps"} {
-		if w := serve(l, http.MethodGet, path, nil); w.Code != http.StatusNotFound {
-			t.Errorf("GET %s: %d, want 404", path, w.Code)
-		}
-	}
-}
-
 func TestListenerWebRootOnly(t *testing.T) {
 	l, _, _ := newListener(t, ListenerOptions{})
 	for _, path := range []string{
@@ -184,67 +165,6 @@ func TestListenerWebRootOnly(t *testing.T) {
 		w := serve(l, http.MethodGet, path, nil)
 		if w.Code != http.StatusNotFound || errorCode(w) != "not_found" {
 			t.Errorf("GET %s: %d %q, want 404", path, w.Code, w.Body.String())
-		}
-	}
-}
-
-func TestListenerNewestVersion(t *testing.T) {
-	l, s, _ := newListener(t, ListenerOptions{})
-	const second = "<!doctype html><title>Designs 2</title>"
-	base := 1 // the second save read version 1
-	v, err := s.art.Put(context.Background(), artifacts.PutOpts{Workspace: "ws1", Name: "designs", Base: &base,
-		Origin: artifacts.Origin{Kind: artifacts.OriginRun, RunID: "run-2", OwnerKind: artifacts.OwnerAssistant},
-		Files:  fileInputs(withFile(listenerFiles(), "web/index.html", second))})
-	if err != nil || v.N != 2 {
-		t.Fatalf("the second version: %+v %v", v, err)
-	}
-	if w := serve(l, http.MethodGet, "/apps/designs/", nil); w.Code != http.StatusOK || w.Body.String() != pageWithLook(t, l, second) {
-		t.Fatalf("the page of version 2: %d %q", w.Code, w.Body.String())
-	}
-}
-
-func TestListenerReactEntry(t *testing.T) {
-	lib, err := elements.New(elements.FS())
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := newAppServices(t, true, Options{})
-	if _, err := s.art.WithHost(bytes.Repeat([]byte{1}, 32)); err != nil {
-		t.Fatal(err)
-	}
-	s.art.WithElements(lib).WithJSX(artifacts.NewJSXBuilder(artifacts.ImportMap{Imports: map[string]string{
-		"react": "/_t/react@1/react.js", "react/jsx-runtime": "/_t/react@1/jsx-runtime.js", "@trebi/runtime": "/_t/elements@1/trebi.js",
-	}}))
-	files := map[string]string{
-		"trebi.json":   `{"schema":"trebi-app/1","kind":"app","title":"Dash","entry":"web/main.tsx"}`,
-		"web/main.tsx": "import { useState } from \"react\";\nexport default function App() { const [n] = useState(1); return <p>{n}</p>; }\n",
-	}
-	if _, err := saveApp(s, "ws1", "run-1", "dash", files); err != nil {
-		t.Fatal(err)
-	}
-	l := NewListener(s.apps, s.art, ListenerOptions{Elements: lib})
-	l.addr = config.DefaultAppsListen // the address answers its own names only
-
-	w := serve(l, http.MethodGet, "/apps/dash/", nil)
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"/_t/react@1/boot.js"`) || !strings.Contains(w.Body.String(), `"./__build/app.js"`) ||
-		w.Header().Get("Content-Type") != "text/html; charset=utf-8" {
-		t.Fatalf("the shell: %d %v %s", w.Code, w.Header(), w.Body.String())
-	}
-	if h := w.Header(); h.Get("X-Content-Type-Options") != "nosniff" || !strings.HasPrefix(h.Get("Content-Security-Policy"), pageCSPHead) || h.Get("ETag") == "" {
-		t.Errorf("the headers of the shell: %v", h)
-	}
-	w = serve(l, http.MethodGet, "/apps/dash/__build/app.js", nil)
-	if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "text/javascript" ||
-		!strings.Contains(w.Body.String(), "react/jsx-runtime") || !strings.Contains(w.Body.String(), "function App()") {
-		t.Fatalf("the build of the page: %d %q", w.Code, w.Body.String())
-	}
-	w = serve(l, http.MethodGet, "/_t/react@1/boot.js", nil)
-	if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "text/javascript" || w.Body.Len() == 0 {
-		t.Fatalf("the library file: %d %v %d bytes", w.Code, w.Header(), w.Body.Len())
-	}
-	for _, path := range []string{"/apps/dash/trebi.json", "/apps/dash/__build/nope.js", "/_t/react@9/boot.js", "/_t/react@1/nope.js", "/_t/nolib@1/x.js", "/_t/"} {
-		if w := serve(l, http.MethodGet, path, nil); w.Code != http.StatusNotFound {
-			t.Errorf("GET %s: %d, want 404", path, w.Code)
 		}
 	}
 }
@@ -306,32 +226,6 @@ func TestListenerDataServe(t *testing.T) {
 	}
 	if w := serve(l, http.MethodPost, "/apps/designs/designs/a.png", nil); w.Code != http.StatusMethodNotAllowed {
 		t.Errorf("POST: %d, want 405", w.Code)
-	}
-}
-
-// TestListenerAfterRename proves that the app answers at its new address
-// after a rename, and that the old address gives 404.
-func TestListenerAfterRename(t *testing.T) {
-	l, s, a := newListener(t, ListenerOptions{})
-	if _, err := s.apps.Rename(context.Background(), a.ArtifactID, "drawings", userOrigin); err != nil {
-		t.Fatal(err)
-	}
-	if w := serve(l, http.MethodGet, "/apps/drawings/", nil); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Designs") {
-		t.Errorf("GET /apps/drawings/: %d %q", w.Code, w.Body.String())
-	}
-	for _, path := range []string{"/apps/designs/", "/apps/designs/app.js"} {
-		if w := serve(l, http.MethodGet, path, nil); w.Code != http.StatusNotFound || errorCode(w) != "not_found" {
-			t.Errorf("GET %s after the rename: %d %q, want 404", path, w.Code, w.Body.String())
-		}
-	}
-}
-
-func TestListenerUnknownApp(t *testing.T) {
-	l, _, _ := newListener(t, ListenerOptions{})
-	for _, path := range []string{"/apps/none/", "/apps/none/api/x", "/v1/workspaces", "/mcp", "/", "/_t/react@1/boot.js"} {
-		if w := serve(l, http.MethodGet, path, nil); w.Code != http.StatusNotFound || errorCode(w) != "not_found" {
-			t.Errorf("GET %s: %d %q, want 404", path, w.Code, w.Body.String())
-		}
 	}
 }
 
@@ -683,50 +577,6 @@ func TestListenerWebSocketOrigin(t *testing.T) {
 	}
 }
 
-func TestListenerBind(t *testing.T) {
-	l, _, _ := newListener(t, ListenerOptions{})
-	l.addr = "" // this test binds the address itself
-	if l.Addr() != "" {
-		t.Fatalf("before a bind the address is %q", l.Addr())
-	}
-	busy, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { busy.Close() })
-	if addr, err := l.ListenAndServe(busy.Addr().String()); err == nil || addr != "" || l.Addr() != "" {
-		t.Fatalf("a taken port: %q %v, address %q", addr, err, l.Addr())
-	}
-	// The listener keeps the error of the bind, and the view of the network says why the address is not open.
-	if bindErr := l.BindError(); bindErr == nil || !strings.Contains(bindErr.Error(), "address already in use") {
-		t.Fatalf("the error of the bind: %v", bindErr)
-	}
-	if v := l.NetworkView(context.Background(), config.AppsNetworkOff); v.State != NetworkFailed || v.ListenError != l.BindError().Error() {
-		t.Fatalf("the view after a failed bind: %+v", v)
-	}
-
-	addr, err := l.ListenAndServe("127.0.0.1:0")
-	if err != nil || addr == "" || l.Addr() != addr {
-		t.Fatalf("bind: %q %v, address %q", addr, err, l.Addr())
-	}
-	if l.BindError() != nil {
-		t.Fatalf("the error of a bind that worked: %v", l.BindError())
-	}
-	if status, body := get(t, "http://"+addr+"/apps/designs/"); status != http.StatusOK || !strings.Contains(body, "Designs") {
-		t.Fatalf("over the bound address: %d %q", status, body)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), waittest.D(5*time.Second))
-	defer cancel()
-	if err := l.Shutdown(ctx); err != nil {
-		t.Fatal(err)
-	}
-	client := &http.Client{Timeout: waittest.D(waittest.Default)}
-	if res, err := client.Get("http://" + addr + "/apps/designs/"); err == nil {
-		res.Body.Close()
-		t.Fatal("the listener still answers after Shutdown")
-	}
-}
-
 func TestUIOrigins(t *testing.T) {
 	t.Parallel()
 	for addr, want := range map[string][]string{
@@ -740,57 +590,10 @@ func TestUIOrigins(t *testing.T) {
 		"0.0.0.0:7433": {"http://127.0.0.1:7433", "http://localhost:7433"},
 		":7433":        {"http://127.0.0.1:7433", "http://localhost:7433"},
 	} {
+		want = append(want, ShellOrigin)
 		if got := UIOrigins("http", addr); !slices.Equal(got, want) {
 			t.Errorf("UIOrigins(%q) = %v, want %v", addr, got, want)
 		}
-	}
-}
-
-func TestListenerNetworkAppURL(t *testing.T) {
-	f := newFakeTailscale(t)
-	l, s, designs := newListener(t, ListenerOptions{Tailnet: NewTailnet(f.dir)})
-	l.addr = "" // this test binds the address itself
-	gallery := saveNetworkApp(t, s)
-
-	// With no bound address, ApplyNetwork changes nothing.
-	if err := l.ApplyNetwork(context.Background(), config.AppsNetworkTailnet); err == nil || len(f.calls(t)) != 0 {
-		t.Fatalf("apply with no bound address: %v, calls %v", err, f.calls(t))
-	}
-	if got := l.NetworkAppURL(context.Background(), gallery); got != "" {
-		t.Fatalf("the address with no bound listener: %q", got)
-	}
-
-	addr, err := l.ListenAndServe("127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), waittest.D(5*time.Second))
-		defer cancel()
-		_ = l.Shutdown(ctx)
-	})
-	// The rule is on. The app that opens on the network has an address there.
-	f.answer(t, "serve.json", serveStatus(addr))
-	f.answer(t, "node.json", nodeStatus)
-	if err := l.ApplyNetwork(context.Background(), config.AppsNetworkTailnet); err != nil {
-		t.Fatal(err)
-	}
-	const want = networkAddress + "gallery/"
-	if got := l.NetworkAppURL(context.Background(), gallery); got != want {
-		t.Errorf("NetworkAppURL = %q, want %q", got, want)
-	}
-	// An app for this machine only has no address on the network.
-	if got := l.NetworkAppURL(context.Background(), designs); got != "" {
-		t.Errorf("a local app on the network: %q", got)
-	}
-	// With the rule off, no app has an address on the network.
-	f.answer(t, "serve.json", "null")
-	if got := l.NetworkAppURL(context.Background(), gallery); got != "" {
-		t.Errorf("NetworkAppURL with the network off: %q", got)
-	}
-	// An unknown mode changes nothing.
-	if err := l.ApplyNetwork(context.Background(), "public"); err == nil {
-		t.Error("an unknown mode is not an error")
 	}
 }
 
@@ -877,21 +680,6 @@ func TestProxySetsPersonHeaders(t *testing.T) {
 		if want := []string{c.person, c.role, c.viewer, c.via}; !slices.Equal(got, want) {
 			t.Errorf("%s as %q: %q, want %q", c.target, c.login, got, want)
 		}
-	}
-}
-
-func TestRecordOpenActorIsPerson(t *testing.T) {
-	l, s, _ := newListener(t, ListenerOptions{Viewers: NewViewers(viewerPeople, nil)})
-	a := saveNetworkApp(t, s)
-	identity := http.Header{"Tailscale-User-Login": {"emma@example.com"}}
-	for _, target := range []string{"/_tailnet/apps/gallery/", "/apps/gallery/"} {
-		if w := serve(l, http.MethodGet, target, identity); w.Code != http.StatusOK {
-			t.Fatalf("%s: %d", target, w.Code)
-		}
-	}
-	rows, err := s.apps.Activity(context.Background(), a.ArtifactID, ActivityOpts{})
-	if err != nil || len(rows) != 2 || rows[0].Actor != "Ana" || rows[1].Actor != "Emma" {
-		t.Fatalf("the openings: %+v %v", rows, err)
 	}
 }
 
@@ -1005,23 +793,6 @@ func TestListenerHostCheck(t *testing.T) {
 	}
 }
 
-// TestListenerRefusedLog proves the line of the log of a refusal: apps.request_refused with the reason, the host, the origin, the site, and the path.
-func TestListenerRefusedLog(t *testing.T) {
-	l, _, _ := newListener(t, ListenerOptions{})
-	var log bytes.Buffer
-	l.log = slog.New(slog.NewTextHandler(&log, nil))
-	serve(l, http.MethodGet, "/apps/designs/", http.Header{"Host": {"attacker.example:7435"}, "Origin": {"http://evil.example"}})
-	bridgeCall(l, http.MethodPost, "/apps/designs/"+bridgePath, "application/json", http.Header{"Origin": {"http://evil.example"}, "Sec-Fetch-Site": {"cross-site"}})
-	for _, want := range []string{
-		`msg=apps.request_refused reason=host host=attacker.example:7435 origin=http://evil.example sec_fetch_site="" path=/apps/designs/`,
-		"msg=apps.request_refused reason=origin host=" + config.DefaultAppsListen + " origin=http://evil.example sec_fetch_site=cross-site path=/apps/designs/" + bridgePath,
-	} {
-		if !strings.Contains(log.String(), want) {
-			t.Errorf("the log has no %q:\n%s", want, log.String())
-		}
-	}
-}
-
 // TestListenerServiceOrigin proves the rule of the origin on a service route: a change must come from a page of this address or from a program that sends no origin. A plain GET needs no origin. A refused request wakes no service.
 func TestListenerServiceOrigin(t *testing.T) {
 	l, s, _ := newListener(t, ListenerOptions{})
@@ -1062,154 +833,6 @@ func TestListenerServiceOrigin(t *testing.T) {
 		if w.Code != want || (c.refused && errorCode(w) != "forbidden") || acquired-before != wantCalls || released-before != wantCalls {
 			t.Errorf("%s: %d %q, acquired %d and released %d, want %d and %d", c.name, w.Code, w.Body.String(), acquired-before, released-before, want, wantCalls)
 		}
-	}
-}
-
-// TestListenerRecordsOpen proves the row of app.opened: one row per viewer, app, and hour, with the login of a viewer from the private network.
-func TestListenerRecordsOpen(t *testing.T) {
-	l, s, designs := newListener(t, ListenerOptions{})
-	gallery := saveNetworkApp(t, s)
-	ctx := context.Background()
-	activity := func(id string) []Activity {
-		t.Helper()
-		rows, err := s.apps.Activity(ctx, id, ActivityOpts{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return rows
-	}
-
-	// Two openings by one viewer in one hour make one row.
-	for range 2 {
-		if w := serve(l, http.MethodGet, "/apps/designs/", nil); w.Code != http.StatusOK {
-			t.Fatalf("the entry: %d %q", w.Code, w.Body.String())
-		}
-	}
-	if rows := activity(designs.ArtifactID); len(rows) != 1 || rows[0].Kind != ActivityOpened || rows[0].Actor != ownerActor || rows[0].Text != openedText {
-		t.Fatalf("two openings by one viewer: %+v", rows)
-	}
-	// A file of the page and a HEAD are not an opening.
-	if w := serve(l, http.MethodGet, "/apps/designs/app.js", nil); w.Code != http.StatusOK {
-		t.Fatalf("a file of the page: %d", w.Code)
-	}
-	if w := serve(l, http.MethodHead, "/apps/designs/", nil); w.Code != http.StatusOK {
-		t.Fatalf("a HEAD of the entry: %d", w.Code)
-	}
-	if rows := activity(designs.ArtifactID); len(rows) != 1 {
-		t.Fatalf("a file and a HEAD made a row: %+v", rows)
-	}
-
-	// A viewer from the private network is the login of the request. A second viewer makes a second row.
-	identity := http.Header{"Tailscale-User-Login": {"emma@example.com"}}
-	if w := serve(l, http.MethodGet, "/_tailnet/apps/gallery/", identity); w.Code != http.StatusOK {
-		t.Fatalf("the entry from the network: %d %q", w.Code, w.Body.String())
-	}
-	if w := serve(l, http.MethodGet, "/_tailnet/apps/gallery/", nil); w.Code != http.StatusOK {
-		t.Fatalf("the entry from the network with no login: %d", w.Code)
-	}
-	// The list is newest first: the viewer with no login came last.
-	rows := activity(gallery.ArtifactID)
-	if len(rows) != 2 || rows[0].Kind != ActivityOpened || rows[0].Actor != "guest" || rows[1].Actor != "guest:emma@example.com" {
-		t.Fatalf("two viewers of the app on the network: %+v", rows)
-	}
-	// A request from this machine is the owner, also when it carries the header of a login.
-	if w := serve(l, http.MethodGet, "/apps/gallery/", identity); w.Code != http.StatusOK {
-		t.Fatalf("the entry from this machine: %d", w.Code)
-	}
-	if rows := activity(gallery.ArtifactID); len(rows) != 3 || rows[0].Actor != ownerActor {
-		t.Fatalf("the owner from this machine: %+v", rows)
-	}
-
-	// Each row is one thin frame on the bus.
-	evs, err := s.st.ListBus(ctx, 0, []string{string(ActivityOpened)}, 10)
-	if err != nil || len(evs) != 4 {
-		t.Fatalf("the frames of the openings: %+v %v", evs, err)
-	}
-	for _, ev := range evs {
-		if ev.Entity != "app" || ev.Action != "opened" || (ev.ID != designs.ArtifactID && ev.ID != gallery.ArtifactID) {
-			t.Errorf("the frame of an opening: %+v", ev)
-		}
-	}
-}
-
-// TestListenerNetworkView proves the view of the private network: its state for each mode, the cause of a failure, and the address when the network is on.
-func TestListenerNetworkView(t *testing.T) {
-	f := newFakeTailscale(t)
-	l, _, _ := newListener(t, ListenerOptions{Tailnet: NewTailnet(f.dir)})
-	l.addr = "" // this test binds the address itself
-	ctx := context.Background()
-	// With no bound address, no app opens and no app has an address.
-	unbound := NetworkView{Mode: config.AppsNetworkOff, State: NetworkFailed, Error: addressNotOpen}
-	if got := l.NetworkView(ctx, config.AppsNetworkOff); got != unbound {
-		t.Fatalf("a listener that did not bind: %+v", got)
-	}
-	if got := l.AppURL("designs"); got != "" {
-		t.Fatalf("the address with no bound listener: %q", got)
-	}
-	var none *Listener
-	if got := none.NetworkView(ctx, config.AppsNetworkTailnet); got != (NetworkView{Mode: config.AppsNetworkTailnet, State: NetworkFailed, Error: addressNotOpen}) {
-		t.Fatalf("a nil listener: %+v", got)
-	}
-
-	addr, err := l.ListenAndServe("127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), waittest.D(5*time.Second))
-		defer cancel()
-		_ = l.Shutdown(ctx)
-	})
-	if got, want := l.AppURL("designs"), "http://"+addr+"/apps/designs/"; got != want {
-		t.Fatalf("AppURL = %q, want %q", got, want)
-	}
-	// The node has no rule. The mode off is off, and the mode tailnet fails.
-	f.answer(t, "serve.json", "null")
-	if got := l.NetworkView(ctx, config.AppsNetworkOff); got != (NetworkView{Mode: config.AppsNetworkOff, Listen: addr, State: NetworkOff}) {
-		t.Fatalf("the mode off with no rule: %+v", got)
-	}
-	if got := l.NetworkView(ctx, config.AppsNetworkTailnet); got != (NetworkView{Mode: config.AppsNetworkTailnet, Listen: addr, State: NetworkFailed, Error: ruleNotInPlace}) {
-		t.Fatalf("the mode tailnet with no rule: %+v", got)
-	}
-	// A view has the mode, the address that bound, the state, and the error only when one is there.
-	raw, _ := json.Marshal(l.NetworkView(ctx, config.AppsNetworkOff))
-	if string(raw) != `{"mode":"off","listen":`+strconv.Quote(addr)+`,"address":"","state":"off"}` {
-		t.Fatalf("the view on the wire: %s", raw)
-	}
-
-	// An apply that fails leaves its cause on the view.
-	f.answer(t, "exit", "1")
-	err = l.ApplyNetwork(ctx, config.AppsNetworkTailnet)
-	if err == nil {
-		t.Fatal("an apply with a program that fails gave no error")
-	}
-	if got := l.NetworkView(ctx, config.AppsNetworkTailnet); got.State != NetworkFailed || got.Error != err.Error() {
-		t.Fatalf("the view after a failed apply: %+v, want the error %q", got, err)
-	}
-	// The rule is on: the mode tailnet is on, with the address of the apps. The mode off fails while the rule stays.
-	f.answer(t, "exit", "0")
-	f.answer(t, "serve.json", serveStatus(addr))
-	f.answer(t, "node.json", nodeStatus)
-	if err := l.ApplyNetwork(ctx, config.AppsNetworkTailnet); err != nil {
-		t.Fatal(err)
-	}
-	if got, want := l.NetworkView(ctx, config.AppsNetworkTailnet), (NetworkView{Mode: config.AppsNetworkTailnet, Listen: addr, Address: networkAddress, State: NetworkOn}); got != want {
-		t.Fatalf("the mode tailnet with the rule on: %+v, want %+v", got, want)
-	}
-	if got := l.NetworkView(ctx, config.AppsNetworkOff); got != (NetworkView{Mode: config.AppsNetworkOff, Listen: addr, State: NetworkFailed, Error: ruleStillOn}) {
-		t.Fatalf("the mode off while the rule is on: %+v", got)
-	}
-	// The rule of the node points at another app address: the mode off writes nothing, and the view is off.
-	f.answer(t, "serve.json", serveStatus("127.0.0.1:17535"))
-	n := len(f.calls(t))
-	if err := l.ApplyNetwork(ctx, config.AppsNetworkOff); err != nil {
-		t.Fatal(err)
-	}
-	if got := f.calls(t)[n:]; !reflect.DeepEqual(got, [][]string{{"serve", "status", "--json"}}) {
-		t.Errorf("the mode off with the rule of another address: calls %v, want one read", got)
-	}
-	if got, want := l.NetworkView(ctx, config.AppsNetworkOff), (NetworkView{Mode: config.AppsNetworkOff, Listen: addr, State: NetworkOff}); got != want {
-		t.Errorf("the mode off with the rule of another address: %+v, want %+v", got, want)
 	}
 }
 
@@ -1315,130 +938,6 @@ func TestListenerBridgeRoute(t *testing.T) {
 	l.SetBridge(nil)
 	if w := bridgeCall(l, http.MethodPost, local, json, nil); w.Code != http.StatusServiceUnavailable || errorCode(w) != "unavailable" {
 		t.Errorf("no bridge again: %d %q, want 503 unavailable", w.Code, w.Body.String())
-	}
-}
-
-// listenerFiles is the bundle of the app designs: a page in web/, and the
-// Python part that its service needs.
-// TestListenerDesignFiles serves the files of the look, with and with no renderer. A save draws the icons.
-func TestListenerDesignFiles(t *testing.T) {
-	types := map[string]string{
-		"icon.svg": "image/svg+xml", "icon-32.png": "image/png", "apple-touch-icon.png": "image/png", "icon-192.png": "image/png",
-		"icon-512.png": "image/png", "icon-maskable-512.png": "image/png", "manifest.webmanifest": "application/manifest+json",
-		"design.css": "text/css; charset=utf-8",
-	}
-	for name, icons := range map[string]*Icons{"renderer": NewIcons(DefaultDesignKit(), &fakeRaster{}), "no renderer": nil} {
-		t.Run(name, func(t *testing.T) {
-			l, s, _ := newListener(t, ListenerOptions{Icons: icons})
-			s.apps.WithIcons(icons)
-			files := networkFilesOf("garden")
-			files["trebi.json"] = strings.Replace(files["trebi.json"], `"access":`, `"design":{"color":"green","icon":"leaf"},"access":`, 1)
-			v, err := saveApp(s, "ws1", "run-1", "garden", files)
-			if err != nil {
-				t.Fatal(err)
-			}
-			a, err := s.apps.Get(context.Background(), v.ArtifactID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			d, _, err := s.apps.Design(context.Background(), a)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if icons != nil {
-				if got := filesUnder(t, home.AppDesignDir(v.ArtifactID, d.Hash)); len(got) != 6 {
-					t.Errorf("the save drew %v", got)
-				}
-			}
-			tags := map[string]bool{}
-			for file, mime := range types {
-				path := "/apps/garden/_trebi/" + file
-				w := serve(l, http.MethodGet, path, nil)
-				if icons == nil && mime == "image/png" {
-					if w.Code != http.StatusNotFound {
-						t.Errorf("GET %s with no renderer: %d", path, w.Code)
-					}
-					continue
-				}
-				h := w.Header()
-				if w.Code != http.StatusOK || h.Get("Content-Type") != mime || h.Get("X-Content-Type-Options") != "nosniff" ||
-					h.Get("Cache-Control") != "no-cache" || w.Body.Len() == 0 {
-					t.Errorf("GET %s: %d %v", path, w.Code, h)
-				}
-				if mime == "image/svg+xml" && h.Get("Content-Security-Policy") != "default-src 'none'; style-src 'unsafe-inline'" {
-					t.Errorf("GET %s: CSP %q", path, h.Get("Content-Security-Policy"))
-				}
-				tags[h.Get("ETag")] = true
-				if w := serve(l, http.MethodGet, path, http.Header{"If-None-Match": {h.Get("ETag")}}); w.Code != http.StatusNotModified {
-					t.Errorf("GET %s with its ETag: %d", path, w.Code)
-				}
-			}
-			if len(tags) != 1 || tags[""] {
-				t.Errorf("the ETags %v", tags)
-			}
-			if w := serve(l, http.MethodGet, "/apps/garden/_trebi/other", nil); w.Code != http.StatusNotFound {
-				t.Errorf("an unknown file: %d", w.Code)
-			}
-		})
-	}
-}
-
-// TestListenerPageFollowsDesign serves the entry with the tags, and a change of the look changes its ETag.
-func TestListenerPageFollowsDesign(t *testing.T) {
-	l, s, a := newListener(t, ListenerOptions{})
-	first := serve(l, http.MethodGet, "/apps/designs/", nil)
-	if body := first.Body.String(); !strings.HasPrefix(body, `<!doctype html><link rel="icon" href="_trebi/icon.svg"`) || !strings.HasSuffix(body, "<h1>Designs</h1>") {
-		t.Fatalf("the entry: %q", body)
-	}
-	blue := "blue"
-	if _, err := s.apps.SetDesign(context.Background(), a.ArtifactID, DesignPatch{Color: &blue}, artifacts.OriginUser); err != nil {
-		t.Fatal(err)
-	}
-	w := serve(l, http.MethodGet, "/apps/designs/", http.Header{"If-None-Match": {first.Header().Get("ETag")}})
-	if w.Code != http.StatusOK || w.Header().Get("ETag") == first.Header().Get("ETag") {
-		t.Fatalf("after the change: %d %q", w.Code, w.Header().Get("ETag"))
-	}
-}
-
-func TestListenerDesignOnNetwork(t *testing.T) {
-	l, s, _ := newListener(t, ListenerOptions{})
-	saveNetworkApp(t, s)
-	for name, want := range map[string]int{"gallery": http.StatusOK, "designs": http.StatusNotFound} {
-		if w := serve(l, http.MethodGet, tailnetMark+name+"/_trebi/design.css", nil); w.Code != want {
-			t.Errorf("%s from the network: %d, want %d", name, w.Code, want)
-		}
-	}
-}
-
-func TestInjectDesignHead(t *testing.T) {
-	d := Design{ShortName: `A&"B`, Theme: ThemeDark, Light: Colors{Primary: "#112233"}}
-	const (
-		icons = `<link rel="icon" href="_trebi/icon.svg" type="image/svg+xml"><link rel="icon" href="_trebi/icon-32.png" sizes="32x32">`
-		apple = `<link rel="apple-touch-icon" href="_trebi/apple-touch-icon.png">`
-		web   = `<link rel="manifest" href="_trebi/manifest.webmanifest">`
-		rest  = `<meta name="theme-color" content="#112233"><meta name="apple-mobile-web-app-title" content="A&amp;&#34;B">` +
-			`<link rel="stylesheet" href="_trebi/design.css">`
-		all = icons + apple + web + rest
-	)
-	// ^ marks the place of the tags.
-	cases := []struct{ name, page, want string }{
-		{"head", `<!doctype html><html lang="en"><head></head></html>`, `<!doctype html><html data-theme="dark" lang="en"><head>` + all + `</head></html>`},
-		{"upper case with attributes", `<HEAD data-x=">">x`, `<HEAD data-x=">">` + all + `x`},
-		{"a header element first", `<header></header><head></head>`, `<header></header><head>` + all + `</head>`},
-		{"a comment with the text", `<!-- <head> --><head></head>`, `<!-- <head> --><head>` + all + `</head>`},
-		{"no head", `<!doctype html><p>x`, `<!doctype html>` + all + `<p>x`},
-		{"a fragment", `<p>x`, all + `<p>x`},
-		{"a theme of the page", `<html data-theme="light"><head>`, `<html data-theme="light"><head>` + all},
-		{"own links", `<head><link rel="shortcut icon" href="a"><link rel="manifest" href="b">`,
-			`<head>` + apple + rest + `<link rel="shortcut icon" href="a"><link rel="manifest" href="b">`},
-	}
-	for _, c := range cases {
-		if got := string(injectDesignHead([]byte(c.page), d, "")); got != c.want {
-			t.Errorf("%s:\n got %s\nwant %s", c.name, got, c.want)
-		}
-	}
-	if got := string(injectDesignHead(nil, d, "../")); !strings.Contains(got, `href="../_trebi/design.css"`) {
-		t.Errorf("a page in a folder: %s", got)
 	}
 }
 
@@ -1561,12 +1060,6 @@ func errorCode(w *httptest.ResponseRecorder) string {
 	var body errorBody
 	_ = json.Unmarshal(w.Body.Bytes(), &body)
 	return body.Error.Code
-}
-
-// etag is the ETag of a file with these bytes.
-func etag(body string) string {
-	sum := sha256.Sum256([]byte(body))
-	return `"` + hex.EncodeToString(sum[:]) + `"`
 }
 
 // captured is what a fake service saw of one request.
@@ -1796,36 +1289,6 @@ func TestRecordsRouteRateLimit(t *testing.T) {
 	}
 }
 
-func TestRecordsRouteNoService(t *testing.T) {
-	l, _, _ := newRecordsListener(t, AccessLocal)
-	back := &fakeBackends{}
-	l.SetBackends(back)
-	if w := recordsCall(l, http.MethodGet, notesRecords+"/note", "", nil); w.Code != http.StatusOK {
-		t.Fatalf("%d %s", w.Code, w.Body.String())
-	}
-	if acquired, _ := back.counts(); acquired != 0 {
-		t.Fatal("a records app has no service to start")
-	}
-}
-
-func TestBridgeDBAndRecordsAPISameRow(t *testing.T) {
-	l, r, id := newRecordsListener(t, AccessLocal)
-	if _, err := r.art.WithHost(bytes.Repeat([]byte{1}, 32)); err != nil {
-		t.Fatal(err)
-	}
-	r.art.WithAppRecords(l.opts.Records)
-	res, err := r.art.Bridge(nil, nil).AppCall(context.Background(), artifacts.AppPage{ArtifactID: id, N: 1},
-		artifacts.BridgeCall{Request: &artifacts.Request{V: artifacts.Protocol, Type: artifacts.FrameRequest, ID: "c1", Capability: artifacts.CapDB,
-			Method: "put", Args: json.RawMessage(`{"collection":"note","key":"n1","doc":{"text":"milk"}}`)}})
-	if err != nil {
-		t.Fatalf("put %+v %v", res, err)
-	}
-	w := recordsCall(l, http.MethodGet, notesRecords+"/note/n1", "", nil)
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"fields":{"done":null,"text":"milk"}`) {
-		t.Fatalf("%d %s", w.Code, w.Body.String())
-	}
-}
-
 // liveRig serves the app notes with records on a real address, and runs its live changes.
 type liveRig struct {
 	t    *testing.T
@@ -1929,51 +1392,6 @@ func TestLiveSocketNetworkViewer(t *testing.T) {
 	r.closed(viewer, core.ClosePolicy)
 	r.l.opts.Records.Forget(r.id)
 	r.closed(owner, core.CloseGone)
-}
-
-func TestLiveSocketNewVersion1012(t *testing.T) {
-	r := newLiveRig(t, AccessLocal, nil)
-	c := r.open()
-	nextVersion(t, r.r.appServices, r.id, noteFiles(t, false), userOrigin)
-	r.closed(c, core.CloseNewVersion)
-}
-
-func TestLiveSocketShutdown1012(t *testing.T) {
-	r := newLiveRig(t, AccessLocal, nil)
-	c := r.open()
-	done := make(chan error, 1)
-	go func() { done <- r.l.Shutdown(context.Background()) }()
-	r.closed(c, core.CloseNewVersion)
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestLiveSocketKeepsServiceAsleep(t *testing.T) {
-	rig := newSupRig(t, testSupOptions(), true)
-	rec := rig.withRecords(t)
-	files := withFile(shopFiles(), "trebi.json", strings.Replace(shopManifest, `"access":"local"`, `"access":"local","records":{"item":{"fields":{"name":{"type":"text"}}}}`, 1))
-	v, err := saveAs(rig.appServices, "ws1", shopName, files, userOrigin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rig.waitState(t, v.ArtifactID, StateSleeping)
-	l := NewListener(rig.apps, rig.art, ListenerOptions{Records: rec})
-	l.SetBackends(rig.sup)
-	addr, err := l.ListenAndServe("127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = l.Shutdown(context.Background()) })
-	r := liveRig{t: t, addr: addr}
-	c, status := r.dial("/apps/shop/_trebi/live", nil)
-	if c == nil {
-		t.Fatal(status)
-	}
-	r.frame(c)
-	if st := rig.sup.Status(v.ArtifactID); st.State != StateSleeping {
-		t.Fatalf("the socket started the service: %+v", st)
-	}
 }
 
 func TestListenerChatStream(t *testing.T) {

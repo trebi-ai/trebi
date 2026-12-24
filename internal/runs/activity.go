@@ -366,8 +366,9 @@ func (o ActivityOpts) filter() (string, []any) {
 }
 
 // Activity reports the runs, the tokens, and the planned fires per bin. A run
-// counts in the bin of its start. A turn counts in the bin of its start.
-// SQLite groups the rows, so the cost does not grow with the run count.
+// counts in the bin of its start. A turn counts in the bin of its start. A
+// test of a step is no run; its turns count. SQLite groups the rows, so the
+// cost does not grow with the run count.
 func (s *Service) Activity(ctx context.Context, o ActivityOpts) (*Activity, error) {
 	if err := o.Validate(); err != nil {
 		return nil, err
@@ -403,7 +404,7 @@ func (s *Service) activityRuns(ctx context.Context, b *activityBuilder) error {
 	rows, err := s.st.DB().QueryContext(ctx, `SELECT `+key+`, r.workspace_id, `+kind+`, r.job_id, `+w.bin(`r.started_at`)+`, `+
 		activityStateSQL+`, COUNT(*)
 		FROM runs r LEFT JOIN job_index ji ON ji.id = r.job_id
-		WHERE `+w.where+` AND r.status <> '`+string(StatusRunning)+`'`+filter+`
+		WHERE `+w.where+` AND r.status <> '`+string(StatusRunning)+`' AND `+notTestSQL("r")+filter+`
 		GROUP BY 1, 2, 3, 4, 5, 6`, append(w.args, fargs...)...)
 	if err != nil {
 		return err
@@ -428,7 +429,7 @@ func (s *Service) activityLive(ctx context.Context, b *activityBuilder) error {
 	filter, fargs := b.o.filter()
 	rows, err := s.st.DB().QueryContext(ctx, `SELECT r.id, `+key+`, r.workspace_id, `+kind+`, r.job_id, `+w.bin(`r.started_at`)+`
 		FROM runs r LEFT JOIN job_index ji ON ji.id = r.job_id
-		WHERE `+w.where+` AND r.status = '`+string(StatusRunning)+`'`+filter, append(w.args, fargs...)...)
+		WHERE `+w.where+` AND r.status = '`+string(StatusRunning)+`' AND `+notTestSQL("r")+filter, append(w.args, fargs...)...)
 	if err != nil {
 		return err
 	}
@@ -571,7 +572,7 @@ func (s *Service) activityRunList(ctx context.Context, o ActivityOpts) ([]Activi
 		COALESCE(r.tokens_input,0), COALESCE(r.tokens_output,0), COALESCE(r.tokens_cache_read,0),
 		COALESCE(r.tokens_cache_creation,0), COALESCE(r.tokens_model,''), COALESCE(r.tokens_cost_usd,0)
 		FROM runs r LEFT JOIN job_index ji ON ji.id = r.job_id
-		WHERE `+w.where+filter+` ORDER BY r.started_at DESC, r.id DESC LIMIT ?`, append(append(w.args, fargs...), limit+1)...)
+		WHERE `+w.where+` AND `+notTestSQL("r")+filter+` ORDER BY r.started_at DESC, r.id DESC LIMIT ?`, append(append(w.args, fargs...), limit+1)...)
 	if err != nil {
 		return nil, false, err
 	}

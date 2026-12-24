@@ -12,12 +12,16 @@ import (
 	"strings"
 
 	"github.com/oklog/ulid/v2"
+	agentwire "github.com/trebi-ai/agent-wire"
+	"github.com/trebi-ai/trebi/internal/agentcli"
 	"github.com/trebi-ai/trebi/internal/assistant"
+	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/conversations"
 	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/mobile"
 	"github.com/trebi-ai/trebi/internal/outbox"
+	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/tools"
 	"github.com/trebi-ai/trebi/internal/uploads"
 )
@@ -32,6 +36,7 @@ func (s *Server) routeConversations(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/conversations/{id}/messages", s.handleConversationMessages)
 	mux.HandleFunc("POST /v1/conversations/{id}/messages", s.handleConversationSend)
 	mux.HandleFunc("GET /v1/conversations/{id}/events", s.handleConversationEvents)
+	mux.HandleFunc("GET /v1/conversations/{id}/activity", s.handleConversationActivity)
 	mux.HandleFunc("POST /v1/conversations/{id}/interrupt", s.handleConversationInterrupt)
 	mux.HandleFunc("POST /v1/conversations/{id}/permissions/{pid}", s.handleConversationPermission)
 	mux.HandleFunc("POST /v1/conversations/{id}/mode", s.handleConversationMode)
@@ -39,6 +44,7 @@ func (s *Server) routeConversations(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/conversations/{id}/revert", s.handleConversationRevert)
 	mux.HandleFunc("GET /v1/conversations/{id}/outbox", s.handleConversationOutbox)
 	mux.HandleFunc("POST /v1/conversations/{id}/outbox/{row}/retry", s.handleConversationOutboxRetry)
+	s.routeConversationView(mux)
 	mux.HandleFunc("GET /v1/channel-pointers/{connector}/{room}", s.handlePointerGet)
 	mux.HandleFunc("PUT /v1/channel-pointers/{connector}/{room}", s.handlePointerPut)
 }
@@ -67,11 +73,10 @@ func (s *Server) handleConversations(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	seen, ok := s.viewFor(w, r)
+	reach, ok := s.chatReach(w, r)
 	if !ok {
 		return
 	}
-	person, _ := personOf(r)
 	var marks *conversations.Marks
 	if reader, ok := marksOf(r); ok {
 		archived, _ := strconv.ParseBool(q.Get("archived"))
@@ -79,7 +84,8 @@ func (s *Server) handleConversations(w http.ResponseWriter, r *http.Request) {
 	}
 	list, err := s.conv.List(r.Context(), conversations.ListOpts{
 		Marks:      marks,
-		Reach:      seen.conversations(person),
+		Reach:      reach,
+		Query:      strings.TrimSpace(q.Get("q")),
 		Workspace:  wsID,
 		Channel:    q.Get("channel"),
 		OperatorID: operatorID,
@@ -97,8 +103,12 @@ func (s *Server) handleConversations(w http.ResponseWriter, r *http.Request) {
 // writeConversations renders the list payload with sessions attached.
 func (s *Server) writeConversations(ctx context.Context, w http.ResponseWriter, list []conversations.Conversation, truncated bool) {
 	rows := make([]conversationRow, len(list))
+	busy := s.working(ctx, list)
 	for i := range list {
 		rows[i] = s.assistantRow(ctx, &list[i])
+		if state, ok := busy[list[i].ID]; ok {
+			rows[i].Working = state
+		}
 	}
 	resp := map[string]any{"conversations": rows}
 	if truncated {
@@ -115,7 +125,147 @@ func (s *Server) handleConversationGet(w http.ResponseWriter, r *http.Request) {
 	if !s.loadMarks(w, r, c) {
 		return
 	}
-	writeJSON(w, http.StatusOK, s.assistantRow(r.Context(), c))
+	row := s.assistantRow(r.Context(), c)
+	if state, ok := s.working(r.Context(), []conversations.Conversation{*c})[c.ID]; ok {
+		row.Working = state
+	}
+	writeJSON(w, http.StatusOK, row)
+}
+
+// working gives the busy agent chats of list. A read that fails only drops the
+// marks: the chats still show.
+func (s *Server) working(ctx context.Context, list []conversations.Conversation) map[string]runs.WorkState {
+	busy, err := s.conv.Working(ctx, list)
+	if err != nil {
+		s.log.Warn("busy chats", "error", err)
+	}
+	return busy
+}
+
+// handleConversationActivity gives the works of a chat, oldest first.
+func (s *Server) handleConversationActivity(w http.ResponseWriter, r *http.Request) {
+	c, err := s.conv.Get(r.Context(), r.PathValue("id"))
+	if s.convErr(w, err, "conversation not found") || !s.requireConversationCovered(w, r, c) {
+		return
+	}
+	var works []runs.Work
+	if c.OperatorID == "" {
+		works, err = s.assistantWorks(r.Context(), c.ID)
+	} else {
+		vis, ok := s.visibleTo(w, r, c.Workspace)
+		if !ok {
+			return
+		}
+		works, err = s.agentWorks(r.Context(), c, vis)
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"works": works[max(0, len(works)-runs.MaxWorks):]})
+}
+
+// agentWorks joins the works of the runs of an agent chat that vis allows, and
+// adds the queued wake.
+func (s *Server) agentWorks(ctx context.Context, c *conversations.Conversation, vis *audience.Visibility) ([]runs.Work, error) {
+	list, err := s.runs.ConversationRuns(ctx, c.ID)
+	if err != nil {
+		return nil, err
+	}
+	works := []runs.Work{}
+	for _, run := range list { // newest first
+		if len(works) >= runs.MaxWorks {
+			break
+		}
+		if vis != nil && !vis.Allows(run.AudienceID) {
+			continue
+		}
+		got, err := s.runs.Works(ctx, run)
+		if err != nil {
+			return nil, err
+		}
+		works = append(got, works...)
+	}
+	wakes, err := s.conv.PendingWakes(ctx, []conversations.Conversation{*c})
+	if err != nil {
+		return nil, err
+	}
+	if q := wakes[c.ID]; len(q) > 0 {
+		works = append(works, runs.Work{State: runs.WorkQueued, StartedAt: q[len(q)-1].CreatedAt, Items: []runs.WorkItem{}})
+	}
+	return works, nil
+}
+
+// assistantWorks builds the works of an assistant chat from its events.
+func (s *Server) assistantWorks(ctx context.Context, convID string) ([]runs.Work, error) {
+	if s.asst == nil {
+		return []runs.Work{}, nil
+	}
+	const page = 2000
+	var events []assistant.Event
+	for after := int64(0); ; {
+		got, err := s.asst.Events(ctx, convID, after, page)
+		if err != nil {
+			return nil, err
+		}
+		events = append(events, got...)
+		if len(got) < page {
+			break
+		}
+		after = got[len(got)-1].Seq
+	}
+	works := runs.BuildWorks(assistantTurns(events), nil)
+	if len(works) > 0 {
+		state := runs.WorkDone
+		if rec, err := s.asst.Session(ctx, convID); err == nil {
+			state = assistantState(rec.Status)
+		}
+		works[len(works)-1].Settle(state)
+	}
+	return works, nil
+}
+
+// assistantTurns gives the events of an assistant chat as transcript turns.
+func assistantTurns(events []assistant.Event) []agentcli.Turn { //nolint:gocyclo // one switch over the event types
+	turns := []agentcli.Turn{}
+	calls := map[string]int{} // tool id to turn index
+	held := false
+	for _, e := range events {
+		switch e.Type {
+		case "user":
+			held = held || e.Delivery == string(agentwire.DeliveryHeld)
+			turns = append(turns, agentcli.Turn{Role: "user", At: e.At, Delivery: e.Delivery, Origin: runs.OriginMessage})
+		case "assistant":
+			turns = append(turns, agentcli.Turn{Role: "assistant", At: e.At, Text: e.Text})
+		case "tool":
+			if e.Tool == nil || e.Tool.ID == "" {
+				continue
+			}
+			i, seen := calls[e.Tool.ID]
+			if !seen {
+				if e.Tool.Name == "" {
+					continue
+				}
+				i = len(turns)
+				calls[e.Tool.ID] = i
+				turns = append(turns, agentcli.Turn{Role: "tools", At: e.At, Tools: []agentcli.ToolCall{{Running: true}}})
+			}
+			call := &turns[i].Tools[0]
+			if e.Tool.Name != "" && (!seen || e.Tool.Input != "") {
+				call.Verb, call.Subject = agentcli.ActionOf(e.Tool.Name, e.Tool.Input)
+			}
+			if e.Tool.Status == "completed" || e.Tool.Status == "failed" {
+				call.Running = false
+			}
+		case "result":
+			// A held message starts the next turn with no prompt of its own.
+			if held {
+				held = false
+				turns = append(turns, agentcli.Turn{Role: "user", At: e.At, Delivery: string(agentwire.DeliveryPrompted)})
+			}
+		}
+	}
+	return turns
 }
 
 // marksOf returns the person whose pins and archive the caller reads and
@@ -158,11 +308,10 @@ func (s *Server) handleConversationCreate(w http.ResponseWriter, r *http.Request
 			return
 		}
 	}
-	// The key of a thread that a phone starts names its person.
+	// The key of a thread that a person starts in the app names the person.
 	var key string
-	person, phone := personOf(r)
-	if phone {
-		key = conversations.PersonKeyPrefix(person) + ulid.Make().String()
+	if prefix := chatPrefix(r); prefix != "" {
+		key = prefix + ulid.Make().String()
 	}
 	operator := body.Operator
 	if operator != "" {
@@ -253,8 +402,12 @@ func (s *Server) handleAgentConversations(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
+	reach, ok := s.chatReach(w, r)
+	if !ok {
+		return
+	}
 	list, err := s.conv.List(r.Context(), conversations.ListOpts{
-		Workspace: ws.ID, OperatorID: row.ID,
+		Reach: reach, Workspace: ws.ID, OperatorID: row.ID,
 		Limit: parseLimit(r), Cursor: cursor, Visible: vis,
 	})
 	if err != nil {
@@ -275,6 +428,7 @@ func (s *Server) handleConversationPatch(w http.ResponseWriter, r *http.Request)
 		Revision int64   `json:"revision"`
 		Pinned   *bool   `json:"pinned"`
 		Archived *bool   `json:"archived"`
+		Unread   *bool   `json:"unread"`
 		People   *struct {
 			Add    []string `json:"add"`
 			Remove []string `json:"remove"`
@@ -285,11 +439,11 @@ func (s *Server) handleConversationPatch(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	ctx, id := r.Context(), r.PathValue("id")
-	marked := body.Pinned != nil || body.Archived != nil
+	marked := body.Pinned != nil || body.Archived != nil || body.Unread != nil
 	person, known := marksOf(r)
 	if marked || body.People != nil {
 		if !known {
-			writeForbidden(w, "only a person can pin, archive, or share a chat")
+			writeForbidden(w, "only a person can mark or share a chat")
 			return
 		}
 		if !s.conversationOwned(w, r) {
@@ -309,7 +463,7 @@ func (s *Server) handleConversationPatch(w http.ResponseWriter, r *http.Request)
 		err = s.conv.SetPeople(ctx, id, body.People.Add, body.People.Remove, person)
 	}
 	if err == nil && marked {
-		err = s.conv.Mark(ctx, id, person, conversations.MarkInput{Pinned: body.Pinned, Archived: body.Archived})
+		err = s.conv.Mark(ctx, id, person, conversations.MarkInput{Pinned: body.Pinned, Archived: body.Archived, Unread: body.Unread})
 	}
 	if s.convErr(w, err, "conversation not found") {
 		return
@@ -365,13 +519,10 @@ func (s *Server) requireConversationCovered(w http.ResponseWriter, r *http.Reque
 }
 
 // requireThreadUse guards a call that names a thread in its body and gets its
-// recap. A phone needs the thread in the view of its person. A run needs a
+// recap. A person of the app needs the thread in their reach. A run needs a
 // thread of its audience.
 func (s *Server) requireThreadUse(w http.ResponseWriter, r *http.Request, c *conversations.Conversation) bool {
-	if person, ok := personOf(r); ok && !s.personReads(w, r, person, c) {
-		return false
-	}
-	return s.requireConversationCovered(w, r, c)
+	return s.personReads(w, r, c) && s.requireConversationCovered(w, r, c)
 }
 
 // conversationOwned rejects an agent caller on a conversation it does not
@@ -401,6 +552,8 @@ func (s *Server) handleConversationSend(w http.ResponseWriter, r *http.Request) 
 		conversations.Address
 		IdempotencyKey string   `json:"idempotency_key"`
 		Attachments    []string `json:"attachments"`
+		// ViewID is the window of the app that sends the message.
+		ViewID string `json:"view_id"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil && err != io.EOF {
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
@@ -428,11 +581,20 @@ func (s *Server) handleConversationSend(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	}
-	out, err := s.conv.Send(r.Context(), r.PathValue("id"), conversations.SendOpts{
-		Text: body.Text, Address: body.Address, IdempotencyKey: body.IdempotencyKey, Attachments: atts,
-	})
+	opts := conversations.SendOpts{Text: body.Text, Address: body.Address, IdempotencyKey: body.IdempotencyKey, Attachments: atts}
+	id := r.PathValue("id")
+	var window screenBinding
+	if person, ok := s.screenPerson(r); ok && body.ViewID != "" && len(body.ViewID) <= maxViewID && body.IdempotencyKey != "" {
+		window = screenBinding{key: screenKey(id, person, body.ViewID), idem: body.IdempotencyKey}
+		opts.Note = s.screens.note(id, window.key)
+	}
+	out, err := s.conv.Send(r.Context(), id, opts)
 	if s.convErr(w, err, "conversation not found") {
 		return
+	}
+	// A repeat of an earlier message has no delivery, and moves nothing.
+	if window.key != "" && out.Delivery != "" {
+		s.screens.bind(id, window)
 	}
 	writeJSON(w, http.StatusCreated, out)
 }

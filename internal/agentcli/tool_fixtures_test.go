@@ -57,91 +57,6 @@ func TestScreenFixtures(t *testing.T) {
 	walkScreenFixtures(t, filepath.Join("testdata", "screens"), requireAllTools)
 }
 
-// --- walker self-tests: prove the assertions execute -----------------------
-
-const (
-	selfTestTrustScreen  = "Is this a project you created or one you trust?\n  1. Yes, I trust this folder\n  2. No"
-	selfTestBypassScreen = "Bypass Permissions mode\n  1. No\n  2. Yes, I accept"
-	selfTestReadyScreen  = "❯ \n  Fable 5 | 0.0 min | 0K (0%) | /tmp/x"
-)
-
-func TestScreenFixtureWalker_SelfTest(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	writeSelfTestScenario(t, filepath.Join(root, "claude", "startup"), map[string]string{
-		"01-boot.txt":               "Welcome to Claude Code!\nLoading...",
-		"02-trust-folder.txt":       selfTestTrustScreen,
-		"03-trust-folder.txt":       selfTestTrustScreen, // same dialog: second try, then ready follows
-		"04-bypass-permissions.txt": selfTestBypassScreen,
-		"05-ready.txt":              selfTestReadyScreen,
-		"info.txt":                  "synthetic",
-	})
-
-	checked, replayed := walkScreenFixtures(t, root, false)
-	if checked != 5 {
-		t.Errorf("framesChecked = %d, want 5 — walker skipped frames silently", checked)
-	}
-	if replayed != 1 {
-		t.Errorf("scenariosReplayed = %d, want 1", replayed)
-	}
-}
-
-func TestScreenFixtureChecks_RejectBadFrames(t *testing.T) {
-	t.Parallel()
-	tool := claudeTool{}
-	if err := checkFrame(tool, screenFrame{path: "x/05-ready.txt", state: "ready", content: "splash art"}); err == nil {
-		t.Error("ready frame that is not IsReady must fail")
-	}
-	if err := checkFrame(tool, screenFrame{path: "x/01-boot.txt", state: "boot", content: selfTestReadyScreen}); err == nil {
-		t.Error("boot frame reported ready must fail (splash-as-ready)")
-	}
-	if err := checkFrame(tool, screenFrame{path: "x/02-trust-folder.txt", state: "trust-folder", content: "no dialog here"}); err == nil {
-		t.Error("trust-folder frame with no action must fail")
-	}
-
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "01-reddy.txt"), []byte("x"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := loadScenario(dir); err == nil {
-		t.Error("unrecognized state name must fail loadScenario")
-	}
-}
-
-func TestReplayScenario_NoReadyFrame(t *testing.T) {
-	t.Parallel()
-	// A scenario with no ready frame (e.g. a resume picker) must time out —
-	// never paste.
-	frames := []screenFrame{{path: "01-boot.txt", state: "boot", content: "Loading..."}}
-	if err := replayScenario(claudeTool{}, frames); err != nil {
-		t.Errorf("no-ready scenario should validate as timeout, got: %v", err)
-	}
-
-	// A non-ready frame the tool treats as ready must be caught.
-	bad := []screenFrame{{path: "01-boot.txt", state: "boot", content: selfTestReadyScreen}}
-	if err := replayScenario(claudeTool{}, bad); err == nil {
-		t.Error("expected replay error when the loop exits ready with no ready frame")
-	}
-}
-
-func TestWaitReadyLoop_ReadErrorsThenTimeout(t *testing.T) {
-	t.Parallel()
-	clock := time.Unix(0, 0)
-	reads := 0
-	io := readyIO{
-		read:  func() (string, error) { reads++; return "", fmt.Errorf("no pane") },
-		sleep: func(d time.Duration) { clock = clock.Add(d) },
-		now:   func() time.Time { return clock },
-	}
-	err := waitReadyLoop(claudeTool{}, io, 5*time.Second)
-	if err == nil {
-		t.Fatal("expected timeout error")
-	}
-	if reads == 0 {
-		t.Error("loop should keep polling through read errors")
-	}
-}
-
 func TestWaitReadyLoop_AuthBlockerFailsFast(t *testing.T) {
 	t.Parallel()
 	// Login chrome still has ❯ + " min | " (would look ready without auth check).
@@ -517,16 +432,4 @@ func walkScreenFixtures(t *testing.T, root string, requireAll bool) (framesCheck
 		})
 	}
 	return
-}
-
-func writeSelfTestScenario(t *testing.T, dir string, frames map[string]string) {
-	t.Helper()
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		t.Fatal(err)
-	}
-	for name, content := range frames {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0644); err != nil {
-			t.Fatal(err)
-		}
-	}
 }

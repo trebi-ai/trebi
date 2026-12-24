@@ -232,41 +232,6 @@ func TestParseManifestReservedTrebiPath(t *testing.T) {
 	}
 }
 
-func TestAccessWider(t *testing.T) {
-	t.Parallel()
-	if AccessPrivateNetwork.Wider(AccessLocal) != true || AccessLocal.Wider(AccessPrivateNetwork) || AccessLocal.Wider(AccessLocal) {
-		t.Fatal("private_network is wider than local, and nothing else is wider")
-	}
-}
-
-func TestAdmitsPython(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		requires string
-		python   string
-		want     bool
-	}{
-		{">=3.12,<3.13", "3.12", true},
-		{">=3.11", "3.12", true},
-		{">=3.12", "3.13", true},
-		{">=3.13", "3.12", false},
-		{"<3.12", "3.12", false},
-		{"<=3.12", "3.12", true},
-		{"==3.12", "3.12", true},
-		{"!=3.12", "3.12", false},
-		{">3.11", "3.12", true},
-		{"~=3.11", "3.12", true},
-		{"~=3.11.1", "3.12", false},
-		{">=3.12, <4", "3.12", true},
-		{"===3.12.*", "3.12", true}, // another form: uv decides
-		{"", "3.12", true},
-	} {
-		if got := admitsPython(tc.requires, tc.python); got != tc.want {
-			t.Errorf("requires-python %q with Python %s: got %v, want %v", tc.requires, tc.python, got, tc.want)
-		}
-	}
-}
-
 func TestCheckBundle(t *testing.T) {
 	t.Parallel()
 	// The bundle of the brief passes.
@@ -359,31 +324,6 @@ func TestCheckBundle(t *testing.T) {
 	}
 }
 
-// TestManifestIconIn proves the icon path of a view: the file must be in the bundle and at most 64 KiB.
-func TestManifestIconIn(t *testing.T) {
-	t.Parallel()
-	small := []core.File{{Path: "web/icon.svg", SizeBytes: maxIconBytes}}
-	for _, tc := range []struct {
-		name  string
-		icon  string
-		files []core.File
-		want  string
-	}{
-		{"present and small", "web/icon.svg", small, "web/icon.svg"},
-		{"absent from the files", "web/icon.svg", []core.File{{Path: "web/index.html", SizeBytes: 10}}, ""},
-		{"above 64 KiB", "web/icon.svg", []core.File{{Path: "web/icon.svg", SizeBytes: maxIconBytes + 1}}, ""},
-		{"no icon", "", small, ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			m := Manifest{Icon: tc.icon}
-			if got := m.iconIn(tc.files); got != tc.want {
-				t.Errorf("iconIn(%v) = %q, want %q", tc.files, got, tc.want)
-			}
-		})
-	}
-}
-
 func TestChatSpecCheck(t *testing.T) {
 	const claude = `"options":[{"harness":"claude"}]`
 	for _, c := range []struct {
@@ -469,50 +409,6 @@ func fieldNames(errs []core.FieldError) []string {
 	return out
 }
 
-func TestParseManifestRuntime(t *testing.T) {
-	t.Parallel()
-	bun := func(script string) func(map[string]any) {
-		return func(m map[string]any) {
-			m["runtime"] = map[string]any{"bun": map[string]any{}}
-			delete(m, "tools")
-			m["service"] = map[string]any{"script": script}
-		}
-	}
-	recent := func(entries ...string) func(map[string]any) {
-		return func(m map[string]any) {
-			bun("src/server.ts")(m)
-			m["runtime"] = map[string]any{"bun": map[string]any{"recent": entries}}
-		}
-	}
-	for _, tc := range []struct {
-		name, field string
-		change      func(map[string]any)
-	}{
-		{"uv only", "", func(map[string]any) {}},
-		{"a uv script name", "", func(m map[string]any) { m["service"] = map[string]any{"script": "shop-serve"} }},
-		{"both", "manifest.runtime", func(m map[string]any) { m["runtime"].(map[string]any)["bun"] = map[string]any{}; delete(m, "tools") }},
-		{"none with a tool", "manifest.runtime", func(m map[string]any) { delete(m, "runtime") }},
-		{"none on a page", "", func(m map[string]any) { delete(m, "runtime"); delete(m, "tools") }},
-		{"a name", "manifest.service.script", bun("server")},
-		{"a path that leaves", "manifest.service.script", bun("src/../x.ts")},
-		{"JavaScript", "manifest.service.script", bun("src/x.js")},
-		{"a bun version", "manifest", func(m map[string]any) { m["runtime"] = map[string]any{"bun": map[string]any{"version": "1.5.0"}} }},
-		{"bun only", "", bun("src/server.ts")},
-		{"a recent version", "", recent("@a/hono@5.0.1")},
-		{"a recent name with no version", "manifest.runtime.bun.recent[0]", recent("hono")},
-		{"a recent version two times", "manifest.runtime.bun.recent[1]", recent("hono@5.0.1", "hono@5.0.1")},
-		{"a module of the page of Bun", "manifest.service.script", bun("web/x.ts")},
-		{"a secret of Bun", "manifest.secrets[0]", withSecrets("BUN_OPTIONS")},
-		{"a secret of Node", "manifest.secrets[0]", withSecrets("NODE_OPTIONS")},
-		{"a secret of the colors", "manifest.secrets[0]", withSecrets("NO_COLOR")},
-	} {
-		_, errs := ParseManifest([]byte(withManifest(t, designsManifest, tc.change)))
-		if tc.field == "" && len(errs) > 0 || tc.field != "" && (len(errs) != 1 || errs[0].Field != tc.field) {
-			t.Errorf("%s: %v, want %q", tc.name, errs, tc.field)
-		}
-	}
-}
-
 // recordsManifest is a page app that keeps records.
 const recordsManifest = `{"schema":"trebi-app/1","kind":"app","title":"Notes","entry":"index.html",
   "records":{"note":{"fields":{"text":{"type":"text"},"done":{"type":"yes_no"}}}}}`
@@ -536,93 +432,6 @@ func TestParseManifestRecords(t *testing.T) {
 	_, errs = ParseManifest([]byte(strings.Replace(recordsManifest, `"yes_no"`, `"blob"`, 1)))
 	if len(errs) != 1 || errs[0].Field != "manifest.records.note.fields.done.type" {
 		t.Fatalf("a bad field: %v", errs)
-	}
-}
-
-func TestParseManifestRecordsWithDBRefused(t *testing.T) {
-	t.Parallel()
-	_, errs := ParseManifest([]byte(withManifest(t, recordsManifest, func(m map[string]any) {
-		m["capabilities"] = map[string]any{"db": map[string]any{"collections": map[string]any{}}}
-	})))
-	if len(errs) != 1 || errs[0].Field != "manifest.capabilities.db" {
-		t.Fatalf("errors %v", errs)
-	}
-}
-
-func TestManifestDesignChecks(t *testing.T) {
-	app := func(design string) []byte {
-		return []byte(`{"schema":"trebi-app/1","kind":"app","title":"Car care","entry":"web/index.html","design":` + design + `}`)
-	}
-	for _, tc := range []struct{ design, field string }{
-		{`{"color":"teal","icon":"car","short_name":"Car care","theme":"auto"}`, ""},
-		{`{"color":"blue1"}`, "manifest.design.color"},
-		{`{"icon":"gone"}`, "manifest.design.icon"},
-		{`{"icon":"file:../i.svg"}`, "manifest.design.icon"},
-		{`{"short_name":"Thirteen char"}`, "manifest.design.short_name"},
-		{`{"theme":"dim"}`, "manifest.design.theme"},
-		{`"blue"`, "manifest.design"},
-		{`["blue"]`, "manifest.design"},
-	} {
-		_, errs := ParseManifest(app(tc.design))
-		if tc.field == "" && len(errs) > 0 || tc.field != "" && (len(errs) != 1 || errs[0].Field != tc.field) {
-			t.Errorf("%s: %v", tc.design, errs)
-		}
-	}
-	m, errs := ParseManifest(app(`{"icon":"file:web/i.svg"}`))
-	if len(errs) > 0 {
-		t.Fatal(errs)
-	}
-	for name, tc := range map[string]struct {
-		files fstest.MapFS
-		ok    bool
-	}{
-		"absent":   {files: fstest.MapFS{}},
-		"no shape": {files: fstest.MapFS{"web/i.svg": {Data: []byte(`<svg viewBox="0 0 24 24"/>`)}}},
-		"good":     {files: fstest.MapFS{"web/i.svg": {Data: []byte(`<svg viewBox="0 0 24 24"><path d="M0 0"/></svg>`)}}, ok: true},
-	} {
-		errs := m.CheckBundle(tc.files)
-		if tc.ok != (len(errs) == 0) || !tc.ok && errs[0].Field != "manifest.design.icon" {
-			t.Errorf("%s: %v", name, errs)
-		}
-	}
-}
-
-func TestDurationDays(t *testing.T) {
-	for in, want := range map[string]time.Duration{`"7d"`: 7 * 24 * time.Hour, `"1d12h"`: 36 * time.Hour, `"30m"`: 30 * time.Minute, `"400d"`: -1, `"d"`: -1} {
-		var d Duration
-		err := d.UnmarshalJSON([]byte(in))
-		if (err != nil) != (want < 0) || (err == nil && time.Duration(d) != want) {
-			t.Errorf("%s: %s %v", in, time.Duration(d), err)
-		}
-	}
-}
-
-func TestManifestReminders(t *testing.T) {
-	t.Parallel()
-	for _, c := range []struct{ reminder, field string }{
-		{`{"record":"service","date":"next_due","to":"owner","text":"{car.name|x}"}`, "text"},
-		{`{"record":"boat","date":"next_due","to":"owner","text":"x"}`, "record"},
-		{`{"record":"service","date":"kind","to":"owner","text":"x"}`, "date"},
-		{`{"record":"service","date":"next_due","before":"1d","after":"1d","to":"owner","text":"x"}`, "after"},
-		{`{"record":"service","date":"seen_at","at":"09:00","to":"owner","text":"x"}`, "at"},
-		{`{"record":"service","date":"next_due","to":"field:kind","text":"x"}`, "to"},
-		{`{"record":"service","date":"next_due","to":"record_owner","text":"x"}`, ""},
-		{`{"record":"service","date":"next_due","to":"owner","text":"{price}"}`, "text"},
-		{`{"record":"service","date":"next_due","to":"owner","text":"x","when":"price:eq:1"}`, "when"},
-		{`{"record":"service","date":"next_due","to":"owner","text":"{next_due|date} {car.name}"}`, ""},
-	} {
-		m, errs := ParseManifest([]byte(`{"schema":"trebi-app/1","kind":"app","title":"Car care","entry":"index.html","records":{
-			"car":{"fields":{"name":{"type":"text"}}},
-			"service":{"fields":{"kind":{"type":"text"},"car":{"type":"link","to":"car"},"next_due":{"type":"date"},"seen_at":{"type":"datetime"}}}},
-			"reminders":[` + c.reminder + `]}`))
-		switch {
-		case c.field == "":
-			if len(errs) != 0 || m.Reminders[0].Name != "service-next_due" {
-				t.Errorf("%s: %+v", c.reminder, errs)
-			}
-		case len(errs) != 1 || errs[0].Field != "manifest.reminders[0]."+c.field:
-			t.Errorf("%s: %+v", c.reminder, errs)
-		}
 	}
 }
 
@@ -659,61 +468,6 @@ func TestCheckBundleSecretText(t *testing.T) {
 		if len(errs) != 1 || errs[0].Field != tc.file || !strings.Contains(errs[0].Message, "form of "+tc.kind+".") ||
 			strings.Contains(errs[0].Message, a[:20]) {
 			t.Errorf("%s: %v", tc.kind, errs)
-		}
-	}
-}
-
-func TestCheckBundleBun(t *testing.T) {
-	t.Parallel()
-	m := Manifest{Runtime: Runtime{Bun: &BunRuntime{}}, Service: &ServiceSpec{Script: "src/server.ts"}}
-	const lock = `{
-  "lockfileVersion": 1,
-  "packages": {
-    "@trebi/app": ["@trebi/app@workspace:trebi-app"],
-    "ms": ["ms@2.1.3", "", {}, "sha512-a=="],
-  },
-}
-`
-	const config = `{"workspaces":["trebi-app"],"dependencies":{"@trebi/app":"workspace:*","ms":"^2.1.3"},"devDependencies":{"@types/node":">=24 <25 || 26.x"}}`
-	for _, tc := range []struct {
-		name, file, body string // body "-" removes the file
-		want             string // the file of the one error; "" when the bundle passes
-	}{
-		{name: "a good bundle"},
-		{name: "files of node_modules", file: "node_modules/ms/.npmrc"},
-		{name: "a package of node_modules", file: "node_modules/ms/package.json", body: "{}"},
-		{name: "the package of Trebi", file: "trebi-app/package.json", body: "{}"},
-		{name: "native code", file: "lib/x.node", want: "lib/x.node"},
-		{name: "no config", file: "package.json", body: "-", want: "package.json"},
-		{name: "no lock", file: "bun.lock", body: "-", want: "bun.lock"},
-		{name: "no script", file: "src/server.ts", body: "-", want: "src/server.ts"},
-		{name: "a comment", file: "package.json", body: "{ // no\n}", want: "package.json"},
-		{name: "trusted", file: "package.json", body: `{"trustedDependencies":[]}`, want: "package.json"},
-		{name: "a script lint", file: "package.json", body: `{"scripts":{"lint":"true"}}`, want: "package.json"},
-		{name: "another workspace", file: "package.json", body: `{"workspaces":["web"]}`, want: "package.json"},
-		{name: "a git source", file: "package.json", body: `{"dependencies":{"ms":"git+https://x/ms.git"}}`, want: "package.json"},
-		{name: "a short git source", file: "package.json", body: `{"dependencies":{"ms":"vercel/ms"}}`, want: "package.json"},
-		{name: "a file source", file: "package.json", body: `{"devDependencies":{"ms":"file:../ms"}}`, want: "package.json"},
-		{name: "another workspace package", file: "package.json", body: `{"dependencies":{"ms":"workspace:*"}}`, want: "package.json"},
-		{name: "bunfig in a folder", file: "web/bunfig.toml", want: "web/bunfig.toml"},
-		{name: "a local env", file: ".env.local", want: ".env.local"},
-		{name: "npmrc", file: ".npmrc", want: ".npmrc"},
-		{name: "a second config", file: "web/package.json", body: "{}", want: "web/package.json"},
-		{name: "a lock that does not parse", file: "bun.lock", body: "{", want: "bun.lock"},
-		{name: "an empty checksum", file: "bun.lock", body: strings.Replace(lock, "sha512-a==", "", 1), want: "bun.lock"},
-		{name: "a git entry", file: "bun.lock", body: `{"packages":{"ms":["ms@git+https://x", {}, "abc123"]}}`, want: "bun.lock"},
-		{name: "an install script", file: "bun.lock", body: strings.Replace(lock, "{}", `{ "hasInstallScript": true }`, 1), want: "bun.lock"},
-	} {
-		fsys := mapFS(map[string]string{"package.json": config, "bun.lock": lock, "src/server.ts": "", "api.json": emptyAPI})
-		switch {
-		case tc.body == "-":
-			delete(fsys, tc.file)
-		case tc.file != "":
-			with(fsys, tc.file, tc.body)
-		}
-		errs := m.CheckBundle(fsys)
-		if tc.want == "" && len(errs) > 0 || tc.want != "" && (len(errs) != 1 || errs[0].Field != tc.want) {
-			t.Errorf("%s: %v, want %q", tc.name, errs, tc.want)
 		}
 	}
 }

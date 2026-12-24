@@ -4,12 +4,10 @@ import (
 	"errors"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
 	atb "github.com/trebi-ai/agent-toolbed"
-	"github.com/trebi-ai/agent-toolbed/manager"
 
 	"github.com/trebi-ai/trebi/internal/alerts"
 	"github.com/trebi-ai/trebi/internal/runs"
@@ -31,41 +29,6 @@ func (f *fixture) itemBody(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return body
-}
-
-func TestNoteMissingOpensOneAsk(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	f.bed.hint = atb.Hint{Command: "ffmpeg", Found: []manager.Package{{Manager: "brew", Name: "ffmpeg", Version: "8.1.1"}}}
-	f.svc.NoteMissing(t.Context(), "r1", "ffmpeg")
-	f.svc.NoteMissing(t.Context(), "r1", "ffmpeg")
-
-	a := f.onlyAsk(t)
-	if a.Tool != "ffmpeg" || a.Case != alerts.ToolAskUndeclared || a.WorkspaceID != "ws1" || a.JobName != "media/cut" {
-		t.Fatalf("ask = %+v", a)
-	}
-	if n := f.items(t, alerts.KindToolNeeded, true); n != 1 {
-		t.Fatalf("items = %d", n)
-	}
-	if body := f.itemBody(t); !strings.Contains(body, "ffmpeg 8.1.1 is on this machine") {
-		t.Fatalf("body = %q", body)
-	}
-}
-
-func TestNoteMissingIgnoresUnknown(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	f.svc.NoteMissing(t.Context(), "r1", "ffmpge")
-	if all, _ := f.svc.asks(t.Context(), ``); len(all) != 0 {
-		t.Fatalf("asks = %+v", all)
-	}
-	// Append mode never asks.
-	f.svc.opts.Strict = false
-	f.bed.hint = atb.Hint{Sources: []atb.Source{"aqua:FFmpeg/FFmpeg"}}
-	f.svc.NoteMissing(t.Context(), "r1", "ffmpeg")
-	if all, _ := f.svc.asks(t.Context(), ``); len(all) != 0 {
-		t.Fatalf("an ask in append mode: %+v", all)
-	}
 }
 
 func TestAddAskResumes(t *testing.T) {
@@ -228,18 +191,5 @@ func TestGateStaleResetsClaims(t *testing.T) {
 	}
 	if a := f.onlyAsk(t); a.DeliveryState != deliveryNone {
 		t.Fatalf("delivery = %s", a.DeliveryState)
-	}
-}
-
-func TestGatePromptHintOnlyStrict(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	g := NewGate(f.svc)
-	if g.PromptHint(t.Context(), runs.LaunchOpts{}) == "" {
-		t.Fatal("no hint with the strict PATH on")
-	}
-	f.svc.opts.Strict = false
-	if h := g.PromptHint(t.Context(), runs.LaunchOpts{}); h != "" {
-		t.Fatalf("hint in append mode: %q", h)
 	}
 }

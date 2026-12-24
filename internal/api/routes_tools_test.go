@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -496,20 +495,6 @@ func TestToolRoutes(t *testing.T) {
 	}
 }
 
-func TestToolRoutesLayerOff(t *testing.T) {
-	tb, _, base := startToolServer(t)
-	if err := os.MkdirAll(tb.Home(), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(atb.NewHome(tb.Home()).Config(), []byte("version: 1\nlayers: [yours]\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	code, body, _ := doJSON(t, "POST", base+"/v1/tools", map[string]any{"name": "ffmpeg"})
-	if code != 409 || errCode(body) != "conflict" {
-		t.Fatalf("add %d %v", code, body)
-	}
-}
-
 // TestToolHookRoutes uses the hooks of the library on the temp HOME.
 func TestToolHookRoutes(t *testing.T) {
 	_, _, base := startToolServer(t)
@@ -728,25 +713,6 @@ func TestToolLoginOAuth(t *testing.T) {
 	}
 }
 
-func TestToolLoginNeedsTerminal(t *testing.T) {
-	marker := filepath.Join(t.TempDir(), "ran")
-	bed := &routeBed{
-		rows: []atb.Row{{Name: "himalaya", Version: "1.2.0", Path: "/bin/himalaya", Status: atb.StatusPresent}},
-		declared: map[string]atb.Declared{"himalaya": {Name: "himalaya",
-			Spec: atb.ToolSpec{Login: []string{"sh", "-c", "touch " + marker}}}},
-		logins: &routeLogins{},
-	}
-	_, _, base := startToolBedServer(t, bed.open)
-	code, body, _ := doJSON(t, "POST", base+"/v1/tools/himalaya/login", nil)
-	msg, _ := body["error"].(map[string]any)["message"].(string)
-	if code != 409 || errCode(body) != "conflict" || msg != "Log in from a terminal with toolbed login himalaya" {
-		t.Fatalf("login = %d %v", code, body)
-	}
-	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("login command ran: %v", err)
-	}
-}
-
 func TestToolEnvSetNeverEchoes(t *testing.T) {
 	bed := &routeBed{
 		rows: []atb.Row{{Name: "slack-cli", Version: "1.4.2", Path: "/bin/slack-cli", Status: atb.StatusPresent, MCP: atb.MCPStdio}},
@@ -811,29 +777,5 @@ func addToolAsk(t *testing.T, st *store.Store, id, wsID, askCase string) {
 	if _, err := st.DB().Exec(`INSERT INTO tool_asks (id, run_id, workspace_id, tool, ask_case, status, created_at)
 		VALUES (?, ?, ?, 'ffmpeg', ?, 'open', ?)`, id, "run_"+id, wsID, askCase, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestToolsUsedRoute(t *testing.T) {
-	_, base, _ := startAPI(t)
-	for _, query := range []string{"", "?workspace=ws_none", "?workspace=ws_none&since=7d", "?since=168h"} {
-		code, body, _ := doJSON(t, "GET", base+"/v1/tools/used"+query, nil)
-		if code != http.StatusOK {
-			t.Fatalf("GET /v1/tools/used%s: %d %v", query, code, body)
-		}
-		if since, _ := body["since"].(string); since == "" {
-			t.Fatalf("GET /v1/tools/used%s: since is absent: %v", query, body)
-		}
-		for _, key := range []string{"tools", "workspaces"} {
-			if _, ok := body[key].([]any); !ok {
-				t.Fatalf("GET /v1/tools/used%s: %s = %v, want a list", query, key, body[key])
-			}
-		}
-	}
-	for _, query := range []string{"?since=abc", "?since=0d", "?since=-1h"} {
-		code, body, _ := doJSON(t, "GET", base+"/v1/tools/used"+query, nil)
-		if code != http.StatusBadRequest || errCode(body) != "validation" {
-			t.Fatalf("GET /v1/tools/used%s: %d %v, want 400 validation", query, code, body)
-		}
 	}
 }

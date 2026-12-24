@@ -330,6 +330,10 @@ func AllEvents() []EventMeta { //nolint:funlen // static data table
 		{Name: "job.deleted", Bus: true, Log: true},
 		{Name: "job.parse_failed", Bus: false, Log: true},
 		{Name: "job.id_assigned", Bus: true, Log: true},
+		// the change records of the step jobs: a write by an agent or the assistant, then Keep or Undo
+		{Name: "job.change.created", Bus: true, Log: true},
+		{Name: "job.change.kept", Bus: true, Log: true},
+		{Name: "job.change.undone", Bus: true, Log: true},
 		// routing (routes files)
 		{Name: "routing.updated", Bus: true, Log: true},
 		{Name: "memory.updated", Bus: false, Log: true},
@@ -385,8 +389,8 @@ func AllEvents() []EventMeta { //nolint:funlen // static data table
 		{Name: "share_password.updated", Bus: true, Log: true},
 		{Name: "share_password.deleted", Bus: true, Log: true},
 		// apps: the install and the check of one version of an app. Log only: the UI follows the artifact.* frames of the save.
-		{Name: "app.installed", Bus: false, Log: true},
-		{Name: "app.install_failed", Bus: false, Log: true},
+		{Name: "app.installed", Bus: true, Log: true},
+		{Name: "app.install_failed", Bus: true, Log: true},
 		{Name: "app.checked", Bus: false, Log: true},
 		// apps: the change of the record tables. A failure rides the bus.
 		{Name: "app.records_migrated", Bus: false, Log: true},
@@ -438,6 +442,8 @@ func AllEvents() []EventMeta { //nolint:funlen // static data table
 		// A call spent the approval of one form. Log only: the form change rides request.updated.
 		{Name: "request.approval_used", Bus: false, Log: true},
 		{Name: "run.created", Bus: true, Log: true},
+		// A run ended with outputs that do not fit their fields.
+		{Name: "outputs.invalid", Bus: true, Log: true},
 		{Name: "run.updated", Bus: true, Log: true},
 		{Name: "run.completed", Bus: false, Log: true},
 		{Name: "run.failed", Bus: true, Log: true},
@@ -450,6 +456,14 @@ func AllEvents() []EventMeta { //nolint:funlen // static data table
 		{Name: "run.resume_exhausted", Bus: true, Log: true},
 		{Name: "run.auto_resumed", Bus: false, Log: true},
 		{Name: "run.event", Bus: true, Log: true},
+		// Step runs: a try starts, writes output, and ends. A false when: gate or check ends a run as skipped.
+		{Name: "run.step.started", Bus: true, Log: true},
+		// A Prompt step starts a child run.
+		{Name: "step.child_started", Bus: true, Log: true},
+		{Name: "step.job_queued", Bus: true, Log: true},
+		{Name: "run.step.output", Bus: true, Log: true},
+		{Name: "run.step.ended", Bus: true, Log: true},
+		{Name: "run.skipped", Bus: true, Log: true},
 		// schedule
 		{Name: "schedule.updated", Bus: true, Log: true},
 		{Name: "schedule.fired", Bus: false, Log: true},
@@ -534,6 +548,7 @@ func AllEvents() []EventMeta { //nolint:funlen // static data table
 		{Name: "conversation.deleted", Bus: true, Log: true},
 		{Name: "conversation.switched", Bus: false, Log: true},
 		{Name: "conversation.demarcated", Bus: false, Log: true},
+		{Name: "conversation.activity", Bus: true, Log: true},
 		// drafts of an agent or a job
 		{Name: "draft.updated", Bus: true, Log: true},
 		// rooms: the shared setting and the audience fill of old rows
@@ -569,6 +584,8 @@ func AllEvents() []EventMeta { //nolint:funlen // static data table
 		// bus
 		{Name: "bus.pruned", Bus: false, Log: true},
 		{Name: "runs.pruned", Bus: false, Log: true},
+		{Name: "runs.skips_pruned", Bus: false, Log: true},
+		{Name: "runs.tests_pruned", Bus: false, Log: true},
 		{Name: "bus.slow_consumer", Bus: false, Log: true},
 		// cloud
 		{Name: "cloud.linked", Bus: true, Log: true},
@@ -596,17 +613,6 @@ func AllEvents() []EventMeta { //nolint:funlen // static data table
 	}
 }
 
-// BusTopics returns all event names that ride the bus.
-func BusTopics() []string {
-	var out []string
-	for _, e := range AllEvents() {
-		if e.Bus {
-			out = append(out, e.Name)
-		}
-	}
-	return out
-}
-
 // eventByName indexes AllEvents for O(1) IsBusTopic / IsRegistered.
 var eventByName = func() map[string]EventMeta { //nolint:gochecknoglobals // static registry index, never mutated
 	events := AllEvents()
@@ -630,14 +636,6 @@ func IsRegistered(name string) bool {
 func IsBusTopic(name string) bool {
 	e, ok := eventByName[name]
 	return ok && e.Bus
-}
-
-func eventSet() map[string]EventMeta {
-	m := make(map[string]EventMeta, len(eventByName))
-	for k, v := range eventByName {
-		m[k] = v
-	}
-	return m
 }
 
 // scanStreamEvent maps one event_log row to a StreamEvent.

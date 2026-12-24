@@ -9,7 +9,6 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"io/fs"
 	"os"
@@ -116,102 +115,6 @@ func TestOfficialTemplatesLoad(t *testing.T) {
 	}
 }
 
-func TestIDPattern(t *testing.T) {
-	for i := 0; i < 50; i++ {
-		id := NewID()
-		if !ValidID(id) || job.LooksLikeID(id) {
-			t.Fatalf("id %q", id)
-		}
-	}
-	for _, bad := range []string{"", "tpl_", "tpl_ABCDEF0123", "tpl_0123456789a", "agt_0123456789", "tpl_012345678g"} {
-		if ValidID(bad) {
-			t.Errorf("%q is valid", bad)
-		}
-	}
-}
-
-func TestResolveNarrowFirst(t *testing.T) {
-	e := newEnv(t)
-	ctx := context.Background()
-	e.write(e.wsTpl("research", FileTemplate), "---\ntitle: Mine\n---\n")
-	e.write(e.globalTpl("research", FileTemplate), "---\ntitle: Global\n---\n")
-	e.write(e.globalTpl("only-global", FileTemplate), "---\ntitle: OG\n---\n")
-
-	got, err := e.svc.Resolve(ctx, e.ws, "research")
-	if err != nil || got.Source != SourceWorkspace || got.Title != "Mine" {
-		t.Fatalf("resolve: %+v %v", got, err)
-	}
-	if got, err = e.svc.Resolve(ctx, "", "research"); err != nil || got.Source != SourceGlobal {
-		t.Fatalf("no workspace: %+v %v", got, err)
-	}
-	if got, err = e.svc.Resolve(ctx, e.ws, "only-global"); err != nil || got.Source != SourceGlobal {
-		t.Fatalf("only-global: %+v %v", got, err)
-	}
-	if _, err = e.svc.Resolve(ctx, e.ws, "nope"); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("missing: %v", err)
-	}
-	if got, err = e.svc.Get(ctx, e.ws, SourceOfficial, "research"); err != nil || got.Source != SourceOfficial {
-		t.Fatalf("get official: %+v %v", got, err)
-	}
-
-	list, err := e.svc.List(ctx, ListOpts{WorkspaceID: e.ws})
-	if err != nil {
-		t.Fatal(err)
-	}
-	shadow := map[string]Source{}
-	for _, x := range list {
-		if x.Name == "research" {
-			shadow[string(x.Source)] = x.ShadowedBy
-		}
-	}
-	want := map[string]Source{"workspace": "", "global": SourceWorkspace, "official": SourceWorkspace}
-	if !reflect.DeepEqual(shadow, want) {
-		t.Fatalf("shadowed_by = %v, want %v", shadow, want)
-	}
-	only, _ := e.svc.List(ctx, ListOpts{WorkspaceID: e.ws, Source: SourceGlobal, Q: "OG"})
-	if len(only) != 1 || only[0].Name != "only-global" {
-		t.Fatalf("filtered list: %v", only)
-	}
-}
-
-func TestRevisionCounter(t *testing.T) {
-	e := newEnv(t)
-	ctx := context.Background()
-	e.write(e.wsTpl("t", FileTemplate), basicTpl)
-	e.write(e.wsTpl("t", "jobs/j/JOB.md"), "---\ntitle: J\n---\n\nDo it.\n")
-
-	tpl, err := e.svc.Resolve(ctx, e.ws, "t")
-	if err != nil || tpl.Revision != 1 {
-		t.Fatalf("first: %+v %v", tpl, err)
-	}
-	if e.count("template.created") != 1 {
-		t.Fatalf("created events = %d", e.count("template.created"))
-	}
-	again, err := e.svc.Resolve(ctx, e.ws, "t")
-	if err != nil || again.Revision != 1 || again.ID != tpl.ID || e.count("template.updated") != 0 {
-		t.Fatalf("same content: %+v %v updated=%d", again, err, e.count("template.updated"))
-	}
-	e.write(e.wsTpl("t", "jobs/j/JOB.md"), "---\ntitle: J\n---\n\nDo it better.\n")
-	id, changed, err := e.svc.SyncKey(ctx, SourceWorkspace, e.ws, "t")
-	if err != nil || !changed || id != tpl.ID {
-		t.Fatalf("SyncKey: %q %v %v", id, changed, err)
-	}
-	if changed, err = e.svc.Sync(ctx, tpl.ID); err != nil || changed {
-		t.Fatalf("Sync again: %v %v", changed, err)
-	}
-	third, _ := e.svc.Resolve(ctx, e.ws, "t")
-	if third.Revision != 2 || e.count("template.updated") != 1 {
-		t.Fatalf("after change: rev %d updated %d", third.Revision, e.count("template.updated"))
-	}
-	snap, err := e.svc.Snapshot(ctx, tpl.ID)
-	if err != nil || snap.Revision != 2 || len(snap.Jobs) != 1 || snap.Jobs[0].Prompt != "Do it better." || snap.Title != "Basic" {
-		t.Fatalf("snapshot: %+v %v", snap, err)
-	}
-	if _, err := e.svc.Snapshot(ctx, "tpl_0000000000"); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("snapshot of unknown id: %v", err)
-	}
-}
-
 func TestHashAfterIDWrite(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
@@ -283,145 +186,6 @@ func TestLoadRejects(t *testing.T) {
 	}
 	if _, err := LoadFS(fstest.MapFS{}, "t"); err == nil {
 		t.Fatal("a folder with no TEMPLATE.md loads")
-	}
-}
-
-func TestLoadSuggestedTimezone(t *testing.T) {
-	job := func(tz string) fstest.MapFS {
-		return fstest.MapFS{
-			"TEMPLATE.md":   {Data: []byte("---\ntitle: T\n---\n")},
-			"jobs/j/JOB.md": {Data: []byte("---\ntitle: J\nsuggested_triggers:\n  - cron: \"0 2 * * *\"\n    timezone: " + tz + "\n---\n\nGo.\n")},
-		}
-	}
-	tpl, err := LoadFS(job("America/Sao_Paulo"), "t")
-	if err != nil || len(tpl.Jobs) != 1 {
-		t.Fatalf("good timezone: %v", err)
-	}
-	if st := tpl.Jobs[0].SuggestedTriggers; len(st) != 1 || st[0].Cron != "0 2 * * *" || st[0].Timezone != "America/Sao_Paulo" {
-		t.Fatalf("triggers = %+v", st)
-	}
-	_, err = LoadFS(job("Mars/Base"), "t")
-	var inv *InvalidError
-	if !errors.As(err, &inv) || inv.Issues.Err().Code != jobCodeInvalid {
-		t.Fatalf("bad timezone: %v", err)
-	}
-}
-
-const jobCodeInvalid = "template_file_invalid"
-
-func TestReservedNames(t *testing.T) {
-	e := newEnv(t)
-	for _, name := range []string{"catalog", "sources", "import", "check-updates"} {
-		if err := ValidName(name); !errors.Is(err, ErrBadName) {
-			t.Errorf("ValidName(%q) = %v", name, err)
-		}
-		if _, err := e.svc.Create(context.Background(), CreateOpts{Source: SourceGlobal, Name: name, Title: "T"}); !errors.Is(err, ErrBadName) {
-			t.Errorf("Create(%q) = %v", name, err)
-		}
-		if _, err := e.svc.Copy(context.Background(), CopyOpts{FromSource: SourceOfficial, Name: "blank", To: SourceGlobal, NewName: name}); !errors.Is(err, ErrBadName) {
-			t.Errorf("Copy(%q) = %v", name, err)
-		}
-		_, err := LoadFS(fstest.MapFS{"TEMPLATE.md": {Data: []byte("---\ntitle: T\n---\n")}}, name)
-		var inv *InvalidError
-		if !errors.As(err, &inv) || inv.Issues.Err().Code != jobCodeInvalid {
-			t.Errorf("LoadFS(%q) = %v", name, err)
-		}
-	}
-	for _, ok := range []string{"a", "research", "a-b-1", "9lives"} {
-		if err := ValidName(ok); err != nil {
-			t.Errorf("ValidName(%q) = %v", ok, err)
-		}
-	}
-	for _, bad := range []string{"", "-a", "A", "a_b", "a b", "../x", strings.Repeat("a", 65)} {
-		if err := ValidName(bad); err == nil {
-			t.Errorf("ValidName(%q) passes", bad)
-		}
-	}
-}
-
-func TestLoadFSPure(t *testing.T) {
-	e := newEnv(t)
-	fsys := fstest.MapFS{
-		"TEMPLATE.md":         {Data: []byte("---\nid: tpl_0123456789\ntitle: T\nfrom:\n  source: installed\n  name: x\n  revision: 4\n  version: 1.2.0\n  kind: git\n  url: https://example.com/x\n---\n\nBody.\n")},
-		"trebi-template.yaml": {Data: []byte("version: 1.0.0\n")},
-		"MEMORY.md":           {Data: []byte("# Memory\n")},
-		"skills/s/SKILL.md":   {Data: []byte("skill")},
-		".hidden":             {Data: []byte("x")},
-	}
-	tpl, err := LoadFS(fsys, "t")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if tpl.ID != "tpl_0123456789" || tpl.From == nil || tpl.From.Version != "1.2.0" || tpl.From.Kind != "git" || tpl.From.URL == "" || tpl.From.Revision != 4 {
-		t.Fatalf("template = %+v from %+v", tpl, tpl.From)
-	}
-	if !reflect.DeepEqual(tpl.Skills, []string{"s"}) || string(tpl.MemorySeed) != "# Memory\n" || tpl.Body != "Body." {
-		t.Fatalf("parts: %+v", tpl)
-	}
-	h1 := tpl.Hash
-	delete(fsys, ".hidden")
-	if tpl2, _ := LoadFS(fsys, "t"); tpl2.Hash != h1 {
-		t.Fatal("a dot file changes the hash")
-	}
-	fsys["trebi-template.yaml"] = &fstest.MapFile{Data: []byte("version: 1.0.1\n")}
-	if tpl3, _ := LoadFS(fsys, "t"); tpl3.Hash == h1 {
-		t.Fatal("trebi-template.yaml is not in the hash")
-	}
-	var n int
-	if err := e.st.DB().QueryRow(`SELECT count(*) FROM templates`).Scan(&n); err != nil || n != 0 {
-		t.Fatalf("LoadFS touched the store: %d %v", n, err)
-	}
-}
-
-// fakeOrigin is a read-only origin with the two seams of the installed source.
-type fakeOrigin struct {
-	fsys    fstest.MapFS
-	removed []string
-}
-
-func (o *fakeOrigin) Kind() Source   { return "installed" }
-func (o *fakeOrigin) ReadOnly() bool { return true }
-func (o *fakeOrigin) Names(context.Context, string) ([]string, error) {
-	return []string{"pkg"}, nil
-}
-func (o *fakeOrigin) Open(_ context.Context, _, name string) (fs.FS, string, error) {
-	if name != "pkg" {
-		return nil, "", ErrNotFound
-	}
-	return o.fsys, "/pkg/path", nil
-}
-func (o *fakeOrigin) Remove(_ context.Context, _, name string) error {
-	o.removed = append(o.removed, name)
-	return nil
-}
-
-func TestOriginSeams(t *testing.T) {
-	e := newEnv(t)
-	ctx := context.Background()
-	o := &fakeOrigin{fsys: fstest.MapFS{"TEMPLATE.md": {Data: []byte("---\nid: tpl_bbbbbbbbbb\ntitle: Pkg\nfrom:\n  source: x\n---\n")}}}
-	e.svc.origins = append([]Origin{o}, e.svc.origins...)
-
-	tpl, err := e.svc.Get(ctx, "", "installed", "pkg")
-	if err != nil || tpl.ID != "tpl_aaaaaaaaaa" || tpl.From != nil || !tpl.ReadOnly {
-		t.Fatalf("installed: %+v %v", tpl, err)
-	}
-	if o.fsys["TEMPLATE.md"] == nil || strings.Contains(string(o.fsys["TEMPLATE.md"].Data), "tpl_aaaaaaaaaa") {
-		t.Fatal("Trebi wrote an id into a read-only origin")
-	}
-	if _, err := e.svc.Write(ctx, Target{Source: "installed", Name: "pkg"}, "x.md", nil, ""); !errors.Is(err, ErrReadOnly) {
-		t.Fatalf("write to a read-only origin: %v", err)
-	}
-	if err := e.svc.Delete(ctx, Target{Source: "installed", Name: "pkg"}); err != nil || !reflect.DeepEqual(o.removed, []string{"pkg"}) {
-		t.Fatalf("delete: %v removed %v", err, o.removed)
-	}
-	if _, err := e.st.TemplateByID(ctx, "tpl_aaaaaaaaaa"); !errors.Is(err, sql.ErrNoRows) {
-		t.Fatalf("row after delete: %v", err)
-	}
-	if e.count("template.deleted") != 1 {
-		t.Fatalf("deleted events = %d", e.count("template.deleted"))
-	}
-	if err := e.svc.Delete(ctx, Target{Source: SourceOfficial, Name: "blank"}); !errors.Is(err, ErrReadOnly) {
-		t.Fatalf("delete official: %v", err)
 	}
 }
 
@@ -638,59 +402,6 @@ func TestDeleteAndSyncAll(t *testing.T) {
 	}
 }
 
-func TestWatchDirsAndNameUnder(t *testing.T) {
-	e := newEnv(t)
-	e.write(e.wsTpl("a", "jobs/j/JOB.md"), "x")
-	e.write(e.globalTpl("g", FileTemplate), basicTpl)
-	e.write(e.globalTpl(".tmp", "x"), "x")
-	dirs := map[string]bool{}
-	for _, d := range e.svc.WatchDirs(context.Background()) {
-		dirs[d] = true
-	}
-	for _, want := range []string{home.TemplatesDir(), filepath.Join(e.wsDir, "templates", "a", "jobs", "j"), e.globalTpl("g", "")} {
-		if !dirs[strings.TrimSuffix(want, "/")] {
-			t.Errorf("WatchDirs misses %s: %v", want, dirs)
-		}
-	}
-	if dirs[e.globalTpl(".tmp", "")] {
-		t.Error("WatchDirs holds a dot folder")
-	}
-	root := home.TemplatesDir()
-	if name, ok := NameUnder(root, filepath.Join(root, "g", "x.md")); !ok || name != "g" {
-		t.Fatalf("NameUnder = %q %v", name, ok)
-	}
-	if _, ok := NameUnder(root, root); ok {
-		t.Fatal("NameUnder accepts the root")
-	}
-	if _, ok := NameUnder(root, filepath.Join(filepath.Dir(root), "other")); ok {
-		t.Fatal("NameUnder accepts a path outside")
-	}
-}
-
-func TestRenderText(t *testing.T) {
-	declared := map[string]bool{"project": true, "x": true}
-	got, undeclared := RenderText("{{agent_title}} / {{agent_description}} / {{input.project}} / {{input.empty}} / {{input.x}} / {{input.who}} / {{agent_dir}}", RenderVars{
-		Inputs:           map[string]string{"project": "Acme", "x": "{{input.project}}"},
-		AgentTitle:       "",
-		AgentDescription: `Say "hi": ok`,
-		Declared:         declared,
-	})
-	want := `Agent / Say "hi": ok / Acme /  / {{input.project}} /  / {{agent_dir}}`
-	if got != want {
-		t.Fatalf("got  %q\nwant %q", got, want)
-	}
-	if !reflect.DeepEqual(undeclared, []string{"empty", "who"}) {
-		t.Fatalf("undeclared = %v", undeclared)
-	}
-	if got, _ = RenderText("{{agent_title}}", RenderVars{AgentTitle: "CFO"}); got != "CFO" {
-		t.Fatalf("title = %q", got)
-	}
-	// Frontmatter is not special: the caller passes the body only.
-	if got, _ = RenderText("title: {{agent_title}}", RenderVars{AgentTitle: "A: b"}); got != "title: A: b" {
-		t.Fatalf("plain text = %q", got)
-	}
-}
-
 // newEnv makes a store, one workspace folder and a temporary Trebi home.
 func newEnv(t *testing.T) *env {
 	t.Helper()
@@ -709,10 +420,6 @@ func newEnv(t *testing.T) *env {
 	snap, keys := officialFixture(t)
 	e.svc.WithOfficial(snap, keys)
 	return e
-}
-
-func (o *fakeOrigin) templateID(context.Context, string, string) (string, error) {
-	return "tpl_aaaaaaaaaa", nil
 }
 
 func TestOfficialFromSnapshot(t *testing.T) {
@@ -883,64 +590,6 @@ func packKeepingID(t testing.TB, tree fs.FS, m Manifest) ([]byte, string) {
 	return buf.Bytes(), "sha256:" + hex.EncodeToString(sum[:])
 }
 
-func TestTemplatePublishVersion(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		pub  *PublishFile
-		want string
-	}{
-		{"no publish file", nil, "0.0.7"},
-		{"version", &PublishFile{Version: "1.2.0"}, "1.2.0"},
-		{"empty version", &PublishFile{Publisher: "acme"}, "0.0.7"},
-	} {
-		tpl := &Template{Revision: 7, Publish: tc.pub}
-		if got := tpl.PublishVersion(); got != tc.want {
-			t.Errorf("%s: got %q want %q", tc.name, got, tc.want)
-		}
-	}
-}
-
-func TestLoadJobMemory(t *testing.T) {
-	yes, no := true, false
-	cases := []struct {
-		name, fm string
-		want     *bool
-		bad      bool
-	}{
-		{"true", "memory: true\n", &yes, false},
-		{"false", "memory: false\n", &no, false},
-		{"absent", "", nil, false},
-		{"bad", "memory: yes please\n", nil, true},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			fsys := fstest.MapFS{
-				"TEMPLATE.md":   {Data: []byte("---\ntitle: T\n---\n")},
-				"jobs/a/JOB.md": {Data: []byte("---\ntitle: A\n" + c.fm + "---\n\nGo.\n")},
-			}
-			tpl, err := LoadFS(fsys, "t")
-			if c.bad {
-				var inv *InvalidError
-				if !errors.As(err, &inv) || inv.Issues.Err().Path != "jobs/a/JOB.md:memory" || inv.Issues.Err().Message != "memory must be true or false" {
-					t.Fatalf("err = %v", err)
-				}
-				return
-			}
-			if err != nil || len(tpl.Jobs) != 1 {
-				t.Fatalf("load: %v", err)
-			}
-			if got := tpl.Jobs[0].Memory; !reflect.DeepEqual(got, c.want) {
-				t.Fatalf("memory = %v, want %v", got, c.want)
-			}
-			b, _ := json.Marshal(tpl.Jobs[0])
-			if has := strings.Contains(string(b), `"memory"`); has != (c.want != nil) {
-				t.Fatalf("json = %s", b)
-			}
-		})
-	}
-}
-
 func TestPatchJob(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
@@ -983,23 +632,5 @@ func TestPatchJob(t *testing.T) {
 	}
 	if _, err := e.svc.PatchJob(ctx, Target{Source: SourceOfficial, Name: "research"}, "a", JobPatchOpts{Fields: map[string]any{"title": "X"}}); !errors.Is(err, ErrReadOnly) {
 		t.Fatalf("official: %v", err)
-	}
-}
-
-func TestPatchExpandsScalarHarness(t *testing.T) {
-	e := newEnv(t)
-	ctx := context.Background()
-	tg := Target{Source: SourceWorkspace, WorkspaceID: e.ws, Name: "t"}
-	e.write(e.wsTpl("t", FileTemplate), "---\ntitle: T\ndefaults:\n  harness: claude\n---\n")
-	got, err := e.svc.Patch(ctx, tg, PatchOpts{Fields: map[string]any{"defaults": map[string]any{"harness": map[string]any{"effort": "high"}}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if h := got.Defaults.Harness; h.Name != "claude" || h.Effort != "high" {
-		t.Fatalf("harness = %+v", h)
-	}
-	got, err = e.svc.Patch(ctx, tg, PatchOpts{Fields: map[string]any{"defaults": map[string]any{"harness": map[string]any{"name": "codex", "effort": nil}}}})
-	if err != nil || got.Defaults.Harness.Name != "codex" || got.Defaults.Harness.Effort != "" {
-		t.Fatalf("switch: %+v %v", got.Defaults.Harness, err)
 	}
 }

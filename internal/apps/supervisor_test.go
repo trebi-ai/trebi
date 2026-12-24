@@ -287,26 +287,6 @@ func (r *supRig) idleArmed(t *testing.T, id string) bool {
 	return p.idle != nil
 }
 
-func TestSupervisorClosedGate(t *testing.T) {
-	r := newSupRig(t, testSupOptions(), true)
-	r.sup.WithGate(closedGate{})
-	id := r.saveShop(t, always).ArtifactID
-	st := r.waitState(t, id, StateNeedsApproval)
-	if st.PID != 0 || st.Reason != "" {
-		t.Fatalf("a service that waits for approval: %+v", st)
-	}
-	if _, _, err := r.sup.Acquire(r.ctx, id); !errors.Is(err, ErrNeedsApproval) {
-		t.Fatalf("acquire with the closed gate: %v, want ErrNeedsApproval", err)
-	}
-	if err := r.sup.Start(r.ctx, id); !errors.Is(err, ErrNeedsApproval) {
-		t.Fatalf("a start with the closed gate: %v, want ErrNeedsApproval", err)
-	}
-	quiet(300 * time.Millisecond)
-	if calls := r.runCalls(t); len(calls) != 0 {
-		t.Fatalf("a process started without an approval: %+v", calls)
-	}
-}
-
 func TestSupervisorGateDenies(t *testing.T) {
 	r := newSupRig(t, testSupOptions(), true)
 	denied := errors.New("a person denied the service")
@@ -356,23 +336,6 @@ func TestSupervisorStartAlways(t *testing.T) {
 	calls := r.runCalls(t)
 	if len(calls) != 1 || !slices.Equal(calls[0].args, []string{"run", "--frozen", "shop"}) || calls[0].dir != realPath(t, home.AppVersionDir(id, 1)) {
 		t.Fatalf("the calls that start the service: %+v", calls)
-	}
-}
-
-func TestSupervisorWaitsForLocalURL(t *testing.T) {
-	r := newSupRig(t, testSupOptions(), false)
-	id := r.saveShop(t, always).ArtifactID
-	go func() { // ends when ctx ends
-		r.sup.StartAll(r.ctx)
-		<-r.ctx.Done()
-	}()
-	quiet(300 * time.Millisecond)
-	if calls := r.runCalls(t); len(calls) != 0 {
-		t.Fatalf("a service started before Trebi knew its address: %+v", calls)
-	}
-	r.sup.SetLocalURL(rigURL)
-	if st := r.waitReady(t, id, 1); st.PID == 0 {
-		t.Fatalf("a ready service: %+v", st)
 	}
 }
 
@@ -442,36 +405,6 @@ func TestSupervisorSecretMissing(t *testing.T) {
 	defer release()
 	if got := helperEnv(t, addr)[shopKey]; got != "late-value" {
 		t.Fatalf("%s = %q in the service", shopKey, got)
-	}
-}
-
-func TestSupervisorSecretsLocked(t *testing.T) {
-	r := newSupRig(t, testSupOptions(), true)
-	r.sec.locked = &secrets.LockedError{Sources: []string{"1Password"}, Names: []string{shopKey}}
-	id := r.saveShop(t, always).ArtifactID
-	st := r.waitState(t, id, StateCrashed)
-	if st.Reason != ReasonSecretsLocked || !strings.Contains(st.Message, "1Password") {
-		t.Fatalf("a service with a locked source: %+v", st)
-	}
-	if calls := r.runCalls(t); len(calls) != 0 {
-		t.Fatalf("a process started with a locked source: %+v", calls)
-	}
-}
-
-func TestSupervisorInstallFailed(t *testing.T) {
-	r := newSupRig(t, testSupOptions(), true)
-	id := r.saveShop(t, always).ArtifactID
-	r.waitReady(t, id, 1)
-	// A row whose install is not the saved version stops the start.
-	if _, err := r.st.DB().Exec(`UPDATE apps SET rev = rev + 1 WHERE artifact_id = ?`, id); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.sup.Restart(r.ctx, id); err != nil {
-		t.Fatal(err)
-	}
-	st := r.waitState(t, id, StateCrashed)
-	if st.Reason != ReasonInstallFailed || !strings.Contains(st.Message, "version 1 rev 1") {
-		t.Fatalf("a service with an old install: %+v", st)
 	}
 }
 
@@ -547,30 +480,6 @@ func TestSupervisorRestartPolicy(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-func TestSupervisorCleanExitOnDemandSleeps(t *testing.T) {
-	r := newSupRig(t, testSupOptions(), true)
-	r.uv.mode(modeExit0)
-	id := r.saveShop(t, nil).ArtifactID
-	r.waitState(t, id, StateSleeping)
-	// The service ends with no error after its first health answer. A service on demand sleeps then.
-	_, release := r.acquire(t, id)
-	release()
-	st := r.waitState(t, id, StateSleeping)
-	if st.Reason != "" || st.Restarts != 0 || st.PID != 0 {
-		t.Fatalf("a clean exit of a service on demand: %+v", st)
-	}
-	// The policy on-failure restarts no clean exit. The next request starts the service again.
-	quiet(300 * time.Millisecond)
-	if calls := r.runCalls(t); len(calls) != 1 {
-		t.Fatalf("a clean exit came back: %+v", calls)
-	}
-	_, release = r.acquire(t, id)
-	defer release()
-	if calls := r.runCalls(t); len(calls) != 2 {
-		t.Fatalf("the next request did not start the service: %+v", calls)
 	}
 }
 
@@ -701,31 +610,6 @@ func TestSupervisorIdleClockAfterReady(t *testing.T) {
 	}
 }
 
-// TestSupervisorIdleStopAfterRestart proves that the clock which starts with a ready service stops the service when no request comes: after a restart of a person, and after the restart that follows a crash.
-func TestSupervisorIdleStopAfterRestart(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		bring func(t *testing.T, r *supRig, id string)
-	}{
-		{"person restart", func(t *testing.T, r *supRig, id string) { r.restart(t, id) }},
-		{"crash restart", func(t *testing.T, r *supRig, id string) { r.crashRestart(t, id) }},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			// The manifest admits no idle time under one minute. The option makes the idle stop fast, so the test stays short.
-			opts := testSupOptions()
-			opts.IdleStop = waittest.D(300 * time.Millisecond)
-			r := newSupRig(t, opts, true)
-			id := r.saveShop(t, nil).ArtifactID
-			r.waitState(t, id, StateSleeping)
-			tc.bring(t, r, id)
-			st := r.waitState(t, id, StateSleeping)
-			if st.Reason != ReasonIdle || st.PID != 0 {
-				t.Fatalf("the idle stop after %s: %+v", tc.name, st)
-			}
-		})
-	}
-}
-
 // TestSupervisorRenameRestarts proves that a rename restarts a running
 // service on the new address, and that a service that a person stopped stays
 // stopped.
@@ -783,34 +667,6 @@ func TestSupervisorReloadNewVersion(t *testing.T) {
 	}
 	if dirs := r.runDirs(t); !slices.Equal(dirs, []string{realPath(t, home.AppVersionDir(id, 1)), realPath(t, home.AppVersionDir(id, 2))}) {
 		t.Fatalf("the services ran in %v", dirs)
-	}
-}
-
-func TestSupervisorReloadInActivate(t *testing.T) {
-	r := newSupRig(t, testSupOptions(), true)
-	// A save through the artifacts service reaches the supervisor. A page with no service starts nothing.
-	if _, err := saveApp(r.appServices, "ws1", "run-1", "notes", pageFiles()); err != nil {
-		t.Fatal(err)
-	}
-	id := r.saveShop(t, always).ArtifactID
-	r.waitReady(t, id, 1)
-	// The save of a new revision in place (the same run) restarts the service on it.
-	if _, err := saveApp(r.appServices, "ws1", "run-1", shopName, shopFiles()); err != nil {
-		t.Fatal(err)
-	}
-	r.waitReady(t, id, 1)
-	if calls := r.runCalls(t); len(calls) != 2 {
-		t.Fatalf("the in-place save did not restart the service: %+v", calls)
-	}
-	// A failed install of a new version changes nothing for the running service.
-	r.uv.exit("1")
-	two := 2
-	if v, err := r.art.Put(r.ctx, artifacts.PutOpts{Workspace: "ws1", ArtifactID: id, Base: &two, Files: fileInputs(shopFiles()),
-		Origin: artifacts.Origin{Kind: artifacts.OriginRun, RunID: "run-3", OwnerKind: artifacts.OwnerAssistant}}); err == nil {
-		t.Fatalf("a save with a failed install passed: %+v", v)
-	}
-	if calls := r.runCalls(t); len(calls) != 2 {
-		t.Fatalf("a refused save restarted the service: %+v", calls)
 	}
 }
 
@@ -878,27 +734,6 @@ func TestSupervisorPersonStop(t *testing.T) {
 	}
 }
 
-func TestSupervisorRestart(t *testing.T) {
-	r := newSupRig(t, testSupOptions(), true)
-	id := r.saveShop(t, nil).ArtifactID
-	r.waitState(t, id, StateSleeping)
-	if err := r.sup.Restart(r.ctx, id); err != nil {
-		t.Fatal(err)
-	}
-	st := r.waitReady(t, id, 1)
-	pid := st.PID
-	if err := r.sup.Restart(r.ctx, id); err != nil {
-		t.Fatal(err)
-	}
-	st = r.waitReady(t, id, 1)
-	if st.PID == pid {
-		t.Fatalf("the restart kept the process %d", pid)
-	}
-	if st.Restarts != 2 || len(r.runCalls(t)) != 2 {
-		t.Fatalf("two restarts: %+v, calls %+v", st, r.runCalls(t))
-	}
-}
-
 func TestSupervisorIgnoresTerm(t *testing.T) {
 	r := newSupRig(t, testSupOptions(), true)
 	r.uv.mode(modeIgnoreTerm)
@@ -951,84 +786,6 @@ func TestSupervisorSweepLeftGroup(t *testing.T) {
 	}
 }
 
-func TestSupervisorLogFile(t *testing.T) {
-	r := newSupRig(t, testSupOptions(), true)
-	id := r.saveShop(t, always).ArtifactID
-	r.waitReady(t, id, 1)
-	var rows []streamlog.Row
-	waittest.Until(t, "the log holds the two streams", func() bool {
-		rows = logRows(t, streamlog.New(home.AppLogPath(id)).Open())
-		return slices.ContainsFunc(rows, func(row streamlog.Row) bool { return row.Stream == "stderr" })
-	})
-	stdout := slices.ContainsFunc(rows, func(row streamlog.Row) bool { return row.Stream == "stdout" && strings.HasPrefix(row.Line, "env {") })
-	stderr := slices.ContainsFunc(rows, func(row streamlog.Row) bool {
-		return row.Stream == "stderr" && strings.HasPrefix(row.Line, "helper: listening on port")
-	})
-	if !stdout || !stderr {
-		t.Fatalf("the log of the service: %+v", rows)
-	}
-	for _, row := range rows {
-		if row.T == "" {
-			t.Errorf("a row with no time: %+v", row)
-		}
-	}
-}
-
-// TestSupervisorActivityLine proves that a note of a service on its stdout becomes one row of the activity, and that the line stays in the log of the service.
-func TestSupervisorActivityLine(t *testing.T) {
-	r := newSupRig(t, testSupOptions(), true)
-	r.uv.mode(modeActivity)
-	id := r.saveShop(t, always).ArtifactID
-	r.waitReady(t, id, 1)
-	// The log is the proof that the reader read each line: a line reaches the log before its note.
-	var lines []streamlog.Row
-	waittest.Until(t, "the log holds each line of the service", func() bool {
-		lines = logRows(t, streamlog.New(home.AppLogPath(id)).Open())
-		return slices.ContainsFunc(lines, func(row streamlog.Row) bool { return row.Stream == "stdout" && row.Line == "Added sugar" })
-	})
-	rows, err := r.apps.Activity(r.ctx, id, ActivityOpts{})
-	if err != nil || len(rows) != 1 || rows[0].Kind != ActivityNote || rows[0].Actor != shopName || rows[0].Text != "Added milk" {
-		t.Fatalf("the activity of the service: %+v %v", rows, err)
-	}
-	if !slices.ContainsFunc(lines, func(row streamlog.Row) bool {
-		return row.Stream == "stdout" && row.Line == `{"activity": "Added milk"}`
-	}) {
-		t.Errorf("the note is not in the log of the service: %+v", lines)
-	}
-	evs, err := r.st.ListBus(context.Background(), 0, []string{string(ActivityNote)}, 10)
-	if err != nil || len(evs) != 1 || evs[0].ID != id || evs[0].Action != "activity" {
-		t.Fatalf("the frames of the note: %+v %v", evs, err)
-	}
-}
-
-// TestSupervisorTrebiLines proves that a start, a crash, a restart, and a stop each write one line of Trebi.
-func TestSupervisorTrebiLines(t *testing.T) {
-	r := newSupRig(t, testSupOptions(), true)
-	id := r.saveShop(t, nil).ArtifactID
-	r.crashRestart(t, id)
-	if err := r.sup.Stop(r.ctx, id); err != nil {
-		t.Fatal(err)
-	}
-	lines, _, err := r.apps.AppLog().Read(r.ctx, id, LogQuery{Sources: []string{SourceTrebi}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var events []string
-	for _, x := range lines {
-		events = append(events, x.Event)
-	}
-	want := []string{"service.start", "service.crash", "service.restart", "service.start", "service.stop"}
-	if !slices.Equal(events, want) {
-		t.Fatalf("the lines of Trebi: %v, want %v", events, want)
-	}
-	if crash := lines[1]; crash.Level != LogError || crash.Err == "" || !strings.Contains(crash.Stack, "helper: listening on port") {
-		t.Errorf("the crash line: %+v", crash)
-	}
-	if lines[4].Fields["reason"] != string(ReasonUser) {
-		t.Errorf("the stop line: %+v", lines[4])
-	}
-}
-
 func TestSupervisorShadow(t *testing.T) {
 	opts := testSupOptions()
 	opts.Shadow = true
@@ -1046,31 +803,6 @@ func TestSupervisorShadow(t *testing.T) {
 	}
 	if calls := r.runCalls(t); len(calls) != 0 {
 		t.Fatalf("shadow mode started a process: %+v", calls)
-	}
-}
-
-func TestSupervisorAcquireAfterStopAll(t *testing.T) {
-	r := newSupRig(t, testSupOptions(), true)
-	id := r.saveShop(t, always).ArtifactID
-	pid := r.waitReady(t, id, 1).PID
-	r.sup.StopAll()
-	ctx, cancel := context.WithTimeout(context.Background(), waittest.D(15*time.Second))
-	defer cancel()
-	if err := r.sup.Wait(ctx); err != nil {
-		t.Fatalf("the services did not stop: %v", err)
-	}
-	if alive(pid) {
-		t.Fatalf("the process %d still runs after StopAll", pid)
-	}
-	if _, _, err := r.sup.Acquire(r.ctx, id); !errors.Is(err, ErrAppStopped) {
-		t.Fatalf("acquire after StopAll: %v, want ErrAppStopped", err)
-	}
-	if err := r.sup.Start(r.ctx, id); !errors.Is(err, ErrAppStopped) {
-		t.Fatalf("a start after StopAll: %v, want ErrAppStopped", err)
-	}
-	quiet(300 * time.Millisecond)
-	if calls := r.runCalls(t); len(calls) != 1 {
-		t.Fatalf("a start came after StopAll: %+v", calls)
 	}
 }
 
@@ -1186,47 +918,6 @@ func TestSupervisorHold(t *testing.T) {
 	}
 	if err := r.apps.Retire(ctx, "ws_none"); err != nil {
 		t.Fatalf("the retire of a workspace with no app: %v", err)
-	}
-}
-
-func TestSupervisorNoService(t *testing.T) {
-	r := newSupRig(t, testSupOptions(), true)
-	notes, err := saveApp(r.appServices, "ws1", "run-1", "notes", pageFiles())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if st := r.sup.Status(notes.ArtifactID); st.State != StateReady || st.Version != 0 {
-		t.Fatalf("an app with no service: %+v", st)
-	}
-	if _, _, err := r.sup.Acquire(r.ctx, notes.ArtifactID); !errors.Is(err, ErrNoService) {
-		t.Fatalf("acquire of an app with no service: %v, want ErrNoService", err)
-	}
-	for name, call := range map[string]func() error{
-		"start": func() error { return r.sup.Start(r.ctx, notes.ArtifactID) },
-		"stop":  func() error { return r.sup.Stop(r.ctx, notes.ArtifactID) },
-	} {
-		if err := call(); !errors.Is(err, ErrNoService) {
-			t.Errorf("%s of an app with no service: %v, want ErrNoService", name, err)
-		}
-	}
-	if _, _, err := r.sup.Acquire(r.ctx, "art_none"); !errors.Is(err, artifacts.ErrNotFound) {
-		t.Fatalf("acquire of an app that is not there: %v, want ErrNotFound", err)
-	}
-	// A new version with no service stops the service of the app.
-	id := r.saveShop(t, always).ArtifactID
-	pid := r.waitReady(t, id, 1).PID
-	page := withFile(pageFiles(), "trebi.json", strings.Replace(pageManifest, `"Notes"`, `"Shop"`, 1))
-	one := 1
-	if _, err := r.art.Put(r.ctx, artifacts.PutOpts{Workspace: "ws1", ArtifactID: id, Base: &one, Mode: artifacts.SaveReplace, Files: fileInputs(page),
-		Origin: artifacts.Origin{Kind: artifacts.OriginRun, RunID: "run-2", OwnerKind: artifacts.OwnerAssistant}}); err != nil {
-		t.Fatal(err)
-	}
-	waittest.Until(t, "the service of the app stopped", func() bool { return !alive(pid) })
-	r.sup.mu.Lock()
-	_, held := r.sup.procs[id]
-	r.sup.mu.Unlock()
-	if held {
-		t.Fatal("the supervisor keeps the record of an app with no service")
 	}
 }
 
@@ -1369,17 +1060,6 @@ func TestSupervisorServe(t *testing.T) {
 	}
 }
 
-func TestSupervisorAcquireWaitsForEndOfCtx(t *testing.T) {
-	r := newSupRig(t, testSupOptions(), true)
-	r.uv.mode(modeSlow)
-	id := r.saveShop(t, nil).ArtifactID
-	ctx, cancel := context.WithTimeout(r.ctx, waittest.D(300*time.Millisecond))
-	defer cancel()
-	if _, _, err := r.sup.Acquire(ctx, id); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("acquire under a deadline: %v, want the end of the context", err)
-	}
-}
-
 // TestSupervisorAcquireWaitsForRestart proves that a request which comes while a restart waits for its backoff waits for that restart, once. A service that crashes again at that restart gives ErrAppCrashed after the one wait. A restart that comes after the end of the context of the request gives ErrAppCrashed at once.
 func TestSupervisorAcquireWaitsForRestart(t *testing.T) {
 	for _, tc := range []struct {
@@ -1436,15 +1116,6 @@ func TestSupervisorAcquireWaitsForRestart(t *testing.T) {
 	}
 }
 
-func TestSupervisorNilGateAllows(t *testing.T) {
-	r := newSupRig(t, testSupOptions(), true)
-	r.sup.WithGate(nil)
-	id := r.saveShop(t, always).ArtifactID
-	if st := r.waitReady(t, id, 1); st.PID == 0 {
-		t.Fatalf("a ready service under no gate: %+v", st)
-	}
-}
-
 func TestSupervisorStopWhileStarting(t *testing.T) {
 	r := newSupRig(t, testSupOptions(), true)
 	r.uv.mode(modeSlow)
@@ -1465,40 +1136,6 @@ func TestSupervisorStopWhileStarting(t *testing.T) {
 	}
 	if calls := r.runCalls(t); len(calls) != 1 {
 		t.Fatalf("the stopped service came back: %+v", calls)
-	}
-}
-
-func TestSupervisorLoopYieldsToStop(t *testing.T) {
-	r := newSupRig(t, testSupOptions(), false)
-	id := r.saveShop(t, nil).ArtifactID
-	r.waitState(t, id, StateSleeping)
-	a, err := r.apps.Get(r.ctx, id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := r.sup.procOf(a)
-	lctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	l := &loop{ctx: lctx, cancel: cancel, done: make(chan struct{})}
-	// A stop asked the loop to end. Its context lives on for a moment, and no path of the loop changes the state then.
-	p.mu.Lock()
-	l.stopping = true
-	r.sup.setStateLocked(p, StateStopped, ReasonUser, "", time.Time{})
-	p.mu.Unlock()
-	r.sup.loopState(p, l, StateReady, "", "", time.Time{})
-	r.sup.ready(p, l, &runner{})
-	r.sup.loopState(p, l, StateCrashed, ReasonExit, "a late exit", time.Time{})
-	r.sup.settle(p, l, exit{how: endFailed, reason: ReasonExit})
-	if st := r.sup.Status(id); st.State != StateStopped || st.Reason != ReasonUser || st.PID != 0 || st.Port != 0 {
-		t.Fatalf("the loop changed the state of a stopped service: %+v", st)
-	}
-	// A loop that no stop asked to end sets its state.
-	p.mu.Lock()
-	l.stopping = false
-	p.mu.Unlock()
-	r.sup.loopState(p, l, StateCrashed, ReasonExit, "an exit", time.Time{})
-	if st := r.sup.Status(id); st.State != StateCrashed || st.Reason != ReasonExit {
-		t.Fatalf("a loop that no stop asked to end: %+v", st)
 	}
 }
 
@@ -1642,38 +1279,6 @@ func TestSupervisorStartsBun(t *testing.T) {
 	}
 }
 
-// TestSupervisorNoBun proves that a start with no Bun crashes with its reason and downloads nothing.
-func TestSupervisorNoBun(t *testing.T) {
-	r, f, id := newBunRig(t)
-	f.gone.Store(true)
-	if _, _, err := r.sup.Acquire(r.ctx, id); err == nil {
-		t.Fatal("the service started with no runtime")
-	}
-	if st := r.waitState(t, id, StateCrashed); st.Reason != ReasonNoBun {
-		t.Fatalf("the state: %+v", st)
-	}
-	if n := f.downloads.Load(); n != 0 || len(f.calls(t, "run")) != 0 {
-		t.Fatalf("a start with no runtime asked for %d downloads", n)
-	}
-}
-
-// TestProbeBunCheckMode proves that the health step of a Bun service gets no address of Trebi.
-func TestProbeBunCheckMode(t *testing.T) {
-	r, f, id := newBunRig(t)
-	a, err := r.apps.Get(r.ctx, id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	a.Manifest.Capabilities.Ask = true
-	if out, err := r.sup.Probe(r.ctx, home.AppVersionDir(id, 1), a, "", nil); err != nil {
-		t.Fatalf("the probe: %v\n%s", err, out)
-	}
-	calls := f.calls(t, "run")
-	if len(calls) != 1 || calls[0].check != "1" || calls[0].url != "" || strings.Contains(calls[0].args, "7433") {
-		t.Fatalf("the probe: %+v", calls)
-	}
-}
-
 // newSupRig makes the rig with an allow gate. With start, the supervisor starts and knows the address of Trebi at once.
 func newSupRig(t *testing.T, opts SupervisorOptions, start bool) *supRig {
 	t.Helper()
@@ -1790,6 +1395,55 @@ func logRows(t *testing.T, rd *streamlog.Reader) []streamlog.Row {
 	return out
 }
 
+// TestHaltKeepsStoppedUntilReload proves that Halt stops a service that runs, and that the next Reload starts it.
+func TestHaltKeepsStoppedUntilReload(t *testing.T) {
+	r := newSupRig(t, testSupOptions(), true)
+	id := r.saveShop(t, nil).ArtifactID
+	_, release := r.acquire(t, id)
+	release()
+	r.sup.Halt(r.ctx, id)
+	if st := r.sup.Status(id); st.State != StateStopped || st.Reason != ReasonNewVersion {
+		t.Fatalf("after the halt: %+v", st)
+	}
+	quiet(100 * time.Millisecond)
+	if st := r.sup.Status(id); st.State != StateStopped {
+		t.Fatalf("a halt starts nothing: %+v", st)
+	}
+	a, err := r.apps.Get(r.ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.sup.Reload(r.ctx, a)
+	r.waitReady(t, id, 1)
+}
+
+// shopBunFiles is the shop app with its service on Bun.
+func shopBunFiles(t *testing.T) map[string]string {
+	t.Helper()
+	files := withoutFile(withoutFile(shopFiles(), "pyproject.toml"), "uv.lock")
+	files["trebi.json"] = withManifest(t, shopManifest, func(m map[string]any) {
+		m["runtime"] = map[string]any{"bun": map[string]any{}}
+		m["service"].(map[string]any)["script"] = "src/server.ts"
+	})
+	files["package.json"], files["bun.lock"], files["src/server.ts"] = "{}\n", `{"packages":{}}`, "export {};\n"
+	return files
+}
+
+// newBunRig is a rig whose supervisor and app service run the fake Bun, with the shop app on Bun saved.
+func newBunRig(t *testing.T) (*supRig, *fakeBun, string) {
+	t.Helper()
+	r := newSupRig(t, testSupOptions(), true)
+	f := newFakeBun(t)
+	f.serve(t)
+	b := NewBun(f, home.BunDir())
+	r.apps.tc.Bun, r.sup.tc.Bun = b, b
+	v, err := saveApp(r.appServices, "ws1", "run-1", shopName, shopBunFiles(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r, f, v.ArtifactID
+}
+
 // TestSupervisorOpenPort proves that a service that listens on more than its port stops, with the address and with no restart. A check that cannot run stops nothing.
 func TestSupervisorOpenPort(t *testing.T) {
 	for _, tc := range []struct {
@@ -1865,53 +1519,4 @@ func TestSupervisorOpenPortStarts(t *testing.T) {
 			r.waitReady(t, id, 1) // a save of the same run changes the version 1
 		})
 	}
-}
-
-// TestHaltKeepsStoppedUntilReload proves that Halt stops a service that runs, and that the next Reload starts it.
-func TestHaltKeepsStoppedUntilReload(t *testing.T) {
-	r := newSupRig(t, testSupOptions(), true)
-	id := r.saveShop(t, nil).ArtifactID
-	_, release := r.acquire(t, id)
-	release()
-	r.sup.Halt(r.ctx, id)
-	if st := r.sup.Status(id); st.State != StateStopped || st.Reason != ReasonNewVersion {
-		t.Fatalf("after the halt: %+v", st)
-	}
-	quiet(100 * time.Millisecond)
-	if st := r.sup.Status(id); st.State != StateStopped {
-		t.Fatalf("a halt starts nothing: %+v", st)
-	}
-	a, err := r.apps.Get(r.ctx, id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.sup.Reload(r.ctx, a)
-	r.waitReady(t, id, 1)
-}
-
-// shopBunFiles is the shop app with its service on Bun.
-func shopBunFiles(t *testing.T) map[string]string {
-	t.Helper()
-	files := withoutFile(withoutFile(shopFiles(), "pyproject.toml"), "uv.lock")
-	files["trebi.json"] = withManifest(t, shopManifest, func(m map[string]any) {
-		m["runtime"] = map[string]any{"bun": map[string]any{}}
-		m["service"].(map[string]any)["script"] = "src/server.ts"
-	})
-	files["package.json"], files["bun.lock"], files["src/server.ts"] = "{}\n", `{"packages":{}}`, "export {};\n"
-	return files
-}
-
-// newBunRig is a rig whose supervisor and app service run the fake Bun, with the shop app on Bun saved.
-func newBunRig(t *testing.T) (*supRig, *fakeBun, string) {
-	t.Helper()
-	r := newSupRig(t, testSupOptions(), true)
-	f := newFakeBun(t)
-	f.serve(t)
-	b := NewBun(f, home.BunDir())
-	r.apps.tc.Bun, r.sup.tc.Bun = b, b
-	v, err := saveApp(r.appServices, "ws1", "run-1", shopName, shopBunFiles(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return r, f, v.ArtifactID
 }

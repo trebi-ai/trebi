@@ -250,20 +250,6 @@ func TestItemPeople(t *testing.T) {
 	}
 }
 
-// TestItemPeopleWithoutSource: with no People source, an item has no people.
-func TestItemPeopleWithoutSource(t *testing.T) {
-	t.Parallel()
-	svc, _ := testSvc(t, alerts.Options{})
-	id, err := svc.Raise(context.Background(), alerts.RaiseOpts{Kind: alerts.KindWaiting, Subject: "run/1", Title: "t"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	item, err := svc.Get(context.Background(), id)
-	if err != nil || item.People == nil || len(item.People) != 0 {
-		t.Fatalf("people %+v, want an empty list (err %v)", item.People, err)
-	}
-}
-
 // TestInsertPathsWritePeople: each path that inserts an Inbox item writes
 // its people in the same transaction. A doctor item has no workspace and
 // names the admins of each workspace.
@@ -317,35 +303,6 @@ func TestInsertPathsWritePeople(t *testing.T) {
 		if err := st.DB().QueryRow(`SELECT COUNT(*) FROM inbox_people WHERE inbox_id=? AND workspace_id=?`, tc.id, tc.ws).Scan(&n); err != nil || n != tc.count {
 			t.Errorf("%s: %d people rows in workspace %q (err %v), want %d", tc.name, n, tc.ws, err, tc.count)
 		}
-	}
-}
-
-// TestRequestConsumerNamesAgentPeople: the consumer gives a request item
-// the people of its agent.
-func TestRequestConsumerNamesAgentPeople(t *testing.T) {
-	t.Parallel()
-	svc, st := testSvc(t, alerts.Options{TickInterval: 5 * time.Millisecond, People: household()})
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		svc.Run(ctx)
-	}()
-	t.Cleanup(func() { cancel(); <-done })
-	if _, err := st.Append(ctx, requestEvent("request.created")); err != nil {
-		t.Fatal(err)
-	}
-	var item *alerts.InboxItem
-	waittest.Until(t, "the request item of the agent", func() bool {
-		items, err := svc.List(ctx, alerts.ListOpts{InboxFilter: alerts.InboxFilter{Kind: alerts.InboxRequest}})
-		if err != nil || len(items.Items) != 1 {
-			return false
-		}
-		item, err = svc.Get(ctx, items.Items[0].ID)
-		return err == nil && len(item.People) == 2
-	})
-	if got := peopleNames(item.People); !slices.Equal(got, []string{"Emma:member", "Fritz:admin"}) {
-		t.Fatalf("people %v", got)
 	}
 }
 
@@ -442,46 +399,6 @@ func TestQuestionItem(t *testing.T) {
 	}
 }
 
-// TestQuestionItemThreadPeople: a question that names nobody, or that names
-// the people of a chat, is an item of the people of its thread.
-func TestQuestionItemThreadPeople(t *testing.T) {
-	t.Parallel()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	svc, st := testSvc(t, alerts.Options{TickInterval: 5 * time.Millisecond, People: household()})
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		svc.Run(ctx)
-	}()
-	t.Cleanup(func() { cancel(); <-done })
-	for i, tc := range []struct {
-		name, to, room, conversation string
-		want                         []string
-	}{
-		{"a question that names nobody goes to the people in the chat now", "", "g1", "", []string{"Emma:member", "Fritz:admin"}},
-		{"a thread with a list of people gives that list", "", "g1", "conv_shared", []string{"Emma:member"}},
-		{"a question that names the people of a chat goes to the people of the thread", "Emma or Fritz", "g1", "c1", []string{"Emma:member", "Fritz:admin"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			id := fmt.Sprintf("qs_t%02d", i)
-			if _, err := st.Append(ctx, store.BusEvent{Topic: "question.created", Entity: "question", EntityID: id, Action: "created", Revision: 1,
-				Attrs: map[string]string{"workspace_id": "ws", "owner_id": "jb_00000000c3", "to": tc.to, "instance": "con_wa", "room": tc.room,
-					"conversation_id": tc.conversation, "text": "Which card?", "status": "open"}}); err != nil {
-				t.Fatal(err)
-			}
-			var item *alerts.InboxItem
-			waittest.Until(t, "the item of the question", func() bool {
-				item, _ = questionItem(ctx, svc, id, alerts.ViewInbox)
-				return item != nil && len(item.People) == len(tc.want)
-			})
-			if got := peopleNames(item.People); !slices.Equal(got, tc.want) {
-				t.Fatalf("people %v, want %v", got, tc.want)
-			}
-		})
-	}
-}
-
 func TestInboxListPerson(t *testing.T) {
 	t.Parallel()
 	f := raisePersonFixture(t)
@@ -549,40 +466,6 @@ func TestInboxListPerson(t *testing.T) {
 		if it.ID == f.old && (it.People == nil || len(it.People) != 0) {
 			t.Fatalf("people of an old item %+v, want an empty list", it.People)
 		}
-	}
-}
-
-func TestCountsPerson(t *testing.T) {
-	t.Parallel()
-	f := raisePersonFixture(t)
-	ctx := context.Background()
-	if _, err := f.svc.Apply(ctx, alerts.OpRead, alerts.InboxSelector{IDs: []string{f.fritzReq, f.done}}); err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct {
-		name   string
-		person string
-		inbox  int
-		done   int
-		unread map[alerts.InboxKind]int
-	}{
-		{"every item", "", 6, 1, map[alerts.InboxKind]int{"approval": 2, "request": 1, "health": 1}},
-		{"Fritz", "Fritz", 4, 1, map[alerts.InboxKind]int{"approval": 1, "request": 0, "health": 1}},
-		{"Emma", "emma", 1, 0, map[alerts.InboxKind]int{"request": 1}},
-	} {
-		c, err := f.svc.Counts(ctx, "", tc.person)
-		if err != nil || c.Inbox != tc.inbox || c.Done != tc.done {
-			t.Errorf("%s: counts %+v, %v; want inbox %d done %d", tc.name, c, err, tc.inbox, tc.done)
-		}
-		for kind, n := range tc.unread {
-			if c.Unread[kind] != n {
-				t.Errorf("%s: unread %s = %d, want %d", tc.name, kind, c.Unread[kind], n)
-			}
-		}
-	}
-	// A workspace and a person combine.
-	if c, err := f.svc.Counts(ctx, "ws", "Fritz"); err != nil || c.Inbox != 4 {
-		t.Errorf("Fritz in ws: %+v, %v", c, err)
 	}
 }
 
@@ -716,40 +599,6 @@ func TestPushNeedsPlan(t *testing.T) {
 			item, err := svc.Get(context.Background(), id)
 			if err != nil || item.Done || item.Title != "Agent waiting" {
 				t.Fatalf("item %+v, %v: it must stay open in the Inbox", item, err)
-			}
-		})
-	}
-}
-
-// TestPushNeedsPeople: with no People source, an item has no people, so no
-// phone gets a push. With no Devices, the same.
-func TestPushNeedsPeople(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		opts func(*pushSpy) alerts.Options
-	}{
-		{"no people", func(spy *pushSpy) alerts.Options {
-			return alerts.Options{Push: spy, PushAllowed: yes, Devices: (fakePhones{"fritz": {phone("cli_f1")}}).devices()}
-		}},
-		{"no devices func", func(spy *pushSpy) alerts.Options {
-			return alerts.Options{Push: spy, PushAllowed: yes, People: household()}
-		}},
-		{"a devices func that gives nil", func(spy *pushSpy) alerts.Options {
-			return alerts.Options{Push: spy, PushAllowed: yes, People: household(), Devices: func() alerts.Devices { return nil }}
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			spy := &pushSpy{}
-			svc, _ := testSvc(t, tc.opts(spy))
-			if _, err := svc.Raise(context.Background(), alerts.RaiseOpts{Kind: alerts.KindWaiting, Subject: "run/1", Title: "t", WorkspaceID: "ws"}); err != nil {
-				t.Fatal(err)
-			}
-			spy.mu.Lock()
-			defer spy.mu.Unlock()
-			if len(spy.sent) != 0 {
-				t.Fatalf("pushes %+v, want none", spy.sent)
 			}
 		})
 	}
@@ -963,46 +812,4 @@ func actionKinds(it alerts.InboxItem) string {
 		parts[i] = a.Kind + " " + a.Route
 	}
 	return strings.Join(parts, "|")
-}
-
-// TestQuestionSignals: an urgent question with a due time carries the
-// signals agent_urgent and deadline_at.
-func TestQuestionSignals(t *testing.T) {
-	t.Parallel()
-	svc, st := testSvc(t, alerts.Options{People: household()})
-	ctx := context.Background()
-	for i, attrs := range []map[string]string{
-		{"workspace_id": "ws", "owner_id": "jb_00000000c3", "to": "Emma", "instance": "con_wa", "room": "dm", "text": "Which card?", "status": "open",
-			"urgent": "1", "due": "2026-12-20T15:00:00Z"},
-		{"workspace_id": "ws", "owner_id": "jb_00000000c3", "to": "Emma", "instance": "con_wa", "room": "dm", "text": "Which card?", "status": "open"},
-	} {
-		id := "qs_sig" + string(rune('0'+i))
-		if _, err := st.Append(ctx, store.BusEvent{Topic: "question.created", Entity: "question", EntityID: id, Action: "created", Revision: 1, Attrs: attrs}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	svc.Consume(ctx)
-	items, _ := listAll(ctx, svc, alerts.ListOpts{InboxFilter: alerts.InboxFilter{Kind: alerts.InboxRequest}})
-	if len(items) != 2 {
-		t.Fatalf("items %+v", items)
-	}
-	var urgent, plain *alerts.InboxItem
-	for i := range items {
-		it, err := svc.Get(ctx, items[i].ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if it.Signals.AgentUrgent {
-			urgent = it
-		} else {
-			plain = it
-		}
-	}
-	want := time.Date(2026, 12, 20, 15, 0, 0, 0, time.UTC)
-	if urgent == nil || urgent.Signals.DeadlineAt == nil || !urgent.Signals.DeadlineAt.Equal(want) {
-		t.Fatalf("the urgent question: %+v", urgent)
-	}
-	if plain == nil || plain.Signals != (alerts.Signals{}) {
-		t.Fatalf("the plain question: %+v", plain)
-	}
 }

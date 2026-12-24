@@ -228,9 +228,52 @@ func (s *Server) artifactWorkspace(w http.ResponseWriter, r *http.Request, ref s
 	return ws.ID, true
 }
 
-// artifactFor resolves the {id} path value: an id, or a name in the
-// workspace of the caller or of ?workspace=.
-func (s *Server) artifactFor(w http.ResponseWriter, r *http.Request) (artifacts.Artifact, bool) {
+// runReach limits the run of an agent, and of a job that an agent owns, to the
+// artifacts of the agent and of its jobs. It gives the id of the agent. The
+// reach is nil for each other caller.
+func (s *Server) runReach(ctx context.Context, a *tools.Actor) (string, *artifacts.Reach, error) {
+	if a == nil || a.JobID == "" || a.Kind != runs.KindAgent && a.Kind != runs.KindJob {
+		return "", nil, nil
+	}
+	agent, owners, err := s.jr.FamilyOf(ctx, a.JobID)
+	if err != nil {
+		return "", nil, fmt.Errorf("reach of run %s: %w", a.RunID, err)
+	}
+	if a.Kind == runs.KindJob && agent == a.JobID {
+		return "", nil, nil // the job has no owner agent
+	}
+	return agent, &artifacts.Reach{Owners: owners}, nil
+}
+
+// checkReach is artifacts.ErrNotFound when art is outside the reach of the run.
+func (s *Server) checkReach(ctx context.Context, actor *tools.Actor, art artifacts.Artifact) error {
+	_, reach, err := s.runReach(ctx, actor)
+	if err == nil && reach != nil && !reach.Allows(art) {
+		return artifacts.ErrNotFound
+	}
+	return err
+}
+
+// resolveName resolves ref as the caller names it. It does not check the reach.
+// An ambiguous name is not found for a run with a reach: the error must not
+// tell about the artifacts of other owners.
+func (s *Server) resolveName(ctx context.Context, actor *tools.Actor, ws, ref string) (artifacts.Artifact, int, error) {
+	owner, err := s.artifacts.OriginFor(ctx, actor, "", "")
+	if err != nil {
+		return artifacts.Artifact{}, 0, err
+	}
+	a, n, err := s.artifacts.Resolve(ctx, ws, owner, ref)
+	if errors.Is(err, artifacts.ErrAmbiguous) {
+		if _, reach, rerr := s.runReach(ctx, actor); rerr != nil || reach != nil {
+			err = cmp.Or(rerr, artifacts.ErrNotFound)
+		}
+	}
+	return a, n, err
+}
+
+// artifactRef resolves the {id} path value: an id, or a name in the workspace
+// of the caller or of ?workspace=. The caller of artifactRef checks the reach.
+func (s *Server) artifactRef(w http.ResponseWriter, r *http.Request) (artifacts.Artifact, bool) {
 	ref := r.PathValue("id")
 	var a artifacts.Artifact
 	var err error
@@ -245,10 +288,7 @@ func (s *Server) artifactFor(w http.ResponseWriter, r *http.Request) (artifacts.
 			writeErr(w, http.StatusBadRequest, "validation", "workspace is required to find an artifact by name")
 			return a, false
 		}
-		var owner artifacts.Origin
-		if owner, err = s.artifacts.OriginFor(r.Context(), artifactActor(r), "", ""); err == nil {
-			a, _, err = s.artifacts.Resolve(r.Context(), ws, owner, ref)
-		}
+		a, _, err = s.resolveName(r.Context(), artifactActor(r), ws, ref)
 	}
 	if err != nil {
 		writeArtifactErr(w, err)
@@ -259,6 +299,37 @@ func (s *Server) artifactFor(w http.ResponseWriter, r *http.Request) (artifacts.
 		return a, false
 	}
 	return a, true
+}
+
+// artifactFor is artifactRef for an artifact in the reach of the caller.
+func (s *Server) artifactFor(w http.ResponseWriter, r *http.Request) (artifacts.Artifact, bool) {
+	a, ok := s.artifactRef(w, r)
+	if !ok {
+		return a, false
+	}
+	if err := s.checkReach(r.Context(), artifactActor(r), a); err != nil {
+		writeArtifactErr(w, err)
+		return a, false
+	}
+	return a, true
+}
+
+// listReach is the reach that filters a list: that of the person on a phone, or
+// that of the run. It is nil for no limit.
+func (s *Server) listReach(w http.ResponseWriter, r *http.Request) (*artifacts.Reach, bool) {
+	seen, ok := s.viewFor(w, r)
+	if !ok {
+		return nil, false
+	}
+	if reach := seen.artifacts(); reach != nil {
+		return reach, true
+	}
+	_, reach, err := s.runReach(r.Context(), artifactActor(r))
+	if err != nil {
+		writeArtifactErr(w, err)
+		return nil, false
+	}
+	return reach, true
 }
 
 // versionFor reads {n}: a number, or "latest".
@@ -315,11 +386,9 @@ func (s *Server) handleArtifactList(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	seen, ok := s.viewFor(w, r)
-	if !ok {
+	if f.Reach, ok = s.listReach(w, r); !ok {
 		return
 	}
-	f.Reach = seen.artifacts()
 	list, next, err := s.artifacts.List(r.Context(), f)
 	if err != nil {
 		writeArtifactErr(w, err)
@@ -435,6 +504,9 @@ func (s *Server) artifactPutOpts(r *http.Request, ws string, actor *tools.Actor,
 		a, err := s.artifacts.Get(r.Context(), o.ArtifactID)
 		if err == nil && a.Workspace != ws {
 			err = artifacts.ErrNotFound
+		}
+		if err == nil {
+			err = s.checkReach(r.Context(), actor, a)
 		}
 		if err != nil {
 			return o, err
@@ -624,12 +696,10 @@ func (s *Server) reportFor(w http.ResponseWriter, r *http.Request, actor *tools.
 	if !ok {
 		return artifacts.Artifact{}, false
 	}
-	owner, err := s.artifacts.OriginFor(r.Context(), actor, "", "")
-	if err != nil {
-		writeArtifactErr(w, err)
-		return artifacts.Artifact{}, false
+	a, _, err := s.resolveName(r.Context(), actor, ws, ref)
+	if err == nil {
+		err = s.checkReach(r.Context(), actor, a)
 	}
-	a, _, err := s.artifacts.Resolve(r.Context(), ws, owner, ref)
 	if errors.Is(err, artifacts.ErrNotFound) {
 		msg := "report " + ref + " does not exist; ask the user to make it"
 		if row, jerr := s.ws.JobByID(r.Context(), actor.JobID); jerr == nil && row.OwnerName != "" {
@@ -1243,11 +1313,11 @@ func (s *Server) handleRunArtifacts(w http.ResponseWriter, r *http.Request) {
 		writeArtifactErr(w, err)
 		return
 	}
-	seen, ok := s.viewFor(w, r)
+	reach, ok := s.listReach(w, r)
 	if !ok {
 		return
 	}
-	if reach := seen.artifacts(); reach != nil {
+	if reach != nil {
 		list = slices.DeleteFunc(list, func(ref artifacts.VersionRef) bool {
 			a, err := s.artifacts.Get(r.Context(), ref.ArtifactID)
 			return err != nil || !reach.Allows(a)

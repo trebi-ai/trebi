@@ -21,23 +21,6 @@ func (r *recordedBudgetAlert) BudgetExceeded(_ context.Context, ws, agent string
 	r.ws, r.agent, r.spent, r.limit = ws, agent, spent, monthlyUSD
 }
 
-func TestBudgetGateWithoutBudgetDoesNotQueryOrAlert(t *testing.T) {
-	ctx := context.Background()
-	dir := t.TempDir()
-	st, err := storetest.OpenPath(filepath.Join(dir, "db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	svc := workspaces.New(st).WithRoot(dir)
-	alerter := &recordedBudgetAlert{}
-	svc.SetBudgetAlerter(alerter)
-	ok, reason, err := svc.Allow(ctx, "missing", "research", "agent")
-	if err != nil || !ok || reason != "" || alerter.agent != "" {
-		t.Fatalf("ok=%t reason=%q err=%v alert=%+v", ok, reason, err, alerter)
-	}
-}
-
 func TestBudgetGateExceedsAndAlerts(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()

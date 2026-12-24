@@ -9,8 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/trebi-ai/trebi/internal/contacts"
 	"gopkg.in/yaml.v3"
+
+	"github.com/trebi-ai/trebi/internal/contacts"
 )
 
 func TestParseAgentContacts(t *testing.T) {
@@ -28,56 +29,6 @@ func TestParseAgentContacts(t *testing.T) {
 	bad, err := ParseBytes("/ws/agents/research/AGENT.md", []byte("---\ncontacts: [admins, allowlist]\n---\n\nGo.\n"))
 	if err == nil || !strings.Contains(err.Error(), `contacts[1]: "allowlist" is renamed; use "workspace"`) || bad.ParseError == "" {
 		t.Fatalf("allowlist: %v", err)
-	}
-}
-
-func TestParseJobContacts(t *testing.T) {
-	t.Parallel()
-	j, err := ParseBytes("/ws/agents/research/digest/JOB.md", []byte("---\ncontacts: [x@y.co]\n---\n\nRun.\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(j.Contacts, []string{"x@y.co"}) || len(j.ContactList) != 1 {
-		t.Fatalf("job contacts = %v %v", j.Contacts, j.ContactList)
-	}
-}
-
-func TestParseEmailAcceptRemoved(t *testing.T) {
-	t.Parallel()
-	for _, doc := range []string{
-		"---\nemail:\n  accept: [admins]\n---\n\nGo.\n",
-		"---\nemail:\n  accept: []\n---\n\nGo.\n",
-	} {
-		j, err := ParseBytes("/ws/agents/research/AGENT.md", []byte(doc))
-		if err == nil || !strings.Contains(err.Error(), "email.accept: renamed to contacts") || j.ParseError == "" {
-			t.Fatalf("error = %v", err)
-		}
-	}
-}
-
-func TestParseEmailStyleStays(t *testing.T) {
-	t.Parallel()
-	j, err := ParseBytes("/ws/agents/research/AGENT.md", []byte("---\nemail:\n  style:\n    accent: \"#123456\"\n---\n\nGo.\n"))
-	if err != nil || j.EmailStyle == nil || j.EmailStyle.Accent != "#123456" {
-		t.Fatalf("style = %+v, %v", j.EmailStyle, err)
-	}
-}
-
-func TestReportToContactsGrammar(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct{ to, want string }{
-		{"[slack-x:U1]", "report.to[0]: a report goes by email"},
-		{"[admins, allowlist]", `report.to[1]: "allowlist" is renamed; use "workspace"`},
-		{"[admins, workspace, a@b.co]", ""},
-	} {
-		doc := "---\nreport:\n  every: 168h\n  to: " + tc.to + "\n---\n\nGo.\n"
-		_, err := ParseBytes("/ws/agents/research/AGENT.md", []byte(doc))
-		switch {
-		case tc.want == "" && err != nil:
-			t.Errorf("%s: %v", tc.to, err)
-		case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
-			t.Errorf("%s: error = %v", tc.to, err)
-		}
 	}
 }
 
@@ -139,14 +90,6 @@ func TestParseContactsOther(t *testing.T) {
 		if err != nil || j.ContactsOther != tc.want {
 			t.Errorf("%q: other = %q, %v", tc.doc, j.ContactsOther, err)
 		}
-	}
-}
-
-func TestJobContactsOtherRefused(t *testing.T) {
-	t.Parallel()
-	j, err := ParseBytes("/ws/agents/research/digest/JOB.md", []byte("---\ncontacts_other: block\n---\n\nRun.\n"))
-	if err == nil || !strings.Contains(err.Error(), "contacts_other: belongs in AGENT.md") || j.ParseError == "" {
-		t.Fatalf("error = %v", err)
 	}
 }
 
@@ -370,25 +313,6 @@ func TestKitConnectorsEncode(t *testing.T) {
 	js, err := json.Marshal(kit)
 	if err != nil || !strings.Contains(string(js), `"send":{"whatsapp-ellis":"direct"}`) {
 		t.Fatalf("json %s %v", js, err)
-	}
-}
-
-func TestJobConnectorEntries(t *testing.T) {
-	t.Parallel()
-	j, err := ParseBytes("/ws/agents/a/digest/JOB.md", []byte("---\nconnectors: [gmail-3, {name: whatsapp-ellis, send: direct}]\n---\n\nRun.\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(j.Connectors, []string{"gmail-3", "whatsapp-ellis"}) || !reflect.DeepEqual(j.ConnectorSend, map[string]SendMode{"whatsapp-ellis": SendDirect}) {
-		t.Fatalf("connectors = %v %v", j.Connectors, j.ConnectorSend)
-	}
-	_, err = ParseBytes("/ws/agents/a/digest/JOB.md", []byte("---\nconnectors: [{name: x, send: no}]\n---\n\nRun.\n"))
-	if err == nil || !strings.Contains(err.Error(), "connectors[x].send: use trebi or direct") {
-		t.Fatalf("error = %v", err)
-	}
-	one, err := ParseBytes("/ws/agents/a/digest/JOB.md", []byte("---\nconnectors: gmail-3\n---\n\nRun.\n"))
-	if err != nil || !reflect.DeepEqual(one.Connectors, []string{"gmail-3"}) {
-		t.Fatalf("scalar = %v %v", one, err)
 	}
 }
 

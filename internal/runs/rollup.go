@@ -151,6 +151,11 @@ func (s *Service) OwnerSpend(ctx context.Context, workspaceID string, agentIDs [
 	return out, nil
 }
 
+// notTestSQL is true for a run that is not a test of a step. The run counts,
+// the last status and the reports of a job leave the tests out; their turns
+// stay, so their cost stays. r names the runs table or its alias.
+func notTestSQL(r string) string { return `COALESCE(` + r + `.role,'') <> '` + RoleTest + `'` }
+
 // RecentRun is one bar of a sparkline: a run with its effective status, its
 // state, its active time, and its priced tokens.
 type RecentRun struct {
@@ -176,7 +181,7 @@ const maxOwnerFilter = 500
 // from returns the FROM and WHERE of the runs in the set. Each job reads its
 // newest runs from idx_runs_job_started, so the cost follows the job count.
 func (c recentSet) from(j, r string) (string, []any) {
-	q := ` FROM job_index ` + j + ` CROSS JOIN runs ` + r + ` ON ` + r + `.job_id = ` + j + `.id WHERE 1=1`
+	q := ` FROM job_index ` + j + ` CROSS JOIN runs ` + r + ` ON ` + r + `.job_id = ` + j + `.id WHERE ` + notTestSQL(r)
 	var args []any
 	if c.workspace != "" {
 		q += ` AND ` + j + `.workspace_id = ?`
@@ -328,18 +333,20 @@ func (s *Service) JobActivity(ctx context.Context, workspaceID string, recent in
 	return out, nil
 }
 
-// JobRunCount counts all runs of one job.
+// JobRunCount counts all runs of one job. A test of a step is no run of
+// the job.
 func (s *Service) JobRunCount(ctx context.Context, jobID string) (int, error) {
 	var n int
-	err := s.st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM runs WHERE job_id = ?`, jobID).Scan(&n)
+	err := s.st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM runs WHERE job_id = ? AND `+notTestSQL("runs"), jobID).Scan(&n)
 	return n, err
 }
 
-// runCounts counts all runs of each job. An empty workspace reads all of them.
+// runCounts counts all runs of each job, with no test of a step. An empty
+// workspace reads all of them.
 func (s *Service) runCounts(ctx context.Context, workspaceID string) (map[string]int, error) {
-	q, args := `SELECT job_id, COUNT(*) FROM runs GROUP BY job_id`, []any(nil)
+	q, args := `SELECT job_id, COUNT(*) FROM runs WHERE `+notTestSQL("runs")+` GROUP BY job_id`, []any(nil)
 	if workspaceID != "" {
-		q, args = `SELECT job_id, COUNT(*) FROM runs WHERE workspace_id = ? GROUP BY job_id`, []any{workspaceID}
+		q, args = `SELECT job_id, COUNT(*) FROM runs WHERE workspace_id = ? AND `+notTestSQL("runs")+` GROUP BY job_id`, []any{workspaceID}
 	}
 	rows, err := s.st.DB().QueryContext(ctx, q, args...)
 	if err != nil {
@@ -410,9 +417,10 @@ func (s *Service) ownerCounts(ctx context.Context, workspaceID string, want map[
 	if workspaceID != "" {
 		ws, args = ` AND r.workspace_id = ?`, []any{workspaceID}
 	}
+	notTest := ` AND ` + notTestSQL("r")
 	rows, err := s.st.DB().QueryContext(ctx, `SELECT `+ownerSQL+`, COUNT(*),
 		SUM(CASE WHEN `+effectiveSQL+` = '`+string(StatusComplete)+`' THEN 1 ELSE 0 END)
-		FROM runs r LEFT JOIN job_index ji ON ji.id = r.job_id WHERE r.started_at >= ?`+ws+` GROUP BY 1`,
+		FROM runs r LEFT JOIN job_index ji ON ji.id = r.job_id WHERE r.started_at >= ?`+ws+notTest+` GROUP BY 1`,
 		append([]any{since.UTC().Format(time.RFC3339)}, args...)...)
 	if err != nil {
 		return err
@@ -434,7 +442,7 @@ func (s *Service) ownerCounts(ctx context.Context, workspaceID string, want map[
 		return err
 	}
 	live, err := s.st.DB().QueryContext(ctx, `SELECT DISTINCT `+ownerSQL+` FROM runs r LEFT JOIN job_index ji ON ji.id = r.job_id
-		WHERE r.status = '`+string(StatusRunning)+`'`+ws, args...)
+		WHERE r.status = '`+string(StatusRunning)+`'`+ws+notTest, args...)
 	if err != nil {
 		return err
 	}

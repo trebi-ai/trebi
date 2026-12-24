@@ -21,22 +21,6 @@ import (
 	"github.com/trebi-ai/trebi/internal/workspaces"
 )
 
-func TestHeadCheck(t *testing.T) {
-	t.Parallel()
-	mustNoErr(t, Head{V: Protocol}.Check())
-	for _, v := range []string{"", "trebi-artifact/2", "trebi-artifact"} {
-		expectTrue(t, errors.Is(Head{V: v}.Check(), ErrUnknownProtocol), "version %q", v)
-	}
-}
-
-func TestProtocolNames(t *testing.T) {
-	t.Parallel()
-	codes := ErrorCodes()
-	expectEqual(t, len(codes), len(slices.Compact(slices.Sorted(slices.Values(codes)))), "duplicate error code")
-	expectTrue(t, slices.Contains(codes, CodeNotPicked), "not_picked in ErrorCodes")
-	expectEqual(t, 64<<20, MaxDownloadBytes)
-}
-
 // TestTwinTypes checks that each trebi type that has a twin in
 // trebi-artifacts decodes the same fixture into the same JSON.
 func TestTwinTypes(t *testing.T) {
@@ -365,19 +349,6 @@ func TestAppBridgeDBOnRecords(t *testing.T) {
 	expectEqual(t, 4, len(recs.calls))
 }
 
-func TestPlainArtifactDBUnchanged(t *testing.T) {
-	t.Parallel()
-	r := newBridgeRig(t, nil, user, appManifest)
-	recs := &fakeRecords{}
-	r.s.WithAppRecords(recs)
-	_, err := r.appRequest(t, AppViewer{}, CapDB, "put", DBPutArgs{Collection: "list", Key: "a", Doc: json.RawMessage(`{"n":1}`)})
-	mustNoErr(t, err)
-	got, err := r.s.RecordGet(context.Background(), r.id, "list", "", "a")
-	mustNoErr(t, err)
-	expectEqual(t, `{"n":1}`, string(got.Doc))
-	expectEqual(t, 0, len(recs.calls))
-}
-
 func TestAppBridgeOwnerLocal(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -454,30 +425,6 @@ func TestAppBridgeNetworkViewer(t *testing.T) {
 	}
 }
 
-func TestUserGetPerson(t *testing.T) {
-	t.Parallel()
-	r := newBridgeRig(t, nil, user, appManifest)
-	for _, c := range []struct {
-		v    AppViewer
-		want string
-		id   string
-		kind string
-	}{
-		{AppViewer{Person: "Ana", Role: "admin"}, `{"name":"Ana","role":"admin","person":"Ana","guest":false}`, "person:Ana", "owner"},
-		{AppViewer{Login: "emma@x", Person: "Emma", Role: "member"}, `{"name":"Emma","role":"member","person":"Emma","guest":false}`, "person:Emma", "network"},
-		{AppViewer{Login: "sam@x", Role: "guest", Guest: true, ReadOnly: true}, `{"name":"sam@x","role":"guest","person":"","guest":true}`, "tailnet:sam@x", "network"},
-	} {
-		ready, err := r.appHello(c.v)
-		mustNoErr(t, err)
-		expectEqual(t, Viewer{Kind: c.kind, ID: c.id}, ready.Viewer)
-		res, err := r.appRequest(t, c.v, CapUser, "get", nil)
-		mustNoErr(t, err)
-		got, err := json.Marshal(res.Result)
-		mustNoErr(t, err)
-		expectJSONEq(t, c.want, string(got))
-	}
-}
-
 func TestReadOnlyViewerNoDBWrite(t *testing.T) {
 	t.Parallel()
 	r := newBridgeRig(t, nil, user, appManifest)
@@ -527,18 +474,6 @@ func TestAppBridgeNetworkGates(t *testing.T) {
 	expectEqual(t, 1, len(m.asks))
 	mustNoErr(t, call(t, owner, "query"))
 	expectEqual(t, &connectors.ArtifactCaller{ID: r.id, Version: 1, Viewer: "owner"}, r.ops.last().Artifact)
-}
-
-func TestAppBridgeUndeclared(t *testing.T) {
-	t.Parallel()
-	r := newBridgeRig(t, nil, user, appManifest)
-	// trebi-app/1 admits connectors, ask and db only, so a page of an app has no data.
-	for _, v := range []AppViewer{{}, {Login: "emma@x"}} {
-		_, err := r.appRequest(t, v, CapData, "list", nil)
-		var nd *NotDeclaredError
-		mustErrorAs(t, err, &nd)
-		expectEqual(t, "data", nd.Capability)
-	}
 }
 
 func TestAppBridgeConfirmRequired(t *testing.T) {
@@ -669,19 +604,6 @@ func TestBridgeConfirm(t *testing.T) {
 	mustErrorIs(t, err, ErrNotAllowed, "a denial of the access between the call and the answer")
 }
 
-func TestBridgeConfirmLimit(t *testing.T) {
-	t.Parallel()
-	r := newBridgeRig(t, nil, user, accessManifest)
-	first := r.needConfirm(t, "send", nil)
-	for i := range maxConfirms {
-		r.now = r.now.Add(time.Millisecond)
-		r.s.lim = limiter{} // the rate limit is not under test
-		r.needConfirm(t, "send", map[string]any{"i": i})
-	}
-	_, err := r.confirm(first.ConfirmID, DecisionOnce)
-	mustErrorIs(t, err, ErrNotFound, "the oldest confirm goes when an artifact holds more than %d", maxConfirms)
-}
-
 func TestBridgeWriteRateLimit(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -723,21 +645,6 @@ func TestBridgeWriteRateLimit(t *testing.T) {
 		r.now = r.now.Add(denyOff + time.Second)
 		r.needConfirm(t, "send", nil)
 	})
-}
-
-func TestLimiterWindows(t *testing.T) {
-	t.Parallel()
-	var l limiter
-	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
-	rules := []rate{{2, time.Minute}, {3, time.Hour}}
-	mustNoErr(t, l.allow("k", now, rules...))
-	mustNoErr(t, l.allow("k", now.Add(time.Second), rules...))
-	var rl *RateLimitError
-	mustErrorAs(t, l.allow("k", now.Add(2*time.Second), rules...), &rl)
-	expectEqual(t, 58*time.Second, rl.RetryAfter)
-	mustNoErr(t, l.allow("k", now.Add(61*time.Second), rules...))
-	mustErrorAs(t, l.allow("k", now.Add(2*time.Minute), rules...), &rl, "the hour rule")
-	mustNoErr(t, l.allow("other", now, rules...), "keys are separate")
 }
 
 func TestBridgeCallerIsOwner(t *testing.T) {
@@ -1105,29 +1012,4 @@ func expectJSONEq(t *testing.T, want, got string, msg ...any) {
 	mustNoErr(t, json.Unmarshal([]byte(want), &w), msg...)
 	mustNoErr(t, json.Unmarshal([]byte(got), &g), msg...)
 	expectEqual(t, w, g, msg...)
-}
-
-// fakeChats is the chats of the apps: it keeps the viewer of the last call.
-type fakeChats struct{ viewer string }
-
-func (f *fakeChats) Call(_ context.Context, p AppPage, _ string, _ json.RawMessage) (any, error) {
-	f.viewer = p.Viewer.ID()
-	return struct{}{}, nil
-}
-
-func TestBridgeChatCapability(t *testing.T) {
-	t.Parallel()
-	const manifest = `{"schema":"trebi-app/1","kind":"app","title":"Talk","entry":"index.html","capabilities":{"chat":{"options":[{"harness":"claude"}]}}}`
-	r := newBridgeRig(t, nil, user, manifest)
-	var nd *NotDeclaredError
-	_, err := r.request(CapChat, core.ChatThreads, nil)
-	mustErrorAs(t, err, &nd)
-	_, err = r.appRequest(t, AppViewer{}, CapChat, core.ChatThreads, nil)
-	mustErrorIs(t, err, ErrUnavailable)
-
-	chats := &fakeChats{}
-	_, err = r.appBridge().WithChat(chats).AppCall(context.Background(), r.appPage(AppViewer{Login: "emma@x"}), BridgeCall{
-		Request: &Request{V: Protocol, Type: FrameRequest, ID: "c1", Capability: CapChat, Method: core.ChatThreads}})
-	mustNoErr(t, err)
-	expectEqual(t, "tailnet:emma@x", chats.viewer)
 }

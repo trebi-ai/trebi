@@ -212,6 +212,11 @@ type LaunchOpts struct {
 	Routed bool
 	// Hot is the input of the related-now match; nil makes none.
 	Hot *HotInput
+	// Steps says where a step run starts and ends (T1e, T3c); nil runs the
+	// whole plan.
+	Steps *StepPlan
+	// SkipChecks passes the check steps of a launch (T1d).
+	SkipChecks bool
 
 	// cfg is the config of this launch. CreateAndLaunch loads it once.
 	cfg *config.Config
@@ -403,8 +408,8 @@ func (s *Service) CreateAndLaunch(ctx context.Context, opts LaunchOpts) (*Run, s
 		return nil, "", err
 	}
 	// Actions resolve before the overlap policy: a launch that then fails
-	// must not replace a live run.
-	if !opts.wantsFake() {
+	// must not replace a live run. A step run uses no connector.
+	if !opts.wantsFake() && opts.Runtime != RuntimeSteps {
 		if err := s.resolveActions(ctx, &opts); err != nil {
 			var le *ConnectorLoginError
 			if errors.As(err, &le) {
@@ -444,6 +449,19 @@ func (s *Service) CreateAndLaunch(ctx context.Context, opts LaunchOpts) (*Run, s
 	if opts.MaxDurationMS == 0 && (opts.Kind == KindJob || opts.Kind == KindAgent || opts.Kind == "") {
 		opts.MaxDurationMS = defaultMaxDurationMS(opts.cfg)
 	}
+	if opts.Runtime == RuntimeSteps {
+		return s.launchSteps(ctx, opts)
+	}
+	// The outputs contract comes from the current job file. A launch that a
+	// queue row built reads a file that was valid then, so an error reads as
+	// no contract.
+	if opts.Outputs == nil && (opts.Kind == KindJob || opts.Kind == "") && opts.JobID != "" && s.outRes != nil {
+		o, err := s.outRes.JobOutputs(ctx, opts.JobID)
+		if err != nil {
+			s.log.Warn("job outputs", "job_id", opts.JobID, "error", err)
+		}
+		opts.Outputs = o
+	}
 	var fallback map[string]string
 	if opts.Conversation && opts.ResumeSessionID == "" && (opts.ContinueMS > 0 || opts.Continuation != nil) {
 		fallback = s.continueConversation(ctx, &opts)
@@ -467,7 +485,7 @@ func (s *Service) CreateAndLaunch(ctx context.Context, opts LaunchOpts) (*Run, s
 	s.applyWakePrompt(ctx, &opts)
 	var hints []string
 	if opts.ResumeSessionID == "" {
-		hints = append(hints, connectorHint(opts.Actions), scopedSkillHint(opts.Skills), viewSkillHint(opts.Tools, opts.Skills, opts.Actions))
+		hints = append(hints, connectorHint(opts.Actions), scopedSkillHint(opts.Skills), viewSkillHint(opts.Tools, opts.Skills, opts.Actions), outputsHint(opts.Outputs))
 	}
 	for _, hint := range append(hints, s.promptHints(ctx, opts)...) {
 		if hint == "" {
@@ -1243,8 +1261,10 @@ func (s *Service) launchFake(ctx context.Context, opts LaunchOpts) (*Run, error)
 	s.appendRunLog(run.ID, output)
 	end, status := EndLaunch, StatusFailed
 	switch {
-	case done:
-		end, status = EndSentinel, StatusComplete
+	case done == EndOutput:
+		end = EndOutput
+	case done != "":
+		end, status = done, StatusComplete
 	case ctx.Err() != nil:
 		end, status = EndMaxDuration, StatusTimedOut
 	}
@@ -1256,16 +1276,19 @@ func (s *Service) launchFake(ctx context.Context, opts LaunchOpts) (*Run, error)
 }
 
 // driveFake streams fake-harness stdout and gates memory at each completion
-// sentinel. It returns the captured stdout and whether the run completed.
-// A fix message goes to the fake's stdin; a fake that exits without answering
-// it counts as budget spent (recordMemoryInvalid, complete).
-func (s *Service) driveFake(ctx context.Context, run *Run, opts LaunchOpts, stdout io.Reader, stdin io.Writer) (string, bool) {
+// sentinel, then the outputs. It returns the captured stdout and how the run
+// ended: EndSentinel when it completed, EndOutput when its outputs are not
+// valid, and "" when no sentinel came.
+// A fix message goes to the fake's stdin. A fake that exits without answering
+// a memory fix counts as budget spent (recordMemoryInvalid, complete); one
+// that exits without answering an outputs fix fails on its outputs.
+func (s *Service) driveFake(ctx context.Context, run *Run, opts LaunchOpts, stdout io.Reader, stdin io.Writer) (string, EndReason) {
 	sentinel := CompletionSentinel(run.sentinelKey())
 	sc := bufio.NewScanner(stdout)
 	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	var b strings.Builder
 	attempts := 0
-	awaitFix := false
+	awaitMemory, awaitOutputs := false, false
 	var lastIssues memoryIssues
 	for sc.Scan() {
 		line := sc.Text()
@@ -1275,28 +1298,86 @@ func (s *Service) driveFake(ctx context.Context, run *Run, opts LaunchOpts, stdo
 			continue
 		}
 		issues := s.gateMemory(ctx, run, opts.Memory)
-		if len(issues) == 0 {
+		switch {
+		case len(issues) == 0:
 			s.recordMemoryValid(ctx, run)
-			return b.String(), true
-		}
-		if attempts >= maxMemoryFixes {
+		case attempts >= maxMemoryFixes:
 			s.recordMemoryInvalid(ctx, run, issues, "fake")
-			return b.String(), true
+		default:
+			attempts++
+			lastIssues = issues
+			s.requestMemoryFix(ctx, run.ID, "fake", attempts, issues)
+			if _, werr := io.WriteString(stdin, fixMessage(issues, run.sentinelKey())+"\n"); werr != nil {
+				s.recordMemoryInvalid(ctx, run, issues, "fake")
+				return b.String(), EndSentinel
+			}
+			awaitMemory = true
+			continue
 		}
-		attempts++
-		lastIssues = issues
-		s.requestMemoryFix(ctx, run.ID, "fake", attempts, issues)
-		if _, werr := io.WriteString(stdin, fixMessage(issues, run.sentinelKey())+"\n"); werr != nil {
-			s.recordMemoryInvalid(ctx, run, issues, "fake")
-			return b.String(), true
+		if end := s.gateFakeOutputs(ctx, run, stdin); end != "" {
+			return b.String(), end
 		}
-		awaitFix = true
+		awaitMemory, awaitOutputs = false, true
 	}
-	if awaitFix {
-		s.recordMemoryInvalid(ctx, run, lastIssues, "fake")
-		return b.String(), true
+	if awaitMemory || awaitOutputs {
+		if awaitMemory {
+			s.recordMemoryInvalid(ctx, run, lastIssues, "fake")
+		}
+		// The fake left before it answered the fix: no turn is left, so the outputs are checked once more.
+		if ctx.Err() == nil {
+			if end := s.gateFakeOutputs(ctx, run, nil); end != "" {
+				return b.String(), end
+			}
+		}
+		return b.String(), EndSentinel
 	}
-	return b.String(), false
+	return b.String(), ""
+}
+
+// gateFakeOutputs reads the answer file of the fake harness and runs the
+// outputs gate at its completion sentinel. It gives EndSentinel when the
+// outputs are valid, EndOutput when the run fails on them, and "" when a fix
+// went to stdin. A nil stdin gives no fix turn.
+func (s *Service) gateFakeOutputs(ctx context.Context, run *Run, stdin io.Writer) EndReason {
+	s.takeFakeAnswer(ctx, run)
+	cur, problems, fix := s.outputsCheck(ctx, run)
+	if len(problems) == 0 {
+		return EndSentinel
+	}
+	text := outputsFixMessage(cur.OutputSpec, problems, run.sentinelKey())
+	if fix && stdin != nil && s.requestOutputsFix(ctx, cur, "fake", problems, text) == nil {
+		if _, err := io.WriteString(stdin, text+"\n"); err == nil {
+			return ""
+		}
+	}
+	s.recordOutputsInvalid(ctx, cur, "fake", problems)
+	return EndOutput
+}
+
+// fakeAnswerFile is where the script of a fake harness writes the outputs of
+// its run, as a JSON object at $TREBI_FAKE_ANSWER, before it prints the
+// completion line. The runner removes the file at the end of the run.
+const fakeAnswerFile = "fake-answer.json"
+
+// takeFakeAnswer gives the run the answer file of the fake harness when the
+// script wrote one, and removes the file.
+func (s *Service) takeFakeAnswer(ctx context.Context, run *Run) {
+	path := runFiles(run.ID).Path(fakeAnswerFile)
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	if err := os.Remove(path); err != nil {
+		s.log.Warn("remove the fake answer", "run", run.ID, "error", err)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(b, &fields); err != nil {
+		s.log.Warn("fake answer", "run", run.ID, "error", err)
+		return
+	}
+	if _, err := s.Answer(ctx, run.ID, fields); err != nil {
+		s.log.Warn("fake answer", "run", run.ID, "error", err)
+	}
 }
 
 // launchPane drives a harness inside a pane (explicit runtime: tui).
@@ -1318,7 +1399,7 @@ func (s *Service) launchPane(ctx context.Context, opts LaunchOpts) (*Run, error)
 	if err != nil {
 		return nil, err
 	}
-	if err := injectMCPPlan(tool, &plan, &opts); err != nil {
+	if err := injectMCPPlan(tool, &plan, &opts, s.runTrebiMCP(ctx, tool.Name(), "tui", opts.ActorToken)...); err != nil {
 		return nil, err
 	}
 	command = plan.Command
@@ -1629,10 +1710,10 @@ const memoryFixAsk = "Fix MEMORY.md. Trebi checks the file again when you finish
 // noteFixAsk starts the prompt that asks a job run for its missing note.
 const noteFixAsk = "This run sent a message, changed a record, or saved an artifact. Write a note for it: `trebi note \"<what happened>\" --kind done`. Then "
 
-// IsMemoryFix tells if a session prompt is a memory or note fix that the
-// daemon wrote.
-func IsMemoryFix(text string) bool {
-	return strings.Contains(text, "\n"+memoryFixAsk) || strings.HasPrefix(text, noteFixAsk)
+// IsGateFix tells if a session prompt is a memory, note, or outputs fix that
+// the daemon wrote.
+func IsGateFix(text string) bool {
+	return strings.Contains(text, "\n"+memoryFixAsk) || strings.HasPrefix(text, noteFixAsk) || strings.HasPrefix(text, outputsFixAsk)
 }
 
 // completionMark matches the sentinel with its key, the markdown marks around
@@ -1788,7 +1869,10 @@ func fakeEnv(run *Run, opts LaunchOpts, dir string) []string {
 		"TREBI_SESSION_ID="+opts.SessionID,
 		"TREBI_FAKE_PROMPT="+opts.Prompt,
 		"TREBI_RESUME_SESSION_ID="+opts.ResumeSessionID,
+		"TREBI_FAKE_ANSWER="+runFiles(run.ID).Path(fakeAnswerFile),
 	)
+	// A script that cannot write its answer file simply gives no answer.
+	_ = os.MkdirAll(home.RunsLogDir(), 0o755)
 	if opts.ActorToken != "" {
 		env = append(env, "TREBI_RUN_TOKEN="+opts.ActorToken)
 	}
@@ -1999,8 +2083,8 @@ func preparePlan(tool agentcli.Tool, command string, opts *LaunchOpts) (agentcli
 // resume. The CLI runtime never calls it: agent-wire takes the servers from
 // StartRequest.MCPServers. A tool without the injector cannot reach this
 // point: resolveActions already refused the launch.
-func injectMCPPlan(tool agentcli.Tool, plan *agentcli.LaunchPlan, opts *LaunchOpts) error {
-	servers := mcpServers(opts.Actions, opts.Tools)
+func injectMCPPlan(tool agentcli.Tool, plan *agentcli.LaunchPlan, opts *LaunchOpts, own ...agentwire.MCPServer) error {
+	servers := mcpServers(opts.Actions, opts.Tools, own...)
 	if len(servers) == 0 {
 		return nil
 	}
@@ -2394,13 +2478,15 @@ func (s *Service) stampHarnessLimit(ctx context.Context, name string, exceeded b
 // and, for skip/coalesce, the run row the caller must return instead of a launch.
 func (s *Service) applyIfRunning(ctx context.Context, opts *LaunchOpts) (string, *Run, error) {
 	// Overlap is per conversation (plan E.3): an empty key matches only runs
-	// with an empty key, so one busy chat does not block another.
+	// with an empty key, so one busy chat does not block another. A test of
+	// a step is no live run of its job: a launch does not wait for it.
 	live, err := s.List(ctx, ListOpts{
 		Workspace:            opts.WorkspaceID,
 		Job:                  opts.JobID,
 		Status:               string(StatusRunning),
 		ConversationKey:      opts.ConversationKey,
 		ConversationKeyExact: true,
+		Roles:                []string{""},
 		Limit:                20,
 	})
 	if err != nil {

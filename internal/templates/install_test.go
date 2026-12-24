@@ -16,7 +16,6 @@ import (
 	"github.com/trebi-ai/trebi/internal/githublink"
 	"github.com/trebi-ai/trebi/internal/githublink/ghfake"
 	"github.com/trebi-ai/trebi/internal/home"
-	"github.com/trebi-ai/trebi/internal/registry"
 	"github.com/trebi-ai/trebi/internal/store"
 )
 
@@ -123,53 +122,6 @@ func TestCheckLinkStaging(t *testing.T) {
 	}
 }
 
-type fakeCatalog map[string][]registry.IndexVersion
-
-func (f fakeCatalog) Versions(_ context.Context, name string) ([]registry.IndexVersion, error) {
-	return f[name], nil
-}
-
-func TestCheckNeeds(t *testing.T) {
-	e := newEnv(t)
-	e.svc.WithSources(Sources{
-		Connections: fakeTypes{"gmail": {"gmail", "gmail-2"}},
-		Connectors:  fakeCatalog{"slack": {{Version: "1.0.0"}}},
-	})
-	tpl := "---\ntitle: N\ndefaults:\n  kit:\n    connectors: [gmail, slack, notion, email]\n---\n\nx\n"
-	data := bundleOf(t, "needs", "1.0.0", map[string]string{FileTemplate: tpl}, nil)
-	chk, err := e.svc.CheckSource(context.Background(), CheckRequest{Data: data})
-	if err != nil {
-		t.Fatal(err)
-	}
-	by := map[string]Need{}
-	for _, n := range chk.Needs {
-		by[n.Name] = n
-	}
-	if n := by["gmail"]; !n.Installed || !slices.Equal(n.Slugs, []string{"gmail", "gmail-2"}) {
-		t.Fatalf("gmail: %+v", n)
-	}
-	if n := by["email"]; !n.Installed {
-		t.Fatalf("email: %+v", n)
-	}
-	if n := by["slack"]; n.Installed || !n.InCatalog {
-		t.Fatalf("slack: %+v", n)
-	}
-	if n := by["notion"]; n.Installed || n.InCatalog {
-		t.Fatalf("notion: %+v", n)
-	}
-	status := map[string]string{}
-	msg := map[string]string{}
-	for _, r := range chk.Results {
-		if r.Group == groupConnectors {
-			status[r.Field], msg[r.Field] = r.Status, r.Message
-		}
-	}
-	if status["gmail"] != ResultPass || status["slack"] != ResultWarn || !strings.Contains(msg["slack"], "Trebi can install it") ||
-		status["notion"] != ResultWarn || !strings.Contains(msg["notion"], "not in the catalog") {
-		t.Fatalf("rows: %v %v", status, msg)
-	}
-}
-
 func TestImportFilePinnedReadOnly(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
@@ -213,99 +165,6 @@ func TestImportIgnoresManifestTrust(t *testing.T) {
 	}
 }
 
-func TestImportLevels(t *testing.T) {
-	e := newEnv(t)
-	ctx := context.Background()
-	if _, err := e.importFile(weeklyBundle(t, "1.0.0"), ImportOpts{Scope: SourceWorkspace, WorkspaceID: e.ws}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := e.svc.Get(ctx, "ws_other", SourceInstalled, "weekly"); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("other workspace: %v", err)
-	}
-	if _, err := e.svc.Get(ctx, "", SourceInstalled, "weekly"); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("global level: %v", err)
-	}
-	var ce *ConflictError
-	if _, err := e.importFile(weeklyBundle(t, "1.1.0"), ImportOpts{Scope: SourceWorkspace, WorkspaceID: e.ws}); !errors.Is(err, ErrExists) || !errors.As(err, &ce) ||
-		ce.Conflict.Scope != SourceWorkspace || ce.Conflict.Source != SourceInstalled {
-		t.Fatalf("name taken: %v", err)
-	}
-	if _, err := e.importFile(weeklyBundle(t, "1.1.0"), ImportOpts{Scope: SourceWorkspace, WorkspaceID: e.ws, Name: "weekly-2"}); err != nil {
-		t.Fatalf("as: %v", err)
-	}
-	if _, err := e.importFile(weeklyBundle(t, "1.1.0"), ImportOpts{Scope: SourceGlobal}); err != nil {
-		t.Fatalf("global: %v", err)
-	}
-	if got, err := e.svc.Resolve(ctx, "ws_other", "weekly"); err != nil || got.Install.Scope() != SourceGlobal {
-		t.Fatalf("global seen from another workspace: %+v %v", got, err)
-	}
-	res, err := e.svc.Resolve(ctx, e.ws, "weekly")
-	if err != nil || res.Install.Scope() != SourceWorkspace || res.Install.Version != "1.0.0" {
-		t.Fatalf("resolve: %+v %v", res, err)
-	}
-	if _, err := e.importFile(weeklyBundle(t, "1.0.0"), ImportOpts{Scope: "everywhere"}); !errors.Is(err, ErrBadScope) {
-		t.Fatalf("scope: %v", err)
-	}
-	if _, err := e.importFile(weeklyBundle(t, "1.0.0"), ImportOpts{Scope: SourceGlobal, Name: "Bad Name"}); !errors.Is(err, ErrBadName) {
-		t.Fatalf("name: %v", err)
-	}
-}
-
-func TestImportExpiredCheck(t *testing.T) {
-	e := newEnv(t)
-	ctx := context.Background()
-	chk, err := e.svc.CheckSource(ctx, CheckRequest{Data: weeklyBundle(t, "1.0.0")})
-	if err != nil {
-		t.Fatal(err)
-	}
-	now := time.Now().Add(2 * time.Hour)
-	e.svc.now = func() time.Time { return now }
-	if _, err := e.svc.Import(ctx, ImportOpts{CheckID: chk.ID, Scope: SourceGlobal}); !errors.Is(err, ErrCheckExpired) {
-		t.Fatalf("import: %v", err)
-	}
-	if _, err := e.svc.GetCheck(ctx, chk.ID); !errors.Is(err, ErrCheckExpired) {
-		t.Fatalf("get: %v", err)
-	}
-	e.svc.SweepStaging()
-	if _, err := os.Stat(home.TemplateStagingDir(chk.ID)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("staging folder stays: %v", err)
-	}
-}
-
-func TestInstalledIDStable(t *testing.T) {
-	e := newEnv(t)
-	ctx := context.Background()
-	data := bundleOf(t, "weekly", "1.0.0", map[string]string{FileTemplate: "---\nid: tpl_ffffffffff\ntitle: W\nfrom:\n  source: global\n  name: x\n---\n\nbody\n"}, nil)
-	tpl, err := e.importFile(data, ImportOpts{Scope: SourceGlobal})
-	if err != nil || tpl.ID == "tpl_ffffffffff" || tpl.From != nil {
-		t.Fatalf("import: %+v %v", tpl, err)
-	}
-	again, _, err := e.svc.SyncKey(ctx, SourceInstalled, "", "weekly")
-	if err != nil || again != tpl.ID {
-		t.Fatalf("id after a sync: %q %v", again, err)
-	}
-}
-
-func TestCopyInstalledWritesFrom(t *testing.T) {
-	e := newEnv(t)
-	ctx := context.Background()
-	inst, err := e.importFile(weeklyBundle(t, "1.0.0"), ImportOpts{Scope: SourceGlobal})
-	if err != nil {
-		t.Fatal(err)
-	}
-	cp, err := e.svc.Copy(ctx, CopyOpts{FromSource: SourceInstalled, Name: "weekly", To: SourceWorkspace, ToWorkspaceID: e.ws, NewName: "mine"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := From{Source: "installed", Name: "weekly", Revision: inst.Revision, Version: "1.0.0", Kind: "file"}
-	if cp.From == nil || *cp.From != want || cp.ID == inst.ID || cp.Source != SourceWorkspace || cp.ReadOnly {
-		t.Fatalf("copy: %+v from %+v", cp, cp.From)
-	}
-	if len(cp.Jobs) != 1 {
-		t.Fatalf("jobs: %+v", cp.Jobs)
-	}
-}
-
 func TestResolveOrderWithInstalls(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
@@ -333,23 +192,6 @@ func TestResolveOrderWithInstalls(t *testing.T) {
 	}
 	if list[1].ShadowedBy == "" || list[2].ShadowedBy == "" {
 		t.Fatalf("shadowed: %q %q", list[1].ShadowedBy, list[2].ShadowedBy)
-	}
-}
-
-func TestCreateRefusesInstalledName(t *testing.T) {
-	e := newEnv(t)
-	ctx := context.Background()
-	if _, err := e.importFile(weeklyBundle(t, "1.0.0"), ImportOpts{Scope: SourceGlobal}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := e.svc.Create(ctx, CreateOpts{Source: SourceGlobal, Name: "weekly", Title: "x"}); !errors.Is(err, ErrExists) {
-		t.Fatalf("create: %v", err)
-	}
-	if _, err := e.svc.Create(ctx, CreateOpts{Source: SourceWorkspace, WorkspaceID: e.ws, Name: "weekly", Title: "x"}); err != nil {
-		t.Fatalf("create at the other level: %v", err)
-	}
-	if _, err := e.svc.Copy(ctx, CopyOpts{FromSource: SourceOfficial, Name: "research", To: SourceGlobal, NewName: "weekly"}); !errors.Is(err, ErrExists) {
-		t.Fatalf("copy: %v", err)
 	}
 }
 

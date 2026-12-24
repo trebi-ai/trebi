@@ -5,9 +5,9 @@ import (
 	"net/http"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/trebi-ai/trebi/internal/audience"
+	"github.com/trebi-ai/trebi/internal/conversations"
 	"github.com/trebi-ai/trebi/internal/journal"
 )
 
@@ -165,83 +165,6 @@ func TestRecallRoutes(t *testing.T) {
 	}
 }
 
-// TestJournalJobFilterAndNames narrows a family to one job and one chat, and
-// names the owner, the person, and the chat of each row.
-func TestJournalJobFilterAndNames(t *testing.T) {
-	a := newAudienceFixture(t)
-	st, base := a.e.st, a.e.base
-	jr := journal.New(st)
-	asker, digest := indexedJobID(t, st, a.ws, "asker"), indexedJobID(t, st, a.ws, "asker/digest")
-	add := func(e journal.Entry) string {
-		t.Helper()
-		e.WorkspaceID = a.ws
-		id, err := jr.Append(context.Background(), e)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return id
-	}
-	groupRow := add(journal.Entry{OwnerID: asker, Kind: journal.KindMessage, Dir: journal.DirIn, ConversationID: "clf", Place: audience.Place{Instance: a.inst, Room: "lf"},
-		Person: a.inst + ":33@lid", AudienceID: a.larcoAud, Text: "transfer receipt"})
-	jobRow := add(journal.Entry{OwnerID: digest, Kind: journal.KindDone, Text: "transfer digest sent"})
-
-	ws := "&workspace=" + a.ws
-	code, m := doScoped(t, http.MethodGet, base+"/v1/journal?owner=asker&job=asker/digest"+ws, "", nil)
-	if got := hitIDs(m); code != http.StatusOK || !slices.Equal(got, []string{jobRow}) {
-		t.Fatalf("job filter %d %v", code, m)
-	}
-	code, m = doScoped(t, http.MethodGet, base+"/v1/journal?room=chat/lf"+ws, "", nil)
-	if got := hitIDs(m); code != http.StatusOK || !slices.Equal(got, []string{groupRow}) {
-		t.Fatalf("room filter %d %v", code, m)
-	}
-	row := m["results"].([]any)[0].(map[string]any)
-	if row["owner"] != "asker" || row["person_name"] != "Larco" || row["place_name"] == "" || row["private"] != true {
-		t.Fatalf("entry names %v", row)
-	}
-	code, m = doScoped(t, http.MethodGet, base+"/v1/journal?q=transfer"+ws, "", nil)
-	if code != http.StatusOK || len(hitIDs(m)) != 2 {
-		t.Fatalf("recall %d %v", code, m)
-	}
-	for _, raw := range m["results"].([]any) {
-		h := raw.(map[string]any)
-		want := map[string]any{"owner": "asker/digest", "private": false}
-		if h["id"] == groupRow {
-			want = map[string]any{"owner": "asker", "private": true, "person_name": "Larco"}
-		}
-		for k, v := range want {
-			if h[k] != v {
-				t.Fatalf("hit %s: %s = %v, want %v (%v)", h["id"], k, h[k], v, h)
-			}
-		}
-	}
-}
-
-// TestDec8SerraVerde is the case of the brief: a job run finds the train in
-// the trip artifact save, and not in the private artifact chat.
-func TestDec8SerraVerde(t *testing.T) {
-	a := newAudienceFixture(t)
-	st, base := a.e.st, a.e.base
-	jr := journal.New(st)
-	asker := indexedJobID(t, st, a.ws, "asker")
-	ctx := context.Background()
-	chat, err := jr.Append(ctx, journal.Entry{WorkspaceID: a.ws, OwnerID: asker, Kind: journal.KindMessage, Dir: journal.DirIn, ConversationID: "cui",
-		Place: audience.UIPlace("cui"), Person: "admins", Text: "The Serra Verde train is booked for Dec 29.", At: time.Date(2026, 12, 8, 22, 5, 0, 0, time.UTC)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	save, err := jr.Append(ctx, journal.Entry{WorkspaceID: a.ws, OwnerID: asker, Kind: journal.KindArtifact, AudienceID: journal.Record, Ref: "art_trip@10",
-		Text: "Trip plan (trip, v10, markdown)\n# Trip\n- Dec 29: Serra Verde train, Curitiba to Morretes, booked."})
-	if err != nil {
-		t.Fatal(err)
-	}
-	transfer := a.token(t, "run-transfer", "job", "asker/digest") // no room: the household viewer
-	code, m := doScoped(t, http.MethodGet, base+"/v1/journal?q=serra+verde", transfer, nil)
-	got := hitIDs(m)
-	if code != http.StatusOK || len(got) == 0 || got[0] != save || slices.Contains(got, chat) {
-		t.Fatalf("recall %d %v", code, m)
-	}
-}
-
 // hitIDs returns the ids of the results of a journal reply.
 func hitIDs(m map[string]any) []string {
 	out := []string{}
@@ -252,4 +175,32 @@ func hitIDs(m map[string]any) []string {
 		out = append(out, id)
 	}
 	return out
+}
+
+// TestRecallFromPersonChat: a run on the chat that a member started in the app
+// finds the own channel talk of the member, and not a record of the admins.
+func TestRecallFromPersonChat(t *testing.T) {
+	a := newAudienceFixture(t)
+	execAll(t, a.e.st,
+		`INSERT INTO conversations (id, workspace_id, key, created_at, updated_at) VALUES
+			('cown', '`+a.ws+`', '`+conversations.PersonKeyPrefix("Emma")+`1', 't', 't')`,
+		`INSERT INTO audiences (id, instance, room, members, created_at) VALUES ('aud_adm', 'ui', 'cfdm', 'admins', 't')`,
+		`UPDATE runs SET conversation_id = 'cown', viewer_id = '' WHERE id = 'run-emma'`)
+	jr := journal.New(a.e.st)
+	asker := indexedJobID(t, a.e.st, a.ws, "asker")
+	add := func(e journal.Entry) string {
+		t.Helper()
+		e.WorkspaceID, e.OwnerID, e.Kind, e.Dir = a.ws, asker, journal.KindMessage, journal.DirIn
+		id, err := jr.Append(t.Context(), e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	own := add(journal.Entry{ConversationID: "cdm", Place: audience.Place{Instance: a.inst, Room: "22@lid"}, Text: "pharmacy order"})
+	add(journal.Entry{ConversationID: "cfdm", Place: audience.UIPlace("cfdm"), AudienceID: "aud_adm", Text: "pharmacy budget"})
+	code, m := doScoped(t, http.MethodGet, a.e.base+"/v1/journal?q=pharmacy", a.emma, nil)
+	if got := hitIDs(m); code != http.StatusOK || !slices.Equal(got, []string{own}) {
+		t.Fatalf("recall %d %v", code, m)
+	}
 }

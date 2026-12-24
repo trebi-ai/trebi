@@ -14,11 +14,6 @@ import (
 	"github.com/trebi-ai/trebi/internal/runs"
 )
 
-// themeOf turns the style of a job into the theme of a report.
-func themeOf(s job.StyleYAML) Theme {
-	return Theme{Accent: s.Accent, Logo: s.Logo, Footer: s.Footer, Palette: s.Palette, Font: s.Font, Radius: s.Radius}
-}
-
 // styleOf turns the theme of a report into the style of a job.
 func styleOf(t Theme) job.StyleYAML {
 	return job.StyleYAML{Accent: t.Accent, Logo: t.Logo, Footer: t.Footer, Palette: t.Palette, Font: t.Font, Radius: t.Radius}

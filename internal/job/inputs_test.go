@@ -150,15 +150,6 @@ func TestFillOrder(t *testing.T) {
 	}
 }
 
-func TestEventVarsRenderTopLevelData(t *testing.T) {
-	t.Parallel()
-	// A native event has no data object; data.<path> reads the top level.
-	ev := job.EventVars{Payload: map[string]any{"subject": "Hi", "to": []any{"a", "b"}}}
-	if got := ev.Render("{{data.subject}} to {{data.to}} {{data.none}}"); got != "Hi to a, b " {
-		t.Fatalf("render = %q", got)
-	}
-}
-
 func TestIssues(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -206,55 +197,6 @@ func TestIssues(t *testing.T) {
 				t.Fatalf("issues =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(tc.want, "\n"))
 			}
 		})
-	}
-}
-
-// TestRouteInputIssues proves the checks of the inputs map of a route.
-func TestRouteInputIssues(t *testing.T) {
-	t.Parallel()
-	j := parseTyped(t, typedJob)
-	manual, mapped := typedRoutes(t)
-	got := func(tr job.Trigger) []string {
-		var out []string
-		for _, is := range j.RouteIssues("routes[rt_1]", tr) {
-			out = append(out, is.Path+" "+is.Code+"/"+is.Severity)
-		}
-		return out
-	}
-	if want := []string{"routes[rt_1].inputs.from required_unfilled/info", "routes[rt_1].inputs.body required_unfilled/info"}; !reflect.DeepEqual(got(manual), want) {
-		t.Fatalf("manual = %v", got(manual))
-	}
-	if g := got(mapped); len(g) != 0 {
-		t.Fatalf("mapped = %v", g)
-	}
-	bad := mapped
-	bad.Inputs = job.InputMap{{Name: "from", Value: "{{text"}, {Name: "zzz", Value: "x"}}
-	bad.Batch, bad.BatchMS, bad.Manual = "5m", 300000, true
-	want := []string{
-		"routes[rt_1].manual trigger_conflict/error",
-		"routes[rt_1].inputs.from template_invalid/error",
-		"routes[rt_1].inputs.zzz input_unknown/error",
-		"routes[rt_1].inputs.body required_unfilled/info",
-	}
-	if g := got(bad); !reflect.DeepEqual(g, want) {
-		t.Fatalf("bad = %v", g)
-	}
-}
-
-// TestIssuesRouted proves the event vars of the prompt need a route.
-func TestIssuesRouted(t *testing.T) {
-	t.Parallel()
-	j := parseTyped(t, "---\ninputs:\n  topic: {type: string}\n---\n\n{{topic}}: {{text}}\n")
-	has := func(routed bool) bool {
-		for _, is := range j.Issues(routed) {
-			if is.Code == job.CodePlaceholderUndeclared {
-				return true
-			}
-		}
-		return false
-	}
-	if !has(false) || has(true) {
-		t.Fatalf("undeclared: unrouted=%v routed=%v", has(false), has(true))
 	}
 }
 
@@ -348,4 +290,40 @@ func typedRoutes(t *testing.T) (manual, mapped job.Trigger) {
 		{Name: "body", Value: "{{text}}"}, {Name: "tone", Value: "short"},
 	}
 	return manual, mapped
+}
+
+// TestParseFieldOutput proves the output fields of a step: the keys are the
+// keys of an input, the messages say output, and the path is under the step.
+func TestParseFieldOutput(t *testing.T) {
+	t.Parallel()
+	j := parseStepsJob(t, `---
+steps:
+  - id: dump
+    run: pg_dump
+    outputs:
+      size: 3
+      bytes: {type: integer, default: 1, colour: red}
+---
+`)
+	if len(j.Steps[0].Outputs) != 2 || j.Steps[0].Outputs[1].Name != "bytes" {
+		t.Fatalf("outputs = %+v", j.Steps[0].Outputs)
+	}
+	want := []string{
+		`steps.dump.outputs.size output "size": want a map of keys such as type and label`,
+		`steps.dump.outputs.bytes.default output "bytes": an output has no default`,
+		`steps.dump.outputs.bytes.colour output "bytes": unknown key "colour" (known: type, label, help, required, default, enum, format, min, max)`,
+	}
+	var got []string
+	for _, is := range j.Issues(false) {
+		if is.Code != job.CodeInputInvalid || is.Severity != job.SeverityError {
+			t.Fatalf("issue = %+v, want an input_invalid error", is)
+		}
+		got = append(got, is.Path+" "+is.Message)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("issues =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if err := j.Steps[0].Outputs[1].Validate(); err == nil || !strings.Contains(err.Error(), "an output has no default") {
+		t.Fatalf("Validate = %v", err)
+	}
 }

@@ -589,7 +589,7 @@ func TestForwardPhoneGate(t *testing.T) {
 		{"a member changes the people", "Emma", "full", http.MethodPatch, "/v1/workspaces/ws1", http.StatusForbidden},
 		{"a member adds a workspace", "Emma", "full", http.MethodPost, "/v1/workspaces", http.StatusForbidden},
 		{"a member adds a job", "Emma", "full", http.MethodPost, "/v1/jobs", http.StatusForbidden},
-		{"a member reads", "Emma", "full", http.MethodGet, "/v1/jobs", http.StatusForbidden},
+		{"a member uses another machine", "Emma", "full", http.MethodGet, "/v1/jobs", http.StatusForbidden},
 		{"an admin changes a role", "Fritz", "full", http.MethodPatch, "/v1/workspaces/ws1/people/Emma", http.StatusConflict},
 	} {
 		req := httptest.NewRequest(tc.method, tc.url, strings.NewReader(`{}`))

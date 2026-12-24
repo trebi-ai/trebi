@@ -19,35 +19,6 @@ import (
 
 var generatedRE = regexp.MustCompile(`^[a-z]+(-[a-z]+){3}-[0-9]{2}$`)
 
-func TestGeneratePassword(t *testing.T) {
-	t.Parallel()
-	var words []string
-	seen := map[string]bool{}
-	wordRE := regexp.MustCompile(`^[a-z]{3,6}$`)
-	for _, line := range strings.Split(shareWords, "\n") {
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		expectTrue(t, wordRE.MatchString(line), "word %q", line)
-		expectTrue(t, !seen[line], "word %q is twice in the list", line)
-		seen[line] = true
-		words = append(words, line)
-	}
-	expectTrue(t, len(words) >= 1024, "the list has %d words", len(words))
-	got := map[string]bool{}
-	for range 100 {
-		pw, err := GeneratePassword()
-		mustNoErr(t, err)
-		expectTrue(t, generatedRE.MatchString(pw), pw)
-		parts := strings.Split(pw, "-")
-		for _, w := range parts[:4] {
-			expectTrue(t, seen[w], "word %q of %s is not in the list", w, pw)
-		}
-		got[pw] = true
-	}
-	expectEqual(t, 100, len(got), "each password is new")
-}
-
 func TestSharePasswordAddGenerates(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

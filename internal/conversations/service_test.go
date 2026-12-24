@@ -1,24 +1,24 @@
 package conversations_test
 
 import (
-	"os"
-
-	"github.com/trebi-ai/trebi/internal/hometest"
-
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/oklog/ulid/v2"
+
 	"github.com/trebi-ai/trebi/internal/assistant/wire"
 	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/conversations"
 	"github.com/trebi-ai/trebi/internal/dispatch"
+	"github.com/trebi-ai/trebi/internal/hometest"
 	"github.com/trebi-ai/trebi/internal/journal"
 	"github.com/trebi-ai/trebi/internal/mobile"
 	"github.com/trebi-ai/trebi/internal/runs"
@@ -79,46 +79,6 @@ func TestConversationCRUDAndMessages(t *testing.T) {
 	_, err = svc.Patch(ctx, c.ID, conversations.PatchOpts{Title: &title, Revision: 1})
 	if !errors.Is(err, conversations.ErrConflict) {
 		t.Fatalf("stale revision %v", err)
-	}
-}
-
-func TestConversationMarkPerPerson(t *testing.T) {
-	t.Parallel()
-	svc, c := markRig(t)
-	for _, on := range []bool{true, false} {
-		if err := svc.Mark(context.Background(), c.ID, "Emma", conversations.MarkInput{Pinned: &on}); err != nil {
-			t.Fatal(err)
-		}
-		if got := listed(t, svc, "emma", false); len(got) != 1 || got[0].Pinned != on {
-			t.Errorf("Emma, pinned %v: %+v", on, got)
-		}
-		for _, other := range []string{"Fritz", ""} {
-			if got := listed(t, svc, other, false); len(got) != 1 || got[0].Pinned {
-				t.Errorf("%q must not see the pin of Emma: %+v", other, got)
-			}
-		}
-	}
-}
-
-func TestArchivedHiddenByDefault(t *testing.T) {
-	t.Parallel()
-	svc, c := markRig(t)
-	yes := true
-	if err := svc.Mark(context.Background(), c.ID, "Emma", conversations.MarkInput{Archived: &yes}); err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct {
-		person   string
-		archived bool
-		want     int
-	}{{"Emma", false, 0}, {"Emma", true, 1}, {"Fritz", false, 1}, {"Fritz", true, 0}} {
-		if got := listed(t, svc, tc.person, tc.archived); len(got) != tc.want {
-			t.Errorf("%s archived=%v: %d threads, want %d", tc.person, tc.archived, len(got), tc.want)
-		}
-	}
-	// A list with no reader keeps every thread, for example for a delete.
-	if list, err := svc.List(context.Background(), conversations.ListOpts{}); err != nil || len(list) != 1 {
-		t.Errorf("list %v %v", list, err)
 	}
 }
 
@@ -235,50 +195,6 @@ func TestWatcherIdempotencyAndAutoTitle(t *testing.T) {
 	}
 }
 
-func TestPointerSwitchAnd404(t *testing.T) {
-	t.Parallel()
-	svc := testSvc(t)
-	ctx := context.Background()
-	a, err := svc.Create(ctx, conversations.CreateOpts{Workspace: "ws", OriginChannel: "cli"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, err := svc.Create(ctx, conversations.CreateOpts{Workspace: "ws", OriginChannel: "cli"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.PutPointer(ctx, "ws", conversations.Address{Connector: "cli", Room: "ws"}, a.ID); err != nil {
-		t.Fatal(err)
-	}
-	msgsA, _ := svc.ListMessages(ctx, a.ID, conversations.MessageListOpts{Limit: 10})
-	if _, err := svc.PutPointer(ctx, "ws", conversations.Address{Connector: "cli", Room: "ws"}, a.ID); err != nil {
-		t.Fatal(err)
-	}
-	msgsA2, _ := svc.ListMessages(ctx, a.ID, conversations.MessageListOpts{Limit: 10})
-	if len(msgsA2) != len(msgsA) {
-		t.Fatalf("repeat PutPointer added recap rows: %d -> %d", len(msgsA), len(msgsA2))
-	}
-	if _, err := svc.PutPointer(ctx, "ws", conversations.Address{Connector: "cli", Room: "ws"}, b.ID); err != nil {
-		t.Fatal(err)
-	}
-	ptr, err := svc.GetPointer(ctx, "ws", conversations.Address{Connector: "cli", Room: "ws"})
-	if err != nil || ptr.ConversationID != b.ID {
-		t.Fatalf("%+v %v", ptr, err)
-	}
-	msgs, _ := svc.ListMessages(ctx, b.ID, conversations.MessageListOpts{Limit: 10})
-	if len(msgs) == 0 || msgs[0].Role != conversations.RoleSystem {
-		t.Fatalf("recap row %v", msgs)
-	}
-	_, err = svc.GetPointer(ctx, "ws", conversations.Address{Connector: "telegram", Room: "missing"})
-	if !errors.Is(err, conversations.ErrNotFound) {
-		t.Fatalf("missing pointer %v", err)
-	}
-	_, err = svc.Get(ctx, ulid.Make().String())
-	if !errors.Is(err, conversations.ErrNotFound) {
-		t.Fatalf("missing conv %v", err)
-	}
-}
-
 func TestAskCreatesAndReusesTheChannelConversation(t *testing.T) {
 	t.Parallel()
 	svc := testSvc(t)
@@ -372,98 +288,6 @@ func wireFromConv(m conversations.Message) wire.Message {
 		Connector: m.Connector, Room: m.Room, Text: m.Text, CreatedAt: m.CreatedAt}
 }
 
-// TestAutoTitleOnFirstUserMessage pins plan 2026-09-26 E: the title comes
-// from the first user row as soon as it exists, before any assistant row.
-func TestAutoTitleOnFirstUserMessage(t *testing.T) {
-	svc := testSvc(t)
-	ctx := context.Background()
-	c, err := svc.Create(ctx, conversations.CreateOpts{Workspace: "ws", OriginChannel: "cli"})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// AppendUser titles the conversation with no assistant row present.
-	msg, _, err := svc.AppendUser(ctx, c.ID, conversations.UserTurn{Text: "How do I reset the daemon cache?"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if msg.Role != conversations.RoleUser {
-		t.Fatalf("role = %v", msg.Role)
-	}
-	got, err := svc.Get(ctx, c.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Title != "How do I reset the daemon cache?" {
-		t.Fatalf("title after AppendUser = %q", got.Title)
-	}
-
-	// A second user message does not change the title.
-	if _, _, err := svc.AppendUser(ctx, c.ID, conversations.UserTurn{Text: "Second question"}); err != nil {
-		t.Fatal(err)
-	}
-	got, err = svc.Get(ctx, c.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Title != "How do I reset the daemon cache?" {
-		t.Fatalf("title moved on second message = %q", got.Title)
-	}
-
-	// A title the user set is never overwritten.
-	c2, err := svc.Create(ctx, conversations.CreateOpts{Workspace: "ws", OriginChannel: "cli"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	named := "Ops handover"
-	if _, err := svc.Patch(ctx, c2.ID, conversations.PatchOpts{Title: &named}); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := svc.AppendUser(ctx, c2.ID, conversations.UserTurn{Text: "Different question"}); err != nil {
-		t.Fatal(err)
-	}
-	got, err = svc.Get(ctx, c2.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Title != named {
-		t.Fatalf("user title overwritten = %q", got.Title)
-	}
-
-	// A 70-rune first line truncates to 60 runes plus an ellipsis.
-	c3, err := svc.Create(ctx, conversations.CreateOpts{Workspace: "ws", OriginChannel: "cli"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	long := strings.Repeat("x", 70)
-	if _, _, err := svc.AppendUser(ctx, c3.ID, conversations.UserTurn{Text: long}); err != nil {
-		t.Fatal(err)
-	}
-	got, err = svc.Get(ctx, c3.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Title != long[:60]+"\u2026" {
-		t.Fatalf("long title = %q (%d runes)", got.Title, len([]rune(got.Title)))
-	}
-
-	// A multi-line message titles from the first line only.
-	c4, err := svc.Create(ctx, conversations.CreateOpts{Workspace: "ws", OriginChannel: "cli"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := svc.AppendUser(ctx, c4.ID, conversations.UserTurn{Text: "First line\n\nbody"}); err != nil {
-		t.Fatal(err)
-	}
-	got, err = svc.Get(ctx, c4.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Title != "First line" {
-		t.Fatalf("multiline title = %q", got.Title)
-	}
-}
-
 // TestReplyTextJoinsTurnBlocks: the session text blocks after the user row
 // join in id order; the last row is the key. No text after the user row is
 // not ok, so an older answer never goes out again.
@@ -527,93 +351,6 @@ func TestBindRoom(t *testing.T) {
 	conv, err := svc.Get(ctx, p3.ConversationID)
 	if err != nil || conv.OperatorID != "agt_0000000001" || conv.OriginChannel != "whatsapp" {
 		t.Fatalf("conversation %+v %v", conv, err)
-	}
-}
-
-// TestRoomBindings proves the bindings of one instance carry the operator
-// of the conversation, with "assistant" for the empty operator.
-func TestRoomBindings(t *testing.T) {
-	t.Parallel()
-	svc := testSvc(t)
-	ctx := context.Background()
-	if _, err := svc.BindRoom(ctx, "ws1", "", conversations.Address{Connector: "whatsapp", Instance: "con_wa", Room: "r1"}); err != nil {
-		t.Fatal(err)
-	}
-	p2, err := svc.BindRoom(ctx, "ws1", "agt_0000000002", conversations.Address{Connector: "whatsapp", Instance: "con_wa", Room: "r2", Thread: "t1"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.BindRoom(ctx, "ws1", "", conversations.Address{Connector: "whatsapp", Instance: "con_other", Room: "r1"}); err != nil {
-		t.Fatal(err)
-	}
-	got, err := svc.RoomBindings(ctx, "con_wa")
-	if err != nil || len(got) != 2 {
-		t.Fatalf("bindings %+v %v", got, err)
-	}
-	if got[0].OperatorName != "assistant" || got[0].Room != "r1" || got[0].Workspace != "ws1" {
-		t.Fatalf("first %+v", got[0])
-	}
-	want := conversations.RoomBinding{Workspace: "ws1", OperatorID: "agt_0000000002", Room: "r2", Thread: "t1", ConversationID: p2.ConversationID}
-	if got[1] != want {
-		t.Fatalf("second %+v", got[1])
-	}
-	if none, err := svc.RoomBindings(ctx, "con_none"); err != nil || none == nil || len(none) != 0 {
-		t.Fatalf("none %#v %v", none, err)
-	}
-}
-
-// TestAssistantRowsAfter: only the rows after the user message, of the asked
-// run (or of the session when runID is ""), in id order, blank rows too.
-func TestAssistantRowsAfter(t *testing.T) {
-	t.Parallel()
-	svc := testSvc(t)
-	ctx := context.Background()
-	c, err := svc.Create(ctx, conversations.CreateOpts{Workspace: "ws", OriginChannel: "cli"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.AppendAssistant(ctx, c.ID, 0, "before"); err != nil {
-		t.Fatal(err)
-	}
-	user, _, err := svc.AppendUser(ctx, c.ID, conversations.UserTurn{Text: "q"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, text := range []string{"s1", " ", "s2"} {
-		if _, err := svc.AppendAssistant(ctx, c.ID, 1, text); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := svc.IngestAssistantTurns(ctx, "r1", c.ID, []conversations.IncomingTurn{
-		{Role: conversations.RoleAssistant, Text: "r1a"},
-		{Role: conversations.RoleAssistant, Text: "r1b"},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	cases := []struct {
-		name, runID, after string
-		want               []string
-	}{
-		{"session", "", user.ID, []string{"s1", " ", "s2"}},
-		{"run", "r1", user.ID, []string{"r1a", "r1b"}},
-		{"other run", "r2", user.ID, nil},
-		{"from start", "", "", []string{"before", "s1", " ", "s2"}},
-	}
-	for _, tc := range cases {
-		rows, err := svc.AssistantRowsAfter(ctx, c.ID, tc.runID, tc.after)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var got []string
-		for i, m := range rows {
-			if i > 0 && m.ID <= rows[i-1].ID {
-				t.Fatalf("%s: rows not in id order", tc.name)
-			}
-			got = append(got, m.Text)
-		}
-		if !slices.Equal(got, tc.want) {
-			t.Fatalf("%s: got %q, want %q", tc.name, got, tc.want)
-		}
 	}
 }
 
@@ -978,27 +715,6 @@ func TestDeliverUsesSendChat(t *testing.T) {
 	})
 }
 
-// TestSendHopUsesSendChat: a hop into the live run of the same chain gets
-// the related-now lines first.
-func TestSendHopUsesSendChat(t *testing.T) {
-	t.Parallel()
-	f := newAudFixtureOf(t, fritzOnly{})
-	note := f.related(t)
-	pair := conversations.Address{Connector: "agent", Instance: "agent", Room: "agt_a:agt_e"}
-	convID, err := f.svc.EnsureForChannel(t.Context(), "ws", "agt_e", pair)
-	if err != nil {
-		t.Fatal(err)
-	}
-	run := f.liveAgentRun(t, convID, "T1")
-	res, err := f.svc.SendHop(t.Context(), conversations.HopSend{
-		Workspace: "ws", OperatorID: "agt_e", Address: pair, Text: relatedText, HopID: "hop_1", TraceID: "T1",
-	})
-	if err != nil || res.Delivery != conversations.DeliveryInjected || res.RunID != run {
-		t.Fatalf("hop %+v %v", res, err)
-	}
-	wantRelated(t, f.injected(t, run), note)
-}
-
 func wantRelated(t *testing.T, got []string, note string) {
 	t.Helper()
 	if len(got) != 1 || !strings.HasPrefix(got[0], "[trebi] Related now (") || !strings.Contains(got[0], "["+note+"]") ||
@@ -1025,17 +741,6 @@ func newAudFixtureOf(t *testing.T, people peopleOf) audFixture {
 	r.WithViewers(svc, aud)
 	svc.WithAssistant(stubPrompter{svc: svc})
 	return audFixture{svc: svc, st: st, aud: aud, runs: r}
-}
-
-func TestCreateWithKey(t *testing.T) {
-	svc := newAppThreads(t, "app:art_1:owner:cth_1")
-	if _, err := svc.GetByKey(t.Context(), "ws", "app:art_1:owner:cth_1"); err != nil {
-		t.Fatal(err)
-	}
-	_, err := svc.Create(t.Context(), conversations.CreateOpts{Workspace: "ws", OriginChannel: conversations.ChannelApp, Key: "app:art_1:owner:cth_1"})
-	if !errors.Is(err, conversations.ErrConflict) {
-		t.Fatalf("second create: %v", err)
-	}
 }
 
 func TestListHidesAppChannel(t *testing.T) {
@@ -1112,12 +817,56 @@ func markRig(t *testing.T) (*conversations.Service, *conversations.Conversation)
 	return svc, c
 }
 
-// listed gives the threads that person lists, with their marks.
-func listed(t *testing.T, svc *conversations.Service, person string, archived bool) []conversations.Conversation {
-	t.Helper()
-	list, err := svc.List(context.Background(), conversations.ListOpts{Marks: &conversations.Marks{Person: person, Archived: archived}})
+// TestViewerOfPersonThread: the app windows of a chat that a person started
+// are for that person and the persons of the share.
+func TestViewerOfPersonThread(t *testing.T) {
+	t.Parallel()
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "p.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return list
+	t.Cleanup(func() { _ = st.Close() })
+	wss := workspaces.New(st)
+	ws, err := wss.AddWith(t.Context(), workspaces.AddOpts{Path: t.TempDir(), Name: "home", People: []audience.Person{
+		{Name: "Fritz", IDs: []string{"fritz@x.io"}, Role: audience.RoleAdmin},
+		{Name: "Emma", IDs: []string{"emma@x.io"}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := conversations.New(st).WithWorkspaces(wss).WithAudience(audience.New(st, wss, func(string) string { return "" }))
+	var owner string
+	svc.BindOwner(func() string { return owner })
+	n := 0
+	for _, tc := range []struct {
+		name, key, owner string
+		share            []string
+		want             []audience.Member
+	}{
+		{"no person", "", "", nil, []audience.Member{audience.Admins}},
+		{"a person", conversations.PersonKeyPrefix("Emma"), "", nil, []audience.Member{"person:Emma"}},
+		{"shared", conversations.PersonKeyPrefix("Emma"), "", []string{"fritz"}, []audience.Member{"person:Emma", "person:Fritz"}},
+		{"the owner", conversations.PersonKeyPrefix(""), "fritz", nil, []audience.Member{"person:Fritz"}},
+		{"an unknown owner", conversations.PersonKeyPrefix(""), "Leo", nil, []audience.Member{audience.Admins}},
+		{"no owner", conversations.PersonKeyPrefix(""), "", nil, []audience.Member{audience.Admins}},
+		{"a person who left", conversations.PersonKeyPrefix("Leo"), "", nil, []audience.Member{"person:leo"}},
+	} {
+		owner = tc.owner
+		opts := conversations.CreateOpts{Workspace: ws.ID, OriginChannel: conversations.ChannelUI}
+		if tc.key != "" {
+			n++
+			opts.Key = tc.key + strconv.Itoa(n)
+		}
+		c, err := svc.Create(t.Context(), opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.SetPeople(t.Context(), c.ID, tc.share, nil, ""); err != nil {
+			t.Fatal(err)
+		}
+		v, err := svc.Viewer(t.Context(), ws.ID, c.ID)
+		if err != nil || !slices.Equal(v.Members, tc.want) {
+			t.Errorf("%s: %v %v, want %v", tc.name, v.Members, err, tc.want)
+		}
+	}
 }

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -93,5 +94,9 @@ func TestPhoneDraftRights(t *testing.T) {
 	call("Emma", request.BuildAgentDraft(wsID, "Sort my invoices."), http.StatusForbidden)
 
 	res := call("Fritz", request.BuildDraftAccept("agent", local, nil), http.StatusOK)
+	mine := call("Fritz", request.HTTPRequest{Method: http.MethodGet, Path: request.BuildConversationsListPath("", "", "", "", "", 0, false)}, http.StatusOK)
+	if got := names(mine, "conversations", "id"); !slices.Equal(got, []string{res["conversation"].(string)}) {
+		t.Errorf("the list of the accepter: %v", got)
+	}
 	call("Emma", request.BuildJobDraft(res["conversation"].(string), "daily"), http.StatusForbidden)
 }

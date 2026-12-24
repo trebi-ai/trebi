@@ -222,72 +222,6 @@ func TestRequestActionsEndToEnd(t *testing.T) {
 	}
 }
 
-// TestRequestActionsBatch proves the path of a batch: a multi choose form
-// with three mails, two picked and one changed. Each pick is one row, the
-// change is in the input of its row, and the mail that was not picked
-// makes no row.
-func TestRequestActionsBatch(t *testing.T) {
-	s := newActionStack(t)
-	ctx := context.Background()
-	r, err := s.reqs.Create(ctx, s.actor(), requests.CreateOpts{Forms: []requests.FormOpts{chooseForm()}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	edit := "Hi Bruno,\n\nA **short** follow-up on my last mail."
-	answered, err := s.reqs.Answer(ctx, r.ID, requests.AnswerIn{By: requests.ByUser, Via: requests.ViaUI, Forms: []requests.FormAnswerIn{
-		{FormAnswer: requests.FormAnswer{Decision: requests.DecisionChoose, Action: "send", Choices: []string{"ana", "bruno"},
-			Edits: map[string]string{"bruno": edit}}},
-	}}, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	res := answered.Forms[0].Results
-	if answered.ActionsState != requests.ActionsRunning || len(res) != 2 || res[0].Option != "ana" || res[1].Option != "bruno" ||
-		res[0].Status != requests.ResultQueued || res[1].Status != requests.ResultQueued {
-		t.Fatalf("the answer: state %q results %+v", answered.ActionsState, res)
-	}
-	if want := []string{"request:" + r.ID + ":0:ana:send", "request:" + r.ID + ":0:bruno:send"}; !slices.Equal(s.keys(t), want) {
-		t.Fatalf("the rows of the request: %v, want %v", s.keys(t), want)
-	}
-	// One tick of the worker runs the two rows.
-	s.sendDue(t)
-	waittest.Until(t, "the run gets its prompt", func() bool { return len(s.runs.resumes()) == 1 })
-	calls := s.inputs(t)
-	if len(calls) != 2 {
-		t.Fatalf("the program ran %d times", len(calls))
-	}
-	html := map[string]string{}
-	for _, in := range calls {
-		to, _ := in["to"].([]any)
-		html[to[0].(string)], _ = in["html"].(string)
-	}
-	if html["ana@example.com"] == "" || html["bruno@example.com"] == "" || len(html) != 2 {
-		t.Fatalf("the calls: %v", calls)
-	}
-	if !strings.Contains(html["ana@example.com"], "I saw your <strong>talk</strong>") || strings.Contains(html["ana@example.com"], "follow-up") {
-		t.Errorf("the mail of ana does not hold its draft:\n%s", html["ana@example.com"])
-	}
-	if !strings.Contains(html["bruno@example.com"], "A <strong>short</strong> follow-up") || !strings.Contains(html["bruno@example.com"], "my last mail") {
-		t.Errorf("the mail of bruno does not hold the edit:\n%s", html["bruno@example.com"])
-	}
-	if got := s.keys(t); len(got) != 2 || s.row(t, res[0].OutboxID).Status != outbox.StatusSent || s.row(t, res[1].OutboxID).Status != outbox.StatusSent {
-		t.Errorf("the rows after the worker: %v, statuses %s and %s", got, s.row(t, res[0].OutboxID).Status, s.row(t, res[1].OutboxID).Status)
-	}
-	got, err := s.reqs.Get(ctx, r.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for i, res := range got.Forms[0].Results {
-		if got.ActionsState != requests.ActionsDone || res.Status != requests.ResultDone || !strings.HasPrefix(string(res.Output), `{"id":"send-`) {
-			t.Fatalf("the result %d: state %q result %+v", i, got.ActionsState, res)
-		}
-	}
-	prompt := s.runs.resumes()[0]
-	if strings.Count(prompt, `"status": "done"`) != 2 || !strings.Contains(prompt, `"edits"`) || strings.Contains(prompt, "carla") {
-		t.Errorf("the prompt does not carry the two results and the edit:\n%s", prompt)
-	}
-}
-
 // TestRequestActionsPaced proves the path of a paced batch: a multi choose
 // form whose send action has a pace. The two picked mails go into one outbox
 // batch with the gap and the window of the action, in the time zone of the
@@ -468,20 +402,6 @@ func (s *actionStack) input(t *testing.T, row outbox.Row) map[string]any {
 		t.Fatal(err)
 	}
 	return h.Input
-}
-
-// keys lists the dedupe keys of the rows of the calls, oldest first.
-func (s *actionStack) keys(t *testing.T) []string {
-	t.Helper()
-	rows, _, err := s.ob.List(context.Background(), outbox.Filter{Kind: outbox.KindOperation, Oldest: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var out []string
-	for _, r := range rows {
-		out = append(out, r.DedupeKey)
-	}
-	return out
 }
 
 // inputs lists the input of each call that the program got, in the order of

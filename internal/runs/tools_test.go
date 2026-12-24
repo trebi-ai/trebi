@@ -35,20 +35,3 @@ func TestCreateAndLaunchToolsMissing(t *testing.T) {
 		t.Fatalf("a session started: %+v", run)
 	}
 }
-
-func TestParkEndTool(t *testing.T) {
-	t.Parallel()
-	svc, _, ctx := openTurnSvc(t)
-	svc.SetParker(runs.NewParker(svc, &resumeStub{}, &readyGate{name: runs.GateTool, waiting: true}))
-	run, err := svc.Create(ctx, runs.CreateOpts{WorkspaceID: "ws1", JobID: "demo", JobName: "demo", Harness: "claude", SessionID: "s1"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := svc.Terminate(ctx, run.ID, runs.StatusComplete, runs.EndResult, nil); err != nil {
-		t.Fatal(err)
-	}
-	got, _ := svc.Get(ctx, run.ID)
-	if got.Status != runs.StatusParked || got.EndReason != runs.EndTool {
-		t.Fatalf("run %s %s", got.Status, got.EndReason)
-	}
-}

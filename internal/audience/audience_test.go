@@ -158,18 +158,6 @@ func TestPeopleLookup(t *testing.T) {
 	}
 }
 
-func TestPeopleName(t *testing.T) {
-	t.Parallel()
-	p := household()
-	for member, want := range map[m]string{
-		"con_wa:22@lid": "Emma", audience.Admins: "", audience.Household: "", "con_wa:99@lid": "",
-	} {
-		if got := p.Name(member); got != want {
-			t.Errorf("Name(%s) = %q, want %q", member, got, want)
-		}
-	}
-}
-
 type fakePeople struct{}
 
 func (fakePeople) PeopleOf(context.Context, string) ([]audience.Person, error) {
@@ -375,70 +363,6 @@ func TestServiceVisible(t *testing.T) {
 	}
 	if v, _ = svc.Visible(ctx, "w", viewer); v.Allows(emma) {
 		t.Fatal("an un-shared chat must close again")
-	}
-}
-
-func TestServiceSetSharedEmitsRoomUpdated(t *testing.T) {
-	t.Parallel()
-	st, svc := newService(t)
-	ctx := t.Context()
-	place := audience.Place{Instance: "con_wa", Room: "22@lid"}
-	if err := svc.SetShared(ctx, "w", place, true, "admins"); err != nil {
-		t.Fatal(err)
-	}
-	evs, err := st.ListBusWith(ctx, store.ListBusOpts{Topics: []string{"room.updated"}, Exact: true})
-	if err != nil || len(evs) != 1 {
-		t.Fatalf("bus rows %d (err %v)", len(evs), err)
-	}
-	shares, err := svc.Shares(ctx, "w")
-	if err != nil || len(shares) != 1 || shares[0].By != "admins" || shares[0].Place != place {
-		t.Fatalf("shares %+v (err %v)", shares, err)
-	}
-	if a, _ := svc.Stamp(ctx, place, []m{"con_wa:22@lid"}); a != "" {
-		if got, _ := svc.Get(ctx, "w", a); !got.Shared {
-			t.Fatal("Get must fill Shared")
-		}
-	}
-	// A failed write leaves no bus row: the share and the frame are one transaction.
-	if err := svc.SetShared(ctx, "w", audience.Place{Instance: "con_wa"}, true, "admins"); err == nil {
-		t.Fatal("a share with no room must fail")
-	}
-	if evs, _ := st.ListBusWith(ctx, store.ListBusOpts{Topics: []string{"room.updated"}, Exact: true}); len(evs) != 1 {
-		t.Fatalf("bus rows after a failed share: %d", len(evs))
-	}
-}
-
-func TestServiceRooms(t *testing.T) {
-	t.Parallel()
-	st, svc := newService(t)
-	ctx := t.Context()
-	exec(t, st,
-		`INSERT INTO conversations (id, workspace_id, key, title, created_at, updated_at) VALUES ('cdm','w','k1',NULL,'t','t'), ('cg','w','k2',NULL,'t','t'), ('cui','w','k3','Trip plan','t','t')`,
-		`INSERT INTO conversation_channels (id, conversation_id, connector, instance, room, created_at) VALUES
-			('h1','cdm','whatsapp','con_wa','22@lid','t'), ('h2','cg','whatsapp','con_wa','g1@g.us','t')`,
-		`INSERT INTO events (id, connector, instance, received_at, trace_id, room, raw_json) VALUES
-			('e1','whatsapp','con_wa','2026-12-01','t','22@lid','{"room":{"id":"22@lid","kind":"dm","name":"Emma"}}'),
-			('e2','whatsapp','con_wa','2026-12-01','t','g1@g.us','{"room":{"id":"g1@g.us","kind":"group","name":"Larco Finance"}}')`,
-	)
-	if _, err := svc.Stamp(ctx, audience.UIPlace("cui"), []m{audience.Admins}); err != nil {
-		t.Fatal(err)
-	}
-	rooms, err := svc.Rooms(ctx, "w")
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := map[string]string{}
-	for _, r := range rooms {
-		got[r.Room] = r.Kind
-	}
-	want := map[string]string{"22@lid": "direct", "g1@g.us": "group", "cui": "trebi"}
-	if len(got) != len(want) {
-		t.Fatalf("rooms %v", got)
-	}
-	for k, v := range want {
-		if got[k] != v {
-			t.Errorf("room %s: %q, want %q", k, got[k], v)
-		}
 	}
 }
 

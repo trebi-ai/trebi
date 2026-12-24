@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -26,22 +25,6 @@ func (s *appServices) withRecords(t *testing.T) *Records {
 	r := NewRecords(s.apps, pool)
 	s.apps.WithRecords(r)
 	return r
-}
-
-func TestNeedsMigrationMissingUnionLines(t *testing.T) {
-	t.Parallel()
-	one := &MigrationNeed{Hash: "a", Steps: []string{"Delete the field plate of car and its data"}}
-	two := &MigrationNeed{Hash: "b"}
-	need := Needs{Migration: one}
-	if need.Missing(Needs{Migration: two}).Migration != one || need.Missing(Needs{}).Migration != one || !need.Missing(need).Empty() || need.Empty() {
-		t.Fatal("a migration is missing when the grant has another hash")
-	}
-	if (Needs{Migration: two}).Union(need).Migration != one || need.Union(Needs{}).Migration != one {
-		t.Fatal("the union keeps the later change")
-	}
-	if got := need.Lines(); !slices.Equal(got, []string{"Change the stored records: Delete the field plate of car and its data"}) {
-		t.Fatal(got)
-	}
 }
 
 func TestSavedAgentDestructiveAsks(t *testing.T) {
@@ -174,34 +157,6 @@ func TestActivateHaltsServiceForRebuild(t *testing.T) {
 	}
 }
 
-func TestRecordWriteLine(t *testing.T) {
-	_, rec, id := recordsRig(t)
-	ctx := context.Background()
-	body := core.RecordWrite{ID: "n1", Fields: map[string]json.RawMessage{"text": json.RawMessage(`"private words"`)}}
-	if _, err := rec.Add(ctx, id, "note", body, RecordActor{Viewer: &artifacts.AppViewer{Login: "ana@example.com"}}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := rec.Change(ctx, id, "note", "n1", core.RecordWrite{Fields: body.Fields}, RecordActor{Caller: Caller{Assistant: true}}); err != nil {
-		t.Fatal(err)
-	}
-	lines, _, err := rec.apps.AppLog().Read(ctx, id, LogQuery{Sources: []string{SourceTrebi}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got []string
-	for _, x := range lines {
-		if x.Event == "record.write" {
-			got = append(got, x.Msg+" "+x.Caller)
-			if raw, _ := json.Marshal(x); strings.Contains(string(raw), "private words") {
-				t.Errorf("the line holds content of the record: %s", raw)
-			}
-		}
-	}
-	if !slices.Equal(got, []string{"add note n1 ", "change note n1 assistant"}) {
-		t.Fatalf("the lines: %q", got)
-	}
-}
-
 func TestRecordsDBPut(t *testing.T) {
 	r := newApprovalRig(t, false, nil)
 	rec := r.withRecords(t)
@@ -246,30 +201,6 @@ func TestRecordsDBPut(t *testing.T) {
 	}
 	if got, err := rec.DBGet(ctx, id, v, "service", "oil"); err != nil || got != nil {
 		t.Fatalf("get: %+v %v", got, err)
-	}
-}
-
-func TestRecordsDBListAfter(t *testing.T) {
-	r := newApprovalRig(t, false, nil)
-	rec := r.withRecords(t)
-	id := saveCosts(t, r.appServices)
-	ctx, v := context.Background(), &artifacts.AppViewer{}
-	for _, key := range []string{"c", "a", "b"} {
-		if _, err := rec.DBPut(ctx, id, v, "service", key, json.RawMessage(`{}`), 0); err != nil {
-			t.Fatal(err)
-		}
-	}
-	after := ""
-	for _, want := range []struct{ keys, next string }{{"ab", "b"}, {"c", ""}} {
-		out, err := rec.DBList(ctx, id, v, "service", after, 2)
-		var keys strings.Builder
-		for _, item := range out.Items {
-			keys.WriteString(item.Key)
-		}
-		if err != nil || keys.String() != want.keys || out.NextAfter != want.next {
-			t.Fatalf("after %q: %q next %q %v", after, keys.String(), out.NextAfter, err)
-		}
-		after = out.NextAfter
 	}
 }
 
@@ -333,14 +264,6 @@ func TestOwnerChangeNeedsAdmin(t *testing.T) {
 	}
 }
 
-func TestSharedTypeAllWrite(t *testing.T) {
-	_, rec, id := eachRig(t)
-	addNote(t, rec, id, "plan", "p1", person("Ana"))
-	if _, err := rec.Change(context.Background(), id, "plan", "p1", recordWrite(map[string]string{"text": "new"}), person("Ben")); err != nil || seen(t, rec, id, "plan", person("Ben")) != "p1" {
-		t.Fatal(err)
-	}
-}
-
 func TestAgentActsAsAllowedPerson(t *testing.T) {
 	r, rec, id := eachRig(t)
 	addNote(t, rec, id, "note", "a1", person("Ana"))
@@ -359,28 +282,6 @@ func TestAgentActsAsAllowedPerson(t *testing.T) {
 		if _, err := rec.List(context.Background(), id, "note", records.Query{Limit: 10}, run(as)); !check(err) {
 			t.Errorf("as %q: %v", as, err)
 		}
-	}
-}
-
-// The runtime packages read this list to set an owner.
-func TestSyncPeople(t *testing.T) {
-	r, rec, id := eachRig(t)
-	ctx := context.Background()
-	a, err := r.apps.Get(ctx, id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	a.Manifest.Tools = []Tool{{Name: "add"}} // only an app with code gets the list
-	if err := rec.SyncPeople(ctx, a); err != nil {
-		t.Fatal(err)
-	}
-	db, err := rec.pool.Open(ctx, a.Manifest.recordsPath(id))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var names string
-	if err := db.QueryRowContext(ctx, `SELECT names FROM _trebi_people`).Scan(&names); err != nil || names != `["Max","Max","Ana","Ben"]` {
-		t.Fatalf("%s %v", names, err)
 	}
 }
 

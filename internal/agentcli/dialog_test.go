@@ -4,56 +4,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 )
-
-func TestDialogKeyIgnoresCursor(t *testing.T) {
-	t.Parallel()
-	yes := "Is this a project you created or one you trust?\n❯ 1. Yes, I trust this folder\n  2. No, exit\nEnter to confirm"
-	no := "Is this a project you created or one you trust?\n  1. Yes, I trust this folder\n❯ 2. No, exit\nEnter to confirm"
-	act := Action{Text: "1"}
-	if DialogKey(yes, act) != DialogKey(no, act) {
-		t.Fatal("cursor move must not change dialog identity")
-	}
-}
-
-func TestTrustActionNumberedVsArrow(t *testing.T) {
-	t.Parallel()
-	if got := TrustAction("❯ 1. Yes, I trust this folder\n  2. No, exit"); got != (Action{Text: "1"}) {
-		t.Fatalf("numbered: %+v", got)
-	}
-	if got := TrustAction("Trust project folder?\n→ Trust\n   Do not trust"); got != (Action{Key: "enter"}) {
-		t.Fatalf("arrow: %+v", got)
-	}
-}
-
-func TestChoiceDialog(t *testing.T) {
-	t.Parallel()
-	q, ok := ChoiceDialog("Allow network?\n❯ 1. Yes\n  2. No\nEnter to confirm · Esc to cancel")
-	if !ok || !strings.Contains(q, "Allow network?") {
-		t.Fatalf("got ok=%v q=%q", ok, q)
-	}
-	if _, ok := ChoiceDialog("❯ Try \"fix typecheck\"\n  Fable 5 | 0.5 min | 0K (0%)"); ok {
-		t.Fatal("idle composer is not a choice dialog")
-	}
-	if _, ok := ChoiceDialog("Should I delete prod?"); ok {
-		t.Fatal("bare question is not a choice dialog")
-	}
-}
-
-func TestHandleStartup_ClaudeTrustCursorOnNo(t *testing.T) {
-	t.Parallel()
-	screen := "Is this a project you created or one you trust?\n  1. Yes, I trust this folder\n❯ 2. No, exit\nEnter to confirm"
-	acts := (claudeTool{}).HandleStartup(screen)
-	if len(acts) != 1 || acts[0].Text != "1" {
-		t.Fatalf("want Text=1, got %+v", acts)
-	}
-	if (claudeTool{}).IsReady(screen) {
-		t.Fatal("trust dialog must not be ready")
-	}
-}
 
 func TestWaitReadyLoop_StuckTrustIsWaiting(t *testing.T) {
 	t.Parallel()

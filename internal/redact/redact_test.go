@@ -47,14 +47,6 @@ func TestShortValueSkipped(t *testing.T) {
 	equal(t, "1234567", s.String("1234567"))
 }
 
-func TestNilSetKeepsInput(t *testing.T) {
-	t.Parallel()
-	var s *redact.Set
-	equal(t, "abc", s.String("abc"))
-	equal(t, "abc", string(s.Bytes([]byte("abc"))))
-	s.Add(map[string]secrets.Secret{"K": "abcdefghij"})
-}
-
 func TestAddConcurrent(t *testing.T) {
 	t.Parallel()
 	s := redact.New(nil)

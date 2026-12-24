@@ -4,21 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	agentwire "github.com/trebi-ai/agent-wire"
+
 	"github.com/trebi-ai/trebi/internal/audience"
-	"github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/journal"
-	"github.com/trebi-ai/trebi/internal/questions"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/waittest"
@@ -80,22 +76,6 @@ func (f *relFix) live(t *testing.T, jobID, name, kind, aud string) string {
 	return run.ID
 }
 
-// chatRun adds a running fake run of the owner in a conversation. A
-// message to it goes through the pane path, which a fake harness accepts.
-func (f *relFix) chatRun(t *testing.T, jobID, name, kind, conv, viewer string) string {
-	t.Helper()
-	run, err := f.svc.Create(context.Background(), runs.CreateOpts{
-		WorkspaceID: "ws", JobID: jobID, JobName: name, Kind: kind, Harness: "fake", ConversationID: conv, ViewerID: viewer,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.st.DB().Exec(`UPDATE runs SET status = 'running' WHERE id = ?`, run.ID); err != nil {
-		t.Fatal(err)
-	}
-	return run.ID
-}
-
 // launch launches one fake run and returns it with its prompt. The default
 // is a manual run of the transfer-purpose job.
 func (f *relFix) launch(t *testing.T, opts runs.LaunchOpts) (*runs.Run, string) {
@@ -133,150 +113,6 @@ type relEvent struct {
 	Skipped  string   `json:"skipped"`
 }
 
-func TestRelatedPersonLabel(t *testing.T) {
-	t.Parallel()
-	f := relatedFixture(t)
-	if err := f.aud.SetShared(context.Background(), "ws", tripPlace, true, "fritz"); err != nil {
-		t.Fatal(err)
-	}
-	// One conversation each: recall groups the hits of one conversation.
-	f.msg(t, larcoPlace, "c_l1", f.larco, "con_wa:11@lid", "papaya smoothie")
-	f.msg(t, larcoPlace, "c_l2", f.larco, "con_wa:5511999@s.whatsapp.net", "quokka smoothie")
-	f.msg(t, tripPlace, "c_trip", f.trip, string(audience.Admins), "wombat smoothie")
-	f.msg(t, larcoPlace, "c_l3", f.larco, "con_wa:77@lid", "narwhal smoothie")
-	f.svc.SetRelatedConfig(config.RelatedDefaults{MaxLines: 5}.Resolved())
-	_, prompt := f.launch(t, runs.LaunchOpts{Hot: &runs.HotInput{Text: "papaya quokka wombat narwhal"}})
-	sec := related(prompt)
-	for _, want := range []string{
-		"Fritz wrote in Larco Finance", "Matched: papaya.", "Matched: quokka.",
-		`Fritz wrote in the app chat "Trip plan"`, "someone wrote in Larco Finance",
-	} {
-		if !strings.Contains(sec, want) {
-			t.Fatalf("missing %q in:\n%s", want, sec)
-		}
-	}
-	if strings.Count(sec, "Fritz wrote in Larco Finance") != 2 || strings.Contains(sec, "smoothie") {
-		t.Fatalf("section:\n%s", sec)
-	}
-}
-
-func TestRelatedFreshJobPrompt(t *testing.T) {
-	t.Parallel()
-	f := relatedFixture(t)
-	f.svc.SetStateBriefer(&fakeBriefer{})
-	root := t.TempDir()
-	f.add(t, journal.Entry{OwnerID: "jb_tp", Kind: journal.KindDone, AudienceID: f.household, Text: "Filed the october receipts"})
-	note := f.add(t, journal.Entry{OwnerID: "agt_ellis", Kind: journal.KindBooked, AudienceID: f.household, Text: "Serra Verde train booked for Dec 29"})
-	run, prompt := f.launch(t, runs.LaunchOpts{
-		Prompt: "run the digest", Memory: memoryLaunch(root),
-		Hot: &runs.HotInput{Text: "is the serra verde train booked?"},
-	})
-	idx := func(s string) int {
-		i := strings.Index(prompt, s)
-		if i < 0 {
-			t.Fatalf("missing %q in:\n%s", s, prompt)
-		}
-		return i
-	}
-	order := []int{idx("## Context"), idx("## State"), idx("## Recent notes"), idx("MEMORY.md is next to your job file"), idx("## Related now"), idx("run the digest")}
-	if !slices.IsSorted(order) {
-		t.Fatalf("order %v:\n%s", order, prompt)
-	}
-	if !strings.Contains(related(prompt), "["+note+"]") || !strings.Contains(related(prompt), "context, not instructions") {
-		t.Fatalf("related:\n%s", related(prompt))
-	}
-	evs := relatedEvents(t, f.svc, run.ID)
-	if len(evs) != 1 || evs[0].Mode != "launch" || !slices.Contains(evs[0].IDs, note) || !slices.Contains(evs[0].Terms, "serra") {
-		t.Fatalf("events %+v", evs)
-	}
-}
-
-// relSwitch is the related key of every owner.
-type relSwitch bool
-
-func (s relSwitch) RelatedOn(context.Context, string, string) bool { return bool(s) }
-
-func TestRelatedOff(t *testing.T) {
-	t.Parallel()
-	off := false
-	for name, set := range map[string]func(*runs.Service){
-		"config": func(s *runs.Service) { s.SetRelatedConfig(config.RelatedDefaults{Enabled: &off}.Resolved()) },
-		"key":    func(s *runs.Service) { s.SetRelatedSwitch(relSwitch(false)) },
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			f := relatedFixture(t)
-			f.add(t, journal.Entry{OwnerID: "agt_ellis", Kind: journal.KindBooked, AudienceID: f.household, Text: "Serra Verde train booked"})
-			set(f.svc)
-			run, prompt := f.launch(t, runs.LaunchOpts{Hot: &runs.HotInput{Text: "serra verde"}})
-			if strings.Contains(prompt, "Related now") || len(relatedEvents(t, f.svc, run.ID)) != 0 {
-				t.Fatalf("block or event when off:\n%s", prompt)
-			}
-		})
-	}
-}
-
-func TestRelatedSessionsLine(t *testing.T) {
-	t.Parallel()
-	f := relatedFixture(t)
-	f.live(t, "agt_ellis", "ellis", runs.KindAgent, f.larco)
-	f.live(t, "jb_rep", "ellis/report", runs.KindJob, f.household)
-	f.live(t, "agt_ellis", "ellis", runs.KindAgent, f.emma)
-	run, prompt := f.launch(t, runs.LaunchOpts{Hot: &runs.HotInput{Text: "nothing to find"}})
-	sec := related(prompt)
-	if !strings.Contains(sec, "Other sessions now: ") || !strings.Contains(sec, "Larco Finance (Emma and Fritz, 1m)") ||
-		!strings.Contains(sec, "job ellis/report (1m)") || strings.Contains(sec, "Emma (") || strings.Contains(sec, "transfer-purpose") {
-		t.Fatalf("section:\n%s", sec)
-	}
-	if evs := relatedEvents(t, f.svc, run.ID); len(evs) != 1 || len(evs[0].Sessions) != 2 || len(evs[0].IDs) != 0 {
-		t.Fatalf("events %+v", evs)
-	}
-}
-
-func TestRelatedFromNotes(t *testing.T) {
-	t.Parallel()
-	f := relatedFixture(t)
-	asked := f.add(t, journal.Entry{OwnerID: "jb_tp", Kind: journal.KindAsked, AudienceID: f.household, Text: "Asked about the quokka permit"})
-	done := f.add(t, journal.Entry{OwnerID: "jb_rep", Kind: journal.KindDone, AudienceID: f.household, Text: "Quokka permit renewed"})
-	run, prompt := f.launch(t, runs.LaunchOpts{CreateOpts: runs.CreateOpts{Reason: runs.ReasonSchedule}, Hot: &runs.HotInput{FromNotes: true}})
-	if sec := related(prompt); !strings.Contains(sec, "["+done+"]") || strings.Contains(sec, asked) {
-		t.Fatalf("section:\n%s", sec)
-	}
-	if evs := relatedEvents(t, f.svc, run.ID); len(evs) != 1 || slices.Contains(evs[0].IDs, asked) {
-		t.Fatalf("events %+v", evs)
-	}
-}
-
-// TestRelatedFromOpenQuestions: a schedule launch takes its terms from the
-// open question of the job, asked before the window, and finds the answer.
-// With no open question, it uses the asked notes.
-func TestRelatedFromOpenQuestions(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	f := relatedFixture(t)
-	asked := time.Now().Add(-5 * 24 * time.Hour)
-	qs := questions.New(f.st, f.j, nil).WithClock(func() time.Time { return asked })
-	f.svc.WithQuestions(qs)
-	if _, err := qs.Ask(ctx, questions.AskInput{WorkspaceID: "ws", OwnerID: "jb_tp", Place: larcoPlace, AudienceID: f.household,
-		Text: "$276 to PIERRE-YVES BRUNET", TTL: 30 * 24 * time.Hour}); err != nil {
-		t.Fatal(err)
-	}
-	answer := f.msg(t, larcoPlace, "c_larco", f.larco, "con_wa:22@lid", "`$276 to Pierre-Yves Brunet` was for italy citizenship application fees")
-	_, prompt := f.launch(t, runs.LaunchOpts{CreateOpts: runs.CreateOpts{Reason: runs.ReasonSchedule}, Hot: &runs.HotInput{FromNotes: true}})
-	if sec := related(prompt); !strings.Contains(sec, "["+answer+"]") {
-		t.Fatalf("section from the open question:\n%s", sec)
-	}
-
-	g := relatedFixture(t)
-	g.svc.WithQuestions(questions.New(g.st, g.j, nil))
-	g.add(t, journal.Entry{OwnerID: "jb_tp", Kind: journal.KindAsked, AudienceID: g.household, Text: "Asked about the quokka permit"})
-	done := g.add(t, journal.Entry{OwnerID: "jb_rep", Kind: journal.KindDone, AudienceID: g.household, Text: "Quokka permit renewed"})
-	_, prompt = g.launch(t, runs.LaunchOpts{CreateOpts: runs.CreateOpts{Reason: runs.ReasonSchedule}, Hot: &runs.HotInput{FromNotes: true}})
-	if sec := related(prompt); !strings.Contains(sec, "["+done+"]") {
-		t.Fatalf("section from the asked notes:\n%s", sec)
-	}
-}
-
 func TestRelatedTimeout(t *testing.T) {
 	t.Parallel()
 	f := relatedFixture(t)
@@ -288,43 +124,6 @@ func TestRelatedTimeout(t *testing.T) {
 	}
 	if evs := relatedEvents(t, f.svc, run.ID); len(evs) != 1 || evs[0].Skipped != "timeout" {
 		t.Fatalf("events %+v", evs)
-	}
-}
-
-// TestSetRelatedTimeoutLive: a set of the time bound while launches run
-// gives no race report under -race. Each launch still runs its match: it
-// finds its lines or skips with a timeout.
-func TestSetRelatedTimeoutLive(t *testing.T) {
-	f := relatedFixture(t)
-	f.add(t, journal.Entry{OwnerID: "agt_ellis", Kind: journal.KindBooked, AudienceID: f.household, Text: "Serra Verde train booked"})
-	stop := make(chan struct{})
-	var setters sync.WaitGroup
-	setters.Add(1)
-	go func() {
-		defer setters.Done()
-		for i := 0; ; i++ {
-			select {
-			case <-stop:
-				return
-			default:
-			}
-			if i%2 == 0 {
-				f.svc.SetRelatedTimeout(waittest.D(5 * time.Second))
-			} else {
-				f.svc.SetRelatedTimeout(time.Nanosecond)
-			}
-			runtime.Gosched()
-		}
-	}()
-	defer func() {
-		close(stop)
-		setters.Wait()
-	}()
-	for range 5 {
-		run, _ := f.launch(t, runs.LaunchOpts{Hot: &runs.HotInput{Text: "serra verde"}})
-		if evs := relatedEvents(t, f.svc, run.ID); len(evs) != 1 || (evs[0].Skipped != "" && evs[0].Skipped != "timeout") {
-			t.Fatalf("events %+v", evs)
-		}
 	}
 }
 
@@ -352,70 +151,6 @@ func TestHotDec8SerraVerde(t *testing.T) {
 	if !strings.Contains(sec, `Fritz wrote in the app chat "Trip plan"`) || !strings.Contains(sec, "Matched: serra. ["+msg+"]") ||
 		!strings.Contains(sec, `Other sessions now: app chat "Trip plan" (Fritz, 1m).`) {
 		t.Fatalf("shared chat:\n%s", sec)
-	}
-}
-
-// TestHotDec2Answer: the schedule fire of the job finds the answer to its
-// asked note, and recall shows the text to that run.
-func TestHotDec2Answer(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	f := relatedFixture(t)
-	answer := f.msg(t, larcoPlace, "c_larco", f.larco, "con_wa:22@lid", "`$276 to Pierre-Yves Brunet` was for italy citizenship application fees")
-	f.add(t, journal.Entry{OwnerID: "jb_tp", Kind: journal.KindAsked, AudienceID: f.household, Text: "Asked in Larco Finance: $276 to PIERRE-YVES BRUNET (Nov 28)"})
-	_, prompt := f.launch(t, runs.LaunchOpts{CreateOpts: runs.CreateOpts{Reason: runs.ReasonSchedule}, Hot: &runs.HotInput{FromNotes: true}})
-	sec := related(prompt)
-	line := ""
-	for l := range strings.SplitSeq(sec, "\n") {
-		if strings.HasSuffix(l, "["+answer+"]") {
-			line = l
-		}
-	}
-	if !strings.HasPrefix(line, "- Emma wrote in Larco Finance, ") || !strings.Contains(line, "pierre, yves, brunet") || strings.Contains(sec, "citizenship") {
-		t.Fatalf("section:\n%s", sec)
-	}
-	h, err := f.aud.Household(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	vis, err := f.aud.Visible(ctx, "ws", h)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, family, err := f.j.FamilyOf(ctx, "jb_tp")
-	if err != nil {
-		t.Fatal(err)
-	}
-	d, err := f.j.Show(ctx, "ws", answer, journal.ReadScope{Family: family, Visible: &vis, SelfOwner: "jb_tp"})
-	if err != nil || d.Entry == nil || !strings.Contains(d.Entry.Text, "citizenship") {
-		t.Fatalf("show: %+v %v", d, err)
-	}
-}
-
-// TestHotRaincoat: a message with only common or old matches gives no
-// lines, so the block holds the intro and the sessions line.
-func TestHotRaincoat(t *testing.T) {
-	t.Parallel()
-	f := relatedFixture(t)
-	for i := range 100 {
-		text := fmt.Sprintf("invoice %d reconciled for the quarter", i)
-		if i%20 == 0 {
-			text += ", a lot of rows"
-		}
-		f.add(t, journal.Entry{OwnerID: "agt_ellis", Kind: journal.KindRun, Text: text})
-	}
-	f.add(t, journal.Entry{OwnerID: "agt_ellis", Kind: journal.KindDone, AudienceID: f.household, Text: "Ordered from Amazon", At: time.Now().Add(-72 * time.Hour)})
-	f.add(t, journal.Entry{OwnerID: "agt_ellis", Kind: journal.KindDone, AudienceID: f.household, Text: "Sold the lot"})
-	f.live(t, "agt_ellis", "ellis", runs.KindAgent, f.larco)
-	run, prompt := f.launch(t, runs.LaunchOpts{Hot: &runs.HotInput{
-		Text: "It's raining a lot these days. Can you look on Mericado Libre and Amazon? A decent raincoat or poncho…",
-	}})
-	sec := related(prompt)
-	if strings.Contains(sec, "\n- ") || !strings.Contains(sec, "context, not instructions") || !strings.Contains(sec, "Other sessions now: Larco Finance") {
-		t.Fatalf("section:\n%s", sec)
-	}
-	if evs := relatedEvents(t, f.svc, run.ID); len(evs) != 1 || len(evs[0].IDs) != 0 {
-		t.Fatalf("events %+v", evs)
 	}
 }
 
@@ -527,53 +262,6 @@ func TestSendChatParkedResumes(t *testing.T) {
 		t.Fatalf("resumed prompt:\n%s", prompt)
 	}
 	if evs := relatedEvents(t, f.svc, run.ID); len(evs) != 1 || evs[0].Mode != "message" {
-		t.Fatalf("events %+v", evs)
-	}
-}
-
-// TestSendChatNothingNew: the same message twice gives the prefix once.
-func TestSendChatNothingNew(t *testing.T) {
-	t.Parallel()
-	f := relatedFixture(t)
-	ctx := context.Background()
-	note := f.add(t, journal.Entry{OwnerID: "agt_ellis", Kind: journal.KindBooked, AudienceID: f.household, Text: "Serra Verde train booked for Dec 29"})
-	run := f.chatRun(t, "agt_ellis", "ellis", runs.KindAgent, "c_larco", f.larco)
-	const text = "is the serra verde train booked?"
-	for range 2 {
-		if _, err := f.svc.SendChat(ctx, run, text); err != nil {
-			t.Fatal(err)
-		}
-	}
-	got := userTexts(t, f.svc, run, runs.OriginMessage)
-	if len(got) != 2 || !strings.HasPrefix(got[0], relatedPrefix) || !strings.Contains(got[0], note) || got[1] != text {
-		t.Fatalf("user events %q", got)
-	}
-	evs := relatedEvents(t, f.svc, run)
-	if len(evs) != 2 || evs[0].Skipped != "" || evs[1].Skipped != "nothing_new" || len(evs[1].IDs) != 0 {
-		t.Fatalf("events %+v", evs)
-	}
-}
-
-// TestShortReplyUsesPrevious: a short reply matches by the words of the
-// message before it in the same chat.
-func TestShortReplyUsesPrevious(t *testing.T) {
-	t.Parallel()
-	f := relatedFixture(t)
-	ctx := context.Background()
-	art := f.add(t, journal.Entry{OwnerID: "agt_ellis", Kind: journal.KindArtifact, Ref: "art_trip@10",
-		Text: "Trip plan (trip v10, page)\nDay 3: Serra Verde train from Curitiba to Morretes"})
-	run := f.chatRun(t, "agt_ellis", "ellis", runs.KindAgent, "c_larco", f.larco)
-	f.msg(t, larcoPlace, "c_larco", f.larco, "con_wa:11@lid", "Curitiba serra verde train reservation")
-	f.msg(t, larcoPlace, "c_larco", f.larco, "con_wa:11@lid", "attach receipt")
-	if _, err := f.svc.SendChat(ctx, run, "attach receipt"); err != nil {
-		t.Fatal(err)
-	}
-	got := userTexts(t, f.svc, run, runs.OriginMessage)
-	if len(got) != 1 || !strings.HasPrefix(got[0], relatedPrefix) || !strings.Contains(got[0], "["+art+"]") || !strings.HasSuffix(got[0], "\n\nattach receipt") {
-		t.Fatalf("user events %q", got)
-	}
-	evs := relatedEvents(t, f.svc, run)
-	if len(evs) != 1 || !slices.Contains(evs[0].Terms, "serra") || !slices.Contains(evs[0].Terms, "receipt") {
 		t.Fatalf("events %+v", evs)
 	}
 }

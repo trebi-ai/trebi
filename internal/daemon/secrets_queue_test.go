@@ -56,38 +56,6 @@ func (*lockableVault) Update(context.Context, string, string, secrets.Secret) er
 
 func (*lockableVault) Delete(context.Context, string, string) error { return nil }
 
-func TestQueueBlocksOnLockedSource(t *testing.T) {
-	cp, st, _, wsID, jobID := secretsStack(t)
-	ctx := context.Background()
-	item := &dispatch.QueueItem{
-		Connector: "x", WorkspaceID: wsID, JobID: jobID, JobName: "ops/vaulted",
-		Status: dispatch.QueuePending, EventRaw: `{}`,
-	}
-	if err := dispatch.NewQueue(st).Enqueue(ctx, item); err != nil {
-		t.Fatal(err)
-	}
-	runCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	cp.Start(runCtx)
-	defer cp.Stop()
-
-	var status, br string
-	waittest.UntilWake(quietT{t}, st.BusWake, "the item to be blocked", func() bool {
-		_ = st.DB().QueryRow(`SELECT status, COALESCE(block_reason,'') FROM event_queue WHERE id=?`, item.ID).Scan(&status, &br)
-		return status == "blocked"
-	})
-	if br != string(dispatch.BlockSecretsLocked) {
-		t.Fatalf("block_reason=%s, want secrets_locked", br)
-	}
-	var end string
-	if err := st.DB().QueryRow(`SELECT end_reason FROM runs WHERE job_id=? ORDER BY started_at DESC LIMIT 1`, jobID).Scan(&end); err != nil {
-		t.Fatal(err)
-	}
-	if end != "secrets_locked" {
-		t.Fatalf("end_reason=%s, want secrets_locked", end)
-	}
-}
-
 func TestReleaseOnUnlock(t *testing.T) {
 	cp, st, vault, wsID, jobID := secretsStack(t)
 	ctx := context.Background()

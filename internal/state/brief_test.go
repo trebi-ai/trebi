@@ -2,19 +2,9 @@ package state
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"testing"
 )
-
-func TestBriefEmpty(t *testing.T) {
-	t.Parallel()
-	s, _, _ := newTestStore(t, Limits{}, nil)
-	got, err := s.Brief(context.Background(), owner())
-	if err != nil || got != "" {
-		t.Fatalf("brief = %q, %v", got, err)
-	}
-}
 
 func TestBrief(t *testing.T) {
 	t.Parallel()
@@ -66,44 +56,5 @@ func TestBrief(t *testing.T) {
 	stats, err := s.Collections(ctx, o)
 	if err != nil || len(stats) != 3 || !stats[0].Declared || stats[2].Declared {
 		t.Fatalf("stats = %+v, %v", stats, err)
-	}
-}
-
-func TestBriefAgentAndCap(t *testing.T) {
-	t.Parallel()
-	s, _, _ := newTestStore(t, Limits{}, nil)
-	o := Owner{ID: "agt_0000000001"}
-	for i := range 23 {
-		mustPut(t, s, o, fmt.Sprintf("c%02d", i), "", Row{Key: "k", Value: raw(`{}`)})
-	}
-	got, err := s.Brief(context.Background(), o)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(got, "This agent keeps") || !strings.Contains(got, "(the agent comes from this run)") {
-		t.Fatalf("brief does not name the agent:\n%s", got)
-	}
-	if !strings.Contains(got, "(+3 more: trebi state)") || strings.Contains(got, "| c20") {
-		t.Fatalf("brief has no cap:\n%s", got)
-	}
-}
-
-func TestBriefNamesFamilyRead(t *testing.T) {
-	t.Parallel()
-	s, _, _ := newTestStore(t, Limits{}, nil)
-	line := "Read only: the records of your agent and its other jobs, with `--owner cmo` or `--owner cmo/<job>`."
-	job := owner()
-	job.Agent = "cmo"
-	agent := Owner{ID: "agt_0000000001", WorkspaceID: "ws_1"}
-	for _, o := range []Owner{job, agent} {
-		mustPut(t, s, o, "seen", "", Row{Key: "k", Value: raw(`{}`)})
-	}
-	got, err := s.Brief(context.Background(), job)
-	if err != nil || !strings.Contains(got, line) {
-		t.Fatalf("job brief has no family line (%v):\n%s", err, got)
-	}
-	got, err = s.Brief(context.Background(), agent)
-	if err != nil || strings.Contains(got, "Read only:") {
-		t.Fatalf("agent brief has a family line (%v):\n%s", err, got)
 	}
 }

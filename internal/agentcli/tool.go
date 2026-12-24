@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 	agentwire "github.com/trebi-ai/agent-wire"
+
 	config "github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/harness"
 )
@@ -146,7 +147,7 @@ type Turn struct {
 	// RunTurn is the run turn (harness launch) the entry belongs to.
 	RunTurn int `json:"run_turn,omitempty"`
 	// Origin tells why trebi wrote a user prompt: launch|resume|message|
-	// request|ask|memory_fix|coalesce. Empty for a vendor user turn.
+	// request|ask|memory_fix|outputs_fix|coalesce. Empty for a vendor user turn.
 	Origin string `json:"origin,omitempty"`
 	// Delivery tells how a prompt reached the session: steered|prompted|held.
 	Delivery string `json:"delivery,omitempty"`
@@ -183,6 +184,11 @@ type ToolCall struct {
 	// AtIsStart is set when the At of the turn is the start of the call, not
 	// its end. A vendor file turn has the start; a wire event turn has the end.
 	AtIsStart bool `json:"-"`
+	// Verb and Subject say what the call does, for the activity of a run.
+	// Running is set while the call has no result.
+	Verb    Verb   `json:"-"`
+	Subject string `json:"-"`
+	Running bool   `json:"-"`
 }
 
 // EventModeCapability describes how a tool reports agent lifecycle to trebi.
@@ -275,16 +281,6 @@ func ByName(name string) (Tool, bool) {
 		return ompTool{h}, true
 	}
 	return nil, false
-}
-
-// DetectTool returns the tool name for command, or "" if unknown.
-// Kept for callers that only need the string identity.
-func detectTool(command string) string {
-	t := Detect(command)
-	if _, ok := t.(unknownTool); ok {
-		return ""
-	}
-	return t.Name()
 }
 
 // AppendFlags appends extra flags to a command string.

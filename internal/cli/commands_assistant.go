@@ -79,7 +79,7 @@ func assistantCommand() *cli.Command {
 			},
 			{
 				Name:      "interrupt",
-				Usage:     "interrupt the running assistant turn of a conversation",
+				Usage:     "stop the running turn of a conversation; for an agent chat, also remove its queued work",
 				ArgsUsage: "<conversation id>",
 				Action:    runAssistantInterrupt,
 			},
@@ -539,7 +539,7 @@ func runAssistantSessions(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	path := request.BuildConversationsListPath(wsID, "", "", "", 200, false)
+	path := request.BuildConversationsListPath(wsID, "", "", "", "", 200, false)
 	var body struct {
 		Conversations []map[string]any `json:"conversations"`
 	}

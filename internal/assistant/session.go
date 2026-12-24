@@ -155,7 +155,7 @@ func (m *Manager) startSession(ctx context.Context, conv *conversations.Conversa
 	} else {
 		if prof == nil {
 			req.Env["TREBI_RUN_TOKEN"] = token
-			req.MCPServers = m.trebiMCP(token, harness)
+			req.MCPServers = m.TrebiMCP(token, harness)
 		}
 		if wire.BaseHarness(harness) == string(agentwire.Claude) {
 			// With the claude.ai connectors and --mcp-config, the Claude CLI

@@ -211,6 +211,12 @@ var mcpExcluded = map[string]string{
 	"POST /v1/conversations/{id}/permissions/{pid}": "permission answers go through the drawer or the chat prompt",
 	"POST /v1/conversations/{id}/mode":              "the mode picker lives in the drawer",
 	"POST /v1/conversations/{id}/revert":            "revert runs from the drawer diff card",
+	"GET /v1/conversations/{id}/view/stream":        "only the screen of a person calls it",
+	"GET /v1/conversations/{id}/activity":           "the run transcript gives the assistant the same data",
+	"GET /v1/runs/{id}/activity":                    "the run transcript gives the assistant the same data",
+	"POST /v1/conversations/{id}/view":              "only the screen of a person calls it",
+	"POST /v1/conversations/{id}/view/results":      "only the screen of a person calls it",
+	"POST /v1/speech/transcriptions":                "the recording of a person; an agent receives the text",
 	"GET /v1/workspaces/{id}/agents/{name}/email":   "address reveal is a UI copy affordance; the agent payload carries the masked form",
 	"GET /v1/workspaces/{id}/agents":                "superseded by cross-workspace GET /v1/agents",
 	"GET /v1/proposals":                             "proposal review is a human UI/CLI workflow",
@@ -275,6 +281,7 @@ func mcpTestMux() *http.ServeMux {
 	s.routeConnectorOperations(mux)
 	s.routeAssistant(mux)
 	s.routeConversations(mux)
+	s.routeSpeech(mux)
 	s.routeDrafts(mux)
 	s.routeEvents(mux)
 	s.routeFiles(mux)
@@ -295,10 +302,12 @@ func mcpTestMux() *http.ServeMux {
 	s.routeConnectors(mux)
 	s.routeRouting(mux)
 	s.routeJobs(mux)
+	s.routeSteps(mux)
 	s.routeMemory(mux)
 	s.routeMobile(mux)
 	s.routeQueue(mux)
 	s.routeProposals(mux)
+	s.routeJobChanges(mux)
 	s.routeRequests(mux)
 	s.routeRuns(mux)
 	s.routeSettings(mux)
@@ -333,9 +342,13 @@ var knownFields = []tools.DocField{ //nolint:gochecknoglobals // static probe li
 	{Name: "channel_type", Type: "string"}, {Name: "channel_ref", Type: "string"},
 	{Name: "content", Type: "string"}, {Name: "force", Type: "boolean"}, {Name: "at", Type: "string"},
 	{Name: "text", Type: "string"}, {Name: "body", Type: "string"}, {Name: "entry_id", Type: "string"},
-	{Name: "status", Type: "string"}, {Name: "note", Type: "string"},
+	{Name: "status", Type: "string"}, {Name: "note", Type: "string"}, {Name: "change", Type: "string"},
 	{Name: "owner", Type: "string"}, {Name: "effective_for", Type: "string"}, {Name: "to_scope", Type: "string"},
 	{Name: "to_owner", Type: "string"}, {Name: "to_workspace", Type: "string"}, {Name: "replace", Type: "boolean"},
+	{Name: "step", Type: "string"}, {Name: "set", Type: "object"}, {Name: "after", Type: "string"},
+	{Name: "from_step", Type: "string"}, {Name: "try", Type: "number"}, {Name: "steps", Type: "array"},
+	{Name: "skip_checks", Type: "boolean"}, {Name: "stream", Type: "string"},
+	{Name: "from_run", Type: "string"}, {Name: "run_earlier", Type: "boolean"}, {Name: "show", Type: "boolean"},
 	{Name: "rename", Type: "string"}, {Name: "skill_scope", Type: "string"}, {Name: "skill_owner", Type: "string"},
 	{Name: "reveal", Type: "boolean"},
 	{Name: "direction", Type: "string"}, {Name: "thread", Type: "string"},

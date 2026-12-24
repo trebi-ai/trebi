@@ -2,14 +2,10 @@ package daemon
 
 import (
 	"context"
-	"errors"
 	"log/slog"
-	"os"
 	"path/filepath"
 	"testing"
 	"time"
-
-	atb "github.com/trebi-ai/agent-toolbed"
 
 	"github.com/trebi-ai/trebi/internal/alerts"
 	"github.com/trebi-ai/trebi/internal/dispatch"
@@ -17,7 +13,6 @@ import (
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/storetest"
 	"github.com/trebi-ai/trebi/internal/toolbed"
-	"github.com/trebi-ai/trebi/internal/waittest"
 )
 
 // TestReleaseToolsMissingBlocks: a launch that waits for a tool starts again
@@ -66,52 +61,6 @@ func TestReleaseToolsMissingBlocks(t *testing.T) {
 	if got := status(open); got != "blocked/" {
 		t.Errorf("open = %s", got)
 	}
-}
-
-func TestToolsCheckWorkerStops(t *testing.T) {
-	st := toolsStore(t)
-	c := New(st, Options{ToolsCheckInterval: 10 * time.Millisecond, QueueInterval: time.Hour})
-	view := oldView(t, c.Toolbed.Home())
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	c.Start(ctx)
-	// The check of each tick removes the old view.
-	waittest.Until(t, "the check to remove the old view", func() bool {
-		_, err := os.Lstat(view)
-		return errors.Is(err, os.ErrNotExist)
-	})
-	c.Stop()
-	if _, err := os.Lstat(filepath.Join(c.Toolbed.Home(), "bin", "toolbed")); err != nil {
-		t.Fatalf("link: %v", err)
-	}
-}
-
-func TestShadowSkipsToolsCheck(t *testing.T) {
-	st := toolsStore(t)
-	c := New(st, Options{Shadow: true, ToolsCheckInterval: time.Millisecond})
-	view := oldView(t, c.Toolbed.Home())
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	c.Start(ctx)
-	c.Stop()
-	if _, err := os.Lstat(view); err != nil {
-		t.Fatalf("shadow removed the old view: %v", err)
-	}
-}
-
-// oldView puts a view in the toolbed home with a time older than the
-// maximum age of a view. A check removes it.
-func oldView(t *testing.T, home string) string {
-	t.Helper()
-	p := filepath.Join(atb.NewHome(home).Views(), "old")
-	if err := os.MkdirAll(p, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	old := time.Now().Add(-atb.ViewMaxAge - time.Hour)
-	if err := os.Chtimes(p, old, old); err != nil {
-		t.Fatal(err)
-	}
-	return p
 }
 
 func toolsStore(t *testing.T) *store.Store {

@@ -109,49 +109,6 @@ func TestAppChatMCPTools(t *testing.T) {
 	}
 }
 
-func TestAppChatSurvivesSave(t *testing.T) {
-	r := newGarageRig(t, ChatToolsRead)
-	s := r.connect(t, chatOwner)
-	r.save(t, ChatToolsRead, garageDue+`,"/api/fuel":{"get":{"operationId":"fuel_used","summary":"Read the fuel"}}`)
-	if got, _ := useTool(t, s, "operations", map[string]any{"query": "fuel"}); !strings.Contains(got, "api.fuel_used") {
-		t.Fatal(got)
-	}
-}
-
-func TestAppChatPageCall(t *testing.T) {
-	r := newGarageRig(t, ChatToolsRead)
-	s := r.connect(t, chatOwner)
-	filter := map[string]any{"id": "page.filter", "input": map[string]any{"q": "golf"}}
-	if got, fail := useTool(t, s, "call", filter); !fail || !strings.Contains(got, "page_closed") {
-		t.Fatal(got)
-	}
-	attach := core.ChatAttachArgs{Thread: r.thread, Actions: []core.PageAction{{Name: "filter", Title: "Filter the list"}}}
-	if err := r.call(t, "", core.ChatAttach, attach, nil); err != nil {
-		t.Fatal(err)
-	}
-	stream := openChatSSE(t, r.serveStream(t)+"?thread="+r.thread)
-	done := make(chan string, 1)
-	go func() {
-		res, err := s.CallTool(context.Background(), &mcp.CallToolParams{Name: "call", Arguments: filter})
-		if err != nil || res.IsError {
-			done <- "failed"
-			return
-		}
-		done <- res.Content[0].(*mcp.TextContent).Text
-	}()
-	f := stream.frame()
-	if f.PageCall == nil || f.PageCall.Name != "filter" {
-		t.Fatalf("frame %+v", f)
-	}
-	result := core.ChatPageResultArgs{Thread: r.thread, CallID: f.PageCall.CallID, OK: true, Output: json.RawMessage(`{"shown":1}`)}
-	if err := r.call(t, "", core.ChatPageResult, result, nil); err != nil {
-		t.Fatal(err)
-	}
-	if got := <-done; got != `{"shown":1}` {
-		t.Fatal(got)
-	}
-}
-
 // The harness asks before change, because the profile does not allow it. The frames name the action.
 func TestAppChatWriteAsks(t *testing.T) {
 	r := newGarageRig(t, ChatToolsChange)

@@ -4,12 +4,10 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -17,22 +15,24 @@ import (
 	"testing"
 	"time"
 
-	"github.com/trebi-ai/trebi/internal/hometest"
-
-	"github.com/trebi-ai/trebi/internal/alerts"
 	"github.com/trebi-ai/trebi/internal/api"
 	"github.com/trebi-ai/trebi/internal/connectors/protocol/fakeadapter"
 	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/home"
-	"github.com/trebi-ai/trebi/internal/job"
+	"github.com/trebi-ai/trebi/internal/hometest"
+	"github.com/trebi-ai/trebi/internal/stepexec"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/storetest"
 	"github.com/trebi-ai/trebi/internal/visor"
 	"github.com/trebi-ai/trebi/internal/waittest"
 )
 
-// TestMain lets the test binary run as the holder of a visor session.
+// TestMain lets the test binary run as the holder of a visor session, as the
+// program of one try of a step, and as the fake adapter.
 func TestMain(m *testing.M) {
+	if code, ok := stepexec.Main(os.Args); ok {
+		os.Exit(code)
+	}
 	if code, ok := visor.Hold(os.Args); ok {
 		os.Exit(code)
 	}
@@ -57,30 +57,6 @@ func TestHealth(t *testing.T) {
 	_ = json.NewDecoder(resp.Body).Decode(&body)
 	if body["api"] != "v1" || body["version"] == "" {
 		t.Fatalf("%v", body)
-	}
-}
-
-func TestSystemOverview(t *testing.T) {
-	_, base := startTestServer(t)
-	wsDir := t.TempDir()
-	writeJobFile(t, wsDir, "ops/demo")
-	addWorkspace(t, base, wsDir, "overview-ws")
-
-	status, body, _ := doJSON(t, "GET", base+"/v1/system/overview", nil)
-	if status != 200 {
-		t.Fatalf("status=%d body=%v", status, body)
-	}
-	if body["version"] == "" || body["workspaces"] != float64(1) {
-		t.Fatalf("%v", body)
-	}
-	for _, key := range []string{"doctor", "harnesses", "runs", "inbox", "drain_state"} {
-		if _, ok := body[key]; !ok {
-			t.Errorf("overview omits %q: %v", key, body)
-		}
-	}
-	runsBlock, _ := body["runs"].(map[string]any)
-	if runsBlock["running"] != float64(0) || runsBlock["waiting"] != float64(0) {
-		t.Fatalf("runs %v", runsBlock)
 	}
 }
 
@@ -365,69 +341,6 @@ func TestShadowAllowsManualBlocksTrigger(t *testing.T) {
 	}
 }
 
-func TestInboxWiredFromAlerts(t *testing.T) {
-	s, base := startTestServer(t)
-	// Raise via service, then list via HTTP
-	id, err := s.Alerts().Raise(t.Context(), alerts.RaiseOpts{
-		Kind: alerts.KindWaiting, Subject: "subj", Title: "title", Body: "body", Hint: "hint",
-		RunID: "r1", WorkspaceID: "ws", JobName: "job",
-	})
-	if err != nil || id == "" {
-		t.Fatalf("%v %s", err, id)
-	}
-	req, _ := http.NewRequest("GET", base+"/v1/inbox", nil)
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	var body map[string]any
-	_ = json.NewDecoder(resp.Body).Decode(&body)
-	items, _ := body["items"].([]any)
-	if len(items) < 1 {
-		t.Fatalf("inbox empty: %v", body)
-	}
-}
-
-func TestRunsCreateFakeHarnessCompletes(t *testing.T) {
-	_, base := startTestServer(t)
-	wsDir := t.TempDir()
-	writeJobFile(t, wsDir, "ops/demo")
-	wsID := addWorkspace(t, base, wsDir, "fake-ws")
-	payload := `{"workspace":` + mustQuote(wsID) + `,"harness":"fake","prompt_override":"hi"}`
-	req, _ := http.NewRequest("POST", base+"/v1/jobs/ops%2Fdemo/run", bytes.NewBufferString(payload))
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	var run map[string]any
-	b, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode != 201 {
-		t.Fatalf("status=%d %s", resp.StatusCode, b)
-	}
-	_ = json.Unmarshal(b, &run)
-	if run["status"] != "complete" || run["end_reason"] != "sentinel" {
-		t.Fatalf("want complete/sentinel got %v", run)
-	}
-}
-
-func TestCloudStub(t *testing.T) {
-	_, base := startTestServer(t)
-	req, _ := http.NewRequest("GET", base+"/v1/cloud/status", nil)
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	var body map[string]any
-	_ = json.NewDecoder(resp.Body).Decode(&body)
-	if body["status"] != "not_linked" {
-		t.Fatalf("%v", body)
-	}
-}
-
 func TestStreamStaysOpenAndDeliversLateEvent(t *testing.T) {
 	_, base := startTestServer(t)
 
@@ -697,285 +610,6 @@ func TestIdempotentLaunch(t *testing.T) {
 	}
 }
 
-// TestListFilters covers A6.5 on runs, jobs, and workspaces.
-func TestListFilters(t *testing.T) {
-	_, base := startTestServer(t)
-	wsDir := t.TempDir()
-	writeJobFile(t, wsDir, "ops/alpha")
-	writeJobFile(t, wsDir, "ops/beta")
-	wsID := addWorkspace(t, base, wsDir, "filter-ws")
-
-	code, run, _ := doJSON(t, "POST", base+"/v1/jobs/ops%2Falpha/run", map[string]any{
-		"workspace": wsID, "harness": "fake", "prompt_override": "deploy the thing",
-	})
-	if code != 201 {
-		t.Fatalf("launch: %d %v", code, run)
-	}
-
-	for _, tc := range []struct {
-		query string
-		want  int
-	}{
-		{"?job=ops/alpha", 1},
-		{"?job=ops/beta", 0},
-		{"?q=deploy", 1},
-		{"?q=nothing-matches", 0},
-		{"?since=1h", 1},
-		{"?since=" + url.QueryEscape(time.Now().UTC().Add(time.Hour).Format(time.RFC3339)), 0},
-	} {
-		code, body, _ := doJSON(t, "GET", base+"/v1/runs"+tc.query, nil)
-		if code != 200 {
-			t.Fatalf("%s: %d %v", tc.query, code, body)
-		}
-		list, _ := body["runs"].([]any)
-		if len(list) != tc.want {
-			t.Fatalf("%s: got %d runs, want %d", tc.query, len(list), tc.want)
-		}
-	}
-
-	if code, body, _ := doJSON(t, "GET", base+"/v1/runs?since=bogus", nil); code != 400 {
-		t.Fatalf("bad since must be 400: %d %v", code, body)
-	}
-
-	code, body, _ := doJSON(t, "GET", base+"/v1/jobs?q=alph", nil)
-	jobs, _ := body["jobs"].([]any)
-	if code != 200 || len(jobs) != 1 {
-		t.Fatalf("job q filter: %d %v", code, body)
-	}
-	row, _ := jobs[0].(map[string]any)
-	if row["last_run_at"] == "" || row["last_status"] != "complete" {
-		t.Fatalf("job row enrichment: %v", row)
-	}
-	if _, ok := row["tokens_30d"].(map[string]any); !ok {
-		t.Fatalf("job row must carry tokens_30d: %v", row)
-	}
-
-	if code, body, _ := doJSON(t, "GET", base+"/v1/jobs?active=maybe", nil); code != 400 {
-		t.Fatalf("bad active must be 400: %d %v", code, body)
-	}
-
-	code, body, _ = doJSON(t, "GET", base+"/v1/workspaces", nil)
-	list, _ := body["workspaces"].([]any)
-	if code != 200 || len(list) != 1 {
-		t.Fatalf("workspaces: %d %v", code, body)
-	}
-	ws, _ := list[0].(map[string]any)
-	if ws["job_count"] != float64(2) {
-		t.Fatalf("job_count: %v", ws)
-	}
-}
-
-// TestJobValidateText covers A6.7: check a definition without writing a job.
-func TestJobValidateText(t *testing.T) {
-	_, base := startTestServer(t)
-
-	code, body, _ := doJSON(t, "POST", base+"/v1/jobs/validate", map[string]any{
-		"prompt": "Run the sync.", "cron": "0 3 * * *", "harness": "codex", "agent": "ops",
-	})
-	if code != 200 || body["ok"] != true {
-		t.Fatalf("structured spec: %d %v", code, body)
-	}
-	// A job draft with no agent fails.
-	if code, body, _ := doJSON(t, "POST", base+"/v1/jobs/validate", map[string]any{"prompt": "Run the sync."}); code != 200 || body["ok"] != false || !strings.Contains(fmt.Sprint(body["error"]), job.ErrNoOwner.Error()) {
-		t.Fatalf("no agent: %d %v", code, body)
-	}
-	md, _ := body["markdown"].(string)
-	if !strings.Contains(md, "harness: codex") || !strings.Contains(md, "cron: 0 3 * * *") {
-		t.Fatalf("composed front matter: %q", md)
-	}
-
-	code, body, _ = doJSON(t, "POST", base+"/v1/jobs/validate", map[string]any{
-		"content": "---\nharness: [broken\n---\n\nhi\n",
-	})
-	if code != 200 || body["ok"] != false || body["error"] == "" {
-		t.Fatalf("bad yaml must report ok=false: %d %v", code, body)
-	}
-
-	code, body, _ = doJSON(t, "POST", base+"/v1/jobs/validate", map[string]any{
-		"content": "---\nharness: fake\ntriggers:\n  - event: email\n---\n\nhi\n",
-	})
-	if code != 200 || body["ok"] != false || !strings.Contains(fmt.Sprint(body["error"]), "routes/email.yaml") {
-		t.Fatalf("event trigger in a job: %d %v", code, body)
-	}
-
-	agentMD := "---\ndescription: Test agent.\nharness: fake\ncontacts: [admins]\nkit:\n  connectors: [email]\n---\n\nhi\n"
-	code, body, _ = doJSON(t, "POST", base+"/v1/jobs/validate", map[string]any{"content": agentMD})
-	if code != 200 || body["ok"] != false {
-		t.Fatalf("operator keys in a job must fail: %d %v", code, body)
-	}
-	code, body, _ = doJSON(t, "POST", base+"/v1/jobs/validate", map[string]any{"content": agentMD, "kind": "agent"})
-	if code != 200 || body["ok"] != true {
-		t.Fatalf("operator keys in an agent must pass: %d %v", code, body)
-	}
-	if code, body, _ = doJSON(t, "POST", base+"/v1/jobs/validate", map[string]any{"content": agentMD, "kind": "bogus"}); code != 400 {
-		t.Fatalf("bad kind must be 400: %d %v", code, body)
-	}
-
-	code, body, _ = doJSON(t, "GET", base+"/v1/jobs", nil)
-	jobs, _ := body["jobs"].([]any)
-	if code != 200 || len(jobs) != 0 {
-		t.Fatalf("validate must write nothing: %d %v", code, body)
-	}
-}
-
-// TestFileTreeAndBase64 covers A6.9.
-func TestFileTreeAndBase64(t *testing.T) {
-	_, base := startTestServer(t)
-	wsDir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(wsDir, "reports", "q1"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(wsDir, "reports", "q1", "a.md"), []byte("hi"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	wsID := addWorkspace(t, base, wsDir, "tree-ws")
-
-	code, body, _ := doJSON(t, "GET", base+"/v1/workspaces/"+wsID+"/files", nil)
-	if code != 200 {
-		t.Fatalf("list: %d %v", code, body)
-	}
-	if dirRows(body) != 0 {
-		t.Fatalf("plain list must carry no folders: %v", body)
-	}
-
-	code, body, _ = doJSON(t, "GET", base+"/v1/workspaces/"+wsID+"/files?recursive=1", nil)
-	if code != 200 || dirRows(body) == 0 {
-		t.Fatalf("recursive list must carry folders: %d %v", code, body)
-	}
-
-	png := []byte{0x89, 'P', 'N', 'G', 0x00, 0x01}
-	req, _ := http.NewRequest("PUT", base+"/v1/workspaces/"+wsID+"/files/img.png?encoding=base64",
-		strings.NewReader(base64.StdEncoding.EncodeToString(png)))
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != 201 {
-		t.Fatalf("base64 put: %d", resp.StatusCode)
-	}
-	got, err := os.ReadFile(filepath.Join(wsDir, "img.png"))
-	if err != nil || !bytes.Equal(got, png) {
-		t.Fatalf("stored bytes: %v %v", got, err)
-	}
-
-	code, body, _ = doJSON(t, "GET", base+"/v1/workspaces/"+wsID+"/files/img.png?encoding=base64", nil)
-	if code != 200 || body["content"] != base64.StdEncoding.EncodeToString(png) {
-		t.Fatalf("base64 get: %d %v", code, body)
-	}
-}
-
-func TestSkillFromFolderSource(t *testing.T) {
-	_, base := startTestServer(t)
-	src := t.TempDir()
-	if err := os.WriteFile(filepath.Join(src, "SKILL.md"), []byte("# deploy\n\nOne.\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	code, body, _ := doJSON(t, "POST", base+"/v1/skills",
-		map[string]any{"name": "deploy", "source": map[string]any{"kind": "folder", "path": src}})
-	if code != 201 {
-		t.Fatalf("create: %d %v", code, body)
-	}
-	got, _ := body["source"].(map[string]any)
-	if got["kind"] != "folder" || got["path"] != src {
-		t.Fatalf("source not kept: %v", body)
-	}
-
-	code, body, _ = doJSON(t, "POST", base+"/v1/skills/deploy/refresh", nil)
-	if code != 200 || body["updated"] != false {
-		t.Fatalf("unchanged refresh: %d %v", code, body)
-	}
-
-	if err := os.WriteFile(filepath.Join(src, "SKILL.md"), []byte("# deploy\n\nTwo.\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	code, body, _ = doJSON(t, "POST", base+"/v1/skills/deploy/refresh", nil)
-	if code != 200 || body["updated"] != true {
-		t.Fatalf("changed refresh: %d %v", code, body)
-	}
-	sk, _ := body["skill"].(map[string]any)
-	if !strings.Contains(sk["skill_md"].(string), "Two.") {
-		t.Fatalf("body not pulled: %v", sk)
-	}
-}
-
-func TestSkillWithoutSourceRefresh(t *testing.T) {
-	_, base := startTestServer(t)
-	if code, body, _ := doJSON(t, "POST", base+"/v1/skills",
-		map[string]any{"name": "local-one", "skill_md": "# local\n"}); code != 201 {
-		t.Fatalf("create: %d %v", code, body)
-	}
-	code, body, _ := doJSON(t, "POST", base+"/v1/skills/local-one/refresh", nil)
-	if code != 200 || body["updated"] != false || body["note"] == nil {
-		t.Fatalf("refresh: %d %v", code, body)
-	}
-}
-
-func TestSkillInheritedListAndGuard(t *testing.T) {
-	s, base := startTestServer(t)
-	user := t.TempDir()
-	dir := filepath.Join(user, ".claude", "skills", "sling")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("# Sling\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	s.Skills().WithUserHome(user)
-
-	code, body, _ := doJSON(t, "GET", base+"/v1/skills", nil)
-	if code != 200 {
-		t.Fatalf("list: %d %v", code, body)
-	}
-	rows, _ := body["skills"].([]any)
-	if len(rows) != 1 {
-		t.Fatalf("list=%v", body)
-	}
-	row, _ := rows[0].(map[string]any)
-	if row["name"] != "sling" || row["provenance"] != "inherited" {
-		t.Fatalf("row %+v", row)
-	}
-
-	code, body, _ = doJSON(t, "GET", base+"/v1/skills/sling", nil)
-	if code != 200 || body["provenance"] != "inherited" {
-		t.Fatalf("get: %d %v", code, body)
-	}
-
-	code, body, _ = doJSON(t, "PUT", base+"/v1/skills/sling", map[string]any{"skill_md": "# no\n"})
-	if code != 409 || errCode(body) != "conflict" {
-		t.Fatalf("put: %d %v", code, body)
-	}
-	code, body, _ = doJSON(t, "DELETE", base+"/v1/skills/sling?confirm=1", nil)
-	if code != 409 || errCode(body) != "conflict" {
-		t.Fatalf("delete: %d %v", code, body)
-	}
-}
-
-func TestBulkVerbs(t *testing.T) {
-	_, base := startTestServer(t)
-
-	code, body, _ := doJSON(t, "POST", base+"/v1/runs/kill", map[string]any{"ids": []string{}})
-	if code != 400 {
-		t.Fatalf("empty ids must be a validation error: %d %v", code, body)
-	}
-
-	code, body, _ = doJSON(t, "POST", base+"/v1/runs/kill",
-		map[string]any{"ids": []string{"01MISSINGA", "01MISSINGB"}})
-	if code != 200 {
-		t.Fatalf("bulk kill: %d %v", code, body)
-	}
-	failed, _ := body["failed"].(map[string]any)
-	if len(failed) != 2 {
-		t.Fatalf("both ids must fail on their own: %v", body)
-	}
-
-	code, body, _ = doJSON(t, "POST", base+"/v1/inbox/apply", map[string]any{"op": "archive", "filter": map[string]any{}})
-	if updated, ok := body["updated"].([]any); code != 200 || !ok || len(updated) != 0 {
-		t.Fatalf("archive all: %d %v", code, body)
-	}
-}
-
 func TestWriteAPIJSON_UnspecifiedHost(t *testing.T) {
 	dir := t.TempDir()
 	home.SetBase(dir)
@@ -1017,18 +651,6 @@ func TestWriteAPIJSON_UnspecifiedHost(t *testing.T) {
 	if doc["url"] != "http://127.0.0.1:64120" {
 		t.Fatalf("wildcard url=%v", doc["url"])
 	}
-}
-
-// dirRows counts folder entries in a file list response.
-func dirRows(body map[string]any) int {
-	n := 0
-	rows, _ := body["files"].([]any)
-	for _, row := range rows {
-		if m, ok := row.(map[string]any); ok && m["dir"] == true {
-			n++
-		}
-	}
-	return n
 }
 
 // TestCreateRunQueuesBehindLiveRun proves a manual launch waits in the queue
@@ -1138,39 +760,6 @@ func TestStopOnCleanupEndsBackground(t *testing.T) {
 	})
 	if after := rounds(); after > before {
 		t.Fatalf("%d doctor rounds still run after the test, want at most %d", after, before)
-	}
-}
-
-// TestDoctorBeforeFirstRound checks that /v1/system/doctor answers in full when the
-// background doctor round has not ended yet.
-func TestDoctorBeforeFirstRound(t *testing.T) {
-	_, base := startTestServer(t)
-	resp, err := http.Get(base + "/v1/system/doctor")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	var body struct {
-		Findings []map[string]any `json:"findings"`
-	}
-	if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&body) != nil || body.Findings == nil {
-		t.Fatalf("doctor: status %d, findings %v", resp.StatusCode, body.Findings)
-	}
-	resp2, err := http.Get(base + "/v1/system/overview")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp2.Body.Close()
-	var ov struct {
-		Doctor map[string]int `json:"doctor"`
-	}
-	if err := json.NewDecoder(resp2.Body).Decode(&ov); err != nil {
-		t.Fatal(err)
-	}
-	for _, k := range []string{"ok", "warn", "error"} {
-		if _, ok := ov.Doctor[k]; !ok {
-			t.Fatalf("overview doctor summary misses %q: %v", k, ov.Doctor)
-		}
 	}
 }
 

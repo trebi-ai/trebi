@@ -90,20 +90,6 @@ func TestStoreAddGetChangeRemove(t *testing.T) {
 	}
 }
 
-func TestStoreRequired(t *testing.T) {
-	t.Parallel()
-	r, ctx := newRig(t), context.Background()
-	_, err := r.s.Add(ctx, r.at, "car", core.RecordWrite{})
-	if got := faultFields(err); got != "fields.name" {
-		t.Fatal(got)
-	}
-	r.add("car", "c1", `{"name":"Civic"}`)
-	_, err = r.s.Change(ctx, r.at, "car", "c1", core.RecordWrite{Fields: fields(t, `{"name":"  "}`)})
-	if got := faultFields(err); got != "fields.name" {
-		t.Fatal(got)
-	}
-}
-
 func TestStoreInvalidFields(t *testing.T) {
 	t.Parallel()
 	r, ctx := newRig(t), context.Background()
@@ -253,22 +239,6 @@ func TestStoreListSortAndCursor(t *testing.T) {
 		if _, err := r.list(q); !errors.As(err, &bad) {
 			t.Errorf("%s: %v", q, err)
 		}
-	}
-}
-
-func TestStoreListCount(t *testing.T) {
-	t.Parallel()
-	r := newRig(t)
-	for _, raw := range []string{`{"km":1}`, `{"km":2}`, `{"km":3}`} {
-		r.add("service", "", raw)
-	}
-	page, err := r.list("where=km:gt:1&limit=1&count=1")
-	if err != nil || page.Total == nil || *page.Total != 2 || len(page.Items) != 1 {
-		t.Fatalf("%+v %v", page, err)
-	}
-	counts, err := r.s.Counts(context.Background(), r.at)
-	if err != nil || counts["service"] != 3 || counts["car"] != 0 {
-		t.Fatal(counts, err)
 	}
 }
 

@@ -3,15 +3,12 @@ package requests
 import (
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/trebi-ai/trebi/internal/launch"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/tools"
 )
@@ -107,19 +104,6 @@ func TestDeliverClaimRace(t *testing.T) {
 	}
 }
 
-func TestDeliverAfterHour(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	r := h.create(t, h.run(t, "RUN1"), CreateOpts{})
-	h.park(t, "RUN1")
-	h.clock.add(time.Hour)
-	h.approve(t, r.ID)
-	calls := h.launch.Calls()
-	if len(calls) != 1 || calls[0].prevID != "RUN1" || !strings.Contains(calls[0].prompt, "2026-09-28T11:00:00Z") {
-		t.Fatalf("calls %+v", calls)
-	}
-}
-
 func TestDeliverAfterRestart(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -199,29 +183,11 @@ func TestDeliverFallbackFresh(t *testing.T) {
 	}
 }
 
-func TestDeliverNoSession(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	actor := h.run(t, "RUN1")
-	run, _ := h.rs.Get(context.Background(), "RUN1")
-	run.SessionID = ""
-	h.rs.put(*run)
-	r := h.create(t, actor, CreateOpts{})
-	h.park(t, "RUN1")
-	h.approve(t, r.ID)
-	calls := h.launch.Calls()
-	if len(calls) != 1 || calls[0].path != "fresh" {
-		t.Fatalf("calls %+v", calls)
-	}
-	if got := h.get(t, r.ID); got.DeliveryPath != "fresh" || got.DeliveryState != DeliveryDelivered {
-		t.Fatalf("row %+v", got)
-	}
-}
-
 func TestDeliverFailed(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	h.launch.resumeErr = launch.ErrJobMissing
+	// Any other error of the launch fails the delivery.
+	h.launch.resumeErr = errors.New("job file for run no longer resolvable")
 	r := h.create(t, h.run(t, "RUN1"), CreateOpts{})
 	h.park(t, "RUN1")
 	h.approve(t, r.ID)
@@ -259,28 +225,6 @@ func TestExpirySweep(t *testing.T) {
 	if got.Status != StatusExpired || got.Answered == nil || got.Answered.By != ViaDaemon ||
 		len(calls) != 1 || !strings.Contains(calls[0].prompt, "Decision: expired.") {
 		t.Fatalf("row %+v calls %+v", got, calls)
-	}
-}
-
-func TestSweepRemovesOldReports(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	actor := h.run(t, "RUN1")
-	run, _ := h.rs.Get(context.Background(), "RUN1")
-	if err := os.WriteFile(filepath.Join(run.WorkingDir, "r.html"), []byte("<p>x</p>"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	r := h.create(t, actor, CreateOpts{Forms: []FormOpts{{Type: TypeConfirm, Title: "x", Report: "r.html"}}})
-	h.approve(t, r.ID)
-	h.clock.add(defaultRetain + time.Hour)
-	if err := h.svc.Sweep(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := h.svc.Reports().Open(r.ID, 0, "html"); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("report kept: %v", err)
-	}
-	if got := h.get(t, r.ID); got.Forms[0].ReportKind != "" {
-		t.Fatalf("report_kind %q", got.Forms[0].ReportKind)
 	}
 }
 

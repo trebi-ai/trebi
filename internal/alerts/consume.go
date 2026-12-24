@@ -893,11 +893,16 @@ func (s *Service) approvalQuestion(ctx context.Context, runID string) string {
 }
 
 func (s *Service) onRunFailed(ctx context.Context, ev store.StreamEvent, attrs map[string]string) {
+	// A child run of a step, or a test run, alerts no one: its parent run
+	// does, and a test sends no alert.
+	if attrs["role"] != "" {
+		return
+	}
 	reason := s.reportedReason(ctx, ev.ID)
 	if attrs["owner_id"] != "" && attrs["kind"] == "job" && s.failureRouter != nil {
 		handled, err := s.failureRouter.RouteFailure(ctx, RunFailure{
 			RunID: ev.ID, WorkspaceID: attrs["workspace"], JobID: attrs["job_id"], JobName: attrs["job_name"],
-			OwnerID: attrs["owner_id"], EndReason: attrs["end_reason"], Reason: reason,
+			OwnerID: attrs["owner_id"], EndReason: attrs["end_reason"], Reason: reason, Runtime: attrs["runtime"],
 		})
 		if err != nil {
 			s.log.Warn("failure route", "run", ev.ID, "error", err)
@@ -915,15 +920,20 @@ func (s *Service) onRunFailed(ctx context.Context, ev store.StreamEvent, attrs m
 		s.log.Warn("raise run_failed", "run", ev.ID, "error", err)
 		return
 	}
-	why := endReasonText(attrs["end_reason"])
-	if reason != "" {
-		why = "The agent said: " + reason
-	}
-	opts.Body = strings.TrimSpace(capFirst(s.runOf(ctx, opts.names.Owner(), ev.ID)) + " failed. " + why)
+	opts.Body = strings.TrimSpace(capFirst(s.runOf(ctx, opts.names.Owner(), ev.ID)) + " failed. " + s.RunWhy(ctx, ev.ID, attrs["end_reason"]))
 	_, err := s.Raise(ctx, opts)
 	if err != nil {
 		s.log.Warn("raise run_failed", "run", ev.ID, "error", err)
 	}
+}
+
+// RunWhy says in plain words why a run ended: the reason that the run
+// reported, else the words of its end reason.
+func (s *Service) RunWhy(ctx context.Context, runID, endReason string) string {
+	if reason := s.reportedReason(ctx, runID); reason != "" {
+		return "The agent said: " + reason
+	}
+	return endReasonText(endReason)
 }
 
 // reportedReason is the reason of a run that reported it cannot do its task
@@ -945,6 +955,10 @@ func (s *Service) reportedReason(ctx context.Context, runID string) string {
 }
 
 func (s *Service) onRunUpdated(ctx context.Context, ev store.StreamEvent, attrs map[string]string) {
+	// The child of a step changes no item: its parent run does.
+	if attrs["role"] != "" {
+		return
+	}
 	// run.failed is only status failed. A timeout and a lost session end
 	// with run.updated, so they take the same failure path here.
 	if attrs["status"] == "timed_out" || (attrs["status"] == "exited" && attrs["end_reason"] == "session_gone") {

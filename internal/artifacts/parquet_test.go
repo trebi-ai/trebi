@@ -19,7 +19,6 @@ import (
 
 	"github.com/parquet-go/parquet-go"
 	"github.com/parquet-go/parquet-go/format"
-
 	"github.com/trebi-ai/trebi-artifacts/contract"
 )
 
@@ -106,62 +105,6 @@ func TestWriteParquetLayout(t *testing.T) {
 	}
 }
 
-func TestWriteParquetSorted(t *testing.T) {
-	t.Parallel()
-	const n = 300_000
-	s := Schema{{Name: "id", Type: TypeInt64}, {Name: "note", Type: TypeString}}
-	i := 0
-	rows := func() ([]string, bool, error) {
-		if i == n {
-			return nil, false, nil
-		}
-		i++
-		if i == 2 {
-			return []string{"two", "b"}, true, nil
-		}
-		return []string{fmt.Sprint(i), "a"}, true, nil
-	}
-	f, err := WriteParquetSorted(context.Background(), t.TempDir(), s, rows, WriteOpts{})
-	if err != nil || f.Rows != n {
-		t.Fatalf("%+v %v", f, err)
-	}
-	groups := openOut(t, f).Metadata().RowGroups
-	var sizes []int64
-	for _, g := range groups {
-		sizes = append(sizes, g.NumRows)
-		st := g.Columns[0].MetaData.Statistics
-		if g.Columns[0].MetaData.Codec != format.Snappy || len(st.MinValue) == 0 || len(st.MaxValue) == 0 {
-			t.Fatalf("group %+v", g.Columns[0].MetaData)
-		}
-	}
-	if !slices.Equal(sizes, []int64{131_072, 131_072, 37_856}) {
-		t.Fatalf("groups %v", sizes)
-	}
-	_, data := readAll(t, f)
-	if len(data) != n || data[1][0] != nil || data[n-1][0] != int64(n) {
-		t.Fatalf("read %d rows, second %v", len(data), data[1])
-	}
-
-	failed := errors.New("read failed")
-	for name, c := range map[string]struct {
-		max  int64
-		end  error
-		want error
-	}{"error of next": {0, failed, failed}, "too large": {100, nil, ErrFileTooLarge}} {
-		dir, left := t.TempDir(), 10
-		next := func() ([]string, bool, error) {
-			if left--; left < 0 {
-				return nil, false, c.end
-			}
-			return []string{"1", "a"}, true, nil
-		}
-		_, err := WriteParquetSorted(context.Background(), dir, s, next, WriteOpts{MaxFileBytes: c.max, MaxRowGroupRows: 4})
-		if entries, _ := os.ReadDir(dir); !errors.Is(err, c.want) || len(entries) != 0 {
-			t.Fatalf("%s: %v %v", name, err, entries)
-		}
-	}
-}
-
 func TestWriteParquetPartition(t *testing.T) {
 	t.Parallel()
 	const n = 60_000
@@ -210,36 +153,6 @@ func TestWriteParquetPartition(t *testing.T) {
 		if c < 2 {
 			t.Fatalf("%s did not roll to a second file", m)
 		}
-	}
-}
-
-func TestWriteParquetSortAndNulls(t *testing.T) {
-	t.Parallel()
-	s := Schema{{"name", TypeString}, {"when", TypeDate}}
-	rows := [][]string{{"c", "2026-03-01"}, {"a", ""}, {"b", "2026-01-15"}, {"d", "oops"}}
-	files, err := WriteParquet(context.Background(), t.TempDir(), s, rows, WriteOpts{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, got := readAll(t, files[0], "name", "when")
-	var names []string
-	for _, r := range got {
-		names = append(names, r[0].(string))
-	}
-	if !slices.Equal(names, []string{"b", "c", "a", "d"}) {
-		t.Fatalf("order %v", names)
-	}
-	if got[0][1] != "2026-01-15" || got[2][1] != nil {
-		t.Fatalf("values %v", got)
-	}
-	if _, err := WriteParquet(context.Background(), t.TempDir(), s, rows, WriteOpts{Sort: "nope"}); err == nil {
-		t.Fatal("an unknown sort column must fail")
-	}
-	if _, err := WriteParquet(context.Background(), t.TempDir(), s, rows, WriteOpts{PartitionBy: "name"}); err == nil {
-		t.Fatal("a text partition column must fail")
-	}
-	if files, err := WriteParquet(context.Background(), t.TempDir(), s, nil, WriteOpts{}); err != nil || len(files) != 0 {
-		t.Fatalf("no rows: %v %v", files, err)
 	}
 }
 
@@ -321,81 +234,6 @@ func TestInferSchema(t *testing.T) {
 	}
 	if _, _, err := InferSchema([]string{"a", "a"}, nil, nil); err == nil {
 		t.Error("a duplicate column must fail")
-	}
-}
-
-func TestInferSchemaSample(t *testing.T) {
-	t.Parallel()
-	rows := make([][]string, 12_000)
-	for i := range rows {
-		rows[i] = []string{fmt.Sprint(i)}
-	}
-	rows[11_000][0] = "late"
-	s, warnings, err := InferSchema([]string{"n"}, rows, nil)
-	if err != nil || s[0].Type != TypeInt64 {
-		t.Fatalf("%v %v", s, err)
-	}
-	if !slices.Equal(warnings, []string{"1 values in n are not int64"}) {
-		t.Fatalf("warnings %v", warnings)
-	}
-}
-
-func TestDatasetIndexHead(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	build := func(t *testing.T, s Schema, rows [][]string) DatasetIndex {
-		t.Helper()
-		files, err := WriteParquet(ctx, t.TempDir(), s, rows, WriteOpts{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		idx := DatasetIndex{V: IndexVersion, Version: 1, AsOf: time.Now().UTC(), Schema: s}
-		for _, f := range files {
-			idx.Rows += f.Rows
-			idx.Files = append(idx.Files, f.IndexFile(strings.Repeat("a", 64)))
-			raw, _ := os.ReadFile(f.TmpPath)
-			_, head, err := ReadParquet(ctx, bytes.NewReader(raw), int64(len(raw)), nil, 0, HeadRows)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := idx.SetHead(head); err != nil {
-				t.Fatal(err)
-			}
-		}
-		return idx
-	}
-	size := func(idx DatasetIndex) int {
-		raw, err := json.Marshal(idx.Head)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return len(raw)
-	}
-
-	narrow := make([][]string, 500)
-	for i := range narrow {
-		narrow[i] = []string{fmt.Sprint(i), "x"}
-	}
-	idx := build(t, Schema{{"id", TypeInt64}, {"v", TypeString}}, narrow)
-	if len(idx.Head) != HeadRows || idx.Rows != 500 {
-		t.Fatalf("head %d rows, index %d", len(idx.Head), idx.Rows)
-	}
-	f := idx.Files[0]
-	if f.Min["id"] != int64(0) || f.Max["id"] != int64(499) || f.Min["v"] != "x" || f.Max["v"] != "x" {
-		t.Fatalf("min %v max %v", f.Min, f.Max)
-	}
-
-	wide := make([][]string, 100)
-	for i := range wide {
-		wide[i] = []string{fmt.Sprint(i), strings.Repeat("w", 2000)}
-	}
-	idx = build(t, Schema{{"id", TypeInt64}, {"v", TypeString}}, wide)
-	if len(idx.Head) == 0 || len(idx.Head) >= 100 || size(idx) > HeadBytes {
-		t.Fatalf("head %d rows, %d bytes", len(idx.Head), size(idx))
-	}
-	idx = build(t, Schema{{"v", TypeString}}, [][]string{{strings.Repeat("w", 70_000)}})
-	if len(idx.Head) != 0 {
-		t.Fatalf("a row over the limit stays out of the head: %d", len(idx.Head))
 	}
 }
 

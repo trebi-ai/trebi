@@ -67,6 +67,8 @@ type cliRun struct {
 	heldBackground bool
 	terminal       bool
 	stalled        bool
+	// stopped marks a turn that a person stopped.
+	stopped bool
 	// lastText is the assistant text since the last tool call.
 	lastText string
 	// uses folds the tool calls of the session into what it used.
@@ -243,6 +245,19 @@ func (cr *cliRun) isTerminal() bool {
 	cr.mu.Lock()
 	defer cr.mu.Unlock()
 	return cr.terminal
+}
+
+// setStopped marks or clears the stop of the current turn.
+func (cr *cliRun) setStopped(v bool) {
+	cr.mu.Lock()
+	cr.stopped = v
+	cr.mu.Unlock()
+}
+
+func (cr *cliRun) isStopped() bool {
+	cr.mu.Lock()
+	defer cr.mu.Unlock()
+	return cr.stopped
 }
 
 // setStalled records the stall observation latch.
@@ -506,7 +521,7 @@ func (s *Service) launchCLI(ctx context.Context, opts LaunchOpts) (*Run, error) 
 		Binary:      harnessProgram(bin, env["PATH"], os.Getenv("PATH")),
 		WorkingDir:  opts.WorkingDir,
 		Env:         env,
-		MCPServers:  mcpServers(opts.Actions, opts.Tools),
+		MCPServers:  mcpServers(opts.Actions, opts.Tools, s.runTrebiMCP(ctx, tool.Name(), "cli", opts.ActorToken)...),
 		Skills:      requestSkills(opts),
 		SessionID:   opts.SessionID,
 		Model:       opts.Model,
@@ -579,15 +594,23 @@ func (s *Service) launchCLI(ctx context.Context, opts LaunchOpts) (*Run, error) 
 // the run. Its detail is a agentcli.TurnRequest.
 const EventRequest = "request"
 
+// The run events of a stop: a person stopped the turn, or a held prompt
+// started the next vendor turn.
+const (
+	eventTurnStopped = "turn.stopped"
+	eventTurnStarted = "turn.started"
+)
+
 // Prompt origins on a user event: what made trebi write the prompt.
 const (
-	OriginLaunch    = "launch"
-	OriginResume    = "resume"
-	OriginMessage   = "message"
-	OriginRequest   = "request"
-	OriginAsk       = "ask"
-	OriginMemoryFix = "memory_fix"
-	OriginCoalesce  = "coalesce"
+	OriginLaunch     = "launch"
+	OriginResume     = "resume"
+	OriginMessage    = "message"
+	OriginRequest    = "request"
+	OriginAsk        = "ask"
+	OriginMemoryFix  = "memory_fix"
+	OriginOutputsFix = "outputs_fix"
+	OriginCoalesce   = "coalesce"
 )
 
 // origin is the prompt origin of the first prompt of a turn with reason r.
@@ -616,6 +639,7 @@ func (s *Service) promptCLI(ctx context.Context, runID string, cr *cliRun, p age
 	} else {
 		p.Text = atts.Inline(text)
 	}
+	cr.setStopped(false) // the mark of a stop ends at the next prompt
 	d, err := cr.sess.Send(ctx, p)
 	if errors.Is(err, agentwire.ErrUnsupported) && len(p.Attachments) > 0 {
 		p.Attachments, p.Text = nil, atts.Inline(text)
@@ -1052,7 +1076,16 @@ func (s *Service) addCLIToolEvent(ctx context.Context, runID string, ev agentwir
 		"name": ev.Tool.Name, "status": ev.Tool.Status,
 		"id": ev.Tool.ID, "input": s.clip(runID, ev.Tool.Input, 500), "output": s.clip(runID, ev.Tool.Output, 500),
 	}
-	// The label comes from the full input, before the cut.
+	// The label and the action come from the full input, before the cut.
+	if name := ev.Tool.Name; name != "" {
+		// Codex and OpenCode name an MCP tool with no server.
+		if ev.Tool.Server != "" {
+			name = "mcp__" + ev.Tool.Server + "__" + ev.Tool.ServerTool
+		}
+		if verb, subject := agentcli.ActionOf(name, s.Redactor(runID).String(ev.Tool.Input)); verb != "" {
+			detail["verb"], detail["subject"] = string(verb), subject
+		}
+	}
 	if ev.Tool.Input != "" {
 		detail["label"] = agentcli.StepLabel(ev.Tool.Name, ev.Tool.Input)
 		detail["kind"] = cmp.Or(string(ev.Tool.Kind), string(agentwire.ClassifyTool(ev.Tool.Name)))
@@ -1112,11 +1145,16 @@ func (s *Service) allEvents(ctx context.Context, runID string) ([]RunEvent, erro
 // CLITurns reconstructs the transcript from wire events (Part H: prefer live
 // events over the vendor jsonl). Empty means the pump recorded nothing usable,
 // and the caller falls back to the vendor session file.
-func (s *Service) CLITurns(ctx context.Context, runID string) ([]agentcli.Turn, error) { //nolint:gocyclo // one switch over the event kinds keeps the transcript order in one place
+func (s *Service) CLITurns(ctx context.Context, runID string) ([]agentcli.Turn, error) {
 	evs, err := s.allEvents(ctx, runID)
 	if err != nil {
 		return nil, err
 	}
+	return turnsOf(evs), nil
+}
+
+// turnsOf builds the transcript entries of run events.
+func turnsOf(evs []RunEvent) []agentcli.Turn { //nolint:gocyclo,funlen // one switch over the event kinds keeps the transcript order in one place
 	var turns []agentcli.Turn
 	// Tool calls open on a "started" event and close on a "completed"/"failed"
 	// one. The closing frame may carry only the id (claude tool_result frames
@@ -1131,6 +1169,11 @@ func (s *Service) CLITurns(ctx context.Context, runID string) ([]agentcli.Turn, 
 		call := agentcli.ToolCall{Name: d["name"], Input: d["input"], Output: d["output"], Label: d["label"], Kind: d["kind"]}
 		if call.Label == "" {
 			call.Label = agentcli.StepLabel(call.Name, call.Input)
+		}
+		call.Verb, call.Subject = agentcli.Verb(d["verb"]), d["subject"]
+		// An event of an older version has no verb.
+		if call.Verb == "" && !agentcli.QuietTool(call.Name) {
+			call.Verb = agentcli.VerbStep
 		}
 		return call
 	}
@@ -1199,12 +1242,13 @@ func (s *Service) CLITurns(ctx context.Context, runID string) ([]agentcli.Turn, 
 		if open.done {
 			continue
 		}
+		open.call.Running = true
 		turns = append(turns, agentcli.Turn{Role: "tools", Tools: []agentcli.ToolCall{open.call}, At: open.at})
 	}
 	if turns == nil {
 		turns = []agentcli.Turn{}
 	}
-	return turns, nil
+	return turns
 }
 
 // WithRequests merges the request events of the run into turns by time. Each
@@ -1336,7 +1380,24 @@ func (s *Service) finishCLIResult(ctx context.Context, runID string, opts Launch
 		// the next vendor turn.
 		cr.tracker.PromptWritten()
 		cr.stopKeepAlive()
+		cr.setStopped(false)
+		s.AddEvent(ctx, runID, eventTurnStarted, "wire", nil)
 		cr.result = nil
+		return
+	}
+	if cr.isStopped() {
+		// A person stopped the turn, so an error result is not a failure.
+		s.appendRunLog(runID, "turn stopped")
+		run, err := s.Get(ctx, runID)
+		if err == nil && (run.Session.KeepAliveMS > 0 || cr.tracker.Snapshot().Background > 0) {
+			if err := s.expireApprovals(ctx, runID); err != nil {
+				s.log.Warn("expire approvals", "id", runID, "err", err)
+			}
+			s.idleCLI(ctx, runID, cr)
+		} else {
+			s.terminateCLI(ctx, runID, cr, StatusExited, EndKill, tokens)
+		}
+		cr.setStopped(false)
 		return
 	}
 	if res.IsError {
@@ -1382,17 +1443,54 @@ func (s *Service) finishCLIResult(ctx context.Context, runID string, opts Launch
 			s.recordMemoryValid(ctx, run)
 		}
 	}
+	// Outputs gate: the fix is one more prompt on the same session, and a run
+	// whose outputs stay invalid fails.
+	if cur, problems, fix := s.outputsCheck(ctx, run); len(problems) > 0 {
+		if fix {
+			text := outputsFixMessage(cur.OutputSpec, problems, "")
+			if s.requestOutputsFix(ctx, cur, "wire", problems, text) == nil {
+				if _, err := s.promptCLI(ctx, runID, cr, agentwire.Prompt{Text: text, Kind: "outputs_fix"}, nil, OriginOutputsFix); err == nil {
+					cr.result = nil
+					return
+				}
+			}
+		}
+		s.recordOutputsInvalid(ctx, cur, "wire", problems)
+		s.terminateCLI(ctx, runID, cr, StatusFailed, EndOutput, tokens)
+		return
+	}
 	// A run that waits for a request answer parks at once: keep-alive would
 	// hold the session for nothing. An open background task holds the session
 	// also with no keep_alive: the session end stops the task.
 	if (run.Session.KeepAliveMS > 0 || cr.tracker.Snapshot().Background > 0) && !s.mustPark(ctx, runID) {
-		cr.restartKeepAlive(time.Now())
-		s.AddEvent(ctx, runID, "result", "wire", map[string]string{"keep_alive": "true"})
-		s.SetSessionState(ctx, runID, SessionIdle, "wire")
+		s.idleCLI(ctx, runID, cr)
 		return
 	}
 	s.appendRunLog(runID, "run complete")
 	s.terminateCLI(ctx, runID, cr, StatusComplete, EndResult, tokens)
+}
+
+// idleCLI keeps the session of an ended turn for the next prompt.
+func (s *Service) idleCLI(ctx context.Context, runID string, cr *cliRun) {
+	cr.restartKeepAlive(time.Now())
+	s.AddEvent(ctx, runID, "result", "wire", map[string]string{"keep_alive": "true"})
+	s.SetSessionState(ctx, runID, SessionIdle, "wire")
+}
+
+// Interrupt stops the current turn of the live session of a run. A run with a
+// keep-alive stays for the next prompt. Any other run ends as stopped.
+func (s *Service) Interrupt(ctx context.Context, runID string) error {
+	cr := s.cliRunFor(runID)
+	if cr == nil || cr.isTerminal() {
+		return fmt.Errorf("interrupt run %s: %w", runID, ErrNotRunning)
+	}
+	cr.setStopped(true)
+	s.AddEvent(ctx, runID, eventTurnStopped, "trebi", nil)
+	if err := cr.sess.Interrupt(ctx); err != nil {
+		cr.setStopped(false)
+		return fmt.Errorf("interrupt run %s: %w", runID, err)
+	}
+	return nil
 }
 
 // reportFailure records the reason of a run that reports it cannot do its
@@ -1485,6 +1583,10 @@ func (s *Service) afterCLIExit(ctx context.Context, runID string, opts LaunchOpt
 	if err != nil || run.Status.IsTerminal() || run.TurnCount != cr.turn {
 		return
 	}
+	if cr.isStopped() {
+		_ = s.TerminateTurn(ctx, runID, cr.turn, StatusExited, EndKill, cr.usageSoFar()) // as the other ends of this exit
+		return
+	}
 	if st := cr.sess.End(); !sawResult && st == agentvisor.StateLost {
 		// The visor lost the process, not the turn: resume it.
 		s.parkRestart(ctx, run, cr.usageSoFar(), "session "+string(st))
@@ -1499,6 +1601,15 @@ func (s *Service) afterCLIExit(ctx context.Context, runID string, opts LaunchOpt
 				s.recordMemoryInvalid(ctx, run, issues, "wire")
 			} else {
 				s.recordMemoryValid(ctx, run)
+			}
+		}
+		// The session is gone: a run whose outputs are not valid fails here,
+		// with no fix turn.
+		if run.OutputsState != OutputsValid {
+			if cur, problems, _ := s.outputsCheck(ctx, run); len(problems) > 0 {
+				s.recordOutputsInvalid(ctx, cur, "wire", problems)
+				_ = s.TerminateTurn(ctx, runID, cr.turn, StatusFailed, EndOutput, cr.usageSoFar())
+				return
 			}
 		}
 		end := EndResult
@@ -1560,6 +1671,10 @@ func (s *Service) stopCLIRun(runID string, cr *cliRun) {
 // CLI run first. The caller writes the terminal row.
 func (s *Service) teardownRuntime(ctx context.Context, run *Run) *pricing.TokenUsage {
 	removeRunEnvFile(run)
+	if run.Runtime == RuntimeSteps {
+		s.stopStepRun(ctx, run.ID)
+		return nil
+	}
 	var usage *pricing.TokenUsage
 	if cr := s.cliRunFor(run.ID); cr != nil && (run.TurnCount == 0 || cr.turn == run.TurnCount) {
 		usage = cr.usageSoFar()
@@ -1659,9 +1774,9 @@ func closeCLISession(sess *visor.Session) {
 // end reason restart (session_gone when it has no session), so that it
 // resumes after boot. While the visor does not answer, for example during its
 // upgrade, a live run stays live, the reaper leaves it alone, and the
-// reconcile tries again.
+// reconcile tries again. The child runs of Prompt steps are live runs too.
 func (s *Service) RecoverCLI(ctx context.Context) {
-	list, err := s.List(ctx, ListOpts{Status: string(StatusRunning), Limit: 500})
+	list, err := s.List(ctx, ListOpts{Status: string(StatusRunning), Limit: 500, Roles: sweepRoles()})
 	if err != nil {
 		s.log.Warn("list live runs", "error", err)
 		return

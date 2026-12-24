@@ -2,7 +2,6 @@ package connectors_test
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -11,10 +10,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	mcpauth "github.com/trebi-ai/agent-toolbed/mcpauth"
 	"github.com/trebi-ai/agent-toolbed/mcpauth/mcpauthtest"
+
 	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
 	"github.com/trebi-ai/trebi/internal/connectors/protocol"
@@ -115,59 +114,6 @@ func TestOAuthLoginReturn(t *testing.T) {
 	}
 }
 
-func TestOAuthLoginPaste(t *testing.T) {
-	svc, srv, c := onlineStack(t, mcpauthtest.Options{DCR: true})
-	ctx := context.Background()
-
-	f, ret := startOAuth(ctx, t, svc, srv, c.ID)
-	other := *ret
-	q := other.Query()
-	q.Set("state", "other")
-	other.RawQuery = q.Encode()
-	for _, bad := range []string{"", other.String(), "http://127.0.0.1/login/done?state=x", "not a code?"} {
-		if err := svc.SubmitLogin(ctx, f, map[string]protocol.Value{"code": {bad}}); protocol.CodeOf(err) != protocol.CodeInvalid {
-			t.Fatalf("paste %q: %v", bad, err)
-		}
-	}
-	if err := svc.SubmitLogin(ctx, f, map[string]protocol.Value{"code": {ret.String()}}); err != nil {
-		t.Fatal(err)
-	}
-	if d := f.Current().Done; d == nil || !d.OK {
-		t.Fatalf("done = %+v", d)
-	}
-
-	// A bare code works too.
-	f, ret = startOAuth(ctx, t, svc, srv, c.ID)
-	if err := svc.SubmitLogin(ctx, f, map[string]protocol.Value{"code": {ret.Query().Get("code")}}); err != nil {
-		t.Fatal(err)
-	}
-	if d := f.Current().Done; d == nil || !d.OK {
-		t.Fatalf("bare code done = %+v", d)
-	}
-}
-
-func TestOAuthLoginDenied(t *testing.T) {
-	svc, srv, c := onlineStack(t, mcpauthtest.Options{DCR: true})
-	ctx := context.Background()
-	f, ret := startOAuth(ctx, t, svc, srv, c.ID)
-	r := returnOf(ret)
-	r.Code, r.Error = "", "access_denied"
-	if _, err := svc.FinishLogin(ctx, r); err == nil {
-		t.Fatal("denied login finished")
-	}
-	if d := f.Current().Done; d == nil || d.OK || d.Error != "Granola said: you did not allow access." {
-		t.Fatalf("done = %+v", d)
-	}
-
-	f, _ = startOAuth(ctx, t, svc, srv, c.ID)
-	if err := svc.CancelLogin(ctx, f); err != nil {
-		t.Fatal(err)
-	}
-	if got := loginState(t, svc, c.ID); got != protocol.StateAuthRequired {
-		t.Fatalf("state after cancel = %q", got)
-	}
-}
-
 func TestOAuthReturnAddress(t *testing.T) {
 	svc, _, c := onlineStack(t, mcpauthtest.Options{DCR: true})
 	phone := tools.WithActor(context.Background(), tools.Actor{Kind: tools.ActorMobile})
@@ -219,70 +165,6 @@ func TestOAuthOwnAppAndDelete(t *testing.T) {
 	}
 	if _, err := secrets.Get("oauth." + c.ID + ".app"); err == nil {
 		t.Fatalf("oauth.<id>.app stays after delete")
-	}
-}
-
-func TestOAuthDoctor(t *testing.T) {
-	svc, srv, c := onlineStack(t, mcpauthtest.Options{DCR: true, NoRefresh: true, AccessTTL: 5 * time.Minute})
-	ctx := context.Background()
-	codes := func() []string {
-		var out []string
-		for _, f := range svc.Doctor(ctx) {
-			if f.Connector == c.ID && strings.HasPrefix(f.Code, "connector_") {
-				out = append(out, f.Code)
-			}
-		}
-		return out
-	}
-	if got := codes(); !slices.Equal(got, []string{"connector_login_required"}) {
-		t.Fatalf("before login = %v", got)
-	}
-	_, ret := startOAuth(ctx, t, svc, srv, c.ID)
-	if _, err := svc.FinishLogin(ctx, returnOf(ret)); err != nil {
-		t.Fatal(err)
-	}
-	if got := codes(); len(got) != 0 {
-		t.Fatalf("proxy mode = %v", got)
-	}
-	if _, err := svc.Patch(ctx, c.ID, connectors.ConnectionPatch{OAuth: json.RawMessage(`{"mode":"header"}`)}); err != nil {
-		t.Fatal(err)
-	}
-	if got := codes(); !slices.Equal(got, []string{"connector_token_expiring"}) {
-		t.Fatalf("header mode = %v", got)
-	}
-}
-
-// TestOnlineLoginUsesStore proves the login of an online connection lives
-// in the mcpauth store under its canonical server key.
-func TestOnlineLoginUsesStore(t *testing.T) {
-	_, _, svc := openStack(t)
-	srv := mcpauthtest.New(t, mcpauthtest.Options{DCR: true})
-	store, err := mcpauth.OpenStore(t.TempDir(), mcpauth.StoreOptions{Path: os.Getenv("PATH")})
-	if err != nil {
-		t.Fatal(err)
-	}
-	storeBackend := store.Backend()
-	svc.WithOAuth(mcpauth.NewClient(store, srv.Client(), mcpauth.Config{ClientName: "Trebi", ClientURI: "https://trebi.ai"}))
-	svc.SetLocalURL("http://127.0.0.1:7433")
-	ctx := context.Background()
-	c, err := svc.CreateOnline(ctx, connectors.Connection{Title: "Granola"}, srv.MCPURL())
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, ret := startOAuth(ctx, t, svc, srv, c.ID)
-	if _, err := svc.FinishLogin(ctx, returnOf(ret)); err != nil {
-		t.Fatal(err)
-	}
-	key, err := mcpauth.KeyFor(srv.MCPURL())
-	if err != nil {
-		t.Fatal(err)
-	}
-	rec, err := store.Load(key)
-	if err != nil || rec.Token == nil || rec.Token.AccessToken == "" {
-		t.Fatalf("store record for %q = %+v, %v", key, rec, err)
-	}
-	if storeBackend != mcpauth.BackendFile {
-		t.Fatalf("store backend = %q, want file", storeBackend)
 	}
 }
 

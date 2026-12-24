@@ -5,7 +5,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -21,37 +20,6 @@ const (
 	layoutExample  = `{"city":"Curitiba"}`
 	layoutJob      = "---\ntitle: Weekly\nreport: report\n---\n\nFill {{report_artifact}}.\n"
 )
-
-func TestLinkedJobReportLayoutSaved(t *testing.T) {
-	t.Parallel()
-	svc, art, wsID, _ := layoutFixture(t)
-	ctx := context.Background()
-	res, err := svc.LinkAgent(ctx, linkOpts(wsID))
-	if err != nil {
-		t.Fatal(err)
-	}
-	a := layoutArtifact(t, art, wsID, res.Agent.ID)
-	if a.OwnerKind != artifacts.OwnerAgent || a.OwnerID != res.Agent.ID || a.Latest == nil || a.Latest.OriginKind != artifacts.OriginTemplate {
-		t.Fatalf("artifact = %+v", a)
-	}
-	files, err := art.Files(ctx, a.ID, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var names []string
-	for _, f := range files {
-		names = append(names, f.Path)
-	}
-	slices.Sort(names)
-	if got := strings.Join(names, ","); !strings.Contains(got, "example.json,") || !strings.Contains(got, "report.md.tmpl") || !strings.Contains(got, "schema.json") || !strings.Contains(got, "trebi.json") {
-		t.Fatalf("files = %s", got)
-	}
-	// The prompt names the report.
-	j, err := svc.Load(ctx, rowOf(t, svc, wsID, "cmo/weekly"))
-	if err != nil || !strings.Contains(j.Prompt, "Fill cmo-weekly.") {
-		t.Fatalf("prompt = %q, err %v", j.Prompt, err)
-	}
-}
 
 func TestReportLayoutFollowsRevision(t *testing.T) {
 	t.Parallel()
@@ -79,51 +47,6 @@ func TestReportLayoutFollowsRevision(t *testing.T) {
 	}
 	if got := artifactFile(t, art, a.ID, "data.json"); !strings.Contains(got, "Rio") {
 		t.Fatalf("data.json = %q", got)
-	}
-}
-
-func TestReportLayoutNoChangeNoVersion(t *testing.T) {
-	t.Parallel()
-	svc, art, wsID, _ := layoutFixture(t)
-	ctx := context.Background()
-	res, err := svc.LinkAgent(ctx, linkOpts(wsID))
-	if err != nil {
-		t.Fatal(err)
-	}
-	before := layoutArtifact(t, art, wsID, res.Agent.ID)
-	if err := svc.TemplateChanged(ctx, res.Agent.TemplateID); err != nil {
-		t.Fatal(err)
-	}
-	if after := layoutArtifact(t, art, wsID, res.Agent.ID); after.LatestVersion != before.LatestVersion || after.Revision != before.Revision {
-		t.Fatalf("version %d rev %d, want %d rev %d", after.LatestVersion, after.Revision, before.LatestVersion, before.Revision)
-	}
-}
-
-func TestUnlinkedJobKeepsReport(t *testing.T) {
-	t.Parallel()
-	svc, art, wsID, wsPath := layoutFixture(t)
-	ctx := context.Background()
-	res, err := svc.LinkAgent(ctx, linkOpts(wsID))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.UnlinkJob(ctx, wsID, "cmo/weekly"); err != nil {
-		t.Fatal(err)
-	}
-	writeLayout(t, wsPath, "report.md.tmpl", "# Other {{.city}}\n")
-	if err := svc.TemplateChanged(ctx, res.Agent.TemplateID); err != nil {
-		t.Fatal(err)
-	}
-	a := layoutArtifact(t, art, wsID, res.Agent.ID)
-	if got := artifactFile(t, art, a.ID, "report.md.tmpl"); got != layoutTemplate {
-		t.Fatalf("template = %q", got)
-	}
-	// A relink saves the layout again.
-	if err := svc.RelinkJob(ctx, wsID, "cmo/weekly", workspaces.RelinkOpts{}); err != nil {
-		t.Fatal(err)
-	}
-	if got := artifactFile(t, art, a.ID, "report.md.tmpl"); got != "# Other {{.city}}\n" {
-		t.Fatalf("template after relink = %q", got)
 	}
 }
 

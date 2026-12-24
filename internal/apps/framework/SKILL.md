@@ -229,7 +229,7 @@ Start with `tools: read`, a small model, and `low` effort. Use `change` only whe
 
 The AI chooses an operation by its title, description, and input schema. Give each route of the service clear ones through the route helper (rule 18).
 
-`t-chat` gives the AI the page actions of `t-app`. Add your own with `app.actions.define` only for a view that the kit does not have. A page action changes what the page shows. It never saves data.
+`t-chat` gives the AI the page actions of `t-app`. Add your own with `app.actions.define` only for a view that the kit does not have. A page action changes what the page shows. It never saves data. In the compact app, `t-chat` is hidden: the chat panel of the agent runs the page actions.
 
 Write `skill/CHAT.md` in short and plain sentences: the subject of the app, the record types, what to answer, and what to refuse. Put `<t-chat>` in a `t-app` view, and set its property `data` to the record in view.
 

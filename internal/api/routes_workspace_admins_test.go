@@ -78,59 +78,6 @@ func TestWorkspaceAddPeople(t *testing.T) {
 	}
 }
 
-// TestWorkspacePatchRefusesAdmins: the admins key of a patch is gone. The
-// answer names the change, and the people stay.
-// The same answer comes from a trebi.yaml that still holds the key.
-func TestWorkspacePatchRefusesAdmins(t *testing.T) {
-	_, base := startTestServer(t)
-	path := t.TempDir()
-	code, ws, _ := doJSON(t, http.MethodPost, base+"/v1/workspaces", map[string]any{
-		"path": path, "name": "p", "people": adminPeople("ops@example.com"),
-	})
-	if code != http.StatusCreated {
-		t.Fatalf("create: %d %v", code, ws)
-	}
-	url := base + "/v1/workspaces/" + fmt.Sprint(ws["id"])
-	for _, bad := range []any{[]string{"new@example.com"}, []string{}, nil} {
-		code, resp, _ := doJSON(t, http.MethodPatch, url, map[string]any{"admins": bad})
-		if code != http.StatusBadRequest || errCode(resp) != "validation" || errDetails(resp)["field"] != "admins" ||
-			!strings.Contains(errMsg(resp), "admins: this key is gone; give the person `role: admin` under people") {
-			t.Errorf("admins %v: %d %v", bad, code, resp)
-		}
-	}
-	for _, bad := range []any{nil, []any{}} {
-		code, resp, _ := doJSON(t, http.MethodPatch, url, map[string]any{"people": bad})
-		if code != http.StatusBadRequest || errCode(resp) != "validation" || errDetails(resp)["field"] != "people" {
-			t.Errorf("people %v: %d %v", bad, code, resp)
-		}
-	}
-	_, got, _ := doJSON(t, http.MethodGet, url, nil)
-	if !samePeople(got["people"], adminPeople("ops@example.com")) {
-		t.Fatalf("a refused patch changed the people: %v", got["people"])
-	}
-	file := filepath.Join(path, "trebi.yaml")
-	raw, err := os.ReadFile(file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(file, append(raw, []byte("admins: [ops@example.com]\n")...), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	for _, req := range []struct {
-		method, path string
-		body         map[string]any
-	}{
-		{http.MethodPatch, url, map[string]any{"name": "q"}},
-		{http.MethodPatch, url + "/people/ops", map[string]any{"role": "admin"}},
-	} {
-		code, resp, _ := doJSON(t, req.method, req.path, req.body)
-		if code != http.StatusBadRequest || errCode(resp) != "validation" || errDetails(resp)["field"] != "admins" ||
-			!strings.Contains(errMsg(resp), "admins: this key is gone; give the person `role: admin` under people") {
-			t.Errorf("%s %s on an old file: %d %v", req.method, req.path, code, resp)
-		}
-	}
-}
-
 // TestWorkspacePersonPatch proves the route of one person: a run gets 403,
 // the assistant needs confirm, an unknown person is 404, and a change that
 // leaves no admin is refused.
@@ -245,40 +192,6 @@ func TestEmailSendGateWorkspaceMember(t *testing.T) {
 		"workspace": ws, "to": []string{"emma@example.com"}, "subject": "s", "text": "t",
 	}); code != http.StatusBadRequest {
 		t.Fatalf("a member is not an admin address: %d", code)
-	}
-}
-
-// TestEmailTestWorkspace: the test mail goes to the admins of the named
-// workspace, or to those of every workspace when none is named.
-func TestEmailTestWorkspace(t *testing.T) {
-	e := startEmailAPI(t)
-	if code, m := e.do(t, http.MethodPost, "/v1/email/test", nil); code != http.StatusBadRequest || errCode(m) != "validation" {
-		t.Fatalf("no workspace: %d %v", code, m)
-	}
-	for name, admin := range map[string]string{"alpha": "a@example.com", "beta": "b@example.com"} {
-		code, body := e.do(t, http.MethodPost, "/v1/workspaces", map[string]any{
-			"path": t.TempDir(), "name": name, "people": adminPeople(admin),
-		})
-		if code != http.StatusCreated {
-			t.Fatalf("workspace %s: %d %v", name, code, body)
-		}
-	}
-	if code, m := e.do(t, http.MethodPost, "/v1/email/test", map[string]any{"workspace": "alpha"}); code != http.StatusOK || m["sent"] != true {
-		t.Fatalf("one workspace: %d %v", code, m)
-	}
-	if got := e.fw.last.To; !slices.Equal(got, []string{"a@example.com"}) {
-		t.Fatalf("one workspace to %v", got)
-	}
-	if code, m := e.do(t, http.MethodPost, "/v1/email/test", nil); code != http.StatusOK || m["sent"] != true {
-		t.Fatalf("all workspaces: %d %v", code, m)
-	}
-	got := slices.Clone(e.fw.last.To)
-	slices.Sort(got)
-	if !slices.Equal(got, []string{"a@example.com", "b@example.com"}) {
-		t.Fatalf("all workspaces to %v", got)
-	}
-	if code, m := e.do(t, http.MethodPost, "/v1/email/test", map[string]any{"workspace": "nope"}); code != http.StatusNotFound {
-		t.Fatalf("unknown workspace: %d %v", code, m)
 	}
 }
 

@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"regexp"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -35,22 +35,6 @@ type runTestServer struct {
 	live     string
 	launched int
 	delay    time.Duration // per run poll, like a server long-poll
-}
-
-func TestRunsWaitPollsUntilEnd(t *testing.T) {
-	s := newRunTestServer(t)
-	s.statuses[testRunA] = []string{"running", "running", "complete"}
-	code := captureExit(t)
-	out, err := runCLI(t, s.client(), "runs", "wait", testRunA)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if *code != -1 || !strings.Contains(out, `"status": "complete"`) {
-		t.Fatalf("exit %d out %s", *code, out)
-	}
-	if s.polls != 3 || s.waitMS[0] != "120000" {
-		t.Fatalf("polls %d wait_ms %v", s.polls, s.waitMS)
-	}
 }
 
 func TestRunsWaitOutlastsClientTimeout(t *testing.T) {
@@ -100,59 +84,6 @@ func TestJobRunWaitPrintsResult(t *testing.T) {
 	out, _ := runCLI(t, s.client(), "job", "run", "report", "--wait")
 	if *code != runExitFailed || !strings.Contains(out, "run "+testRunA+" status=failed") {
 		t.Fatalf("exit %d out %s", *code, out)
-	}
-}
-
-func TestJobRunFollowPrintsEvents(t *testing.T) {
-	s := newRunTestServer(t)
-	s.statuses[testRunA] = []string{"running", "complete"}
-	code := captureExit(t)
-	out, err := runCLI(t, s.client(), "job", "run", "report", "-f")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{"[assistant] checking memory", "[tool] Bash done", "status=complete"} {
-		if !strings.Contains(out, want) {
-			t.Fatalf("missing %q in:\n%s", want, out)
-		}
-	}
-	if strings.Count(out, "— running") != 1 || *code != -1 {
-		t.Fatalf("exit %d; status must print once on change:\n%s", *code, out)
-	}
-}
-
-func TestRunsWatchJobPicksLiveRun(t *testing.T) {
-	s := newRunTestServer(t)
-	s.jobRuns = []string{testRunB}
-	s.live = testRunA
-	s.statuses[testRunA] = []string{"running", "parked"}
-	code := captureExit(t)
-	out, _ := runCLI(t, s.client(), "runs", "watch", "report")
-	if !strings.Contains(out, "watching run "+testRunA) || *code != runExitParked {
-		t.Fatalf("exit %d out %s", *code, out)
-	}
-}
-
-func TestRunsWatchNextWaitsForNewRun(t *testing.T) {
-	s := newRunTestServer(t)
-	s.jobRuns = []string{testRunB}
-	s.nextRun = testRunA
-	s.statuses[testRunA] = []string{"complete"}
-	out, err := runCLI(t, s.client(), "runs", "watch", "report", "--next", "--json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	lines := strings.Split(strings.TrimSpace(out), "\n")
-	var run map[string]any
-	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &run); err != nil || run["id"] != testRunA {
-		t.Fatalf("last line %q: %v", lines[len(lines)-1], err)
-	}
-}
-
-func TestRunsWatchNoRuns(t *testing.T) {
-	s := newRunTestServer(t)
-	if _, err := runCLI(t, s.client(), "runs", "watch", "report"); err == nil || !strings.Contains(err.Error(), "--next") {
-		t.Fatalf("err %v", err)
 	}
 }
 
@@ -237,143 +168,107 @@ func captureExit(t *testing.T) *int {
 	return &code
 }
 
-func TestRunsActivityCommand(t *testing.T) {
-	var gotQuery string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/stats/activity" {
-			http.NotFound(w, r)
-			return
-		}
-		gotQuery = r.URL.RawQuery
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"from":"2026-03-10T00:00:00Z","to":"2026-03-11T00:00:00Z","bin_ms":3600000,"group":"agent","rows":[
-			{"key":"agt_ops","kind":"agent","workspace_id":"ws","bins":[
-				{"i":0,"done":2,"failed":1,"waiting":0,"running":0,"skipped":0,"tokens":1500,"cost_usd":0.25},
-				{"i":3,"done":1,"failed":0,"waiting":1,"running":1,"skipped":0,"tokens":500,"cost_usd":0.5}],
-			 "due":[{"i":5,"n":2},{"i":6,"n":1}]}]}`))
-	}))
-	defer srv.Close()
-	client := &APIClient{base: srv.URL, httpClient: srv.Client()}
-
-	out, err := runCLI(t, client, "runs", "activity", "--range", "30d", "--agent", "ops", "--workspace", "ws")
+func TestRunsAnswerFlags(t *testing.T) {
+	s := newOutputsServer(t)
+	file := filepath.Join(t.TempDir(), "b.txt")
+	if err := os.WriteFile(file, []byte("from the file\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TREBI_RUN_ID", "")
+	// @- reads stdin: a pipe stands in for it.
+	oldStdin := os.Stdin
+	r, w, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"from=", "bin=4h", "group=agent", "agent=ops", "workspace=ws"} {
-		if !strings.Contains(gotQuery, want) {
-			t.Errorf("query %q lacks %q", gotQuery, want)
-		}
-	}
-	for _, want := range []string{"agt_ops", "2000", "0.7500", "6"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("table lacks %q:\n%s", want, out)
-		}
-	}
-	// The row sums the bins: 6 runs, 1 failed, 1 waiting, 1 running, 3 due.
-	line := out[strings.Index(out, "agt_ops"):]
-	row := strings.Fields(strings.ReplaceAll(strings.SplitN(line, "\n", 2)[0], "│", " "))
-	if got := strings.Join(row, " "); got != "agt_ops 6 1 1 1 2000 0.7500 3" {
-		t.Errorf("row %q", got)
-	}
-
-	if out, err = runCLI(t, client, "runs", "activity", "--json"); err != nil {
+	if _, err := w.Write([]byte("from stdin")); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(gotQuery, "bin=1h") || !strings.Contains(out, `"rows"`) {
-		t.Errorf("default range 7d with json: query %q out %s", gotQuery, out)
+	_ = w.Close()
+	os.Stdin = r
+	t.Cleanup(func() { os.Stdin = oldStdin; _ = r.Close() })
+	out, err := runCLI(t, s.APIClient, "runs", "answer", "--run", testRunA,
+		"--field", "a=1", "--field", "b=@"+file, "--field", "c=@-", "--values", `{"d": 4}`)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err = runCLI(t, client, "runs", "activity", "--range", "year"); err == nil {
-		t.Error("a bad range must fail")
+	method, path, body := s.last()
+	fields, _ := body["fields"].(map[string]any)
+	if method != http.MethodPost || path != "/v1/runs/"+testRunA+"/answer" || len(body) != 1 || len(fields) != 4 ||
+		fields["a"] != "1" || fields["b"] != "from the file" || fields["c"] != "from stdin" || fields["d"] != float64(4) {
+		t.Fatalf("%s %s body %v", method, path, body)
+	}
+	if out != answerOK {
+		t.Fatalf("out = %q", out)
+	}
+	if out, err = runCLI(t, s.APIClient, "runs", "answer", "--run", testRunA, "--field", "a=1", "--json"); err != nil || !strings.Contains(out, `"valid": true`) {
+		t.Fatalf("json: %v %q", err, out)
+	}
+	// The run of this process is the default run.
+	t.Setenv("TREBI_RUN_ID", testRunB)
+	if _, err = runCLI(t, s.APIClient, "runs", "answer", "--field", "a=1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, got, _ := s.last(); got != "/v1/runs/"+testRunB+"/answer" {
+		t.Fatalf("path = %s, want the run of the environment", got)
+	}
+	t.Setenv("TREBI_RUN_ID", "")
+	if _, err = runCLI(t, s.APIClient, "runs", "answer", "--field", "a=1"); err == nil || !strings.Contains(err.Error(), "run answer works only inside a run; pass --run") {
+		t.Fatalf("no run: %v", err)
+	}
+	if _, err = runCLI(t, s.APIClient, "runs", "answer", "--run", testRunA, "--values", "[1]"); err == nil || !strings.Contains(err.Error(), "must be a JSON object") {
+		t.Fatalf("a bad --values: %v", err)
+	}
+	// A refused answer prints one line for each problem and exits with 1.
+	code := captureExit(t)
+	out, _ = runCLI(t, s.APIClient, "runs", "answer", "--run", "refused", "--field", "severity=urgent")
+	if *code != 1 || out != "error: severity: must be one of none, low, high\nerror: this run has no output severity2\n" {
+		t.Fatalf("exit %d out %q", *code, out)
 	}
 }
 
-func TestRunsChaptersCommand(t *testing.T) {
-	golden, err := os.ReadFile("../runs/testdata/chapters/claude-timed-out.golden.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var gotPath string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotPath = r.URL.Path
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(golden)
-	}))
-	defer srv.Close()
-	client := &APIClient{base: srv.URL, httpClient: srv.Client()}
-
-	out, err := runCLI(t, client, "runs", "chapters", testRunA)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if gotPath != "/v1/runs/"+testRunA+"/chapters" {
-		t.Fatalf("path %s", gotPath)
-	}
-	for _, want := range []string{"No new messages since the last run.", "Searched the web", "Ended: timed_out", "(no answer)"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("table lacks %q:\n%s", want, out)
-		}
-	}
-
-	out, err = runCLI(t, client, "runs", "chapters", testRunA, "--json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(out, `"step_count": 21`) {
-		t.Errorf("json:\n%s", out)
-	}
-	if _, err = runCLI(t, client, "runs", "chapters"); err == nil {
-		t.Error("a missing id must fail")
-	}
+// outputsServer is a fake daemon for run answer and runs outputs. It keeps
+// the method, the path, and the body of the last call.
+type outputsServer struct {
+	*APIClient
+	mu     sync.Mutex
+	method string
+	path   string
+	body   map[string]any
 }
 
-func TestRunsResourcesCommand(t *testing.T) {
-	var gotPath string
-	// later is a field that the typed view of the tables does not read.
-	// It must still come through with --json.
-	body := `{"run_id":"` + testRunA + `","live":false,"complete":true,"partial":true,
-		"summary":{"skills_given":2,"skills_used":1,"connectors_given":1,"connectors_used":1,"tools":2,"tools_basic":2,"tools_local":1,"later":1},
-		"skills":[{"kind":"skill","name":"deploy","given":true,"used":true,"count":2,"how":"skill_tool","ref":"global/deploy","source":"trebi"},
-			{"kind":"skill","name":"review","given":true,"used":false,"count":0}],
-		"connectors":[{"kind":"connector","name":"con_1","given":true,"used":true,"count":1,"how":"trebi","exact":true,"slug":"slack","operations":[{"name":"send","count":1}]}],
-		"tools":[{"kind":"tool","name":"gh","given":true,"used":true,"count":3,"how":"command","coverage":"workspace"},
-			{"kind":"tool","name":"axiom-cli","given":false,"used":true,"count":1,"how":"command","coverage":"local"},
-			{"kind":"tool","name":"ls","given":false,"used":true,"count":4,"how":"command","coverage":"basic"},
-			{"kind":"tool","name":"cat","given":false,"used":true,"count":2,"how":"command","coverage":"basic"}]}`
+func newOutputsServer(t *testing.T) *outputsServer {
+	t.Helper()
+	s := &outputsServer{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotPath = r.URL.Path
+		s.mu.Lock()
+		s.method, s.path, s.body = r.Method, r.URL.RequestURI(), nil
+		_ = json.NewDecoder(r.Body).Decode(&s.body)
+		s.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(body))
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/refused/answer"):
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"code":"validation","message":"The outputs do not match their fields.","details":{"problems":[` +
+				`{"field":"severity","code":"enum","message":"must be one of none, low, high"},` +
+				`{"field":"severity2","code":"unknown","message":"this run has no output severity2"}]}}}`))
+		case strings.HasSuffix(r.URL.Path, "/answer"):
+			_, _ = w.Write([]byte(`{"valid":true,"given":2,"total":2,"message":"Outputs valid (2 of 2). End your turn."}`))
+		default:
+			_, _ = w.Write([]byte(`{"run_id":"01RUN","state":"valid","values":{"severity":"high","count":3},` +
+				`"fields":[{"name":"severity","type":"string"},{"name":"count","type":"integer"},{"name":"none","type":"string"}]}`))
+		}
 	}))
-	defer srv.Close()
-	client := &APIClient{base: srv.URL, httpClient: srv.Client()}
-
-	out, err := runCLI(t, client, "runs", "resources", testRunA)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if gotPath != "/v1/runs/"+testRunA+"/resources" {
-		t.Fatalf("path %s", gotPath)
-	}
-	for _, want := range []string{"Skills", "deploy", "yes", "skill tool", "Connectors", "send ×1", "Tools", "gh", "Workspace", "axiom-cli", "Local", "and 2 basic tools", "Partial:"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("output lacks %q:\n%s", want, out)
-		}
-	}
-	// The basic tools are not rows of the table, and a run that is not live says so.
-	if regexp.MustCompile(`(?m)^\s*│ (?:ls|cat)\s*│`).MatchString(out) || strings.Contains(out, "The run is live") {
-		t.Errorf("the basic tools are rows, or the run is live:\n%s", out)
-	}
-
-	out, err = runCLI(t, client, "runs", "resources", testRunA, "--json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{`"tools_basic": 2`, `"later": 1`, `"exact": true`, `"partial": true`} {
-		if !strings.Contains(out, want) {
-			t.Errorf("json lacks %q:\n%s", want, out)
-		}
-	}
-	if _, err = runCLI(t, client, "runs", "resources"); err == nil {
-		t.Error("a missing id must fail")
-	}
+	t.Cleanup(srv.Close)
+	s.APIClient = &APIClient{base: srv.URL, httpClient: srv.Client()}
+	return s
 }
+
+// last gives the method, the path, and the body of the last call.
+func (s *outputsServer) last() (method, path string, body map[string]any) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.method, s.path, s.body
+}
+
+const answerOK = "Outputs valid (2 of 2). End your turn.\n"

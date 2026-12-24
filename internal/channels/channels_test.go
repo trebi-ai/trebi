@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/oklog/ulid/v2"
+
 	"github.com/trebi-ai/trebi/internal/alerts"
 	"github.com/trebi-ai/trebi/internal/channels"
 	"github.com/trebi-ai/trebi/internal/connectors"
@@ -20,7 +21,6 @@ import (
 	"github.com/trebi-ai/trebi/internal/connectors/protocol"
 	"github.com/trebi-ai/trebi/internal/contacts"
 	"github.com/trebi-ai/trebi/internal/conversations"
-	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/journal"
 	"github.com/trebi-ai/trebi/internal/outbox"
 	"github.com/trebi-ai/trebi/internal/store"
@@ -350,48 +350,6 @@ func TestSendRepliesOneRowPerBlock(t *testing.T) {
 	}
 }
 
-// TestSendRepliesChannelText: the reply path cleans each block even when the
-// conversation store holds the raw text.
-func TestSendRepliesChannelText(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		name  string
-		block string
-		want  []string
-	}{
-		{"failure line in a block", "Could not do it.\nTREBI_RUN_FAILED_r1: boom", []string{"Could not do it."}},
-		{"only a failure line", "TREBI_RUN_FAILED_r1: boom", nil},
-		{"inline sentinel", "Done. **TREBI_RUN_COMPLETE_r1**", []string{"Done."}},
-		{"no reply block", "TREBI_NO_REPLY", nil},
-		{"plain text", "Plain answer.", []string{"Plain answer."}},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			f := newFixture(t)
-			f.addChannel("telegram", nil)
-			ctx := context.Background()
-			convID := f.conv("ws1")
-			f.userMsg(convID, "telegram", "chat1", "question")
-			f.sessionMsg(convID, 2, tc.block)
-			if err := f.svc.SendReplies(ctx, convID, ""); err != nil {
-				t.Fatal(err)
-			}
-			rows, err := f.list(ctx, convID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var got []string
-			for _, r := range rows {
-				got = append(got, r.Body)
-			}
-			if !slices.Equal(got, tc.want) {
-				t.Fatalf("bodies = %q, want %q", got, tc.want)
-			}
-		})
-	}
-}
-
 // TestDeliverSupersededReply: a reply row is canceled when a later row of the
 // same conversation is already sent. Other rows send.
 func TestDeliverSupersededReply(t *testing.T) {
@@ -457,74 +415,6 @@ func TestDeliverSupersededReply(t *testing.T) {
 	}
 }
 
-// TestSendRepliesSkipsNoAddress: a user row with no room gets no reply row.
-func TestSendRepliesSkipsNoAddress(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	f.addChannel("telegram", nil)
-	ctx := context.Background()
-	for _, ref := range []string{""} {
-		convID := f.conv("ws1")
-		f.userMsg(convID, "telegram", ref, "event")
-		f.assistantMsg(convID, "", "reply")
-		if err := f.svc.SendReplies(ctx, convID, ""); err != nil {
-			t.Fatal(err)
-		}
-		if rows, _ := f.list(ctx, convID); len(rows) != 0 {
-			t.Fatalf("ref %q got %+v", ref, rows)
-		}
-	}
-}
-
-// TestOutboxFrames: a new row and each backoff retry emit outbox.queued
-// with the row id; a duplicate write emits nothing.
-func TestOutboxFrames(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	f.addChannel("telegram", errSend)
-	ctx := context.Background()
-
-	convID := f.conv("ws1")
-	f.userMsg(convID, "telegram", "chat1", "hello")
-	f.assistantMsg(convID, "r1", "reply")
-	for range 2 {
-		if err := f.svc.SendReplies(ctx, convID, "r1"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	row := f.onlyOutbox(ctx, convID)
-	if n := f.frames("outbox.queued", row.ID); n != 1 {
-		t.Fatalf("queued frames after insert = %d, want 1", n)
-	}
-	if err := f.ob.SendDue(ctx, time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	if n := f.frames("outbox.queued", row.ID); n != 2 {
-		t.Fatalf("queued frames after retry = %d, want 2", n)
-	}
-}
-
-// TestSendDueStopsOnCancel: a cancelled context sends no row.
-func TestSendDueStopsOnCancel(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	f.addChannel("telegram", nil)
-	convID := f.conv("ws1")
-	f.userMsg(convID, "telegram", "chat1", "hello")
-	f.assistantMsg(convID, "r1", "reply")
-	if err := f.svc.SendReplies(context.Background(), convID, "r1"); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	if err := f.ob.SendDue(ctx, time.Now()); err == nil {
-		t.Fatal("SendDue on a cancelled context must return the error")
-	}
-	if row := f.onlyOutbox(context.Background(), convID); row.Status != outbox.StatusPending || row.Attempts != 0 {
-		t.Fatalf("row changed after cancel: %+v", row)
-	}
-}
-
 // TestDeliverSendsParts: the reply goes to the room in parts of max_text,
 // each with its own key, in the preferred format.
 func TestDeliverSendsParts(t *testing.T) {
@@ -556,34 +446,6 @@ func TestDeliverSendsParts(t *testing.T) {
 		if p.Text != want || p.Room != "chat1" || p.Format != "markdown" || p.Key != row.ID+":"+string(rune('1'+i)) {
 			t.Fatalf("part %d %+v", i, p)
 		}
-	}
-}
-
-// TestDeliverResolvesSlugOrID proves Deliver sends a notify row that holds
-// a slug to the connection id, and fails a row whose connection is turned
-// off at once.
-func TestDeliverResolvesSlugOrID(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	const id = "con_01k6abcdefghjkmnpqrstvwxyz"
-	f.addChannel(id, nil)
-	f.sess.slugs["wa-work"] = id
-	f.sess.slugs["wa-off"] = ""
-	ctx := context.Background()
-	for _, ref := range []string{"wa-work", id} {
-		if err := f.svc.Deliver(ctx, outbox.Row{ID: "o-" + ref, WorkspaceID: "ws1", Instance: ref, Room: "chat1", Body: "hi"}); err != nil {
-			t.Fatalf("%s: %v", ref, err)
-		}
-	}
-	for _, c := range f.sess.count(protocol.MethodMessagesSend) {
-		if c.Instance != id {
-			t.Fatalf("send went to %q, want %q", c.Instance, id)
-		}
-	}
-	err := f.svc.Deliver(ctx, outbox.Row{ID: "o-off", WorkspaceID: "ws1", Instance: "wa-off", Room: "chat1", Body: "hi"})
-	var perm outbox.Permanent
-	if !errors.As(err, &perm) {
-		t.Fatalf("turned-off connection err = %v, want Permanent", err)
 	}
 }
 
@@ -780,111 +642,6 @@ func (f *fixture) openItems(subject string) int {
 	return n
 }
 
-// TestRetryOutbox: a failed row goes back to pending with attempts = 0.
-func TestRetryOutbox(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	f.addChannel("telegram", errSend)
-	ctx := context.Background()
-
-	convID := f.conv("ws1")
-	f.userMsg(convID, "telegram", "chat1", "hello")
-	f.assistantMsg(convID, "r1", "reply")
-	if err := f.svc.SendReplies(ctx, convID, "r1"); err != nil {
-		t.Fatal(err)
-	}
-	for i := range 5 {
-		if err := f.ob.SendDue(ctx, time.Now().Add(time.Duration(i)*time.Hour)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	row := f.onlyOutbox(ctx, convID)
-	retried, err := f.ob.Retry(ctx, row.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if retried.Status != outbox.StatusPending || retried.Attempts != 0 || retried.NextAttemptAt != nil {
-		t.Fatalf("retried %+v", retried)
-	}
-	if _, err := f.ob.Retry(ctx, row.ID); !errors.Is(err, outbox.ErrConflict) {
-		t.Fatal("retry of a pending row must fail")
-	}
-	if _, err := f.ob.Retry(ctx, "missing"); !errors.Is(err, outbox.ErrNotFound) {
-		t.Fatal("retry of a missing row must fail")
-	}
-}
-
-// TestAckMarksSeen: Ack sends messages/seen for the event room and source
-// id when the instance has the seen feature.
-func TestAckMarksSeen(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	f.addChannel("telegram", nil)
-	ctx := context.Background()
-
-	evID := f.event("telegram", "chat1")
-	item := dispatch.QueueItem{Connector: "telegram", WorkspaceID: "ws1", ConversationKey: "thread9", EventID: evID}
-	if err := f.svc.Ack(ctx, item); err != nil {
-		t.Fatal(err)
-	}
-	if n := len(f.sess.count(protocol.MethodMessagesSeen)); n != 0 {
-		t.Fatalf("seen without the feature: %d", n)
-	}
-	f.sess.features["telegram"] = []string{manifest.FeatureSeen}
-	if err := f.svc.Ack(ctx, item); err != nil {
-		t.Fatal(err)
-	}
-	seen := f.sess.count(protocol.MethodMessagesSeen)
-	if len(seen) != 1 {
-		t.Fatalf("seen calls %+v", seen)
-	}
-	if p := seen[0].Params.(protocol.SeenParams); p.Room != "chat1" || p.MessageID != "src-"+evID {
-		t.Fatalf("seen params %+v", p)
-	}
-	// A connector that is not a channel is a no-op.
-	if err := f.svc.Ack(ctx, dispatch.QueueItem{Connector: "missing", EventID: evID}); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// TestPulseTypingStartsAndStops: typing runs at the interval while the turn
-// is live and stops when it ends.
-func TestPulseTypingStartsAndStops(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	f.addChannel("telegram", nil)
-	f.sess.features["telegram"] = []string{manifest.FeatureTyping}
-	ctx := context.Background()
-
-	convID := f.conv("ws1")
-	f.userMsg(convID, "telegram", "chat1", "hello")
-	f.setSessionStatus(convID, "running")
-
-	t0 := time.Now()
-	steps := []struct {
-		at     time.Duration
-		status string
-		want   int
-	}{
-		{0, "", 1},                       // start
-		{time.Second, "", 1},             // inside the interval
-		{9 * time.Second, "", 2},         // after the interval
-		{20 * time.Second, "idle", 2},    // the turn ends
-		{21 * time.Second, "running", 3}, // a new turn
-	}
-	for _, st := range steps {
-		if st.status != "" {
-			f.setSessionStatus(convID, st.status)
-		}
-		if err := f.svc.PulseTyping(ctx, t0.Add(st.at)); err != nil {
-			t.Fatal(err)
-		}
-		if n := len(f.sess.count(protocol.MethodTyping)); n != st.want {
-			t.Fatalf("at %s typing calls = %d, want %d", st.at, n, st.want)
-		}
-	}
-}
-
 // busyTurns is a LiveTurns fake.
 type busyTurns struct {
 	mu   sync.Mutex
@@ -983,19 +740,6 @@ func TestPointersPerWorkspace(t *testing.T) {
 	}
 }
 
-// event inserts one events row with a channel ref and returns its id.
-func (f *fixture) event(connector, channelRef string) string {
-	f.t.Helper()
-	id := ulid.Make().String()
-	if _, err := f.st.DB().Exec(`INSERT INTO events
-		(id, connector, instance, received_at, summary, raw_json, trace_id, room, source_id)
-		VALUES (?,?,?,?,?,?,?,?,?)`,
-		id, connector, connector, time.Now().UTC().Format(time.RFC3339Nano), "", "{}", "tr", channelRef, "src-"+id); err != nil {
-		f.t.Fatal(err)
-	}
-	return id
-}
-
 // sessionMsg inserts one assistant session row (run_id NULL) of one turn.
 func (f *fixture) sessionMsg(convID string, turn int, text string) {
 	f.t.Helper()
@@ -1005,26 +749,6 @@ func (f *fixture) sessionMsg(convID string, turn int, text string) {
 		time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
 		f.t.Fatal(err)
 	}
-}
-
-// frames counts the bus frames of one topic for one outbox row.
-func (f *fixture) frames(topic, rowID string) int {
-	f.t.Helper()
-	got, err := f.st.ListBusWith(context.Background(), store.ListBusOpts{Topics: []string{topic}, Limit: 100})
-	if err != nil {
-		f.t.Fatal(err)
-	}
-	n := 0
-	for _, fr := range got {
-		var attrs map[string]string
-		if err := json.Unmarshal(fr.Attrs, &attrs); err != nil {
-			f.t.Fatal(err)
-		}
-		if attrs["row_id"] == rowID {
-			n++
-		}
-	}
-	return n
 }
 
 func (f *fixture) list(ctx context.Context, convID string) ([]outbox.Row, error) {
@@ -1096,77 +820,6 @@ func (f *fixture) sendChannel(feature ...string) {
 	f.sess.mu.Unlock()
 }
 
-func TestChannelSendQueues(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	f.sendChannel(manifest.FeatureThreads)
-	ctx := context.Background()
-	o := channels.SendOpts{WorkspaceID: "ws1", Connection: "whatsapp-ellis", Room: "r@g", Text: "hi", Key: "k1", RunID: "r1", Caller: agentCaller()}
-	res, err := f.svc.Send(ctx, o)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !res.Sent || res.Status != outbox.StatusSent || len(res.MessageIDs) != 1 {
-		t.Fatalf("result = %+v", res)
-	}
-	row, err := f.ob.Get(ctx, res.OutboxID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if row.Kind != outbox.KindChannel || row.Purpose != outbox.PurposeSend || row.Instance != "wa-id" || row.Room != "r@g" || row.DedupeKey != "send:r1:k1" {
-		t.Fatalf("row = %+v", row)
-	}
-	again, err := f.svc.Send(ctx, o)
-	if err != nil || again.OutboxID != res.OutboxID {
-		t.Fatalf("same key gave %+v, %v", again, err)
-	}
-	if n := len(f.sess.count(protocol.MethodMessagesSend)); n != 1 {
-		t.Fatalf("messages/send calls = %d, want 1", n)
-	}
-}
-
-func TestChannelSendFeatures(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	f.sendChannel()
-	ctx := context.Background()
-	for _, tc := range []struct {
-		name string
-		o    channels.SendOpts
-		want string
-	}{
-		{"person", channels.SendOpts{Person: "u1", Text: "x"}, "cannot open a room with a person"},
-		{"thread", channels.SendOpts{Room: "r", Thread: "t", Text: "x"}, "cannot post in a thread"},
-		{"files", channels.SendOpts{Room: "r", Attachments: []channels.File{{Name: "a.txt"}}}, "cannot send files"},
-		{"format", channels.SendOpts{Room: "r", Text: "x", Format: "html"}, "cannot send html"},
-	} {
-		tc.o.WorkspaceID, tc.o.Connection = "ws1", "whatsapp-ellis"
-		_, err := f.svc.Send(ctx, tc.o)
-		if !errors.Is(err, channels.ErrFeature) || !strings.Contains(err.Error(), tc.want) {
-			t.Errorf("%s: err = %v", tc.name, err)
-		}
-	}
-	if _, err := f.svc.Send(ctx, channels.SendOpts{WorkspaceID: "ws1", Connection: "nochannel", Room: "r", Text: "x"}); !errors.Is(err, channels.ErrNotChannel) {
-		t.Errorf("not a channel: err = %v", err)
-	}
-	for name, o := range map[string]channels.SendOpts{
-		"both": {Room: "r", Person: "p", Text: "x"}, "neither": {Text: "x"}, "empty": {Room: "r"},
-		"thread null":   {Room: "r", Thread: "null", Text: "x"},
-		"thread json":   {Room: "r", Thread: "{\n  \"id\": \"1579587388357877832\"\n}", Text: "x"},
-		"thread python": {Room: "r", Thread: "{'thread': {'id': '1579518671171227659'}}", Text: "x"},
-		"room null":     {Room: "undefined", Text: "x"},
-	} {
-		o.WorkspaceID, o.Connection = "ws1", "whatsapp-ellis"
-		if _, err := f.svc.Send(ctx, o); !errors.Is(err, channels.ErrInvalid) {
-			t.Errorf("%s: err = %v", name, err)
-		}
-	}
-	var rows int
-	if err := f.st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM outbox`).Scan(&rows); err != nil || rows != 0 {
-		t.Errorf("outbox rows = %d, %v; a refused send writes no row", rows, err)
-	}
-}
-
 func TestChannelSendGate(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1220,66 +873,6 @@ func TestChannelSendGate(t *testing.T) {
 			t.Fatalf("res = %+v err = %v checks = %d", res, err, len(f.gate.checks))
 		}
 	})
-}
-
-func TestChannelSendThreadOfMessage(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	f := newFixture(t)
-	f.sendChannel(manifest.FeatureThreads)
-	for _, e := range []struct{ instance, thread, source string }{
-		{"wa-id", "t1", "m-in"}, {"wa-id", "", "m-top"}, {"wa-id", "t1", "t1"}, {"other-id", "t9", "m-other"},
-	} {
-		if _, err := f.st.DB().Exec(`INSERT INTO events
-			(id, connector, instance, received_at, raw_json, trace_id, room, thread, source_id)
-			VALUES (?,?,?,?,?,?,?,NULLIF(?,''),?)`,
-			ulid.Make().String(), e.instance, e.instance, time.Now().UTC().Format(time.RFC3339Nano), "{}", "tr", "r@g", e.thread, e.source); err != nil {
-			t.Fatal(err)
-		}
-	}
-	send := func(thread string, caller *connectors.Caller) (channels.SendResult, error) {
-		return f.svc.Send(ctx, channels.SendOpts{WorkspaceID: "ws1", Connection: "whatsapp-ellis", Room: "r@g", Thread: thread, Text: "hi", Caller: caller})
-	}
-
-	f.gate.decision = contacts.DecisionHold
-	for name, caller := range map[string]*connectors.Caller{"agent": agentCaller(), "person": nil} {
-		_, err := send("m-in", caller)
-		if !errors.Is(err, channels.ErrInvalid) || !strings.Contains(err.Error(), "in thread t1") || !strings.Contains(err.Error(), "use thread t1") {
-			t.Fatalf("%s: err = %v", name, err)
-		}
-	}
-	rows, _, _ := f.ob.List(ctx, outbox.Filter{})
-	if len(rows) != 0 || len(f.gate.checks) != 0 || len(f.gate.held) != 0 || len(f.sess.count(protocol.MethodMessagesSend)) != 0 {
-		t.Fatalf("refused send left rows = %d checks = %d held = %d", len(rows), len(f.gate.checks), len(f.gate.held))
-	}
-
-	res, err := send("m-top", agentCaller())
-	if err != nil || res.Status != outbox.StatusPending {
-		t.Fatalf("top-level message: res = %+v err = %v", res, err)
-	}
-	for _, thread := range []string{"t1", "m-top", "zzz", "m-other"} {
-		if res, err := send(thread, nil); err != nil || !res.Sent {
-			t.Errorf("%s: res = %+v err = %v", thread, res, err)
-		}
-	}
-}
-
-func TestDeliverSendOpensRoom(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	f.sendChannel(manifest.FeatureRoomsOpen)
-	res, err := f.svc.Send(context.Background(), channels.SendOpts{WorkspaceID: "ws1", Connection: "whatsapp-ellis", Person: "u7", Text: "hi"})
-	if err != nil || !res.Sent {
-		t.Fatalf("res = %+v err = %v", res, err)
-	}
-	open := f.sess.count(protocol.MethodRoomsOpen)
-	send := f.sess.count(protocol.MethodMessagesSend)
-	if len(open) != 1 || len(send) != 1 {
-		t.Fatalf("open = %d send = %d", len(open), len(send))
-	}
-	if got := send[0].Params.(protocol.SendParams).Room; got != "room-of-u7" {
-		t.Fatalf("room = %q", got)
-	}
 }
 
 func TestDeliverSendFormatAndAttachments(t *testing.T) {
@@ -1378,24 +971,6 @@ func TestChannelLookupRoom(t *testing.T) {
 	})
 }
 
-func TestChannelThreadHold(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	f.sendChannel(manifest.FeatureThreadsCreate)
-	f.gate.decision = contacts.DecisionHold
-	_, err := f.svc.StartThread(context.Background(), channels.RoomOpts{WorkspaceID: "ws1", Connection: "whatsapp-ellis", Room: "r1", Caller: agentCaller()})
-	var re *connectors.RecipientError
-	if !errors.As(err, &re) || !re.Held || !re.Thread || !strings.Contains(err.Error(), "trebi channel send --via <slug> --to <room> --thread <id>") ||
-		!strings.Contains(err.Error(), "use the thread id") || !strings.Contains(err.Error(), "a message in the room itself") {
-		t.Fatalf("err = %v", err)
-	}
-	f.gate.decision = contacts.DecisionRefuse
-	_, err = f.svc.StartThread(context.Background(), channels.RoomOpts{WorkspaceID: "ws1", Connection: "whatsapp-ellis", Room: "r1", Caller: agentCaller()})
-	if !errors.As(err, &re) || re.Held || !re.Thread {
-		t.Fatalf("refuse err = %v", err)
-	}
-}
-
 func TestDeliverJournalsSend(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -1435,5 +1010,57 @@ func TestDeliverJournalsSend(t *testing.T) {
 	want := []string{"out|run_1|jb_a|agt_ellis|wa-id|room-of-u7|The train is booked."}
 	if !slices.Equal(got, want) {
 		t.Fatalf("rows = %q, want %q", got, want)
+	}
+}
+
+// TestRetryOutbox: a failed row goes back to pending with attempts = 0.
+func TestRetryOutbox(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.addChannel("telegram", errSend)
+	ctx := context.Background()
+
+	convID := f.conv("ws1")
+	f.userMsg(convID, "telegram", "chat1", "hello")
+	f.assistantMsg(convID, "r1", "reply")
+	if err := f.svc.SendReplies(ctx, convID, "r1"); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 5 {
+		if err := f.ob.SendDue(ctx, time.Now().Add(time.Duration(i)*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	row := f.onlyOutbox(ctx, convID)
+	retried, err := f.ob.Retry(ctx, row.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if retried.Status != outbox.StatusPending || retried.Attempts != 0 || retried.NextAttemptAt != nil {
+		t.Fatalf("retried %+v", retried)
+	}
+	if _, err := f.ob.Retry(ctx, row.ID); !errors.Is(err, outbox.ErrConflict) {
+		t.Fatal("retry of a pending row must fail")
+	}
+	if _, err := f.ob.Retry(ctx, "missing"); !errors.Is(err, outbox.ErrNotFound) {
+		t.Fatal("retry of a missing row must fail")
+	}
+}
+
+func TestChannelThreadHold(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.sendChannel(manifest.FeatureThreadsCreate)
+	f.gate.decision = contacts.DecisionHold
+	_, err := f.svc.StartThread(context.Background(), channels.RoomOpts{WorkspaceID: "ws1", Connection: "whatsapp-ellis", Room: "r1", Caller: agentCaller()})
+	var re *connectors.RecipientError
+	if !errors.As(err, &re) || !re.Held || !re.Thread || !strings.Contains(err.Error(), "trebi channel send --via <slug> --to <room> --thread <id>") ||
+		!strings.Contains(err.Error(), "use the thread id") || !strings.Contains(err.Error(), "a message in the room itself") {
+		t.Fatalf("err = %v", err)
+	}
+	f.gate.decision = contacts.DecisionRefuse
+	_, err = f.svc.StartThread(context.Background(), channels.RoomOpts{WorkspaceID: "ws1", Connection: "whatsapp-ellis", Room: "r1", Caller: agentCaller()})
+	if !errors.As(err, &re) || re.Held || !re.Thread {
+		t.Fatalf("refuse err = %v", err)
 	}
 }

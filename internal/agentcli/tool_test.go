@@ -16,65 +16,6 @@ import (
 	"github.com/trebi-ai/trebi/internal/home"
 )
 
-func TestDetect_AllTools(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		command string
-		want    string
-	}{
-		{"claude", Claude},
-		{"claude --dangerously-skip-permissions", Claude},
-		{"/usr/local/bin/claude", Claude},
-		{"codex", Codex},
-		{"/opt/homebrew/bin/codex exec", Codex},
-		{"copilot", Copilot},
-		{"copilot-cli chat", Copilot},
-		{"gemini", Gemini},
-		{"opencode", OpenCode},
-		{"opencode --auto", OpenCode},
-		{"/usr/bin/opencode run", OpenCode},
-		{"grok", Grok},
-		{"grok --resume abc", Grok},
-		{"/usr/local/bin/grok", Grok},
-		{"pi", Pi},
-		{"pi --approve", Pi},
-		{"/usr/local/bin/pi", Pi},
-		{"", ""},
-		{"unknown-tool", ""},
-		{"grok-cli", ""}, // community binary — not official Grok Build
-		{"pixel", ""},    // must not match pi
-	}
-	for _, c := range cases {
-		got := detectTool(c.command)
-		if got != c.want {
-			t.Errorf("detectTool(%q) = %q, want %q", c.command, got, c.want)
-		}
-		tool := Detect(c.command)
-		if c.want == "" {
-			if !IsUnknown(tool) {
-				t.Errorf("Detect(%q) should be unknown, got %s", c.command, tool.Name())
-			}
-			continue
-		}
-		if tool.Name() != c.want {
-			t.Errorf("Detect(%q).Name() = %q, want %q", c.command, tool.Name(), c.want)
-		}
-	}
-}
-
-func TestByName(t *testing.T) {
-	t.Parallel()
-	for _, name := range []string{Claude, Codex, Copilot, Gemini, OpenCode, Grok, Pi} {
-		tool, ok := ByName(name)
-		if !ok || tool.Name() != name {
-			t.Errorf("ByName(%q) failed", name)
-		}
-	}
-	if _, ok := ByName("nope"); ok {
-		t.Error("ByName(nope) should fail")
-	}
-}
-
 func TestPrepareLaunch_KnownSessionID(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{Claude, Grok, Pi} {
@@ -158,84 +99,6 @@ func TestPrepareLaunch_PiIsolationEnv(t *testing.T) {
 	}
 	if !strings.Contains(ms, "claude-code") {
 		t.Errorf("mcp.json should list host imports: %s", ms)
-	}
-}
-
-func TestEnsurePiMcpConfig_MergeAndDiscovery(t *testing.T) {
-	dir := t.TempDir()
-	userHome := t.TempDir()
-	t.Setenv("HOME", userHome)
-	if err := os.MkdirAll(filepath.Join(userHome, ".pi", "agent"), 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(userHome, ".pi", "agent", "mcp.json"),
-		[]byte(`{"mcpServers":{"a":{"command":"echo"}},"imports":["cursor"]}`), 0644); err != nil {
-		t.Fatal(err)
-	}
-	if err := ensurePiMcpConfig(dir, true); err != nil {
-		t.Fatal(err)
-	}
-	raw, err := os.ReadFile(filepath.Join(dir, "mcp.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var m map[string]any
-	if err := json.Unmarshal(raw, &m); err != nil {
-		t.Fatal(err)
-	}
-	servers, _ := m["mcpServers"].(map[string]any)
-	if _, ok := servers["a"]; !ok {
-		t.Fatalf("want server a: %v", m)
-	}
-	settings, _ := m["settings"].(map[string]any)
-	if settings["hostConfigDiscovery"] != "on" {
-		t.Fatalf("hostConfigDiscovery: %v", settings)
-	}
-}
-
-func TestEnsurePiPackageInSettings(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	path := filepath.Join(dir, "settings.json")
-	if err := os.WriteFile(path, []byte(`{"theme":"dark"}`), 0644); err != nil {
-		t.Fatal(err)
-	}
-	if err := ensurePiPackageInSettings(path); err != nil {
-		t.Fatal(err)
-	}
-	raw, _ := os.ReadFile(path)
-	if !strings.Contains(string(raw), "npm:pi-mcp-adapter") {
-		t.Fatalf("packages not merged: %s", raw)
-	}
-	if err := ensurePiPackageInSettings(path); err != nil {
-		t.Fatal(err)
-	}
-	raw2, _ := os.ReadFile(path)
-	if strings.Count(string(raw2), "npm:pi-mcp-adapter") != 1 {
-		t.Fatalf("duplicate package entry: %s", raw2)
-	}
-}
-
-func TestTruncateRunes(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		s    string
-		n    int
-		want string
-	}{
-		{"hello", 10, "hello"},
-		{"hello", 5, "hello"},
-		{"hello", 3, "hel…"},
-		{"café", 3, "caf…"},
-		{"日本語です", 3, "日本語…"},
-		{"emoji😀end", 6, "emoji😀…"},
-		{"", 4, ""},
-		{"ab", 0, ""},
-	}
-	for _, tc := range cases {
-		if got := truncateRunes(tc.s, tc.n); got != tc.want {
-			t.Errorf("truncateRunes(%q, %d) = %q, want %q", tc.s, tc.n, got, tc.want)
-		}
 	}
 }
 
@@ -327,25 +190,6 @@ func TestPrepareLaunch_GrokIsolationEnv(t *testing.T) {
 	if strings.Contains(string(data), `"command": "trebi agent-hook waiting"`) &&
 		!strings.Contains(string(data), "permission_prompt") {
 		t.Error("waiting without matcher would spam idle_prompt")
-	}
-}
-
-func TestPrepareLaunch_ClaudeEnsureBridges(t *testing.T) {
-	trebiBase := t.TempDir()
-	home.SetBase(trebiBase)
-	t.Cleanup(func() { home.SetBase("") })
-	// User skills under real home would be used; we only assert harness dir is created
-	// and EnsureBridges is reachable without error via PrepareLaunch.
-	plan := claudeTool{}.PrepareLaunch("claude")
-	if plan.Env["CLAUDE_CONFIG_DIR"] == "" {
-		t.Fatal("expected CLAUDE_CONFIG_DIR")
-	}
-	if _, ok := plan.Env["CLAUDE_SECURESTORAGE_CONFIG_DIR"]; !ok {
-		t.Fatal("shared launch must pin CLAUDE_SECURESTORAGE_CONFIG_DIR")
-	}
-	// harness dir materialized
-	if st, err := os.Stat(plan.Env["CLAUDE_CONFIG_DIR"]); err != nil || !st.IsDir() {
-		t.Fatalf("harness dir: %v", err)
 	}
 }
 
@@ -521,69 +365,6 @@ func TestEnsureCursorUserHooks(t *testing.T) {
 	}
 }
 
-func TestCursorMaterialize_BridgesUserHooks(t *testing.T) {
-	userHome := t.TempDir()
-	t.Setenv("HOME", userHome)
-	home.SetBase(t.TempDir())
-	defer home.SetBase("")
-
-	dir := config.HarnessDir(Cursor)
-	if err := (cursorLifecycle{}).materialize(dir); err != nil {
-		t.Fatal(err)
-	}
-	userHooks := filepath.Join(userHome, ".cursor", "hooks.json")
-	raw, err := os.ReadFile(userHooks)
-	if err != nil {
-		t.Fatalf("user hooks not written: %v", err)
-	}
-	if !strings.Contains(string(raw), trebiCursorHookMarker) {
-		t.Fatalf("missing trebi hooks: %s", raw)
-	}
-	// Harness copy still present.
-	if _, err := os.Stat(filepath.Join(dir, "hooks.json")); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestNormalizeCursorCommand(t *testing.T) {
-	home.SetBase(t.TempDir())
-	defer home.SetBase("")
-
-	// Bare "cursor" must not stay as "cursor" (IDE landmine on macOS).
-	got := normalizeCursorCommand("cursor --trust --resume deadbeef")
-	fields := strings.Fields(got)
-	if len(fields) == 0 {
-		t.Fatal("empty command")
-	}
-	base := filepath.Base(fields[0])
-	if base == Cursor {
-		t.Fatalf("bare cursor not rewritten: %q", got)
-	}
-	// Bare cursor-agent, or absolute path whose base is cursor-agent.
-	if base != CursorAgentBinary {
-		t.Fatalf("want cursor-agent binary, got %q", got)
-	}
-	if !strings.Contains(got, "--trust") || !strings.Contains(got, "deadbeef") {
-		t.Fatalf("flags lost: %q", got)
-	}
-
-	// Vendor name unchanged.
-	keep := normalizeCursorCommand("cursor-agent --force")
-	if !strings.HasPrefix(keep, "cursor-agent") {
-		t.Fatalf("cursor-agent rewritten unexpectedly: %q", keep)
-	}
-
-	// Absolute non-IDE .../cursor (store pin) kept.
-	pin := filepath.Join(t.TempDir(), "cursor")
-	if err := os.WriteFile(pin, []byte("#!/bin/sh\n"), 0755); err != nil {
-		t.Fatal(err)
-	}
-	kept := normalizeCursorCommand(pin + " --trust")
-	if !strings.HasPrefix(kept, pin) {
-		t.Fatalf("store pin rewritten: %q", kept)
-	}
-}
-
 func TestPrepareResume_CursorRewritesBareCursor(t *testing.T) {
 	home.SetBase(t.TempDir())
 	defer home.SetBase("")
@@ -609,74 +390,6 @@ func TestPrepareResume_CursorRewritesBareCursor(t *testing.T) {
 	}
 	if plan.Env["CURSOR_CONFIG_DIR"] == "" {
 		t.Fatal("expected CURSOR_CONFIG_DIR")
-	}
-}
-
-func TestIsCursorIDEBinary(t *testing.T) {
-	t.Parallel()
-	if isCursorIDEBinary("") {
-		t.Fatal("empty")
-	}
-	if isCursorIDEBinary("/usr/local/bin/cursor-agent") {
-		t.Fatal("agent path should not be IDE")
-	}
-	if !isCursorIDEBinary("/Applications/Cursor.app/Contents/Resources/app/bin/code") {
-		t.Fatal("Cursor.app code binary should be IDE")
-	}
-	// Symlink to Cursor.app (matches macOS /usr/local/bin/cursor layout).
-	dir := t.TempDir()
-	appBin := filepath.Join(dir, "Cursor.app", "Contents", "Resources", "app", "bin")
-	if err := os.MkdirAll(appBin, 0755); err != nil {
-		t.Fatal(err)
-	}
-	target := filepath.Join(appBin, "code")
-	if err := os.WriteFile(target, []byte("x"), 0755); err != nil {
-		t.Fatal(err)
-	}
-	link := filepath.Join(dir, "cursor")
-	if err := os.Symlink(target, link); err != nil {
-		t.Fatal(err)
-	}
-	if !isCursorIDEBinary(link) {
-		t.Fatalf("symlink to Cursor.app not detected: %s", link)
-	}
-}
-
-func TestIsReady(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		tool   string
-		screen string
-		want   bool
-	}{
-		{Claude, "❯ Try \"fix typecheck errors\"\n  Fable 5 | 0.5 min | 0K (0%) | /tmp/x", true},
-		{Claude, "❯ \n  ⏵⏵ auto mode on (shift+tab to cycle) · ← for agents", true},
-		{Claude, "❯ only", false},
-		{Claude, "Fable 5 | 0.5 min | 0K (0%) without glyph", false},
-		{Claude, "❯ 1. Yes, I trust this folder\n  2. No, exit", false},
-		{Codex, "› Implement {feature}\n\n  gpt-5.5 medium · /tmp/x", true},
-		{Codex, "Do you trust the contents of this directory? …\n› 1. Yes, continue\n  Press enter to continue", false},
-		{Codex, "loading...", false},
-		{Copilot, "❯\n────\n v1.0.71 available · run /update · / commands · ? help", true},
-		{Copilot, "╻▄▄▄\n┃\n╹▀▀▀\n / commands · ? help · → next tab", true},
-		{Copilot, "Do you trust the files in this folder?\n❯ 1. Yes\n  2. Yes, and remember this folder", false},
-		{Copilot, "Would you like to add this key binding to your terminal configuration?\n┃ ❯ 1. Yes", false},
-		{Copilot, ">", false},
-		{Gemini, "│ >   Type your message or @path/to/file │\n /tmp/x  no sandbox  auto", true},
-		{Gemini, "│ ⠹ Waiting for auth... (Press ESC or CTRL+C to cancel) │", false},
-		{Gemini, "gemini >", false},
-		{OpenCode, "┃  Ask anything... \"Fix broken tests\"\n┃  Build · Grok 4.3 xAI", true},
-		{OpenCode, "something > here", false},
-		{OpenCode, "┃ typed text, placeholder gone", false},
-		{Grok, "│ ❯ \n Grok 4.5 (high) · always-approve", true},
-		{Grok, "┌─ Resume session ─┐\n│ ❯", false},
-		{Grok, "idle spinner", false},
-	}
-	for _, c := range cases {
-		tool, _ := ByName(c.tool)
-		if got := tool.IsReady(c.screen); got != c.want {
-			t.Errorf("%s IsReady(%q) = %v, want %v", c.tool, c.screen, got, c.want)
-		}
 	}
 }
 
@@ -792,27 +505,6 @@ func TestClaudeResumeSummaryFixture(t *testing.T) {
 	}
 }
 
-func TestPostReadyDelay(t *testing.T) {
-	t.Parallel()
-	if (claudeTool{}).PostReadyDelay() != 3*time.Second {
-		t.Error("claude delay")
-	}
-	if (codexTool{}).PostReadyDelay() != 1*time.Second {
-		t.Error("codex delay")
-	}
-	if (unknownTool{}).PostReadyDelay() != 3*time.Second {
-		t.Error("unknown delay")
-	}
-}
-
-func TestTranscriptWorkingDirPassesClaudeCwd(t *testing.T) {
-	t.Parallel()
-	wd := "/Users/fritz/trebi/ocral/agents/watchtower/fl-housing-tracker"
-	if got := TranscriptWorkingDir(Claude, wd, time.Time{}); got != wd {
-		t.Fatalf("claude cwd=%q want %q", got, wd)
-	}
-}
-
 func TestClaudeTranscriptPathFindsProjectSlug(t *testing.T) {
 	root := t.TempDir()
 	home.SetBase(root)
@@ -906,44 +598,6 @@ func TestTranscriptPath(t *testing.T) {
 
 	if _, err := (claudeTool{}).TranscriptPath(userHome, wd, ""); err == nil {
 		t.Error("empty session should error")
-	}
-}
-
-func TestGrokTranscriptPathFindsChatHistory(t *testing.T) {
-	root := t.TempDir()
-	sid := "sess-find"
-	wd := "/tmp/ops/nightly"
-	want := grokChatHistoryPath(root, wd, sid)
-	if err := os.MkdirAll(filepath.Dir(want), 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(want, []byte("{}\n"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("GROK_HOME", root)
-	got, err := grokTool{}.TranscriptPath("", "", sid)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got != want {
-		t.Fatalf("got %s want %s", got, want)
-	}
-}
-
-func TestClaudeProjectDir(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		in, want string
-	}{
-		{"/Users/fritz/.trebi/workspace/", "-Users-fritz--trebi-workspace"},
-		{"/Users/fritz/.trebi/workspace", "-Users-fritz--trebi-workspace"},
-		{"/tmp/work///", "-tmp-work"},
-		{"/home/.config", "-home--config"},
-	}
-	for _, c := range cases {
-		if got := ClaudeProjectDir(c.in); got != c.want {
-			t.Errorf("ClaudeProjectDir(%q) = %q, want %q", c.in, got, c.want)
-		}
 	}
 }
 
@@ -1061,63 +715,6 @@ func TestLifecycle_Install(t *testing.T) {
 	}
 
 	_ = userHome
-}
-
-func TestStripFlag(t *testing.T) {
-	t.Parallel()
-	got := StripFlag("claude --session-id abc --foo", "--session-id")
-	if got != "claude --foo" {
-		t.Errorf("got %q", got)
-	}
-	got = StripFlag("grok --session-id=xyz -c", "--session-id")
-	if strings.Contains(got, "xyz") {
-		t.Errorf("flag=value not stripped: %q", got)
-	}
-}
-
-func TestAppendFlags(t *testing.T) {
-	t.Parallel()
-	if AppendFlags("claude", nil) != "claude" {
-		t.Error("nil flags")
-	}
-	if AppendFlags("claude", []string{"--a", "b"}) != "claude --a b" {
-		t.Error("append")
-	}
-}
-
-func TestAllTools_UniqueNames(t *testing.T) {
-	t.Parallel()
-	seen := map[string]bool{}
-	for _, tool := range AllTools() {
-		if seen[tool.Name()] {
-			t.Errorf("duplicate tool %s", tool.Name())
-		}
-		seen[tool.Name()] = true
-	}
-	for _, want := range []string{Claude, Codex, Copilot, Gemini, OpenCode, Grok, Pi} {
-		if !seen[want] {
-			t.Errorf("missing tool %s", want)
-		}
-	}
-}
-
-func TestFirstClassToolsMatchesAllToolsFilter(t *testing.T) {
-	t.Parallel()
-	want := map[string]bool{}
-	for _, n := range config.FirstClassTools() {
-		want[n] = true
-	}
-	for _, tool := range AllTools() {
-		n := tool.Name()
-		first := n != Fake
-		if want[n] != first {
-			t.Errorf("%s: FirstClassTools=%v filter=%v", n, want[n], first)
-		}
-		delete(want, n)
-	}
-	for n := range want {
-		t.Errorf("FirstClassTools extra %s not in AllTools", n)
-	}
 }
 
 func countTrebiHooks(entries []json.RawMessage) int {

@@ -49,6 +49,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/githublink"
 	"github.com/trebi-ai/trebi/internal/harness"
 	"github.com/trebi-ai/trebi/internal/home"
+	"github.com/trebi-ai/trebi/internal/jobchanges"
 	"github.com/trebi-ai/trebi/internal/journal"
 	"github.com/trebi-ai/trebi/internal/launch"
 	"github.com/trebi-ai/trebi/internal/machines"
@@ -68,6 +69,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/secretsvc"
 	"github.com/trebi-ai/trebi/internal/skills"
+	"github.com/trebi-ai/trebi/internal/speech"
 	"github.com/trebi-ai/trebi/internal/state"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/templates"
@@ -125,6 +127,7 @@ type Server struct {
 	hooks      *webhooks.Service
 	folders    *folders.Service
 	proposals  *proposals.Service
+	changes    *jobchanges.Service
 	requests   *requests.Service
 	chains     *chains.Service
 	artifacts  *artifacts.Service
@@ -139,6 +142,8 @@ type Server struct {
 	appNotifier  *apps.Notifier            // nil until bound
 	appTokens    *apps.Tokens              // bound with appNotifier
 	appChats     *apps.Chats               // nil until bound: chat is unavailable
+	screens      *screens                  // the open windows of the agent chats
+	speech       *speech.Service           // speech to text on this machine
 	shares       *artifacts.Shares         // nil until bound
 	sharePws     *artifacts.SharePasswords // nil until bound
 	elements     *elements.Library         // nil answers 404 at /_t/
@@ -234,6 +239,10 @@ type Options struct {
 	Elements *elements.Library
 	// FindBrowser gives the browser of the render check of apps, for the doctor. Nil is chrome.FindBrowser.
 	FindBrowser func() (string, error)
+	// PageWait is the wait for the result of an action on an open view. Zero takes the default.
+	PageWait time.Duration
+	// Speech overrides the speech service, for tests. Nil makes that of this machine.
+	Speech *speech.Service
 }
 
 // New builds an API server.
@@ -250,6 +259,8 @@ func New(st *store.Store, opts Options) *Server {
 	pz := pauses.New(st)
 	r.SetPauseGate(pz)
 	r.SetKitSource(ws)
+	r.SetStepSource(ws)
+	r.SetOutputsResolver(ws)
 	q := dispatch.NewQueue(st)
 	sk := skills.New(st).WithOwners(ws).WithUsage(r)
 	r.WithSkills(sk).WithTemplates(ws)
@@ -279,6 +290,7 @@ func New(st *store.Store, opts Options) *Server {
 	cl := cloudlink.New(st)
 	fu := followups.New(st, followups.WithDefaultTimeZone(followUpTimeZone))
 	l := launch.NewLauncher(ws, r).WithFollowUps(fu)
+	r.SetStepChildren(l)
 	stateStore := state.NewStore(st.DB(), stateLimits(), r, nil).WithJournal(jr)
 	jr.WithRecords(stateStore)
 	r.SetStateBriefer(stateStore)
@@ -304,6 +316,7 @@ func New(st *store.Store, opts Options) *Server {
 		connectors:   conn,
 		secrets:      sec,
 		conv:         conv,
+		screens:      newScreens(opts.PageWait),
 		drafts:       drafts.New(drafts.Deps{Store: st, Workspaces: ws, Files: fs, Conversations: conv, Connectors: conn, Skills: sk}),
 		aud:          aud,
 		jr:           jr,
@@ -314,6 +327,7 @@ func New(st *store.Store, opts Options) *Server {
 		pauses:       pz,
 		email:        email.New(st),
 		proposals:    proposals.NewService(st, fs, ws, st, r),
+		changes:      jobchanges.New(st, ws, r, st),
 		launch:       l,
 		state:        stateStore,
 		onboarding:   onboarding.New(st),
@@ -344,6 +358,7 @@ func New(st *store.Store, opts Options) *Server {
 	s.links = machines.NewLinks(st, cl, Version)
 	s.bindMachines()
 	s.chains = chains.NewService(st, ws, s.conv, r, s.requests, slog.Default().With("source", "chains"))
+	l.WithSteps(q, s.chains)
 	s.chains.WithAlerts(s.alerts)
 	s.requests.WithDecider(requests.SourceChain, s.chains)
 	artConf, _ := config.Load()
@@ -372,6 +387,9 @@ func New(st *store.Store, opts Options) *Server {
 	toolsCfg, _ := config.Load()
 	s.toolbed = toolbed.New(st, toolbed.Options{Home: home.ToolbedDir(), Strict: toolsCfg != nil && toolsCfg.Toolbed.Strict(),
 		Path: os.Getenv("PATH"), Build: Version}).WithWorkspaces(ws).WithRuns(r).WithAlerts(s.alerts).WithConnectors(s.connectors)
+	if s.speech = opts.Speech; s.speech == nil {
+		s.speech = speech.New(s.toolbed, home.SpeechDir(), speech.DefaultPins())
+	}
 	// The machines service reads the tools for the needs check of a move.
 	s.bindMachines()
 	sk.WithPlacer(s.toolbed).WithToolbed(s.toolbed)
@@ -433,6 +451,7 @@ func (s *Server) buildAssistantStack(filesMaxBytes int64) {
 			Log:          s.log,
 		})
 	s.asst.SetSecrets(s.secrets)
+	s.runs.SetTrebiMCP(s.asst.TrebiMCP)
 	s.conv.WithAssistant(s.asst)
 	s.bindSecretRequests()
 }
@@ -547,6 +566,7 @@ func (s *Server) BindControlPlane(runsSvc *runs.Service, ws *workspaces.Service,
 	bind(&s.email, emailSvc)
 	if runsSvc != nil && ws != nil && filesSvc != nil {
 		s.proposals = proposals.NewService(s.st, s.files, s.ws, s.st, s.runs)
+		s.changes = jobchanges.New(s.st, s.ws, s.runs, s.st)
 	}
 	if cloudSvc != nil {
 		s.cloud = cloudSvc.WithMCP(s).WithShares(s)
@@ -730,13 +750,16 @@ func (s *Server) Handler() http.Handler {
 	s.routeFolders(mux)
 	s.routeUploads(mux)
 	s.routeJobs(mux)
+	s.routeSteps(mux)
 	s.routeRuns(mux)
 	s.routeProposals(mux)
+	s.routeJobChanges(mux)
 	s.routeRequests(mux)
 	s.routeQueue(mux)
 	s.routeEvents(mux)
 	s.routeInbox(mux)
 	s.routeConversations(mux)
+	s.routeSpeech(mux)
 	s.routeDrafts(mux)
 	s.routeConnectors(mux)
 	s.routeRouting(mux)

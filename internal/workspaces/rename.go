@@ -39,6 +39,9 @@ type JobRenamed struct {
 	ID   string `json:"id"`
 	From string `json:"from"`
 	To   string `json:"to"`
+	// Callers are the Job steps of the workspace that called the job under
+	// its old name, with the problems that the change causes them.
+	Callers []StepCaller `json:"callers,omitempty"`
 }
 
 // RenameJob changes the last segment of a job name. The job keeps its ID
@@ -107,6 +110,9 @@ type JobMoved struct {
 	Folder    string   `json:"folder,omitempty"`
 	Moved     bool     `json:"moved"`
 	Changes   []string `json:"changes,omitempty"`
+	// Callers are the Job steps of the workspace that called the job under
+	// its old name, with the problems that the change causes them.
+	Callers []StepCaller `json:"callers,omitempty"`
 }
 
 // MoveJob gives a job another owner agent, another folder, or both. An

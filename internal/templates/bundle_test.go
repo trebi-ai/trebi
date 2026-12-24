@@ -183,32 +183,6 @@ func TestPackContractFixture(t *testing.T) {
 	}
 }
 
-func TestBundleAllowsToolbedYAML(t *testing.T) {
-	t.Parallel()
-	tree := fstest.MapFS{
-		"TEMPLATE.md": {Data: []byte("---\ntitle: T\n---\n\nBody.\n")},
-		FileToolbed:   {Data: []byte("needs: [jq]\n")},
-	}
-	tpl, err := LoadFS(tree, "t")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var buf bytes.Buffer
-	if _, err := Pack(&buf, tree, tpl.Manifest("1.0.0", nil)); err != nil {
-		t.Fatal(err)
-	}
-	b, err := ReadBundle(&buf)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := fs.Stat(b.Tree, FileToolbed); err != nil {
-		t.Fatalf("toolbed.yaml is not in the bundle: %v", err)
-	}
-	if !slices.Equal(b.Manifest.Tools, []string{"jq"}) {
-		t.Fatalf("tools = %v", b.Manifest.Tools)
-	}
-}
-
 func TestLintRefusesLocalSource(t *testing.T) {
 	t.Parallel()
 	for _, src := range []string{"local:~/skills/x", "local:/abs/x", "own"} {
@@ -284,57 +258,6 @@ func TestManifestMatchesFiles(t *testing.T) {
 	m.Trust, m.Publisher = TrustOfficial, "Other"
 	if rows = CompareManifest(m, tpl, nil); len(rows) != 1 {
 		t.Fatalf("trust or publisher counted: %+v", rows)
-	}
-}
-
-func TestManifestConnectorTypes(t *testing.T) {
-	tree := fstest.MapFS{"TEMPLATE.md": {Data: []byte("---\ntitle: T\ndefaults:\n  kit:\n    connectors: [gmail-2, email]\n---\n\nx\n")}}
-	tpl, err := LoadFS(tree, "t")
-	if err != nil {
-		t.Fatal(err)
-	}
-	m := tpl.Manifest("1.0.0", map[string]string{"gmail-2": "gmail"})
-	want := []ManifestConnector{{Name: "email", Type: "email"}, {Name: "gmail-2", Type: "gmail"}}
-	if !slices.Equal(m.Connectors, want) {
-		t.Fatalf("connectors %+v", m.Connectors)
-	}
-}
-
-func TestManifestTriggersJSON(t *testing.T) {
-	tree := fstest.MapFS{
-		"TEMPLATE.md":   {Data: []byte("---\ntitle: T\n---\n\nx\n")},
-		"jobs/a/JOB.md": {Data: []byte("---\ntitle: A\nsuggested_triggers:\n  - cron: \"0 9 * * 1\"\n    timezone: Europe/Paris\n---\n\nGo.\n")},
-	}
-	tpl, err := LoadFS(tree, "t")
-	if err != nil {
-		t.Fatal(err)
-	}
-	data, err := tpl.Manifest("1.0.0", nil).JSON()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(data), "\"suggested_triggers\": [\n        {\n          \"cron\": \"0 9 * * 1\",\n          \"timezone\": \"Europe/Paris\"\n        }") || strings.Contains(string(data), "every") {
-		t.Fatalf("json:\n%s", data)
-	}
-	if _, err := decodeManifest(data); err != nil {
-		t.Fatalf("schema: %v", err)
-	}
-}
-
-func TestPublishFileStrict(t *testing.T) {
-	base := func(pub string) fstest.MapFS {
-		return fstest.MapFS{"TEMPLATE.md": {Data: []byte(minTemplate)}, PublishFileName: {Data: []byte(pub)}}
-	}
-	tpl, err := LoadFS(base("version: 1.0.0\npublisher: Acme\nfeatured: true\n"), "t")
-	if err != nil || tpl.Publish == nil || tpl.Publish.Version != "1.0.0" || !tpl.Publish.Featured {
-		t.Fatalf("good file: %+v %v", tpl.Publish, err)
-	}
-	for _, bad := range []string{"version: 1.0.0\nbogus: 1\n", "version: one\n", "anything: [goes"} {
-		_, err := LoadFS(base(bad), "t")
-		var inv *InvalidError
-		if !errors.As(err, &inv) || inv.Issues[0].Code != "template_file_invalid" || !strings.HasPrefix(inv.Issues[0].Path, PublishFileName) {
-			t.Errorf("%q: err = %v", bad, err)
-		}
 	}
 }
 

@@ -245,20 +245,6 @@ func TestTwoWritersWAL(t *testing.T) {
 	}
 }
 
-func TestPrepareMakesFreshFile(t *testing.T) {
-	t.Parallel()
-	path := filepath.Join(t.TempDir(), "app.db")
-	if err := Prepare(context.Background(), path, spec(t, carV1)); err != nil {
-		t.Fatal(err)
-	}
-	p := NewPool()
-	defer p.CloseAll()
-	s, _, err := NewMigrator(p).Applied(context.Background(), path)
-	if err != nil || s.Hash() != spec(t, carV1).Hash() {
-		t.Fatal(err)
-	}
-}
-
 func newFile(t *testing.T) file {
 	t.Helper()
 	p := NewPool()

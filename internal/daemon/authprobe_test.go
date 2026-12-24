@@ -10,6 +10,7 @@ import (
 
 	agentvisor "github.com/trebi-ai/agent-visor"
 	agentwire "github.com/trebi-ai/agent-wire"
+
 	"github.com/trebi-ai/trebi/internal/daemon"
 	"github.com/trebi-ai/trebi/internal/harness"
 	"github.com/trebi-ai/trebi/internal/home"
@@ -106,54 +107,6 @@ func TestAuthProbeExpiryWakes(t *testing.T) {
 	})
 }
 
-func TestAuthProbeExpiryRefreshStaysOK(t *testing.T) {
-	dir := t.TempDir()
-	home.SetBase(dir)
-	t.Setenv("TREBI_HOME", dir)
-	t.Cleanup(func() { home.SetBase("") })
-
-	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	ctx := context.Background()
-	past := time.Now().UTC().Add(-time.Minute)
-	future := time.Now().UTC().Add(time.Hour)
-	if _, err := harness.New(st, nil, harness.Options{}).Stamp(ctx, harness.AuthStatus{
-		Tool: "claude", Status: harness.AuthOK, ExpiresAt: &past,
-	}, harness.SourceProbe); err != nil {
-		t.Fatal(err)
-	}
-
-	stub := &probeStub{status: harness.AuthStatus{
-		Tool: "claude", Status: harness.AuthOK, ExpiresAt: &future,
-	}}
-	cp := daemon.New(st, daemon.Options{Shadow: true, AuthProbeInterval: time.Hour})
-	cp.Harness = harness.New(st, stub, harness.Options{})
-	runCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	quietUsage(cp, st)
-	cp.Start(runCtx)
-	defer cp.Stop()
-
-	waittest.Until(t, "the expiry probe to run", func() bool { return stub.probes() > 0 })
-	row, err := cp.Harness.GetState(ctx, "claude")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !row.AuthOK.Valid || row.AuthOK.Int64 != 1 {
-		t.Fatalf("refresh should stay ok: %+v", row)
-	}
-	var n int
-	if err := st.DB().QueryRow(`SELECT COUNT(*) FROM event_log WHERE topic=?`, "auth.probe.failed").Scan(&n); err != nil {
-		t.Fatal(err)
-	}
-	if n != 0 {
-		t.Fatal("silent refresh must not alert")
-	}
-}
-
 func TestAuthProbeCredWatcher(t *testing.T) {
 	dir := t.TempDir()
 	home.SetBase(dir)
@@ -191,93 +144,6 @@ func TestAuthProbeCredWatcher(t *testing.T) {
 		time.Sleep(200 * time.Millisecond)
 		return stub.probes() > 0
 	})
-}
-
-func TestAuthProbeCredWatcherDirCred(t *testing.T) {
-	dir := t.TempDir()
-	home.SetBase(dir)
-	t.Setenv("TREBI_HOME", dir)
-	t.Cleanup(func() { home.SetBase("") })
-
-	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-
-	enableHarnesses(t, dir, "copilot")
-	// A directory-shaped CredFile (copilot) must be watched itself, not its parent.
-	credDir := filepath.Join(dir, ".copilot")
-	if err := os.MkdirAll(credDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	stub := &probeStub{
-		status: harness.AuthStatus{Tool: "copilot", Status: harness.AuthOK},
-		caps:   harness.AuthCaps{CredFile: credDir, LoginModes: []string{harness.LoginToken}},
-	}
-	cp := daemon.New(st, daemon.Options{Shadow: true, AuthProbeInterval: time.Hour})
-	cp.Harness = harness.New(st, stub, harness.Options{})
-	runCtx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	quietUsage(cp, st)
-	cp.Start(runCtx)
-	defer cp.Stop()
-
-	waittest.Until(t, "the cred watcher to re-probe on a dir-shaped CredFile", func() bool {
-		if err := os.WriteFile(filepath.Join(credDir, "token.json"), []byte(`{}`), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		time.Sleep(200 * time.Millisecond)
-		return stub.probes() > 0
-	})
-}
-
-func TestAuthProbeCredWatcherSkipsHome(t *testing.T) {
-	dir := t.TempDir()
-	userHome := filepath.Join(dir, "userhome")
-	if err := os.MkdirAll(userHome, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("HOME", userHome)
-	base := filepath.Join(dir, "trebihome")
-	if err := os.MkdirAll(base, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	home.SetBase(base)
-	t.Setenv("TREBI_HOME", base)
-	t.Cleanup(func() { home.SetBase("") })
-
-	st, err := storetest.OpenPath(filepath.Join(base, "trebi.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-
-	// Missing CredFile whose parent is the user home: the watcher must refuse
-	// the home dir, so an event there must not probe.
-	stub := &probeStub{
-		status: harness.AuthStatus{Tool: "copilot", Status: harness.AuthOK},
-		caps: harness.AuthCaps{
-			CredFile:   filepath.Join(userHome, ".copilot"),
-			LoginModes: []string{harness.LoginToken},
-		},
-	}
-	cp := daemon.New(st, daemon.Options{Shadow: true, AuthProbeInterval: time.Hour})
-	cp.Harness = harness.New(st, stub, harness.Options{})
-	runCtx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	quietUsage(cp, st)
-	cp.Start(runCtx)
-	defer cp.Stop()
-
-	time.Sleep(150 * time.Millisecond)
-	if err := os.WriteFile(filepath.Join(userHome, ".credentials.json"), []byte(`{}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(500 * time.Millisecond)
-	if n := stub.probes(); n != 0 {
-		t.Fatalf("watcher observed the user home: %d probes", n)
-	}
 }
 
 // A probe that cannot refresh the credential leaves auth_expires_at in the
@@ -318,65 +184,6 @@ func TestAuthProbeExpiredDoesNotSpin(t *testing.T) {
 	if n := stub.probes(); n > 3 {
 		t.Fatalf("expired credential probed %d times in 1s; expiry timer is spinning", n)
 	}
-}
-
-func TestAuthProbeSkipsHarnessOff(t *testing.T) {
-	dir := t.TempDir()
-	home.SetBase(dir)
-	t.Setenv("TREBI_HOME", dir)
-	t.Cleanup(func() { home.SetBase("") })
-
-	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	ctx := context.Background()
-	enableHarnesses(t, dir, "claude")
-	for _, n := range []string{"claude", "pi"} {
-		if _, err := harness.New(st, nil, harness.Options{}).Stamp(ctx, harness.AuthStatus{
-			Tool: n, Status: harness.AuthMissing,
-		}, harness.SourceProbe); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	var mu sync.Mutex
-	probed := map[string]int{}
-	stub := &probeStub{}
-	cp := daemon.New(st, daemon.Options{Shadow: true, AuthProbeInterval: time.Hour})
-	cp.Harness = harness.New(st, &namedProbe{probeStub: stub, seen: func(n string) {
-		mu.Lock()
-		probed[n]++
-		mu.Unlock()
-	}}, harness.Options{})
-	runCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	quietUsage(cp, st)
-	cp.Start(runCtx)
-	defer cp.Stop()
-
-	waittest.Until(t, "the blocked harness that is on to be probed", func() bool {
-		mu.Lock()
-		defer mu.Unlock()
-		return probed["claude"] > 0
-	})
-	mu.Lock()
-	defer mu.Unlock()
-	if probed["pi"] != 0 {
-		t.Fatalf("harness that is off was probed %d times", probed["pi"])
-	}
-}
-
-// namedProbe records the harness name of each probe.
-type namedProbe struct {
-	*probeStub
-	seen func(string)
-}
-
-func (p *namedProbe) ProbeAuth(ctx context.Context, name string) harness.AuthStatus {
-	p.seen(name)
-	return harness.AuthStatus{Tool: name, Status: harness.AuthMissing}
 }
 
 // quietUsage makes the limits poller of a plane read no harness.

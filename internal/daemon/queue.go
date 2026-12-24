@@ -651,6 +651,8 @@ func (c *ControlPlane) launchDeferred(ctx context.Context, item *dispatch.QueueI
 			Harness:         harness,
 			BackupFor:       rt.BackupFor,
 			PreviousRunID:   lr.PreviousRunID,
+			ParentRunID:     lr.ParentRunID,
+			ParentStepID:    lr.ParentStepID,
 			Model:           d.Model,
 			PromptPreview:   trunc(lr.Prompt, 200),
 			Inputs:          lr.Inputs,

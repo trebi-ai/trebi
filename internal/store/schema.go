@@ -3,7 +3,7 @@ package store
 import _ "embed"
 
 // SchemaVersion is the head migration version this binary expects.
-const SchemaVersion = 128
+const SchemaVersion = 133
 
 // baseVersion is the version of baseSchema. A store below it does not open.
 const baseVersion = 80
@@ -689,6 +689,78 @@ func migrations() []string {
 			created_by   TEXT NOT NULL,
 			created_at   TEXT NOT NULL
 		);`,
+		// 129: when a person last read a thread.
+		`ALTER TABLE conversation_marks ADD COLUMN read_at TEXT;`,
+		// 130: step runs. run_steps holds one row for each try of each step; the runs columns hold the role, the parent run, the start step and the plan snapshot.
+		`CREATE TABLE run_steps (
+			run_id           TEXT    NOT NULL,
+			step_id          TEXT    NOT NULL,
+			try              INTEGER NOT NULL,
+			idx              INTEGER NOT NULL,
+			type             TEXT    NOT NULL,
+			status           TEXT    NOT NULL,
+			end_reason       TEXT    NOT NULL DEFAULT '',
+			exit_code        INTEGER,
+			started_at       TEXT    NOT NULL,
+			ended_at         TEXT,
+			duration_ms      INTEGER NOT NULL DEFAULT 0,
+			outputs_json     TEXT,
+			error            TEXT    NOT NULL DEFAULT '',
+			log_bytes        INTEGER NOT NULL DEFAULT 0,
+			log_truncated    INTEGER NOT NULL DEFAULT 0,
+			out_bytes        INTEGER NOT NULL DEFAULT 0,
+			out_truncated    INTEGER NOT NULL DEFAULT 0,
+			retry_at         TEXT,
+			visor_session_id TEXT    NOT NULL DEFAULT '',
+			child_run_id     TEXT    NOT NULL DEFAULT '',
+			copied_from      TEXT    NOT NULL DEFAULT '',
+			match_json       TEXT,
+			PRIMARY KEY (run_id, step_id, try)
+		);
+		ALTER TABLE runs ADD COLUMN role TEXT NOT NULL DEFAULT '';
+		ALTER TABLE runs ADD COLUMN parent_run_id TEXT;
+		ALTER TABLE runs ADD COLUMN parent_step_id TEXT;
+		ALTER TABLE runs ADD COLUMN from_step TEXT;
+		ALTER TABLE runs ADD COLUMN steps_json TEXT;
+		ALTER TABLE runs ADD COLUMN outputs_json TEXT;
+		CREATE INDEX runs_parent ON runs(parent_run_id) WHERE parent_run_id IS NOT NULL;`,
+		// 131: the outputs of a run. outputs_spec_json holds the contract at launch, outputs_state is pending, valid or invalid, and output_fixes counts the fix turns that the run got.
+		`ALTER TABLE runs ADD COLUMN outputs_spec_json TEXT NOT NULL DEFAULT '';
+		ALTER TABLE runs ADD COLUMN outputs_state TEXT NOT NULL DEFAULT '';
+		ALTER TABLE runs ADD COLUMN output_fixes INTEGER NOT NULL DEFAULT 0;`,
+		// 132: the change records of the step jobs. A write by an agent or the assistant makes one row with the file before and after it, until a person keeps or undoes it.
+		`CREATE TABLE job_changes (
+			id              TEXT PRIMARY KEY,
+			workspace_id    TEXT NOT NULL,
+			job_id          TEXT NOT NULL,
+			job_name        TEXT NOT NULL,
+			rel_path        TEXT NOT NULL,
+			author_kind     TEXT NOT NULL,
+			author_name     TEXT NOT NULL,
+			author_agent    TEXT NOT NULL DEFAULT '',
+			author_agent_id TEXT NOT NULL DEFAULT '',
+			run_id          TEXT NOT NULL DEFAULT '',
+			conversation_id TEXT NOT NULL DEFAULT '',
+			trigger_run_id  TEXT NOT NULL DEFAULT '',
+			action          TEXT NOT NULL,
+			step_ids        TEXT NOT NULL DEFAULT '[]',
+			keys            TEXT NOT NULL DEFAULT '[]',
+			note            TEXT NOT NULL DEFAULT '',
+			before_content  BLOB NOT NULL,
+			after_content   BLOB NOT NULL,
+			before_hash     TEXT NOT NULL,
+			after_hash      TEXT NOT NULL,
+			status          TEXT NOT NULL DEFAULT 'open',
+			decided_by      TEXT NOT NULL DEFAULT '',
+			decided_at      TEXT,
+			check_run_id    TEXT NOT NULL DEFAULT '',
+			created_at      TEXT NOT NULL,
+			revision        INTEGER NOT NULL DEFAULT 1
+		);
+		CREATE INDEX job_changes_job ON job_changes(job_id, created_at);
+		CREATE INDEX job_changes_open ON job_changes(workspace_id, status);`,
+		// 133: the queue row of a try of a Job step. child_queue_id links the try to the run of the job that it calls until that run starts.
+		`ALTER TABLE run_steps ADD COLUMN child_queue_id TEXT NOT NULL DEFAULT '';`,
 	}
 }
 

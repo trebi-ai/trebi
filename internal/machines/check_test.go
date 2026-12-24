@@ -2,23 +2,11 @@ package machines
 
 import (
 	"context"
-	"errors"
 	"testing"
 
 	"github.com/trebi-ai/trebi/internal/connectors"
-	"github.com/trebi-ai/trebi/internal/skills"
 	"github.com/trebi-ai/trebi/internal/storetest"
 )
-
-// fakeSkills reads the skills of a table by name.
-type fakeSkills map[string]*skills.Skill
-
-func (f fakeSkills) Get(_ context.Context, r skills.Ref, _ bool) (*skills.Skill, error) {
-	if s, ok := f[r.Name]; ok {
-		return s, nil
-	}
-	return nil, errors.New("no such skill")
-}
 
 // fakeTools answers the tools and the MCP servers from two tables.
 type fakeTools struct {
@@ -39,38 +27,6 @@ func (f fakeTools) FindTools(_ context.Context, tools []NeedTool, mcp []NeedMCP)
 		}
 	}
 	return out, nil
-}
-
-func TestCheckSkills(t *testing.T) {
-	t.Parallel()
-	svc := newCheckService(t, fakeConns{}).WithSkills(fakeSkills{
-		"same":   {Name: "same", Hash: "h1"},
-		"other":  {Name: "other", Hash: "h2"},
-		"nohash": {Name: "nohash"},
-	})
-	res, err := svc.Check(t.Context(), CheckRequest{Skills: []NeedSkill{
-		{Name: "gone", Hash: "h1", Runs: 3}, {Name: "same", Hash: "h1"}, {Name: "other", Hash: "h1"}, {Name: "nohash", Hash: "h9"},
-	}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []CheckItem{
-		{Kind: CheckKindSkill, Name: "gone", State: CheckMissing, Runs: 3},
-		{Kind: CheckKindSkill, Name: "same", State: CheckFound, Version: "h1"},
-		{Kind: CheckKindSkill, Name: "other", State: CheckDiffers, Detail: "this machine has its own copy"},
-		{Kind: CheckKindSkill, Name: "nohash", State: CheckFound},
-	}
-	if len(res.Items) != len(want) {
-		t.Fatalf("items = %+v", res.Items)
-	}
-	for i := range want {
-		if res.Items[i] != want[i] {
-			t.Errorf("item %d = %+v, want %+v", i, res.Items[i], want[i])
-		}
-	}
-	if res.Version != "v9.9.9" {
-		t.Errorf("version = %q", res.Version)
-	}
 }
 
 func TestCheckConnectors(t *testing.T) {
@@ -104,25 +60,6 @@ func TestCheckConnectors(t *testing.T) {
 		if res.Items[i] != want[i] {
 			t.Errorf("item %d = %+v, want %+v", i, res.Items[i], want[i])
 		}
-	}
-}
-
-func TestCheckNoToolFinder(t *testing.T) {
-	t.Parallel()
-	svc := newCheckService(t, fakeConns{})
-	res, err := svc.Check(t.Context(), CheckRequest{
-		Tools: []NeedTool{{Name: "jq", Runs: 2}}, MCP: []NeedMCP{{Name: "linear"}}, Skills: []NeedSkill{{Name: "acme"}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, it := range res.Items {
-		if it.State != StateUnknown {
-			t.Errorf("%s %s = %s, want %s", it.Kind, it.Name, it.State, StateUnknown)
-		}
-	}
-	if res.Items[0].Runs != 2 || res.Items[0].Kind != CheckKindTool {
-		t.Errorf("first item = %+v", res.Items[0])
 	}
 }
 

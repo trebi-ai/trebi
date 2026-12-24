@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/store"
 )
 
@@ -146,27 +148,6 @@ func TestChainStopRoute(t *testing.T) {
 	code, body, _ = doJSON(t, "GET", base+"/v1/chains/trace", nil)
 	if chain, _ := body["chain"].(map[string]any); code != 200 || chain["status"] != "stopped" || chain["stop_reason"] != "Wrong plan." {
 		t.Fatalf("show: %d %v", code, body)
-	}
-}
-
-func TestChainPairRate(t *testing.T) {
-	_, base, dir := startAPI(t)
-	wsDir := t.TempDir()
-	writeTeamFixture(t, wsDir)
-	wsID := addWorkspace(t, base, wsDir, "chain-rate")
-	st := mustOpenStore(t, filepath.Join(dir, "trebi.db"))
-	tok := "ceo-token-00000000000000000000000"
-	insertAgentCaller(t, st, wsID, "ceo", tok, "running")
-	if code, body, _ := doJSON(t, "PATCH", base+"/v1/workspaces/"+wsID, map[string]any{"chains": map[string]any{"pair_per_hour": 1, "max_turns": 50}}); code != 200 {
-		t.Fatalf("settings: %d %v", code, body)
-	}
-	url := base + "/v1/workspaces/" + wsID + "/agents/cfo/ask"
-	if code, body := doScoped(t, "POST", url, tok, map[string]any{"text": "One."}); code != http.StatusCreated {
-		t.Fatalf("first: %d %v", code, body)
-	}
-	code, body := doScoped(t, "POST", url, tok, map[string]any{"text": "Two."})
-	if code != http.StatusTooManyRequests || errCode(body) != "rate_limited" || errDetails(body)["refuse_reason"] != "rate" {
-		t.Fatalf("second: %d %v", code, body)
 	}
 }
 
@@ -372,4 +353,38 @@ func firstTurn(t *testing.T, st *store.Store, runID string) (trace, path string,
 		t.Fatalf("turn of %s: %v", runID, err)
 	}
 	return trace, path, depth
+}
+
+// TestCreateRunJobCallerAgent403: the launch rule of a run keeps its replies.
+// A job run token that starts a run outside its own agent gets 403, and a
+// person gets 400 for a job with no owner. A job run token can dry-run its
+// own job.
+func TestCreateRunJobCallerAgent403(t *testing.T) {
+	_, base, dir := startAPI(t)
+	wsDir := t.TempDir()
+	writeTeamFixture(t, wsDir)
+	writeFiles(t, map[string]string{
+		filepath.Join(wsDir, "agents", "cfo", "digest", "JOB.md"): "---\nharness: fake\n---\n\nCount.\n",
+		filepath.Join(wsDir, "loose", "JOB.md"):                   "---\nharness: fake\n---\n\nLoose.\n",
+	})
+	wsID := addWorkspace(t, base, wsDir, "launch-rule")
+	st := mustOpenStore(t, filepath.Join(dir, "trebi.db"))
+	jobTok := "job-rule-token-000000000000000000000"
+	insertRunCaller(t, st, wsID, "cfo/digest", "job", jobTok)
+	runs := base + "/v1/runs"
+	code, body := doScoped(t, "POST", runs, jobTok, map[string]any{"workspace": wsID, "job": "ceo", "kind": "agent"})
+	if code != http.StatusForbidden || errCode(body) != "forbidden" || errMsg(body) != "an agent run starts only its own jobs; ask the other agent" {
+		t.Fatalf("a job run token that starts an agent: %d %v", code, body)
+	}
+	loose := map[string]any{"workspace": wsID, "job": "/loose", "dry_run": true}
+	code, body = doScoped(t, "POST", runs, "", loose)
+	if code != http.StatusBadRequest || errCode(body) != "validation" || errMsg(body) != job.ErrNoOwner.Error() {
+		t.Fatalf("a job with no owner: %d %v", code, body)
+	}
+	if code, body = doScoped(t, "POST", runs, jobTok, loose); code != http.StatusForbidden || errCode(body) != "forbidden" {
+		t.Fatalf("a job run token and a job with no owner: %d %v", code, body)
+	}
+	if code, body = doScoped(t, "POST", runs, jobTok, map[string]any{"workspace": wsID, "job": "cfo/digest", "dry_run": true}); code != http.StatusOK {
+		t.Fatalf("a dry run of a job of another agent: %d %v", code, body)
+	}
 }

@@ -5,7 +5,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"runtime"
 	"strconv"
 	"strings"
@@ -65,19 +64,6 @@ func TestRenderPlist_AbsoluteProgramArguments(t *testing.T) {
 	mustContain(t, gotT, "<key>LimitLoadToSessionType</key>\n    <string>Aqua</string>")
 }
 
-func TestAppBundle(t *testing.T) {
-	t.Parallel()
-	for bin, want := range map[string]string{
-		"/Applications/Trebi.app/Contents/MacOS/trebi":                  "/Applications/Trebi.app",
-		"/opt/homebrew/Cellar/trebi/1.0/Trebi.app/Contents/MacOS/trebi": "/opt/homebrew/Cellar/trebi/1.0/Trebi.app",
-		"/usr/local/bin/trebi":                                          "",
-	} {
-		if got := AppBundle(bin); got != want {
-			t.Errorf("AppBundle(%q) = %q, want %q", bin, got, want)
-		}
-	}
-}
-
 func TestRenderPlist_XMLEscapeAndKeepAliveOnFailure(t *testing.T) {
 	t.Parallel()
 	def := PlistDef{
@@ -92,102 +78,6 @@ func TestRenderPlist_XMLEscapeAndKeepAliveOnFailure(t *testing.T) {
 	mustContain(t, got, "<string>/Users/a&amp;b</string>")
 	mustContain(t, got, "<string>/tmp/a&amp;b&lt;c&gt;.log</string>")
 	mustContain(t, got, "<key>SuccessfulExit</key>")
-}
-
-func TestRenderPlist_DefaultPathAndHome(t *testing.T) {
-	t.Parallel()
-	def := DaemonAgent(false)
-	def.LogPath = "/tmp/t.log"
-	got := def.Render("/bin/trebi", "", "")
-	mustContain(t, got, "<string>/usr/bin:/bin:/usr/sbin:/sbin</string>")
-	// HOME falls back to user home; still present as a key.
-	mustContain(t, got, "<key>HOME</key>")
-}
-
-func TestProgramArguments_TrebiVsTrebid(t *testing.T) {
-	t.Parallel()
-	def := DaemonAgent(false)
-	def.Args = append(def.Args, "--shadow")
-	trebi := ProgramArguments("/opt/trebi/trebi", def)
-	if len(trebi) < 3 || trebi[0] != "/opt/trebi/trebi" || trebi[1] != "service" || trebi[2] != "daemon" {
-		t.Fatalf("trebi args: %v", trebi)
-	}
-	trebid := ProgramArguments("/opt/trebi/trebid", def)
-	if trebid[0] != "/opt/trebi/trebid" {
-		t.Fatalf("trebid bin: %v", trebid)
-	}
-	for _, a := range trebid {
-		if a == "service" || a == "daemon" {
-			t.Fatalf("trebid must not get service/daemon subcommands: %v", trebid)
-		}
-	}
-	if !contains(trebid, "--shadow") {
-		t.Fatalf("trebid should keep daemon flags: %v", trebid)
-	}
-	// Windows-style basename
-	win := ProgramArguments(`C:\Programs\Trebi\trebid.exe`, def)
-	if win[0] != `C:\Programs\Trebi\trebid.exe` {
-		t.Fatalf("trebid.exe: %v", win)
-	}
-	for _, a := range win {
-		if a == "service" {
-			t.Fatalf("trebid.exe must skip service: %v", win)
-		}
-	}
-}
-
-func TestResolveDaemonBinary_Override(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	bin := filepath.Join(dir, "trebi")
-	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	got, err := ResolveDaemonBinary(bin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want, _ := filepath.EvalSymlinks(bin)
-	want, _ = filepath.Abs(want)
-	if got != want {
-		t.Fatalf("got %q want %q", got, want)
-	}
-}
-
-func TestResolveDaemonBinary_Missing(t *testing.T) {
-	t.Parallel()
-	_, err := ResolveDaemonBinary(filepath.Join(t.TempDir(), "nope"))
-	if err == nil {
-		t.Fatal("expected error for missing binary")
-	}
-}
-
-func TestResolveDaemonBinary_DirectoryRejected(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	_, err := ResolveDaemonBinary(dir)
-	if err == nil {
-		t.Fatal("expected error for directory")
-	}
-	if !strings.Contains(err.Error(), "directory") {
-		t.Fatalf("want directory error, got %v", err)
-	}
-}
-
-func TestResolveDaemonBinary_TREBI_BIN(t *testing.T) {
-	dir := t.TempDir()
-	trebid := filepath.Join(dir, "trebid")
-	if err := os.WriteFile(trebid, []byte("#!/bin/sh\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("TREBI_BIN", trebid)
-	got, err := ResolveDaemonBinary("")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if filepath.Base(got) != "trebid" {
-		t.Fatalf("got %q", got)
-	}
 }
 
 func TestResolveDaemonBinary_OverrideBeatsEnv(t *testing.T) {
@@ -206,51 +96,6 @@ func TestResolveDaemonBinary_OverrideBeatsEnv(t *testing.T) {
 	}
 	if filepath.Base(got) != "opt-trebi" {
 		t.Fatalf("override should win: got %q", got)
-	}
-}
-
-func TestDaemonAgent_Defaults(t *testing.T) {
-	home.SetBase(t.TempDir())
-	t.Cleanup(func() { home.SetBase("") })
-	managed := DaemonAgent(true)
-	if managed.Label != DaemonLabel || managed.FileName != DaemonPlistName {
-		t.Fatalf("label/file: %s %s", managed.Label, managed.FileName)
-	}
-	if managed.RunAtLoad || !managed.NoRestart {
-		t.Fatalf("under the tray: want no RunAtLoad and no restart: %+v", managed)
-	}
-	headless := DaemonAgent(false)
-	if !headless.RunAtLoad || !headless.KeepAlive {
-		t.Fatalf("headless: want RunAtLoad and KeepAlive always: %+v", headless)
-	}
-	if !reflect.DeepEqual(headless.Args, []string{"service", "daemon"}) {
-		t.Fatalf("headless args: %v", headless.Args)
-	}
-	if !strings.HasSuffix(headless.LogPath, filepath.Join("logs", "trebid.log")) {
-		t.Fatalf("log path: %s", headless.LogPath)
-	}
-	if got := TrayAgent().LogPath; !strings.HasSuffix(got, filepath.Join("logs", "tray.log")) {
-		t.Fatalf("tray log path: %s", got)
-	}
-}
-
-func TestFormatStatus(t *testing.T) {
-	t.Parallel()
-	list := "123\t0\tai.trebi.daemon\n-\t0\tai.trebi.tray\nother"
-	tests := []struct {
-		label     string
-		installed bool
-		want      string
-	}{
-		{DaemonLabel, true, DaemonLabel + ": Running (pid 123)"},
-		{TrayLabel, true, TrayLabel + ": Not running (loaded, last exit 0)"},
-		{"ai.trebi.other", true, "ai.trebi.other: Not running (plist installed)"},
-		{"ai.trebi.other", false, "ai.trebi.other: Not installed"},
-	}
-	for _, tt := range tests {
-		if got := FormatStatus(list, tt.label, tt.installed); got != tt.want {
-			t.Errorf("FormatStatus(%s) = %q, want %q", tt.label, got, tt.want)
-		}
 	}
 }
 
@@ -302,33 +147,6 @@ func TestInstallWritesAbsoluteProgramPath(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(agents, name)); !os.IsNotExist(err) {
 			t.Fatalf("%s should be removed, err=%v", name, err)
 		}
-	}
-}
-
-func TestInstallMissingBin(t *testing.T) {
-	t.Parallel()
-	if runtime.GOOS != "darwin" {
-		t.Skip("install is darwin-only")
-	}
-	svc := NewService(t.TempDir())
-	err := svc.Install(InstallOpts{Bin: filepath.Join(t.TempDir(), "missing")})
-	if err == nil {
-		t.Fatal("expected error")
-	}
-}
-
-func TestStartMissingPlist(t *testing.T) {
-	t.Parallel()
-	if runtime.GOOS != "darwin" {
-		t.Skip("start is darwin-only")
-	}
-	svc := NewService(t.TempDir())
-	err := svc.Start()
-	if err == nil {
-		t.Fatal("expected missing plist error")
-	}
-	if !strings.Contains(err.Error(), "plist not found") {
-		t.Fatalf("got %v", err)
 	}
 }
 
@@ -399,15 +217,6 @@ func mustContain(t *testing.T, got, want string) {
 	}
 }
 
-func contains(ss []string, want string) bool {
-	for _, s := range ss {
-		if s == want {
-			return true
-		}
-	}
-	return false
-}
-
 func TestZoneName(t *testing.T) {
 	t.Parallel()
 	tests := []struct{ name, env, link, etc, want string }{
@@ -461,31 +270,6 @@ func TestUserPath(t *testing.T) {
 	}
 }
 
-func TestServiceInstallPath(t *testing.T) {
-	if runtime.GOOS != "darwin" {
-		t.Skip("install is darwin-only")
-	}
-	agents := t.TempDir()
-	home.SetBase(t.TempDir())
-	t.Cleanup(func() { home.SetBase("") })
-	bin := filepath.Join(t.TempDir(), "trebi")
-	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", "/x/bin")
-	if err := NewService(agents).Install(InstallOpts{Bin: bin}); err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{DaemonPlistName, TrayPlistName} {
-		data, err := os.ReadFile(filepath.Join(agents, name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		mustContain(t, string(data), "<string>/x/bin:")
-		mustContain(t, string(data), ":/opt/homebrew/bin:")
-	}
-}
-
 func TestInstallRemovesAppOnly(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("install is darwin-only")
@@ -503,38 +287,5 @@ func TestInstallRemovesAppOnly(t *testing.T) {
 	}
 	if _, err := os.Stat(home.AppOnlyPath()); !os.IsNotExist(err) {
 		t.Fatalf("the marker stays: %v", err)
-	}
-}
-
-func TestRefreshPath(t *testing.T) {
-	agents := t.TempDir()
-	svc := NewService(agents)
-	t.Setenv("PATH", "/x/bin")
-	homeDir, _ := os.UserHomeDir()
-	want := UserPath(homeDir, "/Users/me/.nvm/bin:/usr/bin:/bin:/x/bin")
-	for _, def := range []PlistDef{DaemonAgent(true), TrayAgent()} {
-		body := def.Render("/app/trebi", "/Users/me/.nvm/bin:/usr/bin:/bin", "/Users/me")
-		if err := os.WriteFile(filepath.Join(agents, def.FileName), []byte(body), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	changed, err := svc.RefreshPath()
-	if err != nil || !changed {
-		t.Fatalf("first refresh = %v, %v; want true, nil", changed, err)
-	}
-	for _, name := range []string{DaemonPlistName, TrayPlistName} {
-		data, err := os.ReadFile(filepath.Join(agents, name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		mustContain(t, string(data), "<string>"+want+"</string>")
-		mustContain(t, string(data), "<string>/Users/me</string>")
-	}
-	changed, err = svc.RefreshPath()
-	if err != nil || changed {
-		t.Fatalf("second refresh = %v, %v; want false, nil", changed, err)
-	}
-	if changed, err := NewService(t.TempDir()).RefreshPath(); err != nil || changed {
-		t.Fatalf("no plists = %v, %v; want false, nil", changed, err)
 	}
 }

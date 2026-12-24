@@ -67,12 +67,13 @@ A job with `thread: <conversation id>` adds the result of each complete run to t
 ## Actions
 
 ### list
-List jobs. Each row carries `last_run_at`, `last_status`, `next_due_at`,
+List jobs. Each row carries `last_run_at`, `last_status`, `next_due_at`, `schedules` (`spec` and `timezone` of each schedule),
 `tokens_30d` (`input`, `output`, `cache_read`, `cache_creation`, `billed`,
 `cached`; the last 30 days), `recent_runs` (the last 14 runs, oldest first, each
 with `id`, `status`, `state`, `started_at`, `duration_ms`, and `tokens`), `description`, and `triggers` beside the definition fields. `harness` is the harness
 that a run uses, and `harness_source` tells where it comes from: `job`, `agent`,
 `template`, or `default`. `link` is `linked`, `unlinked`, or `own`.
+A person who is not a machine admin gets the jobs of the workspaces that they administer and the jobs of their agents. For a workspace that they do not administer, each row has only the names, the status, the times, the triggers, and the schedules.
 - `workspace` (string, optional): filter by workspace id.
 - `q` (string, optional): substring match on the job name.
 - `harness` (string, optional): filter by the harness that a run uses.
@@ -80,7 +81,7 @@ that a run uses, and `harness_source` tells where it comes from: `job`, `agent`,
 - `archived` (string, optional): `false` (the default) hides archived jobs, `true` shows only archived jobs, `all` shows both. Each row carries `archived_at`, `archived_with_agent`, and `run_count`. The reply carries `counts` (`current`, `archived`).
 
 ### show
-Read one job definition. `description` is the description of the job file. `inputs` lists the inputs in form order: `name`, `label`, `help`, `type`, `required`, `default`, `enum`, `format`, `min`, `max`, and `declared` (`false` for a `{{placeholder}}` that the `inputs` block does not declare; it is free text). `folder_env` describes the `.env` file in the working dir: `found`, `enabled`, `path`, `keys`, `skipped` (`line`, `reason`), `error`, and `overridden` (keys that `env` replaces). It never holds a value. `env_file` is the JOB.md key, or null. `harness`, `model`, and `effort` are the values of the job file. `resolved_harness`, `resolved_model`, and `resolved_effort` are the values that a run uses, and `harness_source`, `model_source`, and `effort_source` tell where each comes from: `job`, `agent`, or `default` (a model or effort of a backup harness has the source `backup`). `backup` is the job file value (`true`, `false`, or null), `resolved_backup` is the value that a run uses, `backup_source` tells where it comes from (`job`, `agent`, or `default`), and `runs_on_now` is `{harness, backup_for}` while a launch goes to a backup, else null. `archived_skills` lists the archived skills that the job asks for (`name`, `ref`, `scope`): the skills of its job and agent scopes, and the global skills that `skills:` names. A run does not use them. `routes` lists the routes that send messages to the job: each has `connection`, `id`, `gets`, `use_for`, `filters`, and `problems`. Change a route with `connector.routing_set`. `triggers` holds the schedules only. `handoff` has `setting` (the `team.handoff` key, or null), `routed` (a route sends messages to the job), and `allowed` (a run of the job may hand work to agents).
+Read one job definition. `description` is the description of the job file. `inputs` lists the inputs in form order: `name`, `label`, `help`, `type`, `required`, `default`, `enum`, `format`, `min`, `max`, and `declared` (`false` for a `{{placeholder}}` that the `inputs` block does not declare; it is free text). `outputs` lists the declared outputs in the same form, with no `default`; it is `[]` when the job declares none. `folder_env` describes the `.env` file in the working dir: `found`, `enabled`, `path`, `keys`, `skipped` (`line`, `reason`), `error`, and `overridden` (keys that `env` replaces). It never holds a value. `env_file` is the JOB.md key, or null. `harness`, `model`, and `effort` are the values of the job file. `resolved_harness`, `resolved_model`, and `resolved_effort` are the values that a run uses, and `harness_source`, `model_source`, and `effort_source` tell where each comes from: `job`, `agent`, or `default` (a model or effort of a backup harness has the source `backup`). `backup` is the job file value (`true`, `false`, or null), `resolved_backup` is the value that a run uses, `backup_source` tells where it comes from (`job`, `agent`, or `default`), and `runs_on_now` is `{harness, backup_for}` while a launch goes to a backup, else null. `archived_skills` lists the archived skills that the job asks for (`name`, `ref`, `scope`): the skills of its job and agent scopes, and the global skills that `skills:` names. A run does not use them. `routes` lists the routes that send messages to the job: each has `connection`, `id`, `gets`, `use_for`, `filters`, and `problems`. Change a route with `connector.routing_set`. `triggers` holds the schedules only. `handoff` has `setting` (the `team.handoff` key, or null), `routed` (a route sends messages to the job), and `allowed` (a run of the job may hand work to agents).
 - `name` (string, required): job name.
 - `workspace` (string, optional): workspace id.
 
@@ -107,9 +108,11 @@ more than one, ask the user which agent gets the job.
 - `cron` (string, optional): cron trigger, for example `0 3 * * *`.
 - `every` (string, optional): interval trigger, for example `15m`.
 - `inputs` (array, optional): the inputs block in form order. Each entry has `name`, `type`, and optional `label`, `help`, `required`, `default`, `enum`, `format`, `min`, `max`.
+- `outputs` (array, optional): the outputs block in form order: the same entries as `inputs`, with no `default`. A prompt run gives these values with `run` `answer`; a step run takes them from its steps.
 - `idempotency_key` (string, optional): repeat-safe key; a repeat returns the first job.
 - `agent` (string, required): agent name. The job lands in the folder of the agent and the name becomes `<agent>/<name>`. A `name` that starts with `<agent>/` can take its place. With neither, the reply is `validation`. An unknown agent returns `not_found`.
 - `folder` (string, optional): the folder of the job under its agent, for example `SEO`. One level; a `/` is an error. Use `content` with a `folder:` key instead when you give `content`.
+- `steps` (array, optional): the steps of a job that runs steps in place of a prompt. Each item is a step object with the keys of `definition` in `step_add`. `[]` makes a step job with no step; add steps with `step_add`. With `steps`, give no `prompt` and no `harness`: the daemon returns `validation`.
 
 ### from_thread
 Propose a repeated job from a chat with an agent. Nothing is made until `accept_draft`. The reply is a draft; read it with `agent.draft` until it is `ready` or `failed`.
@@ -144,10 +147,12 @@ compose a definition yourself. The response is `{ok, error, markdown, issues}`, 
 - `cron` (string, optional): cron trigger.
 - `every` (string, optional): interval trigger.
 - `inputs` (array, optional): the inputs block in form order.
+- `outputs` (array, optional): the outputs block in form order, as in `create`.
 - `agent` (string, optional): agent name; the parse uses `<agent>/<name>`. Without it, and with a `name` outside an agent, the reply has the error that a job must be in an agent folder.
 - `folder` (string, optional): the folder of the job under its agent, for example `SEO`. One level; a `/` is an error.
 - `workspace` (string, optional): workspace id.
 - `idempotency_key` (string, optional): accepted and ignored; validation writes nothing.
+- `steps` (array, optional): the steps of a step job, as in `create`. The reply lists the issues of the steps.
 
 ### set
 Replace one job definition.
@@ -180,6 +185,7 @@ field returns `validation`; it is never a silent success.
 - `memory` (boolean or null, optional): `true` gives the runs of this job the memory file; `false` turns it off. `null` removes the key, so the default (off for a job) applies. The option map stays a file edit.
 - `folder` (string, optional): the folder of the job under its agent, for example `SEO`. One level; a `/` is an error. An empty value removes it.
 - `inputs` (list or null, optional): replace the inputs block. Each entry has `name`, `type`, and optional `label`, `help`, `required`, `default`, `enum`, `format`, `min`, `max`. `null` or `[]` removes the block.
+- `outputs` (list or null, optional): replace the outputs block: the same entries, with no `default`. `null` or `[]` removes the block. An `AGENT.md` has no outputs: the patch returns `validation`.
 - `triggers` (list or null, optional): replace the whole trigger list. Each entry uses the JOB.md trigger keys (`cron` and `every`). Read the current list with `show` first. `null` or `[]` removes all triggers.
 - `session` (object, optional): session fields `max_duration`, `idle_timeout`, `keep_alive`, `nudge`, `resumable`, `if_running` (`queue` (default), `skip`, or `replace`), `continue` (a duration such as `12h` or `7d`: an event with the same conversation key continues the session of the last run when that run ended inside this window; empty is off).
 - `workspace` (string, optional): workspace id.
@@ -210,6 +216,137 @@ Launch one run of the job now. Trebi fills each input in this order: the `inputs
 - `conversation_id` (string, optional): attach the run to one conversation.
 - `idempotency_key` (string, optional): repeat-safe key; a repeat returns the first run.
 - `wait_ms` (number, optional): long-poll until the run ends, up to 120000 ms. The response is the final run row.
+- `skip_checks` (boolean, optional): passes the check steps of a job that runs steps. Each check step is `skipped` with the end reason `bypass`. The daemon ignores it for a job with a prompt.
+
+### step_list
+List the steps of a job that runs steps. The reply is `{job, workspace, hash, steps, issues, open_changes}`. `open_changes` lists the open changes of the job, in the shape of the items of `step_changes`. Each step has `id`, `index` (1 is first), `name`, `type` (`command`, `check`, `prompt`, or `job`), `run`, `match`, `extract`, `allow_exit`, `prompt`, `prompt_file`, `job`, `job_agent` (the agent that owns the called job), `harness`, `model`, `inputs` (name to its reference or its value), `outputs`, `retry`, `timeout`, `on_fail`, `if`, `rules` (one plain sentence for each rule), and `used_by` (the steps that read a value of this step). `changed_by` is the newest open change that names the step, with `change_id`, `author_kind`, `author_name`, and `at`; it is null when no agent or the assistant changed it. `issues` lists the problems of the steps. A job that runs a prompt returns 409 `conflict`.
+- `name` (string, required): job name.
+- `workspace` (string, optional): workspace id.
+
+### step_show
+Read one step of a job, in the shape of an item of `step_list`. An unknown step returns 404 `not_found`.
+- `name` (string, required): job name.
+- `step` (string, required): step id.
+- `workspace` (string, optional): workspace id.
+
+### step_add
+Add one step to a job that runs steps. The daemon edits only the steps of the job file, checks the new file, and then writes it. A step that reads a value which no earlier step gives returns 400 `validation` with `details.issues`, and the file does not change. The reply is `{job, step, action, changed, index, hash, issues, change_id, undo}`: `index` is the position of the new step, `hash` is the new hash of the file, and `issues` holds the warnings of the new file. A job that follows a template returns 409 `conflict`: unlink it first. When a step reads a value of another step, put the step that gives the value first. Ask the user what each step does and in which order.
+
+A write by an agent or the assistant makes a change record; the reply has `change_id`. Give a `note` that says why.
+- `name` (string, required): job name.
+- `definition` (object, required): the new step. Its keys are:
+  - `id`: lowercase letters, digits, and `_`, at most 40 characters. Empty makes the id from `name`.
+  - `name`: the name that a person reads.
+  - `run`: the command of a command step. Give a command step exactly one output object on its last line when it declares `outputs`.
+  - `match`: a check. A step with `run` and `match` is a check step: the run goes on when the match is true, and is `skipped` when it is false. The match reads `event.exit` (the exit code), `event.stdout`, `event.stderr`, and `event.lines`. Write `event.exit === 0`, not `exit === 0`.
+  - `extract`: reads the printed output of `run` as the outputs, for a text output.
+  - `prompt`: the prompt of a prompt step. The owner agent runs it. `prompt_file` reads the prompt from a file of the job folder.
+  - `job`: the name of a job of the workspace. The step waits for the outputs of that job.
+  - `harness` and `model`: the agent tool and the model of a prompt step. The default is the agent of the job.
+  - `inputs`: input name to a reference (`steps.<id>.<output>`, `inputs.<name>`, or `run.id`, `run.date`, `run.job`) or to a value. `{value: <text>}` gives a text that reads as a reference.
+  - `outputs`: output name to `{type, label, required, enum, format, min, max}`, as the `outputs` of `create`.
+  - `allow_exit`: the exit codes that count as success.
+  - `retry`: `{attempts, delay, backoff, on_exit}` or one number of attempts. `attempts` is the total number of tries, 10 at most.
+  - `timeout`: the time limit of the step, for example `20m`.
+  - `on_fail`: `stop`, `continue`, or `agent`.
+  - `if`: a condition that reads the steps before it, for example `steps.triage.severity == "high"` or `failed()`.
+  - `cwd` and `env`: the folder and the environment values of the command.
+- `after` (string, optional): put the step after this step id.
+- `before` (string, optional): put the step before this step id.
+- `to` (string, optional): `first` or `last`. With none of the three, the step goes last.
+- `note` (string, optional): why the step changed. The job keeps it with the change.
+- `if_match` (string, optional): current hash from `step_list` or `show`; a stale value returns 412.
+- `workspace` (string, optional): workspace id.
+Examples of each type: a command step `{"id": "dump", "run": "pg_dump -Fc out.dump", "outputs": {"size": {"type": "integer"}}}`; a check step `{"id": "ready", "run": "pg_isready", "match": "event.exit === 0"}`; a prompt step `{"id": "triage", "prompt": "Read the tickets and set severity.", "outputs": {"severity": {"type": "string", "enum": ["none", "low", "high"]}}}`; a job step `{"id": "send", "job": "ops/notify", "inputs": {"title": "steps.triage.title"}}`.
+
+### step_set
+Change keys of one step. The daemon changes only these keys, so the other keys and the comments of the step stay. The reply is as `step_add`, and `changed` lists the keys that changed.
+
+A write by an agent or the assistant makes a change record; the reply has `change_id`. Give a `note` that says why.
+- `name` (string, required): job name.
+- `step` (string, required): step id.
+- `set` (object, required): key to its new value. A key is one of the keys of `definition` in `step_add`, or a dotted key: `retry.attempts`, `retry.delay`, `retry.backoff`, `retry.on_exit`, `inputs.<name>`, and `env.<name>`. The value `null` removes the key.
+- `note` (string, optional): why the step changed.
+- `if_match` (string, optional): current hash from `step_list` or `show`; a stale value returns 412.
+- `workspace` (string, optional): workspace id.
+
+### step_remove
+Remove one step of a job that runs steps. Destructive. When a later step reads a value of this step, the daemon returns 400 `validation` with `details.issues` and the step stays.
+
+A write by an agent or the assistant makes a change record; the reply has `change_id`. Give a `note` that says why.
+- `name` (string, required): job name.
+- `step` (string, required): step id.
+- `confirm` (boolean, required): ask the user first. Without it the call returns `validation` with `details.confirm_required`.
+- `note` (string, optional): why the step was removed.
+- `if_match` (string, optional): current hash from `step_list` or `show`; a stale value returns 412.
+- `workspace` (string, optional): workspace id.
+
+### step_move
+Move one step to another position. The reply is as `step_add`, and `index` is the new position. Give one of `after`, `before`, and `to`.
+
+A write by an agent or the assistant makes a change record; the reply has `change_id`. Give a `note` that says why.
+- `name` (string, required): job name.
+- `step` (string, required): step id.
+- `after` (string, optional): put the step after this step id.
+- `before` (string, optional): put the step before this step id.
+- `to` (string, optional): `first` or `last`.
+- `note` (string, optional): why the step moved.
+- `if_match` (string, optional): current hash from `step_list` or `show`; a stale value returns 412.
+- `workspace` (string, optional): workspace id.
+
+### step_changes
+List the changes of a job that runs steps, or read one change. A change is a write that an agent or the assistant made. It says who made it, why, what is different, and how the first run after it went (the check run). A person keeps a change or undoes it. The list answer is `{changes, next_cursor}`. Each change has `id`, `job`, `path`, `action`, `steps` (the ids of the changed steps), `keys`, `author` (`kind` is `agent` or `assistant`, with `name`, `agent`, `agent_id`, `run_id`, and `conversation_id`), `trigger_run_id` (the failed run that woke the agent), `note`, `status` (`open`, `kept`, or `undone`), `before_hash`, `after_hash`, `added`, `removed`, `can_undo`, `undo_blocked_by` (the open changes to undo first), `check_run`, `decided_by`, `decided_at`, `created_at`, and `revision`. `check_run` is null until a run of the job starts after the change; else it has `id`, `kind`, `status`, `end_reason`, `started_at`, `ended_at`, and `steps` (the changed steps, each with `step`, `name`, `status`, and `tries`). One change adds `diff` (a unified diff of the job file, cut at 400 lines) and `truncated`.
+- `name` (string, required): job name.
+- `change` (string, optional): the id of one change. Without it, the action lists the changes.
+- `status` (string, optional): `open` (the default), `kept`, `undone`, or `all`.
+- `limit` (number, optional): page size.
+- `cursor` (string, optional): the `next_cursor` of the last page.
+- `workspace` (string, optional): workspace id.
+
+### step_keep
+Keep one change of a job that runs steps. The change closes, and its check run stays as it is now. An open change stays open when a newer change comes: keep each one. A run token gets 403 `forbidden`, because an agent does not approve its own change. An unknown change returns 404 `not_found`. A change that is kept or undone returns 409 `conflict`.
+- `name` (string, required): job name.
+- `change` (string, optional): the id of the change. `latest` (the default) is the newest open change.
+- `workspace` (string, optional): workspace id.
+
+### step_undo
+Put the job file back as it was before one change, and close the change. Undo puts back the whole job file as it was before the change. It fails when the job changed after it; undo the newer change first. A 409 `conflict` has `details.blocked_by` with the changes to undo first. The undo makes no new change record. The answer is `{change, hash}`; `hash` is the new hash of the file. Only the agent that made the change, the assistant, and a person can undo. Another agent gets 403 `forbidden`. With no open change, `latest` returns 404 `not_found`.
+- `name` (string, required): job name.
+- `change` (string, optional): the id of the change. `latest` (the default) is the newest open change.
+- `workspace` (string, optional): workspace id.
+
+### step_test
+Test one saved step of a job that runs steps. A test runs the step for real. A step that sends mail or writes files does so in a test too. Use `show` first. An unknown step returns 404 `not_found`: apply a change to the step first.
+
+The test is a run with the role `test`. It shows on the job page only. It is in no run count, it sends no alert, and it wakes no agent. Its cost stays in the cost of the job. A paused job can be tested. The step runs also when its `if:` is false, and the first line of its log says so.
+
+The inputs of the step come from one of three sources:
+1. Type them in `inputs`. A key is an input name of the step, a full reference `steps.<id>.<field>`, or an input name of the job. A value for `steps.<id>.<field>` must fit the type of that output, else the reply is 400 `validation` and the message names the key.
+2. `from_run`: the steps before the tested step are the rows of a past run of this job. The run must be of this job and must run steps, else 400 `validation`.
+3. `run_earlier`: the steps before the tested step run first, then the run stops.
+
+Give `from_run` or `run_earlier`, not both. When a value that the step reads has no source, the reply is 400 `validation` with `details.missing`, the list of its references (for example `["steps.dump.path"]`). With `show`, the reply is 200 with the same `missing`.
+- `name` (string, required): job name.
+- `step` (string, required): step id.
+- `inputs` (object, optional): input name or reference to its typed value.
+- `from_run` (string, optional): the id of a past run of this job.
+- `run_earlier` (boolean, optional): run the steps before the tested step first.
+- `show` (boolean, optional): print what the step starts with, and run nothing. The reply is `{show: true, step, type, command, stdin, prompt, job, inputs, env, working_dir, if, if_result, missing}`. `env` holds names, never a value. `if_result` is null when the step has no `if:` or when a value that it reads is not there.
+- `wait_ms` (number, optional): wait for the test to end, up to 60000 ms. The reply is then `{run, step, show: false}` with the run as it is after the wait.
+- `workspace` (string, optional): workspace id.
+
+### step_extract
+Move a Prompt step into a new job ("make it a job"). Give only a name. The new job is in the same agent as the source job, and it runs in the same folder, so its prompt reads the same files. It gets the prompt, the outputs, and the settings of the step. Each value that the prompt took from an earlier step, from an input of the job, or from the run becomes an input of the new job. The step becomes a Job step that calls the new job with those values. The step keeps its id, so the later steps do not change. The reply is `{job, path, hash, step, source_hash, inputs, outputs, warnings, change_id}`: `job` is the full name of the new job, `hash` is the hash of its file, `source_hash` is the new hash of the source job, `inputs` and `outputs` are the contract of the new job, and `warnings` is text for the person.
+
+Only a Prompt step can become a job: another step returns 409 `conflict`. A name that another job of the agent has returns 409 `conflict`. A prompt that uses a value that a called job cannot get (for example an event field) returns 400 `validation` with `details.refs`: give each value to the step as an input first. A later step that reads a field that the step does not give returns 400 `validation` with `details.issues`, and nothing is written. An agent run cannot copy a connection that sends directly: it gets 403 `forbidden`. Ask the person to do it.
+
+A write by an agent or the assistant makes a change record; the reply has `change_id`. Give a `note` that says why. Undo puts back the Prompt step. The new job stays as a job that no step calls.
+- `name` (string, required): job name.
+- `step` (string, required): the id of the Prompt step.
+- `to` (string, required): the short name of the new job. It has no slash and does not start with a dot.
+- `note` (string, optional): why the step became a job.
+- `if_match` (string, optional): current hash from `step_list` or `show`; a stale value returns 412.
+- `workspace` (string, optional): workspace id.
 
 ### pause
 Stop automatic scheduling of one job.
@@ -328,4 +465,4 @@ Rewrite job memory as the empty skeleton. Destructive.
 
 ## Related guides
 
-`jobs-and-scheduling`, `getting-started`
+`jobs-and-scheduling`, `getting-started`, `step-jobs`

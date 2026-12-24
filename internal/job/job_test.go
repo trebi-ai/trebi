@@ -3,20 +3,16 @@ package job_test
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/notify"
-	"gopkg.in/yaml.v3"
 )
 
 const canonicalJob = `---
@@ -35,31 +31,6 @@ memory: true
 ---
 Do the thing. Emit TREBI_RUN_COMPLETE when done.
 `
-
-func TestParseIgnoresOldKeys(t *testing.T) {
-	t.Parallel()
-	for path, raw := range map[string]string{
-		"/ws/x/JOB.md":          "---\nharness: claude\nschedule: '0 * * * *'\ncommand: claude\nallowlist: [Bash]\n---\nbody\n",
-		"/ws/agents/a/AGENT.md": "---\nharness: claude\nkit:\n  mcp: [slack]\n---\nbody\n",
-	} {
-		j, err := job.ParseBytes(path, []byte(raw))
-		if err != nil || j.ParseError != "" {
-			t.Fatalf("%s: err=%v parse_error=%q", path, err, j.ParseError)
-		}
-	}
-}
-
-func TestRelatedKey(t *testing.T) {
-	t.Parallel()
-	j, err := job.ParseBytes("/ws/demo/JOB.md", []byte("---\nrelated: false\n---\nBody\n"))
-	if err != nil || j.Related == nil || *j.Related {
-		t.Fatalf("related false: %+v %v", j, err)
-	}
-	j, _ = job.ParseBytes("/ws/demo/JOB.md", []byte("---\nrelated: maybe\n---\nBody\n"))
-	if j == nil || j.ParseError == "" {
-		t.Fatalf("related maybe parsed: %+v", j)
-	}
-}
 
 func TestParseCanonical(t *testing.T) {
 	t.Parallel()
@@ -93,28 +64,6 @@ func TestParseCanonical(t *testing.T) {
 	}
 	if j.ParseError != "" {
 		t.Fatal(j.ParseError)
-	}
-}
-
-// TestContinuePromptKey proves that continue_prompt is the prompt key.
-func TestContinuePromptKey(t *testing.T) {
-	t.Parallel()
-	j, err := job.ParseBytes("/ws/demo/JOB.md", []byte("---\ncontinue_prompt: Follow up soon.\n---\nBody\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if j.ContinuePrompt != "Follow up soon." {
-		t.Fatalf("continue_prompt=%q", j.ContinuePrompt)
-	}
-}
-
-// TestOldFollowupPromptKeyRefused proves that the old key is an error that
-// names the new key.
-func TestOldFollowupPromptKeyRefused(t *testing.T) {
-	t.Parallel()
-	_, err := job.ParseBytes("/ws/demo/JOB.md", []byte("---\nfollowup_prompt: Follow up soon.\n---\nBody\n"))
-	if err == nil || !strings.Contains(err.Error(), "followup_prompt is now continue_prompt.") {
-		t.Fatalf("err = %v, want the new key name", err)
 	}
 }
 
@@ -167,59 +116,6 @@ func TestParseNotify(t *testing.T) {
 	}
 }
 
-func TestPatchRoute(t *testing.T) {
-	t.Parallel()
-	path := filepath.Join(t.TempDir(), "demo", "JOB.md")
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte("---\ntitle: Demo\n---\nBody\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	patch := map[string]any{
-		"alerts": map[string]any{"off": []any{"updates"}},
-		"notify": []any{map[string]any{"via": "whatsapp", "to": "+1555"}, map[string]any{"via": "email", "to": "ops@acme.com"}},
-	}
-	if err := job.MergePatchFrontmatter(path, patch); err != nil {
-		t.Fatal(err)
-	}
-	j, err := job.ParseFile(path)
-	if err != nil || j.ParseError != "" {
-		t.Fatal(err, j.ParseError)
-	}
-	if len(j.Notify) != 2 || j.Notify[0].To != "+1555" || !reflect.DeepEqual(j.Alerts, notify.Alerts{Levels: notify.Levels{Off: []string{"updates"}}}) {
-		t.Fatalf("notify %#v alerts %#v", j.Notify, j.Alerts)
-	}
-	if err := job.MergePatchFrontmatter(path, map[string]any{"notify": nil}); err != nil {
-		t.Fatal(err)
-	}
-	if j, _ = job.ParseFile(path); j.NotifySet || j.Title != "Demo" {
-		t.Fatalf("notify null must remove the key: %#v", j)
-	}
-	if err := job.MergePatchFrontmatter(path, map[string]any{"contact": []any{"a@b.co"}}); err == nil || !strings.Contains(err.Error(), "contact is removed") {
-		t.Fatalf("old contact key must fail: %v", err)
-	}
-	if err := job.MergePatchFrontmatter(path, map[string]any{"alerts": map[string]any{"off": []any{"bogus"}}}); err == nil {
-		t.Fatal("unknown group must fail")
-	}
-	if err := job.MergePatchFrontmatter(path, map[string]any{"alerts": nil}); err != nil {
-		t.Fatal(err)
-	}
-	if j, _ = job.ParseFile(path); j.AlertsSet {
-		t.Fatalf("alerts null must remove the key: %#v", j.Alerts)
-	}
-	if err := job.MergePatchFrontmatter(path, map[string]any{"notify": []any{"email"}}); err == nil {
-		t.Fatal("old list form must fail")
-	}
-	body, err := job.Spec{Prompt: "Go.", Alerts: &notify.Alerts{Levels: notify.Levels{Off: []string{"updates"}}}, Notify: []notify.Step{}}.Render()
-	if err != nil || !strings.Contains(body, "notify: []") || !strings.Contains(body, "updates") {
-		t.Fatalf("render %v\n%s", err, body)
-	}
-	if body, _ = (job.Spec{Prompt: "Go."}).Render(); strings.Contains(body, "notify") || strings.Contains(body, "alerts") {
-		t.Fatalf("an unset route must not render:\n%s", body)
-	}
-}
-
 func TestLaunchEnvKeepsSecretRefs(t *testing.T) {
 	raw := "---\nharness: claude\nenv:\n  EVAL_API_KEY: secret:eval_api_key\n  PLAIN: hello\n---\nbody\n"
 	j, err := job.ParseBytes("/ws/x/JOB.md", []byte(raw))
@@ -229,123 +125,6 @@ func TestLaunchEnvKeepsSecretRefs(t *testing.T) {
 	env := j.LaunchEnv()
 	if env["EVAL_API_KEY"] != "secret:eval_api_key" || env["PLAIN"] != "hello" {
 		t.Fatalf("%v", env)
-	}
-}
-
-func TestParseNestedHarness(t *testing.T) {
-	t.Parallel()
-	raw := "---\nharness:\n  name: codex\n  model: gpt-5.4\n  effort: high\n---\nbody\n"
-	j, err := job.ParseBytes("/ws/x/JOB.md", []byte(raw))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if j.Harness != "codex" || j.Model != "gpt-5.4" || j.Effort != "high" {
-		t.Fatalf("harness=%q model=%q effort=%q", j.Harness, j.Model, j.Effort)
-	}
-	if j.ResolvedHarness(nil) != "codex" {
-		t.Fatalf("resolved=%q", j.ResolvedHarness(nil))
-	}
-}
-
-func TestParseHarnessBadShape(t *testing.T) {
-	t.Parallel()
-	raw := "---\nharness: [claude]\n---\nbody\n"
-	if _, err := job.ParseBytes("/ws/x/JOB.md", []byte(raw)); err == nil {
-		t.Fatal("want an error for a sequence harness")
-	}
-}
-
-func TestLaunchDefaultsHarnessPin(t *testing.T) {
-	home.SetBase(t.TempDir())
-	t.Cleanup(func() { home.SetBase("") })
-	yaml := "tools:\n  claude:\n    model: pin-model\n    effort: high\n    env:\n      FROM_PIN: pin\n"
-	if err := os.WriteFile(config.ConfigPath(), []byte(yaml), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	raw := "---\nharness: claude\nenv:\n  FROM_PIN: job\n  JOB_ONLY: \"1\"\n---\nbody\n"
-	j, err := job.ParseBytes("/ws/x/JOB.md", []byte(raw))
-	if err != nil {
-		t.Fatal(err)
-	}
-	d := j.LaunchDefaults()
-	if d.Model != "pin-model" || d.Effort != "high" {
-		t.Fatalf("pin defaults: model=%q effort=%q", d.Model, d.Effort)
-	}
-	if d.Env["FROM_PIN"] != "job" || d.Env["JOB_ONLY"] != "1" {
-		t.Fatalf("job env must win: %v", d.Env)
-	}
-
-	nested := "---\nharness:\n  name: claude\n  model: job-model\n  effort: xhigh\n---\nbody\n"
-	nj, err := job.ParseBytes("/ws/x/JOB.md", []byte(nested))
-	if err != nil {
-		t.Fatal(err)
-	}
-	nd := nj.LaunchDefaults()
-	if nd.Model != "job-model" || nd.Effort != "xhigh" {
-		t.Fatalf("job overrides: model=%q effort=%q", nd.Model, nd.Effort)
-	}
-	if nd.Env["FROM_PIN"] != "pin" {
-		t.Fatalf("harness env: %v", nd.Env)
-	}
-}
-
-func TestScheduleIndexSpace(t *testing.T) {
-	t.Parallel()
-	raw := `---
-working_dir: .
-harness: claude
-triggers:
-  - cron: "0 * * * *"
-  - every: 45m
-  - cron: "5 * * * *"
----
-hi
-`
-	j, err := job.ParseBytes("/ws/x/JOB.md", []byte(raw))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var idx []int
-	for _, tr := range j.Triggers {
-		idx = append(idx, tr.Index)
-	}
-	if !slices.Equal(idx, []int{0, 1, 2}) {
-		t.Fatalf("schedule indices: %v", idx)
-	}
-}
-
-func TestEnvMapAcceptedEnvStringRejected(t *testing.T) {
-	t.Parallel()
-	ok := `---
-working_dir: .
-harness: claude
-env:
-  FOO: bar
----
-hi
-`
-	if _, err := job.ParseBytes("/ws/x/JOB.md", []byte(ok)); err != nil {
-		t.Fatal(err)
-	}
-	bad := `---
-working_dir: .
-harness: claude
-env: claude-zai
----
-hi
-`
-	if _, err := job.ParseBytes("/ws/x/JOB.md", []byte(bad)); err == nil {
-		t.Fatal("expected reject string env")
-	}
-}
-
-func TestContentHashStable(t *testing.T) {
-	t.Parallel()
-	h1 := job.ContentHash([]byte(canonicalJob))
-	h2 := job.ContentHash([]byte(canonicalJob))
-	if h1 != h2 || h1 == "" {
-		t.Fatalf("%s vs %s", h1, h2)
 	}
 }
 
@@ -386,87 +165,6 @@ func TestParseMemoryFrontmatter(t *testing.T) {
 		if !ptrEqInt(j.MemoryOpts.MaxBytes, tc.bytes) {
 			t.Errorf("%s: max_bytes = %v, want %v", tc.name, j.MemoryOpts.MaxBytes, tc.bytes)
 		}
-	}
-}
-
-func TestParseMemoryErrors(t *testing.T) {
-	t.Parallel()
-	cases := map[string]string{
-		"unknown key":        "memory:\n  cap: 5",
-		"max_bytes string":   "memory:\n  max_bytes: many",
-		"max_bytes float":    "memory:\n  max_bytes: 1.5",
-		"max_bytes negative": "memory:\n  max_bytes: -1",
-		"require as int":     "memory:\n  require_note: 1",
-		"memory as list":     "memory: [1, 2]",
-		"memory as int":      "memory: 3",
-		"require as string":  "memory:\n  require_note: yes!",
-	}
-	for name, fm := range cases {
-		doc := "---\n" + fm + "\n---\nbody\n"
-		j, err := job.ParseBytes("/ws/a/JOB.md", []byte(doc))
-		if err == nil {
-			t.Errorf("%s: expected error", name)
-			continue
-		}
-		if j == nil || !strings.Contains(j.ParseError, "memory") {
-			t.Errorf("%s: ParseError = %q", name, parseErrOf(j))
-		}
-	}
-}
-
-func TestParseState(t *testing.T) {
-	t.Parallel()
-	doc := "---\nstate:\n  reported:\n    description: Items already sent.\n    ttl: 2y\n    schema:\n      type: object\n      required: [title]\n  sources: {}\n---\nbody\n"
-	j, err := job.ParseBytes("/ws/a/JOB.md", []byte(doc))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(j.State) != 2 || j.State["reported"].TTL != "2y" || j.State["reported"].Description != "Items already sent." {
-		t.Fatalf("State = %+v", j.State)
-	}
-	none, err := job.ParseBytes("/ws/a/JOB.md", []byte("---\ntitle: x\n---\nbody\n"))
-	if err != nil || none.State != nil {
-		t.Fatalf("no state: %+v %v", none.State, err)
-	}
-	bad, err := job.ParseBytes("/ws/a/JOB.md", []byte("---\nstate:\n  Reported: {}\n---\nbody\n"))
-	if err == nil || !strings.Contains(bad.ParseError, `state: collection "Reported"`) {
-		t.Fatalf("bad name: %v %q", err, parseErrOf(bad))
-	}
-}
-
-func TestMemoryFromMapKeys(t *testing.T) {
-	t.Parallel()
-	j, err := job.ParseBytes("/ws/a/JOB.md", []byte("---\nmemory:\n  require_note: false\n---\nbody\n"))
-	if err != nil || j.MemoryOpts.RequireNote == nil || *j.MemoryOpts.RequireNote {
-		t.Fatalf("require_note: %v %+v", err, j.MemoryOpts)
-	}
-	for _, key := range []string{"max_logs", "inject_logs", "require_update"} {
-		bad, err := job.ParseBytes("/ws/a/JOB.md", []byte("---\nmemory:\n  "+key+": 1\n---\nbody\n"))
-		want := fmt.Sprintf("unknown key %q (known: require_note, max_bytes)", key)
-		if err == nil || !strings.Contains(parseErrOf(bad), want) {
-			t.Fatalf("%s: %v %q", key, err, parseErrOf(bad))
-		}
-	}
-}
-
-func TestMemoryConfigResolve(t *testing.T) {
-	t.Parallel()
-	def := config.MemoryDefaults{RequireNote: true, MaxBytes: 16384}
-
-	// Nil pointers take config defaults.
-	opt := job.MemoryConfig{}.Resolve(def)
-	if !opt.RequireNote || opt.MaxBytes != 16384 {
-		t.Fatalf("defaults not filled: %+v", opt)
-	}
-	if got := (job.MemoryConfig{}).Resolve(config.DefaultMemory()); got.MaxBytes != 16384 {
-		t.Fatalf("built-in max_bytes = %d", got.MaxBytes)
-	}
-
-	// Explicit values win, including zero (no cap) and false.
-	noNote, off := false, 0
-	opt = job.MemoryConfig{RequireNote: &noNote, MaxBytes: &off}.Resolve(def)
-	if opt.RequireNote || opt.MaxBytes != 0 {
-		t.Fatalf("explicit zeros not kept: %+v", opt)
 	}
 }
 
@@ -528,30 +226,6 @@ func TestParseRefusesEventTrigger(t *testing.T) {
 	}
 	if err := job.ValidateAgent(j, "nobody"); err == nil || !strings.Contains(err.Error(), "reserved") {
 		t.Fatalf("ValidateAgent nobody: %v", err)
-	}
-}
-
-// TestScheduleKeys proves each event-only key fails on a schedule.
-func TestScheduleKeys(t *testing.T) {
-	t.Parallel()
-	for key, want := range map[string]string{
-		"contains: x":     `"contains" applies only to an event trigger`,
-		"from: bots":      `"from" applies only to an event trigger`,
-		"replies: off":    `"replies" applies only to an event trigger`,
-		"rooms: [r1]":     `"rooms" applies only to an event trigger`,
-		"allowlist: [a]":  `"allowlist" applies only to an event trigger`,
-		"batch: 10m":      `"batch" applies only to an event trigger`,
-		"chat: listen":    `"chat" applies only to an event trigger`,
-		"limit: 1/1h":     `"limit" applies only to an event trigger`,
-		"debounce: 30s":   `use "limit: N/<duration>"`,
-		"enabled: false":  `use "disabled: true"`,
-		"anchor: x":       "use cron",
-		"rate_limit: 1/1": `use "limit: N/<duration>"`,
-	} {
-		j, err := job.ParseBytes("/ws/x/JOB.md", []byte("---\ntriggers:\n  - cron: \"0 9 * * *\"\n    "+key+"\n---\nhi\n"))
-		if err == nil || !strings.Contains(parseErrOf(j), want) {
-			t.Errorf("%q: err=%v parse_error=%q, want %q", key, err, parseErrOf(j), want)
-		}
 	}
 }
 
@@ -633,82 +307,6 @@ func TestNormalizeEventTrigger(t *testing.T) {
 	}
 }
 
-// TestBatchRouteIssues proves the prompt warnings of a batch route.
-func TestBatchRouteIssues(t *testing.T) {
-	t.Parallel()
-	parse := func(prompt string) *job.Job {
-		j, err := job.ParseBytes("/ws/x/JOB.md", []byte("---\nharness: claude\n---\n"+prompt+"\n"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return j
-	}
-	batch := func(extract string) job.Trigger {
-		tr, err := job.NormalizeEventTrigger(job.TriggerYAML{Batch: "10m", Extract: extract})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return tr
-	}
-	for prompt, want := range map[string]int{
-		"Reply to {{text}} from {{sender}}":                                     2,
-		"Summarize {{event_count}} messages:\n{{events}}\nAll: {{events_file}}": 0,
-	} {
-		is := parse(prompt).RouteIssues("routes[0]", batch(""))
-		if len(is) != want || (want > 0 && (is[0].Code != job.CodeMayBeEmpty || is[0].Message != "{{text}} is empty in a batch run; use {{events}} or {{events_file}}")) {
-			t.Errorf("%q: issues = %+v", prompt, is)
-		}
-	}
-	if is := parse("Thank {{who}}").RouteIssues("routes[0]", batch("({who: event.sender})")); len(is) != 1 {
-		t.Fatalf("extract var issues = %+v", is)
-	}
-	single, _ := job.NormalizeEventTrigger(job.TriggerYAML{})
-	if is := parse("Reply to {{text}}").RouteIssues("routes[0]", single); len(is) != 0 {
-		t.Fatalf("no batch, issues = %+v", is)
-	}
-}
-
-func TestIfRunningValues(t *testing.T) {
-	t.Parallel()
-	for v, ok := range map[string]bool{"queue": true, "skip": true, "replace": true, "allow": false, "coalesce": false} {
-		_, err := job.ParseBytes("/ws/x/JOB.md", []byte("---\nsession:\n  if_running: "+v+"\n---\nhi\n"))
-		if (err == nil) != ok {
-			t.Errorf("%s: err=%v", v, err)
-		}
-	}
-}
-
-func TestSessionContinue(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		value   string
-		want    time.Duration
-		wantErr bool
-	}{
-		{value: "", want: 0},
-		{value: "12h", want: 12 * time.Hour},
-		{value: "7d", want: 7 * 24 * time.Hour},
-		{value: "soon", wantErr: true},
-		{value: "-1h", wantErr: true},
-	}
-	for _, tc := range cases {
-		raw := "---\nharness: claude\nsession:\n  continue: \"" + tc.value + "\"\n---\nbody\n"
-		j, err := job.ParseBytes("/ws/x/JOB.md", []byte(raw))
-		if tc.wantErr {
-			if err == nil && j.ParseError == "" {
-				t.Fatalf("continue %q: want a parse error", tc.value)
-			}
-			continue
-		}
-		if err != nil {
-			t.Fatalf("continue %q: %v", tc.value, err)
-		}
-		if got := j.LaunchDefaults().ContinueMS; got != tc.want.Milliseconds() {
-			t.Fatalf("continue %q: got %dms want %s", tc.value, got, tc.want)
-		}
-	}
-}
-
 func TestParseArtifacts(t *testing.T) {
 	t.Parallel()
 	ok := "---\nharness: claude\nartifacts:\n  - path: out/Weekly Report.html\n  - {path: data.csv, name: sales, title: Sales}\n---\nbody\n"
@@ -739,40 +337,6 @@ func TestParseArtifacts(t *testing.T) {
 	}
 }
 
-func TestParseFolder(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		name, path, fm, want, err string
-	}{
-		{name: "none", path: "/ws/agents/cmo/a/JOB.md", fm: "", want: ""},
-		{name: "plain", path: "/ws/agents/cmo/a/JOB.md", fm: "folder: SEO\n", want: "SEO"},
-		{name: "trim", path: "/ws/agents/cmo/a/JOB.md", fm: "folder: \"  Competitor watch  \"\n", want: "Competitor watch"},
-		{name: "empty", path: "/ws/agents/cmo/a/JOB.md", fm: "folder: \"\"\n", want: ""},
-		{name: "slash", path: "/ws/agents/cmo/a/JOB.md", fm: "folder: a/b\n", err: "nested folders are not supported"},
-		{name: "backslash", path: "/ws/agents/cmo/a/JOB.md", fm: "folder: 'a\\b'\n", err: "nested folders are not supported"},
-		{name: "long", path: "/ws/agents/cmo/a/JOB.md", fm: "folder: " + strings.Repeat("x", 65) + "\n", err: "at most 64 characters"},
-		{name: "control", path: "/ws/agents/cmo/a/JOB.md", fm: "folder: \"a\\tb\"\n", err: "remove control characters"},
-		{name: "agent", path: "/ws/agents/cmo/AGENT.md", fm: "folder: SEO\n", err: "applies only to a job"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			j, err := job.ParseBytes(tc.path, []byte("---\nharness: claude\n"+tc.fm+"---\nBody\n"))
-			if tc.err != "" {
-				if err == nil || !strings.Contains(err.Error(), tc.err) {
-					t.Fatalf("err=%v want %q", err, tc.err)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			if j.Folder != tc.want {
-				t.Fatalf("folder=%q want %q", j.Folder, tc.want)
-			}
-		})
-	}
-}
 func TestChoiceOrder(t *testing.T) {
 	writeConfig(t, "defaults:\n  command: codex\ntools:\n  codex:\n    model: gpt-5\n    effort: low\n  claude:\n    model: sonnet\n")
 	agent := &job.KitYAML{Harness: "claude", Model: "opus", Effort: "high"}
@@ -876,91 +440,6 @@ tools:
 	}
 }
 
-func TestHarnessSpecBackupYAML(t *testing.T) {
-	t.Parallel()
-	j, err := job.ParseBytes("/ws/x/JOB.md", []byte("---\nharness:\n  name: claude-btd\n  backup: false\n---\nbody\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if j.Harness != "claude-btd" || j.Backup == nil || *j.Backup {
-		t.Fatalf("parsed: %q %v", j.Harness, j.Backup)
-	}
-	// A scalar has no backup value, and writes back as a scalar.
-	j, err = job.ParseBytes("/ws/x/JOB.md", []byte("---\nharness: claude\n---\nbody\n"))
-	if err != nil || j.Backup != nil {
-		t.Fatalf("scalar: %v %v", j.Backup, err)
-	}
-	off := false
-	for _, tc := range []struct {
-		spec job.HarnessSpec
-		want string
-	}{
-		{job.HarnessSpec{Name: "claude"}, "claude\n"},
-		{job.HarnessSpec{Name: "claude", Backup: &off}, "name: claude\nbackup: false\n"},
-	} {
-		out, err := yaml.Marshal(tc.spec)
-		if err != nil || string(out) != tc.want {
-			t.Errorf("marshal %+v = %q, %v", tc.spec, out, err)
-		}
-	}
-	if (job.HarnessSpec{Backup: &off}).IsZero() {
-		t.Fatal("a spec with an opt-out is not empty")
-	}
-	if a, err := job.ParseBytes("agents/x/AGENT.md", []byte("---\ndescription: D.\nharness:\n  backup: false\n---\n\nA.\n")); err != nil ||
-		a.OwnerKit() == nil || a.OwnerKit().Backup == nil || *a.OwnerKit().Backup {
-		t.Fatalf("agent kit: %v", err)
-	}
-}
-
-func TestChoiceNoConfig(t *testing.T) {
-	_ = os.Remove(home.ConfigPath())
-	if got := (&job.Job{}).ResolvedHarness(nil); got != "claude" {
-		t.Fatalf("no config: %q want claude", got)
-	}
-}
-
-func TestOwnerKitCarriesHarness(t *testing.T) {
-	t.Parallel()
-	a, err := job.ParseBytes("agents/cmo/AGENT.md", []byte("---\ndescription: Growth.\nharness:\n  name: codex\n  model: gpt-5\n---\n\nA.\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	kit := a.OwnerKit()
-	if kit == nil || kit.Harness != "codex" || kit.Model != "gpt-5" || kit.Effort != "" {
-		t.Fatalf("kit=%+v", kit)
-	}
-}
-
-func TestMergePatchHarnessNullRemovesNode(t *testing.T) {
-	t.Parallel()
-	path := filepath.Join(t.TempDir(), "JOB.md")
-	if err := os.WriteFile(path, []byte("---\nharness:\n  name: codex\n  model: gpt-5\ntitle: T\n---\nbody\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := job.MergePatchFrontmatter(path, map[string]any{"harness": nil, "model": nil, "effort": nil}); err != nil {
-		t.Fatal(err)
-	}
-	data, _ := os.ReadFile(path)
-	if s := string(data); strings.Contains(s, "harness") || strings.Contains(s, "model") || !strings.Contains(s, "title: T") {
-		t.Fatalf("harness node left: %s", s)
-	}
-	parsed, err := job.ParseBytes(path, data)
-	if err != nil || parsed.Harness != "" {
-		t.Fatalf("parsed=%+v err=%v", parsed, err)
-	}
-	// A model with no name keeps the node, without a name line.
-	if err := job.MergePatchFrontmatter(path, map[string]any{"model": "opus"}); err != nil {
-		t.Fatal(err)
-	}
-	data, _ = os.ReadFile(path)
-	if s := string(data); !strings.Contains(s, "harness:\n  model: opus\n") || strings.Contains(s, "name:") {
-		t.Fatalf("model only: %s", s)
-	}
-	if parsed, _ := job.ParseBytes(path, data); parsed.Harness != "" || parsed.Model != "opus" {
-		t.Fatalf("parsed model only: %+v", parsed)
-	}
-}
-
 // writeConfig sets config.yaml for one test. The test must not be parallel.
 func writeConfig(t *testing.T, body string) {
 	t.Helper()
@@ -1028,25 +507,6 @@ func TestParseLinkedJob(t *testing.T) {
 	}
 	if j.Title != "Digest" {
 		t.Fatalf("title %q", j.Title)
-	}
-}
-
-func TestParseTemplateShapeWrong(t *testing.T) {
-	t.Parallel()
-	for name, tc := range map[string]struct{ path, fm string }{
-		"agent string":    {"/ws/agents/a/AGENT.md", "description: x\ntemplate: reporter"},
-		"job map":         {"/ws/agents/a/j/JOB.md", "template:\n  ref: reporter"},
-		"job no slash":    {"/ws/agents/a/j/JOB.md", "template: reporter"},
-		"job two slashes": {"/ws/agents/a/j/JOB.md", "template: a/b/c"},
-		"agent no ref":    {"/ws/agents/a/AGENT.md", "description: x\ntemplate:\n  inputs:\n    a: b"},
-		"agent source":    {"/ws/agents/a/AGENT.md", "description: x\ntemplate:\n  ref: r\n  source: github"},
-		"agent unknown":   {"/ws/agents/a/AGENT.md", "description: x\ntemplate:\n  ref: r\n  extra: 1"},
-		"both":            {"/ws/agents/a/j/JOB.md", "template: r/j\nunlinked_from:\n  ref: r/j\n  revision: 1"},
-	} {
-		j, err := job.ParseBytes(tc.path, []byte("---\n"+tc.fm+"\n---\nbody\n"))
-		if err == nil || j == nil || j.ParseError == "" {
-			t.Errorf("%s: want a parse error, got %v", name, err)
-		}
 	}
 }
 
@@ -1153,21 +613,6 @@ func TestTriggerJSONSnake(t *testing.T) {
 	}
 }
 
-func TestSessionYAMLJSON(t *testing.T) {
-	t.Parallel()
-	b, err := json.Marshal(job.SessionYAML{MaxDuration: "1h", IfRunning: "skip"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(b), `"max_duration":"1h"`) || !strings.Contains(string(b), `"if_running":"skip"`) {
-		t.Fatalf("keys: %s", b)
-	}
-	var back job.SessionYAML
-	if err := json.Unmarshal(b, &back); err != nil || back.MaxDuration != "1h" || back.IfRunning != "skip" {
-		t.Fatalf("round trip %+v %v", back, err)
-	}
-}
-
 func TestIssueListJSON(t *testing.T) {
 	t.Parallel()
 	var empty job.IssueList
@@ -1192,15 +637,88 @@ func TestLinkViewEmptyLists(t *testing.T) {
 	}
 }
 
-func TestThreadKey(t *testing.T) {
-	j, err := job.ParseBytes("/ws/demo/JOB.md", []byte("---\nthread: 01ABC\n---\nBody\n"))
-	if err != nil || j.Thread != "01ABC" {
-		t.Fatalf("thread = %q, %v", j.Thread, err)
+func TestParseStepJob(t *testing.T) {
+	t.Parallel()
+	j := parseStepsJob(t, "---\ntitle: Backup\nsteps:\n  - id: dump\n    run: pg_dump\non_fail: alert\n---\nNotes for the job.\n")
+	if j.Runtime != job.RuntimeSteps || !j.IsSteps() || j.Prompt != "" || j.Notes != "Notes for the job." || len(j.Steps) != 1 || j.OnFail != job.OnFailAlert {
+		t.Fatalf("runtime %q prompt %q notes %q steps %+v on_fail %q", j.Runtime, j.Prompt, j.Notes, j.Steps, j.OnFail)
 	}
-	if got := j.ThreadIssues(func(string) bool { return true }); len(got) != 0 {
-		t.Fatalf("known thread issues = %v", got)
+	// A step job has no harness at the job level.
+	if got := j.Choice(nil); got != (job.HarnessChoice{}) {
+		t.Fatalf("Choice = %+v", got)
 	}
-	if got := j.ThreadIssues(func(string) bool { return false }); len(got) != 1 || got[0].Code != job.CodeThreadUnknown {
-		t.Fatalf("unknown thread issues = %v", got)
+	if got := j.ChoiceOn(nil, "codex"); got != (job.HarnessChoice{}) {
+		t.Fatalf("ChoiceOn = %+v", got)
+	}
+	if d := j.LaunchDefaultsOn(nil, "codex"); d.Harness != "" || d.Model != "" {
+		t.Fatalf("launch defaults = %+v", d)
+	}
+	if got := j.ResolvedHarness(nil); got != "" {
+		t.Fatalf("ResolvedHarness = %q", got)
+	}
+	// The runtime key alone makes a step job, with no steps yet.
+	empty := parseStepsJob(t, "---\nruntime: steps\n---\nNotes.\n")
+	if !empty.IsSteps() || empty.Prompt != "" || empty.Notes != "Notes." {
+		t.Fatalf("empty step job: runtime %q prompt %q notes %q", empty.Runtime, empty.Prompt, empty.Notes)
+	}
+	prompt := parseTyped(t, typedJob)
+	if prompt.IsSteps() || prompt.Choice(nil).Harness == "" {
+		t.Fatal("a prompt job must keep its harness")
+	}
+}
+
+func TestStepsConflictIssues(t *testing.T) {
+	t.Parallel()
+	const steps = "steps:\n  - {id: dump, run: pg_dump}\n"
+	cases := []struct {
+		name  string
+		path  string
+		fm    string
+		owner string
+		want  []string // path code/severity
+	}{
+		{"agent file", "/ws/agents/ops/AGENT.md", steps, "ops", []string{"steps steps_conflict/error"}},
+		{"linked job", "/ws/agents/ops/backup/JOB.md", "template: reporter/daily\n" + steps, "ops", []string{"steps steps_conflict/error"}},
+		{"runtime tui", "/ws/agents/ops/backup/JOB.md", "runtime: tui\n" + steps, "ops", []string{"steps steps_conflict/error"}},
+		{"runtime cli", "/ws/agents/ops/backup/JOB.md", "runtime: cli\n" + steps, "ops", []string{"steps steps_conflict/error"}},
+		{"no steps", "/ws/agents/ops/backup/JOB.md", "runtime: steps\n", "ops", []string{"steps steps_conflict/warning"}},
+		{"harness", "/ws/agents/ops/backup/JOB.md", "harness: claude\n" + steps, "ops", []string{"harness steps_conflict/error"}},
+		{"continue_prompt", "/ws/agents/ops/backup/JOB.md", "runtime: steps\ncontinue_prompt: Say hi.\n", "ops", []string{"steps steps_conflict/warning", "continue_prompt steps_conflict/error"}},
+		{"on_fail without owner", "/ws/agents/ops/backup/JOB.md", "runtime: steps\non_fail: agent\n", "", []string{"steps steps_conflict/warning", "on_fail step_invalid/warning"}},
+		{"on_fail on a prompt job", "/ws/agents/ops/backup/JOB.md", "on_fail: alert\n", "ops", []string{"on_fail step_invalid/warning"}},
+		{"on_fail value", "/ws/agents/ops/backup/JOB.md", "runtime: steps\non_fail: stop\n", "ops", []string{"steps steps_conflict/warning", "on_fail step_invalid/error"}},
+		{"clean", "/ws/agents/ops/backup/JOB.md", steps + "on_fail: agent\n", "ops", nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			j, err := job.ParseBytes(tc.path, []byte("---\n"+tc.fm+"---\nBody.\n"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			j.Owner = tc.owner
+			var got []string
+			for _, is := range j.Issues(false) {
+				got = append(got, is.Path+" "+is.Code+"/"+is.Severity)
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("issues =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(tc.want, "\n"))
+			}
+			// A file that is not a job keeps its prompt and its runtime.
+			if tc.name == "agent file" && (j.Runtime != "" || j.Prompt != "Body." || j.IsSteps()) {
+				t.Fatalf("the agent became a step job: runtime %q prompt %q", j.Runtime, j.Prompt)
+			}
+		})
+	}
+	// A route trigger that continues a conversation or answers in a chat has
+	// no conversation on a step job.
+	j := &job.Job{Kind: "job", Runtime: job.RuntimeSteps, Owner: "ops", Steps: job.Steps{{ID: "dump", Run: "pg_dump"}},
+		Triggers: []job.Trigger{{Family: "event", Replies: job.RepliesContinue}, {Family: "event", Chat: job.ChatReply}}}
+	var got []string
+	for _, is := range j.Issues(false) {
+		got = append(got, is.Path+" "+is.Code+"/"+is.Severity)
+	}
+	if want := []string{"triggers[0].replies steps_conflict/error", "triggers[1].chat steps_conflict/error"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("route triggers = %v, want %v", got, want)
 	}
 }

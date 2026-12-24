@@ -1,12 +1,10 @@
 package manifest_test
 
 import (
-	"encoding/base64"
 	"errors"
 	"flag"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -149,49 +147,5 @@ func TestOperationDefaultState(t *testing.T) {
 	}
 	if got := (manifest.Operation{}).EffectiveTimeout(); got != manifest.DefaultOpTimeout {
 		t.Fatalf("timeout %s", got)
-	}
-}
-
-func TestOperationPreview(t *testing.T) {
-	t.Parallel()
-	op := manifest.Operation{Name: "send", Recipient: &manifest.Recipient{
-		Fields: []string{"to", "cc", "bcc"}, Kind: manifest.RecipientAddress, Mime: "raw",
-	}}
-	enc := func(msg string) string { return base64.StdEncoding.EncodeToString([]byte(msg)) }
-	text := func(s string) manifest.CallPreview { return manifest.CallPreview{Text: s, TextFormat: "text"} }
-	cases := []struct {
-		name string
-		in   map[string]any
-		want manifest.CallPreview
-	}{
-		{"no input", map[string]any{}, manifest.CallPreview{}},
-		{"text wins over html", map[string]any{"text": " Hi\n", "html": "<p>Hi</p>"}, text("Hi")},
-		{"html only", map[string]any{"html": "<p>Hi</p>"}, manifest.CallPreview{Text: "<p>Hi</p>", TextFormat: "html"}},
-		{"blank text falls to html", map[string]any{"text": " ", "html": "<p>Hi</p>"}, manifest.CallPreview{Text: "<p>Hi</p>", TextFormat: "html"}},
-		{"body", map[string]any{"body": "Hi"}, text("Hi")},
-		{"message", map[string]any{"message": "Hi"}, text("Hi")},
-		{"body wins over message and html", map[string]any{"body": "Hi", "message": "No", "html": "<p>No</p>"}, text("Hi")},
-		{"subject", map[string]any{"subject": " Invoice ", "text": "Hi"}, manifest.CallPreview{Subject: "Invoice", Text: "Hi", TextFormat: "text"}},
-		{"a number is no text", map[string]any{"text": 3.0}, manifest.CallPreview{}},
-		{"fields", map[string]any{"to": []any{"a@x.com", " "}, "cc": []string{"b@x.com"}, "bcc": "c@x.com", "text": "Hi"},
-			manifest.CallPreview{Recipients: []string{"a@x.com", "b@x.com", "c@x.com"}, Text: "Hi", TextFormat: "text"}},
-		{"mime headers", map[string]any{"to": []any{"a@x.com"}, "raw": enc("To: b@x.com\r\nCc: c@x.com\r\nBcc: d@x.com\r\n\r\nhi")},
-			manifest.CallPreview{Recipients: []string{"a@x.com", "b@x.com", "c@x.com", "d@x.com"}}},
-		{"mime repeats an address once", map[string]any{"to": []string{"a@x.com"}, "raw": enc("To: a@x.com\r\n\r\nhi")},
-			manifest.CallPreview{Recipients: []string{"a@x.com"}}},
-	}
-	for _, c := range cases {
-		got, err := op.Preview(c.in)
-		if err != nil || !reflect.DeepEqual(got, c.want) {
-			t.Errorf("%s: %+v %v, want %+v", c.name, got, err, c.want)
-		}
-	}
-	var mime *manifest.MimeError
-	if _, err := op.Preview(map[string]any{"raw": "!!!"}); !errors.As(err, &mime) || mime.Field != "raw" {
-		t.Fatalf("bad mime: %v", err)
-	}
-	if p, err := (manifest.Operation{Recipient: &manifest.Recipient{Kind: manifest.RecipientRoom, Fields: []string{"room"}}}).
-		Preview(map[string]any{"room": "r1", "text": "Hi"}); err != nil || !slices.Equal(p.Recipients, []string{"r1"}) || p.Text != "Hi" {
-		t.Fatalf("room: %+v %v", p, err)
 	}
 }

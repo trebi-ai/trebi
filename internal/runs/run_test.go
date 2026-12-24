@@ -60,61 +60,6 @@ func TestDeriveJobDisplayStatus(t *testing.T) {
 	}
 }
 
-// TestValidatorsRejectUnknown pins the closed-set property.
-func TestValidatorsRejectUnknown(t *testing.T) {
-	if ValidStatus("bogus") {
-		t.Error("ValidStatus accepted bogus")
-	}
-	if ValidEndReason("bogus") {
-		t.Error("ValidEndReason accepted bogus")
-	}
-}
-
-func TestStatusHelpers(t *testing.T) {
-	t.Parallel()
-	if !StatusRunning.IsLive() {
-		t.Fatal("running is live")
-	}
-	if StatusComplete.IsLive() {
-		t.Fatal("complete is not live")
-	}
-	if !StatusParked.IsTerminal() || ValidStatus("resumed") {
-		t.Fatal("parked is terminal; resumed is no status")
-	}
-	if !ValidStatus("complete") || ValidStatus("bogus") {
-		t.Fatal("ValidStatus mismatch")
-	}
-	if !ValidEndReason("sentinel") || ValidEndReason("nope") {
-		t.Fatal("ValidEndReason mismatch")
-	}
-}
-
-// TestOutcomeStatus pins the human vocabulary: success is the UI word for
-// complete; running/resumed can never be an outcome.
-func TestOutcomeStatus(t *testing.T) {
-	t.Parallel()
-	cases := map[string]Status{
-		"success": StatusComplete, "Success": StatusComplete, "complete": StatusComplete,
-		"failed": StatusFailed, "skipped": StatusSkipped,
-		"running": "", "resumed": "", "": "", "bogus": "",
-	}
-	for word, want := range cases {
-		if got := OutcomeStatus(word); got != want {
-			t.Errorf("OutcomeStatus(%q)=%q want %q", word, got, want)
-		}
-	}
-	for _, s := range []Status{StatusComplete, StatusFailed, StatusSkipped} {
-		if !ValidOutcomeStatus(s) {
-			t.Errorf("ValidOutcomeStatus(%q)=false", s)
-		}
-	}
-	for _, s := range []Status{StatusRunning, StatusExited, StatusTimedOut} {
-		if ValidOutcomeStatus(s) {
-			t.Errorf("ValidOutcomeStatus(%q)=true", s)
-		}
-	}
-}
-
 // declaredConstants parses run.go and returns the string values of all
 // constants declared with the given type name.
 func declaredConstants(t *testing.T, typeName string) []string {

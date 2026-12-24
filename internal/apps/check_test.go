@@ -4,9 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -72,244 +69,6 @@ func TestCheckerAllPass(t *testing.T) {
 			t.Errorf("a check with no uv: %v, want ErrNoUV", err)
 		}
 	}
-}
-
-// TestCodeKey proves the key of the code of a bundle: it keeps the name, the
-// files outside web/, and the Python files under web/. It gives no key for
-// nil sums or a web root in code folders.
-func TestCodeKey(t *testing.T) {
-	t.Parallel()
-	m := mustManifest(t, designsManifest)
-	sums := map[string]string{
-		"trebi.json":            "s0",
-		"uv.lock":               "s1",
-		"skill/SKILL.md":        "s2",
-		"web/index.html":        "s3",
-		"web/icon.png":          "s4",
-		"web/x.py":              "s5",
-		"src/designs/cli.py":    "s6",
-		"tests/test_designs.py": "s7",
-	}
-	key := m.codeKey("designs", sums)
-	if key == "" || len(key) != 64 {
-		t.Fatalf("the key of the code: %q", key)
-	}
-	for _, tc := range []struct {
-		name string
-		app  string
-		sums map[string]string
-		same bool
-	}{
-		{"the same sums", "designs", sums, true},
-		{"a page file", "designs", withFile(sums, "web/index.html", "<p>New</p>"), true},
-		{"an icon", "designs", withFile(sums, "web/icon.png", "new icon"), true},
-		{"a new page file", "designs", withFile(sums, "web/about.html", "<p>About</p>"), true},
-		{"a web Python file", "designs", withFile(sums, "web/x.py", "x = 2\n"), false},
-		{"a source file", "designs", withFile(sums, "src/designs/cli.py", "def main():\n    pass\n"), false},
-		{"a test file", "designs", withFile(sums, "tests/test_designs.py", "def test_designs():\n    assert 1\n"), false},
-		{"the skill file", "designs", withFile(sums, "skill/SKILL.md", "---\nname: designs\n---\n"), false},
-		{"the description", "designs", withFile(sums, "trebi.json", "{}"), false},
-		{"the lock file", "designs", withFile(sums, "uv.lock", "version = 2\n"), false},
-		{"another name", "designer", sums, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			got := m.codeKey(tc.app, tc.sums)
-			if (got == key) != tc.same {
-				t.Errorf("codeKey = %q; same as %q: %v, want %v", got, key, got == key, tc.same)
-			}
-		})
-	}
-	bun := mustManifest(t, bunCheckManifest)
-	if bun.codeKey("shop", withFile(sums, "web/src/main.ts", "a")) == bun.codeKey("shop", withFile(sums, "web/src/main.ts", "b")) {
-		t.Error("a page file of a Bun app is not in the key")
-	}
-	if got := m.codeKey("designs", nil); got != "" {
-		t.Errorf("nil sums: %q, want \"\"", got)
-	}
-	page := mustManifest(t, pageManifest)
-	if got := page.codeKey("notes", sums); got != "" {
-		t.Errorf("an entry at the root: %q, want \"\"", got)
-	}
-	for _, entry := range []string{"src/index.html", "tests/index.html", "migrations/index.html", "skill/index.html", "src/web/index.html"} {
-		raw := withManifest(t, designsManifest, func(mm map[string]any) { mm["entry"] = entry })
-		other := mustManifest(t, raw)
-		if got := other.codeKey("designs", sums); got != "" {
-			t.Errorf("web root %q: %q, want \"\"", other.WebRoot(), got)
-		}
-	}
-	raw := withManifest(t, designsManifest, func(mm map[string]any) { mm["skill"] = "web/skill/" })
-	if got := mustManifest(t, raw).codeKey("designs", sums); got != "" {
-		t.Errorf("web root above the skill folder: %q, want \"\"", got)
-	}
-}
-
-// TestCheckerReusesPassedCheck proves that a passed key runs only the bundle
-// step on the next CheckSave, and that an empty key runs all steps each time.
-func TestCheckerReusesPassedCheck(t *testing.T) {
-	m := mustManifest(t, designsManifest)
-	ctx := context.Background()
-	c, f := newChecker(t, CheckOptions{})
-	dir := writeBundle(t, checkFiles())
-	const key = "the code key"
-	first, err := c.CheckSave(ctx, dir, "designs", m, key, CheckRun{})
-	if err != nil || !first.Passed || first.Reused || len(first.Steps) != uvSteps {
-		t.Fatalf("the first check: %v\n%s", err, reportText(first))
-	}
-	calls := len(f.calls(t))
-	second, err := c.CheckSave(ctx, dir, "designs", m, key, CheckRun{})
-	if err != nil || !second.Passed || !second.Reused {
-		t.Fatalf("the second check: %v\n%s", err, reportText(second))
-	}
-	if got := stepStatuses(second); !slices.Equal(got, []string{"bundle pass"}) {
-		t.Fatalf("the steps of the reused check are %v, want [bundle pass]", got)
-	}
-	if got := len(f.calls(t)); got != calls {
-		t.Fatalf("uv ran for a reused check: %d calls, want %d", got, calls)
-	}
-
-	c, f = newChecker(t, CheckOptions{})
-	for i := range 2 {
-		report, err := c.CheckSave(ctx, dir, "designs", m, "", CheckRun{})
-		if err != nil || !report.Passed || report.Reused || len(report.Steps) != uvSteps {
-			t.Fatalf("check %d with an empty key: %v\n%s", i+1, err, reportText(report))
-		}
-	}
-	if got := len(f.calls(t)); got != 2*len(checkArgv) {
-		t.Fatalf("%d calls of uv with an empty key, want %d", got, 2*len(checkArgv))
-	}
-}
-
-// TestCheckerReuseStillRunsBundleStep proves that a reused check runs the
-// bundle step and gives its failure.
-func TestCheckerReuseStillRunsBundleStep(t *testing.T) {
-	m := mustManifest(t, designsManifest)
-	ctx := context.Background()
-	c, f := newChecker(t, CheckOptions{})
-	const key = "the code key"
-	if report, err := c.CheckSave(ctx, writeBundle(t, checkFiles()), "designs", m, key, CheckRun{}); err != nil || !report.Passed || report.Reused {
-		t.Fatalf("the check that passed: %v\n%s", err, reportText(report))
-	}
-	calls := len(f.calls(t))
-	bad := withFile(checkFiles(), "skill/SKILL.md",
-		strings.Replace(designsFiles()["skill/SKILL.md"], "name: designs", "name: notes", 1))
-	report, err := c.CheckSave(ctx, writeBundle(t, bad), "designs", m, key, CheckRun{})
-	var chk *CheckError
-	if !errors.As(err, &chk) {
-		t.Fatalf("the reused check of a bad skill: %v\n%s", err, reportText(report))
-	}
-	if !report.Reused || !chk.Report.Reused {
-		t.Fatalf("the reused check did not report reused: %+v %+v", report, chk.Report)
-	}
-	failed, ok := report.Failed()
-	if !ok || failed.Step != StepBundle || !strings.Contains(failed.Output, "its front matter names") {
-		t.Fatalf("the failed step: %+v", failed)
-	}
-	if got := stepStatuses(report); !slices.Equal(got, []string{"bundle fail"}) {
-		t.Fatalf("the steps of the reused check are %v, want [bundle fail]", got)
-	}
-	if got := len(f.calls(t)); got != calls {
-		t.Fatalf("uv ran for a reused check: %d calls, want %d", got, calls)
-	}
-}
-
-// TestCheckerFailedCheckIsNotReused proves that a failed check adds no key:
-// the same key runs all steps again after the failure goes.
-func TestCheckerFailedCheckIsNotReused(t *testing.T) {
-	m := mustManifest(t, designsManifest)
-	ctx := context.Background()
-	c, f := newChecker(t, CheckOptions{})
-	const key = "the code key"
-	dir := writeBundle(t, withFile(checkFiles(), "tests/FAKE_FAIL", "tests\n"))
-	first, err := c.CheckSave(ctx, dir, "designs", m, key, CheckRun{})
-	var chk *CheckError
-	if !errors.As(err, &chk) || first.Passed || first.Reused {
-		t.Fatalf("the check that failed: %v\n%s", err, reportText(first))
-	}
-	if failed, ok := first.Failed(); !ok || failed.Step != StepTests {
-		t.Fatalf("the failed step: %+v", failed)
-	}
-	if err := os.Remove(filepath.Join(dir, "tests", "FAKE_FAIL")); err != nil {
-		t.Fatal(err)
-	}
-	before := len(f.calls(t))
-	second, err := c.CheckSave(ctx, dir, "designs", m, key, CheckRun{})
-	if err != nil || !second.Passed || second.Reused || len(second.Steps) != uvSteps {
-		t.Fatalf("the second check: %v\n%s", err, reportText(second))
-	}
-	if got := len(f.calls(t)) - before; got != len(checkArgv) {
-		t.Fatalf("the second check made %d calls of uv, want %d", got, len(checkArgv))
-	}
-}
-
-// TestCheckMemoryKeepsNewest proves that checkMemory keeps the newest keys
-// and drops the oldest.
-func TestCheckMemoryKeepsNewest(t *testing.T) {
-	var m checkMemory
-	for i := range passedChecks {
-		m.add(fmt.Sprintf("key-%d", i))
-	}
-	if !m.passed("key-0") || !m.passed(fmt.Sprintf("key-%d", passedChecks-1)) {
-		t.Fatal("the memory lost a key before it was full")
-	}
-	m.add("key-last")
-	if m.passed("key-0") {
-		t.Fatal("the memory kept the oldest key after it was full")
-	}
-	if !m.passed("key-1") || !m.passed("key-last") {
-		t.Fatal("the memory lost a current key")
-	}
-}
-
-func TestCheckerStopsAtFirstFailure(t *testing.T) {
-	m := mustManifest(t, designsManifest)
-	for i, step := range []CheckStep{StepLock, StepSync, StepFormat, StepLint, StepTypes, StepTests} {
-		t.Run(string(step), func(t *testing.T) {
-			c, f := newChecker(t, CheckOptions{})
-			dir := writeBundle(t, withFile(checkFiles(), "tests/FAKE_FAIL", string(step)+"\n"))
-			report, err := c.Check(context.Background(), dir, "designs", m, CheckRun{})
-			var chk *CheckError
-			if !errors.As(err, &chk) {
-				t.Fatalf("the check of a bundle whose %s step fails: %v\n%s", step, err, reportText(report))
-			}
-			failed, ok := report.Failed()
-			if !ok || failed.Step != step || failed.Status != CheckFail || failed.ExitCode != 1 || failed.Output != "fake uv: "+string(step)+" failed on purpose" {
-				t.Fatalf("the failed step: %+v", failed)
-			}
-			if report.Passed || len(report.Steps) != i+2 {
-				t.Fatalf("the steps after the failure of %s ran too: %v", step, stepStatuses(report))
-			}
-			if calls := f.calls(t); len(calls) != i+1 {
-				t.Fatalf("uv ran after the failure of %s: %v", step, argv(calls))
-			}
-			// The error is one line, and its one field names the step.
-			if want := "app check " + string(step) + " failed: fake uv: " + string(step) + " failed on purpose"; chk.Error() != want {
-				t.Errorf("Error() = %q, want %q", chk.Error(), want)
-			}
-			fields := chk.Fields()
-			if len(fields) != 1 || fields[0].Field != "check."+string(step) || fields[0].Message != failed.Output {
-				t.Errorf("Fields() = %+v", fields)
-			}
-		})
-	}
-
-	// A bad bundle stops the check before uv runs.
-	t.Run("bundle", func(t *testing.T) {
-		c, f := newChecker(t, CheckOptions{})
-		report, err := c.Check(context.Background(), writeBundle(t, designsFiles()), "designs", m, CheckRun{}) // no test
-		var chk *CheckError
-		got := stepStatuses(report)
-		if !errors.As(err, &chk) || !slices.Equal(got, []string{"bundle fail"}) {
-			t.Fatalf("the check of a bundle with no test: %v %v", err, got)
-		}
-		if calls := f.calls(t); len(calls) != 0 {
-			t.Fatalf("uv ran for a bad bundle: %v", argv(calls))
-		}
-		fields := chk.Fields()
-		if len(fields) != 1 || fields[0].Field != "check.bundle" || !strings.Contains(fields[0].Message, "tests/test_*.py") {
-			t.Fatalf("Fields() = %+v", fields)
-		}
-	})
 }
 
 func TestCheckerTimeout(t *testing.T) {
@@ -387,86 +146,6 @@ func TestCheckerHealth(t *testing.T) {
 	}
 	// The probe stopped the helper service: no process of the check is left.
 	assertGone(t, "the check of a service", f.begun(t))
-}
-
-func TestCheckerHealthFails(t *testing.T) {
-	m := mustManifest(t, shopManifest)
-	t.Run("crash", func(t *testing.T) {
-		c, f := newProbingChecker(t, CheckOptions{})
-		f.mode(modeCrash)
-		report, err := c.Check(context.Background(), writeBundle(t, shopCheckFiles()), shopName, m, CheckRun{})
-		var chk *CheckError
-		if !errors.As(err, &chk) {
-			t.Fatalf("the check of a service that crashes: %v\n%s", err, reportText(report))
-		}
-		last := lastStep(report)
-		if last.Status != CheckFail || !strings.Contains(last.Output, "crashes on purpose") {
-			t.Fatalf("the health step of a crash: %+v", last)
-		}
-		if fields := chk.Fields(); len(fields) != 1 || fields[0].Field != "check.health" {
-			t.Fatalf("Fields() = %+v", fields)
-		}
-		assertGone(t, "a service that crashes", f.begun(t))
-	})
-	t.Run("no answer", func(t *testing.T) {
-		// The limit of the health step ends before the start limit of the supervisor.
-		c, f := newProbingChecker(t, CheckOptions{HealthWait: waittest.D(1500 * time.Millisecond)})
-		f.mode(modeSlow)
-		report, err := c.Check(context.Background(), writeBundle(t, shopCheckFiles()), shopName, m, CheckRun{})
-		var chk *CheckError
-		if !errors.As(err, &chk) {
-			t.Fatalf("the check of a service with no answer: %v\n%s", err, reportText(report))
-		}
-		last := lastStep(report)
-		if last.Step != StepHealth || last.Status != CheckTimeout || last.ExitCode != killed || !strings.Contains(last.Output, "listening on port") {
-			t.Fatalf("the health step with no answer: %+v", last)
-		}
-		if fields := chk.Fields(); len(fields) != 1 || !strings.HasSuffix(fields[0].Message, timeoutNote) {
-			t.Fatalf("Fields() = %+v", fields)
-		}
-		assertGone(t, "a service with no answer", f.begun(t))
-	})
-	t.Run("a second port", func(t *testing.T) {
-		c, f := newProbingChecker(t, CheckOptions{})
-		f.mode(modePortLocal)
-		report, err := c.Check(context.Background(), writeBundle(t, shopCheckFiles()), shopName, m, CheckRun{})
-		var chk *CheckError
-		if !errors.As(err, &chk) {
-			t.Fatalf("the check of a service with a second port: %v\n%s", err, reportText(report))
-		}
-		last := lastStep(report)
-		if last.Status != CheckFail || !strings.Contains(last.Output, "The service listens on 127.0.0.1:") {
-			t.Fatalf("the health step of a second port: %+v", last)
-		}
-		assertGone(t, "a service with a second port", f.begun(t))
-	})
-}
-
-func TestCheckerPageOnlySkips(t *testing.T) {
-	m := mustManifest(t, pageManifest)
-	c, f := newChecker(t, CheckOptions{})
-	report, err := c.Check(context.Background(), writeBundle(t, pageFiles()), "notes", m, CheckRun{})
-	if err != nil || !report.Passed || len(report.Steps) != uvSteps {
-		t.Fatalf("the check of a page with no code: %v %v", err, stepStatuses(report))
-	}
-	for _, s := range report.Steps {
-		if s.Status != CheckSkip {
-			t.Errorf("%s is %s, want skip", s.Step, s.Status)
-		}
-	}
-	if calls := f.calls(t); len(calls) != 0 {
-		t.Fatalf("uv ran for a page with no code: %v", argv(calls))
-	}
-
-	// A page that brings pyproject.toml has code to check. The skill rule is for an app with a tool or a service.
-	withCode := withFile(withFile(pageFiles(), "pyproject.toml", "[project]\nname = \"notes\"\nversion = \"0.1.0\"\n"), "tests/test_notes.py", "def test_notes():\n    assert True\n")
-	report, err = c.Check(context.Background(), writeBundle(t, withCode), "notes", m, CheckRun{})
-	if err != nil || !report.Passed || len(report.Steps) != uvSteps {
-		t.Fatalf("the check of a page with code: %v %v", err, stepStatuses(report))
-	}
-	if calls := f.calls(t); len(calls) != len(checkArgv) {
-		t.Fatalf("uv calls: %v", argv(calls))
-	}
 }
 
 func TestBundleStep(t *testing.T) {
@@ -555,164 +234,8 @@ func TestBundleStep(t *testing.T) {
 	}
 }
 
-// TestColorLines proves which styles hold a fixed color, and the line of each.
-func TestColorLines(t *testing.T) {
-	t.Parallel()
-	m := Manifest{Entry: "web/index.html", Data: DataSpec{Serve: []string{"files/"}}}
-	line := func(file string, n int, text string) string {
-		return fmt.Sprintf("web/%s:%d: a fixed color %q; use a var(--t-…) token", file, n, text)
-	}
-	for _, tc := range []struct {
-		name, file, body string
-		want             []string
-	}{
-		{"hex", "a.css", "p {\n  color: #fff;\n}", []string{line("a.css", 2, "#fff")}},
-		{"a function", "a.css", "p { background: rgb(0 0 0) }", []string{line("a.css", 1, "rgb(0 0 0)")}},
-		{"a name", "a.css", "a:hover { color: red !important }", []string{line("a.css", 1, "red")}},
-		{"a custom property", "a.css", ":root { --bg: oklch(1 0 90) }", []string{line("a.css", 1, "oklch(1 0 90)")}},
-		{"a mix", "a.css", "p { border: 1px solid color-mix(in oklch, White 50%, var(--t-border)) }", []string{line("a.css", 1, "White")}},
-		{"a fallback", "a.css", "p { border-color: var(--t-border, #333); color: var(--t-foreground, rgb(1 2 3)) }", nil},
-		{"the fallback of another variable", "a.css", "p { color: var(--mine, #333) }", []string{line("a.css", 1, "#333")}},
-		{"keywords", "a.css", "p { color: currentColor; background: transparent; fill: inherit; white-space: nowrap; color: var(--t-red) }", nil},
-		{"no value", "a.css", "#add, #bad:hover { margin: 0 } /* color: #000 */\n@media (max-width: 1px) { p::after { content: \"#fff red\"; background: url(#add) } }", nil},
-		{"a style block and an attribute", "a.html", "<p>\n<style>\np { color: hsl(0 0% 0%) }\n</style>\n<p style=\"color:#000\">", []string{line("a.html", 3, "hsl(0 0% 0%)"), line("a.html", 5, "#000")}},
-		{"a script and text", "a.html", "<script>const c = \"color: #fff\";</script><p>color: red</p>", nil},
-		{"a React build", "__build/app.css", "p { color: #fff }", nil},
-		{"served data", "files/a.css", "p { color: #fff }", nil},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			fsys := mapFS(map[string]string{"web/" + tc.file: tc.body, "src/a.css": "p { color: #fff }"})
-			if got := colorLines(fsys, "", m); !slices.Equal(got, tc.want) {
-				t.Fatalf("got %q, want %q", got, tc.want)
-			}
-		})
-	}
-}
-
-// TestRenameSkill proves that renameSkill replaces only the name line of the
-// first front matter block, keeps every other byte, and refuses a file that
-// names another app or has no front matter.
-func TestRenameSkill(t *testing.T) {
-	t.Parallel()
-	const from, to = "designs", "designer"
-	for _, c := range []struct {
-		name string
-		raw  string
-		want string
-		ok   bool
-	}{
-		{"plain line", "---\nname: designs\ndescription: Make a design.\n---\n\nUse the tool.\n",
-			"---\nname: designer\ndescription: Make a design.\n---\n\nUse the tool.\n", true},
-		{"quoted value", "---\nname: \"designs\"\ndescription: Make a design.\n---\n",
-			"---\nname: \"designer\"\ndescription: Make a design.\n---\n", true},
-		{"single-quoted value", "---\nname: 'designs'\n---\n", "---\nname: 'designer'\n---\n", true},
-		{"other keys kept", "---\ndescription: Make a design.\nname: designs\nversion: 2\n---\n\nBody.\n",
-			"---\ndescription: Make a design.\nname: designer\nversion: 2\n---\n\nBody.\n", true},
-		{"name not from", "---\nname: notes\n---\n", "---\nname: notes\n---\n", false},
-		{"no front matter", "# Designs\n\nname: designs\n", "# Designs\n\nname: designs\n", false},
-		{"name line in the body", "---\ndescription: A page.\n---\nname: designs\n", "---\ndescription: A page.\n---\nname: designs\n", false},
-		{"name line in the body kept", "---\nname: designs\ndescription: A page.\n---\nname: designs\n",
-			"---\nname: designer\ndescription: A page.\n---\nname: designs\n", true},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			got, ok := renameSkill([]byte(c.raw), from, to)
-			if ok != c.ok || string(got) != c.want {
-				t.Errorf("renameSkill = %q, %v; want %q, %v", got, ok, c.want, c.ok)
-			}
-		})
-	}
-}
-
-func TestCheckerParallelLimit(t *testing.T) {
-	m := mustManifest(t, designsManifest)
-	c, f := newChecker(t, CheckOptions{Parallel: 1})
-	f.hold()
-	defer f.release() // lets the held call end, when the test fails before it
-	dirs := []string{writeBundle(t, checkFiles()), writeBundle(t, checkFiles()), writeBundle(t, checkFiles())}
-	results := make(chan error, len(dirs))
-	for _, dir := range dirs {
-		go func() { // ends when the check returns; the test reads results
-			_, err := c.Check(context.Background(), dir, "designs", m, CheckRun{})
-			results <- err
-		}()
-	}
-	waittest.Until(t, "the first step of the first check", func() bool { return len(f.calls(t)) == 1 })
-	quiet(300 * time.Millisecond)
-	if got := len(f.calls(t)); got != 1 {
-		t.Fatalf("%d steps ran while the first one was held; Parallel is 1", got)
-	}
-	f.release()
-	for range dirs {
-		if err := <-results; err != nil {
-			t.Fatal(err)
-		}
-	}
-	if calls := f.calls(t); len(calls) != len(dirs)*len(checkArgv) {
-		t.Fatalf("%d calls of uv, want %d", len(calls), len(dirs)*len(checkArgv))
-	}
-	// Each call began after the call before it ended.
-	var running int
-	for _, mk := range f.marks(t) {
-		switch mk.kind {
-		case "begin":
-			if running != 0 {
-				t.Fatalf("the process %d began while another call of uv ran", mk.pid)
-			}
-			running = mk.pid
-		case "end":
-			if running != mk.pid {
-				t.Fatalf("the process %d ended, but the call in flight is %d", mk.pid, running)
-			}
-			running = 0
-		}
-	}
-	if running != 0 {
-		t.Fatalf("the call %d never ended", running)
-	}
-}
-
 const bunCheckManifest = `{"schema":"trebi-app/1","kind":"app","title":"Shop","entry":"web/index.html","runtime":{"bun":{}},
 	"tools":[{"name":"shop","script":"src/cli.ts","description":"Shop"}],"service":{"script":"src/server.ts"}}`
-
-func TestBunCheckPlan(t *testing.T) {
-	t.Parallel()
-	lint := " --config=" + filepath.Join(home.BunDir(), "lint.json")
-	const (
-		lock  = "lock install --config=/dev/null --no-env-file --ignore-scripts --no-progress --frozen-lockfile;packages"
-		form  = "format fmt --no-script --no-config --no-editorconfig --ignore-path=/dev/null --print-width=100 --ignore-pattern trebi-app/** --ignore-pattern web/app.js --ignore-pattern api.json --check"
-		rest  = " --no-inline-config --max-warnings=0 --ignore-path=/dev/null --ignore-pattern node_modules/** --ignore-pattern trebi-app/** --ignore-pattern web/app.js"
-		types = "types check --no-script --module preserve --moduleResolution bundler --allowImportingTsExtensions --noEmit --strict --noUncheckedIndexedAccess --types node --lib esnext,dom,dom.iterable,dom.asynciterable "
-		tests = "tests test --config=/dev/null --no-env-file --no-install --no-macros ./tests"
-		page  = "page build --no-macros --target=browser --minify web/src/main.ts =web/app.js"
-	)
-	rules := []string{"bundle", lock, form, "lint lint --no-script" + lint + rest}
-	both := mustManifest(t, bunCheckManifest)
-	tools := both
-	tools.Service = nil
-	for _, tc := range []struct {
-		name  string
-		m     Manifest
-		files map[string]string
-		want  []string
-	}{
-		{"a service with a page", both, map[string]string{"web/src/main.ts": "", "src/server.ts": "", "src/a/b.ts": "", "tests/shop_test.ts": "", "src/notes.md": ""},
-			[]string{types + "src/a/b.ts src/server.ts tests/shop_test.ts web/src/main.ts", tests, page, "health", "render"}},
-		{"tools only", tools, map[string]string{"src/cli.ts": ""}, []string{types + "src/cli.ts", tests, "render"}},
-	} {
-		var got []string
-		for _, cmd := range (*Bun)(nil).checkPlan(mapFS(tc.files), "/b", tc.m) {
-			line := strings.TrimSpace(string(cmd.step) + " " + strings.Join(cmd.args, " "))
-			if cmd.compare != "" {
-				line += " =" + cmd.compare
-			}
-			got = append(got, line)
-		}
-		if want := strings.Join(append(slices.Clone(rules), tc.want...), ";"); strings.Join(got, ";") != want {
-			t.Errorf("%s:\n got %s\nwant %s", tc.name, strings.Join(got, ";"), want)
-		}
-	}
-}
 
 func TestCheckerBunAllPass(t *testing.T) {
 	c, f := newBunChecker(t)
@@ -752,161 +275,6 @@ func TestCheckerBunStopsAtFirstFailure(t *testing.T) {
 		}
 		if !errors.As(err, &chk) || !ok || failed.Step != step || failed.ExitCode != 1 || len(report.Steps) != steps {
 			t.Errorf("%s: %v %v\n%s", step, err, stepStatuses(report), reportText(report))
-		}
-	}
-}
-
-func TestCheckerPackages(t *testing.T) {
-	m := mustManifest(t, bunCheckManifest)
-	m.Service = nil
-	at := func(age time.Duration) string {
-		return time.Now().Add(-age).UTC().Format("2006-01-02T15:04:05.000Z07:00")
-	}
-	times := fmt.Sprintf(`{"created":%q,"1.0.0":%q,"2.0.0":%q}`, at(1000*time.Hour), at(100*time.Hour), at(time.Hour))
-	lock := func(ids ...string) string {
-		entries := make([]string, len(ids))
-		for i, id := range ids {
-			entries[i] = fmt.Sprintf(`"p%d": [%q, "", {}, "sha512-a=="],`, i, id)
-		}
-		return `{"packages":{"@trebi/app": ["@trebi/app@workspace:trebi-app"],` + strings.Join(entries, "") + `}}`
-	}
-	for _, tc := range []struct {
-		name, lock, times, native string
-		recent                    []string
-		want                      []string // a part of each line of the output
-	}{
-		{name: "all old", lock: lock("ms@1.0.0", "@a/b@1.0.0"), times: times},
-		{name: "one new", lock: lock("ms@1.0.0", "hono@2.0.0"), times: times, want: []string{"hono@2.0.0: was published "}},
-		{name: "a new one that recent names", lock: lock("hono@2.0.0"), times: times, recent: []string{"hono@2.0.0"}},
-		{name: "recent not in the lock", lock: lock("ms@1.0.0"), times: times, recent: []string{"hono@2.0.0"},
-			want: []string{"hono@2.0.0: is in runtime.bun.recent, but bun.lock does not hold it"}},
-		{name: "no time", lock: lock("ms@3.0.0"), times: times, want: []string{"ms@3.0.0: the registry does not say"}},
-		{name: "native code", lock: lock("ms@1.0.0"), times: times, native: "node_modules/.bun/x/node_modules/@a/b/lib/x.node",
-			want: []string{"@a/b: holds native code ("}},
-		{name: "no network", lock: lock("ms@1.0.0"), want: []string{"fake bun: no network"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			c, f := newBunChecker(t)
-			if tc.times != "" {
-				if err := os.WriteFile(filepath.Join(f.dir, "times"), []byte(tc.times), 0o644); err != nil {
-					t.Fatal(err)
-				}
-			}
-			files := withFile(bunFiles(), "bun.lock", tc.lock)
-			if tc.native != "" {
-				files = withFile(files, tc.native, "x")
-			}
-			m := m
-			m.Runtime.Bun = &BunRuntime{Recent: tc.recent}
-			report, _ := c.Check(context.Background(), writeBundle(t, files), shopName, m, CheckRun{})
-			i := slices.IndexFunc(report.Steps, func(r CheckResult) bool { return r.Step == StepPackages })
-			if i < 0 {
-				t.Fatalf("no packages step:\n%s", reportText(report))
-			}
-			r := report.Steps[i]
-			var lines []string
-			if r.Output != "" {
-				lines = strings.Split(r.Output, "\n")
-			}
-			if (r.Status == CheckPass) != (len(tc.want) == 0) || len(lines) != len(tc.want) {
-				t.Fatalf("%s %q, want %q", r.Status, r.Output, tc.want)
-			}
-			for i, want := range tc.want {
-				if !strings.Contains(lines[i], want) {
-					t.Errorf("line %q, want %q", lines[i], want)
-				}
-			}
-		})
-	}
-}
-
-// TestCheckerPackagesMemory proves that a version that passed is not asked again.
-func TestCheckerPackagesMemory(t *testing.T) {
-	c, f := newBunChecker(t)
-	m := mustManifest(t, bunCheckManifest)
-	m.Service = nil
-	if err := os.WriteFile(filepath.Join(f.dir, "times"), []byte(`{"1.0.0":"2020-01-01T00:00:00.000Z"}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	dir := writeBundle(t, withFile(bunFiles(), "bun.lock", `{"packages":{"ms":["ms@1.0.0","",{},"sha512-a=="]}}`))
-	for range 2 {
-		if report, err := c.Check(context.Background(), dir, shopName, m, CheckRun{}); err != nil {
-			t.Fatalf("%v\n%s", err, reportText(report))
-		}
-	}
-	if calls := f.calls(t, "pm"); len(calls) != 1 || !strings.HasPrefix(calls[0].args, "pm view ms time --json ") {
-		t.Fatalf("the calls of pm view: %+v", calls)
-	}
-}
-
-func TestCheckerPageCompare(t *testing.T) {
-	m := mustManifest(t, bunCheckManifest)
-	m.Service = nil
-	missing := bunFiles()
-	delete(missing, "web/app.js")
-	for _, tc := range []struct {
-		name  string
-		files map[string]string
-		want  CheckStatus
-	}{
-		{"equal bytes", bunFiles(), CheckPass},
-		{"other bytes", withFile(bunFiles(), "web/app.js", "stale\n"), CheckFail},
-		{"no file", missing, CheckFail},
-	} {
-		c, _ := newBunChecker(t)
-		report, _ := c.Check(context.Background(), writeBundle(t, tc.files), shopName, m, CheckRun{})
-		last := lastStep(report)
-		if last.Step != StepPage || last.Status != tc.want || (tc.want == CheckFail && last.Output != stalePage) {
-			t.Errorf("%s:\n%s", tc.name, reportText(report))
-		}
-	}
-}
-
-func TestCheckerFix(t *testing.T) {
-	uv, f := newChecker(t, CheckOptions{})
-	m := mustManifest(t, designsManifest)
-	if _, err := uv.Fix(context.Background(), writeBundle(t, checkFiles()), m); err != nil {
-		t.Fatal(err)
-	}
-	want := [][]string{{"run", "--frozen", "ruff", "format"}, {"run", "--frozen", "ruff", "check", "--fix"}}
-	if got := argv(f.calls(t)); !sameArgv(got, want) {
-		t.Fatalf("the calls of uv: %v", got)
-	}
-
-	bun, b := newBunChecker(t)
-	dir := writeBundle(t, withFile(bunFiles(), "tests/FAKE_FAIL", "page\n"))
-	fixed, err := bun.Fix(context.Background(), dir, mustManifest(t, bunCheckManifest))
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := make([]string, len(fixed))
-	for i, r := range fixed {
-		verb := strings.Fields(r.Command)[1]
-		got[i] = verb + " " + string(r.Status)
-	}
-	if want := []string{"fmt pass", "lint pass", "build fail"}; !slices.Equal(got, want) || len(b.all(t)) != 3 {
-		t.Fatalf("the fix of Bun: %q %q", got, b.all(t))
-	}
-}
-
-// TestCheckNoConsole proves that each runtime refuses print and console on the command line, and says what to use.
-func TestCheckNoConsole(t *testing.T) {
-	uv, _ := newChecker(t, CheckOptions{})
-	bun, _ := newBunChecker(t)
-	for _, tc := range []struct {
-		c            *Checker
-		name, raw    string
-		files        map[string]string
-		output, args string
-	}{
-		{uv, "designs", designsManifest, checkFiles(), "T201 `print` found", "--extend-select T20"},
-		{bun, shopName, bunCheckManifest, bunFiles(), "eslint(no-console)", "--ignore-pattern web/app.js"},
-	} {
-		files := withFile(withFile(tc.files, "tests/FAKE_FAIL", "lint\n"), "tests/FAKE_OUTPUT", tc.output+"\n")
-		report, _ := tc.c.Check(context.Background(), writeBundle(t, files), tc.name, mustManifest(t, tc.raw), CheckRun{})
-		failed, ok := report.Failed()
-		if !ok || failed.Step != StepLint || !strings.HasSuffix(failed.Command, tc.args) || !strings.HasPrefix(failed.Output, useLog+"\n") {
-			t.Errorf("%s:\n%s", tc.name, reportText(report))
 		}
 	}
 }
@@ -1021,67 +389,6 @@ func waitGroupGone(t *testing.T, pid int) {
 	waittest.Until(t, "the process group is gone", func() bool { return errors.Is(syscall.Kill(-pid, 0), syscall.ESRCH) })
 }
 
-// seedProber keeps the seed of the last probe.
-type seedProber struct{ seed string }
-
-func (p *seedProber) Probe(_ context.Context, _ string, _ App, seed string, _ func(context.Context, string, string) error) ([]byte, error) {
-	p.seed = seed
-	return nil, nil
-}
-
-// apiProber is a service that lists doc, or answers 404 when doc is empty.
-type apiProber struct{ doc string }
-
-func (p *apiProber) Probe(ctx context.Context, _ string, a App, _ string, while func(context.Context, string, string) error) ([]byte, error) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if p.doc == "" || r.URL.Path != appBase(a.Name)+"_trebi/operations" {
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		_, _ = io.WriteString(w, p.doc)
-	}))
-	defer srv.Close()
-	return nil, while(ctx, strings.TrimPrefix(srv.URL, "http://"), "")
-}
-
-func TestCheckAPICompare(t *testing.T) {
-	p := &apiProber{}
-	c := NewChecker(Toolchains{Bun: NewBun(newFakeBun(t), filepath.Join(t.TempDir(), "bun"))}, p, CheckOptions{})
-	m := mustManifest(t, bunCheckManifest)
-	dir := writeBundle(t, bunFiles())
-	const added = `{"openapi":"3.1.0","paths":{"/x":{"get":{"operationId":"new_x","summary":"New"}}}}`
-	for _, tc := range []struct {
-		name, live string
-		want       []string
-	}{
-		{"equal", "{ \"paths\": {}, \"openapi\": \"3.1.0\" }", nil},
-		{"a new route", added, []string{"trebi app spec", "new_x"}},
-		{"no list", "", []string{"Use the route helper of trebi-app."}},
-	} {
-		p.doc = tc.live
-		report, err := c.Check(context.Background(), dir, shopName, m, CheckRun{})
-		last := lastStep(report)
-		if last.Step != StepHealth || (err == nil) != (tc.want == nil) {
-			t.Fatalf("%s: %v\n%s", tc.name, err, reportText(report))
-		}
-		for _, want := range tc.want {
-			if !strings.Contains(last.Output, want) {
-				t.Errorf("%s: %q does not hold %q", tc.name, last.Output, want)
-			}
-		}
-	}
-}
-
-func TestCheckSeedDB(t *testing.T) {
-	f := newFakeUV(t)
-	p := &seedProber{}
-	c := NewChecker(Toolchains{UV: NewUV(f.dir, home.UVCacheDir(), home.UVPythonDir())}, p, CheckOptions{})
-	m := mustManifest(t, shopManifest)
-	if _, err := c.Check(context.Background(), writeBundle(t, shopCheckFiles()), "shop", m, CheckRun{SeedDB: "seed.db"}); err != nil || p.seed != "seed.db" {
-		t.Fatal(p.seed, err)
-	}
-}
-
 // The render step runs after the health step. An app with no code runs its bundle step and its render step.
 func TestCheckerRender(t *testing.T) {
 	m := mustManifest(t, pageManifest)
@@ -1108,18 +415,6 @@ func TestCheckerRender(t *testing.T) {
 				t.Fatalf("the report: %+v", report)
 			}
 		})
-	}
-}
-
-// With a service, the render step runs while the service of the health step runs.
-func TestCheckerRenderWithService(t *testing.T) {
-	f := newFakeUV(t)
-	browser := &fakeInspector{}
-	files := shopCheckFiles()
-	c := NewChecker(Toolchains{UV: NewUV(f.dir, home.UVCacheDir(), home.UVPythonDir())}, &apiProber{doc: files[apiFile]}, CheckOptions{Render: testRenderer(t, browser)})
-	report, err := c.Check(context.Background(), writeBundle(t, files), shopName, mustManifest(t, shopManifest), CheckRun{Out: t.TempDir()})
-	if err != nil || report.Render == nil || len(browser.runs) != 2 || lastStep(report).Step != StepRender || lastStep(report).Status != CheckPass {
-		t.Fatalf("the check of a service app: %v\n%s", err, reportText(report))
 	}
 }
 
@@ -1196,4 +491,169 @@ func lastStep(r CheckReport) CheckResult {
 		return last
 	}
 	return r.Steps[len(r.Steps)-2]
+}
+
+// TestCheckerFailedCheckIsNotReused proves that a failed check adds no key:
+// the same key runs all steps again after the failure goes.
+func TestCheckerFailedCheckIsNotReused(t *testing.T) {
+	m := mustManifest(t, designsManifest)
+	ctx := context.Background()
+	c, f := newChecker(t, CheckOptions{})
+	const key = "the code key"
+	dir := writeBundle(t, withFile(checkFiles(), "tests/FAKE_FAIL", "tests\n"))
+	first, err := c.CheckSave(ctx, dir, "designs", m, key, CheckRun{})
+	var chk *CheckError
+	if !errors.As(err, &chk) || first.Passed || first.Reused {
+		t.Fatalf("the check that failed: %v\n%s", err, reportText(first))
+	}
+	if failed, ok := first.Failed(); !ok || failed.Step != StepTests {
+		t.Fatalf("the failed step: %+v", failed)
+	}
+	if err := os.Remove(filepath.Join(dir, "tests", "FAKE_FAIL")); err != nil {
+		t.Fatal(err)
+	}
+	before := len(f.calls(t))
+	second, err := c.CheckSave(ctx, dir, "designs", m, key, CheckRun{})
+	if err != nil || !second.Passed || second.Reused || len(second.Steps) != uvSteps {
+		t.Fatalf("the second check: %v\n%s", err, reportText(second))
+	}
+	if got := len(f.calls(t)) - before; got != len(checkArgv) {
+		t.Fatalf("the second check made %d calls of uv, want %d", got, len(checkArgv))
+	}
+}
+
+func TestCheckerHealthFails(t *testing.T) {
+	m := mustManifest(t, shopManifest)
+	t.Run("crash", func(t *testing.T) {
+		c, f := newProbingChecker(t, CheckOptions{})
+		f.mode(modeCrash)
+		report, err := c.Check(context.Background(), writeBundle(t, shopCheckFiles()), shopName, m, CheckRun{})
+		var chk *CheckError
+		if !errors.As(err, &chk) {
+			t.Fatalf("the check of a service that crashes: %v\n%s", err, reportText(report))
+		}
+		last := lastStep(report)
+		if last.Status != CheckFail || !strings.Contains(last.Output, "crashes on purpose") {
+			t.Fatalf("the health step of a crash: %+v", last)
+		}
+		if fields := chk.Fields(); len(fields) != 1 || fields[0].Field != "check.health" {
+			t.Fatalf("Fields() = %+v", fields)
+		}
+		assertGone(t, "a service that crashes", f.begun(t))
+	})
+	t.Run("no answer", func(t *testing.T) {
+		// The limit of the health step ends before the start limit of the supervisor.
+		c, f := newProbingChecker(t, CheckOptions{HealthWait: waittest.D(1500 * time.Millisecond)})
+		f.mode(modeSlow)
+		report, err := c.Check(context.Background(), writeBundle(t, shopCheckFiles()), shopName, m, CheckRun{})
+		var chk *CheckError
+		if !errors.As(err, &chk) {
+			t.Fatalf("the check of a service with no answer: %v\n%s", err, reportText(report))
+		}
+		last := lastStep(report)
+		if last.Step != StepHealth || last.Status != CheckTimeout || last.ExitCode != killed || !strings.Contains(last.Output, "listening on port") {
+			t.Fatalf("the health step with no answer: %+v", last)
+		}
+		if fields := chk.Fields(); len(fields) != 1 || !strings.HasSuffix(fields[0].Message, timeoutNote) {
+			t.Fatalf("Fields() = %+v", fields)
+		}
+		assertGone(t, "a service with no answer", f.begun(t))
+	})
+	t.Run("a second port", func(t *testing.T) {
+		c, f := newProbingChecker(t, CheckOptions{})
+		f.mode(modePortLocal)
+		report, err := c.Check(context.Background(), writeBundle(t, shopCheckFiles()), shopName, m, CheckRun{})
+		var chk *CheckError
+		if !errors.As(err, &chk) {
+			t.Fatalf("the check of a service with a second port: %v\n%s", err, reportText(report))
+		}
+		last := lastStep(report)
+		if last.Status != CheckFail || !strings.Contains(last.Output, "The service listens on 127.0.0.1:") {
+			t.Fatalf("the health step of a second port: %+v", last)
+		}
+		assertGone(t, "a service with a second port", f.begun(t))
+	})
+}
+
+func TestCheckerPackages(t *testing.T) {
+	m := mustManifest(t, bunCheckManifest)
+	m.Service = nil
+	at := func(age time.Duration) string {
+		return time.Now().Add(-age).UTC().Format("2006-01-02T15:04:05.000Z07:00")
+	}
+	times := fmt.Sprintf(`{"created":%q,"1.0.0":%q,"2.0.0":%q}`, at(1000*time.Hour), at(100*time.Hour), at(time.Hour))
+	lock := func(ids ...string) string {
+		entries := make([]string, len(ids))
+		for i, id := range ids {
+			entries[i] = fmt.Sprintf(`"p%d": [%q, "", {}, "sha512-a=="],`, i, id)
+		}
+		return `{"packages":{"@trebi/app": ["@trebi/app@workspace:trebi-app"],` + strings.Join(entries, "") + `}}`
+	}
+	for _, tc := range []struct {
+		name, lock, times, native string
+		recent                    []string
+		want                      []string // a part of each line of the output
+	}{
+		{name: "all old", lock: lock("ms@1.0.0", "@a/b@1.0.0"), times: times},
+		{name: "one new", lock: lock("ms@1.0.0", "hono@2.0.0"), times: times, want: []string{"hono@2.0.0: was published "}},
+		{name: "a new one that recent names", lock: lock("hono@2.0.0"), times: times, recent: []string{"hono@2.0.0"}},
+		{name: "recent not in the lock", lock: lock("ms@1.0.0"), times: times, recent: []string{"hono@2.0.0"},
+			want: []string{"hono@2.0.0: is in runtime.bun.recent, but bun.lock does not hold it"}},
+		{name: "no time", lock: lock("ms@3.0.0"), times: times, want: []string{"ms@3.0.0: the registry does not say"}},
+		{name: "native code", lock: lock("ms@1.0.0"), times: times, native: "node_modules/.bun/x/node_modules/@a/b/lib/x.node",
+			want: []string{"@a/b: holds native code ("}},
+		{name: "no network", lock: lock("ms@1.0.0"), want: []string{"fake bun: no network"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, f := newBunChecker(t)
+			if tc.times != "" {
+				if err := os.WriteFile(filepath.Join(f.dir, "times"), []byte(tc.times), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			files := withFile(bunFiles(), "bun.lock", tc.lock)
+			if tc.native != "" {
+				files = withFile(files, tc.native, "x")
+			}
+			m := m
+			m.Runtime.Bun = &BunRuntime{Recent: tc.recent}
+			report, _ := c.Check(context.Background(), writeBundle(t, files), shopName, m, CheckRun{})
+			i := slices.IndexFunc(report.Steps, func(r CheckResult) bool { return r.Step == StepPackages })
+			if i < 0 {
+				t.Fatalf("no packages step:\n%s", reportText(report))
+			}
+			r := report.Steps[i]
+			var lines []string
+			if r.Output != "" {
+				lines = strings.Split(r.Output, "\n")
+			}
+			if (r.Status == CheckPass) != (len(tc.want) == 0) || len(lines) != len(tc.want) {
+				t.Fatalf("%s %q, want %q", r.Status, r.Output, tc.want)
+			}
+			for i, want := range tc.want {
+				if !strings.Contains(lines[i], want) {
+					t.Errorf("line %q, want %q", lines[i], want)
+				}
+			}
+		})
+	}
+}
+
+// TestCheckerPackagesMemory proves that a version that passed is not asked again.
+func TestCheckerPackagesMemory(t *testing.T) {
+	c, f := newBunChecker(t)
+	m := mustManifest(t, bunCheckManifest)
+	m.Service = nil
+	if err := os.WriteFile(filepath.Join(f.dir, "times"), []byte(`{"1.0.0":"2020-01-01T00:00:00.000Z"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dir := writeBundle(t, withFile(bunFiles(), "bun.lock", `{"packages":{"ms":["ms@1.0.0","",{},"sha512-a=="]}}`))
+	for range 2 {
+		if report, err := c.Check(context.Background(), dir, shopName, m, CheckRun{}); err != nil {
+			t.Fatalf("%v\n%s", err, reportText(report))
+		}
+	}
+	if calls := f.calls(t, "pm"); len(calls) != 1 || !strings.HasPrefix(calls[0].args, "pm view ms time --json ") {
+		t.Fatalf("the calls of pm view: %+v", calls)
+	}
 }

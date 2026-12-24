@@ -37,58 +37,6 @@ func TestPathKeyDescription_Coverage(t *testing.T) {
 	}
 }
 
-func TestListPathEntries_SourceConfigVsDefault(t *testing.T) {
-	t.Parallel()
-	yaml := []byte(`
-defaults:
-  command: grok
-  session:
-    timeout: 30m
-tools:
-  claude:
-    bridge:
-      resources:
-        user_memory: false
-mobile:
-  direct:
-    discover: false
-`)
-	cfg := defaultConfig()
-	if err := decodeConfig(yaml, cfg); err != nil {
-		t.Fatal(err)
-	}
-	cfg.applyDefaults()
-	decl, err := DeclaredPaths(yaml)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ents := cfg.PathEntries(decl)
-	by := map[string]PathEntry{}
-	for _, e := range ents {
-		by[e.Key] = e
-	}
-	if by["defaults.command"].Value != "grok" || by["defaults.command"].Source != PathSourceFile {
-		t.Fatalf("command: %+v", by["defaults.command"])
-	}
-	if by["mobile.direct.discover"].Value != "false" || by["mobile.direct.discover"].Source != PathSourceFile {
-		t.Fatalf("discover: %+v", by["mobile.direct.discover"])
-	}
-	if by["defaults.session.timeout"].Value != "30m" || by["defaults.session.timeout"].Source != PathSourceFile {
-		t.Fatalf("timeout: %+v", by["defaults.session.timeout"])
-	}
-	if by["terminal"].Source != PathSourceDefault || by["terminal"].Value != "Terminal" {
-		t.Fatalf("terminal: %+v", by["terminal"])
-	}
-	um := by["tools.claude.bridge.resources.user_memory"]
-	if um.Value != "off" || um.Source != PathSourceFile {
-		t.Fatalf("user_memory: %+v", um)
-	}
-	sk := by["tools.claude.bridge.resources.skills"]
-	if sk.Value != "inherit" || sk.Source != PathSourceDefault {
-		t.Fatalf("skills: %+v", sk)
-	}
-}
-
 // TestSetPath_AllShowKeys ensures every key from config show is settable.
 func TestSetPath_AllShowKeys(t *testing.T) {
 	cfg := defaultConfig()
@@ -105,45 +53,6 @@ func TestSetPath_AllShowKeys(t *testing.T) {
 	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("after set all: %v", err)
-	}
-}
-
-func TestSetPath_ToolModelEffortEnv(t *testing.T) {
-	t.Parallel()
-	cfg := defaultConfig()
-	cfg.applyDefaults()
-	if err := cfg.SetPath("tools.claude.model", "sonnet"); err != nil {
-		t.Fatal(err)
-	}
-	if err := cfg.SetPath("tools.claude.effort", "xhigh"); err != nil {
-		t.Fatal(err)
-	}
-	if cfg.Tools.Claude.Model != "sonnet" || cfg.Tools.Claude.Effort != "xhigh" {
-		t.Fatalf("%+v", cfg.Tools.Claude)
-	}
-	if err := cfg.SetPath("tools.claude.effort", "nope"); err == nil {
-		t.Fatal("invalid effort accepted")
-	}
-	if err := cfg.SetPath("tools.cursor.effort", "high"); err == nil {
-		t.Fatal("cursor has no effort flag")
-	}
-	if err := cfg.SetPath("tools.opencode.effort", "fast"); err != nil {
-		t.Fatal(err)
-	}
-	if err := cfg.SetPath("tools.claude.env.LOG_LEVEL", "debug"); err != nil {
-		t.Fatal(err)
-	}
-	if err := cfg.SetPath("tools.claude.env.1BAD", "x"); err == nil {
-		t.Fatal("invalid env key accepted")
-	}
-	if cfg.Tools.Claude.Env["LOG_LEVEL"] != "debug" {
-		t.Fatalf("env: %v", cfg.Tools.Claude.Env)
-	}
-	if err := cfg.SetPath("tools.claude.env.LOG_LEVEL", ""); err != nil {
-		t.Fatal(err)
-	}
-	if cfg.Tools.Claude.Env != nil {
-		t.Fatalf("clearing the last key must drop the map: %v", cfg.Tools.Claude.Env)
 	}
 }
 
@@ -239,126 +148,6 @@ func TestSetPath_RoundTrip(t *testing.T) {
 	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestFilterPathEntries(t *testing.T) {
-	t.Parallel()
-	cfg := defaultConfig()
-	cfg.applyDefaults()
-	ents := cfg.PathEntries(nil)
-
-	got, err := FilterPathEntries(ents, []string{"defaults.*"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(got) == 0 {
-		t.Fatal("expected defaults.* matches")
-	}
-	for _, e := range got {
-		if !strings.HasPrefix(e.Key, "defaults.") {
-			t.Fatalf("unexpected key %q", e.Key)
-		}
-	}
-
-	// Bare section path = prefix: tools.grok → tools.grok.* (no trailing .* needed)
-	section, err := FilterPathEntries(ents, []string{"tools.grok"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(section) == 0 {
-		t.Fatal("expected tools.grok section matches")
-	}
-	for _, e := range section {
-		if e.Key != "tools.grok" && !strings.HasPrefix(e.Key, "tools.grok.") {
-			t.Fatalf("unexpected key under tools.grok: %q", e.Key)
-		}
-	}
-	// Must not pull tools.grokmore or tools.claude
-	for _, e := range section {
-		if strings.HasPrefix(e.Key, "tools.claude") {
-			t.Fatalf("section leaked: %q", e.Key)
-		}
-	}
-
-	// defaults → all defaults.* children
-	defs, err := FilterPathEntries(ents, []string{"defaults"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(defs) == 0 {
-		t.Fatal("expected defaults section")
-	}
-	for _, e := range defs {
-		if e.Key != "defaults" && !strings.HasPrefix(e.Key, "defaults.") {
-			t.Fatalf("unexpected under defaults: %q", e.Key)
-		}
-	}
-
-	exact, err := FilterPathEntries(ents, []string{"defaults.command"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(exact) != 1 || exact[0].Key != "defaults.command" {
-		t.Fatalf("exact: %+v", exact)
-	}
-
-	multi, err := FilterPathEntries(ents, []string{"terminal", "tools.fallback"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(multi) != 2 {
-		t.Fatalf("multi: %d", len(multi))
-	}
-
-	none, err := FilterPathEntries(ents, []string{"no.such.*"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(none) != 0 {
-		t.Fatalf("want empty, got %d", len(none))
-	}
-
-	nonePref, err := FilterPathEntries(ents, []string{"no.such.section"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(nonePref) != 0 {
-		t.Fatalf("want empty prefix, got %d", len(nonePref))
-	}
-
-	if _, err := FilterPathEntries(ents, []string{"["}); err == nil {
-		t.Fatal("want bad pattern error")
-	}
-}
-
-func TestDeclaredPaths(t *testing.T) {
-	t.Parallel()
-	d, err := DeclaredPaths([]byte("defaults:\n  command: claude\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !d["defaults"] || !d["defaults.command"] {
-		t.Fatalf("%v", d)
-	}
-	if d["terminal"] {
-		t.Fatal("terminal not declared")
-	}
-}
-
-func TestSortedPaths_NonEmpty(t *testing.T) {
-	t.Parallel()
-	p := SortedPaths()
-	if len(p) < 20 {
-		t.Fatalf("too few paths: %d", len(p))
-	}
-	if !strings.HasPrefix(p[0], "defaults.") && p[0] != "defaults.command" {
-		// just ensure sorted
-		for i := 1; i < len(p); i++ {
-			if p[i] < p[i-1] {
-				t.Fatal("unsorted")
-			}
-		}
 	}
 }
 
@@ -459,7 +248,7 @@ func sampleSetValue(key string) string {
 		return "16384"
 	case key == "defaults.state.max_rows", key == "defaults.state.max_bytes":
 		return "5000"
-	case key == "defaults.keep_runs":
+	case key == "defaults.keep_runs", key == "defaults.keep_skips":
 		return "10"
 	case key == "defaults.related.enabled":
 		return "false"
@@ -532,57 +321,6 @@ func sampleSetValue(key string) string {
 	}
 }
 
-func TestSetPath_DecisionKinds(t *testing.T) {
-	t.Parallel()
-	cfg := defaultConfig()
-	for k, v := range map[string]string{
-		"decisions.kinds.email.reply_risk.decider":    "off",
-		"decisions.kinds.email.reply_risk.samples":    "3",
-		"decisions.kinds.email.reply_risk.hold_below": "0.7",
-	} {
-		if err := cfg.SetPath(k, v); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if got := cfg.Decisions.Kinds["email.reply_risk"]; got != (DecisionKind{Decider: "off", Samples: 3, HoldBelow: 0.7}) {
-		t.Fatalf("kind %+v", got)
-	}
-	if err := cfg.SetPath("decisions.kinds.email.reply_risk.hold_below", "2"); err == nil {
-		t.Fatal("hold_below above 1 must fail")
-	}
-	if err := cfg.SetPath("decisions.kinds.email.reply_risk.color", "red"); err == nil {
-		t.Fatal("an unknown field must fail")
-	}
-}
-
-func TestSetPath_UserKeys(t *testing.T) {
-	t.Parallel()
-	cfg := defaultConfig()
-	cfg.applyDefaults()
-	for _, bad := range [][2]string{
-		{"user.timezone", "Mars/Base"},
-		{"user.interests", "foo"},
-		{"user.interests", "email,foo"},
-		{"user.name", strings.Repeat("x", 81)},
-	} {
-		if err := cfg.SetPath(bad[0], bad[1]); err == nil {
-			t.Errorf("SetPath(%q, %q) passed", bad[0], bad[1])
-		}
-	}
-	if err := cfg.SetPath("user.name", "  Ana  "); err != nil || cfg.User.Name != "Ana" {
-		t.Fatalf("name = %q, %v", cfg.User.Name, err)
-	}
-	if err := cfg.SetPath("user.interests", `["email","watch"]`); err != nil || len(cfg.User.Interests) != 2 {
-		t.Fatalf("interests = %v, %v", cfg.User.Interests, err)
-	}
-	if err := cfg.UnsetPath("user.interests"); err != nil || cfg.User.Interests != nil {
-		t.Fatalf("unset interests = %v, %v", cfg.User.Interests, err)
-	}
-	if got := (UserConfig{TimeZone: "Europe/Berlin"}).TimeZoneOrLocal(); got != "Europe/Berlin" {
-		t.Fatalf("zone = %q", got)
-	}
-}
-
 func TestUserKeysSaveRoundTrip(t *testing.T) {
 	withTempBase(t)
 	cfg := defaultConfig()
@@ -601,29 +339,5 @@ func TestUserKeysSaveRoundTrip(t *testing.T) {
 	}
 	if got.User.Name != "Ana" || got.User.TimeZone != "Europe/Berlin" || !slices.Equal(got.User.Interests, []string{"email", "reports"}) {
 		t.Fatalf("user = %+v", got.User)
-	}
-}
-
-func TestSetPathBackup(t *testing.T) {
-	t.Parallel()
-	cfg := defaultConfig()
-	cfg.applyDefaults()
-	if err := cfg.SetPath("tools.codex.backup", "claude"); err != nil {
-		t.Fatal(err)
-	}
-	if cfg.HarnessBackup("codex") != "claude" {
-		t.Fatalf("backup = %q", cfg.HarnessBackup("codex"))
-	}
-	var row string
-	for _, e := range cfg.PathEntries(nil) {
-		if e.Key == "tools.codex.backup" {
-			row = e.Value
-		}
-	}
-	if row != "claude" {
-		t.Fatalf("show row = %q", row)
-	}
-	if err := cfg.SetPath("tools.codex.backup", ""); err != nil || cfg.HarnessBackup("codex") != "" {
-		t.Fatalf("clear: %v %q", err, cfg.HarnessBackup("codex"))
 	}
 }

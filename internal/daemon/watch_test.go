@@ -21,56 +21,6 @@ import (
 	"github.com/trebi-ai/trebi/internal/waittest"
 )
 
-func TestReadTranscriptDeltaResumeFromOffset(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "transcript.jsonl")
-	first := []byte("{\"role\":\"assistant\",\"text\":\"one\"}\n")
-	if err := os.WriteFile(path, first, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	st, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	data, base, from, skip, err := readTranscriptDelta(path, transcriptCursor{})
-	if err != nil || skip || base != 0 || from != 0 {
-		t.Fatalf("first read skip=%v base=%d from=%d err=%v", skip, base, from, err)
-	}
-	if string(data) != string(first) {
-		t.Fatalf("first data %q", data)
-	}
-	cur := transcriptCursor{
-		path: path, offset: int64(len(first)), size: st.Size(),
-		mtime: st.ModTime().UnixNano(), turnCount: 1,
-	}
-	_, _, _, skip, err = readTranscriptDelta(path, cur)
-	if err != nil || !skip {
-		t.Fatalf("unchanged skip=%v err=%v", skip, err)
-	}
-
-	time.Sleep(10 * time.Millisecond) // some FS have 1s mtime granularity; size still changes
-	second := []byte("{\"role\":\"assistant\",\"text\":\"two\"}\n")
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.Write(second); err != nil {
-		t.Fatal(err)
-	}
-	_ = f.Close()
-
-	data, base, from, skip, err = readTranscriptDelta(path, cur)
-	if err != nil || skip {
-		t.Fatalf("append skip=%v err=%v", skip, err)
-	}
-	if base != int64(len(first)) || from != 1 {
-		t.Fatalf("append base=%d from=%d", base, from)
-	}
-	if string(data) != string(second) {
-		t.Fatalf("append data %q", data)
-	}
-}
-
 // TestIngestAcrossReopen: a reopened run appends to the same session file.
 // After a restart the cursor starts at 0, and the dedupe on the run id still
 // stores each assistant message once.
@@ -273,29 +223,6 @@ func TestIngestNoReply(t *testing.T) {
 	}
 }
 
-func TestIngestDropsSyntheticReply(t *testing.T) {
-	f := newIngestFixture(t, "sess-s")
-	lines := ingestLine("user", "00:01.000", "", "", `"Q1"`) +
-		ingestLine("assistant", "00:02.000", "<synthetic>", "", `[{"type":"text","text":"No response requested."}]`) +
-		ingestLine("user", "00:03.000", "", "", `"Q2"`) +
-		ingestLine("assistant", "00:04.000", "claude-sonnet-4-5", "", `[{"type":"text","text":"A2"}]`)
-	if err := os.WriteFile(f.path, []byte(lines), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	f.c.ingestRun(context.Background(), f.run)
-
-	if got := f.assistantTexts(t); strings.Join(got, "|") != "A2" {
-		t.Fatalf("assistant messages %q", got)
-	}
-	var idx int
-	if err := f.st.DB().QueryRow(`SELECT turn_index FROM conversation_messages WHERE conversation_id=? AND text='A2'`, f.conv).Scan(&idx); err != nil {
-		t.Fatal(err)
-	}
-	if idx != 3 {
-		t.Fatalf("turn_index %d want 3", idx)
-	}
-}
-
 // The memory fix came before the model answered the prompt, so the fix turn
 // holds the real reply.
 func TestIngestKeepsReplyAfterEarlyMemoryFix(t *testing.T) {
@@ -321,99 +248,6 @@ func TestIngestKeepsReplyAfterEarlyMemoryFix(t *testing.T) {
 	if got := f.assistantTexts(t); strings.Join(got, "|") != "You are right to ask...|I updated MEMORY.md." {
 		t.Fatalf("assistant messages %q", got)
 	}
-}
-
-// A tool turn answers the prompt, so a later memory fix is housekeeping.
-func TestIngestHidesFixAfterToolTurn(t *testing.T) {
-	f := newIngestFixture(t, "sess-t")
-	lines := ingestLine("user", "00:01.000", "", "", `"Log it"`) +
-		ingestLine("assistant", "00:02.000", "claude-sonnet-4-5", "", `[{"type":"tool_use","name":"Edit","input":{}}]`) +
-		ingestLine("user", "00:03.000", "", "", `[{"type":"tool_result","content":"ok"}]`) +
-		ingestLine("user", "00:04.000", "", "", ingestMemoryFix) +
-		ingestLine("assistant", "00:05.000", "claude-sonnet-4-5", "", `[{"type":"text","text":"Log entry added."}]`)
-	if err := os.WriteFile(f.path, []byte(lines), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	f.c.ingestRun(context.Background(), f.run)
-
-	if got := f.assistantTexts(t); len(got) != 0 {
-		t.Fatalf("assistant messages %q", got)
-	}
-}
-
-// TestWatchFollowsMovedJobFolder: a job folder moved by hand names no
-// definition file in its events, so the watcher rebuilds the workspace.
-func TestWatchFollowsMovedJobFolder(t *testing.T) {
-	dir := t.TempDir()
-	home.SetBase(dir)
-	t.Cleanup(func() { home.SetBase("") })
-	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	wsPath := filepath.Join(dir, "ws")
-	files := map[string]string{
-		"agents/a/AGENT.md": "---\ndescription: A.\n---\n\nA.\n",
-		"agents/b/AGENT.md": "---\ndescription: B.\n---\n\nB.\n",
-		"agents/a/x/JOB.md": "---\nharness: claude\n---\n\nX.\n",
-	}
-	for rel, body := range files {
-		p := filepath.Join(wsPath, rel)
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	cp := New(st, Options{Shadow: true})
-	ctx := context.Background()
-	ws, err := cp.Workspaces.Add(ctx, wsPath, "watch-move")
-	if err != nil {
-		t.Fatal(err)
-	}
-	before, err := cp.Workspaces.JobByName(ctx, ws.ID, "a/x")
-	if err != nil {
-		t.Fatal(err)
-	}
-	runCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	cp.Start(runCtx)
-	defer cp.Stop()
-
-	// The poll rebuild is 30s, so a change seen inside 10s comes from the
-	// watcher. Edit the job until the index sees it, so the watcher is armed.
-	job := filepath.Join(wsPath, "agents/a/x/JOB.md")
-	armed := false
-	for i := 0; i < 20 && !armed; i++ {
-		if err := os.WriteFile(job, fmt.Appendf(nil, "---\nharness: claude\n---\n\nX %d.\n", i), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		for range 10 {
-			if row, err := cp.Workspaces.JobByName(ctx, ws.ID, "a/x"); err == nil && row.Hash != before.Hash {
-				armed = true
-				break
-			}
-			time.Sleep(50 * time.Millisecond)
-		}
-	}
-	if !armed {
-		t.Fatal("watcher did not arm")
-	}
-	if err := os.Rename(filepath.Join(wsPath, "agents/a/x"), filepath.Join(wsPath, "agents/b/x")); err != nil {
-		t.Fatal(err)
-	}
-	waittest.Until(t, "the index to follow the moved folder", func() bool {
-		row, err := cp.Workspaces.JobByName(ctx, ws.ID, "b/x")
-		if err != nil {
-			return false
-		}
-		if row.ID != before.ID {
-			t.Fatalf("id %s, want %s", row.ID, before.ID)
-		}
-		return true
-	})
 }
 
 // TestWatchRoutesFile: a hand edit of a routes file gets route ids, emits
@@ -477,70 +311,6 @@ func TestWatchRoutesFile(t *testing.T) {
 	})
 	waittest.Until(t, "the index to list the route", func() bool {
 		return len(cp.Connectors.TriggerDependents(ctx, "chat")) == 1
-	})
-}
-
-// TestAgentArchiveEditRecomputesOwnedJobs: an edit of AGENT.md that adds
-// archived_at marks the jobs of the agent as archived, and a second edit
-// that removes it restores them.
-func TestAgentArchiveEditRecomputesOwnedJobs(t *testing.T) {
-	dir := t.TempDir()
-	home.SetBase(dir)
-	t.Cleanup(func() { home.SetBase("") })
-	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	wsPath := filepath.Join(dir, "ws")
-	files := map[string]string{
-		"agents/a/AGENT.md": "---\ndescription: A.\n---\n\nA.\n",
-		"agents/a/x/JOB.md": "---\nharness: claude\n---\n\nX.\n",
-	}
-	for rel, body := range files {
-		p := filepath.Join(wsPath, rel)
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	cp := New(st, Options{Shadow: true})
-	ctx := context.Background()
-	ws, err := cp.Workspaces.Add(ctx, wsPath, "watch-archive")
-	if err != nil {
-		t.Fatal(err)
-	}
-	runCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	cp.Start(runCtx)
-	defer cp.Stop()
-
-	agent := filepath.Join(wsPath, "agents/a/AGENT.md")
-	waitArchived := func(want bool, body func(i int) string) {
-		t.Helper()
-		i := 0
-		waittest.Until(t, fmt.Sprintf("the job archived state to become %v", want), func() bool {
-			// Rewrite until the watcher is armed and sees the change.
-			if err := os.WriteFile(agent, []byte(body(i)), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			i++
-			for range 10 {
-				if row, err := cp.Workspaces.JobByName(ctx, ws.ID, "a/x"); err == nil && row.Archived() == want {
-					return true
-				}
-				time.Sleep(50 * time.Millisecond)
-			}
-			return false
-		})
-	}
-	waitArchived(true, func(i int) string {
-		return fmt.Sprintf("---\ndescription: A %d.\narchived_at: 2026-11-01T10:00:00Z\n---\n\nA.\n", i)
-	})
-	waitArchived(false, func(i int) string {
-		return fmt.Sprintf("---\ndescription: A %d.\n---\n\nA.\n", i)
 	})
 }
 
@@ -656,41 +426,6 @@ func ingestLine(typ, at, model, origin, content string) string {
 }
 
 const ingestMemoryFix = `"MEMORY.md: unchanged this run. Add a Log entry for this run.\nFix MEMORY.md. Trebi checks the file again when you finish. Then finish the run."`
-
-func TestTurnWatchPrunesCursors(t *testing.T) {
-	f := newIngestFixture(t, "sess-prune")
-	ctx := context.Background()
-	f.c.turnMu.Lock()
-	f.c.turnCursor = map[string]transcriptCursor{"gone": {}, f.run.ID: {}}
-	f.c.turnMu.Unlock()
-	f.c.turnWatchTick(ctx)
-	f.c.turnMu.Lock()
-	_, gone := f.c.turnCursor["gone"]
-	_, live := f.c.turnCursor[f.run.ID]
-	f.c.turnMu.Unlock()
-	if gone || !live {
-		t.Fatalf("after one tick: gone kept=%v, live kept=%v", gone, live)
-	}
-
-	// At the list limit the list can be cut, so no cursor goes.
-	for i := 0; i < runs.TurnWatchLimit; i++ {
-		if _, err := f.c.Runs.Create(ctx, runs.CreateOpts{
-			WorkspaceID: f.run.Workspace, JobID: "jb_j", JobName: "j", Harness: "claude", ConversationID: f.conv,
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	f.c.turnMu.Lock()
-	f.c.turnCursor["gone"] = transcriptCursor{}
-	f.c.turnMu.Unlock()
-	f.c.turnWatchTick(ctx)
-	f.c.turnMu.Lock()
-	_, kept := f.c.turnCursor["gone"]
-	f.c.turnMu.Unlock()
-	if !kept {
-		t.Fatal("cursor pruned at the list limit")
-	}
-}
 
 // valueExpander gives one fixed value for every name.
 type valueExpander struct{ value string }

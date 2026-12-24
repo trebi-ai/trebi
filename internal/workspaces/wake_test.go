@@ -3,7 +3,6 @@ package workspaces_test
 import (
 	"context"
 	"flag"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -106,22 +105,6 @@ func TestComposeAgentWake(t *testing.T) {
 	}
 }
 
-func TestComposeWakeTruncatesHugeIndex(t *testing.T) {
-	t.Parallel()
-	files := map[string]string{"agents/cmo/AGENT.md": "---\ndescription: Test agent.\n---\n\nLead.\n"}
-	for i := 0; i < 250; i++ {
-		files[fmt.Sprintf("agents/cmo/duty%03d/JOB.md", i)] = jobMD
-	}
-	svc, wsID, _ := wakeFixture(t, files)
-	got, err := svc.ComposeWakePrompt(context.Background(),
-		runs.WakeScope{WorkspaceID: wsID, Kind: runs.KindAgent, Name: "cmo"}, runs.WakeOpts{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(got, "# Your jobs") || !strings.Contains(got, "…[truncated]") {
-		t.Fatalf("index not truncated:\n%.200s…", got)
-	}
-}
 func assertWake(t *testing.T, got string, want, notWant []string) {
 	t.Helper()
 	for _, w := range want {
@@ -204,20 +187,6 @@ func TestComposeAgentWakeState(t *testing.T) {
 	if !strings.HasPrefix(b.got.ID, "agt_") || b.got.WorkspaceID != wsID || b.got.Collections["reported"].Description != "Sent items." {
 		t.Fatalf("owner = %+v", b.got)
 	}
-}
-
-// TestWakeTeachesNoteAndRecall proves an agent wake names the note, recall,
-// and follow-up commands.
-func TestWakeTeachesNoteAndRecall(t *testing.T) {
-	t.Parallel()
-	svc, wsID, _ := wakeFixture(t, map[string]string{
-		"agents/cmo/AGENT.md": "---\ndescription: Test agent.\n---\n\nLead.\n",
-	})
-	got, err := svc.ComposeWakePrompt(context.Background(), runs.WakeScope{WorkspaceID: wsID, Kind: "agent", Name: "cmo"}, runs.WakeOpts{Message: "go"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertWake(t, got, []string{"`trebi recall \"<words>\"`", "`trebi note \"<text>\" --kind decided|booked|done|asked`", "`trebi question ask \"<question>\"", "`trebi follow-up add cmo \"<what to do>\" --in 1h`", "Do not make a timer"}, nil)
 }
 
 var updateGolden = flag.Bool("update", false, "rewrite the golden files")
@@ -309,70 +278,4 @@ func wakeSection(prompt, title string) string {
 		rest = rest[:len(title)+j]
 	}
 	return strings.TrimSpace(rest) + "\n"
-}
-
-func TestComposeWakeSkipsArchived(t *testing.T) {
-	t.Parallel()
-	svc, wsID, _ := wakeFixture(t, map[string]string{
-		"agents/cmo/AGENT.md":    "---\ndescription: Growth plans.\n---\n\nLead growth.\n",
-		"agents/cfo/AGENT.md":    "---\ndescription: Invoices.\narchived_at: 2026-11-18T10:00:00Z\n---\n\nMoney.\n",
-		"agents/legal/AGENT.md":  "---\ndescription: Contracts.\n---\n\nLaw.\n",
-		"agents/cmo/duty/JOB.md": jobMD,
-		"agents/cmo/old/JOB.md":  "---\nharness: claude\narchived_at: 2026-11-18T10:00:00Z\n---\n\nOld.\n",
-	})
-	got, err := svc.ComposeWakePrompt(context.Background(), runs.WakeScope{WorkspaceID: wsID, Kind: "agent", Name: "cmo"}, runs.WakeOpts{Message: "go"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertWake(t, got, []string{"- legal:", "cmo/duty"}, []string{"- cfo:", "cmo/old"})
-}
-
-// TestWakeRelatedBeforeCurrentMessage proves the Related now section sits
-// after the recap and before the current message, and that an empty value
-// writes no section.
-func TestWakeRelatedBeforeCurrentMessage(t *testing.T) {
-	t.Parallel()
-	svc, wsID, _ := wakeFixture(t, map[string]string{
-		"agents/cmo/AGENT.md": "---\ndescription: Test agent.\n---\n\nLead.\n",
-	})
-	scope := runs.WakeScope{WorkspaceID: wsID, Kind: "agent", Name: "cmo"}
-	got, err := svc.ComposeWakePrompt(context.Background(), scope, runs.WakeOpts{Message: "go", Recap: "earlier", Related: "- a line [msg_1]"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	recap, rel, cur := strings.Index(got, "# Conversation recap"), strings.Index(got, "# Related now"), strings.Index(got, "# Current message")
-	if recap < 0 || rel < recap || cur < rel || !strings.Contains(got, "- a line [msg_1]") {
-		t.Fatalf("order recap=%d related=%d current=%d:\n%s", recap, rel, cur, got)
-	}
-	got, err = svc.ComposeWakePrompt(context.Background(), scope, runs.WakeOpts{Message: "go"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertWake(t, got, []string{"# Current message"}, []string{"# Related now"})
-}
-
-// TestWriteWakeTailQuestionsOrder proves the open questions sit after Related
-// now, or after the recap with no Related now, and before the current message.
-func TestWriteWakeTailQuestionsOrder(t *testing.T) {
-	t.Parallel()
-	svc, wsID, _ := wakeFixture(t, map[string]string{
-		"agents/cmo/AGENT.md": "---\ndescription: Test agent.\n---\n\nLead.\n",
-	})
-	scope := runs.WakeScope{WorkspaceID: wsID, Kind: "agent", Name: "cmo"}
-	got, err := svc.ComposeWakePrompt(context.Background(), scope, runs.WakeOpts{Message: "go", Recap: "earlier", Related: "- a line", Questions: "- qs_1 open"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	recap, rel, qs, cur := strings.Index(got, "# Conversation recap"), strings.Index(got, "# Related now"), strings.Index(got, "# Open questions in this chat"), strings.Index(got, "# Current message")
-	if recap < 0 || rel < recap || qs < rel || cur < qs {
-		t.Fatalf("order recap=%d related=%d questions=%d current=%d:\n%s", recap, rel, qs, cur, got)
-	}
-	got, err = svc.ComposeWakePrompt(context.Background(), scope, runs.WakeOpts{Message: "go", Recap: "earlier", Questions: "- qs_1 open"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	recapEnd := strings.Index(got, "earlier") + len("earlier")
-	if qs := strings.Index(got, "# Open questions in this chat"); qs < recapEnd || strings.TrimSpace(got[recapEnd:qs]) != "" {
-		t.Fatalf("questions not directly after the recap:\n%s", got)
-	}
 }

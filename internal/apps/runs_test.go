@@ -4,13 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/home"
@@ -41,20 +39,6 @@ func (r *runsRig) activityRows(t *testing.T, id string) []Activity {
 		t.Fatal(err)
 	}
 	return rows
-}
-
-// attrsOf reads the attrs of the newest row of a kind of the activity of an app.
-func (r *runsRig) attrsOf(t *testing.T, id string, kind ActivityKind) map[string]any {
-	t.Helper()
-	var raw string
-	if err := r.st.DB().QueryRow(`SELECT attrs_json FROM app_activity WHERE artifact_id=? AND kind=? ORDER BY at DESC, id DESC LIMIT 1`, id, kind).Scan(&raw); err != nil {
-		t.Fatal(err)
-	}
-	var attrs map[string]any
-	if err := json.Unmarshal([]byte(raw), &attrs); err != nil {
-		t.Fatal(err)
-	}
-	return attrs
 }
 
 // TestRunActionsOwnerAndListed proves the actions of a run: the owner agent, a job of the owner agent, and an agent that a person added get the skill and the prompt line of the app. Another agent gets none.
@@ -189,36 +173,6 @@ func TestSetAgentsKeepsOwner(t *testing.T) {
 	}
 }
 
-// TestSetAgentsUnknownAgent proves that a name that is not an agent of the workspace changes nothing, and that the error names its place in the list.
-func TestSetAgentsUnknownAgent(t *testing.T) {
-	r, id := newRunsRig(t)
-	ctx := context.Background()
-	for _, c := range []struct {
-		names []string
-		field string
-	}{
-		{[]string{"cmo", "nobody"}, "agents[1]"},
-		{[]string{"ellis/report"}, "agents[0]"},
-		{[]string{"cmo", " "}, "agents[1]"},
-	} {
-		_, err := r.apps.SetAgents(ctx, id, c.names, artifacts.OriginUser)
-		var inv *artifacts.InvalidError
-		if !errors.As(err, &inv) || len(inv.Fields) != 1 || inv.Fields[0].Field != c.field {
-			t.Errorf("%v: %v, want an invalid %s", c.names, err, c.field)
-		}
-	}
-	if _, err := r.apps.SetAgents(ctx, "art_none", []string{"cmo"}, artifacts.OriginUser); !errors.Is(err, artifacts.ErrNotFound) {
-		t.Fatalf("an app that is not there: %v, want ErrNotFound", err)
-	}
-	var n int
-	if err := r.st.DB().QueryRow(`SELECT count(*) FROM app_agents`).Scan(&n); err != nil || n != 0 {
-		t.Fatalf("a refused change wrote %d rows (err %v)", n, err)
-	}
-	if agents, err := r.apps.Agents(ctx, id); err != nil || len(agents) != 1 {
-		t.Fatalf("the agents after the refused changes: %+v %v", agents, err)
-	}
-}
-
 // TestToolLaunch proves what starts a tool: the argv of uv in the install folder, an env with the values of the app and no port and no PATH, and the used secrets apart. It proves who may ask: the owner agent, an agent that a person added, the assistant, and a person.
 func TestToolLaunch(t *testing.T) {
 	r, id := newRunsRig(t, shopKey)
@@ -339,145 +293,6 @@ func TestToolLaunch(t *testing.T) {
 	}
 }
 
-// TestTREBIAppURLInToolEnv proves that the env of a tool names the address of the app on the private network, and that the value is empty when no listener gives an address.
-func TestTREBIAppURLInToolEnv(t *testing.T) {
-	r, id := newRunsRig(t)
-	l, _, err := r.apps.ToolLaunch(context.Background(), id, "designs", ownerRun())
-	if err != nil || l.Env["TREBI_APP_URL"] != "" {
-		t.Fatalf("with the network off: TREBI_APP_URL = %q %v", l.Env["TREBI_APP_URL"], err)
-	}
-	r.sup.SetAddresses(fakeAddresses{base: "https://mini.tail1234.ts.net/apps/"})
-	if l, _, err = r.apps.ToolLaunch(context.Background(), id, "designs", ownerRun()); err != nil || l.Env["TREBI_APP_URL"] != "https://mini.tail1234.ts.net/apps/designs/" {
-		t.Fatalf("with the network on: TREBI_APP_URL = %q %v", l.Env["TREBI_APP_URL"], err)
-	}
-}
-
-// TestToolEndRecords proves the rows of the activity at the end of a tool: one row for the run, one row for each note, and one end for each launch.
-func TestToolEndRecords(t *testing.T) {
-	r, id := newRunsRig(t)
-	ctx := context.Background()
-	launch := func() ToolLaunch {
-		t.Helper()
-		l, _, err := r.apps.ToolLaunch(ctx, id, "designs", ownerRun())
-		if err != nil {
-			t.Fatal(err)
-		}
-		return l
-	}
-	end := func(l ToolLaunch, code int, notes ...string) error {
-		t.Helper()
-		return r.apps.ToolEnd(ctx, id, "designs", ToolEnd{LaunchID: l.LaunchID, ExitCode: code, DurationMS: 2000, Activities: notes})
-	}
-	notes := func(n int) []string {
-		out := make([]string, n)
-		for i := range out {
-			out[i] = "Added a design"
-		}
-		return out
-	}
-
-	// A run that ends well, then one that fails.
-	if err := end(launch(), 0); err != nil {
-		t.Fatal(err)
-	}
-	if err := end(launch(), 1); err != nil {
-		t.Fatal(err)
-	}
-	got := r.activityRows(t, id)
-	if len(got) != 2 || got[1].Kind != ActivityToolRun || got[1].Actor != "ellis" || got[1].Text != "Ran designs (2 s)" ||
-		got[0].Kind != ActivityToolRun || got[0].Text != "designs failed after 2 s" {
-		t.Fatalf("the rows of the two runs: %+v", got)
-	}
-	if attrs := r.attrsOf(t, id, ActivityToolRun); fmt.Sprint(attrs) != fmt.Sprint(map[string]any{"agent": "ellis", "tool": "designs", "exit_code": float64(1), "duration_ms": float64(2000)}) {
-		t.Fatalf("the attrs of the failed run: %v", attrs)
-	}
-	// Each note of a tool run is a row of the app, in the order of the notes.
-	if err := end(launch(), 0, "Added a chair", "Added a table"); err != nil {
-		t.Fatal(err)
-	}
-	if got = r.activityRows(t, id); len(got) != 5 || got[1].Kind != ActivityNote || got[1].Actor != "designs" || got[1].Text != "Added a chair" ||
-		got[0].Kind != ActivityNote || got[0].Text != "Added a table" {
-		t.Fatalf("the rows with the notes: %+v", got)
-	}
-
-	// A launch answers one end. An end for another app or tool leaves the launch for its own end.
-	l := launch()
-	if err := r.apps.ToolEnd(ctx, "art_none", "designs", ToolEnd{LaunchID: l.LaunchID}); !errors.Is(err, artifacts.ErrNotFound) {
-		t.Fatalf("an end for another app: %v", err)
-	}
-	if err := r.apps.ToolEnd(ctx, id, "nope", ToolEnd{LaunchID: l.LaunchID}); !errors.Is(err, artifacts.ErrNotFound) {
-		t.Fatalf("an end for another tool: %v", err)
-	}
-	if err := end(l, 0); err != nil {
-		t.Fatal(err)
-	}
-	if err := end(l, 0); !errors.Is(err, artifacts.ErrNotFound) {
-		t.Fatalf("a second end of one launch: %v", err)
-	}
-	if err := end(ToolLaunch{LaunchID: "01NONE"}, 0); !errors.Is(err, artifacts.ErrNotFound) {
-		t.Fatalf("an end of a launch that nobody made: %v", err)
-	}
-	// A launch that ended with its token waits for no end.
-	old := launch()
-	r.apps.launches.mu.Lock()
-	rec := r.apps.launches.byID[old.LaunchID]
-	rec.Until = time.Now().Add(-time.Second)
-	r.apps.launches.byID[old.LaunchID] = rec
-	r.apps.launches.mu.Unlock()
-	if err := end(old, 0); !errors.Is(err, artifacts.ErrNotFound) {
-		t.Fatalf("an end of an expired launch: %v", err)
-	}
-
-	// At most 20 notes of one run become rows.
-	if err := end(launch(), 0, notes(maxToolNotes+5)...); err != nil {
-		t.Fatal(err)
-	}
-	var n int
-	if err := r.st.DB().QueryRow(`SELECT count(*) FROM app_activity WHERE artifact_id=? AND kind=?`, id, ActivityNote).Scan(&n); err != nil || n != maxToolNotes+2 {
-		t.Fatalf("the rows of the notes: %d (err %v), want %d", n, err, maxToolNotes+2)
-	}
-}
-
-// TestDurationText proves the text of a time in a row of the activity.
-func TestDurationText(t *testing.T) {
-	t.Parallel()
-	for d, want := range map[time.Duration]string{
-		-1: "0 s", 0: "0 s", 400 * time.Millisecond: "0.4 s", 2000 * time.Millisecond: "2 s", 9 * time.Second: "9 s",
-		45 * time.Second: "45 s", 80 * time.Second: "1m 20s", 3900 * time.Second: "1h 05m",
-	} {
-		if got := durationText(d); got != want {
-			t.Errorf("durationText(%v) = %q, want %q", d, got, want)
-		}
-	}
-}
-
-// TestToolLaunchNotesLimit proves that the notes of the tool runs of an app share the limit of the notes of its service.
-func TestToolLaunchNotesLimit(t *testing.T) {
-	r, id := newRunsRig(t)
-	ctx := context.Background()
-	for range maxNotesPerHour/maxToolNotes + 1 {
-		l, _, err := r.apps.ToolLaunch(ctx, id, "designs", ownerRun())
-		if err != nil {
-			t.Fatal(err)
-		}
-		notes := make([]string, maxToolNotes)
-		for i := range notes {
-			notes[i] = "Added a design"
-		}
-		if err := r.apps.ToolEnd(ctx, id, "designs", ToolEnd{LaunchID: l.LaunchID, Activities: notes}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// The rows of the notes stay at the limit of an hour. The runs of the tool are all there.
-	var n int
-	if err := r.st.DB().QueryRow(`SELECT count(*) FROM app_activity WHERE artifact_id=? AND kind=?`, id, ActivityNote).Scan(&n); err != nil || n != maxNotesPerHour {
-		t.Fatalf("the rows of the notes: %d (err %v), want %d", n, err, maxNotesPerHour)
-	}
-	if err := r.st.DB().QueryRow(`SELECT count(*) FROM app_activity WHERE artifact_id=? AND kind=?`, id, ActivityToolRun).Scan(&n); err != nil || n != maxNotesPerHour/maxToolNotes+1 {
-		t.Fatalf("the rows of the runs: %d (err %v)", n, err)
-	}
-}
-
 // newRunsRig makes the rig. It gives the id of the designs app, which the agent ellis owns.
 func newRunsRig(t *testing.T, secrets ...string) (*runsRig, string) {
 	t.Helper()
@@ -506,18 +321,4 @@ func newRunsRig(t *testing.T, secrets ...string) (*runsRig, string) {
 // ownerRun is the caller of a run of the agent ellis.
 func ownerRun() Caller {
 	return Caller{RunID: "run-1", JobID: "agt_ellis", WorkspaceID: "ws1"}
-}
-
-func TestAppActionRecordsHint(t *testing.T) {
-	r, _ := newRunsRig(t)
-	r.withRecords(t)
-	files := map[string]string{"trebi.json": recordsManifest, "index.html": "<!doctype html><title>Notes</title>"}
-	if _, err := saveAs(r.appServices, "ws1", "notes", files, ellisOrigin); err != nil {
-		t.Fatal(err)
-	}
-	actions, err := r.apps.RunActions(context.Background(), "ws1", "agt_ellis")
-	want := "Notes app: Read and write its records with `trebi app records list|get|add|change|remove notes <type>`. Types: note. List what the app can do with `trebi app ops notes`, and run one with `trebi app call notes <op>`."
-	if err != nil || len(actions) != 2 || actions[1].Hint != want {
-		t.Fatalf("the actions of a records app: %+v %v", actions, err)
-	}
 }

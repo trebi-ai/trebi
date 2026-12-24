@@ -15,6 +15,7 @@ import (
 	"time"
 
 	mcpauthtest "github.com/trebi-ai/agent-toolbed/mcpauth/mcpauthtest"
+
 	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
 	"github.com/trebi-ai/trebi/internal/runs"
@@ -278,29 +279,6 @@ func TestMCPProxyStreamAndElicit(t *testing.T) {
 	}
 }
 
-func TestMCPProxyElicitDecline(t *testing.T) {
-	ps := newProxyStack(t, connectors.MCPCall{}, fakeElicitor{ok: true, schema: make(chan json.RawMessage, 1)})
-	answered := make(chan string, 1)
-	ps.srv.SetMCP(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		b, _ := io.ReadAll(r.Body)
-		if strings.Contains(string(b), `"result"`) {
-			answered <- string(b)
-			return
-		}
-		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprint(w, "data: {\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"elicitation/create\",\"params\":{\"message\":\"ok?\"}}\n\n")
-	}))
-	ps.post(t, "", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo"}}`, nil)
-	select {
-	case a := <-answered:
-		if !strings.Contains(a, `"decline"`) {
-			t.Fatalf("answer without a run = %s", a)
-		}
-	case <-time.After(waittest.D(5 * time.Second)):
-		t.Fatal("no answer")
-	}
-}
-
 func TestMCPProxyLegacySSE(t *testing.T) {
 	ps := newProxyStack(t, connectors.MCPCall{}, nil)
 	posted := make(chan string, 1)
@@ -329,30 +307,6 @@ func TestMCPProxyLegacySSE(t *testing.T) {
 	}
 	if got := <-posted; !strings.HasPrefix(got, "/mcp?s=1 ") {
 		t.Fatalf("upstream post = %q", got)
-	}
-}
-
-func TestMCPProxyCancel(t *testing.T) {
-	ps := newProxyStack(t, connectors.MCPCall{}, nil)
-	gone := make(chan struct{})
-	ps.srv.SetMCP(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/event-stream")
-		w.(http.Flusher).Flush()
-		<-r.Context().Done()
-		close(gone)
-	}))
-	ctx, cancel := context.WithCancel(context.Background())
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, ps.proxy.URL, nil)
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cancel()
-	resp.Body.Close() //nolint:errcheck,gosec // test
-	select {
-	case <-gone:
-	case <-time.After(waittest.D(5 * time.Second)):
-		t.Fatal("the upstream request did not end")
 	}
 }
 

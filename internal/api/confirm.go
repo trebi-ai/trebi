@@ -52,6 +52,8 @@ func newConfirmGate() *confirmGate {
 		// The job handler asks, because its text lists the routes it removes.
 		"DELETE /v1/jobs/{name}": {2, nil, false},
 		"DELETE /v1/jobs/":       {-1, nil, false},
+		// The step handler asks, because its text names the step.
+		"DELETE /v1/jobs/{name}/steps/{id}": {-1, nil, false},
 		// The room handler asks, because its text names the chat, and only a share asks.
 		"PATCH /v1/workspaces/{id}/rooms/{connection}/{room}": {-1, nil, false},
 		// The artifact handler asks, because its text names an app and its data.
@@ -107,6 +109,9 @@ func newConfirmGate() *confirmGate {
 		}, false},
 		"POST /v1/system/restart": {-1, func(string, *http.Request) string {
 			return "restarts Trebi; live runs and assistant sessions stop and scheduled jobs wait until it is back"
+		}, false},
+		"DELETE /v1/speech": {-1, func(string, *http.Request) string {
+			return "deletes the speech model; voice messages need a new download of about 190 MB"
 		}, false},
 		"DELETE /v1/cloud/link": {-1, func(string, *http.Request) string {
 			return "unlinks this daemon from the cloud; remote clients lose access"

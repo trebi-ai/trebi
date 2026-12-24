@@ -425,7 +425,7 @@ func (s *Service) shownBefore(ctx context.Context, runID string) (map[string]boo
 	if runID == "" {
 		return shown, "", nil
 	}
-	rows, err := s.st.DB().QueryContext(ctx, `SELECT COALESCE(detail_json, '') FROM run_events WHERE run_id = ? AND kind = ? ORDER BY at, id`, runID, EventRelated)
+	rows, err := s.st.DB().QueryContext(ctx, `SELECT COALESCE(detail_json, '') FROM run_events WHERE run_id = ? AND kind = ? ORDER BY id`, runID, EventRelated)
 	if err != nil {
 		return nil, "", fmt.Errorf("related events of %s: %w", runID, err)
 	}

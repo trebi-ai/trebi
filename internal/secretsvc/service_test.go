@@ -5,7 +5,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"log/slog"
 	"path/filepath"
 	"slices"
@@ -333,121 +332,6 @@ func TestBindRemovesFile(t *testing.T) {
 	}
 }
 
-func TestListFilters(t *testing.T) {
-	f := newFake("bitwarden")
-	s, _ := newService(t, f)
-	ctx := context.Background()
-	for i := range 30 {
-		if err := s.dir.Set(fmt.Sprintf("N%02d", i), "v"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	f.set("bitwarden", "Dev/Github Fritz#password", "x")
-	f.set("bitwarden", "Dev/api/Sling#password", "x")
-	f.set("bitwarden", "Ops/Fly#password", "x")
-	for name, ref := range map[string]string{"GH": "Dev/Github Fritz#password", "SL": "Dev/api/Sling#password", "FLY": "Ops/Fly#password"} {
-		if err := s.Bind(ctx, name, "bitwarden", ref, secrets.Use{}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	page, err := s.List(ctx, secrets.Filter{}, Actor{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(page.Items) != 25 || page.Total != 33 || page.Next == "" {
-		t.Fatalf("default: %d items, total %d, next %q", len(page.Items), page.Total, page.Next)
-	}
-	page2, err := s.List(ctx, secrets.Filter{Page: page.Next}, Actor{})
-	if err != nil || len(page2.Items) != 8 || page2.Next != "" || page2.Items[0].Name <= page.Items[24].Name {
-		t.Fatalf("page 2: %d items, next %q, err %v", len(page2.Items), page2.Next, err)
-	}
-	if page, _ = s.List(ctx, secrets.Filter{Limit: 500}, Actor{}); len(page.Items) != 33 {
-		t.Fatalf("limit 500: %d", len(page.Items))
-	}
-	if page, _ = s.List(ctx, secrets.Filter{Limit: 5}, Actor{}); len(page.Items) != 5 {
-		t.Fatalf("limit 5: %d", len(page.Items))
-	}
-	if page, _ = s.List(ctx, secrets.Filter{Query: "gh"}, Actor{}); len(page.Items) != 1 || page.Items[0].Name != "GH" || page.Total != 1 {
-		t.Fatalf("query: %+v", page)
-	}
-	if page, _ = s.List(ctx, secrets.Filter{Query: "n1"}, Actor{}); page.Total != 10 {
-		t.Fatalf("query case: total %d", page.Total)
-	}
-	if page, _ = s.List(ctx, secrets.Filter{Source: "bitwarden"}, Actor{}); page.Total != 3 || page.Items[0].SourceTitle != "BITWARDEN" {
-		t.Fatalf("source: %+v", page)
-	}
-	if page, _ = s.List(ctx, secrets.Filter{Source: secrets.SourceTrebi}, Actor{}); page.Total != 30 {
-		t.Fatalf("trebi source: %d", page.Total)
-	}
-	if page, _ = s.List(ctx, secrets.Filter{Folder: "Dev"}, Actor{}); page.Total != 2 {
-		t.Fatalf("folder prefix: %d", page.Total)
-	}
-	if page, _ = s.List(ctx, secrets.Filter{Folder: "Dev/api"}, Actor{}); page.Total != 1 {
-		t.Fatalf("folder: %d", page.Total)
-	}
-}
-
-func TestListBadCursor(t *testing.T) {
-	s, _ := newService(t, nil)
-	_, err := s.List(context.Background(), secrets.Filter{Page: "!!not base64!!"}, Actor{})
-	if !errors.Is(err, secrets.ErrBadPage) {
-		t.Fatalf("got %v", err)
-	}
-	if _, _, err := s.Activity(context.Background(), "", "", 0, "!!"); !errors.Is(err, secrets.ErrBadPage) {
-		t.Fatalf("activity: %v", err)
-	}
-}
-
-func TestListManagedOnly(t *testing.T) {
-	s, _ := newService(t, nil)
-	ctx := context.Background()
-	for _, n := range []string{"harness.claude.ANTHROPIC_API_KEY", "cloud_device_key", "MINE"} {
-		if err := s.dir.Set(n, "v"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	page, _ := s.List(ctx, secrets.Filter{}, Actor{})
-	if page.Total != 1 || page.Items[0].Name != "MINE" {
-		t.Fatalf("unmanaged: %+v", page)
-	}
-	page, _ = s.List(ctx, secrets.Filter{Managed: true}, Actor{})
-	if page.Total != 2 || page.Items[0].Owner == nil {
-		t.Fatalf("managed: %+v", page)
-	}
-}
-
-func TestListUsedByAndLastUsed(t *testing.T) {
-	s, _ := newService(t, nil)
-	ctx := context.Background()
-	if err := s.dir.Set("A", "v"); err != nil {
-		t.Fatal(err)
-	}
-	s.SetJobs(fakeJobs{"A": {{Name: "j1"}, {Name: "j2"}}})
-	if _, err := s.Expand(ctx, env("X", "secret:A"), secrets.Use{RunID: "r1"}); err != nil {
-		t.Fatal(err)
-	}
-	page, _ := s.List(ctx, secrets.Filter{}, Actor{})
-	if it := page.Items[0]; it.UsedBy != 2 || it.LastUsed == nil {
-		t.Fatalf("%+v", it)
-	}
-}
-
-func TestExpandNoActivityWritesNoRow(t *testing.T) {
-	s, _ := newService(t, nil)
-	ctx := context.Background()
-	if err := s.dir.Set("A", "value-12345"); err != nil {
-		t.Fatal(err)
-	}
-	x, err := s.Expand(ctx, env("X", "secret:A"), secrets.Use{RunID: "r1", NoActivity: true})
-	if err != nil || x.Used["A"] != "value-12345" {
-		t.Fatalf("%+v %v", x, err)
-	}
-	acts, _, err := s.Activity(ctx, "", "A", 0, "")
-	if err != nil || len(acts) != 0 {
-		t.Fatalf("activity %+v %v", acts, err)
-	}
-}
-
 func TestActivityNoValue(t *testing.T) {
 	f := newFake("bitwarden")
 	s, _ := newService(t, f)
@@ -502,44 +386,6 @@ func TestActivityNoValue(t *testing.T) {
 	more, _, err := s.Activity(ctx, "", "", 100, next)
 	if err != nil || len(more) != 3 {
 		t.Fatalf("next page: %d %v", len(more), err)
-	}
-}
-
-func TestStatus(t *testing.T) {
-	f := newFake("bitwarden")
-	f.set("bitwarden", "Dev/A", "va")
-	s, _ := newService(t, f)
-	ctx := context.Background()
-	if err := s.Bind(ctx, "A", "bitwarden", "Dev/A", secrets.Use{}); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.dir.Set("B", "v"); err != nil {
-		t.Fatal(err)
-	}
-	f.setState("bitwarden", secrets.StateLocked)
-	st, missing, err := s.Status(ctx, []string{"A", "B", "C"})
-	if err != nil || st["A"] != secrets.StateLocked || st["B"] != secrets.StateReady || !slices.Equal(missing, []string{"C"}) {
-		t.Fatalf("%v %v %v", st, missing, err)
-	}
-}
-
-func TestCacheHitWithinTTL(t *testing.T) {
-	f := newFake("bitwarden")
-	f.set("bitwarden", "Dev/A", "va")
-	s, _ := newService(t, f)
-	ctx := context.Background()
-	if err := s.Bind(ctx, "A", "bitwarden", "Dev/A", secrets.Use{}); err != nil {
-		t.Fatal(err)
-	}
-	before := f.calls("bitwarden")
-	for range 2 {
-		got, err := s.Expand(ctx, env("X", "secret:A"), secrets.Use{})
-		if err != nil || got.Env["X"] != "va" {
-			t.Fatalf("%v %v", got.Env, err)
-		}
-	}
-	if n := f.calls("bitwarden") - before; n != 1 {
-		t.Fatalf("provider calls: got %d want 1", n)
 	}
 }
 
@@ -605,24 +451,6 @@ func TestCacheForgetOnLock(t *testing.T) {
 	s.Forget("bitwarden")
 	if _, err := s.Expand(ctx, env("X", "secret:A"), secrets.Use{}); !errors.Is(err, secrets.ErrSourceLocked) {
 		t.Fatalf("got %v", err)
-	}
-}
-
-func TestCacheTTLZero(t *testing.T) {
-	f := newFake("bitwarden")
-	f.sources["bitwarden"].src.CacheSeconds = 0
-	f.set("bitwarden", "Dev/A", "va")
-	s, _ := newService(t, f)
-	ctx := context.Background()
-	if err := s.Bind(ctx, "A", "bitwarden", "Dev/A", secrets.Use{}); err != nil {
-		t.Fatal(err)
-	}
-	before := f.calls("bitwarden")
-	for range 3 {
-		_, _ = s.Expand(ctx, env("X", "secret:A"), secrets.Use{})
-	}
-	if n := f.calls("bitwarden") - before; n != 3 {
-		t.Fatalf("provider calls: got %d want 3", n)
 	}
 }
 

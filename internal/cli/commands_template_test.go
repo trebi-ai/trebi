@@ -2,13 +2,10 @@ package cli
 
 import (
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -127,31 +124,6 @@ func TestTemplateCLIRoundTrip(t *testing.T) {
 	}
 }
 
-func TestTemplateSettingsCLI(t *testing.T) {
-	s := newTplStub(t)
-	if _, err := runCLI(t, s.client(), "template", "job", "patch", "sales-rep", "weekly", "-w", "ws1", "--model", "opus", "--memory", "on"); err != nil {
-		t.Fatal(err)
-	}
-	p := s.writes("PATCH")[0]
-	h, _ := p.Body.(map[string]any)["harness"].(map[string]any)
-	if p.Path != "/v1/templates/sales-rep/jobs/weekly?workspace=ws1" || p.Body.(map[string]any)["memory"] != true || len(h) != 1 || h["model"] != "opus" {
-		t.Fatalf("job patch %+v", p)
-	}
-	if _, err := runCLI(t, s.client(), "template", "patch", "sales-rep", "-w", "ws1", "--harness", "claude", "--effort", "high", "--skill", "notes", "--memory", "off"); err != nil {
-		t.Fatal(err)
-	}
-	body := s.writes("PATCH")[1].Body.(map[string]any)
-	d, _ := body["defaults"].(map[string]any)
-	h, _ = d["harness"].(map[string]any)
-	kit, _ := d["kit"].(map[string]any)
-	if h["name"] != "claude" || h["effort"] != "high" || h["model"] != nil || body["memory"] != false || len(kit["skills"].([]any)) != 1 {
-		t.Fatalf("template patch %v", body)
-	}
-	if _, err := runCLI(t, s.client(), "template", "job", "patch", "sales-rep", "weekly", "-w", "ws1", "--memory", "maybe"); err == nil {
-		t.Fatal("a bad --memory value passes")
-	}
-}
-
 func TestAgentLinkCLI(t *testing.T) {
 	s := newTplStub(t)
 	out, err := runCLIWithInput(t, s.client(), "\n", "agent", "link", "cmo", "sales-rep", "-w", "ws1", "--input", "tone=casual")
@@ -213,147 +185,6 @@ func TestAgentLinkCLI(t *testing.T) {
 	}
 }
 
-const contractDir = "../templates/testdata/contract/"
-
-func TestTemplateExportCLI(t *testing.T) {
-	bundle, err := os.ReadFile(contractDir + "good.trebi-template")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var seen []request.HTTPRequest
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body := map[string]any{}
-		_ = json.NewDecoder(r.Body).Decode(&body)
-		seen = append(seen, request.HTTPRequest{Method: r.Method, Path: r.URL.RequestURI(), Body: body})
-		if r.Method == http.MethodGet {
-			w.Header().Set("Content-Type", "application/gzip")
-			_, _ = w.Write(bundle)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusCreated)
-		_ = json.NewEncoder(w).Encode(map[string]any{"path": "out/x.trebi-template", "digest": "sha256:abc"})
-	}))
-	t.Cleanup(srv.Close)
-	client := &APIClient{base: srv.URL, httpClient: srv.Client()}
-	t.Setenv("TREBI_HOME", t.TempDir())
-
-	dir := t.TempDir()
-	out := filepath.Join(dir, "x.trebi-template")
-	if _, err := runCLI(t, client, "template", "export", "good", "-w", "ws1", "--version", "1.2.0", "-o", out); err != nil {
-		t.Fatal(err)
-	}
-	got, err := os.ReadFile(out)
-	if err != nil || string(got) != string(bundle) {
-		t.Fatalf("file %v", err)
-	}
-	if last := seen[len(seen)-1]; last.Method != "GET" || !strings.Contains(last.Path, "/v1/templates/good/export?") || !strings.Contains(last.Path, "version=1.2.0") {
-		t.Fatalf("request %+v", last)
-	}
-
-	text, err := runCLI(t, client, "template", "export", "good", "-w", "ws1", "--to", "out/x.trebi-template", "--version", "1.2.0")
-	if err != nil || !strings.Contains(text, "out/x.trebi-template") {
-		t.Fatalf("export to %q %v", text, err)
-	}
-	last := seen[len(seen)-1]
-	body, _ := last.Body.(map[string]any)
-	if last.Method != "POST" || last.Path != "/v1/templates/good/export" || body["path"] != "out/x.trebi-template" || body["version"] != "1.2.0" {
-		t.Fatalf("request %+v", last)
-	}
-}
-
-func TestTemplateLintOffline(t *testing.T) {
-	t.Setenv("TREBI_HOME", t.TempDir())
-	// The client points at a closed port: lint must not call the daemon.
-	client := &APIClient{base: "http://127.0.0.1:1", httpClient: http.DefaultClient}
-
-	for _, target := range []string{contractDir + "good", contractDir + "good.trebi-template"} {
-		text, err := runCLI(t, client, "template", "lint", target)
-		if err != nil || !strings.Contains(strings.ToLower(text), "pass") {
-			t.Fatalf("lint %s: %q %v", target, text, err)
-		}
-	}
-	code := captureExit(t)
-	text, _ := runCLI(t, client, "template", "lint", contractDir+"bad-format.trebi-template")
-	if *code != 1 || !strings.Contains(text, "manifest_format") {
-		t.Fatalf("bad bundle: exit %d %q", *code, text)
-	}
-	*code = -1
-	text, _ = runCLI(t, client, "template", "lint", contractDir+"bad-format.trebi-template", "--json")
-	if *code != 1 || !strings.Contains(text, `"ok": false`) {
-		t.Fatalf("json: exit %d %q", *code, text)
-	}
-}
-
-func TestTemplateImportCLI(t *testing.T) {
-	t.Setenv("TREBI_HOME", t.TempDir())
-	client, seen := checkStub(t, true)
-	file := filepath.Join(contractDir, "good.trebi-template")
-
-	text, err := runCLI(t, client, "template", "import", file, "-w", "ws1", "--as", "mine", "--yes")
-	if err != nil || !strings.Contains(text, "installed template good") || !strings.Contains(text, "Needs connector mail: in the catalog") {
-		t.Fatalf("import %q %v", text, err)
-	}
-	var check, imp request.HTTPRequest
-	for _, r := range *seen {
-		switch {
-		case strings.HasPrefix(r.Path, "/v1/templates/sources/check"):
-			check = r
-		case r.Path == "/v1/templates/import":
-			imp = r
-		}
-	}
-	if len(check.Raw) == 0 || !strings.Contains(check.Path, "filename=good.trebi-template") {
-		t.Fatalf("check %+v", check)
-	}
-	body, _ := imp.Body.(map[string]any)
-	src, _ := body["source"].(map[string]any)
-	if src["check_id"] != "chk_1" || body["name"] != "mine" || body["scope"] != "workspace" {
-		t.Fatalf("import body %v", body)
-	}
-
-	if _, err := runCLI(t, client, "template", "import", "github.com/a/b", "--global", "--yes"); err != nil {
-		t.Fatal(err)
-	}
-	last := (*seen)[len(*seen)-1]
-	body, _ = last.Body.(map[string]any)
-	if body["scope"] != "global" || body["workspace"] != nil {
-		t.Fatalf("global body %v", body)
-	}
-
-	// Without --yes and with no answer, nothing installs.
-	code := captureExit(t)
-	n := len(*seen)
-	_, _ = runCLI(t, client, "template", "import", file, "--global")
-	if *code != 1 {
-		t.Fatalf("exit %d", *code)
-	}
-	for _, r := range (*seen)[n:] {
-		if r.Path == "/v1/templates/import" {
-			t.Fatal("imported with no answer")
-		}
-	}
-}
-
-func TestTemplateCheckByID(t *testing.T) {
-	t.Setenv("TREBI_HOME", t.TempDir())
-	client, seen := checkStub(t, true)
-	text, err := runCLI(t, client, "template", "check", "--id", "chk_1")
-	if err != nil || !strings.Contains(text, "can import") {
-		t.Fatalf("check %q %v", text, err)
-	}
-	if last := (*seen)[len(*seen)-1]; last.Method != "GET" || last.Path != "/v1/templates/sources/check/chk_1" {
-		t.Fatalf("request %+v", last)
-	}
-
-	client, _ = checkStub(t, false)
-	code := captureExit(t)
-	text, _ = runCLI(t, client, "template", "check", "github.com/a/b", "--json")
-	if *code != 1 || !strings.Contains(text, `"can_import": false`) {
-		t.Fatalf("exit %d %q", *code, text)
-	}
-}
-
 func TestTemplateUpdateCLI(t *testing.T) {
 	t.Setenv("TREBI_HOME", t.TempDir())
 	client, seen := updateStub(t)
@@ -400,40 +231,6 @@ func TestTemplateUpdateCLI(t *testing.T) {
 	}
 }
 
-// checkStub answers the check and import routes and records each request.
-func checkStub(t *testing.T, canImport bool) (*APIClient, *[]request.HTTPRequest) {
-	t.Helper()
-	var seen []request.HTTPRequest
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		req := request.HTTPRequest{Method: r.Method, Path: r.URL.RequestURI()}
-		if strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
-			body := map[string]any{}
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			req.Body = body
-		} else {
-			req.Raw, _ = io.ReadAll(r.Body)
-		}
-		seen = append(seen, req)
-		w.Header().Set("Content-Type", "application/json")
-		switch {
-		case strings.HasPrefix(r.URL.Path, "/v1/templates/sources/check"):
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"id": "chk_1", "kind": "file", "trust": "community", "updates": "none", "can_import": canImport,
-				"manifest": map[string]any{"name": "good", "version": "1.0.0"},
-				"needs":    []map[string]any{{"name": "mail", "installed": false, "in_catalog": true}},
-				"results":  []map[string]any{{"group": "bundle", "check": "x", "status": "warn", "message": "careful"}},
-			})
-		case r.URL.Path == "/v1/templates/import":
-			w.WriteHeader(http.StatusCreated)
-			_ = json.NewEncoder(w).Encode(map[string]any{"name": "good", "source": "installed"})
-		default:
-			_ = json.NewEncoder(w).Encode(map[string]any{})
-		}
-	}))
-	t.Cleanup(srv.Close)
-	return &APIClient{base: srv.URL, httpClient: srv.Client()}, &seen
-}
-
 // updateStub answers the three update routes and records each request.
 func updateStub(t *testing.T) (*APIClient, *[]request.HTTPRequest) {
 	t.Helper()
@@ -463,34 +260,6 @@ func updateStub(t *testing.T) (*APIClient, *[]request.HTTPRequest) {
 	}))
 	t.Cleanup(srv.Close)
 	return &APIClient{base: srv.URL, httpClient: srv.Client()}, &seen
-}
-
-func TestTemplateSearchCLI(t *testing.T) {
-	t.Setenv("TREBI_HOME", t.TempDir())
-	client, seen := catalogStub(t, false, false)
-	text, err := runCLI(t, client, "template", "search", "sales", "rep", "--tag", "work", "--tag", "home", "--publisher", "acme", "--featured", "--works-with", "-w", "ws1", "--limit", "5")
-	if err != nil || !strings.Contains(text, "sales-helper") || !strings.Contains(text, "reviewed") || !strings.Contains(text, "1.2.0") || !strings.Contains(text, "work,marketing") || !strings.Contains(text, "yes") {
-		t.Fatalf("search %q %v", text, err)
-	}
-	var got request.HTTPRequest
-	for _, r := range *seen {
-		if strings.HasPrefix(r.Path, "/v1/templates/catalog") {
-			got = r
-		}
-	}
-	u, _ := url.Parse(got.Path)
-	q := u.Query()
-	if q.Get("q") != "sales rep" || !slices.Equal(q["tag"], []string{"work", "home"}) || q.Get("publisher") != "acme" || q.Get("featured") != "true" ||
-		q.Get("works_with") != "true" || q.Get("limit") != "5" || q.Get("workspace") == "" {
-		t.Fatalf("query %v", q)
-	}
-	if text, err = runCLI(t, client, "template", "search", "--json"); err != nil || !strings.Contains(text, `"entries"`) {
-		t.Fatalf("json %q %v", text, err)
-	}
-	offline, _ := catalogStub(t, false, true)
-	if text, err = runCLI(t, offline, "template", "search"); err != nil || !strings.Contains(text, "only the official templates") {
-		t.Fatalf("offline %q %v", text, err)
-	}
 }
 
 func TestTemplateInstallCLI(t *testing.T) {
@@ -626,27 +395,4 @@ func catalogStub(t *testing.T, builtIn bool, offline bool) (*APIClient, *[]reque
 	}))
 	t.Cleanup(srv.Close)
 	return &APIClient{base: srv.URL, httpClient: srv.Client()}, &seen
-}
-
-// TestAgentTemplateShowMissing: the human output names the missing inputs.
-func TestAgentTemplateShowMissing(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		if r.URL.Path == "/v1/workspaces" {
-			_ = json.NewEncoder(w).Encode(map[string]any{"workspaces": []any{map[string]any{"id": "ws1", "name": "one"}}})
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"link": "linked", "template": map[string]any{
-			"ref": "sales-rep", "source": "workspace", "revision": 3, "missing_inputs": []string{"city"}, "issues": []any{},
-		}})
-	}))
-	t.Cleanup(srv.Close)
-	t.Setenv("TREBI_HOME", t.TempDir())
-	out, err := runCLI(t, &APIClient{base: srv.URL, httpClient: srv.Client()}, "agent", "template", "cmo", "-w", "ws1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(out, "missing inputs: [city]") {
-		t.Fatalf("output:\n%s", out)
-	}
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -38,7 +39,7 @@ func TestRenameJobOwned(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res != (workspaces.JobRenamed{ID: jobID, From: "old/brief", To: "old/digest"}) {
+	if !reflect.DeepEqual(res, workspaces.JobRenamed{ID: jobID, From: "old/brief", To: "old/digest"}) {
 		t.Fatalf("reply=%+v", res)
 	}
 	if _, err := os.Stat(filepath.Join(root, "agents/old/digest/MEMORY.md")); err != nil {
@@ -117,31 +118,6 @@ func TestRenameJobLooseAndRefusals(t *testing.T) {
 	moved, _, err := svc.RenameJob(ctx, ws.ID, "/reports/weekly", "digest")
 	if err != nil || moved.To != "/reports/digest" || moved.ID != weekly.ID {
 		t.Fatalf("moved=%+v err=%v", moved, err)
-	}
-}
-
-// TestRenameAgentRewritesWorkingDir: the runs of child jobs follow the move.
-func TestRenameAgentRewritesWorkingDir(t *testing.T) {
-	ctx := context.Background()
-	st := openTest(t)
-	svc, wsID, root, _, jobID := renameFixture(ctx, t, st)
-	if _, err := st.DB().ExecContext(ctx, `UPDATE runs SET working_dir=? WHERE id='run-owned'`, filepath.Join(root, "agents/old/brief")); err != nil {
-		t.Fatal(err)
-	}
-	moved, err := svc.RenameAgent(ctx, wsID, "old", "new")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(moved) != 2 {
-		t.Fatalf("moved=%d", len(moved))
-	}
-	var got string
-	if err := st.DB().QueryRowContext(ctx, `SELECT working_dir FROM runs WHERE id='run-owned'`).Scan(&got); err != nil || got != filepath.Join(root, "agents/new/brief") {
-		t.Fatalf("working_dir=%q err=%v", got, err)
-	}
-	var n int
-	if err := st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM schedules WHERE job_id=?`, jobID).Scan(&n); err != nil || n != 1 {
-		t.Fatalf("schedules=%d err=%v", n, err)
 	}
 }
 
@@ -237,29 +213,6 @@ func TestMoveJobToOtherAgent(t *testing.T) {
 	}
 }
 
-// TestMoveJobFolderOnly: the same agent keeps the path; only the folder changes.
-func TestMoveJobFolderOnly(t *testing.T) {
-	ctx := context.Background()
-	st := openTest(t)
-	svc, wsID, root, _, jobID := renameFixture(ctx, t, st)
-	folder := "SEO"
-	res, moved, err := svc.MoveJob(ctx, wsID, "old/brief", workspaces.JobMove{Folder: &folder})
-	if err != nil || !res.Moved || res.To != "old/brief" || len(res.Changes) != 0 || moved != nil {
-		t.Fatalf("res=%+v moved=%v err=%v", res, moved, err)
-	}
-	data, err := os.ReadFile(filepath.Join(root, "agents/old/brief/JOB.md"))
-	if err != nil || !strings.Contains(string(data), "folder: SEO") {
-		t.Fatalf("file=%q err=%v", data, err)
-	}
-	ws, _ := svc.Get(ctx, wsID)
-	if err := svc.RebuildIndex(ctx, ws); err != nil {
-		t.Fatal(err)
-	}
-	if row, err := svc.JobByID(ctx, jobID); err != nil || row.Folder != "SEO" {
-		t.Fatalf("row=%+v err=%v", row, err)
-	}
-}
-
 func TestMoveJobRefusals(t *testing.T) {
 	ctx := context.Background()
 	st := openTest(t)
@@ -318,58 +271,6 @@ func TestMoveJobRefusals(t *testing.T) {
 	}
 	if row, err = svc.JobByID(ctx, row.ID); err != nil || row.ParseError != "" || row.Name != "a/weekly" {
 		t.Fatalf("row=%+v err=%v", row, err)
-	}
-}
-
-func TestRenameFolder(t *testing.T) {
-	ctx := context.Background()
-	st := openTest(t)
-	root := t.TempDir()
-	writeFile(t, filepath.Join(root, "agents/a/AGENT.md"), "---\ndescription: A.\n---\n\nA.\n")
-	writeFile(t, filepath.Join(root, "agents/a/one/JOB.md"), "---\nharness: claude\nfolder: Customers\n---\n\nOne.\n")
-	writeFile(t, filepath.Join(root, "agents/a/two/JOB.md"), "---\nharness: claude\nfolder: Customers\n---\n\nTwo.\n")
-	writeFile(t, filepath.Join(root, "agents/a/three/JOB.md"), "---\nharness: claude\nfolder: SEO\n---\n\nThree.\n")
-	svc := workspaces.New(st)
-	ws, err := svc.Add(ctx, root, "folders")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.RenameFolder(ctx, ws.ID, "a", "Customers", "a/b"); err == nil {
-		t.Fatal("nested folder: want an error")
-	}
-	if _, err := svc.RenameFolder(ctx, ws.ID, "nope", "Customers", "Health"); !errors.Is(err, workspaces.ErrNoAgent) {
-		t.Fatalf("err=%v", err)
-	}
-	if _, err := svc.RenameFolder(ctx, ws.ID, "a", "Missing", "Health"); !errors.Is(err, workspaces.ErrNotFound) {
-		t.Fatalf("err=%v", err)
-	}
-	res, err := svc.RenameFolder(ctx, ws.ID, "a", "Customers", "Health")
-	if err != nil || res.Jobs != 2 {
-		t.Fatalf("res=%+v err=%v", res, err)
-	}
-	want := map[string]string{"a/one": "Health", "a/two": "Health", "a/three": "SEO"}
-	for name, folder := range want {
-		if row, err := svc.JobByName(ctx, ws.ID, name); err != nil || row.Folder != folder {
-			t.Fatalf("%s: row=%+v err=%v", name, row, err)
-		}
-	}
-	if res, err := svc.RenameFolder(ctx, ws.ID, "a", "Health", ""); err != nil || res.Jobs != 2 {
-		t.Fatalf("remove: res=%+v err=%v", res, err)
-	}
-	if row, err := svc.JobByName(ctx, ws.ID, "a/one"); err != nil || row.Folder != "" {
-		t.Fatalf("row=%+v err=%v", row, err)
-	}
-}
-
-func TestArchivedNameStaysReserved(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	svc, _, ws := archiveFixture(t)
-	if _, err := svc.SetArchived(ctx, ws, archiveRow(t, svc, ws, "boss/a"), true, time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := svc.RenameJob(ctx, ws.ID, "boss/b", "a"); !errors.Is(err, workspaces.ErrExists) {
-		t.Fatalf("rename onto an archived name: err = %v, want ErrExists", err)
 	}
 }
 

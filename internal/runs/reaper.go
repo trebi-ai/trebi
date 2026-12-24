@@ -83,9 +83,9 @@ func (r *Reaper) Stop() {
 	}
 }
 
-// Sweep checks all running runs once.
+// Sweep checks all running runs once, the child runs of steps included.
 func (r *Reaper) Sweep(ctx context.Context) {
-	list, err := r.svc.List(ctx, ListOpts{Status: string(StatusRunning), Limit: reaperSweepLimit})
+	list, err := r.svc.List(ctx, ListOpts{Status: string(StatusRunning), Limit: reaperSweepLimit, Roles: sweepRoles()})
 	if err != nil {
 		r.log.Warn("reaper list", "error", err)
 		return
@@ -134,6 +134,14 @@ func (r *Reaper) livePanes(ctx context.Context) (map[string]struct{}, bool) {
 }
 
 func (r *Reaper) checkOne(ctx context.Context, run *Run, now time.Time, sessions map[string]struct{}, listOK bool) {
+	if run.Runtime == RuntimeSteps {
+		// The boot reconcile owns the run until its loop is back.
+		if r.svc.isRecovering(run.ID) {
+			return
+		}
+		r.checkSteps(ctx, run, now)
+		return
+	}
 	// The boot reconcile owns the run until it attaches or parks it.
 	if run.Runtime == "cli" && r.svc.isRecovering(run.ID) {
 		return
@@ -352,11 +360,17 @@ func (r *Reaper) gateCompletion(ctx context.Context, run *Run, screen string, no
 	issues := r.svc.gateMemory(ctx, run, r.svc.memoryFor(ctx, run))
 	if len(issues) == 0 {
 		r.svc.recordMemoryValid(ctx, run)
+		if r.gateOutputs(ctx, run) {
+			return
+		}
 		r.finishComplete(ctx, run, now)
 		return
 	}
 	if attempts >= maxMemoryFixes {
 		r.svc.recordMemoryInvalid(ctx, run, issues, "reaper")
+		if r.gateOutputs(ctx, run) {
+			return
+		}
 		r.finishComplete(ctx, run, now)
 		return
 	}
@@ -373,6 +387,33 @@ func (r *Reaper) gateCompletion(ctx context.Context, run *Run, screen string, no
 	}
 	time.Sleep(300 * time.Millisecond)
 	_ = r.svc.panes.Key(ctx, run.PaneSession, "enter")
+}
+
+// gateOutputs runs the outputs gate at a fresh completion sentinel. It gives
+// true when the gate owned the end of the turn: a fix went to the pane, or
+// the run failed on its outputs.
+func (r *Reaper) gateOutputs(ctx context.Context, run *Run) bool {
+	cur, problems, fix := r.svc.outputsCheck(ctx, run)
+	if len(problems) == 0 {
+		return false
+	}
+	text := outputsFixMessage(cur.OutputSpec, problems, run.sentinelKey())
+	if !fix || r.svc.requestOutputsFix(ctx, cur, "reaper", problems, text) != nil {
+		r.svc.recordOutputsInvalid(ctx, cur, "reaper", problems)
+		r.finish(ctx, cur, StatusFailed, EndOutput)
+		return true
+	}
+	if err := r.svc.panes.Send(ctx, run.PaneSession, text); err != nil {
+		r.log.Warn("outputs fix send", "run", run.ID, "error", err)
+		return true
+	}
+	time.Sleep(300 * time.Millisecond)
+	_ = r.svc.panes.Key(ctx, run.PaneSession, "enter")
+	// The fix keeps the pane busy; reset the idle clock.
+	r.mu.Lock()
+	delete(r.idleSince, run.ID)
+	r.mu.Unlock()
+	return true
 }
 
 // finishComplete ends a completed run; keep_alive lets the session linger first.
@@ -454,6 +495,23 @@ func (r *Reaper) finish(ctx context.Context, run *Run, status Status, end EndRea
 	delete(r.turns, run.ID)
 	r.mu.Unlock()
 	// Terminate records the finish ("run finished"); nothing to add here.
+}
+
+// checkSteps checks a step run. Its loop owns the steps, so only the run
+// limit applies: a run with no loop is gone, and a run past its max duration
+// ends. No idle or keep-alive rule applies.
+func (r *Reaper) checkSteps(ctx context.Context, run *Run, now time.Time) {
+	if !r.svc.StepRunActive(run.ID) {
+		// A sweep can race the launch window (row open, loop not yet started).
+		if now.Sub(run.turnStart()) < cliLaunchGrace {
+			return
+		}
+		r.finish(ctx, run, StatusFailed, EndSessionGone)
+		return
+	}
+	if run.Session.MaxDurationMS > 0 && now.Sub(run.turnStart()) >= time.Duration(run.Session.MaxDurationMS)*time.Millisecond {
+		r.finish(ctx, run, StatusTimedOut, EndMaxDuration)
+	}
 }
 
 // forgetLocked drops the per-turn state of a run. The caller holds r.mu.

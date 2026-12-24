@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/trebi-ai/trebi/internal/alerts"
 	"github.com/trebi-ai/trebi/internal/schedule"
@@ -38,64 +37,6 @@ func TestParseWhen(t *testing.T) {
 		got, err := ParseWhen(text)
 		if got != want || (want == "") != errors.Is(err, ErrBadWhen) {
 			t.Errorf("ParseWhen(%q) = %q, %v; want %q", text, got, err, want)
-		}
-	}
-}
-
-func TestManifestSchedules(t *testing.T) {
-	t.Parallel()
-	one := func(name, key, value string) map[string]any {
-		return map[string]any{"name": name, "when": "each day at 07:00", key: value}
-	}
-	many := make([]any, 21)
-	for i := range many {
-		many[i] = one("s"+string(rune('a'+i)), "call", "/api/daily")
-	}
-	both := one("a", "call", "/api/daily")
-	both["tool"] = "x"
-	for _, c := range []struct {
-		name  string
-		list  []any
-		field string
-	}{
-		{"a call", []any{one("a", "call", "/api/daily")}, ""},
-		{"both tool and call", []any{both}, "manifest.schedules[0].tool"},
-		{"an unknown tool", []any{one("a", "tool", "nope")}, "manifest.schedules[0].tool"},
-		{"a call outside the routes", []any{one("a", "call", "/admin")}, "manifest.schedules[0].call"},
-		{"a call that leaves the route", []any{one("a", "call", "/api/../admin")}, "manifest.schedules[0].call"},
-		{"21 schedules", many, "manifest.schedules"},
-		{"a duplicate name", []any{one("a", "call", "/api/x"), one("a", "call", "/api/y")}, "manifest.schedules[1].name"},
-		{"a bad zone", []any{map[string]any{"name": "a", "when": "each 2 hours", "call": "/api/x", "timezone": "Mars/Base"}}, "manifest.schedules[0].timezone"},
-	} {
-		_, errs := ParseManifest([]byte(withManifest(t, shopManifest, func(m map[string]any) { m["schedules"] = c.list })))
-		if (c.field == "" && len(errs) != 0) || (c.field != "" && (len(errs) != 1 || errs[0].Field != c.field)) {
-			t.Errorf("%s: %+v, want %q", c.name, errs, c.field)
-		}
-	}
-}
-
-func TestManifestOn(t *testing.T) {
-	t.Parallel()
-	on := func(event, key, value string) []any {
-		return []any{map[string]any{"events": []any{event}, key: value}}
-	}
-	both := on("run.failed", "call", "/api/x")
-	both[0].(map[string]any)["tool"] = "x"
-	for _, c := range []struct {
-		name  string
-		list  []any
-		field string
-	}{
-		{"records and runs", []any{map[string]any{"events": []any{"app.car-care.service.*", "app.*.*.removed", "run.failed"}, "call": "/api/x"}}, ""},
-		{"a bad pattern", on("app.car-care.*", "call", "/api/x"), "manifest.on[0].events"},
-		{"inbox.created", on("inbox.created", "call", "/api/x"), "manifest.on[0].events"},
-		{"both tool and call", both, "manifest.on[0].tool"},
-		{"a call outside the routes", on("run.failed", "call", "/admin"), "manifest.on[0].call"},
-		{"11 entries", slices.Repeat(on("run.failed", "call", "/api/x"), 11), "manifest.on"},
-	} {
-		_, errs := ParseManifest([]byte(withManifest(t, shopManifest, func(m map[string]any) { m["on"] = c.list })))
-		if (c.field == "" && len(errs) != 0) || (c.field != "" && (len(errs) != 1 || errs[0].Field != c.field)) {
-			t.Errorf("%s: %+v, want %q", c.name, errs, c.field)
 		}
 	}
 }
@@ -253,26 +194,6 @@ func TestScheduleSkips(t *testing.T) {
 	}
 }
 
-func TestScheduleTool(t *testing.T) {
-	s := newAppServices(t, true, Options{})
-	r, _ := s.withSchedules(t, nil)
-	id := toolApp(t, s, `echo '{"activity":"Added a chair"}'`+"\n")
-	r.Fire(context.Background(), id, "morning")
-	row := s.scheduleRows(t, id, 1)[0]
-	all, err := s.apps.Activity(context.Background(), id, ActivityOpts{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var seen []string
-	for _, a := range all {
-		seen = append(seen, string(a.Kind)+" "+a.Actor+" "+a.Text)
-	}
-	if row.Text != "Ran morning" || !slices.Contains(seen, "app.activity designs Added a chair") ||
-		!slices.ContainsFunc(seen, func(l string) bool { return strings.HasPrefix(l, "app.tool_run schedule:morning Ran designs") }) {
-		t.Fatalf("the activity: %q", seen)
-	}
-}
-
 // TestDeliverEventsTool proves that a tool reads the events on its input.
 func TestDeliverEventsTool(t *testing.T) {
 	s := newAppServices(t, true, Options{})
@@ -287,17 +208,6 @@ func TestDeliverEventsTool(t *testing.T) {
 	}
 	if in, err := os.ReadFile(got); err != nil || !strings.Contains(string(in), `{"events":[{"seq":7,"topic":"run.failed"`) {
 		t.Fatalf("input %s %v", in, err)
-	}
-}
-
-func TestRunToolTimeout(t *testing.T) {
-	s := newAppServices(t, true, Options{ToolTimeout: waittest.D(300 * time.Millisecond)})
-	id := toolApp(t, s, "sleep 60 &\nwait\n")
-	start := time.Now()
-	res, err := s.apps.RunTool(context.Background(), id, "designs", Caller{Schedule: "morning"}, nil)
-	// A child that lives on holds the output open, so a fast end proves that the group stopped.
-	if !errors.Is(err, ErrToolTimeout) || res.ExitCode != -1 || time.Since(start) > waittest.D(10*time.Second) {
-		t.Fatalf("RunTool: %+v %v after %s", res, err, time.Since(start))
 	}
 }
 

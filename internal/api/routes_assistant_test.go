@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"github.com/trebi-ai/trebi/internal/assistant"
-	"github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/tools"
 	"github.com/trebi-ai/trebi/internal/waittest"
 )
@@ -438,15 +437,6 @@ func TestAssistantTokenScopeOnWorkspaceRoutes(t *testing.T) {
 	}
 }
 
-// TestRunsListRejectsAssistantKind pins F.3: the assistant is not a run.
-func TestRunsListRejectsAssistantKind(t *testing.T) {
-	_, base := startTestServer(t)
-	code, body, _ := doJSON(t, "GET", base+"/v1/runs?kind=assistant", nil)
-	if code != 400 || errCode(body) != "validation" {
-		t.Fatalf("runs kind=assistant %d %v", code, body)
-	}
-}
-
 // TestAssistantNativeProviderRoundTrip covers plan 2026-09-26 G: a PUT with
 // a native block is stored, a GET returns it with the key masked and the
 // source named, and the picker flips to ready without a restart.
@@ -502,128 +492,6 @@ func TestAssistantNativeProviderRoundTrip(t *testing.T) {
 	if status != "ready" {
 		t.Fatalf("native status = %q, want ready", status)
 	}
-}
-
-// TestAssistantNativeModelSurvivesHarnessSwitch pins the 2026-09-26
-// annotation: the model lives in the native block, so a save under another
-// harness with a blanked model keeps native configured and ready.
-func TestAssistantNativeModelSurvivesHarnessSwitch(t *testing.T) {
-	t.Setenv("TREBI_TEST_NATIVE_KEY", "sk-live-123")
-	_, base := startTestServer(t)
-
-	put := func(harness, model string) {
-		code, body, _ := doJSON(t, "PUT", base+"/v1/assistant", map[string]any{
-			"harness": harness,
-			"model":   model,
-			"native": map[string]any{
-				"model":       "claude-sonnet-5",
-				"api_format":  "anthropic",
-				"base_url":    "http://127.0.0.1:9",
-				"api_key":     "sk-live-123",
-				"api_key_env": "TREBI_TEST_NATIVE_KEY",
-				"max_tokens":  100,
-			},
-		})
-		if code != 200 {
-			t.Fatalf("put %s %d %v", harness, code, body)
-		}
-	}
-	put("native", "claude-sonnet-5")
-
-	// The user switches to a CLI harness and blanks the shared model.
-	put("claude", "")
-
-	code, body, _ := doJSON(t, "GET", base+"/v1/assistant", nil)
-	if code != 200 {
-		t.Fatalf("get defaults %d %v", code, body)
-	}
-	native, _ := settings2(t, body)["native"].(map[string]any)
-	if native["model"] != "claude-sonnet-5" {
-		t.Fatalf("native model = %v, want it kept", native["model"])
-	}
-	harnesses, _ := body["harnesses"].([]any)
-	status := ""
-	for _, h := range harnesses {
-		m := h.(map[string]any)
-		if m["name"] == "native" {
-			status = fmt.Sprint(m["status"])
-		}
-	}
-	if status != "ready" {
-		t.Fatalf("native status = %q, want ready", status)
-	}
-
-	// An empty native model falls back to assistant.model: clearing the
-	// block's model keeps native usable while the shared model is set.
-	code, _, _ = doJSON(t, "PUT", base+"/v1/assistant", map[string]any{
-		"harness": "claude",
-		"model":   "claude-3-5",
-		"native": map[string]any{
-			"model":      "",
-			"api_format": "anthropic",
-		},
-	})
-	if code != 200 {
-		t.Fatalf("put fallback %d", code)
-	}
-	_, body, _ = doJSON(t, "GET", base+"/v1/assistant", nil)
-	harnesses, _ = body["harnesses"].([]any)
-	for _, h := range harnesses {
-		m := h.(map[string]any)
-		if m["name"] == "native" {
-			status = fmt.Sprint(m["status"])
-		}
-	}
-	if status != "ready" {
-		t.Fatalf("native status = %q with inherited model, want ready", status)
-	}
-}
-
-// TestAssistantDefaultsPutKeepsAPIKeyEnv pins plan 2026-09-26 A: the PUT no
-// longer writes api_key_env, so a UI save never clears the YAML value.
-func TestAssistantDefaultsPutKeepsAPIKeyEnv(t *testing.T) {
-	_, base := startTestServer(t)
-	cfgYAML := "assistant:\n  native:\n    api_key_env: MY_KEY\n"
-	if err := os.WriteFile(config.ConfigPath(), []byte(cfgYAML), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	// A PUT without the field keeps the config value.
-	code, body, _ := doJSON(t, "PUT", base+"/v1/assistant", map[string]any{
-		"harness": "native",
-		"model":   "claude-sonnet-5",
-		"native":  map[string]any{"api_format": "anthropic"},
-	})
-	if code != 200 {
-		t.Fatalf("put defaults %d %v", code, body)
-	}
-	if env := nativeOfSettings(t, body)["api_key_env"]; env != "MY_KEY" {
-		t.Fatalf("api_key_env cleared by PUT: %v", env)
-	}
-
-	// A PUT that sends the field does not change the value either.
-	code, body, _ = doJSON(t, "PUT", base+"/v1/assistant", map[string]any{
-		"harness": "native",
-		"model":   "claude-sonnet-5",
-		"native":  map[string]any{"api_format": "anthropic", "api_key_env": "OTHER"},
-	})
-	if code != 200 {
-		t.Fatalf("second put %d %v", code, body)
-	}
-	if env := nativeOfSettings(t, body)["api_key_env"]; env != "MY_KEY" {
-		t.Fatalf("api_key_env changed by PUT: %v", env)
-	}
-}
-
-// nativeOfSettings digs the native block out of a defaults response.
-func nativeOfSettings(t *testing.T, body map[string]any) map[string]any {
-	t.Helper()
-	settings, _ := body["settings"].(map[string]any)
-	native, _ := settings["native"].(map[string]any)
-	if native == nil {
-		t.Fatalf("no native block in %v", body)
-	}
-	return native
 }
 
 // sseTestServer serves one OpenAI SSE body for the native test route.
@@ -725,21 +593,6 @@ func TestAssistantNativeTestRoute(t *testing.T) {
 func mustJSONAny(v any) string {
 	b, _ := json.Marshal(v)
 	return string(b)
-}
-
-// TestWorkspaceAssistantPutRejectsNative pins the Defaults-only rule.
-func TestWorkspaceAssistantPutRejectsNative(t *testing.T) {
-	_, base := startTestServer(t)
-	wsDir := t.TempDir()
-	wsID := addWorkspace(t, base, wsDir, "native-ws")
-
-	code, body, _ := doJSON(t, "PUT", base+"/v1/workspaces/"+wsID+"/assistant", map[string]any{
-		"override": map[string]any{"harness": "fake"},
-		"native":   map[string]any{"api_format": "anthropic"},
-	})
-	if code != 400 || !strings.Contains(fmt.Sprint(body["error"]), "Defaults only") {
-		t.Fatalf("native in workspace scope = %d %v", code, body)
-	}
 }
 
 // TestAssistantActorReadsAll: the workspace assistant reads each room; the

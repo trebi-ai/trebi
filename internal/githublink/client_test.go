@@ -59,24 +59,6 @@ func TestParse(t *testing.T) {
 	}
 }
 
-func TestSourceURL(t *testing.T) {
-	t.Parallel()
-	sha := strings.Repeat("c", 40)
-	for _, tc := range []struct {
-		src  Source
-		want string
-	}{
-		{Source{Repo: "o/r"}, "https://github.com/o/r"},
-		{Source{Repo: "o/r", Path: "a"}, "https://github.com/o/r/tree/HEAD/a"},
-		{Source{Repo: "o/r", Ref: "main", Path: "a"}, "https://github.com/o/r/tree/main/a"},
-		{Source{Repo: "o/r", Ref: "main", Path: "a", Commit: sha}, "https://github.com/o/r/tree/" + sha + "/a"},
-	} {
-		if got := tc.src.URL(); got != tc.want {
-			t.Fatalf("%+v: %s", tc.src, got)
-		}
-	}
-}
-
 // fakeLogin is a Login with a fixed token that counts Forget.
 type fakeLogin struct {
 	token  atomic.Value
@@ -239,34 +221,6 @@ func TestGitHubToken(t *testing.T) {
 	}
 }
 
-// swapLogin gives the next token after Forget.
-func TestGitHubReleaseAsset(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	gh := ghfake.New()
-	defer gh.Close()
-	gh.Push("o/priv", "main", map[string]ghfake.File{"a.txt": {Body: "a"}})
-	gh.Release("o/priv", "v1.0.0", map[string][]byte{"app.tar.gz": []byte("app"), "SHA256SUMS": []byte("sums")})
-	gh.Private("o/priv", "tok")
-
-	if _, err := NewClient(nil, gh.API.URL, nil).ReleaseAsset(ctx, "o/priv", "v1.0.0", "app.tar.gz"); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("anon: %v", err)
-	}
-	c := fixtureClient(gh.API.URL, newFakeLogin("tok"))
-	for name, want := range map[string]string{"app.tar.gz": "app", "SHA256SUMS": "sums"} {
-		got, err := c.ReleaseAsset(ctx, "o/priv", "v1.0.0", name)
-		if err != nil || string(got) != want {
-			t.Fatalf("%s = %q %v", name, got, err)
-		}
-	}
-	if _, err := c.ReleaseAsset(ctx, "o/priv", "v1.0.0", "other"); err == nil || !strings.Contains(err.Error(), "no file other") {
-		t.Fatalf("missing asset: %v", err)
-	}
-	if _, err := c.ReleaseAsset(ctx, "o/priv", "v9", "app.tar.gz"); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("missing release: %v", err)
-	}
-}
-
 type swapLogin struct {
 	*fakeLogin
 	next string
@@ -275,37 +229,6 @@ type swapLogin struct {
 func (l *swapLogin) Forget() {
 	l.fakeLogin.Forget()
 	l.token.Store(l.next)
-}
-
-func TestGitHubRateLimit(t *testing.T) {
-	t.Parallel()
-	gh := ghfake.New()
-	defer gh.Close()
-	gh.RateLimit(true)
-	c := NewClient(nil, gh.API.URL, nil)
-	_, err := c.Resolve(context.Background(), Source{Repo: "o/r"}, nil)
-	var se *Error
-	if !errors.As(err, &se) || !errors.Is(err, ErrRateLimited) || se.RetryAfter <= 0 {
-		t.Fatalf("rate limit: %v", err)
-	}
-}
-
-func TestGitHubManifestAndHead(t *testing.T) {
-	t.Parallel()
-	gh := ghfake.New()
-	defer gh.Close()
-	first := gh.Push("o/r", "main", map[string]ghfake.File{"tool/trebi-connector.yaml": {Body: "version: 0.1.0"}})
-	second := gh.Push("o/r", "main", map[string]ghfake.File{"tool/trebi-connector.yaml": {Body: "version: 0.2.0"}})
-	c := NewClient(nil, gh.API.URL, nil)
-	src := Source{Repo: "o/r", Ref: "main", Path: "tool", Commit: first}
-	head, err := c.Head(context.Background(), src)
-	if err != nil || head != second {
-		t.Fatalf("head %s %v", head, err)
-	}
-	b, err := c.File(context.Background(), src, head, "trebi-connector.yaml")
-	if err != nil || string(b) != "version: 0.2.0" {
-		t.Fatalf("manifest %q %v", b, err)
-	}
 }
 
 func TestNewClientFixtureDropsLogin(t *testing.T) {

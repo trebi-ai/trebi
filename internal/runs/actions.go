@@ -174,13 +174,17 @@ func basePath(actEnv, jobEnv map[string]string) string {
 	return os.Getenv("PATH")
 }
 
-// mcpServers lists the MCP servers of the resolved actions and then the
-// servers of the tool view. A connector server wins on a name clash.
-func mcpServers(actions []ConnectorAction, v ToolView) []agentwire.MCPServer {
+// mcpServers lists own, then the MCP servers of the resolved actions, then the
+// servers of the tool view. The first server of a name wins.
+func mcpServers(actions []ConnectorAction, v ToolView, own ...agentwire.MCPServer) []agentwire.MCPServer {
 	var out []agentwire.MCPServer
 	names := map[string]bool{}
+	for _, m := range own {
+		out = append(out, m)
+		names[m.Name] = true
+	}
 	for _, a := range actions {
-		if a.MCP != nil {
+		if a.MCP != nil && !names[a.MCP.Name] {
 			out = append(out, *a.MCP)
 			names[a.MCP.Name] = true
 		}
@@ -268,6 +272,16 @@ func (s *Service) ActionsSupported(ctx context.Context, harness, runtime string,
 	return fmt.Errorf("%w: %s on the %s runtime", ErrActionsUnsupported, harness, runtime)
 }
 
+// runTrebiMCP is the trebi MCP server with the token of the run. It replaces a
+// trebi entry of the user for this run, so each call is a call of the run. It
+// is empty for a harness that takes no server.
+func (s *Service) runTrebiMCP(ctx context.Context, harness, runtime, token string) []agentwire.MCPServer {
+	if s.trebiMCP == nil || s.ActionsSupported(ctx, harness, runtime, true) != nil {
+		return nil
+	}
+	return s.trebiMCP(token, harness)
+}
+
 // KitSource finds the kit of the agent that owns a job. *workspaces.Service
 // satisfies it.
 type KitSource interface {
@@ -289,6 +303,10 @@ func (s *Service) SetKitSource(k KitSource) {
 // EffectiveActions returns the connector names, harness, and runtime that a
 // launch of this job uses. j.Name is the job index name.
 func (s *Service) EffectiveActions(ctx context.Context, ws string, j job.Job) (names []string, harness, runtime string, err error) {
+	if j.IsSteps() {
+		// A step run uses no connector and no harness.
+		return nil, "", RuntimeSteps, nil
+	}
 	var kit *job.KitYAML
 	if s.kits != nil {
 		kit = s.kits.OwnerKit(ctx, ws, j.Name)

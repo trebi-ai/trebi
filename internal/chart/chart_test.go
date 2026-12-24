@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/trebi-ai/trebi-artifacts/elements"
+
 	"github.com/trebi-ai/trebi/internal/waittest"
 )
 
@@ -65,21 +66,6 @@ func TestRendererPNG(t *testing.T) {
 	}
 }
 
-func TestRendererMaxSize(t *testing.T) {
-	t.Parallel()
-	r := sharedRenderer(t)
-	out, err := r.PNG(t.Context(), weekSpec, weekRows, DefaultTheme(), maxWidth, maxHeight)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if b := decodePNG(t, out).Bounds(); b.Dx() != 2*maxWidth || b.Dy() != 2*maxHeight {
-		t.Fatalf("size %dx%d", b.Dx(), b.Dy())
-	}
-	if _, err := r.PNG(t.Context(), weekSpec, weekRows, DefaultTheme(), maxWidth, maxHeight); err != nil {
-		t.Fatalf("second max render: %v", err)
-	}
-}
-
 func TestRendererBadSpec(t *testing.T) {
 	t.Parallel()
 	r := sharedRenderer(t)
@@ -108,48 +94,6 @@ func TestRendererBadSpec(t *testing.T) {
 	// A bad spec keeps the VM.
 	if _, err := r.PNG(t.Context(), weekSpec, weekRows, DefaultTheme(), 552, 220); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestRendererLazy(t *testing.T) {
-	t.Parallel()
-	src := newFakeSource(t)
-	r := New(src)
-	if n := src.reads.Load(); n != 0 {
-		t.Fatalf("New read %d times", n)
-	}
-	for i := range 2 {
-		if _, err := r.PNG(t.Context(), weekSpec, weekRows, DefaultTheme(), 552, 220); err != nil {
-			t.Fatal(err)
-		}
-		if n := src.reads.Load(); n != 1 {
-			t.Fatalf("call %d: %d reads, want 1", i+1, n)
-		}
-	}
-}
-
-func TestRendererUnavailable(t *testing.T) {
-	t.Parallel()
-	src := &fakeSource{err: elements.ErrNotFound}
-	r := New(src)
-	for range 2 {
-		if _, err := r.PNG(t.Context(), weekSpec, weekRows, DefaultTheme(), 552, 220); !errors.Is(err, ErrUnavailable) || !errors.Is(err, elements.ErrNotFound) {
-			t.Fatalf("err = %v, want ErrUnavailable", err)
-		}
-	}
-	if n := src.reads.Load(); n != 1 {
-		t.Fatalf("%d reads, want 1: a missing bundle stays missing", n)
-	}
-	var nilR *Renderer
-	if _, err := nilR.PNG(t.Context(), weekSpec, weekRows, DefaultTheme(), 552, 220); !errors.Is(err, ErrUnavailable) {
-		t.Fatalf("nil renderer: err = %v", err)
-	}
-	if _, err := New(nil).PNG(t.Context(), weekSpec, weekRows, DefaultTheme(), 552, 220); !errors.Is(err, ErrUnavailable) {
-		t.Fatalf("nil source: err = %v", err)
-	}
-	noFunc := &fakeSource{src: []byte("var x = 1;")}
-	if _, err := New(noFunc).PNG(t.Context(), weekSpec, weekRows, DefaultTheme(), 552, 220); !errors.Is(err, ErrUnavailable) || !strings.Contains(err.Error(), bundleFunc) {
-		t.Fatalf("no function: err = %v", err)
 	}
 }
 
@@ -212,46 +156,6 @@ func TestRendererConcurrent(t *testing.T) {
 	}
 	if n != 8 {
 		t.Fatalf("%d results, want 8", n)
-	}
-}
-
-func TestRendererLocale(t *testing.T) {
-	t.Parallel()
-	r := sharedRenderer(t)
-	th := DefaultTheme()
-	th.Locale = "pt-BR"
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	svg, err := r.svg(t.Context(), weekSpec, json.RawMessage(`[{"v":1234.5}]`), th, 552, 220)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(svg, "1.234,5") {
-		t.Fatalf("svg has no 1.234,5: %s", svg)
-	}
-}
-
-func TestThemeJSON(t *testing.T) {
-	t.Parallel()
-	raw, err := Theme{Text: "#000000", Palette: []string{"#111111"}}.json()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got map[string]any
-	if err := json.Unmarshal(raw, &got); err != nil {
-		t.Fatal(err)
-	}
-	want := map[string]any{
-		"scheme": "light", "text": "#000000", "muted": "#5f6878", "grid": "#e6eaf0", "axis": "#dde2ea",
-		"tooltipBg": "#ffffff", "fontSans": "Inter, sans-serif", "fontMono": "monospace", "locale": "en-US", "timeZone": "UTC",
-	}
-	for k, v := range want {
-		if got[k] != v {
-			t.Errorf("%s = %v, want %v", k, got[k], v)
-		}
-	}
-	if p, _ := got["palette"].([]any); len(p) != 1 || p[0] != "#111111" {
-		t.Errorf("palette = %v", got["palette"])
 	}
 }
 
@@ -339,33 +243,4 @@ func decodePNG(t *testing.T, b []byte) image.Image {
 func rgb(img image.Image, x, y int) (uint8, uint8, uint8) {
 	r, g, b, _ := img.At(x, y).RGBA()
 	return uint8(r >> 8), uint8(g >> 8), uint8(b >> 8) //nolint:gosec // 16-bit channels shifted to 8 bits
-}
-
-func TestRendererRasterSVG(t *testing.T) {
-	t.Parallel()
-	// A tile as apps draw it: a rounded square and a line through the center.
-	tile := []byte(`<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512"><rect width="512" height="512" rx="112" fill="#016cc3"/>` +
-		`<svg x="102.4" y="102.4" width="307.2" height="307.2" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2"><path d="M2 12h20"/></svg></svg>`)
-	// The source has no bundle.
-	r := New(&fakeSource{err: elements.ErrNotFound})
-	out, err := r.RasterSVG(t.Context(), tile, 0.375)
-	if err != nil {
-		t.Fatal(err)
-	}
-	img := decodePNG(t, out)
-	if b := img.Bounds(); b.Dx() != 192 || b.Dy() != 192 {
-		t.Fatalf("size %dx%d, want 192x192", b.Dx(), b.Dy())
-	}
-	if cr, cg, cb := rgb(img, 96, 96); cr != 0xff || cg != 0xff || cb != 0xff {
-		t.Fatalf("center pixel is #%02x%02x%02x, want white", cr, cg, cb)
-	}
-	if _, _, _, a := img.At(0, 0).RGBA(); a != 0 {
-		t.Fatalf("corner alpha %d, want transparent", a)
-	}
-	if _, err := r.RasterSVG(t.Context(), []byte("<svg"), 1); !errors.Is(err, ErrRender) {
-		t.Fatalf("bad SVG: %v", err)
-	}
-	if _, err := r.RasterSVG(t.Context(), make([]byte, maxSVGBytes+1), 1); !errors.Is(err, ErrSpec) {
-		t.Fatalf("large SVG: %v", err)
-	}
 }

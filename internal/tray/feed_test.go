@@ -2,44 +2,11 @@ package tray
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"testing"
 )
-
-func TestFeedNotificationsRequested(t *testing.T) {
-	t.Parallel()
-	asked := 0
-	f := NewFeed("http://127.0.0.1:1", func(Notice) {}, func(string) {}, func() { asked++ })
-	f.handle(context.Background(), busEvent{Topic: "inbox.updated"})
-	if asked != 0 {
-		t.Fatalf("asked %d times on an inbox frame", asked)
-	}
-	f.handle(context.Background(), busEvent{Topic: "system.notifications_requested"})
-	if asked != 1 {
-		t.Fatalf("asked %d times, want 1", asked)
-	}
-}
-
-func TestReportNotifications(t *testing.T) {
-	t.Parallel()
-	var got string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body struct{ Status string }
-		_ = json.NewDecoder(r.Body).Decode(&body)
-		got = r.Method + " " + r.URL.Path + " " + body.Status
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	t.Cleanup(srv.Close)
-	if err := ReportNotifications(context.Background(), srv.Client(), srv.URL, NotificationsDenied); err != nil {
-		t.Fatal(err)
-	}
-	if want := "PUT /v1/system/notifications denied"; got != want {
-		t.Fatalf("got %q, want %q", got, want)
-	}
-}
 
 func TestFeedHandle(t *testing.T) {
 	t.Parallel()
@@ -79,14 +46,9 @@ func TestFeedHandle(t *testing.T) {
 		pulled []string
 	}{
 		{
-			name:   "created unread posts with the first UI route",
+			name:   "created unread posts with the item route",
 			events: []busEvent{ev("inbox.created", "i1", "unread")},
-			posted: []Notice{{ID: "i1", Title: "Run needs input", Body: "Answer it", Route: "/run/r1?tab=session&request=q1"}},
-		},
-		{
-			name:   "no UI route falls back to the item",
-			events: []busEvent{ev("inbox.created", "i2", "unread")},
-			posted: []Notice{{ID: "i2", Title: "Job failed", Body: "exit 1", Route: "/inbox/i2"}},
+			posted: []Notice{{ID: "i1", Title: "Run needs input", Body: "Answer it", Route: "/inbox/i1"}},
 		},
 		{
 			name:   "created read posts nothing",
@@ -95,7 +57,7 @@ func TestFeedHandle(t *testing.T) {
 		{
 			name:   "archive withdraws a posted notice",
 			events: []busEvent{ev("inbox.created", "i1", "unread"), upd("update", "i1"), upd("unread", "i1"), upd("archive", "i1")},
-			posted: []Notice{{ID: "i1", Title: "Run needs input", Body: "Answer it", Route: "/run/r1?tab=session&request=q1"}},
+			posted: []Notice{{ID: "i1", Title: "Run needs input", Body: "Answer it", Route: "/inbox/i1"}},
 			pulled: []string{"i1"},
 		},
 		{
@@ -111,7 +73,7 @@ func TestFeedHandle(t *testing.T) {
 		{
 			name:   "prune withdraws a posted notice",
 			events: []busEvent{ev("inbox.created", "i1", "unread"), upd("prune", "i1", "i3")},
-			posted: []Notice{{ID: "i1", Title: "Run needs input", Body: "Answer it", Route: "/run/r1?tab=session&request=q1"}},
+			posted: []Notice{{ID: "i1", Title: "Run needs input", Body: "Answer it", Route: "/inbox/i1"}},
 			pulled: []string{"i1"},
 		},
 		{

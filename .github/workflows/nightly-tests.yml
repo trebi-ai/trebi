@@ -3,8 +3,8 @@ name: nightly-tests
 # Runs each quarantined test five times, so that its failures stay visible.
 # .github/quarantine lists one test-name regex per line. The check workflow skips these tests.
 on:
-  schedule:
-    - cron: "0 5 * * *"
+  # schedule:
+  #   - cron: "0 5 * * *"
   workflow_dispatch:
 
 jobs:

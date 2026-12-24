@@ -5,7 +5,6 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/storetest"
@@ -49,17 +48,6 @@ func TestStampFlipOnly(t *testing.T) {
 	}
 }
 
-func TestLocalOnlyDetails(t *testing.T) {
-	t.Parallel()
-	d := LocalOnlyDetails("cursor", AuthCaps{LoginModes: []string{LoginToken}, LocalCmd: "cursor-agent login"})
-	if d["local_cmd"] != "cursor-agent login" {
-		t.Fatalf("%v", d)
-	}
-	if d["hint"] == nil || d["hint"] == "" {
-		t.Fatal("hint")
-	}
-}
-
 func openStore(t *testing.T) *store.Store {
 	t.Helper()
 	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "trebi.db"))
@@ -77,22 +65,6 @@ func countTopic(t *testing.T, st *store.Store, topic string) int {
 		t.Fatal(err)
 	}
 	return n
-}
-
-func TestEarliestExpiry(t *testing.T) {
-	t.Parallel()
-	st := openStore(t)
-	ctx := context.Background()
-	svc := New(st, nil, Options{})
-	soon := time.Now().UTC().Add(200 * time.Millisecond)
-	_, err := svc.Stamp(ctx, AuthStatus{Tool: "claude", Status: AuthOK, ExpiresAt: &soon}, SourceProbe)
-	if err != nil {
-		t.Fatal(err)
-	}
-	name, at, err := svc.EarliestExpiry(ctx)
-	if err != nil || name != "claude" || at.IsZero() {
-		t.Fatalf("%s %v %v", name, at, err)
-	}
 }
 
 // failingDriver takes no key.

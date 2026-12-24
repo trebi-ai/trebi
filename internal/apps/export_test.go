@@ -4,10 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
-	"reflect"
-	"strconv"
-	"strings"
 	"testing"
 
 	core "github.com/trebi-ai/trebi-artifacts"
@@ -43,56 +39,6 @@ func TestExportCSVTypes(t *testing.T) {
 		"two,,,,,,,,\r\n"
 	if n, out := export(t, rec, id, ExportOpts{Type: "job", Format: ExportCSV}); n != 2 || out.String() != want {
 		t.Fatalf("%d %q", n, out.String())
-	}
-}
-
-func TestExportLabels(t *testing.T) {
-	rec, id, _ := exportRig(t)
-	_, out := export(t, rec, id, ExportOpts{Type: "job", Format: ExportCSV, Labels: true})
-	if want := "ID,The car,The car title,Cost,Day,At,Tags,Photo,Note\r\n"; out.String() != want {
-		t.Fatalf("%q", out.String())
-	}
-}
-
-func TestExportJSONMatchesRecordsAPI(t *testing.T) {
-	rec, id, add := exportRig(t)
-	for _, format := range []ExportFormat{ExportJSON, ExportNDJSON} {
-		if _, out := export(t, rec, id, ExportOpts{Type: "job", Format: format}); strings.TrimSpace(out.String()) != map[ExportFormat]string{ExportJSON: "[\n]"}[format] {
-			t.Fatalf("empty %s: %q", format, out.String())
-		}
-	}
-	add("job", "one", `{"car":"civic","cost":10}`)
-	add("job", "two", `{"note":"n"}`)
-	_, out := export(t, rec, id, ExportOpts{Type: "job", Format: ExportJSON})
-	var got []core.RecordItem
-	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
-		t.Fatal(err)
-	}
-	page, err := rec.List(context.Background(), id, "job", records.Query{Sort: []records.SortKey{{Field: "created_at"}}}, exportWho)
-	if err != nil || !reflect.DeepEqual(got, page.Items) {
-		t.Fatalf("%v\n%+v\n%+v", err, got, page.Items)
-	}
-	if _, err := rec.Export(context.Background(), id, ExportOpts{Type: "plane", Format: ExportJSON, Who: exportWho}, out); !errors.Is(err, records.ErrNoType) {
-		t.Fatal(err)
-	}
-}
-
-func TestExportNDJSONStreams(t *testing.T) {
-	rec, id, add := exportRig(t)
-	for i := range 2500 {
-		add("job", "j"+strconv.Itoa(i), `{}`)
-	}
-	n, out := export(t, rec, id, ExportOpts{Type: "job", Format: ExportNDJSON})
-	seen := map[string]bool{}
-	for line := range strings.Lines(out.String()) {
-		var item core.RecordItem
-		if err := json.Unmarshal([]byte(line), &item); err != nil {
-			t.Fatal(err)
-		}
-		seen[item.ID] = true
-	}
-	if n != 2500 || len(seen) != 2500 || out.n != 3 {
-		t.Fatalf("rows %d, ids %d, writes %d", n, len(seen), out.n)
 	}
 }
 

@@ -419,7 +419,7 @@ func TestChatsPageCall(t *testing.T) {
 		}
 	}
 
-	r.chats.opts.PageWait = time.Millisecond
+	r.chats.pages.wait = time.Millisecond
 	if _, err := r.chats.PageCall(ctx, id, "open_view", input); !errors.Is(err, ErrPageTimeout) {
 		t.Fatalf("no answer: %v", err)
 	}

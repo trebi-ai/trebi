@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/daemon"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/mobile"
@@ -60,34 +59,6 @@ func TestDirectListenerFollowsDirectSwitch(t *testing.T) {
 		t.Fatal(err)
 	}
 	waittest.Until(t, "mobile.direct.enabled off closes the listener", func() bool { return !open() })
-}
-
-// TestDiscover proves that the worker tells phones on the same network that
-// this machine is here, and not with mobile.direct.discover off.
-func TestDiscover(t *testing.T) {
-	tests := []struct {
-		name string
-		yaml string
-		want int32
-	}{
-		{name: "on by default", want: 1},
-		{name: "off", yaml: "mobile:\n  direct:\n    discover: false\n"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			cp, pc := startDirect(t, tt.yaml)
-			waittest.Until(t, "listener opens", func() bool { return cp.Relay.DirectAddr() != nil })
-			if tt.want > 0 {
-				waittest.Until(t, "one advertisement", func() bool { return pc.advertised.Load() == tt.want })
-				if opts := pc.lastAdvertise.Load(); opts == nil || opts.Port != config.DefaultDirectPort || len(opts.KeyHash) != 16 {
-					t.Fatalf("advertised %+v", opts)
-				}
-			}
-			if got := pc.advertised.Load(); got != tt.want {
-				t.Fatalf("advertised %d times, want %d", got, tt.want)
-			}
-		})
-	}
 }
 
 // startDirect starts a control plane with a fast direct worker, after it

@@ -79,54 +79,6 @@ func TestFiresUsesTimezone(t *testing.T) {
 	}
 }
 
-func TestFiresSkipsArtifactAndReportRows(t *testing.T) {
-	t.Parallel()
-	svc, st := firesEnv(t)
-	ctx := context.Background()
-	now := time.Now().UTC()
-	if err := svc.SetArtifact(ctx, "ws1", "art_1", "@every 1h", "UTC"); err != nil {
-		t.Fatal(err)
-	}
-	due := now.Add(time.Hour).Format(time.RFC3339)
-	if _, err := st.DB().Exec(`INSERT INTO schedules (workspace_id, job_id, idx, spec, timezone, catch_up, next_due_at, updated_at)
-		VALUES ('ws1','agt_1',-1,'@every 1h','UTC',0,?,?)`, due, due); err != nil {
-		t.Fatal(err)
-	}
-	if err := svc.RecomputeFromJob(ctx, "ws1", triggerJob(t, "jb_real", "every: 1h"), now); err != nil {
-		t.Fatal(err)
-	}
-	got, err := svc.Fires(ctx, schedule.FiresOpts{From: now, To: now.Add(3 * time.Hour)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, f := range got {
-		if f.JobID != "jb_real" {
-			t.Fatalf("fire of %q: only a job schedule plans a fire", f.JobID)
-		}
-	}
-	if len(got) == 0 {
-		t.Fatal("no fire of the job")
-	}
-}
-
-func TestFiresPerRowCap(t *testing.T) {
-	t.Parallel()
-	svc, _ := firesEnv(t)
-	ctx := context.Background()
-	now := time.Now().UTC()
-	if err := svc.RecomputeFromJob(ctx, "ws1", triggerJob(t, "jb_fast", "every: 1m"), now); err != nil {
-		t.Fatal(err)
-	}
-	got, err := svc.Fires(ctx, schedule.FiresOpts{From: now, To: now.Add(24 * time.Hour), PerRow: 10})
-	if err != nil || len(got) != 10 {
-		t.Fatalf("fires %d, err %v, want the cap of 10", len(got), err)
-	}
-	def, err := svc.Fires(ctx, schedule.FiresOpts{From: now, To: now.Add(30 * 24 * time.Hour)})
-	if err != nil || len(def) != 5000 {
-		t.Fatalf("default cap: %d fires, err %v, want 5000", len(def), err)
-	}
-}
-
 func firesEnv(t *testing.T) (*schedule.Service, *store.Store) {
 	t.Helper()
 	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "s.db"))

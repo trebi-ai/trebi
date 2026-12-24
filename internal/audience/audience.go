@@ -77,7 +77,8 @@ func ParseRole(s string) (Role, error) {
 //     the admin role
 //   - household, each person of the workspace
 //   - room:<connection id>/<room id>, a room whose members are unknown
-//   - person:<name>, only after resolution; never stored
+//   - person:<name>, one person: the result of resolution, and the stored
+//     member of an app chat of a person
 type Member string
 
 // RoomMember is the pseudo member of a room whose members the connector does
@@ -88,6 +89,9 @@ func RoomMember(instance, room string) Member {
 
 // ChannelMember is the member of one person on a connection.
 func ChannelMember(instance, id string) Member { return Member(instance + ":" + id) }
+
+// PersonMember is the member of one person, by name.
+func PersonMember(name string) Member { return Member(prefixPerson + name) }
 
 // EmailMember is the member of one email address.
 func EmailMember(addr string) Member {

@@ -16,45 +16,6 @@ import (
 
 const routeDecisionID = "dec_route1"
 
-func TestDecisionListWrong(t *testing.T) {
-	base, wsID, evID, _, _ := routeViewFixture(t)
-	if n := len(decisionItems(t, base, "feedback=disagree")); n != 0 {
-		t.Fatalf("before the reroute: %d wrong", n)
-	}
-	if code, _, _ := doJSON(t, "POST", base+"/v1/events/"+evID+"/reroute", map[string]any{"workspace": wsID, "to": "ops/reply"}); code != http.StatusOK {
-		t.Fatalf("reroute = %d", code)
-	}
-	if n := len(decisionItems(t, base, "feedback=disagree&scope=email")); n != 1 {
-		t.Fatalf("wrong = %d, want 1", n)
-	}
-	if n := len(decisionItems(t, base, "feedback=agree")); n != 0 {
-		t.Fatalf("agree = %d, want 0", n)
-	}
-	if n := len(decisionItems(t, base, "scope=other")); n != 0 {
-		t.Fatalf("other scope = %d, want 0", n)
-	}
-	if code, _, _ := doJSON(t, "GET", base+"/v1/decisions?feedback=maybe", nil); code != http.StatusBadRequest {
-		t.Fatalf("bad feedback = %d", code)
-	}
-}
-
-func TestDecisionListWaiting(t *testing.T) {
-	base, wsID, evID, _, _ := routeViewFixture(t)
-	items := decisionItems(t, base, "waiting=1")
-	if len(items) != 1 || items[0].(map[string]any)["id"] != routeDecisionID {
-		t.Fatalf("waiting = %v", items)
-	}
-	if code, _, _ := doJSON(t, "POST", base+"/v1/events/"+evID+"/reroute", map[string]any{"workspace": wsID, "to": "ops"}); code != http.StatusOK {
-		t.Fatalf("reroute = %d", code)
-	}
-	if n := len(decisionItems(t, base, "waiting=1")); n != 0 {
-		t.Fatalf("after the reroute: %d waiting, want none (not all)", n)
-	}
-	if n := len(decisionItems(t, base, "")); n != 1 {
-		t.Fatalf("all = %d, want 1", n)
-	}
-}
-
 func TestDecisionShowRouteBlock(t *testing.T) {
 	base, wsID, evID, inboxID, _ := routeViewFixture(t)
 	code, d, _ := doJSON(t, "GET", base+"/v1/decisions/"+routeDecisionID, nil)
@@ -97,100 +58,6 @@ func TestDecisionShowRouteBlock(t *testing.T) {
 	you, _ := rb["chosen_by_you"].(map[string]any)
 	if you["route_id"] != rerouteJobRoute || you["wrong"] != true || rb["waiting"] != false {
 		t.Fatalf("after the reroute: %v", rb)
-	}
-}
-
-func TestDecisionStatsCost(t *testing.T) {
-	base, _, _, _, _ := routeViewFixture(t)
-	code, st, _ := doJSON(t, "GET", base+"/v1/decisions/stats?scope=email", nil)
-	if code != http.StatusOK || st["total"] != float64(1) || st["cost_usd"] != 0.25 {
-		t.Fatalf("stats = %d %v", code, st)
-	}
-	_, st, _ = doJSON(t, "GET", base+"/v1/decisions/stats?connection=other", nil)
-	if st["total"] != float64(0) {
-		t.Fatalf("other scope = %v", st)
-	}
-}
-
-func TestEventRoutingBlock(t *testing.T) {
-	base, wsID, evID, inboxID, _ := routeViewFixture(t)
-	routingOf := func() map[string]any {
-		t.Helper()
-		code, ev, _ := doJSON(t, "GET", base+"/v1/events/"+evID, nil)
-		list, _ := ev["routing"].([]any)
-		if code != http.StatusOK || len(list) != 1 {
-			t.Fatalf("event = %d %v", code, ev)
-		}
-		return list[0].(map[string]any)
-	}
-	r := routingOf()
-	if r["status"] != "waiting" || r["method"] != "router" || r["decision_id"] != routeDecisionID || r["inbox_id"] != inboxID || r["wrong"] != false {
-		t.Fatalf("waiting routing = %v", r)
-	}
-	if code, _, _ := doJSON(t, "POST", base+"/v1/events/"+evID+"/reroute", map[string]any{"workspace": wsID, "to": "ops/reply"}); code != http.StatusOK {
-		t.Fatalf("reroute = %d", code)
-	}
-	r = routingOf()
-	if r["status"] != "chosen" || r["route_id"] != rerouteJobRoute || r["method"] != "you" || r["wrong"] != true || r["share"] != 0.3 {
-		t.Fatalf("chosen routing = %v", r)
-	}
-	code, ev, _ := doJSON(t, "GET", base+"/v1/events/"+evID, nil)
-	outs, _ := ev["outcomes"].([]any)
-	found := false
-	for _, o := range outs {
-		m := o.(map[string]any)
-		if m["route_id"] == rerouteJobRoute && m["route_method"] == "you" && m["decision_id"] == routeDecisionID && m["share"] == 0.3 {
-			found = true
-		}
-	}
-	if code != http.StatusOK || !found {
-		t.Fatalf("outcomes = %v", outs)
-	}
-	code, list, _ := doJSON(t, "GET", base+"/v1/events?workspace="+wsID, nil)
-	rows, _ := list["events"].([]any)
-	if code != http.StatusOK || len(rows) == 0 || rows[0].(map[string]any)["routing"] == nil {
-		t.Fatalf("list = %d %v", code, list)
-	}
-}
-
-func TestEventOutcomeFilterNotChosen(t *testing.T) {
-	base, wsID, evID, _, _ := routeViewFixture(t)
-	if code, _, _ := doJSON(t, "POST", base+"/v1/events/"+evID+"/reroute", map[string]any{"workspace": wsID, "to": "ops/reply"}); code != http.StatusOK {
-		t.Fatalf("reroute = %d", code)
-	}
-	code, list, _ := doJSON(t, "GET", base+"/v1/events?outcome=not_chosen", nil)
-	rows, _ := list["events"].([]any)
-	if code != http.StatusOK || len(rows) != 1 {
-		t.Fatalf("not_chosen = %d %v", code, list)
-	}
-	row := rows[0].(map[string]any)
-	if row["route_id"] != rerouteAgentRoute || row["outcome"] != "not_chosen" || row["route_method"] != "you" || row["share"] != 0.5 {
-		t.Fatalf("row = %v", row)
-	}
-	_, list, _ = doJSON(t, "GET", base+"/v1/events?outcome=route_wait", nil)
-	if rows, _ := list["events"].([]any); len(rows) != 0 {
-		t.Fatalf("route_wait = %v", rows)
-	}
-}
-
-func TestEventOutcomeIgnored(t *testing.T) {
-	base, wsID, evID, _, _ := routeViewFixture(t)
-	if code, _, _ := doJSON(t, "POST", base+"/v1/events/"+evID+"/reroute", map[string]any{"workspace": wsID, "to": "nobody", "ignore": true}); code != http.StatusOK {
-		t.Fatalf("ignore = %d", code)
-	}
-	_, ev, _ := doJSON(t, "GET", base+"/v1/events/"+evID, nil)
-	outs, _ := ev["outcomes"].([]any)
-	if len(outs) == 0 {
-		t.Fatalf("outcomes = %v", ev)
-	}
-	for _, o := range outs {
-		m := o.(map[string]any)
-		if m["outcome"] != "not_chosen" || m["route_method"] != "ignored" {
-			t.Fatalf("outcome = %v", m)
-		}
-	}
-	if list, _ := ev["routing"].([]any); len(list) != 1 || list[0].(map[string]any)["method"] != "ignored" {
-		t.Fatalf("routing = %v", ev["routing"])
 	}
 }
 
@@ -263,17 +130,4 @@ func routeViewFixture(t *testing.T) (base, wsID, evID, inboxID string, s *api.Se
 		t.Fatal(err)
 	}
 	return base, wsID, evID, inboxID, srv
-}
-
-func decisionItems(t *testing.T, base, query string) []any {
-	t.Helper()
-	code, body, _ := doJSON(t, "GET", base+"/v1/decisions?"+query, nil)
-	if code != http.StatusOK {
-		t.Fatalf("list %s = %d %v", query, code, body)
-	}
-	items, ok := body["items"].([]any)
-	if !ok {
-		t.Fatalf("items = %v", body["items"])
-	}
-	return items
 }

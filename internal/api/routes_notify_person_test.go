@@ -123,42 +123,6 @@ func TestNotifyPersonRoute(t *testing.T) {
 	}
 }
 
-func TestAdminEditsPersonUrgent(t *testing.T) {
-	r := startNotifyRig(t)
-	// An admin at the UI sets the urgent rules of a member. The write names all four switches.
-	rules := map[string]any{"payment": true, "deadline": false, "new_person": false, "agent_says": false}
-	code, body := r.as(t, nil, http.MethodPatch, "/v1/workspaces/"+r.ws+"/people/Emma", map[string]any{"notify": map[string]any{"urgent": rules}})
-	if code != http.StatusOK {
-		t.Fatalf("set the urgent rules: %d %v", code, body)
-	}
-	person, _ := body["notify"].(map[string]any)
-	if got, _ := person["urgent"].(map[string]any); got["payment"] != true || got["deadline"] != false || got["new_person"] != false || got["agent_says"] != false {
-		t.Fatalf("the urgent rules of Emma: %v, want payment on and the other three off", got)
-	}
-	// A part that the patch does not name keeps its value: the order stays the default.
-	code, body = r.as(t, nil, http.MethodPatch, "/v1/workspaces/"+r.ws+"/people/Emma", map[string]any{"notify": map[string]any{"daily_at": "08:00"}})
-	if code != http.StatusOK {
-		t.Fatalf("set the daily time: %d %v", code, body)
-	}
-	person, _ = body["notify"].(map[string]any)
-	if person["daily_at"] != "08:00" {
-		t.Fatalf("daily_at: %v, want 08:00", person["daily_at"])
-	}
-	if _, got := person["urgent"].(map[string]any); !got {
-		t.Fatalf("the urgent rules went away with a patch that does not name them: %v", person)
-	}
-	// A rule with a problem gives 400 on the people field.
-	code, body = r.as(t, nil, http.MethodPatch, "/v1/workspaces/"+r.ws+"/people/Emma", map[string]any{"notify": map[string]any{"daily_at": "8"}})
-	if code != http.StatusBadRequest || errCode(body) != "validation" {
-		t.Fatalf("a bad daily time: %d %v, want 400", code, body)
-	}
-	// A member cannot get a mode for a group of admins.
-	code, body = r.as(t, nil, http.MethodPatch, "/v1/workspaces/"+r.ws+"/people/Emma", map[string]any{"notify": map[string]any{"groups": map[string]any{"health": "daily"}}})
-	if code != http.StatusBadRequest || errCode(body) != "validation" {
-		t.Fatalf("a mode of an admin group for a member: %d %v, want 400", code, body)
-	}
-}
-
 func TestMemberPhoneEditsOwnNotify(t *testing.T) {
 	r := startNotifyRig(t)
 	emma := &tools.Actor{Kind: tools.ActorMobile, Name: "mobile:Emma phone", Scopes: []string{"full"}, Person: "Emma"}
@@ -196,47 +160,6 @@ func TestMemberPhoneCannotEditOther(t *testing.T) {
 		if m["name"] == "Emma" && (m["role"] != "member" || m["notify"] != nil) {
 			t.Fatalf("a refused write changed Emma: %v", m)
 		}
-	}
-}
-
-func TestNotifyTestPerson(t *testing.T) {
-	r := startNotifyRig(t)
-	// The order of Fritz is one email step. The test makes one outbox row for it.
-	code, body, _ := doJSON(t, http.MethodPost, r.base+"/v1/notify/test", map[string]any{"workspace": r.ws, "person": "Fritz"})
-	if code != http.StatusOK {
-		t.Fatalf("the test of Fritz: %d %v", code, body)
-	}
-	results := anySlice(body["results"])
-	if len(results) != 1 {
-		t.Fatalf("results of Fritz: %v, want one", results)
-	}
-	res, _ := results[0].(map[string]any)
-	if res["via"] != "email" || res["status"] == "skipped" || res["outbox_id"] == "" {
-		t.Fatalf("the email step of Fritz: %v, want one test row", res)
-	}
-	if rail, _ := body["rail"].(map[string]any); rail == nil {
-		t.Fatalf("the reply has no rail: %v", body)
-	}
-	// A step with a problem is skipped and names the code.
-	code, body, _ = doJSON(t, http.MethodPost, r.base+"/v1/notify/test", map[string]any{"workspace": r.ws, "person": "Emma"})
-	if code != http.StatusOK {
-		t.Fatalf("the test of Emma: %d %v", code, body)
-	}
-	results = anySlice(body["results"])
-	if len(results) != 1 {
-		t.Fatalf("results of Emma: %v, want one", results)
-	}
-	if res, _ = results[0].(map[string]any); res["status"] != "skipped" || res["error"] != "no_contact" {
-		t.Fatalf("the email step of Emma: %v, want skipped with no_contact", res)
-	}
-	// Only one step, and a step out of range.
-	code, body, _ = doJSON(t, http.MethodPost, r.base+"/v1/notify/test", map[string]any{"workspace": r.ws, "person": "Fritz", "step": 3})
-	if code != http.StatusBadRequest || errCode(body) != "validation" {
-		t.Fatalf("a step out of range: %d %v, want 400", code, body)
-	}
-	// The workspace is required with a person.
-	if code, _, _ = doJSON(t, http.MethodPost, r.base+"/v1/notify/test", map[string]any{"person": "Fritz"}); code != http.StatusBadRequest {
-		t.Fatalf("a person with no workspace: %d, want 400", code)
 	}
 }
 

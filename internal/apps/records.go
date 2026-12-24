@@ -514,7 +514,7 @@ func (r *Records) open(ctx context.Context, artifactID, typ string, who RecordAc
 // people gives the Reader of nobody in the workspace of a, with its names and its main admin.
 func (r *Records) people(ctx context.Context, a App) (records.Reader, audience.People, error) {
 	var out records.Reader
-	if r.apps.viewers == nil || r.apps.viewers.people == nil {
+	if r.apps == nil || r.apps.viewers == nil || r.apps.viewers.people == nil {
 		return out, audience.People{}, nil
 	}
 	people, err := r.apps.viewers.peopleOf(ctx, a)

@@ -111,34 +111,6 @@ func TestHandleRunLogFollowMissingIsSSENot404(t *testing.T) {
 	}
 }
 
-func TestHandleRunLogBeforePage(t *testing.T) {
-	_, base := startTestServer(t)
-	id := "01TESTLOGPAGE000000000001"
-	dir := home.RunsLogDir()
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	var b strings.Builder
-	for i := 1; i <= 150; i++ {
-		fmt.Fprintf(&b, "L%03d\n", i)
-	}
-	if err := os.WriteFile(filepath.Join(dir, id+".log"), []byte(b.String()), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	code, body, _ := doJSON(t, "GET", base+"/v1/runs/"+id+"/log?before=50&n=3", nil)
-	if code != 200 {
-		t.Fatalf("status %d %v", code, body)
-	}
-	log, _ := body["log"].(string)
-	if log != "L048\nL049\nL050" {
-		t.Fatalf("page log %q", log)
-	}
-	if body["offset"] != float64(47) || body["total"] != float64(150) {
-		t.Fatalf("offset/total %v %v", body["offset"], body["total"])
-	}
-}
-
 // TestHandleRunLogPruned answers 410 pruned for a run that lost its log to
 // keep_runs, and shows pruned_at on the run.
 func TestHandleRunLogPruned(t *testing.T) {

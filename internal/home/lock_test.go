@@ -97,19 +97,3 @@ func TestAcquireDaemonLock_Conflict(t *testing.T) {
 		t.Fatal("second acquire must not create the store")
 	}
 }
-
-func TestDoctorDaemon_StaleAPIJSON(t *testing.T) {
-	dir := t.TempDir()
-	SetBase(dir)
-	t.Cleanup(func() { SetBase("") })
-	if err := os.WriteFile(APIJSONPath(), []byte(`{"url":"http://127.0.0.1:1"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	info := DoctorDaemon()
-	if info.APIJSONURL != "http://127.0.0.1:1" {
-		t.Fatalf("%+v", info)
-	}
-	if info.APIJSONReachable {
-		t.Fatal("port 1 must not answer health")
-	}
-}

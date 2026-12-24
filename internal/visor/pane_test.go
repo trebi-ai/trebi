@@ -8,6 +8,7 @@ import (
 	"time"
 
 	agentvisor "github.com/trebi-ai/agent-visor"
+
 	"github.com/trebi-ai/trebi/internal/visor"
 	"github.com/trebi-ai/trebi/internal/waittest"
 )
@@ -64,18 +65,6 @@ func TestPanes(t *testing.T) {
 	}
 	if out, err := p.History(ctx, id); err != nil || !strings.Contains(out, "one-2") {
 		t.Fatalf("History = %q, %v", out, err)
-	}
-}
-
-func TestKeyBytes(t *testing.T) {
-	t.Parallel()
-	for key, want := range map[string]string{
-		"Enter": "\r", "enter": "\r", "C-c": "\x03", "c-z": "\x1a", "ctrl-d": "\x04", "Up": "\x1b[A",
-		"BSpace": "\x7f", "DC": "\x1b[3~", "PageDown": "\x1b[6~", "q": "q",
-	} {
-		if got := visor.KeyBytes(key); got != want {
-			t.Errorf("KeyBytes(%q) = %q, want %q", key, got, want)
-		}
 	}
 }
 

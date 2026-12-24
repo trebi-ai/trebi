@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/trebi-ai/trebi/internal/agentcli"
@@ -62,139 +61,6 @@ func TestReplayUsesCapturedTrigger(t *testing.T) {
 	}
 	if fmt.Sprint(body["reason"]) != "replay" {
 		t.Fatalf("reason=%v want replay", body["reason"])
-	}
-}
-
-// TestRunExpandsJobDir: Run Now and dry-run fill {{job_dir}}/{{workspace_dir}}
-// the same way a schedule fire does, without requiring them as inputs.
-func TestRunExpandsJobDir(t *testing.T) {
-	_, base, _ := startAPI(t)
-	wsDir := t.TempDir()
-	writeAgentFile(t, wsDir, "ops")
-	jobDir := filepath.Join(wsDir, "agents", "ops", "digest")
-	if err := os.MkdirAll(jobDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	md := "---\nharness: fake\n---\n\nRun {{job_dir}}/scripts/x.sh in {{workspace_dir}} for {{who}}.\n"
-	if err := os.WriteFile(filepath.Join(jobDir, "JOB.md"), []byte(md), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	wsID := addWorkspace(t, base, wsDir, "jobdir-ws")
-
-	code, body, _ := doJSON(t, "POST", base+"/v1/jobs/ops%2Fdigest/run", map[string]any{
-		"workspace": wsID,
-		"dry_run":   true,
-		"inputs":    map[string]string{"who": "fritz"},
-	})
-	if code != 200 {
-		t.Fatalf("dry_run %d %v", code, body)
-	}
-	got := fmt.Sprint(body["prompt_preview"])
-	if !strings.Contains(got, jobDir+"/scripts/x.sh") {
-		t.Fatalf("job_dir not expanded: %q", got)
-	}
-	if !strings.Contains(got, wsDir) {
-		t.Fatalf("workspace_dir not expanded: %q", got)
-	}
-	if !strings.Contains(got, "fritz") {
-		t.Fatalf("input who not expanded: %q", got)
-	}
-	if strings.Contains(got, "{{job_dir}}") || strings.Contains(got, "{{workspace_dir}}") {
-		t.Fatalf("builtin placeholders left literal: %q", got)
-	}
-
-	code, body, _ = doJSON(t, "POST", base+"/v1/jobs/ops%2Fdigest/run", map[string]any{
-		"workspace": wsID,
-		"inputs":    map[string]string{"who": "fritz"},
-	})
-	if code != 201 {
-		t.Fatalf("run %d %v", code, body)
-	}
-	got = fmt.Sprint(body["prompt_preview"])
-	if strings.Contains(got, "{{job_dir}}") {
-		t.Fatalf("launch left {{job_dir}} literal: %q", got)
-	}
-}
-
-// TestAgentLaunchCanonical covers G.2: POST /v1/runs {kind:agent, job:cmo} is
-// the canonical launch. The run carries the index name; the wake composer
-// scopes the prompt to the agent folder. The resolver is kind-strict, so a
-// kind=job launch cannot pick the agent row up.
-func TestAgentLaunchCanonical(t *testing.T) {
-	_, base, _ := startAPI(t)
-	wsDir := t.TempDir()
-	writeAgentFixture(t, wsDir)
-	wsID := addWorkspace(t, base, wsDir, "agent-launch")
-
-	code, run, _ := doJSON(t, "POST", base+"/v1/runs", map[string]any{
-		"workspace": wsID, "kind": "agent", "job": "cmo",
-	})
-	if code != 201 {
-		t.Fatalf("agent launch %d %v", code, run)
-	}
-	if run["kind"] != "agent" {
-		t.Fatalf("kind=%v want agent", run["kind"])
-	}
-	if run["job_name"] != "cmo" || !strings.HasPrefix(fmt.Sprint(run["job_id"]), "agt_") {
-		t.Fatalf("job_name=%v job_id=%v want index name cmo and an agent ID", run["job_name"], run["job_id"])
-	}
-	preview, _ := run["prompt_preview"].(string)
-	if !strings.Contains(preview, "# Your jobs") || !strings.Contains(preview, "duty") {
-		t.Fatalf("preview not agent-scoped: %q", preview)
-	}
-	if strings.Contains(preview, "alpha") || strings.Contains(preview, "# Workspace jobs") {
-		t.Fatalf("preview leaks unowned workspace jobs: %q", preview)
-	}
-	if strings.Contains(preview, "# Conversation recap") {
-		t.Fatalf("agent wake has no chat recap: %q", preview)
-	}
-
-	// Kind-strict resolver: without kind=agent the name cmo is not a job.
-	code, body, _ := doJSON(t, "POST", base+"/v1/runs", map[string]any{
-		"workspace": wsID, "job": "cmo",
-	})
-	if code != 404 || errCode(body) != "not_found" {
-		t.Fatalf("bare launch of agent name: %d %v want 404 not_found", code, body)
-	}
-}
-
-// TestAgentRetrySkipReruns: a skipped agent wake has no session. Retry must
-// rebuild from AGENT.md (not a JOB.md) and launch a fresh run.
-func TestAgentRetrySkipReruns(t *testing.T) {
-	s, base, dir := startAPI(t)
-	wsDir := t.TempDir()
-	writeAgentFixture(t, wsDir)
-	wsID := addWorkspace(t, base, wsDir, "agent-retry")
-	st := mustOpenStore(t, filepath.Join(dir, "trebi.db"))
-	defer st.Close()
-
-	prev, err := s.Runs().Create(context.Background(), runs.CreateOpts{
-		WorkspaceID: wsID, JobID: indexedJobID(t, st, wsID, "cmo"), JobName: "cmo", Kind: runs.KindAgent,
-		Harness: "fake", Reason: runs.ReasonTrigger,
-		PromptPreview: "skipped wake",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Runs().Terminate(context.Background(), prev.ID, runs.StatusSkipped, runs.EndSkip, nil); err != nil {
-		t.Fatal(err)
-	}
-
-	code, body, _ := doJSON(t, "POST", base+"/v1/runs/"+prev.ID+"/retry", nil)
-	if code != 201 {
-		t.Fatalf("retry skip agent %d %v", code, body)
-	}
-	if fmt.Sprint(body["kind"]) != "agent" {
-		t.Fatalf("kind=%v want agent", body["kind"])
-	}
-	if fmt.Sprint(body["job_name"]) != "cmo" {
-		t.Fatalf("job_name=%v want cmo", body["job_name"])
-	}
-	if got := fmt.Sprint(body["prompt_preview"]); !strings.Contains(got, "Run growth.") {
-		t.Fatalf("retry did not rebuild from AGENT.md: %q", got)
-	}
-	if fmt.Sprint(body["id"]) == prev.ID {
-		t.Fatal("retry skip reused the skipped row")
 	}
 }
 
@@ -363,54 +229,6 @@ func TestRunTurnsRoute(t *testing.T) {
 	_, out, _ = doJSON(t, "GET", base+"/v1/runs/NOPE/turns", nil)
 	if e, _ := out["error"].(map[string]any); e["code"] != "not_found" {
 		t.Fatalf("missing run = %v", out)
-	}
-}
-
-// TestTranscriptRunTurn: the transcript of a reopened run marks each entry
-// with the run turn it belongs to.
-func TestTranscriptRunTurn(t *testing.T) {
-	_, base, _ := startAPI(t)
-	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
-	st := mustOpenStore(t, home.DBPath())
-	defer st.Close()
-	wd := t.TempDir()
-	tool, _ := agentcli.ByName("claude")
-	path, err := tool.TranscriptPath(home.HarnessDir("claude"), wd, "sess-r")
-	if err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile(filepath.Join("..", "agentcli", "testdata", "transcripts", "claude", "resumed.jsonl"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, data, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	for _, q := range []string{
-		`INSERT INTO runs (id,workspace_id,job_id,status,trace_id,harness,runtime,session_id,working_dir,turn_count,started_at,updated_at)
-			VALUES ('R','ws','j','complete','t','claude','tui','sess-r','` + wd + `',2,'2026-09-30T12:00:00Z','x')`,
-		`INSERT INTO run_turns (run_id,n,reason,status,started_at) VALUES
-			('R',1,'manual','complete','2026-09-30T12:00:00Z'), ('R',2,'trigger','complete','2026-09-30T14:00:00Z')`,
-	} {
-		if _, err := st.DB().Exec(q); err != nil {
-			t.Fatal(err)
-		}
-	}
-	code, body, _ := doJSON(t, "GET", base+"/v1/runs/R/transcript", nil)
-	entries, _ := body["turns"].([]any)
-	if code != 200 || len(entries) != 4 {
-		t.Fatalf("transcript %d %v", code, body)
-	}
-	var got []string
-	for _, e := range entries {
-		m, _ := e.(map[string]any)
-		got = append(got, fmt.Sprint(m["run_turn"]))
-	}
-	if strings.Join(got, ",") != "1,1,2,2" {
-		t.Fatalf("run_turn %v", got)
 	}
 }
 

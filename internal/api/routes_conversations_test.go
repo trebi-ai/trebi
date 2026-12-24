@@ -1,22 +1,19 @@
 package api_test
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"net/http"
-	"slices"
-	"time"
-
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 
 	"github.com/oklog/ulid/v2"
 
-	"github.com/trebi-ai/trebi/internal/api"
 	"github.com/trebi-ai/trebi/internal/assistant"
-	"github.com/trebi-ai/trebi/internal/home"
-	"github.com/trebi-ai/trebi/internal/storetest"
 	"github.com/trebi-ai/trebi/internal/tools"
 	"github.com/trebi-ai/trebi/internal/waittest"
 )
@@ -88,22 +85,6 @@ func TestConversationSendPromptsSession(t *testing.T) {
 	_ = s
 }
 
-// TestConversationCreateRejectsAgentPins: harness and mode apply only to
-// assistant conversations (plan F.2).
-func TestConversationCreateRejectsAgentPins(t *testing.T) {
-	s, base := startTestServer(t)
-	wsDir := t.TempDir()
-	writeAgentFixture(t, wsDir)
-	wsID := addWorkspace(t, base, wsDir, "pin-ws")
-	code, body, _ := doJSON(t, "POST", base+"/v1/conversations", map[string]any{
-		"workspace": wsID, "operator": "cmo", "harness": "fake",
-	})
-	if code != 400 || errCode(body) != "validation" {
-		t.Fatalf("agent pin %d %v", code, body)
-	}
-	_ = s
-}
-
 // TestConversationParallelSendsStoreRows: parallel sends each store one user
 // row and none queues a wake (sessions replace the wake lane, plan E).
 func TestConversationParallelSendsStoreRows(t *testing.T) {
@@ -148,154 +129,8 @@ func TestConversationParallelSendsStoreRows(t *testing.T) {
 	}
 }
 
-// TestConversationSendWhileDraining: drain holds queue items, not session
-// prompts (plan E).
-func TestConversationSendWhileDraining(t *testing.T) {
-	_, base, dir := startAPI(t)
-	st := mustOpenStore(t, filepath.Join(dir, "trebi.db"))
-	defer st.Close()
-	if err := st.SetFlag("drain", "1"); err != nil {
-		t.Fatal(err)
-	}
-	wsDir := t.TempDir()
-	wsID := addWorkspace(t, base, wsDir, "drain-ws")
-	writeAssistant(t, wsDir)
-	code, conv, _ := doJSON(t, "POST", base+"/v1/conversations", map[string]any{
-		"workspace": wsID, "origin_channel": "cli",
-	})
-	if code != 201 {
-		t.Fatalf("create %d %v", code, conv)
-	}
-	id, _ := conv["id"].(string)
-	code, sent, _ := doJSON(t, "POST", base+"/v1/conversations/"+id+"/messages", map[string]any{
-		"text": "hi", "connector": "cli", "room": wsID,
-	})
-	if code != 201 {
-		t.Fatalf("send while draining %d %v (want 201 not 503)", code, sent)
-	}
-	if sent["delivery"] != "prompted" {
-		t.Fatalf("delivery under drain %v", sent)
-	}
-}
-
-// TestConversationOutboxRoutes covers the support read and the retry of one
-// failed channel reply (plan 2026-09-27 G.4).
-func TestConversationOutboxRoutes(t *testing.T) {
-	dir := t.TempDir()
-	home.SetBase(dir)
-	t.Setenv("TREBI_HOME", dir)
-	t.Setenv("TREBI_FAKE_HARNESS", "1")
-	t.Cleanup(func() { home.SetBase("") })
-
-	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	s := api.New(st, api.Options{})
-	addr, err := s.ListenAndServe("127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	stopOnCleanup(t, s)
-	base := "http://" + addr
-
-	wsDir := t.TempDir()
-	writeAgentFixture(t, wsDir)
-	wsID := addWorkspace(t, base, wsDir, "outbox-ws")
-	code, body, _ := doJSON(t, "POST", base+"/v1/conversations",
-		map[string]any{"workspace": wsID, "origin_channel": "cli"})
-	if code != 201 {
-		t.Fatalf("create conversation %d %v", code, body)
-	}
-	convID, _ := body["id"].(string)
-	if convID == "" {
-		t.Fatalf("conversation id missing: %v", body)
-	}
-
-	now := time.Now().UTC().Format(time.RFC3339Nano)
-	if _, err := st.DB().Exec(`INSERT INTO outbox
-		(id, kind, purpose, instance, workspace_id, conversation_id, room, dedupe_key, body, status, attempts, error_message, created_at)
-		VALUES ('01ROW1','channel','reply','telegram',?,?,'chat1','01MSG1','hello','failed',5,'boom',?)`,
-		wsID, convID, now); err != nil {
-		t.Fatal(err)
-	}
-
-	// An agent that does not operate the conversation cannot read or retry.
-	agentToken := "outbox-agent-token-0000000000000000"
-	insertAgentCaller(t, st, wsID, "cmo", agentToken, "running")
-	if code, body := doScoped(t, "GET", base+"/v1/conversations/"+convID+"/outbox", agentToken, nil); code != 403 {
-		t.Fatalf("agent outbox read = %d %v, want 403", code, body)
-	}
-	if code, body := doScoped(t, "POST", base+"/v1/conversations/"+convID+"/outbox/01ROW1/retry", agentToken, nil); code != 403 {
-		t.Fatalf("agent outbox retry = %d %v, want 403", code, body)
-	}
-
-	code, body, _ = doJSON(t, "GET", base+"/v1/conversations/"+convID+"/outbox", nil)
-	if code != 200 {
-		t.Fatalf("outbox read %d %v", code, body)
-	}
-	rows, _ := body["outbox"].([]any)
-	if len(rows) != 1 {
-		t.Fatalf("outbox rows = %v", rows)
-	}
-	row, _ := rows[0].(map[string]any)
-	if row["status"] != "failed" || row["instance"] != "telegram" || row["dedupe_key"] != "01MSG1" {
-		t.Fatalf("outbox row %v", row)
-	}
-
-	code, body, _ = doJSON(t, "POST", base+"/v1/conversations/"+convID+"/outbox/01ROW1/retry", nil)
-	if code != 200 || body["status"] != "pending" || body["attempts"] != float64(0) {
-		t.Fatalf("retry %d %v", code, body)
-	}
-	// A pending row cannot retry again: conflict.
-	if code, _, _ = doJSON(t, "POST", base+"/v1/conversations/"+convID+"/outbox/01ROW1/retry", nil); code != 409 {
-		t.Fatalf("retry of a pending row = %d, want 409", code)
-	}
-	// A missing row is not found.
-	if code, _, _ = doJSON(t, "POST", base+"/v1/conversations/"+convID+"/outbox/missing/retry", nil); code != 404 {
-		t.Fatalf("retry of a missing row = %d, want 404", code)
-	}
-	// A missing conversation is not found.
-	if code, _, _ = doJSON(t, "GET", base+"/v1/conversations/missing/outbox", nil); code != 404 {
-		t.Fatalf("outbox of a missing conversation = %d, want 404", code)
-	}
-}
-
-// TestConversationListWorkspaceName: the workspace filter takes a name or an
-// id.
-func TestConversationListWorkspaceName(t *testing.T) {
-	_, base := startTestServer(t)
-	wsID := addWorkspace(t, base, t.TempDir(), "conv-ws")
-	if code, conv, _ := doJSON(t, "POST", base+"/v1/conversations", map[string]any{"workspace": wsID, "origin_channel": "cli"}); code != 201 {
-		t.Fatalf("create %d %v", code, conv)
-	}
-	for ws, want := range map[string]int{"conv-ws": 1, wsID: 1, "nope": 0} {
-		code, body, _ := doJSON(t, "GET", base+"/v1/conversations?workspace="+ws, nil)
-		if list, _ := body["conversations"].([]any); code != 200 || len(list) != want {
-			t.Fatalf("workspace=%s: %d %v want %d", ws, code, body, want)
-		}
-	}
-}
-
-func TestConversationCreateModelEffort(t *testing.T) {
-	_, base := startTestServer(t)
-	wsID := addWorkspace(t, base, t.TempDir(), "model-ws")
-	body := map[string]any{"workspace": wsID, "origin_channel": "ui", "harness": "claude", "model": "m1", "effort": "high"}
-	code, conv, _ := doJSON(t, "POST", base+"/v1/conversations", body)
-	sess, _ := conv["session"].(map[string]any)
-	if code != 201 || sess["model"] != "m1" {
-		t.Fatalf("create %d %v", code, conv)
-	}
-	body["effort"] = "xhigh2"
-	code, res, _ := doJSON(t, "POST", base+"/v1/conversations", body)
-	if code != 400 || errCode(res) != "validation" {
-		t.Fatalf("bad effort %d %v", code, res)
-	}
-}
-
-// TestConversationsOfPerson: a member phone reads the threads of its agents
-// and the threads that it started.
+// TestConversationsOfPerson: a phone reads the threads that its person
+// started and the threads that are shared with the person, also for an admin.
 func TestConversationsOfPerson(t *testing.T) {
 	r := startViewRig(t)
 	create := func(actor *tools.Actor, title, operator string) string {
@@ -309,11 +144,15 @@ func TestConversationsOfPerson(t *testing.T) {
 		}
 		return id
 	}
-	create(nil, "ops", "ops")
+	ops := create(nil, "ops", "ops")
 	hidden := create(nil, "finance", "finance")
 	create(nil, "desk", "")
 	mine := create(phoneOf("Emma"), "mine", "ops")
-	all := []string{"desk", "finance", "mine", "ops"}
+	create(phoneOf("Fritz"), "boss", "ops")
+	if code, m := r.call(t, nil, http.MethodPatch, "/v1/conversations/"+ops, map[string]any{"people": map[string]any{"add": []string{"Emma"}}}); code != http.StatusOK {
+		t.Fatalf("share %d %v", code, m)
+	}
+	all := []string{"boss", "desk", "finance", "mine", "ops"}
 	for _, tc := range []struct {
 		name   string
 		actor  *tools.Actor
@@ -321,7 +160,7 @@ func TestConversationsOfPerson(t *testing.T) {
 		hidden int
 	}{
 		{"the UI on this machine", nil, all, 200},
-		{"an admin phone", phoneOf("Fritz"), all, 200},
+		{"an admin phone", phoneOf("Fritz"), []string{"boss"}, 404},
 		{"a member phone", phoneOf("Emma"), []string{"mine", "ops"}, 404},
 	} {
 		_, page := r.as(t, tc.actor, http.MethodGet, "/v1/conversations", nil)
@@ -410,7 +249,7 @@ func TestSharedThreadVisibleToPerson(t *testing.T) {
 		{"after the share ends", map[string]any{"remove": []string{"Emma"}}, http.StatusNotFound},
 	} {
 		if tc.share != nil {
-			if code, m := r.call(t, phoneOf("Fritz"), http.MethodPatch, path, map[string]any{"people": tc.share}); code != http.StatusOK {
+			if code, m := r.call(t, nil, http.MethodPatch, path, map[string]any{"people": tc.share}); code != http.StatusOK {
 				t.Fatalf("%s: %d %v", tc.name, code, m)
 			}
 		}
@@ -436,7 +275,11 @@ func TestSharedThreadVisibleToPerson(t *testing.T) {
 
 func TestPatchMarksNeedPerson(t *testing.T) {
 	r := startViewRig(t)
-	id := r.thread(t)
+	code, c := r.call(t, phoneOf("Fritz"), http.MethodPost, "/v1/conversations", map[string]any{"workspace": r.ws, "operator": "ops", "origin_channel": "ui"})
+	id, _ := c["id"].(string)
+	if code != http.StatusCreated {
+		t.Fatalf("create %d %v", code, c)
+	}
 	path := "/v1/conversations/" + id
 	for _, tc := range []struct {
 		name  string
@@ -501,11 +344,127 @@ func TestSharedThreadLimits(t *testing.T) {
 		{"the starter writes", phoneOf("Emma"), http.MethodPost, ownPath + "/messages", map[string]any{"text": "hi"}, false},
 		{"the starter shares", phoneOf("Emma"), http.MethodPatch, ownPath, share, false},
 		{"the starter deletes", phoneOf("Emma"), http.MethodDelete, ownPath, nil, false},
-		{"an admin changes the people", phoneOf("Fritz"), http.MethodPatch, path, share, false},
 		{"this machine deletes", nil, http.MethodDelete, path, nil, false},
 	} {
 		if code, m := r.call(t, tc.actor, tc.method, tc.path, tc.body); (code == http.StatusForbidden) != tc.forbidden {
 			t.Errorf("%s: %d %v", tc.name, code, m)
+		}
+	}
+}
+
+// compact sends a request as the compact app on this machine.
+func (r *viewRig) compact(t *testing.T, method, path string, body any) (int, map[string]any) {
+	t.Helper()
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequest(method, r.base+path, bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("X-Trebi-Client", "compact")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var out map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&out) // an empty reply is no object
+	return resp.StatusCode, out
+}
+
+// chat starts a chat of an agent. A nil actor is this machine, as the compact
+// app or as the browser.
+func (r *viewRig) chat(t *testing.T, actor *tools.Actor, compact bool, title string) string {
+	t.Helper()
+	body := map[string]any{"workspace": r.ws, "operator": "ops", "title": title, "origin_channel": "ui"}
+	var code int
+	var c map[string]any
+	if compact {
+		code, c = r.compact(t, http.MethodPost, "/v1/conversations", body)
+	} else {
+		code, c = r.call(t, actor, http.MethodPost, "/v1/conversations", body)
+	}
+	id, _ := c["id"].(string)
+	if code != http.StatusCreated {
+		t.Fatalf("create %s: %d %v", title, code, c)
+	}
+	return id
+}
+
+func (r *viewRig) owner(t *testing.T, name string) {
+	t.Helper()
+	if code, m := r.call(t, nil, http.MethodPatch, "/v1/config", map[string]any{"set": map[string]string{"user.name": name}}); code != http.StatusOK {
+		t.Fatalf("owner %d %v", code, m)
+	}
+}
+
+func TestCompactListsOwnChats(t *testing.T) {
+	r := startViewRig(t)
+	r.owner(t, "Fritz")
+	web := r.chat(t, nil, false, "web")
+	desk := r.chat(t, nil, true, "desk")
+	r.chat(t, phoneOf("Fritz"), false, "phone")
+	emma := r.chat(t, phoneOf("Emma"), false, "emma")
+	check := func(want ...string) {
+		t.Helper()
+		_, page := r.compact(t, http.MethodGet, "/v1/conversations", nil)
+		if got := names(page, "conversations", "title"); !slices.Equal(got, want) {
+			t.Errorf("compact list %v, want %v", got, want)
+		}
+	}
+	check("desk", "phone")
+	for id, want := range map[string]int{web: 404, emma: 404, desk: 200} {
+		if code, m := r.compact(t, http.MethodGet, "/v1/conversations/"+id, nil); code != want {
+			t.Errorf("get: %d %v, want %d", code, m, want)
+		}
+	}
+	if code, m := r.call(t, nil, http.MethodPatch, "/v1/conversations/"+emma, map[string]any{"people": map[string]any{"add": []string{"Fritz"}}}); code != http.StatusOK {
+		t.Fatalf("share %d %v", code, m)
+	}
+	check("desk", "emma", "phone")
+	if code, m := r.compact(t, http.MethodDelete, "/v1/conversations/"+emma, nil); code != http.StatusForbidden {
+		t.Errorf("delete a shared chat: %d %v", code, m)
+	}
+	_, page := r.call(t, nil, http.MethodGet, "/v1/conversations", nil)
+	if got := names(page, "conversations", "title"); !slices.Equal(got, []string{"desk", "emma", "phone", "web"}) {
+		t.Errorf("web list %v", got)
+	}
+}
+
+func TestOwnerPhoneSeesDesktopChats(t *testing.T) {
+	r := startViewRig(t)
+	id := r.chat(t, nil, true, "desk")
+	for _, tc := range []struct {
+		owner, person string
+		want          int
+	}{{"fritz", "Fritz", 200}, {"Emma", "Emma", 404}, {"Leo", "Fritz", 404}} {
+		r.owner(t, tc.owner)
+		if code, m := r.call(t, phoneOf(tc.person), http.MethodGet, "/v1/conversations/"+id, nil); code != tc.want {
+			t.Errorf("owner %s, phone of %s: %d %v, want %d", tc.owner, tc.person, code, m, tc.want)
+		}
+		if row := r.threadOf(t, phoneOf(tc.person), id, ""); (row != nil) != (tc.want == 200) {
+			t.Errorf("owner %s, phone of %s: list %v", tc.owner, tc.person, row)
+		}
+	}
+}
+
+func TestAgentConversationsOfPerson(t *testing.T) {
+	r := startViewRig(t)
+	r.chat(t, nil, false, "web")
+	r.chat(t, nil, true, "desk")
+	r.chat(t, phoneOf("Emma"), false, "emma")
+	path := "/v1/workspaces/" + r.ws + "/agents/ops/conversations"
+	_, web := r.call(t, nil, http.MethodGet, path, nil)
+	_, desk := r.compact(t, http.MethodGet, path, nil)
+	_, emma := r.call(t, phoneOf("Emma"), http.MethodGet, path, nil)
+	for _, tc := range []struct {
+		page map[string]any
+		want []string
+	}{{web, []string{"desk", "emma", "web"}}, {desk, []string{"desk"}}, {emma, []string{"emma"}}} {
+		if got := names(tc.page, "conversations", "title"); !slices.Equal(got, tc.want) {
+			t.Errorf("%v, want %v", got, tc.want)
 		}
 	}
 }

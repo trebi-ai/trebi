@@ -287,6 +287,7 @@ func schemaMetas() map[string]keyMeta {
 		"defaults.related.min_normal":          restart(keyMeta{typ: TypeInt}),
 		"defaults.related.max_terms":           restart(keyMeta{typ: TypeInt}),
 		"defaults.keep_runs":                   {typ: TypeInt},
+		"defaults.keep_skips":                  {typ: TypeInt},
 		"api.host":                             restart(keyMeta{typ: TypeString}),
 		"api.port":                             restart(keyMeta{typ: TypeInt}),
 		"api.tls.cert":                         restart(keyMeta{typ: TypeString}),

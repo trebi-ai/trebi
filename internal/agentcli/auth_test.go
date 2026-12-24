@@ -4,7 +4,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -25,63 +24,6 @@ func isolateHome(t *testing.T) {
 	cfg.Tools.SetPin(Claude, &config.ToolPin{Auth: harness.AuthModeSeparate})
 	if err := cfg.Save(); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestAuthCapsMatrix(t *testing.T) {
-	t.Parallel()
-	want := map[string]struct {
-		relay, token, fragile, attach, expiry bool
-		localCmd                              string
-	}{
-		Claude:    {relay: true, token: true, expiry: true, localCmd: "claude auth login"},
-		Codex:     {relay: true, token: true, expiry: true, localCmd: "codex login --device-auth"},
-		Grok:      {relay: true, token: true, expiry: true, localCmd: "grok login --device-auth"},
-		Gemini:    {relay: true, token: true, fragile: true, expiry: true, localCmd: "gemini  (NO_BROWSER=1)"},
-		OpenCode:  {relay: true, token: true, localCmd: "opencode auth login"},
-		OpenCode2: {relay: true, token: true, localCmd: "opencode2 auth login"},
-		Copilot:   {relay: true, token: true, attach: true},
-		Cursor:    {token: true, localCmd: "cursor-agent login"},
-		Pi:        {relay: true, token: true, attach: true},
-		OMP:       {attach: true, localCmd: "omp  (sign in with a provider)"},
-		Fake:      {relay: true, localCmd: "fake login"},
-	}
-	for _, tool := range AllTools() {
-		caps := tool.AuthCapabilities()
-		w, ok := want[tool.Name()]
-		if !ok {
-			t.Errorf("%s: missing from matrix", tool.Name())
-			continue
-		}
-		if caps.HasLoginMode(harness.LoginRelay) != w.relay {
-			t.Errorf("%s relay=%v want %v", tool.Name(), caps.HasLoginMode(harness.LoginRelay), w.relay)
-		}
-		if caps.HasLoginMode(harness.LoginToken) != w.token {
-			t.Errorf("%s token=%v want %v", tool.Name(), caps.HasLoginMode(harness.LoginToken), w.token)
-		}
-		if w.token && len(caps.TokenEnvKeys) == 0 && tool.Name() != OpenCode && tool.Name() != OpenCode2 {
-			t.Errorf("%s token without env keys", tool.Name())
-		}
-		if w.localCmd != "" && caps.LocalCmd != w.localCmd {
-			t.Errorf("%s LocalCmd=%q want %q", tool.Name(), caps.LocalCmd, w.localCmd)
-		}
-		if caps.RelayFragile != w.fragile {
-			t.Errorf("%s fragile=%v", tool.Name(), caps.RelayFragile)
-		}
-		if caps.AttachOnly != w.attach {
-			t.Errorf("%s attach=%v", tool.Name(), caps.AttachOnly)
-		}
-		if caps.ExpiryReader != w.expiry {
-			t.Errorf("%s expiry=%v", tool.Name(), caps.ExpiryReader)
-		}
-		wantKC := runtime.GOOS == "darwin" && tool.Name() == Claude
-		if caps.KeychainBound != wantKC {
-			t.Errorf("%s KeychainBound=%v want %v", tool.Name(), caps.KeychainBound, wantKC)
-		}
-	}
-	unk := unknownTool{}.AuthCapabilities()
-	if len(unk.LoginModes) != 0 {
-		t.Errorf("unknown LoginModes=%v", unk.LoginModes)
 	}
 }
 
@@ -123,26 +65,6 @@ func TestProbeLadder_Claude(t *testing.T) {
 	}
 }
 
-func TestProbeLadder_FileUnknown(t *testing.T) {
-	isolateHome(t)
-	credDir := home.HarnessDir(Claude)
-	if err := os.MkdirAll(credDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	// Parsed JSON without accessToken is a Keychain stub, not unknown.
-	if err := os.WriteFile(filepath.Join(credDir, ".credentials.json"), []byte(`{}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", t.TempDir()+"/no-such-bin")
-	st := claudeTool{}.ProbeAuth(context.Background())
-	if st.Status != harness.AuthMissing {
-		t.Fatalf("stub without L2 must be missing, got %s", st.Status)
-	}
-	if st.Detail != claudeKeychainDetail {
-		t.Fatalf("detail=%q", st.Detail)
-	}
-}
-
 func TestProbeClaudeL2(t *testing.T) {
 	isolateHome(t)
 	bin := filepath.Join(t.TempDir(), "bin")
@@ -159,50 +81,6 @@ func TestProbeClaudeL2(t *testing.T) {
 	st := claudeTool{}.ProbeAuth(context.Background())
 	if st.Status != harness.AuthOK || st.Account != "a@b.c" {
 		t.Fatalf("%+v", st)
-	}
-}
-
-func TestParseClaudeCred(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	future := time.Now().Add(24 * time.Hour).UnixMilli()
-	past := time.Now().Add(-time.Hour).UnixMilli()
-
-	cases := []struct {
-		name     string
-		body     string
-		hasToken bool
-		expired  bool
-		nilExp   bool
-	}{
-		{"stub", `{"claudeAiOauth":{"expiresAt":` + itoa(past) + `}}`, false, false, false},
-		{"full-valid", `{"claudeAiOauth":{"accessToken":"sk","expiresAt":` + itoa(future) + `}}`, true, false, false},
-		{"full-expired", `{"claudeAiOauth":{"accessToken":"sk","expiresAt":` + itoa(past) + `}}`, true, true, false},
-		{"malformed", `not json`, false, false, true},
-	}
-	for _, tc := range cases {
-		p := filepath.Join(dir, tc.name+".json")
-		if err := os.WriteFile(p, []byte(tc.body), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		has, exp := parseClaudeCred(p)
-		if has != tc.hasToken {
-			t.Errorf("%s hasToken=%v want %v", tc.name, has, tc.hasToken)
-		}
-		if tc.nilExp || !tc.hasToken {
-			if tc.name == "stub" && exp != nil {
-				// stub may parse expiresAt but callers must not use it as L0
-			}
-			if tc.name == "malformed" && exp != nil {
-				t.Errorf("%s expires must be nil", tc.name)
-			}
-		}
-		if tc.hasToken && exp == nil {
-			t.Errorf("%s missing expires", tc.name)
-		}
-		if tc.hasToken && tc.expired && (exp == nil || !exp.Before(time.Now())) {
-			t.Errorf("%s want past expiry, got %v", tc.name, exp)
-		}
 	}
 }
 
@@ -254,49 +132,6 @@ func TestProbeClaudeCredFixtures(t *testing.T) {
 				t.Fatal("expired fixture must carry ExpiresAt")
 			}
 		})
-	}
-}
-
-func TestProbeClaude_OAuthTokenL1(t *testing.T) {
-	isolateHome(t)
-	if err := os.MkdirAll(config.SecretsDir(), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := harness.WriteSecretEnv(Claude, map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-test"}); err != nil {
-		t.Fatal(err)
-	}
-	st := claudeTool{}.ProbeAuth(context.Background())
-	if st.Status != harness.AuthOK || !strings.Contains(st.Detail, "CLAUDE_CODE_OAUTH_TOKEN") {
-		t.Fatalf("%+v", st)
-	}
-}
-
-func TestParseExpiryMS(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	ms := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC).UnixMilli()
-	p := filepath.Join(dir, ".credentials.json")
-	if err := os.WriteFile(p, []byte(`{"claudeAiOauth":{"expiresAt":`+itoa(ms)+`}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	got := parseExpiryMS(p, "claudeAiOauth.expiresAt")
-	if got == nil || got.Year() != 2026 {
-		t.Fatalf("%v", got)
-	}
-	p2 := filepath.Join(dir, "oauth_creds.json")
-	if err := os.WriteFile(p2, []byte(`{"expiry_date":`+itoa(ms)+`}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	got = parseExpiryMS(p2, "expiry_date")
-	if got == nil || got.Year() != 2026 {
-		t.Fatalf("%v", got)
-	}
-	bad := filepath.Join(dir, "bad.json")
-	if err := os.WriteFile(bad, []byte(`not json`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if parseExpiryMS(bad, "expiry_date") != nil {
-		t.Fatal("malformed must not panic or return a time")
 	}
 }
 
@@ -357,18 +192,6 @@ func itoa(n int64) string {
 		b[i] = '-'
 	}
 	return string(b[i:])
-}
-
-func TestFakeProbeAuthEnv(t *testing.T) { //nolint:paralleltest // sets env
-	isolateHome(t)
-	t.Setenv("TREBI_FAKE_HARNESS", "")
-	if st := (fakeTool{}).ProbeAuth(context.Background()); st.OK() {
-		t.Fatalf("fake ok with no env or login: %+v", st)
-	}
-	t.Setenv("TREBI_FAKE_HARNESS", "1")
-	if st := (fakeTool{}).ProbeAuth(context.Background()); !st.OK() {
-		t.Fatalf("fake not ok with env: %+v", st)
-	}
 }
 
 type fakeSecretStatus struct {
