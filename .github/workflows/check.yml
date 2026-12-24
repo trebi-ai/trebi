@@ -25,15 +25,15 @@ concurrency:
 
 jobs:
   # Plain tests on Linux, in two shards. The race jobs below run in parallel
-  # with this job. The suite takes 13 to 20 minutes alone on mpc (2026-12-20);
-  # `slow` holds runs, api, daemon, connectors, and apps, and `rest` holds the
-  # other packages (scripts/test.shard.sh). A package gets 20 minutes, because
-  # internal/apps and internal/api take up to 10 minutes on a slow run. The
-  # job gets 30 minutes. The temp files of the tests go to /dev/shm: the disk
-  # of mpc is slow, and the job was IO-bound.
+  # with this job. `slow` holds runs, api, daemon, connectors, and apps, and
+  # `rest` holds the other packages (scripts/test.shard.sh). Run them on top:
+  # about 1.5 min and 0.5 min (2026-12-23). A fork PR runs them on mpc, which
+  # takes up to 12 min, so the timeouts fit mpc. The repository variable
+  # TREBI_TEST_RUNS_ON (a JSON array of labels) overrides the default. The temp
+  # files of the tests go to /dev/shm, because the disk of mpc is slow.
   test:
     name: test (${{ matrix.shard }})
-    runs-on: [self-hosted, Linux, X64]
+    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.fork && '["self-hosted","Linux","X64"]' || vars.TREBI_TEST_RUNS_ON || '["top"]') }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -132,7 +132,7 @@ jobs:
           # shellcheck disable=SC2086
           go test -race -timeout "$RACE_TIMEOUT" "${args[@]}" $PKGS
 
-  # On mini, as the race jobs, so the two slots of mpc stay free for the tests.
+  # On mini, as the race jobs, so the two slots of mpc stay free for the other jobs.
   # GOOS makes it lint the Linux files. The full run has no base to lint from.
   lint:
     if: ${{ !inputs.full }}
