@@ -88,9 +88,8 @@ func TestQuestionRoutes(t *testing.T) {
 	}
 }
 
-// TestQuestionAnswerByMobilePerson: a phone answers as its person. A phone
-// with no person, a linked machine, and a person at the UI answer as the
-// admins.
+// TestQuestionAnswerByMobilePerson: a phone answers as its person. A linked
+// machine and a person at the UI answer as the admins.
 func TestQuestionAnswerByMobilePerson(t *testing.T) {
 	a := newAudienceFixture(t)
 	q := a.e.base + "/v1/questions"
