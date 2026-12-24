@@ -132,6 +132,10 @@ const (
 	KindToolNeeded Kind = "tool_needed"
 	// KindToolChanged is a tool on this machine that differs from the lock.
 	KindToolChanged Kind = "tool_changed"
+	// KindMCPLogin is an MCP server of this machine that runs do not get before a login.
+	KindMCPLogin Kind = "mcp_login"
+	// KindToolsReview asks once which items of this machine runs get.
+	KindToolsReview Kind = "tools_review"
 	// KindQuestion is a question that a job or an agent asked a person in a
 	// chat. An answer, a close, or an expiry closes it.
 	KindQuestion Kind = "question"
@@ -1233,6 +1237,12 @@ func kindSpecs() map[Kind]KindSpec { //nolint:funlen // static §7 table
 		KindToolChanged: {
 			Kind: KindToolChanged, Severity: SeverityAttention, InboxKind: InboxHealth, DismissCooldown: true,
 		},
+		KindMCPLogin: {
+			Kind: KindMCPLogin, Severity: SeverityAttention, InboxKind: InboxHealth,
+		},
+		KindToolsReview: {
+			Kind: KindToolsReview, Severity: SeverityAttention, InboxKind: InboxHealth,
+		},
 	}
 }
 
@@ -1452,6 +1462,10 @@ func (o RaiseOpts) defaultTitle() string { //nolint:gocyclo,cyclop,funlen // one
 		return "This job needs " + cmp.Or(toolOfAsk(o.Subject), "a tool")
 	case KindToolChanged:
 		return cmp.Or(toolOfChange(o.Subject).tool, "A tool") + " changed on this machine"
+	case KindMCPLogin:
+		return "Log in to " + cmp.Or(strings.TrimPrefix(o.Subject, "mcp-login/"), "an MCP server") + " for runs"
+	case KindToolsReview:
+		return "Choose what runs use from this machine"
 	case KindQuestion:
 		return who + " asks a question"
 	case KindPhonePair:

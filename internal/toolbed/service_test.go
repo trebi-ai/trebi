@@ -197,6 +197,9 @@ func (f *fakeBed) WhichMCP(_ context.Context, name string) (atb.WhichMCP, error)
 }
 
 func (f *fakeBed) FoundMCP(context.Context) ([]tbh.FoundMCP, error) { return nil, nil }
+func (f *fakeBed) ScanSkills(context.Context, atb.ScanOptions) (atb.SkillScan, error) {
+	return atb.SkillScan{}, nil
+}
 
 func (f *fakeBed) Facts() tbh.Facts {
 	if f.facts != nil {

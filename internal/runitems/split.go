@@ -28,7 +28,7 @@ var (
 
 // Split cuts file at each # and ## heading outside a code block. label names
 // the file for a file with no heading.
-func Split(file []byte, label string) []Section {
+func Split(file []byte, label string) []Section { //nolint:gocyclo // one pass over the lines, one over the parts
 	text := strings.ReplaceAll(strings.ReplaceAll(string(file), "\r\n", "\n"), "\r", "\n")
 	lines := strings.Split(text, "\n")
 	lastFence := map[string]int{}

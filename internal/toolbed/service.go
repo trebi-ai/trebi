@@ -65,6 +65,7 @@ type Bed interface {
 	WhichMCP(ctx context.Context, name string) (atb.WhichMCP, error)
 	MCPServers(ctx context.Context, o atb.MCPServersOptions) ([]atb.MCPServer, error)
 	FoundMCP(ctx context.Context) ([]tbh.FoundMCP, error)
+	ScanSkills(ctx context.Context, o atb.ScanOptions) (atb.SkillScan, error)
 	Facts() tbh.Facts
 }
 

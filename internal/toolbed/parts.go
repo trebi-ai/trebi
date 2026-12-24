@@ -381,3 +381,12 @@ func (s *Service) FoundMCP(ctx context.Context) ([]harness.MCPServer, error) {
 	}
 	return harness.FromFoundMCP(filtered, nil), nil
 }
+
+// ScanSkills reads the skill folders of the harnesses. It writes nothing.
+func (s *Service) ScanSkills(ctx context.Context) (atb.SkillScan, error) {
+	b, err := s.openBed(ctx, "", nil)
+	if err != nil {
+		return atb.SkillScan{}, err
+	}
+	return b.ScanSkills(ctx, atb.ScanOptions{})
+}

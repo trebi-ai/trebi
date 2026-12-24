@@ -164,6 +164,9 @@ func (b *routeBed) SkillsFor(context.Context, []string) ([]atb.SkillRow, error) 
 }
 
 func (b *routeBed) FoundMCP(context.Context) ([]tbh.FoundMCP, error) { return nil, nil }
+func (b *routeBed) ScanSkills(context.Context, atb.ScanOptions) (atb.SkillScan, error) {
+	return atb.SkillScan{}, nil
+}
 
 func (b *routeBed) Facts() tbh.Facts { return tbh.NewFacts("", "", nil) }
 

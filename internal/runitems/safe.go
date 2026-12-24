@@ -18,20 +18,6 @@ var (
 	wordRun   = regexp.MustCompile(`[A-Za-z0-9]{16,}`)
 )
 
-// tokenLike reports that s has a part that looks like a key: a known key
-// prefix, a UUID, or a long run of letters and digits.
-func tokenLike(s string) bool {
-	if keyPrefix.MatchString(s) || uuid.MatchString(s) {
-		return true
-	}
-	for _, r := range wordRun.FindAllString(s, -1) {
-		if len(r) >= 32 || strings.ContainsAny(r, "0123456789") && strings.ContainsFunc(r, func(c rune) bool { return c > '9' }) {
-			return true
-		}
-	}
-	return false
-}
-
 // SafeAddress gives the scheme, host, and path of a server address. It drops
 // the user info, the query, and each part of the path that looks like a key.
 func SafeAddress(raw string) string {
@@ -56,6 +42,20 @@ func SafeAddress(raw string) string {
 // values of flags with a key-like name, and each word that looks like a key.
 func SafeCommand(cmd string, args []string) string {
 	return safeWords(append([]string{cmd}, args...))
+}
+
+// tokenLike reports that s has a part that looks like a key: a known key
+// prefix, a UUID, or a long run of letters and digits.
+func tokenLike(s string) bool {
+	if keyPrefix.MatchString(s) || uuid.MatchString(s) {
+		return true
+	}
+	for _, r := range wordRun.FindAllString(s, -1) {
+		if len(r) >= 32 || strings.ContainsAny(r, "0123456789") && strings.ContainsFunc(r, func(c rune) bool { return c > '9' }) {
+			return true
+		}
+	}
+	return false
 }
 
 func safeWords(words []string) string {
