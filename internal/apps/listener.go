@@ -543,18 +543,18 @@ func UIOrigins(scheme, addr, node string) []string {
 	return append(out, ShellOrigin)
 }
 
+// EndViews closes the live sockets, the chat streams, and the sockets of the services of remote viewers, after a change of access. A page with a good session connects again.
+func (l *Listener) EndViews() {
+	l.closeSockets(core.ClosePolicy)
+	l.endStreams()
+}
+
 // uiOrigins lists the origins that may frame an app page now.
 func (l *Listener) uiOrigins(ctx context.Context) []string {
 	if l.opts.UIOrigins == nil {
 		return nil
 	}
 	return l.opts.UIOrigins(l.opts.Tailnet.Node(ctx, l.addr))
-}
-
-// EndViews closes the live sockets, the chat streams, and the sockets of the services of remote viewers, after a change of access. A page with a good session connects again.
-func (l *Listener) EndViews() {
-	l.closeSockets(core.ClosePolicy)
-	l.endStreams()
 }
 
 // endStreams ends the open chat streams and the requests of remote viewers. A page opens its stream again.
