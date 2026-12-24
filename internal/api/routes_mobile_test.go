@@ -323,13 +323,12 @@ func TestPeopleGateMemberPhone(t *testing.T) {
 	if code, body := as(phone("mobile:Fritz phone", "Fritz"), http.MethodPatch, roleURL+"Emma", map[string]any{"role": "admin"}); code != http.StatusOK || body["role"] != "admin" {
 		t.Fatalf("an admin on the role route: %d %v", code, body)
 	}
-	for _, a := range []*tools.Actor{phone("machine:Studio", ""), phone("mobile:Old phone", "")} {
-		if code, body := as(a, http.MethodPatch, roleURL+"Fritz", map[string]any{"role": "member"}); code != http.StatusOK || body["role"] != "member" {
-			t.Fatalf("%s on the role route: %d %v", a.Name, code, body)
-		}
-		if code, body := as(a, http.MethodPatch, roleURL+"Fritz", map[string]any{"role": "admin"}); code != http.StatusOK || body["role"] != "admin" {
-			t.Fatalf("%s on the role route again: %d %v", a.Name, code, body)
-		}
+	machine := phone("machine:Studio", "")
+	if code, body := as(machine, http.MethodPatch, roleURL+"Fritz", map[string]any{"role": "member"}); code != http.StatusOK || body["role"] != "member" {
+		t.Fatalf("a machine on the role route: %d %v", code, body)
+	}
+	if code, body := as(machine, http.MethodPatch, roleURL+"Fritz", map[string]any{"role": "admin"}); code != http.StatusOK || body["role"] != "admin" {
+		t.Fatalf("a machine on the role route again: %d %v", code, body)
 	}
 }
 
@@ -590,6 +589,7 @@ func TestForwardPhoneGate(t *testing.T) {
 		{"a member adds a workspace", "Emma", "full", http.MethodPost, "/v1/workspaces", http.StatusForbidden},
 		{"a member adds a job", "Emma", "full", http.MethodPost, "/v1/jobs", http.StatusForbidden},
 		{"a member uses another machine", "Emma", "full", http.MethodGet, "/v1/jobs", http.StatusForbidden},
+		{"a phone with no person", "", "full", http.MethodGet, "/v1/jobs", http.StatusForbidden},
 		{"an admin changes a role", "Fritz", "full", http.MethodPatch, "/v1/workspaces/ws1/people/Emma", http.StatusConflict},
 	} {
 		req := httptest.NewRequest(tc.method, tc.url, strings.NewReader(`{}`))

@@ -1301,8 +1301,12 @@ func (s *Server) phoneApp(r *http.Request, id string, may func(*apps.Listener, c
 
 // serveRelayApps answers the apps address of a paired phone. It is not a route
 // of /v1: the listener applies the read scope itself. A caller with no person,
-// also a linked machine, finds nothing.
+// also a linked machine, finds nothing. A phone with no person learns why.
 func (s *Server) serveRelayApps(w http.ResponseWriter, r *http.Request) {
+	if a, _ := tools.ActorFrom(r.Context()); a.NeedsPerson() {
+		writePersonRequired(w)
+		return
+	}
 	if _, ok := personOf(r); !ok {
 		writeErr(w, http.StatusNotFound, "not_found", "not found")
 		return

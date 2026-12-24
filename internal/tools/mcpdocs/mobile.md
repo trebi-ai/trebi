@@ -38,7 +38,7 @@ Refuse a waiting device.
 - `id` (string, required): the request id from `pending`.
 
 ### list
-List the paired phones. The reply is `{"items": [{"id", "name", "person", "platform", "scope", "created_at", "last_seen_at", "connected"}]}`. `scope` is `full` or `read`. `person` is empty for another machine and for a phone that is linked to no person.
+List the paired phones. The reply is `{"items": [{"id", "name", "person", "platform", "scope", "created_at", "last_seen_at", "connected"}]}`. `scope` is `full` or `read`. `person` is empty for another machine and for a phone that is linked to no person. Such a phone shows nothing (`person_required`) until an update gives it a `person`.
 
 ### update
 Rename a phone, change its access, or say who uses it. A change of `scope` ends the open sessions of the phone, and the app connects again with the new access. A new `person` ends them in the same way.

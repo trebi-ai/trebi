@@ -763,7 +763,7 @@ func (s *Server) handleWorkspaceMoveGet(w http.ResponseWriter, r *http.Request) 
 // are in when the apps of the workspace are installed: their install goes on
 // after the call, and a failure of an install goes on the row of its app.
 func (s *Server) handleWorkspaceImport(w http.ResponseWriter, r *http.Request) {
-	if a, ok := tools.ActorFrom(r.Context()); !ok || a.Kind != tools.ActorMobile || !strings.HasPrefix(a.Name, "machine:") {
+	if a, ok := tools.ActorFrom(r.Context()); !ok || !a.IsMachine() {
 		writeForbidden(w, "Only another machine of the account can send a workspace.")
 		return
 	}

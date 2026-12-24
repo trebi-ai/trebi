@@ -35,6 +35,7 @@ func (r phoneRig) call(t *testing.T, person, method, path, body string) (int, st
 	return r.as(t, tools.Actor{Kind: tools.ActorMobile, Name: "mobile:phone", Scopes: []string{"full"}, Person: person}, method, path, body)
 }
 
+// as sends a request as the actor. An actor with no kind is this machine.
 func (r phoneRig) as(t *testing.T, actor tools.Actor, method, path, body string) (int, string) {
 	t.Helper()
 	// The bus stream ends only with its context.
@@ -42,8 +43,11 @@ func (r phoneRig) as(t *testing.T, actor tools.Actor, method, path, body string)
 	if strings.HasPrefix(path, "/v1/stream") {
 		limit = time.Second
 	}
-	ctx, cancel := context.WithTimeout(tools.WithActor(t.Context(), actor), limit)
+	ctx, cancel := context.WithTimeout(t.Context(), limit)
 	defer cancel()
+	if actor.Kind != "" {
+		ctx = tools.WithActor(ctx, actor)
+	}
 	rec := httptest.NewRecorder()
 	r.s.Root().ServeHTTP(rec, httptest.NewRequestWithContext(ctx, method, path, strings.NewReader(body)))
 	return rec.Code, rec.Body.String()
