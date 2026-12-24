@@ -111,20 +111,29 @@ trebi tool hooks --on
 
 `hooks --on` adds the hook entry of Claude and Codex, so their sessions outside Trebi also get the tools. Trebi never edits a shell file. For a plain shell, the user runs `toolbed hook add --shell zsh`. In a run, `toolbed which <command>` tells where a command comes from, and `toolbed skills` gives the recipes of the library. A strict run cannot change the tools.
 
-## Global instructions of each harness
+## What runs get from this machine
 
-Claude, Codex, and the other harnesses read a global instruction file, for example `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`. Trebi can keep one copy of that text and link the file of each harness to it. Then each harness reads the same rules.
+Runs do not read the personal setup of a harness. Trebi lists the skills, the MCP servers, and the instruction sections of each harness on this machine, and gives the items that are on to each run and conversation. It never changes a file of a harness.
 
 ```bash
-trebi tool instructions --json
-trebi tool instructions diff codex
-trebi tool instructions import claude --dry-run
-trebi tool instructions import claude --yes
-trebi tool instructions set own --harness claude --harness codex
-trebi tool instructions set --off
+trebi tool items list
+trebi tool items show Style
+trebi tool items off Style
+trebi tool items off docs --harness codex
+trebi tool items preview claude
+trebi tool items add instruction "Short replies" "Reply in short sentences."
+trebi tool items login docs
+```
+
+A choice is for all harnesses, and `--harness` sets an exception for one harness. `preview` shows the text, the skills, and the servers that a run of that harness gets, and the items that it leaves out. `add` makes an item that only runs use. A server with a key stays in the file of its harness. The assistant uses `tool.items`, `tool.items_set`, `tool.items_preview`, and the `tool.item_*` actions.
+
+## Instruction files of a repository
+
+```bash
+trebi tool instructions scan .
 trebi tool instructions scan . --fix
 ```
 
-`instructions` shows the source, the one copy, and the state of the file of each harness: `linked`, `missing`, `same`, `differs`, or `unsupported`. `diff` shows the text change of each file with other text than the one copy. `import <harness>` adopts the file of that harness as the one copy and links the file of each target harness to it. A file with other text stays. `set <source>` sets the source (`own`, `local:<path>`, or `github:<owner>/<repo>[/<path>][@<ref>]`) and the harnesses that link to it. `set --off` removes the entry, and each link becomes a plain file again. `scan [root]` lists each `CLAUDE.md` and `GEMINI.md` below the folder; with no root, it scans the current folder. `scan --fix` replaces each file with other text than the `AGENTS.md` next to it by the one line `@AGENTS.md`, with a backup.
+`scan [root]` lists each `CLAUDE.md` and `GEMINI.md` below the folder; with no root, it scans the current folder. `scan --fix` replaces each file with other text than the `AGENTS.md` next to it by the one line `@AGENTS.md`, with a backup.
 
-`import` and `scan --fix` change files. Run them with `--dry-run`, show the plan to the user, and ask before you run them with `--yes`. With neither flag, the command prints the plan and asks "Apply?" on a terminal; with no terminal, it prints the line with `--yes` and exits 2. The assistant uses `tool.instructions`, `tool.instructions_diff`, `tool.instructions_set`, `tool.instructions_import`, and `tool.instructions_scan`. `instructions_import` and `instructions_scan` with `fix` answer `confirm_required` with the plan when they have no `confirm`: show the plan to the user and repeat the call with `confirm: true`.
+`scan --fix` changes files. Run it with `--dry-run`, show the plan to the user, and ask before you run it with `--yes`. With neither flag, the command prints the plan and asks "Apply?" on a terminal; with no terminal, it prints the line with `--yes` and exits 2. The assistant uses `tool.instructions_scan`. With `fix` and no `confirm`, it answers `confirm_required` with the plan: show the plan to the user and repeat the call with `confirm: true`.

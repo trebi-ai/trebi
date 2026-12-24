@@ -45,7 +45,7 @@ Who can write: a person and the assistant write all scopes (the assistant only i
 
 A source bundle must hold a `SKILL.md`. The skill keeps the source, so `trebi skill refresh <name>` pulls it again; the reply reports `updated`. A skill with no source refreshes to no change.
 
-`trebi skill list` also shows **inherited** skills discovered from the user harness skill dirs the bridge injects (`~/.claude/skills`, `~/.codex/skills`, `~/.grok/skills`, `~/.config/opencode/skills`, `~/.cursor/skills-cursor`, `~/.pi/agent/skills`) and the shared Agent Skills dir (`~/.agents/skills`). A `SKILL.md` that is a single `@path` line (Claude's pointer form) is followed to that file; the row's path is the directory that holds the real document. Those rows are read-only: edit, refresh, delete, and file writes are refused. Edit the origin folder instead. Inherited rows count as global. Managed rows are the ones in `~/.trebi/skills` and in the `skills` folders of workspaces, agents, and jobs. Toolbed places global skills into the harness homes from the Trebi layer; skills that toolbed keeps show provenance `toolbed` and are changed with toolbed, not here. A folder named `skills` in those places holds skills only: Trebi does not read a job in it.
+`trebi skill list` also shows **inherited** skills discovered from the harness skill folders of this machine (`~/.claude/skills`, `~/.codex/skills`, `~/.grok/skills`, `~/.config/opencode/skills`, `~/.cursor/skills-cursor`, `~/.pi/agent/skills`) and the shared Agent Skills dir (`~/.agents/skills`). A `SKILL.md` that is a single `@path` line (Claude's pointer form) is followed to that file; the row's path is the directory that holds the real document. Those rows are read-only: edit, refresh, delete, and file writes are refused. Edit the origin folder instead. Inherited rows count as global. Managed rows are the ones in `~/.trebi/skills` and in the `skills` folders of workspaces, agents, and jobs. Trebi writes no skill into a harness folder. `trebi tool items` turns a skill on or off for runs. Skills that toolbed keeps show provenance `toolbed` and are changed with toolbed, not here. A folder named `skills` in those places holds skills only: Trebi does not read a job in it.
 
 `--file` is **local only**; remote: pass `content`. Create the skill first, then put scripts with `trebi skill file`. `SKILL.md` writes 409 on the file command — use `trebi skill create` / the update path. File writes are denied for non-local provenance (git/registry/connector). `skill delete` is destructive — ask first.
 
@@ -61,7 +61,7 @@ trebi skill file put deploy run.sh --from ./run.sh --scope agent --owner cmo --w
 
 ## Archive a skill
 
-An archived skill keeps its folder, but it is in no run, in no harness home, and not in the assistant. Archive a skill that you do not need now and do not want to delete.
+An archived skill keeps its folder, but it is in no run and not in the assistant. Archive a skill that you do not need now and do not want to delete.
 
 ```bash
 trebi skill archive deploy --scope agent --owner cmo --workspace acme
@@ -70,7 +70,7 @@ trebi skill list --archived
 trebi skill list --include-archived
 ```
 
-Archive writes `archived_at` in `SKILL.md`. A wider skill of the same name takes the name in the runs of the owner. The name stays in use, so `skill create` with the same name fails with `conflict`. A global skill loses its harness links, and unarchive makes them again. A connector skill cannot be archived. A refresh or an edit of `SKILL.md` keeps the archive. `job show` lists the archived skills that the job asks for in `archived_skills`.
+Archive writes `archived_at` in `SKILL.md`. A wider skill of the same name takes the name in the runs of the owner. The name stays in use, so `skill create` with the same name fails with `conflict`. A connector skill cannot be archived. A refresh or an edit of `SKILL.md` keeps the archive. `job show` lists the archived skills that the job asks for in `archived_skills`.
 
 ## Secrets
 

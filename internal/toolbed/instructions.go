@@ -8,15 +8,10 @@ import (
 	"strings"
 
 	atb "github.com/trebi-ai/agent-toolbed"
-	tbh "github.com/trebi-ai/agent-toolbed/harness"
 )
 
 // InstructionBed is the instructions part of *atb.Bed that Trebi calls.
 type InstructionBed interface {
-	Instructions(ctx context.Context) (atb.InstructionsStatus, error)
-	InstructionDiff(ctx context.Context, id tbh.ID) ([]atb.InstructionDiff, error)
-	ImportInstructions(ctx context.Context, id tbh.ID, o atb.ImportInstructionsOptions) (atb.InstructionImportReport, error)
-	SetInstructions(ctx context.Context, spec atb.InstructionSpec, o atb.SetInstructionsOptions) (atb.InstructionImportReport, error)
 	ScanInstructions(ctx context.Context, o atb.InstructionScanOptions) (atb.InstructionScan, error)
 }
 
@@ -24,25 +19,6 @@ type InstructionBed interface {
 // person to ask. With yes, it answers a confirm of a plan. Each other
 // question needs an answer.
 type planAsker struct{ yes bool }
-
-// InstructionSetOpts sets the source of the instructions and the harnesses
-// that link to it. Off removes the entry. DryRun shows the change and writes
-// nothing.
-type InstructionSetOpts struct {
-	From      string   `json:"from"`
-	Harnesses []string `json:"harnesses,omitempty"`
-	Off       bool     `json:"off,omitempty"`
-	DryRun    bool     `json:"dry_run,omitempty"`
-}
-
-// InstructionImportOpts adopts the global instruction file of a harness as
-// the one copy. Confirm answers the question of the library before the
-// write. DryRun shows the change and writes nothing.
-type InstructionImportOpts struct {
-	Harness string `json:"harness"`
-	Confirm bool   `json:"confirm,omitempty"`
-	DryRun  bool   `json:"dry_run,omitempty"`
-}
 
 // InstructionScanOpts scans a folder for the instruction files of a
 // repository. Root is an absolute folder. Fix replaces each file that
@@ -64,98 +40,6 @@ type ConfirmRequiredError struct {
 }
 
 var _ InstructionBed = (*atb.Bed)(nil)
-
-// Instructions gives the source of the instructions, the one copy, and one
-// row for the global instruction file of each harness.
-func (s *Service) Instructions(ctx context.Context) (atb.InstructionsStatus, error) {
-	b, err := s.openInstructions(ctx, false)
-	if err != nil {
-		return atb.InstructionsStatus{}, err
-	}
-	return b.Instructions(ctx)
-}
-
-// InstructionDiff gives the harness files with other text than the one copy.
-// An empty harness gives each difference.
-func (s *Service) InstructionDiff(ctx context.Context, harness string) ([]atb.InstructionDiff, error) {
-	var id tbh.ID
-	if harness != "" {
-		var err error
-		if id, err = parseHarness(harness); err != nil {
-			return nil, err
-		}
-	}
-	b, err := s.openInstructions(ctx, false)
-	if err != nil {
-		return nil, err
-	}
-	diffs, err := b.InstructionDiff(ctx, id)
-	if err != nil {
-		return nil, instructionErr(err)
-	}
-	if diffs == nil {
-		diffs = []atb.InstructionDiff{}
-	}
-	return diffs, nil
-}
-
-// SetInstructions sets the source of the instructions and the harnesses that
-// link to it, or removes the entry with Off.
-func (s *Service) SetInstructions(ctx context.Context, o InstructionSetOpts) (atb.InstructionImportReport, error) {
-	spec, err := instructionSpec(o)
-	if err != nil {
-		return atb.InstructionImportReport{}, err
-	}
-	b, err := s.openInstructions(ctx, false)
-	if err != nil {
-		return atb.InstructionImportReport{}, err
-	}
-	rep, err := b.SetInstructions(ctx, spec, atb.SetInstructionsOptions{DryRun: o.DryRun})
-	if err != nil {
-		return rep, instructionErr(err)
-	}
-	if !o.DryRun && instructionChanged(rep) {
-		s.emit(ctx, "tool.updated", "tool", "")
-	}
-	return rep, nil
-}
-
-// ImportInstructions adopts the global instruction file of a harness as the
-// one copy. The write always needs Confirm; without it, the dry run is the
-// plan of ConfirmRequiredError.
-func (s *Service) ImportInstructions(ctx context.Context, o InstructionImportOpts) (atb.InstructionImportReport, error) {
-	name := strings.TrimSpace(o.Harness)
-	if name == "" {
-		return atb.InstructionImportReport{}, fmt.Errorf("%w: harness is required", ErrInvalid)
-	}
-	id, err := parseHarness(name)
-	if err != nil {
-		return atb.InstructionImportReport{}, err
-	}
-	b, err := s.openInstructions(ctx, o.Confirm)
-	if err != nil {
-		return atb.InstructionImportReport{}, err
-	}
-	if o.Confirm && !o.DryRun {
-		rep, err := b.ImportInstructions(ctx, id, atb.ImportInstructionsOptions{})
-		if err != nil {
-			return rep, instructionErr(err)
-		}
-		s.emit(ctx, "tool.updated", "tool", "")
-		return rep, nil
-	}
-	plan, err := b.ImportInstructions(ctx, id, atb.ImportInstructionsOptions{DryRun: true})
-	if err != nil {
-		return plan, instructionErr(err)
-	}
-	if o.DryRun {
-		return plan, nil
-	}
-	return plan, &ConfirmRequiredError{
-		what: "adopts " + plan.From + " as the one copy of the instructions and links each harness file to it",
-		Plan: plan,
-	}
-}
 
 // ScanInstructions gives the state of each CLAUDE.md and GEMINI.md below
 // Root. With Fix, each file that differs becomes a stub; the write needs
@@ -240,54 +124,6 @@ func (s *Service) openInstructions(ctx context.Context, confirm bool) (Instructi
 		return nil, fmt.Errorf("%w: this build of the library has no instructions", ErrInvalid)
 	}
 	return ib, nil
-}
-
-// parseHarness gives the id of a harness name. A name that the library
-// refuses gives ErrInvalid.
-func parseHarness(name string) (tbh.ID, error) {
-	id, err := tbh.ParseID(name)
-	if err != nil {
-		return "", fmt.Errorf("%w: %w", ErrInvalid, err)
-	}
-	return id, nil
-}
-
-// instructionSpec reads the source and the harnesses of a set.
-func instructionSpec(o InstructionSetOpts) (atb.InstructionSpec, error) {
-	from := strings.TrimSpace(o.From)
-	if o.Off {
-		if from != "" || len(o.Harnesses) > 0 {
-			return atb.InstructionSpec{}, fmt.Errorf("%w: off takes no from and no harnesses", ErrInvalid)
-		}
-		return atb.InstructionSpec{}, nil
-	}
-	if from == "" {
-		return atb.InstructionSpec{}, fmt.Errorf("%w: from is required", ErrInvalid)
-	}
-	spec := atb.InstructionSpec{From: atb.SkillSource(from)}
-	for _, name := range o.Harnesses {
-		id, err := parseHarness(strings.TrimSpace(name))
-		if err != nil {
-			return atb.InstructionSpec{}, err
-		}
-		spec.Harnesses = append(spec.Harnesses, id)
-	}
-	return spec, nil
-}
-
-// instructionChanged reports whether a report changes a file: the user file,
-// or the file of a harness.
-func instructionChanged(rep atb.InstructionImportReport) bool {
-	if rep.Config != nil && rep.Config.Changed {
-		return true
-	}
-	for _, ch := range rep.Sync {
-		switch ch.Action {
-		case tbh.InstructionLink, tbh.InstructionReplace, tbh.InstructionRelease:
-			return true
-		}
-	}
-	return false
 }
 
 // instructionErr maps an error of the library instructions to a toolbed

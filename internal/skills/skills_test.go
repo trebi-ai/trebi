@@ -3,7 +3,6 @@ package skills_test
 import (
 	"context"
 	"errors"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,8 +11,6 @@ import (
 	"testing/fstest"
 	"time"
 
-	tbh "github.com/trebi-ai/agent-toolbed/harness"
-
 	"github.com/trebi-ai/trebi/internal/harness"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/skills"
@@ -21,7 +18,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/storetest"
 )
 
-func TestSkillCRUDAndProjection(t *testing.T) {
+func TestSkillCRUD(t *testing.T) {
 	dir := t.TempDir()
 	home.SetBase(dir)
 	_ = home.EnsureDirs()
@@ -54,16 +51,8 @@ func TestSkillCRUDAndProjection(t *testing.T) {
 		t.Fatalf("%v %v", got, err)
 	}
 
-	_, err = svc.Update(ctx, skills.GlobalRef("demo-skill"), "# Demo v2\n", got.Hash, nil)
+	_, err = svc.Update(ctx, skills.GlobalRef("demo-skill"), "# Demo v2\n", got.Hash)
 	if err != nil {
-		t.Fatal(err)
-	}
-
-	proj, err := svc.ProjectForRun(ctx, skills.RunScope{}, []string{"demo-skill"}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Lstat(filepath.Join(proj, "demo-skill")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -74,46 +63,6 @@ func TestSkillCRUDAndProjection(t *testing.T) {
 	if len(list) != 0 {
 		t.Fatalf("after delete: %v", list)
 	}
-}
-
-// fakeSkillsPlacer keeps the links of each skill by name. harnesses is the
-// installed harnesses of SkillHarnesses, and harnessesErr makes that call fail.
-type fakeSkillsPlacer struct {
-	placed       map[string][]tbh.ID
-	harnesses    []tbh.ID
-	harnessesErr error
-	calls        []string
-}
-
-func (p *fakeSkillsPlacer) PlaceSkill(_ context.Context, name, _ string, harnesses []tbh.ID) error {
-	if p.placed == nil {
-		p.placed = map[string][]tbh.ID{}
-	}
-	p.placed[name] = slices.Clone(harnesses)
-	p.calls = append(p.calls, "place:"+name)
-	return nil
-}
-
-func (p *fakeSkillsPlacer) UnplaceSkill(_ context.Context, name string) error {
-	delete(p.placed, name)
-	p.calls = append(p.calls, "unplace:"+name)
-	return nil
-}
-
-func (p *fakeSkillsPlacer) SkillPlacement(_ context.Context, name string) (map[tbh.ID]bool, error) {
-	out := map[tbh.ID]bool{}
-	for _, h := range p.placed[name] {
-		out[h] = true
-	}
-	return out, nil
-}
-
-func (p *fakeSkillsPlacer) SkillHarnesses(context.Context) (map[tbh.ID]bool, error) {
-	out := map[tbh.ID]bool{}
-	for _, h := range p.harnesses {
-		out[h] = true
-	}
-	return out, p.harnessesErr
 }
 
 type fakeToolbedSource struct{ list []skills.ExternalSkill }
@@ -158,30 +107,8 @@ func TestToolbedSkillSource(t *testing.T) {
 			t.Fatalf("toolbed skill reached the global run set: %+v", r)
 		}
 	}
-	if _, err := svc.Update(ctx, skills.GlobalRef("notes"), "# no\n", "", nil); !errors.Is(err, skills.ErrToolbed) {
+	if _, err := svc.Update(ctx, skills.GlobalRef("notes"), "# no\n", ""); !errors.Is(err, skills.ErrToolbed) {
 		t.Fatalf("update toolbed: %v", err)
-	}
-}
-
-// TestUpdateOneHarnessKeepsOthers: a change to one harness keeps the links
-// of the other harnesses.
-func TestUpdateOneHarnessKeepsOthers(t *testing.T) {
-	svc, _ := newCacheEnv(t)
-	p := &fakeSkillsPlacer{harnesses: []tbh.ID{tbh.Claude, tbh.Codex, tbh.Pi}, placed: map[string][]tbh.ID{"deploy": {tbh.Codex}}}
-	svc.WithPlacer(p)
-	ref := skills.GlobalRef("deploy")
-	if _, err := svc.Create(t.Context(), skills.CreateOpts{Ref: ref, SkillMD: "# Deploy\n"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.Update(t.Context(), ref, "", "", map[string]bool{"claude": true}); err != nil {
-		t.Fatal(err)
-	}
-	if got := p.placed["deploy"]; !slices.Equal(got, []tbh.ID{tbh.Claude, tbh.Codex}) {
-		t.Fatalf("placed %v, want [claude codex]", got)
-	}
-	want := map[string]bool{"claude": true, "codex": true, "pi": false}
-	if sk := getSkill(t, svc, ref); !maps.Equal(sk.Harnesses, want) {
-		t.Fatalf("harnesses %v, want %v", sk.Harnesses, want)
 	}
 }
 
@@ -225,7 +152,7 @@ func TestSkills_InheritedUnionAndGuard(t *testing.T) {
 	if got.SkillMD == "" || got.Path != claude {
 		t.Fatalf("get %+v", got)
 	}
-	if _, err := svc.Update(ctx, skills.GlobalRef("sling"), "# no\n", "", nil); !errors.Is(err, skills.ErrInherited) {
+	if _, err := svc.Update(ctx, skills.GlobalRef("sling"), "# no\n", ""); !errors.Is(err, skills.ErrInherited) {
 		t.Fatalf("update inherited: %v", err)
 	}
 	if err := svc.Delete(ctx, skills.GlobalRef("sling")); !errors.Is(err, skills.ErrInherited) {
@@ -425,7 +352,7 @@ func TestSyncBuiltinSkill(t *testing.T) {
 	cur := getSkill(t, svc, ref)
 	target := skills.Target{Scope: skills.ScopeWorkspace, Owner: "ws"}
 	for name, write := range map[string]func() error{
-		"update":  func() error { _, err := svc.Update(ctx, ref, "# Mine\n", cur.Hash, nil); return err },
+		"update":  func() error { _, err := svc.Update(ctx, ref, "# Mine\n", cur.Hash); return err },
 		"delete":  func() error { return svc.Delete(ctx, ref) },
 		"refresh": func() error { _, _, err := svc.Refresh(ctx, ref); return err },
 		"move":    func() error { _, err := svc.Move(ctx, ref, target, skills.MoveOpts{}); return err },

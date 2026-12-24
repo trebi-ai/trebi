@@ -24,10 +24,6 @@ func (s *Server) routeTools(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/tools", s.handleToolAdd)
 	mux.HandleFunc("GET /v1/tools/hooks", s.handleToolHooks)
 	mux.HandleFunc("PUT /v1/tools/hooks", s.handleToolHooksSet)
-	mux.HandleFunc("GET /v1/tools/instructions", s.handleToolInstructions)
-	mux.HandleFunc("GET /v1/tools/instructions/diff", s.handleToolInstructionsDiff)
-	mux.HandleFunc("PUT /v1/tools/instructions", s.handleToolInstructionsSet)
-	mux.HandleFunc("POST /v1/tools/instructions/import", s.handleToolInstructionsImport)
 	mux.HandleFunc("POST /v1/tools/instructions/scan", s.handleToolInstructionsScan)
 	mux.HandleFunc("POST /v1/tools/sync", s.handleToolSync)
 	mux.HandleFunc("POST /v1/tools/import", s.handleToolImport)
@@ -278,50 +274,6 @@ func (s *Server) handleToolHooksSet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, h)
-}
-
-func (s *Server) handleToolInstructions(w http.ResponseWriter, r *http.Request) {
-	st, err := s.toolbed.Instructions(r.Context())
-	if err != nil {
-		writeToolErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, st)
-}
-
-func (s *Server) handleToolInstructionsDiff(w http.ResponseWriter, r *http.Request) {
-	diffs, err := s.toolbed.InstructionDiff(r.Context(), r.URL.Query().Get("harness"))
-	if err != nil {
-		writeToolErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": diffs})
-}
-
-func (s *Server) handleToolInstructionsSet(w http.ResponseWriter, r *http.Request) {
-	var b toolbed.InstructionSetOpts
-	if !decodeBody(w, r, &b) {
-		return
-	}
-	rep, err := s.toolbed.SetInstructions(r.Context(), b)
-	if err != nil {
-		writeToolErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, rep)
-}
-
-func (s *Server) handleToolInstructionsImport(w http.ResponseWriter, r *http.Request) {
-	var b toolbed.InstructionImportOpts
-	if !decodeBody(w, r, &b) {
-		return
-	}
-	rep, err := s.toolbed.ImportInstructions(r.Context(), b)
-	if err != nil {
-		writeToolErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, rep)
 }
 
 func (s *Server) handleToolInstructionsScan(w http.ResponseWriter, r *http.Request) {

@@ -722,7 +722,7 @@ func connectorFindings(ctx context.Context, actions ActionsChecker, wsID, short,
 		if inherited[name] {
 			return []DoctorFinding{{
 				ID: id, Severity: "warn", Code: "kit_connector_inherited",
-				Message: fmt.Sprintf("%s names inherited MCP server %s; the harness bridge already gives it to the run", short, name),
+				Message: fmt.Sprintf("%s names %s, an MCP server of this machine; a run gets it when it is on in the Tools page", short, name),
 			}}
 		}
 		return []DoctorFinding{{

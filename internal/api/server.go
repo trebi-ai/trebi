@@ -395,7 +395,7 @@ func New(st *store.Store, opts Options) *Server {
 	}
 	// The machines service reads the tools for the needs check of a move.
 	s.bindMachines()
-	sk.WithPlacer(s.toolbed).WithToolbed(s.toolbed)
+	sk.WithToolbed(s.toolbed)
 	r.WithTools(s.toolbed)
 	s.runItems = runitems.New(runitems.Options{Store: st, Config: config.Live, Skills: sk, Bed: s.toolbed, Logins: s.connectors, Alerts: s.alerts})
 	sk.WithMachine(s.runItems)

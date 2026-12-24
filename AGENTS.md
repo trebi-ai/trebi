@@ -360,6 +360,7 @@ The CLI is a thin API client. It holds no business logic and never touches the s
 - The Go wire is authoritative: port message/control shapes from the pinned official SDK; generate fixtures with `scripts/gen-claude-fixtures` and keep live acceptance in `//go:build live_cli` tests (`scripts/test.live.sh`). The SDK is never a runtime dependency.
 - Keep planning pure: `PrepareLaunch` / `PrepareResume` return a `LaunchPlan`; the CLI driver turns it into argv, and prompt text travels on stdin, never argv.
 - `runtime: tui` (document, tool, or the `harness.runtime: tui` incident kill switch) must always work; a CLI failure never silently falls back to a pane.
+- A run reads none of the personal skills, MCP servers, and instructions of a harness. `internal/runitems` reads them from the harness files and gives the ones that are on. Trebi writes to a harness file of the user only after a person asks. A key of a harness file never goes into the store, a session, a reply, a log, or a bus frame.
 - TUI screen behavior stays proven by golden fixtures under `internal/agentcli/testdata/screens/<tool>/<scenario>/`.
 - `fake` (`tool_fake.go`, binary in `cmd/fake`) is the eval stand-in. It prints a device login screen, accepts any code, and writes a marker file under `visor/harness/fake/`, so `harness-login` and `harness-logout-confirm` never touch a vendor account. It has no TUI, so it ships a `login` fixture only.
 

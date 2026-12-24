@@ -53,26 +53,6 @@ Read the state of "Use these tools in Claude and Codex outside Trebi". The reply
 Turn the tools on or off for Claude and Codex sessions outside Trebi. Trebi changes only the hook entry of each harness, never a shell file. The reply is the hook state.
 - `on` (boolean, required): true to turn on.
 
-### instructions
-Read the global instructions: the source, the one copy, and the global instruction file of each harness on this machine, for example `CLAUDE.md` of Claude and `AGENTS.md` of Codex. The reply is `{"source", "copy", "hash", "files": [{"harness", "path", "state", "installed", "target", "copy", "note"}], "notes"}`. `source` is `own`, `local:<path>`, or `github:<owner>/<repo>[/<path>][@<ref>]`, and empty when Trebi does not manage the instructions. `state` is `linked` (a link to the one copy), `missing`, `same` (a file with the text of the one copy), `differs` (a file with other text), or `unsupported` (the harness has no global instruction file). `target` is true for a file that sync links.
-
-### instructions_diff
-Show the text change of each harness file that has other text than the one copy. `before` is the one copy and `after` is the harness file; each is base64 of the bytes. With `harness`, only that harness. The reply is `{"items": [{"harness", "path", "state", "before", "after"}]}`. Tell the user which file differs. To make that text the one copy, use `instructions_import`.
-- `harness` (string, optional): the harness name, for example `codex`.
-
-### instructions_set
-Set the source of the global instructions and the harnesses that link to it, or remove the entry with `off`. Trebi writes the entry to the tool config of the user with a backup, then links the file of each target harness to the one copy. A file with other text stays. The reply is `{"harness", "from", "copy", "backup", "config": {"file", "changed"}, "sync": [{"harness", "path", "from", "action", "backup", "error"}]}`. `action` is `link`, `replace`, `keep`, `leave` (the file has other text and stays), or `release` (a link becomes a plain file again).
-- `from` (string, required unless `off`): the source: `own`, `local:<path>`, or `github:<owner>/<repo>[/<path>][@<ref>]`.
-- `harnesses` (array, optional): the harnesses that link to the one copy, for example `["claude", "codex"]`. With none, each harness on this machine with a global instruction file links.
-- `off` (boolean, optional): remove the entry. Each link becomes a plain file again. Send no `from` and no `harnesses` with it.
-- `dry_run` (boolean, optional): show the change and write nothing.
-
-### instructions_import
-Adopt the global instruction file of a harness as the one copy. Trebi backs up the tool config and the old copy, writes the file as the one copy, and links the file of each target harness to it. This call changes the global instructions of each target harness: call it with `dry_run` first, show the plan to the user, and repeat it with `confirm: true` only when the user agrees. Without `confirm`, the reply is `400 validation` with `details.confirm_required` and `details.plan`. The reply is the report of `instructions_set`, with `harness` and `from` of the adopted file.
-- `harness` (string, required): the harness that owns the file, for example `claude`.
-- `confirm` (boolean, optional): the user agreed to the plan.
-- `dry_run` (boolean, optional): show the plan and write nothing.
-
 ### instructions_scan
 Scan a folder for the instruction files of a repository: each `CLAUDE.md` and `GEMINI.md` below the folder. The walk skips `.git`, `node_modules`, `vendor`, and each hidden folder. With `fix`, each file that has other text than the `AGENTS.md` next to it becomes a stub with the one line `@AGENTS.md`, and Trebi backs up each old file. With `fix`, call it with `dry_run` first, show the plan (`fixed`) to the user, and repeat it with `confirm: true` only when the user agrees. Without `confirm`, the reply is `400 validation` with `details.confirm_required` and `details.plan`. Without `fix`, the call writes nothing. The reply is `{"root", "files": [{"path", "name", "state", "extra"}], "fixed": [{"path", "backup"}]}`. `state` is `stub`, `linked` (a link to the `AGENTS.md` next to it), `differs` (other text; `extra` counts the lines that `AGENTS.md` does not have), or `alone` (no `AGENTS.md` next to it).
 - `root` (string, required): the absolute path of the folder.

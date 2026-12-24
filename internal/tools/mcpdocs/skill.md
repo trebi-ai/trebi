@@ -102,7 +102,6 @@ Replace one skill document.
 - `owner` (string, optional): workspace, agent, or job that holds the skill, by name or ID.
 - `workspace` (string, optional): workspace of an `owner` agent or job name.
 - `content` (string, required): full skill document text.
-- `harnesses` (object, optional): global skills only; harness name to skill path, for tools that keep their own copy.
 - `if_match` (string, optional): current hash from the matching read action; a stale value returns 412.
 
 ### refresh
@@ -139,7 +138,7 @@ Make a pending skill active, so that runs get it. A run cannot approve.
 - `workspace` (string, optional): workspace of an `owner` agent or job name.
 
 ### archive
-Archive one skill. An archived skill keeps its folder, but it leaves every run, the harness homes, and the assistant. A wider skill of the same name takes its place in the runs of its owner. The name stays in use: a new skill of the same name returns `conflict`. A global skill also loses its harness links; `unarchive` puts them back. A connector skill and an inherited skill return `conflict`. A refresh or an edit of the skill document keeps the archive. A change of `harnesses` on an archived skill returns `archived` (409). The reply is the skill with `archived_at`.
+Archive one skill. An archived skill keeps its folder, but it leaves every run and the assistant. A wider skill of the same name takes its place in the runs of its owner. The name stays in use: a new skill of the same name returns `conflict`. A connector skill and an inherited skill return `conflict`. A refresh or an edit of the skill document keeps the archive. The reply is the skill with `archived_at`.
 - `name` (string, required): skill name.
 - `scope` (string, optional): scope of the skill. Use it when the name is in more than one scope.
 - `owner` (string, optional): workspace, agent, or job that holds the skill, by name or ID.
@@ -147,7 +146,7 @@ Archive one skill. An archived skill keeps its folder, but it leaves every run, 
 - `if_match` (string, optional): current hash from the matching read action; a stale value returns 412.
 
 ### unarchive
-Restore an archived skill. Runs get it again, and a global skill gets its harness links back. The reply is the skill.
+Restore an archived skill. Runs get it again. The reply is the skill.
 - `name` (string, required): skill name.
 - `scope` (string, optional): scope of the skill. Use it when the name is in more than one scope.
 - `owner` (string, optional): workspace, agent, or job that holds the skill, by name or ID.

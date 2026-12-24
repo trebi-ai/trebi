@@ -3781,46 +3781,6 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				}
 				return request.BuildToolHooksSet(*on), nil
 			}),
-			"instructions": act("GET /v1/tools/instructions", Input{}, func(Input) (request.HTTPRequest, error) {
-				return request.BuildToolInstructions(), nil
-			}),
-			"instructions_diff": act("GET /v1/tools/instructions/diff", Input{"harness": "codex"}, func(in Input) (request.HTTPRequest, error) {
-				harness, err := in.str("harness")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildToolInstructionsDiff(harness), nil
-			}),
-			"instructions_set": actSamples("PUT /v1/tools/instructions", Input{"from": "own", "harnesses": []any{"claude", "codex"}},
-				[]Input{{"off": true}}, func(in Input) (request.HTTPRequest, error) {
-					var b request.ToolInstructionsSetBody
-					var err error
-					if b.From, err = in.str("from"); err != nil {
-						return request.HTTPRequest{}, err
-					}
-					if b.Harnesses, err = in.strList("harnesses"); err != nil {
-						return request.HTTPRequest{}, err
-					}
-					if b.Off, err = in.flag("off"); err != nil {
-						return request.HTTPRequest{}, err
-					}
-					b.DryRun, err = in.flag("dry_run")
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
-					return request.BuildToolInstructionsSet(b), nil
-				}),
-			"instructions_import": act("POST /v1/tools/instructions/import", Input{"harness": "claude", "confirm": true}, func(in Input) (request.HTTPRequest, error) {
-				harness, err := in.reqStr("harness")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				v, err := in.flags("confirm", "dry_run")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildToolInstructionsImport(harness, v[0], v[1]), nil
-			}),
 			"instructions_scan": act("POST /v1/tools/instructions/scan", Input{"root": "/Users/me/repo", "fix": true, "confirm": true}, func(in Input) (request.HTTPRequest, error) {
 				root, err := in.reqStr("root")
 				if err != nil {
@@ -4259,11 +4219,7 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				if v[0] == "" {
 					return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "content")
 				}
-				harnesses, err := in.strMap("harnesses")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildSkillPut(r, v[0], harnesses, v[1]), nil
+				return request.BuildSkillPut(r, v[0], v[1]), nil
 			}),
 			"refresh": act("POST /v1/skills/{name}/refresh", Input{"name": "deploy"}, func(in Input) (request.HTTPRequest, error) {
 				r, err := in.skillRef()

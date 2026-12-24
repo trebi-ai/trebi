@@ -12,7 +12,7 @@ A connector type is a package from the catalog, for example `whatsapp`. A **conn
 
 Each connection has one folder that holds its record (`connection.yaml`), its own secrets, its event cursor, and the state of its adapter. One connection runs one process.
 
-`trebi connector list` also shows **inherited** MCP servers discovered from the user harness configs the bridge injects (`~/.claude.json` / `~/.claude/mcp.json`, `~/.codex/mcp.json`, `~/.cursor/mcp.json`, `~/.pi/agent/mcp.json`). Those rows are read-only: connect, edit, and delete are refused. Edit the origin file instead. Managed rows are the connections.
+`trebi connector list` also shows **inherited** MCP servers discovered from the harness configs of this machine (`~/.claude.json` / `~/.claude/mcp.json`, `~/.codex/mcp.json`, `~/.cursor/mcp.json`, `~/.pi/agent/mcp.json`). Those rows are read-only: connect, edit, and delete are refused. Edit the origin file instead. Managed rows are the connections.
 
 When the `connection.yaml` of a connection does not load, its row shows `load_error` and `trebi doctor` reports `connection_invalid`. Every write to that connection then returns `conflict`. Fix the file by hand.
 

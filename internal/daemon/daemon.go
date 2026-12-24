@@ -393,7 +393,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	r.WithActions(connector).WithSkills(sk).WithTemplates(ws)
 	tb := toolbed.New(st, toolbed.Options{Home: home.ToolbedDir(), Strict: cfg != nil && cfg.Toolbed.Strict(),
 		Path: os.Getenv("PATH"), Build: opts.Version}).WithWorkspaces(ws).WithRuns(r).WithConnectors(connector)
-	sk.WithPlacer(tb).WithToolbed(tb)
+	sk.WithToolbed(tb)
 	folderApps, appsErr := folders.NewApps(folders.AppsOptions{TrebiHome: home.Base()})
 	if appsErr != nil {
 		slog.Default().Warn("folder apps", "err", appsErr)

@@ -252,7 +252,7 @@ func TestIfMatchOnDocumentWrites(t *testing.T) {
 		"assistant override put": BuildAssistantSettingsPut("ws1", map[string]any{"mode": "ask"}, "h"),
 		"assistant mem put":      AssistantMemory("ws1").Put("m", "h", false),
 		"assistant mem clr":      AssistantMemory("ws1").Clear("h", true),
-		"skill put":              BuildSkillPut(SkillRef{Name: "demo"}, "# s", nil, "h"),
+		"skill put":              BuildSkillPut(SkillRef{Name: "demo"}, "# s", "h"),
 	}
 	for name, req := range cases {
 		if req.IfMatch != "h" {

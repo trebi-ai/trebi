@@ -668,6 +668,10 @@ func TestSyncWritesNoHarnessFile(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(bed, "skills", "notes", "SKILL.md")); err != nil {
 		t.Fatalf("the sync does not get the skill: %v", err)
 	}
+	// A tool with only a skill and a server is here with no entry in a harness.
+	if tool, err := svc.Get(t.Context(), "notes"); err != nil || !tool.Here || tool.State != StateReady {
+		t.Fatalf("tool = %+v, %v", tool, err)
+	}
 	if after := files(); !maps.Equal(after, before) {
 		t.Fatalf("files of the user\nbefore %v\nafter  %v", before, after)
 	}
@@ -846,39 +850,6 @@ func newFixture(t *testing.T, hooks ...hookTarget) *fixture {
 	f.svc = newWith(st, f.bed.open, hooks, Options{Home: filepath.Join(t.TempDir(), "atb"), Strict: true, Path: "/usr/bin"}).
 		WithWorkspaces(f.ws).WithRuns(f.runs).WithAlerts(alerts.New(st, alerts.Options{}))
 	return f
-}
-
-func TestPlaceSkillWritesTrebiLayer(t *testing.T) {
-	dir := t.TempDir()
-	homeDir := filepath.Join(dir, "home")
-	trebiHome := filepath.Join(dir, "trebi")
-	t.Setenv("HOME", homeDir)
-	t.Setenv("TREBI_HOME", trebiHome)
-	if err := os.MkdirAll(filepath.Join(homeDir, ".claude"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	src := filepath.Join(trebiHome, "skills", "foo")
-	writeFile(t, filepath.Join(src, "SKILL.md"), "---\nname: foo\ndescription: Foo.\n---\n# Foo\n")
-	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	svc := New(st, Options{Home: home.ToolbedDir(), Path: os.Getenv("PATH")})
-	if err := svc.PlaceSkill(t.Context(), "foo", src, []tbh.ID{tbh.Claude}); err != nil {
-		t.Fatal(err)
-	}
-	layer := readFile(t, filepath.Join(svc.Home(), "layers", "trebi.yaml"))
-	if !strings.Contains(layer, "foo:") || !strings.Contains(layer, "local:"+src) || !strings.Contains(layer, "claude") {
-		t.Fatalf("layer =\n%s", layer)
-	}
-	link := filepath.Join(homeDir, ".claude", "skills", "foo")
-	if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 {
-		t.Fatalf("user link: %v %v", fi, err)
-	}
-	if _, err := os.Lstat(filepath.Join(home.HarnessDir("claude"), "skills", "foo")); err == nil {
-		t.Fatal("Trebi wrote its own harness link")
-	}
 }
 
 func writeFile(t *testing.T, path, text string) {

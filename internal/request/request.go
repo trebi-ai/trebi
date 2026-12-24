@@ -658,15 +658,11 @@ func BuildSecretFolders(source string, folders []string) HTTPRequest {
 }
 
 // BuildSkillPut builds PUT /v1/skills/{name}.
-func BuildSkillPut(r SkillRef, skillMD string, harnesses map[string]string, ifMatch string) HTTPRequest {
-	body := map[string]any{"skill_md": skillMD}
-	if len(harnesses) > 0 {
-		body["harnesses"] = harnesses
-	}
+func BuildSkillPut(r SkillRef, skillMD, ifMatch string) HTTPRequest {
 	return HTTPRequest{
 		Method:  "PUT",
 		Path:    r.path("", nil),
-		Body:    body,
+		Body:    map[string]any{"skill_md": skillMD},
 		IfMatch: ifMatch,
 	}
 }
@@ -2462,42 +2458,6 @@ func BuildToolHooks() HTTPRequest { return HTTPRequest{Method: "GET", Path: "/v1
 // BuildToolHooksSet builds PUT /v1/tools/hooks.
 func BuildToolHooksSet(on bool) HTTPRequest {
 	return HTTPRequest{Method: "PUT", Path: "/v1/tools/hooks", Body: map[string]any{"on": on}}
-}
-
-// BuildToolInstructions builds GET /v1/tools/instructions.
-func BuildToolInstructions() HTTPRequest {
-	return HTTPRequest{Method: "GET", Path: "/v1/tools/instructions"}
-}
-
-// BuildToolInstructionsDiff builds GET /v1/tools/instructions/diff. An empty
-// harness gives each difference.
-func BuildToolInstructionsDiff(harness string) HTTPRequest {
-	return HTTPRequest{Method: "GET", Path: withQuery("/v1/tools/instructions/diff", map[string]string{"harness": harness})}
-}
-
-// ToolInstructionsSetBody is the body of PUT /v1/tools/instructions.
-type ToolInstructionsSetBody struct {
-	From      string   `json:"from,omitempty"`
-	Harnesses []string `json:"harnesses,omitempty"`
-	Off       bool     `json:"off,omitempty"`
-	DryRun    bool     `json:"dry_run,omitempty"`
-}
-
-// BuildToolInstructionsSet builds PUT /v1/tools/instructions.
-func BuildToolInstructionsSet(b ToolInstructionsSetBody) HTTPRequest {
-	return HTTPRequest{Method: "PUT", Path: "/v1/tools/instructions", Body: b}
-}
-
-// BuildToolInstructionsImport builds POST /v1/tools/instructions/import.
-func BuildToolInstructionsImport(harness string, confirm, dry bool) HTTPRequest {
-	body := map[string]any{"harness": harness}
-	if confirm {
-		body["confirm"] = true
-	}
-	if dry {
-		body["dry_run"] = true
-	}
-	return HTTPRequest{Method: "POST", Path: "/v1/tools/instructions/import", Body: body}
 }
 
 // BuildToolInstructionsScan builds POST /v1/tools/instructions/scan.

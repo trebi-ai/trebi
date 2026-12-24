@@ -545,10 +545,11 @@ func (s *Service) List(ctx context.Context) ([]Tool, error) {
 				s.log.Warn("tool mcp", "tool", r.Name, "err", werr)
 			}
 		}
+		if d, ok := b.Lookup(r.Name); ok {
+			parts.login, parts.noCommands = specLoginKind(d.Spec), !d.Spec.HasCommands(d.Name)
+		}
 		if r.Login != nil {
 			parts.login = r.Login.Kind
-		} else if d, ok := b.Lookup(r.Name); ok {
-			parts.login = specLoginKind(d.Spec)
 		}
 		if s.conn != nil {
 			parts.place = s.conn.ToolLoginPlace(r.Name)
@@ -1684,6 +1685,8 @@ type toolParts struct {
 	login  atb.LoginKind
 	expiry time.Time
 	place  string
+	// noCommands is a tool that has only a server or skills.
+	noCommands bool
 }
 
 // specLoginKind gives the login kind of a tool spec, as the library does.
@@ -1713,20 +1716,12 @@ func toolOf(r atb.Row, st atb.Step, usedBy []string, parts toolParts) Tool {
 	t.Skills = toolSkillParts(parts.skills)
 	t.MCP = toolMCPPart(parts.mcp)
 	t.Login = toolLoginPart(r, parts)
-	// A tool with no commands has no version, and is here when its part is ready.
+	// A tool with no commands has no version, and is here when it has a server or a skill copy.
 	if r.Path == "" {
 		t.Version = ""
-		ready := false
-		for _, sk := range t.Skills {
-			if sk.State == PartPlaced {
-				ready = true
-			}
-		}
-		if t.MCP != nil && t.MCP.State == PartPlaced {
-			ready = true
-		}
-		t.Here = ready
-		if ready && (t.State == StateNotHere || t.State == StateInstallsOnUse) {
+		t.Here = parts.noCommands && (parts.mcp != nil ||
+			slices.ContainsFunc(parts.skills, func(sr atb.SkillRow) bool { return sr.Status != atb.SkillMissing }))
+		if t.Here {
 			t.State = StateReady
 		}
 	}
