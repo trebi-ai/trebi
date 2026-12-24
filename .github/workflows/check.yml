@@ -236,12 +236,24 @@ jobs:
         with:
           install_args: bun@1.5.0
           cache: false
+      # The tests write many small commits to SQLite. The disk of mpc is slow.
+      - name: Keep the temp files in memory
+        if: steps.changed.outputs.runtimes
+        run: |
+          dir="/dev/shm/trebi-test-${RUNNER_NAME}"
+          rm -rf "$dir"
+          mkdir -p "$dir" "${RUNNER_TEMP}/gotmp"
+          echo "TMPDIR=$dir" >> "$GITHUB_ENV"
+          echo "GOTMPDIR=${RUNNER_TEMP}/gotmp" >> "$GITHUB_ENV"
       - name: Test the shared package of the apps
         if: steps.changed.outputs.runtimes
         run: mise x bun@1.5.0 -- bun test ./internal/apps/runtime/bun_test
       - name: Test with the real Bun
         if: steps.changed.outputs.runtimes
         run: mise x bun@1.5.0 -- bash -c 'TREBI_TEST_BUN="$(command -v bun)" go test -tags live_bun -run "^TestLive(Bun|Runtime)" ./internal/apps'
+      - name: Free the temp files
+        if: always() && steps.changed.outputs.runtimes
+        run: rm -rf "/dev/shm/trebi-test-${RUNNER_NAME}"
       # internal/templates/official is a vendored copy of the signed official
       # template snapshot of the public catalog. The catalog is public, so the
       # step needs no token. After a catalog publish, run scripts/vendor-templates.sh.
