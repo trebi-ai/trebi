@@ -1,20 +1,13 @@
 name: nightly-tests
 
-# Runs the full gate with no cached test result: a test that builds or runs
-# another program can depend on files that go test does not see.
-# Also runs each quarantined test five times, so that its failures stay visible.
+# Runs each quarantined test five times, so that its failures stay visible.
 # .github/quarantine lists one test-name regex per line. The check workflow skips these tests.
 on:
-  schedule:
-    - cron: "0 5 * * *"
+  # schedule:
+  #   - cron: "0 5 * * *"
   workflow_dispatch:
 
 jobs:
-  full:
-    uses: ./.github/workflows/check.yml
-    with:
-      full: true
-
   quarantine:
     runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 30

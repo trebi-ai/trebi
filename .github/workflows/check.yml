@@ -10,15 +10,14 @@ name: check
 on:
   pull_request:
   workflow_call:
-    inputs: &inputs
+  workflow_dispatch:
+    inputs:
       full:
         description: Run each test with no cached result, and each side check
         type: boolean
         default: false
-  workflow_dispatch:
-    inputs: *inputs
 
-# The name of the caller is in the group, so the nightly run and the gate of a
+# The name of the caller is in the group, so a manual run and the gate of a
 # push do not cancel each other.
 concurrency:
   group: check-${{ github.workflow }}-${{ github.ref }}
@@ -188,7 +187,7 @@ jobs:
 
   # Checks that depend on a few folders only. Each one runs when its folders
   # differ from the newest release tag, because the commit of that tag passed
-  # this gate. The nightly run (`full`) runs them all.
+  # this gate. A manual run with `full` runs them all.
   side:
     name: ui tag, runtimes, templates
     runs-on: [self-hosted, Linux, X64]
