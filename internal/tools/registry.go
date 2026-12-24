@@ -293,6 +293,8 @@ type Actor struct {
 	// Person is who uses a paired phone, by name. Every other actor, and
 	// another machine of the account, has none.
 	Person string
+	// ClientID is the id of the phone or machine client, else empty.
+	ClientID string
 	// App is the artifact id of an app chat actor. Viewer is who chats: owner,
 	// tailnet:<login>, or person:<name>.
 	App, Viewer string

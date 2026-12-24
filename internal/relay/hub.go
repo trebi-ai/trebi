@@ -434,7 +434,7 @@ func (s *session) run(ctx context.Context) {
 	s.mux = mux
 	s.mu.Unlock()
 
-	actor := tools.Actor{Kind: tools.ActorMobile, Name: "mobile:" + c.Name, Scopes: []string{c.Scope}, Person: c.Person}
+	actor := tools.Actor{Kind: tools.ActorMobile, Name: "mobile:" + c.Name, Scopes: []string{c.Scope}, Person: c.Person, ClientID: c.ID}
 	if c.Platform == mobile.PlatformMachine {
 		actor.Name, actor.Person = "machine:"+c.Name, ""
 	}

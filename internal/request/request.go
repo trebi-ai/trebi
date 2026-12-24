@@ -2570,6 +2570,16 @@ func BuildToolEnvRemove(name, key string) HTTPRequest {
 // BuildMobileClientsPath builds GET /v1/mobile/clients.
 func BuildMobileClientsPath() string { return "/v1/mobile/clients" }
 
+// BuildMobileLogPath builds GET /v1/mobile/clients/{id}/log. Lines 0 is the
+// default of the daemon.
+func BuildMobileLogPath(id string, lines int) string {
+	q := map[string]string{}
+	if lines != 0 {
+		q["lines"] = strconv.Itoa(lines)
+	}
+	return withQuery("/v1/mobile/clients/"+url.PathEscape(id)+"/log", q)
+}
+
 // BuildMobileUpdate builds PATCH /v1/mobile/clients/{id}. A nil field stays.
 func BuildMobileUpdate(id string, name, scope, person *string, confirm bool) HTTPRequest {
 	body := map[string]any{}

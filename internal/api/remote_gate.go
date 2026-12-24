@@ -100,7 +100,8 @@ func (g *remoteGate) wrap(next http.Handler) http.Handler {
 }
 
 // mobile applies the phone rules (plan D8): the read scope allows only
-// reads, and no phone may mint access or turn off a remote switch.
+// reads and the log of the phone, and no phone may mint access or turn off a
+// remote switch.
 func (g *remoteGate) mobile(w http.ResponseWriter, r *http.Request, a tools.Actor, next http.Handler) {
 	switch r.Method {
 	case http.MethodGet, http.MethodHead, http.MethodOptions:
@@ -108,7 +109,7 @@ func (g *remoteGate) mobile(w http.ResponseWriter, r *http.Request, a tools.Acto
 		return
 	}
 	_, pattern := g.mux.Handler(r)
-	if !slices.Contains(a.Scopes, scopeMobileFull) && pattern != contentLinkRoute {
+	if !slices.Contains(a.Scopes, scopeMobileFull) && pattern != contentLinkRoute && pattern != phoneLogRoute {
 		writeErr(w, http.StatusForbidden, "remote_read_only", readOnlyMessage)
 		return
 	}

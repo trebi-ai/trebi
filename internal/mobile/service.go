@@ -162,6 +162,8 @@ type Service struct {
 	seen     map[string]time.Time // last write per phone, to limit writes
 	pending  map[string]*pendingPair
 	asked    []time.Time // recent pairing requests
+
+	logMu sync.Mutex // the log files of the phones
 }
 
 // New builds the service.
@@ -566,6 +568,7 @@ func (s *Service) deleteLocal(ctx context.Context, c Client) error {
 	if err := secrets.Delete(pskSecret(c.ID)); err != nil {
 		s.log.Warn("mobile.remove", "client_id", c.ID, "err", err)
 	}
+	s.dropLog(c.ID)
 	s.log.Info("mobile.removed", "client_id", c.ID)
 	return nil
 }
@@ -626,6 +629,7 @@ func (s *Service) insertClient(ctx context.Context, c Client, offerID string) er
 		if err := secrets.Delete(pskSecret(id)); err != nil {
 			s.log.Warn("mobile.paired", "client_id", id, "err", err)
 		}
+		s.dropLog(id)
 	}
 	s.log.Info("mobile.paired", "client_id", c.ID, "platform", c.Platform)
 	return nil

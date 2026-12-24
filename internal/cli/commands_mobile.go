@@ -1,6 +1,6 @@
 // Paired phones (plan 2026-10-09 B8): pair a phone with a QR code, then
-// list, rename, set who uses it, change access, or remove it. A device on the
-// same network asks to pair, and an admin approves or denies it.
+// list, rename, set who uses it, change access, read its log, or remove it. A
+// device on the same network asks to pair, and an admin approves or denies it.
 package cli
 
 import (
@@ -100,6 +100,16 @@ func mobileCommand() *cli.Command {
 				},
 			},
 			{
+				Name:      "log",
+				Usage:     "show the health log that the app of a phone sent",
+				ArgsUsage: "<id>",
+				Flags: []cli.Flag{
+					&cli.IntFlag{Name: "lines", Aliases: []string{"n"}, Value: 200, Usage: "the number of lines; 1000 at most"},
+					&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
+				},
+				Action: runMobileLog,
+			},
+			{
 				Name:      "rm",
 				Aliases:   []string{"remove"},
 				Usage:     "remove a paired phone",
@@ -186,6 +196,31 @@ func runMobileList(_ context.Context, c *cli.Command) error {
 		tbl.AppendRow(table.Row{mapStr(m, "id"), mapStr(m, "name"), dash(mapStr(m, "person")), mapStr(m, "platform"), mapStr(m, "scope"), connected, dash(mapStr(m, "last_seen_at"))})
 	}
 	renderTable(tbl)
+	return nil
+}
+
+func runMobileLog(_ context.Context, c *cli.Command) error {
+	id := c.Args().Get(0)
+	if id == "" {
+		return errors.New("usage: trebi mobile log <id>")
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	var body struct {
+		Items []map[string]any `json:"items"`
+	}
+	if err := client.GetJSON(request.BuildMobileLogPath(id, c.Int("lines")), &body); err != nil {
+		return err
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, body)
+	}
+	// No table: a text can have many lines, as the frames of an error.
+	for _, e := range body.Items {
+		fmt.Fprintf(outWriter(c), "%s  %-8s  %s\n", mapStr(e, "at"), mapStr(e, "kind"), mapStr(e, "text"))
+	}
 	return nil
 }
 
