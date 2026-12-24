@@ -1673,16 +1673,13 @@ func TestPatchLoginRestartsServe(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = svc.Stop(c.Slug) })
-	lines := func() []string {
-		b, _ := os.ReadFile(logFile)
-		return strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
-	}
 	waitLines := func(want int) []string {
 		t.Helper()
 		var got []string
 		waitUntil(t, func() bool {
-			got = lines()
-			return len(got) >= want
+			b, _ := os.ReadFile(logFile)
+			got = strings.Split(string(b), "\n") // the last element is not a full line
+			return len(got) > want
 		}, "serve start count")
 		return got
 	}
