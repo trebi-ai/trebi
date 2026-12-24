@@ -2388,16 +2388,16 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 			"list": act("GET /v1/harnesses", Input{}, func(Input) (request.HTTPRequest, error) {
 				return mcpGet(request.BuildHarnessesListPath()), nil
 			}),
-			"patch": actSamples("PATCH /v1/harnesses/{name}", Input{"name": "claude", "enabled": true, "auth_mode": "shared", "model": "opus", "effort": "high", "approval": "ask", "pause_at": 99, "backup": "claude-sling", "updates": "auto", "version": "2.1.4", "compat": map[string]any{"claude": map[string]any{"hooks": false}}},
+			"patch": actSamples("PATCH /v1/harnesses/{name}", Input{"name": "claude", "enabled": true, "auth_mode": "shared", "model": "opus", "effort": "high", "approval": "ask", "pause_at": 99, "backup": "claude-sling", "updates": "auto", "version": "2.1.4", "compat": map[string]any{"claude": map[string]any{"hooks": false}}, "preferences": map[string]any{"hooks": "off"}},
 				[]Input{{"name": "codex-zai", "service": map[string]any{"address": "https://api.z.ai/api/v1", "model": "glm-5.4"}}, {"name": "codex-zai", "service": nil}},
 				func(in Input) (request.HTTPRequest, error) {
 					name, err := in.reqStr("name")
 					if err != nil {
 						return request.HTTPRequest{}, err
 					}
-					body := in.pick("enabled", "auth_mode", "model", "effort", "approval", "pause_at", "backup", "updates", "version", "compat", "label", "env", "service")
+					body := in.pick("enabled", "auth_mode", "model", "effort", "approval", "pause_at", "backup", "updates", "version", "compat", "preferences", "label", "env", "service")
 					if len(body) == 0 {
-						return request.HTTPRequest{}, fmt.Errorf("set at least one of enabled, auth_mode, model, effort, approval, pause_at, backup, updates, version, compat, label, env, service")
+						return request.HTTPRequest{}, fmt.Errorf("set at least one of enabled, auth_mode, model, effort, approval, pause_at, backup, updates, version, compat, preferences, label, env, service")
 					}
 					if err := in.checkHarnessEnv("/settings/harnesses?configure=" + url.QueryEscape(name) + "&tab=auth"); err != nil {
 						return request.HTTPRequest{}, err

@@ -174,6 +174,13 @@ func (c *Config) ResourceMode(name, key string) string {
 	return "false"
 }
 
+// HasResourceMode reports whether config.yaml holds a mode for the harness
+// name itself.
+func (c *Config) HasResourceMode(name, key string) bool {
+	_, ok := c.resourceEntry(name, key)
+	return ok
+}
+
 // resourceEntry gives the mode that config.yaml holds for the harness name.
 func (c *Config) resourceEntry(name, key string) (string, bool) {
 	if c == nil {
@@ -1356,11 +1363,18 @@ func validateEffort(tool, kind, value string) error {
 	return fmt.Errorf("tools.%s.effort: %q not in [%s]", tool, value, strings.Join(levels, ", "))
 }
 
-// setBridgeResource stores a normalized mode for a known resource key.
+// setBridgeResource stores a normalized mode for a known resource key. An
+// empty value removes the entry.
 func (p *ToolPin) setBridgeResource(tool, key, value string) error {
 	if !knownResource(tool, key) {
 		return fmt.Errorf("tools.%s.bridge.resources.%s: unknown resource (known: %s)",
 			tool, key, strings.Join(KnownBridgeResources()[tool], ", "))
+	}
+	if value == "" {
+		if p.Bridge != nil {
+			delete(p.Bridge.Resources, key)
+		}
+		return nil
 	}
 	norm, ok := NormalizeBridgeMode(value)
 	if !ok {
@@ -1369,14 +1383,13 @@ func (p *ToolPin) setBridgeResource(tool, key, value string) error {
 	if norm == "own" && !Ownable(tool, key) {
 		return fmt.Errorf("tools.%s.bridge.resources.%s: own is only for a config file of a harness", tool, key)
 	}
-	store := norm
 	if p.Bridge == nil {
 		p.Bridge = &BridgeConfig{}
 	}
 	if p.Bridge.Resources == nil {
 		p.Bridge.Resources = ResourceModeMap{}
 	}
-	p.Bridge.Resources[key] = store
+	p.Bridge.Resources[key] = norm
 	return nil
 }
 

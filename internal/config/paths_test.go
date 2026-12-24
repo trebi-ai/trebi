@@ -69,7 +69,7 @@ func TestSetPath_RoundTrip(t *testing.T) {
 	if err := cfg.SetPath("tools.claude.bridge.resources.rules", "false"); err != nil {
 		t.Fatal(err)
 	}
-	if !IsInherit("false") && cfg.Tools.Claude.Bridge.Resources["rules"] != "false" {
+	if cfg.Tools.Claude.Bridge.Resources["rules"] != "false" {
 		t.Fatalf("%v", cfg.Tools.Claude.Bridge.Resources)
 	}
 	if err := cfg.SetPath("defaults.session.if_running", "retry"); err == nil {

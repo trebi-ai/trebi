@@ -1463,12 +1463,6 @@ func NormalizeBridgeMode(raw string) (mode string, ok bool) {
 	}
 }
 
-// IsInherit reports whether a normalized or raw mode means inherit.
-func IsInherit(raw string) bool {
-	m, ok := NormalizeBridgeMode(raw)
-	return ok && m == "inherit"
-}
-
 // checkVariant checks the base, the label, and the service of one
 // tools.<name> entry.
 func (e *ConfigError) checkVariant(prefix, name string, p *ToolPin) {

@@ -55,7 +55,7 @@ func harnessCommand() *cli.Command {
 			},
 			{
 				Name:      "set",
-				Usage:     "set the default model, the effort, the label, the pause percent, or the backup of a harness (\"\" clears)",
+				Usage:     "set the default model, the effort, the label, the pause percent, the backup, or the preferences of a harness (\"\" clears)",
 				ArgsUsage: "<name>",
 				Flags: []cli.Flag{
 					&cli.StringFlag{Name: "model", Usage: "default model"},
@@ -63,6 +63,7 @@ func harnessCommand() *cli.Command {
 					&cli.StringFlag{Name: "label", Usage: "the name that the user sees (a variant only)"},
 					&cli.StringFlag{Name: "pause-at", Usage: "pause the jobs when a usage window reaches this percent (1-100, or off)"},
 					&cli.StringFlag{Name: "backup", Usage: "harness that runs the jobs near a usage limit (\"\" clears)"},
+					&cli.StringMapFlag{Name: "preference", Usage: "part of your own setup that runs use: prefs|local|plugins|hooks|commands|status_line=on|off|same (repeatable)"},
 				},
 				Action: func(_ context.Context, c *cli.Command) error {
 					body := map[string]any{}
@@ -78,8 +79,11 @@ func harnessCommand() *cli.Command {
 						}
 						body["pause_at"] = pct
 					}
+					if prefs := c.StringMap("preference"); len(prefs) > 0 {
+						body["preferences"] = prefs
+					}
 					if len(body) == 0 {
-						return fmt.Errorf("set --model, --effort, --label, --pause-at, or --backup")
+						return fmt.Errorf("set --model, --effort, --label, --pause-at, --backup, or --preference")
 					}
 					return runHarnessPatch(c, body)
 				},
