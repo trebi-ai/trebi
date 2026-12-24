@@ -644,18 +644,23 @@ func (s *Service) UpdatePerson(ctx context.Context, workspaceID, name string, p 
 }
 
 // PersonKnown reports whether a workspace holds a person with that name.
-// Case does not matter.
+// Case does not matter. It gives audience.ErrPeopleUnread when no workspace
+// holds the name and the file of one does not load.
 func (s *Service) PersonKnown(ctx context.Context, name string) (bool, error) {
 	list, err := s.List(ctx)
 	if err != nil {
 		return false, err
 	}
+	var unread error
 	for i := range list {
 		if _, ok := audience.NewPeople(list[i].People, nil).Lookup(name); ok {
 			return true, nil
 		}
+		if _, err := s.readPeople(&list[i]); err != nil {
+			unread = fmt.Errorf("%w: workspace %s: %w", audience.ErrPeopleUnread, list[i].Name, err)
+		}
 	}
-	return false, nil
+	return false, unread
 }
 
 // Role gives the role of a person of a workspace. found is false when the
@@ -2290,20 +2295,25 @@ func (y *trebiYAML) applyPeople(p Patch) error {
 	return nil
 }
 
-// people reads the people of trebi.yaml with a role on each one. A missing
-// file, a file that does not load, or no key gives nil.
+// people is readPeople for a reader that takes a missing or bad file as no people.
 func (s *Service) people(ws *Workspace) []audience.Person {
+	out, _ := s.readPeople(ws) // nil on an error
+	return out
+}
+
+// readPeople reads the people of trebi.yaml with a role on each one. No key gives nil.
+func (s *Service) readPeople(ws *Workspace) ([]audience.Person, error) {
 	data, err := os.ReadFile(filepath.Join(ws.Path, "trebi.yaml"))
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	var y trebiYAML
-	if yaml.Unmarshal(data, &y) != nil {
-		return nil
+	if err := yaml.Unmarshal(data, &y); err != nil {
+		return nil, err
 	}
 	for i := range y.People {
 		// UnmarshalYAML refuses each role but admin and member, so this read cannot fail.
 		y.People[i].Role, _ = audience.ParseRole(string(y.People[i].Role))
 	}
-	return y.People
+	return y.People, nil
 }

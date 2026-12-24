@@ -774,11 +774,11 @@ func TestListenerNetworkApproval(t *testing.T) {
 			t.Fatalf("GET %s: %d %q, want %d", p, w.Code, w.Body.String(), want)
 		}
 	}
-	// An allow puts the app on the network.
+	// An allow puts the app on the network. A browser with no session gets the sign-in page.
 	if _, err := appr.Decide(ctx, gallery.ArtifactID, DecideOpts{Allow: true}); err != nil {
 		t.Fatal(err)
 	}
-	if w := serve(l, http.MethodGet, "/_tailnet/apps/gallery/", identity); w.Code != http.StatusOK {
+	if w := serve(l, http.MethodGet, "/_tailnet/apps/gallery/", identity); w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), `class="sign"`) {
 		t.Fatalf("a marked request to an allowed app: %d %q", w.Code, w.Body.String())
 	}
 	// A denied app does not exist on the network, and it stays on this machine.

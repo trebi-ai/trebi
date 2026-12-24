@@ -61,7 +61,7 @@ func (s *Server) logBridgeCall(w http.ResponseWriter, r *http.Request, p artifac
 			capability, method = string(req.Capability), req.Method
 		}
 		x := apps.LogLine{Level: apps.LogInfo, Event: "bridge.call", Msg: strings.TrimPrefix(capability+"."+method, "."),
-			Trace: apps.TraceFrom(r.Context()), Viewer: p.Viewer.ID(), Status: strconv.Itoa(sw.code), MS: time.Since(start).Milliseconds(),
+			Trace: apps.TraceFrom(r.Context()), Viewer: p.Viewer.ID, Status: strconv.Itoa(sw.code), MS: time.Since(start).Milliseconds(),
 			Fields: map[string]any{"capability": capability, "method": method}}
 		if sw.code >= http.StatusBadRequest {
 			x.Level, x.Err = apps.LogWarn, errorCodeOf(sw.errBody)

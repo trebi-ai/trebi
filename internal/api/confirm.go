@@ -71,6 +71,18 @@ func newConfirmGate() *confirmGate {
 		"DELETE /v1/apps/{id}/chats/{thread}": {2, func(n string, _ *http.Request) string {
 			return "deletes a chat of app " + n + " with all its messages"
 		}, false},
+		"DELETE /v1/people/{name}/password": {2, func(n string, _ *http.Request) string {
+			return "removes the password of " + n + " and signs out each browser of " + n
+		}, false},
+		"DELETE /v1/people/{name}/browsers": {2, func(n string, _ *http.Request) string {
+			return "signs out each browser of " + n
+		}, false},
+		"DELETE /v1/people/{name}/browsers/{id}": {2, func(n string, _ *http.Request) string {
+			return "signs out one browser of " + n
+		}, false},
+		"DELETE /v1/apps/{id}/guest-password": {2, func(n string, _ *http.Request) string {
+			return "removes the guest password of app " + n + " and signs out each guest"
+		}, false},
 		"DELETE /v1/share-passwords/{ref}": {2, func(n string, _ *http.Request) string {
 			return "deletes saved password " + n + "; Trebi keeps no copy of it"
 		}, false},

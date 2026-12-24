@@ -627,10 +627,15 @@ type Reach struct {
 	Workspaces []string
 	Owners     []string
 	Listed     []string
+	// Hidden are the artifacts that the reach never holds: the apps that the person cannot open.
+	Hidden []string
 }
 
 // Allows reports whether the reach holds a.
 func (r *Reach) Allows(a Artifact) bool {
+	if slices.Contains(r.Hidden, a.ID) {
+		return false
+	}
 	if slices.Contains(r.Workspaces, a.Workspace) {
 		return true
 	}
@@ -655,7 +660,11 @@ func (r *Reach) where() (string, []any) {
 	q := "(" + in("workspace_id", r.Workspaces) + " OR " + in("owner_id", r.Owners) +
 		" OR (owner_kind=? AND "
 	args = append(args, OwnerAssistant)
-	return q + in("workspace_id", r.Listed) + "))", args
+	q += in("workspace_id", r.Listed) + "))"
+	if len(r.Hidden) > 0 {
+		q = "(" + q + " AND NOT " + in("id", r.Hidden) + ")"
+	}
+	return q, args
 }
 
 // ErrBadCursor is a list cursor that List did not make.

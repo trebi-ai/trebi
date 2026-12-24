@@ -117,7 +117,7 @@ A service that serves its own HTML adds these tags to its `<head>`. Make each pa
 
 ## 7. The Trebi package
 
-The folder `trebi-app/` holds the common code of an app: the settings, the database, the migrations, the logs, the activity line, and the viewer. Import it, and do not write that code again. Read the person of a request from `viewer(request)`. It gives `person`, `role` (`admin`, `member`, or `guest`), `via`, and `guest`. Never read a network login header. Do not edit `trebi-app/`: a save refuses a changed copy. Run `trebi app upgrade <dir>` to move to a newer package. It also updates the lock file.
+The folder `trebi-app/` holds the common code of an app: the settings, the database, the migrations, the logs, the activity line, and the viewer. Import it, and do not write that code again. Read the person of a request from `viewer(request)`. It gives `person`, `role` (`admin`, `member`, or `guest`), `via`, and `guest`. A guest has the password of the app and no person name. Trebi refuses each change of a guest. Never read a network login header. Do not edit `trebi-app/`: a save refuses a changed copy. Run `trebi app upgrade <dir>` to move to a newer package. It also updates the lock file.
 
 ## 8. What an app can do
 

@@ -158,7 +158,8 @@ var tables = []tableSpec{ //nolint:gochecknoglobals // read-only table list; the
 	// The cursor of the reminders moves, so the rows move too: a sent one stays sent, and a pending one stays.
 	{name: "app_reminders", where: inArtifact},
 	// An app moves with the workspace. Its install is made again on the target, so the install fields start empty.
-	{name: "apps", where: inArtifact, clear: map[string]any{"installed_version": 0, "installed_rev": 0, "install_error": ""}},
+	// The app password is of this machine, so it starts empty too.
+	{name: "apps", where: inArtifact, clear: map[string]any{"installed_version": 0, "installed_rev": 0, "install_error": "", "guest_password_json": "{}"}},
 	{name: "app_activity", where: inArtifact},
 	{name: "artifact_records", where: inArtifact},
 	{name: "artifact_comments", where: inArtifact},
@@ -212,6 +213,8 @@ var skipped = []Skipped{ //nolint:gochecknoglobals // read-only list, written in
 	{"machines", "the machine list of the source"},
 	{"machine_links", "links are per machine"},
 	{"mobile_clients", "phones pair with one machine"},
+	{"person_passwords", "sign-in is per machine"},
+	{"browser_sessions", "sign-in is per machine"},
 	{"cloud_link", "the cloud link of the source machine"},
 	{"artifact_shares", "a share is a copy that the cloud link of the source machine made"},
 	{"share_passwords", "saved passwords are per machine, and the cloud keeps one row per machine"},

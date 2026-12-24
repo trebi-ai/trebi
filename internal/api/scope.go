@@ -260,6 +260,7 @@ type personView struct {
 	owners  []string // the agents and their jobs
 	shared  []string // thread ids
 	own     []string // key prefixes of the threads that the person started
+	closed  []string // artifact ids of the apps that the person cannot open
 }
 
 // memberIn reports whether the member rules apply in the workspace: the
@@ -324,6 +325,11 @@ func (s *Server) personView(ctx context.Context, person string) (*personView, er
 			continue
 		}
 		if err := s.ownAgents(ctx, v, person, ws.ID); err != nil {
+			return nil, err
+		}
+	}
+	if s.apps != nil {
+		if v.closed, err = s.apps.ClosedTo(ctx, person); err != nil {
 			return nil, err
 		}
 	}
@@ -431,7 +437,7 @@ func (v *personView) artifacts() *artifacts.Reach {
 	if v == nil {
 		return nil
 	}
-	return &artifacts.Reach{Workspaces: v.admin, Owners: v.owners, Listed: v.listed}
+	return &artifacts.Reach{Workspaces: v.admin, Owners: v.owners, Listed: v.listed, Hidden: v.closed}
 }
 
 // personViewGate answers 404 to a phone on each route of one agent, thread,

@@ -1273,6 +1273,35 @@ func BuildWorkspacePersonPatch(workspace, name string, p PersonPatch, confirm bo
 	}
 }
 
+// PasswordBody is the body of a route that sets a password. An empty password asks Trebi to make one.
+type PasswordBody struct {
+	Password string `json:"password,omitempty"`
+}
+
+// BuildPersonSignIn builds GET /v1/people/{name}/sign-in.
+func BuildPersonSignIn(name string) HTTPRequest {
+	return HTTPRequest{Method: "GET", Path: "/v1/people/" + url.PathEscape(name) + "/sign-in"}
+}
+
+// BuildPersonPasswordSet builds PUT /v1/people/{name}/password.
+func BuildPersonPasswordSet(name, password string) HTTPRequest {
+	return HTTPRequest{Method: "PUT", Path: "/v1/people/" + url.PathEscape(name) + "/password", Body: PasswordBody{password}}
+}
+
+// BuildPersonPasswordRemove builds DELETE /v1/people/{name}/password.
+func BuildPersonPasswordRemove(name string, confirm bool) HTTPRequest {
+	return HTTPRequest{Method: "DELETE", Path: withQuery("/v1/people/"+url.PathEscape(name)+"/password", confirmQ(confirm))}
+}
+
+// BuildPersonSignOut builds DELETE /v1/people/{name}/browsers, or of one browser when id is set.
+func BuildPersonSignOut(name, id string, confirm bool) HTTPRequest {
+	path := "/v1/people/" + url.PathEscape(name) + "/browsers"
+	if id != "" {
+		path += "/" + url.PathEscape(id)
+	}
+	return HTTPRequest{Method: "DELETE", Path: withQuery(path, confirmQ(confirm))}
+}
+
 // BuildWorkspacePatch builds PATCH /v1/workspaces/{id}.
 // route holds alerts and notify as raw values; a nil value removes the key.
 // confirm is the consent of the user; the assistant needs it to change people.

@@ -19,6 +19,7 @@ import (
 
 	"github.com/flynn/noise"
 	"github.com/oklog/ulid/v2"
+	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/store"
 	"golang.org/x/crypto/curve25519"
@@ -695,7 +696,8 @@ func personRule(platform, person string) error {
 // knownPerson refuses a person that no workspace holds.
 func (s *Service) knownPerson(ctx context.Context, name string) error {
 	known, err := s.people.PersonKnown(ctx, name)
-	if err != nil {
+	// A workspace file that does not load gives no people here.
+	if err != nil && !errors.Is(err, audience.ErrPeopleUnread) {
 		return fmt.Errorf("person %s: %w", name, err)
 	}
 	if !known {

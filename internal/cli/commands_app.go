@@ -167,6 +167,26 @@ func appCommand(run toolRunner, tools exactTools, browser func() (apps.Inspector
 				Action: runAppAgents,
 			},
 			{
+				Name:      "people",
+				ArgsUsage: "<app>",
+				Usage:     "show who can open an app; --everyone opens it for the workspace, --add and --remove change the selected people, and an admin can always open it; a run cannot change it",
+				Flags: []cli.Flag{
+					ws(),
+					&cli.BoolFlag{Name: "everyone", Usage: "everyone in the workspace can open the app"},
+					&cli.StringSliceFlag{Name: "add", Usage: "add a person; only the selected people can then open the app"},
+					&cli.StringSliceFlag{Name: "remove", Usage: "remove a person from the selected people"},
+					jsonFlag(),
+				},
+				Action: runAppPeople,
+			},
+			{
+				Name:      "guest-password",
+				ArgsUsage: "<app>",
+				Usage:     "set or remove the password of an app for people outside the workspace, who can only read; each guest is then signed out; the assistant cannot set one",
+				Flags:     append(passwordFlags(), ws(), &cli.BoolFlag{Name: "yes", Aliases: []string{"y"}, Usage: "confirm the removal"}, jsonFlag()),
+				Action:    runAppGuestPassword,
+			},
+			{
 				Name:      "pull",
 				ArgsUsage: "<app>[@version]",
 				Usage:     "write the files of a version of an app into a folder, to change them there; the folder is ./<name> when --dir is not set",
@@ -358,7 +378,7 @@ func appCommand(run toolRunner, tools exactTools, browser func() (apps.Inspector
 				Name:      "chats",
 				ArgsUsage: "<app>",
 				Usage:     "list the chat threads of an app, newest first; a run cannot",
-				Flags: []cli.Flag{ws(), &cli.StringFlag{Name: "viewer", Usage: "only the threads of this login, or of owner"},
+				Flags: []cli.Flag{ws(), &cli.StringFlag{Name: "viewer", Usage: "only the threads of this person, of guest, or of owner"},
 					limitFlag(), &cli.StringFlag{Name: "cursor", Usage: "the cursor of the next page"}, jsonFlag()},
 				Action: runAppChats,
 				Commands: []*cli.Command{{
@@ -1498,6 +1518,105 @@ func runAppAgents(_ context.Context, c *cli.Command) error {
 		return encodeJSON(c, view)
 	}
 	printAgents(outWriter(c), view)
+	return nil
+}
+
+func runAppPeople(_ context.Context, c *cli.Command) error {
+	a, err := appRef(c, "people <app>")
+	if err != nil {
+		return err
+	}
+	change := c.IsSet("add") || c.IsSet("remove")
+	if change && c.Bool("everyone") {
+		return errors.New("use --everyone, or --add and --remove, not both")
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	var view apps.View
+	if err := client.GetJSON(a.GetPath(), &view); err != nil {
+		return err
+	}
+	if change || c.Bool("everyone") {
+		to, err := openToChange(c, view.OpenTo)
+		if err != nil {
+			return err
+		}
+		var after apps.View
+		if err := client.DoHTTP(a.PeopleSet(to.Everyone, to.People), &after); err != nil {
+			return err
+		}
+		view = after
+	}
+	switch {
+	case c.Bool("json"):
+		return encodeJSON(c, view)
+	case view.OpenTo.Everyone:
+		fmt.Fprintf(outWriter(c), "everyone in the workspace can open %s\n", view.Name)
+	case len(view.OpenTo.People) == 0:
+		fmt.Fprintf(outWriter(c), "only admins can open %s\n", view.Name)
+	default:
+		fmt.Fprintf(outWriter(c), "admins and these people can open %s: %s\n", view.Name, strings.Join(view.OpenTo.People, ", "))
+	}
+	return nil
+}
+
+// openToChange applies --everyone, or --add and --remove, to who can open an app. The selected people stay in the list while everyone can open it.
+func openToChange(c *cli.Command, to apps.OpenTo) (apps.OpenTo, error) {
+	if c.Bool("everyone") {
+		to.Everyone = true
+		return to, nil
+	}
+	if to.Everyone && c.IsSet("remove") {
+		return to, errors.New("everyone can open this app; select the people with --add first")
+	}
+	to.Everyone = false
+	for _, name := range c.StringSlice("remove") {
+		to.People = slices.DeleteFunc(to.People, func(n string) bool { return strings.EqualFold(n, name) })
+	}
+	for _, name := range c.StringSlice("add") {
+		if !slices.ContainsFunc(to.People, func(n string) bool { return strings.EqualFold(n, name) }) {
+			to.People = append(to.People, name)
+		}
+	}
+	return to, nil
+}
+
+func runAppGuestPassword(_ context.Context, c *cli.Command) error {
+	a, err := appRef(c, "guest-password <app> --new|--stdin|--remove")
+	if err != nil {
+		return err
+	}
+	password, remove, err := passwordChange(c)
+	if err != nil {
+		return err
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	req := a.GuestPasswordSet(password)
+	if remove {
+		req = a.GuestPasswordRemove(c.Bool("yes"))
+	}
+	var out struct {
+		GuestPassword apps.GuestPasswordView `json:"guest_password"`
+		Generated     string                 `json:"generated,omitempty"`
+	}
+	if err := client.DoHTTP(req, &out); err != nil {
+		return err
+	}
+	switch {
+	case c.Bool("json"):
+		return encodeJSON(c, out)
+	case remove:
+		fmt.Fprintf(outWriter(c), "removed the guest password of %s\n", a.Ref)
+	case out.Generated != "":
+		fmt.Fprintf(outWriter(c), "guest password of %s: %s\nTrebi shows it this one time.\n", a.Ref, out.Generated)
+	default:
+		fmt.Fprintf(outWriter(c), "set the guest password of %s\n", a.Ref)
+	}
 	return nil
 }
 

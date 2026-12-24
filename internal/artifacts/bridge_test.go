@@ -302,7 +302,7 @@ func (f *fakeRecords) DBDelete(_ context.Context, _ string, v *AppViewer, typ, i
 }
 
 func (f *fakeRecords) call(method string, v *AppViewer, typ, arg string) {
-	f.calls = append(f.calls, strings.TrimSpace(strings.Join([]string{method, v.ID(), typ, arg}, " ")))
+	f.calls = append(f.calls, strings.TrimSpace(strings.Join([]string{method, v.ID, typ, arg}, " ")))
 }
 
 func TestAppBridgeDBOnRecords(t *testing.T) {
@@ -323,7 +323,7 @@ func TestAppBridgeDBOnRecords(t *testing.T) {
 	mustNoErr(t, err)
 	expectEqual(t, []Capability{CapDB, CapUser, CapLog}, ready.Capabilities)
 
-	emma := AppViewer{Login: "emma@example.com"}
+	emma := AppViewer{ID: "person:Emma", Person: "Emma", Role: "member", Remote: true}
 	res, err := r.appRequest(t, emma, CapDB, "get", DBGetArgs{Collection: "service", Key: want.Record.Key})
 	mustNoErr(t, err)
 	got, err := json.Marshal(resultOf[DBGetResult](t, res))
@@ -340,7 +340,7 @@ func TestAppBridgeDBOnRecords(t *testing.T) {
 		mustNoErr(t, err, method)
 	}
 	slices.Sort(recs.calls)
-	expectEqual(t, []string{"delete  service a", "get " + emma.ID() + " service " + want.Record.Key, "list  service a", "put  service a -1"}, recs.calls)
+	expectEqual(t, []string{"delete  service a", "get " + emma.ID + " service " + want.Record.Key, "list  service a", "put  service a -1"}, recs.calls)
 	expectEqual(t, []string{"service:ok", "service:ok"}, r.calledOutcomes(t))
 
 	_, err = r.appRequest(t, AppViewer{}, CapDB, "get", DBGetArgs{Collection: "notes", Key: "a"})
@@ -375,7 +375,7 @@ func TestAppBridgeOwnerLocal(t *testing.T) {
 func TestAppBridgeNetworkViewer(t *testing.T) {
 	t.Parallel()
 	r := newBridgeRig(t, nil, user, appManifest)
-	emma, sam, owner := AppViewer{Login: "emma@x", Name: "Emma"}, AppViewer{Login: "sam@x"}, AppViewer{}
+	emma, ben, owner := personViewer("Emma"), personViewer("Ben"), AppViewer{}
 	put := func(t *testing.T, v AppViewer, coll, key, doc string) {
 		t.Helper()
 		_, err := r.appRequest(t, v, CapDB, "put", DBPutArgs{Collection: coll, Key: key, Doc: json.RawMessage(doc)})
@@ -390,45 +390,63 @@ func TestAppBridgeNetworkViewer(t *testing.T) {
 
 	ready, err := r.appHello(emma)
 	mustNoErr(t, err)
-	expectEqual(t, Viewer{Kind: "network", ID: "tailnet:emma@x"}, ready.Viewer)
-	// A network viewer is a guest: no ask.
+	expectEqual(t, Viewer{Kind: "network", ID: "person:Emma"}, ready.Viewer)
+	// A viewer of the network has no ask.
 	expectEqual(t, []Capability{CapConnectors, CapDB, CapUser, CapLog}, ready.Capabilities)
 
-	// user.get gives the name of the network, or the login with no name.
-	for v, want := range map[AppViewer]UserGetResult{emma: {Name: "Emma", Role: "viewer"}, sam: {Name: "sam@x", Role: "viewer"}} {
-		res, err := r.appRequest(t, v, CapUser, "get", nil)
-		mustNoErr(t, err)
-		expectEqual(t, want, resultOf[UserGetResult](t, res))
-	}
-
 	// The scope viewer keeps the records of each network viewer apart, and apart from the owner.
-	for _, v := range []AppViewer{emma, sam, owner} {
-		put(t, v, "notes", "mine", fmt.Sprintf("%q", v.Login))
+	for _, v := range []AppViewer{emma, ben, owner} {
+		put(t, v, "notes", "mine", fmt.Sprintf("%q", v.Person))
 	}
-	for v, want := range map[AppViewer]string{emma: `"emma@x"`, sam: `"sam@x"`, owner: `""`} {
+	for v, want := range map[AppViewer]string{emma: `"Emma"`, ben: `"Ben"`, owner: `""`} {
 		items := list(t, v, "notes")
 		if len(items) != 1 || string(items[0].Doc) != want {
 			t.Fatalf("%+v lists the notes %+v, want one record with the doc %s", v, items, want)
 		}
 	}
-	// The record is kept under the viewer of the network.
-	_, err = r.s.RecordGet(context.Background(), r.id, "notes", "tailnet:emma@x", "mine")
+	// The record is kept under the viewer of the person.
+	_, err = r.s.RecordGet(context.Background(), r.id, "notes", "person:Emma", "mine")
 	mustNoErr(t, err)
 
 	// The scope shared has one set of records for each viewer.
 	put(t, emma, "list", "milk", `"emma"`)
-	put(t, sam, "list", "bread", `"sam"`)
-	for _, v := range []AppViewer{emma, sam, owner} {
+	put(t, ben, "list", "bread", `"ben"`)
+	for _, v := range []AppViewer{emma, ben, owner} {
 		if items := list(t, v, "list"); len(items) != 2 {
 			t.Fatalf("%+v lists %d records of the shared collection, want 2", v, len(items))
 		}
 	}
 }
 
+// A guest and a person in a browser are never the owner: not in the ready frame, not in user.get, and not in the documents of an app with no records.
+func TestGuestNeverOwner(t *testing.T) {
+	t.Parallel()
+	r := newBridgeRig(t, nil, user, appManifest)
+	_, err := r.appRequest(t, AppViewer{}, CapDB, "put", DBPutArgs{Collection: "notes", Key: "bread", Doc: json.RawMessage(`2`)})
+	mustNoErr(t, err)
+	for _, c := range []struct {
+		v    AppViewer
+		user UserGetResult
+	}{
+		{guestViewer("brs_1"), UserGetResult{Name: "guest:brs_1", Role: "guest", Guest: true}},
+		{personViewer("Emma"), UserGetResult{Name: "Emma", Role: "member", Person: "Emma"}},
+	} {
+		ready, err := r.appHello(c.v)
+		mustNoErr(t, err)
+		expectEqual(t, Viewer{Kind: "network", ID: c.v.ID}, ready.Viewer)
+		res, err := r.appRequest(t, c.v, CapUser, "get", nil)
+		mustNoErr(t, err)
+		expectEqual(t, c.user, resultOf[UserGetResult](t, res))
+		res, err = r.appRequest(t, c.v, CapDB, "get", DBGetArgs{Collection: "notes", Key: "bread"})
+		mustNoErr(t, err)
+		expectTrue(t, resultOf[DBGetResult](t, res).Record == nil, "%s reads a document of the owner", c.v.ID)
+	}
+}
+
 func TestReadOnlyViewerNoDBWrite(t *testing.T) {
 	t.Parallel()
 	r := newBridgeRig(t, nil, user, appManifest)
-	v := AppViewer{Login: "sam@x", Role: "guest", Guest: true, ReadOnly: true}
+	v := guestViewer("brs_1")
 	for method, args := range map[string]any{
 		"put":    DBPutArgs{Collection: "list", Key: "a", Doc: json.RawMessage(`1`)},
 		"delete": DBDeleteArgs{Collection: "list", Key: "a"},
@@ -445,7 +463,7 @@ func TestAppBridgeNetworkGates(t *testing.T) {
 	m := &fakeModel{answer: ModelAnswer{Text: "ok"}}
 	r := newBridgeRig(t, nil, user, appManifest)
 	r.b = r.s.Bridge(bridgeOps{r.ops}, m)
-	emma, owner := AppViewer{Login: "emma@x", Name: "Emma"}, AppViewer{}
+	emma, owner := personViewer("Emma"), AppViewer{}
 	ask := func(t *testing.T, v AppViewer) error {
 		t.Helper()
 		_, err := r.appRequest(t, v, CapAsk, "ask", AskArgs{Prompt: "Which?"})
@@ -467,7 +485,7 @@ func TestAppBridgeNetworkGates(t *testing.T) {
 
 	// A read of a connection passes, and it names the viewer of the network.
 	mustNoErr(t, call(t, emma, "query"))
-	expectEqual(t, &connectors.ArtifactCaller{ID: r.id, Version: 1, Viewer: "tailnet:emma@x"}, r.ops.last().Artifact)
+	expectEqual(t, &connectors.ArtifactCaller{ID: r.id, Version: 1, Viewer: "person:Emma"}, r.ops.last().Artifact)
 
 	// The owner on this machine is no guest.
 	mustNoErr(t, ask(t, owner))
@@ -495,11 +513,11 @@ func TestAppBridgeCap(t *testing.T) {
 	r := newBridgeRig(t, nil, user, appManifest)
 
 	// Each call gets a cap in memory: the version of the page, the viewer of the person, and five minutes.
-	token, err := r.appBridge().appPageCap(AppPage{ArtifactID: r.id, N: 3, Viewer: AppViewer{Login: "emma@x", Name: "Emma"}})
+	token, err := r.appBridge().appPageCap(AppPage{ArtifactID: r.id, N: 3, Viewer: personViewer("Emma")})
 	mustNoErr(t, err)
 	c, err := r.s.linker.Verify(token)
 	mustNoErr(t, err)
-	expectEqual(t, Cap{ArtifactID: r.id, N: 3, Viewer: "tailnet:emma@x", Expires: c.Expires}, c)
+	expectEqual(t, Cap{ArtifactID: r.id, N: 3, Viewer: core.NetworkViewer("person:Emma"), Expires: c.Expires}, c)
 	if left := time.Until(c.Expires); left <= 4*time.Minute || left > appCapTTL {
 		t.Errorf("the cap ends in %s, want about %s", left, appCapTTL)
 	}
@@ -1012,4 +1030,14 @@ func expectJSONEq(t *testing.T, want, got string, msg ...any) {
 	mustNoErr(t, json.Unmarshal([]byte(want), &w), msg...)
 	mustNoErr(t, json.Unmarshal([]byte(got), &g), msg...)
 	expectEqual(t, w, g, msg...)
+}
+
+// personViewer is a person of the workspace on the private network.
+func personViewer(name string) AppViewer {
+	return AppViewer{ID: "person:" + name, Person: name, Role: "member", Remote: true}
+}
+
+// guestViewer is a guest of an app, as a browser with its app password.
+func guestViewer(session string) AppViewer {
+	return AppViewer{ID: "guest:" + session, Role: "guest", Guest: true, ReadOnly: true, Remote: true}
 }

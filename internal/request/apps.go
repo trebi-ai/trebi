@@ -34,6 +34,27 @@ func (a AppRef) DesignSet(p DesignBody) HTTPRequest {
 	return HTTPRequest{Method: "PUT", Path: a.path("/design", nil), Body: p}
 }
 
+// AppPeopleBody is the body of PUT /v1/apps/{id}/people. At least one field is set.
+type AppPeopleBody struct {
+	Everyone *bool    `json:"everyone,omitempty"`
+	People   []string `json:"people,omitempty"`
+}
+
+// PeopleSet builds PUT /v1/apps/{id}/people: everyone in the workspace, or the people of the list.
+func (a AppRef) PeopleSet(everyone bool, people []string) HTTPRequest {
+	return HTTPRequest{Method: "PUT", Path: a.path("/people", nil), Body: AppPeopleBody{&everyone, people}}
+}
+
+// GuestPasswordSet builds PUT /v1/apps/{id}/guest-password. With an empty password, Trebi makes one.
+func (a AppRef) GuestPasswordSet(password string) HTTPRequest {
+	return HTTPRequest{Method: "PUT", Path: a.path("/guest-password", nil), Body: PasswordBody{password}}
+}
+
+// GuestPasswordRemove builds DELETE /v1/apps/{id}/guest-password.
+func (a AppRef) GuestPasswordRemove(confirm bool) HTTPRequest {
+	return HTTPRequest{Method: "DELETE", Path: a.path("/guest-password", confirmQuery(confirm))}
+}
+
 // DesignReset builds DELETE /v1/apps/{id}/design.
 func (a AppRef) DesignReset() HTTPRequest {
 	return HTTPRequest{Method: "DELETE", Path: a.path("/design", nil)}

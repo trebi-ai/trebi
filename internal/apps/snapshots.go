@@ -503,9 +503,6 @@ func (l *Listener) serveSnapshot(w http.ResponseWriter, r *http.Request, a App, 
 		l.refuse(w, r, refuseOrigin, originRefused)
 		return
 	}
-	if !l.named(w, v) {
-		return
-	}
 	name, file, isFile := strings.Cut(strings.TrimPrefix(rest, snapshotsRoute), "/")
 	isIndex := false
 	if !isFile {

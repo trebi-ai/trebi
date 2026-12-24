@@ -141,3 +141,23 @@ func noticeRig(t *testing.T, notify map[string]any, o artifacts.Origin, raiser n
 	}
 	return r, NewNotifier(r.apps, noticePeople, raiser, r.approvals), a
 }
+
+func TestNotifierSkipsClosed(t *testing.T) {
+	ctx := context.Background()
+	raiser := &fakeRaiser{}
+	r, n, a := noticeRig(t, map[string]any{"to": []string{"everyone"}, "per_hour": 1}, userOrigin, raiser)
+	a.OpenTo = OpenTo{}
+	for _, to := range []string{"Emma", "members"} {
+		if ids, err := n.Send(ctx, a, "car-care", Notice{To: []string{to}, Title: "Due"}); err != nil || len(ids) != 0 || len(raiser.raised) != 0 {
+			t.Fatalf("to %s: %v %v %+v", to, ids, err, raiser.raised)
+		}
+	}
+	// The skipped notices did not count against the limit of one.
+	ids, err := n.Send(ctx, a, "car-care", Notice{To: []string{"everyone"}, Title: "Due"})
+	if err != nil || len(ids) != 2 || raiser.raised[0].For.Person != "Ana" || raiser.raised[1].For.Person != "Bo" {
+		t.Fatalf("to everyone: %v %v %+v", ids, err, raiser.raised)
+	}
+	if rows, err := r.apps.Activity(ctx, a.ArtifactID, ActivityOpts{}); err != nil || len(rows) != 2 {
+		t.Fatalf("activity: %+v %v", rows, err)
+	}
+}

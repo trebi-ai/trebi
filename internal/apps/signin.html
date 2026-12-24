@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{.App}}</title>
+<link rel="icon" href="{{.Base}}_trebi/icon.svg" type="image/svg+xml">
+<style>
+:root{color-scheme:light dark;--bg:oklch(0.979 0.003 264.5);--fg:oklch(0.206 0.019 252.1);--card:#fff;--muted:oklch(0.963 0.005 258.3);--mfg:oklch(0.505 0.027 252.4);--pri:oklch(0.526 0.199 268);--prifg:#fff;--soft:oklch(0.526 0.199 268 / .12);--bd:oklch(0.92 0.008 253.9);--bds:oklch(0.85 0.011 256.7);--bad:oklch(0.55 0.2 25)}
+@media (prefers-color-scheme:dark){:root{--bg:oklch(0.158 0.007 258.4);--fg:oklch(0.944 0.01 252.8);--card:oklch(0.19 0.009 255.6);--muted:oklch(0.216 0.013 258.4);--mfg:oklch(0.668 0.026 254);--pri:oklch(0.67 0.174 270.6);--prifg:oklch(0.14 0.02 262);--soft:oklch(0.67 0.174 270.6 / .2);--bd:oklch(0.237 0.015 256.8);--bds:oklch(0.282 0.019 254.8);--bad:oklch(0.72 0.17 22.3)}}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 Inter,ui-sans-serif,system-ui,sans-serif}
+h1,p{margin:0}
+button,input{font:inherit;color:inherit}
+[hidden]{display:none!important}
+.sign{min-height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px 20px}
+.box{width:100%;max-width:352px;display:flex;flex-direction:column;gap:20px}
+.head{display:flex;flex-direction:column;align-items:center;text-align:center;gap:12px}
+.ico{width:64px;height:64px;border-radius:14px}
+.head h1{font-size:22px;font-weight:600;line-height:1.25}
+.head p,.none{color:var(--mfg);text-align:center}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;opacity:0;clip-path:inset(50%)}
+.who{margin:0;padding:0;min-width:0;border:1px solid var(--bd);border-radius:12px;overflow:hidden;background:var(--card)}
+.who legend{float:left;width:100%;padding:12px 16px 4px;color:var(--mfg)}
+.who legend.sr{float:none;padding:0}
+.who label{clear:both;display:flex;align-items:center;gap:12px;min-height:60px;padding:0 16px;border-bottom:1px solid var(--bd);font-size:16px;font-weight:500;cursor:pointer}
+.who label:last-child{border-bottom:0}
+.who label:hover,.who label:focus-within{background:var(--muted)}
+.av{width:36px;height:36px;border-radius:50%;background:var(--soft);display:grid;place-items:center;font-size:14px;font-weight:600;flex:none}
+.sp{flex:1}
+.chev{color:var(--mfg);flex:none}
+.lnk{background:none;border:0;color:var(--mfg);min-height:44px;cursor:pointer;align-self:center;padding:0 12px;text-decoration:underline;text-underline-offset:3px}
+.me{display:flex;align-items:center;gap:12px;padding:10px 6px 10px 14px;border:1px solid var(--bd);border-radius:12px;background:var(--card);font-size:16px;font-weight:500}
+.me .lnk{align-self:auto;font-weight:400;font-size:14px}
+form,.secret{display:flex;flex-direction:column;gap:12px}
+.fld{display:flex;flex-direction:column;gap:6px;font-weight:500}
+.in{width:100%;height:48px;padding:0 14px;border:1px solid var(--bds);border-radius:8px;background:var(--bg);font-size:16px}
+.in.bad{border-color:var(--bad)}
+.slot{min-height:21px;font-size:13px;color:var(--mfg)}
+.slot.err{color:var(--bad)}
+.chk{display:flex;align-items:center;gap:10px;min-height:44px;cursor:pointer}
+.chk input{width:18px;height:18px;accent-color:var(--pri);flex:none;margin:0}
+.btn{display:flex;align-items:center;justify-content:center;min-height:48px;border-radius:8px;border:1px solid var(--pri);background:var(--pri);color:var(--prifg);font-weight:600;font-size:16px;cursor:pointer;padding:0 16px;text-decoration:none}
+.btn.sec{background:var(--card);color:var(--fg);border-color:var(--bds);font-weight:500}
+</style>
+</head>
+<body>
+<main class="sign">
+<div class="box">
+<div class="head">
+<img class="ico" src="{{.Base}}_trebi/icon.svg" alt="">
+<h1>{{.App}}</h1>
+{{- if .Denied}}
+<p role="alert">{{.Problem}}</p>
+{{- else if .SignedIn}}
+<p>Signed in as {{.SignedIn}}</p>
+{{- else}}
+<p id="intro">Sign in to open it.</p>
+{{- end}}
+</div>
+{{- if .Denied}}
+<a class="btn sec" href="{{.Base}}_trebi/sign-in?next={{.Next}}">Sign in as another person</a>
+{{- else}}
+{{- if .SignedIn}}
+<form method="post" action="{{.Base}}_trebi/sign-out"><button class="btn sec">Sign out</button></form>
+{{- end}}
+{{- if .People}}
+<form id="person" method="post" action="{{.Base}}_trebi/sign-in">
+<fieldset class="who" id="who">
+<legend>Who are you?</legend>
+{{- range .People}}
+<label><input class="sr" type="radio" name="person" value="{{.}}" required{{if eq . $.Person}} checked{{end}}><span class="av">{{printf "%.1s" .}}</span><span>{{.}}</span><span class="sp"></span><svg class="chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></label>
+{{- end}}
+</fieldset>
+<div class="me" id="me" hidden><span class="av" id="initial"></span><span id="name"></span><span class="sp"></span><button type="button" class="lnk" data-step="pick">Not me</button></div>
+<input class="sr" type="text" id="username" autocomplete="username" value="{{.Person}}" tabindex="-1" aria-hidden="true" readonly>
+<div class="secret" id="secret">
+<label class="fld">Password<input class="in{{if and .Problem (not .Guest)}} bad{{end}}" name="password" type="password" autocomplete="current-password" required></label>
+<p class="slot err" role="alert">{{if not .Guest}}{{.Problem}}{{end}}</p>
+<label class="chk"><input type="checkbox" name="keep" value="1"{{if not .Forget}} checked{{end}}>Keep me signed in on this browser</label>
+<button class="btn">Sign in</button>
+</div>
+<input type="hidden" name="next" value="{{.Next}}">
+</form>
+{{- else}}
+<p class="none" id="nobody">Nobody can sign in to this app yet. Ask an admin to set your password.</p>
+{{- if and .Problem (not .Guest)}}
+<p class="slot err" role="alert">{{.Problem}}</p>
+{{- end}}
+{{- end}}
+{{- if .Guests}}
+<button type="button" class="lnk" data-step="guest" hidden>I have an app password</button>
+<form id="guest" method="post" action="{{.Base}}_trebi/sign-in">
+<label class="fld">App password<input class="in{{if and .Problem .Guest}} bad{{end}}" name="password" type="password" required></label>
+{{- if and .Problem .Guest}}
+<p class="slot err" role="alert">{{.Problem}}</p>
+{{- else}}
+<p class="slot">A guest can look, but cannot change anything.</p>
+{{- end}}
+<input type="hidden" name="guest" value="1">
+<input type="hidden" name="keep" value="1">
+<input type="hidden" name="next" value="{{.Next}}">
+<button class="btn">Open</button>
+</form>
+<button type="button" class="lnk" data-step="pick" id="named" hidden>Sign in with your name</button>
+{{- end}}
+{{- end}}
+</div>
+</main>
+<script>
+(() => {
+  const $ = (s) => document.querySelector(s);
+  const all = (s) => document.querySelectorAll(s);
+  // The page can answer another address than the sign-in. The browser then comes back to it.
+  if (!location.pathname.endsWith("/_trebi/sign-in")) {
+    all("input[name=next]").forEach((i) => { i.value = location.pathname + location.search + location.hash; });
+  }
+  const person = $("#person"), guest = $("#guest"), intro = $("#intro");
+  const texts = { pick: "Who are you?", password: "Sign in to open it.", guest: "Open it as a guest." };
+  const show = (step) => {
+    if (intro) intro.textContent = texts[step];
+    if (person) {
+      person.hidden = step === "guest";
+      $("#who").hidden = step !== "pick";
+      $("#me").hidden = $("#secret").hidden = step !== "password";
+    }
+    if ($("#nobody")) $("#nobody").hidden = step === "guest";
+    if (guest) {
+      guest.hidden = step !== "guest";
+      $("[data-step=guest]").hidden = step === "guest";
+      $("#named").hidden = step !== "guest" || !person;
+    }
+  };
+  const pick = (input) => {
+    input.checked = true;
+    $("#initial").textContent = Array.from(input.value)[0];
+    $("#name").textContent = $("#username").value = input.value;
+    show("password");
+    person.elements.password.focus();
+  };
+  all("input[name=person]").forEach((input) => {
+    // A click on the row picks. The arrow keys only move, and Enter picks.
+    input.parentElement.addEventListener("click", (e) => { if (e.target !== input) pick(input); });
+    input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); pick(input); } });
+  });
+  all("button[data-step]").forEach((b) => b.addEventListener("click", () => show(b.dataset.step)));
+  const legend = $("#who legend");
+  if (legend && intro) legend.className = "sr";
+  const chosen = $("input[name=person]:checked");
+  if ({{.Guest}} && guest) show("guest");
+  else if (chosen) pick(chosen);
+  else show("pick");
+})();
+</script>
+</body>
+</html>

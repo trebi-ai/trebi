@@ -78,23 +78,26 @@ type View struct {
 	// Design is the look of the app that shows.
 	Design Design `json:"design"`
 	// Icon is the path of the icon file in the bundle of Version, such as web/icon.svg. It is empty when the description names none, or when the file is missing or above 64 KiB.
-	Icon         string       `json:"icon"`
-	OwnerKind    string       `json:"owner_kind"`
-	OwnerID      string       `json:"owner_id"`
-	OwnerName    string       `json:"owner_name"`
-	Version      int          `json:"version"`
-	Level        Level        `json:"level"`
-	State        State        `json:"state"`
-	Reason       Reason       `json:"reason"`
-	Access       Access       `json:"access"`
-	URL          string       `json:"url"`
-	NetworkURL   string       `json:"network_url"`
-	Runtime      string       `json:"runtime"`
-	Tools        []Tool       `json:"tools"`
-	Service      *ServiceInfo `json:"service"`
-	Skill        string       `json:"skill"`
-	Agents       []AgentRef   `json:"agents"`
-	InstallError string       `json:"install_error"`
+	Icon      string `json:"icon"`
+	OwnerKind string `json:"owner_kind"`
+	OwnerID   string `json:"owner_id"`
+	OwnerName string `json:"owner_name"`
+	Version   int    `json:"version"`
+	Level     Level  `json:"level"`
+	State     State  `json:"state"`
+	Reason    Reason `json:"reason"`
+	Access    Access `json:"access"`
+	// OpenTo says who can open the app. It names only people who are in the workspace.
+	OpenTo        OpenTo            `json:"open_to"`
+	GuestPassword GuestPasswordView `json:"guest_password"`
+	URL           string            `json:"url"`
+	NetworkURL    string            `json:"network_url"`
+	Runtime       string            `json:"runtime"`
+	Tools         []Tool            `json:"tools"`
+	Service       *ServiceInfo      `json:"service"`
+	Skill         string            `json:"skill"`
+	Agents        []AgentRef        `json:"agents"`
+	InstallError  string            `json:"install_error"`
 	// Approval is the approval of the app. It is nil when the service has no approvals.
 	Approval *Approval `json:"approval,omitempty"`
 	// Review is the newest security review of the files of Version, or null. The phone of a member gets null.
@@ -123,6 +126,12 @@ type View struct {
 	PhonePath string `json:"phone_path,omitempty"`
 	ShortName string `json:"short_name,omitempty"`
 	IconURL   string `json:"icon_url,omitempty"`
+}
+
+// GuestPasswordView says whether an app has a password for guests.
+type GuestPasswordView struct {
+	Set       bool   `json:"set"`
+	ChangedAt string `json:"changed_at,omitempty"`
 }
 
 // SetPhoneLinks sets the fields of a phone.
@@ -465,6 +474,19 @@ func (s *Service) view(ctx context.Context, a artifacts.Artifact, row App, set D
 		OwnerKind: a.OwnerKind, OwnerID: a.OwnerID, Version: row.Version, Level: m.Level(), Access: m.Access,
 		Tools: []Tool{}, InstallError: row.InstallError, Revision: row.Revision, UpdatedAt: row.UpdatedAt,
 		Installed: fmt.Sprintf("%d.%d", row.InstalledVersion, row.InstalledRev)}
+	v.OpenTo = OpenTo{Everyone: row.OpenTo.Everyone, People: []string{}}
+	if len(row.OpenTo.People) > 0 {
+		people, err := s.viewers.peopleOf(ctx, row)
+		if err != nil {
+			return View{}, err
+		}
+		for _, name := range row.OpenTo.People {
+			if p, ok := people.Lookup(name); ok {
+				v.OpenTo.People = append(v.OpenTo.People, p.Name)
+			}
+		}
+	}
+	v.GuestPassword = row.guestView()
 	var stored storedRender
 	if json.Unmarshal([]byte(row.renderJSON), &stored) == nil {
 		sum := RenderSummary{Version: stored.Version, Status: stored.Status, Reason: stored.Reason, CheckedAt: stored.CheckedAt,

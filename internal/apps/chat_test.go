@@ -65,14 +65,14 @@ type chatRig struct {
 	app   string
 }
 
-// call runs one chat method as the owner, or as the person login of the private network.
-func (r *chatRig) call(t *testing.T, login, method string, args, out any) error {
+// call runs one chat method as the viewer of the id.
+func (r *chatRig) call(t *testing.T, viewer, method string, args, out any) error {
 	t.Helper()
 	raw, err := json.Marshal(args)
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := r.chats.Call(context.Background(), artifacts.AppPage{ArtifactID: r.app, Viewer: artifacts.AppViewer{Login: login}}, method, raw)
+	res, err := r.chats.Call(context.Background(), artifacts.AppPage{ArtifactID: r.app, Viewer: chatViewer(viewer)}, method, raw)
 	if err != nil || out == nil {
 		return err
 	}
@@ -82,25 +82,25 @@ func (r *chatRig) call(t *testing.T, login, method string, args, out any) error 
 	return json.Unmarshal(raw, out)
 }
 
-func (r *chatRig) open(t *testing.T, login string) string {
+func (r *chatRig) open(t *testing.T, viewer string) string {
 	t.Helper()
 	var th core.ChatThread
-	if err := r.call(t, login, core.ChatOpen, core.ChatOpenArgs{}, &th); err != nil {
+	if err := r.call(t, viewer, core.ChatOpen, core.ChatOpenArgs{}, &th); err != nil {
 		t.Fatal(err)
 	}
 	return th.Thread
 }
 
-func (r *chatRig) send(t *testing.T, login, thread, text string) error {
+func (r *chatRig) send(t *testing.T, viewer, thread, text string) error {
 	t.Helper()
-	return r.call(t, login, core.ChatSend, core.ChatSendArgs{Thread: thread, Text: text}, nil)
+	return r.call(t, viewer, core.ChatSend, core.ChatSendArgs{Thread: thread, Text: text}, nil)
 }
 
 // turn sends text and waits for the usage of the turn.
-func (r *chatRig) turn(t *testing.T, login, thread, text string) {
+func (r *chatRig) turn(t *testing.T, viewer, thread, text string) {
 	t.Helper()
 	before := r.used(t)
-	if err := r.send(t, login, thread, text); err != nil {
+	if err := r.send(t, viewer, thread, text); err != nil {
 		t.Fatal(err)
 	}
 	waittest.Until(t, "the usage of the turn", func() bool { return r.used(t) > before })
@@ -183,19 +183,19 @@ func TestChatsOpenSendHistory(t *testing.T) {
 
 func TestChatsViewerRules(t *testing.T) {
 	r := newChatRig(t, map[string]any{"network": true, "tools": "read"}, ChatOptions{})
-	mine, theirs := r.open(t, ""), r.open(t, "ana@home")
+	mine, theirs := r.open(t, ""), r.open(t, "person:Ana")
 
 	for _, c := range []struct {
-		name, login, method string
-		args                any
+		name, viewer, method string
+		args                 any
 	}{
-		{"a viewer reads the thread of the owner", "ana@home", core.ChatHistory, core.ChatHistoryArgs{Thread: mine}},
-		{"a viewer sends to the thread of the owner", "ana@home", core.ChatSend, core.ChatSendArgs{Thread: mine, Text: "hi"}},
+		{"a viewer reads the thread of the owner", "person:Ana", core.ChatHistory, core.ChatHistoryArgs{Thread: mine}},
+		{"a viewer sends to the thread of the owner", "person:Ana", core.ChatSend, core.ChatSendArgs{Thread: mine, Text: "hi"}},
 		{"the owner sends to the thread of a viewer", "", core.ChatSend, core.ChatSendArgs{Thread: theirs, Text: "hi"}},
-		{"a viewer answers", "ana@home", core.ChatAnswer, core.ChatAnswerArgs{Thread: theirs, PermissionID: "p", Decision: "allow_once"}},
+		{"a viewer answers", "person:Ana", core.ChatAnswer, core.ChatAnswerArgs{Thread: theirs, PermissionID: "p", Decision: "allow_once"}},
 		{"a bad id", "", core.ChatHistory, core.ChatHistoryArgs{Thread: "../x"}},
 	} {
-		if err := r.call(t, c.login, c.method, c.args, nil); !errors.Is(err, artifacts.ErrNotAllowed) {
+		if err := r.call(t, c.viewer, c.method, c.args, nil); !errors.Is(err, artifacts.ErrNotAllowed) {
 			t.Errorf("%s: %v", c.name, err)
 		}
 	}
@@ -205,23 +205,49 @@ func TestChatsViewerRules(t *testing.T) {
 		t.Fatalf("allow_session: %v", err)
 	}
 	var threads core.ChatThreadsResult
-	if err := r.call(t, "ana@home", core.ChatThreads, struct{}{}, &threads); err != nil || len(threads.Threads) != 1 || threads.Threads[0].Thread != theirs {
+	if err := r.call(t, "person:Ana", core.ChatThreads, struct{}{}, &threads); err != nil || len(threads.Threads) != 1 || threads.Threads[0].Thread != theirs {
 		t.Fatalf("threads of the viewer %+v %v", threads, err)
 	}
-	r.turn(t, "ana@home", theirs, "hi")
-	events, err := r.mgr.Events(context.Background(), r.conversationOf(t, "tailnet:ana@home", theirs).ID, 0, 50)
+	r.turn(t, "person:Ana", theirs, "hi")
+	events, err := r.mgr.Events(context.Background(), r.conversationOf(t, "person:Ana", theirs).ID, 0, 50)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !slices.ContainsFunc(events, func(e assistant.Event) bool {
-		return e.Type == "user" && e.Text == "hi" && strings.Contains(e.Prompt, "From ana@home (ana@home) on the private network")
+		return e.Type == "user" && e.Text == "hi" && strings.Contains(e.Prompt, "From Ana on the private network")
 	}) {
 		t.Fatalf("events %+v", events)
 	}
 
 	closed := newChatRig(t, map[string]any{}, ChatOptions{})
-	if err := closed.call(t, "ana@home", core.ChatOptions, struct{}{}, nil); !errors.Is(err, artifacts.ErrNotAllowed) {
+	if err := closed.call(t, "person:Ana", core.ChatOptions, struct{}{}, nil); !errors.Is(err, artifacts.ErrNotAllowed) {
 		t.Fatalf("a viewer of an app with no network chat: %v", err)
+	}
+}
+
+// A guest chats only when the app allows the chat on the private network. Each guest keeps its own threads, and all guests share one daily limit.
+func TestGuestChat(t *testing.T) {
+	closed := newChatRig(t, map[string]any{}, ChatOptions{})
+	if err := closed.call(t, "guest:s1", core.ChatOptions, struct{}{}, nil); !errors.Is(err, artifacts.ErrNotAllowed) {
+		t.Fatalf("a guest of an app with no network chat: %v", err)
+	}
+	r := newChatRig(t, map[string]any{"network": true, "daily_tokens": 1000}, ChatOptions{})
+	mine := r.open(t, "guest:s1")
+	r.turn(t, "guest:s1", mine, "one")
+	r.turn(t, "guest:s1", mine, "two")
+	other := r.open(t, "guest:s2")
+	if err := r.send(t, "guest:s2", other, "three"); !isRateLimit(err) {
+		t.Fatalf("another guest after a quarter: %v", err)
+	}
+	if err := r.call(t, "guest:s2", core.ChatHistory, core.ChatHistoryArgs{Thread: mine}, nil); !errors.Is(err, artifacts.ErrNotAllowed) {
+		t.Fatalf("the thread of another guest: %v", err)
+	}
+	if err := r.call(t, "guest:s1", core.ChatAnswer, core.ChatAnswerArgs{Thread: mine, PermissionID: "p", Decision: "allow_once"}, nil); !errors.Is(err, artifacts.ErrNotAllowed) {
+		t.Fatalf("a guest answers: %v", err)
+	}
+	var threads core.ChatThreadsResult
+	if err := r.call(t, "guest:s2", core.ChatThreads, struct{}{}, &threads); err != nil || len(threads.Threads) != 1 || threads.Threads[0].Thread != other {
+		t.Fatalf("threads of the other guest %+v %v", threads, err)
 	}
 }
 
@@ -253,10 +279,10 @@ func TestChatsLimits(t *testing.T) {
 	})
 	t.Run("a quarter for a viewer", func(t *testing.T) {
 		r := newChatRig(t, map[string]any{"network": true, "daily_tokens": 1000}, ChatOptions{})
-		theirs := r.open(t, "ana@home")
-		r.turn(t, "ana@home", theirs, "one")
-		r.turn(t, "ana@home", theirs, "two")
-		if err := r.send(t, "ana@home", theirs, "three"); !isRateLimit(err) {
+		theirs := r.open(t, "person:Ana")
+		r.turn(t, "person:Ana", theirs, "one")
+		r.turn(t, "person:Ana", theirs, "two")
+		if err := r.send(t, "person:Ana", theirs, "three"); !isRateLimit(err) {
 			t.Fatalf("viewer after a quarter: %v", err)
 		}
 		r.turn(t, "", r.open(t, ""), "one")
@@ -405,7 +431,7 @@ func TestChatsPageCall(t *testing.T) {
 	if err := r.call(t, "", core.ChatPageResult, core.ChatPageResultArgs{Thread: thread, CallID: "pcl_gone", OK: true}, nil); err != nil {
 		t.Fatalf("a result of an ended call: %v", err)
 	}
-	if err := r.call(t, "ana@home", core.ChatAttach, attach, nil); !errors.Is(err, artifacts.ErrNotAllowed) {
+	if err := r.call(t, "person:Ana", core.ChatAttach, attach, nil); !errors.Is(err, artifacts.ErrNotAllowed) {
 		t.Fatalf("a viewer attaches to the thread of the owner: %v", err)
 	}
 	for name, actions := range map[string][]core.PageAction{
@@ -626,13 +652,16 @@ type chatSSE struct {
 	close func()
 }
 
-func openChatSSE(t *testing.T, url string) chatSSE {
+func openChatSSE(t *testing.T, url string, change ...func(*http.Request)) chatSSE {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), waittest.D(waittest.Default))
 	t.Cleanup(cancel)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, f := range change {
+		f(req)
 	}
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -689,4 +718,15 @@ func (r *chatRig) store(t *testing.T, convID, text string) assistant.Event {
 		t.Error(err)
 	}
 	return e
+}
+
+// chatViewer is the owner for "", else the viewer of the id person:<name> or guest:<session id> on the private network.
+func chatViewer(id string) artifacts.AppViewer {
+	v := artifacts.AppViewer{ID: id, Remote: id != ""}
+	if name, ok := strings.CutPrefix(id, "person:"); ok {
+		v.Person, v.Role = name, "member"
+	} else if id != "" {
+		v.Role, v.Guest, v.ReadOnly = roleGuest, true, true
+	}
+	return v
 }

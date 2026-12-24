@@ -60,6 +60,8 @@ func TestMemberPhoneRoutes(t *testing.T) {
 		"DELETE /v1/apps/{id}/records/{type}/{rid}",
 		"DELETE /v1/conversations/{id}",
 		"DELETE /v1/conversations/{id}/messages/{message}/reaction",
+		"DELETE /v1/people/{name}/browsers",
+		"DELETE /v1/people/{name}/browsers/{id}",
 		"PATCH /v1/apps/{id}/records/{type}/{rid}",
 		"PATCH /v1/conversations/{id}",
 		"PATCH /v1/workspaces/{id}/people/{name}",
@@ -81,6 +83,7 @@ func TestMemberPhoneRoutes(t *testing.T) {
 		"POST /v1/speech/transcriptions",
 		"POST /v1/workspaces/{id}/uploads",
 		"PUT /v1/conversations/{id}/messages/{message}/reaction",
+		"PUT /v1/people/{name}/password",
 	}
 	universe := mcpRouteUniverse(t)
 	var got []string

@@ -6,9 +6,9 @@ Call shape: `{"action": "<name>", "input": {…}}`. Errors return the HTTP error
 
 An app is an artifact whose `trebi.json` has the schema `trebi-app/1`. Its level is `records` (record types that Trebi stores), `page` (a page), `tool` (a page with tools for agents), or `service` (a page with a service that runs on this machine). The guide `apps` tells how to make an app and how to use it. To make or change an app, read the skill `trebi-apps` first: it has the rules of an app, and the command `trebi app new <name>` writes an app that follows them. Read the text of the skill with the action `show` of the tool `skill`. `app` in the input is the id of the artifact or its name. A name needs `workspace`.
 
-The view of an app has `id`, `workspace`, `name`, `title`, `description`, `icon`, `owner_kind`, `owner_id`, `owner_name`, `version`, `level`, `state`, `reason`, `access`, `url`, `network_url`, `runtime`, `tools`, `service`, `skill`, `agents`, `install_error`, `approval`, `render`, `revision`, and `updated_at`. An app with a chat also has `chat`: `options`, `agent`, `tools` (`none`, `read`, or `change`), `network`, `daily_tokens`, `used_today`, and `threads`. An app with schedules also has `schedules`: each has `name`, `when`, `next_due_at`, `last_fired_at`, and `last_result` (`ok`, `failed`, or `skipped`). `icon` is the path of the icon file in the bundle of `version`, or `""`. `state` is the state of the service: `ready`, `sleeping`, `starting`, `needs_approval`, `crashed`, or `stopped`. `url` is the address of the app on this machine. `network_url` is its address on the private network, when the network is on and a person allows the app to open there. `service` is `null` for an app with no service. `approval` is `null` only when the machine has no approvals. Else it has `artifact_id`, `state` (`""` when nobody was asked, `pending`, `allowed`, or `denied`), `granted` and `requested` (what a person allowed, and what the version that asked for more wants: `service` of `""`, `on_demand`, or `always`; `network`; `ask`; `secrets`), `missing` and `lines` (the part of the newest version that nobody allowed, and its lines), `operations` (the connection operations that wait), `requested_version`, `decided_by`, `decided_at`, and `revision`.
+The view of an app has `id`, `workspace`, `name`, `title`, `description`, `icon`, `owner_kind`, `owner_id`, `owner_name`, `version`, `level`, `state`, `reason`, `access`, `open_to`, `guest_password`, `url`, `network_url`, `runtime`, `tools`, `service`, `skill`, `agents`, `install_error`, `approval`, `render`, `revision`, and `updated_at`. An app with a chat also has `chat`: `options`, `agent`, `tools` (`none`, `read`, or `change`), `network`, `daily_tokens`, `used_today`, and `threads`. An app with schedules also has `schedules`: each has `name`, `when`, `next_due_at`, `last_fired_at`, and `last_result` (`ok`, `failed`, or `skipped`). `icon` is the path of the icon file in the bundle of `version`, or `""`. `state` is the state of the service: `ready`, `sleeping`, `starting`, `needs_approval`, `crashed`, or `stopped`. `open_to` says who can open the app: `{"everyone": true}` for each person of the workspace, or `{"everyone": false, "people": [names]}`; an admin can always open it, and a person who cannot gets 404. `guest_password` is `{"set": bool, "changed_at"?}`: the password of the app for people outside the workspace, who can only read. `url` is the address of the app on this machine. `network_url` is its address on the private network, when the network is on and a person allows the app to open there. `service` is `null` for an app with no service. `approval` is `null` only when the machine has no approvals. Else it has `artifact_id`, `state` (`""` when nobody was asked, `pending`, `allowed`, or `denied`), `granted` and `requested` (what a person allowed, and what the version that asked for more wants: `service` of `""`, `on_demand`, or `always`; `network`; `ask`; `secrets`), `missing` and `lines` (the part of the newest version that nobody allowed, and its lines), `operations` (the connection operations that wait), `requested_version`, `decided_by`, `decided_at`, and `revision`.
 
-A person and the assistant can start, stop, and restart a service, can set the private network, can change the name of an app, and can set the agents that use an app. A run of a job or of an agent cannot: the call returns `forbidden`. Tell the user to do it. A run can read each app.
+A browser on the private network signs in with the name of a person and the password of that person, or with the guest password of the app. A person and the assistant can start, stop, and restart a service, can set the private network, can change the name of an app, can set the agents that use an app, and can set who can open an app. A run of a job or of an agent cannot: the call returns `forbidden`. Tell the user to do it. A run can read each app.
 
 `agents` in the view lists the agents that use the app: its owner agent first, with `owner` true, then the agents that a person added. Each has `id`, `name`, and `owner`. The runs of these agents, and of their jobs, get the skill of the app and its tool command `trebi app tool`. The assistant does not: it uses the `app` actions.
 
@@ -157,6 +157,21 @@ Set the agents that use an app beside its owner agent. The list replaces the las
 - `workspace` (string, optional): workspace id. It finds an app by its name.
 - `agents` (array, required): the names of the agents. An empty list leaves the owner agent alone.
 
+### people_set
+Set who can open an app. A person who cannot open it does not see it in a list and gets 404. An admin can always open it. The reply is the view of the app. A run cannot do this.
+- `app` (string, required): id or name of the app.
+- `workspace` (string, optional): workspace id. It finds an app by its name.
+- `everyone` (boolean, optional): true opens the app for each person of the workspace. The default is false.
+- `people` (array, optional): the names of the people of the workspace who can open the app when `everyone` is false. It replaces the old list. An empty list leaves only the admins. A name that is not in the workspace returns `invalid` (422).
+
+Give `everyone` or `people`.
+
+### guest_password_remove
+Remove the guest password of an app. Each guest is signed out. The reply is `{"guest_password": {"set": false, ...}}`. The assistant cannot set a password: ask the user to set it in Trebi. A run cannot do this.
+- `app` (string, required): id or name of the app.
+- `workspace` (string, optional): workspace id. It finds an app by its name.
+- `confirm` (boolean, required): without it the reply is `confirm_required`. Set it after the user agrees.
+
 ### activity
 Read what happened to an app, newest first. The reply is `{"items": [...]}`. Each item has `kind` (`app.opened`, `app.tool_run`, `app.record_written`, `app.data_restored`, or `app.activity`), `at`, `actor`, and `text`.
 - `app` (string, required): id or name of the app.
@@ -186,7 +201,7 @@ Remove each look field that a person or an agent set. The app then shows its own
 List the chat threads of an app, newest activity first. The reply is `{"items": [...], "next_cursor"}`. Each thread has `id`, `conversation_id`, `viewer`, `viewer_name`, `title`, `harness`, `model`, `effort`, `status`, and `updated_at`. To read a thread, use the action `events` of the tool `conversation` with its `conversation_id`. A run cannot do this: the reply is `forbidden`. A thread can be of a person of the private network. Read it only when the user asks.
 - `app` (string, required): id or name of the app.
 - `workspace` (string, optional): workspace id. It finds an app by its name.
-- `viewer` (string, optional): `owner`, or the login of one person.
+- `viewer` (string, optional): `owner`, `guest`, or the name of one person.
 - `limit` (number, optional): page size. The default is 50, the most is 200.
 - `cursor` (string, optional): the `next_cursor` of the page before.
 

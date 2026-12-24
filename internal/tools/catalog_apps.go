@@ -67,6 +67,7 @@ func appActions() map[string]Action {
 		"schedule_run":   appScheduleRunAction(),
 		"reminders":      appRemindersAction(),
 		"agents_set":     appAgentsSetAction(),
+		"people_set":     appPeopleSetAction(),
 		"activity":       appActivityAction(),
 		"design_options": act("GET /v1/apps/design", Input{}, func(Input) (request.HTTPRequest, error) {
 			return request.DesignKit(), nil
@@ -75,6 +76,8 @@ func appActions() map[string]Action {
 		"design_reset": act("DELETE /v1/apps/{id}/design", one, appControl(request.AppRef.DesignReset)),
 		"chats":        appChatsAction(),
 		"chat_delete":  appChatDeleteAction(),
+
+		"guest_password_remove": appGuestPasswordRemoveAction(),
 	}
 	actions["file_put"] = act("POST /v1/apps/{id}/files", Input{"app": "car-care", "workspace": "ws1", "type": "service", "field": "receipt", "path": "./receipt.jpg"}, appFilePut)
 	actions["file_get"] = act("GET /v1/apps/{id}/files/{path...}", Input{"app": "car-care", "workspace": "ws1", "path": "files/service/01abc.jpg", "thumb": float64(256)}, appFileGet)
@@ -570,6 +573,44 @@ func appAgentsSetAction() Action {
 		}
 		return a.SetAgents(names), nil
 	})
+}
+
+// appPeopleSetAction sets who can open an app.
+func appPeopleSetAction() Action {
+	sample := Input{"app": "designs", "workspace": "ws1", "everyone": false, "people": []any{"Emma"}}
+	return act("PUT /v1/apps/{id}/people", sample, func(in Input) (request.HTTPRequest, error) {
+		a, err := in.appRef()
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		names, err := in.strList("people")
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		everyone, err := in.flag("everyone")
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		if names == nil && in["everyone"] == nil {
+			return request.HTTPRequest{}, fmt.Errorf("give %q, or %q: the list of the people who can open the app", "everyone", "people")
+		}
+		return a.PeopleSet(everyone, names), nil
+	})
+}
+
+// appGuestPasswordRemoveAction removes the password of an app for guests.
+func appGuestPasswordRemoveAction() Action {
+	sample := Input{"app": "car-care", "workspace": "ws1", "confirm": true}
+	e := act("DELETE /v1/apps/{id}/guest-password", sample, func(in Input) (request.HTTPRequest, error) {
+		a, err := in.appRef()
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		confirm, err := in.flag("confirm")
+		return a.GuestPasswordRemove(confirm), err
+	})
+	e.Destructive = true
+	return e
 }
 
 // appDesignSetAction changes the look of an app. A field that is absent stays, and an empty string clears it.

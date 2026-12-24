@@ -264,15 +264,32 @@ A person and the assistant can change the network. A run cannot: Trebi answers `
 
 ## Who opens an app
 
-Trebi gives each request one viewer. On this machine, the viewer is the first admin of the workspace of the app. On the private network, the viewer is the person with that network login. A login matches the id `tailscale:<login>` of a person, or an email address of a person that is equal to the login.
+Trebi gives each request one viewer. On this machine, the viewer is the first admin of the workspace of the app. A paired phone and the Mac app open an app as their person, with no password.
 
-A login with no person is a guest. A guest cannot change the stored data. Trebi puts an item in the Inbox of the admins, at most one time a day for each login and app. To link the login, add the id to the person:
+A browser on the private network signs in first. The person picks a name and types the password of that person. The browser then stays signed in for 30 days. When **Keep me signed in on this browser** is off, the sign-in ends when the browser closes, at most after 12 hours. The private network does not name the person.
 
 ```bash
-trebi workspace person set family Emma --ids emma@example.com,tailscale:emma@example.com --yes
+trebi person password Emma --new
+trebi person sign-in Emma
+trebi person sign-out Emma --yes
 ```
 
-`--ids` replaces all ids of the person, so give each id that the person keeps. `--yes` says that the user agreed to the change.
+`password` sets the password of a person. With `--new`, Trebi makes one and shows it one time. `--stdin` reads it from stdin, and `--remove` removes it with `--yes`. A new password signs out each browser of the person. `sign-in` shows the signed-in browsers, and `sign-out` signs out one browser or all of them. The assistant cannot set a password: tell the user to set it.
+
+**Who can open.** Each person of the workspace can open an app, or only the selected people. An admin can always open it. A person who cannot open an app gets 404 and does not see it in a list. A notice of the app skips that person.
+
+```bash
+trebi app people cars
+trebi app people cars --add Emma
+trebi app people cars --everyone
+```
+
+**Guests.** An app can have its own password for people outside the workspace. A guest opens only that app and can only read: Trebi refuses each change of a guest. A new password, or `--remove`, signs out each guest.
+
+```bash
+trebi app guest-password cars --new
+trebi app guest-password cars --remove --yes
+```
 
 A service reads the viewer with `viewer(request)` of the Trebi package.
 
@@ -371,7 +388,7 @@ To tell a person, declare `capabilities.notify` in the description of the app an
 
 An app can have a chat: the person asks in plain words, and the AI answers about the records of the app. `trebi app new <name> --chat` writes a records app with a chat. To add a chat to an app, set `capabilities.chat` in `trebi.json` and put `<t-chat>` in a page. The skill `trebi-apps` has the rules.
 
-Trebi asks you in the Inbox before the first chat, and again when a new version asks for more: a new AI program or model, more access to the data, or the private network. You, the owner of the machine, pay for each message. Each app has a daily token limit (`daily_tokens`, at most 1,000,000 by default), and each viewer can send 10 messages a minute. A person of the private network can chat only when the app asks for it and you allow it. That person sees only their own threads, and the AI can only read for them.
+Trebi asks you in the Inbox before the first chat, and again when a new version asks for more: a new AI program or model, more access to the data, or the private network. You, the owner of the machine, pay for each message. Each app has a daily token limit (`daily_tokens`, at most 1,000,000 by default), and each viewer can send 10 messages a minute. A person or a guest in a browser on the private network can chat only when the app asks for it and you allow it. Each sees only their own threads, and the AI can only read for them. All guests of an app share one part of the daily limit.
 
 ```bash
 trebi app chats cars

@@ -47,6 +47,8 @@ var (
 	ErrInvalid = errors.New("audience invalid")
 	// ErrRoleInvalid reports a role that is neither admin nor member.
 	ErrRoleInvalid = errors.New("role: use admin or member")
+	// ErrPeopleUnread is a workspace file that does not load, so its people are not known.
+	ErrPeopleUnread = errors.New("the people of a workspace do not load")
 )
 
 // Role is the part a person has in a workspace.
@@ -234,31 +236,6 @@ func (p People) Lookup(name string) (Person, bool) {
 	for _, person := range p.persons {
 		if strings.EqualFold(person.Name, strings.TrimSpace(name)) {
 			return person, true
-		}
-	}
-	return Person{}, false
-}
-
-// ByLogin finds the first person with the network login: an id
-// tailscale:<login>, or an email address equal to it. Case does not matter.
-func (p People) ByLogin(login string) (Person, bool) {
-	if login == "" {
-		return Person{}, false
-	}
-	for _, person := range p.persons {
-		for _, id := range person.IDs {
-			id = strings.TrimSpace(id)
-			if kind, rest, ok := strings.Cut(id, ":"); ok {
-				if !strings.EqualFold(kind, "tailscale") {
-					continue
-				}
-				id = rest
-			} else if !strings.Contains(id, "@") {
-				continue
-			}
-			if strings.EqualFold(id, login) {
-				return person, true
-			}
 		}
 	}
 	return Person{}, false

@@ -67,6 +67,7 @@ func NewApp(opts Options) *cli.Command {
 			serviceCommand(),
 			statusCommand(),
 			workspaceCommand(),
+			personCommand(),
 			jobCommand(),
 			runsCommand(),
 			doctorCommand(),

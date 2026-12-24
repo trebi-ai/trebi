@@ -314,6 +314,12 @@ func (s *Server) handleWorkspacePatch(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, ws)
 		return
 	}
+	var before []audience.Person
+	if body.People != nil {
+		if old, err := s.ws.Get(r.Context(), id); err == nil {
+			before = old.People
+		}
+	}
 	ws, err := s.ws.Patch(r.Context(), id, p)
 	if errors.Is(err, workspaces.ErrNotFound) || errors.Is(err, sql.ErrNoRows) {
 		writeErr(w, http.StatusNotFound, "not_found", "workspace not found")
@@ -347,6 +353,9 @@ func (s *Server) handleWorkspacePatch(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
 		return
+	}
+	if body.People != nil {
+		s.peopleChanged(r.Context(), before)
 	}
 	writeJSON(w, http.StatusOK, ws)
 }
@@ -389,6 +398,9 @@ func (s *Server) handleWorkspacePersonPatch(w http.ResponseWriter, r *http.Reque
 		p.Notify = rail
 	}
 	person, err := s.ws.UpdatePerson(r.Context(), id, name, p)
+	if err == nil && body.Role != nil {
+		s.peopleChanged(r.Context(), nil)
+	}
 	switch {
 	case errors.Is(err, workspaces.ErrPersonNotFound):
 		writeErr(w, http.StatusNotFound, "not_found", err.Error())
@@ -874,6 +886,10 @@ func writeWorkspaceMoveErr(w http.ResponseWriter, err error) {
 
 func (s *Server) handleWorkspaceDelete(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	var before []audience.Person
+	if old, err := s.ws.Get(r.Context(), id); err == nil {
+		before = old.People
+	}
 	if err := s.ws.Remove(r.Context(), id, r.URL.Query().Get("delete_folder") == "1"); err != nil {
 		if errors.Is(err, workspaces.ErrNotFound) {
 			writeErr(w, http.StatusNotFound, "not_found", err.Error())
@@ -882,5 +898,19 @@ func (s *Server) handleWorkspaceDelete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
+	s.peopleChanged(r.Context(), before)
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": id})
+}
+
+// peopleChanged removes the password of each name of before that no workspace holds now, and ends what the browsers hold open.
+func (s *Server) peopleChanged(ctx context.Context, before []audience.Person) {
+	names := make([]string, len(before))
+	for i, p := range before {
+		names[i] = p.Name
+	}
+	// The change of the people is done. A password that stays opens no app.
+	if err := s.signIn.PeopleRemoved(context.WithoutCancel(ctx), names); err != nil {
+		s.log.WarnContext(ctx, "passwords of removed people", "err", err)
+	}
+	s.endViews()
 }

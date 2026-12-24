@@ -23,6 +23,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/apps"
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/request"
+	"github.com/trebi-ai/trebi/internal/signin"
 )
 
 // fakeAppBun is a stand-in for Bun. Each call adds its folder and its arguments
@@ -707,6 +708,49 @@ func TestAppAgentsCommand(t *testing.T) {
 	}
 }
 
+// TestSignInCommands proves the commands of who can open an app, and of the passwords: the request that each one sends and what it prints.
+func TestSignInCommands(t *testing.T) {
+	s := newAppServer(t)
+	client := &APIClient{base: s.URL, httpClient: s.Client()}
+	everyone, selected := apps.OpenTo{Everyone: true}, apps.OpenTo{People: []string{"Emma"}}
+	get := [2]string{"GET /v1/apps/designs", ""}
+	for _, c := range []struct {
+		args, stdin string
+		from        apps.OpenTo // who can open the app before the command
+		sent        [][2]string
+		out         string
+	}{
+		{"app people designs", "", everyone, [][2]string{get}, "everyone in the workspace can open"},
+		{"app people designs --add Emma --add emma", "", everyone, [][2]string{get, {"PUT /v1/apps/designs/people", `{"everyone":false,"people":["Emma"]}`}}, "admins and these people can open"},
+		{"app people designs --remove EMMA", "", selected, [][2]string{get, {"PUT /v1/apps/designs/people", `{"everyone":false}`}}, "only admins can open"},
+		{"app people designs --everyone", "", selected, [][2]string{get, {"PUT /v1/apps/designs/people", `{"everyone":true,"people":["Emma"]}`}}, "everyone in the workspace"},
+		{"app guest-password designs --new", "", everyone, [][2]string{{"PUT /v1/apps/designs/guest-password", `{}`}}, "made word"},
+		{"app guest-password designs --remove --yes", "", everyone, [][2]string{{"DELETE /v1/apps/designs/guest-password?confirm=1", ""}}, "removed the guest password"},
+		{"person password Emma --stdin", "correct horse\n", everyone, [][2]string{{"PUT /v1/people/Emma/password", `{"password":"correct horse"}`}}, "set the password of Emma"},
+		{"person password Emma --new", "", everyone, [][2]string{{"PUT /v1/people/Emma/password", `{}`}}, "made word"},
+		{"person password Emma --remove", "", everyone, [][2]string{{"DELETE /v1/people/Emma/password", ""}}, "removed the password"},
+		{"person sign-in Emma", "", everyone, [][2]string{{"GET /v1/people/Emma/sign-in", ""}}, "No browser is signed in."},
+		{"person sign-out Emma brs_1 --yes", "", everyone, [][2]string{{"DELETE /v1/people/Emma/browsers/brs_1?confirm=1", ""}}, "signed out"},
+	} {
+		s.mu.Lock()
+		s.view.OpenTo = c.from
+		s.mu.Unlock()
+		out, err := runCLIWithInput(t, client, c.stdin, strings.Fields(c.args)...)
+		if err != nil || !strings.Contains(out, c.out) {
+			t.Errorf("%s: %v %q, want %q", c.args, err, out, c.out)
+		}
+		if got := s.take(); !slices.Equal(got, c.sent) {
+			t.Errorf("%s: the stand-in got %v, want %v", c.args, got, c.sent)
+		}
+	}
+	// A password command with no one change sends nothing.
+	for _, args := range []string{"person password Emma", "person password Emma --new --remove", "person password Emma --stdin"} {
+		if out, err := runCLI(t, client, strings.Fields(args)...); err == nil || len(s.take()) != 0 {
+			t.Errorf("%s: %v %q, want an error and no request", args, err, out)
+		}
+	}
+}
+
 // TestAppPullCommand proves `trebi app pull`: it writes each file of the newest version, or of the version after @, into the folder. A folder that is not empty needs --force.
 func TestAppPullCommand(t *testing.T) {
 	s := newAppServer(t)
@@ -875,6 +919,13 @@ func newAppServer(t *testing.T) *appServer {
 			}
 			slices.SortFunc(items, func(a, b artifacts.File) int { return strings.Compare(a.Path, b.Path) })
 			answer(map[string]any{"items": items, "entry": "web/index.html"})
+		case strings.HasPrefix(r.URL.Path, "/v1/people/"):
+			state := signin.State{Person: "Emma", Password: signin.PasswordState{Set: r.Method != http.MethodDelete}, Browsers: []signin.Session{}}
+			if r.Method == http.MethodPut && string(raw) == "{}" {
+				answer(map[string]any{"person": state.Person, "password": state.Password, "browsers": state.Browsers, "generated": "made word"})
+				return
+			}
+			answer(state)
 		case r.URL.Path == "/v1/apps":
 			answer(map[string]any{"items": []apps.View{view}, "next_cursor": "next"})
 		case r.URL.Path == "/v1/apps/network":
@@ -913,6 +964,17 @@ func newAppServer(t *testing.T) *appServer {
 				answer(launch)
 			case strings.HasSuffix(r.URL.Path, "/end"):
 				w.WriteHeader(http.StatusNoContent)
+			case strings.HasSuffix(r.URL.Path, "/people"):
+				var to apps.OpenTo
+				_ = json.Unmarshal(raw, &to)
+				view.OpenTo = to
+				answer(view)
+			case strings.HasSuffix(r.URL.Path, "/guest-password"):
+				out := map[string]any{"guest_password": apps.GuestPasswordView{Set: r.Method == http.MethodPut}}
+				if string(raw) == "{}" {
+					out["generated"] = "made word"
+				}
+				answer(out)
 			case strings.HasSuffix(r.URL.Path, "/agents"):
 				// The reply is the view: the owner stays first, then the agents of the body by name.
 				var body struct {

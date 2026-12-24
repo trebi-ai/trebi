@@ -35,6 +35,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/request"
 	"github.com/trebi-ai/trebi/internal/secrets"
+	"github.com/trebi-ai/trebi/internal/signin"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/streamlog"
 	"github.com/trebi-ai/trebi/internal/tools"
@@ -92,7 +93,7 @@ const (
 
 // viewKeys are the keys of the view of an app on the wire.
 var viewKeys = []string{ //nolint:gochecknoglobals // static list, never mutated
-	"access", "agents", "approval", "cloud_review", "description", "design", "icon", "id", "install_error", "installed", "level", "name", "network_url", "owner_id", "owner_kind", "owner_name",
+	"access", "agents", "approval", "cloud_review", "description", "design", "guest_password", "icon", "id", "install_error", "installed", "level", "name", "network_url", "open_to", "owner_id", "owner_kind", "owner_name",
 	"reason", "review", "revision", "runtime", "service", "skill", "state", "title", "tools", "updated_at", "url", "version", "workspace",
 }
 
@@ -140,6 +141,7 @@ type appRig struct {
 	appr    *apps.Approvals
 	reviews *apps.Reviews
 	apl     *apps.Listener
+	signIn  *signin.Service
 	ctx     context.Context
 	cancel  context.CancelFunc
 }
@@ -1047,11 +1049,15 @@ func TestServeAppBridgeAskApproval(t *testing.T) {
 	}
 }
 
-// appPeople gives each workspace of the rig one person with a network login.
+// appPeople gives each workspace of the rig one person.
 type appPeople struct{}
 
 func (appPeople) People(context.Context, string) (audience.People, error) {
 	return audience.NewPeople([]audience.Person{{Name: "Emma", IDs: []string{"emma@example.com"}, Role: audience.RoleMember}}, nil), nil
+}
+
+func (appPeople) PersonKnown(_ context.Context, name string) (bool, error) {
+	return strings.EqualFold(name, "Emma"), nil
 }
 
 // TestServeAppBridgeNetworkViewer proves the page bridge for a person of the private network, and the rules of the body. The person changes nothing outside the records of the app, and a body with a cap or with no one frame is refused.
@@ -1064,7 +1070,15 @@ func TestServeAppBridgeNetworkViewer(t *testing.T) {
 	// A person saves the app, so it opens on the network and its page may ask.
 	r.save(t, "shop", appFiles(manifest, false), nil)
 	const local, marked = "/apps/shop/_trebi/bridge", "/_tailnet/apps/shop/_trebi/bridge"
-	identity := map[string]string{"Tailscale-User-Login": "emma@example.com", "Tailscale-User-Name": "Emma"}
+	password, err := r.signIn.SetPassword(t.Context(), "Emma", "", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, _, err := r.signIn.SignIn(t.Context(), signin.Try{Person: "Emma", Password: password})
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := map[string]string{"Cookie": "trebi_session=" + token}
 	hello := map[string]any{"v": "trebi-artifact/1", "type": "hello", "runtime": "trebi.js/1"}
 	call := func(capability, method string, args any) map[string]any {
 		return map[string]any{"v": "trebi-artifact/1", "type": "request", "id": "r1", "capability": capability, "method": method, "args": args}
@@ -1116,13 +1130,17 @@ func TestBridgeLogWrite(t *testing.T) {
 	r := startAppRig(t)
 	id := r.save(t, "shop", appFiles(appPageManifest, false), nil)
 	// write sends lines as the page of the owner, or of a person of the network, with the trace tr_call.
-	write := func(login string, lines ...string) (int, map[string]any) {
+	write := func(person string, lines ...string) (int, map[string]any) {
 		t.Helper()
 		body := `{"request":{"v":"trebi-artifact/1","type":"request","id":"l1","capability":"log","method":"log.write","args":{"lines":[` + strings.Join(lines, ",") + `]}}}`
 		req := httptest.NewRequest(http.MethodPost, "/apps/shop/_trebi/bridge", strings.NewReader(body))
 		w := httptest.NewRecorder()
 		ctx := apps.WithTrace(t.Context(), "tr_call")
-		r.srv.ServeAppBridge(w, req.WithContext(ctx), artifacts.AppPage{ArtifactID: id, N: 1, Viewer: artifacts.AppViewer{Login: login}})
+		var viewer artifacts.AppViewer
+		if person != "" {
+			viewer = artifacts.AppViewer{ID: "person:" + person, Person: person, Role: "member", Remote: true}
+		}
+		r.srv.ServeAppBridge(w, req.WithContext(ctx), artifacts.AppPage{ArtifactID: id, N: 1, Viewer: viewer})
 		var m map[string]any
 		if err := json.Unmarshal(w.Body.Bytes(), &m); err != nil {
 			t.Fatal(err)
@@ -1156,20 +1174,20 @@ func TestBridgeLogWrite(t *testing.T) {
 		t.Errorf("a log call wrote a line of Trebi: %v", body)
 	}
 
-	if code, m = write("ana@example.com", slices.Repeat([]string{line("page.note")}, 21)...); code != http.StatusUnprocessableEntity || errCode(m) != "invalid" {
+	if code, m = write("Ana", slices.Repeat([]string{line("page.note")}, 21)...); code != http.StatusUnprocessableEntity || errCode(m) != "invalid" {
 		t.Errorf("21 lines: %d %v", code, m)
 	}
 	for range 3 {
-		if code, m = write("ana@example.com", slices.Repeat([]string{line("page.note")}, 20)...); code != http.StatusOK {
+		if code, m = write("Ana", slices.Repeat([]string{line("page.note")}, 20)...); code != http.StatusOK {
 			t.Fatalf("60 lines: %d %v", code, m)
 		}
 	}
 	for range 2 {
-		if code, m = write("ana@example.com", line("page.note")); code != http.StatusTooManyRequests || errCode(m) != "rate_limited" {
+		if code, m = write("Ana", line("page.note")); code != http.StatusTooManyRequests || errCode(m) != "rate_limited" {
 			t.Errorf("the 61st line: %d %v", code, m)
 		}
 	}
-	if body = logged("source=page&q=log.dropped"); len(rows(t, body)) != 1 || item(t, body, 0)["viewer"] != "tailnet:ana@example.com" {
+	if body = logged("source=page&q=log.dropped"); len(rows(t, body)) != 1 || item(t, body, 0)["viewer"] != "person:Ana" {
 		t.Errorf("the dropped line: %v", body)
 	}
 
@@ -1726,7 +1744,8 @@ func startAppRig(t *testing.T) *appRig {
 	srv.BindAppFiles(apps.NewFiles(r.apps, pool))
 	t.Cleanup(pool.CloseAll)
 	r.sup.StartAll(r.ctx)
-	r.apl = apps.NewListener(r.apps, art, apps.ListenerOptions{Tailnet: apps.NewTailnet(r.bin), Approvals: r.appr, Viewers: apps.NewViewers(appPeople{}, srv.Alerts())})
+	r.signIn = signin.New(st, appPeople{})
+	r.apl = apps.NewListener(r.apps, art, apps.ListenerOptions{Tailnet: apps.NewTailnet(r.bin), Approvals: r.appr, Viewers: apps.NewViewers(appPeople{}), SignIn: r.signIn})
 	if _, err := r.apl.ListenAndServe("127.0.0.1:0"); err != nil {
 		t.Fatal(err)
 	}
@@ -1981,7 +2000,7 @@ func TestAppChatsRoutes(t *testing.T) {
 	id := r.save(t, "talk", map[string]string{"index.html": "<!doctype html><title>Talk</title>",
 		"trebi.json": `{"schema":"trebi-app/1","kind":"app","title":"Talk","entry":"index.html","capabilities":{"chat":{"options":[{"harness":"claude"}]}}}`}, nil)
 	var convs []string
-	for i, viewer := range []string{"owner", "tailnet:ana@example.com"} {
+	for i, viewer := range []string{"owner", "person:Ana"} {
 		c, err := conv.Create(t.Context(), conversations.CreateOpts{Workspace: r.wsID, OriginChannel: conversations.ChannelApp,
 			Key: fmt.Sprintf("app:%s:%s:cth_%026d", id, viewer, i)})
 		if err != nil {
@@ -2003,11 +2022,11 @@ func TestAppChatsRoutes(t *testing.T) {
 		return viewers, next
 	}
 	for query, want := range map[string][]string{
-		"":                                {"tailnet:ana@example.com", "owner"},
-		"&viewer=owner":                   {"owner"},
-		"&viewer=ana@example.com":         {"tailnet:ana@example.com"},
-		"&viewer=tailnet:ana@example.com": {"tailnet:ana@example.com"},
-		"&viewer=bob":                     nil,
+		"":                   {"person:Ana", "owner"},
+		"&viewer=owner":      {"owner"},
+		"&viewer=Ana":        {"person:Ana"},
+		"&viewer=person:Ana": {"person:Ana"},
+		"&viewer=bob":        nil,
 	} {
 		if got, _ := list(query); !slices.Equal(got, want) {
 			t.Errorf("list %q: %v, want %v", query, got, want)
@@ -2278,6 +2297,118 @@ func TestAppsForPhonePerson(t *testing.T) {
 	for _, path := range []string{"/v1/apps/network", "/v1/apps/design"} {
 		if code, body := asActor(r.srv, emma, http.MethodGet, path); code != http.StatusForbidden {
 			t.Errorf("%s: %d %v", path, code, body)
+		}
+	}
+}
+
+// TestReachHidden proves that the artifact routes leave out an app that the person of a phone cannot open.
+func TestReachHidden(t *testing.T) {
+	r := startAppRig(t)
+	shop := appFiles(strings.Replace(appPageManifest, `"entry":"index.html"`, `"entry":"index.html","access":"private_network"`, 1), false)
+	id := r.save(t, "shop", shop, nil)
+	people := []audience.Person{{Name: "Fritz", Role: audience.RoleAdmin}, {Name: "Emma", Role: audience.RoleMember}}
+	if _, err := r.srv.Workspaces().Patch(t.Context(), r.wsID, workspaces.Patch{People: &people}); err != nil {
+		t.Fatal(err)
+	}
+	r.apps.WithPeople(appPeople{})
+	emma := phoneOf("Emma")
+	for _, c := range []struct {
+		to   apps.OpenTo
+		sees bool
+	}{
+		{apps.OpenTo{Everyone: true}, true},
+		{apps.OpenTo{}, false},
+		{apps.OpenTo{People: []string{"Emma"}}, true},
+	} {
+		if err := r.apps.SetOpenTo(t.Context(), id, c.to); err != nil {
+			t.Fatal(err)
+		}
+		code, list := asActor(r.srv, emma, http.MethodGet, "/v1/artifacts")
+		if code != http.StatusOK || (len(rows(t, list)) == 1) != c.sees {
+			t.Errorf("%+v: the list: %d %v", c.to, code, list)
+		}
+		for _, path := range []string{"/v1/artifacts/" + id, "/v1/artifacts/" + id + "/versions/latest"} {
+			if code, body := asActor(r.srv, emma, http.MethodGet, path); (code == http.StatusOK) != c.sees {
+				t.Errorf("%+v: %s: %d %v", c.to, path, code, body)
+			}
+		}
+	}
+}
+
+// TestAppAccessRoutes proves who changes who can open an app, and its guest password.
+func TestAppAccessRoutes(t *testing.T) {
+	r := startAppRig(t)
+	id := r.save(t, "shop", appFiles(strings.Replace(appPageManifest, `"entry":"index.html"`, `"entry":"index.html","access":"private_network"`, 1), false), nil)
+	emma := r.adminPhone(t)
+	// As in the daemon, the app service reads the people of the workspaces. The listener of the rig knows Emma only.
+	r.apps.WithPeople(audience.New(r.st, r.srv.Workspaces(), func(string) string { return "" }))
+	run := &tools.Actor{Kind: "agent", Name: "ops", RunID: "run1", WorkspaceID: r.wsID}
+	linked := &tools.Actor{Kind: tools.ActorMobile, Name: "machine:studio", Scopes: []string{"full"}}
+	assistant := &tools.Actor{Kind: "assistant", RunID: "run2", WorkspaceID: r.wsID}
+
+	at := "/v1/apps/" + id
+	// check sends the three routes as the caller.
+	check := func(name string, actor *tools.Actor, status [3]int) {
+		t.Helper()
+		for i, route := range []struct {
+			method, path string
+			body         any
+		}{
+			{http.MethodPut, at + "/people", map[string]any{"everyone": true}},
+			{http.MethodPut, at + "/guest-password", map[string]any{}},
+			{http.MethodDelete, at + "/guest-password?confirm=1", nil},
+		} {
+			if code, body := sendActor(r.srv, actor, route.method, route.path, route.body); code != status[i] {
+				t.Errorf("%s: %s %s: %d %v, want %d", name, route.method, route.path, code, body, status[i])
+			}
+		}
+	}
+	ok, no := [3]int{200, 200, 200}, [3]int{403, 403, 403}
+	check("this machine", nil, ok)
+	check("the phone of an admin", emma, ok)
+	check("a run", run, no)
+	check("a linked machine", linked, no)
+	check("the assistant, with the confirm", assistant, [3]int{200, 403, 200})
+	people := []audience.Person{{Name: "Ada", Role: audience.RoleAdmin}, {Name: "Emma", IDs: []string{"emma@example.com"}, Role: audience.RoleMember}}
+	if _, err := r.srv.Workspaces().Patch(t.Context(), r.wsID, workspaces.Patch{People: &people}); err != nil {
+		t.Fatal(err)
+	}
+	check("the phone of a member", emma, no)
+	other := []audience.Person{{Name: "Emma", Role: audience.RoleAdmin}}
+	if _, err := r.srv.Workspaces().AddWith(t.Context(), workspaces.AddOpts{Path: t.TempDir(), Name: "other-ws", People: other}); err != nil {
+		t.Fatal(err)
+	}
+	check("a member here who is an admin of another workspace", emma, no)
+
+	if code, body := sendActor(r.srv, assistant, http.MethodDelete, at+"/guest-password", nil); code != http.StatusBadRequest {
+		t.Errorf("a removal with no confirm: %d %v", code, body)
+	}
+	if code, body := sendActor(r.srv, nil, http.MethodPut, at+"/people", map[string]any{}); code != http.StatusBadRequest {
+		t.Errorf("a body with no field: %d %v", code, body)
+	}
+	if code, body := sendActor(r.srv, nil, http.MethodPut, at+"/people", map[string]any{"people": []string{"Nobody"}}); code != http.StatusUnprocessableEntity {
+		t.Errorf("an unknown name: %d %v", code, body)
+	}
+
+	// The answers hold a made password one time only.
+	code, body := sendActor(r.srv, nil, http.MethodPut, at+"/guest-password", map[string]any{})
+	made, _ := body["generated"].(string)
+	if state, _ := body["guest_password"].(map[string]any); code != http.StatusOK || made == "" || state["set"] != true || state["changed_at"] == nil {
+		t.Fatalf("a made password: %d %v", code, body)
+	}
+	code, body = sendActor(r.srv, nil, http.MethodPut, at+"/people", map[string]any{"people": []string{"ada"}})
+	raw, err := json.Marshal(body)
+	if err != nil || code != http.StatusOK || !strings.Contains(string(raw), `"open_to":{"everyone":false,"people":["Ada"]}`) ||
+		strings.Contains(string(raw), made) || strings.Contains(string(raw), "pbkdf2") {
+		t.Fatalf("the view: %d %s %v", code, raw, err)
+	}
+	// A person who cannot open the app does not find it.
+	for _, opens := range []bool{false, true} {
+		if opens {
+			sendActor(r.srv, nil, http.MethodPut, at+"/people", map[string]any{"people": []string{"Emma"}})
+		}
+		if code, body := asActor(r.srv, emma, http.MethodGet, at); (code == http.StatusOK) != opens {
+			t.Errorf("the app, open %v: %d %v", opens, code, body)
 		}
 	}
 }
