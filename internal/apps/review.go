@@ -190,6 +190,9 @@ type reviewCheck struct {
 }
 
 //nolint:gochecknoglobals // static table, never mutated
+var severities = []string{severityHigh, "medium", severityLow}
+
+//nolint:gochecknoglobals // static table, never mutated
 var reviewChecks = []reviewCheck{
 	{id: "callers", label: "Who can use it"},
 	{id: "input", label: "What people type in"},
@@ -1045,6 +1048,9 @@ func (a *reviewAnswer) check(r Review, paths []string) error {
 		}
 		found[a.Findings[i].Check] = true
 	}
+	slices.SortStableFunc(a.Findings, func(x, y ReviewFinding) int {
+		return slices.Index(severities, x.Severity) - slices.Index(severities, y.Severity)
+	})
 	want := r.Level.checks()
 	for i := range a.Checks {
 		c := &a.Checks[i]
@@ -1086,7 +1092,7 @@ func (f *ReviewFinding) check(level ReviewLevel, paths []string) error {
 	switch {
 	case !slices.Contains(level.checks(), f.Check):
 		return badForm("a finding has the check %q, which is no check of this level", f.Check)
-	case !slices.Contains([]string{severityHigh, "medium", severityLow}, f.Severity):
+	case !slices.Contains(severities, f.Severity):
 		return badForm("a finding of %s has the severity %q", f.Check, f.Severity)
 	case f.Title == "" || utf8.RuneCountInString(f.Title) > maxReviewTitle:
 		return badForm("the title of a finding of %s must have 1 to %d characters", f.Check, maxReviewTitle)

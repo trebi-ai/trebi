@@ -1738,7 +1738,7 @@ func printReview(w io.Writer, r apps.Review) {
 		}
 	}
 	if len(r.Unread) > 0 {
-		fmt.Fprintf(w, "\nThe review did not read: %q\n", r.Unread)
+		fmt.Fprintf(w, "\nThe review did not read: %s\n", strings.Join(r.Unread, ", "))
 	}
 }
 

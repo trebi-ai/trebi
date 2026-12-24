@@ -44,6 +44,7 @@ func TestReviewsRun(t *testing.T) {
 		{name: "no finding", state: ReviewDone, calls: 1},
 		{name: "one high finding", answers: answers{good(finding("callers", "high"))}, state: ReviewDone, counts: ReviewCounts{High: 1}, calls: 1},
 		{name: "two medium findings", answers: answers{good(finding("callers", "medium"), finding("people", "medium"))}, state: ReviewDone, counts: ReviewCounts{Medium: 2}, calls: 1},
+		{name: "the serious finding comes first", answers: answers{good(finding("callers", "medium"), finding("people", "high"))}, state: ReviewDone, counts: ReviewCounts{High: 1, Medium: 1}, calls: 1},
 		{name: "text for the reviewer is always high", answers: answers{good(finding("reviewer", "low"))}, state: ReviewDone, counts: ReviewCounts{High: 1}, calls: 1},
 		{name: "a code fence", answers: answers{func(p string) string { return "```json\n" + good()(p) + "\n```" }}, state: ReviewDone, calls: 1},
 		{name: "a bad answer, then a good one", answers: answers{func(string) string { return "The app is fine." }, good()}, state: ReviewDone, calls: 2},
@@ -73,6 +74,9 @@ func TestReviewsRun(t *testing.T) {
 		}
 		if got.Passed != (c.state == ReviewDone && c.counts.High == 0) || (got.Error == "") != (c.state == ReviewDone) || got.Reviewer != "claude" || got.FinishedAt == nil || got.Findings == nil {
 			t.Errorf("%s: the row %+v", c.name, got)
+		}
+		if c.counts.High > 0 && got.Findings[0].Severity != "high" {
+			t.Errorf("%s: the order %+v", c.name, got.Findings)
 		}
 		if c.state == ReviewDone && (got.TokensIn != int64(120*c.calls) || got.TokensOut != int64(10*c.calls) || got.CostUSD != 0.5*float64(c.calls)) {
 			t.Errorf("%s: the use %+v", c.name, got)
