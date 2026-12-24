@@ -357,8 +357,9 @@ func TestJobCannotWakeAgent(t *testing.T) {
 }
 
 // TestCreateRunJobCallerAgent403: the launch rule of a run keeps its replies.
-// A job run token that starts an agent run gets 403, and a job with no owner
-// gets 400. A job run token can still dry-run a job of another agent.
+// A job run token that starts a run outside its own agent gets 403, and a
+// person gets 400 for a job with no owner. A job run token can dry-run its
+// own job.
 func TestCreateRunJobCallerAgent403(t *testing.T) {
 	_, base, dir := startAPI(t)
 	wsDir := t.TempDir()
@@ -373,14 +374,16 @@ func TestCreateRunJobCallerAgent403(t *testing.T) {
 	insertRunCaller(t, st, wsID, "cfo/digest", "job", jobTok)
 	runs := base + "/v1/runs"
 	code, body := doScoped(t, "POST", runs, jobTok, map[string]any{"workspace": wsID, "job": "ceo", "kind": "agent"})
-	if code != http.StatusForbidden || errCode(body) != "forbidden" || errMsg(body) != "A job cannot wake an agent. Use trebi agent handoff." {
+	if code != http.StatusForbidden || errCode(body) != "forbidden" || errMsg(body) != "an agent run starts only its own jobs; ask the other agent" {
 		t.Fatalf("a job run token that starts an agent: %d %v", code, body)
 	}
-	for _, caller := range []string{"", jobTok} {
-		code, body = doScoped(t, "POST", runs, caller, map[string]any{"workspace": wsID, "job": "/loose", "dry_run": true})
-		if code != http.StatusBadRequest || errCode(body) != "validation" || errMsg(body) != job.ErrNoOwner.Error() {
-			t.Fatalf("a job with no owner (caller %q): %d %v", caller, code, body)
-		}
+	loose := map[string]any{"workspace": wsID, "job": "/loose", "dry_run": true}
+	code, body = doScoped(t, "POST", runs, "", loose)
+	if code != http.StatusBadRequest || errCode(body) != "validation" || errMsg(body) != job.ErrNoOwner.Error() {
+		t.Fatalf("a job with no owner: %d %v", code, body)
+	}
+	if code, body = doScoped(t, "POST", runs, jobTok, loose); code != http.StatusForbidden || errCode(body) != "forbidden" {
+		t.Fatalf("a job run token and a job with no owner: %d %v", code, body)
 	}
 	if code, body = doScoped(t, "POST", runs, jobTok, map[string]any{"workspace": wsID, "job": "cfo/digest", "dry_run": true}); code != http.StatusOK {
 		t.Fatalf("a dry run of a job of another agent: %d %v", code, body)

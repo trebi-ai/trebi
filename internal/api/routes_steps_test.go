@@ -994,7 +994,8 @@ func TestStepTestIgnoresIf(t *testing.T) {
 }
 
 // TestStepTestScope: the owner agent of the job may test a step, by the
-// name of the job and by its id. Another agent gets 403.
+// name of the job and by its id. Another agent and a job run of another
+// agent get 403.
 func TestStepTestScope(t *testing.T) {
 	a := newStepAPI(t)
 	a.stepJob(t, "pipeline", testPipeline)
@@ -1011,6 +1012,15 @@ func TestStepTestScope(t *testing.T) {
 	}
 	if code, m := doScoped(t, "POST", a.base+"/v1/jobs/"+a.jobID(t, "pipeline")+"/steps/upload/test", owner, body); code != http.StatusOK || m["step"] != "upload" {
 		t.Fatalf("the owner agent by the id of the job: %d %v", code, m)
+	}
+	if code, m, _ := a.call(t, "POST", "/v1/jobs", map[string]any{"workspace": a.wsID, "name": "digest", "agent": "cmo", "markdown": "Count."}); code != http.StatusCreated {
+		t.Fatalf("create the job of cmo: %d %v", code, m)
+	}
+	jobTok := "job-run-token-000000000000000000000"
+	insertRunCaller(t, a.st, a.wsID, "cmo/digest", "job", jobTok)
+	delete(body, "show")
+	if code, m := doScoped(t, "POST", a.base+"/v1/jobs/ops%2Fpipeline/steps/upload/test", jobTok, body); code != http.StatusForbidden || errCode(m) != "forbidden" {
+		t.Fatalf("a job run of another agent: %d %v, want 403", code, m)
 	}
 }
 

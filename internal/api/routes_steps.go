@@ -549,6 +549,9 @@ func (s *Server) handleJobStepTest(w http.ResponseWriter, r *http.Request) {
 			map[string]any{"missing": missing})
 		return
 	}
+	if !s.requireOwnStart(w, r, row) {
+		return
+	}
 	launch := make(map[string]any, len(inputs))
 	for k, v := range inputs {
 		launch[k] = v
