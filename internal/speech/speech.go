@@ -306,18 +306,6 @@ func (p progress) Write(b []byte) (int, error) {
 	return len(b), nil
 }
 
-// silence is two seconds in the format of Duration. The program can skip a
-// sound under one second.
-func silence() []byte {
-	const data = 2 * 16000 * 2
-	le := binary.LittleEndian
-	b := append(le.AppendUint32([]byte("RIFF"), 36+data), "WAVEfmt "...)
-	b = le.AppendUint16(le.AppendUint16(le.AppendUint32(b, 16), 1), 1)
-	b = le.AppendUint32(le.AppendUint32(b, 16000), 32000)
-	b = append(le.AppendUint16(le.AppendUint16(b, 2), 16), "data"...)
-	return append(le.AppendUint32(b, data), make([]byte, data)...)
-}
-
 // Duration is the play time of a WAV file of 16 bit PCM, mono, 16 kHz. It is
 // false for any other file, so it is also the format check of Transcribe.
 func Duration(b []byte) (time.Duration, bool) {
@@ -347,4 +335,16 @@ func Duration(b []byte) (time.Duration, bool) {
 		b = b[min(len(b), size+size%2):]
 	}
 	return 0, false
+}
+
+// silence is two seconds in the format of Duration. The program can skip a
+// sound under one second.
+func silence() []byte {
+	const data = 2 * 16000 * 2
+	le := binary.LittleEndian
+	b := append(le.AppendUint32([]byte("RIFF"), 36+data), "WAVEfmt "...)
+	b = le.AppendUint16(le.AppendUint16(le.AppendUint32(b, 16), 1), 1)
+	b = le.AppendUint32(le.AppendUint32(b, 16000), 32000)
+	b = append(le.AppendUint16(le.AppendUint16(b, 2), 16), "data"...)
+	return append(le.AppendUint32(b, data), make([]byte, data)...)
 }
