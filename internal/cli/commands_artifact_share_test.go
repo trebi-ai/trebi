@@ -13,12 +13,13 @@ import (
 
 // shareServer is a daemon with the share and saved password routes. A PUT makes the share.
 type shareServer struct {
-	srv    *httptest.Server
-	shared bool
-	access string
-	patch  string // the access of a PATCH answer, when it differs from access
-	calls  []string
-	bodies []map[string]any
+	refusal string // the 409 body of a new share; "" makes the share
+	srv     *httptest.Server
+	shared  bool
+	access  string
+	patch   string // the access of a PATCH answer, when it differs from access
+	calls   []string
+	bodies  []map[string]any
 }
 
 const shareReply = `{"artifact_id":"art_1","id":"shr_1","url":"https://share.example/s/shr_1","follow":"newest","version":0,"data":"live",
@@ -72,6 +73,17 @@ func TestArtifactShareCommand(t *testing.T) {
 	}
 	if out, err = runCLI(t, s.client(), "artifact", "share", "sync", "site"); err != nil || !strings.Contains(out, "state:    active") {
 		t.Fatalf("sync: %q %v", out, err)
+	}
+
+	const refused = `{"error":{"code":"review_required","message":"Not yet.","details":{"version":1,"state":"%s","reason":"","high":0}}}`
+	for state, want := range map[string]string{
+		"none":    "Not yet.\nStart it: trebi app review site --full --wait -w ws1",
+		"blocked": "Not yet.",
+	} {
+		s.shared, s.refusal = false, fmt.Sprintf(refused, state)
+		if _, err = runCLI(t, s.client(), "artifact", "share", "site", "--public", "-w", "ws1"); err == nil || err.Error() != want {
+			t.Fatalf("a refused share, %s: %v", state, err)
+		}
 	}
 }
 
@@ -213,6 +225,9 @@ func newShareServer(t *testing.T) *shareServer {
 		case r.Method == http.MethodGet && !s.shared:
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(`{"error":{"code":"not_found","message":"the artifact is not shared"}}`))
+		case r.Method == http.MethodPut && s.refusal != "":
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(s.refusal))
 		case r.Method == http.MethodPut:
 			s.shared = true
 			w.WriteHeader(http.StatusCreated)

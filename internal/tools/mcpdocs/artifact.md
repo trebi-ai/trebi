@@ -240,12 +240,12 @@ Send an artifact by email on a schedule. Each send refreshes the datasets that h
 - `off` (boolean, optional): remove the schedule.
 
 ### share_get
-Read the share of an artifact. The reply has `id`, `url`, `access` (`public`, `password`, or `saved`), `password_id` and `password_name` (the saved password of access `saved`), `follow` (`newest` or `version`), `version`, `data` (`copy` or `live`), `actions`, `expires_at`, `state` (`active`, `syncing`, `failed`, or `stopping`), `error`, `uploaded_version`, `data_at`, and `revision`. It never has the password. An artifact with no share gives `not_found`.
+Read the share of an artifact. The reply has `id`, `url`, `access` (`public`, `password`, or `saved`), `password_id` and `password_name` (the saved password of access `saved`), `follow` (`newest` or `version`), `version`, `data` (`copy` or `live`), `actions`, `expires_at`, `state` (`active`, `syncing`, `failed`, or `stopping`), `error`, `uploaded_version`, `held_version` (the newest version of an app when it waits for its security review), `data_at`, and `revision`. It never has the password. An artifact with no share gives `not_found`.
 - `artifact` (string, required): artifact id or name.
 - `workspace` (string, optional): workspace id or name. Required with a name.
 
 ### share
-Share an artifact on a link. The page and its data go to the cloud. The reply is the share. It fails with `plan_required` (402) without the Pro Cloud plan, `not_linked` (409) when this machine has no cloud link, and `exists` (409) when the artifact has a share; use `share_update`. This call makes a page public: ask the user first, then pass `confirm: true`.
+Share an artifact on a link. The page and its data go to the cloud. The reply is the share. It fails with `plan_required` (402) without the Pro Cloud plan, `not_linked` (409) when this machine has no cloud link, and `exists` (409) when the artifact has a share; use `share_update`. An app needs a full security review of its version that passed, or the call fails with `review_required` (409) and `details` `{version, state, reason, high}`: start it with `app.review` and `level` `full`, and share after it passed. This call makes a page public: ask the user first, then pass `confirm: true`.
 - `artifact` (string, required): artifact id or name.
 - `workspace` (string, optional): workspace id or name. Required with a name.
 - `access` (string, required): `public` (anyone with the link can read the page), `password` (the link has its own password), or `saved` (the link uses a saved password). A `public` link takes no `actions`.
@@ -259,7 +259,7 @@ Share an artifact on a link. The page and its data go to the cloud. The reply is
 - `confirm` (boolean, required for an agent): the user agreed.
 
 ### share_update
-Change the share of an artifact. A field that you leave out keeps its value. A new `password`, or a new `access` or `saved_password`, ends the open sessions of the viewers. `expires_at` `""` removes the end. A change to `public` fails while the share has `actions`; send `actions` `[]` with it. The reply is the share. A `revision` that is not the current one fails with `precondition_failed` (412). Ask the user first, then pass `confirm: true`.
+Change the share of an artifact. A field that you leave out keeps its value. A new `password`, or a new `access` or `saved_password`, ends the open sessions of the viewers. `expires_at` `""` removes the end. A change to `public` fails while the share has `actions`; send `actions` `[]` with it. The reply is the share. A `revision` that is not the current one fails with `precondition_failed` (412). A version of an app with no full review that passed fails with `review_required` (409). Ask the user first, then pass `confirm: true`.
 - `artifact` (string, required): artifact id or name.
 - `workspace` (string, optional): workspace id or name. Required with a name.
 - `access` (string, optional): `public`, `password`, or `saved`. A change to `password` needs `password`; a change to `saved` needs `saved_password`.

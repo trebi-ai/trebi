@@ -602,7 +602,8 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	// The approvals need the alerts: their Inbox item asks the person. They are the gate of the supervisor, and the listener asks them before an answer on the private network.
 	c.AppApprovals = apps.NewApprovals(st, artSvc, c.Alerts, appsSvc).WithRefresher(appSup).WithMigrations(appRecords).WithAgents(ws)
 	appsSvc.WithApprovals(c.AppApprovals)
-	c.AppReviews = apps.NewReviews(st, artSvc, appsSvc, reviewModel{cfg: liveCfg}).WithAlerts(c.Alerts).WithWatcher(c.AppApprovals)
+	c.AppReviews = apps.NewReviews(st, artSvc, appsSvc, reviewModel{cfg: liveCfg}).WithAlerts(c.Alerts).WithWatcher(c.AppApprovals).WithShares(shares)
+	shares.WithGate(c.AppReviews)
 	c.AppApprovals.WithReviews(c.AppReviews)
 	appsSvc.WithReviews(c.AppReviews)
 	c.AppSchedules = apps.NewScheduleRunner(appsSvc, c.AppSupervisor, c.Alerts)

@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -46,6 +47,12 @@ func TestArtifactShareRoutes(t *testing.T) {
 		t.Fatalf("not linked: %d %v", code, m)
 	}
 	cloud.SetGrant(true, true)
+	e.api.BindShares(artifacts.NewShares(e.st, e.api.ArtifactService(), cloud).WithGate(blockedGate{}))
+	code, m = e.do(t, http.MethodPut, path, map[string]any{"access": "public"})
+	if d := errDetails(m); code != 409 || errCode(m) != "review_required" || d["version"] != float64(1) || d["state"] != "blocked" || d["reason"] != "" || d["high"] != float64(2) {
+		t.Fatalf("a serious problem: %d %v", code, m)
+	}
+	e.api.BindShares(artifacts.NewShares(e.st, e.api.ArtifactService(), cloud))
 
 	code, m = e.do(t, http.MethodPut, path, map[string]any{"access": "password", "password": "correct horse", "expires_at": "2099-01-01T00:00:00Z"})
 	if code != 201 || m["state"] != "active" || m["url"] != "https://share.example/s/shr_1" || m["revision"] != float64(1) {
@@ -310,6 +317,13 @@ func shareAssistantToken(t *testing.T, e *emailAPIServer, wsID string) string {
 		t.Fatal(err)
 	}
 	return tok
+}
+
+// blockedGate finds two serious problems in each app.
+type blockedGate struct{}
+
+func (blockedGate) Cleared(context.Context, string, []artifacts.File) error {
+	return &artifacts.NotReviewedError{State: artifacts.ReviewBlocked, High: 2}
 }
 
 // shareAPI starts the API with a share service on a fake cloud.

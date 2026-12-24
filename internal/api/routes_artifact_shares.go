@@ -387,7 +387,11 @@ func (s *Server) stopShareBeforeDelete(ctx context.Context, id string) error {
 func writeShareErr(w http.ResponseWriter, err error) {
 	var api *cloudlink.APIError
 	var retry *cloudlink.RetryAfterError
+	var held *artifacts.NotReviewedError
 	switch {
+	case errors.As(err, &held):
+		writeErrDetails(w, http.StatusConflict, "review_required", err.Error(),
+			map[string]any{"version": held.Version, "state": held.State, "reason": held.Reason, "high": held.High})
 	case errors.Is(err, artifacts.ErrNotGranted):
 		writeErrDetails(w, http.StatusPaymentRequired, "plan_required", err.Error(),
 			map[string]string{"feature": string(entitle.HostedShares), "link": "/settings/cloud"})

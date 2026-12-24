@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -126,16 +127,15 @@ func runArtifactShare(_ context.Context, c *cli.Command) error {
 		if spec.Access == nil {
 			return errors.New("usage: trebi artifact " + shareUsage + "; a new share needs --public, --password-stdin, --generate, or --saved-password")
 		}
-		err = client.DoHTTP(a.SharePut(spec, c.Bool("yes")), &sh)
-		if err != nil {
-			return err
+		if err := client.DoHTTP(a.SharePut(spec, c.Bool("yes")), &sh); err != nil {
+			return shareErr(a, err)
 		}
 	case err != nil:
 		return err
 	default:
 		sh = artifacts.Share{} // the answer leaves out empty fields
 		if err := client.DoHTTP(a.SharePatch(spec, 0, c.Bool("yes")), &sh); err != nil {
-			return err
+			return shareErr(a, err)
 		}
 	}
 	if err := printShare(c, sh); err != nil {
@@ -145,6 +145,31 @@ func runArtifactShare(_ context.Context, c *cli.Command) error {
 		fmt.Fprintf(outWriter(c), "password: %s\nlink with password: %s\n", shown, linkWithPassword(sh.URL, shown))
 	}
 	return nil
+}
+
+// shareErr reads a 409 review_required reply. When nothing checks the app now, it names the command that starts the review.
+func shareErr(a request.ArtifactRef, err error) error {
+	var status *StatusError
+	var env struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+			Details struct {
+				State string `json:"state"`
+			} `json:"details"`
+		} `json:"error"`
+	}
+	if !errors.As(err, &status) || json.Unmarshal(status.Body, &env) != nil || env.Error.Code != "review_required" {
+		return err
+	}
+	msg := env.Error.Message
+	if s := env.Error.Details.State; s == artifacts.ReviewNone || s == artifacts.ReviewFailed {
+		msg += "\nStart it: trebi app review " + a.Ref + " --full --wait"
+		if a.Workspace != "" {
+			msg += " -w " + a.Workspace
+		}
+	}
+	return errors.New(msg)
 }
 
 // shareSpec reads the flags of share. A flag that the user does not set stays
@@ -593,6 +618,9 @@ func printShare(c *cli.Command, sh artifacts.Share) error {
 	}
 	fmt.Fprintf(w, "state:    %s\nshows:    %s (sent: version %d)\ndata:     %s\nactions:  %s\nends:     %s\n",
 		sh.State, shows, sh.UploadedVersion, sh.Data, actions, ends)
+	if sh.HeldVersion != 0 {
+		fmt.Fprintf(w, "Version %d waits for its security review.\n", sh.HeldVersion)
+	}
 	if sh.Error != "" {
 		fmt.Fprintf(w, "error:    %s\n", sh.Error)
 	}

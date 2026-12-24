@@ -1238,7 +1238,7 @@ func (s *Server) scopeViews(w http.ResponseWriter, r *http.Request, views []apps
 	}
 	for i := range views {
 		if s.memberIn(r, views[i].Workspace) {
-			views[i].Review = nil // the findings are a list of the weak points of the app
+			views[i].Review, views[i].CloudReview = nil, nil // the findings are a list of the weak points of the app
 		}
 	}
 	s.withURLs(r.Context(), views)

@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -58,6 +59,32 @@ func TestShareWorker(t *testing.T) {
 		sh, err := cp.Shares.Get(ctx, v.ArtifactID)
 		return err == nil && sh.State == artifacts.ShareActive
 	})
+}
+
+// TestShareWorkerReview: only a full review that passed sends the version that waits.
+func TestShareWorkerReview(t *testing.T) {
+	cp := artifactCP(t, Options{ShareInterval: 20 * time.Millisecond, ShareRetryInterval: time.Hour})
+	ctx := t.Context()
+	cloud := sharetest.New()
+	cp.Shares = artifacts.NewShares(cp.Store, cp.Artifacts, cloud)
+	addWorkspaceRow(t, cp, "ws1")
+	v := putManifest(t, cp, `{"entry":"index.html"}`)
+	if _, err := cp.Shares.Share(ctx, artifacts.ShareOpts{ArtifactID: v.ArtifactID, Access: artifacts.AccessPublic}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cp.Artifacts.Put(ctx, artifacts.PutOpts{Workspace: "ws1", ArtifactID: v.ArtifactID, Base: &v.N,
+		Files: []artifacts.FileInput{{Path: "index.html", Data: []byte("<p>two</p>")}}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		attrs string
+		want  int
+	}{{`{"level":"short","passed":true}`, 0}, {`{"level":"full","passed":false}`, 0}, {`{"level":"full","passed":true}`, 1}} {
+		cp.syncShares(ctx, []store.StreamEvent{{Topic: "app.review_changed", ID: v.ArtifactID, Attrs: json.RawMessage(c.attrs)}})
+		if got := len(cloud.Updates()); got != c.want {
+			t.Errorf("%s: %d updates, want %d", c.attrs, got, c.want)
+		}
+	}
 }
 
 // TestShareWorkerStopsWorkspaceShares: a move that archives a workspace, and

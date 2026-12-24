@@ -14,6 +14,7 @@ import (
 
 	"github.com/trebi-ai/trebi/internal/alerts"
 	"github.com/trebi-ai/trebi/internal/artifacts"
+	"github.com/trebi-ai/trebi/internal/artifacts/sharetest"
 	"github.com/trebi-ai/trebi/internal/decisions"
 	"github.com/trebi-ai/trebi/internal/pricing"
 )
@@ -165,6 +166,75 @@ func TestReviewsRepeatAfterBlock(t *testing.T) {
 	r.start(t, v.ArtifactID, ReviewFull)
 }
 
+// TestReviewsCleared proves which reviews let an app on a cloud link. The view of the app gives the same answer.
+func TestReviewsCleared(t *testing.T) {
+	r := newReviewRig(t)
+	page, err := saveAs(r.appServices, "ws1", "page", map[string]string{"index.html": "<p>hi</p>"}, userOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.reviews.Cleared(t.Context(), page.ArtifactID, nil); err != nil {
+		t.Fatalf("an ordinary page: %v", err)
+	}
+	type step struct {
+		level    ReviewLevel
+		err      error
+		findings []ReviewFinding
+	}
+	high, medium := []ReviewFinding{finding("callers", "high")}, []ReviewFinding{finding("callers", "medium")}
+	for i, c := range []struct {
+		name  string
+		steps []step
+		want  CloudReview
+		waits ReviewLevel // of one more review in the queue
+	}{
+		{name: "no review", want: CloudReview{State: "none"}},
+		{name: "a short review that passed", steps: []step{{level: ReviewShort}}, want: CloudReview{State: "none"}},
+		{name: "a full review in the queue", waits: ReviewFull, want: CloudReview{State: "queued"}},
+		{name: "a full review that failed", steps: []step{{level: ReviewFull, err: ErrNoReviewer}}, want: CloudReview{State: "failed", Reason: "no_agent"}},
+		{name: "a serious problem", steps: []step{{level: ReviewFull, findings: high}}, want: CloudReview{State: "blocked", High: 1}},
+		{name: "smaller things", steps: []step{{level: ReviewFull, findings: medium}}, want: CloudReview{State: "cleared"}},
+		{name: "a pass, then a failure", steps: []step{{level: ReviewFull}, {level: ReviewFull, err: ErrNoReviewer}}, want: CloudReview{State: "cleared"}},
+		{name: "a pass, then one more in the queue", steps: []step{{level: ReviewFull}}, waits: ReviewFull, want: CloudReview{State: "cleared"}},
+		{name: "a pass, then a serious problem", steps: []step{{level: ReviewFull}, {level: ReviewShort, findings: high}}, want: CloudReview{State: "blocked", High: 1}},
+		{name: "a serious problem, then a pass", steps: []step{{level: ReviewFull, findings: high}, {level: ReviewFull}}, want: CloudReview{State: "cleared"}},
+	} {
+		v, err := saveAs(r.appServices, "ws1", "notes"+strconv.Itoa(i), pageFiles(), userOrigin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range c.steps {
+			r.ai.err, r.ai.answers = s.err, []func(string) string{good(s.findings...)}
+			r.start(t, v.ArtifactID, s.level)
+			r.end(t, v.ArtifactID)
+		}
+		if c.waits != "" {
+			r.start(t, v.ArtifactID, c.waits)
+		}
+		files, err := r.art.Files(t.Context(), v.ArtifactID, v.N)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := CloudReview{State: "cleared"}
+		var held *artifacts.NotReviewedError
+		if err := r.reviews.Cleared(t.Context(), v.ArtifactID, files); errors.As(err, &held) {
+			got = CloudReview{State: held.State, Reason: held.Reason, High: held.High}
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		if got != c.want {
+			t.Errorf("%s: %+v, want %+v", c.name, got, c.want)
+		}
+		c.want.Version = v.N
+		if view, err := r.apps.View(t.Context(), v.ArtifactID); err != nil || *view.CloudReview != c.want {
+			t.Errorf("the view, %s: %+v %v", c.name, view.CloudReview, err)
+		}
+		if c.waits != "" {
+			r.end(t, v.ArtifactID) // the next row starts with an empty queue
+		}
+	}
+}
+
 func TestReviewsRecover(t *testing.T) {
 	r := newReviewRig(t)
 	v := r.save(t, pageFiles())
@@ -232,6 +302,79 @@ func TestReviewsSaved(t *testing.T) {
 	}
 	if list, err := r.reviews.List(t.Context(), local.ArtifactID); err != nil || len(list) != 0 {
 		t.Fatalf("the reviews of a local app: %+v %v", list, err)
+	}
+}
+
+// TestReviewsSavedLink proves that an app with a cloud link that follows its versions gets one full review, and that its item stays when the app becomes local.
+func TestReviewsSavedLink(t *testing.T) {
+	r := newInboxRig(t)
+	one := 1
+	for _, c := range []struct {
+		name  string
+		files func(text string) map[string]string
+		link  artifacts.SharePatch
+		want  ReviewLevel
+	}{
+		{"a local app, newest version", localFiles, artifacts.SharePatch{}, ReviewFull},
+		{"a network app, newest version", networkFiles, artifacts.SharePatch{}, ReviewFull},
+		{"a local app, one version", localFiles, artifacts.SharePatch{Follow: new(artifacts.FollowVersion), Version: &one}, ""},
+		{"a network app, one version", networkFiles, artifacts.SharePatch{Follow: new(artifacts.FollowVersion), Version: &one}, ReviewShort},
+	} {
+		id := r.shared(t, "app"+strconv.Itoa(len(c.name)), c.files("one"))
+		if _, err := r.shares.Update(t.Context(), id, c.link, 0); err != nil {
+			t.Fatal(err)
+		}
+		nextVersion(t, r.appServices, id, c.files("two"), userOrigin)
+		list, err := r.reviews.List(t.Context(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []ReviewLevel
+		for _, x := range list {
+			if x.State == ReviewQueued {
+				got = append(got, x.Level)
+			}
+		}
+		if want := []ReviewLevel{c.want}; c.want != "" && !slices.Equal(got, want) || c.want == "" && len(got) != 0 {
+			t.Errorf("%s: %v, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+// TestReviewsItemLink proves that the item of an app on a cloud link says why the link stays on its version, and that it goes with a pass only.
+func TestReviewsItemLink(t *testing.T) {
+	r := newInboxRig(t)
+	id := r.shared(t, "notes", networkFiles("0"))
+	high := []ReviewFinding{finding("callers", "high")}
+	for i, c := range []struct {
+		name     string
+		files    func(text string) map[string]string
+		err      error
+		findings []ReviewFinding
+		title    string // of the open item; "" is none
+		body     string
+	}{
+		{"a serious problem", networkFiles, nil, high, "Notes: 1 serious problem", "Who can use it: 1. The link still shows version 1."},
+		{"the same problem in a local app", localFiles, nil, high, "Notes: 1 serious problem", "Who can use it: 1. The link still shows version 1."},
+		{"a failure", localFiles, ErrNoReviewer, nil, "Notes: did not finish: no AI could do it", "The link still shows version 1."},
+		{"a pass", localFiles, nil, nil, "", ""},
+		{"a problem again", localFiles, nil, high, "Notes: 1 serious problem", "Who can use it: 1. The link still shows version 5."},
+	} {
+		run := agentOrigin
+		run.RunID = "run" + strconv.Itoa(i) // each run makes its own version
+		nextVersion(t, r.appServices, id, c.files(strconv.Itoa(i+1)), run)
+		r.ai.err, r.ai.answers = c.err, []func(string) string{good(c.findings...)}
+		r.ripe(t, id)
+		if err := r.shares.Sync(t.Context(), id); err != nil {
+			t.Fatal(err)
+		}
+		var title, body string
+		if items := r.items(t, alerts.KindAppReview); len(items) == 1 {
+			title, body = items[0].Title, items[0].Body
+		}
+		if title != c.title || body != c.body {
+			t.Fatalf("%s: %q %q", c.name, title, body)
+		}
 	}
 }
 
@@ -460,6 +603,7 @@ type inboxRig struct {
 	*reviewRig
 	approvals *Approvals
 	inbox     *alerts.Service
+	shares    *artifacts.Shares
 	now       time.Time
 }
 
@@ -470,8 +614,26 @@ func newInboxRig(t *testing.T) *inboxRig {
 	r.approvals = NewApprovals(r.st, r.art, r.inbox, r.apps).WithReviews(r.reviews)
 	r.apps.WithApprovals(r.approvals)
 	r.reviews.WithAlerts(r.inbox).WithWatcher(r.approvals)
+	if _, err := r.art.WithHost([]byte(strings.Repeat("k", 32))); err != nil { // a link needs the page host
+		t.Fatal(err)
+	}
+	r.shares = artifacts.NewShares(r.st, r.art, sharetest.New()).WithGate(r.reviews)
+	r.reviews.WithShares(r.shares)
 	r.reviews.now = func() time.Time { return r.now }
 	return r
+}
+
+// shared makes an app with a cloud link after its full review.
+func (r *inboxRig) shared(t *testing.T, name string, files map[string]string) string {
+	t.Helper()
+	id := r.put(t, name, files).ArtifactID
+	r.start(t, id, ReviewFull)
+	for r.end(t, id).State != ReviewDone {
+	}
+	if _, err := r.shares.Share(t.Context(), artifacts.ShareOpts{ArtifactID: id, Access: artifacts.AccessPublic}); err != nil {
+		t.Fatal(err)
+	}
+	return id
 }
 
 // put saves the first version of an app as a person, who allows it with the save.
@@ -512,8 +674,12 @@ func (r *inboxRig) items(t *testing.T, kind alerts.Kind) []alerts.InboxItem {
 	return out
 }
 
+// localFiles is a page app for this machine only.
+func localFiles(text string) map[string]string {
+	return withFile(pageFiles(), "index.html", "<!doctype html><title>Notes</title><p>"+text)
+}
+
 // networkFiles is a page app that opens on the private network.
 func networkFiles(text string) map[string]string {
-	files := withFile(pageFiles(), "index.html", "<!doctype html><title>Notes</title><p>"+text)
-	return withFile(files, "trebi.json", strings.Replace(pageManifest, `"entry":"index.html"`, `"entry":"index.html","access":"private_network"`, 1))
+	return withFile(localFiles(text), "trebi.json", strings.Replace(pageManifest, `"entry":"index.html"`, `"entry":"index.html","access":"private_network"`, 1))
 }

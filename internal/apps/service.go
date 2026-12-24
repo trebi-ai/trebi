@@ -408,9 +408,7 @@ func (s *Service) Activate(ctx context.Context, st artifacts.AppStage, a artifac
 	s.keepRender(ctx, st.RenderDir, a.ID, v.N)
 	s.recordInstall(ctx, a.ID, a.Name, v.N, v.Rev, installErr)
 	s.setSchedules(ctx, a.ID)
-	if !st.Rename {
-		s.approve(ctx, st, a, v)
-	}
+	s.approve(ctx, st, a, v)
 	if s.records != nil {
 		s.records.activate(ctx, a.ID)
 		s.records.hub.CloseApp(a.ID, core.CloseNewVersion) // the pages of the last version connect again
@@ -674,11 +672,11 @@ func (s *Service) approve(ctx context.Context, st artifacts.AppStage, a artifact
 		return
 	}
 	if s.reviews != nil {
-		if err := s.reviews.Saved(ctx, a, v, m); err != nil {
+		if err := s.reviews.Saved(ctx, a, v, m, st.Rename); err != nil {
 			s.log.WarnContext(ctx, "app review", "artifact_id", a.ID, "err", err)
 		}
 	}
-	if s.approvals != nil {
+	if s.approvals != nil && !st.Rename {
 		if err := s.approvals.Saved(ctx, a, v, m); err != nil {
 			s.log.WarnContext(ctx, "app approval", "artifact_id", a.ID, "err", err)
 		}

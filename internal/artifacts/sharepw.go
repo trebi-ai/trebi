@@ -380,7 +380,7 @@ func (p *SharePasswords) rotatedShares(ctx context.Context, id string, rotated [
 		if err != nil {
 			return nil, err
 		}
-		sh, err := p.shares.Get(ctx, artifactID)
+		sh, err := p.shares.row(ctx, artifactID)
 		if err != nil {
 			return nil, err
 		}

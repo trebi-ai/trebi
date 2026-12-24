@@ -99,6 +99,8 @@ type View struct {
 	Approval *Approval `json:"approval,omitempty"`
 	// Review is the newest security review of the files of Version, or null. The phone of a member gets null.
 	Review *Review `json:"review"`
+	// CloudReview says if Version can go to a cloud link now. It is null for an app with no page of its own, and on the phone of a member.
+	CloudReview *CloudReview `json:"cloud_review"`
 	// Installed is the version and revision that the install holds, such as 3.2. An open page loads again when it changes.
 	Installed string    `json:"installed"`
 	Revision  int64     `json:"revision"`
@@ -510,6 +512,11 @@ func (s *Service) view(ctx context.Context, a artifacts.Artifact, row App, set D
 		if s.reviews != nil {
 			if v.Review, err = s.reviews.Latest(ctx, a.ID, artifacts.FilesSum(files)); err != nil {
 				return View{}, err
+			}
+			if m.Entry != "" {
+				if v.CloudReview, err = s.reviews.cloud(ctx, a.ID, row.Version, files); err != nil {
+					return View{}, err
+				}
 			}
 		}
 	}

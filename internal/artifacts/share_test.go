@@ -2,7 +2,9 @@ package artifacts
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -495,6 +497,110 @@ func TestRetryStopsSharesOfGoneWorkspaces(t *testing.T) {
 	expectEqual(t, ShareActive, sh.State, "a share of a live workspace stays")
 }
 
+func TestShareGateReview(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := newGateRig(t, "web/index.html")
+	r.save(t, "r1", "one")
+	var held *NotReviewedError
+	_, err := r.shares.Share(ctx, ShareOpts{ArtifactID: r.id, Access: AccessPublic})
+	mustErrorAs(t, err, &held)
+	expectEqual(t, NotReviewedError{Version: 1, State: ReviewNone}, *held)
+	expectEqual(t, 0, len(r.cloud.Creates())+len(r.cloud.TakePuts()), "a refused share sends nothing")
+
+	shows := func(uploaded, waits, updates int, what string) {
+		t.Helper()
+		sh, err := r.shares.Get(ctx, r.id)
+		mustNoErr(t, err, what)
+		expectEqual(t, ShareActive, sh.State, what)
+		expectEqual(t, uploaded, sh.UploadedVersion, what)
+		expectEqual(t, waits, sh.HeldVersion, what)
+		expectEqual(t, updates, len(r.cloud.Updates()), what)
+	}
+	r.gate.clear("one")
+	_, err = r.shares.Share(ctx, ShareOpts{ArtifactID: r.id, Access: AccessPublic})
+	mustNoErr(t, err)
+	var paths []string
+	for _, f := range r.cloud.Creates()[0].Files {
+		paths = append(paths, f.Path)
+	}
+	expectEqual(t, "web/index.html trebi.json", strings.Join(paths, " "), "the gate sees all files, and the cloud gets the page")
+	shows(1, 0, 0, "a new share")
+
+	r.save(t, "r2", "two")
+	mustNoErr(t, r.shares.Sync(ctx, r.id))
+	shows(1, 2, 1, "version 2 waits, and the data of version 1 goes")
+	r.save(t, "r3", "three")
+	r.gate.clear("two")
+	mustNoErr(t, r.shares.Sync(ctx, r.id))
+	shows(2, 3, 2, "version 2 goes while version 3 waits")
+	r.gate.clear("three")
+	mustNoErr(t, r.shares.OnVersion(ctx, r.id, 3))
+	shows(3, 0, 3, "version 3 goes")
+	r.save(t, "r3", "four")
+	mustNoErr(t, r.shares.OnData(ctx, r.id))
+	shows(3, 3, 3, "version 3 has new files, so the cloud keeps the old ones")
+
+	follow, n := FollowVersion, 3
+	_, err = r.shares.Update(ctx, r.id, SharePatch{Follow: &follow, Version: &n}, 0)
+	mustErrorAs(t, err, &held)
+	expectEqual(t, 3, held.Version, "one version that no review cleared")
+	n = 2
+	sh, err := r.shares.Update(ctx, r.id, SharePatch{Follow: &follow, Version: &n}, 0)
+	mustNoErr(t, err)
+	expectEqual(t, 0, sh.HeldVersion, "a share of one version waits for nothing")
+
+	r.gate.cleared = nil
+	mustNoErr(t, r.shares.Stop(ctx, r.id), "a person can always end a link")
+}
+
+func TestShareReactSaveDuringBuild(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, c := range []struct {
+		name    string
+		cleared []string
+		always  bool // each question of the gate saves again
+		want    error
+	}{
+		{"files that nobody reviewed", []string{"one"}, false, &NotReviewedError{Version: 1, State: ReviewNone}},
+		{"files that passed", []string{"one", "new"}, false, nil},
+		{"files that change each time", []string{"one", "new", "newer"}, true, ErrConflict},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			r := newGateRig(t, "web/index.tsx")
+			r.save(t, "r1", "one")
+			r.gate.clear(c.cleared...)
+			asked := 0
+			// The first question is the choice of the version. The next ones come before a build.
+			r.gate.asked = func() {
+				switch asked++; {
+				case asked == 2:
+					r.save(t, "r1", "new")
+				case asked > 2 && c.always:
+					r.save(t, "r1", "newer")
+				}
+			}
+			_, err := r.shares.Share(ctx, ShareOpts{ArtifactID: r.id, Access: AccessPublic})
+			var held *NotReviewedError
+			if errors.As(c.want, &held) {
+				mustErrorAs(t, err, &held)
+				expectEqual(t, *c.want.(*NotReviewedError), *held) //nolint:errorlint // the row holds this type
+			} else {
+				expectTrue(t, errors.Is(err, c.want), "err %v", err)
+			}
+			if c.want != nil {
+				expectEqual(t, 0, len(r.cloud.Creates())+len(r.cloud.TakePuts()), "nothing of the build goes out")
+				return
+			}
+			i := slices.IndexFunc(r.cloud.Creates()[0].Files, func(f cloudlink.ShareFile) bool { return f.Path == "web/__build/app.js" })
+			js, _ := r.cloud.Blob(r.cloud.Creates()[0].Files[i].SHA256)
+			expectTrue(t, strings.Contains(string(js), `"new"`), "the cloud gets the build of the new files")
+		})
+	}
+}
+
 type shareRig struct {
 	*dataRig
 	cloud  *sharetest.Cloud
@@ -624,4 +730,61 @@ func addWorkspaceRow(t *testing.T, s *Service, id, archivedAt string) {
 	_, err := s.st.DB().Exec(`INSERT INTO workspaces (id, name, path, created_at, updated_at, archived_at) VALUES (?, ?, ?, ?, ?, ?)`,
 		id, id, "/ws/"+id, "2026-12-01T00:00:00Z", "2026-12-01T00:00:00Z", store.NullStr(archivedAt))
 	mustNoErr(t, err)
+}
+
+// fakeGate clears the versions whose source, a file outside the page folder, has one of the texts.
+type fakeGate struct {
+	cleared []string
+	asked   func() // runs after each answer
+}
+
+func (g *fakeGate) Cleared(_ context.Context, _ string, files []File) error {
+	if g.asked != nil {
+		defer g.asked()
+	}
+	i := slices.IndexFunc(files, func(f File) bool { return f.Path == "src/main.ts" })
+	if i >= 0 && slices.Contains(g.cleared, files[i].SHA256) {
+		return nil
+	}
+	return &NotReviewedError{State: ReviewNone}
+}
+
+func (g *fakeGate) clear(texts ...string) {
+	for _, text := range texts {
+		sum := sha256.Sum256([]byte(text))
+		g.cleared = append(g.cleared, hex.EncodeToString(sum[:]))
+	}
+}
+
+// gateRig is an app with the page entry behind a gate.
+type gateRig struct {
+	s      *Service
+	cloud  *sharetest.Cloud
+	gate   *fakeGate
+	shares *Shares
+	entry  string
+	id     string
+}
+
+func newGateRig(t *testing.T, entry string) *gateRig {
+	t.Helper()
+	r := &gateRig{s: newTestService(t, nil, nil).WithJSX(NewJSXBuilder(testImportMap())), cloud: sharetest.New(), gate: &fakeGate{}, entry: entry}
+	r.shares = NewShares(r.s.st, r.s, r.cloud).WithGate(r.gate)
+	return r
+}
+
+// save saves the app with text in its page and in its source. The saves of one run go into one version.
+func (r *gateRig) save(t *testing.T, run, text string) {
+	t.Helper()
+	o := PutOpts{ArtifactID: r.id, Origin: Origin{Kind: OriginRun, RunID: run, OwnerKind: OwnerJob, OwnerID: "j"}, Files: fset(
+		"trebi.json", `{"schema":"trebi-app/1","kind":"app","title":"Deals","entry":"`+r.entry+`"}`,
+		r.entry, `export default function App() { return <p>{"`+text+`"}</p>; }`, "src/main.ts", text)}
+	if r.id != "" {
+		a, err := r.s.Get(context.Background(), r.id)
+		mustNoErr(t, err)
+		o.Base = &a.LatestVersion
+	}
+	v, err := putFiles(t, r.s, o)
+	mustNoErr(t, err)
+	r.id = v.ArtifactID
 }

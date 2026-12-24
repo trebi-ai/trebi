@@ -91,7 +91,7 @@ const (
 
 // viewKeys are the keys of the view of an app on the wire.
 var viewKeys = []string{ //nolint:gochecknoglobals // static list, never mutated
-	"access", "agents", "approval", "description", "design", "icon", "id", "install_error", "installed", "level", "name", "network_url", "owner_id", "owner_kind", "owner_name",
+	"access", "agents", "approval", "cloud_review", "description", "design", "icon", "id", "install_error", "installed", "level", "name", "network_url", "owner_id", "owner_kind", "owner_name",
 	"reason", "review", "revision", "runtime", "service", "skill", "state", "title", "tools", "updated_at", "url", "version", "workspace",
 }
 
@@ -2147,8 +2147,8 @@ func TestAppReviewRoutes(t *testing.T) {
 		if _, err := r.srv.Workspaces().Patch(t.Context(), r.wsID, workspaces.Patch{People: &people}); err != nil {
 			t.Fatal(err)
 		}
-		if code, view := asActor(r.srv, phoneOf("Emma"), http.MethodGet, "/v1/apps/"+id); code != http.StatusOK || (view["review"] != nil) != sees {
-			t.Errorf("the app on the phone of an %s: %d %v", role, code, view["review"])
+		if code, view := asActor(r.srv, phoneOf("Emma"), http.MethodGet, "/v1/apps/"+id); code != http.StatusOK || (view["review"] != nil) != sees || (view["cloud_review"] != nil) != sees {
+			t.Errorf("the app on the phone of an %s: %d %v %v", role, code, view["review"], view["cloud_review"])
 		}
 	}
 }

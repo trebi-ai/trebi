@@ -260,7 +260,20 @@ type reviewWatcher interface {
 	Granted(ctx context.Context, artifactID string) (Needs, ApprovalState, error)
 }
 
-// Reviews keeps the security reviews of the apps and runs them one at a time.
+// shareReader reads the cloud link of an app. *artifacts.Shares implements it.
+type shareReader interface {
+	Get(ctx context.Context, artifactID string) (artifacts.Share, error)
+}
+
+// CloudReview says if the newest version of an app can go to a cloud link now. State is cleared or a state of artifacts.NotReviewedError.
+type CloudReview struct {
+	Version int    `json:"version"`
+	State   string `json:"state"`
+	Reason  string `json:"reason"`
+	High    int    `json:"high"`
+}
+
+// Reviews keeps the security reviews of the apps and runs them one at a time. It is the gate of the cloud links.
 type Reviews struct {
 	st     *store.Store
 	files  bundleReader
@@ -268,6 +281,7 @@ type Reviews struct {
 	ask    reviewAsker
 	alerts reviewRaiser  // nil: no review makes an Inbox item
 	watch  reviewWatcher // nil: no question shows a review, and no review makes an Inbox item
+	shares shareReader   // nil: no app has a cloud link
 	now    func() time.Time
 	log    *slog.Logger
 }
@@ -302,6 +316,12 @@ func (s *Reviews) WithAlerts(a reviewRaiser) *Reviews {
 // WithWatcher wires the approvals.
 func (s *Reviews) WithWatcher(w reviewWatcher) *Reviews {
 	s.watch = w
+	return s
+}
+
+// WithShares wires the cloud links. An app with a link that follows the newest version then gets a full review of each version.
+func (s *Reviews) WithShares(r shareReader) *Reviews {
+	s.shares = r
 	return s
 }
 
@@ -367,8 +387,13 @@ func reviewField(field, msg string) error {
 // open reports whether r waits or runs.
 func (r Review) open() bool { return r.State == ReviewQueued || r.State == ReviewRunning }
 
-// Saved queues the review that a new version of an app needs, after the quiet time. It takes the place of the review that waits for the version before. Files that have a review of the level get no new one. Errors: store errors.
-func (s *Reviews) Saved(ctx context.Context, a artifacts.Artifact, v artifacts.Version, m Manifest) error {
+// Saved queues the review that a new version of an app needs, after the quiet time. It takes the place of the review that waits for the version before. Files that have a review of the level get no new one. A rename changes only the name of the app, so it queues a review only for a cloud link, which needs one of the exact files. Errors: store errors.
+func (s *Reviews) Saved(ctx context.Context, a artifacts.Artifact, v artifacts.Version, m Manifest, rename bool) error {
+	if rename {
+		if link, err := s.link(ctx, a.ID); err != nil || link == nil {
+			return err
+		}
+	}
 	same, err := s.queue(ctx, a.ID, v, m, true)
 	if err != nil {
 		return err
@@ -379,7 +404,7 @@ func (s *Reviews) Saved(ctx context.Context, a artifacts.Artifact, v artifacts.V
 	}
 	// A restore brings the files of an old review back. Its result counts again when other files had a review since then.
 	last, err := s.last(ctx, same[i])
-	if err != nil || last.ID <= same[i].ID {
+	if err != nil || last.FinishedAt == nil || !last.FinishedAt.After(*same[i].FinishedAt) {
 		return err
 	}
 	return s.tell(ctx, same[i], Review{})
@@ -405,6 +430,16 @@ func (s *Reviews) Reconcile(ctx context.Context) error {
 		}
 		cursor = next
 	}
+}
+
+// Cleared is the gate of the cloud links: a full review of exactly these files must have passed. A review that waits, runs, or failed takes no pass away. A later review of any level with a serious problem does. An artifact that is not an app always passes. Errors: *artifacts.NotReviewedError, store errors.
+func (s *Reviews) Cleared(ctx context.Context, artifactID string, files []artifacts.File) error {
+	if _, err := s.apps.Get(ctx, artifactID); errors.Is(err, artifacts.ErrNotFound) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	return s.cleared(ctx, artifactID, artifacts.FilesSum(files))
 }
 
 // Forget closes the open Inbox item of a deleted app.
@@ -483,17 +518,79 @@ func (s *Reviews) RunNext(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
-// level is the level of the reviews that Trebi starts for an app, or "" for none.
-func (s *Reviews) level(m Manifest) ReviewLevel {
-	if m.Access == AccessPrivateNetwork {
-		return ReviewShort
+func (s *Reviews) cleared(ctx context.Context, artifactID, filesSHA string) error {
+	rows, err := s.rows(ctx, s.st.DB(), `r.artifact_id=? AND r.files_sha256=?`, artifactID, filesSHA)
+	if err != nil {
+		return err
 	}
-	return ""
+	out := &artifacts.NotReviewedError{State: artifacts.ReviewNone}
+	var ended *Review // the newest one that finished and decides
+	for i, r := range rows {
+		full := r.Level == ReviewFull
+		switch {
+		case r.State == ReviewDone && (full || !r.Passed) && (ended == nil || r.FinishedAt.After(*ended.FinishedAt)):
+			ended = &rows[i]
+		case r.State == ReviewFailed && full && out.State == artifacts.ReviewNone:
+			out.State, out.Reason = artifacts.ReviewFailed, string(r.Reason)
+		}
+	}
+	if ended != nil {
+		if ended.Passed {
+			return nil
+		}
+		out.State, out.Reason, out.High = artifacts.ReviewBlocked, "", ended.Counts.High
+	}
+	if i := slices.IndexFunc(rows, func(r Review) bool { return r.Level == ReviewFull && r.open() }); i >= 0 {
+		out.State, out.Reason, out.High = string(rows[i].State), "", 0
+	}
+	return out
+}
+
+// cloud says if the files of version n can go to a cloud link now.
+func (s *Reviews) cloud(ctx context.Context, artifactID string, n int, files []artifacts.File) (*CloudReview, error) {
+	err := s.cleared(ctx, artifactID, artifacts.FilesSum(files))
+	var held *artifacts.NotReviewedError
+	switch {
+	case err == nil:
+		return &CloudReview{Version: n, State: "cleared"}, nil
+	case errors.As(err, &held):
+		return &CloudReview{Version: n, State: held.State, Reason: held.Reason, High: held.High}, nil
+	}
+	return nil, err
+}
+
+// link gives the cloud link of an app that follows its newest version, or nil.
+func (s *Reviews) link(ctx context.Context, artifactID string) (*artifacts.Share, error) {
+	if s.shares == nil {
+		return nil, nil
+	}
+	sh, err := s.shares.Get(ctx, artifactID)
+	if errors.Is(err, artifacts.ErrNotFound) || err == nil && (sh.Follow != artifacts.FollowNewest || sh.State == artifacts.ShareStopping) {
+		return nil, nil
+	}
+	return &sh, err
+}
+
+// level is the level of the reviews that Trebi starts for an app, or "" for none.
+func (s *Reviews) level(ctx context.Context, id string, m Manifest) (ReviewLevel, error) {
+	link, err := s.link(ctx, id)
+	switch {
+	case err != nil:
+		return "", err
+	case link != nil:
+		return ReviewFull, nil
+	case m.Access == AccessPrivateNetwork:
+		return ReviewShort, nil
+	}
+	return "", nil
 }
 
 // queue makes the one automatic review of an app that waits fit version v. It gives the reviews of the files of v that cover the level, newest first: with one that is open or done, it queues nothing. retry queues one more after a review that failed.
 func (s *Reviews) queue(ctx context.Context, id string, v artifacts.Version, m Manifest, retry bool) ([]Review, error) {
-	level := s.level(m)
+	level, err := s.level(ctx, id, m)
+	if err != nil {
+		return nil, err
+	}
 	files, err := s.files.Files(ctx, id, v.N)
 	if err != nil {
 		return nil, err
@@ -555,50 +652,87 @@ func (s *Reviews) ended(ctx context.Context, r Review) error {
 
 // last gives the finished review of the newest version of the app of r, without r itself. The zero Review is none.
 func (s *Reviews) last(ctx context.Context, r Review) (Review, error) {
-	rows, err := s.rows(ctx, s.st.DB(), `r.id=(SELECT id FROM app_reviews WHERE artifact_id=? AND state='done' AND id<>? ORDER BY version DESC, id DESC LIMIT 1)`, r.ArtifactID, r.ID)
+	rows, err := s.rows(ctx, s.st.DB(), `r.id=(SELECT id FROM app_reviews WHERE artifact_id=? AND state='done' AND id<>? ORDER BY version DESC, finished_at DESC, id DESC LIMIT 1)`, r.ArtifactID, r.ID)
 	if err != nil || len(rows) == 0 {
 		return Review{}, err
 	}
 	return rows[0], nil
 }
 
-// tell makes the Inbox item of an app fit its review r. An item comes only when a check has a problem that it did not have in last: the words of an AI change between two reviews, and the ids of the checks do not. A review with no problem closes the item, and one that failed changes nothing.
+// tell makes the Inbox item of an app fit its review r. For an app that other people open, an item comes only when a check has a problem that it did not have in last: the words of an AI change between two reviews, and the ids of the checks do not. For a cloud link that r keeps on an older version, an item also comes when the version before was not kept back for the same reason. A review with no problem closes the item.
 func (s *Reviews) tell(ctx context.Context, r, last Review) error {
-	if s.alerts == nil || s.watch == nil || r.State != ReviewDone {
-		return nil
-	}
-	found := r.problems()
-	if len(found) == 0 {
-		return s.Forget(ctx, r.ArtifactID)
-	}
-	old := last.problems()
-	if !slices.ContainsFunc(found, func(p reviewProblem) bool {
-		return !slices.ContainsFunc(old, func(o reviewProblem) bool { return o.check == p.check })
-	}) {
+	if s.alerts == nil || s.watch == nil {
 		return nil
 	}
 	a, err := s.apps.Get(ctx, r.ArtifactID)
 	if err != nil {
 		return err
 	}
-	granted, _, err := s.watch.Granted(ctx, r.ArtifactID)
+	link, held, err := s.held(ctx, r)
+	if err != nil || (r.State == ReviewFailed && held == "") {
+		return err
+	}
+	before, err := s.before(ctx, r)
 	if err != nil {
 		return err
 	}
-	if a.Manifest.Access != AccessPrivateNetwork || !granted.Network {
-		return nil // nobody else can open the app: the question shows the review
+	raise, err := s.raises(ctx, a.Manifest, r, last, held, before.stops())
+	if err != nil {
+		return err
 	}
-	lines := make([]string, len(found))
-	for i, p := range found {
-		lines[i] = fmt.Sprintf("%s: %d.", p.label, p.count)
+	if !raise {
+		if held == "" && (len(r.problems()) == 0 || before.stops() != "") {
+			return s.Forget(ctx, r.ArtifactID)
+		}
+		return nil
+	}
+	body := r.itemBody()
+	if held != "" {
+		body += fmt.Sprintf("\nThe link still shows version %d.", link.UploadedVersion)
 	}
 	// The old item closes first: a raise on an open item adds a count to the title, and sends no notice.
 	if err := s.Forget(ctx, r.ArtifactID); err != nil {
 		return err
 	}
 	_, err = s.alerts.Raise(ctx, alerts.RaiseOpts{Kind: alerts.KindAppReview, Subject: ReviewSubject(r.ArtifactID), WorkspaceID: a.Workspace,
-		Title: a.Manifest.Title + ": " + ReviewText(&r), Body: strings.Join(lines, "\n")})
+		Title: a.Manifest.Title + ": " + ReviewText(&r), Body: strings.TrimSpace(body)})
 	return err
+}
+
+// raises reports whether r needs a new Inbox item. held and before say why this review and the one before keep the cloud link on an older version.
+func (s *Reviews) raises(ctx context.Context, m Manifest, r, last Review, held, before string) (bool, error) {
+	if held != "" && held != before {
+		return true, nil
+	}
+	if !r.newProblems(last) {
+		return false, nil
+	}
+	if held != "" {
+		return true, nil
+	}
+	if m.Access != AccessPrivateNetwork {
+		return false, nil
+	}
+	granted, _, err := s.watch.Granted(ctx, r.ArtifactID)
+	return granted.Network, err // with no grant nobody else can open the app: the question shows the review
+}
+
+// held gives the cloud link of the app of r, and why r keeps it on an older version, or "".
+func (s *Reviews) held(ctx context.Context, r Review) (*artifacts.Share, string, error) {
+	link, err := s.link(ctx, r.ArtifactID)
+	if err != nil || link == nil || link.HeldVersion == 0 {
+		return nil, "", err
+	}
+	return link, r.stops(), nil
+}
+
+// before gives the newest full review of the app of r that ended, without r itself. The zero Review is none.
+func (s *Reviews) before(ctx context.Context, r Review) (Review, error) {
+	rows, err := s.rows(ctx, s.st.DB(), `r.id=(SELECT id FROM app_reviews WHERE artifact_id=? AND level='full' AND state IN ('done','failed') AND id<>? ORDER BY finished_at DESC, id DESC LIMIT 1)`, r.ArtifactID, r.ID)
+	if err != nil || len(rows) == 0 {
+		return Review{}, err
+	}
+	return rows[0], nil
 }
 
 // insert adds the queued row of r with its event, and gives the row.
@@ -970,6 +1104,34 @@ func (r Review) problems() []reviewProblem {
 		}
 	}
 	return out
+}
+
+// itemBody is the text of the Inbox item: one line for each check with a problem.
+func (r Review) itemBody() string {
+	var b strings.Builder
+	for _, p := range r.problems() {
+		fmt.Fprintf(&b, "%s: %d.\n", p.label, p.count)
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// newProblems reports whether a check of r has a problem that it does not have in last.
+func (r Review) newProblems(last Review) bool {
+	old := last.problems()
+	return slices.ContainsFunc(r.problems(), func(p reviewProblem) bool {
+		return !slices.ContainsFunc(old, func(o reviewProblem) bool { return o.check == p.check })
+	})
+}
+
+// stops says why r keeps a cloud link on an older version: the state of artifacts.NotReviewedError, or "".
+func (r Review) stops() string {
+	switch {
+	case r.State == ReviewDone && !r.Passed:
+		return artifacts.ReviewBlocked
+	case r.State == ReviewFailed && r.Level == ReviewFull:
+		return artifacts.ReviewFailed
+	}
+	return ""
 }
 
 // reviewAttrs are the attributes of the event of a review. They hold no text of the AI.

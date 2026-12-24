@@ -2,6 +2,7 @@ package artifacts
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -103,6 +104,41 @@ type ShareCloud interface {
 	Entitlement() entitle.State
 }
 
+// ReviewGate says which files of an app can go to the cloud. The review service of the apps implements it.
+type ReviewGate interface {
+	// Cleared gives nil when files, the full file list of a version, can go. An artifact that is not an app always can. Else it gives *NotReviewedError.
+	Cleared(ctx context.Context, artifactID string, files []File) error
+}
+
+// The states of NotReviewedError.
+const (
+	ReviewNone    = "none"
+	ReviewQueued  = "queued"
+	ReviewRunning = "running"
+	ReviewFailed  = "failed"
+	ReviewBlocked = "blocked"
+)
+
+// NotReviewedError means that no full security review cleared the files of a version of an app. Reason says why a review failed, and High is the number of serious problems of a review that blocks.
+type NotReviewedError struct {
+	Version int
+	State   string
+	Reason  string
+	High    int
+}
+
+func (e *NotReviewedError) Error() string {
+	switch e.State {
+	case ReviewQueued, ReviewRunning:
+		return "The security review of this app is not done."
+	case ReviewFailed:
+		return "The security review of this app did not finish."
+	case ReviewBlocked:
+		return "The security review found a serious problem. Change the app before you share it."
+	}
+	return "This app needs a full security review before it gets a link."
+}
+
 // Share is the hosted share of one artifact. It never holds the password.
 // The URL is empty while the share stops. PasswordID and PasswordName name
 // the saved password of a share with access saved.
@@ -120,12 +156,14 @@ type Share struct {
 	ExpiresAt       *time.Time  `json:"expires_at,omitempty"`
 	PasswordVersion int         `json:"password_version"`
 	UploadedVersion int         `json:"uploaded_version"`
-	DataAt          *time.Time  `json:"data_at,omitempty"`
-	State           ShareState  `json:"state"`
-	Error           string      `json:"error,omitempty"`
-	Revision        int64       `json:"revision"`
-	CreatedAt       time.Time   `json:"created_at"`
-	UpdatedAt       time.Time   `json:"updated_at"`
+	// HeldVersion is the newest version when it waits for its security review. The link then shows UploadedVersion. It is not a column.
+	HeldVersion int        `json:"held_version,omitempty"`
+	DataAt      *time.Time `json:"data_at,omitempty"`
+	State       ShareState `json:"state"`
+	Error       string     `json:"error,omitempty"`
+	Revision    int64      `json:"revision"`
+	CreatedAt   time.Time  `json:"created_at"`
+	UpdatedAt   time.Time  `json:"updated_at"`
 }
 
 // ShareOpts is a new share. Access is required, so that a forgotten password
@@ -172,6 +210,7 @@ type Shares struct {
 	st    *store.Store
 	lib   *elements.Library // nil leaves the runtime builds to the cloud
 	pw    *SharePasswords   // nil turns off access saved
+	gate  ReviewGate        // nil lets each version go
 	log   *slog.Logger
 	now   func() time.Time
 	locks datasetLocks // one writer for each artifact
@@ -197,6 +236,12 @@ func (s *Shares) WithRuntime(lib *elements.Library) *Shares {
 // WithPasswords sets the saved passwords that a share with access saved uses.
 func (s *Shares) WithPasswords(p *SharePasswords) *Shares {
 	s.pw = p
+	return s
+}
+
+// WithGate sets what an app needs before it goes to the cloud.
+func (s *Shares) WithGate(g ReviewGate) *Shares {
+	s.gate = g
 	return s
 }
 
@@ -240,18 +285,20 @@ func scanShare(row scanner) (Share, error) {
 	return sh, nil
 }
 
-// Get returns the share of an artifact.
+// Get returns the share of an artifact, with the newest version when that version waits for its review.
 func (s *Shares) Get(ctx context.Context, artifactID string) (Share, error) {
-	sh, err := scanShare(s.st.DB().QueryRowContext(ctx, shareSelect+` WHERE h.artifact_id=?`, artifactID))
-	if errors.Is(err, sql.ErrNoRows) {
-		return Share{}, fmt.Errorf("%w: the artifact is not shared", ErrNotFound)
+	sh, err := s.row(ctx, artifactID)
+	if err != nil {
+		return Share{}, err
 	}
-	return sh, err
+	s.hold(ctx, &sh)
+	return sh, nil
 }
 
 // Share makes the share: it uploads the files, makes the share in the cloud,
 // and keeps the row. A failure leaves no row, because Trebi keeps no one-time
 // password to retry with. A client that drops the request does not stop the work.
+// An app whose newest version no full review cleared gives *NotReviewedError.
 func (s *Shares) Share(ctx context.Context, o ShareOpts) (Share, error) {
 	a, err := s.svc.Get(ctx, o.ArtifactID)
 	if err != nil {
@@ -263,7 +310,7 @@ func (s *Shares) Share(ctx context.Context, o ShareOpts) (Share, error) {
 	defer s.locks.lock(a.ID)()
 	ctx, cancel := s.Detach(ctx)
 	defer cancel()
-	if _, err := s.Get(ctx, a.ID); err == nil {
+	if _, err := s.row(ctx, a.ID); err == nil {
 		return Share{}, ErrShareExists
 	} else if !errors.Is(err, ErrNotFound) {
 		return Share{}, err
@@ -296,7 +343,7 @@ func (s *Shares) Share(ctx context.Context, o ShareOpts) (Share, error) {
 
 // Update changes the settings of a share and sends them to the cloud. A new
 // password or a new access ends the open viewer sessions. ifRevision 0 skips
-// the revision check.
+// the revision check. A version that no full review cleared gives *NotReviewedError.
 func (s *Shares) Update(ctx context.Context, artifactID string, p SharePatch, ifRevision int64) (Share, error) {
 	a, err := s.svc.Get(ctx, artifactID)
 	if err != nil {
@@ -305,7 +352,7 @@ func (s *Shares) Update(ctx context.Context, artifactID string, p SharePatch, if
 	defer s.locks.lock(a.ID)()
 	ctx, cancel := s.Detach(ctx)
 	defer cancel()
-	sh, err := s.Get(ctx, a.ID)
+	sh, err := s.row(ctx, a.ID)
 	if err != nil {
 		return Share{}, err
 	}
@@ -332,18 +379,23 @@ func (s *Shares) Update(ctx context.Context, artifactID string, p SharePatch, if
 	}
 	sh.PasswordVersion, sh.State, sh.Error = rec.PasswordVersion, ShareActive, ""
 	sh.Revision++
-	return sh, s.write(ctx, a, sh, false)
+	if err := s.write(ctx, a, sh, false); err != nil {
+		return Share{}, err
+	}
+	s.hold(ctx, &sh)
+	return sh, nil
 }
 
 // Sync sends the newest files and data of the shared version to the cloud.
 // A failure keeps the share and sets the state failed. The worker tries again.
+// A version that waits for its review is no failure: the cloud keeps its copy.
 func (s *Shares) Sync(ctx context.Context, artifactID string) error {
 	a, err := s.svc.Get(ctx, artifactID)
 	if err != nil {
 		return err
 	}
 	defer s.locks.lock(a.ID)()
-	sh, err := s.Get(ctx, a.ID)
+	sh, err := s.row(ctx, a.ID)
 	if err != nil {
 		return err
 	}
@@ -360,10 +412,11 @@ func (s *Shares) Sync(ctx context.Context, artifactID string) error {
 		}
 	}
 	n, err := s.target(ctx, a, &sh)
-	if err != nil {
-		return s.fail(ctx, a, sh, err)
+	if err == nil {
+		_, err = s.push(ctx, a, &sh, n, "")
 	}
-	if _, err := s.push(ctx, a, &sh, n, ""); err != nil {
+	var held *NotReviewedError
+	if err != nil && !errors.As(err, &held) {
 		return s.fail(ctx, a, sh, err)
 	}
 	sh.State, sh.Error = ShareActive, ""
@@ -379,7 +432,7 @@ func (s *Shares) Stop(ctx context.Context, artifactID string) error {
 		return err
 	}
 	defer s.locks.lock(a.ID)()
-	sh, err := s.Get(ctx, a.ID)
+	sh, err := s.row(ctx, a.ID)
 	if err != nil {
 		return err
 	}
@@ -471,7 +524,7 @@ func (s *Shares) Retry(ctx context.Context) {
 // OnVersion syncs a share that follows the newest version after a save of
 // version n. A save that is not newer than the cloud copy does nothing.
 func (s *Shares) OnVersion(ctx context.Context, artifactID string, n int) error {
-	sh, err := s.Get(ctx, artifactID)
+	sh, err := s.row(ctx, artifactID)
 	if err != nil {
 		return nil //nolint:nilerr // an artifact with no share needs no sync
 	}
@@ -483,7 +536,7 @@ func (s *Shares) OnVersion(ctx context.Context, artifactID string, n int) error 
 
 // OnData syncs a share after a data change of its artifact.
 func (s *Shares) OnData(ctx context.Context, artifactID string) error {
-	sh, err := s.Get(ctx, artifactID)
+	sh, err := s.row(ctx, artifactID)
 	if err != nil || sh.State == ShareStopping {
 		return nil //nolint:nilerr // an artifact with no share needs no sync
 	}
@@ -493,7 +546,7 @@ func (s *Shares) OnData(ctx context.Context, artifactID string) error {
 // Authorize checks a live call of a viewer. It returns the share when the
 // call names the share, the artifact, and the version that the cloud holds.
 func (s *Shares) Authorize(ctx context.Context, shareID, artifactID string, version int) (Share, error) {
-	sh, err := s.Get(ctx, artifactID)
+	sh, err := s.row(ctx, artifactID)
 	switch {
 	case errors.Is(err, ErrNotFound):
 		return Share{}, &ShareRefusedError{Code: "gone", Message: "This share does not exist on this machine."}
@@ -507,6 +560,50 @@ func (s *Shares) Authorize(ctx context.Context, shareID, artifactID string, vers
 		return Share{}, &ShareRefusedError{Code: "stale_version", Message: "This share shows another version now. Load the page again."}
 	}
 	return sh, nil
+}
+
+// row reads the row of a share, with no question to the gate.
+func (s *Shares) row(ctx context.Context, artifactID string) (Share, error) {
+	sh, err := scanShare(s.st.DB().QueryRowContext(ctx, shareSelect+` WHERE h.artifact_id=?`, artifactID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Share{}, fmt.Errorf("%w: the artifact is not shared", ErrNotFound)
+	}
+	return sh, err
+}
+
+// hold sets HeldVersion of a share that follows the newest version. A gate that does not answer only makes a log line, because the share is good.
+func (s *Shares) hold(ctx context.Context, sh *Share) {
+	if s.gate == nil || sh.Follow != FollowNewest || sh.State == ShareStopping {
+		return
+	}
+	a, err := s.svc.Get(ctx, sh.ArtifactID)
+	var list []File
+	if err == nil {
+		list, err = s.svc.Files(ctx, a.ID, a.LatestVersion)
+	}
+	if err == nil {
+		err = s.cleared(ctx, a.ID, a.LatestVersion, list)
+	}
+	var held *NotReviewedError
+	switch {
+	case errors.As(err, &held):
+		sh.HeldVersion = held.Version
+	case err != nil:
+		s.log.WarnContext(ctx, "share review state", "artifact_id", sh.ArtifactID, "err", err)
+	}
+}
+
+// cleared asks the gate about list, the full file list of version n. Errors: *NotReviewedError, errors of the gate.
+func (s *Shares) cleared(ctx context.Context, id string, n int, list []File) error {
+	if s.gate == nil {
+		return nil
+	}
+	err := s.gate.Cleared(ctx, id, list)
+	var held *NotReviewedError
+	if errors.As(err, &held) {
+		held.Version = n
+	}
+	return err
 }
 
 // grant checks the link and the grant that sharing needs.
@@ -621,7 +718,9 @@ func (s *Shares) resolveSaved(ctx context.Context, sh *Share, prev ShareAccess, 
 	return nil
 }
 
-// target finds the version that sh shows and checks the settings of sh.
+// target finds the version that sh shows and checks the settings of sh. A
+// share that follows the newest version shows the newest one that the gate
+// clears, and never one that is older than the cloud copy.
 func (s *Shares) target(ctx context.Context, a Artifact, sh *Share) (int, error) {
 	switch sh.Follow {
 	case FollowNewest, FollowVersion:
@@ -637,22 +736,48 @@ func (s *Shares) target(ctx context.Context, a Artifact, sh *Share) (int, error)
 		return 0, invalid("expires_at", "must be in the future")
 	}
 	n := a.LatestVersion
+	oldest := n
 	if sh.Follow == FollowVersion {
 		if sh.Version == 0 {
 			sh.Version = a.LatestVersion
 		}
-		n = sh.Version
+		n, oldest = sh.Version, sh.Version
 	} else {
 		sh.Version = 0
+		if sh.UploadedVersion > 0 {
+			oldest = sh.UploadedVersion
+		}
 	}
-	v, err := s.svc.Version(ctx, a.ID, n)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, invalid("version", "%d does not exist", n)
+	var held error
+	for at := n; at >= oldest; at-- {
+		v, err := s.shareable(ctx, a.ID, at)
+		var wait *NotReviewedError
+		switch {
+		case err == nil:
+			return at, s.checkActions(ctx, a.ID, v, sh.Actions)
+		case at < n && errors.Is(err, ErrNotFound), errors.As(err, &wait):
+			held = cmp.Or(held, err)
+		default:
+			return 0, err
+		}
 	}
+	return 0, held
+}
+
+// shareable gives version n when it can go to the cloud. Errors: ErrNotFound, *InvalidError for an app with no page, *NotReviewedError.
+func (s *Shares) shareable(ctx context.Context, id string, n int) (Version, error) {
+	v, err := s.svc.Version(ctx, id, n)
 	if err != nil {
-		return 0, err
+		return Version{}, err
 	}
-	return n, s.checkActions(ctx, a.ID, v, sh.Actions)
+	if v.Entry == "" {
+		return Version{}, invalid("version", "this app has no page of its own, so it cannot be shared")
+	}
+	list, err := s.svc.Files(ctx, id, n)
+	if err != nil {
+		return Version{}, err
+	}
+	return v, s.cleared(ctx, id, n, list)
 }
 
 // checkActions checks that each picked action names a write that the page
@@ -884,14 +1009,35 @@ func (s *Shares) publishRuntime(ctx context.Context, b runtimeBuild) error {
 	return nil
 }
 
-// payload collects the files, the datasets, and the runtime builds of version n.
+// payload collects what a share sends of version n. A run can save into its version again while Trebi reads it, and the build of a page would then hold files that the gate did not see. So a version that changed is read one more time. Errors: *NotReviewedError, ErrConflict.
 func (s *Shares) payload(ctx context.Context, a Artifact, sh Share, n int) (sharePayload, error) {
-	v, err := s.svc.Version(ctx, a.ID, n)
+	for range 2 {
+		v, err := s.svc.Version(ctx, a.ID, n)
+		if err != nil {
+			return sharePayload{}, err
+		}
+		pl, err := s.collect(ctx, a, sh, v)
+		if err != nil {
+			return sharePayload{}, err
+		}
+		now, err := s.svc.Version(ctx, a.ID, n)
+		if err != nil {
+			return sharePayload{}, err
+		}
+		if now.Rev == v.Rev {
+			return pl, nil
+		}
+	}
+	return sharePayload{}, fmt.Errorf("%w: version %d changes while Trebi reads it", ErrConflict, n)
+}
+
+// collect collects the files, the datasets, and the runtime builds of v, after the gate clears its files.
+func (s *Shares) collect(ctx context.Context, a Artifact, sh Share, v Version) (sharePayload, error) {
+	list, err := s.svc.Files(ctx, a.ID, v.N)
 	if err != nil {
 		return sharePayload{}, err
 	}
-	list, err := s.svc.Files(ctx, a.ID, n)
-	if err != nil {
+	if err := s.cleared(ctx, a.ID, v.N, list); err != nil {
 		return sharePayload{}, err
 	}
 	files, page, err := s.versionFiles(ctx, v, list)
@@ -905,7 +1051,7 @@ func (s *Shares) payload(ctx context.Context, a Artifact, sh Share, n int) (shar
 	files = append(files, data...)
 	pl := sharePayload{files: files}
 	pl.req = cloudlink.ShareRequest{
-		ArtifactID: a.ID, Title: a.Title, Type: shareType(a.Kind), Follow: string(sh.Follow), Version: n, Data: string(sh.Data),
+		ArtifactID: a.ID, Title: a.Title, Type: shareType(a.Kind), Follow: string(sh.Follow), Version: v.N, Data: string(sh.Data),
 		Actions: sh.Actions, Auth: sh.cloudAuth(), Datasets: datasets,
 		Files: make([]cloudlink.ShareFile, len(files)),
 	}
@@ -931,9 +1077,6 @@ func (s *Shares) versionFiles(ctx context.Context, v Version, list []File) (file
 	hv, err := hostStore{s.svc}.Version(ctx, v.ArtifactID, v.N)
 	if err != nil {
 		return nil, false, err
-	}
-	if v.Entry == "" {
-		return nil, false, invalid("version", "this app has no page of its own, so it cannot be shared")
 	}
 	kind := hv.Kind
 	react = kind == KindApp && core.IsJSXEntry(v.Entry)
