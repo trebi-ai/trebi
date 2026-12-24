@@ -35,6 +35,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/chart"
 	"github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/home"
+	"github.com/trebi-ai/trebi/internal/signin"
 	"github.com/trebi-ai/trebi/internal/tools"
 )
 
@@ -87,8 +88,10 @@ type ListenerOptions struct {
 	Files *Files
 	// Snapshots serves the fast copies under _trebi/snapshots. Nil answers 404 there.
 	Snapshots *Snapshots
-	// Viewers says who makes each request. Nil knows no person: each network login is a guest.
+	// Viewers says who makes each request. Nil knows no person.
 	Viewers *Viewers
+	// SignIn keeps the signed-in browsers. With nil, a browser of the private network has no session.
+	SignIn *signin.Service
 	// StartWait is the limit of one request that waits for a service that
 	// starts. The default is 30 s.
 	StartWait time.Duration
@@ -106,13 +109,13 @@ type Listener struct {
 	csp   string
 	log   *slog.Logger
 
-	mu     sync.Mutex // guards back, bridge, chat, chats, endChats, and bindErr
+	mu     sync.Mutex // guards back, bridge, chat, views, closeViews, and bindErr
 	back   backends
 	bridge appBridge
 	chat   chatStreamer
-	// chats ends when the open chat streams must end. endStreams calls endChats and makes a new one.
-	chats    context.Context
-	endChats context.CancelFunc
+	// views ends when the open chat streams and the requests of remote viewers must end. endStreams calls closeViews and makes a new one.
+	views      context.Context
+	closeViews context.CancelFunc
 
 	srv  *http.Server
 	addr string
@@ -150,13 +153,13 @@ const (
 	// host of the module names it in the shell page.
 	buildPrefix = "__build/"
 
-	// identityHeaders name the person that the private network sends. A
-	// request from this machine never carries them to a service.
+	// identityHeaders name the person of the private network. No service gets them.
 	identityHeaders = loginHeader + "," + nameHeader + ",Tailscale-User-Profile-Pic"
-	// loginHeader and nameHeader name the viewer of a request from the
-	// private network.
+	// loginHeader names the client of the private network for the limit of the sign-in tries.
 	loginHeader = "Tailscale-User-Login"
 	nameHeader  = "Tailscale-User-Name"
+
+	signedOutMessage = "You are signed out. Load the page again to sign in."
 
 	// bridgePath is the route of the page bridge of an app, under the path
 	// that is for Trebi.
@@ -226,11 +229,11 @@ func NewListener(apps *Service, pages pages, opts ListenerOptions) *Listener {
 		opts.Tailnet = NewTailnet("")
 	}
 	if opts.Viewers == nil {
-		opts.Viewers = NewViewers(nil, nil)
+		opts.Viewers = NewViewers(nil)
 	}
 	l := &Listener{apps: apps, pages: pages, opts: opts, csp: pageCSP(opts.UIOrigins),
 		log: slog.Default().With("source", "apps")}
-	l.chats, l.endChats = context.WithCancel(context.Background())
+	l.views, l.closeViews = context.WithCancel(context.Background())
 	return l
 }
 
@@ -297,10 +300,14 @@ func (l *Listener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		l.writeError(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
+	// The context comes before the check of the viewer: a change of access between the two ends this request too.
+	end := l.viewsContext()
 	v, ok := l.viewer(w, r, a, fromNetwork)
 	if !ok {
 		return
 	}
+	r, cancel := v.bound(end, r)
+	defer cancel()
 	l.serveApp(w, r, a, rest, slash, v)
 }
 
@@ -319,6 +326,7 @@ func (l *Listener) ServeRelay(w http.ResponseWriter, r *http.Request, actor tool
 	for _, h := range strings.Split(identityHeaders+","+personHeader+","+roleHeader+","+viewerHeader+","+viaHeader+","+shellHeader, ",") {
 		r.Header.Del(h)
 	}
+	end := l.viewsContext()
 	a, err := l.apps.ByName(r.Context(), name)
 	var v Viewer
 	if err == nil {
@@ -328,6 +336,8 @@ func (l *Listener) ServeRelay(w http.ResponseWriter, r *http.Request, actor tool
 		l.writeHidden(w, err)
 		return
 	}
+	r, cancel := v.bound(end, r)
+	defer cancel()
 	l.serveApp(w, r, a, rest, slash, v)
 }
 
@@ -420,8 +430,7 @@ func (l *Listener) ApplyNetwork(ctx context.Context, mode string) error {
 	case config.AppsNetworkTailnet:
 		err = l.opts.Tailnet.Serve(ctx, l.addr)
 	case config.AppsNetworkOff:
-		l.closeSockets(core.ClosePolicy)
-		l.endStreams()
+		l.EndViews()
 		err = l.opts.Tailnet.Off(ctx, l.addr)
 	default:
 		err = fmt.Errorf("apps.network %q is not a mode", mode)
@@ -529,12 +538,24 @@ func UIOrigins(scheme, addr string) []string {
 	return append(out, ShellOrigin)
 }
 
-// endStreams ends the open chat streams. A page opens its stream again.
+// EndViews closes the live sockets, the chat streams, and the sockets of the services of remote viewers, after a change of access. A page with a good session connects again.
+func (l *Listener) EndViews() {
+	l.closeSockets(core.ClosePolicy)
+	l.endStreams()
+}
+
+// endStreams ends the open chat streams and the requests of remote viewers. A page opens its stream again.
 func (l *Listener) endStreams() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.endChats()
-	l.chats, l.endChats = context.WithCancel(context.Background())
+	l.closeViews()
+	l.views, l.closeViews = context.WithCancel(context.Background())
+}
+
+func (l *Listener) viewsContext() context.Context {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.views
 }
 
 // phoneViewer is the viewer of a phone. The person comes first: another person
@@ -593,6 +614,18 @@ func (l *Listener) serveApp(w http.ResponseWriter, r *http.Request, a App, rest 
 		l.notFound(w)
 		return
 	}
+	// A phone and this machine have no sign-in: the two routes are 404 there, as each unknown file of _trebi/.
+	switch {
+	case v.Via == ViaNetwork && l.opts.SignIn != nil && rest == signInRoute:
+		l.serveSignIn(w, r, a, v)
+		return
+	case v.Via == ViaNetwork && l.opts.SignIn != nil && rest == signOutRoute:
+		l.serveSignOut(w, r, a, v)
+		return
+	case v.Kind == ViewerNone:
+		l.serveSignedOut(w, r, a, rest)
+		return
+	}
 	if strings.HasPrefix(rest, trebiFolder) {
 		switch {
 		case rest == core.ChatStreamPath:
@@ -612,9 +645,7 @@ func (l *Listener) serveApp(w http.ResponseWriter, r *http.Request, a App, rest 
 		}
 		return
 	}
-	if svc := a.Manifest.Service; svc != nil && slices.ContainsFunc(svc.Routes, func(route string) bool {
-		return strings.HasPrefix("/"+rest, route)
-	}) {
+	if a.serviceRoute(rest) {
 		l.proxy(w, r, a, v)
 		return
 	}
@@ -630,6 +661,24 @@ func (l *Listener) serveApp(w http.ResponseWriter, r *http.Request, a App, rest 
 		}
 	}
 	l.servePage(w, r, a, rest, v)
+}
+
+// serveSignedOut answers a browser of the private network with no session: the files of the look, the sign-in page for a page, and 401 for each other request.
+func (l *Listener) serveSignedOut(w http.ResponseWriter, r *http.Request, a App, rest string) {
+	if file, ok := strings.CutPrefix(rest, trebiFolder); ok && lookType(file) != "" {
+		l.serveDesign(w, r, a, file)
+		return
+	}
+	get := (r.Method == http.MethodGet || r.Method == http.MethodHead) && r.Header.Get("Upgrade") == ""
+	// A service and a data folder can serve a page. There, only a navigation of the browser gets the sign-in.
+	navigation := r.Header.Get("Sec-Fetch-Mode") == "navigate" || strings.Contains(r.Header.Get("Accept"), "text/html")
+	api := a.serviceRoute(rest) || slices.ContainsFunc(a.Manifest.Data.Serve, func(dir string) bool { return strings.HasPrefix(rest, dir) })
+	if get && !strings.HasPrefix(rest, trebiFolder) && (!api || navigation) {
+		l.writeSignIn(w, r, a, http.StatusUnauthorized, signInPage{Next: r.URL.RequestURI()})
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	l.writeError(w, http.StatusUnauthorized, "unauthorized", signedOutMessage)
 }
 
 // serveLibrary serves /_t/<lib>@<major>/<file> from the page library.
@@ -652,20 +701,26 @@ func (l *Listener) serveLibrary(w http.ResponseWriter, r *http.Request, rest str
 	}
 }
 
+// lookType is the content type of a file of the look, or "" for each other name.
+func lookType(file string) string {
+	switch file {
+	case string(IconSVG):
+		return "image/svg+xml"
+	case string(Icon32), string(IconApple), string(Icon192), string(Icon512), string(IconMaskable):
+		return "image/png"
+	case webManifestFile:
+		return "application/manifest+json"
+	case designCSSFile:
+		return "text/css; charset=utf-8"
+	}
+	return ""
+}
+
 // serveDesign serves one file of the look of a. Each other name is 404. The
 // ETag holds the title, because the hash of the look does not.
 func (l *Listener) serveDesign(w http.ResponseWriter, r *http.Request, a App, file string) {
-	var ctype string
-	switch file {
-	case string(IconSVG):
-		ctype = "image/svg+xml"
-	case string(Icon32), string(IconApple), string(Icon192), string(Icon512), string(IconMaskable):
-		ctype = "image/png"
-	case webManifestFile:
-		ctype = "application/manifest+json"
-	case designCSSFile:
-		ctype = "text/css; charset=utf-8"
-	default:
+	ctype := lookType(file)
+	if ctype == "" {
 		l.notFound(w)
 		return
 	}
@@ -1042,9 +1097,6 @@ func (l *Listener) serveFiles(w http.ResponseWriter, r *http.Request, a App, res
 		l.refuse(w, r, refuseOrigin, originRefused)
 		return
 	}
-	if !l.named(w, v) {
-		return
-	}
 	q := r.URL.Query()
 	if !upload {
 		thumb, err := strconv.Atoi(cmp.Or(q.Get("thumb"), "0"))
@@ -1106,9 +1158,6 @@ func (l *Listener) serveBridge(w http.ResponseWriter, r *http.Request, a App, v 
 		l.writeError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "send application/json")
 		return
 	}
-	if !l.named(w, v) {
-		return
-	}
 	b := l.pageBridge()
 	if b == nil {
 		l.writeError(w, http.StatusServiceUnavailable, "unavailable", "The page bridge of the apps is not available now.")
@@ -1130,11 +1179,8 @@ func (l *Listener) serveChatStream(w http.ResponseWriter, r *http.Request, a App
 		l.refuse(w, r, refuseOrigin, originRefused)
 		return
 	}
-	if !l.named(w, v) {
-		return
-	}
 	l.mu.Lock()
-	chat, end := l.chat, l.chats
+	chat, end := l.chat, l.views
 	l.mu.Unlock()
 	if chat == nil {
 		l.writeError(w, http.StatusServiceUnavailable, "unavailable", "The chat of the apps is not available now.")
@@ -1147,8 +1193,9 @@ func (l *Listener) serveChatStream(w http.ResponseWriter, r *http.Request, a App
 }
 
 // viewer is who makes a request to a. An app that is not for the network does
-// not exist there, and one that waits for its approval says so. A request from
-// the network with no login gives a guest with no login, which named refuses.
+// not exist there, and one that waits for its approval says so. A browser of
+// the network is the viewer of its sign-in cookies. When it has only a session
+// that cannot open a, the app does not exist, but the sign-in still answers.
 func (l *Listener) viewer(w http.ResponseWriter, r *http.Request, a App, fromNetwork bool) (Viewer, bool) {
 	var v Viewer
 	var err error
@@ -1159,11 +1206,15 @@ func (l *Listener) viewer(w http.ResponseWriter, r *http.Request, a App, fromNet
 			l.writeHidden(w, err)
 			return v, false
 		}
-		login := strings.TrimSpace(r.Header.Get(loginHeader))
-		if login == "" {
-			return Viewer{Via: ViaNetwork, Kind: ViewerGuest, ReadOnly: true}, true
+		v, err = l.signedIn(r, a)
+		if errors.Is(err, ErrNotYourApp) {
+			file, ok := strings.CutPrefix(r.URL.Path, appBase(a.Name)+trebiFolder)
+			if !ok || file != signInFile && file != signOutFile && lookType(file) == "" {
+				l.notFound(w)
+				return v, false
+			}
+			err = nil // v has no session
 		}
-		v, err = l.opts.Viewers.Network(r.Context(), a, login, strings.TrimSpace(r.Header.Get(nameHeader)))
 	}
 	if err != nil {
 		l.writeError(w, http.StatusInternalServerError, "internal", err.Error())
@@ -1172,13 +1223,29 @@ func (l *Listener) viewer(w http.ResponseWriter, r *http.Request, a App, fromNet
 	return v, true
 }
 
-// named refuses a viewer of the private network with no login: the page bridge, the chat, and the records need a name.
-func (l *Listener) named(w http.ResponseWriter, v Viewer) bool {
-	if v.Via == ViaNetwork && v.Login == "" {
-		l.writeError(w, http.StatusUnauthorized, "unauthorized", "The private network did not say who opens this app.")
-		return false
+// signedIn is the viewer of the sign-in cookies of r. The session of a person comes first. The session of a guest counts when there is none, or when that person cannot open a. With no session, the viewer is ViewerNone. Errors: ErrNotYourApp when no session opens a.
+func (l *Listener) signedIn(r *http.Request, a App) (Viewer, error) {
+	none := Viewer{Via: ViaNetwork, Kind: ViewerNone, ReadOnly: true}
+	if l.opts.SignIn == nil {
+		return none, nil
 	}
-	return true
+	var denied error
+	for _, name := range []string{personCookie, guestCookie} {
+		sess, ok, err := l.session(r, name)
+		if err != nil {
+			return none, err
+		}
+		if !ok {
+			continue
+		}
+		v, err := l.opts.Viewers.Network(r.Context(), a, sess)
+		if errors.Is(err, ErrNotYourApp) {
+			denied = err
+			continue
+		}
+		return v, err
+	}
+	return none, denied
 }
 
 // serveRecords answers the records API of a to its page. All apps share one origin, so each method must come from a page of this address, and a body must be JSON.
@@ -1193,9 +1260,6 @@ func (l *Listener) serveRecords(w http.ResponseWriter, r *http.Request, a App, r
 			l.writeError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "send application/json")
 			return
 		}
-	}
-	if !l.named(w, v) {
-		return
 	}
 	pv := v.page()
 	status, out, err := l.records(w, r, a.ArtifactID, strings.TrimPrefix(rest, recordsRoute), RecordActor{Viewer: &pv})
@@ -1221,9 +1285,6 @@ func (l *Listener) serveLive(w http.ResponseWriter, r *http.Request, a App, v Vi
 	}
 	if !l.sameOrigin(r, v) {
 		l.refuse(w, r, refuseOrigin, originRefused)
-		return
-	}
-	if !l.named(w, v) {
 		return
 	}
 	q := r.URL.Query()
@@ -1283,7 +1344,8 @@ func (l *Listener) serveLive(w http.ResponseWriter, r *http.Request, a App, v Vi
 	}()
 	ping := time.NewTicker(livePing)
 	defer ping.Stop()
-	for {
+	code := 0 // the close code of an end from this side
+	for code == 0 {
 		select {
 		case <-gone:
 			return
@@ -1292,18 +1354,19 @@ func (l *Listener) serveLive(w http.ResponseWriter, r *http.Request, a App, v Vi
 		case fr := <-sub.Frames():
 			_ = conn.SetWriteDeadline(time.Now().Add(liveWriteWait)) // the write reports a dead connection
 			err = conn.WriteJSON(fr)
-		case code := <-sub.Done():
-			// A client that is gone needs no close frame.
-			_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, ""), time.Now().Add(liveWriteWait))
-			select { // the answer of the client, so that the close frame is not lost
-			case <-gone:
-			case <-time.After(time.Second):
-			}
-			return
+		case code = <-sub.Done():
+		case <-r.Context().Done(): // the session ended, or the access changed
+			code = core.ClosePolicy
 		}
 		if err != nil {
 			return
 		}
+	}
+	// A client that is gone needs no close frame.
+	_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, ""), time.Now().Add(liveWriteWait))
+	select { // the answer of the client, so that the close frame is not lost
+	case <-gone:
+	case <-time.After(time.Second):
 	}
 }
 
@@ -1374,10 +1437,11 @@ func (l *Listener) writeRecordsError(w http.ResponseWriter, err error) {
 
 // proxy passes a request under a service route of a to the service of the
 // app. The public path stays as it is. A live connection and a method that
-// changes data must come from a page of this address (sameOrigin). The
-// identity headers pass only for a request from the private network. The
-// X-Trebi- headers name the viewer v. release runs once, when the answer ends
-// or when a connection that changed protocol closes.
+// changes data must come from a page of this address (sameOrigin), and from a
+// viewer who can write. The service gets no sign-in cookie and no identity
+// header, and it cannot set a sign-in cookie. The X-Trebi- headers name the
+// viewer v. release runs once, when the answer ends or when a connection that
+// changed protocol closes.
 func (l *Listener) proxy(w http.ResponseWriter, r *http.Request, a App, v Viewer) { //nolint:gocyclo // the checks, then the rules of one request
 	// A socket can send, so it counts as a change.
 	change := r.Header.Get("Upgrade") != "" || (r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions)
@@ -1385,9 +1449,9 @@ func (l *Listener) proxy(w http.ResponseWriter, r *http.Request, a App, v Viewer
 		l.refuse(w, r, refuseOrigin, originRefused)
 		return
 	}
-	// A service cannot know the scope of a phone, so Trebi holds it here.
-	if change && v.Via == ViaPhone && v.ReadOnly {
-		l.writeError(w, http.StatusForbidden, "read_only", "This phone can only read.")
+	// A service can forget the check of a read-only viewer, so Trebi holds it here.
+	if change && v.ReadOnly {
+		l.writeError(w, http.StatusForbidden, "read_only", "You can only read the data of this app.")
 		return
 	}
 	back := l.backends()
@@ -1418,11 +1482,10 @@ func (l *Listener) proxy(w http.ResponseWriter, r *http.Request, a App, v Viewer
 				// The node of the private network ends TLS, so the person uses https.
 				pr.Out.Header.Set("X-Forwarded-Proto", "https")
 			}
-			if v.Via != ViaNetwork {
-				for _, h := range strings.Split(identityHeaders, ",") {
-					pr.Out.Header.Del(h)
-				}
+			for _, h := range strings.Split(identityHeaders, ",") {
+				pr.Out.Header.Del(h)
 			}
+			dropSignInCookies(pr.Out.Header)
 			for h := range pr.Out.Header {
 				if strings.HasPrefix(h, trebiHeaders) {
 					delete(pr.Out.Header, h)
@@ -1437,6 +1500,7 @@ func (l *Listener) proxy(w http.ResponseWriter, r *http.Request, a App, v Viewer
 			}
 		},
 		ModifyResponse: func(res *http.Response) error {
+			dropSignInSetCookies(res.Header)
 			res.Header.Set(traceHeader, trace) // the page can name the request
 			return nil
 		},

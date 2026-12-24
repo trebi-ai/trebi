@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -35,6 +36,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/request"
 	"github.com/trebi-ai/trebi/internal/secrets"
+	"github.com/trebi-ai/trebi/internal/signin"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/streamlog"
 	"github.com/trebi-ai/trebi/internal/tools"
@@ -92,7 +94,7 @@ const (
 
 // viewKeys are the keys of the view of an app on the wire.
 var viewKeys = []string{ //nolint:gochecknoglobals // static list, never mutated
-	"access", "agents", "approval", "cloud_review", "description", "design", "icon", "id", "install_error", "installed", "level", "name", "network_url", "owner_id", "owner_kind", "owner_name",
+	"access", "agents", "approval", "cloud_review", "description", "design", "guest_password", "icon", "id", "install_error", "installed", "level", "name", "network_url", "open_to", "owner_id", "owner_kind", "owner_name",
 	"reason", "review", "revision", "runtime", "service", "skill", "state", "title", "tools", "updated_at", "url", "version", "workspace",
 }
 
@@ -140,6 +142,7 @@ type appRig struct {
 	appr    *apps.Approvals
 	reviews *apps.Reviews
 	apl     *apps.Listener
+	signIn  *signin.Service
 	ctx     context.Context
 	cancel  context.CancelFunc
 }
@@ -1047,11 +1050,15 @@ func TestServeAppBridgeAskApproval(t *testing.T) {
 	}
 }
 
-// appPeople gives each workspace of the rig one person with a network login.
+// appPeople gives each workspace of the rig one person.
 type appPeople struct{}
 
 func (appPeople) People(context.Context, string) (audience.People, error) {
 	return audience.NewPeople([]audience.Person{{Name: "Emma", IDs: []string{"emma@example.com"}, Role: audience.RoleMember}}, nil), nil
+}
+
+func (appPeople) PersonKnown(_ context.Context, name string) (bool, error) {
+	return strings.EqualFold(name, "Emma"), nil
 }
 
 // TestServeAppBridgeNetworkViewer proves the page bridge for a person of the private network, and the rules of the body. The person changes nothing outside the records of the app, and a body with a cap or with no one frame is refused.
@@ -1064,7 +1071,15 @@ func TestServeAppBridgeNetworkViewer(t *testing.T) {
 	// A person saves the app, so it opens on the network and its page may ask.
 	r.save(t, "shop", appFiles(manifest, false), nil)
 	const local, marked = "/apps/shop/_trebi/bridge", "/_tailnet/apps/shop/_trebi/bridge"
-	identity := map[string]string{"Tailscale-User-Login": "emma@example.com", "Tailscale-User-Name": "Emma"}
+	password, err := r.signIn.SetPassword(t.Context(), "Emma", "", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, _, err := r.signIn.SignIn(t.Context(), signin.Try{Person: "Emma", Password: password})
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := map[string]string{"Cookie": "trebi_session=" + token}
 	hello := map[string]any{"v": "trebi-artifact/1", "type": "hello", "runtime": "trebi.js/1"}
 	call := func(capability, method string, args any) map[string]any {
 		return map[string]any{"v": "trebi-artifact/1", "type": "request", "id": "r1", "capability": capability, "method": method, "args": args}
@@ -1116,13 +1131,17 @@ func TestBridgeLogWrite(t *testing.T) {
 	r := startAppRig(t)
 	id := r.save(t, "shop", appFiles(appPageManifest, false), nil)
 	// write sends lines as the page of the owner, or of a person of the network, with the trace tr_call.
-	write := func(login string, lines ...string) (int, map[string]any) {
+	write := func(person string, lines ...string) (int, map[string]any) {
 		t.Helper()
 		body := `{"request":{"v":"trebi-artifact/1","type":"request","id":"l1","capability":"log","method":"log.write","args":{"lines":[` + strings.Join(lines, ",") + `]}}}`
 		req := httptest.NewRequest(http.MethodPost, "/apps/shop/_trebi/bridge", strings.NewReader(body))
 		w := httptest.NewRecorder()
 		ctx := apps.WithTrace(t.Context(), "tr_call")
-		r.srv.ServeAppBridge(w, req.WithContext(ctx), artifacts.AppPage{ArtifactID: id, N: 1, Viewer: artifacts.AppViewer{Login: login}})
+		var viewer artifacts.AppViewer
+		if person != "" {
+			viewer = artifacts.AppViewer{ID: "person:" + person, Person: person, Role: "member", Remote: true}
+		}
+		r.srv.ServeAppBridge(w, req.WithContext(ctx), artifacts.AppPage{ArtifactID: id, N: 1, Viewer: viewer})
 		var m map[string]any
 		if err := json.Unmarshal(w.Body.Bytes(), &m); err != nil {
 			t.Fatal(err)
@@ -1156,20 +1175,20 @@ func TestBridgeLogWrite(t *testing.T) {
 		t.Errorf("a log call wrote a line of Trebi: %v", body)
 	}
 
-	if code, m = write("ana@example.com", slices.Repeat([]string{line("page.note")}, 21)...); code != http.StatusUnprocessableEntity || errCode(m) != "invalid" {
+	if code, m = write("Ana", slices.Repeat([]string{line("page.note")}, 21)...); code != http.StatusUnprocessableEntity || errCode(m) != "invalid" {
 		t.Errorf("21 lines: %d %v", code, m)
 	}
 	for range 3 {
-		if code, m = write("ana@example.com", slices.Repeat([]string{line("page.note")}, 20)...); code != http.StatusOK {
+		if code, m = write("Ana", slices.Repeat([]string{line("page.note")}, 20)...); code != http.StatusOK {
 			t.Fatalf("60 lines: %d %v", code, m)
 		}
 	}
 	for range 2 {
-		if code, m = write("ana@example.com", line("page.note")); code != http.StatusTooManyRequests || errCode(m) != "rate_limited" {
+		if code, m = write("Ana", line("page.note")); code != http.StatusTooManyRequests || errCode(m) != "rate_limited" {
 			t.Errorf("the 61st line: %d %v", code, m)
 		}
 	}
-	if body = logged("source=page&q=log.dropped"); len(rows(t, body)) != 1 || item(t, body, 0)["viewer"] != "tailnet:ana@example.com" {
+	if body = logged("source=page&q=log.dropped"); len(rows(t, body)) != 1 || item(t, body, 0)["viewer"] != "person:Ana" {
 		t.Errorf("the dropped line: %v", body)
 	}
 
@@ -1726,7 +1745,8 @@ func startAppRig(t *testing.T) *appRig {
 	srv.BindAppFiles(apps.NewFiles(r.apps, pool))
 	t.Cleanup(pool.CloseAll)
 	r.sup.StartAll(r.ctx)
-	r.apl = apps.NewListener(r.apps, art, apps.ListenerOptions{Tailnet: apps.NewTailnet(r.bin), Approvals: r.appr, Viewers: apps.NewViewers(appPeople{}, srv.Alerts())})
+	r.signIn = signin.New(st, appPeople{}, slog.Default())
+	r.apl = apps.NewListener(r.apps, art, apps.ListenerOptions{Tailnet: apps.NewTailnet(r.bin), Approvals: r.appr, Viewers: apps.NewViewers(appPeople{}), SignIn: r.signIn})
 	if _, err := r.apl.ListenAndServe("127.0.0.1:0"); err != nil {
 		t.Fatal(err)
 	}
@@ -1981,7 +2001,7 @@ func TestAppChatsRoutes(t *testing.T) {
 	id := r.save(t, "talk", map[string]string{"index.html": "<!doctype html><title>Talk</title>",
 		"trebi.json": `{"schema":"trebi-app/1","kind":"app","title":"Talk","entry":"index.html","capabilities":{"chat":{"options":[{"harness":"claude"}]}}}`}, nil)
 	var convs []string
-	for i, viewer := range []string{"owner", "tailnet:ana@example.com"} {
+	for i, viewer := range []string{"owner", "person:Ana"} {
 		c, err := conv.Create(t.Context(), conversations.CreateOpts{Workspace: r.wsID, OriginChannel: conversations.ChannelApp,
 			Key: fmt.Sprintf("app:%s:%s:cth_%026d", id, viewer, i)})
 		if err != nil {
@@ -2003,11 +2023,11 @@ func TestAppChatsRoutes(t *testing.T) {
 		return viewers, next
 	}
 	for query, want := range map[string][]string{
-		"":                                {"tailnet:ana@example.com", "owner"},
-		"&viewer=owner":                   {"owner"},
-		"&viewer=ana@example.com":         {"tailnet:ana@example.com"},
-		"&viewer=tailnet:ana@example.com": {"tailnet:ana@example.com"},
-		"&viewer=bob":                     nil,
+		"":                   {"person:Ana", "owner"},
+		"&viewer=owner":      {"owner"},
+		"&viewer=Ana":        {"person:Ana"},
+		"&viewer=person:Ana": {"person:Ana"},
+		"&viewer=bob":        nil,
 	} {
 		if got, _ := list(query); !slices.Equal(got, want) {
 			t.Errorf("list %q: %v, want %v", query, got, want)

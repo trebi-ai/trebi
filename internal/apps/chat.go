@@ -162,7 +162,7 @@ func NewChats(st *store.Store, apps *Service, approvals *Approvals, conv chatCon
 type chatCall struct {
 	app     App
 	spec    ChatSpec
-	viewer  string // owner or tailnet:<login>
+	viewer  string // owner, person:<name>, or guest:<session id>
 	who     artifacts.AppViewer
 	network bool
 }
@@ -394,7 +394,7 @@ func (c *Chats) TurnEnded(ctx context.Context, te assistant.TurnEnd) {
 	}
 }
 
-// Threads lists the threads of an app for its owner, newest activity first. A viewer keeps only the threads of that viewer id or login. Errors: artifacts.ErrNotFound, store errors.
+// Threads lists the threads of an app for its owner, newest activity first. A viewer keeps only the threads of that viewer id or name. Errors: artifacts.ErrNotFound, store errors.
 func (c *Chats) Threads(ctx context.Context, artifactID, viewer string, o conversations.ListOpts) ([]Thread, string, error) {
 	a, err := c.apps.Get(ctx, artifactID)
 	if err != nil {
@@ -409,11 +409,11 @@ func (c *Chats) Threads(ctx context.Context, artifactID, viewer string, o conver
 		}
 		for _, conv := range list {
 			_, id, _, _ := ParseThreadKey(conv.Key)
-			login := ""
+			name := ""
 			if id != chatOwner {
-				login = strings.TrimPrefix(strings.TrimPrefix(id, core.NetworkViewer("")), "person:")
+				name = strings.TrimPrefix(usageKey(id), "person:")
 			}
-			if viewer != "" && viewer != id && viewer != login {
+			if viewer != "" && viewer != id && viewer != name {
 				continue
 			}
 			t, err := c.chatThread(ctx, conv)
@@ -421,7 +421,7 @@ func (c *Chats) Threads(ctx context.Context, artifactID, viewer string, o conver
 				return nil, "", err
 			}
 			at, _ := time.Parse(time.RFC3339, t.UpdatedAt) // chatThread formats it
-			out = append(out, Thread{ID: t.Thread, ConversationID: conv.ID, Viewer: id, ViewerName: login, Title: t.Title,
+			out = append(out, Thread{ID: t.Thread, ConversationID: conv.ID, Viewer: id, ViewerName: name, Title: t.Title,
 				Harness: t.Harness, Model: t.Model, Effort: t.Effort, Status: t.Status, UpdatedAt: at})
 			if len(out) == o.Limit {
 				return out, conv.ID, nil
@@ -555,7 +555,7 @@ func (c *Chats) callOf(ctx context.Context, p artifacts.AppPage) (chatCall, erro
 	if spec == nil {
 		return chatCall{}, &artifacts.NotDeclaredError{Capability: string(core.CapChat)}
 	}
-	call := chatCall{app: a, spec: *spec, viewer: cmp.Or(p.Viewer.ID(), chatOwner), who: p.Viewer, network: p.Viewer.Network()}
+	call := chatCall{app: a, spec: *spec, viewer: cmp.Or(p.Viewer.ID, chatOwner), who: p.Viewer, network: p.Viewer.Network()}
 	return call, c.allowed(ctx, call)
 }
 
@@ -717,7 +717,7 @@ func (c *Chats) send(ctx context.Context, call chatCall, in core.ChatSendArgs) (
 	case len(in.Data) > maxChatData:
 		return out, fmt.Errorf("%w: the data is at most 64 KiB", artifacts.ErrTooLarge)
 	}
-	if err := c.lim.Allow(call.app.ArtifactID+"|"+call.viewer, c.opts.SendsPerMinute, time.Minute); err != nil {
+	if err := c.lim.Allow(call.app.ArtifactID+"|"+usageKey(call.viewer), c.opts.SendsPerMinute, time.Minute); err != nil {
 		return out, err
 	}
 	if err := c.underCap(ctx, call); err != nil {
@@ -732,8 +732,7 @@ func (c *Chats) send(ctx context.Context, call chatCall, in core.ChatSendArgs) (
 		text += "\n\nData from the page:\n```json\n" + data.String() + "\n```"
 	}
 	if call.network {
-		login := cmp.Or(call.who.Login, "a phone")
-		text += fmt.Sprintf("\n\nFrom %s (%s) on the private network", cmp.Or(call.who.Name, call.who.Person, login), login)
+		text += fmt.Sprintf("\n\nFrom %s on the private network", cmp.Or(call.who.Person, "a guest"))
 	}
 	res, err := c.engine.Prompt(ctx, conv.ID, wire.PromptInput{Text: text, Display: in.Text, Connector: conversations.ChannelApp,
 		Room: call.app.ArtifactID, IdempotencyKey: in.IdempotencyKey, Headless: true, NoJournal: true})
@@ -753,6 +752,14 @@ func (c *Chats) send(ctx context.Context, call chatCall, in core.ChatSendArgs) (
 	return out, nil
 }
 
+// usageKey is the viewer of the limits of a chat. The guests of an app share one, so a new sign-in gives no new limit.
+func usageKey(viewer string) string {
+	if strings.HasPrefix(viewer, "guest:") {
+		return roleGuest
+	}
+	return viewer
+}
+
 // underCap refuses a send after the daily tokens of the app or of a viewer of the private network, or after the daily turns with no token count.
 func (c *Chats) underCap(ctx context.Context, call chatCall) error {
 	limit := c.dailyTokens(call.spec)
@@ -768,7 +775,7 @@ func (c *Chats) underCap(ctx context.Context, call chatCall) error {
 	if !call.network {
 		return nil
 	}
-	tokens, _, err = c.usage(ctx, call.app.ArtifactID, call.viewer, now)
+	tokens, _, err = c.usage(ctx, call.app.ArtifactID, usageKey(call.viewer), now)
 	if err == nil && tokens >= max(limit/4, 1) {
 		return full
 	}
@@ -1059,7 +1066,7 @@ func (c *Chats) addUsage(ctx context.Context, te assistant.TurnEnd) error {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM app_chat_usage WHERE day<?`, now.AddDate(0, 0, -7).Format(chatDay)); err != nil {
 			return err
 		}
-		for _, v := range []string{chatAllViewers, viewer} {
+		for _, v := range []string{chatAllViewers, usageKey(viewer)} {
 			if _, err := tx.ExecContext(ctx, `INSERT INTO app_chat_usage (artifact_id, viewer, day, tokens, turns) VALUES (?,?,?,?,?)
 ON CONFLICT (artifact_id, viewer, day) DO UPDATE SET tokens=tokens+excluded.tokens, turns=turns+excluded.turns`,
 				id, v, now.Format(chatDay), tokens, turns); err != nil {

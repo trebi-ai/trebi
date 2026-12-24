@@ -338,7 +338,7 @@ type Caller struct {
 	// Chat is the AI of the chat of the app. Thread is its thread.
 	Chat   bool
 	Thread string
-	// Viewer is who chats. Empty or owner is this machine. Each other value (tailnet:<login>, person:<name>, guest:<login>) can only read.
+	// Viewer is who chats. Empty or owner is this machine. Each other value (person:<name>, guest:<session id>) can only read.
 	Viewer string
 	// Trace joins the log lines of a call. Empty makes one.
 	Trace string

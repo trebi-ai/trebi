@@ -72,6 +72,12 @@ func (a App) OpensFor(p audience.Person) bool {
 	return p.Admin() || a.OpenTo.Everyone || slices.ContainsFunc(a.OpenTo.People, func(name string) bool { return strings.EqualFold(name, p.Name) })
 }
 
+// serviceRoute reports whether the service of a answers the path rest under the app.
+func (a App) serviceRoute(rest string) bool {
+	svc := a.Manifest.Service
+	return svc != nil && slices.ContainsFunc(svc.Routes, func(route string) bool { return strings.HasPrefix("/"+rest, route) })
+}
+
 // Options holds the limits of the service. The zero value gives the defaults.
 type Options struct {
 	SyncTimeout time.Duration // the limit of one install; the default is 10 minutes
@@ -163,7 +169,7 @@ func New(st *store.Store, bun *Bun, files VersionFiles, opts Options) *Service {
 		opts.SyncTimeout = defaultSyncTimeout
 	}
 	s := &Service{st: st, bun: bun, files: files, opts: opts, launches: launchBook{byID: map[string]launchRec{}},
-		log: slog.Default().With("source", "apps"), viewers: NewViewers(nil, nil)}
+		log: slog.Default().With("source", "apps"), viewers: NewViewers(nil)}
 	s.applog = NewAppLog(s, s)
 	return s
 }
@@ -194,7 +200,7 @@ func (s *Service) WithReviews(r *Reviews) *Service {
 
 // WithPeople wires the people of the workspaces. A call of a chat then names its viewer as a person.
 func (s *Service) WithPeople(p peopleReader) *Service {
-	s.viewers = NewViewers(p, nil)
+	s.viewers = NewViewers(p)
 	return s
 }
 

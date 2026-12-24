@@ -186,7 +186,7 @@ Remove each look field that a person or an agent set. The app then shows its own
 List the chat threads of an app, newest activity first. The reply is `{"items": [...], "next_cursor"}`. Each thread has `id`, `conversation_id`, `viewer`, `viewer_name`, `title`, `harness`, `model`, `effort`, `status`, and `updated_at`. To read a thread, use the action `events` of the tool `conversation` with its `conversation_id`. A run cannot do this: the reply is `forbidden`. A thread can be of a person of the private network. Read it only when the user asks.
 - `app` (string, required): id or name of the app.
 - `workspace` (string, optional): workspace id. It finds an app by its name.
-- `viewer` (string, optional): `owner`, or the login of one person.
+- `viewer` (string, optional): `owner`, `guest`, or the name of one person.
 - `limit` (number, optional): page size. The default is 50, the most is 200.
 - `cursor` (string, optional): the `next_cursor` of the page before.
 

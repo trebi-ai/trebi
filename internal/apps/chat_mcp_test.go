@@ -81,17 +81,20 @@ func TestAppChatMCPTools(t *testing.T) {
 		}
 	}
 
-	network := r.connect(t, "tailnet:ana@home")
-	if got := serverTools(t, network); !slices.Equal(got, []string{"call", "describe", "operations"}) {
-		t.Fatal(got)
+	// A person on the private network and a guest only read.
+	for _, viewer := range []string{"person:ana", "guest:s1"} {
+		network := r.connect(t, viewer)
+		if got := serverTools(t, network); !slices.Equal(got, []string{"call", "describe", "operations"}) {
+			t.Fatal(got)
+		}
+		if got, _ := useTool(t, network, "operations", nil); strings.Contains(got, "record.car.add") || !strings.Contains(got, "record.car.list") {
+			t.Fatal(got)
+		}
+		if got, fail := useTool(t, network, "call", add); !fail || !strings.Contains(got, "only read") {
+			t.Fatal(got)
+		}
 	}
-	if got, _ := useTool(t, network, "operations", nil); strings.Contains(got, "record.car.add") || !strings.Contains(got, "record.car.list") {
-		t.Fatal(got)
-	}
-	if got, fail := useTool(t, network, "call", add); !fail || !strings.Contains(got, "only read") {
-		t.Fatal(got)
-	}
-	for _, viewer := range []string{"tailnet:ana@home", "person:ana", "guest:ana"} {
+	for _, viewer := range []string{core.NetworkViewer("person:ana"), "person:ana", "guest:ana"} {
 		_, err := r.apps.Operations().Call(context.Background(), r.app, "record.car.add", json.RawMessage(`{"fields":{}}`), Caller{Chat: true, Viewer: viewer})
 		if !errors.Is(err, ErrNotAllowed) {
 			t.Errorf("%s: %v", viewer, err)

@@ -345,8 +345,6 @@ func CheckSlug(slug string) error {
 		return fmt.Errorf("%q is reserved", slug)
 	case slug == NativeApp:
 		return fmt.Errorf("%q is reserved for the app channel", slug)
-	case slug == "tailscale":
-		return fmt.Errorf("%q is reserved for network logins", slug)
 	}
 	return nil
 }

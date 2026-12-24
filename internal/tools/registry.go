@@ -296,7 +296,7 @@ type Actor struct {
 	// ClientID is the id of the phone or machine client, else empty.
 	ClientID string
 	// App is the artifact id of an app chat actor. Viewer is who chats: owner,
-	// tailnet:<login>, or person:<name>.
+	// person:<name>, or guest:<session id>.
 	App, Viewer string
 }
 

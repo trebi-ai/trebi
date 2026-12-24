@@ -9,6 +9,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/alerts"
 	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/mobile"
+	"github.com/trebi-ai/trebi/internal/signin"
 	"github.com/trebi-ai/trebi/internal/tools"
 )
 
@@ -20,6 +21,11 @@ func (f fakePeople) People(_ context.Context, ws string) (audience.People, error
 		f = nil
 	}
 	return audience.NewPeople(f, nil), nil
+}
+
+func (f fakePeople) PersonKnown(_ context.Context, name string) (bool, error) {
+	_, ok := audience.NewPeople(f, nil).Lookup(name)
+	return ok, nil
 }
 
 type fakeRaiser struct{ raised []alerts.RaiseOpts }
@@ -34,58 +40,46 @@ var viewerPeople = fakePeople{
 	{Name: "Ana", IDs: []string{"tailscale:ana@example.com"}, Role: audience.RoleAdmin},
 }
 
-var viewerApp = App{ArtifactID: "art_1", Name: "notes", Workspace: "ws1"}
+var viewerApp = App{ArtifactID: "art_1", Name: "notes", Workspace: "ws1", OpenTo: OpenTo{Everyone: true}}
 
 func TestLocalViewerIsMainAdmin(t *testing.T) {
 	t.Parallel()
-	got, err := NewViewers(viewerPeople, nil).Local(context.Background(), viewerApp)
+	got, err := NewViewers(viewerPeople).Local(context.Background(), viewerApp)
 	wantViewer(t, got, err, Viewer{Via: ViaLocal, Kind: ViewerPerson, Person: "Ana", Role: audience.RoleAdmin})
 }
 
 func TestLocalViewerNoAdmin(t *testing.T) {
 	t.Parallel()
-	got, err := NewViewers(viewerPeople, nil).Local(context.Background(), App{Workspace: "ws2"})
+	got, err := NewViewers(viewerPeople).Local(context.Background(), App{Workspace: "ws2"})
 	wantViewer(t, got, err, Viewer{Via: ViaLocal, Kind: ViewerPerson, Role: audience.RoleAdmin})
 	if !got.Admin() || got.Actor() != ownerActor {
 		t.Fatalf("the machine: %+v", got)
 	}
 }
 
-func TestNetworkViewerKnown(t *testing.T) {
+// A session of a person gives the person with the live role. A session of a guest opens its own app, and only reads.
+func TestNetworkViewerSessions(t *testing.T) {
 	t.Parallel()
-	raiser := &fakeRaiser{}
-	got, err := NewViewers(viewerPeople, raiser).Network(context.Background(), viewerApp, "Emma@Example.com", "Em")
-	wantViewer(t, got, err, Viewer{Via: ViaNetwork, Kind: ViewerPerson, Person: "Emma", Role: audience.RoleMember, Login: "Emma@Example.com", Name: "Em"})
-	if got.ID() != "person:Emma" || len(raiser.raised) != 0 {
-		t.Fatalf("id %q, %d items", got.ID(), len(raiser.raised))
+	v := NewViewers(viewerPeople)
+	end := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	got, err := v.Network(context.Background(), viewerApp, signin.Session{ID: "ses_1", Person: "emma", ExpiresAt: end})
+	wantViewer(t, got, err, Viewer{Via: ViaNetwork, Kind: ViewerPerson, Person: "Emma", Role: audience.RoleMember, until: end})
+	guest := signin.Session{ID: "ses_2", ArtifactID: viewerApp.ArtifactID, ExpiresAt: end}
+	got, err = v.Network(context.Background(), viewerApp, guest)
+	wantViewer(t, got, err, Viewer{Via: ViaNetwork, Kind: ViewerGuest, GuestID: "ses_2", ReadOnly: true, until: end})
+	if got.ID() != "guest:ses_2" || got.Actor() != roleGuest || got.Admin() {
+		t.Fatalf("the guest: %+v", got)
 	}
-}
-
-func TestNetworkViewerGuestRaisesOnce(t *testing.T) {
-	t.Parallel()
-	raiser := &fakeRaiser{}
-	v := NewViewers(viewerPeople, raiser)
-	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	v.now = func() time.Time { return now }
-	for i, step := range []struct {
-		wait  time.Duration
-		items int
-	}{{0, 1}, {time.Hour, 1}, {25 * time.Hour, 2}} {
-		now = now.Add(step.wait)
-		got, err := v.Network(context.Background(), viewerApp, "sam@example.com", "")
-		wantViewer(t, got, err, Viewer{Via: ViaNetwork, Kind: ViewerGuest, Login: "sam@example.com", ReadOnly: true})
-		if len(raiser.raised) != step.items || got.ID() != "guest:sam@example.com" {
-			t.Fatalf("open %d: %d items, id %q", i, len(raiser.raised), got.ID())
+	for name, sess := range map[string]signin.Session{"a guest of another app": {ID: "ses_3", ArtifactID: "art_2"}, "no person of the workspace": {Person: "sam"}} {
+		if _, err := v.Network(context.Background(), viewerApp, sess); !errors.Is(err, ErrNotYourApp) {
+			t.Errorf("%s: %v", name, err)
 		}
-	}
-	if o := raiser.raised[0]; o.Kind != alerts.KindAppGuest || o.Subject != "app/art_1/guest/sam@example.com" || o.Title != "sam@example.com opened notes" {
-		t.Fatalf("the item: %+v", o)
 	}
 }
 
 func TestPhoneViewerOtherWorkspace(t *testing.T) {
 	t.Parallel()
-	v := NewViewers(viewerPeople, nil)
+	v := NewViewers(viewerPeople)
 	for _, c := range []struct {
 		app    App
 		person string
@@ -98,11 +92,11 @@ func TestPhoneViewerOtherWorkspace(t *testing.T) {
 
 func TestPhoneViewerReadScope(t *testing.T) {
 	t.Parallel()
-	v := NewViewers(viewerPeople, nil)
+	v := NewViewers(viewerPeople)
 	for _, scope := range []string{mobile.ScopeRead, mobile.ScopeFull} {
 		got, err := v.Phone(context.Background(), viewerApp, tools.Actor{Person: "emma", Scopes: []string{scope}})
 		wantViewer(t, got, err, Viewer{Via: ViaPhone, Kind: ViewerPerson, Person: "Emma", Role: audience.RoleMember, ReadOnly: scope == mobile.ScopeRead})
-		if av := got.page(); !av.Network() || av.ID() != "person:Emma" {
+		if av := got.page(); !av.Network() || av.ID != "person:Emma" {
 			t.Fatalf("a phone on the page bridge is not the owner: %+v", av)
 		}
 	}
@@ -114,7 +108,7 @@ func (waitingApprovals) Check(context.Context, string, Needs) error { return Err
 
 func TestPhoneListsWaitingApp(t *testing.T) {
 	t.Parallel()
-	l := NewListener(nil, nil, ListenerOptions{Viewers: NewViewers(viewerPeople, nil), Approvals: waitingApprovals{}})
+	l := NewListener(nil, nil, ListenerOptions{Viewers: NewViewers(viewerPeople), Approvals: waitingApprovals{}})
 	app := viewerApp
 	app.Manifest.Access = AccessPrivateNetwork
 	emma := tools.Actor{Person: "Emma"}

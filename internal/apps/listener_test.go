@@ -603,17 +603,19 @@ func TestListenerNetworkMark(t *testing.T) {
 	saveNetworkApp(t, s)
 	backend := newFakeBackend(t, http.StatusTeapot)
 	l.SetBackends(&fakeBackends{addr: backend.Listener.Addr().String()})
-	identity := http.Header{"Tailscale-User-Login": {"alice@example.com"}, "Tailscale-User-Name": {"Alice"}}
+	identity := withSignIn(t, l, viewerPeople).person("Emma")
+	identity.Set("Tailscale-User-Login", "alice@example.com")
+	identity.Set("Tailscale-User-Name", "Alice")
 
 	// The marked path serves the app that opens on the network.
-	if w := serve(l, http.MethodGet, "/_tailnet/apps/gallery/", nil); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "<h1>") {
+	if w := serve(l, http.MethodGet, "/_tailnet/apps/gallery/", identity); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "<h1>") {
 		t.Errorf("the page from the network: %d %q", w.Code, w.Body.String())
 	}
 	if w := serve(l, http.MethodGet, "/_tailnet/apps/gallery", nil); w.Code != http.StatusPermanentRedirect || w.Header().Get("Location") != "/apps/gallery/" {
 		t.Errorf("the path with no slash from the network: %d %q", w.Code, w.Header().Get("Location"))
 	}
 
-	// The service gets the identity of the person for a marked request only.
+	// No service gets the login of the private network.
 	if w := serve(l, http.MethodGet, "/_tailnet/apps/gallery/api/who", identity); w.Code != http.StatusTeapot {
 		t.Fatalf("the service route from the network: %d %q", w.Code, w.Body.String())
 	}
@@ -624,11 +626,10 @@ func TestListenerNetworkMark(t *testing.T) {
 	if len(seen) != 2 || seen[0].Path != "/apps/gallery/api/who" || seen[1].Path != "/apps/gallery/api/who" {
 		t.Fatalf("the requests that the service got: %+v", seen)
 	}
-	if seen[0].Header.Get("Tailscale-User-Login") != "alice@example.com" || seen[0].Header.Get("Tailscale-User-Name") != "Alice" {
-		t.Errorf("a marked request: the service got %v", seen[0].Header)
-	}
-	if seen[1].Header.Get("Tailscale-User-Login") != "" || seen[1].Header.Get("Tailscale-User-Name") != "" {
-		t.Errorf("a request from this machine: the service got %v", seen[1].Header)
+	for _, got := range seen {
+		if got.Header.Get("Tailscale-User-Login") != "" || got.Header.Get("Tailscale-User-Name") != "" || got.Header.Get("Cookie") != "" {
+			t.Errorf("the service got %v", got.Header)
+		}
 	}
 
 	// An app for this machine only does not exist on the network.
@@ -649,37 +650,33 @@ func TestListenerNetworkMark(t *testing.T) {
 }
 
 func TestProxySetsPersonHeaders(t *testing.T) {
-	l, s, _ := newListener(t, ListenerOptions{Viewers: NewViewers(viewerPeople, nil)})
-	saveNetworkApp(t, s)
+	l, _, gallery, in := signInRig(t)
 	backend := newFakeBackend(t, http.StatusTeapot)
 	l.SetBackends(&fakeBackends{addr: backend.Listener.Addr().String()})
-	forged := func(login string) http.Header {
-		h := http.Header{}
+	guest, guestID := in.guest(gallery.ArtifactID, in.appPassword(gallery.ArtifactID))
+	emma := in.person("Emma")
+	for _, c := range []struct {
+		target                    string
+		browser                   http.Header
+		person, role, viewer, via string
+	}{
+		{"/_tailnet/apps/gallery/api/who", emma, "Emma", "member", "person:Emma", "network"},
+		{"/_tailnet/apps/gallery/api/who", guest, "", "guest", guestID, "network"},
+		{"/apps/gallery/api/who", emma, "Ana", "admin", "person:Ana", "local"},
+	} {
+		h := c.browser.Clone()
 		h.Set("X-Trebi-Person", "Ana")
 		h.Set("X-Trebi-Role", "admin")
 		h.Set("X-Trebi-Via", "local")
-		if login != "" {
-			h.Set("Tailscale-User-Login", login)
-		}
-		return h
-	}
-	for _, c := range []struct {
-		target, login             string
-		person, role, viewer, via string
-	}{
-		{"/_tailnet/apps/gallery/api/who", "emma@example.com", "Emma", "member", "person:Emma", "network"},
-		{"/_tailnet/apps/gallery/api/who", "sam@example.com", "", "guest", "guest:sam@example.com", "network"},
-		{"/_tailnet/apps/gallery/api/who", "", "", "guest", "guest", "network"},
-		{"/apps/gallery/api/who", "emma@example.com", "Ana", "admin", "person:Ana", "local"},
-	} {
-		if w := serve(l, http.MethodGet, c.target, forged(c.login)); w.Code != http.StatusTeapot {
+		h.Set("Tailscale-User-Login", "ana@example.com")
+		if w := serve(l, http.MethodGet, c.target, h); w.Code != http.StatusTeapot {
 			t.Fatalf("%s: %d %q", c.target, w.Code, w.Body.String())
 		}
 		seen := backend.requests()
-		h := seen[len(seen)-1].Header
-		got := []string{h.Get("X-Trebi-Person"), h.Get("X-Trebi-Role"), h.Get("X-Trebi-Viewer"), h.Get("X-Trebi-Via")}
+		out := seen[len(seen)-1].Header
+		got := []string{out.Get("X-Trebi-Person"), out.Get("X-Trebi-Role"), out.Get("X-Trebi-Viewer"), out.Get("X-Trebi-Via")}
 		if want := []string{c.person, c.role, c.viewer, c.via}; !slices.Equal(got, want) {
-			t.Errorf("%s as %q: %q, want %q", c.target, c.login, got, want)
+			t.Errorf("%s as %q: %q, want %q", c.target, c.viewer, got, want)
 		}
 	}
 }
@@ -721,9 +718,11 @@ func TestListenerHostCheck(t *testing.T) {
 		{"bridge", "network", http.MethodPost, "/_tailnet/apps/gallery/" + bridgePath, http.StatusTeapot},
 		{"library", "both", http.MethodGet, "/_t/react@1/boot.js", http.StatusOK},
 	}
-	// call sends one request with the host host. A call of the bridge names a person, so that it reaches the bridge from the network too.
+	// call sends one request with the host host. The browser is signed in, so that a request from the network reaches its target too.
+	in := withSignIn(t, l, viewerPeople)
 	call := func(method, target, host string) *httptest.ResponseRecorder {
-		header := http.Header{loginHeader: {"emma@example.com"}, "Host": {host}}
+		header := in.person("Emma")
+		header["Host"] = []string{host}
 		if strings.HasSuffix(target, bridgePath) {
 			return bridgeCall(l, method, target, "application/json", header)
 		}
@@ -805,6 +804,7 @@ func TestListenerServiceOrigin(t *testing.T) {
 		local  = "/apps/designs/api/items"
 		marked = "/_tailnet/apps/gallery/api/items"
 	)
+	in := withSignIn(t, l, viewerPeople)
 	for _, c := range []struct {
 		name, method, target string
 		header               http.Header
@@ -825,7 +825,9 @@ func TestListenerServiceOrigin(t *testing.T) {
 		{"the origin of this machine, from the network", http.MethodPost, marked, http.Header{"Origin": {"http://" + config.DefaultAppsListen}}, true},
 	} {
 		before, _ := f.counts()
-		w := serve(l, c.method, c.target, c.header)
+		header := in.person("Emma")
+		maps.Copy(header, c.header)
+		w := serve(l, c.method, c.target, header)
 		want, wantCalls := http.StatusCreated, 1
 		if c.refused {
 			want, wantCalls = http.StatusForbidden, 0 // a refused request wakes no service
@@ -846,7 +848,10 @@ func TestListenerBridgeRoute(t *testing.T) {
 		marked = "/_tailnet/apps/gallery/_trebi/bridge"
 		json   = "application/json"
 	)
-	identity := http.Header{"Tailscale-User-Login": {"emma@example.com"}, "Tailscale-User-Name": {"Emma"}}
+	in := withSignIn(t, l, viewerPeople)
+	guest, guestID := in.guest(gallery.ArtifactID, in.appPassword(gallery.ArtifactID))
+	identity := in.person("Emma")
+	identity.Set("Tailscale-User-Login", "sam@example.com")
 
 	// With no bridge, the route answers 503.
 	if w := bridgeCall(l, http.MethodPost, local, json, nil); w.Code != http.StatusServiceUnavailable || errorCode(w) != "unavailable" {
@@ -873,7 +878,7 @@ func TestListenerBridgeRoute(t *testing.T) {
 		{"the same site, another origin", http.MethodPost, local, json, http.Header{"Sec-Fetch-Site": {"same-site"}}, http.StatusForbidden, "forbidden"},
 		{"another origin, no site", http.MethodPost, local, json, http.Header{"Origin": {"http://evil.example"}}, http.StatusForbidden, "forbidden"},
 		{"another host name", http.MethodPost, local, json, http.Header{"Host": {"attacker.example:7435"}}, http.StatusForbidden, "forbidden"},
-		{"no login from the network", http.MethodPost, marked, json, nil, http.StatusUnauthorized, "unauthorized"},
+		{"no session from the network", http.MethodPost, marked, json, http.Header{"Tailscale-User-Login": {"emma@example.com"}}, http.StatusUnauthorized, "unauthorized"},
 	} {
 		if w := bridgeCall(l, c.method, c.target, c.contentType, c.header); w.Code != c.status || errorCode(w) != c.code {
 			t.Errorf("%s: %d %q, want %d %s", c.name, w.Code, w.Body.String(), c.status, c.code)
@@ -883,45 +888,36 @@ func TestListenerBridgeRoute(t *testing.T) {
 		t.Fatalf("a refused request reached the bridge: %+v", pages)
 	}
 
-	// A request from this machine is the owner, also when it carries the header of a login.
+	// A request from this machine is the owner, also when it carries the cookie of a person.
 	for _, c := range []struct {
 		name, contentType string
 		header            http.Header
 	}{
 		{"from this machine", json, nil},
-		{"with the header of a login", json, identity},
+		{"with the cookie of a person", json, identity},
 		{"with a charset", json + "; charset=utf-8", nil},
 	} {
 		if w := bridgeCall(l, http.MethodPost, local, c.contentType, c.header); w.Code != http.StatusTeapot || w.Body.String() != "from the bridge" {
 			t.Errorf("%s: %d %q", c.name, w.Code, w.Body.String())
 		}
 	}
-	// A marked request gives the bridge the person of the network: the login, and the name or none.
-	for _, c := range []struct {
-		name   string
-		header http.Header
-	}{
-		{"a login and a name", identity},
-		{"a login only", http.Header{"Tailscale-User-Login": {"sam@example.com"}}},
-		{"a name of spaces", http.Header{"Tailscale-User-Login": {"sam@example.com"}, "Tailscale-User-Name": {"  "}}},
-		{"the same origin", http.Header{"Tailscale-User-Login": {"emma@example.com"}, "Sec-Fetch-Site": {"same-origin"}}},
-	} {
-		if w := bridgeCall(l, http.MethodPost, marked, json, c.header); w.Code != http.StatusTeapot {
-			t.Errorf("%s: %d %q", c.name, w.Code, w.Body.String())
+	// A marked request gives the bridge the viewer of the sign-in.
+	sameOrigin := identity.Clone()
+	sameOrigin.Set("Sec-Fetch-Site", "same-origin")
+	for _, header := range []http.Header{identity, sameOrigin, guest} {
+		if w := bridgeCall(l, http.MethodPost, marked, json, header); w.Code != http.StatusTeapot {
+			t.Errorf("%v: %d %q", header, w.Code, w.Body.String())
 		}
 	}
-	owner := artifacts.AppViewer{Role: "admin"}
-	guest := func(login, name string) artifacts.AppViewer {
-		return artifacts.AppViewer{Login: login, Name: name, Role: "guest", Guest: true, ReadOnly: true}
-	}
+	owner := artifacts.AppViewer{Person: "Ana", Role: "admin"} // the admin of the workspace
+	emma := artifacts.AppViewer{ID: "person:Emma", Person: "Emma", Role: "member", Remote: true}
 	want := []artifacts.AppPage{
 		{ArtifactID: designs.ArtifactID, N: designs.Version, Viewer: owner},
 		{ArtifactID: designs.ArtifactID, N: designs.Version, Viewer: owner},
 		{ArtifactID: designs.ArtifactID, N: designs.Version, Viewer: owner},
-		{ArtifactID: gallery.ArtifactID, N: gallery.Version, Viewer: guest("emma@example.com", "Emma")},
-		{ArtifactID: gallery.ArtifactID, N: gallery.Version, Viewer: guest("sam@example.com", "")},
-		{ArtifactID: gallery.ArtifactID, N: gallery.Version, Viewer: guest("sam@example.com", "")},
-		{ArtifactID: gallery.ArtifactID, N: gallery.Version, Viewer: guest("emma@example.com", "")},
+		{ArtifactID: gallery.ArtifactID, N: gallery.Version, Viewer: emma},
+		{ArtifactID: gallery.ArtifactID, N: gallery.Version, Viewer: emma},
+		{ArtifactID: gallery.ArtifactID, N: gallery.Version, Viewer: artifacts.AppViewer{ID: guestID, Role: "guest", Guest: true, ReadOnly: true, Remote: true}},
 	}
 	if pages := bridge.pages(); !slices.Equal(pages, want) {
 		t.Fatalf("the pages that the bridge got: %+v, want %+v", pages, want)
@@ -1225,11 +1221,11 @@ func TestRecordsRouteOwner(t *testing.T) {
 
 func TestRecordsRouteNetworkViewer(t *testing.T) {
 	const marked = "/_tailnet/apps/notes/_trebi/records/note"
-	l, _, _ := newRecordsListener(t, AccessPrivateNetwork)
-	l.opts.Viewers = NewViewers(viewerPeople, nil)
-	identity := http.Header{"Tailscale-User-Login": {"emma@example.com"}}
+	l, _, id := newRecordsListener(t, AccessPrivateNetwork)
+	in := withSignIn(t, l, viewerPeople)
+	identity := in.person("Emma")
 	// A guest reads, and writes nothing.
-	guest := http.Header{"Tailscale-User-Login": {"sam@example.com"}}
+	guest, _ := in.guest(id, in.appPassword(id))
 	if w := recordsCall(l, http.MethodPost, marked, `{"fields":{"text":"b"}}`, guest); w.Code != http.StatusForbidden || errorCode(w) != "not_allowed" {
 		t.Fatalf("a guest write: %d %s", w.Code, w.Body.String())
 	}
@@ -1243,7 +1239,7 @@ func TestRecordsRouteNetworkViewer(t *testing.T) {
 		t.Fatalf("read: %d %s", w.Code, w.Body.String())
 	}
 	if w := recordsCall(l, http.MethodGet, marked, "", nil); w.Code != http.StatusUnauthorized || errorCode(w) != "unauthorized" {
-		t.Fatalf("no login: %d %s", w.Code, w.Body.String())
+		t.Fatalf("no session: %d %s", w.Code, w.Body.String())
 	}
 	local, _, _ := newRecordsListener(t, AccessLocal)
 	if w := recordsCall(local, http.MethodGet, marked, "", identity); w.Code != http.StatusNotFound {
@@ -1376,13 +1372,14 @@ func TestLiveSocketBadOrigin(t *testing.T) {
 }
 
 func TestLiveSocketNetworkViewer(t *testing.T) {
-	r := newLiveRig(t, AccessPrivateNetwork, nil)
+	var in *signIns
+	r := newLiveRig(t, AccessPrivateNetwork, func(l *Listener) { in = withSignIn(t, l, viewerPeople) })
 	path := tailnetMark + "notes/_trebi/live"
 	h := http.Header{"Host": {nodeName}, "Origin": {"https://" + nodeName}}
 	if c, status := r.dial(path, h.Clone()); c != nil || status != http.StatusUnauthorized {
-		t.Fatalf("no login: %d", status)
+		t.Fatalf("no session: %d", status)
 	}
-	h.Set(loginHeader, "ana@example.com")
+	maps.Copy(h, in.person("Ana"))
 	viewer, status := r.dial(path, h)
 	if viewer == nil {
 		t.Fatal(status)
@@ -1397,7 +1394,7 @@ func TestLiveSocketNetworkViewer(t *testing.T) {
 
 func TestListenerChatStream(t *testing.T) {
 	r, l, url := chatListener(t)
-	thread, theirs := r.open(t, ""), r.open(t, "ana@home")
+	thread, theirs := r.open(t, ""), r.open(t, "person:Ana")
 	id := r.conversationOf(t, chatOwner, thread).ID
 	r.store(t, id, "one")
 	r.store(t, id, "two")
@@ -1511,7 +1508,7 @@ func TestServeFiles(t *testing.T) {
 }
 
 func TestServeRelay(t *testing.T) {
-	l, s, _ := newListener(t, ListenerOptions{Viewers: NewViewers(viewerPeople, nil)})
+	l, s, _ := newListener(t, ListenerOptions{Viewers: NewViewers(viewerPeople)})
 	saveNetworkApp(t, s)
 	got := make(chan http.Header, 1)
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1578,7 +1575,7 @@ func TestServeRelay(t *testing.T) {
 }
 
 func TestServeRelayWebSocket(t *testing.T) {
-	l, s, _ := newListener(t, ListenerOptions{Viewers: NewViewers(viewerPeople, nil)})
+	l, s, _ := newListener(t, ListenerOptions{Viewers: NewViewers(viewerPeople)})
 	saveNetworkApp(t, s)
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1614,11 +1611,15 @@ func TestServeRelayWebSocket(t *testing.T) {
 }
 
 func TestLiveUpdateFiltered(t *testing.T) {
-	r := newLiveRig(t, AccessPrivateNetwork, func(l *Listener) { l.opts.Viewers = NewViewers(scopePeople, nil) })
+	var in *signIns
+	r := newLiveRig(t, AccessPrivateNetwork, func(l *Listener) { in = withSignIn(t, l, scopePeople) })
 	files := noteFiles(t, false)
 	files["trebi.json"] = strings.NewReplacer(`"records":`, `"access":"private_network","records":`, `"note":{`, `"note":{"scope":"each_person",`).Replace(files["trebi.json"])
 	nextVersion(t, r.r.appServices, r.id, files, userOrigin)
-	ben, status := r.dial(tailnetMark+"notes/_trebi/live", http.Header{"Host": {nodeName}, "Origin": {"https://" + nodeName}, loginHeader: {"ben@example.com"}})
+	h := in.person("Ben")
+	h.Set("Host", nodeName)
+	h.Set("Origin", "https://"+nodeName)
+	ben, status := r.dial(tailnetMark+"notes/_trebi/live", h)
 	if ben == nil {
 		t.Fatal(status)
 	}

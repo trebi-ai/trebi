@@ -70,6 +70,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/schedule"
 	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/secretsvc"
+	"github.com/trebi-ai/trebi/internal/signin"
 	"github.com/trebi-ai/trebi/internal/skills"
 	"github.com/trebi-ai/trebi/internal/speech"
 	"github.com/trebi-ai/trebi/internal/state"
@@ -170,6 +171,8 @@ type ControlPlane struct {
 	Conversations *conversations.Service
 	// Audience stamps the people of each room and holds the room shares.
 	Audience *audience.Service
+	// SignIn keeps the passwords of the people and the signed-in browsers of the apps.
+	SignIn *signin.Service
 	// Journal records what happened for each agent family.
 	Journal *journal.Service
 	// Questions holds the open questions to people.
@@ -559,6 +562,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 		appFeedKick:    make(chan struct{}, 1),
 		events:         appEvents{backend: appSup},
 		AppTokens:      appTokens,
+		SignIn:         signin.New(st, ws, slog.Default()),
 		Shares:         shares,
 		SharePasswords: sharePws,
 		Parker:         parker,

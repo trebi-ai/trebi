@@ -358,7 +358,7 @@ func appCommand(run toolRunner, tools exactTools, browser func() (apps.Inspector
 				Name:      "chats",
 				ArgsUsage: "<app>",
 				Usage:     "list the chat threads of an app, newest first; a run cannot",
-				Flags: []cli.Flag{ws(), &cli.StringFlag{Name: "viewer", Usage: "only the threads of this login, or of owner"},
+				Flags: []cli.Flag{ws(), &cli.StringFlag{Name: "viewer", Usage: "only the threads of this person, of guest, or of owner"},
 					limitFlag(), &cli.StringFlag{Name: "cursor", Usage: "the cursor of the next page"}, jsonFlag()},
 				Action: runAppChats,
 				Commands: []*cli.Command{{

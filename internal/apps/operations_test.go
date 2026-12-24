@@ -153,7 +153,7 @@ func TestOperationsCallAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	back := &fakeBackends{addr: strings.TrimPrefix(srv.URL, "http://")}
-	app := App{ArtifactID: "art_api", Name: "shop", Workspace: "ws1", InstalledVersion: 1}
+	app := App{ArtifactID: "art_api", Name: "shop", Workspace: "ws1", InstalledVersion: 1, OpenTo: OpenTo{Everyone: true}}
 	app.Manifest.Capabilities.Chat = &ChatSpec{Tools: ChatToolsRead}
 	r.apps.WithPeople(viewerPeople)
 	ops := &Operations{apps: oneApp{app}, svc: r.apps, back: back}
@@ -170,10 +170,10 @@ func TestOperationsCallAPI(t *testing.T) {
 		// A chat names its viewer as the page proxy does.
 		{"api.read", `{"id":"1"}`, Caller{Chat: true, Viewer: "owner", Trace: "tr_3"},
 			[]string{"GET /apps/shop/items/1", "", "/apps/shop", "tr_3", "chat", "person:Ana", "admin", "Ana", "local"}},
-		{"api.read", `{"id":"1"}`, Caller{Chat: true, Viewer: "tailnet:emma@example.com", Trace: "tr_4"},
-			[]string{"GET /apps/shop/items/1", "", "/apps/shop", "tr_4", "chat", "person:Emma", "member", "Emma", "network"}},
-		{"api.read", `{"id":"1"}`, Caller{Chat: true, Viewer: "tailnet:sam@example.com", Trace: "tr_5"},
-			[]string{"GET /apps/shop/items/1", "", "/apps/shop", "tr_5", "chat", "guest:sam@example.com", "guest", "", "network"}},
+		{"api.read", `{"id":"1"}`, Caller{Chat: true, Viewer: core.NetworkViewer("person:Emma"), Trace: "tr_4"},
+			[]string{"GET /apps/shop/items/1", "", "/apps/shop", "tr_4", "chat", "person:Emma", "member", "Emma", "phone"}},
+		{"api.read", `{"id":"1"}`, Caller{Chat: true, Viewer: "guest:brs_5", Trace: "tr_5"},
+			[]string{"GET /apps/shop/items/1", "", "/apps/shop", "tr_5", "chat", "guest:brs_5", "guest", "", "network"}},
 		{"api.read", `{"id":"1"}`, Caller{Chat: true, Viewer: "person:Emma", Trace: "tr_6"},
 			[]string{"GET /apps/shop/items/1", "", "/apps/shop", "tr_6", "chat", "person:Emma", "member", "Emma", "phone"}},
 		// A phone names its person.
@@ -206,7 +206,7 @@ func TestOperationsCallAPI(t *testing.T) {
 func TestOperationsCallTool(t *testing.T) {
 	r, id := newRunsRig(t)
 	ctx := context.Background()
-	viewer := Caller{Person: true, Viewer: "tailnet:bob"}
+	viewer := Caller{Person: true, Viewer: "guest:bob"}
 	r.bun.write("echo", "")
 	withEffect := func(effect string) map[string]string {
 		return withFile(designsFiles(), "trebi.json", withManifest(t, designsManifest, func(m map[string]any) {

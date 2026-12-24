@@ -461,7 +461,7 @@ func (r *Records) wrote(ctx context.Context, t records.Target, typ, op, id, titl
 	x := LogLine{Level: LogInfo, Event: "record.write", Msg: op + " " + typ + " " + id, Trace: TraceFrom(ctx), Op: op, Caller: actor,
 		Fields: map[string]any{"type": typ, "id": id}}
 	if who.Viewer != nil {
-		x.Viewer = who.Viewer.ID()
+		x.Viewer = who.Viewer.ID
 	}
 	r.apps.writeTrebi(ctx, t.ArtifactID, x)
 	if who.Viewer != nil || who.Caller.Person {
@@ -490,7 +490,7 @@ func (r *Records) open(ctx context.Context, artifactID, typ string, who RecordAc
 		if write && who.Viewer.ReadOnly {
 			return t, "", fmt.Errorf("%w: you can only read the data of this app", artifacts.ErrNotAllowed)
 		}
-		if err := r.limits.allow(artifactID, who.Viewer.ID(), write); err != nil {
+		if err := r.limits.allow(artifactID, who.Viewer.ID, write); err != nil {
 			return t, "", err
 		}
 	}
@@ -543,9 +543,7 @@ func (r *Records) reader(ctx context.Context, a App, who RecordActor) (records.R
 	case c.Chat: // the chat reads what its viewer reads, and takes no As
 		var p audience.Person
 		var ok bool
-		if login, network := strings.CutPrefix(c.Viewer, core.NetworkViewer("")); network {
-			p, ok = people.ByLogin(login)
-		} else if name, person := strings.CutPrefix(c.Viewer, "person:"); person {
+		if name, person := strings.CutPrefix(c.Viewer, "person:"); person {
 			p, ok = people.Lookup(name)
 		} else if c.Viewer == "" || c.Viewer == ownerViewer {
 			out.Person, out.Admin = out.Main, true

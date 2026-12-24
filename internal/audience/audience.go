@@ -241,31 +241,6 @@ func (p People) Lookup(name string) (Person, bool) {
 	return Person{}, false
 }
 
-// ByLogin finds the first person with the network login: an id
-// tailscale:<login>, or an email address equal to it. Case does not matter.
-func (p People) ByLogin(login string) (Person, bool) {
-	if login == "" {
-		return Person{}, false
-	}
-	for _, person := range p.persons {
-		for _, id := range person.IDs {
-			id = strings.TrimSpace(id)
-			if kind, rest, ok := strings.Cut(id, ":"); ok {
-				if !strings.EqualFold(kind, "tailscale") {
-					continue
-				}
-				id = rest
-			} else if !strings.Contains(id, "@") {
-				continue
-			}
-			if strings.EqualFold(id, login) {
-				return person, true
-			}
-		}
-	}
-	return Person{}, false
-}
-
 // AdminNames lists the names of the admin persons, in the order of the
 // workspace.
 func (p People) AdminNames() []string {
