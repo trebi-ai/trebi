@@ -1193,13 +1193,15 @@ var appToolSecretManifest = strings.Replace(appToolManifest, `"skill":"skill/"`,
 // TestAppToolLaunchRoute proves the launch of a tool. Only a caller on this machine gets the env. A run of the owner agent gets it, and the values of the secrets join the redactor of the run. Another run cannot start the tool.
 func TestAppToolLaunchRoute(t *testing.T) {
 	r := startAppRig(t)
-	designs := r.save(t, "designs", appWithFile(appToolFiles(), "trebi.json", appToolSecretManifest), map[string]any{"owner": "agent:ops"})
+	// A phone reaches only an app that opens on the private network.
+	manifest := strings.Replace(appToolSecretManifest, `"entry"`, `"access":"private_network","entry"`, 1)
+	designs := r.save(t, "designs", appWithFile(appToolFiles(), "trebi.json", manifest), map[string]any{"owner": "agent:ops"})
 	owner := r.run(t, "ops", "agent", "owner-agent")
 	launchPath := "/v1/apps/" + designs + "/tools/designs/launch"
 	// The remote gate lets a remote caller with the full scope write: the handler then refuses the launch itself.
 	scopes := []string{"mcp:read", "mcp:write"}
 	remote := &tools.Actor{Kind: tools.ActorRemote, Name: "remote:claude.ai", Scopes: scopes}
-	phone := &tools.Actor{Kind: tools.ActorMobile, Name: "mobile:Fritz's iPad", Scopes: []string{"full"}}
+	phone := r.adminPhone(t)
 	for _, c := range []struct {
 		name      string
 		actor     *tools.Actor
@@ -1753,6 +1755,16 @@ func startAppRig(t *testing.T) *appRig {
 	return r
 }
 
+// adminPhone makes Emma, the person that the app listener of the rig knows, the admin of the workspace of the rig, and gives the phone of Emma.
+func (r *appRig) adminPhone(t *testing.T) *tools.Actor {
+	t.Helper()
+	people := []audience.Person{{Name: "Emma", IDs: []string{"emma@example.com"}, Role: audience.RoleAdmin}}
+	if _, err := r.srv.Workspaces().Patch(t.Context(), r.wsID, workspaces.Patch{People: &people}); err != nil {
+		t.Fatal(err)
+	}
+	return phoneOf("Emma")
+}
+
 // savedMode reports whether apps.network is mode in the config.
 func savedMode(mode string) bool {
 	cfg, err := config.Load()
@@ -1933,7 +1945,7 @@ func TestAppNotifyRoute(t *testing.T) {
 	r := startAppRig(t)
 	tokens := apps.NewTokens()
 	r.srv.BindAppNotices(apps.NewNotifier(r.apps, appPeople{}, r.srv.Alerts(), r.appr), tokens)
-	manifest := strings.Replace(appToolManifest, `"skill":"skill/"}`, `"skill":"skill/","capabilities":{"notify":{"to":["owner"]}}}`, 1)
+	manifest := strings.Replace(appToolManifest, `"skill":"skill/"}`, `"skill":"skill/","access":"private_network","capabilities":{"notify":{"to":["owner"]}}}`, 1)
 	id := r.save(t, "designs", appWithFile(appToolFiles(), "trebi.json", manifest), nil)
 	send := func(token string, to string) (int, map[string]any) {
 		t.Helper()
@@ -1953,7 +1965,7 @@ func TestAppNotifyRoute(t *testing.T) {
 	if code, body := send(tokens.Mint(apps.App{ArtifactID: "art_other"}, 1), "owner"); code != http.StatusForbidden || errCode(body) != "not_allowed" {
 		t.Fatalf("the token of another app: %d %v", code, body)
 	}
-	if rec := remoteToolCall(t, r.srv, "/v1/apps/"+id+"/notify", &tools.Actor{Kind: tools.ActorMobile}, false); rec.Code != http.StatusForbidden {
+	if rec := remoteToolCall(t, r.srv, "/v1/apps/"+id+"/notify", r.adminPhone(t), false); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "not_allowed") {
 		t.Fatalf("a phone: %d %s", rec.Code, rec.Body)
 	}
 	if code, body := send(own, "members"); code != http.StatusForbidden || errCode(body) != "needs_approval" {
@@ -2191,7 +2203,7 @@ func TestAppReviewSwitch(t *testing.T) {
 			t.Errorf("a run: %d %v", code, body)
 		}
 	}
-	for name, actor := range map[string]*tools.Actor{"remote": {Kind: tools.ActorRemote, Scopes: []string{"mcp:read", "mcp:write"}}, "phone": {Kind: tools.ActorMobile, Scopes: []string{"full"}}} {
+	for name, actor := range map[string]*tools.Actor{"remote": {Kind: tools.ActorRemote, Scopes: []string{"mcp:read", "mcp:write"}}, "phone": r.adminPhone(t)} {
 		for _, patch := range []map[string]any{{"set": map[string]any{"apps.security_review": "false"}}, {"unset": []string{"apps.security_review"}}} {
 			if code, body := sendActor(r.srv, actor, http.MethodPatch, "/v1/config", patch); code != http.StatusForbidden || errCode(body) != "remote_denied" {
 				t.Errorf("%s: %d %v", name, code, body)
@@ -2285,6 +2297,10 @@ func TestRelayApps(t *testing.T) {
 		if code, _ := asActor(r.srv, c.actor, http.MethodGet, "/_relay/apps/shop/"); code != c.status {
 			t.Errorf("%s: %d, want %d", name, code, c.status)
 		}
+	}
+	nobody := &tools.Actor{Kind: tools.ActorMobile, Name: "mobile:old phone", Scopes: []string{"full"}}
+	if code, body := asActor(r.srv, nobody, http.MethodGet, "/_relay/apps/shop/"); code != http.StatusForbidden || errCode(body) != "person_required" {
+		t.Errorf("a phone with no person: %d %v", code, body)
 	}
 	srv, _, _ := startAPI(t)
 	if code, body := asActor(srv, phoneOf("Emma"), http.MethodGet, "/_relay/apps/shop/"); code != http.StatusServiceUnavailable || errCode(body) != "unavailable" {

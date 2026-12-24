@@ -69,7 +69,7 @@ func (s *Server) bindMachines() {
 // person on this machine through the doctor and the CLI.
 func (s *Server) handleMachineCheck(w http.ResponseWriter, r *http.Request) {
 	if a, ok := tools.ActorFrom(r.Context()); ok {
-		if a.Kind != tools.ActorMobile || !strings.HasPrefix(a.Name, "machine:") {
+		if !a.IsMachine() {
 			writeForbidden(w, "Only another machine of the account can ask this machine.")
 			return
 		}

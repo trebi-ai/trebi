@@ -8,9 +8,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/storetest"
 	"github.com/trebi-ai/trebi/internal/tools"
+	"github.com/trebi-ai/trebi/internal/workspaces"
 )
 
 // TestConnectorKeyLoginActor proves that the assistant never gets the
@@ -26,9 +28,14 @@ func TestConnectorKeyLoginActor(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
+	if _, err := workspaces.New(st).AddWith(t.Context(), workspaces.AddOpts{Path: t.TempDir(), Name: "people-ws", People: []audience.Person{
+		{Name: "Fritz", IDs: []string{"fritz@example.com"}, Role: audience.RoleAdmin},
+	}}); err != nil {
+		t.Fatal(err)
+	}
 	h := New(st, Options{}).Handler()
 	assistant := &tools.Actor{Kind: "assistant", Name: "assistant"}
-	phone := &tools.Actor{Kind: tools.ActorMobile, Name: "phone", Scopes: []string{"full"}}
+	phone := &tools.Actor{Kind: tools.ActorMobile, Name: "mobile:phone", Scopes: []string{"full"}, Person: "Fritz"}
 	do := func(actor *tools.Actor, method, path, body string) (int, map[string]any) {
 		t.Helper()
 		req := httptest.NewRequest(method, path, strings.NewReader(body))

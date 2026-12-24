@@ -116,7 +116,6 @@ func TestQuestionAnswerByMobilePerson(t *testing.T) {
 		want  string
 	}{
 		{"the phone of Fritz answers as Fritz", phoneOf("Fritz"), "Fritz"},
-		{"a phone with no person answers as the admins", &tools.Actor{Kind: tools.ActorMobile, Name: "mobile:old phone", Scopes: []string{"full"}}, "admins"},
 		{"a linked machine answers as the admins", linkedMachine(), "admins"},
 		{"a person at the UI answers as the admins", nil, "admins"},
 	} {

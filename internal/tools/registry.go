@@ -308,6 +308,17 @@ const ActorAppChat = "app_chat"
 // account, on the relay.
 const ActorMobile = "mobile"
 
+// IsMachine reports whether the actor is another machine of the account. The
+// name of a phone starts with "mobile:", so a phone cannot imitate one.
+func (a Actor) IsMachine() bool {
+	return a.Kind == ActorMobile && strings.HasPrefix(a.Name, "machine:")
+}
+
+// NeedsPerson reports whether the actor is a phone that is linked to no person.
+func (a Actor) NeedsPerson() bool {
+	return a.Kind == ActorMobile && a.Person == "" && !a.IsMachine()
+}
+
 // ActorShare is the Kind of the viewers of a hosted share. A call of a viewer
 // reaches the artifact bridge only; it has no /v1 token.
 const ActorShare = "share"

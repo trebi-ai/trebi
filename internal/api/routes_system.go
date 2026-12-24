@@ -158,7 +158,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		body["features"] = slices.DeleteFunc(body["features"].([]string), func(f string) bool { return f == "drafts" })
 	}
 	// The paired app of an admin links to the admin UI.
-	if a, ok := tools.ActorFrom(r.Context()); ok && a.Kind == tools.ActorMobile && !s.memberIn(r, "") {
+	if a, ok := tools.ActorFrom(r.Context()); ok && a.Kind == tools.ActorMobile && !a.NeedsPerson() && !s.memberIn(r, "") {
 		if u := s.adminURL(r.Context()); u != "" {
 			body["admin_url"] = u
 		}
