@@ -22,6 +22,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/audience"
 	config "github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/conversations"
+	"github.com/trebi-ai/trebi/internal/request"
 	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/tools"
@@ -75,6 +76,9 @@ func (s *Server) routeApps(mux *http.ServeMux) { //nolint:dupl // a route table,
 	mux.HandleFunc("POST /v1/apps/{id}/tools/{tool}/launch", s.handleAppToolLaunch)
 	mux.HandleFunc("POST /v1/apps/{id}/tools/{tool}/end", s.handleAppToolEnd)
 	mux.HandleFunc("PUT /v1/apps/{id}/agents", s.handleAppAgentsSet)
+	mux.HandleFunc("PUT /v1/apps/{id}/people", s.handleAppPeopleSet)
+	mux.HandleFunc("PUT /v1/apps/{id}/guest-password", s.handleAppGuestPasswordSet)
+	mux.HandleFunc("DELETE /v1/apps/{id}/guest-password", s.handleAppGuestPasswordRemove)
 	mux.HandleFunc("POST /v1/apps/{id}/schedules/{name}/run", s.handleAppScheduleRun)
 	mux.HandleFunc("GET /v1/apps/{id}/reminders", s.handleAppReminders)
 	mux.HandleFunc("POST /v1/apps/{id}/notify", s.handleAppNotify)
@@ -807,6 +811,105 @@ func (s *Server) handleAppAgentsSet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.writeAppView(w, r, view)
+}
+
+// appAccessFor resolves the app of a route that changes who can open it. A run cannot, and a phone must be the phone of an admin of the workspace of the app.
+func (s *Server) appAccessFor(w http.ResponseWriter, r *http.Request) (artifacts.Artifact, bool) {
+	if rejectAnyRunToken(w, r, "change who can open an app") {
+		return artifacts.Artifact{}, false
+	}
+	a, ok := s.appFor(w, r)
+	if !ok {
+		return a, false
+	}
+	actor, found := tools.ActorFrom(r.Context())
+	if !found || actor.Kind != tools.ActorMobile {
+		return a, true
+	}
+	v, err := s.personView(r.Context(), actor.Person)
+	switch {
+	case err != nil:
+		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+	case actor.Person == "" || !slices.Contains(v.admin, a.Workspace):
+		writeForbidden(w, "Only an admin of the workspace of this app can change who can open it.")
+	default:
+		return a, true
+	}
+	return a, false
+}
+
+// handleAppPeopleSet sets who can open an app. The reply is the view of the app.
+func (s *Server) handleAppPeopleSet(w http.ResponseWriter, r *http.Request) {
+	a, ok := s.appAccessFor(w, r)
+	if !ok {
+		return
+	}
+	var body request.AppPeopleBody
+	r.Body = http.MaxBytesReader(w, r.Body, artifactSmallBody)
+	if !decodeBody(w, r, &body) {
+		return
+	}
+	// A body with neither field must not close the app for all but the admins.
+	if body.Everyone == nil && body.People == nil {
+		writeErr(w, http.StatusBadRequest, "validation", "give everyone or people")
+		return
+	}
+	to := apps.OpenTo{Everyone: body.Everyone != nil && *body.Everyone, People: body.People}
+	err := s.apps.SetOpenTo(r.Context(), a.ID, to)
+	if err == nil {
+		s.endViews()
+	}
+	s.writeAppAfter(w, r, a.ID, err)
+}
+
+// handleAppGuestPasswordSet sets the password of an app for guests. With no password, Trebi makes one and gives it one time.
+func (s *Server) handleAppGuestPasswordSet(w http.ResponseWriter, r *http.Request) {
+	a, ok := s.appAccessFor(w, r)
+	if !ok {
+		return
+	}
+	by, ok := passwordBy(w, r)
+	if !ok {
+		return
+	}
+	var body request.PasswordBody
+	r.Body = http.MaxBytesReader(w, r.Body, artifactSmallBody)
+	if !decodeBody(w, r, &body) {
+		return
+	}
+	generated, err := s.apps.SetGuestPassword(r.Context(), a.ID, body.Password, by)
+	if err != nil {
+		writeAppErr(w, err)
+		return
+	}
+	s.endViews()
+	s.writeGuestPassword(w, r, a.ID, generated)
+}
+
+func (s *Server) handleAppGuestPasswordRemove(w http.ResponseWriter, r *http.Request) {
+	a, ok := s.appAccessFor(w, r)
+	if !ok {
+		return
+	}
+	if err := s.apps.RemoveGuestPassword(r.Context(), a.ID); err != nil {
+		writeAppErr(w, err)
+		return
+	}
+	s.endViews()
+	s.writeGuestPassword(w, r, a.ID, "")
+}
+
+// writeGuestPassword answers the state of the app password. generated is a password that Trebi made now.
+func (s *Server) writeGuestPassword(w http.ResponseWriter, r *http.Request, id, generated string) {
+	view, err := s.apps.View(r.Context(), id)
+	if err != nil {
+		writeAppErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, struct {
+		GuestPassword apps.GuestPasswordView `json:"guest_password"`
+		Generated     string                 `json:"generated,omitempty"`
+	}{view.GuestPassword, generated})
 }
 
 func (s *Server) handleAppDesignKit(w http.ResponseWriter, _ *http.Request) {

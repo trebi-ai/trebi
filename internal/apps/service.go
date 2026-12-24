@@ -57,7 +57,7 @@ type App struct {
 // OpenTo says who can open an app: everyone in its workspace, or the people that it lists. An admin can always open it.
 type OpenTo struct {
 	Everyone bool     `json:"everyone"`
-	People   []string `json:"people,omitempty"`
+	People   []string `json:"people"`
 }
 
 // guestPassword is the password of an app, for a person outside the workspace.

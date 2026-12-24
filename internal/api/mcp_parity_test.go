@@ -199,6 +199,8 @@ func TestMCPDocsDocumentConfirmOnGatedActions(t *testing.T) {
 // follow mode (a query parameter, not a pattern) stays out.
 var mcpExcluded = map[string]string{
 	"POST /v1/apps/{id}/notify":         "the service of an app sends notices; an agent tells a person with its own escalation",
+	"PUT /v1/people/{name}/password":    "a password is for a person; the assistant must not read it",
+	"PUT /v1/apps/{id}/guest-password":  "a password is for a person; the assistant must not read it",
 	"POST /v1/mobile/log":               "a phone sends its own log",
 	"GET /v1/templates/{name}/export":   "binary download; the tool action export writes the bundle into the workspace",
 	"PUT /v1/system/notifications":      "tray-only report",
@@ -277,6 +279,7 @@ func mcpTestMux() *http.ServeMux {
 	s := &Server{}
 	s.routeAgents(mux)
 	s.routeApps(mux)
+	s.routeSignIn(mux)
 	s.routeArtifacts(mux)
 	s.routeDecisions(mux)
 	s.routeConnectorOperations(mux)
@@ -373,7 +376,7 @@ var knownFields = []tools.DocField{ //nolint:gochecknoglobals // static probe li
 	{Name: "q", Type: "string"}, {Name: "delete_folder", Type: "boolean"},
 	{Name: "query", Type: "string"}, {Name: "source", Type: "string"}, {Name: "folder", Type: "string"},
 	{Name: "managed", Type: "boolean"}, {Name: "ref", Type: "string"}, {Name: "remove_value", Type: "boolean"},
-	{Name: "folders", Type: "array"}, {Name: "people", Type: "array"}, {Name: "role", Type: "string"}, {Name: "ids", Type: "array"},
+	{Name: "folders", Type: "array"}, {Name: "people", Type: "array"}, {Name: "everyone", Type: "boolean"}, {Name: "browser", Type: "string"}, {Name: "role", Type: "string"}, {Name: "ids", Type: "array"},
 	{Name: "admin", Type: "string"},
 	{Name: "files", Type: "array"}, {Name: "remove", Type: "array"}, {Name: "edits", Type: "array"},
 	{Name: "path", Type: "string"}, {Name: "from_dir", Type: "string"}, {Name: "base_rev", Type: "number"},
@@ -613,6 +616,12 @@ func probeValue(f tools.DocField, sample tools.Input) any {
 			return []any{map[string]any{"old": "probe", "new": "probe"}}
 		}
 		if f.Name == "people" {
+			// The people of an app are names; the people of a workspace are objects.
+			if arr, ok := sample[f.Name].([]any); ok && len(arr) > 0 {
+				if _, isStr := arr[0].(string); isStr {
+					return []any{"probe"}
+				}
+			}
 			return []any{map[string]any{"name": "probe", "ids": []any{"probe@example.com"}, "role": "admin"}}
 		}
 		if f.Name == "forms" {

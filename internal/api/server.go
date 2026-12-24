@@ -69,6 +69,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/schedule"
 	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/secretsvc"
+	"github.com/trebi-ai/trebi/internal/signin"
 	"github.com/trebi-ai/trebi/internal/skills"
 	"github.com/trebi-ai/trebi/internal/speech"
 	"github.com/trebi-ai/trebi/internal/state"
@@ -107,6 +108,7 @@ type Server struct {
 	conv       *conversations.Service
 	drafts     *drafts.Service
 	aud        *audience.Service
+	signIn     *signin.Service
 	jr         *journal.Service
 	qs         *questions.Service
 	followups  *followups.Service
@@ -323,6 +325,7 @@ func New(st *store.Store, opts Options) *Server {
 		screens:      newScreens(opts.PageWait),
 		drafts:       drafts.New(drafts.Deps{Store: st, Workspaces: ws, Files: fs, Conversations: conv, Connectors: conn, Skills: sk}),
 		aud:          aud,
+		signIn:       signin.New(st, ws, slog.Default()),
 		jr:           jr,
 		qs:           qs,
 		followups:    fu,
@@ -793,6 +796,7 @@ func (s *Server) Handler() http.Handler {
 	s.routeFollowUps(mux)
 	s.routeArtifacts(mux)
 	s.routeApps(mux)
+	s.routeSignIn(mux)
 	s.routeDecisions(mux)
 	s.routeConnectorOperations(mux)
 	s.routeMCP(mux)

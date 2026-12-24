@@ -36,7 +36,7 @@ These checks find facts. They do not find a mistake of design. That is your work
 
 ## 4. What Trebi gives
 
-- `viewer(req)` of `@trebi/app` gives who makes a request: `person`, `role` (`admin`, `member`, or `guest`), `via`, and `guest`. Trebi sets these values, and a caller cannot change them. A guest is a person that Trebi does not know. An app must use this call, and must not trust a name or a role from the body, the query, or another header.
+- `viewer(req)` of `@trebi/app` gives who makes a request: `person`, `role` (`admin`, `member`, or `guest`), `via`, and `guest`. Trebi sets these values, and a caller cannot change them. A guest has the password of the app and no person name. Trebi refuses each change and each socket of a guest. An app must use this call, and must not trust a name or a role from the body, the query, or another header.
 - `Router` of `@trebi/app` serves the routes. The `input` of a route describes it for the AI. The router does not check the input, so the handler must.
 - `openRecords()` of `@trebi/app` checks the type and the size of each value of a record. The service then writes with its own access, so the service must decide who can write.
 - The page calls `trebi.records()`. Trebi checks each of these calls: a type with the scope `each_person` shows a person only the records that the person owns.
@@ -50,7 +50,7 @@ Fill in each check that the request names. Use no other id.
 
 | Id | Level | What to look for |
 | --- | --- | --- |
-| `callers` | short, full | Who can call each operation and each route, and with which role. Each write that a guest can do. |
+| `callers` | short, full | Who can call each operation and each route, and with which role. Each read that a guest must not get. Each change in a GET route. |
 | `input` | short, full | Input that the app uses with no check of type, size, or range. |
 | `injection` | short, full | SQL, HTML, or a command that the app builds from text. |
 | `outside_content` | short, full | Mail, web, or file text that reaches an AI or a tool with no limit on what it can cause. |
@@ -66,8 +66,8 @@ Fill in each check that the request names. Use no other id.
 
 Go through each route and each tool. Say who can call it and what it changes.
 
-- Bad: `router.route({ method: "DELETE", path: "/designs/:id", … }, (_req, p) => store.remove(p.id))`. A guest can delete a design.
-- Good: the handler reads `viewer(req)` first, and answers 403 when `guest` is true.
+- Bad: `router.route({ method: "DELETE", path: "/designs/:id", … }, (_req, p) => store.remove(p.id))`, when only an admin must delete. Each member can delete a design.
+- Good: the handler reads `viewer(req)` first, and answers 403 when `role` is not `admin`.
 
 ### input
 
@@ -164,9 +164,9 @@ Answer with this JSON and nothing else. Add no other key. Do not say if the app 
     {"id": "callers", "result": "finding", "evidence": "The operation remove has no role check."}
   ],
   "findings": [
-    {"check": "callers", "severity": "high", "title": "A guest can delete designs", "detail": "The handler of DELETE /designs/:id never reads the viewer.", "file": "src/api.ts", "line": 42, "fix": "Read viewer(req) and answer 403 to a guest."}
+    {"check": "callers", "severity": "high", "title": "A member can delete designs", "detail": "The handler of DELETE /designs/:id never reads the viewer.", "file": "src/api.ts", "line": 42, "fix": "Read viewer(req) and answer 403 to a member."}
   ],
-  "summary": "One serious problem: a guest can delete designs."
+  "summary": "One serious problem: a member can delete designs."
 }
 ```
 

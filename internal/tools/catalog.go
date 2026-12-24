@@ -1876,6 +1876,22 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				}
 				return request.BuildWorkspacePersonPatch(v[0], v[1], p, confirm), nil
 			}),
+			"person_sign_in": act("GET /v1/people/{name}/sign-in", Input{"name": "Emma"}, func(in Input) (request.HTTPRequest, error) {
+				name, err := in.reqStr("name")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return mcpGet(request.BuildPersonSignIn(name).Path), nil
+			}),
+			"person_password_remove": del("DELETE /v1/people/{name}/password", Input{"name": "Emma", "confirm": true}, func(in Input) (request.HTTPRequest, error) {
+				name, err := in.reqStr("name")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				confirm, err := in.flag("confirm")
+				return request.BuildPersonPasswordRemove(name, confirm), err
+			}),
+			"person_sign_out": personSignOutAction(),
 			"handle_check": act("GET /v1/workspaces/handle-check", Input{"handle": "reports", "id": "ws1"}, func(in Input) (request.HTTPRequest, error) {
 				handle, err := in.reqStr("handle")
 				if err != nil {
@@ -6060,4 +6076,23 @@ func conversationMark(field string, set func(*request.ConversationPatch, *bool))
 		set(&p, on)
 		return request.BuildConversationPatch(id, p), nil
 	})
+}
+
+// personSignOutAction signs out one browser of a person, or all of them.
+func personSignOutAction() Action {
+	e := multiAct(Input{"name": "Emma", "confirm": true}, func(in Input) (request.HTTPRequest, error) {
+		name, err := in.reqStr("name")
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		browser, err := in.str("browser")
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		confirm, err := in.flag("confirm")
+		return request.BuildPersonSignOut(name, browser, confirm), err
+	}, "DELETE /v1/people/{name}/browsers", "DELETE /v1/people/{name}/browsers/{id}")
+	e.Samples = []Input{{"name": "Emma", "browser": "brs_01arz3ndektsv4rrffq69g5fav", "confirm": true}}
+	e.Destructive = true
+	return e
 }

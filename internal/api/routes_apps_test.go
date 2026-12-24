@@ -2336,6 +2336,84 @@ func TestReachHidden(t *testing.T) {
 	}
 }
 
+// TestAppAccessRoutes proves who changes who can open an app, and its guest password.
+func TestAppAccessRoutes(t *testing.T) {
+	r := startAppRig(t)
+	id := r.save(t, "shop", appFiles(strings.Replace(appPageManifest, `"entry":"index.html"`, `"entry":"index.html","access":"private_network"`, 1), false), nil)
+	emma := r.adminPhone(t)
+	// As in the daemon, the app service reads the people of the workspaces. The listener of the rig knows Emma only.
+	r.apps.WithPeople(audience.New(r.st, r.srv.Workspaces(), func(string) string { return "" }))
+	run := &tools.Actor{Kind: "agent", Name: "ops", RunID: "run1", WorkspaceID: r.wsID}
+	linked := &tools.Actor{Kind: tools.ActorMobile, Name: "machine:studio", Scopes: []string{"full"}}
+	assistant := &tools.Actor{Kind: "assistant", RunID: "run2", WorkspaceID: r.wsID}
+
+	at := "/v1/apps/" + id
+	// check sends the three routes as the caller.
+	check := func(name string, actor *tools.Actor, status [3]int) {
+		t.Helper()
+		for i, route := range []struct {
+			method, path string
+			body         any
+		}{
+			{http.MethodPut, at + "/people", map[string]any{"everyone": true}},
+			{http.MethodPut, at + "/guest-password", map[string]any{}},
+			{http.MethodDelete, at + "/guest-password?confirm=1", nil},
+		} {
+			if code, body := sendActor(r.srv, actor, route.method, route.path, route.body); code != status[i] {
+				t.Errorf("%s: %s %s: %d %v, want %d", name, route.method, route.path, code, body, status[i])
+			}
+		}
+	}
+	ok, no := [3]int{200, 200, 200}, [3]int{403, 403, 403}
+	check("this machine", nil, ok)
+	check("the phone of an admin", emma, ok)
+	check("a run", run, no)
+	check("a linked machine", linked, no)
+	check("the assistant, with the confirm", assistant, [3]int{200, 403, 200})
+	people := []audience.Person{{Name: "Ada", Role: audience.RoleAdmin}, {Name: "Emma", IDs: []string{"emma@example.com"}, Role: audience.RoleMember}}
+	if _, err := r.srv.Workspaces().Patch(t.Context(), r.wsID, workspaces.Patch{People: &people}); err != nil {
+		t.Fatal(err)
+	}
+	check("the phone of a member", emma, no)
+	other := []audience.Person{{Name: "Emma", Role: audience.RoleAdmin}}
+	if _, err := r.srv.Workspaces().AddWith(t.Context(), workspaces.AddOpts{Path: t.TempDir(), Name: "other-ws", People: other}); err != nil {
+		t.Fatal(err)
+	}
+	check("a member here who is an admin of another workspace", emma, no)
+
+	if code, body := sendActor(r.srv, assistant, http.MethodDelete, at+"/guest-password", nil); code != http.StatusBadRequest {
+		t.Errorf("a removal with no confirm: %d %v", code, body)
+	}
+	if code, body := sendActor(r.srv, nil, http.MethodPut, at+"/people", map[string]any{}); code != http.StatusBadRequest {
+		t.Errorf("a body with no field: %d %v", code, body)
+	}
+	if code, body := sendActor(r.srv, nil, http.MethodPut, at+"/people", map[string]any{"people": []string{"Nobody"}}); code != http.StatusUnprocessableEntity {
+		t.Errorf("an unknown name: %d %v", code, body)
+	}
+
+	// The answers hold a made password one time only.
+	code, body := sendActor(r.srv, nil, http.MethodPut, at+"/guest-password", map[string]any{})
+	made, _ := body["generated"].(string)
+	if state, _ := body["guest_password"].(map[string]any); code != http.StatusOK || made == "" || state["set"] != true || state["changed_at"] == nil {
+		t.Fatalf("a made password: %d %v", code, body)
+	}
+	code, body = sendActor(r.srv, nil, http.MethodPut, at+"/people", map[string]any{"people": []string{"ada"}})
+	raw, err := json.Marshal(body)
+	if err != nil || code != http.StatusOK || !strings.Contains(string(raw), `"open_to":{"everyone":false,"people":["Ada"]}`) ||
+		strings.Contains(string(raw), made) || strings.Contains(string(raw), "pbkdf2") {
+		t.Fatalf("the view: %d %s %v", code, raw, err)
+	}
+	// A person who cannot open the app does not find it.
+	for _, opens := range []bool{false, true} {
+		if opens {
+			sendActor(r.srv, nil, http.MethodPut, at+"/people", map[string]any{"people": []string{"Emma"}})
+		}
+		if code, body := asActor(r.srv, emma, http.MethodGet, at); (code == http.StatusOK) != opens {
+			t.Errorf("the app, open %v: %d %v", opens, code, body)
+		}
+	}
+}
+
 func TestRelayApps(t *testing.T) {
 	r := startAppRig(t)
 	r.save(t, "shop", appFiles(strings.Replace(appPageManifest, `"entry":"index.html"`, `"entry":"index.html","access":"private_network"`, 1), false), nil)

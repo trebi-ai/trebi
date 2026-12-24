@@ -55,6 +55,21 @@ Change the role, the ids, or the notification order of one person of a workspace
 
 Give `role`, `ids`, or `notify`. An unknown person returns `not_found`. The phone of a member can change only `notify`, and only for its own person.
 
+### person_sign_in
+Read the sign-in of one person for the apps in a browser. The reply is `{"person", "password": {"set", "changed_at"?, "changed_by"?}, "browsers": [{"id", "browser", "kept", "created_at", "last_seen_at", "expires_at"}]}`. A person is one name on this machine, also in two workspaces. No reply holds a password. The assistant cannot set a password: ask the user to set it in Trebi. An unknown person returns `not_found`. A run cannot do this.
+- `name` (string, required): the name of the person. Case does not matter.
+
+### person_password_remove
+Remove the password of a person. Each browser of the person is signed out. The reply has the shape of `person_sign_in`.
+- `name` (string, required): the name of the person.
+- `confirm` (boolean, required): without it the reply is `confirm_required`. Set it after the user agrees.
+
+### person_sign_out
+Sign out one browser of a person, or all of them. The password stays. The reply has the shape of `person_sign_in`.
+- `name` (string, required): the name of the person.
+- `browser` (string, optional): the `id` of one browser. With no `browser`, each browser of the person is signed out.
+- `confirm` (boolean, required): without it the reply is `confirm_required`. Set it after the user agrees.
+
 ### handle_check
 Check a handle before `create` or `patch` uses it. The reply is `{"ok": bool, "reason": string}`. `reason` is `format` (not 2 to 20 characters of a-z, 0-9, and inner dashes), `taken` (another workspace on this machine has it), or `locked` (the workspace has an email address already).
 - `handle` (string, required): the handle to check.

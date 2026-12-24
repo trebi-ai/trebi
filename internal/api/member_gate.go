@@ -105,6 +105,11 @@ var memberRoutes = map[string]bool{
 	"POST /v1/apps/{id}/records/{type}":         true,
 	"PATCH /v1/apps/{id}/records/{type}/{rid}":  true,
 	"DELETE /v1/apps/{id}/records/{type}/{rid}": true,
+	// the own sign-in in a browser; the handler limits a member to the own name
+	"GET /v1/people/{name}/sign-in":          true,
+	"PUT /v1/people/{name}/password":         true,
+	"DELETE /v1/people/{name}/browsers":      true,
+	"DELETE /v1/people/{name}/browsers/{id}": true,
 	// the health log of the phone
 	phoneLogRoute: true,
 }

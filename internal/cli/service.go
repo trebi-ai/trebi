@@ -906,6 +906,7 @@ func runDaemon(parent context.Context, c *cli.Command) error {
 	srv.BindChains(cp.Chains)
 	srv.BindArtifacts(cp.Artifacts)
 	srv.BindApps(cp.Apps)
+	srv.BindSignIn(cp.SignIn)
 	// A nil renderer is safe: it then draws no PNG.
 	icons := apps.NewIcons(apps.DefaultDesignKit(), srv.Charts())
 	cp.Apps.WithIcons(icons)
