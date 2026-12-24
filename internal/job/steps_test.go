@@ -7,9 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"gopkg.in/yaml.v3"
-
 	"github.com/trebi-ai/trebi/internal/job"
+	"gopkg.in/yaml.v3"
 )
 
 const stepsYAML = `---

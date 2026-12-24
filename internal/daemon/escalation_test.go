@@ -2,13 +2,14 @@ package daemon_test
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"encoding/json"
 
 	"github.com/oklog/ulid/v2"
 

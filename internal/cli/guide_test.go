@@ -9,9 +9,8 @@ import (
 	"testing"
 	"unicode"
 
-	"github.com/urfave/cli/v3"
-
 	"github.com/trebi-ai/trebi/internal/guides"
+	"github.com/urfave/cli/v3"
 )
 
 func TestGuideListAndGet(t *testing.T) {

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
 	core "github.com/trebi-ai/trebi-artifacts"
 
 	"github.com/trebi-ai/trebi/internal/artifacts"

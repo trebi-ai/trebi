@@ -18,7 +18,6 @@ import (
 	"time"
 
 	core "github.com/trebi-ai/trebi-artifacts"
-
 	"github.com/trebi-ai/trebi/internal/alerts"
 	"github.com/trebi-ai/trebi/internal/journal"
 	"github.com/trebi-ai/trebi/internal/runs"

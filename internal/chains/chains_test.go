@@ -1,12 +1,15 @@
 package chains
 
 import (
+	"os"
+
+	"github.com/trebi-ai/trebi/internal/hometest"
+
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -18,7 +21,6 @@ import (
 
 	"github.com/trebi-ai/trebi/internal/alerts"
 	"github.com/trebi-ai/trebi/internal/conversations"
-	"github.com/trebi-ai/trebi/internal/hometest"
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/requests"
 	"github.com/trebi-ai/trebi/internal/runs"

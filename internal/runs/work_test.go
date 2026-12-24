@@ -9,7 +9,6 @@ import (
 	"time"
 
 	agentwire "github.com/trebi-ai/agent-wire"
-
 	"github.com/trebi-ai/trebi/internal/agentcli"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/waittest"

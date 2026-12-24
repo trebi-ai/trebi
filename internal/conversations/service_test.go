@@ -1,10 +1,13 @@
 package conversations_test
 
 import (
+	"os"
+
+	"github.com/trebi-ai/trebi/internal/hometest"
+
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -18,7 +21,6 @@ import (
 	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/conversations"
 	"github.com/trebi-ai/trebi/internal/dispatch"
-	"github.com/trebi-ai/trebi/internal/hometest"
 	"github.com/trebi-ai/trebi/internal/journal"
 	"github.com/trebi-ai/trebi/internal/mobile"
 	"github.com/trebi-ai/trebi/internal/runs"

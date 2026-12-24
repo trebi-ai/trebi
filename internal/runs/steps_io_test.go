@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	agentvisor "github.com/trebi-ai/agent-visor"
-
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/redact"
 	"github.com/trebi-ai/trebi/internal/runs"

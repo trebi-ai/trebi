@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/trebi-ai/trebi-artifacts/elements"
-
 	"github.com/trebi-ai/trebi/internal/waittest"
 )
 

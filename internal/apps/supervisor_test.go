@@ -1417,33 +1417,6 @@ func TestHaltKeepsStoppedUntilReload(t *testing.T) {
 	r.waitReady(t, id, 1)
 }
 
-// shopBunFiles is the shop app with its service on Bun.
-func shopBunFiles(t *testing.T) map[string]string {
-	t.Helper()
-	files := withoutFile(withoutFile(shopFiles(), "pyproject.toml"), "uv.lock")
-	files["trebi.json"] = withManifest(t, shopManifest, func(m map[string]any) {
-		m["runtime"] = map[string]any{"bun": map[string]any{}}
-		m["service"].(map[string]any)["script"] = "src/server.ts"
-	})
-	files["package.json"], files["bun.lock"], files["src/server.ts"] = "{}\n", `{"packages":{}}`, "export {};\n"
-	return files
-}
-
-// newBunRig is a rig whose supervisor and app service run the fake Bun, with the shop app on Bun saved.
-func newBunRig(t *testing.T) (*supRig, *fakeBun, string) {
-	t.Helper()
-	r := newSupRig(t, testSupOptions(), true)
-	f := newFakeBun(t)
-	f.serve(t)
-	b := NewBun(f, home.BunDir())
-	r.apps.tc.Bun, r.sup.tc.Bun = b, b
-	v, err := saveApp(r.appServices, "ws1", "run-1", shopName, shopBunFiles(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return r, f, v.ArtifactID
-}
-
 // TestSupervisorOpenPort proves that a service that listens on more than its port stops, with the address and with no restart. A check that cannot run stops nothing.
 func TestSupervisorOpenPort(t *testing.T) {
 	for _, tc := range []struct {
@@ -1519,4 +1492,31 @@ func TestSupervisorOpenPortStarts(t *testing.T) {
 			r.waitReady(t, id, 1) // a save of the same run changes the version 1
 		})
 	}
+}
+
+// shopBunFiles is the shop app with its service on Bun.
+func shopBunFiles(t *testing.T) map[string]string {
+	t.Helper()
+	files := withoutFile(withoutFile(shopFiles(), "pyproject.toml"), "uv.lock")
+	files["trebi.json"] = withManifest(t, shopManifest, func(m map[string]any) {
+		m["runtime"] = map[string]any{"bun": map[string]any{}}
+		m["service"].(map[string]any)["script"] = "src/server.ts"
+	})
+	files["package.json"], files["bun.lock"], files["src/server.ts"] = "{}\n", `{"packages":{}}`, "export {};\n"
+	return files
+}
+
+// newBunRig is a rig whose supervisor and app service run the fake Bun, with the shop app on Bun saved.
+func newBunRig(t *testing.T) (*supRig, *fakeBun, string) {
+	t.Helper()
+	r := newSupRig(t, testSupOptions(), true)
+	f := newFakeBun(t)
+	f.serve(t)
+	b := NewBun(f, home.BunDir())
+	r.apps.tc.Bun, r.sup.tc.Bun = b, b
+	v, err := saveApp(r.appServices, "ws1", "run-1", shopName, shopBunFiles(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r, f, v.ArtifactID
 }

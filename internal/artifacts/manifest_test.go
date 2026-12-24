@@ -4,7 +4,6 @@ import (
 	"testing"
 
 	core "github.com/trebi-ai/trebi-artifacts"
-
 	"github.com/trebi-ai/trebi/internal/schedule"
 )
 

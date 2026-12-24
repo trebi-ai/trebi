@@ -11,7 +11,6 @@ import (
 	"testing"
 
 	"github.com/trebi-ai/trebi-artifacts/elements"
-
 	"github.com/trebi-ai/trebi/internal/chart"
 	"github.com/trebi-ai/trebi/internal/email"
 )

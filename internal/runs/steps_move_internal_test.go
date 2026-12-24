@@ -6,9 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"gopkg.in/yaml.v3"
-
 	"github.com/trebi-ai/trebi/internal/job"
+	"gopkg.in/yaml.v3"
 )
 
 // TestNextMove is the decision of the loop from a plan and its rows.

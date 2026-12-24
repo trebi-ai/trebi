@@ -459,31 +459,6 @@ func TestMigrationLinesWarnsOnRecordTable(t *testing.T) {
 	}
 }
 
-// bunFiles is a Bun bundle of the app shop that passes each rule of the bundle step. Its web/app.js is the build of the fake.
-func bunFiles() map[string]string {
-	return map[string]string{
-		"web/index.html":     "<!doctype html><title>Shop</title>",
-		"web/src/main.ts":    "export {};\n",
-		"web/app.js":         "built\n",
-		"api.json":           emptyAPI,
-		"package.json":       "{}",
-		"bun.lock":           `{"packages":{}}`,
-		"src/cli.ts":         "export {};\n",
-		"src/server.ts":      "export {};\n",
-		"tests/shop_test.ts": "export {};\n",
-		"skill/SKILL.md":     "---\nname: shop\ndescription: Keep a list.\n---\n\nUse the shop tool.\n",
-	}
-}
-
-// newBunChecker makes the checker on the fake Bun. The supervisor is its prober.
-func newBunChecker(t *testing.T) (*Checker, *fakeBun) {
-	t.Helper()
-	f := newFakeBun(t)
-	f.serve(t)
-	tc := Toolchains{Bun: NewBun(f, filepath.Join(t.TempDir(), "bun"))}
-	return NewChecker(tc, NewSupervisor(nil, nil, tc, nil, nil, testSupOptions()), CheckOptions{}), f
-}
-
 // lastStep is the last step of a report.
 func lastStep(r CheckReport) CheckResult {
 	// A skip of the render step at the end does not count.
@@ -656,4 +631,29 @@ func TestCheckerPackagesMemory(t *testing.T) {
 	if calls := f.calls(t, "pm"); len(calls) != 1 || !strings.HasPrefix(calls[0].args, "pm view ms time --json ") {
 		t.Fatalf("the calls of pm view: %+v", calls)
 	}
+}
+
+// bunFiles is a Bun bundle of the app shop that passes each rule of the bundle step. Its web/app.js is the build of the fake.
+func bunFiles() map[string]string {
+	return map[string]string{
+		"web/index.html":     "<!doctype html><title>Shop</title>",
+		"web/src/main.ts":    "export {};\n",
+		"web/app.js":         "built\n",
+		"api.json":           emptyAPI,
+		"package.json":       "{}",
+		"bun.lock":           `{"packages":{}}`,
+		"src/cli.ts":         "export {};\n",
+		"src/server.ts":      "export {};\n",
+		"tests/shop_test.ts": "export {};\n",
+		"skill/SKILL.md":     "---\nname: shop\ndescription: Keep a list.\n---\n\nUse the shop tool.\n",
+	}
+}
+
+// newBunChecker makes the checker on the fake Bun. The supervisor is its prober.
+func newBunChecker(t *testing.T) (*Checker, *fakeBun) {
+	t.Helper()
+	f := newFakeBun(t)
+	f.serve(t)
+	tc := Toolchains{Bun: NewBun(f, filepath.Join(t.TempDir(), "bun"))}
+	return NewChecker(tc, NewSupervisor(nil, nil, tc, nil, nil, testSupOptions()), CheckOptions{}), f
 }

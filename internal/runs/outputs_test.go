@@ -11,7 +11,6 @@ import (
 	"testing"
 
 	agentwire "github.com/trebi-ai/agent-wire"
-
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/waittest"

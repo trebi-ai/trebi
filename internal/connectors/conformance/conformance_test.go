@@ -7,11 +7,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/trebi-ai/trebi/internal/hometest"
+
 	"github.com/trebi-ai/trebi/internal/connectors/conformance"
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
 	"github.com/trebi-ai/trebi/internal/connectors/protocol"
 	"github.com/trebi-ai/trebi/internal/connectors/protocol/fakeadapter"
-	"github.com/trebi-ai/trebi/internal/hometest"
 )
 
 func TestMain(m *testing.M) {

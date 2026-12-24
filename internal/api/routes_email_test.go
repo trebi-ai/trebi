@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/trebi-ai/trebi-artifacts/elements"
-
 	"github.com/trebi-ai/trebi/internal/alerts"
 	"github.com/trebi-ai/trebi/internal/api"
 	"github.com/trebi-ai/trebi/internal/connectors"

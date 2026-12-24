@@ -10,9 +10,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/trebi-ai/trebi/internal/job"
+
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/store"
 )
 
