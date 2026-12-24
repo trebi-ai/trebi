@@ -343,6 +343,9 @@ func (c *Config) SetPath(path, value string) error {
 	if handled, err := c.setUIKey(path, value); handled {
 		return err
 	}
+	if handled, err := c.setUpdateKey(path, value); handled {
+		return err
+	}
 	if handled, err := c.setUserKey(path, value); handled {
 		return err
 	}
@@ -545,6 +548,7 @@ func (l *pathEntryList) addCore(cfg *Config) {
 	l.addInbox(cfg)
 	l.addDecisions(cfg)
 	l.add("ui.public_url", cfg.UI.PublicURL, "")
+	l.addUpdate(cfg)
 	l.addUser(cfg)
 }
 
@@ -1532,6 +1536,7 @@ func pathKeyDescriptions() map[string]string {
 		"artifacts.keep_versions":       "Versions to keep for each artifact (default 10)",
 		"artifacts.keep_snapshots":      "Keep an old data version of a dataset this long (default 2160h)",
 		"ui.public_url":                 "Base URL of the links in alert mail (default: the daemon listener URL)",
+		"update.auto":                   "Install a new version of the Trebi app when no agent works (default true). Off: Trebi only tells you about it",
 		"user.name":                     "Your name, as the assistant and mail use it",
 		"user.timezone":                 "Your time zone for schedules with no zone, for example Europe/Berlin (default: the zone of this machine)",
 		"user.interests":                "What you use Trebi for: email, reports, code, research, sales, watch",

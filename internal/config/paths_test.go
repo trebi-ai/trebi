@@ -208,6 +208,8 @@ func sampleSetValue(key string) string {
 		return "3"
 	case key == "ui.public_url":
 		return "https://trebi.example.com"
+	case key == "update.auto":
+		return "false"
 	case key == "user.timezone":
 		return "Europe/Berlin"
 	case key == "user.interests":
@@ -318,6 +320,43 @@ func sampleSetValue(key string) string {
 		return "sk-test"
 	default:
 		return "x"
+	}
+}
+
+func TestUpdateAuto(t *testing.T) {
+	withTempBase(t)
+	set := func(value string) {
+		t.Helper()
+		cfg, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cfg.SetPath("update.auto", value); err != nil {
+			t.Fatal(err)
+		}
+		if err := cfg.Save(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		value string // "" is an unset
+		on    bool
+	}{{"true", true}, {"false", false}, {"true", true}, {"off", false}, {"", true}} {
+		set(c.value)
+		cfg, declared, err := LoadWithDeclared()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.Update.AutoOn() != c.on {
+			t.Errorf("set %q: on = %v", c.value, cfg.Update.AutoOn())
+		}
+		// The file has the key only when it is off.
+		if declared["update"] == c.on || declared["update.auto"] == c.on {
+			t.Errorf("set %q: declared %v", c.value, declared)
+		}
+	}
+	if err := defaultConfig().SetPath("update.auto", "maybe"); err == nil {
+		t.Error("bad value accepted")
 	}
 }
 

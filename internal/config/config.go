@@ -47,6 +47,7 @@ type Config struct {
 	Inbox      InboxConfig      `yaml:"inbox,omitempty"`
 	Decisions  DecisionsConfig  `yaml:"decisions,omitempty"`
 	Artifacts  ArtifactsConfig  `yaml:"artifacts,omitempty"`
+	Update     UpdateConfig     `yaml:"update,omitempty"`
 	User       UserConfig       `yaml:"user,omitempty"`
 }
 
@@ -1124,6 +1125,9 @@ tools:
 #   name: ""
 #   timezone: ""           # IANA name; empty uses the zone of this machine
 #   interests: []          # email | reports | code | research | sales | watch
+
+# update:
+#   auto: true             # false: Trebi asks before it installs a new version
 
 # files:
 #   max_bytes: 10485760    # workspace file PUT/GET cap (10 MiB)
