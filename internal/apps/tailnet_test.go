@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/trebi-ai/trebi/internal/config"
+	"github.com/trebi-ai/trebi/internal/waittest"
 )
 
 // fakeTailscale is a stand-in for the Tailscale program: a shell script in a
@@ -160,6 +161,29 @@ func TestTailnetStatus(t *testing.T) {
 	f.answer(t, "serve.json", serveStatus(addr))
 	if got, want := tn.Status(context.Background(), addr), (TailnetStatus{Mode: config.AppsNetworkTailnet, On: true, URL: networkAddress}); got != want {
 		t.Errorf("the rule is on again: %+v, want %+v", got, want)
+	}
+}
+
+func TestTailnetNode(t *testing.T) {
+	f := newFakeTailscale(t)
+	tn := NewTailnet(f.dir)
+	ctx := context.Background()
+	const addr = config.DefaultAppsListen
+	f.answer(t, "node.json", nodeStatus)
+	if got := tn.Node(ctx, addr); got != "" {
+		t.Fatalf("the first call waited for the node: %q", got)
+	}
+	waittest.Until(t, "the name of the node", func() bool { return tn.Node(ctx, addr) == nodeName })
+	if err := tn.Off(ctx, addr); err != nil {
+		t.Fatal(err)
+	}
+	if got := tn.Node(ctx, addr); got != nodeName {
+		t.Errorf("the name after off: %q", got)
+	}
+	f.answer(t, "readexit", "1")
+	tn.Status(ctx, addr)
+	if got := tn.Node(ctx, addr); got != nodeName {
+		t.Errorf("the name after a failed read: %q", got)
 	}
 }
 

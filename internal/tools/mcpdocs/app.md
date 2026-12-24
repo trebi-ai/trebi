@@ -114,7 +114,7 @@ Read one screenshot of the render check. The reply is `{"content", "encoding": "
 - `size` (string, required): `phone`, `tablet`, or `desktop`.
 
 ### network
-Read the private network for the apps. The reply is `{"mode", "listen", "address", "state", "error"}`. `mode` is `off` or `tailnet`. `listen` is the address of the apps on this machine. `state` is `on`, `off`, or `failed`. `address` is the address of the apps on the private network, when the state is `on`. `error` says why the state is `failed`.
+Read the private network for the apps. The reply is `{"mode", "listen", "address", "state", "error", "ui_origins"}`. `mode` is `off` or `tailnet`. `listen` is the address of the apps on this machine. `state` is `on`, `off`, or `failed`. `address` is the address of the apps on the private network, when the state is `on`. `error` says why the state is `failed`. `ui_origins` lists the addresses of the Trebi UI that can show an app in a frame.
 
 ### network_set
 Put the apps on the private network, or take them off. The change applies at once. The reply is the same view as `network`. A failed apply keeps the mode: the reply has the state `failed`, and `error` says why. Tell the user when the state is `failed`. A run cannot change the network: the reply is `forbidden`.

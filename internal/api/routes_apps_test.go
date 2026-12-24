@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -593,6 +594,11 @@ func TestAppRoutesNetwork(t *testing.T) {
 	if code != http.StatusOK || body["mode"] != "off" || body["listen"] != r.apl.Addr() || body["address"] != "" || body["state"] != "off" || body["error"] != nil {
 		t.Fatalf("the network: %d %v", code, body)
 	}
+	// The node does not say its name yet.
+	origins := []any{"http://127.0.0.1:7433", "http://localhost:7433", apps.ShellOrigin}
+	if !reflect.DeepEqual(body["ui_origins"], origins) {
+		t.Fatalf("the origins of the UI: %v", body["ui_origins"])
+	}
 	if body := r.view(t, gallery); body["network_url"] != "" {
 		t.Fatalf("the address on the network while the network is off: %v", body)
 	}
@@ -638,6 +644,8 @@ func TestAppRoutesNetwork(t *testing.T) {
 	r.answer(t, "node.json", appNodeStatus)
 	if body := put("tailnet", ""); body["mode"] != "tailnet" || body["state"] != "on" || body["address"] != appNetworkAddress || body["error"] != nil || !savedMode("tailnet") {
 		t.Fatalf("the network on: %v", body)
+	} else if want := slices.Insert(origins, 2, any("http://mini.tail1234.ts.net:7433")); !reflect.DeepEqual(body["ui_origins"], want) {
+		t.Fatalf("the origins of the UI with the name of the node: %v", body["ui_origins"])
 	}
 	want := []string{"serve", "--bg", "--yes", "--set-path", "/apps", "http://" + r.apl.Addr() + "/_tailnet/apps"}
 	if !slices.ContainsFunc(r.calls(t), func(args []string) bool { return slices.Equal(args, want) }) {
@@ -1726,7 +1734,7 @@ func startAppRig(t *testing.T) *appRig {
 	srv.BindAppFiles(apps.NewFiles(r.apps, pool))
 	t.Cleanup(pool.CloseAll)
 	r.sup.StartAll(r.ctx)
-	r.apl = apps.NewListener(r.apps, art, apps.ListenerOptions{Tailnet: apps.NewTailnet(r.bin), Approvals: r.appr, Viewers: apps.NewViewers(appPeople{}, srv.Alerts())})
+	r.apl = apps.NewListener(r.apps, art, apps.ListenerOptions{UIOrigins: func(node string) []string { return apps.UIOrigins("http", "0.0.0.0:7433", node) }, Tailnet: apps.NewTailnet(r.bin), Approvals: r.appr, Viewers: apps.NewViewers(appPeople{}, srv.Alerts())})
 	if _, err := r.apl.ListenAndServe("127.0.0.1:0"); err != nil {
 		t.Fatal(err)
 	}

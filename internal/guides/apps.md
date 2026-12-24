@@ -260,6 +260,8 @@ trebi app network --json
 
 `network` shows the state of the private network for the apps: `on`, `off`, or `failed`. `--on` puts the apps on the network and `--off` takes them off; the change applies at once. Only an app with the access `private_network` opens on the network, and it shows that address in `network_url`. The network needs the program of Tailscale on this machine: without it, the state is `failed` and `error` says why.
 
+`--json` also gives `ui_origins`, the addresses of the Trebi UI that can show an app in a frame. When Trebi listens on each network address (`api.host` is `0.0.0.0`), the list has the name of this machine on the private network. For another address, add it to `apps.ui_origins` in the config.
+
 A person and the assistant can change the network. A run cannot: Trebi answers `forbidden`.
 
 ## Who opens an app

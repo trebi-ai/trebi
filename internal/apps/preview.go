@@ -74,7 +74,7 @@ func NewPreview(a App, o PreviewOptions) http.Handler {
 	}
 	return &preview{a: a, o: o, files: host,
 		design: DefaultDesignKit().Resolve(a.Manifest.Title, a.Manifest.Design, Glyph{}, DesignSetting{}),
-		base:   &Listener{csp: pageCSP(nil), opts: ListenerOptions{Elements: o.Elements}, log: slog.Default().With("source", "apps")}}
+		base:   &Listener{opts: ListenerOptions{Elements: o.Elements}, log: slog.Default().With("source", "apps")}}
 }
 
 func (p *preview) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -173,7 +173,7 @@ func (p *preview) page(w http.ResponseWriter, r *http.Request, rest string) {
 	if strings.HasPrefix(ctype, "text/html") && len(body) <= maxDesignPage {
 		body = injectDesignHead(body, p.design, strings.Repeat("../", strings.Count(rest, "/")))
 	}
-	w.Header().Set("Content-Security-Policy", p.base.csp)
+	w.Header().Set("Content-Security-Policy", pageCSP(nil))
 	w.Header().Set("Content-Type", ctype)
 	_, _ = w.Write(body) // the browser went away
 }

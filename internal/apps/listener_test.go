@@ -93,12 +93,27 @@ func TestListenerFrameAncestors(t *testing.T) {
 		{want: "frame-ancestors 'self';"},
 	}
 	for _, c := range cases {
-		l, _, _ := newListener(t, ListenerOptions{UIOrigins: c.origins})
+		l, _, _ := newListener(t, ListenerOptions{UIOrigins: func(string) []string { return c.origins }})
 		w := serve(l, http.MethodGet, "/apps/designs/", nil)
 		csp := w.Header().Get("Content-Security-Policy")
 		if w.Code != http.StatusOK || !strings.Contains(csp, c.want) {
 			t.Errorf("origins %v: %d, CSP %q, want %q", c.origins, w.Code, csp, c.want)
 		}
+	}
+
+	// The name of the node is not known at the start. The same listener permits it on a later load, also for a browser that has the page.
+	l, _, _ := newListener(t, ListenerOptions{UIOrigins: func(node string) []string { return UIOrigins("http", "0.0.0.0:7433", node) }})
+	const origin = "http://" + nodeName + ":7433"
+	first := serve(l, http.MethodGet, "/apps/designs/", nil).Header()
+	if csp := first.Get("Content-Security-Policy"); strings.Contains(csp, nodeName) || !strings.Contains(csp, "http://localhost:7433") {
+		t.Errorf("the policy before the name is known: %q", csp)
+	}
+	if v := l.NetworkView(context.Background(), config.AppsNetworkOff); !slices.Contains(v.UIOrigins, origin) {
+		t.Errorf("the origins of the view: %v", v.UIOrigins)
+	}
+	w := serve(l, http.MethodGet, "/apps/designs/", http.Header{"If-None-Match": {first.Get("ETag")}})
+	if csp := w.Header().Get("Content-Security-Policy"); w.Code != http.StatusOK || !strings.Contains(csp, " "+origin+" ") {
+		t.Errorf("the policy after the name is known: %d %q", w.Code, csp)
 	}
 }
 
@@ -123,7 +138,7 @@ func TestListenerViewsPage(t *testing.T) {
 	if err := json.Unmarshal([]byte(config), &cfg); err != nil || cfg.Title != title || len(cfg.Views) != 7 || cfg.Views[0]["sort"] != "-done_on" {
 		t.Fatalf("the config %s: %v", config, err)
 	}
-	if h := w.Header(); h.Get("Content-Security-Policy") != l.csp || h.Get("Cache-Control") != "no-cache" || h.Get("ETag") == "" {
+	if h := w.Header(); !strings.HasPrefix(h.Get("Content-Security-Policy"), pageCSPHead) || h.Get("Cache-Control") != "no-cache" || h.Get("ETag") == "" {
 		t.Errorf("headers %v", w.Header())
 	}
 	if !strings.Contains(body, "_trebi/") {
@@ -591,9 +606,15 @@ func TestUIOrigins(t *testing.T) {
 		"0.0.0.0:7433": {"http://127.0.0.1:7433", "http://localhost:7433"},
 		":7433":        {"http://127.0.0.1:7433", "http://localhost:7433"},
 	} {
-		want = append(want, ShellOrigin)
-		if got := UIOrigins("http", addr); !slices.Equal(got, want) {
+		if got := UIOrigins("http", addr, ""); !slices.Equal(got, append(slices.Clone(want), ShellOrigin)) {
 			t.Errorf("UIOrigins(%q) = %v, want %v", addr, got, want)
+		}
+		// Only an API that binds each interface answers on the name of the node.
+		if addr == "[::]:7433" || addr == "0.0.0.0:7433" || addr == ":7433" {
+			want = append(want, "http://"+nodeName+":7433")
+		}
+		if got := UIOrigins("http", addr, nodeName); !slices.Equal(got, append(want, ShellOrigin)) {
+			t.Errorf("UIOrigins(%q) with a node = %v, want %v", addr, got, want)
 		}
 	}
 }

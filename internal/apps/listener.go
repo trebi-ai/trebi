@@ -92,8 +92,9 @@ type ListenerOptions struct {
 	// StartWait is the limit of one request that waits for a service that
 	// starts. The default is 30 s.
 	StartWait time.Duration
-	// UIOrigins are the origins of the Trebi UI. They may frame an app page.
-	UIOrigins []string
+	// UIOrigins gives the origins of the Trebi UI, which may frame an app page. node is the
+	// name of this machine on the private network, or "". Nil gives no origin.
+	UIOrigins func(node string) []string
 }
 
 // Listener is the app address: a second HTTP listener, separate from /v1. It
@@ -103,7 +104,6 @@ type Listener struct {
 	apps  *Service
 	pages pages
 	opts  ListenerOptions
-	csp   string
 	log   *slog.Logger
 
 	mu     sync.Mutex // guards back, bridge, chat, chats, endChats, and bindErr
@@ -228,7 +228,7 @@ func NewListener(apps *Service, pages pages, opts ListenerOptions) *Listener {
 	if opts.Viewers == nil {
 		opts.Viewers = NewViewers(nil, nil)
 	}
-	l := &Listener{apps: apps, pages: pages, opts: opts, csp: pageCSP(opts.UIOrigins),
+	l := &Listener{apps: apps, pages: pages, opts: opts,
 		log: slog.Default().With("source", "apps")}
 	l.chats, l.endChats = context.WithCancel(context.Background())
 	return l
@@ -461,9 +461,9 @@ func (l *Listener) AppURL(name string) string {
 // NetworkView maps the mode and the rules of the node to the view. The state is on or off when the node agrees with the mode. Else it is failed, and Error says why. A listener that is nil or that did not bind gives the state failed: no app opens.
 func (l *Listener) NetworkView(ctx context.Context, mode string) NetworkView {
 	if l == nil {
-		return NetworkView{Mode: mode, State: NetworkFailed, Error: addressNotOpen}
+		return NetworkView{Mode: mode, State: NetworkFailed, Error: addressNotOpen, UIOrigins: []string{}}
 	}
-	v := NetworkView{Mode: mode, Listen: l.addr}
+	v := NetworkView{Mode: mode, Listen: l.addr, UIOrigins: []string{}}
 	if err := l.BindError(); err != nil {
 		// The serve runs after the bind, so a check on the address alone hides a failed serve.
 		v.ListenError = err.Error()
@@ -473,6 +473,7 @@ func (l *Listener) NetworkView(ctx context.Context, mode string) NetworkView {
 		return v
 	}
 	st := l.NetworkStatus(ctx)
+	v.UIOrigins = append(v.UIOrigins, l.uiOrigins(ctx)...) // after the status: the name of the node is known
 	want := mode == config.AppsNetworkTailnet
 	switch {
 	case st.On == want && st.Error == "":
@@ -512,21 +513,33 @@ const ShellOrigin = "http://127.0.0.1:47433"
 // API that binds each interface (no host, 0.0.0.0, or ::) has no one address:
 // the UI then comes from a loopback address of this machine, so the list holds
 // the two loopback forms that a content security policy accepts. The browser
-// and the shell use them. apps.ui_origins names each other address. The list
-// always has ShellOrigin.
-func UIOrigins(scheme, addr string) []string {
+// and the shell use them. Another machine uses node, the name of this machine
+// on the private network, when it is not "". apps.ui_origins names each other
+// address. The list always has ShellOrigin.
+func UIOrigins(scheme, addr, node string) []string {
 	out := []string{scheme + "://" + addr}
 	host, port, err := net.SplitHostPort(addr)
 	switch ip := net.ParseIP(host); {
 	case err != nil:
 	case host == "" || host == "0.0.0.0" || host == "::":
 		out = []string{scheme + "://127.0.0.1:" + port, scheme + "://localhost:" + port}
+		if node != "" {
+			out = append(out, scheme+"://"+node+":"+port)
+		}
 	case host == "localhost":
 		out = []string{scheme + "://localhost:" + port}
 	case ip != nil && ip.IsLoopback():
 		out = append(out, scheme+"://localhost:"+port)
 	}
 	return append(out, ShellOrigin)
+}
+
+// uiOrigins lists the origins that may frame an app page now.
+func (l *Listener) uiOrigins(ctx context.Context) []string {
+	if l.opts.UIOrigins == nil {
+		return nil
+	}
+	return l.opts.UIOrigins(l.opts.Tailnet.Node(ctx, l.addr))
 }
 
 // endStreams ends the open chat streams. A page opens its stream again.
@@ -863,15 +876,17 @@ func (l *Listener) servePage(w http.ResponseWriter, r *http.Request, a App, rest
 		}
 		content = bytes.NewReader(body)
 	}
+	csp := pageCSP(l.uiOrigins(r.Context()))
 	tag := `"` + f.SHA256 + `"`
 	if strings.HasPrefix(f.MIME, "text/html") {
 		if content, tag, err = l.designPage(r.Context(), a, content, f.SHA256, strings.Repeat("../", strings.Count(rest, "/"))); err != nil {
 			l.writeError(w, http.StatusInternalServerError, "internal", err.Error())
 			return
 		}
+		tag = designTag(tag, csp) // a browser can keep the old policy after a 304
 	}
 	h := w.Header()
-	h.Set("Content-Security-Policy", l.csp)
+	h.Set("Content-Security-Policy", csp)
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Cache-Control", "no-cache")
 	h.Set("ETag", tag)
@@ -903,11 +918,12 @@ func (l *Listener) serveViews(w http.ResponseWriter, r *http.Request, a App, v V
 		l.writeError(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
+	csp := pageCSP(l.uiOrigins(r.Context()))
 	h := w.Header()
-	h.Set("Content-Security-Policy", l.csp)
+	h.Set("Content-Security-Policy", csp)
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Cache-Control", "no-cache")
-	h.Set("ETag", tag)
+	h.Set("ETag", designTag(tag, csp))
 	h.Set("Content-Type", "text/html; charset=utf-8")
 	if r.Method == http.MethodGet {
 		l.recordOpen(r, a, v)
@@ -1013,7 +1029,7 @@ func (l *Listener) serveData(w http.ResponseWriter, r *http.Request, a App, rel 
 		return
 	}
 	h := w.Header()
-	h.Set("Content-Security-Policy", l.csp)
+	h.Set("Content-Security-Policy", pageCSP(l.uiOrigins(r.Context())))
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Cache-Control", "no-cache")
 	// The type comes from the extension when a table of Trebi names it, as for a bundle file. The system knows no STEP model, and a sniff reads it as text.

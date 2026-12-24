@@ -33,6 +33,8 @@ type Tailnet struct {
 	// refresh runs in the background. Serve and Off drop it.
 	last       *nodeAnswer
 	refreshing bool // a refresh of the node runs
+	// node is the last name that the node gave. A change of the mode and a failed read keep it.
+	node string
 }
 
 // nodeAnswer is what the node said: is the rule of the app address on it, and
@@ -167,6 +169,19 @@ func (t *Tailnet) Host(ctx context.Context, listenAddr string) string {
 	return strings.TrimSuffix(name, tailnetMount+"/")
 }
 
+// Node is the last known DNS name of this node, with no wait. It is empty
+// before the first answer. An answer that is absent or older than nodeTTL
+// starts a refresh in the background.
+func (t *Tailnet) Node(ctx context.Context, listenAddr string) string {
+	t.mu.Lock()
+	node, old := t.node, t.last == nil || time.Since(t.last.at) >= nodeTTL
+	t.mu.Unlock()
+	if old {
+		t.refresh(context.WithoutCancel(ctx), listenAddr)
+	}
+	return node
+}
+
 // Warm reads the node in the background when no answer of it is here, so that
 // the first reader of Recent does not wait for the node.
 func (t *Tailnet) Warm(ctx context.Context, listenAddr string) {
@@ -213,10 +228,13 @@ func (t *Tailnet) read(ctx context.Context, listenAddr string, keep bool) Tailne
 		answer.name = name
 		st.URL = "https://" + name + tailnetMount + "/"
 	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if err == nil {
+		t.node = name
+	}
 	if keep {
-		t.mu.Lock()
 		t.last = &answer
-		t.mu.Unlock()
 	}
 	return st
 }
