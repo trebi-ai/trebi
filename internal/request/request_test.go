@@ -348,3 +348,42 @@ func TestBuildRoutingPatch(t *testing.T) {
 		t.Fatalf("set = %+v", r)
 	}
 }
+
+func TestParseStepOutput(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		spec string
+		want string
+	}{
+		{"rows=integer", `{"type":"integer"}`}, {"size=number", `{"type":"number"}`}, {"ok=boolean", `{"type":"boolean"}`},
+		{"title=string", `{"type":"string"}`}, {"title=line", `{"type":"string"}`},
+		{"body=text", `{"format":"multiline","type":"string"}`}, {"tone=one-of: friendly, formal", `{"enum":["friendly","formal"],"type":"string"}`},
+	} {
+		got, err := ParseStepOutput(tc.spec)
+		raw, _ := json.Marshal(got)
+		if err != nil || string(raw) != tc.want {
+			t.Errorf("ParseStepOutput(%q) = %s, %v; want %s", tc.spec, raw, err, tc.want)
+		}
+	}
+	for _, bad := range []string{"rows", "9rows=integer", "rows=str", "tone=one-of:", "tone=one-of:a,,b"} {
+		if _, err := ParseStepOutput(bad); err == nil {
+			t.Errorf("ParseStepOutput(%q) parses", bad)
+		}
+	}
+}
+
+func TestStepSetValue(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ key, v, want string }{
+		{"timeout", "5m", `"5m"`}, {"timeout", "", `null`}, {"timeout", "null", `null`},
+		{"retry.attempts", "3", `3`}, {"retry.backoff", "1.5", `1.5`}, {"retry.attempts", "many", `"many"`},
+		{"retry.on_exit", "1,75", `[1,75]`}, {"allow_exit", "1, 75", `[1,75]`}, {"retry.on_exit", "null", `null`},
+		{"retry", `{"attempts": 2, "delay": "30s"}`, `{"attempts":2,"delay":"30s"}`}, {"inputs", `["a"]`, `["a"]`},
+		{"run", "[not json", `"[not json"`}, {"if", "steps.a.status == 'ok'", `"steps.a.status == 'ok'"`},
+	} {
+		raw, _ := json.Marshal(StepSetValue(tc.key, tc.v))
+		if string(raw) != tc.want {
+			t.Errorf("StepSetValue(%q, %q) = %s, want %s", tc.key, tc.v, raw, tc.want)
+		}
+	}
+}

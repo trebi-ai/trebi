@@ -47,6 +47,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/harness"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/job"
+	"github.com/trebi-ai/trebi/internal/jobchanges"
 	"github.com/trebi-ai/trebi/internal/journal"
 	"github.com/trebi-ai/trebi/internal/launch"
 	"github.com/trebi-ai/trebi/internal/machines"
@@ -183,7 +184,9 @@ type ControlPlane struct {
 	Usage     *harness.UsagePoller
 	Email     *email.Service
 	Proposals *proposals.Service
-	Cloud     *cloudlink.Service
+	// Changes prunes the kept and undone change records of the step jobs.
+	Changes *jobchanges.Service
+	Cloud   *cloudlink.Service
 	// Machines keeps the self machine row and the heartbeat summary.
 	Machines *machines.Service
 	// Toolbed owns the tools of runs and the tool asks.
@@ -343,6 +346,8 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	}
 	r.SetBudgetGate(ws)
 	r.SetKitSource(ws)
+	r.SetStepSource(ws)
+	r.SetOutputsResolver(ws)
 	pz := pauses.New(st)
 	r.SetPauseGate(pz)
 	limits := state.DefaultLimits()
@@ -433,7 +438,9 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	cl.WithWebhooks(hk)
 	connector.WithHooks(hk)
 	proposalSvc := proposals.NewService(st, fs, ws, st, r)
+	changes := jobchanges.New(st, ws, r, st)
 	launcher := launch.NewLauncher(ws, r).WithFollowUps(followUps)
+	r.SetStepChildren(launcher)
 	reqOpts := requests.Options{}
 	if cfg != nil {
 		reqOpts = requests.Options{ExpireAfter: cfg.Requests.ExpireAfterDuration(), Retain: cfg.Requests.RetainDuration()}
@@ -446,6 +453,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	ops.WithSettler(ra)
 	reqSvc.WithActions(ra)
 	chainSvc := chains.NewService(st, ws, conv, r, reqSvc, slog.Default().With("source", "chains"))
+	launcher.WithSteps(q, chainSvc)
 	reqSvc.WithDecider(requests.SourceChain, chainSvc)
 	sec.SetTrebiActions(config.SecretActionStore{})
 	requests.NewSecretBridge(reqSvc, sec).Wire()
@@ -503,6 +511,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 		Workspaces:     ws,
 		Files:          fs,
 		Proposals:      proposalSvc,
+		Changes:        changes,
 		Skills:         sk,
 		Schedule:       sched,
 		Connectors:     connector,
@@ -728,6 +737,7 @@ func (c *ControlPlane) Start(parent context.Context) {
 	}
 	c.Runs.RebuildRedactors(ctx)
 	c.Runs.RecoverCLI(ctx)
+	c.Runs.RecoverSteps(ctx)
 	if n, err := c.Runs.ExpireStaleApprovals(ctx); err != nil {
 		c.log.Warn("expire stale approvals", "err", err)
 	} else if n > 0 {
@@ -998,6 +1008,7 @@ func (c *ControlPlane) Stop() {
 			defer stops.Done()
 			// The reaper stopped first, so it cannot end a run during the
 			// detach. The sessions stay alive in the visor.
+			c.Runs.DetachStepRuns(context.Background())
 			c.Runs.DetachCLIRuns(context.Background())
 			c.Runs.CloseCLIRuns(context.Background())
 		}()
@@ -1254,7 +1265,8 @@ func (c *ControlPlane) foldRuns(ctx context.Context) {
 }
 
 // pruneRuns removes the details of the runs past the keep_runs count of
-// each job and agent.
+// each job and agent, then the Skipped rows past keep_skips, then the tests
+// of steps past their own count.
 func (c *ControlPlane) pruneRuns(ctx context.Context) {
 	cfg, err := config.Load()
 	if err != nil {
@@ -1278,6 +1290,22 @@ func (c *ControlPlane) pruneRuns(ctx context.Context) {
 	}
 	if n > 0 {
 		c.log.Info("runs.pruned", "runs", n)
+	}
+	if n, err = c.Runs.PruneSkips(ctx, cfg.Defaults.KeepSkips); err != nil {
+		c.log.Warn("skip prune", "error", err)
+	} else if n > 0 {
+		c.log.Info("runs.skips_pruned", "runs", n)
+	}
+	// A decided change record stays for 30 days. An open one stays until a person decides.
+	if n, err := c.Changes.Prune(ctx, time.Now().UTC().Add(-30*24*time.Hour)); err != nil {
+		c.log.Warn("change prune", "error", err)
+	} else if n > 0 {
+		c.log.Info("changes pruned", "rows", n)
+	}
+	if n, err = c.Runs.PruneTests(ctx, runs.DefaultKeepTests); err != nil {
+		c.log.Warn("test prune", "error", err)
+	} else if n > 0 {
+		c.log.Info("runs.tests_pruned", "runs", n)
 	}
 }
 

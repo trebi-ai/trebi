@@ -302,6 +302,14 @@ func OwnerRefSQL(idCol, wsCol string) string {
 	return `(` + idCol + ` IN ` + agent + ` OR ` + idCol + ` IN (SELECT ji.id FROM job_index ji WHERE ji.owner_id IN ` + agent + `))`
 }
 
+// SkippedRunSQL is a condition that is true for a run that a when: gate or a
+// check step ended as skipped. Such a run did no work: the job status, the
+// reports and keep_runs leave it out. statusCol and endCol name the status
+// and the end reason of the run. A run that did not end is not a skip.
+func SkippedRunSQL(statusCol, endCol string) string {
+	return `(` + statusCol + ` = 'skipped' AND COALESCE(` + endCol + `, '') IN ('when','check'))`
+}
+
 // ContainsSQL is a condition that matches rows where one of cols holds text,
 // with no case. It returns the condition and one argument for each column.
 func ContainsSQL(text string, cols ...string) (string, []any) {

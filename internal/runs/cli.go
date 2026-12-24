@@ -603,13 +603,14 @@ const (
 
 // Prompt origins on a user event: what made trebi write the prompt.
 const (
-	OriginLaunch    = "launch"
-	OriginResume    = "resume"
-	OriginMessage   = "message"
-	OriginRequest   = "request"
-	OriginAsk       = "ask"
-	OriginMemoryFix = "memory_fix"
-	OriginCoalesce  = "coalesce"
+	OriginLaunch     = "launch"
+	OriginResume     = "resume"
+	OriginMessage    = "message"
+	OriginRequest    = "request"
+	OriginAsk        = "ask"
+	OriginMemoryFix  = "memory_fix"
+	OriginOutputsFix = "outputs_fix"
+	OriginCoalesce   = "coalesce"
 )
 
 // origin is the prompt origin of the first prompt of a turn with reason r.
@@ -1442,6 +1443,22 @@ func (s *Service) finishCLIResult(ctx context.Context, runID string, opts Launch
 			s.recordMemoryValid(ctx, run)
 		}
 	}
+	// Outputs gate: the fix is one more prompt on the same session, and a run
+	// whose outputs stay invalid fails.
+	if cur, problems, fix := s.outputsCheck(ctx, run); len(problems) > 0 {
+		if fix {
+			text := outputsFixMessage(cur.OutputSpec, problems, "")
+			if s.requestOutputsFix(ctx, cur, "wire", problems, text) == nil {
+				if _, err := s.promptCLI(ctx, runID, cr, agentwire.Prompt{Text: text, Kind: "outputs_fix"}, nil, OriginOutputsFix); err == nil {
+					cr.result = nil
+					return
+				}
+			}
+		}
+		s.recordOutputsInvalid(ctx, cur, "wire", problems)
+		s.terminateCLI(ctx, runID, cr, StatusFailed, EndOutput, tokens)
+		return
+	}
 	// A run that waits for a request answer parks at once: keep-alive would
 	// hold the session for nothing. An open background task holds the session
 	// also with no keep_alive: the session end stops the task.
@@ -1586,6 +1603,15 @@ func (s *Service) afterCLIExit(ctx context.Context, runID string, opts LaunchOpt
 				s.recordMemoryValid(ctx, run)
 			}
 		}
+		// The session is gone: a run whose outputs are not valid fails here,
+		// with no fix turn.
+		if run.OutputsState != OutputsValid {
+			if cur, problems, _ := s.outputsCheck(ctx, run); len(problems) > 0 {
+				s.recordOutputsInvalid(ctx, cur, "wire", problems)
+				_ = s.TerminateTurn(ctx, runID, cr.turn, StatusFailed, EndOutput, cr.usageSoFar())
+				return
+			}
+		}
 		end := EndResult
 		if run.Session.KeepAliveMS > 0 {
 			end = EndKeepAlive
@@ -1645,6 +1671,10 @@ func (s *Service) stopCLIRun(runID string, cr *cliRun) {
 // CLI run first. The caller writes the terminal row.
 func (s *Service) teardownRuntime(ctx context.Context, run *Run) *pricing.TokenUsage {
 	removeRunEnvFile(run)
+	if run.Runtime == RuntimeSteps {
+		s.stopStepRun(ctx, run.ID)
+		return nil
+	}
 	var usage *pricing.TokenUsage
 	if cr := s.cliRunFor(run.ID); cr != nil && (run.TurnCount == 0 || cr.turn == run.TurnCount) {
 		usage = cr.usageSoFar()
@@ -1744,9 +1774,9 @@ func closeCLISession(sess *visor.Session) {
 // end reason restart (session_gone when it has no session), so that it
 // resumes after boot. While the visor does not answer, for example during its
 // upgrade, a live run stays live, the reaper leaves it alone, and the
-// reconcile tries again.
+// reconcile tries again. The child runs of Prompt steps are live runs too.
 func (s *Service) RecoverCLI(ctx context.Context) {
-	list, err := s.List(ctx, ListOpts{Status: string(StatusRunning), Limit: 500})
+	list, err := s.List(ctx, ListOpts{Status: string(StatusRunning), Limit: 500, Roles: sweepRoles()})
 	if err != nil {
 		s.log.Warn("list live runs", "error", err)
 		return

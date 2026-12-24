@@ -303,6 +303,10 @@ func (s *Service) SetKitSource(k KitSource) {
 // EffectiveActions returns the connector names, harness, and runtime that a
 // launch of this job uses. j.Name is the job index name.
 func (s *Service) EffectiveActions(ctx context.Context, ws string, j job.Job) (names []string, harness, runtime string, err error) {
+	if j.IsSteps() {
+		// A step run uses no connector and no harness.
+		return nil, "", RuntimeSteps, nil
+	}
 	var kit *job.KitYAML
 	if s.kits != nil {
 		kit = s.kits.OwnerKit(ctx, ws, j.Name)

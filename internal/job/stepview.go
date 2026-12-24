@@ -1,0 +1,202 @@
+package job
+
+import (
+	"cmp"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// StepView is one step of a job as the routes read it.
+type StepView struct {
+	ID         string            `json:"id"`
+	Index      int               `json:"index"` // 1-based, in file order
+	Name       string            `json:"name"`
+	Type       StepType          `json:"type"`
+	Run        string            `json:"run"`
+	Match      string            `json:"match"`
+	Extract    string            `json:"extract"`
+	AllowExit  []int             `json:"allow_exit"`
+	Prompt     string            `json:"prompt"`
+	PromptFile string            `json:"prompt_file"`
+	Job        string            `json:"job"`
+	JobAgent   string            `json:"job_agent"` // the owner agent of the called job; the route fills it
+	Harness    string            `json:"harness"`
+	Model      string            `json:"model"`
+	Inputs     map[string]string `json:"inputs"` // input name to its reference or its value as text
+	Outputs    Outputs           `json:"outputs"`
+	Retry      *Retry            `json:"retry"`
+	Timeout    string            `json:"timeout"`
+	OnFail     OnFail            `json:"on_fail"`
+	If         string            `json:"if"`
+	Rules      string            `json:"rules"`
+	UsedBy     []StepUse         `json:"used_by"`
+	ChangedBy  *StepChange       `json:"changed_by"`
+}
+
+// StepUse names a step that reads a value of another step.
+type StepUse struct {
+	Step   string   `json:"step"`
+	Fields []string `json:"fields"`
+}
+
+// StepChange is the change record of the last write of a step. T3b fills it.
+type StepChange struct {
+	ChangeID   string    `json:"change_id"`
+	AuthorKind string    `json:"author_kind"`
+	AuthorName string    `json:"author_name"`
+	At         time.Time `json:"at"`
+}
+
+// StepViews lists the steps of the job in file order, each with the steps
+// that read a value of it.
+func (j *Job) StepViews() []StepView {
+	uses := map[string][]StepUse{}
+	for _, r := range j.StepRefs() {
+		list := uses[r.Step]
+		if i := slices.IndexFunc(list, func(u StepUse) bool { return u.Step == r.From }); i >= 0 {
+			if !slices.Contains(list[i].Fields, r.Field) {
+				list[i].Fields = append(list[i].Fields, r.Field)
+			}
+		} else {
+			list = append(list, StepUse{Step: r.From, Fields: []string{r.Field}})
+		}
+		uses[r.Step] = list
+	}
+	out := make([]StepView, 0, len(j.Steps))
+	for i, s := range j.Steps {
+		v := StepView{
+			ID: s.ID, Index: i + 1, Name: s.Name, Type: s.Type(), Run: s.Run, Match: s.Match, Extract: s.Extract,
+			Prompt: s.Prompt, PromptFile: s.PromptFile, Job: s.Job, Harness: s.Harness.Name, Model: s.Model,
+			Inputs: flatInputs(s.Inputs), Outputs: s.Outputs, Timeout: s.Timeout, OnFail: cmp.Or(s.OnFail, OnFailStop),
+			If: s.If, Rules: s.RulesText(j.OnFail),
+		}
+		if v.AllowExit, v.UsedBy = s.AllowExit, uses[s.ID]; v.AllowExit == nil {
+			v.AllowExit = []int{}
+		}
+		if v.UsedBy == nil {
+			v.UsedBy = []StepUse{}
+		}
+		if r := s.Retry; !r.isZero() {
+			v.Retry = &r
+		}
+		out = append(out, v)
+	}
+	return out
+}
+
+// flatInputs gives each input of a step as text: its reference, or its
+// value.
+func flatInputs(in StepInputs) map[string]string {
+	out := make(map[string]string, len(in))
+	for _, i := range in {
+		out[i.Name] = cmp.Or(i.Ref, RenderValue(i.Value))
+	}
+	return out
+}
+
+// RulesText is the short text of the retry, time limit, failure, and
+// condition rules of a step. It joins one part for each rule. jobOnFail is
+// the on_fail key of the job: a stop wakes the agent, or sends an alert
+// with on_fail: alert.
+func (s Step) RulesText(jobOnFail OnFail) string {
+	parts := []string{s.retryRule(), s.timeRule(), s.failRule(jobOnFail)}
+	if s.If != "" {
+		parts = append(parts, s.ifRule())
+	}
+	return strings.Join(parts, " · ")
+}
+
+// retryRule is the retry rule of a step.
+func (s Step) retryRule() string {
+	r, n := s.Retry, s.Retry.Tries()
+	if n <= 1 && len(r.OnExit) == 0 {
+		return "No retry"
+	}
+	parts := []string{fmt.Sprintf("Tries %s", plural(n, "time"))}
+	if r.Delay != "" {
+		parts = append(parts, ruleTime(r.Delay)+" apart")
+	}
+	if r.Backoff > 1 {
+		parts = append(parts, "then "+backoffText(r.Backoff))
+	}
+	if len(r.OnExit) > 0 {
+		codes := make([]string, len(r.OnExit))
+		for i, c := range r.OnExit {
+			codes[i] = strconv.Itoa(c)
+		}
+		parts = append(parts, "only for exit "+strings.Join(codes, ", "))
+	}
+	return strings.Join(parts, ", ")
+}
+
+// backoffText names how much longer each next wait is.
+func backoffText(backoff float64) string {
+	if backoff == 2 {
+		return "twice as long"
+	}
+	if backoff == float64(int64(backoff)) {
+		return fmt.Sprintf("%d times as long", int64(backoff))
+	}
+	return fmt.Sprintf("%g times as long", backoff)
+}
+
+// timeRule is the time limit of a step.
+func (s Step) timeRule() string {
+	if s.Timeout == "" {
+		return "No time limit for the step"
+	}
+	return "Time limit " + ruleTime(s.Timeout)
+}
+
+// failRule is what happens after the step fails.
+func (s Step) failRule(jobOnFail OnFail) string {
+	switch {
+	case s.Type() == StepCheck:
+		return "Goes on when the result is true. Else the run is Skipped."
+	case s.OnFail == OnFailContinue:
+		return "Goes on if it fails"
+	case s.OnFail != OnFailAgent && jobOnFail == OnFailAlert:
+		return "Stops the run if it fails, then sends an alert"
+	default:
+		return "Stops the run if it fails, then wakes the agent"
+	}
+}
+
+// ifRule is the condition of a step.
+func (s Step) ifRule() string {
+	switch {
+	case strings.Contains(s.If, "failed("):
+		return "Only after a failure"
+	case strings.Contains(s.If, "always("):
+		return "Also after a failure"
+	}
+	return "Only when " + s.If
+}
+
+// ruleTime writes a duration of a rule in plain words.
+func ruleTime(text string) string {
+	d, err := time.ParseDuration(text)
+	if err != nil || d <= 0 {
+		return text
+	}
+	switch {
+	case d < time.Minute || d%time.Minute != 0:
+		return fmt.Sprintf("%d s", d/time.Second)
+	case d < time.Hour:
+		return fmt.Sprintf("%d min", d/time.Minute)
+	case d%time.Hour == 0:
+		return fmt.Sprintf("%d h", d/time.Hour)
+	}
+	return fmt.Sprintf("%d h %d min", d/time.Hour, d%time.Hour/time.Minute)
+}
+
+// plural is n with the word, plural when n is above one.
+func plural(n int, word string) string {
+	if n == 1 {
+		return "1 " + word
+	}
+	return fmt.Sprintf("%d %ss", n, word)
+}

@@ -196,7 +196,8 @@ func TestControlPlane_ScheduleFireDue(t *testing.T) {
 }
 
 // TestScheduleWhenGateSkips proves a gated-off due entry advances the
-// schedule and does not launch (A1/B25 regression).
+// schedule and does not launch (A1/B25 regression). It leaves one Skipped
+// run row.
 func TestScheduleWhenGateSkips(t *testing.T) {
 	dir := t.TempDir()
 	home.SetBase(dir)
@@ -244,9 +245,13 @@ func TestScheduleWhenGateSkips(t *testing.T) {
 	cp.FireDue(ctx)
 
 	var n int
-	_ = st.DB().QueryRow(`SELECT COUNT(*) FROM runs WHERE job_id=?`, j.ID).Scan(&n)
+	_ = st.DB().QueryRow(`SELECT COUNT(*) FROM runs WHERE job_id=? AND status <> 'skipped'`, j.ID).Scan(&n)
 	if n != 0 {
 		t.Fatalf("gated job launched %d run(s); want 0", n)
+	}
+	_ = st.DB().QueryRow(`SELECT COUNT(*) FROM runs WHERE job_id=? AND status='skipped' AND end_reason='when'`, j.ID).Scan(&n)
+	if n != 1 {
+		t.Fatalf("gated job made %d Skipped row(s); want 1", n)
 	}
 	var nextDue string
 	if err := st.DB().QueryRow(`SELECT next_due_at FROM schedules WHERE workspace_id=? AND job_id=?`, ws.ID, j.ID).Scan(&nextDue); err != nil {
@@ -1019,5 +1024,144 @@ func TestJobTakesAgentHarness(t *testing.T) {
 	}
 	if run.Harness != "fake" || run.Model != "m1" {
 		t.Fatalf("run harness=%q model=%q want fake/m1", run.Harness, run.Model)
+	}
+}
+
+// TestPromptStepChildDaemon proves that the daemon wires the launcher of the
+// child runs of Prompt steps: the step starts its child and takes its result.
+func TestPromptStepChildDaemon(t *testing.T) {
+	dir := t.TempDir()
+	home.SetBase(dir)
+	t.Setenv("TREBI_HOME", dir)
+	t.Setenv("TREBI_FAKE_HARNESS", "1")
+	t.Setenv("TREBI_FAKE_HARNESS_CMD", `echo "$TREBI_RUN_COMPLETE"`)
+	t.Cleanup(func() { home.SetBase("") })
+
+	wsPath := filepath.Join(dir, "ws")
+	writeFileAt(t, filepath.Join(wsPath, "agents", "lead", "AGENT.md"), "---\ndescription: Test agent.\nharness: fake\n---\n\nLead.\n")
+	writeFileAt(t, filepath.Join(wsPath, "agents", "lead", "flow", "JOB.md"), "---\nruntime: steps\nsteps:\n  - id: ask\n    prompt: Say hi.\n---\n")
+
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	cp := daemon.New(st, daemon.Options{QueueInterval: 30 * time.Millisecond})
+	ctx := context.Background()
+	ws, err := cp.Workspaces.Add(ctx, wsPath, "ws")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cp.Workspaces.RebuildIndex(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cp.Runs.DetachStepRuns(ctx) })
+	jobID := indexID(t, st, ws.ID, "lead/flow")
+	run, _, err := cp.Runs.CreateAndLaunch(ctx, runs.LaunchOpts{CreateOpts: runs.CreateOpts{
+		WorkspaceID: ws.ID, JobID: jobID, JobName: "lead/flow", Kind: runs.KindJob, Runtime: runs.RuntimeSteps, Reason: runs.ReasonManual,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done, err := cp.Runs.WaitFor(ctx, run.ID, waittest.D(10*time.Second))
+	if err != nil || done.Status != runs.StatusComplete {
+		t.Fatalf("run: %+v %v", done, err)
+	}
+	rows, err := cp.Runs.RunSteps(ctx, run.ID)
+	if err != nil || len(rows) != 1 || rows[0].Status != runs.StepOK || rows[0].ChildRunID == "" {
+		t.Fatalf("rows: %+v %v", rows, err)
+	}
+	child, err := cp.Runs.Get(ctx, rows[0].ChildRunID)
+	if err != nil || child.Role != runs.RoleStep || child.ParentRunID != run.ID || child.ParentStepID != "ask" || child.Reason != runs.ReasonStep {
+		t.Fatalf("child: %+v %v", child, err)
+	}
+}
+
+// TestJobStepDaemon proves that the daemon wires a Job step end to end. The
+// step queues the called job. The queue starts its run as a run of its own
+// job, with the kit of the owner agent of that job, in the chain of the
+// workflow run, and with the link to that run. The step takes the outputs of
+// the called run.
+func TestJobStepDaemon(t *testing.T) {
+	dir := t.TempDir()
+	home.SetBase(dir)
+	t.Setenv("TREBI_HOME", dir)
+	t.Setenv("TREBI_FAKE_HARNESS", "1")
+	t.Setenv("TREBI_FAKE_HARNESS_CMD", `printf %s "$TREBI_FAKE_PROMPT" > prompt.txt; printf '%s' '{"title":"Disk full on db-1"}' > "$TREBI_FAKE_ANSWER"; echo "$TREBI_RUN_COMPLETE"`)
+	t.Cleanup(func() { home.SetBase("") })
+
+	wsPath := filepath.Join(dir, "ws")
+	writeFileAt(t, filepath.Join(wsPath, "agents", "lead", "AGENT.md"), "---\ndescription: Test agent.\nharness: fake\n---\n\nLead.\n")
+	writeFileAt(t, filepath.Join(wsPath, "agents", "lead", "flow", "JOB.md"), "---\nruntime: steps\nsteps:\n  - {id: pick, job: b/pick, inputs: {count: 3}}\n---\n")
+	writeFileAt(t, filepath.Join(wsPath, "agents", "b", "AGENT.md"), "---\ndescription: B.\nharness: fake\nworking_dir: runs\n---\n\nRun.\n")
+	writeFileAt(t, filepath.Join(wsPath, "agents", "b", "pick", "JOB.md"),
+		"---\ninputs:\n  count: {type: integer}\noutputs: {title: {type: string, required: true}}\n---\n\nPick the worst of {{count}} errors.\n")
+	if err := os.MkdirAll(filepath.Join(wsPath, "agents", "b", "runs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	cp := daemon.New(st, daemon.Options{QueueInterval: 30 * time.Millisecond})
+	ctx := context.Background()
+	ws, err := cp.Workspaces.Add(ctx, wsPath, "ws")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cp.Workspaces.RebuildIndex(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cp.Runs.DetachStepRuns(ctx) })
+	run, _, err := cp.Runs.CreateAndLaunch(ctx, runs.LaunchOpts{CreateOpts: runs.CreateOpts{
+		WorkspaceID: ws.ID, JobID: indexID(t, st, ws.ID, "lead/flow"), JobName: "lead/flow", Kind: runs.KindJob,
+		Runtime: runs.RuntimeSteps, Reason: runs.ReasonManual, WorkingDir: wsPath,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cp.Start(runCtx)
+	defer cp.Stop()
+	done, err := cp.Runs.WaitFor(ctx, run.ID, waittest.D(20*time.Second))
+	if err != nil || done.Status != runs.StatusComplete {
+		t.Fatalf("run: %+v %v", done, err)
+	}
+	rows, err := cp.Runs.RunSteps(ctx, run.ID)
+	if err != nil || len(rows) != 1 || rows[0].Status != runs.StepOK || rows[0].EndReason != runs.StepEndExit ||
+		rows[0].Outputs["title"] != "Disk full on db-1" || rows[0].ChildQueueID == "" || rows[0].ChildRunID == "" {
+		t.Fatalf("rows: %+v %v", rows, err)
+	}
+	called, err := cp.Runs.Get(ctx, rows[0].ChildRunID)
+	if err != nil || called.Role != "" || called.Kind != runs.KindJob || called.Reason != runs.ReasonStep || called.ParentRunID != run.ID ||
+		called.ParentStepID != "pick" || called.JobName != "b/pick" || called.JobID != indexID(t, st, ws.ID, "b/pick") ||
+		called.TraceID != run.TraceID || called.Harness != "fake" || called.OutputsState != runs.OutputsValid ||
+		called.WorkingDir != filepath.Join(wsPath, "agents", "b", "runs") {
+		t.Fatalf("the called run: %+v %v", called, err)
+	}
+	// The prompt of the called job got the input of the step, and the hint
+	// names the owner agent of that job.
+	prompt, err := os.ReadFile(filepath.Join(wsPath, "agents", "b", "runs", "prompt.txt"))
+	if err != nil || !strings.HasPrefix(string(prompt), "Pick the worst of 3 errors.") || !strings.Contains(string(prompt), "This job runs for agent b.") {
+		t.Errorf("the prompt of the called run: %q %v", prompt, err)
+	}
+	// The called run is a turn of the chain of the workflow.
+	var depth int
+	var path string
+	if err := st.DB().QueryRow(`SELECT depth, path_json FROM run_turns WHERE run_id=? AND n=1`, called.ID).Scan(&depth, &path); err != nil {
+		t.Fatal(err)
+	}
+	if depth != 1 || path != `["`+run.JobID+`","`+called.JobID+`"]` {
+		t.Fatalf("the turn of the called run: depth %d path %s", depth, path)
+	}
+	// The queue row names the called run.
+	if n := queueCount(t, st, `connector='step' AND run_id='`+called.ID+`' AND result='launched'`); n != 1 {
+		t.Fatalf("queue rows of the call: %d, want 1", n)
+	}
+	if list, err := cp.Runs.List(ctx, runs.ListOpts{Job: called.JobID}); err != nil || len(list) != 1 || list[0].ID != called.ID {
+		t.Fatalf("the run list of the called job: %+v %v", list, err)
 	}
 }

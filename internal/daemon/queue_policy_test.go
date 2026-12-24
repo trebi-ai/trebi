@@ -681,6 +681,42 @@ func TestDeferredLaunchKeepsTrace(t *testing.T) {
 	}
 }
 
+// TestLaunchDeferredStepParent: the queued run of a Job step keeps the link
+// to the run and the step that started it, and the path of its chain.
+func TestLaunchDeferredStepParent(t *testing.T) {
+	clock := newTestClock()
+	cp, st, wsID, ctx := openQueuePlaneAt(t, "ops/waiter", "---\nharness: fake\n---\n\nGo.\n", clock.Now)
+	jobID := indexID(t, st, wsID, "ops/waiter")
+	item := &dispatch.QueueItem{
+		Connector: dispatch.ConnectorStep, WorkspaceID: wsID, JobID: jobID, JobName: "ops/waiter", Kind: dispatch.KindJob, TraceID: "trace-step",
+		Launch: &dispatch.LaunchRequest{Reason: string(runs.ReasonStep), Prompt: "Go.", ChainPath: []string{"jb-flow", jobID},
+			ParentRunID: "01PARENT", ParentStepID: "pick"},
+	}
+	if err := dispatch.NewQueue(st).Enqueue(ctx, item); err != nil {
+		t.Fatal(err)
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cp.Start(runCtx)
+	defer cp.Stop()
+	waittest.Until(quietT{t}, "queued launch", func() bool {
+		clock.Advance(3 * time.Second)
+		time.Sleep(50 * time.Millisecond)
+		return queueCount(t, st, `id='`+item.ID+`' AND result='launched'`) == 1
+	})
+	var parent, step, role, reason, trace string
+	var depth int
+	var path string
+	if err := st.DB().QueryRow(`SELECT COALESCE(r.parent_run_id,''), COALESCE(r.parent_step_id,''), r.role, r.reason, t.trace_id, t.depth, t.path_json
+		FROM runs r JOIN run_turns t ON t.run_id=r.id AND t.n=1 WHERE r.queue_id=?`, item.ID).
+		Scan(&parent, &step, &role, &reason, &trace, &depth, &path); err != nil {
+		t.Fatal(err)
+	}
+	if parent != "01PARENT" || step != "pick" || role != "" || reason != "step" || trace != "trace-step" || depth != 1 || path != `["jb-flow","`+jobID+`"]` {
+		t.Fatalf("run parent=%q step=%q role=%q reason=%q turn trace=%q depth=%d path=%s", parent, step, role, reason, trace, depth, path)
+	}
+}
+
 // TestQueueResumeWaitsForLiveTurn: a resume item for a run with a live turn
 // waits without an attempt, then reopens the run as its next turn.
 func TestQueueResumeWaitsForLiveTurn(t *testing.T) {

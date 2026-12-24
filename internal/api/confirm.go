@@ -52,6 +52,8 @@ func newConfirmGate() *confirmGate {
 		// The job handler asks, because its text lists the routes it removes.
 		"DELETE /v1/jobs/{name}": {2, nil, false},
 		"DELETE /v1/jobs/":       {-1, nil, false},
+		// The step handler asks, because its text names the step.
+		"DELETE /v1/jobs/{name}/steps/{id}": {-1, nil, false},
 		// The room handler asks, because its text names the chat, and only a share asks.
 		"PATCH /v1/workspaces/{id}/rooms/{connection}/{room}": {-1, nil, false},
 		// The artifact handler asks, because its text names an app and its data.

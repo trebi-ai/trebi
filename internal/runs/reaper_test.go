@@ -2,12 +2,16 @@ package runs
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/trebi-ai/trebi/internal/job"
 
 	agentvisor "github.com/trebi-ai/agent-visor"
 	agentwire "github.com/trebi-ai/agent-wire"
@@ -597,4 +601,103 @@ func TestReaperCLIKeepAliveFollowsActivity(t *testing.T) {
 	if got, err := svc.Get(ctx, run.ID); err != nil || got.EndReason != EndKeepAlive {
 		t.Fatalf("run after the window: %+v %v", got, err)
 	}
+}
+
+// TestReaperOutputsGate: a fresh completion sentinel with outputs that do
+// not fit sends the fix to the pane once. A second sentinel with the same
+// outputs ends the run failed on its outputs.
+func TestReaperOutputsGate(t *testing.T) {
+	dir := t.TempDir()
+	home.SetBase(dir)
+	t.Cleanup(func() { home.SetBase("") })
+	_ = home.EnsureDirs()
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	svc := New(st, nil, nil)
+	h := &paneStub{}
+	svc.panes = visor.NewPanes(func(context.Context) (visor.Host, error) { return h, nil })
+	ctx := context.Background()
+	run, err := svc.Create(ctx, CreateOpts{
+		WorkspaceID: "ws", JobID: "demo", JobName: "demo", Harness: "fake", PaneSession: "pane-1",
+		Outputs: job.Outputs{{Name: "title", Type: job.InputString, Required: true}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sentinel := CompletionSentinel(run.sentinelKey())
+	fix := outputsFixAsk + "\n- no outputs given.\nCall run.answer again with title. Then print the completion line again: `" + sentinel + "`"
+	r := NewReaper(svc)
+	now := time.Now()
+
+	h.show(sentinel)
+	r.gateCompletion(ctx, run, sentinel+"\n", now)
+	got, err := svc.Get(ctx, run.ID)
+	if err != nil || got.Status != StatusRunning || got.OutputFixes != 1 || got.OutputsState != OutputsPending {
+		t.Fatalf("after the fix: %s/%s fixes %d state %s (err %v)", got.Status, got.EndReason, got.OutputFixes, got.OutputsState, err)
+	}
+	if in := h.sent(); !slices.Equal(in, []string{fix, "\r"}) {
+		t.Fatalf("the pane got %q, want the fix text and Enter", in)
+	}
+
+	h.show(sentinel + "\n" + sentinel)
+	r.gateCompletion(ctx, run, sentinel+"\n"+sentinel+"\n", now)
+	got, err = svc.Get(ctx, run.ID)
+	if err != nil || got.Status != StatusFailed || got.EndReason != EndOutput || got.OutputsState != OutputsInvalid {
+		t.Fatalf("after the second sentinel: %s/%s state %s (err %v)", got.Status, got.EndReason, got.OutputsState, err)
+	}
+	if in := h.sent(); !slices.Equal(in, []string{"\x03"}) {
+		t.Fatalf("the pane got %q after the second sentinel, want only the stop of the teardown", in)
+	}
+}
+
+// paneStub is a session host that shows a fixed screen and records what
+// goes into the pane.
+type paneStub struct {
+	stubHost
+	mu     sync.Mutex
+	screen string
+	input  []string
+}
+
+func (h *paneStub) Keys(_ context.Context, _ string, data []byte) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.input = append(h.input, string(data))
+	return nil
+}
+
+func (h *paneStub) Paste(_ context.Context, _, text string) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.input = append(h.input, text)
+	return nil
+}
+
+func (h *paneStub) Screen(context.Context, string) (agentvisor.Screen, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return agentvisor.Screen{Lines: strings.Split(h.screen, "\n")}, nil
+}
+
+func (h *paneStub) Output(context.Context, string) (string, error) {
+	return "", errors.New("the pane keeps no history")
+}
+
+// show sets the screen of the pane.
+func (h *paneStub) show(screen string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.screen = screen
+}
+
+// sent gives and drops what went into the pane.
+func (h *paneStub) sent() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	out := h.input
+	h.input = nil
+	return out
 }

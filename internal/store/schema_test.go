@@ -507,3 +507,81 @@ func audienceOf(t *testing.T, s *Store, table, id string) string {
 	}
 	return aud
 }
+
+// TestMigration130 proves the rows of a step run: the table and its key are
+// there, an old run has the default role and no parent, and a row takes the
+// step columns.
+func TestMigration130(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "trebi.db")
+	d, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyStep(d, baseVersion, baseSchema()); err != nil {
+		t.Fatal(err)
+	}
+	for i, step := range migrations() {
+		if baseVersion+1+i >= 130 {
+			break
+		}
+		if err := applyStep(d, baseVersion+1+i, step); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := d.Exec(`INSERT INTO runs (id, workspace_id, job_id, status, trace_id, started_at, updated_at)
+		VALUES ('run_1', 'ws1', 'job_1', 'running', 't', 't', 't')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := OpenPath(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, name := range []string{"run_steps", "runs_parent"} {
+		var n int
+		if err := s.DB().QueryRow(`SELECT count(*) FROM sqlite_master WHERE name = ?`, name).Scan(&n); err != nil || n != 1 {
+			t.Fatalf("%s: %d (err %v)", name, n, err)
+		}
+	}
+	var role string
+	var parentRun, parentStep, fromStep, stepsJSON, outputsJSON sql.NullString
+	err = s.DB().QueryRow(`SELECT role, parent_run_id, parent_step_id, from_step, steps_json, outputs_json FROM runs WHERE id = 'run_1'`).
+		Scan(&role, &parentRun, &parentStep, &fromStep, &stepsJSON, &outputsJSON)
+	if err != nil || role != "" || parentRun.Valid || parentStep.Valid || fromStep.Valid || stepsJSON.Valid || outputsJSON.Valid {
+		t.Fatalf("an old run: role %q parent %v %v from %v steps %v outputs %v (err %v), want the defaults",
+			role, parentRun, parentStep, fromStep, stepsJSON, outputsJSON, err)
+	}
+	if _, err := s.DB().Exec(`UPDATE runs SET role = 'step', parent_run_id = 'run_0', parent_step_id = 'build', from_step = 'build',
+		steps_json = '{}', outputs_json = '{}' WHERE id = 'run_1'`); err != nil {
+		t.Fatal(err)
+	}
+	err = s.DB().QueryRow(`SELECT role, parent_run_id, parent_step_id, from_step, steps_json, outputs_json FROM runs WHERE id = 'run_1'`).
+		Scan(&role, &parentRun, &parentStep, &fromStep, &stepsJSON, &outputsJSON)
+	if err != nil || role != "step" || parentRun.String != "run_0" || parentStep.String != "build" || fromStep.String != "build" ||
+		stepsJSON.String != "{}" || outputsJSON.String != "{}" {
+		t.Fatalf("a step run: role %q parent %v %v from %v steps %v outputs %v (err %v)", role, parentRun, parentStep, fromStep, stepsJSON, outputsJSON, err)
+	}
+	if _, err := s.DB().Exec(`INSERT INTO run_steps (run_id, step_id, try, idx, type, status, started_at, end_reason, exit_code)
+		VALUES ('run_1', 'build', 1, 0, 'command', 'failed', 't', 'exit', 3)`); err != nil {
+		t.Fatalf("insert a step row: %v", err)
+	}
+	if _, err := s.DB().Exec(`INSERT INTO run_steps (run_id, step_id, try, idx, type, status, started_at)
+		VALUES ('run_1', 'build', 1, 0, 'command', 'ok', 't')`); err == nil {
+		t.Fatal("the same try of one step twice: want a key error")
+	}
+	var end string
+	var exit int
+	var errText string
+	var retry sql.NullString
+	if err := s.DB().QueryRow(`SELECT end_reason, exit_code, error, retry_at FROM run_steps WHERE run_id = 'run_1' AND step_id = 'build'`).
+		Scan(&end, &exit, &errText, &retry); err != nil || end != "exit" || exit != 3 || errText != "" || retry.Valid {
+		t.Fatalf("the step row: end %q exit %d error %q retry %v (err %v)", end, exit, errText, retry, err)
+	}
+}

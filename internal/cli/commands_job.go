@@ -26,6 +26,7 @@ func jobCommand() *cli.Command {
 		Commands: append(append(jobManageSubcommands(), jobLinkSubcommands()...),
 			runCommand(),
 			jobFileSubcommand(),
+			jobStepSubcommand(),
 			&cli.Command{
 				Name:      "status",
 				Usage:     "show job + latest run summary",
@@ -195,6 +196,7 @@ func jobManageSubcommands() []*cli.Command {
 				&cli.StringFlag{Name: "every", Usage: "interval trigger, for example 15m"},
 				&cli.StringFlag{Name: "agent", Usage: "required: the agent that owns the job; the job lands in the agent folder"},
 				&cli.StringFlag{Name: "folder", Usage: "folder of the job under its agent, with --agent"},
+				&cli.BoolFlag{Name: "steps", Usage: "make a job that runs steps, not a prompt; add them with trebi job step add"},
 				&cli.BoolFlag{Name: "validate", Usage: "check the definition; write nothing"},
 			},
 			Action: runJobCreate,
@@ -385,6 +387,8 @@ func runJobShow(_ context.Context, c *cli.Command) error {
 	return encodeJSON(c, body)
 }
 
+// runJobCreate makes a job from flags, from a file, or from stdin. With
+// --steps it makes a job that runs steps and has no step yet.
 func runJobCreate(_ context.Context, c *cli.Command) error {
 	name := c.Args().Get(0)
 	if name == "" {
@@ -399,7 +403,13 @@ func runJobCreate(_ context.Context, c *cli.Command) error {
 		Cron: c.String("cron"), Every: c.String("every"),
 		Agent: c.String("agent"), Folder: c.String("folder"),
 	}
+	steps := c.Bool("steps")
+	if steps && (spec.Prompt != "" || spec.Harness != "" || c.String("file") != "" || stdinPiped()) {
+		return fmt.Errorf("--steps takes no --prompt, --harness, or --file: a job that runs steps has no prompt; set them on a prompt step")
+	}
 	switch {
+	case steps:
+		spec.StepJob = true
 	case c.String("file") != "" || stdinPiped():
 		read, err := readFileOrStdin(c.String("file"))
 		if err != nil {
@@ -421,7 +431,17 @@ func runJobCreate(_ context.Context, c *cli.Command) error {
 		}
 		return encodeJSON(c, body)
 	}
-	return client.DoHTTP(spec.Build(), nil)
+	if !steps {
+		return client.DoHTTP(spec.Build(), nil)
+	}
+	var out struct {
+		Name string `json:"name"`
+	}
+	if err := client.DoHTTP(spec.Build(), &out); err != nil {
+		return err
+	}
+	fmt.Fprintf(outWriter(c), "Created %s (steps, 0 steps). Add a step with trebi job step add.\n", out.Name)
+	return nil
 }
 
 func runJobSet(_ context.Context, c *cli.Command) error {
@@ -916,7 +936,7 @@ func runJobTail(_ context.Context, c *cli.Command) error {
 var structuredPatchKeys = map[string]bool{ //nolint:gochecknoglobals // static key set, never mutated
 	"alerts": true, "notify": true, "env_file": true, "keep_runs": true, "related": true, "backup": true,
 	"contacts": true, "contacts_other": true, "admins": true, "people": true, "team.handoff": true,
-	"triggers": true, "inputs": true, "connectors": true, "memory": true, "disabled": true,
+	"triggers": true, "inputs": true, "outputs": true, "connectors": true, "memory": true, "disabled": true,
 }
 
 // patchValue decodes the value of a structured key as YAML. A value that does

@@ -13,8 +13,8 @@ func TestParseAll(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(all) != 20 {
-		t.Fatalf("got %d guides, want 20", len(all))
+	if len(all) != 21 {
+		t.Fatalf("got %d guides, want 21", len(all))
 	}
 	seen := map[string]bool{}
 	for _, g := range all {

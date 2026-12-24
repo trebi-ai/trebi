@@ -893,11 +893,16 @@ func (s *Service) approvalQuestion(ctx context.Context, runID string) string {
 }
 
 func (s *Service) onRunFailed(ctx context.Context, ev store.StreamEvent, attrs map[string]string) {
+	// A child run of a step, or a test run, alerts no one: its parent run
+	// does, and a test sends no alert.
+	if attrs["role"] != "" {
+		return
+	}
 	reason := s.reportedReason(ctx, ev.ID)
 	if attrs["owner_id"] != "" && attrs["kind"] == "job" && s.failureRouter != nil {
 		handled, err := s.failureRouter.RouteFailure(ctx, RunFailure{
 			RunID: ev.ID, WorkspaceID: attrs["workspace"], JobID: attrs["job_id"], JobName: attrs["job_name"],
-			OwnerID: attrs["owner_id"], EndReason: attrs["end_reason"], Reason: reason,
+			OwnerID: attrs["owner_id"], EndReason: attrs["end_reason"], Reason: reason, Runtime: attrs["runtime"],
 		})
 		if err != nil {
 			s.log.Warn("failure route", "run", ev.ID, "error", err)
@@ -950,6 +955,10 @@ func (s *Service) reportedReason(ctx context.Context, runID string) string {
 }
 
 func (s *Service) onRunUpdated(ctx context.Context, ev store.StreamEvent, attrs map[string]string) {
+	// The child of a step changes no item: its parent run does.
+	if attrs["role"] != "" {
+		return
+	}
 	// run.failed is only status failed. A timeout and a lost session end
 	// with run.updated, so they take the same failure path here.
 	if attrs["status"] == "timed_out" || (attrs["status"] == "exited" && attrs["end_reason"] == "session_gone") {

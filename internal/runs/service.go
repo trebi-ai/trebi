@@ -239,6 +239,9 @@ type Service struct {
 	skills     SkillResolver
 	kits       KitSource
 	email      EmailSource
+	stepSrc    StepSource
+	children   StepChildren
+	outRes     OutputsResolver
 	parker     *Parker
 	viewers    viewerSource      // nil: runs get no viewer
 	aud        *audience.Service // nil: runs get no audience
@@ -271,6 +274,8 @@ type Service struct {
 	hostClosed bool
 	// stopping is set at daemon shutdown: no CLI session registers after it.
 	stopping bool
+	// stepRuns holds the loop of each live step run.
+	stepRuns map[string]*stepRun
 
 	// usage stores the plan limit windows that run frames report.
 	usage *harness.UsageStore
@@ -519,6 +524,18 @@ type CreateOpts struct {
 	DryRun bool
 	// FolderEnv is the working dir .env that Env holds; nil when none loaded.
 	FolderEnv *folderenv.Summary
+	// Role is the role of a child run: step or test. Empty is a normal run.
+	Role string
+	// ParentRunID and ParentStepID name the run and the step that starts a
+	// child run.
+	ParentRunID  string
+	ParentStepID string
+	// FromStep is the step that a step run starts at.
+	FromStep string
+	// StepsJSON is the plan snapshot of a step run. It stays in the store.
+	StepsJSON []byte
+	// Outputs is the outputs contract of the run at its launch.
+	Outputs job.Outputs
 }
 
 // applyDefaults fills zero-valued launch fields.
@@ -529,7 +546,7 @@ func (o *CreateOpts) applyDefaults() {
 	if o.Reason == "" {
 		o.Reason = ReasonManual
 	}
-	if o.Harness == "" {
+	if o.Harness == "" && o.Runtime != RuntimeSteps {
 		o.Harness = "claude"
 	}
 	if o.Runtime == "" {
@@ -690,7 +707,8 @@ const runCols = `SELECT id, workspace_id, job_id, ` + jobNameSQL + `, kind, COAL
 	outcome, COALESCE(outcome_note,''), outcome_at, turn_count, turn_started_at, active_ms,
 	COALESCE(harness_version,''), trigger_batch_json, folder_env, trigger_route_id, COALESCE(trigger_source,''), pruned_at, backup_for, audience_id, viewer_id,
 	COALESCE(template_id,''), COALESCE(template_ref,''), COALESCE(template_title,''), COALESCE(template_revision,0),
-	COALESCE(follow_up_id,'')`
+	COALESCE(follow_up_id,''), COALESCE(role,''), COALESCE(parent_run_id,''), COALESCE(parent_step_id,''),
+	COALESCE(from_step,''), outputs_json, COALESCE(outputs_spec_json,''), COALESCE(outputs_state,''), COALESCE(output_fixes,0)`
 
 // HarnessActive reports whether a running run uses the harness name.
 func (s *Service) HarnessActive(ctx context.Context, name string) bool {
@@ -708,7 +726,28 @@ func (s *Service) Get(ctx context.Context, id string) (*Run, error) {
 	}
 	s.fillAccess(ctx, r)
 	s.fillTools(ctx, r)
-	return r, s.fillBlockers(ctx, []*Run{r})
+	list := []*Run{r}
+	var cost error
+	if r.Runtime == RuntimeSteps {
+		r.StepCostUSD, cost = s.stepCost(ctx, r.ID)
+	}
+	return r, errors.Join(cost, s.fillBlockers(ctx, list), s.fillStepSummaries(ctx, list))
+}
+
+// FirstRunSince gives the oldest run of the job that started at or after
+// since. A test and a step child are not runs of their own, and the run
+// excludeRunID is left out. It gives nil when the job has no such run.
+func (s *Service) FirstRunSince(ctx context.Context, jobID string, since time.Time, excludeRunID string) (*Run, error) {
+	var id string
+	err := s.st.DB().QueryRowContext(ctx, `SELECT id FROM runs WHERE job_id=? AND role='' AND id<>? AND started_at>=?
+		ORDER BY started_at, id LIMIT 1`, jobID, excludeRunID, since.UTC().Format(time.RFC3339Nano)).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return s.Get(ctx, id)
 }
 
 // Approval is a decided permission prompt for a run.
@@ -769,8 +808,13 @@ type ListOpts struct {
 	// Owner matches the runs of an agent (id or name) and of the jobs that it owns.
 	Owner string
 	// Since and Until bound started_at; both are optional.
-	Since  string
-	Until  string
+	Since string
+	Until string
+	// ParentRunID keeps the child runs of that run.
+	ParentRunID string
+	// Roles keeps the runs with one of these roles. Empty keeps every role
+	// but step, and all roles with ParentRunID.
+	Roles  []string
 	Limit  int
 	Cursor string
 }
@@ -780,9 +824,26 @@ func (o ListOpts) pseudoStatus() bool {
 	return o.Status == "idle" || o.Status == "waiting"
 }
 
-// query builds the SQL and args for List.
+// query builds the SQL and args for List. The children of a run are in start
+// order; every other list is newest first.
 func (o ListOpts) query() (string, []any) {
-	q := runCols + ` FROM runs WHERE 1=1`
+	q, args := o.where()
+	op, order := "<", "DESC"
+	if o.ParentRunID != "" {
+		op, order = ">", "ASC"
+	}
+	if o.Cursor != "" {
+		q += ` AND id ` + op + ` ?`
+		args = append(args, o.Cursor)
+	}
+	q = runCols + q + ` ORDER BY id ` + order + ` LIMIT ?`
+	return q, append(args, o.Limit)
+}
+
+// where is the WHERE clause of List from its filters, and its arguments. The
+// cursor and the limit are not in it.
+func (o ListOpts) where() (string, []any) { //nolint:gocyclo,funlen // one branch per filter of the list
+	q := ` FROM runs WHERE 1=1`
 	var args []any
 	if o.Workspace != "" {
 		q += ` AND workspace_id = ?`
@@ -852,6 +913,22 @@ func (o ListOpts) query() (string, []any) {
 		q += ` AND started_at <= ?`
 		args = append(args, o.Until)
 	}
+	if o.ParentRunID != "" {
+		q += ` AND parent_run_id = ?`
+		args = append(args, o.ParentRunID)
+	}
+	switch {
+	case len(o.Roles) > 0:
+		marks := make([]string, len(o.Roles))
+		for i, r := range o.Roles {
+			marks[i] = "?"
+			args = append(args, r)
+		}
+		q += ` AND role IN (` + strings.Join(marks, ",") + `)`
+	case o.ParentRunID == "":
+		q += ` AND role <> ?`
+		args = append(args, RoleStep)
+	}
 	if o.Q != "" {
 		like := "%" + strings.ToLower(strings.TrimSpace(o.Q)) + "%"
 		q += ` AND (LOWER(COALESCE(prompt_preview,'')) LIKE ? OR LOWER(` + jobNameSQL + `) LIKE ? OR LOWER(id) LIKE ?)`
@@ -862,12 +939,6 @@ func (o ListOpts) query() (string, []any) {
 		q += ` AND (` + cond + ` OR id = ?)`
 		args = append(append(args, vals...), o.Self)
 	}
-	if o.Cursor != "" {
-		q += ` AND id < ?`
-		args = append(args, o.Cursor)
-	}
-	q += ` ORDER BY id DESC LIMIT ?`
-	args = append(args, o.Limit)
 	return q, args
 }
 
@@ -903,7 +974,7 @@ func (s *Service) listPage(ctx context.Context, opts ListOpts) ([]*Run, error) {
 		return nil, err
 	}
 	_ = rows.Close() // read-only; the blocker reads need the connection
-	return out, s.fillBlockers(ctx, out)
+	return out, errors.Join(s.fillBlockers(ctx, out), s.fillStepSummaries(ctx, out))
 }
 
 // LastComplete returns the newest complete run of an owner other than
@@ -1199,14 +1270,15 @@ func (s *Service) TerminateTurn(ctx context.Context, id string, turn int, status
 	var rev int64
 	alreadyTerminal, stale := false, false
 	err := s.st.WithBusTx(ctx, func(tx *sql.Tx) error {
-		var cur, jobID, jobName, wsID, harness, kind, ownerID, turnStart string
+		var cur, jobID, jobName, wsID, harness, kind, ownerID, turnStart, runtime, role string
 		var turnCount int
 		err := tx.QueryRow(`SELECT r.revision, r.status, r.job_id, COALESCE(j.name,''), r.workspace_id, COALESCE(r.harness,''),
-				COALESCE(r.kind,'job'), COALESCE(j.owner_id,''), r.turn_count, COALESCE(r.turn_started_at, r.started_at)
+				COALESCE(r.kind,'job'), COALESCE(j.owner_id,''), r.turn_count, COALESCE(r.turn_started_at, r.started_at),
+				COALESCE(r.runtime,'tui'), COALESCE(r.role,'')
 				FROM runs r
 				LEFT JOIN job_index j ON j.id = r.job_id
 				WHERE r.id = ?`, id).
-			Scan(&rev, &cur, &jobID, &jobName, &wsID, &harness, &kind, &ownerID, &turnCount, &turnStart)
+			Scan(&rev, &cur, &jobID, &jobName, &wsID, &harness, &kind, &ownerID, &turnCount, &turnStart, &runtime, &role)
 		if err != nil {
 			return err
 		}
@@ -1224,17 +1296,14 @@ func (s *Service) TerminateTurn(ctx context.Context, id string, turn int, status
 		if err := te.write(tx); err != nil {
 			return err
 		}
-		s.journalEnd(ctx, tx, id, status, end)
-		topic := "run.updated"
-		if status == StatusFailed {
-			topic = "run.failed"
+		// A run that a when: gate or a check step skipped did no work, so the journal has no row for it.
+		if !gateSkip(status, end) {
+			s.journalEnd(ctx, tx, id, status, end)
 		}
+		frame := endFrame{jobID: jobID, jobName: jobName, ws: wsID, harness: harness, kind: kind, owner: ownerID, runtime: runtime, role: role}
 		_, err = store.AppendInTx(tx, store.BusEvent{
-			Topic: topic, Entity: "run", EntityID: id, Action: "updated", Revision: rev,
-			Attrs: map[string]string{
-				"end_reason": string(end), "status": string(status), "turn": strconv.Itoa(turnCount),
-				"job_id": jobID, "job_name": jobName, "workspace": wsID, "harness": harness, "kind": kind, "owner_id": ownerID,
-			},
+			Topic: endTopic(status, end), Entity: "run", EntityID: id, Action: "updated", Revision: rev,
+			Attrs: frame.attrs(status, end, turnCount),
 		})
 		return err
 	})
@@ -1772,11 +1841,14 @@ func (s *Service) Counts(ctx context.Context) (total, running int, err error) {
 
 // StatusByJob returns the newest run status and live run ids per job ID.
 // A human outcome overrides the newest run's machine status, so a marked run
-// shows through in job health and last_status.
+// shows through in job health and last_status. A run that a when: gate or a
+// check step skipped is not the newest run: it changes no job status. A test
+// of a step is neither.
 func (s *Service) StatusByJob(ctx context.Context) (last map[string]Status, live map[string][]string, err error) {
+	notTest := notTestSQL("runs")
 	rows, err := s.st.DB().QueryContext(ctx, `
-		SELECT job_id, id, status, COALESCE(outcome,'') FROM runs WHERE kind='job' AND (
-			status='running' OR id IN (SELECT MAX(id) FROM runs WHERE kind='job' GROUP BY job_id)
+		SELECT job_id, id, status, COALESCE(outcome,'') FROM runs WHERE kind='job' AND `+notTest+` AND (
+			status='running' OR id IN (SELECT MAX(id) FROM runs WHERE kind='job' AND `+notTest+` AND NOT `+store.SkippedRunSQL("status", "end_reason")+` GROUP BY job_id)
 		)`)
 	if err != nil {
 		return nil, nil, err
@@ -1819,7 +1891,7 @@ func (s *Service) RebuildRedactors(ctx context.Context) {
 	if s.secrets == nil {
 		return
 	}
-	list, err := s.List(ctx, ListOpts{Status: string(StatusRunning), Limit: 500})
+	list, err := s.List(ctx, ListOpts{Status: string(StatusRunning), Limit: 500, Roles: sweepRoles()})
 	if err != nil {
 		s.log.Warn("list live runs for redaction", "err", err)
 		return
@@ -1902,6 +1974,12 @@ func newRun(id string, now time.Time, opts CreateOpts) *Run {
 		ResumeAttempts:  opts.ResumeAttempts,
 		TurnCount:       1,
 		TurnStartedAt:   &now,
+		Role:            opts.Role,
+		ParentRunID:     opts.ParentRunID,
+		ParentStepID:    opts.ParentStepID,
+		FromStep:        opts.FromStep,
+		OutputsState:    launchOutputsState(opts.Outputs),
+		OutputSpec:      opts.Outputs,
 		Session: SessionSpec{
 			MaxDurationMS: opts.MaxDurationMS,
 			IdleTimeoutMS: opts.IdleTimeoutMS,
@@ -1945,6 +2023,15 @@ func insertRunRow(tx *sql.Tx, run *Run, opts CreateOpts, nowStr string) error {
 		s := string(b)
 		folderEnvJSON = &s
 	}
+	var stepsJSON any
+	if len(opts.StepsJSON) > 0 {
+		stepsJSON = string(opts.StepsJSON)
+	}
+	outputsSpec := ""
+	if len(opts.Outputs) > 0 {
+		b, _ := json.Marshal(opts.Outputs)
+		outputsSpec = string(b)
+	}
 
 	_, err := tx.Exec(`INSERT INTO runs (
 		id, workspace_id, job_id, kind, reason, status, prompt_preview, inputs_json,
@@ -1954,8 +2041,9 @@ func insertRunRow(tx *sql.Tx, run *Run, opts CreateOpts, nowStr string) error {
 		started_at, max_duration_ms, idle_timeout_ms, keep_alive_ms, nudge_ms,
 		previous_run_id, resume_attempts, queue_id, trace_id, memory_hash, revision, updated_at,
 		connectors_json, turn_count, turn_started_at, tokens_model, folder_env, backup_for, send_json,
-		viewer_id, audience_id, follow_up_id
-	) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		viewer_id, audience_id, follow_up_id, role, parent_run_id, parent_step_id, from_step, steps_json,
+		outputs_spec_json, outputs_state, output_fixes
+	) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		run.ID, opts.WorkspaceID, opts.JobID, opts.Kind, string(opts.Reason), string(StatusRunning),
 		run.PromptPreview, inputsJSON, trigEventID, trigInteg, capJSON, varsJSON, batchJSON,
 		store.NullStr(opts.ConversationKey), store.NullStr(opts.ConversationID), store.NullStr(opts.WorkingDir), store.NullStr(opts.SessionID), opts.Runtime, opts.Harness, store.NullStr(opts.PaneSession),
@@ -1964,6 +2052,8 @@ func insertRunRow(tx *sql.Tx, run *Run, opts CreateOpts, nowStr string) error {
 		store.NullStr(opts.PreviousRunID), opts.ResumeAttempts, queueID, opts.TraceID, opts.MemoryHash, 1, nowStr,
 		connectorsJSON, 1, nowStr, store.NullStr(opts.Model), folderEnvJSON, opts.BackupFor, sendJSON,
 		run.ViewerID, run.AudienceID, store.NullStr(opts.FollowUpID),
+		opts.Role, store.NullStr(opts.ParentRunID), store.NullStr(opts.ParentStepID), store.NullStr(opts.FromStep), stepsJSON,
+		outputsSpec, string(run.OutputsState), 0,
 	)
 	if err != nil {
 		return err
@@ -2038,16 +2128,19 @@ func (s *Service) Reopen(ctx context.Context, id string, opts CreateOpts) (*Run,
 		}
 		n++
 		rev++
+		// The values of the outputs stay. A new turn gets its own fix turn.
 		_, err := tx.Exec(`UPDATE runs SET status=?, end_reason=NULL, ended_at=NULL,
 			outcome=NULL, outcome_note='', outcome_at=NULL,
 			turn_count=?, turn_started_at=?, actor_token_hash=?, runtime=?, pane_session=?, attach_kind=?,
 			runtime_pid=NULL, session_id=COALESCE(NULLIF(?,''), session_id), memory_hash=?,
 			max_duration_ms=?, idle_timeout_ms=?, keep_alive_ms=?, nudge_ms=?, resume_attempts=?,
 			follow_up_id=COALESCE(NULLIF(?,''), follow_up_id),
+			output_fixes=0, outputs_state=CASE WHEN outputs_state=? THEN ? ELSE outputs_state END,
 			revision=?, updated_at=?, viewer_id=COALESCE(NULLIF(?,''), viewer_id), audience_id=COALESCE(NULLIF(?,''), audience_id) WHERE id=?`,
 			string(StatusRunning), n, nowStr, opts.ActorTokenHash, opts.Runtime, store.NullStr(opts.PaneSession),
 			store.NullStr(attachKindFor(opts)), opts.SessionID, opts.MemoryHash,
 			opts.MaxDurationMS, opts.IdleTimeoutMS, opts.KeepAliveMS, opts.NudgeMS, opts.ResumeAttempts, opts.FollowUpID,
+			OutputsInvalid, OutputsPending,
 			rev, nowStr, viewerID, audienceID, id)
 		if err != nil {
 			return err
@@ -2250,9 +2343,11 @@ func dailyStats(rows []statsRow, from, now time.Time) []StatsDay {
 // statsRows reads the runs and the turns of the report window. A run counts
 // on the day it started; each turn is priced on the day it started. A human
 // outcome overrides the machine status here, so a marked run counts as its
-// verdict in the ok/fail totals and day buckets.
+// verdict in the ok/fail totals and day buckets. A run that a when: gate or a
+// check step skipped is no run of the report. A test of a step is no run
+// either, but its turns cost.
 func (s *Service) statsRows(ctx context.Context, opts StatsOpts, from time.Time) ([]statsRow, error) {
-	filter := ""
+	filter := ` AND NOT ` + store.SkippedRunSQL("r.status", "r.end_reason")
 	var fargs []any
 	if opts.Workspace != "" {
 		filter += ` AND r.workspace_id = ?`
@@ -2268,7 +2363,7 @@ func (s *Service) statsRows(ctx context.Context, opts StatsOpts, from time.Time)
 	}
 	fromStr := from.Format(time.RFC3339)
 	rows, err := s.st.DB().QueryContext(ctx, `SELECT r.started_at, r.status, COALESCE(r.outcome,'')
-		FROM runs r WHERE r.started_at >= ?`+filter, append([]any{fromStr}, fargs...)...)
+		FROM runs r WHERE r.started_at >= ?`+filter+` AND `+notTestSQL("r"), append([]any{fromStr}, fargs...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -2391,6 +2486,8 @@ func (s *Service) scanRun(row rowScanner) (*Run, error) {
 	var outcomeStatus, outcomeNote, outcomeAt, prunedAt sql.NullString
 	var tplID, tplRef, tplTitle, followUpID string
 	var tplRev int
+	var outputsJSON, outputsSpec sql.NullString
+	var outputFixes int64
 	err := row.Scan(
 		&r.ID, &ws, &r.JobID, &r.JobName, &kind, &reason, &status, &endReason,
 		&prompt, &sess, &harness, &runtime, &pane,
@@ -2401,10 +2498,19 @@ func (s *Service) scanRun(row rowScanner) (*Run, error) {
 		&memoryHash, &runtimePID, &attachKind, &outcomeStatus, &outcomeNote, &outcomeAt, &turnCount, &turnStarted, &activeMS,
 		&harnessVersion, &batchJSON, &folderEnvJSON, &trigRoute, &trigSource, &prunedAt, &r.BackupFor, &r.AudienceID, &r.ViewerID,
 		&tplID, &tplRef, &tplTitle, &tplRev, &followUpID,
+		&r.Role, &r.ParentRunID, &r.ParentStepID, &r.FromStep, &outputsJSON,
+		&outputsSpec, &r.OutputsState, &outputFixes,
 	)
 	if err != nil {
 		return nil, err
 	}
+	if outputsJSON.Valid && outputsJSON.String != "" {
+		_ = json.Unmarshal([]byte(outputsJSON.String), &r.Outputs)
+	}
+	if outputsSpec.Valid && outputsSpec.String != "" {
+		_ = json.Unmarshal([]byte(outputsSpec.String), &r.OutputSpec)
+	}
+	r.OutputFixes = int(outputFixes)
 	if tplID != "" {
 		r.Template = &TemplateUse{ID: tplID, Ref: tplRef, Title: tplTitle, Revision: tplRev}
 	}

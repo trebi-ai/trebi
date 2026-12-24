@@ -636,3 +636,89 @@ func TestLinkViewEmptyLists(t *testing.T) {
 		t.Fatalf("view: %s", b)
 	}
 }
+
+func TestParseStepJob(t *testing.T) {
+	t.Parallel()
+	j := parseStepsJob(t, "---\ntitle: Backup\nsteps:\n  - id: dump\n    run: pg_dump\non_fail: alert\n---\nNotes for the job.\n")
+	if j.Runtime != job.RuntimeSteps || !j.IsSteps() || j.Prompt != "" || j.Notes != "Notes for the job." || len(j.Steps) != 1 || j.OnFail != job.OnFailAlert {
+		t.Fatalf("runtime %q prompt %q notes %q steps %+v on_fail %q", j.Runtime, j.Prompt, j.Notes, j.Steps, j.OnFail)
+	}
+	// A step job has no harness at the job level.
+	if got := j.Choice(nil); got != (job.HarnessChoice{}) {
+		t.Fatalf("Choice = %+v", got)
+	}
+	if got := j.ChoiceOn(nil, "codex"); got != (job.HarnessChoice{}) {
+		t.Fatalf("ChoiceOn = %+v", got)
+	}
+	if d := j.LaunchDefaultsOn(nil, "codex"); d.Harness != "" || d.Model != "" {
+		t.Fatalf("launch defaults = %+v", d)
+	}
+	if got := j.ResolvedHarness(nil); got != "" {
+		t.Fatalf("ResolvedHarness = %q", got)
+	}
+	// The runtime key alone makes a step job, with no steps yet.
+	empty := parseStepsJob(t, "---\nruntime: steps\n---\nNotes.\n")
+	if !empty.IsSteps() || empty.Prompt != "" || empty.Notes != "Notes." {
+		t.Fatalf("empty step job: runtime %q prompt %q notes %q", empty.Runtime, empty.Prompt, empty.Notes)
+	}
+	prompt := parseTyped(t, typedJob)
+	if prompt.IsSteps() || prompt.Choice(nil).Harness == "" {
+		t.Fatal("a prompt job must keep its harness")
+	}
+}
+
+func TestStepsConflictIssues(t *testing.T) {
+	t.Parallel()
+	const steps = "steps:\n  - {id: dump, run: pg_dump}\n"
+	cases := []struct {
+		name  string
+		path  string
+		fm    string
+		owner string
+		want  []string // path code/severity
+	}{
+		{"agent file", "/ws/agents/ops/AGENT.md", steps, "ops", []string{"steps steps_conflict/error"}},
+		{"linked job", "/ws/agents/ops/backup/JOB.md", "template: reporter/daily\n" + steps, "ops", []string{"steps steps_conflict/error"}},
+		{"runtime tui", "/ws/agents/ops/backup/JOB.md", "runtime: tui\n" + steps, "ops", []string{"steps steps_conflict/error"}},
+		{"runtime cli", "/ws/agents/ops/backup/JOB.md", "runtime: cli\n" + steps, "ops", []string{"steps steps_conflict/error"}},
+		{"no steps", "/ws/agents/ops/backup/JOB.md", "runtime: steps\n", "ops", []string{"steps steps_conflict/warning"}},
+		{"harness", "/ws/agents/ops/backup/JOB.md", "harness: claude\n" + steps, "ops", []string{"harness steps_conflict/error"}},
+		{"continue_prompt", "/ws/agents/ops/backup/JOB.md", "runtime: steps\ncontinue_prompt: Say hi.\n", "ops", []string{"steps steps_conflict/warning", "continue_prompt steps_conflict/error"}},
+		{"on_fail without owner", "/ws/agents/ops/backup/JOB.md", "runtime: steps\non_fail: agent\n", "", []string{"steps steps_conflict/warning", "on_fail step_invalid/warning"}},
+		{"on_fail on a prompt job", "/ws/agents/ops/backup/JOB.md", "on_fail: alert\n", "ops", []string{"on_fail step_invalid/warning"}},
+		{"on_fail value", "/ws/agents/ops/backup/JOB.md", "runtime: steps\non_fail: stop\n", "ops", []string{"steps steps_conflict/warning", "on_fail step_invalid/error"}},
+		{"clean", "/ws/agents/ops/backup/JOB.md", steps + "on_fail: agent\n", "ops", nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			j, err := job.ParseBytes(tc.path, []byte("---\n"+tc.fm+"---\nBody.\n"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			j.Owner = tc.owner
+			var got []string
+			for _, is := range j.Issues(false) {
+				got = append(got, is.Path+" "+is.Code+"/"+is.Severity)
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("issues =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(tc.want, "\n"))
+			}
+			// A file that is not a job keeps its prompt and its runtime.
+			if tc.name == "agent file" && (j.Runtime != "" || j.Prompt != "Body." || j.IsSteps()) {
+				t.Fatalf("the agent became a step job: runtime %q prompt %q", j.Runtime, j.Prompt)
+			}
+		})
+	}
+	// A route trigger that continues a conversation or answers in a chat has
+	// no conversation on a step job.
+	j := &job.Job{Kind: "job", Runtime: job.RuntimeSteps, Owner: "ops", Steps: job.Steps{{ID: "dump", Run: "pg_dump"}},
+		Triggers: []job.Trigger{{Family: "event", Replies: job.RepliesContinue}, {Family: "event", Chat: job.ChatReply}}}
+	var got []string
+	for _, is := range j.Issues(false) {
+		got = append(got, is.Path+" "+is.Code+"/"+is.Severity)
+	}
+	if want := []string{"triggers[0].replies steps_conflict/error", "triggers[1].chat steps_conflict/error"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("route triggers = %v, want %v", got, want)
+	}
+}

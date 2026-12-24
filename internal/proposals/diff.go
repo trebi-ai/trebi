@@ -10,6 +10,12 @@ import (
 // UnifiedDiff renders a line-oriented unified diff for review. Mail bodies
 // truncate it; the UI uses the proposal's stored endpoint contents directly.
 func UnifiedDiff(base, proposed string) string {
+	return UnifiedDiffFiles("AGENT.md (reviewed)", "AGENT.md (proposed)", base, proposed)
+}
+
+// UnifiedDiffFiles is UnifiedDiff with the names of the two files in its
+// headers. Equal texts give "".
+func UnifiedDiffFiles(fromName, toName, base, proposed string) string {
 	if base == proposed {
 		return ""
 	}
@@ -17,9 +23,9 @@ func UnifiedDiff(base, proposed string) string {
 	nextLines := splitKeepEmpty(strings.SplitAfter(proposed, "\n"))
 	diff := difflib.UnifiedDiff{
 		A:        baseLines,
-		FromFile: "AGENT.md (reviewed)",
+		FromFile: fromName,
 		B:        nextLines,
-		ToFile:   "AGENT.md (proposed)",
+		ToFile:   toName,
 		Context:  3,
 	}
 	text, err := difflib.GetUnifiedDiffString(diff)

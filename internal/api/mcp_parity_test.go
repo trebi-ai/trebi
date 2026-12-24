@@ -302,10 +302,12 @@ func mcpTestMux() *http.ServeMux {
 	s.routeConnectors(mux)
 	s.routeRouting(mux)
 	s.routeJobs(mux)
+	s.routeSteps(mux)
 	s.routeMemory(mux)
 	s.routeMobile(mux)
 	s.routeQueue(mux)
 	s.routeProposals(mux)
+	s.routeJobChanges(mux)
 	s.routeRequests(mux)
 	s.routeRuns(mux)
 	s.routeSettings(mux)
@@ -340,9 +342,13 @@ var knownFields = []tools.DocField{ //nolint:gochecknoglobals // static probe li
 	{Name: "channel_type", Type: "string"}, {Name: "channel_ref", Type: "string"},
 	{Name: "content", Type: "string"}, {Name: "force", Type: "boolean"}, {Name: "at", Type: "string"},
 	{Name: "text", Type: "string"}, {Name: "body", Type: "string"}, {Name: "entry_id", Type: "string"},
-	{Name: "status", Type: "string"}, {Name: "note", Type: "string"},
+	{Name: "status", Type: "string"}, {Name: "note", Type: "string"}, {Name: "change", Type: "string"},
 	{Name: "owner", Type: "string"}, {Name: "effective_for", Type: "string"}, {Name: "to_scope", Type: "string"},
 	{Name: "to_owner", Type: "string"}, {Name: "to_workspace", Type: "string"}, {Name: "replace", Type: "boolean"},
+	{Name: "step", Type: "string"}, {Name: "set", Type: "object"}, {Name: "after", Type: "string"},
+	{Name: "from_step", Type: "string"}, {Name: "try", Type: "number"}, {Name: "steps", Type: "array"},
+	{Name: "skip_checks", Type: "boolean"}, {Name: "stream", Type: "string"},
+	{Name: "from_run", Type: "string"}, {Name: "run_earlier", Type: "boolean"}, {Name: "show", Type: "boolean"},
 	{Name: "rename", Type: "string"}, {Name: "skill_scope", Type: "string"}, {Name: "skill_owner", Type: "string"},
 	{Name: "reveal", Type: "boolean"},
 	{Name: "direction", Type: "string"}, {Name: "thread", Type: "string"},

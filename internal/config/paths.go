@@ -479,6 +479,7 @@ func (l *pathEntryList) addCore(cfg *Config) {
 	l.add("defaults.related.min_normal", strconv.Itoa(rel.MinNormal), strconv.Itoa(relDef.MinNormal))
 	l.add("defaults.related.max_terms", strconv.Itoa(rel.MaxTerms), strconv.Itoa(relDef.MaxTerms))
 	l.add("defaults.keep_runs", strconv.Itoa(cfg.Defaults.KeepRuns), strconv.Itoa(DefaultKeepRuns))
+	l.add("defaults.keep_skips", strconv.Itoa(cfg.Defaults.KeepSkips), strconv.Itoa(DefaultKeepSkips))
 	l.add("api.host", cfg.API.HostOrDefault(), DefaultAPIHost)
 	l.add("api.port", strconv.Itoa(cfg.API.PortOrDefault()), strconv.Itoa(DefaultAPIPort))
 	l.add("api.tls.cert", cfg.API.TLS.Cert, "")
@@ -764,14 +765,18 @@ func (c *Config) setDefaultsKey(path, value string) (handled bool, err error) {
 		}
 		c.Defaults.Memory.MaxBytes = n
 		return true, nil
-	case "defaults.keep_runs":
-		c.Defaults.KeepRuns = DefaultKeepRuns
+	case "defaults.keep_runs", "defaults.keep_skips":
+		n, def := &c.Defaults.KeepRuns, DefaultKeepRuns
+		if path == "defaults.keep_skips" {
+			n, def = &c.Defaults.KeepSkips, DefaultKeepSkips
+		}
+		*n = def
 		if v := strings.TrimSpace(value); v != "" {
-			n, err := strconv.Atoi(v)
-			if err != nil || n < 0 {
+			set, err := strconv.Atoi(v)
+			if err != nil || set < 0 {
 				return true, fmt.Errorf("%s: want non-negative integer", path)
 			}
-			c.Defaults.KeepRuns = n
+			*n = set
 		}
 		return true, nil
 	case "defaults.state.max_rows", "defaults.state.max_bytes":
@@ -1490,6 +1495,7 @@ func pathKeyDescriptions() map[string]string {
 		"defaults.related.max_terms":     "Most words of one message that the match uses, 4 to 64 (default 24)",
 
 		"defaults.keep_runs":            "Finished runs that keep their details, for each job or agent; 0 = all (default 30)",
+		"defaults.keep_skips":           "Skipped runs that each job or agent keeps; 0 = all (default 20)",
 		"api.host":                      "HTTP bind host (default 127.0.0.1; 0.0.0.0 opens LAN)",
 		"api.port":                      "HTTP bind port (default 7433; 0 = ephemeral, written to api.json)",
 		"api.tls.cert":                  "PEM cert path; required with api.tls.key for non-loopback HTTPS",

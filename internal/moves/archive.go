@@ -126,6 +126,7 @@ var tables = []tableSpec{ //nolint:gochecknoglobals // read-only table list; the
 	{name: "run_events", where: inRuns, drop: []string{"id"}},
 	{name: "run_segments", where: inRuns, drop: []string{"id"}},
 	{name: "run_resources", where: inRuns},
+	{name: "run_steps", where: inRuns, clear: map[string]any{"visor_session_id": ""}},
 	{name: "approvals", where: inRuns},
 	{name: "event_queue", where: byWS, clear: map[string]any{"claimed_at": nil}},
 	{name: "event_queue_batch", where: `queue_id IN (SELECT id FROM event_queue WHERE workspace_id = ?)`},
@@ -141,6 +142,8 @@ var tables = []tableSpec{ //nolint:gochecknoglobals // read-only table list; the
 	{name: "chains", where: byWS},
 	{name: "chain_hops", where: byWS, clear: map[string]any{"claimed_at": nil}},
 	{name: "agent_proposals", where: byWS},
+	// A change record keeps its job id, which moves with the workspace.
+	{name: "job_changes", where: byWS},
 	{name: "artifacts", where: byWS},
 	{name: "artifact_versions", where: inArtifact},
 	{name: "artifact_files", where: inArtifact},

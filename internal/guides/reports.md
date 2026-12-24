@@ -190,9 +190,9 @@ trebi artifact render cars --format email --out mail.html   # the whole mail; it
 
 Look at the `email` render before the first send. It shows the subject, the recipients, the cards, and the trace footer.
 
-## The job steps
+## The parts of a report job
 
-A job that fills a report does three steps, in this sequence:
+A job that fills a report does three parts, in this sequence:
 
 1. Collect the facts, and write them to `data.json`. The file must agree with `schema.json`.
 2. Save the data: `trebi artifact put cars --data data.json`. Trebi checks the data and fills the template into a new version.

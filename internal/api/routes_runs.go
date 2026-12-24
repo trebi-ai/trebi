@@ -51,14 +51,21 @@ type runCreateRequest struct {
 	Inputs         map[string]any `json:"inputs"`
 	Event          *runEventRef   `json:"event"`
 	// Force skips the match stage of the trigger of Event.
-	Force           bool   `json:"force"`
-	DryRun          bool   `json:"dry_run"`
-	Harness         string `json:"harness"`
-	Runtime         string `json:"runtime,omitempty"` // cli|tui
-	IdempotencyKey  string `json:"idempotency_key"`
+	Force          bool   `json:"force"`
+	DryRun         bool   `json:"dry_run"`
+	Harness        string `json:"harness"`
+	Runtime        string `json:"runtime,omitempty"` // cli|tui
+	IdempotencyKey string `json:"idempotency_key"`
+	// SkipChecks passes the check steps of a step job (D8).
+	SkipChecks      bool `json:"skip_checks"`
 	followUpID      string
 	conversationKey string
 	jobID           string
+	// stepPlan, role and fromStep make the run a test of one step (T3c).
+	// A client cannot set them: the step test route fills them.
+	stepPlan *runs.StepPlan
+	role     string
+	fromStep string
 	// inputs is the prompt text of the filled inputs; trigger is the
 	// stored event of a run from an event.
 	inputs  map[string]string
@@ -85,6 +92,7 @@ func (s *Server) routeRuns(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/runs/{id}/chapters", s.handleRunChapters)
 	mux.HandleFunc("GET /v1/runs/{id}/activity", s.handleRunActivity)
 	mux.HandleFunc("GET /v1/runs/{id}/resources", s.handleRunResources)
+	mux.HandleFunc("GET /v1/runs/{id}/outputs", s.handleRunOutputs)
 	mux.HandleFunc("GET /v1/runs/{id}/log", s.handleRunLog)
 	mux.HandleFunc("POST /v1/runs/{id}/kill", s.handleRunKill)
 	mux.HandleFunc("POST /v1/runs/kill", s.handleRunsKill)
@@ -93,6 +101,7 @@ func (s *Server) routeRuns(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/runs/{id}/retry", s.handleRunRetry)
 	mux.HandleFunc("POST /v1/runs/{id}/mark", s.handleRunMark)
 	mux.HandleFunc("POST /v1/runs/{id}/message", s.handleRunMessage)
+	mux.HandleFunc("POST /v1/runs/{id}/answer", s.handleRunAnswer)
 	mux.HandleFunc("POST /v1/runs/{id}/approve", s.handleRunApprove)
 	mux.HandleFunc("GET /v1/runs/{id}/attach", s.handleRunAttach)
 	mux.HandleFunc("GET /v1/approvals", s.handleApprovals)
@@ -135,13 +144,23 @@ func (s *Server) handleRunsList(w http.ResponseWriter, r *http.Request) {
 			fmt.Sprintf("unknown kind %q: runs are job or agent; assistant sessions live on conversations", q.Get("kind")))
 		return
 	}
+	roles, err := listRoles(q.Get("role"))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "validation", err.Error())
+		return
+	}
+	// The children of a run have a role. With no role filter, or with all,
+	// the list of a parent keeps each of them.
+	if q.Get("parent") != "" && q.Get("role") != "test" {
+		roles = nil
+	}
 	workspace := s.workspaceID(r.Context(), q.Get("workspace"))
 	vis, ok := s.visibleTo(w, r, workspace)
 	if !ok {
 		return
 	}
 	self, _ := tools.ActorFrom(r.Context())
-	list, err := s.runs.List(r.Context(), runs.ListOpts{
+	opts := runs.ListOpts{
 		Workspace:    workspace,
 		Visible:      vis,
 		Self:         self.RunID,
@@ -158,9 +177,12 @@ func (s *Server) handleRunsList(w http.ResponseWriter, r *http.Request) {
 		Q:            q.Get("q"),
 		Since:        since,
 		Until:        until,
+		ParentRunID:  q.Get("parent"),
+		Roles:        roles,
 		Limit:        limit,
 		Cursor:       cursor,
-	})
+	}
+	list, err := s.runs.List(r.Context(), opts)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
 		return
@@ -174,7 +196,30 @@ func (s *Server) handleRunsList(w http.ResponseWriter, r *http.Request) {
 	if len(list) == effLimit {
 		resp["next_cursor"] = list[len(list)-1].ID
 	}
+	// The counts are of the whole filter, so they ride the first page only.
+	if cursor == "" {
+		counts, cerr := s.runs.CountByStatus(r.Context(), opts)
+		if cerr != nil {
+			writeErr(w, http.StatusInternalServerError, "internal", cerr.Error())
+			return
+		}
+		resp["counts"] = counts
+	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// listRoles reads the role filter of the run list: absent keeps the normal
+// runs, test keeps the runs that test a step, and all keeps every role.
+func listRoles(role string) ([]string, error) {
+	switch role {
+	case "":
+		return []string{""}, nil
+	case "test":
+		return []string{runs.RoleTest}, nil
+	case "all":
+		return []string{"", runs.RoleTest}, nil
+	}
+	return nil, fmt.Errorf("unknown role %q: use test or all", role)
 }
 
 // parseRunReasons reads the reason filter: follow-up and follow_up both name
@@ -200,10 +245,6 @@ func (s *Server) createRun(w http.ResponseWriter, r *http.Request, body runCreat
 		writeErr(w, http.StatusBadRequest, "validation", "job is required")
 		return
 	}
-	if a, ok := tools.ActorFrom(r.Context()); ok && a.Kind == chains.EndJob && body.Kind == runs.KindAgent {
-		writeForbidden(w, "A job cannot wake an agent. Use trebi agent handoff.")
-		return
-	}
 	reason := runs.RunReason(body.Reason)
 	if reason == "" {
 		reason = runs.ReasonManual
@@ -213,7 +254,9 @@ func (s *Server) createRun(w http.ResponseWriter, r *http.Request, body runCreat
 		writeErr(w, http.StatusServiceUnavailable, "draining", "daemon is draining")
 		return
 	}
-	if key := idempotencyKey(r, body.IdempotencyKey); key != "" && !body.DryRun {
+	test := body.role == runs.RoleTest
+	// A test of a step has no idempotency key: each call is a new test.
+	if key := idempotencyKey(r, body.IdempotencyKey); key != "" && !body.DryRun && !test {
 		if run, ok := s.runForKey(w, r, key); ok {
 			if run != nil {
 				writeJSON(w, http.StatusCreated, run)
@@ -228,8 +271,14 @@ func (s *Server) createRun(w http.ResponseWriter, r *http.Request, body runCreat
 		writeResolveErr(w, rerr, "job")
 		return
 	}
-	if row.Kind == "job" && job.OwnerOf(row.Name) == "" {
-		writeErr(w, http.StatusBadRequest, "validation", job.ErrNoOwner.Error())
+	caller, _ := tools.ActorFrom(r.Context())
+	if err := chains.CheckRunLaunch(&caller, row); err != nil {
+		var ce *chains.Error
+		if errors.As(err, &ce) {
+			writeChainErr(w, err)
+		} else {
+			writeErr(w, http.StatusBadRequest, "validation", err.Error())
+		}
 		return
 	}
 	if aerr := archivedLaunchErr(row); aerr != nil && !body.DryRun && !runs.RunAllowedWhenArchived(reason) {
@@ -247,6 +296,12 @@ func (s *Server) createRun(w http.ResponseWriter, r *http.Request, body runCreat
 	}
 	kit := s.ws.OwnerKit(r.Context(), body.Workspace, body.Job)
 	harness, prompt, spec := s.runSpec(r.Context(), row, body.Harness, body.PromptOverride, kit)
+	// A step job keeps its runtime: a body runtime turns a prompt job into
+	// another prompt runtime only.
+	if body.Runtime == runs.RuntimeSteps && !spec.IsSteps() {
+		writeErr(w, http.StatusBadRequest, "validation", "this job has no steps")
+		return
+	}
 	rt := s.routeRun(r.Context(), body, harness, spec, kit)
 	harness = rt.Harness
 	if !s.fillRun(w, r, &body, spec) {
@@ -274,7 +329,9 @@ func (s *Server) createRun(w http.ResponseWriter, r *http.Request, body runCreat
 		return
 	}
 	var budgetWarning string
-	if reason == runs.ReasonManual && r.Header.Get(tools.HeaderRunToken) == "" && s.ws != nil {
+	// A test warns about no budget and no pause: a person asks for it, and a
+	// paused job can be tested.
+	if reason == runs.ReasonManual && !test && r.Header.Get(tools.HeaderRunToken) == "" && s.ws != nil {
 		if ok, blockingReason, err := s.ws.Allow(r.Context(), body.Workspace, body.Job, body.Kind); err == nil && !ok {
 			budgetWarning = blockingReason
 		}
@@ -291,7 +348,6 @@ func (s *Server) createRun(w http.ResponseWriter, r *http.Request, body runCreat
 	lopts.Wake = wake
 	lopts.Memory = mem
 	lopts.Kit = kit
-	caller, _ := tools.ActorFrom(r.Context())
 	trace, path, terr := s.chains.LaunchTrace(r.Context(), &caller, body.Workspace, body.jobID)
 	if terr != nil {
 		writeChainErr(w, terr)
@@ -343,7 +399,10 @@ func (s *Server) createRun(w http.ResponseWriter, r *http.Request, body runCreat
 // queueLaunch puts a manual launch in the queue behind the live run of its
 // job and answers 202. The queue lane launches it when the live run ends.
 func (s *Server) queueLaunch(w http.ResponseWriter, r *http.Request, body runCreateRequest, lopts runs.LaunchOpts) {
-	lopts.Runtime = body.Runtime
+	// A step run keeps its runtime; the queue lane falls back to the job runtime.
+	if lopts.Runtime != runs.RuntimeSteps {
+		lopts.Runtime = body.Runtime
+	}
 	connector := dispatch.ConnectorManual
 	if lopts.Reason == runs.ReasonFollowUp {
 		connector = dispatch.ConnectorFollowUp
@@ -590,9 +649,14 @@ func launchOpts(body runCreateRequest, reason runs.RunReason, rt pauses.Route, p
 		lopts.Runtime = spec.Runtime
 		lopts.StateDecl = spec.State
 	}
-	if body.Runtime != "" {
+	// A step job keeps its runtime: the body runtime is for a prompt job.
+	if body.Runtime != "" && !spec.IsSteps() {
 		lopts.Runtime = body.Runtime
 	}
+	lopts.SkipChecks = body.SkipChecks
+	// A test of a step starts at its step and runs next to a live run of the job.
+	lopts.Steps, lopts.Role, lopts.FromStep = body.stepPlan, body.role, body.fromStep
+	lopts.BypassOverlap = body.role == runs.RoleTest
 	if harness == "fake" || os.Getenv("TREBI_FAKE_HARNESS") != "" {
 		// Test/e2e harness: shell that emits the run-scoped completion sentinel.
 		cmd := os.Getenv("TREBI_FAKE_HARNESS_CMD")
@@ -752,6 +816,66 @@ func (s *Server) handleRunResources(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
 	default:
 		writeJSON(w, http.StatusOK, res)
+	}
+}
+
+// handleRunAnswer takes the outputs of the run that calls. The path id self
+// is the run of the caller; any other run is refused.
+func (s *Server) handleRunAnswer(w http.ResponseWriter, r *http.Request) {
+	a, ok := tools.ActorFrom(r.Context())
+	if !ok || a.RunID == "" || (r.PathValue("id") != "self" && r.PathValue("id") != a.RunID) {
+		writeForbidden(w, "Only the run itself can give its outputs.")
+		return
+	}
+	var body struct {
+		Fields map[string]any `json:"fields"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "validation", err.Error())
+		return
+	}
+	res, err := s.runs.Answer(r.Context(), a.RunID, body.Fields)
+	var oe *runs.OutputsError
+	switch {
+	case errors.As(err, &oe):
+		writeErrDetails(w, http.StatusBadRequest, "validation", "The outputs do not match their fields.", map[string]any{"problems": oe.Problems})
+	case errors.Is(err, sql.ErrNoRows):
+		writeErr(w, http.StatusNotFound, "not_found", "run not found")
+	case errors.Is(err, runs.ErrNoOutputs):
+		writeErr(w, http.StatusConflict, "no_outputs", runs.ErrNoOutputs.Error())
+	case errors.Is(err, runs.ErrNotRunning):
+		writeErr(w, http.StatusConflict, "run_ended", runs.ErrNotRunning.Error())
+	case err != nil:
+		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+	default:
+		writeJSON(w, http.StatusOK, res)
+	}
+}
+
+// handleRunOutputs reads what a run gave, or what one step of a steps run gave.
+func (s *Server) handleRunOutputs(w http.ResponseWriter, r *http.Request) {
+	if !s.requireRunCovered(w, r, r.PathValue("id")) {
+		return
+	}
+	try := 0
+	if v := r.URL.Query().Get("try"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			writeErr(w, http.StatusBadRequest, "validation", "try must be a whole number of 0 or more")
+			return
+		}
+		try = n
+	}
+	out, err := s.runs.Outputs(r.Context(), r.PathValue("id"), runs.OutputsQuery{Step: r.URL.Query().Get("step"), Try: try})
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		writeErr(w, http.StatusNotFound, "not_found", "run, step or try not found")
+	case errors.Is(err, runs.ErrNoOutputs):
+		writeErr(w, http.StatusConflict, "no_outputs", runs.ErrNoOutputs.Error())
+	case err != nil:
+		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+	default:
+		writeJSON(w, http.StatusOK, out)
 	}
 }
 
@@ -1639,6 +1763,41 @@ func writeLaunchErr(w http.ResponseWriter, err error) {
 	}
 }
 
+// writeRetryStepErr maps the error of a retry from a step to its status and
+// code. from is the step that the call names, or "" for the step that failed.
+func writeRetryStepErr(w http.ResponseWriter, err error, from string) {
+	switch {
+	case errors.Is(err, runs.ErrRunLive), errors.Is(err, runs.ErrStepNotDone):
+		writeErr(w, http.StatusConflict, "conflict", err.Error())
+	case errors.Is(err, runs.ErrStepUnknown) && from != "":
+		writeErr(w, http.StatusNotFound, "not_found", "step "+from+" is not in the job file of this run")
+	case errors.Is(err, runs.ErrStepUnknown):
+		writeErr(w, http.StatusNotFound, "not_found", "this run has no failed step; name a step")
+	case errors.Is(err, runs.ErrNotSteps):
+		writeErr(w, http.StatusBadRequest, "validation", err.Error())
+	case errors.Is(err, sql.ErrNoRows), errors.Is(err, launch.ErrJobMissing):
+		writeErr(w, http.StatusNotFound, "not_found", "job file for run no longer resolvable")
+	default:
+		writeLaunchErr(w, err)
+	}
+}
+
+// copiedSteps lists the steps of a new run that reuse the result of an
+// earlier run.
+func (s *Server) copiedSteps(ctx context.Context, runID string) []string {
+	rows, err := s.runs.RunSteps(ctx, runID)
+	if err != nil {
+		return []string{}
+	}
+	out := []string{}
+	for _, row := range rows {
+		if row.Status == runs.StepCopied {
+			out = append(out, row.StepID)
+		}
+	}
+	return out
+}
+
 // writeQueueFull answers a launch or an event that finds its queue full.
 func writeQueueFull(w http.ResponseWriter) {
 	writeErr(w, http.StatusTooManyRequests, "queue_full",
@@ -1649,20 +1808,40 @@ func (s *Server) handleRunRetry(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAgentRunScope(w, r, r.PathValue("id")) {
 		return
 	}
+	// The body is optional: from_step starts a step run again at that step.
+	var body struct {
+		FromStep string `json:"from_step"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+		writeErr(w, http.StatusBadRequest, "validation", err.Error())
+		return
+	}
 	// D7: policy dispatch on end_reason.
 	// - agent/logic failures → resume with failure note
 	// - auth/limit → park (blocked resume intent)
 	// - session_gone / infra → fresh rerun (replay-like)
 	// - restart → resume with the restart prompt
+	// - when / check (a Skipped run) → fresh rerun from the start
 	prev, err := s.runs.Get(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeErr(w, http.StatusNotFound, "not_found", "run not found")
 		return
 	}
 	// Retry continues a failure; a run that finished its job has no failure to
-	// continue. Replay is the fresh-run action for it.
-	if prev.Status == runs.StatusComplete && (prev.EndReason == runs.EndResult || prev.EndReason == runs.EndSentinel) {
+	// continue. Replay is the fresh-run action for it. A named step can start
+	// again also from a run that ended well.
+	if body.FromStep == "" && prev.Status == runs.StatusComplete && (prev.EndReason == runs.EndResult || prev.EndReason == runs.EndSentinel) {
 		writeErr(w, http.StatusConflict, "conflict", "run finished successfully; replay it for a fresh run")
+		return
+	}
+	if prev.Role == runs.RoleStep {
+		writeErr(w, http.StatusConflict, "step_run", "Retry the step from its workflow run.")
+		return
+	}
+	// A retry starts a real run from the rows of a run. A test is no run of
+	// the job.
+	if prev.Role == runs.RoleTest {
+		writeErr(w, http.StatusConflict, "test_run", "This run is a test of step "+prev.FromStep+". Test the step again, or run the job.")
 		return
 	}
 	if row, err := s.ws.JobByID(r.Context(), prev.JobID); err == nil {
@@ -1670,6 +1849,29 @@ func (s *Server) handleRunRetry(w http.ResponseWriter, r *http.Request) {
 			writeLaunchErr(w, aerr)
 			return
 		}
+	}
+	// A Skipped run has nothing to continue: a when: gate or a check step
+	// gave false. A retry asks for the job again, from the start.
+	if body.FromStep == "" && (prev.EndReason == runs.EndWhen || prev.EndReason == runs.EndCheck) {
+		s.handleRunReplay(w, r)
+		return
+	}
+	// A step run has no session to continue: it starts again at the step
+	// that failed, or at from_step, with the rows of the steps before it.
+	if prev.Runtime == runs.RuntimeSteps {
+		run, err := s.launch.RetryFromStep(r.Context(), prev.ID, body.FromStep)
+		if err != nil {
+			writeRetryStepErr(w, err, body.FromStep)
+			return
+		}
+		writeJSON(w, http.StatusCreated, map[string]any{
+			"action": "retry_from_step", "run": run, "from_step": run.FromStep, "copied_steps": s.copiedSteps(r.Context(), run.ID),
+		})
+		return
+	}
+	if body.FromStep != "" {
+		writeErr(w, http.StatusBadRequest, "validation", "from_step needs a run of a step job")
+		return
 	}
 	switch prev.EndReason {
 	case runs.EndAuth, runs.EndLimit:
@@ -1820,7 +2022,16 @@ func (s *Server) handleRunMark(w http.ResponseWriter, r *http.Request) {
 	if body.Clear {
 		status = ""
 	}
-	run, err := s.runs.Mark(r.Context(), runs.MarkOpts{
+	run, err := s.runs.Get(r.Context(), r.PathValue("id"))
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	if run != nil && run.Role == runs.RoleStep {
+		writeErr(w, http.StatusConflict, "step_run", "This run is the prompt step "+run.ParentStepID+" of run "+run.ParentRunID+": its result is the result of the step.")
+		return
+	}
+	run, err = s.runs.Mark(r.Context(), runs.MarkOpts{
 		ID: r.PathValue("id"), Status: status, Note: body.Note, Clear: body.Clear,
 	})
 	switch {

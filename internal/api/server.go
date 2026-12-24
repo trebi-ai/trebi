@@ -49,6 +49,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/githublink"
 	"github.com/trebi-ai/trebi/internal/harness"
 	"github.com/trebi-ai/trebi/internal/home"
+	"github.com/trebi-ai/trebi/internal/jobchanges"
 	"github.com/trebi-ai/trebi/internal/journal"
 	"github.com/trebi-ai/trebi/internal/launch"
 	"github.com/trebi-ai/trebi/internal/machines"
@@ -126,6 +127,7 @@ type Server struct {
 	hooks      *webhooks.Service
 	folders    *folders.Service
 	proposals  *proposals.Service
+	changes    *jobchanges.Service
 	requests   *requests.Service
 	chains     *chains.Service
 	artifacts  *artifacts.Service
@@ -257,6 +259,8 @@ func New(st *store.Store, opts Options) *Server {
 	pz := pauses.New(st)
 	r.SetPauseGate(pz)
 	r.SetKitSource(ws)
+	r.SetStepSource(ws)
+	r.SetOutputsResolver(ws)
 	q := dispatch.NewQueue(st)
 	sk := skills.New(st).WithOwners(ws).WithUsage(r)
 	r.WithSkills(sk).WithTemplates(ws)
@@ -286,6 +290,7 @@ func New(st *store.Store, opts Options) *Server {
 	cl := cloudlink.New(st)
 	fu := followups.New(st, followups.WithDefaultTimeZone(followUpTimeZone))
 	l := launch.NewLauncher(ws, r).WithFollowUps(fu)
+	r.SetStepChildren(l)
 	stateStore := state.NewStore(st.DB(), stateLimits(), r, nil).WithJournal(jr)
 	jr.WithRecords(stateStore)
 	r.SetStateBriefer(stateStore)
@@ -322,6 +327,7 @@ func New(st *store.Store, opts Options) *Server {
 		pauses:       pz,
 		email:        email.New(st),
 		proposals:    proposals.NewService(st, fs, ws, st, r),
+		changes:      jobchanges.New(st, ws, r, st),
 		launch:       l,
 		state:        stateStore,
 		onboarding:   onboarding.New(st),
@@ -352,6 +358,7 @@ func New(st *store.Store, opts Options) *Server {
 	s.links = machines.NewLinks(st, cl, Version)
 	s.bindMachines()
 	s.chains = chains.NewService(st, ws, s.conv, r, s.requests, slog.Default().With("source", "chains"))
+	l.WithSteps(q, s.chains)
 	s.chains.WithAlerts(s.alerts)
 	s.requests.WithDecider(requests.SourceChain, s.chains)
 	artConf, _ := config.Load()
@@ -559,6 +566,7 @@ func (s *Server) BindControlPlane(runsSvc *runs.Service, ws *workspaces.Service,
 	bind(&s.email, emailSvc)
 	if runsSvc != nil && ws != nil && filesSvc != nil {
 		s.proposals = proposals.NewService(s.st, s.files, s.ws, s.st, s.runs)
+		s.changes = jobchanges.New(s.st, s.ws, s.runs, s.st)
 	}
 	if cloudSvc != nil {
 		s.cloud = cloudSvc.WithMCP(s).WithShares(s)
@@ -742,8 +750,10 @@ func (s *Server) Handler() http.Handler {
 	s.routeFolders(mux)
 	s.routeUploads(mux)
 	s.routeJobs(mux)
+	s.routeSteps(mux)
 	s.routeRuns(mux)
 	s.routeProposals(mux)
+	s.routeJobChanges(mux)
 	s.routeRequests(mux)
 	s.routeQueue(mux)
 	s.routeEvents(mux)

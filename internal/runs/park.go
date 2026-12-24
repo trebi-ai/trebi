@@ -551,8 +551,10 @@ func (s *Service) parkStatus(ctx context.Context, runID string, status Status, e
 	return status, end
 }
 
-// runEnded tells each gate that a turn ended, then wakes the run.
+// runEnded tells each gate that a turn ended, then wakes the run. The loop of
+// the parent of a child run wakes also with no parker.
 func (s *Service) runEnded(ctx context.Context, runID string, st Status) {
+	s.childEnded(ctx, runID)
 	p := s.parkerOf()
 	if p == nil {
 		return
@@ -577,11 +579,11 @@ func (s *Service) Unpark(ctx context.Context, runID string, end EndReason) error
 // endParked sets the status and the end reason of a parked run and of its
 // last turn. A failed status rides run.failed, so it alerts.
 func (s *Service) endParked(ctx context.Context, runID string, status Status, end EndReason) error {
-	var jobID, jobName, wsID, harness, kind, ownerID string
+	var jobID, jobName, wsID, harness, kind, ownerID, runtime, role string
 	err := s.st.DB().QueryRowContext(ctx, `SELECT r.job_id, COALESCE(j.name,''), r.workspace_id, COALESCE(r.harness,''),
-			COALESCE(r.kind,'job'), COALESCE(j.owner_id,'')
+			COALESCE(r.kind,'job'), COALESCE(j.owner_id,''), COALESCE(r.runtime,'tui'), COALESCE(r.role,'')
 			FROM runs r LEFT JOIN job_index j ON j.id = r.job_id WHERE r.id = ?`, runID).
-		Scan(&jobID, &jobName, &wsID, &harness, &kind, &ownerID)
+		Scan(&jobID, &jobName, &wsID, &harness, &kind, &ownerID, &runtime, &role)
 	if err != nil {
 		return fmt.Errorf("end parked %s: %w", runID, err)
 	}
@@ -611,10 +613,14 @@ func (s *Service) endParked(ctx context.Context, runID string, status Status, en
 		Attrs: map[string]string{
 			"status": string(status), "end_reason": string(end),
 			"job_id": jobID, "job_name": jobName, "workspace": wsID, "harness": harness, "kind": kind, "owner_id": ownerID,
+			"runtime": runtime, "role": role,
 		},
 	})
 	if err == nil {
 		s.forgetGrants(runID)
+		if status.IsTerminal() {
+			s.childEnded(ctx, runID)
+		}
 	}
 	return err
 }

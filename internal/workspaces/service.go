@@ -107,6 +107,8 @@ type Service struct {
 
 	routeMu     sync.Mutex        // each read-modify-write of a routes file
 	routeWrites map[string]string // routes file path -> hash of the last API write
+	// stepsMu makes each write to the steps of a job file wait for the one before.
+	stepsMu sync.Mutex
 
 	templates *templates.Service
 	layouts   ReportLayouts
@@ -1177,6 +1179,26 @@ func (s *Service) JobByID(ctx context.Context, id string) (*JobRow, error) {
 		return nil, sql.ErrNoRows
 	}
 	return &rows[0], nil
+}
+
+// StepJob reads the current job file of id. It gives sql.ErrNoRows for an
+// unknown job.
+func (s *Service) StepJob(ctx context.Context, id string) (*job.Job, error) {
+	row, err := s.JobByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return s.Load(ctx, *row)
+}
+
+// JobOutputs gives the declared outputs of the current file of job id. A job
+// with no outputs gives nil. An unknown job gives sql.ErrNoRows.
+func (s *Service) JobOutputs(ctx context.Context, id string) (job.Outputs, error) {
+	j, err := s.StepJob(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return j.Outputs, nil
 }
 
 // JobByName returns the live job_index row of name in a workspace.

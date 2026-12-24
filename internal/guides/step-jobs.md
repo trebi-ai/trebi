@@ -1,0 +1,220 @@
+---
+topic: step-jobs
+title: Step jobs
+description: Make a job of steps, write a command step, test one step, read a failed try, retry from a step, and keep or undo a change.
+---
+
+# Step jobs
+
+A step job is a job with a list of steps in place of a prompt. Trebi runs the steps on this machine, in order. It starts no agent for a command. Use a step job for a fixed list of commands. Use a prompt step only where a person would think. For a job with a prompt, see `trebi guide jobs-and-scheduling`.
+
+## What a step job is
+
+A step job has the top-level `steps:` key in `JOB.md`. It has no prompt and no `harness:`. The body of the file is notes for a person.
+
+A step has one of four types:
+
+| Type | Keys | What it does |
+|---|---|---|
+| command | `run` | runs a command on this machine |
+| check | `run` and `match` | runs a command; the run goes on when `match` is true, else the run is `skipped` |
+| prompt | `prompt` or `prompt_file` | starts a child run of the agent of the job and waits for its outputs |
+| job | `job` | starts a job of the workspace and waits for its outputs |
+
+A step can declare `outputs:`. A later step reads them as `steps.<id>.<field>` in `inputs:`, in `if:`, and in `{{ }}`. A step reads also the inputs of the job (`inputs.<name>`), and `run.id`, `run.date`, and `run.job`. A step reads only the steps before it.
+
+When a step fails, the run stops. Trebi then wakes the owner agent one time. This is the default of the job (`on_fail: agent`). The message names the failed step and holds the end of its log and of its printed output. Set `on_fail: alert` on the job to get only an alert in the Inbox. A step with `on_fail: continue` does not stop the run.
+
+## Make a step job
+
+```bash
+trebi job create error-triage --agent watchtower --steps --every 1h
+trebi job step list error-triage
+```
+
+`--steps` makes a job that runs steps. It takes no `--prompt`, `--harness`, or `--file`. A new step job has no step. Add one before the first run: the job does not run until it has a step.
+
+## Add steps
+
+```bash
+trebi job step add error-triage errors --name "Get new errors" --run "./errors.sh" --output rows=integer --retry 3 --retry-delay 30s
+trebi job step add error-triage triage --prompt-file triage.md --output severity=one-of:none,low,high --output title=line --output summary=text --required severity,title
+trebi job step add error-triage ticket --job open-ticket --input title=steps.triage.title --if 'steps.triage.severity == "high"'
+trebi job step add error-triage any --check "./errors.sh count" --match "parseInt(event.stdout, 10) > 0" --after errors
+```
+
+The first example is a command step. It tries three times, 30 seconds apart. `--output name=type` declares a field that the command gives. The types are `string`, `number`, `integer`, `boolean`, `line`, `text`, and `one-of:a,b,c`.
+
+The second example is a prompt step. The agent of the job reads `triage.md` and gives three outputs. `--required` names the outputs that must have a value.
+
+The third example is a job step. It calls the job `open-ticket` and gives it the title of the triage step. Its `if:` reads the severity of that step. A job of another agent of the workspace takes its full name (`--job <agent>/<job>`). That job runs as its own agent.
+
+The fourth example is a check step. `match` reads `event.exit`, `event.stdout`, `event.stderr`, and `event.lines`. A bare name such as `exit` is an error. When the match is false, the run ends as `skipped`. `--after` puts the step after the step `errors`. With no position, the step goes last.
+
+### A bad reference
+
+Trebi checks each write to the steps. A step can read only the outputs that an earlier step declares, and the inputs of the job. The daemon refuses a bad reference, and the file does not change:
+
+```text
+error: steps.ticket.if: step ticket: a value from step triage that it does not give (cost)
+```
+
+Read the path first: `steps.<step>.<key>`. Then read the message: it names the step and the field. To see what a step gives, use `job step show`.
+
+## Change, move and remove
+
+```bash
+trebi job step list error-triage
+trebi job step show error-triage upload
+trebi job step set error-triage upload timeout=5m retry.on_exit=1,75 --note "R2 resets at 400 MiB"
+trebi job step move error-triage ticket --after triage
+trebi job step remove error-triage old --force
+```
+
+`job step set` changes only the keys that you name. The other keys and the comments of the step stay. An empty value or `null` removes a key. A dotted key changes one part of a block: `retry.attempts`, `retry.delay`, `retry.backoff`, `retry.on_exit`, `inputs.<name>`, and `env.<name>`.
+
+`--if-match <hash>` writes only when the file did not change. `job step list --json` gives the hash.
+
+`job step remove` needs `--force`. Ask the person first. In a run, the daemon asks for no confirm. Ask the person all the same. `rm` is an alias of `remove`. When a later step reads a value of the step, the daemon refuses the write.
+
+A job that follows a template refuses each write to its steps. Unlink it first with `job unlink`.
+
+## Make a prompt step into its own job
+
+```bash
+trebi job step extract error-triage triage --to pick-worst-error
+```
+
+The new job is in the same agent and the same folder as the source job. It gets the prompt, the outputs, and the settings of the step. Each value that the prompt took from an earlier step or from an input of the job becomes an input of the new job. The step keeps its id. It becomes a Job step that calls the new job, so the later steps do not change. An undo of this change puts the Prompt step back. The new job stays.
+
+## Write a command step
+
+A command step gets its input on stdin and gives its outputs on stdout. Its log goes to stderr.
+
+1. stdin holds one JSON object with the inputs of the step. This is so only when the step has `inputs:`.
+2. stdout holds one JSON object with the outputs of the step. This is so only when the step has `outputs:`. Do not print other text there. Trebi keeps a copy of the printed output of each try. A key that the step does not declare is dropped, and a line in the log of the try says so. With `extract:`, Trebi reads plain text.
+3. stderr is the log of the try. Put progress and debug lines there.
+4. Exit code 0 is a pass. Another code is a failure. `retry.on_exit` names the codes that get another try. `allow_exit` names the codes that count as a pass. A printed output that does not fit the outputs fails the step with no retry.
+5. Trebi quotes each `{{ }}` value in `run:` as one word. Do not put single quotes around it: that is an error.
+6. `{{ secrets.NAME }}` becomes the environment key `TREBI_SECRET_NAME`. That key holds the secret. The value is never text in the command.
+7. Text that a person or an agent wrote (a title, a summary, a message) goes in through stdin. It never goes in the command line.
+8. Make a command idempotent when you can. A retry from a step runs it again.
+
+A shell step:
+
+```sh
+#!/bin/sh
+set -eu
+input=$(cat)                                  # one JSON object when the step has inputs
+echo "input: $input" >&2                      # the log of the try
+count=$(./errors.sh count) || exit 3
+printf '{"rows": %s}\n' "$count"              # the outputs
+```
+
+A Python step:
+
+```python
+import json
+import sys
+
+inputs = json.load(sys.stdin)                                     # the inputs of the step
+print("bucket", inputs["bucket"], file=sys.stderr)                # the log of the try
+rows = read_errors(inputs["bucket"])
+json.dump({"rows": len(rows), "first": rows[0] if rows else ""}, sys.stdout)  # the outputs
+```
+
+## Test one step
+
+```bash
+trebi job step test error-triage ticket --from-run <run> --show
+trebi job step test error-triage ticket --from-run <run>
+trebi job step test error-triage ticket --input steps.triage.severity=high --input steps.triage.title="Disk almost full"
+trebi job step test error-triage ticket --run-earlier
+trebi runs list --role test
+```
+
+A test runs one saved step. There is no draft: apply your change to the step first. `--show` prints what the step starts with and runs nothing. Use it first.
+
+The values of the step come from one of three sources:
+
+- The values that you give with `--input`. A key is an input name of the step, a full reference `steps.<id>.<field>`, or an input name of the job. A value for `steps.<id>.<field>` must fit the type of that output.
+- The rows of a past run of the job, with `--from-run`.
+- The steps before the step. They run first with `--run-earlier`.
+
+Give `--from-run` or `--run-earlier`, not both. When a value has no source, the command names it and exits. Give the value with `--input`.
+
+**A test runs the step for real.** A step that sends mail or writes a file does so in a test too.
+
+A test is a run with the role `test`. It is not in the run counts, it sends no alert, and it wakes no agent. Its cost stays on the job. Trebi keeps the newest 20 tests of each job. A paused job can be tested. The step runs also when its `if:` is false. The first line of its log says so.
+
+## Run and follow
+
+```bash
+trebi job run error-triage --follow
+trebi job run error-triage --skip-checks
+```
+
+`--follow` prints one line for each step when the step ends, then the result line:
+
+```text
+run 01J8Z9K2M4QX7T3V5W7Y9ZABC started · 3 steps
+✓ 1 errors Get new errors 2s
+✓ 2 triage 41s
+✕ 3 upload Upload try 1 of 3 failed
+```
+
+`--skip-checks` starts a run that passes the check steps ("Run anyway"). Each check step is then `skipped` with the end reason `bypass`.
+
+## Read a failed run
+
+```bash
+trebi runs steps <run>
+trebi runs logs <run> --step upload --try 2
+trebi runs logs <run> --step upload --try 2 --output
+trebi runs logs <run> --step upload --follow
+```
+
+`runs steps` lists each step with its status and its tries. A try holds its exit code, its end reason, its error, and the start of its printed output. The end reasons of a try are `exit`, `timeout`, `output`, `match`, `spawn`, `lost`, `kill`, `no_match`, `if`, `bypass`, and `child`.
+
+`runs logs --step` prints the log of one try. `--try 2` selects the second try. With no `--try`, you get the last try. `--output` prints the printed output in place of the log. `--follow` prints each new line until the run ends.
+
+## Retry from a step
+
+```bash
+trebi runs retry <run> --from upload
+trebi runs retry <run>
+```
+
+The steps before `upload` do not run again. The new run copies their final rows (status `copied`) and their outputs. The step `upload` and the steps after it run with the current job file. With no `--from`, a failed step run starts again at the step that failed. "Run from here" in the UI does the same on the newest run that reached the step.
+
+## Changes by agents
+
+Each write to the steps by an agent or by the assistant is live at once. Trebi keeps a record of it: who made the change, the note, the difference of the file, and the first run after the change (the check run). The job page shows an open change on its step. A person keeps the change or undoes it. A change by an agent sends no alert.
+
+```bash
+trebi job step changes error-triage
+trebi job step undo error-triage latest
+trebi job step keep error-triage latest
+```
+
+`changes` lists the changes, newest first, with their check run. `--status kept` and `--status all` filter the list. `undo` puts the whole file back as it was before the change. When the job changed after it, the command fails and names the changes to undo first. `keep` closes the change. A person and the assistant can keep and undo. An agent can undo only its own change, and it cannot keep a change. `job set` and `job patch` on a step job make a change record too.
+
+## Fix a failed step as an agent
+
+When Trebi sends you a failed step, do these steps in order:
+
+```bash
+trebi runs steps <run>
+trebi runs logs <run> --step upload
+trebi job step set error-triage upload timeout=10m --note "The upload of R2 needs more time"
+trebi job step test error-triage upload --from-run <run>
+trebi runs retry <run> --from upload
+```
+
+1. Read the steps of the run. Find the failed step and its try.
+2. Read the log of the failed try. The message that you got holds the end of it.
+3. Change one step with `job step set`. Give a `--note` that says why.
+4. Test the step with `job step test --from-run <failed run>`. A test runs for real.
+5. Start again at the step with `runs retry --from`.
+
+Use the step commands, not `job set`. They change one step and keep the rest of the file. Each change is live at once, and the person sees it with Keep and Undo.

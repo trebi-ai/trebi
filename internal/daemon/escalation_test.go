@@ -2,6 +2,7 @@ package daemon_test
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -229,4 +230,145 @@ func TestEscalationOmitsPrivateTranscript(t *testing.T) {
 	if p := prompt("run-household"); strings.Contains(p, "private") {
 		t.Fatalf("household run prompt:\n%s", p)
 	}
+}
+
+// TestRouteFailureSteps: a failed step run wakes the owner with the step
+// that failed, the end of its log and of its printed output, and the command
+// that starts again at that step. The failed run gets a failure_routed event
+// that holds the queue row of the wake.
+func TestRouteFailureSteps(t *testing.T) {
+	f := newEscalationFixture(t)
+	var log strings.Builder
+	for i := 1; i <= 60; i++ {
+		fmt.Fprintf(&log, "log %02d\n", i)
+	}
+	if err := os.MkdirAll(home.RunLogDir("step-fail"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for path, text := range map[string]string{
+		home.RunStepLogPath("step-fail", "two", 3): log.String(),
+		home.RunStepOutPath("step-fail", "two", 3): "out one\nout two\n",
+	} {
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	insertStepFailure(t, f, "step-fail", stepPlan("", ""))
+	var prompt, queueID string
+	if err := f.st.DB().QueryRow(`SELECT id, prompt FROM event_queue WHERE event_id=?`,
+		"escalation:"+f.jobID+":step-fail").Scan(&queueID, &prompt); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"Owned step job failed.", "Job: keeper/build", "Failed run: step-fail",
+		"Failed step: Build (two), try 3 of 3", "End reason: exit (exit code 1)", "Error: The step failed",
+		"Log tail (last 40 lines):\nlog 21\n", "log 60\nPrinted output (last 40 lines):\nout one\nout two\n",
+		"To start again at this step: trebi runs retry step-fail --from two",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("prompt has no %q:\n%s", want, prompt)
+		}
+	}
+	if strings.Contains(prompt, "log 20\n") {
+		t.Fatalf("the log tail has more than 40 lines:\n%s", prompt)
+	}
+	var detail string
+	if err := f.st.DB().QueryRow(`SELECT detail_json FROM run_events WHERE run_id='step-fail' AND kind='failure_routed'`).Scan(&detail); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(detail, queueID) || !strings.Contains(detail, f.ownerID) {
+		t.Fatalf("failure_routed event: %s, want queue %s and agent %s", detail, queueID, f.ownerID)
+	}
+	if queue, inbox := escalationCounts(t, f); queue != 1 || inbox != 0 {
+		t.Fatalf("escalations=%d run_failed=%d want 1/0", queue, inbox)
+	}
+}
+
+// TestRouteFailureStepsOnce: two run.failed frames of one step run wake the
+// owner one time.
+func TestRouteFailureStepsOnce(t *testing.T) {
+	f := newEscalationFixture(t)
+	insertStepFailure(t, f, "step-fail", stepPlan("", ""))
+	sendStepFailure(t, f, "step-fail", 2)
+	if queue, inbox := escalationCounts(t, f); queue != 1 || inbox != 0 {
+		t.Fatalf("escalations=%d run_failed=%d want 1/0", queue, inbox)
+	}
+	var events int
+	if err := f.st.DB().QueryRow(`SELECT COUNT(*) FROM run_events WHERE run_id='step-fail' AND kind='failure_routed'`).Scan(&events); err != nil {
+		t.Fatal(err)
+	}
+	if events != 1 {
+		t.Fatalf("failure_routed events: %d, want 1", events)
+	}
+}
+
+// stepPlan is the plan of a failed step run. Step two, "Build", has three
+// tries. onFail and stepOnFail are the on_fail of the job and of step two;
+// "" sets none.
+func stepPlan(onFail, stepOnFail string) string {
+	step := `{"id":"two","name":"Build","run":"exit 1","retry":{"attempts":3,"delay":"1ms"}`
+	if stepOnFail != "" {
+		step += `,"on_fail":"` + stepOnFail + `"`
+	}
+	plan := `{"steps":[{"id":"one","run":"echo one"},` + step + `},{"id":"three","run":"echo three"}]}`
+	if onFail != "" {
+		plan = `{"on_fail":"` + onFail + `",` + plan[1:]
+	}
+	return plan
+}
+
+// insertStepFailure adds a failed step run with the plan, and the rows of a
+// step that ended well and of the three tries of a step that failed. An
+// empty plan is a run that failed before a step ran. It sends the
+// run.failed frame of the run.
+func insertStepFailure(t *testing.T, f *escalationFixture, id, plan string) {
+	t.Helper()
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	db := f.st.DB()
+	if _, err := db.Exec(`INSERT INTO runs
+		(id,workspace_id,job_id,kind,status,end_reason,trace_id,started_at,updated_at,runtime,steps_json)
+		VALUES (?,?,?,'job','failed','step',?,?,?,'steps',?)`,
+		id, f.wsID, f.jobID, ulid.Make().String(), now, now, store.NullStr(plan)); err != nil {
+		t.Fatal(err)
+	}
+	if plan != "" {
+		if _, err := db.Exec(`INSERT INTO run_steps (run_id, step_id, try, idx, type, status, end_reason, exit_code, started_at, ended_at, duration_ms)
+			VALUES (?, 'one', 1, 0, 'command', 'ok', 'exit', 0, ?, ?, 2)`, id, now, now); err != nil {
+			t.Fatal(err)
+		}
+		for try := 1; try <= 3; try++ {
+			if _, err := db.Exec(`INSERT INTO run_steps (run_id, step_id, try, idx, type, status, end_reason, exit_code, started_at, ended_at,
+				duration_ms, error, retry_at) VALUES (?, 'two', ?, 1, 'command', 'failed', 'exit', 1, ?, ?, 5, 'The step failed', ?)`,
+				id, try, now, now, store.NullStr(map[int]string{1: now, 2: now}[try])); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	sendStepFailure(t, f, id, 1)
+}
+
+// sendStepFailure sends the run.failed frame of a step run of the fixture.
+func sendStepFailure(t *testing.T, f *escalationFixture, id string, seq int64) {
+	t.Helper()
+	raw, err := json.Marshal(map[string]string{
+		"workspace": f.wsID, "job_id": f.jobID, "job_name": "keeper/build", "kind": "job",
+		"owner_id": f.ownerID, "end_reason": "step", "status": "failed", "runtime": "steps", "role": "",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.cp.Alerts.HandleEvent(context.Background(), store.StreamEvent{Seq: seq, Topic: "run.failed", ID: id, Attrs: raw})
+}
+
+// escalationCounts gives the number of escalation rows of the queue and of
+// run_failed items of the inbox.
+func escalationCounts(t *testing.T, f *escalationFixture) (queue, inbox int) {
+	t.Helper()
+	if err := f.st.DB().QueryRow(`SELECT COUNT(*) FROM event_queue WHERE connector='escalation'`).Scan(&queue); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.st.DB().QueryRow(`SELECT COUNT(*) FROM inbox_items WHERE alert_kind='run_failed'`).Scan(&inbox); err != nil {
+		t.Fatal(err)
+	}
+	return queue, inbox
 }

@@ -26,6 +26,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/memory"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/skills"
+	"github.com/trebi-ai/trebi/internal/stepexec"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/storetest"
 	"github.com/trebi-ai/trebi/internal/tools"
@@ -33,8 +34,12 @@ import (
 	"github.com/trebi-ai/trebi/internal/waittest"
 )
 
-// TestMain lets the test binary run as the holder of a visor session.
+// TestMain lets the test binary run as the holder of a visor session and as
+// the program of one try of a step.
 func TestMain(m *testing.M) {
+	if code, ok := stepexec.Main(os.Args); ok {
+		os.Exit(code)
+	}
 	if code, ok := visor.Hold(os.Args); ok {
 		os.Exit(code)
 	}

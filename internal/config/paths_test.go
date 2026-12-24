@@ -248,7 +248,7 @@ func sampleSetValue(key string) string {
 		return "16384"
 	case key == "defaults.state.max_rows", key == "defaults.state.max_bytes":
 		return "5000"
-	case key == "defaults.keep_runs":
+	case key == "defaults.keep_runs", key == "defaults.keep_skips":
 		return "10"
 	case key == "defaults.related.enabled":
 		return "false"

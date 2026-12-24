@@ -6,7 +6,7 @@ description: From a registered workspace to a job that runs on cron, interval, o
 
 # Create and schedule jobs
 
-A job is a `JOB.md`: YAML frontmatter plus a prompt body. See `trebi guide getting-started` for the first launch.
+A job is a `JOB.md`: YAML frontmatter plus a prompt body. See `trebi guide getting-started` for the first launch. A job can run a list of steps in place of a prompt. See `trebi guide step-jobs`.
 
 ## JOB.md shape
 
@@ -45,7 +45,7 @@ The prompt body. This is what the harness receives.
 - `working_dir` is the folder where runs start. `~` expands, and a relative path starts at the `JOB.md` folder. With no `working_dir`, a job that an agent owns uses the `working_dir` of its agent, else the `JOB.md` folder (`trebi guide agents`).
 - A job has no event trigger. A route of a connection sends its events to a job or an agent. The filters `rooms`, `allowlist`, `from`, `contains`, `match`, `extract`, `replies`, `batch`, `chat`, and `limit` are route keys: see `trebi guide routing`.
 - `triggers[]` holds schedules only: `cron` and `every`. An `event` entry is a parse error that names the routes file. Do not use a top-level `schedule:`.
-- `when` is an inline shell gate on a schedule entry: the job runs only when `match` over `out` is true.
+- `when` is an inline shell gate on a schedule entry: the job runs only when `match` over `out` is true. A false gate makes a Skipped run row. The row keeps the command, its output and the match result. Each job keeps its newest `defaults.keep_skips` rows (default 20).
 - `session.if_running` tells Trebi what to do when a run of the job is still active: `queue` (default) starts the new run after the active run, `skip` drops it, and `replace` stops the active run.
 - `session.continue` (for example `7d`) keeps a conversation going after its run ends. An event with the same conversation key continues the session of the last run when that run ended inside the window. Set `conversation_key` in the route `extract` (for example a thread id). Without it, all events of one thread, or of one room with no thread, share a conversation. An agent also takes `session.continue`: a message in its channel conversation then continues the last run as a new turn, not a new run with a recap.
 - `artifacts[]` names files of the working folder. At the end of a complete run, Trebi saves each one as a new version of an artifact, unless the run saved that name itself. `path` is required and stays inside the working folder. `name` defaults to the file name without the extension, and `title` to the name. A missing file sets the outcome note of the run and opens an inbox item (`trebi guide artifacts`).

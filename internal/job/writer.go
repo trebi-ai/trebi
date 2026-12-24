@@ -1,6 +1,7 @@
 package job
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -111,8 +112,9 @@ var patchSessionFields = map[string]string{ //nolint:gochecknoglobals // static 
 
 // MergePatchFrontmatter applies a JSON-merge-patch of known scalar frontmatter fields.
 // Supports: disabled, harness, title, connectors, description,
-// working_dir, env_file, keep_runs, related, memory, continue_prompt, thread, folder, and session.* scalars; connectors is
-// always a list. A nested "session" map is flattened
+// working_dir, env_file, keep_runs, related, memory, continue_prompt, thread, folder, on_fail,
+// and session.* scalars; connectors is always a list. The inputs, outputs, triggers, and steps
+// blocks take a full list; a null value removes the key. A nested "session" map is flattened
 // to session.idle_timeout etc. via line rewrite. An unknown key is an error:
 // a silent success would tell the caller a change landed when it did not.
 //
@@ -129,23 +131,41 @@ func MergePatchFrontmatter(path string, patch map[string]any) error {
 	if _, _, err := locateFrontmatter(orig); err != nil {
 		return fmt.Errorf("%s: %w", path, err)
 	}
-	dir, err := os.MkdirTemp("", "trebi-patch-*")
-	if err != nil {
-		return err
-	}
-	defer func() { _ = os.RemoveAll(dir) }() // scratch dir; nothing to report
-	scratch := filepath.Join(dir, filepath.Base(path))
-	if err := os.WriteFile(scratch, orig, 0o600); err != nil {
-		return err
-	}
-	if err := mergePatchSteps(scratch, patch); err != nil {
-		return err
-	}
-	out, err := os.ReadFile(scratch)
+	out, err := mergePatchBytes(orig, filepath.Base(path), patch)
 	if err != nil {
 		return err
 	}
 	return WriteAtomic(path, out)
+}
+
+// MergePatchBytes is MergePatchFrontmatter on the bytes of a JOB.md. It
+// writes nothing to a job path.
+func MergePatchBytes(data []byte, patch map[string]any) ([]byte, error) {
+	if len(patch) == 0 {
+		return data, nil
+	}
+	if _, _, err := locateFrontmatter(data); err != nil {
+		return nil, err
+	}
+	return mergePatchBytes(data, "JOB.md", patch)
+}
+
+// mergePatchBytes runs the patch steps on a scratch copy of data, a file of
+// the base name name, and gives the new bytes.
+func mergePatchBytes(data []byte, name string, patch map[string]any) ([]byte, error) {
+	dir, err := os.MkdirTemp("", "trebi-patch-*")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = os.RemoveAll(dir) }() // scratch dir; nothing to report
+	scratch := filepath.Join(dir, name)
+	if err := os.WriteFile(scratch, data, 0o600); err != nil {
+		return nil, err
+	}
+	if err := mergePatchSteps(scratch, patch); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(scratch)
 }
 
 func mergePatchSteps(path string, patch map[string]any) error {
@@ -161,7 +181,7 @@ func mergePatchSteps(path string, patch map[string]any) error {
 	steps := []func(string, map[string]any) error{
 		applyDisabledPatch, applyTeamPatch, applyEnvFilePatch, applyKeepRunsPatch, applyRelatedPatch,
 		applyMemoryPatch, applyScalarPatch, applyHarnessPatch, applyRoutePatch, applyContactsPatch,
-		applyContactsOtherPatch, applyBlockPatch,
+		applyContactsOtherPatch, applyOnFailPatch, applyBlockPatch,
 	}
 	for _, step := range steps {
 		if err := step(path, patch); err != nil {
@@ -181,7 +201,7 @@ func checkPatchKeys(patch map[string]any) error {
 	if _, ok := patch["contact"]; ok {
 		return errors.New("contact is removed: each person has an order (trebi notify person)")
 	}
-	known := map[string]bool{"disabled": true, "harness": true, "alerts": true, "notify": true, "contacts": true, "contacts_other": true, "folder": true, "env_file": true, "keep_runs": true, "related": true, "inputs": true, "triggers": true, "team.handoff": true, "memory": true}
+	known := map[string]bool{"disabled": true, "harness": true, "alerts": true, "notify": true, "contacts": true, "contacts_other": true, "folder": true, "env_file": true, "keep_runs": true, "related": true, "inputs": true, "outputs": true, "triggers": true, "steps": true, "on_fail": true, "team.handoff": true, "memory": true}
 	for k := range patchHarnessFields {
 		known[k] = true
 	}
@@ -202,7 +222,7 @@ func checkPatchKeys(patch map[string]any) error {
 	}
 	sort.Strings(unknown)
 	valid := append([]string{"disabled", "harness", "model", "effort", "backup"}, patchScalars...)
-	valid = append(valid, "alerts", "notify", "contacts", "contacts_other", "folder", "env_file", "keep_runs", "related", "memory", "inputs", "triggers", "session", "team.handoff")
+	valid = append(valid, "alerts", "notify", "contacts", "contacts_other", "folder", "env_file", "keep_runs", "related", "memory", "inputs", "outputs", "triggers", "steps", "on_fail", "session", "team.handoff")
 	return fmt.Errorf("unknown patch field(s) %s; valid fields are %s",
 		strings.Join(unknown, ", "), strings.Join(valid, ", "))
 }
@@ -438,29 +458,23 @@ func patchFieldText(key string, v any) (string, error) {
 	return "[" + strings.Join(items, ", ") + "]", nil
 }
 
-// applyBlockPatch replaces the inputs block and the triggers list. inputs is
-// a list of input entries in order; triggers is the full list. A null value
-// removes the key. A value that does not parse is an error before any write.
+// applyBlockPatch replaces the inputs block, the outputs block, the triggers
+// list, and the steps list. Each value is the full list. A null value removes
+// the key. A value that does not parse is an error before any write. Only a
+// JOB.md holds an outputs block.
 func applyBlockPatch(path string, patch map[string]any) error {
-	blocks := map[string]string{}
-	if v, ok := patch["inputs"]; ok {
-		text, err := inputsPatchText(v)
-		if err != nil {
-			return fmt.Errorf("inputs: %w", err)
-		}
-		blocks["inputs"] = text
+	if v, ok := patch["outputs"]; ok && v != nil && isAgentFile(path) {
+		return errors.New("outputs: belongs in a JOB.md")
 	}
-	if v, ok := patch["triggers"]; ok {
-		text, err := triggersPatchText(v)
-		if err != nil {
-			return fmt.Errorf("triggers: %w", err)
-		}
-		blocks["triggers"] = text
-	}
-	for _, k := range []string{"inputs", "triggers"} {
-		text, ok := blocks[k]
+	writers := map[string]func(any) (string, error){"inputs": inputsPatchText, "outputs": outputsPatchText, "triggers": triggersPatchText, "steps": stepsPatchText}
+	for _, k := range []string{"inputs", "outputs", "triggers", "steps"} {
+		v, ok := patch[k]
 		if !ok {
 			continue
+		}
+		text, err := writers[k](v)
+		if err != nil {
+			return fmt.Errorf("%s: %w", k, err)
 		}
 		if err := setTopLevelField(path, k, text); err != nil {
 			return err
@@ -469,7 +483,28 @@ func applyBlockPatch(path string, patch map[string]any) error {
 	return nil
 }
 
-func inputsPatchText(v any) (string, error) {
+// applyOnFailPatch writes on_fail as agent or alert. A null value removes the
+// key, so the job default applies.
+func applyOnFailPatch(path string, patch map[string]any) error {
+	v, ok := patch["on_fail"]
+	if !ok {
+		return nil
+	}
+	text, isStr := v.(string)
+	if v != nil && (!isStr || OnFail(text) != OnFailAgent && OnFail(text) != OnFailAlert) {
+		return errors.New("on_fail: must be agent, alert, or null")
+	}
+	delete(patch, "on_fail")
+	return setTopLevelField(path, "on_fail", text)
+}
+
+func inputsPatchText(v any) (string, error) { return fieldsPatchText(v, fieldInput) }
+
+func outputsPatchText(v any) (string, error) { return fieldsPatchText(v, fieldOutput) }
+
+// fieldsPatchText renders a JSON list of fields as the inputs or the outputs
+// block. The YAML round trip checks each entry as the file does.
+func fieldsPatchText(v any, k fieldKind) (string, error) {
 	if v == nil {
 		return "", nil
 	}
@@ -477,24 +512,32 @@ func inputsPatchText(v any) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	var list Inputs
+	var list []Input
 	if err := json.Unmarshal(raw, &list); err != nil {
-		return "", errors.New("want a list of inputs with name, type, and label")
+		return "", errors.New("want a list of " + k.noun() + "s with name, type, and label")
 	}
 	if len(list) == 0 {
 		return "", nil
 	}
 	for _, in := range list {
-		if in.Name == "" {
-			return "", errors.New("each input needs a name")
+		switch {
+		case in.Name == "":
+			return "", errors.New("each " + k.noun() + " needs a name")
+		case k == fieldOutput && in.Default != nil:
+			return "", fmt.Errorf("outputs.%s: an output has no default", in.Name)
 		}
 	}
-	block, err := yaml.Marshal(list)
+	block, err := yaml.Marshal(Inputs(list))
 	if err != nil {
 		return "", err
 	}
-	var check Inputs
-	if err := yaml.Unmarshal(block, &check); err != nil {
+	var check []Input
+	if k == fieldOutput {
+		err = yaml.Unmarshal(block, (*Outputs)(&check))
+	} else {
+		err = yaml.Unmarshal(block, (*Inputs)(&check))
+	}
+	if err != nil {
 		return "", err
 	}
 	for _, in := range check {
@@ -524,6 +567,29 @@ func triggersPatchText(v any) (string, error) {
 	}
 	if _, err := normalizeTriggers(list); err != nil {
 		return "", err
+	}
+	block, err := yaml.Marshal(list)
+	if err != nil {
+		return "", err
+	}
+	return blockText(block), nil
+}
+
+// stepsPatchText renders the steps of a patch, a JSON list, as the steps block.
+func stepsPatchText(v any) (string, error) {
+	if v == nil {
+		return "", nil
+	}
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return "", err
+	}
+	var list Steps
+	if err := json.Unmarshal(raw, &list); err != nil {
+		return "", errors.New(`want a list of steps; each step input is {"ref": …} or {"value": …}`)
+	}
+	if len(list) == 0 {
+		return "", nil
 	}
 	block, err := yaml.Marshal(list)
 	if err != nil {
@@ -1061,10 +1127,25 @@ type Spec struct {
 	ContactsOther string
 	Cron          string
 	Every         string
-	// Inputs is the inputs block in order.
+	// Inputs and Outputs are the inputs and the outputs block in order.
 	Inputs  Inputs
+	Outputs []Input
+	// Steps is the steps block in order. StepJob makes a job that runs steps,
+	// also when it has none. Notes is the body of a step job.
+	Steps   Steps
+	StepJob bool
+	Notes   string
+	OnFail  OnFail
 	Session SessionYAML
 	Env     map[string]string
+	// WorkingDir is working_dir. EnvFile is env_file. Backup is the backup
+	// flag of the harness.
+	WorkingDir string
+	EnvFile    *bool
+	Backup     *bool
+	// Skills, Connectors, Memory, and State are the keys of a job that an
+	// extraction copies from its source job, as the file holds them.
+	Skills, Connectors, Memory, State any
 	// Alerts nil or empty leaves the key out.
 	Alerts *notify.Alerts
 	// Notify nil leaves the key out; an empty list writes notify: [].
@@ -1087,20 +1168,40 @@ func (s Spec) Render() (string, error) {
 		out, err := WithID([]byte(s.Content), s.ID)
 		return string(out), err
 	}
-	if strings.TrimSpace(s.Prompt) == "" {
+	steps := s.StepJob || len(s.Steps) > 0
+	if !steps && strings.TrimSpace(s.Prompt) == "" {
 		return "", errors.New("prompt or content is required")
+	}
+	if steps && (s.Prompt != "" || s.Harness != "" || s.Model != "" || s.Effort != "") {
+		return "", errors.New("a step job has no prompt and no harness; set them on a prompt step")
+	}
+	body := s.Prompt
+	if steps {
+		body = s.Notes
 	}
 	fm := Frontmatter{
 		ID:          s.ID,
+		WorkingDir:  s.WorkingDir,
+		EnvFile:     s.EnvFile,
+		Harness:     HarnessSpec{Name: s.Harness, Model: s.Model, Effort: s.Effort, Backup: s.Backup},
 		Title:       s.Title,
-		Harness:     HarnessSpec{Name: s.Harness, Model: s.Model, Effort: s.Effort},
+		Memory:      s.Memory,
+		State:       s.State,
 		Description: s.Description,
 		Folder:      folder,
 		Contacts:    s.Contacts,
 		Session:     s.Session,
 		Env:         s.Env,
+		Skills:      s.Skills,
+		Connectors:  s.Connectors,
 		Triggers:    s.triggers(),
 		Inputs:      s.Inputs,
+		Outputs:     Outputs(s.Outputs),
+		Steps:       s.Steps,
+		OnFail:      string(s.OnFail),
+	}
+	if steps {
+		fm.Runtime = RuntimeSteps
 	}
 	other, err := contacts.ParseOther(s.ContactsOther)
 	if err != nil {
@@ -1132,7 +1233,16 @@ func (s Spec) Render() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return "---\n" + string(block) + "---\n\n" + strings.TrimSpace(s.Prompt) + "\n", nil
+	// A step job with no step keeps the steps key: ParseBytes reads runtime:
+	// steps with no steps as a step job that waits for its first step.
+	if steps && len(s.Steps) == 0 {
+		block = bytes.Replace(block, []byte("runtime: "+RuntimeSteps+"\n"), []byte("runtime: "+RuntimeSteps+"\nsteps: []\n"), 1)
+	}
+	out := "---\n" + string(block) + "---\n"
+	if strings.TrimSpace(body) != "" {
+		out += "\n" + strings.TrimSpace(body) + "\n"
+	}
+	return out, nil
 }
 
 func (s Spec) triggers() []TriggerYAML {

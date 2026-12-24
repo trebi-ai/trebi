@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -38,7 +39,7 @@ func TestRenameJobOwned(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res != (workspaces.JobRenamed{ID: jobID, From: "old/brief", To: "old/digest"}) {
+	if !reflect.DeepEqual(res, workspaces.JobRenamed{ID: jobID, From: "old/brief", To: "old/digest"}) {
 		t.Fatalf("reply=%+v", res)
 	}
 	if _, err := os.Stat(filepath.Join(root, "agents/old/digest/MEMORY.md")); err != nil {

@@ -715,3 +715,149 @@ func (r *viewRig) jobsOf(t *testing.T, actor *tools.Actor, query string) []strin
 	slices.Sort(out)
 	return out
 }
+
+// TestJobCreateWithOutputs: POST /v1/jobs writes the outputs block from the
+// structured field, and the text check renders the same block.
+func TestJobCreateWithOutputs(t *testing.T) {
+	_, base, _ := startAPI(t)
+	wsDir := t.TempDir()
+	writeAgentFile(t, wsDir, "ops")
+	wsID := addWorkspace(t, base, wsDir, "create-outputs-ws")
+	body := map[string]any{
+		"workspace": wsID, "name": "ops/triage", "agent": "ops", "harness": "fake", "prompt": "Triage.",
+		"outputs": []any{map[string]any{"name": "severity", "type": "string", "required": true, "enum": []any{"none", "low", "high"}}},
+	}
+	code, created, _ := doJSON(t, "POST", base+"/v1/jobs", body)
+	if code != http.StatusCreated {
+		t.Fatalf("create %d %v", code, created)
+	}
+	data, err := os.ReadFile(created["path"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if md := string(data); !strings.Contains(md, "\noutputs:\n    severity: {type: string, required: true, enum: [none, low, high]}\n---") ||
+		!strings.HasSuffix(md, "---\n\nTriage.\n") {
+		t.Fatalf("file:\n%s", md)
+	}
+	code, v, _ := doJSON(t, "POST", base+"/v1/jobs/validate", map[string]any{
+		"prompt": "Triage.", "harness": "fake", "agent": "ops", "outputs": body["outputs"],
+	})
+	if code != http.StatusOK || v["ok"] != true || !strings.Contains(v["markdown"].(string), "severity: {type: string, required: true, enum: [none, low, high]}") {
+		t.Fatalf("validate %d %v", code, v)
+	}
+}
+
+// TestJobIssuesStepJob: after a change of the called job, the validate route
+// of the caller shows the issue of the step that read the dropped output.
+func TestJobIssuesStepJob(t *testing.T) {
+	_, base, dir := startAPI(t)
+	// The validate route reads the harness of the job: the test home has none on.
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte("tools:\n  claude: {enabled: true}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wsID := callerWorkspace(t, base)
+	validate := func() map[string]any {
+		code, body, _ := doJSON(t, "POST", base+"/v1/jobs/ops%2Fflow/validate?workspace="+wsID, nil)
+		if code != http.StatusOK {
+			t.Fatalf("validate %d %v", code, body)
+		}
+		return body
+	}
+	if body := validate(); body["ok"] != true || len(body["issues"].([]any)) != 0 {
+		t.Fatalf("before the change: %v", body)
+	}
+	if code, body, _ := doJSON(t, "PATCH", base+"/v1/jobs/ops%2Fpick?workspace="+wsID, map[string]any{"outputs": nil}); code != http.StatusOK {
+		t.Fatalf("patch %d %v", code, body)
+	}
+	body := validate()
+	issues, _ := body["issues"].([]any)
+	first, _ := issues[0].(map[string]any)
+	if body["ok"] != false || len(issues) != 1 || first["code"] != job.CodeStepOutputUnknown ||
+		first["message"] != "ops/pick gives no output title." || !strings.Contains(body["error"].(string), "ops/pick gives no output title.") {
+		t.Fatalf("after the change: %v", body)
+	}
+}
+
+// TestJobWritesCallerReport: the reply of a rename, of an archive and of a
+// delete names the Job steps that call the job. A renamed job is gone under
+// its old name, so each caller then lacks its job. An archived job still
+// resolves, so its callers keep their fit.
+func TestJobWritesCallerReport(t *testing.T) {
+	cases := []struct {
+		name, path string
+		body       map[string]any
+		query      string
+		check      func(code int, body map[string]any)
+	}{
+		{"rename", "/v1/jobs/ops%2Fpick/rename", map[string]any{"to": "choice"}, "", func(code int, body map[string]any) {
+			if code != http.StatusOK || body["to"] != "ops/choice" {
+				t.Fatalf("rename %d %v", code, body)
+			}
+			for _, c := range callerRows(body["callers"]) {
+				if c["ok"] != false || c["issues"] == nil {
+					t.Fatalf("a caller after the rename: %v", c)
+				}
+			}
+		}},
+		{"archive", "/v1/jobs/ops%2Fpick/archive", nil, "", func(code int, body map[string]any) {
+			if code != http.StatusOK || body["archived_at"] == "" {
+				t.Fatalf("archive %d %v", code, body)
+			}
+			for _, c := range callerRows(body["callers"]) {
+				if c["ok"] != true || c["issues"] != nil {
+					t.Fatalf("a caller of an archived job: %v", c)
+				}
+			}
+		}},
+		{"delete", "/v1/jobs/ops%2Fpick", nil, "&confirm=1", func(code int, body map[string]any) {
+			if code != http.StatusOK || body["deleted"] != "ops/pick" {
+				t.Fatalf("delete %d %v", code, body)
+			}
+			for _, c := range callerRows(body["callers"]) {
+				if c["ok"] != false {
+					t.Fatalf("a caller after the delete: %v", c)
+				}
+			}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, base, _ := startAPI(t)
+			wsID := callerWorkspace(t, base)
+			method, path := http.MethodPost, tc.path
+			if tc.name == "delete" {
+				method = http.MethodDelete
+			}
+			code, body, _ := doJSON(t, method, base+path+"?workspace="+wsID+tc.query, tc.body)
+			if callers := callerRows(body["callers"]); len(callers) != 2 || callers[0]["job"] != "b/other" || callers[1]["job"] != "ops/flow" {
+				t.Fatalf("%s: %d callers = %v", tc.name, code, body["callers"])
+			}
+			tc.check(code, body)
+		})
+	}
+}
+
+// callerWorkspace is a workspace where two jobs call ops/pick. ops/flow
+// reads the output title of its call, and b/other only makes the call.
+func callerWorkspace(t *testing.T, base string) string {
+	t.Helper()
+	wsDir := t.TempDir()
+	writeFiles(t, map[string]string{
+		filepath.Join(wsDir, "agents", "ops", "AGENT.md"):       "---\ndescription: Ops.\nharness: fake\n---\n\nRun.\n",
+		filepath.Join(wsDir, "agents", "b", "AGENT.md"):         "---\ndescription: B.\nharness: fake\n---\n\nRun.\n",
+		filepath.Join(wsDir, "agents", "ops", "pick", "JOB.md"): "---\ninputs:\n  count: {type: integer}\noutputs: {title: {type: string}}\n---\n\nPick {{count}} errors.\n",
+		filepath.Join(wsDir, "agents", "ops", "flow", "JOB.md"): "---\nruntime: steps\nsteps:\n  - {id: pick, job: pick, inputs: {count: 3}}\n  - {id: tell, run: 'echo {{ steps.pick.title }}'}\n---\n",
+		filepath.Join(wsDir, "agents", "b", "other", "JOB.md"):  "---\nruntime: steps\nsteps:\n  - {id: pick, job: ops/pick, inputs: {count: 3}}\n---\n",
+	})
+	return addWorkspace(t, base, wsDir, "callers-ws")
+}
+
+// callerRows gives the callers of a reply as maps.
+func callerRows(v any) []map[string]any {
+	rows, _ := v.([]any)
+	out := make([]map[string]any, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, row.(map[string]any))
+	}
+	return out
+}
