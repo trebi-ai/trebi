@@ -562,7 +562,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 		appFeedKick:    make(chan struct{}, 1),
 		events:         appEvents{backend: appSup},
 		AppTokens:      appTokens,
-		SignIn:         signin.New(st, ws, slog.Default()),
+		SignIn:         signin.New(st, ws),
 		Shares:         shares,
 		SharePasswords: sharePws,
 		Parker:         parker,

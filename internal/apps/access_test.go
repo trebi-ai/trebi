@@ -3,7 +3,6 @@ package apps
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"slices"
 	"testing"
 
@@ -87,7 +86,7 @@ func TestSetOpenTo(t *testing.T) {
 func TestGuestPasswordEndsGuests(t *testing.T) {
 	ctx := context.Background()
 	r, id, other := accessRig(t)
-	svc := signin.New(r.st, nil, slog.Default())
+	svc := signin.New(r.st, nil)
 	guest := func(artifactID, password string) string {
 		t.Helper()
 		a, err := r.apps.Get(ctx, artifactID)

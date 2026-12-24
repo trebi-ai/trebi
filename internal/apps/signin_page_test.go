@@ -3,7 +3,6 @@ package apps
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -472,7 +471,7 @@ func TestPhoneOpenTo(t *testing.T) {
 func withSignIn(t *testing.T, l *Listener, people fakePeople) *signIns {
 	t.Helper()
 	l.opts.Viewers = NewViewers(people)
-	l.opts.SignIn = signin.New(l.apps.st, people, slog.Default())
+	l.opts.SignIn = signin.New(l.apps.st, people)
 	return &signIns{t: t, sign: l.opts.SignIn, apps: l.apps, cookies: map[string]string{}}
 }
 

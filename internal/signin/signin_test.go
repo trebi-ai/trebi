@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
-	"log/slog"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -270,5 +269,5 @@ func newTest(t *testing.T) (*Service, *fakePeople, *store.Store) {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 	people := &fakePeople{names: []string{"Emma", "Fritz"}}
-	return New(st, people, slog.Default()), people, st
+	return New(st, people), people, st
 }

@@ -325,7 +325,7 @@ func New(st *store.Store, opts Options) *Server {
 		screens:      newScreens(opts.PageWait),
 		drafts:       drafts.New(drafts.Deps{Store: st, Workspaces: ws, Files: fs, Conversations: conv, Connectors: conn, Skills: sk}),
 		aud:          aud,
-		signIn:       signin.New(st, ws, slog.Default()),
+		signIn:       signin.New(st, ws),
 		jr:           jr,
 		qs:           qs,
 		followups:    fu,

@@ -474,14 +474,16 @@ func (s *Service) view(ctx context.Context, a artifacts.Artifact, row App, set D
 		OwnerKind: a.OwnerKind, OwnerID: a.OwnerID, Version: row.Version, Level: m.Level(), Access: m.Access,
 		Tools: []Tool{}, InstallError: row.InstallError, Revision: row.Revision, UpdatedAt: row.UpdatedAt,
 		Installed: fmt.Sprintf("%d.%d", row.InstalledVersion, row.InstalledRev)}
-	people, err := s.viewers.peopleOf(ctx, row)
-	if err != nil {
-		return View{}, err
-	}
 	v.OpenTo = OpenTo{Everyone: row.OpenTo.Everyone, People: []string{}}
-	for _, name := range row.OpenTo.People {
-		if p, ok := people.Lookup(name); ok {
-			v.OpenTo.People = append(v.OpenTo.People, p.Name)
+	if len(row.OpenTo.People) > 0 {
+		people, err := s.viewers.peopleOf(ctx, row)
+		if err != nil {
+			return View{}, err
+		}
+		for _, name := range row.OpenTo.People {
+			if p, ok := people.Lookup(name); ok {
+				v.OpenTo.People = append(v.OpenTo.People, p.Name)
+			}
 		}
 	}
 	v.GuestPassword = row.guestView()
@@ -495,6 +497,7 @@ func (s *Service) view(ctx context.Context, a artifacts.Artifact, row App, set D
 		}
 		v.Render = &sum
 	}
+	var err error
 	if v.Design, _, err = s.design(ctx, row, set); err != nil {
 		return View{}, err
 	}

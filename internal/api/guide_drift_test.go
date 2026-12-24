@@ -206,6 +206,9 @@ var exactFolds = map[string]string{
 	"follow-up run":          "follow_up.run",
 	"follow-up cancel":       "follow_up.cancel",
 	"follow-up make-job":     "follow_up.make_job",
+	"person sign-in":         "workspace.person_sign_in",
+	"person sign-out":        "workspace.person_sign_out",
+	"person password":        "workspace.person_password_remove", // only a person sets one
 }
 
 func mcpMatch(catalog tools.Catalog, words []string) (tool, action string, local, ok bool) {

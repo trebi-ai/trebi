@@ -291,6 +291,8 @@ func (l *Listener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		l.notFound(w)
 		return
 	}
+	// The context comes before the read of the app: a change of access after the read ends this request too.
+	end := l.viewsContext()
 	a, err := l.apps.ByName(r.Context(), name)
 	if errors.Is(err, artifacts.ErrNotFound) {
 		l.notFound(w)
@@ -300,8 +302,6 @@ func (l *Listener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		l.writeError(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
-	// The context comes before the check of the viewer: a change of access between the two ends this request too.
-	end := l.viewsContext()
 	v, ok := l.viewer(w, r, a, fromNetwork)
 	if !ok {
 		return

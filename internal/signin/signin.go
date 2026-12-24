@@ -117,8 +117,8 @@ type Service struct {
 }
 
 // New makes the sign-in service.
-func New(st *store.Store, people peopleFinder, log *slog.Logger) *Service {
-	return &Service{st: st, people: people, log: log.With("source", "signin"), now: time.Now,
+func New(st *store.Store, people peopleFinder) *Service {
+	return &Service{st: st, people: people, log: slog.Default().With("source", "signin"), now: time.Now,
 		hashing: make(chan struct{}, hashChecks)}
 }
 

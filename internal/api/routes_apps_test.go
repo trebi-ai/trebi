@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1745,7 +1744,7 @@ func startAppRig(t *testing.T) *appRig {
 	srv.BindAppFiles(apps.NewFiles(r.apps, pool))
 	t.Cleanup(pool.CloseAll)
 	r.sup.StartAll(r.ctx)
-	r.signIn = signin.New(st, appPeople{}, slog.Default())
+	r.signIn = signin.New(st, appPeople{})
 	r.apl = apps.NewListener(r.apps, art, apps.ListenerOptions{Tailnet: apps.NewTailnet(r.bin), Approvals: r.appr, Viewers: apps.NewViewers(appPeople{}), SignIn: r.signIn})
 	if _, err := r.apl.ListenAndServe("127.0.0.1:0"); err != nil {
 		t.Fatal(err)

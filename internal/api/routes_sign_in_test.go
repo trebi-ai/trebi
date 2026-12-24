@@ -2,7 +2,6 @@ package api
 
 import (
 	"encoding/json"
-	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -95,7 +94,7 @@ func TestPersonSignInRoutes(t *testing.T) {
 	if err := json.Unmarshal([]byte(body), &made); err != nil || code != http.StatusOK || made.Generated == "" {
 		t.Fatalf("a made password: %d %s %v", code, body, err)
 	}
-	signer := signin.New(r.st, ws, slog.Default())
+	signer := signin.New(r.st, ws)
 	_, sess, err := signer.SignIn(t.Context(), signin.Try{Person: "Emma", Password: made.Generated, Browser: "Safari"})
 	if err != nil {
 		t.Fatal(err)
