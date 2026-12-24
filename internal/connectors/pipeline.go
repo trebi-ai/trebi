@@ -17,6 +17,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
 	"github.com/trebi-ai/trebi/internal/connectors/protocol"
+	"github.com/trebi-ai/trebi/internal/conversations"
 	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/journal"
@@ -562,6 +563,7 @@ func (s *Service) recordEvent(ctx context.Context, rec *eventRecord, opts record
 		if err := s.linkReply(ctx, tx, rec); err != nil {
 			return err
 		}
+		s.storeReaction(ctx, tx, rec)
 		_, err = store.AppendInTx(tx, store.BusEvent{
 			Topic: "event.created", Entity: "event", EntityID: rec.id, Action: "created",
 			Attrs: map[string]string{"connector": name, "instance": rec.instance},
@@ -633,6 +635,32 @@ func (s *Service) journalOwn(ctx context.Context, tx *sql.Tx, rec *eventRecord, 
 	}
 	if err != nil {
 		s.log.WarnContext(ctx, "journal own message", "connector", rec.instance, "room", rec.room, "err", err)
+	}
+}
+
+// storeReaction puts a reaction, or its removal, on the chat message of the
+// event. The reaction of the account counts only when the connection speaks as
+// the person: the one of a bot is its own mark. An error is only logged, so the
+// event stays.
+func (s *Service) storeReaction(ctx context.Context, tx *sql.Tx, rec *eventRecord) {
+	removed := rec.eventType == protocol.EventReactionRemoved
+	if s.reactions == nil || rec.replyTo == "" || (!removed && rec.eventType != protocol.EventReaction) ||
+		(rec.self && s.ChannelInfo(rec.instance).Bot) {
+		return
+	}
+	r := conversations.ChannelReaction{
+		Instance: rec.instance, MessageID: rec.replyTo, Identity: rec.identity, Own: rec.self,
+		Emoji: rec.text, Removed: removed,
+	}
+	if rec.sender != rec.identity {
+		r.Name = rec.sender
+	}
+	var err error
+	if r.At, err = time.Parse(time.RFC3339Nano, rec.ts); err != nil {
+		r.At = time.Now()
+	}
+	if err := s.reactions.ReactTx(ctx, tx, r); err != nil {
+		s.log.WarnContext(ctx, "store reaction", "connector", rec.instance, "room", rec.room, "err", err)
 	}
 }
 
@@ -729,7 +757,8 @@ func boolInt(b bool) int {
 // the routes of the workspace in its payload. With routing on, the routes that get every
 // message run at once, and the chosen routes go to routeEvent.
 func (s *Service) dispatchEvent(ctx context.Context, ev eventRecord) {
-	if !s.prepareEvent(&ev) {
+	// A removed reaction starts nothing.
+	if ev.eventType == protocol.EventReactionRemoved || !s.prepareEvent(&ev) {
 		return
 	}
 	var hookWS string

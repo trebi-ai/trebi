@@ -1,6 +1,7 @@
 package channels
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -9,11 +10,14 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
 	"github.com/trebi-ai/trebi/internal/connectors/protocol"
 	"github.com/trebi-ai/trebi/internal/contacts"
+	"github.com/trebi-ai/trebi/internal/conversations"
+	"github.com/trebi-ai/trebi/internal/workspaces"
 )
 
 // RoomOpts is one action on a room of a channel: a reaction, a new thread,
@@ -28,16 +32,62 @@ type RoomOpts struct {
 }
 
 // React adds a reaction to a message. A reaction sends no text, so the
-// contact gate does not check it.
+// contact gate does not check it. The reaction of a run also shows on the
+// chat message.
 func (s *Service) React(ctx context.Context, o RoomOpts) error {
-	id, _, err := s.roomConnection(o, manifest.FeatureReactions, "add a reaction")
-	if err != nil {
+	id, err := s.reaction(ctx, o, manifest.FeatureReactions, "add a reaction", protocol.MethodReactionsAdd)
+	if err != nil || o.Caller == nil || s.convs == nil {
 		return err
 	}
-	if o.MessageID == "" || strings.TrimSpace(o.Emoji) == "" {
-		return fmt.Errorf("%w: a message id and an emoji are required", ErrInvalid)
+	r := conversations.ChannelReaction{Instance: id, MessageID: o.MessageID, Emoji: o.Emoji, At: time.Now()}
+	// The assistant reacts as the owner.
+	if o.Caller.Sender.Kind == workspaces.SenderAssistant {
+		r.Own = true
+	} else {
+		r.Agent = cmp.Or(o.Caller.Sender.Agent, o.Caller.JobName())
+		r.Name = r.Agent
 	}
-	return s.conn.Call(ctx, id, protocol.MethodReactionsAdd, protocol.ReactionParams{Room: o.Room, MessageID: o.MessageID, Emoji: o.Emoji}, nil)
+	if err := s.convs.RecordReaction(ctx, r); err != nil {
+		s.log.WarnContext(ctx, "record reaction", "connector", id, "error", err)
+	}
+	return nil
+}
+
+// Unreact removes a reaction of the account from a message.
+func (s *Service) Unreact(ctx context.Context, o RoomOpts) error {
+	_, err := s.reaction(ctx, o, manifest.FeatureReactionsRemove, "remove a reaction", protocol.MethodReactionsRemove)
+	return err
+}
+
+// SyncReaction makes the account of a channel show c.After on a message, in
+// place of c.Before. A connection that cannot remove only gets a new emoji.
+func (s *Service) SyncReaction(ctx context.Context, o RoomOpts, c conversations.AccountChange) error {
+	if c.Before == c.After {
+		return nil
+	}
+	o.Caller = nil // the store has this reaction already
+	if c.Before != "" {
+		o.Emoji = c.Before
+		if err := s.Unreact(ctx, o); err != nil && (c.After == "" || !errors.Is(err, ErrFeature)) {
+			return err
+		}
+	}
+	if c.After == "" {
+		return nil
+	}
+	o.Emoji = c.After
+	return s.React(ctx, o)
+}
+
+func (s *Service) reaction(ctx context.Context, o RoomOpts, feature, what, method string) (string, error) {
+	id, _, err := s.roomConnection(o, feature, what)
+	if err != nil {
+		return "", err
+	}
+	if o.MessageID == "" || strings.TrimSpace(o.Emoji) == "" {
+		return "", fmt.Errorf("%w: a message id and an emoji are required", ErrInvalid)
+	}
+	return id, s.conn.Call(ctx, id, method, protocol.ReactionParams{Room: o.Room, MessageID: o.MessageID, Emoji: o.Emoji}, nil)
 }
 
 // StartThread makes a thread in a room. The title is visible in the room,

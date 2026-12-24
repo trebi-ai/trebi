@@ -303,6 +303,10 @@ func (c *ControlPlane) dispatchLane(ctx context.Context, l lane) {
 	if c.waitMedia(ctx, item) {
 		return
 	}
+	react, ok := c.reactionTurn(ctx, item)
+	if !ok {
+		return
+	}
 	if kind == dispatch.KindAssistant {
 		// The assistant takes one turn at a time per conversation (plan E.4):
 		// the next item waits until the live turn ends.
@@ -312,7 +316,7 @@ func (c *ControlPlane) dispatchLane(ctx context.Context, l lane) {
 		}
 		// The assistant is a session; the lane prompts the manager and
 		// marks the item done on the result (plan E).
-		c.dispatchAssistant(ctx, item)
+		c.dispatchAssistant(ctx, item, react)
 		return
 	}
 	j, path := c.findJobKind(ctx, l.ws, l.jobID, kind)
@@ -335,6 +339,9 @@ func (c *ControlPlane) dispatchLane(ctx context.Context, l lane) {
 		// The body of an operator is not its message. A channel event
 		// carries the message as the text var.
 		prompt = cmp.Or(strings.TrimSpace(item.Prompt), strings.TrimSpace(item.Vars["text"]))
+		if react != nil {
+			prompt = react.text
+		}
 	}
 	if batch != nil {
 		prompt = batch.prompt(j.Prompt, kind)
@@ -379,7 +386,12 @@ func (c *ControlPlane) dispatchLane(ctx context.Context, l lane) {
 			chat = c.chatSection(ctx, item, id, false)
 			prompt = chat + "\n\n" + prompt
 		}
-		c.noteChannelUser(ctx, item, id, addr, userText)
+		// A reaction is not a message: the chat gets no user row.
+		if react == nil {
+			c.noteChannelUser(ctx, item, id, addr, userText)
+		} else if kind == runs.KindJob {
+			prompt += "\n\n" + react.text
+		}
 	}
 	frame, ok := c.chainFrame(ctx, item)
 	if !ok {
@@ -408,7 +420,7 @@ func (c *ControlPlane) dispatchLane(ctx context.Context, l lane) {
 		}
 		if batch != nil {
 			wake.Body = fillTemplate(j.Prompt, batch.vars)
-		} else if meta := c.channelMeta(ctx, item); meta != "" {
+		} else if meta := c.channelMeta(ctx, item); react == nil && meta != "" {
 			// The user turn keeps the plain text; only the agent sees the ids.
 			wake.Message += "\n\n" + meta
 		}
@@ -446,6 +458,7 @@ func (c *ControlPlane) dispatchLane(ctx context.Context, l lane) {
 	if !c.markAttempt(ctx, item) {
 		return
 	}
+	c.noteReaction(ctx, convID, react)
 	d := j.LaunchDefaultsOn(kit, harness)
 	cwd := d.WorkingDir
 	if cwd == "" {
@@ -1393,7 +1406,7 @@ func (c *ControlPlane) messageText(ctx context.Context, item *dispatch.QueueItem
 	var typ, instance, raw string
 	_ = c.Store.DB().QueryRowContext(ctx, `SELECT COALESCE(event_type,''), instance, COALESCE(raw_json,'') FROM events WHERE id=?`,
 		item.EventID).Scan(&typ, &instance, &raw) // a missing row is a plain message
-	if typ != "reaction" {
+	if typ != protocol.EventReaction {
 		msg := fillTemplate(continuationTemplate, item.Vars)
 		if meta := c.channelMeta(ctx, item); meta != "" {
 			msg += "\n\n" + meta
@@ -1416,14 +1429,69 @@ func (c *ControlPlane) messageText(ctx context.Context, item *dispatch.QueueItem
 	var quote string
 	_ = c.Store.DB().QueryRowContext(ctx, `SELECT COALESCE(text,'') FROM events WHERE instance=? AND source_id=?`,
 		instance, target).Scan(&quote)
-	quote = cmp.Or(strings.TrimSpace(quote), strings.TrimSpace(ev.Data.MessageText))
-	if quote == "" {
+	return quoted(msg, cmp.Or(strings.TrimSpace(quote), strings.TrimSpace(ev.Data.MessageText)))
+}
+
+// quoted is msg with the text of a message under it, cut to the recap length.
+func quoted(msg, text string) string {
+	text = strings.TrimSpace(text)
+	if text == "" {
 		return msg
 	}
-	if r := []rune(quote); len(r) > recapCut {
-		quote = string(r[:recapCut]) + "…"
+	if r := []rune(text); len(r) > recapCut {
+		text = string(r[:recapCut]) + "…"
 	}
-	return msg + ":\n\n> " + strings.ReplaceAll(quote, "\n", "\n> ")
+	return msg + ":\n\n> " + strings.ReplaceAll(text, "\n", "\n> ")
+}
+
+// reactionTurn is a reaction that the agent of a chat gets: the sentence, and
+// the place that its answer goes to.
+type reactionTurn struct {
+	text string
+	addr conversations.Address
+}
+
+// reactionTurn gives the reaction of an item, or nil for another item. A
+// reaction of the app that changed or is gone skips the row, and ok is false.
+func (c *ControlPlane) reactionTurn(ctx context.Context, item *dispatch.QueueItem) (turn *reactionTurn, ok bool) {
+	if c.Conversations == nil || item.ResumeOf != "" || dispatch.IsBatchLane(item.ConversationKey) {
+		return nil, true
+	}
+	id := item.Vars["reaction"]
+	if item.Connector != conversations.ConnectorConversation || id == "" {
+		var typ string
+		_ = c.Store.DB().QueryRowContext(ctx, `SELECT COALESCE(event_type,'') FROM events WHERE id=?`, item.EventID).
+			Scan(&typ) // a missing row is no reaction
+		if typ != protocol.EventReaction {
+			return nil, true
+		}
+		return &reactionTurn{text: c.messageText(ctx, item), addr: c.eventAddress(ctx, item)}, true
+	}
+	r, text, found, err := c.Conversations.ReactionByID(ctx, id)
+	if err != nil {
+		c.failOrRetry(ctx, item, err, nil)
+		return nil, false
+	}
+	if !found {
+		if err := c.queue.Skip(ctx, item.ID, "reaction changed or removed"); err != nil {
+			c.log.Warn("queue skip", "queue_id", item.ID, "error", err)
+		}
+		return nil, false
+	}
+	item.Prompt = quoted(cmp.Or(r.Name, "The user")+" reacted "+r.Emoji+" to a message in this chat", text) +
+		"\n\nAn answer is optional. When the reaction needs none, write only " + runs.NoReplyToken + " and no other text in this turn."
+	return &reactionTurn{text: item.Prompt, addr: conversations.Address{Connector: conversations.ChannelUI}}, true
+}
+
+// noteReaction records the place of a reaction when the agent gets it, so the
+// answer goes there.
+func (c *ControlPlane) noteReaction(ctx context.Context, convID string, react *reactionTurn) {
+	if react == nil || convID == "" || c.Conversations == nil {
+		return
+	}
+	if err := c.Conversations.NoteReaction(ctx, convID, react.addr, react.text); err != nil {
+		c.log.Warn("note reaction", "conversation", convID, "error", err)
+	}
 }
 
 // channelMeta is the id line of a channel message: the sender, the message
@@ -1633,6 +1701,11 @@ func (c *ControlPlane) assistantTurnActive(ctx context.Context, item *dispatch.Q
 // neither shares one trigger conversation per channel; its address keeps an
 // empty room, so it gets no reply either.
 func (c *ControlPlane) assistantConversation(ctx context.Context, item *dispatch.QueueItem) (convID string, addr conversations.Address, err error) {
+	// A reaction of the app names its chat by the lane key.
+	if item.Connector == conversations.ConnectorConversation {
+		convID, err = c.Conversations.IDByKey(ctx, item.WorkspaceID, item.ConversationKey)
+		return convID, conversations.Address{Connector: conversations.ChannelUI}, err
+	}
 	name := cmp.Or(item.Connector, conversations.ChannelAssistant)
 	addr = c.eventAddress(ctx, item)
 	addr.Connector, addr.Instance = name, cmp.Or(addr.Instance, name)

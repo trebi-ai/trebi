@@ -13,6 +13,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/assistant/wire"
 	"github.com/trebi-ai/trebi/internal/conversations"
 	"github.com/trebi-ai/trebi/internal/redact"
+	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/uploads"
 	"github.com/trebi-ai/trebi/internal/visor"
@@ -382,12 +383,22 @@ func (s *session) checkpoint(seq uint64) {
 func (s *session) deliver(evt agentwire.Event) {
 	if evt.Type == agentwire.EventAssistant && evt.Delta {
 		s.mu.Lock()
+		before := s.delta.String()
 		s.delta.WriteString(evt.Text)
+		text := s.delta.String()
 		if !s.deltaOpen {
 			s.deltaOpen = true
 			s.deltaTurn = s.currentTurn()
 		}
 		s.mu.Unlock()
+		// The app never shows the no-reply token, so live text waits while it
+		// can still be that token.
+		if canBeNoReply(text) {
+			return
+		}
+		if canBeNoReply(before) {
+			evt.Text = text
+		}
 		live := eventFrom(evt)
 		live.Seq = 0
 		live.Turn = s.currentTurn()
@@ -471,10 +482,14 @@ func (s *session) deliver(evt agentwire.Event) {
 	s.observe(e)
 }
 
+func canBeNoReply(text string) bool {
+	return runs.IsNoReply(text) || strings.HasPrefix(runs.NoReplyToken, strings.TrimSpace(text))
+}
+
 // persistAssistant stores one closed assistant text block, appends the
 // conversation row, and keeps the list fields current.
 func (s *session) persistAssistant(text string, turn int) {
-	if strings.TrimSpace(text) == "" {
+	if strings.TrimSpace(text) == "" || runs.IsNoReply(text) {
 		return
 	}
 	text = s.m.store.Redactor(s.convID).String(text)
@@ -762,7 +777,10 @@ func (s *session) takePrompt(in wire.PromptInput) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	prompt := in.Text
-	if in.Note != "" {
+	switch {
+	case noteOnly(in):
+		prompt = in.Note
+	case in.Note != "":
 		prompt += "\n\n" + in.Note
 	}
 	text := prompt
@@ -796,6 +814,9 @@ func (s *session) appendSystemEvent(text string) {
 // it before the harness sees it (plan 2026-09-26 A). The drawer builds its transcript from events,
 // so the prompt reaches it only through this event.
 func (s *session) appendUserEvent(turn int, messageID string, in wire.PromptInput, d agentwire.Delivery) {
+	if noteOnly(in) {
+		return
+	}
 	e := Event{
 		Type:        "user",
 		MessageID:   messageID,

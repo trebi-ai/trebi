@@ -448,6 +448,15 @@ func TestDeliverSendsParts(t *testing.T) {
 	if len(sends) != 2 {
 		t.Fatalf("sends %+v", sends)
 	}
+	// A reaction to each part finds the one answer.
+	var refs, answers int
+	if err := f.st.DB().QueryRow(`SELECT COUNT(*), COUNT(DISTINCT r.message_id) FROM conversation_message_refs r
+		JOIN conversation_messages m ON m.id=r.message_id AND m.role='assistant' WHERE r.room='chat1'`).Scan(&refs, &answers); err != nil {
+		t.Fatal(err)
+	}
+	if refs != 2 || answers != 1 {
+		t.Fatalf("%d channel ids of %d answers, want 2 of 1", refs, answers)
+	}
 	for i, want := range []string{"first part", "second"} {
 		p := sends[i].Params.(protocol.SendParams)
 		if p.Text != want || p.Room != "chat1" || p.Format != "markdown" || p.Key != row.ID+":"+string(rune('1'+i)) {

@@ -298,6 +298,7 @@ func New(st *store.Store, opts Options) *Server {
 	ws.SetStateBriefer(stateStore)
 	conv := conversations.New(st).WithRuns(r).WithQueue(q).WithWorkspaces(ws).WithAudience(aud).WithJournal(jr)
 	r.WithViewers(conv, aud)
+	conn.BindReactions(conv)
 	ctx, cancel := context.WithCancel(context.Background())
 	folderApps, appsErr := folders.NewApps(folders.AppsOptions{TrebiHome: home.Base()})
 	if appsErr != nil {

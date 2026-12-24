@@ -210,22 +210,25 @@ func (m *Manager) prompt(ctx context.Context, convID string, in wire.PromptInput
 
 	// Store the user row first. On a duplicate idempotency key, send
 	// nothing (plan D.4 steps 2-3).
-	ut := conversations.UserTurn{
-		Text: in.Text,
-		Address: conversations.Address{
-			Connector: in.Connector, Instance: in.Instance, Room: in.Room, Thread: in.Thread,
-		},
-		IdempotencyKey: in.IdempotencyKey,
-		Attachments:    in.Attachments,
-		Sender:         in.Sender,
-		NoJournal:      in.NoJournal,
-	}
-	msg, dup, aerr := m.conv.AppendUser(ctx, convID, ut)
-	if aerr != nil {
-		return wire.PromptResult{}, aerr
-	}
-	if dup {
-		return wire.PromptResult{Message: convMsg(msg), Duplicate: true, Status: rec.Status}, nil
+	var msg conversations.Message
+	if !noteOnly(in) {
+		ut := conversations.UserTurn{
+			Text: in.Text,
+			Address: conversations.Address{
+				Connector: in.Connector, Instance: in.Instance, Room: in.Room, Thread: in.Thread,
+			},
+			IdempotencyKey: in.IdempotencyKey,
+			Attachments:    in.Attachments,
+			Sender:         in.Sender,
+			NoJournal:      in.NoJournal,
+		}
+		var dup bool
+		if msg, dup, err = m.conv.AppendUser(ctx, convID, ut); err != nil {
+			return wire.PromptResult{}, err
+		}
+		if dup {
+			return wire.PromptResult{Message: convMsg(msg), Duplicate: true, Status: rec.Status}, nil
+		}
 	}
 
 	m.mu.Lock()
@@ -839,6 +842,12 @@ func displayOf(in wire.PromptInput) string {
 		return in.Display
 	}
 	return in.Text
+}
+
+// noteOnly is an input that is no message of a person, for example a reaction.
+// The chat stores nothing for it.
+func noteOnly(in wire.PromptInput) bool {
+	return in.Text == "" && in.Note != "" && len(in.Attachments) == 0
 }
 
 func convMsg(c conversations.Message) wire.Message {
