@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"path"
@@ -165,6 +166,28 @@ func (s *Service) Transcribe(ctx context.Context, wav []byte) (string, error) {
 	if err != nil {
 		return "", ErrNotReady
 	}
+	return s.run(ctx, bin, wav)
+}
+
+// Warm runs a slow program one time on silence, so that it compiles its shaders
+// before a person waits for it. It does nothing without the files. It returns
+// when the program ends.
+func (s *Service) Warm(ctx context.Context) {
+	if !s.pins.SlowFirstRun || !s.hasModel() {
+		return
+	}
+	bin, err := s.program(ctx, false)
+	if err != nil {
+		return
+	}
+	// The next use gives the error of the program to the person.
+	if _, err := s.run(ctx, bin, silence()); err != nil && ctx.Err() == nil {
+		slog.Warn("speech.warm_failed", "source", "speech", "err", err)
+	}
+}
+
+// run waits for the turn and gives the text of the program for wav.
+func (s *Service) run(ctx context.Context, bin string, wav []byte) (string, error) {
 	select {
 	case s.turn <- struct{}{}:
 		defer func() { <-s.turn }()
@@ -213,14 +236,25 @@ func (s *Service) program(ctx context.Context, install bool) (string, error) {
 	}, install)
 }
 
-// download gets the program first, then the model.
+// download gets the program first, then the model, then warms the program. The
+// state stays downloading, with all bytes, until the warm-up ends.
 func (s *Service) download(ctx context.Context) error {
 	if _, err := s.program(ctx, true); err != nil {
 		return fmt.Errorf("the speech program did not install: %w", err)
 	}
-	if s.hasModel() {
-		return nil
+	if !s.hasModel() {
+		if err := s.downloadModel(ctx); err != nil {
+			return err
+		}
 	}
+	s.mu.Lock()
+	s.done = s.pins.ModelBytes
+	s.mu.Unlock()
+	s.Warm(ctx)
+	return nil
+}
+
+func (s *Service) downloadModel(ctx context.Context) error {
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
 		return err
 	}
@@ -270,6 +304,18 @@ func (p progress) Write(b []byte) (int, error) {
 	defer p.s.mu.Unlock()
 	p.s.done += int64(len(b))
 	return len(b), nil
+}
+
+// silence is two seconds in the format of speechWAV. The program can skip a
+// sound under one second.
+func silence() []byte {
+	const data = 2 * 16000 * 2
+	le := binary.LittleEndian
+	b := append(le.AppendUint32([]byte("RIFF"), 36+data), "WAVEfmt "...)
+	b = le.AppendUint16(le.AppendUint16(le.AppendUint32(b, 16), 1), 1)
+	b = le.AppendUint32(le.AppendUint32(b, 16000), 32000)
+	b = append(le.AppendUint16(le.AppendUint16(b, 2), 16), "data"...)
+	return append(le.AppendUint32(b, data), make([]byte, data)...)
 }
 
 // speechWAV is true for a WAV file of 16 bit PCM, mono, 16 kHz, with data.

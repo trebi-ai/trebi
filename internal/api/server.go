@@ -894,6 +894,13 @@ func (s *Server) serve(addr, certFile, keyFile string) (actual string, err error
 		s.appSup.SetLocalURL(s.localURL())
 	}
 	s.startDoctorRefresher()
+	// An update of macOS or of Trebi restarts the daemon and can empty the
+	// shader cache of the speech program.
+	s.bg.Add(1)
+	go func() {
+		defer s.bg.Done()
+		s.speech.Warm(s.ctx)
+	}()
 	// Serve exits when Shutdown closes the listener; Server owns that lifetime.
 	go func() {
 		var err error

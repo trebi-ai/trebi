@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	atb "github.com/trebi-ai/agent-toolbed"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/speech"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/tools"
+	"github.com/trebi-ai/trebi/internal/waittest"
 )
 
 // speechProgram is a fake installer and its whisper-cli, a shell script.
@@ -109,25 +111,66 @@ func TestSpeech_Member(t *testing.T) {
 	}
 }
 
+func TestSpeech_FirstRunAtStart(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		ready, slow bool
+		want        int
+	}{
+		{"slow program with the files", true, true, 1},
+		{"no model", false, true, 0},
+		{"fast program", true, false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runs := filepath.Join(t.TempDir(), "runs")
+			count := func() int {
+				raw, _ := os.ReadFile(runs) // no file means no run
+				return strings.Count(string(raw), "\n")
+			}
+			svc, _ := newSpeech(t, `echo run >> "`+runs+`"`, tc.ready, tc.slow)
+			r := &viewRig{}
+			r.Server, r.base = startTestServerSeeded(t, api.Options{Speech: svc}, nil)
+			if tc.want > 0 {
+				waittest.Until(t, "the first run", func() bool { return count() == tc.want })
+			} else {
+				time.Sleep(300 * time.Millisecond) // time for a run that must not start
+			}
+			if got := count(); got != tc.want {
+				t.Errorf("runs %d, want %d", got, tc.want)
+			}
+			if tc.ready && svc.Status().State != speech.StateReady {
+				t.Errorf("state %+v", svc.Status())
+			}
+		})
+	}
+}
+
 // startSpeechRig serves speech with a program that runs script. With ready,
 // the model is there. It returns the folder of the speech files.
 func startSpeechRig(t *testing.T, script string, ready bool) (*viewRig, string) {
+	t.Helper()
+	svc, dir := newSpeech(t, script, ready, false)
+	r := &viewRig{}
+	r.Server, r.base = startTestServerSeeded(t, api.Options{Speech: svc}, func(st *store.Store) { r.st = st })
+	return r, dir
+}
+
+// newSpeech makes the speech service of startSpeechRig. With slow, the program
+// has a slow first run.
+func newSpeech(t *testing.T, script string, ready, slow bool) (*speech.Service, string) {
 	t.Helper()
 	dir := t.TempDir()
 	bin := filepath.Join(t.TempDir(), "whisper-cli")
 	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"+script+"\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	svc := speech.New(speechProgram(bin), dir, speech.Pins{
-		Platform: "test-arm64", Program: map[atb.Platform]atb.Asset{"test-arm64": {SHA256: "abc"}},
-		ModelURL: "http://unused/model.bin", ModelBytes: 1,
-	})
 	if ready {
 		writeTestFile(t, filepath.Join(dir, "model.bin"), "m")
 	}
-	r := &viewRig{}
-	r.Server, r.base = startTestServerSeeded(t, api.Options{Speech: svc}, func(st *store.Store) { r.st = st })
-	return r, dir
+	return speech.New(speechProgram(bin), dir, speech.Pins{
+		Platform: "test-arm64", Program: map[atb.Platform]atb.Asset{"test-arm64": {SHA256: "abc"}},
+		ModelURL: "http://unused/model.bin", ModelBytes: 1, SlowFirstRun: slow,
+	}), dir
 }
 
 // wavFile is a WAV header of the rate with two samples.

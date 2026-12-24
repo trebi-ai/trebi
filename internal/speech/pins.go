@@ -27,6 +27,8 @@ type Pins struct {
 	ModelURL    string
 	ModelSHA256 string
 	ModelBytes  int64
+	// SlowFirstRun marks a program that compiles its shaders on its first run.
+	SlowFirstRun bool
 }
 
 // DefaultPins gives the pins of this machine.
@@ -38,6 +40,8 @@ func DefaultPins() Pins {
 		ModelSHA256: "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
 		ModelBytes:  190085487,
 	}
+	// Only this program has Metal (trebi-pro scripts/speech-runtime.sh).
+	p.SlowFirstRun = p.Platform == "darwin-arm64"
 	for platform, sum := range programDigests {
 		p.Program[platform] = atb.Asset{URL: programRelease + string(platform) + ".tar.gz", SHA256: sum}
 	}
