@@ -352,6 +352,7 @@ func New(st *store.Store, opts Options) *Server {
 			CheckOrigin: checkWSOrigin,
 		},
 	}
+	conv.WithUploads(s.uploads)
 	if s.elements != nil {
 		s.charts = chart.New(s.elements)
 	}

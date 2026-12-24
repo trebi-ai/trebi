@@ -156,7 +156,7 @@ func (s *Service) Remove() error {
 // Transcribe gives the text of a recording, or "" for silence. Errors:
 // ErrFormat, ErrNotReady, the error of the program, and the end of ctx.
 func (s *Service) Transcribe(ctx context.Context, wav []byte) (string, error) {
-	if !speechWAV(wav) {
+	if _, ok := Duration(wav); !ok {
 		return "", ErrFormat
 	}
 	if !s.Supported() || !s.hasModel() {
@@ -306,7 +306,7 @@ func (p progress) Write(b []byte) (int, error) {
 	return len(b), nil
 }
 
-// silence is two seconds in the format of speechWAV. The program can skip a
+// silence is two seconds in the format of Duration. The program can skip a
 // sound under one second.
 func silence() []byte {
 	const data = 2 * 16000 * 2
@@ -318,27 +318,33 @@ func silence() []byte {
 	return append(le.AppendUint32(b, data), make([]byte, data)...)
 }
 
-// speechWAV is true for a WAV file of 16 bit PCM, mono, 16 kHz, with data.
-func speechWAV(b []byte) bool {
+// Duration is the play time of a WAV file of 16 bit PCM, mono, 16 kHz. It is
+// false for any other file, so it is also the format check of Transcribe.
+func Duration(b []byte) (time.Duration, bool) {
 	if len(b) < 12 || string(b[:4]) != "RIFF" || string(b[8:12]) != "WAVE" {
-		return false
+		return 0, false
 	}
+	le := binary.LittleEndian
 	format := false
 	for b = b[12:]; len(b) >= 8; {
-		id, size := string(b[:4]), int(binary.LittleEndian.Uint32(b[4:8]))
+		id, size := string(b[:4]), int(le.Uint32(b[4:8]))
 		b = b[8:]
 		switch id {
 		case "data":
-			return format
+			return time.Duration(min(size, len(b))) * time.Second / 32000, format
 		case "fmt ":
 			if size < 16 || len(b) < 16 {
-				return false
+				return 0, false
 			}
-			le := binary.LittleEndian
-			format = le.Uint16(b) == 1 && le.Uint16(b[2:]) == 1 && le.Uint32(b[4:]) == 16000 && le.Uint16(b[14:]) == 16
+			tag := le.Uint16(b)
+			// afconvert writes the extensible form, with the format in the sub format.
+			if tag == 0xFFFE && size >= 40 && len(b) >= 40 {
+				tag = le.Uint16(b[24:])
+			}
+			format = tag == 1 && le.Uint16(b[2:]) == 1 && le.Uint32(b[4:]) == 16000 && le.Uint16(b[14:]) == 16
 		}
 		// A chunk of an odd size has one byte of padding.
 		b = b[min(len(b), size+size%2):]
 	}
-	return false
+	return 0, false
 }

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -216,6 +217,61 @@ func waitForStatus(t *testing.T, cp *daemon.ControlPlane, convID string, statuse
 		rec, err := cp.AssistantStore().Get(context.Background(), convID)
 		return err == nil && want[rec.Status]
 	})
+}
+
+// TestAssistantChannelMessage: the chat stores the words of a channel
+// message, and the session also gets the ids of the message.
+func TestAssistantChannelMessage(t *testing.T) {
+	dir := t.TempDir()
+	stopHolders(t, dir)
+	home.SetBase(dir)
+	t.Setenv("TREBI_HOME", dir)
+	sent := filepath.Join(dir, "sent")
+	t.Setenv(agentwire.FakeScriptEnv, `while IFS= read -r line; do
+printf '%s\n' "$line" >> `+sent+`
+echo '{"type":"assistant","text":"working"}'
+echo '{"type":"result","subtype":"success","text":"done"}'
+done`)
+	t.Cleanup(func() { home.SetBase("") })
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	cp := daemon.New(st, daemon.Options{QueueInterval: 20 * time.Millisecond})
+	ctx := context.Background()
+	wsPath := filepath.Join(dir, "ws")
+	if err := os.MkdirAll(wsPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ws, err := cp.Workspaces.Add(ctx, wsPath, "msg-ws")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake := "fake"
+	if _, err := cp.Workspaces.SetAssistantOverride(ctx, ws.ID, assistant.Override{Harness: &fake}, ""); err != nil {
+		t.Fatal(err)
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cp.Start(runCtx)
+	defer cp.Stop()
+
+	item := &dispatch.QueueItem{Connector: "test-conn", WorkspaceID: ws.ID, JobID: ws.ID, JobName: "assistant",
+		Kind: dispatch.KindAssistant, EventID: "evt-msg", ConversationKey: "k1", Status: dispatch.QueuePending,
+		Vars: map[string]string{"text": "see you at noon", "message_id": "src-9", "sender": "Ana"}}
+	if err := dispatch.NewQueue(st).Enqueue(ctx, item); err != nil {
+		t.Fatal(err)
+	}
+	waittest.Until(t, "the prompt of the session", func() bool {
+		b, _ := os.ReadFile(sent)
+		return strings.Contains(string(b), "see you at noon") && strings.Contains(string(b), "message src-9")
+	})
+	var text string
+	if err := st.DB().QueryRow(`SELECT text FROM conversation_messages WHERE idempotency_key='evt-msg'`).Scan(&text); err != nil ||
+		text != "see you at noon" {
+		t.Fatalf("stored message = %q, %v", text, err)
+	}
 }
 
 // TestPermissionTimeoutNamesAdmins: the item of a permission timeout names

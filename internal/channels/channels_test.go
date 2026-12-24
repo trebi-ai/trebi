@@ -44,7 +44,8 @@ type fakeSessions struct {
 	errs     map[string]error  // instance → error of every call
 	slugs    map[string]string // slug → connection id; "" is turned off
 	info     map[string]connectors.ChannelInfo
-	rooms    map[string]protocol.Room // room id → answer of rooms/get
+	rooms    map[string]protocol.Room       // room id → answer of rooms/get
+	files    map[string]protocol.Attachment // attachment id → answer of attachments/get
 	calls    []call
 }
 
@@ -56,6 +57,12 @@ func (f *fakeSessions) Call(_ context.Context, instance, method string, params, 
 		return err
 	}
 	switch r := result.(type) {
+	case *protocol.AttachmentResult:
+		a, ok := f.files[params.(protocol.AttachmentGetParams).AttachmentID]
+		if !ok {
+			return errors.New("file not found")
+		}
+		r.Attachment = a
 	case *protocol.SendResult:
 		r.MessageID = "m" + ulid.Make().String()
 	case *protocol.RoomResult:

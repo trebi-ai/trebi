@@ -55,9 +55,17 @@ func conversationCommand() *cli.Command {
 				Flags: []cli.Flag{
 					&cli.StringFlag{Name: "cursor", Usage: "pagination cursor (message id)"},
 					&cli.IntFlag{Name: "limit", Aliases: []string{"l"}, Value: 50, Usage: "max rows"},
+					&cli.BoolFlag{Name: "latest", Usage: "the newest rows, not the oldest"},
 					&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
 				},
 				Action: runConversationMessages,
+			},
+			{
+				Name:      "media",
+				Usage:     "get a voice message, photo, video, or file of a channel message",
+				ArgsUsage: "<id> <message> <media>",
+				Flags:     []cli.Flag{&cli.StringFlag{Name: "out", Usage: "the file to write; without it, the bytes go to the output"}},
+				Action:    runConversationMedia,
 			},
 			{
 				Name:    "create",
@@ -173,6 +181,23 @@ func conversationCommand() *cli.Command {
 	}
 }
 
+func runConversationMedia(ctx context.Context, c *cli.Command) error {
+	a := c.Args()
+	if a.Len() != 3 {
+		return fmt.Errorf("usage: trebi conversation media <id> <message> <media> [--out <file>]")
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	resp, err := client.openStream(ctx, request.BuildConversationMediaPath(a.Get(0), a.Get(1), a.Get(2)))
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	return saveDownload(c, resp.Body)
+}
+
 func runConversationList(_ context.Context, c *cli.Command) error {
 	client, err := clientFor(c)
 	if err != nil {
@@ -234,7 +259,7 @@ func runConversationMessages(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	path := request.BuildConversationMessagesPath(id, c.String("cursor"), c.Int("limit"))
+	path := request.BuildConversationMessagesPath(id, c.String("cursor"), c.Int("limit"), c.Bool("latest"))
 	var body struct {
 		Messages   []map[string]any `json:"messages"`
 		NextCursor string           `json:"next_cursor"`

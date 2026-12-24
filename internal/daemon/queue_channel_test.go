@@ -2,6 +2,7 @@ package daemon_test
 
 import (
 	"context"
+	"encoding/binary"
 	"os"
 	"path/filepath"
 	"slices"
@@ -23,6 +24,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/routing"
 	"github.com/trebi-ai/trebi/internal/routing/routingtest"
 	"github.com/trebi-ai/trebi/internal/runs"
+	"github.com/trebi-ai/trebi/internal/speech"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/storetest"
 	"github.com/trebi-ai/trebi/internal/waittest"
@@ -610,5 +612,104 @@ func TestQuestionItemNamesPerson(t *testing.T) {
 	}
 	if open, err := cp.Alerts.List(ctx, alerts.ListOpts{}); err != nil || len(open.Items) != 1 || open.Items[0].Subject != "question/"+thread.ID {
 		t.Fatalf("open items %+v, %v; want the question that names nobody", open.Items, err)
+	}
+}
+
+// heldAudio is an audio program that ends only after release.
+type heldAudio struct{ release chan struct{} }
+
+func (a heldAudio) WAV(ctx context.Context, _, dst string) error {
+	select {
+	case <-a.release:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	le := binary.LittleEndian
+	b := []byte("RIFF\x00\x00\x00\x00WAVEfmt ")
+	b = le.AppendUint32(b, 16)
+	b = le.AppendUint16(le.AppendUint16(b, 1), 1)
+	b = le.AppendUint32(le.AppendUint32(b, 16000), 32000)
+	b = le.AppendUint16(le.AppendUint16(b, 2), 16)
+	b = le.AppendUint32(append(b, "data"...), 6*32000)
+	return os.WriteFile(dst, append(b, make([]byte, 6*32000)...), 0o600)
+}
+
+func (a heldAudio) M4A(_ context.Context, _, dst string) error {
+	return os.WriteFile(dst, []byte("m4a"), 0o600)
+}
+
+type spokenWords string
+
+func (spokenWords) Status() speech.Status { return speech.Status{State: speech.StateReady} }
+
+func (w spokenWords) Transcribe(context.Context, []byte) (string, error) { return string(w), nil }
+
+// TestChannelVoiceMessage: a voice message waits for its files and does not
+// hold another chat. Then the agent and the chat get its words.
+func TestChannelVoiceMessage(t *testing.T) {
+	a := newChannelAgent(t)
+	audio := heldAudio{release: make(chan struct{})}
+	a.cp.FakeMedia(spokenWords("call me back"), audio)
+	out := filepath.Join(t.TempDir(), "prompts")
+	t.Setenv("TREBI_FAKE_HARNESS_CMD", `printf '%s\n=====\n' "$TREBI_FAKE_PROMPT" >> `+out+`; echo "$TREBI_RUN_COMPLETE"`)
+	ctx := context.Background()
+	file := filepath.Join(connectors.NewFolder(a.chatID).CacheDir(), "v.ogg")
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("ogg"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	q := dispatch.NewQueue(a.st)
+	message := func(eventID, source, room, text, files string) *dispatch.QueueItem {
+		raw := `{"id":"` + source + `","type":"message","room":{"id":"` + room + `"},"text":"` + text + `"` + files + `}`
+		if _, err := a.st.DB().ExecContext(ctx, `INSERT INTO events (id, connector, instance, received_at, summary, raw_json, trace_id, room, identity, source_id, text)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?)`, eventID, "chat", a.chatID, time.Now().UTC().Format(time.RFC3339Nano), "", raw, "tr", room, room, source, text); err != nil {
+			t.Fatal(err)
+		}
+		item := &dispatch.QueueItem{Connector: a.chatID, WorkspaceID: a.wsID, JobID: a.jobID, JobName: "ops", Kind: "agent",
+			ConversationKey: room, EventID: eventID, EventRaw: raw, Status: dispatch.QueuePending,
+			Vars: map[string]string{"text": text, "message_id": source, "sender": "Ana"}}
+		if err := q.Enqueue(ctx, item); err != nil {
+			t.Fatal(err)
+		}
+		return item
+	}
+	voice := message("evt-voice", "src-voice", "u1", "[Audio]",
+		`,"attachments":[{"id":"a1","name":"v.ogg","mime":"audio/ogg","path":"`+file+`"}]`)
+	other := message("evt-text", "src-text", "u2", "hello", "")
+	a.start(t)
+
+	done := func(s, _, _ string) bool { return s == "done" }
+	waitQueue(t, a.st, other.ID, done)
+	var status string
+	if err := a.st.DB().QueryRow(`SELECT status FROM event_queue WHERE id=?`, voice.ID).Scan(&status); err != nil || status == "done" {
+		t.Fatalf("voice item before its files = %q, %v", status, err)
+	}
+	close(audio.release)
+	waitQueue(t, a.st, voice.ID, done)
+
+	var attempts int
+	if err := a.st.DB().QueryRow(`SELECT attempts FROM event_queue WHERE id=?`, voice.ID).Scan(&attempts); err != nil || attempts != 1 {
+		t.Fatalf("attempts = %d, %v", attempts, err)
+	}
+	waittest.Until(t, "the wake message", func() bool {
+		b, _ := os.ReadFile(out)
+		return strings.Contains(string(b), "call me back") && strings.Contains(string(b), "voice message, 0:06")
+	})
+	var text, media string
+	if err := a.st.DB().QueryRow(`SELECT m.text, u.kind FROM conversation_messages m JOIN uploads u ON u.event_id = m.idempotency_key
+		WHERE m.idempotency_key='evt-voice'`).Scan(&text, &media); err != nil || text != "call me back" || media != "audio" {
+		t.Fatalf("stored message = %q %q, %v", text, media, err)
+	}
+	if _, err := a.st.DB().ExecContext(ctx, `INSERT INTO events (id, connector, instance, received_at, summary, raw_json, trace_id, event_type)
+		VALUES (?,?,?,?,?,?,?,?)`, "evt-react", "chat", a.chatID, time.Now().UTC().Format(time.RFC3339Nano), "",
+		`{"data":{"message_text":"[Audio]"}}`, "tr", "reaction"); err != nil {
+		t.Fatal(err)
+	}
+	got := a.cp.MessageText(ctx, &dispatch.QueueItem{Connector: a.chatID, EventID: "evt-react",
+		Vars: map[string]string{"sender": "Ana", "text": "ok", "reply_to": "src-voice"}})
+	if !strings.HasSuffix(got, "> call me back") {
+		t.Fatalf("reaction = %q", got)
 	}
 }

@@ -135,7 +135,12 @@ type Message struct {
 	// Attachments are the upload ids of the images of a user message.
 	Attachments []string  `json:"attachments,omitempty"`
 	Delivery    *Delivery `json:"delivery,omitempty"`
-	CreatedAt   time.Time `json:"created_at"`
+	// Sender and Media are the person and the files of a channel message.
+	// Channel is the title of its connection, which the API fills.
+	Sender    string          `json:"sender,omitempty"`
+	Channel   string          `json:"channel,omitempty"`
+	Media     []uploads.Media `json:"media,omitempty"`
+	CreatedAt time.Time       `json:"created_at"`
 }
 
 // Delivery marks one assistant turn that also went out by mail (plan
@@ -263,6 +268,8 @@ func (r *Reach) where() (string, []any) {
 type MessageListOpts struct {
 	Limit  int
 	Cursor string
+	// Latest gives the newest Limit rows, still oldest first. It takes no Cursor.
+	Latest bool
 	// Visible keeps the rows that the reader may read; nil keeps all.
 	Visible *audience.Visibility
 }
@@ -369,6 +376,7 @@ type Service struct {
 	st        *store.Store
 	log       *slog.Logger
 	runs      *runs.Service
+	uploads   *uploads.Store
 	queue     *dispatch.Queue
 	ws        *workspaces.Service
 	assistant assistantPrompter
@@ -392,6 +400,12 @@ func (s *Service) WithRuns(r *runs.Service) *Service {
 // WithQueue injects the dispatch queue used by the send path.
 func (s *Service) WithQueue(q *dispatch.Queue) *Service {
 	s.queue = q
+	return s
+}
+
+// WithUploads sets the store of the files of channel messages.
+func (s *Service) WithUploads(u *uploads.Store) *Service {
+	s.uploads = u
 	return s
 }
 

@@ -3,7 +3,7 @@ package store
 import _ "embed"
 
 // SchemaVersion is the head migration version this binary expects.
-const SchemaVersion = 135
+const SchemaVersion = 136
 
 // baseVersion is the version of baseSchema. A store below it does not open.
 const baseVersion = 80
@@ -791,6 +791,15 @@ func migrations() []string {
 		CREATE UNIQUE INDEX app_reviews_open ON app_reviews(artifact_id, files_sha256, level) WHERE state IN ('queued', 'running');`,
 		// 135: the time when a queued review can start. An empty value is now.
 		`ALTER TABLE app_reviews ADD COLUMN due_at TEXT NOT NULL DEFAULT '';`,
+		// 136: a file of a channel message is an upload with an event_id. state says why a row has no file.
+		`ALTER TABLE uploads ADD COLUMN event_id TEXT NOT NULL DEFAULT '';
+		ALTER TABLE uploads ADD COLUMN position INTEGER NOT NULL DEFAULT 0;
+		ALTER TABLE uploads ADD COLUMN kind TEXT NOT NULL DEFAULT '';
+		ALTER TABLE uploads ADD COLUMN name TEXT NOT NULL DEFAULT '';
+		ALTER TABLE uploads ADD COLUMN duration_ms INTEGER NOT NULL DEFAULT 0;
+		ALTER TABLE uploads ADD COLUMN transcript TEXT NOT NULL DEFAULT '';
+		ALTER TABLE uploads ADD COLUMN state TEXT NOT NULL DEFAULT '';
+		CREATE UNIQUE INDEX uploads_event ON uploads(event_id, position) WHERE event_id != '';`,
 	}
 }
 

@@ -1966,8 +1966,21 @@ func BuildConversationPatch(id string, p ConversationPatch) HTTPRequest {
 }
 
 // BuildConversationMessagesPath builds GET /v1/conversations/{id}/messages.
-func BuildConversationMessagesPath(id, cursor string, limit int) string {
-	return listQuery("/v1/conversations/"+url.PathEscape(id)+"/messages", cursor, limit)
+// latest asks for the newest rows.
+func BuildConversationMessagesPath(id, cursor string, limit int, latest bool) string {
+	q := map[string]string{"cursor": cursor}
+	if limit > 0 {
+		q["limit"] = strconv.Itoa(limit)
+	}
+	if latest {
+		q["latest"] = "true"
+	}
+	return withQuery("/v1/conversations/"+url.PathEscape(id)+"/messages", q)
+}
+
+// BuildConversationMediaPath builds GET /v1/conversations/{id}/messages/{message}/media/{media}.
+func BuildConversationMediaPath(id, message, media string) string {
+	return "/v1/conversations/" + url.PathEscape(id) + "/messages/" + url.PathEscape(message) + "/media/" + url.PathEscape(media)
 }
 
 // BuildConversationSend builds POST /v1/conversations/{id}/messages.
