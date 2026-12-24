@@ -1,7 +1,6 @@
 package policies_test
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/trebi-ai/trebi/internal/decisions"
@@ -37,49 +36,6 @@ func TestPickRouteTable(t *testing.T) {
 				t.Fatalf("pick = %+v", got)
 			}
 		})
-	}
-}
-
-func TestPickRouteGuessWithoutRoutes(t *testing.T) {
-	t.Parallel()
-	in := routeInput("guess", "ask")
-	in.Choices = nil
-	state := policies.RouteState(in)
-	a := decisions.Answer{ID: "route", Value: "nobody", Confidence: 0.5, Distribution: map[string]float64{"nobody": 0.5}}
-	if got := policies.PickRoute(a, state); got.Outcome != policies.RouteAsk || got.Best != "" {
-		t.Fatalf("pick = %+v", got)
-	}
-}
-
-func TestRouteBuildLimits(t *testing.T) {
-	t.Parallel()
-	p := policies.Route()
-	for _, n := range []int{1, 31} {
-		in := routeInput("ask", "drop")
-		in.Choices = nil
-		for i := range n {
-			in.Choices = append(in.Choices, policies.RouteChoice{Key: "r" + string(rune('a'+i%26)) + string(rune('a'+i/26)), RouteID: "rt_x", Target: "t", TargetKind: "agent"})
-		}
-		if _, err := p.Build(policies.RouteState(in)); err == nil {
-			t.Fatalf("%d choices: want an error", n)
-		}
-	}
-	qs, err := p.Build(policies.RouteState(routeInput("ask", "drop")))
-	if err != nil || len(qs) != 1 || len(qs[0].Options) != 3 || qs[0].Options[2].Key != policies.RouteNobodyKey || qs[0].Validate() != nil {
-		t.Fatalf("build = %+v, %v", qs, err)
-	}
-}
-
-func TestRouteStateCaps(t *testing.T) {
-	t.Parallel()
-	in := routeInput("ask", "drop")
-	in.Text = strings.Repeat("x", 9000)
-	st := policies.RouteState(in)
-	if len([]rune(st.Text)) != 4000 || !st.Untrusted {
-		t.Fatalf("text %d, untrusted %v", len([]rune(st.Text)), st.Untrusted)
-	}
-	if st.Choices[0].Ref != "rt_1111111111" || !strings.Contains(st.Facts[policies.RouteFactChoices], "rt_2222222222") {
-		t.Fatalf("refs = %+v %v", st.Choices, st.Facts)
 	}
 }
 

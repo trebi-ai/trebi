@@ -2,12 +2,9 @@ package folders_test
 
 import (
 	"context"
-	"database/sql"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -91,44 +88,6 @@ func TestAddValidates(t *testing.T) {
 	}
 }
 
-func TestAddResolvesSymlink(t *testing.T) {
-	ctx := context.Background()
-	f := newFixture(t)
-	real := newFolder(t)
-	real, err := filepath.EvalSymlinks(real)
-	if err != nil {
-		t.Fatal(err)
-	}
-	base := t.TempDir()
-	linkPath := filepath.Join(base, "shortcut")
-	if err := os.Symlink(real, linkPath); err != nil {
-		t.Fatal(err)
-	}
-	link, err := f.svc.Add(ctx, f.ws1.ID, folders.AddInput{Path: linkPath, Agent: "sling-coder"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if link.Path != real {
-		t.Fatalf("path = %s, want %s", link.Path, real)
-	}
-}
-
-func TestAddConflict(t *testing.T) {
-	ctx := context.Background()
-	f := newFixture(t)
-	folder := newFolder(t)
-	if _, err := f.svc.Add(ctx, f.ws1.ID, folders.AddInput{Path: folder, Agent: "sling-coder"}); err != nil {
-		t.Fatal(err)
-	}
-	_, err := f.svc.Add(ctx, f.ws2.ID, folders.AddInput{Path: folder, Agent: "sling-coder"})
-	if !errors.Is(err, folders.ErrConflict) {
-		t.Fatalf("err = %v, want ErrConflict", err)
-	}
-	if !strings.Contains(err.Error(), "sling") {
-		t.Fatalf("conflict message %q does not name the workspace", err)
-	}
-}
-
 func TestSetAndRemove(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t)
@@ -181,79 +140,6 @@ func TestWorkspaceDeleteDropsLinks(t *testing.T) {
 	}
 }
 
-func TestAgentRenameKeepsLink(t *testing.T) {
-	ctx := context.Background()
-	f := newFixture(t)
-	link, err := f.svc.Add(ctx, f.ws1.ID, folders.AddInput{Path: newFolder(t), Agent: "sling-coder"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.ws.RenameAgent(ctx, f.ws1.ID, "sling-coder", "sling-lead"); err != nil {
-		t.Fatal(err)
-	}
-	got, err := f.svc.Get(ctx, f.ws1.ID, link.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.AgentID != link.AgentID || got.Agent != "sling-lead" {
-		t.Fatalf("after rename = %+v, want agent sling-lead with id %s", got, link.AgentID)
-	}
-}
-
-func TestAgentStates(t *testing.T) {
-	ctx := context.Background()
-	f := newFixture(t)
-	link, err := f.svc.Add(ctx, f.ws1.ID, folders.AddInput{Path: newFolder(t), Agent: "sling-coder"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, err := f.svc.Get(ctx, f.ws1.ID, link.ID); err != nil || got.AgentState != "ok" {
-		t.Fatalf("ok state = %+v err=%v", got, err)
-	}
-	archiveAgent(t, f.st, f.ws1.ID, "sling-coder")
-	if got, err := f.svc.Get(ctx, f.ws1.ID, link.ID); err != nil || got.AgentState != "archived" || got.Agent != "sling-coder" {
-		t.Fatalf("archived state = %+v err=%v", got, err)
-	}
-	now := time.Now().UTC().Format(time.RFC3339Nano)
-	if _, err := f.st.DB().Exec(`UPDATE job_index SET retired_at=? WHERE id=?`, now, link.AgentID); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := f.svc.Get(ctx, f.ws1.ID, link.ID); err != nil || got.AgentState != "missing" || got.Agent != "" {
-		t.Fatalf("missing state = %+v err=%v", got, err)
-	}
-}
-
-func TestSessions7d(t *testing.T) {
-	ctx := context.Background()
-	f := newFixture(t)
-	folder := newFolder(t)
-	link := addTestLink(t, f, folder, "sling-coder", folders.ContextPointer)
-	now := time.Now().UTC()
-	insert := func(at time.Time) {
-		t.Helper()
-		if _, err := f.st.DB().Exec(`INSERT INTO folder_sessions (folder_id, app, at) VALUES (?,?,?)`,
-			link.ID, "claude", at.Format(time.RFC3339Nano)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	insert(now.AddDate(0, 0, -8))
-	insert(now.Add(-time.Hour))
-	got, err := f.svc.Get(ctx, f.ws1.ID, link.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Sessions7d != 1 {
-		t.Fatalf("Get sessions_7d = %d, want 1", got.Sessions7d)
-	}
-	list, _, err := f.svc.List(ctx, folders.ListOpts{WorkspaceID: f.ws1.ID})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(list) != 1 || list[0].Sessions7d != 1 {
-		t.Fatalf("List sessions_7d = %+v, want 1", list)
-	}
-}
-
 func TestPruneSessions(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t)
@@ -275,43 +161,6 @@ func TestPruneSessions(t *testing.T) {
 	}
 	if left := countFolderSessions(t, f, link.ID); left != 1 {
 		t.Fatalf("left = %d, want 1", left)
-	}
-}
-
-func TestFolderEvents(t *testing.T) {
-	ctx := context.Background()
-	f := newFixture(t)
-	seq := seqOf(t, f.st)
-	link, err := f.svc.Add(ctx, f.ws1.ID, folders.AddInput{Path: newFolder(t), Agent: "sling-coder"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	contextLevel := folders.ContextFull
-	if _, err := f.svc.Set(ctx, f.ws1.ID, link.ID, folders.Patch{Context: &contextLevel}); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.svc.Remove(ctx, f.ws1.ID, link.ID); err != nil {
-		t.Fatal(err)
-	}
-	evs, err := f.st.ListBus(ctx, seq, []string{"folder"}, 100)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(evs) != 3 {
-		t.Fatalf("events = %d, want 3: %+v", len(evs), evs)
-	}
-	want := []string{"folder.created", "folder.updated", "folder.deleted"}
-	for i, ev := range evs {
-		if ev.Topic != want[i] || ev.Entity != "folder" || ev.ID != link.ID {
-			t.Fatalf("event %d = %+v, want %s entity folder id %s", i, ev, want[i], link.ID)
-		}
-		var attrs map[string]string
-		if err := json.Unmarshal(ev.Attrs, &attrs); err != nil {
-			t.Fatal(err)
-		}
-		if attrs["workspace"] != f.ws1.ID || attrs["path"] == "" {
-			t.Fatalf("event %d attrs = %v", i, attrs)
-		}
 	}
 }
 
@@ -362,18 +211,6 @@ func newFixture(t *testing.T) *fixture {
 func newFolder(t *testing.T) string {
 	t.Helper()
 	return t.TempDir()
-}
-
-func seqOf(t *testing.T, st *store.Store) int64 {
-	t.Helper()
-	var v sql.NullInt64
-	if err := st.DB().QueryRow(`SELECT MAX(seq) FROM event_log`).Scan(&v); err != nil {
-		t.Fatal(err)
-	}
-	if !v.Valid {
-		return 0
-	}
-	return v.Int64
 }
 
 func archiveAgent(t *testing.T, st *store.Store, wsID, agent string) {

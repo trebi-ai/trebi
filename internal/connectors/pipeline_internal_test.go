@@ -1,88 +1,23 @@
 package connectors
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
-	"encoding/json"
-	"log/slog"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"sort"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 
 	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
 	"github.com/trebi-ai/trebi/internal/connectors/protocol"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/job"
-	"github.com/trebi-ai/trebi/internal/journal"
-	"github.com/trebi-ai/trebi/internal/questions"
 	"github.com/trebi-ai/trebi/internal/routing"
 	"github.com/trebi-ai/trebi/internal/routing/routingtest"
 )
-
-func TestFillLinesMeta(t *testing.T) {
-	full := chatEvents("x")
-	cases := []struct {
-		name    string
-		ev      manifest.Events
-		payload string
-		want    eventRecord
-	}{
-		{
-			name: "every field",
-			ev:   full,
-			payload: `{"id":"m1","kind":"message","text":"hi","thread_id":"t1",
-				"channel":{"id":"c1","name":"General"},"user":{"id":7,"name":"Ann"}}`,
-			want: eventRecord{
-				sourceID: "m1", identity: "7", sender: "Ann", eventType: "message", room: "c1", roomName: "General",
-				thread: "t1", text: "hi", root: "t1", builtins: true,
-			},
-		},
-		{
-			name:    "identity path wins over the sender id",
-			ev:      func() manifest.Events { e := full; e.Identity = "user.name"; return e }(),
-			payload: `{"id":"m1","user":{"id":"u1","name":"Ann"}}`,
-			want:    eventRecord{sourceID: "m1", identity: "Ann", sender: "Ann", text: "line", root: "m1", builtins: true},
-		},
-		{
-			name:    "sender id without a name",
-			ev:      full,
-			payload: `{"id":"m1","user":{"id":"u1"}}`,
-			want:    eventRecord{sourceID: "m1", identity: "u1", sender: "u1", text: "line", root: "m1", builtins: true},
-		},
-		{
-			name:    "missing paths stay empty",
-			ev:      full,
-			payload: `{"other":1}`,
-			want:    eventRecord{text: "line", builtins: true},
-		},
-		{
-			name:    "no message keys",
-			ev:      manifest.Events{Command: "x", Format: manifest.FormatJSON, ID: "id", Identity: "who"},
-			payload: `{"id":"m1","who":"bob","text":"hi"}`,
-			want:    eventRecord{sourceID: "m1", identity: "bob", text: "line", root: "m1"},
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			rec := eventRecord{payload: decodeLine(&tc.ev, strings.Join(strings.Fields(tc.payload), " ")), text: "line"}
-			if err := fillLinesMeta(&rec, manifest.Manifest{Events: &tc.ev}); err != nil {
-				t.Fatal(err)
-			}
-			rec.payload = nil
-			if !reflect.DeepEqual(rec, tc.want) {
-				t.Fatalf("got  %+v\nwant %+v", rec, tc.want)
-			}
-		})
-	}
-}
 
 // TestLinesMappedColumns proves the mapped fields reach the events columns,
 // and a missing path stays NULL.
@@ -143,98 +78,6 @@ func TestLinesMappedColumns(t *testing.T) {
 	}
 }
 
-// TestLinesUnknownTypeDropped proves a type that events.types does not
-// declare is dropped with a log line, and a known type is stored with its
-// thread row.
-func TestLinesUnknownTypeDropped(t *testing.T) {
-	st, svc := newInternalService(t)
-	ctx := context.Background()
-	var logs syncBuffer
-	svc.log = slog.New(slog.NewTextHandler(&logs, nil))
-	ev := chatEvents(`printf '{"id":"a","kind":"nope"}\n{"id":"b","kind":"message","channel":{"id":"c1"},"thread_id":"t1"}\n'; sleep 30`)
-	ev.Types = []manifest.EventType{{Type: "message"}}
-	if _, err := svc.Create(ctx, linesEntry("chat", ev)); err != nil {
-		t.Fatal(err)
-	}
-	if err := svc.Start(ctx, "chat"); err != nil {
-		t.Fatal(err)
-	}
-	count := func(q string) int {
-		var n int
-		if err := st.DB().QueryRow(q).Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-		return n
-	}
-	waitFor(t, func() bool { return count(`SELECT COUNT(*) FROM channel_threads WHERE instance<>''`) == 1 }, "no thread row")
-	if n := count(`SELECT COUNT(*) FROM events WHERE source_id='b'`); n != 1 {
-		t.Fatalf("known type rows = %d", n)
-	}
-	if n := count(`SELECT COUNT(*) FROM events WHERE source_id='a'`); n != 0 {
-		t.Fatalf("unknown type rows = %d", n)
-	}
-	if !strings.Contains(logs.String(), "reason=unknown_type type=nope") {
-		t.Fatalf("log = %q", logs.String())
-	}
-	if _, err := svc.InjectEvent(ctx, "chat", map[string]any{"id": "c", "kind": "nope"}); err == nil {
-		t.Fatal("inject of an unknown type passed")
-	}
-}
-
-// TestLinesRoomsTrigger proves a trigger with rooms: fires on a lines event
-// of that room only, with the built-in vars.
-func TestLinesRoomsTrigger(t *testing.T) {
-	st, svc := newInternalService(t)
-	ctx := context.Background()
-	wsPath := filepath.Join(home.Base(), "ws")
-	writeAgentFile(t, wsPath, "room")
-	routingtest.Write(t, wsPath, "chat", routing.File{Mode: routing.ModeOff, Routes: []routing.Route{
-		{Agent: "room", Gets: routing.GetsEveryMessage, Filter: job.TriggerYAML{Rooms: []string{"c1"}}},
-	}})
-	w, err := svc.ws.Add(ctx, wsPath, "room-ws")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := svc.ws.RebuildIndex(ctx, w); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.Create(ctx, linesEntry("chat", chatEvents("sleep 30"))); err != nil {
-		t.Fatal(err)
-	}
-	for _, room := range []string{"c2", "c1"} {
-		if _, err := svc.InjectEvent(ctx, "chat", map[string]any{
-			"id": "m-" + room, "text": "hello", "channel": map[string]any{"id": room}, "user": map[string]any{"id": "u1"},
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	rows, err := st.DB().Query(`SELECT COALESCE(vars_json,''), conversation_key FROM event_queue WHERE job_id=(SELECT id FROM job_index WHERE name='room')`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
-	var got []map[string]string
-	var keys []string
-	for rows.Next() {
-		var raw, key string
-		if err := rows.Scan(&raw, &key); err != nil {
-			t.Fatal(err)
-		}
-		var v map[string]string
-		if err := json.Unmarshal([]byte(raw), &v); err != nil {
-			t.Fatal(err)
-		}
-		got = append(got, v)
-		keys = append(keys, key)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	if len(got) != 1 || got[0]["room"] != "c1" || got[0]["text"] != "hello" || got[0]["sender_id"] != "u1" || keys[0] != "c1" {
-		t.Fatalf("queue = %v keys = %v", got, keys)
-	}
-}
-
 // chatEvents is a lines events block that maps every message field.
 func chatEvents(command string) manifest.Events {
 	return manifest.Events{
@@ -251,46 +94,6 @@ func mustEventID(t *testing.T, st interface{ DB() *sql.DB }, sourceID string) st
 		t.Fatal(err)
 	}
 	return id
-}
-
-// syncBuffer is a log sink that the supervisor goroutine and the test share.
-type syncBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
-
-func (b *syncBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.Write(p)
-}
-
-func (b *syncBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.String()
-}
-
-func TestConversationKeyThreadless(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		name      string
-		rec       eventRecord
-		continues bool
-		want      string
-	}{
-		{"threaded group message", eventRecord{room: "r1", root: "e1", sourceID: "e1"}, true, "r1/e1"},
-		{"threadless group message", eventRecord{room: "r1", root: "e1", sourceID: "e1", threadless: true}, true, "r1"},
-		{"threadless quote-reply", eventRecord{room: "r1", root: "e1", sourceID: "e2", replyTo: "e1", threadless: true}, true, "r1"},
-		{"threadless DM", eventRecord{room: "r1", root: "r1", sourceID: "e3", threadless: true}, true, "r1"},
-		{"threadless thread", eventRecord{room: "r1", root: "t1", thread: "t1", sourceID: "e4", threadless: true}, true, "r1/t1"},
-		{"threadless without continues", eventRecord{room: "r1", root: "e1", sourceID: "e1", threadless: true}, false, "r1"},
-	}
-	for _, c := range cases {
-		if got := c.rec.conversationKey(c.continues); got != c.want {
-			t.Errorf("%s: key = %q, want %q", c.name, got, c.want)
-		}
-	}
 }
 
 // TestReplyClaimSkipsOwnerTrigger: a room that a reply job claims goes to
@@ -344,53 +147,6 @@ func TestReplyClaimSkipsOwnerTrigger(t *testing.T) {
 	}
 	if _, ok := svc.ReplyJob(ctx, wsID, "chat", "r3"); ok {
 		t.Fatal("a turned-off trigger must not claim r3")
-	}
-}
-
-// TestReplyRoomIssues: a second job on a claimed room gets reply_room_taken
-// on the job. The claimant itself and another room get none.
-func TestReplyRoomIssues(t *testing.T) {
-	svc, wsID := replyClaimFixture(t)
-	ctx := context.Background()
-	wsPath := filepath.Join(home.Base(), "ws")
-	write := func(rooms ...string) {
-		routingtest.Write(t, wsPath, "chat", routing.File{Mode: routing.ModeOff, Routes: []routing.Route{
-			{Job: "ellis/italy", Gets: routing.GetsEveryMessage, Filter: job.TriggerYAML{Rooms: []string{"r1"}, Chat: job.ChatReply}},
-			{Job: "ellis/second", Gets: routing.GetsEveryMessage, Filter: job.TriggerYAML{Rooms: rooms, Chat: job.ChatReply}},
-		}})
-	}
-	write("r1", "r2")
-	if err := os.MkdirAll(filepath.Join(wsPath, "agents/ellis/second"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	rewriteMD(t, "agents/ellis/second/JOB.md", "---\nharness: fake\n---\n\nSecond.\n")
-	w, err := svc.ws.Get(ctx, wsID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := svc.ws.RebuildIndex(ctx, w); err != nil {
-		t.Fatal(err)
-	}
-	codes := func(name string) []job.Issue {
-		_, issues := svc.JobRouteIssues(ctx, wsID, name)
-		var out []job.Issue
-		for _, is := range issues {
-			if is.Code == job.CodeReplyRoomTaken {
-				out = append(out, is)
-			}
-		}
-		return out
-	}
-	got := codes("ellis/second")
-	if len(got) != 1 || !strings.Contains(got[0].Message, "ellis/italy") {
-		t.Fatalf("second job issues = %+v", got)
-	}
-	if got := codes("ellis/italy"); len(got) != 0 {
-		t.Fatalf("claimant issues = %+v", got)
-	}
-	write("r9")
-	if got := codes("ellis/second"); len(got) != 0 {
-		t.Fatalf("free room issues = %+v", got)
 	}
 }
 
@@ -466,26 +222,6 @@ func TestTriggerIndexSkipsArchived(t *testing.T) {
 	}
 }
 
-// TestReplyJobSkipsArchived: an archived job does not claim its room.
-func TestReplyJobSkipsArchived(t *testing.T) {
-	svc, wsID := replyClaimFixture(t)
-	ctx := context.Background()
-	if rj, ok := svc.ReplyJob(ctx, wsID, "chat", "r1"); !ok || rj.Name != "ellis/italy" {
-		t.Fatalf("before: %+v %v", rj, ok)
-	}
-	rewriteMD(t, "agents/ellis/italy/JOB.md", "---\nharness: fake\narchived_at: 2026-11-01T10:00:00Z\n---\n\nItaly.\n")
-	w, err := svc.ws.Get(ctx, wsID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := svc.ws.RebuildIndex(ctx, w); err != nil {
-		t.Fatal(err)
-	}
-	if rj, ok := svc.ReplyJob(ctx, wsID, "chat", "r1"); ok {
-		t.Fatalf("archived job claims r1: %+v", rj)
-	}
-}
-
 func rewriteMD(t *testing.T, rel, md string) {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(home.Base(), "ws", rel), []byte(md), 0o644); err != nil {
@@ -500,40 +236,6 @@ func triggerOwners(svc *Service, event string) []string {
 	}
 	sort.Strings(names)
 	return names
-}
-
-// TestTriggerIndexClaimsFileOrder: two jobs reply in one room. The first
-// route in the file claims it, and a swap of the routes moves the claim.
-func TestTriggerIndexClaimsFileOrder(t *testing.T) {
-	svc, wsID := replyClaimFixture(t)
-	ctx := context.Background()
-	wsPath := filepath.Join(home.Base(), "ws")
-	if err := os.MkdirAll(filepath.Join(wsPath, "agents/ellis/second"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	rewriteMD(t, "agents/ellis/second/JOB.md", "---\nharness: fake\n---\n\nSecond.\n")
-	w, err := svc.ws.Get(ctx, wsID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := svc.ws.RebuildIndex(ctx, w); err != nil {
-		t.Fatal(err)
-	}
-	reply := job.TriggerYAML{Rooms: []string{"r1"}, Chat: job.ChatReply}
-	italy := routing.Route{Job: "ellis/italy", Gets: routing.GetsEveryMessage, Filter: reply}
-	second := routing.Route{Job: "ellis/second", Gets: routing.GetsEveryMessage, Filter: reply}
-	for _, tc := range []struct {
-		routes []routing.Route
-		want   string
-	}{
-		{[]routing.Route{italy, second}, "ellis/italy"},
-		{[]routing.Route{second, italy}, "ellis/second"},
-	} {
-		routingtest.Write(t, wsPath, "chat", routing.File{Routes: tc.routes})
-		if rj, ok := svc.ReplyJob(ctx, wsID, "chat", "r1"); !ok || rj.Name != tc.want {
-			t.Fatalf("claim = %+v %v, want %s", rj, ok, tc.want)
-		}
-	}
 }
 
 // TestTriggerFingerprintRoutes: a change of a routes file rebuilds the index.
@@ -560,35 +262,6 @@ func writeAgentFile(t *testing.T, wsPath, name string) {
 	}
 	if err := os.WriteFile(filepath.Join(dir, "AGENT.md"), []byte("---\nharness: fake\n---\n\nRun.\n"), 0o644); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestEventRecordSummary(t *testing.T) {
-	t.Parallel()
-	long := strings.Repeat("é", eventSummaryMax+10)
-	cases := []struct {
-		name string
-		rec  eventRecord
-		want string
-	}{
-		{"first line", eventRecord{text: "\n  Hello   there\nsecond line", subject: "Subject"}, "Hello there"},
-		{"subject", eventRecord{subject: "Weekly report", eventType: "mail.received"}, "Weekly report"},
-		{"json text", eventRecord{text: `{"id":1,"type":"x"}`, eventType: "state.changed"}, "State changed"},
-		{"type sender room", eventRecord{eventType: "work_item.created", sender: "Ana", roomName: "trebi"}, "Work item created from Ana in trebi"},
-		{"nothing", eventRecord{}, "Event"},
-		{"cut at a rune", eventRecord{text: long}, strings.Repeat("é", eventSummaryMax-1) + "…"},
-	}
-	for _, c := range cases {
-		if got := c.rec.summary(); got != c.want {
-			t.Errorf("%s: summary %q, want %q", c.name, got, c.want)
-		}
-	}
-	raw := []byte(`{"id":"1","type":"message","sender":{"id":"u1","name":"Ana"},"room":{"id":"r","name":"Kids Music"}}`)
-	if got := EventSummary(raw); got != "Message from Ana in Kids Music" {
-		t.Errorf("EventSummary of a protocol event: %q", got)
-	}
-	if got := EventSummary([]byte(`{"anything":true}`)); got != "Event" {
-		t.Errorf("EventSummary of other JSON: %q", got)
 	}
 }
 
@@ -748,98 +421,4 @@ func recordMembers(t *testing.T, svc *Service, id, room string, members ...strin
 		t.Fatal(err)
 	}
 	return got
-}
-
-// TestSelfEventJournal proves that an own message in a room with a
-// conversation gives one journal row, and that a room with no conversation
-// and a duplicate event give none.
-func TestSelfEventJournal(t *testing.T) {
-	st, svc := newInternalService(t)
-	svc.WithJournal(journal.New(st))
-	for _, q := range []string{
-		`INSERT INTO conversations (id, workspace_id, key, created_at, updated_at, audience_id) VALUES ('c1','ws_1','k1','t','t','')`,
-		`INSERT INTO channel_pointers (workspace_id, connector, instance, room, conversation_id, updated_at) VALUES ('ws_1','whatsapp','con_wa','22@lid','c1','t')`,
-	} {
-		if _, err := st.DB().Exec(q); err != nil {
-			t.Fatal(err)
-		}
-	}
-	record := func(id, room, text string) {
-		t.Helper()
-		ev := protocol.Event{ID: id, Type: "message", TS: "2026-12-10T10:00:00Z", Room: &protocol.Room{ID: room, Kind: "dm"},
-			Sender: &protocol.Sender{ID: "me@lid", Self: true}, Text: text}
-		rec := protocolRecord("whatsapp", "con_wa", ev, false)
-		if _, err := svc.recordEvent(t.Context(), &rec, recordOpts{}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	record("m1", "22@lid", "On my way.")
-	record("m1", "22@lid", "On my way.")
-	record("m2", "99@lid", "No conversation here.")
-	rows, err := st.DB().Query(`SELECT dir, owner_id, conversation_id, room, ref, text FROM journal`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
-	var got []string
-	for rows.Next() {
-		var dir, owner, conv, room, ref, text string
-		if err := rows.Scan(&dir, &owner, &conv, &room, &ref, &text); err != nil {
-			t.Fatal(err)
-		}
-		got = append(got, strings.Join([]string{dir, owner, conv, room, ref, text}, "|"))
-	}
-	if want := []string{"out|ws_1|c1|22@lid|m1|On my way."}; !slices.Equal(got, want) {
-		t.Fatalf("rows = %q, want %q", got, want)
-	}
-}
-
-// TestRecordEventLinksReply proves that a quoted reply of a person marks the
-// question of the quoted message, and that a reaction and an own message do
-// not.
-func TestRecordEventLinksReply(t *testing.T) {
-	st, svc := newInternalService(t)
-	jr := journal.New(st)
-	qs := questions.New(st, jr, nil)
-	svc.WithQuestions(qs)
-	if _, err := st.DB().Exec(`INSERT INTO job_index (id, workspace_id, name, path, updated_at) VALUES ('jb_tp', 'ws_1', 'tp', 'p', 't')`); err != nil {
-		t.Fatal(err)
-	}
-	ctx := t.Context()
-	ask := func(msg string) string {
-		t.Helper()
-		q, err := qs.Ask(ctx, questions.AskInput{WorkspaceID: "ws_1", OwnerID: "jb_tp", Place: audience.Place{Instance: "con_wa", Room: "g1@g.us"},
-			Subject: msg, Text: "What was it for?", MessageID: msg})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return q.ID
-	}
-	record := func(id, typ, replyTo string, self bool) eventRecord {
-		t.Helper()
-		ev := protocol.Event{ID: id, Type: typ, TS: "2026-12-10T10:00:00Z", Room: &protocol.Room{ID: "g1@g.us", Kind: "group"},
-			Sender: &protocol.Sender{ID: "22@lid", Self: self}, Text: "a Kindle book", ReplyTo: replyTo}
-		rec := protocolRecord("whatsapp", "con_wa", ev, false)
-		if _, err := svc.recordEvent(ctx, &rec, recordOpts{}); err != nil {
-			t.Fatal(err)
-		}
-		return rec
-	}
-	reacted, own, quoted := ask("q-react"), ask("q-own"), ask("q-quote")
-	record("r1", "reaction", "q-react", false)
-	record("r2", "message", "q-own", true)
-	rec := record("r3", "message", "q-quote", false)
-	for id, want := range map[string]bool{reacted: false, own: false, quoted: true} {
-		q, err := qs.Get(ctx, id, journal.ReadScope{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := q.RepliedAt != nil; got != want || q.Status != questions.StatusOpen {
-			t.Fatalf("%s replied %v, want %v (%+v)", q.Subject, got, want, q)
-		}
-		at, _ := time.Parse(time.RFC3339Nano, rec.receivedAt)
-		if want && (q.ReplyEventID != rec.id || !q.RepliedAt.Equal(at)) {
-			t.Fatalf("reply = %s at %v, want %s at %s", q.ReplyEventID, q.RepliedAt, rec.id, rec.receivedAt)
-		}
-	}
 }

@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 	agentwire "github.com/trebi-ai/agent-wire"
+
 	config "github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/harness"
 )
@@ -280,16 +281,6 @@ func ByName(name string) (Tool, bool) {
 		return ompTool{h}, true
 	}
 	return nil, false
-}
-
-// DetectTool returns the tool name for command, or "" if unknown.
-// Kept for callers that only need the string identity.
-func detectTool(command string) string {
-	t := Detect(command)
-	if _, ok := t.(unknownTool); ok {
-		return ""
-	}
-	return t.Name()
 }
 
 // AppendFlags appends extra flags to a command string.

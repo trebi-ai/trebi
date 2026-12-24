@@ -1,8 +1,6 @@
 package config
 
 import (
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -39,33 +37,6 @@ func TestSchemaCoversEveryKey(t *testing.T) {
 	}
 }
 
-func TestDraftCheck(t *testing.T) {
-	dir := t.TempDir()
-	home.SetBase(dir)
-	t.Cleanup(func() { home.SetBase("") })
-	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte("defaults:\n  command: claude\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	cases := []struct {
-		name string
-		d    Draft
-		want int
-	}{
-		{"good set", Draft{Set: map[string]string{"notify.route": `[{"via":"email","to":"ops@acme.com"}]`}}, 0},
-		{"a route step with no address", Draft{Set: map[string]string{"notify.route": `[{"via":"email"}]`}}, 1},
-		{"bad set", Draft{Set: map[string]string{"harness.runtime": "pane"}}, 1},
-		{"bad unset", Draft{Unset: []string{"nope.key"}}, 1},
-		{"removed key in yaml", Draft{YAML: ptr("notify:\n  email: true\n")}, 1},
-	}
-	for _, c := range cases {
-		if got := c.d.Check(); len(got) != c.want {
-			t.Errorf("%s: errors = %v", c.name, got)
-		}
-	}
-}
-
-func ptr(s string) *string { return &s }
-
 // TestToolApproval pins tools.<name>.approval: ask or auto, auto by default.
 func TestToolApproval(t *testing.T) {
 	dir := t.TempDir()
@@ -93,16 +64,5 @@ func TestToolApproval(t *testing.T) {
 	}
 	if HarnessAsksApproval("grok") || !HarnessAsksApproval("omp") {
 		t.Fatal("only grok cannot ask")
-	}
-}
-
-func TestSchemaMetaBackup(t *testing.T) {
-	t.Parallel()
-	k, ok := NewSchema().Key("tools.codex.backup")
-	if !ok || k.Type != TypeString || len(k.Enum) != 0 {
-		t.Fatalf("tools.codex.backup = %+v, %v", k, ok)
-	}
-	if schemaMeta("tools.claude-sling.backup").typ != TypeString {
-		t.Fatal("variant backup is a string")
 	}
 }

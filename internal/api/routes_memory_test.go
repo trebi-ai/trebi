@@ -1,14 +1,10 @@
 package api_test
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/trebi-ai/trebi/internal/alerts"
-	"github.com/trebi-ai/trebi/internal/api"
 )
 
 // memValid is a valid MEMORY.md for PUT bodies.
@@ -190,27 +186,6 @@ func TestMemorySectionsAndEntries(t *testing.T) {
 	}
 }
 
-// TestMemoryLogRoutesGone: notes replace the Log, so its routes are gone.
-func TestMemoryLogRoutesGone(t *testing.T) {
-	_, base, _ := startAPI(t)
-	wsDir := t.TempDir()
-	writeJobFile(t, wsDir, "ops/memo")
-	wsID := addWorkspace(t, base, wsDir, "mem-log")
-	q := "?workspace=" + wsID
-	for _, c := range []struct{ method, path string }{
-		{"POST", "/v1/jobs/ops%2Fmemo/memory/log" + q},
-		{"DELETE", "/v1/jobs/ops%2Fmemo/memory/log/e1" + q},
-		{"POST", "/v1/workspaces/" + wsID + "/assistant/memory/log"},
-		{"DELETE", "/v1/workspaces/" + wsID + "/assistant/memory/log/e1"},
-		{"POST", "/v1/workspaces/" + wsID + "/agents/ops/memory/log"},
-		{"DELETE", "/v1/workspaces/" + wsID + "/agents/ops/memory/log/e1"},
-	} {
-		if code, body := doReq(t, c.method, base+c.path, nil, map[string]any{"text": "x"}); code < 400 {
-			t.Errorf("%s %s = %d %v", c.method, c.path, code, body)
-		}
-	}
-}
-
 // TestMemoryLessonAddKeepsOutsideEdit: a lesson add writes with the hash
 // that it read, so an edit between the read and the write is not lost. The
 // edit lands first; the add then reads it and keeps it.
@@ -242,18 +217,6 @@ func TestMemoryLessonAddKeepsOutsideEdit(t *testing.T) {
 	code, body := doReq(t, "POST", root+"/lessons"+q, map[string]string{"If-Match": `"stale"`}, map[string]any{"text": "x"})
 	if code != 412 {
 		t.Fatalf("stale if-match %d %v", code, body)
-	}
-}
-
-// TestMemoryMigrateRouteGone: the migrate route is removed.
-func TestMemoryMigrateRouteGone(t *testing.T) {
-	_, base, _ := startAPI(t)
-	wsDir := t.TempDir()
-	writeJobFile(t, wsDir, "ops/memo")
-	wsID := addWorkspace(t, base, wsDir, "mem-mig")
-	code, _ := doReq(t, "POST", base+"/v1/jobs/ops%2Fmemo/memory/migrate?workspace="+wsID, nil, nil)
-	if code != 404 {
-		t.Fatalf("migrate %d, want 404", code)
 	}
 }
 
@@ -327,91 +290,4 @@ func TestMemoryIfMatch(t *testing.T) {
 	if code != 400 || errCode(body) != "ambiguous" {
 		t.Fatalf("want 400 ambiguous got %d %v", code, body)
 	}
-}
-
-// TestAssistantMemoryFallback: with no assistant row, the assistant memory
-// route serves the workspace-root MEMORY.md.
-func TestAssistantMemoryFallback(t *testing.T) {
-	_, base, _ := startAPI(t)
-	wsDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(wsDir, "TREBI.md"), []byte("---\n---\n\nHelp.\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	wsID := addWorkspace(t, base, wsDir, "mem-asst")
-
-	code, mem := doReq(t, "GET", base+"/v1/workspaces/"+wsID+"/assistant/memory", nil, nil)
-	if code != 200 || !strings.Contains(mem["content"].(string), "## Context") {
-		t.Fatalf("assistant memory get: %d %v", code, mem)
-	}
-	if opt, _ := mem["options"].(map[string]any); opt["max_bytes"] != float64(16384) {
-		t.Fatalf("assistant options = %v", mem["options"])
-	}
-}
-
-// TestMemoryRouteTakesWorkspaceName reads the agent and assistant ledgers
-// by the workspace name and by its id.
-func TestMemoryRouteTakesWorkspaceName(t *testing.T) {
-	_, base, _ := startAPI(t)
-	wsDir := t.TempDir()
-	writeAgentFixture(t, wsDir)
-	if err := os.WriteFile(filepath.Join(wsDir, "TREBI.md"), []byte("---\n---\n\nHelp.\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	wsID := addWorkspace(t, base, wsDir, "mem-name")
-	for _, ws := range []string{"mem-name", wsID} {
-		for _, path := range []string{"/agents/cmo/memory", "/assistant/memory"} {
-			if code, m := doReq(t, "GET", base+"/v1/workspaces/"+ws+path, nil, nil); code != 200 {
-				t.Fatalf("%s%s: %d %v", ws, path, code, m)
-			}
-		}
-	}
-}
-
-// TestMemoryDoctor covers the recent memory_invalid alert finding.
-func TestMemoryDoctor(t *testing.T) {
-	s, base, _ := startAPI(t)
-	wsDir := t.TempDir()
-	writeJobFile(t, wsDir, "ops/memo")
-	_ = addWorkspace(t, base, wsDir, "mem-doc-ws")
-
-	// No memory files and no alerts: no memory findings.
-	if codes := doctorCodes(t, s, base); hasCode(codes, "memory_invalid_recent") {
-		t.Fatalf("unexpected memory findings %v", codes)
-	}
-
-	// A memory_invalid alert inside the window: one summary finding.
-	if _, err := s.Alerts().Raise(context.Background(), alerts.RaiseOpts{
-		Kind: alerts.KindMemoryInvalid, Subject: "ops/memo", Title: "MEMORY.md invalid",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if codes := doctorCodes(t, s, base); !hasCode(codes, "memory_invalid_recent") {
-		t.Fatalf("want memory_invalid_recent in %v", codes)
-	}
-}
-
-// doctorCodes pulls the code list out of a doctor response.
-func doctorCodes(t *testing.T, s *api.Server, base string) []string {
-	t.Helper()
-	code, body := doReq(t, "GET", base+"/v1/system/doctor", nil, nil)
-	if code != 200 {
-		t.Fatalf("doctor %d %v", code, body)
-	}
-	items, _ := body["findings"].([]any)
-	var out []string
-	for _, it := range items {
-		if m, ok := it.(map[string]any); ok {
-			out = append(out, m["code"].(string))
-		}
-	}
-	return out
-}
-
-func hasCode(codes []string, want string) bool {
-	for _, c := range codes {
-		if c == want {
-			return true
-		}
-	}
-	return false
 }

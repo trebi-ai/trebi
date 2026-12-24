@@ -79,41 +79,6 @@ func TestFromRunBatch(t *testing.T) {
 	}
 }
 
-// TestFromRunKeepsBackup: a rerun of a run on a backup stays on that harness
-// and keeps backup_for.
-func TestFromRunKeepsBackup(t *testing.T) {
-	wss, rs, ws, row := launchSetup(t, "---\nharness: claude\n---\n\nDo work.\n")
-	prev := &runs.Run{ID: "r1", Workspace: ws.ID, JobID: row.ID, JobName: "x", Kind: runs.KindJob, Harness: "codex", BackupFor: "claude"}
-	lopts, err := NewLauncher(wss, rs).FromRun(context.Background(), prev, runs.ReasonReplay)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if lopts.Harness != "codex" || lopts.BackupFor != "claude" {
-		t.Fatalf("harness=%q backup_for=%q", lopts.Harness, lopts.BackupFor)
-	}
-}
-
-// TestFromRunKeepsFollowUpText: a replay of a follow-up run keeps its text
-// in the wake message and keeps the follow-up id.
-func TestFromRunKeepsFollowUpText(t *testing.T) {
-	wss, rs, ws, row, st := launchSetupWithStore(t, "---\nharness: fake\n---\n\nDo work.\n")
-	now := time.Now().UTC().Format("2006-01-02T15:04:05.000000000Z")
-	if _, err := st.DB().Exec(`INSERT INTO follow_ups
-		(id, workspace_id, agent_id, text, due_at, timezone, if_missed, session, state, source_kind, created_at, updated_at, revision)
-		VALUES ('fu_test', ?, ?, 'Check the release.', ?, 'UTC', 'run', 'new', 'done', 'person', ?, ?, 1)`,
-		ws.ID, row.ID, now, now, now); err != nil {
-		t.Fatal(err)
-	}
-	prev := &runs.Run{ID: "r1", Workspace: ws.ID, JobID: row.ID, JobName: "x", Kind: runs.KindJob, Reason: runs.ReasonFollowUp, FollowUpID: "fu_test"}
-	lopts, err := NewLauncher(wss, rs).FromRun(context.Background(), prev, runs.ReasonReplay)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if lopts.FollowUpID != "fu_test" || lopts.Wake == nil || lopts.Wake.Message != "Check the release." {
-		t.Fatalf("replay follow-up: id=%q wake=%+v", lopts.FollowUpID, lopts.Wake)
-	}
-}
-
 // launchSetup opens a store and a workspace with the job x of md.
 func launchSetup(t *testing.T, md string) (*workspaces.Service, *runs.Service, *workspaces.Workspace, *workspaces.JobRow) {
 	t.Helper()

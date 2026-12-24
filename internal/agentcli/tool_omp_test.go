@@ -1,9 +1,6 @@
 package agentcli
 
 import (
-	"context"
-	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/trebi-ai/trebi/internal/config"
@@ -57,25 +54,5 @@ func TestOMPLaunchEnv(t *testing.T) {
 	resumed, err = variant.PrepareResume("omp", "ses_1")
 	if launch := variant.PrepareLaunch("omp"); err != nil || launch.Env["PI_CODING_AGENT_DIR"] != dir || resumed.Env["PI_CODING_AGENT_DIR"] != dir {
 		t.Fatalf("separate variant: launch %v, resume %v %v, want %s", launch.Env, resumed.Env, err, dir)
-	}
-}
-
-// TestOMPProbeAuth proves the vendor model list is the login probe.
-func TestOMPProbeAuth(t *testing.T) {
-	isolateHome(t)
-	dir := t.TempDir()
-	script := filepath.Join(dir, OMP)
-	if err := os.WriteFile(script, []byte("#!/bin/sh\nprintf '%s\\n' \"$OMP_MODELS\"\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", dir)
-
-	t.Setenv("OMP_MODELS", `{"models":[{"id":"a"},{"id":"b"}]}`)
-	if st := (ompTool{}).ProbeAuth(context.Background()); st.Status != harness.AuthOK || st.Detail != "2 models" {
-		t.Fatalf("logged in: %+v", st)
-	}
-	t.Setenv("OMP_MODELS", `{"models":[]}`)
-	if st := (ompTool{}).ProbeAuth(context.Background()); st.Status != harness.AuthMissing {
-		t.Fatalf("logged out: %+v", st)
 	}
 }

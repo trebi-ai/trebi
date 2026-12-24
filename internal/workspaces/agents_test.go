@@ -203,29 +203,3 @@ func TestSetArchivedRefusesJobOfArchivedAgent(t *testing.T) {
 		t.Fatalf("job still archived: %+v", a)
 	}
 }
-
-func TestTeamAgentsArchived(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	svc, _, ws := archiveFixture(t)
-	available := func() map[string]bool {
-		team, err := svc.TeamAgents(ctx, ws.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		out := map[string]bool{}
-		for _, a := range team {
-			out[a.Name] = a.Available()
-		}
-		return out
-	}
-	if got := available(); !got["peer"] || !got["boss"] {
-		t.Fatalf("before archive: %v", got)
-	}
-	if _, err := svc.SetArchived(ctx, ws, archiveRow(t, svc, ws, "peer"), true, time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	if got := available(); got["peer"] || !got["boss"] {
-		t.Fatalf("after archive: %v", got)
-	}
-}

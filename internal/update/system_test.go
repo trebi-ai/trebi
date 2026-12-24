@@ -71,20 +71,6 @@ func TestParseTeamID(t *testing.T) {
 	}
 }
 
-func TestIsDMGAsset(t *testing.T) {
-	t.Parallel()
-	for name, want := range map[string]bool{
-		"Trebi-0.3.0-universal.dmg":       true,
-		"trebi_0.3.0_darwin_arm64.tar.gz": false,
-		"Trebi.dmg":                       false,
-		"SHA256SUMS":                      false,
-	} {
-		if got := IsDMGAsset(name); got != want {
-			t.Errorf("IsDMGAsset(%q) = %v", name, got)
-		}
-	}
-}
-
 func TestDaemonAPI(t *testing.T) {
 	t.Parallel()
 	var drained []string

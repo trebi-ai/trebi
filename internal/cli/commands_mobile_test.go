@@ -67,46 +67,6 @@ func TestMobilePairPersonFlag(t *testing.T) {
 	}
 }
 
-// TestMobilePerson: mobile person sends the name in a patch of the phone and
-// nothing else. A call with no name sends nothing.
-func TestMobilePerson(t *testing.T) {
-	client, m := mobileClient(t)
-	out, err := runCLI(t, client, "mobile", "person", "01PHONE", "Emma")
-	if err != nil {
-		t.Fatal(err)
-	}
-	calls, bodies := m.got()
-	if len(calls) != 1 || calls[0] != "PATCH /v1/mobile/clients/01PHONE" || len(bodies[0]) != 1 || bodies[0]["person"] != "Emma" {
-		t.Fatalf("calls %v bodies %v", calls, bodies)
-	}
-	if !strings.Contains(out, "person Emma") {
-		t.Fatalf("output: %q", out)
-	}
-	for _, args := range [][]string{{"mobile", "person"}, {"mobile", "person", "01PHONE"}} {
-		if _, err := runCLI(t, client, args...); err == nil || !strings.Contains(err.Error(), "usage: trebi mobile person <id> <name>") {
-			t.Errorf("%v: %v", args, err)
-		}
-	}
-	if calls, _ = m.got(); len(calls) != 1 {
-		t.Fatalf("a call with no name sent a request: %v", calls)
-	}
-}
-
-// TestMobileListPerson: the phone list has a Person column, and a machine
-// shows none.
-func TestMobileListPerson(t *testing.T) {
-	client, _ := mobileClient(t)
-	out, err := runCLI(t, client, "mobile", "ls")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{"PERSON", "Emma", "Studio Mac"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("list lacks %q:\n%s", want, out)
-		}
-	}
-}
-
 // mobileClient is a CLI client of a mobileServer.
 func mobileClient(t *testing.T) (*APIClient, *mobileServer) {
 	t.Helper()

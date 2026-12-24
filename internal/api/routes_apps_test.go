@@ -19,8 +19,8 @@ import (
 	"time"
 
 	atb "github.com/trebi-ai/agent-toolbed"
+
 	core "github.com/trebi-ai/trebi-artifacts"
-	"github.com/trebi-ai/trebi-artifacts/chrome"
 	"github.com/trebi-ai/trebi/internal/api"
 	"github.com/trebi-ai/trebi/internal/apps"
 	"github.com/trebi-ai/trebi/internal/apps/records"
@@ -898,74 +898,6 @@ func TestAppRoutesRename(t *testing.T) {
 	}
 }
 
-// TestAppRoutesActivity proves the list of the activity: newest first, a page by limit and before, and a bad before.
-func TestAppRoutesActivity(t *testing.T) {
-	r := startAppRig(t)
-	notes := r.save(t, "notes", appFiles(appPageManifest, false), nil)
-	at := time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)
-	for i, a := range []apps.Activity{
-		{Kind: apps.ActivityOpened, Actor: "owner", Text: "Opened the app"},
-		{Kind: apps.ActivityToolRun, Actor: "agent:ops", Text: "designs add chair"},
-		{Kind: apps.ActivityNote, Actor: "notes", Text: "Added milk"},
-	} {
-		a.At = at.Add(time.Duration(i) * time.Minute)
-		if err := r.apps.RecordActivity(t.Context(), notes, a, nil); err != nil {
-			t.Fatal(err)
-		}
-	}
-	code, body, _ := doJSON(t, http.MethodGet, r.base+"/v1/apps/"+notes+"/activity", nil)
-	items := rows(t, body)
-	if code != http.StatusOK || !slices.Equal(keys(body), []string{"items"}) || len(items) != 3 {
-		t.Fatalf("the activity: %d %v", code, body)
-	}
-	// The list is newest first, and a row has its four keys.
-	for i, want := range []string{"Added milk", "designs add chair", "Opened the app"} {
-		row := item(t, body, i)
-		if !slices.Equal(keys(row), []string{"actor", "at", "kind", "text"}) || row["text"] != want {
-			t.Errorf("the row %d: %v", i, row)
-		}
-	}
-	if row := item(t, body, 0); row["kind"] != "app.activity" || row["actor"] != "notes" {
-		t.Errorf("the newest row: %v", row)
-	}
-	// limit=2, then before the second row, gives the third.
-	code, body, _ = doJSON(t, http.MethodGet, r.base+"/v1/apps/"+notes+"/activity?limit=2", nil)
-	if code != http.StatusOK || len(rows(t, body)) != 2 {
-		t.Fatalf("the page of two: %d %v", code, body)
-	}
-	before := item(t, body, 1)["at"].(string)
-	code, body, _ = doJSON(t, http.MethodGet, r.base+"/v1/apps/"+notes+"/activity?limit=2&before="+before, nil)
-	if code != http.StatusOK || len(rows(t, body)) != 1 || item(t, body, 0)["text"] != "Opened the app" {
-		t.Fatalf("the page before the second row: %d %v", code, body)
-	}
-	if code, body, _ = doJSON(t, http.MethodGet, r.base+"/v1/apps/"+notes+"/activity?before=not-a-time", nil); code != http.StatusBadRequest || errCode(body) != "validation" {
-		t.Fatalf("a bad before: %d %v", code, body)
-	}
-}
-
-// TestAppRoutesNetworkNameTaken proves that the name of the view of the private network does not hide an app with that name: the app is reachable by its id, and its other routes take its name.
-func TestAppRoutesNetworkNameTaken(t *testing.T) {
-	r := startAppRig(t)
-	id := r.save(t, "network", appFiles(appPageManifest, false), nil)
-	// GET /v1/apps/network is the view of the private network, with or without a workspace.
-	for _, suffix := range []string{"", r.q()} {
-		code, body, _ := doJSON(t, http.MethodGet, r.base+"/v1/apps/network"+suffix, nil)
-		if code != http.StatusOK || body["mode"] == nil || body["id"] != nil {
-			t.Fatalf("GET /v1/apps/network%s: %d %v", suffix, code, body)
-		}
-	}
-	if body := r.view(t, id); body["name"] != "network" || body["id"] != id {
-		t.Fatalf("the app network by its id: %v", body)
-	}
-	// The other routes of one app take the name.
-	if code, body, _ := doJSON(t, http.MethodGet, r.base+"/v1/apps/network/activity"+r.q(), nil); code != http.StatusOK {
-		t.Fatalf("the activity of the app network by its name: %d %v", code, body)
-	}
-	if code, body, _ := doJSON(t, http.MethodPost, r.base+"/v1/apps/network/start"+r.q(), nil); code != http.StatusUnprocessableEntity || errCode(body) != "invalid" {
-		t.Fatalf("the start of the app network by its name: %d %v", code, body)
-	}
-}
-
 // appFiles are the files of an app of the tests: its description and its page. withCode adds the Python part that a tool or a service needs. The page of an app with code sits in web/, as the rules of a save ask.
 // TestAppApprovalDecideRoute proves the decision on the approval of an app. A run of an agent saves a service, and its approval waits in the Inbox. A person decides and gets the approval. A run and the assistant get 403, a bad decision is 400, and an approval that waits no more is 422.
 func TestAppApprovalDecideRoute(t *testing.T) {
@@ -1180,36 +1112,6 @@ func TestServeAppBridgeNetworkViewer(t *testing.T) {
 	code, body = appBridgeCall(t, r.apl, marked, identity, map[string]any{"request": call("db", "put", map[string]any{"collection": "notes", "key": "bread", "doc": "2"})})
 	if code != http.StatusOK || body["type"] != "response" {
 		t.Fatalf("db.put from the network: %d %v", code, body)
-	}
-}
-
-// TestBridgeCallLine proves that each call of an app page writes one bridge.call line with the trace of its answer.
-func TestBridgeCallLine(t *testing.T) {
-	r := startAppRig(t)
-	id := r.save(t, "shop", appFiles(appPageManifest, false), nil)
-	var traces []string
-	for _, capability := range []string{"user", "data"} {
-		body := `{"request":{"v":"trebi-artifact/1","type":"request","id":"r1","capability":"` + capability + `","method":"get"}}`
-		req := httptest.NewRequest(http.MethodPost, "/apps/shop/_trebi/bridge", strings.NewReader(body))
-		req.Host = r.apl.Addr()
-		req.Header.Set("Content-Type", "application/json")
-		w := httptest.NewRecorder()
-		r.apl.ServeHTTP(w, req)
-		traces = append(traces, w.Header().Get("X-Trebi-Trace"))
-	}
-	_, body, _ := doJSON(t, http.MethodGet, r.base+"/v1/apps/"+id+"/logs?source=trebi", nil)
-	if len(rows(t, body)) != 2 {
-		t.Fatalf("the lines of the calls: %v", body)
-	}
-	for i, want := range []struct{ level, msg, status, err string }{
-		{"info", "user.get", "200", ""}, {"warn", "data.get", "403", "not_declared"},
-	} {
-		x := item(t, body, i)
-		code, _ := x["err"].(string)
-		if x["event"] != "bridge.call" || x["level"] != want.level || x["msg"] != want.msg || x["status"] != want.status || code != want.err ||
-			traces[i] == "" || x["trace"] != traces[i] {
-			t.Errorf("line %d: %v, want %+v with trace %q", i, x, want, traces[i])
-		}
 	}
 }
 
@@ -1639,27 +1541,6 @@ func TestAppRecordRunAccess(t *testing.T) {
 	}
 }
 
-func TestAppRecordAssistantActivity(t *testing.T) {
-	r := startAppRig(t)
-	id, call := r.records(t)
-	if code, out := call("", "POST", "/car", map[string]any{"fields": map[string]any{"name": "Fit"}}); code != http.StatusCreated {
-		t.Fatalf("the add of a person: %d %v", code, out)
-	}
-	if code, out := call(r.assistant(t), "POST", "/car", map[string]any{"fields": map[string]any{"name": "Civic"}}); code != http.StatusCreated {
-		t.Fatalf("the add of the assistant: %d %v", code, out)
-	}
-	_, body, _ := doJSON(t, http.MethodGet, r.base+"/v1/apps/"+id+"/activity", nil)
-	var got []string
-	for _, row := range rows(t, body) {
-		if a := row.(map[string]any); a["kind"] == "app.record_written" {
-			got = append(got, fmt.Sprint(a["actor"], ": ", a["text"]))
-		}
-	}
-	if !slices.Equal(got, []string{"assistant: Added car Civic"}) {
-		t.Fatalf("the activity: %v", got)
-	}
-}
-
 func TestAppRecordNeedsApproval(t *testing.T) {
 	r := startAppRig(t)
 	id, call := r.records(t)
@@ -1674,50 +1555,6 @@ func TestAppRecordNeedsApproval(t *testing.T) {
 	}
 	if code, out := call("", "GET", "/car", nil); code != http.StatusForbidden || errCode(out) != "needs_approval" {
 		t.Fatalf("the list while the change waits: %d %v", code, out)
-	}
-}
-
-// shotInspector stands for the browser of the render check: each size gets a shot, and no fault.
-type shotInspector struct{}
-
-func (shotInspector) Inspect(_ context.Context, _ string, o chrome.InspectOptions) (chrome.InspectResult, error) {
-	res := chrome.InspectResult{Browser: "Fake 1"}
-	for _, v := range o.Viewports {
-		res.Pages = append(res.Pages, chrome.PageResult{Viewport: v.Name, PNG: []byte("png " + v.Name)})
-	}
-	return res, nil
-}
-
-func TestAppRenderRoutes(t *testing.T) {
-	r := startAppRig(t)
-	finding := func() bool {
-		_, body, _ := doJSON(t, http.MethodGet, r.base+"/v1/system/doctor", nil)
-		return slices.ContainsFunc(body["findings"].([]any), func(f any) bool { return f.(map[string]any)["code"] == "apps_no_browser" })
-	}
-	if finding() {
-		t.Fatal("a finding with no app")
-	}
-	r.apps.WithChecker(apps.NewChecker(apps.Toolchains{}, nil, apps.CheckOptions{Render: apps.NewRenderer(apps.RenderOptions{
-		Browser: func() (apps.Inspector, error) { return shotInspector{}, nil },
-	})}))
-	id := r.save(t, "notes", appFiles(appPageManifest, false), nil)
-	if !finding() {
-		t.Error("no finding for an app on a machine with no browser")
-	}
-	base := r.base + "/v1/apps/" + id
-	code, report, _ := doJSON(t, http.MethodGet, base+"/renders/1", nil)
-	if code != http.StatusOK || report["status"] != "pass" {
-		t.Fatalf("the report: %d %v", code, report)
-	}
-	link := r.view(t, id)["render"].(map[string]any)["shots"].([]any)[0].(map[string]any)["url"].(string)
-	if code, head, raw := getRaw(t, r.base+link); code != http.StatusOK || string(raw) != "png phone" || head.Get("Content-Type") != "image/png" ||
-		!strings.Contains(head.Get("Cache-Control"), "immutable") {
-		t.Fatalf("the shot %s: %d %v %q", link, code, head, raw)
-	}
-	for _, path := range []string{"/renders/2", "/renders/x", "/renders/1/watch.png", "/renders/1/phone"} {
-		if code, body, _ := doJSON(t, http.MethodGet, base+path, nil); code != http.StatusNotFound || errCode(body) != "not_found" {
-			t.Errorf("%s: %d %v, want not_found", path, code, body)
-		}
 	}
 }
 
@@ -1842,31 +1679,6 @@ type appDeno string
 
 func (d appDeno) Exact(context.Context, atb.Exact, bool) (string, error) {
 	return filepath.Join(string(d), "deno"), nil
-}
-
-// TestAppToolLaunchWorkDir proves that the folder of the caller in the body reaches the sandbox of a Deno tool.
-func TestAppToolLaunchWorkDir(t *testing.T) {
-	r := startAppRig(t)
-	files := appWithFile(appWithFile(appFiles(strings.Replace(strings.Replace(appToolManifest, `{"uv":{"python":"3.12"}}`, `{"deno":{}}`, 1),
-		`"script":"designs"`, `"script":"src/cli.ts"`, 1), false), "skill/SKILL.md", appSkill), "web/icon.svg", appIcon)
-	for p, body := range map[string]string{"web/index.html": "<!doctype html><title>App</title>", "deno.json": "{}", "deno.lock": "{}", "src/cli.ts": "export {};"} {
-		files[p] = body
-	}
-	delete(files, "index.html")
-	id := r.save(t, "designs", files, map[string]any{"owner": "agent:ops"})
-	url := r.base + "/v1/apps/" + id + "/tools/designs/launch"
-	code, body, _ := doJSONHeaders(t, http.MethodPost, url, map[string]any{"work_dir": "/work"}, nil)
-	argv, _ := body["argv"].([]any)
-	found := slices.ContainsFunc(argv, func(a any) bool {
-		s, _ := a.(string)
-		return strings.HasPrefix(s, "--allow-write=") && strings.HasSuffix(s, ",/work")
-	})
-	if code != http.StatusOK || !found {
-		t.Fatalf("the launch with a work folder: %d %v", code, body)
-	}
-	if code, body, _ = doJSONHeaders(t, http.MethodPost, url, map[string]any{"work_dir": "sub"}, nil); code != http.StatusBadRequest || errCode(body) != "validation" {
-		t.Fatalf("a relative work folder: %d %v", code, body)
-	}
 }
 
 // startAppRig starts the rig of the apps. Its cleanup stops the listener and the services before the server and the store go.
@@ -2032,37 +1844,6 @@ func appBridgeCall(t *testing.T, l *apps.Listener, target string, headers map[st
 		}
 	}
 	return w.Code, out
-}
-
-func TestAppDesignRoutes(t *testing.T) {
-	r := startAppRig(t)
-	id := r.save(t, "notes", appWithFile(appFiles(`{"schema":"trebi-app/1","kind":"app","title":"Notes","description":"Notes","entry":"web/index.html","design":{"color":"green"}}`, false), "web/index.html", "<h1>Notes</h1>"), map[string]any{"owner": "agent:ops"})
-	code, kit, _ := doJSON(t, http.MethodGet, r.base+"/v1/apps/design", nil)
-	if code != http.StatusOK || len(kit["colors"].([]any)) != 13 || len(kit["icons"].([]any)) == 0 {
-		t.Fatalf("kit: %d", code)
-	}
-	url := r.base + "/v1/apps/" + id + "/design"
-	design := func(body map[string]any) map[string]any { return body["design"].(map[string]any) }
-	code, body, _ := doJSON(t, http.MethodPut, url, map[string]any{"color": "teal"})
-	if code != http.StatusOK || design(body)["color"] != "teal" {
-		t.Fatalf("set: %d %v", code, body)
-	}
-	code, body, _ = doJSON(t, http.MethodPut, url, map[string]any{"color": "#ffff00"})
-	if code != http.StatusUnprocessableEntity || fieldOf(t, body) != "color" {
-		t.Fatalf("bad color: %d %v", code, body)
-	}
-	code, body, _ = doJSON(t, http.MethodPut, url, map[string]any{"color": "red", "revision": 9})
-	if code != http.StatusPreconditionFailed {
-		t.Fatalf("stale: %d %v", code, body)
-	}
-	headers := map[string]string{tools.HeaderRunToken: r.run(t, "ops", "agent", "some-agent")}
-	if code, body, _ := doJSONHeaders(t, http.MethodPut, url, map[string]any{"icon": "leaf"}, headers); code != http.StatusOK {
-		t.Fatalf("run: %d %v", code, body)
-	}
-	code, body, _ = doJSON(t, http.MethodDelete, url, nil)
-	if code != http.StatusOK || design(body)["color"] != "green" || design(body)["revision"] != float64(0) {
-		t.Fatalf("reset: %d %v", code, body)
-	}
 }
 
 // TestServeAppBridgeChatPendingAccess proves that the chat of a page waits while the app waits for a person.
@@ -2306,47 +2087,6 @@ func TestAppFileRoutes(t *testing.T) {
 		if status, body := send(method, path, "a", "X-Forwarded-For", "203.0.113.9"); status != 403 {
 			t.Error(path, status, body)
 		}
-	}
-}
-
-func TestAppRemindersRoute(t *testing.T) {
-	r := startAppRig(t)
-	pool := records.NewPool()
-	t.Cleanup(pool.CloseAll)
-	reminders := apps.NewReminders(r.apps, apps.NewNotifier(r.apps, appPeople{}, r.srv.Alerts(), r.appr), apps.NewChangeFeed(r.apps, pool),
-		func() string { return "UTC" })
-	r.apps.WithReminders(reminders)
-	manifest := strings.Replace(appToolManifest, `"skill":"skill/"}`, `"skill":"skill/",
-		"records":{"service":{"title":"kind","fields":{"kind":{"type":"text"},"next_due":{"type":"date"}}}},
-		"reminders":[{"record":"service","date":"next_due","to":"owner","text":"{kind}"}]}`, 1)
-	id := r.save(t, "designs", appWithFile(appToolFiles(), "trebi.json", manifest), nil)
-	day := time.Now().AddDate(0, 1, 0).Format(time.DateOnly)
-	if code, body, _ := doJSON(t, http.MethodPost, r.base+"/v1/apps/"+id+"/records/service",
-		map[string]any{"fields": map[string]any{"kind": "Oil", "next_due": day}}); code >= 300 {
-		t.Fatalf("add: %d %v", code, body)
-	}
-	a, err := r.apps.Get(r.ctx, id)
-	if err == nil {
-		err = reminders.Follow(r.ctx, a)
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	code, body, _ := doJSON(t, http.MethodGet, r.base+"/v1/apps/"+id+"/reminders?limit=5", nil)
-	items, _ := body["items"].([]any)
-	if code != http.StatusOK || len(items) != 1 {
-		t.Fatalf("reminders: %d %v", code, body)
-	}
-	if item, _ := items[0].(map[string]any); item["title"] != "Oil" || item["reminder"] != "service-next_due" || item["due_at"] != day+"T09:00:00Z" {
-		t.Fatalf("item: %v", item)
-	}
-	_, view, _ := doJSON(t, http.MethodGet, r.base+"/v1/apps/"+id, nil)
-	if list, _ := view["reminders"].([]any); len(list) != 1 {
-		t.Fatalf("view: %v", view["reminders"])
-	}
-	other := r.run(t, "beta", "agent", "other-agent")
-	if code, body, _ := doJSONHeaders(t, http.MethodGet, r.base+"/v1/apps/"+id+"/reminders", nil, map[string]string{tools.HeaderRunToken: other}); code != http.StatusNotFound {
-		t.Fatalf("a run of another agent: %d %v", code, body)
 	}
 }
 

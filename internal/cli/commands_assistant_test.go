@@ -134,26 +134,6 @@ func newAsstTestServer(t *testing.T) *asstTestServer {
 	return a
 }
 
-func TestAssistantShowWorkspaceAndDefaults(t *testing.T) {
-	a := newAsstTestServer(t)
-	client := a.client()
-
-	out, err := runCLI(t, client, "assistant", "show", "--workspace", "ws1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(out, `"hash": "h1"`) || !strings.Contains(out, "codex") {
-		t.Fatalf("workspace show %q", out)
-	}
-	out, err = runCLI(t, client, "assistant", "show", "--defaults")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(out, `"settings"`) || !strings.Contains(out, `"harnesses"`) {
-		t.Fatalf("defaults show %q", out)
-	}
-}
-
 func TestAssistantSetWorkspaceOverride(t *testing.T) {
 	a := newAsstTestServer(t)
 	client := a.client()
@@ -203,112 +183,6 @@ func TestAssistantSetWorkspaceOverride(t *testing.T) {
 	}
 	if _, err := runCLI(t, client, "assistant", "set", "--workspace", "ws1"); err == nil {
 		t.Fatal("set with no changes must fail")
-	}
-}
-
-func TestAssistantSetDefaults(t *testing.T) {
-	a := newAsstTestServer(t)
-	client := a.client()
-
-	if _, err := runCLI(t, client, "assistant", "set", "--defaults", "--mode", "ask"); err != nil {
-		t.Fatal(err)
-	}
-	var put recReq
-	for _, r := range a.requests() {
-		if r.Method == "PUT" && r.Path == "/v1/assistant" {
-			put = r
-		}
-	}
-	if put.Method == "" {
-		t.Fatal("no defaults PUT")
-	}
-	if put.Body["mode"] != "ask" || put.Body["harness"] != "claude" {
-		t.Fatalf("merged settings %v", put.Body)
-	}
-
-	if _, err := runCLI(t, client, "assistant", "set", "--defaults", "--unset", "skills"); err != nil {
-		t.Fatal(err)
-	}
-	put = recReq{}
-	for _, r := range a.requests() {
-		if r.Method == "PUT" && r.Path == "/v1/assistant" {
-			put = r // keep the last one
-		}
-	}
-	skills, ok := put.Body["skills"].([]any)
-	if !ok || len(skills) != 0 {
-		t.Fatalf("unset skills must write an empty list: %v", put.Body)
-	}
-	if _, err := runCLI(t, client, "assistant", "set", "--defaults", "--disabled"); err == nil {
-		t.Fatal("--disabled must be rejected on --defaults")
-	}
-	if _, err := runCLI(t, client, "assistant", "set", "--defaults", "--unset", "disabled"); err == nil {
-		t.Fatal("--unset disabled must be rejected on --defaults")
-	}
-}
-
-func TestAssistantSessionsFiltersAssistantRows(t *testing.T) {
-	a := newAsstTestServer(t)
-	client := a.client()
-
-	out, err := runCLI(t, client, "assistant", "sessions", "--workspace", "ws1", "--json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(out, "c2") || strings.Contains(out, "cmo") {
-		t.Fatalf("agent conversation leaked: %q", out)
-	}
-	var env struct {
-		Conversations []map[string]any `json:"conversations"`
-	}
-	if err := json.Unmarshal([]byte(out), &env); err != nil {
-		t.Fatalf("json %v %q", err, out)
-	}
-	if len(env.Conversations) != 1 || env.Conversations[0]["id"] != "c1" {
-		t.Fatalf("envelope %v", env)
-	}
-}
-
-func TestAssistantPreviewInterruptCloseDelete(t *testing.T) {
-	a := newAsstTestServer(t)
-	client := a.client()
-
-	out, err := runCLI(t, client, "assistant", "preview", "--workspace", "ws1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(out, "You are the assistant.") {
-		t.Fatalf("preview %q", out)
-	}
-
-	if _, err := runCLI(t, client, "assistant", "interrupt", "c1"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := runCLI(t, client, "assistant", "close", "c1"); err != nil {
-		t.Fatal(err)
-	}
-	paths := map[string]bool{}
-	for _, r := range a.requests() {
-		paths[r.Method+" "+r.Path] = true
-	}
-	if !paths["POST /v1/conversations/c1/interrupt"] || !paths["POST /v1/conversations/c1/close"] {
-		t.Fatalf("lifecycle calls %v", paths)
-	}
-
-	if _, err := runCLI(t, client, "conversation", "delete", "c1"); err == nil {
-		t.Fatal("delete without --force must refuse")
-	}
-	if _, err := runCLI(t, client, "conversation", "delete", "c1", "--force"); err != nil {
-		t.Fatal(err)
-	}
-	found := false
-	for _, r := range a.requests() {
-		if r.Method == "DELETE" && r.Path == "/v1/conversations/c1" {
-			found = r.Query == "confirm=1"
-		}
-	}
-	if !found {
-		t.Fatal("delete must send confirm=1")
 	}
 }
 

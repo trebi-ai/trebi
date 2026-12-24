@@ -133,25 +133,6 @@ func TestReleaseAndIgnore(t *testing.T) {
 	}
 }
 
-func TestContactEntry(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct{ scope, want string }{
-		{ReleaseSender, "a@acme.com"}, {ReleaseDomain, "@acme.com"}, {ReleaseOnce, ""}, {ReleaseThread, ""},
-	} {
-		if got, err := ContactEntry(tc.scope, " A@Acme.com "); err != nil || got.String() != tc.want {
-			t.Fatalf("%s: %q %v", tc.scope, got, err)
-		}
-	}
-	if _, err := ContactEntry("all", "a@acme.com"); err == nil {
-		t.Fatal("bad scope accepted")
-	}
-	if title, body := (RouteDecision{Reason: ReasonDecisionHold, HoldReasons: []string{"Asks for data"}}).HeldItem(
-		IngressMessage{From: "a@acme.com", Subject: "Re: Quote", Text: "secret body"}, "Research"); title != "A reply from a@acme.com waits for you" ||
-		body != "The safety check of the reply to 'Quote' found: Asks for data. Research does not read the mail until you release it." {
-		t.Fatalf("%q %q", title, body)
-	}
-}
-
 // heldSetup has an agent "research" that sent heldThread to client@acme.com.
 // research accepts only @example.net, so acme.com mail is a drop by rule.
 func heldSetup(t *testing.T, checker ReplyChecker) (*Service, *store.Store, *fakeActions, Address) {

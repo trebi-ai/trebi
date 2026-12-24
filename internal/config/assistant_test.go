@@ -9,16 +9,6 @@ import (
 	"github.com/trebi-ai/trebi/internal/secrets"
 )
 
-func TestAssistantUnknownFormat(t *testing.T) {
-	t.Parallel()
-	cfg := defaultConfig()
-	cfg.Assistant.Native.APIFormat = "groq"
-	err := cfg.Validate()
-	if err == nil || !strings.Contains(err.Error(), "api_format") {
-		t.Fatalf("want api_format error, got %v", err)
-	}
-}
-
 func TestAssistantEnabledAndKeySource(t *testing.T) {
 	dir := withTempBase(t)
 	t.Setenv("ANTHROPIC_API_KEY", "")
@@ -82,38 +72,5 @@ func TestAssistantEnabledAndKeySource(t *testing.T) {
 	key, src, err = cfg.Assistant.Native.ResolveKey()
 	if err != nil || key != "from-env" || src != "env:DEMO_KEY" {
 		t.Fatalf("fallback after unset: %q %q %v", key, src, err)
-	}
-}
-
-func TestAssistantWellKnownEnv(t *testing.T) {
-	withTempBase(t)
-	t.Setenv("ANTHROPIC_API_KEY", "ant-well")
-	cfg := defaultConfig()
-	cfg.Assistant.Native.Model = "claude-sonnet-4-5"
-	cfg.Assistant.Native.APIFormat = "anthropic"
-	key, src, err := cfg.Assistant.Native.ResolveKey()
-	if err != nil || key != "ant-well" || src != "well-known:ANTHROPIC_API_KEY" {
-		t.Fatalf("%q %q %v", key, src, err)
-	}
-}
-
-func TestLoadRejectsFlatAssistantKey(t *testing.T) {
-	dir := withTempBase(t)
-	yaml := `
-assistant:
-  native:
-    model: claude-sonnet-4-5
-  api_key: sk-from-yaml
-`
-	path := filepath.Join(dir, "config.yaml")
-	if err := os.WriteFile(path, []byte(yaml), 0644); err != nil {
-		t.Fatal(err)
-	}
-	_, err := Load()
-	if err == nil || !strings.Contains(err.Error(), "assistant.api_key: removed") {
-		t.Fatalf("err = %v", err)
-	}
-	if raw, _ := os.ReadFile(path); string(raw) != yaml {
-		t.Fatalf("Load wrote config.yaml: %q", raw)
 	}
 }

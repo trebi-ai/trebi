@@ -2017,26 +2017,6 @@ func BuildConversationPermission(id, permissionID, decision, message string) HTT
 	}
 }
 
-// BuildConversationMode builds POST /v1/conversations/{id}/mode. It applies
-// at the next process start.
-func BuildConversationMode(id, mode string) HTTPRequest {
-	return HTTPRequest{
-		Method: "POST",
-		Path:   "/v1/conversations/" + url.PathEscape(id) + "/mode",
-		Body:   map[string]string{"mode": mode},
-	}
-}
-
-// BuildConversationRevert builds POST /v1/conversations/{id}/revert for one
-// pre-edit snapshot file.
-func BuildConversationRevert(id string, turn int, path string) HTTPRequest {
-	return HTTPRequest{
-		Method: "POST",
-		Path:   "/v1/conversations/" + url.PathEscape(id) + "/revert",
-		Body:   map[string]any{"turn": turn, "path": path},
-	}
-}
-
 // BuildConversationOutboxPath builds GET /v1/conversations/{id}/outbox.
 func BuildConversationOutboxPath(id string) string {
 	return "/v1/conversations/" + url.PathEscape(id) + "/outbox"

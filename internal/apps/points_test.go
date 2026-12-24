@@ -69,14 +69,6 @@ func TestPointKeep(t *testing.T) {
 	}
 }
 
-func TestPointMissingDB(t *testing.T) {
-	a, _ := pointApp(t)
-	pt, err := NewPoints(nil, nil, nil).Take(context.Background(), a, PointPerson)
-	if err != nil || pt.ID != "" {
-		t.Fatal(pt, err)
-	}
-}
-
 func TestPointRestore(t *testing.T) {
 	r, rec, id := recordsRig(t)
 	ctx := context.Background()

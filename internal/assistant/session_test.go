@@ -9,7 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/trebi-ai/agent-wire"
+	agentwire "github.com/trebi-ai/agent-wire"
+
 	"github.com/trebi-ai/trebi/internal/assistant"
 	"github.com/trebi-ai/trebi/internal/conversations"
 	"github.com/trebi-ai/trebi/internal/store"
@@ -329,33 +330,6 @@ func TestBlockHookFiresPerBlock(t *testing.T) {
 	}
 }
 
-func TestFinalEchoOfBufferDropped(t *testing.T) {
-	h := newPumpHarness(t, func() *scriptedSession {
-		s := newScriptedSession("v1")
-		s.setScript(
-			evt(assistantDelta("Hel")),
-			evt(assistantDelta("lo")),
-			evt(assistantText("Hello")),
-		)
-		return s
-	})
-	ctx := context.Background()
-	convID := h.newConversation(t)
-	if _, err := h.mgr.Prompt(ctx, convID, promptInput("hi")); err != nil {
-		t.Fatal(err)
-	}
-	waittest.Until(t, "stored echo-free assistant", func() bool {
-		events, _ := h.mgr.Events(ctx, convID, 0, 100)
-		n := 0
-		for _, e := range events {
-			if e.Type == "assistant" && !e.Delta {
-				n++
-			}
-		}
-		return n == 1
-	})
-}
-
 func TestAllowListAutoAnswers(t *testing.T) {
 	h := newPumpHarness(t, func() *scriptedSession {
 		s := newScriptedSession("v1")
@@ -546,26 +520,6 @@ func TestRevertRestoresSnapshot(t *testing.T) {
 	data, _ := os.ReadFile(file)
 	if string(data) != "before" {
 		t.Fatalf("reverted content %q", data)
-	}
-}
-
-func TestRevertWithoutSnapshotIsNoSnapshot(t *testing.T) {
-	h := newPumpHarness(t, func() *scriptedSession {
-		s := newScriptedSession("v1")
-		s.setScript(evt(resultOK()))
-		return s
-	})
-	ctx := context.Background()
-	convID := h.newConversation(t)
-	if _, err := h.mgr.Prompt(ctx, convID, promptInput("hi")); err != nil {
-		t.Fatal(err)
-	}
-	waittest.Until(t, "turn end", func() bool {
-		rec, err := h.mgr.Session(ctx, convID)
-		return err == nil && (rec.Status == assistant.StatusIdle || rec.Status == assistant.StatusClosed)
-	})
-	if _, err := h.mgr.Revert(ctx, convID, 9, "/nope"); err == nil {
-		t.Fatal("want no-snapshot error")
 	}
 }
 

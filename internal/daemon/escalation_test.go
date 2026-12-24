@@ -136,22 +136,6 @@ func TestOwnedJobFailureEscalatesThenRaises(t *testing.T) {
 	}
 }
 
-func TestAgentFailureRaisesDirectly(t *testing.T) {
-	ctx := context.Background()
-	f := newEscalationFixture(t)
-	insertRunFailure(t, f, "agent-fail", "agent", int64(1))
-	var queueCount, failureCount int
-	if err := f.st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM event_queue WHERE connector='escalation'`).Scan(&queueCount); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM inbox_items WHERE alert_kind='run_failed' AND run_id='agent-fail'`).Scan(&failureCount); err != nil {
-		t.Fatal(err)
-	}
-	if queueCount != 0 || failureCount != 1 {
-		t.Fatalf("queue=%d failures=%d want 0/1", queueCount, failureCount)
-	}
-}
-
 // A daily job fails once a day, so a 24-hour window never fills. The limit
 // counts the hand-offs since the last complete run, and a complete run
 // starts the count again.

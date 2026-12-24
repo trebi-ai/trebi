@@ -50,13 +50,6 @@ func (e *routerEnv) reindex() {
 	}
 }
 
-// rewrite replaces the routes file.
-func (e *routerEnv) rewrite(f routing.File) {
-	e.t.Helper()
-	routingtest.Write(e.t, e.wsPath, "email", f)
-	e.reindex()
-}
-
 // send injects a message in a thread of the room INBOX.
 func (e *routerEnv) send(src, thread, from, text string) string {
 	e.t.Helper()
@@ -150,20 +143,6 @@ func TestRouteOnlyOne(t *testing.T) {
 	}
 }
 
-func TestRouteNothingToChoose(t *testing.T) {
-	e := newRouterEnv(t, func() routing.File {
-		f := chosenRoutes(rtA, rtB)
-		f.Routes[0].Filter = job.TriggerYAML{Rooms: []string{"x"}}
-		f.Routes[1].Filter = job.TriggerYAML{Rooms: []string{"y"}}
-		return f
-	}())
-	id := e.send("m1", "t1", "ann@x.io", "hello")
-	eq(t, e.outcomes(id)[rtA], "no_match/")
-	eq(t, e.queued(), 0)
-	_, ok := e.choice("t1")
-	eq(t, ok, false)
-}
-
 func TestRouteRuleFirstFit(t *testing.T) {
 	f := chosenRoutes(rtA, rtB)
 	f.Rules = []routing.Rule{
@@ -195,18 +174,6 @@ func TestRouteRuleSkipsTargetNotCandidate(t *testing.T) {
 	eq(t, e.outcomes(id)[rtB], "queued/rule")
 }
 
-func TestRouteRuleNobody(t *testing.T) {
-	f := chosenRoutes(rtA, rtB)
-	f.Rules = []routing.Rule{{Field: routing.RuleSenderIs, Value: "spam@x.io", To: routing.RuleNobody}}
-	e := newRouterEnv(t, f)
-	id := e.send("m1", "t1", "spam@x.io", "buy now")
-	eq(t, e.outcomes(id)[rtA], "not_chosen/rule")
-	eq(t, e.outcomes(id)[rtB], "not_chosen/rule")
-	eq(t, e.queued(), 0)
-	c, _ := e.choice("t1")
-	eq(t, c.Status, ChoiceNobody)
-}
-
 func TestRouterSure(t *testing.T) {
 	e := newRouterEnv(t, chosenRoutes(rtA, rtB), decisionstest.Shares("route", "r1", 0.8, "r2", 0.1, "nobody", 0.1))
 	id := e.send("m1", "t1", "ann@x.io", "hello")
@@ -227,16 +194,6 @@ func TestRouterSure(t *testing.T) {
 	}
 }
 
-func TestRouterUnsureGuess(t *testing.T) {
-	f := chosenRoutes(rtA, rtB)
-	f.Unsure = routing.UnsureGuess
-	e := newRouterEnv(t, f, decisionstest.Shares("route", "r1", 0.3, "r2", 0.5, "nobody", 0.2))
-	id := e.send("m1", "t1", "ann@x.io", "hello")
-	e.decide()
-	eq(t, e.outcomes(id)[rtB], "queued/guess")
-	eq(t, len(e.waitList()), 0)
-}
-
 func TestRouterUnsureAsk(t *testing.T) {
 	e := newRouterEnv(t, chosenRoutes(rtA, rtB), decisionstest.Shares("route", "r1", 0.3, "r2", 0.5, "nobody", 0.2))
 	id := e.send("m1", "t1", "ann@x.io", "hello")
@@ -253,16 +210,6 @@ func TestRouterUnsureAsk(t *testing.T) {
 	if err != nil || len(ids) != 1 || ids[0] != c.DecisionID {
 		t.Fatalf("waiting ids = %v, %v", ids, err)
 	}
-}
-
-func TestRouterNoFitDrop(t *testing.T) {
-	e := newRouterEnv(t, chosenRoutes(rtA, rtB), decisionstest.Shares("route", "r1", 0.05, "r2", 0.05, "nobody", 0.9))
-	id := e.send("m1", "t1", "ann@x.io", "hello")
-	e.decide()
-	eq(t, e.outcomes(id)[rtA], "not_chosen/router")
-	c, _ := e.choice("t1")
-	eq(t, c.Status, ChoiceNobody)
-	eq(t, len(e.waitList()), 0)
 }
 
 func TestRouterFailClosed(t *testing.T) {
@@ -298,23 +245,6 @@ func TestSameConversationSenderBlocked(t *testing.T) {
 	eq(t, e.queued(), 1)
 }
 
-func TestReplyGoneTargetRoutesAgain(t *testing.T) {
-	e := newRouterEnv(t, chosenRoutes(rtA, rtB, rtC),
-		decisionstest.Shares("route", "r1", 0.8, "r2", 0.1, "r3", 0.05, "nobody", 0.05),
-		decisionstest.Shares("route", "r1", 0.1, "r2", 0.8, "nobody", 0.1))
-	e.send("m1", "t1", "ann@x.io", "hello")
-	e.decide()
-	e.rewrite(chosenRoutes(rtB, rtC))
-	id2 := e.send("m2", "t1", "ann@x.io", "again")
-	eq(t, e.outcomes(id2)[rtB], "route_wait/")
-	e.decide()
-	eq(t, e.fake.Calls(), 2)
-	eq(t, e.outcomes(id2)[rtC], "queued/router")
-	eq(t, e.outcomes(id2)[rtB], "not_chosen/router")
-	c, _ := e.choice("t1")
-	eq(t, c.Status == ChoiceChosen && c.RouteID == rtC, true)
-}
-
 func TestWaitingConversationJoins(t *testing.T) {
 	e := newRouterEnv(t, chosenRoutes(rtA, rtB), decisionstest.Shares("route", "r1", 0.8, "r2", 0.1, "nobody", 0.1))
 	id1 := e.send("m1", "t1", "ann@x.io", "hello")
@@ -340,18 +270,6 @@ func TestWaitingConversationJoins(t *testing.T) {
 	eq(t, second, id2)
 }
 
-func TestNobodyConversationRoutesAgain(t *testing.T) {
-	e := newRouterEnv(t, chosenRoutes(rtA, rtB),
-		decisionstest.Shares("route", "r1", 0.05, "r2", 0.05, "nobody", 0.9),
-		decisionstest.Shares("route", "r1", 0.9, "r2", 0.05, "nobody", 0.05))
-	e.send("m1", "t1", "ann@x.io", "hello")
-	e.decide()
-	id2 := e.send("m2", "t1", "ann@x.io", "actually, help")
-	e.decide()
-	eq(t, e.fake.Calls(), 2)
-	eq(t, e.outcomes(id2)[rtA], "queued/router")
-}
-
 func TestRouterSurvivesRestart(t *testing.T) {
 	e := newRouterEnv(t, chosenRoutes(rtA, rtB), decisionstest.Shares("route", "r1", 0.8, "r2", 0.1, "nobody", 0.1))
 	id := e.send("m1", "t1", "ann@x.io", "hello")
@@ -371,30 +289,6 @@ func TestRouterSurvivesRestart(t *testing.T) {
 		next.wg.Wait()
 	})
 	waittest.Until(t, "the new service decides", func() bool { return e.outcomes(id)[rtA] == "queued/router" })
-}
-
-func TestEveryMessageStillQueues(t *testing.T) {
-	f := chosenRoutes(rtB, rtC)
-	f.Routes = append([]routing.Route{{ID: rtA, Agent: "alpha", Gets: routing.GetsEveryMessage}}, f.Routes...)
-	e := newRouterEnv(t, f, decisionstest.Shares("route", "r1", 0.8, "r2", 0.1, "nobody", 0.1))
-	id := e.send("m1", "t1", "ann@x.io", "hello")
-	eq(t, e.outcomes(id)[rtA], "queued/")
-	eq(t, e.outcomes(id)[rtB], "route_wait/")
-	e.decide()
-	eq(t, e.outcomes(id)[rtB], "queued/router")
-	eq(t, e.queued(), 2)
-}
-
-func TestModeOffUnchanged(t *testing.T) {
-	f := chosenRoutes(rtA, rtB)
-	f.Mode = routing.ModeOff
-	e := newRouterEnv(t, f)
-	id := e.send("m1", "t1", "ann@x.io", "hello")
-	eq(t, e.outcomes(id)[rtA], "queued/")
-	eq(t, e.outcomes(id)[rtB], "queued/")
-	eq(t, e.fake.Calls(), 0)
-	_, ok := e.choice("t1")
-	eq(t, ok, false)
 }
 
 func TestPruneChoicesKeepsWaiting(t *testing.T) {

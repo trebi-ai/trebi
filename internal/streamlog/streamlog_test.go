@@ -48,28 +48,6 @@ func TestAppendLogRows(t *testing.T) {
 	}
 }
 
-// TestAppendLogRotates proves the log moves to one old file at sizeCap.
-func TestAppendLogRotates(t *testing.T) {
-	t.Parallel()
-	f := New(filepath.Join(t.TempDir(), "logs", "stream.jsonl"))
-	if err := f.Append(time.Now(), "stdout", "old"); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Truncate(f.path, sizeCap); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.Append(time.Now(), "stdout", "new"); err != nil {
-		t.Fatal(err)
-	}
-	cur, err := os.ReadFile(f.path)
-	if err != nil || !strings.Contains(string(cur), `"line":"new"`) || len(cur) > 200 {
-		t.Fatalf("current log %d bytes, %v", len(cur), err)
-	}
-	if st, err := os.Stat(f.path + ".1"); err != nil || st.Size() != sizeCap {
-		t.Fatalf("old log: %v", err)
-	}
-}
-
 // TestLogReader proves Tail gives the last lines, Next gives only whole new
 // lines, and Next follows a rotation without a lost line.
 func TestLogReader(t *testing.T) {

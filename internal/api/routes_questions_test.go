@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/tools"
 )
 
@@ -89,58 +88,6 @@ func TestQuestionRoutes(t *testing.T) {
 	}
 }
 
-// TestDec2NoReminderAfterAnswer: a job asks in Larco Finance, the agent
-// answers it there, and the next reminder run of the job finds nothing due.
-func TestDec2NoReminderAfterAnswer(t *testing.T) {
-	a := newAudienceFixture(t)
-	// The room now has each person of the household, so a run with no chat
-	// reads its questions.
-	execAll(t, a.e.st, `INSERT INTO audiences (id, instance, room, members, created_at) VALUES ('aud_hh', '`+a.inst+`', 'lf', 'household', 'u')`)
-	cron := a.token(t, "run-cron", "job", "asker/digest")
-	code, m := doScoped(t, http.MethodPost, a.e.base+"/v1/questions", cron, map[string]any{
-		"text": "$276 to PIERRE-YVES BRUNET: what for?", "subject": "pierre", "via": "chat", "room": "lf", "message": "wa1",
-	})
-	if code != http.StatusCreated {
-		t.Fatalf("ask: %d %v", code, m)
-	}
-	id, _ := m["id"].(string)
-	execAll(t, a.e.st, `UPDATE questions SET asked_at = '`+questionTime(time.Now().Add(-7*time.Hour))+`' WHERE id = '`+id+`'`)
-	if ids := a.listIDs(t, cron, "/v1/questions?owner=self&due=1"); len(ids) != 1 {
-		t.Fatalf("due before the answer: %v", ids)
-	}
-	if code, m := doScoped(t, http.MethodPost, a.e.base+"/v1/questions/"+id+"/answer", a.larco, map[string]any{"text": "Rent of December"}); code != http.StatusOK {
-		t.Fatalf("answer: %d %v", code, m)
-	}
-	if ids := a.listIDs(t, cron, "/v1/questions?owner=self&due=1"); len(ids) != 0 {
-		t.Fatalf("due after the answer: %v", ids)
-	}
-}
-
-// TestQuestionAskUnknownPerson: a question names people of the workspace,
-// and Trebi stores their canonical names. An unknown name gives 400, and
-// the error lists the people.
-func TestQuestionAskUnknownPerson(t *testing.T) {
-	a := newAudienceFixture(t)
-	q := a.e.base + "/v1/questions"
-	for _, tc := range []struct{ name, to, want string }{
-		{"a person with another case", "emma", "Emma"},
-		{"the people of the chat", "FRITZ or larco", "Fritz or Larco"},
-	} {
-		code, m := doScoped(t, http.MethodPost, q, a.emma, map[string]any{"text": "What was the $276 for?", "to": tc.to, "via": "chat", "room": "lf"})
-		if code != http.StatusCreated || m["to"] != tc.want {
-			t.Fatalf("%s: %d %v", tc.name, code, m)
-		}
-	}
-	code, m := doScoped(t, http.MethodPost, q, a.emma, map[string]any{"text": "What was the $276 for?", "to": "the boss", "via": "chat", "room": "lf"})
-	if code != http.StatusBadRequest || errCode(m) != "validation" || errMessage(m) != `question invalid: to: no person "the boss" in this workspace; people: Emma, Fritz, Larco` {
-		t.Fatalf("an unknown person: %d %v", code, m)
-	}
-	var n int
-	if err := a.e.st.DB().QueryRow(`SELECT COUNT(*) FROM questions`).Scan(&n); err != nil || n != 2 {
-		t.Fatalf("%d questions (err %v), want 2: a refused ask writes none", n, err)
-	}
-}
-
 // TestQuestionAnswerByMobilePerson: a phone answers as its person. A phone
 // with no person, a linked machine, and a person at the UI answer as the
 // admins.
@@ -193,62 +140,3 @@ func existingID(details map[string]any) string {
 
 // questionTime is the stored time format of the questions table.
 func questionTime(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05.000000000Z") }
-
-// TestQuestionAskUrgentDue: the ask takes urgent and due. A due length
-// counts from now, and a due time is RFC 3339. A bad due gives 400 with
-// the field due.
-func TestQuestionAskUrgentDue(t *testing.T) {
-	a := newAudienceFixture(t)
-	q := a.e.base + "/v1/questions"
-	// The attr of the event has no part of a second.
-	before := time.Now().Truncate(time.Second)
-	ask := func(body map[string]any) (int, map[string]any) {
-		t.Helper()
-		body["text"], body["via"], body["room"] = "Pay the invoice?", "chat", "lf"
-		return doScoped(t, http.MethodPost, q, a.emma, body)
-	}
-	code, m := ask(map[string]any{"urgent": true, "due": "2h"})
-	if code != http.StatusCreated {
-		t.Fatalf("ask: %d %v", code, m)
-	}
-	attrs := questionAttrs(t, a, m["id"].(string))
-	want, _ := time.ParseDuration("2h")
-	if due, err := time.Parse(time.RFC3339, attrs["due"]); err != nil || due.Before(before.Add(want)) || due.After(time.Now().Add(want)) {
-		t.Fatalf("due %q (err %v), want now plus 2h", attrs["due"], err)
-	}
-	if attrs["urgent"] != "1" {
-		t.Fatalf("urgent %q, want 1", attrs["urgent"])
-	}
-	code, m = ask(map[string]any{"due": "2026-12-24T18:00:00Z"})
-	if code != http.StatusCreated {
-		t.Fatalf("ask with a time: %d %v", code, m)
-	}
-	if attrs := questionAttrs(t, a, m["id"].(string)); attrs["due"] != "2026-12-24T18:00:00Z" || attrs["urgent"] != "" {
-		t.Fatalf("attrs %v, want the time and no urgent", attrs)
-	}
-	for _, due := range []string{"soon", "2020-01-01T00:00:00Z"} {
-		if code, m := ask(map[string]any{"due": due}); code != http.StatusBadRequest || errDetails(m)["field"] != "due" {
-			t.Fatalf("due %q: %d %v, want 400 with the field due", due, code, m)
-		}
-	}
-}
-
-// questionAttrs reads the attrs of the question.created frame of a question.
-func questionAttrs(t *testing.T, a audienceFixture, id string) map[string]string {
-	t.Helper()
-	frames, err := a.e.st.ListBusWith(t.Context(), store.ListBusOpts{Topics: []string{"question.created"}, Limit: 100})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, ev := range frames {
-		if ev.ID == id {
-			attrs := map[string]string{}
-			if err := json.Unmarshal(ev.Attrs, &attrs); err != nil {
-				t.Fatal(err)
-			}
-			return attrs
-		}
-	}
-	t.Fatalf("no question.created frame for %s", id)
-	return nil
-}

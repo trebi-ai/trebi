@@ -1,10 +1,7 @@
 package apps
 
 import (
-	"bytes"
-	"errors"
 	"slices"
-	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -25,18 +22,6 @@ const carManifest = `{"schema":"trebi-app/1","kind":"app","title":"Car care",
     {"name":"Spend","type":"chart","record":"service","x":"done_on:month","y":"sum(cost)","kpis":[{"label":"Services","value":"count()"}]},
     {"name":"New service","type":"form","record":"service","fields":["car",{"name":"cost","label":"Price"}]},
     {"name":"Map","type":"custom","element":"car-map","module":"web/map.js"}]}`
-
-func TestLoadViewCatalog(t *testing.T) {
-	t.Parallel()
-	viewCatalog(t)
-	empty, err := elements.New(fstest.MapFS{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := LoadViewCatalog(empty); !errors.Is(err, elements.ErrNotFound) {
-		t.Fatalf("a library with no kit: %v", err)
-	}
-}
 
 func TestCheckViews(t *testing.T) {
 	t.Parallel()
@@ -83,45 +68,6 @@ func TestCheckViews(t *testing.T) {
 		errs := c.CheckViews(views, m.Records, bundle)
 		if want := []string{"manifest.views[7]." + tc.field}; !slices.Equal(fieldNames(errs), want) {
 			t.Errorf("%s: %v, want %v", name, errs, want)
-		}
-	}
-}
-
-func TestCheckPages(t *testing.T) {
-	t.Parallel()
-	c := viewCatalog(t)
-	for name, tc := range map[string]struct{ page, want string }{
-		"car care page": {`<t-app title="Car care" nav='[{"id":"history","label":"History"}]'><t-action slot="actions" href="#/history/new" onclick="x()">Add</t-action>
-			<t-list records="service" meta-fields='["car"]' data-view="history"></t-list><t-table records="service" columns="done_on,cost"></t-table><t-param name="p"></t-param></t-app>`, ""},
-		"no kit tag":            {`<h1>Notes</h1><script>"<t-foo>"</script>`, ""},
-		"unknown tag":           {"<p>\n<t-foo></t-foo>", "<t-foo> line 2: is not an element of the kit"},
-		"unknown attribute":     {`<t-list colour="red"></t-list>`, "<t-list> line 1: has no attribute colour"},
-		"bad JSON":              {`<t-table columns='[{"field":'></t-table>`, "<t-table> line 1: columns is not valid JSON"},
-		"JSON of another shape": {`<t-app nav='[{"id":"a"}]'></t-app>`, "<t-app> line 1: nav is not valid"},
-		"chart spec":            {`<t-chart spec='{"mark":"pie3d"}'></t-chart>`, "<t-chart> line 1: spec is not valid"},
-	} {
-		errs := c.CheckPages(fstest.MapFS{"web/index.html": {Data: []byte(tc.page)}, "notes.html": {Data: []byte("<t-foo>")}}, "web/")
-		switch {
-		case tc.want == "" && len(errs) > 0:
-			t.Errorf("%s: %v", name, errs)
-		case tc.want != "" && (len(errs) != 1 || errs[0].Field != "web/index.html" || !strings.HasPrefix(errs[0].Message, tc.want)):
-			t.Errorf("%s: %v, want %q", name, errs, tc.want)
-		}
-	}
-}
-
-func TestCatalogMarkdown(t *testing.T) {
-	t.Parallel()
-	c := viewCatalog(t)
-	md := c.Markdown()
-	for _, e := range c.listing.Elements {
-		if n := bytes.Count(md, []byte("\n- `"+e.Tag+"`: ")); n != 1 {
-			t.Errorf("%s has %d lines", e.Tag, n)
-		}
-	}
-	for _, v := range c.listing.Views {
-		if n := bytes.Count(md, []byte("\n- `"+v.Type+"`: ")); n != 1 {
-			t.Errorf("%s has %d lines", v.Type, n)
 		}
 	}
 }

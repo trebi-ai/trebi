@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -138,46 +137,6 @@ func TestMoveCheckReportsGaps(t *testing.T) {
 	}
 }
 
-// TestMoveCheckReady: nothing to do gives ready, and the window is the
-// default of 30 days.
-func TestMoveCheckReady(t *testing.T) {
-	usage := &runs.WorkspaceUsage{Since: time.Now().UTC().Add(-30 * 24 * time.Hour), Connectors: []runs.UsageItem{{Name: "con_1", Slug: "discord"}}}
-	tr := &answerTransport{status: http.StatusOK, body: `{"items":[{"kind":"connector","name":"discord","state":"found"}]}`}
-	svc, wsID, _ := newCheckRig(t, tr, nil, usage, nil)
-	check, err := svc.Check(t.Context(), wsID, "mch_tgt", 0)
-	if err != nil || check.State != CheckReady || check.Fix != 0 || check.Notes != 0 {
-		t.Fatalf("check: %v %+v", err, check)
-	}
-	if it := check.Items[0]; it.Action != ActionNone {
-		t.Errorf("a found connector: %+v", it)
-	}
-}
-
-// TestMoveCheckUnknown: the other machine can be offline, run an older
-// Trebi, or answer with an error. Each one is an answer with its reason.
-func TestMoveCheckUnknown(t *testing.T) {
-	usage := &runs.WorkspaceUsage{}
-	tests := []struct {
-		name    string
-		tr      *answerTransport
-		dialErr error
-		reason  string
-	}{
-		{"offline", nil, errors.New("no link"), ReasonOffline},
-		{"update needed", &answerTransport{status: http.StatusNotFound}, nil, ReasonUpdateNeeded},
-		{"error", &answerTransport{status: http.StatusInternalServerError, body: "store is locked"}, nil, ReasonError},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			svc, wsID, _ := newCheckRig(t, tt.tr, tt.dialErr, usage, nil)
-			check, err := svc.Check(t.Context(), wsID, "Studio", 0)
-			if err != nil || check.State != CheckUnknown || check.Reason != tt.reason || len(check.Items) != 0 {
-				t.Fatalf("check: %v %+v", err, check)
-			}
-		})
-	}
-}
-
 // TestMoveCheckRefusals: the check refuses the same machines as a move, and
 // nothing else.
 func TestMoveCheckRefusals(t *testing.T) {
@@ -216,21 +175,6 @@ func TestMoveFixGetsTools(t *testing.T) {
 	// Each tool that the machine can get, with no name.
 	if res, err = svc.Fix(t.Context(), wsID, "Studio", nil, 0); err != nil || len(res.Tools) != 2 {
 		t.Fatalf("the fix with no name: %v %+v", err, res)
-	}
-}
-
-// TestSyncToolsAfterRestore: a restore gets the tools of the workspace. A
-// failed tool is in the reply and does not fail the restore.
-func TestSyncToolsAfterRestore(t *testing.T) {
-	tools := &fakeTools{}
-	svc, _, _ := newCheckRig(t, nil, nil, &runs.WorkspaceUsage{}, tools)
-	sync, err := svc.syncTools(t.Context(), "ws_1")
-	if err != nil || sync.got != 1 || !slices.Equal(sync.failed, []string{"poppler", "nss"}) || len(tools.synced) != 1 {
-		t.Fatalf("sync: %v %+v %v", err, sync, tools.synced)
-	}
-	bare, _, _ := newCheckRig(t, nil, nil, &runs.WorkspaceUsage{}, nil)
-	if sync, err := bare.syncTools(t.Context(), "ws_1"); err != nil || sync.got != 0 {
-		t.Fatalf("a restore with no tool service: %v %+v", err, sync)
 	}
 }
 

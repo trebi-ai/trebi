@@ -16,6 +16,7 @@ import (
 	"time"
 
 	agentwire "github.com/trebi-ai/agent-wire"
+
 	config "github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/harness"
 	"github.com/trebi-ai/trebi/internal/secrets"
@@ -185,14 +186,6 @@ func currentAuthMode(tool string) string {
 
 func loginHint(tool string) string {
 	return "trebi harness auth login " + tool
-}
-
-// parseClaudeCred reads a Claude credentials JSON once. hasToken is true when
-// claudeAiOauth.accessToken is a non-empty string (a real Linux-shaped file).
-// A Keychain stub has expiresAt only — never treat its expiry as L0.
-func parseClaudeCred(path string) (hasToken bool, expires *time.Time) {
-	has, exp, _ := readClaudeCred(path)
-	return has, exp
 }
 
 func readClaudeCred(path string) (hasToken bool, expires *time.Time, parsed bool) {

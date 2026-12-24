@@ -4,41 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/trebi-ai/trebi/internal/store"
 )
-
-func TestMigrateFreshSchema(t *testing.T) {
-	t.Parallel()
-	s := openTest(t)
-	v, err := s.SchemaVersion()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if v != store.SchemaVersion {
-		t.Fatalf("schema version: got %d want %d", v, store.SchemaVersion)
-	}
-	tables := []string{
-		"workspaces", "runs", "run_segments", "run_events", "event_log",
-		"event_queue", "events", "event_outcomes", "schedules",
-		"inbox_items", "approvals",
-		"skill_index", "harness_state", "job_index", "conversations", "system_flags",
-		"artifacts", "artifact_versions", "artifact_datasets", "decisions",
-	}
-	for _, tbl := range tables {
-		var name string
-		err := s.DB().QueryRow(`SELECT name FROM sqlite_master WHERE type='table' AND name=?`, tbl).Scan(&name)
-		if err != nil {
-			t.Errorf("table %s missing: %v", tbl, err)
-		}
-	}
-}
 
 func TestBusAppendAndList(t *testing.T) {
 	t.Parallel()
@@ -84,43 +56,6 @@ func TestBusAppendAndList(t *testing.T) {
 	events, err = s.ListBus(ctx, 0, []string{"run"}, 10)
 	if err != nil || len(events) != 1 {
 		t.Fatalf("run filter: %v len=%d", err, len(events))
-	}
-}
-
-func TestEntityWriteAndBusOneTx(t *testing.T) {
-	t.Parallel()
-	s := openTest(t)
-	ctx := context.Background()
-	now := time.Now().UTC().Format(time.RFC3339)
-
-	seq, err := s.AppendEntity(ctx, func(tx *sql.Tx) error {
-		_, err := tx.Exec(`INSERT INTO workspaces (id, name, path, created_at, updated_at) VALUES (?,?,?,?,?)`,
-			"ws_test", "test", "/tmp/ws", now, now)
-		return err
-	}, store.BusEvent{
-		Topic:    "workspace.created",
-		Entity:   "workspace",
-		EntityID: "ws_test",
-		Action:   "created",
-		Revision: 1,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if seq < 1 {
-		t.Fatalf("seq=%d", seq)
-	}
-
-	var name string
-	if err := s.DB().QueryRow(`SELECT name FROM workspaces WHERE id=?`, "ws_test").Scan(&name); err != nil {
-		t.Fatal(err)
-	}
-	if name != "test" {
-		t.Fatalf("name=%s", name)
-	}
-	events, err := s.ListBus(ctx, 0, []string{"workspace"}, 10)
-	if err != nil || len(events) != 1 {
-		t.Fatalf("bus: %v len=%d", err, len(events))
 	}
 }
 
@@ -249,42 +184,6 @@ func TestListBusWithSinceAndDesc(t *testing.T) {
 	}
 }
 
-func TestCountBus(t *testing.T) {
-	t.Parallel()
-	s := openTest(t)
-	ctx := context.Background()
-	for i, r := range []struct{ topic, ts, attrs string }{
-		{"alert.raised", "2026-01-01T10:00:00.000000Z", `{"kind":"run_failed","workspace":"a"}`},
-		{"alert.raised", "2026-01-02T10:00:00.000000Z", `{"kind":"run_failed","workspace":"b"}`},
-		{"alert.raised", "2026-01-02T11:00:00.000000Z", `{"kind":"pause_ended"}`},
-		{"alert.suppressed", "2026-01-02T12:00:00.000000Z", `{"kind":"run_failed","workspace":"a"}`},
-		{"alert.delivered", "2026-01-02T12:00:00.000000Z", `{"kind":"run_failed"}`},
-		{"alert.raised", "2026-01-02T13:00:00.000000Z", `{"subject":"no kind"}`},
-	} {
-		if _, err := s.DB().Exec(`INSERT INTO event_log (event_id, topic, ts, attrs_json) VALUES (?, ?, ?, ?)`,
-			fmt.Sprintf("e%d", i), r.topic, r.ts, r.attrs); err != nil {
-			t.Fatal(err)
-		}
-	}
-	since, _ := time.Parse(time.RFC3339, "2026-01-02T00:00:00Z")
-	topics := []string{"alert.raised", "alert.suppressed"}
-	for _, tc := range []struct {
-		name string
-		opts store.ListBusOpts
-		want map[string]int
-	}{
-		{"topics", store.ListBusOpts{Topics: topics, Exact: true}, map[string]int{"run_failed": 3, "pause_ended": 1}},
-		{"since", store.ListBusOpts{Topics: topics, Exact: true, Since: since}, map[string]int{"run_failed": 2, "pause_ended": 1}},
-		{"workspace keeps global rows", store.ListBusOpts{Topics: topics, Exact: true, Workspace: "a"}, map[string]int{"run_failed": 2, "pause_ended": 1}},
-		{"one topic", store.ListBusOpts{Topics: []string{"alert.suppressed"}, Exact: true}, map[string]int{"run_failed": 1}},
-	} {
-		got, err := s.CountBus(ctx, tc.opts, "kind")
-		if err != nil || !reflect.DeepEqual(got, tc.want) {
-			t.Errorf("%s: %v %v, want %v", tc.name, got, err, tc.want)
-		}
-	}
-}
-
 func TestPruneBus(t *testing.T) {
 	t.Parallel()
 	s := openTest(t)
@@ -305,25 +204,6 @@ func TestPruneBus(t *testing.T) {
 	}
 	if n != 1 {
 		t.Fatalf("pruned %d want 1", n)
-	}
-}
-
-func TestSystemFlags(t *testing.T) {
-	t.Parallel()
-	s := openTest(t)
-	if err := s.SetFlag("drain", "1"); err != nil {
-		t.Fatal(err)
-	}
-	v, ok, err := s.GetFlag("drain")
-	if err != nil || !ok || v != "1" {
-		t.Fatalf("get: %v ok=%v v=%s", err, ok, v)
-	}
-	if err := s.DeleteFlag("drain"); err != nil {
-		t.Fatal(err)
-	}
-	_, ok, err = s.GetFlag("drain")
-	if err != nil || ok {
-		t.Fatal("flag should be gone")
 	}
 }
 

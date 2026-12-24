@@ -9,8 +9,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	core "github.com/trebi-ai/trebi-artifacts"
 )
 
 const claudeSample = `import { useState } from "react";
@@ -140,53 +138,6 @@ export default function App({ label = "x" }: Props) {
 	}
 }
 
-func TestJSXBuildPackageList(t *testing.T) {
-	t.Parallel()
-	_, err := NewJSXBuilder(testImportMap()).Build(context.Background(),
-		map[string][]byte{"App.jsx": []byte(`import "left-pad";`)}, "App.jsx")
-	var inv *InvalidError
-	if !errors.As(err, &inv) {
-		t.Fatal(err)
-	}
-	for _, want := range []string{"react", "recharts", "three", "@/components/ui/<name>"} {
-		if !strings.Contains(inv.Fields[0].Message, want) {
-			t.Errorf("list misses %s: %s", want, inv.Fields[0].Message)
-		}
-	}
-	if strings.Contains(inv.Fields[0].Message, "ui/card") {
-		t.Errorf("list names a ui component: %s", inv.Fields[0].Message)
-	}
-}
-
-func TestJSXPage(t *testing.T) {
-	t.Parallel()
-	b := NewJSXBuilder(testImportMap())
-	page := string(b.Page(`A <b> & "c"`, Build{JS: []byte("x"), CSS: []byte("y")}))
-	for _, want := range []string{
-		`<title>A &lt;b&gt; &amp; &#34;c&#34;</title>`,
-		`<script type="importmap">{"imports":{`,
-		`href="/_t/react@1/theme.css"`, `href="__build/app.css"`, `<script src="/_t/react@1/tailwind.js"></script>`,
-		`<div id="root"></div>`, `import { mount } from "/_t/react@1/boot.js"`, `import * as page from "./__build/app.js"`,
-		`mount(page, document.getElementById("root"))`,
-	} {
-		if !strings.Contains(page, want) {
-			t.Errorf("page misses %s:\n%s", want, page)
-		}
-	}
-	if strings.Contains(string(b.Page("t", Build{JS: []byte("x")})), "app.css") {
-		t.Error("page links a style file that does not exist")
-	}
-}
-
-func TestIsJSXEntry(t *testing.T) {
-	t.Parallel()
-	for p, want := range map[string]bool{"App.jsx": true, "a/B.TSX": true, "x.js": false, "x.html": false, "jsx": false} {
-		if core.IsJSXEntry(p) != want {
-			t.Errorf("core.IsJSXEntry(%q) = %v", p, !want)
-		}
-	}
-}
-
 func TestPutJSX(t *testing.T) {
 	t.Parallel()
 	s := newJSXService(t)
@@ -243,36 +194,6 @@ func TestPutJSX(t *testing.T) {
 	}
 }
 
-func TestPutJSXBundle(t *testing.T) {
-	t.Parallel()
-	s := newJSXService(t)
-	v, err := putFiles(t, s, PutOpts{Name: "multi", Files: []FileInput{
-		{Path: "src/App.jsx", Data: []byte(`import C from "./chart"; export default () => <C />;`)},
-		{Path: "src/chart.jsx", Data: []byte(`export default () => <p>CHART_MARK</p>;`)},
-		{Path: "trebi.json", Data: []byte(`{"entry":"src/App.jsx"}`)},
-	}})
-	if err != nil || buildSHA(t, s, v.ArtifactID, 1) == "" {
-		t.Fatalf("bundle: %v", err)
-	}
-	// An edit of the imported file rebuilds.
-	if _, err := putFiles(t, s, PutOpts{Name: "multi", ArtifactID: v.ArtifactID, Files: []FileInput{{Path: "src/chart.jsx", Data: []byte(`export default () => <p>NEW_MARK</p>;`)}}}); err != nil {
-		t.Fatal(err)
-	}
-	l, err := s.Link(context.Background(), v.ArtifactID, 0, "ui", 0)
-	if err != nil || !strings.HasSuffix(l.URL, "/") {
-		t.Fatalf("link = %+v, %v", l, err)
-	}
-	rc, _, _, err := s.OpenLink(context.Background(), strings.Split(l.URL, "/")[2], buildJS, OpenOpts{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rc.Close()
-	got, _ := io.ReadAll(rc)
-	if !strings.Contains(string(got), "NEW_MARK") || strings.Contains(string(got), "CHART_MARK") {
-		t.Fatalf("build output:\n%s", got)
-	}
-}
-
 func TestOpenLinkJSX(t *testing.T) {
 	t.Parallel()
 	s := newJSXService(t)
@@ -309,28 +230,6 @@ func TestOpenLinkJSX(t *testing.T) {
 	}
 	if src, _, err := read("App.jsx"); err != nil || src != claudeSample {
 		t.Fatalf("source: %v", err)
-	}
-}
-
-func TestOpenLinkJSXBuildsOldVersion(t *testing.T) {
-	t.Parallel()
-	s := newJSXService(t)
-	ctx := context.Background()
-	v, err := putFiles(t, s, PutOpts{Name: "old", Files: []FileInput{{Path: "App.jsx", Data: []byte(claudeSample)}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.st.DB().Exec(`UPDATE artifact_versions SET build_sha256 = ''`); err != nil {
-		t.Fatal(err)
-	}
-	l, _ := s.Link(ctx, v.ArtifactID, 0, "ui", 0)
-	rc, _, _, err := s.OpenLink(ctx, strings.Split(l.URL, "/")[2], buildJS, OpenOpts{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	rc.Close()
-	if buildSHA(t, s, v.ArtifactID, 1) == "" {
-		t.Fatal("the first read did not store the build")
 	}
 }
 

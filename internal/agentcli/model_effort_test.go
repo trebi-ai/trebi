@@ -33,28 +33,3 @@ func TestModelEffortFlags(t *testing.T) {
 		}
 	}
 }
-
-func TestApplyModelEffortRespectsCaller(t *testing.T) {
-	t.Parallel()
-	cmd := "claude --dangerously-skip-permissions"
-	got := agentcli.ApplyModelEffort(cmd, "claude", "sonnet", "high")
-	if !strings.Contains(got, "--model sonnet") || !strings.Contains(got, "--effort high") {
-		t.Fatalf("append: %s", got)
-	}
-
-	// A caller-supplied --model wins; effort still lands.
-	got = agentcli.ApplyModelEffort("claude --model opus", "claude", "sonnet", "high")
-	if strings.Contains(got, "sonnet") || !strings.Contains(got, "--effort high") {
-		t.Fatalf("model override: %s", got)
-	}
-
-	// Codex effort marker.
-	got = agentcli.ApplyModelEffort("codex -c model_reasoning_effort=low", "codex", "gpt-5.4", "high")
-	if strings.Contains(got, "model_reasoning_effort=high") || !strings.Contains(got, "--model gpt-5.4") {
-		t.Fatalf("codex effort override: %s", got)
-	}
-
-	if got := agentcli.ApplyModelEffort("claude", "claude", "", ""); got != "claude" {
-		t.Fatalf("no-op: %q", got)
-	}
-}

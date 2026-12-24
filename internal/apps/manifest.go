@@ -22,6 +22,7 @@ import (
 	"github.com/BurntSushi/toml"
 
 	agentwire "github.com/trebi-ai/agent-wire"
+
 	core "github.com/trebi-ai/trebi-artifacts"
 	"github.com/trebi-ai/trebi/internal/apps/records"
 	"github.com/trebi-ai/trebi/internal/assistant/wire"
@@ -441,9 +442,6 @@ func (m Manifest) scripts() []string {
 	}
 	return out
 }
-
-// Wider reports whether a lets more people reach the app than b.
-func (a Access) Wider(b Access) bool { return a.rank() > b.rank() }
 
 // MarshalJSON writes the duration as a Go duration string.
 func (d Duration) MarshalJSON() ([]byte, error) { return json.Marshal(time.Duration(d).String()) }

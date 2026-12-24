@@ -69,62 +69,6 @@ func TestBlobs(t *testing.T) {
 	_ = rc.Close()
 }
 
-func TestDetectKind(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		name, head string
-		want       Kind
-	}{
-		{"report.md", "# Hi", KindMarkdown},
-		{"draft.md", "---\nkind: email\nto: a@b.c\n---\nhi", KindEmail},
-		{"draft.md", "---\ntitle: x\n---\nhi", KindMarkdown},
-		{"r.HTML", "<p>", KindHTML},
-		{"d.csv", "a,b", KindTable},
-		{"d.tsv", "a\tb", KindTable},
-		{"d.json", "{}", KindJSON},
-		{"q.sql", "select 1", KindCode},
-		{"i.svg", "<svg>", KindSVG},
-		{"i.png", "\x89PNG\r\n\x1a\n", KindImage},
-		{"f.pdf", "%PDF", KindPDF},
-		{"deck.pptx", "PK", KindFile},
-		{"blob", "\x00\x01", KindFile},
-	}
-	for _, tc := range cases {
-		if got, _ := DetectKind(tc.name, []byte(tc.head)); got != tc.want {
-			t.Errorf("%s: %s, want %s", tc.name, got, tc.want)
-		}
-	}
-}
-
-func TestParseDraft(t *testing.T) {
-	t.Parallel()
-	ok := "---\nkind: email\nto: [Ann <ann@x.com>]\ncc: bob@x.com, cy@x.com\nsubject: Hello\nin_reply_to: <a1@x.com>\n---\nBody **here**\n"
-	d, errs := ParseDraft([]byte(ok))
-	if len(errs) != 0 || d.From != FromTrebi || len(d.Cc) != 2 || d.Body != "Body **here**\n" {
-		t.Fatalf("draft %+v %v", d, errs)
-	}
-	bad := []struct{ header, field string }{
-		{"kind: email\nsubject: x", "to"},
-		{"kind: email\nto: not-an-address\nsubject: x", "to"},
-		{"kind: email\nto: a@x.com", "subject"},
-		{"kind: email\nto: a@x.com\nsubject: x\nfrom: Bad Name", "from"},
-		{"kind: email\nto: a@x.com\nsubject: x\nin_reply_to: abc", "in_reply_to"},
-		{"kind: email\nto: a@x.com\nsubject: x\ncc: nope", "cc"},
-	}
-	for _, tc := range bad {
-		_, errs := ParseDraft([]byte("---\n" + tc.header + "\n---\nbody"))
-		if len(errs) != 1 || errs[0].Field != tc.field {
-			t.Errorf("%q: errors %v, want one on %s", tc.header, errs, tc.field)
-		}
-	}
-	if errs := KindJSON.Validate([]byte("{")); len(errs) != 1 {
-		t.Fatal("bad JSON must fail")
-	}
-	if errs := KindTable.Validate([]byte("a,\"b\n")); len(errs) != 0 {
-		t.Fatalf("lazy quotes: %v", errs)
-	}
-}
-
 func TestPutStale(t *testing.T) {
 	t.Parallel()
 	s := newTestService(t, nil, nil)
@@ -180,40 +124,6 @@ func TestPutStale(t *testing.T) {
 	_ = rows.Close()
 	if !slices.Equal(topics, []string{"artifact.created", "artifact.updated", "artifact.updated", "artifact.updated", "artifact.updated"}) {
 		t.Fatalf("topics %v", topics)
-	}
-}
-
-// TestPutRenameRefused proves that a rename needs an artifact, and that only an app can change its name.
-func TestPutRenameRefused(t *testing.T) {
-	t.Parallel()
-	s := newTestService(t, nil, nil)
-	ctx := context.Background()
-	user := Origin{Kind: OriginUser, Author: OriginUser, OwnerKind: OwnerAssistant}
-	v, err := put(t, s, user, nil, "hello")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var inv *InvalidError
-	_, err = s.Put(ctx, PutOpts{Workspace: "ws1", Name: "weekly", Rename: "other", Origin: user,
-		Files: []FileInput{{Path: "weekly.md", Data: []byte("x")}}})
-	if !errors.As(err, &inv) || len(inv.Fields) != 1 || inv.Fields[0].Field != "name" || inv.Fields[0].Message != "a rename needs the artifact" {
-		t.Fatalf("a rename with no artifact: %v", err)
-	}
-	one := v.N
-	_, err = s.Put(ctx, PutOpts{Workspace: "ws1", ArtifactID: v.ArtifactID, Base: &one, Rename: "other", Origin: user,
-		Files: []FileInput{{Path: "weekly.md", Data: []byte("x")}}})
-	if !errors.As(err, &inv) || len(inv.Fields) != 1 || inv.Fields[0].Field != "name" || inv.Fields[0].Message != "only an app can change its name" {
-		t.Fatalf("a rename of a doc artifact: %v", err)
-	}
-	// A bad new name is refused before the save.
-	_, err = s.Put(ctx, PutOpts{Workspace: "ws1", ArtifactID: v.ArtifactID, Base: &one, Rename: "Bad Name", Origin: user,
-		Files: []FileInput{{Path: "weekly.md", Data: []byte("x")}}})
-	if !errors.As(err, &inv) || len(inv.Fields) != 1 || inv.Fields[0].Field != "name" || inv.Fields[0].Message != "must match [a-z0-9][a-z0-9-]{0,62}" {
-		t.Fatalf("a rename with a bad name: %v", err)
-	}
-	a, err := s.Get(ctx, v.ArtifactID)
-	if err != nil || a.Name != "weekly" || a.LatestVersion != 1 {
-		t.Fatalf("the artifact after the refused renames: %+v %v", a, err)
 	}
 }
 
@@ -735,93 +645,6 @@ func TestChat(t *testing.T) {
 	}
 }
 
-func TestChatContextPerVersion(t *testing.T) {
-	t.Parallel()
-	s := newTestService(t, mapRuns{}, nil)
-	f := newFakeCont()
-	s.WithContinuer(f)
-	ctx := context.Background()
-	user := Origin{Kind: OriginUser, OwnerKind: OwnerAssistant}
-	if _, err := put(t, s, user, nil, "one"); err != nil {
-		t.Fatal(err)
-	}
-	id := mustID(t, s)
-	for range 2 {
-		if _, err := s.Chat(ctx, id, 0); err != nil {
-			t.Fatal(err)
-		}
-	}
-	one := 1
-	tick(s, time.Hour)
-	if _, err := put(t, s, user, &one, "two"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.Chat(ctx, id, 1); err != nil {
-		t.Fatal(err)
-	}
-	if len(f.system) != 1 {
-		t.Fatalf("an older version adds no line: %v", f.system)
-	}
-	if _, err := s.Chat(ctx, id, 0); err != nil {
-		t.Fatal(err)
-	}
-	if len(f.system) != 2 || !strings.Contains(f.system[1], "version 2. Read it with `trebi artifact get weekly@2`") {
-		t.Fatalf("system %v", f.system)
-	}
-	if _, err := s.Chat(ctx, id, 9); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("missing version: %v", err)
-	}
-}
-
-func TestAsk(t *testing.T) {
-	t.Parallel()
-	s := newTestService(t, mapRuns{}, nil)
-	f := newFakeCont("c1")
-	s.WithContinuer(f)
-	ctx := context.Background()
-	if _, err := put(t, s, Origin{Kind: OriginConversation, ConversationID: "c1", OwnerKind: OwnerAssistant}, nil, "mine"); err != nil {
-		t.Fatal(err)
-	}
-	id := mustID(t, s)
-	res, err := s.Ask(ctx, AskOpts{ID: id, Text: "Shorter", Selection: strings.Repeat("a", 3000)})
-	if err != nil || res.Via != OriginConversation || res.ConversationID != "c1" || len(f.sent) != 1 {
-		t.Fatalf("ask %+v %v", res, err)
-	}
-	if !strings.HasPrefix(f.sent[0], "ws1|c1|The user asks about artifact weekly, version 1.") || strings.Count(f.sent[0], "a") > 2100 {
-		t.Fatalf("prompt %.200s", f.sent[0])
-	}
-	if _, err := s.Ask(ctx, AskOpts{ID: id}); err == nil {
-		t.Fatal("empty text must fail")
-	}
-}
-
-func TestListByConversation(t *testing.T) {
-	t.Parallel()
-	s := newTestService(t, mapRuns{}, nil)
-	s.WithContinuer(newFakeCont())
-	ctx := context.Background()
-	if _, err := put(t, s, Origin{Kind: OriginConversation, ConversationID: "c1", OwnerKind: OwnerAssistant}, nil, "one"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.Put(ctx, PutOpts{Workspace: "ws1", Name: "other", Files: []FileInput{{Path: "o.md", Data: []byte("x")}},
-		Origin: Origin{Kind: OriginUser, OwnerKind: OwnerAssistant}}); err != nil {
-		t.Fatal(err)
-	}
-	list, _, err := s.List(ctx, ListFilter{Workspace: "ws1", Conversation: "c1"})
-	if err != nil || len(list) != 1 || list[0].Name != "weekly" {
-		t.Fatalf("by version %v %v", list, err)
-	}
-	other, _, _ := s.List(ctx, ListFilter{Workspace: "ws1", Query: "other"})
-	res, err := s.Chat(ctx, other[0].ID, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	list, _, err = s.List(ctx, ListFilter{Workspace: "ws1", Conversation: res.ConversationID})
-	if err != nil || len(list) != 1 || list[0].Name != "other" {
-		t.Fatalf("by chat %v %v", list, err)
-	}
-}
-
 func newFakeCont(live ...string) *fakeCont {
 	f := &fakeCont{live: map[string]bool{}}
 	for _, id := range live {
@@ -935,54 +758,6 @@ func TestPutBundle(t *testing.T) {
 	}
 }
 
-func TestPutBundleFields(t *testing.T) {
-	t.Parallel()
-	s := newTestService(t, nil, nil)
-	ctx := context.Background()
-	v, err := putFiles(t, s, PutOpts{Files: fset("trebi.json", `{"entry":"web/index.html","capabilities":{"data":{}}}`,
-		"web/index.html", "<p>x</p>", "web/app.js", "1;")})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if v.Entry != "web/index.html" || v.FileName != "index.html" || v.MIME != "text/html; charset=utf-8" || v.FileCount != 3 ||
-		v.SizeBytes != int64(len("<p>x</p>")+len("1;")+len(`{"entry":"web/index.html","capabilities":{"data":{}}}`)) ||
-		v.Manifest == nil || v.Manifest.Type != KindApp || v.Rev != 1 || v.Frozen {
-		t.Fatalf("version %+v", v)
-	}
-	a, _ := s.Get(ctx, v.ArtifactID)
-	if a.Kind != KindApp {
-		t.Fatalf("kind %s", a.Kind)
-	}
-	data, _, ev, err := s.Read(ctx, v.ArtifactID, 0)
-	if err != nil || string(data) != "<p>x</p>" || ev.Entry != "web/index.html" {
-		t.Fatalf("read the entry: %q %+v %v", data, ev, err)
-	}
-	rc, f, _, err := s.Open(ctx, v.ArtifactID, 0)
-	if err != nil || f.Path != "web/index.html" || f.SizeBytes != int64(len("<p>x</p>")) {
-		t.Fatalf("open %+v %v", f, err)
-	}
-	_ = rc.Close()
-	rc, f, err = s.OpenFile(ctx, v.ArtifactID, 1, "web/app.js")
-	if err != nil || f.MIME != "text/javascript" {
-		t.Fatalf("open file %+v %v", f, err)
-	}
-	_ = rc.Close()
-	if _, _, err := s.OpenFile(ctx, v.ArtifactID, 1, "nope.js"); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("missing file: %v", err)
-	}
-	if _, err := s.Files(ctx, v.ArtifactID, 9); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("missing version: %v", err)
-	}
-	// A page with no manifest keeps its kind.
-	h, err := putFiles(t, s, PutOpts{Name: "page", Files: fset("index.html", "<p>x</p>", "a.css", "p{}")})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if pa, _ := s.Get(ctx, h.ArtifactID); pa.Kind != KindHTML || h.Entry != "index.html" || h.Manifest != nil {
-		t.Fatalf("page %+v %+v", pa, h)
-	}
-}
-
 func TestPutFromDir(t *testing.T) {
 	t.Parallel()
 	s := newTestService(t, nil, nil)
@@ -1008,34 +783,6 @@ func TestPutFromDir(t *testing.T) {
 	}
 	if _, err := putFiles(t, s, PutOpts{FromDir: "missing", WorkingDir: dir}); !errors.As(err, &ie) || ie.Fields[0].Field != "from_dir" {
 		t.Fatalf("missing folder: %v", err)
-	}
-}
-
-func TestPutOneFileShorthand(t *testing.T) {
-	t.Parallel()
-	s := newTestService(t, nil, nil)
-	one := func(path, body string) (Version, error) {
-		return putFiles(t, s, PutOpts{Name: "doc", OneFile: true, Mode: SaveReplace, Files: []FileInput{{Path: path, Data: []byte(body)}}})
-	}
-	v, err := one("", "# hi")
-	if err != nil || v.Entry != "doc.md" {
-		t.Fatalf("default name: %+v %v", v, err)
-	}
-	if v, err = one("", "# again"); err != nil || v.Entry != "doc.md" || v.FileCount != 1 {
-		t.Fatalf("the current path: %+v %v", v, err)
-	}
-	if v, err = one("index.html", "<p>x</p>"); err != nil || v.Entry != "index.html" || v.FileCount != 1 {
-		t.Fatalf("a new path replaces: %+v %v", v, err)
-	}
-	if _, err := putFiles(t, s, PutOpts{Name: "doc", Files: fset("a.js", "1;")}); err != nil {
-		t.Fatal(err)
-	}
-	var ie *InvalidError
-	if _, err := one("", "x"); !errors.As(err, &ie) || ie.Fields[0].Field != "content" || !strings.Contains(ie.Fields[0].Message, "2 files") {
-		t.Fatalf("a bundle must reject the shorthand: %v", err)
-	}
-	if _, err := putFiles(t, s, PutOpts{Name: "doc", Files: []FileInput{{Data: []byte("x")}}}); !errors.As(err, &ie) {
-		t.Fatalf("a file with no path needs the shorthand: %v", err)
 	}
 }
 

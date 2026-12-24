@@ -861,21 +861,6 @@ func (m Manifest) Validate() error {
 	return &ValidationError{Name: m.Name, Fields: v.errs}
 }
 
-// ExpandTemplate replaces {version}, {os}, and {arch} in an install field.
-func ExpandTemplate(s, version, goos, goarch string) string {
-	return templateRE.ReplaceAllStringFunc(s, func(k string) string {
-		switch k {
-		case "{version}":
-			return version
-		case "{os}":
-			return goos
-		case "{arch}":
-			return goarch
-		}
-		return k
-	})
-}
-
 // validator collects the field errors of one manifest.
 type validator struct{ errs []FieldError }
 

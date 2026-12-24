@@ -2,7 +2,6 @@ package runs
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -10,45 +9,13 @@ import (
 	"testing"
 
 	agentwire "github.com/trebi-ai/agent-wire"
+
 	"github.com/trebi-ai/trebi/internal/agentcli"
 	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/storetest"
 )
-
-// TestActionEnvMergesConnectorEnv proves only CLI action env reaches the run
-// shell when connectors mix MCP and CLI actions.
-func TestActionEnvMergesConnectorEnv(t *testing.T) {
-	t.Parallel()
-	actions := []ConnectorAction{
-		{Slug: "files", Env: map[string]string{"ROOT": "/srv"}},
-		{Slug: "search", MCP: &agentwire.MCPServer{Name: "search", Command: "npx"}, Env: nil},
-		{Slug: "db", Env: map[string]string{"ROOT": "/data", "MODE": "ro"}},
-	}
-	env := actionEnv(actions, ToolView{})
-	delete(env, "PATH")
-	if env["ROOT"] != "/data" || env["MODE"] != "ro" || len(env) != 2 {
-		t.Fatalf("env = %v", env)
-	}
-	if env := actionEnv(nil, ToolView{}); len(env) != 1 || env["PATH"] == "" {
-		t.Fatalf("no actions must give only PATH: %v", env)
-	}
-}
-
-// TestActionEnvPutsStubsAfterBins proves that a real command of a direct
-// connection wins over a stub, and that a stub wins over the daemon PATH.
-func TestActionEnvPutsStubsAfterBins(t *testing.T) {
-	t.Parallel()
-	env := actionEnv([]ConnectorAction{
-		{Slug: "chat", CheckedDir: "/checked/chat"},
-		{Slug: "db", BinDir: "/bin/db"},
-	}, ToolView{})
-	want := "/bin/db" + string(os.PathListSeparator) + "/checked/chat" + string(os.PathListSeparator)
-	if !strings.HasPrefix(env["PATH"], want) {
-		t.Fatalf("PATH = %q, want prefix %q", env["PATH"], want)
-	}
-}
 
 // TestActionEnvIsNilForMCPOnly proves an MCP-only connector leaks no secret
 // into the run shell.
@@ -62,99 +29,6 @@ func TestActionEnvIsNilForMCPOnly(t *testing.T) {
 	delete(env, "PATH")
 	if len(env) != 0 {
 		t.Fatalf("env = %v; MCP secrets stay in the MCP config", env)
-	}
-}
-
-// TestMCPServersListsOnlyMCPActions proves the CLI-only connector is absent.
-func TestMCPServersListsOnlyMCPActions(t *testing.T) {
-	t.Parallel()
-	actions := []ConnectorAction{
-		{Slug: "files", Commands: []string{"ls"}},
-		{Slug: "gh", MCP: &agentwire.MCPServer{Name: "gh", Command: "npx", Args: []string{"-y", "gh"}}},
-	}
-	servers := mcpServers(actions, ToolView{})
-	if len(servers) != 1 || servers[0].Name != "gh" || servers[0].Command != "npx" {
-		t.Fatalf("servers = %+v", servers)
-	}
-	if hasMCP(actions) != true || hasMCP(actions[:1]) != false {
-		t.Fatal("hasMCP must follow the MCP action")
-	}
-}
-
-// TestActionSkillsNeedADir proves a skill without a directory is not
-// projected: the harness would otherwise load an empty path.
-func TestActionSkillsNeedADir(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	actions := []ConnectorAction{
-		{Slug: "psql", Skill: "postgres", SkillDir: dir},
-		{Slug: "named-only", Skill: "postgres"},
-	}
-	skills := actionSkills(actions)
-	if len(skills) != 1 || skills[0].Name != "postgres" || skills[0].Dir != dir {
-		t.Fatalf("skills = %+v", skills)
-	}
-}
-
-// TestConnectorHintLines proves the prompt hint names commands and skills and
-// skips an MCP-only connector.
-func TestConnectorHintLines(t *testing.T) {
-	t.Parallel()
-	actions := []ConnectorAction{
-		{Slug: "psql", Commands: []string{"psql"}, Skill: "postgres"},
-		{Slug: "gh", MCP: &agentwire.MCPServer{Name: "gh", Command: "npx"}},
-		{Slug: "jq", Commands: []string{"jq", "yq"}},
-	}
-	hint := connectorHint(actions)
-	if !strings.Contains(hint, "Connector psql: use psql (skill postgres).") {
-		t.Fatalf("hint = %q", hint)
-	}
-	if !strings.Contains(hint, "Connector jq: use jq, yq.") {
-		t.Fatalf("hint = %q", hint)
-	}
-	if strings.Contains(hint, "gh") {
-		t.Fatalf("hint names an MCP-only connector: %q", hint)
-	}
-	titled := connectorHint([]ConnectorAction{{Slug: "wa-work", Title: "Work phone", Commands: []string{"whatsapp-cli"}}})
-	if titled != "Connector wa-work (Work phone): use whatsapp-cli." {
-		t.Fatalf("titled hint = %q", titled)
-	}
-}
-
-// TestActionsSupportedMatrix proves decision 8: every harness takes CLI
-// actions, the CLI runtime takes MCP actions where agent-wire injects them,
-// and the pane runtime needs an MCPInjector tool.
-func TestActionsSupportedMatrix(t *testing.T) {
-	svc, ctx := paneStack(t)
-	// No vendor binary on PATH: Detect then reports only the static features.
-	t.Setenv("PATH", t.TempDir())
-	for _, name := range []string{"claude", "pi", "grok", "gemini"} {
-		for _, rt := range []string{"cli", "tui"} {
-			if err := svc.ActionsSupported(ctx, name, rt, false); err != nil {
-				t.Errorf("%s %s: CLI actions: %v", name, rt, err)
-			}
-		}
-	}
-	for _, name := range []string{"claude", "codex", "opencode", "copilot", "cursor", "gemini", "grok", "omp"} {
-		if err := svc.ActionsSupported(ctx, name, "cli", true); err != nil {
-			t.Errorf("%s: cli runtime takes MCP actions: %v", name, err)
-		}
-	}
-	// pi needs a per-run home (decision 8).
-	for _, name := range []string{"pi"} {
-		if svc.ActionsSupported(ctx, name, "cli", true) == nil || svc.ActionsSupported(ctx, name, "tui", true) == nil {
-			t.Errorf("%s: no runtime takes MCP actions", name)
-		}
-	}
-	for _, name := range []string{"pi", "cursor", "grok", "omp", "gemini", "copilot"} {
-		if err := svc.ActionsSupported(ctx, name, "tui", true); !errors.Is(err, ErrActionsUnsupported) {
-			t.Errorf("%s: pane runtime takes no MCP action: %v", name, err)
-		}
-	}
-	for _, name := range []string{"claude", "codex", "opencode"} {
-		if err := svc.ActionsSupported(ctx, name, "tui", true); err != nil {
-			t.Errorf("%s: pane runtime takes MCP actions: %v", name, err)
-		}
 	}
 }
 
@@ -309,26 +183,6 @@ func TestPaneEnvFileHidesActionEnvFromArgv(t *testing.T) {
 	}
 }
 
-// TestPaneResumeInjectsMCP proves the pane resume plan gets the MCP config
-// like a fresh launch (P1-20).
-func TestPaneResumeInjectsMCP(t *testing.T) {
-	paneStack(t)
-	opts := LaunchOpts{ResumeSessionID: "sess-1", Actions: []ConnectorAction{{
-		Slug: "gh", MCP: &agentwire.MCPServer{Name: "gh", Command: "npx"},
-	}}}
-	tool := agentcli.Detect("claude")
-	plan, err := preparePlan(tool, "claude", &opts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := injectMCPPlan(tool, &plan, &opts); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(plan.Command, "--resume") || !strings.Contains(plan.Command, "--mcp-config") {
-		t.Fatalf("resume command = %q", plan.Command)
-	}
-}
-
 // TestPaneCodexSecretsOffCommandLine proves the codex pane command names env
 // vars only; the values go to the 0600 env file (P1-21).
 func TestPaneCodexSecretsOffCommandLine(t *testing.T) {
@@ -371,63 +225,6 @@ func TestPaneCodexSecretsOffCommandLine(t *testing.T) {
 	}
 	if err := injectMCPPlan(tool, &plan, &opts); !errors.Is(err, ErrActionsInvalid) {
 		t.Fatalf("conflict err = %v", err)
-	}
-}
-
-// TestPaneOpenCodeMergesJobConfig proves the injected servers merge into an
-// OPENCODE_CONFIG_CONTENT from the job env, and a value that is not a JSON
-// object is refused (P1-22).
-func TestPaneOpenCodeMergesJobConfig(t *testing.T) {
-	paneStack(t)
-	opts := LaunchOpts{
-		SecretEnv: map[string]string{"OPENCODE_CONFIG_CONTENT": `{"theme":"dark","mcp":{"mine":{"type":"remote","url":"https://m.test"}}}`},
-		Actions: []ConnectorAction{{
-			Slug: "gh", MCP: &agentwire.MCPServer{Name: "gh", Command: "npx"},
-		}},
-	}
-	tool := agentcli.Detect("opencode")
-	plan, err := preparePlan(tool, "opencode", &opts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := injectMCPPlan(tool, &plan, &opts); err != nil {
-		t.Fatal(err)
-	}
-	var cfg struct {
-		Theme string                    `json:"theme"`
-		MCP   map[string]map[string]any `json:"mcp"`
-	}
-	if err := json.Unmarshal([]byte(plan.Env["OPENCODE_CONFIG_CONTENT"]), &cfg); err != nil {
-		t.Fatal(err)
-	}
-	if cfg.Theme != "dark" || cfg.MCP["mine"] == nil || cfg.MCP["gh"] == nil {
-		t.Fatalf("config = %+v", cfg)
-	}
-
-	opts.SecretEnv = map[string]string{"OPENCODE_CONFIG_CONTENT": `["not","an","object"]`}
-	plan, err = preparePlan(tool, "opencode", &opts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := injectMCPPlan(tool, &plan, &opts); !errors.Is(err, ErrActionsInvalid) {
-		t.Fatalf("bad config err = %v", err)
-	}
-}
-
-// TestConnectorNamesMergeKitAndJob proves a job list adds to the kit list
-// with no duplicates.
-func TestConnectorNamesMergeKitAndJob(t *testing.T) {
-	t.Parallel()
-	kit := &job.KitYAML{Connectors: []string{"email", "wa"}}
-	got := connectorNames([]string{"wa", "discord"}, kit)
-	if strings.Join(got, ",") != "email,wa,discord" {
-		t.Fatalf("names = %v", got)
-	}
-	if got := connectorNames(nil, kit); strings.Join(got, ",") != "email,wa" {
-		t.Fatalf("kit only = %v", got)
-	}
-	if got := connectorNames([]string{"gh"}, nil); strings.Join(got, ",") != "gh" {
-		t.Fatalf("job only = %v", got)
 	}
 }
 

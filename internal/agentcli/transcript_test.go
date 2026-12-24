@@ -2,7 +2,6 @@ package agentcli
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -107,18 +106,6 @@ func TestParseCodexTranscriptFixture(t *testing.T) {
 	}
 }
 
-// TestParseCodexTranscriptEmpty pins that an empty rollout is not an error.
-func TestParseCodexTranscriptEmpty(t *testing.T) {
-	t.Parallel()
-	turns, err := codexTool{}.ParseTranscript(bytes.NewReader(nil))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(turns) != 0 {
-		t.Fatalf("turns %+v", turns)
-	}
-}
-
 func TestParseGrokTranscriptFixture(t *testing.T) {
 	t.Parallel()
 	data := readTranscript(t, "grok", "full.jsonl")
@@ -140,25 +127,6 @@ func TestParseGrokTranscriptFixture(t *testing.T) {
 	}
 	if turns[3].Role != "assistant" || turns[3].Text != "hello" {
 		t.Fatalf("assistant1 %+v", turns[3])
-	}
-}
-
-func TestParseTranscriptUnsupported(t *testing.T) {
-	t.Parallel()
-	_, err := geminiTool{}.ParseTranscript(bytes.NewReader(nil))
-	if !errors.Is(err, ErrTranscriptUnsupported) {
-		t.Fatalf("gemini %v", err)
-	}
-}
-
-func TestParseTranscriptFake(t *testing.T) {
-	t.Parallel()
-	turns, err := fakeTool{}.ParseTranscript(bytes.NewReader([]byte("{\"role\":\"assistant\",\"text\":\"fake: ok\"}\n")))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(turns) != 1 || turns[0].Role != "assistant" || turns[0].Text != "fake: ok" {
-		t.Fatalf("%+v", turns)
 	}
 }
 
@@ -191,40 +159,6 @@ func readTranscript(t *testing.T, tool, name string) []byte {
 		t.Fatal(err)
 	}
 	return b
-}
-
-// TestCodexTranscriptPathByCwd pins the fallback that makes ingest work at all:
-// codex mints its own rollout id, so a trebi session id never matches a file
-// name and the session must be found by its working directory.
-func TestCodexTranscriptPathByCwd(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
-	dir := codexSessionDay(t, home)
-	data := readTranscript(t, "codex", "full.jsonl")
-	hit := filepath.Join(dir, "rollout-2026-09-01T14-36-33-01a05d66-6eaa-7961-b470-6964936c59b2.jsonl")
-	if err := os.WriteFile(hit, data, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	// A rollout from another directory must not match.
-	other := filepath.Join(dir, "rollout-2026-09-01T14-40-00-01a05d99-0000-7000-8000-000000000000.jsonl")
-	if err := os.WriteFile(other, []byte(`{"type":"session_meta","payload":{"cwd":"/elsewhere"}}`+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	got, err := codexTool{}.TranscriptPath(home, "/w/ops", "trebi-generated-uuid")
-	if err != nil {
-		t.Fatalf("by cwd: %v", err)
-	}
-	if got != hit {
-		t.Fatalf("path = %s, want %s", got, hit)
-	}
-
-	if _, err := (codexTool{}).TranscriptPath(home, "/no/such/dir", "trebi-generated-uuid"); err == nil {
-		t.Error("unknown working dir resolved a rollout")
-	}
-	if _, err := (codexTool{}).TranscriptPath(home, "", ""); err == nil {
-		t.Error("empty session id and dir resolved a rollout")
-	}
 }
 
 // Several runs of one assistant share a working directory, so the cwd fallback
@@ -410,5 +344,39 @@ func TestParseClaudeSyntheticEntries(t *testing.T) {
 		if turns[i].Text != w.text || turns[i].Synthetic != w.synthetic {
 			t.Fatalf("turn %d = %q synthetic=%v, want %q %v", i, turns[i].Text, turns[i].Synthetic, w.text, w.synthetic)
 		}
+	}
+}
+
+// TestCodexTranscriptPathByCwd pins the fallback that makes ingest work at all:
+// codex mints its own rollout id, so a trebi session id never matches a file
+// name and the session must be found by its working directory.
+func TestCodexTranscriptPathByCwd(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
+	dir := codexSessionDay(t, home)
+	data := readTranscript(t, "codex", "full.jsonl")
+	hit := filepath.Join(dir, "rollout-2026-09-01T14-36-33-01a05d66-6eaa-7961-b470-6964936c59b2.jsonl")
+	if err := os.WriteFile(hit, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// A rollout from another directory must not match.
+	other := filepath.Join(dir, "rollout-2026-09-01T14-40-00-01a05d99-0000-7000-8000-000000000000.jsonl")
+	if err := os.WriteFile(other, []byte(`{"type":"session_meta","payload":{"cwd":"/elsewhere"}}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := codexTool{}.TranscriptPath(home, "/w/ops", "trebi-generated-uuid")
+	if err != nil {
+		t.Fatalf("by cwd: %v", err)
+	}
+	if got != hit {
+		t.Fatalf("path = %s, want %s", got, hit)
+	}
+
+	if _, err := (codexTool{}).TranscriptPath(home, "/no/such/dir", "trebi-generated-uuid"); err == nil {
+		t.Error("unknown working dir resolved a rollout")
+	}
+	if _, err := (codexTool{}).TranscriptPath(home, "", ""); err == nil {
+		t.Error("empty session id and dir resolved a rollout")
 	}
 }

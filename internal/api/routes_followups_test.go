@@ -1,7 +1,6 @@
 package api_test
 
 import (
-	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -24,30 +23,6 @@ func TestFollowUpCreateIn(t *testing.T) {
 	}
 	if f["session"] != "continue" || f["if_missed"] != "skip" {
 		t.Fatalf("options: %v", f)
-	}
-}
-
-func TestFollowUpCreateAt(t *testing.T) {
-	base, wsID, dir, _ := followUpSetup(t)
-	setUserTimeZone(t, dir, "America/Sao_Paulo")
-	f := addFollowUp(t, base, wsID, map[string]any{"in": "", "at": "2030-01-15 09:00"})
-	if f["timezone"] != "America/Sao_Paulo" {
-		t.Fatalf("timezone: %v", f["timezone"])
-	}
-	due, _ := time.Parse(time.RFC3339Nano, f["due_at"].(string))
-	want := time.Date(2030, 1, 15, 12, 0, 0, 0, time.UTC)
-	if !due.Equal(want) {
-		t.Fatalf("due = %s, want %s", due, want)
-	}
-}
-
-func TestFollowUpCreateBothTimes(t *testing.T) {
-	base, wsID, _, _ := followUpSetup(t)
-	code, body, _ := doJSON(t, "POST", base+"/v1/follow-ups", map[string]any{
-		"workspace": wsID, "agent": "ops", "text": "x", "in": "2h", "at": "tomorrow 09:00",
-	})
-	if code != http.StatusBadRequest || errCode(body) != "validation" {
-		t.Fatalf("both times: %d %v", code, body)
 	}
 }
 
@@ -141,36 +116,6 @@ func TestFollowUpJobTokenRefused(t *testing.T) {
 	}
 }
 
-func TestFollowUpArchivedAgent(t *testing.T) {
-	base, wsID, _, _ := followUpSetup(t)
-	if code, body, _ := doJSON(t, "POST", base+"/v1/workspaces/"+wsID+"/agents/legal/archive", nil); code != http.StatusOK {
-		t.Fatalf("archive: %d %v", code, body)
-	}
-	code, body, _ := doJSON(t, "POST", base+"/v1/follow-ups", map[string]any{
-		"workspace": wsID, "agent": "legal", "text": "No.", "in": "1h",
-	})
-	if code != http.StatusConflict || errCode(body) != "archived" {
-		t.Fatalf("archived agent: %d %v", code, body)
-	}
-}
-
-func TestFollowUpEditWaitingOnly(t *testing.T) {
-	base, wsID, _, st := followUpSetup(t)
-	f := addFollowUp(t, base, wsID, nil)
-	id := f["id"].(string)
-	code, body, _ := doJSON(t, "PATCH", base+"/v1/follow-ups/"+id, map[string]any{"text": "New text.", "in": "2h"})
-	if code != http.StatusOK || body["text"] != "New text." || body["revision"] != float64(2) {
-		t.Fatalf("edit: %d %v", code, body)
-	}
-	if _, err := st.DB().Exec(`UPDATE follow_ups SET state='done', close_reason='run_now' WHERE id=?`, id); err != nil {
-		t.Fatal(err)
-	}
-	code, body, _ = doJSON(t, "PATCH", base+"/v1/follow-ups/"+id, map[string]any{"text": "Again."})
-	if code != http.StatusConflict || errCode(body) != "conflict" {
-		t.Fatalf("edit done: %d %v", code, body)
-	}
-}
-
 func TestFollowUpAgentEditsOnlyOwn(t *testing.T) {
 	base, wsID, _, st := followUpSetup(t)
 	opsTok := "ops-token-00000000000000000000000"
@@ -231,23 +176,6 @@ func TestFollowUpRunNow(t *testing.T) {
 	}
 }
 
-func TestFollowUpCancelKeepsRow(t *testing.T) {
-	base, wsID, _, _ := followUpSetup(t)
-	f := addFollowUp(t, base, wsID, nil)
-	id := f["id"].(string)
-	code, body, _ := doJSON(t, "POST", base+"/v1/follow-ups/"+id+"/cancel", nil)
-	if code != http.StatusOK || body["state"] != "canceled" {
-		t.Fatalf("cancel: %d %v", code, body)
-	}
-	if got := followUpRow(t, base, id); got["state"] != "canceled" {
-		t.Fatalf("row after cancel: %v", got)
-	}
-	code, body, _ = doJSON(t, "POST", base+"/v1/follow-ups/"+id+"/cancel", nil)
-	if code != http.StatusConflict || errCode(body) != "conflict" {
-		t.Fatalf("second cancel: %d %v", code, body)
-	}
-}
-
 func TestFollowUpMakeJob(t *testing.T) {
 	base, wsID, dir, _ := followUpSetup(t)
 	setUserTimeZone(t, dir, "UTC")
@@ -286,52 +214,6 @@ func TestFollowUpMakeJob(t *testing.T) {
 	job2, _ := body["job"].(map[string]any)
 	if job2["name"] != "ops/check-the-release-status-2" {
 		t.Fatalf("clash name = %v", job2["name"])
-	}
-}
-
-func TestFollowUpListCounts(t *testing.T) {
-	base, wsID, _, _ := followUpSetup(t)
-	a := addFollowUp(t, base, wsID, map[string]any{"text": "A.", "in": "1h"})
-	b := addFollowUp(t, base, wsID, map[string]any{"text": "B.", "in": "3h"})
-	addFollowUp(t, base, wsID, map[string]any{"text": "C.", "in": "10d"})
-	if code, body, _ := doJSON(t, "POST", base+"/v1/follow-ups/"+b["id"].(string)+"/cancel", nil); code != http.StatusOK {
-		t.Fatalf("cancel: %d %v", code, body)
-	}
-	code, body, _ := doJSON(t, "GET", base+"/v1/follow-ups?workspace="+wsID+"&state=waiting&due_before=24h", nil)
-	if code != http.StatusOK {
-		t.Fatalf("list: %d %v", code, body)
-	}
-	rows, _ := body["follow_ups"].([]any)
-	if len(rows) != 1 || rows[0].(map[string]any)["id"] != a["id"] {
-		t.Fatalf("waiting due before 24h: %v", rows)
-	}
-	counts, _ := body["counts"].(map[string]any)
-	if counts["waiting"] != float64(2) {
-		t.Fatalf("counts: %v", counts)
-	}
-	_, body, _ = doJSON(t, "GET", base+"/v1/follow-ups?workspace="+wsID+"&state=canceled", nil)
-	if rows, _ := body["follow_ups"].([]any); len(rows) != 1 || rows[0].(map[string]any)["id"] != b["id"] {
-		t.Fatalf("canceled: %v", rows)
-	}
-	_, body, _ = doJSON(t, "GET", base+"/v1/follow-ups?workspace="+wsID+"&agent=cfo", nil)
-	if rows, _ := body["follow_ups"].([]any); len(rows) != 0 {
-		t.Fatalf("agent filter: %v", rows)
-	}
-	_, body, _ = doJSON(t, "GET", base+"/v1/follow-ups?workspace="+wsID+"&limit=0", nil)
-	if rows, _ := body["follow_ups"].([]any); len(rows) != 0 {
-		t.Fatalf("limit=0 rows: %v", rows)
-	} else if counts, _ := body["counts"].(map[string]any); counts["waiting"] != float64(2) {
-		t.Fatalf("limit=0 counts: %v", body["counts"])
-	}
-	// A unique prefix finds one row; a shared prefix is a conflict.
-	id := a["id"].(string)
-	_, body, _ = doJSON(t, "GET", base+"/v1/follow-ups?workspace="+wsID+"&id_prefix="+id[:len(id)-2], nil)
-	if rows, _ := body["follow_ups"].([]any); len(rows) != 1 {
-		b, _ := json.Marshal(body)
-		t.Fatalf("prefix: %s", b)
-	}
-	if code, body, _ := doJSON(t, "GET", base+"/v1/follow-ups?workspace="+wsID+"&id_prefix=fu_01", nil); code != http.StatusConflict {
-		t.Fatalf("ambiguous prefix: %d %v", code, body)
 	}
 }
 

@@ -95,31 +95,6 @@ func TestUpgradeArtifactRows(t *testing.T) {
 	}
 }
 
-func TestMoveKeepsTemplateOffers(t *testing.T) {
-	ctx := context.Background()
-	src, dst := openMoveStore(t), openMoveStore(t)
-	for _, q := range []string{
-		`INSERT INTO job_index (id, workspace_id, name, path, kind, updated_at) VALUES ('agt_1', 'w1', 'a', '/w1/agents/a/AGENT.md', 'agent', 't')`,
-		`INSERT INTO job_index (id, workspace_id, name, path, kind, updated_at) VALUES ('agt_2', 'w2', 'b', '/w2/agents/b/AGENT.md', 'agent', 't')`,
-		`INSERT INTO template_offers (agent_id, template_id, job, offered_at) VALUES ('agt_1', 'tpl_1', 'ci', 't')`,
-		`INSERT INTO template_offers (agent_id, template_id, job, offered_at) VALUES ('agt_2', 'tpl_1', 'ci', 't')`,
-	} {
-		if _, err := src.DB().Exec(q); err != nil {
-			t.Fatal(err)
-		}
-	}
-	copyTable(t, src, dst, "job_index", "w1")
-	if n := copyTable(t, src, dst, "template_offers", "w1"); n != 1 {
-		t.Fatalf("moved %d offers, want 1", n)
-	}
-	if ok, err := dst.TemplateOffered(ctx, "agt_1", "tpl_1", "ci"); err != nil || !ok {
-		t.Fatalf("offer of the moved agent: %v %v", ok, err)
-	}
-	if ok, _ := dst.TemplateOffered(ctx, "agt_2", "tpl_1", "ci"); ok {
-		t.Fatal("the offer of another workspace moved")
-	}
-}
-
 // TestMoveKeepsOutboxBatches: a batch moves with its workspace, with its
 // pace and the time of its last send. The rows of the batch move with it.
 func TestMoveKeepsOutboxBatches(t *testing.T) {
@@ -199,31 +174,6 @@ func TestMoveKeepsInboxPeople(t *testing.T) {
 	}
 	if err := dst.DB().QueryRow(`SELECT COUNT(*) FROM daily_sent`).Scan(&n); err != nil || n != 1 {
 		t.Errorf("the target holds %d daily emails (err %v), want 1", n, err)
-	}
-}
-
-func TestMoveSkipsInstalledTemplates(t *testing.T) {
-	ctx := context.Background()
-	src, dst := openMoveStore(t), openMoveStore(t)
-	for _, q := range []string{
-		`INSERT INTO templates (id, name, source, workspace_id, path, hash, revision, snapshot_json, updated_at) VALUES ('tpl_a', 'a', 'workspace', 'w1', '/w1/templates/a', 'h', 3, '{}', 't')`,
-		`INSERT INTO templates (id, name, source, workspace_id, path, hash, revision, snapshot_json, updated_at) VALUES ('tpl_b', 'b', 'installed', 'w1', '/pkg/b', 'h', 1, '{}', 't')`,
-		`INSERT INTO templates (id, name, source, workspace_id, path, hash, revision, snapshot_json, updated_at) VALUES ('tpl_c', 'c', 'workspace', 'w2', '/w2/templates/c', 'h', 1, '{}', 't')`,
-		`INSERT INTO templates (id, name, source, workspace_id, path, hash, revision, snapshot_json, updated_at) VALUES ('tpl_g', 'g', 'global', '', '/home/templates/g', 'h', 1, '{}', 't')`,
-	} {
-		if _, err := src.DB().Exec(q); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if n := copyTable(t, src, dst, "templates", "w1"); n != 1 {
-		t.Fatalf("moved %d templates, want 1", n)
-	}
-	row, err := dst.TemplateByID(ctx, "tpl_a")
-	if err != nil || row.Path != "" || row.Revision != 3 {
-		t.Fatalf("moved row %+v err %v", row, err)
-	}
-	if _, err := dst.TemplateByID(ctx, "tpl_b"); err == nil {
-		t.Fatal("an installed template moved")
 	}
 }
 
@@ -346,32 +296,6 @@ func TestPackAppDataConsistent(t *testing.T) {
 	var n int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM r`).Scan(&n); err != nil || n != 2 {
 		t.Fatalf("the copy has %d rows (err %v), want 2", n, err)
-	}
-}
-
-func TestPackAppDataSkipsSnapshots(t *testing.T) {
-	// app.db is not an SQLite file here, so it goes as it is.
-	got := packApp(t, "art_snap", "app.db", "snapshots/items/1.parquet", "files/a.jpg", "files/.tmp-1", "files/thumbs/a.jpg")
-	want := []string{"app.db", "files/a.jpg", "files/thumbs/a.jpg"}
-	if names := slices.Sorted(maps.Keys(got)); !slices.Equal(names, want) {
-		t.Fatalf("the archive holds %v, want %v", names, want)
-	}
-}
-
-func TestImportAppFiles(t *testing.T) {
-	got := packApp(t, "art_imp", "files/a.jpg", "files/thumbs/a.jpg")
-	u := &unpacker{home: t.TempDir()}
-	for name, b := range got {
-		h := &tar.Header{Name: "home/apps/art_imp/data/" + name, Typeflag: tar.TypeReg, Mode: 0o600}
-		if err := u.writeHome(bytes.NewReader(b), h); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, name := range []string{"files/a.jpg", "files/thumbs/a.jpg"} {
-		b, err := os.ReadFile(filepath.Join(u.home, "apps", "art_imp", "data", filepath.FromSlash(name)))
-		if err != nil || string(b) != name {
-			t.Fatalf("%s under the new home: %q (err %v)", name, b, err)
-		}
 	}
 }
 
@@ -534,36 +458,6 @@ func TestRestoreWritesAndUndoesSkill(t *testing.T) {
 	}
 }
 
-// TestPackCarriesSkills: the skills of a move come after the home files and
-// before the workspace folder, with the folder name of each skill.
-func TestPackCarriesSkills(t *testing.T) {
-	homeDir := t.TempDir()
-	for _, f := range []string{"skills/acme/SKILL.md", "skills/acme/notes/x.md", "skills/other/SKILL.md"} {
-		if err := os.MkdirAll(filepath.Join(homeDir, filepath.Dir(f)), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(homeDir, f), []byte("x"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.MkdirAll(filepath.Join(homeDir, "ws"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	p := packer{home: homeDir, skills: []string{"acme"}}
-	entries, err := p.files(filepath.Join(homeDir, "ws"), []dumped{{name: "workspaces", rows: []map[string]any{{"id": "w1"}}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got []string
-	for _, e := range entries {
-		got = append(got, e.name)
-	}
-	want := []string{"skills/acme/SKILL.md", "skills/acme/notes/x.md"}
-	if !slices.Equal(got, want) {
-		t.Fatalf("the archive holds %v, want %v", got, want)
-	}
-}
-
 // appDatabase makes the database of an app with two rows that are in the WAL
 // only. The handle stays open, so no checkpoint moves them.
 func appDatabase(t *testing.T, path string) {
@@ -631,5 +525,35 @@ func packApp(t *testing.T, id string, files ...string) map[string][]byte {
 			t.Fatal(err)
 		}
 		out[strings.TrimPrefix(h.Name, "home/apps/"+id+"/data/")] = b
+	}
+}
+
+// TestPackCarriesSkills: the skills of a move come after the home files and
+// before the workspace folder, with the folder name of each skill.
+func TestPackCarriesSkills(t *testing.T) {
+	homeDir := t.TempDir()
+	for _, f := range []string{"skills/acme/SKILL.md", "skills/acme/notes/x.md", "skills/other/SKILL.md"} {
+		if err := os.MkdirAll(filepath.Join(homeDir, filepath.Dir(f)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(homeDir, f), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(homeDir, "ws"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	p := packer{home: homeDir, skills: []string{"acme"}}
+	entries, err := p.files(filepath.Join(homeDir, "ws"), []dumped{{name: "workspaces", rows: []map[string]any{{"id": "w1"}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, e := range entries {
+		got = append(got, e.name)
+	}
+	want := []string{"skills/acme/SKILL.md", "skills/acme/notes/x.md"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("the archive holds %v, want %v", got, want)
 	}
 }

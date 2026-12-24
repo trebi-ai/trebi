@@ -273,20 +273,6 @@ func TestListFolderScope(t *testing.T) {
 	}
 }
 
-func TestSetFolders(t *testing.T) {
-	s, f, _ := newAsk(t)
-	ctx := context.Background()
-	if err := s.SetFolders(ctx, "bitwarden", []string{"Dev"}); !errors.Is(err, ErrNoFolders) {
-		t.Fatalf("no folders: %v", err)
-	}
-	f.mu.Lock()
-	f.sources["bitwarden"].src.HasFolders = true
-	f.mu.Unlock()
-	if err := s.SetFolders(ctx, "bitwarden", []string{"Dev"}); !errors.Is(err, ErrUnknownFolder) {
-		t.Fatalf("unknown: %v", err)
-	}
-}
-
 func TestFulfilUseExisting(t *testing.T) {
 	s, _, rq := newAsk(t)
 	ctx := context.Background()

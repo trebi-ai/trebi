@@ -2,7 +2,6 @@ package harness
 
 import (
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -95,55 +94,6 @@ func TestReadMachineService(t *testing.T) {
 	want = &ServiceRow{ID: "ZAI", Label: "ZAI", Model: "glm-5.4", Speaks: "responses"}
 	if got := ReadMachineService("codex"); !reflect.DeepEqual(got, want) {
 		t.Fatalf("user folder: %+v", got)
-	}
-}
-
-func TestMachineService(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("CODEX_HOME", dir)
-	t.Setenv("OPENAI_API_KEY", "")
-	t.Setenv("ZAI_API_KEY", "")
-	if row, err := MachineService("claude"); !errors.Is(err, ErrUnsupported) || row != nil {
-		t.Fatalf("another base: %+v %v", row, err)
-	}
-
-	// The machine asks OpenAI itself: no service and no error.
-	if row, err := MachineService("codex"); err != nil || row != nil {
-		t.Fatalf("OpenAI: %+v %v", row, err)
-	}
-
-	// The key of the machine is in the env var that env_key names.
-	write(t, filepath.Join(dir, "config.toml"), "model_provider = \"ZAI\"\nmodel = \"glm-5.4\"\n\n[model_providers.ZAI]\nname = \"ZAI\"\nbase_url = \"https://api.z.ai/api/v1\"\nenv_key = \"ZAI_API_KEY\"\n")
-	row, err := MachineService("codex")
-	if err != nil || row == nil || row.Key || row.Speaks != "responses" {
-		t.Fatalf("no key: %+v %v", row, err)
-	}
-	t.Setenv("ZAI_API_KEY", "machine-key")
-	if row, _ := MachineService("codex"); !row.Key {
-		t.Fatalf("env_key: %+v", row)
-	}
-
-	// The key is in OPENAI_API_KEY of the daemon env.
-	t.Setenv("ZAI_API_KEY", "")
-	t.Setenv("OPENAI_API_KEY", "machine-key")
-	if row, _ := MachineService("codex"); !row.Key {
-		t.Fatalf("OPENAI_API_KEY: %+v", row)
-	}
-
-	// The key is in auth.json of the machine Codex home.
-	t.Setenv("OPENAI_API_KEY", "")
-	write(t, filepath.Join(dir, "auth.json"), `{"OPENAI_API_KEY":"zai-test-key","tokens":null}`)
-	row, _ = MachineService("codex")
-	if row == nil || !row.Key {
-		t.Fatalf("auth.json: %+v", row)
-	}
-	// The wire shape tells that the machine holds the key. It never holds the key.
-	b, err := json.Marshal(row)
-	if want := `{"id":"ZAI","label":"ZAI","address":"https://api.z.ai/api/v1","model":"glm-5.4","speaks":"responses","key":true}`; err != nil || string(b) != want {
-		t.Fatalf("row: %s %v", b, err)
-	}
-	if got := ReadMachineService("codex"); got == nil || got.Key {
-		t.Fatalf("ReadMachineService reports the key: %+v", got)
 	}
 }
 

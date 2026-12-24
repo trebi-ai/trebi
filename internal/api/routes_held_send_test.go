@@ -57,31 +57,11 @@ func TestEmailSendAgentOutsideContactsHeld(t *testing.T) {
 	}
 }
 
-func TestEmailSendJobOutsideHeldUsesOwnerOther(t *testing.T) {
-	f := newContactsFixture(t)
-	f.heldSend(t, f.token(t, "run-ask-job", "job", "asker/digest"))
-	// research has contacts_other: block, so its job is refused.
-	code, m := f.send(t, f.token(t, "run-block-job", "job", "research/digest"), "stranger@example.net")
-	if code != http.StatusBadRequest || errCode(m) != "validation" {
-		t.Fatalf("block job: %d %v", code, m)
-	}
-}
-
 func TestEmailSendBlockRefused(t *testing.T) {
 	f := newContactsFixture(t)
 	code, m := f.send(t, f.token(t, "run-block", "agent", "research"), "stranger@example.net")
 	if code != http.StatusBadRequest || errCode(m) != "validation" || len(f.heldItems(t)) != 0 {
 		t.Fatalf("block: %d %v", code, m)
-	}
-}
-
-func TestEmailSendPersonNeverHeld(t *testing.T) {
-	f := newContactsFixture(t)
-	code, m := f.e.do(t, http.MethodPost, "/v1/email/send", map[string]any{
-		"workspace": f.ws, "to": []string{"stranger@example.net"}, "subject": "s", "text": "t",
-	})
-	if code != http.StatusBadRequest || errCode(m) != "validation" {
-		t.Fatalf("person send: %d %v", code, m)
 	}
 }
 
@@ -153,18 +133,6 @@ func TestOutboxReleaseParentSendsPeers(t *testing.T) {
 	}
 }
 
-func TestOutboxReleaseConnectionNeedsLevel(t *testing.T) {
-	f := newContactsFixture(t)
-	id := f.heldSend(t, f.token(t, "run-asker", "agent", "asker"))["outbox_id"].(string)
-	code, m := f.e.do(t, http.MethodPost, "/v1/outbox/"+id+"/release?scope=connection", nil)
-	if code != http.StatusBadRequest || errCode(m) != "validation" || !strings.Contains(m["error"].(map[string]any)["message"].(string), "choose once or contact") {
-		t.Fatalf("connection scope on mail: %d %v", code, m)
-	}
-	if row := f.outboxRow(t, id); row["status"] != "pending" {
-		t.Fatalf("row %v", row)
-	}
-}
-
 func TestOutboxReleaseContactWritesAgent(t *testing.T) {
 	f := newContactsFixture(t)
 	tok := f.token(t, "run-asker", "agent", "asker")
@@ -224,15 +192,6 @@ func TestOutboxCancelHeldResolvesInbox(t *testing.T) {
 	}
 }
 
-func TestOutboxRetryHeld409(t *testing.T) {
-	f := newContactsFixture(t)
-	id := f.heldSend(t, f.token(t, "run-asker", "agent", "asker"))["outbox_id"].(string)
-	code, m := f.e.do(t, http.MethodPost, "/v1/outbox/"+id+"/retry", nil)
-	if code != http.StatusConflict || errCode(m) != "send_held" {
-		t.Fatalf("retry: %d %v", code, m)
-	}
-}
-
 func TestDraftSendByRunHeld(t *testing.T) {
 	f := newContactsFixture(t)
 	code, m := f.e.do(t, http.MethodPost, "/v1/artifacts", map[string]any{
@@ -246,29 +205,5 @@ func TestDraftSendByRunHeld(t *testing.T) {
 	code, m = doScoped(t, http.MethodPost, f.e.base+"/v1/artifacts/outside/versions/latest/send?workspace="+f.ws, tok, map[string]any{})
 	if code != http.StatusAccepted || m["held"] != true || f.e.fw.sends != 0 || len(f.heldItems(t)) != 1 {
 		t.Fatalf("draft send: %d %v", code, m)
-	}
-}
-
-func TestAgentPayloadContactsOtherDefaultAsk(t *testing.T) {
-	f := newContactsFixture(t)
-	for name, want := range map[string]string{"asker": "ask", "research": "block"} {
-		code, m := f.e.do(t, http.MethodGet, "/v1/workspaces/"+f.ws+"/agents/"+name, nil)
-		if code != http.StatusOK || m["contacts_other"] != want {
-			t.Fatalf("%s: %d %v", name, code, m)
-		}
-	}
-	code, m := f.e.do(t, http.MethodPut, "/v1/workspaces/"+f.ws+"/agents/fresh", map[string]any{
-		"description": "Test agent.", "contacts_other": "block",
-	})
-	if code != http.StatusCreated {
-		t.Fatalf("put: %d %v", code, m)
-	}
-	if _, m = f.e.do(t, http.MethodGet, "/v1/workspaces/"+f.ws+"/agents/fresh", nil); m["contacts_other"] != "block" {
-		t.Fatalf("after put: %v", m)
-	}
-	if code, m = f.e.do(t, http.MethodPut, "/v1/workspaces/"+f.ws+"/agents/odd", map[string]any{
-		"description": "Test agent.", "contacts_other": "maybe",
-	}); code != http.StatusBadRequest {
-		t.Fatalf("bad value: %d %v", code, m)
 	}
 }

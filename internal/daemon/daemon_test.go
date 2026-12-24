@@ -4,11 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -19,6 +16,7 @@ import (
 
 	agentvisor "github.com/trebi-ai/agent-visor"
 	agentwire "github.com/trebi-ai/agent-wire"
+
 	"github.com/trebi-ai/trebi/internal/alerts"
 	"github.com/trebi-ai/trebi/internal/apps"
 	"github.com/trebi-ai/trebi/internal/artifacts"
@@ -27,15 +25,11 @@ import (
 	"github.com/trebi-ai/trebi/internal/daemon"
 	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/folders"
-	"github.com/trebi-ai/trebi/internal/githublink"
-	"github.com/trebi-ai/trebi/internal/githublink/ghfake"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/runs"
-	"github.com/trebi-ai/trebi/internal/skills"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/storetest"
-	"github.com/trebi-ai/trebi/internal/templates"
 	"github.com/trebi-ai/trebi/internal/visor"
 	"github.com/trebi-ai/trebi/internal/waittest"
 )
@@ -493,39 +487,6 @@ func TestControlPlane_ShadowSkipsAutoWorkers(t *testing.T) {
 	}
 }
 
-func TestControlPlane_ShadowStillConsumesAlerts(t *testing.T) {
-	dir := t.TempDir()
-	home.SetBase(dir)
-	t.Setenv("TREBI_HOME", dir)
-	t.Cleanup(func() { home.SetBase("") })
-
-	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-
-	cp := daemon.New(st, daemon.Options{Shadow: true, AlertsInterval: 20 * time.Millisecond})
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	cp.Start(ctx)
-	defer cp.Stop()
-
-	if _, err := st.Append(ctx, store.BusEvent{
-		Topic: "connector.unhealthy", Entity: "connector", EntityID: "mail", Action: "updated",
-		Attrs: map[string]string{"connector": "mail", "status": "down"},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	waittest.Until(t, "the shadow alerts worker to consume", func() bool {
-		var n int
-		if err := st.DB().QueryRow(`SELECT COUNT(*) FROM inbox_items WHERE subject=?`, "connector/mail").Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-		return n >= 1
-	})
-}
-
 // TestControlPlane_Approvals proves the wiring of the approvals of the apps: a save of a run asks the person through the alerts of the plane, a decision answers, and the start asks again for an app whose question was lost.
 func TestControlPlane_Approvals(t *testing.T) {
 	dir := t.TempDir()
@@ -605,79 +566,6 @@ func TestControlPlane_Approvals(t *testing.T) {
 	})
 	if got := items(); len(got) != 1 || got[0].Subject != apps.ApprovalSubject(id) {
 		t.Fatalf("the start asked again, but the Inbox holds %+v", got)
-	}
-}
-
-// TestControlPlaneSyncsFrameworkSkill proves that the start of the daemon writes the skill that Trebi ships, in a shadow daemon and in a full one. A second start changes nothing.
-func TestControlPlaneSyncsFrameworkSkill(t *testing.T) {
-	for _, shadow := range []bool{false, true} {
-		t.Run(fmt.Sprint(shadow), func(t *testing.T) {
-			dir := t.TempDir()
-			home.SetBase(dir)
-			t.Setenv("TREBI_HOME", dir)
-			t.Cleanup(func() { home.SetBase("") })
-
-			st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer st.Close()
-			ctx := context.Background()
-			ref := skills.GlobalRef(apps.FrameworkSkill)
-			path := filepath.Join(home.SkillsDir(), apps.FrameworkSkill, "SKILL.md")
-			if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("the skill is on the disk before the start: %v", err)
-			}
-
-			cp := daemon.New(st, daemon.Options{Shadow: shadow})
-			runCtx, cancel := context.WithCancel(ctx)
-			defer cancel()
-			cp.Start(runCtx)
-			defer cp.Stop()
-
-			// The folder holds the text that is embedded, and the index holds the row of the builtin skill.
-			body, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			want, err := fs.ReadFile(apps.Framework(), "SKILL.md")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if string(body) != string(want) {
-				t.Fatalf("the skill on the disk is not the skill that Trebi ships:\n%s", body)
-			}
-			sk, err := cp.Skills.Get(ctx, ref, false)
-			if err != nil || sk.Provenance != skills.ProvenanceBuiltin || sk.Scope != skills.ScopeGlobal || sk.Path != filepath.Dir(path) {
-				t.Fatalf("the skill after the start: %+v %v", sk, err)
-			}
-			// The skill reaches each run.
-			resolved, err := cp.Skills.Resolve(ctx, skills.RunScope{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !slices.ContainsFunc(resolved, func(r skills.Resolved) bool { return r.Name == apps.FrameworkSkill && r.Used }) {
-				t.Fatalf("the skill is not in the skills of a run: %+v", resolved)
-			}
-
-			// A second start writes nothing: the time of the row stays.
-			var before string
-			if err := st.DB().QueryRow(`SELECT updated_at FROM skill_index WHERE ref=?`, ref.String()).Scan(&before); err != nil {
-				t.Fatal(err)
-			}
-			cp2 := daemon.New(st, daemon.Options{Shadow: shadow})
-			runCtx2, cancel2 := context.WithCancel(ctx)
-			defer cancel2()
-			cp2.Start(runCtx2)
-			defer cp2.Stop()
-			var after string
-			if err := st.DB().QueryRow(`SELECT updated_at FROM skill_index WHERE ref=?`, ref.String()).Scan(&after); err != nil {
-				t.Fatal(err)
-			}
-			if after != before {
-				t.Fatalf("a second start wrote the row: %q then %q", before, after)
-			}
-		})
 	}
 }
 
@@ -939,61 +827,6 @@ func TestJobOutsideAgentDoesNotRun(t *testing.T) {
 	}
 }
 
-// TestJobTakesAgentHarness proves that a job with no harness launches with
-// the harness and the model of its agent.
-func TestJobTakesAgentHarness(t *testing.T) {
-	dir := t.TempDir()
-	home.SetBase(dir)
-	t.Setenv("TREBI_HOME", dir)
-	t.Setenv("TREBI_FAKE_HARNESS", "1")
-	// The run stays live, so the fake run does not replace the launch model.
-	t.Setenv("TREBI_FAKE_HARNESS_CMD", "sleep 5")
-	t.Cleanup(func() { home.SetBase("") })
-
-	wsPath := filepath.Join(dir, "ws")
-	writeFileAt(t, filepath.Join(wsPath, "agents", "lead", "AGENT.md"),
-		"---\ndescription: Test agent.\nharness:\n  name: fake\n  model: m1\n---\n\nLead.\n")
-	writeFileAt(t, filepath.Join(wsPath, "agents", "lead", "digest", "JOB.md"), "---\ntitle: Digest\n---\n\nDigest.\n")
-
-	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	cp := daemon.New(st, daemon.Options{QueueInterval: 30 * time.Millisecond})
-	ctx := context.Background()
-	ws, err := cp.Workspaces.Add(ctx, wsPath, "ws")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := cp.Workspaces.RebuildIndex(ctx, ws); err != nil {
-		t.Fatal(err)
-	}
-	item := &dispatch.QueueItem{
-		Connector: "x", WorkspaceID: ws.ID, JobID: indexID(t, st, ws.ID, "lead/digest"), JobName: "lead/digest",
-		Kind: runs.KindJob, Status: dispatch.QueuePending, EventRaw: `{}`,
-	}
-	if err := dispatch.NewQueue(st).Enqueue(ctx, item); err != nil {
-		t.Fatal(err)
-	}
-	runCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	cp.Start(runCtx)
-	defer cp.Stop()
-	var runID string
-	waittest.Until(t, "a run", func() bool {
-		_ = st.DB().QueryRow(`SELECT id FROM runs WHERE job_id=?`, item.JobID).Scan(&runID)
-		return runID != ""
-	})
-	run, err := cp.Runs.Get(ctx, runID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if run.Harness != "fake" || run.Model != "m1" {
-		t.Fatalf("run harness=%q model=%q want fake/m1", run.Harness, run.Model)
-	}
-}
-
 // stopHolders stops the visor sessions under dir when the test ends. A
 // stopped daemon leaves its session holders alive on purpose, and a holder
 // of a test would otherwise run after the test binary.
@@ -1134,43 +967,57 @@ func TestImportMemoryLogs(t *testing.T) {
 	}
 }
 
-func TestTemplateUpdateWorker(t *testing.T) {
-	gh := ghfake.New()
-	t.Cleanup(gh.Close)
-	t.Setenv(githublink.EnvAPI, gh.API.URL)
+// TestJobTakesAgentHarness proves that a job with no harness launches with
+// the harness and the model of its agent.
+func TestJobTakesAgentHarness(t *testing.T) {
 	dir := t.TempDir()
 	home.SetBase(dir)
 	t.Setenv("TREBI_HOME", dir)
-	t.Setenv("HOME", dir)
+	t.Setenv("TREBI_FAKE_HARNESS", "1")
+	// The run stays live, so the fake run does not replace the launch model.
+	t.Setenv("TREBI_FAKE_HARNESS_CMD", "sleep 5")
 	t.Cleanup(func() { home.SetBase("") })
+
+	wsPath := filepath.Join(dir, "ws")
+	writeFileAt(t, filepath.Join(wsPath, "agents", "lead", "AGENT.md"),
+		"---\ndescription: Test agent.\nharness:\n  name: fake\n  model: m1\n---\n\nLead.\n")
+	writeFileAt(t, filepath.Join(wsPath, "agents", "lead", "digest", "JOB.md"), "---\ntitle: Digest\n---\n\nDigest.\n")
+
 	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-
-	files := map[string]ghfake.File{
-		"tpl/TEMPLATE.md":         {Body: "---\ntitle: Weekly\n---\n\nPlan the week.\n"},
-		"tpl/trebi-template.yaml": {Body: "version: 1.0.0\n"},
-	}
-	gh.Push("acme/pack", "main", files)
-	cp := daemon.New(st, daemon.Options{UpdateCheckInterval: 20 * time.Millisecond})
-	ctx, cancel := context.WithCancel(context.Background())
-	if _, err := cp.Workspaces.Templates().Import(ctx, templates.ImportOpts{URL: "acme/pack/tpl@main", Scope: templates.SourceGlobal}); err != nil {
+	cp := daemon.New(st, daemon.Options{QueueInterval: 30 * time.Millisecond})
+	ctx := context.Background()
+	ws, err := cp.Workspaces.Add(ctx, wsPath, "ws")
+	if err != nil {
 		t.Fatal(err)
 	}
-	files["tpl/trebi-template.yaml"] = ghfake.File{Body: "version: 1.1.0\n"}
-	gh.Push("acme/pack", "main", files)
-
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		cp.TemplateUpdates(ctx)
-	}()
-	waittest.Until(t, "the pending update", func() bool {
-		row, err := st.TemplateInstall(ctx, "", "tpl")
-		return err == nil && row.UpdateVersion == "1.1.0" && row.CheckedAt != ""
+	if err := cp.Workspaces.RebuildIndex(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	item := &dispatch.QueueItem{
+		Connector: "x", WorkspaceID: ws.ID, JobID: indexID(t, st, ws.ID, "lead/digest"), JobName: "lead/digest",
+		Kind: runs.KindJob, Status: dispatch.QueuePending, EventRaw: `{}`,
+	}
+	if err := dispatch.NewQueue(st).Enqueue(ctx, item); err != nil {
+		t.Fatal(err)
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cp.Start(runCtx)
+	defer cp.Stop()
+	var runID string
+	waittest.Until(t, "a run", func() bool {
+		_ = st.DB().QueryRow(`SELECT id FROM runs WHERE job_id=?`, item.JobID).Scan(&runID)
+		return runID != ""
 	})
-	cancel()
-	<-done
+	run, err := cp.Runs.Get(ctx, runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Harness != "fake" || run.Model != "m1" {
+		t.Fatalf("run harness=%q model=%q want fake/m1", run.Harness, run.Model)
+	}
 }

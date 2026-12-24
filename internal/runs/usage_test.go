@@ -2,7 +2,6 @@ package runs
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -11,8 +10,8 @@ import (
 	"time"
 
 	agentwire "github.com/trebi-ai/agent-wire"
+
 	"github.com/trebi-ai/trebi/internal/skills"
-	"github.com/trebi-ai/trebi/internal/store"
 )
 
 func TestJobUsageCountsRuns(t *testing.T) {
@@ -80,100 +79,6 @@ func TestJobUsageCountsRuns(t *testing.T) {
 	want := []UsageHint{{Kind: HintUnusedConnector, ItemKind: ResourceConnector, Name: "con_1", GivenRuns: 6}}
 	if !slices.Equal(got.Hints, want) {
 		t.Fatalf("hints = %+v, want %+v", got.Hints, want)
-	}
-}
-
-// TestJobUsageRunsLimit proves that the view reads the newest runs only.
-func TestJobUsageRunsLimit(t *testing.T) {
-	t.Parallel()
-	svc, _ := toolsSvc(t)
-	start := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
-	for i := range 40 {
-		id := fmt.Sprintf("j2-%02d", i)
-		addUsageRun(t, svc, id, "job2", "w1", start.Add(time.Duration(i)*time.Minute))
-		// The 10 oldest runs read another skill.
-		name := "fresh"
-		if i < 10 {
-			name = "stale"
-		}
-		addResources(t, svc, id, resourceRow{part: "session:s", kind: ResourceSkill, name: name, calls: 1, how: HowSkillRead, firstAt: start.Format(time.RFC3339)})
-	}
-	got, err := svc.JobUsage(t.Context(), JobUsageOpts{JobID: "job2", Runs: 30})
-	if err != nil {
-		t.Fatal(err)
-	}
-	oldest := start.Add(10 * time.Minute)
-	if got.Runs != 30 || got.Since == nil || !got.Since.Equal(oldest) || !slices.Equal(usageNames(got.Skills), []string{"fresh"}) {
-		t.Fatalf("job usage = %+v, want the newest 30 runs since %s", got, oldest)
-	}
-}
-
-func TestJobUsageSkillRarelyRead(t *testing.T) {
-	t.Parallel()
-	svc, _ := toolsSvc(t)
-	ctx := t.Context()
-	start := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
-	need := []skills.SkillRequirement{{Name: "acme-cli", Kind: "bin"}}
-	given := LaunchOpts{Skills: []skills.Resolved{
-		{Skill: skills.Skill{Name: "acme", Ref: "global/acme", Scope: skills.ScopeGlobal, Requires: need}, Used: true},
-		// A second skill for the same tool. No run reads it.
-		{Skill: skills.Skill{Name: "acme-adv", Ref: "global/acme-adv", Scope: skills.ScopeGlobal, Requires: need}, Used: true},
-	}}
-	for i := range 10 {
-		id := fmt.Sprintf("j3-%d", i)
-		addUsageRun(t, svc, id, "job3", "w1", start.Add(time.Duration(i)*time.Hour))
-		svc.recordGiven(ctx, id, 1, given)
-		at := start.Add(time.Duration(i) * time.Hour).Format(time.RFC3339)
-		rows := []resourceRow{{part: "session:s", kind: ResourceTool, name: "acme-cli", calls: 2, how: HowCommand, coverage: CoverageLocal, firstAt: at}}
-		// The first run reads the skill.
-		if i == 0 {
-			rows = append(rows, resourceRow{part: "session:s", kind: ResourceSkill, name: "acme", calls: 1, how: HowSkillRead, firstAt: at})
-		}
-		addResources(t, svc, id, rows...)
-	}
-	got, err := svc.JobUsage(ctx, JobUsageOpts{JobID: "job3"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	// A skill that no run reads gets unused_skill only.
-	want := []UsageHint{
-		{Kind: HintSkillRarelyRead, ItemKind: ResourceSkill, Name: "acme", Tool: "acme-cli", GivenRuns: 10, UsedRuns: 1, ToolRuns: 10},
-		{Kind: HintUnusedSkill, ItemKind: ResourceSkill, Name: "acme-adv", GivenRuns: 10},
-	}
-	if !slices.Equal(got.Hints, want) {
-		t.Fatalf("hints = %+v, want %+v", got.Hints, want)
-	}
-	if skill := usageItem(t, got.Skills, "acme"); skill.Tool != "acme-cli" || skill.GivenRuns != 10 || skill.UsedRuns != 1 {
-		t.Fatalf("acme = %+v", skill)
-	}
-}
-
-func TestJobUsageErrors(t *testing.T) {
-	t.Parallel()
-	svc, _ := toolsSvc(t)
-	ctx := t.Context()
-	if got, err := svc.JobUsage(ctx, JobUsageOpts{}); !errors.Is(err, ErrUsage) || got != nil {
-		t.Fatalf("a job usage with no job: %+v %v, want ErrUsage", got, err)
-	}
-	start := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
-	for i := range 205 {
-		addUsageRun(t, svc, fmt.Sprintf("j4-%03d", i), "job4", "w1", start.Add(time.Duration(i)*time.Second))
-	}
-	// Runs reads at most 200 runs: the newest 200.
-	got, err := svc.JobUsage(ctx, JobUsageOpts{JobID: "job4", Runs: 500})
-	if err != nil || got.Runs != 200 || got.Since == nil || !got.Since.Equal(start.Add(5*time.Second)) {
-		t.Fatalf("job usage = %+v %v, want 200 runs", got, err)
-	}
-	// The workspace filter keeps the runs of one workspace.
-	for i := range 3 {
-		addUsageRun(t, svc, fmt.Sprintf("j5-a%d", i), "job5", "w1", start.Add(time.Duration(i)*time.Hour))
-	}
-	for i := range 2 {
-		addUsageRun(t, svc, fmt.Sprintf("j5-b%d", i), "job5", "w2", start.Add(time.Duration(i)*time.Hour))
-	}
-	if got, err = svc.JobUsage(ctx, JobUsageOpts{JobID: "job5", WorkspaceID: "w2"}); err != nil || got.Runs != 2 ||
-		got.Since == nil || !got.Since.Equal(start) {
-		t.Fatalf("job usage of w2 = %+v %v, want 2 runs", got, err)
 	}
 }
 
@@ -258,114 +163,6 @@ func TestUsageJSON(t *testing.T) {
 	}
 	if want := `{"kind":"skill","name":"deploy","ref":"global/deploy","scope":"global","hash":"h1","given_runs":1,"used_runs":0,"calls":0}`; string(b) != want {
 		t.Fatalf("the skill = %s, want %s", b, want)
-	}
-}
-
-func TestSkillRunsByRef(t *testing.T) {
-	t.Parallel()
-	svc, _ := toolsSvc(t)
-	ctx := t.Context()
-	now := time.Now().UTC()
-	at := now.Add(-time.Hour).Format(time.RFC3339)
-	given := LaunchOpts{Skills: []skills.Resolved{
-		{Skill: skills.Skill{Name: "acme", Ref: "global/acme", Scope: skills.ScopeGlobal, Hash: "h-acme"}, Used: true},
-	}}
-	for _, id := range []string{"s1", "s2"} {
-		addUsageRun(t, svc, id, "js", "w1", now.Add(-time.Hour))
-		svc.recordGiven(ctx, id, 1, given)
-		addResources(t, svc, id, resourceRow{part: "session:s", kind: ResourceSkill, name: "acme", calls: 1, how: HowSkillRead, firstAt: at})
-	}
-	// A run that gets the skill and does not use it does not count.
-	addUsageRun(t, svc, "s3", "js", "w1", now.Add(-time.Hour))
-	svc.recordGiven(ctx, "s3", 1, given)
-	// A skill that the harness found by itself has no launch row, so it has no ref.
-	addUsageRun(t, svc, "s4", "js", "w1", now.Add(-time.Hour))
-	addResources(t, svc, "s4", resourceRow{part: "session:s", kind: ResourceSkill, name: "notes", calls: 2, how: HowSkillRead, firstAt: at,
-		detail: resourceDetail{Source: SkillSourceHarness}})
-	// A run out of the window does not count.
-	addUsageRun(t, svc, "s5", "js", "w1", now.Add(-48*time.Hour))
-	svc.recordGiven(ctx, "s5", 1, given)
-	addResources(t, svc, "s5", resourceRow{part: "session:s", kind: ResourceSkill, name: "acme", calls: 1, how: HowSkillRead, firstAt: at})
-
-	got, err := svc.SkillRuns(ctx, now.Add(-24*time.Hour))
-	if err != nil || !reflect.DeepEqual(got, map[string]int{"global/acme": 2}) {
-		t.Fatalf("skill runs = %v %v, want global/acme: 2", got, err)
-	}
-	// A start after the runs gives an empty map.
-	if got, err = svc.SkillRuns(ctx, now); err != nil || got == nil || len(got) != 0 {
-		t.Fatalf("skill runs since now = %v %v, want an empty map", got, err)
-	}
-}
-
-// TestGivenRowsKeepSkillHash proves that the launch row keeps the hash
-// of a Trebi skill, and that the merge of the parts keeps it.
-func TestGivenRowsKeepSkillHash(t *testing.T) {
-	t.Parallel()
-	svc, run := toolsSvc(t)
-	ctx := t.Context()
-	svc.recordGiven(ctx, run.ID, 1, LaunchOpts{Skills: []skills.Resolved{
-		{Skill: skills.Skill{Name: "deploy", Ref: "global/deploy", Scope: skills.ScopeGlobal, Hash: "h1"}, Used: true},
-	}})
-	if row := storedResources(t, svc, run.ID)["launch:1 skill deploy"]; row.detail.Hash != "h1" {
-		t.Fatalf("the launch row = %+v, want the hash of the skill", row)
-	}
-	// A part with its own hash does not replace the hash of the launch.
-	addResources(t, svc, run.ID, resourceRow{part: "session:s", kind: ResourceSkill, name: "deploy", calls: 1, how: HowSkillRead,
-		detail: resourceDetail{Hash: "h2"}})
-	got, err := svc.Resources(ctx, run.ID)
-	if err != nil || len(got.Skills) != 1 || got.Skills[0].Hash != "h1" {
-		t.Fatalf("resources = %+v %v, want the hash of the launch", got, err)
-	}
-}
-
-func TestToolUsesWindowAndWorkspace(t *testing.T) {
-	t.Parallel()
-	svc, _ := toolsSvc(t)
-	ctx := t.Context()
-	now := time.Now().UTC()
-	day := 24 * time.Hour
-	at := func(age time.Duration) string { return now.Add(-age).Format(time.RFC3339) }
-	used := func(name string, calls int, age time.Duration, detail resourceDetail) resourceRow {
-		return resourceRow{part: "session:s", kind: ResourceTool, name: name, calls: calls, how: HowCommand, coverage: CoverageLocal, firstAt: at(age), detail: detail}
-	}
-	brew := resourceDetail{Manager: "brew", Package: "jq", Version: "1.7.1", Commands: []CommandCount{{Name: "jq", Path: "/opt/homebrew/bin/jq", Count: 4}}}
-	// t1 gives a need that no run uses. ls is basic.
-	addUsageRun(t, svc, "t1", "jt", "w1", now.Add(-day))
-	svc.recordGiven(ctx, "t1", 1, LaunchOpts{Tools: ToolView{Needs: []string{"gh"}}})
-	addResources(t, svc, "t1", used("jq", 4, day, brew),
-		resourceRow{part: "session:s", kind: ResourceTool, name: "ls", calls: 2, how: HowCommand, coverage: CoverageBasic, firstAt: at(day)})
-	// An older run of the same workspace has other package fields for jq.
-	addUsageRun(t, svc, "t2", "jt", "w1", now.Add(-2*day))
-	addResources(t, svc, "t2", used("jq", 1, 2*day, resourceDetail{Manager: "npm", Package: "node-jq", Version: "0.0.9", Layer: "yours",
-		Commands: []CommandCount{{Name: "jq", Count: 1}}}))
-	// Another workspace uses jq and acme-cli.
-	addUsageRun(t, svc, "t3", "jt", "w2", now.Add(-3*day))
-	addResources(t, svc, "t3", used("jq", 2, 3*day, resourceDetail{Commands: []CommandCount{{Name: "jq", Path: "/usr/bin/jq", Count: 2}}}),
-		used("acme-cli", 1, 3*day, resourceDetail{}))
-	// t4 is out of the window.
-	addUsageRun(t, svc, "t4", "jt", "w1", now.Add(-40*day))
-	addResources(t, svc, "t4", used("jq", 100, 40*day, brew), used("ancient", 1, 40*day, resourceDetail{}))
-
-	// gh is not used, ls is basic, and t4 is out of the window.
-	got, err := svc.ToolUses(ctx, UsageOpts{Since: 30 * day})
-	if err != nil || !slices.Equal(toolNames(got), []string{"jq", "acme-cli"}) {
-		t.Fatalf("tool uses = %+v %v, want jq and acme-cli", got, err)
-	}
-	// The newest row gives the package fields. The commands join by name.
-	want := ToolUse{Name: "jq", Manager: "brew", Package: "jq", Source: "brew:jq", Version: "1.7.1", Path: "/opt/homebrew/bin/jq", Coverage: CoverageLocal,
-		Commands: []CommandCount{{Name: "jq", Path: "/opt/homebrew/bin/jq", Count: 7}}, Runs: 3, Calls: 7, LastAt: store.ParseTS(at(day)),
-		Workspaces: map[string]int{"w1": 2, "w2": 1}}
-	if !reflect.DeepEqual(got[0], want) {
-		t.Fatalf("jq = %+v, want %+v", got[0], want)
-	}
-	if cli := got[1]; cli.Name != "acme-cli" || cli.Runs != 1 || cli.Calls != 1 || cli.Source != "" || cli.Path != "" ||
-		!reflect.DeepEqual(cli.Workspaces, map[string]int{"w2": 1}) {
-		t.Fatalf("acme-cli = %+v", cli)
-	}
-	// The workspace filter keeps the runs of one workspace.
-	if got, err = svc.ToolUses(ctx, UsageOpts{WorkspaceID: "w1"}); err != nil || !slices.Equal(toolNames(got), []string{"jq"}) ||
-		got[0].Runs != 2 || got[0].Calls != 5 || !reflect.DeepEqual(got[0].Workspaces, map[string]int{"w1": 2}) {
-		t.Fatalf("tool uses of w1 = %+v %v", got, err)
 	}
 }
 

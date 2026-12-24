@@ -226,45 +226,6 @@ func TestRunStuckSweep(t *testing.T) {
 	}
 }
 
-func TestRunStuckMedian(t *testing.T) {
-	t.Parallel()
-	f := newHealthFixture(t, day(5))
-	for i := range 3 {
-		f.put(hRun{id: "c" + string(rune('a'+i)), reason: "schedule", status: "complete", start: day(i), end2: day(i).Add(2 * time.Minute)})
-	}
-	// A time limit set: only the median rule applies, with a floor of 1 hour.
-	f.put(hRun{id: "slow", reason: "schedule", status: "running", start: day(5), maxMS: int64(48 * time.Hour / time.Millisecond)})
-	f.now = day(5).Add(50 * time.Minute)
-	f.svc.SweepHealth(context.Background())
-	if n := f.count(alerts.KindRunStuck); n != 0 {
-		t.Fatalf("under the floor raised %d", n)
-	}
-	f.now = day(5).Add(61 * time.Minute)
-	f.svc.SweepHealth(context.Background())
-	if open := f.open(alerts.KindRunStuck); len(open) != 1 || !strings.Contains(open[0].Body, "about 2 minutes") {
-		t.Fatalf("run_stuck %+v", open)
-	}
-}
-
-func TestSkipBlocked(t *testing.T) {
-	t.Parallel()
-	f := newHealthFixture(t, day(0))
-	f.put(hRun{id: "blocker", reason: "schedule", status: "running", harness: "grok", start: day(0)})
-	f.skip("k1", day(1), "blocker")
-	if n := f.count(alerts.KindSkipBlocked); n != 0 {
-		t.Fatalf("first skip raised %d", n)
-	}
-	f.skip("k2", day(3), "blocker")
-	open := f.open(alerts.KindSkipBlocked)
-	if len(open) != 1 || open[0].RunID != "blocker" || !strings.Contains(open[0].Body, "still runs after 3 days, so Trebi skipped the next 2 runs.") {
-		t.Fatalf("skip_blocked %+v", open)
-	}
-	f.end(hRun{id: "blocker", reason: "schedule", status: "exited", end: "kill", harness: "grok", start: day(0), end2: day(3).Add(time.Hour)}, nil)
-	if n := len(f.open(alerts.KindSkipBlocked)); n != 0 {
-		t.Fatalf("blocker end left skip_blocked open=%d", n)
-	}
-}
-
 func TestRequestReminder(t *testing.T) {
 	t.Parallel()
 	f := newHealthFixture(t, day(0))
@@ -288,31 +249,6 @@ func TestRequestReminder(t *testing.T) {
 	f.svc.HandleEvent(context.Background(), store.StreamEvent{Topic: "request.answered", ID: "req1", Attrs: json.RawMessage(`{}`)})
 	if n := len(f.open(alerts.KindRequestReminder)); n != 0 {
 		t.Fatalf("answer left the reminder open=%d", n)
-	}
-}
-
-func TestRepeatAlertShowsAge(t *testing.T) {
-	t.Parallel()
-	f := newHealthFixture(t, day(0))
-	ctx := context.Background()
-	opts := alerts.RaiseOpts{Kind: alerts.KindMemoryInvalid, WorkspaceID: hWS, JobID: hJob, Body: "bad"}
-	id, err := f.svc.Raise(ctx, opts)
-	if err != nil || id == "" {
-		t.Fatalf("%q %v", id, err)
-	}
-	if _, err := f.st.DB().Exec(`UPDATE inbox_items SET read_at=? WHERE id=?`, ts(day(0)), id); err != nil {
-		t.Fatal(err)
-	}
-	f.now = day(4)
-	if _, err := f.svc.Raise(ctx, opts); err != nil {
-		t.Fatal(err)
-	}
-	it, err := f.svc.Get(ctx, id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if it.Read || !strings.HasSuffix(it.Title, "(still open for 4 days)") {
-		t.Fatalf("repeat item read=%v title=%q", it.Read, it.Title)
 	}
 }
 

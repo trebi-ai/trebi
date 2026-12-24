@@ -15,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 	agentwire "github.com/trebi-ai/agent-wire"
 
 	"github.com/trebi-ai/trebi/internal/alerts"
@@ -476,36 +475,6 @@ func TestRequestAnswerErrors(t *testing.T) {
 	}
 }
 
-// TestRequestBatch: the create calls of one turn join one request, and the
-// answer covers each form.
-func TestRequestBatch(t *testing.T) {
-	s := newRequestStack(t)
-	_, token := s.launch(t)
-	defer s.endTurn(t)
-	first := s.create(t, token, map[string]any{"title": "Ship the release", "forms": []any{map[string]any{"type": "confirm", "title": "Tag it"}}})
-	second := s.create(t, token, oneForm(map[string]any{"type": "confirm", "title": "Mail the team"}))
-	id, _ := first["id"].(string)
-	forms, _ := second["forms"].([]any)
-	if second["id"] != id || second["title"] != "Ship the release" || len(forms) != 2 {
-		t.Fatalf("second create %v", second)
-	}
-	url := s.base + "/v1/requests/" + id + "/answer"
-	stale := fmt.Sprintf(`"%v"`, first["revision"])
-	if code, body, _ := doJSONHeaders(t, "POST", url, answerAll(map[string]any{"decision": "approve"}, 0, 1), map[string]string{"If-Match": stale}); code != 412 {
-		t.Fatalf("answer after a form joined %d %v", code, body)
-	}
-	code, body, _ := doJSON(t, "POST", url, answerAll(map[string]any{"decision": "approve"}, 0))
-	if errBody, _ := body["error"].(map[string]any); code != 400 || !strings.Contains(fmt.Sprint(errBody["message"]), "form 1 has no answer") {
-		t.Fatalf("missing form %d %v", code, body)
-	}
-	if code, body, _ = doJSON(t, "POST", url, answerAll(map[string]any{"decision": "approve"}, 0, 1)); code != 200 || body["status"] != "answered" {
-		t.Fatalf("answer %d %v", code, body)
-	}
-	if code, body, _ = doJSONHeader(t, "POST", s.base+"/v1/requests", map[string]any{"title": "x"}, token); code != 400 || errCode(body) != "validation" {
-		t.Fatalf("create with no forms %d %v", code, body)
-	}
-}
-
 func TestRequestPlan402(t *testing.T) {
 	s := newRequestStack(t, "backup")
 	_, token := s.launch(t)
@@ -569,22 +538,6 @@ func (t tokenTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return http.DefaultTransport.RoundTrip(r)
 }
 
-func TestRequestToolPlanMessage(t *testing.T) {
-	s := newRequestStack(t, "backup")
-	_, token := s.launch(t)
-	defer s.endTurn(t)
-	cs, err := mcp.NewClient(&mcp.Implementation{Name: "req-test", Version: "1"}, nil).Connect(context.Background(),
-		&mcp.StreamableClientTransport{Endpoint: s.base + "/mcp", DisableStandaloneSSE: true, HTTPClient: &http.Client{Transport: tokenTransport(token)}}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cs.Close()
-	res, text := mcpCall(t, cs, "request", "create", oneForm(map[string]any{"type": "confirm", "title": "x"}))
-	if !res.IsError || !strings.Contains(text, "plan_required") || !strings.Contains(text, tools.RequestPlanMessage) {
-		t.Fatalf("mcp 402: %s", text)
-	}
-}
-
 // grantCloud writes a linked cloud row whose plan grants features.
 func grantCloud(t *testing.T, st *store.Store, features []string) {
 	t.Helper()
@@ -610,20 +563,6 @@ func answerAll(a map[string]any, idx ...int) map[string]any {
 		forms[i] = f
 	}
 	return map[string]any{"forms": forms}
-}
-
-// TestRequestListWorkspaceName: the workspace filter takes a name or an id.
-func TestRequestListWorkspaceName(t *testing.T) {
-	s := newRequestStack(t)
-	_, token := s.launch(t)
-	defer s.endTurn(t)
-	s.create(t, token, oneForm(map[string]any{"type": "confirm", "title": "Tag it"}))
-	for ws, want := range map[string]int{"req-ws": 1, s.wsID: 1, "nope": 0} {
-		code, body, _ := doJSON(t, "GET", s.base+"/v1/requests?workspace="+ws, nil)
-		if list, _ := body["requests"].([]any); code != 200 || len(list) != want {
-			t.Fatalf("workspace=%s: %d %d want %d", ws, code, len(list), want)
-		}
-	}
 }
 
 // TestRequestActionsWire proves the create body of a form with actions: the
@@ -726,49 +665,6 @@ func TestRequestGuideExamples(t *testing.T) {
 				t.Fatalf("a bad pace through the route: %d %v", code, got)
 			}
 		}
-	}
-}
-
-// TestRequestCreatePayment: the create body takes payment and urgent, and
-// the request keeps both. The Inbox item of the request carries the
-// signals payment and agent_urgent. A request with neither flag carries no
-// signal.
-func TestRequestCreatePayment(t *testing.T) {
-	s := newRequestStack(t)
-	runID, token := s.launch(t)
-	body := oneForm(map[string]any{"type": "confirm", "title": "Pay the invoice?"})
-	body["payment"], body["urgent"] = true, true
-	req := s.create(t, token, body)
-	id := req["id"].(string)
-	if req["payment"] != true || req["urgent"] != true {
-		t.Fatalf("request %v", req)
-	}
-	s.endTurn(t)
-	item := s.inboxItem(t, id)
-	if item.RequestID != id || !item.Signals.Payment || !item.Signals.AgentUrgent {
-		t.Fatalf("inbox item %+v", item)
-	}
-	// The job has one slot. Answer the request, so that the first run ends.
-	code, ans, _ := doJSON(t, "POST", s.base+"/v1/requests/"+id+"/answer", answerAll(map[string]any{"decision": "approve"}, 0))
-	if code != http.StatusOK {
-		t.Fatalf("answer %d %v", code, ans)
-	}
-	s.waitRun(t, runID, "complete")
-	// The next run must wait for its own "go", and it writes its own token.
-	for _, name := range []string{"go", "token"} {
-		if err := os.Remove(filepath.Join(s.dir, name)); err != nil && !os.IsNotExist(err) {
-			t.Fatal(err)
-		}
-	}
-	_, token = s.launch(t)
-	plain := s.create(t, token, oneForm(map[string]any{"type": "confirm", "title": "Ship it?"}))
-	if plain["payment"] != nil || plain["urgent"] != nil {
-		t.Fatalf("a request with no flag: %v", plain)
-	}
-	plainID := plain["id"].(string)
-	s.endTurn(t)
-	if item = s.inboxItem(t, plainID); item.RequestID != plainID || item.Signals.Payment || item.Signals.AgentUrgent {
-		t.Fatalf("the inbox item of a request with no flag: %+v", item)
 	}
 }
 

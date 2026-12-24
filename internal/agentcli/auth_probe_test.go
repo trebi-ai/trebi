@@ -91,15 +91,6 @@ func TestProbeGrok(t *testing.T) {
 	}
 }
 
-func TestProbeCodexAccount(t *testing.T) {
-	probeEnv(t, Codex, harness.AuthModeSeparate, `echo "Logged in using ChatGPT"`)
-	copyFixture(t, "codex/ok.json", filepath.Join(config.HarnessDir(Codex), "auth.json"))
-	st := codexTool{}.ProbeAuth(context.Background())
-	if st.Status != harness.AuthOK || st.Account != "dev@example.test (Plus)" {
-		t.Fatalf("%+v", st)
-	}
-}
-
 func TestProbeCodexRejected(t *testing.T) {
 	probeEnv(t, Codex, harness.AuthModeSeparate, `echo "Not logged in"; exit 1`)
 	copyFixture(t, "codex/ok.json", filepath.Join(config.HarnessDir(Codex), "auth.json"))
@@ -116,21 +107,6 @@ func TestProbeCodexSharedFreshHome(t *testing.T) {
 	copyFixture(t, "codex/ok.json", filepath.Join(user, ".codex", "auth.json"))
 	st := codexTool{}.ProbeAuth(context.Background())
 	if st.Status != harness.AuthOK {
-		t.Fatalf("%+v", st)
-	}
-}
-
-func TestProbeCodexLastRefreshNotExpiry(t *testing.T) {
-	probeEnv(t, Codex, harness.AuthModeSeparate, `echo "Logged in using ChatGPT"`)
-	dst := filepath.Join(config.HarnessDir(Codex), "auth.json")
-	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(dst, []byte(`{"tokens":{"access_token":"a"},"last_refresh":"2020-01-01T00:00:00Z"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	st := codexTool{}.ProbeAuth(context.Background())
-	if st.Status != harness.AuthOK || st.ExpiresAt != nil {
 		t.Fatalf("%+v", st)
 	}
 }

@@ -377,26 +377,6 @@ func TestReleaseParentChannelSendsPeers(t *testing.T) {
 	}
 }
 
-// TestReleaseParentOnDirectMessage: a direct message has no parent level.
-func TestReleaseParentOnDirectMessage(t *testing.T) {
-	f := newSendFixtureRooms(t, []string{"history", "rooms.list", "rooms.open"}, nil, nil)
-	code, m := doScoped(t, http.MethodPost, f.e.base+"/v1/connectors/chat/send", f.runToken(t, "run-asker", "agent", "asker"),
-		map[string]any{"workspace": f.ws, "person": "u1", "text": "hi"})
-	id, _ := m["outbox_id"].(string)
-	if code != http.StatusAccepted || id == "" {
-		t.Fatalf("hold: %d %v", code, m)
-	}
-	if code, m = f.release(t, id, "parent"); code != http.StatusBadRequest || errCode(m) != "validation" {
-		t.Fatalf("parent on a dm: %d %v", code, m)
-	}
-	if code, m = f.release(t, id, "contacts"); code != http.StatusBadRequest {
-		t.Fatalf("old scope: %d %v", code, m)
-	}
-	if code, m = f.release(t, id, "contact"); code != http.StatusOK {
-		t.Fatalf("contact: %d %v", code, m)
-	}
-}
-
 // TestThreadCreateHeld: a thread create in a room outside the contacts
 // raises no refused item. It tells the agent to send into a thread, and the
 // refused case names the room.

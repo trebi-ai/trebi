@@ -3,7 +3,6 @@ package api
 import (
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/moves"
-	"github.com/trebi-ai/trebi/internal/skills"
 	"github.com/trebi-ai/trebi/internal/toolbed"
 )
 
@@ -25,23 +24,6 @@ func (s *Server) SetMoves(o moves.Options) {
 	}
 	s.moves.Close()
 	s.moves = moves.New(s.st, s.ws, o)
-}
-
-// SetSkillsForTest binds the skill service, as the daemon does, so that the
-// needs check of a move can answer for the skills of this machine.
-func (s *Server) SetSkillsForTest(sv *skills.Service) {
-	s.skills = sv
-	if s.machines != nil {
-		s.machines.WithSkills(sv)
-	}
-}
-
-// WriteVisorErr is writeVisorErr for the tests of the error codes.
-var WriteVisorErr = writeVisorErr
-
-// ErrorFrameForTest is errorFrame for the tests of the error codes.
-func (s *Server) ErrorFrameForTest(id string, err error) artifacts.ErrorFrame {
-	return s.errorFrame(id, err)
 }
 
 // ArtifactService returns the artifact service that the routes use.

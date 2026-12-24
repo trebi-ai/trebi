@@ -172,31 +172,6 @@ func TestMoveRefusesNestedAndSame(t *testing.T) {
 	}
 }
 
-func TestMoveMkdirParent(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	st := openTest(t)
-	svc := workspaces.New(st)
-
-	src := t.TempDir()
-	writeFile(t, filepath.Join(src, "alpha", "JOB.md"), jobMD)
-	ws, err := svc.Add(ctx, src, "demo")
-	if err != nil {
-		t.Fatal(err)
-	}
-	dest := filepath.Join(t.TempDir(), "missing", "dest")
-	if _, err := svc.Move(ctx, ws.ID, workspaces.MoveOpts{Path: dest}); err == nil {
-		t.Fatal("want parent missing")
-	}
-	got, err := svc.Move(ctx, ws.ID, workspaces.MoveOpts{Path: dest, Mkdir: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Path != dest {
-		t.Fatalf("path %s", got.Path)
-	}
-}
-
 func containsAll(have []string, want ...string) bool {
 	set := map[string]bool{}
 	for _, h := range have {

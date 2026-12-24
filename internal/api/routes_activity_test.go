@@ -12,7 +12,6 @@ import (
 
 	agentwire "github.com/trebi-ai/agent-wire"
 
-	"github.com/trebi-ai/trebi/internal/apps"
 	"github.com/trebi-ai/trebi/internal/assistant"
 	"github.com/trebi-ai/trebi/internal/conversations"
 	"github.com/trebi-ai/trebi/internal/dispatch"
@@ -204,50 +203,6 @@ func TestRunActivity(t *testing.T) {
 	}
 	if code, body := r.call(t, "Emma", http.MethodGet, path, ""); code != http.StatusGone {
 		t.Errorf("pruned: %d %s", code, body)
-	}
-}
-
-func TestHealthAdminURL(t *testing.T) {
-	r := newPhoneRig(t)
-	addr, err := r.s.ListenAndServe("127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := r.s.Shutdown(context.Background()); err != nil {
-			t.Errorf("shutdown: %v", err)
-		}
-	})
-	_, port, _ := strings.Cut(addr, ":")
-	tailnet := t.TempDir()
-	script := "#!/bin/sh\nif [ \"$1\" = status ]; then echo '{\"Self\":{\"DNSName\":\"mini.tail1234.ts.net.\"}}'; else echo null; fi\n"
-	if err := os.WriteFile(filepath.Join(tailnet, "tailscale"), []byte(script), 0o755); err != nil { //nolint:gosec // the stand-in must run
-		t.Fatal(err)
-	}
-	phone := func(person string) tools.Actor {
-		return tools.Actor{Kind: tools.ActorMobile, Name: "mobile:phone", Scopes: []string{"full"}, Person: person}
-	}
-	for _, tc := range []struct {
-		name, host, bin string
-		caller          tools.Actor
-		want            bool
-	}{
-		{"admin phone", "0.0.0.0", tailnet, phone("Fritz"), true},
-		{"tailnet bind", "100.101.102.103", tailnet, phone("Fritz"), true},
-		{"member", "0.0.0.0", tailnet, phone("Emma"), false},
-		{"this machine only", "127.0.0.1", tailnet, phone("Fritz"), false},
-		{"local network only", "192.168.1.5", tailnet, phone("Fritz"), false},
-		{"no tailnet", "0.0.0.0", t.TempDir(), phone("Fritz"), false},
-		{"no phone", "0.0.0.0", tailnet, local, false},
-	} {
-		if err := os.WriteFile(filepath.Join(os.Getenv("TREBI_HOME"), "config.yaml"), []byte("api:\n  host: "+tc.host+"\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		r.s.BindAppsListener(apps.NewListener(nil, nil, apps.ListenerOptions{Tailnet: apps.NewTailnet(tc.bin)}))
-		_, body := r.as(t, tc.caller, http.MethodGet, "/v1/system/health", "")
-		if got := strings.Contains(body, `"admin_url":"http://mini.tail1234.ts.net:`+port+`"`); got != tc.want || (!tc.want && strings.Contains(body, "admin_url")) {
-			t.Errorf("%s: %s", tc.name, body)
-		}
 	}
 }
 

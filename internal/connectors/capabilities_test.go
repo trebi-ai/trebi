@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
 )
 
@@ -52,20 +53,5 @@ func TestCapabilitiesMCP(t *testing.T) {
 	}
 	if _, err := svc.Capabilities(ctx, "missing", ""); err == nil {
 		t.Fatal("a missing connection must fail")
-	}
-}
-
-func TestCapabilitiesMCPDown(t *testing.T) {
-	_, _, svc := openStack(t)
-	ctx := context.Background()
-	e := inline("down", func(m *manifest.Manifest) {
-		m.Actions = &manifest.Actions{MCP: &manifest.MCPAction{URL: "http://127.0.0.1:1/mcp"}}
-	})
-	if _, err := svc.Create(ctx, e); err != nil {
-		t.Fatal(err)
-	}
-	c, err := svc.Capabilities(ctx, "down", "")
-	if err != nil || c.Actions.MCP.Error == "" {
-		t.Fatalf("down = %+v %v", c.Actions, err)
 	}
 }

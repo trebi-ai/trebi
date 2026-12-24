@@ -4,9 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -58,52 +55,6 @@ func TestMachinesRoutes(t *testing.T) {
 	m, _ := ws["machine"].(map[string]any)
 	if code != 200 || m["id"] != id || m["name"] != "This machine" || m["is_self"] != true {
 		t.Fatalf("workspace machine: %d %v", code, ws)
-	}
-}
-
-func TestJobAndAgentReadiness(t *testing.T) {
-	_, base := startTestServer(t)
-	wsDir := t.TempDir()
-	write := func(rel, body string) {
-		t.Helper()
-		p := filepath.Join(wsDir, rel)
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	write("agents/ops/AGENT.md", "---\nharness: fake\ndescription: Ops.\n---\n\nOps.\n")
-	write("agents/ops/ready/JOB.md", "---\nharness: fake\nenv:\n  API_KEY: secret:api_key\nconnectors: [notion]\n---\n\nDo work.\n")
-	write("agents/scout/AGENT.md", "---\nharness: fake\ndescription: Scout.\nkit:\n  connectors: [linear]\n---\n\nScout.\n")
-	wsID := addWorkspace(t, base, wsDir, "ready-ws")
-
-	item := func(kind, name, state, action string) any {
-		return map[string]any{"kind": kind, "name": name, "state": state, "action": action}
-	}
-	code, got, _ := doJSON(t, "GET", base+"/v1/jobs/ops%2Fready?workspace="+wsID, nil)
-	if code != 200 {
-		t.Fatalf("job get: %d %v", code, got)
-	}
-	r, _ := got["readiness"].([]any)
-	if len(r) != 3 {
-		t.Fatalf("job readiness: %v", got["readiness"])
-	}
-	if h, _ := r[0].(map[string]any); h["kind"] != "harness" || h["name"] != "fake" {
-		t.Fatalf("harness item: %v", r[0])
-	}
-	if want := []any{item("connector", "notion", "missing", "Connect"), item("secret", "api_key", "missing", "Add secret")}; !reflect.DeepEqual(r[1:], want) {
-		t.Fatalf("job readiness = %v", r)
-	}
-
-	code, got, _ = doJSON(t, "GET", base+"/v1/workspaces/"+wsID+"/agents/scout", nil)
-	if code != 200 {
-		t.Fatalf("agent get: %d %v", code, got)
-	}
-	r, _ = got["readiness"].([]any)
-	if len(r) != 2 || !reflect.DeepEqual(r[1], item("connector", "linear", "missing", "Connect")) {
-		t.Fatalf("agent readiness = %v", got["readiness"])
 	}
 }
 

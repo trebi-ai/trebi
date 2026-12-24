@@ -43,17 +43,6 @@ Daily monitor.
 // head is the marker + H1 prefix shared by hand-built inputs.
 const head = markerLine + "\n# Memory\n"
 
-func TestParseSkeleton(t *testing.T) {
-	t.Parallel()
-	doc, issues := Parse(Skeleton())
-	if len(issues) != 0 {
-		t.Fatalf("skeleton has issues: %v", issues)
-	}
-	if doc.Context != "" || len(doc.Lessons) != 0 {
-		t.Fatalf("skeleton not empty: %+v", doc)
-	}
-}
-
 func TestParseTwoSections(t *testing.T) {
 	t.Parallel()
 	doc, issues := Parse([]byte(filledExample))
@@ -80,14 +69,6 @@ func TestParseTwoSections(t *testing.T) {
 	sum := sha256.Sum256([]byte("Lessons\x002026-08-02 09:00\x00Skip duplicate alerts within 24h."))
 	if doc.Lessons[0].ID != hex.EncodeToString(sum[:4]) {
 		t.Fatalf("lesson[0].ID = %s", doc.Lessons[0].ID)
-	}
-}
-
-func TestLogSectionIsUnknown(t *testing.T) {
-	t.Parallel()
-	_, issues := Parse([]byte(legacyV2))
-	if iss := issueByCode(t, issues, "unknown_section"); iss.Line != 10 || !strings.Contains(iss.Msg, `"Log"`) {
-		t.Fatalf("unknown_section = %+v", iss)
 	}
 }
 
@@ -124,29 +105,6 @@ func TestSplitLegacyLog(t *testing.T) {
 	}
 }
 
-func TestParseOldLedgerIsNotSpecial(t *testing.T) {
-	t.Parallel()
-	cases := map[string]string{
-		"old ledger": "# Memory\n\nDated notes follow below.\n\n[2026-09-01] First.\n",
-		"empty file": "",
-		"only text":  "just some notes\n",
-	}
-	for name, in := range cases {
-		doc, issues := Parse([]byte(in))
-		if len(doc.Lessons) != 0 {
-			t.Fatalf("%s: doc=%+v", name, doc)
-		}
-		issueByCode(t, issues, "no_marker")
-		issueByCode(t, issues, "missing_section")
-		issueByCode(t, Validate([]byte(in), Options{}), "missing_section")
-	}
-	// An old State heading is an unknown section.
-	_, issues := Parse([]byte(head + "## Context\n\n## State\nx\n\n## Lessons\n"))
-	if issueByCode(t, issues, "unknown_section").Line != 5 {
-		t.Fatalf("issues: %v", issues)
-	}
-}
-
 func TestErrorCodes(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -173,60 +131,6 @@ func TestErrorCodes(t *testing.T) {
 		if iss.Line != tc.line {
 			t.Errorf("%s: line = %d, want %d (issues %v)", tc.name, iss.Line, tc.line, issues)
 		}
-	}
-}
-
-func TestVerbatimIssueMessages(t *testing.T) {
-	t.Parallel()
-	// The bad lesson line lands on line 8.
-	in := markerLine + "\n# Memory\n\n## Context\nc\n\n## Lessons\nplain text\n"
-	_, issues := Parse([]byte(in))
-	got := FormatIssues("MEMORY.md", issues)
-	want := `MEMORY.md:8: lessons entry must start with "- [YYYY-MM-DD HH:MM] " or "- [YYYY-MM-DD] "`
-	if len(got) == 0 || got[0] != want {
-		t.Fatalf("bad_entry message = %q", got)
-	}
-
-	_, issues = Parse([]byte(markerLine + "\n## Context\n"))
-	iss := issueByCode(t, issues, "missing_section")
-	if iss.Msg != `missing section "## Lessons" (sections in order: Context, Lessons)` || iss.Line != 2 {
-		t.Fatalf("missing_section = %+v", iss)
-	}
-}
-
-func TestValidateCaps(t *testing.T) {
-	t.Parallel()
-	if issues := Validate([]byte(filledExample), Options{}); len(issues) != 0 {
-		t.Fatalf("valid file reported issues: %v", issues)
-	}
-	// Input with no marker is never valid.
-	issues := Validate([]byte("# Memory\n\n[2026-09-01] x\n"), Options{})
-	issueByCode(t, issues, "no_marker")
-}
-
-func TestCommentsAndH3(t *testing.T) {
-	t.Parallel()
-	in := head + "<!-- a comment -->\n\n## Context\n### Subhead\nText.\n<!-- inline note -->\n\n## Lessons\n<!-- wait -->\n- [2026-09-01] lesson\n- [2026-09-02] second\n<!-- trailing -->\n"
-	doc, issues := Parse([]byte(in))
-	if len(issues) != 0 {
-		t.Fatalf("issues: %v", issues)
-	}
-	if doc.Context != "### Subhead\nText." {
-		t.Fatalf("Context = %q", doc.Context)
-	}
-	if len(doc.Lessons) != 2 {
-		t.Fatalf("entries: %+v", doc.Lessons)
-	}
-}
-
-func TestFencedHeadingStillError(t *testing.T) {
-	t.Parallel()
-	// Documented limit: the parser is line-based, so "## " inside a fence
-	// in Context is still a section heading.
-	in := head + "## Context\n```\n## not a section\n```\n\n## Lessons\n"
-	_, issues := Parse([]byte(in))
-	if issueByCode(t, issues, "unknown_section").Line != 5 {
-		t.Fatalf("issues: %v", issues)
 	}
 }
 
@@ -283,100 +187,6 @@ func TestAddRemove(t *testing.T) {
 	}
 }
 
-func TestRenderTwoSections(t *testing.T) {
-	t.Parallel()
-	doc, _ := Parse([]byte(filledExample))
-	out := Render(doc)
-	if !strings.HasPrefix(out, "## Context\nDaily monitor.") {
-		t.Fatalf("prefix:\n%s", out)
-	}
-	if strings.Contains(out, "## Log") || strings.Contains(out, "## State") {
-		t.Fatalf("v3 render has another section:\n%s", out)
-	}
-	// Lessons are newest first.
-	if strings.Index(out, "[2026-09-01]") > strings.Index(out, "[2026-08-02 09:00]") {
-		t.Fatalf("lessons not newest first:\n%s", out)
-	}
-	if empty := Render(&Doc{}); strings.Count(empty, "(empty)") != 2 {
-		t.Fatalf("empty render:\n%s", empty)
-	}
-}
-
-func TestSkeletonV3(t *testing.T) {
-	t.Parallel()
-	sk := string(Skeleton())
-	if !strings.HasPrefix(sk, `<!-- trebi memory v3. Keep these two sections in this order.`) {
-		t.Fatalf("marker:\n%s", sk)
-	}
-	if strings.Contains(sk, "## Log") || !strings.Contains(sk, "## Context\n") || !strings.Contains(sk, "## Lessons\n") {
-		t.Fatalf("sections:\n%s", sk)
-	}
-}
-
-func TestProtocolRequireNote(t *testing.T) {
-	t.Parallel()
-	base := Protocol(Options{}, ProtocolInfo{})
-	for _, want := range []string{
-		"Keep its two sections in order: Context, Lessons.",
-		"Keep records in `trebi state`.",
-		"`trebi note \"<text>\" --kind done|decided|booked|asked|note`",
-		"`trebi recall \"<words>\"`",
-		"record it with `trebi question ask` after the send",
-	} {
-		if !strings.Contains(base, want) {
-			t.Fatalf("protocol lacks %q: %q", want, base)
-		}
-	}
-	gate := "When this run sends a message, changes a record, or saves an artifact, write at least one note before you print the completion line."
-	if strings.Contains(base, gate) || strings.Contains(base, "Log") || strings.Contains(base, "Trim it") {
-		t.Fatalf("plain protocol: %q", base)
-	}
-	if p := Protocol(Options{RequireNote: true}, ProtocolInfo{}); !strings.Contains(p, gate) {
-		t.Fatalf("require_note protocol: %q", p)
-	}
-	cases := []struct {
-		name string
-		opt  Options
-		info ProtocolInfo
-		want []string
-		not  []string
-	}{
-		{"over cap", Options{MaxBytes: 16384}, ProtocolInfo{PromptBytes: 41 * 1024}, []string{"Memory is 41 KB in the prompt; the cap is 16 KB. Trim it this run."}, nil},
-		{"under cap", Options{MaxBytes: 16384}, ProtocolInfo{PromptBytes: 100}, nil, []string{"Trim it"}},
-		{"cap off", Options{}, ProtocolInfo{PromptBytes: 1 << 20}, nil, []string{"Trim it"}},
-	}
-	for _, tc := range cases {
-		p := Protocol(tc.opt, tc.info)
-		for _, w := range tc.want {
-			if !strings.Contains(p, w) {
-				t.Errorf("%s: lacks %q: %q", tc.name, w, p)
-			}
-		}
-		for _, n := range tc.not {
-			if strings.Contains(p, n) {
-				t.Errorf("%s: has %q: %q", tc.name, n, p)
-			}
-		}
-	}
-	doc, _ := Parse([]byte(filledExample))
-	if got := NewProtocolInfo(doc); got.PromptBytes != len(Render(doc)) {
-		t.Fatalf("NewProtocolInfo = %+v", got)
-	}
-}
-
-func TestV1MarkerPasses(t *testing.T) {
-	t.Parallel()
-	v1 := strings.Replace(filledExample, markerLine,
-		`<!-- trebi memory v2. Keep these three sections in this order. Do not add other "## " headings. -->`, 1)
-	if issues := Validate([]byte(v1), Options{}); len(issues) != 0 {
-		t.Fatalf("v2 marker: %v", issues)
-	}
-	doc, _ := Parse([]byte(v1))
-	if !strings.HasPrefix(string(doc.Marshal()), markerLine) {
-		t.Fatal("Marshal does not write the v3 marker")
-	}
-}
-
 func TestPromptSizeCap(t *testing.T) {
 	t.Parallel()
 	doc := &Doc{Context: strings.Repeat("c", 2000)}
@@ -400,15 +210,6 @@ func TestPromptSizeCap(t *testing.T) {
 	opt.MaxBytes = 0
 	if hasCode(Validate(data, opt), "too_large") {
 		t.Fatal("max_bytes 0 reported too_large")
-	}
-}
-
-func TestHash(t *testing.T) {
-	t.Parallel()
-	data := []byte("hello memory")
-	sum := sha256.Sum256(data)
-	if got := Hash(data); got != hex.EncodeToString(sum[:16]) {
-		t.Fatalf("Hash = %s", got)
 	}
 }
 

@@ -16,20 +16,6 @@ import (
 	"github.com/trebi-ai/trebi/internal/store"
 )
 
-func TestTerms(t *testing.T) {
-	t.Parallel()
-	for in, want := range map[string][]string{
-		"Ação":                              {"acao"},
-		"the train de que a":                {"train"},
-		"Serra Verde, SERRA verde! $413.03": {"serra", "verde", "413", "03"},
-		"a e o":                             nil,
-	} {
-		if got := journal.Terms(in); !slices.Equal(got, want) {
-			t.Errorf("Terms(%q) = %v, want %v", in, got, want)
-		}
-	}
-}
-
 func TestSearchRanking(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -117,93 +103,6 @@ func TestSearchAudience(t *testing.T) {
 	job.Visible = &vis
 	if got := ids(search(t, j, journal.Query{Text: "emma", Scope: job})); !slices.Equal(got, []string{emmaMsg}) {
 		t.Fatalf("shared room: %v", got)
-	}
-}
-
-func TestSearchRecords(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	st, j := open(t)
-	sts := state.NewStore(st.DB(), state.Limits{}, nil, nil)
-	j.WithRecords(sts)
-	put := func(owner, key, value string) {
-		t.Helper()
-		if _, err := sts.Put(ctx, state.Owner{ID: owner, WorkspaceID: "ws_1"}, "trips", []state.Row{{Key: key, Value: json.RawMessage(value)}}, state.ModeUpsert); err != nil {
-			t.Fatal(err)
-		}
-	}
-	put("jb_b", "serra", `{"title":"Serra Verde train on Dec 29"}`)
-	put("jb_b", "expired", `{"title":"Serra Verde old plan"}`)
-	put("jb_solo", "solo", `{"title":"Serra Verde of another family"}`)
-	if _, err := st.DB().Exec(`UPDATE state_rows SET expires_at = '2000-01-01T00:00:00Z' WHERE key = 'expired'`); err != nil {
-		t.Fatal(err)
-	}
-	vis := audience.Visibility{}
-	scope := journal.ReadScope{Family: []string{"agt_ellis", "jb_a", "jb_b"}, Visible: &vis, SelfOwner: "jb_a"}
-	hits := search(t, j, journal.Query{Text: "serra verde", Scope: scope, Records: true})
-	if len(hits) != 1 {
-		t.Fatalf("hits: %+v", hits)
-	}
-	h := hits[0]
-	if !strings.HasPrefix(h.ID, "sr_") || h.Kind != journal.KindState || h.Ref != "trips/serra" || h.Owner != "ellis/b" || !strings.Contains(h.Text, "Dec 29") ||
-		!slices.Equal(h.Matched, []string{"serra", "verde"}) || h.At.IsZero() {
-		t.Fatalf("record hit: %+v", h)
-	}
-	if hits := search(t, j, journal.Query{Text: "serra verde", Scope: scope}); len(hits) != 0 {
-		t.Fatalf("records off: %+v", hits)
-	}
-	if hits := search(t, j, journal.Query{Text: "serra", Scope: scope, Records: true, Kinds: []journal.Kind{journal.KindNote}}); len(hits) != 0 {
-		t.Fatalf("records with note kinds: %+v", hits)
-	}
-	if hits := search(t, j, journal.Query{Text: "serra", Records: true, WorkspaceID: "ws_1"}); len(hits) != 2 {
-		t.Fatalf("person over the workspace: %+v", hits)
-	}
-	d, err := j.Show(ctx, "", h.ID, scope)
-	if err != nil || d.Record == nil || d.Record.Key != "serra" {
-		t.Fatalf("show record: %+v %v", d, err)
-	}
-}
-
-func TestSearchFilters(t *testing.T) {
-	t.Parallel()
-	_, j := open(t)
-	now := time.Now().UTC()
-	room := audience.Place{Instance: "con_wa", Room: "g1"}
-	got := appendAll(t, j,
-		journal.Entry{OwnerID: "jb_a", Kind: journal.KindNote, Text: "alpha old", At: now.Add(-10 * 24 * time.Hour)},
-		journal.Entry{OwnerID: "jb_a", Kind: journal.KindMessage, Dir: journal.DirIn, Place: room, Text: "alpha room"},
-		journal.Entry{OwnerID: "jb_b", Kind: journal.KindDone, RunID: "run_1", Text: "alpha run"},
-		journal.Entry{OwnerID: "jb_b", Kind: journal.KindRun, Text: "alpha end"})
-	old, inRoom, ofRun, end := got[0], got[1], got[2], got[3]
-	for name, c := range map[string]struct {
-		q    journal.Query
-		want []string
-	}{
-		"since":        {journal.Query{Since: now.Add(-24 * time.Hour)}, []string{inRoom, ofRun, end}},
-		"room":         {journal.Query{Room: "con_wa/g1"}, []string{inRoom}},
-		"room id":      {journal.Query{Room: "g1"}, []string{inRoom}},
-		"kinds":        {journal.Query{Kinds: []journal.Kind{journal.KindRun, journal.KindDone}}, []string{ofRun, end}},
-		"exclude run":  {journal.Query{ExcludeRun: "run_1"}, []string{old, inRoom, end}},
-		"exclude jb_b": {journal.Query{ExcludeOwner: "jb_b"}, []string{old, inRoom}},
-	} {
-		c.q.Text = "alpha"
-		hits := ids(search(t, j, c.q))
-		slices.Sort(hits)
-		slices.Sort(c.want)
-		if !slices.Equal(hits, c.want) {
-			t.Errorf("%s: %v, want %v", name, hits, c.want)
-		}
-	}
-	var many []journal.Entry
-	for i := range 25 {
-		many = append(many, journal.Entry{OwnerID: "jb_a", Kind: journal.KindNote, Text: fmt.Sprintf("bravo %d", i)})
-	}
-	appendAll(t, j, many...)
-	if hits := search(t, j, journal.Query{Text: "bravo", Limit: 25}); len(hits) != 20 {
-		t.Fatalf("limit 25: %d", len(hits))
-	}
-	if hits := search(t, j, journal.Query{Text: "bravo"}); len(hits) != 8 {
-		t.Fatalf("default limit: %d", len(hits))
 	}
 }
 

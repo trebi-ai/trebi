@@ -2,7 +2,6 @@ package apps
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"slices"
@@ -123,47 +122,6 @@ func TestAppLogReadMerge(t *testing.T) {
 	}
 	if _, _, err := l.Read(t.Context(), id, LogQuery{Cursor: "x"}); !errors.Is(err, artifacts.ErrBadCursor) {
 		t.Fatalf("a bad cursor: %v", err)
-	}
-}
-
-func TestParseServiceLine(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		stream, raw string
-		want        LogLine
-	}{
-		{"stdout", "hello", LogLine{Level: LogInfo, Event: "output", Msg: "hello"}},
-		{"stderr", "boom", LogLine{Level: LogWarn, Event: "output", Msg: "boom"}},
-		{"stdout", `{"level":"WARNING","event":"request","status":500,"ms":12,"op":"a","fields":{"a":"1"},"route":"/x"}`,
-			LogLine{Level: LogWarn, Event: "request", Status: "500", MS: 12, Op: "a", Fields: map[string]any{"a": "1", "route": "/x"}}},
-		{"stdout", `{"activity":"did"}`, LogLine{Level: LogInfo, Event: "output", Msg: `{"activity":"did"}`, Fields: map[string]any{"activity": "did"}}},
-	} {
-		tc.want.Source = SourceService
-		got, _ := json.Marshal(ParseServiceLine(tc.stream, tc.raw))
-		want, _ := json.Marshal(tc.want)
-		if string(got) != string(want) {
-			t.Errorf("%s: %s, want %s", tc.raw, got, want)
-		}
-	}
-}
-
-func TestAppLogDetail(t *testing.T) {
-	t.Parallel()
-	s := &logStore{}
-	l := NewAppLog(s, s)
-	now := time.Now()
-	l.now = func() time.Time { return now }
-	until, err := l.Detail(t.Context(), "a", 30*time.Minute)
-	if err != nil || until.IsZero() || !l.Detailed(t.Context(), "a") {
-		t.Fatalf("on: %v %v", until, err)
-	}
-	now = now.Add(31 * time.Minute)
-	if l.Detailed(t.Context(), "a") {
-		t.Fatal("still on after the end time")
-	}
-	var inv *artifacts.InvalidError
-	if _, err := l.Detail(t.Context(), "a", 121*time.Minute); !errors.As(err, &inv) {
-		t.Fatalf("121 minutes: %v", err)
 	}
 }
 

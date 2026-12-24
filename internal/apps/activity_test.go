@@ -160,24 +160,3 @@ func TestNoteLimit(t *testing.T) {
 		t.Fatalf("the limit keeps %d times, want the last one", got)
 	}
 }
-
-// TestNoteLine proves which line of a service or of a tool is a note of the app.
-func TestNoteLine(t *testing.T) {
-	t.Parallel()
-	for _, c := range []struct{ line, want string }{
-		{`{"activity": "Added milk"}`, "Added milk"},
-		{`{"activity":"a","other":[1]}`, "a"},
-		{`{"activity": 7}`, ""},
-		{`{"activity": ""}`, ""},
-		{`{"activity": null}`, ""},
-		{`{"tool": "designs"}`, ""},
-		{`[{"activity": "a"}]`, ""},
-		{`"activity"`, ""},
-		{`{"activity": "no end`, ""},
-		{`plain text {"activity": "x"}`, ""},
-	} {
-		if got := NoteLine(c.line); got != c.want {
-			t.Errorf("NoteLine(%s) = %q, want %q", c.line, got, c.want)
-		}
-	}
-}

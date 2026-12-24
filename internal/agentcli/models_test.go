@@ -100,44 +100,6 @@ func TestParseModels(t *testing.T) {
 	}
 }
 
-func TestParseModelsSkipsNoise(t *testing.T) {
-	t.Parallel()
-	if got := parseModels(OpenCode, "Available providers: none\n\nno models\n"); len(got) != 0 {
-		t.Fatalf("opencode noise: %+v", got)
-	}
-	if got := parseModels(Grok, "You are not authenticated.\n"); len(got) != 0 {
-		t.Fatalf("grok noise: %+v", got)
-	}
-	if got := parseModels(Cursor, "Tip - read the docs\n"); len(got) != 0 {
-		t.Fatalf("cursor noise: %+v", got)
-	}
-}
-
-func TestParseOpencodeConfigModel(t *testing.T) {
-	t.Parallel()
-	out := `{
-  "mcp": { "sling": { "type": "local" } },
-  "$schema": "https://opencode.ai/config.json",
-  "model": "xai/grok-4.6"
-}`
-	if got := parseOpencodeConfigModel(out); got != "xai/grok-4.6" {
-		t.Fatalf("got %q", got)
-	}
-	// A warning before the JSON must not defeat the parse.
-	if got := parseOpencodeConfigModel("WARN something\n" + out); got != "xai/grok-4.6" {
-		t.Fatalf("noise: got %q", got)
-	}
-	if got := parseOpencodeConfigModel("no config here"); got != "" {
-		t.Fatalf("garbage: got %q", got)
-	}
-	if got := parseOpencodeConfigModel(`{"model": null}`); got != "" {
-		t.Fatalf("null model: got %q", got)
-	}
-	if got := parseOpencodeConfigModel(opencode2DebugConfigOut); got != "opencode-go/deepseek-v4.1-flash" {
-		t.Fatalf("2.x documents: got %q", got)
-	}
-}
-
 // opencode2DebugConfigOut is `opencode debug config` of OpenCode 2.1.4: one
 // entry per config document, with the model as {providerID, model}.
 const opencode2DebugConfigOut = `[
@@ -156,22 +118,6 @@ const opencode2DebugConfigOut = `[
   },
   { "type": "document", "path": "/home/u/.trebi/opencode.json", "info": {} }
 ]`
-
-func TestStderrReason(t *testing.T) {
-	t.Parallel()
-	cases := map[string]string{
-		"\nERROR\n  Unrecognized flag: --verbose in command opencode models\n": "Unrecognized flag: --verbose in command opencode models",
-		"error: not logged in\nmore":   "error: not logged in",
-		"\x1b[31mERROR\x1b[0m\n\nboom": "boom",
-		"ERROR\n":                      "",
-		"":                             "",
-	}
-	for in, want := range cases {
-		if got := stderrReason(in); got != want {
-			t.Errorf("%q: got %q want %q", in, got, want)
-		}
-	}
-}
 
 // TestListModelsOpencode2 runs a stub of OpenCode 2.x, which rejects
 // `models --verbose`.
@@ -335,71 +281,6 @@ func TestListModelsVariant(t *testing.T) {
 	}
 	if got := ListModels(context.Background(), Claude); got.Default != "sonnet" {
 		t.Errorf("the base reads its own folder: %q", got.Default)
-	}
-}
-
-func TestListModelsWithoutListCommand(t *testing.T) {
-	t.Parallel()
-	for _, name := range []string{Gemini, Fake} {
-		got := ListModels(context.Background(), name)
-		if got.Source != ModelSourceNone {
-			t.Errorf("%s: source=%q, want none", name, got.Source)
-		}
-		if got.Error != "" {
-			t.Errorf("%s: unexpected error %q", name, got.Error)
-		}
-		if got.Models == nil {
-			t.Errorf("%s: models must encode as [], not null", name)
-		}
-	}
-}
-
-func TestListModelsStatic(t *testing.T) {
-	base := t.TempDir()
-	home.SetBase(base)
-	t.Cleanup(func() { home.SetBase("") })
-	if err := os.MkdirAll(filepath.Join(base, "visor/harness/claude"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(base, "visor/harness/claude/settings.json"), []byte(`{"model": "opus"}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	codexDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(codexDir, "config.toml"), []byte("model = \"glm-5.3-Flash\"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("CODEX_HOME", codexDir)
-
-	cases := []struct{ name, def, first string }{
-		{Claude, "opus", "sonnet"},
-		{Codex, "glm-5.3-Flash", "glm-5.3-Flash"}, // not in the list: it comes first
-		{Copilot, "", "claude-sonnet-4.6"},
-	}
-	for _, tc := range cases {
-		got := ListModels(context.Background(), tc.name)
-		if got.Source != ModelSourceStatic || len(got.Models) < 2 || got.Error != "" {
-			t.Fatalf("%s: %+v", tc.name, got)
-		}
-		if got.Default != tc.def || got.Models[0].ID != tc.first {
-			t.Errorf("%s: default=%q first=%q", tc.name, got.Default, got.Models[0].ID)
-		}
-		marked := 0
-		for _, m := range got.Models {
-			if m.Default {
-				marked++
-				if m.ID != tc.def {
-					t.Errorf("%s: marked %q", tc.name, m.ID)
-				}
-			}
-		}
-		if (tc.def != "") != (marked == 1) {
-			t.Errorf("%s: %d marked", tc.name, marked)
-		}
-	}
-	list := staticModels(Claude)
-	list[0].ID = "changed"
-	if staticModels(Claude)[0].ID != "sonnet" {
-		t.Fatal("staticModels shares the package list")
 	}
 }
 

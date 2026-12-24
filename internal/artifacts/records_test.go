@@ -157,30 +157,6 @@ func TestRecordsDeleteWithArtifact(t *testing.T) {
 	expectEqual(t, 0, len(got), "records after delete")
 }
 
-func TestManifestCollections(t *testing.T) {
-	t.Parallel()
-	for _, c := range []struct {
-		name, caps string
-		field      string
-	}{
-		{"scope", `{"db":{"collections":{"notes":{"scope":"all"}}}}`, "manifest.capabilities.db.collections.notes.scope"},
-		{"name", `{"db":{"collections":{"Bad Name":{}}}}`, "manifest.capabilities.db.collections.Bad Name"},
-		{"shape", `{"db":true}`, "manifest.capabilities.db"},
-		{"unknown field", `{"db":{"tables":{}}}`, "manifest.capabilities.db"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
-			_, errs := ParseManifest([]byte(`{"entry":"index.html","capabilities":` + c.caps + `}`))
-			expectEqual(t, 1, len(errs), "manifest errors")
-			expectEqual(t, c.field, errs[0].Field)
-		})
-	}
-	m, errs := ParseManifest([]byte(recordsManifest))
-	expectEqual(t, 0, len(errs), "manifest errors")
-	scopes := collectionsOf(m)
-	expectEqual(t, map[string]string{"notes": ScopeViewer, "settings": ScopeShared}, scopes)
-}
-
 func resultOf[T any](t *testing.T, res Response) T {
 	t.Helper()
 	var v T

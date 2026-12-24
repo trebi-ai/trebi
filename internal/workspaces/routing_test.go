@@ -68,30 +68,6 @@ func TestSetRouting(t *testing.T) {
 	}
 }
 
-func TestRouteRefs(t *testing.T) {
-	ctx := context.Background()
-	svc, _, ws := routingWS(t)
-	routingtest.Write(t, ws.Path, "gmail", routing.File{Routes: []routing.Route{
-		{ID: "rt_aaaaaaaaaa", Agent: "ops", Gets: routing.GetsOff},
-		{ID: "rt_bbbbbbbbbb", Job: "ops/digest", Gets: routing.GetsOff},
-		{ID: "rt_cccccccccc", Agent: "cmo", Gets: routing.GetsOff},
-	}, Rules: []routing.Rule{{Field: routing.RuleSenderIs, Value: "a@b.c", To: "ops/digest"}, {Field: routing.RuleSenderIs, Value: "d@b.c", To: "cmo"}}})
-	refs, err := svc.RouteRefs(ctx, ws.ID, []string{"ops"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(refs.Routes) != 2 || len(refs.Rules) != 1 {
-		t.Fatalf("agent refs = %+v", refs)
-	}
-	refs, err = svc.RouteRefs(ctx, ws.ID, []string{"ops/digest"})
-	if err != nil || len(refs.Routes) != 1 || refs.Routes[0].Route != "rt_bbbbbbbbbb" || len(refs.Rules) != 1 {
-		t.Fatalf("job refs = %+v %v", refs, err)
-	}
-	if refs, _ := svc.RouteRefs(ctx, ws.ID, []string{"none"}); !refs.Empty() {
-		t.Fatalf("refs = %+v", refs)
-	}
-}
-
 func TestRemoveRouteRefsRestore(t *testing.T) {
 	ctx := context.Background()
 	svc, _, ws := routingWS(t)

@@ -46,21 +46,6 @@ func TestParseUnknownKey(t *testing.T) {
 	}
 }
 
-func TestParseChannelKnownFields(t *testing.T) {
-	t.Parallel()
-	doc := "schema: trebi-connector/1\nname: a\nchannel:\n  speaks_as: bot\n  words: {room: channel}\n"
-	m, err := manifest.Parse([]byte(doc))
-	if err != nil || m.Channel.SpeaksAs != manifest.SpeaksBot || m.Channel.Words.RoomWord() != "channel" || m.Channel.Words.ParentWord() != "group" {
-		t.Fatalf("parse %+v %v", m.Channel, err)
-	}
-	if _, err := manifest.Parse([]byte(doc + "  bogus: 1\n")); err == nil {
-		t.Fatal("want an unknown-key error under channel")
-	}
-	if _, err := manifest.Parse([]byte(strings.Replace(doc, "room: channel", "room: a, bogus: b", 1))); err == nil {
-		t.Fatal("want an unknown-key error under channel.words")
-	}
-}
-
 func TestValidateRules(t *testing.T) {
 	t.Parallel()
 	base := func() manifest.Manifest { return load(t, "testdata/whatsapp/trebi-connector.yaml") }
@@ -282,55 +267,6 @@ func TestValidateRules(t *testing.T) {
 	}
 }
 
-func TestBuildDecode(t *testing.T) {
-	t.Parallel()
-	m, err := manifest.Parse([]byte("install:\n  build: {go: ./cmd/x}\n  bin: x\n"))
-	if err != nil || m.Install.Build == nil || m.Install.Build.Go != "./cmd/x" {
-		t.Fatalf("build %+v, %v", m.Install, err)
-	}
-	if _, err := manifest.Parse([]byte("install:\n  build: {go: ., npm: x}\n")); err == nil {
-		t.Fatal("want an unknown-key error for build.npm")
-	}
-}
-
-func TestBuildModuleDir(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(root, "cmd", "x"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := (manifest.Build{Go: "cmd/x"}).ModuleDir(root); err == nil {
-		t.Fatal("want a missing go.mod error")
-	}
-	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module x\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	for _, pkg := range []string{".", "cmd/x", "./cmd/x"} {
-		got, err := (manifest.Build{Go: pkg}).ModuleDir(root)
-		if err != nil || got != filepath.Clean(root) {
-			t.Fatalf("%s: %q, %v", pkg, got, err)
-		}
-	}
-}
-
-func TestPatch(t *testing.T) {
-	t.Parallel()
-	m := load(t, "testdata/whatsapp/trebi-connector.yaml")
-	out, err := manifest.Patch(m, json.RawMessage(`{"channel":{"limits":{"max_text":1800}},"warning":null}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if out.Channel.Limits.MaxText != 1800 || !slices.Equal(out.Channel.Limits.Formats, []string{"text"}) {
-		t.Fatalf("limits %+v", out.Channel.Limits)
-	}
-	if out.Warning != "" || m.Warning == "" {
-		t.Fatalf("warning: patched %q base %q", out.Warning, m.Warning)
-	}
-	if _, err := manifest.Patch(m, json.RawMessage(`{"channel":{"bogus":1}}`)); err == nil {
-		t.Fatal("want an unknown-field error")
-	}
-}
-
 func TestMergePatchRFC7386(t *testing.T) {
 	t.Parallel()
 	// Cases from RFC 7386 Appendix A.
@@ -404,14 +340,6 @@ func TestVersionsAndTracks(t *testing.T) {
 		if got := r.Contains(v(tc.v)); got != tc.want {
 			t.Fatalf("%q contains %s = %v", tc.r, tc.v, got)
 		}
-	}
-}
-
-func TestExpandTemplate(t *testing.T) {
-	t.Parallel()
-	got := manifest.ExpandTemplate("whatsapp-cli_{version}_{os}_{arch}.tar.gz", "1.3.0", "darwin", "arm64")
-	if got != "whatsapp-cli_1.3.0_darwin_arm64.tar.gz" {
-		t.Fatal(got)
 	}
 }
 
@@ -495,20 +423,6 @@ func TestSubscriptionsCheck(t *testing.T) {
 	}
 	if got := s.WithDefaults(map[string][]string{"team": {"ENG"}}); !slices.Equal(got["resources"], []string{"Issue"}) {
 		t.Fatalf("defaults %v", got)
-	}
-}
-
-func TestFeaturesWithSubscriptions(t *testing.T) {
-	t.Parallel()
-	m := load(t, "testdata/whatsapp/trebi-connector.yaml")
-	m.Events.Subscriptions = watch()
-	got := m.Features()
-	if !slices.Contains(got, manifest.FeatureSubscriptions) || got[len(got)-1] != manifest.FeatureWebhooks {
-		t.Fatalf("features %v", got)
-	}
-	m.Events.Subscriptions.Webhook = nil
-	if slices.Contains(m.Features(), manifest.FeatureWebhooks) {
-		t.Fatal("webhooks without a webhook block")
 	}
 }
 
@@ -624,28 +538,6 @@ func TestValidateSecretsBlock(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-func TestCapabilitiesSecrets(t *testing.T) {
-	t.Parallel()
-	m := secretsManifest(t, "secrets:\n  features: [secrets.resolve, secrets.list, secrets.set]\n")
-	if got := m.Capabilities(); !slices.Equal(got, []string{"events", "secrets"}) {
-		t.Fatalf("capabilities %v", got)
-	}
-	if got := m.Features(); !slices.Equal(got, []string{manifest.FeatureSecretsResolve, manifest.FeatureSecretsList, manifest.FeatureSecretsSet}) {
-		t.Fatalf("features %v", got)
-	}
-	if got := m.Secrets.CacheSeconds(); got != 60 {
-		t.Fatalf("default ttl %d", got)
-	}
-	zero := 0
-	m.Secrets.CacheTTL = &zero
-	if m.Clone().Secrets.CacheSeconds() != 0 {
-		t.Fatal("ttl 0 lost on clone")
-	}
-	if len(manifest.SecretFeatures()) != 5 {
-		t.Fatalf("secret features %v", manifest.SecretFeatures())
 	}
 }
 

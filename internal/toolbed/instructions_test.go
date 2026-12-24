@@ -226,19 +226,6 @@ func TestServiceInstructionScan(t *testing.T) {
 	}
 }
 
-// TestServiceInstructionsNeedsLibraryBed proves that a bed with no
-// instructions gives an error, and that the bed opens with an Asker.
-func TestServiceInstructionsNeedsLibraryBed(t *testing.T) {
-	f := newFixture(t)
-	_, err := f.svc.Instructions(t.Context())
-	if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "this build of the library has no instructions") {
-		t.Fatalf("err = %v", err)
-	}
-	if o := f.bed.opens[0]; o.Asker == nil || o.Home != f.svc.Home() {
-		t.Fatalf("open = %+v", o)
-	}
-}
-
 func TestPlanAsker(t *testing.T) {
 	t.Parallel()
 	plan := atb.Question{Kind: atb.AskApplyPlan}

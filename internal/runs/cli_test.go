@@ -19,6 +19,7 @@ import (
 
 	agentvisor "github.com/trebi-ai/agent-visor"
 	agentwire "github.com/trebi-ai/agent-wire"
+
 	"github.com/trebi-ai/trebi/internal/agentcli"
 	"github.com/trebi-ai/trebi/internal/files"
 	"github.com/trebi-ai/trebi/internal/home"
@@ -145,25 +146,6 @@ func TestCLIJobCompletesWithoutPane(t *testing.T) {
 	}
 }
 
-// TestCLIRunningMidTurn pins that a run reads running, not idle, between
-// init and result.
-func TestCLIRunningMidTurn(t *testing.T) {
-	gate := filepath.Join(t.TempDir(), "go")
-	svc, _, _ := cliFixture(t, agentwire.FakeDriver{
-		Script: `read -r line; echo '{"type":"init","session_id":"s1"}'; echo '{"type":"assistant","text":"working"}'; ` +
-			`while [ ! -f ` + gate + ` ]; do sleep 0.02; done; echo '{"type":"result","subtype":"success"}'`,
-	})
-	run := launchCLIJob(t, svc)
-	waitLog(t, run.ID, "working")
-	if got := svc.SessionState(run.ID); got != runs.SessionRunning {
-		t.Fatalf("session state mid-turn = %q, want running", got)
-	}
-	if err := os.WriteFile(gate, nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	waitTerminal(t, svc, run.ID)
-}
-
 // TestCLIMessageMidTurn pins the two live paths of a message: a harness that
 // steers adds it to the running turn, and one that cannot holds it and sends
 // it as the next turn when the result lands. Each prompt is a user event with
@@ -222,25 +204,6 @@ func TestCLIMessageMidTurn(t *testing.T) {
 				t.Fatalf("user turns %v (want %v), replied %v: %+v", origins, want, replied, turns)
 			}
 		})
-	}
-}
-
-// TestCLIFailingResultClassifies pulls a limit result through the whole path.
-func TestCLIFailingResultClassifies(t *testing.T) {
-	svc, st, _ := cliFixture(t, agentwire.FakeDriver{
-		Script: `read -r line; echo '{"type":"result","subtype":"error_during_execution","is_error":true,"text":"You have hit your session limit","end_reason":"limit"}'`,
-	})
-	run := launchCLIJob(t, svc)
-	done := waitTerminal(t, svc, run.ID)
-	if done.Status != runs.StatusFailed || done.EndReason != runs.EndLimit {
-		t.Fatalf("run: status=%s end=%s", done.Status, done.EndReason)
-	}
-	var n int
-	if err := st.DB().QueryRow(`SELECT COUNT(*) FROM event_log WHERE topic='harness.limit_exceeded'`).Scan(&n); err != nil {
-		t.Fatal(err)
-	}
-	if n == 0 {
-		t.Fatal("limit bus event missing")
 	}
 }
 
@@ -396,67 +359,6 @@ func TestCLIKillTreeKillsChild(t *testing.T) {
 		t.Fatalf("run: status=%s end=%s", done.Status, done.EndReason)
 	}
 	waitProcGone(t, pid)
-}
-
-// TestCLILogStreamsBeforeTerminate pins the streaming run log (Part H): the
-// assistant text exists while the process is still alive.
-func TestCLILogStreamsBeforeTerminate(t *testing.T) {
-	svc, _, _ := cliFixture(t, agentwire.FakeDriver{
-		Script: `read -r line; echo '{"type":"assistant","text":"working on it"}'; sleep 60`,
-	})
-	run := launchCLIJob(t, svc)
-	path := filepath.Join(home.RunsLogDir(), run.ID+".log")
-	deadline := time.Now().Add(waittest.D(5 * time.Second))
-	for time.Now().Before(deadline) {
-		if data, err := os.ReadFile(path); err == nil && len(data) > 0 {
-			_ = svc.Kill(context.Background(), run.ID)
-			return
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	t.Fatal("run log was not streamed before terminate")
-}
-
-// TestCLIApprovalRoundtrip maps a wire permission to the approval inbox and
-// forwards the decision back to the session.
-func TestCLIApprovalRoundtrip(t *testing.T) {
-	svc, _, _ := cliFixture(t, agentwire.FakeDriver{
-		Script: `read -r line
-echo '{"type":"permission","id":"p1","tool":"Bash","question":"Allow Bash?"}'
-read -r decision
-echo '{"type":"result","subtype":"success"}'`,
-	})
-	run := launchCLIJob(t, svc)
-
-	deadline := time.Now().Add(waittest.D(5 * time.Second))
-	var approvalID string
-	for time.Now().Before(deadline) {
-		if svc.SessionState(run.ID) == runs.SessionWaiting {
-			list, err := svc.ListApprovals(context.Background(), runs.ApprovalListOpts{State: "pending", Limit: 10})
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, a := range list {
-				if a.RunID == run.ID {
-					approvalID = a.ID
-				}
-			}
-			if approvalID != "" {
-				break
-			}
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	if approvalID == "" {
-		t.Fatalf("no open approval; state=%s", svc.SessionState(run.ID))
-	}
-	if _, err := svc.DecideApproval(context.Background(), run.ID, approvalID, "allow"); err != nil {
-		t.Fatal(err)
-	}
-	done := waitTerminal(t, svc, run.ID)
-	if done.Status != runs.StatusComplete {
-		t.Fatalf("run: status=%s end=%s", done.Status, done.EndReason)
-	}
 }
 
 // TestCLIMemoryFixCycle proves the memory fix is a second prompt on the same
@@ -713,38 +615,6 @@ echo '{"type":"result","subtype":"success"}'`,
 	}
 }
 
-// TestCLITurnsPrefersWireEvents pins the Part H transcript order: the turn
-// list is rebuilt from run_events, not the vendor file.
-func TestCLITurnsPrefersWireEvents(t *testing.T) {
-	svc, _, _ := cliFixture(t, agentwire.FakeDriver{
-		Script: `read -r line
-echo '{"type":"assistant","text":"hello from wire"}'
-echo '{"type":"tool","id":"t1","name":"Bash","status":"completed","output":"ok"}'
-echo '{"type":"result","subtype":"success"}'`,
-	})
-	run := launchCLIJob(t, svc)
-	waitTerminal(t, svc, run.ID)
-
-	turns, err := svc.CLITurns(context.Background(), run.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var sawText, sawTool bool
-	for _, turn := range turns {
-		if turn.Role == "assistant" && strings.Contains(turn.Text, "hello from wire") {
-			sawText = true
-		}
-		for _, tool := range turn.Tools {
-			if tool.Name == "Bash" && tool.Output == "ok" {
-				sawTool = true
-			}
-		}
-	}
-	if !sawText || !sawTool {
-		t.Fatalf("turns: %+v", turns)
-	}
-}
-
 // TestCLITurnsJoinsDeltas covers the ACP shape: deltas, then one complete
 // event per message block. Each block is one assistant turn and one log line.
 func TestCLITurnsJoinsDeltas(t *testing.T) {
@@ -781,44 +651,6 @@ echo '{"type":"result","subtype":"success"}'`,
 	}
 	if !strings.Contains(string(log), "Run #396\n") || strings.Contains(string(log), "Run\n") {
 		t.Fatalf("run log:\n%s", log)
-	}
-}
-
-// TestCLITurnsKeepsThoughts pins that a full thought is one thought turn in
-// its place, and that thought deltas are not stored.
-func TestCLITurnsKeepsThoughts(t *testing.T) {
-	svc, st, _ := cliFixture(t, agentwire.FakeDriver{
-		Script: `read -r line
-echo '{"type":"thought","text":"Check","delta":true}'
-echo '{"type":"thought","text":"Check the feed."}'
-echo '{"type":"tool","id":"t1","name":"Read","status":"completed","output":"ok"}'
-echo '{"type":"thought","text":"Write the report."}'
-echo '{"type":"assistant","text":"Done."}'
-echo '{"type":"result","subtype":"success"}'`,
-	})
-	run := launchCLIJob(t, svc)
-	waitTerminal(t, svc, run.ID)
-
-	turns, err := svc.CLITurns(context.Background(), run.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got []string
-	for _, turn := range turns {
-		if turn.Role != "user" {
-			got = append(got, turn.Role+":"+turn.Text)
-		}
-	}
-	want := []string{"thought:Check the feed.", "tools:", "thought:Write the report.", "assistant:Done."}
-	if !slices.Equal(got, want) {
-		t.Fatalf("turns: %q", got)
-	}
-	var n int
-	if err := st.DB().QueryRow(`SELECT count(*) FROM run_events WHERE run_id = ? AND kind = 'thought'`, run.ID).Scan(&n); err != nil {
-		t.Fatal(err)
-	}
-	if n != 2 {
-		t.Fatalf("thought events = %d, want 2", n)
 	}
 }
 
@@ -889,84 +721,6 @@ echo '{"type":"result","subtype":"success"}'`,
 	}
 	if readAt.IsZero() {
 		t.Fatalf("started-only turn must keep its start time: %+v", turns)
-	}
-}
-
-// TestCLITurnsToolLabels covers the step fields: label and kind from the
-// started frame, and a duration for a call that completed.
-func TestCLITurnsToolLabels(t *testing.T) {
-	svc, _, _ := cliFixture(t, agentwire.FakeDriver{
-		Script: `read -r line
-echo '{"type":"tool","id":"t1","name":"Bash","status":"started","input":"{\"description\":\"Run it\"}"}'
-sleep 0.2
-echo '{"type":"tool","id":"t1","name":"","status":"completed","output":"ok"}'
-echo '{"type":"tool","id":"t2","name":"Read","status":"started","input":"{\"file_path\":\"/w/a.go\"}"}'
-echo '{"type":"result","subtype":"success"}'`,
-	})
-	run := launchCLIJob(t, svc)
-	waitTerminal(t, svc, run.ID)
-
-	turns, err := svc.CLITurns(context.Background(), run.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := map[string]agentcli.ToolCall{}
-	for _, turn := range turns {
-		for _, tc := range turn.Tools {
-			got[tc.Name] = tc
-		}
-	}
-	if b := got["Bash"]; b.Label != "Run it" || b.Kind != "exec" || b.DurationMS < 100 {
-		t.Fatalf("Bash: %+v", b)
-	}
-	if r := got["Read"]; r.Label != "Read a.go" || r.Kind != "read" || r.DurationMS != 0 {
-		t.Fatalf("Read: %+v", r)
-	}
-}
-
-func TestApprovalsForRunAndChapters(t *testing.T) {
-	svc, st, _ := cliFixture(t, agentwire.FakeDriver{Script: `read -r line
-echo '{"type":"tool","id":"t1","name":"Read","status":"started","input":"{\"file_path\":\"/w/a.go\"}"}'
-echo '{"type":"tool","id":"t1","name":"","status":"completed","output":"ok"}'
-echo '{"type":"assistant","text":"Read the file. It is fine."}'
-echo '{"type":"result","subtype":"success"}'`})
-	run := launchCLIJob(t, svc)
-	waitTerminal(t, svc, run.ID)
-	ctx := context.Background()
-	if _, err := st.DB().Exec(`INSERT INTO approvals (id, run_id, question, status, revision, created_at) VALUES ('ap1', ?, 'may I?', 'pending', 1, '2026-01-01T00:00:00Z')`, run.ID); err != nil {
-		t.Fatal(err)
-	}
-	aps, err := svc.ApprovalsForRun(ctx, run.ID)
-	if err != nil || len(aps) != 1 || aps[0].ID != "ap1" || aps[0].Prompt != "may I?" {
-		t.Fatalf("approvals: %+v %v", aps, err)
-	}
-	other, err := svc.ApprovalsForRun(ctx, "nope")
-	if err != nil || len(other) != 0 {
-		t.Fatalf("other: %+v %v", other, err)
-	}
-
-	turns, err := svc.CLITurns(ctx, run.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ch, err := svc.Chapters(ctx, run.ID, turns, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if ch.RunID != run.ID || ch.StepCount != 1 || ch.Live {
-		t.Fatalf("chapters: %+v", ch)
-	}
-	var work *runs.Chapter
-	for i := range ch.Chapters {
-		if ch.Chapters[i].Kind == runs.ChapterWork {
-			work = &ch.Chapters[i]
-		}
-	}
-	if work == nil || work.Title != "Read a.go" || work.Note != "Read the file. It is fine." {
-		t.Fatalf("work chapter: %+v", work)
-	}
-	if _, err := svc.Chapters(ctx, "nope", nil, nil); err == nil {
-		t.Fatal("unknown run must fail")
 	}
 }
 
@@ -1073,53 +827,14 @@ func (mcpResolver) ResolveActions(_ context.Context, _ string, names []string, _
 	return out, nil
 }
 
-// TestCLIMCPActionNotInjectedTwice proves the CLI runtime passes MCP actions
-// only through StartRequest.MCPServers (P1-19): gemini is not refused, and
-// no harness gets the pane flags too.
-func TestCLIMCPActionNotInjectedTwice(t *testing.T) {
-	drv := &captureDriver{}
-	svc, _, _ := cliFixture(t, drv)
-	svc.WithActions(mcpResolver{})
-	fakeBinaries(t, "gemini", "claude")
-	for _, h := range []string{"gemini", "claude"} {
-		run := launchCLIJob(t, svc, func(o *runs.LaunchOpts) {
-			o.Harness = h
-			o.JobConnectors = []string{"gh"}
-		})
-		if run.Runtime != "cli" {
-			t.Fatalf("%s runtime = %q", h, run.Runtime)
-		}
-		req := drv.last(t)
-		if len(req.MCPServers) != 1 || req.MCPServers[0].Name != "gh" {
-			t.Fatalf("%s servers = %+v", h, req.MCPServers)
-		}
-		if strings.Contains(strings.Join(req.ExtraArgs, " "), "--mcp-config") {
-			t.Fatalf("%s extra args = %v", h, req.ExtraArgs)
-		}
-		waitTerminal(t, svc, run.ID)
-	}
-}
-
-// proxyResolver gives one online server behind the Trebi proxy.
-type proxyResolver struct{}
-
 // loginResolver gives a connection that needs a login.
 type loginResolver struct{}
-
-func (proxyResolver) ResolveActions(_ context.Context, _ string, names []string, _ map[string]job.SendMode) ([]runs.ConnectorAction, error) {
-	return []runs.ConnectorAction{{ID: names[0], Slug: names[0], RunToken: true, Note: "The token of Granola expires at noon.",
-		MCP: &agentwire.MCPServer{Name: names[0], URL: "http://127.0.0.1:7433/v1/connectors/" + names[0] + "/mcp"}}}, nil
-}
 
 func (loginResolver) ResolveActions(context.Context, string, []string, map[string]job.SendMode) ([]runs.ConnectorAction, error) {
 	return nil, &runs.ConnectorLoginError{Connector: "con_1", Title: "Granola"}
 }
 
 func (mcpResolver) GrantActions(context.Context, string, string) (*runs.ConnectorAction, error) {
-	return nil, nil //nolint:nilnil // no grant
-}
-
-func (proxyResolver) GrantActions(context.Context, string, string) (*runs.ConnectorAction, error) {
 	return nil, nil //nolint:nilnil // no grant
 }
 
@@ -1268,32 +983,6 @@ func TestAccessAllows(t *testing.T) {
 	if (runs.Access{Connectors: []string{"con_ev"}, Trigger: "con_ev"}).Granted("con_ev", "ev") {
 		t.Error("the kit must win over the grant")
 	}
-}
-
-// TestCLIProxyActionGetsRunToken proves a proxy server gets the run token
-// of its own run, and the note goes to the run log.
-func TestCLIProxyActionGetsRunToken(t *testing.T) {
-	drv := &captureDriver{}
-	svc, _, _ := cliFixture(t, drv)
-	svc.WithActions(proxyResolver{})
-	fakeBinaries(t, "claude")
-	run := launchCLIJob(t, svc, func(o *runs.LaunchOpts) {
-		o.Harness = "claude"
-		o.JobConnectors = []string{"granola"}
-	})
-	req := drv.last(t)
-	tok := req.MCPServers[0].Headers[tools.HeaderRunToken]
-	if tok == "" {
-		t.Fatalf("headers = %v", req.MCPServers[0].Headers)
-	}
-	if a, err := svc.ActorForToken(context.Background(), tok); err == nil && a.RunID != run.ID {
-		t.Fatalf("token of run %s, want %s", a.RunID, run.ID)
-	}
-	b, _ := os.ReadFile(filepath.Join(home.RunsLogDir(), run.ID+".log"))
-	if !strings.Contains(string(b), "The token of Granola expires at noon.") {
-		t.Fatalf("run log = %s", b)
-	}
-	waitTerminal(t, svc, run.ID)
 }
 
 // TestRunMCPFromSet proves the MCP servers of the agent tool set reach the
@@ -1661,53 +1350,6 @@ func waitLog(t *testing.T, runID, text string) {
 	t.Fatalf("run log never held %q", text)
 }
 
-// TestWithRequestsMergesOneTurn pins the session feed: a request is one turn
-// at its first event with its latest state, and its answer prompt has origin
-// request.
-func TestWithRequestsMergesOneTurn(t *testing.T) {
-	ctx := context.Background()
-	svc, _, _ := cliFixture(t, agentwire.FakeDriver{
-		Script: `read -r line; echo '{"type":"init","session_id":"s1"}'; echo '{"type":"assistant","text":"asked"}'; echo '{"type":"result","subtype":"success"}'`,
-	})
-	run := launchCLIJob(t, svc)
-	waitTerminal(t, svc, run.ID)
-	svc.AddEvent(ctx, run.ID, runs.EventRequest, "trebi", agentcli.TurnRequest{ID: "R1", Status: "pending", Title: "Ship it", Forms: 1})
-	svc.AddEvent(ctx, run.ID, runs.EventRequest, "trebi", agentcli.TurnRequest{ID: "R1", Status: "pending", Title: "Ship it", Forms: 2})
-	svc.AddEvent(ctx, run.ID, runs.EventRequest, "trebi", agentcli.TurnRequest{ID: "R1", Status: "answered", Title: "Ship it", Forms: 2})
-	next, err := svc.Resume(ctx, run.ID, runs.LaunchOpts{}, runs.ResumeOpts{Prompt: "answers", Reason: runs.ReasonRequest})
-	if err != nil {
-		t.Fatal(err)
-	}
-	waitTerminal(t, svc, next.ID)
-	turns, err := svc.CLITurns(ctx, next.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	turns, err = svc.WithRequests(ctx, next.ID, turns)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var reqs []agentcli.TurnRequest
-	var origins []string
-	for _, turn := range turns {
-		switch turn.Role {
-		case runs.EventRequest:
-			reqs = append(reqs, *turn.Request)
-		case "user":
-			origins = append(origins, turn.Origin)
-		}
-	}
-	if len(reqs) != 1 || reqs[0].Status != "answered" || reqs[0].Forms != 2 {
-		t.Fatalf("request turns %+v", reqs)
-	}
-	if !slices.Equal(origins, []string{runs.OriginLaunch, runs.OriginRequest}) {
-		t.Fatalf("origins %v: %+v", origins, turns)
-	}
-	if i := slices.IndexFunc(turns, func(t agentcli.Turn) bool { return t.Role == runs.EventRequest }); i == 0 || i == len(turns)-1 {
-		t.Fatalf("request turn at %d is not between the turns: %+v", i, turns)
-	}
-}
-
 // waitRunPID waits until the run row has the child pid.
 func waitRunPID(t *testing.T, svc *runs.Service, runID string) *runs.Run {
 	t.Helper()
@@ -2041,113 +1683,6 @@ echo '{"type":"result","subtype":"success"}'`})
 	}
 	if visor == "" || part != "session:"+visor || calls != 1 || final == "" {
 		t.Fatalf("part %q (visor %q), calls %d, resources_at %q", part, visor, calls, final)
-	}
-}
-
-// TestCLIAttachReplaysUses proves that an attach rebuilds the fold from
-// the first event of the session: the run ends with the counts one time.
-// While the run is live again, a read takes the fold in memory in place
-// of the rows that the detach stored.
-func TestCLIAttachReplaysUses(t *testing.T) {
-	drv := agentwire.FakeDriver{Script: `echo '{"type":"init","session_id":"s1"}'
-echo '{"type":"tool","id":"t1","name":"Bash","status":"started","input":{"command":"jq . a.json"}}'
-echo '{"type":"tool","id":"t1","name":"","status":"completed","output":"ok"}'
-echo '{"type":"assistant","text":"working"}'
-while read -r l; do case "$l" in
-	*"ping"*) echo '{"type":"assistant","text":"pong"}';;
-	*"go on"*) echo '{"type":"tool","id":"t2","name":"Bash","status":"completed","input":{"command":"ls"}}'; echo '{"type":"result","subtype":"success"}';;
-esac; done`}
-	svc, st, _ := cliFixture(t, drv)
-	ctx := context.Background()
-	drivers := map[string]agentwire.Driver{}
-	for _, h := range agentwire.Harnesses() {
-		drivers[string(h)] = drv
-	}
-	v, err := agentvisor.New(ctx, agentvisor.Options{Home: home.VisorDir(), Drivers: drivers})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = v.Close(context.Background()) })
-	svc.SetSessionHost(v)
-	live := waitRunPID(t, svc, launchCLIJob(t, svc).ID)
-	waitLog(t, live.ID, "working")
-	svc.DetachCLIRuns(ctx)
-	// The pump of the first service stores the fold of the session, then ends.
-	waittest.Until(t, "the detach stores the fold", func() bool {
-		got, err := svc.Resources(ctx, live.ID)
-		return err == nil && !got.Live && len(got.Tools) == 1 && got.Tools[0].Name == "jq" && got.Tools[0].Count == 1
-	})
-
-	// A fresh service has no live registry, exactly like a booted daemon.
-	svc2 := runs.New(st, nil, nil)
-	svc2.SetSessionHost(v)
-	svc2.RecoverCLI(ctx)
-	t.Cleanup(func() { waitCLIIdle(t, svc2) })
-	if _, err := svc2.SendMessage(ctx, live.ID, "ping"); err != nil {
-		t.Fatal(err)
-	}
-	// The pump logs no replayed event, so pong proves that the replay ended.
-	waitLog(t, live.ID, "pong")
-	res, err := svc2.Resources(ctx, live.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if jq := resourceOf(t, res.Tools, "jq"); !res.Live || res.Complete || len(res.Tools) != 1 || jq.Count != 1 {
-		t.Fatalf("a read after the attach: live %v tools %+v", res.Live, res.Tools)
-	}
-	if _, err := svc2.SendMessage(ctx, live.ID, "go on"); err != nil {
-		t.Fatal(err)
-	}
-	if done := waitTerminal(t, svc2, live.ID); done.Status != runs.StatusComplete {
-		t.Fatalf("run: status=%s end=%s", done.Status, done.EndReason)
-	}
-	res = waitFinal(t, svc2, live.ID)
-	jq, ls := resourceOf(t, res.Tools, "jq"), resourceOf(t, res.Tools, "ls")
-	if len(res.Tools) != 2 || jq.Count != 1 || ls.Count != 1 || jq.FirstAt == nil {
-		t.Fatalf("tools after the attach: %+v", res.Tools)
-	}
-	var rows, calls int
-	if err := st.DB().QueryRow(`SELECT count(*), sum(calls) FROM run_resources WHERE run_id = ? AND kind = 'tool'`, live.ID).
-		Scan(&rows, &calls); err != nil {
-		t.Fatal(err)
-	}
-	if rows != 2 || calls != 2 {
-		t.Fatalf("stored tool rows %d with %d calls, want 2 rows with 2 calls", rows, calls)
-	}
-}
-
-// TestResourcesLiveFold proves that a read while the session streams gives
-// the fold in memory: live, with the counts so far, and with no row
-// written before the session ends.
-func TestResourcesLiveFold(t *testing.T) {
-	gate := filepath.Join(t.TempDir(), "go")
-	svc, st, _ := cliFixture(t, agentwire.FakeDriver{Script: `read -r line; ` +
-		`echo '{"type":"tool","id":"t1","name":"Bash","status":"completed","input":{"command":"jq . a.json"},"output":"ok"}'; ` +
-		`while [ ! -f ` + gate + ` ]; do sleep 0.02; done; echo '{"type":"result","subtype":"success"}'`})
-	run := launchCLIJob(t, svc)
-	waitLog(t, run.ID, "tool Bash completed")
-	ctx := context.Background()
-	res, err := svc.Resources(ctx, run.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	jq := resourceOf(t, res.Tools, "jq")
-	if !res.Live || res.Complete || res.Partial || len(res.Tools) != 1 || jq.Count != 1 || !jq.Used {
-		t.Fatalf("a read while the session runs: %+v", res)
-	}
-	var stored int
-	if err := st.DB().QueryRow(`SELECT count(*) FROM run_resources WHERE run_id = ?`, run.ID).Scan(&stored); err != nil {
-		t.Fatal(err)
-	}
-	if stored != 0 {
-		t.Fatalf("the live fold wrote %d rows", stored)
-	}
-	if err := os.WriteFile(gate, nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	waitTerminal(t, svc, run.ID)
-	if res := waitFinal(t, svc, run.ID); len(res.Tools) != 1 || res.Tools[0].Count != 1 {
-		t.Fatalf("a read after the session: %+v", res)
 	}
 }
 

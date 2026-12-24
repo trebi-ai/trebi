@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"net/url"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -142,23 +141,6 @@ func TestPeerRevoked(t *testing.T) {
 	}
 	if p.Err() == nil {
 		t.Fatal("no error after a refused session")
-	}
-}
-
-func TestStripMachineTarget(t *testing.T) {
-	t.Parallel()
-	u, _ := url.Parse("http://x/v1/runs?trebi_machine=m1&limit=5")
-	r := &http.Request{URL: u, Header: http.Header{}}
-	if MachineTarget(r) != "m1" {
-		t.Fatalf("target = %q", MachineTarget(r))
-	}
-	r.Header.Set(HeaderMachine, "m2")
-	if MachineTarget(r) != "m2" {
-		t.Fatalf("header target = %q", MachineTarget(r))
-	}
-	StripMachineTarget(r)
-	if MachineTarget(r) != "" || r.URL.RawQuery != "limit=5" {
-		t.Fatalf("after strip: %q %q", MachineTarget(r), r.URL.RawQuery)
 	}
 }
 

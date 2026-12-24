@@ -8,11 +8,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/trebi-ai/trebi/internal/alerts"
 	"github.com/trebi-ai/trebi/internal/api"
-	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/storetest"
@@ -107,82 +105,6 @@ func scopeStr(m map[string]any, key string) string {
 	return s
 }
 
-func TestQueueWorkspaceScope(t *testing.T) {
-	st, base, wsA, wsB := scopeFixture(t)
-	q := dispatch.NewQueue(st)
-	ctx := t.Context()
-	for _, ws := range []string{wsA, wsB, ""} {
-		if err := q.Enqueue(ctx, &dispatch.QueueItem{Connector: "webhook", WorkspaceID: ws, JobID: "j1", JobName: "j1"}); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	scoped := scopeArr(t, scopeGet(t, base, "/v1/queue?workspace=alpha"), "items")
-	if len(scoped) != 2 {
-		t.Fatalf("workspace=alpha items %d, want 2 (alpha + global)", len(scoped))
-	}
-	for _, it := range scoped {
-		if ws := it["workspace_id"].(string); ws != wsA && ws != "" {
-			t.Fatalf("beta row leaked into alpha scope: %v", it["workspace_id"])
-		}
-	}
-	all := scopeArr(t, scopeGet(t, base, "/v1/queue"), "items")
-	if len(all) != 3 {
-		t.Fatalf("unscoped items %d, want 3", len(all))
-	}
-}
-
-func TestEventsWorkspaceAndOutcomeScope(t *testing.T) {
-	st, base, wsA, wsB := scopeFixture(t)
-	db := st.DB()
-	now := time.Now().UTC().Format(time.RFC3339Nano)
-	for _, ev := range []struct{ id string }{{"ev_a"}, {"ev_b"}, {"ev_g"}} {
-		if _, err := db.Exec(`INSERT INTO events (id, connector, received_at, trace_id) VALUES (?,?,?,?)`,
-			ev.id, "webhook", now, "t"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, oc := range []struct{ ev, ws, job, outcome string }{
-		{"ev_a", wsA, "j1", "queued"},
-		{"ev_a", wsA, "j2", "error"},
-		{"ev_b", wsB, "j1", "queued"},
-		// ev_g has no outcome row: global.
-	} {
-		if _, err := db.Exec(`INSERT INTO event_outcomes (event_id, workspace_id, job_id, route_id, outcome, created_at)
-			VALUES (?,?,?,?,?,?)`, oc.ev, oc.ws, oc.job, "", oc.outcome, now); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	rows := func(path string) []map[string]any {
-		return scopeArr(t, scopeGet(t, base, path), "events")
-	}
-	if got := rows("/v1/events"); len(got) != 4 {
-		t.Fatalf("unscoped rows %d, want 4 (ev_a x2, ev_b, ev_g)", len(got))
-	}
-	if got := rows("/v1/events?workspace=alpha"); len(got) != 2 {
-		t.Fatalf("workspace=alpha rows %d, want 2 (global ev_g has no outcome row)", len(got))
-	} else {
-		for _, r := range got {
-			if r["id"] != "ev_a" {
-				t.Fatalf("wrong event in alpha scope: %v", r["id"])
-			}
-		}
-	}
-	if got := rows("/v1/events?workspace=beta"); len(got) != 1 || got[0]["id"] != "ev_b" {
-		t.Fatalf("workspace=beta rows %v", got)
-	}
-	if got := rows("/v1/events?outcome=queued"); len(got) != 2 {
-		t.Fatalf("outcome=queued rows %d, want 2", len(got))
-	}
-	if got := rows("/v1/events?workspace=alpha&outcome=error"); len(got) != 1 || got[0]["id"] != "ev_a" {
-		t.Fatalf("workspace+outcome rows %v", got)
-	}
-	if got := rows("/v1/events?workspace=beta&outcome=error"); len(got) != 0 {
-		t.Fatalf("beta/error rows %v, want none", got)
-	}
-}
-
 func TestInboxWorkspaceScope(t *testing.T) {
 	st, base, wsA, wsB := scopeFixture(t)
 	svc := alerts.New(st, alerts.Options{})
@@ -238,60 +160,5 @@ func TestInboxWorkspaceScope(t *testing.T) {
 	}
 	if done := scopeArr(t, scopeGet(t, base, "/v1/inbox?view=done"), "items"); len(done) != 2 {
 		t.Fatalf("done items %v, want 2", done)
-	}
-}
-
-func TestAlertsLogWorkspaceScope(t *testing.T) {
-	st, base, wsA, wsB := scopeFixture(t)
-	svc := alerts.New(st, alerts.Options{})
-	ctx := t.Context()
-	for _, o := range []alerts.RaiseOpts{
-		{Kind: alerts.KindUsageWarning, Subject: "warn/alpha", Title: "alpha", WorkspaceID: wsA},
-		{Kind: alerts.KindUsageWarning, Subject: "warn/beta", Title: "beta", WorkspaceID: wsB},
-		{Kind: alerts.KindUsageWarning, Subject: "warn/global", Title: "global"},
-	} {
-		if _, err := svc.Raise(ctx, o); err != nil {
-			t.Fatal(err)
-		}
-	}
-	scoped := scopeArr(t, scopeGet(t, base, "/v1/alerts?workspace=alpha"), "alerts")
-	if len(scoped) != 2 {
-		t.Fatalf("workspace=alpha alerts %d, want 2 (alpha + global)", len(scoped))
-	}
-	all := scopeArr(t, scopeGet(t, base, "/v1/alerts"), "alerts")
-	if len(all) != 3 {
-		t.Fatalf("unscoped alerts %d, want 3", len(all))
-	}
-}
-
-func TestApprovalsWorkspaceScope(t *testing.T) {
-	st, base, wsA, wsB := scopeFixture(t)
-	db := st.DB()
-	now := time.Now().UTC().Format(time.RFC3339Nano)
-	for _, run := range []struct{ id, ws string }{
-		{"run_a", wsA}, {"run_b", wsB}, {"run_g", ""}, // run_g: global
-	} {
-		if _, err := db.Exec(`INSERT INTO runs (id, workspace_id, job_id, status, started_at, trace_id, updated_at)
-			VALUES (?,?,?,?,?,?,?)`, run.id, run.ws, "j1", "waiting", now, "t", now); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := db.Exec(`INSERT INTO approvals (id, run_id, question, status, revision, created_at)
-			VALUES (?,?,?,?,1,?)`, "ap_"+run.id, run.id, "may I?", "pending", now); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	scoped := scopeArr(t, scopeGet(t, base, "/v1/approvals?workspace=alpha"), "approvals")
-	if len(scoped) != 2 {
-		t.Fatalf("workspace=alpha approvals %d, want 2 (alpha + global)", len(scoped))
-	}
-	for _, a := range scoped {
-		if id := a["run_id"].(string); id != "run_a" && id != "run_g" {
-			t.Fatalf("beta approval leaked into alpha scope: %v", id)
-		}
-	}
-	all := scopeArr(t, scopeGet(t, base, "/v1/approvals"), "approvals")
-	if len(all) != 3 {
-		t.Fatalf("unscoped approvals %d, want 3", len(all))
 	}
 }

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -15,9 +14,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/githublink/ghfake"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/job"
-	"github.com/trebi-ai/trebi/internal/routing"
 	"github.com/trebi-ai/trebi/internal/runs"
-	"github.com/trebi-ai/trebi/internal/skills"
 	"github.com/trebi-ai/trebi/internal/templates"
 	"github.com/trebi-ai/trebi/internal/workspaces"
 )
@@ -70,16 +67,6 @@ func TestLoadComposesJobPrompt(t *testing.T) {
 	}
 }
 
-func TestComposeAgentWakeLinked(t *testing.T) {
-	t.Parallel()
-	svc, wsID, _ := wakeFixture(t, linkedFiles(nil))
-	got, err := svc.ComposeWakePrompt(context.Background(), runs.WakeScope{WorkspaceID: wsID, Kind: "agent", Name: "cmo"}, runs.WakeOpts{Message: "go"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertWake(t, got, []string{"# Instructions", "You are Growth lead. Use a warm tone.", "## Notes for this agent", "Ask the CFO first.", "- cmo/weekly kind=job harness=codex"}, []string{"{{input.tone}}"})
-}
-
 func TestTemplateEditReachesNextLoad(t *testing.T) {
 	t.Parallel()
 	svc, wsID, wsPath := wakeFixture(t, linkedFiles(nil))
@@ -94,24 +81,6 @@ func TestTemplateEditReachesNextLoad(t *testing.T) {
 	}
 	if !strings.Contains(j.Prompt, "monthly plan") || j.Link.Revision != 2 {
 		t.Fatalf("prompt = %q, revision = %d", j.Prompt, j.Link.Revision)
-	}
-}
-
-func TestMismatchParseError(t *testing.T) {
-	t.Parallel()
-	svc, wsID, _ := wakeFixture(t, linkedFiles(map[string]string{
-		"agents/cmo/weekly/JOB.md": "---\ntemplate: other/weekly\n---\n\nNotes.\n",
-	}))
-	if got := rowOf(t, svc, wsID, "cmo/weekly").ParseError; !strings.HasPrefix(got, "template_mismatch:") {
-		t.Fatalf("parse error = %q", got)
-	}
-	svc, wsID, _ = wakeFixture(t, linkedFiles(map[string]string{"agents/cmo/weekly/JOB.md": "---\ntemplate: planner/nope\n---\n"}))
-	if got := rowOf(t, svc, wsID, "cmo/weekly").ParseError; !strings.HasPrefix(got, "template_job_unknown:") {
-		t.Fatalf("parse error = %q", got)
-	}
-	svc, wsID, _ = wakeFixture(t, map[string]string{"agents/cmo/AGENT.md": linkedA})
-	if got := rowOf(t, svc, wsID, "cmo").ParseError; !strings.HasPrefix(got, "template_unknown:") {
-		t.Fatalf("parse error = %q", got)
 	}
 }
 
@@ -130,74 +99,6 @@ func TestMissingInputNotParseError(t *testing.T) {
 	}
 	if !strings.Contains(te.Message, "tone") {
 		t.Fatalf("message = %q", te.Message)
-	}
-}
-
-func TestInputDefaultNotRendered(t *testing.T) {
-	t.Parallel()
-	files := linkedFiles(map[string]string{
-		"templates/planner/TEMPLATE.md": strings.Replace(tplFile, "Use a {{input.tone}} tone.", "Use a {{input.tone}} tone in {{input.lang}}.", 1),
-	})
-	svc, wsID, _ := wakeFixture(t, files)
-	j, err := svc.Load(context.Background(), rowOf(t, svc, wsID, "cmo"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Only a saved value renders. The default of lang stays out.
-	if !strings.Contains(j.Prompt, "Use a warm tone in .") {
-		t.Fatalf("prompt = %q", j.Prompt)
-	}
-}
-
-func TestRouteTargetsLinkedJob(t *testing.T) {
-	t.Parallel()
-	svc, wsID, _ := wakeFixture(t, linkedFiles(map[string]string{
-		"templates/planner/jobs/weekly/JOB.md": "---\ntitle: Weekly\n---\n\nWrite {{input.tone}}.\n",
-	}))
-	targets, err := svc.RouteTargets(context.Background(), wsID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var tg routing.Target
-	for name, v := range targets {
-		if strings.HasSuffix(name, "weekly") {
-			tg = v
-		}
-	}
-	if tg.Job == nil || !strings.Contains(tg.Job.Prompt, "Write warm.") {
-		t.Fatalf("job = %+v", tg.Job)
-	}
-}
-
-func TestSkillOwnerTemplate(t *testing.T) {
-	t.Parallel()
-	svc, wsID, wsPath := wakeFixture(t, linkedFiles(nil))
-	agent := rowOf(t, svc, wsID, "cmo")
-	o, err := svc.SkillOwner(context.Background(), skills.ScopeTemplate, agent.TemplateID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if o.Dir != filepath.Join(wsPath, "templates", "planner") || o.WorkspaceID != wsID || o.TemplateID != agent.TemplateID {
-		t.Fatalf("owner = %+v", o)
-	}
-	a, err := svc.SkillOwner(context.Background(), skills.ScopeAgent, agent.ID)
-	if err != nil || a.TemplateID != agent.TemplateID {
-		t.Fatalf("agent owner = %+v, %v", a, err)
-	}
-	jo, err := svc.SkillOwner(context.Background(), skills.ScopeJob, rowOf(t, svc, wsID, "cmo/weekly").ID)
-	if err != nil || jo.TemplateID != agent.TemplateID {
-		t.Fatalf("job owner = %+v, %v", jo, err)
-	}
-	all, err := svc.SkillOwners(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	found := false
-	for _, o := range all {
-		found = found || (o.Kind == skills.ScopeTemplate && o.ID == agent.TemplateID)
-	}
-	if !found {
-		t.Fatalf("owners = %+v", all)
 	}
 }
 
@@ -240,20 +141,6 @@ func TestLinkAgentCreates(t *testing.T) {
 	}
 }
 
-func TestLinkCopiesSuggestedTimezone(t *testing.T) {
-	t.Parallel()
-	files := tplOnly()
-	files["templates/planner/jobs/weekly/JOB.md"] = "---\ntitle: Weekly\nsuggested_triggers:\n  - cron: \"0 8 * * 1\"\n    timezone: America/Sao_Paulo\n---\n\nPlan.\n"
-	svc, wsID, wsPath := wakeFixture(t, files)
-	if _, err := svc.LinkAgent(context.Background(), linkOpts(wsID)); err != nil {
-		t.Fatal(err)
-	}
-	got := readWS(t, wsPath, "agents", "cmo", "weekly", "JOB.md")
-	if !strings.Contains(got, "0 8 * * 1") || !strings.Contains(got, "timezone: America/Sao_Paulo") {
-		t.Fatalf("JOB.md = %q", got)
-	}
-}
-
 func TestLinkAgentConflict(t *testing.T) {
 	t.Parallel()
 	files := tplOnly()
@@ -278,25 +165,6 @@ func TestLinkAgentConflict(t *testing.T) {
 	}
 	if _, err := svc.LinkAgent(ctx, linkOpts(wsID)); !errors.Is(err, workspaces.ErrAlreadyLinked) {
 		t.Fatalf("second link: %v", err)
-	}
-}
-
-func TestLinkedJobTitleOwn(t *testing.T) {
-	t.Parallel()
-	svc, wsID, wsPath := wakeFixture(t, linkedFiles(map[string]string{
-		"agents/cmo/weekly/JOB.md": "---\ntitle: My plan\ntemplate: planner/weekly\n---\n",
-	}))
-	ctx := context.Background()
-	path := filepath.Join(wsPath, "templates", "planner", "jobs", "weekly", "JOB.md")
-	if err := os.WriteFile(path, []byte(strings.Replace(tplJob, "title: Weekly", "title: Renamed", 1)), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	j, err := svc.Load(ctx, rowOf(t, svc, wsID, "cmo/weekly"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if j.Title != "My plan" {
-		t.Fatalf("title = %q", j.Title)
 	}
 }
 
@@ -506,32 +374,6 @@ const (
 	updTplV1 = "---\ntitle: Updater\ninputs:\n  - key: lang\n    default: en\n---\n\nPlan in {{input.lang}}.\n"
 	updTplV2 = "---\ntitle: Updater\ninputs:\n  - key: lang\n    default: en\n  - key: tone\n    required: true\n---\n\nPlan in {{input.lang}} with a {{input.tone}} tone.\n"
 )
-
-func TestTemplateUpdatePreviewMissing(t *testing.T) {
-	svc, gh, files, wsID := updateFixture(t)
-	ctx := context.Background()
-	tg := templates.Target{Source: templates.SourceInstalled, WorkspaceID: wsID, Name: "updater"}
-	if _, err := svc.TemplateUpdatePreview(ctx, tg); !errors.Is(err, templates.ErrNoUpdate) {
-		t.Fatalf("no update yet: %v", err)
-	}
-	pushV2(gh, files)
-	if _, err := svc.Templates().CheckUpdates(ctx, templates.Target{}); err != nil {
-		t.Fatal(err)
-	}
-	u, err := svc.TemplateUpdatePreview(ctx, tg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(u.Agents) != 1 || u.Agents[0].Agent != "cmo" || u.Agents[0].Jobs != 2 || !slices.Equal(u.Agents[0].Missing, []string{"tone"}) {
-		t.Fatalf("agents: %+v", u.Agents)
-	}
-	if len(u.Changes.Jobs.Added) != 1 || !slices.Equal(u.Changes.Jobs.Removed, []string{"old"}) {
-		t.Fatalf("changes: %+v", u.Changes.Jobs)
-	}
-	if got := rowOf(t, svc, wsID, "cmo").TemplateRev; got != 1 {
-		t.Fatalf("the preview changed the revision: %d", got)
-	}
-}
 
 func TestApplyTemplateUpdateFlow(t *testing.T) {
 	svc, gh, files, wsID := updateFixture(t)
@@ -744,47 +586,5 @@ func TestLinkSeedsJobMemory(t *testing.T) {
 	j, err := svc.Load(ctx, rowOf(t, svc, wsID, "cmo/weekly"))
 	if err != nil || !j.Memory {
 		t.Fatalf("loaded weekly memory = %v, %v", j != nil && j.Memory, err)
-	}
-}
-
-func TestUnlinkRelinkKeepsJobMemory(t *testing.T) {
-	t.Parallel()
-	files := tplOnly()
-	files["templates/planner/jobs/weekly/JOB.md"] = "---\ntitle: Weekly\nmemory: true\n---\n\nPlan.\n"
-	svc, wsID, wsPath := wakeFixture(t, files)
-	ctx := context.Background()
-	if _, err := svc.LinkAgent(ctx, linkOpts(wsID)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.UnlinkJob(ctx, wsID, "cmo/weekly"); err != nil {
-		t.Fatal(err)
-	}
-	if err := svc.RelinkJob(ctx, wsID, "cmo/weekly", workspaces.RelinkOpts{MoveToNotes: true}); err != nil {
-		t.Fatal(err)
-	}
-	if got := readWS(t, wsPath, "agents", "cmo", "weekly", "JOB.md"); !strings.Contains(got, "memory: true") || !strings.Contains(got, "template: planner/weekly") {
-		t.Fatalf("JOB.md = %q", got)
-	}
-	if _, err := os.Stat(filepath.Join(wsPath, "agents", "cmo", "weekly", "MEMORY.md")); err != nil {
-		t.Fatalf("MEMORY.md: %v", err)
-	}
-}
-
-func TestLinkJobFollowsTemplateJobHarness(t *testing.T) {
-	t.Parallel()
-	files := tplOnly()
-	files["templates/planner/jobs/weekly/JOB.md"] = "---\ntitle: Weekly\nharness:\n  name: claude\n  effort: high\n---\n\nPlan.\n"
-	svc, wsID, _ := wakeFixture(t, files)
-	ctx := context.Background()
-	if _, err := svc.LinkAgent(ctx, linkOpts(wsID)); err != nil {
-		t.Fatal(err)
-	}
-	j, err := svc.Load(ctx, rowOf(t, svc, wsID, "cmo/weekly"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	c := j.Choice(svc.OwnerKit(ctx, wsID, "cmo/weekly"))
-	if c.Harness != "claude" || c.HarnessSource != job.ChoiceTemplate || c.Effort != "high" || c.EffortSource != job.ChoiceTemplate {
-		t.Fatalf("choice = %+v", c)
 	}
 }

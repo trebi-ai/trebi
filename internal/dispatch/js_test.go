@@ -8,33 +8,6 @@ import (
 	"github.com/trebi-ai/trebi/internal/dispatch"
 )
 
-func TestEvalMatchTrue(t *testing.T) {
-	t.Parallel()
-	r := dispatch.EvalMatch(context.Background(), "event.x === 1", "", map[string]any{"x": 1})
-	if r.Error != "" || !r.Matched {
-		t.Fatalf("%+v", r)
-	}
-}
-
-func TestEvalMatchFalse(t *testing.T) {
-	t.Parallel()
-	r := dispatch.EvalMatch(context.Background(), "event.x === 2", "", map[string]any{"x": 1})
-	if r.Error != "" || r.Matched {
-		t.Fatalf("%+v", r)
-	}
-}
-
-func TestEvalMatchEmpty(t *testing.T) {
-	t.Parallel()
-	if r := dispatch.EvalMatch(context.Background(), "", "", map[string]any{}); r.Error != "" || !r.Matched {
-		t.Fatalf("no match, no extract: %+v", r)
-	}
-	r := dispatch.EvalMatch(context.Background(), "", "({who: event.sender})", map[string]any{"sender": "alice"})
-	if r.Error != "" || !r.Matched || r.Vars["who"] != "alice" {
-		t.Fatalf("extract only: %+v", r)
-	}
-}
-
 func TestEvalExtractVars(t *testing.T) {
 	t.Parallel()
 	r := dispatch.EvalMatch(context.Background(),

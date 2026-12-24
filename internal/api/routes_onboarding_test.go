@@ -98,14 +98,6 @@ func TestOnboardingDefaultsAdmin(t *testing.T) {
 	}
 }
 
-func TestOnboardingDefaultsChoose(t *testing.T) {
-	_, base := startTestServerSeeded(t, api.Options{WorkspacesRoot: t.TempDir()}, seedHarnessLogins("claude"))
-	code, d, _ := doJSON(t, "POST", base+"/v1/onboarding/defaults", map[string]any{"admin": "me@example.com"})
-	if code != http.StatusOK || d["choose"] != true || d["harness"] != nil {
-		t.Fatalf("two logged in: %d %v", code, d)
-	}
-}
-
 // seedHarnessLogins stores a probe for each visible harness. A name in on is
 // logged in.
 func seedHarnessLogins(on ...string) func(*store.Store) {

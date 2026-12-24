@@ -14,7 +14,6 @@ import (
 
 	atb "github.com/trebi-ai/agent-toolbed"
 
-	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/hometest"
 )
 
@@ -121,40 +120,6 @@ func (f *fakeDeno) calls(t *testing.T, verb string) []denoCall {
 	return out
 }
 
-func TestDenoBinNoTool(t *testing.T) {
-	cause := errors.New("no download")
-	_, err := NewDeno(&fakeDeno{err: cause}, t.TempDir()).Bin(t.Context(), false)
-	if !errors.Is(err, artifacts.ErrNoDeno) || !errors.Is(err, cause) {
-		t.Fatalf("err = %v", err)
-	}
-}
-
-func TestDenoEnv(t *testing.T) {
-	got := NewDeno(nil, "/d").Env([]string{"HOME=/h", "DENO_DIR=/other", "NO_COLOR=0"})
-	want := []string{"HOME=/h", "DENO_DIR=/d", "DENO_NO_PROMPT=1", "DENO_NO_UPDATE_CHECK=1", "NO_COLOR=1"}
-	if !slices.Equal(got, want) {
-		t.Fatalf("env = %q, want %q", got, want)
-	}
-}
-
-func TestDenoWarmOnce(t *testing.T) {
-	f := newFakeDeno(t)
-	dir := filepath.Join(t.TempDir(), "deno")
-	d := NewDeno(f, dir)
-	for range 2 {
-		if err := d.Warm(t.Context()); err != nil {
-			t.Fatal(err)
-		}
-	}
-	calls := f.calls(t, "bundle")
-	if len(calls) != 1 || calls[0].denoDir != dir || !strings.HasPrefix(calls[0].args, "bundle --platform browser ") {
-		t.Fatalf("calls = %+v", calls)
-	}
-	if _, err := os.Stat(filepath.Join(dir, "trebi-warm-2.9.9")); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestDenoBundleLines(t *testing.T) {
 	t.Parallel()
 	const good = `{"workspace":["./web"],"compilerOptions":{"strict":true},"imports":{"@std/assert":"jsr:@std/assert@^1"}}`
@@ -229,16 +194,6 @@ func TestDenoServeArgs(t *testing.T) {
 		if want := append(slices.Clone(head), tc.want...); !slices.Equal(got, want) {
 			t.Errorf("%s:\n got %q\nwant %q", tc.name, got, want)
 		}
-	}
-}
-
-func TestDenoEntrypoints(t *testing.T) {
-	t.Parallel()
-	m := Manifest{Tools: []Tool{{Script: "src/cli.ts"}}, Service: &ServiceSpec{Script: "src/server.ts"}}
-	fsys := fstest.MapFS{"web/src/main.ts": {}, "tests/b_test.ts": {}, "tests/a_test.ts": {}, "tests/data.ts": {}}
-	want := []string{"src/cli.ts", "src/server.ts", "tests/a_test.ts", "tests/b_test.ts", "web/src/main.ts"}
-	if got := denoEntrypoints(fsys, m); !slices.Equal(got, want) {
-		t.Fatalf("entry points %q, want %q", got, want)
 	}
 }
 

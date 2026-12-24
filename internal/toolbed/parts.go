@@ -12,7 +12,6 @@ import (
 
 	"github.com/trebi-ai/trebi/internal/harness"
 	"github.com/trebi-ai/trebi/internal/mcpclient"
-	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/skills"
 )
 
@@ -144,15 +143,6 @@ func (s *Service) ExternalSkills(ctx context.Context) ([]skills.ExternalSkill, e
 		})
 	}
 	return out, nil
-}
-
-// toolSkills gives the run view of toolbed skill rows.
-func toolSkills(rows []atb.SkillRow) []runs.ToolSkill {
-	out := make([]runs.ToolSkill, 0, len(rows))
-	for _, r := range rows {
-		out = append(out, runs.ToolSkill{Name: r.Name, Dir: r.Path})
-	}
-	return out
 }
 
 func (s *Service) syncPart(ctx context.Context, name string, part atb.Part) error {

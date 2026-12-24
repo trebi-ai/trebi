@@ -65,19 +65,6 @@ func TestAnswerRefusesSecretSubmit(t *testing.T) {
 	}
 }
 
-func TestCreateSecretNeedsPlan(t *testing.T) {
-	h := newHarness(t)
-	ctx := context.Background()
-	if _, err := h.svc.CreateSecret(ctx, tools.Actor{Kind: "job"}, CreateOpts{Forms: []FormOpts{secretForm("K")}}); !errors.Is(err, ErrNotRun) {
-		t.Fatalf("no run: %v", err)
-	}
-	actor := h.run(t, "r1")
-	h.grant.ok.Store(false)
-	if _, err := h.svc.CreateSecret(ctx, actor, CreateOpts{Forms: []FormOpts{secretForm("K")}}); !errors.Is(err, ErrPlan) {
-		t.Fatalf("plan: %v", err)
-	}
-}
-
 func TestRequestValueNeverInRequestsTable(t *testing.T) {
 	h := newHarness(t)
 	ctx := context.Background()
@@ -132,4 +119,17 @@ func toString(v any) string {
 		return x
 	}
 	return ""
+}
+
+func TestCreateSecretNeedsPlan(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	if _, err := h.svc.CreateSecret(ctx, tools.Actor{Kind: "job"}, CreateOpts{Forms: []FormOpts{secretForm("K")}}); !errors.Is(err, ErrNotRun) {
+		t.Fatalf("no run: %v", err)
+	}
+	actor := h.run(t, "r1")
+	h.grant.ok.Store(false)
+	if _, err := h.svc.CreateSecret(ctx, actor, CreateOpts{Forms: []FormOpts{secretForm("K")}}); !errors.Is(err, ErrPlan) {
+		t.Fatalf("plan: %v", err)
+	}
 }

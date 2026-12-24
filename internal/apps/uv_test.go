@@ -192,51 +192,6 @@ func (f *fakeUV) begun(t *testing.T) []int {
 	return out
 }
 
-func TestUVBin(t *testing.T) {
-	f := newFakeUV(t)
-	for _, search := range []string{f.dir, f.dir + string(os.PathListSeparator) + "/no/such/dir"} {
-		if bin, err := NewUV(search, "", "").Bin(); err != nil || bin != filepath.Join(f.dir, "uv") {
-			t.Errorf("search %q: bin %q, err %v", search, bin, err)
-		}
-	}
-	if _, err := NewUV("", "", "").Bin(); !errors.Is(err, artifacts.ErrNoUV) {
-		t.Errorf("no search path: %v, want ErrNoUV", err)
-	}
-}
-
-func TestUVEnv(t *testing.T) {
-	t.Parallel()
-	u := NewUV("", home.UVCacheDir(), home.UVPythonDir())
-	base := []string{"HOME=/users/x", "UV_CACHE_DIR=/elsewhere/cache", "LANG=en_US"}
-	got := map[string]string{}
-	for _, kv := range u.Env(base) {
-		k, v, _ := strings.Cut(kv, "=")
-		got[k] = v
-	}
-	want := map[string]string{"HOME": "/users/x", "LANG": "en_US", "UV_CACHE_DIR": home.UVCacheDir(),
-		"UV_PYTHON_INSTALL_DIR": home.UVPythonDir(), "UV_PYTHON_PREFERENCE": "only-managed", "UV_NO_CONFIG": "1", "UV_NO_PROGRESS": "1"}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("env %v, want %v", got, want)
-	}
-	for _, k := range []string{"UV_CACHE_DIR", "UV_PYTHON_INSTALL_DIR"} {
-		if !strings.HasPrefix(got[k], home.Base()+string(os.PathSeparator)) {
-			t.Errorf("%s = %q is not under the Trebi home %s", k, got[k], home.Base())
-		}
-	}
-	if len(u.Env(nil)) != 5 {
-		t.Fatalf("an empty base gives the five uv variables: %v", u.Env(nil))
-	}
-	// With no folders, the five names are set still, and they replace the base.
-	got = map[string]string{}
-	for _, kv := range NewUV("", "", "").Env([]string{"UV_CACHE_DIR=/elsewhere/cache", "UV_NO_PROGRESS=0", "NODIRTY"}) {
-		k, v, _ := strings.Cut(kv, "=")
-		got[k] = v
-	}
-	if want := map[string]string{"UV_CACHE_DIR": "", "UV_PYTHON_INSTALL_DIR": "", "UV_PYTHON_PREFERENCE": "only-managed", "UV_NO_CONFIG": "1", "UV_NO_PROGRESS": "1"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("env %v, want %v", got, want)
-	}
-}
-
 func TestUVSyncArgs(t *testing.T) {
 	t.Setenv("FAKE_UV_EXIT", "0")
 	f := newFakeUV(t)

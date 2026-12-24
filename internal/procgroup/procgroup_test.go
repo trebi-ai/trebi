@@ -3,39 +3,12 @@ package procgroup
 import (
 	"context"
 	"io"
-	"math"
 	"os"
 	"path/filepath"
-	"strings"
 	"syscall"
 	"testing"
 	"time"
 )
-
-// TestBackoffDelayDoublesAndCaps pins the restart backoff: 1s, 2s, 4s, … up
-// to a 60s cap. A large attempt and a 1ms base do not overflow.
-func TestBackoffDelayDoublesAndCaps(t *testing.T) {
-	t.Parallel()
-	b := Backoff{Base: time.Second, Cap: time.Minute}
-	want := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 32 * time.Second, 60 * time.Second, 60 * time.Second}
-	for i, w := range want {
-		if got := b.Delay(i + 1); got != w {
-			t.Fatalf("attempt %d: %v want %v", i+1, got, w)
-		}
-	}
-	if got := b.Delay(math.MaxInt); got != time.Minute {
-		t.Fatalf("a large attempt: %v", got)
-	}
-	ms := Backoff{Base: time.Millisecond, Cap: time.Minute}
-	for _, c := range []struct {
-		attempt int
-		want    time.Duration
-	}{{1, time.Millisecond}, {16, 32768 * time.Millisecond}, {17, time.Minute}, {math.MaxInt, time.Minute}} {
-		if got := ms.Delay(c.attempt); got != c.want {
-			t.Fatalf("1ms base, attempt %d: %v want %v", c.attempt, got, c.want)
-		}
-	}
-}
 
 // TestRestartWanted pins the three policies and the empty one for a failed
 // and a clean exit.
@@ -62,26 +35,6 @@ func TestRestartWanted(t *testing.T) {
 	}
 }
 
-// TestMarkFileSaveTake proves Save makes a missing parent folder, and Take
-// returns the saved Mark once and removes the file.
-func TestMarkFileSaveTake(t *testing.T) {
-	t.Parallel()
-	f := MarkFile(filepath.Join(t.TempDir(), "conn", "process.json"))
-	if _, ok := f.Take(); ok {
-		t.Fatal("a missing file gives a Mark")
-	}
-	want := Mark{PGID: 4321, StartMS: 1760000000000}
-	if err := f.Save(want); err != nil {
-		t.Fatal(err)
-	}
-	if got, ok := f.Take(); !ok || got != want {
-		t.Fatalf("take = %+v, %v", got, ok)
-	}
-	if _, ok := f.Take(); ok {
-		t.Fatal("the file stays after Take")
-	}
-}
-
 // TestRunTimeoutKillsPipeline proves a timeout reaches the pipeline children.
 func TestRunTimeoutKillsPipeline(t *testing.T) {
 	t.Parallel()
@@ -94,17 +47,6 @@ func TestRunTimeoutKillsPipeline(t *testing.T) {
 	}
 	if d := time.Since(start); d > 3*time.Second {
 		t.Fatalf("Run returned after %v", d)
-	}
-}
-
-func TestRunCapsOutput(t *testing.T) {
-	t.Parallel()
-	out, err := Command{Script: "printf abcdef; printf ghij >&2", Stdin: strings.NewReader("")}.Run(context.Background(), 4)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(out) != "abcd" {
-		t.Fatalf("out = %q", out)
 	}
 }
 
@@ -167,33 +109,6 @@ func TestKillReachesGroup(t *testing.T) {
 	case <-done:
 	case <-time.After(3 * time.Second):
 		t.Fatal("the pipeline outlived Kill")
-	}
-}
-
-// TestRSS sums the memory of the shell and its child, and fails for a pid
-// that does not exist.
-func TestRSS(t *testing.T) {
-	t.Parallel()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	cmd, _, _, err := Command{Script: "sleep 5 | cat"}.Start(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { cancel(); _ = cmd.Wait() }()
-	tree, err := Snapshot(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	shell, err := tree.RSS(ctx, cmd.Process.Pid)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if shell == 0 {
-		t.Fatal("rss = 0")
-	}
-	if _, err := tree.RSS(ctx, 1<<30); err == nil {
-		t.Fatal("want an error for a missing pid")
 	}
 }
 

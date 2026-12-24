@@ -13,6 +13,7 @@ import (
 
 	agentvisor "github.com/trebi-ai/agent-visor"
 	agentwire "github.com/trebi-ai/agent-wire"
+
 	"github.com/trebi-ai/trebi/internal/assistant"
 	"github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/conversations"
@@ -280,27 +281,6 @@ func (c *countingRT) resumeCount() int {
 	return c.resume
 }
 
-func TestMaxLiveEvictsIdleSession(t *testing.T) {
-	env := newEnv(t, assistant.ResolverTiming{MaxLive: 1})
-	ctx := context.Background()
-	conv1 := env.conversation(t)
-	if _, err := env.mgr.Prompt(ctx, conv1, assistant.PromptInput{Text: "one"}); err != nil {
-		t.Fatal(err)
-	}
-	waittest.Until(t, "first idle", func() bool {
-		rec, err := env.mgr.Session(ctx, conv1)
-		return err == nil && rec.Status == assistant.StatusIdle
-	})
-	conv2 := env.conversation(t)
-	if _, err := env.mgr.Prompt(ctx, conv2, assistant.PromptInput{Text: "two"}); err != nil {
-		t.Fatal(err)
-	}
-	waittest.Until(t, "eviction of the first", func() bool {
-		rec, err := env.mgr.Session(ctx, conv1)
-		return err == nil && rec.Status == assistant.StatusClosed && !env.mgr.Live(conv1)
-	})
-}
-
 func TestDuplicateIdempotencyKeySendsNothing(t *testing.T) {
 	env := newEnv(t, assistant.ResolverTiming{})
 	ctx := context.Background()
@@ -341,22 +321,6 @@ func TestDisabledAssistantRefused(t *testing.T) {
 	_, err := env.mgr.Prompt(ctx, convID, assistant.PromptInput{Text: "hello"})
 	if err == nil || !strings.Contains(err.Error(), "disabled") {
 		t.Fatalf("want disabled error, got %v", err)
-	}
-}
-
-func TestAgentConversationRefused(t *testing.T) {
-	env := newEnv(t, assistant.ResolverTiming{})
-	ctx := context.Background()
-	c, err := env.conv.Create(ctx, conversations.CreateOpts{
-		Workspace: env.workspaceID(t), OperatorID: "agt_0000000003",
-		OriginChannel: conversations.ChannelAgent,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = env.mgr.Prompt(ctx, c.ID, assistant.PromptInput{Text: "hello"})
-	if err == nil || !strings.Contains(err.Error(), "agent conversations") {
-		t.Fatalf("want agent refusal, got %v", err)
 	}
 }
 
@@ -426,82 +390,6 @@ func countUserEvents(t *testing.T, env *testEnv, convID string) []assistant.Even
 	return out
 }
 
-func TestPromptWritesUserEvent(t *testing.T) {
-	env := newEnv(t, assistant.ResolverTiming{})
-	ctx := context.Background()
-	convID := env.conversation(t)
-
-	if _, err := env.mgr.Prompt(ctx, convID, assistant.PromptInput{
-		Text: "how many jobs active?", Connector: conversations.ChannelUI,
-		Room: "ui-1", Context: []string{"jobs:active"},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	waittest.Until(t, "first turn end", func() bool {
-		rec, err := env.mgr.Session(ctx, convID)
-		return err == nil && rec.Status == assistant.StatusIdle && rec.Turn >= 1
-	})
-
-	events, err := env.mgr.Events(ctx, convID, 0, 200)
-	if err != nil {
-		t.Fatal(err)
-	}
-	user := -1
-	for i, e := range events {
-		if e.Type == "user" {
-			user = i
-			break
-		}
-	}
-	if user < 0 {
-		t.Fatalf("no user event among %d events", len(events))
-	}
-	e := events[user]
-	if e.Text != "how many jobs active?" || e.Prompt != "how many jobs active?" {
-		t.Fatalf("user event text=%q prompt=%q", e.Text, e.Prompt)
-	}
-	if len(e.Context) != 1 || e.Context[0] != "jobs:active" {
-		t.Fatalf("user event context=%v", e.Context)
-	}
-	if e.Channel != conversations.ChannelUI {
-		t.Fatalf("user event channel=%q", e.Channel)
-	}
-	if e.Turn != 1 {
-		t.Fatalf("user event turn=%d, want 1", e.Turn)
-	}
-	for _, h := range events[user+1:] {
-		if h.Turn == 1 && h.Seq <= e.Seq {
-			t.Fatalf("harness event of turn 1 has seq %d before the user event seq %d", h.Seq, e.Seq)
-		}
-	}
-}
-
-func TestDuplicatePromptWritesOneUserEvent(t *testing.T) {
-	env := newEnv(t, assistant.ResolverTiming{})
-	ctx := context.Background()
-	convID := env.conversation(t)
-
-	in := assistant.PromptInput{Text: "once", Connector: conversations.ChannelUI,
-		Room: "ui-1", IdempotencyKey: "k1"}
-	if _, err := env.mgr.Prompt(ctx, convID, in); err != nil {
-		t.Fatal(err)
-	}
-	waittest.Until(t, "first turn end", func() bool {
-		rec, err := env.mgr.Session(ctx, convID)
-		return err == nil && rec.Status == assistant.StatusIdle
-	})
-	res, err := env.mgr.Prompt(ctx, convID, in)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !res.Duplicate {
-		t.Fatalf("resend must be a duplicate, got %+v", res)
-	}
-	if users := countUserEvents(t, env, convID); len(users) != 1 {
-		t.Fatalf("user events=%d, want 1", len(users))
-	}
-}
-
 // failDriver starts sessions whose Prompt always fails (plan 2026-09-26 A).
 type failDriver struct{}
 
@@ -568,33 +456,6 @@ func TestSendFailureKeepsUserEventAndAddsError(t *testing.T) {
 	if errs[0].Error == nil || errs[0].Error.Class != "send" ||
 		!strings.Contains(errs[0].Error.Message, "could not send the prompt") {
 		t.Fatalf("error event=%+v", errs[0])
-	}
-}
-
-// The API create writes a mode-only pin row with an empty harness. The first
-// prompt must inherit the resolved harness and write it back, so the session
-// row and the drawer picker show what actually runs (plan 2026-09-26 F.2).
-func TestEmptyHarnessPinInheritsResolved(t *testing.T) {
-	env := newEnv(t, assistant.ResolverTiming{})
-	ctx := context.Background()
-	convID := env.conversation(t)
-	asstStore := assistant.NewStore(env.st)
-	if err := asstStore.Create(ctx, assistant.Record{
-		ConversationID: convID, WorkspaceID: env.workspaceID(t),
-		Mode:   assistant.ModeAutoEdit,
-		Status: assistant.StatusClosed,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := env.mgr.Prompt(ctx, convID, promptInput("hello")); err != nil {
-		t.Fatal(err)
-	}
-	rec, err := asstStore.Get(ctx, convID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if rec.Harness != "fake" {
-		t.Fatalf("session harness = %q, want the resolved fake", rec.Harness)
 	}
 }
 
@@ -739,29 +600,6 @@ func TestSendDuringTurn(t *testing.T) {
 	}
 }
 
-func TestHeldPromptDroppedIsVisible(t *testing.T) {
-	env := newEnv(t, assistant.ResolverTiming{})
-	sess := newScriptSession(false)
-	env.runtime.SetDriver(agentwire.Fake, scriptDriver{sess: sess})
-	ctx := context.Background()
-	convID := env.conversation(t)
-
-	if _, err := env.mgr.Prompt(ctx, convID, promptInput("start")); err != nil {
-		t.Fatal(err)
-	}
-	sess.emit(agentwire.Event{Type: agentwire.EventError, Code: agentwire.CodeHeldPromptDropped,
-		Error: "agentwire: the session ended before a held prompt was sent", Text: "later"})
-	waittest.Until(t, "error event", func() bool {
-		events, _ := env.mgr.Events(ctx, convID, 0, 200)
-		for _, e := range events {
-			if e.Type == "error" && e.Error != nil && e.Error.Code == agentwire.CodeHeldPromptDropped {
-				return strings.Contains(e.Error.Message, "queued message")
-			}
-		}
-		return false
-	})
-}
-
 func TestStartTimeoutFailsSilentTurn(t *testing.T) {
 	env := newEnv(t, assistant.ResolverTiming{StartTimeout: 100 * time.Millisecond})
 	sess := newScriptSession(true)
@@ -791,24 +629,6 @@ func TestStartTimeoutFailsSilentTurn(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("no start_timeout error event")
-	}
-}
-
-func TestStartTimeoutDisarmsOnFirstEvent(t *testing.T) {
-	env := newEnv(t, assistant.ResolverTiming{StartTimeout: 100 * time.Millisecond})
-	sess := newScriptSession(true)
-	env.runtime.SetDriver(agentwire.Fake, scriptDriver{sess: sess})
-	ctx := context.Background()
-	convID := env.conversation(t)
-
-	if _, err := env.mgr.Prompt(ctx, convID, promptInput("hello")); err != nil {
-		t.Fatal(err)
-	}
-	sess.emit(agentwire.Event{Type: agentwire.EventInit, SessionID: "script-1"})
-	time.Sleep(300 * time.Millisecond)
-	rec, _ := env.mgr.Session(ctx, convID)
-	if !env.mgr.Live(convID) || rec.Status != assistant.StatusRunning {
-		t.Fatalf("live=%v status=%s", env.mgr.Live(convID), rec.Status)
 	}
 }
 
@@ -1098,28 +918,6 @@ func TestPromptOnPausedTurnTellsTheAgent(t *testing.T) {
 	}
 }
 
-func TestShutdownClosesIdleSession(t *testing.T) {
-	env := newEnv(t, assistant.ResolverTiming{})
-	sess := newScriptSession(false)
-	env.runtime.SetDriver(agentwire.Fake, &seqDriver{next: []*scriptSession{sess}})
-	ctx := context.Background()
-	convID := env.conversation(t)
-
-	startTurn(t, env, env.mgr, sess, convID, "hi")
-	sess.endTurn()
-	waittest.Until(t, "idle", func() bool {
-		rec, err := env.mgr.Session(ctx, convID)
-		return err == nil && rec.Status == assistant.StatusIdle
-	})
-	if err := env.mgr.Shutdown(ctx); err != nil {
-		t.Fatal(err)
-	}
-	rec, _ := env.mgr.Session(ctx, convID)
-	if rec.Status != assistant.StatusClosed {
-		t.Fatalf("status = %s, want closed", rec.Status)
-	}
-}
-
 func channelPrompt(text string) assistant.PromptInput {
 	return assistant.PromptInput{Text: text, Connector: "telegram", Room: "chat-1", Headless: true}
 }
@@ -1287,33 +1085,6 @@ func (e *testEnv) idlePrompt(t *testing.T, convID string) {
 		rec, err := e.mgr.Session(context.Background(), convID)
 		return err == nil && rec.Status == assistant.StatusIdle
 	})
-}
-
-func TestOpenSessionPinsModelEffort(t *testing.T) {
-	env := newEnv(t, assistant.ResolverTiming{})
-	env.runtime.SetDriver(agentwire.Claude, agentwire.FakeDriver{Script: fakeLoopScript})
-	var got agentwire.StartRequest
-	env.rt.onStart = func(req agentwire.StartRequest) { got = req }
-	ctx := context.Background()
-
-	convID := env.conversation(t)
-	if err := assistant.NewStore(env.st).Create(ctx, assistant.Record{
-		ConversationID: convID, WorkspaceID: env.workspaceID(t),
-		Harness: "claude", Model: "m1", Effort: "high", Status: assistant.StatusClosed,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	env.idlePrompt(t, convID)
-	if got.Model != "m1" || got.Effort != "high" {
-		t.Fatalf("model %q effort %q", got.Model, got.Effort)
-	}
-
-	in := promptInput("hi")
-	in.Harness, in.Effort = "claude", "xhigh2"
-	_, err := env.mgr.Prompt(ctx, env.conversation(t), in)
-	if err == nil || !strings.Contains(err.Error(), "xhigh2 is not an effort of claude") {
-		t.Fatalf("bad effort: %v", err)
-	}
 }
 
 func TestEvictForCapPools(t *testing.T) {

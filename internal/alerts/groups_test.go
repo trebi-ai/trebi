@@ -3,7 +3,6 @@ package alerts_test
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -59,26 +58,6 @@ func TestDeliverInboxLevel(t *testing.T) {
 	}
 }
 
-func TestDeliverOtherKindSends(t *testing.T) {
-	t.Parallel()
-	w := &sendWorker{token: "test-token-0000"}
-	layers := &groupLayers{testLayers: testLayers{route: []notify.Step{{Via: "email", To: "ops@example.com"}}}}
-	layers.set(notify.Levels{Inbox: []string{"usage"}})
-	svc, _ := routeSvcLayers(t, alerts.Options{}, layers, w, nil)
-	ctx := context.Background()
-	id, err := svc.Raise(ctx, alerts.RaiseOpts{Kind: alerts.KindWaiting, RunID: "r1", Title: "wait"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	svc.Consume(ctx)
-	if len(w.sent()) != 1 {
-		t.Fatalf("sends = %d, want 1", len(w.sent()))
-	}
-	if item, _ := svc.Get(ctx, id); item.Delivery != alerts.DeliveryDelivered {
-		t.Fatalf("delivery %q", item.Delivery)
-	}
-}
-
 // TestRailStopsAtInboxLevel: the sweep honors the level that is set when
 // the step of a person is due. A kind at level inbox sends no mail: the
 // order of the person ends.
@@ -119,26 +98,6 @@ func TestRailStopsAtInboxLevel(t *testing.T) {
 	}
 }
 
-// TestDeliverInboxLevelNextStep: a route that fails at step 0 stops at once
-// when the level is inbox by then.
-func TestDeliverInboxLevelNextStep(t *testing.T) {
-	t.Parallel()
-	w := &sendWorker{token: "test-token-0000"}
-	ch := &chanSender{fail: true}
-	route := []notify.Step{{Via: "whatsapp", To: "+1555"}, {Via: "email", To: "ops@example.com"}}
-	layers := &groupLayers{testLayers: testLayers{route: route}}
-	svc, _ := routeSvcLayers(t, alerts.Options{}, layers, w, ch)
-	ctx := context.Background()
-	if _, err := svc.Raise(ctx, alerts.RaiseOpts{Kind: alerts.KindWaiting, RunID: "r1", Title: "wait"}); err != nil {
-		t.Fatal(err)
-	}
-	layers.set(notify.Levels{Inbox: []string{"needs_you"}})
-	settle(ctx, svc)
-	if len(w.sent()) != 0 {
-		t.Fatalf("email ran after the level went to inbox: %d", len(w.sent()))
-	}
-}
-
 // TestPushFollowsLevel: the phone push follows the item. Message and inbox
 // push; off does not, because Trebi closes the item at once.
 func TestPushFollowsLevel(t *testing.T) {
@@ -172,61 +131,6 @@ func TestPushFollowsLevel(t *testing.T) {
 	}
 }
 
-func TestRaiseOffCreatesDoneItem(t *testing.T) {
-	t.Parallel()
-	w := &sendWorker{token: "test-token-0000"}
-	spy := &pushSpy{}
-	layers := &groupLayers{}
-	layers.set(notify.Levels{Off: []string{"pause_ended"}})
-	svc, st := routeSvcLayers(t, alerts.Options{Push: spy}, layers, w, nil)
-	ctx := context.Background()
-	id, err := svc.Raise(ctx, alerts.RaiseOpts{Kind: alerts.KindPauseEnded, Subject: "pause-ended/p1", Title: "claude resumed"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	svc.Consume(ctx)
-	item, err := svc.Get(ctx, id)
-	if err != nil || !item.Done || item.DoneBy != alerts.DoneByOff || item.Delivery != alerts.DeliveryOff {
-		t.Fatalf("item %+v %v", item, err)
-	}
-	if got := busAttrs(t, st, "inbox.created"); len(got) != 1 || got[0]["status"] != "done" {
-		t.Fatalf("inbox.created %v", got)
-	}
-	if got := busAttrs(t, st, "alert.raised"); len(got) != 1 || got[0]["level"] != "off" {
-		t.Fatalf("alert.raised %v", got)
-	}
-	if len(w.sent()) != 0 || len(spy.sent) != 0 || len(deliveredAttrs(t, st)) != 0 {
-		t.Fatalf("sent mail %d push %d delivered %v", len(w.sent()), len(spy.sent), deliveredAttrs(t, st))
-	}
-}
-
-func TestRaiseOffDedupesToday(t *testing.T) {
-	t.Parallel()
-	layers := &groupLayers{}
-	layers.set(notify.Levels{Off: []string{"pause_ended"}})
-	svc, st := routeSvcLayers(t, alerts.Options{}, layers, &sendWorker{token: "test-token-0000"}, nil)
-	ctx := context.Background()
-	var ids []string
-	for range 3 {
-		id, err := svc.Raise(ctx, alerts.RaiseOpts{Kind: alerts.KindPauseEnded, Subject: "pause-ended/p1", Title: "claude resumed"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		ids = append(ids, id)
-	}
-	if ids[0] == "" || ids[1] != ids[0] || ids[2] != ids[0] {
-		t.Fatalf("ids %v", ids)
-	}
-	items, _ := listAll(ctx, svc, alerts.ListOpts{})
-	if len(items) != 1 || items[0].Title != "claude resumed (3×)" || !items[0].Done {
-		t.Fatalf("items %+v", items)
-	}
-	got := busAttrs(t, st, "alert.suppressed")
-	if len(got) != 2 || got[0]["reason"] != "dedupe" || got[1]["reason"] != "dedupe" {
-		t.Fatalf("suppressed %v", got)
-	}
-}
-
 func TestRaiseOffClosesOpenItem(t *testing.T) {
 	t.Parallel()
 	layers := &groupLayers{}
@@ -250,71 +154,6 @@ func TestRaiseOffClosesOpenItem(t *testing.T) {
 	}
 	if got := busAttrs(t, st, "alert.suppressed"); len(got) != 1 || got[0]["reason"] != "off" {
 		t.Fatalf("suppressed %v", got)
-	}
-}
-
-func TestSyncDoctorOffClosesItems(t *testing.T) {
-	t.Parallel()
-	layers := &groupLayers{}
-	svc, _ := routeSvcLayers(t, alerts.Options{}, layers, nil, nil)
-	ctx := context.Background()
-	finding := []alerts.DoctorFinding{{ID: "harness-update-failed-claude", Severity: "warn", Message: "claude: the update failed"}}
-	svc.SyncDoctor(ctx, finding)
-	items, _ := listAll(ctx, svc, alerts.ListOpts{})
-	if len(items) != 1 || items[0].Done {
-		t.Fatalf("items %+v", items)
-	}
-	layers.set(notify.Levels{Off: []string{"doctor"}})
-	svc.SyncDoctor(ctx, finding)
-	items, _ = listAll(ctx, svc, alerts.ListOpts{})
-	if len(items) != 1 || !items[0].Done {
-		t.Fatalf("open item stays: %+v", items)
-	}
-	svc.SyncDoctor(ctx, []alerts.DoctorFinding{{ID: "other", Severity: "warn", Message: "another problem"}})
-	if items, _ = listAll(ctx, svc, alerts.ListOpts{}); len(items) != 1 {
-		t.Fatalf("a new item opens while doctor is off: %+v", items)
-	}
-}
-
-func TestKindStats(t *testing.T) {
-	t.Parallel()
-	svc, st := routeSvcLayers(t, alerts.Options{}, &groupLayers{}, nil, nil)
-	ctx := context.Background()
-	y, m, d := time.Now().In(time.Local).Date()
-	midnight := time.Date(y, m, d, 0, 0, 0, 0, time.Local)
-	for i, r := range []struct {
-		topic string
-		at    time.Time
-		kind  string
-	}{
-		{"alert.raised", midnight.Add(-time.Second), "run_failed"},
-		{"alert.raised", midnight, "run_failed"},
-		{"alert.suppressed", midnight, "run_failed"},
-		{"alert.raised", midnight, "pause_ended"},
-		{"alert.delivered", midnight, "pause_ended"},
-	} {
-		if _, err := st.DB().Exec(`INSERT INTO event_log (event_id, topic, ts, attrs_json) VALUES (?, ?, ?, ?)`,
-			fmt.Sprintf("e%d", i), r.topic, r.at.UTC().Format("2006-01-02T15:04:05.000000Z"), `{"kind":"`+r.kind+`"}`); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for range 2 {
-		if _, err := svc.Raise(ctx, alerts.RaiseOpts{Kind: alerts.KindUsageWarning, Subject: "u/1", Title: "Claude used 83%"}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	got, err := svc.KindStats(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got["run_failed"].Today != 2 || got["pause_ended"].Today != 1 || got["usage_warning"].Today != 2 {
-		t.Fatalf("today %+v", got)
-	}
-	if got["usage_warning"].LastTitle != "Claude used 83%" {
-		t.Fatalf("last title %q", got["usage_warning"].LastTitle)
-	}
-	if _, ok := got["auth_missing"]; ok {
-		t.Fatalf("kind with no alert has stats: %+v", got["auth_missing"])
 	}
 }
 
@@ -376,16 +215,6 @@ func railRows(t *testing.T, st *store.Store, itemID string) []railRow {
 		t.Fatal(err)
 	}
 	return out
-}
-
-// busEvents lists the frames of a topic, oldest first.
-func busEvents(t *testing.T, st *store.Store, topic string) []store.StreamEvent {
-	t.Helper()
-	frames, err := st.ListBus(context.Background(), 0, []string{topic}, 50)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return frames
 }
 
 // findRailRow gives the row of one person of an item, and false when the

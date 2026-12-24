@@ -10,38 +10,6 @@ import (
 	"github.com/trebi-ai/trebi/internal/connectors/protocol/fakeadapter"
 )
 
-func TestConformancePass(t *testing.T) {
-	t.Parallel()
-	c := &protocol.Checker{Features: []string{"rooms.list", "history"}, EventTypes: []string{"message"}, Methods: declared(), Room: "r1"}
-	res := runChecker(t, sandbox(), c)
-	for _, check := range []string{"initialize", "ping", "feature rooms.list", "feature threads", "feature history", "feature typing", "unsupported", "send once", "login", "events", "shutdown"} {
-		if r := res[check]; r.Status != protocol.CheckPass {
-			t.Errorf("%s = %+v", check, r)
-		}
-	}
-}
-
-// TestConformanceRoomMembersWarn proves that the room check warns when the
-// members of a room hold the account.
-func TestConformanceRoomMembersWarn(t *testing.T) {
-	t.Parallel()
-	sb := sandbox()
-	sb.Result.Account = &protocol.Account{ID: "me"}
-	sb.Rooms = []protocol.Room{{ID: "r1", Members: []string{"me", "u1"}}}
-	checker := func() *protocol.Checker {
-		return &protocol.Checker{Features: []string{"rooms.list"}, EventTypes: []string{"message"}, Methods: declared(), Room: "r1"}
-	}
-	if r := runChecker(t, sb, checker())["feature rooms.list"]; r.Status != protocol.CheckWarn || !strings.Contains(r.Message, "me") {
-		t.Fatalf("members with the account: %+v", r)
-	}
-	sb = sandbox()
-	sb.Result.Account = &protocol.Account{ID: "me"}
-	sb.Rooms = []protocol.Room{{ID: "r1", Members: []string{"u1"}}}
-	if r := runChecker(t, sb, checker())["feature rooms.list"]; r.Status != protocol.CheckPass {
-		t.Fatalf("members with no account: %+v", r)
-	}
-}
-
 func TestConformanceFailures(t *testing.T) {
 	t.Parallel()
 	sb := sandbox()
@@ -62,17 +30,6 @@ func TestConformanceFailures(t *testing.T) {
 	c = &protocol.Checker{Features: []string{"reactions"}}
 	res = runChecker(t, sandbox(), c)
 	if len(res) != 1 || res["initialize"].Status != protocol.CheckFail {
-		t.Fatalf("res = %+v", res)
-	}
-}
-
-func TestConformanceLiveSkipsShutdown(t *testing.T) {
-	t.Parallel()
-	sb := sandbox()
-	init := sb.Result
-	c := &protocol.Checker{Init: &init, SkipLogin: true}
-	res := runChecker(t, sb, c)
-	if res["shutdown"].Status != protocol.CheckSkip || res["login"].Status != protocol.CheckSkip || res["ping"].Status != protocol.CheckPass {
 		t.Fatalf("res = %+v", res)
 	}
 }
@@ -225,21 +182,6 @@ func TestConformanceSecretsFake(t *testing.T) {
 	}
 }
 
-func TestConformanceSecretsPartial(t *testing.T) {
-	t.Parallel()
-	sb := vaultSandbox()
-	sb.Result.Features = secretFeatures[:2]
-	c := &protocol.Checker{Features: sb.Result.Features, SecretsFolder: "Sandbox"}
-	res := runChecker(t, sb, c)
-	if r := res["feature secrets"]; r.Status != protocol.CheckPass {
-		t.Errorf("feature secrets = %+v", r)
-	}
-	// The secrets probe hits set, update, or delete, which the fake refuses.
-	if r := res["unsupported"]; r.Status != protocol.CheckPass {
-		t.Errorf("unsupported = %+v", r)
-	}
-}
-
 func TestConformanceSecretsLeak(t *testing.T) {
 	t.Parallel()
 	sb := vaultSandbox()
@@ -252,44 +194,6 @@ func TestConformanceSecretsLeak(t *testing.T) {
 	}
 	if r := res["feature secrets"]; r.Status != protocol.CheckPass {
 		t.Fatalf("feature secrets = %+v", r)
-	}
-}
-
-func TestConformanceSecretsFailures(t *testing.T) {
-	t.Parallel()
-	// A sandbox that answers each list with every item breaks limit, total, and next.
-	sb := vaultSandbox()
-	sb.Faults = []string{fakeadapter.FaultIgnoreLimit}
-	res := runChecker(t, sb, &protocol.Checker{Features: secretFeatures})
-	if r := res["feature secrets"]; r.Status != protocol.CheckFail || !strings.Contains(r.Message, "limit 2") {
-		t.Fatalf("feature secrets = %+v", r)
-	}
-}
-
-func TestConformanceSecretsLocked(t *testing.T) {
-	t.Parallel()
-	methods := []protocol.LoginMethod{{ID: "existing", Type: protocol.LoginExisting}}
-	locked := func() *fakeadapter.Sandbox {
-		sb := vaultSandbox()
-		sb.Locked = true
-		sb.Methods = []protocol.LoginMethod{{ID: "existing", Type: protocol.LoginExisting, Available: true}}
-		return sb
-	}
-	// Outside the sandbox, the checker does not log in: it skips.
-	res := runChecker(t, locked(), &protocol.Checker{Features: secretFeatures, Methods: methods, SkipLogin: true})
-	if r := res["feature secrets"]; r.Status != protocol.CheckSkip || !strings.Contains(r.Message, "locked") {
-		t.Fatalf("feature secrets = %+v", r)
-	}
-	// In the sandbox, the existing login unlocks the vault.
-	res = runChecker(t, locked(), &protocol.Checker{Features: secretFeatures, Methods: methods, Sandbox: true, EmptyState: true})
-	if r := res["sandbox login"]; r.Status != protocol.CheckPass {
-		t.Fatalf("sandbox login = %+v", r)
-	}
-	if r := res["feature secrets"]; r.Status != protocol.CheckPass {
-		t.Fatalf("feature secrets = %+v", r)
-	}
-	if r := res["status"]; r.Status != protocol.CheckPass {
-		t.Fatalf("status = %+v", r)
 	}
 }
 

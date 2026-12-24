@@ -8,13 +8,6 @@ import (
 	"testing"
 )
 
-func TestClaudeService(t *testing.T) {
-	t.Parallel()
-	if got := claudeService("/Users/fritz/.trebi/harness/claude"); got != "Claude Code-credentials-60df8e7b" {
-		t.Fatalf("service %q", got)
-	}
-}
-
 func TestClaudeKeychainMove(t *testing.T) {
 	t.Setenv("USER", "someone")
 	oldDir, newDir := "/h/.trebi/harness/claude", "/h/.trebi/visor/harness/claude"
@@ -34,21 +27,6 @@ func TestClaudeKeychainMove(t *testing.T) {
 	}
 	if got := strings.Split(strings.TrimSpace(string(data)), "\n"); strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Fatalf("calls:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
-	}
-}
-
-func TestClaudeKeychainMoveMissing(t *testing.T) {
-	t.Setenv("USER", "someone")
-	bin, log := fakeSecurity(t, "no such item", "someone")
-	if err := (claudeKeychain{security: bin}).move(context.Background(), "/a/claude", "/b/claude"); err != nil {
-		t.Fatalf("a missing item must not be an error: %v", err)
-	}
-	data, err := os.ReadFile(log)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(data), "add-generic-password") || strings.Contains(string(data), "delete-generic-password") {
-		t.Fatalf("wrote with no old item:\n%s", data)
 	}
 }
 

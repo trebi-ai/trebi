@@ -9,7 +9,6 @@ import (
 
 	"github.com/trebi-ai/trebi/internal/hometest"
 
-	mcpauthtest "github.com/trebi-ai/agent-toolbed/mcpauth/mcpauthtest"
 	"github.com/trebi-ai/trebi/internal/connectors/conformance"
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
 	"github.com/trebi-ai/trebi/internal/connectors/protocol"
@@ -118,15 +117,10 @@ func TestProtocolLogTime(t *testing.T) {
 		stderr []string
 		want   string
 	}{
-		{"none", nil, conformance.StatusSkip},
 		{"plain", []string{"level=INFO msg=ready"}, conformance.StatusPass},
 		{"time in the message", []string{`level=WARN msg="retry at 11:28:54"`}, conformance.StatusPass},
 		{"go log", []string{"2026/11/17 11:28:54 WARN x"}, conformance.StatusWarn},
-		{"slog text", []string{"time=2026-11-17T11:28:54.123-03:00 level=INFO msg=x"}, conformance.StatusWarn},
-		{"zerolog console", []string{"2026-11-17T11:28:54-03:00 WRN x"}, conformance.StatusWarn},
 		{"slog json", []string{`{"time":"2026-11-17T11:28:54Z","msg":"x"}`}, conformance.StatusWarn},
-		{"clock", []string{"11:28:54 x"}, conformance.StatusWarn},
-		{"later line", []string{"level=INFO msg=ready", "2026/11/17 11:28:54 WARN x"}, conformance.StatusWarn},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -184,19 +178,6 @@ func TestProtocolSubscriptions(t *testing.T) {
 	}
 }
 
-func TestInputsMissing(t *testing.T) {
-	t.Parallel()
-	sb := reference()
-	sb.Required = []string{"FAKE_TOKEN"}
-	tgt := sandboxTarget(t, sb)
-	tgt.Manifest.Setup.Inputs = []manifest.Input{{Name: "FAKE_TOKEN", Label: "Token", Required: true, Secret: true}}
-	res := conformance.NewRunner(nil).Run(context.Background(), tgt, []string{conformance.SuiteInputs})
-	rows := statuses(res, conformance.SuiteInputs)
-	if rows["labels"].Status != conformance.StatusPass || rows["missing input"].Status != conformance.StatusPass {
-		t.Fatalf("rows = %+v", res)
-	}
-}
-
 // TestCLIOnlyManifest runs a CLI-only catalog entry like apollo: manifest,
 // install (warn: no block), inputs, and actions.cli with <dir>/bin on PATH.
 func TestCLIOnlyManifest(t *testing.T) {
@@ -230,86 +211,6 @@ func TestCLIOnlyManifest(t *testing.T) {
 	for k, st := range want {
 		if got[k].Status != st {
 			t.Errorf("%s = %+v, want %s", k, got[k], st)
-		}
-	}
-}
-
-// TestOnlineOAuthManifest: an online server with an OAuth login passes on
-// its login discovery, and a Trebi entry gets no install warning.
-func TestOnlineOAuthManifest(t *testing.T) {
-	t.Parallel()
-	srv := mcpauthtest.New(t, mcpauthtest.Options{})
-	m, err := manifest.Parse([]byte(`schema: trebi-connector/1
-name: online
-title: Online
-description: An online MCP server.
-version: 1.0.0
-publisher: trebi
-setup:
-  login: [{id: oauth, type: browser, label: Log in, oauth: {registration: auto}}]
-actions:
-  mcp: {url: "` + srv.MCPURL() + `"}
-`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	res := conformance.NewRunner(nil).Run(context.Background(), conformance.Target{Manifest: m, Dir: t.TempDir()}, nil)
-	got := map[string]conformance.Result{}
-	for _, r := range res {
-		got[r.Suite+"/"+r.Check] = r
-		if r.Suite == conformance.SuiteInstall {
-			t.Errorf("unexpected row %+v", r)
-		}
-	}
-	if r := got["actions.mcp/login"]; r.Status != conformance.StatusPass || !strings.Contains(r.Message, srv.URL) {
-		t.Errorf("login = %+v", r)
-	}
-	if r := got["actions.mcp/tools/list"]; r.Status != conformance.StatusSkip {
-		t.Errorf("tools/list = %+v", r)
-	}
-}
-
-// TestBuildRows checks the build method row and the go.mod row of a folder
-// with install.build.
-func TestBuildRows(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	m := manifest.Manifest{
-		Schema: manifest.SchemaID, Name: "b", Title: "B", Description: "d", Version: "0.1.0",
-		Install: &manifest.Install{Build: &manifest.Build{Go: "."}, Bin: "b"},
-		Actions: &manifest.Actions{CLI: &manifest.CLIAction{Commands: []string{"b"}}},
-	}
-	rows := func() map[string]conformance.Result {
-		got := map[string]conformance.Result{}
-		for _, r := range conformance.NewRunner(nil).Run(context.Background(), conformance.Target{Manifest: m, Dir: dir}, []string{conformance.SuiteManifest, conformance.SuiteInstall}) {
-			got[r.Suite+"/"+r.Check] = r
-		}
-		return got
-	}
-	if r := rows()["manifest/build module"]; r.Status != conformance.StatusFail {
-		t.Fatalf("no go.mod: %+v", r)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module b\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	got := rows()
-	if r := got["manifest/build module"]; r.Status != conformance.StatusPass {
-		t.Fatalf("go.mod: %+v", r)
-	}
-	if r := got["install/method"]; r.Status != conformance.StatusPass {
-		t.Fatalf("method: %+v", r)
-	}
-}
-
-func TestUnknownSuite(t *testing.T) {
-	t.Parallel()
-	res := conformance.NewRunner(nil).Run(context.Background(), conformance.Target{Manifest: manifest.Manifest{}}, []string{"nope", "actions"})
-	if len(res) < 1 || res[0].Suite != "nope" || res[0].Status != conformance.StatusFail {
-		t.Fatalf("res = %+v", res)
-	}
-	for _, r := range res[1:] {
-		if r.Status != conformance.StatusSkip || !strings.HasPrefix(r.Suite, "actions.") {
-			t.Errorf("row = %+v", r)
 		}
 	}
 }

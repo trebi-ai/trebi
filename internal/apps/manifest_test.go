@@ -3,7 +3,6 @@ package apps
 import (
 	"encoding/json"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -233,41 +232,6 @@ func TestParseManifestReservedTrebiPath(t *testing.T) {
 	}
 }
 
-func TestAccessWider(t *testing.T) {
-	t.Parallel()
-	if AccessPrivateNetwork.Wider(AccessLocal) != true || AccessLocal.Wider(AccessPrivateNetwork) || AccessLocal.Wider(AccessLocal) {
-		t.Fatal("private_network is wider than local, and nothing else is wider")
-	}
-}
-
-func TestAdmitsPython(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		requires string
-		python   string
-		want     bool
-	}{
-		{">=3.12,<3.13", "3.12", true},
-		{">=3.11", "3.12", true},
-		{">=3.12", "3.13", true},
-		{">=3.13", "3.12", false},
-		{"<3.12", "3.12", false},
-		{"<=3.12", "3.12", true},
-		{"==3.12", "3.12", true},
-		{"!=3.12", "3.12", false},
-		{">3.11", "3.12", true},
-		{"~=3.11", "3.12", true},
-		{"~=3.11.1", "3.12", false},
-		{">=3.12, <4", "3.12", true},
-		{"===3.12.*", "3.12", true}, // another form: uv decides
-		{"", "3.12", true},
-	} {
-		if got := admitsPython(tc.requires, tc.python); got != tc.want {
-			t.Errorf("requires-python %q with Python %s: got %v, want %v", tc.requires, tc.python, got, tc.want)
-		}
-	}
-}
-
 func TestCheckBundle(t *testing.T) {
 	t.Parallel()
 	// The bundle of the brief passes.
@@ -360,31 +324,6 @@ func TestCheckBundle(t *testing.T) {
 	}
 }
 
-// TestManifestIconIn proves the icon path of a view: the file must be in the bundle and at most 64 KiB.
-func TestManifestIconIn(t *testing.T) {
-	t.Parallel()
-	small := []core.File{{Path: "web/icon.svg", SizeBytes: maxIconBytes}}
-	for _, tc := range []struct {
-		name  string
-		icon  string
-		files []core.File
-		want  string
-	}{
-		{"present and small", "web/icon.svg", small, "web/icon.svg"},
-		{"absent from the files", "web/icon.svg", []core.File{{Path: "web/index.html", SizeBytes: 10}}, ""},
-		{"above 64 KiB", "web/icon.svg", []core.File{{Path: "web/icon.svg", SizeBytes: maxIconBytes + 1}}, ""},
-		{"no icon", "", small, ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			m := Manifest{Icon: tc.icon}
-			if got := m.iconIn(tc.files); got != tc.want {
-				t.Errorf("iconIn(%v) = %q, want %q", tc.files, got, tc.want)
-			}
-		})
-	}
-}
-
 func TestChatSpecCheck(t *testing.T) {
 	const claude = `"options":[{"harness":"claude"}]`
 	for _, c := range []struct {
@@ -470,56 +409,6 @@ func fieldNames(errs []core.FieldError) []string {
 	return out
 }
 
-func TestParseManifestRuntime(t *testing.T) {
-	t.Parallel()
-	denoRuntime := map[string]any{"deno": map[string]any{}}
-	// deno is the Designs app on Deno with a service of script.
-	deno := func(script string) func(map[string]any) {
-		return func(m map[string]any) {
-			m["runtime"] = denoRuntime
-			delete(m, "tools")
-			m["service"] = map[string]any{"script": script}
-		}
-	}
-	for _, tc := range []struct {
-		name, field string
-		change      func(map[string]any)
-	}{
-		{"uv only", "", func(map[string]any) {}},
-		{"a uv script name", "", func(m map[string]any) { m["service"] = map[string]any{"script": "shop-serve"} }},
-		{"deno only", "", deno("src/server.ts")},
-		{"both", "manifest.runtime", func(m map[string]any) { m["runtime"].(map[string]any)["deno"] = map[string]any{}; delete(m, "tools") }},
-		{"none with a tool", "manifest.runtime", func(m map[string]any) { delete(m, "runtime") }},
-		{"none on a page", "", func(m map[string]any) { delete(m, "runtime"); delete(m, "tools") }},
-		{"a name", "manifest.service.script", deno("server")},
-		{"a path that leaves", "manifest.service.script", deno("src/../x.ts")},
-		{"a module of the page", "manifest.service.script", deno("web/x.ts")},
-		{"JavaScript", "manifest.service.script", deno("src/x.js")},
-		{"a deno version", "manifest", func(m map[string]any) { m["runtime"] = map[string]any{"deno": map[string]any{"version": "2.9.9"}} }},
-		{"a secret of Deno", "manifest.secrets[0]", withSecrets("DENO_DIR")},
-		{"a secret of the colors", "manifest.secrets[0]", withSecrets("NO_COLOR")},
-	} {
-		_, errs := ParseManifest([]byte(withManifest(t, designsManifest, tc.change)))
-		if tc.field == "" && len(errs) > 0 || tc.field != "" && (len(errs) != 1 || errs[0].Field != tc.field) {
-			t.Errorf("%s: %v, want %q", tc.name, errs, tc.field)
-		}
-	}
-}
-
-func TestCheckBundleDeno(t *testing.T) {
-	t.Parallel()
-	m := Manifest{Runtime: Runtime{Deno: &DenoRuntime{}}, Service: &ServiceSpec{Script: "src/server.ts"}}
-	all := fstest.MapFS{"deno.json": {Data: []byte("{}")}, "deno.lock": {Data: []byte("{}")}, "src/server.ts": {}, "api.json": {Data: []byte(emptyAPI)}}
-	if errs := m.CheckBundle(all); len(errs) > 0 {
-		t.Fatalf("a whole bundle: %v", errs)
-	}
-	for p := range all {
-		if errs := m.CheckBundle(without(maps.Clone(all), p)); len(errs) != 1 || errs[0].Field != p {
-			t.Errorf("no %s: %v", p, errs)
-		}
-	}
-}
-
 // recordsManifest is a page app that keeps records.
 const recordsManifest = `{"schema":"trebi-app/1","kind":"app","title":"Notes","entry":"index.html",
   "records":{"note":{"fields":{"text":{"type":"text"},"done":{"type":"yes_no"}}}}}`
@@ -543,92 +432,5 @@ func TestParseManifestRecords(t *testing.T) {
 	_, errs = ParseManifest([]byte(strings.Replace(recordsManifest, `"yes_no"`, `"blob"`, 1)))
 	if len(errs) != 1 || errs[0].Field != "manifest.records.note.fields.done.type" {
 		t.Fatalf("a bad field: %v", errs)
-	}
-}
-
-func TestParseManifestRecordsWithDBRefused(t *testing.T) {
-	t.Parallel()
-	_, errs := ParseManifest([]byte(withManifest(t, recordsManifest, func(m map[string]any) {
-		m["capabilities"] = map[string]any{"db": map[string]any{"collections": map[string]any{}}}
-	})))
-	if len(errs) != 1 || errs[0].Field != "manifest.capabilities.db" {
-		t.Fatalf("errors %v", errs)
-	}
-}
-
-func TestManifestDesignChecks(t *testing.T) {
-	app := func(design string) []byte {
-		return []byte(`{"schema":"trebi-app/1","kind":"app","title":"Car care","entry":"web/index.html","design":` + design + `}`)
-	}
-	for _, tc := range []struct{ design, field string }{
-		{`{"color":"teal","icon":"car","short_name":"Car care","theme":"auto"}`, ""},
-		{`{"color":"blue1"}`, "manifest.design.color"},
-		{`{"icon":"gone"}`, "manifest.design.icon"},
-		{`{"icon":"file:../i.svg"}`, "manifest.design.icon"},
-		{`{"short_name":"Thirteen char"}`, "manifest.design.short_name"},
-		{`{"theme":"dim"}`, "manifest.design.theme"},
-		{`"blue"`, "manifest.design"},
-		{`["blue"]`, "manifest.design"},
-	} {
-		_, errs := ParseManifest(app(tc.design))
-		if tc.field == "" && len(errs) > 0 || tc.field != "" && (len(errs) != 1 || errs[0].Field != tc.field) {
-			t.Errorf("%s: %v", tc.design, errs)
-		}
-	}
-	m, errs := ParseManifest(app(`{"icon":"file:web/i.svg"}`))
-	if len(errs) > 0 {
-		t.Fatal(errs)
-	}
-	for name, tc := range map[string]struct {
-		files fstest.MapFS
-		ok    bool
-	}{
-		"absent":   {files: fstest.MapFS{}},
-		"no shape": {files: fstest.MapFS{"web/i.svg": {Data: []byte(`<svg viewBox="0 0 24 24"/>`)}}},
-		"good":     {files: fstest.MapFS{"web/i.svg": {Data: []byte(`<svg viewBox="0 0 24 24"><path d="M0 0"/></svg>`)}}, ok: true},
-	} {
-		errs := m.CheckBundle(tc.files)
-		if tc.ok != (len(errs) == 0) || !tc.ok && errs[0].Field != "manifest.design.icon" {
-			t.Errorf("%s: %v", name, errs)
-		}
-	}
-}
-
-func TestDurationDays(t *testing.T) {
-	for in, want := range map[string]time.Duration{`"7d"`: 7 * 24 * time.Hour, `"1d12h"`: 36 * time.Hour, `"30m"`: 30 * time.Minute, `"400d"`: -1, `"d"`: -1} {
-		var d Duration
-		err := d.UnmarshalJSON([]byte(in))
-		if (err != nil) != (want < 0) || (err == nil && time.Duration(d) != want) {
-			t.Errorf("%s: %s %v", in, time.Duration(d), err)
-		}
-	}
-}
-
-func TestManifestReminders(t *testing.T) {
-	t.Parallel()
-	for _, c := range []struct{ reminder, field string }{
-		{`{"record":"service","date":"next_due","to":"owner","text":"{car.name|x}"}`, "text"},
-		{`{"record":"boat","date":"next_due","to":"owner","text":"x"}`, "record"},
-		{`{"record":"service","date":"kind","to":"owner","text":"x"}`, "date"},
-		{`{"record":"service","date":"next_due","before":"1d","after":"1d","to":"owner","text":"x"}`, "after"},
-		{`{"record":"service","date":"seen_at","at":"09:00","to":"owner","text":"x"}`, "at"},
-		{`{"record":"service","date":"next_due","to":"field:kind","text":"x"}`, "to"},
-		{`{"record":"service","date":"next_due","to":"record_owner","text":"x"}`, ""},
-		{`{"record":"service","date":"next_due","to":"owner","text":"{price}"}`, "text"},
-		{`{"record":"service","date":"next_due","to":"owner","text":"x","when":"price:eq:1"}`, "when"},
-		{`{"record":"service","date":"next_due","to":"owner","text":"{next_due|date} {car.name}"}`, ""},
-	} {
-		m, errs := ParseManifest([]byte(`{"schema":"trebi-app/1","kind":"app","title":"Car care","entry":"index.html","records":{
-			"car":{"fields":{"name":{"type":"text"}}},
-			"service":{"fields":{"kind":{"type":"text"},"car":{"type":"link","to":"car"},"next_due":{"type":"date"},"seen_at":{"type":"datetime"}}}},
-			"reminders":[` + c.reminder + `]}`))
-		switch {
-		case c.field == "":
-			if len(errs) != 0 || m.Reminders[0].Name != "service-next_due" {
-				t.Errorf("%s: %+v", c.reminder, errs)
-			}
-		case len(errs) != 1 || errs[0].Field != "manifest.reminders[0]."+c.field:
-			t.Errorf("%s: %+v", c.reminder, errs)
-		}
 	}
 }

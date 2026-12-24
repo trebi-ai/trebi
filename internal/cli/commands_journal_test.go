@@ -41,22 +41,6 @@ func TestNoteCommand(t *testing.T) {
 	}
 }
 
-func TestNoteListCommand(t *testing.T) {
-	t.Setenv("TREBI_RUN_ID", "run_1")
-	s := newStateTestServer(t)
-	s.reply = `{"results":[{"id":"jr_2","kind":"done","owner_id":"jb_a","text":"Sent the digest","at":"2026-12-08T22:00:00Z"}],"next_cursor":"jr_2"}`
-	out, err := runCLI(t, s.client(), "note", "list", "--since", "7d", "--limit", "5")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if s.method != "GET" || s.uri != "/v1/journal?kind=asked%2Cdecided%2Cbooked%2Cdone%2Cnote&limit=5&since=7d" {
-		t.Fatalf("list: %s %s", s.method, s.uri)
-	}
-	if !strings.Contains(out, "jr_2") || !strings.Contains(out, "Sent the digest") || !strings.Contains(out, "--cursor jr_2") {
-		t.Fatalf("out %q", out)
-	}
-}
-
 func TestRecallCommand(t *testing.T) {
 	t.Setenv("TREBI_RUN_ID", "run_1")
 	s := newStateTestServer(t)

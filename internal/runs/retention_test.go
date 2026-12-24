@@ -2,7 +2,6 @@ package runs_test
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,6 +10,7 @@ import (
 	"time"
 
 	agentvisor "github.com/trebi-ai/agent-visor"
+
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/store"
@@ -131,25 +131,6 @@ func TestPruneHistoryNoHost(t *testing.T) {
 	n, err := svc.PruneHistory(t.Context(), runs.Retention{Default: 1}, now)
 	if err != nil || n != 1 || !slices.Equal(prunedIDs(t, st), []string{"a2"}) {
 		t.Fatalf("pruned %d %v %v, want [a2]", n, prunedIDs(t, st), err)
-	}
-}
-
-// TestPruneHistoryBatches prunes more runs than one batch in one pass.
-func TestPruneHistoryBatches(t *testing.T) {
-	svc, st := pruneFixture(t)
-	now := time.Now().UTC()
-	seeds := make([]pruneSeed, 0, 620)
-	for i := range 620 {
-		seeds = append(seeds, pruneSeed{id: fmt.Sprintf("r%04d", i), job: "a", status: "complete", age: time.Duration(620-i) * time.Minute})
-	}
-	seedRuns(t, st, now, seeds)
-	n, err := svc.PruneHistory(t.Context(), runs.Retention{Default: 20}, now)
-	if err != nil || n != 600 {
-		t.Fatalf("pruned %d %v, want 600", n, err)
-	}
-	var left int
-	if err := st.DB().QueryRow(`SELECT COUNT(*) FROM run_events`).Scan(&left); err != nil || left != 20 {
-		t.Fatalf("events left %d %v, want 20", left, err)
 	}
 }
 

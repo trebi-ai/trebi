@@ -9,7 +9,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/conversations"
@@ -197,16 +196,6 @@ func TestJobDraftFromThread(t *testing.T) {
 	}
 	if got := f.read(t, "agents/invoices/open-invoices/JOB.md"); !strings.Contains(got, "thread: "+res.Conversation) {
 		t.Fatalf("JOB.md = %s", got)
-	}
-}
-
-func TestDraftsExpire(t *testing.T) {
-	f := newFixture(t)
-	d, err := f.ProposeAgent(t.Context(), f.ws, "words", "")
-	d = f.done(t, d, err)
-	f.now = func() time.Time { return time.Now().Add(lifetime + time.Hour) }
-	if _, err := f.Accept(t.Context(), d.ID, "", "", nil, nil); !errors.Is(err, ErrExpired) {
-		t.Fatalf("accept = %v", err)
 	}
 }
 

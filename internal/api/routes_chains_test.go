@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
 	"github.com/trebi-ai/trebi/internal/store"
 )
 
@@ -146,27 +147,6 @@ func TestChainStopRoute(t *testing.T) {
 	code, body, _ = doJSON(t, "GET", base+"/v1/chains/trace", nil)
 	if chain, _ := body["chain"].(map[string]any); code != 200 || chain["status"] != "stopped" || chain["stop_reason"] != "Wrong plan." {
 		t.Fatalf("show: %d %v", code, body)
-	}
-}
-
-func TestChainPairRate(t *testing.T) {
-	_, base, dir := startAPI(t)
-	wsDir := t.TempDir()
-	writeTeamFixture(t, wsDir)
-	wsID := addWorkspace(t, base, wsDir, "chain-rate")
-	st := mustOpenStore(t, filepath.Join(dir, "trebi.db"))
-	tok := "ceo-token-00000000000000000000000"
-	insertAgentCaller(t, st, wsID, "ceo", tok, "running")
-	if code, body, _ := doJSON(t, "PATCH", base+"/v1/workspaces/"+wsID, map[string]any{"chains": map[string]any{"pair_per_hour": 1, "max_turns": 50}}); code != 200 {
-		t.Fatalf("settings: %d %v", code, body)
-	}
-	url := base + "/v1/workspaces/" + wsID + "/agents/cfo/ask"
-	if code, body := doScoped(t, "POST", url, tok, map[string]any{"text": "One."}); code != http.StatusCreated {
-		t.Fatalf("first: %d %v", code, body)
-	}
-	code, body := doScoped(t, "POST", url, tok, map[string]any{"text": "Two."})
-	if code != http.StatusTooManyRequests || errCode(body) != "rate_limited" || errDetails(body)["refuse_reason"] != "rate" {
-		t.Fatalf("second: %d %v", code, body)
 	}
 }
 

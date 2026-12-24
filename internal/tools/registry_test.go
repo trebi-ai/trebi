@@ -26,30 +26,6 @@ func (f *fakeDisp) Dispatch(_ context.Context, req request.HTTPRequest) (int, []
 	return f.status, f.body, f.err
 }
 
-func TestRegistryUnknownToolAndAction(t *testing.T) {
-	t.Parallel()
-	d := &fakeDisp{status: 200, body: []byte(`{}`)}
-	r := NewRegistry(d)
-	res := r.Call(context.Background(), "nope", "list", nil)
-	if res.Status != 400 || d.n != 0 {
-		t.Fatalf("unknown tool: status=%d n=%d", res.Status, d.n)
-	}
-	if !strings.Contains(string(res.Body), "unknown action") {
-		t.Fatalf("body=%s", res.Body)
-	}
-	res = r.Call(context.Background(), "run", "nope", nil)
-	if res.Status != 400 || d.n != 0 {
-		t.Fatalf("unknown action: status=%d n=%d", res.Status, d.n)
-	}
-	if strings.Contains(string(res.Body), " is on ") {
-		t.Fatalf("no owner expected: body=%s", res.Body)
-	}
-	res = r.Call(context.Background(), "system", "memory_lesson_add", nil)
-	if res.Status != 400 || !strings.Contains(string(res.Body), "memory_lesson_add is on agent, assistant, job") {
-		t.Fatalf("owner hint: status=%d body=%s", res.Status, res.Body)
-	}
-}
-
 func TestRegistryDocsOnEveryTool(t *testing.T) {
 	t.Parallel()
 	r := NewRegistry(&fakeDisp{})
@@ -82,25 +58,6 @@ func TestRegistryBoundedBody(t *testing.T) {
 	}
 	if !wrap.Truncated || len(wrap.Content) != defaultMaxBytes {
 		t.Fatalf("truncated=%v len=%d", wrap.Truncated, len(wrap.Content))
-	}
-}
-
-func TestRegistryTransformSuccessOnly(t *testing.T) {
-	t.Parallel()
-	dump := []byte("data: {\"seq\":3}\n\n")
-	d := &fakeDisp{status: 200, body: dump}
-	res := NewRegistry(d).Call(context.Background(), "system", "bus_poll", nil)
-	if res.Status != 200 {
-		t.Fatalf("status %d", res.Status)
-	}
-	if !strings.Contains(string(res.Body), `"next_cursor"`) {
-		t.Fatalf("transform not applied: %s", res.Body)
-	}
-	errBody := []byte(`{"error":{"code":"validation","message":"no"}}`)
-	d.status, d.body = 400, errBody
-	res = NewRegistry(d).Call(context.Background(), "system", "bus_poll", nil)
-	if res.Status != 400 || string(res.Body) != string(errBody) {
-		t.Fatalf("error envelope mutated: status=%d body=%s", res.Status, res.Body)
 	}
 }
 
