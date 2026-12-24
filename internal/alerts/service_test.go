@@ -1392,15 +1392,6 @@ func addAdminWorkspace(t *testing.T, st *store.Store) {
 	}
 }
 
-// adminPeople makes one admin person for each address.
-func adminPeople(addrs []string) []audience.Person {
-	people := make([]audience.Person, 0, len(addrs))
-	for _, addr := range addrs {
-		people = append(people, audience.AdminPerson("", addr))
-	}
-	return people
-}
-
 // TestPromptStepFailOneAlert: the child of a Prompt step that fails raises
 // nothing. Its parent run raises one item. A child that ends well clears no
 // item of the job: the parent run does.
@@ -1458,6 +1449,15 @@ func TestRunUpdatedTestNoResolve(t *testing.T) {
 	if router.n != 1 || router.f.RunID != "01REAL" || err != nil || len(items) != 1 || items[0].RunID != "01REAL" || items[0].Done {
 		t.Fatalf("routes=%d failure=%+v items=%+v %v, want one open item for the real run", router.n, router.f, items, err)
 	}
+}
+
+// adminPeople makes one admin person for each address.
+func adminPeople(addrs []string) []audience.Person {
+	people := make([]audience.Person, 0, len(addrs))
+	for _, addr := range addrs {
+		people = append(people, audience.AdminPerson("", addr))
+	}
+	return people
 }
 
 // passRouter is a failure router that lets each failure go to the inbox. It

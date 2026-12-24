@@ -90,45 +90,6 @@ func TestFromRunBatch(t *testing.T) {
 	}
 }
 
-// launchSetup opens a store and a workspace with the job x of md.
-func launchSetup(t *testing.T, md string) (*workspaces.Service, *runs.Service, *workspaces.Workspace, *workspaces.JobRow) {
-	t.Helper()
-	wss, rs, ws, row, _ := launchSetupWithStore(t, md)
-	return wss, rs, ws, row
-}
-
-func launchSetupWithStore(t *testing.T, md string) (*workspaces.Service, *runs.Service, *workspaces.Workspace, *workspaces.JobRow, *store.Store) {
-	t.Helper()
-	dir := t.TempDir()
-	home.SetBase(dir)
-	t.Setenv("TREBI_HOME", dir)
-	t.Setenv("TREBI_FAKE_HARNESS", "1")
-	t.Cleanup(func() { home.SetBase("") })
-	st, err := storetest.OpenPath(filepath.Join(dir, "t.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	wsDir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(wsDir, "x"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(wsDir, "x", "JOB.md"), []byte(md), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	ctx := context.Background()
-	wss := workspaces.New(st)
-	ws, err := wss.Add(ctx, wsDir, "fresh-ws")
-	if err != nil {
-		t.Fatal(err)
-	}
-	row, err := wss.JobByName(ctx, ws.ID, "/x")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return wss, runs.New(st, nil, nil), ws, row, st
-}
-
 // promptJob is the step job of the tests of a Prompt step: a command step
 // gives a size, a Prompt step reads it from a file with its own harness and
 // model, and a second Prompt step has no outputs.
@@ -357,6 +318,45 @@ func TestJobStepPausedTarget(t *testing.T) {
 	if _, err := stepLauncher(wss, rs, st).JobStep(ctx, sl); err == nil || !strings.HasPrefix(err.Error(), "job ops/pick does not parse: ") {
 		t.Fatalf("a job that does not parse: %v", err)
 	}
+}
+
+// launchSetup opens a store and a workspace with the job x of md.
+func launchSetup(t *testing.T, md string) (*workspaces.Service, *runs.Service, *workspaces.Workspace, *workspaces.JobRow) {
+	t.Helper()
+	wss, rs, ws, row, _ := launchSetupWithStore(t, md)
+	return wss, rs, ws, row
+}
+
+func launchSetupWithStore(t *testing.T, md string) (*workspaces.Service, *runs.Service, *workspaces.Workspace, *workspaces.JobRow, *store.Store) {
+	t.Helper()
+	dir := t.TempDir()
+	home.SetBase(dir)
+	t.Setenv("TREBI_HOME", dir)
+	t.Setenv("TREBI_FAKE_HARNESS", "1")
+	t.Cleanup(func() { home.SetBase("") })
+	st, err := storetest.OpenPath(filepath.Join(dir, "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	wsDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(wsDir, "x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, "x", "JOB.md"), []byte(md), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	wss := workspaces.New(st)
+	ws, err := wss.Add(ctx, wsDir, "fresh-ws")
+	if err != nil {
+		t.Fatal(err)
+	}
+	row, err := wss.JobByName(ctx, ws.ID, "/x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return wss, runs.New(st, nil, nil), ws, row, st
 }
 
 // stepLauncher is a launcher with the queue and the chain service of a Job step.

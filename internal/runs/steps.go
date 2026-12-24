@@ -367,6 +367,20 @@ func (s *Service) StepRunActive(runID string) bool {
 	return s.stepRuns[runID] != nil
 }
 
+// IfGlobals binds what the if: expression of a step reads: the steps, the
+// inputs and the run of v, then failed(), success() and always(). failing
+// says whether a step of the run failed before this one.
+func IfGlobals(v job.CommandValues, failing bool) map[string]any {
+	inputs := make(map[string]any, len(v.Inputs))
+	for k, val := range v.Inputs {
+		inputs[k] = val
+	}
+	return map[string]any{
+		"steps": v.Steps, "inputs": inputs, "run": v.Run,
+		"failed": func() bool { return failing }, "success": func() bool { return !failing }, "always": func() bool { return true },
+	}
+}
+
 // stepSecrets lists the sorted names of the secrets that a step uses: each
 // {{ secrets.X }} of its command and each secret reference of its env.
 func stepSecrets(st job.Step) []string {
@@ -804,20 +818,6 @@ func stepFailing(plan StepRunPlan, rows []RunStep) bool {
 	return false
 }
 
-// IfGlobals binds what the if: expression of a step reads: the steps, the
-// inputs and the run of v, then failed(), success() and always(). failing
-// says whether a step of the run failed before this one.
-func IfGlobals(v job.CommandValues, failing bool) map[string]any {
-	inputs := make(map[string]any, len(v.Inputs))
-	for k, val := range v.Inputs {
-		inputs[k] = val
-	}
-	return map[string]any{
-		"steps": v.Steps, "inputs": inputs, "run": v.Run,
-		"failed": func() bool { return failing }, "success": func() bool { return !failing }, "always": func() bool { return true },
-	}
-}
-
 // globals binds the values of the scope for an if: expression.
 func (sc stepScope) globals() map[string]any {
 	return IfGlobals(job.CommandValues{Inputs: sc.Inputs, Steps: sc.Steps, Run: sc.Run}, sc.Failing)
@@ -849,25 +849,10 @@ func nextMove(plan StepRunPlan, rows []RunStep, sc stepScope) stepMove {
 		if failing && !cleanupIf.MatchString(st.If) {
 			continue
 		}
-		var note string
-		if st.If != "" {
-			sc.Failing = failing
-			ok, err := dispatch.EvalExpr(context.Background(), st.If, sc.globals())
-			if err != nil {
-				return stepMove{Kind: moveSkip, Step: st, Index: i, Fault: stepIfText + err.Error()}
-			}
-			// A test runs its step also when the condition is false. The
-			// first line of the log of the try says which it was.
-			tested := plan.Test && st.ID == plan.StopAfter
-			if !ok && !tested {
-				return stepMove{Kind: moveSkip, Step: st, Index: i}
-			}
-			if tested {
-				note = fmt.Sprintf(stepIfTestFalseText, st.If)
-				if ok {
-					note = fmt.Sprintf(stepIfTestTrueText, st.If)
-				}
-			}
+		sc.Failing = failing
+		note, skip := sc.condition(plan, i)
+		if skip != nil {
+			return *skip
 		}
 		if plan.SkipChecks && st.Type() == job.StepCheck {
 			return stepMove{Kind: moveSkip, Step: st, Index: i, Bypass: true}
@@ -878,6 +863,31 @@ func nextMove(plan StepRunPlan, rows []RunStep, sc stepScope) stepMove {
 		return stepMove{Kind: moveEnd, Status: StatusFailed, End: EndStep}
 	}
 	return stepMove{Kind: moveEnd, Status: StatusComplete, End: EndResult}
+}
+
+// condition reads the if: of step i. It gives the move that skips the step, or
+// the note for the log of a test.
+func (sc stepScope) condition(plan StepRunPlan, i int) (string, *stepMove) {
+	st := plan.Steps[i]
+	if st.If == "" {
+		return "", nil
+	}
+	ok, err := dispatch.EvalExpr(context.Background(), st.If, sc.globals())
+	if err != nil {
+		return "", &stepMove{Kind: moveSkip, Step: st, Index: i, Fault: stepIfText + err.Error()}
+	}
+	// A test runs its step also when the condition is false. The first line
+	// of the log of the try says which it was.
+	tested := plan.Test && st.ID == plan.StopAfter
+	switch {
+	case tested && ok:
+		return fmt.Sprintf(stepIfTestTrueText, st.If), nil
+	case tested:
+		return fmt.Sprintf(stepIfTestFalseText, st.If), nil
+	case !ok:
+		return "", &stepMove{Kind: moveSkip, Step: st, Index: i}
+	}
+	return "", nil
 }
 
 // planIndex gives the position of a step of the plan. An empty id gives false.

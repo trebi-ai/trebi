@@ -459,15 +459,6 @@ func TestMigrationLinesWarnsOnRecordTable(t *testing.T) {
 	}
 }
 
-// lastStep is the last step of a report.
-func lastStep(r CheckReport) CheckResult {
-	// A skip of the render step at the end does not count.
-	if last := r.Steps[len(r.Steps)-1]; last.Step != StepRender || last.Status != CheckSkip {
-		return last
-	}
-	return r.Steps[len(r.Steps)-2]
-}
-
 // TestCheckerFailedCheckIsNotReused proves that a failed check adds no key:
 // the same key runs all steps again after the failure goes.
 func TestCheckerFailedCheckIsNotReused(t *testing.T) {
@@ -631,6 +622,15 @@ func TestCheckerPackagesMemory(t *testing.T) {
 	if calls := f.calls(t, "pm"); len(calls) != 1 || !strings.HasPrefix(calls[0].args, "pm view ms time --json ") {
 		t.Fatalf("the calls of pm view: %+v", calls)
 	}
+}
+
+// lastStep is the last step of a report.
+func lastStep(r CheckReport) CheckResult {
+	// A skip of the render step at the end does not count.
+	if last := r.Steps[len(r.Steps)-1]; last.Step != StepRender || last.Status != CheckSkip {
+		return last
+	}
+	return r.Steps[len(r.Steps)-2]
 }
 
 // bunFiles is a Bun bundle of the app shop that passes each rule of the bundle step. Its web/app.js is the build of the fake.

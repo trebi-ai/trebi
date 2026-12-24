@@ -757,25 +757,30 @@ func stepPreview(ctx context.Context, j *job.Job, st job.Step, seed runs.StepSee
 // handleJobStepsSubtree routes the steps tails of an owned job name, which
 // the single-segment {name} patterns cannot match. parts follows "steps".
 func (s *Server) handleJobStepsSubtree(w http.ResponseWriter, r *http.Request, parts []string) {
+	route := r.Method
 	if len(parts) > 1 {
 		r.SetPathValue("id", parts[1])
+		route += " {id}"
 	}
-	switch {
-	case len(parts) == 1 && r.Method == http.MethodGet:
+	if len(parts) > 2 {
+		route += "/" + strings.Join(parts[2:], "/")
+	}
+	switch route {
+	case "GET":
 		s.handleJobStepsList(w, r)
-	case len(parts) == 1 && r.Method == http.MethodPost:
+	case "POST":
 		s.handleJobStepAdd(w, r)
-	case len(parts) == 2 && r.Method == http.MethodGet:
+	case "GET {id}":
 		s.handleJobStepGet(w, r)
-	case len(parts) == 2 && r.Method == http.MethodPatch:
+	case "PATCH {id}":
 		s.handleJobStepSet(w, r)
-	case len(parts) == 2 && r.Method == http.MethodDelete:
+	case "DELETE {id}":
 		s.handleJobStepDelete(w, r)
-	case len(parts) == 3 && parts[2] == "move" && r.Method == http.MethodPost:
+	case "POST {id}/move":
 		s.handleJobStepMove(w, r)
-	case len(parts) == 3 && parts[2] == "extract" && r.Method == http.MethodPost:
+	case "POST {id}/extract":
 		s.handleJobStepExtract(w, r)
-	case len(parts) == 3 && parts[2] == "test" && r.Method == http.MethodPost:
+	case "POST {id}/test":
 		s.handleJobStepTest(w, r)
 	default:
 		writeErr(w, http.StatusNotFound, "not_found", "job route not found")

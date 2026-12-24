@@ -106,6 +106,16 @@ func (in Input) Coerce(v any) (any, error) {
 	return c, nil
 }
 
+// Rule is what a value of the input must fit, in words. A plain string with
+// no other rule is "string"; a string with a rule leaves the type out.
+func (in Input) Rule() string {
+	parts := in.rule()
+	if in.Type != InputString || len(parts) == 0 {
+		parts = append([]string{in.Type}, parts...)
+	}
+	return strings.Join(parts, ", ")
+}
+
 // coerce is Coerce with the code of the rule that the value breaks.
 func (in Input) coerce(v any) (any, *fieldFault) {
 	if blank(v) {
@@ -126,16 +136,6 @@ func (in Input) coerce(v any) (any, *fieldFault) {
 		return nil, &fieldFault{"enum", "must be one of " + strings.Join(in.Enum, ", ")}
 	}
 	return s, nil
-}
-
-// Rule is what a value of the input must fit, in words. A plain string with
-// no other rule is "string"; a string with a rule leaves the type out.
-func (in Input) Rule() string {
-	parts := in.rule()
-	if in.Type != InputString || len(parts) == 0 {
-		parts = append([]string{in.Type}, parts...)
-	}
-	return strings.Join(parts, ", ")
 }
 
 // rule lists in words what a value of the input must fit: required, the
