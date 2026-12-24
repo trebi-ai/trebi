@@ -200,8 +200,8 @@ jobs:
         id: changed
         run: |
           set -euo pipefail
-          tag="$(git ls-remote --tags --refs --sort=-v:refname origin 'v[0-9]*' | awk 'NR == 1 { sub("refs/tags/", "", $2); print $2 }')"
-          [[ -z "$tag" ]] || git fetch --quiet --depth=1 --no-tags --force origin "refs/tags/$tag:refs/tags/$tag"
+          tag="$(git ls-remote --tags --refs --sort=-v:refname origin 'v[0-9]*' | awk -F/ 'NR == 1 { print $NF }')"
+          [[ -z "$tag" ]] || git fetch --quiet --depth=1 --no-tags --force origin tag "$tag"
           # An error of git diff counts as a change.
           check() {
             local name="$1"
