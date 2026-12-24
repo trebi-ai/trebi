@@ -293,6 +293,7 @@ func mcpTestMux() *http.ServeMux {
 	s.routePauses(mux)
 	s.routeMachines(mux)
 	s.routeTools(mux)
+	s.routeToolItems(mux)
 	s.routeMCPClients(mux)
 	s.routeOnboarding(mux)
 	s.routeInbox(mux)
@@ -598,7 +599,7 @@ func probeValue(f tools.DocField, sample tools.Input) any {
 			}
 			return []any{map[string]any{"path": "probe"}}
 		}
-		if f.Name == "routes" || f.Name == "rules" {
+		if f.Name == "routes" || f.Name == "rules" || f.Name == "changes" {
 			return []any{map[string]any{"probe": "1"}}
 		}
 		if f.Name == "rows" {

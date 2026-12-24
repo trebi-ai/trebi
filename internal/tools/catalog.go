@@ -3832,6 +3832,45 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				}
 				return request.BuildToolInstructionsScan(root, v[0], v[1], v[2]), nil
 			}),
+			"items": act("GET /v1/tool-items", Input{"refresh": true}, func(in Input) (request.HTTPRequest, error) {
+				refresh, err := in.flag("refresh")
+				return request.BuildToolItems(refresh), err
+			}),
+			"item_get": idReq("GET /v1/tool-items/{id}", "id", "skill_0a1b2c3d4e5f6071", request.BuildToolItem),
+			"items_set": act("PATCH /v1/tool-items", Input{"changes": []any{map[string]any{"id": "skill_0a1b2c3d4e5f6071", "on": false}}}, func(in Input) (request.HTTPRequest, error) {
+				var changes []map[string]any
+				err := in.decode("changes", &changes)
+				return request.BuildToolItemsSet(changes), err
+			}),
+			"item_add": act("POST /v1/tool-items", Input{"kind": "mcp", "name": "docs", "source": "https://docs.example.com/mcp"}, func(in Input) (request.HTTPRequest, error) {
+				v, err := in.reqStrs("kind", "name", "source")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return request.BuildToolItemAdd(v[0], v[1], v[2]), nil
+			}),
+			"item_edit": act("PUT /v1/tool-items/{id}/text", Input{"id": "ins_0a1b2c3d4e5f6071", "text": "Write short messages.", "hash": "0a1b2c3d4e5f6071"}, func(in Input) (request.HTTPRequest, error) {
+				v, err := in.reqStrs("id", "text", "hash")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return request.BuildToolItemEdit(v[0], v[1], v[2]), nil
+			}),
+			"item_remove": confirmDel("DELETE /v1/tool-items/{id}", "id", "mcp_0a1b2c3d4e5f6071", request.BuildToolItemRemove),
+			"item_copy": act("POST /v1/tool-items/{id}/copy", Input{"id": "ins_0a1b2c3d4e5f6071", "name": "Commits for runs"}, func(in Input) (request.HTTPRequest, error) {
+				v, err := in.head("id", "name")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return request.BuildToolItemCopy(v[0], v[1]), nil
+			}),
+			"item_login":    idReq("POST /v1/tool-items/{id}/login", "id", "mcp_0a1b2c3d4e5f6071", request.BuildToolItemLogin),
+			"item_logout":   idReq("POST /v1/tool-items/{id}/logout", "id", "mcp_0a1b2c3d4e5f6071", request.BuildToolItemLogout),
+			"items_preview": idReq("GET /v1/tool-items/preview", "harness", "claude", request.BuildToolItemsPreview),
+			"items_seen": act("POST /v1/tool-items/seen", Input{"reviewed": true}, func(in Input) (request.HTTPRequest, error) {
+				reviewed, err := in.flag("reviewed")
+				return request.BuildToolItemsSeen(reviewed), err
+			}),
 			"login":  idReq("POST /v1/tools/{name}/login", "name", "himalaya", request.BuildToolLogin),
 			"logout": idReq("POST /v1/tools/{name}/logout", "name", "himalaya", request.BuildToolLogout),
 			// value_file is read on this machine: by the native registry, or by
@@ -4762,6 +4801,7 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				}
 				return request.BuildMCPClientAdd(client, replace), nil
 			}),
+			"mcp_remove": idDel("DELETE /v1/mcp/clients/{client}", "client", "claude", request.BuildMCPClientRemove),
 			"hook_create": act("POST /v1/hooks", Input{"workspace": "ws1", "label": "deploy"}, func(in Input) (request.HTTPRequest, error) {
 				v, err := in.reqStrs("workspace", "label")
 				if err != nil {

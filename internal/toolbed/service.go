@@ -248,6 +248,11 @@ func (s *Service) SetLocalURL(u string) {
 	}
 }
 
+// ToolMCPURL is the address of the Trebi proxy of an MCP server.
+func (s *Service) ToolMCPURL(name string) string {
+	return s.localURL + "/v1/tools/" + url.PathEscape(name) + "/mcp"
+}
+
 // Strict reports whether runs get the strict PATH. The default is append.
 func (s *Service) Strict() bool { return s.opts.Strict }
 
@@ -1196,7 +1201,7 @@ func (s *Service) runMCP(ctx context.Context, b Bed, needs []string) ([]runs.Too
 		case atb.MCPStdio:
 			m.Server = agentwire.MCPServer{Name: srv.Name, Command: srv.Command, Args: slices.Clone(srv.Args)}
 		case atb.MCPOAuth, atb.MCPBearer:
-			m.Server = agentwire.MCPServer{Name: srv.Name, URL: s.localURL + "/v1/tools/" + url.PathEscape(srv.Tool) + "/mcp"}
+			m.Server = agentwire.MCPServer{Name: srv.Name, URL: s.ToolMCPURL(srv.Tool)}
 			m.RunToken = true
 		case atb.MCPHTTP:
 			m.Server = agentwire.MCPServer{Name: srv.Name, URL: srv.URL}

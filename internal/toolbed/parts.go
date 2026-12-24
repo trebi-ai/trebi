@@ -341,6 +341,40 @@ func (s *Service) AddMCPClient(ctx context.Context, id mcpclient.ID, t mcpclient
 	return mcpclient.Result{Status: st, Restart: id == mcpclient.ClaudeDesktop || id == mcpclient.OpenCode}, nil
 }
 
+// RemoveMCPClient takes the trebi MCP entry out of one AI app. An entry that
+// Trebi did not make stays.
+func (s *Service) RemoveMCPClient(ctx context.Context, id mcpclient.ID, t mcpclient.Target) (mcpclient.Status, error) {
+	tid, ok := mcpTargetID(id)
+	changed := false
+	if ok {
+		if err := s.editLayer(func(c *atb.Config) (bool, error) {
+			spec := c.Tools["trebi"].MCP
+			if spec == nil || !slices.Contains(spec.Harnesses, tid) {
+				return false, nil
+			}
+			changed = true
+			mcp := *spec
+			mcp.Harnesses = slices.DeleteFunc(slices.Clone(mcp.Harnesses), func(h tbh.ID) bool { return h == tid })
+			if len(mcp.Harnesses) == 0 { // a list of none means each harness
+				return c.RemoveMCP("trebi")
+			}
+			return c.SetMCP("trebi", mcp)
+		}); err != nil {
+			return mcpclient.Status{}, err
+		}
+	}
+	if changed {
+		if err := s.syncPart(ctx, "trebi", atb.PartMCP); err != nil {
+			return mcpclient.Status{}, err
+		}
+	}
+	b, err := s.openBed(ctx, "", nil)
+	if err != nil {
+		return mcpclient.Status{}, err
+	}
+	return s.statusOf(ctx, b, id, t)
+}
+
 func foundMCPEntry(f tbh.FoundMCP) string {
 	if f.URL != "" {
 		return f.URL

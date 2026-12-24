@@ -64,6 +64,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/questions"
 	"github.com/trebi-ai/trebi/internal/registry"
 	"github.com/trebi-ai/trebi/internal/requests"
+	"github.com/trebi-ai/trebi/internal/runitems"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/schedule"
 	"github.com/trebi-ai/trebi/internal/secrets"
@@ -120,6 +121,7 @@ type Server struct {
 	links      *machines.Links
 	machines   *machines.Service
 	toolbed    *toolbed.Service
+	runItems   *runitems.Service
 	moves      *moves.Service
 	mobile     *mobile.Service
 	rootOnce   sync.Once
@@ -397,6 +399,7 @@ func New(st *store.Store, opts Options) *Server {
 	conn.WithMCPFinder(s.toolbed)
 	s.alerts.WithMCPFinder(s.toolbed)
 	r.WithTools(s.toolbed)
+	s.runItems = runitems.New(runitems.Options{Store: st, Config: config.Live, Skills: sk, Bed: s.toolbed, Logins: s.connectors, Alerts: s.alerts})
 	r.SetParker(runs.NewParker(r, l, s.requests, s.chains, artifacts.NewRunGate(s.artifacts, r, s.alerts), toolbed.NewGate(s.toolbed), runs.NewRestartGate(r)))
 	s.connectors.WithInstall(connectors.InstallConfig{Catalog: s.catalog, GitHub: gh})
 	_ = s.connectors.Load() // the service keeps the error; the list route and the daemon report it
@@ -768,6 +771,7 @@ func (s *Server) Handler() http.Handler {
 	s.routePauses(mux)
 	s.routeMachines(mux)
 	s.routeTools(mux)
+	s.routeToolItems(mux)
 	s.routeOnboarding(mux)
 	s.routeSettings(mux)
 	s.routeSecrets(mux)

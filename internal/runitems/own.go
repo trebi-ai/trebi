@@ -108,7 +108,7 @@ func (s *Service) addSkill(ctx context.Context, r AddRequest, by *skills.Created
 	src := skills.Source{Kind: "git", URL: r.Source}
 	switch {
 	case strings.HasPrefix(r.Source, "~/"):
-		src = skills.Source{Kind: "folder", Path: filepath.Join(s.o.UserHome, r.Source[2:])}
+		src = skills.Source{Kind: "folder", Path: filepath.Join(s.home, r.Source[2:])}
 	case filepath.IsAbs(r.Source):
 		src = skills.Source{Kind: "folder", Path: r.Source}
 	case strings.HasPrefix(r.Source, "git@"):

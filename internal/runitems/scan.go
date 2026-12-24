@@ -21,11 +21,13 @@ import (
 	"github.com/trebi-ai/trebi/internal/skills"
 )
 
-// BedSource reads the skill folders of the harnesses. *toolbed.Service
-// implements it.
+// BedSource reads the skill folders of the harnesses and gives the addresses
+// of the proxy. *toolbed.Service implements it.
 type BedSource interface {
 	ScanSkills(ctx context.Context) (atb.SkillScan, error)
 	Home() string
+	// ToolMCPURL is the proxy address of a server, for the runs.
+	ToolMCPURL(name string) string
 }
 
 // ScanError is a harness file that Trebi cannot read. Message never quotes

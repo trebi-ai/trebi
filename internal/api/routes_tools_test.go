@@ -319,6 +319,7 @@ func TestAgentToolRoutes(t *testing.T) {
 // reads its bearer token from the file store, retries once after a 401, and
 // answers a missing login with the Tools page error.
 func TestToolMCPProxy(t *testing.T) {
+	user := mcpHome(t)
 	var st *store.Store
 	s, base := startTestServerSeeded(t, api.Options{}, func(st0 *store.Store) { st = st0 })
 	wsID := addWorkspace(t, base, t.TempDir(), "media")
@@ -339,7 +340,7 @@ func TestToolMCPProxy(t *testing.T) {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		if got := r.Header.Get("Authorization"); got != "Bearer "+secret {
+		if got := r.Header.Get("Authorization"); got != "Bearer "+secret && got != "Key harness-key" {
 			t.Errorf("Authorization = %q", got)
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -358,6 +359,15 @@ func TestToolMCPProxy(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.SetToolbed(toolbed.Options{Home: tbHome, Strict: true, Path: "/usr/bin"})
+	// A server of a harness file takes the key of the file.
+	t.Setenv("HARNESS_KEY", "harness-key")
+	if err := os.WriteFile(filepath.Join(user, ".claude.json"),
+		[]byte(`{"mcpServers":{"machine":{"type":"http","url":"`+upstream.URL+`","headers":{"Authorization":"Key ${HARNESS_KEY}"}}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(home.ConfigPath(), []byte("defaults:\n  command: claude\ntools:\n  claude:\n    enabled: true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	seedRun := func(id, tok string, mcp []string) {
 		t.Helper()
@@ -381,6 +391,7 @@ func TestToolMCPProxy(t *testing.T) {
 	seedRun("run-valid", validTok, []string{"remote"})
 	seedRun("run-other", otherTok, nil)
 	seedRun("run-noauth", noAuthTok, []string{"noauth"})
+	seedRun("run-machine", "run-token-machine-00000000000000", []string{"machine", "gone"})
 
 	call := func(tok, tool string) (int, string) {
 		t.Helper()
@@ -419,6 +430,13 @@ func TestToolMCPProxy(t *testing.T) {
 	code, body = call(noAuthTok, "noauth")
 	if code != http.StatusOK || !strings.Contains(body, "Log in to noauth on the Tools page") {
 		t.Fatalf("no login proxy call: %d %s", code, body)
+	}
+	code, body = call("run-token-machine-00000000000000", "machine")
+	if got, _ := authorized.Load().(string); code != http.StatusOK || got != "Key harness-key" || strings.Contains(body, "harness-key") {
+		t.Fatalf("server of a harness file: %d %s, Authorization %q", code, body, got)
+	}
+	if code, body = call("run-token-machine-00000000000000", "gone"); code != http.StatusNotFound {
+		t.Fatalf("server that left the harness file: %d %s", code, body)
 	}
 }
 

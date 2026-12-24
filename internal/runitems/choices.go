@@ -123,6 +123,12 @@ func (s *Service) settle(ctx context.Context, v *view) error { //nolint:gocyclo 
 			}
 		}
 		e.seen.bodyHash, e.seen.loginNeed = hash, ""
+		if e.kind == KindMCP && hash != "" {
+			select {
+			case s.checks <- struct{}{}:
+			default: // a check waits
+			}
+		}
 		w.add(`INSERT INTO run_item_seen (kind, name, body_hash, login_need, first_seen_at) VALUES (?,?,?,'',?)
 			ON CONFLICT (kind, name) DO UPDATE SET body_hash = excluded.body_hash, login_need = ''`,
 			e.kind, e.name, hash, e.seen.firstAt.Format(time.RFC3339Nano))

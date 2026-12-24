@@ -81,6 +81,9 @@ func (s *Service) loginServer(ctx context.Context, id string) (string, server, L
 	return e.name, srv, login, nil
 }
 
+// Checks wakes the loop of Check after a new server address.
+func (s *Service) Checks() <-chan struct{} { return s.checks }
+
 // Check looks for changes of this machine. It asks each new server if it
 // needs a login, and raises and closes the inbox items.
 func (s *Service) Check(ctx context.Context) error {

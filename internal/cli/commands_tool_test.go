@@ -26,6 +26,10 @@ func TestToolCommands(t *testing.T) {
 			w.WriteHeader(http.StatusNoContent)
 		case r.URL.Path == "/v1/tools":
 			_, _ = io.WriteString(w, `{"items":[{"name":"ffmpeg","version":"8.1.1","state":"ready","layer":"trebi","used_by":["ws1"]}],"hooks":{"state":"off"}}`)
+		case r.Method == "GET" && r.URL.Path == "/v1/tool-items":
+			_, _ = io.WriteString(w, `{"items":[{"id":"mcp_1","kind":"mcp","name":"docs"},{"id":"ins_1","kind":"instruction","name":"Style"},{"id":"skill_1","kind":"skill","name":"style"}]}`)
+		case r.URL.Path == "/v1/tool-items/ins_1":
+			_, _ = io.WriteString(w, `{"id":"ins_1","hash":"h1"}`)
 		default:
 			_, _ = io.WriteString(w, `{}`)
 		}
@@ -67,6 +71,19 @@ func TestToolCommands(t *testing.T) {
 		{[]string{"tool", "need", "rm", "jq", "-w", "ws1"}, call{"DELETE", "/v1/workspaces/ws1/tools/jq", ""}},
 		{[]string{"tool", "ask", "add", "ta_1"}, call{"POST", "/v1/tools/asks/ta_1/add", ""}},
 		{[]string{"tool", "ask", "dismiss", "ta_1", "--json"}, call{"POST", "/v1/tools/asks/ta_1/dismiss", ""}},
+		{[]string{"tool", "items", "ls", "--refresh"}, call{"GET", "/v1/tool-items?refresh=1", ""}},
+		{[]string{"tool", "items", "show", "docs"}, call{"GET", "/v1/tool-items/mcp_1", ""}},
+		{[]string{"tool", "items", "off", "--harness", "codex", "docs", "ins_1"}, call{"PATCH", "/v1/tool-items", `{"changes":[{"id":"mcp_1","on":false,"harness":"codex"},{"id":"ins_1","on":false,"harness":"codex"}]}`}},
+		{[]string{"tool", "items", "on", "docs"}, call{"PATCH", "/v1/tool-items", `{"changes":[{"id":"mcp_1","on":true}]}`}},
+		{[]string{"tool", "items", "add", "mcp", "files", "npx files"}, call{"POST", "/v1/tool-items", `{"kind":"mcp","name":"files","source":"npx files"}`}},
+		{[]string{"tool", "items", "edit", "ins_1", "Short."}, call{"PUT", "/v1/tool-items/ins_1/text", `{"hash":"h1","text":"Short."}`}},
+		{[]string{"tool", "items", "rm", "docs"}, call{"DELETE", "/v1/tool-items/mcp_1", ""}},
+		{[]string{"tool", "items", "copy", "ins_1", "Mine"}, call{"POST", "/v1/tool-items/ins_1/copy", `{"name":"Mine"}`}},
+		{[]string{"tool", "items", "login", "docs"}, call{"POST", "/v1/tool-items/mcp_1/login", ""}},
+		{[]string{"tool", "items", "logout", "docs"}, call{"POST", "/v1/tool-items/mcp_1/logout", ""}},
+		{[]string{"tool", "items", "preview", "codex"}, call{"GET", "/v1/tool-items/preview?harness=codex", ""}},
+		{[]string{"tool", "items", "seen", "--reviewed"}, call{"POST", "/v1/tool-items/seen", `{"reviewed":true}`}},
+		{[]string{"mcp", "remove", "--client", "claude"}, call{"DELETE", "/v1/mcp/clients/claude", ""}},
 		{[]string{"tool", "login", "himalaya"}, call{"POST", "/v1/tools/himalaya/login", ""}},
 		{[]string{"tool", "logout", "himalaya"}, call{"POST", "/v1/tools/himalaya/logout", ""}},
 		{[]string{"tool", "env", "rm", "slack-cli", "SLACK_TOKEN"}, call{"DELETE", "/v1/tools/slack-cli/env/SLACK_TOKEN", ""}},

@@ -43,6 +43,7 @@ func newRemoteGate(mux *http.ServeMux) *remoteGate {
 		"POST /v1/workspaces/import":        true,
 		"PUT /v1/system/notifications":      true,
 		"POST /v1/mcp/clients/{client}/add": true,
+		"DELETE /v1/mcp/clients/{client}":   true,
 		// A device gets access only from the machine or the app of an admin.
 		"POST /v1/mobile/pairings":                      true,
 		"PATCH /v1/mobile/clients/{id}":                 true,
@@ -57,6 +58,7 @@ func newRemoteGate(mux *http.ServeMux) *remoteGate {
 		"POST /v1/mobile/pairings":          true,
 		"POST /v1/machines/{id}/link":       true,
 		"POST /v1/mcp/clients/{client}/add": true,
+		"DELETE /v1/mcp/clients/{client}":   true,
 	}, reads: map[string]bool{
 		"POST /v1/state/{owner}/{collection}/query": true,
 		"POST /v1/state/{owner}/{collection}/get":   true,

@@ -99,6 +99,8 @@ func toolCommand() *cli.Command {
 							&cli.BoolFlag{Name: "fix", Usage: "replace each file that differs with the one line @AGENTS.md, after a backup"},
 							dryRunFlag, yesFlag}, Action: runToolInstructionsScan},
 				}},
+			toolItemsCommand(),
+			toolMCPStartCommand(),
 			{Name: "login", Usage: "start the login of a tool", ArgsUsage: "<name>", Flags: []cli.Flag{jsonFlag}, Action: runToolLogin},
 			{Name: "logout", Usage: "end the login of a tool", ArgsUsage: "<name>", Flags: []cli.Flag{jsonFlag}, Action: runToolLogout},
 			{Name: "env", Usage: "set or remove a value of the token of a tool", Commands: []*cli.Command{

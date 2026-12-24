@@ -68,6 +68,28 @@ type ToolMCP struct {
 	RunToken bool
 }
 
+// ItemSource gives the items of this machine and of Trebi that the runs of
+// a harness get. *runitems.Service implements it.
+type ItemSource interface {
+	ForRun(ctx context.Context, harness string) (RunItems, error)
+}
+
+// RunItems are the text, the skills, and the MCP servers of one run.
+type RunItems struct {
+	Instructions string
+	Skills       []ToolSkill
+	MCP          []ToolMCP
+	LeftOut      []LeftOut
+}
+
+// LeftOut is an item that is on, but that the run does not get.
+type LeftOut struct {
+	ID     string `json:"id"`
+	Kind   string `json:"kind"`
+	Name   string `json:"name"`
+	Reason string `json:"reason"` // login | unsupported
+}
+
 // ToolMismatch is a tool whose version on this machine differs from the lock.
 type ToolMismatch struct {
 	Tool string `json:"tool"`

@@ -39,6 +39,7 @@ type fixture struct {
 	st     *store.Store
 	bed    *bed
 	logins *connectors.Service
+	skills *skills.Service
 	svc    *runitems.Service
 }
 
@@ -302,11 +303,16 @@ func newFixture(t *testing.T) *fixture {
 	ws, sk := workspaces.New(st), skills.New(st)
 	f.bed = &bed{Service: toolbed.New(st, toolbed.Options{Home: filepath.Join(dir, ".toolbed")})}
 	f.logins = connectors.New(st, ws, sk)
-	f.svc = runitems.New(runitems.Options{
-		Store: st, UserHome: dir, Config: func() *config.Config { return f.cfg },
-		Skills: sk, Bed: f.bed, Logins: f.logins,
-	})
+	f.skills = sk
+	f.svc = f.newService(nil)
 	return f
+}
+
+func (f *fixture) newService(box runitems.AlertSink) *runitems.Service {
+	return runitems.New(runitems.Options{
+		Store: f.st, Config: func() *config.Config { return f.cfg },
+		Skills: f.skills, Bed: f.bed, Logins: f.logins, Alerts: box,
+	})
 }
 
 func skillMD(name, description string) string {

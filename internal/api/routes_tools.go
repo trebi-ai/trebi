@@ -418,13 +418,21 @@ func (s *Server) handleToolMCP(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "forbidden", "this run has no MCP server of "+toolName)
 		return
 	}
-	upstream, err := s.toolbed.ToolMCPUpstream(r.Context(), toolName, a.RunID)
-	if err != nil {
+	call := connectors.ToolMCPCall{Tool: toolName, RunID: a.RunID}
+	call.Upstream, err = s.toolbed.ToolMCPUpstream(r.Context(), toolName, a.RunID)
+	if errors.Is(err, toolbed.ErrNotFound) {
+		up, err := s.runItems.Upstream(r.Context(), toolName, run.Harness)
+		if err != nil {
+			writeItemResult(w, 0, nil, err)
+			return
+		}
+		call.Server = up
+	} else if err != nil {
 		writeToolErr(w, err)
 		return
 	}
 	proxy := connectors.NewMCPProxy(nil, nil, nil).WithToolMCPAuth(s.toolbed)
-	if err := proxy.ServeTool(w, r, connectors.ToolMCPCall{Tool: toolName, Upstream: upstream, RunID: a.RunID}); err != nil {
+	if err := proxy.ServeTool(w, r, call); err != nil {
 		writeToolErr(w, err)
 	}
 }

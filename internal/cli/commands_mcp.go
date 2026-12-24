@@ -46,6 +46,13 @@ func mcpCommand() *cli.Command {
 				Action: runMCPInstall,
 			},
 			{
+				Name:    "remove",
+				Aliases: []string{"rm"},
+				Usage:   "take the entry that Trebi made out of the settings of one AI app",
+				Flags:   []cli.Flag{&cli.StringFlag{Name: "client", Required: true, Usage: "claude-desktop, claude, codex, grok, opencode, or opencode2"}},
+				Action:  runMCPRemove,
+			},
+			{
 				Name:  "status",
 				Usage: "show which AI apps on this machine have Trebi",
 				Flags: []cli.Flag{
@@ -227,6 +234,23 @@ func runMCPInstall(_ context.Context, c *cli.Command) error {
 	if res.Restart {
 		fmt.Fprintf(w, "Restart %s to load it.\n", res.Label)
 	}
+	return nil
+}
+
+func runMCPRemove(_ context.Context, c *cli.Command) error {
+	id, err := mcpclient.ParseID(c.String("client"))
+	if err != nil {
+		return err
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	var st mcpclient.Status
+	if err := client.DoHTTP(request.BuildMCPClientRemove(string(id)), &st); err != nil {
+		return err
+	}
+	fmt.Fprintf(outWriter(c), "The entry of Trebi is not in %s\n", st.Label)
 	return nil
 }
 

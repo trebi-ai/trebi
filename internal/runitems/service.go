@@ -44,21 +44,22 @@ type AlertSink interface {
 
 // Options are the parts that the service reads. Alerts can be nil.
 type Options struct {
-	Store    *store.Store
-	UserHome string
-	Config   func() *config.Config
-	Skills   SkillSource
-	Bed      BedSource
-	Logins   LoginSource
-	Alerts   AlertSink
+	Store  *store.Store
+	Config func() *config.Config
+	Skills SkillSource
+	Bed    BedSource
+	Logins LoginSource
+	Alerts AlertSink
 }
 
 // Service owns the choices and the items of Trebi, and reads this machine.
 type Service struct {
 	o       Options
+	home    string // of the user
 	st      *store.Store
 	log     *slog.Logger
 	machine *machine
+	checks  chan struct{}
 	mu      sync.Mutex // guards a read of the choices with its write
 	last    string     // hash of the items of the last check
 }
@@ -66,7 +67,8 @@ type Service struct {
 // New builds the service.
 func New(o Options) *Service {
 	log := slog.Default().With("source", "runitems")
-	return &Service{o: o, st: o.Store, log: log, machine: newMachine(o.UserHome, o.Bed, log)}
+	user := harness.UserHome()
+	return &Service{o: o, home: user, st: o.Store, log: log, machine: newMachine(user, o.Bed, log), checks: make(chan struct{}, 1)}
 }
 
 // own is an item that Trebi holds.
@@ -183,6 +185,7 @@ func (s *Service) List(ctx context.Context, refresh bool) (List, error) {
 		out.Items = append(out.Items, s.item(v, e))
 	}
 	out.Attention = s.attention(v)
+	s.settleAlerts(ctx, v) // a login ends outside this service
 	return out, nil
 }
 

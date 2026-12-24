@@ -34,6 +34,7 @@ func (s *Server) routeMCP(mux *http.ServeMux) {
 func (s *Server) routeMCPClients(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/mcp/clients", s.handleMCPClients)
 	mux.HandleFunc("POST /v1/mcp/clients/{client}/add", s.handleMCPClientAdd)
+	mux.HandleFunc("DELETE /v1/mcp/clients/{client}", s.handleMCPClientRemove)
 }
 
 // mcpNetwork tells whether other machines can reach this daemon, so that an
@@ -142,6 +143,25 @@ func (s *Server) handleMCPClientAdd(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, res)
 	}
+}
+
+// handleMCPClientRemove takes the entry that Trebi made out of one AI app.
+func (s *Server) handleMCPClientRemove(w http.ResponseWriter, r *http.Request) {
+	if !onThisMachine(r) {
+		writeForbidden(w, "Removing Trebi from an app works only on this machine.")
+		return
+	}
+	id, err := mcpclient.ParseID(r.PathValue("client"))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "validation", err.Error())
+		return
+	}
+	st, err := s.toolbed.RemoveMCPClient(r.Context(), id, mcpclient.Target{URL: s.boundMCPURL(), Exe: s.exe})
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
 }
 
 // newMCPHandler builds the stateless streamable HTTP handler over the

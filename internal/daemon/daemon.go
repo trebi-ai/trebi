@@ -65,6 +65,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/relay"
 	"github.com/trebi-ai/trebi/internal/request"
 	"github.com/trebi-ai/trebi/internal/requests"
+	"github.com/trebi-ai/trebi/internal/runitems"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/schedule"
 	"github.com/trebi-ai/trebi/internal/secrets"
@@ -194,6 +195,8 @@ type ControlPlane struct {
 	Machines *machines.Service
 	// Toolbed owns the tools of runs and the tool asks.
 	Toolbed *toolbed.Service
+	// RunItems owns which skills, MCP servers, and instructions runs get.
+	RunItems *runitems.Service
 	// Folders holds the links of folders on this machine to workspaces.
 	Folders *folders.Service
 	// Links holds the peer links to the other machines of the account.
@@ -591,6 +594,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	alertsSvc = c.Alerts
 	tb.WithAlerts(c.Alerts)
 	c.Toolbed = tb
+	c.RunItems = runitems.New(runitems.Options{Store: st, Config: config.Live, Skills: sk, Bed: tb, Logins: connector, Alerts: c.Alerts})
 	c.Folders = foldersSvc
 	if opts.ToolsCheckInterval <= 0 && cfg != nil {
 		c.Opts.ToolsCheckInterval = cfg.Toolbed.CheckIntervalDuration()
@@ -602,8 +606,8 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	// The approvals need the alerts: their Inbox item asks the person. They are the gate of the supervisor, and the listener asks them before an answer on the private network.
 	c.AppApprovals = apps.NewApprovals(st, artSvc, c.Alerts, appsSvc).WithRefresher(appSup).WithMigrations(appRecords).WithAgents(ws)
 	appsSvc.WithApprovals(c.AppApprovals)
-	c.AppReviews = apps.NewReviews(st, artSvc, appsSvc, reviewModel{cfg: liveCfg}).WithAlerts(c.Alerts).WithWatcher(c.AppApprovals).WithShares(shares).
-		WithSwitch(func() bool { return liveCfg().Apps.SecurityReviewOn() })
+	c.AppReviews = apps.NewReviews(st, artSvc, appsSvc, reviewModel{cfg: config.Live}).WithAlerts(c.Alerts).WithWatcher(c.AppApprovals).WithShares(shares).
+		WithSwitch(func() bool { return config.Live().Apps.SecurityReviewOn() })
 	shares.WithGate(c.AppReviews)
 	c.AppApprovals.WithReviews(c.AppReviews)
 	appsSvc.WithReviews(c.AppReviews)

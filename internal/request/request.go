@@ -2212,6 +2212,12 @@ func BuildMCPClientAdd(client string, replace bool) HTTPRequest {
 	return r
 }
 
+// BuildMCPClientRemove builds DELETE /v1/mcp/clients/{client}: take the entry
+// that Trebi made out of the settings of one AI app.
+func BuildMCPClientRemove(client string) HTTPRequest {
+	return HTTPRequest{Method: "DELETE", Path: "/v1/mcp/clients/" + url.PathEscape(client)}
+}
+
 // BuildCloudAddressesPath builds GET /v1/cloud/addresses. The rows are
 // masked unless reveal is set.
 func BuildCloudAddressesPath(reveal bool) string {
@@ -2565,6 +2571,72 @@ func BuildToolEnvSet(name, key, value string) HTTPRequest {
 // BuildToolEnvRemove builds DELETE /v1/tools/{name}/env/{key}.
 func BuildToolEnvRemove(name, key string) HTTPRequest {
 	return HTTPRequest{Method: "DELETE", Path: "/v1/tools/" + url.PathEscape(name) + "/env/" + url.PathEscape(key)}
+}
+
+// BuildToolItems builds GET /v1/tool-items. refresh reads each file again.
+func BuildToolItems(refresh bool) HTTPRequest {
+	var q map[string]string
+	if refresh {
+		q = map[string]string{"refresh": "1"}
+	}
+	return HTTPRequest{Method: "GET", Path: withQuery("/v1/tool-items", q)}
+}
+
+// BuildToolItemsSet builds PATCH /v1/tool-items. changes is a list of
+// {id, on, harness, exceptions}.
+func BuildToolItemsSet(changes any) HTTPRequest {
+	return HTTPRequest{Method: "PATCH", Path: "/v1/tool-items", Body: map[string]any{"changes": changes}}
+}
+
+// BuildToolItemAdd builds POST /v1/tool-items.
+func BuildToolItemAdd(kind, name, source string) HTTPRequest {
+	return HTTPRequest{Method: "POST", Path: "/v1/tool-items", Body: map[string]any{"kind": kind, "name": name, "source": source}}
+}
+
+// BuildToolItemsPreview builds GET /v1/tool-items/preview.
+func BuildToolItemsPreview(harness string) HTTPRequest {
+	return HTTPRequest{Method: "GET", Path: withQuery("/v1/tool-items/preview", map[string]string{"harness": harness})}
+}
+
+// BuildToolItemsSeen builds POST /v1/tool-items/seen.
+func BuildToolItemsSeen(reviewed bool) HTTPRequest {
+	return HTTPRequest{Method: "POST", Path: "/v1/tool-items/seen", Body: map[string]any{"reviewed": reviewed}}
+}
+
+// BuildToolItem builds GET /v1/tool-items/{id}.
+func BuildToolItem(id string) HTTPRequest {
+	return HTTPRequest{Method: "GET", Path: toolItemPath(id)}
+}
+
+// BuildToolItemEdit builds PUT /v1/tool-items/{id}/text. hash is the hash of
+// the text that the caller read.
+func BuildToolItemEdit(id, text, hash string) HTTPRequest {
+	return HTTPRequest{Method: "PUT", Path: toolItemPath(id) + "/text", Body: map[string]any{"text": text, "hash": hash}}
+}
+
+// BuildToolItemRemove builds DELETE /v1/tool-items/{id}.
+func BuildToolItemRemove(id string, confirm bool) HTTPRequest {
+	return HTTPRequest{Method: "DELETE", Path: withQuery(toolItemPath(id), confirmQ(confirm))}
+}
+
+// BuildToolItemCopy builds POST /v1/tool-items/{id}/copy. An empty name gives
+// "X (copy)".
+func BuildToolItemCopy(id, name string) HTTPRequest {
+	body := map[string]any{}
+	if name != "" {
+		body["name"] = name
+	}
+	return HTTPRequest{Method: "POST", Path: toolItemPath(id) + "/copy", Body: body}
+}
+
+// BuildToolItemLogin builds POST /v1/tool-items/{id}/login.
+func BuildToolItemLogin(id string) HTTPRequest {
+	return HTTPRequest{Method: "POST", Path: toolItemPath(id) + "/login"}
+}
+
+// BuildToolItemLogout builds POST /v1/tool-items/{id}/logout.
+func BuildToolItemLogout(id string) HTTPRequest {
+	return HTTPRequest{Method: "POST", Path: toolItemPath(id) + "/logout"}
 }
 
 // BuildMobileClientsPath builds GET /v1/mobile/clients.
@@ -5993,3 +6065,5 @@ func stepBase(job string) string {
 func changeBase(job, change string) string {
 	return stepBase(job) + "/changes/" + url.PathEscape(cmp.Or(change, "latest"))
 }
+
+func toolItemPath(id string) string { return "/v1/tool-items/" + url.PathEscape(id) }

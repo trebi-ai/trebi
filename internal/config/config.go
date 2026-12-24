@@ -1032,6 +1032,15 @@ func EnsureDirs() error {
 // ConfigPath is ~/.trebi/config.yaml (or under BaseDir in tests).
 func ConfigPath() string { return home.ConfigPath() }
 
+// Live is the config of now, or an empty one when it does not load.
+func Live() *Config {
+	cfg, err := Load()
+	if err != nil || cfg == nil {
+		return &Config{}
+	}
+	return cfg
+}
+
 // Load reads and validates config.yaml. Missing file yields defaults (valid).
 // Bad format or schema returns a path-prefixed error.
 func Load() (*Config, error) {
