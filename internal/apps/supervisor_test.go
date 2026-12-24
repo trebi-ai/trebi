@@ -1309,6 +1309,8 @@ func testSupOptions() SupervisorOptions {
 		StartWait: waittest.D(6 * time.Second), HealthEvery: waittest.D(20 * time.Millisecond), HealthyAfter: waittest.D(time.Hour),
 		StopWait: waittest.D(8 * time.Second), ExitWait: waittest.D(400 * time.Millisecond),
 		Backoff: procgroup.Backoff{Base: waittest.D(40 * time.Millisecond), Cap: waittest.D(400 * time.Millisecond)},
+		// The real check can take longer than a helper that crashes lives.
+		listeners: func(context.Context, int) ([]procgroup.Listener, error) { return nil, nil },
 	}
 }
 
@@ -1475,7 +1477,7 @@ func TestSupervisorOpenPortStarts(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := newSupRig(t, testSupOptions(), true)
+			r := newSupRig(t, portSupOptions(), true)
 			id := r.saveShop(t, nil).ArtifactID
 			r.uv.mode(modePortLocal)
 			ctx, cancel := context.WithTimeout(r.ctx, waittest.D(15*time.Second))
@@ -1492,6 +1494,13 @@ func TestSupervisorOpenPortStarts(t *testing.T) {
 			r.waitReady(t, id, 1) // a save of the same run changes the version 1
 		})
 	}
+}
+
+// portSupOptions is testSupOptions with the real check of the open ports.
+func portSupOptions() SupervisorOptions {
+	o := testSupOptions()
+	o.listeners = nil
+	return o
 }
 
 // shopBunFiles is the shop app with its service on Bun.
