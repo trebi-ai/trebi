@@ -990,13 +990,22 @@ func (s *Server) handleAppChatDelete(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// handleAppOperations gives one page of the operations that agents can use. all=1 gives each endpoint in one page, with its schemas and its route, also the hidden ones.
 func (s *Server) handleAppOperations(w http.ResponseWriter, r *http.Request) {
 	a, ok := s.appFor(w, r)
 	if !ok {
 		return
 	}
 	q := r.URL.Query()
-	items, next, err := s.apps.Operations().Search(r.Context(), a.ID, q.Get("q"), q.Get("kind"), q.Get("cursor"), nil)
+	ops := s.apps.Operations()
+	var items []apps.Operation
+	var next string
+	var err error
+	if q.Get("all") == "1" {
+		items, err = ops.All(r.Context(), a.ID)
+	} else {
+		items, next, err = ops.Search(r.Context(), a.ID, q.Get("q"), q.Get("kind"), q.Get("cursor"), nil)
+	}
 	if err != nil {
 		writeAppErr(w, err)
 		return

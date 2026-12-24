@@ -167,11 +167,20 @@ The check starts the service with `TREBI_APP_CHECK=1`. Each secret is empty, and
 
 ## 17. Tools
 
-Make each tool command thin: parse the arguments, call the store or a service class, and print the result with `process.stdout.write`. Print JSON when the caller gives `--json`. Agents run a tool with `trebi app tool <app> <tool> [args...]`. Each argument after `<tool>` goes to the tool unchanged. Thus give the flags of Trebi before `app`, for example `trebi --workspace <ws> app tool designs list --json`. The output of the tool is the output of the command. The exit code of the tool is the exit code of the command. Only an agent that uses an app can run its tools in a run: the owner agent, or an agent that a person added. When Trebi answers `not_allowed`, ask a person to add your agent to the app.
+Make each tool command thin: parse the arguments, call the store or a service class, and print the result with `process.stdout.write`. Print JSON when the caller gives `--json`. With no argument, read one JSON object from the input: `trebi app call <app> tool.<name>` gives the `input` of the tool there. Agents run a tool with `trebi app tool <app> <tool> [args...]`. Each argument after `<tool>` goes to the tool unchanged. Thus give the flags of Trebi before `app`, for example `trebi --workspace <ws> app tool designs list --json`. The output of the tool is the output of the command. The exit code of the tool is the exit code of the command. Only an agent that uses an app can run its tools in a run: the owner agent, or an agent that a person added. When Trebi answers `not_allowed`, ask a person to add your agent to the app.
 
 ## 18. Operations
 
-Declare each route of a service with the route helper of the Trebi package (`Router`). Give each route an id, a title, a description, and an input schema in plain words, because the AI chooses by them. Set `effect` when the method does not say it. Mark a route that is not for the AI with `hidden` and a reason. Run `trebi app spec <dir>` after each route change. Give each tool an `input` and an `effect` in `trebi.json`.
+Declare each route of a service with the route helper of the Trebi package (`Router`). Give each route an id, a title, a description, and an input schema in plain words, because the AI chooses by them. Set `effect` when the method does not say it. Run `trebi app spec <dir>` after each route change. Give each tool an `input`, an `output`, and an `effect` in `trebi.json`.
+
+A save refuses an endpoint that agents can use while a detail is missing. Give each route and each tool:
+
+- a `description`: what it does.
+- an `input`: an object with a `description` for each property. Trebi gives a route with no input an empty one. A tool that takes nothing has `{"type": "object", "properties": {}}`.
+- a text in `params` for each parameter of the path of a route.
+- an `output`: an object with its properties, or a list with its `items` described the same way. Another value, a map, and `null` need a `description`. The text of each property is not required.
+
+Mark a route that only the page uses with `hidden` and the reason, such as `hidden: "a WebSocket of the page"`. Agents cannot see or call it, and it needs no other detail. The app page shows it with the reason.
 
 ## 19. Pages
 
@@ -195,7 +204,7 @@ Keep `skill/SKILL.md` correct. Its front matter `name` is the app name. It tells
 
 ## 22. Check before the save
 
-Run `trebi app check --fix <dir>` before a save. It formats the code, fixes the lint faults that it can, builds the page, and runs the check. Each save of an app also runs the check: the bundle rules, the lock, the format, the lint, the types, the tests, the health of a service, and the render step (section 19). A failed step refuses the save and shows the output of that step. Do not run `trebi app check <dir>` without `--fix` before a save: it only does the work of the save two times.
+Run `trebi app check --fix <dir>` before a save. It formats the code, fixes the lint faults that it can, builds the page, and runs the check. Each save of an app also runs the check: the bundle rules, the details of the endpoints (section 18), the lock, the format, the lint, the types, the tests, the health of a service, and the render step (section 19). A failed step refuses the save and shows the output of that step. Do not run `trebi app check <dir>` without `--fix` before a save: it only does the work of the save two times.
 
 ## 23. Save
 

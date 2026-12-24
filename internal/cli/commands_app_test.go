@@ -157,6 +157,19 @@ func TestAppCheckCommand(t *testing.T) {
 		t.Fatalf("app check of the current folder: %v\n%s", err, out)
 	}
 
+	// The details of the endpoints are a rule of a save.
+	manifest := filepath.Join(dir, "trebi.json")
+	noOutput := strings.Replace(appCheckManifest, `,"output":{"type":"string","description":"The result"}`, "", 1)
+	if err := os.WriteFile(manifest, []byte(noOutput), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err = check(); err == nil || !strings.Contains(err.Error(), "tool.shop.output: is missing") {
+		t.Fatalf("a tool with no output: %v\n%s", err, out)
+	}
+	if err := os.WriteFile(manifest, []byte(appCheckManifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
 	// Errors before a step: no app description, a bad description, and no Bun.
 	empty := t.TempDir()
 	if out, err = check(empty); err == nil || !strings.Contains(err.Error(), "is not an app bundle") {
@@ -639,6 +652,26 @@ func TestAppToolCommand(t *testing.T) {
 		t.Fatalf("app tool with a report that fails: %v, exit code %d\n%s", err, *exit, out)
 	}
 	*exit = -1
+}
+
+func TestAppOpsAll(t *testing.T) {
+	var asked string
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked = r.URL.RequestURI()
+		_, _ = io.WriteString(w, `{"items":[{"id":"api.read_x","effect":"read","title":"Read","missing":["description","input.id"]},
+			{"id":"api.socket","effect":"read","title":"Socket","hidden":"a WebSocket"}],"next_cursor":""}`)
+	}))
+	t.Cleanup(s.Close)
+	client := &APIClient{base: s.URL, httpClient: s.Client()}
+	out, err := runCLI(t, client, "app", "ops", "shop", "--all")
+	if err != nil || asked != "/v1/apps/shop/operations?all=1" || !strings.Contains(out, "missing: description, input.id") || !strings.Contains(out, "only the page: a WebSocket") {
+		t.Fatalf("app ops --all asked %s: %v\n%s", asked, err, out)
+	}
+	for _, args := range [][]string{{"shop", "read", "--all"}, {"shop", "--all", "--kind", "api"}, {"shop", "--all", "--cursor", "api.read_x"}} {
+		if _, err := runCLI(t, client, append([]string{"app", "ops"}, args...)...); err == nil || !strings.Contains(err.Error(), "usage: trebi app ops") {
+			t.Errorf("app ops %v: %v", args, err)
+		}
+	}
 }
 
 // TestAppAgentsCommand proves `trebi app agents`: with no flag it shows the list; --add and --remove change the list of the agents beside the owner, and the command sends the new list. In a run, a change fails before it sends.

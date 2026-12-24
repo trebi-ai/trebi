@@ -232,7 +232,8 @@ func appCommand(run toolRunner, tools exactTools, browser func() (apps.Inspector
 			appLogsCommand(ws),
 			appRecordsCommand(ws),
 			{Name: "ops", ArgsUsage: "<app> [query]", Usage: "list what an app can do", Action: runAppOps,
-				Flags: []cli.Flag{&cli.StringFlag{Name: "kind", Usage: "record, api, or tool"},
+				Flags: []cli.Flag{&cli.BoolFlag{Name: "all", Usage: "show each endpoint, also those that only the page of the app uses"},
+					&cli.StringFlag{Name: "kind", Usage: "record, api, or tool"},
 					&cli.StringFlag{Name: "cursor", Usage: "the cursor of the next page"}, ws(), jsonFlag()}},
 			{Name: "call", ArgsUsage: "<app> <op>", Usage: "run one thing that an app can do", Action: runAppCall, DisableSliceFlagSeparator: true,
 				Flags: []cli.Flag{&cli.StringFlag{Name: "input", Usage: "the input as one JSON object"},
@@ -378,6 +379,10 @@ func runAppOps(_ context.Context, c *cli.Command) error {
 	if c.Args().Len() < 1 {
 		return errors.New("usage: trebi app " + usage)
 	}
+	all := c.Bool("all")
+	if all && (c.Args().Len() > 1 || c.IsSet("kind") || c.IsSet("cursor")) {
+		return errors.New("usage: trebi app ops <app> --all, with no query, --kind, or --cursor")
+	}
 	a, err := appRef(c, usage)
 	if err != nil {
 		return err
@@ -387,15 +392,25 @@ func runAppOps(_ context.Context, c *cli.Command) error {
 		return err
 	}
 	req := getRequest(a.OperationsPath(strings.Join(c.Args().Tail(), " "), c.String("kind"), c.String("cursor")))
+	if all {
+		req = getRequest(a.EndpointsPath())
+	}
 	type page struct {
 		Items []apps.Operation `json:"items"`
 		Next  string           `json:"next_cursor"`
 	}
 	return recordReply(c, client, req, func(out page) {
 		w := outWriter(c)
-		tbl := newTable(w, []string{"ID", "Effect", "Title"})
+		tbl := newTable(w, []string{"ID", "Effect", "Title", "Note"})
 		for _, op := range out.Items {
-			tbl.AppendRow(table.Row{op.ID, op.Effect, op.Title})
+			note := ""
+			switch {
+			case op.Hidden != "":
+				note = "only the page: " + op.Hidden
+			case len(op.Missing) > 0:
+				note = "missing: " + strings.Join(op.Missing, ", ")
+			}
+			tbl.AppendRow(table.Row{op.ID, op.Effect, op.Title, note})
 		}
 		renderTable(tbl)
 		if out.Next != "" {
@@ -790,11 +805,12 @@ func appChecker(tools exactTools, o apps.CheckOptions) *apps.Checker {
 	return apps.NewChecker(bun, apps.NewSupervisor(nil, nil, bun, nil, nil, apps.SupervisorOptions{}), o)
 }
 
-// appSpecReply is the JSON of `trebi app spec`. Operations counts the routes by effect.
+// appSpecReply is the JSON of `trebi app spec`. Operations counts the routes that agents can use, by effect, and Hidden the routes that only the page uses.
 type appSpecReply struct {
 	Name       string         `json:"name"`
 	Dir        string         `json:"dir"`
 	Operations map[string]int `json:"operations"`
+	Hidden     int            `json:"hidden"`
 	Changed    []string       `json:"changed"`
 }
 
@@ -832,13 +848,18 @@ func runAppSpec(ctx context.Context, c *cli.Command, tools exactTools) error {
 	ops, _ := apps.ParseAPI(doc) // Spec gives a document that parses
 	reply := appSpecReply{Name: name, Dir: dir, Operations: map[string]int{}, Changed: apps.ChangedOperations(was, doc)}
 	for _, op := range ops {
-		reply.Operations[op.Effect]++
+		if op.Hidden != "" {
+			reply.Hidden++
+		} else {
+			reply.Operations[op.Effect]++
+		}
 	}
 	if c.Bool("json") {
 		return encodeJSON(c, reply)
 	}
 	w := outWriter(c)
-	fmt.Fprintf(w, "api.json: %d read, %d write, %d destructive\n", reply.Operations[apps.EffectRead], reply.Operations[apps.EffectWrite], reply.Operations[apps.EffectDestructive])
+	fmt.Fprintf(w, "api.json: %d read, %d write, %d destructive, %d only for the page\n", reply.Operations[apps.EffectRead], reply.Operations[apps.EffectWrite],
+		reply.Operations[apps.EffectDestructive], reply.Hidden)
 	if len(reply.Changed) > 0 {
 		fmt.Fprintf(w, "changed: %s\n", strings.Join(reply.Changed, ", "))
 	}
@@ -894,6 +915,9 @@ func appCheckTarget(c *cli.Command) (dir, name string, m apps.Manifest, err erro
 	}
 	if len(errs) == 0 {
 		errs = m.CheckBundle(os.DirFS(dir)) // the rules of a save
+	}
+	if len(errs) == 0 {
+		errs = m.CheckEndpoints(os.DirFS(dir))
 	}
 	if len(errs) == 0 {
 		lib, err := elements.New(elements.FS())

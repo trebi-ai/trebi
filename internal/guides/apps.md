@@ -122,7 +122,7 @@ Change the `records` block and save the folder. A new type or a new field applie
 
 ## Check an app before its save
 
-A save of an app runs the check of the app: the rules of the bundle, then the steps of the code, then the health of the service, then the render step. An app with no tool and no service runs the rules of the bundle and the render step only. The steps of the code are `lock`, `packages` (no version less than 3 days old, except one that `runtime.bun.recent` of `trebi.json` names, and no native code), `format`, `lint`, `types`, `tests`, and `page` (`web/app.js` must be the build of `web/src/main.ts`). A failed step refuses the save. A save also refuses a file that holds a text with the form of a known key, and a native file. The code of an app uses only `node:` modules, web APIs, the Trebi package, and declared packages. The check refuses the `Bun` global. The save runs the check, so a separate check without `--fix` before the save doubles the time. A save that changes no file uses the last passed check on this machine. It checks only the bundle rules and the pages. `trebi app check` checks a folder with no save. With `--fix`, it first formats the code, fixes the lint faults that it can, and builds the page:
+A save of an app runs the check of the app: the rules of the bundle, then the steps of the code, then the health of the service, then the render step. An app with no tool and no service runs the rules of the bundle and the render step only. The steps of the code are `lock`, `packages` (no version less than 3 days old, except one that `runtime.bun.recent` of `trebi.json` names, and no native code), `format`, `lint`, `types`, `tests`, and `page` (`web/app.js` must be the build of `web/src/main.ts`). A failed step refuses the save. A save also refuses an endpoint that agents can use while a detail is missing: the description, the text of an input, or what it gives back. The error names each one, such as `api.read_movie.input.id`. A version that exists continues to run, and a restore or a rename of it still works. A save also refuses a file that holds a text with the form of a known key, and a native file. The code of an app uses only `node:` modules, web APIs, the Trebi package, and declared packages. The check refuses the `Bun` global. The save runs the check, so a separate check without `--fix` before the save doubles the time. A save that changes no file uses the last passed check on this machine. It checks only the bundle rules and the pages. `trebi app check` checks a folder with no save. With `--fix`, it first formats the code, fixes the lint faults that it can, and builds the page:
 
 ```bash
 trebi app check ./designs
@@ -354,12 +354,13 @@ One call runs any operation of an app: a record action (`record.<type>.list|get|
 
 ```bash
 trebi app ops car-care service
+trebi app ops car-care --all
 trebi app call car-care record.service.list --set limit=5
 trebi app call car-care api.add_item --input '{"name": "Oil"}'
 trebi app call car-care record.service.remove --set id=rec_1 --yes
 ```
 
-`ops` lists the operations. The words after the app filter the list, and `--kind` shows one kind. `call` runs one operation. `--set k=v` sets one value of the input: `v` is read as JSON, or else as text. `--yes` allows an operation that deletes data: ask the user first.
+`ops` lists the operations. The words after the app filter the list, and `--kind` shows one kind. `--all` also lists the endpoints that only the page of the app uses, with the reason. Nobody can run these with `call`. The column **Note** names the details that an endpoint does not have. `call` runs one operation. `--set k=v` sets one value of the input: `v` is read as JSON, or else as text. `--yes` allows an operation that deletes data: ask the user first.
 
 A person and the assistant can call each operation. A run can call an app only when its agent uses the app, and it can delete data only after the user allows the app to do so. The AI in the chat of an app follows the tools level of the chat. A person on the private network can only read. A change by a run, the assistant, or a chat adds a row to the activity of the app.
 

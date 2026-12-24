@@ -299,7 +299,7 @@ All records of one type as one text, oldest first. A reply over 1 MiB fails with
 - `labels` (boolean, optional): `true` names the CSV columns with the field labels.
 
 ### operations
-List what one app can do: its record actions, the routes of its service, and its tools. Read this first, before `call`. The reply is `{"items": [...], "next_cursor"}`, at most 50 items. Each item has `id`, `kind` (`record`, `api`, or `tool`), `title`, `description`, and `effect` (`read`, `write`, or `destructive`). The id forms are `record.<type>.list|get|aggregate|add|change|remove`, `api.<operation id>`, and `tool.<name>`.
+List what one app can do: its record actions, the routes of its service, and its tools. Read this first, before `call`. The reply is `{"items": [...], "next_cursor"}`, at most 50 items. Each item has `id`, `kind` (`record`, `api`, or `tool`), `title`, `description`, and `effect` (`read`, `write`, or `destructive`). `missing` lists the details that the app does not give for the operation: `description`, `input`, `input.<name>`, or `output`. Be careful with such an operation. The list has no endpoint that only the page of the app uses. The id forms are `record.<type>.list|get|aggregate|add|change|remove`, `api.<operation id>`, and `tool.<name>`.
 - `app` (string, required): id or name of the app.
 - `workspace` (string, optional): workspace id. It finds an app by its name.
 - `q` (string, optional): words that the id, the title, or the description must hold.

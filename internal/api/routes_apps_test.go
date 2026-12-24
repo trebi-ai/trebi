@@ -1938,6 +1938,24 @@ func TestAppOperationRoutes(t *testing.T) {
 			t.Errorf("%s %s: %d %s, want %d %s", c.method, c.path, code, raw, c.status, c.want)
 		}
 	}
+
+	// all=1 gives each endpoint with its schemas and its route, also the hidden one. A version from before the save check can have gaps.
+	shop := r.save(t, "shop", appFiles(appServiceManifest, true), nil)
+	doc := `{"openapi":"3.1.0","paths":{"/x/{id}":{"get":{"operationId":"read_x","summary":"Read","parameters":[{"name":"id","in":"path","required":true}]}},
+		"/ws":{"get":{"operationId":"socket","summary":"Socket","x-trebi-hidden":"a WebSocket"}}}}`
+	if err := os.WriteFile(filepath.Join(home.AppVersionDir(shop, 1), "api.json"), []byte(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for query, want := range map[string]string{
+		"?all=1": `[{"effect":"read","id":"api.read_x","input":{"properties":{"id":{}},"required":["id"],"type":"object"},"kind":"api","method":"GET","missing":["description","input.id","output"],"path":"/x/{id}","title":"Read"},` +
+			`{"effect":"read","hidden":"a WebSocket","id":"api.socket","input":{"properties":{},"type":"object"},"kind":"api","method":"GET","path":"/ws","title":"Socket"}]`,
+		"": `[{"effect":"read","id":"api.read_x","kind":"api","missing":["description","input.id","output"],"title":"Read"}]`,
+	} {
+		code, out, _ := doJSON(t, "GET", r.base+"/v1/apps/"+shop+"/operations"+query, nil)
+		if raw, _ := json.Marshal(out["items"]); code != 200 || string(raw) != want || out["next_cursor"] != "" {
+			t.Errorf("the operations%s: %d %s, want %s", query, code, raw, want)
+		}
+	}
 }
 
 // TestAppNotifyRoute proves who can send a notice of an app, and the answers of the errors.
