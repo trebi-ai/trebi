@@ -419,9 +419,7 @@ func (s *Server) inboxCounts(ctx context.Context, workspace, person string) map[
 	if err != nil {
 		return out
 	}
-	for _, n := range c.Unread {
-		out["unread"] += n
-	}
+	out["unread"] = c.UnreadTotal()
 	out["approvals"] = c.Unread[alerts.InboxApproval]
 	return out
 }

@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/trebi-ai/trebi/internal/alerts"
+	"github.com/trebi-ai/trebi/internal/notify"
+	"github.com/trebi-ai/trebi/internal/requests"
 	"github.com/trebi-ai/trebi/internal/store"
 )
 
@@ -68,6 +70,17 @@ func (f *healthFixture) skip(id string, at time.Time, because string) {
 		f.t.Fatal(err)
 	}
 	f.end(hRun{id: id, reason: "schedule", status: "skipped", end: "skip", harness: "grok", start: at, end2: at.Add(5 * time.Millisecond)}, nil)
+}
+
+// request writes a pending request and sends its frame.
+func (f *healthFixture) request(id, title string) {
+	f.t.Helper()
+	if _, err := f.st.DB().Exec(`INSERT INTO requests (id,run_id,workspace_id,job_id,kind,title,status,created_at,updated_at)
+		VALUES (?,'run1',?,?,'approval',?,'pending',?,?)`, id, hWS, hJob, title, ts(f.now), ts(f.now)); err != nil {
+		f.t.Fatal(err)
+	}
+	raw, _ := json.Marshal(map[string]string{"title": title, "run_id": "run1", "workspace_id": hWS, "job_id": hJob})
+	f.svc.HandleEvent(context.Background(), store.StreamEvent{Topic: "request.created", ID: id, Attrs: raw})
 }
 
 // open returns the open items of kind.
@@ -134,7 +147,7 @@ func TestJobStreak(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			f := newHealthFixture(t, day(30))
+			f := newHealthFixture(t, day(30), alerts.Options{})
 			for i, r := range tc.runs {
 				r.id = "r" + string(rune('a'+i))
 				r.start = day(i)
@@ -167,7 +180,7 @@ func (r *handledRouter) RouteFailure(context.Context, alerts.RunFailure) (bool, 
 
 func TestJobStalled(t *testing.T) {
 	t.Parallel()
-	f := newHealthFixture(t, day(0))
+	f := newHealthFixture(t, day(0), alerts.Options{})
 	router := &handledRouter{}
 	f.svc.SetFailureRouter(router)
 	owner := map[string]string{"owner_id": "agt_owner"}
@@ -202,7 +215,7 @@ func TestJobStalled(t *testing.T) {
 
 func TestRunStuckSweep(t *testing.T) {
 	t.Parallel()
-	f := newHealthFixture(t, day(0))
+	f := newHealthFixture(t, day(0), alerts.Options{})
 	f.put(hRun{id: "hung", reason: "schedule", status: "running", harness: "grok", start: day(0)})
 	f.now = day(0).Add(23 * time.Hour)
 	f.svc.SweepHealth(context.Background())
@@ -228,11 +241,12 @@ func TestRunStuckSweep(t *testing.T) {
 
 func TestRequestReminder(t *testing.T) {
 	t.Parallel()
-	f := newHealthFixture(t, day(0))
-	if _, err := f.st.DB().Exec(`INSERT INTO requests (id,run_id,workspace_id,job_id,kind,title,status,created_at,updated_at)
-		VALUES ('req1','run1',?,?,'approval','Publish the post?','pending',?,?)`, hWS, hJob, ts(day(0)), ts(day(0))); err != nil {
-		t.Fatal(err)
-	}
+	title := "Publish the post?"
+	f := newHealthFixture(t, day(0), alerts.Options{Request: func(_ context.Context, id string) (requests.Request, error) {
+		return requests.Request{ID: id, Title: title, Summary: "The draft is ready.", Urgent: true, Payment: true}, nil
+	}})
+	f.request("req1", title)
+	first := f.open(alerts.KindRequest)
 	f.now = day(1)
 	f.svc.SweepHealth(context.Background())
 	if n := f.count(alerts.KindRequestReminder); n != 0 {
@@ -242,13 +256,55 @@ func TestRequestReminder(t *testing.T) {
 	f.svc.SweepHealth(context.Background())
 	f.now = day(3)
 	f.svc.SweepHealth(context.Background())
-	if open := f.open(alerts.KindRequestReminder); len(open) != 1 || f.count(alerts.KindRequestReminder) != 1 ||
-		!strings.Contains(open[0].Title, "Publish the post?") || !strings.Contains(open[0].Body, "2 days") {
+	open := f.open(alerts.KindRequestReminder)
+	if len(open) != 1 || f.count(alerts.KindRequestReminder) != 1 ||
+		!strings.Contains(open[0].Title, title) || !strings.Contains(open[0].Body, "2 days") {
 		t.Fatalf("reminder %+v", open)
+	}
+	if want := (alerts.Signals{Payment: true, AgentUrgent: true}); open[0].Signals != want {
+		t.Fatalf("reminder signals %+v", open[0].Signals)
+	}
+	if got, err := f.svc.Get(context.Background(), first[0].ID); err != nil || !got.Done || got.DoneBy != alerts.DoneBySystem {
+		t.Fatalf("first item %+v (%v)", got, err)
+	}
+	title = "Publish the two posts?"
+	f.svc.HandleEvent(context.Background(), store.StreamEvent{Topic: "request.updated", ID: "req1"})
+	if open = f.open(alerts.KindRequestReminder); !strings.Contains(open[0].Title, title) || !strings.Contains(open[0].Body, "2 days") {
+		t.Fatalf("updated reminder %+v", open)
 	}
 	f.svc.HandleEvent(context.Background(), store.StreamEvent{Topic: "request.answered", ID: "req1", Attrs: json.RawMessage(`{}`)})
 	if n := len(f.open(alerts.KindRequestReminder)); n != 0 {
 		t.Fatalf("answer left the reminder open=%d", n)
+	}
+}
+
+func TestRequestReminder_KeepsFirstItem(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name            string
+		off             []string
+		earlier         bool // a sweep before this one raised the reminder
+		first, reminder int  // open items after the sweep
+	}{
+		{name: "the reminder kind is off", off: []string{"request_reminder"}, first: 1},
+		{name: "a reminder of an earlier sweep", earlier: true, reminder: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			layers := testLayers{off: tc.off}
+			f := newHealthFixture(t, day(0), alerts.Options{Router: notify.NewResolver(layers, nil, func() bool { return false })})
+			f.request("req1", "Publish the post?")
+			f.now = day(2).Add(time.Hour)
+			if tc.earlier {
+				if _, err := f.svc.Raise(context.Background(), alerts.RaiseOpts{Kind: alerts.KindRequestReminder, RequestID: "req1", WorkspaceID: hWS}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.svc.SweepHealth(context.Background())
+			if first, reminder := len(f.open(alerts.KindRequest)), len(f.open(alerts.KindRequestReminder)); first != tc.first || reminder != tc.reminder {
+				t.Fatalf("open request=%d reminder=%d", first, reminder)
+			}
+		})
 	}
 }
 
@@ -264,7 +320,7 @@ func TestReplayNotificationSummary(t *testing.T) {
 		}
 		return v
 	}
-	f := newHealthFixture(t, at("2026-10-05T11:00:00Z"))
+	f := newHealthFixture(t, at("2026-10-05T11:00:00Z"), alerts.Options{})
 	owner := map[string]string{"owner_id": "agt_ellis"}
 	f.svc.SetFailureRouter(&handledRouter{})
 	sweep := func(s string) {
@@ -314,10 +370,11 @@ func TestReplayNotificationSummary(t *testing.T) {
 	}
 }
 
-func newHealthFixture(t *testing.T, start time.Time) *healthFixture {
+func newHealthFixture(t *testing.T, start time.Time, opts alerts.Options) *healthFixture {
 	t.Helper()
 	f := &healthFixture{t: t, now: start}
-	f.svc, f.st = testSvc(t, alerts.Options{Now: func() time.Time { return f.now }})
+	opts.Now = func() time.Time { return f.now }
+	f.svc, f.st = testSvc(t, opts)
 	if _, err := f.st.DB().Exec(`INSERT INTO job_index (id,workspace_id,name,path,kind,active,updated_at)
 		VALUES (?,?,'ellis/notification-summary','/x','job',1,datetime())`, hJob, hWS); err != nil {
 		t.Fatal(err)

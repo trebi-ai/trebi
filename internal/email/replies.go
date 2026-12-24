@@ -202,10 +202,11 @@ func (s *Service) resolveReply(ctx context.Context, msg IngressMessage) (*replyT
 
 // itemByMessageID finds the inbox item one outbound message id answered.
 func (s *Service) itemByMessageID(ctx context.Context, messageID string) (*replyTarget, error) {
-	var id, runID, kind, doneBy, subject string
+	var id, runID, kind, doneBy, subject, requestID string
 	err := s.st.DB().QueryRowContext(ctx,
-		`SELECT id, COALESCE(run_id,''), COALESCE(alert_kind,''), COALESCE(done_by,''), COALESCE(subject,'') FROM inbox_items WHERE email_message_id=?`,
-		messageID).Scan(&id, &runID, &kind, &doneBy, &subject)
+		`SELECT id, COALESCE(run_id,''), COALESCE(alert_kind,''), COALESCE(done_by,''), COALESCE(subject,''), COALESCE(request_id,'')
+			FROM inbox_items WHERE email_message_id=?`,
+		messageID).Scan(&id, &runID, &kind, &doneBy, &subject, &requestID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -213,21 +214,13 @@ func (s *Service) itemByMessageID(ctx context.Context, messageID string) (*reply
 		return nil, fmt.Errorf("reply item %s: %w", messageID, err)
 	}
 	return &replyTarget{inboxID: id, runID: runID, alertKind: kind,
-		proposalID: proposalIDFromSubject(subject), requestID: requestIDFromSubject(subject),
+		proposalID: proposalIDFromSubject(subject), requestID: requestID,
 		resolved: doneBy == "system", isItem: true}, nil
 }
 
 // proposalIDFromSubject extracts the derived proposal link from an alert subject.
 func proposalIDFromSubject(subject string) string {
 	if id, ok := strings.CutPrefix(subject, "proposal/"); ok {
-		return id
-	}
-	return ""
-}
-
-// requestIDFromSubject extracts the request id from a request alert subject.
-func requestIDFromSubject(subject string) string {
-	if id, ok := strings.CutPrefix(subject, "request/"); ok {
 		return id
 	}
 	return ""
@@ -254,13 +247,14 @@ func (s *Service) rowByMessageID(ctx context.Context, messageID string) (*replyT
 		return nil, nil
 	}
 	if inboxID != "" {
-		var runID, alertKind, doneBy, subject string
+		var runID, alertKind, doneBy, subject, requestID string
 		err := s.st.DB().QueryRowContext(ctx,
-			`SELECT COALESCE(run_id,''), COALESCE(alert_kind,''), COALESCE(done_by,''), COALESCE(subject,'') FROM inbox_items WHERE id=?`,
-			inboxID).Scan(&runID, &alertKind, &doneBy, &subject)
+			`SELECT COALESCE(run_id,''), COALESCE(alert_kind,''), COALESCE(done_by,''), COALESCE(subject,''), COALESCE(request_id,'')
+				FROM inbox_items WHERE id=?`,
+			inboxID).Scan(&runID, &alertKind, &doneBy, &subject, &requestID)
 		if err == nil {
 			return &replyTarget{inboxID: inboxID, runID: runID, alertKind: alertKind,
-				proposalID: proposalIDFromSubject(subject), requestID: requestIDFromSubject(subject),
+				proposalID: proposalIDFromSubject(subject), requestID: requestID,
 				resolved: doneBy == "system", isItem: true}, nil
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
@@ -331,15 +325,16 @@ func (g *Ingress) applyReply(ctx context.Context, msg IngressMessage, d RouteDec
 // applyItemReply dispatches on one inbox item target (plan I.1, Part P).
 // A resolved item replays as an assistant message, never a second
 // action; a waiting item can take a decision word; everything else
-// lands in the conversation.
+// lands in the conversation. A request is different: Trebi closes its item
+// when a reminder takes its place, so the request says if it is still open.
 func (g *Ingress) applyItemReply(ctx context.Context, msg IngressMessage, d RouteDecision, t *replyTarget) {
 	switch {
+	case (t.alertKind == "request" || t.alertKind == "request_reminder") && t.requestID != "":
+		g.decideRequestReply(ctx, msg, d, t)
 	case t.resolved:
 		g.askReply(ctx, msg, d, t)
 	case t.proposalID != "":
 		g.decideProposalReply(ctx, msg, d, t)
-	case t.alertKind == "request" && t.requestID != "":
-		g.decideRequestReply(ctx, msg, d, t)
 	case t.alertKind == "waiting" && t.runID != "":
 		g.decideReply(ctx, msg, d, t)
 	default:

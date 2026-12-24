@@ -124,6 +124,16 @@ type InboxCounts struct {
 	Unread map[InboxKind]int `json:"unread"` // open and unread, per kind
 }
 
+// UnreadTotal is the number of open items that are not read: the badge of
+// the app icon.
+func (c InboxCounts) UnreadTotal() int {
+	total := 0
+	for _, n := range c.Unread {
+		total += n
+	}
+	return total
+}
+
 // InboxPage is one List result.
 type InboxPage struct {
 	Items      []InboxItem `json:"items"`
@@ -173,7 +183,11 @@ func inboxKinds() []InboxKind {
 // pendingAlertKinds hold a run, a request, or a question that waits for an
 // answer.
 func pendingAlertKind(k string) bool {
-	return k == string(KindWaiting) || k == string(KindAgentProposal) || k == string(KindRequest) || k == string(KindQuestion)
+	switch Kind(k) {
+	case KindWaiting, KindAgentProposal, KindRequest, KindRequestReminder, KindQuestion:
+		return true
+	}
+	return false
 }
 
 // needsAction is the "Needs you" rule: an open approval or request, or an
