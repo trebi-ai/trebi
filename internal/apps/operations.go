@@ -185,15 +185,6 @@ func (o *Operations) All(ctx context.Context, artifactID string) ([]Operation, e
 	return out, nil
 }
 
-func sortByID(ops []Operation) {
-	slices.SortFunc(ops, func(x, y Operation) int { return cmp.Compare(x.ID, y.ID) })
-}
-
-// usable drops the hidden operations of ops.
-func usable(ops []Operation) []Operation {
-	return slices.DeleteFunc(ops, func(op Operation) bool { return op.Hidden != "" })
-}
-
 // gaps gives the keys of the details that an agent needs and that op does not have. A hidden operation needs none.
 func (op Operation) gaps() []string {
 	if op.Hidden != "" {
@@ -218,39 +209,6 @@ func (op Operation) gaps() []string {
 		out = append(out, "output")
 	}
 	return out
-}
-
-// schemaHead is the part of a JSON Schema that says what a value is.
-type schemaHead struct {
-	Type        any                        `json:"type"` // a text or a list of texts
-	Description string                     `json:"description"`
-	Properties  map[string]json.RawMessage `json:"properties"`
-	Items       json.RawMessage            `json:"items"`
-	Values      any                        `json:"additionalProperties"`
-}
-
-// parseSchema reads raw. A schema that is absent or is not an object has no head.
-func parseSchema(raw json.RawMessage) schemaHead {
-	var h schemaHead
-	if json.Unmarshal(raw, &h) != nil {
-		return schemaHead{}
-	}
-	h.Description = strings.TrimSpace(h.Description)
-	return h
-}
-
-// describes reports whether an output of the schema h is known: an object has properties, the items of a list are described, and another value or a map has a text.
-func (h schemaHead) describes() bool {
-	_, isMap := h.Values.(jsonObject)
-	switch {
-	case len(h.Properties) > 0:
-		return true
-	case h.Type == "array":
-		return parseSchema(h.Items).describes()
-	case h.Type == "object" && !isMap:
-		return false
-	}
-	return h.Description != ""
 }
 
 // Get gives one stored operation of the app. Errors: ErrNoOperation with the closest ids, and the errors of List.
@@ -903,6 +861,48 @@ func ChangedOperations(was, now []byte) []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+func sortByID(ops []Operation) {
+	slices.SortFunc(ops, func(x, y Operation) int { return cmp.Compare(x.ID, y.ID) })
+}
+
+// usable drops the hidden operations of ops.
+func usable(ops []Operation) []Operation {
+	return slices.DeleteFunc(ops, func(op Operation) bool { return op.Hidden != "" })
+}
+
+// schemaHead is the part of a JSON Schema that says what a value is.
+type schemaHead struct {
+	Type        any                        `json:"type"` // a text or a list of texts
+	Description string                     `json:"description"`
+	Properties  map[string]json.RawMessage `json:"properties"`
+	Items       json.RawMessage            `json:"items"`
+	Values      any                        `json:"additionalProperties"`
+}
+
+// parseSchema reads raw. A schema that is absent or is not an object has no head.
+func parseSchema(raw json.RawMessage) schemaHead {
+	var h schemaHead
+	if json.Unmarshal(raw, &h) != nil {
+		return schemaHead{}
+	}
+	h.Description = strings.TrimSpace(h.Description)
+	return h
+}
+
+// describes reports whether an output of the schema h is known: an object has properties, the items of a list are described, and another value or a map has a text.
+func (h schemaHead) describes() bool {
+	_, isMap := h.Values.(jsonObject)
+	switch {
+	case len(h.Properties) > 0:
+		return true
+	case h.Type == "array":
+		return parseSchema(h.Items).describes()
+	case h.Type == "object" && !isMap:
+		return false
+	}
+	return h.Description != ""
 }
 
 // recordOperations gives the six operations of each record type.
