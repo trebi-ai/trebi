@@ -912,6 +912,7 @@ func runDaemon(parent context.Context, c *cli.Command) error {
 	cp.Apps.WithIcons(icons)
 	srv.BindAppSupervisor(cp.AppSupervisor)
 	srv.BindAppApprovals(cp.AppApprovals)
+	srv.BindAppReviews(cp.AppReviews)
 	srv.BindAppRecords(cp.AppRecords)
 	srv.BindAppFiles(cp.AppFiles)
 	srv.BindAppSchedules(cp.AppSchedules)

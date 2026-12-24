@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -773,6 +775,17 @@ func (s *Service) Files(ctx context.Context, id string, n int) ([]File, error) {
 		return nil, err
 	}
 	return s.versionFiles(ctx, s.st.DB(), id, n)
+}
+
+// FilesSum is the SHA-256 in hex of a file list: one sorted line for each file, with its quoted path, NUL, and its hash. The quotes stop a path that holds a line of another file.
+func FilesSum(files []File) string {
+	lines := make([]string, len(files))
+	for i, f := range files {
+		lines[i] = strconv.Quote(f.Path) + "\x00" + f.SHA256 + "\n"
+	}
+	slices.Sort(lines)
+	sum := sha256.Sum256([]byte(strings.Join(lines, "")))
+	return hex.EncodeToString(sum[:])
 }
 
 type rowsQuerier interface {

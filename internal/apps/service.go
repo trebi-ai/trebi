@@ -81,6 +81,7 @@ type Service struct {
 	sup       *Supervisor    // nil: no service starts, and no tool runs
 	checker   *Checker       // nil: a save has no check
 	approvals *Approvals     // nil: a save asks no question, and a view carries no approval
+	reviews   *Reviews       // nil: a view carries no review
 	records   *Records       // nil: a save changes no table
 	points    *Points        // nil: no restore points
 	reminders *Reminders     // nil: the reminders of the apps do not run
@@ -159,6 +160,12 @@ func (s *Service) WithChecker(c *Checker) *Service {
 // WithApprovals wires the approvals of the apps. A save of an app then asks a person for what the version needs, and the view of an app carries its approval.
 func (s *Service) WithApprovals(a *Approvals) *Service {
 	s.approvals = a
+	return s
+}
+
+// WithReviews wires the security reviews of the apps. The view of an app then carries the review of its newest version.
+func (s *Service) WithReviews(r *Reviews) *Service {
+	s.reviews = r
 	return s
 }
 

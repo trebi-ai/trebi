@@ -97,6 +97,8 @@ type View struct {
 	InstallError string       `json:"install_error"`
 	// Approval is the approval of the app. It is nil when the service has no approvals.
 	Approval *Approval `json:"approval,omitempty"`
+	// Review is the newest security review of the files of Version, or null. The phone of a member gets null.
+	Review *Review `json:"review"`
 	// Installed is the version and revision that the install holds, such as 3.2. An open page loads again when it changes.
 	Installed string    `json:"installed"`
 	Revision  int64     `json:"revision"`
@@ -505,6 +507,11 @@ func (s *Service) view(ctx context.Context, a artifacts.Artifact, row App, set D
 		s.log.WarnContext(ctx, "app version files", "artifact_id", a.ID, "err", err)
 	} else {
 		v.Skill, v.Icon = m.skillIn(files), m.iconIn(files)
+		if s.reviews != nil {
+			if v.Review, err = s.reviews.Latest(ctx, a.ID, artifacts.FilesSum(files)); err != nil {
+				return View{}, err
+			}
+		}
 	}
 	if s.approvals != nil {
 		ap, err := s.approvals.Get(ctx, a.ID)

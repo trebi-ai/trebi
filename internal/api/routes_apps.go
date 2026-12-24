@@ -55,6 +55,8 @@ func (s *Server) routeApps(mux *http.ServeMux) { //nolint:dupl // a route table,
 	mux.HandleFunc("POST /v1/apps/{id}/stop", s.handleAppStop)
 	mux.HandleFunc("POST /v1/apps/{id}/restart", s.handleAppRestart)
 	mux.HandleFunc("POST /v1/apps/{id}/approval/decide", s.handleAppApprovalDecide)
+	mux.HandleFunc("GET /v1/apps/{id}/reviews", s.handleAppReviews)
+	mux.HandleFunc("POST /v1/apps/{id}/reviews", s.handleAppReview)
 	mux.HandleFunc("GET /v1/apps/{id}/logs", s.handleAppLogs)
 	mux.HandleFunc("POST /v1/apps/{id}/logs/detail", s.handleAppLogDetail)
 	mux.HandleFunc("GET /v1/apps/{id}/data", s.handleAppData)
@@ -98,6 +100,9 @@ func (s *Server) BindAppFiles(f *apps.Files) { bind(&s.appFiles, f) }
 
 // BindAppApprovals swaps in the approvals of the apps, so that a person can allow or deny an app.
 func (s *Server) BindAppApprovals(a *apps.Approvals) { bind(&s.approvals, a) }
+
+// BindAppReviews swaps in the security reviews of the apps.
+func (s *Server) BindAppReviews(r *apps.Reviews) { bind(&s.reviews, r) }
 
 // BindAppSchedules swaps in the runner of the schedules of the apps.
 func (s *Server) BindAppSchedules(r *apps.ScheduleRunner) { bind(&s.appSchedules, r) }
@@ -577,6 +582,57 @@ func (s *Server) handleAppApprovalDecide(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	writeJSON(w, http.StatusOK, ap)
+}
+
+// reviewsFor gives the app of a route of the reviews.
+func (s *Server) reviewsFor(w http.ResponseWriter, r *http.Request) (artifacts.Artifact, bool) {
+	if s.reviews == nil {
+		writeErr(w, http.StatusServiceUnavailable, "unavailable", "the security reviews of the apps of this machine are not available now")
+		return artifacts.Artifact{}, false
+	}
+	return s.appFor(w, r)
+}
+
+func (s *Server) handleAppReviews(w http.ResponseWriter, r *http.Request) {
+	a, ok := s.reviewsFor(w, r)
+	if !ok {
+		return
+	}
+	items, err := s.reviews.List(r.Context(), a.ID)
+	if err != nil {
+		writeAppErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+// handleAppReview queues a security review of an app. A run cannot: the agent that wrote the app is not the one that asks for its review.
+func (s *Server) handleAppReview(w http.ResponseWriter, r *http.Request) {
+	if rejectAnyRunToken(w, r, "start the security review of an app") {
+		return
+	}
+	a, ok := s.reviewsFor(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Level   apps.ReviewLevel `json:"level"`
+		Version int              `json:"version"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, artifactSmallBody)).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "validation", err.Error())
+		return
+	}
+	o := apps.ReviewOpts{ArtifactID: a.ID, Version: body.Version, Level: body.Level, By: artifacts.OwnerAssistant}
+	if actor := artifactActor(r); actor == nil || actor.Kind == tools.ActorMobile {
+		o.Person, o.By = true, artifacts.OriginUser
+	}
+	review, err := s.reviews.Start(r.Context(), o)
+	if err != nil {
+		writeAppErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, review)
 }
 
 // toolLocalOnly is the refusal of the tool routes for a caller that is not on this machine: the CLI of a run starts the tool in its own process.
@@ -1180,6 +1236,11 @@ func (s *Server) scopeViews(w http.ResponseWriter, r *http.Request, views []apps
 			return false
 		}
 	}
+	for i := range views {
+		if s.memberIn(r, views[i].Workspace) {
+			views[i].Review = nil // the findings are a list of the weak points of the app
+		}
+	}
 	s.withURLs(r.Context(), views)
 	return true
 }
@@ -1291,6 +1352,8 @@ func writeAppErr(w http.ResponseWriter, err error) {
 		writeErrDetails(w, http.StatusBadGateway, "app_failed", err.Error(), map[string]any{"status": failed.Status, "body": failed.Body})
 	case errors.As(err, &refused):
 		writeErrDetails(w, http.StatusConflict, "restore_check_failed", err.Error(), map[string]any{"report": refused.Report})
+	case errors.Is(err, apps.ErrReviewBlocked):
+		writeErr(w, http.StatusConflict, "review_blocked", "The review of this version found a serious problem. Change the app, or ask a person to start the review again.")
 	case errors.Is(err, apps.ErrPointsFull):
 		writeErr(w, http.StatusConflict, "conflict", err.Error())
 	case errors.Is(err, apps.ErrNoService):

@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -29,6 +30,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/audience"
 	config "github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/conversations"
+	"github.com/trebi-ai/trebi/internal/decisions"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/request"
 	"github.com/trebi-ai/trebi/internal/secrets"
@@ -90,7 +92,7 @@ const (
 // viewKeys are the keys of the view of an app on the wire.
 var viewKeys = []string{ //nolint:gochecknoglobals // static list, never mutated
 	"access", "agents", "approval", "description", "design", "icon", "id", "install_error", "installed", "level", "name", "network_url", "owner_id", "owner_kind", "owner_name",
-	"reason", "revision", "runtime", "service", "skill", "state", "title", "tools", "updated_at", "url", "version", "workspace",
+	"reason", "review", "revision", "runtime", "service", "skill", "state", "title", "tools", "updated_at", "url", "version", "workspace",
 }
 
 // appSkill is the skill folder of the app with a tool, which its description names.
@@ -127,17 +129,18 @@ func (appSecrets) Expand(_ context.Context, env map[string]string, _ secrets.Use
 
 // appRig is a test server with the apps of a machine: the artifact service with the app hooks, a stand-in for Bun, a supervisor with an open gate, and the app listener with a stand-in for the program of Tailscale. The workspace has the agents ops and beta, the job ops/report, and the job beta/other.
 type appRig struct {
-	srv    *api.Server
-	base   string
-	st     *store.Store
-	wsID   string
-	bin    string // the folder of the two stand-ins
-	apps   *apps.Service
-	sup    *apps.Supervisor
-	appr   *apps.Approvals
-	apl    *apps.Listener
-	ctx    context.Context
-	cancel context.CancelFunc
+	srv     *api.Server
+	base    string
+	st      *store.Store
+	wsID    string
+	bin     string // the folder of the two stand-ins
+	apps    *apps.Service
+	sup     *apps.Supervisor
+	appr    *apps.Approvals
+	reviews *apps.Reviews
+	apl     *apps.Listener
+	ctx     context.Context
+	cancel  context.CancelFunc
 }
 
 // q is the query that finds an app by its name in the workspace of the rig.
@@ -1709,6 +1712,9 @@ func startAppRig(t *testing.T) *appRig {
 	r.apps.WithApprovals(r.appr)
 	r.sup.WithGate(r.appr)
 	srv.BindAppApprovals(r.appr)
+	r.reviews = apps.NewReviews(st, art, r.apps, &highReviewer{})
+	r.apps.WithReviews(r.reviews)
+	srv.BindAppReviews(r.reviews)
 	pool := records.NewPool()
 	rec := apps.NewRecords(r.apps, pool)
 	r.apps.WithRecords(rec).WithPoints(apps.NewPoints(r.apps, pool, r.sup))
@@ -2082,6 +2088,71 @@ func TestAppFileRoutes(t *testing.T) {
 	}
 }
 
+// highReviewer is the AI of the reviews. It finds one serious problem in each app.
+type highReviewer struct{}
+
+func (*highReviewer) Name() string { return "claude" }
+
+func (*highReviewer) Ask(_ context.Context, prompt string) (decisions.Result, error) {
+	m := regexp.MustCompile(`(?m)^Review: (\S+)\nLevel: (\S+)\nChecks: (.+)$`).FindStringSubmatch(prompt)
+	checks := []map[string]any{}
+	for i, id := range strings.Split(m[3], ", ") {
+		checks = append(checks, map[string]any{"id": id, "result": []string{"finding", "ok"}[min(i, 1)], "evidence": "read the page"})
+	}
+	raw, err := json.Marshal(map[string]any{"schema": "trebi-app-review/1", "review": m[1], "level": m[2], "checks": checks, "summary": "",
+		"findings": []any{map[string]any{"check": checks[0]["id"], "severity": "high", "title": "A guest can write", "detail": "", "file": "", "line": 0, "fix": ""}}})
+	return decisions.Result{Raw: raw}, err
+}
+
+func TestAppReviewRoutes(t *testing.T) {
+	r := startAppRig(t)
+	id := r.save(t, "shop", appFiles(strings.Replace(appPageManifest, `"entry":"index.html"`, `"entry":"index.html","access":"private_network"`, 1), false), nil)
+	path := "/v1/apps/" + id + "/reviews"
+	send := func(token, level string) (int, map[string]any) {
+		t.Helper()
+		headers := map[string]string{}
+		if token != "" {
+			headers[tools.HeaderRunToken] = token
+		}
+		code, body, _ := doJSONHeaders(t, http.MethodPost, r.base+path, map[string]any{"level": level}, headers)
+		return code, body
+	}
+	if code, body := send(r.run(t, "ops", "agent", "ops-agent"), "short"); code != http.StatusForbidden {
+		t.Fatalf("a run: %d %v", code, body)
+	}
+	if code, body := send("", "deep"); code != http.StatusUnprocessableEntity || errCode(body) != "invalid" {
+		t.Fatalf("a bad level: %d %v", code, body)
+	}
+	assistant := r.assistant(t)
+	code, queued := send(assistant, "short")
+	if code != http.StatusAccepted || queued["state"] != "queued" || queued["requested_by"] != "assistant" {
+		t.Fatalf("the assistant: %d %v", code, queued)
+	}
+	if ran, err := r.reviews.RunNext(t.Context()); err != nil || !ran {
+		t.Fatalf("RunNext: %v %v", ran, err)
+	}
+	code, list, _ := doJSON(t, http.MethodGet, r.base+path, nil)
+	if got := item(t, list, 0); code != http.StatusOK || got["id"] != queued["id"] || got["passed"] != false || got["counts"].(map[string]any)["high"] != float64(1) {
+		t.Fatalf("the list: %d %v", code, list)
+	}
+	if code, body := send(assistant, "full"); code != http.StatusConflict || errCode(body) != "review_blocked" {
+		t.Fatalf("the assistant after a serious problem: %d %v", code, body)
+	}
+	if code, body := send("", "full"); code != http.StatusAccepted || body["requested_by"] != "user" {
+		t.Fatalf("a person after a serious problem: %d %v", code, body)
+	}
+
+	for role, sees := range map[audience.Role]bool{audience.RoleAdmin: true, audience.RoleMember: false} {
+		people := []audience.Person{{Name: "Fritz", IDs: []string{"fritz@example.com"}, Role: audience.RoleAdmin}, {Name: "Emma", IDs: []string{"emma@example.com"}, Role: role}}
+		if _, err := r.srv.Workspaces().Patch(t.Context(), r.wsID, workspaces.Patch{People: &people}); err != nil {
+			t.Fatal(err)
+		}
+		if code, view := asActor(r.srv, phoneOf("Emma"), http.MethodGet, "/v1/apps/"+id); code != http.StatusOK || (view["review"] != nil) != sees {
+			t.Errorf("the app on the phone of an %s: %d %v", role, code, view["review"])
+		}
+	}
+}
+
 // TestAppsForPhonePerson proves that the person of a phone lists and reaches only the apps that the person may see.
 func TestAppsForPhonePerson(t *testing.T) {
 	r := startAppRig(t)
@@ -2109,7 +2180,7 @@ func TestAppsForPhonePerson(t *testing.T) {
 	}
 
 	routes := []string{
-		"GET ", "PUT design", "DELETE design", "POST start", "POST stop", "POST restart", "POST approval/decide",
+		"GET ", "PUT design", "DELETE design", "POST start", "POST stop", "POST restart", "POST approval/decide", "GET reviews", "POST reviews",
 		"GET logs", "POST logs/detail", "GET data", "GET renders/0", "GET renders/0/phone.png", "POST restore", "GET points",
 		"POST points", "POST points/p1/restore", "POST rename", "GET activity", "POST mcp", "GET operations", "GET operations/x",
 		"POST operations/x/call", "POST tools/x/launch", "POST tools/x/end", "PUT agents", "POST schedules/x/run", "GET reminders", "POST notify",

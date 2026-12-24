@@ -42,6 +42,8 @@ func appActions() map[string]Action {
 		"stop":            act("POST /v1/apps/{id}/stop", one, appControl(request.AppRef.Stop)),
 		"restart":         act("POST /v1/apps/{id}/restart", one, appControl(request.AppRef.Restart)),
 		"approval_decide": appApprovalDecideAction(),
+		"reviews":         act("GET /v1/apps/{id}/reviews", one, appControl(request.AppRef.Reviews)),
+		"review":          appReviewAction(),
 		"logs":            appLogsAction(),
 		"log_detail":      appLogDetailAction(),
 		"data":            appDataAction(),
@@ -453,6 +455,25 @@ func appApprovalDecideAction() Action {
 			return request.HTTPRequest{}, err
 		}
 		return a.ApprovalDecide(d == "allow"), nil
+	})
+}
+
+// appReviewAction starts a security review of an app.
+func appReviewAction() Action {
+	return act("POST /v1/apps/{id}/reviews", Input{"app": "designs", "workspace": "ws1", "level": "full", "version": float64(3)}, func(in Input) (request.HTTPRequest, error) {
+		a, err := in.appRef()
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		level, err := in.reqStr("level") // the API checks short or full
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		n, _, err := in.num("version")
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		return a.Review(level, n), nil
 	})
 }
 

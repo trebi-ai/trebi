@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/trebi-ai/trebi/internal/agentcli"
+	"github.com/trebi-ai/trebi/internal/apps"
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/assistant"
 	"github.com/trebi-ai/trebi/internal/config"
@@ -23,16 +24,18 @@ import (
 	"github.com/trebi-ai/trebi/internal/workspaces"
 )
 
+// liveCfg is the config of now, or an empty one when it does not load.
+func liveCfg() *config.Config {
+	cfg, err := config.Load()
+	if err != nil || cfg == nil {
+		return &config.Config{}
+	}
+	return cfg
+}
+
 // buildDecisions wires the decisions service with its policies and
 // deciders, and gives the reply check to email.
 func (c *ControlPlane) buildDecisions(blobs *artifacts.Blobs) {
-	liveCfg := func() *config.Config {
-		cfg, err := config.Load()
-		if err != nil || cfg == nil {
-			return &config.Config{}
-		}
-		return cfg
-	}
 	c.Decisions = decisions.NewService(c.Store, blobs, func() config.DecisionsConfig { return liveCfg().Decisions })
 	c.Decisions.Register(policies.EmailReply())
 	c.Decisions.Register(policies.Route())
@@ -78,6 +81,32 @@ func (h harnessDecider) Ask(ctx context.Context, prompt string) (decisions.Resul
 	if bin == "" {
 		return decisions.Result{}, fmt.Errorf("harness %s is not installed", name)
 	}
+	return decisions.NewHarness(name, bin, "", env).Ask(ctx, prompt)
+}
+
+// reviewModel does the security review of an app: the default harness, else the first one of claude and codex that can. A harness can when it is on, is installed, and has a print mode.
+type reviewModel struct{ cfg func() *config.Config }
+
+// Name is the harness that the next call uses, or "".
+func (m reviewModel) Name() string {
+	cfg := m.cfg()
+	for _, name := range []string{harnessDecider(m).name(), agentcli.Claude, agentcli.Codex} {
+		if bin, _ := agentcli.Process(name); bin == "" || !cfg.HarnessEnabled(name) {
+			continue
+		}
+		if _, err := harness.PrintArgs(cfg.HarnessBase(name), "", ""); err == nil {
+			return name
+		}
+	}
+	return ""
+}
+
+func (m reviewModel) Ask(ctx context.Context, prompt string) (decisions.Result, error) {
+	name := m.Name()
+	if name == "" {
+		return decisions.Result{}, apps.ErrNoReviewer
+	}
+	bin, env := agentcli.Process(name)
 	return decisions.NewHarness(name, bin, "", env).Ask(ctx, prompt)
 }
 

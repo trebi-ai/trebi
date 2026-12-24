@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net"
 	"os"
@@ -99,6 +100,8 @@ type Options struct {
 	AppEventsInterval time.Duration
 	// ReminderInterval is the time between two looks for due reminders of the apps (default 30s).
 	ReminderInterval time.Duration
+	// ReviewInterval is the time between two looks for a waiting security review of an app (default 5s).
+	ReviewInterval time.Duration
 	// DoctorInterval overrides the longest time between two doctor syncs (default 60s).
 	DoctorInterval time.Duration
 	// TurnWatchInterval overrides the transcript watcher tick (default 2s).
@@ -226,6 +229,8 @@ type ControlPlane struct {
 	AppTokens *apps.Tokens
 	// AppApprovals asks a person before the first start of a service and before an app opens on the private network. It is the gate of AppSupervisor.
 	AppApprovals *apps.Approvals
+	// AppReviews keeps the security reviews of the apps.
+	AppReviews *apps.Reviews
 	// AppChats runs the chat threads of the apps.
 	AppChats *apps.Chats
 	// Shares keeps the hosted share of each artifact in the cloud.
@@ -597,6 +602,8 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	// The approvals need the alerts: their Inbox item asks the person. They are the gate of the supervisor, and the listener asks them before an answer on the private network.
 	c.AppApprovals = apps.NewApprovals(st, artSvc, c.Alerts, appsSvc).WithRefresher(appSup).WithMigrations(appRecords).WithAgents(ws)
 	appsSvc.WithApprovals(c.AppApprovals)
+	c.AppReviews = apps.NewReviews(st, artSvc, appsSvc, reviewModel{cfg: liveCfg})
+	appsSvc.WithReviews(c.AppReviews)
 	c.AppSchedules = apps.NewScheduleRunner(appsSvc, c.AppSupervisor, c.Alerts)
 	c.AppNotifier = apps.NewNotifier(appsSvc, c.Audience, c.Alerts, c.AppApprovals)
 	appsSvc.AppLog().NotifyErrors(c.AppNotifier)
@@ -750,7 +757,7 @@ func (c *ControlPlane) Start(parent context.Context) {
 	c.syncEmailAddresses(ctx)
 	c.syncMachine(ctx) // a new workspace then gets the self machine
 	c.syncTemplates(ctx)
-	c.syncBuiltinSkill(ctx)
+	c.syncBuiltinSkills(ctx)
 	if err := c.importMemoryLogs(ctx); err != nil {
 		c.log.Warn("journal import", "err", err)
 	}
@@ -939,6 +946,11 @@ func (c *ControlPlane) Start(parent context.Context) {
 		go func() {
 			defer c.wg.Done()
 			c.reminderTicker(ctx)
+		}()
+		c.wg.Add(1)
+		go func() {
+			defer c.wg.Done()
+			c.reviewTicker(ctx)
 		}()
 	}
 
@@ -1599,12 +1611,14 @@ func (c *ControlPlane) syncTemplates(ctx context.Context) {
 	}
 }
 
-// syncBuiltinSkill writes the skill that Trebi ships as a global skill. It
+// syncBuiltinSkills writes the skills that Trebi ships as global skills. It
 // runs at each start, also in shadow mode: it writes in the skills folder
 // only, and a second run with the same files writes nothing. A failure is
 // logged and does not stop the start.
-func (c *ControlPlane) syncBuiltinSkill(ctx context.Context) {
-	if _, err := c.Skills.SyncBuiltinSkill(ctx, apps.FrameworkSkill, apps.Framework()); err != nil {
-		c.log.Error("skill.builtin_failed", "skill", apps.FrameworkSkill, "err", err)
+func (c *ControlPlane) syncBuiltinSkills(ctx context.Context) {
+	for name, files := range map[string]fs.FS{apps.FrameworkSkill: apps.Framework(), apps.ReviewSkill: apps.ReviewSkillFS()} {
+		if _, err := c.Skills.SyncBuiltinSkill(ctx, name, files); err != nil {
+			c.log.Error("skill.builtin_failed", "skill", name, "err", err)
+		}
 	}
 }

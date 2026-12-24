@@ -3,7 +3,7 @@ package store
 import _ "embed"
 
 // SchemaVersion is the head migration version this binary expects.
-const SchemaVersion = 133
+const SchemaVersion = 134
 
 // baseVersion is the version of baseSchema. A store below it does not open.
 const baseVersion = 80
@@ -761,6 +761,34 @@ func migrations() []string {
 		CREATE INDEX job_changes_open ON job_changes(workspace_id, status);`,
 		// 133: the queue row of a try of a Job step. child_queue_id links the try to the run of the job that it calls until that run starts.
 		`ALTER TABLE run_steps ADD COLUMN child_queue_id TEXT NOT NULL DEFAULT '';`,
+		// 134: the security reviews of the apps. A review belongs to files_sha256, the hash of the file list of one version. The index keeps one open review for the same files and level.
+		`CREATE TABLE app_reviews (
+			id            TEXT PRIMARY KEY,
+			artifact_id   TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
+			version       INTEGER NOT NULL,
+			files_sha256  TEXT NOT NULL,
+			level         TEXT NOT NULL,
+			state         TEXT NOT NULL DEFAULT 'queued',
+			reason        TEXT NOT NULL DEFAULT '',
+			error         TEXT NOT NULL DEFAULT '',
+			checks_json   TEXT NOT NULL DEFAULT '[]',
+			findings_json TEXT NOT NULL DEFAULT '[]',
+			unread_json   TEXT NOT NULL DEFAULT '[]',
+			summary       TEXT NOT NULL DEFAULT '',
+			reviewer      TEXT NOT NULL DEFAULT '',
+			built_by      TEXT NOT NULL DEFAULT '',
+			built_run_id  TEXT NOT NULL DEFAULT '',
+			requested_by  TEXT NOT NULL,
+			tokens_in     INTEGER NOT NULL DEFAULT 0,
+			tokens_out    INTEGER NOT NULL DEFAULT 0,
+			cost_usd      REAL NOT NULL DEFAULT 0,
+			took_ms       INTEGER NOT NULL DEFAULT 0,
+			created_at    TEXT NOT NULL,
+			started_at    TEXT NOT NULL DEFAULT '',
+			finished_at   TEXT NOT NULL DEFAULT ''
+		);
+		CREATE INDEX app_reviews_app ON app_reviews(artifact_id, created_at);
+		CREATE UNIQUE INDEX app_reviews_open ON app_reviews(artifact_id, files_sha256, level) WHERE state IN ('queued', 'running');`,
 	}
 }
 

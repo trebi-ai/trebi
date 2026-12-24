@@ -19,6 +19,7 @@ const (
 	emitConsumer           = "emit"
 
 	defaultReminderInterval = 30 * time.Second
+	defaultReviewInterval   = 5 * time.Second
 	reminderBatch           = 50
 )
 
@@ -82,6 +83,28 @@ func (c *ControlPlane) reminderTicker(ctx context.Context) {
 		}
 		if _, err := c.AppReminders.FireDue(ctx, c.Opts.Now(), reminderBatch); err != nil && ctx.Err() == nil {
 			c.log.Warn("app reminders", "error", err)
+		}
+	}
+}
+
+// reviewTicker runs the security reviews of the apps that wait, one at a time. It starts none while the daemon drains.
+func (c *ControlPlane) reviewTicker(ctx context.Context) {
+	if err := c.AppReviews.Recover(ctx); err != nil {
+		c.log.Warn("app reviews recover", "error", err)
+	}
+	t := time.NewTicker(cmp.Or(c.Opts.ReviewInterval, defaultReviewInterval))
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		if c.draining(ctx) {
+			continue
+		}
+		if _, err := c.AppReviews.RunNext(ctx); err != nil && ctx.Err() == nil {
+			c.log.Warn("app review", "error", err)
 		}
 	}
 }

@@ -212,6 +212,23 @@ func appCommand(run toolRunner, tools exactTools, browser func() (apps.Inspector
 				Flags:     []cli.Flag{ws(), jsonFlag()},
 				Action:    runAppDecide(false),
 			},
+			{
+				Name:      "review",
+				ArgsUsage: "<app>",
+				Usage:     "ask a second AI to look for security problems in a version of an app; it lowers the risk and proves nothing; a run cannot",
+				Flags: []cli.Flag{ws(), jsonFlag(),
+					&cli.BoolFlag{Name: "full", Usage: "make all checks, as a cloud link needs; without it, the review is short"},
+					&cli.IntFlag{Name: "version", Usage: "the version to review; the default is the newest version"},
+					&cli.BoolFlag{Name: "wait", Usage: "wait for the end and print what it found; the exit code is 1 when the review did not pass"}},
+				Action: runAppReview,
+			},
+			{
+				Name:      "reviews",
+				ArgsUsage: "<app>",
+				Usage:     "list the security reviews of an app, newest first",
+				Flags:     []cli.Flag{ws(), jsonFlag()},
+				Action:    runAppReviews,
+			},
 			appLogsCommand(ws),
 			appRecordsCommand(ws),
 			{Name: "ops", ArgsUsage: "<app> [query]", Usage: "list what an app can do", Action: runAppOps,
@@ -1639,6 +1656,117 @@ func runAppDecide(allow bool) cli.ActionFunc {
 		}
 		return nil
 	}
+}
+
+// runAppReview is `trebi app review`. In a run, the command fails before it sends.
+func runAppReview(ctx context.Context, c *cli.Command) error {
+	if os.Getenv("TREBI_RUN_TOKEN") != "" {
+		return errors.New("a run cannot start the security review of an app; ask the user to do it")
+	}
+	a, err := appArg(c, "review <app>")
+	if err != nil {
+		return err
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	level := apps.ReviewShort
+	if c.Bool("full") {
+		level = apps.ReviewFull
+	}
+	var r apps.Review
+	if err := client.DoHTTP(a.Review(string(level), c.Int("version")), &r); err != nil {
+		return err
+	}
+	if c.Bool("wait") {
+		if r, err = waitReview(ctx, client, a, r); err != nil {
+			return err
+		}
+	}
+	if c.Bool("json") {
+		err = encodeJSON(c, r)
+	} else {
+		printReview(outWriter(c), r)
+	}
+	if err == nil && c.Bool("wait") && !r.Passed {
+		return cli.Exit("", 1)
+	}
+	return err
+}
+
+// waitReview reads the reviews of an app until the review r ends.
+func waitReview(ctx context.Context, client *APIClient, a request.AppRef, r apps.Review) (apps.Review, error) {
+	tick := time.NewTicker(2 * time.Second)
+	defer tick.Stop()
+	for r.State == apps.ReviewQueued || r.State == apps.ReviewRunning {
+		select {
+		case <-ctx.Done():
+			return r, ctx.Err()
+		case <-tick.C:
+		}
+		var body struct {
+			Items []apps.Review `json:"items"`
+		}
+		if err := client.DoHTTP(a.Reviews(), &body); err != nil {
+			return r, err
+		}
+		i := slices.IndexFunc(body.Items, func(x apps.Review) bool { return x.ID == r.ID })
+		if i < 0 {
+			return r, errors.New("the review is gone")
+		}
+		r = body.Items[i]
+	}
+	return r, nil
+}
+
+// printReview shows a review with its findings.
+func printReview(w io.Writer, r apps.Review) {
+	fmt.Fprintf(w, "Version %d: %s\n", r.Version, apps.ReviewText(&r))
+	if r.Error != "" {
+		fmt.Fprintf(w, "  %s\n", r.Error)
+	}
+	for _, f := range r.Findings {
+		fmt.Fprintf(w, "\n%s: %s\n", f.Severity, f.Title)
+		if f.File != "" {
+			fmt.Fprintf(w, "  %s:%d\n", f.File, f.Line)
+		}
+		for _, text := range []string{f.Detail, f.Fix} {
+			if text != "" {
+				fmt.Fprintf(w, "  %s\n", strings.ReplaceAll(text, "\n", "\n  "))
+			}
+		}
+	}
+	if len(r.Unread) > 0 {
+		fmt.Fprintf(w, "\nThe review did not read: %q\n", r.Unread)
+	}
+}
+
+// runAppReviews is `trebi app reviews`.
+func runAppReviews(_ context.Context, c *cli.Command) error {
+	a, err := appArg(c, "reviews <app>")
+	if err != nil {
+		return err
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	var body struct {
+		Items []apps.Review `json:"items"`
+	}
+	if err := client.DoHTTP(a.Reviews(), &body); err != nil {
+		return err
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, body)
+	}
+	tbl := newTable(outWriter(c), []string{"Time", "Version", "Level", "Result"})
+	for _, r := range body.Items {
+		tbl.AppendRow(table.Row{r.CreatedAt.Local().Format("2006-01-02 15:04"), r.Version, r.Level, apps.ReviewText(&r)})
+	}
+	renderTable(tbl)
+	return nil
 }
 
 // runAppData is `trebi app data`. With no path, or with a folder, it lists the entries of one level. With a file, it writes the file.

@@ -63,6 +63,16 @@ func (a AppRef) ApprovalDecide(allow bool) HTTPRequest {
 	return HTTPRequest{Method: "POST", Path: a.path("/approval/decide", nil), Body: map[string]any{"decision": decision}}
 }
 
+// Reviews builds GET /v1/apps/{id}/reviews.
+func (a AppRef) Reviews() HTTPRequest {
+	return HTTPRequest{Method: "GET", Path: a.path("/reviews", nil)}
+}
+
+// Review builds POST /v1/apps/{id}/reviews. The level is short or full, and version 0 is the newest version.
+func (a AppRef) Review(level string, version int) HTTPRequest {
+	return HTTPRequest{Method: "POST", Path: a.path("/reviews", nil), Body: map[string]any{"level": level, "version": version}}
+}
+
 // Restore builds POST /v1/apps/{id}/restore with the version to go back to. force skips the check on the current data.
 func (a AppRef) Restore(version int, force, confirm bool) HTTPRequest {
 	body := map[string]any{"version": version}

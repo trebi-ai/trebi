@@ -27,6 +27,20 @@ import (
 	"github.com/trebi-ai/trebi/internal/workspaces"
 )
 
+func TestFilesSum(t *testing.T) {
+	t.Parallel()
+	a, b := File{Path: "a.html", SHA256: "1"}, File{Path: "b.css", SHA256: "2"}
+	want := FilesSum([]File{a, b})
+	if FilesSum([]File{b, a}) != want {
+		t.Fatal("the order of the list changes the sum")
+	}
+	for _, other := range [][]File{{a}, {a, {Path: "b.css", SHA256: "3"}}, {a, {Path: "c.css", SHA256: "2"}}, {{Path: "a.html\x001\nb.css", SHA256: "2"}}} {
+		if FilesSum(other) == want {
+			t.Errorf("%+v has the same sum", other)
+		}
+	}
+}
+
 func TestBlobs(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

@@ -219,6 +219,7 @@ var skipped = []Skipped{ //nolint:gochecknoglobals // read-only list, written in
 	{"journal_vocab", "a view of the search index"},
 	{"secret_bindings", "secret sources are per machine"},
 	{"secret_activity", "secret sources are per machine"},
+	{"app_reviews", "the target machine reviews the app again"},
 	{"audience_fills", "the fill marker of a room of a connection of this machine"},
 }
 
