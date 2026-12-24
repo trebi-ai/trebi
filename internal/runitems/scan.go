@@ -57,14 +57,17 @@ type server struct {
 	hasKey  bool
 	address string // for people
 	url     string // only with no key
+	id      string // a hash of the program or the address
 }
 
 func serverOf(m agentwire.MCPServer) server {
 	s := server{remote: m.URL != "", hasKey: serverHasKey(m)}
 	if !s.remote {
+		s.id = harness.MCPFingerprintID(harness.MCPFingerprint("stdio", m.Command, m.Args, ""))
 		s.address = SafeCommand(m.Command, m.Args)
 		return s
 	}
+	s.id = harness.MCPFingerprintID(harness.MCPFingerprint("http", "", nil, m.URL))
 	s.address = SafeAddress(m.URL)
 	if !s.hasKey {
 		s.url = m.URL
@@ -99,6 +102,17 @@ func (f *found) harnesses() []string {
 			if !slices.Contains(out, h) {
 				out = append(out, h)
 			}
+		}
+	}
+	return out
+}
+
+// origins gives the harness files and folders that hold the item.
+func (f *found) origins() []harness.Origin {
+	var out []harness.Origin
+	for _, p := range f.places {
+		for _, h := range p.harnesses {
+			out = append(out, harness.Origin{Kind: "user", Tool: h, Path: p.path, Key: f.name})
 		}
 	}
 	return out

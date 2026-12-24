@@ -8,9 +8,7 @@ import (
 	"testing"
 
 	config "github.com/trebi-ai/trebi/internal/config"
-	"github.com/trebi-ai/trebi/internal/harness"
 	"github.com/trebi-ai/trebi/internal/home"
-	"github.com/trebi-ai/trebi/internal/hometest"
 )
 
 // Fixtures are verbatim CLI output captured from the installed binaries.
@@ -185,63 +183,25 @@ func TestHarnessConfigDefault(t *testing.T) {
 	write(filepath.Join(dir("opencode"), "opencode.json"), `{"model": "xai/grok-4.6"}`)
 	write(filepath.Join(dir("cursor"), "cli-config.json"), `{"model": {"modelId": "grok-4.6"}}`)
 	write(filepath.Join(dir("codex"), "config.toml"), "model = \"own-model\"\nmodel_reasoning_effort = \"high\"\n")
+	write(filepath.Join(dir("opencode2"), "opencode.json"), `{"model": "xai/grok-4.7"}`)
 
-	codexHome := t.TempDir()
-	write(filepath.Join(codexHome, "config.toml"), "model_provider = \"ZAI\"\nmodel = \"glm-5.3-Flash\"\nmodel_reasoning_effort = \"low\"\n")
-	t.Setenv("CODEX_HOME", codexHome)
-
-	shared := &config.Config{}
-	separate := &config.Config{}
-	separate.Tools.SetPin("codex", &config.ToolPin{Auth: harness.AuthModeSeparate})
-	for _, cfg := range []*config.Config{shared, separate} {
-		cfg.Tools.SetPin("claude-alt", &config.ToolPin{Base: Claude})
-	}
-
-	// A shared codex reads CODEX_HOME. A variant reads its own folder.
+	cfg := &config.Config{}
+	cfg.Tools.SetPin("claude-alt", &config.ToolPin{Base: Claude})
+	t.Setenv("CODEX_HOME", t.TempDir()) // the user folder is not the one of a run
 	for name, want := range map[string]string{
-		"claude": "opus[1m]", "claude-alt": "haiku", "codex": "glm-5.3-Flash",
+		"claude": "opus[1m]", "claude-alt": "haiku", "codex": "own-model", "opencode2": "xai/grok-4.7",
 		"grok": "grok-composer-2.5-fast", "opencode": "xai/grok-4.6", "cursor": "grok-4.6",
 		"pi": "xai/grok-4.5", "copilot": "", "gemini": "",
 	} {
-		if got := harnessConfigDefault(shared, name); got != want {
+		if got := harnessConfigDefault(cfg, name); got != want {
 			t.Errorf("%s: got %q want %q", name, got, want)
 		}
 	}
-	// A separate codex reads its harness folder.
-	if got := harnessConfigDefault(separate, "codex"); got != "own-model" {
-		t.Errorf("separate codex: got %q", got)
+	if got := effortDefault(cfg, "codex"); got != "high" {
+		t.Errorf("effort of codex: %q", got)
 	}
-	// The effort default comes from the same folder.
-	for _, tc := range []struct {
-		cfg  *config.Config
-		name string
-		want string
-	}{
-		{shared, "codex", "low"},
-		{separate, "codex", "high"},
-		{shared, "claude-alt", ""},
-	} {
-		if got := effortDefault(tc.cfg, tc.name); got != tc.want {
-			t.Errorf("effort %s: got %q want %q", tc.name, got, tc.want)
-		}
-	}
-
-	// With no CODEX_HOME, a shared codex reads the user folder.
-	t.Setenv("CODEX_HOME", "")
-	if hometest.Dir() == "" {
-		return // the run is not isolated, and the user folder is the real one
-	}
-	userCfg := filepath.Join(harness.UserHome(), ".codex", "config.toml")
-	write(userCfg, "model = \"user-model\"\n")
-	t.Cleanup(func() { _ = os.Remove(userCfg) })
-	if got := harnessConfigDefault(shared, "codex"); got != "user-model" {
-		t.Errorf("user folder: got %q", got)
-	}
-	if got := harnessConfigDefault(nil, "codex"); got != "user-model" {
-		t.Errorf("no config is shared: got %q", got)
-	}
-	if got := harnessConfigDefault(separate, "codex"); got != "own-model" {
-		t.Errorf("separate codex with no CODEX_HOME: got %q", got)
+	if got := effortDefault(cfg, "claude-alt"); got != "" {
+		t.Errorf("effort of claude-alt: %q", got)
 	}
 }
 

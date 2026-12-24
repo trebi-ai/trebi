@@ -37,7 +37,6 @@ func TestPrepareLaunch_PiIsolationEnv(t *testing.T) {
 	home.SetBase(t.TempDir())
 	defer home.SetBase("")
 
-	// Seed a user Pi MCP server so harness merge can detect it.
 	userHome := t.TempDir()
 	t.Setenv("HOME", userHome)
 	userAgent := filepath.Join(userHome, ".pi", "agent")
@@ -85,20 +84,21 @@ func TestPrepareLaunch_PiIsolationEnv(t *testing.T) {
 		t.Errorf("settings missing pi-mcp-adapter package: %s", sdata)
 	}
 
-	// mcp.json merges user servers + host discovery.
+	// A run gets its servers as run items: mcp.json reads no other file.
 	mdata, err := os.ReadFile(filepath.Join(dir, "mcp.json"))
 	if err != nil {
 		t.Fatalf("mcp.json: %v", err)
 	}
-	ms := string(mdata)
-	if !strings.Contains(ms, "fixture-sling") {
-		t.Errorf("mcp.json should merge user server fixture-sling: %s", ms)
+	var got struct {
+		Servers  map[string]any `json:"mcpServers"`
+		Imports  []string       `json:"imports"`
+		Settings map[string]any `json:"settings"`
 	}
-	if !strings.Contains(ms, "hostConfigDiscovery") {
-		t.Errorf("mcp.json should enable hostConfigDiscovery: %s", ms)
+	if err := json.Unmarshal(mdata, &got); err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(ms, "claude-code") {
-		t.Errorf("mcp.json should list host imports: %s", ms)
+	if len(got.Servers) > 0 || len(got.Imports) > 0 || got.Settings["hostConfigDiscovery"] != "off" {
+		t.Errorf("mcp.json: %s", mdata)
 	}
 }
 
@@ -110,8 +110,8 @@ func TestPrepareLaunch_CodexNotifyQuoted(t *testing.T) {
 	if plan.Command != "codex -c check_for_update_on_startup=false -c allow_login_shell=false "+CodexFullAccess {
 		t.Fatalf("no shim: command %q want only the update switch, no login shell, and full access", plan.Command)
 	}
-	if plan.Env["CODEX_HOME"] != "" {
-		t.Fatalf("CODEX_HOME=%q want empty (no cold harness home)", plan.Env["CODEX_HOME"])
+	if plan.Env["CODEX_HOME"] != config.HarnessDir(Codex) {
+		t.Fatalf("CODEX_HOME=%q want the harness home", plan.Env["CODEX_HOME"])
 	}
 	plan = (codexTool{}).PrepareLaunch("codex -c allow_login_shell=true")
 	if strings.Count(plan.Command, "allow_login_shell") != 1 {
@@ -158,8 +158,6 @@ func TestPrepareLaunch_PassThrough(t *testing.T) {
 	if plan.Env["OPENCODE_CONFIG"] == "" {
 		t.Error("opencode: expected OPENCODE_CONFIG env")
 	}
-	// The config dir is what makes OpenCode scan the bridged skills and
-	// plugins; the merged config file alone is not a directory.
 	if dir := plan.Env["OPENCODE_CONFIG_DIR"]; dir != config.HarnessDir(OpenCode) {
 		t.Errorf("opencode: OPENCODE_CONFIG_DIR=%q want harness home %q", dir, config.HarnessDir(OpenCode))
 	}
@@ -289,86 +287,11 @@ func TestPrepareResume(t *testing.T) {
 	}
 }
 
-func TestEnsureCursorUserHooks(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	path := filepath.Join(dir, "hooks.json")
-
-	// Seed user hooks that must survive.
-	seed := `{
-  "version": 1,
-  "hooks": {
-    "stop": [
-      {"command": "./my-audit.sh", "timeout": 3}
-    ],
-    "sessionStart": [
-      {"command": "trebi agent-hook session-start", "timeout": 5}
-    ]
-  }
-}
-`
-	if err := os.WriteFile(path, []byte(seed), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := ensureCursorUserHooksAt(path, cursorHooksJSON); err != nil {
-		t.Fatal(err)
-	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got cursorHooksFile
-	if err := json.Unmarshal(raw, &got); err != nil {
-		t.Fatal(err)
-	}
-	// User audit preserved.
-	if len(got.Hooks["stop"]) < 2 {
-		t.Fatalf("stop hooks: want user+trebi, got %s", raw)
-	}
-	foundUser := false
-	trebiStops := 0
-	for _, e := range got.Hooks["stop"] {
-		var c struct {
-			Command string `json:"command"`
-		}
-		_ = json.Unmarshal(e, &c)
-		if c.Command == "./my-audit.sh" {
-			foundUser = true
-		}
-		if strings.Contains(c.Command, trebiCursorHookMarker) {
-			trebiStops++
-		}
-	}
-	if !foundUser {
-		t.Fatal("user stop hook lost")
-	}
-	if trebiStops != 1 {
-		t.Fatalf("want exactly one trebi stop hook, got %d", trebiStops)
-	}
-	// sessionStart should be trebi only (old trebi replaced, no duplicate).
-	if n := countTrebiHooks(got.Hooks["sessionStart"]); n != 1 {
-		t.Fatalf("sessionStart trebi hooks: %d", n)
-	}
-	if n := countTrebiHooks(got.Hooks["preToolUse"]); n != 1 {
-		t.Fatalf("preToolUse missing: %d", n)
-	}
-
-	// Idempotent re-merge: still one trebi stop.
-	if err := ensureCursorUserHooksAt(path, cursorHooksJSON); err != nil {
-		t.Fatal(err)
-	}
-	raw2, _ := os.ReadFile(path)
-	_ = json.Unmarshal(raw2, &got)
-	if n := countTrebiHooks(got.Hooks["stop"]); n != 1 {
-		t.Fatalf("after re-merge stop trebi count=%d", n)
-	}
-}
-
 func TestPrepareResume_CursorRewritesBareCursor(t *testing.T) {
 	home.SetBase(t.TempDir())
 	defer home.SetBase("")
-	t.Setenv("HOME", t.TempDir()) // materialize bridges ~/.cursor/hooks.json
+	user := t.TempDir()
+	t.Setenv("HOME", user)
 
 	plan, err := (cursorTool{}).PrepareResume("cursor --trust --resume old-sid", "new-sid")
 	if err != nil {
@@ -390,6 +313,9 @@ func TestPrepareResume_CursorRewritesBareCursor(t *testing.T) {
 	}
 	if plan.Env["CURSOR_CONFIG_DIR"] == "" {
 		t.Fatal("expected CURSOR_CONFIG_DIR")
+	}
+	if _, err := os.Stat(filepath.Join(user, ".cursor", "hooks.json")); !os.IsNotExist(err) {
+		t.Fatalf("a launch writes the hooks file of the user: %v", err)
 	}
 }
 
@@ -717,16 +643,6 @@ func TestLifecycle_Install(t *testing.T) {
 	_ = userHome
 }
 
-func countTrebiHooks(entries []json.RawMessage) int {
-	n := 0
-	for _, e := range entries {
-		if isTrebiCursorHookEntry(e) {
-			n++
-		}
-	}
-	return n
-}
-
 // TestByNameVariant covers a variant of each base: the program and the name
 // stay the ones of the base, and a launch with a login of its own uses the
 // folder of the variant. key is the env var that names the home of a base.
@@ -772,8 +688,8 @@ func TestByNameVariant(t *testing.T) {
 }
 
 // TestCodexVariantHomeEnv proves a codex variant with a login of its own runs
-// in its folder in a launch and in a resume, while the base and a shared
-// variant keep no CODEX_HOME.
+// in its folder in a launch and in a resume, and so do the base and a shared
+// variant.
 func TestCodexVariantHomeEnv(t *testing.T) {
 	probeEnv(t, Codex, harness.AuthModeSeparate, "")
 	cfg, err := config.Load()
@@ -797,12 +713,12 @@ func TestCodexVariantHomeEnv(t *testing.T) {
 	}
 	for _, name := range []string{Codex, "codex-shared"} {
 		base, _ := ByName(name)
-		if got := base.PrepareLaunch("codex").Env["CODEX_HOME"]; got != "" {
-			t.Errorf("%s: launch CODEX_HOME=%q, want none", name, got)
+		if got := base.PrepareLaunch("codex").Env["CODEX_HOME"]; got != config.HarnessDir(name) {
+			t.Errorf("%s: launch CODEX_HOME=%q", name, got)
 		}
 		plan, err := base.PrepareResume("codex", "ses_1")
-		if err != nil || plan.Env["CODEX_HOME"] != "" {
-			t.Errorf("%s: resume %v %v, want no CODEX_HOME", name, plan.Env, err)
+		if err != nil || plan.Env["CODEX_HOME"] != config.HarnessDir(name) {
+			t.Errorf("%s: resume %v %v", name, plan.Env, err)
 		}
 	}
 }

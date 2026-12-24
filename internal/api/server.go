@@ -396,10 +396,11 @@ func New(st *store.Store, opts Options) *Server {
 	// The machines service reads the tools for the needs check of a move.
 	s.bindMachines()
 	sk.WithPlacer(s.toolbed).WithToolbed(s.toolbed)
-	conn.WithMCPFinder(s.toolbed)
-	s.alerts.WithMCPFinder(s.toolbed)
 	r.WithTools(s.toolbed)
 	s.runItems = runitems.New(runitems.Options{Store: st, Config: config.Live, Skills: sk, Bed: s.toolbed, Logins: s.connectors, Alerts: s.alerts})
+	sk.WithMachine(s.runItems)
+	conn.WithMCPFinder(s.runItems)
+	s.alerts.WithMCPFinder(s.runItems)
 	r.SetParker(runs.NewParker(r, l, s.requests, s.chains, artifacts.NewRunGate(s.artifacts, r, s.alerts), toolbed.NewGate(s.toolbed), runs.NewRestartGate(r)))
 	s.connectors.WithInstall(connectors.InstallConfig{Catalog: s.catalog, GitHub: gh})
 	_ = s.connectors.Load() // the service keeps the error; the list route and the daemon report it

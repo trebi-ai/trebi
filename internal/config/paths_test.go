@@ -66,10 +66,10 @@ func TestSetPath_RoundTrip(t *testing.T) {
 	if cfg.Defaults.Session.Timeout != "45m" {
 		t.Fatal(cfg.Defaults.Session.Timeout)
 	}
-	if err := cfg.SetPath("tools.claude.bridge.resources.user_memory", "false"); err != nil {
+	if err := cfg.SetPath("tools.claude.bridge.resources.rules", "false"); err != nil {
 		t.Fatal(err)
 	}
-	if !IsInherit("false") && cfg.Tools.Claude.Bridge.Resources["user_memory"] != "false" {
+	if !IsInherit("false") && cfg.Tools.Claude.Bridge.Resources["rules"] != "false" {
 		t.Fatalf("%v", cfg.Tools.Claude.Bridge.Resources)
 	}
 	if err := cfg.SetPath("defaults.session.if_running", "retry"); err == nil {
@@ -272,10 +272,6 @@ func sampleSetValue(key string) string {
 		return "5m"
 	case strings.HasPrefix(key, "defaults.session."):
 		return "30m"
-	case key == "tools.bridge.inherit":
-		return "true"
-	case key == "tools.bridge.only", key == "tools.bridge.never":
-		return `["skills"]`
 	case strings.HasSuffix(key, ".auth"):
 		return "shared"
 	case strings.HasSuffix(key, ".runtime"):
@@ -294,8 +290,6 @@ func sampleSetValue(key string) string {
 		return "1"
 	case strings.HasSuffix(key, ".path"):
 		return "/tmp/trebi-tool"
-	case strings.HasSuffix(key, ".bridge.inherit"):
-		return "true"
 	case strings.Contains(key, ".bridge.resources."):
 		return "inherit"
 	case key == "assistant.harness":

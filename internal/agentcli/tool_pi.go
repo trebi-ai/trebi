@@ -160,13 +160,8 @@ func (t piTool) home() string { return cmp.Or(t.tool, Pi) }
 
 func (t piTool) launchEnv() map[string]string {
 	t.tool = t.home()
-	cfg, dir := t.prepare()
-	// MCP config after the visor links: trebi owns harness mcp.json (merge user + host discovery).
-	inheritMCP := true
-	if cfg != nil {
-		inheritMCP = config.ResolveResourceInherit(Pi, "mcp", cfg)
-	}
-	_ = ensurePiMcpConfig(dir, inheritMCP)
+	_, dir := t.prepare()
+	_ = ensurePiMcpConfig(dir)
 	return map[string]string{
 		// Relocates ~/.pi/agent → harness (settings, auth, sessions, extensions).
 		"PI_CODING_AGENT_DIR":   dir,
@@ -197,13 +192,6 @@ const (
 	piMcpAdapterSource  = "npm:pi-mcp-adapter"
 	piMcpAdapterNpmSpec = "pi-mcp-adapter@2.22.0"
 )
-
-// piMcpHostImports returns host MCP configs that pi-mcp-adapter can import for discovery.
-func piMcpHostImports() []string {
-	return []string{
-		"cursor", "claude-code", "claude-desktop", "opencode", "vscode", "codex", "windsurf",
-	}
-}
 
 type piLifecycle struct {
 	log *slog.Logger
@@ -357,121 +345,24 @@ func editPiSettings(path string, f func(m map[string]any)) error {
 	return harness.WriteFileIfChanged(path, append(b, '\n'), 0644)
 }
 
-// ensurePiMcpConfig writes harness mcp.json so pi-mcp-adapter sees user + host servers.
-// When inherit is true, merges ~/.pi/agent/mcp.json servers. Always enables host discovery
-// imports so Cursor/Claude/Codex MCP configs are visible without a pure symlink overwrite.
-func ensurePiMcpConfig(agentDir string, inherit bool) error {
+// ensurePiMcpConfig writes the mcp.json of the home with no server: a session
+// gets its servers from the run. It also keeps pi-mcp-adapter from reading the
+// configs of other harnesses.
+func ensurePiMcpConfig(agentDir string) error {
 	path := filepath.Join(agentDir, "mcp.json")
-	// Never rewrite a live symlink (legacy bridge); leave user ownership.
+	// A write through a link would change the file of the user.
 	if fi, err := os.Lstat(path); err == nil && fi.Mode()&os.ModeSymlink != 0 {
-		return nil
-	}
-
-	out := map[string]any{
-		"settings": map[string]any{
-			// Opt in to host-config fallback so Cursor/Claude/etc. servers are detected.
-			"hostConfigDiscovery": "on",
-		},
-		"imports":    piMcpHostImports(),
-		"mcpServers": map[string]any{},
-	}
-
-	// Merge any existing harness file first (preserve prior servers).
-	mergeMCPFile(out, path)
-
-	if inherit {
-		if home := harness.UserHome(); home != "" {
-			mergeMCPFile(out, filepath.Join(home, ".pi", "agent", "mcp.json"))
+		if err := os.Remove(path); err != nil {
+			return err
 		}
 	}
-
-	// Ensure discovery knobs survived merge.
-	settings, _ := out["settings"].(map[string]any)
-	if settings == nil {
-		settings = map[string]any{}
-		out["settings"] = settings
-	}
-	if _, ok := settings["hostConfigDiscovery"]; !ok {
-		settings["hostConfigDiscovery"] = "on"
-	}
-	out["imports"] = mergeStringList(out["imports"], piMcpHostImports())
-
-	b, err := json.MarshalIndent(out, "", "  ")
-	if err != nil {
-		return err
-	}
-	b = append(b, '\n')
-	return harness.WriteFileIfChanged(path, b, 0644)
+	return harness.WriteFileIfChanged(path, []byte(`{
+  "settings": {
+    "hostConfigDiscovery": "off"
+  },
+  "mcpServers": {}
 }
-
-func mergeMCPFile(dst map[string]any, path string) {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return
-	}
-	var src map[string]any
-	if json.Unmarshal(b, &src) != nil || src == nil {
-		return
-	}
-	// mcpServers
-	dstServers, _ := dst["mcpServers"].(map[string]any)
-	if dstServers == nil {
-		dstServers = map[string]any{}
-		dst["mcpServers"] = dstServers
-	}
-	if srcServers, ok := src["mcpServers"].(map[string]any); ok {
-		for k, v := range srcServers {
-			if _, exists := dstServers[k]; !exists {
-				dstServers[k] = v
-			}
-		}
-	}
-	// imports
-	dst["imports"] = mergeStringList(dst["imports"], src["imports"])
-	// settings (shallow; do not clobber hostConfigDiscovery once set)
-	if srcSettings, ok := src["settings"].(map[string]any); ok {
-		dstSettings, _ := dst["settings"].(map[string]any)
-		if dstSettings == nil {
-			dstSettings = map[string]any{}
-			dst["settings"] = dstSettings
-		}
-		for k, v := range srcSettings {
-			if _, exists := dstSettings[k]; !exists {
-				dstSettings[k] = v
-			}
-		}
-	}
-}
-
-func mergeStringList(existing any, add any) []string {
-	seen := map[string]bool{}
-	var out []string
-	appendOne := func(v any) {
-		switch t := v.(type) {
-		case string:
-			if t != "" && !seen[t] {
-				seen[t] = true
-				out = append(out, t)
-			}
-		case []any:
-			for _, x := range t {
-				if s, ok := x.(string); ok && s != "" && !seen[s] {
-					seen[s] = true
-					out = append(out, s)
-				}
-			}
-		case []string:
-			for _, s := range t {
-				if s != "" && !seen[s] {
-					seen[s] = true
-					out = append(out, s)
-				}
-			}
-		}
-	}
-	appendOne(existing)
-	appendOne(add)
-	return out
+`), 0644)
 }
 
 func truncateRunes(s string, n int) string {

@@ -122,8 +122,6 @@ func PathKeyDescription(key string) string {
 				return fmt.Sprintf("Default %s variant name (model-specific, empty = vendor default)", tool)
 			}
 			return fmt.Sprintf("%s has no effort flag; ignore", tool)
-		case "bridge.inherit":
-			return fmt.Sprintf("%s-only inherit default (empty = use global)", tool)
 		}
 		if strings.HasPrefix(rest, "env.") {
 			return fmt.Sprintf("Env for the %s process: %s", tool, strings.TrimPrefix(rest, "env."))
@@ -147,7 +145,7 @@ func PathKeyDescription(key string) string {
 func ResourceDefaultInherit(tool, key string) bool {
 	// Defaults false:
 	switch tool + "/" + key {
-	case "claude/keybindings", "claude/status_line",
+	case "claude/keybindings", "claude/status_line", "claude/hooks", "codex/hooks",
 		"grok/marketplace",
 		"opencode/config", "opencode2/config":
 		return false
@@ -161,52 +159,33 @@ func ResourceDefaultInherit(tool, key string) bool {
 	return false
 }
 
-// ResourceOwn reports whether Trebi keeps its own copy of the resource.
-func ResourceOwn(tool, key string, cfg *Config) bool {
-	if cfg == nil {
-		return false
+// ResourceMode gives the mode of a resource of the harness name: inherit,
+// false, or own. A variant with no entry follows its base.
+func (c *Config) ResourceMode(name, key string) string {
+	base := c.HarnessBase(name)
+	for _, n := range []string{name, base} {
+		if m, ok := c.resourceEntry(n, key); ok {
+			return m
+		}
 	}
-	pin := cfg.Tools.Pin(tool)
-	if pin == nil || pin.Bridge == nil {
-		return false
+	if ResourceDefaultInherit(base, key) {
+		return "inherit"
 	}
-	m, _ := NormalizeBridgeMode(pin.Bridge.Resources[key])
-	return m == "own"
+	return "false"
 }
 
-// ResolveResourceInherit applies tools.bridge / tools.<t>.bridge policy for a resource key.
-func ResolveResourceInherit(tool, key string, cfg *Config) bool {
-	def := ResourceDefaultInherit(tool, key)
-	if cfg == nil {
-		return def
+// resourceEntry gives the mode that config.yaml holds for the harness name.
+func (c *Config) resourceEntry(name, key string) (string, bool) {
+	if c == nil {
+		return "", false
 	}
-	// 1. tools.<tool>.bridge.resources.<key>
-	if pin := cfg.Tools.Pin(tool); pin != nil && pin.Bridge != nil && pin.Bridge.Resources != nil {
-		if raw, ok := pin.Bridge.Resources[key]; ok {
-			return IsInherit(raw)
-		}
+	pin := c.Tools.Pin(name)
+	if pin == nil || pin.Bridge == nil {
+		return "", false
 	}
-	// 2. tools.<tool>.bridge.inherit → then global never/only
-	if pin := cfg.Tools.Pin(tool); pin != nil && pin.Bridge != nil && pin.Bridge.Inherit != nil {
-		return applyGlobalBridgeFilters(key, *pin.Bridge.Inherit, cfg)
-	}
-	// 3–5 global
-	if cfg.Tools.Bridge != nil {
-		b := cfg.Tools.Bridge
-		if slices.Contains(b.Never, key) {
-			return false
-		}
-		if len(b.Only) > 0 && !slices.Contains(b.Only, key) {
-			return false
-		}
-		if raw, ok := b.Resources[key]; ok {
-			return IsInherit(raw)
-		}
-		if b.Inherit != nil {
-			return *b.Inherit
-		}
-	}
-	return def
+	raw, ok := pin.Bridge.Resources[key]
+	m, _ := NormalizeBridgeMode(raw)
+	return m, ok
 }
 
 // PathEntries returns all known config paths with effective value and source.
@@ -221,7 +200,6 @@ func (c *Config) PathEntries(declared map[string]bool) []PathEntry {
 	}
 	l := &pathEntryList{declared: declared}
 	l.addCore(c)
-	l.addGlobalBridge(c)
 	for _, tool := range c.Tools.Names() {
 		l.addTool(c, tool)
 	}
@@ -419,20 +397,6 @@ func FilterPathEntries(entries []PathEntry, patterns []string) ([]PathEntry, err
 	return out, nil
 }
 
-func (tc *ToolsConfig) BridgeOnly() []string {
-	if tc == nil || tc.Bridge == nil {
-		return nil
-	}
-	return tc.Bridge.Only
-}
-
-func (tc *ToolsConfig) BridgeNever() []string {
-	if tc == nil || tc.Bridge == nil {
-		return nil
-	}
-	return tc.Bridge.Never
-}
-
 func (l *pathEntryList) add(path, value, def string) {
 	src := PathSourceDefault
 	if l.declared[path] {
@@ -627,17 +591,6 @@ func (l *pathEntryList) addAssistant(cfg *Config) {
 	l.add("assistant.native.limits.max_turns", strconv.Itoa(n.Limits.MaxTurns), "0")
 }
 
-// addGlobalBridge adds the tools.bridge rows.
-func (l *pathEntryList) addGlobalBridge(cfg *Config) {
-	gInherit := "true"
-	if cfg.Tools.Bridge != nil && cfg.Tools.Bridge.Inherit != nil {
-		gInherit = strconv.FormatBool(*cfg.Tools.Bridge.Inherit)
-	}
-	l.add("tools.bridge.inherit", gInherit, "true")
-	l.add("tools.bridge.only", joinCSV(cfg.Tools.BridgeOnly()), "")
-	l.add("tools.bridge.never", joinCSV(cfg.Tools.BridgeNever()), "")
-}
-
 // addTool adds the tools.<tool> pin and bridge resource rows.
 func (l *pathEntryList) addTool(cfg *Config, tool string) {
 	prefix := "tools." + tool
@@ -699,20 +652,11 @@ func (l *pathEntryList) addTool(cfg *Config, tool string) {
 		l.add(prefix+".compat.claude."+k, strconv.FormatBool(cfg.ClaudeCompat(tool, k)), def)
 	}
 
-	tInherit := ""
-	if p != nil && p.Bridge != nil && p.Bridge.Inherit != nil {
-		tInherit = strconv.FormatBool(*p.Bridge.Inherit)
-	}
-	l.add(prefix+".bridge.inherit", tInherit, "") // no single default string; empty = use global
-
 	for _, key := range KnownBridgeResources()[tool] {
 		rpath := prefix + ".bridge.resources." + key
-		eff := "off"
-		switch {
-		case ResourceOwn(tool, key, cfg):
-			eff = "own"
-		case ResolveResourceInherit(tool, key, cfg):
-			eff = "inherit"
+		eff := cfg.ResourceMode(tool, key)
+		if eff == "false" {
+			eff = "off"
 		}
 		def := "off"
 		if ResourceDefaultInherit(tool, key) {
@@ -941,25 +885,10 @@ func (c *Config) setNotifyKey(path, value string) (handled bool, err error) {
 
 // setToolsKey handles global tools.* keys; handled=false when path is not one.
 func (c *Config) setToolsKey(path, value string) (handled bool, err error) {
-	switch path {
-	case "tools.fallback":
-		return true, setFallback(&c.Tools.Fallback, value)
-	case "tools.bridge.inherit":
-		b, err := parseBoolish(value)
-		if err != nil {
-			return true, fmt.Errorf("tools.bridge.inherit: %w", err)
-		}
-		if c.Tools.Bridge == nil {
-			c.Tools.Bridge = &BridgeConfig{}
-		}
-		c.Tools.Bridge.Inherit = &b
-		return true, nil
-	case "tools.bridge.only":
-		return true, setStringList(&c.Tools.Bridge, true, value)
-	case "tools.bridge.never":
-		return true, setStringList(&c.Tools.Bridge, false, value)
+	if path != "tools.fallback" {
+		return false, nil
 	}
-	return false, nil
+	return true, setFallback(&c.Tools.Fallback, value)
 }
 
 // setHarnessKey handles harness.* keys; handled=false when path is not one.
@@ -1314,10 +1243,6 @@ func (c *Config) setToolKey(tool, rest, value string) error {
 			return err
 		}
 		pin.Effort = value
-	case "bridge.inherit":
-		if err := pin.setBridgeInherit(kind, value); err != nil {
-			return err
-		}
 	default:
 		if strings.HasPrefix(rest, "env.") {
 			return pin.setEnv(strings.TrimPrefix(rest, "env."), value)
@@ -1431,25 +1356,6 @@ func validateEffort(tool, kind, value string) error {
 	return fmt.Errorf("tools.%s.effort: %q not in [%s]", tool, value, strings.Join(levels, ", "))
 }
 
-// setBridgeInherit sets or clears the per-tool inherit override.
-func (p *ToolPin) setBridgeInherit(tool, value string) error {
-	if value == "" || value == "-" {
-		if p.Bridge != nil {
-			p.Bridge.Inherit = nil
-		}
-		return nil
-	}
-	if p.Bridge == nil {
-		p.Bridge = &BridgeConfig{}
-	}
-	b, err := parseBoolish(value)
-	if err != nil {
-		return fmt.Errorf("tools.%s.bridge.inherit: %w", tool, err)
-	}
-	p.Bridge.Inherit = &b
-	return nil
-}
-
 // setBridgeResource stores a normalized mode for a known resource key.
 func (p *ToolPin) setBridgeResource(tool, key, value string) error {
 	if !knownResource(tool, key) {
@@ -1542,9 +1448,6 @@ func pathKeyDescriptions() map[string]string {
 		"user.timezone":                 "Your time zone for schedules with no zone, for example Europe/Berlin (default: the zone of this machine)",
 		"user.interests":                "What you use Trebi for: email, reports, code, research, sales, watch",
 		"workspaces.root":               "Directory for pathless workspace create (default ~/trebi)",
-		"tools.bridge.inherit":          "Global default: inherit user harness resources",
-		"tools.bridge.only":             "If set, only these resource keys may inherit",
-		"tools.bridge.never":            "Resource keys force-disabled globally",
 		"assistant.model":               "Native assistant model; empty keeps the harness in a pane",
 		"assistant.api_format":          "Provider wire format: openai or anthropic (default openai)",
 		"assistant.base_url":            "API origin without a required /v1 suffix",
@@ -1579,42 +1482,25 @@ func pathKeyDescriptions() map[string]string {
 // bridgeResourceDescriptions documents tools.<t>.bridge.resources.<key>.
 func bridgeResourceDescriptions() map[string]string {
 	return map[string]string{
-		"skills":               "User skills directory → harness",
-		"mcp":                  "User MCP server config → harness",
-		"plugins":              "User plugins tree → harness",
-		"plugin_enablement":    "enabledPlugins / plugin on-off prefs",
-		"user_memory":          "Global CLAUDE.md (user memory) → harness",
-		"settings_prefs":       "User settings minus hooks → harness",
-		"settings_local":       "Local settings overlay",
-		"commands":             "User slash-commands → harness",
-		"agents":               "User agent definitions → harness",
-		"rules":                "User rules → harness",
-		"keybindings":          "User keybindings (default off)",
-		"status_line":          "Status line config (default off)",
-		"claude_skills_compat": "Grok: also scan ~/.claude/skills",
-		"config_prefs":         "User config prefs (non-hook) → harness",
-		"marketplace":          "Grok marketplace plugins (default off)",
-		"prompts":              "Codex prompts/skills-like assets",
-		"config":               "OpenCode full user config (default off)",
-		"settings":             "Copilot settings → harness",
-		"cli_config_prefs":     "Cursor CLI config prefs (non-hook) → harness",
-		"themes":               "Pi themes → harness",
-		"models":               "Pi model definitions → harness",
+		"plugins":           "User plugins tree → harness",
+		"plugin_enablement": "enabledPlugins / plugin on-off prefs",
+		"settings_prefs":    "User settings minus hooks → harness",
+		"settings_local":    "Local settings overlay",
+		"commands":          "User slash-commands → harness",
+		"agents":            "User agent definitions → harness",
+		"rules":             "User rules → harness",
+		"hooks":             "User hooks → harness (default off)",
+		"keybindings":       "User keybindings (default off)",
+		"status_line":       "Status line config (default off)",
+		"config_prefs":      "User config prefs (non-hook) → harness",
+		"marketplace":       "Grok marketplace plugins (default off)",
+		"prompts":           "Codex prompts/skills-like assets",
+		"config":            "OpenCode full user config (default off)",
+		"settings":          "Copilot settings → harness",
+		"cli_config_prefs":  "Cursor CLI config prefs (non-hook) → harness",
+		"themes":            "Pi themes → harness",
+		"models":            "Pi model definitions → harness",
 	}
-}
-
-func applyGlobalBridgeFilters(key string, base bool, cfg *Config) bool {
-	if cfg == nil || cfg.Tools.Bridge == nil {
-		return base
-	}
-	b := cfg.Tools.Bridge
-	if slices.Contains(b.Never, key) {
-		return false
-	}
-	if len(b.Only) > 0 && !slices.Contains(b.Only, key) {
-		return false
-	}
-	return base
 }
 
 func joinCSV(ss []string) string {
@@ -1741,32 +1627,6 @@ func setFallback(dst *string, value string) error {
 		return fmt.Errorf("tools.fallback: %q not in [require, path]", value)
 	}
 	*dst = value
-	return nil
-}
-
-func setStringList(bridge **BridgeConfig, only bool, value string) error {
-	if *bridge == nil {
-		*bridge = &BridgeConfig{}
-	}
-	list, err := parseStringSlice(value, true /* csv */)
-	if err != nil {
-		field := "tools.bridge.never"
-		if only {
-			field = "tools.bridge.only"
-		}
-		return fmt.Errorf("%s: %w", field, err)
-	}
-	// validate resource names against any known key
-	for _, k := range list {
-		if !knownResourceAny(k) {
-			return fmt.Errorf("unknown resource %q", k)
-		}
-	}
-	if only {
-		(*bridge).Only = list
-	} else {
-		(*bridge).Never = list
-	}
 	return nil
 }
 

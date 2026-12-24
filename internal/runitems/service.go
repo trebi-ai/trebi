@@ -204,6 +204,37 @@ func (s *Service) Get(ctx context.Context, id string) (Detail, error) {
 	return s.detail(v, e), nil
 }
 
+// MachineSkills lists the skills in the skill folders of the harnesses.
+func (s *Service) MachineSkills(ctx context.Context) []harness.MachineSkill {
+	var out []harness.MachineSkill
+	items, _ := s.machine.read(ctx, false) // List shows the errors
+	for i := range items {
+		if f := &items[i]; f.kind == KindSkill && !f.kept {
+			out = append(out, harness.MachineSkill{Name: f.name, Dir: f.places[0].dir, Origins: f.origins()})
+		}
+	}
+	return out
+}
+
+// MachineServers lists the MCP servers in the config files of the harnesses.
+func (s *Service) MachineServers(ctx context.Context) []harness.MCPServer {
+	var out []harness.MCPServer
+	items, _ := s.machine.read(ctx, false) // List shows the errors
+	for i := range items {
+		f := &items[i]
+		if f.kind != KindMCP {
+			continue
+		}
+		sv := f.places[0].server
+		m := harness.MCPServer{Name: f.name, Transport: "stdio", Command: sv.address, FingerprintID: sv.id, Origins: f.origins(), Harnesses: f.harnesses()}
+		if sv.remote {
+			m.Transport, m.Command, m.URL = "http", "", sv.address
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
 // load reads this machine, the items of Trebi, and the choices. The caller
 // holds s.mu.
 func (s *Service) load(ctx context.Context, force bool) (*view, error) {

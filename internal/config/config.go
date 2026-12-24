@@ -401,31 +401,24 @@ func (d SessionDefaults) MaxDurationMS() int64 {
 // ToolsConfig holds the binary pin policy and per-tool settings.
 type ToolsConfig struct {
 	// Fallback when pin is missing or ensure fails: "require" (fail) or "path" (PATH).
-	Fallback string `yaml:"fallback,omitempty"`
-	// Bridge is the global inheritance policy for harness resources.
-	Bridge    *BridgeConfig `yaml:"bridge,omitempty"`
-	Claude    *ToolPin      `yaml:"claude,omitempty"`
-	Grok      *ToolPin      `yaml:"grok,omitempty"`
-	Codex     *ToolPin      `yaml:"codex,omitempty"`
-	OpenCode  *ToolPin      `yaml:"opencode,omitempty"`
-	OpenCode2 *ToolPin      `yaml:"opencode2,omitempty"`
-	Copilot   *ToolPin      `yaml:"copilot,omitempty"`
-	Cursor    *ToolPin      `yaml:"cursor,omitempty"`
-	Pi        *ToolPin      `yaml:"pi,omitempty"`
-	OMP       *ToolPin      `yaml:"omp,omitempty"`
-	Gemini    *ToolPin      `yaml:"gemini,omitempty"`
+	Fallback  string   `yaml:"fallback,omitempty"`
+	Claude    *ToolPin `yaml:"claude,omitempty"`
+	Grok      *ToolPin `yaml:"grok,omitempty"`
+	Codex     *ToolPin `yaml:"codex,omitempty"`
+	OpenCode  *ToolPin `yaml:"opencode,omitempty"`
+	OpenCode2 *ToolPin `yaml:"opencode2,omitempty"`
+	Copilot   *ToolPin `yaml:"copilot,omitempty"`
+	Cursor    *ToolPin `yaml:"cursor,omitempty"`
+	Pi        *ToolPin `yaml:"pi,omitempty"`
+	OMP       *ToolPin `yaml:"omp,omitempty"`
+	Gemini    *ToolPin `yaml:"gemini,omitempty"`
 	// Variants are the harness variants by name (tools.<name> with base).
 	Variants map[string]*ToolPin `yaml:",inline"`
 }
 
-// BridgeConfig is inherit-by-default policy for harness capability resources.
+// BridgeConfig tells which settings files of the user the harness uses in
+// runs. A variant with no entry follows its base.
 type BridgeConfig struct {
-	// Inherit defaults all resources for this scope (nil = true at global).
-	Inherit *bool `yaml:"inherit,omitempty"`
-	// Only, if non-empty, allowlists resource keys that may inherit.
-	Only []string `yaml:"only,omitempty"`
-	// Never force-disables listed resource keys.
-	Never []string `yaml:"never,omitempty"`
 	// Resources is per-key mode: inherit|true|link|false|off|none.
 	Resources ResourceModeMap `yaml:"resources,omitempty"`
 }
@@ -464,7 +457,7 @@ func (m *ResourceModeMap) UnmarshalYAML(value *yaml.Node) error {
 	return nil
 }
 
-// ToolPin is one harness binary pin + auth mode + optional bridge override.
+// ToolPin is one harness binary pin + auth mode + bridge.
 type ToolPin struct {
 	// Base is the harness whose program a variant runs. Set only on a
 	// variant.
@@ -504,8 +497,7 @@ type ToolPin struct {
 	PauseAt string `yaml:"pause_at,omitempty"`
 	// Backup is the harness that runs the jobs of this harness when it is
 	// near a usage limit. A variant does not inherit it from its base.
-	Backup string `yaml:"backup,omitempty"`
-	// Bridge overrides global tools.bridge for this tool.
+	Backup string        `yaml:"backup,omitempty"`
 	Bridge *BridgeConfig `yaml:"bridge,omitempty"`
 	// Compat holds the Claude file switches of Grok and OpenCode.
 	Compat *HarnessCompat `yaml:"compat,omitempty"`
@@ -551,24 +543,25 @@ func (s HarnessService) Validate(base string) error {
 func ValidServiceID(id string) bool { return serviceIDRE.MatchString(id) }
 
 // HarnessCompat turns the Claude files that a harness also reads on or off.
-// Keys: agents, skills, rules, mcps, hooks (CompatKeys).
+// Keys: agents, hooks (CompatKeys).
 type HarnessCompat struct {
 	Claude map[string]bool `yaml:"claude,omitempty"`
 }
 
-// CompatKeys lists the Claude compat switches of a harness, or nil.
+// CompatKeys lists the Claude compat switches of a harness, or nil. The
+// skills, rules and MCP servers of Claude come to a run only as run items.
 func CompatKeys(tool string) []string {
 	switch tool {
 	case "grok":
-		return []string{"agents", "skills", "rules", "mcps", "hooks"}
+		return []string{"agents", "hooks"}
 	case "opencode", "opencode2":
-		return []string{"agents", "skills"}
+		return []string{"agents"}
 	}
 	return nil
 }
 
-// ClaudeCompat reports whether tool reads the Claude files of key. All keys
-// are on by default except hooks.
+// ClaudeCompat reports whether tool reads the Claude files of key. Agents are
+// on by default, and hooks are off.
 func (c *Config) ClaudeCompat(tool, key string) bool {
 	if c != nil {
 		if p := c.Tools.Pin(tool); p != nil && p.Compat != nil {
@@ -770,36 +763,22 @@ func IsFirstClass(name string) bool {
 	return false
 }
 
-// KnownBridgeResources returns the valid bridge resource keys per tool (for Validate).
+// KnownBridgeResources returns the valid bridge resource keys per tool (for
+// Validate). Skills, MCP servers and instructions are run items, not
+// resources.
 func KnownBridgeResources() map[string][]string {
 	return map[string][]string{
 		"claude": {
-			"skills", "mcp", "plugins", "plugin_enablement", "user_memory",
-			"settings_prefs", "settings_local", "commands", "agents", "rules",
-			"keybindings", "status_line",
+			"plugins", "plugin_enablement", "settings_prefs", "settings_local",
+			"commands", "agents", "rules", "hooks", "keybindings", "status_line",
 		},
-		"grok": {
-			"skills", "claude_skills_compat", "config_prefs", "marketplace", "plugins",
-			"user_memory",
-		},
-		"codex": {
-			"config_prefs", "skills", "prompts", "mcp", "user_memory",
-		},
-		"opencode": {
-			"plugins", "config", "skills", "user_memory",
-		},
-		"opencode2": {
-			"plugins", "config", "skills", "user_memory",
-		},
-		"copilot": {
-			"settings", "skills",
-		},
-		"cursor": {
-			"mcp", "rules", "skills", "cli_config_prefs",
-		},
-		"pi": {
-			"skills", "prompts", "themes", "mcp", "models", "settings_prefs",
-		},
+		"grok":      {"config_prefs", "marketplace", "plugins"},
+		"codex":     {"config_prefs", "prompts", "hooks"},
+		"opencode":  {"plugins", "config"},
+		"opencode2": {"plugins", "config"},
+		"copilot":   {"settings"},
+		"cursor":    {"rules", "cli_config_prefs"},
+		"pi":        {"prompts", "themes", "models", "settings_prefs"},
 	}
 }
 
@@ -987,15 +966,6 @@ func (tc *ToolsConfig) AuthMode(name string) string {
 	return "shared"
 }
 
-// ToolBridge returns tools.<name>.bridge if set.
-func (tc *ToolsConfig) ToolBridge(name string) *BridgeConfig {
-	p := tc.Pin(name)
-	if p == nil {
-		return nil
-	}
-	return p.Bridge
-}
-
 // BinDir is ~/.trebi/bin — versioned tool binaries live under BinDir/<tool>/<ver>/.
 func BinDir() string { return home.BinDir() }
 
@@ -1118,8 +1088,6 @@ tools:
   # claude:
   #   enabled: true        # turn on a harness; each one is off until you turn it on
   #   updates: auto        # auto | keep (Trebi runs keep the copy in ~/.trebi/bin)
-  # bridge:                # per-harness resource inheritance
-  #   never: []
 
 # notify:
 #   route:                 # tried in order; the first sent message stops it
@@ -1426,9 +1394,6 @@ func (c *Config) Validate() error {
 		}
 	}
 
-	// global bridge
-	ce.checkBridge("tools.bridge", c.Tools.Bridge, "")
-
 	for _, name := range c.Tools.Names() {
 		p := c.Tools.Pin(name)
 		if p == nil {
@@ -1565,33 +1530,10 @@ func (e *ConfigError) checkBridge(prefix string, b *BridgeConfig, tool string) {
 	if b == nil {
 		return
 	}
-	for _, k := range b.Only {
-		if tool != "" {
-			if !knownResource(tool, k) {
-				e.add(prefix+".only", fmt.Sprintf("unknown resource %q (known: %s)", k, strings.Join(KnownBridgeResources()[tool], ", ")))
-			}
-		} else if !knownResourceAny(k) {
-			e.add(prefix+".only", fmt.Sprintf("unknown resource %q", k))
-		}
-	}
-	for _, k := range b.Never {
-		if tool != "" {
-			if !knownResource(tool, k) {
-				e.add(prefix+".never", fmt.Sprintf("unknown resource %q (known: %s)", k, strings.Join(KnownBridgeResources()[tool], ", ")))
-			}
-		} else if !knownResourceAny(k) {
-			e.add(prefix+".never", fmt.Sprintf("unknown resource %q", k))
-		}
-	}
 	for k, mode := range b.Resources {
 		field := prefix + ".resources." + k
-		if tool != "" {
-			if !knownResource(tool, k) {
-				e.add(field, fmt.Sprintf("unknown resource (known: %s)", strings.Join(KnownBridgeResources()[tool], ", ")))
-				continue
-			}
-		} else if !knownResourceAny(k) {
-			e.add(field, "unknown resource")
+		if !knownResource(tool, k) {
+			e.add(field, fmt.Sprintf("unknown resource (known: %s)", strings.Join(KnownBridgeResources()[tool], ", ")))
 			continue
 		}
 		if !validBridgeModeValue(mode) {
@@ -1605,13 +1547,12 @@ func (e *ConfigError) checkBridge(prefix string, b *BridgeConfig, tool string) {
 // OwnableResources lists the config files of each harness that can be in
 // "own" mode: Trebi keeps its own copy and the bridge leaves it alone.
 func OwnableResources() map[string][]string {
-	oc := []string{"config", "user_memory"}
 	return map[string][]string{
-		"claude":    {"settings_prefs", "user_memory", "settings_local", "mcp"},
-		"codex":     {"config_prefs", "user_memory"},
-		"grok":      {"config_prefs", "user_memory"},
-		"opencode":  oc,
-		"opencode2": oc,
+		"claude":    {"settings_prefs", "settings_local"},
+		"codex":     {"config_prefs"},
+		"grok":      {"config_prefs"},
+		"opencode":  {"config"},
+		"opencode2": {"config"},
 	}
 }
 
@@ -1621,23 +1562,7 @@ func Ownable(tool, key string) bool {
 }
 
 func knownResource(tool, key string) bool {
-	for _, k := range KnownBridgeResources()[tool] {
-		if k == key {
-			return true
-		}
-	}
-	return false
-}
-
-func knownResourceAny(key string) bool {
-	for _, keys := range KnownBridgeResources() {
-		for _, k := range keys {
-			if k == key {
-				return true
-			}
-		}
-	}
-	return false
+	return slices.Contains(KnownBridgeResources()[tool], key)
 }
 
 func (e *ConfigError) checkDuration(field, raw string, allowZeroOff bool) {

@@ -10,7 +10,6 @@ import (
 	atb "github.com/trebi-ai/agent-toolbed"
 	tbh "github.com/trebi-ai/agent-toolbed/harness"
 
-	"github.com/trebi-ai/trebi/internal/harness"
 	"github.com/trebi-ai/trebi/internal/mcpclient"
 	"github.com/trebi-ai/trebi/internal/skills"
 )
@@ -393,27 +392,6 @@ func (s *Service) statusOf(ctx context.Context, b Bed, id mcpclient.ID, t mcpcli
 		}
 	}
 	return mcpclient.Status{Client: id, Label: id.Label()}, nil
-}
-
-// FoundMCP reads the MCP entries of the installed harness configs, without
-// the trebi entry.
-func (s *Service) FoundMCP(ctx context.Context) ([]harness.MCPServer, error) {
-	b, err := s.openBed(ctx, "", nil)
-	if err != nil {
-		return nil, err
-	}
-	found, err := b.FoundMCP(ctx)
-	if err != nil {
-		return nil, err
-	}
-	filtered := make([]tbh.FoundMCP, 0, len(found))
-	for _, f := range found {
-		if strings.EqualFold(f.Name, "trebi") {
-			continue
-		}
-		filtered = append(filtered, f)
-	}
-	return harness.FromFoundMCP(filtered, nil), nil
 }
 
 // ScanSkills reads the skill folders of the harnesses. It writes nothing.

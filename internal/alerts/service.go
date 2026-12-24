@@ -403,8 +403,6 @@ type Options struct {
 	DoneRetention time.Duration
 	// Actions checks connector actions in the doctor. Nil skips the check.
 	Actions ActionsChecker
-	// MCPFinder reads the MCP servers of the installed harness configs.
-	MCPFinder MCPFinder
 	// Push sends approval and request alerts to the paired phones through
 	// the cloud. Nil sends no push.
 	Push Pusher
@@ -514,6 +512,8 @@ type Service struct {
 	log  *slog.Logger
 	opts Options
 
+	mcpFinder MCPFinder
+
 	mu         sync.Mutex
 	lastRaised map[string]time.Time
 	digest     map[string]int
@@ -548,7 +548,7 @@ func (s *Service) SetFailureRouter(r FailureRouter) { s.failureRouter = r }
 
 // WithMCPFinder wires the reader of the harness MCP files.
 func (s *Service) WithMCPFinder(f MCPFinder) *Service {
-	s.opts.MCPFinder = f
+	s.mcpFinder = f
 	return s
 }
 

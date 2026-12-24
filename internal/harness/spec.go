@@ -19,11 +19,11 @@ type Spec struct {
 
 // ConfigFile is one vendor config file that the user can let Trebi own.
 type ConfigFile struct {
-	Key      string // bridge resource key: "settings_prefs", "user_memory"
-	Label    string // "Settings", "Instructions for every run"
+	Key      string // bridge resource key: "settings_prefs"
+	Label    string // "Settings", "Local settings"
 	UserRel  string // under the user home: ".claude/settings.json"
 	TrebiRel string // under the harness folder: "settings.json"
-	Format   string // json | toml | markdown
+	Format   string // json | toml
 	Inherit  string // how "Yours" works: linked, copied, or read (the CLI reads it)
 }
 
@@ -33,17 +33,13 @@ func Specs() []Spec {
 	return []Spec{
 		{Name: "claude", Label: "Claude Code", Vendor: "Anthropic", UserDir: ".claude", Files: []ConfigFile{
 			{Key: "settings_prefs", Label: "Settings", UserRel: ".claude/settings.json", TrebiRel: "settings.json", Format: "json", Inherit: "copied"},
-			{Key: "user_memory", Label: "Instructions for every run", UserRel: ".claude/CLAUDE.md", TrebiRel: "CLAUDE.md", Format: "markdown", Inherit: "linked"},
 			{Key: "settings_local", Label: "Local settings", UserRel: ".claude/settings.local.json", TrebiRel: "settings.local.json", Format: "json", Inherit: "linked"},
-			{Key: "mcp", Label: "MCP servers", UserRel: ".claude/mcp.json", TrebiRel: "mcp.json", Format: "json", Inherit: "linked"},
 		}},
 		{Name: "codex", Label: "Codex", Vendor: "OpenAI", UserDir: ".codex", Files: []ConfigFile{
 			{Key: "config_prefs", Label: "Settings", UserRel: ".codex/config.toml", TrebiRel: "config.toml", Format: "toml", Inherit: "copied"},
-			{Key: "user_memory", Label: "Instructions for every run", UserRel: ".codex/AGENTS.md", TrebiRel: "AGENTS.md", Format: "markdown", Inherit: "linked"},
 		}},
 		{Name: "grok", Label: "Grok", Vendor: "xAI", UserDir: ".grok", Files: []ConfigFile{
 			{Key: "config_prefs", Label: "Settings", UserRel: ".grok/config.toml", TrebiRel: "config.toml", Format: "toml", Inherit: "copied"},
-			{Key: "user_memory", Label: "Instructions for every run", UserRel: ".grok/AGENTS.md", TrebiRel: "AGENTS.md", Format: "markdown", Inherit: "linked"},
 		}},
 		{Name: "opencode", Label: "OpenCode", Vendor: "OpenCode", UserDir: ".local/share/opencode", Files: opencodeFiles()},
 		{Name: "copilot", Label: "GitHub Copilot", Vendor: "GitHub", UserDir: ".copilot"},
@@ -64,7 +60,6 @@ func Specs() []Spec {
 func opencodeFiles() []ConfigFile {
 	return []ConfigFile{
 		{Key: "config", Label: "Settings", UserRel: ".config/opencode/opencode.json", TrebiRel: OpenCodeOwnConfig, Format: "json", Inherit: "read"},
-		{Key: "user_memory", Label: "Instructions for every run", UserRel: ".config/opencode/AGENTS.md", TrebiRel: "AGENTS.md", Format: "markdown", Inherit: "read"},
 	}
 }
 

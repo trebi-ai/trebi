@@ -340,7 +340,7 @@ func (s *Service) Snapshot(ctx context.Context) (*Snapshot, error) {
 		out = append(out, *sk)
 	}
 	own := len(out)
-	out = s.unionInherited(out)
+	out = s.unionInherited(ctx, out)
 	scoped, owners, err := s.scoped(ctx)
 	if err != nil {
 		return nil, err

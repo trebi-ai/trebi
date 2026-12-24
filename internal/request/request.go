@@ -4266,20 +4266,14 @@ func BuildConfigUnset(key string) HTTPRequest {
 	}
 }
 
-// BuildConfigBridgeSet builds PATCH body for a per-tool/global bridge resource mode.
-// tool empty → tools.bridge.resources.<resource>
-// tool set → tools.<tool>.bridge.resources.<resource>
-// For tools.bridge.never appends, use mergeBridgeNever + BuildConfigSet (do not replace here).
+// BuildConfigBridgeSet builds the PATCH body for the mode of one resource of a
+// harness.
 func BuildConfigBridgeSet(tool, resource, mode string) (HTTPRequest, error) {
 	norm, ok := normalizeBridgeModeCLI(mode)
 	if !ok {
 		return HTTPRequest{}, fmt.Errorf("mode %q not in [inherit|true|link|false|off|none]", mode)
 	}
-	key := "tools.bridge.resources." + resource
-	if tool != "" {
-		key = "tools." + tool + ".bridge.resources." + resource
-	}
-	return BuildConfigSet(key, norm), nil
+	return BuildConfigSet("tools."+tool+".bridge.resources."+resource, norm), nil
 }
 
 // FilterJobsByKindFlag keeps rows matching --kind (job|agent|all).

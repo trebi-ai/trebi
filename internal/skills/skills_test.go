@@ -14,6 +14,7 @@ import (
 
 	tbh "github.com/trebi-ai/agent-toolbed/harness"
 
+	"github.com/trebi-ai/trebi/internal/harness"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/skills"
 	"github.com/trebi-ai/trebi/internal/store"
@@ -204,7 +205,7 @@ func TestSkills_InheritedUnionAndGuard(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(claude, "SKILL.md"), []byte("# Sling\n\nInherited.\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	svc.WithUserHome(user)
+	svc.WithMachine(machineSkills{{Name: "sling", Dir: claude, Origins: []harness.Origin{{Kind: "user", Tool: "claude", Path: claude, Key: "sling"}}}})
 
 	list, err := svc.List(ctx, skills.ListOpts{})
 	if err != nil || len(list) != 1 {
@@ -675,3 +676,7 @@ func skillTopics(t *testing.T, st *store.Store, ref skills.Ref) []string {
 	}
 	return out
 }
+
+type machineSkills []harness.MachineSkill
+
+func (m machineSkills) MachineSkills(context.Context) []harness.MachineSkill { return m }

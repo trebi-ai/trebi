@@ -254,7 +254,7 @@ func TestHarnessFilesRoutes(t *testing.T) {
 	files := base + "/v1/harnesses/claude/files"
 	code, body, _ := doJSON(t, "GET", files, nil)
 	list, _ := body["files"].([]any)
-	if code != 200 || len(list) != 4 {
+	if code != 200 || len(list) != 2 {
 		t.Fatalf("list: %d %v", code, body)
 	}
 	if code, body, _ = doJSON(t, "PUT", files+"/settings_prefs", map[string]any{"content": "{}"}); code != 409 {

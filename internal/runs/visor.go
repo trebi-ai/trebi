@@ -136,7 +136,7 @@ func (s *Service) startVisorSession(ctx context.Context, run *Run, req agentwire
 	}
 	spec := agentvisor.StartSpec{
 		Kind: agentvisor.KindWire, Harness: name, Binary: req.Binary, WorkingDir: req.WorkingDir, Env: req.Env,
-		Model: req.Model, Effort: req.Effort, ExtraArgs: req.ExtraArgs, Raw: req.Raw,
+		Model: req.Model, Effort: req.Effort, Instructions: req.Instructions, OwnSetup: req.OwnSetup, ExtraArgs: req.ExtraArgs, Raw: req.Raw,
 		Permissions: agentvisor.Permissions{Mode: req.Permissions.Mode, AllowTools: req.Permissions.AllowTools},
 		Labels:      map[string]string{LabelRun: run.ID, LabelJob: run.JobID, LabelWorkspace: run.Workspace},
 		// A daemon at debug level keeps every stream fragment in the frame log.

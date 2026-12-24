@@ -523,6 +523,7 @@ func (s *Service) launchCLI(ctx context.Context, opts LaunchOpts) (*Run, error) 
 		Env:         env,
 		MCPServers:  mcpServers(opts.Actions, opts.Tools, s.runTrebiMCP(ctx, tool.Name(), "cli", opts.ActorToken)...),
 		Skills:      requestSkills(opts),
+		OwnSetup:    true,
 		SessionID:   opts.SessionID,
 		Model:       opts.Model,
 		Effort:      opts.Effort,

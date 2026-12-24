@@ -512,7 +512,7 @@ func (s *Service) List(ctx context.Context) ([]Tool, error) {
 		return nil, err
 	}
 	steps := map[string]atb.Step{}
-	if plan, err := b.Plan(ctx, atb.SyncOptions{}); err == nil {
+	if plan, err := b.Plan(ctx, atb.SyncOptions{NoPlace: true}); err == nil {
 		for _, st := range plan.Steps {
 			steps[st.Tool] = st
 		}
@@ -797,7 +797,7 @@ func (s *Service) Sync(ctx context.Context, workspaceID string) (SyncResult, err
 	if err != nil {
 		return SyncResult{}, err
 	}
-	rep, err := b.Sync(ctx, atb.SyncOptions{Tools: tools})
+	rep, err := b.Sync(ctx, atb.SyncOptions{NoPlace: true, Tools: tools})
 	if err != nil {
 		return SyncResult{}, err
 	}
@@ -1397,7 +1397,7 @@ func (s *Service) fetch(ctx context.Context, files []string, name string) error 
 	if err != nil {
 		return err
 	}
-	rep, err := b.Sync(ctx, atb.SyncOptions{Tools: []string{name}})
+	rep, err := b.Sync(ctx, atb.SyncOptions{NoPlace: true, Tools: []string{name}})
 	if err != nil {
 		return fmt.Errorf("get %s: %w", name, err)
 	}
@@ -1963,7 +1963,7 @@ func (s *Service) runNeeds(wsFile, workDir string) ([]string, error) {
 // prepare plans the needs, installs the user-space tools, and gives the
 // tools that stop the launch. A system install goes to the worker.
 func (s *Service) prepare(ctx context.Context, b Bed, n runs.ToolNeeds, needs []string) ([]runs.MissingTool, error) {
-	plan, err := b.Plan(ctx, atb.SyncOptions{Tools: needs})
+	plan, err := b.Plan(ctx, atb.SyncOptions{NoPlace: true, Tools: needs})
 	if err != nil {
 		return nil, fmt.Errorf("plan the tools: %w", err)
 	}
@@ -1980,7 +1980,7 @@ func (s *Service) prepare(ctx context.Context, b Bed, n runs.ToolNeeds, needs []
 	if len(syncs) == 0 {
 		return missing, nil
 	}
-	rep, err := b.Sync(ctx, atb.SyncOptions{Tools: syncs})
+	rep, err := b.Sync(ctx, atb.SyncOptions{NoPlace: true, Tools: syncs})
 	if err != nil {
 		return nil, fmt.Errorf("get the tools: %w", err)
 	}

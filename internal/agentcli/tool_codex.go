@@ -54,13 +54,6 @@ func (t codexTool) PrepareLaunch(command string) LaunchPlan {
 		})
 	}
 	t.tool = t.home()
-	// The base keeps no CODEX_HOME: a fresh harness tree cold-starts Codex
-	// plugin sync and misses WaitReady. Notify is injected via -c; auth stays
-	// in the user ~/.codex. Every codex bridge is therefore dormant until
-	// login isolation: Codex reads only ~/.codex, so the harness tree's skills,
-	// prompts, mcp.json and config.toml prefs are written and never read.
-	// They stay in the catalog because DiscoverSkills scans the user-side
-	// .codex/skills entry and the bridge policy reports on all four.
 	_, _ = t.prepare()
 	return LaunchPlan{Command: cmd, Env: t.launchEnv()}
 }
@@ -203,15 +196,8 @@ func (codexTool) Lifecycle() LifecycleAdapter { return codexLifecycle{} }
 // home is the harness name of the home: a variant, else codex.
 func (t codexTool) home() string { return cmp.Or(t.tool, Codex) }
 
-// launchEnv is the env of a codex launch. The base keeps no CODEX_HOME. A
-// variant with a login of its own sets CODEX_HOME to its folder, where the
-// files of its service are. A shared variant reads the user folder.
 func (t codexTool) launchEnv() map[string]string {
-	name := t.home()
-	if name == Codex || currentAuthMode(name) != harness.AuthModeSeparate {
-		return nil
-	}
-	return map[string]string{"CODEX_HOME": config.HarnessDir(name)}
+	return map[string]string{"CODEX_HOME": config.HarnessDir(t.home())}
 }
 
 //go:embed lifecycle/trebi-codex-notify.sh
@@ -230,12 +216,7 @@ func (codexLifecycle) Install(trebiBase, binDir string) error {
 	if err := os.WriteFile(path, codexNotifyScript, 0755); err != nil {
 		return fmt.Errorf("writing codex notify helper: %w", err)
 	}
-	// Optional isolated home for strategy B (auth bridge prepared on demand).
-	dir := home.HarnessDir(Codex)
-	if err := harness.EnsureDir(dir); err != nil {
-		return err
-	}
-	return nil
+	return harness.EnsureDir(home.HarnessDir(Codex))
 }
 
 // codexRollout is one line of a codex rollout file.

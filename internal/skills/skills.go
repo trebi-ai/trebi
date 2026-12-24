@@ -72,6 +72,11 @@ type ToolbedSource interface {
 	ExternalSkills(ctx context.Context) ([]ExternalSkill, error)
 }
 
+// MachineSource gives the skills in the skill folders of the harnesses.
+type MachineSource interface {
+	MachineSkills(ctx context.Context) []harness.MachineSkill
+}
+
 // usageSource counts the runs since a time that used each skill, by ref.
 // The runs service implements it: runs imports this package.
 type usageSource interface {
@@ -118,17 +123,17 @@ type Skill struct {
 	ArchivedAt      string             `json:"archived_at,omitempty"`
 	// Source is set when the skill came from a git remote or a folder.
 	Source *Source `json:"source,omitempty"`
-	// Origins and Injected are set when the skill was also found in user harness dirs.
-	Origins  []harness.SkillOrigin `json:"origins,omitempty"`
-	Injected bool                  `json:"injected,omitempty"`
+	// Origins is set when the skill folders of the harnesses also hold the skill.
+	Origins []harness.Origin `json:"origins,omitempty"`
 }
 
 // Service manages skill folders + index.
 type Service struct {
 	st       *store.Store
 	log      *slog.Logger
-	userHome string // empty: skip inherited discovery (tests)
-	owners   Owners // nil: global skills only
+	userHome string
+	machine  MachineSource // nil: no inherited skills
+	owners   Owners        // nil: global skills only
 	folders  *folderCache
 	placer   Placer
 	toolbed  ToolbedSource
@@ -178,12 +183,12 @@ func CheckName(name string) error {
 
 // New creates a skills service.
 func New(st *store.Store) *Service {
-	return &Service{st: st, log: slog.Default().With("source", "skills"), folders: newFolderCache()}
+	return &Service{st: st, log: slog.Default().With("source", "skills"), folders: newFolderCache(), userHome: harness.UserHome()}
 }
 
-// WithUserHome sets the home scanned for inherited skills. Empty skips.
-func (s *Service) WithUserHome(dir string) *Service {
-	s.userHome = dir
+// WithMachine wires the source of the inherited skills.
+func (s *Service) WithMachine(m MachineSource) *Service {
+	s.machine = m
 	return s
 }
 
@@ -846,103 +851,6 @@ func inheritedOriginPath(sk *Skill) string {
 	return sk.Path
 }
 
-func (s *Service) unionInherited(out []Skill) []Skill {
-	discovered := harness.DiscoverSkills(s.userHome, nil)
-	byName := map[string]int{}
-	for i, sk := range out {
-		byName[sk.Name] = i
-	}
-	toolbedSkills := s.toolbedSkills()
-	for _, es := range toolbedSkills {
-		if _, ok := byName[es.Name]; ok {
-			continue
-		}
-		byName[es.Name] = len(out)
-		out = append(out, s.skillFromToolbed(es))
-	}
-	for _, ds := range discovered {
-		if insideDir(ds.Path, filepath.Join(home.ToolbedDir(), "skills")) || insideDir(ds.Path, home.SkillsDir()) {
-			continue
-		}
-		if i, ok := byName[ds.Name]; ok {
-			out[i].Origins = ds.Origins
-			out[i].Injected = ds.Injected
-			continue
-		}
-		byName[ds.Name] = len(out)
-		out = append(out, *s.skillFromDiscovered(ds, false))
-	}
-	return out
-}
-
-// insideDir reports whether the resolved path p is inside dir.
-func insideDir(p, dir string) bool {
-	if p == "" || dir == "" {
-		return false
-	}
-	rp, err := realPath(p)
-	if err != nil {
-		return false
-	}
-	rd, err := realPath(dir)
-	if err != nil {
-		return false
-	}
-	rel, err := filepath.Rel(rd, rp)
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
-}
-
-func (s *Service) mergeInheritedMeta(sk *Skill) {
-	if ds := s.inheritedByName(sk.Name); ds != nil {
-		sk.Origins = ds.Origins
-		sk.Injected = ds.Injected
-	}
-}
-
-func (s *Service) inheritedByName(name string) *harness.DiscoveredSkill {
-	for _, ds := range harness.DiscoverSkills(s.userHome, nil) {
-		if ds.Name == name {
-			return &ds
-		}
-	}
-	return nil
-}
-
-func (s *Service) skillFromDiscovered(ds harness.DiscoveredSkill, includeMD bool) *Skill {
-	mdBytes := harness.ReadSkillMD(ds.Path, s.userHome)
-	updated := time.Now().UTC()
-	f, err := s.folders.read(ds.Path)
-	if err == nil {
-		updated = f.modTime.UTC()
-	}
-	harnesses := allHarnesses(false)
-	for _, h := range ds.Harnesses {
-		harnesses[h] = true
-	}
-	sk := &Skill{
-		Ref:         GlobalRef(ds.Name).String(),
-		Name:        ds.Name,
-		Scope:       ScopeGlobal,
-		Status:      StatusActive,
-		Provenance:  ProvenanceInherited,
-		Description: Description(string(mdBytes)),
-		Version:     skillVersion(string(mdBytes)),
-		UpdatedAt:   updated,
-		Hash:        f.hash,
-		Path:        ds.Path,
-		Revision:    1,
-		Harnesses:   harnesses,
-		Scripts:     f.scripts,
-		Requires:    parseRequires(string(mdBytes)),
-		Origins:     ds.Origins,
-		Injected:    ds.Injected,
-	}
-	if includeMD {
-		sk.SkillMD = string(mdBytes)
-	}
-	return sk
-}
-
 // ProjectForRun links the effective skills of one run into a temp dir and
 // returns its path. allow keeps only the named skills (empty keeps all);
 // deny drops names. An overwritten skill is never linked.
@@ -1291,6 +1199,80 @@ func (s *Service) builtinRow(ctx context.Context, r Ref) (bool, error) {
 	return err == nil, nil
 }
 
+func (s *Service) unionInherited(ctx context.Context, out []Skill) []Skill {
+	byName := map[string]int{}
+	for i, sk := range out {
+		byName[sk.Name] = i
+	}
+	toolbedSkills := s.toolbedSkills()
+	for _, es := range toolbedSkills {
+		if _, ok := byName[es.Name]; ok {
+			continue
+		}
+		byName[es.Name] = len(out)
+		out = append(out, s.skillFromToolbed(es))
+	}
+	for _, m := range s.machineSkills(ctx) {
+		if i, ok := byName[m.Name]; ok {
+			out[i].Origins = m.Origins
+			continue
+		}
+		byName[m.Name] = len(out)
+		out = append(out, *s.skillFromMachine(m, false))
+	}
+	return out
+}
+
+func (s *Service) machineSkills(ctx context.Context) []harness.MachineSkill {
+	if s.machine == nil {
+		return nil
+	}
+	return s.machine.MachineSkills(ctx)
+}
+
+func (s *Service) inheritedByName(ctx context.Context, name string) (harness.MachineSkill, bool) {
+	all := s.machineSkills(ctx)
+	i := slices.IndexFunc(all, func(m harness.MachineSkill) bool { return m.Name == name })
+	if i < 0 {
+		return harness.MachineSkill{}, false
+	}
+	return all[i], true
+}
+
+func (s *Service) skillFromMachine(ds harness.MachineSkill, includeMD bool) *Skill {
+	mdBytes := harness.ReadSkillMD(ds.Dir, s.userHome)
+	updated := time.Now().UTC()
+	f, err := s.folders.read(ds.Dir)
+	if err == nil {
+		updated = f.modTime.UTC()
+	}
+	harnesses := allHarnesses(false)
+	for _, o := range ds.Origins {
+		harnesses[o.Tool] = true
+	}
+	sk := &Skill{
+		Ref:         GlobalRef(ds.Name).String(),
+		Name:        ds.Name,
+		Scope:       ScopeGlobal,
+		Status:      StatusActive,
+		Provenance:  ProvenanceInherited,
+		Description: Description(string(mdBytes)),
+		Version:     skillVersion(string(mdBytes)),
+		UpdatedAt:   updated,
+		Hash:        f.hash,
+		Path:        ds.Dir,
+		Revision:    1,
+		Harnesses:   harnesses,
+		Scripts:     f.scripts,
+		Requires:    parseRequires(string(mdBytes)),
+		Origins:     ds.Origins,
+	}
+	if includeMD {
+		sk.SkillMD = string(mdBytes)
+	}
+	return sk
+}
+
 func (s *Service) toolbedSkills() []ExternalSkill {
 	if s.toolbed == nil {
 		return nil
@@ -1359,11 +1341,13 @@ func (s *Service) get(ctx context.Context, r Ref, includeMD bool) (*Skill, error
 	sk, err := s.load(ctx, r, o, includeMD)
 	if err == nil {
 		if r.Scope == ScopeGlobal {
-			s.mergeInheritedMeta(sk)
+			if m, ok := s.inheritedByName(ctx, r.Name); ok {
+				sk.Origins = m.Origins
+			}
 		}
 	} else if r.Scope == ScopeGlobal {
-		if ds := s.inheritedByName(r.Name); ds != nil {
-			sk, err = s.skillFromDiscovered(*ds, includeMD), nil
+		if m, ok := s.inheritedByName(ctx, r.Name); ok {
+			sk, err = s.skillFromMachine(m, includeMD), nil
 		}
 	}
 	if err != nil {

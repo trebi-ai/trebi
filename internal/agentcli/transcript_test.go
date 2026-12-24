@@ -206,9 +206,8 @@ func TestCodexTranscriptPathByStartTime(t *testing.T) {
 	}
 }
 
-// The daemon passes the trebi harness directory, not a user home. Codex still
-// writes to the user store because PrepareLaunch leaves CODEX_HOME unset, so
-// that store must stay in the search list.
+// The daemon passes the trebi harness directory. The sessions of older runs
+// are in the user store, so that store must stay in the search list.
 func TestCodexSessionRootsKeepsUserStore(t *testing.T) {
 	t.Setenv("CODEX_HOME", "")
 	home, err := os.UserHomeDir()

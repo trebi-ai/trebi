@@ -2,8 +2,6 @@ package agentcli
 
 import (
 	"context"
-	_ "embed"
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -104,8 +102,7 @@ func injectCursorFlags(command string) string {
 const createCursorChatTimeout = 8 * time.Second
 
 // createCursorChat runs `cursor-agent create-chat` for a known-upfront session id.
-// Best-effort with a hard timeout: empty string on any failure (sessionStart /
-// conversation_id hooks still deliver the id for resume).
+// Best-effort with a hard timeout: empty string on any failure.
 //
 // Note: create-chat hangs under a fresh CURSOR_CONFIG_DIR, so this deliberately
 // runs against the default profile; the chat id is server-side and --resume
@@ -270,15 +267,11 @@ func (t cursorTool) launchEnv() map[string]string {
 	_, dir := t.prepare()
 	return map[string]string{
 		// Relocates cli-config.json + chats/projects under harness.
-		// Hooks are NOT loaded from CURSOR_CONFIG_DIR — see ensureCursorUserHooks.
 		"CURSOR_CONFIG_DIR": dir,
 		// Keep data (projects/chats) with config so isolation is complete.
 		"CURSOR_DATA_DIR": dir,
 	}
 }
-
-//go:embed lifecycle/cursor-trebi-hooks.json
-var cursorHooksJSON []byte
 
 // Minimal trebi-seeded cli-config for isolated CURSOR_CONFIG_DIR (unattended-friendly).
 const cursorCLIConfigJSON = `{
@@ -303,6 +296,8 @@ const cursorCLIConfigJSON = `{
 }
 `
 
+// cursorLifecycle writes no hooks: Cursor reads them only from ~/.cursor, and
+// Trebi leaves that file alone. The screen gives the end of a turn.
 type cursorLifecycle struct{}
 
 func (c cursorLifecycle) Install(trebiBase, binDir string) error {
@@ -314,19 +309,6 @@ func (cursorLifecycle) materialize(dir string) error {
 	if err := harness.EnsureDir(dir); err != nil {
 		return err
 	}
-	// Canonical copy under harness (docs / future if Cursor honors config-dir hooks).
-	if err := harness.WriteFileIfChanged(
-		filepath.Join(dir, "hooks.json"),
-		cursorHooksJSON,
-		0644,
-	); err != nil {
-		return fmt.Errorf("writing cursor hooks: %w", err)
-	}
-	// Cursor Agent CLI only loads ~/.cursor/hooks.json (and project .cursor/hooks.json).
-	// CURSOR_CONFIG_DIR does not relocate hooks — merge trebi entries into the user file.
-	if err := ensureCursorUserHooks(cursorHooksJSON); err != nil {
-		return fmt.Errorf("bridging cursor user hooks: %w", err)
-	}
 	// Seed cli-config only when missing so we don't clobber bridged/user-tuned prefs.
 	cfgPath := filepath.Join(dir, "cli-config.json")
 	if _, err := os.Stat(cfgPath); os.IsNotExist(err) {
@@ -335,125 +317,4 @@ func (cursorLifecycle) materialize(dir string) error {
 		}
 	}
 	return nil
-}
-
-// trebiCursorHookMarker identifies trebi-owned entries inside ~/.cursor/hooks.json.
-const trebiCursorHookMarker = "trebi agent-hook"
-
-type cursorHooksFile struct {
-	Version int                          `json:"version"`
-	Hooks   map[string][]json.RawMessage `json:"hooks"`
-}
-
-// parseCursorHooks decodes a hooks payload and fills defaults.
-func parseCursorHooks(raw []byte) (cursorHooksFile, error) {
-	var f cursorHooksFile
-	if err := json.Unmarshal(raw, &f); err != nil {
-		return f, fmt.Errorf("parse trebi hooks: %w", err)
-	}
-	f.fillDefaults()
-	return f, nil
-}
-
-// loadCursorHooksFile reads the user hooks file. A corrupt file is renamed to
-// .bad and an empty file state is returned, so trebi hooks start fresh.
-func loadCursorHooksFile(path string) (cursorHooksFile, error) {
-	fresh := cursorHooksFile{Version: 1, Hooks: map[string][]json.RawMessage{}}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return fresh, nil
-		}
-		return fresh, err
-	}
-	if len(raw) == 0 {
-		return fresh, nil
-	}
-	var f cursorHooksFile
-	if json.Unmarshal(raw, &f) != nil {
-		_ = os.Rename(path, path+".bad")
-		return fresh, nil
-	}
-	f.fillDefaults()
-	return f, nil
-}
-
-func (f *cursorHooksFile) fillDefaults() {
-	if f.Version == 0 {
-		f.Version = 1
-	}
-	if f.Hooks == nil {
-		f.Hooks = map[string][]json.RawMessage{}
-	}
-}
-
-// hooksWithoutTrebi returns the hooks minus trebi-marked entries; dropped
-// reports whether any entry was removed.
-func (f *cursorHooksFile) hooksWithoutTrebi() (kept map[string][]json.RawMessage, dropped bool) {
-	kept = map[string][]json.RawMessage{}
-	for event, entries := range f.Hooks {
-		out := make([]json.RawMessage, 0, len(entries))
-		for _, e := range entries {
-			if isTrebiCursorHookEntry(e) {
-				dropped = true
-				continue
-			}
-			out = append(out, e)
-		}
-		if len(out) > 0 {
-			kept[event] = out
-		}
-	}
-	return kept, dropped
-}
-
-func (f *cursorHooksFile) writeTo(path string) error {
-	b, err := json.MarshalIndent(f, "", "  ")
-	if err != nil {
-		return err
-	}
-	b = append(b, '\n')
-	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
-		return err
-	}
-	return harness.WriteFileIfChanged(path, b, 0644)
-}
-
-// ensureCursorUserHooks merges trebi lifecycle hooks into ~/.cursor/hooks.json.
-// Existing non-trebi entries are preserved; prior trebi agent-hook entries are replaced.
-func ensureCursorUserHooks(trebiJSON []byte) error {
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return fmt.Errorf("resolving home: %w", err)
-	}
-	return ensureCursorUserHooksAt(filepath.Join(home, ".cursor", "hooks.json"), trebiJSON)
-}
-
-func ensureCursorUserHooksAt(path string, trebiJSON []byte) error {
-	desired, err := parseCursorHooks(trebiJSON)
-	if err != nil {
-		return err
-	}
-	existing, err := loadCursorHooksFile(path)
-	if err != nil {
-		return err
-	}
-	// Keep user entries; drop prior trebi markers.
-	kept, _ := existing.hooksWithoutTrebi()
-	out := cursorHooksFile{Version: existing.Version, Hooks: kept}
-	// Append current trebi hooks.
-	for event, entries := range desired.Hooks {
-		out.Hooks[event] = append(out.Hooks[event], entries...)
-	}
-	return out.writeTo(path)
-}
-
-func isTrebiCursorHookEntry(raw json.RawMessage) bool {
-	var e struct {
-		Command string `json:"command"`
-	}
-	if json.Unmarshal(raw, &e) != nil {
-		return false
-	}
-	return strings.Contains(e.Command, trebiCursorHookMarker)
 }

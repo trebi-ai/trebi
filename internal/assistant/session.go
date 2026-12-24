@@ -125,6 +125,7 @@ func (m *Manager) startSession(ctx context.Context, conv *conversations.Conversa
 		Model:       eff.Model,
 		Effort:      eff.Effort,
 		Env:         env,
+		OwnSetup:    true,
 		Permissions: agentwire.PermissionPolicy{Mode: agentwire.PermissionMode(mode)},
 		FS:          s.snaps,
 	}
@@ -275,7 +276,7 @@ func (m *Manager) startVisor(ctx context.Context, conv *conversations.Conversati
 	}
 	spec := agentvisor.StartSpec{
 		Kind: agentvisor.KindWire, Harness: string(req.Harness), WorkingDir: req.WorkingDir, Env: req.Env,
-		Model: req.Model, Effort: req.Effort, Instructions: req.Instructions, ResumeID: req.SessionID, Raw: req.Raw,
+		Model: req.Model, Effort: req.Effort, Instructions: req.Instructions, OwnSetup: req.OwnSetup, ResumeID: req.SessionID, Raw: req.Raw,
 		Permissions: agentvisor.Permissions{Mode: req.Permissions.Mode, AllowTools: req.Permissions.AllowTools},
 		Labels:      map[string]string{LabelAssistant: "true", LabelConversation: conv.ID, LabelWorkspace: conv.Workspace},
 		// A daemon at debug level keeps every stream fragment in the frame log.

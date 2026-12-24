@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -626,6 +627,49 @@ func TestToolEnvAndLoginFlow(t *testing.T) {
 	}
 	if _, err := f.svc.Logout(t.Context(), "himalaya"); !errors.Is(err, ErrNeedsTerminal) {
 		t.Fatalf("terminal logout err = %v", err)
+	}
+}
+
+// A sync gets the skill and the server of a tool, and changes no file of a
+// harness.
+func TestSyncWritesNoHarnessFile(t *testing.T) {
+	user := t.TempDir()
+	t.Setenv("HOME", user)
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "trebi.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	writeFile(t, filepath.Join(user, ".claude.json"), "{}")
+	writeFile(t, filepath.Join(user, ".claude", "settings.json"), "{}")
+	writeFile(t, filepath.Join(user, ".codex", "config.toml"), "model = \"m\"\n")
+	writeFile(t, filepath.Join(user, "src", "notes", "SKILL.md"), "---\nname: notes\ndescription: d\n---\n")
+	bed := filepath.Join(t.TempDir(), "toolbed")
+	writeFile(t, filepath.Join(bed, "toolbed.yaml"), "version: 1\ntools:\n  notes:\n    skills: {from: \"local:~/src/notes\"}\n    mcp:\n      url: https://mcp.example.com/mcp\n")
+	files := func() map[string]string {
+		out := map[string]string{}
+		if err := filepath.WalkDir(user, func(p string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			b, _ := os.ReadFile(p) // a link to a folder has no content
+			out[p] = string(b)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	before := files()
+	svc := newWith(st, func(ctx context.Context, o atb.Options) (Bed, error) { return atb.Open(ctx, o) }, nil, Options{Home: bed, Path: "/usr/bin"})
+	if _, err := svc.Sync(t.Context(), ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(bed, "skills", "notes", "SKILL.md")); err != nil {
+		t.Fatalf("the sync does not get the skill: %v", err)
+	}
+	if after := files(); !maps.Equal(after, before) {
+		t.Fatalf("files of the user\nbefore %v\nafter  %v", before, after)
 	}
 }
 

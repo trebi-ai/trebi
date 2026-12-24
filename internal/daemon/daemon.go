@@ -394,7 +394,6 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	tb := toolbed.New(st, toolbed.Options{Home: home.ToolbedDir(), Strict: cfg != nil && cfg.Toolbed.Strict(),
 		Path: os.Getenv("PATH"), Build: opts.Version}).WithWorkspaces(ws).WithRuns(r).WithConnectors(connector)
 	sk.WithPlacer(tb).WithToolbed(tb)
-	connector.WithMCPFinder(tb)
 	folderApps, appsErr := folders.NewApps(folders.AppsOptions{TrebiHome: home.Base()})
 	if appsErr != nil {
 		slog.Default().Warn("folder apps", "err", appsErr)
@@ -588,13 +587,16 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	em.WithStyles(c.Workspaces)
 	c.Router = notify.NewResolver(c.notify, connectorChannels{conn: connector}, em.Configured)
 	pushAllowed := func() bool { return cl.Status().Linked && cl.Entitlement().Has(entitle.RemoteAccess) }
-	c.Alerts = newAlerts(st, opts, cfg, alerts.Options{Email: em, Push: cl, Router: c.Router, Outbox: ob, Actions: r, Skills: sk, MCPFinder: tb, ApprovalQuestion: approvalQuestion, Request: reqSvc.Get, HarnessVersion: c.Harness.Version, BackupTakes: c.backupTakesRun,
+	c.Alerts = newAlerts(st, opts, cfg, alerts.Options{Email: em, Push: cl, Router: c.Router, Outbox: ob, Actions: r, Skills: sk, ApprovalQuestion: approvalQuestion, Request: reqSvc.Get, HarnessVersion: c.Harness.Version, BackupTakes: c.backupTakesRun,
 		ConnectionTitle: connector.Title, ConnectionSees: func(ref, ws string) bool { return connector.HiddenIn(ref, ws) == nil }, SecretSource: c.secretSource,
 		People: peopleSource{ws: ws, aud: aud, threads: conv.Recipients}, Devices: c.devices, PushAllowed: pushAllowed})
 	alertsSvc = c.Alerts
 	tb.WithAlerts(c.Alerts)
 	c.Toolbed = tb
 	c.RunItems = runitems.New(runitems.Options{Store: st, Config: config.Live, Skills: sk, Bed: tb, Logins: connector, Alerts: c.Alerts})
+	sk.WithMachine(c.RunItems)
+	connector.WithMCPFinder(c.RunItems)
+	c.Alerts.WithMCPFinder(c.RunItems)
 	c.Folders = foldersSvc
 	if opts.ToolsCheckInterval <= 0 && cfg != nil {
 		c.Opts.ToolsCheckInterval = cfg.Toolbed.CheckIntervalDuration()

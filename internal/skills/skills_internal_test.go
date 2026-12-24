@@ -127,5 +127,5 @@ func newProjectionService(t *testing.T) (*Service, string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	return New(st).WithUserHome(userHome), userHome
+	return New(st), userHome
 }

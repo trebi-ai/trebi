@@ -46,7 +46,7 @@ List skills. Includes global skills from `~/.trebi/skills`, read-only
 **inherited** skills discovered from user harness skill dirs and
 `~/.agents/skills`, and the skills of every workspace, agent, and job. A
 `SKILL.md` that is a single `@path` line is followed. Inherited rows carry
-`provenance: inherited`, `origins[]` (tool, path, key), and `injected`. Each
+`provenance: inherited` and `origins[]` (tool, path, key). Each
 row carries `ref`, `scope`, `owner`, `status` (`active` or `pending`),
 `overrides` (the ref it overwrites), and `overridden_by` (the refs that
 overwrite it).
