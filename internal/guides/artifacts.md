@@ -230,6 +230,7 @@ trebi artifact share stop sales-dashboard
 - `saved`: a saved password that many shares can use. Trebi keeps it on this machine.
 - A new password ends the open sessions of the viewers.
 - `share message` prints the title, the link, and the password. For a one-time password, give it with `--password-stdin`.
+- A share of an app sends only the files in the folder of its entry and a short `trebi.json`. The source, tests, migrations, lock file, and skill outside that folder stay on this machine. The service, the records, and the tools of an app do not work on a cloud link.
 - A share follows the newest version. `--version N` shows only version N, and that version is never pruned.
 - `--data copy` (default) shows the data copy that Trebi sends after each data change. `--data live` reads this machine while it is online and falls back to the copy.
 - `--actions` lists the changes that a viewer can make: `data:<dataset>`, `db:<collection>`, `<connection>.<operation>`, `comments` (add comments), or `assets` (add pictures and files). The page must declare each one; a doc has `comments` with no declaration. A connection operation must be allowed by the user first. The default is none. The `ask` capability is always off on a share.

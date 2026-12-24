@@ -360,6 +360,72 @@ func TestShareGate(t *testing.T) {
 	mustNoErr(t, json.Unmarshal(res.Result, &list))
 }
 
+func TestShareSendsOnlyAppPage(t *testing.T) {
+	t.Parallel()
+	app := func(entry string) string {
+		return `{"schema":"trebi-app/1","kind":"app","title":"Deals","description":"The pipeline.","entry":"` + entry +
+			`","capabilities":{"ask":true,"db":{"collections":{"notes":{"scope":"viewer"}}}}}`
+	}
+	short := func(entry string) string {
+		return `{"schema":"trebi-app/1","kind":"app","entry":"` + entry + `","capabilities":{"ask":{},"db":{}}}`
+	}
+	const page = `{"type":"app","entry":"web/index.html"}`
+	cases := []struct {
+		name     string
+		files    []string // path and content pairs
+		want     []string // paths of the create request, the entry first
+		manifest string   // the uploaded trebi.json
+	}{
+		{
+			name: "app with code",
+			files: []string{"trebi.json", app("web/index.html"), "web/index.html", "<p>1</p>", "web/img/logo.svg", "<svg/>",
+				"src/main.ts", "export {}", "tests/main.test.ts", "export {}", "migrations/001.sql", "SELECT 1;",
+				"bun.lock", "{}", "skill/SKILL.md", "# Deals\n"},
+			want:     []string{"web/index.html", "trebi.json", "web/img/logo.svg"},
+			manifest: short("web/index.html"),
+		},
+		{
+			name:     "app page at the root",
+			files:    []string{"trebi.json", app("index.html"), "index.html", "<p>1</p>", "data/notes.txt", "a"},
+			want:     []string{"index.html", "data/notes.txt", "trebi.json"},
+			manifest: short("index.html"),
+		},
+		{
+			name:     "ordinary page",
+			files:    []string{"trebi.json", page, "web/index.html", "<p>1</p>", "notes.txt", "a"},
+			want:     []string{"web/index.html", "notes.txt", "trebi.json"},
+			manifest: page,
+		},
+		{
+			name: "react app",
+			files: []string{"trebi.json", app("web/index.tsx"), "web/index.tsx", "export default function App() { return <p>1</p>; }\n",
+				"src/main.ts", "export {}"},
+			want:     []string{"web/index.tsx", "trebi.json", "web/__build/app.js"},
+			manifest: short("web/index.tsx"),
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			s := newTestService(t, nil, nil).WithJSX(NewJSXBuilder(testImportMap()))
+			v, err := putFiles(t, s, PutOpts{Files: fset(c.files...)})
+			mustNoErr(t, err)
+			cloud := sharetest.New()
+			_, err = NewShares(s.st, s, cloud).Share(context.Background(), ShareOpts{ArtifactID: v.ArtifactID, Access: AccessPublic})
+			mustNoErr(t, err)
+			var paths []string
+			for _, f := range cloud.Creates()[0].Files {
+				paths = append(paths, f.Path)
+				if f.Path == ManifestPath {
+					raw, _ := cloud.Blob(f.SHA256)
+					expectEqual(t, c.manifest, string(raw))
+				}
+			}
+			expectEqual(t, strings.Join(c.want, " "), strings.Join(paths, " "))
+		})
+	}
+}
+
 func TestDeleteRefusesSharedArtifact(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

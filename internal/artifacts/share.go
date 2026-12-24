@@ -926,6 +926,7 @@ func (s *Shares) payload(ctx context.Context, a Artifact, sh Share, n int) (shar
 // the cloud takes it as the entry of a page with no manifest. A React page
 // sends its shell page in place of the entry, and the files that the build made.
 // A canvas sends each board page with the board script, as the content link serves it.
+// An app sends only the files of its page.
 func (s *Shares) versionFiles(ctx context.Context, v Version, list []File) (files []shareFile, react bool, err error) {
 	hv, err := hostStore{s.svc}.Version(ctx, v.ArtifactID, v.N)
 	if err != nil {
@@ -942,6 +943,17 @@ func (s *Shares) versionFiles(ctx context.Context, v Version, list []File) (file
 			ShareFile: cloudlink.ShareFile{Path: f.Path, SHA256: sha, MIME: f.MIME, Size: f.SizeBytes},
 			open:      func() (io.ReadCloser, error) { rc, _, err := s.svc.blobs.Open(sha); return rc, err },
 		}
+	}
+	if v.Manifest != nil && v.Manifest.Schema == AppSchema {
+		raw, err := s.svc.readText(ctx, v.ArtifactID, v.N, ManifestPath)
+		if err != nil {
+			return nil, false, err
+		}
+		var manifest shareFile
+		if list, manifest, err = appPageFiles(v.Entry, []byte(raw), list); err != nil {
+			return nil, false, err
+		}
+		files = append(files, manifest)
 	}
 	for _, f := range list {
 		if react && f.Path == v.Entry {
@@ -986,6 +998,33 @@ func (s *Shares) versionFiles(ctx context.Context, v Version, list []File) (file
 		return strings.Compare(x.Path, y.Path)
 	})
 	return files, react, nil
+}
+
+// appPageFiles keeps the files that the app address serves, those in the folder
+// of the entry, and makes a trebi.json with only what the cloud reads. An entry
+// at the root keeps all files: such an app has no code.
+func appPageFiles(entry string, raw []byte, list []File) (page []File, manifest shareFile, err error) {
+	m, errs := ParseManifest(raw)
+	if len(errs) > 0 {
+		return nil, shareFile{}, fmt.Errorf("read trebi.json: %w", &InvalidError{Fields: errs})
+	}
+	caps := map[string]struct{}{}
+	for name := range m.Capabilities {
+		caps[name] = struct{}{}
+	}
+	short, _ := json.Marshal(struct { // strings and empty objects
+		Schema       string              `json:"schema"`
+		Kind         Kind                `json:"kind"`
+		Entry        string              `json:"entry"`
+		Capabilities map[string]struct{} `json:"capabilities"`
+	}{m.Schema, m.Kind, entry, caps})
+	root := path.Dir(entry)
+	for _, f := range list {
+		if f.Path != ManifestPath && (root == "." || strings.HasPrefix(f.Path, root+"/")) {
+			page = append(page, f)
+		}
+	}
+	return page, bytesFile(ManifestPath, "application/json", short), nil
 }
 
 // pageFiles makes the shell page and the build files of a React page. They
