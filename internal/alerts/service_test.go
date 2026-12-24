@@ -671,8 +671,12 @@ func TestDeliverSkipsResolvedItem(t *testing.T) {
 	}
 }
 
-// testLayers sets the global route. Every workspace has one admin.
-type testLayers struct{ route []notify.Step }
+// testLayers sets the global route and the kinds that are off. Every
+// workspace has one admin.
+type testLayers struct {
+	route []notify.Step
+	off   []string
+}
 
 func (testLayers) JobLayer(context.Context, string, string) notify.LayerValues {
 	return notify.LayerValues{}
@@ -687,7 +691,8 @@ func (testLayers) WorkspaceLayer(context.Context, string) notify.LayerValues {
 }
 
 func (l testLayers) Global() notify.LayerValues {
-	return notify.LayerValues{Route: l.route, RouteSet: l.route != nil}
+	return notify.LayerValues{Route: l.route, RouteSet: l.route != nil,
+		Alerts: notify.Alerts{Levels: notify.Levels{Off: l.off}}, AlertsSet: l.off != nil}
 }
 
 // chanSender is a connector send command that knows only whatsapp.
@@ -1167,6 +1172,13 @@ func TestPushActionsForApproval(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			read, err := svc.Raise(ctx, alerts.RaiseOpts{Kind: alerts.KindUsageWarning, Subject: "harness/old", WorkspaceID: "ws", Title: "Old"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := svc.Apply(ctx, alerts.OpRead, ids(read)); err != nil {
+				t.Fatal(err)
+			}
 			svc.Tick(ctx)
 			spy.mu.Lock()
 			defer spy.mu.Unlock()
@@ -1181,7 +1193,7 @@ func TestPushActionsForApproval(t *testing.T) {
 			if !slices.Equal(a.Actions, want) || a.ApprovalID != tc.approval || a.MessageID != id {
 				t.Fatalf("push frame: %+v", a)
 			}
-			// The badge counts the open items of the person only.
+			// The badge counts the unread open items of the person only.
 			if a.Badge == nil || *a.Badge != 1 {
 				t.Fatalf("badge of %+v", a)
 			}

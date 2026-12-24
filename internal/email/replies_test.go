@@ -94,6 +94,50 @@ func TestRequestReplyAnswers(t *testing.T) {
 	}
 }
 
+// TestRequestReplyAfterReminder answers a request by mail after the
+// reminder closed its first item.
+func TestRequestReplyAfterReminder(t *testing.T) {
+	t.Parallel()
+	s := testService(openEmailStore(t))
+	now := time.Now().UTC().Format(time.RFC3339)
+	for _, q := range []string{
+		`INSERT INTO inbox_items (id, kind, title, alert_kind, request_id, email_message_id, done_at, done_by, revision, created_at, updated_at)
+			VALUES ('in-req','request','Ask','request','R1','<first@x>',?1,'system',1,?1,?1)`,
+		`INSERT INTO inbox_items (id, kind, title, alert_kind, request_id, email_message_id, revision, created_at, updated_at)
+			VALUES ('in-rem','request','Ask','request_reminder','R1','<reminder@x>',1,?1,?1)`,
+	} {
+		if _, err := s.st.DB().ExecContext(t.Context(), q, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A mail that is no longer the newest of its item resolves by its envelope.
+	outEnvelope(t, s, "em1", "", "", nil, "<older@x>", "sent")
+	if _, err := s.st.DB().ExecContext(t.Context(), `UPDATE email_messages SET inbox_id='in-req' WHERE id='em1'`); err != nil {
+		t.Fatal(err)
+	}
+	confirm := requests.Form{Type: requests.TypeConfirm, Allow: []requests.Decision{requests.DecisionApprove, requests.DecisionReject}}
+	acts := &fakeActions{env: testRouteEnv(), request: requests.Request{Forms: []requests.Form{confirm}}}
+	g := NewIngress(s, connectors.New(s.st, nil, nil), acts, time.Minute, false)
+	reply := func(to string) {
+		t.Helper()
+		msg := IngressMessage{ID: "re-" + to, From: "ops@example.com", Text: "approve", InReplyTo: to}
+		if !g.dispatchReply(t.Context(), msg, RouteDecision{Trusted: true}) {
+			t.Fatalf("%s: not a reply", to)
+		}
+	}
+	for i, to := range []string{"<first@x>", "<older@x>", "<reminder@x>"} {
+		reply(to)
+		if len(acts.answers) != i+1 || acts.answers[i].Forms[0].Decision != requests.DecisionApprove || len(acts.asks) != 0 {
+			t.Fatalf("%s: answers %+v asks %v", to, acts.answers, acts.asks)
+		}
+	}
+	acts.answerErr = requests.ErrClosed
+	reply("<first@x>")
+	if len(acts.asks) != 1 || acts.asks[0] != "This request is already closed. Nothing changed." || len(acts.messages) != 0 {
+		t.Fatalf("after the answer: asks %v messages %v", acts.asks, acts.messages)
+	}
+}
+
 // TestRequestReplyManyForms refuses a mail answer to a request with more
 // than one form.
 func TestRequestReplyManyForms(t *testing.T) {

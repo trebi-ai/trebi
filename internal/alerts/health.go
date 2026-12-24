@@ -428,7 +428,7 @@ func (s *Service) medianComplete(ctx context.Context, jobID string) (time.Durati
 }
 
 // sweepRequests raises one reminder per request that is pending longer
-// than requestRemindAt.
+// than requestRemindAt. The reminder takes the place of the first item.
 func (s *Service) sweepRequests(ctx context.Context) {
 	now := s.opts.Now()
 	cutoff := now.Add(-requestRemindAt).UTC().Format(time.RFC3339Nano)
@@ -450,6 +450,7 @@ func (s *Service) sweepRequests(ctx context.Context) {
 	for _, r := range due {
 		subject := "request-reminder/" + r.id
 		if s.everRaised(ctx, KindRequestReminder, subject) {
+			s.replaceRequestItem(ctx, r.id)
 			continue
 		}
 		opts := RaiseOpts{
@@ -467,7 +468,33 @@ func (s *Service) sweepRequests(ctx context.Context) {
 		_, err := s.Raise(ctx, opts)
 		if err != nil {
 			s.log.Warn("raise request_reminder", "request", r.id, "error", err)
+			continue
 		}
+		s.replaceRequestItem(ctx, r.id)
+	}
+}
+
+// replaceRequestItem closes the item of a request that has an open reminder.
+// The reminder takes its signals first, so an urgent question stays urgent.
+func (s *Service) replaceRequestItem(ctx context.Context, requestID string) {
+	reminder, err := s.findActive(ctx, KindRequestReminder, "request-reminder/"+requestID)
+	if err != nil || reminder == nil {
+		return
+	}
+	first, err := s.findActive(ctx, KindRequest, "request/"+requestID)
+	if err != nil || first == nil {
+		return
+	}
+	_, err = s.st.AppendEntity(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE inbox_items SET signals=?, revision=revision+1, updated_at=? WHERE id=?`,
+			first.Signals.text(), s.opts.Now().UTC().Format(time.RFC3339Nano), reminder.ID)
+		return err
+	}, inboxUpdated(OpUpdate, []string{reminder.ID}, ""))
+	if err == nil {
+		err = s.Close(ctx, first.ID, "reminder")
+	}
+	if err != nil {
+		s.log.Warn("replace request item", "request", requestID, "error", err)
 	}
 }
 
