@@ -111,6 +111,8 @@ var tables = []tableSpec{ //nolint:gochecknoglobals // read-only table list; the
 	{name: "conversation_channels", where: inConvs},
 	{name: "conversation_marks", where: inConvs},
 	{name: "conversation_people", where: inConvs},
+	{name: "conversation_reactions", where: inConvs},
+	{name: "conversation_message_refs", where: `message_id IN (SELECT id FROM conversation_messages WHERE ` + inConvs + `)`},
 	{name: "channel_pointers", where: byWS},
 	{name: "assistant_sessions", where: byWS, clear: map[string]any{
 		"status": "closed", "vendor_id": "", "actor_token_hash": "", "visor_session_id": nil, "visor_seq": 0,
