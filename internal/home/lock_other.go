@@ -29,6 +29,9 @@ func AcquireDaemonLock() (*DaemonLock, error) {
 	return &DaemonLock{f: f, pid: pid}, nil
 }
 
+// TryLock always gives the lock, because only macOS installs updates.
+func TryLock(string) (release func(), ok bool, err error) { return func() {}, true, nil }
+
 func unlockDaemonFile(*os.File) error { return nil }
 
 func inspectDaemonLock() (held bool, pid int, err error) {

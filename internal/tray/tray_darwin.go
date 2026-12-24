@@ -311,7 +311,7 @@ func (t *Tray) checkUpdates(user bool) {
 		}
 		return
 	}
-	plan, err := t.up.Prepare(t.ctx)
+	plan, err := t.up.Prepare(t.ctx, true)
 	if err != nil && !errors.Is(err, update.ErrBusy) {
 		t.log.Warn("tray: update check failed", "error", err)
 	}

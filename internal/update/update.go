@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,8 +17,9 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"time"
+
+	"github.com/trebi-ai/trebi/internal/home"
 )
 
 // TeamID is the Developer ID team that signs the release.
@@ -35,7 +37,8 @@ var ErrChecksum = errors.New("checksum does not match")
 // ErrCheck means that Prepare cannot find a usable release.
 var ErrCheck = errors.New("update check failed")
 
-// ErrBusy means that an update is already in progress.
+// ErrBusy means that a check or an update is already in progress, here or in
+// another process.
 var ErrBusy = errors.New("an update is already in progress")
 
 // Release is one published version.
@@ -53,6 +56,40 @@ type Staged struct {
 	App     string
 	Dir     string
 	Version string
+
+	release func() // frees the lock of Prepare
+}
+
+func (s Staged) unlock() {
+	if s.release != nil {
+		s.release()
+	}
+}
+
+// Phase is the step of an update.
+type Phase string
+
+const (
+	PhaseCurrent     Phase = "current"
+	PhaseChecking    Phase = "checking"
+	PhaseDownloading Phase = "downloading"
+	PhaseWaiting     Phase = "waiting"
+	PhaseAvailable   Phase = "available"
+	PhaseManual      Phase = "manual"
+	PhaseFailed      Phase = "failed"
+)
+
+// State is the content of the state file. The window shell reads it, also
+// while another process updates. An active phase counts only while the lock
+// is held.
+type State struct {
+	Phase        Phase  `json:"phase"`
+	Version      string `json:"version,omitempty"` // PhaseFailed: empty when the check failed
+	URL          string `json:"url,omitempty"`     // for PhaseManual
+	Percent      int    `json:"percent,omitempty"`
+	RunningCount int    `json:"running_count,omitempty"`
+	CheckedAt    int64  `json:"checked_at,omitempty"` // Unix time of the last good check
+	Error        string `json:"error,omitempty"`      // for support only
 }
 
 // Doer sends an HTTP request. *http.Client satisfies it.
@@ -107,22 +144,21 @@ type Updater struct {
 	current string
 	fetch   func(context.Context) (Release, error)
 
-	bundle  string
-	teamID  string
-	workDir string
-	http    Doer
-	disk    Disk
-	signer  Signer
-	daemon  Daemon
-	agents  Agents
-	clock   Clock
-	log     *slog.Logger
+	bundle    string
+	teamID    string
+	workDir   string
+	statePath string
+	http      Doer
+	disk      Disk
+	signer    Signer
+	daemon    Daemon
+	agents    Agents
+	clock     Clock
+	log       *slog.Logger
 
 	idleEvery   time.Duration
 	verifyEvery time.Duration
 	verifyTries int
-
-	busy atomic.Bool
 }
 
 // Option sets one dependency or value of an Updater.
@@ -133,6 +169,9 @@ func WithBundle(path string) Option { return func(u *Updater) { u.bundle = path 
 
 // WithWorkDir sets the folder for the download and the mount point.
 func WithWorkDir(dir string) Option { return func(u *Updater) { u.workDir = dir } }
+
+// WithStatePath sets the state file. The lock is the same path plus ".lock".
+func WithStatePath(path string) Option { return func(u *Updater) { u.statePath = path } }
 
 // WithHTTP sets the client that downloads the .dmg.
 func WithHTTP(d Doer) Option { return func(u *Updater) { u.http = d } }
@@ -164,6 +203,7 @@ func New(current string, fetch func(context.Context) (Release, error), opts ...O
 		fetch:       fetch,
 		teamID:      TeamID,
 		workDir:     os.TempDir(),
+		statePath:   home.UpdateStatePath(),
 		http:        &http.Client{},
 		disk:        SystemDisk{},
 		signer:      SystemSigner{},
@@ -224,7 +264,9 @@ const (
 	PlanNone PlanKind = iota
 	// PlanManual: a newer release exists, but the user must download it.
 	PlanManual
-	// PlanReady: Staged holds the new bundle. Call ApplyWhenIdle.
+	// PlanAvailable: a newer release exists, and nothing was downloaded.
+	PlanAvailable
+	// PlanReady: Staged holds the new bundle. Call ApplyWhenIdle or Replace.
 	PlanReady
 )
 
@@ -236,17 +278,24 @@ type Plan struct {
 	Reason  error // for PlanManual
 }
 
-// Prepare checks for a release and stages it when this copy can update
-// itself. A PlanReady plan holds the updater until ApplyWhenIdle returns.
-func (u *Updater) Prepare(ctx context.Context) (Plan, error) {
-	if !u.busy.CompareAndSwap(false, true) {
+// Prepare checks for a release. With download, it stages the release when this
+// copy can update itself. A PlanReady plan holds the lock until ApplyWhenIdle
+// or Replace returns.
+func (u *Updater) Prepare(ctx context.Context, download bool) (Plan, error) {
+	release, ok, err := home.TryLock(u.statePath + ".lock")
+	if err != nil {
+		return Plan{}, fmt.Errorf("update lock: %w", err)
+	}
+	if !ok {
 		return Plan{}, ErrBusy
 	}
-	plan, err := u.prepare(ctx)
+	plan, err := u.prepare(ctx, download)
 	if err != nil || plan.Kind != PlanReady {
-		u.busy.Store(false)
+		release()
+		return plan, err
 	}
-	return plan, err
+	plan.Staged.release = release
+	return plan, nil
 }
 
 // Stage downloads the .dmg, checks its digest, copies the app out of it into
@@ -264,7 +313,7 @@ func (u *Updater) Stage(ctx context.Context, r Release) (Staged, error) {
 	}
 	defer os.RemoveAll(work)
 	dmg := filepath.Join(work, "Trebi.dmg")
-	if err := u.download(ctx, r.DMGURL, dmg, r.SHA256); err != nil {
+	if err := u.download(ctx, r, dmg); err != nil {
 		return Staged{}, err
 	}
 	mnt := filepath.Join(work, "mnt")
@@ -306,67 +355,18 @@ func (u *Updater) Stage(ctx context.Context, r Release) (Staged, error) {
 // bundle, restarts the agents, and checks the version. It restores the old
 // bundle when a step fails. It ends the tray last.
 func (u *Updater) ApplyWhenIdle(ctx context.Context, st Staged) error {
-	defer u.busy.Store(false)
+	defer st.unlock()
 	defer os.RemoveAll(st.Dir)
-	if err := u.drainWhenIdle(ctx); err != nil {
-		return err
+	if err := u.drainWhenIdle(ctx, st.Version); err != nil {
+		return u.fail(st.Version, err)
 	}
 	// A cancel must not stop a swap half way.
-	return u.swap(context.WithoutCancel(ctx), st)
-}
-
-// Replace puts the staged bundle in place for a copy with no daemon. A failed
-// move keeps the old bundle.
-func (u *Updater) Replace(st Staged) error {
-	defer u.busy.Store(false)
-	defer os.RemoveAll(st.Dir)
-	old, err := u.exchange(st)
+	ctx = context.WithoutCancel(ctx)
+	old, err := u.swap(ctx, st)
 	if err != nil {
-		return err
+		return u.fail(st.Version, err)
 	}
-	if err := os.RemoveAll(old); err != nil {
-		u.log.Warn("remove old app failed", "error", err)
-	}
-	return nil
-}
-
-// drainWhenIdle polls until no run is active, then drains. A run can start
-// between the poll and the drain, so it counts again after the drain.
-func (u *Updater) drainWhenIdle(ctx context.Context) error {
-	for {
-		if h, err := u.daemon.Health(ctx); err == nil && h.RunningCount == 0 {
-			if err := u.daemon.Drain(ctx); err != nil {
-				return fmt.Errorf("drain: %w", err)
-			}
-			if h, err := u.daemon.Health(ctx); err == nil && h.RunningCount == 0 {
-				return nil
-			}
-			if err := u.daemon.Undrain(ctx); err != nil {
-				return fmt.Errorf("undrain: %w", err)
-			}
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-u.clock.After(u.idleEvery):
-		}
-	}
-}
-
-func (u *Updater) swap(ctx context.Context, st Staged) error {
-	if err := u.agents.Stop(); err != nil {
-		return u.resumeAfter(ctx, fmt.Errorf("stop daemon: %w", err))
-	}
-	old, err := u.exchange(st)
-	if err != nil {
-		return u.resumeAfter(ctx, err)
-	}
-	if err := u.agents.StartDaemon(); err != nil {
-		return u.rollback(ctx, old, fmt.Errorf("start daemon: %w", err))
-	}
-	if err := u.waitVersion(ctx, st.Version); err != nil {
-		return u.rollback(ctx, old, err)
-	}
+	u.save(State{Phase: PhaseCurrent})
 	var errs []error
 	if err := u.daemon.Undrain(ctx); err != nil {
 		errs = append(errs, fmt.Errorf("undrain: %w", err))
@@ -378,6 +378,68 @@ func (u *Updater) swap(ctx context.Context, st Staged) error {
 		errs = append(errs, fmt.Errorf("restart tray: %w", err))
 	}
 	return errors.Join(errs...)
+}
+
+// Replace puts the staged bundle in place for a copy with no daemon. A failed
+// move keeps the old bundle.
+func (u *Updater) Replace(st Staged) error {
+	defer st.unlock()
+	defer os.RemoveAll(st.Dir)
+	old, err := u.exchange(st)
+	if err != nil {
+		return u.fail(st.Version, err)
+	}
+	u.save(State{Phase: PhaseCurrent})
+	if err := os.RemoveAll(old); err != nil {
+		u.log.Warn("remove old app failed", "error", err)
+	}
+	return nil
+}
+
+// drainWhenIdle polls until no run is active, then drains. A run can start
+// between the poll and the drain, so it counts again after the drain.
+func (u *Updater) drainWhenIdle(ctx context.Context, version string) error {
+	for {
+		h, err := u.daemon.Health(ctx)
+		if err == nil && h.RunningCount == 0 {
+			if err := u.daemon.Drain(ctx); err != nil {
+				return fmt.Errorf("drain: %w", err)
+			}
+			if h, err = u.daemon.Health(ctx); err == nil && h.RunningCount == 0 {
+				return nil
+			}
+			if err := u.daemon.Undrain(ctx); err != nil {
+				return fmt.Errorf("undrain: %w", err)
+			}
+		}
+		if err == nil {
+			u.save(State{Phase: PhaseWaiting, Version: version, RunningCount: h.RunningCount})
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-u.clock.After(u.idleEvery):
+		}
+	}
+}
+
+// swap replaces the bundle and starts the new daemon. It returns the path of
+// the old bundle. After an error, the old bundle is back.
+func (u *Updater) swap(ctx context.Context, st Staged) (string, error) {
+	if err := u.agents.Stop(); err != nil {
+		return "", u.resumeAfter(ctx, fmt.Errorf("stop daemon: %w", err))
+	}
+	old, err := u.exchange(st)
+	if err != nil {
+		return "", u.resumeAfter(ctx, err)
+	}
+	if err := u.agents.StartDaemon(); err != nil {
+		return "", u.rollback(ctx, old, fmt.Errorf("start daemon: %w", err))
+	}
+	if err := u.waitVersion(ctx, st.Version); err != nil {
+		return "", u.rollback(ctx, old, err)
+	}
+	return old, nil
 }
 
 // exchange moves the installed bundle aside and the staged bundle into its
@@ -506,25 +568,73 @@ func writable(dir string) bool {
 	return os.Remove(f.Name()) == nil
 }
 
-func (u *Updater) prepare(ctx context.Context) (Plan, error) {
+func (u *Updater) prepare(ctx context.Context, download bool) (Plan, error) {
+	last := u.load()
+	u.save(State{Phase: PhaseChecking})
 	r, newer, err := u.Check(ctx)
-	if err != nil {
-		return Plan{}, fmt.Errorf("%w: %w", ErrCheck, err)
+	if err == nil && newer && r.DMGURL == "" {
+		err = fmt.Errorf("release %s has no .dmg", r.Tag)
 	}
+	if err != nil {
+		err = fmt.Errorf("%w: %w", ErrCheck, err)
+		if last.Phase == PhaseAvailable || last.Phase == PhaseManual {
+			u.save(last)
+			return Plan{}, err
+		}
+		return Plan{}, u.fail("", err)
+	}
+	now := time.Now().Unix()
 	if !newer {
+		u.save(State{Phase: PhaseCurrent, CheckedAt: now})
 		return Plan{Kind: PlanNone, Release: r}, nil
 	}
-	if r.DMGURL == "" {
-		return Plan{}, fmt.Errorf("%w: release %s has no .dmg", ErrCheck, r.Tag)
-	}
 	if err := u.Eligible(); err != nil {
+		u.save(State{Phase: PhaseManual, Version: r.Version(), URL: r.DMGURL, CheckedAt: now})
 		return Plan{Kind: PlanManual, Release: r, Reason: err}, nil
 	}
+	if !download {
+		u.save(State{Phase: PhaseAvailable, Version: r.Version(), CheckedAt: now})
+		return Plan{Kind: PlanAvailable, Release: r}, nil
+	}
+	u.save(State{Phase: PhaseDownloading, Version: r.Version(), CheckedAt: now})
 	st, err := u.Stage(ctx, r)
 	if err != nil {
-		return Plan{}, err
+		return Plan{}, u.fail(r.Version(), err)
 	}
 	return Plan{Kind: PlanReady, Release: r, Staged: st}, nil
+}
+
+// fail saves the failure and returns err. version is empty for a failed check.
+func (u *Updater) fail(version string, err error) error {
+	u.save(State{Phase: PhaseFailed, Version: version, Error: err.Error()})
+	return err
+}
+
+// load reads the state file. A file that does not read gives the zero State.
+func (u *Updater) load() State {
+	var s State
+	if data, err := os.ReadFile(u.statePath); err != nil || json.Unmarshal(data, &s) != nil {
+		return State{}
+	}
+	return s
+}
+
+// save writes the state file. A zero CheckedAt keeps the time in the file. An
+// error never stops an update. Only the holder of the lock saves.
+func (u *Updater) save(s State) {
+	if s.CheckedAt == 0 {
+		s.CheckedAt = u.load().CheckedAt
+	}
+	data, err := json.Marshal(s)
+	if err == nil {
+		tmp := u.statePath + ".tmp"
+		if err = os.WriteFile(tmp, data, 0o600); err == nil {
+			err = os.Rename(tmp, u.statePath)
+		}
+	}
+	if err != nil {
+		u.log.Warn("save update state failed", "error", err)
+	}
 }
 
 func (u *Updater) removeStale(parent string) {
@@ -534,8 +644,10 @@ func (u *Updater) removeStale(parent string) {
 	}
 }
 
-func (u *Updater) download(ctx context.Context, url, dst, want string) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+// download writes the .dmg to dst and checks its digest. It saves the state for
+// each new whole percent.
+func (u *Updater) download(ctx context.Context, r Release, dst string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.DMGURL, nil)
 	if err != nil {
 		return err
 	}
@@ -552,15 +664,37 @@ func (u *Updater) download(ctx context.Context, url, dst, want string) error {
 		return err
 	}
 	sum := sha256.New()
-	_, err = io.Copy(io.MultiWriter(f, sum), resp.Body)
+	progress := &meter{total: resp.ContentLength, report: func(percent int) {
+		u.save(State{Phase: PhaseDownloading, Version: r.Version(), Percent: percent})
+	}}
+	_, err = io.Copy(io.MultiWriter(f, sum, progress), resp.Body)
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {
 		return fmt.Errorf("download: %w", err)
 	}
-	if got := hex.EncodeToString(sum.Sum(nil)); !strings.EqualFold(got, want) {
-		return fmt.Errorf("%w: got %s, want %s", ErrChecksum, got, want)
+	if got := hex.EncodeToString(sum.Sum(nil)); !strings.EqualFold(got, r.SHA256) {
+		return fmt.Errorf("%w: got %s, want %s", ErrChecksum, got, r.SHA256)
 	}
 	return nil
+}
+
+// meter is an io.Writer that reports each new whole percent of total. An
+// unknown total reports nothing.
+type meter struct {
+	total, done int64
+	percent     int
+	report      func(percent int)
+}
+
+func (m *meter) Write(p []byte) (int, error) {
+	m.done += int64(len(p))
+	if m.total > 0 {
+		if percent := int(m.done * 100 / m.total); percent > m.percent {
+			m.percent = percent
+			m.report(percent)
+		}
+	}
+	return len(p), nil
 }

@@ -364,7 +364,7 @@ func runServiceAppUpdate(ctx context.Context, c *cli.Command) error {
 		return err
 	}
 	u := newUpdater(exe, appStateFor(c).platform)
-	plan, err := u.Prepare(ctx)
+	plan, err := u.Prepare(ctx, true)
 	if err != nil {
 		return err
 	}

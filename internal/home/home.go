@@ -50,6 +50,10 @@ func DaemonLockPath() string { return filepath.Join(Base(), "daemon.lock") }
 // AppOnlyPath is the marker of the choice "Only the app". The window shell reads it.
 func AppOnlyPath() string { return filepath.Join(Base(), "app-only") }
 
+// UpdateStatePath holds the state of the app update. The window shell reads
+// it. The lock of the update is the same path plus ".lock".
+func UpdateStatePath() string { return filepath.Join(Base(), "update.json") }
+
 // RelayLoopbackPath holds the phone tokens of the relaytest loopback.
 func RelayLoopbackPath() string { return filepath.Join(Base(), "relay-loopback.json") }
 
