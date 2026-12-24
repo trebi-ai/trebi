@@ -251,12 +251,12 @@ jobs:
       - name: Test with the real Bun
         if: steps.changed.outputs.runtimes
         run: mise x bun@1.5.0 -- bash -c 'TREBI_TEST_BUN="$(command -v bun)" go test -tags live_bun -run "^TestLive(Bun|Runtime)" ./internal/apps'
-      - name: Free the temp files
-        if: always() && steps.changed.outputs.runtimes
-        run: rm -rf "/dev/shm/trebi-test-${RUNNER_NAME}"
       # internal/templates/official is a vendored copy of the signed official
       # template snapshot of the public catalog. The catalog is public, so the
       # step needs no token. After a catalog publish, run scripts/vendor-templates.sh.
       - name: Compare internal/templates/official with the catalog
         if: steps.changed.outputs.templates
         run: scripts/check-templates.sh
+      - name: Free the temp files
+        if: always() && steps.changed.outputs.runtimes
+        run: rm -rf "/dev/shm/trebi-test-${RUNNER_NAME}"
