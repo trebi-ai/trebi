@@ -10,8 +10,10 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -48,6 +50,10 @@ const (
 	modeIgnoreTerm = "ignore-term"
 	// modeActivity writes notes of the app before it serves.
 	modeActivity = "activity"
+	// The modes that open a second port: on 127.0.0.1, on all addresses, and in a child process.
+	modePortLocal = "port-local"
+	modePortAll   = "port-all"
+	modePortChild = "port-child"
 )
 
 // shopManifest is an app description with a service that starts on demand and reads one secret.
@@ -1149,6 +1155,32 @@ func helperService() int {
 		fmt.Println(`{"activity": ""}`)
 		fmt.Println(`{"tool": "designs"}`)
 		fmt.Println("Added sugar")
+	case modePortLocal, modePortAll, modePortChild:
+		addr := net.JoinHostPort(appHost, "0")
+		if mode == modePortAll {
+			addr = ":0"
+		}
+		extra, err := net.Listen("tcp", addr)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "helper:", err)
+			return 1
+		}
+		defer extra.Close() //nolint:errcheck // it lives as long as the service
+		if mode == modePortChild {
+			// Only the child holds the socket after the close here.
+			file, err := extra.(*net.TCPListener).File()
+			if err == nil {
+				child := exec.Command("sleep", "60") //nolint:noctx // the kill of the group ends it
+				child.ExtraFiles = []*os.File{file}
+				err = child.Start()
+				_ = file.Close()
+				_ = extra.Close()
+			}
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "helper:", err)
+				return 1
+			}
+		}
 	}
 	// The file crashed says that this app crashed once.
 	crashed := filepath.Join(os.Getenv("TREBI_APP_DATA"), "crashed")
@@ -1229,20 +1261,20 @@ func shopFiles() map[string]string {
 	}
 }
 
-// TestSupervisorStartsDeno proves that a Deno service starts with the flags of ServeArgs and the DENO_DIR of Trebi.
-func TestSupervisorStartsDeno(t *testing.T) {
-	r, f, id := newDenoRig(t)
+// TestSupervisorStartsBun proves that a Bun service starts with the flags of ServeArgs and the cache of Trebi.
+func TestSupervisorStartsBun(t *testing.T) {
+	r, f, id := newBunRig(t)
 	_, release := r.acquire(t, id)
 	defer release()
-	st := r.waitReady(t, id, 1)
+	r.waitReady(t, id, 1)
 	a, err := r.apps.Get(r.ctx, id)
 	if err != nil {
 		t.Fatal(err)
 	}
 	dir := home.AppVersionDir(id, 1)
-	want := r.sup.tc.Deno.ServeArgs(dir, a, r.sup.grant(a, dir, EnvOpts{Port: st.Port, Token: "any"}))
+	want := r.sup.tc.Bun.ServeArgs(dir, a)
 	calls := f.calls(t, "run")
-	if len(calls) != 1 || calls[0].args != strings.Join(want, " ") || calls[0].denoDir != home.DenoDir() {
+	if len(calls) != 1 || calls[0].args != strings.Join(want, " ") || calls[0].cacheDir != filepath.Join(home.BunDir(), "cache") {
 		t.Fatalf("the start of the service: %+v, want %q", calls, want)
 	}
 }
@@ -1385,27 +1417,104 @@ func TestHaltKeepsStoppedUntilReload(t *testing.T) {
 	r.waitReady(t, id, 1)
 }
 
-// shopDenoFiles is the shop app with its service on Deno.
-func shopDenoFiles(t *testing.T) map[string]string {
+// TestSupervisorOpenPort proves that a service that listens on more than its port stops, with the address and with no restart. A check that cannot run stops nothing.
+func TestSupervisorOpenPort(t *testing.T) {
+	for _, tc := range []struct {
+		name, mode, addr string
+		lister           listenLister
+	}{
+		{name: "a second port on this machine", mode: modePortLocal, addr: "127.0.0.1:"},
+		{name: "a port on all addresses", mode: modePortAll, addr: "*:"},
+		{name: "a port of a child", mode: modePortChild, addr: "127.0.0.1:"},
+		{name: "the check cannot run", mode: modePortLocal, lister: func(context.Context, int) ([]procgroup.Listener, error) {
+			return nil, errors.New("no lsof")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := testSupOptions()
+			opts.listeners = tc.lister
+			r := newSupRig(t, opts, false)
+			id := r.saveShop(t, func(m map[string]any) { always(m); restartWith(string(RestartAlways))(m) }).ArtifactID
+			r.uv.mode(tc.mode)
+			r.start()
+			if tc.lister != nil {
+				r.waitReady(t, id, 1)
+				return
+			}
+			st := r.waitState(t, id, StateStopped)
+			want := tc.addr
+			if runtime.GOOS == "linux" && tc.mode == modePortAll {
+				want = "[::]:"
+			}
+			if st.Reason != ReasonOpenPort || !strings.Contains(st.Message, "The service listens on "+want) || st.Restarts != 0 || st.PID != 0 {
+				t.Fatalf("a service with a second port: %+v", st)
+			}
+			quiet(300 * time.Millisecond)
+			if n := len(r.runCalls(t)); n != 1 {
+				t.Fatalf("the service started %d times", n)
+			}
+			pids := r.uv.begun(t)
+			waitGroupGone(t, pids[len(pids)-1]) // the last call is the service
+		})
+	}
+}
+
+// TestSupervisorOpenPortStarts proves that only a person or a new version starts a service again after an open port.
+func TestSupervisorOpenPortStarts(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		again func(t *testing.T, r *supRig, id string)
+	}{
+		{"a person", func(t *testing.T, r *supRig, id string) {
+			if err := r.sup.Start(r.ctx, id); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"a new version", func(t *testing.T, r *supRig, _ string) {
+			r.saveShop(t, restartWith(string(RestartNever))) // a change, so the save installs again
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newSupRig(t, testSupOptions(), true)
+			id := r.saveShop(t, nil).ArtifactID
+			r.uv.mode(modePortLocal)
+			ctx, cancel := context.WithTimeout(r.ctx, waittest.D(15*time.Second))
+			defer cancel()
+			if _, _, err := r.sup.Acquire(ctx, id); err == nil {
+				t.Fatal("acquire of a service with a second port gives no error")
+			}
+			r.waitState(t, id, StateStopped)
+			if _, _, err := r.sup.Acquire(ctx, id); !errors.Is(err, ErrAppStopped) {
+				t.Fatalf("a request after an open port: %v, want ErrAppStopped", err)
+			}
+			r.uv.mode("")
+			tc.again(t, r, id)
+			r.waitReady(t, id, 1) // a save of the same run changes the version 1
+		})
+	}
+}
+
+// shopBunFiles is the shop app with its service on Bun.
+func shopBunFiles(t *testing.T) map[string]string {
 	t.Helper()
 	files := withoutFile(withoutFile(shopFiles(), "pyproject.toml"), "uv.lock")
 	files["trebi.json"] = withManifest(t, shopManifest, func(m map[string]any) {
-		m["runtime"] = map[string]any{"deno": map[string]any{}}
+		m["runtime"] = map[string]any{"bun": map[string]any{}}
 		m["service"].(map[string]any)["script"] = "src/server.ts"
 	})
-	files["deno.json"], files["deno.lock"], files["src/server.ts"] = "{}\n", `{"version":"5"}`, "export {};\n"
+	files["package.json"], files["bun.lock"], files["src/server.ts"] = "{}\n", `{"packages":{}}`, "export {};\n"
 	return files
 }
 
-// newDenoRig is a rig whose supervisor and app service run the fake Deno, with the shop app on Deno saved.
-func newDenoRig(t *testing.T) (*supRig, *fakeDeno, string) {
+// newBunRig is a rig whose supervisor and app service run the fake Bun, with the shop app on Bun saved.
+func newBunRig(t *testing.T) (*supRig, *fakeBun, string) {
 	t.Helper()
 	r := newSupRig(t, testSupOptions(), true)
-	f := newFakeDeno(t)
+	f := newFakeBun(t)
 	f.serve(t)
-	d := NewDeno(f, home.DenoDir())
-	r.apps.tc.Deno, r.sup.tc.Deno = d, d
-	v, err := saveApp(r.appServices, "ws1", "run-1", shopName, shopDenoFiles(t))
+	b := NewBun(f, home.BunDir())
+	r.apps.tc.Bun, r.sup.tc.Bun = b, b
+	v, err := saveApp(r.appServices, "ws1", "run-1", shopName, shopBunFiles(t))
 	if err != nil {
 		t.Fatal(err)
 	}

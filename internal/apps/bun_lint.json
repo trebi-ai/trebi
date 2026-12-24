@@ -1,0 +1,10 @@
+{
+  "categories": { "correctness": "error" },
+  "rules": {
+    "no-console": "error",
+    "typescript/no-explicit-any": "error",
+    "typescript/explicit-function-return-type": "error",
+    "typescript/explicit-module-boundary-types": "error",
+    "typescript/ban-ts-comment": "error"
+  }
+}

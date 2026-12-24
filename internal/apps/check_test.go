@@ -201,6 +201,22 @@ func TestBundleStep(t *testing.T) {
 			}
 		})
 	}
+	bun := mustManifest(t, bunCheckManifest)
+	for _, file := range []string{"", "package-lock.json"} {
+		files, status := mapFS(bunFiles()), CheckPass
+		if file != "" {
+			with(files, file, "{}")
+			status = CheckFail
+		}
+		if r := c.bundleStep(files, shopName, bun); r.Status != status || file != "" && r.Output != file+": is not admitted; package.json and bun.lock hold each dependency of an app" {
+			t.Errorf("Bun %q: %s %q", file, r.Status, r.Output)
+		}
+	}
+	ref := with(mapFS(bunFiles()), "src/cli.ts", "/// <reference types=\"bun-types\" />\n")
+	with(ref, "node_modules/x/index.d.ts", "/// <reference types=\"bun\" />\n")
+	if r := c.bundleStep(ref, shopName, bun); r.Status != CheckFail || !strings.HasPrefix(r.Output, "src/cli.ts: remove") || strings.Contains(r.Output, "\n") {
+		t.Errorf("a reference to the Bun types: %s %q", r.Status, r.Output)
+	}
 	// Each line of the output names its file.
 	both := without(with(mapFS(checkFiles()), "requirements.txt", "fastapi\n"), "skill/SKILL.md")
 	if r := c.bundleStep(both, "designs", m); r.Status != CheckFail || strings.Count(r.Output, "\n") != 1 ||
@@ -218,85 +234,47 @@ func TestBundleStep(t *testing.T) {
 	}
 }
 
-const denoCheckManifest = `{"schema":"trebi-app/1","kind":"app","title":"Shop","entry":"web/index.html","runtime":{"deno":{}},
+const bunCheckManifest = `{"schema":"trebi-app/1","kind":"app","title":"Shop","entry":"web/index.html","runtime":{"bun":{}},
 	"tools":[{"name":"shop","script":"src/cli.ts","description":"Shop"}],"service":{"script":"src/server.ts"}}`
 
-const denoCheckConfig = `{"compilerOptions":{"lib":["esnext","dom","dom.iterable","dom.asynciterable"],"strict":true},"lint":{"rules":{"include":["explicit-function-return-type","explicit-module-boundary-types"]}}}`
-
-func TestCheckerDenoAllPass(t *testing.T) {
-	c, f := newDenoChecker(t)
-	dir := writeBundle(t, denoFiles())
-	report, err := c.Check(context.Background(), dir, shopName, mustManifest(t, denoCheckManifest), CheckRun{})
-	want := []string{"bundle pass", "lock pass", "format pass", "lint pass", "types pass", "tests pass", "page pass", "health pass", "render skip"}
+func TestCheckerBunAllPass(t *testing.T) {
+	c, f := newBunChecker(t)
+	dir := writeBundle(t, bunFiles())
+	report, err := c.Check(context.Background(), dir, shopName, mustManifest(t, bunCheckManifest), CheckRun{})
+	want := []string{"bundle pass", "lock pass", "packages pass", "format pass", "lint pass", "types pass", "tests pass", "page pass", "health pass", "render skip"}
 	if got := stepStatuses(report); err != nil || !slices.Equal(got, want) {
 		t.Fatalf("the check: %v\n%s", err, reportText(report))
 	}
-	// The first call warms the page build tool.
 	calls := f.all(t)
 	verbs := make([]string, len(calls))
 	for i, call := range calls {
 		verbs[i], _, _ = strings.Cut(call, " ")
 	}
-	if got := strings.Join(verbs, " "); got != "bundle install fmt lint check test bundle run" {
-		t.Fatalf("the calls of Deno: %s", got)
+	if got := strings.Join(verbs, " "); got != "install fmt lint check test build run" {
+		t.Fatalf("the calls of Bun: %s", got)
 	}
-	if cmd := report.Steps[1].Command; !strings.HasPrefix(cmd, "deno install --frozen ") {
+	if cmd := report.Steps[1].Command; !strings.HasPrefix(cmd, "bun install ") {
 		t.Errorf("the command of the lock step: %s", cmd)
 	}
-	if cmd := lastStep(report).Command; !strings.HasPrefix(cmd, "deno run --no-prompt --cached-only ") {
+	if cmd := lastStep(report).Command; !strings.HasPrefix(cmd, "bun run --config=/dev/null ") {
 		t.Errorf("the command of the health step: %s", cmd)
 	}
 }
 
-func TestCheckerDenoStopsAtFirstFailure(t *testing.T) {
-	m := mustManifest(t, denoCheckManifest)
+func TestCheckerBunStopsAtFirstFailure(t *testing.T) {
+	m := mustManifest(t, bunCheckManifest)
 	for i, step := range []CheckStep{StepLock, StepFormat, StepLint, StepTypes, StepTests, StepPage} {
-		c, _ := newDenoChecker(t)
-		dir := writeBundle(t, withFile(denoFiles(), "tests/FAKE_FAIL", string(step)+"\n"))
+		c, _ := newBunChecker(t)
+		dir := writeBundle(t, withFile(bunFiles(), "tests/FAKE_FAIL", string(step)+"\n"))
 		report, err := c.Check(context.Background(), dir, shopName, m, CheckRun{})
 		var chk *CheckError
 		failed, ok := report.Failed()
-		if !errors.As(err, &chk) || !ok || failed.Step != step || failed.ExitCode != 1 || len(report.Steps) != i+2 {
-			t.Errorf("%s: %v %v\n%s", step, err, stepStatuses(report), reportText(report))
+		steps := i + 2
+		if i > 0 {
+			steps++ // the packages step runs no command that fails here
 		}
-	}
-}
-
-func TestBundleStepDeno(t *testing.T) {
-	t.Parallel()
-	m := mustManifest(t, denoCheckManifest)
-	c := NewChecker(Toolchains{}, nil, CheckOptions{})
-	config := func(body string) fstest.MapFS { return with(mapFS(denoFiles()), "deno.json", body) }
-	for _, tc := range []struct {
-		name  string
-		files fstest.MapFS
-		want  string // the one line of the output; "" when the bundle passes
-	}{
-		{"a good bundle", mapFS(denoFiles()), ""},
-		{"no test", without(mapFS(denoFiles()), "tests/shop_test.ts"), "tests/*_test.ts: the bundle has no test"},
-		{"a utils module", with(mapFS(denoFiles()), "src/utils.ts", ""), "src/utils.ts:"},
-		{"package.json", with(mapFS(denoFiles()), "package.json", "{}"), "package.json:"},
-		{"pyproject.toml", with(mapFS(denoFiles()), "pyproject.toml", ""), "pyproject.toml: is not admitted; deno.json holds"},
-		{"strict false", config(strings.Replace(denoCheckConfig, `"strict":true`, `"strict":false`, 1)), `"compilerOptions.strict" must not be false`},
-		{"an excluded rule", config(strings.Replace(denoCheckConfig, `"include"`, `"exclude":["no-explicit-any"],"include"`, 1)), "must not name no-explicit-any"},
-		{"no-console off", config(strings.Replace(denoCheckConfig, `"include"`, `"exclude":["no-console"],"include"`, 1)), "must not name no-console"},
-		{"a missing rule", config(strings.Replace(denoCheckConfig, `"explicit-function-return-type",`, "", 1)), "must name explicit-function-return-type"},
-		{"a migration gap", with(mapFS(denoFiles()), "migrations/002_b.sql", ""), "migrations/002_b.sql: its number is not 001"},
-		{"no lib", config(strings.Replace(denoCheckConfig, `"lib":["esnext","dom","dom.iterable","dom.asynciterable"],`, "", 1)), `"compilerOptions.lib" must name no Deno library`},
-		{"a Deno lib", config(strings.Replace(denoCheckConfig, `"esnext"`, `"deno.window"`, 1)), `"compilerOptions.lib" must name no Deno library`},
-		{"a member with a lib", with(mapFS(denoFiles()), "web/deno.json", `{"compilerOptions":{"lib":["deno.window"]}}`), `web/deno.json: remove "compilerOptions"`},
-		{"a member with lint", with(mapFS(denoFiles()), "src/deno.json", `{"lint":{"exclude":["."]}}`), `src/deno.json: remove "lint"`},
-		{"a jsonc config", with(mapFS(denoFiles()), "web/deno.jsonc", "{}"), "web/deno.jsonc: is not admitted"},
-		{"a member with imports", with(mapFS(denoFiles()), "web/deno.json", `{"imports":{}}`), ""},
-		{"the generated files excluded", config(strings.Replace(denoCheckConfig, `"rules"`, `"exclude":["trebi-app/","./web/app.js"],"rules"`, 1)), ""},
-		{"a lint exclude", config(strings.Replace(denoCheckConfig, `"rules"`, `"exclude":["src/"],"rules"`, 1)), `"exclude" must name only`},
-		{"a lint include", config(strings.Replace(denoCheckConfig, `"rules"`, `"include":["web/"],"rules"`, 1)), `"lint.include" is not admitted`},
-		{"no recommended rules", config(strings.Replace(denoCheckConfig, `"include"`, `"tags":[],"include"`, 1)), `"lint.rules.tags" must name recommended`},
-		{"a Deno reference", with(mapFS(denoFiles()), "src/cli.ts", "/// <reference lib=\"deno.ns\" />\n"), "src/cli.ts: remove"},
-	} {
-		r := c.bundleStep(tc.files, shopName, m)
-		if tc.want == "" && r.Status != CheckPass || tc.want != "" && (r.Status != CheckFail || !strings.Contains(r.Output, tc.want) || strings.Contains(r.Output, "\n")) {
-			t.Errorf("%s: %s %q, want %q", tc.name, r.Status, r.Output, tc.want)
+		if !errors.As(err, &chk) || !ok || failed.Step != step || failed.ExitCode != 1 || len(report.Steps) != steps {
+			t.Errorf("%s: %v %v\n%s", step, err, stepStatuses(report), reportText(report))
 		}
 	}
 }
@@ -481,31 +459,6 @@ func TestMigrationLinesWarnsOnRecordTable(t *testing.T) {
 	}
 }
 
-// denoFiles is a Deno bundle of the app shop that passes each rule of the bundle step. Its web/app.js is the build of the fake.
-func denoFiles() map[string]string {
-	return map[string]string{
-		"web/index.html":     "<!doctype html><title>Shop</title>",
-		"web/src/main.ts":    "export {};\n",
-		"web/app.js":         "built\n",
-		"api.json":           emptyAPI,
-		"deno.json":          denoCheckConfig,
-		"deno.lock":          `{"version":"5"}`,
-		"src/cli.ts":         "export {};\n",
-		"src/server.ts":      "export {};\n",
-		"tests/shop_test.ts": "export {};\n",
-		"skill/SKILL.md":     "---\nname: shop\ndescription: Keep a list.\n---\n\nUse the shop tool.\n",
-	}
-}
-
-// newDenoChecker makes the checker on the fake Deno. The supervisor is its prober.
-func newDenoChecker(t *testing.T) (*Checker, *fakeDeno) {
-	t.Helper()
-	f := newFakeDeno(t)
-	f.serve(t)
-	tc := Toolchains{Deno: NewDeno(f, filepath.Join(t.TempDir(), "deno"))}
-	return NewChecker(tc, NewSupervisor(nil, nil, tc, nil, nil, testSupOptions()), CheckOptions{}), f
-}
-
 // lastStep is the last step of a report.
 func lastStep(r CheckReport) CheckResult {
 	// A skip of the render step at the end does not count.
@@ -581,4 +534,126 @@ func TestCheckerHealthFails(t *testing.T) {
 		}
 		assertGone(t, "a service with no answer", f.begun(t))
 	})
+	t.Run("a second port", func(t *testing.T) {
+		c, f := newProbingChecker(t, CheckOptions{})
+		f.mode(modePortLocal)
+		report, err := c.Check(context.Background(), writeBundle(t, shopCheckFiles()), shopName, m, CheckRun{})
+		var chk *CheckError
+		if !errors.As(err, &chk) {
+			t.Fatalf("the check of a service with a second port: %v\n%s", err, reportText(report))
+		}
+		last := lastStep(report)
+		if last.Status != CheckFail || !strings.Contains(last.Output, "The service listens on 127.0.0.1:") {
+			t.Fatalf("the health step of a second port: %+v", last)
+		}
+		assertGone(t, "a service with a second port", f.begun(t))
+	})
+}
+
+func TestCheckerPackages(t *testing.T) {
+	m := mustManifest(t, bunCheckManifest)
+	m.Service = nil
+	at := func(age time.Duration) string {
+		return time.Now().Add(-age).UTC().Format("2006-01-02T15:04:05.000Z07:00")
+	}
+	times := fmt.Sprintf(`{"created":%q,"1.0.0":%q,"2.0.0":%q}`, at(1000*time.Hour), at(100*time.Hour), at(time.Hour))
+	lock := func(ids ...string) string {
+		entries := make([]string, len(ids))
+		for i, id := range ids {
+			entries[i] = fmt.Sprintf(`"p%d": [%q, "", {}, "sha512-a=="],`, i, id)
+		}
+		return `{"packages":{"@trebi/app": ["@trebi/app@workspace:trebi-app"],` + strings.Join(entries, "") + `}}`
+	}
+	for _, tc := range []struct {
+		name, lock, times, native string
+		recent                    []string
+		want                      []string // a part of each line of the output
+	}{
+		{name: "all old", lock: lock("ms@1.0.0", "@a/b@1.0.0"), times: times},
+		{name: "one new", lock: lock("ms@1.0.0", "hono@2.0.0"), times: times, want: []string{"hono@2.0.0: was published "}},
+		{name: "a new one that recent names", lock: lock("hono@2.0.0"), times: times, recent: []string{"hono@2.0.0"}},
+		{name: "recent not in the lock", lock: lock("ms@1.0.0"), times: times, recent: []string{"hono@2.0.0"},
+			want: []string{"hono@2.0.0: is in runtime.bun.recent, but bun.lock does not hold it"}},
+		{name: "no time", lock: lock("ms@3.0.0"), times: times, want: []string{"ms@3.0.0: the registry does not say"}},
+		{name: "native code", lock: lock("ms@1.0.0"), times: times, native: "node_modules/.bun/x/node_modules/@a/b/lib/x.node",
+			want: []string{"@a/b: holds native code ("}},
+		{name: "no network", lock: lock("ms@1.0.0"), want: []string{"fake bun: no network"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, f := newBunChecker(t)
+			if tc.times != "" {
+				if err := os.WriteFile(filepath.Join(f.dir, "times"), []byte(tc.times), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			files := withFile(bunFiles(), "bun.lock", tc.lock)
+			if tc.native != "" {
+				files = withFile(files, tc.native, "x")
+			}
+			m := m
+			m.Runtime.Bun = &BunRuntime{Recent: tc.recent}
+			report, _ := c.Check(context.Background(), writeBundle(t, files), shopName, m, CheckRun{})
+			i := slices.IndexFunc(report.Steps, func(r CheckResult) bool { return r.Step == StepPackages })
+			if i < 0 {
+				t.Fatalf("no packages step:\n%s", reportText(report))
+			}
+			r := report.Steps[i]
+			var lines []string
+			if r.Output != "" {
+				lines = strings.Split(r.Output, "\n")
+			}
+			if (r.Status == CheckPass) != (len(tc.want) == 0) || len(lines) != len(tc.want) {
+				t.Fatalf("%s %q, want %q", r.Status, r.Output, tc.want)
+			}
+			for i, want := range tc.want {
+				if !strings.Contains(lines[i], want) {
+					t.Errorf("line %q, want %q", lines[i], want)
+				}
+			}
+		})
+	}
+}
+
+// TestCheckerPackagesMemory proves that a version that passed is not asked again.
+func TestCheckerPackagesMemory(t *testing.T) {
+	c, f := newBunChecker(t)
+	m := mustManifest(t, bunCheckManifest)
+	m.Service = nil
+	if err := os.WriteFile(filepath.Join(f.dir, "times"), []byte(`{"1.0.0":"2020-01-01T00:00:00.000Z"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dir := writeBundle(t, withFile(bunFiles(), "bun.lock", `{"packages":{"ms":["ms@1.0.0","",{},"sha512-a=="]}}`))
+	for range 2 {
+		if report, err := c.Check(context.Background(), dir, shopName, m, CheckRun{}); err != nil {
+			t.Fatalf("%v\n%s", err, reportText(report))
+		}
+	}
+	if calls := f.calls(t, "pm"); len(calls) != 1 || !strings.HasPrefix(calls[0].args, "pm view ms time --json ") {
+		t.Fatalf("the calls of pm view: %+v", calls)
+	}
+}
+
+// bunFiles is a Bun bundle of the app shop that passes each rule of the bundle step. Its web/app.js is the build of the fake.
+func bunFiles() map[string]string {
+	return map[string]string{
+		"web/index.html":     "<!doctype html><title>Shop</title>",
+		"web/src/main.ts":    "export {};\n",
+		"web/app.js":         "built\n",
+		"api.json":           emptyAPI,
+		"package.json":       "{}",
+		"bun.lock":           `{"packages":{}}`,
+		"src/cli.ts":         "export {};\n",
+		"src/server.ts":      "export {};\n",
+		"tests/shop_test.ts": "export {};\n",
+		"skill/SKILL.md":     "---\nname: shop\ndescription: Keep a list.\n---\n\nUse the shop tool.\n",
+	}
+}
+
+// newBunChecker makes the checker on the fake Bun. The supervisor is its prober.
+func newBunChecker(t *testing.T) (*Checker, *fakeBun) {
+	t.Helper()
+	f := newFakeBun(t)
+	f.serve(t)
+	tc := Toolchains{Bun: NewBun(f, filepath.Join(t.TempDir(), "bun"))}
+	return NewChecker(tc, NewSupervisor(nil, nil, tc, nil, nil, testSupOptions()), CheckOptions{}), f
 }

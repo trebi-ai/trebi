@@ -5,7 +5,7 @@ import { ItemsApi } from "../src/api.ts";
 import { newRecords } from "./fixture.ts";
 
 test("POST then GET lists the item", async (): Promise<void> => {
-  const api = new ItemsApi(newRecords(), new JsonLog({ write: () => {} }));
+  const api = new ItemsApi(newRecords(), new JsonLog({ write: (): void => {} }));
   const call = async (method: string, body?: unknown): Promise<[number, unknown]> => {
     const init = body === undefined ? { method } : { method, body: JSON.stringify(body) };
     const response = await api.handle(new Request("http://app/api/items", init), "/api/items");

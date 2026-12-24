@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-var runtimeKinds = []RuntimeKind{RuntimeDeno, RuntimeUV}
+var runtimeKinds = []RuntimeKind{RuntimeBun, RuntimeUV}
 
 func TestRuntimeReleasesHaveCurrent(t *testing.T) {
 	t.Parallel()

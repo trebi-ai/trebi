@@ -22,7 +22,6 @@ import (
 	"github.com/trebi-ai/trebi/internal/alerts"
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/audience"
-	"github.com/trebi-ai/trebi/internal/connectors/protocol"
 	"github.com/trebi-ai/trebi/internal/procgroup"
 	"github.com/trebi-ai/trebi/internal/redact"
 	"github.com/trebi-ai/trebi/internal/schedule"
@@ -274,7 +273,7 @@ func (s *Service) scheduleViews(ctx context.Context, a App) ([]ScheduleView, err
 
 // RunTool runs a tool of an app inside the daemon, with no shell, in its own process group. stdin is its input, or nil. Errors: the errors of ToolLaunch, ErrToolTimeout, and the error of the start.
 func (s *Service) RunTool(ctx context.Context, id, tool string, c Caller, stdin io.Reader) (ToolResult, error) {
-	launch, used, err := s.ToolLaunch(ctx, id, tool, c, "")
+	launch, used, err := s.ToolLaunch(ctx, id, tool, c)
 	if err != nil {
 		return ToolResult{}, err
 	}
@@ -284,12 +283,8 @@ func (s *Service) RunTool(ctx context.Context, id, tool string, c Caller, stdin 
 	}
 	runCtx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
-	env := append(protocol.BaseEnv(os.Environ()), "PATH="+os.Getenv("PATH"))
-	for k, v := range launch.Env {
-		env = append(env, k+"="+v)
-	}
 	out := &toolCapture{}
-	cmd := procgroup.Command{Args: launch.Argv, Dir: launch.Dir, Env: env, Stdin: stdin, Stdout: out}
+	cmd := procgroup.Command{Args: launch.Argv, Dir: launch.Dir, Env: launch.Environ(os.Environ()), Stdin: stdin, Stdout: out}
 	started := time.Now()
 	_, err = cmd.Run(runCtx, 0)
 	res := ToolResult{DurationMS: time.Since(started).Milliseconds(), Output: out.kept}

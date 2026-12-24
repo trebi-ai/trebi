@@ -177,7 +177,7 @@ func TestSetAgentsKeepsOwner(t *testing.T) {
 func TestToolLaunch(t *testing.T) {
 	r, id := newRunsRig(t, shopKey)
 	ctx := context.Background()
-	l, used, err := r.apps.ToolLaunch(ctx, id, "designs", ownerRun(), "")
+	l, used, err := r.apps.ToolLaunch(ctx, id, "designs", ownerRun())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,6 +201,16 @@ func TestToolLaunch(t *testing.T) {
 	if len(used) != 1 || used[shopKey] != "shop-secret-value" {
 		t.Fatalf("the used secrets: %v", used)
 	}
+	// The env of the launch replaces a variable of the base, and no other variable of the caller stays.
+	got := l.Environ([]string{"HOME=/caller", "PATH=/bin", "TMPDIR=/caller", "SHOP_TOKEN=secret"})
+	for _, want := range []string{"HOME=/caller", "PATH=/bin", "TMPDIR=" + l.Env["TMPDIR"]} {
+		if !slices.Contains(got, want) {
+			t.Errorf("Environ has no %s: %v", want, got)
+		}
+	}
+	if slices.Contains(got, "TMPDIR=/caller") || slices.Contains(got, "SHOP_TOKEN=secret") {
+		t.Errorf("Environ keeps a variable of the caller: %v", got)
+	}
 	if g, ok := r.tokens.Resolve(l.Env["TREBI_APP_TOKEN"]); !ok || g.ArtifactID != id || g.N != 1 {
 		t.Fatalf("the token opens %+v %v", g, ok)
 	}
@@ -209,39 +219,39 @@ func TestToolLaunch(t *testing.T) {
 	}
 
 	// A tool that the app does not have is not found, and the error names its tools.
-	_, _, err = r.apps.ToolLaunch(ctx, id, "nope", ownerRun(), "")
+	_, _, err = r.apps.ToolLaunch(ctx, id, "nope", ownerRun())
 	var no *NoToolError
 	if !errors.As(err, &no) || !errors.Is(err, artifacts.ErrNotFound) || !strings.Contains(err.Error(), "its tools are designs") {
 		t.Fatalf("an unknown tool: %v", err)
 	}
-	if _, _, err = r.apps.ToolLaunch(ctx, "art_none", "designs", Caller{Person: true}, ""); !errors.Is(err, artifacts.ErrNotFound) {
+	if _, _, err = r.apps.ToolLaunch(ctx, "art_none", "designs", Caller{Person: true}); !errors.Is(err, artifacts.ErrNotFound) {
 		t.Fatalf("an app that is not there: %v", err)
 	}
 	// Another agent, and a job with no agent, may not run the tool. The added agent, the assistant, and a person may.
 	other := Caller{RunID: "run-2", JobID: "agt_ops", WorkspaceID: "ws1"}
-	if _, _, err = r.apps.ToolLaunch(ctx, id, "designs", other, ""); !errors.Is(err, ErrNotAllowed) || err.Error() != "agent ops does not use the app designs; ask a person to add it" {
+	if _, _, err = r.apps.ToolLaunch(ctx, id, "designs", other); !errors.Is(err, ErrNotAllowed) || err.Error() != "agent ops does not use the app designs; ask a person to add it" {
 		t.Fatalf("another agent: %v", err)
 	}
-	if _, _, err = r.apps.ToolLaunch(ctx, id, "designs", Caller{RunID: "run-3", JobID: "jb_loose"}, ""); !errors.Is(err, ErrNotAllowed) {
+	if _, _, err = r.apps.ToolLaunch(ctx, id, "designs", Caller{RunID: "run-3", JobID: "jb_loose"}); !errors.Is(err, ErrNotAllowed) {
 		t.Fatalf("a job with no agent: %v", err)
 	}
 	if _, err = r.apps.SetAgents(ctx, id, []string{"ops"}, artifacts.OriginUser); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err = r.apps.ToolLaunch(ctx, id, "designs", other, ""); err != nil {
+	if _, _, err = r.apps.ToolLaunch(ctx, id, "designs", other); err != nil {
 		t.Fatalf("the added agent: %v", err)
 	}
-	if _, _, err = r.apps.ToolLaunch(ctx, id, "designs", Caller{Assistant: true}, ""); err != nil {
+	if _, _, err = r.apps.ToolLaunch(ctx, id, "designs", Caller{Assistant: true}); err != nil {
 		t.Fatalf("the assistant: %v", err)
 	}
-	person, used, err := r.apps.ToolLaunch(ctx, id, "designs", Caller{Person: true}, "")
+	person, used, err := r.apps.ToolLaunch(ctx, id, "designs", Caller{Person: true})
 	if err != nil || len(used) != 1 || person.LaunchID == l.LaunchID {
 		t.Fatalf("a person: %+v %v %v", person, used, err)
 	}
 
 	// A secret with no value names the secret and never a value.
 	delete(r.sec.values, shopKey)
-	_, _, err = r.apps.ToolLaunch(ctx, id, "designs", ownerRun(), "")
+	_, _, err = r.apps.ToolLaunch(ctx, id, "designs", ownerRun())
 	var missing *MissingSecretsError
 	if !errors.As(err, &missing) || !slices.Equal(missing.Names, []string{shopKey}) {
 		t.Fatalf("a missing secret: %v", err)
@@ -249,7 +259,7 @@ func TestToolLaunch(t *testing.T) {
 	r.sec.values[shopKey] = "shop-secret-value"
 	// A machine with no uv gives the error of the install.
 	r.apps.WithSupervisor(NewSupervisor(r.st, r.apps, Toolchains{UV: NewUV("", home.UVCacheDir(), home.UVPythonDir())}, r.sec, NewTokens(), SupervisorOptions{}))
-	if _, _, err = r.apps.ToolLaunch(ctx, id, "designs", ownerRun(), ""); !errors.Is(err, artifacts.ErrNoUV) {
+	if _, _, err = r.apps.ToolLaunch(ctx, id, "designs", ownerRun()); !errors.Is(err, artifacts.ErrNoUV) {
 		t.Fatalf("no uv: %v", err)
 	}
 	r.apps.WithSupervisor(r.sup)
@@ -257,7 +267,7 @@ func TestToolLaunch(t *testing.T) {
 	if _, err := r.st.DB().Exec(`UPDATE apps SET installed_rev=0 WHERE artifact_id=?`, id); err != nil {
 		t.Fatal(err)
 	}
-	_, _, err = r.apps.ToolLaunch(ctx, id, "designs", ownerRun(), "")
+	_, _, err = r.apps.ToolLaunch(ctx, id, "designs", ownerRun())
 	var inv *artifacts.InvalidError
 	if !errors.As(err, &inv) || inv.Fields[0].Field != installField {
 		t.Fatalf("a version that is not installed: %v", err)
@@ -272,13 +282,13 @@ func TestToolLaunch(t *testing.T) {
 	if items := inbox.items(); len(items) != 1 || !strings.Contains(items[0].Body, "Uses the secret "+shopKey) {
 		t.Fatalf("the save asked: %+v", items)
 	}
-	if _, _, err = r.apps.ToolLaunch(ctx, ledger.ArtifactID, "designs", ownerRun(), ""); !errors.Is(err, ErrNeedsApproval) {
+	if _, _, err = r.apps.ToolLaunch(ctx, ledger.ArtifactID, "designs", ownerRun()); !errors.Is(err, ErrNeedsApproval) {
 		t.Fatalf("a tool of an app that waits for its approval: %v", err)
 	}
 	if _, err = appr.Decide(ctx, ledger.ArtifactID, DecideOpts{Allow: false}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err = r.apps.ToolLaunch(ctx, ledger.ArtifactID, "designs", ownerRun(), ""); !errors.Is(err, ErrApprovalDenied) {
+	if _, _, err = r.apps.ToolLaunch(ctx, ledger.ArtifactID, "designs", ownerRun()); !errors.Is(err, ErrApprovalDenied) {
 		t.Fatalf("a tool of a denied app: %v", err)
 	}
 }
@@ -311,38 +321,4 @@ func newRunsRig(t *testing.T, secrets ...string) (*runsRig, string) {
 // ownerRun is the caller of a run of the agent ellis.
 func ownerRun() Caller {
 	return Caller{RunID: "run-1", JobID: "agt_ellis", WorkspaceID: "ws1"}
-}
-
-// TestToolLaunchDeno proves that a Deno tool can read and write the folder of its caller, and that a tool of uv does not change.
-func TestToolLaunchDeno(t *testing.T) {
-	r, id := newRunsRig(t)
-	ctx := context.Background()
-	uv, _, err := r.apps.ToolLaunch(ctx, id, "designs", ownerRun(), "/work")
-	if dir := home.AppVersionDir(id, 1); err != nil || !slices.Equal(uv.Argv[1:], []string{"run", "--frozen", "--project", dir, "designs"}) {
-		t.Fatalf("the uv launch with a work folder: %+v %v", uv, err)
-	}
-	d := NewDeno(newFakeDeno(t), home.DenoDir())
-	r.apps.tc.Deno, r.sup.tc.Deno = d, d
-	manifest := withManifest(t, designsManifest, func(m map[string]any) {
-		m["runtime"] = map[string]any{"deno": map[string]any{}}
-		m["tools"].([]any)[0].(map[string]any)["script"] = "src/cli.ts"
-	})
-	files := map[string]string{
-		"trebi.json": manifest, "web/index.html": designsFiles()["web/index.html"], "skill/SKILL.md": designsFiles()["skill/SKILL.md"],
-		"deno.json": "{}\n", "deno.lock": `{"version":"5"}`, "src/cli.ts": "export {};\n",
-	}
-	v, err := saveAs(r.appServices, "ws1", "designs", files, ellisOrigin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	l, _, err := r.apps.ToolLaunch(ctx, id, "designs", ownerRun(), "/work")
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir, data, tmp := home.AppVersionDir(id, v.N), home.AppDataDir(id), home.AppTmpDir(id)
-	for _, want := range []string{"--allow-read=" + dir + "," + data + "," + tmp + ",/work", "--allow-write=" + data + "," + tmp + ",/work"} {
-		if !slices.Contains(l.Argv, want) {
-			t.Errorf("the argv has no %s: %v", want, l.Argv)
-		}
-	}
 }

@@ -3,8 +3,10 @@ package procgroup
 import (
 	"context"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"testing"
 	"time"
@@ -137,5 +139,33 @@ func TestKillLeft(t *testing.T) {
 	case <-done:
 	case <-time.After(3 * time.Second):
 		t.Fatal("the group outlived KillLeft")
+	}
+}
+
+func TestTreeListeners(t *testing.T) {
+	var want []int
+	for _, addr := range []string{"127.0.0.1:0", ":0"} {
+		ln, err := net.Listen("tcp", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+		want = append(want, ln.Addr().(*net.TCPAddr).Port)
+	}
+	tree, err := Snapshot(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, err := tree.Listeners(context.Background(), os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, port := range want {
+		if !slices.ContainsFunc(list, func(l Listener) bool { return l.Port == port && (l.IP == "127.0.0.1") == (i == 0) }) {
+			t.Errorf("the port %d is not in %+v", port, list)
+		}
+	}
+	if _, err := tree.Listeners(context.Background(), -1); err == nil {
+		t.Error("a pid that is not there gives no error")
 	}
 }

@@ -43,7 +43,7 @@ type exactTools interface {
 	Exact(ctx context.Context, e atb.Exact, install bool) (string, error)
 }
 
-// appCommand is the `trebi app` group. run starts a tool of an app for `trebi app tool`; nil starts the tool as a child process. tools gives the Deno of `trebi app check` and `trebi app upgrade`; nil is toolbed. browser is the browser of the render step; nil is the browser of this machine.
+// appCommand is the `trebi app` group. run starts a tool of an app for `trebi app tool`; nil starts the tool as a child process. tools gives the Bun of `trebi app check` and `trebi app upgrade`; nil is toolbed. browser is the browser of the render step; nil is the browser of this machine.
 func appCommand(run toolRunner, tools exactTools, browser func() (apps.Inspector, error)) *cli.Command { //nolint:funlen // static command table
 	ws := func() cli.Flag {
 		return &cli.StringFlag{Name: "workspace", Aliases: []string{"w"}, Sources: cli.EnvVars("TREBI_WORKSPACE"), Usage: "workspace id or name, to find an app by its name"}
@@ -84,7 +84,7 @@ func appCommand(run toolRunner, tools exactTools, browser func() (apps.Inspector
 					&cli.StringFlag{Name: "level", Value: string(apps.ScaffoldRecords), Usage: "records (records and a page, no code), code (also a tool), or service (also a service with an API)"},
 					&cli.BoolFlag{Name: "service", Usage: "the short form of --level service"},
 					&cli.BoolFlag{Name: "chat", Usage: "add a chat about the records; only for the level records"},
-					&cli.StringFlag{Name: "runtime", Usage: "for code and service: deno (TypeScript, the default) or uv (Python, for the Python data libraries)"},
+					&cli.StringFlag{Name: "runtime", Usage: "for code and service: bun (TypeScript, the default) or uv (Python, for the Python data libraries)"},
 					&cli.StringFlag{Name: "color", Usage: "the color of the app: a color name, or #rrggbb"},
 					&cli.StringFlag{Name: "icon", Usage: "the icon name of the app"},
 					&cli.StringFlag{Name: "short-name", Usage: "the name under the Home Screen icon, at most 12 characters"},
@@ -867,7 +867,7 @@ func appToolchains(tools exactTools) apps.Toolchains {
 	if tools == nil {
 		tools = toolbed.New(nil, toolbed.Options{})
 	}
-	return apps.Toolchains{UV: apps.ToolbedUV(), Deno: apps.NewDeno(tools, home.DenoDir())}
+	return apps.Toolchains{UV: apps.ToolbedUV(), Bun: apps.NewBun(tools, home.BunDir())}
 }
 
 // appCheckTarget gives the folder of the bundle, the name of the app, and its description. The folder is the argument, or the current folder.
@@ -963,12 +963,12 @@ func runAppUpgrade(ctx context.Context, c *cli.Command, tools exactTools) error 
 	}
 	reply.To = pkg.Version
 	var out []byte
-	if kind == apps.RuntimeDeno {
-		deno := appToolchains(tools).Deno
-		if _, err := deno.Bin(ctx, true); err != nil {
+	if kind == apps.RuntimeBun {
+		bun := appToolchains(tools).Bun
+		if _, err := bun.Bin(ctx, true); err != nil {
 			return err
 		}
-		out, err = deno.Relock(ctx, dir, m)
+		out, err = bun.Relock(ctx, dir, m)
 	} else {
 		out, err = apps.ToolbedUV().Lock(ctx, dir, m)
 	}
@@ -1081,7 +1081,7 @@ type appNewReply struct {
 // runAppNew is `trebi app new`. The command needs no daemon. It writes the files of a new app into a folder, and the runtime of an app with code makes its lock file there. With no --title, the title comes from the name. The command prints the files and the next steps. --json prints the files as JSON.
 func runAppNew(ctx context.Context, c *cli.Command, tools exactTools) error {
 	if c.Args().Len() != 1 {
-		return errors.New("usage: trebi app new <name> [--dir DIR] [--title TITLE] [--description TEXT] [--level records|code|service] [--service] [--chat] [--runtime deno|uv] [--color COLOR] [--icon ICON] [--short-name NAME] [--json]")
+		return errors.New("usage: trebi app new <name> [--dir DIR] [--title TITLE] [--description TEXT] [--level records|code|service] [--service] [--chat] [--runtime bun|uv] [--color COLOR] [--icon ICON] [--short-name NAME] [--json]")
 	}
 	level := apps.ScaffoldLevel(c.String("level"))
 	if c.Bool("service") {
@@ -1094,7 +1094,7 @@ func runAppNew(ctx context.Context, c *cli.Command, tools exactTools) error {
 		Runtime: apps.RuntimeKind(c.String("runtime")), Chat: c.Bool("chat"),
 		Color: c.String("color"), Icon: c.String("icon"), ShortName: c.String("short-name")}
 	if level != apps.ScaffoldRecords {
-		o.Runtime = cmp.Or(o.Runtime, apps.RuntimeDeno)
+		o.Runtime = cmp.Or(o.Runtime, apps.RuntimeBun)
 	}
 	o.Title = cmp.Or(c.String("title"), appTitle(o.Name))
 	dir, err := filepath.Abs(cmp.Or(c.String("dir"), o.Name))
@@ -1284,7 +1284,7 @@ func runAppShow(_ context.Context, c *cli.Command) error {
 // maxToolNotes is the count of notes of one tool run that the CLI reports to the daemon.
 const maxToolNotes = 20
 
-// runAppTool is `trebi app tool`. It asks the daemon for the launch of the tool, then runs the tool in the folder of the command. The output of the tool is the output of the command, and its exit code is the exit code of the command. The env of the run stays: the daemon gives only what the app adds, and it goes over the env of the command. After the end, the command reports the run to the daemon. A report that fails changes nothing.
+// runAppTool is `trebi app tool`. It asks the daemon for the launch of the tool, then runs the tool in the folder of the command. The output of the tool is the output of the command, and its exit code is the exit code of the command. The tool gets ToolLaunch.Environ: no secret and no token of the run. After the end, the command reports the run to the daemon. A report that fails changes nothing.
 func runAppTool(ctx context.Context, c *cli.Command, run toolRunner) error {
 	if c.Args().Len() < 2 {
 		return errors.New("usage: trebi app tool <app> <tool> [args...]")
@@ -1298,12 +1298,8 @@ func runAppTool(ctx context.Context, c *cli.Command, run toolRunner) error {
 	if err != nil {
 		return err
 	}
-	workDir, err := os.Getwd()
-	if err != nil {
-		workDir = "" // a folder that is gone: the tool gets none
-	}
 	var launch apps.ToolLaunch
-	if err := client.DoHTTP(a.ToolLaunch(tool, workDir), &launch); err != nil {
+	if err := client.DoHTTP(a.ToolLaunch(tool), &launch); err != nil {
 		return appToolRefusal(err)
 	}
 	if run == nil {
@@ -1313,7 +1309,7 @@ func runAppTool(ctx context.Context, c *cli.Command, run toolRunner) error {
 	var notes []string
 	out := &toolOutput{out: outWriter(c), notes: &notes}
 	started := time.Now()
-	code, err := run(ctx, argv, mergeEnv(os.Environ(), launch.Env), out)
+	code, err := run(ctx, argv, launch.Environ(os.Environ()), out)
 	out.end()
 	if err != nil {
 		return fmt.Errorf("run the tool %s of %s: %w", tool, a.Ref, err)

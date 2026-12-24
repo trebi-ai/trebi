@@ -1,6 +1,6 @@
 // Package apps owns the apps of this machine. An app is an artifact whose
 // trebi.json is an app description (schema trebi-app/1). The package checks
-// the description, installs each version with uv or Deno, keeps the data folder of
+// the description, installs each version with uv or Bun, keeps the data folder of
 // an app, and holds the rows of the apps table.
 package apps
 
@@ -63,20 +63,23 @@ type Manifest struct {
 
 // Runtime is the runtime of the code of an app: one of the two.
 type Runtime struct {
-	UV   *UVRuntime   `json:"uv,omitempty"`
-	Deno *DenoRuntime `json:"deno,omitempty"`
+	UV  *UVRuntime  `json:"uv,omitempty"`
+	Bun *BunRuntime `json:"bun,omitempty"`
 }
 
-// DenoRuntime names no version: Trebi runs its pinned Deno.
-type DenoRuntime struct{}
+// BunRuntime names no version: Trebi runs its pinned Bun.
+type BunRuntime struct {
+	// Recent is package versions, <name>@<version>, that the app needs before they are minPackageAge old.
+	Recent []string `json:"recent,omitempty"`
+}
 
 // RuntimeKind names a runtime.
 type RuntimeKind string
 
 // The runtimes of an app.
 const (
-	RuntimeUV   RuntimeKind = "uv"
-	RuntimeDeno RuntimeKind = "deno"
+	RuntimeUV  RuntimeKind = "uv"
+	RuntimeBun RuntimeKind = "bun"
 )
 
 // UVRuntime is the Python that uv installs for an app.
@@ -85,7 +88,7 @@ type UVRuntime struct {
 }
 
 // Tool is one tool of an app that an agent runs. Script is a script of
-// pyproject.toml for uv, and a module path for Deno.
+// pyproject.toml for uv, and a module path for Bun.
 type Tool struct {
 	Name        string `json:"name"`
 	Script      string `json:"script"`
@@ -207,6 +210,7 @@ const (
 	maxToolDescRunes = 200
 	maxIconBytes     = 64 << 10
 	maxToolInput     = 8 << 10
+	maxRecent        = 10
 	maxDurationDays  = 366
 	skillFile        = "SKILL.md"
 	// kindApp is the only kind of an app description.
@@ -221,6 +225,7 @@ var (
 	toolNameRE = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 	scriptRE   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
 	pythonRE   = regexp.MustCompile(`^3\.[0-9]{1,2}$`)
+	recentRE   = regexp.MustCompile(`^(@[a-z0-9._~-]+/)?[a-z0-9._~-]+@[0-9][0-9A-Za-z.+-]*$`)
 	databaseRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}\.db$`)
 	daysRE     = regexp.MustCompile(`^([0-9]{1,4})d(.*)$`)
 	// specRE is one clause of requires-python: an operator and a version of two or three numbers.
@@ -274,8 +279,8 @@ func parseManifest(data []byte, kit *DesignKit) (Manifest, []core.FieldError) {
 // RuntimeKind is the runtime that m names, or "".
 func (m Manifest) RuntimeKind() RuntimeKind {
 	switch {
-	case m.Runtime.Deno != nil:
-		return RuntimeDeno
+	case m.Runtime.Bun != nil:
+		return RuntimeBun
 	case m.Runtime.UV != nil:
 		return RuntimeUV
 	}
@@ -303,8 +308,9 @@ func (m Manifest) CheckBundle(fsys fs.FS) []core.FieldError {
 	if !m.HasCode() {
 		return m.checkFiles(fsys)
 	}
-	if m.RuntimeKind() == RuntimeDeno {
-		return append(m.checkDenoBundle(fsys), m.checkFiles(fsys)...)
+	switch m.RuntimeKind() {
+	case RuntimeBun:
+		return append(m.checkBunBundle(fsys), m.checkFiles(fsys)...)
 	}
 	var errs []core.FieldError
 	for _, p := range []string{"pyproject.toml", "uv.lock"} {
@@ -342,9 +348,27 @@ func (m Manifest) CheckBundle(fsys fs.FS) []core.FieldError {
 	return append(errs, m.checkFiles(fsys)...)
 }
 
-// checkFiles checks the files that each app can have: the skill, the icon, the chat instructions, and api.json.
+// codeBundleErrors is one error for each file of files and each script of m that is not in the bundle, and one for each line, which is "<file>: <fault>".
+func (m Manifest) codeBundleErrors(fsys fs.FS, lines []string, files ...string) []core.FieldError {
+	var errs []core.FieldError
+	scripts := m.scripts()
+	slices.Sort(scripts)
+	for _, p := range append(files, slices.Compact(scripts)...) {
+		if _, err := fs.Stat(fsys, p); err != nil {
+			errs = append(errs, core.FieldError{Field: p, Message: "is not in the bundle; an app with a tool or a service needs it"})
+		}
+	}
+	for _, line := range lines {
+		file, msg, _ := strings.Cut(line, ": ")
+		errs = append(errs, core.FieldError{Field: file, Message: msg})
+	}
+	return errs
+}
+
+// checkFiles checks the files that each app can have: the skill, the icon, the chat instructions, and api.json. No file holds a key or native code.
 func (m Manifest) checkFiles(fsys fs.FS) []core.FieldError {
-	return slices.Concat(m.checkSkill(fsys), m.checkIcon(fsys), m.checkChatBundle(fsys), m.checkAPI(fsys))
+	return slices.Concat(m.checkSkill(fsys), m.checkIcon(fsys), m.checkChatBundle(fsys), m.checkAPI(fsys),
+		m.checkSecretText(fsys), m.checkNative(fsys))
 }
 
 // checkChatBundle checks the instructions file of the chat, and its token cap against the cap of this machine.
@@ -565,11 +589,19 @@ func (m Manifest) checkRuntime() []core.FieldError {
 	fault := func(msg string) []core.FieldError {
 		return []core.FieldError{{Field: "manifest.runtime", Message: msg}}
 	}
+	named := 0
+	for _, ok := range []bool{m.Runtime.UV != nil, m.Runtime.Bun != nil} {
+		if ok {
+			named++
+		}
+	}
 	switch python := m.python(); {
-	case m.Runtime.UV != nil && m.Runtime.Deno != nil:
-		return fault("name one runtime: deno or uv")
+	case named > 1:
+		return fault("name one runtime: bun or uv")
 	case m.RuntimeKind() == "" && m.HasCode():
-		return fault("is required for an app with a tool or a service: deno or uv")
+		return fault("is required for an app with a tool or a service: bun or uv")
+	case m.RuntimeKind() == RuntimeBun:
+		return m.checkRecent()
 	case m.RuntimeKind() != RuntimeUV:
 		return nil
 	case python == "" && m.HasCode():
@@ -578,6 +610,30 @@ func (m Manifest) checkRuntime() []core.FieldError {
 		return []core.FieldError{{Field: field, Message: fmt.Sprintf("%q must be a minor version of Python 3, such as 3.12", python)}}
 	}
 	return nil
+}
+
+// recent is runtime.bun.recent.
+func (m Manifest) recent() []string {
+	if m.Runtime.Bun == nil {
+		return nil
+	}
+	return m.Runtime.Bun.Recent
+}
+
+func (m Manifest) checkRecent() []core.FieldError {
+	const field = "manifest.runtime.bun.recent"
+	var errs []core.FieldError
+	recent := m.recent()
+	if len(recent) > maxRecent {
+		errs = append(errs, core.FieldError{Field: field, Message: fmt.Sprintf("must hold at most %d versions", maxRecent)})
+	}
+	for i, entry := range recent {
+		if !recentRE.MatchString(entry) || slices.Contains(recent[:i], entry) {
+			errs = append(errs, core.FieldError{Field: fmt.Sprintf("%s[%d]", field, i),
+				Message: fmt.Sprintf("%q must be one exact <package>@<version> and be unique", entry)})
+		}
+	}
+	return errs
 }
 
 func (m Manifest) checkTools() []core.FieldError {
@@ -646,7 +702,7 @@ func (m Manifest) checkService() []core.FieldError {
 
 // scriptFault says why script is not one of the runtime of m, or "".
 func (m Manifest) scriptFault(script string) string {
-	if m.RuntimeKind() != RuntimeDeno {
+	if m.RuntimeKind() != RuntimeBun {
 		if scriptRE.MatchString(script) {
 			return ""
 		}
@@ -860,10 +916,10 @@ func atoi(s string) int {
 // secret cannot use it.
 func setEnv(name string) bool {
 	switch name {
-	case "PORT", "PATH", "HOME", "TMPDIR", "NO_COLOR":
+	case "PORT", "PATH", "HOME", "TMPDIR", "NO_COLOR", "NODE_OPTIONS":
 		return true
 	}
-	return strings.HasPrefix(name, "TREBI_") || strings.HasPrefix(name, "UV_") || strings.HasPrefix(name, "DENO_")
+	return strings.HasPrefix(name, "TREBI_") || strings.HasPrefix(name, "UV_") || strings.HasPrefix(name, "BUN_")
 }
 
 // cleanPath reports whether p is a clean relative path: no slash at the

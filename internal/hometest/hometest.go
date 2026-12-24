@@ -66,12 +66,12 @@ func Dir() string {
 // vendorBins are the programs that a test must never start: the name and the
 // binary of each harness, "agent" (the Cursor binary), npm, which installs
 // packages over the network (the pi MCP adapter), uv, which installs Python
-// and the packages of an app, deno, which runs app code, security, which reads and writes the keychain,
+// and the packages of an app, bun, which runs app code, security, which reads and writes the keychain,
 // brew, mise, and toolbed, which install tools, the browsers, which the render check of an app starts, and tailscale, which changes
 // the rules of the private network of this machine. A new harness gets a stub
 // without an edit here.
 func vendorBins() []string {
-	bins := []string{"agent", "brew", "deno", "mise", "npm", "uv", "secret-tool", "security", "tailscale", "toolbed",
+	bins := []string{"agent", "brew", "bun", "mise", "npm", "uv", "secret-tool", "security", "tailscale", "toolbed",
 		"google-chrome", "chromium", "chromium-browser", "chrome", "microsoft-edge"}
 	for _, h := range agentwire.Harnesses() {
 		if h == agentwire.Fake || h == agentwire.Native {

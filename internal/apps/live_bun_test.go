@@ -1,4 +1,4 @@
-//go:build live_deno
+//go:build live_bun
 
 package apps
 
@@ -17,13 +17,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 
-	"golang.org/x/text/currency"
-
 	atb "github.com/trebi-ai/agent-toolbed"
-
 	core "github.com/trebi-ai/trebi-artifacts"
+	"golang.org/x/text/currency"
 
 	"github.com/trebi-ai/trebi/internal/apps/records"
 	"github.com/trebi-ai/trebi/internal/connectors/protocol"
@@ -31,103 +30,14 @@ import (
 	"github.com/trebi-ai/trebi/internal/waittest"
 )
 
-// sandboxProbe tries each way out of the sandbox. /probe answers with the ways that were open.
-const sandboxProbe = `const env = Deno.env.get.bind(Deno.env);
-const data = env("TREBI_APP_DATA")!;
-const ways: Record<string, () => unknown> = {
-  "read outside": () => Deno.readTextFileSync("/etc/hosts"),
-  "write outside the data": () => Deno.writeTextFileSync(data + "/../escape", "x"),
-  "fetch": () => fetch("https://example.com"),
-  "daemon port": () => fetch("http://127.0.0.1:7433/v1/system/health"),
-  "program": () => new Deno.Command("/bin/echo").outputSync(),
-  "HOME": () => Deno.env.get("HOME"),
-  "remote import": () => import("https://deno.land/std@0.224.0/fmt/colors.ts" + ""),
-};
-Deno.serve({ hostname: "127.0.0.1", port: Number(env("PORT")) }, async (req) => {
-  if (new URL(req.url).pathname === "/healthz") return new Response("ok");
-  Deno.writeTextFileSync(data + "/mine", "x");
-  const open: string[] = [];
-  for (const [name, way] of Object.entries(ways)) {
-    try {
-      await way();
-      open.push(name);
-    } catch (_) { /* closed */ }
-  }
-  return Response.json(open);
-});
-`
+// realBun gives the Bun of TREBI_TEST_BUN.
+type realBun string
 
-// realDeno gives the Deno of TREBI_TEST_DENO.
-type realDeno string
+func (b realBun) Exact(context.Context, atb.Exact, bool) (string, error) { return string(b), nil }
 
-func (d realDeno) Exact(context.Context, atb.Exact, bool) (string, error) { return string(d), nil }
-
-// TestLiveDenoSandbox proves that the flags of ServeArgs close each way out. Set TREBI_TEST_DENO to the Deno of DenoVersion.
-func TestLiveDenoSandbox(t *testing.T) {
-	bin := os.Getenv("TREBI_TEST_DENO")
-	if bin == "" {
-		t.Skip("TREBI_TEST_DENO is not set")
-	}
-	root := t.TempDir()
-	dir, data, tmp := filepath.Join(root, "bundle"), filepath.Join(root, "app", "data"), filepath.Join(root, "app", "tmp")
-	for _, p := range []string{filepath.Join(dir, "src"), data, tmp} {
-		if err := os.MkdirAll(p, 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for p, body := range map[string]string{"deno.json": "{}", "deno.lock": `{"version":"5"}`, "src/server.ts": sandboxProbe} {
-		if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(p)), []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	port, err := freePort()
-	if err != nil {
-		t.Fatal(err)
-	}
-	d := NewDeno(realDeno(bin), home.DenoDir())
-	a := App{Manifest: Manifest{Service: &ServiceSpec{Script: "src/server.ts"}}}
-	g := Grant{Bundle: dir, Data: data, Tmp: tmp, Port: port, Env: []string{"PORT", "TREBI_APP_DATA"}}
-	env := append(protocol.BaseEnv(os.Environ()), "PORT="+strconv.Itoa(port), "TREBI_APP_DATA="+data)
-	c, err := d.Command(dir, env, d.ServeArgs(dir, a, g)...)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	cmd, stdout, stderr, err := c.Start(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	go func() { _, _ = io.Copy(os.Stderr, stdout) }() // ends with the process
-	go func() { _, _ = io.Copy(os.Stderr, stderr) }() // ends with the process
-	defer func() {
-		cancel()
-		_ = cmd.Wait() // the kill is the end
-	}()
-	url := "http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
-	get := func(path string) (int, []byte) {
-		resp, err := http.Get(url + path) //nolint:gosec,noctx // a port of this test
-		if err != nil {
-			return 0, nil
-		}
-		defer resp.Body.Close()
-		body, _ := io.ReadAll(resp.Body)
-		return resp.StatusCode, body
-	}
-	waittest.Until(t, "health answers 200", func() bool { code, _ := get("/healthz"); return code == http.StatusOK })
-	_, body := get("/probe")
-	var open []string
-	if err := json.Unmarshal(body, &open); err != nil || len(open) != 0 {
-		t.Fatalf("open ways %v: %s", err, body)
-	}
-}
-
-// TestLiveDenoScaffoldPassesCheck proves that a new Deno app passes the check as it is, with and without a service, and that its tool runs in the sandbox. Set TREBI_TEST_DENO to the Deno of DenoVersion.
-func TestLiveDenoScaffoldPassesCheck(t *testing.T) {
-	bin := os.Getenv("TREBI_TEST_DENO")
-	if bin == "" {
-		t.Skip("TREBI_TEST_DENO is not set")
-	}
-	tc := Toolchains{Deno: NewDeno(realDeno(bin), home.DenoDir())}
+// TestLiveBunScaffoldPassesCheck proves that a new Bun app passes the check as it is, with and without a service, and that its tool runs. Set TREBI_TEST_BUN to the Bun of BunVersion.
+func TestLiveBunScaffoldPassesCheck(t *testing.T) {
+	tc := Toolchains{Bun: liveBun(t)}
 	c := NewChecker(tc, NewSupervisor(nil, nil, tc, nil, nil, SupervisorOptions{}), CheckOptions{})
 	// Long texts and marks: no template can leave a file that the format step changes.
 	long := `The "Chair" <shop> & more, with a *long* description that goes on and on past the width of one line, _twice_ as long as that.`
@@ -140,7 +50,7 @@ func TestLiveDenoScaffoldPassesCheck(t *testing.T) {
 			}
 			o := ScaffoldOpts{Name: "designs", Title: `The "Designs" & <more>`, Description: long, Level: level}
 			if _, err := NewScaffold(tc).Write(t.Context(), dir, o); err != nil {
-				t.Fatalf("the scaffold with the real Deno: %v", err)
+				t.Fatalf("the scaffold with the real Bun: %v", err)
 			}
 			m := mustManifest(t, fileOf(t, filepath.Join(dir, "trebi.json")))
 			// A save also needs the lock file.
@@ -151,7 +61,7 @@ func TestLiveDenoScaffoldPassesCheck(t *testing.T) {
 			if err != nil || !report.Passed {
 				t.Fatalf("the live check of the scaffold:\n%v\n%s", err, reportText(report))
 			}
-			want := []string{"bundle pass", "lock pass", "format pass", "lint pass", "types pass", "tests pass"}
+			want := []string{"bundle pass", "lock pass", "packages pass", "format pass", "lint pass", "types pass", "tests pass"}
 			if service {
 				want = append(want, "page pass", "health pass")
 			}
@@ -172,11 +82,10 @@ func TestLiveDenoScaffoldPassesCheck(t *testing.T) {
 			if err := records.Prepare(t.Context(), filepath.Join(data, "app.db"), m.Records); err != nil {
 				t.Fatal(err)
 			}
-			g := NewSupervisor(nil, nil, tc, nil, nil, SupervisorOptions{}).grant(App{Manifest: m}, dir, EnvOpts{DataDir: data})
 			env := append(protocol.BaseEnv(os.Environ()), "TREBI_APP_DATA="+data, "TREBI_APP_DB="+filepath.Join(data, "app.db"))
 			var out []byte
 			for _, args := range [][]string{{"add", "Chair"}, {"list", "--json"}} {
-				cmd, err := tc.Deno.Command(dir, env, append(tc.Deno.ToolArgs(dir, App{Manifest: m}, m.Tools[0], g), args...)...)
+				cmd, err := tc.Bun.Command(dir, env, append(tc.Bun.ToolArgs(dir, App{Manifest: m}, m.Tools[0]), args...)...)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -191,17 +100,19 @@ func TestLiveDenoScaffoldPassesCheck(t *testing.T) {
 	}
 }
 
-// recordsDeno and recordsPython add each case of the conformance fixtures with the records module, and print the results.
-const recordsDeno = `import { openRecords } from %q;
-const records = openRecords(Deno.args[0]);
-const out = JSON.parse(Deno.readTextFileSync(Deno.args[1])).map((c) => {
+// recordsBun and recordsPython add each case of the conformance fixtures with the records module, and print the results.
+const recordsBun = `import { readFileSync } from "node:fs";
+import process from "node:process";
+import { openRecords } from %q;
+const records = openRecords(process.argv[2]);
+const out = JSON.parse(readFileSync(process.argv[3], "utf8")).map((c) => {
   try {
     return { item: records.add(c.type, { [c.field]: c.in }) };
   } catch (e) {
     return { code: e.code, message: e.details?.fields[0].message ?? e.message };
   }
 });
-console.log(JSON.stringify(out));
+process.stdout.write(JSON.stringify(out));
 `
 
 const recordsPython = `import json, sys
@@ -218,11 +129,11 @@ for c in json.loads(Path(sys.argv[2]).read_text(encoding="utf-8")):
 print(json.dumps(out))
 `
 
-// TestLiveRuntimeRecordsConformance proves that the records modules of both runtimes take and refuse the values that the daemon does, in a database that the daemon prepared. Set TREBI_TEST_DENO and TREBI_TEST_UV.
+// TestLiveRuntimeRecordsConformance proves that the records modules of both runtimes take and refuse the values that the daemon does, in a database that the daemon prepared. Set TREBI_TEST_BUN and TREBI_TEST_UV.
 func TestLiveRuntimeRecordsConformance(t *testing.T) {
-	deno, uv := os.Getenv("TREBI_TEST_DENO"), os.Getenv("TREBI_TEST_UV")
-	if deno == "" || uv == "" {
-		t.Skip("TREBI_TEST_DENO or TREBI_TEST_UV is not set")
+	bun, uv := os.Getenv("TREBI_TEST_BUN"), os.Getenv("TREBI_TEST_UV")
+	if bun == "" || uv == "" {
+		t.Skip("TREBI_TEST_BUN or TREBI_TEST_UV is not set")
 	}
 	type testCase struct {
 		Type  string          `json:"type"`
@@ -293,7 +204,7 @@ func TestLiveRuntimeRecordsConformance(t *testing.T) {
 	}
 	for name, body := range map[string]string{
 		"cases.json": string(input),
-		"add.ts":     fmt.Sprintf(recordsDeno, "file://"+filepath.ToSlash(filepath.Join(pkg, "deno", "records.ts"))),
+		"add.ts":     fmt.Sprintf(recordsBun, filepath.Join(pkg, "bun", "records.ts")),
 		"add.py":     recordsPython,
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
@@ -304,8 +215,8 @@ func TestLiveRuntimeRecordsConformance(t *testing.T) {
 	defer pool.CloseAll()
 	store := records.NewStore(pool)
 	for name, argv := range map[string][]string{
-		"deno": {deno, "run", "--no-lock", "--no-config", "--no-check", "-A", "add.ts"},
-		"uv":   {uv, "run", "--no-project", "--python", "3.12", "add.py"},
+		"bun": {bun, "run", "--no-install", "add.ts"},
+		"uv":  {uv, "run", "--no-project", "--python", "3.12", "add.py"},
 	} {
 		target := records.Target{Path: filepath.Join(dir, name+".db"), Spec: spec}
 		if err := records.Prepare(t.Context(), target.Path, spec); err != nil {
@@ -317,7 +228,7 @@ func TestLiveRuntimeRecordsConformance(t *testing.T) {
 		cmd := exec.CommandContext(t.Context(), argv[0], append(argv[1:], target.Path, "cases.json")...)
 		cmd.Dir, cmd.Stderr = dir, os.Stderr
 		cmd.Env = append(protocol.BaseEnv(os.Environ()), "PYTHONPATH="+filepath.Join(pkg, "python", "src"), "PYTHONDONTWRITEBYTECODE=1",
-			"DENO_DIR="+home.DenoDir(), "UV_CACHE_DIR="+home.UVCacheDir(), "UV_PYTHON_INSTALL_DIR="+home.UVPythonDir())
+			"UV_CACHE_DIR="+home.UVCacheDir(), "UV_PYTHON_INSTALL_DIR="+home.UVPythonDir())
 		raw, err := cmd.Output()
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
@@ -360,4 +271,104 @@ func TestLiveRuntimeRecordsConformance(t *testing.T) {
 func jsonEqual(a, b []byte) bool {
 	var x, y any
 	return json.Unmarshal(a, &x) == nil && json.Unmarshal(b, &y) == nil && reflect.DeepEqual(x, y)
+}
+
+// liveBun is the Bun of BunVersion that TREBI_TEST_BUN names, ready for a check.
+func liveBun(t *testing.T) *Bun {
+	t.Helper()
+	bin := os.Getenv("TREBI_TEST_BUN")
+	if bin == "" {
+		t.Skip("TREBI_TEST_BUN is not set")
+	}
+	b := NewBun(realBun(bin), home.BunDir())
+	if err := b.Ready(t.Context(), true); err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+const liveBunServer = `import { createServer } from "node:http";
+import process from "node:process";
+
+const server = createServer((req, res): void => {
+  res.end(req.url?.endsWith("_trebi/operations") ? '{"openapi":"3.1.0","paths":{}}' : "ok");
+});
+process.on("SIGTERM", (): void => process.exit(0));
+server.listen(Number(process.env.PORT), "127.0.0.1");
+`
+
+// TestLiveBunClosedConfig proves that the files of the folder of the caller, a macro, and BUN_OPTIONS do not change the run of a tool.
+func TestLiveBunClosedConfig(t *testing.T) {
+	b := liveBun(t)
+	dir := writeBundle(t, map[string]string{
+		"src/cli.ts": `import process from "node:process";
+process.stdout.write("tool " + String(process.env.FROM_DOTENV) + "\n");
+`,
+		"src/macro.ts": `import { mark } from "./mark.ts" with { type: "macro" };
+mark();
+`,
+		"src/mark.ts": `export function mark(): number {
+  process.stderr.write("MARK" + "-RAN\n");
+  return 1;
+}
+`,
+	})
+	caller := writeBundle(t, map[string]string{
+		"bunfig.toml": "preload = [\"./preload.ts\"]\n",
+		".env":        "FROM_DOTENV=read\n",
+		"preload.ts":  "process.stdout.write(\"PRELOAD-RAN\\n\");\n",
+	})
+	env := append(protocol.BaseEnv(os.Environ()), "BUN_OPTIONS=--preload="+filepath.Join(caller, "preload.ts"))
+	run := func(script string) (string, error) {
+		t.Helper()
+		c, err := b.Command(caller, env, b.ToolArgs(dir, App{}, Tool{Script: script})...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := c.Run(t.Context(), syncOutput)
+		return string(out), err
+	}
+	if out, err := run("src/cli.ts"); err != nil || strings.TrimSpace(out) != "tool undefined" {
+		t.Errorf("the tool: %v %q", err, out)
+	}
+	if out, _ := run("src/macro.ts"); strings.Contains(out, "MARK-RAN") {
+		t.Errorf("the macro ran: %q", out)
+	}
+}
+
+// TestLiveBunService proves that a service answers its health path with the flags of ServeArgs, and that SIGTERM ends it with exit code 0.
+func TestLiveBunService(t *testing.T) {
+	b := liveBun(t)
+	dir := writeBundle(t, map[string]string{"src/server.ts": liveBunServer})
+	port, err := freePort()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := App{Manifest: Manifest{Service: &ServiceSpec{Script: "src/server.ts"}}}
+	env := append(protocol.BaseEnv(os.Environ()), "PORT="+strconv.Itoa(port))
+	c, err := b.Command(dir, env, b.ServeArgs(dir, a)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd, stdout, stderr, err := c.Start(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _, _ = io.Copy(os.Stderr, stdout) }() // ends with the process
+	go func() { _, _ = io.Copy(os.Stderr, stderr) }() // ends with the process
+	url := "http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(port)) + "/healthz"
+	waittest.Until(t, "health answers 200", func() bool {
+		resp, err := http.Get(url) //nolint:gosec,noctx // a port of this test
+		if err != nil {
+			return false
+		}
+		_ = resp.Body.Close() // the status is enough
+		return resp.StatusCode == http.StatusOK
+	})
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("the end of the service: %v", err)
+	}
 }

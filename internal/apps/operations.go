@@ -25,7 +25,6 @@ import (
 
 	"github.com/trebi-ai/trebi/internal/apps/records"
 	"github.com/trebi-ai/trebi/internal/artifacts"
-	"github.com/trebi-ai/trebi/internal/connectors/protocol"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/procgroup"
 	"github.com/trebi-ai/trebi/internal/redact"
@@ -496,24 +495,20 @@ func (o *Operations) callTool(ctx context.Context, a App, op Operation, input js
 		if err != nil {
 			return nil, err
 		}
-		// uv has no sandbox.
+		// A Python tool stays with the owner; a Bun tool runs as its service does.
 		if tc.Name() == string(RuntimeUV) {
 			return nil, refusal("only the owner of this machine can do " + op.Title)
 		}
 	}
-	launch, used, err := o.svc.ToolLaunch(ctx, a.ArtifactID, name, c, "")
+	launch, used, err := o.svc.ToolLaunch(ctx, a.ArtifactID, name, c)
 	if err != nil {
 		return nil, err
 	}
 	defer o.svc.sup.tokens.Revoke(launch.Env["TREBI_APP_TOKEN"])
 	rec, _ := o.svc.launches.take(launch.LaunchID, a.ArtifactID, name, time.Now()) // no CLI reports the end
-	env := append(protocol.BaseEnv(os.Environ()), "PATH="+os.Getenv("PATH"))
-	for k, v := range launch.Env {
-		env = append(env, k+"="+v)
-	}
 	callCtx, cancel := context.WithTimeout(ctx, toolCallTime)
 	defer cancel()
-	cmd, stdout, stderr, err := procgroup.Command{Args: launch.Argv, Dir: launch.Dir, Env: env, Stdin: bytes.NewReader(input)}.Start(callCtx)
+	cmd, stdout, stderr, err := procgroup.Command{Args: launch.Argv, Dir: launch.Dir, Env: launch.Environ(os.Environ()), Stdin: bytes.NewReader(input)}.Start(callCtx)
 	if err != nil {
 		return nil, &OperationError{Body: err.Error()}
 	}

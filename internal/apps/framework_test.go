@@ -10,9 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	ucli "github.com/urfave/cli/v3"
-
 	"github.com/trebi-ai/trebi-artifacts/elements"
+	ucli "github.com/urfave/cli/v3"
 
 	"github.com/trebi-ai/trebi/internal/apps"
 	"github.com/trebi-ai/trebi/internal/cli"
@@ -46,7 +45,7 @@ func TestFrameworkSkillCommandsExist(t *testing.T) {
 			app = c
 		}
 	}
-	for _, name := range []string{"SKILL.md", "deno.md", "python.md"} {
+	for _, name := range []string{"SKILL.md", "bun.md", "python.md"} {
 		for _, m := range appCommandRE.FindAllStringSubmatch(frameworkFile(t, name, nil), -1) {
 			cmd := app.Command(m[1])
 			if cmd == nil {

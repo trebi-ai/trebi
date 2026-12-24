@@ -17,8 +17,8 @@ import (
 	"testing"
 
 	atb "github.com/trebi-ai/agent-toolbed"
-
 	"github.com/trebi-ai/trebi-artifacts/chrome"
+
 	"github.com/trebi-ai/trebi/internal/apps"
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/request"
@@ -202,12 +202,12 @@ func (shotInspector) Inspect(_ context.Context, _ string, o chrome.InspectOption
 	return res, nil
 }
 
-// denoBin is the Deno of a test: a shell script.
-type denoBin string
+// bunBin is the Bun of a test: a shell script.
+type bunBin string
 
-func (d denoBin) Exact(context.Context, atb.Exact, bool) (string, error) { return string(d), nil }
+func (b bunBin) Exact(context.Context, atb.Exact, bool) (string, error) { return string(b), nil }
 
-// TestAppNewRuntime proves `trebi app new`: an app with code has Deno by default, --runtime uv gives the Python files, the daemon is down, the folder is ./<name>, the title comes from the name, the flags change the app, --json lists the files, and each refusal says why.
+// TestAppNewRuntime proves `trebi app new`: an app with code has Bun by default, --runtime uv gives the Python files, the daemon is down, the folder is ./<name>, the title comes from the name, the flags change the app, --json lists the files, and each refusal says why.
 func TestAppNewRuntime(t *testing.T) {
 	_, calls := appUVHome(t)
 	// The paths are physical: the command makes its folder absolute, and the shell prints its physical folder.
@@ -239,16 +239,16 @@ func TestAppNewRuntime(t *testing.T) {
 		return m
 	}
 
-	// The daemon is down, and the default runtime of the code is Deno.
-	bin := filepath.Join(t.TempDir(), "deno")
+	// The daemon is down, and the default runtime of the code is Bun.
+	bin := filepath.Join(t.TempDir(), "bun")
 	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o755); err != nil { //nolint:gosec // the fake must run
 		t.Fatal(err)
 	}
-	denoOut, err := runCLIOptions(t, nil, Options{ExactTools: denoBin(bin)}, "", "app", "new", "notes", "--level", "code", "--json")
-	var denoReply appNewReply
-	if err != nil || json.Unmarshal([]byte(denoOut), &denoReply) != nil || denoReply.Runtime != "deno" ||
-		!slices.Contains(denoReply.Files, "src/cli.ts") || slices.Contains(denoReply.Files, "pyproject.toml") {
-		t.Fatalf("app new with the default runtime: %v\n%s", err, denoOut)
+	bunOut, err := runCLIOptions(t, nil, Options{ExactTools: bunBin(bin)}, "", "app", "new", "notes", "--level", "code", "--json")
+	var bunReply appNewReply
+	if err != nil || json.Unmarshal([]byte(bunOut), &bunReply) != nil || bunReply.Runtime != "bun" ||
+		!slices.Contains(bunReply.Files, "src/cli.ts") || slices.Contains(bunReply.Files, "pyproject.toml") {
+		t.Fatalf("app new with the default runtime: %v\n%s", err, bunOut)
 	}
 
 	// --runtime uv: the folder is ./<name>, the title comes from the name, and uv made the lock file.
@@ -320,6 +320,7 @@ func TestAppNewRuntime(t *testing.T) {
 	}{
 		{"no name", []string{"app", "new"}, "usage: trebi app new <name>"},
 		{"two names", []string{"app", "new", "a", "b"}, "usage: trebi app new <name>"},
+		{"a runtime that is gone", []string{"app", "new", "shop", "--level", "code", "--runtime", "deno", "--dir", filepath.Join(parent, "gone")}, "must be bun or uv"},
 		{"a name that starts with a digit", []string{"app", "new", "3d", "--dir", filepath.Join(parent, "digit")}, "name: must match"},
 		{"a word of Python", []string{"app", "new", "class", "--level", "code", "--runtime", "uv", "--dir", filepath.Join(parent, "word")}, `"class" is a word of Python`},
 		{"a folder with a file", []string{"app", "new", "shop", "--level", "code", "--runtime", "uv"}, "the folder is not empty: " + filepath.Join(parent, "shop")},
@@ -328,7 +329,7 @@ func TestAppNewRuntime(t *testing.T) {
 			t.Errorf("%s: %v %s, want an error with %q", tc.name, err, out, tc.want)
 		}
 	}
-	for _, gone := range []string{"digit", "word"} {
+	for _, gone := range []string{"digit", "gone", "word"} {
 		if _, err := os.Stat(filepath.Join(parent, gone)); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("a refused app left a folder %s: %v", gone, err)
 		}
@@ -621,6 +622,8 @@ func TestAppToolCommand(t *testing.T) {
 	client := &APIClient{base: s.URL, httpClient: s.Client()}
 	exit := captureExit(t) // the code of the tool is the code of the command; the capture keeps the test alive
 	t.Setenv("TREBI_APP_TOOL_TEST", "from-the-cli")
+	t.Setenv("SHOP_TOKEN", "a secret of the run")
+	t.Setenv("TREBI_RUN_TOKEN", "rt_test")
 	var argv, envOfTool []string
 	run := func(_ context.Context, gotArgv, gotEnv []string, out io.Writer) (int, error) {
 		argv, envOfTool = gotArgv, gotEnv
@@ -635,7 +638,7 @@ func TestAppToolCommand(t *testing.T) {
 	if want := "/fake/bin/uv|run|--frozen|--project|/apps/art_1/v1|list|--json|a chair"; strings.Join(argv, "|") != want {
 		t.Fatalf("the argv of the tool: %v, want %s", argv, want)
 	}
-	// The tool sees the env of the command, with the values of the launch over it.
+	// The tool sees the base env and the PATH of the command with the launch over them, and no other variable.
 	seen := map[string]bool{}
 	for _, kv := range envOfTool {
 		k, v, _ := strings.Cut(kv, "=")
@@ -656,16 +659,17 @@ func TestAppToolCommand(t *testing.T) {
 			t.Errorf("the env of the tool has no %s", k)
 		}
 	}
+	for _, k := range []string{"SHOP_TOKEN", "TREBI_RUN_TOKEN"} {
+		if seen[k] {
+			t.Errorf("the env of the tool holds %s of the caller", k)
+		}
+	}
 	if out != "chair 1\n{\"activity\": \"Added a chair\"}\n{\"activity\": \"Added a table\"}\nplain {\"activity\": \"x\"}\nlast line with no end" {
 		t.Fatalf("the output of the command changed:\n%s", out)
 	}
 	// The launch comes first, then the report of the end: the launch id, the code, the time, and the two notes.
 	got := s.take()
-	wd, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(got) != 2 || got[0] != [2]string{"POST /v1/apps/designs/tools/list/launch", `{"work_dir":"` + wd + `"}`} || got[1][0] != "POST /v1/apps/designs/tools/list/end" {
+	if len(got) != 2 || got[0] != [2]string{"POST /v1/apps/designs/tools/list/launch", ""} || got[1][0] != "POST /v1/apps/designs/tools/list/end" {
 		t.Fatalf("the requests: %v", got)
 	}
 	var end request.ToolEndBody
@@ -686,7 +690,7 @@ func TestAppToolCommand(t *testing.T) {
 	if want := "/fake/bin/uv|run|--frozen|--project|/apps/art_1/v1|--json|-w|other"; strings.Join(argv, "|") != want {
 		t.Fatalf("the argv of the tool: %v, want %s", argv, want)
 	}
-	if got := s.take(); len(got) != 2 || got[0] != [2]string{"POST /v1/apps/designs/tools/list/launch?workspace=ws1", `{"work_dir":"` + wd + `"}`} ||
+	if got := s.take(); len(got) != 2 || got[0] != [2]string{"POST /v1/apps/designs/tools/list/launch?workspace=ws1", ""} ||
 		got[1][0] != "POST /v1/apps/designs/tools/list/end?workspace=ws1" {
 		t.Fatalf("the requests with a workspace: %v", got)
 	}
@@ -1109,8 +1113,8 @@ func appFileText(t *testing.T, path string) string {
 
 func TestAppUpgrade(t *testing.T) {
 	_, calls := appUVHome(t)
-	deno := filepath.Join(t.TempDir(), "deno")
-	if err := os.WriteFile(deno, []byte("#!/bin/sh\necho \"$PWD|$*\" >> \"$(dirname \"$0\")/calls\"\n"), 0o755); err != nil { //nolint:gosec // the fake must run
+	bun := filepath.Join(t.TempDir(), "bun")
+	if err := os.WriteFile(bun, []byte("#!/bin/sh\necho \"$PWD|$*\" >> \"$(dirname \"$0\")/calls\"\n"), 0o755); err != nil { //nolint:gosec // the fake must run
 		t.Fatal(err)
 	}
 	app := func(manifest string) string {
@@ -1127,17 +1131,17 @@ func TestAppUpgrade(t *testing.T) {
 		return dir
 	}
 	run := func(args ...string) (string, error) {
-		return runCLIOptions(t, nil, Options{ExactTools: denoBin(deno)}, "", append([]string{"app", "upgrade"}, args...)...)
+		return runCLIOptions(t, nil, Options{ExactTools: bunBin(bun)}, "", append([]string{"app", "upgrade"}, args...)...)
 	}
-	denoManifest := strings.Replace(appCheckManifest, `"uv":{"python":"3.12"}`, `"deno":{}`, 1)
-	denoManifest = strings.Replace(denoManifest, `"script":"shop"`, `"script":"src/cli.ts"`, 1)
+	bunManifest := strings.Replace(appCheckManifest, `"uv":{"python":"3.12"}`, `"bun":{"recent":["hono@5.0.1"]}`, 1)
+	bunManifest = strings.Replace(bunManifest, `"script":"shop"`, `"script":"src/cli.ts"`, 1)
 	for _, tc := range []struct {
 		kind           apps.RuntimeKind
 		manifest, copy string
 		calls, lock    string
 	}{
 		{apps.RuntimeUV, appCheckManifest, "trebi-app/pyproject.toml", calls, "lock --python 3.12"},
-		{apps.RuntimeDeno, denoManifest, "trebi-app/mod.ts", filepath.Join(filepath.Dir(deno), "calls"), "install --config="},
+		{apps.RuntimeBun, bunManifest, "trebi-app/package.json", filepath.Join(filepath.Dir(bun), "calls"), "install --config="},
 	} {
 		dir := app(tc.manifest)
 		out, err := run(dir, "--json")
@@ -1160,6 +1164,8 @@ func TestAppUpgrade(t *testing.T) {
 		}
 		if raw := appFileText(t, tc.calls); !strings.Contains(raw, "|"+tc.lock) || strings.Contains(raw, "--frozen") {
 			t.Errorf("%s: calls %q", tc.kind, raw)
+		} else if tc.kind == apps.RuntimeBun && !strings.Contains(raw, "--minimum-release-age=259200 --minimum-release-age-excludes=hono") {
+			t.Errorf("the age flags: %q", raw)
 		}
 		// The next upgrade names the version that it replaces.
 		if out, err = run(dir); err != nil || !strings.Contains(out, "from version "+current.Version+" to version "+current.Version) {

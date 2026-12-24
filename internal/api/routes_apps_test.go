@@ -19,8 +19,8 @@ import (
 	"time"
 
 	atb "github.com/trebi-ai/agent-toolbed"
-
 	core "github.com/trebi-ai/trebi-artifacts"
+
 	"github.com/trebi-ai/trebi/internal/api"
 	"github.com/trebi-ai/trebi/internal/apps"
 	"github.com/trebi-ai/trebi/internal/apps/records"
@@ -1218,7 +1218,7 @@ func TestAppToolLaunchRoute(t *testing.T) {
 		}
 	}
 	// A tool call has no socket: the assistant cannot start a tool.
-	status, out, err := r.srv.Dispatch(tools.WithActor(t.Context(), tools.Actor{Kind: "assistant"}), (request.AppRef{Ref: designs}).ToolLaunch("designs", ""))
+	status, out, err := r.srv.Dispatch(tools.WithActor(t.Context(), tools.Actor{Kind: "assistant"}), (request.AppRef{Ref: designs}).ToolLaunch("designs"))
 	if err != nil || status != http.StatusForbidden || strings.Contains(string(out), appKeyValue) {
 		t.Fatalf("a tool call of the assistant: %d %s %v", status, out, err)
 	}
@@ -1675,11 +1675,11 @@ func keys(m map[string]any) []string {
 	return out
 }
 
-// appDeno gives the stand-in Deno of the folder. It does nothing and ends well.
-type appDeno string
+// appBun gives the stand-in Bun of the folder. It does nothing and ends well.
+type appBun string
 
-func (d appDeno) Exact(context.Context, atb.Exact, bool) (string, error) {
-	return filepath.Join(string(d), "deno"), nil
+func (b appBun) Exact(context.Context, atb.Exact, bool) (string, error) {
+	return filepath.Join(string(b), "bun"), nil
 }
 
 // startAppRig starts the rig of the apps. Its cleanup stops the listener and the services before the server and the store go.
@@ -1690,13 +1690,13 @@ func startAppRig(t *testing.T) *appRig {
 	o := api.Options{FindBrowser: func() (string, error) { return "", core.ErrNoRenderer }}
 	srv, base := startTestServerSeeded(t, o, func(s *store.Store) { st = s })
 	r := &appRig{srv: srv, base: base, st: st, bin: t.TempDir()}
-	for name, body := range map[string]string{"uv": appUV, "deno": "#!/bin/sh\n", "tailscale": appTailscale} {
+	for name, body := range map[string]string{"uv": appUV, "bun": "#!/bin/sh\n", "tailscale": appTailscale} {
 		if err := os.WriteFile(filepath.Join(r.bin, name), []byte(body), 0o755); err != nil { //nolint:gosec // the stand-ins must run
 			t.Fatal(err)
 		}
 	}
 	r.ctx, r.cancel = context.WithCancel(context.Background())
-	tc := apps.Toolchains{UV: apps.NewUV(r.bin, home.UVCacheDir(), home.UVPythonDir()), Deno: apps.NewDeno(appDeno(r.bin), home.DenoDir())}
+	tc := apps.Toolchains{UV: apps.NewUV(r.bin, home.UVCacheDir(), home.UVPythonDir()), Bun: apps.NewBun(appBun(r.bin), home.BunDir())}
 	// As in the daemon, the artifact service knows the runs and the jobs: the origin of a run names the agent that owns it.
 	art := artifacts.NewService(st, artifacts.NewBlobs(t.TempDir(), 1<<20), srv.Runs(), srv.Workspaces(), artifacts.Config{})
 	r.apps = apps.New(st, tc, art, apps.Options{})
