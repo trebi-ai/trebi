@@ -20,7 +20,6 @@ import (
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/secrets"
-	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/workspaces"
 )
 
@@ -95,9 +94,7 @@ func (s *Service) SetAgents(ctx context.Context, id string, names []string, by s
 	if err != nil {
 		return nil, err
 	}
-	ts := time.Now().UTC().Format(time.RFC3339Nano)
-	// The artifact and the app carry the change: the frame is the event of the artifact, at its new revision.
-	_, err = s.st.AppendEntity(ctx, func(tx *sql.Tx) error {
+	err = s.change(ctx, a, func(tx *sql.Tx, ts string) error {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM app_agents WHERE artifact_id=?`, id); err != nil {
 			return err
 		}
@@ -106,13 +103,8 @@ func (s *Service) SetAgents(ctx context.Context, id string, names []string, by s
 				return err
 			}
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE artifacts SET revision=revision+1 WHERE id=?`, id); err != nil {
-			return err
-		}
-		_, err := tx.ExecContext(ctx, `UPDATE apps SET revision=revision+1, updated_at=? WHERE artifact_id=?`, ts, id)
-		return err
-	}, store.BusEvent{Topic: "artifact.updated", Entity: "artifact", EntityID: id, Action: "updated", Revision: a.Revision + 1,
-		Attrs: map[string]any{"workspace": a.Workspace, "artifact_id": id, "name": a.Name, "version": a.LatestVersion, "kind": string(a.Kind)}})
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}

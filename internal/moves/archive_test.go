@@ -185,8 +185,8 @@ func TestMoveCarriesApps(t *testing.T) {
 	for _, q := range []string{
 		`INSERT INTO artifacts (id, workspace_id, owner_kind, name, title, kind, latest_version, created_at, updated_at) VALUES ('art_a', 'w1', 'assistant', 'notes', 'Notes', 'app', 2, 't', 't')`,
 		`INSERT INTO artifacts (id, workspace_id, owner_kind, name, title, kind, latest_version, created_at, updated_at) VALUES ('art_b', 'w2', 'assistant', 'other', 'Other', 'app', 1, 't', 't')`,
-		`INSERT INTO apps (artifact_id, workspace_id, name, version, rev, installed_version, installed_rev, install_error, stopped, manifest_json, created_at, updated_at)
-		 VALUES ('art_a', 'w1', 'notes', 2, 5, 2, 4, 'bun install failed', 1, '{}', 't', 't')`,
+		`INSERT INTO apps (artifact_id, workspace_id, name, version, rev, installed_version, installed_rev, install_error, stopped, manifest_json, created_at, updated_at, open_to_json, guest_password_json)
+		 VALUES ('art_a', 'w1', 'notes', 2, 5, 2, 4, 'bun install failed', 1, '{}', 't', 't', '{"everyone":false,"people":["Emma"]}', '{"hash":"h"}')`,
 		`INSERT INTO apps (artifact_id, workspace_id, name, version, rev, installed_version, installed_rev, install_error, stopped, manifest_json, created_at, updated_at)
 		 VALUES ('art_b', 'w2', 'other', 1, 1, 1, 1, '', 0, '{}', 't', 't')`,
 		`INSERT INTO app_activity (id, artifact_id, kind, actor, text, at) VALUES ('act_a', 'art_a', 'opened', 'owner', 'Opened the app', 't')`,
@@ -202,11 +202,15 @@ func TestMoveCarriesApps(t *testing.T) {
 		t.Fatalf("moved %d apps, want 1", n)
 	}
 	var ver, rev, installed, installedRev, stopped int
-	var name, installErr string
-	if err := dst.DB().QueryRow(`SELECT name, version, rev, installed_version, installed_rev, install_error, stopped FROM apps WHERE artifact_id = 'art_a'`).
-		Scan(&name, &ver, &rev, &installed, &installedRev, &installErr, &stopped); err != nil || name != "notes" || ver != 2 || rev != 5 ||
+	var name, installErr, openTo, guest string
+	if err := dst.DB().QueryRow(`SELECT name, version, rev, installed_version, installed_rev, install_error, stopped, open_to_json, guest_password_json FROM apps WHERE artifact_id = 'art_a'`).
+		Scan(&name, &ver, &rev, &installed, &installedRev, &installErr, &stopped, &openTo, &guest); err != nil || name != "notes" || ver != 2 || rev != 5 ||
 		installed != 0 || installedRev != 0 || installErr != "" || stopped != 1 {
 		t.Fatalf("the moved app: %s %d %d %d %d %q %d (err %v)", name, ver, rev, installed, installedRev, installErr, stopped, err)
+	}
+	// Who can open it moves with the app. The app password is of the source machine.
+	if openTo != `{"everyone":false,"people":["Emma"]}` || guest != "{}" {
+		t.Fatalf("the sign-in of the moved app: %s %s", openTo, guest)
 	}
 	if n := countRows(t, dst, `SELECT COUNT(*) FROM apps`); n != 1 {
 		t.Fatalf("an app of another workspace moved: %d rows", n)

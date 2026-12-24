@@ -23,6 +23,7 @@ import (
 
 	core "github.com/trebi-ai/trebi-artifacts"
 	"github.com/trebi-ai/trebi/internal/artifacts"
+	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/redact"
 	"github.com/trebi-ai/trebi/internal/store"
@@ -40,13 +41,35 @@ type App struct {
 	InstalledRev     int    `json:"installed_rev"`
 	InstallError     string `json:"install_error,omitempty"` // the output of a failed install
 	// Stopped is true after a person stops the service of the app. It stays across a new version and a restart of the daemon.
-	Stopped   bool      `json:"stopped"`
-	Manifest  Manifest  `json:"manifest"`
+	Stopped  bool     `json:"stopped"`
+	Manifest Manifest `json:"manifest"`
+	// OpenTo says who can open the app, outside this machine.
+	OpenTo    OpenTo    `json:"open_to"`
 	Revision  int64     `json:"revision"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 	// renderJSON is the storedRender of the newest version that has one.
 	renderJSON string
+	// guest is the password of the app. It is empty when the app has none.
+	guest guestPassword
+}
+
+// OpenTo says who can open an app: everyone in its workspace, or the people that it lists. An admin can always open it.
+type OpenTo struct {
+	Everyone bool     `json:"everyone"`
+	People   []string `json:"people,omitempty"`
+}
+
+// guestPassword is the password of an app, for a person outside the workspace.
+type guestPassword struct {
+	Hash      string `json:"hash,omitempty"`
+	ChangedAt string `json:"changed_at,omitempty"`
+	ChangedBy string `json:"changed_by,omitempty"`
+}
+
+// OpensFor reports whether a person of the workspace of the app can open it. Case does not matter.
+func (a App) OpensFor(p audience.Person) bool {
+	return p.Admin() || a.OpenTo.Everyone || slices.ContainsFunc(a.OpenTo.People, func(name string) bool { return strings.EqualFold(name, p.Name) })
 }
 
 // Options holds the limits of the service. The zero value gives the defaults.
@@ -129,7 +152,7 @@ const (
 
 // appSelect reads each column of an app.
 const appSelect = `SELECT artifact_id, workspace_id, name, version, rev, installed_version, installed_rev, install_error, stopped, manifest_json,
-	revision, created_at, updated_at, render_json FROM apps`
+	revision, created_at, updated_at, render_json, open_to_json, guest_password_json FROM apps`
 
 var _ artifacts.AppHooks = (*Service)(nil)
 
@@ -1143,11 +1166,15 @@ func badCursor() error {
 // scanApp reads one row of an app.
 func scanApp(row scanner) (App, error) {
 	var a App
-	var manifest, created, updated string
+	var manifest, created, updated, openTo, guest string
 	err := row.Scan(&a.ArtifactID, &a.Workspace, &a.Name, &a.Version, &a.Rev, &a.InstalledVersion, &a.InstalledRev, &a.InstallError, &a.Stopped,
-		&manifest, &a.Revision, &created, &updated, &a.renderJSON)
+		&manifest, &a.Revision, &created, &updated, &a.renderJSON, &openTo, &guest)
 	if err != nil {
 		return App{}, err
+	}
+	// A value that does not parse must not open the app.
+	if err := errors.Join(json.Unmarshal([]byte(openTo), &a.OpenTo), json.Unmarshal([]byte(guest), &a.guest)); err != nil {
+		return App{}, fmt.Errorf("app %s: %w", a.ArtifactID, err)
 	}
 	m, errs := parseManifest([]byte(manifest), nil)
 	if len(errs) > 0 {

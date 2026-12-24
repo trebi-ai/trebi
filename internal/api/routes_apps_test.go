@@ -2282,6 +2282,40 @@ func TestAppsForPhonePerson(t *testing.T) {
 	}
 }
 
+// TestReachHidden proves that the artifact routes leave out an app that the person of a phone cannot open.
+func TestReachHidden(t *testing.T) {
+	r := startAppRig(t)
+	shop := appFiles(strings.Replace(appPageManifest, `"entry":"index.html"`, `"entry":"index.html","access":"private_network"`, 1), false)
+	id := r.save(t, "shop", shop, nil)
+	people := []audience.Person{{Name: "Fritz", Role: audience.RoleAdmin}, {Name: "Emma", Role: audience.RoleMember}}
+	if _, err := r.srv.Workspaces().Patch(t.Context(), r.wsID, workspaces.Patch{People: &people}); err != nil {
+		t.Fatal(err)
+	}
+	r.apps.WithPeople(appPeople{})
+	emma := phoneOf("Emma")
+	for _, c := range []struct {
+		to   apps.OpenTo
+		sees bool
+	}{
+		{apps.OpenTo{Everyone: true}, true},
+		{apps.OpenTo{}, false},
+		{apps.OpenTo{People: []string{"Emma"}}, true},
+	} {
+		if err := r.apps.SetOpenTo(t.Context(), id, c.to); err != nil {
+			t.Fatal(err)
+		}
+		code, list := asActor(r.srv, emma, http.MethodGet, "/v1/artifacts")
+		if code != http.StatusOK || (len(rows(t, list)) == 1) != c.sees {
+			t.Errorf("%+v: the list: %d %v", c.to, code, list)
+		}
+		for _, path := range []string{"/v1/artifacts/" + id, "/v1/artifacts/" + id + "/versions/latest"} {
+			if code, body := asActor(r.srv, emma, http.MethodGet, path); (code == http.StatusOK) != c.sees {
+				t.Errorf("%+v: %s: %d %v", c.to, path, code, body)
+			}
+		}
+	}
+}
+
 func TestRelayApps(t *testing.T) {
 	r := startAppRig(t)
 	r.save(t, "shop", appFiles(strings.Replace(appPageManifest, `"entry":"index.html"`, `"entry":"index.html","access":"private_network"`, 1), false), nil)

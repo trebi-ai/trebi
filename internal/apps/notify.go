@@ -84,7 +84,7 @@ func NewNotifier(apps *Service, people peopleReader, raiser noticeRaiser, approv
 		sent: map[string][]time.Time{}, log: slog.Default().With("source", "apps")}
 }
 
-// Send makes one Inbox item for each person of x.To, and gives the ids of the items. from is the actor of the activity. Errors: *artifacts.InvalidError, *artifacts.NotDeclaredError, ErrNeedsApproval, ErrApprovalDenied, ErrPersonUnknown (also invalid), ErrNoticeLimit with an *artifacts.RateLimitError, and store errors.
+// Send makes one Inbox item for each person of x.To who can open a, and gives the ids of the items. from is the actor of the activity. Errors: *artifacts.InvalidError, *artifacts.NotDeclaredError, ErrNeedsApproval, ErrApprovalDenied, ErrPersonUnknown (also invalid), ErrNoticeLimit with an *artifacts.RateLimitError, and store errors.
 func (n *Notifier) Send(ctx context.Context, a App, from string, x Notice) ([]string, error) {
 	title := strings.TrimSpace(x.Title)
 	to := notifyTargets(x.To)
@@ -121,6 +121,10 @@ func (n *Notifier) Send(ctx context.Context, a App, from string, x Notice) ([]st
 		if persons, err = n.persons(ctx, a, to); err != nil {
 			return nil, err
 		}
+	}
+	persons, err := n.open(ctx, a, persons)
+	if err != nil || len(persons) == 0 {
+		return []string{}, err // nobody to tell, so the notice does not count
 	}
 	if err := n.take(a); err != nil {
 		return nil, err
@@ -167,6 +171,21 @@ func (n *Notifier) AppErrors(ctx context.Context, a App, count int) error {
 			Route: "/apps/" + url.PathEscape(a.ArtifactID) + "?tab=logs&level=" + LogError, Label: "Open the logs"}},
 	})
 	return err
+}
+
+// open drops the persons who cannot open a. The empty name is the Inbox of this machine.
+func (n *Notifier) open(ctx context.Context, a App, persons []string) ([]string, error) {
+	people, err := n.people.People(ctx, a.Workspace)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(slices.Clone(persons), func(name string) bool {
+		p, ok := people.Lookup(name)
+		if !ok {
+			p.Name = name
+		}
+		return name != "" && !a.OpensFor(p)
+	}), nil
 }
 
 // persons gives the names of the people of the targets. An app has no owner person, so owner is the admins. A workspace with no admin gives one empty name: the item is then in the Inbox of this machine.
