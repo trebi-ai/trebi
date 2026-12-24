@@ -11,9 +11,16 @@ on:
   pull_request:
   workflow_call:
   workflow_dispatch:
+    inputs:
+      full:
+        description: Run each test with no cached result, and each side check
+        type: boolean
+        default: false
 
+# The name of the caller is in the group, so a manual run and the gate of a
+# push do not cancel each other.
 concurrency:
-  group: check-${{ github.ref }}
+  group: check-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -36,6 +43,7 @@ jobs:
       TREBI_TEST_SCALE: "2"
       TEST_P: 6
       SHARD: ${{ matrix.shard }}
+      FULL: ${{ inputs.full }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v6
@@ -46,14 +54,16 @@ jobs:
           cache: false
       # TMPDIR goes to memory. GOTMPDIR stays on the disk, so the test binaries
       # do not use the memory. The path is short, so the path of a Unix socket
-      # of a test stays under 108 bytes.
+      # of a test stays under 108 bytes. The path is the same on each run of a
+      # runner: go test keeps a result only while the variables that the test
+      # reads stay the same.
       - name: Keep the temp files in memory
         if: runner.os == 'Linux'
         run: |
           if [ -d /dev/shm ]; then
             # A job that a cancel kills leaves its directory behind.
-            find /dev/shm -maxdepth 1 -type d -name 'trebi-test-*' -mmin +120 -exec rm -rf {} +
-            dir="/dev/shm/trebi-test-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${RUNNER_NAME}"
+            dir="/dev/shm/trebi-test-${RUNNER_NAME}"
+            rm -rf "$dir"
             mkdir -p "$dir"
             echo "TMPDIR=$dir" >> "$GITHUB_ENV"
           fi
@@ -70,6 +80,7 @@ jobs:
           skip=$(grep -v '^[[:space:]]*$' .github/quarantine | paste -sd'|' - || true)
           args=()
           [ -n "$skip" ] && args=(-skip "$skip")
+          [ "$FULL" = true ] && args+=(-count=1)
           go test -timeout 20m -p "$TEST_P" "${args[@]}" $(scripts/test.shard.sh "$SHARD")
       - name: go vet public packages
         if: matrix.shard == 'rest'
@@ -121,8 +132,11 @@ jobs:
           # shellcheck disable=SC2086
           go test -race -timeout "$RACE_TIMEOUT" "${args[@]}" $PKGS
 
+  # On mini, as the race jobs, so the two slots of mpc stay free for the tests.
+  # GOOS makes it lint the Linux files. The full run has no base to lint from.
   lint:
-    runs-on: [self-hosted, Linux, X64]
+    if: ${{ !inputs.full }}
+    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.fork && '["self-hosted","Linux","X64"]' || vars.TREBI_RACE_RUNS_ON || '["self-hosted","macOS","ARM64"]') }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -168,62 +182,71 @@ jobs:
       - name: golangci-lint
         env:
           BASE_ARGS: ${{ steps.base.outputs.args }}
+          GOOS: linux
         run: golangci-lint run --allow-parallel-runners $BASE_ARGS ./...
 
-  # The ui build tag embeds internal/ui/dist, which is git-ignored. The
-  # committed fixture makes this runnable on every push and on fork PRs with
-  # no secret and no network. See docs/plans/2026-09-18-release-versioning.md.
-  tagged-build:
+  # Checks that depend on a few folders only. Each one runs when its folders
+  # differ from the newest release tag, because the commit of that tag passed
+  # this gate. A manual run with `full` runs them all.
+  side:
+    name: ui tag, runtimes, templates
     runs-on: [self-hosted, Linux, X64]
-    timeout-minutes: 10
+    timeout-minutes: 15
+    env:
+      FULL: ${{ inputs.full }}
     steps:
       - uses: actions/checkout@v4
+      - name: Find the changes since the newest release
+        id: changed
+        run: |
+          set -euo pipefail
+          tag="$(git ls-remote --tags --refs --sort=-v:refname origin 'v[0-9]*' | awk -F/ 'NR == 1 { print $NF }')"
+          [[ -z "$tag" ]] || git fetch --quiet --depth=1 --no-tags --force origin tag "$tag"
+          # An error of git diff counts as a change.
+          check() {
+            local name="$1"
+            shift
+            if [[ "$FULL" == true || -z "$tag" ]] || ! git diff --quiet "$tag" HEAD -- .github/workflows/check.yml "$@"; then
+              echo "$name=true" | tee -a "$GITHUB_OUTPUT"
+            else
+              echo "$name: no change since $tag"
+            fi
+          }
+          check ui internal/ui internal/api/server.go internal/api/server_ui_test.go internal/api/routes_system.go
+          check runtimes internal/apps go.mod
+          check templates internal/templates scripts/check-templates.sh
       - uses: actions/setup-go@v6
+        if: steps.changed.outputs.ui || steps.changed.outputs.runtimes
         with:
           go-version-file: go.mod
-          # The self-hosted runners keep the module cache on disk; uploading
-          # it as an Actions cache takes longer than the build.
           cache: false
-      - name: Stage the fixture dist
+      # The ui build tag embeds internal/ui/dist, which is git-ignored. The
+      # committed fixture needs no secret and no network, so a fork PR can run it.
+      - name: Build and test with -tags ui
+        if: steps.changed.outputs.ui
         run: |
           mkdir -p internal/ui/dist
           cp -R internal/ui/testdata/dist/. internal/ui/dist/
-      - name: go build -tags ui
-        run: go build -tags ui ./cmd/trebi
-      # TestRootServesUI is the one ui-tag test in api. The test job runs the rest.
-      - name: go test -tags ui
-        run: |
+          go build -tags ui -o /dev/null ./cmd/trebi
           go test -tags ui ./internal/ui/...
+          # TestRootServesUI is the one ui-tag test in api. The test job runs the rest.
           go test -tags ui -run '^TestRootServesUI$' ./internal/api
-
-  # The shared packages of the apps, and the live tests of both runtimes.
-  runtime-packages:
-    runs-on: [self-hosted, Linux, X64]
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v6
-        with:
-          go-version-file: go.mod
-          cache: false
       - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        if: steps.changed.outputs.runtimes
         with:
           install_args: deno@2.9.9 uv@0.9
           cache: false
-      - name: Test the packages
+      - name: Test the shared packages of the apps
+        if: steps.changed.outputs.runtimes
         run: |
           mise x deno@2.9.9 uv@0.9 -- deno test --no-lock --allow-read --allow-write --allow-net=127.0.0.1 --allow-env --allow-run internal/apps/runtime/deno_test
           mise x uv@0.9 -- uv run --no-project --python 3.12 --with pytest pytest -p no:cacheprovider internal/apps/runtime/python_tests
       - name: Test with the real runtimes
-        run: mise x deno@2.9.9 uv@0.9 -- bash -c 'TREBI_TEST_DENO="$(command -v deno)" TREBI_TEST_UV="$(command -v uv)" go test -tags live_deno,live_uv -run "^TestLive" ./internal/apps'
-
-  # internal/templates/official is a vendored copy of the signed official
-  # template snapshot of the public catalog. The catalog is public, so the job
-  # needs no token. After a catalog publish, run scripts/vendor-templates.sh.
-  templates:
-    runs-on: [self-hosted, Linux, X64]
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
+        if: steps.changed.outputs.runtimes
+        run: mise x deno@2.9.9 uv@0.9 -- bash -c 'TREBI_TEST_DENO="$(command -v deno)" TREBI_TEST_UV="$(command -v uv)" go test -tags live_deno,live_uv -run "^TestLive(Deno|UV|Runtime)" ./internal/apps'
+      # internal/templates/official is a vendored copy of the signed official
+      # template snapshot of the public catalog. The catalog is public, so the
+      # step needs no token. After a catalog publish, run scripts/vendor-templates.sh.
       - name: Compare internal/templates/official with the catalog
+        if: steps.changed.outputs.templates
         run: scripts/check-templates.sh

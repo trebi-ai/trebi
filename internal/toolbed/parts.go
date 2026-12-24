@@ -86,17 +86,17 @@ func (s *Service) SkillPlacement(ctx context.Context, name string) (map[tbh.ID]b
 }
 
 // SkillHarnesses gives each harness that reads a skill folder that toolbed
-// can write, in the order of the harness list.
-func (s *Service) SkillHarnesses(ctx context.Context) ([]tbh.ID, error) {
+// can write. The value is true when the harness is installed.
+func (s *Service) SkillHarnesses(ctx context.Context) (map[tbh.ID]bool, error) {
 	b, err := s.openBed(ctx, "", nil)
 	if err != nil {
 		return nil, err
 	}
 	facts := b.Facts()
-	var out []tbh.ID
+	out := map[tbh.ID]bool{}
 	for _, id := range tbh.IDs() {
 		if facts.HasSkillFolder(id) {
-			out = append(out, id)
+			out[id] = facts.Installed(id)
 		}
 	}
 	return out, nil
