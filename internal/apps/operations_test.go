@@ -13,9 +13,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	core "github.com/trebi-ai/trebi-artifacts"
 
+	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/home"
 )
 
@@ -32,6 +34,7 @@ func TestParseAPI(t *testing.T) {
 		{"a form body", apiDoc("post", `{"operationId":"a","summary":"S","requestBody":{"content":{"multipart/form-data":{}}}}`), "api.json:/x.post.requestBody"},
 		{"a header parameter", apiDoc("get", `{"operationId":"a","summary":"S","parameters":[{"name":"h","in":"header"}]}`), "api.json:/x.get.parameters"},
 		{"a bad id", apiDoc("get", `{"operationId":"Add-X","summary":"S"}`), "api.json:/x.get.operationId"},
+		{"a hidden route with no reason", apiDoc("get", `{"operationId":"a","summary":"S","x-trebi-hidden":" "}`), "api.json:/x.get.x-trebi-hidden"},
 		{"201 operations", `{"openapi":"3.1.0","paths":{` + strings.Join(many, ",") + `}}`, "api.json:paths"},
 		{"257 KiB", strings.Repeat(" ", 257<<10), "api.json"},
 	} {
@@ -42,6 +45,42 @@ func TestParseAPI(t *testing.T) {
 		}
 		if len(errs) > 1 || got != tc.field {
 			t.Errorf("%s: %v, want the field %q", tc.name, errs, tc.field)
+		}
+	}
+	ops, errs := ParseAPI([]byte(apiDoc("get", `{"operationId":"socket","summary":"S","x-trebi-hidden":"a WebSocket"}`)))
+	if len(errs) > 0 || len(ops) != 1 || ops[0].Hidden != "a WebSocket" || string(ops[0].Input) != `{"properties":{},"type":"object"}` {
+		t.Errorf("a hidden route that takes nothing: %+v %v", ops, errs)
+	}
+}
+
+func TestCheckEndpoints(t *testing.T) {
+	t.Parallel()
+	const out = `"responses":{"200":{"content":{"application/json":{"schema":`
+	route := func(schema string) string {
+		return `{"operationId":"a","summary":"S","description":"D",` + out + schema + `}}}}}`
+	}
+	for _, tc := range []struct {
+		name, api, tool string
+		want            []string
+	}{
+		{"complete", route(`{"type":"object","properties":{"n":{"type":"number"}}}`), `"input":{"type":"object","properties":{}},"output":{"type":"string","description":"T"}`, nil},
+		{"nothing", `{"operationId":"a","summary":"S"}`, "", []string{"api.a.description", "api.a.output", "tool.t.input", "tool.t.output"}},
+		{"an input with no text", `{"operationId":"a","summary":"S","description":"D","parameters":[{"name":"id","in":"query"},{"name":"q","in":"query","description":"Q"}],` + out + `{"type":"null","description":"Nothing"}}}}}}`,
+			`"input":{"type":"object","properties":{"size":{"type":"number"}}},"output":{"type":"null","description":"Nothing"}`, []string{"api.a.input.id", "tool.t.input.size"}},
+		{"an object with no properties", route(`{"type":"object","description":"D"}`), `"input":{"type":"object"},"output":{"type":"object","properties":{}}`, []string{"api.a.output", "tool.t.input", "tool.t.output"}},
+		{"a list and a map", route(`{"type":"array","items":{"type":"object","properties":{"n":{}}}}`), `"input":{"properties":{}},"output":{"type":"object","additionalProperties":{},"description":"M"}`, nil},
+		{"a list with no items and a value with no text", route(`{"type":"array","description":"D"}`), `"input":{"properties":{}},"output":{"type":"string"}`, []string{"api.a.output", "tool.t.output"}},
+		{"a hidden route", `{"operationId":"a","summary":"S","x-trebi-hidden":"a WebSocket"}`, `"input":{"properties":{}},"output":{"description":"T"}`, nil},
+		{"an api.json that is not valid", `{"operationId":"a"}`, `"input":{"properties":{}},"output":{"description":"T"}`, []string{"api.json:/x.get.summary"}},
+	} {
+		tool := `{"name":"t","script":"src/cli.ts","description":"D"`
+		if tc.tool != "" {
+			tool += "," + tc.tool
+		}
+		m := mustManifest(t, `{"schema":"trebi-app/1","kind":"app","title":"A","entry":"web/index.html","runtime":{"bun":{}},
+			"service":{"script":"src/server.ts"},"tools":[`+tool+`}]}`)
+		if got := fieldNames(m.CheckEndpoints(fstest.MapFS{apiFile: {Data: []byte(apiDoc("get", tc.api))}})); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
 		}
 	}
 }
@@ -86,6 +125,21 @@ func TestOperationsList(t *testing.T) {
 	want = append(want, "api.drop_a api destructive", "api.make_b api write", "api.peek_b api read", "api.read_a api read",
 		"tool.wipe tool destructive", "page.open_view page view")
 	if !slices.Equal(got, want) {
+		t.Fatalf("got %v\nwant %v", got, want)
+	}
+	all, err := ops.All(context.Background(), "art_ops")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = nil
+	for _, op := range all {
+		if op.Hidden != "" || len(op.Missing) > 0 {
+			got = append(got, op.ID+" "+op.Hidden+strings.Join(op.Missing, ","))
+		}
+	}
+	// Trebi makes the endpoints of the records, so they have no gap.
+	if want := []string{"api.drop_a description,input.id,output", "api.make_b description,output", "api.peek_b description,output",
+		"api.read_a description,output", "api.socket a WebSocket", "tool.wipe input,output"}; !slices.Equal(got, want) {
 		t.Fatalf("got %v\nwant %v", got, want)
 	}
 	drop, err := ops.Get(context.Background(), "art_ops", "api.drop_a")
@@ -148,6 +202,7 @@ func TestOperationsCallAPI(t *testing.T) {
 	api := `{"openapi":"3.1.0","paths":{
 		"/items/{id}":{"get":{"operationId":"read","summary":"Read","parameters":[{"name":"id","in":"path","required":true,"schema":` + str + `}]}},
 		"/items":{"post":{"operationId":"add","summary":"Add"}},
+		"/ws":{"get":{"operationId":"socket","summary":"Socket","x-trebi-hidden":"a WebSocket"}},
 		"/refuse":{"post":{"operationId":"refuse","summary":"Refuse"}}}}`
 	if err := os.WriteFile(filepath.Join(dir, apiFile), []byte(api), 0o600); err != nil {
 		t.Fatal(err)
@@ -192,6 +247,9 @@ func TestOperationsCallAPI(t *testing.T) {
 	if acquired, released := back.counts(); acquired != 8 || released != 8 {
 		t.Errorf("Acquire ran %d times and release %d times", acquired, released)
 	}
+	if _, err := ops.Call(ctx, "art_api", "api.socket", nil, Caller{Person: true}); !errors.Is(err, ErrNoOperation) {
+		t.Errorf("a hidden route: %v", err)
+	}
 	var bad *InputError
 	if _, err := ops.Call(ctx, "art_api", "api.read", json.RawMessage(`{"id":".."}`), Caller{Person: true}); !errors.As(err, &bad) {
 		t.Errorf("a path value of dots: %v", err)
@@ -214,6 +272,17 @@ func TestOperationsCallTool(t *testing.T) {
 		}))
 	}
 	ops := r.apps.Operations()
+	// A version from before the save check can have a tool with no input.
+	a, err := r.art.Get(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.art.Put(ctx, artifacts.PutOpts{Workspace: a.Workspace, ArtifactID: id, Base: &a.LatestVersion, Origin: ellisOrigin, Files: fileInputs(gapFiles(t)), NewVersion: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ops.Call(ctx, id, "tool.designs", nil, Caller{Person: true}); err != nil {
+		t.Errorf("a tool with no input: %v", err)
+	}
 	// A person on the private network can run a tool that reads.
 	nextVersion(t, r.appServices, id, withEffect("read"), ellisOrigin)
 	for _, c := range []Caller{viewer, {Person: true, Name: "Emma"}} {

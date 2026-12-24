@@ -21,6 +21,7 @@ type AppBundle struct {
 	Manifest   []byte
 	Files      fs.FS
 	Sums       map[string]string // path to the sha256 of each file of Files
+	Existing   bool              // Trebi saves the files of a version that exists: a restore or a rename
 }
 
 // AppStage is the result of a stage. Dir is "" when the app has no tool and
@@ -171,7 +172,7 @@ func (s *Service) runStage(ctx context.Context, o PutOpts, cur *Artifact, h *hea
 	for p, f := range set {
 		sums[p] = f.SHA256
 	}
-	b := AppBundle{Workspace: o.Workspace, Name: o.Name, Title: cmp.Or(o.Title, o.Name), Owner: o.Origin, Manifest: raw, Files: s.fileSet(set), Sums: sums}
+	b := AppBundle{Workspace: o.Workspace, Name: o.Name, Title: cmp.Or(o.Title, o.Name), Owner: o.Origin, Manifest: raw, Files: s.fileSet(set), Sums: sums, Existing: o.NewVersion}
 	if cur != nil {
 		b.ArtifactID, b.Name, b.Title = cur.ID, cmp.Or(o.Rename, cur.Name), cmp.Or(o.Title, cur.Title)
 	}

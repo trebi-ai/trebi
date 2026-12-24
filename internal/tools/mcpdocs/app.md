@@ -114,7 +114,7 @@ Read one screenshot of the render check. The reply is `{"content", "encoding": "
 - `size` (string, required): `phone`, `tablet`, or `desktop`.
 
 ### network
-Read the private network for the apps. The reply is `{"mode", "listen", "address", "state", "error"}`. `mode` is `off` or `tailnet`. `listen` is the address of the apps on this machine. `state` is `on`, `off`, or `failed`. `address` is the address of the apps on the private network, when the state is `on`. `error` says why the state is `failed`.
+Read the private network for the apps. The reply is `{"mode", "listen", "address", "state", "error", "ui_origins"}`. `mode` is `off` or `tailnet`. `listen` is the address of the apps on this machine. `state` is `on`, `off`, or `failed`. `address` is the address of the apps on the private network, when the state is `on`. `error` says why the state is `failed`. `ui_origins` lists the addresses of the Trebi UI that can show an app in a frame.
 
 ### network_set
 Put the apps on the private network, or take them off. The change applies at once. The reply is the same view as `network`. A failed apply keeps the mode: the reply has the state `failed`, and `error` says why. Tell the user when the state is `failed`. A run cannot change the network: the reply is `forbidden`.
@@ -314,7 +314,7 @@ All records of one type as one text, oldest first. A reply over 1 MiB fails with
 - `labels` (boolean, optional): `true` names the CSV columns with the field labels.
 
 ### operations
-List what one app can do: its record actions, the routes of its service, and its tools. Read this first, before `call`. The reply is `{"items": [...], "next_cursor"}`, at most 50 items. Each item has `id`, `kind` (`record`, `api`, or `tool`), `title`, `description`, and `effect` (`read`, `write`, or `destructive`). The id forms are `record.<type>.list|get|aggregate|add|change|remove`, `api.<operation id>`, and `tool.<name>`.
+List what one app can do: its record actions, the routes of its service, and its tools. Read this first, before `call`. The reply is `{"items": [...], "next_cursor"}`, at most 50 items. Each item has `id`, `kind` (`record`, `api`, or `tool`), `title`, `description`, and `effect` (`read`, `write`, or `destructive`). `missing` lists the details that the app does not give for the operation: `description`, `input`, `input.<name>`, or `output`. Be careful with such an operation. The list has no endpoint that only the page of the app uses. The id forms are `record.<type>.list|get|aggregate|add|change|remove`, `api.<operation id>`, and `tool.<name>`.
 - `app` (string, required): id or name of the app.
 - `workspace` (string, optional): workspace id. It finds an app by its name.
 - `q` (string, optional): words that the id, the title, or the description must hold.

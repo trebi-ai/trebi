@@ -83,7 +83,7 @@ func (l *Listener) writeSignIn(w http.ResponseWriter, r *http.Request, a App, st
 		return
 	}
 	h := w.Header()
-	h.Set("Content-Security-Policy", l.csp)
+	h.Set("Content-Security-Policy", pageCSP(l.uiOrigins(r.Context())))
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Cache-Control", "no-store")
 	h.Set("Content-Type", "text/html; charset=utf-8")
@@ -240,10 +240,12 @@ func (l *Listener) formPost(w http.ResponseWriter, r *http.Request, v Viewer) bo
 	return true
 }
 
-// session is the session of the cookie name of r, when there is one.
+// session is the session of the cookie name of r, when there is one. A request that another site makes has none, except for a navigation: see signInCookie.
 func (l *Listener) session(r *http.Request, name string) (signin.Session, bool, error) {
 	cookies := r.CookiesNamed(name)
-	if len(cookies) == 0 {
+	site := r.Header.Get("Sec-Fetch-Site")
+	own := site == "" || site == "same-origin" || site == "none" || r.Header.Get("Sec-Fetch-Mode") == "navigate"
+	if len(cookies) == 0 || !own {
 		return signin.Session{}, false, nil
 	}
 	sess, err := l.opts.SignIn.Session(r.Context(), cookies[0].Value)
@@ -262,13 +264,16 @@ func (l *Listener) endSession(r *http.Request, name string) (bool, error) {
 	return true, l.opts.SignIn.EndToken(context.WithoutCancel(r.Context()), r.CookiesNamed(name)[0].Value)
 }
 
-// signInCookie is the cookie name of the app at base with value.
+// signInCookie is the cookie name of the app at base with value. The Trebi UI
+// at http://<node> shows an app of https://<node> in a frame, and a browser
+// takes the two for different sites. SameSite=Lax would stop the cookie there,
+// so session applies the rule of Lax, and the policy of the page limits the frame.
 func signInCookie(name, base, value string) *http.Cookie {
 	path := appsPrefix
 	if name == guestCookie {
 		path = base
 	}
-	return &http.Cookie{Name: name, Value: value, Path: path, HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode}
+	return &http.Cookie{Name: name, Value: value, Path: path, HttpOnly: true, Secure: true, SameSite: http.SameSiteNoneMode}
 }
 
 // seeOther sends the browser to the address to. http.Redirect cleans the fragment as a path, so it does not serve here.

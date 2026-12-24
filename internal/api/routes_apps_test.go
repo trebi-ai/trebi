@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -86,7 +87,7 @@ const (
 // The app descriptions of the tests: a page, a page with a tool, and a page with a service.
 const (
 	appToolManifest = `{"schema":"trebi-app/1","kind":"app","title":"Designs","description":"Furniture designs","entry":"web/index.html","icon":"web/icon.svg",` +
-		`"runtime":{"bun":{}},"tools":[{"name":"designs","script":"src/designs.ts","description":"Make a design"}],"skill":"skill/"}`
+		`"runtime":{"bun":{}},"tools":[{"name":"designs","script":"src/designs.ts","description":"Make a design","input":{"type":"object","properties":{}},"output":{"type":"string","description":"The result"}}],"skill":"skill/"}`
 	appServiceManifest = `{"schema":"trebi-app/1","kind":"app","title":"Shop","description":"A shopping list with its own API","entry":"web/index.html",` +
 		`"runtime":{"bun":{}},"service":{"script":"src/shop.ts","routes":["/api/"]}}`
 )
@@ -595,6 +596,11 @@ func TestAppRoutesNetwork(t *testing.T) {
 	if code != http.StatusOK || body["mode"] != "off" || body["listen"] != r.apl.Addr() || body["address"] != "" || body["state"] != "off" || body["error"] != nil {
 		t.Fatalf("the network: %d %v", code, body)
 	}
+	// The node does not say its name yet.
+	origins := []any{"http://127.0.0.1:7433", "http://localhost:7433", apps.ShellOrigin}
+	if !reflect.DeepEqual(body["ui_origins"], origins) {
+		t.Fatalf("the origins of the UI: %v", body["ui_origins"])
+	}
 	if body := r.view(t, gallery); body["network_url"] != "" {
 		t.Fatalf("the address on the network while the network is off: %v", body)
 	}
@@ -640,6 +646,8 @@ func TestAppRoutesNetwork(t *testing.T) {
 	r.answer(t, "node.json", appNodeStatus)
 	if body := put("tailnet", ""); body["mode"] != "tailnet" || body["state"] != "on" || body["address"] != appNetworkAddress || body["error"] != nil || !savedMode("tailnet") {
 		t.Fatalf("the network on: %v", body)
+	} else if want := slices.Insert(origins, 2, any("http://mini.tail1234.ts.net:7433")); !reflect.DeepEqual(body["ui_origins"], want) {
+		t.Fatalf("the origins of the UI with the name of the node: %v", body["ui_origins"])
 	}
 	want := []string{"serve", "--bg", "--yes", "--set-path", "/apps", "http://" + r.apl.Addr() + "/_tailnet/apps"}
 	if !slices.ContainsFunc(r.calls(t), func(args []string) bool { return slices.Equal(args, want) }) {
@@ -1745,7 +1753,7 @@ func startAppRig(t *testing.T) *appRig {
 	t.Cleanup(pool.CloseAll)
 	r.sup.StartAll(r.ctx)
 	r.signIn = signin.New(st, appPeople{})
-	r.apl = apps.NewListener(r.apps, art, apps.ListenerOptions{Tailnet: apps.NewTailnet(r.bin), Approvals: r.appr, Viewers: apps.NewViewers(appPeople{}), SignIn: r.signIn})
+	r.apl = apps.NewListener(r.apps, art, apps.ListenerOptions{UIOrigins: func(node string) []string { return apps.UIOrigins("http", "0.0.0.0:7433", node) }, Tailnet: apps.NewTailnet(r.bin), Approvals: r.appr, Viewers: apps.NewViewers(appPeople{}), SignIn: r.signIn})
 	if _, err := r.apl.ListenAndServe("127.0.0.1:0"); err != nil {
 		t.Fatal(err)
 	}
@@ -1955,6 +1963,24 @@ func TestAppOperationRoutes(t *testing.T) {
 		code, out, _ := doJSON(t, c.method, base+c.path, c.body)
 		if raw, _ := json.Marshal(out); code != c.status || !strings.Contains(string(raw), c.want) {
 			t.Errorf("%s %s: %d %s, want %d %s", c.method, c.path, code, raw, c.status, c.want)
+		}
+	}
+
+	// all=1 gives each endpoint with its schemas and its route, also the hidden one. A version from before the save check can have gaps.
+	shop := r.save(t, "shop", appFiles(appServiceManifest, true), nil)
+	doc := `{"openapi":"3.1.0","paths":{"/x/{id}":{"get":{"operationId":"read_x","summary":"Read","parameters":[{"name":"id","in":"path","required":true}]}},
+		"/ws":{"get":{"operationId":"socket","summary":"Socket","x-trebi-hidden":"a WebSocket"}}}}`
+	if err := os.WriteFile(filepath.Join(home.AppVersionDir(shop, 1), "api.json"), []byte(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for query, want := range map[string]string{
+		"?all=1": `[{"effect":"read","id":"api.read_x","input":{"properties":{"id":{}},"required":["id"],"type":"object"},"kind":"api","method":"GET","missing":["description","input.id","output"],"path":"/x/{id}","title":"Read"},` +
+			`{"effect":"read","hidden":"a WebSocket","id":"api.socket","input":{"properties":{},"type":"object"},"kind":"api","method":"GET","path":"/ws","title":"Socket"}]`,
+		"": `[{"effect":"read","id":"api.read_x","kind":"api","missing":["description","input.id","output"],"title":"Read"}]`,
+	} {
+		code, out, _ := doJSON(t, "GET", r.base+"/v1/apps/"+shop+"/operations"+query, nil)
+		if raw, _ := json.Marshal(out["items"]); code != 200 || string(raw) != want || out["next_cursor"] != "" {
+			t.Errorf("the operations%s: %d %s, want %s", query, code, raw, want)
 		}
 	}
 }

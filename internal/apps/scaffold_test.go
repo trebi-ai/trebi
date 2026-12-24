@@ -25,6 +25,9 @@ func TestScaffoldWriteNames(t *testing.T) {
 		if len(m.Tools) != 1 || m.Tools[0].Name != "my-shop" || m.Service == nil || m.Tools[0].Script != "src/cli.ts" || m.Service.Script != "src/server.ts" {
 			t.Fatalf("the app description: %+v", m)
 		}
+		if errs := m.CheckEndpoints(os.DirFS(dir)); len(errs) > 0 {
+			t.Fatalf("the details of the endpoints: %v", errs)
+		}
 		if fm := scaffoldFrontMatter(t, dir); fm.Name != "my-shop" {
 			t.Fatalf("the skill of the app names %q", fm.Name)
 		}
@@ -48,6 +51,9 @@ func TestScaffoldWriteNames(t *testing.T) {
 		}
 		if errs := m.CheckBundle(os.DirFS(dir)); len(errs) > 0 {
 			t.Errorf("the files of the bundle: %v", errs)
+		}
+		if errs := m.CheckEndpoints(os.DirFS(dir)); len(errs) > 0 {
+			t.Errorf("the details of the endpoints: %v", errs)
 		}
 		if r := NewChecker(nil, nil, CheckOptions{}).bundleStep(os.DirFS(dir), "designs", m); r.Status != CheckPass {
 			t.Fatalf("the bundle step: %+v", r)

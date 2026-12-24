@@ -17,7 +17,9 @@ export interface RouteSpec {
   /** The query for GET and DELETE, the JSON body for each other method. */
   input?: JsonSchema;
   output?: JsonSchema;
-  /** Why the route is not for the AI. A hidden route is not in the list. */
+  /** What each parameter of the path is, by name. */
+  params?: Record<string, string>;
+  /** Why only the page uses the route. Agents cannot see or call a hidden route. */
   hidden?: string;
 }
 
@@ -95,13 +97,14 @@ export class Router {
   operations(): OperationsDoc {
     const doc: OperationsDoc = { openapi: "3.1.0", paths: {} };
     for (const { spec } of this.routes) {
-      if (spec.hidden !== undefined) continue;
       const parameters: unknown[] = [];
       const path = spec.path.replace(/:(\w+)/g, (_, name) => {
+        const description = spec.params?.[name];
         parameters.push({
           name,
           in: "path",
           required: true,
+          ...(description && { description }),
           schema: { type: "string" },
         });
         return `{${name}}`;
@@ -112,6 +115,7 @@ export class Router {
       };
       if (spec.description) op.description = spec.description;
       if (spec.effect) op["x-trebi-effect"] = spec.effect;
+      if (spec.hidden !== undefined) op["x-trebi-hidden"] = spec.hidden;
       if (spec.input && inQuery(spec.method)) {
         const required = (spec.input.required ?? []) as string[];
         const properties = (spec.input.properties ?? {}) as JsonSchema;

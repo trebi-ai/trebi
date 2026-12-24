@@ -321,8 +321,9 @@ func designEvent(a App, revision int64) store.BusEvent {
 }
 
 // Stage checks an app save and makes its staging folder. It parses the
-// description, checks the bundle, and refuses the name of another app on
-// this machine. An app with a tool or a service gets a copy of the files in
+// description, checks the bundle, refuses an endpoint with missing details
+// unless the version exists, and refuses the name of another app on this
+// machine. An app with a tool or a service gets a copy of the files in
 // a staging folder and one install there; a failed install refuses the save
 // and gives its output on the field install. With a checker, the stage
 // then runs the check in that folder, and a failed step refuses the save
@@ -336,7 +337,11 @@ func (s *Service) Stage(ctx context.Context, b artifacts.AppBundle) (artifacts.A
 	if len(errs) > 0 {
 		return artifacts.AppStage{}, &artifacts.InvalidError{Fields: errs}
 	}
-	if errs = m.CheckBundle(b.Files); len(errs) > 0 {
+	errs = m.CheckBundle(b.Files)
+	if len(errs) == 0 && !b.Existing {
+		errs = m.CheckEndpoints(b.Files)
+	}
+	if len(errs) > 0 {
 		return artifacts.AppStage{}, &artifacts.InvalidError{Fields: errs}
 	}
 	if c := s.catalog; c != nil {

@@ -17,7 +17,8 @@ const designsManifest = `{"schema":"trebi-app/1","kind":"app","title":"Designs",
   "description":"Furniture designs in 3D, with sizes, cut lists and parts",
   "entry":"web/index.html",
   "runtime":{"bun":{}},
-  "tools":[{"name":"designs","script":"src/cli.ts","description":"Make, check and build a design"}],
+  "tools":[{"name":"designs","script":"src/cli.ts","description":"Make, check and build a design",
+    "input":{"type":"object","properties":{}},"output":{"type":"string","description":"The design"}}],
   "service":null,
   "data":{"database":"app.db","serve":["designs/"]},
   "access":"private_network","skill":"skill/",
@@ -139,6 +140,7 @@ func TestParseManifest(t *testing.T) {
 		{"a long tool description", "manifest.tools[0].description", "1 to 200", func(m map[string]any) {
 			m["tools"].([]any)[0].(map[string]any)["description"] = strings.Repeat("a", 201)
 		}},
+		{"a tool output that is not a schema", "manifest.tools[0].output", "JSON Schema object", func(m map[string]any) { m["tools"].([]any)[0].(map[string]any)["output"] = "text" }},
 		{"no runtime for a tool", "manifest.runtime", "is required", func(m map[string]any) { delete(m, "runtime") }},
 		{"a runtime of Python", "manifest", "is not valid", func(m map[string]any) { m["runtime"] = map[string]any{"uv": map[string]any{"python": "3.12"}} }},
 		{"another start mode", "manifest.service.start", "always or on_demand", func(m map[string]any) { m["service"] = map[string]any{"script": "src/server.ts", "start": "sometimes"} }},

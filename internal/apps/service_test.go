@@ -627,6 +627,27 @@ func designsFiles() map[string]string {
 	}
 }
 
+// TestStageRefusesMissingDetails proves that an endpoint with gaps refuses the save before the install, and that the version before stays.
+func TestStageRefusesMissingDetails(t *testing.T) {
+	s := newAppServices(t, true, Options{})
+	v, err := saveApp(s, "ws1", "run-1", "designs", designsFiles())
+	if err != nil {
+		t.Fatal(err)
+	}
+	installs := len(s.bun.calls(t))
+	_, err = saveApp(s, "ws1", "run-1", "designs", gapFiles(t))
+	var inv *artifacts.InvalidError
+	if !errors.As(err, &inv) || !slices.Equal(fieldNames(inv.Fields), []string{"tool.designs.input", "tool.designs.output"}) {
+		t.Fatalf("a save with gaps: %v", err)
+	}
+	if n := len(s.bun.calls(t)); n != installs {
+		t.Errorf("Bun ran %d times", n-installs)
+	}
+	if a, err := s.art.Get(context.Background(), v.ArtifactID); err != nil || a.LatestVersion != 1 {
+		t.Errorf("the newest version: %+v %v", a, err)
+	}
+}
+
 // pageFiles is the bundle of a page app: a page with an app description and no code.
 func pageFiles() map[string]string {
 	return map[string]string{"trebi.json": pageManifest, "index.html": "<!doctype html><title>Notes</title><h1>Notes</h1>"}
@@ -815,6 +836,16 @@ func TestServiceDesignSurvivesSave(t *testing.T) {
 	if err != nil || len(list) != 1 || list[0].Design.Source.Icon != "default" || list[0].Design.Source.Color != "default" {
 		t.Fatalf("a stored row with an unknown icon: %+v, err %v", list, err)
 	}
+}
+
+// gapFiles is designsFiles with a tool that does not say what it takes and gives back.
+func gapFiles(t *testing.T) map[string]string {
+	t.Helper()
+	return withFile(designsFiles(), "trebi.json", withManifest(t, designsManifest, func(m map[string]any) {
+		tool := m["tools"].([]any)[0].(map[string]any)
+		delete(tool, "input")
+		delete(tool, "output")
+	}))
 }
 
 // newAppServices makes the services in a Trebi home of this test. With bun,

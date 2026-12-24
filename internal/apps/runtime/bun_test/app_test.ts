@@ -211,7 +211,13 @@ test("Router matches a route, and lists the operations", async () => {
       return new Response("list");
     })
     .route(
-      { method: "DELETE", path: "/items/:id", id: "drop_item", title: "Drop" },
+      {
+        method: "DELETE",
+        path: "/items/:id/:part",
+        id: "drop_item",
+        title: "Drop",
+        params: { id: "The id of the item" },
+      },
       (_req, params) => {
         seen.push(params);
         return new Response("drop");
@@ -250,20 +256,28 @@ test("Router matches a route, and lists the operations", async () => {
     return res && [res.status, await res.text()];
   };
   equal(await call("GET", "/items?q=a"), [200, "list"]);
-  equal(await call("DELETE", "/items/a%20b"), [200, "drop"]);
+  equal(await call("DELETE", "/items/a%20b/top"), [200, "drop"]);
   equal(await call("POST", "/find", '{"n":1}'), [200, "find"]);
   equal((await call("POST", "/find", "{"))![0], 400);
   equal(await call("PUT", "/items"), undefined);
-  equal(seen, [{ q: "a" }, { id: "a b" }, { n: 1 }]);
+  equal(seen, [{ q: "a" }, { id: "a b", part: "top" }, { n: 1 }]);
 
   const { paths } = router.operations();
-  equal(Object.keys(paths), ["/items", "/items/{id}", "/find"]);
+  equal(Object.keys(paths), ["/items", "/items/{id}/{part}", "/find", "/ws"]);
   equal(paths["/items"]!.get!.parameters, [
     { name: "q", in: "query", required: true, schema: { type: "string" } },
   ]);
-  equal(paths["/items/{id}"]!.delete!.parameters, [
-    { name: "id", in: "path", required: true, schema: { type: "string" } },
+  equal(paths["/items/{id}/{part}"]!.delete!.parameters, [
+    {
+      name: "id",
+      in: "path",
+      required: true,
+      description: "The id of the item",
+      schema: { type: "string" },
+    },
+    { name: "part", in: "path", required: true, schema: { type: "string" } },
   ]);
+  equal(paths["/ws"]!.get!["x-trebi-hidden"], "a WebSocket");
   equal(paths["/find"]!.post!["x-trebi-effect"], "read");
 });
 

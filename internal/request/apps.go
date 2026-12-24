@@ -285,6 +285,11 @@ func (a AppRef) OperationsPath(q, kind, cursor string) string {
 	return a.path("/operations", map[string]string{"q": q, "kind": kind, "cursor": cursor})
 }
 
+// EndpointsPath builds GET /v1/apps/{id}/operations?all=1: each endpoint, also the hidden ones.
+func (a AppRef) EndpointsPath() string {
+	return a.path("/operations", map[string]string{"all": "1"})
+}
+
 // OperationPath builds GET /v1/apps/{id}/operations/{op}.
 func (a AppRef) OperationPath(op string) string {
 	return a.path("/operations/"+url.PathEscape(op), nil)

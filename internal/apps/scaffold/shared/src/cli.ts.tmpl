@@ -1,4 +1,5 @@
 // The tool of the app: add and list the items.
+import { readFileSync } from "node:fs";
 import process from "node:process";
 import { parseArgs } from "node:util";
 import { JsonLog, openRecords, type RecordItem, type Records } from "@trebi/app";
@@ -26,6 +27,13 @@ export class ItemsCli {
     }
   }
 
+  /** A call of an agent: one JSON object in, and a JSON list of items out. */
+  call(input: string): void {
+    const { add } = JSON.parse(input) as { add?: string };
+    if (add === undefined) return this.list(true);
+    this.print(JSON.stringify([this.records.add("item", { name: add })]));
+  }
+
   private add(name: string, json: boolean): void {
     const item = this.records.add("item", { name });
     if (json) return this.print(JSON.stringify(item));
@@ -45,7 +53,11 @@ export class ItemsCli {
 }
 
 function main(): void {
-  new ItemsCli(openRecords()).run(process.argv.slice(2));
+  const cli = new ItemsCli(openRecords());
+  const args = process.argv.slice(2);
+  const input = args.length === 0 && !process.stdin.isTTY ? readFileSync(0, "utf8").trim() : "";
+  if (input) cli.call(input);
+  else cli.run(args);
 }
 
 if (import.meta.main) main();

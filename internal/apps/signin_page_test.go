@@ -210,6 +210,16 @@ func TestSignInCrossSite(t *testing.T) {
 		t.Fatalf("after the refused requests: %d", w.Code)
 	}
 
+	// Another site can open a page, also in a frame of the Trebi UI. It cannot use the session for another request.
+	for mode, want := range map[string]int{"navigate": http.StatusOK, "no-cors": http.StatusUnauthorized, "cors": http.StatusUnauthorized} {
+		h := signed.Clone()
+		h.Set("Sec-Fetch-Site", "cross-site")
+		h.Set("Sec-Fetch-Mode", mode)
+		if w := serve(l, http.MethodGet, galleryPage, h); w.Code != want {
+			t.Errorf("%s of another site: %d, want %d", mode, w.Code, want)
+		}
+	}
+
 	// The sign-out of a page of this address ends the session and removes both cookies.
 	h = signed.Clone()
 	h.Set("Origin", "https://"+nodeName)
@@ -232,7 +242,7 @@ func TestSignInOtherApp(t *testing.T) {
 	form := url.Values{"person": {"Emma"}, "password": {password}, "keep": {"1"}}
 
 	emma, cookie := cookieOf(t, postForm(l, gallerySignIn, form, nil))
-	if cookie.Name != personCookie || cookie.Path != "/apps/" || !cookie.HttpOnly || !cookie.Secure || cookie.SameSite != http.SameSiteLaxMode ||
+	if cookie.Name != personCookie || cookie.Path != "/apps/" || !cookie.HttpOnly || !cookie.Secure || cookie.SameSite != http.SameSiteNoneMode ||
 		cookie.MaxAge != int((30*24*time.Hour).Seconds()) {
 		t.Fatalf("the cookie of a person: %+v", cookie)
 	}
