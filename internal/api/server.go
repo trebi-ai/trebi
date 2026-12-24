@@ -399,6 +399,7 @@ func New(st *store.Store, opts Options) *Server {
 	r.WithTools(s.toolbed)
 	s.runItems = runitems.New(runitems.Options{Store: st, Config: config.Live, Skills: sk, Bed: s.toolbed, Logins: s.connectors, Alerts: s.alerts})
 	sk.WithMachine(s.runItems)
+	r.WithItems(s.runItems)
 	conn.WithMCPFinder(s.runItems)
 	s.alerts.WithMCPFinder(s.runItems)
 	r.SetParker(runs.NewParker(r, l, s.requests, s.chains, artifacts.NewRunGate(s.artifacts, r, s.alerts), toolbed.NewGate(s.toolbed), runs.NewRestartGate(r)))
@@ -451,6 +452,7 @@ func (s *Server) buildAssistantStack(filesMaxBytes int64) {
 			TrebiExe:     s.exe,
 			SkillsDir:    home.SkillsDir(),
 			Skills:       s.skills,
+			Items:        s.runItems,
 			MaxFileBytes: filesMaxBytes,
 			Host:         s.runs.SessionHost,
 			Log:          s.log,

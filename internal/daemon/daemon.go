@@ -595,6 +595,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	c.Toolbed = tb
 	c.RunItems = runitems.New(runitems.Options{Store: st, Config: config.Live, Skills: sk, Bed: tb, Logins: connector, Alerts: c.Alerts})
 	sk.WithMachine(c.RunItems)
+	r.WithItems(c.RunItems)
 	connector.WithMCPFinder(c.RunItems)
 	c.Alerts.WithMCPFinder(c.RunItems)
 	c.Folders = foldersSvc
@@ -684,6 +685,7 @@ func (c *ControlPlane) buildAssistant(cfg *config.Config, ws *workspaces.Service
 			TrebiExe:     exe,
 			SkillsDir:    home.SkillsDir(),
 			Skills:       c.Skills,
+			Items:        c.RunItems,
 			MaxFileBytes: maxFileBytes,
 			Host:         c.Runs.SessionHost,
 			Log:          c.log,

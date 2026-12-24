@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -1037,6 +1038,68 @@ func TestRunMCPFromSet(t *testing.T) {
 	waitTerminal(t, svc, run.ID)
 }
 
+type itemSource struct{ items runs.RunItems }
+
+func (s itemSource) ForRun(context.Context, string) (runs.RunItems, error) { return s.items, nil }
+
+type skillSet []skills.Resolved
+
+func (s skillSet) Resolve(context.Context, skills.RunScope) ([]skills.Resolved, error) {
+	return slices.Clone(s), nil
+}
+
+// TestLaunchRunItems proves that a run gets the items that are on, and that
+// what the job or its agent names wins, also over an item that is off.
+func TestLaunchRunItems(t *testing.T) {
+	drv := &captureDriver{}
+	svc, st, _ := cliFixture(t, drv)
+	fakeBinaries(t, "claude")
+	skill := func(name string, scope skills.Scope, prov skills.Provenance) skills.Resolved {
+		return skills.Resolved{Used: true, Skill: skills.Skill{Ref: string(scope) + "/" + name, Name: name, Scope: scope, Provenance: prov, Path: "/" + string(scope) + "/" + name}}
+	}
+	svc.WithSkills(skillSet{
+		skill("review", skills.ScopeJob, skills.ProvenanceLocal),
+		skill("on", skills.ScopeGlobal, skills.ProvenanceInherited),
+		skill("off", skills.ScopeGlobal, skills.ProvenanceInherited),
+		skill("off-named", skills.ScopeGlobal, skills.ProvenanceLocal),
+		skill("set", skills.ScopeGlobal, skills.ProvenanceLocal),
+	})
+	server := func(name, url string) runs.ToolMCP {
+		return runs.ToolMCP{Tool: name, Server: agentwire.MCPServer{Name: name, URL: url}, RunToken: true}
+	}
+	svc.WithTools(viewResolver{view: runs.ToolView{Skills: []runs.ToolSkill{{Name: "set", Dir: "/set/set"}}, MCP: []runs.ToolMCP{server("shared", "http://set/mcp")}}})
+	svc.WithItems(itemSource{runs.RunItems{
+		Instructions: "Be kind.",
+		Skills:       []runs.ToolSkill{{Name: "on", Dir: "/codex/on"}, {Name: "review", Dir: "/item/review"}, {Name: "set", Dir: "/item/set"}, {Name: "new", Dir: "/item/new"}},
+		MCP:          []runs.ToolMCP{server("shared", "http://item/mcp"), server("docs", "http://docs/mcp")},
+		LeftOut:      []runs.LeftOut{{ID: "mcp_1", Kind: "mcp", Name: "linear", Reason: runs.LeftOutLogin}},
+	}})
+	run := launchCLIJob(t, svc, func(o *runs.LaunchOpts) { o.JobSkills = []string{"off-named"} })
+	req := drv.last(t)
+	got := map[string]string{}
+	for _, s := range req.Skills {
+		got[s.Name] = s.Dir
+	}
+	want := map[string]string{"review": "/job/review", "on": "/codex/on", "off-named": "/global/off-named", "set": "/set/set", "new": "/item/new"}
+	if !maps.Equal(got, want) {
+		t.Errorf("skills = %v, want %v", got, want)
+	}
+	if req.Instructions != "Be kind." || !req.OwnSetup {
+		t.Errorf("instructions %q, own setup %v", req.Instructions, req.OwnSetup)
+	}
+	if len(req.MCPServers) != 2 || req.MCPServers[0].URL != "http://set/mcp" || req.MCPServers[1].Headers[tools.HeaderRunToken] == "" {
+		t.Errorf("servers = %+v", req.MCPServers)
+	}
+	done := waitTerminal(t, svc, run.ID)
+	if done.Tools == nil || !slices.Equal(done.Tools.MCP, []string{"shared", "docs"}) || len(done.Tools.LeftOut) != 1 || done.Tools.LeftOut[0].Name != "linear" {
+		t.Errorf("run tools = %+v", done.Tools)
+	}
+	var n int
+	if err := st.DB().QueryRow(`SELECT COUNT(*) FROM run_events WHERE run_id = ? AND kind = 'user' AND detail_json LIKE '%linear is not available: it needs a login%'`, run.ID).Scan(&n); err != nil || n != 1 {
+		t.Errorf("the prompt does not name the login: %d %v", n, err)
+	}
+}
+
 // TestConnectorLoginFailsBeforeLaunch proves a run that needs a connection
 // with no login is a failed row with reason connector_login, and nothing
 // starts.
@@ -1731,7 +1794,7 @@ func TestCLIRunTrebiMCP(t *testing.T) {
 	for _, c := range []struct{ harness, url string }{
 		{"claude", "http://run/mcp"}, // flags
 		{"gemini", "http://run/mcp"}, // session
-		{"pi", "http://user/mcp"},    // no injection on the cli runtime
+		{"pi", "http://run/mcp"},
 	} {
 		run := launchCLIJob(t, svc, func(o *runs.LaunchOpts) { o.Harness = c.harness })
 		req := drv.last(t)

@@ -104,7 +104,7 @@ func (s *Service) forRun(ctx context.Context, harnessName string) (runs.RunItems
 			out.Skills = append(out.Skills, runs.ToolSkill{Name: e.name, Dir: dir})
 		case KindMCP:
 			if s.login(e, e.server(base, v.def())).waits() {
-				out.LeftOut = append(out.LeftOut, runs.LeftOut{ID: e.id(), Kind: string(e.kind), Name: e.name, Reason: "login"})
+				out.LeftOut = append(out.LeftOut, runs.LeftOut{ID: e.id(), Kind: string(e.kind), Name: e.name, Reason: runs.LeftOutLogin})
 				continue
 			}
 			out.MCP = append(out.MCP, s.runServer(e, base, v.def()))

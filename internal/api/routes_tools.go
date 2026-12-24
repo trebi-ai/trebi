@@ -399,29 +399,46 @@ func (s *Server) handleAgentToolRemove(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// handleToolMCP forwards one MCP request of a run to the MCP server of a
-// toolbed tool of its set. Only a run whose tool view names the server
-// passes.
+// handleToolMCP forwards one MCP request of a run or a conversation to a
+// server that it was given: the one of a toolbed tool, else a run item.
 func (s *Server) handleToolMCP(w http.ResponseWriter, r *http.Request) {
-	a, ok := tools.ActorFrom(r.Context())
-	if !ok || a.RunID == "" {
+	name := r.PathValue("name")
+	a, _ := tools.ActorFrom(r.Context())
+	var given []string
+	harnessName := ""
+	switch {
+	case a.RunID != "":
+		run, err := s.runs.Get(r.Context(), a.RunID)
+		if err != nil {
+			writeErr(w, http.StatusUnauthorized, "unauthorized", "invalid run token")
+			return
+		}
+		harnessName = run.Harness
+		if run.Tools != nil {
+			given = run.Tools.MCP
+		}
+	case a.Kind == "assistant" && a.Conversation != "":
+		rec, err := s.asstStore.Get(r.Context(), a.Conversation)
+		if err != nil {
+			writeErr(w, http.StatusUnauthorized, "unauthorized", "invalid run token")
+			return
+		}
+		given, harnessName = rec.ToolMCP, rec.Harness
+	default:
 		writeErr(w, http.StatusUnauthorized, "unauthorized", "a run token is required")
 		return
 	}
-	toolName := r.PathValue("name")
-	run, err := s.runs.Get(r.Context(), a.RunID)
-	if err != nil {
-		writeErr(w, http.StatusUnauthorized, "unauthorized", "invalid run token")
+	if !slices.Contains(given, name) {
+		writeErr(w, http.StatusForbidden, "forbidden", "this run has no MCP server of "+name)
 		return
 	}
-	if run.Tools == nil || !slices.Contains(run.Tools.MCP, toolName) {
-		writeErr(w, http.StatusForbidden, "forbidden", "this run has no MCP server of "+toolName)
-		return
+	call := connectors.ToolMCPCall{Tool: name, RunID: a.RunID}
+	err := toolbed.ErrNotFound // a conversation has only run items
+	if a.RunID != "" {
+		call.Upstream, err = s.toolbed.ToolMCPUpstream(r.Context(), name, a.RunID)
 	}
-	call := connectors.ToolMCPCall{Tool: toolName, RunID: a.RunID}
-	call.Upstream, err = s.toolbed.ToolMCPUpstream(r.Context(), toolName, a.RunID)
 	if errors.Is(err, toolbed.ErrNotFound) {
-		up, err := s.runItems.Upstream(r.Context(), toolName, run.Harness)
+		up, err := s.runItems.Upstream(r.Context(), name, harnessName)
 		if err != nil {
 			writeItemResult(w, 0, nil, err)
 			return

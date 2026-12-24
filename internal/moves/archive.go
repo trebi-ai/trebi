@@ -113,7 +113,7 @@ var tables = []tableSpec{ //nolint:gochecknoglobals // read-only table list; the
 	{name: "conversation_people", where: inConvs},
 	{name: "channel_pointers", where: byWS},
 	{name: "assistant_sessions", where: byWS, clear: map[string]any{
-		"status": "closed", "vendor_id": "", "actor_token_hash": "", "visor_session_id": nil, "visor_seq": 0,
+		"status": "closed", "vendor_id": "", "actor_token_hash": "", "tool_mcp_json": "[]", "visor_session_id": nil, "visor_seq": 0,
 	}},
 	{name: "events", ignore: true, where: `id IN (SELECT trigger_event_id FROM runs WHERE workspace_id = ?
 		UNION SELECT event_id FROM event_queue WHERE workspace_id = ?

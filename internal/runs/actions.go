@@ -258,13 +258,9 @@ func (s *Service) ActionsSupported(ctx context.Context, harness, runtime string,
 	}
 	tool := agentcli.Detect(harness)
 	if runtime == "cli" {
-		// pi takes MCP servers only in a per-run home, which trebi does not
-		// give it (Part M).
-		if tool.Name() != agentcli.Pi {
-			det, err := s.agentwireRuntime().Detect(ctx, agentwire.Harness(tool.Name()))
-			if err == nil && det.Features.MCPInject != "" && det.Features.MCPInject != agentwire.MCPNone {
-				return nil
-			}
+		det, err := s.agentwireRuntime().Detect(ctx, agentwire.Harness(tool.Name()))
+		if err == nil && det.Features.MCPInject != "" && det.Features.MCPInject != agentwire.MCPNone {
+			return nil
 		}
 	} else if _, ok := tool.(agentcli.MCPInjector); ok {
 		return nil

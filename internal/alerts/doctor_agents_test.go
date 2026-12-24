@@ -78,7 +78,7 @@ func TestDoctorUsesLaunchView(t *testing.T) {
 	// job with no list of its own inherits that kit.
 	writeJob(t, st, dir, "research/daily", "job", "research", "---\n---\n\nRun.\n")
 	// An agent with a top-level list: it adds to the kit list.
-	writeJob(t, st, dir, "pi-agent", "agent", "", "---\nharness: pi\nconnectors: [gh]\nkit:\n  connectors: [kit-ghost, email]\n---\n\nRun.\n")
+	writeJob(t, st, dir, "pi-agent", "agent", "", "---\nharness: pi\nruntime: tui\nconnectors: [gh]\nkit:\n  connectors: [kit-ghost, email]\n---\n\nRun.\n")
 	byID := map[string]DoctorFinding{}
 	for _, f := range agentKitFindings(st, nil, launchView(t, st)) {
 		byID[f.ID+"|"+f.Code] = f
@@ -87,7 +87,7 @@ func TestDoctorUsesLaunchView(t *testing.T) {
 		t.Fatalf("owned job does not see the owner kit: %+v", byID)
 	}
 	if _, ok := byID["connector-ws-pi-agent-gh|kit_actions_unsupported"]; !ok {
-		t.Fatalf("pi MCP action not reported: %+v", byID)
+		t.Fatalf("MCP action of a pi pane not reported: %+v", byID)
 	}
 	if _, ok := byID["connector-ws-pi-agent-kit-ghost|kit_connector_missing"]; !ok {
 		t.Fatalf("kit list not merged with the top-level list: %+v", byID)

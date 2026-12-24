@@ -107,6 +107,8 @@ type Options struct {
 	// Skills adds the workspace skills to a session. Nil keeps the selected
 	// global skills only.
 	Skills skillResolver
+	// Items gives the run items. Nil gives none.
+	Items runs.ItemSource
 	// MaxFileBytes caps the native file tools.
 	MaxFileBytes int64
 	// Host gives the agent-visor that runs the vendor harnesses, so a turn
@@ -1183,6 +1185,24 @@ func (m *Manager) SetSecrets(x secretExpander) {
 	m.mu.Lock()
 	m.secrets = x
 	m.mu.Unlock()
+}
+
+// sessionItems gives the run items of a new session, for its token.
+func (m *Manager) sessionItems(ctx context.Context, harness, token string) runs.RunItems {
+	if m.opts.Items == nil {
+		return runs.RunItems{}
+	}
+	items, err := m.opts.Items.ForRun(ctx, harness)
+	if err != nil {
+		m.log.Warn("run items", "harness", harness, "err", err)
+	}
+	if harness == HarnessNative {
+		items.MCP = nil // one server that does not start would end a native session
+	}
+	for i := range items.MCP {
+		items.MCP[i].Server = items.MCP[i].ServerFor(token)
+	}
+	return items
 }
 
 // evictForCap makes room for one session of pool. It applies keyCap to the

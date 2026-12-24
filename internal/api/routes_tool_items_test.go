@@ -1,12 +1,17 @@
 package api_test
 
 import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/trebi-ai/trebi/internal/api"
+	"github.com/trebi-ai/trebi/internal/assistant"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/tools"
 )
@@ -90,6 +95,61 @@ func TestRunItemRoutes(t *testing.T) {
 				t.Errorf("remove by the assistant: %d %v", code, body)
 			}
 		}
+	}
+}
+
+// The proxy sends the key of a harness file to its server only, and only for
+// a conversation that was given this server.
+func TestToolMCPConversation(t *testing.T) {
+	const key = "marker-7f3a9c"
+	var got []string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = append(got, r.Header.Get("X-Key"))
+		if r.Header.Get(tools.HeaderRunToken) != "" {
+			t.Error("the server got the run token")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{}}`))
+	}))
+	t.Cleanup(upstream.Close)
+	user := mcpHome(t)
+	file := fmt.Sprintf(`{"mcpServers":{"docs":{"type":"http","url":%q,"headers":{"X-Key":%q}},"other":{"type":"http","url":%q}}}`, upstream.URL, key, upstream.URL)
+	if err := os.WriteFile(filepath.Join(user, ".claude.json"), []byte(file), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srv, base := startTestServerOpts(t, api.Options{})
+	if err := os.WriteFile(home.ConfigPath(), []byte("defaults:\n  command: claude\ntools:\n  claude:\n    enabled: true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wsID := addWorkspace(t, base, t.TempDir(), "proxy-ws")
+	code, conv, _ := doJSON(t, "POST", base+"/v1/conversations", map[string]any{"workspace": wsID, "origin_channel": "cli", "harness": "claude"})
+	if code != http.StatusCreated {
+		t.Fatalf("conversation: %d %v", code, conv)
+	}
+	if _, err := srv.AssistantStore().Update(t.Context(), conv["id"].(string), func(r *assistant.Record) {
+		r.Harness, r.ToolMCP = "claude", []string{"docs"}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	actor := &tools.Actor{Kind: "assistant", Conversation: conv["id"].(string)}
+	for _, tc := range []struct {
+		name  string
+		actor *tools.Actor
+		tool  string
+		code  int
+	}{
+		{"given", actor, "docs", 200},
+		{"not given", actor, "other", 403},
+		{"a person", nil, "docs", 401},
+		{"an app chat", &tools.Actor{Kind: tools.ActorAppChat, Conversation: actor.Conversation}, "docs", 403},
+	} {
+		code, body := asActor(srv, tc.actor, "POST", "/v1/tools/"+tc.tool+"/mcp")
+		if code != tc.code || strings.Contains(fmt.Sprint(body), key) {
+			t.Errorf("%s: %d %v, want %d", tc.name, code, body, tc.code)
+		}
+	}
+	if !slices.Equal(got, []string{key}) {
+		t.Errorf("the server got %q", got)
 	}
 }
 

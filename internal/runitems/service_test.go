@@ -122,7 +122,8 @@ func TestScan(t *testing.T) {
 	if len(l.Errors) != 1 || l.Errors[0].Harness != "cursor" || strings.Contains(l.Errors[0].Message, "marker") {
 		t.Errorf("errors = %+v", l.Errors)
 	}
-	if len(l.Harnesses) != 3 || !l.Harnesses[0].Default || l.Harnesses[0].Instructions != "found" || l.Harnesses[2].Instructions != "unsupported" {
+	if len(l.Harnesses) != 3 || !l.Harnesses[0].Default || l.Harnesses[0].Instructions != "found" || l.Harnesses[2].Instructions != "unsupported" ||
+		len(l.Harnesses[0].LoadsItself) != 0 || len(l.Harnesses[2].LoadsItself) != 3 {
 		t.Errorf("harnesses = %+v", l.Harnesses)
 	}
 	d, err := f.svc.Get(t.Context(), f.item("Commits").ID)
@@ -281,7 +282,10 @@ func TestOwnItems(t *testing.T) {
 // newFixture has Claude Code, Codex, and Cursor in a new user home.
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
-	dir := t.TempDir()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("HOME", dir)
 	old := home.Base()
 	home.SetBase(filepath.Join(dir, ".trebi"))

@@ -314,6 +314,15 @@ func (s *Service) harnesses(cfg *config.Config) []Harness {
 			continue
 		}
 		h := Harness{Name: info.Name, Label: info.Label, Base: cfg.HarnessBase(info.Name), LoadsItself: []Kind{}}
+		held := agentwire.OwnSetupSupport(agentwire.Harness(h.Base))
+		for _, k := range []struct {
+			kind Kind
+			held bool
+		}{{KindSkill, held.Skills}, {KindMCP, held.MCP}, {KindInstruction, held.Instructions}} {
+			if !k.held {
+				h.LoadsItself = append(h.LoadsItself, k.kind)
+			}
+		}
 		h.Default = h.Name == defaultHarness(cfg)
 		h.InstructionsPath, h.Instructions = s.machine.instructionFile(h.Base)
 		if h.Default {

@@ -821,7 +821,9 @@ func migrations() []string {
 		CREATE TABLE run_item_state (
 			key   TEXT PRIMARY KEY,
 			value TEXT NOT NULL
-		);`,
+		);
+		-- the servers behind the proxy that a conversation was given
+		ALTER TABLE assistant_sessions ADD COLUMN tool_mcp_json TEXT NOT NULL DEFAULT '[]';`,
 	}
 }
 

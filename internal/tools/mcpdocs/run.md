@@ -50,7 +50,7 @@ Launch one run now. This action is the canonical launch; `job.run` calls it with
 - `skip_checks` (boolean, optional): passes the check steps of a job that runs steps.
 
 ### show
-Read one run. `folder_env` lists the key names that the run got from the `.env` file in its working dir, the skipped lines, and `overridden` (keys that a job value replaced). It never holds a value.
+Read one run. `folder_env` lists the key names that the run got from the `.env` file in its working dir, the skipped lines, and `overridden` (keys that a job value replaced). It never holds a value. `tools` lists the tools and the MCP servers that the run got (`needs`, `mcp`), and `left_out`: the items that are on but that the run did not get, each `{id, kind, name, reason}`. A `reason` is `login` (the server waits for a login) or `unsupported` (the harness takes no server).
 - `id` (string, required): run id.
 - `wait_ms` (number, optional): long-poll until the run ends, up to 120000 ms. The response is the final run row.
 
