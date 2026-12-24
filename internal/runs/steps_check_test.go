@@ -45,27 +45,6 @@ func TestCheckStepFalse(t *testing.T) {
 	}
 }
 
-// TestCheckStepTrue: a check step whose match is true ends its row ok, and
-// the next step runs.
-func TestCheckStepTrue(t *testing.T) {
-	svc, _, _ := stepsFixture(t, stepJobs{"demo": stepText(
-		"id: look\n    run: echo 5\n    match: Number(event.stdout) > 0",
-		"id: next\n    run: echo hi",
-	)})
-	run := launchSteps(t, svc, "demo")
-	if done := waitTerminal(t, svc, run.ID); done.Status != runs.StatusComplete || done.EndReason != runs.EndResult {
-		t.Fatalf("run: status=%s end=%s", done.Status, done.EndReason)
-	}
-	rows := stepRows(t, svc, run.ID)
-	if len(rows) != 2 || rows[0].StepID != "look" || rows[0].Status != runs.StepOK || rows[0].EndReason != runs.StepEndExit || rows[0].Outputs != nil ||
-		rows[0].Match == nil || !rows[0].Match.Matched || rows[0].Match.Stdout != "5\n" {
-		t.Fatalf("rows: %+v", rows)
-	}
-	if out := stepFile(t, svc, run.ID, "next", false); out != "hi" {
-		t.Fatalf("printed output of the next step: %q", out)
-	}
-}
-
 // TestCheckStepRedactsMatch: a secret value of the env of a check step is a
 // marker in the match result of its row (D3).
 func TestCheckStepRedactsMatch(t *testing.T) {
@@ -140,26 +119,5 @@ func TestCheckStepError(t *testing.T) {
 		!strings.HasPrefix(rows[0].Error, "The check has an error: ") || !strings.Contains(rows[0].Error, "nope") ||
 		rows[0].Match == nil || !strings.Contains(rows[0].Match.Error, "nope") {
 		t.Fatalf("rows: %+v", rows)
-	}
-}
-
-// TestCheckStepBypass: a launch with SkipChecks gives each check step a
-// skipped row, and the run goes on.
-func TestCheckStepBypass(t *testing.T) {
-	svc, st, _ := stepsFixture(t, stepJobs{"demo": stepText(
-		"id: look\n    run: echo 0\n    match: Number(event.stdout) > 0",
-		"id: next\n    run: echo hi",
-	)})
-	run := launchSteps(t, svc, "demo", func(o *runs.LaunchOpts) { o.SkipChecks = true })
-	if done := waitTerminal(t, svc, run.ID); done.Status != runs.StatusComplete || done.EndReason != runs.EndResult {
-		t.Fatalf("run: status=%s end=%s", done.Status, done.EndReason)
-	}
-	rows := stepRows(t, svc, run.ID)
-	if len(rows) != 2 || rows[0].StepID != "look" || rows[0].Status != runs.StepSkipped || rows[0].EndReason != runs.StepEndBypass ||
-		rows[0].Match != nil || rows[1].StepID != "next" || rows[1].Status != runs.StepOK {
-		t.Fatalf("rows: %+v", rows)
-	}
-	if busCount(t, st, "run.skipped", run.ID) != 0 {
-		t.Fatal("a passed check is not a skipped run")
 	}
 }

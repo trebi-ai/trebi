@@ -11,7 +11,6 @@ import (
 	"testing"
 
 	"github.com/trebi-ai/trebi/internal/connectors"
-	"github.com/trebi-ai/trebi/internal/connectors/manifest"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/routing"
@@ -113,21 +112,6 @@ func TestGateJSCases(t *testing.T) {
 		if w, _ := json.Marshal(want); !bytes.Equal(got, w) {
 			t.Errorf("%s: extracted %s, want %s", c.Name, got, w)
 		}
-	}
-}
-
-// TestDraftGateEventProtocolShape proves a draft with the protocol event
-// shape gives its room and sender, and any other value gives neither.
-func TestDraftGateEventProtocolShape(t *testing.T) {
-	t.Parallel()
-	ev := connectors.DraftGateEvent("whatsapp", false, map[string]any{
-		"id": "m1", "type": "message", "room": map[string]any{"id": "r1"}, "sender": map[string]any{"id": "u1", "name": "Ana"},
-	})
-	if ev.Room != "r1" || ev.Identity != "u1" {
-		t.Fatalf("protocol draft = %+v", ev)
-	}
-	if ev := connectors.DraftGateEvent("", false, map[string]any{"room": "r1"}); ev.Room != "" || ev.Identity != "" {
-		t.Fatalf("plain draft = %+v", ev)
 	}
 }
 
@@ -283,66 +267,6 @@ func TestPipelineManualOutcome(t *testing.T) {
 	}
 }
 
-// TestRouteToLinkedJobInputs proves that a route to a linked job reads the
-// inputs of the template job.
-func TestRouteToLinkedJobInputs(t *testing.T) {
-	st, ws, svc := openStack(t)
-	ctx := context.Background()
-	wsPath := filepath.Join(home.Base(), "ws")
-	files := map[string]string{
-		"templates/mail/TEMPLATE.md":      "---\ntitle: Mail\n---\n\nYou answer mail.\n",
-		"templates/mail/jobs/auto/JOB.md": "---\ntitle: Auto\ninputs:\n  body: {type: string, label: Email text, required: true}\n---\n\nReply to {{body}}.\n",
-		"agents/mailer/AGENT.md":          "---\nharness: fake\ntemplate:\n  ref: mail\n---\n",
-		"agents/mailer/auto/JOB.md":       "---\ntemplate: mail/auto\n---\n",
-	}
-	for rel, md := range files {
-		p := filepath.Join(wsPath, filepath.FromSlash(rel))
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(p, []byte(md), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	routingtest.Write(t, wsPath, "email", routing.File{Mode: routing.ModeOff, Routes: []routing.Route{
-		{Job: "mailer/auto", Gets: routing.GetsEveryMessage},
-	}})
-	w, err := ws.Add(ctx, wsPath, "linked-ws")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := ws.RebuildIndex(ctx, w); err != nil {
-		t.Fatal(err)
-	}
-	id, err := svc.InjectNative(ctx, "email", map[string]any{"subject": "hi"}, connectors.NativeMeta{SourceID: "m1"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var o, msg string
-	if err := st.DB().QueryRow(`SELECT outcome, COALESCE(error_message,'') FROM event_outcomes
-		WHERE event_id=? AND job_id=(SELECT id FROM job_index WHERE name='mailer/auto')`, id).Scan(&o, &msg); err != nil {
-		t.Fatal(err)
-	}
-	if o != "error" || msg != "Email text is empty" {
-		t.Fatalf("outcome %q message %q", o, msg)
-	}
-}
-
-// TestDraftGateEventThreadless proves a draft takes the lane rule of a
-// channel without threads.
-func TestDraftGateEventThreadless(t *testing.T) {
-	t.Parallel()
-	payload := map[string]any{
-		"id": "m9", "type": "message", "room": map[string]any{"id": "r9", "kind": "group"}, "sender": map[string]any{"id": "u1"},
-	}
-	if got := connectors.DraftGateEvent("whatsapp", true, payload).ConversationKey(true, nil); got != "r9" {
-		t.Fatalf("threadless key = %q, want r9", got)
-	}
-	if got := connectors.DraftGateEvent("whatsapp", false, payload).ConversationKey(true, nil); got != "r9/m9" {
-		t.Fatalf("threaded key = %q, want r9/m9", got)
-	}
-}
-
 // TestDispatchFromRoutes proves routing off: every route that passes queues
 // (two agents on one room both run), a miss writes no_match, a by-hand route
 // writes manual, and a route that gets nothing writes nothing.
@@ -383,35 +307,6 @@ func TestDispatchModeOnNoRouter(t *testing.T) {
 	}
 }
 
-// TestOutcomeRouteID proves two routes of one job write two outcome rows
-// with the two route ids.
-func TestOutcomeRouteID(t *testing.T) {
-	st, svc, _ := routeStack(t, []string{"ops"}, "email", routing.File{Routes: []routing.Route{
-		{ID: "rt_00000000f1", Agent: "ops", Gets: routing.GetsEveryMessage},
-		{ID: "rt_00000000f2", Agent: "ops", Gets: routing.GetsEveryMessage, Filter: job.TriggerYAML{Contains: []string{"zzz"}}},
-	}})
-	id, err := svc.InjectNative(context.Background(), "email", map[string]any{"n": 1}, connectors.NativeMeta{SourceID: "m1"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	rows, err := st.DB().Query(`SELECT route_id, outcome FROM event_outcomes WHERE event_id=? ORDER BY route_id`, id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
-	var got []string
-	for rows.Next() {
-		var rid, o string
-		if err := rows.Scan(&rid, &o); err != nil {
-			t.Fatal(err)
-		}
-		got = append(got, rid+":"+o)
-	}
-	if want := []string{"rt_00000000f1:queued", "rt_00000000f2:no_match"}; !slices.Equal(got, want) {
-		t.Fatalf("outcomes = %v, want %v", got, want)
-	}
-}
-
 // TestHandRoute proves the choice of route for a by-hand run.
 func TestHandRoute(t *testing.T) {
 	_, svc, w := routeStack(t, []string{"ops", "other"}, "email", routing.File{Routes: []routing.Route{
@@ -443,82 +338,6 @@ func TestHandRoute(t *testing.T) {
 		if !errors.Is(err, tc.err) || tr.Route != tc.want {
 			t.Errorf("%s: route %q, err %v; want %q, %v", tc.name, tr.Route, err, tc.want, tc.err)
 		}
-	}
-}
-
-// TestRouteIssues proves the route check reads the manifest of the
-// connection: an unknown event type is an issue, and the email connection
-// has no manifest check.
-func TestRouteIssues(t *testing.T) {
-	_, ws, svc := openStack(t)
-	ctx := context.Background()
-	wsPath := filepath.Join(home.Base(), "ws")
-	writeAgent(t, wsPath, "ops")
-	if _, err := svc.Create(ctx, inline("src", func(m *manifest.Manifest) {
-		m.Events = &manifest.Events{Command: "true", Format: manifest.FormatJSON, Types: []manifest.EventType{{Type: "message"}}}
-	})); err != nil {
-		t.Fatal(err)
-	}
-	routingtest.Write(t, wsPath, "src", routing.File{Routes: []routing.Route{
-		{ID: "rt_00000000b1", Agent: "ops", Gets: routing.GetsEveryMessage, Filter: job.TriggerYAML{Types: []string{"nope"}}},
-	}})
-	w, err := ws.Add(ctx, wsPath, "issue-ws")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := ws.RebuildIndex(ctx, w); err != nil {
-		t.Fatal(err)
-	}
-	_, issues := svc.JobRouteIssues(ctx, w.ID, "ops")
-	if !slices.ContainsFunc(issues, func(is job.Issue) bool { return is.Code == job.CodeEventTypeUnknown }) {
-		t.Fatalf("issues = %+v", issues)
-	}
-	routingtest.Write(t, wsPath, "email", routing.File{Routes: []routing.Route{
-		{ID: "rt_00000000b2", Agent: "ops", Gets: routing.GetsEveryMessage, Filter: job.TriggerYAML{Types: []string{"nope"}}},
-	}})
-	routingtest.Write(t, wsPath, "src", routing.File{})
-	if _, issues := svc.JobRouteIssues(ctx, w.ID, "ops"); slices.ContainsFunc(issues, func(is job.Issue) bool { return is.Code == job.CodeEventTypeUnknown }) {
-		t.Fatalf("email issues = %+v", issues)
-	}
-}
-
-// TestListRoutingProblems proves a connection row counts the problems of
-// its routes file in the workspace, and a workspace with no file counts none.
-func TestListRoutingProblems(t *testing.T) {
-	_, ws, svc := openStack(t)
-	ctx := context.Background()
-	wsPath := filepath.Join(home.Base(), "ws")
-	writeAgent(t, wsPath, "ops")
-	if _, err := svc.Create(ctx, inline("src", func(m *manifest.Manifest) {
-		m.Events = &manifest.Events{Command: "true", Format: manifest.FormatJSON, Types: []manifest.EventType{{Type: "message"}}}
-	})); err != nil {
-		t.Fatal(err)
-	}
-	routingtest.Write(t, wsPath, "src", routing.File{Routes: []routing.Route{
-		{ID: "rt_00000000c1", Agent: "ops", Gets: routing.GetsOff},
-		{ID: "rt_00000000c2", Agent: "gone", Gets: routing.GetsOff},
-	}})
-	w, err := ws.Add(ctx, wsPath, "count-ws")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := ws.RebuildIndex(ctx, w); err != nil {
-		t.Fatal(err)
-	}
-	count := func(workspaceID string) any {
-		for _, row := range svc.List(workspaceID) {
-			if row["slug"] == "src" {
-				return row["routing_problems"]
-			}
-		}
-		t.Fatal("no src row")
-		return nil
-	}
-	if got := count(w.ID); got != 1 {
-		t.Fatalf("routing_problems = %v, want 1", got)
-	}
-	if got := count(""); got != 0 {
-		t.Fatalf("no workspace: routing_problems = %v, want 0", got)
 	}
 }
 

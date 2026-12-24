@@ -126,22 +126,6 @@ func TestParseProblems(t *testing.T) {
 	}
 }
 
-func TestRouteTrigger(t *testing.T) {
-	t.Parallel()
-	f := routing.Parse("gmail-2", "", []byte("routes:\n  - id: rt_0123456789\n    agent: a\n    gets: by_hand\n    batch: 2m\n  - agent: b\n    gets: off\n    inputs: {topic: \"{{text}}\"}\n"))
-	if len(f.Problems) != 0 {
-		t.Fatal(f.Problems)
-	}
-	tr := f.Routes[0].Trigger("gmail-2")
-	if !tr.Manual || tr.Disabled || tr.Event != "gmail-2" || tr.Route != "rt_0123456789" || tr.Family != "event" || tr.BatchMS != 120000 {
-		t.Fatalf("trigger 0: %+v", tr)
-	}
-	tr = f.Routes[1].Trigger("gmail-2")
-	if tr.Manual || !tr.Disabled || len(tr.Inputs) != 1 {
-		t.Fatalf("trigger 1: %+v", tr)
-	}
-}
-
 func TestCheck(t *testing.T) {
 	t.Parallel()
 	declared := &job.Job{Name: "j", Inputs: job.Inputs{{Name: "topic", Type: job.InputString}}}

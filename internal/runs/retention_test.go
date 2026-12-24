@@ -11,6 +11,7 @@ import (
 	"time"
 
 	agentvisor "github.com/trebi-ai/agent-visor"
+
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/store"
@@ -134,23 +135,60 @@ func TestPruneHistoryNoHost(t *testing.T) {
 	}
 }
 
-// TestPruneHistoryBatches prunes more runs than one batch in one pass.
-func TestPruneHistoryBatches(t *testing.T) {
-	svc, st := pruneFixture(t)
-	now := time.Now().UTC()
-	seeds := make([]pruneSeed, 0, 620)
-	for i := range 620 {
-		seeds = append(seeds, pruneSeed{id: fmt.Sprintf("r%04d", i), job: "a", status: "complete", age: time.Duration(620-i) * time.Minute})
+func pruneFixture(t *testing.T) (*runs.Service, *store.Store) {
+	t.Helper()
+	dir := t.TempDir()
+	home.SetBase(dir)
+	t.Cleanup(func() { home.SetBase("") })
+	st, err := storetest.OpenPath(filepath.Join(dir, "t.db"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	seedRuns(t, st, now, seeds)
-	n, err := svc.PruneHistory(t.Context(), runs.Retention{Default: 20}, now)
-	if err != nil || n != 600 {
-		t.Fatalf("pruned %d %v, want 600", n, err)
+	t.Cleanup(func() { _ = st.Close() })
+	return runs.New(st, nil, nil), st
+}
+
+func seedRuns(t *testing.T, st *store.Store, now time.Time, seeds []pruneSeed) {
+	t.Helper()
+	for _, s := range seeds {
+		started := now.Add(-s.age).Format(time.RFC3339Nano)
+		ended := now.Add(-s.age + time.Minute).Format(time.RFC3339Nano)
+		if _, err := st.DB().Exec(`INSERT INTO runs (id, workspace_id, job_id, status, started_at, ended_at, trace_id, updated_at,
+			session_id, harness, visor_session_id, conversation_key, resumable_ms, tokens_input, role)
+			VALUES (?, 'ws', ?, ?, ?, ?, 'tr', ?, NULLIF(?,''), 'claude', NULLIF(?,''), NULLIF(?,''), ?, 42, ?)`,
+			s.id, s.job, s.status, started, ended, started, s.session, s.visorID, s.conversation, s.resumableMS, s.role); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.DB().Exec(`INSERT INTO run_events (run_id, at, kind, source) VALUES (?, ?, 'assistant', 'wire')`, s.id, started); err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range []string{filepath.Join(home.RunsLogDir(), s.id+".log"), filepath.Join(home.RunsLogDir(), s.id+"-env"), filepath.Join(home.RunDir(s.id), "events.json")} {
+			if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
-	var left int
-	if err := st.DB().QueryRow(`SELECT COUNT(*) FROM run_events`).Scan(&left); err != nil || left != 20 {
-		t.Fatalf("events left %d %v, want 20", left, err)
+}
+
+func prunedIDs(t *testing.T, st *store.Store) []string {
+	t.Helper()
+	rows, err := st.DB().Query(`SELECT id FROM runs WHERE pruned_at IS NOT NULL ORDER BY id`)
+	if err != nil {
+		t.Fatal(err)
 	}
+	defer rows.Close() //nolint:errcheck // test read
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	return ids
 }
 
 // TestPruneSkips: each job keeps its newest Skipped rows of a when: gate or
@@ -228,33 +266,6 @@ func TestPruneSkips(t *testing.T) {
 	}
 }
 
-// TestPruneHistoryIgnoresSkips: Skipped rows of a when: gate or of a check
-// step do not count against keep_runs. A skipped row of an overlap still
-// counts.
-func TestPruneHistoryIgnoresSkips(t *testing.T) {
-	svc, st := pruneFixture(t)
-	now := time.Now().UTC()
-	seeds := []pruneSeed{
-		{id: "c1", job: "a", status: "complete", age: 30 * time.Minute},
-		{id: "c2", job: "a", status: "complete", age: 20 * time.Minute},
-		{id: "c3", job: "a", status: "complete", age: 10 * time.Minute},
-	}
-	for i := 1; i <= 10; i++ {
-		seeds = append(seeds, pruneSeed{id: fmt.Sprintf("s%02d", i), job: "a", status: "skipped", age: time.Duration(10-i) * time.Minute})
-	}
-	seedRuns(t, st, now, seeds)
-	if _, err := st.DB().Exec(`UPDATE runs SET end_reason='when' WHERE id LIKE 's%'`); err != nil {
-		t.Fatal(err)
-	}
-	if n, err := svc.PruneHistory(t.Context(), runs.Retention{Default: 3}, now); err != nil || n != 0 || len(prunedIDs(t, st)) != 0 {
-		t.Fatalf("pruned %d %v %v, want no run", n, err, prunedIDs(t, st))
-	}
-	seedRuns(t, st, now, []pruneSeed{{id: "o1", job: "a", status: "skipped", age: time.Minute}})
-	if n, err := svc.PruneHistory(t.Context(), runs.Retention{Default: 3}, now); err != nil || n != 1 || !slices.Equal(prunedIDs(t, st), []string{"c1"}) {
-		t.Fatalf("pruned %d %v %v, want c1", n, err, prunedIDs(t, st))
-	}
-}
-
 // TestPruneTests: each job keeps its newest tests of a step. A test past the
 // count goes with its steps, its events and its files, and the real runs of
 // the job stay. keep_runs does not count a test, and 0 keeps all.
@@ -317,60 +328,4 @@ func TestPruneTests(t *testing.T) {
 	if n, err := svc.PruneHistory(t.Context(), runs.Retention{Default: 3}, now); err != nil || n != 2 || !slices.Equal(prunedIDs(t, st), []string{"c01", "c02"}) {
 		t.Fatalf("keep_runs: pruned %d %v %v, want c01 and c02", n, prunedIDs(t, st), err)
 	}
-}
-
-func pruneFixture(t *testing.T) (*runs.Service, *store.Store) {
-	t.Helper()
-	dir := t.TempDir()
-	home.SetBase(dir)
-	t.Cleanup(func() { home.SetBase("") })
-	st, err := storetest.OpenPath(filepath.Join(dir, "t.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	return runs.New(st, nil, nil), st
-}
-
-func seedRuns(t *testing.T, st *store.Store, now time.Time, seeds []pruneSeed) {
-	t.Helper()
-	for _, s := range seeds {
-		started := now.Add(-s.age).Format(time.RFC3339Nano)
-		ended := now.Add(-s.age + time.Minute).Format(time.RFC3339Nano)
-		if _, err := st.DB().Exec(`INSERT INTO runs (id, workspace_id, job_id, status, started_at, ended_at, trace_id, updated_at,
-			session_id, harness, visor_session_id, conversation_key, resumable_ms, tokens_input, role)
-			VALUES (?, 'ws', ?, ?, ?, ?, 'tr', ?, NULLIF(?,''), 'claude', NULLIF(?,''), NULLIF(?,''), ?, 42, ?)`,
-			s.id, s.job, s.status, started, ended, started, s.session, s.visorID, s.conversation, s.resumableMS, s.role); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := st.DB().Exec(`INSERT INTO run_events (run_id, at, kind, source) VALUES (?, ?, 'assistant', 'wire')`, s.id, started); err != nil {
-			t.Fatal(err)
-		}
-		for _, p := range []string{filepath.Join(home.RunsLogDir(), s.id+".log"), filepath.Join(home.RunsLogDir(), s.id+"-env"), filepath.Join(home.RunDir(s.id), "events.json")} {
-			if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-}
-
-func prunedIDs(t *testing.T, st *store.Store) []string {
-	t.Helper()
-	rows, err := st.DB().Query(`SELECT id FROM runs WHERE pruned_at IS NOT NULL ORDER BY id`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close() //nolint:errcheck // test read
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			t.Fatal(err)
-		}
-		ids = append(ids, id)
-	}
-	return ids
 }

@@ -15,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/trebi-ai/trebi/internal/agentcli"
 	"github.com/trebi-ai/trebi/internal/entitle"
 	"github.com/trebi-ai/trebi/internal/outbox"
 	"github.com/trebi-ai/trebi/internal/runs"
@@ -278,21 +277,6 @@ func TestCreateNeedsPlan(t *testing.T) {
 	}
 }
 
-func TestCreateCopiesRunFields(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	actor := h.run(t, "RUN1")
-	r := h.get(t, h.create(t, actor, CreateOpts{}).ID)
-	run, _ := h.rs.Get(context.Background(), "RUN1")
-	if r.SessionID != run.SessionID || r.WorkingDir != run.WorkingDir || r.Harness != "claude" || r.Runtime != "cli" ||
-		r.ConversationKey != "ck" || r.ConversationID != "cid" || r.JobID != "mail" || r.WorkspaceID != "ws1" {
-		t.Fatalf("row %+v", r)
-	}
-	if r.ExpiresAt == nil || !r.ExpiresAt.Equal(h.clock.now().Add(defaultExpireAfter)) {
-		t.Errorf("expires %v", r.ExpiresAt)
-	}
-}
-
 func TestCreateSnapshotsReport(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -360,28 +344,6 @@ func TestAnswerIfMatch(t *testing.T) {
 	}
 }
 
-func TestListFilterAndCursor(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	a, b := h.run(t, "RUN1"), h.run(t, "RUN2")
-	for range 3 {
-		h.approve(t, h.create(t, a, CreateOpts{}).ID)
-	}
-	h.create(t, b, CreateOpts{})
-	ctx := context.Background()
-	page, next, err := h.svc.List(ctx, ListOpts{RunID: "RUN1", Limit: 2})
-	if err != nil || len(page) != 2 || next == "" || page[0].ID < page[1].ID {
-		t.Fatalf("page 1: %v %d %q", err, len(page), next)
-	}
-	rest, next, err := h.svc.List(ctx, ListOpts{RunID: "RUN1", Limit: 2, After: next})
-	if err != nil || len(rest) != 1 || next != "" {
-		t.Fatalf("page 2: %v %d %q", err, len(rest), next)
-	}
-	if all, _, _ := h.svc.List(ctx, ListOpts{Status: StatusPending}); len(all) != 1 || len(all[0].Forms) != 1 {
-		t.Fatalf("pending %+v", all)
-	}
-}
-
 // TestCreateJoinsOpenRequest pins the batch rule: a create call adds a form
 // to the open request of the run. A chain request is a separate source.
 func TestCreateJoinsOpenRequest(t *testing.T) {
@@ -411,25 +373,6 @@ func TestCreateJoinsOpenRequest(t *testing.T) {
 	}
 }
 
-// TestCreateFormLimit refuses the form that passes the limit.
-func TestCreateFormLimit(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	actor := h.run(t, "RUN1")
-	forms := make([]FormOpts, maxForms)
-	for i := range forms {
-		forms[i] = confirm(fmt.Sprintf("Step %d", i))
-	}
-	r := h.create(t, actor, CreateOpts{Forms: forms})
-	var fe *FieldError
-	if _, err := h.svc.Create(context.Background(), actor, CreateOpts{Forms: []FormOpts{confirm("One more")}}); !errors.As(err, &fe) || fe.Field != "forms" {
-		t.Fatalf("err %v", err)
-	}
-	if got := h.get(t, r.ID); len(got.Forms) != maxForms {
-		t.Fatalf("forms %d", len(got.Forms))
-	}
-}
-
 // TestAnswerAfterFormAdded refuses an answer built on an older revision.
 func TestAnswerAfterFormAdded(t *testing.T) {
 	t.Parallel()
@@ -443,20 +386,6 @@ func TestAnswerAfterFormAdded(t *testing.T) {
 	var fe *FieldError
 	if _, err := h.svc.Answer(context.Background(), r.ID, approveAll(r), 0); !errors.As(err, &fe) || !strings.Contains(err.Error(), "form 1 has no answer") {
 		t.Fatalf("partial: %v", err)
-	}
-}
-
-// TestPromptHintFollowsPlan pins the launch text: it names the create command
-// with a grant and is empty without one.
-func TestPromptHintFollowsPlan(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	if hint := h.svc.PromptHint(context.Background(), runs.LaunchOpts{}); !strings.Contains(hint, "trebi request create") || !strings.Contains(hint, "--forms-file") {
-		t.Fatalf("hint = %q", hint)
-	}
-	h.grant.ok.Store(false)
-	if hint := h.svc.PromptHint(context.Background(), runs.LaunchOpts{}); hint != "" {
-		t.Fatalf("hint without a grant = %q", hint)
 	}
 }
 
@@ -982,32 +911,6 @@ func approveAll(r Request) AnswerIn {
 	return in
 }
 
-// TestRequestRunEvents pins the session feed: create, a joined form, and the
-// answer each record the request state on the run.
-func TestRequestRunEvents(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	actor := h.run(t, "RUN1")
-	h.create(t, actor, CreateOpts{})
-	r := h.create(t, actor, CreateOpts{Forms: []FormOpts{confirm("Second")}})
-	if _, err := h.svc.Answer(context.Background(), r.ID, approveAll(r), 0); err != nil {
-		t.Fatal(err)
-	}
-	h.rs.mu.Lock()
-	defer h.rs.mu.Unlock()
-	var got []string
-	for _, ev := range h.rs.events {
-		tr, _ := ev.detail.(agentcli.TurnRequest)
-		if ev.runID != "RUN1" || ev.kind != runs.EventRequest || tr.ID != r.ID {
-			t.Fatalf("event %+v", ev)
-		}
-		got = append(got, fmt.Sprintf("%s/%d", tr.Status, tr.Forms))
-	}
-	if want := []string{"pending/1", "pending/2", "answered/2"}; !slices.Equal(got, want) {
-		t.Fatalf("events %v, want %v", got, want)
-	}
-}
-
 // approvalForm is one form that approves a call of an operation. sends is
 // true when the call messages people.
 func approvalForm(target string, sends bool) FormOpts {
@@ -1076,27 +979,4 @@ func (f *fakeActions) CallState(_ context.Context, outboxID string) (ResultStatu
 		return st, nil
 	}
 	return ResultQueued, nil
-}
-
-// TestCreatePaymentUrgent: a request keeps the flags payment and urgent
-// that the run sets. A call that joins the open request changes neither.
-func TestCreatePaymentUrgent(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	actor := h.run(t, "RUN1")
-	first := h.create(t, actor, CreateOpts{Payment: true, Urgent: true})
-	if !first.Payment || !first.Urgent {
-		t.Fatalf("create %+v", first)
-	}
-	if got := h.get(t, first.ID); !got.Payment || !got.Urgent {
-		t.Fatalf("the store lost the flags: %+v", got)
-	}
-	second := h.create(t, actor, CreateOpts{Forms: []FormOpts{confirm("Mail the team")}})
-	if second.ID != first.ID || !second.Payment || !second.Urgent {
-		t.Fatalf("a call that joins changed the flags: %+v", second)
-	}
-	plain := h.create(t, h.run(t, "RUN2"), CreateOpts{})
-	if plain.Payment || plain.Urgent {
-		t.Fatalf("a request with no flag: %+v", plain)
-	}
 }

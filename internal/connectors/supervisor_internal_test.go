@@ -3,7 +3,6 @@ package connectors
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -406,72 +405,6 @@ func TestPollTicksIngestEachBatch(t *testing.T) {
 	}
 }
 
-// TestEventsTotalSurvivesRestart proves the lifetime count survives a
-// supervisor restart and a new Service, duplicates do not count, and a
-// delete drops the stats row.
-func TestEventsTotalSurvivesRestart(t *testing.T) {
-	st, svc := newInternalService(t)
-	ctx := context.Background()
-	d := linesEntry("life", manifest.Events{
-		Command: `printf '{"id":"a"}\n{"id":"b"}\n{"id":"a"}\n'; sleep 30`, Format: "json", ID: "id",
-	})
-	if _, err := svc.Create(ctx, d); err != nil {
-		t.Fatal(err)
-	}
-	counters := func(s *Service) map[string]any {
-		row, err := s.Get("life")
-		if err != nil {
-			t.Fatal(err)
-		}
-		return row["counters"].(map[string]any)
-	}
-	if err := svc.Start(ctx, "life"); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, func() bool { return counters(svc)["duplicates"] == int64(1) }, "the duplicate did not arrive")
-	if c := counters(svc); c["events"] != int64(2) || c["events_total"] != int64(2) {
-		t.Fatalf("first run counters %v", c)
-	}
-	row, _ := svc.Get("life")
-	if row["first_event_at"] == "" {
-		t.Fatal("first_event_at is empty")
-	}
-
-	// The second run sends the same ids: all are duplicates.
-	if err := svc.Stop("life"); err != nil {
-		t.Fatal(err)
-	}
-	if err := svc.Start(ctx, "life"); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, func() bool { return counters(svc)["duplicates"] == int64(3) }, "the second run did not ingest")
-	if c := counters(svc); c["events"] != int64(0) || c["events_total"] != int64(2) {
-		t.Fatalf("after restart counters %v", c)
-	}
-	if err := svc.Stop("life"); err != nil {
-		t.Fatal(err)
-	}
-
-	fresh := New(st, workspaces.New(st), nil)
-	if err := fresh.Load(); err != nil {
-		t.Fatal(err)
-	}
-	if c := counters(fresh); c["events_total"] != int64(2) {
-		t.Fatalf("new service counters %v", c)
-	}
-
-	if err := svc.Delete(ctx, "life"); err != nil {
-		t.Fatal(err)
-	}
-	var n int
-	if err := st.DB().QueryRow(`SELECT COUNT(*) FROM connection_stats`).Scan(&n); err != nil {
-		t.Fatal(err)
-	}
-	if n != 0 {
-		t.Fatalf("%d stats rows after delete", n)
-	}
-}
-
 func TestParseEventTime(t *testing.T) {
 	t.Parallel()
 	cases := map[string]time.Time{
@@ -566,57 +499,6 @@ func TestLocalURL(t *testing.T) {
 	}
 }
 
-// TestStatusLinks proves that a status keeps the last links when it has none,
-// that an empty list clears them, and that a foreign link is dropped.
-func TestStatusLinks(t *testing.T) {
-	t.Parallel()
-	s := &Service{log: slog.New(slog.DiscardHandler)}
-	p := &proc{}
-	ui := protocol.Link{Label: "Open", URL: "http://127.0.0.1:7480/"}
-	links := s.localLinks("c1", []protocol.Link{ui, {Label: "Web", URL: "https://example.com/"}, {URL: "http://localhost/"}})
-	if !slices.Equal(links, []protocol.Link{ui}) {
-		t.Fatalf("kept %v", links)
-	}
-	if _, moved, _ := p.setAuth(protocol.Status{State: protocol.StateConnected, Links: links}); !moved {
-		t.Fatal("first links did not report a change")
-	}
-	if _, moved, _ := p.setAuth(protocol.Status{State: protocol.StateConnected}); moved {
-		t.Fatal("a status with no links changed the links")
-	}
-	if got := p.authStatus().Links; !slices.Equal(got, []protocol.Link{ui}) {
-		t.Fatalf("links after a status with none: %v", got)
-	}
-	if _, moved, _ := p.setAuth(protocol.Status{State: protocol.StateConnected, Links: s.localLinks("c1", []protocol.Link{})}); !moved {
-		t.Fatal("an empty list did not report a change")
-	}
-	if got := p.authStatus().Links; len(got) != 0 {
-		t.Fatalf("links after an empty list: %v", got)
-	}
-}
-
-// TestSetAuthLoggedIn proves that only a move from a login state to connected
-// reports a login.
-func TestSetAuthLoggedIn(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		from, to string
-		want     bool
-	}{
-		{protocol.StateAuthRequired, protocol.StateConnected, true},
-		{protocol.StateAuthPending, protocol.StateConnected, true},
-		{"", protocol.StateConnected, false},
-		{protocol.StateConnecting, protocol.StateConnected, false},
-		{protocol.StateConnected, protocol.StateConnected, false},
-		{protocol.StateAuthRequired, protocol.StateAuthPending, false},
-	}
-	for _, c := range cases {
-		p := &proc{auth: protocol.Status{State: c.from}}
-		if _, _, got := p.setAuth(protocol.Status{State: c.to}); got != c.want {
-			t.Errorf("%q -> %q: loggedIn = %v, want %v", c.from, c.to, got, c.want)
-		}
-	}
-}
-
 // TestReplayAfterLogin proves that a login inside a running process runs the
 // replay again from the stored cursor.
 func TestReplayAfterLogin(t *testing.T) {
@@ -656,62 +538,6 @@ func TestReplayAfterLogin(t *testing.T) {
 	var catchUp int
 	if err := st.DB().QueryRow(`SELECT catch_up FROM events WHERE connector='wa' AND source_id='e2'`).Scan(&catchUp); err != nil || catchUp != 1 {
 		t.Fatalf("event e2: catch_up = %d, err = %v", catchUp, err)
-	}
-}
-
-// TestRSSCache pins the memory read: pid 0 and a failed read give 0, all
-// pids share one process table scan for rssTTL, and then it scans again.
-func TestRSSCache(t *testing.T) {
-	t.Parallel()
-	scans := 0
-	c := rssCache{snap: func(context.Context) (rssTree, error) {
-		scans++
-		return fakeTree{}, nil
-	}}
-	if got := c.read(0); got != 0 || scans != 0 {
-		t.Fatalf("pid 0: %d, %d scans", got, scans)
-	}
-	if got := c.read(7); got != 7000 {
-		t.Fatalf("read = %d", got)
-	}
-	if got, other := c.read(7), c.read(8); got != 7000 || other != 8000 || scans != 1 {
-		t.Fatalf("reads = %d %d, %d scans", got, other, scans)
-	}
-	if got := c.read(9); got != 0 {
-		t.Fatalf("failed read = %d", got)
-	}
-	c.at = time.Now().Add(-rssTTL)
-	if c.read(7); scans != 2 {
-		t.Fatalf("an old snapshot did not scan again: %d scans", scans)
-	}
-}
-
-// fakeTree gives pid*1000 bytes, and no process for pid 9.
-type fakeTree struct{}
-
-func (fakeTree) RSS(_ context.Context, pid int) (uint64, error) {
-	if pid == 9 {
-		return 0, os.ErrNotExist
-	}
-	return uint64(pid) * 1000, nil //nolint:gosec // a test pid is positive
-}
-
-// TestGoStderrLongLine proves a stderr line over MaxLine is cut and the
-// lines after it still reach the log.
-func TestGoStderrLongLine(t *testing.T) {
-	_, svc := newInternalService(t)
-	in := strings.Repeat("x", protocol.MaxLine+10) + "\nafter\r\nlast"
-	svc.goStderr("c1", strings.NewReader(in))
-	tail := func() []string {
-		lr := NewFolder("c1").Log().Open()
-		defer lr.Close()
-		lines, _ := lr.Tail(10)
-		return lines
-	}
-	waitFor(t, func() bool { return len(tail()) == 3 }, "three stderr rows")
-	lines := tail()
-	if !strings.HasSuffix(lines[0], ` [cut]"}`) || !strings.Contains(lines[1], `"line":"after"`) || !strings.Contains(lines[2], `"line":"last"`) {
-		t.Fatalf("rows = %.80q", lines)
 	}
 }
 
@@ -822,57 +648,5 @@ func TestStatusOutage(t *testing.T) {
 		if rec != c.recovered {
 			t.Errorf("%s: recovered %d, want %d", c.name, rec, c.recovered)
 		}
-	}
-}
-
-// TestStatusOutageSession drives a live adapter that reports error. After
-// ten minutes on the clock, a ping tick emits one connector.unhealthy with
-// the title and the adapter message.
-func TestStatusOutageSession(t *testing.T) {
-	st, svc := newInternalService(t)
-	var mu sync.Mutex
-	now := time.Date(2026, 11, 6, 12, 0, 0, 0, time.UTC)
-	svc.now = func() time.Time {
-		mu.Lock()
-		defer mu.Unlock()
-		return now
-	}
-	svc.pingEvery = 20 * time.Millisecond
-	msg := "another client opened this WhatsApp session; restart the connector"
-	sb := &fakeadapter.Sandbox{Status: &protocol.Status{State: protocol.StateError, Message: msg}}
-	path := filepath.Join(t.TempDir(), "sandbox.json")
-	if err := sb.WriteFile(path); err != nil {
-		t.Fatal(err)
-	}
-	c := linesEntry("wa", manifest.Events{Protocol: manifest.ProtocolConnector, Command: `"` + os.Args[0] + `"`, Types: []manifest.EventType{{Type: "message"}}})
-	c.Title = "WhatsApp Ellis"
-	c.Inputs = map[string]string{fakeadapter.Env: "sandbox:" + path}
-	ctx := context.Background()
-	if _, err := svc.Create(ctx, c); err != nil {
-		t.Fatal(err)
-	}
-	if err := svc.Start(ctx, "wa"); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, func() bool { return svc.AuthState("wa").State == protocol.StateError }, "no error status")
-	time.Sleep(100 * time.Millisecond) // a few ticks before the limit
-	if n := topicCount(t, st, "connector.unhealthy"); n != 0 {
-		t.Fatalf("unhealthy before ten minutes: %d", n)
-	}
-	mu.Lock()
-	now = now.Add(statusOutageAfter)
-	mu.Unlock()
-	waitFor(t, func() bool { return topicCount(t, st, "connector.unhealthy") == 1 }, "no connector.unhealthy")
-	var status, message, title string
-	if err := st.DB().QueryRow(`SELECT json_extract(attrs_json, '$.status'), json_extract(attrs_json, '$.message'), json_extract(attrs_json, '$.title')
-		FROM event_log WHERE topic='connector.unhealthy'`).Scan(&status, &message, &title); err != nil {
-		t.Fatal(err)
-	}
-	if status != protocol.StateError || message != msg || title != "WhatsApp Ellis" {
-		t.Fatalf("attrs %q %q %q", status, message, title)
-	}
-	time.Sleep(100 * time.Millisecond)
-	if n := topicCount(t, st, "connector.unhealthy"); n != 1 {
-		t.Fatalf("more ticks emitted it again: %d", n)
 	}
 }

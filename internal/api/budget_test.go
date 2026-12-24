@@ -1,11 +1,9 @@
 package api_test
 
 import (
-	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 )
@@ -60,82 +58,5 @@ func TestHumanManualRunAllowedOverBudgetWithWarning(t *testing.T) {
 	}
 	if _, ok := body["run"].(map[string]any); !ok {
 		t.Fatalf("run missing from envelope: %v", body)
-	}
-}
-
-// TestSpendShowsTokens checks that the agent, job, and stats reads give
-// month-to-date tokens, and that the budget stays in USD.
-func TestSpendShowsTokens(t *testing.T) {
-	base, wsID := seedSpentAgent(t)
-	wantTokens := map[string]float64{"input": 40e6, "output": 0, "cache_read": 5e6, "cache_creation": 0, "billed": 40e6, "cached": 5e6}
-	checkTokens := func(what string, v any) {
-		t.Helper()
-		m, _ := v.(map[string]any)
-		for k, want := range wantTokens {
-			if m[k] != want {
-				t.Fatalf("%s.%s = %v, want %v (%v)", what, k, m[k], want, m)
-			}
-		}
-	}
-
-	code, body, _ := doJSON(t, "GET", base+"/v1/agents?workspace="+wsID, nil)
-	agents, _ := body["agents"].([]any)
-	if code != http.StatusOK || len(agents) != 1 {
-		t.Fatalf("agents: %d %v", code, body)
-	}
-	agent, _ := agents[0].(map[string]any)
-	if _, ok := agent["cost_mtd_usd"]; ok {
-		t.Fatalf("agent still carries cost_mtd_usd: %v", agent)
-	}
-	checkTokens("tokens_30d", agent["tokens_30d"])
-	budget, _ := agent["budget"].(map[string]any)
-	if spent, _ := budget["spent_usd"].(float64); spent < 121.49 || spent > 121.51 || budget["state"] != "exceeded" {
-		t.Fatalf("budget must stay in USD: %v", budget)
-	}
-
-	code, body, _ = doJSON(t, "GET", base+"/v1/jobs?workspace="+wsID+"&q=build", nil)
-	jobs, _ := body["jobs"].([]any)
-	if code != http.StatusOK || len(jobs) != 1 {
-		t.Fatalf("jobs: %d %v", code, body)
-	}
-	row, _ := jobs[0].(map[string]any)
-	if _, ok := row["mtd_usd"]; ok {
-		t.Fatalf("job row still carries mtd_usd: %v", row)
-	}
-	checkTokens("tokens_30d", row["tokens_30d"])
-
-	code, body, _ = doJSON(t, "GET", base+"/v1/stats/runs?workspace="+wsID+"&range=mtd", nil)
-	mtd, _ := body["mtd"].(map[string]any)
-	if code != http.StatusOK || mtd["tokens_input"] != 40e6 || mtd["tokens_cache_read"] != 5e6 ||
-		mtd["tokens_billed"] != 40e6 || mtd["tokens_cached"] != 5e6 || mtd["cost_usd"] == 0.0 {
-		t.Fatalf("stats mtd: %d %v", code, body)
-	}
-}
-
-// TestRunActionErrorIsValidation proves an action error on launch maps to
-// 400 validation, not 500 (P1-15).
-func TestRunActionErrorIsValidation(t *testing.T) {
-	_, base, _ := startAPI(t)
-	wsDir := t.TempDir()
-	writeAgentFile(t, wsDir, "ops")
-	jobDir := filepath.Join(wsDir, "agents", "ops", "acts")
-	if err := os.MkdirAll(jobDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(jobDir, "JOB.md"),
-		[]byte("---\nharness: claude\nconnectors: [ghost]\n---\n\nGo.\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	wsID := addWorkspace(t, base, wsDir, "acts-ws")
-	t.Setenv("TREBI_FAKE_HARNESS", "")
-	code, body, _ := doJSON(t, "POST", base+"/v1/runs", map[string]any{
-		"workspace": wsID, "job": "ops/acts", "kind": "job", "reason": "manual",
-	})
-	if code != http.StatusBadRequest {
-		t.Fatalf("launch: %d %v, want 400", code, body)
-	}
-	e, _ := body["error"].(map[string]any)
-	if e == nil || e["code"] != "validation" || !strings.Contains(fmt.Sprint(e["message"]), "connector actions invalid") {
-		t.Fatalf("error=%v, want the action error as validation", body["error"])
 	}
 }

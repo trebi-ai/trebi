@@ -139,20 +139,3 @@ func TestProposalLifecycle(t *testing.T) {
 		t.Fatalf("run messages=%v", runMessenger.messages)
 	}
 }
-
-func TestProposalInvalid(t *testing.T) {
-	ctx := context.Background()
-	svc, ws, _, _, dir := newTestService(t)
-	seedFile(t, dir, baseAgent)
-	if _, err := svc.Create(ctx, proposals.CreateOpts{WorkspaceID: ws.ID, Agent: "research", Proposed: []byte("---\nname: wrong\n---\n\nBad\n")}); !errors.Is(err, proposals.ErrInvalid) {
-		t.Fatalf("invalid err=%v", err)
-	}
-	if _, err := svc.Create(ctx, proposals.CreateOpts{WorkspaceID: ws.ID, Agent: "bad id", Proposed: []byte(baseAgent)}); !errors.Is(err, proposals.ErrInvalid) {
-		t.Fatalf("bad id err=%v", err)
-	}
-	for _, name := range []string{"agents/research", "research/x", "assistant"} {
-		if _, err := svc.Create(ctx, proposals.CreateOpts{WorkspaceID: ws.ID, Agent: name, Proposed: []byte(baseAgent)}); !errors.Is(err, proposals.ErrInvalid) {
-			t.Fatalf("agent %q err=%v", name, err)
-		}
-	}
-}

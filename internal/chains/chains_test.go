@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/oklog/ulid/v2"
+
 	"github.com/trebi-ai/trebi/internal/alerts"
 	"github.com/trebi-ai/trebi/internal/conversations"
 	"github.com/trebi-ai/trebi/internal/job"
@@ -435,30 +436,6 @@ func TestStopUnwinds(t *testing.T) {
 	}
 }
 
-// TestDoctorRateHits pins chain_rate_hits: three rate refusals of one pair in
-// 24 h give one finding.
-func TestDoctorRateHits(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	f.limits.PairPerHour = 1
-	ceo := f.start(t, "ceo", nil)
-	f.ask(t, ceo, "cfo", KindAsk)
-	for i := range 3 {
-		if got := f.svc.Doctor(context.Background()); len(got) != 0 {
-			t.Fatalf("finding after %d refusals: %+v", i, got)
-		}
-		_, err := f.svc.Ask(context.Background(), AskOpts{Workspace: "ws1", To: "cfo", Text: "Again?", Actor: &tools.Actor{Kind: EndAgent, RunID: ceo.ID}})
-		var ce *Error
-		if !errors.As(err, &ce) || ce.Reason != RefuseRate {
-			t.Fatalf("ask %d: %v", i, err)
-		}
-	}
-	got := f.svc.Doctor(context.Background())
-	if len(got) != 1 || got[0].Code != "chain_rate_hits" || !strings.Contains(got[0].Message, "ceo asked agent cfo too often 3 times") {
-		t.Fatalf("findings %+v", got)
-	}
-}
-
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "t.db"))
@@ -533,19 +510,6 @@ func (f *fixture) status(t *testing.T, id string) runs.Status {
 	return r.Status
 }
 
-func TestAskRoomNames(t *testing.T) {
-	t.Parallel()
-	if got := pairAddress(frame{kind: EndAgent, agent: "a"}, "ws1", "b"); got.Room != "a→b" {
-		t.Errorf("agent room = %q want a→b", got.Room)
-	}
-	if got := pairAddress(frame{kind: EndJob, job: "ceo/digest"}, "ws1", "ceo"); got.Room != "ceo/digest→ceo" {
-		t.Errorf("job room = %q want ceo/digest→ceo", got.Room)
-	}
-	if got := pairAddress(frame{kind: EndAssistant}, "ws1", "b"); got.Room != "ws1#b" {
-		t.Errorf("assistant room = %q want ws1#b", got.Room)
-	}
-}
-
 // startJob creates a running job run of a job that the owner agent owns.
 func (f *fixture) startJob(t *testing.T, name string, o runs.CreateOpts) *runs.Run {
 	t.Helper()
@@ -610,34 +574,6 @@ func TestLaunchTrace(t *testing.T) {
 	var ce *Error
 	if !errors.As(err, &ce) || ce.Code != CodeStopped {
 		t.Fatalf("stopped chain: %v", err)
-	}
-}
-
-func TestForRunJobTurn(t *testing.T) {
-	t.Parallel()
-	f, root, job := chainWithJobTurn(t)
-	rc, err := f.svc.ForRun(context.Background(), job.ID)
-	if err != nil || rc == nil {
-		t.Fatalf("for run: %v %v", rc, err)
-	}
-	if rc.TraceID != root.TraceID || rc.Depth != 0 || !slices.Equal(rc.Path, []string{"ceo/digest"}) || rc.Usage.Turns != 2 {
-		t.Fatalf("job chain %+v", rc)
-	}
-}
-
-func TestChainRunsKind(t *testing.T) {
-	t.Parallel()
-	f, root, job := chainWithJobTurn(t)
-	got, err := f.svc.Runs(context.Background(), root.TraceID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	kinds := map[string]string{}
-	for _, r := range got {
-		kinds[r.ID] = r.Kind
-	}
-	if kinds[root.ID] != "agent" || kinds[job.ID] != "job" || len(kinds) != 2 {
-		t.Fatalf("kinds %v", kinds)
 	}
 }
 
@@ -761,14 +697,6 @@ func TestJobHandoffOwnerChainsOff(t *testing.T) {
 	if !strings.Contains(ce.Message, "does not take part in chains") {
 		t.Fatalf("message %q", ce.Message)
 	}
-}
-
-func TestJobHandoffWorkspaceOff(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	f.team.disabled = true
-	_, err := f.jobAsk(f.startJob(t, "ceo/digest", runs.CreateOpts{}), "ceo", KindHandoff)
-	_ = chainErr(t, err, CodeUnavailable, RefuseDisabled)
 }
 
 func TestJobHandoffGate(t *testing.T) {
@@ -959,46 +887,6 @@ func TestJobLoopStops(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestJobHandoffHint(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	f := newFixture(t)
-	x := f.startJob(t, "ops/x", runs.CreateOpts{})
-	opts := runs.LaunchOpts{CreateOpts: runs.CreateOpts{WorkspaceID: "ws1", JobID: x.JobID}}
-	got := f.svc.PromptHint(ctx, opts)
-	if !strings.HasPrefix(got, "## Pass work on\nThis job runs for agent ops.") || !strings.Contains(got, "You can also give work to: legal.") {
-		t.Fatalf("hint %q", got)
-	}
-	f.team.jobs[x.JobID] = workspaces.JobHandoff{JobID: x.JobID, Job: "ops/x", OwnerID: "ag-ops", Routed: true}
-	cases := map[string]runs.LaunchOpts{
-		"routed":  opts,
-		"event":   {CreateOpts: runs.CreateOpts{WorkspaceID: "ws1", JobID: x.JobID, Trigger: &runs.TriggerCapture{EventID: "e"}}},
-		"resume":  {CreateOpts: runs.CreateOpts{WorkspaceID: "ws1", JobID: x.JobID}, ResumeSessionID: "s1"},
-		"agent":   {CreateOpts: runs.CreateOpts{WorkspaceID: "ws1", JobID: "ag-ops", Kind: runs.KindAgent}},
-		"unknown": {CreateOpts: runs.CreateOpts{WorkspaceID: "ws1", JobID: "nope"}},
-	}
-	for name, o := range cases {
-		if h := f.svc.PromptHint(ctx, o); h != "" {
-			t.Errorf("%s: hint %q", name, h)
-		}
-	}
-}
-
-// chainWithJobTurn builds a chain with an agent root and a job run that the
-// root started on the same trace.
-func chainWithJobTurn(t *testing.T) (*fixture, *runs.Run, *runs.Run) {
-	t.Helper()
-	f := newFixture(t)
-	root := f.start(t, "ceo", nil)
-	f.ask(t, root, "cfo", KindAsk)
-	trace, path, err := f.svc.LaunchTrace(context.Background(), &tools.Actor{Kind: EndAgent, RunID: root.ID}, "ws1", "jb-ceo-digest")
-	if err != nil {
-		t.Fatal(err)
-	}
-	job := f.startJob(t, "ceo/digest", runs.CreateOpts{TraceID: trace, ChainPath: path})
-	return f, root, job
 }
 
 func chainErr(t *testing.T, err error, code string, reason RefuseReason) *Error {

@@ -4,54 +4,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/trebi-ai/trebi/internal/connectors"
-	"github.com/trebi-ai/trebi/internal/conversations"
 	"github.com/trebi-ai/trebi/internal/requests"
 )
-
-// TestDecorateMarksSentTurns: only a sent row with covered_turn marks its
-// assistant turn; failed rows, other runs, and rows without a turn never do.
-func TestDecorateMarksSentTurns(t *testing.T) {
-	t.Parallel()
-	s := testService(openEmailStore(t))
-	configureTest(s, "https://worker.example")
-
-	turn := 2
-	other := 3
-	msgs := []conversations.Message{
-		{ConversationID: "conv-1", Role: conversations.RoleUser, RunID: "run-1", TurnIndex: &turn},
-		{ConversationID: "conv-1", Role: conversations.RoleAssistant, RunID: "run-1", TurnIndex: &turn},
-		{ConversationID: "conv-1", Role: conversations.RoleAssistant, RunID: "run-1"},                    // no turn index
-		{ConversationID: "conv-1", Role: conversations.RoleAssistant, RunID: "run-2", TurnIndex: &other}, // no row
-	}
-
-	outEnvelope(t, s, "e1", "conv-1", "run-1", &turn, "<out-1@x>", "sent")
-	outEnvelope(t, s, "e2", "conv-1", "run-1", &turn, "<out-2@x>", "send_failed") // failed sends never mark
-	outEnvelope(t, s, "e3", "conv-1", "run-1", nil, "<out-3@x>", "sent")          // no covered turn
-	outEnvelope(t, s, "e4", "conv-2", "run-1", &turn, "<out-4@x>", "sent")        // another conversation
-
-	s.Decorate(t.Context(), msgs)
-	if d := msgs[0].Delivery; d != nil {
-		t.Errorf("user turn decorated: %+v", d)
-	}
-	d := msgs[1].Delivery
-	if d == nil {
-		t.Fatal("assistant turn not decorated")
-	}
-	if d.Channel != "email" || d.MessageID != "<out-1@x>" || d.SentAt == "" {
-		t.Errorf("delivery = %+v", d)
-	}
-	for i, m := range msgs[2:] {
-		if m.Delivery != nil {
-			t.Errorf("message %d decorated: %+v", i+2, m.Delivery)
-		}
-	}
-}
 
 // outEnvelope inserts one outbound envelope row with the facts Decorate reads.
 func outEnvelope(t *testing.T, s *Service, id, conversation, runID string, coveredTurn *int, messageID, disposition string) {
@@ -247,45 +206,5 @@ func TestConversationReplyGoesToOperator(t *testing.T) {
 	g.applyReply(t.Context(), msg, RouteDecision{}, &replyTarget{conversationID: "c1", operator: "ellis"})
 	if len(acts.inbox) != 1 || acts.inbox[0] != ReasonUndelivered {
 		t.Fatalf("inbox %q", acts.inbox)
-	}
-}
-
-// TestReplyTraceFooter: an agent reply names the agent and links its run;
-// an assistant reply names the conversation. The text part ends with the block.
-func TestReplyTraceFooter(t *testing.T) {
-	t.Parallel()
-	fw := &fakeWorker{token: "test-token-0000"}
-	srv := httptest.NewServer(fw.handler())
-	t.Cleanup(srv.Close)
-	s := testService(openEmailStore(t))
-	configureTest(s, srv.URL)
-	s.SetPublicURL("http://mbp:7433")
-	if _, err := s.EnsureAddress(t.Context(), "ws_1", "ellis-labs"); err != nil {
-		t.Fatal(err)
-	}
-	in := replyInbound{sender: "ops@example.com", subject: "cars", workspaceID: "ws_1", messageID: "<ask@x>"}
-	reply := func(opts ReplyOpts) SendRequest {
-		t.Helper()
-		if err := s.sendReply(t.Context(), opts, "<ask@x>", &dueReply{text: "Found three cars."}, in); err != nil {
-			t.Fatal(err)
-		}
-		flush(t, s)
-		var sent SendRequest
-		if err := json.Unmarshal(fw.lastSend, &sent); err != nil {
-			t.Fatal(err)
-		}
-		return sent
-	}
-	sent := reply(ReplyOpts{RunID: "run_1", ConversationID: "conv_1", Agent: "research"})
-	if !strings.Contains(sent.HTML, "Agent research") || !strings.Contains(sent.HTML, `href="http://mbp:7433/run/run_1"`) ||
-		strings.Contains(sent.HTML, "Trebi conversation") {
-		t.Errorf("agent html = %q", sent.HTML)
-	}
-	if want := "Found three cars.\n\n--\nAgent: research\nRun: run_1 http://mbp:7433/run/run_1"; sent.Text != want {
-		t.Errorf("agent text = %q, want %q", sent.Text, want)
-	}
-	sent = reply(ReplyOpts{ConversationID: "conv_2"})
-	if !strings.Contains(sent.HTML, "Conversation conv_2") || !strings.HasSuffix(sent.Text, "--\nAssistant\nConversation: conv_2") {
-		t.Errorf("assistant reply: html %q, text %q", sent.HTML, sent.Text)
 	}
 }

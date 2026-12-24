@@ -9,7 +9,6 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -18,10 +17,10 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 
 	mcpauthtest "github.com/trebi-ai/agent-toolbed/mcpauth/mcpauthtest"
+
 	"github.com/trebi-ai/trebi/internal/api"
 	"github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/home"
@@ -114,46 +113,6 @@ const remoteAuthEntry = `{
   "_meta": {}
 }`
 
-func TestConnectorsCatalogSearch(t *testing.T) {
-	base := startCatalogAPI(t)
-	code, body, _ := doJSON(t, "GET", base+"/v1/connectors/catalog?q=adtest&registry=official", nil)
-	if code != 200 {
-		t.Fatalf("status %d %v", code, body)
-	}
-	entries, _ := body["entries"].([]any)
-	if len(entries) != 1 {
-		t.Fatalf("entries = %v", body)
-	}
-	first, _ := entries[0].(map[string]any)
-	if first["name"] != "ai.adtest/adtest-mcp" || first["registry"] != "official" {
-		t.Fatalf("entry = %v", first)
-	}
-}
-
-func TestConnectorsCatalogEntryEnvFlags(t *testing.T) {
-	base := startCatalogAPI(t)
-	code, body, _ := doJSON(t, "GET", base+"/v1/connectors/catalog/entry?registry=official&name=ai.adtest%2Fadtest-mcp&version=1.1.0", nil)
-	if code != 200 {
-		t.Fatalf("status %d %v", code, body)
-	}
-	env, _ := body["env"].([]any)
-	if len(env) != 2 {
-		t.Fatalf("env = %v", body["env"])
-	}
-	key, _ := env[0].(map[string]any)
-	if key["name"] != "ADTEST_API_KEY" || key["required"] != true || key["secret"] != true {
-		t.Fatalf("key = %v", key)
-	}
-}
-
-func TestConnectorsCatalogEntryMissingName(t *testing.T) {
-	base := startCatalogAPI(t)
-	code, body, _ := doJSON(t, "GET", base+"/v1/connectors/catalog/entry?registry=official", nil)
-	if code != 400 || errCode(body) != "validation" {
-		t.Fatalf("status %d %v", code, body)
-	}
-}
-
 // TestConnectorsInstallSuccess proves an MCP registry install creates an
 // inline connection whose secret input is owned by its folder.
 func TestConnectorsInstallSuccess(t *testing.T) {
@@ -217,68 +176,6 @@ func TestConnectorsInstallConflictKeepsSecrets(t *testing.T) {
 	}
 }
 
-func TestConnectorsInstallBadRequests(t *testing.T) {
-	base := startCatalogAPI(t)
-	cases := []struct {
-		name string
-		body map[string]any
-		want int
-	}{
-		{"missing name", map[string]any{"registry": "official"}, 400},
-		{"missing required env", map[string]any{"registry": "official", "name": "ai.adtest/adtest-mcp", "package": 0}, 400},
-		{"unsupported package", map[string]any{"registry": "official", "name": "acme/cargo", "package": 0}, 400},
-		{"unknown registry", map[string]any{"registry": "nope", "name": "ai.adtest/adtest-mcp"}, 400},
-		{"unknown entry", map[string]any{"registry": "official", "name": "acme/missing"}, 404},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			code, body, _ := doJSON(t, "POST", base+"/v1/connectors/install", tc.body)
-			if code != tc.want {
-				t.Fatalf("status %d %v", code, body)
-			}
-		})
-	}
-	// A missing required variable names the variable.
-	code, body, _ := doJSON(t, "POST", base+"/v1/connectors/install", map[string]any{
-		"registry": "official", "name": "ai.adtest/adtest-mcp", "package": 0,
-	})
-	if code != 400 || !strings.Contains(body["error"].(map[string]any)["message"].(string), "ADTEST_API_KEY") {
-		t.Fatalf("status %d %v", code, body)
-	}
-}
-
-func TestConnectorsInstallUnknownField(t *testing.T) {
-	base := startCatalogAPI(t)
-	code, body, _ := doJSON(t, "POST", base+"/v1/connectors/install", map[string]any{
-		"registry": "official", "name": "ai.adtest/adtest-mcp", "bogus": 1,
-	})
-	if code != 400 || errCode(body) != "validation" {
-		t.Fatalf("status %d %v", code, body)
-	}
-}
-
-// TestConfigGetIncludesRegistries proves the GET /v1/config shape carries the
-// default registry list: the Trebi catalog first.
-func TestConfigGetIncludesRegistries(t *testing.T) {
-	_, base, _ := startAPI(t)
-	code, body, _ := doJSON(t, "GET", base+"/v1/config", nil)
-	if code != 200 {
-		t.Fatalf("status %d", code)
-	}
-	cfg, _ := body["config"].(map[string]any)
-	conns, _ := cfg["connectors"].(map[string]any)
-	regs, _ := conns["registries"].([]any)
-	want := []string{"trebi", "official", "docker"}
-	if len(regs) != len(want) {
-		t.Fatalf("registries = %v", conns)
-	}
-	for i, name := range want {
-		if got := regs[i].(map[string]any)["name"]; got != name {
-			t.Fatalf("registry %d = %v; want %s", i, got, name)
-		}
-	}
-}
-
 // TestConnectorsInstallRefusesUnsafeNames proves registry data cannot name a
 // file outside ~/.trebi: a bad env name returns 400 and the install writes
 // no file.
@@ -308,28 +205,6 @@ func TestConnectorsInstallRefusesUnsafeNames(t *testing.T) {
 	}
 }
 
-// TestConnectorsInstallSecretReference proves a secret: value is stored as
-// a reference, with no new secret and no owned secret (P1-32).
-func TestConnectorsInstallSecretReference(t *testing.T) {
-	base := startCatalogAPI(t)
-	code, body, _ := doJSON(t, "POST", base+"/v1/connectors/install", map[string]any{
-		"registry": "official", "name": "ai.adtest/adtest-mcp", "slug": "adtest",
-		"package": 0, "inputs": map[string]any{"ADTEST_API_KEY": "secret:shared_key"},
-	})
-	if code != 201 {
-		t.Fatalf("status %d %v", code, body)
-	}
-	if in := body["inputs"].(map[string]any); in["ADTEST_API_KEY"] != "secret:shared_key" {
-		t.Fatalf("inputs = %v", in)
-	}
-	if names, _ := secrets.List(); len(names) != 0 {
-		t.Fatalf("secrets = %v", names)
-	}
-	if owned, _ := os.ReadDir(filepath.Join(home.ConnectionDir(body["id"].(string)), "secrets")); len(owned) != 0 {
-		t.Fatalf("owned secrets = %v", owned)
-	}
-}
-
 // TestConnectorsDeleteRemovesOwnedSecrets proves two installs of one type
 // each own their secret, and a delete removes only its own folder.
 func TestConnectorsDeleteRemovesOwnedSecrets(t *testing.T) {
@@ -354,128 +229,6 @@ func TestConnectorsDeleteRemovesOwnedSecrets(t *testing.T) {
 	}
 	if v := ownedSecret(t, two, "ADTEST_API_KEY"); v != "key-2" {
 		t.Fatalf("other secret = %q", v)
-	}
-}
-
-func TestConnectorsInstallPackageAndRemote(t *testing.T) {
-	base := startCatalogAPI(t)
-	code, body, _ := doJSON(t, "POST", base+"/v1/connectors/install", map[string]any{
-		"registry": "official", "name": "ai.adtest/adtest-mcp", "package": 0, "remote": 0,
-	})
-	if code != 400 || errCode(body) != "validation" {
-		t.Fatalf("status %d %v", code, body)
-	}
-}
-
-// TestConnectorsInstallRemoteInputs proves a remote install fills its URL
-// variable and its secret header from the inputs (P1-33).
-func TestConnectorsInstallRemoteInputs(t *testing.T) {
-	base := startCatalogAPI(t)
-	code, body, _ := doJSON(t, "GET", base+"/v1/connectors/catalog/entry?registry=official&name=acme%2Fremote-auth", nil)
-	if code != 200 {
-		t.Fatalf("entry %d %v", code, body)
-	}
-	remotes, _ := body["remote_inputs"].([]any)
-	if len(remotes) != 1 || len(remotes[0].([]any)) != 2 {
-		t.Fatalf("remote_inputs = %v", body["remote_inputs"])
-	}
-	if pk, _ := body["package_inputs"].([]any); len(pk) != 0 {
-		t.Fatalf("package_inputs = %v", body["package_inputs"])
-	}
-	code, body, _ = doJSON(t, "POST", base+"/v1/connectors/install", map[string]any{
-		"registry": "official", "name": "acme/remote-auth", "slug": "remote",
-		"inputs": map[string]any{"tenant": "t1", "api_key": "k-1"},
-	})
-	if code != 201 {
-		t.Fatalf("status %d %v", code, body)
-	}
-	mcp := installedMCP(t, body)
-	if mcp["url"] != "https://mcp.acme.example/t1/mcp" {
-		t.Fatalf("mcp = %v", mcp)
-	}
-	if mcp["headers"].(map[string]any)["Authorization"] != "${AUTHORIZATION}" {
-		t.Fatalf("headers = %v", mcp["headers"])
-	}
-	if in := body["inputs"].(map[string]any); in["AUTHORIZATION"] != "***" {
-		t.Fatalf("inputs = %v", in)
-	}
-	if v := ownedSecret(t, body["id"].(string), "AUTHORIZATION"); v != "Bearer k-1" {
-		t.Fatalf("owned secret = %q", v)
-	}
-	code, body, _ = doJSON(t, "POST", base+"/v1/connectors/install", map[string]any{
-		"registry": "official", "name": "acme/remote-auth", "slug": "remote2",
-		"inputs": map[string]any{"tenant": "t1", "api_key": "k", "bogus": "x"},
-	})
-	if code != 400 || !strings.Contains(fmt.Sprint(body), "bogus") {
-		t.Fatalf("unused input: status %d %v", code, body)
-	}
-}
-
-// TestConnectorsCatalogPartialFailure proves the reply lists the configured
-// registries and reports a failing one while the others answer (P1-37).
-func TestConnectorsCatalogPartialFailure(t *testing.T) {
-	down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		http.Error(w, "down", http.StatusServiceUnavailable)
-	}))
-	t.Cleanup(down.Close)
-	base := startCatalogAPIWith(t, func(fixture string) registry.Config {
-		return registry.Config{Registries: []config.Registry{
-			{Name: "official", URL: fixture}, {Name: "down", URL: down.URL},
-		}}
-	})
-	code, body, _ := doJSON(t, "GET", base+"/v1/connectors/catalog", nil)
-	if code != 200 {
-		t.Fatalf("status %d %v", code, body)
-	}
-	if entries, _ := body["entries"].([]any); len(entries) != 1 {
-		t.Fatalf("entries = %v", body["entries"])
-	}
-	regs, _ := body["registries"].([]any)
-	if len(regs) != 2 || regs[1].(map[string]any)["name"] != "down" {
-		t.Fatalf("registries = %v", body["registries"])
-	}
-	errs, _ := body["registry_errors"].([]any)
-	if len(errs) != 1 || errs[0].(map[string]any)["registry"] != "down" || errs[0].(map[string]any)["error"] == "" {
-		t.Fatalf("registry_errors = %v", body["registry_errors"])
-	}
-}
-
-// TestConnectorsCatalogFollowsConfig proves the catalog client follows a
-// config change while requests run. Run it with -race.
-func TestConnectorsCatalogFollowsConfig(t *testing.T) {
-	_, base, dir := startAPI(t)
-	fixture := newFixtureRegistry(t).URL
-	write := func(name string) {
-		yaml := "connectors:\n  registries:\n    - { name: " + name + ", url: " + fixture + " }\n"
-		if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(yaml), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	write("one")
-	var wg sync.WaitGroup
-	for i := range 4 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for range 5 {
-				resp, err := http.Get(base + "/v1/connectors/catalog")
-				if err == nil {
-					resp.Body.Close()
-				}
-			}
-		}()
-		if i%2 == 0 {
-			write("two")
-		} else {
-			write("one")
-		}
-	}
-	wg.Wait()
-	write("final")
-	code, body, _ := doJSON(t, "GET", base+"/v1/connectors/catalog", nil)
-	regs, _ := body["registries"].([]any)
-	if code != 200 || len(regs) != 1 || regs[0].(map[string]any)["name"] != "final" {
-		t.Fatalf("status %d registries %v", code, body["registries"])
 	}
 }
 

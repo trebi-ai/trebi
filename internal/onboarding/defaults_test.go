@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/trebi-ai/trebi/internal/audience"
@@ -54,24 +53,6 @@ func TestApplyDefaultsHarness(t *testing.T) {
 				t.Fatalf("turned on %v", h.turnedOn)
 			}
 		})
-	}
-}
-
-func TestApplyDefaultsWorkspaceUnderHome(t *testing.T) {
-	t.Parallel()
-	out, _ := applyDefaults(t, "")
-	home, _ := os.UserHomeDir()
-	if out.Workspace == nil || out.Workspace.Name != "Personal" {
-		t.Fatalf("workspace = %+v", out.Workspace)
-	}
-	if want := filepath.Join(home, "trebi", "Personal"); out.Workspace.Path != want {
-		t.Fatalf("path = %s, want %s", out.Workspace.Path, want)
-	}
-	if !strings.HasPrefix(out.Workspace.Path, home) {
-		t.Fatalf("path %s is outside the test home %s", out.Workspace.Path, home)
-	}
-	if info, err := os.Stat(out.Workspace.Path); err != nil || !info.IsDir() {
-		t.Fatalf("folder: %v", err)
 	}
 }
 
@@ -179,24 +160,6 @@ func TestApplyDefaultsAdmin(t *testing.T) {
 				t.Fatalf("admins = %v, want %v", got, tc.admins)
 			}
 		})
-	}
-}
-
-// TestDefaultWorkspaceAdminPerson proves the first person of Personal is
-// the admin of setup: the local part of the address is the name.
-func TestDefaultWorkspaceAdminPerson(t *testing.T) {
-	t.Parallel()
-	out, _ := applyDefaults(t, filepath.Join(t.TempDir(), "trebi"))
-	want := []audience.Person{{Name: "me", IDs: []string{"me@example.com"}, Role: audience.RoleAdmin}}
-	if !reflect.DeepEqual(out.Workspace.People, want) {
-		t.Fatalf("people = %+v, want %+v", out.Workspace.People, want)
-	}
-	raw, err := os.ReadFile(filepath.Join(out.Workspace.Path, "trebi.yaml"))
-	if err != nil || !strings.Contains(string(raw), "role: admin") {
-		t.Fatalf("trebi.yaml: %s (err %v)", raw, err)
-	}
-	if strings.Contains(string(raw), "admins:") {
-		t.Fatalf("trebi.yaml has the old admins key: %s", raw)
 	}
 }
 

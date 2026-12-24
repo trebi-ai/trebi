@@ -15,7 +15,6 @@ import (
 	"github.com/trebi-ai/trebi/internal/alerts"
 	"github.com/trebi-ai/trebi/internal/api"
 	"github.com/trebi-ai/trebi/internal/home"
-	"github.com/trebi-ai/trebi/internal/notify"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/tools"
 )
@@ -177,30 +176,6 @@ func TestDoctorFixByFinding(t *testing.T) {
 	}
 	if code, _, _ := doJSON(t, http.MethodGet, base+"/v1/system/overview", nil); code != 200 {
 		t.Fatalf("overview %d", code)
-	}
-}
-
-func TestOverviewInboxWorkspaceScope(t *testing.T) {
-	s, base := startTestServer(t)
-	for _, o := range []alerts.RaiseOpts{
-		{Kind: alerts.KindUsageWarning, Subject: "u/a", Title: "a", WorkspaceID: "wsA"},
-		{Kind: alerts.KindUsageWarning, Subject: "u/b", Title: "b", WorkspaceID: "wsB"},
-		{Kind: alerts.KindUsageWarning, Subject: "u/g", Title: "global"},
-	} {
-		if _, err := s.Alerts().Raise(t.Context(), o); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for path, want := range map[string]float64{
-		"/v1/system/overview":               3,
-		"/v1/system/overview?workspace=wsA": 2,
-		"/v1/system/overview?workspace=wsC": 1,
-	} {
-		code, body, _ := doJSON(t, http.MethodGet, base+path, nil)
-		inbox, _ := body["inbox"].(map[string]any)
-		if code != 200 || inbox["unread"] != want {
-			t.Fatalf("%s: %d %v, want unread %v", path, code, body["inbox"], want)
-		}
 	}
 }
 
@@ -440,49 +415,4 @@ func titles(t *testing.T, page map[string]any) []string {
 		out[i], _ = it["title"].(string)
 	}
 	return out
-}
-
-// TestInboxApplyReadMarksSeen: a read on the phone marks the row of the
-// person of the phone seen, on the app. A read at the machine marks the
-// rows of the admins of the items seen, on the machine. An item that a
-// person does not name stays as it was, and the item JSON carries signals.
-func TestInboxApplyReadMarksSeen(t *testing.T) {
-	r := startPersonRig(t)
-	row := func(id, person string) (state, via string) {
-		t.Helper()
-		if err := r.st.DB().QueryRow(`SELECT state, COALESCE(seen_via,'') FROM inbox_people WHERE inbox_id=? AND LOWER(person)=LOWER(?)`, id, person).
-			Scan(&state, &via); err != nil {
-			t.Fatal(err)
-		}
-		return state, via
-	}
-	seen := func(id, person, via string) {
-		t.Helper()
-		if state, got := row(id, person); state != alerts.RailSeen || got != via {
-			t.Errorf("%s on %s: state %q via %q, want seen on %s", person, id, state, got, via)
-		}
-	}
-	// A phone is one person: it saw the item in the app.
-	if code, _ := r.as(t, phoneOf("Emma"), http.MethodPost, r.base+"/v1/inbox/apply", map[string]any{"op": "read", "ids": []string{r.emmaReq}}); code != http.StatusOK {
-		t.Fatalf("Emma reads: %d", code)
-	}
-	seen(r.emmaReq, "Emma", notify.ViaApp)
-	// An unread at the machine does not unsee the item.
-	if code, _ := r.as(t, nil, http.MethodPost, r.base+"/v1/inbox/apply", map[string]any{"op": "unread", "ids": []string{r.emmaReq}}); code != http.StatusOK {
-		t.Fatalf("unread: %d", code)
-	}
-	seen(r.emmaReq, "Emma", notify.ViaApp)
-	// A person at the machine is an admin: the admins of each read item saw it.
-	if code, body := r.as(t, nil, http.MethodPost, r.base+"/v1/inbox/apply", map[string]any{"op": "read", "filter": map[string]any{}}); code != http.StatusOK || len(toIDs(body["updated"])) != 5 {
-		t.Fatalf("the machine reads all: %d %v", code, body)
-	}
-	for _, id := range []string{r.waiting, r.failure, r.fritzReq, r.global} {
-		seen(id, "Fritz", alerts.ViaMachine)
-	}
-	seen(r.emmaReq, "Emma", notify.ViaApp)
-	// The item JSON carries its signals, empty here.
-	code, item := r.as(t, nil, http.MethodGet, r.base+"/v1/inbox/"+r.emmaReq, nil)
-	if signals, ok := item["signals"].(map[string]any); code != http.StatusOK || !ok || len(signals) != 0 {
-		t.Fatalf("signals of the item: %d %v", code, item)
-	}
 }

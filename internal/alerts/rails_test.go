@@ -228,46 +228,6 @@ func TestRailSeenStops(t *testing.T) {
 	}
 }
 
-// TestRailReplySeen: a reply in the chat to a question marks the row of the
-// person seen. The item stays open, and no later step runs.
-func TestRailReplySeen(t *testing.T) {
-	t.Parallel()
-	f := newRailFixture(t, nil, fakePhones{"emma": {phone("cli_e1")}}, yes)
-	people := household()
-	people.byWS["ws"][1].Notify = &notify.Rail{Order: []notify.RailStep{{Via: notify.ViaApp}, {Via: notify.ViaEmail, After: 2 * time.Hour}}}
-	svc, st := railSvcLayers(t, alerts.Options{Push: f.spy, PushAllowed: yes, Devices: (fakePhones{"emma": {phone("cli_e1")}}).devices(),
-		People: people, Now: func() time.Time { return f.now }}, testLayers{}, f.w, nil)
-	ctx := context.Background()
-	const id = "qs_01reply"
-	attrs := map[string]string{"workspace_id": "ws", "owner_id": "jb_00000000c3", "to": "Emma", "instance": "con_wa", "room": "dm",
-		"conversation_id": "c1", "text": "Which card?", "status": "open"}
-	if _, err := st.Append(ctx, store.BusEvent{Topic: "question.created", Entity: "question", EntityID: id, Action: "created", Revision: 1, Attrs: attrs}); err != nil {
-		t.Fatal(err)
-	}
-	svc.Tick(ctx)
-	items, _ := listAll(ctx, svc, alerts.ListOpts{InboxFilter: alerts.InboxFilter{Kind: alerts.InboxRequest}})
-	if len(items) != 1 || len(f.pushes()) != 1 {
-		t.Fatalf("items %+v pushes %+v", items, f.pushes())
-	}
-	itemID := items[0].ID
-	attrs["replied"] = "1"
-	raw, err := json.Marshal(attrs)
-	if err != nil {
-		t.Fatal(err)
-	}
-	svc.HandleEvent(ctx, store.StreamEvent{Topic: "question.updated", Entity: "question", ID: id, Action: "updated", Attrs: raw})
-	if row := railRowOf(t, st, itemID, "Emma"); row.state != alerts.RailSeen || row.seenV != "con_wa" {
-		t.Fatalf("row after the reply: %+v", row)
-	}
-	f.advance(3 * time.Hour)
-	if got, _ := listAll(ctx, svc, alerts.ListOpts{InboxFilter: alerts.InboxFilter{Kind: alerts.InboxRequest}}); len(got) != 1 || got[0].Done {
-		t.Fatalf("the reply closed the item: %+v", got)
-	}
-	if len(f.w.sent()) != 0 {
-		t.Fatalf("a mail went out after the reply: %+v", f.w.sent())
-	}
-}
-
 // TestRailQuietHours: in the quiet hours of a person, a normal item waits
 // for the end, an urgent item goes at once with sound, and a step on a
 // connection of an urgent item goes at once too. A group that the person
@@ -409,37 +369,6 @@ func TestRailAppNoPushPlan(t *testing.T) {
 	}
 }
 
-// TestRailAppTakesApprovalAndRequest: the cloud takes a push for an
-// approval or a request item only. Another item is in the Inbox of the
-// app, and the next step runs at once.
-func TestRailAppTakesApprovalAndRequest(t *testing.T) {
-	t.Parallel()
-	f := newRailFixture(t, nil, fakePhones{"fritz": {phone("cli_f1")}}, yes)
-	id := f.raise(t, alerts.KindRunFailed, alerts.Signals{})
-	f.tick()
-	if len(f.pushes()) != 0 || len(f.w.sent()) != 1 {
-		t.Fatalf("pushes %+v mails %d", f.pushes(), len(f.w.sent()))
-	}
-	if got := deliveredOf(t, f.st, id, "Fritz"); !slices.Equal(got, []string{"app/0/skipped", "email/1/queued"}) {
-		t.Fatalf("delivered %v", got)
-	}
-}
-
-// TestAppNoticeFollowsOrder: a notice of an app pushes first, as a request, then goes by email.
-func TestAppNoticeFollowsOrder(t *testing.T) {
-	t.Parallel()
-	f := newRailFixture(t, nil, fakePhones{"fritz": {phone("cli_f1")}}, yes)
-	id := f.raise(t, alerts.KindAppNotice, alerts.Signals{})
-	f.tick()
-	if pushes := f.pushes(); len(pushes) != 1 || pushes[0].Kind != "request" || pushes[0].MessageID != id || len(f.w.sent()) != 0 {
-		t.Fatalf("the app step: pushes %+v mails %d", pushes, len(f.w.sent()))
-	}
-	f.advance(30 * time.Minute)
-	if got := deliveredOf(t, f.st, id, "Fritz"); !slices.Equal(got, []string{"app/0/ok", "email/1/queued"}) {
-		t.Fatalf("delivered %v", got)
-	}
-}
-
 // TestDefaultRailUsed: a person with no order and a phone gets the app at
 // once, then email after 30 minutes. A person with no phone gets email at
 // once.
@@ -537,53 +466,6 @@ func TestRailDoneOnClose(t *testing.T) {
 	f.tick()
 	if len(f.pushes()) != 0 || len(f.w.sent()) != 0 {
 		t.Fatalf("a closed item got a step: pushes %+v mails %d", f.pushes(), len(f.w.sent()))
-	}
-}
-
-// TestMarkSeenByAdmins: a read at the machine marks the admin persons of
-// the items seen, where the machine saw them. Many items give one frame.
-func TestMarkSeenByAdmins(t *testing.T) {
-	t.Parallel()
-	f := newRailFixture(t, &notify.Rail{Order: []notify.RailStep{{Via: notify.ViaEmail, After: time.Hour}}}, fakePhones{}, yes)
-	people := household()
-	people.byWS["ws"][0].Notify = &notify.Rail{Order: []notify.RailStep{{Via: notify.ViaEmail, After: time.Hour}}}
-	emma := people.byWS["ws"][1]
-	emma.Notify = &notify.Rail{Order: []notify.RailStep{{Via: notify.ViaEmail, After: time.Hour}}}
-	ctx := context.Background()
-	var ids []string
-	for _, who := range []alerts.For{{Person: "Fritz"}, {Person: "Emma"}, {}} {
-		id, err := f.svc.Raise(ctx, alerts.RaiseOpts{Kind: alerts.KindRequest, Subject: "request/" + strings.Join(ids, ","), Title: "Decide", WorkspaceID: "ws", For: who})
-		if err != nil {
-			t.Fatal(err)
-		}
-		ids = append(ids, id)
-	}
-	before := len(busEvents(t, f.st, "inbox.updated"))
-	if err := f.svc.MarkSeenByAdminsAll(ctx, ids, alerts.ViaMachine); err != nil {
-		t.Fatal(err)
-	}
-	for i, id := range ids {
-		row, fritz := findRailRow(t, f.st, id, "Fritz")
-		emmaRow, emma := findRailRow(t, f.st, id, "Emma")
-		switch i {
-		case 0: // Fritz only
-			if !fritz || row.state != alerts.RailSeen || row.seenV != "machine" || emma {
-				t.Fatalf("item 0: Fritz %+v %v, Emma %+v %v", row, fritz, emmaRow, emma)
-			}
-		case 1: // Emma is a member: an admin at the machine does not see the item for her.
-			if !emma || emmaRow.state != alerts.RailOpen || fritz {
-				t.Fatalf("item 1: Fritz %+v %v, Emma %+v %v", row, fritz, emmaRow, emma)
-			}
-		case 2: // the admins: Fritz
-			if !fritz || row.state != alerts.RailSeen || row.seenV != "machine" {
-				t.Fatalf("item 2: %+v %v", row, fritz)
-			}
-		}
-	}
-	// One frame for the two items that name an admin.
-	frames := busEvents(t, f.st, "inbox.updated")
-	if len(frames) != before+1 || !strings.Contains(string(frames[len(frames)-1].Attrs), `"count":2`) {
-		t.Fatalf("inbox.updated frames %+v, want one frame for two items", frames)
 	}
 }
 

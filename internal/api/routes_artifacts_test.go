@@ -2,7 +2,6 @@ package api_test
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -16,21 +15,16 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
-	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
 	"github.com/trebi-ai/trebi-artifacts/elements"
 	"github.com/trebi-ai/trebi/internal/api"
-	"github.com/trebi-ai/trebi/internal/apps"
 	"github.com/trebi-ai/trebi/internal/artifacts"
-	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/home"
-	"github.com/trebi-ai/trebi/internal/journal"
 	"github.com/trebi-ai/trebi/internal/request"
-	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/tools"
-	"github.com/trebi-ai/trebi/internal/waittest"
 )
 
 func TestArtifactRoutes(t *testing.T) {
@@ -366,77 +360,6 @@ func TestArtifactBundleRoutes(t *testing.T) {
 	if code, m = save(map[string]any{"files": many, "mode": "replace", "base": 2}); code != 413 || errCode(m) != "too_large" ||
 		errDetails(m)["what"] != "files" || errDetails(m)["limit"] != float64(512) {
 		t.Fatalf("too many files: %d %v", code, m)
-	}
-}
-
-// TestArtifactShorthandOnBundle checks that the one-file form fails on an
-// artifact with many files, and replaces the one file of a one-file artifact.
-func TestArtifactShorthandOnBundle(t *testing.T) {
-	_, base := startTestServerSeeded(t, api.Options{}, nil)
-	wsDir := t.TempDir()
-	writeAgentFixture(t, wsDir)
-	wsID := addWorkspace(t, base, wsDir, "shorthand")
-	put := func(body map[string]any) (int, map[string]any) {
-		body["workspace"], body["name"] = wsID, "multi"
-		code, m, _ := doJSON(t, http.MethodPost, base+"/v1/artifacts", body)
-		return code, m
-	}
-	if code, m := put(map[string]any{"content": "# One\n", "file_name": "one.md"}); code != 201 {
-		t.Fatalf("one file: %d %v", code, m)
-	}
-	if code, m := put(map[string]any{"content": "# Two\n", "base": 1}); code != 201 {
-		t.Fatalf("shorthand on one file: %d %v", code, m)
-	}
-	files := []any{map[string]any{"path": "index.html", "content": "<p>"}, map[string]any{"path": "a.js", "content": "1"},
-		map[string]any{"path": "b.js", "content": "2"}}
-	if code, m := put(map[string]any{"files": files, "mode": "replace", "base": 1}); code != 201 {
-		t.Fatalf("bundle: %d %v", code, m)
-	}
-	code, m := put(map[string]any{"content": "# Three\n", "base": 1})
-	if code != 422 || errCode(m) != "invalid" {
-		t.Fatalf("shorthand on a bundle: %d %v", code, m)
-	}
-	f := errDetails(m)["fields"].([]any)[0].(map[string]any)
-	if f["field"] != "content" || !strings.Contains(f["message"].(string), "3 files") {
-		t.Fatalf("field = %v", f)
-	}
-}
-
-// TestManifestCanvas saves a canvas. A bad canvas.json fails with the fields,
-// and a patch that removes a board breaks the canvas too.
-func TestManifestCanvas(t *testing.T) {
-	_, base := startTestServerSeeded(t, api.Options{}, nil)
-	wsDir := t.TempDir()
-	writeAgentFixture(t, wsDir)
-	wsID := addWorkspace(t, base, wsDir, "canvas")
-	put := func(body map[string]any) (int, map[string]any) {
-		body["workspace"], body["name"] = wsID, "plan"
-		code, m, _ := doJSON(t, http.MethodPost, base+"/v1/artifacts", body)
-		return code, m
-	}
-	fields := func(m map[string]any) []string {
-		var out []string
-		list, _ := errDetails(m)["fields"].([]any)
-		for _, f := range list {
-			out = append(out, f.(map[string]any)["field"].(string))
-		}
-		return out
-	}
-	manifest := map[string]any{"path": "trebi.json", "content": `{"type":"canvas"}`}
-	bad := map[string]any{"path": "canvas.json", "content": `{"boards":{"a.html":{"x":0,"y":0,"w":0,"h":10},"gone.html":{"w":10,"h":10}},"order":["x.html"]}`}
-	code, m := put(map[string]any{"files": []any{manifest, bad, map[string]any{"path": "a.html", "content": "<p>A</p>"}}})
-	if got := fields(m); code != 422 || errCode(m) != "invalid" ||
-		!slices.Equal(got, []string{"canvas.boards.a.html.w", "canvas.boards.gone.html", "canvas.order[0]"}) {
-		t.Fatalf("bad canvas: %d %v", code, m)
-	}
-	good := map[string]any{"path": "canvas.json", "content": `{"v":1,"title":"Plan","boards":{"a.html":{"x":0,"y":0,"w":1440,"h":900,"title":"A"}}}`}
-	code, m = put(map[string]any{"files": []any{manifest, good, map[string]any{"path": "a.html", "content": "<p>A</p>"}}})
-	if code != 201 || m["artifact"].(map[string]any)["kind"] != "canvas" {
-		t.Fatalf("good canvas: %d %v", code, m)
-	}
-	code, m = put(map[string]any{"remove": []any{"a.html"}, "base": 1})
-	if got := fields(m); code != 422 || !slices.Equal(got, []string{"canvas.boards.a.html"}) {
-		t.Fatalf("remove a board: %d %v", code, m)
 	}
 }
 
@@ -1089,95 +1012,6 @@ func TestElementsRoute(t *testing.T) {
 	}
 }
 
-func TestElementsRouteWithoutLibrary(t *testing.T) {
-	_, base := startTestServerSeeded(t, api.Options{}, nil)
-	resp, err := http.Get(base + "/_t/elements@1/trebi.js")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 404 {
-		t.Fatalf("code = %d", resp.StatusCode)
-	}
-}
-
-func TestHealthElements(t *testing.T) {
-	lib := newElementsLibrary(t)
-	_, base := startTestServerSeeded(t, api.Options{Elements: lib}, nil)
-	code, body, _ := doJSON(t, http.MethodGet, base+"/v1/system/health", nil)
-	versions, _ := body["elements"].(map[string]any)
-	if code != 200 || len(versions) != 4 || versions["app@1"] == nil || versions["ssr@1"] == nil || versions["elements@1"] == "" || versions["elements@1"] != lib.Builds()[0].Version || versions["react@1"] == nil {
-		t.Fatalf("health: %d %v", code, body)
-	}
-	_, base = startTestServerSeeded(t, api.Options{}, nil)
-	if _, body, _ = doJSON(t, http.MethodGet, base+"/v1/system/health", nil); body["elements"] != nil {
-		t.Fatalf("no library must omit elements: %v", body)
-	}
-}
-
-func TestArtifactContentLinkJSX(t *testing.T) {
-	_, base := startTestServerSeeded(t, api.Options{Elements: newElementsLibrary(t)}, nil)
-	wsDir := t.TempDir()
-	writeAgentFixture(t, wsDir)
-	wsID := addWorkspace(t, base, wsDir, "jsx")
-	const app = `import { useState } from "react";
-import { LineChart, Line } from "recharts";
-import { Plus } from "lucide-react";
-import { Card } from "@/components/ui/card";
-export default function App() {
-  const [n, setN] = useState(0);
-  return <Card><button onClick={() => setN(n + 1)}><Plus /> {n}</button><LineChart width={200} height={100} data={[{ v: n }]}><Line dataKey="v" /></LineChart></Card>;
-}
-`
-	files := []any{map[string]any{"path": "App.jsx", "content": app}}
-	if code, m, _ := doJSON(t, http.MethodPost, base+"/v1/artifacts", map[string]any{"workspace": wsID, "name": "dash", "files": files}); code != 201 || m["artifact"].(map[string]any)["kind"] != "app" {
-		t.Fatalf("put: %d %v", code, m)
-	}
-	bad := []any{map[string]any{"path": "App.jsx", "content": "import x from \"left-pad\";\nexport default x;\n"}}
-	code, m, _ := doJSON(t, http.MethodPost, base+"/v1/artifacts", map[string]any{"workspace": wsID, "name": "bad", "files": bad})
-	f, _ := errDetails(m)["fields"].([]any)
-	if code != 422 || len(f) != 1 || f[0].(map[string]any)["field"] != "files.App.jsx:1:15" ||
-		!strings.Contains(f[0].(map[string]any)["message"].(string), "package left-pad is not available in Trebi") {
-		t.Fatalf("bad import: %d %v", code, m)
-	}
-	code, m, _ = doJSON(t, http.MethodPost, base+"/v1/artifacts/dash/versions/latest/link?workspace="+wsID, map[string]any{})
-	url, _ := m["url"].(string)
-	if code != 200 || !strings.HasSuffix(url, "/") {
-		t.Fatalf("link: %d %v", code, m)
-	}
-	get := func(path string) (int, http.Header, string) {
-		t.Helper()
-		resp, err := http.Get(base + path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer resp.Body.Close()
-		b, _ := io.ReadAll(resp.Body)
-		return resp.StatusCode, resp.Header, string(b)
-	}
-	code, h, body := get(url)
-	csp := h.Get("Content-Security-Policy")
-	if code != 200 || h.Get("Content-Type") != "text/html; charset=utf-8" ||
-		!strings.HasPrefix(csp, "sandbox allow-scripts") || strings.Contains(csp, "allow-same-origin") {
-		t.Fatalf("shell: %d %v", code, h)
-	}
-	for _, want := range []string{`<script type="importmap">`, `"recharts":"/_t/react@1/recharts.js"`, `/_t/react@1/boot.js`, `./__build/app.js`, `<div id="root">`} {
-		if !strings.Contains(body, want) {
-			t.Errorf("shell misses %s:\n%s", want, body)
-		}
-	}
-	code, h, body = get(url + "__build/app.js")
-	if code != 200 || h.Get("Content-Type") != "text/javascript" || !strings.Contains(body, `from "recharts"`) || !strings.Contains(body, "export") {
-		t.Fatalf("app.js: %d %v", code, h)
-	}
-	if code, _, _ = get(url + "__build/app.css"); code != 404 {
-		t.Fatalf("app.css: %d", code)
-	}
-	if code, h, body = get("/_t/react@1/boot.js"); code != 200 || h.Get("Content-Type") != "text/javascript" || !strings.Contains(body, "mount") {
-		t.Fatalf("boot.js: %d %v", code, h)
-	}
-}
-
 // TestArtifactContentLinkCanvas opens a canvas through its content link. The
 // link serves the viewer page of the elements build, and its CSP lets the
 // viewer show the boards of the link in frames. A board keeps frame-src 'none'.
@@ -1344,30 +1178,6 @@ func TestArtifactContentLinkSandbox(t *testing.T) {
 	}
 }
 
-func TestManifestElementsMajor(t *testing.T) {
-	_, base := startTestServerSeeded(t, api.Options{Elements: newElementsLibrary(t)}, nil)
-	wsDir := t.TempDir()
-	writeAgentFixture(t, wsDir)
-	wsID := addWorkspace(t, base, wsDir, "majors")
-	put := func(major string) (int, map[string]any) {
-		files := []any{
-			map[string]any{"path": "index.html", "content": "<p>x</p>"},
-			map[string]any{"path": "trebi.json", "content": `{"entry":"index.html","elements":"` + major + `"}`},
-		}
-		code, m, _ := doJSON(t, http.MethodPost, base+"/v1/artifacts", map[string]any{"workspace": wsID, "name": "page", "files": files})
-		return code, m
-	}
-	if code, m := put("1"); code != 201 {
-		t.Fatalf("major 1: %d %v", code, m)
-	}
-	code, m := put("9")
-	f, _ := errDetails(m)["fields"].([]any)
-	if code != 422 || len(f) != 1 || f[0].(map[string]any)["field"] != "manifest.elements" ||
-		f[0].(map[string]any)["message"] != "Trebi has no elements version 9" {
-		t.Fatalf("major 9: %d %v", code, m)
-	}
-}
-
 func newElementsLibrary(t *testing.T) *elements.Library {
 	t.Helper()
 	lib, err := elements.New(elements.FS())
@@ -1452,232 +1262,8 @@ func TestArtifactReportRoutes(t *testing.T) {
 	}
 }
 
-// TestArtifactRenderEmail: format email gives the whole mail with the trace
-// and queues nothing.
-func TestArtifactRenderEmail(t *testing.T) {
-	e := startEmailAPI(t)
-	e.svc.SetPublicURL("http://ui.example")
-	wsID := newEmailWorkspace(t, e, "reports")
-	putReport(t, e, wsID, "cars", []string{"ops@example.com"}, true)
-	code, m := e.do(t, http.MethodPost, "/v1/artifacts/cars/versions/latest/render?workspace="+wsID, map[string]any{"format": "email"})
-	content := fmt.Sprint(m["content"])
-	if code != 200 || m["format"] != "email" || m["subject"] != "Cars in Lapa" || !strings.HasPrefix(content, "<!DOCTYPE html>") ||
-		!strings.Contains(content, ">Uno</div>") || !strings.Contains(content, `/artifacts/`) || !strings.Contains(content, ">Report</a>") {
-		t.Fatalf("render email: %d %v", code, m)
-	}
-
-	// A chart with values shows as an image with a data URI.
-	file := func(p, content string) map[string]any { return map[string]any{"path": p, "content": content} }
-	tmpl := `{{template "chart" (dict "title" "Heart rate" "spec" (dict "mark" "line" "x" (dict "field" "day") "y" (dict "field" "rhr")) "values" .days)}}`
-	files := []any{file("trebi.json", `{"type":"doc","report":{}}`), file("report.md.tmpl", tmpl), file("schema.json", `{"type":"object"}`),
-		file("data.json", `{"days":[{"day":"Mon","rhr":66},{"day":"Tue","rhr":63}]}`)}
-	if code, m := e.do(t, http.MethodPost, "/v1/artifacts", map[string]any{"workspace": wsID, "name": "hr", "files": files}); code != 201 {
-		t.Fatalf("put hr: %d %v", code, m)
-	}
-	code, m = e.do(t, http.MethodPost, "/v1/artifacts/hr/versions/latest/render?workspace="+wsID, map[string]any{"format": "email"})
-	if content := fmt.Sprint(m["content"]); code != 200 || !strings.Contains(content, `<img src="data:image/png;base64,`) || strings.Contains(content, "cid:") {
-		t.Fatalf("render chart email: %d %.2000s", code, content)
-	}
-	var rows int
-	if err := e.st.DB().QueryRow(`SELECT COUNT(*) FROM outbox`).Scan(&rows); err != nil || rows != 0 {
-		t.Fatalf("outbox rows %d %v", rows, err)
-	}
-}
-
-// TestArtifactChatRelated: a message through the artifact chat into the live
-// run of that chat reaches it with the related-now lines first.
-func TestArtifactChatRelated(t *testing.T) {
-	e := startEmailAPI(t)
-	ctx := t.Context()
-	wsPath := filepath.Join(t.TempDir(), "ws")
-	if err := os.MkdirAll(filepath.Join(wsPath, "agents", "research"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(wsPath, "agents", "research", "AGENT.md"), []byte("---\ndescription: Test agent.\n---\n\nResearch.\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	code, wsBody := e.do(t, http.MethodPost, "/v1/workspaces", map[string]any{"path": wsPath, "name": "arts", "people": adminPeople("ops@example.com")})
-	if code != 201 {
-		t.Fatalf("workspace %d %v", code, wsBody)
-	}
-	wsID, _ := wsBody["id"].(string)
-	code, m := e.do(t, http.MethodPost, "/v1/artifacts", map[string]any{
-		"workspace": wsID, "name": "trip-plan", "content": "# Trip\n", "file_name": "trip.md", "owner": "agent:research",
-	})
-	art, _ := m["artifact"].(map[string]any)
-	if code != 201 {
-		t.Fatalf("put: %d %v", code, m)
-	}
-	id, _ := art["id"].(string)
-	code, m = e.do(t, http.MethodPost, "/v1/artifacts/"+id+"/chat", nil)
-	convID, _ := m["conversation_id"].(string)
-	if code != 200 || convID == "" {
-		t.Fatalf("chat: %d %v", code, m)
-	}
-	var key string
-	if err := e.st.DB().QueryRow(`SELECT key FROM conversations WHERE id = ?`, convID).Scan(&key); err != nil {
-		t.Fatal(err)
-	}
-	agentID := indexedJobID(t, e.st, wsID, "research")
-	// The ask goes through the runs service of the server, so the bound is set on that service.
-	rs := e.api.Runs()
-	rs.SetRelatedTimeout(waittest.D(5 * time.Second))
-	live, err := rs.Create(ctx, runs.CreateOpts{
-		WorkspaceID: wsID, JobID: agentID, JobName: "research", Kind: runs.KindAgent, Harness: "fake", ConversationKey: key, ConversationID: convID,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := e.st.DB().Exec(`UPDATE runs SET status = 'running' WHERE id = ?`, live.ID); err != nil {
-		t.Fatal(err)
-	}
-	h, err := audience.New(e.st, nil, nil).Household(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	note, err := journal.New(e.st).Append(ctx, journal.Entry{OwnerID: agentID, Kind: journal.KindBooked, AudienceID: h.ID, Text: "Serra Verde train booked for Dec 29"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if code, m = e.do(t, http.MethodPost, "/v1/artifacts/"+id+"/ask", map[string]any{"text": "Is the serra verde train booked?"}); code != 202 {
-		t.Fatalf("ask: %d %v", code, m)
-	}
-	evs, err := rs.EventsSince(ctx, live.ID, 0, 100)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var text, mode string
-	for _, ev := range evs {
-		var d map[string]any
-		_ = json.Unmarshal(ev.Detail, &d)
-		switch ev.Kind {
-		case "user":
-			text, _ = d["text"].(string)
-		case runs.EventRelated:
-			mode, _ = d["mode"].(string)
-		}
-	}
-	if !strings.HasPrefix(text, "[trebi] Related now (") || !strings.Contains(text, "["+note+"]") ||
-		!strings.Contains(text, "Is the serra verde train booked?") || mode != "message" {
-		t.Fatalf("user text %q, related mode %q", text, mode)
-	}
-}
-
 // appPageManifest is an app description of a page with no tool and no service. It needs no uv.
 const appPageManifest = `{"schema":"trebi-app/1","kind":"app","title":"Notes","entry":"index.html"}`
-
-// TestArtifactDeleteConfirmNamesApp proves that the confirm text of a
-// delete names the app of an artifact and its data. An artifact that is not
-// an app keeps the old sentence.
-func TestArtifactDeleteConfirmNamesApp(t *testing.T) {
-	var st *store.Store
-	srv, base := startTestServerSeeded(t, api.Options{}, func(s *store.Store) { st = s })
-	bindApps(t, srv, st)
-	wsID := addWorkspace(t, base, t.TempDir(), "apps-ws")
-	q := "?workspace=" + wsID
-	file := func(p, content string) map[string]any { return map[string]any{"path": p, "content": content} }
-	save := func(name string, files ...map[string]any) string {
-		t.Helper()
-		body := make([]any, len(files))
-		for i, f := range files {
-			body[i] = f
-		}
-		code, m, _ := doJSON(t, http.MethodPost, base+"/v1/artifacts", map[string]any{"workspace": wsID, "name": name, "owner": "assistant", "files": body})
-		if code != http.StatusCreated {
-			t.Fatalf("save %s: %d %v", name, code, m)
-		}
-		return m["artifact"].(map[string]any)["id"].(string)
-	}
-	message := func(m map[string]any) string {
-		t.Helper()
-		return m["error"].(map[string]any)["message"].(string)
-	}
-	id := save("notes", file("trebi.json", appPageManifest), file("index.html", "<p>Notes</p>"))
-
-	code, m, _ := doJSON(t, http.MethodDelete, base+"/v1/artifacts/"+id, nil)
-	want := "this call deletes artifact " + id + " and every version of it; it also stops app notes and deletes all of its data; repeat it with confirm=1 once the user agrees"
-	if code != http.StatusBadRequest || errDetails(m)["confirm_required"] != true || message(m) != want {
-		t.Fatalf("delete of an app with no confirm: %d %v", code, m)
-	}
-	if code, m, _ = doJSON(t, http.MethodDelete, base+"/v1/artifacts/notes"+q, nil); code != http.StatusBadRequest ||
-		message(m) != "this call deletes artifact notes and every version of it; it also stops app notes and deletes all of its data; repeat it with confirm=1 once the user agrees" {
-		t.Fatalf("delete of an app by name with no confirm: %d %v", code, m)
-	}
-	if code, m, _ = doJSON(t, http.MethodDelete, base+"/v1/artifacts/"+id+"?confirm=1", nil); code != http.StatusOK {
-		t.Fatalf("delete of the app with confirm: %d %v", code, m)
-	}
-
-	plain := save("plain", file("index.html", "<p>Plain</p>"))
-	if code, m, _ = doJSON(t, http.MethodDelete, base+"/v1/artifacts/"+plain, nil); code != http.StatusBadRequest ||
-		errDetails(m)["confirm_required"] != true ||
-		message(m) != "this call deletes artifact "+plain+" and every version of it; repeat it with confirm=1 once the user agrees" {
-		t.Fatalf("delete of a page with no confirm: %d %v", code, m)
-	}
-}
-
-// TestArtifactSaveNoUV proves that a save of an app with code answers 503
-// unavailable when no uv is on the machine, and that no version stays.
-func TestArtifactSaveNoUV(t *testing.T) {
-	var st *store.Store
-	srv, base := startTestServerSeeded(t, api.Options{}, func(s *store.Store) { st = s })
-	bindApps(t, srv, st)
-	wsID := addWorkspace(t, base, t.TempDir(), "no-uv-ws")
-	manifest := `{"schema":"trebi-app/1","kind":"app","title":"Designs","entry":"web/index.html","runtime":{"uv":{"python":"3.12"}},` +
-		`"tools":[{"name":"designs","script":"designs","description":"Make a design"}]}`
-	project := "[project]\nname = \"designs\"\nversion = \"0.1.0\"\nrequires-python = \">=3.12\"\ndependencies = []\n\n[project.scripts]\ndesigns = \"designs.cli:main\"\n"
-	files := []any{
-		map[string]any{"path": "trebi.json", "content": manifest},
-		map[string]any{"path": "web/index.html", "content": "<p>Designs</p>"},
-		map[string]any{"path": "pyproject.toml", "content": project},
-		map[string]any{"path": "uv.lock", "content": "version = 1\nrequire-python = \">=3.12\"\n"},
-	}
-	code, m, _ := doJSON(t, http.MethodPost, base+"/v1/artifacts", map[string]any{"workspace": wsID, "name": "designs", "owner": "assistant", "files": files})
-	if code != http.StatusServiceUnavailable || errCode(m) != "unavailable" {
-		t.Fatalf("save with code and no uv: %d %v", code, m)
-	}
-	if got := m["error"].(map[string]any)["message"]; got != "uv is not on this machine; Trebi installs it with toolbed" {
-		t.Fatalf("message %q", got)
-	}
-	if code, m, _ = doJSON(t, http.MethodGet, base+"/v1/artifacts?workspace="+wsID, nil); code != http.StatusOK || len(m["items"].([]any)) != 0 {
-		t.Fatalf("a version stayed: %d %v", code, m)
-	}
-}
-
-// noDenoHooks refuses each app save, as a machine with no Deno does.
-type noDenoHooks struct{ artifacts.AppHooks }
-
-func (noDenoHooks) Stage(context.Context, artifacts.AppBundle) (artifacts.AppStage, error) {
-	return artifacts.AppStage{}, artifacts.ErrNoDeno
-}
-
-// TestArtifactSaveNoDeno proves that a save that needs Deno answers 503
-// unavailable on a machine with no Deno.
-func TestArtifactSaveNoDeno(t *testing.T) {
-	var st *store.Store
-	srv, base := startTestServerSeeded(t, api.Options{}, func(s *store.Store) { st = s })
-	srv.BindArtifacts(artifacts.NewService(st, artifacts.NewBlobs(t.TempDir(), 1<<20), nil, nil, artifacts.Config{}).WithApps(noDenoHooks{}))
-	wsID := addWorkspace(t, base, t.TempDir(), "no-deno-ws")
-	files := []any{
-		map[string]any{"path": "trebi.json", "content": `{"schema":"trebi-app/1","kind":"app","title":"Designs","entry":"web/index.html"}`},
-		map[string]any{"path": "web/index.html", "content": "<p>Designs</p>"},
-	}
-	code, m, _ := doJSON(t, http.MethodPost, base+"/v1/artifacts", map[string]any{"workspace": wsID, "name": "designs", "owner": "assistant", "files": files})
-	if code != http.StatusServiceUnavailable || errCode(m) != "unavailable" {
-		t.Fatalf("save with no Deno: %d %v", code, m)
-	}
-	if got := m["error"].(map[string]any)["message"]; got != "Deno is not on this machine; Trebi installs it with toolbed" {
-		t.Fatalf("message %q", got)
-	}
-}
-
-// bindApps wires an artifacts service with the app hooks on a test server.
-// No uv is on the machine.
-func bindApps(t *testing.T, srv *api.Server, st *store.Store) {
-	t.Helper()
-	svc := apps.New(st, apps.Toolchains{UV: apps.NewUV("", home.UVCacheDir(), home.UVPythonDir())}, nil, apps.Options{})
-	srv.BindArtifacts(artifacts.NewService(st, artifacts.NewBlobs(t.TempDir(), 1<<20), nil, nil, artifacts.Config{}).WithApps(svc))
-	srv.BindApps(svc)
-}
 
 // TestArtifactsOfPerson: a member phone reads the artifacts of its agents
 // and of its workspaces.

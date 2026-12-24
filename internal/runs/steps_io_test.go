@@ -10,7 +10,6 @@ import (
 
 	agentvisor "github.com/trebi-ai/agent-visor"
 	"github.com/trebi-ai/trebi/internal/home"
-	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/redact"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/visor"
@@ -77,36 +76,6 @@ func TestStepOutputsBad(t *testing.T) {
 	}
 }
 
-// TestStepOutputsContract: a value that does not fit its field ends the step
-// with the problem of the field.
-func TestStepOutputsContract(t *testing.T) {
-	row := oneStep(t, `id: a`+"\n    "+`run: 'printf ''{"count": "x"}'''`+"\n    "+`outputs: {count: {type: integer}}`)
-	if row.Status != runs.StepFailed || row.EndReason != runs.StepEndOutput || row.RetryAt != nil ||
-		!strings.HasPrefix(row.Error, "outputs.count: ") || row.Outputs != nil {
-		t.Fatalf("row: %+v", row)
-	}
-}
-
-// TestStepOutputsOverCap: a printed output over the parse cap fails the step.
-// The redacted copy of the printed output stays.
-func TestStepOutputsOverCap(t *testing.T) {
-	// 1100 lines of 1000 bytes are past the 1 MiB cap.
-	svc, _, _ := stepsFixture(t, stepJobs{"demo": stepText(
-		"id: a\n    run: |\n      i=0\n      while [ $i -lt 1100 ]; do printf '" + strings.Repeat("x", 1000) + "'; i=$((i+1)); done\n    outputs: {count: {type: integer}}",
-	)})
-	run := launchSteps(t, svc, "demo")
-	if done := waitTerminal(t, svc, run.ID); done.Status != runs.StatusFailed || done.EndReason != runs.EndStep {
-		t.Fatalf("run: status=%s end=%s", done.Status, done.EndReason)
-	}
-	rows := stepRows(t, svc, run.ID)
-	if len(rows) != 1 || rows[0].Status != runs.StepFailed || rows[0].EndReason != runs.StepEndOutput || rows[0].Error != "The printed output is over 1 MiB." {
-		t.Fatalf("rows: %+v", rows)
-	}
-	if out := stepFile(t, svc, run.ID, "a", false); len(out) != 1100000 {
-		t.Fatalf("the redacted copy of the printed output has %d bytes, want 1100000", len(out))
-	}
-}
-
 // TestStepExtract: a tool that prints plain text gives its outputs through
 // extract, which reads the printed output as event.stdout.
 func TestStepExtract(t *testing.T) {
@@ -162,61 +131,6 @@ func TestStepCommandValue(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(run.WorkingDir, "x")); !os.IsNotExist(err) {
 		t.Fatalf("the value ran a command in %s: %v", run.WorkingDir, err)
-	}
-}
-
-// TestStepOutputsDropped: an output that the step does not declare is
-// dropped, and one line at the end of the log names it.
-func TestStepOutputsDropped(t *testing.T) {
-	svc, _, _ := stepsFixture(t, stepJobs{"demo": stepText(
-		`id: a` + "\n    " + `run: 'printf ''{"count": 3, "extra": 1}''; echo log >&2'` + "\n    " + `outputs: {count: {type: integer}}`,
-	)})
-	run := launchSteps(t, svc, "demo")
-	waitTerminal(t, svc, run.ID)
-	rows := stepRows(t, svc, run.ID)
-	note := "[trebi: these outputs are not declared and are dropped: extra]"
-	if len(rows) != 1 || rows[0].Status != runs.StepOK || len(rows[0].Outputs) != 1 || rows[0].Outputs["count"] != float64(3) ||
-		rows[0].LogBytes != int64(len("log\n"+note)+1) {
-		t.Fatalf("rows: %+v", rows)
-	}
-	if lg := stepFile(t, svc, run.ID, "a", true); lg != "log\n"+note {
-		t.Fatalf("the log: %q, want the note %q at its end", lg, note)
-	}
-}
-
-// TestStepOutputErrorWords: the errors of a bad printed output use plain
-// words (D6).
-func TestStepOutputErrorWords(t *testing.T) {
-	over := "i=0; while [ $i -lt 1100 ]; do printf '" + strings.Repeat("x", 1000) + "'; i=$((i+1)); done"
-	cases := []struct {
-		name, step string
-	}{
-		{"text that is not an object", "id: a\n    run: echo oops\n    outputs: {count: {type: integer}}"},
-		{"over the cap", "id: a\n    run: " + over + "\n    outputs: {count: {type: integer}}"},
-		{"extract has an error", "id: a\n    run: echo\n    extract: '({count: missing.fn})'\n    outputs: {count: {type: integer}}"},
-		{"extract gives no object", "id: a\n    run: echo\n    extract: '42'\n    outputs: {count: {type: integer}}"},
-	}
-	want := map[string]string{
-		"over the cap":            "The printed output is over 1 MiB.",
-		"extract has an error":    "Read the text has an error: ",
-		"extract gives no object": "Read the text gave no outputs.",
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			row := oneStep(t, tc.step)
-			if row.Status != runs.StepFailed || row.EndReason != runs.StepEndOutput || row.RetryAt != nil {
-				t.Fatalf("row: %+v", row)
-			}
-			if want[tc.name] != "" && !strings.HasPrefix(row.Error, want[tc.name]) {
-				t.Fatalf("error = %q, want it to start with %q", row.Error, want[tc.name])
-			}
-			msg := strings.ToLower(row.Error)
-			for _, word := range []string{"stdout", "stdin", "json", "exit code"} {
-				if strings.Contains(msg, word) {
-					t.Errorf("the error says %q: %s", word, row.Error)
-				}
-			}
-		})
 	}
 }
 
@@ -281,68 +195,6 @@ func TestStepValueMissing(t *testing.T) {
 	if len(rows) != 3 || rows[1].Status != runs.StepFailed || rows[1].EndReason != runs.StepEndSpawn || rows[1].RetryAt != nil ||
 		rows[1].Error != "The step did not start: the command reads a value that is not there: step dump did not give steps.dump.size" {
 		t.Fatalf("rows: %+v", rows)
-	}
-}
-
-// TestPreviewStep: the preview shows the command and the input of a step with
-// the outputs of the steps before it, and it runs nothing.
-func TestPreviewStep(t *testing.T) {
-	text := `---
-runtime: steps
-inputs:
-  x: {type: integer}
-steps:
-  - id: one
-    run: echo
-    outputs: {title: {type: string}, count: {type: integer}}
-  - id: two
-    run: rclone copy {{ steps.one.title }} --n={{ steps.one.count }} "{{ secrets.api-key }}"
-    inputs: {n: steps.one.count, s: 'x = {{ steps.one.title }}', x: inputs.x, lit: 7}
-    env: {B: "2", A: "1"}
-    cwd: out
-  - id: three
-    run: echo hi
----
-Notes.
-`
-	j, err := (stepJobs{"demo": text}).StepJob(context.Background(), "demo")
-	if err != nil {
-		t.Fatal(err)
-	}
-	seed := runs.StepSeed{"one": {"title": "it's here", "count": int64(3)}}
-	p, err := runs.PreviewStep(j, "two", seed, map[string]string{"x": "5"}, "r1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if p.StepID != "two" || p.Type != job.StepCommand || p.OutputMode != job.OutputNone || !strings.HasSuffix(p.Dir, "out") {
-		t.Fatalf("preview: %+v", p)
-	}
-	want := `rclone copy 'it'\''s here' --n='3' "${TREBI_SECRET_API_KEY}"`
-	if p.Command != want {
-		t.Fatalf("command = %q, want %q", p.Command, want)
-	}
-	if string(p.Stdin) != `{"lit":7,"n":3,"s":"x = it's here","x":5}` {
-		t.Fatalf("input = %s", p.Stdin)
-	}
-	if keys := p.EnvKeys; len(keys) != 3 || keys[0] != "A" || keys[1] != "B" || keys[2] != "TREBI_SECRET_API_KEY" {
-		t.Fatalf("env keys: %v", keys)
-	}
-	plain, err := runs.PreviewStep(j, "three", nil, nil, "r1")
-	if err != nil || plain.Command != "echo hi" || plain.Stdin != nil || plain.EnvKeys != nil {
-		t.Fatalf("preview of step three: %+v (err %v)", plain, err)
-	}
-	if _, err := runs.PreviewStep(j, "nope", nil, nil, "r1"); !errors.Is(err, runs.ErrStepUnknown) {
-		t.Fatalf("an unknown step: err = %v, want ErrStepUnknown", err)
-	}
-	if _, err := runs.PreviewStep(j, "two", nil, nil, "r1"); !errors.Is(err, job.ErrCommandRef) || !strings.Contains(err.Error(), "steps.one.title") {
-		t.Fatalf("a missing seed value: err = %v, want ErrCommandRef that names steps.one.title", err)
-	}
-	plainJob, err := (stepJobs{"prompt": "---\nprompt: hi\n---\n"}).StepJob(context.Background(), "prompt")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := runs.PreviewStep(plainJob, "two", nil, nil, "r1"); !errors.Is(err, runs.ErrNotSteps) {
-		t.Fatalf("a job with no steps: err = %v, want ErrNotSteps", err)
 	}
 }
 

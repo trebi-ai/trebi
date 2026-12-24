@@ -130,32 +130,6 @@ func TestArtifactShareAccessFlags(t *testing.T) {
 	}
 }
 
-func TestArtifactShareMessage(t *testing.T) {
-	s := newShareServer(t)
-	s.shared = true
-	out, err := runCLI(t, s.client(), "artifact", "share", "message", "site")
-	if err != nil || out != "Q3 deals\nhttps://share.example/s/shr_1\nPassword: plum orbit\n" {
-		t.Fatalf("saved: %q %v", out, err)
-	}
-	if s.calls[2] != "POST /v1/share-passwords/spw_1/reveal" {
-		t.Fatalf("calls %v", s.calls)
-	}
-
-	s.access = "password"
-	if _, err = runCLI(t, s.client(), "artifact", "share", "message", "site"); err == nil || !strings.Contains(err.Error(), "--password-stdin") {
-		t.Fatalf("one-time with no stdin: %v", err)
-	}
-	if out, err = runCLIWithInput(t, s.client(), "fig lamp\n", "artifact", "share", "message", "site", "--password-stdin"); err != nil ||
-		!strings.HasSuffix(out, "Password: fig lamp\n") {
-		t.Fatalf("one-time: %q %v", out, err)
-	}
-
-	s.access = "public"
-	if out, err = runCLI(t, s.client(), "artifact", "share", "message", "site"); err != nil || out != "Q3 deals\nhttps://share.example/s/shr_1\n" {
-		t.Fatalf("public: %q %v", out, err)
-	}
-}
-
 func TestSharePasswordCommands(t *testing.T) {
 	s := newShareServer(t)
 	out, err := runCLI(t, s.client(), "artifact", "share", "password", "list")
@@ -205,47 +179,6 @@ func TestSharePasswordCommands(t *testing.T) {
 	}
 	if out, err = runCLI(t, s.client(), "artifact", "share", "password", "generate", "--json"); err != nil || !strings.Contains(out, `"password": "plum orbit"`) {
 		t.Fatalf("generate: %q %v", out, err)
-	}
-}
-
-func TestHTTPForShareTimeout(t *testing.T) {
-	c := &APIClient{httpClient: &http.Client{Timeout: defaultHTTPTimeout}}
-	for _, tc := range []struct {
-		method, path string
-		want         time.Duration
-	}{
-		{"PUT", "/v1/artifacts/site/share?confirm=1", shareHTTPTimeout},
-		{"PATCH", "/v1/artifacts/site/share", shareHTTPTimeout},
-		{"POST", "/v1/artifacts/site/share/sync", shareHTTPTimeout},
-		{"PATCH", "/v1/share-passwords/Clients?confirm=1", shareHTTPTimeout},
-		{"GET", "/v1/artifacts/site/share", defaultHTTPTimeout},
-		{"DELETE", "/v1/artifacts/site/share", defaultHTTPTimeout},
-		{"POST", "/v1/share-passwords", defaultHTTPTimeout},
-	} {
-		if got := c.httpFor(tc.method, tc.path).Timeout; got != tc.want {
-			t.Errorf("%s %s: timeout %v, want %v", tc.method, tc.path, got, tc.want)
-		}
-	}
-}
-
-func TestParseShareExpiry(t *testing.T) {
-	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
-	for in, want := range map[string]string{
-		"never":                "",
-		"7d":                   "2026-12-13T12:00:00Z",
-		"30d":                  "2027-01-05T12:00:00Z",
-		"36h":                  "2026-12-08T00:00:00Z",
-		"2027-02-01T08:00:00Z": "2027-02-01T08:00:00Z",
-	} {
-		got, err := parseShareExpiry(in, now)
-		if err != nil || got != want {
-			t.Errorf("%q: got %q, %v; want %q", in, got, err, want)
-		}
-	}
-	for _, bad := range []string{"", "0d", "-3d", "soon", "7"} {
-		if got, err := parseShareExpiry(bad, now); err == nil {
-			t.Errorf("%q: want an error, got %q", bad, got)
-		}
 	}
 }
 

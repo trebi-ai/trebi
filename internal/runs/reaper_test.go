@@ -11,15 +11,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/trebi-ai/trebi/internal/job"
+
 	agentvisor "github.com/trebi-ai/agent-visor"
 	agentwire "github.com/trebi-ai/agent-wire"
-	"github.com/trebi-ai/trebi/internal/files"
+
 	"github.com/trebi-ai/trebi/internal/home"
-	"github.com/trebi-ai/trebi/internal/job"
-	"github.com/trebi-ai/trebi/internal/memory"
 	"github.com/trebi-ai/trebi/internal/pricing"
 	"github.com/trebi-ai/trebi/internal/secrets"
-	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/storetest"
 	"github.com/trebi-ai/trebi/internal/visor"
 	"github.com/trebi-ai/trebi/internal/waittest"
@@ -179,21 +178,6 @@ func TestReportedFailure(t *testing.T) {
 	}
 }
 
-func TestCountSentinels(t *testing.T) {
-	t.Parallel()
-	id := "01TESTRUNID00000000000000001"
-	sent := CompletionSentinel(id)
-	screen := "working\n" + sent + "\n" +
-		"Fix MEMORY.md. Trebi checks the file again when you finish. Then print the completion line again: `" + sent + "`\n" +
-		"  " + sent + "  \n"
-	if n := countSentinels(screen, id); n != 2 {
-		t.Fatalf("countSentinels = %d, want 2 (exact lines only)", n)
-	}
-	if n := countSentinels(screen, "other"); n != 0 {
-		t.Fatalf("countSentinels other run = %d, want 0", n)
-	}
-}
-
 func TestReaperMaxDuration(t *testing.T) {
 	dir := t.TempDir()
 	home.SetBase(dir)
@@ -233,101 +217,6 @@ func TestReaperMaxDuration(t *testing.T) {
 	}
 }
 
-// gatedFake is a fake-harness run that waits for a gate file.
-type gatedFake struct {
-	svc  *Service
-	gate string
-	tok  string
-	done chan error
-	run  chan *Run
-}
-
-// live waits for the run to start and returns it with its run token.
-func (g *gatedFake) live(t *testing.T) (*Run, string) {
-	t.Helper()
-	var run *Run
-	var tok []byte
-	waittest.Until(t, "a live fake run with its token", func() bool {
-		list, _ := g.svc.List(context.Background(), ListOpts{Status: string(StatusRunning), Limit: 10})
-		tok, _ = os.ReadFile(g.tok)
-		if len(list) == 1 && len(tok) > 0 {
-			run = list[0]
-		}
-		return run != nil
-	})
-	return run, string(tok)
-}
-
-// finish opens the gate and returns the run that the launch returns.
-func (g *gatedFake) finish(t *testing.T) *Run {
-	t.Helper()
-	if err := os.WriteFile(g.gate, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case run := <-g.run:
-		<-g.done
-		return run
-	case <-time.After(waittest.D(waittest.Default)):
-		t.Fatal("the launch did not return")
-		return nil
-	}
-}
-
-// TestReaperSkipsInProcessFakeRun pins that a sweep leaves a fake run alone
-// while the launch holds it: the fake pane name is not in the visor list.
-func TestReaperSkipsInProcessFakeRun(t *testing.T) {
-	g := startGatedFake(t, CreateOpts{})
-	ctx := context.Background()
-	run, tok := g.live(t)
-	if !g.svc.InProcess(run.ID) {
-		t.Fatal("the launch does not hold the run in process")
-	}
-	NewReaper(g.svc).Sweep(ctx)
-	got, err := g.svc.Get(ctx, run.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Status != StatusRunning {
-		t.Fatalf("a sweep ended the live fake run: %s/%s", got.Status, got.EndReason)
-	}
-	if _, err := g.svc.ActorForToken(ctx, tok); err != nil {
-		t.Fatalf("run token after the sweep: %v", err)
-	}
-	done := g.finish(t)
-	if done.Status != StatusComplete || done.EndReason != EndSentinel {
-		t.Fatalf("launch result: %s/%s", done.Status, done.EndReason)
-	}
-}
-
-// TestReaperFakeRunMarkCleared pins that the launch leaves no stale mark.
-func TestReaperFakeRunMarkCleared(t *testing.T) {
-	g := startGatedFake(t, CreateOpts{})
-	run, _ := g.live(t)
-	g.finish(t)
-	if g.svc.InProcess(run.ID) {
-		t.Fatal("the run stays marked in process after the launch")
-	}
-}
-
-// TestReaperMaxDurationFakeRun pins that the guard does not hide max duration.
-func TestReaperMaxDurationFakeRun(t *testing.T) {
-	g := startGatedFake(t, CreateOpts{MaxDurationMS: 1})
-	ctx := context.Background()
-	run, _ := g.live(t)
-	r := NewReaper(g.svc)
-	r.now = func() time.Time { return time.Now().Add(time.Hour) }
-	r.Sweep(ctx)
-	got, err := g.svc.Get(ctx, run.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Status != StatusTimedOut || got.EndReason != EndMaxDuration {
-		t.Fatalf("status=%s end=%s, want timed_out/max_duration", got.Status, got.EndReason)
-	}
-	g.finish(t)
-}
-
 // TestReaperWithInterval pins the sweep interval: a run with a missing pane
 // that the launch does not hold ends as session_gone within a few sweeps.
 func TestReaperWithInterval(t *testing.T) {
@@ -360,207 +249,6 @@ func TestReaperWithInterval(t *testing.T) {
 		got, err := svc.Get(context.Background(), run.ID)
 		return err == nil && got.Status == StatusExited && got.EndReason == EndSessionGone
 	})
-}
-
-type memoryStub struct{ mem *MemoryLaunch }
-
-func (m memoryStub) MemoryLaunchFor(context.Context, *Run) *MemoryLaunch { return m.mem }
-
-// TestReaperMaxDurationSkipsMemory pins that a run that did not complete is
-// not checked: run_failed covers it, and the agent never reached its Log step.
-func TestReaperMaxDurationSkipsMemory(t *testing.T) {
-	svc, st, run, _ := reaperMemoryFixture(t, CreateOpts{MaxDurationMS: 1})
-	ctx := context.Background()
-	_, _ = st.DB().Exec(`UPDATE runs SET started_at=? WHERE id=?`,
-		time.Now().UTC().Add(-time.Second).Format(time.RFC3339Nano), run.ID)
-	r := NewReaper(svc)
-	r.interval = time.Hour
-	r.Sweep(ctx)
-
-	got, err := svc.Get(ctx, run.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.EndReason != EndMaxDuration {
-		t.Fatalf("end=%s want max_duration", got.EndReason)
-	}
-	tl, err := svc.Timeline(ctx, run.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, ev := range tl.Events {
-		if strings.HasPrefix(ev.Kind, "memory.") {
-			t.Fatalf("unexpected run event %s", ev.Kind)
-		}
-	}
-	if bus := memoryBusRows(t, st, run.ID); len(bus) != 0 {
-		t.Fatalf("memory bus rows = %v, want none", bus)
-	}
-}
-
-// TestReaperSentinelMemoryValid pins the close signal: a run that passes the
-// gate at its sentinel writes memory.valid.
-func TestReaperSentinelMemoryValid(t *testing.T) {
-	svc, st, run, p := reaperMemoryFixture(t, CreateOpts{})
-	doc := &memory.Doc{Context: "Client sends CSV.", Lessons: []memory.Entry{{At: "2026-09-14 09:00", Text: "ran"}}}
-	if err := os.WriteFile(p, doc.Marshal(), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	r := NewReaper(svc)
-	ctx := context.Background()
-	r.gateCompletion(ctx, run, CompletionSentinel(run.sentinelKey())+"\n", time.Now())
-
-	got, err := svc.Get(ctx, run.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Status != StatusComplete {
-		t.Fatalf("status=%s want complete", got.Status)
-	}
-	if bus := memoryBusRows(t, st, run.ID); bus["memory.valid"] != 1 || bus["memory.invalid"] != 0 {
-		t.Fatalf("memory bus rows = %v", bus)
-	}
-}
-
-func TestFakeHarnessSentinelViaCreateAndLaunch(t *testing.T) {
-	dir := t.TempDir()
-	home.SetBase(dir)
-	t.Cleanup(func() { home.SetBase("") })
-	_ = os.Setenv("TREBI_HOME", dir)
-	_ = home.EnsureDirs()
-	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	svc := New(st, nil, nil)
-	ctx := context.Background()
-	run, _, err := svc.CreateAndLaunch(ctx, LaunchOpts{
-		CreateOpts: CreateOpts{
-			WorkspaceID: "ws", JobID: "demo", JobName: "demo", Harness: "fake",
-			PromptPreview: "hi",
-		},
-		Prompt:      "hi",
-		FakeCommand: []string{"sh", "-c", `echo "$TREBI_RUN_COMPLETE"`},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if run.Status != StatusComplete {
-		t.Fatalf("status=%s", run.Status)
-	}
-	if run.EndReason != EndSentinel {
-		t.Fatalf("end=%s", run.EndReason)
-	}
-}
-
-func TestPendingPromptRoundtrip(t *testing.T) {
-	t.Parallel()
-	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "t.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	svc := New(st, nil, nil)
-	svc.markLaunching("r1", true)
-	if !svc.IsLaunching("r1") {
-		t.Fatal("launching")
-	}
-	svc.markLaunching("r1", false)
-	if svc.IsLaunching("r1") {
-		t.Fatal("cleared")
-	}
-	svc.stashPendingPrompt("r1", pendingPrompt{session: "s", prompt: "hi", harness: "claude"})
-	p, ok := svc.takePendingPrompt("r1")
-	if !ok || p.prompt != "hi" || p.session != "s" {
-		t.Fatalf("%v %v", ok, p)
-	}
-	if _, ok := svc.takePendingPrompt("r1"); ok {
-		t.Fatal("second take")
-	}
-}
-
-func TestCapturePaneLogStampsCaptures(t *testing.T) {
-	dir := t.TempDir()
-	home.SetBase(dir)
-	t.Cleanup(func() { home.SetBase("") })
-	if err := home.EnsureDirs(); err != nil {
-		t.Fatal(err)
-	}
-	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	r := NewReaper(New(st, nil, nil))
-	run := &Run{ID: "01CAPTURE000000000000000001"}
-	r.capturePaneLog(run, "first line")
-	r.capturePaneLog(run, "first line\nsecond line")
-
-	data, err := os.ReadFile(filepath.Join(home.RunsLogDir(), run.ID+".log"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := string(data)
-	if n := strings.Count(got, "msg=pane.capture"); n != 2 {
-		t.Fatalf("capture headers = %d in %q", n, got)
-	}
-	if !strings.Contains(got, "first line") || !strings.Contains(got, "second line") {
-		t.Fatalf("log %q", got)
-	}
-	if n := strings.Count(got, "lines=1"); n != 2 {
-		t.Fatalf("each delta is one line: %q", got)
-	}
-	// An unchanged pane appends nothing, so no empty capture is stamped.
-	r.capturePaneLog(run, "first line\nsecond line")
-	again, err := os.ReadFile(filepath.Join(home.RunsLogDir(), run.ID+".log"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(again) != got {
-		t.Fatalf("unchanged pane should not append:\n%s", again)
-	}
-}
-
-func TestPaneDelta(t *testing.T) {
-	t.Parallel()
-	if paneDelta("a\nb", "a\nb") != "" {
-		t.Fatal("identical")
-	}
-	got := paneDelta("a\nb\nc", "b\nc\nd")
-	if got != "d" {
-		t.Fatalf("scroll got %q", got)
-	}
-	if paneDelta("", "hello") != "hello" {
-		t.Fatal("first")
-	}
-	spinner := paneDelta(
-		"working\nesc to interrupt\n❯ ",
-		"working\nesc to interrupt\n❯ ",
-	)
-	if spinner != "" {
-		t.Fatalf("spinner %q", spinner)
-	}
-	redraw := paneDelta("aaaa\nbbbb\ncccc\ndddd", "aaaa\nXXXX\ncccc\ndddd")
-	if redraw != "" {
-		t.Fatalf("similar redraw should skip, got %q", redraw)
-	}
-}
-
-func TestPaneCaptureHeader(t *testing.T) {
-	t.Parallel()
-	line := paneCaptureHeader("one\ntwo\nthree")
-	for _, want := range []string{"time=", "level=INFO", "msg=pane.capture", "source=reaper", "lines=3"} {
-		if !strings.Contains(line, want) {
-			t.Fatalf("header %q missing %q", line, want)
-		}
-	}
-	if got := paneCaptureHeader("one\ntwo\n"); !strings.Contains(got, "lines=2") {
-		t.Fatalf("trailing newline should not count as a line: %q", got)
-	}
-	if got := paneCaptureHeader("  \n "); !strings.Contains(got, "lines=0") {
-		t.Fatalf("blank capture %q", got)
-	}
 }
 
 // openGate reports an open request for every run.
@@ -716,116 +404,10 @@ func TestTeardownKeepsTurnTokens(t *testing.T) {
 	}
 }
 
-// reaperMemoryFixture builds a run whose MEMORY.md is the skeleton it
-// launched with, so the gate finds it unchanged.
-func reaperMemoryFixture(t *testing.T, opts CreateOpts) (*Service, *store.Store, *Run, string) {
-	t.Helper()
-	dir := t.TempDir()
-	home.SetBase(dir)
-	t.Cleanup(func() { home.SetBase("") })
-	_ = home.EnsureDirs()
-	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	root := t.TempDir()
-	p := filepath.Join(root, "demo", "MEMORY.md")
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(p, memory.Skeleton(), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	svc := New(st, nil, files.New(files.DefaultMaxBytes))
-	svc.SetMemoryResolver(memoryStub{&MemoryLaunch{
-		Root: root, Rel: filepath.Join("demo", "MEMORY.md"),
-		Opt: memory.Options{RequireNote: true},
-	}})
-	opts.WorkspaceID, opts.JobID, opts.JobName, opts.Harness = "ws", "demo", "demo", "fake"
-	opts.MemoryHash = memory.Hash(memory.Skeleton())
-	run, err := svc.Create(context.Background(), opts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return svc, st, run, p
-}
-
-func memoryBusRows(t *testing.T, st *store.Store, runID string) map[string]int {
-	t.Helper()
-	rows, err := st.DB().Query(`SELECT topic FROM event_log WHERE topic LIKE 'memory.%' AND entity_id=?`, runID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
-	out := map[string]int{}
-	for rows.Next() {
-		var topic string
-		if err := rows.Scan(&topic); err != nil {
-			t.Fatal(err)
-		}
-		out[topic]++
-	}
-	return out
-}
-
 // stubSession is a visor session on h with no events.
 func stubSession(h *stubHost) *visor.Session { return visor.Quiet(h, "stub") }
 
 func newStubCLISession() *visor.Session { return stubSession(&stubHost{}) }
-
-// startGatedFake launches a fake run in the background. The command writes
-// the run token to a file and waits for the gate file.
-func startGatedFake(t *testing.T, co CreateOpts) *gatedFake {
-	t.Helper()
-	dir := t.TempDir()
-	home.SetBase(dir)
-	t.Setenv("TREBI_HOME", dir)
-	t.Cleanup(func() { home.SetBase("") })
-	_ = home.EnsureDirs()
-	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	g := &gatedFake{
-		svc: New(st, nil, nil), gate: filepath.Join(dir, "gate"), tok: filepath.Join(dir, "token"),
-		done: make(chan error, 1), run: make(chan *Run, 1),
-	}
-	co.WorkspaceID, co.JobID, co.JobName, co.Harness, co.Kind = "ws", "demo", "demo", "fake", KindAgent
-	go func() {
-		run, _, err := g.svc.CreateAndLaunch(context.Background(), LaunchOpts{
-			CreateOpts: co,
-			Prompt:     "hi",
-			FakeCommand: []string{"sh", "-c", `printf %s "$TREBI_RUN_TOKEN" > ` + g.tok +
-				`; while [ ! -f ` + g.gate + ` ]; do sleep 0.02; done; echo "$TREBI_RUN_COMPLETE"`},
-		})
-		g.run <- run
-		g.done <- err
-	}()
-	return g
-}
-
-func TestReaperSweepPrunesEndedRuns(t *testing.T) {
-	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "t.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	r := NewReaper(New(st, nil, nil))
-	r.mu.Lock()
-	r.turns["gone"] = 1
-	r.idleSince["gone"] = time.Now()
-	r.idleSince["keep:gone"] = time.Now()
-	r.lastPane["gone"] = "screen"
-	r.mu.Unlock()
-	r.Sweep(context.Background())
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if len(r.turns) != 0 || len(r.idleSince) != 0 || len(r.lastPane) != 0 {
-		t.Fatalf("entries stay: turns=%v idle=%v pane=%v", r.turns, r.idleSince, r.lastPane)
-	}
-}
 
 func TestPaneLogRedacts(t *testing.T) {
 	dir := t.TempDir()

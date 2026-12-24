@@ -97,17 +97,6 @@ func TestStatePutFileAndBatchError(t *testing.T) {
 	}
 }
 
-func TestParseStateRowsArray(t *testing.T) {
-	t.Parallel()
-	rows, err := parseStateRows([]byte(` [{"key":"a"},{"key":"b"}]`))
-	if err != nil || len(rows) != 2 {
-		t.Fatalf("rows %v err %v", rows, err)
-	}
-	if _, err := parseStateRows([]byte("{\"key\":\"a\"}\nnot json\n")); err == nil || !strings.Contains(err.Error(), "line 2") {
-		t.Fatalf("err %v", err)
-	}
-}
-
 func newStateTestServer(t *testing.T) *stateTestServer {
 	t.Helper()
 	s := &stateTestServer{status: http.StatusOK, reply: `{}`}

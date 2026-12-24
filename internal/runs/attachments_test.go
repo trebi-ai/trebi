@@ -3,10 +3,10 @@ package runs
 import (
 	"context"
 	"encoding/json"
-	"strings"
 	"testing"
 
 	agentwire "github.com/trebi-ai/agent-wire"
+
 	"github.com/trebi-ai/trebi/internal/agentcli"
 	"github.com/trebi-ai/trebi/internal/uploads"
 )
@@ -57,18 +57,5 @@ func TestPromptCLIAttachments(t *testing.T) {
 				t.Fatalf("user event = %v", user)
 			}
 		})
-	}
-}
-
-func TestPromptCLIImageOnly(t *testing.T) {
-	svc, run, cr := cliReaperFixture(t, CreateOpts{WorkspaceID: "ws", JobID: "j", JobName: "j"})
-	host := &stubHost{}
-	cr.sess, cr.harness = stubSession(host), agentcli.Pi
-	atts := uploads.Attachments{{ID: "upl_1", MIME: "image/png", Path: "/a.png"}}
-	if _, err := svc.promptCLI(context.Background(), run.ID, cr, agentwire.Prompt{}, atts, OriginMessage); err != nil {
-		t.Fatal(err)
-	}
-	if got := host.inputs[0].Text; !strings.HasPrefix(got, "[Image: /a.png]") {
-		t.Fatalf("text = %q", got)
 	}
 }

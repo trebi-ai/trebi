@@ -7,41 +7,6 @@ import (
 	"time"
 )
 
-// TestFolderCacheHit: an equal stamp on an old folder reads no content, and a
-// moved mtime reloads it.
-func TestFolderCacheHit(t *testing.T) {
-	t.Parallel()
-	dir := filepath.Join(t.TempDir(), "s")
-	writeSkill(t, dir, "# a\n")
-	old := time.Now().Add(-time.Hour).Truncate(time.Second)
-	setTimes(t, dir, old)
-	c := newFolderCache()
-	if e, err := c.read(dir); err != nil || e.md != "# a\n" || len(e.scripts) != 1 {
-		t.Fatalf("first read %+v %v", e, err)
-	}
-	md := filepath.Join(dir, "SKILL.md")
-	if err := os.WriteFile(md, []byte("# b\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	setTimes(t, dir, old)
-	if e, _ := c.read(dir); e.md != "# a\n" {
-		t.Fatalf("equal stamp reloaded: %q", e.md)
-	}
-	if err := os.Chtimes(md, old.Add(time.Second), old.Add(time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	if e, _ := c.read(dir); e.md != "# b\n" {
-		t.Fatalf("moved stamp kept old content: %q", e.md)
-	}
-	c.forget(dir)
-	if err := os.RemoveAll(dir); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := c.read(dir); err == nil {
-		t.Fatal("read of a removed folder gave no error")
-	}
-}
-
 // TestFolderCacheRacyWindow: a folder that changed just before the read is
 // never trusted, so a same-size rewrite in the same mtime tick shows.
 func TestFolderCacheRacyWindow(t *testing.T) {

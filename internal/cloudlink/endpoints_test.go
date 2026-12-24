@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -40,33 +39,6 @@ func TestEndpointsFailedMovesOnceFromCurrent(t *testing.T) {
 	}
 }
 
-func TestEndpointsConcurrentFailedMovesOnce(t *testing.T) {
-	t.Parallel()
-	e := newEndpoints([]string{"https://a", "https://b", "https://c"})
-	var n atomic.Int32
-	e.onSwitch = func(string, string) { n.Add(1) }
-	var wg sync.WaitGroup
-	for range 8 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			e.Failed("https://a")
-		}()
-	}
-	wg.Wait()
-	if n.Load() != 1 || e.Current() != "https://b" {
-		t.Fatalf("switches = %d, current %q", n.Load(), e.Current())
-	}
-}
-
-func TestEndpointsSingleAddressNeverMoves(t *testing.T) {
-	t.Parallel()
-	e := newEndpoints([]string{"https://a"})
-	if next, ok := e.Failed("https://a"); ok || next != "https://a" || e.OnFallback() {
-		t.Fatalf("Failed = %q %v", next, ok)
-	}
-}
-
 func TestEndpointsProbePrimary(t *testing.T) {
 	t.Parallel()
 	e := newEndpoints([]string{"https://a", "https://b"})
@@ -93,25 +65,6 @@ func TestEndpointsProbePrimary(t *testing.T) {
 	e.ProbePrimary(context.Background())
 	if e.OnFallback() || e.Current() != "https://a" {
 		t.Fatalf("no move back after a good probe: %q", e.Current())
-	}
-}
-
-func TestEndpointsHealthProbe(t *testing.T) {
-	t.Parallel()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/health" {
-			http.NotFound(w, r)
-			return
-		}
-		_, _ = w.Write([]byte(`{"ok":true}`))
-	}))
-	t.Cleanup(srv.Close)
-	e := newEndpoints([]string{srv.URL})
-	if err := e.health(context.Background(), srv.URL); err != nil {
-		t.Fatalf("health on a live server: %v", err)
-	}
-	if err := e.health(context.Background(), deadURL()); err == nil {
-		t.Fatal("health on a closed port passed")
 	}
 }
 

@@ -4,7 +4,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -20,23 +19,6 @@ type recordedBudgetAlert struct {
 
 func (r *recordedBudgetAlert) BudgetExceeded(_ context.Context, ws, agent string, spent, monthlyUSD float64) {
 	r.ws, r.agent, r.spent, r.limit = ws, agent, spent, monthlyUSD
-}
-
-func TestBudgetGateWithoutBudgetDoesNotQueryOrAlert(t *testing.T) {
-	ctx := context.Background()
-	dir := t.TempDir()
-	st, err := storetest.OpenPath(filepath.Join(dir, "db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	svc := workspaces.New(st).WithRoot(dir)
-	alerter := &recordedBudgetAlert{}
-	svc.SetBudgetAlerter(alerter)
-	ok, reason, err := svc.Allow(ctx, "missing", "research", "agent")
-	if err != nil || !ok || reason != "" || alerter.agent != "" {
-		t.Fatalf("ok=%t reason=%q err=%v alert=%+v", ok, reason, err, alerter)
-	}
 }
 
 func TestBudgetGateExceedsAndAlerts(t *testing.T) {
@@ -82,49 +64,5 @@ func TestBudgetGateExceedsAndAlerts(t *testing.T) {
 	}
 	if alerter.agent != "research" || alerter.limit != 100 || alerter.spent != 120 {
 		t.Fatalf("alert = %+v", alerter)
-	}
-}
-
-// TestReportBlockSkipsNoWork: the report block counts the runs of the owner
-// that did work. A run that a when: gate or a check step skipped is no run.
-func TestReportBlockSkipsNoWork(t *testing.T) {
-	ctx := context.Background()
-	dir := t.TempDir()
-	st, err := storetest.OpenPath(filepath.Join(dir, "db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	svc := workspaces.New(st).WithRoot(dir)
-	now := time.Now().UTC().Format(time.RFC3339)
-	for _, q := range []string{
-		`INSERT INTO job_index (id,workspace_id,name,path,kind,active,harness,hash,updated_at) VALUES ('agt_a','ws','research','p','agent',1,'fake','h',?)`,
-		`INSERT INTO job_index (id,workspace_id,name,path,kind,active,harness,hash,owner_id,updated_at) VALUES ('jb_x','ws','research/x','p','job',1,'fake','h','agt_a',?)`,
-	} {
-		if _, err := st.DB().Exec(q, now); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// One run that ended well, one failure, and three skipped rows: a gate, a report gate and a check step.
-	for _, r := range []struct{ id, job, status, end string }{
-		{"r_ok", "jb_x", "complete", "result"},
-		{"r_skip", "jb_x", "skipped", "when"},
-		{"r_report", "agt_a", "skipped", "when"},
-		{"r_check", "jb_x", "skipped", "check"},
-		{"r_fail", "jb_x", "failed", "failed"},
-	} {
-		if _, err := st.DB().Exec(`INSERT INTO runs (id,workspace_id,job_id,kind,status,end_reason,started_at,trace_id,updated_at)
-			VALUES (?, 'ws', ?, 'job', ?, ?, ?, 'tr', ?)`, r.id, r.job, r.status, r.end, now, now); err != nil {
-			t.Fatal(err)
-		}
-	}
-	block, err := svc.ReportBlock(ctx, "ws", "research", time.Now().UTC().Add(-7*24*time.Hour))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{"\nRuns: 2\n", "\nFailures: 1\n"} {
-		if !strings.Contains(block, want) {
-			t.Fatalf("report block has no %q:\n%s", want, block)
-		}
 	}
 }

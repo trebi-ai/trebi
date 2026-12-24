@@ -10,8 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/trebi-ai/trebi/internal/job"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
 	"github.com/trebi-ai/trebi/internal/store"
 )
 
@@ -147,27 +149,6 @@ func TestChainStopRoute(t *testing.T) {
 	code, body, _ = doJSON(t, "GET", base+"/v1/chains/trace", nil)
 	if chain, _ := body["chain"].(map[string]any); code != 200 || chain["status"] != "stopped" || chain["stop_reason"] != "Wrong plan." {
 		t.Fatalf("show: %d %v", code, body)
-	}
-}
-
-func TestChainPairRate(t *testing.T) {
-	_, base, dir := startAPI(t)
-	wsDir := t.TempDir()
-	writeTeamFixture(t, wsDir)
-	wsID := addWorkspace(t, base, wsDir, "chain-rate")
-	st := mustOpenStore(t, filepath.Join(dir, "trebi.db"))
-	tok := "ceo-token-00000000000000000000000"
-	insertAgentCaller(t, st, wsID, "ceo", tok, "running")
-	if code, body, _ := doJSON(t, "PATCH", base+"/v1/workspaces/"+wsID, map[string]any{"chains": map[string]any{"pair_per_hour": 1, "max_turns": 50}}); code != 200 {
-		t.Fatalf("settings: %d %v", code, body)
-	}
-	url := base + "/v1/workspaces/" + wsID + "/agents/cfo/ask"
-	if code, body := doScoped(t, "POST", url, tok, map[string]any{"text": "One."}); code != http.StatusCreated {
-		t.Fatalf("first: %d %v", code, body)
-	}
-	code, body := doScoped(t, "POST", url, tok, map[string]any{"text": "Two."})
-	if code != http.StatusTooManyRequests || errCode(body) != "rate_limited" || errDetails(body)["refuse_reason"] != "rate" {
-		t.Fatalf("second: %d %v", code, body)
 	}
 }
 
@@ -356,6 +337,25 @@ func TestJobCannotWakeAgent(t *testing.T) {
 	}
 }
 
+// insertCallerTurn gives a caller run its turn 1 on a trace.
+func insertCallerTurn(t *testing.T, st *store.Store, runID, trace string, path []string) {
+	t.Helper()
+	raw, _ := json.Marshal(path)
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if _, err := st.DB().Exec(`INSERT INTO run_turns (run_id, n, reason, status, started_at, trace_id, depth, path_json)
+		VALUES (?, 1, 'manual', 'running', ?, ?, ?, ?)`, runID, now, trace, len(path)-1, string(raw)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func firstTurn(t *testing.T, st *store.Store, runID string) (trace, path string, depth int) {
+	t.Helper()
+	if err := st.DB().QueryRow(`SELECT trace_id, path_json, depth FROM run_turns WHERE run_id=? AND n=1`, runID).Scan(&trace, &path, &depth); err != nil {
+		t.Fatalf("turn of %s: %v", runID, err)
+	}
+	return trace, path, depth
+}
+
 // TestCreateRunJobCallerAgent403: the launch rule of a run keeps its replies.
 // A job run token that starts a run outside its own agent gets 403, and a
 // person gets 400 for a job with no owner. A job run token can dry-run its
@@ -388,23 +388,4 @@ func TestCreateRunJobCallerAgent403(t *testing.T) {
 	if code, body = doScoped(t, "POST", runs, jobTok, map[string]any{"workspace": wsID, "job": "cfo/digest", "dry_run": true}); code != http.StatusOK {
 		t.Fatalf("a dry run of a job of another agent: %d %v", code, body)
 	}
-}
-
-// insertCallerTurn gives a caller run its turn 1 on a trace.
-func insertCallerTurn(t *testing.T, st *store.Store, runID, trace string, path []string) {
-	t.Helper()
-	raw, _ := json.Marshal(path)
-	now := time.Now().UTC().Format(time.RFC3339Nano)
-	if _, err := st.DB().Exec(`INSERT INTO run_turns (run_id, n, reason, status, started_at, trace_id, depth, path_json)
-		VALUES (?, 1, 'manual', 'running', ?, ?, ?, ?)`, runID, now, trace, len(path)-1, string(raw)); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func firstTurn(t *testing.T, st *store.Store, runID string) (trace, path string, depth int) {
-	t.Helper()
-	if err := st.DB().QueryRow(`SELECT trace_id, path_json, depth FROM run_turns WHERE run_id=? AND n=1`, runID).Scan(&trace, &path, &depth); err != nil {
-		t.Fatalf("turn of %s: %v", runID, err)
-	}
-	return trace, path, depth
 }

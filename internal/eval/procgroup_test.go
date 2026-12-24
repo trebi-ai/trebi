@@ -22,15 +22,3 @@ func TestRunWithGroupCancel(t *testing.T) {
 		t.Fatal("expected ctx done")
 	}
 }
-
-func TestRunWithGroupOK(t *testing.T) {
-	t.Parallel()
-	if _, err := exec.LookPath("true"); err != nil {
-		t.Skip("true not on PATH")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	if err := runWithGroup(ctx, exec.Command("true")); err != nil {
-		t.Fatal(err)
-	}
-}

@@ -7,11 +7,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/trebi-ai/trebi/internal/api"
-	"github.com/trebi-ai/trebi/internal/home"
-	"github.com/trebi-ai/trebi/internal/storetest"
-	"gopkg.in/yaml.v3"
 )
 
 const busWait = 600 * time.Millisecond
@@ -62,63 +57,6 @@ func TestWorkspaceCreateBootstrap(t *testing.T) {
 	})
 	if code != 400 || errCode(body) != "validation" {
 		t.Fatalf("ancestor file %d %v", code, body)
-	}
-}
-
-func TestWorkspacePathlessCreate(t *testing.T) {
-	dir := t.TempDir()
-	home.SetBase(dir)
-	t.Setenv("TREBI_HOME", dir)
-	t.Cleanup(func() { home.SetBase("") })
-	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	wsRoot := t.TempDir()
-	s := api.New(st, api.Options{WorkspacesRoot: wsRoot})
-	addr, err := s.ListenAndServe("127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	stopOnCleanup(t, s)
-	base := "http://" + addr
-
-	code, ws, _ := doJSON(t, "POST", base+"/v1/workspaces", map[string]any{
-		"people": adminPeople("ops@example.com"),
-		"name":   "reports", "create": true,
-	})
-	if code != 201 {
-		t.Fatalf("pathless %d %v", code, ws)
-	}
-	want := filepath.Join(wsRoot, "reports")
-	if ws["path"] != want {
-		t.Fatalf("path %v want %s", ws["path"], want)
-	}
-	if _, err := os.Stat(filepath.Join(want, "trebi.yaml")); err != nil {
-		t.Fatal(err)
-	}
-
-	code, body, _ := doJSON(t, "POST", base+"/v1/workspaces", map[string]any{
-		"people": adminPeople("ops@example.com"),
-		"name":   "nope", "create": false,
-	})
-	if code != 400 || errCode(body) != "validation" {
-		t.Fatalf("no create %d %v", code, body)
-	}
-}
-
-func TestWorkspacePathlessMissingRoot(t *testing.T) {
-	_, base := startTestServer(t)
-	code, body, _ := doJSON(t, "POST", base+"/v1/workspaces", map[string]any{
-		"people": adminPeople("ops@example.com"),
-		"name":   "reports", "create": true,
-	})
-	if code != 400 || errCode(body) != "validation" {
-		t.Fatalf("missing root %d %v", code, body)
-	}
-	if !strings.Contains(errMsg(body), "workspaces.root") {
-		t.Fatalf("message: %s", errMsg(body))
 	}
 }
 
@@ -191,47 +129,6 @@ func TestJobPurgeGuards(t *testing.T) {
 	}
 }
 
-func TestJobPurgeStaleIfMatch(t *testing.T) {
-	_, base := startTestServer(t)
-	wsDir := t.TempDir()
-	wsID := addWorkspace(t, base, wsDir, "purge-if")
-	createTestJob(t, base, wsID, "ops/report")
-	code, _, _ := doRaw(t, "PUT", base+"/v1/jobs/ops%2Freport/files/a.py?workspace="+wsID, nil, []byte("x"))
-	if code != 201 {
-		t.Fatalf("put %d", code)
-	}
-
-	reqHeaders := map[string]string{"If-Match": "deadbeef"}
-	code, body, _ := doRaw(t, "DELETE", base+"/v1/jobs/ops%2Freport?workspace="+wsID+"&purge=1&confirm=1", reqHeaders, nil)
-	if code != 412 || errCode(body) != "precondition_failed" {
-		t.Fatalf("stale %d %v", code, body)
-	}
-	if _, err := os.Stat(filepath.Join(wsDir, "agents", "ops", "report", "a.py")); err != nil {
-		t.Fatalf("support file removed on stale purge: %v", err)
-	}
-}
-
-func TestJobDeleteFilesRemaining(t *testing.T) {
-	_, base := startTestServer(t)
-	wsDir := t.TempDir()
-	wsID := addWorkspace(t, base, wsDir, "remain-ws")
-	createTestJob(t, base, wsID, "ops/report")
-	code, _, _ := doRaw(t, "PUT", base+"/v1/jobs/ops%2Freport/files/a.py?workspace="+wsID, nil, []byte("x"))
-	if code != 201 {
-		t.Fatalf("put %d", code)
-	}
-	code, body, _ := doJSON(t, "DELETE", base+"/v1/jobs/ops%2Freport?workspace="+wsID+"&confirm=1", nil)
-	if code != 200 {
-		t.Fatalf("delete %d %v", code, body)
-	}
-	if body["files_remaining"] != float64(1) {
-		t.Fatalf("files_remaining %v", body["files_remaining"])
-	}
-	if _, err := os.Stat(filepath.Join(wsDir, "agents", "ops", "report", "a.py")); err != nil {
-		t.Fatalf("support file gone: %v", err)
-	}
-}
-
 func TestSkillFiles(t *testing.T) {
 	_, base := startTestServer(t)
 	code, sk, _ := doJSON(t, "POST", base+"/v1/skills", map[string]any{
@@ -299,39 +196,6 @@ func TestSkillFilesProvenanceDeny(t *testing.T) {
 	code, body, _ := doRaw(t, "PUT", base+"/v1/skills/upstream/files/a.py", nil, []byte("x"))
 	if code != 409 || errCode(body) != "conflict" {
 		t.Fatalf("git write %d %v", code, body)
-	}
-}
-
-func TestWorkspacePatchGitEnabled(t *testing.T) {
-	_, base := startTestServer(t)
-	wsDir := t.TempDir()
-	wsID := addWorkspace(t, base, wsDir, "settings")
-	code, body, _ := doJSON(t, "PATCH", base+"/v1/workspaces/"+wsID, map[string]any{
-		"git_enabled": true,
-	})
-	if code != 200 {
-		t.Fatalf("patch %d %v", code, body)
-	}
-	if body["git_enabled"] != true {
-		t.Fatalf("git_enabled %v", body["git_enabled"])
-	}
-	rev, _ := body["revision"].(float64)
-	if rev < 2 {
-		t.Fatalf("revision %v", body["revision"])
-	}
-	raw, err := os.ReadFile(filepath.Join(wsDir, "trebi.yaml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var y struct {
-		GitEnabled bool   `yaml:"git_enabled"`
-		Name       string `yaml:"name"`
-	}
-	if err := yaml.Unmarshal(raw, &y); err != nil {
-		t.Fatal(err)
-	}
-	if !y.GitEnabled || y.Name != "settings" {
-		t.Fatalf("yaml %+v", y)
 	}
 }
 

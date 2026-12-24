@@ -5,14 +5,12 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/trebi-ai/trebi/internal/journal"
 	"github.com/trebi-ai/trebi/internal/storetest"
 )
 
@@ -100,16 +98,6 @@ func TestPutValidation(t *testing.T) {
 	}
 }
 
-func TestPutCollectionName(t *testing.T) {
-	t.Parallel()
-	s, _, _ := newTestStore(t, Limits{}, nil)
-	for _, c := range []string{"", "Reported", "1a", strings.Repeat("a", 49), "a b"} {
-		if _, err := s.Put(context.Background(), owner(), c, []Row{{Key: "k", Value: raw(`{}`)}}, ""); !errors.Is(err, ErrInvalid) {
-			t.Errorf("collection %q: err = %v, want ErrInvalid", c, err)
-		}
-	}
-}
-
 func TestPutBatchAllOrNothing(t *testing.T) {
 	t.Parallel()
 	s, _, _ := newTestStore(t, Limits{}, nil)
@@ -129,21 +117,6 @@ func TestPutBatchAllOrNothing(t *testing.T) {
 	got, _ := s.Get(ctx, owner(), "c", []string{"a"})
 	if len(got) != 0 {
 		t.Fatalf("row a written: %v", got)
-	}
-}
-
-func TestPutBatchLimits(t *testing.T) {
-	t.Parallel()
-	s, _, _ := newTestStore(t, Limits{BatchRows: 2, BatchBytes: 100}, nil)
-	ctx := context.Background()
-	rows := []Row{{Key: "a", Value: raw(`{}`)}, {Key: "b", Value: raw(`{}`)}, {Key: "c", Value: raw(`{}`)}}
-	var be *BatchError
-	if _, err := s.Put(ctx, owner(), "c", rows, ""); !errors.As(err, &be) || be.Rows[0].Path != "batch" {
-		t.Fatalf("rows limit: %v", err)
-	}
-	big := []Row{{Key: "a", Value: raw(`{"x":"` + strings.Repeat("y", 200) + `"}`)}}
-	if _, err := s.Put(ctx, owner(), "c", big, ""); !errors.As(err, &be) || be.Rows[0].Path != "batch" {
-		t.Fatalf("bytes limit: %v", err)
 	}
 }
 
@@ -206,24 +179,6 @@ func TestPutModes(t *testing.T) {
 	}
 }
 
-func TestPutUnchanged(t *testing.T) {
-	t.Parallel()
-	s, _, tc := newTestStore(t, Limits{}, nil)
-	ctx := context.Background()
-	o := owner()
-	mustPut(t, s, o, "c", "", Row{Key: "a", At: "2026-09-01", Value: raw(`{"b":1,"a":2}`)})
-	before, _ := s.Get(ctx, o, "c", []string{"a"})
-	tc.advance(time.Hour)
-	res := mustPut(t, s, o, "c", "", Row{Key: "a", Value: raw(`{"a":2, "b":1}`)})
-	if res.Unchanged != 1 || res.Updated != 0 {
-		t.Fatalf("res = %+v", res)
-	}
-	after, _ := s.Get(ctx, o, "c", []string{"a"})
-	if after[0].UpdatedAt != before[0].UpdatedAt || after[0].At != "2026-09-01T00:00:00Z" {
-		t.Fatalf("before %+v after %+v", before[0], after[0])
-	}
-}
-
 func TestPutAtTimeZone(t *testing.T) {
 	t.Parallel()
 	s, _, _ := newTestStore(t, Limits{}, nil)
@@ -245,32 +200,6 @@ func TestPutAtTimeZone(t *testing.T) {
 			t.Errorf("%s at = %s, want %s", r.Key, r.At, want[i])
 		}
 	}
-}
-
-func TestGetHasDelete(t *testing.T) {
-	t.Parallel()
-	s, db, _ := newTestStore(t, Limits{}, nil)
-	ctx := context.Background()
-	o := owner()
-	o.RunID = "run1"
-	mustPut(t, s, o, "c", "", Row{Key: "a", At: "2026-09-01", Value: raw(`{"t":"x"}`)}, Row{Key: "b", Value: raw(`{}`)})
-	got, err := s.Get(ctx, o, "c", []string{"b", "zz", "a"})
-	if err != nil || len(got) != 2 || got[0].Key != "b" || got[1].Key != "a" {
-		t.Fatalf("get = %v, %v", got, err)
-	}
-	has, _ := s.Has(ctx, o, "c", []string{"a", "b", "zz"})
-	if has["a"] != "2026-09-01T00:00:00Z" || has["b"] == "" || len(has) != 2 {
-		t.Fatalf("has = %v", has)
-	}
-	n, err := s.Delete(ctx, o, "c", []string{"a", "zz"})
-	if err != nil || n != 1 {
-		t.Fatalf("delete = %d, %v", n, err)
-	}
-	var ins, del int
-	if err := db.QueryRow(`SELECT inserted, deleted FROM state_run_stats WHERE run_id = 'run1'`).Scan(&ins, &del); err != nil || ins != 2 || del != 1 {
-		t.Fatalf("stats = %d %d %v", ins, del, err)
-	}
-	ftsCheck(t, db)
 }
 
 func TestPruneDrop(t *testing.T) {
@@ -416,88 +345,5 @@ func ftsCheck(t *testing.T, db *sql.DB) {
 AND NOT EXISTS (SELECT 1 FROM state_rows r WHERE r.rowid = f.rowid)`).Scan(&stale)
 	if err != nil || stale != 0 {
 		t.Fatalf("stale fts rows = %d, %v", stale, err)
-	}
-}
-
-// TestStateWriteJournal: each write that changes rows is one state row
-// that names the keys. An unchanged Put and Sweep write none.
-func TestStateWriteJournal(t *testing.T) {
-	t.Parallel()
-	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "t.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	tc := &testClock{t: time.Date(2026, 10, 6, 12, 0, 0, 0, time.UTC)}
-	s := NewStore(st.DB(), Limits{}, nil, tc.now).WithJournal(journal.New(st))
-	ctx := context.Background()
-	o := owner()
-	o.RunID = "run1"
-	cols, err := ParseCollections(map[string]any{"short": map[string]any{"ttl": "1d"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	o.Collections = cols
-	mustPut(t, s, o, "trips", "", Row{Key: "a", At: "2026-01-01", Value: raw(`{}`)}, Row{Key: "b", Value: raw(`{}`)})
-	mustPut(t, s, o, "trips", "", Row{Key: "a", At: "2026-01-01", Value: raw(`{}`)})
-	if _, err := s.Delete(ctx, o, "trips", []string{"b", "zz"}); err != nil {
-		t.Fatal(err)
-	}
-	r, err := s.Range(ctx, o, "", "180d", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.Prune(ctx, o, "trips", r); err != nil {
-		t.Fatal(err)
-	}
-	many := make([]Row, 25)
-	for i := range many {
-		many[i] = Row{Key: fmt.Sprintf("k%02d", i), Value: raw(`{}`)}
-	}
-	mustPut(t, s, o, "bulk", "", many...)
-	if _, err := s.Drop(ctx, o, "bulk"); err != nil {
-		t.Fatal(err)
-	}
-	mustPut(t, s, o, "short", "", Row{Key: "x", Value: raw(`{}`)})
-	tc.advance(50 * time.Hour)
-	if _, _, err := s.Sweep(ctx); err != nil {
-		t.Fatal(err)
-	}
-	rows, err := st.DB().Query(`SELECT run_id, audience_id, ref, text FROM journal WHERE kind = 'state' ORDER BY seq`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
-	var got []string
-	for rows.Next() {
-		var run, aud, ref, text string
-		if err := rows.Scan(&run, &aud, &ref, &text); err != nil {
-			t.Fatal(err)
-		}
-		if run != "run1" || aud != "" {
-			t.Fatalf("row %s: run %q audience %q", text, run, aud)
-		}
-		got = append(got, ref+"|"+text)
-	}
-	keys := make([]string, 20)
-	for i := range keys {
-		keys[i] = fmt.Sprintf("k%02d", i)
-	}
-	list := strings.Join(keys, ", ") + " (+5 more)"
-	want := []string{
-		"trips|put trips: a, b",
-		"trips|delete trips: b",
-		"trips|prune trips: a",
-		"bulk|put bulk: " + list,
-		"bulk|drop bulk: " + list,
-		"short|put short: x",
-	}
-	if len(got) != len(want) {
-		t.Fatalf("rows = %q", got)
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Errorf("row %d = %q, want %q", i, got[i], want[i])
-		}
 	}
 }

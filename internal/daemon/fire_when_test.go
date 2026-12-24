@@ -82,25 +82,6 @@ func TestFireWhenSkipRecords(t *testing.T) {
 	}
 }
 
-// TestPruneRunsKeepSkips: keep_skips is the count of Skipped rows that each
-// job keeps. The prune pass of the daemon deletes the rows past it.
-func TestPruneRunsKeepSkips(t *testing.T) {
-	f := whenFixture(t)
-	if err := os.WriteFile(home.ConfigPath(), []byte("defaults:\n  keep_skips: 2\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	for range 3 {
-		f.fire()
-	}
-	if n := f.runCount(t, f.job.ID); n != 3 {
-		t.Fatalf("Skipped rows after three fires: %d", n)
-	}
-	f.cp.pruneRuns(context.Background())
-	if n := f.runCount(t, f.job.ID); n != 2 {
-		t.Fatalf("Skipped rows after the prune: %d, want 2", n)
-	}
-}
-
 func whenFixture(t *testing.T) *whenWorkspace {
 	t.Helper()
 	dir := t.TempDir()

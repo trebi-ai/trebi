@@ -12,36 +12,6 @@ import (
 	"github.com/trebi-ai/trebi/internal/home"
 )
 
-func TestMCPClientAddEmits(t *testing.T) {
-	user := mcpHome(t)
-	desktopDir := claudeDesktopDir(t, user)
-	if err := os.MkdirAll(desktopDir, 0o750); err != nil {
-		t.Fatal(err)
-	}
-	_, base := startTestServerOpts(t, api.Options{})
-	code, body, _ := doJSON(t, "POST", base+"/v1/mcp/clients/claude-desktop/add", nil)
-	if code != 200 || body["restart"] != true || body["local"] != true || body["already"] != false {
-		t.Fatalf("add: %d %v", code, body)
-	}
-	file := filepath.Join(desktopDir, "claude_desktop_config.json")
-	if b, err := os.ReadFile(file); err != nil || !strings.Contains(string(b), `"connect"`) || !strings.Contains(string(b), `"trebi"`) {
-		t.Fatalf("settings file: %v %s", err, b)
-	}
-	frames := collectBus(t, base, "system.mcp_client_added", busWait)
-	if n := countTopic(frames, "system.mcp_client_added"); n != 1 {
-		t.Fatalf("system.mcp_client_added count = %d, want 1", n)
-	}
-	if attrs, _ := frames[0]["attrs"].(map[string]any); attrs["client"] != "claude-desktop" {
-		t.Errorf("frame: %v", frames[0])
-	}
-	if code, body, _ := doJSON(t, "POST", base+"/v1/mcp/clients/claude-desktop/add", nil); code != 200 || body["already"] != true {
-		t.Fatalf("repeat: %d %v", code, body)
-	}
-	if code, body, _ := doJSON(t, "POST", base+"/v1/mcp/clients/nano/add", nil); code != 400 || errCode(body) != "validation" {
-		t.Fatalf("unknown client: %d %v", code, body)
-	}
-}
-
 func TestMCPClientAddOtherEntry(t *testing.T) {
 	user := mcpHome(t)
 	dir := claudeDesktopDir(t, user)

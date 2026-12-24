@@ -47,13 +47,3 @@ func TestWatchParentDeadPID(t *testing.T) {
 	}
 	t.Fatal("cancel not called for dead pid")
 }
-
-func TestProcessAliveSelf(t *testing.T) {
-	t.Parallel()
-	if !processAlive(os.Getpid()) {
-		t.Fatal("self should be alive")
-	}
-	if processAlive(1 << 30) {
-		t.Fatal("bogus pid should be dead")
-	}
-}

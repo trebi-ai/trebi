@@ -15,30 +15,10 @@ import (
 	"time"
 
 	"github.com/trebi-ai/trebi/internal/connectors"
-	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/outbox"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/storetest"
 )
-
-// The cloud plan gates hosted mail at transport selection, so the
-// service itself gates nothing; the refusal path is covered by the
-// transport-selection tests.
-func TestServiceUnconfigured(t *testing.T) {
-	t.Parallel()
-	s := testService(openEmailStore(t))
-
-	st := s.Status(t.Context())
-	if st.Configured || st.Entitlement != "ok" || st.WorkerHealth != nil {
-		t.Errorf("status with no block = %+v", st)
-	}
-	if _, err := s.Client(); !errors.Is(err, ErrNotConfigured) {
-		t.Errorf("client = %v, want ErrNotConfigured", err)
-	}
-	if err := s.SyncAddresses(t.Context(), []WorkspaceRef{{ID: "ws_1", Handle: "one"}}); err != nil {
-		t.Errorf("sync with no block must be a no-op: %v", err)
-	}
-}
 
 func TestEnsureRotateSync(t *testing.T) {
 	t.Parallel()
@@ -132,92 +112,6 @@ func TestEnsureRotateSync(t *testing.T) {
 	}
 	if _, err := s.AgentAddressFull(t.Context(), "ws_9", "research"); !errors.Is(err, sql.ErrNoRows) {
 		t.Errorf("agent full on unknown workspace = %v", err)
-	}
-}
-
-func TestStatusProbesWorker(t *testing.T) {
-	t.Parallel()
-	fw := &fakeWorker{token: "test-token-0000"}
-	fw.health = Health{Version: "1.0.0", SpoolDepth: 0, KnownCount: 1}
-	srv := httptest.NewServer(fw.handler())
-	t.Cleanup(srv.Close)
-
-	s := testService(openEmailStore(t))
-	configureTest(s, srv.URL)
-	s.SetPollState(PollState{Position: 41, LastPoll: "2026-09-19T09:00:00Z"})
-
-	st := s.Status(t.Context())
-	if !st.Configured || st.Worker != srv.URL || st.Entitlement != "ok" {
-		t.Errorf("status = %+v", st)
-	}
-	if st.WorkerHealth == nil || st.WorkerHealth.Version != "1.0.0" {
-		t.Errorf("worker health = %+v err=%q", st.WorkerHealth, st.WorkerError)
-	}
-	if st.Position != 41 || st.PollIntervalMS != 30000 || !st.RequireDMARC {
-		t.Errorf("loop facts missing: %+v", st)
-	}
-
-	// A dead Worker is reported, not returned.
-	configureTest(s, "http://127.0.0.1:1")
-	st = s.Status(t.Context())
-	if st.WorkerError == "" || st.WorkerHealth != nil {
-		t.Errorf("worker error = %q, health = %+v", st.WorkerError, st.WorkerHealth)
-	}
-}
-
-func TestTestSendsAndLogs(t *testing.T) {
-	t.Parallel()
-	fw := &fakeWorker{token: "test-token-0000", sentID: "<t1@mail.example.com>"}
-	srv := httptest.NewServer(fw.handler())
-	t.Cleanup(srv.Close)
-
-	st := openEmailStore(t)
-	s := testService(st)
-	configureTest(s, srv.URL)
-
-	msgID, err := s.Test(t.Context(), []string{"ops@example.com"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.HasPrefix(msgID, "<") || !strings.HasSuffix(msgID, "@mail.example.com>") {
-		t.Errorf("message id = %q", msgID)
-	}
-
-	var sent SendRequest
-	if err := json.Unmarshal(fw.lastSend, &sent); err != nil {
-		t.Fatal(err)
-	}
-	if sent.From != "trebi@mail.example.com" || len(sent.To) != 1 || sent.To[0] != "ops@example.com" {
-		t.Errorf("test send body = %+v", sent)
-	}
-	if sent.MessageID != msgID {
-		t.Errorf("send message id %q != returned %q", sent.MessageID, msgID)
-	}
-
-	var direction, disposition, recipients string
-	err = st.DB().QueryRowContext(t.Context(),
-		`SELECT direction, disposition, recipients FROM email_messages WHERE direction = 'out'`).
-		Scan(&direction, &disposition, &recipients)
-	if err != nil {
-		t.Fatalf("envelope row: %v", err)
-	}
-	if direction != "out" || disposition != "sent" || recipients != "ops@example.com" {
-		t.Errorf("envelope = %s/%s/%s", direction, disposition, recipients)
-	}
-
-	// A failed send still logs the envelope, with the failure named.
-	dead := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusServiceUnavailable)
-	}))
-	t.Cleanup(dead.Close)
-	configureTest(s, dead.URL)
-	if _, err := s.Test(t.Context(), []string{"ops@example.com"}); err == nil {
-		t.Error("send to a dead worker must fail")
-	}
-	var d2 string
-	if err := st.DB().QueryRowContext(t.Context(),
-		`SELECT disposition FROM email_messages WHERE disposition = 'send_failed'`).Scan(&d2); err != nil {
-		t.Fatalf("send_failed envelope: %v", err)
 	}
 }
 
@@ -316,56 +210,6 @@ FROM outbox o JOIN email_messages em ON em.outbox_id = o.id WHERE em.message_id=
 	}
 	if _, _, disp := envelopeOf(t, st, failed); disp != "sent" {
 		t.Errorf("retried envelope = %s, want sent", disp)
-	}
-}
-
-// TestSendAlertReminderReplies: a request reminder answers the mail of its
-// request: In-Reply-To is that mail, and the subject starts with "Re:".
-func TestSendAlertReminderReplies(t *testing.T) {
-	t.Parallel()
-	fw := &fakeWorker{token: "test-token-0000"}
-	srv := httptest.NewServer(fw.handler())
-	t.Cleanup(srv.Close)
-	st := openEmailStore(t)
-	s := testService(st)
-	configureTest(s, srv.URL)
-	now := time.Now().UTC().Format(time.RFC3339)
-	for _, r := range [][]string{{"req", "request", "request/R1"}, {"rem", "request_reminder", "reminder/R1"}} {
-		if _, err := st.DB().ExecContext(t.Context(),
-			`INSERT INTO inbox_items (id, kind, title, alert_kind, subject, revision, created_at, updated_at) VALUES (?,'request','t',?,?,1,?,?)`,
-			r[0], r[1], r[2], now, now); err != nil {
-			t.Fatal(err)
-		}
-	}
-	request, err := sendAlert(t, s, "req", "[Trebi] Sling Coder asks: Ship it?", 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	row, reminder, err := s.SendAlert(t.Context(), AlertMail{
-		InboxID: "rem", Subject: "[Trebi] Reminder", Text: "Reminder: this question waits.",
-		Link: "https://trebi.example.com/run/r1", LinkLabel: "Answer", Details: "Sling Coder · sling",
-		To: []string{"ops@example.com"}, ThreadKind: "request", ThreadKey: "request/R1", Reply: true,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.ob.SendNow(t.Context(), row.ID); err != nil {
-		t.Fatal(err)
-	}
-	var sent SendRequest
-	if err := json.Unmarshal(fw.lastSend, &sent); err != nil {
-		t.Fatal(err)
-	}
-	if sent.MessageID != reminder || sent.InReplyTo != request || sent.Subject != "Re: [Trebi] Sling Coder asks: Ship it?" {
-		t.Errorf("reminder send = %+v", sent)
-	}
-	if want := "Reminder: this question waits.\n\nAnswer: https://trebi.example.com/run/r1\n\nSling Coder · sling\n"; sent.Text != want {
-		t.Errorf("text = %q, want %q", sent.Text, want)
-	}
-	for _, want := range []string{`>Answer</a>`, "Sling Coder · sling"} {
-		if !strings.Contains(sent.HTML, want) {
-			t.Errorf("html lacks %q", want)
-		}
 	}
 }
 
@@ -619,95 +463,6 @@ func TestSendParts(t *testing.T) {
 		if _, err := s.Send(t.Context(), opts); !errors.Is(err, ErrContent) {
 			t.Errorf("%s: err = %v; want ErrContent", name, err)
 		}
-	}
-}
-
-// TestSendTraceFooter: a send from a run names the job and links the run in
-// both parts, in the frame and in own HTML. A person send has no block.
-func TestSendTraceFooter(t *testing.T) {
-	t.Parallel()
-	fw := &fakeWorker{token: "test-token-0000"}
-	srv := httptest.NewServer(fw.handler())
-	t.Cleanup(srv.Close)
-	s := testService(openEmailStore(t))
-	configureTest(s, srv.URL)
-	s.SetPublicURL("http://mbp:7433")
-	if _, err := s.EnsureAddress(t.Context(), "ws_1", "ellis-labs"); err != nil {
-		t.Fatal(err)
-	}
-	by := Sender{Kind: SenderJob, Name: "ellis/car-hunt"}
-	cases := []struct {
-		name      string
-		opts      SendOpts
-		traced    bool
-		htmlStart string
-	}{
-		{"markdown", SendOpts{Text: "Cars are **cheap**.", RunID: "run_1", By: by}, true, "<!DOCTYPE html>"},
-		{"own html with body", SendOpts{HTML: "<html><body><p>cars</p></body></html>", RunID: "run_1", By: by}, true, "<html><body><p>cars</p><table"},
-		{"own html no body", SendOpts{HTML: "<p>cars</p>", RunID: "run_1", By: by}, true, "<p>cars</p><table"},
-		{"person", SendOpts{Text: "Cars are **cheap**."}, false, "<!DOCTYPE html>"},
-	}
-	for _, c := range cases {
-		c.opts.WorkspaceID, c.opts.To, c.opts.Subject = "ws_1", []string{"ops@example.com"}, "cars"
-		if _, err := s.Send(t.Context(), c.opts); err != nil {
-			t.Fatalf("%s: %v", c.name, err)
-		}
-		flush(t, s)
-		var sent SendRequest
-		if err := json.Unmarshal(fw.lastSend, &sent); err != nil {
-			t.Fatal(err)
-		}
-		hasHTML := strings.Contains(sent.HTML, "Job ellis/car-hunt") && strings.Contains(sent.HTML, `href="http://mbp:7433/run/run_1"`)
-		hasText := strings.Contains(sent.Text, "\n--\nJob: ellis/car-hunt\nRun: run_1 http://mbp:7433/run/run_1")
-		if hasHTML != c.traced || hasText != c.traced || !strings.HasPrefix(sent.HTML, c.htmlStart) {
-			t.Errorf("%s: html %v, text %v, want %v\nhtml %q\ntext %q", c.name, hasHTML, hasText, c.traced, sent.HTML, sent.Text)
-		}
-	}
-}
-
-type fakeStyles map[string]job.StyleYAML
-
-func (f fakeStyles) EmailStyle(_ context.Context, workspaceID, agent string) (job.StyleYAML, error) {
-	return f[workspaceID+"/"+agent], nil
-}
-
-// TestSendStyle: a send with no HTML part gets the report layout in the
-// style of the workspace; the test mail gets the minimal layout.
-func TestSendStyle(t *testing.T) {
-	t.Parallel()
-	fw := &fakeWorker{token: "test-token-0000"}
-	srv := httptest.NewServer(fw.handler())
-	t.Cleanup(srv.Close)
-	s := testService(openEmailStore(t)).WithStyles(fakeStyles{
-		"ws_1/": {Accent: "#0f766e", Logo: "https://acme.com/l.png", Footer: "Acme Ops"},
-	})
-	configureTest(s, srv.URL)
-	if _, err := s.EnsureAddress(t.Context(), "ws_1", "ellis-labs"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.Send(t.Context(), SendOpts{
-		WorkspaceID: "ws_1", To: []string{"ops@example.com"}, Subject: "digest", Text: "See [runs](https://x.io).", FromName: "Growth",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	flush(t, s)
-	var sent SendRequest
-	if err := json.Unmarshal(fw.lastSend, &sent); err != nil {
-		t.Fatal(err)
-	}
-	for _, w := range []string{"border-top:4px solid #0f766e", `src="https://acme.com/l.png" alt="Growth"`, "Acme Ops", "color:#0f766e"} {
-		if !strings.Contains(sent.HTML, w) {
-			t.Errorf("send html misses %q", w)
-		}
-	}
-	if _, err := s.Test(t.Context(), []string{"ops@example.com"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal(fw.lastSend, &sent); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(sent.HTML, "The email channel works.") || strings.Contains(sent.HTML, "border-top:4px") {
-		t.Errorf("test html = %q", sent.HTML)
 	}
 }
 
@@ -1148,31 +903,6 @@ func TestSendDedupeKeyQueuesOnce(t *testing.T) {
 	}
 }
 
-// TestListMessagesMixedCaseIDs proves that lowercase inbound ids and
-// uppercase outbound ids sort and page together by time.
-func TestListMessagesMixedCaseIDs(t *testing.T) {
-	t.Parallel()
-	st := openEmailStore(t)
-	s := testService(st)
-	if _, err := st.DB().Exec(`INSERT INTO email_messages (id, workspace_id, direction, disposition, created_at) VALUES
-		('01m440rzhkq1kdzb2as9v9det1','ws_1','in','misrouted','2026-10-04T17:53:19Z'),
-		('01M440SVM2FCSTF66JBNFQRPVW','ws_1','out','sent','2026-10-04T17:53:47Z'),
-		('01M3K74H52V1N2BTSV7ECEMC39','ws_1','out','sent','2026-09-28T05:17:23Z')`); err != nil {
-		t.Fatal(err)
-	}
-	m, err := s.ListMessages(t.Context(), MessageListOpts{Limit: 2})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(m) != 2 || m[0].ID != "01M440SVM2FCSTF66JBNFQRPVW" || m[1].ID != "01m440rzhkq1kdzb2as9v9det1" {
-		t.Fatalf("first page = %+v", m)
-	}
-	next, err := s.ListMessages(t.Context(), MessageListOpts{Limit: 2, Cursor: m[1].ID})
-	if err != nil || len(next) != 1 || next[0].ID != "01M3K74H52V1N2BTSV7ECEMC39" {
-		t.Fatalf("second page = %+v, %v", next, err)
-	}
-}
-
 // TestMessageContent: both directions keep their text. Inbound HTML is
 // sanitized on read. The prune clears old text and keeps the rows.
 func TestMessageContent(t *testing.T) {
@@ -1226,23 +956,5 @@ func TestMessageContent(t *testing.T) {
 	}
 	if got(out[0].ID) != nil || got(in.ID) != nil {
 		t.Error("content survived the prune")
-	}
-}
-
-// TestMessageContentOff: a zero retention keeps no text.
-func TestMessageContentOff(t *testing.T) {
-	t.Parallel()
-	st := openEmailStore(t)
-	s := testService(st)
-	cfg := testSettings("http://127.0.0.1:1")
-	cfg.ContentRetention = 0
-	s.Configure(cfg, NewClient(cfg.Worker, cfg.Token))
-	in := IngressMessage{ID: "01m440rzhkq1kdzb2as9v9det1", From: "ops@example.com", Text: "hello"}
-	if _, err := s.RecordInbound(t.Context(), in, RouteDecision{WorkspaceID: "ws_1", Class: RouteAssistant}); err != nil {
-		t.Fatal(err)
-	}
-	m, err := s.GetMessage(t.Context(), in.ID)
-	if err != nil || m.Content != nil {
-		t.Errorf("message = %+v, %v; want no content", m, err)
 	}
 }

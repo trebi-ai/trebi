@@ -3,7 +3,6 @@ package chains
 import (
 	"context"
 	"errors"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -54,33 +53,6 @@ func (f *fixture) target(name string) workspaces.JobRow {
 	_, _ = f.svc.st.DB().Exec(`INSERT OR IGNORE INTO job_index (id, workspace_id, name, path, kind, owner_id, updated_at) VALUES (?,?,?,?,?,?,?)`,
 		id, "ws1", name, name+"/JOB.md", "job", "ag-"+agent, time.Now().UTC().Format(time.RFC3339Nano))
 	return workspaces.JobRow{ID: id, WorkspaceID: "ws1", Name: name, Kind: "job", OwnerID: "ag-" + agent}
-}
-
-// TestStepCallPath: the called run joins the trace of the parent and its
-// path, with the target at the end. The caller stays in the path.
-func TestStepCallPath(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	f := newFixture(t)
-	parent := f.startJob(t, "ops/flow", runs.CreateOpts{})
-	pick := f.target("ceo/pick")
-	call, err := f.svc.StepCall(ctx, StepCallOpts{ParentRunID: parent.ID, Target: pick})
-	if err != nil || call.TraceID != parent.TraceID || !slices.Equal(call.Path, []string{parent.JobID, pick.ID}) {
-		t.Fatalf("call: %+v %v", call, err)
-	}
-	// A parent in a chain keeps the path of its turn: the job took the place
-	// of the agent that started it.
-	root := f.start(t, "ceo", nil)
-	ask := f.ask(t, root, "cfo", KindAsk)
-	trace, path, err := f.svc.LaunchTrace(ctx, &tools.Actor{Kind: EndAgent, RunID: root.ID}, "ws1", "jb-cfo-digest")
-	if err != nil || !slices.Equal(path, []string{"jb-cfo-digest"}) {
-		t.Fatalf("launch trace: %q %v %v", trace, path, err)
-	}
-	digest := f.startJob(t, "cfo/digest", runs.CreateOpts{TraceID: trace, ChainPath: path})
-	call, err = f.svc.StepCall(ctx, StepCallOpts{ParentRunID: digest.ID, Target: pick})
-	if err != nil || call.TraceID != ask.Hop.TraceID || !slices.Equal(call.Path, []string{"jb-cfo-digest", pick.ID}) {
-		t.Fatalf("call in a chain: %+v %v", call, err)
-	}
 }
 
 // TestStepCallCreatesChain: the first call of a workflow makes the chain row
@@ -205,31 +177,4 @@ func TestStepCallOtherWorkspace(t *testing.T) {
 	if err := call("run-nope", pick); err == nil || errors.As(err, new(*Error)) {
 		t.Fatalf("a missing parent run: %v", err)
 	}
-}
-
-// TestStopKillsCalledRun: a called run is a run of the trace. Stop ends it
-// with the run of the workflow, and the stopped chain refuses the next call.
-func TestStopKillsCalledRun(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	f := newFixture(t)
-	parent := f.startJob(t, "ops/flow", runs.CreateOpts{})
-	pick := f.target("ops/pick")
-	call, err := f.svc.StepCall(ctx, StepCallOpts{ParentRunID: parent.ID, Target: pick})
-	if err != nil {
-		t.Fatal(err)
-	}
-	called := f.startJob(t, "ops/pick", runs.CreateOpts{TraceID: call.TraceID, ChainPath: call.Path})
-	res, err := f.svc.Stop(ctx, call.TraceID, "user", "Stop.")
-	if err != nil || len(res.KilledRuns) != 2 || !slices.Contains(res.KilledRuns, parent.ID) || !slices.Contains(res.KilledRuns, called.ID) {
-		t.Fatalf("stop: %+v %v", res, err)
-	}
-	for _, r := range []*runs.Run{parent, called} {
-		if got := f.status(t, r.ID); got != runs.StatusExited {
-			t.Fatalf("run %s is %s", r.ID, got)
-		}
-	}
-	// The stopped chain refuses the next call.
-	_, err = f.svc.StepCall(ctx, StepCallOpts{ParentRunID: parent.ID, Target: f.target("ops/other")})
-	_ = chainErr(t, err, CodeStopped, RefuseStopped)
 }

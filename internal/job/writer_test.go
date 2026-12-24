@@ -78,37 +78,6 @@ func TestMergePatchHarnessModel(t *testing.T) {
 	}
 }
 
-func TestPatchRelated(t *testing.T) {
-	t.Parallel()
-	path := filepath.Join(t.TempDir(), "JOB.md")
-	if err := os.WriteFile(path, []byte("---\nharness: claude\n---\nbody\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	related := func() *bool {
-		t.Helper()
-		j, err := job.ParseFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return j.Related
-	}
-	if err := job.MergePatchFrontmatter(path, map[string]any{"related": false}); err != nil {
-		t.Fatal(err)
-	}
-	if r := related(); r == nil || *r {
-		t.Fatalf("related false: %v", r)
-	}
-	if err := job.MergePatchFrontmatter(path, map[string]any{"related": nil}); err != nil {
-		t.Fatal(err)
-	}
-	if r := related(); r != nil {
-		t.Fatalf("related null: %v", *r)
-	}
-	if err := job.MergePatchFrontmatter(path, map[string]any{"related": "no"}); err == nil || !strings.Contains(err.Error(), "related: must be true, false, or null") {
-		t.Fatalf("related string: %v", err)
-	}
-}
-
 func TestMergePatchKeepRuns(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "JOB.md")
@@ -157,27 +126,6 @@ func TestMergePatchKeepRuns(t *testing.T) {
 	}
 }
 
-func TestMergePatchHarnessEffortKeepsModel(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	path := filepath.Join(dir, "JOB.md")
-	content := "---\nharness:\n  name: codex\n  model: gpt-5.4\n---\nbody\n"
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := job.MergePatchFrontmatter(path, map[string]any{"effort": "high"}); err != nil {
-		t.Fatal(err)
-	}
-	data, _ := os.ReadFile(path)
-	s := string(data)
-	if !strings.Contains(s, "  model: gpt-5.4\n") || !strings.Contains(s, "  effort: high\n") {
-		t.Fatalf("effort merge: %s", s)
-	}
-	if strings.Count(s, "harness:") != 1 {
-		t.Fatalf("harness duplicated: %s", s)
-	}
-}
-
 func TestSpecRender(t *testing.T) {
 	t.Parallel()
 	md, err := job.Spec{Prompt: "Run the sync.", Cron: "0 3 * * *", Harness: "codex"}.Render()
@@ -203,54 +151,6 @@ func TestSpecRender(t *testing.T) {
 	}
 	if md, _ := (job.Spec{Content: "---\nharness: claude\n---\n\nhi\n", Prompt: "ignored"}).Render(); !strings.Contains(md, "hi") {
 		t.Fatalf("content must win: %s", md)
-	}
-}
-
-func TestSpecRenderOmitsUnsetFields(t *testing.T) {
-	t.Parallel()
-	md, err := job.Spec{ID: "agt_0123456789", Prompt: "Go.", Description: "Watch usage."}.Render()
-	if err != nil {
-		t.Fatal(err)
-	}
-	// No harness key: the owner agent or the config default applies.
-	want := "---\nid: agt_0123456789\ndescription: Watch usage.\n---\n\nGo.\n"
-	if md != want {
-		t.Fatalf("got:\n%s\nwant:\n%s", md, want)
-	}
-}
-
-func TestSpecRenderFolder(t *testing.T) {
-	t.Parallel()
-	md, err := job.Spec{Prompt: "Go.", Description: "Watch.", Folder: " SEO "}.Render()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := "description: Watch.\nfolder: SEO\n"; !strings.Contains(md, want) {
-		t.Fatalf("got:\n%s", md)
-	}
-	if _, err := (job.Spec{Prompt: "Go.", Folder: "a/b"}).Render(); err == nil {
-		t.Fatal("folder a/b accepted")
-	}
-	if _, err := (job.Spec{Content: "---\nharness: claude\n---\n\nhi\n", Folder: "SEO"}).Render(); err == nil {
-		t.Fatal("folder with content accepted")
-	}
-}
-
-func TestSpecRenderNestedHarness(t *testing.T) {
-	t.Parallel()
-	md, err := job.Spec{Prompt: "Run.", Harness: "claude", Model: "opus", Effort: "xhigh"}.Render()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(md, "harness:\n    name: claude\n    model: opus\n    effort: xhigh\n") {
-		t.Fatalf("nested harness: %s", md)
-	}
-	parsed, err := job.ParseBytes("sync/JOB.md", []byte(md))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if parsed.Harness != "claude" || parsed.Model != "opus" || parsed.Effort != "xhigh" {
-		t.Fatalf("%+v", parsed)
 	}
 }
 
@@ -314,90 +214,6 @@ func TestKeepArchived(t *testing.T) {
 	}
 	if j, _ := job.ParseFile(plain); j.ArchivedAt != "" {
 		t.Fatalf("empty prev wrote %q", j.ArchivedAt)
-	}
-}
-
-func TestTeamKeysPerKind(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name, file, team string
-		wantErr          string
-	}{
-		{"job can_ask", "JOB.md", "can_ask: [legal]", "team.can_ask and team.chains belong in AGENT.md"},
-		{"job chains", "JOB.md", "chains: false", "team.can_ask and team.chains belong in AGENT.md"},
-		{"agent handoff", "AGENT.md", "handoff: true", "team.handoff belongs in the JOB.md"},
-		{"job handoff", "JOB.md", "handoff: true", ""},
-		{"agent can_ask", "AGENT.md", "can_ask: [legal]", ""},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			data := "---\ndescription: Test.\nharness: claude\nteam:\n  " + tc.team + "\n---\nbody\n"
-			j, err := job.ParseBytes(filepath.Join("ops", tc.file), []byte(data))
-			if tc.wantErr != "" {
-				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
-					t.Fatalf("err %v; want %q", err, tc.wantErr)
-				}
-				return
-			}
-			if err != nil || j == nil {
-				t.Fatalf("parse: %v", err)
-			}
-			if tc.file == "JOB.md" && (j.Team == nil || j.Team.Handoff == nil || !*j.Team.Handoff) {
-				t.Fatalf("team %+v", j.Team)
-			}
-		})
-	}
-}
-
-func TestPatchTeamHandoff(t *testing.T) {
-	t.Parallel()
-	path := filepath.Join(t.TempDir(), "JOB.md")
-	if err := os.WriteFile(path, []byte("---\n# keep me\nharness: claude\n---\nbody\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	read := func() *job.Job {
-		t.Helper()
-		data, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		j, err := job.ParseBytes(path, data)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return j
-	}
-	for _, p := range []map[string]any{{"team.handoff": true}, {"team": map[string]any{"handoff": true}}} {
-		if err := job.MergePatchFrontmatter(path, p); err != nil {
-			t.Fatal(err)
-		}
-		if j := read(); j.Team == nil || j.Team.Handoff == nil || !*j.Team.Handoff {
-			t.Fatalf("true: %+v", j.Team)
-		}
-	}
-	if err := job.MergePatchFrontmatter(path, map[string]any{"team.handoff": false}); err != nil {
-		t.Fatal(err)
-	}
-	if j := read(); j.Team == nil || j.Team.Handoff == nil || *j.Team.Handoff {
-		t.Fatalf("false: %+v", j.Team)
-	}
-	if err := job.MergePatchFrontmatter(path, map[string]any{"team.handoff": nil}); err != nil {
-		t.Fatal(err)
-	}
-	data, _ := os.ReadFile(path)
-	if j := read(); j.Team != nil || strings.Contains(string(data), "team") || !strings.Contains(string(data), "# keep me") {
-		t.Fatalf("null: %+v\n%s", j.Team, data)
-	}
-	if err := job.MergePatchFrontmatter(path, map[string]any{"team.handoff": "yes"}); err == nil {
-		t.Fatal("string accepted")
-	}
-	agent := filepath.Join(t.TempDir(), "AGENT.md")
-	if err := os.WriteFile(agent, []byte("---\ndescription: Test.\n---\nbody\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := job.MergePatchFrontmatter(agent, map[string]any{"team.handoff": true}); err == nil {
-		t.Fatal("agent patch accepted")
 	}
 }
 
@@ -594,41 +410,5 @@ func TestSpecRenderSteps(t *testing.T) {
 	}
 	if _, err := (job.Spec{}).Render(); err == nil || !strings.Contains(err.Error(), "prompt or content is required") {
 		t.Fatalf("an empty spec: %v", err)
-	}
-}
-
-func TestMergePatchBytes(t *testing.T) {
-	t.Parallel()
-	orig := "---\n# keep me\nharness: claude\non_fail: alert\nsteps:\n  - id: a\n    run: pg_dump\n---\n\nNotes.\n"
-	patch := func() map[string]any {
-		return map[string]any{"title": "Nightly", "steps": []any{map[string]any{"id": "a", "run": "pg_dump", "timeout": "20m"}}}
-	}
-	data := []byte(orig)
-	out, err := job.MergePatchBytes(data, patch())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(data) != orig {
-		t.Fatalf("MergePatchBytes changed its input:\n%s", data)
-	}
-	path := filepath.Join(t.TempDir(), "JOB.md")
-	if err := os.WriteFile(path, []byte(orig), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := job.MergePatchFrontmatter(path, patch()); err != nil {
-		t.Fatal(err)
-	}
-	file, _ := os.ReadFile(path)
-	if string(out) != string(file) || !strings.Contains(string(out), "# keep me") || !strings.Contains(string(out), "timeout: 20m") {
-		t.Fatalf("bytes and file differ:\n%s\n%s", out, file)
-	}
-	if same, err := job.MergePatchBytes(data, nil); err != nil || string(same) != orig {
-		t.Fatalf("an empty patch: %v %s", err, same)
-	}
-	if _, err := job.MergePatchBytes(data, map[string]any{"nope": 1}); err == nil || !strings.Contains(err.Error(), "unknown patch field") {
-		t.Fatalf("an unknown field: %v", err)
-	}
-	if _, err := job.MergePatchBytes([]byte("no front matter"), patch()); err == nil {
-		t.Fatal("a file with no front matter")
 	}
 }

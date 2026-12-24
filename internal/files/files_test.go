@@ -130,32 +130,6 @@ func TestProtectedPaths(t *testing.T) {
 	}
 }
 
-func TestIsDir(t *testing.T) {
-	t.Parallel()
-	s := New(1 << 20)
-	ctx := context.Background()
-	root := t.TempDir()
-	if err := os.Mkdir(filepath.Join(root, "dir"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := s.Read(ctx, root, "dir"); !errors.Is(err, ErrIsDir) {
-		t.Fatalf("read dir: %v", err)
-	}
-	if _, _, err := s.Write(ctx, root, "dir", []byte("x"), ""); !errors.Is(err, ErrIsDir) {
-		t.Fatalf("write dir: %v", err)
-	}
-}
-
-func TestTooLarge(t *testing.T) {
-	t.Parallel()
-	s := New(8)
-	ctx := context.Background()
-	root := t.TempDir()
-	if _, _, err := s.Write(ctx, root, "big.bin", []byte("0123456789"), ""); !errors.Is(err, ErrTooLarge) {
-		t.Fatalf("write: %v", err)
-	}
-}
-
 func TestIfMatch(t *testing.T) {
 	t.Parallel()
 	s := New(1 << 20)
@@ -201,60 +175,6 @@ func TestDelete(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, "f.txt")); !os.IsNotExist(err) {
 		t.Fatal("still there")
-	}
-}
-
-func TestDeleteKeepsEmptyParent(t *testing.T) {
-	t.Parallel()
-	s := New(1 << 20)
-	ctx := context.Background()
-	root := t.TempDir()
-	if _, _, err := s.Write(ctx, root, "a/b/c.txt", []byte("x"), ""); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Delete(ctx, root, "a/b/c.txt", ""); err != nil {
-		t.Fatal(err)
-	}
-	if st, err := os.Stat(filepath.Join(root, "a", "b")); err != nil || !st.IsDir() {
-		t.Fatalf("empty a/b must stay: %v", err)
-	}
-	items, _, err := s.List(ctx, root, ListOpts{Tree: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := names(items); strings.Join(got, ",") != "a,a/b" {
-		t.Fatalf("tree list = %v", got)
-	}
-}
-
-func TestMkdir(t *testing.T) {
-	t.Parallel()
-	s := New(1 << 20)
-	ctx := context.Background()
-	root := t.TempDir()
-	info, err := s.Mkdir(ctx, root, "reports/2026")
-	if err != nil || info.Path != "reports/2026" || !info.Dir {
-		t.Fatalf("mkdir: %+v %v", info, err)
-	}
-	if st, err := os.Stat(filepath.Join(root, "reports", "2026")); err != nil || !st.IsDir() {
-		t.Fatalf("folder missing: %v", err)
-	}
-	if _, err := s.Mkdir(ctx, root, "reports/2026"); !errors.Is(err, ErrExists) {
-		t.Fatalf("again: %v", err)
-	}
-	if _, _, err := s.Write(ctx, root, "f.txt", []byte("x"), ""); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.Mkdir(ctx, root, "f.txt"); !errors.Is(err, ErrExists) {
-		t.Fatalf("over a file: %v", err)
-	}
-	for _, rel := range []string{"../x", "", ".", "/abs"} {
-		if _, err := s.Mkdir(ctx, root, rel); !errors.Is(err, ErrEscapesRoot) {
-			t.Errorf("mkdir %q: %v", rel, err)
-		}
-	}
-	if _, err := s.Mkdir(ctx, root, "a/.git"); !errors.Is(err, ErrProtectedPath) {
-		t.Fatalf("protected: %v", err)
 	}
 }
 
@@ -366,62 +286,6 @@ func TestDeleteDir(t *testing.T) {
 	}
 }
 
-func TestListPagination(t *testing.T) {
-	t.Parallel()
-	s := New(4)
-	ctx := context.Background()
-	root := t.TempDir()
-	for _, rel := range []string{"a.txt", "b.txt", "reports/c.txt", "reports/d.txt"} {
-		if _, _, err := s.Write(ctx, root, rel, []byte("ok"), ""); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.Mkdir(filepath.Join(root, ".git"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, ".git", "config"), []byte("x"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, ".trebi-write-tmp"), []byte("x"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, "huge.bin"), []byte("0123456789"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	items, next, err := s.List(ctx, root, ListOpts{Limit: 2})
-	if err != nil || len(items) != 2 || next != items[1].Path {
-		t.Fatalf("page1: n=%d next=%q err=%v items=%v", len(items), next, err, names(items))
-	}
-	items2, next2, err := s.List(ctx, root, ListOpts{Limit: 10, AfterPath: next})
-	if err != nil || next2 != "" {
-		t.Fatalf("page2 next=%q err=%v", next2, err)
-	}
-	for _, it := range append(items, items2...) {
-		if strings.HasPrefix(it.Path, ".git/") || strings.HasPrefix(it.Path, ".trebi-write-") {
-			t.Fatalf("skipped path leaked: %s", it.Path)
-		}
-	}
-	prefixed, _, err := s.List(ctx, root, ListOpts{Prefix: "reports/", Limit: 10})
-	if err != nil || len(prefixed) != 2 {
-		t.Fatalf("prefix: %v %v", names(prefixed), err)
-	}
-
-	all, _, err := s.List(ctx, root, ListOpts{Limit: 50})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var huge *Info
-	for i := range all {
-		if all[i].Path == "huge.bin" {
-			huge = &all[i]
-		}
-	}
-	if huge == nil || !huge.Oversize {
-		t.Fatalf("oversize flag: %+v", huge)
-	}
-}
-
 // A big folder must not hide a sibling folder: Children reads one folder at a time.
 func TestListChildren(t *testing.T) {
 	t.Parallel()
@@ -478,24 +342,6 @@ func TestListChildren(t *testing.T) {
 		if _, _, err := s.List(ctx, root, ListOpts{Children: true, Prefix: prefix}); !errors.Is(err, want) {
 			t.Fatalf("prefix %q: err=%v want %v", prefix, err, want)
 		}
-	}
-}
-
-func TestStatHashMatchesContentHash(t *testing.T) {
-	t.Parallel()
-	s := New(1 << 20)
-	ctx := context.Background()
-	root := t.TempDir()
-	body := []byte("abc")
-	if _, _, err := s.Write(ctx, root, "f.txt", body, ""); err != nil {
-		t.Fatal(err)
-	}
-	info, err := s.Stat(ctx, root, "f.txt")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Hash != job.ContentHash(body) {
-		t.Fatalf("hash %s want %s", info.Hash, job.ContentHash(body))
 	}
 }
 

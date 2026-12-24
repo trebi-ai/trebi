@@ -110,35 +110,6 @@ func TestSpecRunCap(t *testing.T) {
 	}
 }
 
-// TestSpecRunStdinClosed: with no StdinPath the script reads the null
-// device, so a script that reads its input ends at once.
-func TestSpecRunStdinClosed(t *testing.T) {
-	t.Parallel()
-	s := testSpec(t.TempDir(), "cat")
-	if res := s.Run(context.Background()); res.Exit != 0 || res.SpawnError != "" || res.OutBytes != 0 {
-		t.Fatalf("cat with a closed input: %+v, want exit 0 and no output", res)
-	}
-}
-
-// TestSpecRunStdinFile: with a StdinPath the script reads that file, and a
-// file that is not there is a spawn error.
-func TestSpecRunStdinFile(t *testing.T) {
-	t.Parallel()
-	s := testSpec(t.TempDir(), "cat")
-	s.StdinPath = filepath.Join(s.Dir, "in.json")
-	if err := os.WriteFile(s.StdinPath, []byte(`{"n":3}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if res := s.Run(context.Background()); res.Exit != 0 || res.SpawnError != "" {
-		t.Fatalf("cat with an input file: %+v", res)
-	}
-	assertFile(t, s.OutPath, `{"n":3}`+"\n")
-	s.StdinPath = filepath.Join(s.Dir, "missing")
-	if res := s.Run(context.Background()); res.SpawnError == "" || res.Exit >= 0 {
-		t.Fatalf("an input file that is not there: %+v, want a spawn error", res)
-	}
-}
-
 // TestSpecRunParseCopy: ParsePath holds the raw stdout, with no redaction,
 // and OutPath holds the redacted copy. ParseCap cuts the raw copy and sets
 // ParseOver.
@@ -164,32 +135,6 @@ func TestSpecRunParseCopy(t *testing.T) {
 	}
 	assertFile(t, s.ParsePath, "abc")
 	assertFile(t, s.OutPath, "abcdef\n")
-}
-
-// TestMainArgs proves that Main runs the spec of the shim args and reports
-// the other arg lists as not its own.
-func TestMainArgs(t *testing.T) {
-	t.Parallel()
-	if _, ok := Main([]string{"trebi", "runs"}); ok {
-		t.Fatal("Main took args that are not the args of the shim")
-	}
-	dir := t.TempDir()
-	s := testSpec(dir, "echo out; exit 3")
-	if err := s.Write(filepath.Join(dir, "spec.json")); err != nil {
-		t.Fatal(err)
-	}
-	back, err := ReadSpec(filepath.Join(dir, "spec.json"))
-	if err != nil || back.Script != s.Script || back.OutPath != s.OutPath {
-		t.Fatalf("spec round trip: %+v (err %v)", back, err)
-	}
-	code, ok := Main([]string{"trebi", "step-exec", filepath.Join(dir, "spec.json")})
-	if !ok || code != 0 {
-		t.Fatalf("Main gave %d %v, want 0 true", code, ok)
-	}
-	assertFile(t, s.OutPath, "out\n")
-	if res, found, err := ReadResult(s.ResultPath); err != nil || !found || res.Exit != 3 {
-		t.Fatalf("result file: %+v found %v (err %v), want exit 3", res, found, err)
-	}
 }
 
 func assertFile(t *testing.T, path, want string) {

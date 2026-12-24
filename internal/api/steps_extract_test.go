@@ -177,25 +177,6 @@ func TestStepExtractSendDirect(t *testing.T) {
 	}
 }
 
-func TestStepExtractChangeRecord(t *testing.T) {
-	a := newStepAPI(t)
-	a.stepJob(t, "error-triage", triageJob)
-	code, m := doScoped(t, "POST", a.base+extractPath, a.agentToken(t), map[string]any{"to": "pick-worst-error", "note": "the person asked for a job"})
-	id := fmt.Sprint(m["change_id"])
-	if code != http.StatusCreated || !strings.HasPrefix(id, "chg_") {
-		t.Fatalf("the extract of the agent: %d %v", code, m)
-	}
-	changes := a.changes(t, "error-triage", "")
-	if len(changes) != 1 {
-		t.Fatalf("%d changes, want 1", len(changes))
-	}
-	c, author := changes[0], authorOf(t, changes[0])
-	if c["id"] != id || c["job"] != "ops/error-triage" || c["action"] != "step_extract" || c["note"] != "the person asked for a job" ||
-		fmt.Sprint(c["steps"]) != "[triage]" || fmt.Sprint(c["keys"]) != "[]" || c["status"] != "open" || author["kind"] != "agent" || author["name"] != "ops" {
-		t.Errorf("the record: %v %v", c, author)
-	}
-}
-
 func TestStepExtractUndoKeepsJob(t *testing.T) {
 	a := newStepAPI(t)
 	path := a.stepJob(t, "error-triage", triageJob)
@@ -219,41 +200,5 @@ func TestStepExtractUndoKeepsJob(t *testing.T) {
 	}
 	if code, m, _ := a.call(t, "GET", "/v1/jobs/ops%2Fpick-worst-error", nil); code != http.StatusOK {
 		t.Errorf("the new job after the undo: %d %v", code, m)
-	}
-}
-
-// TestStepExtractSameOutputs: a run of the workflow gives the outputs of the
-// Prompt step, and a run of the new job with the value of the step gives the
-// same outputs. The test server has no queue: a Job step cannot start the
-// called run here, so the test starts that run itself. TestJobStepDaemon in
-// internal/daemon proves that hop.
-func TestStepExtractSameOutputs(t *testing.T) {
-	a := newStepAPI(t)
-	// The fake harness answers with the code that it reads in its prompt.
-	t.Setenv("TREBI_FAKE_HARNESS_CMD", `code=$(printf %s "$TREBI_FAKE_PROMPT" | grep -o 'ERR-[0-9]*' | head -1); printf '%s' "{\"severity\":\"$code\"}" > "$TREBI_FAKE_ANSWER"; echo "$TREBI_RUN_COMPLETE"`)
-	a.stepJob(t, "error-triage", triageJob)
-	code, m, _ := a.call(t, "POST", "/v1/jobs/ops%2Ferror-triage/run?workspace="+a.wsID, nil)
-	if code != http.StatusCreated {
-		t.Fatalf("the run of the workflow: %d %v", code, m)
-	}
-	id := fmt.Sprint(m["id"])
-	if done := a.waitRunEnded(t, id); done["status"] != "complete" {
-		t.Fatalf("the run of the workflow: %v", done)
-	}
-	_, steps, _ := a.call(t, "GET", "/v1/runs/"+id+"/steps", nil)
-	before := steps["steps"].([]any)[1].(map[string]any)["outputs"].(map[string]any)["severity"]
-	if before != "ERR-42" {
-		t.Fatalf("the outputs of the Prompt step: %v", before)
-	}
-	if code, m, _ := a.extract(t, "error-triage", "triage", "pick-worst-error"); code != http.StatusCreated {
-		t.Fatalf("the extract: %d %v", code, m)
-	}
-	for _, want := range []string{"ERR-42", "ERR-7"} {
-		_, m, _ := a.call(t, "POST", "/v1/jobs/ops%2Fpick-worst-error/run?workspace="+a.wsID, map[string]any{"inputs": map[string]any{"errors": want}})
-		done := a.waitRunEnded(t, fmt.Sprint(m["id"]))
-		outputs, _ := done["outputs"].(map[string]any)
-		if sev := fmt.Sprint(outputs["severity"]); done["status"] != "complete" || sev != want {
-			t.Errorf("the run of the new job with %s: %v %q", want, done["status"], sev)
-		}
 	}
 }

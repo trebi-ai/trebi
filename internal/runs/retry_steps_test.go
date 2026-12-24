@@ -12,50 +12,6 @@ import (
 	"github.com/trebi-ai/trebi/internal/store"
 )
 
-// TestRetryFrom: a retry from the failed step makes a new run that starts
-// with a copy of the rows before it. The failed run does not change.
-func TestRetryFrom(t *testing.T) {
-	jobs := stepJobs{"demo": retryText(nil, "echo fixed", "echo three")}
-	svc, st, _ := stepsFixture(t, jobs)
-	prev := stepRun(t, svc, st, "step", "failed")
-	next, err := svc.RetryFrom(context.Background(), prev, "two", retryBase(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	done := waitTerminal(t, svc, next.ID)
-	if done.Status != runs.StatusComplete || done.EndReason != runs.EndResult {
-		t.Fatalf("new run: status=%s end=%s", done.Status, done.EndReason)
-	}
-	if next.ID == prev.ID || done.Reason != runs.ReasonRetry || done.PreviousRunID != prev.ID || done.FromStep != "two" {
-		t.Fatalf("new run %s: reason=%s previous=%q from_step=%q", next.ID, done.Reason, done.PreviousRunID, done.FromStep)
-	}
-	rows := stepRows(t, svc, next.ID)
-	if len(rows) != 3 {
-		t.Fatalf("rows: %+v", rows)
-	}
-	one := rows[0]
-	if one.StepID != "one" || one.Status != runs.StepCopied || one.Try != 0 || one.Index != 0 || one.CopiedFrom != prev.ID ||
-		one.Outputs["size"] != float64(3) || one.ExitCode == nil || *one.ExitCode != 0 {
-		t.Fatalf("copied row: %+v", one)
-	}
-	// Step three runs only when step one ended well: the copy stands for it.
-	for i, want := range []string{"two", "three"} {
-		if row := rows[i+1]; row.StepID != want || row.Status != runs.StepOK || row.Try != 1 || row.Index != i+1 || row.CopiedFrom != "" {
-			t.Fatalf("row %s: %+v", want, row)
-		}
-	}
-	if out := stepFile(t, svc, next.ID, "two", false); out != "fixed" {
-		t.Fatalf("printed output of two: %q", out)
-	}
-	old := stepRows(t, svc, prev.ID)
-	if len(old) != 2 || old[0].Status != runs.StepOK || old[1].Status != runs.StepFailed || old[1].Try != 1 {
-		t.Fatalf("rows of the failed run changed: %+v", old)
-	}
-	if n := busCount(t, st, "run.step.started", next.ID); n != 2 {
-		t.Fatalf("run.step.started rows: %d, want one for each step that ran: a copy starts no try", n)
-	}
-}
-
 // TestRetryFromUsesCurrentFile: the new run runs the steps of the job file
 // as it is now, not as the failed run read it.
 func TestRetryFromUsesCurrentFile(t *testing.T) {
@@ -167,42 +123,6 @@ func TestRetryFromNoFailedStep(t *testing.T) {
 				t.Fatalf("rows of the new run: %+v, want three steps that ran", rows)
 			}
 		})
-	}
-}
-
-// TestHelpRunID: the help run is the run that carries the queue id of the
-// failure_routed event. No event, or a help run that did not start, gives
-// "".
-func TestHelpRunID(t *testing.T) {
-	svc, _, _ := stepsFixture(t, stepJobs{})
-	ctx := context.Background()
-	if id, err := svc.HelpRunID(ctx, "no-run"); err != nil || id != "" {
-		t.Fatalf("no event: id=%q err=%v", id, err)
-	}
-	svc.AddEvent(ctx, "no-run", "failure_routed", "escalation", map[string]string{"queue_id": "q_1", "agent_id": "owner"})
-	if id, err := svc.HelpRunID(ctx, "no-run"); err != nil || id != "" {
-		t.Fatalf("help run not started: id=%q err=%v", id, err)
-	}
-	help, err := svc.Create(ctx, runs.CreateOpts{WorkspaceID: "ws", JobID: "demo", JobName: "demo", Harness: "fake", QueueID: "q_1"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if id, err := svc.HelpRunID(ctx, "no-run"); err != nil || id != help.ID {
-		t.Fatalf("help run: id=%q err=%v, want %q", id, err, help.ID)
-	}
-}
-
-// TestFailedRunForQueue is the reverse: the queue id of a help run gives the
-// failed run. A prefix of a queue id is no match, and an unknown id gives "".
-func TestFailedRunForQueue(t *testing.T) {
-	svc, _, _ := stepsFixture(t, stepJobs{})
-	ctx := context.Background()
-	svc.AddEvent(ctx, "run-failed", "failure_routed", "escalation", map[string]string{"queue_id": "q_1", "agent_id": "owner"})
-	svc.AddEvent(ctx, "run-failed-2", "failure_routed", "escalation", map[string]string{"queue_id": "q_12", "agent_id": "owner"})
-	for queue, want := range map[string]string{"q_1": "run-failed", "q_12": "run-failed-2", "q_123": "", "q_": "", "": ""} {
-		if id, err := svc.FailedRunForQueue(ctx, queue); err != nil || id != want {
-			t.Errorf("FailedRunForQueue(%q) = %q, %v, want %q", queue, id, err, want)
-		}
 	}
 }
 

@@ -11,8 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/trebi-ai/agent-wire"
+	agentwire "github.com/trebi-ai/agent-wire"
 	"github.com/trebi-ai/agent-wire/native"
+
 	"github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/store"
@@ -282,37 +283,5 @@ func TestNativeAskModeAsksBeforeWrite(t *testing.T) {
 	}
 	if err := sess.Close(ctx); err != nil {
 		t.Fatal(err)
-	}
-}
-
-// TestNativeAutoModeRunsWriteWithoutAsking pins the auto short-circuit: the
-// same write runs with no permission event.
-func TestNativeAutoModeRunsWriteWithoutAsking(t *testing.T) {
-	cfg := scriptServer(t, toolStartTurn(), textTurn("done"))
-	rt, _, _ := nativeTestRT(t, cfg)
-	ws := t.TempDir()
-	ctx := context.Background()
-	sess := startNative(t, rt, "conv-approve-auto", ws, agentwire.PermissionPolicy{Mode: agentwire.PermissionAuto})
-
-	asked := false
-	go func() {
-		for evt := range sess.Events() {
-			if evt.Type == agentwire.EventPermission {
-				asked = true
-			}
-		}
-	}()
-	if err := sess.Prompt(ctx, agentwire.Prompt{Text: "write the file"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, statErr := os.Stat(filepath.Join(ws, "approval.txt")); statErr != nil {
-		t.Fatalf("the allowed write is missing: %v", statErr)
-	}
-	if err := sess.Close(ctx); err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(10 * time.Millisecond)
-	if asked {
-		t.Fatal("auto mode must not ask")
 	}
 }

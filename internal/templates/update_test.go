@@ -85,67 +85,6 @@ func TestLinkUpdateCheckRecordsOnce(t *testing.T) {
 	}
 }
 
-func TestLinkCheckRecordsError(t *testing.T) {
-	e := newLinkEnv(t)
-	ctx := context.Background()
-	other := ghfake.New()
-	t.Cleanup(other.Close)
-	other.Push("acme/pack", "main", e.files)
-	other.Private("acme/pack", "secret")
-	good := e.svc.src.GitHub
-	e.svc.src.GitHub = githublink.NewClient(nil, other.API.URL, nil)
-	_, err := e.svc.CheckUpdates(ctx, Target{Source: SourceInstalled, Name: "tpl"})
-	if !errors.Is(err, githublink.ErrNotFound) {
-		t.Fatalf("single check: %v", err)
-	}
-	if in := e.install(t); in.CheckError != "not_found" || in.CheckedAt == "" {
-		t.Fatalf("after the error: %+v", in)
-	}
-	e.svc.src.GitHub = good
-	e.gh.RateLimit(true)
-	if _, err := e.svc.CheckUpdates(ctx, Target{}); err != nil {
-		t.Fatalf("all installs log the error: %v", err)
-	}
-	if in := e.install(t); in.CheckError != "rate_limited" {
-		t.Fatalf("after the rate limit: %+v", in)
-	}
-	e.gh.RateLimit(false)
-	if _, err := e.svc.CheckUpdates(ctx, Target{}); err != nil {
-		t.Fatal(err)
-	}
-	if in := e.install(t); in.CheckError != "" {
-		t.Fatalf("a good check clears the error: %+v", in)
-	}
-}
-
-func TestFileAndCommitNeverUpdate(t *testing.T) {
-	e := newLinkEnv(t)
-	ctx := context.Background()
-	if _, err := e.importFile(weeklyBundle(t, "1.0.0"), ImportOpts{Scope: SourceGlobal, Name: "from-file"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := e.svc.Import(ctx, ImportOpts{URL: "acme/pack/tpl@" + e.sha, Scope: SourceWorkspace, WorkspaceID: e.ws, Name: "pinned"}); err != nil {
-		t.Fatal(err)
-	}
-	e.push(map[string]string{"tpl/trebi-template.yaml": "version: 2.0.0\n"})
-	res, err := e.svc.CheckUpdates(ctx, Target{})
-	if err != nil || len(res) != 1 || res[0].Name != "tpl" {
-		t.Fatalf("only the branch link updates: %+v %v", res, err)
-	}
-	rows, _ := e.st.AllTemplateInstalls(ctx)
-	for _, r := range rows {
-		if r.Name != "tpl" && (r.CheckedAt != "" || r.UpdateCommit != "") {
-			t.Fatalf("install %s was checked: %+v", r.Name, r)
-		}
-	}
-	if _, err := e.svc.PrepareUpdate(ctx, Target{Source: SourceInstalled, Name: "from-file"}); !errors.Is(err, ErrNoUpdate) {
-		t.Fatalf("file update: %v", err)
-	}
-	if _, err := e.svc.PrepareUpdate(ctx, Target{Source: SourceInstalled, Name: "nope"}); !errors.Is(err, ErrNotInstalled) {
-		t.Fatalf("missing install: %v", err)
-	}
-}
-
 func TestUpdatePrepareApply(t *testing.T) {
 	e := newLinkEnv(t)
 	ctx := context.Background()

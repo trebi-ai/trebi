@@ -613,17 +613,6 @@ func AllEvents() []EventMeta { //nolint:funlen // static data table
 	}
 }
 
-// BusTopics returns all event names that ride the bus.
-func BusTopics() []string {
-	var out []string
-	for _, e := range AllEvents() {
-		if e.Bus {
-			out = append(out, e.Name)
-		}
-	}
-	return out
-}
-
 // eventByName indexes AllEvents for O(1) IsBusTopic / IsRegistered.
 var eventByName = func() map[string]EventMeta { //nolint:gochecknoglobals // static registry index, never mutated
 	events := AllEvents()
@@ -647,14 +636,6 @@ func IsRegistered(name string) bool {
 func IsBusTopic(name string) bool {
 	e, ok := eventByName[name]
 	return ok && e.Bus
-}
-
-func eventSet() map[string]EventMeta {
-	m := make(map[string]EventMeta, len(eventByName))
-	for k, v := range eventByName {
-		m[k] = v
-	}
-	return m
 }
 
 // scanStreamEvent maps one event_log row to a StreamEvent.

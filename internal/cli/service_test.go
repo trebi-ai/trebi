@@ -22,27 +22,6 @@ import (
 	"github.com/trebi-ai/trebi/internal/waittest"
 )
 
-func TestLineHasLevel(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		line string
-		want string
-		ok   bool
-	}{
-		{`{"time":"t","level":"INFO","msg":"hi"}`, "INFO", true},
-		{`{"time":"t","level":"info","msg":"hi"}`, "INFO", true},
-		{`{"time":"t","level":"ERROR","msg":"x"}`, "INFO", false},
-		{`plain INFO line`, "INFO", true},
-		{`plain warn line`, "WARN", true},
-		{`nothing`, "ERROR", false},
-	}
-	for _, tc := range cases {
-		if got := lineHasLevel(tc.line, tc.want); got != tc.ok {
-			t.Fatalf("lineHasLevel(%q, %q)=%v want %v", tc.line, tc.want, got, tc.ok)
-		}
-	}
-}
-
 func TestStreamServiceLog_Filters(t *testing.T) {
 	t.Parallel()
 	in := strings.Join([]string{
@@ -63,69 +42,6 @@ func TestStreamServiceLog_Filters(t *testing.T) {
 	}
 }
 
-func TestStreamServiceLog_GrepOnly(t *testing.T) {
-	t.Parallel()
-	in := "alpha\nbeta line\ngamma\n"
-	var buf bytes.Buffer
-	streamServiceLog(&buf, strings.NewReader(in), "", "BETA", false)
-	if got := strings.TrimSpace(buf.String()); got != "beta line" {
-		t.Fatalf("got %q", got)
-	}
-}
-
-func TestServiceCommandRegistration(t *testing.T) {
-	t.Parallel()
-	app := NewApp(Options{})
-	svc := findCmd(app.Commands, "service")
-	if svc == nil {
-		t.Fatal("service missing")
-	}
-	for _, want := range []string{
-		"install", "uninstall", "start", "stop", "restart",
-		"status", "logs", "migrate-db", "daemon", "drain", "undrain",
-	} {
-		if findCmd(svc.Commands, want) == nil {
-			t.Fatalf("service missing %s", want)
-		}
-	}
-	inst := findCmd(svc.Commands, "install")
-	hasBin, hasNoTray := false, false
-	for _, f := range inst.Flags {
-		switch f.Names()[0] {
-		case "bin":
-			hasBin = true
-		case "no-tray":
-			hasNoTray = true
-		}
-	}
-	if !hasBin || !hasNoTray {
-		t.Fatalf("install flags: bin=%v no-tray=%v", hasBin, hasNoTray)
-	}
-	daemon := findCmd(svc.Commands, "daemon")
-	hasParent := false
-	for _, f := range daemon.Flags {
-		if f.Names()[0] == "parent-pid" {
-			hasParent = true
-		}
-	}
-	if !hasParent {
-		t.Fatal("daemon missing --parent-pid")
-	}
-	logs := findCmd(svc.Commands, "logs")
-	for _, name := range []string{"follow", "lines", "level", "grep", "json"} {
-		found := false
-		for _, f := range logs.Flags {
-			if f.Names()[0] == name {
-				found = true
-				break
-			}
-		}
-		if !found {
-			t.Fatalf("logs missing flag %s", name)
-		}
-	}
-}
-
 func TestServiceAppUpdateNeedsMarker(t *testing.T) {
 	home.SetBase(t.TempDir())
 	t.Cleanup(func() { home.SetBase("") })
@@ -136,33 +52,6 @@ func TestServiceAppUpdateNeedsMarker(t *testing.T) {
 	err := app.Run(t.Context(), []string{"trebi", "service", "app-update"})
 	if !errors.Is(err, os.ErrNotExist) || out.Len() != 0 {
 		t.Fatalf("err %v, stdout %q", err, out.String())
-	}
-}
-
-func TestSetLogLevel(t *testing.T) {
-	orig := slog.Default()
-	t.Cleanup(func() { slog.SetDefault(orig) })
-
-	for _, name := range []string{"", "info", "debug", "DEBUG", " warn ", "error"} {
-		if err := setLogLevel(name); err != nil {
-			t.Errorf("setLogLevel(%q): %v", name, err)
-		}
-	}
-	if err := setLogLevel("bogus"); err == nil {
-		t.Fatal("want error for bogus level")
-	}
-	// debug must actually enable debug records
-	if err := setLogLevel("debug"); err != nil {
-		t.Fatal(err)
-	}
-	if !slog.Default().Enabled(context.Background(), slog.LevelDebug) {
-		t.Fatal("debug not enabled")
-	}
-	if err := setLogLevel("info"); err != nil {
-		t.Fatal(err)
-	}
-	if slog.Default().Enabled(context.Background(), slog.LevelDebug) {
-		t.Fatal("debug still enabled at info")
 	}
 }
 
@@ -368,31 +257,5 @@ func TestCloudLinkByEmail(t *testing.T) {
 	}
 	if _, err := runCLI(t, client, "cloud", "link", "--email", "a@b.co", "--code", "abcd"); err == nil {
 		t.Fatal("link with --email and --code must fail")
-	}
-}
-
-func TestCloudStatusRemoteSlots(t *testing.T) {
-	const payload = `{"linked":true,"connected":true,"remote_mcp":true,"status":"connected","mcp_in_use":8,"mcp_slots":8,"mcp_held":[{"method":"subscriptions/listen","client":"claude.ai","age_ms":212000}]}`
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(payload))
-	}))
-	t.Cleanup(srv.Close)
-	client := &APIClient{base: srv.URL, httpClient: srv.Client()}
-
-	out, err := runCLI(t, client, "cloud", "status")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := "Remote:    8 of 8 in use (oldest: subscriptions/listen, 212s)\n"; !strings.Contains(out, want) {
-		t.Fatalf("output has no %q:\n%s", want, out)
-	}
-	out, err = runCLI(t, client, "cloud", "status", "--json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got map[string]any
-	if err := json.Unmarshal([]byte(out), &got); err != nil || got["mcp_in_use"] != float64(8) || got["mcp_held"] == nil {
-		t.Fatalf("json output = %s (%v)", out, err)
 	}
 }

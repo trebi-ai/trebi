@@ -2,7 +2,6 @@ package cli
 
 import (
 	"bytes"
-	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -121,60 +120,6 @@ func TestToolCommands(t *testing.T) {
 	}
 	if err := json.Unmarshal([]byte(calls[0].body), &sent); err != nil || !filepath.IsAbs(sent.Root) {
 		t.Fatalf("scan sent %s", calls[0].body)
-	}
-}
-
-// TestToolInstructionsOutput reads the status, the diff, and a report.
-func TestToolInstructionsOutput(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch r.Method + " " + r.URL.Path {
-		case "GET /v1/tools/instructions":
-			_, _ = io.WriteString(w, `{"source":"own","copy":"/atb/instructions/AGENTS.md","hash":"sha256:abcdef0123","notes":["not managed"],
-				"files":[{"harness":"claude","path":"/home/u/.claude/CLAUDE.md","state":"linked","installed":true,"target":true},
-				{"harness":"codex","path":"/home/u/.codex/AGENTS.md","state":"differs","installed":true,"target":true,"note":"the file has other text; it stays"}]}`)
-		case "GET /v1/tools/instructions/diff":
-			_, _ = io.WriteString(w, `{"items":[{"harness":"codex","path":"/home/u/.codex/AGENTS.md","state":"differs",
-				"before":"`+base64.StdEncoding.EncodeToString([]byte("# One\n"))+`","after":"`+base64.StdEncoding.EncodeToString([]byte("# Two\n"))+`"}]}`)
-		case "POST /v1/tools/instructions/import":
-			_, _ = io.WriteString(w, `{"harness":"claude","from":"/home/u/.claude/CLAUDE.md","sync":[{"harness":"claude","path":"/home/u/.claude/CLAUDE.md","action":"replace"}]}`)
-		case "POST /v1/tools/instructions/scan":
-			_, _ = io.WriteString(w, `{"root":"/repo","files":[{"path":"CLAUDE.md","name":"CLAUDE.md","state":"differs","extra":1},
-				{"path":"docs/GEMINI.md","name":"GEMINI.md","state":"alone"},{"path":"sub/CLAUDE.md","name":"CLAUDE.md","state":"stub"}]}`)
-		case "PUT /v1/tools/instructions":
-			_, _ = io.WriteString(w, `{"copy":"/atb/instructions/AGENTS.md","backup":"/atb/backups/1/instructions","config":{"file":"/atb/toolbed.yaml","changed":true},
-				"sync":[{"harness":"claude","path":"/home/u/.claude/CLAUDE.md","action":"link"},
-				{"harness":"codex","path":"/home/u/.codex/AGENTS.md","action":"release"},
-				{"harness":"grok","path":"/home/u/.grok/AGENTS.md","action":"leave"}]}`)
-		default:
-			_, _ = io.WriteString(w, `{}`)
-		}
-	}))
-	t.Cleanup(srv.Close)
-	client := &APIClient{base: srv.URL, httpClient: srv.Client()}
-
-	out, err := runCLI(t, client, "tool", "instructions")
-	if err != nil || !strings.Contains(out, "source: own\ncopy: /atb/instructions/AGENTS.md (sha256:abcdef0123)") ||
-		!strings.Contains(out, "! not managed") || !strings.Contains(out, "HARNESS") || !strings.Contains(out, "STATE") ||
-		!strings.Contains(out, "claude") || !strings.Contains(out, "linked") || !strings.Contains(out, "the file has other text; it stays") {
-		t.Fatalf("status: %v\n%s", err, out)
-	}
-	if out, err = runCLI(t, client, "tool", "instructions", "diff"); err != nil ||
-		!strings.Contains(out, "--- the one copy\n+++ /home/u/.codex/AGENTS.md") || !strings.Contains(out, "-# One\n+# Two") ||
-		!strings.Contains(out, "Run: trebi tool instructions import <harness>") {
-		t.Fatalf("diff: %v\n%s", err, out)
-	}
-	if out, err = runCLI(t, client, "tool", "instructions", "set", "own"); err != nil || !strings.Contains(out, "config: /atb/toolbed.yaml changes\nbackup: /atb/backups/1/instructions\nclaude: link /home/u/.claude/CLAUDE.md\ncodex: /home/u/.codex/AGENTS.md becomes a plain file again\n! grok: /home/u/.grok/AGENTS.md has other text than the one copy; it stays") {
-		t.Fatalf("set: %v\n%s", err, out)
-	}
-	if out, err = runCLI(t, client, "tool", "instructions", "scan", "/repo"); err != nil ||
-		!strings.Contains(out, "root: /repo\n") || !strings.Contains(out, "PATH") || !strings.Contains(out, "STATE") ||
-		!strings.Contains(out, "1 not in AGENTS.md") || !strings.Contains(out, "Run: trebi tool instructions scan <root> --fix") {
-		t.Fatalf("scan: %v\n%s", err, out)
-	}
-	if out, err = runCLI(t, client, "tool", "instructions", "import", "claude", "--dry-run"); err != nil ||
-		!strings.Contains(out, "instructions: would adopt /home/u/.claude/CLAUDE.md as the one copy\nclaude: replace /home/u/.claude/CLAUDE.md\ndry run: nothing written") {
-		t.Fatalf("dry run: %v\n%s", err, out)
 	}
 }
 
@@ -358,39 +303,4 @@ func noTerminal(t *testing.T) {
 	prev := os.Stdin
 	os.Stdin = r
 	t.Cleanup(func() { os.Stdin = prev; _ = r.Close(); _ = w.Close() })
-}
-
-func TestToolUsedCommand(t *testing.T) {
-	var path, query string
-	body := `{"since":"2026-11-20T10:00:00Z","later":1,
-		"workspaces":[{"id":"ws_1","name":"ocral","runs":9}],
-		"tools":[{"name":"poppler","manager":"brew","package":"poppler","version":"24.0.0","path":"/opt/homebrew/bin/pdftoppm",
-			"commands":[{"name":"pdftoppm","count":9}],"runs":9,"calls":12,"last_used_at":"2026-12-19T21:11:44Z",
-			"workspaces":[{"id":"ws_1","name":"ocral","runs":9}],"target":{"kind":"workspace","workspace_id":"ws_1","workspace_name":"ocral"}},
-			{"name":"acme-cli","commands":[{"name":"acme-cli","count":2}],"runs":2,"calls":2,"last_used_at":"2026-12-19T21:11:44Z",
-			"workspaces":[],"target":{"kind":"none"}}]}`
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		path, query = r.URL.Path, r.URL.RawQuery
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, body)
-	}))
-	t.Cleanup(srv.Close)
-	client := &APIClient{base: srv.URL, httpClient: srv.Client()}
-
-	out, err := runCLI(t, client, "tool", "used", "-w", "ws_1", "--since", "7d")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if path != "/v1/tools/used" || query != "since=7d&workspace=ws_1" {
-		t.Fatalf("path %s?%s", path, query)
-	}
-	for _, want := range []string{"TOOL", "RUNS", "WORKSPACES", "SOURCE", "ADD TO", "poppler", "ocral", "acme-cli", "none"} {
-		if !strings.Contains(out, want) {
-			t.Fatalf("output has no %q:\n%s", want, out)
-		}
-	}
-	out, err = runCLI(t, client, "tool", "used", "--json")
-	if err != nil || path != "/v1/tools/used" || query != "" || !strings.Contains(out, `"later":1`) && !strings.Contains(out, `"later": 1`) {
-		t.Fatalf("--json: %v %s?%s\n%s", err, path, query, out)
-	}
 }

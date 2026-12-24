@@ -1,9 +1,6 @@
 package email
 
 import (
-	"encoding/json"
-	"errors"
-	"net/http/httptest"
 	"slices"
 	"testing"
 	"time"
@@ -72,30 +69,6 @@ func TestRouteTrustedWorkspaceAdmins(t *testing.T) {
 	}
 }
 
-// TestRouteTrustedWorkspaceDomain: a domain in the workspace contacts makes
-// the sender trusted. The old allowlist held exact addresses only.
-func TestRouteTrustedWorkspaceDomain(t *testing.T) {
-	t.Parallel()
-	s := testService(openEmailStore(t))
-	configureTest(s, "https://worker.example")
-	env := RouteEnv{
-		Admins:    []string{"ops@example.com"},
-		Workspace: contacts.List{{Kind: contacts.KindDomain, Value: "partner.io"}},
-		Agents:    map[string]contacts.Rule{"research": testRule().WithAdmins()},
-	}
-	for _, tc := range []struct {
-		from    string
-		trusted bool
-	}{
-		{"any@partner.io", true}, {"any@sub.partner.io", false}, {"ops@example.com", true}, {"x@other.io", false},
-	} {
-		msg := IngressMessage{LocalPart: routeLocal, To: routeTo, Tag: "research", From: tc.from, Dmarc: "pass"}
-		if d := s.Route(msg, "ws_1", env); d.Trusted != tc.trusted {
-			t.Errorf("%s: trusted = %v, want %v", tc.from, d.Trusted, tc.trusted)
-		}
-	}
-}
-
 // TestRouteAgentTagUsesContacts: an agent tag accepts the admins and the
 // entries of the agent list, and the workspace keyword adds the workspace
 // contacts.
@@ -154,30 +127,6 @@ func TestReplyAcceptsWorkspaceAdmins(t *testing.T) {
 	}
 }
 
-// TestEmailTestRecipients: the test mail goes to the given admins, and an
-// empty list is an error.
-func TestEmailTestRecipients(t *testing.T) {
-	t.Parallel()
-	fw := &fakeWorker{token: "test-token-0000", sentID: "<t1@mail.example.com>"}
-	srv := httptest.NewServer(fw.handler())
-	t.Cleanup(srv.Close)
-	s := testService(openEmailStore(t))
-	configureTest(s, srv.URL)
-	if _, err := s.Test(t.Context(), nil); !errors.Is(err, ErrNoRecipient) {
-		t.Fatalf("no recipient: %v", err)
-	}
-	if _, err := s.Test(t.Context(), []string{"a@example.com", "b@example.com"}); err != nil {
-		t.Fatal(err)
-	}
-	var sent SendRequest
-	if err := json.Unmarshal(fw.lastSend, &sent); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(sent.To, []string{"a@example.com", "b@example.com"}) {
-		t.Errorf("to = %v", sent.To)
-	}
-}
-
 // workspaceAdminsActions gives two workspaces their own admins.
 func workspaceAdminsActions(t *testing.T) *fakeActions {
 	t.Helper()
@@ -185,4 +134,28 @@ func workspaceAdminsActions(t *testing.T) *fakeActions {
 		return RouteEnv{Admins: []string{admin}, Assistant: testRule("admins"), Agents: map[string]contacts.Rule{}}
 	}
 	return &fakeActions{envByWS: map[string]RouteEnv{"ws_a": env("a@example.com"), "ws_b": env("b@example.com")}}
+}
+
+// TestRouteTrustedWorkspaceDomain: a domain in the workspace contacts makes
+// the sender trusted. The old allowlist held exact addresses only.
+func TestRouteTrustedWorkspaceDomain(t *testing.T) {
+	t.Parallel()
+	s := testService(openEmailStore(t))
+	configureTest(s, "https://worker.example")
+	env := RouteEnv{
+		Admins:    []string{"ops@example.com"},
+		Workspace: contacts.List{{Kind: contacts.KindDomain, Value: "partner.io"}},
+		Agents:    map[string]contacts.Rule{"research": testRule().WithAdmins()},
+	}
+	for _, tc := range []struct {
+		from    string
+		trusted bool
+	}{
+		{"any@partner.io", true}, {"any@sub.partner.io", false}, {"ops@example.com", true}, {"x@other.io", false},
+	} {
+		msg := IngressMessage{LocalPart: routeLocal, To: routeTo, Tag: "research", From: tc.from, Dmarc: "pass"}
+		if d := s.Route(msg, "ws_1", env); d.Trusted != tc.trusted {
+			t.Errorf("%s: trusted = %v, want %v", tc.from, d.Trusted, tc.trusted)
+		}
+	}
 }

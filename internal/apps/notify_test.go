@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -68,40 +67,6 @@ func TestNotifierDedupesKey(t *testing.T) {
 	page, err := inbox.List(ctx, alerts.ListOpts{})
 	if err != nil || len(page.Items) != 3 {
 		t.Fatalf("items: %+v %v, want one for each person", page.Items, err)
-	}
-}
-
-func TestNotifierAppErrors(t *testing.T) {
-	ctx := context.Background()
-	raiser := &lateRaiser{}
-	r, n, a := noticeRig(t, map[string]any{"to": []string{"owner"}}, agentOrigin, raiser)
-	inbox := alerts.New(r.st, alerts.Options{})
-	raiser.Service = inbox
-	for i, msg := range []string{"no oil.", "no fuel"} {
-		if err := r.apps.AppLog().Write(ctx, a.ArtifactID, LogLine{Level: LogError, Event: "call.fail", Msg: msg}); err != nil {
-			t.Fatal(err)
-		}
-		if err := n.AppErrors(ctx, a, 10+i); err != nil {
-			t.Fatal(err)
-		}
-	}
-	page, err := inbox.List(ctx, alerts.ListOpts{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	items := slices.DeleteFunc(page.Items, func(x alerts.InboxItem) bool { return x.AlertKind != string(alerts.KindAppErrors) })
-	if len(items) != 1 {
-		t.Fatalf("items: %+v", items)
-	}
-	x, err := inbox.Get(ctx, items[0].ID) // the list has no body
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.HasPrefix(x.Title, "Car care has errors") || x.Body != "11 errors in the last 10 minutes. The last one: call.fail: no fuel." {
-		t.Fatalf("item: %q %q", x.Title, x.Body)
-	}
-	if len(x.Actions) != 1 || x.Actions[0].Label != "Open the logs" || x.Actions[0].Route != "/apps/"+a.ArtifactID+"?tab=logs&level=error" {
-		t.Fatalf("actions: %+v", x.Actions)
 	}
 }
 

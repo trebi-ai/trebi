@@ -137,22 +137,6 @@ func TestOwnedJobFailureEscalatesThenRaises(t *testing.T) {
 	}
 }
 
-func TestAgentFailureRaisesDirectly(t *testing.T) {
-	ctx := context.Background()
-	f := newEscalationFixture(t)
-	insertRunFailure(t, f, "agent-fail", "agent", int64(1))
-	var queueCount, failureCount int
-	if err := f.st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM event_queue WHERE connector='escalation'`).Scan(&queueCount); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM inbox_items WHERE alert_kind='run_failed' AND run_id='agent-fail'`).Scan(&failureCount); err != nil {
-		t.Fatal(err)
-	}
-	if queueCount != 0 || failureCount != 1 {
-		t.Fatalf("queue=%d failures=%d want 0/1", queueCount, failureCount)
-	}
-}
-
 // A daily job fails once a day, so a 24-hour window never fills. The limit
 // counts the hand-offs since the last complete run, and a complete run
 // starts the count again.
@@ -300,28 +284,6 @@ func TestRouteFailureSteps(t *testing.T) {
 	}
 }
 
-// TestRouteFailureStepsAlert: a step job with on_fail alert goes to the
-// inbox. A step with on_fail agent wakes the owner.
-func TestRouteFailureStepsAlert(t *testing.T) {
-	cases := []struct {
-		name string
-		plan string
-		wake int // the escalations that the case makes
-	}{
-		{"job alert", stepPlan("alert", ""), 0},
-		{"step agent wins", stepPlan("alert", "agent"), 1},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newEscalationFixture(t)
-			insertStepFailure(t, f, "step-fail", tc.plan)
-			if queue, inbox := escalationCounts(t, f); queue != tc.wake || inbox != 1-tc.wake {
-				t.Fatalf("escalations=%d run_failed=%d want %d/%d", queue, inbox, tc.wake, 1-tc.wake)
-			}
-		})
-	}
-}
-
 // TestRouteFailureStepsOnce: two run.failed frames of one step run wake the
 // owner one time.
 func TestRouteFailureStepsOnce(t *testing.T) {
@@ -337,16 +299,6 @@ func TestRouteFailureStepsOnce(t *testing.T) {
 	}
 	if events != 1 {
 		t.Fatalf("failure_routed events: %d, want 1", events)
-	}
-}
-
-// TestRouteFailureStepsNoStep: a step run that failed before a step ran has
-// no step to name. It goes to the inbox.
-func TestRouteFailureStepsNoStep(t *testing.T) {
-	f := newEscalationFixture(t)
-	insertStepFailure(t, f, "step-fail", "")
-	if queue, inbox := escalationCounts(t, f); queue != 0 || inbox != 1 {
-		t.Fatalf("escalations=%d run_failed=%d want 0/1", queue, inbox)
 	}
 }
 

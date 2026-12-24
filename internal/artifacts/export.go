@@ -44,9 +44,6 @@ type ExportOpts struct {
 // ExportFile is the result of an export.
 type ExportFile = core.ExportFile
 
-// mimeDocx is the MIME type of a docx file.
-const mimeDocx = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-
 // exportTableRows is the most rows that the table of a dataset shows in a mail.
 const exportTableRows = 20
 

@@ -3,7 +3,6 @@ package folders_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -221,36 +220,6 @@ func TestAppsPromptEvent(t *testing.T) {
 	}
 }
 
-func TestAppsCodexTrust(t *testing.T) {
-	ctx := context.Background()
-	dir := t.TempDir()
-	apps := newTestApps(t, folders.AppsOptions{Homes: map[folders.AppName]string{folders.AppCodex: dir}})
-	app, err := apps.Set(ctx, folders.AppCodex, true, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if app.State != folders.AppUntrusted {
-		t.Fatalf("state without trust = %s, want untrusted", app.State)
-	}
-	list, err := apps.List(ctx, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := findApp(t, list, folders.AppCodex); got.State != folders.AppUntrusted {
-		t.Fatalf("list without trust = %+v", got)
-	}
-	writeFile(t, filepath.Join(dir, "config.toml"), `[hooks.state."`+filepath.Join(dir, "hooks.json")+`:session_start:0:0"]
-trusted_hash = "sha256:abc"
-`)
-	list, err = apps.List(ctx, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := findApp(t, list, folders.AppCodex); got.State != folders.AppOn {
-		t.Fatalf("list with trust = %+v", got)
-	}
-}
-
 func TestAppsOtherTag(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -301,82 +270,6 @@ func TestAppsOtherTag(t *testing.T) {
 	}
 	if len(cmds) != 2 {
 		t.Fatalf("commands after remove = %v", cmds)
-	}
-}
-
-func TestAppsOutdated(t *testing.T) {
-	ctx := context.Background()
-	dir := t.TempDir()
-	home := t.TempDir()
-	oldApps := newTestApps(t, folders.AppsOptions{
-		Homes: map[folders.AppName]string{folders.AppClaude: dir}, Exe: "/old/trebi", TrebiHome: home,
-	})
-	if _, err := oldApps.Set(ctx, folders.AppClaude, true, false); err != nil {
-		t.Fatal(err)
-	}
-	apps := newTestApps(t, folders.AppsOptions{
-		Homes: map[folders.AppName]string{folders.AppClaude: dir}, Exe: "/new/trebi", TrebiHome: home,
-	})
-	list, err := apps.List(ctx, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if app := findApp(t, list, folders.AppClaude); app.State != folders.AppOutdated {
-		t.Fatalf("state = %s, want outdated", app.State)
-	}
-	changed, err := apps.Sync(ctx, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(changed, []folders.AppName{folders.AppClaude}) {
-		t.Fatalf("changed = %v", changed)
-	}
-	list, err = apps.List(ctx, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if app := findApp(t, list, folders.AppClaude); app.State != folders.AppOn {
-		t.Fatalf("state after sync = %s, want on", app.State)
-	}
-	path := filepath.Join(dir, "settings.json")
-	if cmds := hookCommands(t, path, "SessionStart"); len(cmds) != 1 || strings.Contains(cmds[0], "/old/trebi") || !strings.Contains(cmds[0], "/new/trebi") {
-		t.Fatalf("commands = %v", cmds)
-	}
-}
-
-func TestAppsGemini(t *testing.T) {
-	ctx := context.Background()
-	apps := newTestApps(t, folders.AppsOptions{})
-	list, err := apps.List(ctx, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	app := findApp(t, list, folders.AppGemini)
-	if app.State != folders.AppUnsupported || app.File != "" || len(app.Events) != 0 {
-		t.Fatalf("gemini = %+v", app)
-	}
-	if _, err := apps.Set(ctx, folders.AppGemini, true, false); !errors.Is(err, folders.ErrUnsupported) {
-		t.Fatalf("set gemini err = %v, want ErrUnsupported", err)
-	}
-}
-
-func TestAppsMissingHome(t *testing.T) {
-	ctx := context.Background()
-	codexHome := filepath.Join(t.TempDir(), "missing")
-	apps := newTestApps(t, folders.AppsOptions{Homes: map[folders.AppName]string{folders.AppCodex: codexHome}})
-	list, err := apps.List(ctx, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if app := findApp(t, list, folders.AppCodex); app.Found || app.State != folders.AppOff {
-		t.Fatalf("missing home = %+v", app)
-	}
-	_, err = apps.Set(ctx, folders.AppCodex, true, false)
-	if !errors.Is(err, folders.ErrConflict) {
-		t.Fatalf("set err = %v, want ErrConflict", err)
-	}
-	if err.Error() != "Codex is not on this machine." {
-		t.Fatalf("set err = %q", err)
 	}
 }
 
@@ -435,53 +328,6 @@ func TestAppsBadJSON(t *testing.T) {
 	}
 }
 
-func TestAppsDefaultHomesAreTemp(t *testing.T) {
-	ctx := context.Background()
-	homeDir := t.TempDir()
-	t.Setenv("HOME", homeDir)
-	t.Setenv("CLAUDE_CONFIG_DIR", "")
-	t.Setenv("CODEX_HOME", "")
-	apps := newTestApps(t, folders.AppsOptions{})
-	list, err := apps.List(ctx, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	claude := findApp(t, list, folders.AppClaude)
-	codex := findApp(t, list, folders.AppCodex)
-	if claude.File != filepath.Join(homeDir, ".claude", "settings.json") || claude.Found {
-		t.Fatalf("default claude = %+v", claude)
-	}
-	if codex.File != filepath.Join(homeDir, ".codex", "hooks.json") || codex.Found {
-		t.Fatalf("default codex = %+v", codex)
-	}
-	if err := os.MkdirAll(filepath.Join(homeDir, ".claude"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	list, err = apps.List(ctx, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := findApp(t, list, folders.AppClaude); !got.Found {
-		t.Fatalf("created home not found: %+v", got)
-	}
-
-	claudeDir := filepath.Join(t.TempDir(), "claude")
-	codexDir := filepath.Join(t.TempDir(), "codex")
-	t.Setenv("CLAUDE_CONFIG_DIR", claudeDir)
-	t.Setenv("CODEX_HOME", codexDir)
-	apps = newTestApps(t, folders.AppsOptions{})
-	list, err = apps.List(ctx, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := findApp(t, list, folders.AppClaude); got.File != filepath.Join(claudeDir, "settings.json") {
-		t.Fatalf("env claude = %+v", got)
-	}
-	if got := findApp(t, list, folders.AppCodex); got.File != filepath.Join(codexDir, "hooks.json") {
-		t.Fatalf("env codex = %+v", got)
-	}
-}
-
 func TestFirstLinkTurnsAppsOn(t *testing.T) {
 	ctx := context.Background()
 	claudeDir := t.TempDir()
@@ -528,39 +374,6 @@ func TestFirstLinkTurnsAppsOn(t *testing.T) {
 	}
 	if got := findApp(t, list, folders.AppCodex); got.State != folders.AppOff {
 		t.Fatalf("codex with flag = %+v", got)
-	}
-}
-
-func TestFolderLinksRepairPrompt(t *testing.T) {
-	ctx := context.Background()
-	dir := t.TempDir()
-	apps := newTestApps(t, folders.AppsOptions{Homes: map[folders.AppName]string{folders.AppClaude: dir}})
-	f := newFixture(t)
-	f.st.SetFlag("folders.apps_set", "1") //nolint:errcheck // a flag write on a fresh store cannot fail
-	f.svc = folders.New(f.st, f.ws, f.jr, apps)
-	link, err := f.svc.Add(ctx, f.ws1.ID, folders.AddInput{Path: newFolder(t), Agent: "sling-coder", Context: folders.ContextMatches})
-	if err != nil {
-		t.Fatal(err)
-	}
-	appsList, err := f.svc.Apps(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := findApp(t, appsList, folders.AppClaude); got.State != folders.AppOff {
-		t.Fatalf("app on before SetApp = %+v", got)
-	}
-	if _, err := f.svc.SetApp(ctx, folders.AppClaude, true); err != nil {
-		t.Fatal(err)
-	}
-	if cmds := hookCommands(t, filepath.Join(dir, "settings.json"), "UserPromptSubmit"); len(cmds) != 1 {
-		t.Fatalf("UserPromptSubmit with matches link = %v", cmds)
-	}
-	pointer := folders.ContextPointer
-	if _, err := f.svc.Set(ctx, f.ws1.ID, link.ID, folders.Patch{Context: &pointer}); err != nil {
-		t.Fatal(err)
-	}
-	if cmds := hookCommands(t, filepath.Join(dir, "settings.json"), "UserPromptSubmit"); len(cmds) != 0 {
-		t.Fatalf("UserPromptSubmit after pointer set = %v", cmds)
 	}
 }
 

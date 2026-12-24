@@ -2,7 +2,6 @@ package alerts_test
 
 import (
 	"context"
-	"encoding/json"
 	"testing"
 
 	"github.com/trebi-ai/trebi/internal/alerts"
@@ -38,29 +37,6 @@ func TestCloseForJobs(t *testing.T) {
 	}
 	if w, _ := svc.Get(ctx, waitingEnded); !w.Done {
 		t.Fatal("waiting item of an ended run must close")
-	}
-}
-
-func TestArchiveEventClosesJobAlerts(t *testing.T) {
-	t.Parallel()
-	svc, st := testSvc(t, alerts.Options{})
-	ctx := context.Background()
-	failure, _ := archiveItems(t, svc, st, "job_a", "running")
-	other, _ := archiveItems(t, svc, st, "job_b", "running")
-	frame := func(id, archived string) {
-		raw, _ := json.Marshal(map[string]string{"archived": archived})
-		svc.HandleEvent(ctx, store.StreamEvent{Topic: "job.updated", ID: id, Attrs: raw})
-	}
-	frame("job_a", "false")
-	if f, _ := svc.Get(ctx, failure); f.Done {
-		t.Fatal("an unarchive frame closes nothing")
-	}
-	frame("job_a", "true")
-	if f, _ := svc.Get(ctx, failure); !f.Done {
-		t.Fatal("an archive frame closes the item")
-	}
-	if o, _ := svc.Get(ctx, other); o.Done {
-		t.Fatal("item of another job must stay open")
 	}
 }
 

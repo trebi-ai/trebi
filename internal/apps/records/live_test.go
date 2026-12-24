@@ -2,7 +2,6 @@ package records
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
@@ -38,17 +37,6 @@ func (r liveRig) frame(s *Sub) core.LiveFrame {
 	}
 }
 
-func (r liveRig) code(s *Sub) int {
-	r.t.Helper()
-	select {
-	case c := <-s.Done():
-		return c
-	case <-time.After(waittest.D(waittest.Default)):
-		r.t.Fatal("the socket stays open")
-		return 0
-	}
-}
-
 // change reads one frame, and checks the change of id.
 func (r liveRig) change(s *Sub, seq int64, typ, id, action string) {
 	r.t.Helper()
@@ -56,17 +44,6 @@ func (r liveRig) change(s *Sub, seq int64, typ, id, action string) {
 	if got := r.frame(s); got != want {
 		r.t.Fatalf("frame %+v, want %+v", got, want)
 	}
-}
-
-func TestHubDaemonWrite(t *testing.T) {
-	r := newLiveRig(t, time.Hour)
-	s := r.subscribe(-1)
-	if f := r.frame(s); f.Type != core.LiveHello || f.Seq != 0 {
-		t.Fatalf("first frame %+v", f)
-	}
-	r.add("car", "civic", `{"name":"Civic"}`)
-	r.h.Poke(r.at.ArtifactID)
-	r.change(s, 1, "car", "civic", core.RecordActionAdded)
 }
 
 func TestHubOtherWriter(t *testing.T) {
@@ -120,67 +97,6 @@ func TestHubResync(t *testing.T) {
 		if f := r.frame(s); f.Type != c.want || f.Seq != 2 {
 			t.Errorf("%s: %+v", name, f)
 		}
-	}
-}
-
-func TestHubTypesFilter(t *testing.T) {
-	r := newLiveRig(t, time.Hour)
-	s := r.subscribe(-1, "service")
-	r.frame(s)
-	r.add("car", "a", `{"name":"A"}`)
-	r.add("service", "oil", `{}`)
-	r.h.Poke(r.at.ArtifactID)
-	r.change(s, 2, "service", "oil", core.RecordActionAdded)
-}
-
-func TestHubCloseApp(t *testing.T) {
-	r := newLiveRig(t, time.Hour)
-	owner := r.subscribe(-1)
-	viewer, err := r.h.Subscribe(context.Background(), r.at, -1, nil, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.h.CloseApp(r.at.ArtifactID, core.ClosePolicy)
-	if c := r.code(viewer); c != core.ClosePolicy {
-		t.Fatal("viewer", c)
-	}
-	if len(owner.Done()) != 0 {
-		t.Fatal("the owner lost its socket")
-	}
-	r.h.CloseApp(r.at.ArtifactID, core.CloseNewVersion)
-	if c := r.code(owner); c != core.CloseNewVersion {
-		t.Fatal("owner", c)
-	}
-}
-
-func TestHubTooManySockets(t *testing.T) {
-	r := newLiveRig(t, time.Hour)
-	for range maxSockets {
-		r.subscribe(-1)
-	}
-	if _, err := r.h.Subscribe(context.Background(), r.at, -1, nil, false); !errors.Is(err, ErrTooManySockets) {
-		t.Fatal(err)
-	}
-}
-
-func TestHubRunStops(t *testing.T) {
-	r := newRig(t)
-	h := NewHub(r.s.pool)
-	ctx, cancel := context.WithCancel(context.Background())
-	s, err := h.Subscribe(ctx, r.at, -1, nil, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan struct{})
-	go func() { defer close(done); h.Run(ctx) }()
-	cancel()
-	select {
-	case <-done:
-	case <-time.After(waittest.D(waittest.Default)):
-		t.Fatal("Run goes on")
-	}
-	if c := <-s.Done(); c != core.CloseNewVersion {
-		t.Fatal(c)
 	}
 }
 

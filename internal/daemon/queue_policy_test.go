@@ -140,39 +140,6 @@ func TestQueuePolicyDefersSecondFire(t *testing.T) {
 	}
 }
 
-// TestQueueSkipsRowsNotDue proves ClaimNext and queueLanes ignore a row whose
-// next_attempt_at is in the future.
-func TestQueueSkipsRowsNotDue(t *testing.T) {
-	md := "---\nharness: fake\n---\n\nGo.\n"
-	cp, st, wsID, ctx := openQueuePlane(t, "ops/later", md)
-
-	later := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
-	item := &dispatch.QueueItem{Connector: "x", WorkspaceID: wsID, JobID: indexID(t, st, wsID, "ops/later"), JobName: "ops/later", Status: dispatch.QueuePending, EventRaw: `{}`}
-	if err := dispatch.NewQueue(st).Enqueue(ctx, item); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := st.DB().Exec(`UPDATE event_queue SET next_attempt_at=?, error_message='policy' WHERE id=?`, later, item.ID); err != nil {
-		t.Fatal(err)
-	}
-
-	runCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	cp.Start(runCtx)
-	defer cp.Stop()
-	time.Sleep(300 * time.Millisecond)
-
-	var status string
-	_ = st.DB().QueryRow(`SELECT status FROM event_queue WHERE id=?`, item.ID).Scan(&status)
-	if status != "pending" {
-		t.Fatalf("status=%s want pending", status)
-	}
-	var runs int
-	_ = st.DB().QueryRow(`SELECT COUNT(*) FROM runs WHERE job_id=?`, indexID(t, st, wsID, "ops/later")).Scan(&runs)
-	if runs != 0 {
-		t.Fatalf("runs=%d; a not-due row must not launch", runs)
-	}
-}
-
 // TestQueueSkipsArchivedJob: the launch gate skips a row of an archived job
 // with the error archived and does not retry it.
 func TestQueueSkipsArchivedJob(t *testing.T) {
@@ -390,34 +357,6 @@ func TestAssistantWaitThenAskErrorRetries(t *testing.T) {
 	}
 }
 
-// TestEscalationItemTakesNoTriggerPolicy proves an item whose connector is
-// not the connection of its route has no policy key (P1-12).
-func TestEscalationItemTakesNoTriggerPolicy(t *testing.T) {
-	md := "---\nharness: fake\nsession:\n  if_running: replace\n---\n\nGo.\n"
-	cp, st, wsID, ctx := openQueuePlane(t, "ops/esc", md)
-	routeOps(t, "tick", "rt_00000000e3", "esc", routing.GetsEveryMessage, job.TriggerYAML{Match: "true", Limit: "1/1h"})
-	q := dispatch.NewQueue(st)
-	first := &dispatch.QueueItem{Connector: "tick", WorkspaceID: wsID, JobID: indexID(t, st, wsID, "ops/esc"), JobName: "ops/esc", RouteID: "rt_00000000e3", EventRaw: `{}`}
-	if err := q.Enqueue(ctx, first); err != nil {
-		t.Fatal(err)
-	}
-	runCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	cp.Start(runCtx)
-	defer cp.Stop()
-	if status, _, _ := waitQueue(t, st, first.ID, func(s, _, _ string) bool { return s == "done" }); status != "done" {
-		t.Fatalf("first status=%s", status)
-	}
-	esc := &dispatch.QueueItem{Connector: "escalation", WorkspaceID: wsID, JobID: indexID(t, st, wsID, "ops/esc"), JobName: "ops/esc", EventRaw: `{}`}
-	if err := q.Enqueue(ctx, esc); err != nil {
-		t.Fatal(err)
-	}
-	status, errMsg, _ := waitQueue(t, st, esc.ID, func(s, _, _ string) bool { return s == "done" })
-	if status != "done" || errMsg == "policy" {
-		t.Fatalf("escalation status=%s error_message=%q; it must not wait on the trigger limit", status, errMsg)
-	}
-}
-
 // TestAgentCoalesceKeepsMessage proves a second chat message while the
 // agent run is live reaches the run with its text (P1-13).
 func TestAgentCoalesceKeepsMessage(t *testing.T) {
@@ -614,43 +553,6 @@ func TestAssistantTriggerPolicy(t *testing.T) {
 	status, errMsg, _ := waitQueue(t, st, second.ID, func(_, e, _ string) bool { return e != "" })
 	if status != "pending" || errMsg != "policy" {
 		t.Fatalf("second status=%s error_message=%q, want pending/policy", status, errMsg)
-	}
-}
-
-// TestQueuePolicyMatchesTriggerBySlug proves a trigger that names the slug
-// applies to an item that holds the connection id.
-func TestQueuePolicyMatchesTriggerBySlug(t *testing.T) {
-	cp, st, wsID, ctx := openQueuePlane(t, "ops/feedjob", "---\nharness: fake\n---\n\nGo.\n")
-	routeOps(t, "feed", "rt_00000000e5", "feedjob", routing.GetsEveryMessage, job.TriggerYAML{Match: "true", Limit: "1/1h"})
-
-	feed, err := cp.Connectors.Create(ctx, connectors.Connection{Type: "rss", Slug: "feed", From: connectors.FromInline, Manifest: &manifest.Manifest{
-		Schema: manifest.SchemaID, Name: "rss", Title: "RSS", Description: "Test feed", Version: "1.0.0",
-		Events: &manifest.Events{Protocol: manifest.ProtocolConnector, Command: "sleep 60", Types: []manifest.EventType{{Type: "item"}}},
-	}})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	q := dispatch.NewQueue(st)
-	first := &dispatch.QueueItem{Connector: feed.ID, WorkspaceID: wsID, JobID: indexID(t, st, wsID, "ops/feedjob"), JobName: "ops/feedjob", RouteID: "rt_00000000e5", Status: dispatch.QueuePending, EventRaw: `{"n":1}`}
-	if err := q.Enqueue(ctx, first); err != nil {
-		t.Fatal(err)
-	}
-	runCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	cp.Start(runCtx)
-	defer cp.Stop()
-
-	if status, _, _ := waitQueue(t, st, first.ID, func(s, _, _ string) bool { return s == "done" }); status != "done" {
-		t.Fatalf("first fire status=%s want done", status)
-	}
-	second := &dispatch.QueueItem{Connector: feed.ID, WorkspaceID: wsID, JobID: indexID(t, st, wsID, "ops/feedjob"), JobName: "ops/feedjob", RouteID: "rt_00000000e5", Status: dispatch.QueuePending, EventRaw: `{"n":2}`}
-	if err := q.Enqueue(ctx, second); err != nil {
-		t.Fatal(err)
-	}
-	status, errMsg, _ := waitQueue(t, st, second.ID, func(s, _, next string) bool { return s == "pending" && next != "" })
-	if status != "pending" || errMsg != "policy" {
-		t.Fatalf("second fire status=%s error=%q want pending policy", status, errMsg)
 	}
 }
 

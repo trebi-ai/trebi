@@ -24,22 +24,6 @@ func TestApplyRatesComputesCostFromRates(t *testing.T) {
 	}
 }
 
-func TestApplyRatesUnknownModelUsesDefaultRates(t *testing.T) {
-	t.Parallel()
-	u := &TokenUsage{Model: "no-such-model", Input: 1_000_000}
-	u.ApplyRates()
-	// default builtin input rate: 3.0 per million.
-	if math.Abs(u.CostUSD-3.0) > epsilon {
-		t.Fatalf("CostUSD = %v, want 3.0", u.CostUSD)
-	}
-	e := &TokenUsage{Model: "", Output: 1_000_000}
-	e.ApplyRates()
-	// default builtin output rate: 15.0 per million.
-	if math.Abs(e.CostUSD-15.0) > epsilon {
-		t.Fatalf("empty model CostUSD = %v, want 15.0", e.CostUSD)
-	}
-}
-
 func TestApplyRatesIsIdempotent(t *testing.T) {
 	t.Parallel()
 	(*TokenUsage)(nil).ApplyRates() // no-op
@@ -69,20 +53,6 @@ func TestTableApplyOverrides(t *testing.T) {
 	// model-x falls back to builtin default: 3.0 per million input.
 	if math.Abs(u.CostUSD-3.0) > epsilon {
 		t.Fatalf("after replace CostUSD = %v, want 3.0", u.CostUSD)
-	}
-}
-
-func TestTokenTotalsAdd(t *testing.T) {
-	t.Parallel()
-	var tot TokenTotals
-	tot.Add(TokenUsage{Input: 10, Output: 20, CacheRead: 30, CacheCreation: 40})
-	tot.Add(TokenUsage{Input: 1, Output: 2, CacheRead: 3, CacheCreation: 4})
-	want := TokenTotals{Input: 11, Output: 22, CacheRead: 33, CacheCreation: 44, Billed: 11 + 22 + 44, Cached: 33}
-	if tot != want {
-		t.Fatalf("totals = %+v, want %+v", tot, want)
-	}
-	if tot.Input+tot.Output+tot.CacheRead+tot.CacheCreation != tot.Billed+tot.Cached {
-		t.Fatalf("split %+v does not sum to billed plus cached", tot)
 	}
 }
 

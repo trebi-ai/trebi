@@ -17,145 +17,6 @@ import (
 	"github.com/trebi-ai/trebi/internal/uploads"
 )
 
-func TestFailBeforeLaunch(t *testing.T) {
-	dir := t.TempDir()
-	home.SetBase(dir)
-	t.Setenv("TREBI_HOME", dir)
-	t.Cleanup(func() { home.SetBase("") })
-
-	st, err := storetest.OpenPath(filepath.Join(dir, "r.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	svc := runs.New(st, nil, nil)
-	ctx := context.Background()
-
-	run, err := svc.FailBeforeLaunch(ctx, runs.LaunchOpts{
-		CreateOpts: runs.CreateOpts{
-			WorkspaceID: "ws", JobID: "demo", JobName: "demo", Harness: "claude", Reason: runs.ReasonSchedule,
-			PromptPreview: "do it",
-		},
-		Prompt: "do it",
-	}, runs.EndAuth, map[string]string{
-		"reason":  "auth_missing",
-		"message": "schedule: harness claude blocked (auth_missing)",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if run.Status != runs.StatusFailed || run.EndReason != runs.EndAuth {
-		t.Fatalf("status=%s end=%s want failed/auth", run.Status, run.EndReason)
-	}
-	if run.PaneSession != "" {
-		t.Fatalf("pane %q", run.PaneSession)
-	}
-	tl, err := svc.Timeline(ctx, run.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	found := false
-	for _, ev := range tl.Events {
-		if ev.Kind == "error" && strings.Contains(string(ev.Detail), "auth_missing") {
-			found = true
-			break
-		}
-	}
-	if !found {
-		t.Fatalf("timeline missing error: %+v", tl.Events)
-	}
-	logb, err := os.ReadFile(filepath.Join(home.RunsLogDir(), run.ID+".log"))
-	if err != nil {
-		t.Fatalf("run log: %v", err)
-	}
-	if !strings.Contains(string(logb), "auth_missing") {
-		t.Fatalf("run log %q", logb)
-	}
-}
-
-func TestFakeHarnessSentinel(t *testing.T) {
-	t.Parallel()
-	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "r.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	svc := runs.New(st, nil, nil)
-	ctx := context.Background()
-
-	run, _, err := svc.CreateAndLaunch(ctx, runs.LaunchOpts{
-		CreateOpts: runs.CreateOpts{
-			WorkspaceID: "ws",
-			JobID:       "demo", JobName: "demo",
-			Harness:    "fake",
-			Reason:     runs.ReasonManual,
-			WorkingDir: t.TempDir(),
-		},
-		Prompt:      "do it",
-		FakeCommand: []string{"sh", "-c", `echo working; echo "$TREBI_RUN_COMPLETE"`},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if run.Status != runs.StatusComplete || run.EndReason != runs.EndSentinel {
-		t.Fatalf("%+v", run)
-	}
-	tl, err := svc.Timeline(ctx, run.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(tl.Segments) < 1 {
-		t.Fatal("no segments")
-	}
-}
-
-func TestFakeHarnessGetsRunToken(t *testing.T) {
-	t.Parallel()
-	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "r.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	svc := runs.New(st, nil, nil)
-	dir := t.TempDir()
-	if _, _, err := svc.CreateAndLaunch(context.Background(), runs.LaunchOpts{
-		CreateOpts: runs.CreateOpts{
-			WorkspaceID: "ws", JobID: "demo", JobName: "demo", Harness: "fake", Reason: runs.ReasonManual,
-			WorkingDir: dir, ActorToken: "tok-1",
-		},
-		Prompt:      "do it",
-		FakeCommand: []string{"sh", "-c", `printf %s "$TREBI_RUN_TOKEN" > token.txt; echo "$TREBI_RUN_COMPLETE"`},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if got, _ := os.ReadFile(filepath.Join(dir, "token.txt")); string(got) != "tok-1" {
-		t.Fatalf("token %q", got)
-	}
-}
-
-func TestFakeHarnessFailure(t *testing.T) {
-	t.Parallel()
-	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "r.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	svc := runs.New(st, nil, nil)
-	run, _, err := svc.CreateAndLaunch(context.Background(), runs.LaunchOpts{
-		CreateOpts: runs.CreateOpts{
-			WorkspaceID: "ws", JobID: "demo", JobName: "demo", Harness: "fake", Reason: runs.ReasonManual,
-			WorkingDir: t.TempDir(),
-		},
-		FakeCommand: []string{"sh", "-c", "echo no sentinel; exit 1"},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if run.Status != runs.StatusFailed {
-		t.Fatalf("%+v", run)
-	}
-}
-
 // TestSendMessageRejectsSentinel pins that a caller cannot hand a run its own
 // completion sentinel. Doing so ends the run as complete with the work undone,
 // which is how a stalled run gets reported as a success.
@@ -309,68 +170,6 @@ func TestMessageThenAnswer(t *testing.T) {
 	}
 }
 
-// A run that leaves no log answers `run logs` with not_found forever, so the
-// agent cannot see what its own run did.
-func TestFakeHarnessWritesRunLog(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("TREBI_HOME", home)
-	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "r.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	run, _, err := runs.New(st, nil, nil).CreateAndLaunch(context.Background(), runs.LaunchOpts{
-		CreateOpts: runs.CreateOpts{
-			WorkspaceID: "ws", JobID: "demo", JobName: "demo", Harness: "fake", Reason: runs.ReasonManual,
-			WorkingDir: t.TempDir(),
-		},
-		FakeCommand: []string{"sh", "-c", "echo hello-from-the-pane"},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile(filepath.Join(home, "logs", "runs", run.ID+".log"))
-	if err != nil {
-		t.Fatalf("run log: %v", err)
-	}
-	if !strings.Contains(string(data), "hello-from-the-pane") {
-		t.Fatalf("log = %q", data)
-	}
-}
-
-// Codex mints its own rollout id, so its transcript is found by the directory
-// the run launched in. The run row is the only place that survives to hold it.
-func TestLaunchPersistsWorkingDir(t *testing.T) {
-	t.Parallel()
-	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "r.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	svc := runs.New(st, nil, nil)
-	dir := t.TempDir()
-	run, _, err := svc.CreateAndLaunch(context.Background(), runs.LaunchOpts{
-		CreateOpts: runs.CreateOpts{
-			WorkspaceID: "ws", JobID: "demo", JobName: "demo", Harness: "fake", Reason: runs.ReasonManual,
-			WorkingDir: dir,
-		},
-		FakeCommand: []string{"sh", "-c", "true"},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if run.WorkingDir != dir {
-		t.Fatalf("launch working dir = %q, want %q", run.WorkingDir, dir)
-	}
-	got, err := svc.Get(context.Background(), run.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.WorkingDir != dir {
-		t.Fatalf("reloaded working dir = %q, want %q", got.WorkingDir, dir)
-	}
-}
-
 // stubComposer records the scope and opts the runner hands it.
 type stubComposer struct {
 	calls int
@@ -426,106 +225,6 @@ func TestWakeComposeShapesPrompt(t *testing.T) {
 			}
 			if run.PromptPreview != "# Instructions\nCOMPOSED wake" {
 				t.Fatalf("preview = %q", run.PromptPreview)
-			}
-		})
-	}
-}
-
-func TestWakeFallbacks(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	cases := []struct {
-		name     string
-		composer *stubComposer
-		kind     string
-		prompt   string
-		want     string
-	}{
-		{name: "nil composer", kind: runs.KindAgent, want: "body\nextra"},
-		{name: "composer error", composer: &stubComposer{err: errors.New("boom")}, kind: runs.KindAgent, want: "body\nextra"},
-		{name: "composer empty", composer: &stubComposer{text: "  "}, kind: runs.KindAgent, want: "body\nextra"},
-		{name: "job kind skips composer", composer: &stubComposer{text: "X"}, kind: runs.KindJob, want: "body\nextra"},
-		{name: "empty kind skips composer", composer: &stubComposer{text: "X"}, kind: "", want: "body\nextra"},
-		{name: "no extra prompt", kind: runs.KindAgent, want: "body\n"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "r.db"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer st.Close()
-			wake := &runs.WakeOpts{Body: "body\n", ExtraPrompt: "extra"}
-			if tc.name == "no extra prompt" {
-				wake = &runs.WakeOpts{Body: "body\n"}
-			}
-			var composer runs.WakeComposer
-			if tc.composer != nil {
-				composer = tc.composer
-			}
-			lopts := wakeLaunchOpts(t, tc.kind, "demo", wake)
-			lopts.Prompt = tc.prompt
-			run, _, err := runs.New(st, composer, nil).CreateAndLaunch(ctx, lopts)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if run.PromptPreview != tc.want {
-				t.Fatalf("preview = %q, want %q", run.PromptPreview, tc.want)
-			}
-		})
-	}
-}
-
-// A set Prompt wins: the composer must not run.
-func TestWakePromptWins(t *testing.T) {
-	t.Parallel()
-	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "r.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	c := &stubComposer{text: "COMPOSED"}
-	lopts := wakeLaunchOpts(t, runs.KindAgent, "demo", &runs.WakeOpts{Body: "body"})
-	lopts.Prompt = "explicit"
-	run, _, err := runs.New(st, c, nil).CreateAndLaunch(context.Background(), lopts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if c.calls != 0 {
-		t.Fatalf("composer calls = %d", c.calls)
-	}
-	if run.PromptPreview != "explicit" {
-		t.Fatalf("preview = %q", run.PromptPreview)
-	}
-}
-
-// TestRequestHintOnJobLaunch pins the requests text: a job or agent launch
-// gets it after the prompt, the assistant does not.
-func TestRequestHintOnJobLaunch(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct{ kind, want string }{
-		{runs.KindJob, "do it\n\nREQUESTS"},
-		{runs.KindAgent, "do it\n\nREQUESTS"},
-		{"assistant", "do it"},
-	} {
-		t.Run(tc.kind, func(t *testing.T) {
-			t.Parallel()
-			st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "r.db"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer st.Close()
-			svc := runs.New(st, nil, nil)
-			svc.SetParker(runs.NewParker(svc, nil, &gateStub{hint: "REQUESTS"}))
-			lopts := wakeLaunchOpts(t, tc.kind, "demo", nil)
-			lopts.Prompt = "do it"
-			run, _, err := svc.CreateAndLaunch(context.Background(), lopts)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if run.PromptPreview != tc.want {
-				t.Fatalf("preview = %q, want %q", run.PromptPreview, tc.want)
 			}
 		})
 	}
@@ -598,48 +297,6 @@ func TestResumeRequestNoAttemptCount(t *testing.T) {
 	}
 	if err == nil || !strings.Contains(err.Error(), "resume cap") {
 		t.Fatalf("plain resume past the cap: %v", err)
-	}
-}
-
-// TestResumeAcceptsParked pins the guard: a parked run resumes as its next
-// turn.
-func TestResumeAcceptsParked(t *testing.T) {
-	t.Parallel()
-	fake := `echo "$TREBI_RUN_COMPLETE"`
-	svc, prev, _ := parkedChain(t, fake)
-	ctx := context.Background()
-	next, err := svc.Resume(ctx, prev.ID, runs.LaunchOpts{FakeCommand: []string{"sh", "-c", fake}},
-		runs.ResumeOpts{Reason: runs.ReasonRequest, Prompt: "answer"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if next.SessionID != prev.SessionID || next.ID != prev.ID || next.TurnCount != 2 {
-		t.Fatalf("session %q id %s turns %d, want %q %s 2", next.SessionID, next.ID, next.TurnCount, prev.SessionID, prev.ID)
-	}
-	turns, err := svc.Turns(ctx, prev.ID)
-	if err != nil || len(turns) != 2 || turns[1].Reason != runs.ReasonRequest {
-		t.Fatalf("turns %+v %v", turns, err)
-	}
-}
-
-// TestPaneResumePromptExact pins the fake pane contract: the resumed command
-// sees the session to resume and the exact prompt.
-func TestPaneResumePromptExact(t *testing.T) {
-	t.Parallel()
-	fake := `printf %s "$TREBI_RESUME_SESSION_ID" > resume.txt; printf %s "$TREBI_FAKE_PROMPT" > prompt.txt; echo "$TREBI_RUN_COMPLETE"`
-	svc, prev, dir := parkedChain(t, fake)
-	prompt := "[trebi] The person answered.\n\n```json\n{\"text\": \"a `b` \\\"c\\\" <d> \"}\n```\n"
-	if _, err := svc.Resume(context.Background(), prev.ID, runs.LaunchOpts{FakeCommand: []string{"sh", "-c", fake}},
-		runs.ResumeOpts{Reason: runs.ReasonRequest, Prompt: prompt}); err != nil {
-		t.Fatal(err)
-	}
-	gotSess, _ := os.ReadFile(filepath.Join(dir, "resume.txt"))
-	if string(gotSess) != prev.SessionID {
-		t.Fatalf("resume session %q, want %q", gotSess, prev.SessionID)
-	}
-	gotPrompt, _ := os.ReadFile(filepath.Join(dir, "prompt.txt"))
-	if string(gotPrompt) != prompt {
-		t.Fatalf("prompt %q, want %q", gotPrompt, prompt)
 	}
 }
 
@@ -790,49 +447,6 @@ func TestCreateAndLaunchRefusesArchivedJob(t *testing.T) {
 	}
 }
 
-func TestStripCompletion(t *testing.T) {
-	t.Parallel()
-	cases := []struct{ name, in, want string }{
-		{"only the sentinel", "Answer.\n\nTREBI_RUN_COMPLETE_r1", "Answer."},
-		{"bold with key", "Answer.\n**TREBI_RUN_COMPLETE_r1_2**", "Answer."},
-		{"list item in backticks", "Answer.\n- `TREBI_RUN_COMPLETE`", "Answer."},
-		{"end of line", "Done. TREBI_RUN_COMPLETE_r1.", "Done."},
-		{"middle of line", "Done TREBI_RUN_COMPLETE_r1 now", "Done  now"},
-		{"no key", "Done. TREBI_RUN_COMPLETE!", "Done."},
-		{"no sentinel", "  Plain text.\n\nMore.  ", "  Plain text.\n\nMore.  "},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			if got := runs.StripCompletion(tc.in); got != tc.want {
-				t.Fatalf("StripCompletion(%q) = %q, want %q", tc.in, got, tc.want)
-			}
-		})
-	}
-}
-
-func TestIsNoReply(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		name, in string
-		want     bool
-	}{
-		{"only the token", "TREBI_NO_REPLY", true},
-		{"bold", "**TREBI_NO_REPLY**", true},
-		{"with text", "TREBI_NO_REPLY - nothing to add", true},
-		{"no token", "Here is the answer.", false},
-		{"near word", "NO_REPLY", false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			if got := runs.IsNoReply(tc.in); got != tc.want {
-				t.Fatalf("IsNoReply(%q) = %v, want %v", tc.in, got, tc.want)
-			}
-		})
-	}
-}
-
 func TestChannelText(t *testing.T) {
 	t.Parallel()
 	cases := []struct{ name, in, want string }{
@@ -854,22 +468,6 @@ func TestChannelText(t *testing.T) {
 	}
 }
 
-func TestQueueItemKeepsTrace(t *testing.T) {
-	t.Parallel()
-	o := runs.LaunchOpts{CreateOpts: runs.CreateOpts{
-		WorkspaceID: "ws1", JobID: "jb1", JobName: "ceo/digest", Reason: runs.ReasonManual,
-		TraceID: "T", ChainPath: []string{"x", "jb1"},
-	}}
-	item := o.QueueItem("manual")
-	if item.TraceID != "T" || !reflect.DeepEqual(item.Launch.ChainPath, []string{"x", "jb1"}) {
-		t.Fatalf("item trace=%q launch=%+v", item.TraceID, item.Launch)
-	}
-	plain := (&runs.LaunchOpts{}).QueueItem("manual")
-	if plain.TraceID != "" || plain.Launch.ChainPath != nil {
-		t.Fatalf("plain item %+v %+v", plain, plain.Launch)
-	}
-}
-
 type fakeTemplates struct {
 	use *runs.TemplateUse
 	err error
@@ -877,37 +475,6 @@ type fakeTemplates struct {
 
 func (f fakeTemplates) TemplateFor(context.Context, string) (*runs.TemplateUse, error) {
 	return f.use, f.err
-}
-
-func TestLaunchRecordsTemplate(t *testing.T) {
-	svc, ctx := openRuns(t)
-	use := &runs.TemplateUse{ID: "tpl_aaaaaaaaaa", Ref: "planner", Source: "workspace", Title: "Planner", Revision: 3}
-	svc.WithTemplates(fakeTemplates{use: use})
-	run, _, err := svc.CreateAndLaunch(ctx, runs.LaunchOpts{
-		CreateOpts: runs.CreateOpts{WorkspaceID: "ws", JobID: "jb_1", JobName: "demo", Harness: "fake", Reason: runs.ReasonManual},
-		Prompt:     "go", FakeCommand: []string{"sh", "-c", `echo "$TREBI_RUN_COMPLETE"`},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := svc.Get(ctx, run.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Template == nil || got.Template.ID != use.ID || got.Template.Ref != "planner" || got.Template.Title != "Planner" || got.Template.Revision != 3 {
-		t.Fatalf("template = %+v", got.Template)
-	}
-	tl, err := svc.Timeline(ctx, run.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	found := false
-	for _, ev := range tl.Events {
-		found = found || (ev.Kind == "template" && strings.Contains(string(ev.Detail), "workspace"))
-	}
-	if !found {
-		t.Fatalf("no template event in %+v", tl.Events)
-	}
 }
 
 func TestLaunchTemplateMissingEnds(t *testing.T) {

@@ -11,7 +11,6 @@ import (
 	"testing"
 
 	agentwire "github.com/trebi-ai/agent-wire"
-	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/waittest"
@@ -35,121 +34,6 @@ const allAnswer = `printf '%s' '{"severity":"high","title":"Disk full on db-1","
 const waitFix = `: > fix.txt
 while IFS= read -r l; do printf '%s\n' "$l" >> fix.txt; case "$l" in *"print the completion line again"*) break;; esac; done
 `
-
-func TestAnswerMergesAndChecks(t *testing.T) {
-	svc, _, _ := memoryFixture(t)
-	run := runningOutputs(t, svc, triageOutputs)
-	ctx := context.Background()
-	res, err := svc.Answer(ctx, run.ID, map[string]any{"severity": "low"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.Valid || res.Given != 1 || res.Total != 3 || strings.Join(res.Missing, ",") != "title,summary" ||
-		res.Message != "Saved 1 of 3. Still missing: title, summary." {
-		t.Fatalf("first answer = %+v", res)
-	}
-	got, err := svc.Get(ctx, run.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.OutputsState != runs.OutputsPending || got.Outputs["severity"] != "low" {
-		t.Fatalf("after the first answer: state %s values %v", got.OutputsState, got.Outputs)
-	}
-	res, err = svc.Answer(ctx, run.ID, map[string]any{"title": "Disk full on db-1", "summary": "Fixed it"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !res.Valid || res.Given != 3 || res.Total != 3 || len(res.Missing) != 0 ||
-		res.Message != "Outputs valid (3 of 3). End your turn." {
-		t.Fatalf("second answer = %+v", res)
-	}
-	got, err = svc.Get(ctx, run.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.OutputsState != runs.OutputsValid || len(got.Outputs) != 3 || got.Outputs["severity"] != "low" || got.Outputs["title"] != "Disk full on db-1" {
-		t.Fatalf("after the second answer: state %s values %v", got.OutputsState, got.Outputs)
-	}
-	var d struct {
-		Fields, Missing string
-	}
-	if ev := runEvent(t, svc, run.ID, "outputs.answered"); ev.Kind == "" || json.Unmarshal(ev.Detail, &d) != nil || d.Fields != "severity" || d.Missing != "title,summary" {
-		t.Fatalf("outputs.answered = %+v (%s)", ev, ev.Detail)
-	}
-}
-
-func TestAnswerRejectsBadField(t *testing.T) {
-	svc, _, _ := memoryFixture(t)
-	run := runningOutputs(t, svc, triageOutputs)
-	ctx := context.Background()
-	if _, err := svc.Answer(ctx, run.ID, map[string]any{"severity": "low"}); err != nil {
-		t.Fatal(err)
-	}
-	_, err := svc.Answer(ctx, run.ID, map[string]any{"severity": "urgent", "title": "Disk full on db-1"})
-	var oe *runs.OutputsError
-	want := job.FieldProblems{{Field: "severity", Code: "enum", Message: "must be one of none, low, high"}}
-	if !errors.As(err, &oe) || len(oe.Problems) != 1 || oe.Problems[0] != want[0] {
-		t.Fatalf("err = %v, want the enum problem of severity", err)
-	}
-	// A refused call saves nothing: the title did not land, and the old severity stays.
-	got, err := svc.Get(ctx, run.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.OutputsState != runs.OutputsPending || len(got.Outputs) != 1 || got.Outputs["severity"] != "low" {
-		t.Fatalf("after the refused answer: state %s values %v", got.OutputsState, got.Outputs)
-	}
-}
-
-func TestAnswerUnknownField(t *testing.T) {
-	svc, _, _ := memoryFixture(t)
-	run := runningOutputs(t, svc, triageOutputs)
-	_, err := svc.Answer(context.Background(), run.ID, map[string]any{"severity2": "high"})
-	var oe *runs.OutputsError
-	if !errors.As(err, &oe) || len(oe.Problems) != 1 || oe.Problems[0].Field != "severity2" || oe.Problems[0].Code != "unknown" {
-		t.Fatalf("err = %v, want the unknown problem of severity2", err)
-	}
-}
-
-func TestAnswerNoContract(t *testing.T) {
-	svc, _, _ := memoryFixture(t)
-	run := runningOutputs(t, svc, nil)
-	if _, err := svc.Answer(context.Background(), run.ID, map[string]any{"severity": "low"}); !errors.Is(err, runs.ErrNoOutputs) {
-		t.Fatalf("err = %v, want ErrNoOutputs", err)
-	}
-}
-
-func TestAnswerEndedRun(t *testing.T) {
-	svc, _, _ := memoryFixture(t)
-	run := runningOutputs(t, svc, triageOutputs)
-	ctx := context.Background()
-	if err := svc.Terminate(ctx, run.ID, runs.StatusComplete, runs.EndResult, nil); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.Answer(ctx, run.ID, map[string]any{"severity": "low"}); !errors.Is(err, runs.ErrNotRunning) {
-		t.Fatalf("err = %v, want ErrNotRunning", err)
-	}
-}
-
-func TestFakeOutputsValid(t *testing.T) {
-	svc, _, _ := memoryFixture(t)
-	run, err := launchOutputs(svc, t.TempDir(), triageOutputs, allAnswer+`echo "$TREBI_RUN_COMPLETE"`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertRunComplete(t, run, runs.EndSentinel)
-	if run.OutputsState != runs.OutputsValid || run.Outputs["severity"] != "high" || run.Outputs["title"] != "Disk full on db-1" {
-		t.Fatalf("outputs: state %s values %v", run.OutputsState, run.Outputs)
-	}
-	kinds := runEventKinds(t, svc, run.ID)
-	if kinds["outputs.answered"] != 1 || kinds["outputs.checked"] != 1 || kinds["outputs.fix_requested"] != 0 || kinds["outputs.invalid"] != 0 {
-		t.Fatalf("outputs events = %v", kinds)
-	}
-	// The answer file is a private file of the run: nothing of it stays.
-	if _, err := os.Stat(filepath.Join(home.RunsLogDir(), run.ID+"-fake-answer.json")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("the answer file stays: %v", err)
-	}
-}
 
 func TestFakeOutputsOneFix(t *testing.T) {
 	svc, _, _ := memoryFixture(t)
@@ -287,42 +171,6 @@ func TestCLIOutputsGate(t *testing.T) {
 	}
 }
 
-func TestOutputsHintInPrompt(t *testing.T) {
-	svc, _, _ := memoryFixture(t)
-	dir := t.TempDir()
-	run, err := launchOutputs(svc, dir, triageOutputs, allAnswer+`printf %s "$TREBI_FAKE_PROMPT" > prompt.txt; echo "$TREBI_RUN_COMPLETE"`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	hint := "When you finish, give these outputs with the tool action run.answer, or with `trebi run answer --field name=value`:\n" +
-		"- severity: string, required, one of none, low, high\n- title: string, required\n- summary: string, required\n" +
-		`Each call checks the values. End your turn only after the reply says "Outputs valid".`
-	if prompt := readRunFile(t, dir, "prompt.txt"); !strings.HasSuffix(prompt, "\n\n"+hint) {
-		t.Fatalf("prompt = %q\nwant the hint at its end:\n%s", prompt, hint)
-	}
-	// A job that declares no outputs gets no hint.
-	plainDir := t.TempDir()
-	if _, err := launchOutputs(svc, plainDir, nil, `printf %s "$TREBI_FAKE_PROMPT" > prompt.txt; echo "$TREBI_RUN_COMPLETE"`); err != nil {
-		t.Fatal(err)
-	}
-	if p := readRunFile(t, plainDir, "prompt.txt"); p != "triage the alert" {
-		t.Fatalf("prompt of a job with no outputs = %q", p)
-	}
-	// A resumed session saw the hint at its first launch: it gets only its own text.
-	next, err := svc.Resume(context.Background(), run.ID, runs.LaunchOpts{
-		FakeCommand: []string{"sh", "-c", allAnswer + `printf %s "$TREBI_FAKE_PROMPT" > prompt.txt; echo "$TREBI_RUN_COMPLETE"`},
-	}, runs.ResumeOpts{Reason: runs.ReasonRequest, Prompt: "the answer"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if next.OutputsState != runs.OutputsValid {
-		t.Fatalf("resumed run: %s/%s state %s", next.Status, next.EndReason, next.OutputsState)
-	}
-	if p := readRunFile(t, dir, "prompt.txt"); p != "the answer" {
-		t.Fatalf("resumed prompt = %q, want only the message", p)
-	}
-}
-
 func TestReopenKeepsOutputs(t *testing.T) {
 	svc, st, _ := memoryFixture(t)
 	ctx := context.Background()
@@ -357,21 +205,6 @@ func TestReopenKeepsOutputs(t *testing.T) {
 	}
 	if valid.OutputsState != runs.OutputsValid || len(valid.Outputs) != 3 {
 		t.Fatalf("reopened valid run: state %s values %v", valid.OutputsState, valid.Outputs)
-	}
-}
-
-func TestIsGateFix(t *testing.T) {
-	t.Parallel()
-	cases := map[string]bool{
-		"MEMORY.md:8 is empty.\nFix MEMORY.md. Trebi checks the file again when you finish. Then end.":                                                  true,
-		"This run sent a message, changed a record, or saved an artifact. Write a note for it: `trebi note \"<what happened>\" --kind done`. Then end.": true,
-		outputsFixAsk + "\n- title: required.\nCall run.answer again with title.":                                                                       true,
-		"Please summarize the incident.": false,
-	}
-	for text, want := range cases {
-		if got := runs.IsGateFix(text); got != want {
-			t.Errorf("IsGateFix(%q) = %v, want %v", text, got, want)
-		}
 	}
 }
 

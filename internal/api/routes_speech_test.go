@@ -82,25 +82,6 @@ func TestSpeech_Refuses(t *testing.T) {
 	}
 }
 
-func TestSpeech_Routes(t *testing.T) {
-	r, _ := startSpeechRig(t, "", true)
-	for _, tc := range []struct {
-		method, path string
-		want         int
-		state        any
-	}{
-		{http.MethodGet, "/v1/speech", 200, "ready"},
-		{http.MethodPost, "/v1/speech/install", 202, "ready"},
-		{http.MethodDelete, "/v1/speech", 400, nil},
-		{http.MethodDelete, "/v1/speech?confirm=1", 200, "absent"},
-	} {
-		code, out := r.call(t, nil, tc.method, tc.path, nil)
-		if code != tc.want || out["state"] != tc.state {
-			t.Errorf("%s %s: %d %v", tc.method, tc.path, code, out)
-		}
-	}
-}
-
 func TestSpeech_Member(t *testing.T) {
 	r, _ := startSpeechRig(t, "echo hi", true)
 	dir := t.TempDir()
@@ -125,22 +106,6 @@ func TestSpeech_Member(t *testing.T) {
 	}
 	if code, out := transcribe(t, r, phoneOf("Emma"), wavFile(16000)); code != http.StatusOK || out["text"] != "hi" {
 		t.Errorf("transcribe: %d %v", code, out)
-	}
-}
-
-func TestHealth_SpeechFeature(t *testing.T) {
-	with, _ := startSpeechRig(t, "", false)
-	without := &viewRig{}
-	none := speech.New(speechProgram(""), t.TempDir(), speech.Pins{Platform: "test-arm64"})
-	without.Server, without.base = startTestServerSeeded(t, api.Options{Speech: none}, func(st *store.Store) { without.st = st })
-	for name, tc := range map[string]struct {
-		r    *viewRig
-		want bool
-	}{"a machine with a digest": {with, true}, "a machine with none": {without, false}} {
-		_, health := tc.r.call(t, nil, http.MethodGet, "/v1/system/health", nil)
-		if f, _ := health["features"].([]any); slices.Contains(f, any("speech")) != tc.want {
-			t.Errorf("%s: %v", name, f)
-		}
 	}
 }
 

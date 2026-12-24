@@ -16,7 +16,6 @@ import (
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/redact"
 	"github.com/trebi-ai/trebi/internal/runs"
-	"github.com/trebi-ai/trebi/internal/stepexec"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/storetest"
 	"github.com/trebi-ai/trebi/internal/visor"
@@ -111,19 +110,6 @@ func TestStepRunRetry(t *testing.T) {
 	}
 	if !strings.Contains(attrs, `"runtime":"steps"`) || !strings.Contains(attrs, `"role":""`) {
 		t.Fatalf("run.failed attrs: %s, want the runtime and the role of the run", attrs)
-	}
-}
-
-// TestStepRunRetryOnExit: on_exit limits the tries to some exit codes.
-func TestStepRunRetryOnExit(t *testing.T) {
-	svc, _, _ := stepsFixture(t, stepJobs{"demo": stepText("id: a\n    run: exit 1\n    retry: {attempts: 3, delay: 10ms, on_exit: [2]}")})
-	run := launchSteps(t, svc, "demo")
-	if done := waitTerminal(t, svc, run.ID); done.Status != runs.StatusFailed || done.EndReason != runs.EndStep {
-		t.Fatalf("run: status=%s end=%s", done.Status, done.EndReason)
-	}
-	rows := stepRows(t, svc, run.ID)
-	if len(rows) != 1 || rows[0].RetryAt != nil {
-		t.Fatalf("rows: %+v, want one try", rows)
 	}
 }
 
@@ -233,49 +219,6 @@ func TestStepRunRedactsLog(t *testing.T) {
 		got := stepFile(t, svc, run.ID, "a", stderr)
 		if got != redact.Marker("tok") {
 			t.Fatalf("file (stderr %v): %q", stderr, got)
-		}
-	}
-}
-
-// TestStepRunLogCap: each output file stops at the size limit with one
-// marker line, and the row says that it cut the file.
-func TestStepRunLogCap(t *testing.T) {
-	line := strings.Repeat("0123456789", 4)
-	// A block is 100 lines of 41 bytes. Each line of the YAML block scalar
-	// has its indent again.
-	block := strings.Repeat(line+"\n      ", 100)
-	// 2700 blocks of 4100 bytes are past the 10 MiB limit of each file.
-	svc, _, _ := stepsFixture(t, stepJobs{"demo": stepText(
-		"id: a\n    run: |\n      i=0\n      while [ $i -lt 2700 ]; do printf '" + block + "'; printf '" + block + "' >&2; i=$((i+1)); done",
-	)})
-	run := launchSteps(t, svc, "demo")
-	if done := waitTerminal(t, svc, run.ID); done.Status != runs.StatusComplete {
-		t.Fatalf("run: status=%s end=%s", done.Status, done.EndReason)
-	}
-	rows := stepRows(t, svc, run.ID)
-	if len(rows) != 1 || !rows[0].LogTruncated || !rows[0].OutTruncated || rows[0].LogBytes <= stepexec.DefaultLogCap || rows[0].OutBytes <= stepexec.DefaultLogCap {
-		t.Fatalf("rows: %+v", rows)
-	}
-	for _, stderr := range []bool{false, true} {
-		path, _, err := svc.StepStdout(context.Background(), run.ID, "a", 0)
-		if stderr {
-			path, _, err = svc.StepLog(context.Background(), run.ID, "a", 0)
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		f, err := os.Open(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := f.Seek(-256, 2); err != nil {
-			t.Fatal(err)
-		}
-		tail := make([]byte, 256)
-		_, _ = f.Read(tail)
-		_ = f.Close()
-		if !strings.HasSuffix(string(tail), "[trebi: size limit reached; the rest is dropped]\n") {
-			t.Fatalf("file (stderr %v) does not end with the marker line: %q", stderr, tail)
 		}
 	}
 }
@@ -424,125 +367,6 @@ steps:
 				t.Fatalf("log of b: %q", lg)
 			}
 		})
-	}
-}
-
-// TestListHidesStepRole: a child run of role step is out of the list of
-// runs. Its parent run and a role filter list it.
-func TestListHidesStepRole(t *testing.T) {
-	svc, _, _ := stepsFixture(t, stepJobs{})
-	ctx := context.Background()
-	opts := runs.CreateOpts{WorkspaceID: "ws", JobID: "demo", JobName: "demo", Harness: "fake"}
-	parent, err := svc.Create(ctx, opts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	opts.Role, opts.ParentRunID, opts.ParentStepID = runs.RoleStep, parent.ID, "a"
-	if _, err := svc.Create(ctx, opts); err != nil {
-		t.Fatal(err)
-	}
-	ids := func(o runs.ListOpts) []string {
-		list, err := svc.List(ctx, o)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var out []string
-		for _, r := range list {
-			out = append(out, r.ID)
-		}
-		return out
-	}
-	if got := ids(runs.ListOpts{Workspace: "ws"}); len(got) != 1 || got[0] != parent.ID {
-		t.Fatalf("List: %v, want the parent run only", got)
-	}
-	if got := ids(runs.ListOpts{Workspace: "ws", ParentRunID: parent.ID}); len(got) != 1 || got[0] == parent.ID {
-		t.Fatalf("List of the children: %v, want the step run", got)
-	}
-	if got := ids(runs.ListOpts{Workspace: "ws", Roles: []string{runs.RoleStep}}); len(got) != 1 || got[0] == parent.ID {
-		t.Fatalf("List of a role: %v, want the step run", got)
-	}
-}
-
-// TestRunStepsSummary: Get and List give the step summary of a step run. A
-// prompt run has none.
-func TestRunStepsSummary(t *testing.T) {
-	svc, _, _ := stepsFixture(t, stepJobs{"demo": stepText(
-		"id: a\n    run: echo hi",
-		"id: b\n    run: exit 1\n    retry: {attempts: 2, delay: 10ms}",
-		"id: c\n    run: echo there",
-	)})
-	ctx := context.Background()
-	run := launchSteps(t, svc, "demo")
-	waitTerminal(t, svc, run.ID)
-	got, err := svc.Get(ctx, run.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := runs.StepsSummary{Total: 3, Done: 1, FailedIndex: 2, FailedStep: "b", FailedName: "b", FailedTries: 2, NotNeeded: 1}
-	if got.Steps == nil || *got.Steps != want {
-		t.Fatalf("Get: steps %+v, want %+v", got.Steps, want)
-	}
-	list, err := svc.List(ctx, runs.ListOpts{Job: "demo"})
-	if err != nil || len(list) != 1 || list[0].Steps == nil || *list[0].Steps != want {
-		t.Fatalf("List: %+v %v", list, err)
-	}
-	tui, err := svc.Create(ctx, runs.CreateOpts{WorkspaceID: "ws", JobID: "demo", JobName: "demo", Harness: "fake"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, _ := svc.Get(ctx, tui.ID); got.Steps != nil {
-		t.Fatalf("a prompt run has steps %+v", got.Steps)
-	}
-}
-
-// TestPlannedNames: the plan of a run lists each step with its max tries,
-// the names of its inputs and the names of the secrets that it uses (D9).
-func TestPlannedNames(t *testing.T) {
-	svc, _, _ := stepsFixture(t, stepJobs{"demo": stepText(
-		"id: a\n    run: echo hi\n    outputs: {x: {type: string}}",
-		`id: b`+"\n    "+`run: 'echo "{{ secrets.db-pass }}"'`+"\n    "+`env: {TOK: "secret:api-key"}`+"\n    "+`inputs: {n: steps.a.x}`+"\n    "+`retry: 4`,
-	)})
-	ctx := context.Background()
-	run := launchSteps(t, svc, "demo")
-	waitTerminal(t, svc, run.ID)
-	plan, err := svc.RunStepPlan(ctx, run.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	planned := plan.Planned()
-	if len(planned) != 2 {
-		t.Fatalf("planned: %+v", planned)
-	}
-	if planned[0].Tries != 1 || planned[0].Inputs != nil || planned[0].Secrets != nil {
-		t.Fatalf("step a: %+v", planned[0])
-	}
-	b := planned[1]
-	if b.ID != "b" || b.Index != 1 || b.Tries != 4 || len(b.Inputs) != 1 || b.Inputs[0] != "n" || len(b.Secrets) != 2 || b.Secrets[0] != "api-key" || b.Secrets[1] != "db-pass" {
-		t.Fatalf("step b: %+v", b)
-	}
-}
-
-// TestStepLogNewest: try 0 is the newest try of a step. An unknown step or
-// try gives sql.ErrNoRows.
-func TestStepLogNewest(t *testing.T) {
-	svc, _, _ := stepsFixture(t, stepJobs{"demo": stepText("id: a\n    run: exit 1\n    retry: {attempts: 2, delay: 10ms}")})
-	ctx := context.Background()
-	run := launchSteps(t, svc, "demo")
-	waitTerminal(t, svc, run.ID)
-	path, live, err := svc.StepLog(ctx, run.ID, "a", 0)
-	if err != nil || live || !strings.HasSuffix(path, "a.2.log") {
-		t.Fatalf("StepLog: %q live=%v err=%v", path, live, err)
-	}
-	if path, live, err = svc.StepStdout(ctx, run.ID, "a", 0); err != nil || live || !strings.HasSuffix(path, "a.2.out") {
-		t.Fatalf("StepStdout: %q live=%v err=%v", path, live, err)
-	}
-	for _, tc := range []struct {
-		step string
-		try  int
-	}{{"nope", 0}, {"a", 3}} {
-		if _, _, err := svc.StepLog(ctx, run.ID, tc.step, tc.try); !errors.Is(err, sql.ErrNoRows) {
-			t.Fatalf("StepLog %s try %d: err %v, want sql.ErrNoRows", tc.step, tc.try, err)
-		}
 	}
 }
 

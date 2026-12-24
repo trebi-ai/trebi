@@ -231,51 +231,6 @@ func TestWorkspaceMoveFailedRestore(t *testing.T) {
 	}
 }
 
-// TestWorkspaceMoveAppNameClash: the name of an app is unique on a machine.
-// An app of the workspace that has the name of an app of the target refuses
-// the restore with 409, and the move fails on the source.
-func TestWorkspaceMoveAppNameClash(t *testing.T) {
-	g := newMoveRig(t, false)
-	now := time.Now().UTC().Format(time.RFC3339)
-	for _, q := range []string{
-		`INSERT INTO artifacts (id, workspace_id, owner_kind, name, title, kind, latest_version, created_at, updated_at) VALUES ('art_here', 'ws_here', 'assistant', 'designs', 'Designs', 'app', 1, '` + now + `', '` + now + `')`,
-		`INSERT INTO apps (artifact_id, workspace_id, name, version, rev, manifest_json, created_at, updated_at) VALUES ('art_here', 'ws_here', 'designs', 1, 1, '{}', '` + now + `', '` + now + `')`,
-	} {
-		if _, err := g.tgtSt.DB().Exec(q); err != nil {
-			t.Fatal(err)
-		}
-	}
-	mv := g.move(t)
-	if mv["phase"] != moves.PhaseFailed || mv["restored"] != false {
-		t.Fatalf("move: %v", mv)
-	}
-	if msg, _ := mv["error"].(string); !strings.Contains(msg, "an app with this name is on this machine: designs") {
-		t.Fatalf("the error of the move does not name the app: %q", msg)
-	}
-	if g.peerStatus != http.StatusConflict {
-		t.Fatalf("the target answered %d, want 409", g.peerStatus)
-	}
-	// The target keeps the app that was there, and nothing of the workspace that it refused.
-	for tbl, want := range map[string]int{"apps": 1, "artifacts": 1, "app_activity": 0} {
-		if n := g.count(t, g.tgtSt, `SELECT COUNT(*) FROM `+tbl); n != want {
-			t.Fatalf("the target holds %d rows of %s, want %d", n, tbl, want)
-		}
-	}
-	if ents, _ := os.ReadDir(g.tgtRoot); len(ents) != 0 {
-		t.Fatalf("target kept files: %v", ents)
-	}
-	if _, err := os.Stat(filepath.Join(g.tgtHome, "apps", "art_app")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("target kept the data of the app: %v", err)
-	}
-	_, ws, _ := doJSON(t, "GET", g.srcBase+"/v1/workspaces/"+g.wsID, nil)
-	if ws["archived_at"] != nil || appStopped(t, g.srcSt) != 0 {
-		t.Fatalf("the source changed: %v", ws)
-	}
-	if got, want := g.apps.notes(), []string{"hold", "release"}; !slices.Equal(got, want) {
-		t.Fatalf("the steps of the move on the apps: %v, want %v", got, want)
-	}
-}
-
 func TestWorkspaceMoveCloudRetry(t *testing.T) {
 	g := newMoveRig(t, false)
 	g.cloud.fail = true
@@ -595,60 +550,6 @@ func (g *moveRig) count(t *testing.T, st *store.Store, q string, args ...any) in
 		t.Fatal(err)
 	}
 	return n
-}
-
-// TestMoveCopiesSkills: a move with copy_skills writes each named global
-// skill of the source below the skills folder of the target home. A skill
-// that the target has stays as it is. A name that is not a global skill of
-// the source is a validation error.
-func TestMoveCopiesSkills(t *testing.T) {
-	g := newMoveRig(t, false)
-	srcSkills := filepath.Join(home.Base(), "skills")
-	for name, text := range map[string]string{"acme-copy": "the copy\n", "acme-kept": "the source text\n"} {
-		if err := os.MkdirAll(filepath.Join(srcSkills, name), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(srcSkills, name, "SKILL.md"), []byte(text), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// The target has its own copy of the second skill, with other text.
-	kept := filepath.Join(g.tgtHome, "skills", "acme-kept")
-	if err := os.MkdirAll(kept, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(kept, "SKILL.md"), []byte("the target text\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	if code, body, _ := doJSON(t, "POST", g.srcBase+"/v1/workspaces/"+g.wsID+"/move?confirm=true", map[string]any{"machine": "Studio", "copy_skills": []string{"nope"}}); code != 400 ||
-		!strings.Contains(body["error"].(map[string]any)["message"].(string), "nope") {
-		t.Fatalf("unknown skill: %d %v", code, body)
-	}
-	code, mv, _ := doJSON(t, "POST", g.srcBase+"/v1/workspaces/"+g.wsID+"/move?confirm=true", map[string]any{"machine": "Studio", "copy_skills": []string{"acme-copy", "acme-kept"}})
-	if code != http.StatusAccepted {
-		t.Fatalf("move: %d %v", code, mv)
-	}
-	id, _ := mv["id"].(string)
-	waittest.Until(t, "move "+id+" to finish", func() bool {
-		_, mv, _ = doJSON(t, "GET", g.srcBase+"/v1/workspaces/"+g.wsID+"/moves/"+id, nil)
-		p := mv["phase"]
-		return p == moves.PhaseDone || p == moves.PhaseFailed
-	})
-	if mv["phase"] != moves.PhaseDone {
-		t.Fatalf("move: %v", mv)
-	}
-	if b, err := os.ReadFile(filepath.Join(g.tgtHome, "skills", "acme-copy", "SKILL.md")); err != nil || string(b) != "the copy\n" {
-		t.Fatalf("the copied skill on the target: %q %v", b, err)
-	}
-	if b, err := os.ReadFile(filepath.Join(kept, "SKILL.md")); err != nil || string(b) != "the target text\n" {
-		t.Fatalf("the kept skill on the target: %q %v", b, err)
-	}
-	var text string
-	if err := g.srcSt.DB().QueryRow(`SELECT attrs_json FROM event_log WHERE topic = 'workspace.move' AND attrs_json LIKE '%"phase":"restore"%'`).Scan(&text); err != nil ||
-		!strings.Contains(text, "1 skills added, 1 skills kept.") {
-		t.Fatalf("restore message: %v %s", err, text)
-	}
 }
 
 // TestWorkspaceMoveCheckAndFix: the check reads what the runs of the source

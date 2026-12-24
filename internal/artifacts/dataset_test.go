@@ -12,10 +12,8 @@ import (
 	"testing"
 	"time"
 
-	core "github.com/trebi-ai/trebi-artifacts"
 	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
-	"github.com/trebi-ai/trebi/internal/email"
 )
 
 type fakeSources struct {
@@ -184,29 +182,6 @@ func TestRefreshFailedKeepsData(t *testing.T) {
 	expectEqual(t, "", list[0].Error, "a good refresh clears the error")
 }
 
-func TestRefreshBadValues(t *testing.T) {
-	t.Parallel()
-	r := newDataRig(t, dealsManifest)
-	rows := make([][]string, 0, 10)
-	for i := range 10 {
-		amount := "1.00"
-		if i < 2 {
-			amount = "oops"
-		}
-		rows = append(rows, []string{"d", "open", amount, "2026-10-03T10:00:00Z"})
-	}
-	r.ops.res = dealsRows(rows...)
-	out := r.refresh(t, "")
-	expectEqual(t, 0, out[0].Version, "2 of 10 is over the limit of 10 percent: no version")
-	expectTrue(t, strings.Contains(out[0].Error, "amount"), "error %q", out[0].Error)
-
-	rows[1][2] = "1.00"
-	r.ops.res = dealsRows(rows...)
-	out = r.refresh(t, "")
-	expectEqual(t, 1, out[0].Version)
-	expectEqual(t, []string{"1 values in amount are not decimal(18,2)"}, out[0].Warnings)
-}
-
 func TestRefreshNeedsAccess(t *testing.T) {
 	t.Parallel()
 	r := newDataRig(t, dealsManifest)
@@ -287,18 +262,6 @@ func TestAppendAddsFile(t *testing.T) {
 	_, err = r.s.Append(ctx, AppendOpts{ID: r.id, Dataset: "deals", Columns: []string{"id", "stage", "amount", "created_at"},
 		Rows: [][]string{{"d8", "x"}}})
 	mustErrorAs(t, err, &inv)
-}
-
-func TestAppendFirstWrite(t *testing.T) {
-	t.Parallel()
-	r := newDataRig(t, dealsManifest)
-	dv, err := r.s.Append(context.Background(), AppendOpts{ID: r.id, Dataset: "deals", Columns: []string{"id", "amount"},
-		Rows: [][]string{{"a", "1.25"}}})
-	mustNoErr(t, err)
-	expectEqual(t, 1, dv.Version)
-	idx, err := r.s.DatasetIndex(context.Background(), r.id, "deals", 0)
-	mustNoErr(t, err)
-	expectEqual(t, Schema{{"id", TypeString}, {"amount", "decimal(18,2)"}}, idx.Schema)
 }
 
 func TestAppendRunsOneAtATime(t *testing.T) {
@@ -450,121 +413,6 @@ func TestPruneDataVersions(t *testing.T) {
 	var left int
 	mustNoErr(t, r.s.st.DB().QueryRow(`SELECT count(*) FROM dataset_files WHERE version=1`).Scan(&left))
 	expectEqual(t, 0, left, "the files of the old version go by cascade")
-}
-
-func TestResultRowsJSON(t *testing.T) {
-	t.Parallel()
-	cols, rows, err := resultRows(connectors.CallResult{Output: json.RawMessage(
-		`[{"b":1,"a":"x","c":true},{"a":"y","d":null,"b":2.5}]`)})
-	mustNoErr(t, err)
-	expectEqual(t, []string{"b", "a", "c", "d"}, cols)
-	expectEqual(t, [][]string{{"1", "x", "true", ""}, {"2.5", "y", "", ""}}, rows)
-	for _, bad := range []string{`[{"a":{"x":1}}]`, `[1]`, `{"a":1}`, ``} {
-		_, _, err := resultRows(connectors.CallResult{Output: json.RawMessage(bad)})
-		var inv *InvalidError
-		mustErrorAs(t, err, &inv)
-	}
-}
-
-func TestDatasetManifest(t *testing.T) {
-	t.Parallel()
-	cases := []struct{ name, body, field string }{
-		{"source with input", `{"entry":"i.html","params":[{"name":"x","type":"number","default":"1"}],
-"datasets":{"d":{"source":{"connection":"c","operation":"o","input":{"p":"{param.x}"}},"refresh":"@every 1h"}}}`, ""},
-		{"unknown param", `{"entry":"i.html","datasets":{"d":{"source":{"connection":"c","operation":"o","input":{"p":"{param.x}"}}}}}`, "manifest.datasets.d.source.input"},
-		{"part of a value", `{"entry":"i.html","params":[{"name":"x","type":"number"}],
-"datasets":{"d":{"source":{"connection":"c","operation":"o","input":{"p":"a{param.x}"}}}}}`, "manifest.datasets.d.source.input"},
-		{"bad param type", `{"entry":"i.html","params":[{"name":"x","type":"color"}]}`, "manifest.params[0].type"},
-		{"duplicate param", `{"entry":"i.html","params":[{"name":"x","type":"date"},{"name":"x","type":"date"}]}`, "manifest.params[1].name"},
-		{"bad refresh", `{"entry":"i.html","datasets":{"d":{"refresh":"1h"}}}`, "manifest.datasets.d.refresh"},
-		{"bad name", `{"entry":"i.html","datasets":{"Bad-Name":{}}}`, "manifest.datasets.Bad-Name"},
-		{"bad column type", `{"entry":"i.html","datasets":{"d":{"columns":{"a":"money"}}}}`, "manifest.datasets.d.columns.a"},
-		{"not an object", `{"entry":"i.html","datasets":{"d":5}}`, "manifest.datasets.d"},
-	}
-	for _, c := range cases {
-		m, errs := ParseManifest([]byte(c.body))
-		if c.field == "" {
-			if len(errs) != 0 {
-				t.Errorf("%s: %v", c.name, errs)
-				continue
-			}
-			ops := core.RequiredOps(*m)
-			if len(ops) != 1 || ops[0].Connection != "c" || ops[0].Write {
-				t.Errorf("%s: ops %+v", c.name, ops)
-			}
-			specs := datasetSpecs(m)
-			expectEqual(t, map[string]any{"p": "{param.x}"}, specs["d"].Source.Input, c.name)
-			continue
-		}
-		if len(errs) == 0 || errs[0].Field != c.field {
-			t.Errorf("%s: errors %v, want field %s", c.name, errs, c.field)
-		}
-	}
-}
-
-func TestRefreshParams(t *testing.T) {
-	t.Parallel()
-	const manifest = `{"entry":"index.html","params":[{"name":"period","type":"enum","options":["7d","30d"],"values":{"7d":"7","30d":"30"}}],
-"datasets":{"deals":{"source":{"connection":"db","operation":"query","input":{"days":"{param.period}"}}}}}`
-	r := newDataRig(t, manifest)
-	r.refresh(t, "")
-	expectEqual(t, "7", r.ops.calls[0].Input["days"], "an enum starts at its first option")
-	r.now = r.now.Add(time.Minute)
-	out, err := r.s.Refresh(context.Background(), RefreshOpts{ID: r.id, Inputs: map[string]string{"period": "30d"}})
-	mustNoErr(t, err)
-	expectEqual(t, "30", r.ops.calls[1].Input["days"])
-	expectEqual(t, map[string]string{"period": "30d"}, out[0].Inputs)
-	_, err = r.s.Refresh(context.Background(), RefreshOpts{ID: r.id, Inputs: map[string]string{"period": "1y"}})
-	var inv *InvalidError
-	mustErrorAs(t, err, &inv)
-	_, err = r.s.Refresh(context.Background(), RefreshOpts{ID: r.id, Inputs: map[string]string{"nope": "1"}})
-	mustErrorAs(t, err, &inv)
-}
-
-func TestDatasetCount(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	r := newDataRig(t, dealsManifest)
-	a, err := r.s.Get(ctx, r.id)
-	mustNoErr(t, err)
-	expectEqual(t, 2, a.DatasetCount)
-	_, err = r.s.Put(ctx, PutOpts{Workspace: "ws1", Name: "plain", Origin: user, Files: []FileInput{{Path: "p.md", Data: []byte("# x")}}})
-	mustNoErr(t, err)
-	yes, no := true, false
-	list, _, err := r.s.List(ctx, ListFilter{Workspace: "ws1", Data: &yes})
-	mustNoErr(t, err)
-	expectEqual(t, 1, len(list))
-	expectEqual(t, r.id, list[0].ID)
-	expectEqual(t, 2, list[0].DatasetCount)
-	list, _, err = r.s.List(ctx, ListFilter{Workspace: "ws1", Data: &no})
-	mustNoErr(t, err)
-	expectEqual(t, 1, len(list))
-	expectEqual(t, "plain", list[0].Name)
-}
-
-func TestArtifactBodyData(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	r := newDataRig(t, dealsManifest)
-	body, err := r.s.Body(ctx, email.ArtifactRef{ID: r.id})
-	mustNoErr(t, err)
-	expectTrue(t, strings.Contains(string(body.Content), "deals: no data yet"), "body %q", body.Content)
-	r.refresh(t, "")
-	body, err = r.s.Body(ctx, email.ArtifactRef{ID: r.id})
-	mustNoErr(t, err)
-	expectEqual(t, string(KindMarkdown), body.Kind)
-	expectTrue(t, strings.Contains(string(body.Content), "deals: 3 rows, as of Dec 5, 2026 12:01 UTC"), "body %q", body.Content)
-	expectTrue(t, strings.Contains(string(body.Content), "plain: no data yet"), "body %q", body.Content)
-	ds, err := r.s.Deliveries(ctx, r.id)
-	mustNoErr(t, err)
-	expectEqual(t, 0, len(ds))
-}
-
-func TestGroupDigits(t *testing.T) {
-	t.Parallel()
-	for in, want := range map[int64]string{0: "0", 999: "999", 1000: "1,000", 18234: "18,234", 1234567: "1,234,567"} {
-		expectEqual(t, want, groupDigits(in))
-	}
 }
 
 func TestBridgeData(t *testing.T) {

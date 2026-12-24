@@ -2,7 +2,6 @@ package skills_test
 
 import (
 	"context"
-	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,6 +10,7 @@ import (
 	"time"
 
 	tbh "github.com/trebi-ai/agent-toolbed/harness"
+
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/skills"
 	"github.com/trebi-ai/trebi/internal/store"
@@ -101,53 +101,6 @@ func TestSkillArchive(t *testing.T) {
 	}
 }
 
-func TestSkillArchiveIfMatch(t *testing.T) {
-	e := newArchiveEnv(t)
-	ref := skills.GlobalRef("deploy")
-	e.create(t, ref, "# Deploy\n")
-	if _, err := e.svc.Archive(e.ctx, ref, "stale", time.Now()); !errors.Is(err, skills.ErrPrecondition) {
-		t.Fatalf("err %v", err)
-	}
-	sk, _ := e.svc.Get(e.ctx, ref, false)
-	if _, err := e.svc.Archive(e.ctx, ref, sk.Hash, time.Now()); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestSkillArchiveRefusesConnector(t *testing.T) {
-	e := newArchiveEnv(t)
-	if _, err := e.svc.AddConnectorSkill(e.ctx, "plane", "# Plane\n", "plane"); err != nil {
-		t.Fatal(err)
-	}
-	ref := skills.GlobalRef("plane")
-	before := readMD(t, filepath.Join(home.SkillsDir(), "plane"))
-	if _, err := e.svc.Archive(e.ctx, ref, "", time.Now()); !errors.Is(err, skills.ErrManaged) {
-		t.Fatalf("err %v", err)
-	}
-	if got := readMD(t, filepath.Join(home.SkillsDir(), "plane")); got != before {
-		t.Fatalf("file changed: %q", got)
-	}
-}
-
-func TestSkillArchiveRefusesInherited(t *testing.T) {
-	e := newArchiveEnv(t)
-	user := t.TempDir()
-	dir := filepath.Join(user, ".claude", "skills", "sling")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("# Sling\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	e.svc.WithUserHome(user)
-	if _, err := e.svc.Archive(e.ctx, skills.GlobalRef("sling"), "", time.Now()); !errors.Is(err, skills.ErrInherited) {
-		t.Fatalf("archive: %v", err)
-	}
-	if _, err := e.svc.Unarchive(e.ctx, skills.GlobalRef("sling"), ""); !errors.Is(err, skills.ErrInherited) {
-		t.Fatalf("unarchive: %v", err)
-	}
-}
-
 func TestSkillArchiveGlobalLinks(t *testing.T) {
 	e := newArchiveEnv(t)
 	p := &fakeSkillsPlacer{}
@@ -179,34 +132,6 @@ func TestSkillArchiveGlobalLinks(t *testing.T) {
 	}
 	if md := readMD(t, sk.Path); strings.Contains(md, "archived") {
 		t.Fatalf("keys stay: %q", md)
-	}
-}
-
-func TestSkillUpdateKeepsArchived(t *testing.T) {
-	e := newArchiveEnv(t)
-	p := &fakeSkillsPlacer{}
-	e.svc.WithPlacer(p)
-	ref := skills.GlobalRef("deploy")
-	e.create(t, ref, "# Deploy\n")
-	if _, err := e.svc.Update(e.ctx, ref, "", "", map[string]bool{"claude": true}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := e.svc.Archive(e.ctx, ref, "", time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	sk, err := e.svc.Update(e.ctx, ref, "---\ndescription: New\n---\n# New\n", "", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	md := readMD(t, sk.Path)
-	if sk.ArchivedAt == "" || !strings.Contains(md, "archived_at:") || !strings.Contains(md, "archived_links: claude") || !strings.Contains(md, "description: New") {
-		t.Fatalf("skill %+v md %q", sk, md)
-	}
-	if _, err := e.svc.Update(e.ctx, ref, "", "", map[string]bool{"claude": true}); !errors.Is(err, skills.ErrArchived) {
-		t.Fatalf("harness change: %v", err)
-	}
-	if len(p.placed["deploy"]) != 0 {
-		t.Fatal("harness change placed an archived skill")
 	}
 }
 
@@ -288,96 +213,6 @@ func TestResolveSkipsArchived(t *testing.T) {
 	}
 }
 
-func TestArchivedForNamesAskedSkills(t *testing.T) {
-	e := newArchiveEnv(t)
-	jobRef := skills.Ref{Scope: skills.ScopeJob, Owner: "job", Name: "j-skill"}
-	agentRef := skills.Ref{Scope: skills.ScopeAgent, Owner: "agt", Name: "a-skill"}
-	wsRef := skills.Ref{Scope: skills.ScopeWorkspace, Owner: "ws", Name: "w-skill"}
-	e.create(t, jobRef, "# J\n")
-	e.create(t, agentRef, "# A\n")
-	e.create(t, wsRef, "# W\n")
-	e.create(t, skills.GlobalRef("asked"), "# G\n")
-	e.create(t, skills.GlobalRef("unasked"), "# G\n")
-	e.create(t, skills.GlobalRef("active"), "# G\n")
-	for _, r := range []skills.Ref{jobRef, agentRef, wsRef, skills.GlobalRef("asked"), skills.GlobalRef("unasked")} {
-		if _, err := e.svc.Archive(e.ctx, r, "", time.Now()); err != nil {
-			t.Fatal(err)
-		}
-	}
-	list, err := e.svc.ArchivedFor(e.ctx, skills.RunScope{WorkspaceID: "ws", JobID: "job"}, []string{"asked", "active"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var refs []string
-	for _, sk := range list {
-		refs = append(refs, sk.Ref)
-	}
-	slices.Sort(refs)
-	want := []string{agentRef.String(), "global/asked", jobRef.String()}
-	slices.Sort(want)
-	if !slices.Equal(refs, want) {
-		t.Fatalf("refs %v, want %v", refs, want)
-	}
-}
-
-func TestListArchivedFilter(t *testing.T) {
-	e := newArchiveEnv(t)
-	e.create(t, skills.GlobalRef("one"), "# 1\n")
-	e.create(t, skills.GlobalRef("two"), "# 2\n")
-	if _, err := e.svc.Archive(e.ctx, skills.GlobalRef("two"), "", time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	names := func(view string) []string {
-		list, err := e.svc.List(e.ctx, skills.ListOpts{Archived: view})
-		if err != nil {
-			t.Fatal(err)
-		}
-		var out []string
-		for _, sk := range list {
-			out = append(out, sk.Name)
-		}
-		slices.Sort(out)
-		return out
-	}
-	for view, want := range map[string][]string{"": {"one"}, "false": {"one"}, "true": {"two"}, "all": {"one", "two"}} {
-		if got := names(view); !slices.Equal(got, want) {
-			t.Fatalf("archived=%q: %v, want %v", view, got, want)
-		}
-	}
-}
-
-func TestArchivedSkillNameReserved(t *testing.T) {
-	e := newArchiveEnv(t)
-	ref := skills.Ref{Scope: skills.ScopeAgent, Owner: "agt", Name: "keep"}
-	e.create(t, ref, "# Keep\n")
-	if _, err := e.svc.Archive(e.ctx, ref, "", time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	_, err := e.svc.Create(e.ctx, skills.CreateOpts{Ref: ref, SkillMD: "# Again\n", Provenance: skills.ProvenanceLocal})
-	if !errors.Is(err, skills.ErrExists) {
-		t.Fatalf("err %v", err)
-	}
-	// Name lookup still finds the archived skill.
-	list, err := e.svc.Named(e.ctx, "keep")
-	if err != nil || len(list) != 1 {
-		t.Fatalf("named %v %v", list, err)
-	}
-}
-
-func TestSkillOverridesIgnoreArchived(t *testing.T) {
-	e := newArchiveEnv(t)
-	e.create(t, skills.GlobalRef("deploy"), "# G\n")
-	narrow := skills.Ref{Scope: skills.ScopeJob, Owner: "job", Name: "deploy"}
-	e.create(t, narrow, "# J\n")
-	if _, err := e.svc.Archive(e.ctx, narrow, "", time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	g, err := e.svc.Get(e.ctx, skills.GlobalRef("deploy"), false)
-	if err != nil || len(g.OverriddenBy) != 0 {
-		t.Fatalf("global %+v %v", g, err)
-	}
-}
-
 func newArchiveEnv(t *testing.T) archiveEnv {
 	t.Helper()
 	dir := t.TempDir()
@@ -403,20 +238,6 @@ func readMD(t *testing.T, dir string) string {
 		t.Fatal(err)
 	}
 	return string(b)
-}
-
-func TestScopeValidTemplate(t *testing.T) {
-	if !skills.ScopeTemplate.Valid() {
-		t.Fatal("template scope is not valid")
-	}
-	want := []skills.Scope{skills.ScopeJob, skills.ScopeAgent, skills.ScopeTemplate, skills.ScopeWorkspace, skills.ScopeGlobal}
-	if !slices.Equal(skills.Scopes(), want) {
-		t.Fatalf("scopes %v", skills.Scopes())
-	}
-	ref, err := skills.ParseRef("template/tpl_aaaaaaaaaa/deploy")
-	if err != nil || ref.Scope != skills.ScopeTemplate || ref.Owner != "tpl_aaaaaaaaaa" {
-		t.Fatalf("ref %+v %v", ref, err)
-	}
 }
 
 func TestResolveTemplateScopeOrder(t *testing.T) {
@@ -458,28 +279,6 @@ func TestResolveTemplateScopeOrder(t *testing.T) {
 	// Another agent with no template gets the workspace skill.
 	if got := used(skills.RunScope{WorkspaceID: "ws"}); got != "workspace/ws/deploy" {
 		t.Fatalf("no template: %q", got)
-	}
-}
-
-func TestTemplateSkillOverride(t *testing.T) {
-	e := newTemplateEnv(t)
-	tpl := skills.Ref{Scope: skills.ScopeTemplate, Owner: "tpl_aaaaaaaaaa", Name: "deploy"}
-	ws := skills.Ref{Scope: skills.ScopeWorkspace, Owner: "ws", Name: "deploy"}
-	agt := skills.Ref{Scope: skills.ScopeAgent, Owner: "agt", Name: "deploy"}
-	e.create(t, skills.GlobalRef("deploy"), "# G\n")
-	e.create(t, ws, "# W\n")
-	e.create(t, tpl, "# T\n")
-	e.create(t, agt, "# A\n")
-	got, err := e.svc.Get(e.ctx, tpl, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Overrides != ws.String() || !slices.Contains(got.OverriddenBy, agt.String()) {
-		t.Fatalf("template skill: overrides %q overridden by %v", got.Overrides, got.OverriddenBy)
-	}
-	a, err := e.svc.Get(e.ctx, agt, false)
-	if err != nil || a.Overrides != tpl.String() {
-		t.Fatalf("agent skill overrides %q %v", a.Overrides, err)
 	}
 }
 

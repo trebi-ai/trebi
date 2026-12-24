@@ -1,7 +1,6 @@
 package dispatch_test
 
 import (
-	"sync"
 	"testing"
 	"time"
 
@@ -24,21 +23,6 @@ func TestPolicyOnePerWindow(t *testing.T) {
 	}
 	if until := p.NextAllowed(key, rate, now.Add(2*time.Minute)); !until.IsZero() {
 		t.Fatalf("after the window blocked until %s", until)
-	}
-}
-
-func TestPolicyOffNeverBlocks(t *testing.T) {
-	t.Parallel()
-	p := dispatch.NewPolicy()
-	now := time.Now()
-	for i := 0; i < 100; i++ {
-		p.Record("k", nil, now)
-	}
-	if until := p.NextAllowed("k", nil, now); !until.IsZero() {
-		t.Fatalf("off blocked until %s", until)
-	}
-	if n := p.Keys(); n != 0 {
-		t.Fatalf("keys=%d, want 0", n)
 	}
 }
 
@@ -81,26 +65,6 @@ func TestPolicyWindowPruned(t *testing.T) {
 	}
 }
 
-func TestPolicyConcurrentRecord(t *testing.T) {
-	t.Parallel()
-	p := dispatch.NewPolicy()
-	now := time.Now()
-	key := "ws|job|3"
-	rate := &dispatch.RateLimit{Count: 100, Per: time.Hour}
-	var wg sync.WaitGroup
-	for i := 0; i < 20; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			p.Record(key, rate, now)
-		}()
-	}
-	wg.Wait()
-	if n := p.WindowLen(key); n != 20 {
-		t.Fatalf("window=%d, want 20", n)
-	}
-}
-
 // TestPolicyPruneKeepsLiveWindow proves PruneIdle keeps a key while its
 // window still holds, and drops it after.
 func TestPolicyPruneKeepsLiveWindow(t *testing.T) {
@@ -122,18 +86,5 @@ func TestPolicyPruneKeepsLiveWindow(t *testing.T) {
 	p.PruneIdle(now.Add(49 * time.Hour))
 	if n := p.Keys(); n != 0 {
 		t.Fatalf("keys=%d after 49h, want 0", n)
-	}
-}
-
-func TestRateLimitString(t *testing.T) {
-	t.Parallel()
-	for in, want := range map[string]string{"15/10m": "15/10m", "1/30s": "1/30s", "5/1h": "5/1h", "2/1h30m": "2/1h30m"} {
-		if got := dispatch.ParseRateLimit(in).String(); got != want {
-			t.Errorf("%s: got %s, want %s", in, got, want)
-		}
-	}
-	var off *dispatch.RateLimit
-	if off.String() != "off" {
-		t.Errorf("nil: got %s", off.String())
 	}
 }

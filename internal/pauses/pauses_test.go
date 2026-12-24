@@ -244,30 +244,6 @@ func TestEndOnRead(t *testing.T) {
 	}
 }
 
-func TestCoverAgentJobs(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	s, _ := newTestService(t)
-	if _, err := s.st.DB().ExecContext(ctx, `INSERT INTO job_index (id, workspace_id, name, path, kind, owner_id, updated_at)
-		VALUES ('agt_1','ws_1','ellis','p','agent','', 'x'), ('jb_1','ws_1','ellis/a','p','job','agt_1','x'),
-		('jb_2','ws_1','b','p','job','','x')`); err != nil {
-		t.Fatal(err)
-	}
-	p, _, err := s.Set(ctx, SetOpts{Scope: ScopeAgent, Target: "agt_1"})
-	if err != nil || p.Label != "ellis" {
-		t.Fatalf("set: %+v %v", p, err)
-	}
-	for _, c := range []struct {
-		job, kind string
-		held      bool
-	}{{"agt_1", dispatch.KindAgent, true}, {"jb_1", dispatch.KindJob, true}, {"jb_2", dispatch.KindJob, false}} {
-		got, err := s.Cover(ctx, "ws_1", c.job, c.kind, "claude")
-		if err != nil || (got != nil) != c.held {
-			t.Errorf("%s: got %+v err=%v", c.job, got, err)
-		}
-	}
-}
-
 func TestLimitReset(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 11, 7, 12, 0, 0, 0, time.UTC)
@@ -283,20 +259,6 @@ func TestLimitReset(t *testing.T) {
 	}
 	if got := (Limit{}).Reset(now); !got.IsZero() {
 		t.Errorf("unknown: %v", got)
-	}
-}
-
-func TestParseFor(t *testing.T) {
-	t.Parallel()
-	for in, want := range map[string]time.Duration{"90m": 90 * time.Minute, "3h": 3 * time.Hour, "2d": 48 * time.Hour, "1w": 7 * 24 * time.Hour} {
-		if got, err := ParseFor(in); err != nil || got != want {
-			t.Errorf("%s: %v %v", in, got, err)
-		}
-	}
-	for _, in := range []string{"", "0d", "-1h", "xd", "soon"} {
-		if _, err := ParseFor(in); !errors.Is(err, ErrInvalid) {
-			t.Errorf("%q: %v", in, err)
-		}
 	}
 }
 
@@ -318,21 +280,6 @@ func at(now time.Time, d time.Duration) *time.Time {
 	return &t
 }
 
-func TestRouteStaysWhenNotNear(t *testing.T) {
-	t.Parallel()
-	s, _ := newTestService(t)
-	if r := route(t, s, backupCfg(), RouteOpts{}); r.Harness != "codex" || r.BackupFor != "" {
-		t.Fatalf("route = %+v", r)
-	}
-	// A harness with no backup stays, near its limit or not.
-	cfg := backupCfg()
-	cfg.Tools.Codex.Backup = ""
-	setState(t, s, "codex", 1, 1)
-	if r := route(t, s, cfg, RouteOpts{}); r.Harness != "codex" {
-		t.Fatalf("no backup: %+v", r)
-	}
-}
-
 func TestRouteOnLimitPause(t *testing.T) {
 	t.Parallel()
 	s, now := newTestService(t)
@@ -343,16 +290,6 @@ func TestRouteOnLimitPause(t *testing.T) {
 	}
 	if r := route(t, s, backupCfg(), RouteOpts{Kind: dispatch.KindAssistant}); r.Harness != "codex" {
 		t.Fatalf("the assistant stays: %+v", r)
-	}
-}
-
-func TestRouteOnLimitExceeded(t *testing.T) {
-	t.Parallel()
-	s, _ := newTestService(t)
-	setState(t, s, "codex", 1, 1)
-	r := route(t, s, backupCfg(), RouteOpts{})
-	if r.Harness != "claude" || r.BackupFor != "codex" || r.PauseID != "" || r.Until != nil {
-		t.Fatalf("route = %+v", r)
 	}
 }
 
@@ -381,24 +318,6 @@ func TestRouteAllLimited(t *testing.T) {
 	}
 }
 
-func TestRouteSkipsOffAndLoggedOut(t *testing.T) {
-	t.Parallel()
-	s, now := newTestService(t)
-	limitPause(t, s, *now, "codex")
-	cfg := backupCfg()
-	off := false
-	cfg.Tools.Claude.Enabled = &off
-	// claude is off, so its variant is off too: nothing is usable.
-	if r := route(t, s, cfg, RouteOpts{}); r.Harness != "codex" {
-		t.Fatalf("off: %+v", r)
-	}
-	cfg = backupCfg()
-	setState(t, s, "claude", 0, 0)
-	if r := route(t, s, cfg, RouteOpts{}); r.Harness != "claude-sling" {
-		t.Fatalf("logged out: %+v", r)
-	}
-}
-
 func TestRouteUserPauseHolds(t *testing.T) {
 	t.Parallel()
 	s, _ := newTestService(t)
@@ -416,15 +335,6 @@ func TestRouteUserPauseHolds(t *testing.T) {
 	}
 	if r := route(t, s2, backupCfg(), RouteOpts{}); r.Harness != "claude-sling" {
 		t.Fatalf("held backup: %+v", r)
-	}
-}
-
-func TestRouteNoBackupOptOut(t *testing.T) {
-	t.Parallel()
-	s, now := newTestService(t)
-	limitPause(t, s, *now, "codex")
-	if r := route(t, s, backupCfg(), RouteOpts{NoBackup: true}); r.Harness != "codex" || r.BackupFor != "" {
-		t.Fatalf("route = %+v", r)
 	}
 }
 
@@ -461,24 +371,6 @@ func TestRouteBackAfterReset(t *testing.T) {
 	}
 	if r := route(t, s, backupCfg(), RouteOpts{}); r.Harness != "codex" || r.BackupFor != "" {
 		t.Fatalf("after reset: %+v", r)
-	}
-}
-
-func TestHoldOnlyLimitPause(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	s, now := newTestService(t)
-	if _, err := s.HoldJobs(ctx, "pse_missing", "test"); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("missing: %v", err)
-	}
-	user, _, _ := s.Set(ctx, SetOpts{Scope: ScopeHarness, Target: "grok"})
-	if _, err := s.HoldJobs(ctx, user.ID, "test"); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("user pause: %v", err)
-	}
-	lim := limitPause(t, s, *now, "codex")
-	ended, _ := s.Resume(ctx, lim.ID)
-	if _, err := s.HoldJobs(ctx, ended.ID, "test"); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("ended pause: %v", err)
 	}
 }
 

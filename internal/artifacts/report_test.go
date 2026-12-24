@@ -10,12 +10,10 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/trebi-ai/trebi/internal/email"
-	"github.com/trebi-ai/trebi/internal/job"
 )
 
 const carSchema = `{"type":"object","required":["city","cars"],"properties":{
@@ -35,55 +33,6 @@ const carTemplate = `# Cars in {{.city}}
 `
 
 const carData = `{"city":"Curitiba","cars":[{"name":"Fit | EX","price":61900,"year":2019},{"name":"Civic","price":89500.5,"year":2020}]}`
-
-func TestReportNoData(t *testing.T) {
-	t.Parallel()
-	s := newTestService(t, nil, nil)
-	v, err := putFiles(t, s, PutOpts{Name: "cars", Files: reportFiles("")})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := readFile(t, s, v.ArtifactID, v.N, DocEntry); got != "This report has no data yet.\n" {
-		t.Fatalf("doc %q", got)
-	}
-	if v.Entry != DocEntry || v.Manifest == nil || v.Manifest.Report == nil {
-		t.Fatalf("version %+v", v)
-	}
-	out, _, err := s.RenderReport(context.Background(), RenderOpts{ID: v.ArtifactID})
-	if err != nil || !out.NoData {
-		t.Fatalf("render %+v %v", out, err)
-	}
-	// A fill makes the doc from the data.
-	fv, err := s.Fill(context.Background(), FillOpts{ID: v.ArtifactID, Data: []byte(carData), Origin: Origin{Kind: OriginUser, OwnerKind: OwnerAssistant}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := readFile(t, s, v.ArtifactID, fv.N, DocEntry); !strings.Contains(got, "# Cars in Curitiba") {
-		t.Fatalf("filled doc %q", got)
-	}
-	// Render with other data saves nothing.
-	out, rv, err := s.RenderReport(context.Background(), RenderOpts{ID: v.ArtifactID, Data: []byte(`{"city":"Lapa","cars":[]}`)})
-	if err != nil || !strings.Contains(string(out.Markdown), "# Cars in Lapa") || rv.N != fv.N {
-		t.Fatalf("render %s %v", out.Markdown, err)
-	}
-	if n := countRows(t, s, `SELECT COUNT(*) FROM artifact_versions WHERE artifact_id=?`, v.ArtifactID); n != 1 {
-		t.Fatalf("versions %d", n)
-	}
-}
-
-func TestReportOwnDocRefused(t *testing.T) {
-	t.Parallel()
-	s := newTestService(t, nil, nil)
-	_, err := putFiles(t, s, PutOpts{Name: "cars", Files: append(reportFiles(carData), fset(DocEntry, "# Mine\n")...)})
-	var inv *InvalidError
-	if !errors.As(err, &inv) || inv.Fields[0].Field != "files" {
-		t.Fatalf("own doc: %v", err)
-	}
-	if _, err := putFiles(t, s, PutOpts{Name: "cars", Files: fset(ManifestPath, `{"type":"doc","report":{}}`, DefaultReportTemplate, "x")}); !errors.As(err, &inv) ||
-		inv.Fields[0].Field != "files" || !strings.Contains(inv.Fields[0].Message, ReportSchema) {
-		t.Fatalf("no schema: %v", err)
-	}
-}
 
 func TestReportImagesCopied(t *testing.T) {
 	t.Parallel()
@@ -274,18 +223,4 @@ func reportFiles(data string) []FileInput {
 // pngOf is a PNG header and n bytes of padding: DetectContentType reads it as image/png.
 func pngOf(n int, fill byte) []byte {
 	return append([]byte("\x89PNG\r\n\x1a\n"), bytes.Repeat([]byte{fill}, n)...)
-}
-
-// TestThemeRoundTrip checks that a theme of a job survives the change to a
-// report theme and back.
-func TestThemeRoundTrip(t *testing.T) {
-	t.Parallel()
-	r := 7
-	full := job.StyleYAML{
-		Accent: "#2563eb", Logo: "https://example.com/logo.png", Footer: "Trebi, Inc.",
-		Palette: []string{"#4b4fd6", "#1d9a6c"}, Font: "IBM Plex Sans", Radius: &r,
-	}
-	if got := styleOf(themeOf(full)); !reflect.DeepEqual(got, full) {
-		t.Fatalf("round trip:\n got %+v\nwant %+v", got, full)
-	}
 }

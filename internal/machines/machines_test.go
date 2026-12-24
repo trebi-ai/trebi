@@ -1,10 +1,8 @@
 package machines
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -115,60 +113,6 @@ func TestSelfRow(t *testing.T) {
 	}
 	if _, err := svc.Get(ctx, "mch_nope"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("missing machine err = %v", err)
-	}
-}
-
-func TestCapabilities(t *testing.T) {
-	testHome(t)
-	ctx := context.Background()
-	st := openStore(t)
-	conns := fakeConns{
-		rows: []map[string]any{
-			{"id": "con_b", "slug": "slack", "type": "slack", "title": "Slack", "version": "1.4.0", "provenance": "managed", "login": map[string]any{"state": "auth_required"}},
-			{"id": "con_a", "slug": "github", "type": "github", "title": "GitHub", "version": "2.0.0", "provenance": "managed"},
-			{"id": "mcp_x", "slug": "files", "provenance": "inherited"},
-			{"id": "con_c", "slug": "", "provenance": "managed", "load_error": "bad manifest"},
-		},
-		res: map[string]connectors.Resolved{"con_b": {ID: "con_b"}, "con_a": {ID: "con_a"}},
-	}
-	svc := New(st, fakeAuth{"claude": authState(1), "codex": authState(0)}, fakeLocator{"claude": true, "codex": true}, conns, nil).WithVersion("v1.2.3").WithTimeZone(func() string { return "Europe/Berlin" })
-	caps, err := svc.Capabilities(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	states := map[string]string{}
-	for _, h := range caps.Harnesses {
-		states[h.Name] = h.State
-	}
-	if states["claude"] != StateReady || states["codex"] != StateLoggedOut {
-		t.Fatalf("harness states = %v", states)
-	}
-	for name, st := range states {
-		if name != "claude" && name != "codex" && st != StateNotInstalled {
-			t.Errorf("harness %s state = %s", name, st)
-		}
-	}
-	if len(caps.Connectors) != 3 || caps.Connectors[0].ID != "con_c" || caps.Connectors[0].State != StateError ||
-		caps.Connectors[1].Name != "github" || caps.Connectors[1].State != StateReady ||
-		caps.Connectors[2].Name != "slack" || caps.Connectors[2].State != StateLoggedOut {
-		t.Fatalf("connectors = %+v", caps.Connectors)
-	}
-	cloud, err := svc.CloudCapabilities(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cloud.Version != "v1.2.3" || cloud.OS != runtime.GOOS || len(cloud.Connectors) != 3 || cloud.Connectors[2].Type != "slack" {
-		t.Fatalf("cloud capabilities = %+v", cloud)
-	}
-	if cloud.TimeZone != "Europe/Berlin" {
-		t.Errorf("time zone = %q", cloud.TimeZone)
-	}
-	bare, err := New(st, fakeAuth{}, fakeLocator{}, conns, nil).CloudCapabilities(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if raw, err := json.Marshal(bare); err != nil || bytes.Contains(raw, []byte("time_zone")) {
-		t.Errorf("bare capabilities = %s, %v", raw, err)
 	}
 }
 

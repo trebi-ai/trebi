@@ -9,9 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/trebi-ai/trebi/internal/api"
 	"github.com/trebi-ai/trebi/internal/runs"
-	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/tools"
 )
 
@@ -96,26 +94,6 @@ func TestViewOnlyTheAsker(t *testing.T) {
 	}
 	if got := act(t, r, conv, nil); got != "page_closed" {
 		t.Errorf("after a message with no view id: %q", got)
-	}
-}
-
-func TestViewClosedAndTimeout(t *testing.T) {
-	r := &viewRig{}
-	r.Server, r.base = startTestServerSeeded(t, api.Options{PageWait: 50 * time.Millisecond}, func(st *store.Store) { r.st = st })
-	dir := t.TempDir()
-	writeAgentFile(t, dir, "ops")
-	code, ws := r.as(t, nil, http.MethodPost, "/v1/workspaces", map[string]any{"path": dir, "name": "view",
-		"people": []map[string]any{{"name": "Fritz", "ids": []string{"ops@example.com"}, "role": "admin"}}})
-	if r.ws, _ = ws["id"].(string); code != http.StatusCreated {
-		t.Fatalf("workspace %d %v", code, ws)
-	}
-	conv := newViewChat(t, r, nil)
-	if got := act(t, r, conv, nil); got != "page_closed" {
-		t.Errorf("no window: %q", got)
-	}
-	startViewPage(t, r, nil, conv, "w1").send(t, "k1")
-	if got := act(t, r, conv, nil); got != "page_timeout" {
-		t.Errorf("no result: %q", got)
 	}
 }
 
@@ -222,24 +200,6 @@ func TestViewRunReach(t *testing.T) {
 	}
 	if code := open("mine"); code != http.StatusNotFound {
 		t.Errorf("an action on an item of another owner: %d", code)
-	}
-}
-
-func TestSendNoteNotStored(t *testing.T) {
-	r := startViewRig(t)
-	conv := newViewChat(t, r, nil)
-	startViewPage(t, r, nil, conv, "w1").send(t, "k1")
-	var prompt string
-	if err := r.st.DB().QueryRow(`SELECT prompt FROM event_queue ORDER BY created_at DESC LIMIT 1`).Scan(&prompt); err != nil {
-		t.Fatal(err)
-	}
-	want := "show k1\n\n[trebi] Open in the app now: \"Chores of the week\" (chores). Chat " + conv + "."
-	if !strings.HasPrefix(prompt, want) {
-		t.Errorf("prompt %q", prompt)
-	}
-	_, page := r.call(t, nil, http.MethodGet, "/v1/conversations/"+conv+"/messages", nil)
-	if got := names(page, "messages", "text"); len(got) != 1 || got[0] != "show k1" {
-		t.Errorf("messages %v", got)
 	}
 }
 

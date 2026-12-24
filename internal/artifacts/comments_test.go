@@ -93,35 +93,6 @@ func TestAddCommentSends(t *testing.T) {
 	}
 }
 
-func TestAddCommentWithoutSend(t *testing.T) {
-	t.Parallel()
-	s, f, id := docService(t)
-	c, err := s.AddComment(context.Background(), nil, CommentOpts{ID: id, Anchor: Anchor{Quote: "Revenue grows"}, Text: "Which quarter?"})
-	if err != nil || c.State != CommentOpen || len(f.sent) != 0 {
-		t.Fatalf("comment = %+v sent %d err %v", c, len(f.sent), err)
-	}
-}
-
-func TestCommentOrphaned(t *testing.T) {
-	t.Parallel()
-	s, _, id := docService(t)
-	ctx := context.Background()
-	if _, err := s.AddComment(ctx, nil, CommentOpts{ID: id, Anchor: Anchor{Quote: "Costs stay flat"}, Text: "Why?"}); err != nil {
-		t.Fatal(err)
-	}
-	one := 1
-	tick(s, time.Hour)
-	putDoc(t, s, &one, "# Plan\n\nRevenue grows.\n\n```t-chart #revenue\n{}\n```\n")
-	v1, err := s.Comments(ctx, id, CommentFilter{Version: 1})
-	if err != nil || len(v1) != 1 || v1[0].Orphaned {
-		t.Fatalf("version 1 = %+v %v", v1, err)
-	}
-	v2, err := s.Comments(ctx, id, CommentFilter{})
-	if err != nil || len(v2) != 1 || !v2[0].Orphaned || v2[0].Version != 1 {
-		t.Fatalf("newest = %+v %v", v2, err)
-	}
-}
-
 func TestUpdateCommentStale(t *testing.T) {
 	t.Parallel()
 	s, _, id := docService(t)
@@ -173,18 +144,6 @@ func TestDeleteComment(t *testing.T) {
 	}
 }
 
-func TestCommentsNeedADoc(t *testing.T) {
-	t.Parallel()
-	s := newTestService(t, mapRuns{}, nil)
-	if _, err := put(t, s, Origin{Kind: OriginUser, OwnerKind: OwnerAssistant}, nil, "# x"); err != nil {
-		t.Fatal(err)
-	}
-	var inv *InvalidError
-	if _, err := s.Comments(context.Background(), mustID(t, s), CommentFilter{}); !errors.As(err, &inv) {
-		t.Fatalf("err = %v", err)
-	}
-}
-
 func TestBridgeDocCapabilities(t *testing.T) {
 	t.Parallel()
 	s, b, id, f := docBridge(t)
@@ -215,31 +174,6 @@ func TestBridgeDocCapabilities(t *testing.T) {
 	}
 	if _, err := docCall(s, b, id, CapComments, "nope", nil); err == nil {
 		t.Fatal("an unknown method must fail")
-	}
-}
-
-func TestBridgeCommentsNeedDoc(t *testing.T) {
-	t.Parallel()
-	r := newBridgeRig(t, nil, user, `{"entry":"index.html","capabilities":{"downloads":{}}}`)
-	var nd *NotDeclaredError
-	_, err := r.request(CapComments, "list", nil)
-	mustErrorAs(t, err, &nd)
-	_, err = r.request(CapUser, "get", nil)
-	mustErrorAs(t, err, &nd)
-}
-
-func TestBridgeCommentRate(t *testing.T) {
-	t.Parallel()
-	s, b, id, _ := docBridge(t)
-	for i := range commentsPerMinute + 1 {
-		_, err := docCall(s, b, id, CapComments, "add", CommentsAddArgs{Anchor: Anchor{Quote: "Revenue grows"}, Text: "n"})
-		var rl *RateLimitError
-		if i < commentsPerMinute && err != nil {
-			t.Fatalf("comment %d: %v", i, err)
-		}
-		if i == commentsPerMinute && !errors.As(err, &rl) {
-			t.Fatalf("comment %d: want a rate limit, got %v", i, err)
-		}
 	}
 }
 

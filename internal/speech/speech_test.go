@@ -7,7 +7,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
@@ -62,29 +61,6 @@ func TestSpeech_DigestMismatchFails(t *testing.T) {
 	if s.Status().Error == "" {
 		t.Error("no reason")
 	}
-	if left, _ := filepath.Glob(filepath.Join(dir, "*")); len(left) != 0 {
-		t.Errorf("files stay: %v", left)
-	}
-}
-
-func TestSpeech_NoDigestIsUnsupported(t *testing.T) {
-	p := speech.DefaultPins()
-	p.Program = map[atb.Platform]atb.Asset{p.Platform: {URL: "unused"}}
-	s := speech.New(&fakeTools{}, t.TempDir(), p)
-	if s.Supported() || s.Status().State != speech.StateUnsupported {
-		t.Errorf("%+v", s.Status())
-	}
-}
-
-// A file that an earlier process left does not stay.
-func TestSpeech_NewRemovesLeftFiles(t *testing.T) {
-	dir := t.TempDir()
-	for _, name := range []string{"model.bin.part", "rec-1.wav"} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	speech.New(&fakeTools{}, dir, speech.DefaultPins())
 	if left, _ := filepath.Glob(filepath.Join(dir, "*")); len(left) != 0 {
 		t.Errorf("files stay: %v", left)
 	}

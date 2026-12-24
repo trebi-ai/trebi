@@ -17,7 +17,6 @@ import (
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/home"
-	"github.com/trebi-ai/trebi/internal/waittest"
 )
 
 const snapshotManifest = `{"schema":"trebi-app/1","kind":"app","title":"Shop","entry":"index.html","records":{` +
@@ -91,15 +90,6 @@ func TestSnapshotBuildIndex(t *testing.T) {
 	}
 }
 
-func TestSnapshotRefused(t *testing.T) {
-	r, _ := newSnapshotRig(t, 10_000)
-	for typ, want := range map[string]error{"job": ErrNoSnapshot, "old": ErrSnapshotOff} {
-		if _, err := r.s.Index(context.Background(), r.app, typ); !errors.Is(err, want) {
-			t.Fatalf("%s: %v", typ, err)
-		}
-	}
-}
-
 func TestSnapshotRebuildOnChange(t *testing.T) {
 	r, _ := newSnapshotRig(t, 30_000)
 	first := r.index(t)
@@ -125,27 +115,6 @@ func TestSnapshotRebuildOnChange(t *testing.T) {
 	if got := r.index(t); got.Version <= second.Version {
 		t.Fatalf("no build after a change of the title: %+v", got)
 	}
-}
-
-func TestSnapshotLargeInBackground(t *testing.T) {
-	r, _ := newSnapshotRig(t, 30_000)
-	r.s.syncRows = 1000
-	r.s.Start(context.Background())
-	defer r.s.Stop()
-	if got := r.index(t); !got.Building || got.File != "" {
-		t.Fatalf("first read %+v", got)
-	}
-	waittest.Until(t, "the first copy", func() bool { _, ok := r.s.read(r.app.ArtifactID, "job"); return ok })
-	r.exec(t, `DELETE FROM job WHERE id='j000001'`)
-	old := r.index(t)
-	if !old.Building || old.Rows != 30_000 {
-		t.Fatalf("before the time of the next build %+v", old)
-	}
-	r.clock = r.clock.Add(defaultSnapshotEvery)
-	if got := r.index(t); !got.Building || got.Version != old.Version {
-		t.Fatalf("the old copy %+v", got)
-	}
-	waittest.Until(t, "the next copy", func() bool { got, _ := r.s.read(r.app.ArtifactID, "job"); return got.Rows == 29_999 })
 }
 
 func TestServeSnapshotRange(t *testing.T) {

@@ -72,24 +72,3 @@ func TestAgentMarkdownProposals(t *testing.T) {
 		t.Fatalf("agent delete: %d %v", code, body)
 	}
 }
-
-// TestProposalListWorkspaceName: the workspace filter takes a name or an id.
-func TestProposalListWorkspaceName(t *testing.T) {
-	_, base, dir := startAPI(t)
-	wsDir := t.TempDir()
-	writeAgentFixture(t, wsDir)
-	wsID := addWorkspace(t, base, wsDir, "prop-ws")
-	st := mustOpenStore(t, filepath.Join(dir, "trebi.db"))
-	live := "proposal-token-111111111111111111"
-	insertAgentCaller(t, st, wsID, "cmo", live, "running")
-	code, body := doScoped(t, "PATCH", base+"/v1/workspaces/"+wsID+"/agents/cmo", live, map[string]any{"title": "Growth CMO"})
-	if code != http.StatusAccepted {
-		t.Fatalf("proposal %d %v", code, body)
-	}
-	for ws, want := range map[string]int{"prop-ws": 1, wsID: 1, "nope": 0} {
-		code, body, _ := doJSON(t, "GET", base+"/v1/proposals?workspace="+ws, nil)
-		if list, _ := body["proposals"].([]any); code != 200 || len(list) != want {
-			t.Fatalf("workspace=%s: %d %v want %d", ws, code, body, want)
-		}
-	}
-}

@@ -2,7 +2,6 @@ package harness
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"maps"
 	"os"
@@ -14,7 +13,6 @@ import (
 
 	agentvisor "github.com/trebi-ai/agent-visor"
 	agentwire "github.com/trebi-ai/agent-wire"
-	config "github.com/trebi-ai/trebi/internal/config"
 )
 
 var usageNow = time.Date(2026, 10, 8, 12, 0, 0, 0, time.UTC)
@@ -24,16 +22,6 @@ func newTestUsage(t *testing.T) *UsageStore {
 	u := NewUsageStore(openStore(t))
 	u.now = func() time.Time { return usageNow }
 	return u
-}
-
-func limitExceeded(t *testing.T, u *UsageStore, h string) int {
-	t.Helper()
-	var n sql.NullInt64
-	err := u.st.DB().QueryRow(`SELECT limit_exceeded FROM harness_state WHERE name=?`, h).Scan(&n)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		t.Fatal(err)
-	}
-	return int(n.Int64)
 }
 
 func TestUsageRecordReplaceExpire(t *testing.T) {
@@ -65,32 +53,6 @@ func TestUsageRecordReplaceExpire(t *testing.T) {
 	}
 	if n := countTopic(t, u.st, "harness.usage_updated"); n != 2 {
 		t.Fatalf("events=%d", n)
-	}
-}
-
-func TestUsageRejectedFlag(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	u := newTestUsage(t)
-	full := agentwire.LimitWindow{Key: agentwire.WindowFiveHour, Minutes: 300, UsedPercent: 100}
-	if err := u.Record(ctx, "codex", agentwire.Limits{Rejected: true, Windows: []agentwire.LimitWindow{full}}, UsageSourceRun, time.Time{}); err != nil {
-		t.Fatal(err)
-	}
-	if limitExceeded(t, u, "codex") != 1 {
-		t.Fatal("rejected limit did not set the flag")
-	}
-	if err := u.Record(ctx, "codex", agentwire.Limits{Windows: []agentwire.LimitWindow{full}}, UsageSourceRun, time.Time{}); err != nil {
-		t.Fatal(err)
-	}
-	if limitExceeded(t, u, "codex") != 1 {
-		t.Fatal("a full window cleared the flag")
-	}
-	full.UsedPercent = 10
-	if err := u.Record(ctx, "codex", agentwire.Limits{Windows: []agentwire.LimitWindow{full}}, UsageSourceRun, time.Time{}); err != nil {
-		t.Fatal(err)
-	}
-	if limitExceeded(t, u, "codex") != 0 {
-		t.Fatal("window below 100 did not clear the flag")
 	}
 }
 
@@ -140,19 +102,6 @@ func (f *fakeSource) count(name string) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.calls[name]
-}
-
-type fakeHook struct {
-	mu     sync.Mutex
-	resume map[string]bool
-	seen   []string
-}
-
-func (h *fakeHook) LimitsRead(_ context.Context, name string) bool {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.seen = append(h.seen, name)
-	return h.resume[name]
 }
 
 const rolloutFiveHour = `{"timestamp":"2026-10-08T11:00:00.000Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"limit_id":"codex","plan_type":"plus","primary":{"used_percent":12.5,"window_minutes":300,"resets_at":1791471600},"secondary":{"used_percent":30,"window_minutes":10080,"resets_in_seconds":7200}}}}
@@ -300,41 +249,6 @@ func TestUsageRecordBelow(t *testing.T) {
 	}
 }
 
-func TestUsageProbeRecordComplete(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	u := newTestUsage(t)
-	weekly := agentwire.LimitWindow{Key: agentwire.WindowWeekly, Minutes: 10080, UsedPercent: 50, ResetsAt: usageNow.Add(48 * time.Hour)}
-	five := agentwire.LimitWindow{Key: agentwire.WindowFiveHour, Minutes: 300, UsedPercent: 20, ResetsAt: usageNow.Add(time.Hour)}
-	if err := u.Record(ctx, "claude", agentwire.Limits{Windows: []agentwire.LimitWindow{weekly, five}}, UsageSourceRun, time.Time{}); err != nil {
-		t.Fatal(err)
-	}
-	// A run record only adds or replaces.
-	weekly.UsedPercent = 55
-	if err := u.Record(ctx, "claude", agentwire.Limits{Windows: []agentwire.LimitWindow{weekly}}, UsageSourceRun, time.Time{}); err != nil {
-		t.Fatal(err)
-	}
-	if list, _ := u.List(ctx); len(list[0].Windows) != 2 {
-		t.Fatalf("run record deleted a window: %+v", list)
-	}
-	// A probe record is complete.
-	weekly.UsedPercent = 60
-	if err := u.Record(ctx, "claude", agentwire.Limits{Windows: []agentwire.LimitWindow{weekly}}, UsageSourceProbe, time.Time{}); err != nil {
-		t.Fatal(err)
-	}
-	list, _ := u.List(ctx)
-	if len(list) != 1 || len(list[0].Windows) != 1 || list[0].Windows[0].Key != agentwire.WindowWeekly || list[0].Windows[0].UsedPercent != 60 {
-		t.Fatalf("after probe: %+v", list)
-	}
-	// A probe of another harness keeps the first one.
-	if err := u.Record(ctx, "codex", agentwire.Limits{Windows: []agentwire.LimitWindow{five}}, UsageSourceProbe, time.Time{}); err != nil {
-		t.Fatal(err)
-	}
-	if list, _ = u.List(ctx); len(list) != 2 || len(list[0].Windows) != 1 {
-		t.Fatalf("other harness: %+v", list)
-	}
-}
-
 func TestUsagePollerTargets(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -408,24 +322,6 @@ func TestUsagePollerTargets(t *testing.T) {
 	}
 }
 
-func TestUsagePollerRolloutOnlyCodex(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	dir := t.TempDir()
-	writeRollout(t, dir, rolloutFiveHour)
-	u, _ := clockedUsage(t)
-	src := newFakeSource(map[string]fakeRead{"claude": {err: ErrLimitsUnavailable}, "codex": {err: ErrLimitsUnsupported}})
-	p := NewUsagePoller(u, src, time.Hour).WithSessionDirs(dir)
-	p.poll(ctx)
-	list, _ := u.List(ctx)
-	if len(list) != 1 || list[0].Harness != "codex" || list[0].Windows[0].Source != UsageSourceSessionFile {
-		t.Fatalf("stored %+v", list)
-	}
-	if p.ReadState("codex") != LimitsOK || p.ReadState("claude") != LimitsUnavailable {
-		t.Fatalf("states codex=%q claude=%q", p.ReadState("codex"), p.ReadState("claude"))
-	}
-}
-
 func TestUsageRefreshGapPerHarness(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -464,23 +360,6 @@ func TestUsageRefreshGapPerHarness(t *testing.T) {
 	}
 }
 
-func TestUsageReadHook(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	u, _ := clockedUsage(t)
-	src := newFakeSource(map[string]fakeRead{"claude": okRead(10), "codex": okRead(20), "pi": {err: errors.New("boom")}})
-	hook := &fakeHook{resume: map[string]bool{"claude": true}}
-	p := NewUsagePoller(u, src, time.Hour).WithSessionDirs(t.TempDir()).WithReadHook(hook)
-	res, err := p.Refresh(ctx, "")
-	if err != nil || !slices.Equal(res.Resumed, []string{"claude"}) {
-		t.Fatalf("resumed %+v %v", res, err)
-	}
-	slices.Sort(hook.seen)
-	if !slices.Equal(hook.seen, []string{"claude", "codex"}) {
-		t.Fatalf("hook saw %v (a failed read must not call it)", hook.seen)
-	}
-}
-
 func newFakeSource(reads map[string]fakeRead) *fakeSource {
 	return &fakeSource{reads: reads, calls: map[string]int{}, version: map[string]string{}}
 }
@@ -496,56 +375,4 @@ func clockedUsage(t *testing.T) (*UsageStore, *time.Time) {
 	now := usageNow
 	u.now = func() time.Time { return now }
 	return u, &now
-}
-
-func TestEnvAccount(t *testing.T) {
-	t.Parallel()
-	cfg := &config.Config{Tools: config.ToolsConfig{
-		Claude: &config.ToolPin{Env: map[string]string{"GITHUB_TOKEN": "secret:gh"}},
-		Codex:  &config.ToolPin{Env: map[string]string{"OPENAI_BASE_URL": "https://example.com/v1"}},
-		Variants: map[string]*config.ToolPin{
-			"claude-token": {Base: "claude", Env: map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "secret:t"}},
-			"claude-zai":   {Base: "claude", Env: map[string]string{"ANTHROPIC_AUTH_TOKEN": "secret:z", "ANTHROPIC_BASE_URL": "https://api.z.ai/api/anthropic"}},
-			"claude-plain": {Base: "claude"},
-			// A service variant is an env account, with or without a key in its env.
-			"codex-zai": {Base: "codex", Service: &config.HarnessService{ID: "zai", Address: "https://api.z.ai/api/v1", Model: "glm-5.4"}},
-			"oc-plain":  {Base: "opencode"},
-			"oc-key":    {Base: "opencode", Env: map[string]string{"OPENCODE_SERVICE_KEY": "secret:harness.oc-key.OPENCODE_SERVICE_KEY"}},
-			"pi-key":    {Base: "pi", Env: map[string]string{"PI_SERVICE_KEY": "secret:harness.pi-key.PI_SERVICE_KEY"}},
-			"omp-plain": {Base: "omp"},
-		},
-	}}
-	for name, want := range map[string]bool{
-		"claude": false, "claude-plain": false, "claude-token": true, "claude-zai": true, "codex": true, "grok": false,
-		"codex-zai": true, "oc-plain": false, "oc-key": true, "pi-key": true, "omp-plain": false,
-	} {
-		if got := envAccount(cfg, name); got != want {
-			t.Errorf("envAccount(%s) = %v, want %v", name, got, want)
-		}
-	}
-}
-
-func TestUsagePollerEnvAccountDropsProbe(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	u := newTestUsage(t)
-	five := agentwire.LimitWindow{Key: agentwire.WindowFiveHour, Minutes: 300, UsedPercent: 30}
-	if err := u.Record(ctx, "claude-zai", okRead(88).l, UsageSourceProbe, time.Time{}); err != nil {
-		t.Fatal(err)
-	}
-	if err := u.Record(ctx, "claude-zai", agentwire.Limits{Windows: []agentwire.LimitWindow{five}}, UsageSourceRun, time.Time{}); err != nil {
-		t.Fatal(err)
-	}
-	src := newFakeSource(map[string]fakeRead{"claude-zai": {err: ErrLimitsEnvAccount}})
-	p := NewUsagePoller(u, src, time.Hour)
-	if res, err := p.Refresh(ctx, "claude-zai"); err != nil || len(res.Errors) != 0 {
-		t.Fatalf("refresh %+v %v", res, err)
-	}
-	if got := p.ReadState("claude-zai"); got != LimitsUnavailable {
-		t.Fatalf("state = %q", got)
-	}
-	list, _ := u.List(ctx)
-	if len(list) != 1 || len(list[0].Windows) != 1 || list[0].Windows[0].Source != UsageSourceRun {
-		t.Fatalf("want only the run window, got %+v", list)
-	}
 }

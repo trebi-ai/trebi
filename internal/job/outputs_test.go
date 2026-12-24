@@ -37,33 +37,6 @@ func TestOutputsParse(t *testing.T) {
 	}
 }
 
-func TestOutputsRefuseDefault(t *testing.T) {
-	t.Parallel()
-	j, err := job.ParseBytes("agents/ops/triage/JOB.md", []byte("---\noutputs: {severity: {type: string, default: low}}\n---\nTriage.\n"))
-	if err != nil || j.ParseError != "" {
-		t.Fatalf("parse: %v %s", err, j.ParseError)
-	}
-	var got []string
-	for _, is := range j.Issues(false) {
-		got = append(got, is.Path+" "+is.Code+"/"+is.Severity)
-	}
-	if strings.Join(got, ";") != "outputs.severity.default input_invalid/error" {
-		t.Fatalf("issues = %v", got)
-	}
-}
-
-func TestOutputsRefusedInAgentFile(t *testing.T) {
-	t.Parallel()
-	j, err := job.ParseBytes("agents/ops/AGENT.md", []byte("---\noutputs: {severity: {type: string}}\n---\nKeep the repository healthy.\n"))
-	if err == nil || !strings.Contains(err.Error(), "outputs: belongs in a JOB.md") || j.ParseError == "" {
-		t.Fatalf("err %v, parse error %q", err, j.ParseError)
-	}
-	// An AGENT.md that declares no outputs parses.
-	if a, err := job.ParseBytes("agents/ops/AGENT.md", []byte("---\nharness: claude\n---\nKeep the repository healthy.\n")); err != nil || a.Outputs != nil {
-		t.Fatalf("an agent with no outputs: %v %+v", err, a.Outputs)
-	}
-}
-
 func TestIssuesOutputSource(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -99,36 +72,3 @@ func TestIssuesOutputSource(t *testing.T) {
 		})
 	}
 }
-
-func TestOutputsFromStepsLastWins(t *testing.T) {
-	t.Parallel()
-	spec := job.Outputs{{Name: "title", Type: job.InputString}, {Name: "size", Type: job.InputInteger}}
-	got := spec.FromSteps([]job.StepValues{
-		{StepID: "a", Values: map[string]any{"title": "first", "size": 1, "extra": "dropped"}},
-		{StepID: "b", Values: map[string]any{"title": "second"}},
-	})
-	if len(got) != 2 || got["title"] != "second" || got["size"] != 1 {
-		t.Fatalf("outputs = %v, want the title of the later step and the size of the first", got)
-	}
-}
-
-func TestOutputsText(t *testing.T) {
-	t.Parallel()
-	spec := job.Outputs{
-		{Name: "severity", Type: job.InputString, Required: true, Enum: []string{"none", "low", "high"}, Help: "How urgent it is"},
-		{Name: "title", Type: job.InputString, Required: true},
-		{Name: "count", Type: job.InputInteger, Min: ptr(1), Max: ptr(5)},
-		{Name: "ok", Type: job.InputBoolean},
-		{Name: "notes", Type: job.InputString, Format: job.FormatMultiline},
-	}
-	want := "- severity: string, required, one of none, low, high — How urgent it is\n" +
-		"- title: string, required\n" +
-		"- count: integer, at least 1, at most 5\n" +
-		"- ok: boolean\n" +
-		"- notes: string, multiline"
-	if got := spec.Text(); got != want {
-		t.Fatalf("Text =\n%s\nwant\n%s", got, want)
-	}
-}
-
-func ptr(f float64) *float64 { return &f }

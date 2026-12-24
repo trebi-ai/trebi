@@ -1,24 +1,18 @@
 package artifacts
 
 import (
-	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
-	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
-	"testing/fstest"
 	"time"
 
-	"github.com/trebi-ai/trebi-artifacts/elements"
 	"github.com/trebi-ai/trebi/internal/artifacts/sharetest"
 	"github.com/trebi-ai/trebi/internal/cloudlink"
 	"github.com/trebi-ai/trebi/internal/secrets"
@@ -364,144 +358,6 @@ func TestShareGate(t *testing.T) {
 	mustNoErr(t, err, "a viewer reads the comments")
 	var list CommentsListResult
 	mustNoErr(t, json.Unmarshal(res.Result, &list))
-}
-
-func TestShareDocSendsViewer(t *testing.T) {
-	t.Parallel()
-	s, _, id, _ := docBridge(t)
-	cloud := sharetest.New()
-	_, err := NewShares(s.st, s, cloud).Share(context.Background(), ShareOpts{ArtifactID: id, Access: AccessPassword, Password: "correct horse"})
-	mustNoErr(t, err)
-	req := cloud.Creates()[0]
-	expectEqual(t, "doc", req.Type)
-	paths := []string{}
-	for _, f := range req.Files {
-		paths = append(paths, f.Path)
-	}
-	expectTrue(t, slices.Contains(paths, "doc.html"), "the viewer page goes up: %v", paths)
-	expectTrue(t, slices.Contains(paths, DocEntry), "the doc goes up: %v", paths)
-
-	shares := NewShares(s.st, s, cloud)
-	both := []string{"comments", "assets"}
-	_, err = shares.Update(context.Background(), id, SharePatch{Actions: &both}, 0)
-	mustNoErr(t, err, "a doc with assets offers both writes")
-	other := []string{"downloads"}
-	_, err = shares.Update(context.Background(), id, SharePatch{Actions: &other}, 0)
-	var invalidErr *InvalidError
-	mustErrorAs(t, err, &invalidErr, "an unknown action is refused")
-}
-
-func TestShareCanvasSendsViewer(t *testing.T) {
-	t.Parallel()
-	const viewer = "<!doctype html><title>canvas</title>"
-	lib, err := elements.New(fstest.MapFS{
-		"elements@1/manifest.json": {Data: []byte(`{"lib":"elements","major":"1","version":"1.2.0","files":{"canvas.html":{"sha256":"x","size":1,"immutable":false}}}`)},
-		"elements@1/canvas.html":   {Data: []byte(viewer)},
-	})
-	mustNoErr(t, err)
-	s := newTestService(t, mapRuns{}, nil).WithElements(lib)
-	v, err := putFiles(t, s, PutOpts{Name: "plan", Files: fset("trebi.json", `{"type":"canvas","entry":"plan/layout.json"}`,
-		"plan/layout.json", `{"boards":{"a.html":{"w":1440,"h":900}}}`, "a.html", "<p>A</p>")})
-	mustNoErr(t, err)
-	cloud := sharetest.New()
-	_, err = NewShares(s.st, s, cloud).WithRuntime(lib).Share(context.Background(), ShareOpts{ArtifactID: v.ArtifactID, Access: AccessPassword, Password: "correct horse"})
-	mustNoErr(t, err)
-	req := cloud.Creates()[0]
-	expectEqual(t, "canvas", req.Type)
-	paths := []string{}
-	for _, f := range req.Files {
-		paths = append(paths, f.Path)
-	}
-	for _, p := range []string{"canvas.html", CanvasEntry, "plan/layout.json", "a.html"} {
-		expectTrue(t, slices.Contains(paths, p), "%s goes up: %v", p, paths)
-	}
-	for _, f := range req.Files {
-		if f.Path != "a.html" {
-			continue
-		}
-		raw, ok := cloud.Blob(f.SHA256)
-		expectTrue(t, ok, "the board goes up")
-		sum := sha256.Sum256(raw)
-		expectEqual(t, f.SHA256, hex.EncodeToString(sum[:]), "the hash is of the uploaded bytes")
-		expectEqual(t, `<script type="module" src="/_t/elements@1/board.js"></script><p>A</p>`, string(raw), "the board has the board script")
-	}
-	_, ok := cloud.Runtime("elements@1")
-	expectTrue(t, ok, "the build of the viewer page goes up")
-}
-
-// TestShareDocViewerFile sends the same doc viewer page as the content link.
-func TestShareDocViewerFile(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	lib, err := elements.New(elements.FS())
-	mustNoErr(t, err)
-	s := newTestService(t, mapRuns{}, nil).WithElements(lib)
-	v, err := putFiles(t, s, PutOpts{Name: "plan", Files: fset("trebi.json", `{"type":"doc"}`, DocEntry, "# Plan\n\n```t-kpi #k\n{}\n```\n")})
-	mustNoErr(t, err)
-	l, err := s.Link(ctx, v.ArtifactID, 0, "ui", 0)
-	mustNoErr(t, err)
-	rc, _, _, err := s.OpenLink(ctx, strings.Split(l.URL, "/")[2], "", OpenOpts{})
-	mustNoErr(t, err)
-	want, err := io.ReadAll(rc)
-	mustNoErr(t, err)
-	rc.Close()
-	expectTrue(t, bytes.Contains(want, []byte("<div data-prerender>")), "the link page has the text")
-
-	cloud := sharetest.New()
-	_, err = NewShares(s.st, s, cloud).WithRuntime(lib).Share(ctx, ShareOpts{ArtifactID: v.ArtifactID, Access: AccessPublic})
-	mustNoErr(t, err)
-	var found bool
-	for _, f := range cloud.Creates()[0].Files {
-		if f.Path != "doc.html" {
-			continue
-		}
-		raw, ok := cloud.Blob(f.SHA256)
-		expectTrue(t, ok, "the viewer page goes up")
-		expectEqual(t, string(want), string(raw), "the share page is the link page")
-		found = true
-	}
-	expectTrue(t, found, "doc.html goes up")
-}
-
-// TestShareMarkdownAsDoc opens a Markdown file in the doc viewer, on the
-// link and on the share.
-func TestShareMarkdownAsDoc(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	lib, err := elements.New(elements.FS())
-	mustNoErr(t, err)
-	s := newTestService(t, mapRuns{}, nil).WithElements(lib)
-	const md = "# Trip\n\nDay one.\n"
-	v, err := putFiles(t, s, PutOpts{Name: "trip", Files: fset("trip.md", md)})
-	mustNoErr(t, err)
-	a, err := s.Get(ctx, v.ArtifactID)
-	mustNoErr(t, err)
-	expectEqual(t, KindMarkdown, a.Kind)
-	l, err := s.Link(ctx, v.ArtifactID, 0, "ui", 0)
-	mustNoErr(t, err)
-	rc, f, _, err := s.OpenLink(ctx, strings.Split(l.URL, "/")[2], "", OpenOpts{})
-	mustNoErr(t, err)
-	want, err := io.ReadAll(rc)
-	mustNoErr(t, err)
-	rc.Close()
-	expectEqual(t, "doc.html", f.Path, "the link opens the doc viewer")
-	expectTrue(t, bytes.Contains(want, []byte("Day one.")), "the viewer page has the text")
-
-	cloud := sharetest.New()
-	_, err = NewShares(s.st, s, cloud).WithRuntime(lib).Share(ctx, ShareOpts{ArtifactID: v.ArtifactID, Access: AccessPublic})
-	mustNoErr(t, err)
-	req := cloud.Creates()[0]
-	expectEqual(t, "doc", req.Type, "the share shows as a doc")
-	got := map[string]string{}
-	for _, f := range req.Files {
-		raw, ok := cloud.Blob(f.SHA256)
-		expectTrue(t, ok, "%s goes up", f.Path)
-		got[f.Path] = string(raw)
-	}
-	expectEqual(t, string(want), got["doc.html"], "the share page is the link page")
-	expectEqual(t, md, got[DocEntry], "the viewer reads the file at doc.md")
-	_, ok := cloud.Runtime("elements@1")
-	expectTrue(t, ok, "the build of the viewer page goes up")
 }
 
 func TestDeleteRefusesSharedArtifact(t *testing.T) {

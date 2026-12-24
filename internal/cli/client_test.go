@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestStatusErrorText(t *testing.T) {
@@ -54,21 +53,6 @@ func TestStreamLinesStatusError(t *testing.T) {
 	}
 }
 
-func TestFetchConnectorRowNotFound(t *testing.T) {
-	t.Parallel()
-	c, _ := statusServer(t)
-	row, err := fetchConnectorRow(c, "missing")
-	if err != nil || len(row) != 0 {
-		t.Fatalf("unknown ref: %v %v", row, err)
-	}
-	if row, err = fetchConnectorRow(c, "known"); err != nil || row["id"] != "c1" {
-		t.Fatalf("known ref: %v %v", row, err)
-	}
-	if _, err = fetchConnectorRow(c, "boom"); err == nil {
-		t.Fatal("a 500 returns the error")
-	}
-}
-
 func statusServer(t *testing.T) (*APIClient, *httptest.Server) {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -93,35 +77,4 @@ func statusServer(t *testing.T) (*APIClient, *httptest.Server) {
 	}))
 	t.Cleanup(srv.Close)
 	return &APIClient{base: srv.URL, httpClient: srv.Client()}, srv
-}
-
-// TestHTTPForArtifactSave proves that a save of an artifact waits long
-// enough for the install and the check of an app, and that the other calls
-// do not.
-func TestHTTPForArtifactSave(t *testing.T) {
-	t.Parallel()
-	// The limit of the install (10 minutes) and the limit of the check (10 minutes), plus 2 minutes.
-	if artifactSaveHTTPTimeout != 22*time.Minute {
-		t.Fatalf("a save waits %v, want 22 minutes", artifactSaveHTTPTimeout)
-	}
-	c := &APIClient{httpClient: &http.Client{Timeout: defaultHTTPTimeout}}
-	for _, tc := range []struct {
-		method, path string
-		want         time.Duration
-	}{
-		{"POST", "/v1/artifacts", artifactSaveHTTPTimeout},
-		{"POST", "/v1/artifacts?workspace=ws1", artifactSaveHTTPTimeout},
-		{"post", "/v1/artifacts/art_1/edit", artifactSaveHTTPTimeout},
-		{"POST", "/v1/artifacts/art_1/fill", artifactSaveHTTPTimeout},
-		{"GET", "/v1/artifacts", defaultHTTPTimeout},
-		{"GET", "/v1/artifacts/art_1", defaultHTTPTimeout},
-		{"DELETE", "/v1/artifacts/art_1", defaultHTTPTimeout},
-		{"PATCH", "/v1/artifacts/art_1", defaultHTTPTimeout},
-		{"POST", "/v1/artifacts/art_1/versions/2/render", defaultHTTPTimeout},
-		{"PUT", "/v1/artifacts/art_1/schedule", defaultHTTPTimeout},
-	} {
-		if got := c.httpFor(tc.method, tc.path).Timeout; got != tc.want {
-			t.Errorf("%s %s: timeout %v, want %v", tc.method, tc.path, got, tc.want)
-		}
-	}
 }

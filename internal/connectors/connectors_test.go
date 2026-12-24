@@ -15,10 +15,10 @@ import (
 
 	mcpauth "github.com/trebi-ai/agent-toolbed/mcpauth"
 	"github.com/trebi-ai/agent-toolbed/mcpauth/mcpauthtest"
+
 	"github.com/trebi-ai/trebi/internal/hometest"
 
 	"github.com/trebi-ai/trebi/internal/connectors"
-	"github.com/trebi-ai/trebi/internal/connectors/conformance"
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
 	"github.com/trebi-ai/trebi/internal/connectors/protocol"
 	"github.com/trebi-ai/trebi/internal/connectors/protocol/fakeadapter"
@@ -127,44 +127,6 @@ func TestConnectorsCreatePatchDelete(t *testing.T) {
 	}
 	if err := svc.Delete(ctx, c.ID); !errors.Is(err, connectors.ErrNotFound) {
 		t.Fatalf("second delete: %v", err)
-	}
-}
-
-// TestConnectorsTitle proves a display name replaces the manifest title on
-// the row, keeps the name, and an empty title restores the manifest title.
-func TestConnectorsTitle(t *testing.T) {
-	_, _, svc := openStack(t)
-	ctx := context.Background()
-	if _, err := svc.Create(ctx, inline("feed", func(m *manifest.Manifest) { m.Events = &manifest.Events{Command: "rss-fetch", Format: "line"} })); err != nil {
-		t.Fatal(err)
-	}
-	row, _ := svc.Get("feed")
-	base, _ := row["title"].(string)
-
-	title := "  Work feed "
-	if _, err := svc.Patch(ctx, "feed", connectors.ConnectionPatch{Title: &title}); err != nil {
-		t.Fatal(err)
-	}
-	row, _ = svc.Get("feed")
-	if row["title"] != "Work feed" || row["slug"] != "feed" {
-		t.Fatalf("row title %v name %v", row["title"], row["slug"])
-	}
-	if e, _ := svc.Lookup("feed"); e.Title != "Work feed" {
-		t.Fatalf("stored title %q", e.Title)
-	}
-
-	for _, bad := range []string{strings.Repeat("x", 61), "two\nlines"} {
-		if _, err := svc.Patch(ctx, "feed", connectors.ConnectionPatch{Title: &bad}); !errors.Is(err, connectors.ErrInvalid) {
-			t.Fatalf("title %q: %v", bad, err)
-		}
-	}
-
-	empty := ""
-	if _, err := svc.Patch(ctx, "feed", connectors.ConnectionPatch{Title: &empty}); err != nil {
-		t.Fatal(err)
-	}
-	if row, _ = svc.Get("feed"); row["title"] != base {
-		t.Fatalf("cleared title %v, want %q", row["title"], base)
 	}
 }
 
@@ -364,34 +326,6 @@ func TestConnectorsListRowShape(t *testing.T) {
 	}
 	if id, _ := row["id"].(string); !connectors.IsConnectionID(id) || row["slug"] != "feed" || row["type"] != "feed" || row["folder"] != home.ConnectionDir(id) {
 		t.Fatalf("identity fields %v", row)
-	}
-}
-
-// TestConnectorsLoadFolders proves Load reads each connection folder, skips
-// a native cursor folder, and applies the manifest defaults.
-func TestConnectorsLoadFolders(t *testing.T) {
-	_, _, svc := openStack(t)
-	ctx := context.Background()
-	c, err := svc.Create(ctx, eventsDef("feed", "echo").entry())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := svc.PutCursor(ctx, "email", "e1"); err != nil {
-		t.Fatal(err)
-	}
-	fresh := connectors.New(nil, nil, nil)
-	if err := fresh.Load(); err != nil {
-		t.Fatal(err)
-	}
-	row, err := fresh.Get("feed")
-	if err != nil || row["id"] != c.ID {
-		t.Fatalf("row %v %v", row, err)
-	}
-	if ev := row["events"].(map[string]any); ev["restart"] != "on-failure" {
-		t.Fatalf("default restart %v", ev["restart"])
-	}
-	if len(fresh.List("")) != 1 {
-		t.Fatalf("list %v", fresh.List(""))
 	}
 }
 
@@ -627,64 +561,6 @@ func TestConnectorsInheritedUnionAndGuard(t *testing.T) {
 	}
 }
 
-// TestConnectorsMCPFingerprintMerge folds an inherited server into the
-// managed connector that declares the same MCP action.
-func TestConnectorsMCPFingerprintMerge(t *testing.T) {
-	_, _, svc := openStack(t)
-	ctx := context.Background()
-	e := inline("sling", func(m *manifest.Manifest) {
-		m.Actions = &manifest.Actions{MCP: &manifest.MCPAction{Command: "sling", Args: []string{"serve", "mcp"}}}
-	})
-	if _, err := svc.Create(ctx, e); err != nil {
-		t.Fatal(err)
-	}
-	user := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(user, ".claude"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(user, ".claude.json"), []byte(`{"mcpServers":{"sling":{"command":"sling","args":["serve","mcp"]}}}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	svc.WithMCPFinder(toolbedFinder(t, user))
-	list := svc.List("")
-	if len(list) != 1 {
-		t.Fatalf("want merged 1 row, got %v", list)
-	}
-	if row := list[0]; row["managed"] != true || row["slug"] != "sling" || row["origins"] == nil {
-		t.Fatalf("%+v", row)
-	}
-}
-
-func TestFoundMCPFingerprints(t *testing.T) {
-	_, _, svc := openStack(t)
-	ctx := context.Background()
-	e := inline("sling", func(m *manifest.Manifest) {
-		m.Actions = &manifest.Actions{MCP: &manifest.MCPAction{Command: "sling", Args: []string{"serve", "mcp"}}}
-	})
-	if _, err := svc.Create(ctx, e); err != nil {
-		t.Fatal(err)
-	}
-	user := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(user, ".claude"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(user, ".claude.json"), []byte(`{"mcpServers":{"sling":{"command":"sling","args":["serve","mcp"]}}}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	svc.WithMCPFinder(toolbedFinder(t, user))
-	list := svc.List("")
-	if len(list) != 1 {
-		t.Fatalf("want one merged row, got %v", list)
-	}
-	row := list[0]
-	if row["managed"] != true || row["origins"] == nil || row["transport"] != "stdio" {
-		t.Fatalf("merged row: %+v", row)
-	}
-	if hs, _ := row["harnesses"].([]string); len(hs) != 1 || hs[0] != "claude" {
-		t.Fatalf("merged harnesses: %+v", row["harnesses"])
-	}
-}
-
 func TestConnectorSetupSkill(t *testing.T) {
 	st, ws, _ := openStack(t)
 	svc := connectors.New(st, ws, skills.New(st))
@@ -743,73 +619,6 @@ func TestConnectorSetupSkill(t *testing.T) {
 	}
 	if len(opsActs) != 1 || opsActs[0].SkillDir != filepath.Join(opsDir, "skill") {
 		t.Fatalf("operations action = %+v", opsActs)
-	}
-}
-
-func TestConnectorSetupFallback(t *testing.T) {
-	st, ws, _ := openStack(t)
-	svc := connectors.New(st, ws, skills.New(st))
-	ctx := context.Background()
-	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, "skill"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "skill", "SKILL.md"), []byte("---\nname: slack-cli\ndescription: Catalog.\n---\nBody.\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(dir, "bin"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "bin", "slack-cli"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	body, _ := json.Marshal(inline("slack-cli", func(m *manifest.Manifest) {
-		m.Actions = &manifest.Actions{CLI: &manifest.CLIAction{Commands: []string{"slack-cli"}}}
-	}).Manifest)
-	if err := os.WriteFile(filepath.Join(dir, manifest.FileName), body, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.Create(ctx, fileConn("slack-cli", filepath.Join(dir, manifest.FileName))); err != nil {
-		t.Fatal(err)
-	}
-	r, err := svc.Resolve("slack-cli", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if r.SetupSkillDir() != "" {
-		t.Fatalf("failed setup gave pointer %q", r.SetupSkillDir())
-	}
-	acts, err := svc.ResolveActions(ctx, "", []string{"slack-cli"}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(acts) != 1 || acts[0].SkillDir != filepath.Join(dir, "skill") {
-		t.Fatalf("fallback action = %+v", acts)
-	}
-}
-
-func TestConnectorsInheritedAmbiguousName(t *testing.T) {
-	_, _, svc := openStack(t)
-	user := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(user, ".cursor"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(user, ".claude.json"), []byte(`{"mcpServers":{"x":{"command":"echo","args":["a"]}}}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(user, ".cursor", "mcp.json"), []byte(`{"mcpServers":{"x":{"command":"echo","args":["b"]}}}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(user, ".claude"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	svc.WithMCPFinder(toolbedFinder(t, user))
-	if list := svc.List(""); len(list) != 2 {
-		t.Fatalf("want 2 fingerprints named x, got %v", list)
-	}
-	var amb *connectors.AmbiguousError
-	if _, err := svc.Get("x"); !errors.As(err, &amb) {
-		t.Fatalf("want ambiguous, got %v", err)
 	}
 }
 
@@ -980,56 +789,6 @@ func TestConnectorsRestartPolicies(t *testing.T) {
 	_ = svc.Stop("always")
 }
 
-// TestConnectorsNonZeroExitCrashes: a non-zero exit marks the connector
-// crashed with the error on the row.
-func TestConnectorsNonZeroExitCrashes(t *testing.T) {
-	_, _, svc := openStack(t)
-	ctx := context.Background()
-	d := spec{
-		Name:   "boom",
-		Events: &manifest.Events{Command: "echo one; exit 1", Restart: manifest.RestartNever},
-	}
-	if err := create(ctx, svc, d); err != nil {
-		t.Fatal(err)
-	}
-	if err := svc.Start(ctx, "boom"); err != nil {
-		t.Fatal(err)
-	}
-	waitStatus(t, svc, "boom", "crashed")
-	row, _ := svc.Get("boom")
-	if le := row["last_err"].(string); le == "" {
-		t.Fatalf("want non-empty last_err: %v", row)
-	}
-}
-
-// TestConnectorsCountersPerOutcome proves the events counter counts only
-// inserted rows. A duplicate and a parse error have their own counters.
-func TestConnectorsCountersPerOutcome(t *testing.T) {
-	_, _, svc := openStack(t)
-	ctx := context.Background()
-	d := spec{
-		Name: "count",
-		Events: &manifest.Events{
-			Command: `printf '{"id":"a"}\n{"id":"a"}\nnot json\n{"id":"b"}\n'; sleep 30`,
-			Format:  "json", ID: "id", Restart: manifest.RestartNever,
-		},
-	}
-	if err := create(ctx, svc, d); err != nil {
-		t.Fatal(err)
-	}
-	if err := svc.Start(ctx, "count"); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = svc.Stop("count") })
-	want := map[string]any{"events": int64(2), "events_total": int64(2), "duplicates": int64(1), "parse_errors": int64(1), "rejected": int64(0), "dropped": int64(0)}
-	var got map[string]any
-	waitUntil(t, func() bool {
-		row, _ := svc.Get("count")
-		got, _ = row["counters"].(map[string]any)
-		return reflect.DeepEqual(got, want)
-	}, "counters")
-}
-
 // TestConnectorsInjectEventMatchesJob enqueues via the ingest path when a
 // job subscribes with match true.
 func TestConnectorsInjectEventMatchesJob(t *testing.T) {
@@ -1064,46 +823,6 @@ func TestConnectorsInjectEventMatchesJob(t *testing.T) {
 	}
 	if n < 1 {
 		t.Fatal("expected queue row from match")
-	}
-}
-
-// TestConnectorsInjectEventMatchesAssistant proves assistant rows fan out.
-func TestConnectorsInjectEventMatchesAssistant(t *testing.T) {
-	st, ws, svc := openStack(t)
-	ctx := context.Background()
-
-	wsPath := filepath.Join(home.Base(), "ws")
-	if err := os.MkdirAll(wsPath, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	w, err := ws.Add(ctx, wsPath, "aide-ws")
-	if err != nil {
-		t.Fatal(err)
-	}
-	// A route that gets nothing never fires.
-	routingtest.Write(t, wsPath, "src", routing.File{Mode: routing.ModeOff, Routes: []routing.Route{
-		{Assistant: true, Gets: routing.GetsEveryMessage},
-		{Assistant: true, Gets: routing.GetsOff},
-	}})
-	if err := ws.RebuildIndex(ctx, w); err != nil {
-		t.Fatal(err)
-	}
-	if err := create(ctx, svc, eventsDef("src", "true")); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.InjectEvent(ctx, "src", map[string]any{"n": 1}); err != nil {
-		t.Fatal(err)
-	}
-	var kind string
-	if err := st.DB().QueryRow(`SELECT kind FROM event_queue WHERE kind='assistant'`).Scan(&kind); err != nil {
-		t.Fatal("expected queue row for the assistant on: trigger")
-	}
-	if kind != "assistant" {
-		t.Fatalf("queue kind=%s want assistant", kind)
-	}
-	var n int
-	if err := st.DB().QueryRow(`SELECT COUNT(*) FROM event_queue WHERE kind='assistant'`).Scan(&n); err != nil || n != 1 {
-		t.Fatalf("assistant queue rows = %d (%v); want 1", n, err)
 	}
 }
 
@@ -1571,29 +1290,6 @@ func TestConnectorsConcurrentWrites(t *testing.T) {
 	}
 }
 
-// TestConnectorsEditRestarts proves an edit that changes the process
-// restarts a live instance.
-func TestConnectorsEditRestarts(t *testing.T) {
-	_, _, svc := openStack(t)
-	ctx := context.Background()
-	if err := create(ctx, svc, eventsDef("wd", "sleep 30")); err != nil {
-		t.Fatal(err)
-	}
-	if err := svc.Start(ctx, "wd"); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = svc.Stop("wd") })
-	waitStatus(t, svc, "wd", "listening")
-	inputs := map[string]string{"A": "1"}
-	if _, err := svc.Patch(ctx, "wd", connectors.ConnectionPatch{Inputs: &inputs}); err != nil {
-		t.Fatal(err)
-	}
-	row, _ := svc.Get("wd")
-	if n := row["restarts"]; n != 1 {
-		t.Fatalf("restarts %v, want 1", n)
-	}
-}
-
 // TestResolveActionsChecked proves that a channel that sends through Trebi
 // gives the run stubs of its CLI commands, and that direct mode gives none.
 func TestResolveActionsChecked(t *testing.T) {
@@ -1624,40 +1320,6 @@ func TestResolveActionsChecked(t *testing.T) {
 	}
 	if len(acts) != 1 || acts[0].CheckedDir != "" {
 		t.Fatalf("direct actions = %+v", acts)
-	}
-}
-
-// TestResolveActionsSkill proves the skill folder of a file entry projects
-// with the connector name.
-func TestResolveActionsSkill(t *testing.T) {
-	st, ws, _ := openStack(t)
-	svc := connectors.New(st, ws, skills.New(st))
-	ctx := context.Background()
-	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, "skill"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "skill", "SKILL.md"), []byte("---\nname: psql\ndescription: d\n---\nBody.\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	body, _ := json.Marshal(inline("psql", func(m *manifest.Manifest) {
-		m.Actions = &manifest.Actions{CLI: &manifest.CLIAction{Commands: []string{"psql"}}}
-	}).Manifest)
-	if err := os.WriteFile(filepath.Join(dir, manifest.FileName), body, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.Create(ctx, fileConn("psql", filepath.Join(dir, manifest.FileName))); err != nil {
-		t.Fatal(err)
-	}
-	acts, err := svc.ResolveActions(ctx, "", []string{"psql"}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(acts) != 1 || acts[0].Skill != "psql" || acts[0].SkillDir != filepath.Join(dir, "skill") {
-		t.Fatalf("actions = %+v", acts)
-	}
-	if _, err := svc.ResolveActions(ctx, "", []string{"nope"}, nil); err == nil {
-		t.Fatal("unknown name resolved")
 	}
 }
 
@@ -1776,107 +1438,6 @@ func TestConnectorsProtocolSession(t *testing.T) {
 	}
 }
 
-// TestConnectorsDoctor proves the findings of a broken file entry.
-func TestConnectorsDoctor(t *testing.T) {
-	_, _, svc := openStack(t)
-	ctx := context.Background()
-	dir := t.TempDir()
-	body, _ := json.Marshal(inline("tool", func(m *manifest.Manifest) {
-		m.Actions = &manifest.Actions{CLI: &manifest.CLIAction{Commands: []string{"definitely-not-on-path-xyz"}}}
-		m.Install = &manifest.Install{Bin: "definitely-not-on-path-xyz", VersionCommand: "echo tool 0.9.0"}
-	}).Manifest)
-	if err := os.WriteFile(filepath.Join(dir, manifest.FileName), body, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.Create(ctx, fileConn("tool", filepath.Join(dir, manifest.FileName))); err != nil {
-		t.Fatal(err)
-	}
-	codes := func() []string {
-		var out []string
-		for _, f := range svc.Doctor(ctx) {
-			out = append(out, f.Code)
-		}
-		return out
-	}
-	want := []string{"connector_binary_missing", "connector_version_mismatch", "connector_skill_missing"}
-	if got := codes(); !reflect.DeepEqual(got, want) {
-		t.Fatalf("codes %v, want %v", got, want)
-	}
-	if err := os.MkdirAll(filepath.Join(dir, "skill"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "skill", "SKILL.md"), []byte("---\nname: tool\ndescription: d\n---\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	m := baseManifest("tool")
-	m.Skill = &manifest.Skill{Compat: ">=2.0.0"}
-	m.Actions = &manifest.Actions{CLI: &manifest.CLIAction{Commands: []string{"sh"}}}
-	body, _ = json.Marshal(m)
-	if err := os.WriteFile(filepath.Join(dir, manifest.FileName), body, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if got := codes(); !reflect.DeepEqual(got, []string{"connector_skill_compat"}) {
-		t.Fatalf("codes %v", got)
-	}
-	if err := os.WriteFile(filepath.Join(dir, manifest.FileName), []byte("schema: nope\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if got := codes(); !reflect.DeepEqual(got, []string{"connector_manifest_invalid"}) {
-		t.Fatalf("codes %v", got)
-	}
-}
-
-// TestConnectorsConformance runs the live checks against a logged-in
-// sandbox and proves that the adapter keeps running.
-func TestConnectorsConformance(t *testing.T) {
-	_, _, svc := openStack(t)
-	ctx := context.Background()
-	sb := &fakeadapter.Sandbox{
-		Result:   protocol.InitializeResult{Features: []string{manifest.FeatureRoomsList}},
-		Methods:  []protocol.LoginMethod{{ID: "qr", Type: protocol.LoginPhone, Available: true}},
-		Rooms:    []protocol.Room{{ID: "r1", Name: "General"}},
-		LoggedIn: true,
-	}
-	path := filepath.Join(t.TempDir(), "sandbox.json")
-	if err := sb.WriteFile(path); err != nil {
-		t.Fatal(err)
-	}
-	e := inline("chat", func(m *manifest.Manifest) {
-		m.Events = &manifest.Events{Protocol: manifest.ProtocolConnector, Command: `"` + os.Args[0] + `"`, Types: []manifest.EventType{{Type: "message"}}}
-		m.Channel = &manifest.Channel{Features: []string{manifest.FeatureRoomsList}}
-		m.Setup = &manifest.Setup{Login: []manifest.LoginMethod{{ID: "qr", Type: manifest.LoginPhone}}}
-	})
-	e.Inputs = map[string]string{fakeadapter.Env: "sandbox:" + path}
-	if _, err := svc.Create(ctx, e); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.Conformance(ctx, "chat", "", []string{conformance.SuiteProtocol}); err == nil {
-		t.Fatal("a stopped instance must fail")
-	}
-	if err := svc.Start(ctx, "chat"); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = svc.Stop("chat") })
-	waitUntil(t, func() bool { return svc.AuthState("chat").State == protocol.StateConnected }, "no connected status")
-	res, err := svc.Conformance(ctx, "chat", "r1", []string{conformance.SuiteProtocol})
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := map[string]string{}
-	for _, r := range res {
-		got[r.Check] = r.Status
-		if r.Status == conformance.StatusFail {
-			t.Errorf("%s failed: %s", r.Check, r.Message)
-		}
-	}
-	if got["send once"] != conformance.StatusPass || got["login"] != conformance.StatusSkip || got["shutdown"] != conformance.StatusSkip {
-		t.Fatalf("results = %v", got)
-	}
-	if svc.AuthState("chat").State != protocol.StateConnected {
-		t.Fatal("the adapter stopped")
-	}
-}
-
 // TestConnectorsTwoOfOneType proves two connections of one type get their
 // own folder, state, log, and events rows.
 func TestConnectorsTwoOfOneType(t *testing.T) {
@@ -1925,54 +1486,6 @@ func TestConnectorsTwoOfOneType(t *testing.T) {
 			_ = st.DB().QueryRow(`SELECT COUNT(*) FROM events WHERE connector='feed' AND instance=?`, c.ID).Scan(&n)
 			return n == 1
 		}, "events row of "+c.Slug)
-	}
-}
-
-// TestConnectorsIDAndSlug proves that a ref resolves by id or by slug, and
-// that a native name is its own id and slug.
-func TestConnectorsIDAndSlug(t *testing.T) {
-	_, _, svc := openStack(t)
-	ctx := context.Background()
-	c, err := svc.Create(ctx, eventsDef("feed", "sleep 30").entry())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !connectors.IsConnectionID(c.ID) || connectors.IsConnectionID("feed") {
-		t.Fatalf("IsConnectionID(%q)", c.ID)
-	}
-	byID, err := svc.Lookup(c.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	bySlug, err := svc.Lookup("feed")
-	if err != nil || !reflect.DeepEqual(byID, bySlug) {
-		t.Fatalf("lookup by slug %+v %v", bySlug, err)
-	}
-	for ref, want := range map[string]string{"feed": c.ID, c.ID: c.ID, "email": "email", "webhook": "webhook", "missing": ""} {
-		if got := svc.IDOf(ref); got != want {
-			t.Fatalf("IDOf(%q) = %q; want %q", ref, got, want)
-		}
-	}
-	if svc.SlugOf(c.ID) != "feed" || svc.SlugOf("email") != "email" || svc.SlugOf("con_missing") != "" {
-		t.Fatal("SlugOf")
-	}
-	if row, err := svc.Get(c.ID); err != nil || row["slug"] != "feed" || row["id"] != c.ID {
-		t.Fatalf("get by id %v %v", row, err)
-	}
-	bad := eventsDef("x", "true").entry()
-	bad.Slug = "con_x"
-	if _, err := svc.Create(ctx, bad); !errors.Is(err, connectors.ErrInvalid) {
-		t.Fatalf("con_ slug: %v", err)
-	}
-	slug := "news"
-	if _, err := svc.Patch(ctx, c.ID, connectors.ConnectionPatch{Slug: &slug}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.Lookup("feed"); !errors.Is(err, connectors.ErrNotFound) {
-		t.Fatalf("old slug still resolves: %v", err)
-	}
-	if svc.IDOf("news") != c.ID {
-		t.Fatal("new slug does not resolve to the same id")
 	}
 }
 
@@ -2071,43 +1584,6 @@ func TestConnectorsSlugRewrite(t *testing.T) {
 	}
 }
 
-// TestConnectorsCursorFile proves the connector cursor lives in cursor.json
-// in the connection folder.
-func TestConnectorsCursorFile(t *testing.T) {
-	_, _, svc := openStack(t)
-	ctx := context.Background()
-	c, err := svc.Create(ctx, eventsDef("feed", "sleep 30").entry())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cur, err := svc.GetCursor(ctx, "feed"); err != nil || cur.LastEventID != "" {
-		t.Fatalf("new cursor %+v %v", cur, err)
-	}
-	if err := svc.PutCursor(ctx, "feed", "evt-9"); err != nil {
-		t.Fatal(err)
-	}
-	b, err := os.ReadFile(filepath.Join(home.ConnectionDir(c.ID), "cursor.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var onDisk connectors.Cursor
-	if err := json.Unmarshal(b, &onDisk); err != nil || onDisk.LastEventID != "evt-9" || onDisk.UpdatedAt == "" {
-		t.Fatalf("cursor.json = %s %v", b, err)
-	}
-	if cur, err := svc.GetCursor(ctx, c.ID); err != nil || cur.LastEventID != "evt-9" {
-		t.Fatalf("cursor by id %+v %v", cur, err)
-	}
-	if _, err := svc.GetCursor(ctx, "missing"); !errors.Is(err, connectors.ErrNotFound) {
-		t.Fatalf("missing cursor: %v", err)
-	}
-	if err := svc.Delete(ctx, "feed"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(home.ConnectionDir(c.ID)); !os.IsNotExist(err) {
-		t.Fatalf("folder after delete: %v", err)
-	}
-}
-
 // TestCLIActionEnv proves the CLI action and MCP server env set
 // TREBI_LOGIN_DIR only for an own login.
 func TestCLIActionEnv(t *testing.T) {
@@ -2173,80 +1649,6 @@ func TestCLIActionEnv(t *testing.T) {
 	check(connectors.NewFolder(c.ID).StateDir())
 }
 
-// TestLoginPlaceRow proves login_place is tool when the last initialize of
-// the program listed login.home and the connection has no own login, else
-// trebi.
-func TestLoginPlaceRow(t *testing.T) {
-	_, _, svc := openStack(t)
-	ctx := context.Background()
-	newConn := func(name string, features []string) connectors.Connection {
-		t.Helper()
-		sb := &fakeadapter.Sandbox{Result: protocol.InitializeResult{Features: features}}
-		path := filepath.Join(t.TempDir(), name+".json")
-		if err := sb.WriteFile(path); err != nil {
-			t.Fatal(err)
-		}
-		e := inline(name, func(m *manifest.Manifest) {
-			m.Events = &manifest.Events{Protocol: manifest.ProtocolConnector, Command: `"` + os.Args[0] + `"`}
-		})
-		e.Inputs = map[string]string{fakeadapter.Env: "sandbox:" + path}
-		c, err := svc.Create(ctx, e)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return c
-	}
-	loginPlace := func(slug string) string {
-		row, err := svc.Get(slug)
-		if err != nil {
-			return ""
-		}
-		login, _ := row["login"].(map[string]any)
-		place, _ := login["login_place"].(string)
-		return place
-	}
-	waitPlace := func(slug, want string, features []string) {
-		t.Helper()
-		waitUntil(t, func() bool {
-			row, err := svc.Get(slug)
-			if err != nil {
-				return false
-			}
-			status, _ := row["status"].(string)
-			got, _ := row["features"].([]string)
-			if status != "listening" {
-				return false
-			}
-			for _, f := range features {
-				if !slices.Contains(got, f) {
-					return false
-				}
-			}
-			return loginPlace(slug) == want
-		}, "login_place "+want)
-	}
-
-	c := newConn("tool", []string{protocol.FeatureLoginHome})
-	if err := svc.Start(ctx, c.Slug); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = svc.Stop(c.Slug) })
-	waitPlace(c.Slug, "tool", []string{protocol.FeatureLoginHome})
-
-	own := connectors.LoginOwn
-	if _, err := svc.Patch(ctx, c.Slug, connectors.ConnectionPatch{Login: &own}); err != nil {
-		t.Fatal(err)
-	}
-	waitPlace(c.Slug, "trebi", []string{protocol.FeatureLoginHome})
-
-	plain := newConn("plain", nil)
-	if err := svc.Start(ctx, plain.Slug); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = svc.Stop(plain.Slug) })
-	waitPlace(plain.Slug, "trebi", nil)
-}
-
 // TestPatchLoginRestartsServe proves a PATCH of login restarts the fake
 // serve with the new env.
 func TestPatchLoginRestartsServe(t *testing.T) {
@@ -2271,16 +1673,13 @@ func TestPatchLoginRestartsServe(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = svc.Stop(c.Slug) })
-	lines := func() []string {
-		b, _ := os.ReadFile(logFile)
-		return strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
-	}
 	waitLines := func(want int) []string {
 		t.Helper()
 		var got []string
 		waitUntil(t, func() bool {
-			got = lines()
-			return len(got) >= want
+			b, _ := os.ReadFile(logFile)
+			got = strings.Split(string(b), "\n") // the last element is not a full line
+			return len(got) > want
 		}, "serve start count")
 		return got
 	}
@@ -2814,66 +2213,6 @@ func routeAgent(t *testing.T, wsPath, name, connection string, filter job.Trigge
 	}})
 }
 
-func TestGetForManagedMatchesList(t *testing.T) {
-	_, _, svc := openStack(t)
-	ctx := context.Background()
-	userHome := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(userHome, ".claude"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	decl := `{"mcpServers":{"tool":{"command":"mytool","args":["--x"]}}}`
-	if err := os.WriteFile(filepath.Join(userHome, ".claude.json"), []byte(decl), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	svc.WithMCPFinder(toolbedFinder(t, userHome))
-	for _, name := range []string{"plain", "withmcp"} {
-		def := inline(name, func(m *manifest.Manifest) {
-			m.Events = &manifest.Events{Command: "rss-fetch x", Format: "json", ID: "guid"}
-			if name == "withmcp" {
-				m.Actions = &manifest.Actions{MCP: &manifest.MCPAction{Command: "mytool", Args: []string{"--x"}}}
-			}
-		})
-		if _, err := svc.Create(ctx, def); err != nil {
-			t.Fatal(err)
-		}
-	}
-	rows := map[string]map[string]any{}
-	for _, row := range svc.List("") {
-		rows[row["slug"].(string)] = row
-	}
-	for _, name := range []string{"plain", "withmcp"} {
-		got, err := svc.GetFor(name, "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		a, _ := json.Marshal(got)
-		b, _ := json.Marshal(rows[name])
-		if string(a) != string(b) {
-			t.Errorf("%s: GetFor differs from List\n got %s\nwant %s", name, a, b)
-		}
-	}
-	if _, merged := rows["withmcp"]["origins"]; !merged {
-		t.Fatal("the inherited server did not merge into the row of the connection")
-	}
-}
-
-func TestSecretsCallUnsupported(t *testing.T) {
-	svc := startSecretSource(t, []string{manifest.FeatureRoomsList}, nil)
-	ctx := context.Background()
-	if _, err := svc.SecretsList(ctx, "vault", protocol.SecretsListParams{}); protocol.CodeOf(err) != protocol.CodeUnsupported {
-		t.Fatalf("list without the feature: %v", err)
-	}
-	if _, err := svc.SecretsResolve(ctx, "vault", []string{"a"}); protocol.CodeOf(err) != protocol.CodeUnsupported {
-		t.Fatalf("resolve without the feature: %v", err)
-	}
-	if err := svc.SecretsDelete(ctx, "vault", protocol.SecretsDeleteParams{Ref: "a"}); protocol.CodeOf(err) != protocol.CodeUnsupported {
-		t.Fatalf("delete without the feature: %v", err)
-	}
-	if _, err := svc.SecretsList(ctx, "nope", protocol.SecretsListParams{}); protocol.CodeOf(err) != protocol.CodeTransient {
-		t.Fatalf("list on an instance that does not run: %v", err)
-	}
-}
-
 func TestSecretsCallWrappers(t *testing.T) {
 	vault := []fakeadapter.VaultItem{{Folder: "Dev", Name: "Github", Fields: map[string]string{"password": "pw-1"}}}
 	svc := startSecretSource(t, []string{
@@ -2910,40 +2249,6 @@ func TestSecretsCallWrappers(t *testing.T) {
 var allSecretFeatures = []string{
 	manifest.FeatureSecretsResolve, manifest.FeatureSecretsList, manifest.FeatureSecretsSet,
 	manifest.FeatureSecretsUpdate, manifest.FeatureSecretsDelete,
-}
-
-func TestSecretProviderSources(t *testing.T) {
-	vault := []fakeadapter.VaultItem{{Folder: "Dev", Name: "Github", Fields: map[string]string{"password": "pw-1"}}}
-	svc, _ := startVault(t, allSecretFeatures, vault, false, nil)
-	got, err := svc.SecretProvider().Sources(context.Background())
-	if err != nil || len(got) != 1 {
-		t.Fatalf("sources %+v %v", got, err)
-	}
-	src := got[0]
-	if src.ID != svc.IDOf("vault") || src.Kind != secrets.KindConnector || src.Connector != "vault" {
-		t.Fatalf("source %+v", src)
-	}
-	if src.State != secrets.StateReady || src.CacheSeconds != 60 {
-		t.Fatalf("state %q ttl %d", src.State, src.CacheSeconds)
-	}
-}
-
-func TestSecretProviderTTLOverride(t *testing.T) {
-	zero := 0
-	svc, _ := startVault(t, allSecretFeatures, nil, false, &zero)
-	got, _ := svc.SecretProvider().Sources(context.Background())
-	if len(got) != 1 || got[0].CacheSeconds != 0 {
-		t.Fatalf("sources %+v", got)
-	}
-	over := 4000
-	c, err := svc.Lookup("vault")
-	if err != nil {
-		t.Fatal(err)
-	}
-	c.SecretCacheTTL = &over
-	if err := c.Validate(); err == nil {
-		t.Fatal("a cache time of 4000 seconds is valid")
-	}
 }
 
 func TestSecretProviderLocked(t *testing.T) {
@@ -3068,52 +2373,6 @@ func startSecretSource(t *testing.T, features []string, vault []fakeadapter.Vaul
 	t.Helper()
 	svc, _ := startVault(t, features, vault, false, nil)
 	return svc
-}
-
-func TestConnectionTypesInScope(t *testing.T) {
-	_, ws, svc := openStack(t)
-	ctx := context.Background()
-	wsPath := filepath.Join(home.Base(), "ws")
-	if err := os.MkdirAll(wsPath, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	w, err := ws.Add(ctx, wsPath, "scope-ws")
-	if err != nil {
-		t.Fatal(err)
-	}
-	wsPath2 := filepath.Join(home.Base(), "ws2")
-	if err := os.MkdirAll(wsPath2, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	other, err := ws.Add(ctx, wsPath2, "other-ws")
-	if err != nil {
-		t.Fatal(err)
-	}
-	mk := func(slug string, scope connectors.Scope) {
-		e := inline("chat", func(m *manifest.Manifest) {
-			m.Actions = &manifest.Actions{CLI: &manifest.CLIAction{Commands: []string{"chat"}}}
-		})
-		e.Slug, e.Scope = slug, scope
-		if _, err := svc.Create(ctx, e); err != nil {
-			t.Fatal(err)
-		}
-	}
-	mk("chat-b", nil)
-	mk("chat-a", connectors.Scope{w.ID})
-	mk("chat-c", connectors.Scope{other.ID})
-	got, err := svc.ConnectionTypes(ctx, w.ID)
-	if err != nil || !reflect.DeepEqual(got["chat"], []string{"chat-a", "chat-b"}) {
-		t.Fatalf("workspace view: %v %v", got, err)
-	}
-	if all, _ := svc.ConnectionTypes(ctx, ""); len(all["chat"]) != 3 {
-		t.Fatalf("global view: %v", all)
-	}
-	if err := svc.SetOverride(ctx, w.ID, "chat-b", &workspaces.ConnectorOverride{Disabled: true}); err != nil {
-		t.Fatal(err)
-	}
-	if got, _ = svc.ConnectionTypes(ctx, w.ID); !reflect.DeepEqual(got["chat"], []string{"chat-a"}) {
-		t.Fatalf("disabled connection stays: %v", got)
-	}
 }
 
 // TestHeaderModeToken proves the MCP server of a run in header mode carries

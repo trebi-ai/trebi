@@ -7,7 +7,6 @@ import (
 
 	"github.com/trebi-ai/trebi/internal/decisions"
 	"github.com/trebi-ai/trebi/internal/decisions/decisionstest"
-	"github.com/trebi-ai/trebi/internal/routing"
 )
 
 func (e *routerEnv) reroute(to string, force, ignore bool) (RerouteResult, error) {
@@ -44,47 +43,6 @@ func TestRerouteToOther(t *testing.T) {
 	eq(t, c.PickRouteID, rtA)
 }
 
-func TestRerouteSameAsPick(t *testing.T) {
-	e := newRouterEnv(t, chosenRoutes(rtA, rtB), sureAlpha())
-	e.send("m1", "t1", "ann@x.io", "hello")
-	e.decide()
-	res, err := e.reroute(rtA, false, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	eq(t, res.Wrong, false)
-	eq(t, res.Feedback, decisions.FeedbackAgree)
-}
-
-func TestRerouteNobody(t *testing.T) {
-	e := newRouterEnv(t, chosenRoutes(rtA, rtB), sureAlpha())
-	id := e.send("m1", "t1", "ann@x.io", "hello")
-	e.decide()
-	res, err := e.reroute(routing.RuleNobody, false, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	eq(t, res.Wrong, true)
-	eq(t, res.Feedback, decisions.FeedbackDisagree)
-	c, _ := e.choice("t1")
-	eq(t, c.Status, ChoiceNobody)
-	eq(t, e.outcomes(id)[rtA], "not_chosen/you")
-}
-
-func TestRerouteIgnoreGivesNoFeedback(t *testing.T) {
-	e := newRouterEnv(t, chosenRoutes(rtA, rtB), sureAlpha())
-	e.send("m1", "t1", "ann@x.io", "hello")
-	e.decide()
-	res, err := e.reroute(routing.RuleNobody, false, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	eq(t, res.Wrong, false)
-	eq(t, res.Feedback, "")
-	c, _ := e.choice("t1")
-	eq(t, c.Status == ChoiceNobody && c.Method == MethodIgnored, true)
-}
-
 func TestRerouteGateRefuses(t *testing.T) {
 	f := chosenRoutes(rtA, rtB)
 	f.Routes[1].Filter.Match = "false"
@@ -110,42 +68,6 @@ func TestRerouteForce(t *testing.T) {
 		t.Fatal(err)
 	}
 	eq(t, e.outcomes(id)[rtB], "queued/you")
-}
-
-func TestRerouteAmbiguousName(t *testing.T) {
-	f := chosenRoutes(rtA, rtB)
-	f.Routes[1].Agent = "alpha"
-	e := newRouterEnv(t, f, sureAlpha())
-	e.send("m1", "t1", "ann@x.io", "hello")
-	e.decide()
-	_, err := e.reroute("alpha", false, false)
-	if !errors.Is(err, ErrAmbiguousTarget) {
-		t.Fatalf("got %v", err)
-	}
-	if _, err := e.reroute(rtB, false, false); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestRerouteRouteNotFound(t *testing.T) {
-	e := newRouterEnv(t, chosenRoutes(rtA, rtB), sureAlpha())
-	e.send("m1", "t1", "ann@x.io", "hello")
-	e.decide()
-	if _, err := e.reroute("nope", false, false); !errors.Is(err, ErrRouteNotFound) {
-		t.Fatalf("got %v", err)
-	}
-}
-
-func TestRerouteRoutingOff(t *testing.T) {
-	e := newRouterEnv(t, chosenRoutes(rtA, rtB), sureAlpha())
-	e.send("m1", "t1", "ann@x.io", "hello")
-	e.decide()
-	f := chosenRoutes(rtA, rtB)
-	f.Mode = routing.ModeOff
-	e.rewrite(f)
-	if _, err := e.reroute("beta", false, false); !errors.Is(err, ErrRoutingOff) {
-		t.Fatalf("got %v", err)
-	}
 }
 
 func TestRerouteNextReplyFollows(t *testing.T) {

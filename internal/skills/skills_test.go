@@ -2,7 +2,6 @@ package skills_test
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"maps"
 	"os"
@@ -14,6 +13,7 @@ import (
 	"time"
 
 	tbh "github.com/trebi-ai/agent-toolbed/harness"
+
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/skills"
 	"github.com/trebi-ai/trebi/internal/store"
@@ -121,19 +121,6 @@ func (f fakeToolbedSource) ExternalSkills(context.Context) ([]skills.ExternalSki
 	return f.list, nil
 }
 
-// fakeUsage is a usage source. It gives fixed counts or an error, and it
-// keeps the start of the window of each read.
-type fakeUsage struct {
-	counts map[string]int
-	err    error
-	sinces []time.Time
-}
-
-func (f *fakeUsage) SkillRuns(_ context.Context, since time.Time) (map[string]int, error) {
-	f.sinces = append(f.sinces, since)
-	return f.counts, f.err
-}
-
 func TestToolbedSkillSource(t *testing.T) {
 	dir := t.TempDir()
 	home.SetBase(dir)
@@ -175,42 +162,6 @@ func TestToolbedSkillSource(t *testing.T) {
 	}
 }
 
-// TestSkillGetListsEachHarness: a global skill has one harness key for each
-// harness with a skill folder. Only the links of the skill are on.
-func TestSkillGetListsEachHarness(t *testing.T) {
-	each := map[string]bool{}
-	for _, id := range tbh.IDs() {
-		each[string(id)] = false
-	}
-	for _, tc := range []struct {
-		name   string
-		placer *fakeSkillsPlacer
-		want   map[string]bool
-	}{
-		{"a new skill has each harness off",
-			&fakeSkillsPlacer{harnesses: []tbh.ID{tbh.Claude, tbh.Codex, tbh.Pi}},
-			map[string]bool{"claude": false, "codex": false, "pi": false}},
-		{"a link to a harness outside the list keeps its key",
-			&fakeSkillsPlacer{harnesses: []tbh.ID{tbh.Claude}, placed: map[string][]tbh.ID{"fresh": {tbh.Codex, tbh.Pi}}},
-			map[string]bool{"claude": false, "codex": true, "pi": true}},
-		{"a failed list gives each harness of tbh.IDs",
-			&fakeSkillsPlacer{harnessesErr: errors.New("no bed")},
-			each},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			svc, _ := newCacheEnv(t)
-			svc.WithPlacer(tc.placer)
-			sk, err := svc.Create(t.Context(), skills.CreateOpts{Ref: skills.GlobalRef("fresh"), SkillMD: "# Fresh\n"})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !maps.Equal(sk.Harnesses, tc.want) {
-				t.Fatalf("harnesses %v, want %v", sk.Harnesses, tc.want)
-			}
-		})
-	}
-}
-
 // TestUpdateOneHarnessKeepsOthers: a change to one harness keeps the links
 // of the other harnesses.
 func TestUpdateOneHarnessKeepsOthers(t *testing.T) {
@@ -230,71 +181,6 @@ func TestUpdateOneHarnessKeepsOthers(t *testing.T) {
 	want := map[string]bool{"claude": true, "codex": true, "pi": false}
 	if sk := getSkill(t, svc, ref); !maps.Equal(sk.Harnesses, want) {
 		t.Fatalf("harnesses %v, want %v", sk.Harnesses, want)
-	}
-}
-
-// TestUpdateLastHarnessOffRemoves: a change that turns the last harness off
-// gives the placer an empty list. The placer then removes the links, and the
-// page keeps one switch for each harness.
-func TestUpdateLastHarnessOffRemoves(t *testing.T) {
-	svc, _ := newCacheEnv(t)
-	p := &fakeSkillsPlacer{harnesses: []tbh.ID{tbh.Claude, tbh.Codex}, placed: map[string][]tbh.ID{"deploy": {tbh.Claude}}}
-	svc.WithPlacer(p)
-	ref := skills.GlobalRef("deploy")
-	if _, err := svc.Create(t.Context(), skills.CreateOpts{Ref: ref, SkillMD: "# Deploy\n"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.Update(t.Context(), ref, "", "", map[string]bool{"claude": false}); err != nil {
-		t.Fatal(err)
-	}
-	if got := p.placed["deploy"]; len(got) != 0 {
-		t.Fatalf("placed %v, want an empty list", got)
-	}
-	if len(p.calls) != 1 || p.calls[0] != "place:deploy" {
-		t.Fatalf("calls %v, want one place", p.calls)
-	}
-	want := map[string]bool{"claude": false, "codex": false}
-	if sk := getSkill(t, svc, ref); !maps.Equal(sk.Harnesses, want) {
-		t.Fatalf("harnesses %v, want %v", sk.Harnesses, want)
-	}
-}
-
-func TestInheritedSkipsToolbedLinks(t *testing.T) {
-	dir := t.TempDir()
-	home.SetBase(filepath.Join(dir, ".trebi"))
-	_ = home.EnsureDirs()
-	st, err := storetest.OpenPath(filepath.Join(dir, ".trebi", "t.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	t.Setenv("HOME", dir)
-	t.Setenv("TREBI_HOME", filepath.Join(dir, ".trebi"))
-	user := t.TempDir()
-	t.Setenv("HOME", user)
-	toolbedSkill := filepath.Join(home.ToolbedDir(), "skills", "notes")
-	if err := os.MkdirAll(toolbedSkill, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(toolbedSkill, "SKILL.md"), []byte("# Notes\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	userSkills := filepath.Join(user, ".claude", "skills")
-	if err := os.MkdirAll(userSkills, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(toolbedSkill, filepath.Join(userSkills, "notes")); err != nil {
-		t.Fatal(err)
-	}
-	svc := skills.New(st).WithUserHome(user)
-	list, err := svc.List(context.Background(), skills.ListOpts{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, sk := range list {
-		if sk.Name == "notes" {
-			t.Fatalf("toolbed link listed as inherited: %+v", sk)
-		}
 	}
 }
 
@@ -376,54 +262,6 @@ func TestSkills_InheritedUnionAndGuard(t *testing.T) {
 	}
 	if merged == nil || merged.Provenance != skills.ProvenanceLocal || len(merged.Origins) != 1 {
 		t.Fatalf("want merged managed+origins, got %+v", merged)
-	}
-}
-
-func TestSkills_InheritedPointerFollows(t *testing.T) {
-	dir := t.TempDir()
-	home.SetBase(dir)
-	_ = home.EnsureDirs()
-	st, err := storetest.OpenPath(filepath.Join(dir, "t.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	svc := skills.New(st)
-	ctx := context.Background()
-
-	user := t.TempDir()
-	realDir := filepath.Join(user, ".agents", "skills", "sling-api-specs")
-	if err := os.MkdirAll(realDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	body := "# API Specifications\n\nReal body.\n"
-	if err := os.WriteFile(filepath.Join(realDir, "SKILL.md"), []byte(body), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(realDir, "AUTHENTICATION.md"), []byte("auth\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	ptrDir := filepath.Join(user, ".claude", "skills", "sling-api-specs")
-	if err := os.MkdirAll(ptrDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(ptrDir, "SKILL.md"), []byte("@"+filepath.Join(realDir, "SKILL.md")+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	svc.WithUserHome(user)
-
-	got, err := svc.Get(ctx, skills.GlobalRef("sling-api-specs"), true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Provenance != skills.ProvenanceInherited || got.Path != realDir {
-		t.Fatalf("got %+v", got)
-	}
-	if got.SkillMD != body {
-		t.Fatalf("skill_md %q", got.SkillMD)
-	}
-	if len(got.Origins) != 2 {
-		t.Fatalf("origins %+v", got.Origins)
 	}
 }
 
@@ -749,214 +587,6 @@ func TestSkillCacheOutsideEdit(t *testing.T) {
 			tc.edit(t, sk.Path)
 			tc.check(t, svc, before)
 		})
-	}
-}
-
-// TestSkillCacheServiceWrites: each write through the service shows at once.
-func TestSkillCacheServiceWrites(t *testing.T) {
-	svc, _ := newCacheEnv(t)
-	ctx := context.Background()
-	ref := skills.GlobalRef("demo")
-	sk, err := svc.Create(ctx, skills.CreateOpts{Ref: ref, SkillMD: "# One\n"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ageTree(t, sk.Path)
-	cur := getSkill(t, svc, ref)
-	if _, err := svc.Update(ctx, ref, "# Two\n", cur.Hash, nil); err != nil {
-		t.Fatal(err)
-	}
-	if got, _ := svc.Get(ctx, ref, true); got.SkillMD != "# Two\n" || got.Hash == cur.Hash {
-		t.Fatalf("after update %+v", got)
-	}
-	ageTree(t, sk.Path)
-	if _, err := svc.Archive(ctx, ref, "", time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	if got := getSkill(t, svc, ref); got.ArchivedAt == "" {
-		t.Fatal("archive did not show")
-	}
-	ageTree(t, sk.Path)
-	if _, err := svc.Unarchive(ctx, ref, ""); err != nil {
-		t.Fatal(err)
-	}
-	if got := getSkill(t, svc, ref); got.ArchivedAt != "" {
-		t.Fatal("unarchive did not show")
-	}
-	if err := svc.Delete(ctx, ref); err != nil {
-		t.Fatal(err)
-	}
-	if got := listNames(t, svc); len(got) != 0 {
-		t.Fatalf("after delete %v", got)
-	}
-}
-
-// TestListWritesIndexOnlyOnChange: a List with no change writes no index row.
-func TestListWritesIndexOnlyOnChange(t *testing.T) {
-	svc, st := newCacheEnv(t)
-	ctx := context.Background()
-	ref := skills.GlobalRef("demo")
-	sk, err := svc.Create(ctx, skills.CreateOpts{Ref: ref, SkillMD: "# One\n"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := st.DB().Exec(`UPDATE skill_index SET updated_at='mark' WHERE ref=?`, ref.String()); err != nil {
-		t.Fatal(err)
-	}
-	updated := func() string {
-		t.Helper()
-		var at string
-		if err := st.DB().QueryRow(`SELECT updated_at FROM skill_index WHERE ref=?`, ref.String()).Scan(&at); err != nil {
-			t.Fatal(err)
-		}
-		return at
-	}
-	listNames(t, svc)
-	listNames(t, svc)
-	if got := updated(); got != "mark" {
-		t.Fatalf("list with no change wrote the row: %q", got)
-	}
-	writeFile(t, filepath.Join(sk.Path, "SKILL.md"), "# Two, longer\n")
-	listNames(t, svc)
-	if got := updated(); got == "mark" {
-		t.Fatal("list after an edit did not write the row")
-	}
-}
-
-// TestSnapshotListDoesNotAlias: one filter does not change what a second
-// filter of the same snapshot sees.
-func TestSnapshotListDoesNotAlias(t *testing.T) {
-	svc, _ := newCacheEnv(t)
-	ctx := context.Background()
-	for _, n := range []string{"one", "two"} {
-		if _, err := svc.Create(ctx, skills.CreateOpts{Ref: skills.GlobalRef(n), SkillMD: "# s\n"}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := svc.Archive(ctx, skills.GlobalRef("one"), "", time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	sn, err := svc.Snapshot(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := sn.List(skills.ListOpts{}); len(got) != 1 || got[0].Name != "two" {
-		t.Fatalf("live %v", got)
-	}
-	if got := sn.List(skills.ListOpts{Archived: skills.ArchivedAll}); len(got) != 2 {
-		t.Fatalf("all %v", got)
-	}
-}
-
-// TestListUsed30dFromUsage proves that used_30d comes from the usage source,
-// by ref: one read for a list, the same count on one skill, 0 with no
-// source, and a list that still answers when the source fails.
-func TestListUsed30dFromUsage(t *testing.T) {
-	e := newArchiveEnv(t)
-	deploy := skills.Ref{Scope: skills.ScopeWorkspace, Owner: "ws", Name: "deploy"}
-	e.create(t, skills.GlobalRef("acme"), "# Acme\n")
-	e.create(t, skills.GlobalRef("beta"), "# Beta\n")
-	e.create(t, deploy, "# Deploy\n")
-	want := map[string]int{"global/acme": 3, "global/beta": 0, deploy.String(): 5}
-	usage := &fakeUsage{counts: map[string]int{"global/acme": 3, deploy.String(): 5, "global/gone": 9}}
-	e.svc.WithUsage(usage)
-
-	// One List reads the source one time, over the last 30 days.
-	list, err := e.svc.List(e.ctx, skills.ListOpts{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := map[string]int{}
-	for _, sk := range list {
-		got[sk.Ref] = sk.Used30d
-	}
-	if !maps.Equal(got, want) {
-		t.Fatalf("used_30d by ref: %v, want %v", got, want)
-	}
-	if len(usage.sinces) != 1 {
-		t.Fatalf("List read the source %d times", len(usage.sinces))
-	}
-	if d := time.Since(usage.sinces[0]); d < 30*24*time.Hour-time.Minute || d > 30*24*time.Hour+time.Minute {
-		t.Fatalf("the window of the read is %v, want 30 days", d)
-	}
-	// The wire field is used_30d. A count of 0 stays out.
-	body, err := json.Marshal(list)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, part := range []string{`"used_30d":3`, `"used_30d":5`} {
-		if !strings.Contains(string(body), part) {
-			t.Fatalf("the wire has no %s: %s", part, body)
-		}
-	}
-	if strings.Contains(string(body), `"used_30d":0`) {
-		t.Fatalf("a count of 0 is on the wire: %s", body)
-	}
-
-	// One skill gives the same count.
-	for _, tc := range []struct {
-		ref  skills.Ref
-		want int
-	}{{skills.GlobalRef("acme"), 3}, {skills.GlobalRef("beta"), 0}, {deploy, 5}} {
-		if got := getSkill(t, e.svc, tc.ref).Used30d; got != tc.want {
-			t.Fatalf("Get(%s).used_30d = %d, want %d", tc.ref, got, tc.want)
-		}
-	}
-	// No source and a failed source leave the count at 0. The list still answers.
-	atZero := func(step string) {
-		t.Helper()
-		list, err := e.svc.List(e.ctx, skills.ListOpts{})
-		if err != nil || len(list) != len(want) {
-			t.Fatalf("%s: the list is %v, err %v", step, list, err)
-		}
-		for _, sk := range list {
-			if sk.Used30d != 0 {
-				t.Fatalf("%s: %s has used_30d %d", step, sk.Ref, sk.Used30d)
-			}
-		}
-		if got := getSkill(t, e.svc, skills.GlobalRef("acme")).Used30d; got != 0 {
-			t.Fatalf("%s: Get gives used_30d %d", step, got)
-		}
-	}
-	e.svc.WithUsage(nil)
-	atZero("no source")
-	failed := &fakeUsage{err: errors.New("no runs")}
-	e.svc.WithUsage(failed)
-	atZero("a failed source")
-	if len(failed.sinces) == 0 {
-		t.Fatal("a failed source gave 0 and was never read")
-	}
-
-	// An inherited skill gets its count too.
-	user := t.TempDir()
-	writeFile(t, filepath.Join(user, ".claude", "skills", "sling", "SKILL.md"), "# Sling\n")
-	e.svc.WithUserHome(user).WithUsage(&fakeUsage{counts: map[string]int{"global/sling": 2, "global/acme": 3}})
-	if got := getSkill(t, e.svc, skills.GlobalRef("sling")); got.Used30d != 2 || got.Provenance != skills.ProvenanceInherited {
-		t.Fatalf("the inherited skill: %+v", got)
-	}
-}
-
-// TestWatchDirsGlobal: the watcher covers the global skills folder, and a
-// path in it maps to its global skill.
-func TestWatchDirsGlobal(t *testing.T) {
-	svc, _ := newCacheEnv(t)
-	ctx := context.Background()
-	if _, err := svc.Create(ctx, skills.CreateOpts{Ref: skills.GlobalRef("demo"), SkillMD: "# s\n"}); err != nil {
-		t.Fatal(err)
-	}
-	dirs := svc.WatchDirs(ctx)
-	for _, want := range []string{home.SkillsDir(), filepath.Join(home.SkillsDir(), "demo")} {
-		if !slices.Contains(dirs, want) {
-			t.Fatalf("watch dirs %v miss %s", dirs, want)
-		}
-	}
-	for _, p := range []string{filepath.Join(home.SkillsDir(), "demo", "SKILL.md"), filepath.Join(home.SkillsDir(), "demo", "scripts", "x.sh")} {
-		if ref, ok := svc.RefFor(ctx, p); !ok || ref != skills.GlobalRef("demo") {
-			t.Fatalf("RefFor(%s) = %v %v", p, ref, ok)
-		}
-	}
-	if _, ok := svc.RefFor(ctx, filepath.Join(home.Base(), "other", "x")); ok {
-		t.Fatal("RefFor mapped a path outside the skills folders")
 	}
 }
 

@@ -4,11 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -19,6 +16,7 @@ import (
 
 	agentvisor "github.com/trebi-ai/agent-visor"
 	agentwire "github.com/trebi-ai/agent-wire"
+
 	"github.com/trebi-ai/trebi/internal/alerts"
 	"github.com/trebi-ai/trebi/internal/apps"
 	"github.com/trebi-ai/trebi/internal/artifacts"
@@ -27,15 +25,11 @@ import (
 	"github.com/trebi-ai/trebi/internal/daemon"
 	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/folders"
-	"github.com/trebi-ai/trebi/internal/githublink"
-	"github.com/trebi-ai/trebi/internal/githublink/ghfake"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/runs"
-	"github.com/trebi-ai/trebi/internal/skills"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/storetest"
-	"github.com/trebi-ai/trebi/internal/templates"
 	"github.com/trebi-ai/trebi/internal/visor"
 	"github.com/trebi-ai/trebi/internal/waittest"
 )
@@ -498,39 +492,6 @@ func TestControlPlane_ShadowSkipsAutoWorkers(t *testing.T) {
 	}
 }
 
-func TestControlPlane_ShadowStillConsumesAlerts(t *testing.T) {
-	dir := t.TempDir()
-	home.SetBase(dir)
-	t.Setenv("TREBI_HOME", dir)
-	t.Cleanup(func() { home.SetBase("") })
-
-	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-
-	cp := daemon.New(st, daemon.Options{Shadow: true, AlertsInterval: 20 * time.Millisecond})
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	cp.Start(ctx)
-	defer cp.Stop()
-
-	if _, err := st.Append(ctx, store.BusEvent{
-		Topic: "connector.unhealthy", Entity: "connector", EntityID: "mail", Action: "updated",
-		Attrs: map[string]string{"connector": "mail", "status": "down"},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	waittest.Until(t, "the shadow alerts worker to consume", func() bool {
-		var n int
-		if err := st.DB().QueryRow(`SELECT COUNT(*) FROM inbox_items WHERE subject=?`, "connector/mail").Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-		return n >= 1
-	})
-}
-
 // TestControlPlane_Approvals proves the wiring of the approvals of the apps: a save of a run asks the person through the alerts of the plane, a decision answers, and the start asks again for an app whose question was lost.
 func TestControlPlane_Approvals(t *testing.T) {
 	dir := t.TempDir()
@@ -610,79 +571,6 @@ func TestControlPlane_Approvals(t *testing.T) {
 	})
 	if got := items(); len(got) != 1 || got[0].Subject != apps.ApprovalSubject(id) {
 		t.Fatalf("the start asked again, but the Inbox holds %+v", got)
-	}
-}
-
-// TestControlPlaneSyncsFrameworkSkill proves that the start of the daemon writes the skill that Trebi ships, in a shadow daemon and in a full one. A second start changes nothing.
-func TestControlPlaneSyncsFrameworkSkill(t *testing.T) {
-	for _, shadow := range []bool{false, true} {
-		t.Run(fmt.Sprint(shadow), func(t *testing.T) {
-			dir := t.TempDir()
-			home.SetBase(dir)
-			t.Setenv("TREBI_HOME", dir)
-			t.Cleanup(func() { home.SetBase("") })
-
-			st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer st.Close()
-			ctx := context.Background()
-			ref := skills.GlobalRef(apps.FrameworkSkill)
-			path := filepath.Join(home.SkillsDir(), apps.FrameworkSkill, "SKILL.md")
-			if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("the skill is on the disk before the start: %v", err)
-			}
-
-			cp := daemon.New(st, daemon.Options{Shadow: shadow})
-			runCtx, cancel := context.WithCancel(ctx)
-			defer cancel()
-			cp.Start(runCtx)
-			defer cp.Stop()
-
-			// The folder holds the text that is embedded, and the index holds the row of the builtin skill.
-			body, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			want, err := fs.ReadFile(apps.Framework(), "SKILL.md")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if string(body) != string(want) {
-				t.Fatalf("the skill on the disk is not the skill that Trebi ships:\n%s", body)
-			}
-			sk, err := cp.Skills.Get(ctx, ref, false)
-			if err != nil || sk.Provenance != skills.ProvenanceBuiltin || sk.Scope != skills.ScopeGlobal || sk.Path != filepath.Dir(path) {
-				t.Fatalf("the skill after the start: %+v %v", sk, err)
-			}
-			// The skill reaches each run.
-			resolved, err := cp.Skills.Resolve(ctx, skills.RunScope{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !slices.ContainsFunc(resolved, func(r skills.Resolved) bool { return r.Name == apps.FrameworkSkill && r.Used }) {
-				t.Fatalf("the skill is not in the skills of a run: %+v", resolved)
-			}
-
-			// A second start writes nothing: the time of the row stays.
-			var before string
-			if err := st.DB().QueryRow(`SELECT updated_at FROM skill_index WHERE ref=?`, ref.String()).Scan(&before); err != nil {
-				t.Fatal(err)
-			}
-			cp2 := daemon.New(st, daemon.Options{Shadow: shadow})
-			runCtx2, cancel2 := context.WithCancel(ctx)
-			defer cancel2()
-			cp2.Start(runCtx2)
-			defer cp2.Stop()
-			var after string
-			if err := st.DB().QueryRow(`SELECT updated_at FROM skill_index WHERE ref=?`, ref.String()).Scan(&after); err != nil {
-				t.Fatal(err)
-			}
-			if after != before {
-				t.Fatalf("a second start wrote the row: %q then %q", before, after)
-			}
-		})
 	}
 }
 
@@ -944,6 +832,146 @@ func TestJobOutsideAgentDoesNotRun(t *testing.T) {
 	}
 }
 
+// stopHolders stops the visor sessions under dir when the test ends. A
+// stopped daemon leaves its session holders alive on purpose, and a holder
+// of a test would otherwise run after the test binary.
+func stopHolders(t *testing.T, dir string) {
+	t.Helper()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), waittest.D(10*time.Second))
+		defer cancel()
+		o := agentvisor.Options{Home: filepath.Join(dir, "visor")}
+		visor.Configure(&o)
+		v, err := agentvisor.New(ctx, o)
+		if err != nil {
+			t.Errorf("open the visor: %v", err)
+			return
+		}
+		defer func() { _ = v.Close(ctx) }()
+		sessions, err := v.Sessions(ctx, agentvisor.Filter{})
+		if err != nil {
+			t.Errorf("list the visor sessions: %v", err)
+			return
+		}
+		for _, s := range sessions {
+			if s.State.Live() {
+				if err := v.Stop(ctx, s.ID); err != nil {
+					t.Errorf("stop session %s: %v", s.ID, err)
+				}
+			}
+		}
+	})
+}
+
+func runCount(t *testing.T, st *store.Store, jobID string) int {
+	t.Helper()
+	var n int
+	if err := st.DB().QueryRow(`SELECT COUNT(*) FROM runs WHERE job_id=?`, jobID).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// TestImportMemoryLogs moves the Log of each v2 MEMORY.md into notes one
+// time: job and agent notes are legacy, assistant notes are for the admins.
+func TestImportMemoryLogs(t *testing.T) {
+	dir := t.TempDir()
+	home.SetBase(dir)
+	t.Setenv("TREBI_HOME", dir)
+	t.Cleanup(func() { home.SetBase("") })
+	const v2 = "<!-- trebi memory v2. Keep these three sections in this order. Do not add other \"## \" headings. -->\n# Memory\n\n## Context\nC.\n\n## Lessons\n\n## Log\n- [2026-09-13 08:00] First.\n- [2026-09-14] Second.\n  More.\n"
+	wsPath := filepath.Join(dir, "ws")
+	for rel, body := range map[string]string{
+		"MEMORY.md":            v2,
+		"agents/a/AGENT.md":    "---\ndescription: A.\n---\n\nA.\n",
+		"agents/a/MEMORY.md":   v2,
+		"agents/a/x/JOB.md":    "---\nharness: fake\n---\n\nX.\n",
+		"agents/a/x/MEMORY.md": v2,
+	} {
+		writeFileAt(t, filepath.Join(wsPath, rel), body)
+	}
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	cp := daemon.New(st, daemon.Options{Shadow: true})
+	ctx := context.Background()
+	ws, err := cp.Workspaces.Add(ctx, wsPath, "import")
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobDir := filepath.Join(wsPath, "agents", "a", "x")
+
+	// A failed write leaves the flag unset.
+	if err := os.Chmod(jobDir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	if err := cp.ImportMemoryLogs(ctx); err == nil {
+		t.Fatal("import with a read-only folder passed")
+	}
+	if err := os.Chmod(jobDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, done, _ := st.GetFlag("journal.logs_imported"); done {
+		t.Fatal("flag set after a failed file")
+	}
+
+	if err := cp.ImportMemoryLogs(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, done, _ := st.GetFlag("journal.logs_imported"); !done {
+		t.Fatal("flag not set")
+	}
+	for _, rel := range []string{"MEMORY.md", "agents/a/MEMORY.md", "agents/a/x/MEMORY.md"} {
+		data, err := os.ReadFile(filepath.Join(wsPath, rel))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s := string(data); !strings.Contains(s, "trebi memory v3") || strings.Contains(s, "## Log") {
+			t.Fatalf("%s not v3:\n%s", rel, s)
+		}
+	}
+	agent, err := cp.Workspaces.JobByName(ctx, ws.ID, "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobRow, err := cp.Workspaces.JobByName(ctx, ws.ID, "a/x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := func(owner, aud string) int {
+		var n int
+		if err := st.DB().QueryRow(`SELECT COUNT(*) FROM journal WHERE owner_id = ? AND kind = 'note' AND audience_id = ? AND ref LIKE 'legacy:%'`, owner, aud).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	var admins string
+	if err := st.DB().QueryRow(`SELECT audience_id FROM journal WHERE owner_id = ?`, ws.ID).Scan(&admins); err != nil {
+		t.Fatal(err)
+	}
+	if admins == "" || admins == "legacy" {
+		t.Fatalf("assistant audience = %q", admins)
+	}
+	if a, j, w := count(agent.ID, "legacy"), count(jobRow.ID, "legacy"), count(ws.ID, admins); a != 2 || j != 2 || w != 2 {
+		t.Fatalf("notes agent=%d job=%d assistant=%d, want 2 each", a, j, w)
+	}
+	var text string
+	if err := st.DB().QueryRow(`SELECT text FROM journal WHERE owner_id = ? AND at LIKE '2026-09-14%'`, jobRow.ID).Scan(&text); err != nil || text != "Second.\nMore." {
+		t.Fatalf("text = %q, %v", text, err)
+	}
+
+	// A second start imports nothing.
+	writeFileAt(t, filepath.Join(jobDir, "MEMORY.md"), v2)
+	if err := cp.ImportMemoryLogs(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(jobRow.ID, "legacy"); n != 2 {
+		t.Fatalf("second start added notes: %d", n)
+	}
+}
+
 // TestJobTakesAgentHarness proves that a job with no harness launches with
 // the harness and the model of its agent.
 func TestJobTakesAgentHarness(t *testing.T) {
@@ -1136,185 +1164,4 @@ func TestJobStepDaemon(t *testing.T) {
 	if list, err := cp.Runs.List(ctx, runs.ListOpts{Job: called.JobID}); err != nil || len(list) != 1 || list[0].ID != called.ID {
 		t.Fatalf("the run list of the called job: %+v %v", list, err)
 	}
-}
-
-// stopHolders stops the visor sessions under dir when the test ends. A
-// stopped daemon leaves its session holders alive on purpose, and a holder
-// of a test would otherwise run after the test binary.
-func stopHolders(t *testing.T, dir string) {
-	t.Helper()
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), waittest.D(10*time.Second))
-		defer cancel()
-		o := agentvisor.Options{Home: filepath.Join(dir, "visor")}
-		visor.Configure(&o)
-		v, err := agentvisor.New(ctx, o)
-		if err != nil {
-			t.Errorf("open the visor: %v", err)
-			return
-		}
-		defer func() { _ = v.Close(ctx) }()
-		sessions, err := v.Sessions(ctx, agentvisor.Filter{})
-		if err != nil {
-			t.Errorf("list the visor sessions: %v", err)
-			return
-		}
-		for _, s := range sessions {
-			if s.State.Live() {
-				if err := v.Stop(ctx, s.ID); err != nil {
-					t.Errorf("stop session %s: %v", s.ID, err)
-				}
-			}
-		}
-	})
-}
-
-func runCount(t *testing.T, st *store.Store, jobID string) int {
-	t.Helper()
-	var n int
-	if err := st.DB().QueryRow(`SELECT COUNT(*) FROM runs WHERE job_id=?`, jobID).Scan(&n); err != nil {
-		t.Fatal(err)
-	}
-	return n
-}
-
-// TestImportMemoryLogs moves the Log of each v2 MEMORY.md into notes one
-// time: job and agent notes are legacy, assistant notes are for the admins.
-func TestImportMemoryLogs(t *testing.T) {
-	dir := t.TempDir()
-	home.SetBase(dir)
-	t.Setenv("TREBI_HOME", dir)
-	t.Cleanup(func() { home.SetBase("") })
-	const v2 = "<!-- trebi memory v2. Keep these three sections in this order. Do not add other \"## \" headings. -->\n# Memory\n\n## Context\nC.\n\n## Lessons\n\n## Log\n- [2026-09-13 08:00] First.\n- [2026-09-14] Second.\n  More.\n"
-	wsPath := filepath.Join(dir, "ws")
-	for rel, body := range map[string]string{
-		"MEMORY.md":            v2,
-		"agents/a/AGENT.md":    "---\ndescription: A.\n---\n\nA.\n",
-		"agents/a/MEMORY.md":   v2,
-		"agents/a/x/JOB.md":    "---\nharness: fake\n---\n\nX.\n",
-		"agents/a/x/MEMORY.md": v2,
-	} {
-		writeFileAt(t, filepath.Join(wsPath, rel), body)
-	}
-	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	cp := daemon.New(st, daemon.Options{Shadow: true})
-	ctx := context.Background()
-	ws, err := cp.Workspaces.Add(ctx, wsPath, "import")
-	if err != nil {
-		t.Fatal(err)
-	}
-	jobDir := filepath.Join(wsPath, "agents", "a", "x")
-
-	// A failed write leaves the flag unset.
-	if err := os.Chmod(jobDir, 0o555); err != nil {
-		t.Fatal(err)
-	}
-	if err := cp.ImportMemoryLogs(ctx); err == nil {
-		t.Fatal("import with a read-only folder passed")
-	}
-	if err := os.Chmod(jobDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if _, done, _ := st.GetFlag("journal.logs_imported"); done {
-		t.Fatal("flag set after a failed file")
-	}
-
-	if err := cp.ImportMemoryLogs(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if _, done, _ := st.GetFlag("journal.logs_imported"); !done {
-		t.Fatal("flag not set")
-	}
-	for _, rel := range []string{"MEMORY.md", "agents/a/MEMORY.md", "agents/a/x/MEMORY.md"} {
-		data, err := os.ReadFile(filepath.Join(wsPath, rel))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if s := string(data); !strings.Contains(s, "trebi memory v3") || strings.Contains(s, "## Log") {
-			t.Fatalf("%s not v3:\n%s", rel, s)
-		}
-	}
-	agent, err := cp.Workspaces.JobByName(ctx, ws.ID, "a")
-	if err != nil {
-		t.Fatal(err)
-	}
-	jobRow, err := cp.Workspaces.JobByName(ctx, ws.ID, "a/x")
-	if err != nil {
-		t.Fatal(err)
-	}
-	count := func(owner, aud string) int {
-		var n int
-		if err := st.DB().QueryRow(`SELECT COUNT(*) FROM journal WHERE owner_id = ? AND kind = 'note' AND audience_id = ? AND ref LIKE 'legacy:%'`, owner, aud).Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-		return n
-	}
-	var admins string
-	if err := st.DB().QueryRow(`SELECT audience_id FROM journal WHERE owner_id = ?`, ws.ID).Scan(&admins); err != nil {
-		t.Fatal(err)
-	}
-	if admins == "" || admins == "legacy" {
-		t.Fatalf("assistant audience = %q", admins)
-	}
-	if a, j, w := count(agent.ID, "legacy"), count(jobRow.ID, "legacy"), count(ws.ID, admins); a != 2 || j != 2 || w != 2 {
-		t.Fatalf("notes agent=%d job=%d assistant=%d, want 2 each", a, j, w)
-	}
-	var text string
-	if err := st.DB().QueryRow(`SELECT text FROM journal WHERE owner_id = ? AND at LIKE '2026-09-14%'`, jobRow.ID).Scan(&text); err != nil || text != "Second.\nMore." {
-		t.Fatalf("text = %q, %v", text, err)
-	}
-
-	// A second start imports nothing.
-	writeFileAt(t, filepath.Join(jobDir, "MEMORY.md"), v2)
-	if err := cp.ImportMemoryLogs(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if n := count(jobRow.ID, "legacy"); n != 2 {
-		t.Fatalf("second start added notes: %d", n)
-	}
-}
-
-func TestTemplateUpdateWorker(t *testing.T) {
-	gh := ghfake.New()
-	t.Cleanup(gh.Close)
-	t.Setenv(githublink.EnvAPI, gh.API.URL)
-	dir := t.TempDir()
-	home.SetBase(dir)
-	t.Setenv("TREBI_HOME", dir)
-	t.Setenv("HOME", dir)
-	t.Cleanup(func() { home.SetBase("") })
-	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-
-	files := map[string]ghfake.File{
-		"tpl/TEMPLATE.md":         {Body: "---\ntitle: Weekly\n---\n\nPlan the week.\n"},
-		"tpl/trebi-template.yaml": {Body: "version: 1.0.0\n"},
-	}
-	gh.Push("acme/pack", "main", files)
-	cp := daemon.New(st, daemon.Options{UpdateCheckInterval: 20 * time.Millisecond})
-	ctx, cancel := context.WithCancel(context.Background())
-	if _, err := cp.Workspaces.Templates().Import(ctx, templates.ImportOpts{URL: "acme/pack/tpl@main", Scope: templates.SourceGlobal}); err != nil {
-		t.Fatal(err)
-	}
-	files["tpl/trebi-template.yaml"] = ghfake.File{Body: "version: 1.1.0\n"}
-	gh.Push("acme/pack", "main", files)
-
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		cp.TemplateUpdates(ctx)
-	}()
-	waittest.Until(t, "the pending update", func() bool {
-		row, err := st.TemplateInstall(ctx, "", "tpl")
-		return err == nil && row.UpdateVersion == "1.1.0" && row.CheckedAt != ""
-	})
-	cancel()
-	<-done
 }

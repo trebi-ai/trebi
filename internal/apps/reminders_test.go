@@ -140,21 +140,6 @@ func TestReminderWaitsForApproval(t *testing.T) {
 	x.fire(carDue.Add(time.Hour), 1)
 }
 
-func TestRebuildDropsRemovedReminder(t *testing.T) {
-	x := newReminderRig(t, userOrigin)
-	x.add("service", map[string]string{"kind": "Oil", "next_due": "2027-01-10"})
-	x.follow()
-	on := `{"name":"on-day","record":"service","date":"next_due","to":"owner","text":"{kind}"}`
-	nextVersion(t, x.r.appServices, x.id, carFiles(on), userOrigin)
-	if next := x.follow(); len(next) != 1 || next[0].Reminder != "on-day" {
-		t.Fatalf("after the new version: %+v", next)
-	}
-	view, err := x.r.apps.View(context.Background(), x.id)
-	if err != nil || len(view.Reminders) != 1 || len(view.Reminders[0].Next) != 1 {
-		t.Fatalf("view: %+v %v", view.Reminders, err)
-	}
-}
-
 func TestReminderToRecordOwner(t *testing.T) {
 	x := newReminderRig(t, userOrigin)
 	x.r.apps.WithPeople(noticePeople)

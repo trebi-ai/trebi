@@ -13,9 +13,10 @@ import (
 	"strings"
 	"time"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/trebi-ai/trebi/internal/notify"
 	"github.com/trebi-ai/trebi/internal/platform"
-	"gopkg.in/yaml.v3"
 )
 
 // Path source labels for config show (whether declared in config.yaml).
@@ -374,19 +375,6 @@ func EntriesToTreeMap(entries []PathEntry) map[string]any {
 		setNested(root, strings.Split(e.Key, "."), leaf)
 	}
 	return root
-}
-
-// SortedPaths returns known config keys for completion/docs.
-func SortedPaths() []string {
-	cfg := defaultConfig()
-	cfg.applyDefaults()
-	ents := cfg.PathEntries(nil)
-	paths := make([]string, len(ents))
-	for i, e := range ents {
-		paths[i] = e.Key
-	}
-	sort.Strings(paths)
-	return paths
 }
 
 // FilterPathEntries keeps entries matching any pattern. Non-glob patterns are

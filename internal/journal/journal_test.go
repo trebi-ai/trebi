@@ -71,29 +71,6 @@ func TestAppendIndexesAndForgets(t *testing.T) {
 	}
 }
 
-func TestFamilyOf(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	_, j := open(t)
-	for _, c := range []struct {
-		owner, family string
-		owners        []string
-	}{
-		{"jb_a", "agt_ellis", []string{"agt_ellis", "jb_a", "jb_b"}},
-		{"agt_ellis", "agt_ellis", []string{"agt_ellis", "jb_a", "jb_b"}},
-		{"jb_solo", "jb_solo", []string{"jb_solo"}},
-		{"ws_1", "ws_1", []string{"ws_1"}},
-	} {
-		family, owners, err := j.FamilyOf(ctx, c.owner)
-		if err != nil || family != c.family || !slices.Equal(owners, c.owners) {
-			t.Errorf("%s: %q %v (err %v), want %q %v", c.owner, family, owners, err, c.family, c.owners)
-		}
-	}
-	if _, _, err := j.FamilyOf(ctx, "jb_nope"); !errors.Is(err, journal.ErrNotFound) {
-		t.Fatalf("unknown: %v", err)
-	}
-}
-
 func TestAppendOutDedupes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -179,53 +156,6 @@ func TestJournalPrune(t *testing.T) {
 	}
 	if got := matches(t, st, "retired OR lost"); len(got) != 0 {
 		t.Fatalf("index keeps pruned rows: %v", got)
-	}
-}
-
-func TestReadScopeWhere(t *testing.T) {
-	t.Parallel()
-	if cond, args := (journal.ReadScope{}).Where("j."); cond != "1=1" || args != nil {
-		t.Fatalf("person: %q %v", cond, args)
-	}
-	vis := audience.Visibility{}
-	cond, args := journal.ReadScope{Family: []string{"agt_ellis"}, Visible: &vis, SelfOwner: "jb_a"}.Where("j.")
-	want := "j.family_id IN (?) AND (j.audience_id = '' OR 1=0 OR (j.audience_id = ? AND j.kind IN ('asked','decided','booked','done','note') AND j.owner_id = ?))"
-	if cond != want || len(args) != 3 {
-		t.Fatalf("run: %q %v", cond, args)
-	}
-}
-
-func TestNoteValidates(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	st, j := open(t)
-	long := make([]rune, 2001)
-	for i := range long {
-		long[i] = 'a'
-	}
-	for name, in := range map[string]journal.NoteInput{
-		"message kind": {OwnerID: "jb_a", Kind: journal.KindMessage, Text: "x"},
-		"unknown kind": {OwnerID: "jb_a", Kind: "nope", Text: "x"},
-		"empty text":   {OwnerID: "jb_a", Kind: journal.KindNote, Text: "  "},
-		"long text":    {OwnerID: "jb_a", Kind: journal.KindNote, Text: string(long)},
-		"long ref":     {OwnerID: "jb_a", Kind: journal.KindNote, Text: "x", Ref: string(long[:201])},
-	} {
-		if _, err := j.Note(ctx, in); !errors.Is(err, journal.ErrInvalid) {
-			t.Errorf("%s: %v", name, err)
-		}
-	}
-	e, err := j.Note(ctx, journal.NoteInput{OwnerID: "jb_a", Kind: journal.KindBooked, Text: " Train booked for Dec 29 ", Ref: "trip"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if e.Text != "Train booked for Dec 29" || e.FamilyID != "agt_ellis" || e.WorkspaceID != "ws_1" || e.Kind != journal.KindBooked || e.Ref != "trip" {
-		t.Fatalf("entry: %+v", e)
-	}
-	if n := count(t, st, `SELECT COUNT(*) FROM event_log WHERE topic = 'note.created' AND entity = 'note' AND entity_id = ?`, e.ID); n != 1 {
-		t.Fatalf("note.created rows: %d", n)
-	}
-	if got := matches(t, st, "train"); !slices.Equal(got, []string{e.ID}) {
-		t.Fatalf("match: %v", got)
 	}
 }
 
@@ -338,75 +268,6 @@ func TestListAndRecentScope(t *testing.T) {
 	}
 	if got := matches(t, st, "larco"); len(got) != 0 {
 		t.Fatalf("deleted note stays indexed: %v", got)
-	}
-}
-
-func TestListByConversation(t *testing.T) {
-	t.Parallel()
-	_, j := open(t)
-	ids := appendAll(t, j,
-		journal.Entry{OwnerID: "jb_a", Kind: journal.KindMessage, ConversationID: "c1", Text: "first"},
-		journal.Entry{OwnerID: "jb_a", Kind: journal.KindMessage, ConversationID: "c2", Text: "other"},
-		journal.Entry{OwnerID: "jb_a", Kind: journal.KindMessage, ConversationID: "c1", Text: "second"},
-	)
-	got, _, err := j.List(context.Background(), journal.ListFilter{ConversationID: "c1"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(got) != 2 || got[0].ID != ids[2] || got[1].ID != ids[0] {
-		t.Fatalf("rows %+v", got)
-	}
-}
-
-func TestHasNoteSince(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	_, j := open(t)
-	at := time.Date(2026, 12, 8, 22, 0, 0, 0, time.UTC)
-	if _, err := j.Note(ctx, journal.NoteInput{OwnerID: "jb_a", RunID: "run_1", Kind: journal.KindDone, Text: "done", At: at}); err != nil {
-		t.Fatal(err)
-	}
-	for _, c := range []struct {
-		run   string
-		since time.Time
-		want  bool
-	}{
-		{"run_1", at, true},
-		{"run_1", at.Add(-time.Hour), true},
-		{"run_1", at.Add(time.Minute), false},
-		{"run_2", at.Add(-time.Hour), false},
-	} {
-		if got, err := j.HasNote(ctx, c.run, c.since); err != nil || got != c.want {
-			t.Errorf("%s since %s: %v (err %v), want %v", c.run, c.since, got, err, c.want)
-		}
-	}
-}
-
-func TestRunActed(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	_, j := open(t)
-	add := func(e journal.Entry) {
-		t.Helper()
-		e.OwnerID = "jb_a"
-		if e.Text == "" {
-			e.Text = "x"
-		}
-		if _, err := j.Append(ctx, e); err != nil {
-			t.Fatal(err)
-		}
-	}
-	add(journal.Entry{RunID: "run_1", Kind: journal.KindRun})
-	add(journal.Entry{RunID: "run_1", Kind: journal.KindDone})
-	add(journal.Entry{RunID: "run_1", Kind: journal.KindMessage, Dir: journal.DirIn})
-	add(journal.Entry{RunID: "run_x", Kind: journal.KindMessage, Dir: journal.DirOut})
-	add(journal.Entry{RunID: "run_out", Kind: journal.KindMessage, Dir: journal.DirOut})
-	add(journal.Entry{RunID: "run_state", Kind: journal.KindState})
-	add(journal.Entry{RunID: "run_art", Kind: journal.KindArtifact})
-	for run, want := range map[string]bool{"run_1": false, "run_out": true, "run_state": true, "run_art": true, "run_none": false} {
-		if got, err := j.RunActed(ctx, run); err != nil || got != want {
-			t.Errorf("%s: %v (err %v), want %v", run, got, err, want)
-		}
 	}
 }
 

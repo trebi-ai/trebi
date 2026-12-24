@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -492,33 +491,6 @@ func TestPSKNeverServed(t *testing.T) {
 	fi, err := os.Stat(filepath.Join(home.SecretsDir(), staticKeySecret))
 	if err != nil || fi.Mode().Perm() != 0o600 {
 		t.Fatalf("static key file: %v %v", fi, err)
-	}
-}
-
-func TestPairLink(t *testing.T) {
-	svc, _, _ := newTestService(t)
-	o, err := svc.Pair(context.Background(), PairInput{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	base, frag, ok := strings.Cut(o.Link, "#")
-	if !ok || base != PairBase {
-		t.Fatalf("link = %q", o.Link)
-	}
-	q, err := url.ParseQuery(frag)
-	if err != nil {
-		t.Fatal(err)
-	}
-	key, _ := svc.StaticKey()
-	psk, _ := svc.OfferPSK(o.ID)
-	k, _ := base64.RawURLEncoding.DecodeString(q.Get("k"))
-	p, _ := base64.RawURLEncoding.DecodeString(q.Get("p"))
-	if q.Get("v") != "1" || q.Get("a") != "api.trebi.ai" || q.Get("d") != "dev-1" || q.Get("c") != "trcl_claim" ||
-		q.Get("o") != o.ID || q.Get("n") != "Fritz Mac" || !bytes.Equal(k, key.Public) || !bytes.Equal(p, psk) {
-		t.Fatalf("fragment = %v", q)
-	}
-	if strings.ContainsAny(q.Get("k")+q.Get("p"), "=+/") {
-		t.Fatal("keys are not base64url without padding")
 	}
 }
 

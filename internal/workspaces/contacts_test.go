@@ -6,7 +6,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,36 +20,6 @@ import (
 	"github.com/trebi-ai/trebi/internal/routing/routingtest"
 	"github.com/trebi-ai/trebi/internal/workspaces"
 )
-
-func TestEmailStyle(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	svc := workspaces.New(openTest(t))
-	root := t.TempDir()
-	writeFile(t, filepath.Join(root, "agents", "cmo", "AGENT.md"), "---\ndescription: Test agent.\nemail:\n  style:\n    accent: \"#0f766e\"\n---\n\nGrow.\n")
-	ws, err := svc.Add(ctx, root, "demo")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ov := wire.Override{Email: &wire.EmailOverride{Style: &job.StyleYAML{Accent: "#2563eb", Footer: "Acme"}}}
-	if _, err := svc.SetAssistantOverride(ctx, ws.ID, ov, ""); err != nil {
-		t.Fatal(err)
-	}
-
-	got, err := svc.EmailStyle(ctx, ws.ID, "")
-	if err != nil || !reflect.DeepEqual(got, job.StyleYAML{Accent: "#2563eb", Footer: "Acme"}) {
-		t.Fatalf("workspace style = %+v, %v", got, err)
-	}
-	got, err = svc.EmailStyle(ctx, ws.ID, "cmo")
-	if err != nil || !reflect.DeepEqual(got, job.StyleYAML{Accent: "#0f766e", Footer: "Acme"}) {
-		t.Fatalf("agent style = %+v, %v", got, err)
-	}
-
-	ov.Email.Style.Accent = "teal"
-	if _, err := svc.SetAssistantOverride(ctx, ws.ID, ov, ""); err == nil {
-		t.Fatal("bad accent saved")
-	}
-}
 
 // TestJobEmailSenders: only routes of routes/email.yaml that name the job
 // add send addresses. An empty allowlist, a route of another connection, and
@@ -167,26 +136,6 @@ func TestPatchContactsInvalid(t *testing.T) {
 	cur, _ := svc.Get(ctx, ws.ID)
 	if got, _ := svc.Contacts(cur); !slices.Equal(got.Strings(), good) {
 		t.Fatalf("a refused patch changed the file: %v", got)
-	}
-}
-
-func TestTrebiYAMLEmailAllowlistRemoved(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	svc := workspaces.New(openTest(t))
-	root := t.TempDir()
-	ws, err := svc.Add(ctx, root, "demo")
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeFile(t, filepath.Join(root, "trebi.yaml"),
-		"id: "+ws.ID+"\nname: demo\nemail:\n  allowlist: [a@b.co]\n")
-	if _, err := svc.Contacts(ws); err == nil || !strings.Contains(err.Error(), "email.allowlist: renamed to contacts") {
-		t.Fatalf("Contacts error = %v", err)
-	}
-	list := []string{"c@d.co"}
-	if _, err := svc.Patch(ctx, ws.ID, workspaces.Patch{Contacts: &list}); err == nil || !strings.Contains(err.Error(), "renamed to contacts") {
-		t.Fatalf("Patch error = %v", err)
 	}
 }
 

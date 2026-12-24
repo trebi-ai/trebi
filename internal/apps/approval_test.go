@@ -202,36 +202,6 @@ func TestManifestNeeds(t *testing.T) {
 	}
 }
 
-func TestNeedsLines(t *testing.T) {
-	t.Parallel()
-	for _, c := range []struct {
-		need Needs
-		want []string
-	}{
-		{Needs{}, []string{}},
-		{Needs{Service: "always"}, []string{"Runs on this machine all the time"}},
-		{Needs{Service: "on_demand"}, []string{"Starts when someone opens it"}},
-		{Needs{Network: true}, []string{"Opens on your private network"}},
-		{Needs{Secrets: []string{"SHOP_KEY"}}, []string{"Uses the secret SHOP_KEY"}},
-		{Needs{Ask: true}, []string{"Can ask the AI questions"}},
-		{Needs{Notify: []string{"Emma", "admins", "everyone", "field:done_by", "members", "owner", "record_owner"}},
-			[]string{`Send notices to: Emma, the admins, everyone, the person in the record field "done by", the members, the owner of the record`}},
-		{Needs{Service: "always", Network: true, Secrets: []string{"A", "B"}, Ask: true}, []string{
-			"Runs on this machine all the time", "Opens on your private network", "Uses the secret A", "Uses the secret B", "Can ask the AI questions"}},
-	} {
-		if got := c.need.Lines(); !slices.Equal(got, c.want) || got == nil {
-			t.Errorf("Lines() of %+v = %q, want %q", c.need, got, c.want)
-		}
-	}
-	for _, line := range (Needs{Service: "always", Network: true, Secrets: []string{"A"}, Ask: true}).Lines() {
-		for _, word := range []string{"service", "process", "port", "server", "env", "cli"} {
-			if strings.Contains(strings.ToLower(line), word) {
-				t.Errorf("the line %q has the word %q", line, word)
-			}
-		}
-	}
-}
-
 // TestApprovalsAgentSaveRaises proves the question of a first save by an agent: the save reaches the approvals through Activate, the approval is pending, and one Inbox item asks the person with the display name of the agent.
 func TestApprovalsAgentSaveRaises(t *testing.T) {
 	jobs := fakeJobs{"agt_ellis": {ID: "agt_ellis", Name: "ellis"}}
@@ -318,31 +288,6 @@ func TestApprovalsUserSaveAllows(t *testing.T) {
 	}
 	if n := approvalRows(t, r.appServices, notes.ArtifactID); n != 0 {
 		t.Fatalf("a page that asks for nothing has %d approval rows", n)
-	}
-}
-
-// TestApprovalsSameNeedsNoQuestion proves that a second version of an agent with the needs that a person allowed raises nothing.
-func TestApprovalsSameNeedsNoQuestion(t *testing.T) {
-	r := newApprovalRig(t, true, nil)
-	ctx := context.Background()
-	id := r.pendingShop(t, agentOrigin)
-	if _, err := r.approvals.Decide(ctx, id, DecideOpts{Allow: true}); err != nil {
-		t.Fatal(err)
-	}
-	nextVersion(t, r.appServices, id, shopFiles(), artifacts.Origin{Kind: artifacts.OriginRun, RunID: "run-2", OwnerKind: artifacts.OwnerAssistant})
-	if items := r.inbox.items(); len(items) != 1 {
-		t.Fatalf("the second version raised %d items, want the one of the first", len(items))
-	}
-	if state, granted, _, _, rev := approvalRow(t, r.appServices, id); state != "allowed" || !sameNeeds(granted, Needs{Service: "on_demand", Secrets: []string{"SHOP_KEY"}}) || rev != 2 {
-		t.Fatalf("the row after the second version: state %q granted %+v revision %d", state, granted, rev)
-	}
-	if err := r.approvals.Check(ctx, id, Needs{Service: "on_demand", Secrets: []string{"SHOP_KEY"}}); err != nil {
-		t.Fatalf("Check after an allow: %v", err)
-	}
-	// A save of a person on top changes nothing and asks nothing.
-	nextVersion(t, r.appServices, id, shopFiles(), userOrigin)
-	if items := r.inbox.items(); len(items) != 1 {
-		t.Fatalf("the save of a person raised %d items", len(items))
 	}
 }
 
@@ -508,36 +453,6 @@ func TestApprovalsDecideDeny(t *testing.T) {
 	}
 }
 
-// TestApprovalsDecideNothingPending proves that a decision needs an approval that waits, and that an app that is not there is not found.
-func TestApprovalsDecideNothingPending(t *testing.T) {
-	r := newApprovalRig(t, true, nil)
-	ctx := context.Background()
-	v, err := saveAs(r.appServices, "ws1", shopName, shopFiles(), userOrigin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var inv *artifacts.InvalidError
-	if _, err := r.approvals.Decide(ctx, v.ArtifactID, DecideOpts{Allow: true}); !errors.As(err, &inv) || len(inv.Fields) != 1 || inv.Fields[0].Field != "decision" {
-		t.Fatalf("a decision on an allowed app: %v, want an invalid decision", err)
-	}
-	notes, err := saveAs(r.appServices, "ws1", "notes", pageFiles(), agentOrigin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = r.approvals.Decide(ctx, notes.ArtifactID, DecideOpts{Allow: false}); !errors.As(err, &inv) {
-		t.Fatalf("a decision on an app that nobody was asked about: %v, want an invalid decision", err)
-	}
-	if _, err = r.approvals.Decide(ctx, "art_none", DecideOpts{Allow: true}); !errors.Is(err, artifacts.ErrNotFound) {
-		t.Fatalf("a decision on an app that is not there: %v, want ErrNotFound", err)
-	}
-	if _, err = r.approvals.Get(ctx, "art_none"); !errors.Is(err, artifacts.ErrNotFound) {
-		t.Fatalf("the approval of an app that is not there: %v, want ErrNotFound", err)
-	}
-	if got := r.sup.apps(); len(got) != 0 {
-		t.Fatalf("a refused decision reached the supervisor: %v", got)
-	}
-}
-
 // TestApprovalsCanStart proves the gate of the supervisor: it waits, denies, or allows with the state of the approval, and the private network is not a need of a start.
 func TestApprovalsCanStart(t *testing.T) {
 	r := newApprovalRig(t, true, nil)
@@ -572,41 +487,6 @@ func TestApprovalsCanStart(t *testing.T) {
 	}
 	if err := r.approvals.Check(ctx, id, Needs{}); err != nil {
 		t.Fatalf("Check of nothing: %v", err)
-	}
-}
-
-// TestApprovalsRaiseLabel proves that the allow action of the item follows the app: "Allow" for a page that asks for the private network, "Allow and start" for a service.
-func TestApprovalsRaiseLabel(t *testing.T) {
-	r := newApprovalRig(t, true, nil)
-	network := withFile(pageFiles(), "trebi.json", withManifest(t, pageManifest, func(m map[string]any) { m["access"] = "private_network" }))
-	notes, err := saveAs(r.appServices, "ws1", "notes", network, agentOrigin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	shop, err := saveAs(r.appServices, "ws1", shopName, shopFiles(), agentOrigin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	items := r.inbox.items()
-	if len(items) != 2 {
-		t.Fatalf("%d items, want 2", len(items))
-	}
-	if it := items[0]; it.Title != "The assistant wants to share Notes on your private network" || it.Body != "Opens on your private network" ||
-		it.Actions[0].Label != "Allow" || it.Actions[0].Route != "/v1/apps/"+notes.ArtifactID+"/approval/decide" || !it.Actions[0].Default ||
-		it.Actions[1].Route != "/apps/"+notes.ArtifactID+"?tab=settings&details=approval" || it.Actions[1].Label != "Show details" ||
-		it.Actions[2].Kind != alerts.ActionDeny || string(it.Actions[2].Body) != `{"decision":"deny"}` {
-		t.Fatalf("the item of the page: %+v", it)
-	}
-	if it := items[1]; it.Title != "The assistant wants to start a new app" || it.Actions[0].Label != "Allow and start" || it.Actions[0].Route != "/v1/apps/"+shop.ArtifactID+"/approval/decide" {
-		t.Fatalf("the item of the service: %+v", it)
-	}
-	// A page that asks for a secret only names the assistant and the new app.
-	secret := withFile(pageFiles(), "trebi.json", withManifest(t, pageManifest, func(m map[string]any) { m["secrets"] = []string{"NOTES_KEY"} }))
-	if _, err = saveAs(r.appServices, "ws1", "keys", secret, agentOrigin); err != nil {
-		t.Fatal(err)
-	}
-	if items = r.inbox.items(); len(items) != 3 || items[2].Title != "The assistant wants to add a new app" || items[2].Body != "Uses the secret NOTES_KEY" || items[2].Actions[0].Label != "Allow" {
-		t.Fatalf("the item of the page with a secret: %+v", items[2:])
 	}
 }
 

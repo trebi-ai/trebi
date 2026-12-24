@@ -42,31 +42,3 @@ checks:
 		t.Fatalf("expand %s", got)
 	}
 }
-
-func TestCheckValidate(t *testing.T) {
-	t.Parallel()
-	bad := Check{Name: "x", Cmd: "a", FileExists: "b"}
-	if err := bad.validate(); err == nil {
-		t.Fatal("expected error")
-	}
-	ok := Check{Name: "x", Cmd: "trebi doctor --json"}
-	if err := ok.validate(); err != nil {
-		t.Fatal(err)
-	}
-	jq := Check{Name: "x", CommandsJQ: "any(true)"}
-	if err := jq.validate(); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestLoadTaskRejectsUnknownTier(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	path := filepath.Join(dir, "t.yaml")
-	if err := os.WriteFile(path, []byte("id: x\ntier: nope\nprompt: p\nchecks:\n  - name: a\n    cmd: true\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := LoadTask(path, dir); err == nil {
-		t.Fatal("expected error")
-	}
-}

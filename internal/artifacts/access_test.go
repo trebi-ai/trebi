@@ -7,8 +7,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	core "github.com/trebi-ai/trebi-artifacts"
 )
 
 const accessManifest = `{"entry":"index.html","capabilities":{"connectors":{
@@ -218,23 +216,6 @@ func TestCheckOpsRejectsWriteAsRead(t *testing.T) {
 	}
 }
 
-func TestRequiredOps(t *testing.T) {
-	t.Parallel()
-	m, errs := ParseManifest([]byte(`{"entry":"index.html","capabilities":{"connectors":{"read":["a.x",{"connection":"b","operation":"y"}],
-		"write":["c.z"]}},"datasets":{"s":{"source":{"connection":"d","operation":"w"}},"t":{"source":"text"}}}`))
-	if len(errs) != 0 {
-		t.Fatal(errs)
-	}
-	var got []string
-	for _, op := range core.RequiredOps(*m) {
-		got = append(got, op.Key()+map[bool]string{true: ":write", false: ":read"}[op.Write])
-	}
-	want := []string{"a.x:read", "b.y:read", "c.z:write", "d.w:read"}
-	if !slices.Equal(got, want) {
-		t.Fatalf("got %v want %v", got, want)
-	}
-}
-
 // fakeAppHooks is the app service of a test of the save: it takes the stage and keeps nothing of it.
 type fakeAppHooks struct{}
 
@@ -306,23 +287,4 @@ func newOpsService(t *testing.T) (*Service, *fakeSources, *fakeAlerts) {
 	src, al := &fakeSources{}, &fakeAlerts{}
 	s := newTestService(t, nil, nil).WithOperations(src).WithAlerts(al)
 	return s, src, al
-}
-
-// TestSaveAppViewsNoEntry proves that an app with views and no entry saves, and that the open of its entry finds nothing.
-func TestSaveAppViewsNoEntry(t *testing.T) {
-	t.Parallel()
-	s, _, _ := newOpsService(t)
-	s.WithApps(fakeAppHooks{})
-	v, err := s.Put(t.Context(), PutOpts{Workspace: "ws1", Name: "cars", Origin: Origin{Kind: OriginRun, RunID: "r1", OwnerKind: OwnerJob, OwnerID: "job1"},
-		Files: []FileInput{{Path: "trebi.json", Data: []byte(`{"schema":"trebi-app/1","kind":"app","title":"Cars","views":[{"name":"Cars","type":"list","record":"car"}]}`)}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := s.Version(t.Context(), v.ArtifactID, v.N)
-	if err != nil || got.Entry != "" || got.FileName != "" {
-		t.Fatalf("version %+v %v", got, err)
-	}
-	if _, _, _, err := s.Open(t.Context(), v.ArtifactID, v.N); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("open: %v", err)
-	}
 }

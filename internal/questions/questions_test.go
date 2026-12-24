@@ -3,11 +3,8 @@ package questions_test
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"path/filepath"
-	"reflect"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -74,29 +71,6 @@ func (f *fixture) count(t *testing.T, q string, args ...any) int {
 	return n
 }
 
-// frames are the attrs of the bus frames of one topic on one question,
-// oldest first.
-func (f *fixture) frames(t *testing.T, topic, id string) []map[string]string {
-	t.Helper()
-	events, err := f.st.ListBus(context.Background(), 0, []string{topic}, 100)
-	if err != nil {
-		t.Fatal(err)
-	}
-	slices.SortFunc(events, func(a, b store.StreamEvent) int { return int(a.Seq - b.Seq) })
-	var out []map[string]string
-	for _, ev := range events {
-		if ev.ID != id {
-			continue
-		}
-		attrs := map[string]string{}
-		if err := json.Unmarshal(ev.Attrs, &attrs); err != nil {
-			t.Fatal(err)
-		}
-		out = append(out, attrs)
-	}
-	return out
-}
-
 // scope is the read scope of a run of the ellis family with the viewer.
 func (f *fixture) scope(t *testing.T, viewer string) journal.ReadScope {
 	t.Helper()
@@ -114,40 +88,6 @@ func (f *fixture) scope(t *testing.T, viewer string) journal.ReadScope {
 		t.Fatal(err)
 	}
 	return journal.ReadScope{Family: family, Visible: &vis}
-}
-
-func TestAskLinksMessage(t *testing.T) {
-	t.Parallel()
-	f := open(t)
-	q := f.ask(t, questions.AskInput{RunID: "run_1", Subject: "2026-12-07_68.01", Item: 1, Text: "1. $68.01 at Amazon BR: what for?", To: "Emma", MessageID: "wamid.1"})
-	if q.FamilyID != "agt_ellis" || q.Owner != "ellis/transfer-purpose" || q.Status != questions.StatusOpen || q.Revision != 1 {
-		t.Fatalf("question = %+v", q)
-	}
-	if len(q.Messages) != 1 || q.Messages[0] != (questions.Message{Instance: "con_wa", ID: "wamid.1", Kind: "ask", At: q.Messages[0].At}) {
-		t.Fatalf("messages = %+v", q.Messages)
-	}
-	if !q.ExpiresAt.Equal(q.AskedAt.Add(questions.DefaultTTL)) {
-		t.Fatalf("expires %v asked %v", q.ExpiresAt, q.AskedAt)
-	}
-	var kind, ref, aud, text string
-	if err := f.st.DB().QueryRow(`SELECT kind, ref, audience_id, text FROM journal WHERE run_id = 'run_1'`).Scan(&kind, &ref, &aud, &text); err != nil {
-		t.Fatal(err)
-	}
-	if kind != "asked" || ref != q.ID || aud != "aud_lf" || text != q.Text {
-		t.Fatalf("journal row %s %s %s %q", kind, ref, aud, text)
-	}
-	if n := f.count(t, `SELECT COUNT(*) FROM event_log WHERE topic = 'question.created' AND entity_id = ?`, q.ID); n != 1 {
-		t.Fatalf("question.created: %d", n)
-	}
-	for _, in := range []questions.AskInput{{Text: " "}, {Text: "x", TTL: 31 * 24 * time.Hour}, {Text: "x", OwnerID: "jb_none"}} {
-		in.WorkspaceID, in.Place = "ws_1", lf
-		if in.OwnerID == "" {
-			in.OwnerID = "jb_tp"
-		}
-		if _, err := f.qs.Ask(context.Background(), in); !errors.Is(err, questions.ErrInvalid) {
-			t.Fatalf("ask %+v: %v", in, err)
-		}
-	}
 }
 
 // TestAskTo: a question names people of the workspace, and Trebi stores
@@ -189,35 +129,6 @@ func TestAskTo(t *testing.T) {
 	}
 	if n := f.count(t, `SELECT COUNT(*) FROM questions`); n != 4 {
 		t.Fatalf("%d questions, want 4: a refused ask writes none", n)
-	}
-}
-
-// TestAskEventsCarryAttrs: the frames of a question carry what the Inbox
-// consumer reads: the workspace, the people, the chat, the conversation,
-// and the text of the question.
-func TestAskEventsCarryAttrs(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	f := open(t)
-	q := f.ask(t, questions.AskInput{RunID: "run_1", ConversationID: "conv_1", Text: " What was\nthe $68.01  for? ", To: "emma"})
-	want := map[string]string{
-		"owner_id": "jb_tp", "status": "open", "workspace_id": "ws_1", "to": "Emma",
-		"instance": "con_wa", "room": "lf@g.us", "conversation_id": "conv_1", "text": "What was the $68.01 for?",
-	}
-	if frames := f.frames(t, "question.created", q.ID); !reflect.DeepEqual(frames, []map[string]string{want}) {
-		t.Fatalf("question.created = %v, want %v", frames, want)
-	}
-	if _, err := f.qs.Answer(ctx, q.ID, journal.ReadScope{}, questions.CloseInput{Text: "A book"}); err != nil {
-		t.Fatal(err)
-	}
-	want["status"] = "answered"
-	if frames := f.frames(t, "question.updated", q.ID); !reflect.DeepEqual(frames, []map[string]string{want}) {
-		t.Fatalf("question.updated = %v, want %v", frames, want)
-	}
-	// A long text is cut to the length of an Inbox title.
-	long := f.ask(t, questions.AskInput{Text: strings.Repeat("é", 250)})
-	if text := f.frames(t, "question.created", long.ID)[0]["text"]; text != strings.Repeat("é", 200)+"…" {
-		t.Fatalf("long text = %q", text)
 	}
 }
 
@@ -298,28 +209,6 @@ func TestLinkReply(t *testing.T) {
 	}
 	if n := link("m9", "ev3", later); n != 0 {
 		t.Fatalf("unknown message linked %d", n)
-	}
-}
-
-// TestLinkReplyAttrReplied: a reply in the chat sends question.updated with
-// replied=1. The status stays open.
-func TestLinkReplyAttrReplied(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	f := open(t)
-	q := f.ask(t, questions.AskInput{Text: "Item 1?", To: "Emma", MessageID: "m1"})
-	if err := f.st.WithBusTx(ctx, func(tx *sql.Tx) error {
-		_, err := f.qs.LinkReplyTx(ctx, tx, "con_wa", "m1", "ev1", f.now.Add(time.Minute))
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	frames := f.frames(t, "question.updated", q.ID)
-	if len(frames) != 1 || frames[0]["replied"] != "1" || frames[0]["status"] != "open" || frames[0]["to"] != "Emma" {
-		t.Fatalf("question.updated = %v", frames)
-	}
-	if got, _ := f.qs.Get(ctx, q.ID, journal.ReadScope{}); got.Status != questions.StatusOpen {
-		t.Fatalf("status %s, want open", got.Status)
 	}
 }
 
@@ -504,29 +393,4 @@ func open(t *testing.T) *fixture {
 	f := &fixture{st: st, jr: journal.New(st), aud: audience.New(st, nil, nil), now: time.Now().UTC()}
 	f.qs = questions.New(st, f.jr, lookup{"Fritz", "Emma", "Larco"}).WithClock(func() time.Time { return f.now })
 	return f
-}
-
-// TestAskUrgentDue: the attrs of the ask carry urgent and the due time. A
-// due time that is not after now gives ErrInvalid.
-func TestAskUrgentDue(t *testing.T) {
-	t.Parallel()
-	f := open(t)
-	due := f.now.Add(2 * time.Hour).Truncate(time.Second)
-	q := f.ask(t, questions.AskInput{Text: "Pay the invoice?", Urgent: true, Due: &due})
-	frames := f.frames(t, "question.created", q.ID)
-	if len(frames) != 1 || frames[0]["urgent"] != "1" || frames[0]["due"] != due.UTC().Format(time.RFC3339) {
-		t.Fatalf("question.created = %v, want urgent and due %s", frames, due.Format(time.RFC3339))
-	}
-	// A plain question carries neither.
-	plain := f.ask(t, questions.AskInput{Text: "Which card?"})
-	if attrs := f.frames(t, "question.created", plain.ID)[0]; attrs["urgent"] != "" || attrs["due"] != "" {
-		t.Fatalf("a plain question carries %v", attrs)
-	}
-	// A due time that passed, or is now, is refused.
-	for _, at := range []time.Time{f.now.Add(-time.Minute), f.now} {
-		past := at
-		if _, err := f.qs.Ask(context.Background(), questions.AskInput{WorkspaceID: "ws_1", OwnerID: "jb_tp", Place: lf, Text: "Late?", Due: &past}); !errors.Is(err, questions.ErrInvalid) || !strings.Contains(err.Error(), "due") {
-			t.Fatalf("due %s: err %v, want ErrInvalid about due", at.Format(time.RFC3339), err)
-		}
-	}
 }

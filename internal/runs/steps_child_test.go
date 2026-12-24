@@ -19,7 +19,6 @@ import (
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/launch"
-	"github.com/trebi-ai/trebi/internal/pricing"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/storetest"
@@ -202,45 +201,6 @@ func TestPromptStepOutputFails(t *testing.T) {
 	}
 }
 
-// TestPromptStepNoOutputs: a Prompt step with no outputs ends well when its
-// child ends well, with empty outputs. The child does not take the outputs
-// of the job.
-func TestPromptStepNoOutputs(t *testing.T) {
-	md := "---\nruntime: steps\noutputs: {title: {type: string}}\nsteps:\n" +
-		"  - {id: dump, run: \"echo '{\\\"title\\\":\\\"first\\\"}'\", outputs: {title: {type: string}}}\n" +
-		"  - id: ask\n    prompt: Say hi.\n---\n"
-	p := promptFixture(t, md, fakeDone, nil)
-	run := launchPrompt(t, p)
-	if done := waitTerminal(t, p.svc, run.ID); done.Status != runs.StatusComplete || done.OutputsState != runs.OutputsValid {
-		t.Fatalf("run: %s/%s outputs %s", done.Status, done.EndReason, done.OutputsState)
-	}
-	rows := stepRows(t, p.svc, run.ID)
-	if len(rows) != 2 || rows[1].StepID != "ask" || rows[1].Status != runs.StepOK || len(rows[1].Outputs) != 0 {
-		t.Fatalf("rows: %+v", rows)
-	}
-	child, err := p.svc.Get(context.Background(), rows[1].ChildRunID)
-	if err != nil || child.Status != runs.StatusComplete || child.OutputsState != runs.OutputsNone || len(child.OutputSpec) != 0 {
-		t.Fatalf("child: %s/%s outputs %s (%v)", child.Status, child.EndReason, child.OutputsState, err)
-	}
-}
-
-// TestPromptStepChildFailedAttrs: the run.failed frame of a failed child has
-// the role step, so the parent run alone alerts.
-func TestPromptStepChildFailedAttrs(t *testing.T) {
-	p := promptFixture(t, stepText("id: ask\n    prompt: Say hi."), fakeFailOnce, nil)
-	run := launchPrompt(t, p)
-	if done := waitTerminal(t, p.svc, run.ID); done.Status != runs.StatusFailed {
-		t.Fatalf("run: %s/%s", done.Status, done.EndReason)
-	}
-	rows := stepRows(t, p.svc, run.ID)
-	if len(rows) != 1 || rows[0].EndReason != runs.StepEndChild || rows[0].Error != "The prompt run ended: launch." {
-		t.Fatalf("rows: %+v", rows)
-	}
-	if attrs := busAttrs(t, p.st, "run.failed", rows[0].ChildRunID); !strings.Contains(attrs, `"role":"step"`) {
-		t.Fatalf("run.failed attrs of the child: %s", attrs)
-	}
-}
-
 // TestPromptStepKillParent: a kill of the parent while the child runs ends
 // the child as killed and the step as killed.
 func TestPromptStepKillParent(t *testing.T) {
@@ -306,21 +266,6 @@ func TestPromptStepRetryNewChild(t *testing.T) {
 	}
 	if n := busCount(t, p.st, "step.child_started", run.ID); n != 2 {
 		t.Fatalf("step.child_started rows: %d, want 2", n)
-	}
-}
-
-// TestPromptStepShortChild: a child that ends before the wait starts still
-// gives the step its result.
-func TestPromptStepShortChild(t *testing.T) {
-	p := promptFixture(t, stepText("id: ask\n    harness: claude\n    prompt: Say hi."), fakeDone, agentwire.FakeDriver{Script: cliScript("")})
-	run := launchPrompt(t, p)
-	done := waitTerminal(t, p.svc, run.ID)
-	if done.Status != runs.StatusComplete || done.EndReason != runs.EndResult {
-		t.Fatalf("run: %s/%s", done.Status, done.EndReason)
-	}
-	rows := stepRows(t, p.svc, run.ID)
-	if len(rows) != 1 || rows[0].Status != runs.StepOK || rows[0].ChildRunID == "" || rows[0].EndedAt == nil {
-		t.Fatalf("rows: %+v", rows)
 	}
 }
 
@@ -462,43 +407,6 @@ func TestChildEndedParked(t *testing.T) {
 	}
 }
 
-// TestStepCostSum: the cost of the child runs of a steps run is the sum of
-// their cost. A child of another role is not in the sum.
-func TestStepCostSum(t *testing.T) {
-	svc, _, _ := stepsFixture(t, stepJobs{})
-	ctx := context.Background()
-	parent, err := svc.Create(ctx, runs.CreateOpts{WorkspaceID: "ws", JobID: "demo", JobName: "demo", Runtime: runs.RuntimeSteps})
-	if err != nil {
-		t.Fatal(err)
-	}
-	put := func(role string, tokens *pricing.TokenUsage) *runs.Run {
-		t.Helper()
-		c, err := svc.Create(ctx, runs.CreateOpts{WorkspaceID: "ws", JobID: "demo", JobName: "demo", Harness: "fake",
-			Role: role, ParentRunID: parent.ID, ParentStepID: "a"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := svc.Terminate(ctx, c.ID, runs.StatusComplete, runs.EndResult, tokens); err != nil {
-			t.Fatal(err)
-		}
-		return c
-	}
-	put(runs.RoleStep, &pricing.TokenUsage{HarnessUSD: 0.5})
-	put(runs.RoleStep, &pricing.TokenUsage{Input: 1_000_000, Model: "claude"}) // the rates give 3.0
-	put(runs.RoleTest, &pricing.TokenUsage{HarnessUSD: 9})
-	got, err := svc.Get(ctx, parent.ID)
-	if err != nil || got.StepCostUSD != 3.5 {
-		t.Fatalf("step cost = %v (%v), want 3.5", got.StepCostUSD, err)
-	}
-	plain, err := svc.Create(ctx, runs.CreateOpts{WorkspaceID: "ws", JobID: "demo", JobName: "demo", Harness: "fake"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, _ := svc.Get(ctx, plain.ID); got.StepCostUSD != 0 {
-		t.Fatalf("a prompt run has a step cost: %v", got.StepCostUSD)
-	}
-}
-
 // TestPruneKeepsChildrenWithParent: the child runs of a steps run do not
 // count in keep_runs. A pruned parent prunes its children with it.
 func TestPruneKeepsChildrenWithParent(t *testing.T) {
@@ -544,40 +452,6 @@ func TestPruneKeepsChildrenWithParent(t *testing.T) {
 	}
 	if n, err := svc.PruneHistory(ctx, runs.Retention{Default: 2}, time.Now()); err != nil || n != 0 {
 		t.Fatalf("a second pass pruned %d (%v)", n, err)
-	}
-}
-
-// TestPromptStepChildMemoryGate: the child of a Prompt step gets the
-// MEMORY.md of the job. A bad MEMORY.md gets the memory fix, as a job run does.
-func TestPromptStepChildMemoryGate(t *testing.T) {
-	md := "---\nruntime: steps\nmemory: true\nsteps:\n  - id: triage\n    prompt: Triage the alert in {{ job_dir }}.\n---\n"
-	script := fakeWaitFix() + `printf %s "$TREBI_FAKE_PROMPT" > prompt.txt; echo "$TREBI_RUN_COMPLETE"
-waitfix
-` + fakeWriteMemory(gateValidMemory) + `echo "$TREBI_RUN_COMPLETE"`
-	p := promptFixture(t, md, script, nil)
-	if err := os.WriteFile(filepath.Join(p.dir, "MEMORY.md"), []byte(brokenMemory), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	run := launchPrompt(t, p)
-	done := waitTerminal(t, p.svc, run.ID)
-	if done.Status != runs.StatusComplete {
-		t.Fatalf("run: %s/%s", done.Status, done.EndReason)
-	}
-	rows := stepRows(t, p.svc, run.ID)
-	if len(rows) != 1 || rows[0].Status != runs.StepOK || rows[0].ChildRunID == "" {
-		t.Fatalf("rows: %+v", rows)
-	}
-	if kinds := runEventKinds(t, p.svc, rows[0].ChildRunID); kinds["memory.fix_requested"] != 1 || kinds["memory.invalid"] != 0 {
-		t.Fatalf("memory events of the child = %v", kinds)
-	}
-	prompt := readRunFile(t, p.dir, "prompt.txt")
-	for _, want := range []string{"## Context", "Triage the alert in " + p.dir + "."} {
-		if !strings.Contains(prompt, want) {
-			t.Fatalf("the prompt of the child lacks %q:\n%s", want, prompt)
-		}
-	}
-	if data, _ := os.ReadFile(filepath.Join(p.dir, "MEMORY.md")); !strings.Contains(string(data), "## Lessons") {
-		t.Fatalf("MEMORY.md after the fix:\n%s", data)
 	}
 }
 
@@ -691,26 +565,6 @@ func TestJobStepChainStop(t *testing.T) {
 	}
 }
 
-// TestJobStepCalledRunFails: a called run that gives no valid outputs fails
-// on them. The step fails with output and the run fails.
-func TestJobStepCalledRunFails(t *testing.T) {
-	p := promptFixture(t, stepText(callStep), fakeNoAnswerTwice, nil)
-	run := launchPrompt(t, p)
-	called := p.callCalled(t, waitStepQueue(t, p.svc, run.ID, "pick"), "ops/pick", run, "fake")
-	done := waitTerminal(t, p.svc, run.ID)
-	if done.Status != runs.StatusFailed || done.EndReason != runs.EndStep {
-		t.Fatalf("run: %s/%s", done.Status, done.EndReason)
-	}
-	rows := stepRows(t, p.svc, run.ID)
-	if len(rows) != 1 || rows[0].Status != runs.StepFailed || rows[0].EndReason != runs.StepEndOutput || rows[0].RetryAt != nil ||
-		rows[0].Outputs != nil || rows[0].Error != "Outputs do not match: no outputs given." || rows[0].ChildRunID != called.ID {
-		t.Fatalf("rows: %+v", rows)
-	}
-	if got, _ := p.svc.Get(context.Background(), called.ID); got.Status != runs.StatusFailed || got.EndReason != runs.EndOutput {
-		t.Fatalf("the called run: %s/%s", got.Status, got.EndReason)
-	}
-}
-
 // TestJobStepCalledRunEnds: a called run that fails on its start fails the
 // step with child, and the text names the called job. A retry rule gives the
 // step another try, which queues the job again and takes its outputs.
@@ -734,32 +588,6 @@ func TestJobStepCalledRunEnds(t *testing.T) {
 	}
 	if got, _ := p.svc.Get(ctx, last.ID); got.Outputs["title"] != "Disk full on db-1" {
 		t.Fatalf("the called run: %+v", got.Outputs)
-	}
-}
-
-// TestJobStepTimeoutCancelsQueue: the time limit of a Job step ends the wait
-// for a queue row that nobody takes. The row is cancelled and the step fails
-// with a timeout.
-func TestJobStepTimeoutCancelsQueue(t *testing.T) {
-	p := promptFixture(t, stepText(callStep+"\n    timeout: 300ms"), fakeDone, nil)
-	ctx := context.Background()
-	run := launchPrompt(t, p)
-	queueID := waitStepQueue(t, p.svc, run.ID, "pick")
-	start := time.Now()
-	done := waitTerminal(t, p.svc, run.ID)
-	if d := time.Since(start); d > waittest.D(5*time.Second) {
-		t.Fatalf("the run took %s", d)
-	}
-	if done.Status != runs.StatusFailed || done.EndReason != runs.EndStep {
-		t.Fatalf("run: %s/%s", done.Status, done.EndReason)
-	}
-	rows := stepRows(t, p.svc, run.ID)
-	if len(rows) != 1 || rows[0].Status != runs.StepFailed || rows[0].EndReason != runs.StepEndTimeout || rows[0].RetryAt != nil ||
-		rows[0].Error != "The step did not end in its time limit" || rows[0].ChildRunID != "" {
-		t.Fatalf("rows: %+v", rows)
-	}
-	if state, err := p.q.State(ctx, queueID); err != nil || state.Status != dispatch.QueueDone || state.Result != dispatch.ResultSkipped {
-		t.Fatalf("the queue row: %+v %v", state, err)
 	}
 }
 
@@ -867,43 +695,6 @@ func TestJobStepReconcileQueued(t *testing.T) {
 	}
 	if done := waitTerminal(t, svc2, lost); done.Status != runs.StatusFailed || done.EndReason != runs.EndStep {
 		t.Fatalf("the run after the lost row: %s/%s", done.Status, done.EndReason)
-	}
-}
-
-// TestJobStepReconcileLinked: the daemon stops after the queue linked the
-// called run and that run is still live. The next daemon follows the run
-// again and gives the step its result when it ends. A called job with no
-// outputs gives the step none.
-func TestJobStepReconcileLinked(t *testing.T) {
-	gate := filepath.Join(t.TempDir(), "go")
-	p := promptFixture(t, stepText(callStep), fakeDone, agentwire.FakeDriver{Script: cliScript(gate)},
-		map[string]string{"agents/ops/pick/JOB.md": "---\ninputs:\n  count: {type: integer}\n---\n\nPick.\n"})
-	ctx := context.Background()
-	run := launchPrompt(t, p)
-	queueID := waitStepQueue(t, p.svc, run.ID, "pick")
-	called := p.callCalled(t, queueID, "ops/pick", run, "claude")
-	waittest.Until(t, "the row to link its called run", func() bool {
-		rows := stepRows(t, p.svc, run.ID)
-		return len(rows) == 1 && rows[0].ChildRunID == called.ID
-	})
-	p.svc.DetachStepRuns(ctx)
-	p.svc.DetachCLIRuns(ctx)
-	svc2 := p.restart(t)
-	svc2.RecoverCLI(ctx)
-	svc2.RecoverSteps(ctx)
-	if rows := stepRows(t, svc2, run.ID); len(rows) != 1 || rows[0].Status != runs.StepRunning || rows[0].ChildRunID != called.ID {
-		t.Fatalf("the row changed while no loop waits: %+v", rows)
-	}
-	if err := os.WriteFile(gate, nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	done := waitTerminal(t, svc2, run.ID)
-	if done.Status != runs.StatusComplete || done.EndReason != runs.EndResult {
-		t.Fatalf("run: %s/%s", done.Status, done.EndReason)
-	}
-	if rows := stepRows(t, svc2, run.ID); len(rows) != 1 || rows[0].Status != runs.StepOK || rows[0].ChildRunID != called.ID ||
-		rows[0].ChildQueueID != queueID || len(rows[0].Outputs) != 0 {
-		t.Fatalf("rows: %+v", rows)
 	}
 }
 

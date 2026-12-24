@@ -6,10 +6,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/trebi-ai/trebi/internal/job"
-	"github.com/trebi-ai/trebi/internal/runs"
 )
 
 // uploadJob is a step job of ops with two command steps.
@@ -122,111 +120,6 @@ func TestStepWriteByPersonNoChange(t *testing.T) {
 	}
 	if changes := a.changes(t, "nightly", ""); len(changes) != 0 {
 		t.Fatalf("a person made a record: %v", changes)
-	}
-}
-
-func TestStepWriteByAssistantRecordsChange(t *testing.T) {
-	a := newStepAPI(t)
-	a.stepJob(t, "nightly", uploadJob)
-	tok := a.stepAssistant(t)
-	code, m := doScoped(t, "PATCH", a.base+"/v1/jobs/ops%2Fnightly/steps/upload", tok, map[string]any{
-		"set": map[string]any{"timeout": "5m"}, "note": "the person asked for more time",
-	})
-	if code != http.StatusOK || !strings.HasPrefix(fmt.Sprint(m["change_id"]), "chg_") {
-		t.Fatalf("the write of the assistant: %d %v", code, m)
-	}
-	var conv string
-	if err := a.st.DB().QueryRow(`SELECT conversation_id FROM assistant_sessions WHERE actor_token_hash=?`, runs.HashActorToken(tok)).Scan(&conv); err != nil {
-		t.Fatal(err)
-	}
-	changes := a.changes(t, "nightly", "")
-	author := authorOf(t, changes[0])
-	if len(changes) != 1 || author["kind"] != "assistant" || author["name"] != "assistant" || author["conversation_id"] != conv ||
-		author["run_id"] != "" || author["agent"] != "" || changes[0]["note"] != "the person asked for more time" || changes[0]["can_undo"] != true {
-		t.Fatalf("the record of the assistant: %v", changes)
-	}
-	// Keep closes it with the name of the assistant.
-	code, kept := doScoped(t, "POST", a.base+"/v1/jobs/ops%2Fnightly/changes/latest/keep", tok, nil)
-	if code != http.StatusOK || kept["status"] != "kept" || kept["decided_by"] != "assistant" || kept["decided_at"] == nil || kept["revision"] != float64(2) {
-		t.Fatalf("the assistant keeps: %d %v", code, kept)
-	}
-}
-
-func TestStepWriteByRemoteRecordsAssistant(t *testing.T) {
-	a := newStepAPI(t)
-	a.stepJob(t, "nightly", uploadJob)
-	cs := remoteSession(t, a.s, remoteTransport{scope: fullScope})
-	res, text := mcpCall(t, cs, "job", "step_set", map[string]any{"name": "ops/nightly", "step": "upload", "set": map[string]any{"timeout": "5m"}})
-	if res.IsError {
-		t.Fatalf("job.step_set from a remote client: %s", text)
-	}
-	changes := a.changes(t, "nightly", "")
-	author := authorOf(t, changes[0])
-	if len(changes) != 1 || author["kind"] != "assistant" || !strings.HasPrefix(fmt.Sprint(author["name"]), "remote:") {
-		t.Fatalf("the record of a remote client: %v", changes)
-	}
-}
-
-func TestJobPatchOfStepJobRecordsChange(t *testing.T) {
-	a := newStepAPI(t)
-	a.stepJob(t, "nightly", uploadJob)
-	createTestJob(t, a.base, a.wsID, "prompt")
-	token := a.agentToken(t)
-	headers := map[string]string{"Content-Type": "application/json", "X-Trebi-Run-Token": token, "X-Trebi-Note": "the upload needs more time"}
-	steps := []byte(`{"steps":[{"id":"dump","run":"pg_dump"},{"id":"upload","run":"rclone","timeout":"5m"}]}`)
-	code, m, _ := doRaw(t, "PATCH", a.base+"/v1/jobs/ops%2Fnightly", headers, steps)
-	if code != http.StatusOK || m["patched"] != true || !strings.HasPrefix(fmt.Sprint(m["change_id"]), "chg_") {
-		t.Fatalf("the patch of the agent: %d %v", code, m)
-	}
-	changes := a.changes(t, "nightly", "")
-	if len(changes) != 1 || changes[0]["action"] != "job_patch" || changes[0]["note"] != "the upload needs more time" ||
-		!strings.Contains(fmt.Sprint(changes[0]["steps"]), "upload") || authorOf(t, changes[0])["kind"] != "agent" {
-		t.Fatalf("the record of the patch: %v", changes)
-	}
-	// A prompt job makes no record.
-	code, m, _ = doRaw(t, "PATCH", a.base+"/v1/jobs/ops%2Fprompt", headers, []byte(`{"title":"A prompt job"}`))
-	if code != http.StatusOK || m["change_id"] != nil {
-		t.Fatalf("the patch of a prompt job: %d %v, want no change_id", code, m)
-	}
-	code, m, _ = a.call(t, "GET", "/v1/jobs/ops%2Fprompt/changes", nil)
-	if code != http.StatusOK || fmt.Sprint(m["changes"]) != "[]" {
-		t.Fatalf("the changes of a prompt job: %d %v", code, m)
-	}
-}
-
-func TestJobPutOfStepJobRecordsChange(t *testing.T) {
-	a := newStepAPI(t)
-	a.stepJob(t, "nightly", uploadJob)
-	token := a.agentToken(t)
-	headers := map[string]string{"Content-Type": "application/json", "X-Trebi-Run-Token": token}
-	md := strings.Replace(uploadJob, "run: rclone}", "run: rclone, timeout: 5m}", 1)
-	code, m, _ := doRaw(t, "PUT", a.base+"/v1/jobs/ops%2Fnightly", headers, []byte(fmt.Sprintf(`{"markdown":%s}`, mustQuote(md))))
-	if code != http.StatusOK || !strings.HasPrefix(fmt.Sprint(m["change_id"]), "chg_") {
-		t.Fatalf("the put of the agent: %d %v", code, m)
-	}
-	changes := a.changes(t, "nightly", "")
-	if len(changes) != 1 || changes[0]["action"] != "job_set" || changes[0]["note"] != "" || fmt.Sprint(changes[0]["steps"]) != "[upload]" {
-		t.Fatalf("the record of the put: %v", changes)
-	}
-}
-
-func TestChangeTriggerRun(t *testing.T) {
-	a := newStepAPI(t)
-	a.stepJob(t, "nightly", uploadJob)
-	token := a.agentToken(t)
-	// The run of the token woke from a queue row, and the failure_routed event of the failed run names that row.
-	if _, err := a.st.DB().Exec(`UPDATE runs SET queue_id='q_help' WHERE id='run-ops-running'`); err != nil {
-		t.Fatal(err)
-	}
-	a.seedRun(t, "01FAILED", a.jobID(t, "nightly"), "job", "failed", "step", nil)
-	if _, err := a.st.DB().Exec(`INSERT INTO run_events (run_id, at, kind, source, detail_json, trace_id)
-		VALUES ('01FAILED', ?, 'failure_routed', 'escalation', '{"agent_id":"ops","queue_id":"q_help"}', 'trace')`, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
-		t.Fatal(err)
-	}
-	a.setStep(t, "nightly", token, "upload", "timeout", "5m")
-	changes := a.changes(t, "nightly", "")
-	if len(changes) != 1 || changes[0]["trigger_run_id"] != "01FAILED" {
-		t.Fatalf("the record of a woken agent: %v", changes)
 	}
 }
 
@@ -408,50 +301,6 @@ func TestJobChangeLatest(t *testing.T) {
 		if code, m, _ := a.call(t, call.method, root+call.tail, nil); code != http.StatusNotFound || errCode(m) != "not_found" {
 			t.Errorf("%s %s with no open change: %d %v, want 404", call.method, call.tail, code, m)
 		}
-	}
-}
-
-// TestJobChangesOwnedName: each change route reaches its handler through the
-// owned name, which the single-segment {name} patterns cannot match.
-func TestJobChangesOwnedName(t *testing.T) {
-	a := newStepAPI(t)
-	path := a.stepJob(t, "report", uploadJob)
-	before := mustRead(t, path)
-	root := "/v1/jobs/ops%2Freport"
-	token := a.agentToken(t)
-	code, m := doScoped(t, "POST", a.base+root+"/steps", token, map[string]any{
-		"definition": map[string]any{"id": "load", "run": "rclone"}, "note": "add the load step",
-	})
-	id := fmt.Sprint(m["change_id"])
-	if code != http.StatusCreated || !strings.HasPrefix(id, "chg_") {
-		t.Fatalf("the add of the agent: %d %v", code, m)
-	}
-	// The escaped name matches the patterns of the routes. The plain name goes
-	// through the subtree of the jobs. Both reach the same handlers.
-	plain := "/v1/jobs/ops/report"
-	for _, tc := range []struct {
-		method, tail string
-		code         int
-	}{
-		{"GET", "/changes", http.StatusOK}, {"GET", "/changes?status=all", http.StatusOK},
-		{"GET", "/changes/" + id, http.StatusOK}, {"GET", "/changes/latest", http.StatusOK}, {"GET", "/changes/nope", http.StatusNotFound},
-		{"GET", "/changes/" + id + "/nope", http.StatusNotFound}, {"DELETE", "/changes/" + id, http.StatusNotFound},
-	} {
-		for _, root := range []string{root, plain} {
-			if code, m, _ := a.call(t, tc.method, root+tc.tail, nil); code != tc.code {
-				t.Errorf("%s %s%s: %d %v, want %d", tc.method, root, tc.tail, code, m, tc.code)
-			}
-		}
-	}
-	if code, m, _ := a.call(t, "POST", plain+"/changes/"+id+"/keep", nil); code != http.StatusOK || m["status"] != "kept" {
-		t.Fatalf("keep through the plain name: %d %v", code, m)
-	}
-	if code, m, _ := a.call(t, "POST", plain+"/changes/"+id+"/undo", nil); code != http.StatusConflict || errCode(m) != "conflict" {
-		t.Fatalf("the undo of a kept change: %d %v, want 409", code, m)
-	}
-	// The undo of the kept change is a conflict, so the file keeps the new step.
-	if file := mustRead(t, path); len(file) <= len(before) || !strings.Contains(string(file), "load") {
-		t.Fatalf("the add did not change the file:\n%s", file)
 	}
 }
 

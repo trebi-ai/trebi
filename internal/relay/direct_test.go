@@ -565,10 +565,11 @@ func TestPairRefusals(t *testing.T) {
 	if list, err := svc.List(ctx); err != nil || len(list) != 0 {
 		t.Fatalf("clients = %v %v", list, err)
 	}
-	rows, err := st.ListBusWith(ctx, store.ListBusOpts{Topics: []string{mobile.TopicPairPending}, Limit: 100})
-	if err != nil || len(rows) != 10 {
-		t.Fatalf("events = %d %v, want 5 added and 5 ends", len(rows), err)
-	}
+	// The hub writes the end event after the request leaves the list.
+	waitUntil(t, "5 added and 5 end events", func() bool {
+		rows, err := st.ListBusWith(ctx, store.ListBusOpts{Topics: []string{mobile.TopicPairPending}, Limit: 100})
+		return err == nil && len(rows) == 10
+	})
 }
 
 func TestPairExpires(t *testing.T) {

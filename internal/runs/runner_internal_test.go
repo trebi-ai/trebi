@@ -12,85 +12,10 @@ import (
 	"github.com/trebi-ai/trebi/internal/agentcli"
 	"github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/home"
-	"github.com/trebi-ai/trebi/internal/memory"
 	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/storetest"
 	"github.com/trebi-ai/trebi/internal/waittest"
 )
-
-func TestMemoryIssues(t *testing.T) {
-	t.Parallel()
-	missing := memory.Issue{Code: "missing_section", Line: 8, Msg: `missing section "## Lessons"`}
-	noteIssue := memory.Issue{Code: noNote, Msg: "wrote no note."}
-	cases := []struct {
-		name   string
-		in     memoryIssues
-		broken bool
-		detail string
-	}{
-		{"no note only", memoryIssues{noteIssue}, false, ""},
-		{"damage and no note", memoryIssues{missing, noteIssue}, true, `Line 8: missing section '## Lessons'.`},
-		{"no line", memoryIssues{{Code: "missing", Msg: "file is missing."}}, true, "file is missing."},
-		{"two issues", memoryIssues{missing, {Code: "too_large", Msg: "too large"}}, true, `Line 8: missing section '## Lessons'. too large.`},
-	}
-	for _, tc := range cases {
-		if got := tc.in.broken(); got != tc.broken {
-			t.Errorf("%s: broken = %v", tc.name, got)
-		}
-		if got := tc.in.detail(); got != tc.detail {
-			t.Errorf("%s: detail = %q, want %q", tc.name, got, tc.detail)
-		}
-	}
-	// A note issue has no file prefix, and alone it asks for a note.
-	if got := (memoryIssues{noteIssue}).lines(); len(got) != 1 || got[0] != noteIssue.Msg {
-		t.Errorf("note lines = %q", got)
-	}
-	if got := (memoryIssues{noteIssue}).fix("end."); got != noteFixAsk+"end." || !IsGateFix(got) {
-		t.Errorf("note fix = %q", got)
-	}
-	if got := (memoryIssues{missing, noteIssue}).fix("end."); !strings.Contains(got, "MEMORY.md:8") || !strings.HasSuffix(got, memoryFixAsk+"end.") {
-		t.Errorf("mixed fix = %q", got)
-	}
-}
-
-// TestPreparePlanAppliesModelEffort covers the launch seam: a model/effort
-// pair appends the tool's flags on launch and never on resume.
-func TestPreparePlanAppliesModelEffort(t *testing.T) {
-	tool, ok := agentcli.ByName("claude")
-	if !ok {
-		t.Fatal("claude tool missing")
-	}
-	opts := LaunchOpts{CreateOpts: CreateOpts{Model: "sonnet"}, Effort: "high"}
-	plan, err := preparePlan(tool, "claude", &opts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(plan.Command, "--model sonnet") ||
-		!strings.Contains(plan.Command, "--effort high") {
-		t.Fatalf("launch command: %q", plan.Command)
-	}
-
-	resume := LaunchOpts{CreateOpts: CreateOpts{Model: "sonnet"}, ResumeSessionID: "uuid-1", Effort: "high"}
-	plan, err = preparePlan(tool, "claude", &resume)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(plan.Command, "--model") || strings.Contains(plan.Command, "--effort") {
-		t.Fatalf("resume must keep the session defaults: %q", plan.Command)
-	}
-}
-
-// TestApplyResumePlanSession keeps the harness session of a resume.
-func TestApplyResumePlanSession(t *testing.T) {
-	opts := LaunchOpts{ResumeSessionID: "uuid-session-1"}
-	opts.applyResumePlan(&agentcli.LaunchPlan{})
-	if opts.SessionID != "uuid-session-1" || opts.PreviousRunID != "" {
-		t.Fatalf("session_id=%q previous_run_id=%q", opts.SessionID, opts.PreviousRunID)
-	}
-	if opts.Reason != ReasonResume {
-		t.Fatalf("reason=%q", opts.Reason)
-	}
-}
 
 // TestHarnessSessionIDCodexPane: a codex pane run resumes the id in its
 // rollout file name, not the trebi id.

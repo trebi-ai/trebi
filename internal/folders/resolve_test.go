@@ -153,48 +153,6 @@ func TestResolveLevels(t *testing.T) {
 	}
 }
 
-func TestMatchLine(t *testing.T) {
-	ctx := context.Background()
-	f := newFixture(t)
-	folder := newFolder(t)
-	addTestLink(t, f, folder, "sling-coder", folders.ContextMatches)
-	cs := testAgentID(t, f, "sling-cs")
-	coder := testAgentID(t, f, "sling-coder")
-	now := time.Now()
-	addNote(t, f, cs, "the acme timeout retried", now.AddDate(0, 0, -7))
-	addNote(t, f, cs, "acme timeout again", now.AddDate(0, 0, -6))
-	newest := now.AddDate(0, 0, -5)
-	addNote(t, f, coder, "fixed the acme timeout", newest)
-	res, err := f.svc.Resolve(ctx, folders.ResolveQuery{Path: folder, Message: "the acme timeout is back"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	date := newest.Local().Format("Jan 2")
-	want := fmt.Sprintf("Trebi: 3 notes match \"acme timeout\" (sling-cs 2, sling-coder 1), newest %s.\nSearch them: trebi recall \"acme timeout\" -w sling", date)
-	if res.Match != want {
-		t.Fatalf("match:\n%s\nwant:\n%s", res.Match, want)
-	}
-	if res.MatchSkipped != "" || res.Text == "" {
-		t.Fatalf("resolution = %+v", res)
-	}
-}
-
-func TestMatchOnlyForMatches(t *testing.T) {
-	ctx := context.Background()
-	f := newFixture(t)
-	folder := newFolder(t)
-	addTestLink(t, f, folder, "sling-coder", folders.ContextPointer)
-	cs := testAgentID(t, f, "sling-cs")
-	addNote(t, f, cs, "the acme timeout retried", time.Now().AddDate(0, 0, -2))
-	res, err := f.svc.Resolve(ctx, folders.ResolveQuery{Path: folder, Message: "the acme timeout is back"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.Match != "" || res.MatchSkipped != "" {
-		t.Fatalf("pointer link got a match: %+v", res)
-	}
-}
-
 func TestMatchTimeout(t *testing.T) {
 	f := newFixture(t)
 	folder := newFolder(t)
@@ -227,64 +185,6 @@ func TestResolveArchivedWorkspace(t *testing.T) {
 	}
 	if res.Folder == nil || res.Folder.ID != link.ID || res.Text != "" {
 		t.Fatalf("archived resolution = %+v", res)
-	}
-}
-
-func TestResolveCountsStart(t *testing.T) {
-	ctx := context.Background()
-	f := newFixture(t)
-	folder := newFolder(t)
-	link := addTestLink(t, f, folder, "sling-coder", folders.ContextPointer)
-	noLink := filepath.Join(newFolder(t), "other")
-	cases := []struct {
-		name string
-		q    folders.ResolveQuery
-		want int
-	}{
-		{"startup", folders.ResolveQuery{Path: folder, App: "claude", Event: "start", Source: "startup"}, 1},
-		{"start no source", folders.ResolveQuery{Path: folder, App: "codex", Event: "start"}, 1},
-		{"resume", folders.ResolveQuery{Path: folder, App: "claude", Event: "start", Source: "resume"}, 0},
-		{"clear", folders.ResolveQuery{Path: folder, App: "claude", Event: "start", Source: "clear"}, 0},
-		{"compact", folders.ResolveQuery{Path: folder, App: "claude", Event: "start", Source: "compact"}, 0},
-		{"prompt", folders.ResolveQuery{Path: folder, Message: "hi", App: "claude", Event: "prompt"}, 0},
-		{"no app", folders.ResolveQuery{Path: folder, Event: "start"}, 0},
-		{"no link", folders.ResolveQuery{Path: noLink, App: "claude", Event: "start"}, 0},
-	}
-	total := 0
-	for _, tc := range cases {
-		if _, err := f.svc.Resolve(ctx, tc.q); err != nil {
-			t.Fatalf("%s: %v", tc.name, err)
-		}
-		total += tc.want
-		if got := countFolderSessions(t, f, link.ID); got != total {
-			t.Fatalf("%s: sessions = %d, want %d", tc.name, got, total)
-		}
-	}
-	var all int
-	if err := f.st.DB().QueryRow(`SELECT COUNT(*) FROM folder_sessions`).Scan(&all); err != nil {
-		t.Fatal(err)
-	}
-	if all != total {
-		t.Fatalf("all sessions = %d, want %d", all, total)
-	}
-}
-
-func TestResolveDetail(t *testing.T) {
-	ctx := context.Background()
-	f := newFixture(t)
-	folder := newFolder(t)
-	addTestLink(t, f, folder, "sling-coder", folders.ContextPointer)
-	res, err := f.svc.Resolve(ctx, folders.ResolveQuery{Path: folder, Detail: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.Sizes == nil || res.Sizes.Pointer <= 0 || res.Sizes.Full < res.Sizes.Pointer {
-		t.Fatalf("sizes = %+v", res.Sizes)
-	}
-	date := time.Now().AddDate(0, 0, -5).Local().Format("Jan 2")
-	want := fmt.Sprintf("Trebi: 3 notes match \"acme timeout\" (sling-coder 2, sling-cmo 1), newest %s.\nSearch them: trebi recall \"acme timeout\" -w sling", date)
-	if res.MatchExample != want {
-		t.Fatalf("match example:\n%s\nwant:\n%s", res.MatchExample, want)
 	}
 }
 

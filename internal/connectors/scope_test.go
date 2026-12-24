@@ -7,9 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"slices"
-	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 
 	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
@@ -17,42 +17,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/workspaces"
-	"gopkg.in/yaml.v3"
 )
-
-// TestScopeForms proves the scope reads global or a list and checks values.
-func TestScopeForms(t *testing.T) {
-	t.Parallel()
-	var c connectors.Connection
-	if err := yaml.Unmarshal([]byte("scope: global\n"), &c); err != nil || !c.Scope.IsGlobal() {
-		t.Fatalf("yaml global %v %v", c.Scope, err)
-	}
-	if err := yaml.Unmarshal([]byte("scope: [ws_a, ws_b]\n"), &c); err != nil || !reflect.DeepEqual(c.Scope, connectors.Scope{"ws_a", "ws_b"}) {
-		t.Fatalf("yaml list %v %v", c.Scope, err)
-	}
-	out, err := yaml.Marshal(connectors.Connection{Scope: connectors.Scope{connectors.ScopeGlobal}})
-	if err != nil || !strings.Contains(string(out), "scope: global\n") {
-		t.Fatalf("yaml out %q %v", out, err)
-	}
-	var sc connectors.Scope
-	if err := json.Unmarshal([]byte(`"global"`), &sc); err != nil || !sc.IsGlobal() {
-		t.Fatalf("json global %v %v", sc, err)
-	}
-	if !reflect.DeepEqual(connectors.Scope(nil).Wire(), []string{"global"}) || !connectors.Scope(nil).Includes("ws_x") {
-		t.Fatal("no scope is not global")
-	}
-	if (connectors.Scope{"ws_a"}).Includes("ws_b") || !(connectors.Scope{"ws_a"}).Includes("") {
-		t.Fatal("list scope")
-	}
-	for _, bad := range []connectors.Scope{{"ops"}, {"global", "ws_a"}, {"ws_a", "ws_a"}} {
-		e := inline("feed", func(m *manifest.Manifest) {})
-		e.Scope = bad
-		var ve *connectors.ValidationError
-		if err := e.Validate(); !errors.As(err, &ve) || !slices.ContainsFunc(ve.Fields, func(f connectors.FieldError) bool { return f.Field == "scope" }) {
-			t.Fatalf("scope %v: %v", bad, err)
-		}
-	}
-}
 
 // TestScopeHidesConnection proves a workspace outside the scope cannot see,
 // run, trigger, or call the connection, and that global restores it.

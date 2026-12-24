@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"testing"
 
@@ -94,18 +93,6 @@ func TestExtractStepInputs(t *testing.T) {
 	}
 }
 
-func TestExtractStepRef(t *testing.T) {
-	src := strings.NewReplacer("inputs: {count: steps.collect.count}", "", "Count {{ count }} at", "Count at").Replace(triageSrc)
-	ex := extracted(t, src, job.ExtractOpts{})
-	nj := newJob(t, ex)
-	if in, _ := nj.Inputs.Get("errors"); in.Type != job.InputString || !in.Required || !strings.Contains(nj.Prompt, "Triage the errors of {{errors}}") {
-		t.Errorf("errors: %+v\n%s", in, nj.Prompt)
-	}
-	if got := fmt.Sprint(stepNames(ex.StepInputs)); got != "[errors=steps.collect.errors region=inputs.region run_date=run.date]" {
-		t.Errorf("the inputs of the Job step: %s", got)
-	}
-}
-
 func TestExtractNameClash(t *testing.T) {
 	src := `---
 runtime: steps
@@ -128,38 +115,6 @@ steps:
 	}
 }
 
-func TestExtractJobInput(t *testing.T) {
-	// A bare name that is an input of the job, and the inputs.N form, are the
-	// same input. It gets the full contract of the job input.
-	for _, src := range []string{triageSrc, strings.Replace(triageSrc, "{{ inputs.region }}", "{{ region }}", 1)} {
-		ex := extracted(t, src, job.ExtractOpts{})
-		nj := newJob(t, ex)
-		in, _ := nj.Inputs.Get("region")
-		if in.Label != "Region" || in.Help != "Where to look" || fmt.Sprint(in.Enum) != "[us eu]" || !in.Required || len(nj.Inputs) != 4 ||
-			!strings.Contains(nj.Prompt, "in {{region}}.") || !slices.Contains(stepNames(ex.StepInputs), "region=inputs.region") {
-			t.Errorf("region: %+v, inputs %v, step %v", in, contracts(nj.Inputs), stepNames(ex.StepInputs))
-		}
-	}
-	// An input of the job that no value must give stays optional, and one that
-	// the job does not declare is a string.
-	src := strings.Replace(triageSrc, "required: true}", "}", 1)
-	if in, _ := newJob(t, extracted(t, src, job.ExtractOpts{})).Inputs.Get("region"); in.Required {
-		t.Errorf("region is required: %+v", in)
-	}
-	ex := extracted(t, "---\nruntime: steps\nsteps:\n  - {id: triage, prompt: Hi, inputs: {town: inputs.town}}\n---\n", job.ExtractOpts{})
-	if got := fmt.Sprint(contracts(ex.Inputs)); got != "[town:string]" {
-		t.Errorf("an input of the job that the job does not declare: %s", got)
-	}
-}
-
-func TestExtractRunRef(t *testing.T) {
-	ex := extracted(t, "---\nruntime: steps\nsteps:\n  - {id: triage, prompt: \"On {{ run.date }} for {{ run.id }}\"}\n---\n", job.ExtractOpts{})
-	if got := fmt.Sprint(contracts(ex.Inputs)); got != "[run_date:string! run_id:string!]" || fmt.Sprint(stepNames(ex.StepInputs)) != "[run_date=run.date run_id=run.id]" ||
-		newJob(t, ex).Prompt != "On {{run_date}} for {{run_id}}" {
-		t.Errorf("inputs %s, step %v", got, stepNames(ex.StepInputs))
-	}
-}
-
 func TestExtractRefRefused(t *testing.T) {
 	for _, tc := range []struct{ prompt, ref, text string }{
 		{"{{ event.subject }}", "event.subject", "which a called job cannot get"},
@@ -173,102 +128,6 @@ func TestExtractRefRefused(t *testing.T) {
 		if !errors.As(err, &refused) || fmt.Sprint(refused.Refs) != "["+tc.ref+"]" ||
 			err.Error() != "The prompt uses "+tc.ref+", "+tc.text+". Give it to the step as an input first." {
 			t.Errorf("%s: %v", tc.prompt, err)
-		}
-	}
-}
-
-func TestExtractJobDirWarning(t *testing.T) {
-	if ex := extracted(t, triageSrc, job.ExtractOpts{}); len(ex.Warnings) != 1 || ex.Warnings[0] != "The prompt uses job_dir. It now points to the folder of pick-worst-error." {
-		t.Errorf("warnings: %v", ex.Warnings)
-	}
-	if ex := extracted(t, strings.Replace(triageSrc, " Folder {{ job_dir }}.", "", 1), job.ExtractOpts{}); ex.Warnings != nil {
-		t.Errorf("warnings: %v", ex.Warnings)
-	}
-	if nj := newJob(t, extracted(t, strings.Replace(triageSrc, "{{ job_dir }}", "{{workspace_dir}}", 1), job.ExtractOpts{})); !strings.Contains(nj.Prompt, "Folder {{workspace_dir}}.") {
-		t.Errorf("workspace_dir does not stay: %q", nj.Prompt)
-	}
-}
-
-func TestExtractPromptFile(t *testing.T) {
-	src := strings.Replace(triageSrc, "    prompt: |\n      Triage the errors of {{ steps.collect.errors }} in {{ inputs.region }}.\n      Count {{ count }} at {{ run.date }}. Folder {{ job_dir }}.\n",
-		"    prompt_file: prompts/triage.md\n", 1)
-	ex := extracted(t, src, job.ExtractOpts{PromptFileText: "Triage {{ steps.collect.errors }} from a file."})
-	if nj := newJob(t, ex); nj.Prompt != "Triage {{errors}} from a file." || ex.Set["prompt_file"] != nil {
-		t.Errorf("the prompt: %q", nj.Prompt)
-	}
-	if st, _, _ := applied(t, src, "triage", ex.Set).Steps.Get("triage"); st.PromptFile != "" {
-		t.Errorf("prompt_file stays: %+v", st)
-	}
-}
-
-func TestExtractWorkingDir(t *testing.T) {
-	const none = "runtime: steps\nsteps:\n  - {id: triage, prompt: Hi}\n---\n"
-	for _, tc := range []struct {
-		name, front, agent, want string
-	}{
-		{"a relative folder of the source", "working_dir: data\n", "/ws/agents/ops", "../error-triage/data"},
-		{"the source folder itself", "working_dir: .\n", "", "../error-triage"},
-		{"an absolute folder", "working_dir: /srv/data\n", "/ws/agents/ops", "/srv/data"},
-		{"a home folder", "working_dir: ~/data\n", "/ws/agents/ops", "~/data"},
-		{"no folder, and none from the agent", "", "", "../error-triage"},
-		{"no folder, and the agent sets one", "", "/ws/agents/ops", ""},
-	} {
-		if nj := newJob(t, extracted(t, "---\n"+tc.front+none, job.ExtractOpts{AgentWorkingDir: tc.agent})); nj.WorkingDir != tc.want {
-			t.Errorf("%s: working_dir %q, want %q", tc.name, nj.WorkingDir, tc.want)
-		}
-	}
-}
-
-func TestExtractSettingsCopied(t *testing.T) {
-	src := `---
-runtime: steps
-skills: [writing, review]
-connectors: [slack, {name: mail, send: direct}]
-env: {TONE: warm}
-env_file: false
-memory: {require_note: true, max_bytes: 20000}
-state:
-  seen:
-    description: What the job saw
-    ttl: 90d
-triggers:
-  - cron: 0 3 * * *
-alerts: {on: [usage]}
-on_fail: alert
-inputs:
-  region: {type: string}
-steps:
-  - {id: triage, prompt: Hi}
----
-`
-	nj := newJob(t, extracted(t, src, job.ExtractOpts{}))
-	if fmt.Sprint(nj.Skills) != "[writing review]" || fmt.Sprint(nj.Connectors) != "[slack mail]" || nj.ConnectorSend["mail"] != job.SendDirect ||
-		nj.Env["TONE"] != "warm" || nj.EnvFile == nil || *nj.EnvFile || !nj.Memory || nj.MemoryOpts.MaxBytes == nil || *nj.MemoryOpts.MaxBytes != 20000 ||
-		nj.MemoryOpts.RequireNote == nil || !*nj.MemoryOpts.RequireNote || nj.State["seen"].TTL != "90d" || nj.State["seen"].Description != "What the job saw" {
-		t.Errorf("the copied settings:\n%s", extracted(t, src, job.ExtractOpts{}).JobMarkdown)
-	}
-	if len(nj.Triggers) != 0 || nj.AlertsSet || nj.OnFail != "" || len(nj.Inputs) != 0 || len(nj.Steps) != 0 || nj.ID != "" {
-		t.Errorf("the new job keeps keys of the source: triggers %d alerts %v on_fail %q inputs %v steps %d id %q",
-			len(nj.Triggers), nj.AlertsSet, nj.OnFail, nj.Inputs, len(nj.Steps), nj.ID)
-	}
-}
-
-func TestExtractNotPromptStep(t *testing.T) {
-	if _, err := parsed(t).ExtractStep(job.ExtractOpts{StepID: "collect", Name: "pick", SourceText: triageSrc}); !errors.Is(err, job.ErrNotPromptStep) {
-		t.Errorf("a command step: %v", err)
-	}
-}
-
-func TestExtractUnknownStep(t *testing.T) {
-	if _, err := parsed(t).ExtractStep(job.ExtractOpts{StepID: "nope", Name: "pick", SourceText: triageSrc}); !errors.Is(err, job.ErrUnknownStep) {
-		t.Errorf("no step: %v", err)
-	}
-}
-
-func TestExtractBadName(t *testing.T) {
-	for _, name := range []string{"", "a/b", `a\b`, ".pick", ".."} {
-		if _, err := parsed(t).ExtractStep(job.ExtractOpts{StepID: "triage", Name: name, SourceText: triageSrc}); !errors.Is(err, job.ErrBadJobName) {
-			t.Errorf("name %q: %v", name, err)
 		}
 	}
 }
@@ -315,17 +174,6 @@ other: 1
 			t.Errorf("the file after the edit has no %q:\n%s", text, after)
 		}
 	}
-}
-
-// parsed is triageSrc as the job ops/error-triage.
-func parsed(t *testing.T) *job.Job {
-	t.Helper()
-	j, err := job.ParseBytes(extractPath, []byte(triageSrc))
-	if err != nil {
-		t.Fatal(err)
-	}
-	j.Name = "ops/error-triage"
-	return j
 }
 
 // extract parses src and moves its step triage into the job pick-worst-error

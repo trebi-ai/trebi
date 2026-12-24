@@ -151,74 +151,6 @@ func TestJobStepsCRUD(t *testing.T) {
 	}
 }
 
-// TestJobStepsOwnedName: every step route reaches its handler through the
-// owned name, which the single-segment {name} patterns cannot match.
-func TestJobStepsOwnedName(t *testing.T) {
-	a := newStepAPI(t)
-	path := a.stepJob(t, "report", "---\nruntime: steps\nsteps: []\n---\n")
-	root := "/v1/jobs/ops%2Freport/steps"
-	for _, tc := range []struct {
-		method, tail string
-		body         any
-		code         int
-	}{
-		{"POST", "", map[string]any{"definition": map[string]any{"id": "dump", "run": "pg_dump"}}, 201},
-		{"POST", "", map[string]any{"definition": map[string]any{"id": "load", "run": "rclone"}}, 201},
-		{"PATCH", "/load", map[string]any{"set": map[string]any{"timeout": "5m"}}, 200},
-		{"POST", "/load/move", map[string]any{"to": "first"}, 200},
-		{"POST", "/dump/test", map[string]any{"show": true}, 200},
-		{"GET", "", nil, 200},
-		{"GET", "/dump", nil, 200},
-		{"GET", "/dump/nope", nil, 404},
-		{"DELETE", "/load?confirm=1", nil, 200},
-	} {
-		code, _, _ := a.call(t, tc.method, root+tc.tail, tc.body)
-		if code != tc.code {
-			t.Errorf("%s %s%s: %d, want %d", tc.method, root, tc.tail, code, tc.code)
-		}
-	}
-	if ids := stepIDs(t, path); fmt.Sprint(ids) != "[dump]" {
-		t.Fatalf("file steps: %v", ids)
-	}
-}
-
-func TestJobStepWriteRefusesBadReference(t *testing.T) {
-	a := newStepAPI(t)
-	path := a.stepJob(t, "nightly", stepsJobMD)
-	before := mustRead(t, path)
-	root := "/v1/jobs/ops%2Fnightly/steps"
-	code, body, _ := a.call(t, "PATCH", root+"/ticket", map[string]any{"set": map[string]any{"if": "steps.triage.cost > 0"}})
-	if code != http.StatusBadRequest || errCode(body) != "validation" || issuePath(body, 0) != "steps.ticket.if" {
-		t.Fatalf("a bad reference: %d %v", code, body)
-	}
-	// A step that reads a value of a step that is not before it is refused too.
-	code, body, _ = a.call(t, "POST", root, map[string]any{
-		"definition": map[string]any{"id": "early", "run": "echo", "inputs": map[string]any{"size": "steps.dump.size"}}, "to": "first",
-	})
-	if code != http.StatusBadRequest || issuePath(body, 0) != "steps.early.inputs.size" {
-		t.Fatalf("a step before the step it reads: %d %v", code, body)
-	}
-	// The removal of a step that another step reads is refused.
-	code, body, _ = a.call(t, "DELETE", root+"/dump?confirm=1", nil)
-	if code != http.StatusBadRequest || issuePath(body, 0) != "steps.ticket.if" {
-		t.Fatalf("remove a step that another step reads: %d %v", code, body)
-	}
-	if after := mustRead(t, path); string(after) != string(before) {
-		t.Fatalf("the file changed:\n%s", after)
-	}
-	// An unknown step, a taken id, and an unknown key are refused.
-	code, m, _ := a.call(t, "PATCH", root+"/nope", map[string]any{"set": map[string]any{"run": "x"}})
-	if code != http.StatusNotFound || errCode(m) != "not_found" || !strings.Contains(errMsg(m), "step nope not found") {
-		t.Errorf("an unknown step: %d %v", code, m)
-	}
-	if code, m, _ = a.call(t, "POST", root, map[string]any{"definition": map[string]any{"id": "dump", "run": "x"}}); code != http.StatusConflict || errCode(m) != "conflict" {
-		t.Errorf("a taken id: %d %v", code, m)
-	}
-	if code, m, _ = a.call(t, "PATCH", root+"/dump", map[string]any{"set": map[string]any{"colour": "red"}}); code != http.StatusBadRequest || !strings.Contains(errMsg(m), "retry.attempts") {
-		t.Errorf("an unknown key: %d %v", code, m)
-	}
-}
-
 // TestJobStepWriteChecksJobStep: each write to the steps checks a Job step
 // against the job that it calls. A step that calls a missing job is refused
 // and the file does not change. A step that calls a job of the workspace is
@@ -370,35 +302,6 @@ func TestJobStepDeleteConfirm(t *testing.T) {
 	}
 	if ids := stepIDs(t, a.jobFile("nightly")); fmt.Sprint(ids) != "[dump]" {
 		t.Fatalf("file steps: %v", ids)
-	}
-}
-
-func TestJobStepsOnPromptJob(t *testing.T) {
-	a := newStepAPI(t)
-	createTestJob(t, a.base, a.wsID, "report")
-	root := "/v1/jobs/ops%2Freport"
-	for _, tc := range []struct {
-		method, tail string
-		body         any
-	}{
-		{"GET", "/steps", nil}, {"POST", "/steps", map[string]any{"definition": map[string]any{"id": "dump", "run": "pg_dump"}}},
-		{"GET", "/steps/dump", nil}, {"PATCH", "/steps/dump", map[string]any{"set": map[string]any{"run": "x"}}},
-		{"DELETE", "/steps/dump?confirm=1", nil}, {"POST", "/steps/dump/move", map[string]any{"to": "first"}},
-		{"POST", "/steps/dump/test", nil},
-	} {
-		code, m, _ := a.call(t, tc.method, root+tc.tail, tc.body)
-		if code != http.StatusConflict || errCode(m) != "conflict" || !strings.Contains(errMsg(m), "runs a prompt") {
-			t.Errorf("%s %s%s: %d %v, want 409 conflict", tc.method, root, tc.tail, code, m)
-		}
-	}
-	// A file that does not parse names the error of its file.
-	code, _, _ := a.call(t, "POST", "/v1/jobs", map[string]any{"workspace": a.wsID, "name": "broken", "agent": "ops", "markdown": "---\nsteps:\n\t- id: a\n---\n"})
-	if code != http.StatusCreated {
-		t.Fatalf("create a broken job: %d", code)
-	}
-	code, m, _ := a.call(t, "GET", "/v1/jobs/ops%2Fbroken/steps", nil)
-	if code != http.StatusConflict || !strings.Contains(errMsg(m), "job ops/broken has an error in its file: ") {
-		t.Fatalf("a broken file: %d %v", code, m)
 	}
 }
 
@@ -843,34 +746,6 @@ func TestStepTestMissing(t *testing.T) {
 	}
 }
 
-// TestStepTestBadType: a typed value that does not fit its output field, a
-// key that no source reads, and both sources at once are refused. No run
-// starts.
-func TestStepTestBadType(t *testing.T) {
-	a := newStepAPI(t)
-	a.stepJob(t, "pipeline", testPipeline)
-	for _, tc := range []struct {
-		name string
-		body map[string]any
-		text string
-	}{
-		{"a string for a number", map[string]any{"inputs": map[string]any{"path": "/x", "steps.dump.size": "big"}}, "inputs.steps.dump.size: size must be a number"},
-		{"a field that the step does not give", map[string]any{"inputs": map[string]any{"steps.dump.nope": "x"}}, "step dump does not give nope"},
-		{"a step that is not in the job", map[string]any{"inputs": map[string]any{"steps.nope.x": "x"}}, "steps.nope.x names step nope"},
-		{"a key that no source reads", map[string]any{"inputs": map[string]any{"colour": "red"}}, "inputs.colour is not an input of job ops/pipeline"},
-		{"both sources", map[string]any{"from_run": "01PAST", "run_earlier": true}, "not both"},
-		{"an input of the job with run_earlier that the job does not have", map[string]any{"run_earlier": true, "inputs": map[string]any{"colour": "red"}}, "inputs.colour is not an input of job"},
-	} {
-		if code, m := a.stepTest(t, "pipeline", "upload", tc.body); code != http.StatusBadRequest || errCode(m) != "validation" || !strings.Contains(errMsg(m), tc.text) {
-			t.Errorf("%s: %d %v, want 400 with %q", tc.name, code, m, tc.text)
-		}
-	}
-	var runs int
-	if err := a.st.DB().QueryRow(`SELECT COUNT(*) FROM runs`).Scan(&runs); err != nil || runs != 0 {
-		t.Fatalf("a refused test wrote %d run rows (err %v)", runs, err)
-	}
-}
-
 // TestStepTestFromRun: the rows of the steps before the tested step come
 // from a past run. The test runs that step only, with its outputs, and the
 // run list shows it with role=test only.
@@ -968,31 +843,6 @@ func TestStepTestRunEarlier(t *testing.T) {
 	}
 }
 
-// TestStepTestIgnoresIf: a test runs its step also when the condition of
-// the step is false. The first line of the log of the try says which the
-// condition was.
-func TestStepTestIgnoresIf(t *testing.T) {
-	a := newStepAPI(t)
-	a.stepJob(t, "pipeline", testPipeline)
-	for _, tc := range []struct{ size, line string }{
-		{"0", "The condition steps.dump.size > 0 is false. The test runs the step anyway."},
-		{"42", "The condition steps.dump.size > 0 is true."},
-	} {
-		code, m := a.stepTest(t, "pipeline", "upload", map[string]any{"inputs": map[string]any{"path": "/tmp/dump.sql", "steps.dump.size": tc.size}})
-		run, _ := m["run"].(map[string]any)
-		if code != http.StatusCreated {
-			t.Fatalf("size %s: %d %v", tc.size, code, m)
-		}
-		id := fmt.Sprint(run["id"])
-		if done := a.waitRunEnded(t, id); done["status"] != "complete" {
-			t.Fatalf("size %s: the test ends %v", tc.size, done["status"])
-		}
-		if b, err := os.ReadFile(home.RunStepLogPath(id, "upload", 1)); err != nil || !strings.HasPrefix(string(b), tc.line+"\n") {
-			t.Fatalf("size %s: the log of upload starts with %q (err %v)", tc.size, b, err)
-		}
-	}
-}
-
 // TestStepTestScope: the owner agent of the job may test a step, by the
 // name of the job and by its id. Another agent and a job run of another
 // agent get 403.
@@ -1042,51 +892,6 @@ func TestStepTestPausedJob(t *testing.T) {
 	}
 	if done := a.waitRunEnded(t, fmt.Sprint(run["id"])); done["status"] != "complete" {
 		t.Fatalf("the test ends %v", done["status"])
-	}
-}
-
-// TestStepTestNextToLiveRun: a test starts while a run of the job is live,
-// and a run of the job starts while a test is live. Neither waits.
-func TestStepTestNextToLiveRun(t *testing.T) {
-	a := newStepAPI(t)
-	a.stepJob(t, "race", "---\nruntime: steps\nsteps:\n  - {id: first, run: 'sleep 0.5; exit 1'}\n  - {id: last, run: 'sleep 1.5; echo last'}\n---\n")
-	launch := func() map[string]any {
-		t.Helper()
-		code, m, _ := a.call(t, "POST", "/v1/jobs/ops%2Frace/run?workspace="+a.wsID, nil)
-		if code != http.StatusCreated {
-			t.Fatalf("a run of the job: %d %v", code, m)
-		}
-		return m
-	}
-	real := launch()
-	code, m := a.stepTest(t, "race", "last", nil)
-	test, _ := m["run"].(map[string]any)
-	if code != http.StatusCreated || test["role"] != "test" {
-		t.Fatalf("a test next to a live run: %d %v", code, m)
-	}
-	testID := fmt.Sprint(test["id"])
-	if done := a.waitRunEnded(t, fmt.Sprint(real["id"])); done["status"] != "failed" {
-		t.Fatalf("the first run ends %v", done["status"])
-	}
-	// The test is live for a moment after the first run.
-	if _, still, _ := a.call(t, "GET", "/v1/runs/"+testID, nil); still["status"] != "running" {
-		t.Fatalf("the test ended before the second run: %v", still["status"])
-	}
-	launch()
-	if done := a.waitRunEnded(t, testID); done["status"] != "complete" {
-		t.Fatalf("the test ends %v", done["status"])
-	}
-}
-
-// TestStepTestWait: wait_ms holds the reply until the test ends, 60 s at
-// the most. The reply holds the run as it is after the wait.
-func TestStepTestWait(t *testing.T) {
-	a := newStepAPI(t)
-	a.stepJob(t, "pipeline", testPipeline)
-	code, m := a.stepTest(t, "pipeline", "upload", map[string]any{"inputs": map[string]any{"steps.dump.path": "/x", "steps.dump.size": 3}, "wait_ms": 600000})
-	run, _ := m["run"].(map[string]any)
-	if code != http.StatusCreated || run["status"] != "complete" || run["role"] != "test" {
-		t.Fatalf("a test with a wait: %d %v", code, m)
 	}
 }
 

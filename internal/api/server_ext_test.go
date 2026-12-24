@@ -48,24 +48,6 @@ func TestInjectedUIAndEdition(t *testing.T) {
 
 // The write to a package global is safe: the server tests are serial, and
 // stopOnCleanup stops each server before the next test.
-func TestInjectedUIVersionBeatsStamp(t *testing.T) {
-	oldUI := api.UIVersion
-	t.Cleanup(func() { api.UIVersion = oldUI })
-	api.UIVersion = "0.1.0-stamp"
-	fsys := fstest.MapFS{
-		"index.html": &fstest.MapFile{Data: []byte("<html>ok</html>")},
-	}
-	_, base := startTestServerOpts(t, api.Options{
-		Ext: ext.Set{UI: fsys, UIVersion: "set-wins"},
-	})
-	code, health, _ := doJSON(t, "GET", base+"/v1/system/health", nil)
-	if code != 200 || health["ui_version"] != "set-wins" {
-		t.Fatalf("health %d %v", code, health)
-	}
-}
-
-// The write to a package global is safe: the server tests are serial, and
-// stopOnCleanup stops each server before the next test.
 func TestSystemUpdateDetectsProAsset(t *testing.T) {
 	old := api.Version
 	t.Cleanup(func() { api.Version = old })

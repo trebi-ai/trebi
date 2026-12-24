@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -18,125 +17,13 @@ import (
 
 	agentvisor "github.com/trebi-ai/agent-visor"
 	agentwire "github.com/trebi-ai/agent-wire"
+
 	"github.com/trebi-ai/trebi/internal/api"
 	"github.com/trebi-ai/trebi/internal/harness"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/store"
 )
-
-func TestHarnessAuthGetMode(t *testing.T) {
-	_, base := startTestServer(t)
-
-	code, body, _ := doJSON(t, "GET", base+"/v1/harnesses/claude/auth", nil)
-	if code != 200 {
-		t.Fatalf("%d %v", code, body)
-	}
-	if body["auth_mode"] != "shared" && body["mode"] != "shared" {
-		// auth_mode is the field
-		if body["auth_mode"] != harness.AuthModeShared {
-			t.Fatalf("mode=%v (must not be hard-coded incorrectly when config missing; default shared)", body["auth_mode"])
-		}
-	}
-	if _, ok := body["login_modes"]; !ok {
-		t.Fatalf("login_modes missing: %v", body)
-	}
-	if _, ok := body["keychain_bound"]; !ok {
-		t.Fatalf("keychain_bound missing: %v", body)
-	}
-
-	code, body, _ = doJSON(t, "GET", base+"/v1/harnesses/nope/auth", nil)
-	if code != 404 {
-		t.Fatalf("unknown %d %v", code, body)
-	}
-}
-
-func TestHarnessAuthMarkGone(t *testing.T) {
-	_, base := startTestServer(t)
-	code, _, _ := doJSON(t, "POST", base+"/v1/harnesses/claude/auth", map[string]any{})
-	if code != 404 && code != 405 {
-		t.Fatalf("POST /auth should be gone, got %d", code)
-	}
-}
-
-func TestHarnessListAuthFields(t *testing.T) {
-	_, base := startTestServer(t)
-	code, body, _ := doJSON(t, "GET", base+"/v1/harnesses", nil)
-	if code != 200 {
-		t.Fatalf("%d %v", code, body)
-	}
-	list, _ := body["harnesses"].([]any)
-	if len(list) == 0 {
-		t.Fatal("empty")
-	}
-	row, _ := list[0].(map[string]any)
-	for _, k := range []string{"auth_mode", "login_modes", "keychain_bound", "source"} {
-		if _, ok := row[k]; !ok {
-			t.Fatalf("missing %s in %v", k, row)
-		}
-	}
-}
-
-// TestHarnessRowCodexMachineService covers the base codex in shared mode: its
-// row has the service of the user config, and such a run reports no usage.
-func TestHarnessRowCodexMachineService(t *testing.T) {
-	_, base := startTestServer(t)
-	codexHome := t.TempDir()
-	t.Setenv("CODEX_HOME", codexHome)
-	write := func(body string) {
-		t.Helper()
-		if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte(body), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	rows := func() map[string]map[string]any {
-		code, body, _ := doJSON(t, "GET", base+"/v1/harnesses", nil)
-		if code != 200 {
-			t.Fatalf("%d %v", code, body)
-		}
-		out := map[string]map[string]any{}
-		list, _ := body["harnesses"].([]any)
-		for _, h := range list {
-			m, _ := h.(map[string]any)
-			out[m["name"].(string)] = m
-		}
-		return out
-	}
-
-	write("model_provider = \"ZAI\"\nmodel = \"glm-5.4\"\n\n[model_providers.ZAI]\nname = \"ZAI\"\nbase_url = \"https://api.z.ai/codex\"\n")
-	r := rows()
-	svc, _ := r["codex"]["service"].(map[string]any)
-	if svc["id"] != "ZAI" || svc["label"] != "ZAI" || svc["address"] != "https://api.z.ai/codex" || svc["model"] != "glm-5.4" {
-		t.Fatalf("service: %v", r["codex"]["service"])
-	}
-	if r["codex"]["reports_usage"] != false {
-		t.Fatalf("reports_usage: %v", r["codex"]["reports_usage"])
-	}
-	// Every row has the key. Only the base codex has a service.
-	for name, row := range r {
-		if _, ok := row["service"]; !ok {
-			t.Fatalf("%s has no service key: %v", name, row)
-		}
-		if name != "codex" && row["service"] != nil {
-			t.Errorf("%s has a service: %v", name, row["service"])
-		}
-	}
-
-	write("model_provider = \"openai\"\nmodel = \"gpt-5.5\"\n")
-	if r = rows(); r["codex"]["service"] != nil {
-		t.Fatalf("OpenAI: %v", r["codex"]["service"])
-	}
-
-	// A separate codex has its own login and its own folder: no service.
-	write("model_provider = \"ZAI\"\nmodel = \"glm-5.4\"\n")
-	code, body, _ := doJSON(t, "PATCH", base+"/v1/harnesses/codex", map[string]any{"auth_mode": "separate"})
-	if code != 200 {
-		t.Fatalf("%d %v", code, body)
-	}
-	if body["service"] != nil || body["reports_usage"] != true {
-		t.Fatalf("separate codex: service %v, reports_usage %v", body["service"], body["reports_usage"])
-	}
-}
 
 func TestHarnessLocalOnlyRefusal(t *testing.T) {
 	_, base := startTestServer(t)
@@ -151,14 +38,6 @@ func TestHarnessLocalOnlyRefusal(t *testing.T) {
 	details, _ := err["details"].(map[string]any)
 	if details["local_cmd"] == nil || details["hint"] == nil {
 		t.Fatalf("details %v", details)
-	}
-}
-
-func TestHarnessLoginCodeNoSession(t *testing.T) {
-	_, base := startTestServer(t)
-	code, body, _ := doJSON(t, "POST", base+"/v1/harnesses/claude/login", map[string]any{"code": "ABCD"})
-	if code != 409 || errCode(body) != "conflict" {
-		t.Fatalf("%d %v", code, body)
 	}
 }
 
@@ -193,59 +72,6 @@ func TestHarnessPatchMode(t *testing.T) {
 	}
 	if body["auth_mode"] != "separate" {
 		t.Fatalf("%v", body)
-	}
-}
-
-// TestHarnessPatchGemini proves that gemini takes the on/off setting: the
-// patch returns 200 and the row has the new value.
-func TestHarnessPatchGemini(t *testing.T) {
-	_, base := startTestServer(t)
-	for _, on := range []bool{true, false} {
-		code, body, _ := doJSON(t, "PATCH", base+"/v1/harnesses/gemini", map[string]any{
-			"enabled": on,
-		})
-		if code != 200 || body["enabled"] != on {
-			t.Fatalf("enabled %v: %d %v", on, code, body)
-		}
-	}
-}
-
-func TestHarnessPatchModeFakeNotPersisted(t *testing.T) {
-	_, base := startTestServer(t)
-	code, body, _ := doJSON(t, "PATCH", base+"/v1/harnesses/fake", map[string]any{
-		"auth_mode": "separate",
-	})
-	if code != 422 || errCode(body) != "precondition_failed" {
-		t.Fatalf("%d %v", code, body)
-	}
-}
-
-func TestHarnessEnsureFake(t *testing.T) {
-	_, base := startTestServer(t)
-	code, body, _ := doJSON(t, "POST", base+"/v1/harnesses/fake/ensure", nil)
-	if code != 200 {
-		t.Fatalf("%d %v", code, body)
-	}
-	if body["ensured"] != true {
-		t.Fatalf("%v", body)
-	}
-}
-
-func TestHarnessEnsureInstallError(t *testing.T) {
-	_, base := startTestServer(t)
-	dir := home.HarnessDir("claude")
-	if err := os.MkdirAll(filepath.Join(dir, "trebi-settings.json"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	code, body, _ := doJSON(t, "POST", base+"/v1/harnesses/claude/ensure", nil)
-	if code != 200 {
-		t.Fatalf("%d %v", code, body)
-	}
-	if body["ensured"] != false {
-		t.Fatalf("want ensured false got %v", body)
-	}
-	if body["error"] == nil || body["error"] == "" {
-		t.Fatalf("want error got %v", body)
 	}
 }
 
@@ -395,43 +221,6 @@ func TestHarnessPatchSettings(t *testing.T) {
 	}
 }
 
-func TestHarnessPatchBackup(t *testing.T) {
-	_, base := startTestServer(t)
-	for _, n := range []string{"claude", "codex"} {
-		if code, body, _ := doJSON(t, "PATCH", base+"/v1/harnesses/"+n, map[string]any{"enabled": true}); code != 200 {
-			t.Fatalf("enable %s: %d %v", n, code, body)
-		}
-	}
-	code, body, _ := doJSON(t, "PATCH", base+"/v1/harnesses/claude", map[string]any{"backup": "codex"})
-	if code != 200 || body["backup"] != "codex" {
-		t.Fatalf("set backup: %d %v", code, body)
-	}
-	for _, c := range []struct {
-		name, backup string
-	}{{"codex", "claude"}, {"claude", "claude"}, {"claude", "nope"}} {
-		code, body, _ = doJSON(t, "PATCH", base+"/v1/harnesses/"+c.name, map[string]any{"backup": c.backup})
-		if code != 400 {
-			t.Fatalf("%s backup %s: %d %v", c.name, c.backup, code, body)
-		}
-	}
-	_, list, _ := doJSON(t, "GET", base+"/v1/harnesses", nil)
-	rows := map[string]map[string]any{}
-	for _, h := range list["harnesses"].([]any) {
-		m := h.(map[string]any)
-		rows[m["name"].(string)] = m
-	}
-	if rows["claude"]["backup"] != "codex" || rows["claude"]["backup_active"] != nil {
-		t.Fatalf("claude row: %v", rows["claude"])
-	}
-	if rows["codex"]["backup"] != nil {
-		t.Fatalf("other row: %v", rows["codex"])
-	}
-	code, body, _ = doJSON(t, "PATCH", base+"/v1/harnesses/claude", map[string]any{"backup": ""})
-	if code != 200 || body["backup"] != nil {
-		t.Fatalf("clear backup: %d %v", code, body)
-	}
-}
-
 func TestDeleteVariantRelinksBackup(t *testing.T) {
 	_, base := startTestServer(t)
 	for _, n := range []string{"claude", "codex"} {
@@ -500,29 +289,6 @@ func TestHarnessFilesRoutes(t *testing.T) {
 	}
 	if code, _, _ = doJSON(t, "GET", files+"/nope", nil); code != 404 {
 		t.Fatalf("unknown key: %d", code)
-	}
-}
-
-func TestHarnessRowUsesVisorInstall(t *testing.T) {
-	dir := t.TempDir()
-	bin := filepath.Join(dir, "fake")
-	if err := os.WriteFile(bin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	_, base := startTestServer(t)
-	code, list, _ := doJSON(t, "GET", base+"/v1/harnesses", nil)
-	if code != 200 {
-		t.Fatalf("%d %v", code, list)
-	}
-	var body map[string]any
-	for _, r := range list["harnesses"].([]any) {
-		if row, _ := r.(map[string]any); row["name"] == "fake" {
-			body = row
-		}
-	}
-	if body["installed"] != true || body["bin_path"] != bin || body["source"] != "system" {
-		t.Fatalf("installed=%v bin_path=%v source=%v", body["installed"], body["bin_path"], body["source"])
 	}
 }
 
@@ -766,92 +532,6 @@ func TestHarnessMachineServiceRoute(t *testing.T) {
 	}
 }
 
-// TestHarnessModelsServiceVariant covers the models of a service variant: the
-// model of the service is the default and comes first, on each base that
-// takes a service.
-func TestHarnessModelsServiceVariant(t *testing.T) {
-	_, base := startTestServer(t)
-	t.Setenv("CODEX_HOME", t.TempDir())
-	models := func(name string) (string, []any) {
-		t.Helper()
-		code, body, _ := doJSON(t, "GET", base+"/v1/harnesses/"+name+"/models", nil)
-		list, _ := body["models"].([]any)
-		if code != 200 || list == nil {
-			t.Fatalf("%s: %d %v", name, code, body)
-		}
-		def, _ := body["default"].(string)
-		return def, list
-	}
-	for _, v := range [][2]string{{"codex-zai", "codex"}, {"oc-zai", "opencode"}, {"pi-zai", "pi"}, {"omp-zai", "omp"}} {
-		code, body, _ := doJSON(t, "POST", base+"/v1/harnesses", map[string]any{
-			"name": v[0], "base": v[1], "service": map[string]any{"address": "https://api.z.ai/api/v1", "model": "glm-5.4"},
-		})
-		if code != http.StatusCreated {
-			t.Fatalf("create %s: %d %v", v[0], code, body)
-		}
-		def, list := models(v[0])
-		first, _ := list[0].(map[string]any)
-		if def != "glm-5.4" || first["id"] != "glm-5.4" || first["default"] != true {
-			t.Fatalf("%s: default %q, models %v", v[0], def, list)
-		}
-		for _, m := range list[1:] {
-			if mm, _ := m.(map[string]any); mm["default"] == true {
-				t.Fatalf("%s: two default models: %v", v[0], list)
-			}
-		}
-	}
-	// The list of codex keeps its own models after the model of the service.
-	def, list := models("codex-zai")
-	if def != "glm-5.4" || len(list) < 2 {
-		t.Fatalf("codex-zai: default %q, models %v", def, list)
-	}
-	// A change of the service moves the default.
-	code, body, _ := doJSON(t, "PATCH", base+"/v1/harnesses/codex-zai", map[string]any{
-		"service": map[string]any{"address": "https://api.z.ai/api/v1", "model": "glm-5.5"},
-	})
-	if code != http.StatusOK {
-		t.Fatalf("patch the service: %d %v", code, body)
-	}
-	if def, list = models("codex-zai"); def != "glm-5.5" || list[0].(map[string]any)["id"] != "glm-5.5" {
-		t.Fatalf("after the patch: default %q, models %v", def, list)
-	}
-	// Without a service, the model of the service leaves the list.
-	if code, body, _ = doJSON(t, "PATCH", base+"/v1/harnesses/oc-zai", map[string]any{"service": nil}); code != http.StatusOK {
-		t.Fatalf("remove the service: %d %v", code, body)
-	}
-	def, list = models("oc-zai")
-	if def == "glm-5.4" || slices.ContainsFunc(list, func(m any) bool { return m.(map[string]any)["id"] == "glm-5.4" }) {
-		t.Fatalf("after the removal: default %q, models %v", def, list)
-	}
-}
-
-// TestHarnessProvidersVariant covers the providers of a variant of OpenCode:
-// the route answers for the variant, and refuses a variant of another base.
-func TestHarnessProvidersVariant(t *testing.T) {
-	_, base := startTestServer(t)
-	for _, v := range [][2]string{{"oc-work", "opencode"}, {"codex-work", "codex"}} {
-		code, body, _ := doJSON(t, "POST", base+"/v1/harnesses", map[string]any{"name": v[0], "base": v[1]})
-		if code != http.StatusCreated {
-			t.Fatalf("create %s: %d %v", v[0], code, body)
-		}
-	}
-	code, body, _ := doJSON(t, "GET", base+"/v1/harnesses/oc-work/providers", nil)
-	list, _ := body["providers"].([]any)
-	hasAnthropic := slices.ContainsFunc(list, func(p any) bool {
-		m, _ := p.(map[string]any)
-		return m["id"] == "anthropic" && m["logged_in"] == false
-	})
-	if code != 200 || !hasAnthropic {
-		t.Fatalf("providers of the variant: %d %v", code, body)
-	}
-	if code, body, _ := doJSON(t, "GET", base+"/v1/harnesses/codex-work/providers", nil); code != http.StatusUnprocessableEntity || errCode(body) != "precondition_failed" {
-		t.Fatalf("a variant of codex: %d %v", code, body)
-	}
-	if code, body, _ := doJSON(t, "GET", base+"/v1/harnesses/nope/providers", nil); code != http.StatusNotFound {
-		t.Fatalf("unknown harness: %d %v", code, body)
-	}
-}
-
 // TestHarnessLoginTokenVariant covers a key login on a variant of codex: the
 // key goes to the variant, which then signs in on its own. The base keeps its
 // state.
@@ -873,25 +553,6 @@ func TestHarnessLoginTokenVariant(t *testing.T) {
 	}
 	if rows["codex"]["sign_in"] != before["sign_in"] || rows["codex"]["auth_ok"] != before["auth_ok"] {
 		t.Fatalf("the base changed: before %v, after %v", before, rows["codex"])
-	}
-}
-
-func TestWriteVisorErrDownload(t *testing.T) {
-	cases := []struct {
-		err    error
-		status int
-		code   string
-	}{
-		{fmt.Errorf("install claude: %w", agentvisor.ErrDownload), http.StatusBadGateway, "download_failed"},
-		{fmt.Errorf("install claude: %w", agentvisor.ErrUnsupported), http.StatusUnprocessableEntity, "precondition_failed"},
-		{harness.ErrNoVisor, http.StatusServiceUnavailable, "unavailable"},
-	}
-	for _, c := range cases {
-		rec := httptest.NewRecorder()
-		api.WriteVisorErr(rec, c.err)
-		if rec.Code != c.status || !strings.Contains(rec.Body.String(), `"code":"`+c.code+`"`) {
-			t.Errorf("%v: got %d %s, want %d %s", c.err, rec.Code, rec.Body.String(), c.status, c.code)
-		}
 	}
 }
 

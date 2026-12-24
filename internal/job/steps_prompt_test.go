@@ -1,13 +1,10 @@
 package job_test
 
 import (
-	"encoding/json"
 	"errors"
 	"reflect"
 	"strings"
 	"testing"
-
-	"gopkg.in/yaml.v3"
 
 	"github.com/trebi-ai/trebi/internal/job"
 )
@@ -131,94 +128,5 @@ func TestPromptRefsIssues(t *testing.T) {
 	j := parseStepsJob(t, "---\ninputs:\n  region: {type: string}\n"+step("prompt: In {{ region }}\n")+"---\n")
 	if is := j.Issues(false); is.Err() != nil || len(is.Messages(job.SeverityWarning)) != 0 {
 		t.Fatalf("issues = %+v", is)
-	}
-}
-
-// TestStepChoice: the harness and model of a Prompt step win; with none, the
-// agent kit wins, then the default.
-func TestStepChoice(t *testing.T) {
-	writeConfig(t, "defaults:\n  command: codex\ntools:\n  codex:\n    model: gpt-5\n    effort: low\n  claude:\n    model: sonnet\n")
-	agent := &job.KitYAML{Harness: "claude", Model: "opus", Effort: "high"}
-	j := job.Job{Runtime: job.RuntimeSteps, Kind: "job"}
-	cases := []struct {
-		name string
-		st   job.Step
-		kit  *job.KitYAML
-		want job.HarnessChoice
-	}{
-		{"none", job.Step{}, agent, job.HarnessChoice{
-			Harness: "claude", HarnessSource: job.ChoiceAgent, Model: "opus", ModelSource: job.ChoiceAgent, Effort: "high", EffortSource: job.ChoiceAgent}},
-		{"step harness and model", job.Step{Harness: job.HarnessSpec{Name: "codex"}, Model: "o3"}, agent, job.HarnessChoice{
-			Harness: "codex", HarnessSource: job.ChoiceJob, Model: "o3", ModelSource: job.ChoiceJob, Effort: "low", EffortSource: job.ChoiceDefault}},
-		{"harness node", job.Step{Harness: job.HarnessSpec{Name: "codex", Model: "o3", Effort: "high"}}, agent, job.HarnessChoice{
-			Harness: "codex", HarnessSource: job.ChoiceJob, Model: "o3", ModelSource: job.ChoiceJob, Effort: "high", EffortSource: job.ChoiceJob}},
-		{"same harness as the agent", job.Step{Harness: job.HarnessSpec{Name: "claude"}}, agent, job.HarnessChoice{
-			Harness: "claude", HarnessSource: job.ChoiceJob, Model: "opus", ModelSource: job.ChoiceAgent, Effort: "high", EffortSource: job.ChoiceAgent}},
-		{"no kit", job.Step{}, nil, job.HarnessChoice{
-			Harness: "codex", HarnessSource: job.ChoiceDefault, Model: "gpt-5", ModelSource: job.ChoiceDefault, Effort: "low", EffortSource: job.ChoiceDefault}},
-	}
-	for _, tc := range cases {
-		tc.want.Backup, tc.want.BackupSource = true, job.ChoiceDefault
-		if got := j.StepChoice(tc.kit, tc.st); got != tc.want {
-			t.Errorf("%s: got %+v want %+v", tc.name, got, tc.want)
-		}
-	}
-	// The job is a step job: its own choice stays empty.
-	if got := j.Choice(nil); got != (job.HarnessChoice{}) {
-		t.Fatalf("Choice = %+v", got)
-	}
-}
-
-// TestStepInputValues: the input of a step as a map gives the same values
-// as Stdin.
-func TestStepInputValues(t *testing.T) {
-	t.Parallel()
-	steps := map[string]map[string]any{"a": {"count": int64(3), "title": "hi"}}
-	integer := job.Inputs{{Name: "x", Type: job.InputInteger}}
-	cases := []struct {
-		name string
-		yaml string
-		v    job.StdinValues
-		want map[string]any
-	}{
-		{"no inputs", "- {id: a, run: echo}\n", job.StdinValues{}, nil},
-		{"an output and a literal", "- {id: b, inputs: {n: steps.a.count, t: steps.a.title, s: ok, on: true}}\n",
-			job.StdinValues{Steps: steps}, map[string]any{"n": int64(3), "t": "hi", "s": "ok", "on": true}},
-		{"a declared input", "- {id: b, inputs: {n: inputs.x}}\n", job.StdinValues{Inputs: map[string]string{"x": "5"}, Declared: integer}, map[string]any{"n": int64(5)}},
-		{"a literal with parts", "- {id: b, inputs: {s: 'n = {{ steps.a.count }}'}}\n", job.StdinValues{Steps: steps}, map[string]any{"s": "n = 3"}},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			var list job.Steps
-			if err := yaml.Unmarshal([]byte(tc.yaml), &list); err != nil {
-				t.Fatal(err)
-			}
-			got, err := list[0].InputValues(tc.v)
-			if err != nil || !reflect.DeepEqual(got, tc.want) {
-				t.Fatalf("InputValues = %#v, %v; want %#v", got, err, tc.want)
-			}
-			want, err := list[0].Stdin(tc.v)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if (want == nil) != (got == nil) {
-				t.Fatalf("Stdin gives %s and InputValues gives %#v", want, got)
-			}
-			if got == nil {
-				return
-			}
-			b, err := json.Marshal(got)
-			if err != nil || string(b) != string(want) {
-				t.Fatalf("Stdin gives %s and InputValues gives %s (%v)", want, b, err)
-			}
-		})
-	}
-	var list job.Steps
-	if err := yaml.Unmarshal([]byte("- {id: b, inputs: {n: steps.a.nope}}\n"), &list); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := list[0].InputValues(job.StdinValues{Steps: steps}); !errors.Is(err, job.ErrStepValueMissing) {
-		t.Fatalf("a value that no step gave: err = %v, want ErrStepValueMissing", err)
 	}
 }

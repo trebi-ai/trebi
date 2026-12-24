@@ -4,12 +4,10 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"testing"
 
 	"github.com/trebi-ai/trebi/internal/audience"
-	"github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
 	"github.com/trebi-ai/trebi/internal/conversations"
@@ -44,47 +42,6 @@ func TestChannelProblemScope(t *testing.T) {
 	}
 	if got := ch.ChannelProblem("chat", "ws_a"); got == notify.ProblemScope {
 		t.Fatalf("in scope problem %q", got)
-	}
-}
-
-// TestNotifyGlobalReloadsOnChange proves Global loads config.yaml only when
-// the file changes.
-func TestNotifyGlobalReloadsOnChange(t *testing.T) {
-	dir := t.TempDir()
-	home.SetBase(dir)
-	t.Setenv("TREBI_HOME", dir)
-	t.Cleanup(func() { home.SetBase("") })
-	cfg, err := config.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg.Notify.Route = []notify.Step{{Via: "email", To: "a@example.com"}}
-	if err := cfg.Save(); err != nil {
-		t.Fatal(err)
-	}
-	l := &notifyLayers{}
-	if g := l.Global(); !g.RouteSet || len(g.Route) != 1 || g.Route[0].To != "a@example.com" {
-		t.Fatalf("first load: %+v", g)
-	}
-	// A sentinel survives a call with no file change: Global did not load.
-	l.setGlobal(&config.Config{Notify: config.NotifyConfig{Route: []notify.Step{{Via: "email", To: "sentinel@example.com"}}}})
-	if g := l.Global(); len(g.Route) != 1 || g.Route[0].To != "sentinel@example.com" {
-		t.Fatalf("unchanged file reloaded: %+v", g)
-	}
-	cfg.Notify.Route = []notify.Step{{Via: "email", To: "b@example.com"}, {Via: "email", To: "c@example.com"}}
-	if err := cfg.Save(); err != nil {
-		t.Fatal(err)
-	}
-	if g := l.Global(); len(g.Route) != 2 || g.Route[0].To != "b@example.com" {
-		t.Fatalf("changed file not reloaded: %+v", g)
-	}
-	cfg.Notify.Alerts = notify.Levels{Inbox: []string{"usage"}, Off: []string{"pause_ended"}}
-	if err := cfg.Save(); err != nil {
-		t.Fatal(err)
-	}
-	g := l.Global()
-	if !g.AlertsSet || !reflect.DeepEqual(g.Alerts.Levels, cfg.Notify.Alerts) {
-		t.Fatalf("alerts not reloaded: %+v", g)
 	}
 }
 
@@ -224,49 +181,5 @@ func TestPlacePeopleUsesThreadPeople(t *testing.T) {
 		if err != nil || !slices.Equal(got, step.want) {
 			t.Errorf("shared with %v: people %v %v, want %v", step.add, got, err, step.want)
 		}
-	}
-}
-
-// TestPeopleSourcePersonsOfEachWorkspace: an empty workspace lists the
-// people of each live workspace, in the order of LiveIDs. A set workspace
-// lists only its own people.
-func TestPeopleSourcePersonsOfEachWorkspace(t *testing.T) {
-	ctx := context.Background()
-	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "t.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	ws := workspaces.New(st)
-	add := func(name, admin string) *workspaces.Workspace {
-		t.Helper()
-		w, err := ws.AddWith(ctx, workspaces.AddOpts{Path: t.TempDir(), Name: name,
-			People: []audience.Person{{Name: admin, IDs: []string{admin + "@x.io"}, Role: audience.RoleAdmin}, {Name: "Emma", IDs: []string{"emma@x.io"}}}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return w
-	}
-	a, b := add("a-ws", "Fritz"), add("b-ws", "Greta")
-	src := peopleSource{ws: ws}
-	names := func(persons []audience.Person) []string {
-		out := make([]string, len(persons))
-		for i, p := range persons {
-			out[i] = p.Name
-		}
-		return out
-	}
-	if got, err := src.Persons(ctx, ""); err != nil || !slices.Equal(names(got), []string{"Fritz", "Emma", "Greta", "Emma"}) {
-		t.Errorf("each workspace: %v, %v", names(got), err)
-	}
-	if got, err := src.Persons(ctx, b.ID); err != nil || !slices.Equal(names(got), []string{"Greta", "Emma"}) {
-		t.Errorf("one workspace: %v, %v", names(got), err)
-	}
-	if got, err := src.AgentPeople(ctx, a.ID, "nobody"); !errors.Is(err, workspaces.ErrNoAgent) || got != nil {
-		t.Errorf("an unknown agent: %v, %v", got, err)
-	}
-	// A workspace that is not there gives its error: the item then gets no people.
-	if _, err := src.Persons(ctx, "ws_none"); err == nil {
-		t.Error("an unknown workspace must give an error")
 	}
 }

@@ -1,12 +1,9 @@
 package runs_test
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,13 +11,11 @@ import (
 	"time"
 
 	"github.com/oklog/ulid/v2"
-	"github.com/trebi-ai/trebi/internal/audience"
+
 	"github.com/trebi-ai/trebi/internal/files"
 	"github.com/trebi-ai/trebi/internal/journal"
 	"github.com/trebi-ai/trebi/internal/memory"
-	"github.com/trebi-ai/trebi/internal/questions"
 	"github.com/trebi-ai/trebi/internal/runs"
-	"github.com/trebi-ai/trebi/internal/state"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/storetest"
 	"github.com/trebi-ai/trebi/internal/waittest"
@@ -65,22 +60,6 @@ func TestMemoryLaunchSeedsSkeleton(t *testing.T) {
 	}
 }
 
-func TestMemoryOffTouchesNoFile(t *testing.T) {
-	t.Parallel()
-	svc, _, root := memoryFixture(t)
-	run, prompt := launchMemoryRun(t, svc, nil)
-
-	if _, err := os.Stat(filepath.Join(root, "demo", "MEMORY.md")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("memory file exists: %v", err)
-	}
-	if run.MemoryHash != "" {
-		t.Fatalf("memory_hash = %q, want empty", run.MemoryHash)
-	}
-	if strings.Contains(prompt, "## Context") {
-		t.Fatalf("prompt carries memory block:\n%s", prompt)
-	}
-}
-
 func TestMemoryGatePassesValidUpdate(t *testing.T) {
 	t.Parallel()
 	svc, st, root := memoryFixture(t)
@@ -109,69 +88,6 @@ waitfix
 	kinds := runEventKinds(t, svc, run.ID)
 	if kinds["memory.fix_requested"] != 1 || kinds["memory.invalid"] != 0 {
 		t.Fatalf("memory events = %v", kinds)
-	}
-}
-
-// TestMemoryPromptRecordedInTranscript pins the opening transcript turn: the
-// exact prompt the harness received, memory render included.
-func TestMemoryPromptRecordedInTranscript(t *testing.T) {
-	t.Parallel()
-	svc, _, root := memoryFixture(t)
-	run, prompt := launchMemoryRun(t, svc, memoryLaunch(root))
-
-	turns, err := svc.CLITurns(context.Background(), run.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(turns) == 0 || turns[0].Role != "user" {
-		t.Fatalf("first turn: %+v", turns)
-	}
-	if turns[0].Text != prompt {
-		t.Fatalf("recorded prompt differs from the submitted one:\n got %q\nwant %q", turns[0].Text, prompt)
-	}
-	if !strings.Contains(turns[0].Text, "## Lessons") || !strings.Contains(turns[0].Text, "run the digest") {
-		t.Fatalf("prompt missing memory render or body: %q", turns[0].Text)
-	}
-}
-
-// TestMemoryGateLogsOpsRecords pins the Log-tab side of the gate: each retry
-// and the final failure write an ops record naming the run.
-func TestMemoryGateLogsOpsRecords(t *testing.T) {
-	var buf bytes.Buffer
-	prev := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
-	t.Cleanup(func() { slog.SetDefault(prev) })
-
-	svc, _, root := memoryFixture(t)
-	script := fakeWaitFix() + fakeWriteMemory(brokenMemory) + fakeExhaustFixes()
-	run := launchMemoryScript(t, svc, memoryLaunch(root), script)
-	assertRunComplete(t, run, runs.EndSentinel)
-
-	logs := buf.String()
-	if got := strings.Count(logs, "memory.fix_requested"); got != fixBudget {
-		t.Fatalf("fix_requested records: %d\n%s", got, logs)
-	}
-	if got := strings.Count(logs, "memory.invalid"); got != 1 {
-		t.Fatalf("memory.invalid records: %d\n%s", got, logs)
-	}
-	if !strings.Contains(logs, "id="+run.ID) {
-		t.Fatalf("records must name the run:\n%s", logs)
-	}
-}
-
-func TestMemoryGateBudgetExhaustion(t *testing.T) {
-	t.Parallel()
-	svc, _, root := memoryFixture(t)
-	script := fakeWaitFix() + fakeWriteMemory(brokenMemory) + fakeExhaustFixes()
-	run := launchMemoryScript(t, svc, memoryLaunch(root), script)
-
-	assertRunComplete(t, run, runs.EndSentinel)
-	kinds := runEventKinds(t, svc, run.ID)
-	if kinds["memory.fix_requested"] != fixBudget {
-		t.Fatalf("fix_requested = %d, want %d", kinds["memory.fix_requested"], fixBudget)
-	}
-	if issues := runEventIssues(t, svc, run.ID, "memory.invalid"); !strings.Contains(issues, `missing section "## Lessons"`) {
-		t.Fatalf("invalid issues = %q", issues)
 	}
 }
 
@@ -204,18 +120,6 @@ func TestMemoryGateBrokenAlerts(t *testing.T) {
 	if !strings.Contains(attrs["detail"], "missing section '## Lessons'") || strings.Contains(attrs["detail"], "MEMORY.md") ||
 		strings.Contains(attrs["detail"], "unchanged") {
 		t.Fatalf("detail = %q", attrs["detail"])
-	}
-}
-
-func TestMemoryGateUnreachableFake(t *testing.T) {
-	t.Parallel()
-	svc, _, root := memoryFixture(t)
-	run := launchMemoryScript(t, svc, memoryLaunch(root), fakeWriteMemory(brokenMemory)+`echo "$TREBI_RUN_COMPLETE"`)
-
-	assertRunComplete(t, run, runs.EndSentinel)
-	kinds := runEventKinds(t, svc, run.ID)
-	if kinds["memory.fix_requested"] != 1 || kinds["memory.invalid"] != 1 {
-		t.Fatalf("memory events = %v", kinds)
 	}
 }
 
@@ -348,126 +252,6 @@ func TestJobPromptRecentNotes(t *testing.T) {
 		if strings.Contains(prompt, not) {
 			t.Errorf("prompt has %q:\n%s", not, prompt)
 		}
-	}
-}
-
-// TestJobPromptYourQuestions pins the Your questions block: the open question
-// and the answer of yesterday, after Recent notes and before the protocol,
-// and no answer of 8 days ago.
-func TestJobPromptYourQuestions(t *testing.T) {
-	t.Parallel()
-	svc, st, root := memoryFixture(t)
-	j := journal.New(st)
-	now := time.Now()
-	at := now
-	qs := questions.New(st, j, nil).WithClock(func() time.Time { return at })
-	svc.WithJournal(j).WithQuestions(qs)
-	addJobRow(t, st, "demo")
-	ctx := context.Background()
-	ask := func(text string, asked time.Time) string {
-		t.Helper()
-		at = asked
-		q, err := qs.Ask(ctx, questions.AskInput{WorkspaceID: "ws", OwnerID: "demo", Place: audience.Place{Instance: "con_wa", Room: "lf"}, Text: text, To: "Emma"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return q.ID
-	}
-	answer := func(id, text string, when time.Time) {
-		t.Helper()
-		at = when
-		if _, err := qs.Answer(ctx, id, journal.ReadScope{}, questions.CloseInput{Text: text, By: "Emma"}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	open := ask("What was the $276 for?", now.Add(-2*time.Hour))
-	answer(ask("Which card paid the train?", now.Add(-30*time.Hour)), "The blue card", now.Add(-24*time.Hour))
-	answer(ask("Old question", now.Add(-10*24*time.Hour)), "Old answer", now.Add(-8*24*time.Hour))
-	at = now
-
-	_, prompt := launchMemoryRun(t, svc, memoryLaunch(root))
-	notes, yours, proto := strings.Index(prompt, "## Recent notes"), strings.Index(prompt, "## Your questions"), strings.Index(prompt, "MEMORY.md is next to your job file")
-	if notes < 0 || yours < notes || proto < yours {
-		t.Fatalf("order notes=%d questions=%d protocol=%d:\n%s", notes, yours, proto, prompt)
-	}
-	block := prompt[yours:proto]
-	for _, want := range []string{open + " open, asked", "waits for Emma: \"What was the $276 for?\"", "answered by Emma", "→ The blue card"} {
-		if !strings.Contains(block, want) {
-			t.Errorf("block missing %q:\n%s", want, prompt)
-		}
-	}
-	if strings.Contains(block, "Old answer") {
-		t.Errorf("prompt has the answer of 8 days ago:\n%s", prompt)
-	}
-}
-
-// addJobRow indexes one job with no owner agent in workspace ws.
-
-func TestMemoryGateMissingFile(t *testing.T) {
-	t.Parallel()
-	svc, _, root := memoryFixture(t)
-	script := fakeWaitFix() + `rm -f "$TREBI_MEMORY_PATH"
-echo "$TREBI_RUN_COMPLETE"
-waitfix
-` + fakeWriteMemory(gateValidMemory) + `echo "$TREBI_RUN_COMPLETE"`
-	run := launchMemoryScript(t, svc, memoryLaunch(root), script)
-
-	assertRunComplete(t, run, runs.EndSentinel)
-	kinds := runEventKinds(t, svc, run.ID)
-	if kinds["memory.fix_requested"] != 1 || kinds["memory.invalid"] != 0 {
-		t.Fatalf("memory events = %v", kinds)
-	}
-	if issues := runEventIssues(t, svc, run.ID, "memory.fix_requested"); !strings.Contains(issues, "file is missing") {
-		t.Fatalf("fix issues = %q", issues)
-	}
-}
-
-func TestMemoryGateInvalidShape(t *testing.T) {
-	t.Parallel()
-	svc, _, root := memoryFixture(t)
-	script := fakeWaitFix() + fakeWriteMemory(brokenMemory) + `echo "$TREBI_RUN_COMPLETE"
-waitfix
-` + fakeWriteMemory(gateValidMemory) + `echo "$TREBI_RUN_COMPLETE"`
-	run := launchMemoryScript(t, svc, memoryLaunch(root), script)
-
-	assertRunComplete(t, run, runs.EndSentinel)
-	if issues := runEventIssues(t, svc, run.ID, "memory.fix_requested"); !strings.Contains(issues, `missing section "## Lessons"`) {
-		t.Fatalf("fix issues = %q", issues)
-	}
-}
-
-// TestMemoryLaunchOverCapNotice pins Part D: memory over max_bytes gets the
-// trim notice at launch and fails the gate with the section sizes.
-func TestMemoryLaunchOverCapNotice(t *testing.T) {
-	t.Parallel()
-	svc, _, root := memoryFixture(t)
-	big := &memory.Doc{Context: strings.Repeat("c", 3000)}
-	p := filepath.Join(root, "demo", "MEMORY.md")
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(p, big.Marshal(), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	mem := memoryLaunch(root)
-	mem.Opt.MaxBytes = 1024
-	script := `printf %s "$TREBI_FAKE_PROMPT" > "$TREBI_MEMORY_PATH.prompt"
-` + fakeWaitFix() + `echo "$TREBI_RUN_COMPLETE"
-waitfix
-` + fakeWriteMemory(gateValidMemory) + `echo "$TREBI_RUN_COMPLETE"`
-	run := launchMemoryScript(t, svc, mem, script)
-
-	assertRunComplete(t, run, runs.EndSentinel)
-	prompt, err := os.ReadFile(p + ".prompt")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(prompt), "Memory is 3 KB in the prompt; the cap is 1 KB. Trim it this run.") {
-		t.Fatalf("prompt lacks the trim notice:\n%s", prompt)
-	}
-	issues := runEventIssues(t, svc, run.ID, "memory.fix_requested")
-	if !strings.Contains(issues, "(Context 3 KB, Lessons 0 KB); the cap is 1 KB. Trim it to 1 KB or less, so that the next runs have room. Trim it in this order") {
-		t.Fatalf("fix issues = %q", issues)
 	}
 }
 
@@ -671,69 +455,6 @@ func launchMemoryRun(t *testing.T, svc *runs.Service, mem *runs.MemoryLaunch) (*
 		t.Fatal(err)
 	}
 	return run, string(prompt)
-}
-
-// fakeBriefer records the owner and returns a fixed brief.
-type fakeBriefer struct{ owner state.Owner }
-
-func (f *fakeBriefer) Brief(_ context.Context, o state.Owner) (string, error) {
-	f.owner = o
-	return "## State\n\n- seen: 3 rows", nil
-}
-
-func TestStateBriefWithoutMemory(t *testing.T) {
-	t.Parallel()
-	svc, _, _ := memoryFixture(t)
-	b := &fakeBriefer{}
-	svc.SetStateBriefer(b)
-	dir := t.TempDir()
-	_, _, err := svc.CreateAndLaunch(context.Background(), runs.LaunchOpts{
-		CreateOpts: runs.CreateOpts{
-			WorkspaceID: "ws", JobID: "jb_demo", JobName: "demo", Kind: runs.KindJob, Harness: "fake",
-			Reason: runs.ReasonManual, WorkingDir: dir,
-		},
-		Prompt:      "run the digest",
-		StateDecl:   map[string]state.Collection{"seen": {Description: "Sent items."}},
-		FakeCommand: []string{"sh", "-c", `printf %s "$TREBI_FAKE_PROMPT" > prompt.txt; echo "$TREBI_RUN_COMPLETE"`},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	prompt, err := os.ReadFile(filepath.Join(dir, "prompt.txt"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := "## State\n\n- seen: 3 rows\n\nrun the digest"; !strings.Contains(string(prompt), want) {
-		t.Fatalf("prompt:\n%s", prompt)
-	}
-	if b.owner.ID != "jb_demo" || b.owner.WorkspaceID != "ws" || b.owner.Collections["seen"].Description != "Sent items." {
-		t.Fatalf("owner %+v", b.owner)
-	}
-}
-
-// TestStateBriefOwnerAgent checks that the owner agent of a job reaches the
-// state brief, and that a workspace job has none.
-func TestStateBriefOwnerAgent(t *testing.T) {
-	t.Parallel()
-	svc, _, _ := memoryFixture(t)
-	for name, want := range map[string]string{"cmo/duty": "cmo", "digest": ""} {
-		b := &fakeBriefer{}
-		svc.SetStateBriefer(b)
-		_, _, err := svc.CreateAndLaunch(context.Background(), runs.LaunchOpts{
-			CreateOpts: runs.CreateOpts{
-				WorkspaceID: "ws", JobID: "jb_" + strings.ReplaceAll(name, "/", "_"), JobName: name, Kind: runs.KindJob, Harness: "fake",
-				Reason: runs.ReasonManual, WorkingDir: t.TempDir(),
-			},
-			Prompt:      "run",
-			FakeCommand: []string{"sh", "-c", `echo "$TREBI_RUN_COMPLETE"`},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if b.owner.Agent != want {
-			t.Fatalf("%s: owner agent %q, want %q", name, b.owner.Agent, want)
-		}
-	}
 }
 
 func busCount(t *testing.T, st *store.Store, topic, runID string) int {

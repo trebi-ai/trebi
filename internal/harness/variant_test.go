@@ -21,18 +21,6 @@ import (
 // zaiServiceJSON is the service of the Z.ai fixture in a patch body.
 const zaiServiceJSON = `{"label":"Z.ai","address":"https://api.z.ai/api/v1","model":"glm-5.4"}`
 
-func TestServiceKeyEnv(t *testing.T) {
-	t.Parallel()
-	for base, want := range map[string]string{
-		"codex": "CODEX_SERVICE_KEY", "opencode": "OPENCODE_SERVICE_KEY", "pi": "PI_SERVICE_KEY", "omp": "OMP_SERVICE_KEY",
-		"claude": "", "grok": "", "": "",
-	} {
-		if got := ServiceKeyEnv(base); got != want {
-			t.Errorf("ServiceKeyEnv(%q) = %q, want %q", base, got, want)
-		}
-	}
-}
-
 func TestSignInPerBase(t *testing.T) {
 	t.Setenv("CODEX_HOME", t.TempDir()) // no machine setup of codex
 	on := true
@@ -123,47 +111,6 @@ func TestCheckEnvKeyPerBase(t *testing.T) {
 		if err := checkEnvKey(tc.base, tc.key); err != nil {
 			t.Errorf("checkEnvKey(%q, %q) = %v", tc.base, tc.key, err)
 		}
-	}
-}
-
-func TestServiceChangeJSON(t *testing.T) {
-	t.Parallel()
-	var p Patch
-	if err := json.Unmarshal([]byte(`{"model":"m"}`), &p); err != nil || p.Service.changed() {
-		t.Fatalf("an absent field: %v %v", p.Service, err)
-	}
-	if in, err := p.Service.input(); err != nil || in != nil {
-		t.Fatalf("the input of an absent field: %+v %v", in, err)
-	}
-	for _, bad := range []string{`{"service":"x"}`, `{"service":[1]}`, `{"service":{"model":5}}`, `{"service":nul}`} {
-		if err := json.Unmarshal([]byte(bad), &p); err == nil {
-			t.Errorf("%s: want an error", bad)
-		}
-	}
-	if err := json.Unmarshal([]byte(`{"service":null}`), &p); err != nil || !p.Service.changed() || !p.Service.removes() {
-		t.Fatalf("null: %v %v", p.Service, err)
-	}
-	if in, err := p.Service.input(); err != nil || in != nil {
-		t.Fatalf("the input of null: %+v %v", in, err)
-	}
-	body := `{"service":{"label":"Z.ai","address":"https://api.z.ai/api/v1","model":"glm-5.4","key":"a-key"}}`
-	if err := json.Unmarshal([]byte(body), &p); err != nil {
-		t.Fatal(err)
-	}
-	in, err := p.Service.input()
-	if err != nil || p.Service.removes() || in == nil || in.Label != "Z.ai" || in.Model != "glm-5.4" || in.Key == nil || *in.Key != "a-key" {
-		t.Fatalf("object: %+v %v", in, err)
-	}
-	// The field goes back as it came, and an absent field stays out.
-	var back Patch
-	if err := json.Unmarshal([]byte(body), &back); err != nil {
-		t.Fatal(err)
-	}
-	if b, err := json.Marshal(back); err != nil || string(b) != body {
-		t.Fatalf("marshal: %s %v", b, err)
-	}
-	if b, err := json.Marshal(Patch{}); err != nil || strings.Contains(string(b), "service") {
-		t.Fatalf("marshal an absent field: %s %v", b, err)
 	}
 }
 

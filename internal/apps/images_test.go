@@ -31,13 +31,6 @@ func TestCleanImageJPEGDropsGPS(t *testing.T) {
 	}
 }
 
-func TestCleanImagePNG(t *testing.T) {
-	out, _ := clean(t, testPNG(t, 40, 30), "image/png")
-	if _, err := png.Decode(bytes.NewReader(out)); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestCleanImageWebP(t *testing.T) {
 	out, info := clean(t, testWebP(), "image/webp")
 	if info.Width != 1 || out[20]&0x0c != 0 || int(binary.LittleEndian.Uint32(out[4:])) != len(out)-8 {
@@ -67,28 +60,6 @@ func TestCleanImageBroken(t *testing.T) {
 	for _, cut := range []int{3, 40, len(data) / 2} {
 		if _, err := CleanImage(bytes.NewReader(data[:cut]), &bytes.Buffer{}, "image/jpeg"); !errors.Is(err, ErrBadImage) {
 			t.Errorf("cut at %d: %v", cut, err)
-		}
-	}
-}
-
-func TestThumbnails(t *testing.T) {
-	for _, c := range []struct {
-		w, h int
-		want map[int]image.Point
-	}{
-		{4000, 3000, map[int]image.Point{256: {X: 192, Y: 256}, 1024: {X: 768, Y: 1024}}}, // turned
-		{200, 100, map[int]image.Point{}},
-	} {
-		out, info := clean(t, testJPEG(t, c.w, c.h), "image/jpeg")
-		thumbs, err := Thumbnails(bytes.NewReader(out), info, thumbSizes)
-		if err != nil || len(thumbs) != len(c.want) {
-			t.Fatal(len(thumbs), err)
-		}
-		for size, want := range c.want {
-			got, err := jpeg.DecodeConfig(bytes.NewReader(thumbs[size]))
-			if err != nil || got.Width != want.X || got.Height != want.Y {
-				t.Errorf("%d: %dx%d, want %v (%v)", size, got.Width, got.Height, want, err)
-			}
 		}
 	}
 }

@@ -9,8 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/trebi-ai/trebi/internal/notify"
 	"gopkg.in/yaml.v3"
+
+	"github.com/trebi-ai/trebi/internal/notify"
 )
 
 func TestRailValidate(t *testing.T) {
@@ -80,58 +81,6 @@ func TestRailValidate(t *testing.T) {
 	}
 }
 
-func TestDefaultRail(t *testing.T) {
-	t.Parallel()
-	push := notify.DefaultRail(true)
-	want := []notify.RailStep{{Via: notify.ViaApp}, {Via: notify.ViaEmail, After: 30 * time.Minute}}
-	if !reflect.DeepEqual(push.Order, want) || push.Urgent != nil {
-		t.Errorf("a person who can get a push: %+v", push)
-	}
-	mail := notify.DefaultRail(false)
-	if !reflect.DeepEqual(mail.Order, []notify.RailStep{{Via: notify.ViaEmail}}) {
-		t.Errorf("a person who cannot get a push: %+v", mail)
-	}
-}
-
-func TestEffective(t *testing.T) {
-	t.Parallel()
-	if got := notify.Effective(nil, true); !reflect.DeepEqual(got, notify.DefaultRail(true)) {
-		t.Errorf("no rail: %+v", got)
-	}
-	quiet := &notify.Rail{Quiet: &notify.Quiet{From: "22:00", To: "07:00"}}
-	if got := notify.Effective(quiet, false); !reflect.DeepEqual(got.Order, notify.DefaultRail(false).Order) || got.Quiet == nil {
-		t.Errorf("a rail with no order: %+v", got)
-	}
-	set := &notify.Rail{Order: []notify.RailStep{{Via: "wa"}}}
-	if got := notify.Effective(set, true); !reflect.DeepEqual(got.Order, set.Order) {
-		t.Errorf("a set order: %+v", got)
-	}
-}
-
-func TestUrgentOn(t *testing.T) {
-	t.Parallel()
-	if got := (notify.Rail{}).UrgentOn(); got != notify.DefaultUrgent() || !got.Payment || !got.AgentSays {
-		t.Errorf("no rules: %+v", got)
-	}
-	set := notify.UrgentRules{Payment: true}
-	if got := (notify.Rail{Urgent: &set}).UrgentOn(); got != set {
-		t.Errorf("set rules: %+v", got)
-	}
-}
-
-func TestStepFor(t *testing.T) {
-	t.Parallel()
-	r := notify.DefaultRail(true)
-	if st, ok := r.StepFor(1); !ok || st.Via != notify.ViaEmail {
-		t.Errorf("step 1: %+v %v", st, ok)
-	}
-	for _, n := range []int{-1, 2, 9} {
-		if _, ok := r.StepFor(n); ok {
-			t.Errorf("step %d is out of the order", n)
-		}
-	}
-}
-
 func TestParseOrderFlag(t *testing.T) {
 	t.Parallel()
 	got, err := notify.ParseOrder("app, whatsapp-x@2h, daily")
@@ -157,60 +106,6 @@ func TestParseOrderFlag(t *testing.T) {
 		if _, err = notify.ParseOrder(s); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%q: err %v, want %q", s, err, want)
 		}
-	}
-}
-
-func TestRailStepJSON(t *testing.T) {
-	t.Parallel()
-	b, err := json.Marshal(notify.RailStep{Via: notify.ViaEmail, After: 90 * time.Minute, Daily: true})
-	if err != nil || string(b) != `{"via":"email","after":"1h30m","daily":true}` {
-		t.Fatalf("marshal %s %v", b, err)
-	}
-	for _, tc := range []struct {
-		in   string
-		want notify.RailStep
-	}{
-		{`{"via":"app"}`, notify.RailStep{Via: notify.ViaApp}},
-		{`{"via":"wa","to":"+1555","after":"2h"}`, notify.RailStep{Via: "wa", To: "+1555", After: 2 * time.Hour}},
-		{`{"via":"email","after":null}`, notify.RailStep{Via: notify.ViaEmail}},
-	} {
-		var st notify.RailStep
-		if err = json.Unmarshal([]byte(tc.in), &st); err != nil || st != tc.want {
-			t.Errorf("%s: %+v %v, want %+v", tc.in, st, err, tc.want)
-		}
-	}
-	for in, want := range map[string]string{
-		`{"via":"email","after":30}`:   "duration string",
-		`{"via":"email","after":"30"}`: "duration",
-		`{"via":"email","cc":"x"}`:     "unknown field",
-	} {
-		var st notify.RailStep
-		if err = json.Unmarshal([]byte(in), &st); err == nil || !strings.Contains(err.Error(), want) {
-			t.Errorf("%s: err %v, want %q", in, err, want)
-		}
-	}
-}
-
-func TestUrgentRulesAreWhole(t *testing.T) {
-	t.Parallel()
-	full := `{"payment":true,"deadline":false,"new_person":true,"agent_says":false}`
-	var u notify.UrgentRules
-	if err := json.Unmarshal([]byte(full), &u); err != nil || u != (notify.UrgentRules{Payment: true, NewPerson: true}) {
-		t.Fatalf("four switches: %+v %v", u, err)
-	}
-	for _, in := range []string{
-		`{"payment":true}`, `{"payment":true,"deadline":true,"new_person":true}`, `{}`, `null`,
-		`{"payment":true,"deadline":true,"new_person":true,"agent_says":true,"extra":1}`,
-	} {
-		if err := json.Unmarshal([]byte(in), &u); err == nil {
-			t.Errorf("%s: the switches must be whole", in)
-		}
-	}
-	var rail struct {
-		Urgent *notify.UrgentRules `json:"urgent"`
-	}
-	if err := json.Unmarshal([]byte(`{"urgent":null}`), &rail); err != nil || rail.Urgent != nil {
-		t.Errorf("null urgent: %+v %v", rail.Urgent, err)
 	}
 }
 

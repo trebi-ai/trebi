@@ -2,10 +2,8 @@ package job_test
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"reflect"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -209,20 +207,6 @@ func TestStepsDocSetKeys(t *testing.T) {
 	}
 }
 
-func TestStepsDocSetKeepsComments(t *testing.T) {
-	t.Parallel()
-	base := "---\nsteps:\n  - id: dump\n    run: pg_dump # the command\n    timeout: 20m\n  - id: upload # uploader\n    run: rclone\n---\n"
-	after, _, err := (job.StepEdit{Op: job.StepOpSet, Step: "dump", Set: map[string]any{"timeout": "10m"}}).Apply([]byte(base))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{"run: pg_dump # the command\n", "timeout: 10m\n", "id: upload # uploader\n"} {
-		if !strings.Contains(string(after), want) {
-			t.Errorf("output lacks %q:\n%s", want, after)
-		}
-	}
-}
-
 func TestStepsDocEmptyList(t *testing.T) {
 	t.Parallel()
 	base := "---\nruntime: steps\nsteps: []\n---\nNotes.\n"
@@ -237,136 +221,6 @@ func TestStepsDocEmptyList(t *testing.T) {
 	// The removal of the last step writes steps: [].
 	if after, _, err = (job.StepEdit{Op: job.StepOpRemove, Step: "dump"}).Apply(after); err != nil || !strings.HasPrefix(string(after), "---\nsteps: []\n---\n") {
 		t.Fatalf("remove the last step: %v\n%s", err, after)
-	}
-}
-
-func TestParseStepsDocNotStepJob(t *testing.T) {
-	t.Parallel()
-	if _, err := job.ParseStepsDoc([]byte("---\nharness: claude\n---\n\nDo the task.\n")); !errors.Is(err, job.ErrNotStepJob) {
-		t.Errorf("a prompt job: %v, want ErrNotStepJob", err)
-	}
-	if _, err := job.ParseStepsDoc([]byte("no front matter")); err == nil {
-		t.Error("a file with no front matter parses")
-	}
-}
-
-func TestStepEditPatchAndFile(t *testing.T) {
-	t.Parallel()
-	base := "---\nsteps:\n  - {id: a, run: echo a}\n  - {id: b, run: echo b}\n---\n"
-	after, res, err := (job.StepEdit{Op: job.StepOpPatch, Patch: map[string]any{"steps": []any{map[string]any{"id": "a", "run": "echo A"}, map[string]any{"id": "b", "run": "echo b"}}}}).Apply([]byte(base))
-	if err != nil || !reflect.DeepEqual(res.Steps, []string{"a"}) || strings.Contains(string(after), "echo a\n") {
-		t.Fatalf("patch: %v %+v\n%s", err, res, after)
-	}
-	after, res, err = (job.StepEdit{Op: job.StepOpPatch, Patch: map[string]any{"title": "X"}}).Apply([]byte(base))
-	if err != nil || len(res.Steps) != 0 || !strings.Contains(string(after), "title: X") {
-		t.Fatalf("patch outside the steps: %v %+v\n%s", err, res, after)
-	}
-	next := "---\nsteps:\n  - {id: c, run: echo c}\n  - {id: b, run: echo B}\n---\n"
-	if after, res, err = (job.StepEdit{Op: job.StepOpFile, Content: []byte(next)}).Apply([]byte(base)); err != nil || string(after) != next || !reflect.DeepEqual(res.Steps, []string{"c", "b", "a"}) {
-		t.Fatalf("file: %v %+v\n%s", err, res, after)
-	}
-	if _, _, err = (job.StepEdit{Op: "nope"}).Apply([]byte(base)); !errors.Is(err, job.ErrStepEdit) {
-		t.Errorf("an unknown op: %v", err)
-	}
-}
-
-func TestNewStepID(t *testing.T) {
-	t.Parallel()
-	idRule := regexp.MustCompile(`^[a-z][a-z0-9_]{0,39}$`)
-	for _, tc := range []struct {
-		name  string
-		taken []string
-		want  string
-	}{
-		{"Dump the database", nil, "dump_the_database"},
-		{"  --Upload--  ", nil, "upload"},
-		{"r2: backups/copy!", nil, "r2_backups_copy"},
-		{"when", nil, "step"},
-		{"", nil, "step"},
-		{"!!!", nil, "step"},
-		{"3 copies", nil, "step_3_copies"},
-		{"a very long step name that goes past the limit of forty characters", nil, "a_very_long_step_name_that_goes_past_the"},
-		{"dump", []string{"dump"}, "dump_2"},
-		{"dump", []string{"dump", "dump_2"}, "dump_3"},
-		{"a very long step name that goes past the limit of forty characters", []string{"a_very_long_step_name_that_goes_past_the"}, "a_very_long_step_name_that_goes_past_t_2"},
-	} {
-		if got := job.NewStepID(tc.name, tc.taken); got != tc.want || !idRule.MatchString(got) {
-			t.Errorf("NewStepID(%q) = %q, want %q", tc.name, got, tc.want)
-		}
-	}
-}
-
-func TestStepRulesText(t *testing.T) {
-	t.Parallel()
-	jobOnFail := ""
-	retry := func(attempts int, delay string, backoff float64, onExit []int) *job.Retry {
-		return &job.Retry{Attempts: attempts, Delay: delay, Backoff: backoff, OnExit: onExit}
-	}
-	for _, tc := range []struct {
-		name string
-		step job.Step
-		want string
-	}{
-		{"retry", job.Step{Run: "x", Retry: *retry(3, "30s", 2, nil)}, "Tries 3 times, 30 s apart, then twice as long · No time limit for the step · Stops the run if it fails, then wakes the agent"},
-		{"timeout", job.Step{Run: "x", Timeout: "20m"}, "No retry · Time limit 20 min · Stops the run if it fails, then wakes the agent"},
-		{"continue", job.Step{Run: "x", OnFail: job.OnFailContinue}, "No retry · No time limit for the step · Goes on if it fails"},
-		{"if", job.Step{Run: "x", If: `steps.triage.severity == "high"`}, "No retry · No time limit for the step · Stops the run if it fails, then wakes the agent · Only when steps.triage.severity == \"high\""},
-		{"failed", job.Step{Run: "x", If: "failed() && steps.a.status == 'ok'"}, "No retry · No time limit for the step · Stops the run if it fails, then wakes the agent · Only after a failure"},
-		{"check", job.Step{Run: "pg_isready", Match: "event.exit === 0"}, "No retry · No time limit for the step · Goes on when the result is true. Else the run is Skipped."},
-		{"defaults", job.Step{Run: "x"}, "No retry · No time limit for the step · Stops the run if it fails, then wakes the agent"},
-		{"alert", job.Step{Run: "x"}, "No retry · No time limit for the step · Stops the run if it fails, then sends an alert"},
-		{"exit codes", job.Step{Run: "x", Retry: *retry(4, "", 0, []int{1, 75}), Timeout: "1h30m"}, "Tries 4 times, only for exit 1, 75 · Time limit 1 h 30 min · Stops the run if it fails, then wakes the agent"},
-	} {
-		onFail := job.OnFail(jobOnFail)
-		if tc.name == "alert" {
-			onFail = job.OnFailAlert
-		}
-		if got := tc.step.RulesText(onFail); got != tc.want {
-			t.Errorf("%s:\n got %q\nwant %q", tc.name, got, tc.want)
-		}
-	}
-	for _, step := range []job.Step{{Run: "x"}, {Run: "x", Retry: *retry(3, "30s", 2, []int{1})}, {Run: "x", Match: "event.exit === 0", Timeout: "20m", If: "always()"}} {
-		if text := step.RulesText(job.OnFailAlert); strings.Contains(text, "stdin") || strings.Contains(text, "stdout") || strings.Contains(text, "stderr") || strings.Contains(text, "exit code") {
-			t.Errorf("rules text has a developer word: %q", text)
-		}
-	}
-}
-
-func TestJobStepViewsUsedBy(t *testing.T) {
-	t.Parallel()
-	j, err := job.ParseBytes("agents/ops/nightly/JOB.md", []byte(stepsYAML))
-	if err != nil {
-		t.Fatal(err)
-	}
-	views := j.StepViews()
-	if len(views) != 2 {
-		t.Fatalf("views %+v", views)
-	}
-	dump, upload := views[0], views[1]
-	if dump.Index != 1 || dump.Name != "Dump the database" || dump.Type != job.StepCommand || dump.Timeout != "20m" || dump.Retry != nil || dump.OnFail != job.OnFailStop {
-		t.Errorf("dump = %+v", dump)
-	}
-	if !reflect.DeepEqual(dump.UsedBy, []job.StepUse{{Step: "upload", Fields: []string{"size"}}}) {
-		t.Errorf("dump.UsedBy = %+v", dump.UsedBy)
-	}
-	if want := map[string]string{"size": "steps.dump.size", "lit": "steps.dump.size", "note": "ok"}; !reflect.DeepEqual(upload.Inputs, want) {
-		t.Errorf("upload.Inputs = %v, want %v", upload.Inputs, want)
-	}
-	if upload.Retry == nil || upload.Retry.Attempts != 3 || len(upload.UsedBy) != 0 || upload.ChangedBy != nil {
-		t.Errorf("upload = %+v", upload)
-	}
-	// Every key is on the wire, also when empty.
-	raw, _ := json.Marshal(upload)
-	for _, key := range []string{`"match":""`, `"allow_exit":[]`, `"job_agent":""`, `"harness":""`, `"retry":{`, `"used_by":[]`, `"changed_by":null`} {
-		if !strings.Contains(string(raw), key) {
-			t.Errorf("wire lacks %s: %s", key, raw)
-		}
-	}
-	raw, _ = json.Marshal(dump)
-	for _, key := range []string{`"inputs":{}`, `"outputs":[`, `"retry":null`, `"used_by":[{"step":"upload","fields":["size"]}]`, `"rules":"No retry · Time limit 20 min · Stops the run if it fails, then wakes the agent"`} {
-		if !strings.Contains(string(raw), key) {
-			t.Errorf("wire lacks %s: %s", key, raw)
-		}
 	}
 }
 

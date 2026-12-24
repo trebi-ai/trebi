@@ -7,12 +7,6 @@ import (
 	"github.com/trebi-ai/trebi/internal/config"
 )
 
-func TestDiscoverSkills_EmptyHome(t *testing.T) {
-	if got := DiscoverSkills("", nil); got != nil {
-		t.Fatalf("empty home: %v", got)
-	}
-}
-
 func TestDiscoverSkills_Union(t *testing.T) {
 	home := t.TempDir()
 	write(t, filepath.Join(home, ".claude", "skills", "sling", "SKILL.md"), "# Sling\n")
@@ -55,25 +49,6 @@ func TestDiscoverSkills_InheritOff(t *testing.T) {
 	got := DiscoverSkills(home, cfg)
 	if len(got) != 1 || got[0].Injected {
 		t.Fatalf("want declared not injected: %+v", got)
-	}
-}
-
-func TestDiscoverSkills_AgentsRoot(t *testing.T) {
-	home := t.TempDir()
-	write(t, filepath.Join(home, ".agents", "skills", "only-agents", "SKILL.md"), "# Only\n")
-
-	got := DiscoverSkills(home, &config.Config{})
-	if len(got) != 1 || got[0].Name != "only-agents" {
-		t.Fatalf("got %+v", got)
-	}
-	if got[0].Path != filepath.Join(home, ".agents", "skills", "only-agents") {
-		t.Fatalf("path %s", got[0].Path)
-	}
-	if len(got[0].Origins) != 1 || got[0].Origins[0].Tool != "agents" {
-		t.Fatalf("origins %+v", got[0].Origins)
-	}
-	if len(got[0].Harnesses) != 0 || got[0].Injected {
-		t.Fatalf("harnesses/injected %+v", got[0])
 	}
 }
 

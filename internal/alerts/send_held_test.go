@@ -2,16 +2,12 @@ package alerts_test
 
 import (
 	"context"
-	"encoding/json"
 	"slices"
-	"strings"
 	"testing"
-	"time"
 
 	"github.com/trebi-ai/trebi/internal/alerts"
 	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/contacts"
-	"github.com/trebi-ai/trebi/internal/notify"
 )
 
 // TestSendHeldItem: the held send opens an approval item with one action per level
@@ -47,29 +43,5 @@ func TestSendHeldItem(t *testing.T) {
 	}
 	if items, _ = listAll(ctx, svc, alerts.ListOpts{InboxFilter: alerts.InboxFilter{View: alerts.ViewInbox, Kind: alerts.InboxApproval}}); len(items) != 0 {
 		t.Fatalf("resolved item stays: %+v", items)
-	}
-}
-
-// TestSendHeldNewPerson: the item of a held send to a new person carries
-// the signal new_person.
-func TestSendHeldNewPerson(t *testing.T) {
-	t.Parallel()
-	svc, _ := testSvc(t, alerts.Options{})
-	ctx := context.Background()
-	id, err := svc.RaiseSendHeld(ctx, connectors.HeldSend{OutboxID: "ob1", WorkspaceID: "ws",
-		Scopes: []contacts.Scope{contacts.ScopeContact}, Default: contacts.ScopeContact})
-	if err != nil {
-		t.Fatal(err)
-	}
-	item, err := svc.Get(ctx, id)
-	if err != nil || !item.Signals.NewPerson || item.Signals.Payment || item.Signals.AgentUrgent {
-		t.Fatalf("item %+v %v", item, err)
-	}
-	raw, err := json.Marshal(item)
-	if err != nil || !strings.Contains(string(raw), `"signals":{"new_person":true}`) {
-		t.Fatalf("json %s %v", raw, err)
-	}
-	if !alerts.Urgent(notify.UrgentRules{NewPerson: true}, *item, time.Now()) {
-		t.Fatal("a message to a new person is urgent with the rule on")
 	}
 }

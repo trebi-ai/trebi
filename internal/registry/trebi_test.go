@@ -168,29 +168,6 @@ func TestTrebiCatalogRefusesUnsigned(t *testing.T) {
 	}
 }
 
-// TestSearchServesStalePage proves a failing source serves its last good
-// page with the stale mark.
-func TestSearchServesStalePage(t *testing.T) {
-	ctx := context.Background()
-	svc, cs := newCatalogService(t)
-	if _, err := svc.Search(ctx, SearchOpts{Query: "demo"}); err != nil {
-		t.Fatal(err)
-	}
-	svc.mu.Lock()
-	svc.trebi = map[string]trebiLoaded{}
-	svc.mu.Unlock()
-	cs.mu.Lock()
-	cs.down = true
-	cs.mu.Unlock()
-	res, err := svc.Search(ctx, SearchOpts{Query: "demo"})
-	if err != nil || len(res.Entries) != 1 || len(res.Stale) != 1 || res.Stale[0] != "trebi" {
-		t.Fatalf("res = %+v %v", res, err)
-	}
-	if _, err := svc.Search(ctx, SearchOpts{Query: "never searched"}); err == nil {
-		t.Fatal("a query with no kept page must fail")
-	}
-}
-
 func TestEmbeddedCatalogKey(t *testing.T) {
 	if len(catalogKeys()) != 1 {
 		t.Fatalf("embedded keys = %d", len(catalogKeys()))

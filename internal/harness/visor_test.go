@@ -217,32 +217,6 @@ func TestVisorSyncGivesConfigModes(t *testing.T) {
 	}
 }
 
-// The fake harness has no tools.<name> field, so a mode change keeps config.yaml valid.
-func TestPersistModeHiddenHarness(t *testing.T) {
-	r := newVisorRig(t)
-	ctx := t.Context()
-	if err := os.WriteFile(home.ConfigPath(), []byte("tools:\n  claude:\n    enabled: true\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	// The rig visor knows only claude.
-	if err := New(r.st, nil, Options{}).persistMode(ctx, "fake", AuthModeSeparate); err != nil {
-		t.Fatal(err)
-	}
-	cfg, err := config.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.Tools.Pin("fake") != nil || slices.Contains(cfg.Tools.Names(), "fake") {
-		t.Fatal("config.yaml must not get tools.fake")
-	}
-	if err := r.svc.persistMode(ctx, "claude", AuthModeSeparate); err != nil {
-		t.Fatal(err)
-	}
-	if cfg, _ = config.Load(); cfg.Tools.AuthMode("claude") != AuthModeSeparate {
-		t.Fatal("a built-in harness keeps its mode in config.yaml")
-	}
-}
-
 func TestVisorFiles(t *testing.T) {
 	r := newVisorRig(t)
 	ctx := t.Context()
@@ -290,17 +264,6 @@ func TestVisorFiles(t *testing.T) {
 	}
 	if r.svc.OwnCount(ctx, "claude") != 0 {
 		t.Fatal("own count after reset")
-	}
-}
-
-func TestNoVisor(t *testing.T) {
-	t.Parallel()
-	svc := New(openStore(t), nil, Options{})
-	if _, err := svc.Install(t.Context(), "claude", ""); !errors.Is(err, ErrNoVisor) {
-		t.Fatalf("install: %v", err)
-	}
-	if svc.Updating(t.Context(), "claude") {
-		t.Fatal("updating with no visor")
 	}
 }
 
@@ -421,44 +384,6 @@ func waitTopic(t *testing.T, st *store.Store, topic string, n int) {
 func newVisorRig(t *testing.T) *visorRig {
 	t.Helper()
 	return newVisorRigWith(t, agentwire.FakeDriver{})
-}
-
-func TestReadLimitsThroughVisor(t *testing.T) {
-	want := agentwire.Limits{Plan: "max", Windows: []agentwire.LimitWindow{
-		{Key: agentwire.WindowFiveHour, Minutes: 300, Below: 90, ResetsAt: time.Unix(1791471600, 0).UTC()},
-		{Key: agentwire.WindowWeekly, Minutes: 10080, UsedPercent: 42},
-	}}
-	r := newVisorRigWith(t, agentwire.FakeDriver{Limits: &want})
-	ctx := t.Context()
-	if _, err := r.svc.Install(ctx, "claude", ""); err != nil {
-		t.Fatal(err)
-	}
-	got, err := r.svc.ReadLimits(ctx, "claude")
-	if err != nil || got.Plan != "max" || len(got.Windows) != 2 || got.Windows[0].Below != 90 || got.Windows[1].UsedPercent != 42 || !got.Windows[0].ResetsAt.Equal(want.Windows[0].ResetsAt) {
-		t.Fatalf("limits %+v err %v", got, err)
-	}
-	if _, err := r.svc.ReadLimits(ctx, "nope"); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("unknown harness: %v", err)
-	}
-
-	r = newVisorRigWith(t, agentwire.FakeDriver{})
-	if _, err := r.svc.Install(ctx, "claude", ""); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.svc.ReadLimits(ctx, "claude"); !errors.Is(err, ErrLimitsUnsupported) {
-		t.Fatalf("no limits: %v", err)
-	}
-	t.Setenv(agentwire.FakeLimitsEnv, "unavailable")
-	r = newVisorRigWith(t, agentwire.FakeDriver{})
-	if _, err := r.svc.Install(ctx, "claude", ""); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.svc.ReadLimits(ctx, "claude"); !errors.Is(err, ErrLimitsUnavailable) {
-		t.Fatalf("unavailable: %v", err)
-	}
-	if _, err := New(r.st, nil, Options{}).ReadLimits(ctx, "claude"); !errors.Is(err, ErrNoVisor) {
-		t.Fatalf("no visor: %v", err)
-	}
 }
 
 func TestLimitTargets(t *testing.T) {

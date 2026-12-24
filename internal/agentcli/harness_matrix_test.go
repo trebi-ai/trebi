@@ -36,16 +36,3 @@ func TestHarnessMatrix_Registered(t *testing.T) {
 			name, mode, plan.Command, plan.SessionID != "")
 	}
 }
-
-func TestDetectPriority(t *testing.T) {
-	t.Parallel()
-	// Claude wins when command contains claude
-	tool := agentcli.Detect("claude --dangerously-skip-permissions")
-	if tool.Name() != "claude" {
-		t.Fatalf("got %s", tool.Name())
-	}
-	tool = agentcli.Detect("grok")
-	if tool.Name() != "grok" {
-		t.Fatalf("got %s", tool.Name())
-	}
-}

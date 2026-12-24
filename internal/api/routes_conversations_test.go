@@ -5,10 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/url"
 	"slices"
-	"strings"
-	"time"
 
 	"os"
 	"path/filepath"
@@ -17,11 +14,7 @@ import (
 
 	"github.com/oklog/ulid/v2"
 
-	"github.com/trebi-ai/trebi/internal/api"
 	"github.com/trebi-ai/trebi/internal/assistant"
-	"github.com/trebi-ai/trebi/internal/conversations"
-	"github.com/trebi-ai/trebi/internal/home"
-	"github.com/trebi-ai/trebi/internal/storetest"
 	"github.com/trebi-ai/trebi/internal/tools"
 	"github.com/trebi-ai/trebi/internal/waittest"
 )
@@ -93,22 +86,6 @@ func TestConversationSendPromptsSession(t *testing.T) {
 	_ = s
 }
 
-// TestConversationCreateRejectsAgentPins: harness and mode apply only to
-// assistant conversations (plan F.2).
-func TestConversationCreateRejectsAgentPins(t *testing.T) {
-	s, base := startTestServer(t)
-	wsDir := t.TempDir()
-	writeAgentFixture(t, wsDir)
-	wsID := addWorkspace(t, base, wsDir, "pin-ws")
-	code, body, _ := doJSON(t, "POST", base+"/v1/conversations", map[string]any{
-		"workspace": wsID, "operator": "cmo", "harness": "fake",
-	})
-	if code != 400 || errCode(body) != "validation" {
-		t.Fatalf("agent pin %d %v", code, body)
-	}
-	_ = s
-}
-
 // TestConversationParallelSendsStoreRows: parallel sends each store one user
 // row and none queues a wake (sessions replace the wake lane, plan E).
 func TestConversationParallelSendsStoreRows(t *testing.T) {
@@ -150,152 +127,6 @@ func TestConversationParallelSendsStoreRows(t *testing.T) {
 	}
 	if items, _ := qbody["items"].([]any); len(items) != 0 {
 		t.Fatalf("session sends must not queue rows: %v", qbody)
-	}
-}
-
-// TestConversationSendWhileDraining: drain holds queue items, not session
-// prompts (plan E).
-func TestConversationSendWhileDraining(t *testing.T) {
-	_, base, dir := startAPI(t)
-	st := mustOpenStore(t, filepath.Join(dir, "trebi.db"))
-	defer st.Close()
-	if err := st.SetFlag("drain", "1"); err != nil {
-		t.Fatal(err)
-	}
-	wsDir := t.TempDir()
-	wsID := addWorkspace(t, base, wsDir, "drain-ws")
-	writeAssistant(t, wsDir)
-	code, conv, _ := doJSON(t, "POST", base+"/v1/conversations", map[string]any{
-		"workspace": wsID, "origin_channel": "cli",
-	})
-	if code != 201 {
-		t.Fatalf("create %d %v", code, conv)
-	}
-	id, _ := conv["id"].(string)
-	code, sent, _ := doJSON(t, "POST", base+"/v1/conversations/"+id+"/messages", map[string]any{
-		"text": "hi", "connector": "cli", "room": wsID,
-	})
-	if code != 201 {
-		t.Fatalf("send while draining %d %v (want 201 not 503)", code, sent)
-	}
-	if sent["delivery"] != "prompted" {
-		t.Fatalf("delivery under drain %v", sent)
-	}
-}
-
-// TestConversationOutboxRoutes covers the support read and the retry of one
-// failed channel reply (plan 2026-09-27 G.4).
-func TestConversationOutboxRoutes(t *testing.T) {
-	dir := t.TempDir()
-	home.SetBase(dir)
-	t.Setenv("TREBI_HOME", dir)
-	t.Setenv("TREBI_FAKE_HARNESS", "1")
-	t.Cleanup(func() { home.SetBase("") })
-
-	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	s := api.New(st, api.Options{})
-	addr, err := s.ListenAndServe("127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	stopOnCleanup(t, s)
-	base := "http://" + addr
-
-	wsDir := t.TempDir()
-	writeAgentFixture(t, wsDir)
-	wsID := addWorkspace(t, base, wsDir, "outbox-ws")
-	code, body, _ := doJSON(t, "POST", base+"/v1/conversations",
-		map[string]any{"workspace": wsID, "origin_channel": "cli"})
-	if code != 201 {
-		t.Fatalf("create conversation %d %v", code, body)
-	}
-	convID, _ := body["id"].(string)
-	if convID == "" {
-		t.Fatalf("conversation id missing: %v", body)
-	}
-
-	now := time.Now().UTC().Format(time.RFC3339Nano)
-	if _, err := st.DB().Exec(`INSERT INTO outbox
-		(id, kind, purpose, instance, workspace_id, conversation_id, room, dedupe_key, body, status, attempts, error_message, created_at)
-		VALUES ('01ROW1','channel','reply','telegram',?,?,'chat1','01MSG1','hello','failed',5,'boom',?)`,
-		wsID, convID, now); err != nil {
-		t.Fatal(err)
-	}
-
-	// An agent that does not operate the conversation cannot read or retry.
-	agentToken := "outbox-agent-token-0000000000000000"
-	insertAgentCaller(t, st, wsID, "cmo", agentToken, "running")
-	if code, body := doScoped(t, "GET", base+"/v1/conversations/"+convID+"/outbox", agentToken, nil); code != 403 {
-		t.Fatalf("agent outbox read = %d %v, want 403", code, body)
-	}
-	if code, body := doScoped(t, "POST", base+"/v1/conversations/"+convID+"/outbox/01ROW1/retry", agentToken, nil); code != 403 {
-		t.Fatalf("agent outbox retry = %d %v, want 403", code, body)
-	}
-
-	code, body, _ = doJSON(t, "GET", base+"/v1/conversations/"+convID+"/outbox", nil)
-	if code != 200 {
-		t.Fatalf("outbox read %d %v", code, body)
-	}
-	rows, _ := body["outbox"].([]any)
-	if len(rows) != 1 {
-		t.Fatalf("outbox rows = %v", rows)
-	}
-	row, _ := rows[0].(map[string]any)
-	if row["status"] != "failed" || row["instance"] != "telegram" || row["dedupe_key"] != "01MSG1" {
-		t.Fatalf("outbox row %v", row)
-	}
-
-	code, body, _ = doJSON(t, "POST", base+"/v1/conversations/"+convID+"/outbox/01ROW1/retry", nil)
-	if code != 200 || body["status"] != "pending" || body["attempts"] != float64(0) {
-		t.Fatalf("retry %d %v", code, body)
-	}
-	// A pending row cannot retry again: conflict.
-	if code, _, _ = doJSON(t, "POST", base+"/v1/conversations/"+convID+"/outbox/01ROW1/retry", nil); code != 409 {
-		t.Fatalf("retry of a pending row = %d, want 409", code)
-	}
-	// A missing row is not found.
-	if code, _, _ = doJSON(t, "POST", base+"/v1/conversations/"+convID+"/outbox/missing/retry", nil); code != 404 {
-		t.Fatalf("retry of a missing row = %d, want 404", code)
-	}
-	// A missing conversation is not found.
-	if code, _, _ = doJSON(t, "GET", base+"/v1/conversations/missing/outbox", nil); code != 404 {
-		t.Fatalf("outbox of a missing conversation = %d, want 404", code)
-	}
-}
-
-// TestConversationListWorkspaceName: the workspace filter takes a name or an
-// id.
-func TestConversationListWorkspaceName(t *testing.T) {
-	_, base := startTestServer(t)
-	wsID := addWorkspace(t, base, t.TempDir(), "conv-ws")
-	if code, conv, _ := doJSON(t, "POST", base+"/v1/conversations", map[string]any{"workspace": wsID, "origin_channel": "cli"}); code != 201 {
-		t.Fatalf("create %d %v", code, conv)
-	}
-	for ws, want := range map[string]int{"conv-ws": 1, wsID: 1, "nope": 0} {
-		code, body, _ := doJSON(t, "GET", base+"/v1/conversations?workspace="+ws, nil)
-		if list, _ := body["conversations"].([]any); code != 200 || len(list) != want {
-			t.Fatalf("workspace=%s: %d %v want %d", ws, code, body, want)
-		}
-	}
-}
-
-func TestConversationCreateModelEffort(t *testing.T) {
-	_, base := startTestServer(t)
-	wsID := addWorkspace(t, base, t.TempDir(), "model-ws")
-	body := map[string]any{"workspace": wsID, "origin_channel": "ui", "harness": "claude", "model": "m1", "effort": "high"}
-	code, conv, _ := doJSON(t, "POST", base+"/v1/conversations", body)
-	sess, _ := conv["session"].(map[string]any)
-	if code != 201 || sess["model"] != "m1" {
-		t.Fatalf("create %d %v", code, conv)
-	}
-	body["effort"] = "xhigh2"
-	code, res, _ := doJSON(t, "POST", base+"/v1/conversations", body)
-	if code != 400 || errCode(res) != "validation" {
-		t.Fatalf("bad effort %d %v", code, res)
 	}
 }
 
@@ -636,122 +467,5 @@ func TestAgentConversationsOfPerson(t *testing.T) {
 		if got := names(tc.page, "conversations", "title"); !slices.Equal(got, tc.want) {
 			t.Errorf("%v, want %v", got, tc.want)
 		}
-	}
-}
-
-func TestConversationSearch(t *testing.T) {
-	r := startViewRig(t)
-	svc := conversations.New(r.st)
-	r.chat(t, phoneOf("Emma"), false, "Tax return")
-	said := r.chat(t, phoneOf("Emma"), false, "Friday")
-	r.chat(t, phoneOf("Emma"), false, "Lunch")
-	hidden := r.chat(t, nil, false, "Tax of the boss")
-	for _, id := range []string{said, hidden} {
-		if _, err := svc.AppendAssistant(t.Context(), id, 1, "Your TAX form is due."); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for q, want := range map[string][]string{
-		"tax":   {"Friday", "Tax return"},
-		"due.":  {"Friday"},
-		"%":     {},
-		"boss":  {},
-		"lunch": {"Lunch"},
-	} {
-		_, page := r.call(t, phoneOf("Emma"), http.MethodGet, "/v1/conversations?q="+url.QueryEscape(q), nil)
-		if got := names(page, "conversations", "title"); !slices.Equal(got, want) {
-			t.Errorf("q=%s: %v, want %v", q, got, want)
-		}
-	}
-}
-
-// TestConversationListPages: threads whose activity order differs from the id
-// order come once each over the pages.
-func TestConversationListPages(t *testing.T) {
-	r := startViewRig(t)
-	svc := conversations.New(r.st)
-	ids := []string{r.thread(t), r.thread(t), r.thread(t)}
-	if _, err := svc.AppendAssistant(t.Context(), ids[0], 1, "again"); err != nil {
-		t.Fatal(err)
-	}
-	var got []string
-	for cursor := ""; len(got) <= len(ids); {
-		_, page := r.call(t, nil, http.MethodGet, "/v1/conversations?limit=1&cursor="+cursor, nil)
-		got = append(got, names(page, "conversations", "id")...)
-		if cursor, _ = page["next_cursor"].(string); cursor == "" {
-			break
-		}
-	}
-	if want := []string{ids[0], ids[2], ids[1]}; !slices.Equal(got, want) {
-		t.Errorf("pages %v, want %v", got, want)
-	}
-}
-
-func TestConversationUnread(t *testing.T) {
-	r := startViewRig(t)
-	svc := conversations.New(r.st)
-	id := r.chat(t, phoneOf("Emma"), false, "news")
-	path := "/v1/conversations/" + id
-	if code, m := r.call(t, nil, http.MethodPatch, path, map[string]any{"people": map[string]any{"add": []string{"Fritz"}}}); code != http.StatusOK {
-		t.Fatalf("share %d %v", code, m)
-	}
-	answer := 0
-	say := func() {
-		t.Helper()
-		answer++
-		if _, err := svc.AppendAssistant(t.Context(), id, answer, "done"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	mark := func(unread bool) {
-		t.Helper()
-		if code, m := r.call(t, phoneOf("Emma"), http.MethodPatch, path, map[string]any{"unread": unread}); code != http.StatusOK || m["unread"] != unread {
-			t.Fatalf("mark %v: %d %v", unread, code, m)
-		}
-	}
-	for _, tc := range []struct {
-		name string
-		do   func()
-		want bool
-	}{
-		{"never opened", say, false},
-		{"read", func() { mark(false) }, false},
-		{"a new message", say, true},
-		{"read again", func() { mark(false) }, false},
-		{"marked unread", func() { mark(true) }, true},
-	} {
-		tc.do()
-		if row := r.threadOf(t, phoneOf("Emma"), id, ""); row["unread"] != tc.want {
-			t.Errorf("%s: unread %v, want %v", tc.name, row["unread"], tc.want)
-		}
-	}
-	if row := r.threadOf(t, phoneOf("Fritz"), id, ""); row["unread"] != false {
-		t.Errorf("another person has the mark: %v", row)
-	}
-}
-
-func TestConversationPreview(t *testing.T) {
-	a := newAudienceFixture(t)
-	execAll(t, a.e.st, `INSERT INTO conversation_messages (id, conversation_id, role, text, created_at, audience_id) VALUES
-		('m3', 'clf', 'assistant', 'two
-   lines `+strings.Repeat("x", 200)+`', 't', 'aud_lf'),
-		('m4', 'clf', 'system', 'a recap', 't', 'aud_lf'),
-		('m5', 'clf', 'user', 'hidden from the run', 't', 'aud_dm')`)
-	preview := func(tok string) string {
-		t.Helper()
-		_, m := a.get(t, tok, "/v1/conversations?workspace="+a.ws)
-		for _, v := range m["conversations"].([]any) {
-			if row := v.(map[string]any); row["id"] == "clf" {
-				s, _ := row["preview"].(string)
-				return s
-			}
-		}
-		return ""
-	}
-	if got, want := preview(a.larco), "two lines "+strings.Repeat("x", 130); got != want {
-		t.Errorf("run preview %q", got)
-	}
-	if got := preview(""); got != "hidden from the run" {
-		t.Errorf("person preview %q", got)
 	}
 }

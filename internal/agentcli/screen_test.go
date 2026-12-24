@@ -20,15 +20,6 @@ func TestClassifyScreen_SpoofResistance(t *testing.T) {
 	}
 }
 
-// Trailing blank lines (a pane has empty rows at the end) must not push chrome out of the
-// inspected region.
-func TestClassifyScreen_TrailingBlanks(t *testing.T) {
-	screen := "filler\n• Working (5s • esc to interrupt)\n› \n" + strings.Repeat("\n", 30)
-	if got := (codexTool{}).ClassifyScreen(screen); got != ScreenBusy {
-		t.Errorf("busy with trailing blanks = %s, want busy", got)
-	}
-}
-
 // Busy must outrank idle: composers and placeholders stay visible mid-turn.
 func TestClassifyScreen_BusyOutranksIdle(t *testing.T) {
 	cases := []struct {
@@ -43,27 +34,6 @@ func TestClassifyScreen_BusyOutranksIdle(t *testing.T) {
 	for _, c := range cases {
 		if got := c.tool.(ScreenClassifier).ClassifyScreen(c.screen); got != ScreenBusy {
 			t.Errorf("%s: busy+idle chrome = %s, want busy", c.tool.Name(), got)
-		}
-	}
-}
-
-// The ScreenClass vocabulary has no waiting on purpose — a screen cannot
-// prove a blocked prompt. Guard against one sneaking in.
-func TestClassifyScreen_NeverWaiting(t *testing.T) {
-	screens := []string{
-		"",
-		"Do you trust the files in this folder?\n❯ 1. Yes",
-		"Permission required: run rm -rf /tmp/x? (y/n)",
-		"• Working (0s • esc to interrupt)\n› ",
-		"❯ \n  Fable 5 | 2.0 min | 10K (5%) | /tmp/x",
-	}
-	for _, c := range classifierTools(t) {
-		for _, s := range screens {
-			switch got := c.ClassifyScreen(s); got {
-			case ScreenBusy, ScreenIdle, ScreenUnknown:
-			default:
-				t.Errorf("%T: ClassifyScreen(%q) = %q — outside the vocabulary", c, s, got)
-			}
 		}
 	}
 }

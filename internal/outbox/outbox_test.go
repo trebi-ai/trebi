@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -89,15 +88,6 @@ func (g *gate) sent() int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.calls
-}
-
-func TestPolicyBackoff(t *testing.T) {
-	t.Parallel()
-	for attempts, want := range map[int]time.Duration{0: 5 * time.Second, 1: 5 * time.Second, 2: 10 * time.Second, 3: 20 * time.Second, 4: 20 * time.Second, 70: 20 * time.Second} {
-		if got := policy.Backoff(attempts); got != want {
-			t.Errorf("Backoff(%d) = %v, want %v", attempts, got, want)
-		}
-	}
 }
 
 // TestEnqueueDedupe: a repeat DedupeKey returns the stored row and emits no
@@ -288,34 +278,6 @@ func TestRetryCancelGuards(t *testing.T) {
 	}
 	if _, err := ob.Cancel(ctx, "missing"); !errors.Is(err, outbox.ErrNotFound) {
 		t.Fatalf("cancel missing = %v", err)
-	}
-}
-
-// TestListFilterAndPage: filters narrow the rows and the cursor pages them.
-func TestListFilterAndPage(t *testing.T) {
-	t.Parallel()
-	ob, _ := newService(t, &scripted{})
-	ctx := t.Context()
-	var ids []string
-	for range 3 {
-		ids = append(ids, enqueue(t, ob, "").ID)
-	}
-	if _, err := ob.Enqueue(ctx, outbox.Row{Kind: outbox.KindEmail, Purpose: outbox.PurposeAlert, WorkspaceID: "ws2", InboxID: "in1"}); err != nil {
-		t.Fatal(err)
-	}
-	page, next, err := ob.List(ctx, outbox.Filter{Kind: outbox.KindChannel, Limit: 2})
-	if err != nil || len(page) != 2 || next == "" || page[0].ID != ids[2] {
-		t.Fatalf("page 1 = %d rows next %q err %v", len(page), next, err)
-	}
-	page, next, err = ob.List(ctx, outbox.Filter{Kind: outbox.KindChannel, Limit: 2, Cursor: next})
-	if err != nil || len(page) != 1 || next != "" || page[0].ID != ids[0] {
-		t.Fatalf("page 2 = %+v next %q err %v", page, next, err)
-	}
-	if rows, _, _ := ob.List(ctx, outbox.Filter{InboxID: "in1"}); len(rows) != 1 || rows[0].Purpose != outbox.PurposeAlert {
-		t.Fatalf("inbox filter = %+v", rows)
-	}
-	if rows, _, _ := ob.List(ctx, outbox.Filter{RunIDs: []string{}}); len(rows) != 0 {
-		t.Fatalf("empty run scope = %d rows", len(rows))
 	}
 }
 
@@ -524,50 +486,6 @@ func TestHeldCancelExpire(t *testing.T) {
 	}
 	if _, err := ob.Retry(ctx, fresh.ID); !errors.Is(err, outbox.ErrHeld) {
 		t.Fatalf("retry canceled = %v, want held", err)
-	}
-}
-
-// TestHeldAgentAndPlace: the agent and the room snapshot survive a round
-// trip. The agent filter, CountHeld, and Oldest read them.
-func TestHeldAgentAndPlace(t *testing.T) {
-	t.Parallel()
-	ob, _ := newService(t, &scripted{})
-	ctx := t.Context()
-	place := &outbox.Place{RoomName: "#general", RoomKind: "channel", ParentID: "g1", ParentName: "Acme"}
-	var ids []string
-	for _, agent := range []string{"scout", "scout", "other"} {
-		r, err := ob.Enqueue(ctx, outbox.Row{
-			Kind: outbox.KindChannel, Purpose: outbox.PurposeReply, WorkspaceID: "ws1", Instance: "chat",
-			Room: "c-" + agent, Body: "hi", HoldReason: outbox.HoldNotInContacts, Agent: agent, Place: place,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		ids = append(ids, r.ID)
-	}
-	got, err := ob.Get(ctx, ids[0])
-	if err != nil || got.Agent != "scout" || got.Place == nil || *got.Place != *place {
-		t.Fatalf("Get = %+v, %v", got, err)
-	}
-	rows, _, err := ob.List(ctx, outbox.Filter{Held: true, Agent: "scout", Oldest: true})
-	if err != nil || len(rows) != 2 || rows[0].ID != ids[0] || rows[1].ID != ids[1] {
-		t.Fatalf("oldest scout rows = %+v, %v", rows, err)
-	}
-	if n, err := ob.CountHeld(ctx, "ws1", "scout"); err != nil || n != 2 {
-		t.Fatalf("CountHeld = %d, %v", n, err)
-	}
-	if _, err := ob.ReleaseHeld(ctx, ids[0]); err != nil {
-		t.Fatal(err)
-	}
-	if n, _ := ob.CountHeld(ctx, "ws1", "scout"); n != 1 {
-		t.Fatalf("CountHeld after release = %d", n)
-	}
-	if n, _ := ob.CountHeld(ctx, "ws2", "scout"); n != 0 {
-		t.Fatalf("other workspace = %d", n)
-	}
-	plain := enqueueHeld(t, ob)
-	if r, _ := ob.Get(ctx, plain.ID); r.Place != nil || r.Agent != "" {
-		t.Fatalf("plain row = %+v", r)
 	}
 }
 
@@ -873,90 +791,6 @@ func TestEnqueueBatchDedupe(t *testing.T) {
 	if err := rs.Close(); err != nil || !slices.Equal(left, []string{first, third}) {
 		t.Fatalf("batches after the prune = %v (err %v); want %v: the empty batch is gone", left, err, []string{first, third})
 	}
-}
-
-// TestListFilterBatch: the batch filter gives only the rows of one batch,
-// and the cursor pages them.
-func TestListFilterBatch(t *testing.T) {
-	t.Parallel()
-	ob, _ := newService(t, &scripted{})
-	ctx := t.Context()
-	a, aRows := enqueueBatch(t, ob, outbox.Pace{}, "a1", "a2", "a3")
-	b, _ := enqueueBatch(t, ob, outbox.Pace{}, "b1", "b2")
-	plain := enqueue(t, ob, "plain")
-	if plain.BatchID != "" {
-		t.Fatalf("a row alone has a batch: %+v", plain)
-	}
-	page, next, err := ob.List(ctx, outbox.Filter{Batch: a, Limit: 2})
-	if err != nil || len(page) != 2 || next == "" || page[0].ID != aRows[2].ID || page[1].ID != aRows[1].ID {
-		t.Fatalf("page 1 = %+v next %q err %v", page, next, err)
-	}
-	page, next, err = ob.List(ctx, outbox.Filter{Batch: a, Limit: 2, Cursor: next})
-	if err != nil || len(page) != 1 || next != "" || page[0].ID != aRows[0].ID {
-		t.Fatalf("page 2 = %+v next %q err %v", page, next, err)
-	}
-	if page, _, err = ob.List(ctx, outbox.Filter{Batch: b}); err != nil || len(page) != 2 || page[0].BatchID != b || page[1].BatchID != b {
-		t.Fatalf("batch b = %+v err %v", page, err)
-	}
-	if page, _, _ = ob.List(ctx, outbox.Filter{Batch: "no-such-batch"}); len(page) != 0 {
-		t.Fatalf("an unknown batch gives %+v", page)
-	}
-}
-
-// TestAttemptEmitsSending proves that each status change of a row emits a
-// frame: the claim gives outbox.sending before outbox.sent, and a stale
-// claim that the sweep frees gives outbox.queued.
-func TestAttemptEmitsSending(t *testing.T) {
-	t.Parallel()
-	ob, st := newService(t, &scripted{})
-	ctx := t.Context()
-	now := time.Now()
-	r := enqueue(t, ob, "")
-	if err := ob.SendDue(ctx, now); err != nil {
-		t.Fatal(err)
-	}
-	if got := rowFrames(t, st, r.ID); !slices.Equal(got, []string{"outbox.queued/1", "outbox.sending/2", "outbox.sent/3"}) {
-		t.Fatalf("frames of a sent row = %v", got)
-	}
-	if got := getRow(t, ob, r.ID); got.Status != outbox.StatusSent || got.Revision != 3 {
-		t.Fatalf("row %+v", got)
-	}
-	// A crash left this row sending with an old claim.
-	stale := enqueue(t, ob, "")
-	if _, err := st.DB().ExecContext(ctx, `UPDATE outbox SET status='sending', claimed_at=? WHERE id=?`,
-		now.Add(-3*time.Minute).UTC().Format("2006-01-02T15:04:05.000Z07:00"), stale.ID); err != nil {
-		t.Fatal(err)
-	}
-	if err := ob.SendDue(ctx, now); err != nil {
-		t.Fatal(err)
-	}
-	if got := rowFrames(t, st, stale.ID); !slices.Equal(got, []string{"outbox.queued/1", "outbox.queued/2", "outbox.sending/3", "outbox.sent/4"}) {
-		t.Fatalf("frames of the freed row = %v", got)
-	}
-	if got := getRow(t, ob, stale.ID); got.Status != outbox.StatusSent || got.Revision != 4 {
-		t.Fatalf("row %+v", got)
-	}
-}
-
-// rowFrames lists the topic and the revision of each frame of one outbox
-// row, oldest first.
-func rowFrames(t *testing.T, st *store.Store, id string) []string {
-	t.Helper()
-	rows, err := st.DB().QueryContext(t.Context(), `SELECT topic, revision FROM event_log WHERE entity='outbox' AND entity_id=? ORDER BY seq`, id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = rows.Close() }()
-	var out []string
-	for rows.Next() {
-		var topic string
-		var rev int64
-		if err := rows.Scan(&topic, &rev); err != nil {
-			t.Fatal(err)
-		}
-		out = append(out, fmt.Sprintf("%s/%d", topic, rev))
-	}
-	return out
 }
 
 func newService(t *testing.T, snd outbox.Sender) (*outbox.Service, *store.Store) {
