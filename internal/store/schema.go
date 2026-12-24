@@ -3,7 +3,7 @@ package store
 import _ "embed"
 
 // SchemaVersion is the head migration version this binary expects.
-const SchemaVersion = 135
+const SchemaVersion = 136
 
 // baseVersion is the version of baseSchema. A store below it does not open.
 const baseVersion = 80
@@ -791,6 +791,37 @@ func migrations() []string {
 		CREATE UNIQUE INDEX app_reviews_open ON app_reviews(artifact_id, files_sha256, level) WHERE state IN ('queued', 'running');`,
 		// 135: the time when a queued review can start. An empty value is now.
 		`ALTER TABLE app_reviews ADD COLUMN due_at TEXT NOT NULL DEFAULT '';`,
+		// 136: which runs get the skills, MCP servers and instructions of this machine and of Trebi. An empty harness is the choice for all. No table holds an address or a key of a harness file.
+		`CREATE TABLE run_item_choices (
+			kind       TEXT NOT NULL,
+			name       TEXT NOT NULL,
+			harness    TEXT NOT NULL DEFAULT '',
+			enabled    INTEGER NOT NULL,
+			body_hash  TEXT NOT NULL DEFAULT '',
+			updated_at TEXT NOT NULL,
+			PRIMARY KEY (kind, name, harness)
+		);
+		CREATE TABLE run_item_seen (
+			kind          TEXT NOT NULL,
+			name          TEXT NOT NULL,
+			body_hash     TEXT NOT NULL DEFAULT '',
+			login_need    TEXT NOT NULL DEFAULT '',
+			first_seen_at TEXT NOT NULL,
+			PRIMARY KEY (kind, name)
+		);
+		CREATE TABLE run_item_own (
+			kind       TEXT NOT NULL,
+			name       TEXT NOT NULL,
+			body       TEXT NOT NULL,
+			note       TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL,
+			PRIMARY KEY (kind, name)
+		);
+		CREATE TABLE run_item_state (
+			key   TEXT PRIMARY KEY,
+			value TEXT NOT NULL
+		);`,
 	}
 }
 

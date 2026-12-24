@@ -925,7 +925,7 @@ func (s *Service) skillFromDiscovered(ds harness.DiscoveredSkill, includeMD bool
 		Scope:       ScopeGlobal,
 		Status:      StatusActive,
 		Provenance:  ProvenanceInherited,
-		Description: skillDescription(string(mdBytes)),
+		Description: Description(string(mdBytes)),
 		Version:     skillVersion(string(mdBytes)),
 		UpdatedAt:   updated,
 		Hash:        f.hash,
@@ -1077,7 +1077,8 @@ func firstLine(s string) string {
 	return ""
 }
 
-func skillDescription(md string) string {
+// Description gives the description of a SKILL.md, else its first line.
+func Description(md string) string {
 	meta, body := frontmatter(md)
 	if d := strings.Join(strings.Fields(meta["description"]), " "); d != "" {
 		return d
@@ -1314,7 +1315,7 @@ func (s *Service) skillFromToolbed(es ExternalSkill) Skill {
 	}
 	return Skill{
 		Ref: GlobalRef(es.Name).String(), Name: es.Name, Scope: ScopeGlobal, Status: StatusActive,
-		Provenance: ProvenanceToolbed, Description: skillDescription(string(md)),
+		Provenance: ProvenanceToolbed, Description: Description(string(md)),
 		Version: cmpOr(es.Version, skillVersion(string(md))), UpdatedAt: updated, Hash: hash,
 		Path: es.Dir, Revision: 1, Scripts: f.scripts, Requires: parseRequires(string(md)),
 	}
@@ -1436,7 +1437,7 @@ func (s *Service) load(ctx context.Context, r Ref, o Owner, includeMD bool) (*Sk
 		Status:      Status(status),
 		Note:        note.String,
 		Provenance:  Provenance(prov),
-		Description: skillDescription(string(mdBytes)),
+		Description: Description(string(mdBytes)),
 		Version:     skillVersion(string(mdBytes)),
 		UpdatedAt:   f.modTime.UTC(),
 		Hash:        hash,
