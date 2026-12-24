@@ -29,7 +29,6 @@ import (
 	"github.com/trebi-ai/trebi/internal/procgroup"
 	"github.com/trebi-ai/trebi/internal/redact"
 	"github.com/trebi-ai/trebi/internal/routing"
-	"github.com/trebi-ai/trebi/internal/tools"
 )
 
 // Operation is one thing that an app can do. Method and Path are set for the kind api only, and the AI never sees them.
@@ -420,21 +419,12 @@ func (o *Operations) callAPI(ctx context.Context, a App, op Operation, input jso
 	} else {
 		req.Header.Set(callerHeader, "agent:"+actor)
 	}
-	viewer := cmp.Or(c.Viewer, ownerViewer)
-	if c.Chat {
-		if viewer, err = o.svc.viewers.chatID(ctx, a, c.Viewer); err != nil {
-			return nil, err
-		}
+	viewer, err := o.svc.viewers.caller(ctx, a, c)
+	if err != nil {
+		return nil, err
 	}
-	req.Header.Set(viewerHeader, url.PathEscape(viewer))
-	if c.Name != "" { // the service sees the person of the phone, as on a page
-		v, err := o.svc.viewers.Phone(ctx, a, tools.Actor{Person: c.Name})
-		if err != nil {
-			return nil, err
-		}
-		for h, value := range v.headers() {
-			req.Header.Set(h, value)
-		}
+	for h, value := range viewer.headers() {
+		req.Header.Set(h, value)
 	}
 	req.Header.Set("X-Forwarded-Prefix", appsPrefix+a.Name)
 	req.Header.Set(traceHeader, TraceFrom(ctx))

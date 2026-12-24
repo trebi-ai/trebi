@@ -187,19 +187,24 @@ func (v *Viewers) peopleOf(ctx context.Context, a App) (audience.People, error) 
 	return v.people.People(ctx, a.Workspace)
 }
 
-// chatID is the ID, as the page proxy gives it, of a viewer of a chat: owner or "" for this machine, tailnet:<login>, or person:<name>.
-func (v *Viewers) chatID(ctx context.Context, a App, viewer string) (string, error) {
-	var out Viewer
-	var err error
-	switch login, network := strings.CutPrefix(viewer, core.NetworkViewer("")); {
-	case network:
-		out, err = v.Network(ctx, a, login, "")
-	case viewer == "" || viewer == ownerViewer:
-		out, err = v.Local(ctx, a)
-	default:
-		return viewer, nil
+// caller is the viewer that the service of a sees for a call of an operation. A run, the assistant, and the CLI act for this machine and name no person.
+func (v *Viewers) caller(ctx context.Context, a App, c Caller) (Viewer, error) {
+	if c.Name != "" {
+		return v.Phone(ctx, a, tools.Actor{Person: c.Name})
 	}
-	return out.ID(), err
+	if !c.remote() {
+		if c.Chat {
+			return v.Local(ctx, a)
+		}
+		return Viewer{Via: ViaLocal, Kind: ViewerPerson, Role: audience.RoleAdmin}, nil
+	}
+	if login, ok := strings.CutPrefix(c.Viewer, core.NetworkViewer("")); ok {
+		return v.Network(ctx, a, login, "")
+	}
+	if name, ok := strings.CutPrefix(c.Viewer, "person:"); ok {
+		return v.Phone(ctx, a, tools.Actor{Person: name})
+	}
+	return Viewer{Via: ViaNetwork, Kind: ViewerGuest, Login: strings.TrimPrefix(c.Viewer, "guest:"), ReadOnly: true}, nil
 }
 
 // raiseGuest asks the admins to link a login, once a day for each app. A failure does not fail the request.

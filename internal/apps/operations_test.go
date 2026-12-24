@@ -130,7 +130,8 @@ func TestOperationsCallAPI(t *testing.T) {
 		body, _ := io.ReadAll(r.Body)
 		h := r.Header
 		seen = []string{r.Method + " " + r.URL.RequestURI(), string(body), h.Get("X-Forwarded-Prefix"),
-			h.Get("X-Trebi-Trace"), h.Get("X-Trebi-Caller"), h.Get("X-Trebi-Viewer")}
+			h.Get("X-Trebi-Trace"), h.Get("X-Trebi-Caller"), h.Get("X-Trebi-Viewer"),
+			h.Get("X-Trebi-Role"), h.Get("X-Trebi-Person"), h.Get("X-Trebi-Via")}
 		if strings.Contains(r.URL.Path, "refuse") {
 			http.Error(w, "no", http.StatusUnprocessableEntity)
 			return
@@ -163,21 +164,21 @@ func TestOperationsCallAPI(t *testing.T) {
 		want      []string
 	}{
 		{"api.read", `{"id":"a b","tag":["x","y"]}`, Caller{Person: true, Trace: "tr_1"},
-			[]string{"GET /apps/shop/items/a%20b?tag=x&tag=y", "", "/apps/shop", "tr_1", "person", "owner"}},
+			[]string{"GET /apps/shop/items/a%20b?tag=x&tag=y", "", "/apps/shop", "tr_1", "person", "owner", "admin", "", "local"}},
 		{"api.add", `{"name":"milk"}`, Caller{Assistant: true, Trace: "tr_2", Viewer: "owner"},
-			[]string{"POST /apps/shop/items", `{"name":"milk"}`, "/apps/shop", "tr_2", "assistant", "owner"}},
+			[]string{"POST /apps/shop/items", `{"name":"milk"}`, "/apps/shop", "tr_2", "assistant", "owner", "admin", "", "local"}},
 		// A chat names its viewer as the page proxy does.
 		{"api.read", `{"id":"1"}`, Caller{Chat: true, Viewer: "owner", Trace: "tr_3"},
-			[]string{"GET /apps/shop/items/1", "", "/apps/shop", "tr_3", "chat", "person:Ana"}},
+			[]string{"GET /apps/shop/items/1", "", "/apps/shop", "tr_3", "chat", "person:Ana", "admin", "Ana", "local"}},
 		{"api.read", `{"id":"1"}`, Caller{Chat: true, Viewer: "tailnet:emma@example.com", Trace: "tr_4"},
-			[]string{"GET /apps/shop/items/1", "", "/apps/shop", "tr_4", "chat", "person:Emma"}},
+			[]string{"GET /apps/shop/items/1", "", "/apps/shop", "tr_4", "chat", "person:Emma", "member", "Emma", "network"}},
 		{"api.read", `{"id":"1"}`, Caller{Chat: true, Viewer: "tailnet:sam@example.com", Trace: "tr_5"},
-			[]string{"GET /apps/shop/items/1", "", "/apps/shop", "tr_5", "chat", "guest:sam@example.com"}},
+			[]string{"GET /apps/shop/items/1", "", "/apps/shop", "tr_5", "chat", "guest:sam@example.com", "guest", "", "network"}},
 		{"api.read", `{"id":"1"}`, Caller{Chat: true, Viewer: "person:Emma", Trace: "tr_6"},
-			[]string{"GET /apps/shop/items/1", "", "/apps/shop", "tr_6", "chat", "person:Emma"}},
+			[]string{"GET /apps/shop/items/1", "", "/apps/shop", "tr_6", "chat", "person:Emma", "member", "Emma", "phone"}},
 		// A phone names its person.
 		{"api.add", `{}`, Caller{Person: true, Name: "Emma", Trace: "tr_7"},
-			[]string{"POST /apps/shop/items", `{}`, "/apps/shop", "tr_7", "person", "person:Emma"}},
+			[]string{"POST /apps/shop/items", `{}`, "/apps/shop", "tr_7", "person", "person:Emma", "member", "Emma", "phone"}},
 	} {
 		out, err := ops.Call(ctx, "art_api", c.op, json.RawMessage(c.input), c.caller)
 		if err != nil || string(out) != `{"ok":true}` || !slices.Equal(seen, c.want) {
