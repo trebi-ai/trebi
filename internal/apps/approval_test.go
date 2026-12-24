@@ -983,7 +983,7 @@ func TestNeedsDestructive(t *testing.T) {
 	r := newApprovalRig(t, true, nil)
 	ctx := context.Background()
 	files := shopFiles()
-	files["api.json"] = `{"openapi":"3.1.0","paths":{"/x":{"delete":{"operationId":"clear","summary":"Clear the list"}},
+	files["api.json"] = `{"openapi":"3.1.0","paths":{"/x":{"delete":{"operationId":"clear","summary":"Clear the list","description":"D","responses":{"200":{"content":{"application/json":{"schema":{"type":"null","description":"Nothing"}}}}}}},
 		"/y":{"delete":{"operationId":"drop","summary":"Drop","x-trebi-hidden":"only the page drops"}}}}`
 	v, err := saveAs(r.appServices, "ws1", shopName, files, agentOrigin)
 	if err != nil {
@@ -1005,7 +1005,7 @@ func TestNeedsDestructive(t *testing.T) {
 	if ap, err = r.approvals.Get(ctx, id); err != nil || ap.State != ApprovalAllowed {
 		t.Fatalf("%v %+v", err, ap)
 	}
-	files["api.json"] = apiDoc("delete", `{"operationId":"purge","summary":"Purge"}`)
+	files["api.json"] = apiDoc("delete", `{"operationId":"purge","summary":"Purge","description":"D","responses":{"200":{"content":{"application/json":{"schema":{"type":"null","description":"Nothing"}}}}}}`)
 	if _, err := saveAs(r.appServices, "ws1", shopName, files, agentOrigin); err != nil {
 		t.Fatal(err)
 	}

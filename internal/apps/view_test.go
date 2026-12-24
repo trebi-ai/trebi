@@ -105,7 +105,7 @@ func TestServiceRestore(t *testing.T) {
 	ctx := context.Background()
 	user := artifacts.Origin{Kind: artifacts.OriginUser, Author: artifacts.OriginUser, OwnerKind: artifacts.OwnerAssistant}
 	page := func(n int) string { return fmt.Sprintf("<!doctype html><title>Designs %d</title>", n) }
-	first, err := s.art.Put(ctx, artifacts.PutOpts{Workspace: "ws1", Name: "designs", Origin: user, Files: fileInputs(designsFiles())})
+	first, err := s.art.Put(ctx, artifacts.PutOpts{Workspace: "ws1", Name: "designs", Origin: user, Files: fileInputs(gapFiles(t)), NewVersion: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +139,7 @@ func TestServiceRestore(t *testing.T) {
 		t.Fatalf("a restore of an app that is not there: %v, want ErrNotFound", err)
 	}
 
-	// Version 3 is the open session of the same person. The restore still makes version 4.
+	// Version 1 has endpoints with missing details, and it comes back. Version 3 is the open session of the same person. The restore still makes version 4.
 	v, err := s.apps.Restore(ctx, id, 1, user, RestoreOpts{})
 	if err != nil {
 		t.Fatal(err)
@@ -257,7 +257,8 @@ func TestServiceRename(t *testing.T) {
 		}},
 		{"app with skill", func(t *testing.T) {
 			s := newAppServices(t, true, Options{})
-			v, err := saveApp(s, "ws1", "run-1", "designs", designsFiles())
+			// The version has an endpoint with missing details, and the rename still works.
+			v, err := s.art.Put(ctx, artifacts.PutOpts{Workspace: "ws1", Name: "designs", Origin: user, Files: fileInputs(gapFiles(t)), NewVersion: true})
 			if err != nil {
 				t.Fatal(err)
 			}

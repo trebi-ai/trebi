@@ -56,7 +56,8 @@ func (b bunBin) calls(t *testing.T) []string {
 const appCheckManifest = `{"schema":"trebi-app/1","kind":"app","title":"Shop",
   "description":"A shopping list with its own tool","entry":"web/index.html",
   "runtime":{"bun":{}},
-  "tools":[{"name":"shop","script":"src/cli.ts","description":"Keep a shopping list"}],
+  "tools":[{"name":"shop","script":"src/cli.ts","description":"Keep a shopping list",
+    "input":{"type":"object","properties":{}},"output":{"type":"string","description":"The result"}}],
   "access":"local","skill":"skill/"}`
 
 // appCheckVerbs is the call of Bun of each command step, in the order of the check.

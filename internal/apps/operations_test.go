@@ -17,6 +17,7 @@ import (
 
 	core "github.com/trebi-ai/trebi-artifacts"
 
+	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/home"
 )
 
@@ -271,6 +272,17 @@ func TestOperationsCallTool(t *testing.T) {
 		}))
 	}
 	ops := r.apps.Operations()
+	// A version from before the save check can have a tool with no input.
+	a, err := r.art.Get(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.art.Put(ctx, artifacts.PutOpts{Workspace: a.Workspace, ArtifactID: id, Base: &a.LatestVersion, Origin: ellisOrigin, Files: fileInputs(gapFiles(t)), NewVersion: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ops.Call(ctx, id, "tool.designs", nil, Caller{Person: true}); err != nil {
+		t.Errorf("a tool with no input: %v", err)
+	}
 	// A person on the private network can run a tool that reads.
 	nextVersion(t, r.appServices, id, withEffect("read"), ellisOrigin)
 	for _, c := range []Caller{viewer, {Person: true, Name: "Emma"}} {

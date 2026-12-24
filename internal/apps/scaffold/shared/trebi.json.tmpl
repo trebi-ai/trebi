@@ -7,7 +7,25 @@
   "entry": "web/index.html",
   "icon": "web/icon.svg",
   "runtime": { "bun": {} },
-  "tools": [{ "name": {{quote .Name}}, "script": "src/cli.ts", "description": "Add and list items" }],{{if .Service}}
+  "tools": [{
+    "name": {{quote .Name}},
+    "script": "src/cli.ts",
+    "description": "Add and list items",
+    "effect": "write",
+    "input": {
+      "type": "object",
+      "properties": {
+        "add": { "type": "string", "description": "The name of an item to add. With no name, the tool lists the items." }
+      }
+    },
+    "output": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": { "id": { "type": "string" }, "title": { "type": "string" }, "created_at": { "type": "string" } }
+      }
+    }
+  }],{{if .Service}}
   "service": {
     "script": "src/server.ts",
     "start": "on_demand",

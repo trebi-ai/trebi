@@ -18,6 +18,15 @@ test("list --json prints the items", (): void => {
   equal(out.map((line) => JSON.parse(line)), [[item]]);
 });
 
+test("a call adds an item, then lists it", (): void => {
+  const out: string[] = [];
+  const cli = new ItemsCli(newRecords(), (line) => out.push(line));
+  cli.call('{"add":"Chair"}');
+  cli.call("{}");
+  equal(JSON.parse(out[0] ?? "")[0].title, "Chair");
+  equal(out[1], out[0]);
+});
+
 test("an unknown command fails", (): void => {
   throws(() => new ItemsCli(newRecords()).run(["drop"]), /usage/);
 });

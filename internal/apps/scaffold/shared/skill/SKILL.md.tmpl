@@ -16,6 +16,7 @@ Add an item and list the items:
 ```bash
 trebi app tool {{.Name}} {{.Name}} add "Chair"
 trebi app tool {{.Name}} {{.Name}} list --json
+trebi app call {{.Name}} tool.{{.Name}} --set add=Chair
 trebi app records list {{.Name}} item --json
 trebi app records change {{.Name}} item <id> --set done=true
 ```

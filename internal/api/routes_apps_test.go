@@ -85,7 +85,7 @@ const (
 // The app descriptions of the tests: a page, a page with a tool, and a page with a service.
 const (
 	appToolManifest = `{"schema":"trebi-app/1","kind":"app","title":"Designs","description":"Furniture designs","entry":"web/index.html","icon":"web/icon.svg",` +
-		`"runtime":{"bun":{}},"tools":[{"name":"designs","script":"src/designs.ts","description":"Make a design"}],"skill":"skill/"}`
+		`"runtime":{"bun":{}},"tools":[{"name":"designs","script":"src/designs.ts","description":"Make a design","input":{"type":"object","properties":{}},"output":{"type":"string","description":"The result"}}],"skill":"skill/"}`
 	appServiceManifest = `{"schema":"trebi-app/1","kind":"app","title":"Shop","description":"A shopping list with its own API","entry":"web/index.html",` +
 		`"runtime":{"bun":{}},"service":{"script":"src/shop.ts","routes":["/api/"]}}`
 )

@@ -17,7 +17,8 @@ import (
 	"github.com/trebi-ai/trebi/internal/waittest"
 )
 
-const garageDue = `"/api/due":{"get":{"operationId":"service_due","summary":"Read what is due"}}`
+const garageDue = `"/api/due":{"get":{"operationId":"service_due","summary":"Read what is due","description":"The parts to change",
+	"responses":{"200":{"content":{"application/json":{"schema":{"type":"null","description":"Nothing"}}}}}}}`
 
 type garageRig struct {
 	*chatRig
@@ -154,7 +155,9 @@ func garageFiles(t *testing.T, level ChatTools, paths string) map[string]string 
 			"car":     map[string]any{"fields": map[string]any{"name": map[string]any{"type": "text"}}},
 			"service": map[string]any{"fields": map[string]any{"cost": map[string]any{"type": "number"}}},
 		}
-		m["tools"] = []any{map[string]any{"name": "report", "script": "src/cli.ts", "description": "Make a report", "effect": "read"}}
+		m["tools"] = []any{map[string]any{"name": "report", "script": "src/cli.ts", "description": "Make a report", "effect": "read",
+			"input":  map[string]any{"type": "object", "properties": map[string]any{}},
+			"output": map[string]any{"type": "string", "description": "The report"}}}
 		m["capabilities"] = map[string]any{"chat": map[string]any{"tools": level, "network": true,
 			"options": []any{map[string]any{"harness": "claude"}}}}
 	})
