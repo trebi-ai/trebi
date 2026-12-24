@@ -84,6 +84,7 @@ const (
 	MethodThreadsArchive  = "threads/archive"
 	MethodTyping          = "typing"
 	MethodReactionsAdd    = "reactions/add"
+	MethodReactionsRemove = "reactions/remove"
 	MethodAttachmentsGet  = "attachments/get"
 
 	// An adapter never writes a secret value to stdout, stderr, or its state
@@ -279,6 +280,13 @@ type Attachment struct {
 	Path string `json:"path,omitempty"`
 }
 
+// The event types of a reaction. Both have the same data; the emoji of a
+// removal can be empty.
+const (
+	EventReaction        = "reaction"
+	EventReactionRemoved = "reaction.removed"
+)
+
 // Event is one inbound event (Part D.3). ID is the dedupe key and the
 // connector cursor.
 type Event struct {
@@ -301,7 +309,7 @@ type Event struct {
 // FillReaction fills the empty text and reply_to of a reaction event from
 // its data: the emoji, and the id of the message.
 func (e *Event) FillReaction() {
-	if e.Type != "reaction" || len(e.Data) == 0 {
+	if (e.Type != EventReaction && e.Type != EventReactionRemoved) || len(e.Data) == 0 {
 		return
 	}
 	var d struct {
@@ -667,7 +675,7 @@ type SeenParams struct {
 	MessageID string `json:"message_id"`
 }
 
-// ReactionParams adds a reaction.
+// ReactionParams adds or removes a reaction.
 type ReactionParams struct {
 	Room      string `json:"room"`
 	MessageID string `json:"message_id"`
@@ -832,6 +840,8 @@ func FeatureOf(method string) string {
 		return "seen"
 	case MethodReactionsAdd:
 		return "reactions"
+	case MethodReactionsRemove:
+		return "reactions.remove"
 	case MethodSubscriptionsOptions, MethodSubscriptionsSync, MethodSubscriptionsSubmit:
 		return "subscriptions"
 	case MethodWebhookReceive:
