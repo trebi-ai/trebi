@@ -26,6 +26,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/apps"
 	"github.com/trebi-ai/trebi/internal/apps/records"
 	"github.com/trebi-ai/trebi/internal/artifacts"
+	"github.com/trebi-ai/trebi/internal/artifacts/sharetest"
 	"github.com/trebi-ai/trebi/internal/assistant"
 	"github.com/trebi-ai/trebi/internal/audience"
 	config "github.com/trebi-ai/trebi/internal/config"
@@ -2151,6 +2152,59 @@ func TestAppReviewRoutes(t *testing.T) {
 			t.Errorf("the app on the phone of an %s: %d %v %v", role, code, view["review"], view["cloud_review"])
 		}
 	}
+}
+
+// TestAppReviewSwitch proves that only a person changes the switch of the reviews, and that a link that waits is sent when it goes off.
+func TestAppReviewSwitch(t *testing.T) {
+	r := startAppRig(t)
+	cloud := sharetest.New()
+	shares := artifacts.NewShares(r.st, r.srv.ArtifactService(), cloud).WithGate(r.reviews)
+	r.reviews.WithShares(shares).WithSwitch(func() bool {
+		cfg, err := config.Load()
+		return err != nil || cfg.Apps.SecurityReviewOn()
+	})
+	set := func(token, value string) (int, map[string]any) {
+		t.Helper()
+		headers := map[string]string{}
+		if token != "" {
+			headers[tools.HeaderRunToken] = token
+		}
+		code, body, _ := doJSONHeaders(t, http.MethodPatch, r.base+"/v1/config", map[string]any{"set": map[string]any{"apps.security_review": value}}, headers)
+		return code, body
+	}
+	id := r.save(t, "shop", appFiles(appPageManifest, false), nil)
+	if code, body := set("", "false"); code != http.StatusOK {
+		t.Fatalf("a person: %d %v", code, body)
+	}
+	if _, err := shares.Share(t.Context(), artifacts.ShareOpts{ArtifactID: id, Access: artifacts.AccessPublic}); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := set("", "true"); code != http.StatusOK {
+		t.Fatalf("a person: %d %v", code, body)
+	}
+	if sh, err := shares.Get(t.Context(), id); err != nil || sh.HeldVersion != 1 {
+		t.Fatalf("the link: %+v %v", sh, err)
+	}
+
+	for _, token := range []string{r.run(t, "ops", "agent", "ops-agent"), r.run(t, "ops/report", "job", "ops-job-run")} {
+		if code, body := set(token, "false"); code != http.StatusForbidden || errCode(body) != "forbidden" {
+			t.Errorf("a run: %d %v", code, body)
+		}
+	}
+	for name, actor := range map[string]*tools.Actor{"remote": {Kind: tools.ActorRemote, Scopes: []string{"mcp:read", "mcp:write"}}, "phone": {Kind: tools.ActorMobile, Scopes: []string{"full"}}} {
+		for _, patch := range []map[string]any{{"set": map[string]any{"apps.security_review": "false"}}, {"unset": []string{"apps.security_review"}}} {
+			if code, body := sendActor(r.srv, actor, http.MethodPatch, "/v1/config", patch); code != http.StatusForbidden || errCode(body) != "remote_denied" {
+				t.Errorf("%s: %d %v", name, code, body)
+			}
+		}
+	}
+	if n := len(cloud.Updates()); n != 0 {
+		t.Fatalf("the link that waits was sent %d times", n)
+	}
+	if code, body := set(r.assistant(t), "false"); code != http.StatusOK {
+		t.Fatalf("the assistant: %d %v", code, body)
+	}
+	waittest.Until(t, "the link that waited", func() bool { return len(cloud.Updates()) == 1 })
 }
 
 // TestAppsForPhonePerson proves that the person of a phone lists and reaches only the apps that the person may see.

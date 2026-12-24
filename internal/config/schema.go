@@ -297,6 +297,7 @@ func schemaMetas() map[string]keyMeta {
 		"apps.listen":                          restart(keyMeta{typ: TypeString}),
 		"apps.network":                         {typ: TypeString, enum: []string{AppsNetworkOff, AppsNetworkTailnet}},
 		"apps.check_timeout":                   restart(dur),
+		"apps.security_review":                 {typ: TypeBool},
 		"apps.ui_origins":                      restart(keyMeta{typ: TypeList}),
 		"apps.chat.max_live":                   restart(keyMeta{typ: TypeInt}),
 		"apps.chat.per_app":                    restart(keyMeta{typ: TypeInt}),

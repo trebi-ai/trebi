@@ -260,9 +260,10 @@ type reviewWatcher interface {
 	Granted(ctx context.Context, artifactID string) (Needs, ApprovalState, error)
 }
 
-// shareReader reads the cloud link of an app. *artifacts.Shares implements it.
+// shareReader reads and sends the cloud link of an app. *artifacts.Shares implements it.
 type shareReader interface {
 	Get(ctx context.Context, artifactID string) (artifacts.Share, error)
+	Sync(ctx context.Context, artifactID string) error
 }
 
 // CloudReview says if the newest version of an app can go to a cloud link now. State is cleared or a state of artifacts.NotReviewedError.
@@ -282,6 +283,7 @@ type Reviews struct {
 	alerts reviewRaiser  // nil: no review makes an Inbox item
 	watch  reviewWatcher // nil: no question shows a review, and no review makes an Inbox item
 	shares shareReader   // nil: no app has a cloud link
+	on     func() bool   // the switch apps.security_review of now
 	now    func() time.Time
 	log    *slog.Logger
 }
@@ -304,7 +306,7 @@ func ReviewText(r *Review) string {
 
 // NewReviews makes the reviews. ask is the AI that does them.
 func NewReviews(st *store.Store, files bundleReader, apps appReader, ask reviewAsker) *Reviews {
-	return &Reviews{st: st, files: files, apps: apps, ask: ask, now: time.Now, log: slog.With("source", "apps")}
+	return &Reviews{st: st, files: files, apps: apps, ask: ask, on: func() bool { return true }, now: time.Now, log: slog.With("source", "apps")}
 }
 
 // WithAlerts wires the Inbox. A review that finds something new in an app that is open then makes an item.
@@ -322,6 +324,12 @@ func (s *Reviews) WithWatcher(w reviewWatcher) *Reviews {
 // WithShares wires the cloud links. An app with a link that follows the newest version then gets a full review of each version.
 func (s *Reviews) WithShares(r shareReader) *Reviews {
 	s.shares = r
+	return s
+}
+
+// WithSwitch wires the switch apps.security_review. Off: Trebi starts no review, no review makes an Inbox item, and each app can go to a cloud link. A person can still start a review.
+func (s *Reviews) WithSwitch(on func() bool) *Reviews {
+	s.on = on
 	return s
 }
 
@@ -410,29 +418,31 @@ func (s *Reviews) Saved(ctx context.Context, a artifacts.Artifact, v artifacts.V
 	return s.tell(ctx, same[i], Review{})
 }
 
-// Reconcile queues the review of each app that needs one and has none, for example after a save that did not write its row. A review that failed is not tried again. The daemon calls it at its start. Only a store error is an error.
-func (s *Reviews) Reconcile(ctx context.Context) error {
-	for cursor := ""; ; {
-		list, next, err := s.apps.List(ctx, ListOpts{Limit: maxListLimit, Cursor: cursor})
-		if err != nil {
+// Reconcile queues the review of each app that needs one and has none, for example after a save that did not write its row. An app that needs none loses the review that waits and its Inbox item. A review that failed is not tried again. The daemon calls it at its start. Only a store error is an error.
+func (s *Reviews) Reconcile(ctx context.Context) error { return s.each(ctx, s.reconcile) }
+
+// Switched makes the queue, the Inbox items, and the open questions fit the switch. Call it after a change of the switch. Only a store error is an error.
+func (s *Reviews) Switched(ctx context.Context) error {
+	return s.each(ctx, func(ctx context.Context, a App) error {
+		if err := s.reconcile(ctx, a); err != nil || s.watch == nil {
 			return err
 		}
-		for _, a := range list {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			if err := s.reconcile(ctx, a); err != nil {
-				s.log.WarnContext(ctx, "app review reconcile", "artifact_id", a.ArtifactID, "err", err)
-			}
-		}
-		if next == "" {
-			return nil
-		}
-		cursor = next
-	}
+		return s.watch.ReviewEnded(ctx, a.ArtifactID)
+	})
 }
 
-// Cleared is the gate of the cloud links: a full review of exactly these files must have passed. A review that waits, runs, or failed takes no pass away. A later review of any level with a serious problem does. An artifact that is not an app always passes. Errors: *artifacts.NotReviewedError, store errors.
+// SendLinks sends the newest version of each app to its cloud link that follows the versions. Call it after the switch goes off, because a version that waited can go then.
+func (s *Reviews) SendLinks(ctx context.Context) error {
+	return s.each(ctx, func(ctx context.Context, a App) error {
+		link, err := s.link(ctx, a.ArtifactID)
+		if err != nil || link == nil {
+			return err
+		}
+		return s.shares.Sync(ctx, a.ArtifactID)
+	})
+}
+
+// Cleared is the gate of the cloud links. With the switch off, each version passes. With it on, a full review of exactly these files must have passed. A review that waits, runs, or failed takes no pass away. A later review of any level with a serious problem does. An artifact that is not an app always passes. Errors: *artifacts.NotReviewedError, store errors.
 func (s *Reviews) Cleared(ctx context.Context, artifactID string, files []artifacts.File) error {
 	if _, err := s.apps.Get(ctx, artifactID); errors.Is(err, artifacts.ErrNotFound) {
 		return nil
@@ -518,11 +528,44 @@ func (s *Reviews) RunNext(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
+// each calls do for each app. An error of one app is logged.
+func (s *Reviews) each(ctx context.Context, do func(context.Context, App) error) error {
+	for cursor := ""; ; {
+		list, next, err := s.apps.List(ctx, ListOpts{Limit: maxListLimit, Cursor: cursor})
+		if err != nil {
+			return err
+		}
+		for _, a := range list {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := do(ctx, a); err != nil {
+				s.log.WarnContext(ctx, "app review", "artifact_id", a.ArtifactID, "err", err)
+			}
+		}
+		if next == "" {
+			return nil
+		}
+		cursor = next
+	}
+}
+
 func (s *Reviews) cleared(ctx context.Context, artifactID, filesSHA string) error {
+	if !s.on() {
+		return nil
+	}
 	rows, err := s.rows(ctx, s.st.DB(), `r.artifact_id=? AND r.files_sha256=?`, artifactID, filesSHA)
 	if err != nil {
 		return err
 	}
+	if held := heldBy(rows); held != nil {
+		return held
+	}
+	return nil
+}
+
+// heldBy says why the reviews of the same files keep them off a cloud link. Nil: they can go.
+func heldBy(rows []Review) *artifacts.NotReviewedError {
 	out := &artifacts.NotReviewedError{State: artifacts.ReviewNone}
 	var ended *Review // the newest one that finished and decides
 	for i, r := range rows {
@@ -559,6 +602,14 @@ func (s *Reviews) cloud(ctx context.Context, artifactID string, n int, files []a
 	return nil, err
 }
 
+// line is the line about r in the question for an app.
+func (s *Reviews) line(r *Review) string {
+	if r == nil && !s.on() {
+		return "Security reviews are off"
+	}
+	return lineReview + ReviewText(r)
+}
+
 // link gives the cloud link of an app that follows its newest version, or nil.
 func (s *Reviews) link(ctx context.Context, artifactID string) (*artifacts.Share, error) {
 	if s.shares == nil {
@@ -573,6 +624,9 @@ func (s *Reviews) link(ctx context.Context, artifactID string) (*artifacts.Share
 
 // level is the level of the reviews that Trebi starts for an app, or "" for none.
 func (s *Reviews) level(ctx context.Context, id string, m Manifest) (ReviewLevel, error) {
+	if !s.on() {
+		return "", nil
+	}
 	link, err := s.link(ctx, id)
 	switch {
 	case err != nil:
@@ -640,7 +694,7 @@ func (s *Reviews) ended(ctx context.Context, r Review) error {
 	if s.watch == nil {
 		return nil
 	}
-	if err := s.watch.ReviewEnded(ctx, r.ArtifactID); err != nil {
+	if err := s.watch.ReviewEnded(ctx, r.ArtifactID); err != nil || !s.on() {
 		return err
 	}
 	last, err := s.last(ctx, r)

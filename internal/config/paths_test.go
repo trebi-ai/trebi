@@ -224,6 +224,8 @@ func sampleSetValue(key string) string {
 		return "https://staging-api.trebi.ai"
 	case key == "cloud.fallback_urls":
 		return "https://trebi-cloud-api-staging.ocral.workers.dev"
+	case key == "apps.security_review":
+		return "false"
 	case key == "cloud.enabled", key == "cloud.remote_mcp", key == "cloud.mobile", key == "mobile.direct.enabled", key == "mobile.direct.discover":
 		return "true"
 	case key == "mobile.direct.port":

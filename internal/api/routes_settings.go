@@ -131,7 +131,7 @@ func (s *Server) handleConfigPatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	zoneBefore := cfg.User.TimeZoneOrLocal()
-	networkBefore := cfg.Apps.NetworkMode()
+	networkBefore, reviewBefore := cfg.Apps.NetworkMode(), cfg.Apps.SecurityReviewOn()
 	// Accept { "set": { "defaults.command": "claude" } } or flat dotted keys
 	if raw, ok := body["unset"].([]any); ok {
 		for _, item := range raw {
@@ -166,6 +166,10 @@ func (s *Server) handleConfigPatch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	reviewOn := cfg.Apps.SecurityReviewOn()
+	if reviewOn != reviewBefore && rejectAnyRunToken(w, r, "turn the security review of apps on or off") {
+		return
+	}
 	if err := cfg.Save(); err != nil {
 		var ce *config.ConfigError
 		if errors.As(err, &ce) {
@@ -179,6 +183,9 @@ func (s *Server) handleConfigPatch(w http.ResponseWriter, r *http.Request) {
 	// A change of apps.network applies at once.
 	if mode := cfg.Apps.NetworkMode(); mode != networkBefore {
 		s.applyAppsNetwork(r.Context(), mode)
+	}
+	if reviewOn != reviewBefore {
+		s.applyReviewSwitch(r.Context(), reviewOn)
 	}
 	if cfg.User.TimeZoneOrLocal() != zoneBefore {
 		if err := s.sched.RecomputeDefaultZone(r.Context()); err != nil {
@@ -212,6 +219,26 @@ func redactAssistantConfig(m map[string]any) {
 		asst["api_key"] = "********"
 	}
 	asst["api_key_source"] = cfg.Assistant.Native.KeySourceName()
+}
+
+// applyReviewSwitch makes the reviews of the apps fit apps.security_review. When it goes off, the cloud links that waited are sent in the background, because an upload can take minutes.
+func (s *Server) applyReviewSwitch(ctx context.Context, on bool) {
+	if s.reviews == nil || s.shadow {
+		return
+	}
+	if err := s.reviews.Switched(ctx); err != nil {
+		s.log.ErrorContext(ctx, "app review switch", "on", on, "err", err)
+	}
+	if on {
+		return
+	}
+	s.bg.Add(1)
+	go func() {
+		defer s.bg.Done()
+		if err := s.reviews.SendLinks(s.ctx); err != nil {
+			s.log.Error("app review switch", "on", on, "err", err)
+		}
+	}()
 }
 
 // applyAppsNetwork puts the app address on the private network, or takes it off, and logs the result. A failure keeps the config: the next start applies the mode again. A shadow daemon changes no rule of the node.

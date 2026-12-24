@@ -133,9 +133,10 @@ type accessBook interface {
 	OwnerAgent(ctx context.Context, a *artifacts.Artifact) string
 }
 
-// reviewReader gives the newest review of the files of a version, or nil. *Reviews implements it.
+// reviewReader gives the newest review of the files of a version, or nil, and the line about it. *Reviews implements it.
 type reviewReader interface {
 	Latest(ctx context.Context, artifactID, filesSHA string) (*Review, error)
+	line(r *Review) string
 }
 
 // raiser raises, changes, and resolves Inbox items, and gives the display name of a job or an agent. *alerts.Service implements it.
@@ -629,7 +630,7 @@ func (s *Approvals) body(ctx context.Context, ap Approval, n int, m Manifest) st
 			r, err = s.review.Latest(ctx, ap.ArtifactID, artifacts.FilesSum(files))
 		}
 		if err == nil {
-			lines = append(lines, lineReview+ReviewText(r))
+			lines = append(lines, s.review.line(r))
 		} else {
 			s.log.WarnContext(ctx, "app approval review", "artifact_id", ap.ArtifactID, "err", err)
 		}

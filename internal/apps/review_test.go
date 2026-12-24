@@ -453,6 +453,82 @@ func TestReviewsReconcile(t *testing.T) {
 	}
 }
 
+// TestReviewsSwitch proves what the switch apps.security_review stops and starts.
+func TestReviewsSwitch(t *testing.T) {
+	r := newInboxRig(t)
+	on := true
+	r.reviews.WithSwitch(func() bool { return on })
+	flip := func(to bool) {
+		t.Helper()
+		on = to
+		if err := r.reviews.Switched(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reviews := func(id string, want ...string) {
+		t.Helper()
+		list, err := r.reviews.List(t.Context(), id)
+		var got []string
+		for _, x := range list {
+			got = append(got, string(x.Level)+" "+string(x.State))
+		}
+		if err != nil || !slices.Equal(got, want) {
+			t.Fatalf("the reviews: %v %v, want %v", got, err, want)
+		}
+	}
+	question := func(end string) {
+		t.Helper()
+		if items := r.items(t, alerts.KindAppApproval); len(items) != 1 || !strings.HasSuffix(items[0].Body, end) {
+			t.Fatalf("the question: %+v, want the end %q", items, end)
+		}
+	}
+	linked := r.shared(t, "linked", localFiles("one"))
+	open := r.put(t, "open", networkFiles("one")).ArtifactID
+	r.ai.answers = []func(string) string{good(finding("callers", "high"))}
+	r.ripe(t, open)
+	for id, files := range map[string]map[string]string{linked: localFiles("two"), open: networkFiles("two")} {
+		nextVersion(t, r.appServices, id, files, agentOrigin)
+	}
+	if _, err := saveAs(r.appServices, "ws1", "asks", networkFiles("one"), agentOrigin); err != nil {
+		t.Fatal(err)
+	}
+	question("Security review: not reviewed yet")
+	reviews(open, "short queued", "short done")
+	reviews(linked, "full queued", "full done")
+
+	flip(false)
+	reviews(open, "short done")
+	reviews(linked, "full done")
+	question("Security reviews are off")
+	if items := r.items(t, alerts.KindAppReview); len(items) != 0 {
+		t.Fatalf("an item stays: %+v", items)
+	}
+	if err := r.reviews.SendLinks(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if sh, err := r.shares.Get(t.Context(), linked); err != nil || sh.UploadedVersion != 2 || sh.HeldVersion != 0 {
+		t.Fatalf("the link: %+v %v", sh, err)
+	}
+
+	nextVersion(t, r.appServices, open, networkFiles("three"), userOrigin)
+	reviews(open, "short done")
+	r.start(t, open, ReviewFull)
+	r.end(t, open)
+	view, err := r.apps.View(t.Context(), open)
+	if err != nil || view.Review == nil || view.Review.Counts.High != 1 || view.CloudReview.State != "cleared" {
+		t.Fatalf("the review of a person: %+v %+v %v", view.Review, view.CloudReview, err)
+	}
+	if items := r.items(t, alerts.KindAppReview); len(items) != 0 {
+		t.Fatalf("the review of a person made an item: %+v", items)
+	}
+
+	nextVersion(t, r.appServices, open, networkFiles("four"), userOrigin)
+	flip(true)
+	reviews(open, "short queued", "full done", "short done")
+	reviews(linked, "full queued", "full done")
+	question("Security review: not reviewed yet")
+}
+
 func TestReviewSkillChecks(t *testing.T) {
 	t.Parallel()
 	raw, err := fs.ReadFile(ReviewSkillFS(), "SKILL.md")

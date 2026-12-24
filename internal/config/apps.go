@@ -32,6 +32,8 @@ type AppsConfig struct {
 	Network string `yaml:"network,omitempty"`
 	// CheckTimeout is the time limit of one check of an app version, as a Go duration. Empty is the default.
 	CheckTimeout string `yaml:"check_timeout,omitempty"`
+	// SecurityReview false stops the security reviews that Trebi starts, and opens each cloud link of an app with no review. Nil is on.
+	SecurityReview *bool `yaml:"security_review,omitempty"`
 	// UIOrigins are the origins of a UI that another server serves, such as the
 	// development server of the UI repository. They may frame an app page, as
 	// the address of the API can.
@@ -94,6 +96,9 @@ func (c AppsConfig) NetworkMode() string {
 func (c AppsConfig) CheckTimeoutDuration() time.Duration {
 	return positiveDuration(c.CheckTimeout, DefaultAppsCheckTimeout)
 }
+
+// SecurityReviewOn reports whether an app needs a security review before others open it.
+func (c AppsConfig) SecurityReviewOn() bool { return c.SecurityReview == nil || *c.SecurityReview }
 
 // UIOriginList is apps.ui_origins with no space and no trailing slash around
 // each origin, as the content security policy of an app page names it.
@@ -168,6 +173,8 @@ func (c *Config) setAppsKey(path, value string) (handled bool, err error) {
 			return true, err
 		}
 		c.Apps.CheckTimeout = v
+	case "apps.security_review":
+		return true, c.Apps.setSecurityReview(path, clearOrValue(value))
 	case "apps.ui_origins":
 		list, err := parseStringSlice(value, true)
 		if err != nil {
@@ -199,6 +206,22 @@ func (c *Config) setAppsKey(path, value string) (handled bool, err error) {
 	return true, nil
 }
 
+// setSecurityReview sets apps.security_review. An older Trebi refuses an unknown key, so the file has it only when it is off.
+func (c *AppsConfig) setSecurityReview(path, value string) error {
+	on := true
+	if value != "" {
+		var err error
+		if on, err = parseBoolish(value); err != nil {
+			return fmt.Errorf("%s: %w", path, err)
+		}
+	}
+	c.SecurityReview = nil
+	if !on {
+		c.SecurityReview = &on
+	}
+	return nil
+}
+
 // isOrigin says if s is an origin: an http or https scheme, a host, a port
 // at most, and no path, query, fragment, or user.
 func isOrigin(s string) bool {
@@ -211,6 +234,7 @@ func (l *pathEntryList) addApps(cfg *Config) {
 	l.add("apps.listen", cfg.Apps.ListenAddr(), DefaultAppsListen)
 	l.add("apps.network", cfg.Apps.NetworkMode(), AppsNetworkOff)
 	l.add("apps.check_timeout", cfg.Apps.CheckTimeoutDuration().String(), DefaultAppsCheckTimeout.String())
+	l.add("apps.security_review", strconv.FormatBool(cfg.Apps.SecurityReviewOn()), "true")
 	for _, k := range cfg.Apps.Chat.keys() {
 		l.add(k.path, strconv.Itoa(cmp.Or(*k.value, k.def)), strconv.Itoa(k.def))
 	}

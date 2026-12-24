@@ -121,7 +121,7 @@ func (g *remoteGate) mobile(w http.ResponseWriter, r *http.Request, a tools.Acto
 }
 
 // touchesRemoteSwitch reports whether a config patch names cloud.remote_mcp,
-// cloud.mobile, or mobile.direct. It fails closed on a body it cannot read.
+// cloud.mobile, mobile.direct, or apps.security_review. It fails closed on a body it cannot read.
 func touchesRemoteSwitch(r *http.Request) bool {
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 	if err != nil {
@@ -136,7 +136,8 @@ func touchesRemoteSwitch(r *http.Request) bool {
 	if body, err = json.Marshal(v); err != nil {
 		return true
 	}
-	return bytes.Contains(body, []byte("remote_mcp")) || bytes.Contains(body, []byte("cloud.mobile")) || bytes.Contains(body, []byte("mobile.direct")) || bytes.Contains(body, []byte(`"mobile"`))
+	return slices.ContainsFunc([]string{"remote_mcp", "cloud.mobile", "mobile.direct", `"mobile"`, "security_review"},
+		func(key string) bool { return bytes.Contains(body, []byte(key)) })
 }
 
 // movesToMachine reports a workspace move to another machine, or the needs

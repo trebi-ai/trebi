@@ -63,6 +63,9 @@ func TestAppsConfigCheck(t *testing.T) {
 	if k, ok := sc.Key("apps.network"); !ok || k.Restart || !slices.Equal(k.Enum, []string{AppsNetworkOff, AppsNetworkTailnet}) {
 		t.Errorf("schema apps.network = %+v, %v", k, ok)
 	}
+	if k, ok := sc.Key("apps.security_review"); !ok || k.Restart || k.Type != TypeBool {
+		t.Errorf("schema apps.security_review = %+v, %v", k, ok)
+	}
 	if k, ok := sc.Key("apps.ui_origins"); !ok || !k.Restart || k.Type != TypeList || k.Section != "apps" {
 		t.Errorf("schema apps.ui_origins = %+v, %v", k, ok)
 	}
