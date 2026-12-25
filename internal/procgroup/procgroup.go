@@ -22,6 +22,7 @@ import (
 
 	"github.com/shirou/gopsutil/v4/net"
 	"github.com/shirou/gopsutil/v4/process"
+	"github.com/trebi-ai/trebi/internal/home"
 )
 
 const defaultWaitDelay = 2 * time.Second
@@ -276,30 +277,10 @@ func (f MarkFile) Save(m Mark) error {
 	if err != nil {
 		return err
 	}
-	dir := filepath.Dir(string(f))
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(string(f)), 0o700); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, "."+filepath.Base(string(f))+"-*")
-	if err != nil {
-		return err
-	}
-	name := tmp.Name()
-	_, werr := tmp.Write(append(b, '\n'))
-	if cerr := tmp.Close(); werr == nil {
-		werr = cerr
-	}
-	if werr == nil {
-		werr = os.Chmod(name, 0o600)
-	}
-	if werr == nil {
-		werr = os.Rename(name, string(f))
-	}
-	if werr != nil {
-		_ = os.Remove(name) // best effort; the write already failed
-		return fmt.Errorf("write %s: %w", filepath.Base(string(f)), werr)
-	}
-	return nil
+	return home.WriteAtomic(string(f), append(b, '\n'), 0o600)
 }
 
 // Take reads and removes the record. It is false when there is no record.

@@ -71,16 +71,7 @@ func (i *Icons) File(ctx context.Context, artifactID string, d Design, g Glyph, 
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	tmp, err := os.CreateTemp(dir, ".draw-*")
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = os.Remove(tmp.Name()) }() // gone after the rename
-	_, err = tmp.Write(out)
-	if err = errors.Join(err, tmp.Close()); err != nil {
-		return nil, err
-	}
-	return out, os.Rename(tmp.Name(), path)
+	return out, home.WriteAtomic(path, out, 0o600)
 }
 
 // Warm draws each file of the look and removes the files of the older looks.

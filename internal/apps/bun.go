@@ -131,17 +131,7 @@ func (b *Bun) Ready(ctx context.Context, install bool) error {
 	if err := os.MkdirAll(b.dir, 0o700); err != nil {
 		return err
 	}
-	// A rename, so that a check that runs now never reads a part of the file.
-	tmp, err := os.CreateTemp(b.dir, bunLintFile+"-")
-	if err != nil {
-		return err
-	}
-	defer func() { _ = os.Remove(tmp.Name()) }() // gone after the rename
-	_, werr := tmp.Write(bunLint)
-	if err := errors.Join(werr, tmp.Close()); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), file)
+	return home.WriteAtomic(file, bunLint, 0o600)
 }
 
 // Install downloads the packages of the lock of the app in dir, and runs no
@@ -652,16 +642,7 @@ func (a *agedPackages) add(names []string) error {
 	if err := os.MkdirAll(filepath.Dir(a.path), 0o700); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(a.path), filepath.Base(a.path)+"-")
-	if err != nil {
-		return err
-	}
-	defer func() { _ = os.Remove(tmp.Name()) }() // gone after the rename
-	_, werr := tmp.Write(raw)
-	if err := errors.Join(werr, tmp.Close()); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), a.path)
+	return home.WriteAtomic(a.path, raw, 0o600)
 }
 
 // mergeEnv returns base plus own. A variable of own replaces that of base.

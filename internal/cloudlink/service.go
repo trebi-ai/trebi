@@ -1139,11 +1139,7 @@ func writePending(p pendingRow) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return fmt.Errorf("cloud link request: %w", err)
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return fmt.Errorf("cloud link request: %w", err)
-	}
-	if err := os.Rename(tmp, path); err != nil {
+	if err := home.WriteAtomic(path, raw, 0o600); err != nil {
 		return fmt.Errorf("cloud link request: %w", err)
 	}
 	return nil

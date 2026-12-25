@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/procgroup"
 	"github.com/trebi-ai/trebi/internal/redact"
 	"github.com/trebi-ai/trebi/internal/secrets"
@@ -348,33 +349,12 @@ func (c *rawCopy) finish(res *Result) {
 	_ = c.f.Close()
 }
 
-// writeFile writes b to path through a temp file and a rename, so a crash
-// never leaves half a file. The file is for the user only.
+// writeFile writes b and a line end to path. The file is for the user only.
 func writeFile(path string, b []byte) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+"-*")
-	if err != nil {
-		return err
-	}
-	name := tmp.Name()
-	_, werr := tmp.Write(append(b, '\n'))
-	if cerr := tmp.Close(); werr == nil {
-		werr = cerr
-	}
-	if werr == nil {
-		werr = os.Chmod(name, 0o600)
-	}
-	if werr == nil {
-		werr = os.Rename(name, path)
-	}
-	if werr != nil {
-		_ = os.Remove(name) // the write failed; nothing to keep
-		return fmt.Errorf("write %s: %w", filepath.Base(path), werr)
-	}
-	return nil
+	return home.WriteAtomic(path, append(b, '\n'), 0o600)
 }
 
 func marshal(v any) []byte {

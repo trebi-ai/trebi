@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	config "github.com/trebi-ai/trebi/internal/config"
+	"github.com/trebi-ai/trebi/internal/home"
 )
 
 // AuthModeShared uses the user's own login.
@@ -31,11 +32,7 @@ func WriteFileIfChanged(path string, data []byte, mode os.FileMode) error {
 	if existing, err := os.ReadFile(path); err == nil && string(existing) == string(data) {
 		return nil
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, mode); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return home.WriteAtomic(path, data, mode)
 }
 
 // UserHome returns the user home directory or empty.
@@ -98,12 +95,7 @@ func WriteSecretEnv(tool string, env map[string]string) error {
 		b.WriteString(v)
 		b.WriteByte('\n')
 	}
-	path := config.SecretEnvPath(tool)
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, []byte(b.String()), 0600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return home.WriteAtomic(config.SecretEnvPath(tool), []byte(b.String()), 0600)
 }
 
 // RemoveSecretEnv deletes the secrets env file if present.

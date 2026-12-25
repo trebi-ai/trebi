@@ -14,34 +14,15 @@ import (
 	"time"
 
 	"github.com/trebi-ai/trebi/internal/contacts"
+	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/notify"
 	"gopkg.in/yaml.v3"
 )
 
-// WriteAtomic writes data to path via temp+rename.
+// WriteAtomic writes data to path with mode 0644 through a temp file and a
+// rename.
 func WriteAtomic(path string, data []byte) error {
-	dir := path
-	if i := strings.LastIndex(path, "/"); i >= 0 {
-		dir = path[:i]
-	}
-	tmp, err := os.CreateTemp(dir, ".trebi-write-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	defer func() { _ = os.Remove(tmpName) }()
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(0o644); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmpName, path)
+	return home.WriteAtomic(path, data, 0o644)
 }
 
 // SetDisabled toggles disabled: in frontmatter via line-level mutate (preserves comments).

@@ -92,7 +92,7 @@ func (w *slugRewrite) apply(files []string) error {
 			continue
 		}
 		w.done = append(w.done, fileBackup{path: path, data: data, mode: st.Mode().Perm()})
-		if err := writeFileMode(path, next, st.Mode().Perm()); err != nil {
+		if err := home.WriteAtomic(path, next, st.Mode().Perm()); err != nil {
 			return fmt.Errorf("%w: %s: %v", ErrSlugRewrite, path, err)
 		}
 	}
@@ -127,7 +127,7 @@ func (w *slugRewrite) rollback() {
 	}
 	w.renames = nil
 	for _, b := range slices.Backward(w.done) {
-		_ = writeFileMode(b.path, b.data, b.mode) // best effort; the caller reports the first error
+		_ = home.WriteAtomic(b.path, b.data, b.mode) // best effort; the caller reports the first error
 	}
 	w.done = nil
 }
@@ -272,13 +272,4 @@ func lineOffsets(data []byte) []int {
 		}
 	}
 	return out
-}
-
-// writeFileMode writes a file through a temp file and a rename, and keeps
-// the mode.
-func writeFileMode(path string, data []byte, mode os.FileMode) error {
-	if err := writeFileAtomic(path, data); err != nil {
-		return err
-	}
-	return os.Chmod(path, mode)
 }

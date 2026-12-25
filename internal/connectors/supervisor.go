@@ -1282,7 +1282,7 @@ func truncate(line string, n int) string {
 	if len(line) <= n {
 		return line
 	}
-	return line[:n]
+	return strings.ToValidUTF8(line[:n], "")
 }
 
 // emitConnector appends one connector bus event keyed by the connection id.

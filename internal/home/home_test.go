@@ -1,9 +1,11 @@
 package home
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
 )
 
@@ -94,5 +96,35 @@ func TestMoveHarnessDirs(t *testing.T) {
 	}
 	if moved, err := MoveHarnessDirs(); err != nil || len(moved) != 0 {
 		t.Fatalf("second move: %v, %v", moved, err)
+	}
+}
+
+func TestWriteAtomic(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "f")
+	a, b := bytes.Repeat([]byte("a"), 1<<20), bytes.Repeat([]byte("b"), 1<<20)
+	var wg sync.WaitGroup
+	for _, data := range [][]byte{a, b} {
+		wg.Go(func() {
+			if err := WriteAtomic(path, data, 0o640); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, a) && !bytes.Equal(got, b) {
+		t.Fatalf("two writers left a mixed file: %d bytes, %v", len(got), err)
+	}
+	if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != 0o640 {
+		t.Fatalf("mode = %v, %v", fi.Mode(), err)
+	}
+	// A folder with a file in it refuses the rename.
+	if err := WriteAtomic(dir, a, 0o600); err == nil {
+		t.Fatal("a write over a folder must fail")
+	}
+	for _, d := range []string{dir, filepath.Dir(dir)} {
+		if left, _ := filepath.Glob(filepath.Join(d, ".trebi-write-*")); len(left) != 0 {
+			t.Fatalf("temp files left: %v", left)
+		}
 	}
 }

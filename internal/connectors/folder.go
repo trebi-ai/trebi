@@ -102,7 +102,7 @@ func (f Folder) Save(c Connection) error {
 	if err := f.Create(); err != nil {
 		return err
 	}
-	return writeFileAtomic(filepath.Join(f.dir, recordFile), b)
+	return home.WriteAtomic(filepath.Join(f.dir, recordFile), b, 0o600)
 }
 
 // Cursor reads cursor.json. A missing file is a zero cursor.
@@ -130,7 +130,7 @@ func (f Folder) SetCursor(c Cursor) error {
 	if err := os.MkdirAll(f.dir, 0o700); err != nil {
 		return err
 	}
-	return writeFileAtomic(filepath.Join(f.dir, cursorFile), append(b, '\n'))
+	return home.WriteAtomic(filepath.Join(f.dir, cursorFile), append(b, '\n'), 0o600)
 }
 
 // Group is the file that records the process group of the last started
@@ -159,7 +159,7 @@ func (f Folder) SetSecret(input, value string) error {
 	if err := os.MkdirAll(f.secretsDir(), 0o700); err != nil {
 		return err
 	}
-	return writeFileAtomic(filepath.Join(f.secretsDir(), input), []byte(value))
+	return home.WriteAtomic(filepath.Join(f.secretsDir(), input), []byte(value), 0o600)
 }
 
 // DeleteSecret removes the owned secret of one input. A missing one is not
@@ -191,36 +191,6 @@ func (f Folder) Secrets() []string {
 }
 
 func (f Folder) secretsDir() string { return filepath.Join(f.dir, secretsSub) }
-
-// writeFileAtomic writes a file with mode 0600 through a temp file and a
-// rename, so a crash never leaves half a file.
-func writeFileAtomic(path string, data []byte) error {
-	return writeFileAtomicMode(path, data, 0o600)
-}
-
-// writeFileAtomicMode is writeFileAtomic with the mode of the new file.
-func writeFileAtomicMode(path string, data []byte, mode os.FileMode) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*")
-	if err != nil {
-		return err
-	}
-	name := tmp.Name()
-	_, werr := tmp.Write(data)
-	if cerr := tmp.Close(); werr == nil {
-		werr = cerr
-	}
-	if werr == nil {
-		werr = os.Chmod(name, mode)
-	}
-	if werr == nil {
-		werr = os.Rename(name, path)
-	}
-	if werr != nil {
-		_ = os.Remove(name) // best effort; the write already failed
-		return fmt.Errorf("write %s: %w", filepath.Base(path), werr)
-	}
-	return nil
-}
 
 // syncSecrets writes the owned secrets and deletes the stale ones. With keep
 // set, the inputs were replaced: an owned secret that is not in keep and not

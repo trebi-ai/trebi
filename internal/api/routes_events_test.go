@@ -281,6 +281,13 @@ func TestRunFromEvent(t *testing.T) {
 	if !strings.Contains(fmt.Sprint(dry["prompt_preview"]), "Can we meet? in a short tone.") {
 		t.Fatalf("dry run prompt = %v", dry["prompt_preview"])
 	}
+	// One of the two bodies has a character across the limit of the preview.
+	for _, text := range []string{strings.Repeat("é", 500), "x" + strings.Repeat("é", 500)} {
+		_, dry := run(map[string]any{"dry_run": true, "inputs": map[string]any{"body": text}})
+		if p := fmt.Sprint(dry["prompt_preview"]); len(p) < 499 || len(p) > 500 || strings.Contains(p, "\uFFFD") {
+			t.Fatalf("cut prompt = %d bytes: %q", len(p), p)
+		}
+	}
 
 	code, sim, _ := doJSON(t, "POST", base+"/v1/jobs/simulate", map[string]any{"workspace": wsID, "job": "ops/reply", "preview": true})
 	if code != 200 {

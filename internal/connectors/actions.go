@@ -255,7 +255,7 @@ func (r Resolved) writeCheckedCommands() (string, error) {
 		if cur, err := os.ReadFile(path); err == nil && bytes.Equal(cur, body) {
 			continue
 		}
-		if err := writeFileAtomicMode(path, body, 0o755); err != nil {
+		if err := home.WriteAtomic(path, body, 0o755); err != nil {
 			return "", err
 		}
 	}

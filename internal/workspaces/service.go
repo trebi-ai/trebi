@@ -2017,7 +2017,7 @@ func capSection(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	return s[:n] + truncMark
+	return strings.ToValidUTF8(s[:n], "") + truncMark
 }
 
 // jobCounts returns the number of indexed jobs per workspace.

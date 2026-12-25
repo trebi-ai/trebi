@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -160,10 +161,13 @@ func TestSendDueBackoffAndFail(t *testing.T) {
 }
 
 // TestPermanentFailsAtOnce: a Permanent error and a Kind with no Sender
-// both fail the row on the first attempt.
+// both fail the row on the first attempt. A long error keeps full characters.
 func TestPermanentFailsAtOnce(t *testing.T) {
 	t.Parallel()
-	ob, _ := newService(t, &scripted{errs: []error{outbox.Permanent{Err: errors.New("no channel")}}})
+	ob, _ := newService(t, &scripted{errs: []error{
+		outbox.Permanent{Err: errors.New("no channel")},
+		outbox.Permanent{Err: errors.New("x" + strings.Repeat("é", 2000))},
+	}})
 	ctx := t.Context()
 	r := enqueue(t, ob, "")
 	got, err := ob.SendNow(ctx, r.ID)
@@ -172,6 +176,10 @@ func TestPermanentFailsAtOnce(t *testing.T) {
 	}
 	if got.Status != outbox.StatusFailed || got.Attempts != 1 || got.ErrorMessage != "no channel" {
 		t.Fatalf("permanent %+v", got)
+	}
+	long := enqueue(t, ob, "")
+	if got, err = ob.SendNow(ctx, long.ID); err != nil || got.ErrorMessage != "x"+strings.Repeat("é", 1999) {
+		t.Fatalf("long error: %d bytes, %v", len(got.ErrorMessage), err)
 	}
 	orphan, err := ob.Enqueue(ctx, outbox.Row{Kind: outbox.KindEmail, Purpose: outbox.PurposeSend, Body: "x"})
 	if err != nil {

@@ -3,6 +3,7 @@ package home
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -347,4 +348,23 @@ func ensureSecretsDir() error {
 		}
 	}
 	return os.MkdirAll(SecretsPendingDir(), 0o700)
+}
+
+// WriteAtomic writes data to path through a temp file and a rename, so a
+// crash or a second writer never leaves half a file. The folder must exist.
+func WriteAtomic(path string, data []byte, mode os.FileMode) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".trebi-write-*")
+	if err != nil {
+		return err
+	}
+	_, werr := tmp.Write(data)
+	if err := errors.Join(werr, tmp.Chmod(mode), tmp.Close()); err != nil {
+		_ = os.Remove(tmp.Name()) // best effort; the write already failed
+		return fmt.Errorf("write %s: %w", filepath.Base(path), err)
+	}
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		_ = os.Remove(tmp.Name()) // best effort; the write already failed
+		return err
+	}
+	return nil
 }

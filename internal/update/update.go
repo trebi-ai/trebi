@@ -627,10 +627,7 @@ func (u *Updater) save(s State) {
 	}
 	data, err := json.Marshal(s)
 	if err == nil {
-		tmp := u.statePath + ".tmp"
-		if err = os.WriteFile(tmp, data, 0o600); err == nil {
-			err = os.Rename(tmp, u.statePath)
-		}
+		err = home.WriteAtomic(u.statePath, data, 0o600)
 	}
 	if err != nil {
 		u.log.Warn("save update state failed", "error", err)

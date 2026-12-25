@@ -1169,7 +1169,7 @@ func nonNilEnv(m map[string]string) map[string]string {
 
 func truncate(msg string) string {
 	if len(msg) > errorMessageMx {
-		return msg[:errorMessageMx]
+		return strings.ToValidUTF8(msg[:errorMessageMx], "")
 	}
 	return msg
 }
