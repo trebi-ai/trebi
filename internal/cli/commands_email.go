@@ -304,7 +304,7 @@ func runEmailAttachment(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	raw, err := client.GetRaw(request.BuildEmailAttachmentPath(msgID, attID))
+	raw, err := client.DoBytes(get(request.BuildEmailAttachmentPath(msgID, attID)))
 	if err != nil {
 		return err
 	}

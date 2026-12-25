@@ -100,7 +100,7 @@ func (a AppRef) Restore(version int, force, confirm bool) HTTPRequest {
 	if force {
 		body["force"] = true
 	}
-	return HTTPRequest{Method: "POST", Path: a.path("/restore", confirmQuery(confirm)), Body: body}
+	return HTTPRequest{Method: "POST", Path: a.path("/restore", confirmQuery(confirm)), Body: body, Timeout: saveTimeout}
 }
 
 // PointsPath builds GET /v1/apps/{id}/points.
@@ -111,12 +111,12 @@ func (a AppRef) PointTake() HTTPRequest { return a.post("/points") }
 
 // PointRestore builds POST /v1/apps/{id}/points/{point}/restore.
 func (a AppRef) PointRestore(point string, confirm bool) HTTPRequest {
-	return HTTPRequest{Method: "POST", Path: a.path("/points/"+url.PathEscape(point)+"/restore", confirmQuery(confirm))}
+	return HTTPRequest{Method: "POST", Path: a.path("/points/"+url.PathEscape(point)+"/restore", confirmQuery(confirm)), Timeout: saveTimeout}
 }
 
 // Rename builds POST /v1/apps/{id}/rename with the new name of the app.
 func (a AppRef) Rename(name string) HTTPRequest {
-	return HTTPRequest{Method: "POST", Path: a.path("/rename", nil), Body: map[string]any{"name": name}}
+	return HTTPRequest{Method: "POST", Path: a.path("/rename", nil), Body: map[string]any{"name": name}, Timeout: saveTimeout}
 }
 
 // ToolLaunch builds POST /v1/apps/{id}/tools/{tool}/launch. The reply holds what starts the tool, with values of secrets: a caller on this machine only.

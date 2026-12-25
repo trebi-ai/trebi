@@ -348,7 +348,7 @@ func fileGetAction(c *cli.Command, client *APIClient, path string) error {
 		}
 		return encodeJSON(c, body)
 	}
-	raw, err := client.GetRaw(path)
+	raw, err := client.DoBytes(get(path))
 	if err != nil {
 		return err
 	}

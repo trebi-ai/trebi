@@ -602,7 +602,7 @@ func agentHookCommand() *cli.Command {
 					path += "?run_id=" + runID
 				}
 				reqBody := map[string]any{"payload": string(body)}
-				_ = client.PostJSON(path, reqBody, nil) // hook is best effort; stdout must remain {}
+				_ = client.DoHTTP(request.HTTPRequest{Method: "POST", Path: path, Body: reqBody}, nil) // hook is best effort; stdout must remain {}
 			}
 			// Claude requires JSON on stdout
 			fmt.Print("{}")

@@ -1669,7 +1669,7 @@ func pullFiles(client *APIClient, ref request.ArtifactRef, version, dir string) 
 	}
 	defer root.Close()
 	for _, f := range body.Items {
-		raw, err := client.GetRaw(ref.FilePath(version, f.Path))
+		raw, err := client.DoBytes(get(ref.FilePath(version, f.Path)))
 		if err != nil {
 			return 0, fmt.Errorf("read %s: %w", f.Path, err)
 		}

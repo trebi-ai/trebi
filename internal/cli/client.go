@@ -3,6 +3,7 @@ package cli
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -58,79 +59,14 @@ func isNotFound(err error) bool {
 
 // GetJSON performs GET and decodes JSON.
 func (c *APIClient) GetJSON(path string, out any) error {
-	req, err := c.newRequest(context.Background(), "GET", path, nil)
-	if err != nil {
-		return err
-	}
-	resp, err := c.httpFor("GET", path).Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode >= 400 {
-		return &StatusError{Method: "GET", Path: path, Status: resp.Status, Code: resp.StatusCode, Body: body}
-	}
-	if out == nil {
-		return nil
-	}
-	return json.Unmarshal(body, out)
+	return c.DoHTTP(get(path), out)
 }
 
-// PostJSON performs POST with optional JSON body.
-func (c *APIClient) PostJSON(path string, body any, out any) error {
-	return c.doJSON("POST", path, body, out)
-}
-
-// PutJSON performs PUT with optional JSON body.
-func (c *APIClient) PutJSON(path string, body any, out any) error {
-	return c.doJSON("PUT", path, body, out)
-}
-
-// PatchJSON performs PATCH with optional JSON body.
-func (c *APIClient) PatchJSON(path string, body any, out any) error {
-	return c.doJSON("PATCH", path, body, out)
-}
-
-// Delete performs DELETE.
-func (c *APIClient) Delete(path string) error {
-	return c.doJSON("DELETE", path, nil, nil)
-}
-
-// GetDownload performs GET for a route that answers a file or JSON. It returns the headers with the body bytes: the content type tells which one it is.
+// GetDownload performs GET for a route that answers a file or JSON. It
+// returns the headers with the body bytes: the content type tells which one
+// it is.
 func (c *APIClient) GetDownload(path string) (http.Header, []byte, error) {
-	req, err := c.newRequest(context.Background(), "GET", path, nil)
-	if err != nil {
-		return nil, nil, err
-	}
-	resp, err := c.httpFor("GET", path).Do(req)
-	if err != nil {
-		return nil, nil, err
-	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode >= 400 {
-		return nil, nil, &StatusError{Method: "GET", Path: path, Status: resp.Status, Code: resp.StatusCode, Body: raw}
-	}
-	return resp.Header, raw, nil
-}
-
-// GetRaw performs GET and returns the response body bytes (any content-type).
-func (c *APIClient) GetRaw(path string) ([]byte, error) {
-	req, err := c.newRequest(context.Background(), "GET", path, nil)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode >= 400 {
-		return nil, &StatusError{Method: "GET", Path: path, Status: resp.Status, Code: resp.StatusCode, Body: raw}
-	}
-	return raw, nil
+	return c.do(get(path))
 }
 
 const streamScannerMax = 1 << 20 // 1 MiB; attrs are small, but one malformed frame must not truncate
@@ -206,25 +142,20 @@ func (c *APIClient) StreamSSE(ctx context.Context, path string, fn func(event, d
 	return scanner.Err()
 }
 
-// DoHTTP executes a pure request.HTTPRequest against this client.
+// DoHTTP executes r and decodes the JSON answer into out. A nil out drops
+// the answer.
 func (c *APIClient) DoHTTP(r request.HTTPRequest, out any) error {
-	if r.Raw != nil || r.IfMatch != "" {
-		return c.doRaw(r, out)
+	raw, err := c.DoBytes(r)
+	if err != nil || out == nil {
+		return err
 	}
-	switch strings.ToUpper(r.Method) {
-	case "GET":
-		return c.GetJSON(r.Path, out)
-	case "POST":
-		return c.PostJSON(r.Path, r.Body, out)
-	case "PUT":
-		return c.PutJSON(r.Path, r.Body, out)
-	case "PATCH":
-		return c.PatchJSON(r.Path, r.Body, out)
-	case "DELETE":
-		return c.doJSON("DELETE", r.Path, nil, out)
-	default:
-		return fmt.Errorf("unsupported method %s", r.Method)
-	}
+	return json.Unmarshal(raw, out)
+}
+
+// DoBytes executes r and returns the response body, whatever its type.
+func (c *APIClient) DoBytes(r request.HTTPRequest) ([]byte, error) {
+	_, raw, err := c.do(r)
+	return raw, err
 }
 
 // WorkspaceIDFor maps a workspace name or id hint to an id via GET /v1/workspaces.
@@ -419,7 +350,7 @@ func (c *APIClient) ScheduleIndex() (map[string]JobScheduleCols, error) {
 
 // RunLogText decodes GET /v1/runs/{id}/log JSON {"log":"…"} or falls back to transcript raw.
 func (c *APIClient) RunLogText(runID string) (string, error) {
-	raw, err := c.GetRaw(request.BuildRunLogPath(runID, false))
+	raw, err := c.DoBytes(get(request.BuildRunLogPath(runID, false)))
 	if err == nil {
 		var wrap map[string]any
 		if json.Unmarshal(raw, &wrap) == nil {
@@ -431,7 +362,7 @@ func (c *APIClient) RunLogText(runID string) (string, error) {
 			return string(raw), nil
 		}
 	}
-	raw, err = c.GetRaw(request.BuildRunTranscript(runID, false).Path)
+	raw, err = c.DoBytes(request.BuildRunTranscript(runID, false))
 	if err != nil {
 		return "", err
 	}
@@ -452,54 +383,6 @@ func (c *APIClient) FindWorkspace(id, remoteURL string) (name, path string, err 
 		}
 	}
 	return "", "", fmt.Errorf("workspace id %q not found on %s", id, remoteURL)
-}
-
-// doRaw executes a file-plane request: raw body and/or If-Match header.
-// doRaw sends a request that carries an If-Match, a raw body, or both. A
-// request with If-Match and a JSON Body still needs that body encoded.
-func (c *APIClient) doRaw(r request.HTTPRequest, out any) error {
-	raw, err := c.DoBytes(r)
-	if err != nil || out == nil {
-		return err
-	}
-	return json.Unmarshal(raw, out)
-}
-
-// DoBytes executes r and returns the response body, whatever its type.
-func (c *APIClient) DoBytes(r request.HTTPRequest) ([]byte, error) {
-	method := strings.ToUpper(r.Method)
-	payload := r.Raw
-	contentType := r.ContentType
-	if payload == nil && r.Body != nil {
-		var err error
-		if payload, err = json.Marshal(r.Body); err != nil {
-			return nil, err
-		}
-		contentType = "application/json"
-	}
-	req, err := c.newRequest(context.Background(), method, r.Path, bytes.NewReader(payload))
-	if err != nil {
-		return nil, err
-	}
-	if payload != nil {
-		if contentType == "" {
-			contentType = "application/octet-stream"
-		}
-		req.Header.Set("Content-Type", contentType)
-	}
-	if r.IfMatch != "" {
-		req.Header.Set("If-Match", r.IfMatch)
-	}
-	resp, err := c.httpFor(method, r.Path).Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode >= 400 {
-		return nil, &StatusError{Method: method, Path: r.Path, Status: resp.Status, Code: resp.StatusCode, Body: raw}
-	}
-	return raw, nil
 }
 
 // StreamEvents follows an SSE GET, decoding each `data:` line as a bus frame.
@@ -605,35 +488,38 @@ func (c *APIClient) tokenHeader() http.Header {
 	return h
 }
 
-func (c *APIClient) doJSON(method, path string, body any, out any) error {
-	var r io.Reader
-	if body != nil {
-		b, err := json.Marshal(body)
-		if err != nil {
-			return err
+// do sends r and returns the headers and the body of the answer.
+func (c *APIClient) do(r request.HTTPRequest) (http.Header, []byte, error) {
+	method := strings.ToUpper(r.Method)
+	payload := r.Raw
+	contentType := r.ContentType
+	if payload == nil && r.Body != nil {
+		var err error
+		if payload, err = json.Marshal(r.Body); err != nil {
+			return nil, nil, err
 		}
-		r = strings.NewReader(string(b))
+		contentType = "application/json"
 	}
-	req, err := c.newRequest(context.Background(), method, path, r)
+	req, err := c.newRequest(context.Background(), method, r.Path, bytes.NewReader(payload))
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
+	if payload != nil {
+		req.Header.Set("Content-Type", cmp.Or(contentType, "application/octet-stream"))
 	}
-	resp, err := c.httpFor(method, path).Do(req)
+	if r.IfMatch != "" {
+		req.Header.Set("If-Match", r.IfMatch)
+	}
+	resp, err := c.httpFor(r).Do(req)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode >= 400 {
-		return &StatusError{Method: method, Path: path, Status: resp.Status, Code: resp.StatusCode, Body: raw}
+		return nil, nil, &StatusError{Method: method, Path: r.Path, Status: resp.Status, Code: resp.StatusCode, Body: raw}
 	}
-	if out == nil {
-		return nil
-	}
-	return json.Unmarshal(raw, out)
+	return resp.Header, raw, nil
 }
 
 // apiJSONClient reads local ~/.trebi/api.json.
@@ -669,34 +555,19 @@ func remoteClient(url string) *APIClient {
 
 const (
 	defaultHTTPTimeout = 30 * time.Second
-	launchHTTPTimeout  = 120 * time.Second
-	// shareHTTPTimeout matches the limit of the share work in the daemon: an upload of a large page takes minutes.
-	shareHTTPTimeout = 15 * time.Minute
-	// artifactSaveHTTPTimeout covers the save of an app: its install (10 minutes at most), its check (10 minutes at most), and 2 minutes more.
-	artifactSaveHTTPTimeout = 22 * time.Minute
 	// waitHTTPSlack covers the round trip on top of the server-side wait_ms.
 	waitHTTPSlack = 30 * time.Second
 )
 
-func (c *APIClient) httpFor(method, path string) *http.Client {
+// httpFor gives the client for r. Its timeout covers the time that r names
+// and the wait_ms of its path.
+func (c *APIClient) httpFor(r request.HTTPRequest) *http.Client {
 	h := c.httpClient
 	if h == nil {
 		h = &http.Client{Timeout: defaultHTTPTimeout}
 	}
-	want := time.Duration(0)
-	if strings.EqualFold(method, "POST") && launchHTTPPath(path) {
-		want = launchHTTPTimeout
-	}
-	if shareHTTPPath(method, path) {
-		want = shareHTTPTimeout
-	}
-	if artifactSaveHTTPPath(method, path) && want < artifactSaveHTTPTimeout {
-		want = artifactSaveHTTPTimeout
-	}
-	if d := waitHTTPTimeout(path); d > want {
-		want = d
-	}
-	if want == 0 || h.Timeout == 0 || h.Timeout >= want {
+	want := max(r.Timeout, waitHTTPTimeout(r.Path))
+	if h.Timeout == 0 || h.Timeout >= want {
 		return h
 	}
 	cp := *h
@@ -719,54 +590,6 @@ func waitHTTPTimeout(path string) time.Duration {
 		return 0
 	}
 	return time.Duration(ms)*time.Millisecond + waitHTTPSlack
-}
-
-func launchHTTPPath(path string) bool {
-	if i := strings.IndexByte(path, '?'); i >= 0 {
-		path = path[:i]
-	}
-	switch {
-	case path == "/v1/runs":
-		return true
-	case strings.HasSuffix(path, "/retry"), strings.HasSuffix(path, "/replay"), strings.HasSuffix(path, "/resume"):
-		return strings.Contains(path, "/v1/runs/")
-	default:
-		return false
-	}
-}
-
-// shareHTTPPath reports a call that uploads a share: PUT or PATCH
-// /v1/artifacts/{id}/share, POST …/share/sync, and PATCH /v1/share-passwords/{ref}.
-func shareHTTPPath(method, path string) bool {
-	if i := strings.IndexByte(path, '?'); i >= 0 {
-		path = path[:i]
-	}
-	method = strings.ToUpper(method)
-	switch {
-	case strings.HasPrefix(path, "/v1/artifacts/") && strings.HasSuffix(path, "/share"):
-		return method == "PUT" || method == "PATCH"
-	case strings.HasPrefix(path, "/v1/artifacts/") && strings.HasSuffix(path, "/share/sync"):
-		return method == "POST"
-	case strings.HasPrefix(path, "/v1/share-passwords/"):
-		return method == "PATCH"
-	}
-	return false
-}
-
-// artifactSaveHTTPPath reports a call that saves an artifact: POST /v1/artifacts, POST /v1/artifacts/{id}/edit, POST /v1/artifacts/{id}/fill, and the restore and rename of an app, POST /v1/apps/{id}/restore and POST /v1/apps/{id}/rename.
-// The save of an app installs its packages and runs its check before it answers. The CLI cannot know that a save is an app, so each save waits.
-func artifactSaveHTTPPath(method, path string) bool {
-	if i := strings.IndexByte(path, '?'); i >= 0 {
-		path = path[:i]
-	}
-	if !strings.EqualFold(method, "POST") {
-		return false
-	}
-	// A restore or a rename of an app is a save: its install and its check run before the answer.
-	if strings.HasPrefix(path, "/v1/apps/") && (strings.HasSuffix(path, "/restore") || strings.HasSuffix(path, "/rename")) {
-		return true
-	}
-	return path == "/v1/artifacts" || (strings.HasPrefix(path, "/v1/artifacts/") && (strings.HasSuffix(path, "/edit") || strings.HasSuffix(path, "/fill")))
 }
 
 func equalFoldName(a, b string) bool {

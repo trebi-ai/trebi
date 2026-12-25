@@ -7,6 +7,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/trebi-ai/trebi/internal/request"
 )
 
 func TestStatusErrorText(t *testing.T) {
@@ -30,7 +33,7 @@ func TestStatusErrorText(t *testing.T) {
 	if isNotFound(errors.New("GET /x: 404")) {
 		t.Fatal("a plain error is not a 404")
 	}
-	if err := c.PostJSON("/denied", nil, nil); err == nil || !strings.HasPrefix(err.Error(), "POST /denied: 403 Forbidden: ") {
+	if err := c.DoHTTP(request.HTTPRequest{Method: "POST", Path: "/denied"}, nil); err == nil || !strings.HasPrefix(err.Error(), "POST /denied: 403 Forbidden: ") {
 		t.Fatalf("post err %v", err)
 	}
 }
@@ -77,4 +80,45 @@ func statusServer(t *testing.T) (*APIClient, *httptest.Server) {
 	}))
 	t.Cleanup(srv.Close)
 	return &APIClient{base: srv.URL, httpClient: srv.Client()}, srv
+}
+
+// deadlineTransport answers {} and keeps the time that a request may take.
+type deadlineTransport struct{ left time.Duration }
+
+func (d *deadlineTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	at, _ := r.Context().Deadline()
+	d.left = time.Until(at)
+	rec := httptest.NewRecorder()
+	_, _ = rec.WriteString("{}")
+	return rec.Result(), nil
+}
+
+// TestRequestTimeout proves a slow request gets the time that its answer can
+// need, and any other request gets the default.
+func TestRequestTimeout(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		req  request.HTTPRequest
+		want time.Duration
+	}{
+		"job run":       {request.RunSpec{Job: "reply"}.Build(), 120 * time.Second},
+		"agent wake":    {request.RunSpec{Job: "main", Workspace: "ws1"}.BuildAgentWake(), 120 * time.Second},
+		"run list":      {get("/v1/runs"), defaultHTTPTimeout},
+		"run read":      {get(request.BuildRunGetPath("01RUN", 60_000)), 90 * time.Second},
+		"job run, wait": {request.RunSpec{Job: "reply", WaitMS: 300_000}.Build(), 330 * time.Second},
+		"share":         {request.ArtifactRef{Ref: "art_1"}.SharePut(request.ArtifactShare{}, true), 15 * time.Minute},
+		"app restore":   {request.AppRef{Ref: "app_1"}.Restore(2, false, true), 22 * time.Minute},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			d := &deadlineTransport{}
+			c := &APIClient{base: "http://daemon.test", httpClient: &http.Client{Timeout: defaultHTTPTimeout, Transport: d}}
+			if err := c.DoHTTP(tc.req, nil); err != nil {
+				t.Fatal(err)
+			}
+			if d.left > tc.want || d.left < tc.want-5*time.Second {
+				t.Fatalf("the request may take %s, want %s", d.left, tc.want)
+			}
+		})
+	}
 }

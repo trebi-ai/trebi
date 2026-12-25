@@ -606,30 +606,21 @@ func runJobMove(_ context.Context, c *cli.Command) error {
 }
 
 func runJobValidate(_ context.Context, c *cli.Command) error {
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	path := request.BuildJobValidatePath(c.Args().Get(0), workspaceFlag(c))
-	var body map[string]any
-	if err := client.PostJSON(path, nil, &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	fmt.Fprintf(outWriter(c), "ok=%v error=%v\n", body["ok"], body["error"])
-	issues, _ := body["issues"].([]any)
-	if len(issues) == 0 {
+	req := request.HTTPRequest{Method: "POST", Path: request.BuildJobValidatePath(c.Args().Get(0), workspaceFlag(c))}
+	return show(c, req, func(w io.Writer, body map[string]any) error {
+		fmt.Fprintf(w, "ok=%v error=%v\n", body["ok"], body["error"])
+		issues, _ := body["issues"].([]any)
+		if len(issues) == 0 {
+			return nil
+		}
+		tbl := newTable(w, []string{"Severity", "Path", "Code", "Message"})
+		for _, raw := range issues {
+			is, _ := raw.(map[string]any)
+			tbl.AppendRow(table.Row{mapStr(is, "severity"), mapStr(is, "path"), mapStr(is, "code"), mapStr(is, "message")})
+		}
+		renderTable(tbl)
 		return nil
-	}
-	tbl := newTable(outWriter(c), []string{"Severity", "Path", "Code", "Message"})
-	for _, raw := range issues {
-		is, _ := raw.(map[string]any)
-		tbl.AppendRow(table.Row{mapStr(is, "severity"), mapStr(is, "path"), mapStr(is, "code"), mapStr(is, "message")})
-	}
-	renderTable(tbl)
-	return nil
+	})
 }
 
 func runJobSimulate(_ context.Context, c *cli.Command) error {

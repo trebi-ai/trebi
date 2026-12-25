@@ -26,7 +26,22 @@ type HTTPRequest struct {
 	Raw         []byte // raw body; mutually exclusive with Body
 	ContentType string // for Raw; default application/octet-stream
 	IfMatch     string // optional If-Match header
+	// Timeout is the least time that the answer can need. 0 is the default
+	// of the client.
+	Timeout time.Duration
 }
+
+const (
+	// launchTimeout is for a call that starts a run.
+	launchTimeout = 120 * time.Second
+	// shareTimeout matches the limit of the share work in the daemon: an
+	// upload of a large page takes minutes.
+	shareTimeout = 15 * time.Minute
+	// saveTimeout covers the save of an app: its install (10 minutes at
+	// most), its check (10 minutes at most), and 2 minutes more. A caller
+	// cannot know that a save is an app, so each save waits.
+	saveTimeout = 22 * time.Minute
+)
 
 // RunSpec is the launch body of POST /v1/jobs/{name}/run. It is the one
 // launch shape: the CLI, the UI, and MCP all fill it.
@@ -66,9 +81,10 @@ type runEvent struct {
 // Build renders the spec as POST /v1/jobs/{name}/run.
 func (r RunSpec) Build() HTTPRequest {
 	return HTTPRequest{
-		Method: "POST",
-		Path:   withQuery("/v1/jobs/"+url.PathEscape(r.Job)+"/run", mergeQ(workspaceQ(r.Workspace), waitQ(r.WaitMS))),
-		Body:   r.body(),
+		Method:  "POST",
+		Path:    withQuery("/v1/jobs/"+url.PathEscape(r.Job)+"/run", mergeQ(workspaceQ(r.Workspace), waitQ(r.WaitMS))),
+		Body:    r.body(),
+		Timeout: launchTimeout,
 	}
 }
 
@@ -77,7 +93,7 @@ func (r RunSpec) Build() HTTPRequest {
 func (r RunSpec) BuildRunsCreate() HTTPRequest {
 	body := r.body()
 	body.Job, body.Workspace = &r.Job, r.Workspace
-	return HTTPRequest{Method: "POST", Path: withQuery("/v1/runs", waitQ(r.WaitMS)), Body: body}
+	return HTTPRequest{Method: "POST", Path: withQuery("/v1/runs", waitQ(r.WaitMS)), Body: body, Timeout: launchTimeout}
 }
 
 // BuildAgentWake renders the spec as POST /v1/workspaces/{id}/agents/{name}/wake.
@@ -89,7 +105,8 @@ func (r RunSpec) BuildAgentWake() HTTPRequest {
 		Method: "POST",
 		Path: withQuery("/v1/workspaces/"+url.PathEscape(r.Workspace)+
 			"/agents/"+url.PathEscape(r.Job)+"/wake", waitQ(r.WaitMS)),
-		Body: r.body(),
+		Body:    r.body(),
+		Timeout: launchTimeout,
 	}
 }
 
@@ -138,8 +155,9 @@ func BuildRunsKillBulk(ids []string) HTTPRequest {
 // run again at that step.
 func BuildRunsRetry(id, fromStep string) HTTPRequest {
 	req := HTTPRequest{
-		Method: "POST",
-		Path:   "/v1/runs/" + url.PathEscape(id) + "/retry",
+		Method:  "POST",
+		Path:    "/v1/runs/" + url.PathEscape(id) + "/retry",
+		Timeout: launchTimeout,
 	}
 	if fromStep != "" {
 		req.Body = map[string]any{"from_step": fromStep}
@@ -300,12 +318,12 @@ func BuildRunLogPath(id string, follow bool) string {
 
 // BuildRunResume builds POST /v1/runs/{id}/resume.
 func BuildRunResume(id string) HTTPRequest {
-	return HTTPRequest{Method: "POST", Path: "/v1/runs/" + url.PathEscape(id) + "/resume"}
+	return HTTPRequest{Method: "POST", Path: "/v1/runs/" + url.PathEscape(id) + "/resume", Timeout: launchTimeout}
 }
 
 // BuildRunReplay builds POST /v1/runs/{id}/replay.
 func BuildRunReplay(id string) HTTPRequest {
-	return HTTPRequest{Method: "POST", Path: "/v1/runs/" + url.PathEscape(id) + "/replay"}
+	return HTTPRequest{Method: "POST", Path: "/v1/runs/" + url.PathEscape(id) + "/replay", Timeout: launchTimeout}
 }
 
 // BuildRunApprove builds POST /v1/runs/{id}/approve. decision is allow|deny.
@@ -4688,12 +4706,12 @@ func (a ArtifactRef) SharePath() string { return a.path("/share", nil) }
 
 // SharePut builds PUT /v1/artifacts/{id}/share.
 func (a ArtifactRef) SharePut(s ArtifactShare, confirm bool) HTTPRequest {
-	return HTTPRequest{Method: "PUT", Path: a.path("/share", confirmQ(confirm)), Body: s}
+	return HTTPRequest{Method: "PUT", Path: a.path("/share", confirmQ(confirm)), Body: s, Timeout: shareTimeout}
 }
 
 // SharePatch builds PATCH /v1/artifacts/{id}/share. ifRevision 0 sends no If-Match.
 func (a ArtifactRef) SharePatch(s ArtifactShare, ifRevision int, confirm bool) HTTPRequest {
-	req := HTTPRequest{Method: "PATCH", Path: a.path("/share", confirmQ(confirm)), Body: s}
+	req := HTTPRequest{Method: "PATCH", Path: a.path("/share", confirmQ(confirm)), Body: s, Timeout: shareTimeout}
 	if ifRevision > 0 {
 		req.IfMatch = strconv.Itoa(ifRevision)
 	}
@@ -4707,7 +4725,7 @@ func (a ArtifactRef) ShareStop(confirm bool) HTTPRequest {
 
 // ShareSync builds POST /v1/artifacts/{id}/share/sync.
 func (a ArtifactRef) ShareSync() HTTPRequest {
-	return HTTPRequest{Method: "POST", Path: a.path("/share/sync", nil)}
+	return HTTPRequest{Method: "POST", Path: a.path("/share/sync", nil), Timeout: shareTimeout}
 }
 
 // SharePasswordsPath builds GET /v1/share-passwords.
@@ -4735,7 +4753,7 @@ func SharePasswordPatch(ref string, name, password *string, ifRevision int, conf
 	if password != nil {
 		body["password"] = *password
 	}
-	req := HTTPRequest{Method: "PATCH", Path: withQuery(sharePasswordPath(ref), confirmQ(confirm)), Body: body}
+	req := HTTPRequest{Method: "PATCH", Path: withQuery(sharePasswordPath(ref), confirmQ(confirm)), Body: body, Timeout: shareTimeout}
 	if ifRevision > 0 {
 		req.IfMatch = strconv.Itoa(ifRevision)
 	}
@@ -4813,7 +4831,7 @@ func (a ArtifactRef) Edit(e ArtifactEdit) HTTPRequest {
 	if e.Note != "" {
 		body["note"] = e.Note
 	}
-	return HTTPRequest{Method: "POST", Path: a.path("/edit", nil), Body: body}
+	return HTTPRequest{Method: "POST", Path: a.path("/edit", nil), Body: body, Timeout: saveTimeout}
 }
 
 // Link builds POST /v1/artifacts/{id}/versions/{n}/link.
@@ -4921,7 +4939,7 @@ func (a ArtifactRef) Fill(data json.RawMessage, note string) HTTPRequest {
 	if note != "" {
 		body["note"] = note
 	}
-	return HTTPRequest{Method: "POST", Path: a.path("/fill", nil), Body: body}
+	return HTTPRequest{Method: "POST", Path: a.path("/fill", nil), Body: body, Timeout: saveTimeout}
 }
 
 // Render builds POST /v1/artifacts/{id}/versions/{n}/render. data replaces
@@ -5011,7 +5029,7 @@ func (p ArtifactPutSpec) Build() HTTPRequest {
 	if len(p.Remove) > 0 {
 		body["remove"] = p.Remove
 	}
-	return HTTPRequest{Method: "POST", Path: "/v1/artifacts", Body: body}
+	return HTTPRequest{Method: "POST", Path: "/v1/artifacts", Body: body, Timeout: saveTimeout}
 }
 
 // BuildRunArtifactsPath builds GET /v1/runs/{id}/artifacts.

@@ -681,7 +681,7 @@ func runRunsTranscript(_ context.Context, c *cli.Command) error {
 	}
 	req := request.BuildRunTranscript(id, c.Bool("raw"))
 	if c.Bool("raw") {
-		raw, err := client.GetRaw(req.Path)
+		raw, err := client.DoBytes(req)
 		if err != nil {
 			return err
 		}

@@ -11,6 +11,7 @@ import (
 	"github.com/jedib0t/go-pretty/v6/table"
 	"github.com/pmezard/go-difflib/difflib"
 	"github.com/trebi-ai/trebi/internal/proposals"
+	"github.com/trebi-ai/trebi/internal/request"
 	"github.com/urfave/cli/v3"
 )
 
@@ -90,7 +91,7 @@ func decisionCommand(name string, allow bool) *cli.Command {
 				decision = "allow"
 			}
 			var p proposals.Proposal
-			return client.PostJSON("/v1/proposals/"+c.Args().First()+"/decide", map[string]string{"decision": decision}, &p)
+			return client.DoHTTP(request.HTTPRequest{Method: "POST", Path: "/v1/proposals/" + c.Args().First() + "/decide", Body: map[string]string{"decision": decision}}, &p)
 		},
 	}
 }

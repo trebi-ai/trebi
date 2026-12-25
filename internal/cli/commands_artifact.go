@@ -420,7 +420,7 @@ func runArtifactGet(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	raw, err := client.GetRaw(a.ContentPath(n, request.ContentOpts{}))
+	raw, err := client.DoBytes(get(a.ContentPath(n, request.ContentOpts{})))
 	if err != nil {
 		return err
 	}
@@ -790,7 +790,7 @@ func runArtifactCat(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	raw, err := client.GetRaw(a.FilePath(n, c.Args().Get(1)))
+	raw, err := client.DoBytes(get(a.FilePath(n, c.Args().Get(1))))
 	if err != nil {
 		return err
 	}

@@ -150,7 +150,7 @@ func runMCPStatus(_ context.Context, c *cli.Command) error {
 	var body struct {
 		Clients []mcpclient.Status `json:"clients"`
 	}
-	raw, err := client.GetRaw(request.BuildMCPClientsPath())
+	raw, err := client.DoBytes(get(request.BuildMCPClientsPath()))
 	if err != nil {
 		return err
 	}

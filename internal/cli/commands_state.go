@@ -400,22 +400,13 @@ func stateYesFlag() cli.Flag {
 
 // stateDeleted sends delete, prune, or drop and prints the count.
 func stateDeleted(c *cli.Command, r request.HTTPRequest) error {
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body struct {
+	type reply struct {
 		Deleted int `json:"deleted"`
 	}
-	// DoHTTP drops the body of a DELETE; the count is in it.
-	if err := client.doJSON(r.Method, r.Path, r.Body, &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	fmt.Fprintf(outWriter(c), "deleted %d\n", body.Deleted)
-	return nil
+	return show(c, r, func(w io.Writer, body reply) error {
+		fmt.Fprintf(w, "deleted %d\n", body.Deleted)
+		return nil
+	})
 }
 
 // printStateRows prints query rows as a table: key, at, then the other fields.
