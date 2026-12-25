@@ -244,14 +244,11 @@ func nativeConfigDenied(tool, action string, in Input) bool {
 	if tool != "config" || action != "set" {
 		return false
 	}
-	if key, err := in.str("key"); err == nil && strings.HasPrefix(key, "assistant.") {
+	r := &reader{in: in}
+	if strings.HasPrefix(r.str("key"), "assistant.") {
 		return true
 	}
-	values, err := in.obj("values")
-	if err != nil || values == nil {
-		return false
-	}
-	for k := range values {
+	for k := range r.obj("values") {
 		if strings.HasPrefix(k, "assistant.") {
 			return true
 		}

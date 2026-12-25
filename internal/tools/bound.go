@@ -21,9 +21,10 @@ func BoundBody(in Input, body []byte, tail bool) ([]byte, error) {
 
 // clampBody cuts body to max_bytes and reports whether it cut anything.
 func (in Input) clampBody(body []byte, tail bool) ([]byte, bool, error) {
-	max, ok, err := in.num("max_bytes")
-	if err != nil {
-		return nil, false, err
+	r := &reader{in: in}
+	max, ok := r.num("max_bytes")
+	if r.err != nil {
+		return nil, false, r.err
 	}
 	if !ok || max <= 0 {
 		max = defaultMaxBytes

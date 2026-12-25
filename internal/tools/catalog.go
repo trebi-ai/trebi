@@ -27,920 +27,6 @@ import (
 // params, and body fields together in one map.
 type Input map[string]any
 
-// str reads one optional string field. An absent field reads as "".
-func (in Input) str(key string) (string, error) {
-	v, ok := in[key]
-	if !ok || v == nil {
-		return "", nil
-	}
-	s, ok := v.(string)
-	if !ok {
-		return "", fmt.Errorf("input field %q must be a string", key)
-	}
-	return s, nil
-}
-
-// strs reads optional string fields in order.
-func (in Input) strs(keys ...string) ([]string, error) {
-	vals := make([]string, len(keys))
-	for i, k := range keys {
-		v, err := in.str(k)
-		if err != nil {
-			return nil, err
-		}
-		vals[i] = v
-	}
-	return vals, nil
-}
-
-// secretsFilter reads the list filter of the secret actions.
-func (in Input) secretsFilter() (request.SecretsFilter, error) {
-	v, err := in.strs("query", "source", "folder", "cursor")
-	if err != nil {
-		return request.SecretsFilter{}, err
-	}
-	limit, _, err := in.num("limit")
-	if err != nil {
-		return request.SecretsFilter{}, err
-	}
-	managed, err := in.flag("managed")
-	if err != nil {
-		return request.SecretsFilter{}, err
-	}
-	return request.SecretsFilter{Query: v[0], Source: v[1], Folder: v[2], Page: v[3], Limit: limit, Managed: managed}, nil
-}
-
-// reqStr reads one required non-empty string field.
-func (in Input) reqStr(key string) (string, error) {
-	s, err := in.str(key)
-	if err != nil {
-		return "", err
-	}
-	if s == "" {
-		return "", fmt.Errorf("input field %q is required", key)
-	}
-	return s, nil
-}
-
-// reqStrs reads several required non-empty string fields in order.
-func (in Input) reqStrs(keys ...string) ([]string, error) {
-	vals := make([]string, len(keys))
-	for i, k := range keys {
-		v, err := in.reqStr(k)
-		if err != nil {
-			return nil, err
-		}
-		vals[i] = v
-	}
-	return vals, nil
-}
-
-// head reads one required field followed by optional fields.
-func (in Input) head(req string, opts ...string) ([]string, error) {
-	first, err := in.reqStr(req)
-	if err != nil {
-		return nil, err
-	}
-	rest, err := in.strs(opts...)
-	if err != nil {
-		return nil, err
-	}
-	return append([]string{first}, rest...), nil
-}
-
-// optStr reads one string field with presence: nil when absent or empty.
-// setStr reads a string field that may be set to "". An absent field is nil.
-func (in Input) setStr(key string) (*string, error) {
-	if _, ok := in[key]; !ok {
-		return nil, nil
-	}
-	s, err := in.str(key)
-	if err != nil {
-		return nil, err
-	}
-	return &s, nil
-}
-
-// pauseSpec reads the end, missed, and note fields of a pause. until ""
-// means no end.
-func (in Input) pauseSpec() (request.PauseSpec, error) {
-	v, err := in.strs("for", "missed")
-	if err != nil {
-		return request.PauseSpec{}, err
-	}
-	spec := request.PauseSpec{For: v[0], Missed: v[1]}
-	until, err := in.presentStr("until")
-	if err != nil {
-		return spec, err
-	}
-	if until != nil {
-		spec.Until, spec.NoEnd = *until, *until == ""
-	}
-	if spec.Note, err = in.presentStr("note"); err != nil {
-		return spec, err
-	}
-	return spec, nil
-}
-
-func (in Input) optStr(key string) (*string, error) {
-	s, err := in.str(key)
-	if err != nil || s == "" {
-		return nil, err
-	}
-	return &s, nil
-}
-
-// presentStr reads one string field with presence: nil only when the key is
-// absent. An explicit "" clears the field it patches.
-func (in Input) presentStr(key string) (*string, error) {
-	if _, ok := in[key]; !ok {
-		return nil, nil
-	}
-	s, err := in.str(key)
-	if err != nil {
-		return nil, err
-	}
-	return &s, nil
-}
-
-// num reads one optional integer field. ok is false when the field is absent.
-func (in Input) num(key string) (n int, ok bool, err error) {
-	v, exists := in[key]
-	if !exists || v == nil {
-		return 0, false, nil
-	}
-	f, isNum := v.(float64)
-	if !isNum {
-		return 0, false, fmt.Errorf("input field %q must be a number", key)
-	}
-	return int(f), true, nil
-}
-
-// flag reads one optional boolean field. An absent field reads as false.
-func (in Input) flag(key string) (bool, error) {
-	v, ok := in[key]
-	if !ok || v == nil {
-		return false, nil
-	}
-	b, isBool := v.(bool)
-	if !isBool {
-		return false, fmt.Errorf("input field %q must be a boolean", key)
-	}
-	return b, nil
-}
-
-// flags reads optional boolean fields in order.
-func (in Input) flags(keys ...string) ([]bool, error) {
-	vals := make([]bool, len(keys))
-	for i, k := range keys {
-		v, err := in.flag(k)
-		if err != nil {
-			return nil, err
-		}
-		vals[i] = v
-	}
-	return vals, nil
-}
-
-// optBool reads one boolean field with presence: nil when the field is absent.
-func (in Input) optBool(key string) (*bool, error) {
-	v, exists := in[key]
-	if !exists || v == nil {
-		return nil, nil
-	}
-	b, ok := v.(bool)
-	if !ok {
-		return nil, fmt.Errorf("input field %q must be a boolean", key)
-	}
-	return &b, nil
-}
-
-// obj reads one object field: nil when the field is absent.
-func (in Input) obj(key string) (map[string]any, error) {
-	v, ok := in[key]
-	if !ok || v == nil {
-		return nil, nil
-	}
-	m, isMap := v.(map[string]any)
-	if !isMap {
-		return nil, fmt.Errorf("input field %q must be an object", key)
-	}
-	return m, nil
-}
-
-// block reads one object field as raw JSON: nil when the field is absent,
-// and "null" when the caller sends an explicit null (a PATCH removes the
-// block).
-func (in Input) block(key string) (json.RawMessage, error) {
-	v, ok := in[key]
-	if !ok {
-		return nil, nil
-	}
-	if v == nil {
-		return json.RawMessage("null"), nil
-	}
-	b, err := json.Marshal(v)
-	if err != nil {
-		return nil, fmt.Errorf("input field %q: %w", key, err)
-	}
-	return b, nil
-}
-
-// decode reads the required JSON array key into dst.
-func (in Input) decode(key string, dst any) error {
-	raw, err := in.block(key)
-	if err != nil {
-		return err
-	}
-	if len(raw) == 0 || string(raw) == "null" {
-		return fmt.Errorf("input field %q is required", key)
-	}
-	if err := json.Unmarshal(raw, dst); err != nil {
-		return fmt.Errorf("input field %q: %w", key, err)
-	}
-	return nil
-}
-
-// connectorRef reads connector (required): a slug or a connection id.
-func (in Input) connectorRef() (request.ConnectorRef, error) {
-	ref, err := in.reqStr("connector")
-	return request.ConnectorRef{Ref: ref}, err
-}
-
-// roomSpec reads a room action of a channel connection.
-func (in Input) roomSpec() (request.ChannelRoomSpec, error) {
-	c, err := in.connectorRef()
-	if err != nil {
-		return request.ChannelRoomSpec{}, err
-	}
-	v, err := in.strs("workspace", "room", "thread", "message", "emoji", "title", "attachment", "path")
-	if err != nil {
-		return request.ChannelRoomSpec{}, err
-	}
-	return request.ChannelRoomSpec{
-		Ref: c, Workspace: v[0], Room: v[1], Thread: v[2], Message: v[3], Emoji: v[4], Title: v[5], Attachment: v[6], Path: v[7],
-	}, nil
-}
-
-// scope reads the scope of a connection: "global", or a list of workspace
-// names or ids. nil when absent.
-func (in Input) scope() ([]string, error) {
-	if v, ok := in["scope"].(string); ok {
-		return []string{v}, nil
-	}
-	return in.strList("scope")
-}
-
-// subscriptionBody reads connector, values, and types. An explicit types
-// list, also an empty one, is kept; an absent one is nil.
-func (in Input) subscriptionBody() (request.ConnectorRef, map[string]any, []string, error) {
-	c, err := in.connectorRef()
-	if err != nil {
-		return c, nil, nil, err
-	}
-	values, err := in.obj("values")
-	if err != nil {
-		return c, nil, nil, err
-	}
-	var types []string
-	if _, ok := in["types"]; ok {
-		if types, err = in.strList("types"); err != nil {
-			return c, nil, nil, err
-		}
-		if types == nil {
-			types = []string{}
-		}
-	}
-	return c, values, types, nil
-}
-
-// strMap reads one string-to-string object field: nil when the field is absent.
-func (in Input) strMap(key string) (map[string]string, error) {
-	m, err := in.obj(key)
-	if err != nil || m == nil {
-		return nil, err
-	}
-	out := make(map[string]string, len(m))
-	for k, v := range m {
-		s, ok := v.(string)
-		if !ok {
-			return nil, fmt.Errorf("input field %q must map strings to strings", key)
-		}
-		out[k] = s
-	}
-	return out, nil
-}
-
-// strList reads one array-of-strings field: nil when the field is absent.
-func (in Input) strList(key string) ([]string, error) {
-	v, ok := in[key]
-	if !ok || v == nil {
-		return nil, nil
-	}
-	arr, isArr := v.([]any)
-	if !isArr {
-		return nil, fmt.Errorf("input field %q must be an array of strings", key)
-	}
-	out := make([]string, len(arr))
-	for i, e := range arr {
-		s, isStr := e.(string)
-		if !isStr {
-			return nil, fmt.Errorf("input field %q must be an array of strings", key)
-		}
-		out[i] = s
-	}
-	return out, nil
-}
-
-// messageBody reads the text and attachments of one message. A message
-// needs text, images, or both.
-func (in Input) messageBody() (string, []string, error) {
-	text, err := in.str("text")
-	if err != nil {
-		return "", nil, err
-	}
-	atts, err := in.strList("attachments")
-	if err != nil {
-		return "", nil, err
-	}
-	if text == "" && len(atts) == 0 {
-		return "", nil, fmt.Errorf("input field %q is required", "text")
-	}
-	return text, atts, nil
-}
-
-// checkHarnessEnv refuses a secret value: a secret never passes through the
-// chat. It reads the env changes and the key of a service. The error gives
-// the page where the user types it.
-func (in Input) checkHarnessEnv(page string) error {
-	if svc, ok := in["service"].(map[string]any); ok {
-		if key, has := svc["key"]; has && key != nil {
-			return fmt.Errorf("do not send the key of the service in chat: ask the user to type it on %s", page)
-		}
-	}
-	env, ok := in["env"].(map[string]any)
-	if !ok {
-		return nil
-	}
-	for key, raw := range env {
-		c, ok := raw.(map[string]any)
-		if !ok {
-			continue
-		}
-		_, hasValue := c["value"]
-		if secret, _ := c["secret"].(bool); secret && hasValue {
-			return fmt.Errorf("do not send the value of secret %s in chat: ask the user to type it on %s", key, page)
-		}
-	}
-	return nil
-}
-
-// pick collects the named fields that are present, keeping their JSON types.
-// An empty result means the caller gave none of them.
-func (in Input) pick(keys ...string) map[string]any {
-	out := map[string]any{}
-	for _, k := range keys {
-		if v, ok := in[k]; ok && (v != nil || routeKey(k)) {
-			out[k] = v
-		}
-	}
-	return out
-}
-
-// scalarStr reads one field that may arrive as a string or a number. A large
-// cursor loses precision as a float64, so a string spelling is accepted.
-func (in Input) scalarStr(key string) (string, error) {
-	v, ok := in[key]
-	if !ok || v == nil {
-		return "", nil
-	}
-	switch t := v.(type) {
-	case string:
-		return t, nil
-	case float64:
-		return strconv.FormatInt(int64(t), 10), nil
-	case json.Number:
-		return t.String(), nil
-	default:
-		return "", fmt.Errorf("input field %q must be a string or a number", key)
-	}
-}
-
-// value reads one field as a raw JSON value: nil when the field is absent.
-func (in Input) value(key string) any { return in[key] }
-
-// owner reads the file-plane owner selector: workspace (default), job, skill,
-// or template.
-func (in Input) owner() (string, error) {
-	owner, err := in.str("owner")
-	if err != nil {
-		return "", err
-	}
-	switch owner {
-	case "", "workspace":
-		return "workspace", nil
-	case "job", "skill", "template":
-		return owner, nil
-	default:
-		return "", fmt.Errorf("input field %q must be workspace, job, skill, or template", "owner")
-	}
-}
-
-// skillRef reads name, scope, owner, and workspace of the skill tool.
-func (in Input) skillRef() (request.SkillRef, error) {
-	return in.skillRefOf("scope", "owner")
-}
-
-// skillRefOf reads a skill ref whose scope and owner use the given keys.
-// The file tool uses skill_scope and skill_owner, because owner there picks
-// the file owner.
-func (in Input) skillRefOf(scopeKey, ownerKey string) (request.SkillRef, error) {
-	name, err := in.reqStr("name")
-	if err != nil {
-		return request.SkillRef{}, err
-	}
-	v, err := in.strs(scopeKey, ownerKey, "workspace")
-	if err != nil {
-		return request.SkillRef{}, err
-	}
-	return request.SkillRef{Name: name, Scope: v[0], Owner: v[1], Workspace: v[2]}, nil
-}
-
-// fileSkill is the skill ref of a skill-owned file call.
-func (in Input) fileSkill() (request.SkillRef, error) {
-	return in.skillRefOf("skill_scope", "skill_owner")
-}
-
-// fileRoot reads the owner selector with the id fields that it needs and
-// returns the file root of that owner: workspace, job, skill, or template.
-func (in Input) fileRoot() (request.FileRoot, error) {
-	v, err := in.strs("workspace", "name")
-	if err != nil {
-		return request.FileRoot{}, err
-	}
-	owner, err := in.owner()
-	if err != nil {
-		return request.FileRoot{}, err
-	}
-	switch {
-	case owner == "workspace" && v[0] == "":
-		return request.FileRoot{}, fmt.Errorf("input field %q is required", "workspace")
-	case owner != "workspace" && v[1] == "":
-		return request.FileRoot{}, fmt.Errorf("input field %q is required", "name")
-	}
-	switch owner {
-	case "workspace":
-		return request.WorkspaceFiles(v[0]), nil
-	case "job":
-		return request.JobFiles(v[1], v[0]), nil
-	}
-	if owner == "template" {
-		r, err := in.templateRef()
-		if err != nil {
-			return request.FileRoot{}, err
-		}
-		return request.TemplateFiles(r), nil
-	}
-	r, err := in.fileSkill()
-	if err != nil {
-		return request.FileRoot{}, err
-	}
-	return request.SkillFiles(r), nil
-}
-
-// buildFileList lists files for one owner: workspace, job, or skill.
-func (in Input) buildFileList() (request.HTTPRequest, error) {
-	v, err := in.strs("prefix", "cursor")
-	if err != nil {
-		return request.HTTPRequest{}, err
-	}
-	limit, _, err := in.num("limit")
-	if err != nil {
-		return request.HTTPRequest{}, err
-	}
-	recursive, err := in.flag("recursive")
-	if err != nil {
-		return request.HTTPRequest{}, err
-	}
-	children, err := in.flag("children")
-	if err != nil {
-		return request.HTTPRequest{}, err
-	}
-	root, err := in.fileRoot()
-	if err != nil {
-		return request.HTTPRequest{}, err
-	}
-	return mcpGet(root.ListPath(request.FileList{
-		Prefix: v[0], Cursor: v[1], Limit: limit, Recursive: recursive, Children: children,
-	})), nil
-}
-
-// buildFileGet reads one file for one owner. stat returns JSON metadata only.
-func (in Input) buildFileGet() (request.HTTPRequest, error) {
-	rel, err := in.str("path")
-	if err != nil {
-		return request.HTTPRequest{}, err
-	}
-	stat, err := in.flag("stat")
-	if err != nil {
-		return request.HTTPRequest{}, err
-	}
-	root, err := in.fileRoot()
-	if err != nil {
-		return request.HTTPRequest{}, err
-	}
-	if rel == "" {
-		return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "path")
-	}
-	return mcpGet(root.GetPath(rel, stat)), nil
-}
-
-// buildFilePut writes one text file for one owner with optional If-Match.
-func (in Input) buildFilePut() (request.HTTPRequest, error) {
-	v, err := in.strs("path", "content", "if_match")
-	if err != nil {
-		return request.HTTPRequest{}, err
-	}
-	root, err := in.fileRoot()
-	if err != nil {
-		return request.HTTPRequest{}, err
-	}
-	if v[0] == "" {
-		return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "path")
-	}
-	if v[1] == "" {
-		return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "content")
-	}
-	content, err := in.decodeContent(v[1])
-	if err != nil {
-		return request.HTTPRequest{}, err
-	}
-	return root.Put(v[0], content, "", v[2]), nil
-}
-
-// emailFiles reads the attachments field of email send: nil when absent.
-func (in Input) emailFiles() ([]request.EmailFile, error) {
-	raw, err := in.block("attachments")
-	if err != nil || raw == nil {
-		return nil, err
-	}
-	var files []request.EmailFile
-	if err := json.Unmarshal(raw, &files); err != nil {
-		return nil, fmt.Errorf("input field %q must be an array of file objects: %w", "attachments", err)
-	}
-	for _, f := range files {
-		if f.Path == "" && f.Name == "" {
-			return nil, fmt.Errorf("input field %q: each file needs path or name", "attachments")
-		}
-	}
-	return files, nil
-}
-
-// decodeContent reads the content field. encoding "base64" carries binary; the
-// default "text" is passed through as written.
-func (in Input) decodeContent(content string) ([]byte, error) {
-	encoding, err := in.str("encoding")
-	if err != nil {
-		return nil, err
-	}
-	switch encoding {
-	case "", "text":
-		return []byte(content), nil
-	case "base64":
-		raw, err := base64.StdEncoding.DecodeString(content)
-		if err != nil {
-			return nil, fmt.Errorf("input field %q is not valid base64: %w", "content", err)
-		}
-		return raw, nil
-	default:
-		return nil, fmt.Errorf("input field %q must be text or base64", "encoding")
-	}
-}
-
-// buildFileDelete removes one file for one owner with optional If-Match.
-func (in Input) buildFileDelete() (request.HTTPRequest, error) {
-	v, err := in.strs("path", "if_match")
-	if err != nil {
-		return request.HTTPRequest{}, err
-	}
-	confirm, err := in.flag("confirm")
-	if err != nil {
-		return request.HTTPRequest{}, err
-	}
-	root, err := in.fileRoot()
-	if err != nil {
-		return request.HTTPRequest{}, err
-	}
-	if v[0] == "" {
-		return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "path")
-	}
-	return root.Delete(v[0], v[1], confirm), nil
-}
-
-// buildFolderCreate makes one empty folder for one owner.
-func (in Input) buildFolderCreate() (request.HTTPRequest, error) {
-	root, err := in.fileRoot()
-	if err != nil {
-		return request.HTTPRequest{}, err
-	}
-	rel, err := in.reqStr("path")
-	if err != nil {
-		return request.HTTPRequest{}, err
-	}
-	return root.FolderCreate(rel), nil
-}
-
-// buildFolderDelete removes one folder and its files for one owner.
-func (in Input) buildFolderDelete() (request.HTTPRequest, error) {
-	root, err := in.fileRoot()
-	if err != nil {
-		return request.HTTPRequest{}, err
-	}
-	rel, err := in.reqStr("path")
-	if err != nil {
-		return request.HTTPRequest{}, err
-	}
-	confirm, err := in.flag("confirm")
-	if err != nil {
-		return request.HTTPRequest{}, err
-	}
-	return root.FolderDelete(rel, confirm), nil
-}
-
-// buildFileMove renames a file or a folder for one owner.
-func (in Input) buildFileMove() (request.HTTPRequest, error) {
-	root, err := in.fileRoot()
-	if err != nil {
-		return request.HTTPRequest{}, err
-	}
-	v, err := in.reqStrs("from", "to")
-	if err != nil {
-		return request.HTTPRequest{}, err
-	}
-	ifMatch, err := in.str("if_match")
-	if err != nil {
-		return request.HTTPRequest{}, err
-	}
-	overwrite, err := in.flag("overwrite")
-	if err != nil {
-		return request.HTTPRequest{}, err
-	}
-	return root.Move(request.FileMove{From: v[0], To: v[1], Overwrite: overwrite, IfMatch: ifMatch}), nil
-}
-
-// jobSpec reads the authoring body of job.create and job.validate_text.
-func (in Input) jobSpec() (request.JobSpec, error) {
-	v, err := in.strs("name", "workspace", "content", "prompt", "harness", "description")
-	if err != nil {
-		return request.JobSpec{}, err
-	}
-	m, err := in.strs("model", "effort")
-	if err != nil {
-		return request.JobSpec{}, err
-	}
-	t, err := in.strs("cron", "every", "idempotency_key", "agent", "folder")
-	if err != nil {
-		return request.JobSpec{}, err
-	}
-	spec := request.JobSpec{
-		Name: v[0], Workspace: v[1], Content: v[2], Prompt: v[3], Harness: v[4], Description: v[5],
-		Model: m[0], Effort: m[1],
-		Cron: t[0], Every: t[1], IdempotencyKey: t[2], Agent: t[3], Folder: t[4],
-	}
-	if raw, ok := in["inputs"]; ok && raw != nil {
-		list, isList := raw.([]any)
-		if !isList {
-			return request.JobSpec{}, fmt.Errorf("input field %q must be a list of inputs", "inputs")
-		}
-		spec.Inputs = list
-	}
-	if raw, ok := in["outputs"]; ok && raw != nil {
-		list, isList := raw.([]any)
-		if !isList {
-			return request.JobSpec{}, fmt.Errorf("input field %q must be a list of outputs", "outputs")
-		}
-		spec.Outputs = list
-	}
-	if raw, ok := in["steps"]; ok && raw != nil {
-		list, isList := raw.([]any)
-		if !isList {
-			return request.JobSpec{}, fmt.Errorf("input field %q must be a list of steps", "steps")
-		}
-		spec.Steps, spec.StepJob = list, true
-	}
-	return spec, nil
-}
-
-// stepPos reads the position keys of a step write.
-func (in Input) stepPos() (request.StepPos, error) {
-	v, err := in.strs("after", "before", "to")
-	if err != nil {
-		return request.StepPos{}, err
-	}
-	return request.StepPos{After: v[0], Before: v[1], To: v[2]}, nil
-}
-
-// stepWrite reads the job, the workspace, and the guards of a step write.
-func (in Input) stepWrite() (name, workspace string, o request.StepWriteOpts, err error) {
-	v, err := in.strs("workspace", "note", "if_match")
-	if err != nil {
-		return "", "", o, err
-	}
-	if name, err = in.reqStr("name"); err != nil {
-		return "", "", o, err
-	}
-	return name, v[0], request.StepWriteOpts{IfMatch: v[2], Note: v[1]}, nil
-}
-
-// ruleTest reads the trigger side of event.rules_test and rules_test_batch.
-func (in Input) ruleTest() (request.RuleTest, error) {
-	v, err := in.strs("match", "extract")
-	if err != nil {
-		return request.RuleTest{}, err
-	}
-	rooms, err := in.strList("rooms")
-	if err != nil {
-		return request.RuleTest{}, err
-	}
-	allow, err := in.strList("allowlist")
-	if err != nil {
-		return request.RuleTest{}, err
-	}
-	contains, err := in.strList("contains")
-	if err != nil {
-		return request.RuleTest{}, err
-	}
-	g, err := in.strs("from", "replies", "workspace", "job", "batch")
-	if err != nil {
-		return request.RuleTest{}, err
-	}
-	routeID, err := in.str("route_id")
-	if err != nil {
-		return request.RuleTest{}, err
-	}
-	return request.RuleTest{
-		Match: v[0], Extract: v[1], Rooms: rooms, Allowlist: allow, Contains: contains,
-		From: g[0], Replies: g[1], Workspace: g[2], Job: g[3], Batch: g[4], RouteID: routeID,
-	}, nil
-}
-
-// agentSpec reads the PUT agent body of agent.create.
-func (in Input) agentSpec() (request.AgentSpec, error) {
-	v, err := in.strs("name", "workspace", "content", "prompt", "harness", "description")
-	if err != nil {
-		return request.AgentSpec{}, err
-	}
-	t, err := in.strs("cron", "every")
-	if err != nil {
-		return request.AgentSpec{}, err
-	}
-	m, err := in.strs("title", "contacts_other")
-	if err != nil {
-		return request.AgentSpec{}, err
-	}
-	list, err := in.strList("contacts")
-	if err != nil {
-		return request.AgentSpec{}, err
-	}
-	return request.AgentSpec{
-		Name: v[0], Workspace: v[1], Content: v[2], Prompt: v[3], Harness: v[4], Description: v[5],
-		Cron: t[0], Every: t[1],
-		Title: m[0], ContactsOther: m[1], Contacts: list,
-	}, nil
-}
-
-// agentContentPut reads the body of agent set:
-// workspace and name required, content required, if_match optional.
-func (in Input) agentContentPut() (workspace, name, content, ifMatch string, err error) {
-	id, err := in.reqStrs("workspace", "name")
-	if err != nil {
-		return "", "", "", "", err
-	}
-	v, err := in.strs("content", "if_match")
-	if err != nil {
-		return "", "", "", "", err
-	}
-	if v[0] == "" {
-		return "", "", "", "", fmt.Errorf("input field %q is required", "content")
-	}
-	return id[0], id[1], v[0], v[1], nil
-}
-
-// agentAsk reads the shared body of agent ask and handoff.
-func (in Input) agentAsk() (workspace, name string, b request.AgentAsk, err error) {
-	id, err := in.reqStrs("workspace", "name", "text")
-	if err != nil {
-		return "", "", b, err
-	}
-	v, err := in.strs("context", "idempotency_key")
-	if err != nil {
-		return "", "", b, err
-	}
-	return id[0], id[1], request.AgentAsk{Text: id[2], Context: v[0], IdempotencyKey: v[1]}, nil
-}
-
-// memorySectionBody reads the body of memory_set_context.
-// The key must be present; an explicit "" clears the section.
-func (in Input) memorySectionBody() (string, error) {
-	body, err := in.presentStr("body")
-	if err != nil {
-		return "", err
-	}
-	if body == nil {
-		return "", fmt.Errorf("input field %q is required", "body")
-	}
-	return *body, nil
-}
-
-// runSpec reads the launch body of job.run and run.create. It is the one
-// launch shape on every surface. The job key rides the body; name is the
-// jobs/{name}/run spelling.
-func (in Input) runSpec() (request.RunSpec, error) {
-	v, err := in.strs("name", "job", "workspace", "prompt", "extra_prompt", "harness", "kind", "reason", "conversation_id", "idempotency_key", "event")
-	if err != nil {
-		return request.RunSpec{}, err
-	}
-	if v[1] != "" {
-		v[0] = v[1]
-	}
-	inputs, err := in.obj("inputs")
-	if err != nil {
-		return request.RunSpec{}, err
-	}
-	dryRun, err := in.flag("dry_run")
-	if err != nil {
-		return request.RunSpec{}, err
-	}
-	force, err := in.flag("force")
-	if err != nil {
-		return request.RunSpec{}, err
-	}
-	wait, _, err := in.num("wait_ms")
-	if err != nil {
-		return request.RunSpec{}, err
-	}
-	routeID, err := in.str("route_id")
-	if err != nil {
-		return request.RunSpec{}, err
-	}
-	skipChecks, err := in.flag("skip_checks")
-	if err != nil {
-		return request.RunSpec{}, err
-	}
-	return request.RunSpec{
-		Job: v[0], Workspace: v[2], Prompt: v[3], ExtraPrompt: v[4],
-		Harness: v[5], Kind: v[6], Reason: v[7], ConversationID: v[8],
-		IdempotencyKey: v[9], Inputs: inputs, DryRun: dryRun, WaitMS: wait,
-		Event: v[10], RouteID: routeID, Force: force, SkipChecks: skipChecks,
-	}, nil
-}
-
-// stateRef reads owner (default "self"), workspace, and collection. The
-// summary passes needColl false.
-func (in Input) stateRef(needColl bool) (owner, workspace, collection string, err error) {
-	v, err := in.strs("owner", "workspace", "collection")
-	if err != nil {
-		return "", "", "", err
-	}
-	if needColl && v[2] == "" {
-		return "", "", "", fmt.Errorf("input field %q is required", "collection")
-	}
-	if v[0] == "" {
-		v[0] = "self"
-	}
-	return v[0], v[1], v[2], nil
-}
-
-// stateKeys reads the required keys list.
-func (in Input) stateKeys() ([]string, error) {
-	keys, err := in.strList("keys")
-	if err == nil && len(keys) == 0 {
-		err = fmt.Errorf("input field %q is required", "keys")
-	}
-	return keys, err
-}
-
-// stateQuery reads the query fields.
-func (in Input) stateQuery() (request.StateQuery, error) {
-	v, err := in.strs("prefix", "q", "where", "since", "until", "by", "sort", "cursor")
-	if err != nil {
-		return request.StateQuery{}, err
-	}
-	keys, err := in.strList("keys")
-	if err != nil {
-		return request.StateQuery{}, err
-	}
-	fields, err := in.strList("fields")
-	if err != nil {
-		return request.StateQuery{}, err
-	}
-	limit, _, err := in.num("limit")
-	return request.StateQuery{
-		Keys: keys, Prefix: v[0], Q: v[1], Where: v[2], Since: v[3], Until: v[4], By: v[5],
-		Sort: v[6], Cursor: v[7], Fields: fields, Limit: limit,
-	}, err
-}
-
 // Catalog is the tool → action table. One action per CLI verb.
 type Catalog map[string]map[string]Action
 
@@ -956,6 +42,688 @@ type Action struct {
 	Tail        bool                                                    // bounded from the end, not the start (logs)
 }
 
+// NewCatalog builds the tool→action table. One action per CLI verb; every
+// entry names the /v1 pattern it hits so the parity test can check coverage.
+func NewCatalog() Catalog {
+	c := catalogTable()
+	c["app"] = appActions()
+	c["template"] = templateActions()
+	maps.Copy(c["agent"], agentLinkActions())
+	maps.Copy(c["job"], jobLinkActions())
+	maps.Copy(c["connector"], routingActions())
+	maps.Copy(c["job"], memoryActions(memoryOwner{
+		prefix: "/v1/jobs/{name}",
+		sample: Input{"name": "nightly-sync"},
+		root: func(r *reader) request.MemoryRoot {
+			return request.JobMemory(r.reqStr("name"), r.str("workspace"))
+		},
+	}))
+	maps.Copy(c["assistant"], memoryActions(memoryOwner{
+		prefix: "/v1/workspaces/{id}/assistant",
+		sample: Input{"workspace": "ws1"},
+		root: func(r *reader) request.MemoryRoot {
+			return request.AssistantMemory(r.reqStr("workspace"))
+		},
+	}))
+	maps.Copy(c["agent"], memoryActions(memoryOwner{
+		prefix: "/v1/workspaces/{id}/agents/{name}",
+		sample: Input{"workspace": "ws1", "name": "cmo"},
+		root: func(r *reader) request.MemoryRoot {
+			return request.AgentMemory(r.reqStr("workspace"), r.reqStr("name"))
+		},
+	}))
+	return c
+}
+
+// reader reads the typed fields of one Input. It keeps the first error, so a
+// build function reads all its fields and names no error. A read that fails
+// gives the zero value.
+type reader struct {
+	in  Input
+	err error
+}
+
+// builder makes the Build of an action from a function on a reader.
+func builder(build func(*reader) request.HTTPRequest) func(Input) (request.HTTPRequest, error) {
+	return func(in Input) (request.HTTPRequest, error) {
+		r := &reader{in: in}
+		req := build(r)
+		if r.err != nil {
+			return request.HTTPRequest{}, r.err
+		}
+		return req, nil
+	}
+}
+
+// fail keeps err when it is the first error. It returns the empty request for
+// the return of a build function.
+func (r *reader) fail(err error) request.HTTPRequest {
+	if r.err == nil {
+		r.err = err
+	}
+	return request.HTTPRequest{}
+}
+
+// built takes the result of a request builder that checks its values.
+func (r *reader) built(req request.HTTPRequest, err error) request.HTTPRequest {
+	if err != nil {
+		return r.fail(err)
+	}
+	return req
+}
+
+// missing fails because the required field key is not there.
+func (r *reader) missing(key string) request.HTTPRequest {
+	return r.fail(fmt.Errorf("input field %q is required", key))
+}
+
+// str reads one optional string field. An absent field reads as "".
+func (r *reader) str(key string) string {
+	v, ok := r.in[key]
+	if !ok || v == nil {
+		return ""
+	}
+	s, ok := v.(string)
+	if !ok {
+		r.fail(fmt.Errorf("input field %q must be a string", key))
+	}
+	return s
+}
+
+// strs reads optional string fields in order.
+func (r *reader) strs(keys ...string) []string {
+	vals := make([]string, len(keys))
+	for i, k := range keys {
+		vals[i] = r.str(k)
+	}
+	return vals
+}
+
+// reqStr reads one required non-empty string field.
+func (r *reader) reqStr(key string) string {
+	s := r.str(key)
+	if s == "" {
+		r.missing(key)
+	}
+	return s
+}
+
+// reqStrs reads several required non-empty string fields in order.
+func (r *reader) reqStrs(keys ...string) []string {
+	vals := make([]string, len(keys))
+	for i, k := range keys {
+		vals[i] = r.reqStr(k)
+	}
+	return vals
+}
+
+// head reads one required field followed by optional fields.
+func (r *reader) head(req string, opts ...string) []string {
+	return append([]string{r.reqStr(req)}, r.strs(opts...)...)
+}
+
+// optStr reads one string field with presence: nil when absent or empty.
+func (r *reader) optStr(key string) *string {
+	s := r.str(key)
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
+// presentStr reads one string field with presence: nil only when the key is
+// absent. An explicit "" clears the field it patches.
+func (r *reader) presentStr(key string) *string {
+	if _, ok := r.in[key]; !ok {
+		return nil
+	}
+	s := r.str(key)
+	return &s
+}
+
+// num reads one optional integer field. ok is false when the field is absent.
+func (r *reader) num(key string) (n int, ok bool) {
+	v, exists := r.in[key]
+	if !exists || v == nil {
+		return 0, false
+	}
+	f, isNum := v.(float64)
+	if !isNum {
+		r.fail(fmt.Errorf("input field %q must be a number", key))
+	}
+	return int(f), isNum
+}
+
+// int reads one optional integer field. An absent field reads as 0.
+func (r *reader) int(key string) int {
+	n, _ := r.num(key)
+	return n
+}
+
+// flag reads one optional boolean field. An absent field reads as false.
+func (r *reader) flag(key string) bool {
+	b := r.optBool(key)
+	return b != nil && *b
+}
+
+// optBool reads one boolean field with presence: nil when the field is absent.
+func (r *reader) optBool(key string) *bool {
+	v, exists := r.in[key]
+	if !exists || v == nil {
+		return nil
+	}
+	b, ok := v.(bool)
+	if !ok {
+		r.fail(fmt.Errorf("input field %q must be a boolean", key))
+		return nil
+	}
+	return &b
+}
+
+// obj reads one object field: nil when the field is absent.
+func (r *reader) obj(key string) map[string]any {
+	v, ok := r.in[key]
+	if !ok || v == nil {
+		return nil
+	}
+	m, isMap := v.(map[string]any)
+	if !isMap {
+		r.fail(fmt.Errorf("input field %q must be an object", key))
+	}
+	return m
+}
+
+// block reads one object field as raw JSON: nil when the field is absent,
+// and "null" when the caller sends an explicit null (a PATCH removes the
+// block).
+func (r *reader) block(key string) json.RawMessage {
+	v, ok := r.in[key]
+	if !ok {
+		return nil
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		r.fail(fmt.Errorf("input field %q: %w", key, err))
+	}
+	return b
+}
+
+// decode reads the required JSON array key into dst.
+func (r *reader) decode(key string, dst any) {
+	raw := r.block(key)
+	if len(raw) == 0 || string(raw) == "null" {
+		r.missing(key)
+		return
+	}
+	if err := json.Unmarshal(raw, dst); err != nil {
+		r.fail(fmt.Errorf("input field %q: %w", key, err))
+	}
+}
+
+// secretsFilter reads the list filter of the secret actions.
+func (r *reader) secretsFilter() request.SecretsFilter {
+	return request.SecretsFilter{
+		Query: r.str("query"), Source: r.str("source"), Folder: r.str("folder"), Page: r.str("cursor"), Limit: r.int("limit"),
+		Managed: r.flag("managed"),
+	}
+}
+
+// pauseSpec reads the end, missed, and note fields of a pause. until ""
+// means no end.
+func (r *reader) pauseSpec() request.PauseSpec {
+	spec := request.PauseSpec{For: r.str("for"), Missed: r.str("missed")}
+	if until := r.presentStr("until"); until != nil {
+		spec.Until, spec.NoEnd = *until, *until == ""
+	}
+	spec.Note = r.presentStr("note")
+	return spec
+}
+
+// connectorRef reads connector (required): a slug or a connection id.
+func (r *reader) connectorRef() request.ConnectorRef {
+	return request.ConnectorRef{Ref: r.reqStr("connector")}
+}
+
+// roomSpec reads a room action of a channel connection.
+func (r *reader) roomSpec() request.ChannelRoomSpec {
+	return request.ChannelRoomSpec{
+		Ref: r.connectorRef(), Workspace: r.str("workspace"), Room: r.str("room"), Thread: r.str("thread"),
+		Message: r.str("message"), Emoji: r.str("emoji"), Title: r.str("title"), Attachment: r.str("attachment"),
+		Path: r.str("path"),
+	}
+}
+
+// scope reads the scope of a connection: "global", or a list of workspace
+// names or ids. nil when absent.
+func (r *reader) scope() []string {
+	if v, ok := r.in["scope"].(string); ok {
+		return []string{v}
+	}
+	return r.strList("scope")
+}
+
+// subscriptionBody reads connector, values, and types. An explicit types
+// list, also an empty one, is kept; an absent one is nil.
+func (r *reader) subscriptionBody() (request.ConnectorRef, map[string]any, []string) {
+	c := r.connectorRef()
+	values := r.obj("values")
+	var types []string
+	if _, ok := r.in["types"]; ok {
+		types = r.strList("types")
+		if types == nil {
+			types = []string{}
+		}
+	}
+	return c, values, types
+}
+
+// strMap reads one string-to-string object field: nil when the field is absent.
+func (r *reader) strMap(key string) map[string]string {
+	m := r.obj(key)
+	if m == nil {
+		return nil
+	}
+	out := make(map[string]string, len(m))
+	for k, v := range m {
+		s, ok := v.(string)
+		if !ok {
+			r.fail(fmt.Errorf("input field %q must map strings to strings", key))
+			return nil
+		}
+		out[k] = s
+	}
+	return out
+}
+
+// strList reads one array-of-strings field: nil when the field is absent.
+func (r *reader) strList(key string) []string {
+	v, ok := r.in[key]
+	if !ok || v == nil {
+		return nil
+	}
+	arr, isArr := v.([]any)
+	if !isArr {
+		r.fail(fmt.Errorf("input field %q must be an array of strings", key))
+		return nil
+	}
+	out := make([]string, len(arr))
+	for i, e := range arr {
+		s, isStr := e.(string)
+		if !isStr {
+			r.fail(fmt.Errorf("input field %q must be an array of strings", key))
+			return nil
+		}
+		out[i] = s
+	}
+	return out
+}
+
+// list reads one array field: nil when the field is absent.
+func (r *reader) list(key string) []any {
+	v, ok := r.in[key]
+	if !ok || v == nil {
+		return nil
+	}
+	arr, isArr := v.([]any)
+	if !isArr {
+		r.fail(fmt.Errorf("input field %q must be a list of %s", key, key))
+	}
+	return arr
+}
+
+// messageBody reads the text and attachments of one message. A message
+// needs text, images, or both.
+func (r *reader) messageBody() (string, []string) {
+	text := r.str("text")
+	atts := r.strList("attachments")
+	if text == "" && len(atts) == 0 {
+		r.missing("text")
+		return "", nil
+	}
+	return text, atts
+}
+
+// checkHarnessEnv refuses a secret value: a secret never passes through the
+// chat. It reads the env changes and the key of a service. The error gives
+// the page where the user types it.
+func (r *reader) checkHarnessEnv(page string) {
+	if svc, ok := r.in["service"].(map[string]any); ok {
+		if key, has := svc["key"]; has && key != nil {
+			r.fail(fmt.Errorf("do not send the key of the service in chat: ask the user to type it on %s", page))
+			return
+		}
+	}
+	env, ok := r.in["env"].(map[string]any)
+	if !ok {
+		return
+	}
+	for key, raw := range env {
+		c, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		_, hasValue := c["value"]
+		if secret, _ := c["secret"].(bool); secret && hasValue {
+			r.fail(fmt.Errorf("do not send the value of secret %s in chat: ask the user to type it on %s", key, page))
+			return
+		}
+	}
+}
+
+// pick collects the named fields that are present, keeping their JSON types.
+// An empty result means the caller gave none of them.
+func (r *reader) pick(keys ...string) map[string]any {
+	out := map[string]any{}
+	for _, k := range keys {
+		if v, ok := r.in[k]; ok && (v != nil || routeKey(k)) {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// scalarStr reads one field that may arrive as a string or a number. A large
+// cursor loses precision as a float64, so a string spelling is accepted.
+func (r *reader) scalarStr(key string) string {
+	v, ok := r.in[key]
+	if !ok || v == nil {
+		return ""
+	}
+	switch t := v.(type) {
+	case string:
+		return t
+	case float64:
+		return strconv.FormatInt(int64(t), 10)
+	case json.Number:
+		return t.String()
+	default:
+		r.fail(fmt.Errorf("input field %q must be a string or a number", key))
+		return ""
+	}
+}
+
+// owner reads the file-plane owner selector: workspace (default), job, skill,
+// or template.
+func (r *reader) owner() string {
+	owner := r.str("owner")
+	switch owner {
+	case "", "workspace":
+		return "workspace"
+	case "job", "skill", "template":
+		return owner
+	default:
+		r.fail(fmt.Errorf("input field %q must be workspace, job, skill, or template", "owner"))
+		return ""
+	}
+}
+
+// skillRef reads name, scope, owner, and workspace of the skill tool.
+func (r *reader) skillRef() request.SkillRef {
+	return r.skillRefOf("scope", "owner")
+}
+
+// skillRefOf reads a skill ref whose scope and owner use the given keys.
+// The file tool uses skill_scope and skill_owner, because owner there picks
+// the file owner.
+func (r *reader) skillRefOf(scopeKey, ownerKey string) request.SkillRef {
+	return request.SkillRef{Name: r.reqStr("name"), Scope: r.str(scopeKey), Owner: r.str(ownerKey), Workspace: r.str("workspace")}
+}
+
+// fileSkill is the skill ref of a skill-owned file call.
+func (r *reader) fileSkill() request.SkillRef {
+	return r.skillRefOf("skill_scope", "skill_owner")
+}
+
+// fileRoot reads the owner selector with the id fields that it needs and
+// returns the file root of that owner: workspace, job, skill, or template.
+func (r *reader) fileRoot() request.FileRoot {
+	v := r.strs("workspace", "name")
+	owner := r.owner()
+	switch {
+	case owner == "workspace" && v[0] == "":
+		r.missing("workspace")
+		return request.FileRoot{}
+	case owner != "workspace" && v[1] == "":
+		r.missing("name")
+		return request.FileRoot{}
+	}
+	switch owner {
+	case "workspace":
+		return request.WorkspaceFiles(v[0])
+	case "job":
+		return request.JobFiles(v[1], v[0])
+	}
+	if owner == "template" {
+		return request.TemplateFiles(r.templateRef())
+	}
+	return request.SkillFiles(r.fileSkill())
+}
+
+// buildFileList lists files for one owner: workspace, job, or skill.
+func (r *reader) buildFileList() request.HTTPRequest {
+	v := r.strs("prefix", "cursor")
+	limit := r.int("limit")
+	recursive := r.flag("recursive")
+	children := r.flag("children")
+	return mcpGet(r.fileRoot().ListPath(request.FileList{
+		Prefix: v[0], Cursor: v[1], Limit: limit, Recursive: recursive, Children: children,
+	}))
+}
+
+// buildFileGet reads one file for one owner. stat returns JSON metadata only.
+func (r *reader) buildFileGet() request.HTTPRequest {
+	rel := r.str("path")
+	stat := r.flag("stat")
+	root := r.fileRoot()
+	if rel == "" {
+		return r.missing("path")
+	}
+	return mcpGet(root.GetPath(rel, stat))
+}
+
+// buildFilePut writes one text file for one owner with optional If-Match.
+func (r *reader) buildFilePut() request.HTTPRequest {
+	v := r.strs("path", "content", "if_match")
+	root := r.fileRoot()
+	if v[0] == "" {
+		return r.missing("path")
+	}
+	if v[1] == "" {
+		return r.missing("content")
+	}
+	return root.Put(v[0], r.decodeContent(v[1]), "", v[2])
+}
+
+// emailFiles reads the attachments field of email send: nil when absent.
+func (r *reader) emailFiles() []request.EmailFile {
+	raw := r.block("attachments")
+	if raw == nil {
+		return nil
+	}
+	var files []request.EmailFile
+	if err := json.Unmarshal(raw, &files); err != nil {
+		r.fail(fmt.Errorf("input field %q must be an array of file objects: %w", "attachments", err))
+		return nil
+	}
+	for _, f := range files {
+		if f.Path == "" && f.Name == "" {
+			r.fail(fmt.Errorf("input field %q: each file needs path or name", "attachments"))
+			return nil
+		}
+	}
+	return files
+}
+
+// decodeContent reads the content field. encoding "base64" carries binary; the
+// default "text" is passed through as written.
+func (r *reader) decodeContent(content string) []byte {
+	encoding := r.str("encoding")
+	switch encoding {
+	case "", "text":
+		return []byte(content)
+	case "base64":
+		raw, err := base64.StdEncoding.DecodeString(content)
+		if err != nil {
+			r.fail(fmt.Errorf("input field %q is not valid base64: %w", "content", err))
+			return nil
+		}
+		return raw
+	default:
+		r.fail(fmt.Errorf("input field %q must be text or base64", "encoding"))
+		return nil
+	}
+}
+
+// buildFileDelete removes one file for one owner with optional If-Match.
+func (r *reader) buildFileDelete() request.HTTPRequest {
+	v := r.strs("path", "if_match")
+	confirm := r.flag("confirm")
+	root := r.fileRoot()
+	if v[0] == "" {
+		return r.missing("path")
+	}
+	return root.Delete(v[0], v[1], confirm)
+}
+
+// buildFolderCreate makes one empty folder for one owner.
+func (r *reader) buildFolderCreate() request.HTTPRequest {
+	return r.fileRoot().FolderCreate(r.reqStr("path"))
+}
+
+// buildFolderDelete removes one folder and its files for one owner.
+func (r *reader) buildFolderDelete() request.HTTPRequest {
+	return r.fileRoot().FolderDelete(r.reqStr("path"), r.flag("confirm"))
+}
+
+// buildFileMove renames a file or a folder for one owner.
+func (r *reader) buildFileMove() request.HTTPRequest {
+	return r.fileRoot().Move(request.FileMove{
+		From: r.reqStr("from"), To: r.reqStr("to"), IfMatch: r.str("if_match"), Overwrite: r.flag("overwrite"),
+	})
+}
+
+// jobSpec reads the authoring body of job.create and job.validate_text.
+func (r *reader) jobSpec() request.JobSpec {
+	spec := request.JobSpec{
+		Name: r.str("name"), Workspace: r.str("workspace"), Content: r.str("content"), Prompt: r.str("prompt"),
+		Harness: r.str("harness"), Description: r.str("description"), Model: r.str("model"), Effort: r.str("effort"),
+		Cron: r.str("cron"), Every: r.str("every"), IdempotencyKey: r.str("idempotency_key"), Agent: r.str("agent"),
+		Folder: r.str("folder"),
+	}
+	spec.Inputs = r.list("inputs")
+	spec.Outputs = r.list("outputs")
+	spec.Steps = r.list("steps")
+	spec.StepJob = spec.Steps != nil
+	return spec
+}
+
+// stepPos reads the position keys of a step write.
+func (r *reader) stepPos() request.StepPos {
+	return request.StepPos{After: r.str("after"), Before: r.str("before"), To: r.str("to")}
+}
+
+// stepWrite reads the job, the workspace, and the guards of a step write.
+func (r *reader) stepWrite() (name, workspace string, o request.StepWriteOpts) {
+	v := r.strs("workspace", "note", "if_match")
+	name = r.reqStr("name")
+	return name, v[0], request.StepWriteOpts{IfMatch: v[2], Note: v[1]}
+}
+
+// ruleTest reads the trigger side of event.rules_test and rules_test_batch.
+func (r *reader) ruleTest() request.RuleTest {
+	return request.RuleTest{
+		Match: r.str("match"), Extract: r.str("extract"), Rooms: r.strList("rooms"), Allowlist: r.strList("allowlist"),
+		Contains: r.strList("contains"), From: r.str("from"), Replies: r.str("replies"), Workspace: r.str("workspace"),
+		Job: r.str("job"), Batch: r.str("batch"), RouteID: r.str("route_id"),
+	}
+}
+
+// agentSpec reads the PUT agent body of agent.create.
+func (r *reader) agentSpec() request.AgentSpec {
+	return request.AgentSpec{
+		Name: r.str("name"), Workspace: r.str("workspace"), Content: r.str("content"), Prompt: r.str("prompt"),
+		Harness: r.str("harness"), Description: r.str("description"), Cron: r.str("cron"), Every: r.str("every"),
+		Title: r.str("title"), ContactsOther: r.str("contacts_other"), Contacts: r.strList("contacts"),
+	}
+}
+
+// agentContentPut reads the body of agent set:
+// workspace and name required, content required, if_match optional.
+func (r *reader) agentContentPut() (workspace, name, content, ifMatch string) {
+	id := r.reqStrs("workspace", "name")
+	v := r.strs("content", "if_match")
+	if v[0] == "" {
+		r.missing("content")
+		return "", "", "", ""
+	}
+	return id[0], id[1], v[0], v[1]
+}
+
+// agentAsk reads the shared body of agent ask and handoff.
+func (r *reader) agentAsk() (workspace, name string, b request.AgentAsk) {
+	return r.reqStr("workspace"), r.reqStr("name"), request.AgentAsk{
+		Text: r.reqStr("text"), Context: r.str("context"), IdempotencyKey: r.str("idempotency_key"),
+	}
+}
+
+// memorySectionBody reads the body of memory_set_context.
+// The key must be present; an explicit "" clears the section.
+func (r *reader) memorySectionBody() string {
+	body := r.presentStr("body")
+	if body == nil {
+		r.missing("body")
+		return ""
+	}
+	return *body
+}
+
+// runSpec reads the launch body of job.run and run.create. It is the one
+// launch shape on every surface. The job key rides the body; name is the
+// jobs/{name}/run spelling.
+func (r *reader) runSpec() request.RunSpec {
+	v := r.strs("name", "job", "workspace", "prompt", "extra_prompt", "harness", "kind", "reason", "conversation_id", "idempotency_key", "event")
+	if v[1] != "" {
+		v[0] = v[1]
+	}
+	return request.RunSpec{
+		Job: v[0], Workspace: v[2], Prompt: v[3], ExtraPrompt: v[4], Harness: v[5], Kind: v[6], Reason: v[7], ConversationID: v[8],
+		IdempotencyKey: v[9], Inputs: r.obj("inputs"), DryRun: r.flag("dry_run"), Force: r.flag("force"), WaitMS: r.int("wait_ms"),
+		Event: v[10], RouteID: r.str("route_id"), SkipChecks: r.flag("skip_checks"),
+	}
+}
+
+// stateRef reads owner (default "self"), workspace, and collection. The
+// summary passes needColl false.
+func (r *reader) stateRef(needColl bool) (owner, workspace, collection string) {
+	v := r.strs("owner", "workspace", "collection")
+	if needColl && v[2] == "" {
+		r.missing("collection")
+		return "", "", ""
+	}
+	if v[0] == "" {
+		v[0] = "self"
+	}
+	return v[0], v[1], v[2]
+}
+
+// stateKeys reads the required keys list.
+func (r *reader) stateKeys() []string {
+	keys := r.strList("keys")
+	if len(keys) == 0 {
+		r.missing("keys")
+	}
+	return keys
+}
+
+// stateQuery reads the query fields.
+func (r *reader) stateQuery() request.StateQuery {
+	return request.StateQuery{
+		Prefix: r.str("prefix"), Q: r.str("q"), Where: r.str("where"), Since: r.str("since"), Until: r.str("until"),
+		By: r.str("by"), Sort: r.str("sort"), Cursor: r.str("cursor"), Keys: r.strList("keys"), Fields: r.strList("fields"),
+		Limit: r.int("limit"),
+	}
+}
+
 // bound marks one entry as size-bounded. tail keeps the end of the body.
 func bound(e Action, tail bool) Action {
 	e.Bounded, e.Tail = true, tail
@@ -963,25 +731,25 @@ func bound(e Action, tail bool) Action {
 }
 
 // act starts one catalog entry on a single route.
-func act(route string, sample Input, build func(Input) (request.HTTPRequest, error)) Action {
-	return Action{Routes: []string{route}, Sample: sample, Build: build}
+func act(route string, sample Input, build func(*reader) request.HTTPRequest) Action {
+	return Action{Routes: []string{route}, Sample: sample, Build: builder(build)}
 }
 
 // actSamples is act with extra examples, for a field pair that only changes
 // the request when both halves are given.
-func actSamples(route string, sample Input, extra []Input, build func(Input) (request.HTTPRequest, error)) Action {
+func actSamples(route string, sample Input, extra []Input, build func(*reader) request.HTTPRequest) Action {
 	e := act(route, sample, build)
 	e.Samples = extra
 	return e
 }
 
 // multiAct starts one entry that spans several patterns (owner-scoped routes).
-func multiAct(sample Input, build func(Input) (request.HTTPRequest, error), routes ...string) Action {
-	return Action{Routes: routes, Sample: sample, Build: build}
+func multiAct(sample Input, build func(*reader) request.HTTPRequest, routes ...string) Action {
+	return Action{Routes: routes, Sample: sample, Build: builder(build)}
 }
 
 // del is act plus the destructive annotation.
-func del(route string, sample Input, build func(Input) (request.HTTPRequest, error)) Action {
+func del(route string, sample Input, build func(*reader) request.HTTPRequest) Action {
 	e := act(route, sample, build)
 	e.Destructive = true
 	return e
@@ -989,7 +757,7 @@ func del(route string, sample Input, build func(Input) (request.HTTPRequest, err
 
 // fileEntry builds one file-plane entry. The owner-variant samples make the
 // parity check cover all three owner routes.
-func fileEntry(sample Input, build func(Input) (request.HTTPRequest, error), routes ...string) Action {
+func fileEntry(sample Input, build func(*reader) request.HTTPRequest, routes ...string) Action {
 	e := multiAct(sample, build, routes...)
 	e.Samples = []Input{
 		{"owner": "job", "name": "nightly-sync", "workspace": "ws1", "path": "notes/a.md", "prefix": "notes/", "content": "# hi\n", "from": "notes/a.md", "to": "notes/b.md"},
@@ -1011,12 +779,8 @@ func mcpPost(path string) request.HTTPRequest {
 
 // idGet adapts one required field to a GET path builder.
 func idGet(route, key, sampleVal string, path func(string) string) Action {
-	return act(route, Input{key: sampleVal}, func(in Input) (request.HTTPRequest, error) {
-		id, err := in.reqStr(key)
-		if err != nil {
-			return request.HTTPRequest{}, err
-		}
-		return mcpGet(path(id)), nil
+	return act(route, Input{key: sampleVal}, func(r *reader) request.HTTPRequest {
+		return mcpGet(path(r.reqStr(key)))
 	})
 }
 
@@ -1025,19 +789,12 @@ func idGet(route, key, sampleVal string, path func(string) string) Action {
 func bulkAct(route, bulkRoute, sampleVal string, one func(string) request.HTTPRequest,
 	many func([]string) request.HTTPRequest) Action {
 	e := actSamples(route, Input{"id": sampleVal}, []Input{{"ids": []any{sampleVal}}},
-		func(in Input) (request.HTTPRequest, error) {
-			ids, err := in.strList("ids")
-			if err != nil {
-				return request.HTTPRequest{}, err
-			}
+		func(r *reader) request.HTTPRequest {
+			ids := r.strList("ids")
 			if len(ids) > 0 {
-				return many(ids), nil
+				return many(ids)
 			}
-			id, err := in.reqStr("id")
-			if err != nil {
-				return request.HTTPRequest{}, err
-			}
-			return one(id), nil
+			return one(r.reqStr("id"))
 		})
 	e.Routes = []string{route, bulkRoute}
 	return e
@@ -1053,64 +810,11 @@ func idDel(route, key, sampleVal string, build func(string) request.HTTPRequest)
 // confirmDel adapts one required field plus the confirm gate to a destructive
 // request builder. The API answers `confirm_required` without it.
 func confirmDel(route, key, sampleVal string, build func(string, bool) request.HTTPRequest) Action {
-	e := act(route, Input{key: sampleVal, "confirm": true}, func(in Input) (request.HTTPRequest, error) {
-		id, err := in.reqStr(key)
-		if err != nil {
-			return request.HTTPRequest{}, err
-		}
-		confirm, err := in.flag("confirm")
-		if err != nil {
-			return request.HTTPRequest{}, err
-		}
-		return build(id, confirm), nil
+	e := act(route, Input{key: sampleVal, "confirm": true}, func(r *reader) request.HTTPRequest {
+		return build(r.reqStr(key), r.flag("confirm"))
 	})
 	e.Destructive = true
 	return e
-}
-
-// NewCatalog builds the tool→action table. One action per CLI verb; every
-// entry names the /v1 pattern it hits so the parity test can check coverage.
-func NewCatalog() Catalog {
-	c := catalogTable()
-	c["app"] = appActions()
-	c["template"] = templateActions()
-	maps.Copy(c["agent"], agentLinkActions())
-	maps.Copy(c["job"], jobLinkActions())
-	maps.Copy(c["connector"], routingActions())
-	maps.Copy(c["job"], memoryActions(memoryOwner{
-		prefix: "/v1/jobs/{name}",
-		sample: Input{"name": "nightly-sync"},
-		root: func(in Input) (request.MemoryRoot, error) {
-			v, err := in.head("name", "workspace")
-			if err != nil {
-				return request.MemoryRoot{}, err
-			}
-			return request.JobMemory(v[0], v[1]), nil
-		},
-	}))
-	maps.Copy(c["assistant"], memoryActions(memoryOwner{
-		prefix: "/v1/workspaces/{id}/assistant",
-		sample: Input{"workspace": "ws1"},
-		root: func(in Input) (request.MemoryRoot, error) {
-			ws, err := in.reqStr("workspace")
-			if err != nil {
-				return request.MemoryRoot{}, err
-			}
-			return request.AssistantMemory(ws), nil
-		},
-	}))
-	maps.Copy(c["agent"], memoryActions(memoryOwner{
-		prefix: "/v1/workspaces/{id}/agents/{name}",
-		sample: Input{"workspace": "ws1", "name": "cmo"},
-		root: func(in Input) (request.MemoryRoot, error) {
-			v, err := in.reqStrs("workspace", "name")
-			if err != nil {
-				return request.MemoryRoot{}, err
-			}
-			return request.AgentMemory(v[0], v[1]), nil
-		},
-	}))
-	return c
 }
 
 // toolAsk is one answer to a tool ask.
@@ -1122,23 +826,15 @@ func toolAsk(verb string) Action {
 
 // idReq adapts one required field to a request builder.
 func idReq(route, key, sampleVal string, build func(string) request.HTTPRequest) Action {
-	return act(route, Input{key: sampleVal}, func(in Input) (request.HTTPRequest, error) {
-		id, err := in.reqStr(key)
-		if err != nil {
-			return request.HTTPRequest{}, err
-		}
-		return build(id), nil
+	return act(route, Input{key: sampleVal}, func(r *reader) request.HTTPRequest {
+		return build(r.reqStr(key))
 	})
 }
 
 // acceptDraft is the accept action of a draft of kind agent or job.
 func acceptDraft(kind string) Action {
-	return act("POST /v1/"+kind+"-drafts/{id}/accept", Input{"draft_id": "dr_01ABC"}, func(in Input) (request.HTTPRequest, error) {
-		id, err := in.reqStr("draft_id")
-		if err != nil {
-			return request.HTTPRequest{}, err
-		}
-		return request.BuildDraftAccept(kind, id, in["proposal"]), nil
+	return act("POST /v1/"+kind+"-drafts/{id}/accept", Input{"draft_id": "dr_01ABC"}, func(r *reader) request.HTTPRequest {
+		return request.BuildDraftAccept(kind, r.reqStr("draft_id"), r.in["proposal"])
 	})
 }
 
@@ -1147,7 +843,7 @@ func acceptDraft(kind string) Action {
 type memoryOwner struct {
 	prefix string
 	sample Input
-	root   func(Input) (request.MemoryRoot, error)
+	root   func(*reader) request.MemoryRoot
 }
 
 // route is the route of one memory call of the owner.
@@ -1162,37 +858,21 @@ func (o memoryOwner) sampleWith(extra Input) Input {
 }
 
 // on reads the root first, then runs f on it.
-func (o memoryOwner) on(f func(in Input, m request.MemoryRoot) (request.HTTPRequest, error)) func(Input) (request.HTTPRequest, error) {
-	return func(in Input) (request.HTTPRequest, error) {
-		m, err := o.root(in)
-		if err != nil {
-			return request.HTTPRequest{}, err
-		}
-		return f(in, m)
+func (o memoryOwner) on(f func(r *reader, m request.MemoryRoot) request.HTTPRequest) func(*reader) request.HTTPRequest {
+	return func(r *reader) request.HTTPRequest {
+		return f(r, o.root(r))
 	}
 }
 
 func (o memoryOwner) entryAdd(section, text string) Action {
-	return act(o.route("POST", "/"+section), o.sampleWith(Input{"text": text}), o.on(func(in Input, m request.MemoryRoot) (request.HTTPRequest, error) {
-		at, err := in.str("at")
-		if err != nil {
-			return request.HTTPRequest{}, err
-		}
-		text, err := in.reqStr("text")
-		if err != nil {
-			return request.HTTPRequest{}, err
-		}
-		return m.EntryAdd(section, at, text), nil
+	return act(o.route("POST", "/"+section), o.sampleWith(Input{"text": text}), o.on(func(r *reader, m request.MemoryRoot) request.HTTPRequest {
+		return m.EntryAdd(section, r.str("at"), r.reqStr("text"))
 	}))
 }
 
 func (o memoryOwner) entryDel(section string) Action {
-	return del(o.route("DELETE", "/"+section+"/{eid}"), o.sampleWith(Input{"entry_id": "01ABC"}), o.on(func(in Input, m request.MemoryRoot) (request.HTTPRequest, error) {
-		id, err := in.reqStr("entry_id")
-		if err != nil {
-			return request.HTTPRequest{}, err
-		}
-		return m.EntryDelete(section, id), nil
+	return del(o.route("DELETE", "/"+section+"/{eid}"), o.sampleWith(Input{"entry_id": "01ABC"}), o.on(func(r *reader, m request.MemoryRoot) request.HTTPRequest {
+		return m.EntryDelete(section, r.reqStr("entry_id"))
 	}))
 }
 
@@ -1200,49 +880,26 @@ func (o memoryOwner) entryDel(section string) Action {
 // agent). The owners differ only in the root and the route prefix.
 func memoryActions(o memoryOwner) map[string]Action {
 	return map[string]Action{
-		"memory_show": act(o.route("GET", ""), o.sampleWith(nil), o.on(func(_ Input, m request.MemoryRoot) (request.HTTPRequest, error) {
-			return mcpGet(m.Path()), nil
+		"memory_show": act(o.route("GET", ""), o.sampleWith(nil), o.on(func(_ *reader, m request.MemoryRoot) request.HTTPRequest {
+			return mcpGet(m.Path())
 		})),
-		"memory_set": act(o.route("PUT", ""), o.sampleWith(Input{"content": "# Memory\n"}), o.on(func(in Input, m request.MemoryRoot) (request.HTTPRequest, error) {
-			v, err := in.strs("content", "if_match")
-			if err != nil {
-				return request.HTTPRequest{}, err
-			}
+		"memory_set": act(o.route("PUT", ""), o.sampleWith(Input{"content": "# Memory\n"}), o.on(func(r *reader, m request.MemoryRoot) request.HTTPRequest {
+			v := r.strs("content", "if_match")
 			if v[0] == "" {
-				return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "content")
+				return r.missing("content")
 			}
-			force, err := in.flag("force")
-			if err != nil {
-				return request.HTTPRequest{}, err
-			}
-			return m.Put(v[0], v[1], force), nil
+			return m.Put(v[0], v[1], r.flag("force"))
 		})),
-		"memory_validate": act(o.route("POST", "/validate"), o.sampleWith(nil), o.on(func(in Input, m request.MemoryRoot) (request.HTTPRequest, error) {
-			content, err := in.str("content")
-			if err != nil {
-				return request.HTTPRequest{}, err
-			}
-			return m.Validate(content), nil
+		"memory_validate": act(o.route("POST", "/validate"), o.sampleWith(nil), o.on(func(r *reader, m request.MemoryRoot) request.HTTPRequest {
+			return m.Validate(r.str("content"))
 		})),
-		"memory_set_context": act(o.route("PUT", "/context"), o.sampleWith(Input{"body": "The feed lands in S3."}), o.on(func(in Input, m request.MemoryRoot) (request.HTTPRequest, error) {
-			body, err := in.memorySectionBody()
-			if err != nil {
-				return request.HTTPRequest{}, err
-			}
-			return m.Section("context", body), nil
+		"memory_set_context": act(o.route("PUT", "/context"), o.sampleWith(Input{"body": "The feed lands in S3."}), o.on(func(r *reader, m request.MemoryRoot) request.HTTPRequest {
+			return m.Section("context", r.memorySectionBody())
 		})),
 		"memory_lesson_add":    o.entryAdd("lessons", "The API needs the cursor header."),
 		"memory_lesson_delete": o.entryDel("lessons"),
-		"memory_clear": del(o.route("DELETE", ""), o.sampleWith(Input{"confirm": true}), o.on(func(in Input, m request.MemoryRoot) (request.HTTPRequest, error) {
-			ifMatch, err := in.str("if_match")
-			if err != nil {
-				return request.HTTPRequest{}, err
-			}
-			confirm, err := in.flag("confirm")
-			if err != nil {
-				return request.HTTPRequest{}, err
-			}
-			return m.Clear(ifMatch, confirm), nil
+		"memory_clear": del(o.route("DELETE", ""), o.sampleWith(Input{"confirm": true}), o.on(func(r *reader, m request.MemoryRoot) request.HTTPRequest {
+			return m.Clear(r.str("if_match"), r.flag("confirm"))
 		})),
 	}
 }
@@ -1250,60 +907,30 @@ func memoryActions(o memoryOwner) map[string]Action {
 func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, one literal per action
 	return Catalog{
 		"run": {
-			"list": act("GET /v1/runs", Input{"parent": "01ABC"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.strs("status", "job", "workspace", "kind", "cursor", "harness", "model", "owner")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				f, err := in.strs("conversation", "end_reason", "reason", "q", "since", "until", "parent", "role")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				limit, _, err := in.num("limit")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
+			"list": act("GET /v1/runs", Input{"parent": "01ABC"}, func(r *reader) request.HTTPRequest {
 				return mcpGet(request.RunsQuery{
-					Status: v[0], Job: v[1], Workspace: v[2], Kind: v[3], Cursor: v[4],
-					Harness: v[5], Model: v[6], Owner: v[7], Conversation: f[0], EndReason: f[1],
-					Reason: f[2], Q: f[3], Since: f[4], Until: f[5], Parent: f[6], Role: f[7], Limit: limit,
-				}.Path()), nil
+					Status: r.str("status"), Job: r.str("job"), Workspace: r.str("workspace"), Kind: r.str("kind"), Cursor: r.str("cursor"),
+					Harness: r.str("harness"), Model: r.str("model"), Owner: r.str("owner"), Conversation: r.str("conversation"),
+					EndReason: r.str("end_reason"), Reason: r.str("reason"), Q: r.str("q"), Since: r.str("since"), Until: r.str("until"),
+					Parent: r.str("parent"), Role: r.str("role"), Limit: r.int("limit"),
+				}.Path())
 			}),
-			"create": act("POST /v1/runs", Input{"job": "nightly-sync", "event": "01ABC", "route_id": "rt_0123456789", "skip_checks": true}, func(in Input) (request.HTTPRequest, error) {
-				spec, err := in.runSpec()
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
+			"create": act("POST /v1/runs", Input{"job": "nightly-sync", "event": "01ABC", "route_id": "rt_0123456789", "skip_checks": true}, func(r *reader) request.HTTPRequest {
+				spec := r.runSpec()
 				if spec.Job == "" {
-					return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "job")
+					return r.missing("job")
 				}
-				return spec.BuildRunsCreate(), nil
+				return spec.BuildRunsCreate()
 			}),
-			"show": act("GET /v1/runs/{id}", Input{"id": "01ABC"}, func(in Input) (request.HTTPRequest, error) {
-				id, err := in.reqStr("id")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				wait, _, err := in.num("wait_ms")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return mcpGet(request.BuildRunGetPath(id, wait)), nil
+			"show": act("GET /v1/runs/{id}", Input{"id": "01ABC"}, func(r *reader) request.HTTPRequest {
+				return mcpGet(request.BuildRunGetPath(r.reqStr("id"), r.int("wait_ms")))
 			}),
 			"timeline":  idGet("GET /v1/runs/{id}/timeline", "id", "01ABC", request.BuildRunTimelinePath),
 			"turns":     idGet("GET /v1/runs/{id}/turns", "id", "01ABC", request.BuildRunTurnsPath),
 			"chapters":  idGet("GET /v1/runs/{id}/chapters", "id", "01ABC", request.BuildRunChaptersPath),
 			"resources": idGet("GET /v1/runs/{id}/resources", "id", "01ABC", request.BuildRunResourcesPath),
-			"transcript": bound(act("GET /v1/runs/{id}/transcript", Input{"id": "01ABC"}, func(in Input) (request.HTTPRequest, error) {
-				id, err := in.reqStr("id")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				raw, err := in.flag("raw")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildRunTranscript(id, raw), nil
+			"transcript": bound(act("GET /v1/runs/{id}/transcript", Input{"id": "01ABC"}, func(r *reader) request.HTTPRequest {
+				return request.BuildRunTranscript(r.reqStr("id"), r.flag("raw"))
 			}), true),
 			"logs": bound(idGet("GET /v1/runs/{id}/log", "id", "01ABC", func(id string) string { return request.BuildRunLogPath(id, false) }), true),
 			"kill": func() Action {
@@ -1315,147 +942,65 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 			"resume": idReq("POST /v1/runs/{id}/resume", "id", "01ABC", request.BuildRunResume),
 			"replay": idReq("POST /v1/runs/{id}/replay", "id", "01ABC", request.BuildRunReplay),
 			"retry":  actSamples("POST /v1/runs/{id}/retry", Input{"id": "01ABC"}, []Input{{"id": "01ABC", "from_step": "upload"}}, jobRetryAction),
-			"mark": act("POST /v1/runs/{id}/mark", Input{"id": "01ABC", "status": "success", "note": "digest was sent"}, func(in Input) (request.HTTPRequest, error) {
-				id, err := in.reqStr("id")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				status, err := in.str("status")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				note, err := in.str("note")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				clear, err := in.flag("clear")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildRunMark(id, status, note, clear), nil
+			"mark": act("POST /v1/runs/{id}/mark", Input{"id": "01ABC", "status": "success", "note": "digest was sent"}, func(r *reader) request.HTTPRequest {
+				return request.BuildRunMark(r.reqStr("id"), r.str("status"), r.str("note"), r.flag("clear"))
 			}),
-			"answer": act("POST /v1/runs/{id}/answer", Input{"id": "self", "fields": map[string]any{"severity": "high", "title": "Disk full on db-1"}}, func(in Input) (request.HTTPRequest, error) {
-				id, err := in.str("id")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				fields, err := in.obj("fields")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
+			"answer": act("POST /v1/runs/{id}/answer", Input{"id": "self", "fields": map[string]any{"severity": "high", "title": "Disk full on db-1"}}, func(r *reader) request.HTTPRequest {
+				id := r.str("id")
+				fields := r.obj("fields")
 				if fields == nil {
-					return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "fields")
+					return r.missing("fields")
 				}
-				return request.BuildRunAnswer(id, fields), nil
+				return request.BuildRunAnswer(id, fields)
 			}),
-			"outputs": act("GET /v1/runs/{id}/outputs", Input{"id": "01ABC", "step": "triage"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.head("id", "step")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				try, _, err := in.num("try")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return mcpGet(request.BuildRunOutputsPath(v[0], v[1], try)), nil
+			"outputs": act("GET /v1/runs/{id}/outputs", Input{"id": "01ABC", "step": "triage"}, func(r *reader) request.HTTPRequest {
+				return mcpGet(request.BuildRunOutputsPath(r.reqStr("id"), r.str("step"), r.int("try")))
 			}),
 			"steps":    idGet("GET /v1/runs/{id}/steps", "id", "01ABC", request.BuildRunStepsPath),
 			"step_log": bound(act("GET /v1/runs/{id}/steps/{step}/log", Input{"id": "01ABC", "step": "upload"}, jobStepLogAction), true),
-			"message": actSamples("POST /v1/runs/{id}/message", Input{"id": "01ABC", "text": "ship it"}, []Input{{"id": "01ABC", "attachments": []any{"upl_01ABC"}}}, func(in Input) (request.HTTPRequest, error) {
-				id, err := in.reqStr("id")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				text, atts, err := in.messageBody()
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildRunMessage(id, text, atts...), nil
+			"message": actSamples("POST /v1/runs/{id}/message", Input{"id": "01ABC", "text": "ship it"}, []Input{{"id": "01ABC", "attachments": []any{"upl_01ABC"}}}, func(r *reader) request.HTTPRequest {
+				id := r.reqStr("id")
+				text, atts := r.messageBody()
+				return request.BuildRunMessage(id, text, atts...)
 			}),
-			"approve": act("POST /v1/runs/{id}/approve", Input{"id": "01ABC", "decision": "allow"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.reqStrs("id", "decision")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				approvalID, err := in.str("approval_id")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildRunApprove(v[0], v[1], approvalID), nil
+			"approve": act("POST /v1/runs/{id}/approve", Input{"id": "01ABC", "decision": "allow"}, func(r *reader) request.HTTPRequest {
+				return request.BuildRunApprove(r.reqStr("id"), r.reqStr("decision"), r.str("approval_id"))
 			}),
-			"approvals": act("GET /v1/approvals", Input{}, func(in Input) (request.HTTPRequest, error) {
-				cursor, err := in.str("cursor")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				limit, _, err := in.num("limit")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				state, err := in.str("state")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return mcpGet(request.BuildApprovalsListPath(cursor, limit, state)), nil
+			"approvals": act("GET /v1/approvals", Input{}, func(r *reader) request.HTTPRequest {
+				return mcpGet(request.BuildApprovalsListPath(r.str("cursor"), r.int("limit"), r.str("state")))
 			}),
-			"stats": act("GET /v1/stats/runs", Input{"range": "mtd"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.strs("workspace", "job", "range")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildRunsStats(v[0], v[1], v[2]), nil
+			"stats": act("GET /v1/stats/runs", Input{"range": "mtd"}, func(r *reader) request.HTTPRequest {
+				return request.BuildRunsStats(r.str("workspace"), r.str("job"), r.str("range"))
 			}),
-			"activity": act("GET /v1/stats/activity", Input{"range": "today"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.strs("range", "agent", "workspace", "tz")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
+			"activity": act("GET /v1/stats/activity", Input{"range": "today"}, func(r *reader) request.HTTPRequest {
+				v := r.strs("range", "agent", "workspace", "tz")
 				loc := time.Local
 				if v[3] != "" {
+					var err error
 					if loc, err = time.LoadLocation(v[3]); err != nil {
-						return request.HTTPRequest{}, fmt.Errorf("input field %q: %w", "tz", err)
+						return r.fail(fmt.Errorf("input field %q: %w", "tz", err))
 					}
 				}
-				return request.BuildRunsActivity(v[0], time.Now(), loc, v[1], v[2])
+				return r.built(request.BuildRunsActivity(v[0], time.Now(), loc, v[1], v[2]))
 			}),
-			"session_state": act("GET /v1/runs/session-state", Input{}, func(Input) (request.HTTPRequest, error) {
-				return request.BuildSessionState(), nil
+			"session_state": act("GET /v1/runs/session-state", Input{}, func(*reader) request.HTTPRequest {
+				return request.BuildSessionState()
 			}),
 		},
 
 		"job": {
-			"from_thread": act("POST /v1/conversations/{id}/job-draft", Input{"conversation_id": "01ABC", "cadence": "daily"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.head("conversation_id", "cadence")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildJobDraft(v[0], v[1]), nil
+			"from_thread": act("POST /v1/conversations/{id}/job-draft", Input{"conversation_id": "01ABC", "cadence": "daily"}, func(r *reader) request.HTTPRequest {
+				return request.BuildJobDraft(r.reqStr("conversation_id"), r.str("cadence"))
 			}),
 			"accept_draft": acceptDraft("job"),
-			"list": act("GET /v1/jobs", Input{}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.strs("workspace", "q", "harness", "active", "archived")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return mcpGet(request.BuildJobsListPath(v[0], v[1], v[2], v[3], v[4])), nil
+			"list": act("GET /v1/jobs", Input{}, func(r *reader) request.HTTPRequest {
+				return mcpGet(request.BuildJobsListPath(r.str("workspace"), r.str("q"), r.str("harness"), r.str("active"), r.str("archived")))
 			}),
-			"show": act("GET /v1/jobs/{name}", Input{"name": "nightly-sync"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.head("name", "workspace")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return mcpGet(request.BuildJobGetPath(v[0], v[1])), nil
+			"show": act("GET /v1/jobs/{name}", Input{"name": "nightly-sync"}, func(r *reader) request.HTTPRequest {
+				return mcpGet(request.BuildJobGetPath(r.reqStr("name"), r.str("workspace")))
 			}),
-			"usage": act("GET /v1/jobs/{name}/usage", Input{"name": "nightly-sync", "workspace": "ws1", "runs": 30.0}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.head("name", "workspace")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				runs, _, err := in.num("runs")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return mcpGet(request.BuildJobUsagePath(v[0], v[1], runs)), nil
+			"usage": act("GET /v1/jobs/{name}/usage", Input{"name": "nightly-sync", "workspace": "ws1", "runs": 30.0}, func(r *reader) request.HTTPRequest {
+				return mcpGet(request.BuildJobUsagePath(r.reqStr("name"), r.str("workspace"), r.int("runs")))
 			}),
 			"create": actSamples("POST /v1/jobs",
 				Input{"name": "nightly-sync", "workspace": "ws1", "agent": "ops", "prompt": "Run the sync.", "cron": "0 3 * * *"},
@@ -1465,117 +1010,66 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 					{"name": "reply", "workspace": "ws1", "agent": "cs", "prompt": "Reply to {{body}}.", "event": "gmail", "types": []any{"mail.received"}, "manual": true, "event_inputs": map[string]any{"body": "{{text}}"}, "inputs": []any{map[string]any{"name": "body", "type": "string", "required": true}}},
 					{"name": "nightly-sync", "workspace": "ws1", "agent": "ops", "steps": []any{map[string]any{"id": "dump", "run": "pg_dump -Fc out.dump"}}},
 				},
-				func(in Input) (request.HTTPRequest, error) {
-					spec, err := in.jobSpec()
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
+				func(r *reader) request.HTTPRequest {
+					spec := r.jobSpec()
 					for field, v := range map[string]string{"name": spec.Name, "workspace": spec.Workspace} {
 						if v == "" {
-							return request.HTTPRequest{}, fmt.Errorf("input field %q is required", field)
+							return r.missing(field)
 						}
 					}
 					if spec.Agent == "" && job.OwnerOf(spec.Name) == "" {
-						return request.HTTPRequest{}, errors.New(`input field "agent" is required: a job belongs to an agent. Pick one with agent.list and ask the user which agent to use. When the workspace has no agent, make one first with agent.create`)
+						return r.fail(errors.New(`input field "agent" is required: a job belongs to an agent. Pick one with agent.list and ask the user which agent to use. When the workspace has no agent, make one first with agent.create`))
 					}
 					if spec.Content == "" && spec.Prompt == "" && !spec.StepJob {
-						return request.HTTPRequest{}, fmt.Errorf("input field %q or %q is required", "prompt", "content")
+						return r.fail(fmt.Errorf("input field %q or %q is required", "prompt", "content"))
 					}
-					return spec.Build(), nil
+					return spec.Build()
 				}),
 			"validate_text": actSamples("POST /v1/jobs/validate",
 				Input{"prompt": "Run the sync.", "cron": "0 3 * * *"},
 				[]Input{{"prompt": "Read it.", "event": "mail"}, {"name": "reply", "workspace": "ws1", "prompt": "Reply to {{body}}.", "event": "gmail", "types": []any{"mail.received"}, "manual": true, "event_inputs": map[string]any{"body": "{{text}}"}, "inputs": []any{map[string]any{"name": "body", "type": "string", "required": true}}},
 					{"name": "nightly-sync", "agent": "ops", "steps": []any{map[string]any{"id": "dump", "run": "pg_dump -Fc out.dump"}}}},
-				func(in Input) (request.HTTPRequest, error) {
-					spec, err := in.jobSpec()
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
-					if spec.Kind, err = in.str("kind"); err != nil {
-						return request.HTTPRequest{}, err
-					}
-					return spec.BuildValidate(), nil
+				func(r *reader) request.HTTPRequest {
+					spec := r.jobSpec()
+					spec.Kind = r.str("kind")
+					return spec.BuildValidate()
 				}),
-			"set": act("PUT /v1/jobs/{name}", Input{"name": "nightly-sync", "content": "---\nharness: claude\n---\n\nRun the sync.\n"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.head("name", "workspace", "content", "if_match")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
+			"set": act("PUT /v1/jobs/{name}", Input{"name": "nightly-sync", "content": "---\nharness: claude\n---\n\nRun the sync.\n"}, func(r *reader) request.HTTPRequest {
+				v := r.head("name", "workspace", "content", "if_match")
 				if v[2] == "" {
-					return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "content")
+					return r.missing("content")
 				}
-				return request.BuildJobPutMarkdown(v[0], v[1], v[2], v[3]), nil
+				return request.BuildJobPutMarkdown(v[0], v[1], v[2], v[3])
 			}),
-			"patch": act("PATCH /v1/jobs/{name}", Input{"name": "nightly-sync", "disabled": true}, func(in Input) (request.HTTPRequest, error) {
-				name, err := in.reqStr("name")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				ws, err := in.str("workspace")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				patch := in.pick(jobPatchFields...)
+			"patch": act("PATCH /v1/jobs/{name}", Input{"name": "nightly-sync", "disabled": true}, func(r *reader) request.HTTPRequest {
+				name := r.reqStr("name")
+				ws := r.str("workspace")
+				patch := r.pick(jobPatchFields...)
 				if len(patch) == 0 {
-					return request.HTTPRequest{}, fmt.Errorf("give at least one of %s", strings.Join(jobPatchFields, ", "))
+					return r.fail(fmt.Errorf("give at least one of %s", strings.Join(jobPatchFields, ", ")))
 				}
-				ifMatch, err := in.str("if_match")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildJobPatch(name, ws, patch, ifMatch), nil
+				return request.BuildJobPatch(name, ws, patch, r.str("if_match"))
 			}),
-			"delete": del("DELETE /v1/jobs/{name}", Input{"name": "nightly-sync", "confirm": true}, func(in Input) (request.HTTPRequest, error) {
-				name, err := in.reqStr("name")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				ws, err := in.str("workspace")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				purge, err := in.flag("purge")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				confirm, err := in.flag("confirm")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				ifMatch, err := in.str("if_match")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildJobDelete(name, ws, ifMatch, purge, confirm), nil
+			"delete": del("DELETE /v1/jobs/{name}", Input{"name": "nightly-sync", "confirm": true}, func(r *reader) request.HTTPRequest {
+				name := r.reqStr("name")
+				ws := r.str("workspace")
+				purge := r.flag("purge")
+				confirm := r.flag("confirm")
+				return request.BuildJobDelete(name, ws, r.str("if_match"), purge, confirm)
 			}),
-			"run": act("POST /v1/jobs/{name}/run", Input{"name": "nightly-sync", "event": "01ABC", "route_id": "rt_0123456789", "skip_checks": true}, func(in Input) (request.HTTPRequest, error) {
-				spec, err := in.runSpec()
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
+			"run": act("POST /v1/jobs/{name}/run", Input{"name": "nightly-sync", "event": "01ABC", "route_id": "rt_0123456789", "skip_checks": true}, func(r *reader) request.HTTPRequest {
+				spec := r.runSpec()
 				if spec.Job == "" {
-					return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "name")
+					return r.missing("name")
 				}
-				return spec.Build(), nil
+				return spec.Build()
 			}),
-			"step_list": act("GET /v1/jobs/{name}/steps", Input{"name": "nightly-sync"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.head("name", "workspace")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return mcpGet(request.BuildJobStepsListPath(v[0], v[1])), nil
+			"step_list": act("GET /v1/jobs/{name}/steps", Input{"name": "nightly-sync"}, func(r *reader) request.HTTPRequest {
+				return mcpGet(request.BuildJobStepsListPath(r.reqStr("name"), r.str("workspace")))
 			}),
-			"step_show": act("GET /v1/jobs/{name}/steps/{id}", Input{"name": "nightly-sync", "step": "upload"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.reqStrs("name", "step")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				ws, err := in.str("workspace")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return mcpGet(request.BuildJobStepGetPath(v[0], ws, v[1])), nil
+			"step_show": act("GET /v1/jobs/{name}/steps/{id}", Input{"name": "nightly-sync", "step": "upload"}, func(r *reader) request.HTTPRequest {
+				v := r.reqStrs("name", "step")
+				return mcpGet(request.BuildJobStepGetPath(v[0], r.str("workspace"), v[1]))
 			}),
 			"step_add": actSamples("POST /v1/jobs/{name}/steps",
 				Input{"name": "nightly-sync", "definition": map[string]any{"id": "upload", "run": "./upload.sh"}},
@@ -1586,108 +1080,58 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 					{"name": "nightly-sync", "definition": map[string]any{"id": "tell", "connection": "email", "action": "send",
 						"inputs": map[string]any{"to": []any{"sam@example.com"}, "subject": "The sync is done", "text": "{{ steps.dump.size }} rows"}}},
 				},
-				func(in Input) (request.HTTPRequest, error) {
-					def, err := in.obj("definition")
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
+				func(r *reader) request.HTTPRequest {
+					def := r.obj("definition")
 					if def == nil {
-						return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "definition")
+						return r.missing("definition")
 					}
-					pos, err := in.stepPos()
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
-					name, ws, o, err := in.stepWrite()
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
-					return request.BuildJobStepAdd(name, ws, def, pos, o), nil
+					pos := r.stepPos()
+					name, ws, o := r.stepWrite()
+					return request.BuildJobStepAdd(name, ws, def, pos, o)
 				}),
-			"step_set": act("PATCH /v1/jobs/{name}/steps/{id}", Input{"name": "nightly-sync", "step": "upload", "set": map[string]any{"timeout": "10m"}}, func(in Input) (request.HTTPRequest, error) {
-				step, err := in.reqStr("step")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				set, err := in.obj("set")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
+			"step_set": act("PATCH /v1/jobs/{name}/steps/{id}", Input{"name": "nightly-sync", "step": "upload", "set": map[string]any{"timeout": "10m"}}, func(r *reader) request.HTTPRequest {
+				step := r.reqStr("step")
+				set := r.obj("set")
 				if set == nil {
-					return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "set")
+					return r.missing("set")
 				}
-				name, ws, o, err := in.stepWrite()
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildJobStepSet(name, ws, step, set, o), nil
+				name, ws, o := r.stepWrite()
+				return request.BuildJobStepSet(name, ws, step, set, o)
 			}),
-			"step_remove": del("DELETE /v1/jobs/{name}/steps/{id}", Input{"name": "nightly-sync", "step": "prune", "confirm": true}, func(in Input) (request.HTTPRequest, error) {
-				step, err := in.reqStr("step")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				confirm, err := in.flag("confirm")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				name, ws, o, err := in.stepWrite()
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildJobStepRemove(name, ws, step, confirm, o), nil
+			"step_remove": del("DELETE /v1/jobs/{name}/steps/{id}", Input{"name": "nightly-sync", "step": "prune", "confirm": true}, func(r *reader) request.HTTPRequest {
+				step := r.reqStr("step")
+				confirm := r.flag("confirm")
+				name, ws, o := r.stepWrite()
+				return request.BuildJobStepRemove(name, ws, step, confirm, o)
 			}),
 			"step_move": actSamples("POST /v1/jobs/{name}/steps/{id}/move", Input{"name": "nightly-sync", "step": "prune", "after": "upload"},
 				[]Input{{"name": "nightly-sync", "step": "prune", "before": "dump"}, {"name": "nightly-sync", "step": "prune", "to": "last"}},
-				func(in Input) (request.HTTPRequest, error) {
-					step, err := in.reqStr("step")
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
-					pos, err := in.stepPos()
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
+				func(r *reader) request.HTTPRequest {
+					step := r.reqStr("step")
+					pos := r.stepPos()
 					if pos == (request.StepPos{}) {
-						return request.HTTPRequest{}, errors.New("give after, before, or to")
+						return r.fail(errors.New("give after, before, or to"))
 					}
-					name, ws, o, err := in.stepWrite()
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
-					return request.BuildJobStepMove(name, ws, step, pos, o), nil
+					name, ws, o := r.stepWrite()
+					return request.BuildJobStepMove(name, ws, step, pos, o)
 				}),
 			"step_changes": func() Action {
-				e := multiAct(Input{"name": "nightly-sync"}, func(in Input) (request.HTTPRequest, error) {
-					v, err := in.head("name", "workspace", "change", "status", "cursor")
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
-					limit, _, err := in.num("limit")
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
+				e := multiAct(Input{"name": "nightly-sync"}, func(r *reader) request.HTTPRequest {
+					v := r.head("name", "workspace", "change", "status", "cursor")
+					limit := r.int("limit")
 					if v[2] != "" {
-						return mcpGet(request.BuildJobChangeGetPath(v[0], v[1], v[2])), nil
+						return mcpGet(request.BuildJobChangeGetPath(v[0], v[1], v[2]))
 					}
-					return mcpGet(request.BuildJobChangesPath(v[0], v[1], v[3], v[4], limit)), nil
+					return mcpGet(request.BuildJobChangesPath(v[0], v[1], v[3], v[4], limit))
 				}, "GET /v1/jobs/{name}/changes", "GET /v1/jobs/{name}/changes/{id}")
 				e.Samples = []Input{{"name": "nightly-sync", "change": "latest"}}
 				return e
 			}(),
-			"step_keep": act("POST /v1/jobs/{name}/changes/{id}/keep", Input{"name": "nightly-sync", "change": "latest"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.head("name", "workspace", "change")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildJobChangeKeep(v[0], v[1], v[2]), nil
+			"step_keep": act("POST /v1/jobs/{name}/changes/{id}/keep", Input{"name": "nightly-sync", "change": "latest"}, func(r *reader) request.HTTPRequest {
+				return request.BuildJobChangeKeep(r.reqStr("name"), r.str("workspace"), r.str("change"))
 			}),
-			"step_undo": act("POST /v1/jobs/{name}/changes/{id}/undo", Input{"name": "nightly-sync", "change": "latest"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.head("name", "workspace", "change")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildJobChangeUndo(v[0], v[1], v[2]), nil
+			"step_undo": act("POST /v1/jobs/{name}/changes/{id}/undo", Input{"name": "nightly-sync", "change": "latest"}, func(r *reader) request.HTTPRequest {
+				return request.BuildJobChangeUndo(r.reqStr("name"), r.str("workspace"), r.str("change"))
 			}),
 			"step_test": actSamples("POST /v1/jobs/{name}/steps/{id}/test", Input{"name": "nightly-sync", "step": "upload", "show": true},
 				[]Input{
@@ -1695,409 +1139,176 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 					{"name": "nightly-sync", "step": "upload", "run_earlier": true},
 					{"name": "nightly-sync", "step": "upload", "inputs": map[string]any{"path": "/tmp/dump.sql"}},
 				}, jobStepTestAction),
-			"step_extract": act("POST /v1/jobs/{name}/steps/{id}/extract", Input{"name": "error-triage", "step": "triage", "to": "pick-worst-error"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.reqStrs("name", "step", "to")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				name, ws, o, err := in.stepWrite()
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildJobStepExtract(name, v[1], v[2], o.Note, o.IfMatch, ws), nil
+			"step_extract": act("POST /v1/jobs/{name}/steps/{id}/extract", Input{"name": "error-triage", "step": "triage", "to": "pick-worst-error"}, func(r *reader) request.HTTPRequest {
+				v := r.reqStrs("name", "step", "to")
+				name, ws, o := r.stepWrite()
+				return request.BuildJobStepExtract(name, v[1], v[2], o.Note, o.IfMatch, ws)
 			}),
 			"pause":     act("POST /v1/jobs/{name}/pause", Input{"name": "nightly-sync"}, jobPauseAction(true)),
 			"unpause":   act("POST /v1/jobs/{name}/unpause", Input{"name": "nightly-sync"}, jobPauseAction(false)),
 			"archive":   act("POST /v1/jobs/{name}/archive", Input{"name": "nightly-sync"}, jobArchiveAction(true)),
 			"unarchive": act("POST /v1/jobs/{name}/unarchive", Input{"name": "nightly-sync"}, jobArchiveAction(false)),
-			"rename": act("POST /v1/jobs/{name}/rename", Input{"workspace": "ws1", "name": "cmo/weekly", "to": "weekly-digest"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.reqStrs("name", "to")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				ws, err := in.str("workspace")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildJobRename(ws, v[0], v[1]), nil
+			"rename": act("POST /v1/jobs/{name}/rename", Input{"workspace": "ws1", "name": "cmo/weekly", "to": "weekly-digest"}, func(r *reader) request.HTTPRequest {
+				v := r.reqStrs("name", "to")
+				return request.BuildJobRename(r.str("workspace"), v[0], v[1])
 			}),
-			"move": act("POST /v1/jobs/{name}/move", Input{"workspace": "ws1", "name": "cmo/renewals", "agent": "cs", "folder": "Health", "dry_run": true}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.reqStrs("name")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				ws, err := in.str("workspace")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
+			"move": act("POST /v1/jobs/{name}/move", Input{"workspace": "ws1", "name": "cmo/renewals", "agent": "cs", "folder": "Health", "dry_run": true}, func(r *reader) request.HTTPRequest {
+				name := r.reqStr("name")
+				ws := r.str("workspace")
 				var m request.JobMove
-				if m.Agent, err = in.setStr("agent"); err != nil {
-					return request.HTTPRequest{}, err
-				}
+				m.Agent = r.presentStr("agent")
 				if m.Agent != nil && *m.Agent == "" {
-					return request.HTTPRequest{}, errors.New(`input field "agent" must name an agent: a job always belongs to an agent`)
+					return r.fail(errors.New(`input field "agent" must name an agent: a job always belongs to an agent`))
 				}
-				if m.Folder, err = in.setStr("folder"); err != nil {
-					return request.HTTPRequest{}, err
-				}
-				if m.DryRun, err = in.flag("dry_run"); err != nil {
-					return request.HTTPRequest{}, err
-				}
+				m.Folder = r.presentStr("folder")
+				m.DryRun = r.flag("dry_run")
 				if m.Agent == nil && m.Folder == nil {
-					return request.HTTPRequest{}, fmt.Errorf("input field %q or %q is required", "agent", "folder")
+					return r.fail(fmt.Errorf("input field %q or %q is required", "agent", "folder"))
 				}
-				return request.BuildJobMove(ws, v[0], m), nil
+				return request.BuildJobMove(ws, name, m)
 			}),
-			"validate": act("POST /v1/jobs/{name}/validate", Input{"name": "nightly-sync"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.head("name", "workspace")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return mcpPost(request.BuildJobValidatePath(v[0], v[1])), nil
+			"validate": act("POST /v1/jobs/{name}/validate", Input{"name": "nightly-sync"}, func(r *reader) request.HTTPRequest {
+				return mcpPost(request.BuildJobValidatePath(r.reqStr("name"), r.str("workspace")))
 			}),
-			"simulate": act("POST /v1/jobs/simulate", Input{"workspace": "ws1", "job": "reply", "event_ids": []any{"01ABC"}, "since": "24h", "limit": 5.0, "route_id": "rt_0123456789", "inputs": map[string]any{"tone": "warm"}, "preview": true}, func(in Input) (request.HTTPRequest, error) {
-				var sim request.JobSimulate
-				v, err := in.strs("workspace", "job", "content", "since")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				sim.Workspace, sim.Job, sim.Content, sim.Since = v[0], v[1], v[2], v[3]
-				if sim.EventIDs, err = in.strList("event_ids"); err != nil {
-					return request.HTTPRequest{}, err
-				}
-				if sim.Limit, _, err = in.num("limit"); err != nil {
-					return request.HTTPRequest{}, err
-				}
-				if sim.RouteID, err = in.str("route_id"); err != nil {
-					return request.HTTPRequest{}, err
-				}
-				if sim.Inputs, err = in.obj("inputs"); err != nil {
-					return request.HTTPRequest{}, err
-				}
-				if sim.Preview, err = in.flag("preview"); err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return sim.Build(), nil
+			"simulate": act("POST /v1/jobs/simulate", Input{"workspace": "ws1", "job": "reply", "event_ids": []any{"01ABC"}, "since": "24h", "limit": 5.0, "route_id": "rt_0123456789", "inputs": map[string]any{"tone": "warm"}, "preview": true}, func(r *reader) request.HTTPRequest {
+				return request.JobSimulate{
+					Workspace: r.str("workspace"), Job: r.str("job"), Content: r.str("content"), Since: r.str("since"),
+					EventIDs: r.strList("event_ids"), Limit: r.int("limit"), RouteID: r.str("route_id"), Inputs: r.obj("inputs"),
+					Preview: r.flag("preview"),
+				}.Build()
 			}),
-			"schedules": act("GET /v1/schedules", Input{}, func(in Input) (request.HTTPRequest, error) {
-				limit, _, err := in.num("limit")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				v, err := in.strs("workspace", "due_before")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return mcpGet(request.BuildSchedulesListPath(limit, v[0], v[1])), nil
+			"schedules": act("GET /v1/schedules", Input{}, func(r *reader) request.HTTPRequest {
+				return mcpGet(request.BuildSchedulesListPath(r.int("limit"), r.str("workspace"), r.str("due_before")))
 			}),
 		},
 
 		"workspace": {
-			"list": act("GET /v1/workspaces", Input{}, func(in Input) (request.HTTPRequest, error) {
-				limit, _, err := in.num("limit")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return mcpGet(request.BuildWorkspacesListPath(limit)), nil
+			"list": act("GET /v1/workspaces", Input{}, func(r *reader) request.HTTPRequest {
+				return mcpGet(request.BuildWorkspacesListPath(r.int("limit")))
 			}),
 			"show": idGet("GET /v1/workspaces/{id}", "id", "ws1", request.BuildWorkspaceGetPath),
-			"usage": act("GET /v1/workspaces/{id}/usage", Input{"id": "ws1", "since": "30d"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.head("id", "since")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return mcpGet(request.BuildWorkspaceUsagePath(v[0], v[1])), nil
+			"usage": act("GET /v1/workspaces/{id}/usage", Input{"id": "ws1", "since": "30d"}, func(r *reader) request.HTTPRequest {
+				return mcpGet(request.BuildWorkspaceUsagePath(r.reqStr("id"), r.str("since")))
 			}),
 			"create": act("POST /v1/workspaces", Input{"path": "/tmp/reports", "name": "reports", "handle": "reports",
-				"people": []any{map[string]any{"name": "fritz", "ids": []any{"you@example.com"}, "role": "admin"}}}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.strs("path", "name", "handle")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
+				"people": []any{map[string]any{"name": "fritz", "ids": []any{"you@example.com"}, "role": "admin"}}}, func(r *reader) request.HTTPRequest {
+				v := r.strs("path", "name", "handle")
 				var people []request.Person
-				if err := in.decode("people", &people); err != nil {
-					return request.HTTPRequest{}, fmt.Errorf("input field %q must be an array of {name, ids, role}", "people")
+				list := &reader{in: r.in}
+				if list.decode("people", &people); list.err != nil {
+					return r.fail(fmt.Errorf("input field %q must be an array of {name, ids, role}", "people"))
 				}
-				mkdir, err := in.flag("mkdir")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
+				mkdir := r.flag("mkdir")
 				// A pathless create mints a folder under the trebi home; it
 				// needs mkdir plus a name.
 				if v[0] == "" && (!mkdir || v[1] == "") {
-					return request.HTTPRequest{}, fmt.Errorf(`input field "path" is required (or pass "mkdir": true with "name" to mint one)`)
+					return r.fail(fmt.Errorf(`input field "path" is required (or pass "mkdir": true with "name" to mint one)`))
 				}
-				return request.BuildWorkspaceAdd(v[0], v[1], v[2], people, mkdir), nil
+				return request.BuildWorkspaceAdd(v[0], v[1], v[2], people, mkdir)
 			}),
-			"patch": act("PATCH /v1/workspaces/{id}", Input{"id": "ws1", "git_enabled": true}, func(in Input) (request.HTTPRequest, error) {
-				id, err := in.reqStr("id")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				name, err := in.optStr("name")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				gitEnabled, err := in.optBool("git_enabled")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				route := in.pick("alerts", "notify", "contacts", "chains", "handle", "people")
+			"patch": act("PATCH /v1/workspaces/{id}", Input{"id": "ws1", "git_enabled": true}, func(r *reader) request.HTTPRequest {
+				id := r.reqStr("id")
+				name := r.optStr("name")
+				gitEnabled := r.optBool("git_enabled")
+				route := r.pick("alerts", "notify", "contacts", "chains", "handle", "people")
 				if name == nil && gitEnabled == nil && len(route) == 0 {
-					return request.HTTPRequest{}, fmt.Errorf("give at least one of name, handle, git_enabled, people, alerts, notify, contacts, chains")
+					return r.fail(fmt.Errorf("give at least one of name, handle, git_enabled, people, alerts, notify, contacts, chains"))
 				}
-				confirm, err := in.flag("confirm")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildWorkspacePatch(id, name, gitEnabled, route, confirm), nil
+				return request.BuildWorkspacePatch(id, name, gitEnabled, route, r.flag("confirm"))
 			}),
 			"person_set": act("PATCH /v1/workspaces/{id}/people/{name}", Input{"workspace": "ws1", "name": "Fritz", "role": "admin", "confirm": true,
 				"notify": map[string]any{"order": []any{map[string]any{"via": "app"}, map[string]any{"via": "email", "after": "30m"}},
-					"urgent": map[string]any{"payment": true, "deadline": true, "new_person": true, "agent_says": true}}}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.reqStrs("workspace", "name")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
+					"urgent": map[string]any{"payment": true, "deadline": true, "new_person": true, "agent_says": true}}}, func(r *reader) request.HTTPRequest {
+				v := r.reqStrs("workspace", "name")
 				p := request.PersonPatch{}
-				if p.Role, err = in.optStr("role"); err != nil {
-					return request.HTTPRequest{}, err
-				}
-				ids, err := in.strList("ids")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				if _, ok := in["ids"]; ok && in["ids"] != nil {
+				p.Role = r.optStr("role")
+				ids := r.strList("ids")
+				if _, ok := r.in["ids"]; ok && r.in["ids"] != nil {
 					p.IDs = &ids
 				}
-				if n, ok := in["notify"]; ok && n != nil {
+				if n, ok := r.in["notify"]; ok && n != nil {
 					p.Notify = n
 				}
-				confirm, err := in.flag("confirm")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildWorkspacePersonPatch(v[0], v[1], p, confirm), nil
+				return request.BuildWorkspacePersonPatch(v[0], v[1], p, r.flag("confirm"))
 			}),
-			"person_sign_in": act("GET /v1/people/{name}/sign-in", Input{"name": "Emma"}, func(in Input) (request.HTTPRequest, error) {
-				name, err := in.reqStr("name")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return mcpGet(request.BuildPersonSignIn(name).Path), nil
+			"person_sign_in": act("GET /v1/people/{name}/sign-in", Input{"name": "Emma"}, func(r *reader) request.HTTPRequest {
+				return mcpGet(request.BuildPersonSignIn(r.reqStr("name")).Path)
 			}),
-			"person_password_remove": del("DELETE /v1/people/{name}/password", Input{"name": "Emma", "confirm": true}, func(in Input) (request.HTTPRequest, error) {
-				name, err := in.reqStr("name")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				confirm, err := in.flag("confirm")
-				return request.BuildPersonPasswordRemove(name, confirm), err
+			"person_password_remove": del("DELETE /v1/people/{name}/password", Input{"name": "Emma", "confirm": true}, func(r *reader) request.HTTPRequest {
+				return request.BuildPersonPasswordRemove(r.reqStr("name"), r.flag("confirm"))
 			}),
 			"person_sign_out": personSignOutAction(),
-			"handle_check": act("GET /v1/workspaces/handle-check", Input{"handle": "reports", "id": "ws1"}, func(in Input) (request.HTTPRequest, error) {
-				handle, err := in.reqStr("handle")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				id, err := in.str("id")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return mcpGet(request.BuildWorkspaceHandleCheckPath(handle, id)), nil
+			"handle_check": act("GET /v1/workspaces/handle-check", Input{"handle": "reports", "id": "ws1"}, func(r *reader) request.HTTPRequest {
+				return mcpGet(request.BuildWorkspaceHandleCheckPath(r.reqStr("handle"), r.str("id")))
 			}),
 			"move": func() Action {
 				e := actSamples("POST /v1/workspaces/{id}/move", Input{"id": "ws1", "path": "/tmp/reports", "confirm": true},
-					[]Input{{"id": "ws1", "machine": "mini", "copy_skills": []any{"axiom"}, "confirm": true}}, func(in Input) (request.HTTPRequest, error) {
-						id, err := in.reqStr("id")
-						if err != nil {
-							return request.HTTPRequest{}, err
+					[]Input{{"id": "ws1", "machine": "mini", "copy_skills": []any{"axiom"}, "confirm": true}}, func(r *reader) request.HTTPRequest {
+						id := r.reqStr("id")
+						if m, _ := r.in["machine"].(string); m != "" {
+							confirm := r.flag("confirm")
+							return request.BuildWorkspaceMoveToMachine(id, m, r.strList("copy_skills"), confirm)
 						}
-						if m, _ := in.str("machine"); m != "" {
-							confirm, err := in.flag("confirm")
-							if err != nil {
-								return request.HTTPRequest{}, err
-							}
-							skills, err := in.strList("copy_skills")
-							if err != nil {
-								return request.HTTPRequest{}, err
-							}
-							return request.BuildWorkspaceMoveToMachine(id, m, skills, confirm), nil
-						}
-						path, err := in.reqStr("path")
-						if err != nil {
-							return request.HTTPRequest{}, err
-						}
-						mkdir, err := in.flag("mkdir")
-						if err != nil {
-							return request.HTTPRequest{}, err
-						}
-						dry, err := in.flag("dry_run")
-						if err != nil {
-							return request.HTTPRequest{}, err
-						}
-						confirm, err := in.flag("confirm")
-						if err != nil {
-							return request.HTTPRequest{}, err
-						}
-						return request.BuildWorkspaceMove(id, path, mkdir, dry, confirm), nil
+						return request.BuildWorkspaceMove(id, r.reqStr("path"), r.flag("mkdir"), r.flag("dry_run"), r.flag("confirm"))
 					})
 				e.Destructive = true
 				return e
 			}(),
-			"move_check": act("POST /v1/workspaces/{id}/move-check", Input{"id": "ws1", "machine": "mini", "since": "30d"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.head("id", "machine", "since")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
+			"move_check": act("POST /v1/workspaces/{id}/move-check", Input{"id": "ws1", "machine": "mini", "since": "30d"}, func(r *reader) request.HTTPRequest {
+				v := r.head("id", "machine", "since")
 				if v[1] == "" {
-					return request.HTTPRequest{}, errors.New("machine is required")
+					return r.fail(errors.New("machine is required"))
 				}
-				return request.BuildWorkspaceMoveCheck(v[0], v[1], v[2]), nil
+				return request.BuildWorkspaceMoveCheck(v[0], v[1], v[2])
 			}),
 			"move_fix": func() Action {
-				e := act("POST /v1/workspaces/{id}/move-fix", Input{"id": "ws1", "machine": "mini", "tools": []any{"imagemagick"}, "since": "30d", "confirm": true}, func(in Input) (request.HTTPRequest, error) {
-					v, err := in.head("id", "machine", "since")
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
+				e := act("POST /v1/workspaces/{id}/move-fix", Input{"id": "ws1", "machine": "mini", "tools": []any{"imagemagick"}, "since": "30d", "confirm": true}, func(r *reader) request.HTTPRequest {
+					v := r.head("id", "machine", "since")
 					if v[1] == "" {
-						return request.HTTPRequest{}, errors.New("machine is required")
+						return r.fail(errors.New("machine is required"))
 					}
-					tools, err := in.strList("tools")
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
-					confirm, err := in.flag("confirm")
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
-					return request.BuildWorkspaceMoveFix(v[0], v[1], tools, v[2], confirm), nil
+					return request.BuildWorkspaceMoveFix(v[0], v[1], r.strList("tools"), v[2], r.flag("confirm"))
 				})
 				e.Destructive = true
 				return e
 			}(),
-			"move_status": act("GET /v1/workspaces/{id}/moves/{move}", Input{"id": "ws1", "move": "mv_1"}, func(in Input) (request.HTTPRequest, error) {
-				id, err := in.reqStr("id")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				move, err := in.reqStr("move")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildWorkspaceMoveGet(id, move), nil
+			"move_status": act("GET /v1/workspaces/{id}/moves/{move}", Input{"id": "ws1", "move": "mv_1"}, func(r *reader) request.HTTPRequest {
+				return request.BuildWorkspaceMoveGet(r.reqStr("id"), r.reqStr("move"))
 			}),
-			"delete": del("DELETE /v1/workspaces/{id}", Input{"id": "ws1", "confirm": true}, func(in Input) (request.HTTPRequest, error) {
-				id, err := in.reqStr("id")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				confirm, err := in.flag("confirm")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				deleteFolder, err := in.flag("delete_folder")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildWorkspaceDelete(id, confirm, deleteFolder), nil
+			"delete": del("DELETE /v1/workspaces/{id}", Input{"id": "ws1", "confirm": true}, func(r *reader) request.HTTPRequest {
+				return request.BuildWorkspaceDelete(r.reqStr("id"), r.flag("confirm"), r.flag("delete_folder"))
 			}),
 			"folders_list": func() Action {
-				e := multiAct(Input{"id": "ws1"}, func(in Input) (request.HTTPRequest, error) {
-					id, err := in.str("id")
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
-					return request.BuildFolderList(id, ""), nil
+				e := multiAct(Input{"id": "ws1"}, func(r *reader) request.HTTPRequest {
+					return request.BuildFolderList(r.str("id"), "")
 				}, "GET /v1/workspaces/{id}/linked-folders", "GET /v1/linked-folders")
 				e.Samples = []Input{{}}
 				return e
 			}(),
-			"folder_resolve": act("GET /v1/linked-folders/resolve", Input{"path": "/tmp/reports"}, func(in Input) (request.HTTPRequest, error) { //nolint:dupl // same input fields as folder_set
-				path, err := in.reqStr("path")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				message, err := in.str("message")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				contextLevel, err := in.str("context")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				detail, err := in.flag("detail")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildFolderResolve(path, message, contextLevel, detail), nil
+			"folder_resolve": act("GET /v1/linked-folders/resolve", Input{"path": "/tmp/reports"}, func(r *reader) request.HTTPRequest {
+				return request.BuildFolderResolve(r.reqStr("path"), r.str("message"), r.str("context"), r.flag("detail"))
 			}),
-			"folder_add": act("POST /v1/workspaces/{id}/linked-folders", Input{"id": "ws1", "path": "/tmp/reports", "agent": "reports"}, func(in Input) (request.HTTPRequest, error) {
-				id, err := in.reqStr("id")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				path, err := in.reqStr("path")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				agent, err := in.reqStr("agent")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				contextLevel, err := in.str("context")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildFolderAdd(id, request.FolderSpec{Path: path, Agent: agent, Context: contextLevel}), nil
+			"folder_add": act("POST /v1/workspaces/{id}/linked-folders", Input{"id": "ws1", "path": "/tmp/reports", "agent": "reports"}, func(r *reader) request.HTTPRequest {
+				return request.BuildFolderAdd(r.reqStr("id"), request.FolderSpec{
+					Path: r.reqStr("path"), Agent: r.reqStr("agent"), Context: r.str("context"),
+				})
 			}),
-			"folder_set": act("PATCH /v1/workspaces/{id}/linked-folders/{fid}", Input{"id": "ws1", "folder": "fld_1", "context": "matches"}, func(in Input) (request.HTTPRequest, error) { //nolint:dupl // same input fields as folder_resolve
-				id, err := in.reqStr("id")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				folder, err := in.reqStr("folder")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				agent, err := in.optStr("agent")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				contextLevel, err := in.optStr("context")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildFolderSet(id, folder, agent, contextLevel), nil
+			"folder_set": act("PATCH /v1/workspaces/{id}/linked-folders/{fid}", Input{"id": "ws1", "folder": "fld_1", "context": "matches"}, func(r *reader) request.HTTPRequest {
+				return request.BuildFolderSet(r.reqStr("id"), r.reqStr("folder"), r.optStr("agent"), r.optStr("context"))
 			}),
-			"folder_remove": del("DELETE /v1/workspaces/{id}/linked-folders/{fid}", Input{"id": "ws1", "folder": "fld_1"}, func(in Input) (request.HTTPRequest, error) {
-				id, err := in.reqStr("id")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				folder, err := in.reqStr("folder")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildFolderRemove(id, folder), nil
+			"folder_remove": del("DELETE /v1/workspaces/{id}/linked-folders/{fid}", Input{"id": "ws1", "folder": "fld_1"}, func(r *reader) request.HTTPRequest {
+				return request.BuildFolderRemove(r.reqStr("id"), r.reqStr("folder"))
 			}),
-			"folder_apps": act("GET /v1/linked-folders/apps", Input{}, func(in Input) (request.HTTPRequest, error) {
-				return request.BuildFolderApps("", nil), nil
+			"folder_apps": act("GET /v1/linked-folders/apps", Input{}, func(r *reader) request.HTTPRequest {
+				return request.BuildFolderApps("", nil)
 			}),
-			"folder_apps_set": act("PUT /v1/linked-folders/apps", Input{"app": "claude", "on": true}, func(in Input) (request.HTTPRequest, error) {
-				app, err := in.reqStr("app")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				on, err := in.optBool("on")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
+			"folder_apps_set": act("PUT /v1/linked-folders/apps", Input{"app": "claude", "on": true}, func(r *reader) request.HTTPRequest {
+				app := r.reqStr("app")
+				on := r.optBool("on")
 				if on == nil {
-					return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "on")
+					return r.missing("on")
 				}
-				return request.BuildFolderApps(app, on), nil
+				return request.BuildFolderApps(app, on)
 			}),
 		},
 
@@ -2106,263 +1317,146 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				Routes:  []string{"GET /v1/workspaces/{id}/assistant", "GET /v1/assistant"},
 				Sample:  Input{"workspace": "ws1"},
 				Samples: []Input{{}},
-				Build: func(in Input) (request.HTTPRequest, error) {
-					ws, err := in.str("workspace")
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
+				Build: builder(func(r *reader) request.HTTPRequest {
+					ws := r.str("workspace")
 					if ws == "" {
-						return mcpGet("/v1/assistant"), nil
+						return mcpGet("/v1/assistant")
 					}
-					return mcpGet(request.BuildAssistantGetPath(ws)), nil
-				},
+					return mcpGet(request.BuildAssistantGetPath(ws))
+				}),
 			},
 			"set": Action{
 				Routes:  []string{"PUT /v1/workspaces/{id}/assistant", "PUT /v1/assistant"},
 				Sample:  Input{"workspace": "ws1", "harness": "codex", "mode": "auto_edit"},
 				Samples: []Input{{"harness": "claude", "model": "claude-sonnet-5", "mode": "ask"}},
-				Build: func(in Input) (request.HTTPRequest, error) {
-					ws, err := in.str("workspace")
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
-					ifMatch, err := in.str("if_match")
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
-					override, err := assistantOverrideFields(in)
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
+				Build: builder(func(r *reader) request.HTTPRequest {
+					ws := r.str("workspace")
+					ifMatch := r.str("if_match")
+					override := assistantOverrideFields(r)
 					if ws != "" {
-						return request.BuildAssistantSettingsPut(ws, override, ifMatch), nil
+						return request.BuildAssistantSettingsPut(ws, override, ifMatch)
 					}
 					if len(override) == 0 {
-						return request.HTTPRequest{}, fmt.Errorf("give at least one settings field")
+						return r.fail(fmt.Errorf("give at least one settings field"))
 					}
-					return request.BuildAssistantDefaultsPut(override), nil
-				},
+					return request.BuildAssistantDefaultsPut(override)
+				}),
 			},
-			"preview": act("GET /v1/workspaces/{id}/assistant/preview", Input{"workspace": "ws1"}, func(in Input) (request.HTTPRequest, error) {
-				ws, err := in.reqStr("workspace")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return mcpGet(request.BuildAssistantPreviewPath(ws)), nil
+			"preview": act("GET /v1/workspaces/{id}/assistant/preview", Input{"workspace": "ws1"}, func(r *reader) request.HTTPRequest {
+				return mcpGet(request.BuildAssistantPreviewPath(r.reqStr("workspace")))
 			}),
-			"say": actSamples("POST /v1/workspaces/{id}/assistant/messages", Input{"workspace": "ws1", "text": "status?"}, []Input{{"workspace": "ws1", "text": "what is this?", "attachments": []any{"shots/a.png"}}}, func(in Input) (request.HTTPRequest, error) {
-				ws, err := in.reqStr("workspace")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				text, atts, err := in.messageBody()
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				rest, err := in.strs("connector", "room", "idempotency_key")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				wait, _, err := in.num("wait_ms")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
+			"say": actSamples("POST /v1/workspaces/{id}/assistant/messages", Input{"workspace": "ws1", "text": "status?"}, []Input{{"workspace": "ws1", "text": "what is this?", "attachments": []any{"shots/a.png"}}}, func(r *reader) request.HTTPRequest {
+				ws := r.reqStr("workspace")
+				text, atts := r.messageBody()
 				return request.AskSpec{
-					Workspace: ws, Text: text, Connector: rest[0], Room: rest[1],
-					IdempotencyKey: rest[2], WaitMS: wait, Attachments: atts,
-				}.Build(), nil
+					Workspace: ws, Text: text, Connector: r.str("connector"), Room: r.str("room"), IdempotencyKey: r.str("idempotency_key"),
+					WaitMS: r.int("wait_ms"), Attachments: atts,
+				}.Build()
 			}),
 		},
 
 		"agent": {
-			"propose": act("POST /v1/agent-drafts", Input{"workspace": "ws1", "description": "An agent that sorts my invoices."}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.reqStrs("workspace", "description")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildAgentDraft(v[0], v[1]), nil
+			"propose": act("POST /v1/agent-drafts", Input{"workspace": "ws1", "description": "An agent that sorts my invoices."}, func(r *reader) request.HTTPRequest {
+				return request.BuildAgentDraft(r.reqStr("workspace"), r.reqStr("description"))
 			}),
 			"draft":        idReq("GET /v1/drafts/{id}", "draft_id", "dr_01ABC", request.BuildDraftGet),
 			"accept_draft": acceptDraft("agent"),
-			"list": act("GET /v1/agents", Input{"workspace": "ws1", "for": "invoices"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.strs("workspace", "for", "archived")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return mcpGet(request.BuildAgentListAllPath(v[0], v[1], v[2])), nil
+			"list": act("GET /v1/agents", Input{"workspace": "ws1", "for": "invoices"}, func(r *reader) request.HTTPRequest {
+				return mcpGet(request.BuildAgentListAllPath(r.str("workspace"), r.str("for"), r.str("archived")))
 			}),
-			"show": act("GET /v1/workspaces/{id}/agents/{name}", Input{"workspace": "ws1", "name": "cmo"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.reqStrs("workspace", "name")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return mcpGet(request.BuildAgentGetPath(v[0], v[1])), nil
+			"show": act("GET /v1/workspaces/{id}/agents/{name}", Input{"workspace": "ws1", "name": "cmo"}, func(r *reader) request.HTTPRequest {
+				return mcpGet(request.BuildAgentGetPath(r.reqStr("workspace"), r.reqStr("name")))
 			}),
 			"create": actSamples("PUT /v1/workspaces/{id}/agents/{name}",
 				Input{"workspace": "ws1", "name": "cmo", "prompt": "Run growth.", "description": "Growth plans and campaigns."},
 				[]Input{{"workspace": "ws1", "name": "scout", "prompt": "Watch the feed.", "description": "News in the feed.", "event": "mail"}},
-				func(in Input) (request.HTTPRequest, error) {
-					spec, err := in.agentSpec()
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
+				func(r *reader) request.HTTPRequest {
+					spec := r.agentSpec()
 					for field, v := range map[string]string{"name": spec.Name, "workspace": spec.Workspace} {
 						if v == "" {
-							return request.HTTPRequest{}, fmt.Errorf("input field %q is required", field)
+							return r.missing(field)
 						}
 					}
-					return spec.Build(), nil
+					return spec.Build()
 				}),
-			"set": act("PUT /v1/workspaces/{id}/agents/{name}", Input{"workspace": "ws1", "name": "cmo", "content": "---\nmemory: true\n---\n\nRun growth.\n"}, func(in Input) (request.HTTPRequest, error) {
-				ws, name, content, ifMatch, err := in.agentContentPut()
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildAgentPut(ws, name, content, ifMatch), nil
+			"set": act("PUT /v1/workspaces/{id}/agents/{name}", Input{"workspace": "ws1", "name": "cmo", "content": "---\nmemory: true\n---\n\nRun growth.\n"}, func(r *reader) request.HTTPRequest {
+				ws, name, content, ifMatch := r.agentContentPut()
+				return request.BuildAgentPut(ws, name, content, ifMatch)
 			}),
-			"patch": act("PATCH /v1/workspaces/{id}/agents/{name}", Input{"workspace": "ws1", "name": "cmo", "disabled": true}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.reqStrs("workspace", "name")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				patch := in.pick(agentPatchFields...)
+			"patch": act("PATCH /v1/workspaces/{id}/agents/{name}", Input{"workspace": "ws1", "name": "cmo", "disabled": true}, func(r *reader) request.HTTPRequest {
+				v := r.reqStrs("workspace", "name")
+				patch := r.pick(agentPatchFields...)
 				if len(patch) == 0 {
-					return request.HTTPRequest{}, fmt.Errorf("give at least one of %s", strings.Join(agentPatchFields, ", "))
+					return r.fail(fmt.Errorf("give at least one of %s", strings.Join(agentPatchFields, ", ")))
 				}
-				ifMatch, err := in.str("if_match")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildAgentPatch(v[0], v[1], patch, ifMatch), nil
+				return request.BuildAgentPatch(v[0], v[1], patch, r.str("if_match"))
 			}),
 			"proposal_status": idReq("GET /v1/proposals/{id}", "proposal_id", "prop_01ABC", request.BuildProposalGet),
-			"delete": del("DELETE /v1/workspaces/{id}/agents/{name}", Input{"workspace": "ws1", "name": "cmo", "confirm": true}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.reqStrs("workspace", "name")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				var d request.AgentDelete
-				if d.Purge, err = in.flag("purge"); err != nil {
-					return request.HTTPRequest{}, err
-				}
-				if d.Confirm, err = in.flag("confirm"); err != nil {
-					return request.HTTPRequest{}, err
-				}
-				if d.IfMatch, err = in.str("if_match"); err != nil {
-					return request.HTTPRequest{}, err
-				}
-				if d.MoveJobsTo, err = in.str("move_jobs_to"); err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildAgentDelete(v[0], v[1], d), nil
+			"delete": del("DELETE /v1/workspaces/{id}/agents/{name}", Input{"workspace": "ws1", "name": "cmo", "confirm": true}, func(r *reader) request.HTTPRequest {
+				return request.BuildAgentDelete(r.reqStr("workspace"), r.reqStr("name"), request.AgentDelete{
+					Purge: r.flag("purge"), Confirm: r.flag("confirm"), IfMatch: r.str("if_match"), MoveJobsTo: r.str("move_jobs_to"),
+				})
 			}),
-			"rename": act("POST /v1/workspaces/{id}/agents/{name}/rename", Input{"workspace": "ws1", "name": "cmo", "to": "growth"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.reqStrs("workspace", "name", "to")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				dryRun, err := in.flag("dry_run")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildAgentRename(v[0], v[1], v[2], dryRun), nil
+			"rename": act("POST /v1/workspaces/{id}/agents/{name}/rename", Input{"workspace": "ws1", "name": "cmo", "to": "growth"}, func(r *reader) request.HTTPRequest {
+				return request.BuildAgentRename(r.reqStr("workspace"), r.reqStr("name"), r.reqStr("to"), r.flag("dry_run"))
 			}),
-			"folder_rename": act("POST /v1/workspaces/{id}/agents/{name}/folders/rename", Input{"workspace": "ws1", "name": "cmo", "from": "Customers", "to": "Health"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.reqStrs("workspace", "name", "from")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				to, err := in.str("to")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildAgentFolderRename(v[0], v[1], v[2], to), nil
+			"folder_rename": act("POST /v1/workspaces/{id}/agents/{name}/folders/rename", Input{"workspace": "ws1", "name": "cmo", "from": "Customers", "to": "Health"}, func(r *reader) request.HTTPRequest {
+				return request.BuildAgentFolderRename(r.reqStr("workspace"), r.reqStr("name"), r.reqStr("from"), r.str("to"))
 			}),
-			"ask": act("POST /v1/workspaces/{id}/agents/{name}/ask", Input{"workspace": "ws1", "name": "cfo", "text": "What is the Q3 budget?"}, func(in Input) (request.HTTPRequest, error) {
-				ws, name, body, err := in.agentAsk()
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				wait, _, err := in.num("wait_ms")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				body.WaitMS = wait
-				return request.BuildAgentAsk(ws, name, body), nil
+			"ask": act("POST /v1/workspaces/{id}/agents/{name}/ask", Input{"workspace": "ws1", "name": "cfo", "text": "What is the Q3 budget?"}, func(r *reader) request.HTTPRequest {
+				ws, name, body := r.agentAsk()
+				body.WaitMS = r.int("wait_ms")
+				return request.BuildAgentAsk(ws, name, body)
 			}),
-			"handoff": act("POST /v1/workspaces/{id}/agents/{name}/handoff", Input{"workspace": "ws1", "name": "legal", "text": "Review the contract in docs/nda.md."}, func(in Input) (request.HTTPRequest, error) {
-				ws, name, body, err := in.agentAsk()
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildAgentHandoff(ws, name, body), nil
+			"handoff": act("POST /v1/workspaces/{id}/agents/{name}/handoff", Input{"workspace": "ws1", "name": "legal", "text": "Review the contract in docs/nda.md."}, func(r *reader) request.HTTPRequest {
+				ws, name, body := r.agentAsk()
+				return request.BuildAgentHandoff(ws, name, body)
 			}),
-			"escalate": act("POST /v1/workspaces/{id}/agents/{name}/escalate", Input{"workspace": "ws1", "name": "cmo", "to": "assistant", "reason": "missing credentials"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.reqStrs("workspace", "name", "to", "reason")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				runID, err := in.str("run_id")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildAgentEscalate(v[0], v[1], v[2], v[3], runID), nil
+			"escalate": act("POST /v1/workspaces/{id}/agents/{name}/escalate", Input{"workspace": "ws1", "name": "cmo", "to": "assistant", "reason": "missing credentials"}, func(r *reader) request.HTTPRequest {
+				return request.BuildAgentEscalate(r.reqStr("workspace"), r.reqStr("name"), r.reqStr("to"), r.reqStr("reason"), r.str("run_id"))
 			}),
 			"archive":   act("POST /v1/workspaces/{id}/agents/{name}/archive", Input{"workspace": "ws1", "name": "cmo"}, agentArchiveAction(true)),
 			"unarchive": act("POST /v1/workspaces/{id}/agents/{name}/unarchive", Input{"workspace": "ws1", "name": "cmo"}, agentArchiveAction(false)),
-			"wake": act("POST /v1/workspaces/{id}/agents/{name}/wake", Input{"workspace": "ws1", "name": "cmo"}, func(in Input) (request.HTTPRequest, error) {
-				spec, err := in.runSpec()
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
+			"wake": act("POST /v1/workspaces/{id}/agents/{name}/wake", Input{"workspace": "ws1", "name": "cmo"}, func(r *reader) request.HTTPRequest {
+				spec := r.runSpec()
 				if spec.Workspace == "" || spec.Job == "" {
-					return request.HTTPRequest{}, fmt.Errorf("input fields %q and %q are required", "workspace", "name")
+					return r.fail(fmt.Errorf("input fields %q and %q are required", "workspace", "name"))
 				}
-				return spec.BuildAgentWake(), nil
+				return spec.BuildAgentWake()
 			}),
 		},
 
 		"file": {
-			"upload": actSamples("POST /v1/workspaces/{id}/uploads", Input{"workspace": "ws1", "path": "shots/a.png"}, []Input{{"workspace": "ws1", "content_base64": "iVBORw0KGgo="}}, func(in Input) (request.HTTPRequest, error) {
-				ws, err := in.reqStr("workspace")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				v, err := in.strs("path", "content_base64")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
+			"upload": actSamples("POST /v1/workspaces/{id}/uploads", Input{"workspace": "ws1", "path": "shots/a.png"}, []Input{{"workspace": "ws1", "content_base64": "iVBORw0KGgo="}}, func(r *reader) request.HTTPRequest {
+				ws := r.reqStr("workspace")
+				v := r.strs("path", "content_base64")
 				switch {
 				case v[0] != "" && v[1] != "":
-					return request.HTTPRequest{}, fmt.Errorf("give %q or %q, not both", "path", "content_base64")
+					return r.fail(fmt.Errorf("give %q or %q, not both", "path", "content_base64"))
 				case v[0] != "":
-					return request.BuildUploadFromPath(ws, v[0]), nil
+					return request.BuildUploadFromPath(ws, v[0])
 				case v[1] != "":
 					raw, err := base64.StdEncoding.DecodeString(v[1])
 					if err != nil {
-						return request.HTTPRequest{}, fmt.Errorf("input field %q is not valid base64: %w", "content_base64", err)
+						return r.fail(fmt.Errorf("input field %q is not valid base64: %w", "content_base64", err))
 					}
-					return request.BuildUploadPut(ws, raw), nil
+					return request.BuildUploadPut(ws, raw)
 				default:
-					return request.HTTPRequest{}, fmt.Errorf("give %q or %q", "path", "content_base64")
+					return r.fail(fmt.Errorf("give %q or %q", "path", "content_base64"))
 				}
 			}),
 			"upload_get": func() Action {
-				e := act("GET /v1/workspaces/{id}/uploads/{uid}", Input{"workspace": "ws1", "id": "upl_01ABC"}, func(in Input) (request.HTTPRequest, error) {
-					v, err := in.reqStrs("workspace", "id")
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
-					return mcpGet(request.BuildUploadGetPath(v[0], v[1])), nil
+				e := act("GET /v1/workspaces/{id}/uploads/{uid}", Input{"workspace": "ws1", "id": "upl_01ABC"}, func(r *reader) request.HTTPRequest {
+					return mcpGet(request.BuildUploadGetPath(r.reqStr("workspace"), r.reqStr("id")))
 				})
 				e.Transform = fileGetTransform
 				return bound(e, false)
 			}(),
-			"list": fileEntry(Input{"owner": "workspace", "workspace": "ws1", "prefix": "reports/"}, Input.buildFileList, "GET /v1/workspaces/{id}/files", "GET /v1/jobs/{name}/files", "GET /v1/skills/{name}/files", "GET /v1/templates/{name}/files"),
+			"list": fileEntry(Input{"owner": "workspace", "workspace": "ws1", "prefix": "reports/"}, (*reader).buildFileList, "GET /v1/workspaces/{id}/files", "GET /v1/jobs/{name}/files", "GET /v1/skills/{name}/files", "GET /v1/templates/{name}/files"),
 			"get": func() Action {
 				e := fileEntry(
 					Input{"owner": "workspace", "workspace": "ws1", "path": "reports/a.md"},
-					Input.buildFileGet,
+					(*reader).buildFileGet,
 					"GET /v1/workspaces/{id}/files/{path...}", "GET /v1/jobs/{name}/files/{path...}", "GET /v1/skills/{name}/files/{path...}", "GET /v1/templates/{name}/files/{path...}",
 				)
 				e.Transform = fileGetTransform
@@ -2370,13 +1464,13 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 			}(),
 			"put": fileEntry(
 				Input{"owner": "workspace", "workspace": "ws1", "path": "reports/a.md", "content": "# hi\n"},
-				Input.buildFilePut,
+				(*reader).buildFilePut,
 				"PUT /v1/workspaces/{id}/files/{path...}", "PUT /v1/jobs/{name}/files/{path...}", "PUT /v1/skills/{name}/files/{path...}", "PUT /v1/templates/{name}/files/{path...}",
 			),
 			"delete": func() Action {
 				e := fileEntry(
 					Input{"owner": "workspace", "workspace": "ws1", "path": "reports/a.md", "confirm": true},
-					Input.buildFileDelete,
+					(*reader).buildFileDelete,
 					"DELETE /v1/workspaces/{id}/files/{path...}", "DELETE /v1/jobs/{name}/files/{path...}", "DELETE /v1/skills/{name}/files/{path...}", "DELETE /v1/templates/{name}/files/{path...}",
 				)
 				e.Destructive = true
@@ -2384,18 +1478,18 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 			}(),
 			"mkdir": fileEntry(
 				Input{"owner": "workspace", "workspace": "ws1", "path": "reports/2026"},
-				Input.buildFolderCreate,
+				(*reader).buildFolderCreate,
 				"POST /v1/workspaces/{id}/folders/{path...}", "POST /v1/jobs/{name}/folders/{path...}", "POST /v1/skills/{name}/folders/{path...}", "POST /v1/templates/{name}/folders/{path...}",
 			),
 			"move": fileEntry(
 				Input{"owner": "workspace", "workspace": "ws1", "from": "reports/a.md", "to": "archive/a.md"},
-				Input.buildFileMove,
+				(*reader).buildFileMove,
 				"POST /v1/workspaces/{id}/files/move", "POST /v1/jobs/{name}/files/move", "POST /v1/skills/{name}/files/move", "POST /v1/templates/{name}/files/move",
 			),
 			"rmdir": func() Action {
 				e := fileEntry(
 					Input{"owner": "workspace", "workspace": "ws1", "path": "reports", "confirm": true},
-					Input.buildFolderDelete,
+					(*reader).buildFolderDelete,
 					"DELETE /v1/workspaces/{id}/folders/{path...}", "DELETE /v1/jobs/{name}/folders/{path...}", "DELETE /v1/skills/{name}/folders/{path...}", "DELETE /v1/templates/{name}/folders/{path...}",
 				)
 				e.Destructive = true
@@ -2404,233 +1498,125 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 		},
 
 		"harness": {
-			"list": act("GET /v1/harnesses", Input{}, func(Input) (request.HTTPRequest, error) {
-				return mcpGet(request.BuildHarnessesListPath()), nil
+			"list": act("GET /v1/harnesses", Input{}, func(*reader) request.HTTPRequest {
+				return mcpGet(request.BuildHarnessesListPath())
 			}),
 			"patch": actSamples("PATCH /v1/harnesses/{name}", Input{"name": "claude", "enabled": true, "auth_mode": "shared", "model": "opus", "effort": "high", "approval": "ask", "pause_at": 99, "backup": "claude-sling", "updates": "auto", "version": "2.1.4", "compat": map[string]any{"claude": map[string]any{"hooks": false}}, "preferences": map[string]any{"hooks": "off"}},
 				[]Input{{"name": "codex-zai", "service": map[string]any{"address": "https://api.z.ai/api/v1", "model": "glm-5.4"}}, {"name": "codex-zai", "service": nil}},
-				func(in Input) (request.HTTPRequest, error) {
-					name, err := in.reqStr("name")
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
-					body := in.pick("enabled", "auth_mode", "model", "effort", "approval", "pause_at", "backup", "updates", "version", "compat", "preferences", "label", "env", "service")
+				func(r *reader) request.HTTPRequest {
+					name := r.reqStr("name")
+					body := r.pick("enabled", "auth_mode", "model", "effort", "approval", "pause_at", "backup", "updates", "version", "compat", "preferences", "label", "env", "service")
 					if len(body) == 0 {
-						return request.HTTPRequest{}, fmt.Errorf("set at least one of enabled, auth_mode, model, effort, approval, pause_at, backup, updates, version, compat, preferences, label, env, service")
+						return r.fail(fmt.Errorf("set at least one of enabled, auth_mode, model, effort, approval, pause_at, backup, updates, version, compat, preferences, label, env, service"))
 					}
-					if err := in.checkHarnessEnv("/settings/harnesses?configure=" + url.QueryEscape(name) + "&tab=auth"); err != nil {
-						return request.HTTPRequest{}, err
-					}
-					return request.BuildHarnessPatch(name, body), nil
+					r.checkHarnessEnv("/settings/harnesses?configure=" + url.QueryEscape(name) + "&tab=auth")
+					return request.BuildHarnessPatch(name, body)
 				}),
 			"create": actSamples("POST /v1/harnesses", Input{"name": "claude-work", "base": "claude", "label": "Claude (work)", "auth_mode": "separate", "model": "opus", "env": map[string]any{"ANTHROPIC_BASE_URL": map[string]any{"value": "https://api.example.com"}}},
 				[]Input{{"name": "codex-zai", "base": "codex", "service": map[string]any{"address": "https://api.z.ai/api/v1", "model": "glm-5.4"}}},
-				func(in Input) (request.HTTPRequest, error) {
-					v, err := in.reqStrs("name", "base")
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
-					if err := in.checkHarnessEnv("/settings/harnesses?create=" + url.QueryEscape(v[1])); err != nil {
-						return request.HTTPRequest{}, err
-					}
-					return request.BuildHarnessCreate(in.pick("name", "base", "label", "auth_mode", "model", "effort", "env", "service")), nil
+				func(r *reader) request.HTTPRequest {
+					v := r.reqStrs("name", "base")
+					r.checkHarnessEnv("/settings/harnesses?create=" + url.QueryEscape(v[1]))
+					return request.BuildHarnessCreate(r.pick("name", "base", "label", "auth_mode", "model", "effort", "env", "service"))
 				}),
-			"delete": del("DELETE /v1/harnesses/{name}", Input{"name": "claude-work", "move_to": "claude"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.head("name", "move_to")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildHarnessDelete(v[0], v[1]), nil
+			"delete": del("DELETE /v1/harnesses/{name}", Input{"name": "claude-work", "move_to": "claude"}, func(r *reader) request.HTTPRequest {
+				return request.BuildHarnessDelete(r.reqStr("name"), r.str("move_to"))
 			}),
 			"ensure": idReq("POST /v1/harnesses/{name}/ensure", "name", "claude", request.BuildHarnessEnsure),
-			"install": act("POST /v1/harnesses/{name}/install", Input{"name": "claude", "version": "2.1.4"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.strs("name", "version")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
+			"install": act("POST /v1/harnesses/{name}/install", Input{"name": "claude", "version": "2.1.4"}, func(r *reader) request.HTTPRequest {
+				v := r.strs("name", "version")
 				if v[0] == "" {
-					return request.HTTPRequest{}, fmt.Errorf("name is required")
+					return r.fail(fmt.Errorf("name is required"))
 				}
-				return request.BuildHarnessInstall(v[0], v[1]), nil
+				return request.BuildHarnessInstall(v[0], v[1])
 			}),
 			"update":         idReq("POST /v1/harnesses/{name}/update", "name", "claude", request.BuildHarnessUpdate),
 			"check_versions": idReq("POST /v1/harnesses/{name}/versions/check", "name", "claude", request.BuildHarnessVersionsCheck),
-			"auth": act("GET /v1/harnesses/{name}/auth", Input{"name": "claude"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.head("name")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				live, err := in.flag("live")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildHarnessAuthGet(v[0], live), nil
+			"auth": act("GET /v1/harnesses/{name}/auth", Input{"name": "claude"}, func(r *reader) request.HTTPRequest {
+				return request.BuildHarnessAuthGet(r.reqStr("name"), r.flag("live"))
 			}),
 			"models": idReq("GET /v1/harnesses/{name}/models", "name", "claude", request.BuildHarnessModels),
-			"usage": act("GET /v1/harnesses/usage", Input{}, func(Input) (request.HTTPRequest, error) {
-				return request.BuildHarnessUsage(), nil
+			"usage": act("GET /v1/harnesses/usage", Input{}, func(*reader) request.HTTPRequest {
+				return request.BuildHarnessUsage()
 			}),
-			"usage_refresh": act("POST /v1/harnesses/usage/refresh", Input{"harness": "claude"}, func(in Input) (request.HTTPRequest, error) {
-				name, err := in.str("harness")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildHarnessUsageRefresh(name), nil
+			"usage_refresh": act("POST /v1/harnesses/usage/refresh", Input{"harness": "claude"}, func(r *reader) request.HTTPRequest {
+				return request.BuildHarnessUsageRefresh(r.str("harness"))
 			}),
-			"login_start": act("POST /v1/harnesses/{name}/login", Input{"name": "claude", "mode": "shared"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.head("name", "mode", "provider")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildHarnessLoginStart(v[0], v[1], v[2]), nil
+			"login_start": act("POST /v1/harnesses/{name}/login", Input{"name": "claude", "mode": "shared"}, func(r *reader) request.HTTPRequest {
+				return request.BuildHarnessLoginStart(r.reqStr("name"), r.str("mode"), r.str("provider"))
 			}),
-			"login_token": act("POST /v1/harnesses/{name}/login", Input{"name": "opencode", "token": "sk-...", "provider": "anthropic"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.head("name", "token", "provider")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
+			"login_token": act("POST /v1/harnesses/{name}/login", Input{"name": "opencode", "token": "sk-...", "provider": "anthropic"}, func(r *reader) request.HTTPRequest {
+				v := r.head("name", "token", "provider")
 				if v[1] == "" {
-					return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "token")
+					return r.missing("token")
 				}
-				return request.BuildHarnessLoginToken(v[0], v[1], v[2]), nil
+				return request.BuildHarnessLoginToken(v[0], v[1], v[2])
 			}),
 			"providers":       idReq("GET /v1/harnesses/{name}/providers", "name", "opencode", request.BuildHarnessProviders),
 			"machine_service": idReq("GET /v1/harnesses/{name}/machine-service", "name", "codex", request.BuildHarnessMachineService),
 			"files":           idReq("GET /v1/harnesses/{name}/files", "name", "claude", request.BuildHarnessFiles),
-			"file_read": act("GET /v1/harnesses/{name}/files/{key}", Input{"name": "claude", "key": "settings_prefs", "side": "trebi"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.head("name", "key", "side")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
+			"file_read": act("GET /v1/harnesses/{name}/files/{key}", Input{"name": "claude", "key": "settings_prefs", "side": "trebi"}, func(r *reader) request.HTTPRequest {
+				v := r.head("name", "key", "side")
 				if v[1] == "" {
-					return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "key")
+					return r.missing("key")
 				}
-				return request.BuildHarnessFileRead(v[0], v[1], v[2]), nil
+				return request.BuildHarnessFileRead(v[0], v[1], v[2])
 			}),
-			"file_own": act("POST /v1/harnesses/{name}/files/{key}/own", Input{"name": "claude", "key": "settings_prefs", "start": "user"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.head("name", "key", "start")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
+			"file_own": act("POST /v1/harnesses/{name}/files/{key}/own", Input{"name": "claude", "key": "settings_prefs", "start": "user"}, func(r *reader) request.HTTPRequest {
+				v := r.head("name", "key", "start")
 				if v[1] == "" {
-					return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "key")
+					return r.missing("key")
 				}
-				return request.BuildHarnessFileOwn(v[0], v[1], v[2]), nil
+				return request.BuildHarnessFileOwn(v[0], v[1], v[2])
 			}),
-			"file_write": act("PUT /v1/harnesses/{name}/files/{key}", Input{"name": "claude", "key": "settings_prefs", "content": "{}\n", "etag": "abc"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.head("name", "key", "content", "etag")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
+			"file_write": act("PUT /v1/harnesses/{name}/files/{key}", Input{"name": "claude", "key": "settings_prefs", "content": "{}\n", "etag": "abc"}, func(r *reader) request.HTTPRequest {
+				v := r.head("name", "key", "content", "etag")
 				if v[1] == "" {
-					return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "key")
+					return r.missing("key")
 				}
-				return request.BuildHarnessFileWrite(v[0], v[1], v[2], v[3]), nil
+				return request.BuildHarnessFileWrite(v[0], v[1], v[2], v[3])
 			}),
-			"file_reset": del("DELETE /v1/harnesses/{name}/files/{key}/own", Input{"name": "claude", "key": "settings_prefs", "confirm": true}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.head("name", "key")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				if v[1] == "" {
-					return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "key")
-				}
-				confirm, err := in.flag("confirm")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildHarnessFileReset(v[0], v[1], confirm), nil
+			"file_reset": del("DELETE /v1/harnesses/{name}/files/{key}/own", Input{"name": "claude", "key": "settings_prefs", "confirm": true}, func(r *reader) request.HTTPRequest {
+				v := r.reqStrs("name", "key")
+				return request.BuildHarnessFileReset(v[0], v[1], r.flag("confirm"))
 			}),
-			"login_code": act("POST /v1/harnesses/{name}/login", Input{"name": "claude", "code": "1234"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.head("name", "code")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				if v[1] == "" {
-					return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "code")
-				}
-				return request.BuildHarnessLoginCode(v[0], v[1]), nil
+			"login_code": act("POST /v1/harnesses/{name}/login", Input{"name": "claude", "code": "1234"}, func(r *reader) request.HTTPRequest {
+				return request.BuildHarnessLoginCode(r.reqStr("name"), r.reqStr("code"))
 			}),
 			"login_status": idReq("GET /v1/harnesses/{name}/login", "name", "claude", request.BuildHarnessLoginGet),
 			"login_cancel": idDel("DELETE /v1/harnesses/{name}/login", "name", "claude", request.BuildHarnessLoginCancel),
-			"logout": act("POST /v1/harnesses/{name}/logout", Input{"name": "claude"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.head("name", "mode")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				confirm, err := in.flag("confirm")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildHarnessLogout(v[0], v[1], confirm), nil
+			"logout": act("POST /v1/harnesses/{name}/logout", Input{"name": "claude"}, func(r *reader) request.HTTPRequest {
+				return request.BuildHarnessLogout(r.reqStr("name"), r.str("mode"), r.flag("confirm"))
 			}),
 			"hooks": idReq("GET /v1/harnesses/{name}/hooks", "name", "claude", func(name string) request.HTTPRequest {
 				return request.BuildHarnessHooks(name, nil)
 			}),
-			"set_hooks": act("PUT /v1/harnesses/{name}/hooks", Input{"name": "claude", "on": true}, func(in Input) (request.HTTPRequest, error) {
-				name, err := in.reqStr("name")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				on, err := in.optBool("on")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
+			"set_hooks": act("PUT /v1/harnesses/{name}/hooks", Input{"name": "claude", "on": true}, func(r *reader) request.HTTPRequest {
+				name := r.reqStr("name")
+				on := r.optBool("on")
 				if on == nil {
-					return request.HTTPRequest{}, errors.New("on is required")
+					return r.fail(errors.New("on is required"))
 				}
-				return request.BuildHarnessHooks(name, on), nil
+				return request.BuildHarnessHooks(name, on)
 			}),
 		},
 
 		"connector": {
-			"list": act("GET /v1/connectors", Input{}, func(in Input) (request.HTTPRequest, error) {
-				limit, _, err := in.num("limit")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				v, err := in.strs("capability", "provenance", "workspace")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return mcpGet(request.BuildConnectorsListPath(limit, v[0], v[1], v[2])), nil
+			"list": act("GET /v1/connectors", Input{}, func(r *reader) request.HTTPRequest {
+				return mcpGet(request.BuildConnectorsListPath(r.int("limit"), r.str("capability"), r.str("provenance"), r.str("workspace")))
 			}),
-			"show": act("GET /v1/connectors/{ref}", Input{"connector": "mail"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.head("connector", "workspace")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return mcpGet(request.BuildConnectorGetPath(v[0], v[1])), nil
+			"show": act("GET /v1/connectors/{ref}", Input{"connector": "mail"}, func(r *reader) request.HTTPRequest {
+				return mcpGet(request.BuildConnectorGetPath(r.reqStr("connector"), r.str("workspace")))
 			}),
-			"search": act("GET /v1/connectors/catalog", Input{"q": "github", "registry": "official", "limit": float64(30), "cursor": "CUR1"}, func(in Input) (request.HTTPRequest, error) {
-				query, err := in.str("q")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				registryName, err := in.str("registry")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				cursor, err := in.str("cursor")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				limit, _, err := in.num("limit")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return mcpGet(request.BuildConnectorCatalogPath(query, registryName, cursor, limit)), nil
+			"search": act("GET /v1/connectors/catalog", Input{"q": "github", "registry": "official", "limit": float64(30), "cursor": "CUR1"}, func(r *reader) request.HTTPRequest {
+				return mcpGet(request.BuildConnectorCatalogPath(r.str("q"), r.str("registry"), r.str("cursor"), r.int("limit")))
 			}),
-			"catalog_entry": act("GET /v1/connectors/catalog/entry", Input{"registry": "official", "name": "acme/tool", "version": "1.0.0"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.head("name", "registry", "version")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return mcpGet(request.BuildConnectorCatalogEntryPath(v[1], v[0], v[2])), nil
+			"catalog_entry": act("GET /v1/connectors/catalog/entry", Input{"registry": "official", "name": "acme/tool", "version": "1.0.0"}, func(r *reader) request.HTTPRequest {
+				v := r.head("name", "registry", "version")
+				return mcpGet(request.BuildConnectorCatalogEntryPath(v[1], v[0], v[2]))
 			}),
-			"check_link": act("POST /v1/connectors/sources/check", Input{"url": "https://github.com/flarco/cli-tools/tree/main/vitally-cli"}, func(in Input) (request.HTTPRequest, error) {
-				link, err := in.reqStr("url")
-				return request.BuildConnectorSourceCheck(link), err
+			"check_link": act("POST /v1/connectors/sources/check", Input{"url": "https://github.com/flarco/cli-tools/tree/main/vitally-cli"}, func(r *reader) request.HTTPRequest {
+				return request.BuildConnectorSourceCheck(r.reqStr("url"))
 			}),
 			"install": actSamples("POST /v1/connectors/install", Input{
 				"registry":  "official",
@@ -2647,148 +1633,84 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				"source": map[string]any{"url": "https://github.com/flarco/cli-tools/tree/main/vitally-cli", "check_id": "chk_01k6abcdefghjkmnpqrstvwxyz"},
 				"force":  true,
 				"slug":   "vitally",
-			}}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.strs("name", "registry", "version", "slug", "track", "title")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
+			}}, func(r *reader) request.HTTPRequest {
+				v := r.strs("name", "registry", "version", "slug", "track", "title")
 				var src *request.ConnectorSource
-				if in["source"] != nil {
+				if r.in["source"] != nil {
 					src = &request.ConnectorSource{}
-					if err := in.decode("source", src); err != nil {
-						return request.HTTPRequest{}, err
-					}
+					r.decode("source", src)
 				}
 				if (v[0] == "") == (src == nil) {
-					return request.HTTPRequest{}, fmt.Errorf("give name or source: one of the two")
+					return r.fail(fmt.Errorf("give name or source: one of the two"))
 				}
-				force, err := in.flag("force")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				pkg, pkgOK, err := in.num("package")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
+				force := r.flag("force")
+				pkg, pkgOK := r.num("package")
 				if !pkgOK {
 					pkg = -1
 				}
-				remote, remoteOK, err := in.num("remote")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
+				remote, remoteOK := r.num("remote")
 				if !remoteOK {
 					remote = -1
 				}
-				inputs, err := in.strMap("inputs")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				scope, err := in.scope()
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				ws, err := in.str("workspace")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				recv, err := in.obj("receive")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
 				return request.ConnectorInstall{
-					Registry: v[1], Name: v[0], Version: v[2], Slug: v[3], Track: v[4], Title: v[5],
-					Package: pkg, Remote: remote, Inputs: inputs,
-					Source: src, Force: force, Scope: scope, Workspace: ws, Receive: recv,
-				}.Build(), nil
+					Registry: v[1], Name: v[0], Version: v[2], Slug: v[3], Track: v[4], Title: v[5], Package: pkg, Remote: remote,
+					Inputs: r.strMap("inputs"), Source: src, Force: force, Scope: r.scope(), Workspace: r.str("workspace"),
+					Receive: r.obj("receive"),
+				}.Build()
 			}),
-			"versions": act("GET /v1/connectors/{ref}/versions", Input{"connector": "whatsapp"}, func(in Input) (request.HTTPRequest, error) {
-				ref, err := in.reqStr("connector")
-				return request.BuildConnectorVersions(ref), err
+			"versions": act("GET /v1/connectors/{ref}/versions", Input{"connector": "whatsapp"}, func(r *reader) request.HTTPRequest {
+				return request.BuildConnectorVersions(r.reqStr("connector"))
 			}),
 			"check_updates": func() Action {
-				e := multiAct(Input{"connector": "whatsapp"}, func(in Input) (request.HTTPRequest, error) {
-					ref, err := in.str("connector")
-					return request.BuildConnectorCheckUpdates(ref), err
+				e := multiAct(Input{"connector": "whatsapp"}, func(r *reader) request.HTTPRequest {
+					return request.BuildConnectorCheckUpdates(r.str("connector"))
 				}, "POST /v1/connectors/{ref}/check-updates", "POST /v1/connectors/check-updates")
 				e.Samples = []Input{{}}
 				return e
 			}(),
-			"update": act("POST /v1/connectors/{ref}/update", Input{"connector": "whatsapp", "version": "0.7.0"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.head("connector", "version")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildConnectorUpdate(v[0], v[1]), nil
+			"update": act("POST /v1/connectors/{ref}/update", Input{"connector": "whatsapp", "version": "0.7.0"}, func(r *reader) request.HTTPRequest {
+				return request.BuildConnectorUpdate(r.reqStr("connector"), r.str("version"))
 			}),
-			"capabilities": act("GET /v1/connectors/{ref}/capabilities", Input{"connector": "github", "workspace": "ws1"}, func(in Input) (request.HTTPRequest, error) {
-				c, err := in.connectorRef()
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				ws, err := in.str("workspace")
-				return request.BuildConnectorCapabilities(c, ws), err
+			"capabilities": act("GET /v1/connectors/{ref}/capabilities", Input{"connector": "github", "workspace": "ws1"}, func(r *reader) request.HTTPRequest {
+				return request.BuildConnectorCapabilities(r.connectorRef(), r.str("workspace"))
 			}),
-			"conformance": act("POST /v1/connectors/{ref}/conformance", Input{"connector": "whatsapp", "room": "123@g.us", "suites": []any{"protocol"}}, func(in Input) (request.HTTPRequest, error) {
-				c, err := in.connectorRef()
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				room, err := in.str("room")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				suites, err := in.strList("suites")
-				return request.BuildConnectorConformance(c, room, suites), err
+			"conformance": act("POST /v1/connectors/{ref}/conformance", Input{"connector": "whatsapp", "room": "123@g.us", "suites": []any{"protocol"}}, func(r *reader) request.HTTPRequest {
+				return request.BuildConnectorConformance(r.connectorRef(), r.str("room"), r.strList("suites"))
 			}),
-			"gc": act("POST /v1/connectors/gc", Input{"dry_run": true}, func(in Input) (request.HTTPRequest, error) {
-				dry, err := in.flag("dry_run")
-				return request.BuildConnectorGC(dry), err
+			"gc": act("POST /v1/connectors/gc", Input{"dry_run": true}, func(r *reader) request.HTTPRequest {
+				return request.BuildConnectorGC(r.flag("dry_run"))
 			}),
 			"package_install": actSamples("POST /v1/connectors/packages", Input{
 				"source": map[string]any{"catalog": "whatsapp", "version": "1.2.0"},
 			}, []Input{{
 				"source": map[string]any{"url": "https://github.com/flarco/cli-tools/tree/main/vitally-cli", "check_id": "chk_01k6abcdefghjkmnpqrstvwxyz"},
-			}}, func(in Input) (request.HTTPRequest, error) {
+			}}, func(r *reader) request.HTTPRequest {
 				var src request.ConnectorPackageSource
-				if err := in.decode("source", &src); err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildConnectorPackageInstall(src), nil
+				r.decode("source", &src)
+				return request.BuildConnectorPackageInstall(src)
 			}),
-			"package_list": act("GET /v1/connectors/packages", Input{}, func(Input) (request.HTTPRequest, error) {
-				return request.BuildConnectorPackages(), nil
+			"package_list": act("GET /v1/connectors/packages", Input{}, func(*reader) request.HTTPRequest {
+				return request.BuildConnectorPackages()
 			}),
-			"package_keep": act("PUT /v1/connectors/packages/keep", Input{"holder": "perception", "packages": []any{"whatsapp@1.2.0"}}, func(in Input) (request.HTTPRequest, error) {
-				holder, err := in.reqStr("holder")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				pkgs, err := in.strList("packages")
-				return request.BuildConnectorPackagesKeep(holder, pkgs), err
+			"package_keep": act("PUT /v1/connectors/packages/keep", Input{"holder": "perception", "packages": []any{"whatsapp@1.2.0"}}, func(r *reader) request.HTTPRequest {
+				return request.BuildConnectorPackagesKeep(r.reqStr("holder"), r.strList("packages"))
 			}),
 			"create": actSamples("POST /v1/connectors", Input{"connection": map[string]any{
 				"type": "whatsapp", "slug": "whatsapp-work", "title": "Work WhatsApp", "from": "catalog", "version": "1.2.0", "track": "minor",
-			}}, []Input{{"url": "https://mcp.granola.ai/mcp", "login": true, "connection": map[string]any{"title": "Granola"}}}, func(in Input) (request.HTTPRequest, error) {
-				conn, err := in.obj("connection")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				link, err := in.str("url")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
+			}}, []Input{{"url": "https://mcp.granola.ai/mcp", "login": true, "connection": map[string]any{"title": "Granola"}}}, func(r *reader) request.HTTPRequest {
+				conn := r.obj("connection")
+				link := r.str("url")
 				if conn == nil && link == "" {
-					return request.HTTPRequest{}, fmt.Errorf("give connection or url")
+					return r.fail(fmt.Errorf("give connection or url"))
 				}
 				if link == "" {
-					return request.BuildConnectorCreate(conn), nil
+					return request.BuildConnectorCreate(conn)
 				}
 				body := maps.Clone(conn)
 				if body == nil {
 					body = map[string]any{}
 				}
-				login, ok := in["login"]
+				login, ok := r.in["login"]
 				if !ok {
 					login = body["login"]
 				}
@@ -2798,379 +1720,178 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				switch login.(type) {
 				case bool, string:
 				default:
-					return request.HTTPRequest{}, fmt.Errorf("input field \"login\" must be a boolean or string")
+					return r.fail(fmt.Errorf("input field \"login\" must be a boolean or string"))
 				}
 				body["url"], body["login"] = link, login
-				return request.BuildConnectorCreate(body), nil
+				return request.BuildConnectorCreate(body)
 			}),
-			"set": act("PATCH /v1/connectors/{ref}", Input{"connector": "whatsapp", "slug": "whatsapp-work", "title": "Work WhatsApp", "track": "minor", "scope": []any{"ops"}}, func(in Input) (request.HTTPRequest, error) {
-				ref, err := in.reqStr("connector")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				p := request.ConnectorPatch{Ref: ref}
-				if p.Slug, err = in.presentStr("slug"); err != nil {
-					return request.HTTPRequest{}, err
-				}
-				if p.Title, err = in.presentStr("title"); err != nil {
-					return request.HTTPRequest{}, err
-				}
-				if p.Version, err = in.presentStr("version"); err != nil {
-					return request.HTTPRequest{}, err
-				}
-				if p.Track, err = in.presentStr("track"); err != nil {
-					return request.HTTPRequest{}, err
-				}
-				if p.Login, err = in.presentStr("login"); err != nil {
-					return request.HTTPRequest{}, err
-				}
-				if p.Inputs, err = in.strMap("inputs"); err != nil {
-					return request.HTTPRequest{}, err
-				}
-				if p.Patch, err = in.block("patch"); err != nil {
-					return request.HTTPRequest{}, err
-				}
-				if p.Manifest, err = in.block("manifest"); err != nil {
-					return request.HTTPRequest{}, err
-				}
-				if p.Scope, err = in.scope(); err != nil {
-					return request.HTTPRequest{}, err
-				}
-				if p.Receive, err = in.obj("receive"); err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return p.Build(), nil
+			"set": act("PATCH /v1/connectors/{ref}", Input{"connector": "whatsapp", "slug": "whatsapp-work", "title": "Work WhatsApp", "track": "minor", "scope": []any{"ops"}}, func(r *reader) request.HTTPRequest {
+				return request.ConnectorPatch{
+					Ref: r.reqStr("connector"), Slug: r.presentStr("slug"), Title: r.presentStr("title"), Version: r.presentStr("version"),
+					Track: r.presentStr("track"), Login: r.presentStr("login"), Inputs: r.strMap("inputs"), Patch: r.block("patch"),
+					Manifest: r.block("manifest"), Scope: r.scope(), Receive: r.obj("receive"),
+				}.Build()
 			}),
 			"delete": confirmDel("DELETE /v1/connectors/{ref}", "connector", "mail", request.BuildConnectorDelete),
-			"connect": act("POST /v1/connectors/{ref}/connect", Input{"connector": "mail"}, func(in Input) (request.HTTPRequest, error) {
-				c, err := in.connectorRef()
-				return request.BuildConnectorConnect(c), err
+			"connect": act("POST /v1/connectors/{ref}/connect", Input{"connector": "mail"}, func(r *reader) request.HTTPRequest {
+				return request.BuildConnectorConnect(r.connectorRef())
 			}),
-			"disconnect": act("POST /v1/connectors/{ref}/disconnect", Input{"connector": "mail"}, func(in Input) (request.HTTPRequest, error) {
-				c, err := in.connectorRef()
-				return request.BuildConnectorDisconnect(c), err
+			"disconnect": act("POST /v1/connectors/{ref}/disconnect", Input{"connector": "mail"}, func(r *reader) request.HTTPRequest {
+				return request.BuildConnectorDisconnect(r.connectorRef())
 			}),
-			"restart": act("POST /v1/connectors/{ref}/restart", Input{"connector": "mail"}, func(in Input) (request.HTTPRequest, error) {
-				c, err := in.connectorRef()
-				return request.BuildConnectorRestart(c), err
+			"restart": act("POST /v1/connectors/{ref}/restart", Input{"connector": "mail"}, func(r *reader) request.HTTPRequest {
+				return request.BuildConnectorRestart(r.connectorRef())
 			}),
-			"test": act("POST /v1/connectors/{ref}/test", Input{"connector": "mail", "event": map[string]any{"kind": "mail"}}, func(in Input) (request.HTTPRequest, error) {
-				ref, err := in.reqStr("connector")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildConnectorTest(ref, in.value("event")), nil
+			"test": act("POST /v1/connectors/{ref}/test", Input{"connector": "mail", "event": map[string]any{"kind": "mail"}}, func(r *reader) request.HTTPRequest {
+				return request.BuildConnectorTest(r.reqStr("connector"), r.in["event"])
 			}),
 			"logs": func() Action {
-				e := act("GET /v1/connectors/{ref}/logs", Input{"connector": "mail"}, func(in Input) (request.HTTPRequest, error) {
-					c, err := in.connectorRef()
-					return mcpGet(request.BuildConnectorLogsPath(c, false)), err // follow is not available over MCP
+				e := act("GET /v1/connectors/{ref}/logs", Input{"connector": "mail"}, func(r *reader) request.HTTPRequest {
+					return mcpGet(request.BuildConnectorLogsPath(r.connectorRef(), false)) // follow is not available over MCP
 				})
 				e.Transform = logLinesTransform
 				return bound(e, true)
 			}(),
-			"cursor_show": act("GET /v1/connectors/{ref}/cursor", Input{"connector": "mail"}, func(in Input) (request.HTTPRequest, error) {
-				c, err := in.connectorRef()
-				return request.BuildConnectorCursorGet(c), err
+			"cursor_show": act("GET /v1/connectors/{ref}/cursor", Input{"connector": "mail"}, func(r *reader) request.HTTPRequest {
+				return request.BuildConnectorCursorGet(r.connectorRef())
 			}),
-			"cursor_set": act("PUT /v1/connectors/{ref}/cursor", Input{"connector": "mail", "last_event_id": "42"}, func(in Input) (request.HTTPRequest, error) {
-				c, err := in.connectorRef()
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				id, err := in.reqStr("last_event_id")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildConnectorCursorSet(c, id), nil
+			"cursor_set": act("PUT /v1/connectors/{ref}/cursor", Input{"connector": "mail", "last_event_id": "42"}, func(r *reader) request.HTTPRequest {
+				return request.BuildConnectorCursorSet(r.connectorRef(), r.reqStr("last_event_id"))
 			}),
-			"cursor_reset": act("PUT /v1/connectors/{ref}/cursor", Input{"connector": "mail"}, func(in Input) (request.HTTPRequest, error) {
-				c, err := in.connectorRef()
-				return request.BuildConnectorCursorReset(c), err
+			"cursor_reset": act("PUT /v1/connectors/{ref}/cursor", Input{"connector": "mail"}, func(r *reader) request.HTTPRequest {
+				return request.BuildConnectorCursorReset(r.connectorRef())
 			}),
-			"override_show": act("GET /v1/workspaces/{id}/connectors/{ref}", Input{"workspace": "ws1", "connector": "whatsapp"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.reqStrs("workspace", "connector")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildConnectorOverrideGet(v[0], v[1]), nil
+			"override_show": act("GET /v1/workspaces/{id}/connectors/{ref}", Input{"workspace": "ws1", "connector": "whatsapp"}, func(r *reader) request.HTTPRequest {
+				return request.BuildConnectorOverrideGet(r.reqStr("workspace"), r.reqStr("connector"))
 			}),
 			"override_set": act("PUT /v1/workspaces/{id}/connectors/{ref}", Input{
 				"workspace": "ws1", "connector": "whatsapp",
 				"patch":    map[string]any{"actions": map[string]any{"cli": map[string]any{"commands": []any{"whatsapp-cli"}}}},
 				"disabled": false,
-			}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.reqStrs("workspace", "connector")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				layer := in.pick("patch", "disabled")
-				return request.BuildConnectorOverrideSet(v[0], v[1], layer), nil
+			}, func(r *reader) request.HTTPRequest {
+				return request.BuildConnectorOverrideSet(r.reqStr("workspace"), r.reqStr("connector"), r.pick("patch", "disabled"))
 			}),
-			"override_delete": act("DELETE /v1/workspaces/{id}/connectors/{ref}", Input{"workspace": "ws1", "connector": "whatsapp"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.reqStrs("workspace", "connector")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildConnectorOverrideDelete(v[0], v[1]), nil
+			"override_delete": act("DELETE /v1/workspaces/{id}/connectors/{ref}", Input{"workspace": "ws1", "connector": "whatsapp"}, func(r *reader) request.HTTPRequest {
+				return request.BuildConnectorOverrideDelete(r.reqStr("workspace"), r.reqStr("connector"))
 			}),
-			"login_methods": act("GET /v1/connectors/{ref}/login/methods", Input{"connector": "slack"}, func(in Input) (request.HTTPRequest, error) {
-				c, err := in.connectorRef()
-				return request.BuildConnectorLoginMethods(c), err
+			"login_methods": act("GET /v1/connectors/{ref}/login/methods", Input{"connector": "slack"}, func(r *reader) request.HTTPRequest {
+				return request.BuildConnectorLoginMethods(r.connectorRef())
 			}),
-			"login": act("POST /v1/connectors/{ref}/login", Input{"connector": "whatsapp", "method": "qr"}, func(in Input) (request.HTTPRequest, error) {
-				c, err := in.connectorRef()
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				method, err := in.str("method")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildConnectorLogin(c, method), nil
+			"login": act("POST /v1/connectors/{ref}/login", Input{"connector": "whatsapp", "method": "qr"}, func(r *reader) request.HTTPRequest {
+				return request.BuildConnectorLogin(r.connectorRef(), r.str("method"))
 			}),
 			"login_submit": act("POST /v1/connectors/{ref}/login/{flow_id}", Input{
 				"connector": "slack", "flow_id": "f1", "fields": map[string]any{"workspaces": []any{"T01", "T02"}},
-			}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.reqStrs("connector", "flow_id")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				fields, err := in.obj("fields")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildConnectorLoginSubmit(v[0], v[1], fields), nil
+			}, func(r *reader) request.HTTPRequest {
+				return request.BuildConnectorLoginSubmit(r.reqStr("connector"), r.reqStr("flow_id"), r.obj("fields"))
 			}),
-			"login_cancel": act("DELETE /v1/connectors/{ref}/login/{flow_id}", Input{"connector": "whatsapp", "flow_id": "f1"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.reqStrs("connector", "flow_id")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildConnectorLoginCancel(v[0], v[1]), nil
+			"login_cancel": act("DELETE /v1/connectors/{ref}/login/{flow_id}", Input{"connector": "whatsapp", "flow_id": "f1"}, func(r *reader) request.HTTPRequest {
+				return request.BuildConnectorLoginCancel(r.reqStr("connector"), r.reqStr("flow_id"))
 			}),
-			"logout": act("POST /v1/connectors/{ref}/logout", Input{"connector": "whatsapp"}, func(in Input) (request.HTTPRequest, error) {
-				c, err := in.connectorRef()
-				return request.BuildConnectorLogout(c), err
+			"logout": act("POST /v1/connectors/{ref}/logout", Input{"connector": "whatsapp"}, func(r *reader) request.HTTPRequest {
+				return request.BuildConnectorLogout(r.connectorRef())
 			}),
-			"login_status": act("GET /v1/connectors/{ref}/login/{flow_id}", Input{"connector": "granola", "flow_id": "f1", "wait": float64(30)}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.reqStrs("connector", "flow_id")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				wait, ok, err := in.num("wait")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
+			"login_status": act("GET /v1/connectors/{ref}/login/{flow_id}", Input{"connector": "granola", "flow_id": "f1", "wait": float64(30)}, func(r *reader) request.HTTPRequest {
+				v := r.reqStrs("connector", "flow_id")
+				wait, ok := r.num("wait")
 				if !ok {
 					wait = 30
 				}
-				return request.BuildConnectorLoginStatus(v[0], v[1], wait), nil
+				return request.BuildConnectorLoginStatus(v[0], v[1], wait)
 			}),
-			"oauth_show": act("GET /v1/connectors/{ref}/oauth", Input{"connector": "granola"}, func(in Input) (request.HTTPRequest, error) {
-				c, err := in.connectorRef()
-				return request.BuildConnectorOAuthGet(c), err
+			"oauth_show": act("GET /v1/connectors/{ref}/oauth", Input{"connector": "granola"}, func(r *reader) request.HTTPRequest {
+				return request.BuildConnectorOAuthGet(r.connectorRef())
 			}),
 			"oauth_set": act("PATCH /v1/connectors/{ref}/oauth", Input{
 				"connector": "granola", "mode": "header", "return": "auto", "client_id": "my-app", "client_secret_name": "granola_app_secret", "scopes": []any{"read"},
-			}, func(in Input) (request.HTTPRequest, error) {
-				c, err := in.connectorRef()
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				set := request.ConnectorOAuthSet{Ref: c}
-				for k, dst := range map[string]**string{"mode": &set.Mode, "return": &set.Return, "registration": &set.Registration, "client_id": &set.ClientID} {
-					if *dst, err = in.presentStr(k); err != nil {
-						return request.HTTPRequest{}, err
-					}
-				}
-				if set.Scopes, err = in.strList("scopes"); err != nil {
-					return request.HTTPRequest{}, err
-				}
-				set.ClientSecretName, err = in.str("client_secret_name")
-				return set.Build(), err
+			}, func(r *reader) request.HTTPRequest {
+				return request.ConnectorOAuthSet{
+					Ref: r.connectorRef(), Mode: r.presentStr("mode"), Return: r.presentStr("return"),
+					Registration: r.presentStr("registration"), ClientID: r.presentStr("client_id"), Scopes: r.strList("scopes"),
+					ClientSecretName: r.str("client_secret_name"),
+				}.Build()
 			}),
-			"rooms": act("GET /v1/connectors/{ref}/rooms", Input{"connector": "whatsapp", "q": "family"}, func(in Input) (request.HTTPRequest, error) {
-				c, err := in.connectorRef()
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				v, err := in.strs("q", "kind", "cursor")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				limit, _, err := in.num("limit")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return mcpGet(request.BuildConnectorRoomsPath(c, v[0], v[1], v[2], limit)), nil
+			"rooms": act("GET /v1/connectors/{ref}/rooms", Input{"connector": "whatsapp", "q": "family"}, func(r *reader) request.HTTPRequest {
+				return mcpGet(request.BuildConnectorRoomsPath(r.connectorRef(), r.str("q"), r.str("kind"), r.str("cursor"), r.int("limit")))
 			}),
-			"senders": act("GET /v1/connectors/{ref}/senders", Input{"connector": "whatsapp", "q": "ana"}, func(in Input) (request.HTTPRequest, error) {
-				c, err := in.connectorRef()
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				q, err := in.str("q")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				limit, _, err := in.num("limit")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return mcpGet(request.BuildConnectorSendersPath(c, q, limit)), nil
+			"senders": act("GET /v1/connectors/{ref}/senders", Input{"connector": "whatsapp", "q": "ana"}, func(r *reader) request.HTTPRequest {
+				return mcpGet(request.BuildConnectorSendersPath(r.connectorRef(), r.str("q"), r.int("limit")))
 			}),
-			"dependents": act("GET /v1/connectors/{ref}/dependents", Input{"connector": "whatsapp"}, func(in Input) (request.HTTPRequest, error) {
-				c, err := in.connectorRef()
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return mcpGet(request.BuildConnectorDependentsPath(c)), nil
+			"dependents": act("GET /v1/connectors/{ref}/dependents", Input{"connector": "whatsapp"}, func(r *reader) request.HTTPRequest {
+				return mcpGet(request.BuildConnectorDependentsPath(r.connectorRef()))
 			}),
-			"subscriptions": act("GET /v1/connectors/{ref}/subscriptions", Input{"connector": "github"}, func(in Input) (request.HTTPRequest, error) {
-				c, err := in.connectorRef()
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return mcpGet(request.BuildConnectorSubscriptionsPath(c)), nil
+			"subscriptions": act("GET /v1/connectors/{ref}/subscriptions", Input{"connector": "github"}, func(r *reader) request.HTTPRequest {
+				return mcpGet(request.BuildConnectorSubscriptionsPath(r.connectorRef()))
 			}),
 			"subscription_options": act("POST /v1/connectors/{ref}/subscriptions/options", Input{
 				"connector": "github", "field": "repository", "q": "trebi",
-			}, func(in Input) (request.HTTPRequest, error) {
-				c, err := in.connectorRef()
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				v, err := in.head("field", "q", "cursor")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				values, err := in.obj("values")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				limit, _, err := in.num("limit")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildConnectorSubscriptionOptions(c, v[0], v[1], values, v[2], limit), nil
+			}, func(r *reader) request.HTTPRequest {
+				c := r.connectorRef()
+				v := r.head("field", "q", "cursor")
+				return request.BuildConnectorSubscriptionOptions(c, v[0], v[1], r.obj("values"), v[2], r.int("limit"))
 			}),
 			"subscribe": act("POST /v1/connectors/{ref}/subscriptions", Input{
 				"connector": "github", "values": map[string]any{"repository": "trebi-ai/trebi"}, "types": []any{"pull_request"},
-			}, func(in Input) (request.HTTPRequest, error) {
-				c, values, types, err := in.subscriptionBody()
-				return request.BuildConnectorSubscribe(c, values, types), err
+			}, func(r *reader) request.HTTPRequest {
+				c, values, types := r.subscriptionBody()
+				return request.BuildConnectorSubscribe(c, values, types)
 			}),
 			"subscription_set": act("PATCH /v1/connectors/{ref}/subscriptions/{id}", Input{
 				"connector": "github", "id": "sub_01j9zq3k4m5n6p7r8s9t0v1w2x", "types": []any{"issue"},
-			}, func(in Input) (request.HTTPRequest, error) {
-				c, values, types, err := in.subscriptionBody()
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				id, err := in.reqStr("id")
-				return request.BuildConnectorSubscriptionSet(c, id, values, types), err
+			}, func(r *reader) request.HTTPRequest {
+				c, values, types := r.subscriptionBody()
+				return request.BuildConnectorSubscriptionSet(c, r.reqStr("id"), values, types)
 			}),
 			"unsubscribe": act("DELETE /v1/connectors/{ref}/subscriptions/{id}", Input{
 				"connector": "github", "id": "sub_01j9zq3k4m5n6p7r8s9t0v1w2x",
-			}, func(in Input) (request.HTTPRequest, error) {
-				c, err := in.connectorRef()
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				id, err := in.reqStr("id")
-				return request.BuildConnectorUnsubscribe(c, id), err
+			}, func(r *reader) request.HTTPRequest {
+				return request.BuildConnectorUnsubscribe(r.connectorRef(), r.reqStr("id"))
 			}),
 			"subscription_submit": act("POST /v1/connectors/{ref}/subscriptions/{id}/submit", Input{
 				"connector": "notion", "id": "sub_01j9zq3k4m5n6p7r8s9t0v1w2x", "fields": map[string]any{"signing_secret": "whsec_1"},
-			}, func(in Input) (request.HTTPRequest, error) {
-				c, err := in.connectorRef()
-				if err != nil {
-					return request.HTTPRequest{}, err
+			}, func(r *reader) request.HTTPRequest {
+				c := r.connectorRef()
+				id := r.reqStr("id")
+				fields := r.strMap("fields")
+				if fields == nil {
+					return r.missing("fields")
 				}
-				id, err := in.reqStr("id")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				fields, err := in.strMap("fields")
-				if err == nil && fields == nil {
-					err = fmt.Errorf("input field %q is required", "fields")
-				}
-				return request.BuildConnectorSubscriptionSubmit(c, id, fields), err
+				return request.BuildConnectorSubscriptionSubmit(c, id, fields)
 			}),
-			"subscriptions_sync": act("POST /v1/connectors/{ref}/subscriptions/sync", Input{"connector": "github"}, func(in Input) (request.HTTPRequest, error) {
-				c, err := in.connectorRef()
-				return request.BuildConnectorSubscriptionsSync(c), err
+			"subscriptions_sync": act("POST /v1/connectors/{ref}/subscriptions/sync", Input{"connector": "github"}, func(r *reader) request.HTTPRequest {
+				return request.BuildConnectorSubscriptionsSync(r.connectorRef())
 			}),
-			"threads": act("GET /v1/connectors/{ref}/rooms/{room}/threads", Input{"connector": "whatsapp", "room": "123@g.us"}, func(in Input) (request.HTTPRequest, error) {
-				c, err := in.connectorRef()
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				v, err := in.head("room", "cursor")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				limit, _, err := in.num("limit")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return mcpGet(request.BuildConnectorThreadsPath(c, v[0], v[1], limit)), nil
+			"threads": act("GET /v1/connectors/{ref}/rooms/{room}/threads", Input{"connector": "whatsapp", "room": "123@g.us"}, func(r *reader) request.HTTPRequest {
+				return mcpGet(request.BuildConnectorThreadsPath(r.connectorRef(), r.reqStr("room"), r.str("cursor"), r.int("limit")))
 			}),
-			"history": act("GET /v1/connectors/{ref}/rooms/{room}/messages", Input{"connector": "whatsapp", "room": "123@g.us", "limit": float64(20)}, func(in Input) (request.HTTPRequest, error) {
-				c, err := in.connectorRef()
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				v, err := in.strs("room", "thread", "before")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
+			"history": act("GET /v1/connectors/{ref}/rooms/{room}/messages", Input{"connector": "whatsapp", "room": "123@g.us", "limit": float64(20)}, func(r *reader) request.HTTPRequest {
+				c := r.connectorRef()
+				v := r.strs("room", "thread", "before")
 				if v[0] == "" {
-					return request.HTTPRequest{}, errors.New("room is required")
+					return r.fail(errors.New("room is required"))
 				}
-				limit, _, err := in.num("limit")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return mcpGet(request.BuildConnectorHistoryPath(c, v[0], v[1], v[2], limit)), nil
+				return mcpGet(request.BuildConnectorHistoryPath(c, v[0], v[1], v[2], r.int("limit")))
 			}),
 			"react": act("POST /v1/connectors/{ref}/rooms/{room}/messages/{message}/reactions", Input{
 				"connector": "discord", "workspace": "ws1", "room": "1180000000000000001", "message": "1290114512345678901", "emoji": "👀",
-			}, func(in Input) (request.HTTPRequest, error) {
-				s, err := in.roomSpec()
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return s.React()
+			}, func(r *reader) request.HTTPRequest {
+				return r.built(r.roomSpec().React())
 			}),
 			"thread_start": act("POST /v1/connectors/{ref}/rooms/{room}/threads", Input{
 				"connector": "discord", "workspace": "ws1", "room": "1180000000000000001", "title": "Daily report", "message": "1290114512345678901",
-			}, func(in Input) (request.HTTPRequest, error) {
-				s, err := in.roomSpec()
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return s.StartThread()
+			}, func(r *reader) request.HTTPRequest {
+				return r.built(r.roomSpec().StartThread())
 			}),
 			"thread_archive": act("POST /v1/connectors/{ref}/rooms/{room}/threads/{thread}/archive", Input{
 				"connector": "discord", "workspace": "ws1", "room": "1180000000000000001", "thread": "1290114500000000002",
-			}, func(in Input) (request.HTTPRequest, error) {
-				s, err := in.roomSpec()
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return s.ArchiveThread()
+			}, func(r *reader) request.HTTPRequest {
+				return r.built(r.roomSpec().ArchiveThread())
 			}),
 			"download": func() Action {
 				e := multiAct(Input{
 					"connector": "whatsapp", "workspace": "ws1", "room": "123@g.us", "message": "3EB0C431B3A2", "attachment": "a1",
-				}, func(in Input) (request.HTTPRequest, error) {
-					s, err := in.roomSpec()
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
-					return s.Download()
+				}, func(r *reader) request.HTTPRequest {
+					return r.built(r.roomSpec().Download())
 				},
 					"POST /v1/connectors/{ref}/rooms/{room}/messages/{message}/attachments/{attachment}/download",
 					"POST /v1/connectors/{ref}/rooms/{room}/messages/{message}/download")
@@ -3183,273 +1904,113 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 					{"connector": "whatsapp", "person": "5511999990000", "text": "Hi", "thread": "t1", "format": "markdown"},
 					{"connector": "whatsapp", "room": "123@g.us", "attachments": []any{map[string]any{"path": "reports/digest.pdf"}}},
 				},
-				func(in Input) (request.HTTPRequest, error) {
-					c, err := in.connectorRef()
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
-					v, err := in.strs("workspace", "room", "person", "thread", "text", "format", "key")
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
-					files, err := in.emailFiles()
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
-					return request.ChannelSendSpec{
-						Ref: c, Workspace: v[0], Room: v[1], Person: v[2], Thread: v[3], Text: v[4], Format: v[5], Key: v[6], Attachments: files,
-					}.Build()
+				func(r *reader) request.HTTPRequest {
+					return r.built(request.ChannelSendSpec{
+						Ref: r.connectorRef(), Workspace: r.str("workspace"), Room: r.str("room"), Person: r.str("person"),
+						Thread: r.str("thread"), Text: r.str("text"), Format: r.str("format"), Key: r.str("key"), Attachments: r.emailFiles(),
+					}.Build())
 				}),
-			"members": act("GET /v1/workspaces/{id}/rooms", Input{"workspace": "ws1"}, func(in Input) (request.HTTPRequest, error) {
-				ws, err := in.reqStr("workspace")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildWorkspaceRooms(ws), nil
+			"members": act("GET /v1/workspaces/{id}/rooms", Input{"workspace": "ws1"}, func(r *reader) request.HTTPRequest {
+				return request.BuildWorkspaceRooms(r.reqStr("workspace"))
 			}),
 			"share": act("PATCH /v1/workspaces/{id}/rooms/{connection}/{room}", Input{
 				"connector": "whatsapp", "room": "123@s.whatsapp.net", "workspace": "ws1", "shared": true, "confirm": true,
-			}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.head("connector", "room", "workspace")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
+			}, func(r *reader) request.HTTPRequest {
+				v := r.head("connector", "room", "workspace")
 				if v[1] == "" || v[2] == "" {
-					return request.HTTPRequest{}, errors.New("room and workspace are required")
+					return r.fail(errors.New("room and workspace are required"))
 				}
-				shared, err := in.optBool("shared")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
+				shared := r.optBool("shared")
 				if shared == nil {
-					return request.HTTPRequest{}, errors.New("shared is required: true or false")
+					return r.fail(errors.New("shared is required: true or false"))
 				}
-				confirm, err := in.flag("confirm")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildRoomShare(v[2], v[0], v[1], *shared, confirm), nil
+				return request.BuildRoomShare(v[2], v[0], v[1], *shared, r.flag("confirm"))
 			}),
 			"bind": act("POST /v1/connectors/{ref}/rooms/{room}/bind", Input{
 				"connector": "whatsapp", "room": "123@g.us", "workspace": "ws1", "operator": "triage",
-			}, func(in Input) (request.HTTPRequest, error) {
-				c, err := in.connectorRef()
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				ws, err := in.reqStr("workspace")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				v, err := in.head("room", "thread", "operator")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildConnectorBind(c, ws, v[0], v[1], v[2]), nil
+			}, func(r *reader) request.HTTPRequest {
+				return request.BuildConnectorBind(r.connectorRef(), r.reqStr("workspace"), r.reqStr("room"), r.str("thread"), r.str("operator"))
 			}),
-			"operations": act("GET /v1/connectors/{ref}/operations", Input{"connector": "warehouse"}, func(in Input) (request.HTTPRequest, error) {
-				c, err := in.connectorRef()
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				ws, err := in.str("workspace")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return mcpGet(request.BuildOperationsListPath(c.Ref, ws)), nil
+			"operations": act("GET /v1/connectors/{ref}/operations", Input{"connector": "warehouse"}, func(r *reader) request.HTTPRequest {
+				return mcpGet(request.BuildOperationsListPath(r.connectorRef().Ref, r.str("workspace")))
 			}),
 			"call": act("POST /v1/connectors/{ref}/operations/{op}/call",
 				Input{"connector": "warehouse", "operation": "query", "input": map[string]any{"sql": "select 1"}},
-				func(in Input) (request.HTTPRequest, error) {
-					c, err := in.connectorRef()
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
-					op, err := in.reqStr("operation")
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
-					ws, err := in.str("workspace")
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
-					input, err := in.obj("input")
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
-					return request.BuildOperationCall(c.Ref, op, ws, input), nil
+				func(r *reader) request.HTTPRequest {
+					return request.BuildOperationCall(r.connectorRef().Ref, r.reqStr("operation"), r.str("workspace"), r.obj("input"))
 				}),
 			"set_operation": act("PUT /v1/connectors/{ref}/operations/{op}",
 				Input{"connector": "warehouse", "operation": "query", "state": "ask"},
-				func(in Input) (request.HTTPRequest, error) {
-					c, err := in.connectorRef()
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
-					v, err := in.reqStrs("operation", "state")
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
-					return request.BuildOperationState(c.Ref, v[0], v[1]), nil
+				func(r *reader) request.HTTPRequest {
+					return request.BuildOperationState(r.connectorRef().Ref, r.reqStr("operation"), r.reqStr("state"))
 				}),
 		},
 
 		"event": {
-			"list": act("GET /v1/events", Input{}, func(in Input) (request.HTTPRequest, error) {
-				limit, _, err := in.num("limit")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				v, err := in.strs("cursor", "after", "connector", "workspace", "since", "q", "outcome", "accepts")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
+			"list": act("GET /v1/events", Input{}, func(r *reader) request.HTTPRequest {
 				// follow=1 blocks forever; only the paged read is exposed.
 				return mcpGet(request.EventsQuery{
-					Cursor: v[0], After: v[1], Connector: v[2], Workspace: v[3], Since: v[4], Q: v[5],
-					Outcome: v[6], Accepts: v[7], Limit: limit,
-				}.Path()), nil
+					Limit: r.int("limit"), Cursor: r.str("cursor"), After: r.str("after"), Connector: r.str("connector"),
+					Workspace: r.str("workspace"), Since: r.str("since"), Q: r.str("q"), Outcome: r.str("outcome"),
+					Accepts: r.str("accepts"),
+				}.Path())
 			}),
 			"show": idReq("GET /v1/events/{id}", "id", "01ABC", request.BuildEventGet),
 			"jobs": idReq("GET /v1/events/{id}/jobs", "id", "01ABC", request.BuildEventJobs),
-			"run": act("POST /v1/runs", Input{"id": "01ABC", "job": "reply", "workspace": "ws1", "inputs": map[string]any{"tone": "warm"}}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.reqStrs("id", "job")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				o, err := in.strs("workspace", "extra_prompt", "harness")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				spec := request.RunSpec{Event: v[0], Job: v[1], Workspace: o[0], ExtraPrompt: o[1], Harness: o[2]}
-				if spec.Inputs, err = in.obj("inputs"); err != nil {
-					return request.HTTPRequest{}, err
-				}
-				if spec.RouteID, err = in.str("route_id"); err != nil {
-					return request.HTTPRequest{}, err
-				}
-				if spec.Force, err = in.flag("force"); err != nil {
-					return request.HTTPRequest{}, err
-				}
-				if spec.DryRun, err = in.flag("dry_run"); err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return spec.BuildRunsCreate(), nil
+			"run": act("POST /v1/runs", Input{"id": "01ABC", "job": "reply", "workspace": "ws1", "inputs": map[string]any{"tone": "warm"}}, func(r *reader) request.HTTPRequest {
+				return request.RunSpec{
+					Event: r.reqStr("id"), Job: r.reqStr("job"), Workspace: r.str("workspace"), ExtraPrompt: r.str("extra_prompt"),
+					Harness: r.str("harness"), Inputs: r.obj("inputs"), RouteID: r.str("route_id"), Force: r.flag("force"),
+					DryRun: r.flag("dry_run"),
+				}.BuildRunsCreate()
 			}),
 			"retrigger": idReq("POST /v1/events/{id}/retrigger", "id", "01ABC", request.BuildEventsRetrigger),
-			"reroute": act("POST /v1/events/{id}/reroute", Input{"id": "01ABC", "workspace": "ws1", "to": "nobody"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.reqStrs("id", "to")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				ws, err := in.str("workspace")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				b := request.EventReroute{Workspace: ws, To: v[1]}
-				if b.Force, err = in.flag("force"); err != nil {
-					return request.HTTPRequest{}, err
-				}
-				if b.Ignore, err = in.flag("ignore"); err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildEventReroute(v[0], b), nil
+			"reroute": act("POST /v1/events/{id}/reroute", Input{"id": "01ABC", "workspace": "ws1", "to": "nobody"}, func(r *reader) request.HTTPRequest {
+				v := r.reqStrs("id", "to")
+				return request.BuildEventReroute(v[0], request.EventReroute{
+					To: v[1], Workspace: r.str("workspace"), Force: r.flag("force"), Ignore: r.flag("ignore"),
+				})
 			}),
-			"rules_test": act("POST /v1/rules/test", Input{"match": "kind = 'mail'", "event": map[string]any{"kind": "mail"}}, func(in Input) (request.HTTPRequest, error) {
-				t, err := in.ruleTest()
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				v, err := in.strs("event_id", "connector")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return t.Build(v[0], v[1], in.value("event")), nil
+			"rules_test": act("POST /v1/rules/test", Input{"match": "kind = 'mail'", "event": map[string]any{"kind": "mail"}}, func(r *reader) request.HTTPRequest {
+				return r.ruleTest().Build(r.str("event_id"), r.str("connector"), r.in["event"])
 			}),
-			"rules_test_batch": act("POST /v1/rules/test-batch", Input{"match": "kind = 'mail'", "event_ids": []any{"01ABC"}}, func(in Input) (request.HTTPRequest, error) {
-				t, err := in.ruleTest()
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				ids, err := in.strList("event_ids")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
+			"rules_test_batch": act("POST /v1/rules/test-batch", Input{"match": "kind = 'mail'", "event_ids": []any{"01ABC"}}, func(r *reader) request.HTTPRequest {
+				t := r.ruleTest()
+				ids := r.strList("event_ids")
 				if len(ids) == 0 {
-					return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "event_ids")
+					return r.missing("event_ids")
 				}
-				return t.BuildBatch(ids), nil
+				return t.BuildBatch(ids)
 			}),
-			"rules_fire": act("POST /v1/rules/fire", Input{"connector": "mail", "job": "nightly-sync", "match": "kind = 'mail'"}, func(in Input) (request.HTTPRequest, error) {
-				req, err := in.reqStrs("connector", "job", "match")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				v, err := in.strs("workspace", "extract")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				routeID, err := in.str("route_id")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildRulesFire(req[0], v[0], req[1], req[2], v[1], in.value("event"), routeID), nil
+			"rules_fire": act("POST /v1/rules/fire", Input{"connector": "mail", "job": "nightly-sync", "match": "kind = 'mail'"}, func(r *reader) request.HTTPRequest {
+				req := r.reqStrs("connector", "job", "match")
+				return request.BuildRulesFire(req[0], r.str("workspace"), req[1], req[2], r.str("extract"), r.in["event"], r.str("route_id"))
 			}),
 		},
 
 		"pause": {
-			"list": act("GET /v1/pauses", Input{"all": true}, func(in Input) (request.HTTPRequest, error) {
-				all, err := in.flag("all")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return mcpGet(request.BuildPauseList(all).Path), nil
+			"list": act("GET /v1/pauses", Input{"all": true}, func(r *reader) request.HTTPRequest {
+				return mcpGet(request.BuildPauseList(r.flag("all")).Path)
 			}),
 			"show": idReq("GET /v1/pauses/{id}", "id", "pse_0123456789abcdef", request.BuildPauseGet),
 			"set": actSamples("POST /v1/pauses", Input{"scope": "harness", "target": "claude", "until": "reset", "missed": "skip", "note": "tokens"},
 				[]Input{{"scope": "agent", "target": "ellis", "workspace": "ws1", "for": "2d"}, {"scope": "all", "until": ""}},
-				func(in Input) (request.HTTPRequest, error) {
-					scope, err := in.reqStr("scope")
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
-					spec, err := in.pauseSpec()
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
-					v, err := in.strs("target", "workspace")
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
-					spec.Scope, spec.Target, spec.Workspace = scope, v[0], v[1]
-					return request.BuildPauseSet(spec), nil
+				func(r *reader) request.HTTPRequest {
+					scope := r.reqStr("scope")
+					spec := r.pauseSpec()
+					spec.Scope, spec.Target, spec.Workspace = scope, r.str("target"), r.str("workspace")
+					return request.BuildPauseSet(spec)
 				}),
-			"update": act("PATCH /v1/pauses/{id}", Input{"id": "pse_0123456789abcdef", "for": "3h", "missed": "once", "note": "tokens"}, func(in Input) (request.HTTPRequest, error) {
-				id, err := in.reqStr("id")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				spec, err := in.pauseSpec()
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildPauseUpdate(id, spec), nil
+			"update": act("PATCH /v1/pauses/{id}", Input{"id": "pse_0123456789abcdef", "for": "3h", "missed": "once", "note": "tokens"}, func(r *reader) request.HTTPRequest {
+				return request.BuildPauseUpdate(r.reqStr("id"), r.pauseSpec())
 			}),
 			"resume": idReq("POST /v1/pauses/{id}/resume", "id", "pse_0123456789abcdef", request.BuildPauseResume),
 			"hold":   idReq("POST /v1/pauses/{id}/hold", "id", "pse_0123456789abcdef", request.BuildPauseHold),
 		},
 
 		"queue": {
-			"list": act("GET /v1/queue", Input{}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.strs("status", "cursor")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				limit, _, err := in.num("limit")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return mcpGet(request.BuildQueueListPath(v[0], v[1], limit)), nil
+			"list": act("GET /v1/queue", Input{}, func(r *reader) request.HTTPRequest {
+				return mcpGet(request.BuildQueueListPath(r.str("status"), r.str("cursor"), r.int("limit")))
 			}),
 			"requeue": idReq("POST /v1/queue/{id}/requeue", "id", "01ABC", request.BuildQueueRequeue),
 			"cancel": bulkAct("POST /v1/queue/{id}/cancel", "POST /v1/queue/cancel", "01ABC",
@@ -3457,141 +2018,67 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 		},
 
 		"inbox": {
-			"list": act("GET /v1/inbox", Input{}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.strs("view", "kind", "workspace", "query", "cursor", "alert_kind", "connector", "person")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				unread, err := in.flag("unread")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				limit, _, err := in.num("limit")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
+			"list": act("GET /v1/inbox", Input{}, func(r *reader) request.HTTPRequest {
 				return mcpGet(request.BuildInboxListPath(request.InboxQuery{
-					View: v[0], Kind: v[1], Workspace: v[2], Query: v[3], Cursor: v[4], AlertKind: v[5], Connector: v[6],
-					Person: v[7], Unread: unread, Limit: limit,
-				})), nil
+					View: r.str("view"), Kind: r.str("kind"), Workspace: r.str("workspace"), Query: r.str("query"), Cursor: r.str("cursor"),
+					AlertKind: r.str("alert_kind"), Connector: r.str("connector"), Person: r.str("person"), Unread: r.flag("unread"),
+					Limit: r.int("limit"),
+				}))
 			}),
 			"show": idReq("GET /v1/inbox/{id}", "id", "01ABC", request.BuildInboxGet),
 			"apply": actSamples("POST /v1/inbox/apply", Input{"op": "read", "ids": []any{"01ABC"}},
 				[]Input{{"op": "archive", "filter": map[string]any{"kind": "failure", "query": "disk"}, "confirm": true}},
-				func(in Input) (request.HTTPRequest, error) {
-					op, err := in.reqStr("op")
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
-					ids, err := in.strList("ids")
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
-					filter, err := in.obj("filter")
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
+				func(r *reader) request.HTTPRequest {
+					op := r.reqStr("op")
+					ids := r.strList("ids")
+					filter := r.obj("filter")
 					// The tool says "query"; the wire says "q".
 					if q, ok := filter["query"]; ok {
 						filter["q"] = q
 						delete(filter, "query")
 					}
-					confirm, err := in.flag("confirm")
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
-					return request.BuildInboxApply(request.InboxApply{Op: op, IDs: ids, Filter: filter, Confirm: confirm}), nil
+					return request.BuildInboxApply(request.InboxApply{Op: op, IDs: ids, Filter: filter, Confirm: r.flag("confirm")})
 				}),
-			"alerts": act("GET /v1/alerts", Input{}, func(in Input) (request.HTTPRequest, error) {
-				since, err := in.str("since")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				limit, _, err := in.num("limit")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return mcpGet(request.BuildAlertsPath(since, limit)), nil
+			"alerts": act("GET /v1/alerts", Input{}, func(r *reader) request.HTTPRequest {
+				return mcpGet(request.BuildAlertsPath(r.str("since"), r.int("limit")))
 			}),
 		},
 
 		"outbox": {
-			"list": act("GET /v1/outbox", Input{}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.strs("kind", "status", "purpose", "workspace", "conversation", "inbox", "batch", "run", "cursor", "q")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				limit, _, err := in.num("limit")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				held, err := in.flag("held")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
+			"list": act("GET /v1/outbox", Input{}, func(r *reader) request.HTTPRequest {
 				return mcpGet(request.BuildOutboxListPath(request.OutboxQuery{
-					Kind: v[0], Status: v[1], Purpose: v[2], Workspace: v[3],
-					Conversation: v[4], Inbox: v[5], Batch: v[6], Run: v[7], Cursor: v[8], Query: v[9], Limit: limit, Held: held,
-				})), nil
+					Kind: r.str("kind"), Status: r.str("status"), Purpose: r.str("purpose"), Workspace: r.str("workspace"),
+					Conversation: r.str("conversation"), Inbox: r.str("inbox"), Batch: r.str("batch"), Run: r.str("run"),
+					Cursor: r.str("cursor"), Query: r.str("q"), Limit: r.int("limit"), Held: r.flag("held"),
+				}))
 			}),
 			"get":    idReq("GET /v1/outbox/{id}", "id", "01ROW", request.BuildOutboxGet),
 			"retry":  idReq("POST /v1/outbox/{id}/retry", "id", "01ROW", request.BuildOutboxRetry),
 			"cancel": idReq("POST /v1/outbox/{id}/cancel", "id", "01ROW", request.BuildOutboxCancel),
-			"release": act("POST /v1/outbox/{id}/release", Input{"id": "01ROW"}, func(in Input) (request.HTTPRequest, error) {
-				id, err := in.reqStr("id")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				allow, err := in.str("allow")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildOutboxRelease(id, cmp.Or(allow, "once")), nil
+			"release": act("POST /v1/outbox/{id}/release", Input{"id": "01ROW"}, func(r *reader) request.HTTPRequest {
+				return request.BuildOutboxRelease(r.reqStr("id"), cmp.Or(r.str("allow"), "once"))
 			}),
 		},
 
 		"artifact": artifactActions(),
 		"chain": {
-			"list": act("GET /v1/chains", Input{}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.strs("workspace", "status", "agent", "since", "cursor")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				live, err := in.flag("live")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				limit, _, err := in.num("limit")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
+			"list": act("GET /v1/chains", Input{}, func(r *reader) request.HTTPRequest {
 				return mcpGet(request.BuildChainListPath(request.ChainFilter{
-					Workspace: v[0], Status: v[1], Agent: v[2], Since: v[3], Cursor: v[4], Live: live, Limit: limit,
-				})), nil
+					Workspace: r.str("workspace"), Status: r.str("status"), Agent: r.str("agent"), Since: r.str("since"),
+					Cursor: r.str("cursor"), Live: r.flag("live"), Limit: r.int("limit"),
+				}))
 			}),
-			"show": actSamples("GET /v1/chains/{trace_id}", Input{"trace_id": "01JAAA"}, []Input{{"run_id": "01JAB"}}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.strs("trace_id", "run_id")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				id := cmp.Or(v[0], v[1])
+			"show": actSamples("GET /v1/chains/{trace_id}", Input{"trace_id": "01JAAA"}, []Input{{"run_id": "01JAB"}}, func(r *reader) request.HTTPRequest {
+				id := cmp.Or(r.str("trace_id"), r.str("run_id"))
 				if id == "" {
-					return request.HTTPRequest{}, fmt.Errorf("give %q or %q", "trace_id", "run_id")
+					return r.fail(fmt.Errorf("give %q or %q", "trace_id", "run_id"))
 				}
-				return mcpGet(request.BuildChainGetPath(id)), nil
+				return mcpGet(request.BuildChainGetPath(id))
 			}),
 			"hop": idGet("GET /v1/hops/{id}", "id", "hop_01JAC", request.BuildHopGetPath),
 			"stop": func() Action {
-				e := act("POST /v1/chains/{trace_id}/stop", Input{"trace_id": "01JAAA", "reason": "Wrong plan.", "confirm": true}, func(in Input) (request.HTTPRequest, error) {
-					v, err := in.head("trace_id", "reason")
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
-					confirm, err := in.flag("confirm")
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
-					return request.BuildChainStop(v[0], v[1], confirm), nil
+				e := act("POST /v1/chains/{trace_id}/stop", Input{"trace_id": "01JAAA", "reason": "Wrong plan.", "confirm": true}, func(r *reader) request.HTTPRequest {
+					return request.BuildChainStop(r.reqStr("trace_id"), r.str("reason"), r.flag("confirm"))
 				})
 				e.Destructive = true
 				return e
@@ -3639,259 +2126,141 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				}}},
 			}, buildRequestCreate),
 			"get": idReq("GET /v1/requests/{id}", "id", "01JB8ABC", request.BuildRequestGet),
-			"list": act("GET /v1/requests", Input{}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.strs("status", "run", "job", "workspace", "cursor")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				limit, _, err := in.num("limit")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return mcpGet(request.BuildRequestListPath(v[0], v[1], v[2], v[3], v[4], limit)), nil
+			"list": act("GET /v1/requests", Input{}, func(r *reader) request.HTTPRequest {
+				return mcpGet(request.BuildRequestListPath(r.str("status"), r.str("run"), r.str("job"), r.str("workspace"), r.str("cursor"), r.int("limit")))
 			}),
-			"report": bound(act("GET /v1/requests/{id}/forms/{idx}/report", Input{"id": "01JB8ABC", "idx": float64(0)}, func(in Input) (request.HTTPRequest, error) {
-				id, err := in.reqStr("id")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				idx, ok, err := in.num("idx")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
+			"report": bound(act("GET /v1/requests/{id}/forms/{idx}/report", Input{"id": "01JB8ABC", "idx": float64(0)}, func(r *reader) request.HTTPRequest {
+				id := r.reqStr("id")
+				idx, ok := r.num("idx")
 				if !ok {
-					return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "idx")
+					return r.missing("idx")
 				}
-				return request.BuildRequestReport(id, idx), nil
+				return request.BuildRequestReport(id, idx)
 			}), false),
 			"answer": act("POST /v1/requests/{id}/answer", Input{
 				"id": "01JB8ABC", "if_match": "3",
 				"forms": []any{map[string]any{"idx": float64(0), "decision": "approve", "action": "send", "note": "Ship it."}},
-			}, func(in Input) (request.HTTPRequest, error) {
-				id, err := in.reqStr("id")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				ifMatch, err := in.str("if_match")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
+			}, func(r *reader) request.HTTPRequest {
+				id := r.reqStr("id")
+				ifMatch := r.str("if_match")
 				var b request.RequestAnswerBody
-				if err := in.decode("forms", &b.Forms); err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildRequestAnswer(id, b, ifMatch), nil
+				r.decode("forms", &b.Forms)
+				return request.BuildRequestAnswer(id, b, ifMatch)
 			}),
 			"dismiss": idDel("POST /v1/requests/{id}/dismiss", "id", "01JB8ABC", request.BuildRequestDismiss),
 		},
 
 		"machine": {
-			"list": act("GET /v1/machines", Input{}, func(Input) (request.HTTPRequest, error) {
-				return mcpGet(request.BuildMachinesPath()), nil
+			"list": act("GET /v1/machines", Input{}, func(*reader) request.HTTPRequest {
+				return mcpGet(request.BuildMachinesPath())
 			}),
 			"get":      idReq("GET /v1/machines/{id}", "id", "self", request.BuildMachineGet),
 			"sessions": idReq("GET /v1/machines/{id}/sessions", "id", "self", request.BuildMachineSessions),
-			"connect": act("POST /v1/machines/{id}/link", Input{"id": "mch_0a1b2c3d4e5f", "link": "https://pair.trebi.ai/#v=1&a=api.trebi.ai&d=01JA2B3C4D5E6F7G8H9J0K1DEV"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.reqStrs("id", "link")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildMachineLink(v[0], v[1]), nil
+			"connect": act("POST /v1/machines/{id}/link", Input{"id": "mch_0a1b2c3d4e5f", "link": "https://pair.trebi.ai/#v=1&a=api.trebi.ai&d=01JA2B3C4D5E6F7G8H9J0K1DEV"}, func(r *reader) request.HTTPRequest {
+				return request.BuildMachineLink(r.reqStr("id"), r.reqStr("link"))
 			}),
-			"disconnect": del("DELETE /v1/machines/{id}/link", Input{"id": "mch_0a1b2c3d4e5f", "confirm": true}, func(in Input) (request.HTTPRequest, error) {
-				id, err := in.reqStr("id")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				confirm, err := in.flag("confirm")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildMachineUnlink(id, confirm), nil
+			"disconnect": del("DELETE /v1/machines/{id}/link", Input{"id": "mch_0a1b2c3d4e5f", "confirm": true}, func(r *reader) request.HTTPRequest {
+				return request.BuildMachineUnlink(r.reqStr("id"), r.flag("confirm"))
 			}),
-			"session": act("GET /v1/machines/{id}/sessions/{session}", Input{"id": "self", "session": "ses_01JB8ABC"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.reqStrs("id", "session")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildMachineSession(v[0], v[1]), nil
+			"session": act("GET /v1/machines/{id}/sessions/{session}", Input{"id": "self", "session": "ses_01JB8ABC"}, func(r *reader) request.HTTPRequest {
+				return request.BuildMachineSession(r.reqStr("id"), r.reqStr("session"))
 			}),
 		},
 
 		"tool": {
-			"list": act("GET /v1/tools", Input{}, func(Input) (request.HTTPRequest, error) {
-				return mcpGet(request.BuildToolsPath()), nil
+			"list": act("GET /v1/tools", Input{}, func(*reader) request.HTTPRequest {
+				return mcpGet(request.BuildToolsPath())
 			}),
 			"get": idReq("GET /v1/tools/{name}", "name", "ffmpeg", request.BuildToolGet),
-			"add": act("POST /v1/tools", Input{"name": "ffmpeg", "workspace": "ws1"}, func(in Input) (request.HTTPRequest, error) {
-				name, err := in.reqStr("name")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				v, err := in.strs("from", "workspace")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildToolAdd(request.ToolAddBody{Name: name, From: v[0], Workspace: v[1]}), nil
+			"add": act("POST /v1/tools", Input{"name": "ffmpeg", "workspace": "ws1"}, func(r *reader) request.HTTPRequest {
+				return request.BuildToolAdd(request.ToolAddBody{Name: r.reqStr("name"), From: r.str("from"), Workspace: r.str("workspace")})
 			}),
-			"remove": del("DELETE /v1/tools/{name}", Input{"name": "ffmpeg"}, func(in Input) (request.HTTPRequest, error) {
-				name, err := in.reqStr("name")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildToolRemove(name), nil
+			"remove": del("DELETE /v1/tools/{name}", Input{"name": "ffmpeg"}, func(r *reader) request.HTTPRequest {
+				return request.BuildToolRemove(r.reqStr("name"))
 			}),
-			"pin": act("POST /v1/tools/{name}/pin", Input{"name": "himalaya", "keep": true}, func(in Input) (request.HTTPRequest, error) {
-				name, err := in.reqStr("name")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				keep, err := in.flag("keep")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildToolPin(name, keep), nil
+			"pin": act("POST /v1/tools/{name}/pin", Input{"name": "himalaya", "keep": true}, func(r *reader) request.HTTPRequest {
+				return request.BuildToolPin(r.reqStr("name"), r.flag("keep"))
 			}),
-			"sync": act("POST /v1/tools/sync", Input{"workspace": "ws1"}, func(in Input) (request.HTTPRequest, error) {
-				ws, err := in.str("workspace")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildToolSync(ws), nil
+			"sync": act("POST /v1/tools/sync", Input{"workspace": "ws1"}, func(r *reader) request.HTTPRequest {
+				return request.BuildToolSync(r.str("workspace"))
 			}),
-			"import": act("POST /v1/tools/import", Input{"from": []any{"runs"}, "used_since": "30d", "dry_run": true}, func(in Input) (request.HTTPRequest, error) {
+			"import": act("POST /v1/tools/import", Input{"from": []any{"runs"}, "used_since": "30d", "dry_run": true}, func(r *reader) request.HTTPRequest {
 				var b request.ToolImportBody
 				for key, dst := range map[string]*[]string{"from": &b.From, "select": &b.Select} {
-					if _, ok := in[key]; !ok {
+					if _, ok := r.in[key]; !ok {
 						continue
 					}
-					if err := in.decode(key, dst); err != nil {
-						return request.HTTPRequest{}, err
-					}
+					r.decode(key, dst)
 				}
-				since, err := in.str("used_since")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				dry, err := in.flag("dry_run")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				b.UsedSince, b.DryRun = since, dry
-				return request.BuildToolImport(b), nil
+				b.UsedSince, b.DryRun = r.str("used_since"), r.flag("dry_run")
+				return request.BuildToolImport(b)
 			}),
-			"used": act("GET /v1/tools/used", Input{"workspace": "ws1", "since": "30d"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.strs("workspace", "since")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return mcpGet(request.BuildToolsUsedPath(v[0], v[1])), nil
+			"used": act("GET /v1/tools/used", Input{"workspace": "ws1", "since": "30d"}, func(r *reader) request.HTTPRequest {
+				return mcpGet(request.BuildToolsUsedPath(r.str("workspace"), r.str("since")))
 			}),
-			"hooks": act("GET /v1/tools/hooks", Input{}, func(Input) (request.HTTPRequest, error) {
-				return request.BuildToolHooks(), nil
+			"hooks": act("GET /v1/tools/hooks", Input{}, func(*reader) request.HTTPRequest {
+				return request.BuildToolHooks()
 			}),
-			"hooks_set": act("PUT /v1/tools/hooks", Input{"on": true}, func(in Input) (request.HTTPRequest, error) {
-				on, err := in.optBool("on")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
+			"hooks_set": act("PUT /v1/tools/hooks", Input{"on": true}, func(r *reader) request.HTTPRequest {
+				on := r.optBool("on")
 				if on == nil {
-					return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "on")
+					return r.missing("on")
 				}
-				return request.BuildToolHooksSet(*on), nil
+				return request.BuildToolHooksSet(*on)
 			}),
-			"instructions_scan": act("POST /v1/tools/instructions/scan", Input{"root": "/Users/me/repo", "fix": true, "confirm": true}, func(in Input) (request.HTTPRequest, error) {
-				root, err := in.reqStr("root")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				v, err := in.flags("fix", "confirm", "dry_run")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildToolInstructionsScan(root, v[0], v[1], v[2]), nil
+			"instructions_scan": act("POST /v1/tools/instructions/scan", Input{"root": "/Users/me/repo", "fix": true, "confirm": true}, func(r *reader) request.HTTPRequest {
+				root := r.reqStr("root")
+				return request.BuildToolInstructionsScan(root, r.flag("fix"), r.flag("confirm"), r.flag("dry_run"))
 			}),
-			"items": act("GET /v1/tool-items", Input{"refresh": true}, func(in Input) (request.HTTPRequest, error) {
-				refresh, err := in.flag("refresh")
-				return request.BuildToolItems(refresh), err
+			"items": act("GET /v1/tool-items", Input{"refresh": true}, func(r *reader) request.HTTPRequest {
+				return request.BuildToolItems(r.flag("refresh"))
 			}),
 			"item_get": idReq("GET /v1/tool-items/{id}", "id", "skill_0a1b2c3d4e5f6071", request.BuildToolItem),
-			"items_set": act("PATCH /v1/tool-items", Input{"changes": []any{map[string]any{"id": "skill_0a1b2c3d4e5f6071", "on": false}}}, func(in Input) (request.HTTPRequest, error) {
+			"items_set": act("PATCH /v1/tool-items", Input{"changes": []any{map[string]any{"id": "skill_0a1b2c3d4e5f6071", "on": false}}}, func(r *reader) request.HTTPRequest {
 				var changes []map[string]any
-				err := in.decode("changes", &changes)
-				return request.BuildToolItemsSet(changes), err
+				r.decode("changes", &changes)
+				return request.BuildToolItemsSet(changes)
 			}),
-			"item_add": act("POST /v1/tool-items", Input{"kind": "mcp", "name": "docs", "source": "https://docs.example.com/mcp"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.reqStrs("kind", "name", "source")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildToolItemAdd(v[0], v[1], v[2]), nil
+			"item_add": act("POST /v1/tool-items", Input{"kind": "mcp", "name": "docs", "source": "https://docs.example.com/mcp"}, func(r *reader) request.HTTPRequest {
+				return request.BuildToolItemAdd(r.reqStr("kind"), r.reqStr("name"), r.reqStr("source"))
 			}),
-			"item_edit": act("PUT /v1/tool-items/{id}/text", Input{"id": "ins_0a1b2c3d4e5f6071", "text": "Write short messages.", "hash": "0a1b2c3d4e5f6071"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.reqStrs("id", "text", "hash")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildToolItemEdit(v[0], v[1], v[2]), nil
+			"item_edit": act("PUT /v1/tool-items/{id}/text", Input{"id": "ins_0a1b2c3d4e5f6071", "text": "Write short messages.", "hash": "0a1b2c3d4e5f6071"}, func(r *reader) request.HTTPRequest {
+				return request.BuildToolItemEdit(r.reqStr("id"), r.reqStr("text"), r.reqStr("hash"))
 			}),
 			"item_remove": confirmDel("DELETE /v1/tool-items/{id}", "id", "mcp_0a1b2c3d4e5f6071", request.BuildToolItemRemove),
-			"item_copy": act("POST /v1/tool-items/{id}/copy", Input{"id": "ins_0a1b2c3d4e5f6071", "name": "Commits for runs"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.head("id", "name")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildToolItemCopy(v[0], v[1]), nil
+			"item_copy": act("POST /v1/tool-items/{id}/copy", Input{"id": "ins_0a1b2c3d4e5f6071", "name": "Commits for runs"}, func(r *reader) request.HTTPRequest {
+				return request.BuildToolItemCopy(r.reqStr("id"), r.str("name"))
 			}),
 			"item_login":    idReq("POST /v1/tool-items/{id}/login", "id", "mcp_0a1b2c3d4e5f6071", request.BuildToolItemLogin),
 			"item_logout":   idReq("POST /v1/tool-items/{id}/logout", "id", "mcp_0a1b2c3d4e5f6071", request.BuildToolItemLogout),
 			"items_preview": idReq("GET /v1/tool-items/preview", "harness", "claude", request.BuildToolItemsPreview),
-			"items_seen": act("POST /v1/tool-items/seen", Input{"reviewed": true}, func(in Input) (request.HTTPRequest, error) {
-				reviewed, err := in.flag("reviewed")
-				return request.BuildToolItemsSeen(reviewed), err
+			"items_seen": act("POST /v1/tool-items/seen", Input{"reviewed": true}, func(r *reader) request.HTTPRequest {
+				return request.BuildToolItemsSeen(r.flag("reviewed"))
 			}),
 			"login":  idReq("POST /v1/tools/{name}/login", "name", "himalaya", request.BuildToolLogin),
 			"logout": idReq("POST /v1/tools/{name}/logout", "name", "himalaya", request.BuildToolLogout),
 			// value_file is read on this machine: by the native registry, or by
 			// the `trebi mcp serve` bridge, which sends the PUT itself. /mcp
 			// refuses it, and refuses a raw value.
-			"env_set": act("PUT /v1/tools/{name}/env/{key}", Input{"name": "slack-cli", "key": "SLACK_TOKEN", "value_file": "./token.txt"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.reqStrs("name", "key")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				value, err := in.str("value")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
+			"env_set": act("PUT /v1/tools/{name}/env/{key}", Input{"name": "slack-cli", "key": "SLACK_TOKEN", "value_file": "./token.txt"}, func(r *reader) request.HTTPRequest {
+				v := r.reqStrs("name", "key")
+				value := r.str("value")
 				if value == "" {
-					if _, ok := in["value_file"]; !ok {
-						return request.HTTPRequest{}, fmt.Errorf("input field %q is required, or give value_file", "value")
+					if _, ok := r.in["value_file"]; !ok {
+						return r.fail(fmt.Errorf("input field %q is required, or give value_file", "value"))
 					}
 				}
-				return request.BuildToolEnvSet(v[0], v[1], value), nil
+				return request.BuildToolEnvSet(v[0], v[1], value)
 			}),
-			"env_remove": del("DELETE /v1/tools/{name}/env/{key}", Input{"name": "slack-cli", "key": "SLACK_TOKEN"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.reqStrs("name", "key")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildToolEnvRemove(v[0], v[1]), nil
+			"env_remove": del("DELETE /v1/tools/{name}/env/{key}", Input{"name": "slack-cli", "key": "SLACK_TOKEN"}, func(r *reader) request.HTTPRequest {
+				return request.BuildToolEnvRemove(r.reqStr("name"), r.reqStr("key"))
 			}),
 			"needs": idReq("GET /v1/workspaces/{id}/tools", "workspace", "ws1", request.BuildWorkspaceTools),
-			"need_add": act("POST /v1/workspaces/{id}/tools", Input{"workspace": "ws1", "name": "ffmpeg"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.reqStrs("workspace", "name")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildWorkspaceToolAdd(v[0], v[1]), nil
+			"need_add": act("POST /v1/workspaces/{id}/tools", Input{"workspace": "ws1", "name": "ffmpeg"}, func(r *reader) request.HTTPRequest {
+				return request.BuildWorkspaceToolAdd(r.reqStr("workspace"), r.reqStr("name"))
 			}),
-			"need_remove": del("DELETE /v1/workspaces/{id}/tools/{name}", Input{"workspace": "ws1", "name": "ffmpeg"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.reqStrs("workspace", "name")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildWorkspaceToolRemove(v[0], v[1]), nil
+			"need_remove": del("DELETE /v1/workspaces/{id}/tools/{name}", Input{"workspace": "ws1", "name": "ffmpeg"}, func(r *reader) request.HTTPRequest {
+				return request.BuildWorkspaceToolRemove(r.reqStr("workspace"), r.reqStr("name"))
 			}),
 			"ask_add":     toolAsk("add"),
 			"ask_check":   toolAsk("check"),
@@ -3899,177 +2268,74 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 		},
 
 		"mobile": {
-			"pair": act("POST /v1/mobile/pairings", Input{"name": "Studio iPad", "person": "Fritz", "ttl": "10m", "uses": float64(1), "confirm": true}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.strs("name", "person", "ttl")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				uses, _, err := in.num("uses")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				confirm, err := in.flag("confirm")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildMobilePair(request.MobilePair{Name: v[0], Person: v[1], TTL: v[2], Uses: uses, Confirm: confirm}), nil
+			"pair": act("POST /v1/mobile/pairings", Input{"name": "Studio iPad", "person": "Fritz", "ttl": "10m", "uses": float64(1), "confirm": true}, func(r *reader) request.HTTPRequest {
+				return request.BuildMobilePair(request.MobilePair{
+					Name: r.str("name"), Person: r.str("person"), TTL: r.str("ttl"), Uses: r.int("uses"), Confirm: r.flag("confirm"),
+				})
 			}),
-			"cancel_pairing": act("DELETE /v1/mobile/pairings/{id}", Input{"id": "01JB8ABC"}, func(in Input) (request.HTTPRequest, error) {
-				id, err := in.reqStr("id")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildMobilePairCancel(id), nil
+			"cancel_pairing": act("DELETE /v1/mobile/pairings/{id}", Input{"id": "01JB8ABC"}, func(r *reader) request.HTTPRequest {
+				return request.BuildMobilePairCancel(r.reqStr("id"))
 			}),
-			"pending": act("GET /v1/mobile/pairings/pending", Input{}, func(Input) (request.HTTPRequest, error) {
-				return mcpGet(request.BuildMobilePending().Path), nil
+			"pending": act("GET /v1/mobile/pairings/pending", Input{}, func(*reader) request.HTTPRequest {
+				return mcpGet(request.BuildMobilePending().Path)
 			}),
-			"approve": act("POST /v1/mobile/pairings/pending/{id}/approve", Input{"id": "01JB8ABC", "person": "Fritz", "scope": "full", "name": "Studio iPad", "confirm": true}, func(in Input) (request.HTTPRequest, error) { //nolint:dupl // same decode steps as another action, not the same work
-				id, err := in.reqStr("id")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				v, err := in.strs("person", "scope", "name")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				confirm, err := in.flag("confirm")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildMobileApprove(id, request.MobileApprove{Person: v[0], Scope: v[1], Name: v[2], Confirm: confirm}), nil
+			"approve": act("POST /v1/mobile/pairings/pending/{id}/approve", Input{"id": "01JB8ABC", "person": "Fritz", "scope": "full", "name": "Studio iPad", "confirm": true}, func(r *reader) request.HTTPRequest {
+				return request.BuildMobileApprove(r.reqStr("id"), request.MobileApprove{
+					Person: r.str("person"), Scope: r.str("scope"), Name: r.str("name"), Confirm: r.flag("confirm"),
+				})
 			}),
-			"deny": act("POST /v1/mobile/pairings/pending/{id}/deny", Input{"id": "01JB8ABC"}, func(in Input) (request.HTTPRequest, error) {
-				id, err := in.reqStr("id")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildMobileDeny(id), nil
+			"deny": act("POST /v1/mobile/pairings/pending/{id}/deny", Input{"id": "01JB8ABC"}, func(r *reader) request.HTTPRequest {
+				return request.BuildMobileDeny(r.reqStr("id"))
 			}),
-			"list": act("GET /v1/mobile/clients", Input{}, func(Input) (request.HTTPRequest, error) {
-				return mcpGet(request.BuildMobileClientsPath()), nil
+			"list": act("GET /v1/mobile/clients", Input{}, func(*reader) request.HTTPRequest {
+				return mcpGet(request.BuildMobileClientsPath())
 			}),
-			"log": bound(act("GET /v1/mobile/clients/{id}/log", Input{"id": "01JB8ABC", "lines": float64(200)}, func(in Input) (request.HTTPRequest, error) {
-				id, err := in.reqStr("id")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				lines, _, err := in.num("lines")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return mcpGet(request.BuildMobileLogPath(id, lines)), nil
+			"log": bound(act("GET /v1/mobile/clients/{id}/log", Input{"id": "01JB8ABC", "lines": float64(200)}, func(r *reader) request.HTTPRequest {
+				return mcpGet(request.BuildMobileLogPath(r.reqStr("id"), r.int("lines")))
 			}), true),
-			"update": act("PATCH /v1/mobile/clients/{id}", Input{"id": "01JB8ABC", "name": "Studio iPad", "scope": "read", "person": "Fritz", "confirm": true}, func(in Input) (request.HTTPRequest, error) {
-				id, err := in.reqStr("id")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				var name, scope, person *string
-				for key, dst := range map[string]**string{"name": &name, "scope": &scope, "person": &person} {
-					if _, ok := in[key]; !ok {
-						continue
-					}
-					v, err := in.str(key)
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
-					*dst = &v
-				}
-				confirm, err := in.flag("confirm")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildMobileUpdate(id, name, scope, person, confirm), nil
+			"update": act("PATCH /v1/mobile/clients/{id}", Input{"id": "01JB8ABC", "name": "Studio iPad", "scope": "read", "person": "Fritz", "confirm": true}, func(r *reader) request.HTTPRequest {
+				return request.BuildMobileUpdate(r.reqStr("id"), r.presentStr("name"), r.presentStr("scope"), r.presentStr("person"), r.flag("confirm"))
 			}),
-			"remove": del("DELETE /v1/mobile/clients/{id}", Input{"id": "01JB8ABC", "confirm": true}, func(in Input) (request.HTTPRequest, error) {
-				id, err := in.reqStr("id")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				confirm, err := in.flag("confirm")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildMobileRemove(id, confirm), nil
+			"remove": del("DELETE /v1/mobile/clients/{id}", Input{"id": "01JB8ABC", "confirm": true}, func(r *reader) request.HTTPRequest {
+				return request.BuildMobileRemove(r.reqStr("id"), r.flag("confirm"))
 			}),
 		},
 
 		"notify": {
-			"route": act("GET /v1/notify/route", Input{"workspace": "ws1"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.strs("workspace", "agent", "job", "kind")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return mcpGet(request.BuildNotifyRoutePath(request.NotifyScope{Workspace: v[0], Agent: v[1], Job: v[2], Kind: v[3]})), nil
+			"route": act("GET /v1/notify/route", Input{"workspace": "ws1"}, func(r *reader) request.HTTPRequest {
+				return mcpGet(request.BuildNotifyRoutePath(request.NotifyScope{
+					Workspace: r.str("workspace"), Agent: r.str("agent"), Job: r.str("job"), Kind: r.str("kind"),
+				}))
 			}),
-			"groups": act("GET /v1/notify/groups", Input{}, func(Input) (request.HTTPRequest, error) {
-				return mcpGet(request.BuildNotifyGroupsPath()), nil
+			"groups": act("GET /v1/notify/groups", Input{}, func(*reader) request.HTTPRequest {
+				return mcpGet(request.BuildNotifyGroupsPath())
 			}),
-			"person": act("GET /v1/notify/person", Input{"workspace": "ws1", "person": "Emma"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.reqStrs("workspace", "person")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return mcpGet(request.BuildNotifyPersonPath(v[0], v[1])), nil
+			"person": act("GET /v1/notify/person", Input{"workspace": "ws1", "person": "Emma"}, func(r *reader) request.HTTPRequest {
+				return mcpGet(request.BuildNotifyPersonPath(r.reqStr("workspace"), r.reqStr("person")))
 			}),
-			"test": act("POST /v1/notify/test", Input{"workspace": "ws1", "step": float64(0), "person": "Emma"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.strs("workspace", "agent", "job", "person")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				n, ok, err := in.num("step")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
+			"test": act("POST /v1/notify/test", Input{"workspace": "ws1", "step": float64(0), "person": "Emma"}, func(r *reader) request.HTTPRequest {
+				v := r.strs("workspace", "agent", "job", "person")
+				n, ok := r.num("step")
 				var step *int
 				if ok {
 					step = &n
 				}
-				return request.BuildNotifyTest(request.NotifyScope{Workspace: v[0], Agent: v[1], Job: v[2], Person: v[3]}, step), nil
+				return request.BuildNotifyTest(request.NotifyScope{Workspace: v[0], Agent: v[1], Job: v[2], Person: v[3]}, step)
 			}),
 		},
 
 		"conversation": {
-			"list": act("GET /v1/conversations", Input{}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.strs("workspace", "channel", "operator", "cursor", "q")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				limit, _, err := in.num("limit")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				archived, err := in.flag("archived")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return mcpGet(request.BuildConversationsListPath(v[0], v[1], v[2], v[3], v[4], limit, archived)), nil
+			"list": act("GET /v1/conversations", Input{}, func(r *reader) request.HTTPRequest {
+				return mcpGet(request.BuildConversationsListPath(r.str("workspace"), r.str("channel"), r.str("operator"), r.str("cursor"), r.str("q"), r.int("limit"), r.flag("archived")))
 			}),
 			"show": idReq("GET /v1/conversations/{id}", "id", "01ABC", request.BuildConversationGet),
-			"messages": act("GET /v1/conversations/{id}/messages", Input{"id": "01ABC"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.head("id", "cursor")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				limit, _, err := in.num("limit")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				latest, err := in.flag("latest")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return mcpGet(request.BuildConversationMessagesPath(v[0], v[1], limit, latest)), nil
+			"messages": act("GET /v1/conversations/{id}/messages", Input{"id": "01ABC"}, func(r *reader) request.HTTPRequest {
+				return mcpGet(request.BuildConversationMessagesPath(r.reqStr("id"), r.str("cursor"), r.int("limit"), r.flag("latest")))
 			}),
 			"media_get": func() Action {
 				e := act("GET /v1/conversations/{id}/messages/{message}/media/{media}",
-					Input{"id": "01ABC", "message": "01DEF", "media": "upl_01ABC"}, func(in Input) (request.HTTPRequest, error) {
-						v, err := in.reqStrs("id", "message", "media")
-						if err != nil {
-							return request.HTTPRequest{}, err
-						}
-						return mcpGet(request.BuildConversationMediaPath(v[0], v[1], v[2])), nil
+					Input{"id": "01ABC", "message": "01DEF", "media": "upl_01ABC"}, func(r *reader) request.HTTPRequest {
+						return mcpGet(request.BuildConversationMediaPath(r.reqStr("id"), r.reqStr("message"), r.reqStr("media")))
 					})
 				e.Transform = fileGetTransform
 				return bound(e, false)
@@ -4077,173 +2343,81 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 			"create": actSamples("POST /v1/conversations",
 				Input{"workspace": "ws1", "title": "sync check"},
 				[]Input{{"workspace": "ws1", "connector": "cli", "room": "fritz"}},
-				func(in Input) (request.HTTPRequest, error) {
-					v, err := in.head("workspace", "title", "origin_channel", "connector", "room", "operator", "model", "effort")
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
+				func(r *reader) request.HTTPRequest {
+					v := r.head("workspace", "title", "origin_channel", "connector", "room", "operator", "model", "effort")
 					if v[2] == "" {
 						v[2] = "mcp" // the service rejects an empty origin channel
 					}
-					return request.BuildConversationCreate(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]), nil
+					return request.BuildConversationCreate(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7])
 				}),
-			"agent_list": act("GET /v1/workspaces/{id}/agents/{name}/conversations", Input{"workspace": "ws1", "name": "cmo"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.reqStrs("workspace", "name")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return mcpGet(request.BuildAgentConversationsPath(v[0], v[1])), nil
+			"agent_list": act("GET /v1/workspaces/{id}/agents/{name}/conversations", Input{"workspace": "ws1", "name": "cmo"}, func(r *reader) request.HTTPRequest {
+				return mcpGet(request.BuildAgentConversationsPath(r.reqStr("workspace"), r.reqStr("name")))
 			}),
-			"patch": act("PATCH /v1/conversations/{id}", Input{"id": "01ABC"}, func(in Input) (request.HTTPRequest, error) {
-				id, err := in.reqStr("id")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				title, err := in.presentStr("title")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				summary, err := in.presentStr("summary")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				revision, _, err := in.num("revision")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildConversationPatch(id, request.ConversationPatch{Title: title, Summary: summary, Revision: int64(revision)}), nil
+			"patch": act("PATCH /v1/conversations/{id}", Input{"id": "01ABC"}, func(r *reader) request.HTTPRequest {
+				return request.BuildConversationPatch(r.reqStr("id"), request.ConversationPatch{
+					Title: r.presentStr("title"), Summary: r.presentStr("summary"), Revision: int64(r.int("revision")),
+				})
 			}),
 			"pin":     conversationMark("pinned", func(p *request.ConversationPatch, on *bool) { p.Pinned = on }),
 			"archive": conversationMark("archived", func(p *request.ConversationPatch, on *bool) { p.Archived = on }),
 			"unread":  conversationMark("unread", func(p *request.ConversationPatch, on *bool) { p.Unread = on }),
-			"share": act("PATCH /v1/conversations/{id}", Input{"id": "01ABC", "add": []any{"Emma"}, "remove": []any{"Leo"}}, func(in Input) (request.HTTPRequest, error) {
-				id, err := in.reqStr("id")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				add, err := in.strList("add")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				remove, err := in.strList("remove")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
+			"share": act("PATCH /v1/conversations/{id}", Input{"id": "01ABC", "add": []any{"Emma"}, "remove": []any{"Leo"}}, func(r *reader) request.HTTPRequest {
+				id := r.reqStr("id")
+				add := r.strList("add")
+				remove := r.strList("remove")
 				if len(add)+len(remove) == 0 {
-					return request.HTTPRequest{}, errors.New(`input field "add" or "remove" is required`)
+					return r.fail(errors.New(`input field "add" or "remove" is required`))
 				}
-				return request.BuildConversationPatch(id, request.ConversationPatch{Add: add, Remove: remove}), nil
+				return request.BuildConversationPatch(id, request.ConversationPatch{Add: add, Remove: remove})
 			}),
-			"send": act("POST /v1/conversations/{id}/messages", Input{"id": "01ABC", "text": "run the sync"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.head("id", "text", "connector", "room", "idempotency_key")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
+			"send": act("POST /v1/conversations/{id}/messages", Input{"id": "01ABC", "text": "run the sync"}, func(r *reader) request.HTTPRequest {
+				v := r.head("id", "text", "connector", "room", "idempotency_key")
 				if v[1] == "" {
-					return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "text")
+					return r.missing("text")
 				}
-				return request.BuildConversationSend(v[0], v[1], v[2], v[3], v[4]), nil
+				return request.BuildConversationSend(v[0], v[1], v[2], v[3], v[4])
 			}),
-			"events": act("GET /v1/conversations/{id}/events", Input{"id": "01ABC"}, func(in Input) (request.HTTPRequest, error) {
-				id, err := in.reqStr("id")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				after, _, err := in.num("after")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				limit, _, err := in.num("limit")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
+			"events": act("GET /v1/conversations/{id}/events", Input{"id": "01ABC"}, func(r *reader) request.HTTPRequest {
 				// follow=1 blocks forever; only the paged replay is exposed.
-				return mcpGet(request.BuildConversationEventsPath(id, int64(after), limit, false)), nil
+				return mcpGet(request.BuildConversationEventsPath(r.reqStr("id"), int64(r.int("after")), r.int("limit"), false))
 			}),
 			"view": idReq("GET /v1/conversations/{id}/view", "id", "01ABC", request.BuildConversationView),
-			"act": act("POST /v1/conversations/{id}/view/actions", Input{"id": "01ABC", "name": "open_item", "input": map[string]any{"artifact_id": "art_01"}}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.reqStrs("id", "name")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				input, err := in.obj("input")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildConversationAct(v[0], v[1], input), nil
+			"act": act("POST /v1/conversations/{id}/view/actions", Input{"id": "01ABC", "name": "open_item", "input": map[string]any{"artifact_id": "art_01"}}, func(r *reader) request.HTTPRequest {
+				return request.BuildConversationAct(r.reqStr("id"), r.reqStr("name"), r.obj("input"))
 			}),
-			"react": act("PUT /v1/conversations/{id}/messages/{message}/reaction", Input{"id": "01ABC", "message": "01DEF", "emoji": "👍"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.reqStrs("id", "message", "emoji")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildConversationReact(v[0], v[1], v[2]), nil
+			"react": act("PUT /v1/conversations/{id}/messages/{message}/reaction", Input{"id": "01ABC", "message": "01DEF", "emoji": "👍"}, func(r *reader) request.HTTPRequest {
+				return request.BuildConversationReact(r.reqStr("id"), r.reqStr("message"), r.reqStr("emoji"))
 			}),
-			"unreact": act("DELETE /v1/conversations/{id}/messages/{message}/reaction", Input{"id": "01ABC", "message": "01DEF"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.reqStrs("id", "message")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildConversationUnreact(v[0], v[1]), nil
+			"unreact": act("DELETE /v1/conversations/{id}/messages/{message}/reaction", Input{"id": "01ABC", "message": "01DEF"}, func(r *reader) request.HTTPRequest {
+				return request.BuildConversationUnreact(r.reqStr("id"), r.reqStr("message"))
 			}),
 			"interrupt": idReq("POST /v1/conversations/{id}/interrupt", "id", "01ABC", request.BuildConversationInterrupt),
 			"delete":    confirmDel("DELETE /v1/conversations/{id}", "id", "01ABC", request.BuildConversationDelete),
-			"outbox": act("GET /v1/conversations/{id}/outbox", Input{"id": "01ABC"}, func(in Input) (request.HTTPRequest, error) {
-				id, err := in.reqStr("id")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return mcpGet(request.BuildConversationOutboxPath(id)), nil
+			"outbox": act("GET /v1/conversations/{id}/outbox", Input{"id": "01ABC"}, func(r *reader) request.HTTPRequest {
+				return mcpGet(request.BuildConversationOutboxPath(r.reqStr("id")))
 			}),
-			"outbox_retry": act("POST /v1/conversations/{id}/outbox/{row}/retry", Input{"id": "01ABC", "row": "01ROW"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.reqStrs("id", "row")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildConversationOutboxRetry(v[0], v[1]), nil
+			"outbox_retry": act("POST /v1/conversations/{id}/outbox/{row}/retry", Input{"id": "01ABC", "row": "01ROW"}, func(r *reader) request.HTTPRequest {
+				return request.BuildConversationOutboxRetry(r.reqStr("id"), r.reqStr("row"))
 			}),
-			"pointer_show": act("GET /v1/channel-pointers/{connector}/{room}", Input{"connector": "cli", "room": "fritz", "workspace": "ws1"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.reqStrs("connector", "room", "workspace")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				thread, err := in.str("thread")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildPointerGet(v[0], v[1], thread, v[2]), nil
+			"pointer_show": act("GET /v1/channel-pointers/{connector}/{room}", Input{"connector": "cli", "room": "fritz", "workspace": "ws1"}, func(r *reader) request.HTTPRequest {
+				v := r.reqStrs("connector", "room", "workspace")
+				return request.BuildPointerGet(v[0], v[1], r.str("thread"), v[2])
 			}),
-			"pointer_set": act("PUT /v1/channel-pointers/{connector}/{room}", Input{"connector": "cli", "room": "fritz", "conversation_id": "01ABC"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.reqStrs("connector", "room", "conversation_id")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				thread, err := in.str("thread")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildPointerPut(v[0], v[1], thread, v[2]), nil
+			"pointer_set": act("PUT /v1/channel-pointers/{connector}/{room}", Input{"connector": "cli", "room": "fritz", "conversation_id": "01ABC"}, func(r *reader) request.HTTPRequest {
+				v := r.reqStrs("connector", "room", "conversation_id")
+				return request.BuildPointerPut(v[0], v[1], r.str("thread"), v[2])
 			}),
 		},
 
 		"skill": {
-			"list": act("GET /v1/skills", Input{"scope": "agent", "owner": "support", "workspace": "ops"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.strs("scope", "owner", "workspace", "effective_for", "archived")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				limit, _, err := in.num("limit")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return mcpGet(request.SkillList{Scope: v[0], Owner: v[1], Workspace: v[2], EffectiveFor: v[3], Archived: v[4], Limit: limit}.Path()), nil
+			"list": act("GET /v1/skills", Input{"scope": "agent", "owner": "support", "workspace": "ops"}, func(r *reader) request.HTTPRequest {
+				return mcpGet(request.SkillList{
+					Scope: r.str("scope"), Owner: r.str("owner"), Workspace: r.str("workspace"), EffectiveFor: r.str("effective_for"),
+					Archived: r.str("archived"), Limit: r.int("limit"),
+				}.Path())
 			}),
-			"show": act("GET /v1/skills/{name}", Input{"name": "deploy"}, func(in Input) (request.HTTPRequest, error) {
-				r, err := in.skillRef()
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return mcpGet(request.BuildSkillGetPath(r)), nil
+			"show": act("GET /v1/skills/{name}", Input{"name": "deploy"}, func(r *reader) request.HTTPRequest {
+				return mcpGet(request.BuildSkillGetPath(r.skillRef()))
 			}),
 			"create": actSamples("POST /v1/skills",
 				Input{"name": "deploy", "content": "# SKILL.md\n", "provenance": "local"},
@@ -4252,82 +2426,48 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 					{"name": "deploy", "source_folder": "/tmp/deploy"},
 					{"name": "deploy", "content": "# SKILL.md\n", "scope": "agent", "owner": "support", "workspace": "ops", "note": "share with the team"},
 				},
-				func(in Input) (request.HTTPRequest, error) {
-					v, err := in.head("name", "content", "provenance", "source_git", "source_folder", "scope", "owner", "workspace", "note")
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
+				func(r *reader) request.HTTPRequest {
 					spec := request.SkillSpec{
-						Name: v[0], SkillMD: v[1], Provenance: v[2],
-						SourceGit: v[3], SourceFolder: v[4],
-						Scope: v[5], Owner: v[6], Workspace: v[7], Note: v[8],
+						Name: r.reqStr("name"), SkillMD: r.str("content"), Provenance: r.str("provenance"), SourceGit: r.str("source_git"),
+						SourceFolder: r.str("source_folder"), Scope: r.str("scope"), Owner: r.str("owner"), Workspace: r.str("workspace"),
+						Note: r.str("note"),
 					}
 					if spec.SkillMD == "" && spec.SourceGit == "" && spec.SourceFolder == "" {
-						return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "content")
+						return r.missing("content")
 					}
-					return spec.Build(), nil
+					return spec.Build()
 				}),
-			"set": act("PUT /v1/skills/{name}", Input{"name": "deploy", "content": "# SKILL.md\n"}, func(in Input) (request.HTTPRequest, error) {
-				r, err := in.skillRef()
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				v, err := in.strs("content", "if_match")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
+			"set": act("PUT /v1/skills/{name}", Input{"name": "deploy", "content": "# SKILL.md\n"}, func(r *reader) request.HTTPRequest {
+				ref := r.skillRef()
+				v := r.strs("content", "if_match")
 				if v[0] == "" {
-					return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "content")
+					return r.missing("content")
 				}
-				return request.BuildSkillPut(r, v[0], v[1]), nil
+				return request.BuildSkillPut(ref, v[0], v[1])
 			}),
-			"refresh": act("POST /v1/skills/{name}/refresh", Input{"name": "deploy"}, func(in Input) (request.HTTPRequest, error) {
-				r, err := in.skillRef()
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildSkillRefresh(r), nil
+			"refresh": act("POST /v1/skills/{name}/refresh", Input{"name": "deploy"}, func(r *reader) request.HTTPRequest {
+				return request.BuildSkillRefresh(r.skillRef())
 			}),
 			"move": actSamples("POST /v1/skills/{name}/move",
 				Input{"name": "deploy", "scope": "agent", "owner": "support", "to_scope": "workspace", "to_owner": "ops"},
 				[]Input{{"name": "deploy", "to_scope": "global", "replace": true, "rename": "deploy-2"}},
-				func(in Input) (request.HTTPRequest, error) {
-					r, err := in.skillRef()
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
-					v, err := in.strs("to_scope", "to_owner", "to_workspace", "rename")
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
+				func(r *reader) request.HTTPRequest {
+					ref := r.skillRef()
+					v := r.strs("to_scope", "to_owner", "to_workspace", "rename")
 					if v[0] == "" {
-						return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "to_scope")
+						return r.missing("to_scope")
 					}
-					replace, err := in.flag("replace")
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
-					return request.BuildSkillMove(r, request.SkillMove{ToScope: v[0], ToOwner: v[1], ToWorkspace: v[2], Rename: v[3], Replace: replace}), nil
+					return request.BuildSkillMove(ref, request.SkillMove{
+						ToScope: v[0], ToOwner: v[1], ToWorkspace: v[2], Rename: v[3], Replace: r.flag("replace"),
+					})
 				}),
-			"approve": act("POST /v1/skills/{name}/approve", Input{"name": "deploy", "scope": "agent", "owner": "support"}, func(in Input) (request.HTTPRequest, error) {
-				r, err := in.skillRef()
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildSkillApprove(r), nil
+			"approve": act("POST /v1/skills/{name}/approve", Input{"name": "deploy", "scope": "agent", "owner": "support"}, func(r *reader) request.HTTPRequest {
+				return request.BuildSkillApprove(r.skillRef())
 			}),
 			"archive":   act("POST /v1/skills/{name}/archive", Input{"name": "deploy", "scope": "agent", "owner": "support"}, skillArchiveAction(true)),
 			"unarchive": act("POST /v1/skills/{name}/unarchive", Input{"name": "deploy", "scope": "agent", "owner": "support"}, skillArchiveAction(false)),
-			"delete": del("DELETE /v1/skills/{name}", Input{"name": "deploy", "confirm": true}, func(in Input) (request.HTTPRequest, error) {
-				r, err := in.skillRef()
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				confirm, err := in.flag("confirm")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildSkillDelete(r, confirm), nil
+			"delete": del("DELETE /v1/skills/{name}", Input{"name": "deploy", "confirm": true}, func(r *reader) request.HTTPRequest {
+				return request.BuildSkillDelete(r.skillRef(), r.flag("confirm"))
 			}),
 		},
 
@@ -4340,200 +2480,117 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 		"follow_up": followUpActions(),
 
 		"secret": {
-			"list": act("GET /v1/secrets", Input{"query": "github", "source": "bitwarden", "folder": "Development", "limit": float64(25), "cursor": "", "managed": false}, func(in Input) (request.HTTPRequest, error) {
-				f, err := in.secretsFilter()
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return mcpGet(request.BuildSecretsListPath(f)), nil
+			"list": act("GET /v1/secrets", Input{"query": "github", "source": "bitwarden", "folder": "Development", "limit": float64(25), "cursor": "", "managed": false}, func(r *reader) request.HTTPRequest {
+				return mcpGet(request.BuildSecretsListPath(r.secretsFilter()))
 			}),
 			// value_file is read on this machine: by the native registry, or by
 			// the `trebi mcp serve` bridge, which sends the PUT itself. /mcp
 			// refuses it, and refuses a raw value.
-			"set": act("PUT /v1/secrets/{name}", Input{"name": "API_KEY", "value_file": "./api-key.txt", "source": "bitwarden", "ref": "Development/Github#password", "folder": "Development", "field": "password"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.head("name", "value", "source", "ref", "folder", "field")
-				if err != nil {
-					return request.HTTPRequest{}, err
+			"set": act("PUT /v1/secrets/{name}", Input{"name": "API_KEY", "value_file": "./api-key.txt", "source": "bitwarden", "ref": "Development/Github#password", "folder": "Development", "field": "password"}, func(r *reader) request.HTTPRequest {
+				v := r.head("name", "value", "source", "ref", "folder", "field")
+				if _, ok := r.in["value_file"]; v[1] == "" && v[3] == "" && !ok {
+					return r.fail(fmt.Errorf("input field %q is required, or give ref to bind an item", "value_file"))
 				}
-				if _, ok := in["value_file"]; v[1] == "" && v[3] == "" && !ok {
-					return request.HTTPRequest{}, fmt.Errorf("input field %q is required, or give ref to bind an item", "value_file")
-				}
-				return request.BuildSecretPut(v[0], request.SecretPut{Value: v[1], Source: v[2], Ref: v[3], Folder: v[4], Field: v[5]}), nil
+				return request.BuildSecretPut(v[0], request.SecretPut{Value: v[1], Source: v[2], Ref: v[3], Folder: v[4], Field: v[5]})
 			}),
-			"delete": act("DELETE /v1/secrets/{name}", Input{"name": "API_KEY", "confirm": true, "remove_value": true}, func(in Input) (request.HTTPRequest, error) {
-				name, err := in.reqStr("name")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				confirm, err := in.flag("confirm")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				removeValue, err := in.flag("remove_value")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
+			"delete": act("DELETE /v1/secrets/{name}", Input{"name": "API_KEY", "confirm": true, "remove_value": true}, func(r *reader) request.HTTPRequest {
+				name := r.reqStr("name")
+				confirm := r.flag("confirm")
+				removeValue := r.flag("remove_value")
 				if removeValue {
-					return request.BuildSecretDeleteValue(name, confirm), nil
+					return request.BuildSecretDeleteValue(name, confirm)
 				}
-				return request.BuildSecretDelete(name, confirm), nil
+				return request.BuildSecretDelete(name, confirm)
 			}),
-			"request": act("POST /v1/secrets/requests", Input{"name": "API_KEY", "reason": "to call the billing API", "source": "bitwarden"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.head("name", "reason", "source")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
+			"request": act("POST /v1/secrets/requests", Input{"name": "API_KEY", "reason": "to call the billing API", "source": "bitwarden"}, func(r *reader) request.HTTPRequest {
+				v := r.head("name", "reason", "source")
 				if v[1] == "" {
-					return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "reason")
+					return r.missing("reason")
 				}
-				return request.BuildSecretRequest(v[0], v[1], v[2]), nil
+				return request.BuildSecretRequest(v[0], v[1], v[2])
 			}),
 			// The registry refuses this action before it dispatches: a tool
 			// call never gets a value. The entry exists for parity and docs.
-			"exec": act("POST /v1/secrets/exec", Input{"names": map[string]any{"GITHUB_TOKEN": "GITHUB_TOKEN"}, "reason": "to call the GitHub API"}, func(in Input) (request.HTTPRequest, error) {
-				names, err := in.strMap("names")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
+			"exec": act("POST /v1/secrets/exec", Input{"names": map[string]any{"GITHUB_TOKEN": "GITHUB_TOKEN"}, "reason": "to call the GitHub API"}, func(r *reader) request.HTTPRequest {
+				names := r.strMap("names")
 				if len(names) == 0 {
-					return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "names")
+					return r.missing("names")
 				}
-				reason, err := in.str("reason")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildSecretExec(names, reason), nil
+				return request.BuildSecretExec(names, r.str("reason"))
 			}),
-			"actions": act("GET /v1/secrets/sources/{source}/actions", Input{"source": "bitwarden"}, func(in Input) (request.HTTPRequest, error) {
-				source, err := in.reqStr("source")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return mcpGet(request.BuildSecretActionsPath(source)), nil
+			"actions": act("GET /v1/secrets/sources/{source}/actions", Input{"source": "bitwarden"}, func(r *reader) request.HTTPRequest {
+				return mcpGet(request.BuildSecretActionsPath(r.reqStr("source")))
 			}),
-			"set_action": act("PUT /v1/secrets/sources/{source}/actions/{action}", Input{"source": "bitwarden", "action": "set", "state": "ask"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.reqStrs("source", "action", "state")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildSecretActionState(v[0], v[1], v[2]), nil
+			"set_action": act("PUT /v1/secrets/sources/{source}/actions/{action}", Input{"source": "bitwarden", "action": "set", "state": "ask"}, func(r *reader) request.HTTPRequest {
+				return request.BuildSecretActionState(r.reqStr("source"), r.reqStr("action"), r.reqStr("state"))
 			}),
-			"set_folders": act("PUT /v1/secrets/sources/{source}/folders", Input{"source": "bitwarden", "folders": []any{"Development"}}, func(in Input) (request.HTTPRequest, error) {
-				source, err := in.reqStr("source")
-				if err != nil {
-					return request.HTTPRequest{}, err
+			"set_folders": act("PUT /v1/secrets/sources/{source}/folders", Input{"source": "bitwarden", "folders": []any{"Development"}}, func(r *reader) request.HTTPRequest {
+				source := r.reqStr("source")
+				if _, ok := r.in["folders"]; !ok {
+					return r.missing("folders")
 				}
-				if _, ok := in["folders"]; !ok {
-					return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "folders")
-				}
-				folders, err := in.strList("folders")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildSecretFolders(source, folders), nil
+				return request.BuildSecretFolders(source, r.strList("folders"))
 			}),
-			"sources": act("GET /v1/secrets/sources", Input{}, func(Input) (request.HTTPRequest, error) {
-				return mcpGet(request.BuildSecretSourcesPath()), nil
+			"sources": act("GET /v1/secrets/sources", Input{}, func(*reader) request.HTTPRequest {
+				return mcpGet(request.BuildSecretSourcesPath())
 			}),
-			"items": act("GET /v1/secrets/sources/{source}/items", Input{"source": "bitwarden", "query": "github", "folder": "Development", "limit": float64(25), "cursor": ""}, func(in Input) (request.HTTPRequest, error) {
-				source, err := in.reqStr("source")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				f, err := in.secretsFilter()
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return mcpGet(request.BuildSecretItemsPath(source, f)), nil
+			"items": act("GET /v1/secrets/sources/{source}/items", Input{"source": "bitwarden", "query": "github", "folder": "Development", "limit": float64(25), "cursor": ""}, func(r *reader) request.HTTPRequest {
+				return mcpGet(request.BuildSecretItemsPath(r.reqStr("source"), r.secretsFilter()))
 			}),
-			"activity": act("GET /v1/secrets/activity", Input{"source": "bitwarden", "name": "API_KEY", "limit": float64(25), "cursor": ""}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.strs("source", "name", "cursor")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				limit, _, err := in.num("limit")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return mcpGet(request.BuildSecretActivityPath(v[0], v[1], limit, v[2])), nil
+			"activity": act("GET /v1/secrets/activity", Input{"source": "bitwarden", "name": "API_KEY", "limit": float64(25), "cursor": ""}, func(r *reader) request.HTTPRequest {
+				v := r.strs("source", "name", "cursor")
+				return mcpGet(request.BuildSecretActivityPath(v[0], v[1], r.int("limit"), v[2]))
 			}),
-			"refresh": act("POST /v1/secrets/sources/{source}/refresh", Input{"source": "bitwarden"}, func(in Input) (request.HTTPRequest, error) {
-				source, err := in.reqStr("source")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildSecretSourceRefresh(source), nil
+			"refresh": act("POST /v1/secrets/sources/{source}/refresh", Input{"source": "bitwarden"}, func(r *reader) request.HTTPRequest {
+				return request.BuildSecretSourceRefresh(r.reqStr("source"))
 			}),
 		},
 
 		"config": {
-			"show": act("GET /v1/config", Input{}, func(Input) (request.HTTPRequest, error) { return request.BuildConfigGet(), nil }),
-			"set": act("PATCH /v1/config", Input{"key": "daemon.log_level", "value": "debug"}, func(in Input) (request.HTTPRequest, error) {
-				values, err := in.obj("values")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
+			"show": act("GET /v1/config", Input{}, func(*reader) request.HTTPRequest { return request.BuildConfigGet() }),
+			"set": act("PATCH /v1/config", Input{"key": "daemon.log_level", "value": "debug"}, func(r *reader) request.HTTPRequest {
+				values := r.obj("values")
 				if len(values) > 0 {
-					return request.BuildConfigSetValues(values), nil
+					return request.BuildConfigSetValues(values)
 				}
-				key, err := in.reqStr("key")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				value := in.value("value")
+				key := r.reqStr("key")
+				value := r.in["value"]
 				if value == nil {
-					return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "value")
+					return r.missing("value")
 				}
-				return request.BuildConfigSetValues(map[string]any{key: value}), nil
+				return request.BuildConfigSetValues(map[string]any{key: value})
 			}),
-			"unset": act("PATCH /v1/config", Input{"key": "assistant.api_key"}, func(in Input) (request.HTTPRequest, error) {
-				key, err := in.reqStr("key")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildConfigUnset(key), nil
+			"unset": act("PATCH /v1/config", Input{"key": "assistant.api_key"}, func(r *reader) request.HTTPRequest {
+				return request.BuildConfigUnset(r.reqStr("key"))
 			}),
-			"validate": act("GET /v1/config/validate", Input{}, func(Input) (request.HTTPRequest, error) {
-				return mcpGet(request.BuildConfigValidatePath()), nil
+			"validate": act("GET /v1/config/validate", Input{}, func(*reader) request.HTTPRequest {
+				return mcpGet(request.BuildConfigValidatePath())
 			}),
 			"validate_draft": act("POST /v1/config/validate",
 				Input{"set": map[string]any{"notify.route": []any{map[string]any{"via": "email", "to": "admins"}}}, "unset": []any{"defaults.workspace"}},
-				func(in Input) (request.HTTPRequest, error) {
-					set, err := in.obj("set")
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
-					unset, err := in.strList("unset")
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
-					text, err := in.optStr("yaml")
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
+				func(r *reader) request.HTTPRequest {
+					set := r.obj("set")
+					unset := r.strList("unset")
+					text := r.optStr("yaml")
 					if len(set) == 0 && len(unset) == 0 && text == nil {
-						return request.HTTPRequest{}, fmt.Errorf("give set, unset, or yaml")
+						return r.fail(fmt.Errorf("give set, unset, or yaml"))
 					}
-					return request.BuildConfigValidateDraft(set, unset, text), nil
+					return request.BuildConfigValidateDraft(set, unset, text)
 				}),
-			"schema": act("GET /v1/config/schema", Input{}, func(Input) (request.HTTPRequest, error) {
-				return mcpGet(request.BuildConfigSchemaPath()), nil
+			"schema": act("GET /v1/config/schema", Input{}, func(*reader) request.HTTPRequest {
+				return mcpGet(request.BuildConfigSchemaPath())
 			}),
-			"yaml": act("GET /v1/config/yaml", Input{}, func(Input) (request.HTTPRequest, error) {
-				return mcpGet(request.BuildConfigYAMLPath()), nil
+			"yaml": act("GET /v1/config/yaml", Input{}, func(*reader) request.HTTPRequest {
+				return mcpGet(request.BuildConfigYAMLPath())
 			}),
 		},
 
 		"email": {
-			"status": act("GET /v1/email/status", Input{}, func(Input) (request.HTTPRequest, error) {
-				return mcpGet(request.BuildEmailStatusPath()), nil
+			"status": act("GET /v1/email/status", Input{}, func(*reader) request.HTTPRequest {
+				return mcpGet(request.BuildEmailStatusPath())
 			}),
-			"test": act("POST /v1/email/test", Input{"workspace": "ws1"}, func(in Input) (request.HTTPRequest, error) {
-				ws, err := in.str("workspace")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildEmailTest(ws), nil
+			"test": act("POST /v1/email/test", Input{"workspace": "ws1"}, func(r *reader) request.HTTPRequest {
+				return request.BuildEmailTest(r.str("workspace"))
 			}),
 			// Plan I.3: recipients must pass the send gate of the actor. For
 			// a job that is the workspace admins, the workspace contacts, its own
@@ -4546,85 +2603,40 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 					"subject": "digest ready", "text": "The digest is **ready**.",
 					"in_reply_to": "<out-1@x>", "attachments": []any{map[string]any{"path": "reports/digest.csv"}}},
 				[]Input{{"workspace": "ws1", "to": []any{"ops@example.com"}, "artifact": "weekly-report@3"}, {"workspace": "ws1", "artifact": "car-hunt"}},
-				func(in Input) (request.HTTPRequest, error) {
-					ws, err := in.reqStr("workspace")
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
-					opt, err := in.strs("agent", "in_reply_to", "html", "text", "subject", "artifact")
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
+				func(r *reader) request.HTTPRequest {
+					ws := r.reqStr("workspace")
+					opt := r.strs("agent", "in_reply_to", "html", "text", "subject", "artifact")
 					var art *request.EmailArtifact
 					if opt[5] != "" {
 						art = &request.EmailArtifact{Ref: opt[5]}
 					} else if opt[4] == "" {
-						return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "subject")
+						return r.missing("subject")
 					}
-					to, err := in.strList("to")
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
+					to := r.strList("to")
 					if len(to) == 0 && art == nil {
-						return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "to")
-					}
-					files, err := in.emailFiles()
-					if err != nil {
-						return request.HTTPRequest{}, err
+						return r.missing("to")
 					}
 					return request.EmailSendSpec{
-						Workspace: ws, Agent: opt[0], To: to, Subject: opt[4], Text: opt[3],
-						HTML: opt[2], InReplyTo: opt[1], Attachments: files, Artifact: art,
-					}.Build(), nil
+						Workspace: ws, Agent: opt[0], To: to, Subject: opt[4], Text: opt[3], HTML: opt[2], InReplyTo: opt[1],
+						Attachments: r.emailFiles(), Artifact: art,
+					}.Build()
 				}),
-			"workspace_address": act("GET /v1/workspaces/{id}/email", Input{"workspace": "ws1"}, func(in Input) (request.HTTPRequest, error) {
-				ws, err := in.reqStr("workspace")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				reveal, err := in.flag("reveal")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return mcpGet(request.BuildWorkspaceEmailGetPath(ws, reveal)), nil
+			"workspace_address": act("GET /v1/workspaces/{id}/email", Input{"workspace": "ws1"}, func(r *reader) request.HTTPRequest {
+				return mcpGet(request.BuildWorkspaceEmailGetPath(r.reqStr("workspace"), r.flag("reveal")))
 			}),
 			"workspace_rotate": func() Action {
-				e := act("POST /v1/workspaces/{id}/email/rotate", Input{"workspace": "ws1", "handle": "reports", "confirm": true}, func(in Input) (request.HTTPRequest, error) {
-					ws, err := in.reqStr("workspace")
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
-					handle, err := in.str("handle")
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
-					confirm, err := in.flag("confirm")
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
-					return request.BuildWorkspaceEmailRotate(ws, handle, confirm), nil
+				e := act("POST /v1/workspaces/{id}/email/rotate", Input{"workspace": "ws1", "handle": "reports", "confirm": true}, func(r *reader) request.HTTPRequest {
+					return request.BuildWorkspaceEmailRotate(r.reqStr("workspace"), r.str("handle"), r.flag("confirm"))
 				})
 				e.Destructive = true
 				return e
 			}(),
-			"messages": act("GET /v1/email/messages", Input{"direction": "in"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.strs("direction", "workspace", "thread", "q", "cursor")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				limit, _, err := in.num("limit")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return mcpGet(request.BuildEmailMessagesPath(v[0], v[1], v[2], v[3], v[4], limit)), nil
+			"messages": act("GET /v1/email/messages", Input{"direction": "in"}, func(r *reader) request.HTTPRequest {
+				return mcpGet(request.BuildEmailMessagesPath(r.str("direction"), r.str("workspace"), r.str("thread"), r.str("q"), r.str("cursor"), r.int("limit")))
 			}),
 			"show": func() Action {
-				e := act("GET /v1/email/messages/{id}", Input{"id": "01ABC"}, func(in Input) (request.HTTPRequest, error) {
-					id, err := in.reqStr("id")
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
-					return mcpGet(request.BuildEmailMessagePath(id)), nil
+				e := act("GET /v1/email/messages/{id}", Input{"id": "01ABC"}, func(r *reader) request.HTTPRequest {
+					return mcpGet(request.BuildEmailMessagePath(r.reqStr("id")))
 				})
 				e.Transform = emailShowTransform
 				return e
@@ -4634,12 +2646,8 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 			"attachment": func() Action {
 				e := act("GET /v1/email/messages/{id}/attachments/{aid}",
 					Input{"message": "01ABC", "attachment": "a1", "out": "./invoice.pdf"},
-					func(in Input) (request.HTTPRequest, error) {
-						v, err := in.reqStrs("message", "attachment")
-						if err != nil {
-							return request.HTTPRequest{}, err
-						}
-						return mcpGet(request.BuildEmailAttachmentPath(v[0], v[1])), nil
+					func(r *reader) request.HTTPRequest {
+						return mcpGet(request.BuildEmailAttachmentPath(r.reqStr("message"), r.reqStr("attachment")))
 					})
 				e.Transform = func(_ Input, _ int, body []byte) ([]byte, error) {
 					return json.Marshal(map[string]any{
@@ -4649,224 +2657,128 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				}
 				return e
 			}(),
-			"poll": act("POST /v1/email/poll", Input{}, func(Input) (request.HTTPRequest, error) {
-				return request.BuildEmailPoll(), nil
+			"poll": act("POST /v1/email/poll", Input{}, func(*reader) request.HTTPRequest {
+				return request.BuildEmailPoll()
 			}),
-			"held": act("GET /v1/email/held", Input{"workspace": "ws1"}, func(in Input) (request.HTTPRequest, error) {
-				ws, err := in.str("workspace")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return mcpGet(request.BuildEmailHeldPath(ws)), nil
+			"held": act("GET /v1/email/held", Input{"workspace": "ws1"}, func(r *reader) request.HTTPRequest {
+				return mcpGet(request.BuildEmailHeldPath(r.str("workspace")))
 			}),
 			"release": act("POST /v1/email/messages/{id}/release", Input{"id": "01ABC", "scope": "thread", "confirm": true},
-				func(in Input) (request.HTTPRequest, error) {
-					id, err := in.reqStr("id")
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
-					scope, err := in.str("scope")
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
-					confirm, err := in.flag("confirm")
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
-					return request.BuildEmailRelease(id, cmp.Or(scope, "once"), confirm), nil
+				func(r *reader) request.HTTPRequest {
+					return request.BuildEmailRelease(r.reqStr("id"), cmp.Or(r.str("scope"), "once"), r.flag("confirm"))
 				}),
 			"ignore": idReq("POST /v1/email/messages/{id}/ignore", "id", "01ABC", request.BuildEmailIgnore),
 		},
 		"decision": decisionActions(),
 
 		"setup": {
-			"status": act("GET /v1/onboarding", Input{}, func(Input) (request.HTTPRequest, error) {
-				return mcpGet(request.BuildOnboardingGetPath()), nil
+			"status": act("GET /v1/onboarding", Input{}, func(*reader) request.HTTPRequest {
+				return mcpGet(request.BuildOnboardingGetPath())
 			}),
-			"update": act("PATCH /v1/onboarding", Input{"step": "ai", "revision": 1}, func(in Input) (request.HTTPRequest, error) {
-				fields := in.pick("step", "completed", "hide", "unhide", "first_job_id", "revision")
+			"update": act("PATCH /v1/onboarding", Input{"step": "ai", "revision": 1}, func(r *reader) request.HTTPRequest {
+				fields := r.pick("step", "completed", "hide", "unhide", "first_job_id", "revision")
 				if len(fields) == 0 {
-					return request.HTTPRequest{}, fmt.Errorf("give at least one of step, completed, hide, unhide, first_job_id")
+					return r.fail(fmt.Errorf("give at least one of step, completed, hide, unhide, first_job_id"))
 				}
-				return request.BuildOnboardingPatch(fields), nil
+				return request.BuildOnboardingPatch(fields)
 			}),
-			"defaults": act("POST /v1/onboarding/defaults", Input{"admin": "you@example.com"}, func(in Input) (request.HTTPRequest, error) {
-				admin, err := in.str("admin")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildOnboardingDefaults(admin), nil
+			"defaults": act("POST /v1/onboarding/defaults", Input{"admin": "you@example.com"}, func(r *reader) request.HTTPRequest {
+				return request.BuildOnboardingDefaults(r.str("admin"))
 			}),
-			"restart": act("POST /v1/onboarding/restart", Input{}, func(Input) (request.HTTPRequest, error) {
-				return request.BuildOnboardingRestart(), nil
+			"restart": act("POST /v1/onboarding/restart", Input{}, func(*reader) request.HTTPRequest {
+				return request.BuildOnboardingRestart()
 			}),
 		},
 
 		"system": {
-			"health": act("GET /v1/system/health", Input{}, func(Input) (request.HTTPRequest, error) {
-				return mcpGet(request.BuildSystemHealthPath()), nil
+			"health": act("GET /v1/system/health", Input{}, func(*reader) request.HTTPRequest {
+				return mcpGet(request.BuildSystemHealthPath())
 			}),
-			"doctor": act("GET /v1/system/doctor", Input{}, func(Input) (request.HTTPRequest, error) {
-				return mcpGet(request.BuildSystemDoctorPath()), nil
+			"doctor": act("GET /v1/system/doctor", Input{}, func(*reader) request.HTTPRequest {
+				return mcpGet(request.BuildSystemDoctorPath())
 			}),
 			"doctor_fix": idReq("POST /v1/system/doctor/{finding_id}/fix", "finding_id", "stale-api-json", request.BuildDoctorFix),
-			"logs": bound(act("GET /v1/system/logs", Input{}, func(Input) (request.HTTPRequest, error) {
-				return mcpGet(request.BuildSystemLogsPath()), nil
+			"logs": bound(act("GET /v1/system/logs", Input{}, func(*reader) request.HTTPRequest {
+				return mcpGet(request.BuildSystemLogsPath())
 			}), true),
-			"version": act("GET /v1/system/update", Input{}, func(Input) (request.HTTPRequest, error) {
-				return mcpGet(request.BuildSystemUpdatePath()), nil
+			"version": act("GET /v1/system/update", Input{}, func(*reader) request.HTTPRequest {
+				return mcpGet(request.BuildSystemUpdatePath())
 			}),
-			"drain":   act("POST /v1/system/drain", Input{}, func(Input) (request.HTTPRequest, error) { return request.BuildSystemDrain(), nil }),
-			"undrain": act("POST /v1/system/undrain", Input{}, func(Input) (request.HTTPRequest, error) { return request.BuildSystemUndrain(), nil }),
-			"shutdown": del("POST /v1/system/shutdown", Input{"confirm": true}, func(in Input) (request.HTTPRequest, error) {
-				confirm, err := in.flag("confirm")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildServiceShutdown(confirm), nil
+			"drain":   act("POST /v1/system/drain", Input{}, func(*reader) request.HTTPRequest { return request.BuildSystemDrain() }),
+			"undrain": act("POST /v1/system/undrain", Input{}, func(*reader) request.HTTPRequest { return request.BuildSystemUndrain() }),
+			"shutdown": del("POST /v1/system/shutdown", Input{"confirm": true}, func(r *reader) request.HTTPRequest {
+				return request.BuildServiceShutdown(r.flag("confirm"))
 			}),
-			"restart": del("POST /v1/system/restart", Input{"confirm": true}, func(in Input) (request.HTTPRequest, error) {
-				confirm, err := in.flag("confirm")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildSystemRestart(confirm), nil
+			"restart": del("POST /v1/system/restart", Input{"confirm": true}, func(r *reader) request.HTTPRequest {
+				return request.BuildSystemRestart(r.flag("confirm"))
 			}),
-			"speech": act("GET /v1/speech", Input{}, func(Input) (request.HTTPRequest, error) {
-				return mcpGet(request.BuildSpeechPath()), nil
+			"speech": act("GET /v1/speech", Input{}, func(*reader) request.HTTPRequest {
+				return mcpGet(request.BuildSpeechPath())
 			}),
-			"speech_install": act("POST /v1/speech/install", Input{}, func(Input) (request.HTTPRequest, error) {
-				return request.BuildSpeechInstall(), nil
+			"speech_install": act("POST /v1/speech/install", Input{}, func(*reader) request.HTTPRequest {
+				return request.BuildSpeechInstall()
 			}),
-			"speech_remove": del("DELETE /v1/speech", Input{"confirm": true}, func(in Input) (request.HTTPRequest, error) {
-				confirm, err := in.flag("confirm")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildSpeechRemove(confirm), nil
+			"speech_remove": del("DELETE /v1/speech", Input{"confirm": true}, func(r *reader) request.HTTPRequest {
+				return request.BuildSpeechRemove(r.flag("confirm"))
 			}),
-			"overview": act("GET /v1/system/overview", Input{"workspace": "ws1"}, func(in Input) (request.HTTPRequest, error) {
-				ws, err := in.str("workspace")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return mcpGet(request.BuildSystemOverviewPath(ws)), nil
+			"overview": act("GET /v1/system/overview", Input{"workspace": "ws1"}, func(r *reader) request.HTTPRequest {
+				return mcpGet(request.BuildSystemOverviewPath(r.str("workspace")))
 			}),
-			"notifications_status": act("GET /v1/system/notifications", Input{}, func(Input) (request.HTTPRequest, error) {
-				return mcpGet(request.BuildNotificationsPath()), nil
+			"notifications_status": act("GET /v1/system/notifications", Input{}, func(*reader) request.HTTPRequest {
+				return mcpGet(request.BuildNotificationsPath())
 			}),
-			"notifications_request": act("POST /v1/system/notifications/request", Input{}, func(Input) (request.HTTPRequest, error) {
-				return request.BuildNotificationsRequest(), nil
+			"notifications_request": act("POST /v1/system/notifications/request", Input{}, func(*reader) request.HTTPRequest {
+				return request.BuildNotificationsRequest()
 			}),
-			"cloud_status": act("GET /v1/cloud/status", Input{}, func(Input) (request.HTTPRequest, error) {
-				return mcpGet(request.BuildCloudStatusPath()), nil
+			"cloud_status": act("GET /v1/cloud/status", Input{}, func(*reader) request.HTTPRequest {
+				return mcpGet(request.BuildCloudStatusPath())
 			}),
-			"cloud_addresses": act("GET /v1/cloud/addresses", Input{}, func(in Input) (request.HTTPRequest, error) {
-				reveal, err := in.flag("reveal")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return mcpGet(request.BuildCloudAddressesPath(reveal)), nil
+			"cloud_addresses": act("GET /v1/cloud/addresses", Input{}, func(r *reader) request.HTTPRequest {
+				return mcpGet(request.BuildCloudAddressesPath(r.flag("reveal")))
 			}),
-			"cloud_link": act("POST /v1/cloud/link", Input{"enrollment_token": "abcd-efgh", "name": "fritz-mbp"}, func(in Input) (request.HTTPRequest, error) {
-				token, err := in.reqStr("enrollment_token")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				name, err := in.str("name")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildCloudLink(token, name), nil
+			"cloud_link": act("POST /v1/cloud/link", Input{"enrollment_token": "abcd-efgh", "name": "fritz-mbp"}, func(r *reader) request.HTTPRequest {
+				return request.BuildCloudLink(r.reqStr("enrollment_token"), r.str("name"))
 			}),
-			"cloud_link_request": act("POST /v1/cloud/link-request", Input{"email": "me@example.com", "name": "fritz-mbp"}, func(in Input) (request.HTTPRequest, error) {
-				email, err := in.reqStr("email")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				name, err := in.str("name")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildCloudLinkRequest(email, name), nil
+			"cloud_link_request": act("POST /v1/cloud/link-request", Input{"email": "me@example.com", "name": "fritz-mbp"}, func(r *reader) request.HTTPRequest {
+				return request.BuildCloudLinkRequest(r.reqStr("email"), r.str("name"))
 			}),
-			"cloud_link_resend": act("POST /v1/cloud/link-request/resend", Input{}, func(Input) (request.HTTPRequest, error) {
-				return request.BuildCloudLinkResend(), nil
+			"cloud_link_resend": act("POST /v1/cloud/link-request/resend", Input{}, func(*reader) request.HTTPRequest {
+				return request.BuildCloudLinkResend()
 			}),
-			"cloud_link_cancel": act("DELETE /v1/cloud/link-request", Input{}, func(Input) (request.HTTPRequest, error) {
-				return request.BuildCloudLinkCancel(), nil
+			"cloud_link_cancel": act("DELETE /v1/cloud/link-request", Input{}, func(*reader) request.HTTPRequest {
+				return request.BuildCloudLinkCancel()
 			}),
-			"cloud_unlink": del("DELETE /v1/cloud/link", Input{"confirm": true}, func(in Input) (request.HTTPRequest, error) {
-				confirm, err := in.flag("confirm")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildCloudUnlink(confirm), nil
+			"cloud_unlink": del("DELETE /v1/cloud/link", Input{"confirm": true}, func(r *reader) request.HTTPRequest {
+				return request.BuildCloudUnlink(r.flag("confirm"))
 			}),
-			"mcp_clients": act("GET /v1/mcp/clients", Input{}, func(Input) (request.HTTPRequest, error) {
-				return mcpGet(request.BuildMCPClientsPath()), nil
+			"mcp_clients": act("GET /v1/mcp/clients", Input{}, func(*reader) request.HTTPRequest {
+				return mcpGet(request.BuildMCPClientsPath())
 			}),
-			"mcp_add": act("POST /v1/mcp/clients/{client}/add", Input{"client": "claude-desktop"}, func(in Input) (request.HTTPRequest, error) {
-				client, err := in.reqStr("client")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				replace, err := in.flag("replace")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildMCPClientAdd(client, replace), nil
+			"mcp_add": act("POST /v1/mcp/clients/{client}/add", Input{"client": "claude-desktop"}, func(r *reader) request.HTTPRequest {
+				return request.BuildMCPClientAdd(r.reqStr("client"), r.flag("replace"))
 			}),
 			"mcp_remove": idDel("DELETE /v1/mcp/clients/{client}", "client", "claude", request.BuildMCPClientRemove),
-			"hook_create": act("POST /v1/hooks", Input{"workspace": "ws1", "label": "deploy"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.reqStrs("workspace", "label")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildHookCreate(v[0], v[1]), nil
+			"hook_create": act("POST /v1/hooks", Input{"workspace": "ws1", "label": "deploy"}, func(r *reader) request.HTTPRequest {
+				return request.BuildHookCreate(r.reqStr("workspace"), r.reqStr("label"))
 			}),
-			"hook_list": act("GET /v1/hooks", Input{}, func(in Input) (request.HTTPRequest, error) {
-				reveal, err := in.flag("reveal")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return mcpGet(request.BuildHooksPath(reveal)), nil
+			"hook_list": act("GET /v1/hooks", Input{}, func(r *reader) request.HTTPRequest {
+				return mcpGet(request.BuildHooksPath(r.flag("reveal")))
 			}),
-			"hook_delete": del("DELETE /v1/hooks/{id}", Input{"id": "01ABC", "confirm": true}, func(in Input) (request.HTTPRequest, error) {
-				id, err := in.reqStr("id")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				confirm, err := in.flag("confirm")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildHookDelete(id, confirm), nil
+			"hook_delete": del("DELETE /v1/hooks/{id}", Input{"id": "01ABC", "confirm": true}, func(r *reader) request.HTTPRequest {
+				return request.BuildHookDelete(r.reqStr("id"), r.flag("confirm"))
 			}),
 			"bus_poll": func() Action {
-				e := act("GET /v1/stream", Input{}, func(in Input) (request.HTTPRequest, error) {
-					topics, err := in.str("topics")
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
-					cursor, err := in.scalarStr("cursor")
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
-					return mcpGet(request.BuildStreamDumpPath(topics, cursor)), nil
+				e := act("GET /v1/stream", Input{}, func(r *reader) request.HTTPRequest {
+					return mcpGet(request.BuildStreamDumpPath(r.str("topics"), r.scalarStr("cursor")))
 				})
 				e.Transform = busPollTransform
 				return e
 			}(),
-			"guides": act("GET /v1/system/guides", Input{}, func(Input) (request.HTTPRequest, error) {
-				return mcpGet(request.BuildSystemGuidesPath()), nil
+			"guides": act("GET /v1/system/guides", Input{}, func(*reader) request.HTTPRequest {
+				return mcpGet(request.BuildSystemGuidesPath())
 			}),
-			"guide": act("GET /v1/system/guides/{topic}", Input{"topic": "getting-started"}, func(in Input) (request.HTTPRequest, error) {
-				topic, err := in.reqStr("topic")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return mcpGet(request.BuildSystemGuidePath(topic)), nil
+			"guide": act("GET /v1/system/guides/{topic}", Input{"topic": "getting-started"}, func(r *reader) request.HTTPRequest {
+				return mcpGet(request.BuildSystemGuidePath(r.reqStr("topic")))
 			}),
 		},
 	}
@@ -4897,22 +2809,14 @@ var assistantSetFields = []string{ //nolint:gochecknoglobals // static field lis
 
 // artifactRef reads artifact (required: an id, a name, or name@n) and
 // workspace. The version is the one of version, else of name@n, else latest.
-func (in Input) artifactRef() (request.ArtifactRef, string, error) {
-	ref, err := in.reqStr("artifact")
-	if err != nil {
-		return request.ArtifactRef{}, "", err
-	}
-	ws, err := in.str("workspace")
-	if err != nil {
-		return request.ArtifactRef{}, "", err
-	}
+func (r *reader) artifactRef() (request.ArtifactRef, string) {
+	ref := r.reqStr("artifact")
+	ws := r.str("workspace")
 	name, n := request.SplitArtifactRef(ref)
-	if v, ok, err := in.num("version"); err != nil {
-		return request.ArtifactRef{}, "", err
-	} else if ok {
+	if v, ok := r.num("version"); ok {
 		n = strconv.Itoa(v)
 	}
-	return request.ArtifactRef{Ref: name, Workspace: ws}, n, nil
+	return request.ArtifactRef{Ref: name, Workspace: ws}, n
 }
 
 // versionNum reads the version string of artifactRef: a number, or 0 for latest.
@@ -4926,22 +2830,19 @@ func versionNum(n string) int {
 
 // artifactAction is an action on one artifact. build gets the version of
 // the input, or "latest".
-func artifactAction(route string, sample Input, build func(request.ArtifactRef, string, Input) (request.HTTPRequest, error)) Action {
-	return act(route, sample, func(in Input) (request.HTTPRequest, error) {
-		a, n, err := in.artifactRef()
-		if err != nil {
-			return request.HTTPRequest{}, err
-		}
-		return build(a, n, in)
+func artifactAction(route string, sample Input, build func(request.ArtifactRef, string, *reader) request.HTTPRequest) Action {
+	return act(route, sample, func(r *reader) request.HTTPRequest {
+		a, n := r.artifactRef()
+		return build(a, n, r)
 	})
 }
 
 // fileSpec reads one file object of put_files.
 func fileSpec(m map[string]any) (request.ArtifactFileSpec, error) {
-	in := Input(m)
-	v, err := in.strs("path", "content", "content_base64", "from_path")
-	if err != nil {
-		return request.ArtifactFileSpec{}, fmt.Errorf("each of %q: %w", "files", err)
+	r := &reader{in: m}
+	v := r.strs("path", "content", "content_base64", "from_path")
+	if r.err != nil {
+		return request.ArtifactFileSpec{}, fmt.Errorf("each of %q: %w", "files", r.err)
 	}
 	return request.ArtifactFileSpec{Path: v[0], Content: v[1], ContentBase64: v[2], FromPath: v[3]}, nil
 }
@@ -4953,99 +2854,61 @@ func artifactActions() map[string]Action {
 	one := Input{"artifact": "weekly-report", "workspace": "ws1"}
 	withV := Input{"artifact": "weekly-report", "workspace": "ws1", "version": 2.0}
 	out := map[string]Action{
-		"list": act("GET /v1/artifacts", Input{"workspace": "ws1"}, func(in Input) (request.HTTPRequest, error) {
-			v, err := in.strs("workspace", "owner", "kind", "q", "cursor", "conversation")
-			data, dataErr := in.optBool("data")
-			limit, _, limitErr := in.num("limit")
-			if err := errors.Join(err, dataErr, limitErr); err != nil {
-				return request.HTTPRequest{}, err
-			}
+		"list": act("GET /v1/artifacts", Input{"workspace": "ws1"}, func(r *reader) request.HTTPRequest {
 			return mcpGet(request.BuildArtifactListPath(request.ArtifactFilter{
-				Workspace: v[0], Owner: v[1], Kind: v[2], Query: v[3], Cursor: v[4], Conversation: v[5], Data: data, Limit: limit,
-			})), nil
+				Workspace: r.str("workspace"), Owner: r.str("owner"), Kind: r.str("kind"), Query: r.str("q"), Cursor: r.str("cursor"),
+				Conversation: r.str("conversation"), Data: r.optBool("data"), Limit: r.int("limit"),
+			}))
 		}),
-		"get": ref("GET /v1/artifacts/{id}", one, func(a request.ArtifactRef, _ string, _ Input) (request.HTTPRequest, error) {
-			return mcpGet(a.GetPath()), nil
+		"get": ref("GET /v1/artifacts/{id}", one, func(a request.ArtifactRef, _ string, _ *reader) request.HTTPRequest {
+			return mcpGet(a.GetPath())
 		}),
-		"versions": ref("GET /v1/artifacts/{id}/versions", one, func(a request.ArtifactRef, _ string, _ Input) (request.HTTPRequest, error) {
-			return mcpGet(a.VersionsPath()), nil
+		"versions": ref("GET /v1/artifacts/{id}/versions", one, func(a request.ArtifactRef, _ string, _ *reader) request.HTTPRequest {
+			return mcpGet(a.VersionsPath())
 		}),
-		"version": ref("GET /v1/artifacts/{id}/versions/{n}", withV, func(a request.ArtifactRef, n string, _ Input) (request.HTTPRequest, error) {
-			return mcpGet(a.VersionPath(n)), nil
+		"version": ref("GET /v1/artifacts/{id}/versions/{n}", withV, func(a request.ArtifactRef, n string, _ *reader) request.HTTPRequest {
+			return mcpGet(a.VersionPath(n))
 		}),
-		"content": bound(ref("GET /v1/artifacts/{id}/versions/{n}/content", withV, func(a request.ArtifactRef, n string, _ Input) (request.HTTPRequest, error) {
-			return mcpGet(a.ContentPath(n, request.ContentOpts{})), nil
+		"content": bound(ref("GET /v1/artifacts/{id}/versions/{n}/content", withV, func(a request.ArtifactRef, n string, _ *reader) request.HTTPRequest {
+			return mcpGet(a.ContentPath(n, request.ContentOpts{}))
 		}), false),
-		"files": ref("GET /v1/artifacts/{id}/versions/{n}/files", withV, func(a request.ArtifactRef, n string, _ Input) (request.HTTPRequest, error) {
-			return mcpGet(a.FilesPath(n)), nil
+		"files": ref("GET /v1/artifacts/{id}/versions/{n}/files", withV, func(a request.ArtifactRef, n string, _ *reader) request.HTTPRequest {
+			return mcpGet(a.FilesPath(n))
 		}),
 		"read_file": bound(ref("GET /v1/artifacts/{id}/versions/{n}/files/{path...}", Input{"artifact": "weekly-report", "workspace": "ws1", "path": "app.js"},
-			func(a request.ArtifactRef, n string, in Input) (request.HTTPRequest, error) {
-				p, err := in.reqStr("path")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return mcpGet(a.FilePath(n, p)), nil
+			func(a request.ArtifactRef, n string, r *reader) request.HTTPRequest {
+				return mcpGet(a.FilePath(n, r.reqStr("path")))
 			}), false),
-		"comments": ref("GET /v1/artifacts/{id}/comments", one, func(a request.ArtifactRef, n string, in Input) (request.HTTPRequest, error) {
-			state, err := in.str("state")
-			if err != nil {
-				return request.HTTPRequest{}, err
-			}
-			return mcpGet(a.CommentsPath(request.ArtifactCommentFilter{Version: versionNum(n), State: state})), nil
+		"comments": ref("GET /v1/artifacts/{id}/comments", one, func(a request.ArtifactRef, n string, r *reader) request.HTTPRequest {
+			return mcpGet(a.CommentsPath(request.ArtifactCommentFilter{Version: versionNum(n), State: r.str("state")}))
 		}),
 		"export": func() Action {
 			e := bound(ref("POST /v1/artifacts/{id}/versions/{n}/export", Input{"artifact": "weekly-report", "workspace": "ws1", "format": "md"},
-				func(a request.ArtifactRef, n string, in Input) (request.HTTPRequest, error) {
-					format, err := in.reqStr("format")
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
-					return a.Export(n, format, nil), nil
+				func(a request.ArtifactRef, n string, r *reader) request.HTTPRequest {
+					return a.Export(n, r.reqStr("format"), nil)
 				}), false)
 			e.Transform = fileGetTransform
 			return e
 		}(),
-		"link": ref("POST /v1/artifacts/{id}/versions/{n}/link", withV, func(a request.ArtifactRef, n string, _ Input) (request.HTTPRequest, error) {
-			return a.Link(n), nil
+		"link": ref("POST /v1/artifacts/{id}/versions/{n}/link", withV, func(a request.ArtifactRef, n string, _ *reader) request.HTTPRequest {
+			return a.Link(n)
 		}),
 		"render": bound(ref("POST /v1/artifacts/{id}/versions/{n}/render", Input{"artifact": "car-hunt", "workspace": "ws1", "format": "md"},
-			func(a request.ArtifactRef, n string, in Input) (request.HTTPRequest, error) {
-				data, err := in.block("data")
-				format, fErr := in.str("format")
-				if err := errors.Join(err, fErr); err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return a.Render(n, data, format), nil
+			func(a request.ArtifactRef, n string, r *reader) request.HTTPRequest {
+				return a.Render(n, r.block("data"), r.str("format"))
 			}), false),
-		"share_get": ref("GET /v1/artifacts/{id}/share", one, func(a request.ArtifactRef, _ string, _ Input) (request.HTTPRequest, error) {
-			return mcpGet(a.SharePath()), nil
+		"share_get": ref("GET /v1/artifacts/{id}/share", one, func(a request.ArtifactRef, _ string, _ *reader) request.HTTPRequest {
+			return mcpGet(a.SharePath())
 		}),
-		"deliveries": ref("GET /v1/artifacts/{id}/deliveries", one, func(a request.ArtifactRef, _ string, _ Input) (request.HTTPRequest, error) {
-			return mcpGet(a.DeliveriesPath()), nil
+		"deliveries": ref("GET /v1/artifacts/{id}/deliveries", one, func(a request.ArtifactRef, _ string, _ *reader) request.HTTPRequest {
+			return mcpGet(a.DeliveriesPath())
 		}),
 		"ask": ref("POST /v1/artifacts/{id}/ask", Input{"artifact": "weekly-report", "workspace": "ws1", "text": "Why did costs go up?"},
-			func(a request.ArtifactRef, _ string, in Input) (request.HTTPRequest, error) {
-				text, err := in.reqStr("text")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				sel, err := in.str("selection")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				v, _, err := in.num("version")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return a.Ask(text, sel, v), nil
+			func(a request.ArtifactRef, _ string, r *reader) request.HTTPRequest {
+				return a.Ask(r.reqStr("text"), r.str("selection"), r.int("version"))
 			}),
-		"chat": ref("POST /v1/artifacts/{id}/chat", one, func(a request.ArtifactRef, _ string, in Input) (request.HTTPRequest, error) {
-			v, _, err := in.num("version")
-			if err != nil {
-				return request.HTTPRequest{}, err
-			}
-			return a.Chat(v), nil
+		"chat": ref("POST /v1/artifacts/{id}/chat", one, func(a request.ArtifactRef, _ string, r *reader) request.HTTPRequest {
+			return a.Chat(r.int("version"))
 		}),
 		"run_artifacts": idGet("GET /v1/runs/{id}/artifacts", "run_id", "01JRUN", request.BuildRunArtifactsPath),
 	}
@@ -5062,108 +2925,66 @@ func artifactDataActions() map[string]Action { //nolint:funlen // static action 
 	dataset := Input{"artifact": "weekly-sales", "workspace": "ws1", "dataset": "deals"}
 	return map[string]Action{
 		"refresh": ref("POST /v1/artifacts/{id}/refresh", Input{"artifact": "weekly-sales", "workspace": "ws1", "dataset": "deals", "inputs": map[string]any{"period": "30d"}},
-			func(a request.ArtifactRef, _ string, in Input) (request.HTTPRequest, error) {
-				inputs, err := in.strMap("inputs")
-				dataset, dsErr := in.str("dataset")
-				if err := errors.Join(err, dsErr); err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return a.Refresh(dataset, inputs), nil
+			func(a request.ArtifactRef, _ string, r *reader) request.HTTPRequest {
+				inputs := r.strMap("inputs")
+				return a.Refresh(r.str("dataset"), inputs)
 			}),
-		"datasets": ref("GET /v1/artifacts/{id}/datasets", one, func(a request.ArtifactRef, _ string, _ Input) (request.HTTPRequest, error) {
-			return mcpGet(a.DatasetsPath()), nil
+		"datasets": ref("GET /v1/artifacts/{id}/datasets", one, func(a request.ArtifactRef, _ string, _ *reader) request.HTTPRequest {
+			return mcpGet(a.DatasetsPath())
 		}),
-		"dataset": ref("GET /v1/artifacts/{id}/datasets/{name}", dataset, func(a request.ArtifactRef, _ string, in Input) (request.HTTPRequest, error) {
-			name, err := in.reqStr("dataset")
-			version, _, verErr := in.num("version")
-			if err := errors.Join(err, verErr); err != nil {
-				return request.HTTPRequest{}, err
-			}
-			return mcpGet(a.DatasetPath(name, version)), nil
+		"dataset": ref("GET /v1/artifacts/{id}/datasets/{name}", dataset, func(a request.ArtifactRef, _ string, r *reader) request.HTTPRequest {
+			return mcpGet(a.DatasetPath(r.reqStr("dataset"), r.int("version")))
 		}),
-		"dataset_rows": bound(ref("GET /v1/artifacts/{id}/datasets/{name}/rows", dataset, func(a request.ArtifactRef, _ string, in Input) (request.HTTPRequest, error) {
-			name, err := in.reqStr("dataset")
-			cols, colErr := in.strList("columns")
-			o := request.DatasetRowsOpts{Columns: cols}
-			var verErr, offErr, limErr error
-			o.Version, _, verErr = in.num("version")
-			o.Offset, _, offErr = in.num("offset")
-			o.Limit, _, limErr = in.num("limit")
-			if err := errors.Join(err, colErr, verErr, offErr, limErr); err != nil {
-				return request.HTTPRequest{}, err
-			}
-			return mcpGet(a.DatasetRowsPath(name, o)), nil
+		"dataset_rows": bound(ref("GET /v1/artifacts/{id}/datasets/{name}/rows", dataset, func(a request.ArtifactRef, _ string, r *reader) request.HTTPRequest {
+			return mcpGet(a.DatasetRowsPath(r.reqStr("dataset"), request.DatasetRowsOpts{
+				Columns: r.strList("columns"), Version: r.int("version"), Offset: r.int("offset"), Limit: r.int("limit"),
+			}))
 		}), false),
-		"dataset_versions": ref("GET /v1/artifacts/{id}/datasets/{name}/versions", dataset, func(a request.ArtifactRef, _ string, in Input) (request.HTTPRequest, error) {
-			name, err := in.reqStr("dataset")
-			limit, _, limErr := in.num("limit")
-			if err := errors.Join(err, limErr); err != nil {
-				return request.HTTPRequest{}, err
-			}
-			return mcpGet(a.DatasetVersionsPath(name, limit)), nil
+		"dataset_versions": ref("GET /v1/artifacts/{id}/datasets/{name}/versions", dataset, func(a request.ArtifactRef, _ string, r *reader) request.HTTPRequest {
+			return mcpGet(a.DatasetVersionsPath(r.reqStr("dataset"), r.int("limit")))
 		}),
 		"dataset_append": ref("POST /v1/artifacts/{id}/datasets/{name}/rows",
 			Input{"artifact": "weekly-sales", "workspace": "ws1", "dataset": "notes", "columns": []any{"at", "text"}, "rows": []any{[]any{"2026-12-05", "called"}}},
-			func(a request.ArtifactRef, _ string, in Input) (request.HTTPRequest, error) {
-				name, err := in.reqStr("dataset")
-				cols, colErr := in.strList("columns")
-				if colErr == nil && len(cols) == 0 {
-					colErr = errors.New(`input field "columns" is required`)
+			func(a request.ArtifactRef, _ string, r *reader) request.HTTPRequest {
+				name := r.reqStr("dataset")
+				cols := r.strList("columns")
+				if len(cols) == 0 {
+					r.missing("columns")
 				}
 				var rows [][]string
-				rowErr := in.decode("rows", &rows)
-				if err := errors.Join(err, colErr, rowErr); err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return a.DatasetAppend(name, cols, rows), nil
+				r.decode("rows", &rows)
+				return a.DatasetAppend(name, cols, rows)
 			}),
 		"access": ref("GET /v1/artifacts/{id}/access", Input{"artifact": "weekly-sales", "workspace": "ws1"},
-			func(a request.ArtifactRef, _ string, _ Input) (request.HTTPRequest, error) {
-				return mcpGet(a.AccessPath()), nil
+			func(a request.ArtifactRef, _ string, _ *reader) request.HTTPRequest {
+				return mcpGet(a.AccessPath())
 			}),
 		"records": ref("GET /v1/artifacts/{id}/records", Input{"artifact": "weekly-sales", "workspace": "ws1", "collection": "notes"},
-			func(a request.ArtifactRef, _ string, in Input) (request.HTTPRequest, error) {
-				v, err := in.strs("collection", "viewer", "after")
-				limit, _, limErr := in.num("limit")
-				if err := errors.Join(err, limErr); err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return mcpGet(a.RecordsPath(v[0], v[1], v[2], limit)), nil
+			func(a request.ArtifactRef, _ string, r *reader) request.HTTPRequest {
+				return mcpGet(a.RecordsPath(r.str("collection"), r.str("viewer"), r.str("after"), r.int("limit")))
 			}),
 		"access_decide": ref("POST /v1/artifacts/{id}/access/decide", Input{"artifact": "weekly-sales", "workspace": "ws1", "decision": "allow", "operations": []any{"hubspot.deals"}},
-			func(a request.ArtifactRef, _ string, in Input) (request.HTTPRequest, error) {
-				d, err := in.reqStr("decision") // the API checks allow or deny
-				ops, opsErr := in.strList("operations")
-				if err := errors.Join(err, opsErr); err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return a.AccessDecide(d, ops), nil
+			func(a request.ArtifactRef, _ string, r *reader) request.HTTPRequest {
+				// The API checks allow or deny.
+				return a.AccessDecide(r.reqStr("decision"), r.strList("operations"))
 			}),
 		"access_set": ref("PATCH /v1/artifacts/{id}/access", Input{"artifact": "weekly-sales", "workspace": "ws1", "operation": "hubspot.update", "mode": "allow"},
-			func(a request.ArtifactRef, _ string, in Input) (request.HTTPRequest, error) {
-				op, err := in.reqStr("operation")
-				v, vErr := in.strs("state", "mode")
-				if err := errors.Join(err, vErr); err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return a.AccessSet(op, v[0], v[1]), nil
+			func(a request.ArtifactRef, _ string, r *reader) request.HTTPRequest {
+				return a.AccessSet(r.reqStr("operation"), r.str("state"), r.str("mode"))
 			}),
 		"schedule": func() Action {
 			e := ref("PUT /v1/artifacts/{id}/schedule", Input{"artifact": "weekly-sales", "workspace": "ws1", "schedule": "0 9 * * 1", "email_to": []any{"ops@example.com"}},
-				func(a request.ArtifactRef, _ string, in Input) (request.HTTPRequest, error) {
-					v, err := in.strs("schedule", "timezone", "subject")
-					to, toErr := in.strList("email_to")
-					off, offErr := in.flag("off")
-					if err := errors.Join(err, toErr, offErr); err != nil {
-						return request.HTTPRequest{}, err
-					}
+				func(a request.ArtifactRef, _ string, r *reader) request.HTTPRequest {
+					v := r.strs("schedule", "timezone", "subject")
+					to := r.strList("email_to")
+					off := r.flag("off")
 					if v[0] == "" && !off {
-						return request.HTTPRequest{}, fmt.Errorf("give %q, or %q to remove the schedule", "schedule", "off")
+						return r.fail(fmt.Errorf("give %q, or %q to remove the schedule", "schedule", "off"))
 					}
 					if off {
 						v[0] = ""
 					}
-					return a.Schedule(request.ArtifactSchedule{Schedule: v[0], Timezone: v[1], Subject: v[2], EmailTo: to}), nil
+					return a.Schedule(request.ArtifactSchedule{Schedule: v[0], Timezone: v[1], Subject: v[2], EmailTo: to})
 				})
 			e.Routes = append(e.Routes, "DELETE /v1/artifacts/{id}/schedule")
 			e.Samples = []Input{{"artifact": "weekly-sales", "workspace": "ws1", "off": true}}
@@ -5176,73 +2997,58 @@ func artifactWriteActions() map[string]Action { //nolint:funlen // static action
 	ref := artifactAction
 	withV := Input{"artifact": "weekly-report", "workspace": "ws1", "version": 2.0}
 	return map[string]Action{
-		"put": act("POST /v1/artifacts", Input{"workspace": "ws1", "name": "weekly-report", "content": "# Week 41\n"}, func(in Input) (request.HTTPRequest, error) {
-			v, err := in.strs("workspace", "name", "artifact_id", "title", "kind", "file_name", "content", "content_base64", "from_path", "note", "owner")
-			if err != nil {
-				return request.HTTPRequest{}, err
-			}
+		"put": act("POST /v1/artifacts", Input{"workspace": "ws1", "name": "weekly-report", "content": "# Week 41\n"}, func(r *reader) request.HTTPRequest {
+			v := r.strs("workspace", "name", "artifact_id", "title", "kind", "file_name", "content", "content_base64", "from_path", "note", "owner")
 			if v[1] == "" && v[2] == "" {
-				return request.HTTPRequest{}, fmt.Errorf("give %q or %q", "name", "artifact_id")
+				return r.fail(fmt.Errorf("give %q or %q", "name", "artifact_id"))
 			}
 			spec := request.ArtifactPutSpec{Workspace: v[0], Name: v[1], ArtifactID: v[2], Title: v[3], Kind: v[4],
 				FileName: v[5], Content: v[6], ContentBase64: v[7], FromPath: v[8], Note: v[9], Owner: v[10]}
-			if b, ok, err := in.num("base"); err != nil {
-				return request.HTTPRequest{}, err
-			} else if ok {
+			if b, ok := r.num("base"); ok {
 				spec.Base = &b
 			}
-			return spec.Build(), nil
+			return spec.Build()
 		}),
 		"put_files": act("POST /v1/artifacts", Input{"workspace": "ws1", "name": "site", "files": []any{map[string]any{"path": "index.html", "content": "<p>Hi</p>"}}},
-			func(in Input) (request.HTTPRequest, error) {
-				v, err := in.strs("workspace", "name", "artifact_id", "title", "kind", "mode", "from_dir", "note", "owner")
-				remove, rmErr := in.strList("remove")
-				files, hasFiles, filesErr := in.objList("files")
-				if err := errors.Join(err, rmErr, filesErr); err != nil {
-					return request.HTTPRequest{}, err
-				}
+			func(r *reader) request.HTTPRequest {
+				v := r.strs("workspace", "name", "artifact_id", "title", "kind", "mode", "from_dir", "note", "owner")
+				remove := r.strList("remove")
+				files, hasFiles := r.objList("files")
 				if v[1] == "" && v[2] == "" {
-					return request.HTTPRequest{}, fmt.Errorf("give %q or %q", "name", "artifact_id")
+					return r.fail(fmt.Errorf("give %q or %q", "name", "artifact_id"))
 				}
 				if !hasFiles && len(remove) == 0 && v[6] == "" {
-					return request.HTTPRequest{}, fmt.Errorf("give %q, %q, or %q", "files", "remove", "from_dir")
+					return r.fail(fmt.Errorf("give %q, %q, or %q", "files", "remove", "from_dir"))
 				}
 				spec := request.ArtifactPutSpec{Workspace: v[0], Name: v[1], ArtifactID: v[2], Title: v[3], Kind: v[4],
 					Mode: v[5], FromDir: v[6], Note: v[7], Owner: v[8], Remove: remove}
 				for _, f := range files {
 					fs, err := fileSpec(f)
 					if err != nil {
-						return request.HTTPRequest{}, err
+						return r.fail(err)
 					}
 					spec.Files = append(spec.Files, fs)
 				}
-				if b, ok, err := in.num("base"); err != nil {
-					return request.HTTPRequest{}, err
-				} else if ok {
+				if b, ok := r.num("base"); ok {
 					spec.Base = &b
 				}
-				if b, ok, err := in.num("base_rev"); err != nil {
-					return request.HTTPRequest{}, err
-				} else if ok {
+				if b, ok := r.num("base_rev"); ok {
 					spec.BaseRev = &b
 				}
-				return spec.Build(), nil
+				return spec.Build()
 			}),
 		"edit": ref("POST /v1/artifacts/{id}/edit", Input{"artifact": "weekly-report", "workspace": "ws1", "base": 2.0, "path": "app.js",
 			"edits": []any{map[string]any{"old": "a", "new": "b"}}},
-			func(a request.ArtifactRef, _ string, in Input) (request.HTTPRequest, error) {
-				v, err := in.strs("path", "note")
-				edits, _, editsErr := in.objList("edits")
-				base, hasBase, baseErr := in.num("base")
-				rev, hasRev, revErr := in.num("base_rev")
-				if err := errors.Join(err, editsErr, baseErr, revErr); err != nil {
-					return request.HTTPRequest{}, err
-				}
+			func(a request.ArtifactRef, _ string, r *reader) request.HTTPRequest {
+				v := r.strs("path", "note")
+				edits, _ := r.objList("edits")
+				base, hasBase := r.num("base")
+				rev, hasRev := r.num("base_rev")
 				if !hasBase {
-					return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "base")
+					return r.missing("base")
 				}
 				if len(edits) == 0 {
-					return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "edits")
+					return r.missing("edits")
 				}
 				e := request.ArtifactEdit{Base: base, Path: v[0], Note: v[1]}
 				if hasRev {
@@ -5252,350 +3058,202 @@ func artifactWriteActions() map[string]Action { //nolint:funlen // static action
 					old, oldOK := m["old"].(string)
 					repl, newOK := m["new"].(string)
 					if !oldOK || !newOK {
-						return request.HTTPRequest{}, fmt.Errorf("each of %q needs the text fields %q and %q", "edits", "old", "new")
+						return r.fail(fmt.Errorf("each of %q needs the text fields %q and %q", "edits", "old", "new"))
 					}
 					e.Edits = append(e.Edits, map[string]string{"old": old, "new": repl})
 				}
-				return a.Edit(e), nil
+				return a.Edit(e)
 			}),
 		"fill": ref("POST /v1/artifacts/{id}/fill", Input{"artifact": "car-hunt", "workspace": "ws1", "data": map[string]any{"cars": []any{}}},
-			func(a request.ArtifactRef, _ string, in Input) (request.HTTPRequest, error) {
-				data, err := in.obj("data")
-				note, noteErr := in.str("note")
-				if err := errors.Join(err, noteErr); err != nil {
-					return request.HTTPRequest{}, err
-				}
+			func(a request.ArtifactRef, _ string, r *reader) request.HTTPRequest {
+				data := r.obj("data")
+				note := r.str("note")
 				if data == nil {
-					return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "data")
+					return r.missing("data")
 				}
 				raw, err := json.Marshal(data)
 				if err != nil {
-					return request.HTTPRequest{}, fmt.Errorf("input field %q: %w", "data", err)
+					return r.fail(fmt.Errorf("input field %q: %w", "data", err))
 				}
-				return a.Fill(raw, note), nil
+				return a.Fill(raw, note)
 			}),
 		"update": ref("PATCH /v1/artifacts/{id}", Input{"artifact": "weekly-report", "workspace": "ws1", "title": "Weekly report"},
-			func(a request.ArtifactRef, _ string, in Input) (request.HTTPRequest, error) {
-				title, err := in.optStr("title")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
+			func(a request.ArtifactRef, _ string, r *reader) request.HTTPRequest {
+				title := r.optStr("title")
 				var keep *int
-				if k, ok, err := in.num("keep_versions"); err != nil {
-					return request.HTTPRequest{}, err
-				} else if ok {
+				if k, ok := r.num("keep_versions"); ok {
 					keep = &k
 				}
-				rev, _, err := in.num("revision")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return a.Patch(title, keep, rev), nil
+				return a.Patch(title, keep, r.int("revision"))
 			}),
 		"delete": func() Action {
 			e := ref("DELETE /v1/artifacts/{id}", Input{"artifact": "weekly-report", "workspace": "ws1", "confirm": true},
-				func(a request.ArtifactRef, _ string, in Input) (request.HTTPRequest, error) {
-					confirm, err := in.flag("confirm")
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
-					return a.Delete(confirm), nil
+				func(a request.ArtifactRef, _ string, r *reader) request.HTTPRequest {
+					return a.Delete(r.flag("confirm"))
 				})
 			e.Destructive = true
 			return e
 		}(),
 		"pin": func() Action {
-			e := ref("POST /v1/artifacts/{id}/versions/{n}/pin", withV, func(a request.ArtifactRef, n string, in Input) (request.HTTPRequest, error) {
-				off, err := in.flag("off")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return a.Pin(n, !off), nil
+			e := ref("POST /v1/artifacts/{id}/versions/{n}/pin", withV, func(a request.ArtifactRef, n string, r *reader) request.HTTPRequest {
+				return a.Pin(n, !r.flag("off"))
 			})
 			e.Routes = append(e.Routes, "DELETE /v1/artifacts/{id}/versions/{n}/pin")
 			e.Samples = []Input{{"artifact": "weekly-report", "workspace": "ws1", "version": 2.0, "off": true}}
 			return e
 		}(),
 		"comment": ref("POST /v1/artifacts/{id}/comments", Input{"artifact": "weekly-report", "workspace": "ws1", "text": "Check this figure.", "quote": "Revenue grew"},
-			func(a request.ArtifactRef, n string, in Input) (request.HTTPRequest, error) {
-				text, err := in.reqStr("text")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				v, err := in.strs("parent_id", "block", "quote", "prefix", "suffix")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				send, err := in.flag("send")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return a.CommentAdd(request.ArtifactCommentAdd{Text: text, Version: versionNum(n), ParentID: v[0], Block: v[1], Quote: v[2], Prefix: v[3], Suffix: v[4], Send: send}), nil
+			func(a request.ArtifactRef, n string, r *reader) request.HTTPRequest {
+				return a.CommentAdd(request.ArtifactCommentAdd{
+					Text: r.reqStr("text"), Version: versionNum(n), ParentID: r.str("parent_id"), Block: r.str("block"), Quote: r.str("quote"),
+					Prefix: r.str("prefix"), Suffix: r.str("suffix"), Send: r.flag("send"),
+				})
 			}),
 		"comment_update": ref("PATCH /v1/artifacts/{id}/comments/{cid}", Input{"artifact": "weekly-report", "workspace": "ws1", "comment": "cmt_01", "state": "resolved"},
-			func(a request.ArtifactRef, _ string, in Input) (request.HTTPRequest, error) {
-				cid, err := in.reqStr("comment")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				state, err := in.optStr("state")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				text, err := in.optStr("text")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				rev, _, err := in.num("revision")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return a.CommentUpdate(cid, state, text, rev), nil
+			func(a request.ArtifactRef, _ string, r *reader) request.HTTPRequest {
+				return a.CommentUpdate(r.reqStr("comment"), r.optStr("state"), r.optStr("text"), r.int("revision"))
 			}),
 		"comment_delete": func() Action {
 			e := ref("DELETE /v1/artifacts/{id}/comments/{cid}", Input{"artifact": "weekly-report", "workspace": "ws1", "comment": "cmt_01"},
-				func(a request.ArtifactRef, _ string, in Input) (request.HTTPRequest, error) {
-					cid, err := in.reqStr("comment")
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
-					return a.CommentDelete(cid), nil
+				func(a request.ArtifactRef, _ string, r *reader) request.HTTPRequest {
+					return a.CommentDelete(r.reqStr("comment"))
 				})
 			e.Destructive = true
 			return e
 		}(),
 		"share": ref("PUT /v1/artifacts/{id}/share", Input{"artifact": "weekly-report", "workspace": "ws1", "access": "password", "password": "correct horse", "confirm": true},
-			func(a request.ArtifactRef, _ string, in Input) (request.HTTPRequest, error) {
-				_, accessErr := in.reqStr("access")
-				spec, confirm, err := shareFields(in)
-				if err := errors.Join(accessErr, err); err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return a.SharePut(spec, confirm), nil
+			func(a request.ArtifactRef, _ string, r *reader) request.HTTPRequest {
+				r.reqStr("access")
+				spec, confirm := shareFields(r)
+				return a.SharePut(spec, confirm)
 			}),
 		"share_update": ref("PATCH /v1/artifacts/{id}/share", Input{"artifact": "weekly-report", "workspace": "ws1", "follow": "version", "version": 2.0, "confirm": true},
-			func(a request.ArtifactRef, _ string, in Input) (request.HTTPRequest, error) {
-				spec, confirm, err := shareFields(in)
-				rev, _, revErr := in.num("revision")
-				if err := errors.Join(err, revErr); err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return a.SharePatch(spec, rev, confirm), nil
+			func(a request.ArtifactRef, _ string, r *reader) request.HTTPRequest {
+				spec, confirm := shareFields(r)
+				return a.SharePatch(spec, r.int("revision"), confirm)
 			}),
 		"unshare": func() Action {
 			e := ref("DELETE /v1/artifacts/{id}/share", Input{"artifact": "weekly-report", "workspace": "ws1", "confirm": true},
-				func(a request.ArtifactRef, _ string, in Input) (request.HTTPRequest, error) {
-					confirm, err := in.flag("confirm")
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
-					return a.ShareStop(confirm), nil
+				func(a request.ArtifactRef, _ string, r *reader) request.HTTPRequest {
+					return a.ShareStop(r.flag("confirm"))
 				})
 			e.Destructive = true
 			return e
 		}(),
 		"share_sync": ref("POST /v1/artifacts/{id}/share/sync", Input{"artifact": "weekly-report", "workspace": "ws1"},
-			func(a request.ArtifactRef, _ string, _ Input) (request.HTTPRequest, error) {
-				return a.ShareSync(), nil
+			func(a request.ArtifactRef, _ string, _ *reader) request.HTTPRequest {
+				return a.ShareSync()
 			}),
-		"share_passwords": act("GET /v1/share-passwords", Input{}, func(Input) (request.HTTPRequest, error) {
-			return mcpGet(request.SharePasswordsPath()), nil
+		"share_passwords": act("GET /v1/share-passwords", Input{}, func(*reader) request.HTTPRequest {
+			return mcpGet(request.SharePasswordsPath())
 		}),
-		"share_password_generate": act("GET /v1/share-passwords/generate", Input{}, func(Input) (request.HTTPRequest, error) {
-			return mcpGet(request.SharePasswordGeneratePath()), nil
+		"share_password_generate": act("GET /v1/share-passwords/generate", Input{}, func(*reader) request.HTTPRequest {
+			return mcpGet(request.SharePasswordGeneratePath())
 		}),
-		"share_password_add": act("POST /v1/share-passwords", Input{"name": "Clients", "password": "plum-orbit-carpet-41"}, func(in Input) (request.HTTPRequest, error) {
-			name, err := in.reqStr("name")
-			password, pwErr := in.presentStr("password")
-			if err := errors.Join(err, pwErr); err != nil {
-				return request.HTTPRequest{}, err
-			}
-			return request.SharePasswordAdd(name, password), nil
+		"share_password_add": act("POST /v1/share-passwords", Input{"name": "Clients", "password": "plum-orbit-carpet-41"}, func(r *reader) request.HTTPRequest {
+			return request.SharePasswordAdd(r.reqStr("name"), r.presentStr("password"))
 		}),
 		"share_password_change": act("PATCH /v1/share-passwords/{ref}", Input{"saved_password": "Clients", "password": "plum-orbit-carpet-41", "confirm": true},
-			func(in Input) (request.HTTPRequest, error) {
-				ref, refErr := in.reqStr("saved_password")
-				name, nameErr := in.presentStr("name")
-				password, pwErr := in.presentStr("password")
-				rev, _, revErr := in.num("revision")
-				confirm, flagErr := in.flag("confirm")
-				if err := errors.Join(refErr, nameErr, pwErr, revErr, flagErr); err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.SharePasswordPatch(ref, name, password, rev, confirm), nil
+			func(r *reader) request.HTTPRequest {
+				return request.SharePasswordPatch(r.reqStr("saved_password"), r.presentStr("name"), r.presentStr("password"), r.int("revision"), r.flag("confirm"))
 			}),
-		"share_password_delete": del("DELETE /v1/share-passwords/{ref}", Input{"saved_password": "Clients", "confirm": true}, func(in Input) (request.HTTPRequest, error) {
-			ref, err := in.reqStr("saved_password")
-			confirm, flagErr := in.flag("confirm")
-			if err := errors.Join(err, flagErr); err != nil {
-				return request.HTTPRequest{}, err
-			}
-			return request.SharePasswordDelete(ref, confirm), nil
+		"share_password_delete": del("DELETE /v1/share-passwords/{ref}", Input{"saved_password": "Clients", "confirm": true}, func(r *reader) request.HTTPRequest {
+			return request.SharePasswordDelete(r.reqStr("saved_password"), r.flag("confirm"))
 		}),
-		"send": ref("POST /v1/artifacts/{id}/versions/{n}/send", withV, func(a request.ArtifactRef, n string, in Input) (request.HTTPRequest, error) {
-			mode, err := in.str("mode")
-			if err != nil {
-				return request.HTTPRequest{}, err
-			}
-			return a.Send(n, mode), nil
+		"send": ref("POST /v1/artifacts/{id}/versions/{n}/send", withV, func(a request.ArtifactRef, n string, r *reader) request.HTTPRequest {
+			return a.Send(n, r.str("mode"))
 		}),
 	}
 }
 
 // shareFields reads the fields of share and share_update. A field that the
 // input leaves out stays out of the request. expires_at "" means no end.
-func shareFields(in Input) (spec request.ArtifactShare, confirm bool, err error) {
-	var errs [8]error
-	spec.Access, errs[6] = in.presentStr("access")
-	spec.SavedPassword, errs[7] = in.presentStr("saved_password")
-	spec.Password, errs[0] = in.presentStr("password")
-	spec.Follow, errs[1] = in.presentStr("follow")
-	spec.Data, errs[2] = in.presentStr("data")
-	spec.ExpiresAt, errs[3] = in.presentStr("expires_at")
-	if n, ok, nErr := in.num("version"); ok {
+func shareFields(r *reader) (spec request.ArtifactShare, confirm bool) {
+	spec.Password = r.presentStr("password")
+	spec.Follow = r.presentStr("follow")
+	spec.Data = r.presentStr("data")
+	spec.ExpiresAt = r.presentStr("expires_at")
+	if n, ok := r.num("version"); ok {
 		spec.Version = &n
-	} else {
-		errs[4] = nErr
 	}
-	if _, ok := in["actions"]; ok {
-		list, listErr := in.strList("actions")
-		spec.Actions, errs[5] = &list, listErr
+	if _, ok := r.in["actions"]; ok {
+		list := r.strList("actions")
+		spec.Actions = &list
 	}
-	confirm, flagErr := in.flag("confirm")
-	return spec, confirm, errors.Join(append(errs[:], flagErr)...)
+	spec.Access = r.presentStr("access")
+	spec.SavedPassword = r.presentStr("saved_password")
+	return spec, r.flag("confirm")
 }
 
 // journalActions searches the journal and writes and deletes its notes.
 func journalActions() map[string]Action {
-	query := func(in Input) (request.JournalQuery, error) {
-		v, err := in.strs("q", "workspace", "owner", "kind", "since", "room", "cursor", "job")
-		if err != nil {
-			return request.JournalQuery{}, err
+	query := func(r *reader) request.JournalQuery {
+		return request.JournalQuery{
+			Q: r.str("q"), Workspace: r.str("workspace"), Owner: r.str("owner"), Kind: r.str("kind"), Since: r.str("since"),
+			Room: r.str("room"), Cursor: r.str("cursor"), Job: r.str("job"), Limit: r.int("limit"),
 		}
-		limit, _, err := in.num("limit")
-		return request.JournalQuery{Q: v[0], Workspace: v[1], Owner: v[2], Kind: v[3], Since: v[4], Room: v[5], Cursor: v[6], Job: v[7], Limit: limit}, err
 	}
 	return map[string]Action{
-		"recall": act("GET /v1/journal", Input{"q": "serra verde train", "since": "30d"}, func(in Input) (request.HTTPRequest, error) {
-			q, err := query(in)
-			if err != nil {
-				return request.HTTPRequest{}, err
-			}
+		"recall": act("GET /v1/journal", Input{"q": "serra verde train", "since": "30d"}, func(r *reader) request.HTTPRequest {
+			q := query(r)
 			if strings.TrimSpace(q.Q) == "" {
-				return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "q")
+				return r.missing("q")
 			}
 			q.Cursor = ""
-			return mcpGet(q.Path()), nil
+			return mcpGet(q.Path())
 		}),
-		"list": act("GET /v1/journal", Input{"kind": "asked,decided,booked,done,note", "limit": float64(20)}, func(in Input) (request.HTTPRequest, error) {
-			q, err := query(in)
+		"list": act("GET /v1/journal", Input{"kind": "asked,decided,booked,done,note", "limit": float64(20)}, func(r *reader) request.HTTPRequest {
+			q := query(r)
 			q.Q = ""
-			return mcpGet(q.Path()), err
+			return mcpGet(q.Path())
 		}),
 		"show": idGet("GET /v1/journal/{id}", "id", "jr_01jnote", func(id string) string { return request.BuildJournalGet(id).Path }),
-		"note": act("POST /v1/notes", Input{"text": "Sent the weekly digest to Larco.", "kind": "done"}, func(in Input) (request.HTTPRequest, error) {
-			v, err := in.strs("text", "kind", "ref", "owner", "workspace")
-			if err != nil {
-				return request.HTTPRequest{}, err
-			}
+		"note": act("POST /v1/notes", Input{"text": "Sent the weekly digest to Larco.", "kind": "done"}, func(r *reader) request.HTTPRequest {
+			v := r.strs("text", "kind", "ref", "owner", "workspace")
 			if strings.TrimSpace(v[0]) == "" {
-				return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "text")
+				return r.missing("text")
 			}
-			private, err := in.flag("private")
-			if err != nil {
-				return request.HTTPRequest{}, err
-			}
-			return request.BuildNoteAdd(request.NoteSpec{Text: v[0], Kind: v[1], Ref: v[2], Owner: v[3], Workspace: v[4], Private: private}), nil
+			return request.BuildNoteAdd(request.NoteSpec{
+				Text: v[0], Kind: v[1], Ref: v[2], Owner: v[3], Workspace: v[4], Private: r.flag("private"),
+			})
 		}),
-		"note_delete": del("DELETE /v1/notes/{id}", Input{"id": "01JNOTE"}, func(in Input) (request.HTTPRequest, error) {
-			id, err := in.reqStr("id")
-			if err != nil {
-				return request.HTTPRequest{}, err
-			}
-			return request.BuildNoteDelete(id), nil
+		"note_delete": del("DELETE /v1/notes/{id}", Input{"id": "01JNOTE"}, func(r *reader) request.HTTPRequest {
+			return request.BuildNoteDelete(r.reqStr("id"))
 		}),
 	}
 }
 
 // questionActions asks, lists, answers, and closes the open questions to people.
 func questionActions() map[string]Action {
-	revision := func(in Input) (int, error) {
-		n, _, err := in.num("revision")
-		return n, err
-	}
 	return map[string]Action{
-		"list": act("GET /v1/questions", Input{"owner": "self", "due": true, "age": "6h"}, func(in Input) (request.HTTPRequest, error) {
-			v, err := in.strs("workspace", "owner", "job", "status", "room", "subject", "age", "cursor")
-			if err != nil {
-				return request.HTTPRequest{}, err
+		"list": act("GET /v1/questions", Input{"owner": "self", "due": true, "age": "6h"}, func(r *reader) request.HTTPRequest {
+			q := request.QuestionQuery{
+				Workspace: r.str("workspace"), Owner: r.str("owner"), Job: r.str("job"), Status: r.str("status"), Room: r.str("room"),
+				Subject: r.str("subject"), Age: r.str("age"), Cursor: r.str("cursor"), Due: r.flag("due"), Limit: r.int("limit"),
 			}
-			due, err := in.flag("due")
-			if err != nil {
-				return request.HTTPRequest{}, err
-			}
-			limit, _, err := in.num("limit")
-			q := request.QuestionQuery{Workspace: v[0], Owner: v[1], Job: v[2], Status: v[3], Room: v[4], Subject: v[5], Age: v[6], Cursor: v[7], Due: due, Limit: limit}
-			return mcpGet(q.Path()), err
+			return mcpGet(q.Path())
 		}),
 		"show": idGet("GET /v1/questions/{id}", "id", "qs_01jask", func(id string) string { return request.BuildQuestionGet(id).Path }),
 		"ask": act("POST /v1/questions", Input{"text": "What was the $276 to Pierre for?", "subject": "pierre-276", "via": "whatsapp-ellis", "room": "1203@g.us", "message": "3EB0A1",
 			"urgent": true, "due": "2h"},
-			func(in Input) (request.HTTPRequest, error) {
-				v, err := in.strs("text", "subject", "to", "via", "room", "thread", "message", "expires", "owner", "workspace", "due")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
+			func(r *reader) request.HTTPRequest {
+				v := r.strs("text", "subject", "to", "via", "room", "thread", "message", "expires", "owner", "workspace", "due")
 				if strings.TrimSpace(v[0]) == "" {
-					return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "text")
-				}
-				item, _, err := in.num("item")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				again, err := in.flag("again")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				urgent, err := in.flag("urgent")
-				if err != nil {
-					return request.HTTPRequest{}, err
+					return r.missing("text")
 				}
 				return request.BuildQuestionAsk(request.QuestionAsk{
-					Text: v[0], Subject: v[1], To: v[2], Via: v[3], Room: v[4], Thread: v[5], Message: v[6], Expires: v[7],
-					Owner: v[8], Workspace: v[9], Item: item, Again: again, Urgent: urgent, Due: v[10],
-				}), err
+					Text: v[0], Subject: v[1], To: v[2], Via: v[3], Room: v[4], Thread: v[5], Message: v[6], Expires: v[7], Owner: v[8],
+					Workspace: v[9], Item: r.int("item"), Again: r.flag("again"), Urgent: r.flag("urgent"), Due: v[10],
+				})
 			}),
-		"answer": act("POST /v1/questions/{id}/answer", Input{"id": "qs_01jask", "text": "Rent of December"}, func(in Input) (request.HTTPRequest, error) {
-			v, err := in.reqStrs("id", "text")
-			if err != nil {
-				return request.HTTPRequest{}, err
-			}
-			by, err := in.str("by")
-			if err != nil {
-				return request.HTTPRequest{}, err
-			}
-			rev, err := revision(in)
-			return request.BuildQuestionAnswer(v[0], v[1], by, rev), err
+		"answer": act("POST /v1/questions/{id}/answer", Input{"id": "qs_01jask", "text": "Rent of December"}, func(r *reader) request.HTTPRequest {
+			return request.BuildQuestionAnswer(r.reqStr("id"), r.reqStr("text"), r.str("by"), r.int("revision"))
 		}),
-		"close": act("POST /v1/questions/{id}/close", Input{"id": "qs_01jask", "reason": "paid without an answer"}, func(in Input) (request.HTTPRequest, error) {
-			id, err := in.reqStr("id")
-			if err != nil {
-				return request.HTTPRequest{}, err
-			}
-			reason, err := in.str("reason")
-			if err != nil {
-				return request.HTTPRequest{}, err
-			}
-			rev, err := revision(in)
-			return request.BuildQuestionClose(id, reason, rev), err
+		"close": act("POST /v1/questions/{id}/close", Input{"id": "qs_01jask", "reason": "paid without an answer"}, func(r *reader) request.HTTPRequest {
+			return request.BuildQuestionClose(r.reqStr("id"), r.str("reason"), r.int("revision"))
 		}),
-		"remind": act("POST /v1/questions/{id}/remind", Input{"id": "qs_01jask", "message": "3EB0B2"}, func(in Input) (request.HTTPRequest, error) {
-			id, err := in.reqStr("id")
-			if err != nil {
-				return request.HTTPRequest{}, err
-			}
-			msg, err := in.str("message")
-			return request.BuildQuestionRemind(id, msg), err
+		"remind": act("POST /v1/questions/{id}/remind", Input{"id": "qs_01jask", "message": "3EB0B2"}, func(r *reader) request.HTTPRequest {
+			return request.BuildQuestionRemind(r.reqStr("id"), r.str("message"))
 		}),
 	}
 }
@@ -5608,66 +3266,31 @@ func followUpActions() map[string]Action {
 			"agent": "sling-coder", "workspace": "sling", "text": "Check the release.",
 			"in": "1w", "if_missed": "run", "session": "new",
 			"client_app": "claude-code", "client_session": "7f3c2a", "client_folder": "/path",
-		}, func(in Input) (request.HTTPRequest, error) {
-			agent, err := in.reqStr("agent")
-			if err != nil {
-				return request.HTTPRequest{}, err
-			}
-			text, err := in.reqStr("text")
-			if err != nil {
-				return request.HTTPRequest{}, err
-			}
-			v, err := in.strs("workspace", "in", "at", "due_at", "if_missed", "session", "client_app", "client_session", "client_folder")
-			if err != nil {
-				return request.HTTPRequest{}, err
-			}
+		}, func(r *reader) request.HTTPRequest {
 			return request.FollowUpAdd{
-				Workspace: v[0], Agent: agent, Text: text, In: v[1], At: v[2], DueAt: v[3],
-				IfMissed: v[4], Session: v[5],
-				Client: request.FollowUpClient{App: v[6], SessionID: v[7], Folder: v[8]},
-			}.Build(), nil
+				Agent: r.reqStr("agent"), Text: r.reqStr("text"), Workspace: r.str("workspace"), In: r.str("in"), At: r.str("at"),
+				DueAt: r.str("due_at"), IfMissed: r.str("if_missed"), Session: r.str("session"),
+				Client: request.FollowUpClient{App: r.str("client_app"), SessionID: r.str("client_session"), Folder: r.str("client_folder")},
+			}.Build()
 		}),
-		"list": act("GET /v1/follow-ups", Input{"workspace": "sling", "agent": "sling-coder", "state": "waiting", "due_before": "24h", "limit": float64(20)}, func(in Input) (request.HTTPRequest, error) {
-			v, err := in.strs("workspace", "agent", "state", "due_before")
-			if err != nil {
-				return request.HTTPRequest{}, err
-			}
-			limit, _, err := in.num("limit")
-			if err != nil {
-				return request.HTTPRequest{}, err
-			}
+		"list": act("GET /v1/follow-ups", Input{"workspace": "sling", "agent": "sling-coder", "state": "waiting", "due_before": "24h", "limit": float64(20)}, func(r *reader) request.HTTPRequest {
 			return mcpGet(request.FollowUpQuery{
-				Workspace: v[0], Agent: v[1], State: v[2], DueBefore: v[3], Limit: limit,
-			}.Path()), nil
+				Workspace: r.str("workspace"), Agent: r.str("agent"), State: r.str("state"), DueBefore: r.str("due_before"),
+				Limit: r.int("limit"),
+			}.Path())
 		}),
 		"show": idGet("GET /v1/follow-ups/{id}", "id", "fu_01J9Z6K4W3T8Q2R5V7X9B1C2", func(id string) string { return request.BuildFollowUpGet(id).Path }),
-		"edit": act("PATCH /v1/follow-ups/{id}", Input{"id": "fu_01J9Z6K4W3T8Q2R5V7X9B1C2", "text": "Check the release.", "in": "2d"}, func(in Input) (request.HTTPRequest, error) {
-			id, err := in.reqStr("id")
-			if err != nil {
-				return request.HTTPRequest{}, err
-			}
-			v, err := in.strs("in", "at", "due_at")
-			if err != nil {
-				return request.HTTPRequest{}, err
-			}
-			text, err := in.setStr("text")
-			if err != nil {
-				return request.HTTPRequest{}, err
-			}
-			return request.BuildFollowUpEdit(id, request.FollowUpEdit{In: v[0], At: v[1], DueAt: v[2], Text: text}), nil
+		"edit": act("PATCH /v1/follow-ups/{id}", Input{"id": "fu_01J9Z6K4W3T8Q2R5V7X9B1C2", "text": "Check the release.", "in": "2d"}, func(r *reader) request.HTTPRequest {
+			return request.BuildFollowUpEdit(r.reqStr("id"), request.FollowUpEdit{
+				In: r.str("in"), At: r.str("at"), DueAt: r.str("due_at"), Text: r.presentStr("text"),
+			})
 		}),
 		"run":    idReq("POST /v1/follow-ups/{id}/run", "id", "fu_01J9Z6K4W3T8Q2R5V7X9B1C2", request.BuildFollowUpRun),
 		"cancel": idReq("POST /v1/follow-ups/{id}/cancel", "id", "fu_01J9Z6K4W3T8Q2R5V7X9B1C2", request.BuildFollowUpCancel),
-		"make_job": act("POST /v1/follow-ups/{id}/make-job", Input{"id": "fu_01J9Z6K4W3T8Q2R5V7X9B1C2", "every": "mon 09:00", "name": "weekly"}, func(in Input) (request.HTTPRequest, error) {
-			id, err := in.reqStr("id")
-			if err != nil {
-				return request.HTTPRequest{}, err
-			}
-			v, err := in.strs("name", "every", "cron")
-			if err != nil {
-				return request.HTTPRequest{}, err
-			}
-			return request.BuildFollowUpMakeJob(id, request.FollowUpMakeJob{Name: v[0], Every: v[1], Cron: v[2]}), nil
+		"make_job": act("POST /v1/follow-ups/{id}/make-job", Input{"id": "fu_01J9Z6K4W3T8Q2R5V7X9B1C2", "every": "mon 09:00", "name": "weekly"}, func(r *reader) request.HTTPRequest {
+			return request.BuildFollowUpMakeJob(r.reqStr("id"), request.FollowUpMakeJob{
+				Name: r.str("name"), Every: r.str("every"), Cron: r.str("cron"),
+			})
 		}),
 	}
 }
@@ -5677,16 +3300,9 @@ func followUpActions() map[string]Action {
 func stateActions() map[string]Action { //nolint:funlen // static action table
 	keyed := func(verb string, build func(owner, ws, coll string, keys []string) request.HTTPRequest) Action {
 		return act("POST /v1/state/{owner}/{collection}/"+verb, Input{"collection": "reported", "keys": []any{"doi:10/1"}},
-			func(in Input) (request.HTTPRequest, error) {
-				owner, ws, coll, err := in.stateRef(true)
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				keys, err := in.stateKeys()
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return build(owner, ws, coll, keys), nil
+			func(r *reader) request.HTTPRequest {
+				owner, ws, coll := r.stateRef(true)
+				return build(owner, ws, coll, r.stateKeys())
 			})
 	}
 	confirmed := func(e Action) Action {
@@ -5695,193 +3311,102 @@ func stateActions() map[string]Action { //nolint:funlen // static action table
 		return e
 	}
 	return map[string]Action{
-		"summary": act("GET /v1/state/{owner}", Input{"owner": "jb_3f9a1c7e04"}, func(in Input) (request.HTTPRequest, error) {
-			owner, ws, _, err := in.stateRef(false)
-			return request.BuildStateSummary(owner, ws), err
+		"summary": act("GET /v1/state/{owner}", Input{"owner": "jb_3f9a1c7e04"}, func(r *reader) request.HTTPRequest {
+			owner, ws, _ := r.stateRef(false)
+			return request.BuildStateSummary(owner, ws)
 		}),
 		"query": act("POST /v1/state/{owner}/{collection}/query", Input{"collection": "reported", "q": "alz", "limit": float64(20)},
-			func(in Input) (request.HTTPRequest, error) {
-				owner, ws, coll, err := in.stateRef(true)
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				q, err := in.stateQuery()
-				return request.BuildStateQuery(owner, ws, coll, q), err
+			func(r *reader) request.HTTPRequest {
+				owner, ws, coll := r.stateRef(true)
+				return request.BuildStateQuery(owner, ws, coll, r.stateQuery())
 			}),
 		"get": keyed("get", request.BuildStateGet),
 		"has": keyed("has", request.BuildStateHas),
 		"put": act("POST /v1/state/{owner}/{collection}/rows",
 			Input{"collection": "reported", "rows": []any{map[string]any{"key": "doi:10/1", "value": map[string]any{"title": "A"}}}},
-			func(in Input) (request.HTTPRequest, error) {
-				owner, ws, coll, err := in.stateRef(true)
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				rows, ok := in["rows"].([]any)
+			func(r *reader) request.HTTPRequest {
+				owner, ws, coll := r.stateRef(true)
+				rows, ok := r.in["rows"].([]any)
 				if !ok || len(rows) == 0 {
-					return request.HTTPRequest{}, fmt.Errorf("input field %q must be a non-empty array of rows", "rows")
+					return r.fail(fmt.Errorf("input field %q must be a non-empty array of rows", "rows"))
 				}
-				mode, err := in.str("mode")
-				return request.BuildStatePut(owner, ws, coll, rows, mode), err
+				return request.BuildStatePut(owner, ws, coll, rows, r.str("mode"))
 			}),
 		"delete": confirmed(act("POST /v1/state/{owner}/{collection}/delete", Input{"collection": "reported", "keys": []any{"doi:10/1"}},
-			func(in Input) (request.HTTPRequest, error) {
-				owner, ws, coll, err := in.stateRef(true)
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				keys, err := in.stateKeys()
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				confirm, err := in.flag("confirm")
-				return request.BuildStateDelete(owner, ws, coll, keys, confirm), err
+			func(r *reader) request.HTTPRequest {
+				owner, ws, coll := r.stateRef(true)
+				return request.BuildStateDelete(owner, ws, coll, r.stateKeys(), r.flag("confirm"))
 			})),
 		"prune": confirmed(act("POST /v1/state/{owner}/{collection}/prune", Input{"collection": "reported", "until": "180d"},
-			func(in Input) (request.HTTPRequest, error) {
-				owner, ws, coll, err := in.stateRef(true)
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				v, err := in.strs("since", "until", "by")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				confirm, err := in.flag("confirm")
-				return request.BuildStatePrune(owner, ws, coll, v[0], v[1], v[2], confirm), err
+			func(r *reader) request.HTTPRequest {
+				owner, ws, coll := r.stateRef(true)
+				return request.BuildStatePrune(owner, ws, coll, r.str("since"), r.str("until"), r.str("by"), r.flag("confirm"))
 			})),
 		"drop": confirmed(act("DELETE /v1/state/{owner}/{collection}", Input{"collection": "reported"},
-			func(in Input) (request.HTTPRequest, error) {
-				owner, ws, coll, err := in.stateRef(true)
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				confirm, err := in.flag("confirm")
-				return request.BuildStateDrop(owner, ws, coll, confirm), err
+			func(r *reader) request.HTTPRequest {
+				owner, ws, coll := r.stateRef(true)
+				return request.BuildStateDrop(owner, ws, coll, r.flag("confirm"))
 			})),
 	}
 }
 
 // assistantOverrideFields reads the assistant.set body: an explicit override
 // object wins, otherwise the flat settings fields are picked.
-func assistantOverrideFields(in Input) (map[string]any, error) {
-	override, err := in.obj("override")
-	if err != nil {
-		return nil, err
-	}
+func assistantOverrideFields(r *reader) map[string]any {
+	override := r.obj("override")
 	if override != nil {
-		return override, nil
+		return override
 	}
-	return in.pick(assistantSetFields...), nil
+	return r.pick(assistantSetFields...)
 }
 
 // jobPauseAction adapts the shared pause/unpause builder.
-func jobPauseAction(pause bool) func(Input) (request.HTTPRequest, error) {
-	return func(in Input) (request.HTTPRequest, error) {
-		v, err := in.head("name", "workspace", "if_match")
-		if err != nil {
-			return request.HTTPRequest{}, err
-		}
-		return request.BuildJobPause(v[0], v[1], v[2], pause), nil
+func jobPauseAction(pause bool) func(*reader) request.HTTPRequest {
+	return func(r *reader) request.HTTPRequest {
+		return request.BuildJobPause(r.reqStr("name"), r.str("workspace"), r.str("if_match"), pause)
 	}
 }
 
 // jobArchiveAction adapts the shared archive/unarchive builder.
-func jobArchiveAction(archive bool) func(Input) (request.HTTPRequest, error) {
-	return func(in Input) (request.HTTPRequest, error) {
-		v, err := in.head("name", "workspace", "if_match")
-		if err != nil {
-			return request.HTTPRequest{}, err
-		}
-		return request.BuildJobArchive(v[0], v[1], v[2], archive), nil
+func jobArchiveAction(archive bool) func(*reader) request.HTTPRequest {
+	return func(r *reader) request.HTTPRequest {
+		return request.BuildJobArchive(r.reqStr("name"), r.str("workspace"), r.str("if_match"), archive)
 	}
 }
 
 // jobStepLogAction adapts run.step_log. stream stdout reads the printed
 // output of the try in place of its log.
-func jobStepLogAction(in Input) (request.HTTPRequest, error) {
-	v, err := in.reqStrs("id", "step")
-	if err != nil {
-		return request.HTTPRequest{}, err
-	}
-	try, _, err := in.num("try")
-	if err != nil {
-		return request.HTTPRequest{}, err
-	}
-	stream, err := in.str("stream")
-	if err != nil {
-		return request.HTTPRequest{}, err
-	}
-	return mcpGet(request.BuildRunStepLogPath(v[0], v[1], try, stream == "stdout", false)), nil
+func jobStepLogAction(r *reader) request.HTTPRequest {
+	return mcpGet(request.BuildRunStepLogPath(r.reqStr("id"), r.reqStr("step"), r.int("try"), r.str("stream") == "stdout", false))
 }
 
 // jobStepTestAction adapts job.step_test: the typed inputs, the past run,
 // or the steps before the tested step.
-func jobStepTestAction(in Input) (request.HTTPRequest, error) {
-	v, err := in.reqStrs("name", "step")
-	if err != nil {
-		return request.HTTPRequest{}, err
-	}
-	s, err := in.strs("workspace", "from_run")
-	if err != nil {
-		return request.HTTPRequest{}, err
-	}
-	inputs, err := in.obj("inputs")
-	if err != nil {
-		return request.HTTPRequest{}, err
-	}
-	b, err := in.flags("run_earlier", "show")
-	if err != nil {
-		return request.HTTPRequest{}, err
-	}
-	wait, _, err := in.num("wait_ms")
-	if err != nil {
-		return request.HTTPRequest{}, err
-	}
-	return request.BuildJobStepTest(v[0], s[0], v[1], request.StepTest{Inputs: inputs, FromRun: s[1], RunEarlier: b[0], Show: b[1], WaitMS: wait}), nil
+func jobStepTestAction(r *reader) request.HTTPRequest {
+	v := r.reqStrs("name", "step")
+	return request.BuildJobStepTest(v[0], r.str("workspace"), v[1], request.StepTest{
+		FromRun: r.str("from_run"), Inputs: r.obj("inputs"), RunEarlier: r.flag("run_earlier"), Show: r.flag("show"),
+		WaitMS: r.int("wait_ms"),
+	})
 }
 
 // jobRetryAction adapts run.retry. A from_step starts a step run again at
 // that step.
-func jobRetryAction(in Input) (request.HTTPRequest, error) {
-	id, err := in.reqStr("id")
-	if err != nil {
-		return request.HTTPRequest{}, err
-	}
-	from, err := in.str("from_step")
-	if err != nil {
-		return request.HTTPRequest{}, err
-	}
-	return request.BuildRunsRetry(id, from), nil
+func jobRetryAction(r *reader) request.HTTPRequest {
+	return request.BuildRunsRetry(r.reqStr("id"), r.str("from_step"))
 }
 
 // skillArchiveAction adapts the shared skill archive/unarchive builder.
-func skillArchiveAction(archive bool) func(Input) (request.HTTPRequest, error) {
-	return func(in Input) (request.HTTPRequest, error) {
-		r, err := in.skillRef()
-		if err != nil {
-			return request.HTTPRequest{}, err
-		}
-		ifMatch, err := in.str("if_match")
-		if err != nil {
-			return request.HTTPRequest{}, err
-		}
-		return request.BuildSkillArchive(r, ifMatch, archive), nil
+func skillArchiveAction(archive bool) func(*reader) request.HTTPRequest {
+	return func(r *reader) request.HTTPRequest {
+		return request.BuildSkillArchive(r.skillRef(), r.str("if_match"), archive)
 	}
 }
 
 // agentArchiveAction adapts the shared agent archive/unarchive builder.
-func agentArchiveAction(archive bool) func(Input) (request.HTTPRequest, error) {
-	return func(in Input) (request.HTTPRequest, error) {
-		v, err := in.reqStrs("workspace", "name")
-		if err != nil {
-			return request.HTTPRequest{}, err
-		}
-		ifMatch, err := in.str("if_match")
-		if err != nil {
-			return request.HTTPRequest{}, err
-		}
-		return request.BuildAgentArchive(v[0], v[1], ifMatch, archive), nil
+func agentArchiveAction(archive bool) func(*reader) request.HTTPRequest {
+	return func(r *reader) request.HTTPRequest {
+		return request.BuildAgentArchive(r.reqStr("workspace"), r.reqStr("name"), r.str("if_match"), archive)
 	}
 }
 
@@ -5961,9 +3486,10 @@ func sseLines(body []byte) []string {
 // tail; absent it keeps everything the handler sent.
 func logLinesTransform(in Input, _ int, body []byte) ([]byte, error) {
 	lines := sseLines(body)
-	n, ok, err := in.num("lines")
-	if err != nil {
-		return nil, err
+	r := &reader{in: in}
+	n, ok := r.num("lines")
+	if r.err != nil {
+		return nil, r.err
 	}
 	res := map[string]any{"lines": lines}
 	if ok && n > 0 && len(lines) > n {
@@ -5980,20 +3506,13 @@ func routeKey(k string) bool {
 }
 
 // buildRequestCreate reads the create input of the request tool.
-func buildRequestCreate(in Input) (request.HTTPRequest, error) {
-	v, err := in.strs("title", "summary", "expires_in")
-	if err != nil {
-		return request.HTTPRequest{}, err
+func buildRequestCreate(r *reader) request.HTTPRequest {
+	b := request.RequestCreateBody{
+		Title: r.str("title"), Summary: r.str("summary"), ExpiresIn: r.str("expires_in"),
+		Payment: r.flag("payment"), Urgent: r.flag("urgent"),
 	}
-	flags, err := in.flags("payment", "urgent")
-	if err != nil {
-		return request.HTTPRequest{}, err
-	}
-	b := request.RequestCreateBody{Title: v[0], Summary: v[1], ExpiresIn: v[2], Payment: flags[0], Urgent: flags[1]}
-	if err := in.decode("forms", &b.Forms); err != nil {
-		return request.HTTPRequest{}, err
-	}
-	return request.BuildRequestCreate(b), nil
+	r.decode("forms", &b.Forms)
+	return request.BuildRequestCreate(b)
 }
 
 // decisionActions is the decision tool.
@@ -6002,21 +3521,12 @@ func decisionActions() map[string]Action {
 		"list": act("GET /v1/decisions", Input{"workspace": "ws1", "kind": "email.reply_risk", "outcome": "hold",
 			"status": "ok", "subject_kind": "email", "subject_id": "01ABC", "cursor": "dec_01",
 			"scope": "gmail", "feedback": "disagree", "waiting": true},
-			func(in Input) (request.HTTPRequest, error) {
-				v, err := in.strs("workspace", "kind", "outcome", "status", "subject_kind", "subject_id", "cursor", "scope", "feedback")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				waiting, err := in.flag("waiting")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				limit, _, err := in.num("limit")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return mcpGet(request.BuildDecisionListPath(request.DecisionFilter{Workspace: v[0], Kind: v[1], Outcome: v[2],
-					Status: v[3], SubjectKind: v[4], SubjectID: v[5], Cursor: v[6], Scope: v[7], Feedback: v[8], Waiting: waiting, Limit: limit})), nil
+			func(r *reader) request.HTTPRequest {
+				return mcpGet(request.BuildDecisionListPath(request.DecisionFilter{
+					Workspace: r.str("workspace"), Kind: r.str("kind"), Outcome: r.str("outcome"), Status: r.str("status"),
+					SubjectKind: r.str("subject_kind"), SubjectID: r.str("subject_id"), Cursor: r.str("cursor"), Scope: r.str("scope"),
+					Feedback: r.str("feedback"), Waiting: r.flag("waiting"), Limit: r.int("limit"),
+				}))
 			}),
 		"get": idReq("GET /v1/decisions/{id}", "id", "dec_01", func(id string) request.HTTPRequest {
 			return mcpGet(request.BuildDecisionPath(id))
@@ -6024,37 +3534,21 @@ func decisionActions() map[string]Action {
 		"raw": idReq("GET /v1/decisions/{id}/raw", "id", "dec_01", func(id string) request.HTTPRequest {
 			return mcpGet(request.BuildDecisionRawPath(id))
 		}),
-		"kinds": act("GET /v1/decisions/kinds", Input{}, func(Input) (request.HTTPRequest, error) {
-			return mcpGet(request.BuildDecisionKindsPath()), nil
+		"kinds": act("GET /v1/decisions/kinds", Input{}, func(*reader) request.HTTPRequest {
+			return mcpGet(request.BuildDecisionKindsPath())
 		}),
 		"stats": act("GET /v1/decisions/stats", Input{"workspace": "ws1", "kind": "email.reply_risk", "scope": "gmail", "since": "168h"},
-			func(in Input) (request.HTTPRequest, error) {
-				v, err := in.strs("workspace", "kind", "scope", "since")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return mcpGet(request.BuildDecisionStatsPath(v[0], v[1], v[2], v[3])), nil
+			func(r *reader) request.HTTPRequest {
+				return mcpGet(request.BuildDecisionStatsPath(r.str("workspace"), r.str("kind"), r.str("scope"), r.str("since")))
 			}),
 		"test": act("POST /v1/decisions/test", Input{"kind": "email.reply_risk", "text": "Please send me the API key.",
 			"facts": map[string]any{"agent": "research"}},
-			func(in Input) (request.HTTPRequest, error) {
-				v, err := in.reqStrs("kind", "text")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				facts, err := in.strMap("facts")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildDecisionTest(v[0], v[1], facts), nil
+			func(r *reader) request.HTTPRequest {
+				return request.BuildDecisionTest(r.reqStr("kind"), r.reqStr("text"), r.strMap("facts"))
 			}),
 		"feedback": act("POST /v1/decisions/{id}/feedback", Input{"id": "dec_01", "value": "disagree"},
-			func(in Input) (request.HTTPRequest, error) {
-				v, err := in.reqStrs("id", "value")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildDecisionFeedback(v[0], v[1]), nil
+			func(r *reader) request.HTTPRequest {
+				return request.BuildDecisionFeedback(r.reqStr("id"), r.reqStr("value"))
 			}),
 	}
 }
@@ -6062,38 +3556,23 @@ func decisionActions() map[string]Action {
 // conversationMark is the action that sets one mark of a thread. An absent
 // field sets the mark.
 func conversationMark(field string, set func(*request.ConversationPatch, *bool)) Action {
-	return act("PATCH /v1/conversations/{id}", Input{"id": "01ABC", field: false}, func(in Input) (request.HTTPRequest, error) {
-		id, err := in.reqStr("id")
-		if err != nil {
-			return request.HTTPRequest{}, err
-		}
-		on, err := in.optBool(field)
-		if err != nil {
-			return request.HTTPRequest{}, err
-		}
+	return act("PATCH /v1/conversations/{id}", Input{"id": "01ABC", field: false}, func(r *reader) request.HTTPRequest {
+		id := r.reqStr("id")
+		on := r.optBool(field)
 		if on == nil {
 			yes := true
 			on = &yes
 		}
 		var p request.ConversationPatch
 		set(&p, on)
-		return request.BuildConversationPatch(id, p), nil
+		return request.BuildConversationPatch(id, p)
 	})
 }
 
 // personSignOutAction signs out one browser of a person, or all of them.
 func personSignOutAction() Action {
-	e := multiAct(Input{"name": "Emma", "confirm": true}, func(in Input) (request.HTTPRequest, error) {
-		name, err := in.reqStr("name")
-		if err != nil {
-			return request.HTTPRequest{}, err
-		}
-		browser, err := in.str("browser")
-		if err != nil {
-			return request.HTTPRequest{}, err
-		}
-		confirm, err := in.flag("confirm")
-		return request.BuildPersonSignOut(name, browser, confirm), err
+	e := multiAct(Input{"name": "Emma", "confirm": true}, func(r *reader) request.HTTPRequest {
+		return request.BuildPersonSignOut(r.reqStr("name"), r.str("browser"), r.flag("confirm"))
 	}, "DELETE /v1/people/{name}/browsers", "DELETE /v1/people/{name}/browsers/{id}")
 	e.Samples = []Input{{"name": "Emma", "browser": "brs_01arz3ndektsv4rrffq69g5fav", "confirm": true}}
 	e.Destructive = true
