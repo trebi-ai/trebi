@@ -41,6 +41,9 @@ const (
 	// most), its check (10 minutes at most), and 2 minutes more. A caller
 	// cannot know that a save is an app, so each save waits.
 	saveTimeout = 22 * time.Minute
+	// buildTimeout covers the download and the build of a connector from a
+	// link. The build has 10 minutes at most.
+	buildTimeout = 12 * time.Minute
 )
 
 // RunSpec is the launch body of POST /v1/jobs/{name}/run. It is the one
@@ -3974,6 +3977,7 @@ func (i ConnectorInstall) Build() HTTPRequest {
 			Registry string `json:"registry,omitempty"`
 			Name     string `json:"name,omitempty"`
 		}{ConnectorInstall: i}
+		req.Timeout = buildTimeout
 	}
 	return req
 }

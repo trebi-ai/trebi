@@ -107,6 +107,7 @@ func TestRequestTimeout(t *testing.T) {
 		"run read":      {get(request.BuildRunGetPath("01RUN", 60_000)), 90 * time.Second},
 		"job run, wait": {request.RunSpec{Job: "reply", WaitMS: 300_000}.Build(), 330 * time.Second},
 		"share":         {request.ArtifactRef{Ref: "art_1"}.SharePut(request.ArtifactShare{}, true), 15 * time.Minute},
+		"connector add": {request.ConnectorInstall{Source: &request.ConnectorSource{URL: "acme/tools"}}.Build(), 12 * time.Minute},
 		"app restore":   {request.AppRef{Ref: "app_1"}.Restore(2, false, true), 22 * time.Minute},
 	} {
 		t.Run(name, func(t *testing.T) {
