@@ -1,0 +1,2532 @@
+[
+ {
+  "key": "defaults.command",
+  "value": "claude",
+  "default": "claude",
+  "description": "Default harness CLI when a job omits command",
+  "schema": "string [] secret=false restart=false",
+  "set": [
+   "A B    shows A B | defaults.command: \"A B\"",
+   "       shows A B | defaults.command: \"A B\" | error: defaults.command: empty",
+   "-      shows - | defaults.command: \"-\"",
+   "[]     shows [] | defaults.command: \"[]\"",
+   "0      shows 0 | defaults.command: \"0\"",
+   "-1     shows -1 | defaults.command: \"-1\"",
+   "OFF    shows OFF | defaults.command: \"OFF\"",
+   "45m    shows 45m | defaults.command: \"45m\"",
+   "A B    shows A B | defaults.command: \"A B\"",
+   "70000  shows 70000 | defaults.command: \"70000\"",
+   "unset  shows A B | defaults.command: \"A B\" | error: defaults.command: empty"
+  ]
+ },
+ {
+  "key": "defaults.workspace",
+  "value": "-",
+  "default": "-",
+  "description": "System sender workspace (id or name) for alerts with no workspace",
+  "schema": "string [] secret=false restart=false",
+  "set": [
+   "A B    shows A B | defaults.workspace: \"A B\"",
+   "       shows -",
+   "-      shows -",
+   "[]     shows [] | defaults.workspace: \"[]\"",
+   "0      shows 0 | defaults.workspace: \"0\"",
+   "-1     shows -1 | defaults.workspace: \"-1\"",
+   "OFF    shows OFF | defaults.workspace: \"OFF\"",
+   "45m    shows 45m | defaults.workspace: \"45m\"",
+   "A B    shows A B | defaults.workspace: \"A B\"",
+   "70000  shows 70000 | defaults.workspace: \"70000\"",
+   "unset  shows -"
+  ]
+ },
+ {
+  "key": "defaults.session.timeout",
+  "value": "-",
+  "default": "-",
+  "description": "Max continuous agent idle before timed_out (s/m/h)",
+  "schema": "duration [] secret=false restart=false",
+  "set": [
+   "45m    shows 45m | defaults.session.timeout: \"45m\"",
+   "       shows -",
+   "-      shows -",
+   "[]     shows 45m | defaults.session.timeout: \"45m\" | error: invalid duration \"[]\" (use s/m/h, e.g. 30m, 1h)",
+   "0      shows 0 | defaults.session.timeout: \"0\"",
+   "-1     shows 45m | defaults.session.timeout: \"45m\" | error: invalid duration \"-1\" (use s/m/h, e.g. 30m, 1h)",
+   "OFF    shows OFF | defaults.session.timeout: \"OFF\"",
+   "45m    shows 45m | defaults.session.timeout: \"45m\"",
+   "A B    shows 45m | defaults.session.timeout: \"45m\" | error: invalid duration \"A B\" (use s/m/h, e.g. 30m, 1h)",
+   "70000  shows 45m | defaults.session.timeout: \"45m\" | error: invalid duration \"70000\" (use s/m/h, e.g. 30m, 1h)",
+   "unset  shows -"
+  ]
+ },
+ {
+  "key": "defaults.session.max_duration",
+  "value": "-",
+  "default": "24h",
+  "description": "Wall-clock hard cap from task start (s/m/h); default 24h, off = no limit",
+  "schema": "duration [] secret=false restart=false",
+  "set": [
+   "45m    shows 45m | defaults.session.max_duration: \"45m\"",
+   "       shows -",
+   "-      shows -",
+   "[]     shows 45m | defaults.session.max_duration: \"45m\" | error: invalid duration \"[]\" (use s/m/h, e.g. 30m, 1h)",
+   "0      shows 0 | defaults.session.max_duration: \"0\"",
+   "-1     shows 45m | defaults.session.max_duration: \"45m\" | error: invalid duration \"-1\" (use s/m/h, e.g. 30m, 1h)",
+   "OFF    shows OFF | defaults.session.max_duration: \"OFF\"",
+   "45m    shows 45m | defaults.session.max_duration: \"45m\"",
+   "A B    shows 45m | defaults.session.max_duration: \"45m\" | error: invalid duration \"A B\" (use s/m/h, e.g. 30m, 1h)",
+   "70000  shows 45m | defaults.session.max_duration: \"45m\" | error: invalid duration \"70000\" (use s/m/h, e.g. 30m, 1h)",
+   "unset  shows -"
+  ]
+ },
+ {
+  "key": "defaults.session.keep_alive",
+  "value": "-",
+  "default": "-",
+  "description": "Hold session after COMPLETE for follow-ups",
+  "schema": "duration [] secret=false restart=false",
+  "set": [
+   "45m    shows 45m | defaults.session.keep_alive: \"45m\"",
+   "       shows -",
+   "-      shows -",
+   "[]     shows 45m | defaults.session.keep_alive: \"45m\" | error: invalid duration \"[]\" (use s/m/h, e.g. 30m, 1h)",
+   "0      shows 0 | defaults.session.keep_alive: \"0\"",
+   "-1     shows 45m | defaults.session.keep_alive: \"45m\" | error: invalid duration \"-1\" (use s/m/h, e.g. 30m, 1h)",
+   "OFF    shows OFF | defaults.session.keep_alive: \"OFF\"",
+   "45m    shows 45m | defaults.session.keep_alive: \"45m\"",
+   "A B    shows 45m | defaults.session.keep_alive: \"45m\" | error: invalid duration \"A B\" (use s/m/h, e.g. 30m, 1h)",
+   "70000  shows 45m | defaults.session.keep_alive: \"45m\" | error: invalid duration \"70000\" (use s/m/h, e.g. 30m, 1h)",
+   "unset  shows -"
+  ]
+ },
+ {
+  "key": "defaults.session.nudge",
+  "value": "-",
+  "default": "-",
+  "description": "Idle delay before typing continue (default off; set e.g. 5m)",
+  "schema": "duration [] secret=false restart=false",
+  "set": [
+   "45m    shows 45m | defaults.session.nudge: \"45m\"",
+   "       shows -",
+   "-      shows -",
+   "[]     shows 45m | defaults.session.nudge: \"45m\" | error: invalid duration \"[]\" (use s/m/h, e.g. 30m, 1h)",
+   "0      shows 0 | defaults.session.nudge: \"0\"",
+   "-1     shows 45m | defaults.session.nudge: \"45m\" | error: invalid duration \"-1\" (use s/m/h, e.g. 30m, 1h)",
+   "OFF    shows OFF | defaults.session.nudge: \"OFF\"",
+   "45m    shows 45m | defaults.session.nudge: \"45m\"",
+   "A B    shows 45m | defaults.session.nudge: \"45m\" | error: invalid duration \"A B\" (use s/m/h, e.g. 30m, 1h)",
+   "70000  shows 45m | defaults.session.nudge: \"45m\" | error: invalid duration \"70000\" (use s/m/h, e.g. 30m, 1h)",
+   "unset  shows -"
+  ]
+ },
+ {
+  "key": "defaults.session.if_running",
+  "value": "-",
+  "default": "-",
+  "description": "Overlap policy: queue|skip|replace",
+  "schema": "string [queue skip replace] secret=false restart=false",
+  "set": [
+   "queue  shows queue | defaults.session.if_running: \"queue\"",
+   "       shows -",
+   "-      shows -",
+   "[]     shows queue | defaults.session.if_running: \"queue\" | error: defaults.session.if_running: \"[]\" not in [queue, skip, replace]",
+   "0      shows queue | defaults.session.if_running: \"queue\" | error: defaults.session.if_running: \"0\" not in [queue, skip, replace]",
+   "-1     shows queue | defaults.session.if_running: \"queue\" | error: defaults.session.if_running: \"-1\" not in [queue, skip, replace]",
+   "OFF    shows queue | defaults.session.if_running: \"queue\" | error: defaults.session.if_running: \"OFF\" not in [queue, skip, replace]",
+   "45m    shows queue | defaults.session.if_running: \"queue\" | error: defaults.session.if_running: \"45m\" not in [queue, skip, replace]",
+   "A B    shows queue | defaults.session.if_running: \"queue\" | error: defaults.session.if_running: \"A B\" not in [queue, skip, replace]",
+   "70000  shows queue | defaults.session.if_running: \"queue\" | error: defaults.session.if_running: \"70000\" not in [queue, skip, replace]",
+   "unset  shows -"
+  ]
+ },
+ {
+  "key": "defaults.memory.require_note",
+  "value": "true",
+  "default": "true",
+  "description": "A job run that sends a message, changes a record, or saves an artifact must write a note (default true)",
+  "schema": "bool [] secret=false restart=false",
+  "set": [
+   "false  shows false | defaults.memory.require_note: false",
+   "       shows true",
+   "-      shows false | defaults.memory.require_note: false | error: defaults.memory.require_note: \"-\" not a boolean",
+   "[]     shows false | defaults.memory.require_note: false | error: defaults.memory.require_note: \"[]\" not a boolean",
+   "0      shows false | defaults.memory.require_note: false",
+   "-1     shows false | defaults.memory.require_note: false | error: defaults.memory.require_note: \"-1\" not a boolean",
+   "OFF    shows false | defaults.memory.require_note: false",
+   "45m    shows false | defaults.memory.require_note: false | error: defaults.memory.require_note: \"45m\" not a boolean",
+   "A B    shows false | defaults.memory.require_note: false | error: defaults.memory.require_note: \"A B\" not a boolean",
+   "70000  shows false | defaults.memory.require_note: false | error: defaults.memory.require_note: \"70000\" not a boolean",
+   "unset  shows true"
+  ]
+ },
+ {
+  "key": "defaults.memory.max_bytes",
+  "value": "16384",
+  "default": "16384",
+  "description": "Cap on MEMORY.md bytes in the launch prompt; 0 = no cap (default 16384)",
+  "schema": "int [] secret=false restart=false",
+  "set": [
+   "12     shows 12 | defaults.memory.max_bytes: 12",
+   "       shows 16384",
+   "-      shows 12 | defaults.memory.max_bytes: 12 | error: defaults.memory.max_bytes: want non-negative integer",
+   "[]     shows 12 | defaults.memory.max_bytes: 12 | error: defaults.memory.max_bytes: want non-negative integer",
+   "0      shows 0 | defaults.memory.max_bytes: 0",
+   "-1     shows 12 | defaults.memory.max_bytes: 12 | error: defaults.memory.max_bytes: want non-negative integer",
+   "OFF    shows 12 | defaults.memory.max_bytes: 12 | error: defaults.memory.max_bytes: want non-negative integer",
+   "45m    shows 12 | defaults.memory.max_bytes: 12 | error: defaults.memory.max_bytes: want non-negative integer",
+   "A B    shows 12 | defaults.memory.max_bytes: 12 | error: defaults.memory.max_bytes: want non-negative integer",
+   "70000  shows 70000 | defaults.memory.max_bytes: 70000",
+   "unset  shows 16384"
+  ]
+ },
+ {
+  "key": "defaults.state.max_rows",
+  "value": "100000",
+  "default": "100000",
+  "description": "Rows in trebi state for each job or agent (default 100000)",
+  "schema": "int [] secret=false restart=true",
+  "set": [
+   "12     shows 12 | defaults.state.max_rows: 12",
+   "       shows 100000",
+   "-      shows 12 | defaults.state.max_rows: 12 | error: defaults.state.max_rows: want non-negative integer",
+   "[]     shows 12 | defaults.state.max_rows: 12 | error: defaults.state.max_rows: want non-negative integer",
+   "0      shows 100000",
+   "-1     shows 12 | defaults.state.max_rows: 12 | error: defaults.state.max_rows: want non-negative integer",
+   "OFF    shows 12 | defaults.state.max_rows: 12 | error: defaults.state.max_rows: want non-negative integer",
+   "45m    shows 12 | defaults.state.max_rows: 12 | error: defaults.state.max_rows: want non-negative integer",
+   "A B    shows 12 | defaults.state.max_rows: 12 | error: defaults.state.max_rows: want non-negative integer",
+   "70000  shows 70000 | defaults.state.max_rows: 70000",
+   "unset  shows 100000"
+  ]
+ },
+ {
+  "key": "defaults.state.max_bytes",
+  "value": "52428800",
+  "default": "52428800",
+  "description": "Bytes in trebi state for each job or agent (default 52428800)",
+  "schema": "int [] secret=false restart=true",
+  "set": [
+   "12     shows 12 | defaults.state.max_bytes: 12",
+   "       shows 52428800",
+   "-      shows 12 | defaults.state.max_bytes: 12 | error: defaults.state.max_bytes: want non-negative integer",
+   "[]     shows 12 | defaults.state.max_bytes: 12 | error: defaults.state.max_bytes: want non-negative integer",
+   "0      shows 52428800",
+   "-1     shows 12 | defaults.state.max_bytes: 12 | error: defaults.state.max_bytes: want non-negative integer",
+   "OFF    shows 12 | defaults.state.max_bytes: 12 | error: defaults.state.max_bytes: want non-negative integer",
+   "45m    shows 12 | defaults.state.max_bytes: 12 | error: defaults.state.max_bytes: want non-negative integer",
+   "A B    shows 12 | defaults.state.max_bytes: 12 | error: defaults.state.max_bytes: want non-negative integer",
+   "70000  shows 70000 | defaults.state.max_bytes: 70000",
+   "unset  shows 52428800"
+  ]
+ },
+ {
+  "key": "defaults.related.enabled",
+  "value": "true",
+  "default": "true",
+  "description": "Add the Related now lines to each launch of an agent or a job (default true)",
+  "schema": "bool [] secret=false restart=true",
+  "set": [
+   "false  shows false | defaults.related.enabled: false",
+   "       shows true",
+   "-      shows false | defaults.related.enabled: false | error: defaults.related.enabled: \"-\" not a boolean",
+   "[]     shows false | defaults.related.enabled: false | error: defaults.related.enabled: \"[]\" not a boolean",
+   "0      shows false | defaults.related.enabled: false",
+   "-1     shows false | defaults.related.enabled: false | error: defaults.related.enabled: \"-1\" not a boolean",
+   "OFF    shows false | defaults.related.enabled: false",
+   "45m    shows false | defaults.related.enabled: false | error: defaults.related.enabled: \"45m\" not a boolean",
+   "A B    shows false | defaults.related.enabled: false | error: defaults.related.enabled: \"A B\" not a boolean",
+   "70000  shows false | defaults.related.enabled: false | error: defaults.related.enabled: \"70000\" not a boolean",
+   "unset  shows true"
+  ]
+ },
+ {
+  "key": "defaults.related.window",
+  "value": "48h",
+  "default": "48h",
+  "description": "How far back the Related now match looks, 1h to 720h (default 48h)",
+  "schema": "duration [] secret=false restart=true",
+  "set": [
+   "24h    shows 24h | defaults.related.window: \"24h\"",
+   "       shows 48h",
+   "-      shows 24h | defaults.related.window: \"24h\" | error: defaults.related.window: invalid duration \"-\" (use s/m/h, e.g. 30m, 1h)",
+   "[]     shows 24h | defaults.related.window: \"24h\" | error: defaults.related.window: invalid duration \"[]\" (use s/m/h, e.g. 30m, 1h)",
+   "0      shows 24h | defaults.related.window: \"24h\" | error: defaults.related.window: invalid duration \"0\" (use s/m/h, e.g. 30m, 1h)",
+   "-1     shows 24h | defaults.related.window: \"24h\" | error: defaults.related.window: invalid duration \"-1\" (use s/m/h, e.g. 30m, 1h)",
+   "OFF    shows 24h | defaults.related.window: \"24h\" | error: defaults.related.window: invalid duration \"OFF\" (use s/m/h, e.g. 30m, 1h)",
+   "45m    shows 24h | defaults.related.window: \"24h\" | error: defaults.related.window: must be 1h to 720h",
+   "A B    shows 24h | defaults.related.window: \"24h\" | error: defaults.related.window: invalid duration \"A B\" (use s/m/h, e.g. 30m, 1h)",
+   "70000  shows 24h | defaults.related.window: \"24h\" | error: defaults.related.window: invalid duration \"70000\" (use s/m/h, e.g. 30m, 1h)",
+   "unset  shows 48h"
+  ]
+ },
+ {
+  "key": "defaults.related.max_lines",
+  "value": "3",
+  "default": "3",
+  "description": "Most Related now lines for one message, 1 to 5 (default 3)",
+  "schema": "int [] secret=false restart=true",
+  "set": [
+   "4      shows 4 | defaults.related.max_lines: 4",
+   "       shows 3",
+   "-      shows 4 | defaults.related.max_lines: 4 | error: defaults.related.max_lines: want an integer",
+   "[]     shows 4 | defaults.related.max_lines: 4 | error: defaults.related.max_lines: want an integer",
+   "0      shows 3",
+   "-1     shows 4 | defaults.related.max_lines: 4 | error: defaults.related.max_lines: must be 1 to 5",
+   "OFF    shows 4 | defaults.related.max_lines: 4 | error: defaults.related.max_lines: want an integer",
+   "45m    shows 4 | defaults.related.max_lines: 4 | error: defaults.related.max_lines: want an integer",
+   "A B    shows 4 | defaults.related.max_lines: 4 | error: defaults.related.max_lines: want an integer",
+   "70000  shows 4 | defaults.related.max_lines: 4 | error: defaults.related.max_lines: must be 1 to 5",
+   "unset  shows 3"
+  ]
+ },
+ {
+  "key": "defaults.related.note_runes",
+  "value": "160",
+  "default": "160",
+  "description": "Characters of a note in a Related now line, 40 to 500 (default 160)",
+  "schema": "int [] secret=false restart=true",
+  "set": [
+   "200    shows 200 | defaults.related.note_runes: 200",
+   "       shows 160",
+   "-      shows 200 | defaults.related.note_runes: 200 | error: defaults.related.note_runes: want an integer",
+   "[]     shows 200 | defaults.related.note_runes: 200 | error: defaults.related.note_runes: want an integer",
+   "0      shows 160",
+   "-1     shows 200 | defaults.related.note_runes: 200 | error: defaults.related.note_runes: must be 40 to 500",
+   "OFF    shows 200 | defaults.related.note_runes: 200 | error: defaults.related.note_runes: want an integer",
+   "45m    shows 200 | defaults.related.note_runes: 200 | error: defaults.related.note_runes: want an integer",
+   "A B    shows 200 | defaults.related.note_runes: 200 | error: defaults.related.note_runes: want an integer",
+   "70000  shows 200 | defaults.related.note_runes: 200 | error: defaults.related.note_runes: must be 40 to 500",
+   "unset  shows 160"
+  ]
+ },
+ {
+  "key": "defaults.related.rare_ratio",
+  "value": "0.001",
+  "default": "0.001",
+  "description": "A word in at most this part of the journal rows is rare; one rare word gives a line (default 0.001)",
+  "schema": "string [] secret=false restart=true",
+  "set": [
+   "0.002  shows 0.002 | defaults.related.rare_ratio: 0.002",
+   "       shows 0.001",
+   "-      shows 0.002 | defaults.related.rare_ratio: 0.002 | error: defaults.related.rare_ratio: want a number above 0 and below 1",
+   "[]     shows 0.002 | defaults.related.rare_ratio: 0.002 | error: defaults.related.rare_ratio: want a number above 0 and below 1",
+   "0      shows 0.001",
+   "-1     shows 0.002 | defaults.related.rare_ratio: 0.002 | error: defaults.related.rare_ratio: must be above 0 and below 1",
+   "OFF    shows 0.002 | defaults.related.rare_ratio: 0.002 | error: defaults.related.rare_ratio: want a number above 0 and below 1",
+   "45m    shows 0.002 | defaults.related.rare_ratio: 0.002 | error: defaults.related.rare_ratio: want a number above 0 and below 1",
+   "A B    shows 0.002 | defaults.related.rare_ratio: 0.002 | error: defaults.related.rare_ratio: want a number above 0 and below 1",
+   "70000  shows 0.002 | defaults.related.rare_ratio: 0.002 | error: defaults.related.rare_ratio: must be above 0 and below 1",
+   "unset  shows 0.001"
+  ]
+ },
+ {
+  "key": "defaults.related.rare_min_docs",
+  "value": "3",
+  "default": "3",
+  "description": "A word in at most this count of rows is also rare (default 3)",
+  "schema": "int [] secret=false restart=true",
+  "set": [
+   "12     shows 12 | defaults.related.rare_min_docs: 12",
+   "       shows 3",
+   "-      shows 12 | defaults.related.rare_min_docs: 12 | error: defaults.related.rare_min_docs: want an integer",
+   "[]     shows 12 | defaults.related.rare_min_docs: 12 | error: defaults.related.rare_min_docs: want an integer",
+   "0      shows 3",
+   "-1     shows 12 | defaults.related.rare_min_docs: 12 | error: defaults.related.rare_min_docs: must be >= 1",
+   "OFF    shows 12 | defaults.related.rare_min_docs: 12 | error: defaults.related.rare_min_docs: want an integer",
+   "45m    shows 12 | defaults.related.rare_min_docs: 12 | error: defaults.related.rare_min_docs: want an integer",
+   "A B    shows 12 | defaults.related.rare_min_docs: 12 | error: defaults.related.rare_min_docs: want an integer",
+   "70000  shows 70000 | defaults.related.rare_min_docs: 70000",
+   "unset  shows 3"
+  ]
+ },
+ {
+  "key": "defaults.related.common_ratio",
+  "value": "0.02",
+  "default": "0.02",
+  "description": "A word in more than this part of the rows is common and does not count (default 0.02)",
+  "schema": "string [] secret=false restart=true",
+  "set": [
+   "0.05   shows 0.05 | defaults.related.common_ratio: 0.05",
+   "       shows 0.02",
+   "-      shows 0.05 | defaults.related.common_ratio: 0.05 | error: defaults.related.common_ratio: want a number above 0 and below 1",
+   "[]     shows 0.05 | defaults.related.common_ratio: 0.05 | error: defaults.related.common_ratio: want a number above 0 and below 1",
+   "0      shows 0.02",
+   "-1     shows 0.05 | defaults.related.common_ratio: 0.05 | error: defaults.related.common_ratio: must be above rare_ratio and below 1",
+   "OFF    shows 0.05 | defaults.related.common_ratio: 0.05 | error: defaults.related.common_ratio: want a number above 0 and below 1",
+   "45m    shows 0.05 | defaults.related.common_ratio: 0.05 | error: defaults.related.common_ratio: want a number above 0 and below 1",
+   "A B    shows 0.05 | defaults.related.common_ratio: 0.05 | error: defaults.related.common_ratio: want a number above 0 and below 1",
+   "70000  shows 0.05 | defaults.related.common_ratio: 0.05 | error: defaults.related.common_ratio: must be above rare_ratio and below 1",
+   "unset  shows 0.02"
+  ]
+ },
+ {
+  "key": "defaults.related.min_normal",
+  "value": "2",
+  "default": "2",
+  "description": "Words that are not rare that a row must match to give a line, 1 to 5 (default 2)",
+  "schema": "int [] secret=false restart=true",
+  "set": [
+   "4      shows 4 | defaults.related.min_normal: 4",
+   "       shows 2",
+   "-      shows 4 | defaults.related.min_normal: 4 | error: defaults.related.min_normal: want an integer",
+   "[]     shows 4 | defaults.related.min_normal: 4 | error: defaults.related.min_normal: want an integer",
+   "0      shows 2",
+   "-1     shows 4 | defaults.related.min_normal: 4 | error: defaults.related.min_normal: must be 1 to 5",
+   "OFF    shows 4 | defaults.related.min_normal: 4 | error: defaults.related.min_normal: want an integer",
+   "45m    shows 4 | defaults.related.min_normal: 4 | error: defaults.related.min_normal: want an integer",
+   "A B    shows 4 | defaults.related.min_normal: 4 | error: defaults.related.min_normal: want an integer",
+   "70000  shows 4 | defaults.related.min_normal: 4 | error: defaults.related.min_normal: must be 1 to 5",
+   "unset  shows 2"
+  ]
+ },
+ {
+  "key": "defaults.related.max_terms",
+  "value": "24",
+  "default": "24",
+  "description": "Most words of one message that the match uses, 4 to 64 (default 24)",
+  "schema": "int [] secret=false restart=true",
+  "set": [
+   "12     shows 12 | defaults.related.max_terms: 12",
+   "       shows 24",
+   "-      shows 12 | defaults.related.max_terms: 12 | error: defaults.related.max_terms: want an integer",
+   "[]     shows 12 | defaults.related.max_terms: 12 | error: defaults.related.max_terms: want an integer",
+   "0      shows 24",
+   "-1     shows 12 | defaults.related.max_terms: 12 | error: defaults.related.max_terms: must be 4 to 64",
+   "OFF    shows 12 | defaults.related.max_terms: 12 | error: defaults.related.max_terms: want an integer",
+   "45m    shows 12 | defaults.related.max_terms: 12 | error: defaults.related.max_terms: want an integer",
+   "A B    shows 12 | defaults.related.max_terms: 12 | error: defaults.related.max_terms: want an integer",
+   "70000  shows 12 | defaults.related.max_terms: 12 | error: defaults.related.max_terms: must be 4 to 64",
+   "unset  shows 24"
+  ]
+ },
+ {
+  "key": "defaults.keep_runs",
+  "value": "30",
+  "default": "30",
+  "description": "Finished runs that keep their details, for each job or agent; 0 = all (default 30)",
+  "schema": "int [] secret=false restart=false",
+  "set": [
+   "12     shows 12 | defaults.keep_runs: 12",
+   "       shows 30",
+   "-      shows 30 | error: defaults.keep_runs: want non-negative integer",
+   "[]     shows 30 | error: defaults.keep_runs: want non-negative integer",
+   "0      shows 0 | defaults.keep_runs: 0",
+   "-1     shows 30 | error: defaults.keep_runs: want non-negative integer",
+   "OFF    shows 30 | error: defaults.keep_runs: want non-negative integer",
+   "45m    shows 30 | error: defaults.keep_runs: want non-negative integer",
+   "A B    shows 30 | error: defaults.keep_runs: want non-negative integer",
+   "70000  shows 70000 | defaults.keep_runs: 70000",
+   "unset  shows 30"
+  ]
+ },
+ {
+  "key": "defaults.keep_skips",
+  "value": "20",
+  "default": "20",
+  "description": "Skipped runs that each job or agent keeps; 0 = all (default 20)",
+  "schema": "int [] secret=false restart=false",
+  "set": [
+   "12     shows 12 | defaults.keep_skips: 12",
+   "       shows 20",
+   "-      shows 20 | error: defaults.keep_skips: want non-negative integer",
+   "[]     shows 20 | error: defaults.keep_skips: want non-negative integer",
+   "0      shows 0 | defaults.keep_skips: 0",
+   "-1     shows 20 | error: defaults.keep_skips: want non-negative integer",
+   "OFF    shows 20 | error: defaults.keep_skips: want non-negative integer",
+   "45m    shows 20 | error: defaults.keep_skips: want non-negative integer",
+   "A B    shows 20 | error: defaults.keep_skips: want non-negative integer",
+   "70000  shows 70000 | defaults.keep_skips: 70000",
+   "unset  shows 20"
+  ]
+ },
+ {
+  "key": "api.host",
+  "value": "127.0.0.1",
+  "default": "127.0.0.1",
+  "description": "HTTP bind host (default 127.0.0.1; 0.0.0.0 opens LAN)",
+  "schema": "string [] secret=false restart=true",
+  "set": [
+   "0.0.0.0 shows 0.0.0.0 | api.host: \"0.0.0.0\"",
+   "       shows 127.0.0.1",
+   "-      shows 127.0.0.1",
+   "[]     shows 0.0.0.0 | api.host: \"0.0.0.0\" | error: api.host: invalid host \"[]\"",
+   "0      shows 0 | api.host: \"0\"",
+   "-1     shows 0.0.0.0 | api.host: \"0.0.0.0\" | error: api.host: invalid host \"-1\"",
+   "OFF    shows OFF | api.host: \"OFF\"",
+   "45m    shows 45m | api.host: \"45m\"",
+   "A B    shows 0.0.0.0 | api.host: \"0.0.0.0\" | error: api.host: invalid host \"A B\"",
+   "70000  shows 70000 | api.host: \"70000\"",
+   "unset  shows 127.0.0.1"
+  ]
+ },
+ {
+  "key": "api.port",
+  "value": "7433",
+  "default": "7433",
+  "description": "HTTP bind port (default 7433; 0 = ephemeral, written to api.json)",
+  "schema": "int [] secret=false restart=true",
+  "set": [
+   "12     shows 12 | api.port: 12",
+   "       shows 7433",
+   "-      shows 7433",
+   "[]     shows 12 | api.port: 12 | error: api.port: want integer 0-65535",
+   "0      shows 0 | api.port: 0",
+   "-1     shows 12 | api.port: 12 | error: api.port: want integer 0-65535",
+   "OFF    shows 12 | api.port: 12 | error: api.port: want integer 0-65535",
+   "45m    shows 12 | api.port: 12 | error: api.port: want integer 0-65535",
+   "A B    shows 12 | api.port: 12 | error: api.port: want integer 0-65535",
+   "70000  shows 12 | api.port: 12 | error: api.port: want integer 0-65535",
+   "unset  shows 7433"
+  ]
+ },
+ {
+  "key": "api.tls.cert",
+  "value": "-",
+  "default": "-",
+  "description": "PEM cert path; required with api.tls.key for non-loopback HTTPS",
+  "schema": "string [] secret=false restart=true",
+  "set": [
+   "A B    shows A B | api.tls.cert: \"A B\"",
+   "       shows -",
+   "-      shows -",
+   "[]     shows [] | api.tls.cert: \"[]\"",
+   "0      shows 0 | api.tls.cert: \"0\"",
+   "-1     shows -1 | api.tls.cert: \"-1\"",
+   "OFF    shows OFF | api.tls.cert: \"OFF\"",
+   "45m    shows 45m | api.tls.cert: \"45m\"",
+   "A B    shows A B | api.tls.cert: \"A B\"",
+   "70000  shows 70000 | api.tls.cert: \"70000\"",
+   "unset  shows -"
+  ]
+ },
+ {
+  "key": "api.tls.key",
+  "value": "-",
+  "default": "-",
+  "description": "PEM key path; required with api.tls.cert",
+  "schema": "string [] secret=false restart=true",
+  "set": [
+   "A B    shows A B | api.tls.key: \"A B\"",
+   "       shows -",
+   "-      shows -",
+   "[]     shows [] | api.tls.key: \"[]\"",
+   "0      shows 0 | api.tls.key: \"0\"",
+   "-1     shows -1 | api.tls.key: \"-1\"",
+   "OFF    shows OFF | api.tls.key: \"OFF\"",
+   "45m    shows 45m | api.tls.key: \"45m\"",
+   "A B    shows A B | api.tls.key: \"A B\"",
+   "70000  shows 70000 | api.tls.key: \"70000\"",
+   "unset  shows -"
+  ]
+ },
+ {
+  "key": "api.tls.insecure",
+  "value": "false",
+  "default": "false",
+  "description": "Allow plaintext on a non-loopback bind (Tailscale/LAN); default false",
+  "schema": "bool [] secret=false restart=true",
+  "set": [
+   "true   shows true | api.tls.insecure: true",
+   "       shows false",
+   "-      shows false",
+   "[]     shows true | api.tls.insecure: true | error: api.tls.insecure: \"[]\" not a boolean",
+   "0      shows false",
+   "-1     shows true | api.tls.insecure: true | error: api.tls.insecure: \"-1\" not a boolean",
+   "OFF    shows false",
+   "45m    shows true | api.tls.insecure: true | error: api.tls.insecure: \"45m\" not a boolean",
+   "A B    shows true | api.tls.insecure: true | error: api.tls.insecure: \"A B\" not a boolean",
+   "70000  shows true | api.tls.insecure: true | error: api.tls.insecure: \"70000\" not a boolean",
+   "unset  shows false"
+  ]
+ },
+ {
+  "key": "terminal",
+  "value": "Terminal",
+  "default": "Terminal",
+  "description": "macOS app for trebi run attach (Terminal|iTerm|Ghostty)",
+  "schema": "string [Terminal iTerm Ghostty] secret=false restart=false",
+  "set": [
+   "iTerm  shows iTerm | terminal: \"iTerm\"",
+   "       shows iTerm | terminal: \"iTerm\" | error: terminal: \"\" not in [Terminal, iTerm, Ghostty]",
+   "-      shows iTerm | terminal: \"iTerm\" | error: terminal: \"-\" not in [Terminal, iTerm, Ghostty]",
+   "[]     shows iTerm | terminal: \"iTerm\" | error: terminal: \"[]\" not in [Terminal, iTerm, Ghostty]",
+   "0      shows iTerm | terminal: \"iTerm\" | error: terminal: \"0\" not in [Terminal, iTerm, Ghostty]",
+   "-1     shows iTerm | terminal: \"iTerm\" | error: terminal: \"-1\" not in [Terminal, iTerm, Ghostty]",
+   "OFF    shows iTerm | terminal: \"iTerm\" | error: terminal: \"OFF\" not in [Terminal, iTerm, Ghostty]",
+   "45m    shows iTerm | terminal: \"iTerm\" | error: terminal: \"45m\" not in [Terminal, iTerm, Ghostty]",
+   "A B    shows iTerm | terminal: \"iTerm\" | error: terminal: \"A B\" not in [Terminal, iTerm, Ghostty]",
+   "70000  shows iTerm | terminal: \"iTerm\" | error: terminal: \"70000\" not in [Terminal, iTerm, Ghostty]",
+   "unset  shows iTerm | terminal: \"iTerm\" | error: terminal: \"\" not in [Terminal, iTerm, Ghostty]"
+  ]
+ },
+ {
+  "key": "tools.fallback",
+  "value": "path",
+  "default": "path",
+  "description": "When pin missing: require (fail) or path (use PATH)",
+  "schema": "string [path require] secret=false restart=false",
+  "set": [
+   "require shows require | tools.fallback: \"require\"",
+   "       shows require | tools.fallback: \"require\" | error: tools.fallback: \"\" not in [require, path]",
+   "-      shows require | tools.fallback: \"require\" | error: tools.fallback: \"-\" not in [require, path]",
+   "[]     shows require | tools.fallback: \"require\" | error: tools.fallback: \"[]\" not in [require, path]",
+   "0      shows require | tools.fallback: \"require\" | error: tools.fallback: \"0\" not in [require, path]",
+   "-1     shows require | tools.fallback: \"require\" | error: tools.fallback: \"-1\" not in [require, path]",
+   "OFF    shows require | tools.fallback: \"require\" | error: tools.fallback: \"OFF\" not in [require, path]",
+   "45m    shows require | tools.fallback: \"require\" | error: tools.fallback: \"45m\" not in [require, path]",
+   "A B    shows require | tools.fallback: \"require\" | error: tools.fallback: \"A B\" not in [require, path]",
+   "70000  shows require | tools.fallback: \"require\" | error: tools.fallback: \"70000\" not in [require, path]",
+   "unset  shows require | tools.fallback: \"require\" | error: tools.fallback: \"\" not in [require, path]"
+  ]
+ },
+ {
+  "key": "harness.runtime",
+  "value": "cli",
+  "default": "cli",
+  "description": "Vendor run runtime: cli (subprocess wire, default) or tui (incident kill switch)",
+  "schema": "string [cli tui] secret=false restart=false",
+  "set": [
+   "tui    shows tui | harness.runtime: \"tui\"",
+   "       shows cli",
+   "-      shows tui | harness.runtime: \"tui\" | error: harness.runtime: want cli or tui",
+   "[]     shows tui | harness.runtime: \"tui\" | error: harness.runtime: want cli or tui",
+   "0      shows tui | harness.runtime: \"tui\" | error: harness.runtime: want cli or tui",
+   "-1     shows tui | harness.runtime: \"tui\" | error: harness.runtime: want cli or tui",
+   "OFF    shows tui | harness.runtime: \"tui\" | error: harness.runtime: want cli or tui",
+   "45m    shows tui | harness.runtime: \"tui\" | error: harness.runtime: want cli or tui",
+   "A B    shows tui | harness.runtime: \"tui\" | error: harness.runtime: want cli or tui",
+   "70000  shows tui | harness.runtime: \"tui\" | error: harness.runtime: want cli or tui",
+   "unset  shows cli"
+  ]
+ },
+ {
+  "key": "toolbed.strict_path",
+  "value": "false",
+  "default": "false",
+  "description": "Give each run only the tools of its workspace. Off (the default): a run uses the programs of this machine first, then the tools of its workspace",
+  "schema": "bool [] secret=false restart=true",
+  "set": [
+   "true   shows true | toolbed.strict_path: true",
+   "       shows true | toolbed.strict_path: true | error: toolbed.strict_path: \"\" not a boolean",
+   "-      shows true | toolbed.strict_path: true | error: toolbed.strict_path: \"-\" not a boolean",
+   "[]     shows true | toolbed.strict_path: true | error: toolbed.strict_path: \"[]\" not a boolean",
+   "0      shows false | toolbed.strict_path: false",
+   "-1     shows true | toolbed.strict_path: true | error: toolbed.strict_path: \"-1\" not a boolean",
+   "OFF    shows false | toolbed.strict_path: false",
+   "45m    shows true | toolbed.strict_path: true | error: toolbed.strict_path: \"45m\" not a boolean",
+   "A B    shows true | toolbed.strict_path: true | error: toolbed.strict_path: \"A B\" not a boolean",
+   "70000  shows true | toolbed.strict_path: true | error: toolbed.strict_path: \"70000\" not a boolean",
+   "unset  shows true | toolbed.strict_path: true | error: toolbed.strict_path: \"\" not a boolean"
+  ]
+ },
+ {
+  "key": "toolbed.check_interval",
+  "value": "5m0s",
+  "default": "5m0s",
+  "description": "Cadence of the check for tools that changed on this machine (default 5m)",
+  "schema": "duration [] secret=false restart=true",
+  "set": [
+   "45m    shows 45m0s | toolbed.check_interval: \"45m\"",
+   "       shows 5m0s",
+   "-      shows 45m0s | toolbed.check_interval: \"45m\" | error: toolbed.check_interval: want a positive duration, for example 5m",
+   "[]     shows 45m0s | toolbed.check_interval: \"45m\" | error: toolbed.check_interval: want a positive duration, for example 5m",
+   "0      shows 45m0s | toolbed.check_interval: \"45m\" | error: toolbed.check_interval: want a positive duration, for example 5m",
+   "-1     shows 45m0s | toolbed.check_interval: \"45m\" | error: toolbed.check_interval: want a positive duration, for example 5m",
+   "OFF    shows 45m0s | toolbed.check_interval: \"45m\" | error: toolbed.check_interval: want a positive duration, for example 5m",
+   "45m    shows 45m0s | toolbed.check_interval: \"45m\"",
+   "A B    shows 45m0s | toolbed.check_interval: \"45m\" | error: toolbed.check_interval: want a positive duration, for example 5m",
+   "70000  shows 45m0s | toolbed.check_interval: \"45m\" | error: toolbed.check_interval: want a positive duration, for example 5m",
+   "unset  shows 5m0s"
+  ]
+ },
+ {
+  "key": "apps.listen",
+  "value": "127.0.0.1:7435",
+  "default": "127.0.0.1:7435",
+  "description": "Address of the app listener on this machine, as an IPv4 loopback address (default 127.0.0.1:7435; needs a restart)",
+  "schema": "string [] secret=false restart=true",
+  "set": [
+   "127.0.0.1:7999 shows 127.0.0.1:7999 | apps.listen: \"127.0.0.1:7999\"",
+   "       shows 127.0.0.1:7435",
+   "-      shows 127.0.0.1:7435",
+   "[]     shows [] | apps.listen: \"[]\" | error: apps.listen: \"[]\" is not an address with a port from 1 to 65535",
+   "0      shows 0 | apps.listen: \"0\" | error: apps.listen: \"0\" is not an address with a port from 1 to 65535",
+   "-1     shows -1 | apps.listen: \"-1\" | error: apps.listen: \"-1\" is not an address with a port from 1 to 65535",
+   "OFF    shows OFF | apps.listen: \"OFF\" | error: apps.listen: \"OFF\" is not an address with a port from 1 to 65535",
+   "45m    shows 45m | apps.listen: \"45m\" | error: apps.listen: \"45m\" is not an address with a port from 1 to 65535",
+   "A B    shows A B | apps.listen: \"A B\" | error: apps.listen: \"A B\" is not an address with a port from 1 to 65535",
+   "70000  shows 70000 | apps.listen: \"70000\" | error: apps.listen: \"70000\" is not an address with a port from 1 to 65535",
+   "unset  shows 127.0.0.1:7435"
+  ]
+ },
+ {
+  "key": "apps.network",
+  "value": "off",
+  "default": "off",
+  "description": "Put the app address on the private network through Tailscale: off or tailnet (default off)",
+  "schema": "string [off tailnet] secret=false restart=false",
+  "set": [
+   "tailnet shows tailnet | apps.network: \"tailnet\"",
+   "       shows off",
+   "-      shows off",
+   "[]     shows tailnet | apps.network: \"tailnet\" | error: apps.network: \"[]\" not in [off, tailnet]",
+   "0      shows tailnet | apps.network: \"tailnet\" | error: apps.network: \"0\" not in [off, tailnet]",
+   "-1     shows tailnet | apps.network: \"tailnet\" | error: apps.network: \"-1\" not in [off, tailnet]",
+   "OFF    shows tailnet | apps.network: \"tailnet\" | error: apps.network: \"OFF\" not in [off, tailnet]",
+   "45m    shows tailnet | apps.network: \"tailnet\" | error: apps.network: \"45m\" not in [off, tailnet]",
+   "A B    shows tailnet | apps.network: \"tailnet\" | error: apps.network: \"A B\" not in [off, tailnet]",
+   "70000  shows tailnet | apps.network: \"tailnet\" | error: apps.network: \"70000\" not in [off, tailnet]",
+   "unset  shows off"
+  ]
+ },
+ {
+  "key": "apps.check_timeout",
+  "value": "10m0s",
+  "default": "10m0s",
+  "description": "Time limit of one check of an app version on save, from its install to its tests (default 10m; needs a restart)",
+  "schema": "duration [] secret=false restart=true",
+  "set": [
+   "45m    shows 45m0s | apps.check_timeout: \"45m\"",
+   "       shows 10m0s",
+   "-      shows 10m0s",
+   "[]     shows 45m0s | apps.check_timeout: \"45m\" | error: apps.check_timeout: want a positive duration, for example 20s",
+   "0      shows 45m0s | apps.check_timeout: \"45m\" | error: apps.check_timeout: want a positive duration, for example 20s",
+   "-1     shows 45m0s | apps.check_timeout: \"45m\" | error: apps.check_timeout: want a positive duration, for example 20s",
+   "OFF    shows 45m0s | apps.check_timeout: \"45m\" | error: apps.check_timeout: want a positive duration, for example 20s",
+   "45m    shows 45m0s | apps.check_timeout: \"45m\"",
+   "A B    shows 45m0s | apps.check_timeout: \"45m\" | error: apps.check_timeout: want a positive duration, for example 20s",
+   "70000  shows 45m0s | apps.check_timeout: \"45m\" | error: apps.check_timeout: want a positive duration, for example 20s",
+   "unset  shows 10m0s"
+  ]
+ },
+ {
+  "key": "apps.security_review",
+  "value": "true",
+  "default": "true",
+  "description": "Check apps with a second AI before others can open them (default true). Off: a cloud link of an app opens with no review",
+  "schema": "bool [] secret=false restart=false",
+  "set": [
+   "false  shows false | apps.security_review: false",
+   "       shows true",
+   "-      shows true",
+   "[]     shows false | apps.security_review: false | error: apps.security_review: \"[]\" not a boolean",
+   "0      shows false | apps.security_review: false",
+   "-1     shows false | apps.security_review: false | error: apps.security_review: \"-1\" not a boolean",
+   "OFF    shows false | apps.security_review: false",
+   "45m    shows false | apps.security_review: false | error: apps.security_review: \"45m\" not a boolean",
+   "A B    shows false | apps.security_review: false | error: apps.security_review: \"A B\" not a boolean",
+   "70000  shows false | apps.security_review: false | error: apps.security_review: \"70000\" not a boolean",
+   "unset  shows true"
+  ]
+ },
+ {
+  "key": "apps.chat.max_live",
+  "value": "4",
+  "default": "4",
+  "description": "Live chat sessions of all apps at one time (default 4; needs a restart)",
+  "schema": "int [] secret=false restart=true",
+  "set": [
+   "12     shows 12 | apps.chat.max_live: 12",
+   "       shows 4",
+   "-      shows 4",
+   "[]     shows 12 | apps.chat.max_live: 12 | error: apps.chat.max_live: \"[]\" must be 1 or more",
+   "0      shows 12 | apps.chat.max_live: 12 | error: apps.chat.max_live: \"0\" must be 1 or more",
+   "-1     shows 12 | apps.chat.max_live: 12 | error: apps.chat.max_live: \"-1\" must be 1 or more",
+   "OFF    shows 12 | apps.chat.max_live: 12 | error: apps.chat.max_live: \"OFF\" must be 1 or more",
+   "45m    shows 12 | apps.chat.max_live: 12 | error: apps.chat.max_live: \"45m\" must be 1 or more",
+   "A B    shows 12 | apps.chat.max_live: 12 | error: apps.chat.max_live: \"A B\" must be 1 or more",
+   "70000  shows 70000 | apps.chat.max_live: 70000",
+   "unset  shows 4"
+  ]
+ },
+ {
+  "key": "apps.chat.per_app",
+  "value": "2",
+  "default": "2",
+  "description": "Live chat sessions of one app at one time (default 2; needs a restart)",
+  "schema": "int [] secret=false restart=true",
+  "set": [
+   "12     shows 12 | apps.chat.per_app: 12",
+   "       shows 2",
+   "-      shows 2",
+   "[]     shows 12 | apps.chat.per_app: 12 | error: apps.chat.per_app: \"[]\" must be 1 or more",
+   "0      shows 12 | apps.chat.per_app: 12 | error: apps.chat.per_app: \"0\" must be 1 or more",
+   "-1     shows 12 | apps.chat.per_app: 12 | error: apps.chat.per_app: \"-1\" must be 1 or more",
+   "OFF    shows 12 | apps.chat.per_app: 12 | error: apps.chat.per_app: \"OFF\" must be 1 or more",
+   "45m    shows 12 | apps.chat.per_app: 12 | error: apps.chat.per_app: \"45m\" must be 1 or more",
+   "A B    shows 12 | apps.chat.per_app: 12 | error: apps.chat.per_app: \"A B\" must be 1 or more",
+   "70000  shows 70000 | apps.chat.per_app: 70000",
+   "unset  shows 2"
+  ]
+ },
+ {
+  "key": "apps.chat.daily_tokens_max",
+  "value": "1000000",
+  "default": "1000000",
+  "description": "Highest daily tokens that an app can set for its chat, and the cap of an app that sets none (default 1000000; needs a restart)",
+  "schema": "int [] secret=false restart=true",
+  "set": [
+   "12     shows 12 | apps.chat.daily_tokens_max: 12",
+   "       shows 1000000",
+   "-      shows 1000000",
+   "[]     shows 12 | apps.chat.daily_tokens_max: 12 | error: apps.chat.daily_tokens_max: \"[]\" must be 1 or more",
+   "0      shows 12 | apps.chat.daily_tokens_max: 12 | error: apps.chat.daily_tokens_max: \"0\" must be 1 or more",
+   "-1     shows 12 | apps.chat.daily_tokens_max: 12 | error: apps.chat.daily_tokens_max: \"-1\" must be 1 or more",
+   "OFF    shows 12 | apps.chat.daily_tokens_max: 12 | error: apps.chat.daily_tokens_max: \"OFF\" must be 1 or more",
+   "45m    shows 12 | apps.chat.daily_tokens_max: 12 | error: apps.chat.daily_tokens_max: \"45m\" must be 1 or more",
+   "A B    shows 12 | apps.chat.daily_tokens_max: 12 | error: apps.chat.daily_tokens_max: \"A B\" must be 1 or more",
+   "70000  shows 70000 | apps.chat.daily_tokens_max: 70000",
+   "unset  shows 1000000"
+  ]
+ },
+ {
+  "key": "apps.ui_origins",
+  "value": "-",
+  "default": "-",
+  "description": "Origins of a UI that another server serves, such as http://localhost:5173 for a development server: each may show an app page in a frame (default none; needs a restart)",
+  "schema": "list [] secret=false restart=true",
+  "set": [
+   "http://localhost:5173, https://ui.example.com shows http://localhost:5173,https://ui.example.com | apps.ui_origins: [\"http://localhost:5173\",\"https://ui.example.com\"]",
+   "       shows -",
+   "-      shows -",
+   "[]     shows -",
+   "0      shows 0 | apps.ui_origins: [\"0\"] | error: apps.ui_origins: \"0\" is not an origin such as http://localhost:5173",
+   "-1     shows -1 | apps.ui_origins: [\"-1\"] | error: apps.ui_origins: \"-1\" is not an origin such as http://localhost:5173",
+   "OFF    shows OFF | apps.ui_origins: [\"OFF\"] | error: apps.ui_origins: \"OFF\" is not an origin such as http://localhost:5173",
+   "45m    shows 45m | apps.ui_origins: [\"45m\"] | error: apps.ui_origins: \"45m\" is not an origin such as http://localhost:5173",
+   "A B    shows A B | apps.ui_origins: [\"A B\"] | error: apps.ui_origins: \"A B\" is not an origin such as http://localhost:5173",
+   "70000  shows 70000 | apps.ui_origins: [\"70000\"] | error: apps.ui_origins: \"70000\" is not an origin such as http://localhost:5173",
+   "unset  shows -"
+  ]
+ },
+ {
+  "key": "notify.route",
+  "value": "-",
+  "default": "-",
+  "description": "Copies of each alert to explicit addresses and rooms, as JSON, e.g. [{\"via\":\"whatsapp\",\"to\":\"+1555\"},{\"via\":\"email\",\"to\":\"ops@acme.com\"}]. Each person also gets the item on the channels of their own order",
+  "schema": "json [] secret=false restart=false",
+  "set": [
+   "[{\"via\":\"email\",\"to\":\"ops@example.com\"}] shows [{\"via\":\"email\",\"to\":\"ops@example.com\"}] | notify.route: [{\"to\":\"ops@example.com\",\"via\":\"email\"}]",
+   "       shows -",
+   "-      shows -",
+   "[]     shows []",
+   "0      shows [{\"via\":\"email\",\"to\":\"ops@example.com\"}] | notify.route: [{\"to\":\"ops@example.com\",\"via\":\"email\"}] | error: notify: want a list of {via, to} steps",
+   "-1     shows [{\"via\":\"email\",\"to\":\"ops@example.com\"}] | notify.route: [{\"to\":\"ops@example.com\",\"via\":\"email\"}] | error: notify: want a list of {via, to} steps",
+   "OFF    shows [{\"via\":\"email\",\"to\":\"ops@example.com\"}] | notify.route: [{\"to\":\"ops@example.com\",\"via\":\"email\"}] | error: notify.route: want a JSON list of {via, to} steps: invalid character 'O' looking for beginning of value",
+   "45m    shows [{\"via\":\"email\",\"to\":\"ops@example.com\"}] | notify.route: [{\"to\":\"ops@example.com\",\"via\":\"email\"}] | error: notify.route: want a JSON list of {via, to} steps: invalid character 'm' after top-level value",
+   "A B    shows [{\"via\":\"email\",\"to\":\"ops@example.com\"}] | notify.route: [{\"to\":\"ops@example.com\",\"via\":\"email\"}] | error: notify.route: want a JSON list of {via, to} steps: invalid character 'A' looking for beginning of value",
+   "70000  shows [{\"via\":\"email\",\"to\":\"ops@example.com\"}] | notify.route: [{\"to\":\"ops@example.com\",\"via\":\"email\"}] | error: notify: want a list of {via, to} steps",
+   "unset  shows -"
+  ]
+ },
+ {
+  "key": "notify.alerts",
+  "value": "-",
+  "default": "-",
+  "description": "What Trebi tells you about, as JSON: {on, inbox, off} lists of groups or alert kinds. on sends a message, inbox shows only in the inbox, off shows nothing",
+  "schema": "json [] secret=false restart=false",
+  "set": [
+   "{\"off\":[\"pause_ended\"]} shows {\"off\":[\"pause_ended\"]} | notify.alerts.off: [\"pause_ended\"]",
+   "       shows -",
+   "-      shows -",
+   "[]     shows {\"off\":[\"pause_ended\"]} | notify.alerts.off: [\"pause_ended\"] | error: notify.alerts: want a map with on, inbox, and off",
+   "0      shows {\"off\":[\"pause_ended\"]} | notify.alerts.off: [\"pause_ended\"] | error: notify.alerts: want a map with on, inbox, and off",
+   "-1     shows {\"off\":[\"pause_ended\"]} | notify.alerts.off: [\"pause_ended\"] | error: notify.alerts: want a map with on, inbox, and off",
+   "OFF    shows {\"off\":[\"pause_ended\"]} | notify.alerts.off: [\"pause_ended\"] | error: notify.alerts: want a JSON object such as {\"off\":[\"pause_ended\"]}: invalid character 'O' looking for beginning of value",
+   "45m    shows {\"off\":[\"pause_ended\"]} | notify.alerts.off: [\"pause_ended\"] | error: notify.alerts: want a JSON object such as {\"off\":[\"pause_ended\"]}: invalid character 'm' after top-level value",
+   "A B    shows {\"off\":[\"pause_ended\"]} | notify.alerts.off: [\"pause_ended\"] | error: notify.alerts: want a JSON object such as {\"off\":[\"pause_ended\"]}: invalid character 'A' looking for beginning of value",
+   "70000  shows {\"off\":[\"pause_ended\"]} | notify.alerts.off: [\"pause_ended\"] | error: notify.alerts: want a map with on, inbox, and off",
+   "unset  shows -"
+  ]
+ },
+ {
+  "key": "notify.waiting_after",
+  "value": "5m",
+  "default": "5m",
+  "description": "Escalate waiting tasks through the notify route (default 5m; off/0 disables)",
+  "schema": "duration [] secret=false restart=true",
+  "set": [
+   "45m    shows 45m | notify.waiting_after: \"45m\"",
+   "       shows 5m",
+   "-      shows 5m",
+   "[]     shows 45m | notify.waiting_after: \"45m\" | error: invalid duration \"[]\" (use s/m/h, e.g. 30m, 1h)",
+   "0      shows 0 | notify.waiting_after: \"0\"",
+   "-1     shows 45m | notify.waiting_after: \"45m\" | error: invalid duration \"-1\" (use s/m/h, e.g. 30m, 1h)",
+   "OFF    shows OFF | notify.waiting_after: \"OFF\"",
+   "45m    shows 45m | notify.waiting_after: \"45m\"",
+   "A B    shows 45m | notify.waiting_after: \"45m\" | error: invalid duration \"A B\" (use s/m/h, e.g. 30m, 1h)",
+   "70000  shows 45m | notify.waiting_after: \"45m\" | error: invalid duration \"70000\" (use s/m/h, e.g. 30m, 1h)",
+   "unset  shows 5m"
+  ]
+ },
+ {
+  "key": "notify.usage_warn_at",
+  "value": "80",
+  "default": "80",
+  "description": "Harness usage percent that pages a warning (default 80)",
+  "schema": "int [] secret=false restart=true",
+  "set": [
+   "12     shows 12 | notify.usage_warn_at: 12",
+   "       shows 12 | notify.usage_warn_at: 12 | error: notify.usage_warn_at: want integer 0-100",
+   "-      shows 12 | notify.usage_warn_at: 12 | error: notify.usage_warn_at: want integer 0-100",
+   "[]     shows 12 | notify.usage_warn_at: 12 | error: notify.usage_warn_at: want integer 0-100",
+   "0      shows 80",
+   "-1     shows 12 | notify.usage_warn_at: 12 | error: notify.usage_warn_at: want integer 0-100",
+   "OFF    shows 12 | notify.usage_warn_at: 12 | error: notify.usage_warn_at: want integer 0-100",
+   "45m    shows 12 | notify.usage_warn_at: 12 | error: notify.usage_warn_at: want integer 0-100",
+   "A B    shows 12 | notify.usage_warn_at: 12 | error: notify.usage_warn_at: want integer 0-100",
+   "70000  shows 12 | notify.usage_warn_at: 12 | error: notify.usage_warn_at: want integer 0-100",
+   "unset  shows 12 | notify.usage_warn_at: 12 | error: notify.usage_warn_at: want integer 0-100"
+  ]
+ },
+ {
+  "key": "files.max_bytes",
+  "value": "10485760",
+  "default": "10485760",
+  "description": "Workspace file PUT/GET size cap in bytes (default 10485760)",
+  "schema": "int [] secret=false restart=true",
+  "set": [
+   "12     shows 12 | files.max_bytes: 12",
+   "       shows 12 | files.max_bytes: 12 | error: files.max_bytes: want non-negative integer",
+   "-      shows 12 | files.max_bytes: 12 | error: files.max_bytes: want non-negative integer",
+   "[]     shows 12 | files.max_bytes: 12 | error: files.max_bytes: want non-negative integer",
+   "0      shows 10485760",
+   "-1     shows 12 | files.max_bytes: 12 | error: files.max_bytes: want non-negative integer",
+   "OFF    shows 12 | files.max_bytes: 12 | error: files.max_bytes: want non-negative integer",
+   "45m    shows 12 | files.max_bytes: 12 | error: files.max_bytes: want non-negative integer",
+   "A B    shows 12 | files.max_bytes: 12 | error: files.max_bytes: want non-negative integer",
+   "70000  shows 70000 | files.max_bytes: 70000",
+   "unset  shows 12 | files.max_bytes: 12 | error: files.max_bytes: want non-negative integer"
+  ]
+ },
+ {
+  "key": "uploads.max_bytes",
+  "value": "10485760",
+  "default": "10485760",
+  "description": "Size limit of one image added to a message, in bytes (default 10485760)",
+  "schema": "int [] secret=false restart=true",
+  "set": [
+   "12     shows 12 | uploads.max_bytes: 12",
+   "       shows 12 | uploads.max_bytes: 12 | error: uploads.max_bytes: want non-negative integer",
+   "-      shows 12 | uploads.max_bytes: 12 | error: uploads.max_bytes: want non-negative integer",
+   "[]     shows 12 | uploads.max_bytes: 12 | error: uploads.max_bytes: want non-negative integer",
+   "0      shows 10485760",
+   "-1     shows 12 | uploads.max_bytes: 12 | error: uploads.max_bytes: want non-negative integer",
+   "OFF    shows 12 | uploads.max_bytes: 12 | error: uploads.max_bytes: want non-negative integer",
+   "45m    shows 12 | uploads.max_bytes: 12 | error: uploads.max_bytes: want non-negative integer",
+   "A B    shows 12 | uploads.max_bytes: 12 | error: uploads.max_bytes: want non-negative integer",
+   "70000  shows 70000 | uploads.max_bytes: 70000",
+   "unset  shows 12 | uploads.max_bytes: 12 | error: uploads.max_bytes: want non-negative integer"
+  ]
+ },
+ {
+  "key": "workspaces.root",
+  "value": "~/trebi",
+  "default": "~/trebi",
+  "description": "Directory for pathless workspace create (default ~/trebi)",
+  "schema": "string [] secret=false restart=false",
+  "set": [
+   "A B    shows A B | workspaces.root: \"A B\"",
+   "       shows ~/trebi",
+   "-      shows - | workspaces.root: \"-\"",
+   "[]     shows [] | workspaces.root: \"[]\"",
+   "0      shows 0 | workspaces.root: \"0\"",
+   "-1     shows -1 | workspaces.root: \"-1\"",
+   "OFF    shows OFF | workspaces.root: \"OFF\"",
+   "45m    shows 45m | workspaces.root: \"45m\"",
+   "A B    shows A B | workspaces.root: \"A B\"",
+   "70000  shows 70000 | workspaces.root: \"70000\"",
+   "unset  shows ~/trebi"
+  ]
+ },
+ {
+  "key": "assistant.harness",
+  "value": "-",
+  "default": "-",
+  "description": "Harness for new sessions: empty = auto, native, or an agent-wire harness name",
+  "schema": "string [] secret=false restart=false",
+  "set": [
+   "native shows native | assistant.harness: \"native\"",
+   "       shows -",
+   "-      shows native | assistant.harness: \"native\" | error: assistant.harness: \"-\" is not a known harness",
+   "[]     shows native | assistant.harness: \"native\" | error: assistant.harness: \"[]\" is not a known harness",
+   "0      shows native | assistant.harness: \"native\" | error: assistant.harness: \"0\" is not a known harness",
+   "-1     shows native | assistant.harness: \"native\" | error: assistant.harness: \"-1\" is not a known harness",
+   "OFF    shows native | assistant.harness: \"native\" | error: assistant.harness: \"OFF\" is not a known harness",
+   "45m    shows native | assistant.harness: \"native\" | error: assistant.harness: \"45m\" is not a known harness",
+   "A B    shows native | assistant.harness: \"native\" | error: assistant.harness: \"A B\" is not a known harness",
+   "70000  shows native | assistant.harness: \"native\" | error: assistant.harness: \"70000\" is not a known harness",
+   "unset  shows -"
+  ]
+ },
+ {
+  "key": "assistant.model",
+  "value": "-",
+  "default": "-",
+  "description": "Native assistant model; empty keeps the harness in a pane",
+  "schema": "string [] secret=false restart=false",
+  "set": [
+   "A B    shows A B | assistant.model: \"A B\"",
+   "       shows -",
+   "-      shows -",
+   "[]     shows [] | assistant.model: \"[]\"",
+   "0      shows 0 | assistant.model: \"0\"",
+   "-1     shows -1 | assistant.model: \"-1\"",
+   "OFF    shows OFF | assistant.model: \"OFF\"",
+   "45m    shows 45m | assistant.model: \"45m\"",
+   "A B    shows A B | assistant.model: \"A B\"",
+   "70000  shows 70000 | assistant.model: \"70000\"",
+   "unset  shows -"
+  ]
+ },
+ {
+  "key": "assistant.effort",
+  "value": "-",
+  "default": "-",
+  "description": "Reasoning effort: low|medium|high (empty = harness default)",
+  "schema": "string [low medium high] secret=false restart=false",
+  "set": [
+   "low    shows low | assistant.effort: \"low\"",
+   "       shows -",
+   "-      shows low | assistant.effort: \"low\" | error: assistant.effort: \"-\" not in [low, medium, high]",
+   "[]     shows low | assistant.effort: \"low\" | error: assistant.effort: \"[]\" not in [low, medium, high]",
+   "0      shows low | assistant.effort: \"low\" | error: assistant.effort: \"0\" not in [low, medium, high]",
+   "-1     shows low | assistant.effort: \"low\" | error: assistant.effort: \"-1\" not in [low, medium, high]",
+   "OFF    shows low | assistant.effort: \"low\" | error: assistant.effort: \"OFF\" not in [low, medium, high]",
+   "45m    shows low | assistant.effort: \"low\" | error: assistant.effort: \"45m\" not in [low, medium, high]",
+   "A B    shows low | assistant.effort: \"low\" | error: assistant.effort: \"A B\" not in [low, medium, high]",
+   "70000  shows low | assistant.effort: \"low\" | error: assistant.effort: \"70000\" not in [low, medium, high]",
+   "unset  shows -"
+  ]
+ },
+ {
+  "key": "assistant.mode",
+  "value": "auto_edit",
+  "default": "auto_edit",
+  "description": "Permission mode: ask|auto_edit|auto",
+  "schema": "string [ask auto_edit auto] secret=false restart=false",
+  "set": [
+   "ask    shows ask | assistant.mode: \"ask\"",
+   "       shows auto_edit",
+   "-      shows ask | assistant.mode: \"ask\" | error: assistant.mode: \"-\" not in [ask, auto_edit, auto]",
+   "[]     shows ask | assistant.mode: \"ask\" | error: assistant.mode: \"[]\" not in [ask, auto_edit, auto]",
+   "0      shows ask | assistant.mode: \"ask\" | error: assistant.mode: \"0\" not in [ask, auto_edit, auto]",
+   "-1     shows ask | assistant.mode: \"ask\" | error: assistant.mode: \"-1\" not in [ask, auto_edit, auto]",
+   "OFF    shows ask | assistant.mode: \"ask\" | error: assistant.mode: \"OFF\" not in [ask, auto_edit, auto]",
+   "45m    shows ask | assistant.mode: \"ask\" | error: assistant.mode: \"45m\" not in [ask, auto_edit, auto]",
+   "A B    shows ask | assistant.mode: \"ask\" | error: assistant.mode: \"A B\" not in [ask, auto_edit, auto]",
+   "70000  shows ask | assistant.mode: \"ask\" | error: assistant.mode: \"70000\" not in [ask, auto_edit, auto]",
+   "unset  shows auto_edit"
+  ]
+ },
+ {
+  "key": "assistant.idle_close",
+  "value": "15m0s",
+  "default": "15m0s",
+  "description": "Close an idle session process after this (for example 15m)",
+  "schema": "duration [] secret=false restart=false",
+  "set": [
+   "45m    shows 45m0s | assistant.idle_close: \"45m\"",
+   "       shows 15m0s",
+   "-      shows 45m0s | assistant.idle_close: \"45m\" | error: assistant.idle_close: want a duration, for example 15m",
+   "[]     shows 45m0s | assistant.idle_close: \"45m\" | error: assistant.idle_close: want a duration, for example 15m",
+   "0      shows 15m0s | assistant.idle_close: \"0\"",
+   "-1     shows 45m0s | assistant.idle_close: \"45m\" | error: assistant.idle_close: want a duration, for example 15m",
+   "OFF    shows 45m0s | assistant.idle_close: \"45m\" | error: assistant.idle_close: want a duration, for example 15m",
+   "45m    shows 45m0s | assistant.idle_close: \"45m\"",
+   "A B    shows 45m0s | assistant.idle_close: \"45m\" | error: assistant.idle_close: want a duration, for example 15m",
+   "70000  shows 45m0s | assistant.idle_close: \"45m\" | error: assistant.idle_close: want a duration, for example 15m",
+   "unset  shows 15m0s"
+  ]
+ },
+ {
+  "key": "assistant.permission_timeout",
+  "value": "10m0s",
+  "default": "10m0s",
+  "description": "Deny a headless permission after this (for example 10m)",
+  "schema": "duration [] secret=false restart=false",
+  "set": [
+   "45m    shows 45m0s | assistant.permission_timeout: \"45m\"",
+   "       shows 10m0s",
+   "-      shows 45m0s | assistant.permission_timeout: \"45m\" | error: assistant.permission_timeout: want a duration, for example 10m",
+   "[]     shows 45m0s | assistant.permission_timeout: \"45m\" | error: assistant.permission_timeout: want a duration, for example 10m",
+   "0      shows 10m0s | assistant.permission_timeout: \"0\"",
+   "-1     shows 45m0s | assistant.permission_timeout: \"45m\" | error: assistant.permission_timeout: want a duration, for example 10m",
+   "OFF    shows 45m0s | assistant.permission_timeout: \"45m\" | error: assistant.permission_timeout: want a duration, for example 10m",
+   "45m    shows 45m0s | assistant.permission_timeout: \"45m\"",
+   "A B    shows 45m0s | assistant.permission_timeout: \"45m\" | error: assistant.permission_timeout: want a duration, for example 10m",
+   "70000  shows 45m0s | assistant.permission_timeout: \"45m\" | error: assistant.permission_timeout: want a duration, for example 10m",
+   "unset  shows 10m0s"
+  ]
+ },
+ {
+  "key": "assistant.start_timeout",
+  "value": "30s",
+  "default": "30s",
+  "description": "Fail a turn that shows no output after this (for example 30s)",
+  "schema": "duration [] secret=false restart=false",
+  "set": [
+   "45m    shows 45m0s | assistant.start_timeout: \"45m\"",
+   "       shows 30s",
+   "-      shows 45m0s | assistant.start_timeout: \"45m\" | error: assistant.start_timeout: want a duration, for example 30s",
+   "[]     shows 45m0s | assistant.start_timeout: \"45m\" | error: assistant.start_timeout: want a duration, for example 30s",
+   "0      shows 30s | assistant.start_timeout: \"0\"",
+   "-1     shows 45m0s | assistant.start_timeout: \"45m\" | error: assistant.start_timeout: want a duration, for example 30s",
+   "OFF    shows 45m0s | assistant.start_timeout: \"45m\" | error: assistant.start_timeout: want a duration, for example 30s",
+   "45m    shows 45m0s | assistant.start_timeout: \"45m\"",
+   "A B    shows 45m0s | assistant.start_timeout: \"45m\" | error: assistant.start_timeout: want a duration, for example 30s",
+   "70000  shows 45m0s | assistant.start_timeout: \"45m\" | error: assistant.start_timeout: want a duration, for example 30s",
+   "unset  shows 30s"
+  ]
+ },
+ {
+  "key": "assistant.max_live",
+  "value": "4",
+  "default": "4",
+  "description": "Live agent processes across all workspaces",
+  "schema": "int [] secret=false restart=true",
+  "set": [
+   "12     shows 12 | assistant.max_live: 12",
+   "       shows 4",
+   "-      shows 12 | assistant.max_live: 12 | error: assistant.max_live: want integer >= 0",
+   "[]     shows 12 | assistant.max_live: 12 | error: assistant.max_live: want integer >= 0",
+   "0      shows 4",
+   "-1     shows 12 | assistant.max_live: 12 | error: assistant.max_live: want integer >= 0",
+   "OFF    shows 12 | assistant.max_live: 12 | error: assistant.max_live: want integer >= 0",
+   "45m    shows 12 | assistant.max_live: 12 | error: assistant.max_live: want integer >= 0",
+   "A B    shows 12 | assistant.max_live: 12 | error: assistant.max_live: want integer >= 0",
+   "70000  shows 70000 | assistant.max_live: 70000",
+   "unset  shows 4"
+  ]
+ },
+ {
+  "key": "assistant.native.model",
+  "value": "-",
+  "default": "-",
+  "description": "Native loop model (empty = native off)",
+  "schema": "string [] secret=false restart=false",
+  "set": [
+   "A B    shows A B | assistant.native.model: \"A B\"",
+   "       shows -",
+   "-      shows -",
+   "[]     shows [] | assistant.native.model: \"[]\"",
+   "0      shows 0 | assistant.native.model: \"0\"",
+   "-1     shows -1 | assistant.native.model: \"-1\"",
+   "OFF    shows OFF | assistant.native.model: \"OFF\"",
+   "45m    shows 45m | assistant.native.model: \"45m\"",
+   "A B    shows A B | assistant.native.model: \"A B\"",
+   "70000  shows 70000 | assistant.native.model: \"70000\"",
+   "unset  shows -"
+  ]
+ },
+ {
+  "key": "assistant.native.api_format",
+  "value": "openai",
+  "default": "openai",
+  "description": "Native API format: openai | anthropic",
+  "schema": "string [openai anthropic] secret=false restart=false",
+  "set": [
+   "anthropic shows anthropic | assistant.native.api_format: \"anthropic\"",
+   "       shows openai",
+   "-      shows anthropic | assistant.native.api_format: \"anthropic\" | error: assistant.native.api_format: \"-\" not in [openai, anthropic]",
+   "[]     shows anthropic | assistant.native.api_format: \"anthropic\" | error: assistant.native.api_format: \"[]\" not in [openai, anthropic]",
+   "0      shows anthropic | assistant.native.api_format: \"anthropic\" | error: assistant.native.api_format: \"0\" not in [openai, anthropic]",
+   "-1     shows anthropic | assistant.native.api_format: \"anthropic\" | error: assistant.native.api_format: \"-1\" not in [openai, anthropic]",
+   "OFF    shows anthropic | assistant.native.api_format: \"anthropic\" | error: assistant.native.api_format: \"OFF\" not in [openai, anthropic]",
+   "45m    shows anthropic | assistant.native.api_format: \"anthropic\" | error: assistant.native.api_format: \"45m\" not in [openai, anthropic]",
+   "A B    shows anthropic | assistant.native.api_format: \"anthropic\" | error: assistant.native.api_format: \"A B\" not in [openai, anthropic]",
+   "70000  shows anthropic | assistant.native.api_format: \"anthropic\" | error: assistant.native.api_format: \"70000\" not in [openai, anthropic]",
+   "unset  shows openai"
+  ]
+ },
+ {
+  "key": "assistant.native.base_url",
+  "value": "https://api.openai.com",
+  "default": "https://api.openai.com",
+  "description": "Native API origin (empty = api.openai.com / api.anthropic.com, no /v1)",
+  "schema": "string [] secret=false restart=false",
+  "set": [
+   "A B    shows A B | assistant.native.base_url: \"A B\"",
+   "       shows https://api.openai.com",
+   "-      shows https://api.openai.com",
+   "[]     shows [] | assistant.native.base_url: \"[]\"",
+   "0      shows 0 | assistant.native.base_url: \"0\"",
+   "-1     shows -1 | assistant.native.base_url: \"-1\"",
+   "OFF    shows OFF | assistant.native.base_url: \"OFF\"",
+   "45m    shows 45m | assistant.native.base_url: \"45m\"",
+   "A B    shows A B | assistant.native.base_url: \"A B\"",
+   "70000  shows 70000 | assistant.native.base_url: \"70000\"",
+   "unset  shows https://api.openai.com"
+  ]
+ },
+ {
+  "key": "assistant.api_key",
+  "value": "-",
+  "default": "-",
+  "description": "API key (write-only; stored in secrets, never returned)",
+  "schema": "string [] secret=true restart=false",
+  "set": [
+   "A B    shows ********",
+   "       shows -",
+   "-      shows -",
+   "[]     shows ********",
+   "0      shows ********",
+   "-1     shows ********",
+   "OFF    shows ********",
+   "45m    shows ********",
+   "A B    shows ********",
+   "70000  shows ********",
+   "unset  shows -"
+  ]
+ },
+ {
+  "key": "assistant.native.api_key_env",
+  "value": "-",
+  "default": "-",
+  "description": "Env var holding the native API key, preferred over the stored secret",
+  "schema": "string [] secret=false restart=false",
+  "set": [
+   "A B    shows A B | assistant.native.api_key_env: \"A B\"",
+   "       shows -",
+   "-      shows -",
+   "[]     shows [] | assistant.native.api_key_env: \"[]\"",
+   "0      shows 0 | assistant.native.api_key_env: \"0\"",
+   "-1     shows -1 | assistant.native.api_key_env: \"-1\"",
+   "OFF    shows OFF | assistant.native.api_key_env: \"OFF\"",
+   "45m    shows 45m | assistant.native.api_key_env: \"45m\"",
+   "A B    shows A B | assistant.native.api_key_env: \"A B\"",
+   "70000  shows 70000 | assistant.native.api_key_env: \"70000\"",
+   "unset  shows -"
+  ]
+ },
+ {
+  "key": "assistant.native.api_key_source",
+  "value": "none",
+  "default": "none",
+  "description": "Live native key source label (read-only)",
+  "schema": "string [] secret=false restart=false",
+  "set": [
+   "A B    shows none | error: assistant.native.api_key_source: read-only",
+   "       shows none | error: assistant.native.api_key_source: read-only",
+   "-      shows none | error: assistant.native.api_key_source: read-only",
+   "[]     shows none | error: assistant.native.api_key_source: read-only",
+   "0      shows none | error: assistant.native.api_key_source: read-only",
+   "-1     shows none | error: assistant.native.api_key_source: read-only",
+   "OFF    shows none | error: assistant.native.api_key_source: read-only",
+   "45m    shows none | error: assistant.native.api_key_source: read-only",
+   "A B    shows none | error: assistant.native.api_key_source: read-only",
+   "70000  shows none | error: assistant.native.api_key_source: read-only",
+   "unset  shows none | error: assistant.native.api_key_source: read-only"
+  ]
+ },
+ {
+  "key": "assistant.native.max_tokens",
+  "value": "8192",
+  "default": "8192",
+  "description": "Native per-response token cap (8192 when unset)",
+  "schema": "int [] secret=false restart=false",
+  "set": [
+   "12     shows 12 | assistant.native.max_tokens: 12",
+   "       shows 12 | assistant.native.max_tokens: 12 | error: assistant.native.max_tokens: want integer > 0",
+   "-      shows 12 | assistant.native.max_tokens: 12 | error: assistant.native.max_tokens: want integer > 0",
+   "[]     shows 12 | assistant.native.max_tokens: 12 | error: assistant.native.max_tokens: want integer > 0",
+   "0      shows 8192",
+   "-1     shows 12 | assistant.native.max_tokens: 12 | error: assistant.native.max_tokens: want integer > 0",
+   "OFF    shows 12 | assistant.native.max_tokens: 12 | error: assistant.native.max_tokens: want integer > 0",
+   "45m    shows 12 | assistant.native.max_tokens: 12 | error: assistant.native.max_tokens: want integer > 0",
+   "A B    shows 12 | assistant.native.max_tokens: 12 | error: assistant.native.max_tokens: want integer > 0",
+   "70000  shows 70000 | assistant.native.max_tokens: 70000",
+   "unset  shows 12 | assistant.native.max_tokens: 12 | error: assistant.native.max_tokens: want integer > 0"
+  ]
+ },
+ {
+  "key": "assistant.native.context_tokens",
+  "value": "0",
+  "default": "0",
+  "description": "Native context window for compaction (0 = no compaction)",
+  "schema": "int [] secret=false restart=false",
+  "set": [
+   "12     shows 12 | assistant.native.context_tokens: 12",
+   "       shows 12 | assistant.native.context_tokens: 12 | error: assistant.native.context_tokens: want integer >= 0",
+   "-      shows 12 | assistant.native.context_tokens: 12 | error: assistant.native.context_tokens: want integer >= 0",
+   "[]     shows 12 | assistant.native.context_tokens: 12 | error: assistant.native.context_tokens: want integer >= 0",
+   "0      shows 0",
+   "-1     shows 12 | assistant.native.context_tokens: 12 | error: assistant.native.context_tokens: want integer >= 0",
+   "OFF    shows 12 | assistant.native.context_tokens: 12 | error: assistant.native.context_tokens: want integer >= 0",
+   "45m    shows 12 | assistant.native.context_tokens: 12 | error: assistant.native.context_tokens: want integer >= 0",
+   "A B    shows 12 | assistant.native.context_tokens: 12 | error: assistant.native.context_tokens: want integer >= 0",
+   "70000  shows 70000 | assistant.native.context_tokens: 70000",
+   "unset  shows 12 | assistant.native.context_tokens: 12 | error: assistant.native.context_tokens: want integer >= 0"
+  ]
+ },
+ {
+  "key": "assistant.native.web_search",
+  "value": "true",
+  "default": "true",
+  "description": "Anthropic server web search tool (openai ignores it)",
+  "schema": "bool [] secret=false restart=false",
+  "set": [
+   "false  shows false | assistant.native.web_search: false",
+   "       shows false | assistant.native.web_search: false | error: assistant.native.web_search: \"\" not a boolean",
+   "-      shows false | assistant.native.web_search: false | error: assistant.native.web_search: \"-\" not a boolean",
+   "[]     shows false | assistant.native.web_search: false | error: assistant.native.web_search: \"[]\" not a boolean",
+   "0      shows false | assistant.native.web_search: false",
+   "-1     shows false | assistant.native.web_search: false | error: assistant.native.web_search: \"-1\" not a boolean",
+   "OFF    shows false | assistant.native.web_search: false",
+   "45m    shows false | assistant.native.web_search: false | error: assistant.native.web_search: \"45m\" not a boolean",
+   "A B    shows false | assistant.native.web_search: false | error: assistant.native.web_search: \"A B\" not a boolean",
+   "70000  shows false | assistant.native.web_search: false | error: assistant.native.web_search: \"70000\" not a boolean",
+   "unset  shows false | assistant.native.web_search: false | error: assistant.native.web_search: \"\" not a boolean"
+  ]
+ },
+ {
+  "key": "assistant.native.limits.daily_tokens",
+  "value": "0",
+  "default": "0",
+  "description": "Native daily token cap (0 = unlimited)",
+  "schema": "int [] secret=false restart=false",
+  "set": [
+   "12     shows 12 | assistant.native.limits.daily_tokens: 12",
+   "       shows 12 | assistant.native.limits.daily_tokens: 12 | error: assistant.native.limits.daily_tokens: want integer >= 0",
+   "-      shows 12 | assistant.native.limits.daily_tokens: 12 | error: assistant.native.limits.daily_tokens: want integer >= 0",
+   "[]     shows 12 | assistant.native.limits.daily_tokens: 12 | error: assistant.native.limits.daily_tokens: want integer >= 0",
+   "0      shows 0",
+   "-1     shows 12 | assistant.native.limits.daily_tokens: 12 | error: assistant.native.limits.daily_tokens: want integer >= 0",
+   "OFF    shows 12 | assistant.native.limits.daily_tokens: 12 | error: assistant.native.limits.daily_tokens: want integer >= 0",
+   "45m    shows 12 | assistant.native.limits.daily_tokens: 12 | error: assistant.native.limits.daily_tokens: want integer >= 0",
+   "A B    shows 12 | assistant.native.limits.daily_tokens: 12 | error: assistant.native.limits.daily_tokens: want integer >= 0",
+   "70000  shows 70000 | assistant.native.limits.daily_tokens: 70000",
+   "unset  shows 12 | assistant.native.limits.daily_tokens: 12 | error: assistant.native.limits.daily_tokens: want integer >= 0"
+  ]
+ },
+ {
+  "key": "assistant.native.limits.max_turns",
+  "value": "0",
+  "default": "0",
+  "description": "Native tool-loop turn cap (0 = loop default)",
+  "schema": "int [] secret=false restart=false",
+  "set": [
+   "12     shows 12 | assistant.native.limits.max_turns: 12",
+   "       shows 12 | assistant.native.limits.max_turns: 12 | error: assistant.native.limits.max_turns: want integer >= 0",
+   "-      shows 12 | assistant.native.limits.max_turns: 12 | error: assistant.native.limits.max_turns: want integer >= 0",
+   "[]     shows 12 | assistant.native.limits.max_turns: 12 | error: assistant.native.limits.max_turns: want integer >= 0",
+   "0      shows 0",
+   "-1     shows 12 | assistant.native.limits.max_turns: 12 | error: assistant.native.limits.max_turns: want integer >= 0",
+   "OFF    shows 12 | assistant.native.limits.max_turns: 12 | error: assistant.native.limits.max_turns: want integer >= 0",
+   "45m    shows 12 | assistant.native.limits.max_turns: 12 | error: assistant.native.limits.max_turns: want integer >= 0",
+   "A B    shows 12 | assistant.native.limits.max_turns: 12 | error: assistant.native.limits.max_turns: want integer >= 0",
+   "70000  shows 70000 | assistant.native.limits.max_turns: 70000",
+   "unset  shows 12 | assistant.native.limits.max_turns: 12 | error: assistant.native.limits.max_turns: want integer >= 0"
+  ]
+ },
+ {
+  "key": "email.worker",
+  "value": "-",
+  "default": "-",
+  "description": "trebi-mail Worker URL; present enables the email channel",
+  "schema": "string [] secret=false restart=true",
+  "set": [
+   "A B    shows A B | email.worker: \"A B\"",
+   "       shows -",
+   "-      shows -",
+   "[]     shows [] | email.worker: \"[]\"",
+   "0      shows 0 | email.worker: \"0\"",
+   "-1     shows -1 | email.worker: \"-1\"",
+   "OFF    shows OFF | email.worker: \"OFF\"",
+   "45m    shows 45m | email.worker: \"45m\"",
+   "A B    shows A B | email.worker: \"A B\"",
+   "70000  shows 70000 | email.worker: \"70000\"",
+   "unset  shows -"
+  ]
+ },
+ {
+  "key": "email.token",
+  "value": "-",
+  "default": "-",
+  "description": "secret:<name> holding the shared Worker token",
+  "schema": "string [] secret=false restart=true",
+  "set": [
+   "A B    shows A B | email.token: \"A B\"",
+   "       shows -",
+   "-      shows -",
+   "[]     shows [] | email.token: \"[]\"",
+   "0      shows 0 | email.token: \"0\"",
+   "-1     shows -1 | email.token: \"-1\"",
+   "OFF    shows OFF | email.token: \"OFF\"",
+   "45m    shows 45m | email.token: \"45m\"",
+   "A B    shows A B | email.token: \"A B\"",
+   "70000  shows 70000 | email.token: \"70000\"",
+   "unset  shows -"
+  ]
+ },
+ {
+  "key": "email.domain",
+  "value": "-",
+  "default": "-",
+  "description": "Bare hostname the workspace addresses live on",
+  "schema": "string [] secret=false restart=true",
+  "set": [
+   "A B    shows A B | email.domain: \"A B\"",
+   "       shows -",
+   "-      shows -",
+   "[]     shows [] | email.domain: \"[]\"",
+   "0      shows 0 | email.domain: \"0\"",
+   "-1     shows -1 | email.domain: \"-1\"",
+   "OFF    shows OFF | email.domain: \"OFF\"",
+   "45m    shows 45m | email.domain: \"45m\"",
+   "A B    shows A B | email.domain: \"A B\"",
+   "70000  shows 70000 | email.domain: \"70000\"",
+   "unset  shows -"
+  ]
+ },
+ {
+  "key": "email.poll_interval",
+  "value": "30s",
+  "default": "30s",
+  "description": "Ingress poll period (default 30s; 5s to 10m)",
+  "schema": "duration [] secret=false restart=true",
+  "set": [
+   "45m    shows 45m | email.poll_interval: \"45m\"",
+   "       shows 30s",
+   "-      shows 30s",
+   "[]     shows 45m | email.poll_interval: \"45m\" | error: invalid duration \"[]\" (use s/m/h, e.g. 30m, 1h)",
+   "0      shows 0 | email.poll_interval: \"0\"",
+   "-1     shows 45m | email.poll_interval: \"45m\" | error: invalid duration \"-1\" (use s/m/h, e.g. 30m, 1h)",
+   "OFF    shows OFF | email.poll_interval: \"OFF\"",
+   "45m    shows 45m | email.poll_interval: \"45m\"",
+   "A B    shows 45m | email.poll_interval: \"45m\" | error: invalid duration \"A B\" (use s/m/h, e.g. 30m, 1h)",
+   "70000  shows 45m | email.poll_interval: \"45m\" | error: invalid duration \"70000\" (use s/m/h, e.g. 30m, 1h)",
+   "unset  shows 30s"
+  ]
+ },
+ {
+  "key": "email.require_dmarc",
+  "value": "true",
+  "default": "true",
+  "description": "Reject inbound mail without a DMARC pass (default true)",
+  "schema": "bool [] secret=false restart=true",
+  "set": [
+   "false  shows false | email.require_dmarc: false",
+   "       shows true",
+   "-      shows true",
+   "[]     shows false | email.require_dmarc: false | error: email.require_dmarc: \"[]\" not a boolean",
+   "0      shows false | email.require_dmarc: false",
+   "-1     shows false | email.require_dmarc: false | error: email.require_dmarc: \"-1\" not a boolean",
+   "OFF    shows false | email.require_dmarc: false",
+   "45m    shows false | email.require_dmarc: false | error: email.require_dmarc: \"45m\" not a boolean",
+   "A B    shows false | email.require_dmarc: false | error: email.require_dmarc: \"A B\" not a boolean",
+   "70000  shows false | email.require_dmarc: false | error: email.require_dmarc: \"70000\" not a boolean",
+   "unset  shows true"
+  ]
+ },
+ {
+  "key": "email.from_name",
+  "value": "Trebi",
+  "default": "Trebi",
+  "description": "Display name on outbound mail (default Trebi)",
+  "schema": "string [] secret=false restart=true",
+  "set": [
+   "A B    shows A B | email.from_name: \"A B\"",
+   "       shows Trebi",
+   "-      shows Trebi",
+   "[]     shows [] | email.from_name: \"[]\"",
+   "0      shows 0 | email.from_name: \"0\"",
+   "-1     shows -1 | email.from_name: \"-1\"",
+   "OFF    shows OFF | email.from_name: \"OFF\"",
+   "45m    shows 45m | email.from_name: \"45m\"",
+   "A B    shows A B | email.from_name: \"A B\"",
+   "70000  shows 70000 | email.from_name: \"70000\"",
+   "unset  shows Trebi"
+  ]
+ },
+ {
+  "key": "email.content_days",
+  "value": "45",
+  "default": "45",
+  "description": "Days to keep email message text (default 45; 0 = do not keep)",
+  "schema": "string [] secret=false restart=false",
+  "set": [
+   "30     shows 30 | email.content_days: 30",
+   "       shows 45",
+   "-      shows 45",
+   "[]     shows 30 | email.content_days: 30 | error: email.content_days: want integer 0 to 3650",
+   "0      shows 0 | email.content_days: 0",
+   "-1     shows 30 | email.content_days: 30 | error: email.content_days: want integer 0 to 3650",
+   "OFF    shows 30 | email.content_days: 30 | error: email.content_days: want integer 0 to 3650",
+   "45m    shows 30 | email.content_days: 30 | error: email.content_days: want integer 0 to 3650",
+   "A B    shows 30 | email.content_days: 30 | error: email.content_days: want integer 0 to 3650",
+   "70000  shows 30 | email.content_days: 30 | error: email.content_days: want integer 0 to 3650",
+   "unset  shows 45"
+  ]
+ },
+ {
+  "key": "cloud.api_url",
+  "value": "https://staging-api.trebi.ai",
+  "default": "https://staging-api.trebi.ai",
+  "description": "Hosted account endpoint (default https://staging-api.trebi.ai)",
+  "schema": "string [] secret=false restart=true",
+  "set": [
+   "A B    shows A B | cloud.api_url: \"A B\"",
+   "       shows https://staging-api.trebi.ai",
+   "-      shows https://staging-api.trebi.ai",
+   "[]     shows [] | cloud.api_url: \"[]\"",
+   "0      shows 0 | cloud.api_url: \"0\"",
+   "-1     shows -1 | cloud.api_url: \"-1\"",
+   "OFF    shows OFF | cloud.api_url: \"OFF\"",
+   "45m    shows 45m | cloud.api_url: \"45m\"",
+   "A B    shows A B | cloud.api_url: \"A B\"",
+   "70000  shows 70000 | cloud.api_url: \"70000\"",
+   "unset  shows https://staging-api.trebi.ai"
+  ]
+ },
+ {
+  "key": "cloud.fallback_urls",
+  "value": "https://trebi-cloud-api-staging.ocral.workers.dev",
+  "default": "https://trebi-cloud-api-staging.ocral.workers.dev",
+  "description": "Second addresses for Trebi Cloud, used when this network blocks the main address. [] turns this off (default https://trebi-cloud-api-staging.ocral.workers.dev)",
+  "schema": "list [] secret=false restart=false",
+  "set": [
+   "https://a.example.com,https://b.example.com shows https://a.example.com,https://b.example.com | cloud.fallback_urls: [\"https://a.example.com\",\"https://b.example.com\"]",
+   "       shows https://trebi-cloud-api-staging.ocral.workers.dev",
+   "-      shows https://trebi-cloud-api-staging.ocral.workers.dev",
+   "[]     shows - | cloud.fallback_urls: []",
+   "0      shows 0 | cloud.fallback_urls: [\"0\"]",
+   "-1     shows -1 | cloud.fallback_urls: [\"-1\"]",
+   "OFF    shows OFF | cloud.fallback_urls: [\"OFF\"]",
+   "45m    shows 45m | cloud.fallback_urls: [\"45m\"]",
+   "A B    shows A B | cloud.fallback_urls: [\"A B\"]",
+   "70000  shows 70000 | cloud.fallback_urls: [\"70000\"]",
+   "unset  shows https://trebi-cloud-api-staging.ocral.workers.dev"
+  ]
+ },
+ {
+  "key": "cloud.enabled",
+  "value": "true",
+  "default": "true",
+  "description": "Dial the hosted workers; false keeps a linked device offline (default true)",
+  "schema": "bool [] secret=false restart=true",
+  "set": [
+   "false  shows false | cloud.enabled: false",
+   "       shows true",
+   "-      shows true",
+   "[]     shows false | cloud.enabled: false | error: cloud.enabled: \"[]\" not a boolean",
+   "0      shows false | cloud.enabled: false",
+   "-1     shows false | cloud.enabled: false | error: cloud.enabled: \"-1\" not a boolean",
+   "OFF    shows false | cloud.enabled: false",
+   "45m    shows false | cloud.enabled: false | error: cloud.enabled: \"45m\" not a boolean",
+   "A B    shows false | cloud.enabled: false | error: cloud.enabled: \"A B\" not a boolean",
+   "70000  shows false | cloud.enabled: false | error: cloud.enabled: \"70000\" not a boolean",
+   "unset  shows true"
+  ]
+ },
+ {
+  "key": "cloud.remote_mcp",
+  "value": "true",
+  "default": "true",
+  "description": "Allow Claude, ChatGPT, and other remote MCP clients to use this machine through Trebi Cloud (default true)",
+  "schema": "bool [] secret=false restart=false",
+  "set": [
+   "false  shows false | cloud.remote_mcp: false",
+   "       shows true",
+   "-      shows true",
+   "[]     shows false | cloud.remote_mcp: false | error: cloud.remote_mcp: \"[]\" not a boolean",
+   "0      shows false | cloud.remote_mcp: false",
+   "-1     shows false | cloud.remote_mcp: false | error: cloud.remote_mcp: \"-1\" not a boolean",
+   "OFF    shows false | cloud.remote_mcp: false",
+   "45m    shows false | cloud.remote_mcp: false | error: cloud.remote_mcp: \"45m\" not a boolean",
+   "A B    shows false | cloud.remote_mcp: false | error: cloud.remote_mcp: \"A B\" not a boolean",
+   "70000  shows false | cloud.remote_mcp: false | error: cloud.remote_mcp: \"70000\" not a boolean",
+   "unset  shows true"
+  ]
+ },
+ {
+  "key": "cloud.mobile",
+  "value": "true",
+  "default": "true",
+  "description": "Allow paired phones and tablets to use this machine through Trebi Cloud (default true)",
+  "schema": "bool [] secret=false restart=false",
+  "set": [
+   "false  shows false | cloud.mobile: false",
+   "       shows true",
+   "-      shows true",
+   "[]     shows false | cloud.mobile: false | error: cloud.mobile: \"[]\" not a boolean",
+   "0      shows false | cloud.mobile: false",
+   "-1     shows false | cloud.mobile: false | error: cloud.mobile: \"-1\" not a boolean",
+   "OFF    shows false | cloud.mobile: false",
+   "45m    shows false | cloud.mobile: false | error: cloud.mobile: \"45m\" not a boolean",
+   "A B    shows false | cloud.mobile: false | error: cloud.mobile: \"A B\" not a boolean",
+   "70000  shows false | cloud.mobile: false | error: cloud.mobile: \"70000\" not a boolean",
+   "unset  shows true"
+  ]
+ },
+ {
+  "key": "mobile.direct.enabled",
+  "value": "true",
+  "default": "true",
+  "description": "Let paired phones and tablets on the same network connect to this machine directly, which is faster. Trebi Cloud stays the fallback (default true; needs a restart)",
+  "schema": "bool [] secret=false restart=true",
+  "set": [
+   "false  shows false | mobile.direct.enabled: false",
+   "       shows true",
+   "-      shows true",
+   "[]     shows false | mobile.direct.enabled: false | error: mobile.direct.enabled: \"[]\" not a boolean",
+   "0      shows false | mobile.direct.enabled: false",
+   "-1     shows false | mobile.direct.enabled: false | error: mobile.direct.enabled: \"-1\" not a boolean",
+   "OFF    shows false | mobile.direct.enabled: false",
+   "45m    shows false | mobile.direct.enabled: false | error: mobile.direct.enabled: \"45m\" not a boolean",
+   "A B    shows false | mobile.direct.enabled: false | error: mobile.direct.enabled: \"A B\" not a boolean",
+   "70000  shows false | mobile.direct.enabled: false | error: mobile.direct.enabled: \"70000\" not a boolean",
+   "unset  shows true"
+  ]
+ },
+ {
+  "key": "mobile.direct.port",
+  "value": "7434",
+  "default": "7434",
+  "description": "Port for phones and tablets on the same network (default 7434; needs a restart)",
+  "schema": "int [] secret=false restart=true",
+  "set": [
+   "12     shows 12 | mobile.direct.port: 12",
+   "       shows 7434",
+   "-      shows 7434",
+   "[]     shows 12 | mobile.direct.port: 12 | error: mobile.direct.port: want a TCP port (1 to 65535)",
+   "0      shows 12 | mobile.direct.port: 12 | error: mobile.direct.port: want a TCP port (1 to 65535)",
+   "-1     shows 12 | mobile.direct.port: 12 | error: mobile.direct.port: want a TCP port (1 to 65535)",
+   "OFF    shows 12 | mobile.direct.port: 12 | error: mobile.direct.port: want a TCP port (1 to 65535)",
+   "45m    shows 12 | mobile.direct.port: 12 | error: mobile.direct.port: want a TCP port (1 to 65535)",
+   "A B    shows 12 | mobile.direct.port: 12 | error: mobile.direct.port: want a TCP port (1 to 65535)",
+   "70000  shows 12 | mobile.direct.port: 12 | error: mobile.direct.port: want a TCP port (1 to 65535)",
+   "unset  shows 7434"
+  ]
+ },
+ {
+  "key": "mobile.direct.discover",
+  "value": "true",
+  "default": "true",
+  "description": "Tell phones and tablets on the same network that this machine is here, so that they find it at once (default true; needs a restart)",
+  "schema": "bool [] secret=false restart=true",
+  "set": [
+   "false  shows false | mobile.direct.discover: false",
+   "       shows true",
+   "-      shows true",
+   "[]     shows false | mobile.direct.discover: false | error: mobile.direct.discover: \"[]\" not a boolean",
+   "0      shows false | mobile.direct.discover: false",
+   "-1     shows false | mobile.direct.discover: false | error: mobile.direct.discover: \"-1\" not a boolean",
+   "OFF    shows false | mobile.direct.discover: false",
+   "45m    shows false | mobile.direct.discover: false | error: mobile.direct.discover: \"45m\" not a boolean",
+   "A B    shows false | mobile.direct.discover: false | error: mobile.direct.discover: \"A B\" not a boolean",
+   "70000  shows false | mobile.direct.discover: false | error: mobile.direct.discover: \"70000\" not a boolean",
+   "unset  shows true"
+  ]
+ },
+ {
+  "key": "connectors.registries",
+  "value": "[{\"name\":\"trebi\",\"url\":\"https://catalog.trebi.ai/v1\",\"kind\":\"trebi\"},{\"name\":\"official\",\"url\":\"https://registry.modelcontextprotocol.io\"},{\"name\":\"docker\",\"url\":\"https://desktop.docker.com/mcp/catalog/v3/catalog.yaml\",\"kind\":\"docker\"}]",
+  "default": "[{\"name\":\"trebi\",\"url\":\"https://catalog.trebi.ai/v1\",\"kind\":\"trebi\"},{\"name\":\"official\",\"url\":\"https://registry.modelcontextprotocol.io\"},{\"name\":\"docker\",\"url\":\"https://desktop.docker.com/mcp/catalog/v3/catalog.yaml\",\"kind\":\"docker\"}]",
+  "description": "MCP registries the connector catalog reads: name=url pairs, or JSON [{\"name\",\"url\",\"kind\"}] with kind mcp-registry, smithery, or docker",
+  "schema": "json [] secret=false restart=false",
+  "set": [
+   "internal=https://mcp.example.com shows internal=https://mcp.example.com | connectors.registries: [{\"name\":\"internal\",\"url\":\"https://mcp.example.com\"}]",
+   "       shows [{\"name\":\"trebi\",\"url\":\"https://catalog.trebi.ai/v1\",\"kind\":\"trebi\"},{\"name\":\"official\",\"url\":\"https://registry.modelcontextprotocol.io\"},{\"name\":\"docker\",\"url\":\"https://desktop.docker.com/mcp/catalog/v3/catalog.yaml\",\"kind\":\"docker\"}]",
+   "-      shows [{\"name\":\"trebi\",\"url\":\"https://catalog.trebi.ai/v1\",\"kind\":\"trebi\"},{\"name\":\"official\",\"url\":\"https://registry.modelcontextprotocol.io\"},{\"name\":\"docker\",\"url\":\"https://desktop.docker.com/mcp/catalog/v3/catalog.yaml\",\"kind\":\"docker\"}]",
+   "[]     shows -",
+   "0      shows 0=0 | connectors.registries: [{\"name\":\"0\",\"url\":\"0\"}]",
+   "-1     shows -1=-1 | connectors.registries: [{\"name\":\"-1\",\"url\":\"-1\"}]",
+   "OFF    shows OFF=OFF | connectors.registries: [{\"name\":\"OFF\",\"url\":\"OFF\"}]",
+   "45m    shows 45m=45m | connectors.registries: [{\"name\":\"45m\",\"url\":\"45m\"}]",
+   "A B    shows A B=A B | connectors.registries: [{\"name\":\"A B\",\"url\":\"A B\"}]",
+   "70000  shows 70000=70000 | connectors.registries: [{\"name\":\"70000\",\"url\":\"70000\"}]",
+   "unset  shows [{\"name\":\"trebi\",\"url\":\"https://catalog.trebi.ai/v1\",\"kind\":\"trebi\"},{\"name\":\"official\",\"url\":\"https://registry.modelcontextprotocol.io\"},{\"name\":\"docker\",\"url\":\"https://desktop.docker.com/mcp/catalog/v3/catalog.yaml\",\"kind\":\"docker\"}]"
+  ]
+ },
+ {
+  "key": "requests.expire_after",
+  "value": "168h0m0s",
+  "default": "168h0m0s",
+  "description": "A request with no answer expires after this (default 168h)",
+  "schema": "duration [] secret=false restart=false",
+  "set": [
+   "45m    shows 45m0s | requests.expire_after: \"45m\"",
+   "       shows 168h0m0s",
+   "-      shows 45m0s | requests.expire_after: \"45m\" | error: requests.expire_after: want a positive duration, for example 168h",
+   "[]     shows 45m0s | requests.expire_after: \"45m\" | error: requests.expire_after: want a positive duration, for example 168h",
+   "0      shows 45m0s | requests.expire_after: \"45m\" | error: requests.expire_after: want a positive duration, for example 168h",
+   "-1     shows 45m0s | requests.expire_after: \"45m\" | error: requests.expire_after: want a positive duration, for example 168h",
+   "OFF    shows 45m0s | requests.expire_after: \"45m\" | error: requests.expire_after: want a positive duration, for example 168h",
+   "45m    shows 45m0s | requests.expire_after: \"45m\"",
+   "A B    shows 45m0s | requests.expire_after: \"45m\" | error: requests.expire_after: want a positive duration, for example 168h",
+   "70000  shows 45m0s | requests.expire_after: \"45m\" | error: requests.expire_after: want a positive duration, for example 168h",
+   "unset  shows 168h0m0s"
+  ]
+ },
+ {
+  "key": "requests.retain",
+  "value": "720h0m0s",
+  "default": "720h0m0s",
+  "description": "Keep the report of a closed request this long (default 720h)",
+  "schema": "duration [] secret=false restart=false",
+  "set": [
+   "45m    shows 45m0s | requests.retain: \"45m\"",
+   "       shows 720h0m0s",
+   "-      shows 45m0s | requests.retain: \"45m\" | error: requests.retain: want a positive duration, for example 168h",
+   "[]     shows 45m0s | requests.retain: \"45m\" | error: requests.retain: want a positive duration, for example 168h",
+   "0      shows 45m0s | requests.retain: \"45m\" | error: requests.retain: want a positive duration, for example 168h",
+   "-1     shows 45m0s | requests.retain: \"45m\" | error: requests.retain: want a positive duration, for example 168h",
+   "OFF    shows 45m0s | requests.retain: \"45m\" | error: requests.retain: want a positive duration, for example 168h",
+   "45m    shows 45m0s | requests.retain: \"45m\"",
+   "A B    shows 45m0s | requests.retain: \"45m\" | error: requests.retain: want a positive duration, for example 168h",
+   "70000  shows 45m0s | requests.retain: \"45m\" | error: requests.retain: want a positive duration, for example 168h",
+   "unset  shows 720h0m0s"
+  ]
+ },
+ {
+  "key": "secrets.actions",
+  "value": "-",
+  "default": "-",
+  "description": "What agents may do with the secrets in Trebi, as JSON, e.g. {\"set\":\"ask\",\"delete\":\"off\"}. Actions: list, set, update, delete, use. States: on, ask, off",
+  "schema": "json [] secret=false restart=false",
+  "set": [
+   "{\"set\":\"ask\"} shows {\"set\":\"ask\"} | secrets.actions.set: \"ask\"",
+   "       shows -",
+   "-      shows -",
+   "[]     shows {\"set\":\"ask\"} | secrets.actions.set: \"ask\" | error: secrets.actions: want a JSON object such as {\"set\":\"ask\"}: json: cannot unmarshal array into Go value of type map[string]string",
+   "0      shows {\"set\":\"ask\"} | secrets.actions.set: \"ask\" | error: secrets.actions: want a JSON object such as {\"set\":\"ask\"}: json: cannot unmarshal number into Go value of type map[string]string",
+   "-1     shows {\"set\":\"ask\"} | secrets.actions.set: \"ask\" | error: secrets.actions: want a JSON object such as {\"set\":\"ask\"}: json: cannot unmarshal number into Go value of type map[string]string",
+   "OFF    shows {\"set\":\"ask\"} | secrets.actions.set: \"ask\" | error: secrets.actions: want a JSON object such as {\"set\":\"ask\"}: invalid character 'O' looking for beginning of value",
+   "45m    shows {\"set\":\"ask\"} | secrets.actions.set: \"ask\" | error: secrets.actions: want a JSON object such as {\"set\":\"ask\"}: invalid character 'm' after top-level value",
+   "A B    shows {\"set\":\"ask\"} | secrets.actions.set: \"ask\" | error: secrets.actions: want a JSON object such as {\"set\":\"ask\"}: invalid character 'A' looking for beginning of value",
+   "70000  shows {\"set\":\"ask\"} | secrets.actions.set: \"ask\" | error: secrets.actions: want a JSON object such as {\"set\":\"ask\"}: json: cannot unmarshal number into Go value of type map[string]string",
+   "unset  shows -"
+  ]
+ },
+ {
+  "key": "inbox.done_retention",
+  "value": "720h0m0s",
+  "default": "720h0m0s",
+  "description": "Delete a Done inbox item this long after it closes (default 720h)",
+  "schema": "duration [] secret=false restart=true",
+  "set": [
+   "45m    shows 45m0s | inbox.done_retention: \"45m\"",
+   "       shows 720h0m0s",
+   "-      shows 45m0s | inbox.done_retention: \"45m\" | error: inbox.done_retention: want a positive duration, for example 720h",
+   "[]     shows 45m0s | inbox.done_retention: \"45m\" | error: inbox.done_retention: want a positive duration, for example 720h",
+   "0      shows 45m0s | inbox.done_retention: \"45m\" | error: inbox.done_retention: want a positive duration, for example 720h",
+   "-1     shows 45m0s | inbox.done_retention: \"45m\" | error: inbox.done_retention: want a positive duration, for example 720h",
+   "OFF    shows 45m0s | inbox.done_retention: \"45m\" | error: inbox.done_retention: want a positive duration, for example 720h",
+   "45m    shows 45m0s | inbox.done_retention: \"45m\"",
+   "A B    shows 45m0s | inbox.done_retention: \"45m\" | error: inbox.done_retention: want a positive duration, for example 720h",
+   "70000  shows 45m0s | inbox.done_retention: \"45m\" | error: inbox.done_retention: want a positive duration, for example 720h",
+   "unset  shows 720h0m0s"
+  ]
+ },
+ {
+  "key": "decisions.decider",
+  "value": "-",
+  "default": "auto",
+  "description": "Model for the safety checks: auto (native when set, else the default harness), harness, native, or off",
+  "schema": "string [auto harness native off] secret=false restart=false",
+  "set": [
+   "harness shows harness | decisions.decider: \"harness\"",
+   "       shows -",
+   "-      shows harness | decisions.decider: \"harness\" | error: decisions.decider: \"-\" not in [auto, harness, native, off]",
+   "[]     shows harness | decisions.decider: \"harness\" | error: decisions.decider: \"[]\" not in [auto, harness, native, off]",
+   "0      shows harness | decisions.decider: \"harness\" | error: decisions.decider: \"0\" not in [auto, harness, native, off]",
+   "-1     shows harness | decisions.decider: \"harness\" | error: decisions.decider: \"-1\" not in [auto, harness, native, off]",
+   "OFF    shows harness | decisions.decider: \"harness\" | error: decisions.decider: \"OFF\" not in [auto, harness, native, off]",
+   "45m    shows harness | decisions.decider: \"harness\" | error: decisions.decider: \"45m\" not in [auto, harness, native, off]",
+   "A B    shows harness | decisions.decider: \"harness\" | error: decisions.decider: \"A B\" not in [auto, harness, native, off]",
+   "70000  shows harness | decisions.decider: \"harness\" | error: decisions.decider: \"70000\" not in [auto, harness, native, off]",
+   "unset  shows -"
+  ]
+ },
+ {
+  "key": "decisions.timeout",
+  "value": "20s",
+  "default": "20s",
+  "description": "Time limit of one safety check (default 20s)",
+  "schema": "duration [] secret=false restart=false",
+  "set": [
+   "45m    shows 45m0s | decisions.timeout: \"45m\"",
+   "       shows 20s",
+   "-      shows 45m0s | decisions.timeout: \"45m\" | error: decisions.timeout: want a positive duration, for example 20s",
+   "[]     shows 45m0s | decisions.timeout: \"45m\" | error: decisions.timeout: want a positive duration, for example 20s",
+   "0      shows 45m0s | decisions.timeout: \"45m\" | error: decisions.timeout: want a positive duration, for example 20s",
+   "-1     shows 45m0s | decisions.timeout: \"45m\" | error: decisions.timeout: want a positive duration, for example 20s",
+   "OFF    shows 45m0s | decisions.timeout: \"45m\" | error: decisions.timeout: want a positive duration, for example 20s",
+   "45m    shows 45m0s | decisions.timeout: \"45m\"",
+   "A B    shows 45m0s | decisions.timeout: \"45m\" | error: decisions.timeout: want a positive duration, for example 20s",
+   "70000  shows 45m0s | decisions.timeout: \"45m\" | error: decisions.timeout: want a positive duration, for example 20s",
+   "unset  shows 20s"
+  ]
+ },
+ {
+  "key": "decisions.model",
+  "value": "-",
+  "default": "-",
+  "description": "Native model for the safety checks; empty = the native default",
+  "schema": "string [] secret=false restart=false",
+  "set": [
+   "A B    shows A B | decisions.model: \"A B\"",
+   "       shows -",
+   "-      shows - | decisions.model: \"-\"",
+   "[]     shows [] | decisions.model: \"[]\"",
+   "0      shows 0 | decisions.model: \"0\"",
+   "-1     shows -1 | decisions.model: \"-1\"",
+   "OFF    shows OFF | decisions.model: \"OFF\"",
+   "45m    shows 45m | decisions.model: \"45m\"",
+   "A B    shows A B | decisions.model: \"A B\"",
+   "70000  shows 70000 | decisions.model: \"70000\"",
+   "unset  shows -"
+  ]
+ },
+ {
+  "key": "decisions.samples",
+  "value": "1",
+  "default": "1",
+  "description": "Calls for each check; above 1 the answers are a vote (default 1)",
+  "schema": "int [] secret=false restart=false",
+  "set": [
+   "12     shows 12 | decisions.samples: 12",
+   "       shows 1",
+   "-      shows 12 | decisions.samples: 12 | error: decisions.samples: want a number >= 0",
+   "[]     shows 12 | decisions.samples: 12 | error: decisions.samples: want a number >= 0",
+   "0      shows 1",
+   "-1     shows 12 | decisions.samples: 12 | error: decisions.samples: want a number >= 0",
+   "OFF    shows 12 | decisions.samples: 12 | error: decisions.samples: want a number >= 0",
+   "45m    shows 12 | decisions.samples: 12 | error: decisions.samples: want a number >= 0",
+   "A B    shows 12 | decisions.samples: 12 | error: decisions.samples: want a number >= 0",
+   "70000  shows 70000 | decisions.samples: 70000",
+   "unset  shows 1"
+  ]
+ },
+ {
+  "key": "decisions.kinds.mail.reply.decider",
+  "value": "-",
+  "default": "-",
+  "description": "",
+  "schema": "",
+  "set": [
+   "native shows native | decisions.kinds.mail.reply.decider: \"native\"",
+   "       shows -",
+   "-      shows native | decisions.kinds.mail.reply.decider: \"native\" | error: decisions.kinds.mail.reply.decider: \"-\" not in [auto, harness, native, off]",
+   "[]     shows native | decisions.kinds.mail.reply.decider: \"native\" | error: decisions.kinds.mail.reply.decider: \"[]\" not in [auto, harness, native, off]",
+   "0      shows native | decisions.kinds.mail.reply.decider: \"native\" | error: decisions.kinds.mail.reply.decider: \"0\" not in [auto, harness, native, off]",
+   "-1     shows native | decisions.kinds.mail.reply.decider: \"native\" | error: decisions.kinds.mail.reply.decider: \"-1\" not in [auto, harness, native, off]",
+   "OFF    shows native | decisions.kinds.mail.reply.decider: \"native\" | error: decisions.kinds.mail.reply.decider: \"OFF\" not in [auto, harness, native, off]",
+   "45m    shows native | decisions.kinds.mail.reply.decider: \"native\" | error: decisions.kinds.mail.reply.decider: \"45m\" not in [auto, harness, native, off]",
+   "A B    shows native | decisions.kinds.mail.reply.decider: \"native\" | error: decisions.kinds.mail.reply.decider: \"A B\" not in [auto, harness, native, off]",
+   "70000  shows native | decisions.kinds.mail.reply.decider: \"native\" | error: decisions.kinds.mail.reply.decider: \"70000\" not in [auto, harness, native, off]",
+   "unset  shows -"
+  ]
+ },
+ {
+  "key": "decisions.kinds.mail.reply.samples",
+  "value": "2",
+  "default": "-",
+  "description": "",
+  "schema": "",
+  "set": [
+   "3      shows 3 | decisions.kinds.mail.reply.samples: 3",
+   "       shows ",
+   "-      shows 3 | decisions.kinds.mail.reply.samples: 3 | error: decisions.kinds.mail.reply.samples: want 0 to 9",
+   "[]     shows 3 | decisions.kinds.mail.reply.samples: 3 | error: decisions.kinds.mail.reply.samples: want 0 to 9",
+   "0      shows ",
+   "-1     shows 3 | decisions.kinds.mail.reply.samples: 3 | error: decisions.kinds.mail.reply.samples: want 0 to 9",
+   "OFF    shows 3 | decisions.kinds.mail.reply.samples: 3 | error: decisions.kinds.mail.reply.samples: want 0 to 9",
+   "45m    shows 3 | decisions.kinds.mail.reply.samples: 3 | error: decisions.kinds.mail.reply.samples: want 0 to 9",
+   "A B    shows 3 | decisions.kinds.mail.reply.samples: 3 | error: decisions.kinds.mail.reply.samples: want 0 to 9",
+   "70000  shows 3 | decisions.kinds.mail.reply.samples: 3 | error: decisions.kinds.mail.reply.samples: want 0 to 9",
+   "unset  shows "
+  ]
+ },
+ {
+  "key": "decisions.kinds.mail.reply.hold_below",
+  "value": "0",
+  "default": "-",
+  "description": "",
+  "schema": "",
+  "set": [
+   "0.5    shows 0.5 | decisions.kinds.mail.reply.hold_below: 0.5",
+   "       shows 0",
+   "-      shows 0.5 | decisions.kinds.mail.reply.hold_below: 0.5 | error: decisions.kinds.mail.reply.hold_below: want 0 to 1",
+   "[]     shows 0.5 | decisions.kinds.mail.reply.hold_below: 0.5 | error: decisions.kinds.mail.reply.hold_below: want 0 to 1",
+   "0      shows 0",
+   "-1     shows 0.5 | decisions.kinds.mail.reply.hold_below: 0.5 | error: decisions.kinds.mail.reply.hold_below: want 0 to 1",
+   "OFF    shows 0.5 | decisions.kinds.mail.reply.hold_below: 0.5 | error: decisions.kinds.mail.reply.hold_below: want 0 to 1",
+   "45m    shows 0.5 | decisions.kinds.mail.reply.hold_below: 0.5 | error: decisions.kinds.mail.reply.hold_below: want 0 to 1",
+   "A B    shows 0.5 | decisions.kinds.mail.reply.hold_below: 0.5 | error: decisions.kinds.mail.reply.hold_below: want 0 to 1",
+   "70000  shows 0.5 | decisions.kinds.mail.reply.hold_below: 0.5 | error: decisions.kinds.mail.reply.hold_below: want 0 to 1",
+   "unset  shows 0"
+  ]
+ },
+ {
+  "key": "artifacts.max_bytes",
+  "value": "26214400",
+  "default": "26214400",
+  "description": "Size cap of one artifact file in bytes (default 26214400)",
+  "schema": "int [] secret=false restart=true",
+  "set": [
+   "12     shows 12 | artifacts.max_bytes: 12",
+   "       shows 26214400",
+   "-      shows 12 | artifacts.max_bytes: 12 | error: artifacts.max_bytes: want a number >= 0",
+   "[]     shows 12 | artifacts.max_bytes: 12 | error: artifacts.max_bytes: want a number >= 0",
+   "0      shows 26214400",
+   "-1     shows 12 | artifacts.max_bytes: 12 | error: artifacts.max_bytes: want a number >= 0",
+   "OFF    shows 12 | artifacts.max_bytes: 12 | error: artifacts.max_bytes: want a number >= 0",
+   "45m    shows 12 | artifacts.max_bytes: 12 | error: artifacts.max_bytes: want a number >= 0",
+   "A B    shows 12 | artifacts.max_bytes: 12 | error: artifacts.max_bytes: want a number >= 0",
+   "70000  shows 70000 | artifacts.max_bytes: 70000",
+   "unset  shows 26214400"
+  ]
+ },
+ {
+  "key": "artifacts.keep_versions",
+  "value": "10",
+  "default": "10",
+  "description": "Versions to keep for each artifact (default 10)",
+  "schema": "int [] secret=false restart=true",
+  "set": [
+   "12     shows 12 | artifacts.keep_versions: 12",
+   "       shows 10",
+   "-      shows 12 | artifacts.keep_versions: 12 | error: artifacts.keep_versions: want a number >= 0",
+   "[]     shows 12 | artifacts.keep_versions: 12 | error: artifacts.keep_versions: want a number >= 0",
+   "0      shows 10",
+   "-1     shows 12 | artifacts.keep_versions: 12 | error: artifacts.keep_versions: want a number >= 0",
+   "OFF    shows 12 | artifacts.keep_versions: 12 | error: artifacts.keep_versions: want a number >= 0",
+   "45m    shows 12 | artifacts.keep_versions: 12 | error: artifacts.keep_versions: want a number >= 0",
+   "A B    shows 12 | artifacts.keep_versions: 12 | error: artifacts.keep_versions: want a number >= 0",
+   "70000  shows 70000 | artifacts.keep_versions: 70000",
+   "unset  shows 10"
+  ]
+ },
+ {
+  "key": "artifacts.keep_snapshots",
+  "value": "2160h0m0s",
+  "default": "2160h0m0s",
+  "description": "Keep an old data version of a dataset this long (default 2160h)",
+  "schema": "duration [] secret=false restart=true",
+  "set": [
+   "45m    shows 45m0s | artifacts.keep_snapshots: \"45m\"",
+   "       shows 2160h0m0s",
+   "-      shows 45m0s | artifacts.keep_snapshots: \"45m\" | error: artifacts.keep_snapshots: want a positive duration, for example 20s",
+   "[]     shows 45m0s | artifacts.keep_snapshots: \"45m\" | error: artifacts.keep_snapshots: want a positive duration, for example 20s",
+   "0      shows 45m0s | artifacts.keep_snapshots: \"45m\" | error: artifacts.keep_snapshots: want a positive duration, for example 20s",
+   "-1     shows 45m0s | artifacts.keep_snapshots: \"45m\" | error: artifacts.keep_snapshots: want a positive duration, for example 20s",
+   "OFF    shows 45m0s | artifacts.keep_snapshots: \"45m\" | error: artifacts.keep_snapshots: want a positive duration, for example 20s",
+   "45m    shows 45m0s | artifacts.keep_snapshots: \"45m\"",
+   "A B    shows 45m0s | artifacts.keep_snapshots: \"45m\" | error: artifacts.keep_snapshots: want a positive duration, for example 20s",
+   "70000  shows 45m0s | artifacts.keep_snapshots: \"45m\" | error: artifacts.keep_snapshots: want a positive duration, for example 20s",
+   "unset  shows 2160h0m0s"
+  ]
+ },
+ {
+  "key": "ui.public_url",
+  "value": "-",
+  "default": "-",
+  "description": "Base URL of the links in alert mail (default: the daemon listener URL)",
+  "schema": "string [] secret=false restart=true",
+  "set": [
+   "https://trebi.example.com/ shows https://trebi.example.com | ui.public_url: \"https://trebi.example.com\"",
+   "       shows -",
+   "-      shows - | ui.public_url: \"-\" | error: ui.public_url: want an http or https URL, for example https://trebi.example.com",
+   "[]     shows [] | ui.public_url: \"[]\" | error: ui.public_url: want an http or https URL, for example https://trebi.example.com",
+   "0      shows 0 | ui.public_url: \"0\" | error: ui.public_url: want an http or https URL, for example https://trebi.example.com",
+   "-1     shows -1 | ui.public_url: \"-1\" | error: ui.public_url: want an http or https URL, for example https://trebi.example.com",
+   "OFF    shows OFF | ui.public_url: \"OFF\" | error: ui.public_url: want an http or https URL, for example https://trebi.example.com",
+   "45m    shows 45m | ui.public_url: \"45m\" | error: ui.public_url: want an http or https URL, for example https://trebi.example.com",
+   "A B    shows A B | ui.public_url: \"A B\" | error: ui.public_url: want an http or https URL, for example https://trebi.example.com",
+   "70000  shows 70000 | ui.public_url: \"70000\" | error: ui.public_url: want an http or https URL, for example https://trebi.example.com",
+   "unset  shows -"
+  ]
+ },
+ {
+  "key": "update.auto",
+  "value": "true",
+  "default": "true",
+  "description": "Install a new version of the Trebi app when no agent works (default true). Off: Trebi only tells you about it",
+  "schema": "bool [] secret=false restart=false",
+  "set": [
+   "false  shows false | update.auto: false",
+   "       shows true",
+   "-      shows true | error: update.auto: \"-\" not a boolean",
+   "[]     shows true | error: update.auto: \"[]\" not a boolean",
+   "0      shows false | update.auto: false",
+   "-1     shows true | error: update.auto: \"-1\" not a boolean",
+   "OFF    shows false | update.auto: false",
+   "45m    shows true | error: update.auto: \"45m\" not a boolean",
+   "A B    shows true | error: update.auto: \"A B\" not a boolean",
+   "70000  shows true | error: update.auto: \"70000\" not a boolean",
+   "unset  shows true"
+  ]
+ },
+ {
+  "key": "user.name",
+  "value": "-",
+  "default": "-",
+  "description": "Your name, as the assistant and mail use it",
+  "schema": "string [] secret=false restart=false",
+  "set": [
+   "A B    shows A B | user.name: \"A B\"",
+   "       shows -",
+   "-      shows -",
+   "[]     shows [] | user.name: \"[]\"",
+   "0      shows 0 | user.name: \"0\"",
+   "-1     shows -1 | user.name: \"-1\"",
+   "OFF    shows OFF | user.name: \"OFF\"",
+   "45m    shows 45m | user.name: \"45m\"",
+   "A B    shows A B | user.name: \"A B\"",
+   "70000  shows 70000 | user.name: \"70000\"",
+   "unset  shows -"
+  ]
+ },
+ {
+  "key": "user.timezone",
+  "value": "UTC",
+  "default": "UTC",
+  "description": "Your time zone for schedules with no zone, for example Europe/Berlin (default: the zone of this machine)",
+  "schema": "string [] secret=false restart=false",
+  "set": [
+   "Europe/Berlin shows Europe/Berlin | user.timezone: \"Europe/Berlin\"",
+   "       shows UTC",
+   "-      shows UTC",
+   "[]     shows Europe/Berlin | user.timezone: \"Europe/Berlin\" | error: user.timezone: \"[]\" is not an IANA time zone, for example Europe/Berlin",
+   "0      shows Europe/Berlin | user.timezone: \"Europe/Berlin\" | error: user.timezone: \"0\" is not an IANA time zone, for example Europe/Berlin",
+   "-1     shows Europe/Berlin | user.timezone: \"Europe/Berlin\" | error: user.timezone: \"-1\" is not an IANA time zone, for example Europe/Berlin",
+   "OFF    shows Europe/Berlin | user.timezone: \"Europe/Berlin\" | error: user.timezone: \"OFF\" is not an IANA time zone, for example Europe/Berlin",
+   "45m    shows Europe/Berlin | user.timezone: \"Europe/Berlin\" | error: user.timezone: \"45m\" is not an IANA time zone, for example Europe/Berlin",
+   "A B    shows Europe/Berlin | user.timezone: \"Europe/Berlin\" | error: user.timezone: \"A B\" is not an IANA time zone, for example Europe/Berlin",
+   "70000  shows Europe/Berlin | user.timezone: \"Europe/Berlin\" | error: user.timezone: \"70000\" is not an IANA time zone, for example Europe/Berlin",
+   "unset  shows UTC"
+  ]
+ },
+ {
+  "key": "user.interests",
+  "value": "-",
+  "default": "-",
+  "description": "What you use Trebi for: email, reports, code, research, sales, watch",
+  "schema": "list [] secret=false restart=false",
+  "set": [
+   "email,code shows email,code | user.interests: [\"email\",\"code\"]",
+   "       shows -",
+   "-      shows -",
+   "[]     shows -",
+   "0      shows email,code | user.interests: [\"email\",\"code\"] | error: user.interests: \"0\" is not one of email, reports, code, research, sales, watch",
+   "-1     shows email,code | user.interests: [\"email\",\"code\"] | error: user.interests: \"-1\" is not one of email, reports, code, research, sales, watch",
+   "OFF    shows email,code | user.interests: [\"email\",\"code\"] | error: user.interests: \"OFF\" is not one of email, reports, code, research, sales, watch",
+   "45m    shows email,code | user.interests: [\"email\",\"code\"] | error: user.interests: \"45m\" is not one of email, reports, code, research, sales, watch",
+   "A B    shows email,code | user.interests: [\"email\",\"code\"] | error: user.interests: \"A B\" is not one of email, reports, code, research, sales, watch",
+   "70000  shows email,code | user.interests: [\"email\",\"code\"] | error: user.interests: \"70000\" is not one of email, reports, code, research, sales, watch",
+   "unset  shows -"
+  ]
+ },
+ {
+  "key": "tools.claude.enabled",
+  "value": "false",
+  "default": "false",
+  "description": "Turn on claude (off until you turn it on)",
+  "schema": "bool [] secret=false restart=false",
+  "set": [
+   "true   shows true | tools.claude.enabled: true",
+   "       shows true | tools.claude.enabled: true | error: tools.claude.enabled: want true or false",
+   "-      shows true | tools.claude.enabled: true | error: tools.claude.enabled: want true or false",
+   "[]     shows true | tools.claude.enabled: true | error: tools.claude.enabled: want true or false",
+   "0      shows false | tools.claude.enabled: false",
+   "-1     shows true | tools.claude.enabled: true | error: tools.claude.enabled: want true or false",
+   "OFF    shows true | tools.claude.enabled: true | error: tools.claude.enabled: want true or false",
+   "45m    shows true | tools.claude.enabled: true | error: tools.claude.enabled: want true or false",
+   "A B    shows true | tools.claude.enabled: true | error: tools.claude.enabled: want true or false",
+   "70000  shows true | tools.claude.enabled: true | error: tools.claude.enabled: want true or false",
+   "unset  shows true | tools.claude.enabled: true | error: tools.claude.enabled: want true or false"
+  ]
+ },
+ {
+  "key": "tools.claude.auth",
+  "value": "shared",
+  "default": "shared",
+  "description": "claude auth mode: shared (user login) or separate",
+  "schema": "string [shared separate] secret=false restart=false",
+  "set": [
+   "separate shows separate | tools.claude.auth: \"separate\"",
+   "       shows separate | tools.claude.auth: \"separate\" | error: tools.claude.auth: \"\" not in [shared, separate]",
+   "-      shows separate | tools.claude.auth: \"separate\" | error: tools.claude.auth: \"-\" not in [shared, separate]",
+   "[]     shows separate | tools.claude.auth: \"separate\" | error: tools.claude.auth: \"[]\" not in [shared, separate]",
+   "0      shows separate | tools.claude.auth: \"separate\" | error: tools.claude.auth: \"0\" not in [shared, separate]",
+   "-1     shows separate | tools.claude.auth: \"separate\" | error: tools.claude.auth: \"-1\" not in [shared, separate]",
+   "OFF    shows separate | tools.claude.auth: \"separate\" | error: tools.claude.auth: \"OFF\" not in [shared, separate]",
+   "45m    shows separate | tools.claude.auth: \"separate\" | error: tools.claude.auth: \"45m\" not in [shared, separate]",
+   "A B    shows separate | tools.claude.auth: \"separate\" | error: tools.claude.auth: \"A B\" not in [shared, separate]",
+   "70000  shows separate | tools.claude.auth: \"separate\" | error: tools.claude.auth: \"70000\" not in [shared, separate]",
+   "unset  shows separate | tools.claude.auth: \"separate\" | error: tools.claude.auth: \"\" not in [shared, separate]"
+  ]
+ },
+ {
+  "key": "tools.claude.updates",
+  "value": "auto",
+  "default": "auto",
+  "description": "claude updates: auto (Trebi updates it) or keep (Trebi runs a kept copy)",
+  "schema": "string [auto keep] secret=false restart=false",
+  "set": [
+   "keep   shows keep | tools.claude.updates: \"keep\"",
+   "       shows auto | tools.claude: {}",
+   "-      shows keep | tools.claude.updates: \"keep\" | error: tools.claude.updates: \"-\" not in [auto, keep]",
+   "[]     shows keep | tools.claude.updates: \"keep\" | error: tools.claude.updates: \"[]\" not in [auto, keep]",
+   "0      shows keep | tools.claude.updates: \"keep\" | error: tools.claude.updates: \"0\" not in [auto, keep]",
+   "-1     shows keep | tools.claude.updates: \"keep\" | error: tools.claude.updates: \"-1\" not in [auto, keep]",
+   "OFF    shows keep | tools.claude.updates: \"keep\" | error: tools.claude.updates: \"OFF\" not in [auto, keep]",
+   "45m    shows keep | tools.claude.updates: \"keep\" | error: tools.claude.updates: \"45m\" not in [auto, keep]",
+   "A B    shows keep | tools.claude.updates: \"keep\" | error: tools.claude.updates: \"A B\" not in [auto, keep]",
+   "70000  shows keep | tools.claude.updates: \"keep\" | error: tools.claude.updates: \"70000\" not in [auto, keep]",
+   "unset  shows auto | tools.claude: {}"
+  ]
+ },
+ {
+  "key": "tools.claude.version",
+  "value": "-",
+  "default": "-",
+  "description": "Kept claude version (keep mode)",
+  "schema": "string [] secret=false restart=false",
+  "set": [
+   "A B    shows A B | tools.claude.version: \"A B\"",
+   "       shows - | tools.claude: {}",
+   "-      shows - | tools.claude.version: \"-\"",
+   "[]     shows [] | tools.claude.version: \"[]\"",
+   "0      shows 0 | tools.claude.version: \"0\"",
+   "-1     shows -1 | tools.claude.version: \"-1\"",
+   "OFF    shows OFF | tools.claude.version: \"OFF\"",
+   "45m    shows 45m | tools.claude.version: \"45m\"",
+   "A B    shows A B | tools.claude.version: \"A B\"",
+   "70000  shows 70000 | tools.claude.version: \"70000\"",
+   "unset  shows - | tools.claude: {}"
+  ]
+ },
+ {
+  "key": "tools.claude.path",
+  "value": "-",
+  "default": "-",
+  "description": "Override binary path for claude (skip store download)",
+  "schema": "string [] secret=false restart=false",
+  "set": [
+   "A B    shows A B | tools.claude.path: \"A B\"",
+   "       shows - | tools.claude: {}",
+   "-      shows - | tools.claude.path: \"-\"",
+   "[]     shows [] | tools.claude.path: \"[]\"",
+   "0      shows 0 | tools.claude.path: \"0\"",
+   "-1     shows -1 | tools.claude.path: \"-1\"",
+   "OFF    shows OFF | tools.claude.path: \"OFF\"",
+   "45m    shows 45m | tools.claude.path: \"45m\"",
+   "A B    shows A B | tools.claude.path: \"A B\"",
+   "70000  shows 70000 | tools.claude.path: \"70000\"",
+   "unset  shows - | tools.claude: {}"
+  ]
+ },
+ {
+  "key": "tools.claude.runtime",
+  "value": "-",
+  "default": "-",
+  "description": "claude run runtime: cli (subprocess wire) or tui (pane)",
+  "schema": "string [cli tui] secret=false restart=false",
+  "set": [
+   "cli    shows cli | tools.claude.runtime: \"cli\"",
+   "       shows - | tools.claude: {}",
+   "-      shows cli | tools.claude.runtime: \"cli\" | error: tools.claude.runtime: want cli or tui",
+   "[]     shows cli | tools.claude.runtime: \"cli\" | error: tools.claude.runtime: want cli or tui",
+   "0      shows cli | tools.claude.runtime: \"cli\" | error: tools.claude.runtime: want cli or tui",
+   "-1     shows cli | tools.claude.runtime: \"cli\" | error: tools.claude.runtime: want cli or tui",
+   "OFF    shows cli | tools.claude.runtime: \"cli\" | error: tools.claude.runtime: want cli or tui",
+   "45m    shows cli | tools.claude.runtime: \"cli\" | error: tools.claude.runtime: want cli or tui",
+   "A B    shows cli | tools.claude.runtime: \"cli\" | error: tools.claude.runtime: want cli or tui",
+   "70000  shows cli | tools.claude.runtime: \"cli\" | error: tools.claude.runtime: want cli or tui",
+   "unset  shows - | tools.claude: {}"
+  ]
+ },
+ {
+  "key": "tools.claude.approval",
+  "value": "auto",
+  "default": "auto",
+  "description": "claude tool approval: ask (Trebi asks you) or auto (no approval)",
+  "schema": "string [ask auto] secret=false restart=false",
+  "set": [
+   "ask    shows ask | tools.claude.approval: \"ask\"",
+   "       shows auto | tools.claude: {}",
+   "-      shows ask | tools.claude.approval: \"ask\" | error: tools.claude.approval: want ask or auto",
+   "[]     shows ask | tools.claude.approval: \"ask\" | error: tools.claude.approval: want ask or auto",
+   "0      shows ask | tools.claude.approval: \"ask\" | error: tools.claude.approval: want ask or auto",
+   "-1     shows ask | tools.claude.approval: \"ask\" | error: tools.claude.approval: want ask or auto",
+   "OFF    shows ask | tools.claude.approval: \"ask\" | error: tools.claude.approval: want ask or auto",
+   "45m    shows ask | tools.claude.approval: \"ask\" | error: tools.claude.approval: want ask or auto",
+   "A B    shows ask | tools.claude.approval: \"ask\" | error: tools.claude.approval: want ask or auto",
+   "70000  shows ask | tools.claude.approval: \"ask\" | error: tools.claude.approval: want ask or auto",
+   "unset  shows auto | tools.claude: {}"
+  ]
+ },
+ {
+  "key": "tools.claude.pause_at",
+  "value": "-",
+  "default": "-",
+  "description": "Pause claude jobs when a usage window reaches this percent (1-100, off; empty = 99)",
+  "schema": "string [] secret=false restart=false",
+  "set": [
+   "90     shows 90 | tools.claude.pause_at: \"90\"",
+   "       shows - | tools.claude: {}",
+   "-      shows 90 | tools.claude.pause_at: \"90\" | error: tools.claude.pause_at: want off or a number from 1 to 100",
+   "[]     shows 90 | tools.claude.pause_at: \"90\" | error: tools.claude.pause_at: want off or a number from 1 to 100",
+   "0      shows 90 | tools.claude.pause_at: \"90\" | error: tools.claude.pause_at: want off or a number from 1 to 100",
+   "-1     shows 90 | tools.claude.pause_at: \"90\" | error: tools.claude.pause_at: want off or a number from 1 to 100",
+   "OFF    shows off | tools.claude.pause_at: \"off\"",
+   "45m    shows 90 | tools.claude.pause_at: \"90\" | error: tools.claude.pause_at: want off or a number from 1 to 100",
+   "A B    shows 90 | tools.claude.pause_at: \"90\" | error: tools.claude.pause_at: want off or a number from 1 to 100",
+   "70000  shows 90 | tools.claude.pause_at: \"90\" | error: tools.claude.pause_at: want off or a number from 1 to 100",
+   "unset  shows - | tools.claude: {}"
+  ]
+ },
+ {
+  "key": "tools.claude.backup",
+  "value": "-",
+  "default": "-",
+  "description": "The harness that runs the jobs of claude when it is near a usage limit (empty = no backup)",
+  "schema": "string [] secret=false restart=false",
+  "set": [
+   "A B    shows A B | tools.claude.backup: \"A B\"",
+   "       shows - | tools.claude: {}",
+   "-      shows - | tools.claude.backup: \"-\"",
+   "[]     shows [] | tools.claude.backup: \"[]\"",
+   "0      shows 0 | tools.claude.backup: \"0\"",
+   "-1     shows -1 | tools.claude.backup: \"-1\"",
+   "OFF    shows OFF | tools.claude.backup: \"OFF\"",
+   "45m    shows 45m | tools.claude.backup: \"45m\"",
+   "A B    shows A B | tools.claude.backup: \"A B\"",
+   "70000  shows 70000 | tools.claude.backup: \"70000\"",
+   "unset  shows - | tools.claude: {}"
+  ]
+ },
+ {
+  "key": "tools.claude.model",
+  "value": "-",
+  "default": "-",
+  "description": "Default claude model, passed as a launch flag (empty = vendor default)",
+  "schema": "string [] secret=false restart=false",
+  "set": [
+   "A B    shows A B | tools.claude.model: \"A B\"",
+   "       shows - | tools.claude: {}",
+   "-      shows - | tools.claude.model: \"-\"",
+   "[]     shows [] | tools.claude.model: \"[]\"",
+   "0      shows 0 | tools.claude.model: \"0\"",
+   "-1     shows -1 | tools.claude.model: \"-1\"",
+   "OFF    shows OFF | tools.claude.model: \"OFF\"",
+   "45m    shows 45m | tools.claude.model: \"45m\"",
+   "A B    shows A B | tools.claude.model: \"A B\"",
+   "70000  shows 70000 | tools.claude.model: \"70000\"",
+   "unset  shows - | tools.claude: {}"
+  ]
+ },
+ {
+  "key": "tools.claude.effort",
+  "value": "-",
+  "default": "-",
+  "description": "Default claude reasoning effort (low|medium|high|xhigh|max)",
+  "schema": "string [low medium high xhigh max] secret=false restart=false",
+  "set": [
+   "low    shows low | tools.claude.effort: \"low\"",
+   "       shows - | tools.claude: {}",
+   "-      shows - | tools.claude.effort: \"-\"",
+   "[]     shows low | tools.claude.effort: \"low\" | error: tools.claude.effort: \"[]\" not in [low, medium, high, xhigh, max]",
+   "0      shows low | tools.claude.effort: \"low\" | error: tools.claude.effort: \"0\" not in [low, medium, high, xhigh, max]",
+   "-1     shows low | tools.claude.effort: \"low\" | error: tools.claude.effort: \"-1\" not in [low, medium, high, xhigh, max]",
+   "OFF    shows low | tools.claude.effort: \"low\" | error: tools.claude.effort: \"OFF\" not in [low, medium, high, xhigh, max]",
+   "45m    shows low | tools.claude.effort: \"low\" | error: tools.claude.effort: \"45m\" not in [low, medium, high, xhigh, max]",
+   "A B    shows low | tools.claude.effort: \"low\" | error: tools.claude.effort: \"A B\" not in [low, medium, high, xhigh, max]",
+   "70000  shows low | tools.claude.effort: \"low\" | error: tools.claude.effort: \"70000\" not in [low, medium, high, xhigh, max]",
+   "unset  shows - | tools.claude: {}"
+  ]
+ },
+ {
+  "key": "tools.claude.bridge.resources.plugins",
+  "value": "inherit",
+  "default": "inherit",
+  "description": "User plugins tree → harness",
+  "schema": "string [inherit off own] secret=false restart=false",
+  "set": [
+   "off    shows off | tools.claude.bridge.resources.plugins: \"false\"",
+   "       shows inherit | tools.claude.bridge: {}",
+   "-      shows off | tools.claude.bridge.resources.plugins: \"false\" | error: mode \"-\" not in [true, false, inherit, link, off, none, own]",
+   "[]     shows off | tools.claude.bridge.resources.plugins: \"false\" | error: mode \"[]\" not in [true, false, inherit, link, off, none, own]",
+   "0      shows off | tools.claude.bridge.resources.plugins: \"false\" | error: mode \"0\" not in [true, false, inherit, link, off, none, own]",
+   "-1     shows off | tools.claude.bridge.resources.plugins: \"false\" | error: mode \"-1\" not in [true, false, inherit, link, off, none, own]",
+   "OFF    shows off | tools.claude.bridge.resources.plugins: \"false\"",
+   "45m    shows off | tools.claude.bridge.resources.plugins: \"false\" | error: mode \"45m\" not in [true, false, inherit, link, off, none, own]",
+   "A B    shows off | tools.claude.bridge.resources.plugins: \"false\" | error: mode \"A B\" not in [true, false, inherit, link, off, none, own]",
+   "70000  shows off | tools.claude.bridge.resources.plugins: \"false\" | error: mode \"70000\" not in [true, false, inherit, link, off, none, own]",
+   "unset  shows inherit | tools.claude.bridge: {}"
+  ]
+ },
+ {
+  "key": "tools.claude.bridge.resources.plugin_enablement",
+  "value": "inherit",
+  "default": "inherit",
+  "description": "enabledPlugins / plugin on-off prefs",
+  "schema": "string [inherit off own] secret=false restart=false",
+  "set": [
+   "off    shows off | tools.claude.bridge.resources.plugin_enablement: \"false\"",
+   "       shows inherit | tools.claude.bridge: {}",
+   "-      shows off | tools.claude.bridge.resources.plugin_enablement: \"false\" | error: mode \"-\" not in [true, false, inherit, link, off, none, own]",
+   "[]     shows off | tools.claude.bridge.resources.plugin_enablement: \"false\" | error: mode \"[]\" not in [true, false, inherit, link, off, none, own]",
+   "0      shows off | tools.claude.bridge.resources.plugin_enablement: \"false\" | error: mode \"0\" not in [true, false, inherit, link, off, none, own]",
+   "-1     shows off | tools.claude.bridge.resources.plugin_enablement: \"false\" | error: mode \"-1\" not in [true, false, inherit, link, off, none, own]",
+   "OFF    shows off | tools.claude.bridge.resources.plugin_enablement: \"false\"",
+   "45m    shows off | tools.claude.bridge.resources.plugin_enablement: \"false\" | error: mode \"45m\" not in [true, false, inherit, link, off, none, own]",
+   "A B    shows off | tools.claude.bridge.resources.plugin_enablement: \"false\" | error: mode \"A B\" not in [true, false, inherit, link, off, none, own]",
+   "70000  shows off | tools.claude.bridge.resources.plugin_enablement: \"false\" | error: mode \"70000\" not in [true, false, inherit, link, off, none, own]",
+   "unset  shows inherit | tools.claude.bridge: {}"
+  ]
+ },
+ {
+  "key": "tools.claude.bridge.resources.settings_prefs",
+  "value": "inherit",
+  "default": "inherit",
+  "description": "User settings minus hooks → harness",
+  "schema": "string [inherit off own] secret=false restart=false",
+  "set": [
+   "off    shows off | tools.claude.bridge.resources.settings_prefs: \"false\"",
+   "       shows inherit | tools.claude.bridge: {}",
+   "-      shows off | tools.claude.bridge.resources.settings_prefs: \"false\" | error: mode \"-\" not in [true, false, inherit, link, off, none, own]",
+   "[]     shows off | tools.claude.bridge.resources.settings_prefs: \"false\" | error: mode \"[]\" not in [true, false, inherit, link, off, none, own]",
+   "0      shows off | tools.claude.bridge.resources.settings_prefs: \"false\" | error: mode \"0\" not in [true, false, inherit, link, off, none, own]",
+   "-1     shows off | tools.claude.bridge.resources.settings_prefs: \"false\" | error: mode \"-1\" not in [true, false, inherit, link, off, none, own]",
+   "OFF    shows off | tools.claude.bridge.resources.settings_prefs: \"false\"",
+   "45m    shows off | tools.claude.bridge.resources.settings_prefs: \"false\" | error: mode \"45m\" not in [true, false, inherit, link, off, none, own]",
+   "A B    shows off | tools.claude.bridge.resources.settings_prefs: \"false\" | error: mode \"A B\" not in [true, false, inherit, link, off, none, own]",
+   "70000  shows off | tools.claude.bridge.resources.settings_prefs: \"false\" | error: mode \"70000\" not in [true, false, inherit, link, off, none, own]",
+   "unset  shows inherit | tools.claude.bridge: {}"
+  ]
+ },
+ {
+  "key": "tools.claude.bridge.resources.settings_local",
+  "value": "inherit",
+  "default": "inherit",
+  "description": "Local settings overlay",
+  "schema": "string [inherit off own] secret=false restart=false",
+  "set": [
+   "off    shows off | tools.claude.bridge.resources.settings_local: \"false\"",
+   "       shows inherit | tools.claude.bridge: {}",
+   "-      shows off | tools.claude.bridge.resources.settings_local: \"false\" | error: mode \"-\" not in [true, false, inherit, link, off, none, own]",
+   "[]     shows off | tools.claude.bridge.resources.settings_local: \"false\" | error: mode \"[]\" not in [true, false, inherit, link, off, none, own]",
+   "0      shows off | tools.claude.bridge.resources.settings_local: \"false\" | error: mode \"0\" not in [true, false, inherit, link, off, none, own]",
+   "-1     shows off | tools.claude.bridge.resources.settings_local: \"false\" | error: mode \"-1\" not in [true, false, inherit, link, off, none, own]",
+   "OFF    shows off | tools.claude.bridge.resources.settings_local: \"false\"",
+   "45m    shows off | tools.claude.bridge.resources.settings_local: \"false\" | error: mode \"45m\" not in [true, false, inherit, link, off, none, own]",
+   "A B    shows off | tools.claude.bridge.resources.settings_local: \"false\" | error: mode \"A B\" not in [true, false, inherit, link, off, none, own]",
+   "70000  shows off | tools.claude.bridge.resources.settings_local: \"false\" | error: mode \"70000\" not in [true, false, inherit, link, off, none, own]",
+   "unset  shows inherit | tools.claude.bridge: {}"
+  ]
+ },
+ {
+  "key": "tools.claude.bridge.resources.commands",
+  "value": "inherit",
+  "default": "inherit",
+  "description": "User slash-commands → harness",
+  "schema": "string [inherit off own] secret=false restart=false",
+  "set": [
+   "off    shows off | tools.claude.bridge.resources.commands: \"false\"",
+   "       shows inherit | tools.claude.bridge: {}",
+   "-      shows off | tools.claude.bridge.resources.commands: \"false\" | error: mode \"-\" not in [true, false, inherit, link, off, none, own]",
+   "[]     shows off | tools.claude.bridge.resources.commands: \"false\" | error: mode \"[]\" not in [true, false, inherit, link, off, none, own]",
+   "0      shows off | tools.claude.bridge.resources.commands: \"false\" | error: mode \"0\" not in [true, false, inherit, link, off, none, own]",
+   "-1     shows off | tools.claude.bridge.resources.commands: \"false\" | error: mode \"-1\" not in [true, false, inherit, link, off, none, own]",
+   "OFF    shows off | tools.claude.bridge.resources.commands: \"false\"",
+   "45m    shows off | tools.claude.bridge.resources.commands: \"false\" | error: mode \"45m\" not in [true, false, inherit, link, off, none, own]",
+   "A B    shows off | tools.claude.bridge.resources.commands: \"false\" | error: mode \"A B\" not in [true, false, inherit, link, off, none, own]",
+   "70000  shows off | tools.claude.bridge.resources.commands: \"false\" | error: mode \"70000\" not in [true, false, inherit, link, off, none, own]",
+   "unset  shows inherit | tools.claude.bridge: {}"
+  ]
+ },
+ {
+  "key": "tools.claude.bridge.resources.agents",
+  "value": "inherit",
+  "default": "inherit",
+  "description": "User agent definitions → harness",
+  "schema": "string [inherit off own] secret=false restart=false",
+  "set": [
+   "off    shows off | tools.claude.bridge.resources.agents: \"false\"",
+   "       shows inherit | tools.claude.bridge: {}",
+   "-      shows off | tools.claude.bridge.resources.agents: \"false\" | error: mode \"-\" not in [true, false, inherit, link, off, none, own]",
+   "[]     shows off | tools.claude.bridge.resources.agents: \"false\" | error: mode \"[]\" not in [true, false, inherit, link, off, none, own]",
+   "0      shows off | tools.claude.bridge.resources.agents: \"false\" | error: mode \"0\" not in [true, false, inherit, link, off, none, own]",
+   "-1     shows off | tools.claude.bridge.resources.agents: \"false\" | error: mode \"-1\" not in [true, false, inherit, link, off, none, own]",
+   "OFF    shows off | tools.claude.bridge.resources.agents: \"false\"",
+   "45m    shows off | tools.claude.bridge.resources.agents: \"false\" | error: mode \"45m\" not in [true, false, inherit, link, off, none, own]",
+   "A B    shows off | tools.claude.bridge.resources.agents: \"false\" | error: mode \"A B\" not in [true, false, inherit, link, off, none, own]",
+   "70000  shows off | tools.claude.bridge.resources.agents: \"false\" | error: mode \"70000\" not in [true, false, inherit, link, off, none, own]",
+   "unset  shows inherit | tools.claude.bridge: {}"
+  ]
+ },
+ {
+  "key": "tools.claude.bridge.resources.rules",
+  "value": "inherit",
+  "default": "inherit",
+  "description": "User rules → harness",
+  "schema": "string [inherit off own] secret=false restart=false",
+  "set": [
+   "off    shows off | tools.claude.bridge.resources.rules: \"false\"",
+   "       shows inherit | tools.claude.bridge: {}",
+   "-      shows off | tools.claude.bridge.resources.rules: \"false\" | error: mode \"-\" not in [true, false, inherit, link, off, none, own]",
+   "[]     shows off | tools.claude.bridge.resources.rules: \"false\" | error: mode \"[]\" not in [true, false, inherit, link, off, none, own]",
+   "0      shows off | tools.claude.bridge.resources.rules: \"false\" | error: mode \"0\" not in [true, false, inherit, link, off, none, own]",
+   "-1     shows off | tools.claude.bridge.resources.rules: \"false\" | error: mode \"-1\" not in [true, false, inherit, link, off, none, own]",
+   "OFF    shows off | tools.claude.bridge.resources.rules: \"false\"",
+   "45m    shows off | tools.claude.bridge.resources.rules: \"false\" | error: mode \"45m\" not in [true, false, inherit, link, off, none, own]",
+   "A B    shows off | tools.claude.bridge.resources.rules: \"false\" | error: mode \"A B\" not in [true, false, inherit, link, off, none, own]",
+   "70000  shows off | tools.claude.bridge.resources.rules: \"false\" | error: mode \"70000\" not in [true, false, inherit, link, off, none, own]",
+   "unset  shows inherit | tools.claude.bridge: {}"
+  ]
+ },
+ {
+  "key": "tools.claude.bridge.resources.hooks",
+  "value": "off",
+  "default": "off",
+  "description": "User hooks → harness (default off)",
+  "schema": "string [inherit off own] secret=false restart=false",
+  "set": [
+   "inherit shows inherit | tools.claude.bridge.resources.hooks: \"inherit\"",
+   "       shows off | tools.claude.bridge: {}",
+   "-      shows inherit | tools.claude.bridge.resources.hooks: \"inherit\" | error: mode \"-\" not in [true, false, inherit, link, off, none, own]",
+   "[]     shows inherit | tools.claude.bridge.resources.hooks: \"inherit\" | error: mode \"[]\" not in [true, false, inherit, link, off, none, own]",
+   "0      shows inherit | tools.claude.bridge.resources.hooks: \"inherit\" | error: mode \"0\" not in [true, false, inherit, link, off, none, own]",
+   "-1     shows inherit | tools.claude.bridge.resources.hooks: \"inherit\" | error: mode \"-1\" not in [true, false, inherit, link, off, none, own]",
+   "OFF    shows off | tools.claude.bridge.resources.hooks: \"false\"",
+   "45m    shows inherit | tools.claude.bridge.resources.hooks: \"inherit\" | error: mode \"45m\" not in [true, false, inherit, link, off, none, own]",
+   "A B    shows inherit | tools.claude.bridge.resources.hooks: \"inherit\" | error: mode \"A B\" not in [true, false, inherit, link, off, none, own]",
+   "70000  shows inherit | tools.claude.bridge.resources.hooks: \"inherit\" | error: mode \"70000\" not in [true, false, inherit, link, off, none, own]",
+   "unset  shows off | tools.claude.bridge: {}"
+  ]
+ },
+ {
+  "key": "tools.claude.bridge.resources.keybindings",
+  "value": "off",
+  "default": "off",
+  "description": "User keybindings (default off)",
+  "schema": "string [inherit off own] secret=false restart=false",
+  "set": [
+   "inherit shows inherit | tools.claude.bridge.resources.keybindings: \"inherit\"",
+   "       shows off | tools.claude.bridge: {}",
+   "-      shows inherit | tools.claude.bridge.resources.keybindings: \"inherit\" | error: mode \"-\" not in [true, false, inherit, link, off, none, own]",
+   "[]     shows inherit | tools.claude.bridge.resources.keybindings: \"inherit\" | error: mode \"[]\" not in [true, false, inherit, link, off, none, own]",
+   "0      shows inherit | tools.claude.bridge.resources.keybindings: \"inherit\" | error: mode \"0\" not in [true, false, inherit, link, off, none, own]",
+   "-1     shows inherit | tools.claude.bridge.resources.keybindings: \"inherit\" | error: mode \"-1\" not in [true, false, inherit, link, off, none, own]",
+   "OFF    shows off | tools.claude.bridge.resources.keybindings: \"false\"",
+   "45m    shows inherit | tools.claude.bridge.resources.keybindings: \"inherit\" | error: mode \"45m\" not in [true, false, inherit, link, off, none, own]",
+   "A B    shows inherit | tools.claude.bridge.resources.keybindings: \"inherit\" | error: mode \"A B\" not in [true, false, inherit, link, off, none, own]",
+   "70000  shows inherit | tools.claude.bridge.resources.keybindings: \"inherit\" | error: mode \"70000\" not in [true, false, inherit, link, off, none, own]",
+   "unset  shows off | tools.claude.bridge: {}"
+  ]
+ },
+ {
+  "key": "tools.claude.bridge.resources.status_line",
+  "value": "off",
+  "default": "off",
+  "description": "Status line config (default off)",
+  "schema": "string [inherit off own] secret=false restart=false",
+  "set": [
+   "inherit shows inherit | tools.claude.bridge.resources.status_line: \"inherit\"",
+   "       shows off | tools.claude.bridge: {}",
+   "-      shows inherit | tools.claude.bridge.resources.status_line: \"inherit\" | error: mode \"-\" not in [true, false, inherit, link, off, none, own]",
+   "[]     shows inherit | tools.claude.bridge.resources.status_line: \"inherit\" | error: mode \"[]\" not in [true, false, inherit, link, off, none, own]",
+   "0      shows inherit | tools.claude.bridge.resources.status_line: \"inherit\" | error: mode \"0\" not in [true, false, inherit, link, off, none, own]",
+   "-1     shows inherit | tools.claude.bridge.resources.status_line: \"inherit\" | error: mode \"-1\" not in [true, false, inherit, link, off, none, own]",
+   "OFF    shows off | tools.claude.bridge.resources.status_line: \"false\"",
+   "45m    shows inherit | tools.claude.bridge.resources.status_line: \"inherit\" | error: mode \"45m\" not in [true, false, inherit, link, off, none, own]",
+   "A B    shows inherit | tools.claude.bridge.resources.status_line: \"inherit\" | error: mode \"A B\" not in [true, false, inherit, link, off, none, own]",
+   "70000  shows inherit | tools.claude.bridge.resources.status_line: \"inherit\" | error: mode \"70000\" not in [true, false, inherit, link, off, none, own]",
+   "unset  shows off | tools.claude.bridge: {}"
+  ]
+ },
+ {
+  "key": "",
+  "value": "",
+  "default": "",
+  "description": "",
+  "schema": "",
+  "set": [
+   "1      shows  | error: empty key"
+  ]
+ },
+ {
+  "key": "nope",
+  "value": "",
+  "default": "",
+  "description": "",
+  "schema": "",
+  "set": [
+   "1      shows  | error: unknown key \"nope\" (see trebi config show)"
+  ]
+ },
+ {
+  "key": "defaults.related.nope",
+  "value": "",
+  "default": "",
+  "description": "",
+  "schema": "",
+  "set": [
+   "1      shows  | error: defaults.related.nope: unknown key"
+  ]
+ },
+ {
+  "key": "decisions.kinds.nope",
+  "value": "",
+  "default": "",
+  "description": "",
+  "schema": "",
+  "set": [
+   "1      shows  | error: decisions.kinds.nope: want decisions.kinds.<kind>.<decider|samples|hold_below>"
+  ]
+ },
+ {
+  "key": "decisions.kinds.mail.reply.nope",
+  "value": "",
+  "default": "",
+  "description": "",
+  "schema": "",
+  "set": [
+   "1      shows  | error: decisions.kinds.mail.reply.nope: unknown field nope"
+  ]
+ },
+ {
+  "key": "tools.nope.auth",
+  "value": "",
+  "default": "",
+  "description": "nope auth mode: shared (user login) or separate",
+  "schema": "",
+  "set": [
+   "1      shows  | error: unknown tool \"nope\""
+  ]
+ },
+ {
+  "key": "tools.claude.nope",
+  "value": "",
+  "default": "",
+  "description": "",
+  "schema": "",
+  "set": [
+   "1      shows  | error: unknown key tools.claude.nope"
+  ]
+ },
+ {
+  "key": "tools.claude.env.A",
+  "value": "",
+  "default": "",
+  "description": "Env for the claude process: A",
+  "schema": "",
+  "set": [
+   "1      shows "
+  ]
+ },
+ {
+  "key": "tools.claude.env.A B",
+  "value": "",
+  "default": "",
+  "description": "Env for the claude process: A B",
+  "schema": "",
+  "set": [
+   "1      shows  | error: invalid env key \"A B\" (want [A-Za-z_][A-Za-z0-9_]*)"
+  ]
+ }
+]
