@@ -69,6 +69,7 @@ A slug that another connection uses returns `conflict`. A failed install removes
 - `scope` (array, optional): the workspaces that see the connection, as names or ids, or `["global"]`. Empty uses the default: `workspace` for a connector with an account, else global.
 - `workspace` (string, optional): the workspace of the caller; the default scope of a connector with an account.
 - `receive` (object, optional): the events that the new connection sends to Trebi, `{mode, types, other}` as in `set`. Absent keeps all. A connector with no events takes no `receive`.
+- `login` (string, optional): `own` for a separate login of this connection. Empty uses the login of this machine, or a separate login when another connection of the same type or server already uses that one. Any other value returns `validation`.
 
 ### versions
 List the catalog versions of the type of one connection, newest first. Each row has `version`, `published_at`, `yanked`, `installed`, `current` (this connection uses it), and `connections` (the slugs of the connections of the type that use it).

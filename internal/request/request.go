@@ -3937,6 +3937,7 @@ type ConnectorInstall struct {
 	Scope     []string          `json:"scope,omitempty"`     // empty: the default scope
 	Workspace string            `json:"workspace,omitempty"` // the workspace of the caller; the default scope of an account
 	Receive   map[string]any    `json:"receive,omitzero"`
+	Login     string            `json:"login,omitempty"` // "own" for a separate login
 }
 
 // ConnectorSource is the link of an install. CheckID reuses a check of it.

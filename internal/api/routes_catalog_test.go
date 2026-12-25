@@ -151,6 +151,24 @@ func TestConnectorsInstallSuccess(t *testing.T) {
 	}
 }
 
+// TestConnectorInstallLogin proves an install with login own gives the
+// connection a separate login.
+func TestConnectorInstallLogin(t *testing.T) {
+	base := startCatalogAPI(t)
+	code, body, _ := doJSON(t, "POST", base+"/v1/connectors/install", map[string]any{
+		"registry": "official", "name": "ai.adtest/adtest-mcp", "version": "1.1.0", "slug": "adtest",
+		"package": 0, "inputs": map[string]any{"ADTEST_API_KEY": "key-1"}, "login": "own",
+	})
+	id, _ := body["id"].(string)
+	if code != 201 || id == "" {
+		t.Fatalf("status %d %v", code, body)
+	}
+	b, err := os.ReadFile(filepath.Join(home.ConnectionDir(id), "connection.yaml"))
+	if err != nil || !strings.Contains(string(b), "login: own\n") {
+		t.Fatalf("connection %v\n%s", err, b)
+	}
+}
+
 // TestConnectorsInstallConflictKeepsSecrets proves an install onto a taken
 // slug fails before it writes anything: no new folder and no secret.
 func TestConnectorsInstallConflictKeepsSecrets(t *testing.T) {

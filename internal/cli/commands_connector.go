@@ -159,6 +159,7 @@ func connectorCatalogCommands() []*cli.Command {
 				&cli.IntFlag{Name: "remote", Value: -1, Usage: "remote index to install"},
 				&cli.StringSliceFlag{Name: "input", Aliases: []string{"i"}, Usage: "NAME=VALUE for an env, header, argument, or variable input (repeatable); secret:NAME keeps a reference"},
 				scopeFlag(),
+				&cli.StringFlag{Name: "login", Usage: "own: a separate login for this connection"},
 				&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
 			},
 			Action: runConnectorInstall,
@@ -590,6 +591,9 @@ func runConnectorInstall(_ context.Context, c *cli.Command) error {
 	if name == "" {
 		return fmt.Errorf("usage: trebi connector add <type|link> [--slug S] [--title T] [flags]")
 	}
+	if l := c.String("login"); l != "" && l != connectors.LoginOwn {
+		return fmt.Errorf("login must be %s", connectors.LoginOwn)
+	}
 	inputs, err := parseKeyValues(c.StringSlice("input"))
 	if err != nil {
 		return fmt.Errorf("input %w", err)
@@ -611,7 +615,7 @@ func runConnectorInstall(_ context.Context, c *cli.Command) error {
 		Registry: c.String("registry"), Name: name, Version: c.String("version"), Track: c.String("track"),
 		Slug: c.String("slug"), Title: c.String("title"),
 		Package: entryIndex(c, "package"), Remote: entryIndex(c, "remote"), Inputs: inputs,
-		Scope: parseScope(c.String("scope")), Workspace: workspaceFor(c),
+		Scope: parseScope(c.String("scope")), Workspace: workspaceFor(c), Login: c.String("login"),
 	}.Build()
 	var body map[string]any
 	if err := client.DoHTTP(req, &body); err != nil {
@@ -699,7 +703,7 @@ func connectorAddLink(c *cli.Command, client *APIClient, link string, inputs map
 	req := request.ConnectorInstall{
 		Source: &request.ConnectorSource{URL: link, CheckID: check.ID}, Force: c.Bool("force"),
 		Slug: c.String("slug"), Title: c.String("title"), Inputs: inputs,
-		Scope: parseScope(c.String("scope")), Workspace: workspaceFor(c),
+		Scope: parseScope(c.String("scope")), Workspace: workspaceFor(c), Login: c.String("login"),
 	}.Build()
 	var body map[string]any
 	if err := client.DoHTTP(req, &body); err != nil {
@@ -725,6 +729,9 @@ func connectorAddOnline(c *cli.Command, client *APIClient, link string) error {
 	conn := map[string]any{"url": link, "slug": c.String("slug"), "title": c.String("title")}
 	if sc := parseScope(c.String("scope")); len(sc) > 0 {
 		conn["scope"] = sc
+	}
+	if l := c.String("login"); l != "" {
+		conn["login"] = l
 	}
 	var body map[string]any
 	if err := client.DoHTTP(request.BuildConnectorCreate(conn), &body); err != nil {

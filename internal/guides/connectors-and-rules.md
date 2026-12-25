@@ -36,7 +36,7 @@ trebi connector logs feed
 trebi connector delete feed --force
 ```
 
-`connector add <type>` adds a connection of a catalog type. Run it again with a new `--slug` for a second account. With no `--slug`, the slug is the type, then `<type>-2`, `<type>-3`, and so on.
+`connector add <type>` adds a connection of a catalog type. Run it again with a new `--slug` for a second account. With no `--slug`, the slug is the type, then `<type>-2`, `<type>-3`, and so on. `--login own` gives the new connection a separate login.
 
 A connection has `type`, `slug`, `title`, `from` (where the manifest comes from), `version`, `track`, `inputs`, an optional merge `patch`, and, for `from: inline`, the whole `manifest`. `connector apply --file` reads one connection. It looks up the slug: when no connection has it, apply creates one with `POST`; else apply changes it with `PATCH`:
 

@@ -1638,6 +1638,7 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				"inputs":    map[string]any{"ADTEST_API_KEY": "secret:adtest_key"},
 				"scope":     []any{"ops"},
 				"workspace": "ops",
+				"login":     "own",
 			}, []Input{{
 				"source": map[string]any{"url": "https://github.com/flarco/cli-tools/tree/main/vitally-cli", "check_id": "chk_01k6abcdefghjkmnpqrstvwxyz"},
 				"force":  true,
@@ -1656,7 +1657,7 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				return request.ConnectorInstall{
 					Registry: v[1], Name: v[0], Version: v[2], Slug: v[3], Track: v[4], Title: v[5], Package: r.optNum("package"), Remote: r.optNum("remote"),
 					Inputs: r.strMap("inputs"), Source: src, Force: force, Scope: r.scope(), Workspace: r.str("workspace"),
-					Receive: r.obj("receive"),
+					Receive: r.obj("receive"), Login: r.str("login"),
 				}.Build()
 			}),
 			"versions": act("GET /v1/connectors/{ref}/versions", Input{"connector": "whatsapp"}, func(r *reader) request.HTTPRequest {
