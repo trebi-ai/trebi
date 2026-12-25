@@ -53,7 +53,7 @@ cli ──▶ tools  ◀── api, runtime/native
 - `store` imports no domain package.
 - `home` owns every `~/.trebi` path. Do not build paths with `filepath.Join(os.UserHomeDir(), ".trebi", …)` anywhere else.
 
-When you add an object, add the whole vertical in one change: store table + migration, domain service, bus topic in the registry, API routes, CLI command, and tests. A route with no CLI command is an incomplete change (see the parity rule below). A new workflow area ships its guide (or extends one) alongside the route, command, skill entry, and MCP action.
+When you add an object, add the whole vertical in one change: store table + migration, domain service, bus topic in the registry, API routes, CLI command, and one test for each behavior, in its layer. A route with no CLI command is an incomplete change (see the parity rule below). A new workflow area ships its guide (or extends one) alongside the route, command, skill entry, and MCP action.
 
 ## Types, methods, functions
 
@@ -160,13 +160,15 @@ return fmt.Errorf("save user %s: %w", id, err)
 - Use `t.Parallel()` when the test has no shared mutable state.
 - Prefer fakes injected via constructors over monkey-patching or package-level setters.
 - Assert behavior, not log text, unless the log line is the API.
-- External test package (`package foo_test`) only when testing the public API as a client.
+- `package foo_test` is the default. Use `package foo` only for complex pure logic that the public API cannot reach.
+- One behavior has one test, in one layer. A rule goes in the domain package or in `internal/api`. Flags and output go in `internal/cli`. The shape on the wire goes in the contract test.
+- To add a case, add a row to a test that exists.
 - Test only the packages that you changed: `scripts/test.changed.sh`. Add `--deps` when you change an exported name or the behavior of a package that other packages use. Add `-- -race -count=3` when you change a test that waits or a package that starts goroutines.
 - Do not run `go test ./...` for one change. CI runs all packages.
 - Race-detect the packages that you changed and that start goroutines: `scripts/test.changed.sh -- -race`.
 - When `oversire` is on `PATH`, run each test and build command through its Verify broker: `oversire verify -- scripts/test.changed.sh`, `oversire verify -- go build ./...`.
 - A test waits with `waittest.Until` or `waittest.UntilWake` (`internal/waittest`). A timeout or a wall-time bound uses `waittest.D`. A test never sets a fixed deadline of its own. The base deadline is 30 s. A race build doubles it, and `TREBI_TEST_SCALE` scales it.
-- A test never touches the real `~/.trebi`, the real user home, or a real vendor program. Each package whose tests reach `internal/home` has `func TestMain(m *testing.M) { hometest.Main(m) }`. It sets a temporary `HOME` and `TREBI_HOME`, puts failing stubs of the vendor programs first on `PATH`, and fails the run when `home.Base()` is the real Trebi home. The `live` and `live_tui` tags turn this off.
+- A test never touches the real `~/.trebi`, the real user home, or a real vendor program. Each package whose tests reach `internal/home` has `func TestMain(m *testing.M) { hometest.Main(m) }`. It sets a temporary `HOME` and `TREBI_HOME`, puts failing stubs of the vendor programs first on `PATH`, and fails the run when `home.Base()` is the real Trebi home. The `live` tag turns this off.
 
 ## Evals
 
@@ -357,7 +359,7 @@ The CLI is a thin API client. It holds no business logic and never touches the s
 
 - Two layers, one seam. `github.com/trebi-ai/agent-wire` (public, pinned in `go.mod`) is the default run runtime: one `Driver` per harness, one file per protocol, speaking the vendor wire over a subprocess. `internal/agentcli` is the policy layer (`agentcli.Tool`: `PrepareLaunch` / `PrepareResume`, isolation env, transcripts, `ProbeAuth`) plus the `runtime: tui` pane driver.
 - Adding a harness means a driver in the agentwire library plus an `agentcli.Tool` policy file here, never editing a switch in the launch path. A harness without a proven wire stays TUI-only. `opencode2` is the OpenCode 2.x beta: it shares the 1.x tool policy (same terminal application) and runs screen-only, because the 2.x builds tested on 2026-09-22 never load the 1.x session-id plugin.
-- The Go wire is authoritative: port message/control shapes from the pinned official SDK; generate fixtures with `scripts/gen-claude-fixtures` and keep live acceptance in `//go:build live_cli` tests (`scripts/test.live.sh`). The SDK is never a runtime dependency.
+- The Go wire is authoritative: port message/control shapes from the pinned official SDK; generate fixtures with `scripts/gen-claude-fixtures`. The live acceptance is in `agent-wire/live` with the tag `live`, and `scripts/test.live.sh` runs it. The SDK is never a runtime dependency.
 - Keep planning pure: `PrepareLaunch` / `PrepareResume` return a `LaunchPlan`; the CLI driver turns it into argv, and prompt text travels on stdin, never argv.
 - `runtime: tui` (document, tool, or the `harness.runtime: tui` incident kill switch) must always work; a CLI failure never silently falls back to a pane.
 - A run reads none of the personal skills, MCP servers, and instructions of a harness. `internal/runitems` reads them from the harness files and gives the ones that are on. Trebi writes to a harness file of the user only after a person asks. A key of a harness file never goes into the store, a session, a reply, a log, or a bus frame.
