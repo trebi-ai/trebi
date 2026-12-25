@@ -889,7 +889,8 @@ func stepDuration(v runs.RunStepView) string {
 }
 
 // stepResult is the short result of a step of a run: its summary, else its
-// outputs as name=value, cut at 60 characters. The cost follows it.
+// outputs as name=value, cut at 60 bytes with whole characters. The cost
+// follows it.
 func stepResult(v runs.RunStepView) string {
 	text := v.Summary
 	if text == "" && len(v.Outputs) > 0 {
@@ -901,7 +902,7 @@ func stepResult(v runs.RunStepView) string {
 		text = strings.Join(parts, " ")
 	}
 	if len(text) > 60 {
-		text = text[:60] + "…"
+		text = strings.ToValidUTF8(text[:60], "") + "…"
 	}
 	if v.CostUSD > 0 {
 		if text != "" {
