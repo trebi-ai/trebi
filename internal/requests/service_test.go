@@ -1058,6 +1058,58 @@ func TestCreateStep(t *testing.T) {
 	}
 }
 
+// TestAskStepForms: each answer kind has its form, and the step reads the
+// value or reject from it.
+func TestAskStepForms(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		q    runs.StepQuestion
+		typ  Type
+		yes  FormAnswer
+		want string
+	}{
+		{"approve or reject", runs.StepQuestion{}, TypeConfirm, FormAnswer{Decision: DecisionApprove}, "approve"},
+		{"a list", runs.StepQuestion{Options: []string{"One", "Two"}}, TypeChoose, FormAnswer{Decision: DecisionChoose, Choices: []string{"Two"}}, "Two"},
+		{"a text", runs.StepQuestion{Text: true}, TypeForm, FormAnswer{Decision: DecisionSubmit, Values: json.RawMessage(`{"answer":"Hi"}`)}, "Hi"},
+	} {
+		for want, answer := range map[string]FormAnswer{tc.want: tc.yes, "reject": {Decision: DecisionReject}} {
+			t.Run(tc.name+", "+want, func(t *testing.T) {
+				t.Parallel()
+				h := newHarness(t)
+				ctx := context.Background()
+				h.stepRun(t, "STEPS")
+				q := tc.q
+				q.Title, q.Summary, q.ExpiresIn = "Go on?", "Disk full", time.Hour
+				if _, err := h.svc.StepAnswer(ctx, "REQA"); !errors.Is(err, runs.ErrStepNotAsked) {
+					t.Fatalf("before the question: %v", err)
+				}
+				if err := h.svc.AskStep(ctx, "STEPS", "REQA", q); err != nil {
+					t.Fatal(err)
+				}
+				r := h.get(t, "REQA")
+				if r.Source != SourceStep || r.Title != q.Title || r.Summary != q.Summary || len(r.Forms) != 1 || r.Forms[0].Type != tc.typ {
+					t.Fatalf("request: %+v", r)
+				}
+				if a, err := h.svc.StepAnswer(ctx, "REQA"); err != nil || a.State != runs.StepAskPending {
+					t.Fatalf("open question: %+v, err %v", a, err)
+				}
+				answer.Note = "note"
+				in := AnswerIn{By: ByUser, Via: ViaUI, Forms: []FormAnswerIn{{FormAnswer: answer}}}
+				if _, err := h.svc.Answer(ctx, "REQA", in, 0); err != nil {
+					t.Fatal(err)
+				}
+				if a, err := h.svc.StepAnswer(ctx, "REQA"); err != nil || a != (runs.StepAnswer{State: runs.StepAskAnswered, Answer: want, Note: "note"}) {
+					t.Fatalf("answer: %+v, err %v", a, err)
+				}
+				if err := h.svc.AnswerTaken(ctx, "REQA"); err != nil || h.get(t, "REQA").DeliveryState != DeliveryDelivered {
+					t.Fatalf("delivery %s, err %v", h.get(t, "REQA").DeliveryState, err)
+				}
+			})
+		}
+	}
+}
+
 // TestRunEndedCancelsStepRequest: the end of a step run closes its open
 // request. The request of another run stays open.
 func TestRunEndedCancelsStepRequest(t *testing.T) {

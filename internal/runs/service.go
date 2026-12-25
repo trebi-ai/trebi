@@ -242,6 +242,7 @@ type Service struct {
 	email      EmailSource
 	stepSrc    StepSource
 	children   StepChildren
+	asker      StepAsker
 	outRes     OutputsResolver
 	parker     *Parker
 	viewers    viewerSource      // nil: runs get no viewer

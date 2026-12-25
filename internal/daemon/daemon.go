@@ -470,6 +470,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	ra := newRequestActions(ops, ob, email.NewRenderer(), reqSvc)
 	ops.WithSettler(ra)
 	reqSvc.WithActions(ra)
+	r.SetStepAsker(reqSvc)
 	chainSvc := chains.NewService(st, ws, conv, r, reqSvc, slog.Default().With("source", "chains"))
 	launcher.WithSteps(q, chainSvc)
 	reqSvc.WithDecider(requests.SourceChain, chainSvc)

@@ -17,7 +17,19 @@ var (
 	ErrStepNotDone = errors.New("runs: an earlier step has no result in that run")
 	// ErrRunLive is a retry of a run that has not ended.
 	ErrRunLive = errors.New("runs: the run has not ended")
+	// ErrStepRejected is a retry from a step that a Reject of an earlier step
+	// holds.
+	ErrStepRejected = errors.New("runs: an earlier step was rejected")
 )
+
+// stepRejectedError is ErrStepRejected with the number of the rejected step.
+type stepRejectedError int
+
+func (e stepRejectedError) Error() string {
+	return fmt.Sprintf("Step %d was rejected. Start again from step %[1]d to ask again.", int(e))
+}
+
+func (stepRejectedError) Unwrap() error { return ErrStepRejected }
 
 // RetryFrom starts a new run of the job of prev at stepID. An empty stepID
 // is the step that failed. The new run starts with the final rows of the
@@ -55,6 +67,13 @@ func (s *Service) RetryFrom(ctx context.Context, prev *Run, stepID string, base 
 	}
 	if err := SeedErr(j.Steps, stepID, rows); err != nil {
 		return nil, err
+	}
+	before, latest := stepsBefore(j.Steps, stepID), latestRows(rows)
+	start := j.Steps[len(before)]
+	for i, st := range before {
+		if latest[st.ID].rejected() && !start.HandlesAnswer(st.ID) {
+			return nil, stepRejectedError(i + 1)
+		}
 	}
 	base.Reason, base.PreviousRunID, base.FromStep = ReasonRetry, prev.ID, stepID
 	base.Steps = &StepPlan{StartAt: stepID, SeedRunID: prev.ID}
@@ -166,11 +185,16 @@ func originStatus(r RunStep) StepStatus {
 	if r.CopiedFrom == "" {
 		return r.Status
 	}
-	switch {
-	case r.EndReason == StepEndIf:
+	switch r.EndReason {
+	case StepEndIf:
 		return StepSkipped
-	case r.EndReason == StepEndExit && r.ExitCode != nil && *r.ExitCode == 0:
+	case StepEndAnswered, StepEndRejected, StepEndNoAnswer:
 		return StepOK
+	case StepEndExit:
+		// A step with a child run has no exit code.
+		if r.ExitCode == nil || *r.ExitCode == 0 {
+			return StepOK
+		}
 	}
 	return StepFailed
 }

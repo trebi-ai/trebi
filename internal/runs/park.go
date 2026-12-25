@@ -498,8 +498,12 @@ func (s *Service) parkerOf() *Parker {
 }
 
 // Deliver sends extra and the ready items of runID to its session in its
-// current state. With no parker it does nothing.
+// current state. With no parker it does nothing. The loop of a live step run
+// reads the answer itself, so it only wakes.
 func (s *Service) Deliver(ctx context.Context, runID string, extra ...ParkDelivery) (DeliverResult, error) {
+	if len(extra) == 0 && s.wakeStepRun(runID) {
+		return DeliverResult{}, nil
+	}
 	p := s.parkerOf()
 	if p == nil {
 		return DeliverResult{}, nil

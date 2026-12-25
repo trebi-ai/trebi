@@ -44,7 +44,13 @@ const (
 	defaultRetain      = 720 * time.Hour
 )
 
-var _ runs.ParkGate = (*Service)(nil)
+// askTextSchema is the form of a question that a person answers with a text.
+const askTextSchema = `{"type":"object","properties":{"answer":{"type":"string","title":"Answer","format":"multiline"}},"required":["answer"]}`
+
+var (
+	_ runs.ParkGate  = (*Service)(nil)
+	_ runs.StepAsker = (*Service)(nil)
+)
 
 type Service struct {
 	st       *store.Store
@@ -270,6 +276,114 @@ func (s *Service) CreateStep(ctx context.Context, runID, id string, o CreateOpts
 	return s.create(ctx, runID, o)
 }
 
+// Granted reports whether the cloud plan grants requests.
+func (s *Service) Granted() bool {
+	return s.grant != nil && s.grant.Entitlement().Has(entitle.Requests)
+}
+
+// AskStep opens the request of an ask step with one form: a list to pick
+// from, a text, or approve and reject.
+func (s *Service) AskStep(ctx context.Context, runID, requestID string, q runs.StepQuestion) error {
+	form := FormOpts{Type: TypeConfirm, Title: q.Title, Summary: q.Summary, Allow: []Decision{DecisionApprove, DecisionReject}}
+	switch {
+	case len(q.Options) > 0:
+		form.Type, form.Allow = TypeChoose, []Decision{DecisionChoose, DecisionReject}
+		for _, o := range q.Options {
+			form.Payload.Options = append(form.Payload.Options, Option{ID: o, Label: o})
+		}
+	case q.Text:
+		form.Type, form.Allow = TypeForm, []Decision{DecisionSubmit, DecisionReject}
+		form.Payload.Schema = json.RawMessage(askTextSchema)
+	}
+	_, err := s.CreateStep(ctx, runID, requestID, CreateOpts{
+		Source: SourceStep, Title: q.Title, Summary: q.Summary, ExpiresIn: q.ExpiresIn, Forms: []FormOpts{form},
+	})
+	return err
+}
+
+// StepAnswer gives the state of the request of a step and the answer of the
+// person.
+func (s *Service) StepAnswer(ctx context.Context, requestID string) (runs.StepAnswer, error) {
+	r, err := s.Get(ctx, requestID)
+	switch {
+	case errors.Is(err, ErrNotFound):
+		return runs.StepAnswer{}, fmt.Errorf("%w: %s", runs.ErrStepNotAsked, requestID)
+	case err != nil:
+		return runs.StepAnswer{}, err
+	}
+	out := runs.StepAnswer{State: runs.StepAnswerState(r.Status)}
+	a := r.Forms[0].Answer
+	if r.Status != StatusAnswered || a == nil {
+		return out, nil
+	}
+	out.Note = a.Note
+	switch a.Decision {
+	case DecisionChoose:
+		out.Answer = strings.Join(a.Choices, ", ")
+	case DecisionSubmit:
+		var v struct {
+			Answer string `json:"answer"`
+		}
+		if err := json.Unmarshal(a.Values, &v); err != nil {
+			return out, fmt.Errorf("the answer of request %s: %w", requestID, err)
+		}
+		out.Answer = v.Answer
+	default:
+		out.Answer = string(a.Decision)
+	}
+	return out, nil
+}
+
+// AnswerTaken marks the answer of a request of a step as delivered.
+func (s *Service) AnswerTaken(ctx context.Context, requestID string) error {
+	r, err := s.Get(ctx, requestID)
+	if err != nil {
+		return err
+	}
+	s.markDelivery(ctx, r, DeliveryDelivered, "live", r.RunID, "")
+	return nil
+}
+
+// PersonWait gives the time between from and now that a run and its child
+// runs, at each depth, waited for a person, and whether a request is open
+// now. Requests that are open at the same time count once.
+func (s *Service) PersonWait(ctx context.Context, runID string, from, now time.Time) (wait time.Duration, open bool, err error) {
+	rows, err := s.st.DB().QueryContext(ctx, `WITH RECURSIVE tree(id) AS (
+			SELECT ? UNION SELECT r.id FROM runs r JOIN tree t ON r.parent_run_id = t.id)
+		SELECT q.status, q.created_at, COALESCE(q.answered_at,'') FROM requests q JOIN tree t ON q.run_id = t.id`, runID)
+	if err != nil {
+		return 0, false, fmt.Errorf("person wait of run %s: %w", runID, err)
+	}
+	defer rows.Close()
+	type span struct{ start, end time.Time }
+	var spans []span
+	for rows.Next() {
+		var status, created, closed string
+		if err := rows.Scan(&status, &created, &closed); err != nil {
+			return 0, false, fmt.Errorf("person wait of run %s: %w", runID, err)
+		}
+		sp := span{start: store.ParseTS(created), end: store.ParseTS(closed)}
+		if Status(status) == StatusPending {
+			sp.end, open = now, true
+		}
+		spans = append(spans, sp)
+	}
+	slices.SortFunc(spans, func(a, b span) int { return a.start.Compare(b.start) })
+	for _, sp := range spans {
+		if sp.start.Before(from) {
+			sp.start = from
+		}
+		if sp.end.After(now) {
+			sp.end = now
+		}
+		if sp.end.After(sp.start) {
+			wait += sp.end.Sub(sp.start)
+			from = sp.end // the next span counts from here
+		}
+	}
+	return wait, open, rows.Err()
+}
+
 // event is the thin bus frame of one request change. The frame of a change
 // of the results also carries the state of the actions.
 func (r Request) event(topic, action string) store.BusEvent {
@@ -490,7 +604,7 @@ func (s *Service) Name() string { return runs.GateRequest }
 // PromptHint is the launch prompt text that tells a run how to ask. It is
 // empty when the cloud plan does not grant requests.
 func (s *Service) PromptHint(context.Context, runs.LaunchOpts) string {
-	if !s.granted() {
+	if !s.Granted() {
 		return ""
 	}
 	return launchHint
@@ -607,7 +721,7 @@ func (s *Service) create(ctx context.Context, runID string, o CreateOpts) (Reque
 	switch {
 	case run.Runtime == runs.RuntimeSteps && o.id == "":
 		return Request{}, ErrStepRun
-	case !s.granted():
+	case !s.Granted():
 		return Request{}, ErrPlan
 	case len(o.Forms) == 0:
 		return Request{}, invalid("forms", "needs at least one form")
@@ -932,10 +1046,6 @@ func failureText(st ResultStatus) string {
 		return "a person canceled the call in the outbox"
 	}
 	return ""
-}
-
-func (s *Service) granted() bool {
-	return s.grant != nil && s.grant.Entitlement().Has(entitle.Requests)
 }
 
 func (s *Service) query(ctx context.Context, tail string, args ...any) ([]Request, error) {

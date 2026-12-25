@@ -109,7 +109,7 @@ func flatInputs(in StepInputs) map[string]string {
 func (s Step) RulesText(jobOnFail OnFail) string {
 	parts := []string{s.retryRule(), s.timeRule(), s.failRule(jobOnFail)}
 	if s.Type() == StepAsk {
-		parts = []string{"Waits at most " + ruleTime(s.AskLimit().String()), s.noAnswerRule(jobOnFail)}
+		parts = []string{"Waits at most " + RuleTime(s.AskLimit().String()), s.noAnswerRule(jobOnFail)}
 	}
 	if s.If != "" {
 		parts = append(parts, s.ifRule())
@@ -133,7 +133,7 @@ func (s Step) retryRule() string {
 	}
 	parts := []string{fmt.Sprintf("Tries %s", plural(n, "time"))}
 	if r.Delay != "" {
-		parts = append(parts, ruleTime(r.Delay)+" apart")
+		parts = append(parts, RuleTime(r.Delay)+" apart")
 	}
 	if r.Backoff > 1 {
 		parts = append(parts, "then "+backoffText(r.Backoff))
@@ -164,7 +164,7 @@ func (s Step) timeRule() string {
 	if s.Timeout == "" {
 		return "No time limit for the step"
 	}
-	return "Time limit " + ruleTime(s.Timeout)
+	return "Time limit " + RuleTime(s.Timeout)
 }
 
 // failRule is what happens after the step fails.
@@ -197,8 +197,8 @@ func (s Step) ifRule() string {
 	return "Only when " + s.If
 }
 
-// ruleTime writes a duration of a rule in plain words.
-func ruleTime(text string) string {
+// RuleTime writes a duration of a rule in plain words.
+func RuleTime(text string) string {
 	d, err := time.ParseDuration(text)
 	if err != nil || d <= 0 {
 		return text

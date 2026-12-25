@@ -66,6 +66,10 @@ const (
 	StepEndBypass  StepEnd = "bypass"   // a check that a launch with SkipChecks passed
 	StepEndChild   StepEnd = "child"    // the child run failed
 	StepEndAccess  StepEnd = "access"   // Trebi refused a connection that the job does not have; no retry
+
+	StepEndAnswered StepEnd = "answered"  // a person answered the question
+	StepEndRejected StepEnd = "rejected"  // a person answered Reject
+	StepEndNoAnswer StepEnd = "no_answer" // the question expired, or a person dismissed it
 )
 
 // MatchResult is the result of the match of a check step or of a when: gate.
@@ -103,7 +107,9 @@ type RunStep struct {
 	ChildQueueID string         `json:"child_queue_id,omitempty"` // the queue row of a Job step, until its run starts
 	CopiedFrom   string         `json:"copied_from,omitempty"`
 	Match        *MatchResult   `json:"match,omitempty"`
-	Refused      *AccessEntry   `json:"refused,omitempty"` // the connection that Trebi refused the try
+	Refused      *AccessEntry   `json:"refused,omitempty"`    // the connection that Trebi refused the try
+	RequestID    string         `json:"request_id,omitempty"` // the request that asks a person
+	Waiting      bool           `json:"waiting,omitempty"`    // the step waits for the answer
 
 	// session is the visor session of the try. It stays in the package.
 	session string
@@ -121,6 +127,9 @@ type PlannedStep struct {
 	Tries   int          `json:"tries"`            // the max tries at launch
 	Inputs  []string     `json:"inputs,omitempty"` // input names only
 	Secrets []string     `json:"secrets,omitempty"`
+
+	// typed says that a person types the answer of the step as a text.
+	typed bool
 }
 
 // StepsSummary is the short step state on a run row (D9), so that a list row
@@ -193,13 +202,14 @@ type stepRun struct {
 	given  *stepGiven        // nil until the first try that needs it
 	folder map[string]string // the .env values of the launch; memory only
 	// resume and resumeSess name the try that a restart found in progress.
-	// resumeSess is nil for the child of a Prompt step.
+	// resumeSess is nil for the child of a step and for an ask step.
 	resume     *RunStep
 	resumeSess *visor.Session
 	cancel     context.CancelFunc
 	done       chan struct{}
-	// childDone gets a signal when the child run of a step ends.
-	childDone chan struct{}
+	// wake gets a signal when the child run of a step ends, or when the
+	// request of a step closes.
+	wake chan struct{}
 
 	mu  sync.Mutex
 	cur *visor.Session
@@ -271,6 +281,7 @@ const (
 	stepIfText    = "The condition of this step has an error: "
 	stepTimeText  = "The step did not end in its time limit"
 	stepCheckText = "The check has an error: "
+	stepPlanText  = "Ask a person needs Trebi Pro."
 
 	// The first line of the log of a step that a test runs.
 	stepIfTestTrueText  = "The condition %s is true."
@@ -298,7 +309,7 @@ func (s *Service) SetStepSource(src StepSource) { s.stepSrc = src }
 func (p StepRunPlan) Planned() []PlannedStep {
 	out := make([]PlannedStep, 0, len(p.Steps))
 	for i, st := range p.Steps {
-		ps := PlannedStep{ID: st.ID, Name: st.Name, Type: st.Type(), Index: i, If: st.If, OnFail: st.OnFail, Tries: st.Retry.Tries()}
+		ps := PlannedStep{ID: st.ID, Name: st.Name, Type: st.Type(), Index: i, If: st.If, OnFail: st.OnFail, Tries: st.Retry.Tries(), typed: st.Answer == job.AnswerText}
 		for _, in := range st.Inputs {
 			ps.Inputs = append(ps.Inputs, in.Name)
 		}
@@ -437,7 +448,7 @@ func stepEndedEvent(run *Run, row RunStep) store.BusEvent {
 
 // newStepRun builds the loop of one step run.
 func newStepRun(s *Service, run *Run, plan StepRunPlan, token string, given *stepGiven, folder map[string]string) *stepRun {
-	return &stepRun{svc: s, run: run, plan: plan, token: token, given: given, folder: folder, done: make(chan struct{}), childDone: make(chan struct{}, 1)}
+	return &stepRun{svc: s, run: run, plan: plan, token: token, given: given, folder: folder, done: make(chan struct{}), wake: make(chan struct{}, 1)}
 }
 
 // launchSteps opens a step run and starts its loop. It returns the run and no
@@ -460,7 +471,11 @@ func (s *Service) launchSteps(ctx context.Context, opts LaunchOpts) (*Run, strin
 	wd, _ := j.ResolvedWorkingDir(kit)
 	plan := newStepRunPlan(j, opts.Steps, cmp.Or(opts.WorkingDir, wd), stepEnv(j, kit))
 	plan.SkipChecks, plan.Test = opts.SkipChecks, opts.Role == RoleTest
-	if is := slices.Concat(j.Issues(false), plan.Issues(), s.stepSrc.StepJobErrors(ctx, j)).Err(); is != nil {
+	is := slices.Concat(j.Issues(false), plan.Issues(), s.stepSrc.StepJobErrors(ctx, j)).Err()
+	if is == nil && plan.asks() && (s.asker == nil || !s.asker.Granted()) {
+		is = &job.Issue{Message: stepPlanText}
+	}
+	if is != nil {
 		run, ferr := s.FailBeforeLaunch(ctx, opts, EndStep, map[string]string{"message": is.Message})
 		return run, "", ferr
 	}
@@ -594,6 +609,9 @@ func (s *Service) recoverStepRun(ctx context.Context, run *Run) error {
 		case job.StepJob:
 			r.recoverJobChild(ctx, row)
 			continue
+		case job.StepAsk:
+			r.resume = &row
+			continue
 		}
 		if vs, ok := s.followTry(ctx, row); ok {
 			r.resume, r.resumeSess = &row, vs
@@ -703,17 +721,8 @@ func (r *stepRun) stepOf(row RunStep) job.Step {
 func (r *stepRun) loop(ctx context.Context) {
 	defer close(r.done)
 	defer r.svc.unregisterStepRun(r.run.ID, r)
-	if r.resume != nil {
-		if st := r.stepOf(*r.resume); st.Type() == job.StepPrompt || st.Type() == job.StepJob {
-			if r.followChild(ctx, st, *r.resume) {
-				return
-			}
-		} else {
-			r.setCurrent(r.resumeSess)
-			if r.watchTry(ctx, r.stepOf(*r.resume), *r.resume, r.resumeSess, r.paths(r.resume.StepID, r.resume.Try)) {
-				return
-			}
-		}
+	if r.resume != nil && r.resumeTry(ctx, *r.resume) {
+		return
 	}
 	for {
 		move, err := r.move(ctx)
@@ -725,6 +734,20 @@ func (r *stepRun) loop(ctx context.Context) {
 			return
 		}
 	}
+}
+
+// resumeTry goes on with the try that a restart found in progress. stopped is
+// true when ctx ended.
+func (r *stepRun) resumeTry(ctx context.Context, row RunStep) (stopped bool) {
+	st := r.stepOf(row)
+	switch st.Type() {
+	case job.StepPrompt, job.StepJob:
+		return r.followChild(ctx, st, row)
+	case job.StepAsk:
+		return r.followAsk(ctx, st, row)
+	}
+	r.setCurrent(r.resumeSess)
+	return r.watchTry(ctx, st, row, r.resumeSess, r.paths(row.StepID, row.Try))
 }
 
 // move reads the rows and decides the next move. The move holds the values
@@ -837,18 +860,25 @@ func (sc stepScope) globals() map[string]any {
 
 // nextMove is the decision of the loop from the plan, the rows and the scope.
 func nextMove(plan StepRunPlan, rows []RunStep, sc stepScope) stepMove {
-	first, last := 0, len(plan.Steps)-1
-	if i, ok := planIndex(plan, plan.StartAt); ok {
-		first = i
-	}
-	if i, ok := planIndex(plan, plan.StopAfter); ok {
-		last = i
-	}
+	first, last := plan.span()
 	latest := latestRows(rows)
 	failing := sc.Failing
-	for i := first; i <= last; i++ {
-		st := plan.Steps[i]
-		if row, has := latest[st.ID]; has {
+	var rejects []string // the ask steps before step i that gave Reject
+	for i, st := range plan.Steps[:last+1] {
+		row, has := latest[st.ID]
+		if has && row.rejected() {
+			if !plan.handled(st.ID, max(i+1, first), last) {
+				if failing {
+					break // a reject does not hide the failure
+				}
+				return stepMove{Kind: moveEnd, Status: StatusSkipped, End: EndCheck}
+			}
+			rejects = append(rejects, st.ID)
+		}
+		if i < first {
+			continue
+		}
+		if has {
 			if m, decided := rowMove(plan, row, i, sc.Now); decided {
 				return m
 			}
@@ -858,7 +888,7 @@ func nextMove(plan StepRunPlan, rows []RunStep, sc stepScope) stepMove {
 			continue
 		}
 		// After a failure, only a step whose if: reads failed() or always() runs.
-		if failing && !cleanupIf.MatchString(st.If) {
+		if failing && !cleanupIf.MatchString(st.If) || plan.held(st, rejects) {
 			continue
 		}
 		sc.Failing = failing
@@ -890,7 +920,7 @@ func (sc stepScope) condition(plan StepRunPlan, i int) (string, *stepMove) {
 	}
 	// A test runs its step also when the condition is false. The first line
 	// of the log of the try says which it was.
-	tested := plan.Test && st.ID == plan.StopAfter
+	tested := plan.tests(st)
 	switch {
 	case tested && ok:
 		return fmt.Sprintf(stepIfTestTrueText, st.If), nil
@@ -978,6 +1008,9 @@ func (r *stepRun) runTry(ctx context.Context, m stepMove) bool {
 	}
 	if st.Type() == job.StepJob {
 		return r.runJobTry(ctx, st, idx, try, sc)
+	}
+	if st.Type() == job.StepAsk {
+		return r.runAskTry(ctx, st, row)
 	}
 	spec, start, err := r.trySpec(ctx, m, now)
 	if err != nil {
@@ -1235,7 +1268,7 @@ func (r *stepRun) endRow(ctx context.Context, st job.Step, row RunStep, res step
 	if end.IsZero() {
 		end = time.Now().UTC()
 	}
-	row.EndedAt, row.DurationMS = &end, max(end.Sub(row.StartedAt).Milliseconds(), 0)
+	row.EndedAt, row.DurationMS, row.Waiting = &end, max(end.Sub(row.StartedAt).Milliseconds(), 0), false
 	row.LogBytes, row.LogTruncated, row.OutBytes, row.OutTruncated = res.LogBytes, res.LogTruncated, res.OutBytes, res.OutTruncated
 	if exit := res.Exit; forced == "" && res.SpawnError == "" {
 		row.ExitCode = &exit

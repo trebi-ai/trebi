@@ -31,8 +31,8 @@ func TestRetryFromUsesCurrentFile(t *testing.T) {
 }
 
 // TestRetryFromErrors: a retry refuses a run that is not a step run, a live
-// run, a step that the job does not have, and a step before which a step has
-// no result. It makes no run row.
+// run, a step that the job does not have, a step before which a step has no
+// result, and a step that a Reject holds. It makes no run row.
 func TestRetryFromErrors(t *testing.T) {
 	failed := retryText(nil, "exit 1", "echo three")
 	cases := []struct {
@@ -42,7 +42,9 @@ func TestRetryFromErrors(t *testing.T) {
 		step string
 		// runtime makes a run of that runtime in place of the failed step run.
 		runtime string
-		want    error
+		// rejected makes the row of step one a Reject.
+		rejected bool
+		want     error
 		// names is a step id that the error text holds.
 		names string
 	}{
@@ -51,6 +53,7 @@ func TestRetryFromErrors(t *testing.T) {
 		{name: "unknown step", file: failed, step: "nope", want: runs.ErrStepUnknown, names: "nope"},
 		{name: "step after the failed step", file: retryText(nil, "echo fixed", "echo three"), step: "three", want: runs.ErrStepNotDone, names: "two"},
 		{name: "new step before", file: retryText([]string{"id: zero\n    run: echo zero"}, "echo fixed", "echo three"), step: "two", want: runs.ErrStepNotDone, names: "zero"},
+		{name: "a reject holds the step", file: retryText(nil, "echo fixed", "echo three"), step: "two", rejected: true, want: runs.ErrStepRejected, names: "Step 1 was rejected. Start again from step 1"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -70,6 +73,11 @@ func TestRetryFromErrors(t *testing.T) {
 					}
 				}
 				prev = run
+			}
+			if tc.rejected {
+				if _, err := st.DB().Exec(`UPDATE run_steps SET end_reason='rejected' WHERE run_id=? AND step_id='one'`, prev.ID); err != nil {
+					t.Fatal(err)
+				}
 			}
 			jobs["demo"] = tc.file
 			var before int
