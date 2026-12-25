@@ -310,6 +310,50 @@ func TestRunCannotFakeOperationApproval(t *testing.T) {
 	}
 }
 
+// TestStepRunRequestRefused: a command step that needs a person gets one
+// error code on each route, and no request opens.
+func TestStepRunRequestRefused(t *testing.T) {
+	s := newRequestStack(t)
+	st := mustOpenStore(t, home.DBPath())
+	shop := map[string]any{"type": "shop", "slug": "shop", "from": "inline", "manifest": map[string]any{
+		"schema": "trebi-connector/1", "name": "shop", "title": "Shop", "description": "Test connector", "version": "1.0.0",
+		"actions": map[string]any{"operations": []map[string]any{{
+			"name": "note", "label": "Leave a note", "default": "ask", "command": []string{"echo", "note"},
+			"input": map[string]any{"type": "object", "properties": map[string]any{}},
+		}}},
+	}}
+	if code, body := doScoped(t, http.MethodPost, s.base+"/v1/connectors", "", shop); code != http.StatusCreated {
+		t.Fatalf("connector %d %v", code, body)
+	}
+	tok := "run-token-run-steps-00000000000000000"
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if _, err := st.DB().Exec(`INSERT INTO runs
+		(id, workspace_id, job_id, kind, status, trace_id, started_at, updated_at, actor_token_hash, connectors_json, runtime)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?)`, "run-steps", s.wsID, indexedJobID(t, st, s.wsID, "ops/demo"), runs.KindJob, "running", "trace", now, now,
+		runs.HashActorToken(tok), `["shop"]`, runs.RuntimeSteps); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, method, path string
+		body               map[string]any
+		want               string
+	}{
+		{"request", "POST", "/v1/requests", oneForm(map[string]any{"type": "confirm", "title": "x"}), `Add an "Ask a person" step before it.`},
+		{"operation", "POST", "/v1/connectors/shop/operations/note/call", map[string]any{"workspace": s.wsID, "input": map[string]any{}},
+			"This action needs an approval. A command step cannot wait for one."},
+		{"secret", "POST", "/v1/secrets/requests", map[string]any{"name": "API_KEY", "reason": "why"}, "Add the secret in Settings, then run the step again."},
+		{"secret save", "PUT", "/v1/secrets/NEW_KEY", map[string]any{"value": "v"}, "Add the secret in Settings, then run the step again."},
+	} {
+		code, body, _ := doJSONHeader(t, tc.method, s.base+tc.path, tc.body, tok)
+		if code != http.StatusConflict || errCode(body) != "step_cannot_ask" || !strings.HasSuffix(errMessage(body), tc.want) {
+			t.Errorf("%s: %d %v", tc.name, code, body)
+		}
+	}
+	if _, body, _ := doJSON(t, "GET", s.base+"/v1/requests", nil); len(body["requests"].([]any)) != 0 {
+		t.Fatalf("requests: %v", body)
+	}
+}
+
 // TestOperationApprovalSingleUse proves that one approval allows one call
 // with one input. The approval form comes from Trebi and shows the call.
 // The same call asks again after it, and another input asks too.

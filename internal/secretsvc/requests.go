@@ -17,6 +17,7 @@ import (
 var (
 	ErrNoRun         = errors.New("only a run can ask the user")
 	ErrPlan          = errors.New("requests need Trebi Pro")
+	ErrStepRun       = errors.New("a command step cannot wait for a person. Add the secret in Settings, then run the step again")
 	ErrNoRequest     = errors.New("secret request not found")
 	ErrNeedReason    = errors.New("a reason is required")
 	ErrRequestClosed = errors.New("the request is closed")
@@ -56,7 +57,8 @@ type RequestInfo struct {
 // Requests is the Inbox, as the service sees it. The daemon adapts it.
 type Requests interface {
 	// CreateSecret opens a request for the run of by. It returns ErrNoRun
-	// when by has no run, and ErrPlan when the plan has no requests.
+	// when by has no run, ErrPlan when the plan has no requests, and
+	// ErrStepRun when by is a command step.
 	CreateSecret(ctx context.Context, by Actor, o RequestOpts) (string, error)
 	// Settle closes an open request: approved, or rejected.
 	Settle(ctx context.Context, id string, approved bool, name string) error

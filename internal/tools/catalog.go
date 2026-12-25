@@ -1582,6 +1582,9 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				[]Input{
 					{"name": "nightly-sync", "definition": map[string]any{"id": "upload", "run": "./upload.sh"}, "after": "dump"},
 					{"name": "nightly-sync", "definition": map[string]any{"id": "upload", "run": "./upload.sh"}, "to": "first"},
+					{"name": "nightly-sync", "definition": map[string]any{"id": "ask", "ask": "Open an issue for this error?", "no_answer": "stop"}},
+					{"name": "nightly-sync", "definition": map[string]any{"id": "tell", "connection": "email", "action": "send",
+						"inputs": map[string]any{"to": []any{"sam@example.com"}, "subject": "The sync is done", "text": "{{ steps.dump.size }} rows"}}},
 				},
 				func(in Input) (request.HTTPRequest, error) {
 					def, err := in.obj("definition")

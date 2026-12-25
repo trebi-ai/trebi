@@ -793,6 +793,69 @@ func TestEnqueueBatchDedupe(t *testing.T) {
 	}
 }
 
+// TestOutboxWait: a wait ends when no worker changes the row on its own.
+func TestOutboxWait(t *testing.T) {
+	t.Parallel()
+	boom := errors.New("boom")
+	for _, tc := range []struct {
+		name string
+		errs []error
+		do   func(ctx context.Context, ob *outbox.Service, id string) error
+		want outbox.Status
+		hold string
+	}{
+		{name: "sent on a later attempt", errs: []error{boom}, want: outbox.StatusSent},
+		{name: "failed after the last attempt", errs: []error{boom, boom, boom}, want: outbox.StatusFailed},
+		{name: "held for a login", errs: []error{outbox.Hold{Reason: outbox.HoldAuthRequired, Err: boom}}, want: outbox.StatusPending, hold: outbox.HoldAuthRequired},
+		{name: "canceled", want: outbox.StatusCanceled, do: func(ctx context.Context, ob *outbox.Service, id string) error {
+			_, err := ob.Cancel(ctx, id)
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ob, _ := newService(t, &scripted{errs: tc.errs})
+			r := enqueue(t, ob, "k")
+			type end struct {
+				row outbox.Row
+				err error
+			}
+			got := make(chan end, 1)
+			go func() {
+				row, err := ob.Wait(t.Context(), r.ID)
+				got <- end{row, err}
+			}()
+			if tc.do == nil {
+				tc.do = func(ctx context.Context, ob *outbox.Service, _ string) error {
+					var err error
+					for i := range policy.Attempts {
+						err = errors.Join(err, ob.SendDue(ctx, time.Now().Add(time.Duration(i)*time.Hour)))
+					}
+					return err
+				}
+			}
+			if err := tc.do(t.Context(), ob, r.ID); err != nil {
+				t.Fatal(err)
+			}
+			if e := <-got; e.err != nil || e.row.Status != tc.want || e.row.HoldReason != tc.hold {
+				t.Fatalf("wait gave %+v, err %v", e.row, e.err)
+			}
+		})
+	}
+	ob, _ := newService(t, &scripted{})
+	if row, err := ob.Wait(t.Context(), enqueueHeld(t, ob).ID); err != nil || row.HoldReason != outbox.HoldNotInContacts {
+		t.Fatalf("a held row: %+v, err %v", row, err)
+	}
+	if _, err := ob.Wait(t.Context(), "nope"); !errors.Is(err, outbox.ErrNotFound) {
+		t.Fatalf("an unknown row: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
+	defer cancel()
+	if row, err := ob.Wait(ctx, enqueue(t, ob, "k").ID); !errors.Is(err, context.DeadlineExceeded) || row.Status != outbox.StatusPending {
+		t.Fatalf("the end of ctx: %+v, err %v", row, err)
+	}
+}
+
 func newService(t *testing.T, snd outbox.Sender) (*outbox.Service, *store.Store) {
 	t.Helper()
 	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "o.db"))

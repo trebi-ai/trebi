@@ -56,6 +56,8 @@ func (b *SecretBridge) CreateSecret(ctx context.Context, by secretsvc.Actor, o s
 		return "", secretsvc.ErrNoRun
 	case errors.Is(err, ErrPlan):
 		return "", secretsvc.ErrPlan
+	case errors.Is(err, ErrStepRun):
+		return "", secretsvc.ErrStepRun
 	case err != nil:
 		return "", err
 	}

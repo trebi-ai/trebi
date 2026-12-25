@@ -107,8 +107,7 @@ func callInputs(s Step, target *Job, at string) IssueList {
 		case !ok:
 			out = append(out, Issue{Path: at + ".inputs." + in.Name, Code: CodeStepJobInput, Severity: SeverityError,
 				Message: fmt.Sprintf("%s has no input %s.", target.Name, in.Name)})
-		case in.Ref == "" && !strings.Contains(RenderValue(in.Value), "{{"):
-			// A literal with a {{ }} part takes its value at the run.
+		case !in.Open():
 			if _, err := declared.Coerce(in.Value); err != nil {
 				out = append(out, Issue{Path: at + ".inputs." + in.Name, Code: CodeStepJobInput, Severity: SeverityError, Message: err.Error()})
 			}

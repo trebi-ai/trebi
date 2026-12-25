@@ -73,6 +73,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/skills"
 	"github.com/trebi-ai/trebi/internal/speech"
 	"github.com/trebi-ai/trebi/internal/state"
+	"github.com/trebi-ai/trebi/internal/stepactions"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/templates"
 	"github.com/trebi-ai/trebi/internal/toolbed"
@@ -358,6 +359,8 @@ func New(st *store.Store, opts Options) *Server {
 			CheckOrigin: checkWSOrigin,
 		},
 	}
+	r.SetStepAsker(s.requests)
+	ws.WithStepActions(conn.WithApprovals(s.requests.Granted).StepActionIssues)
 	conv.WithUploads(s.uploads)
 	if s.elements != nil {
 		s.charts = chart.New(s.elements)
@@ -373,7 +376,7 @@ func New(st *store.Store, opts Options) *Server {
 	artCfg := artifacts.ConfigFrom(artConf)
 	artBlobs := artifacts.NewBlobs(home.ArtifactBlobsDir(), max(artCfg.MaxBytes, artifacts.MaxDataFileBytes))
 	s.artifacts = artifacts.NewService(st, artBlobs, r, ws, artCfg).
-		WithContinuer(artContinuer{s}).WithOperations(connectors.NewOperations(s.connectors, r, opAsker{s}, nil, nil)).
+		WithContinuer(artContinuer{s}).WithOperations(connectors.NewOperations(s.connectors, r, s.asker(), nil, nil)).
 		WithSchedule(s.sched).WithAlerts(s.alerts).WithJournal(jr)
 	if key, err := artifacts.LoadLinkKey(home.ArtifactLinkKeyPath()); err != nil {
 		s.log.Error("artifacts.link_key", "err", err)
@@ -417,6 +420,8 @@ func New(st *store.Store, opts Options) *Server {
 	s.channels = channels.New(st, s.outbox, s.connectors, s.conv, s.sendGate).WithJournal(jr)
 	s.outbox.Register(outbox.KindChannel, s.channels, outbox.Policy{Base: 5 * time.Second, Max: 5 * time.Minute, Attempts: 5})
 	s.operations().Register(s.outbox)
+	r.SetStepActions(stepactions.New(stepactions.Options{Runs: r, Connectors: s.connectors, Operations: s.operations(), Channels: s.channels,
+		Email: s.email, Outbox: s.outbox, Alerts: s.alerts, Files: fs, Workspaces: ws}))
 	s.toolsReg = tools.NewRegistry(s)
 	s.exe, _ = mcpclient.RunningExe() //nolint:errcheck // an empty path makes the Claude Desktop add fail
 	s.buildAssistantStack(opts.FilesMaxBytes)

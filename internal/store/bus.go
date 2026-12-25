@@ -463,6 +463,8 @@ func AllEvents() []EventMeta { //nolint:funlen // static data table
 		// A Prompt step starts a child run.
 		{Name: "step.child_started", Bus: true, Log: true},
 		{Name: "step.job_queued", Bus: true, Log: true},
+		// A step asks a person and waits for the answer.
+		{Name: "step.asked", Bus: true, Log: true},
 		{Name: "run.step.output", Bus: true, Log: true},
 		{Name: "run.step.ended", Bus: true, Log: true},
 		{Name: "run.skipped", Bus: true, Log: true},

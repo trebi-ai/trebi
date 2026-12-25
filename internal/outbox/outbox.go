@@ -68,6 +68,7 @@ var (
 const (
 	dueBatch       = 20
 	staleClaim     = 2 * time.Minute
+	waitPoll       = 2 * time.Second
 	retention      = 30 * 24 * time.Hour
 	defaultMax     = 5
 	defaultLimit   = 50
@@ -284,7 +285,7 @@ func (s *Service) EnqueueTx(ctx context.Context, write func(tx *sql.Tx, r Row) e
 		return r, r.queuedTopic(), nil
 	})
 	if errors.Is(err, errNoChange) {
-		return s.byDedupe(ctx, r.DedupeKey)
+		return s.ByKey(ctx, r.DedupeKey)
 	}
 	if err != nil {
 		return Row{}, err
@@ -485,6 +486,35 @@ func (s *Service) Get(ctx context.Context, id string) (Row, error) {
 		return Row{}, ErrNotFound
 	}
 	return r, err
+}
+
+// ByKey returns the row with a dedupe key, or ErrNotFound.
+func (s *Service) ByKey(ctx context.Context, key string) (Row, error) {
+	r, err := scanRow(s.st.DB().QueryRowContext(ctx, `SELECT `+rowCols+` FROM outbox WHERE dedupe_key=?`, key))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Row{}, ErrNotFound
+	}
+	return r, err
+}
+
+// Wait returns the row when no worker changes it on its own: it is sent,
+// failed, canceled, or held for a person or a login.
+func (s *Service) Wait(ctx context.Context, id string) (Row, error) {
+	tick := time.NewTicker(waitPoll) // a release of a connection writes no frame
+	defer tick.Stop()
+	for {
+		wake := s.st.BusWake()
+		r, err := s.Get(ctx, id)
+		if err != nil || r.HoldReason != "" || (r.Status != StatusPending && r.Status != StatusSending) {
+			return r, err
+		}
+		select {
+		case <-ctx.Done():
+			return r, ctx.Err()
+		case <-wake:
+		case <-tick.C:
+		}
+	}
 }
 
 // List returns rows newest first and the cursor of the next page.
@@ -1073,14 +1103,6 @@ func (s *Service) stampBatch(ctx context.Context, tx *sql.Tx, r Row) error {
 		return fmt.Errorf("outbox batch last_at: %w", err)
 	}
 	return nil
-}
-
-func (s *Service) byDedupe(ctx context.Context, key string) (Row, error) {
-	r, err := scanRow(s.st.DB().QueryRowContext(ctx, `SELECT `+rowCols+` FROM outbox WHERE dedupe_key=?`, key))
-	if errors.Is(err, sql.ErrNoRows) {
-		return Row{}, ErrNotFound
-	}
-	return r, err
 }
 
 const rowCols = `id, kind, purpose, workspace_id, instance, room, thread, recipients, subject, COALESCE(body,''), COALESCE(parts,''), env_json,

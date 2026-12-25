@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"net/mail"
 	"path/filepath"
@@ -165,37 +166,65 @@ func (o Operation) StdinFormat() string {
 // A string for a number or a boolean field is parsed, so that a CLI k=v input
 // works.
 func (o Operation) Normalize(in map[string]any) (map[string]any, error) {
-	out := map[string]any{}
-	var errs []FieldError
-	add := func(field, msg string) { errs = append(errs, FieldError{Field: "input." + field, Message: msg}) }
-	var props map[string]InputField
-	var required []string
-	if o.Input != nil {
-		props, required = o.Input.Properties, o.Input.Required
-	}
-	for k, v := range in {
-		f, ok := props[k]
-		if !ok {
-			add(k, "unknown field")
-			continue
-		}
-		val, msg := f.normalize(v)
-		if msg != "" {
-			add(k, msg)
-			continue
-		}
-		out[k] = val
-	}
-	for _, k := range required {
-		if _, ok := in[k]; !ok {
-			add(k, "required")
-		}
-	}
+	out, errs := o.fields(in, nil)
 	if len(errs) > 0 {
-		slices.SortFunc(errs, func(a, b FieldError) int { return strings.Compare(a.Field, b.Field) })
 		return nil, &InputError{Operation: o.Name, Fields: errs}
 	}
 	return out, nil
+}
+
+// CheckFields gives the unknown, missing, and wrong fields of in. A field in
+// open has a value that only the run knows: it counts as given and gets no
+// type check.
+func (o Operation) CheckFields(in map[string]any, open map[string]bool) []FieldError {
+	_, errs := o.fields(in, open)
+	return errs
+}
+
+// TextFields turns a number or a boolean into its text when the field holds
+// text, and one value into a list when the field is a list. An output of a
+// step can then fill each text field.
+func (o Operation) TextFields(in map[string]any) map[string]any {
+	out := maps.Clone(in)
+	if o.Input == nil {
+		return out
+	}
+	for k, v := range out {
+		f := o.Input.Properties[k]
+		if f.Type != "array" {
+			out[k] = f.text(v)
+			continue
+		}
+		list, ok := v.([]any)
+		if _, texts := v.([]string); texts || v == nil {
+			continue
+		}
+		if !ok {
+			list = []any{v}
+		}
+		item := InputField{Type: "string"}
+		if f.Items != nil {
+			item = *f.Items
+		}
+		texts := make([]any, len(list))
+		for i, e := range list {
+			texts[i] = item.text(e)
+		}
+		out[k] = texts
+	}
+	return out
+}
+
+// text is the text of a number or a boolean when the field holds text.
+func (f InputField) text(v any) any {
+	if f.Type != "string" {
+		return v
+	}
+	switch v.(type) {
+	case bool, int, int64, float64, json.Number:
+		return scalarText(v)
+	}
+	return v
 }
 
 // Argv checks in and builds the argv list. A placeholder is one whole argv
@@ -370,6 +399,42 @@ func (o Operation) Preview(input map[string]any) (CallPreview, error) {
 		p.TextFormat = "html"
 	}
 	return p, nil
+}
+
+// fields checks in against the input schema. It gives the typed values and
+// the problems in name order.
+func (o Operation) fields(in map[string]any, open map[string]bool) (map[string]any, []FieldError) {
+	out := map[string]any{}
+	var errs []FieldError
+	add := func(field, msg string) { errs = append(errs, FieldError{Field: "input." + field, Message: msg}) }
+	var props map[string]InputField
+	var required []string
+	if o.Input != nil {
+		props, required = o.Input.Properties, o.Input.Required
+	}
+	for k, v := range in {
+		f, ok := props[k]
+		if !ok {
+			add(k, "unknown field")
+			continue
+		}
+		if open[k] {
+			continue
+		}
+		val, msg := f.normalize(v)
+		if msg != "" {
+			add(k, msg)
+			continue
+		}
+		out[k] = val
+	}
+	for _, k := range required {
+		if _, ok := in[k]; !ok {
+			add(k, "required")
+		}
+	}
+	slices.SortFunc(errs, func(a, b FieldError) int { return strings.Compare(a.Field, b.Field) })
+	return out, errs
 }
 
 // inputText is the text of a string input with no space at its ends.

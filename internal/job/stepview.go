@@ -23,17 +23,25 @@ type StepView struct {
 	PromptFile string            `json:"prompt_file"`
 	Job        string            `json:"job"`
 	JobAgent   string            `json:"job_agent"` // the owner agent of the called job; the route fills it
+	Ask        string            `json:"ask"`
+	Options    []string          `json:"options"`
+	Answer     string            `json:"answer"`
+	NoAnswer   NoAnswer          `json:"no_answer"`
+	Connection string            `json:"connection"`
+	Action     string            `json:"action"`
 	Harness    string            `json:"harness"`
 	Model      string            `json:"model"`
 	Inputs     map[string]string `json:"inputs"` // input name to its reference or its value as text
-	Outputs    Outputs           `json:"outputs"`
-	Retry      *Retry            `json:"retry"`
-	Timeout    string            `json:"timeout"`
-	OnFail     OnFail            `json:"on_fail"`
-	If         string            `json:"if"`
-	Rules      string            `json:"rules"`
-	UsedBy     []StepUse         `json:"used_by"`
-	ChangedBy  *StepChange       `json:"changed_by"`
+	// InputValues has each input as the file has it, so a list or a map stays one.
+	InputValues map[string]any `json:"input_values"`
+	Outputs     Outputs        `json:"outputs"`
+	Retry       *Retry         `json:"retry"`
+	Timeout     string         `json:"timeout"`
+	OnFail      OnFail         `json:"on_fail"`
+	If          string         `json:"if"`
+	Rules       string         `json:"rules"`
+	UsedBy      []StepUse      `json:"used_by"`
+	ChangedBy   *StepChange    `json:"changed_by"`
 }
 
 // StepUse names a step that reads a value of another step.
@@ -70,8 +78,14 @@ func (j *Job) StepViews() []StepView {
 		v := StepView{
 			ID: s.ID, Index: i + 1, Name: s.Name, Type: s.Type(), Run: s.Run, Match: s.Match, Extract: s.Extract,
 			Prompt: s.Prompt, PromptFile: s.PromptFile, Job: s.Job, Harness: s.Harness.Name, Model: s.Model,
-			Inputs: flatInputs(s.Inputs), Outputs: s.Outputs, Timeout: s.Timeout, OnFail: cmp.Or(s.OnFail, OnFailStop),
+			Ask: s.Ask, Options: append([]string{}, s.Options...), Answer: s.Answer, NoAnswer: s.NoAnswer,
+			Connection: s.Connection, Action: s.Action,
+			Inputs: map[string]string{}, InputValues: map[string]any{}, Outputs: s.Gives(), Timeout: s.Timeout, OnFail: cmp.Or(s.OnFail, OnFailStop),
 			If: s.If, Rules: s.RulesText(j.OnFail),
+		}
+		for _, in := range s.Inputs {
+			v.Inputs[in.Name] = cmp.Or(in.Ref, RenderValue(in.Value))
+			v.InputValues[in.Name] = in.fileValue()
 		}
 		if v.AllowExit, v.UsedBy = s.AllowExit, uses[s.ID]; v.AllowExit == nil {
 			v.AllowExit = []int{}
@@ -87,26 +101,27 @@ func (j *Job) StepViews() []StepView {
 	return out
 }
 
-// flatInputs gives each input of a step as text: its reference, or its
-// value.
-func flatInputs(in StepInputs) map[string]string {
-	out := make(map[string]string, len(in))
-	for _, i := range in {
-		out[i.Name] = cmp.Or(i.Ref, RenderValue(i.Value))
-	}
-	return out
-}
-
 // RulesText is the short text of the retry, time limit, failure, and
 // condition rules of a step. It joins one part for each rule. jobOnFail is
 // the on_fail key of the job: a stop wakes the agent, or sends an alert
 // with on_fail: alert.
 func (s Step) RulesText(jobOnFail OnFail) string {
 	parts := []string{s.retryRule(), s.timeRule(), s.failRule(jobOnFail)}
+	if s.Type() == StepAsk {
+		parts = []string{"Waits at most " + RuleTime(s.AskLimit().String()), s.noAnswerRule(jobOnFail)}
+	}
 	if s.If != "" {
 		parts = append(parts, s.ifRule())
 	}
 	return strings.Join(parts, " · ")
+}
+
+// noAnswerRule is what happens when no answer comes to an ask step.
+func (s Step) noAnswerRule(jobOnFail OnFail) string {
+	if s.NoAnswer == NoAnswerReject {
+		return "With no answer, goes on as if the answer is Reject"
+	}
+	return "With no answer, stops the run, then " + s.afterStop(jobOnFail)
 }
 
 // retryRule is the retry rule of a step.
@@ -117,7 +132,7 @@ func (s Step) retryRule() string {
 	}
 	parts := []string{fmt.Sprintf("Tries %s", plural(n, "time"))}
 	if r.Delay != "" {
-		parts = append(parts, ruleTime(r.Delay)+" apart")
+		parts = append(parts, RuleTime(r.Delay)+" apart")
 	}
 	if r.Backoff > 1 {
 		parts = append(parts, "then "+backoffText(r.Backoff))
@@ -145,10 +160,13 @@ func backoffText(backoff float64) string {
 
 // timeRule is the time limit of a step.
 func (s Step) timeRule() string {
-	if s.Timeout == "" {
+	switch {
+	case s.Type() == StepAction:
+		return "Time limit " + RuleTime(s.ActionLimit().String())
+	case s.Timeout == "":
 		return "No time limit for the step"
 	}
-	return "Time limit " + ruleTime(s.Timeout)
+	return "Time limit " + RuleTime(s.Timeout)
 }
 
 // failRule is what happens after the step fails.
@@ -158,11 +176,16 @@ func (s Step) failRule(jobOnFail OnFail) string {
 		return "Goes on when the result is true. Else the run is Skipped."
 	case s.OnFail == OnFailContinue:
 		return "Goes on if it fails"
-	case s.OnFail != OnFailAgent && jobOnFail == OnFailAlert:
-		return "Stops the run if it fails, then sends an alert"
-	default:
-		return "Stops the run if it fails, then wakes the agent"
 	}
+	return "Stops the run if it fails, then " + s.afterStop(jobOnFail)
+}
+
+// afterStop is what Trebi does after the step stops the run.
+func (s Step) afterStop(jobOnFail OnFail) string {
+	if s.OnFail != OnFailAgent && jobOnFail == OnFailAlert {
+		return "sends an alert"
+	}
+	return "wakes the agent"
 }
 
 // ifRule is the condition of a step.
@@ -176,8 +199,8 @@ func (s Step) ifRule() string {
 	return "Only when " + s.If
 }
 
-// ruleTime writes a duration of a rule in plain words.
-func ruleTime(text string) string {
+// RuleTime writes a duration of a rule in plain words.
+func RuleTime(text string) string {
 	d, err := time.ParseDuration(text)
 	if err != nil || d <= 0 {
 		return text

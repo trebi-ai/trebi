@@ -48,6 +48,7 @@ const (
 	CodeStepRefMaybeEmpty = "step_ref_maybe_empty"
 	CodeStepsConflict     = "steps_conflict"
 	CodeOutputSource      = "output_source"
+	CodePlanRequired      = "plan_required"
 
 	// Codes of a Job step against the job that it calls.
 	CodeStepJobMissing  = "step_job_missing"
@@ -55,6 +56,11 @@ const (
 	CodeStepJobCycle    = "step_job_cycle"
 	CodeStepJobInput    = "step_job_input"
 	CodeStepJobRequired = "step_job_required"
+
+	// Codes of an action step against its connection.
+	CodeStepConnection  = "step_connection"
+	CodeStepAction      = "step_action"
+	CodeStepActionInput = "step_action_input"
 
 	// Codes of the link of an agent or a job to a template.
 	CodeTemplateUnknown         = "template_unknown"
@@ -150,8 +156,9 @@ func (j *Job) outputsIssues() IssueList {
 	return out
 }
 
-// stepGives reports whether a step declares the job output name: a prompt or
-// command step in its outputs block, and a job step when jobSteps is set.
+// stepGives reports whether a step declares the job output name: a prompt,
+// command, or action step in its outputs block, an ask step with its answer or note, and
+// a job step when jobSteps is set.
 func (j *Job) stepGives(name string, jobSteps bool) bool {
 	for _, s := range j.Steps {
 		switch s.Type() {
@@ -159,8 +166,8 @@ func (j *Job) stepGives(name string, jobSteps bool) bool {
 			if jobSteps {
 				return true
 			}
-		case StepPrompt, StepCommand:
-			if _, ok := s.Outputs.Get(name); ok {
+		case StepPrompt, StepCommand, StepAsk, StepAction:
+			if _, ok := s.Gives().Get(name); ok {
 				return true
 			}
 		}
@@ -407,11 +414,9 @@ func (j *Job) stepInputIssues() IssueList {
 				used[r.path] = true
 			}
 		}
-		if s.Type() != StepPrompt {
-			continue
-		}
-		// The prompt of a step also reads an input of the job by its name.
-		parts, _ := PromptRefs(s.Prompt)
+		// The prompt or the question also reads an input of the job by its name.
+		_, text := s.text()
+		parts, _ := PromptRefs(text)
 		for _, r := range parts {
 			if r.Path == "" {
 				used[r.Scope] = true

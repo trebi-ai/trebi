@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/trebi-ai/trebi/internal/connectors/manifest"
 	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/jobchanges"
@@ -121,6 +122,12 @@ type stepPreviewView struct {
 	If         string          `json:"if"`
 	IfResult   *bool           `json:"if_result"`
 	Missing    []string        `json:"missing"`
+	// Of an action step. The state is empty when the action is not known.
+	Connection  string           `json:"connection,omitempty"`
+	Action      string           `json:"action,omitempty"`
+	ActionLabel string           `json:"action_label,omitempty"`
+	ReadOnly    bool             `json:"readonly,omitempty"`
+	State       manifest.OpState `json:"state,omitempty"`
 }
 
 // runHelp is the run that answers the help message about the failure of
@@ -540,7 +547,13 @@ func (s *Server) handleJobStepTest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.Show {
-		writeJSON(w, http.StatusOK, stepPreview(r.Context(), doc.Job, st, seed, inputs, missing))
+		v := stepPreview(r.Context(), doc.Job, st, seed, inputs, missing)
+		if st.Type() == job.StepAction && s.connectors != nil {
+			if a, err := s.connectors.StepAction(row.WorkspaceID, st.Connection, st.Action); err == nil {
+				v.ActionLabel, v.ReadOnly, v.State = cmp.Or(a.Op.Label, a.Op.Name), a.Op.ReadOnly, a.State
+			}
+		}
+		writeJSON(w, http.StatusOK, v)
 		return
 	}
 	if len(missing) > 0 {
@@ -696,10 +709,13 @@ func typedStepValue(j *job.Job, st job.Step, key string, val any, seed runs.Step
 	if !ok {
 		return fmt.Errorf("%s names step %s, which is not in job %s", ref, id, j.Name)
 	}
-	if _, declared := target.Outputs.Get(field); len(target.Outputs) > 0 && !declared {
+	fields := target.Gives()
+	if f, declared := fields.Get(field); declared {
+		fields = job.Outputs{f}
+	} else if len(fields) > 0 {
 		return fmt.Errorf("step %s does not give %s", id, field)
 	}
-	typed, problems := target.Outputs.Validate(map[string]any{field: val})
+	typed, problems := fields.Validate(map[string]any{field: val})
 	if len(problems) > 0 {
 		return fmt.Errorf("inputs.%s: %s %s", key, problems[0].Field, problems[0].Message)
 	}
@@ -717,7 +733,8 @@ func typedStepValue(j *job.Job, st job.Step, key string, val any, seed runs.Step
 // nil when the step has no if: or a value that it reads is not there.
 func stepPreview(ctx context.Context, j *job.Job, st job.Step, seed runs.StepSeed, inputs map[string]string, missing []string) stepPreviewView {
 	values := job.StdinValues{Inputs: inputs, Declared: j.Inputs, Steps: seed, Run: map[string]string{"date": time.Now().Format(time.DateOnly), "job": j.Name}}
-	v := stepPreviewView{Show: true, Step: st.ID, Type: st.Type(), Job: st.Job, If: st.If, Inputs: map[string]any{}, Env: []string{}, Missing: missing}
+	v := stepPreviewView{Show: true, Step: st.ID, Type: st.Type(), Job: st.Job, If: st.If, Inputs: map[string]any{}, Env: []string{}, Missing: missing,
+		Connection: st.Connection, Action: st.Action}
 	v.Prompt = st.Prompt
 	if st.PromptFile != "" {
 		if b, err := os.ReadFile(j.ExpandPath(st.PromptFile)); err == nil {
@@ -741,6 +758,14 @@ func stepPreview(ctx context.Context, j *job.Job, st job.Step, seed runs.StepSee
 				shown[id] = map[string]any{}
 			}
 			shown[id][field] = "{{ " + ref + " }}"
+		}
+	}
+	if st.Type() == job.StepAsk {
+		v.Prompt = st.Ask
+		question, err := job.RenderPrompt(st.Ask, job.PromptValues{StepInputs: v.Inputs,
+			Values: job.CommandValues{Inputs: inputs, Steps: shown, Run: values.Run}})
+		if err == nil {
+			v.Prompt = question
 		}
 	}
 	pv, _ := runs.PreviewStep(j, st.ID, shown, inputs, "")

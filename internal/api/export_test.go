@@ -35,3 +35,6 @@ func (s *Server) SetToolbed(o toolbed.Options) *toolbed.Service {
 	s.toolbed = toolbed.New(s.st, o).WithWorkspaces(s.ws).WithRuns(s.runs).WithAlerts(s.alerts).WithConnectors(s.connectors)
 	return s.toolbed
 }
+
+// WireConnections gives the runs the connections of the server, as the daemon does.
+func (s *Server) WireConnections() { s.runs.WithActions(s.connectors) }

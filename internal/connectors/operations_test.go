@@ -197,7 +197,9 @@ func TestOperations(t *testing.T) {
 	}
 
 	// The kit of the run limits the connections.
-	if _, err = call(connectors.CallOpts{Operation: "rows", RunID: "run_other"}); !errors.Is(err, connectors.ErrConnectorNotKit) {
+	var nk *connectors.NotKitError
+	if _, err = call(connectors.CallOpts{Operation: "rows", RunID: "run_other"}); !errors.Is(err, connectors.ErrConnectorNotKit) ||
+		!errors.As(err, &nk) || nk.Slug != "warehouse" || nk.Title != "warehouse" || nk.ID == "" {
 		t.Fatalf("kit: %v", err)
 	}
 

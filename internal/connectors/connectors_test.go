@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -1588,9 +1589,15 @@ func TestCLIActionEnv(t *testing.T) {
 			MCP: &manifest.MCPAction{Command: "tool-mcp"},
 		}
 	})
+	e.Inputs = map[string]string{"USER_KEY": "secret:shared", "REGION": "eu"}
 	c, err := svc.Create(ctx, e)
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, name := range []string{"OWN_KEY", "REGION"} {
+		if err := connectors.NewFolder(c.ID).SetSecret(name, "own-value"); err != nil {
+			t.Fatal(err)
+		}
 	}
 	check := func(wantLogin string) {
 		t.Helper()
@@ -1600,6 +1607,10 @@ func TestCLIActionEnv(t *testing.T) {
 		}
 		if len(acts) != 1 {
 			t.Fatalf("actions = %+v", acts)
+		}
+		// An input wins over an owned secret of the same name.
+		if want := map[string]string{"USER_KEY": "shared", "OWN_KEY": "tool/OWN_KEY"}; !maps.Equal(acts[0].SecretEnv, want) {
+			t.Fatalf("secret env = %v, want %v", acts[0].SecretEnv, want)
 		}
 		env := acts[0].Env
 		f := connectors.NewFolder(c.ID)

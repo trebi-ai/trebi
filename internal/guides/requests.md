@@ -13,6 +13,7 @@ A request is a decision point that a job run opens for a person. It is a batch o
 - Ask before an action that a person must approve: a merge, a sent mail, a public comment, a payment.
 - For a mail that a person must approve, bind the send or the save to an action of the form. Trebi then does it on the answer ("Let Trebi do the action").
 - Ask when the job cannot continue without a fact that only a person has.
+- A command step of a step job cannot open a request: the call fails with `step_cannot_ask`. Put an ask step before it (`trebi guide step-jobs`, "Ask a person").
 - Do not ask for a thing that the job can decide alone. Every request stops the work until a person answers.
 
 ## One request for each turn

@@ -9,7 +9,10 @@ import (
 
 	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
+	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/requests"
+	"github.com/trebi-ai/trebi/internal/runs"
+	"github.com/trebi-ai/trebi/internal/stepactions"
 	"github.com/trebi-ai/trebi/internal/tools"
 )
 
@@ -25,7 +28,7 @@ func (s *Server) routeConnectorOperations(mux *http.ServeMux) {
 
 // operations builds the operations runner over the current services.
 func (s *Server) operations() *connectors.Operations {
-	return connectors.NewOperations(s.connectors, s.runs, opAsker{s}, s.sendGate, s.outbox).WithJournal(s.jr)
+	return connectors.NewOperations(s.connectors, s.runs, s.asker(), s.sendGate, s.outbox).WithJournal(s.jr)
 }
 
 func writeOperationErr(w http.ResponseWriter, s *Server, err error) {
@@ -48,6 +51,8 @@ func writeOperationErr(w http.ResponseWriter, s *Server, err error) {
 	case errors.As(err, &confirm):
 		writeErrDetails(w, http.StatusConflict, "confirm_required", err.Error(),
 			map[string]any{"operation": confirm.Operation, "title": confirm.Title, "summary": confirm.Summary})
+	case errors.Is(err, requests.ErrStepRun):
+		writeErr(w, http.StatusConflict, codeStepCannotAsk, err.Error())
 	case errors.As(err, &appr):
 		writeErrDetails(w, http.StatusConflict, "approval_required", err.Error(), map[string]any{"request_id": appr.RequestID})
 	case errors.As(err, &call):
@@ -86,8 +91,8 @@ func (s *Server) writeOperationRefusal(w http.ResponseWriter, e *connectors.Reci
 		return
 	}
 	f := s.newRecipientRefusal(ws, e.Caller.Sender, e.Caller.RunID, e.Policy, e.Outside)
-	f.channel = true
-	s.raiseRecipientRefusal(ctx, f)
+	f.Channel = true
+	s.alerts.RaiseRecipientRefused(ctx, f.RecipientRefused)
 	f.write(w)
 }
 
@@ -96,12 +101,20 @@ func (s *Server) handleOperationsList(w http.ResponseWriter, r *http.Request) {
 	if a, ok := tools.ActorFrom(r.Context()); ok && a.WorkspaceID != "" {
 		ws = a.WorkspaceID
 	}
-	list, err := s.operations().List(r.Context(), ws, r.PathValue("ref"))
+	ops, ref, list := s.operations(), r.PathValue("ref"), []connectors.OperationView{}
+	send, err := ops.SendAction(r.Context(), ws, ref)
+	if ref != job.EmailConnector { // no stored connection has that name
+		list, err = ops.List(r.Context(), ws, ref)
+	}
 	if err != nil {
 		writeOperationErr(w, s, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": list})
+	out := map[string]any{"items": list}
+	if send != nil {
+		out["send"] = send
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) handleOperationCall(w http.ResponseWriter, r *http.Request) {
@@ -124,6 +137,7 @@ func (s *Server) handleOperationCall(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := s.operations().Call(r.Context(), c)
 	if err != nil {
+		s.recordNotKit(r.Context(), c.RunID, err)
 		writeOperationErr(w, s, err)
 		return
 	}
@@ -166,35 +180,29 @@ func (s *Server) handleConnectorMCP(w http.ResponseWriter, r *http.Request) {
 		call.RunID = a.RunID
 		call.Agent = a.Kind != tools.ActorMobile
 	}
-	proxy := connectors.NewMCPProxy(s.operations(), opAsker{s}, nil)
+	proxy := connectors.NewMCPProxy(s.operations(), s.asker(), nil)
 	if err := proxy.Serve(w, r, call); err != nil {
+		s.recordNotKit(r.Context(), call.RunID, err)
 		writeOperationErr(w, s, err)
 	}
 }
 
-// opAsker turns a call in state ask into a confirm request of the run.
-type opAsker struct{ s *Server }
-
-func (a opAsker) UseApproval(ctx context.Context, runID, target string) (bool, error) {
-	return a.s.requests.UseApproval(ctx, runID, target)
+// recordNotKit keeps the connection that a call of a run cannot use.
+func (s *Server) recordNotKit(ctx context.Context, runID string, err error) {
+	var e *connectors.NotKitError
+	if errors.As(err, &e) {
+		s.runs.RecordRefused(ctx, runID, runs.AccessEntry{ID: e.ID, Slug: e.Slug, Title: e.Title})
+	}
 }
 
-// Ask opens one approval form for the call. The form and the request have
-// the same title, and the form carries the call for the screen.
-func (a opAsker) Ask(ctx context.Context, q connectors.ApprovalAsk) (string, error) {
-	c := q.Call
-	r, err := a.s.requests.CreateSystem(ctx, q.RunID, requests.CreateOpts{
-		Source: requests.SourceOperation, Title: q.Title, Summary: q.Summary,
-		Forms: []requests.FormOpts{{Type: requests.TypeConfirm, Title: q.Title, Summary: q.Summary, Target: q.Target,
-			Payload: requests.Payload{Operation: &requests.Call{
-				Connection: c.Connection, Operation: c.Operation, Input: c.Input,
-				ConnectionID: c.ConnectionID, ConnectionTitle: c.ConnectionTitle, OperationLabel: c.OperationLabel,
-				Recipients: c.Recipients, Subject: c.Subject, Text: c.Text, TextFormat: c.TextFormat,
-				Sends: c.Sends, RecipientKind: c.RecipientKind, From: c.From,
-			}},
-			Allow: []requests.Decision{requests.DecisionApprove, requests.DecisionReject}}},
-	})
-	return r.ID, err
+// opAsker is the asker of the operations, with the wait of an MCP elicitation.
+type opAsker struct {
+	connectors.Asker
+	s *Server
+}
+
+func (s *Server) asker() opAsker {
+	return opAsker{Asker: stepactions.NewAsker(func() *requests.Service { return s.requests }), s: s}
 }
 
 // Elicit opens a form request for an MCP elicitation and waits for the

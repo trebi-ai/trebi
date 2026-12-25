@@ -65,6 +65,11 @@ const (
 	StepEndIf      StepEnd = "if"       // if: was false
 	StepEndBypass  StepEnd = "bypass"   // a check that a launch with SkipChecks passed
 	StepEndChild   StepEnd = "child"    // the child run failed
+	StepEndAccess  StepEnd = "access"   // Trebi refused a connection that the job does not have; no retry
+
+	StepEndAnswered StepEnd = "answered"  // a person answered the question
+	StepEndRejected StepEnd = "rejected"  // a person answered Reject
+	StepEndNoAnswer StepEnd = "no_answer" // the question expired, or a person dismissed it
 )
 
 // MatchResult is the result of the match of a check step or of a when: gate.
@@ -102,9 +107,15 @@ type RunStep struct {
 	ChildQueueID string         `json:"child_queue_id,omitempty"` // the queue row of a Job step, until its run starts
 	CopiedFrom   string         `json:"copied_from,omitempty"`
 	Match        *MatchResult   `json:"match,omitempty"`
+	Refused      *AccessEntry   `json:"refused,omitempty"`    // the connection that Trebi refused the try
+	RequestID    string         `json:"request_id,omitempty"` // the request that asks a person
+	Waiting      bool           `json:"waiting,omitempty"`    // the step waits for the answer
+	HeldID       string         `json:"held_id,omitempty"`    // the inbox item of a message that waits for a person
 
 	// session is the visor session of the try. It stays in the package.
 	session string
+	// final says that the failed try gets no other try.
+	final bool
 }
 
 // PlannedStep is one step of the plan as the UI lists it. It holds names,
@@ -119,6 +130,12 @@ type PlannedStep struct {
 	Tries   int          `json:"tries"`            // the max tries at launch
 	Inputs  []string     `json:"inputs,omitempty"` // input names only
 	Secrets []string     `json:"secrets,omitempty"`
+
+	Connection string `json:"connection,omitempty"` // of an action step
+	Action     string `json:"action,omitempty"`
+
+	// typed says that a person types the answer of the step as a text.
+	typed bool
 }
 
 // StepsSummary is the short step state on a run row (D9), so that a list row
@@ -175,22 +192,30 @@ type StepSource interface {
 	StepJobErrors(ctx context.Context, j *job.Job) job.IssueList
 }
 
+// stepGiven holds the resolved connections and tools of one step run. They
+// hold secret values, so they stay in memory.
+type stepGiven struct {
+	actions []ConnectorAction
+	tools   ToolView
+}
+
 // stepRun is the loop of one live step run.
 type stepRun struct {
 	svc    *Service
 	run    *Run
 	plan   StepRunPlan
 	token  string
-	tools  ToolView
+	given  *stepGiven        // nil until the first try that needs it
 	folder map[string]string // the .env values of the launch; memory only
 	// resume and resumeSess name the try that a restart found in progress.
-	// resumeSess is nil for the child of a Prompt step.
+	// resumeSess is nil for the child of a step, an ask step and an action step.
 	resume     *RunStep
 	resumeSess *visor.Session
 	cancel     context.CancelFunc
 	done       chan struct{}
-	// childDone gets a signal when the child run of a step ends.
-	childDone chan struct{}
+	// wake gets a signal when the child run of a step ends, or when the
+	// request of a step closes.
+	wake chan struct{}
 
 	mu  sync.Mutex
 	cur *visor.Session
@@ -289,7 +314,8 @@ func (s *Service) SetStepSource(src StepSource) { s.stepSrc = src }
 func (p StepRunPlan) Planned() []PlannedStep {
 	out := make([]PlannedStep, 0, len(p.Steps))
 	for i, st := range p.Steps {
-		ps := PlannedStep{ID: st.ID, Name: st.Name, Type: st.Type(), Index: i, If: st.If, OnFail: st.OnFail, Tries: st.Retry.Tries()}
+		ps := PlannedStep{ID: st.ID, Name: st.Name, Type: st.Type(), Index: i, If: st.If, OnFail: st.OnFail, Tries: st.Retry.Tries(),
+			Connection: st.Connection, Action: st.Action, typed: st.Answer == job.AnswerText}
 		for _, in := range st.Inputs {
 			ps.Inputs = append(ps.Inputs, in.Name)
 		}
@@ -427,8 +453,8 @@ func stepEndedEvent(run *Run, row RunStep) store.BusEvent {
 }
 
 // newStepRun builds the loop of one step run.
-func newStepRun(s *Service, run *Run, plan StepRunPlan, token string, tools ToolView, folder map[string]string) *stepRun {
-	return &stepRun{svc: s, run: run, plan: plan, token: token, tools: tools, folder: folder, done: make(chan struct{}), childDone: make(chan struct{}, 1)}
+func newStepRun(s *Service, run *Run, plan StepRunPlan, token string, given *stepGiven, folder map[string]string) *stepRun {
+	return &stepRun{svc: s, run: run, plan: plan, token: token, given: given, folder: folder, done: make(chan struct{}), wake: make(chan struct{}, 1)}
 }
 
 // launchSteps opens a step run and starts its loop. It returns the run and no
@@ -451,7 +477,11 @@ func (s *Service) launchSteps(ctx context.Context, opts LaunchOpts) (*Run, strin
 	wd, _ := j.ResolvedWorkingDir(kit)
 	plan := newStepRunPlan(j, opts.Steps, cmp.Or(opts.WorkingDir, wd), stepEnv(j, kit))
 	plan.SkipChecks, plan.Test = opts.SkipChecks, opts.Role == RoleTest
-	if is := slices.Concat(j.Issues(false), plan.Issues(), s.stepSrc.StepJobErrors(ctx, j)).Err(); is != nil {
+	is := slices.Concat(j.Issues(false), plan.Issues(), s.stepSrc.StepJobErrors(ctx, j)).Err()
+	if is == nil && plan.asks() && (s.asker == nil || !s.asker.Granted()) {
+		is = &job.Issue{Message: StepPlanText}
+	}
+	if is != nil {
 		run, ferr := s.FailBeforeLaunch(ctx, opts, EndStep, map[string]string{"message": is.Message})
 		return run, "", ferr
 	}
@@ -483,7 +513,10 @@ func (s *Service) launchSteps(ctx context.Context, opts LaunchOpts) (*Run, strin
 		_ = s.TerminateTurn(ctx, run.ID, run.TurnCount, StatusFailed, EndLaunch, nil) // the write error is the one to report
 		return nil, "", fmt.Errorf("prepare step run %s: %w", run.ID, err)
 	}
-	r := newStepRun(s, run, plan, opts.ActorToken, opts.Tools, folderEnv(opts))
+	s.recordGiven(ctx, run.ID, run.TurnCount, opts)
+	s.recordAccess(ctx, run.ID, opts.Actions)
+	s.recordTools(ctx, run.ID, opts.Tools)
+	r := newStepRun(s, run, plan, opts.ActorToken, &stepGiven{actions: opts.Actions, tools: opts.Tools}, folderEnv(opts))
 	// The turn is open. A request that ends now must not stop the loop.
 	if !s.startStepRun(context.WithoutCancel(ctx), r) {
 		run, err = s.Get(ctx, run.ID)
@@ -570,7 +603,7 @@ func (s *Service) recoverStepRun(ctx context.Context, run *Run) error {
 	if err != nil {
 		return err
 	}
-	r := newStepRun(s, run, *plan, string(token), ToolView{}, recoverFolder(run))
+	r := newStepRun(s, run, *plan, string(token), nil, recoverFolder(run))
 	for _, row := range rows {
 		if row.Status != StepRunning {
 			continue
@@ -581,6 +614,12 @@ func (s *Service) recoverStepRun(ctx context.Context, run *Run) error {
 			continue
 		case job.StepJob:
 			r.recoverJobChild(ctx, row)
+			continue
+		case job.StepAsk:
+			r.resume = &row
+			continue
+		case job.StepAction:
+			r.recoverAction(ctx, st, row)
 			continue
 		}
 		if vs, ok := s.followTry(ctx, row); ok {
@@ -691,17 +730,8 @@ func (r *stepRun) stepOf(row RunStep) job.Step {
 func (r *stepRun) loop(ctx context.Context) {
 	defer close(r.done)
 	defer r.svc.unregisterStepRun(r.run.ID, r)
-	if r.resume != nil {
-		if st := r.stepOf(*r.resume); st.Type() == job.StepPrompt || st.Type() == job.StepJob {
-			if r.followChild(ctx, st, *r.resume) {
-				return
-			}
-		} else {
-			r.setCurrent(r.resumeSess)
-			if r.watchTry(ctx, r.stepOf(*r.resume), *r.resume, r.resumeSess, r.paths(r.resume.StepID, r.resume.Try)) {
-				return
-			}
-		}
+	if r.resume != nil && r.resumeTry(ctx, *r.resume) {
+		return
 	}
 	for {
 		move, err := r.move(ctx)
@@ -713,6 +743,22 @@ func (r *stepRun) loop(ctx context.Context) {
 			return
 		}
 	}
+}
+
+// resumeTry goes on with the try that a restart found in progress. stopped is
+// true when ctx ended.
+func (r *stepRun) resumeTry(ctx context.Context, row RunStep) (stopped bool) {
+	st := r.stepOf(row)
+	switch st.Type() {
+	case job.StepPrompt, job.StepJob:
+		return r.followChild(ctx, st, row)
+	case job.StepAsk:
+		return r.followAsk(ctx, st, row)
+	case job.StepAction:
+		return r.resumeAction(ctx, st, row)
+	}
+	r.setCurrent(r.resumeSess)
+	return r.watchTry(ctx, st, row, r.resumeSess, r.paths(row.StepID, row.Try))
 }
 
 // move reads the rows and decides the next move. The move holds the values
@@ -825,18 +871,25 @@ func (sc stepScope) globals() map[string]any {
 
 // nextMove is the decision of the loop from the plan, the rows and the scope.
 func nextMove(plan StepRunPlan, rows []RunStep, sc stepScope) stepMove {
-	first, last := 0, len(plan.Steps)-1
-	if i, ok := planIndex(plan, plan.StartAt); ok {
-		first = i
-	}
-	if i, ok := planIndex(plan, plan.StopAfter); ok {
-		last = i
-	}
+	first, last := plan.span()
 	latest := latestRows(rows)
 	failing := sc.Failing
-	for i := first; i <= last; i++ {
-		st := plan.Steps[i]
-		if row, has := latest[st.ID]; has {
+	var rejects []string // the ask steps before step i that gave Reject
+	for i, st := range plan.Steps[:last+1] {
+		row, has := latest[st.ID]
+		if has && row.rejected() {
+			if !plan.handled(st.ID, max(i+1, first), last) {
+				if failing {
+					break // a reject does not hide the failure
+				}
+				return stepMove{Kind: moveEnd, Status: StatusSkipped, End: EndCheck}
+			}
+			rejects = append(rejects, st.ID)
+		}
+		if i < first {
+			continue
+		}
+		if has {
 			if m, decided := rowMove(plan, row, i, sc.Now); decided {
 				return m
 			}
@@ -846,7 +899,7 @@ func nextMove(plan StepRunPlan, rows []RunStep, sc stepScope) stepMove {
 			continue
 		}
 		// After a failure, only a step whose if: reads failed() or always() runs.
-		if failing && !cleanupIf.MatchString(st.If) {
+		if failing && !cleanupIf.MatchString(st.If) || plan.held(st, rejects) {
 			continue
 		}
 		sc.Failing = failing
@@ -878,7 +931,7 @@ func (sc stepScope) condition(plan StepRunPlan, i int) (string, *stepMove) {
 	}
 	// A test runs its step also when the condition is false. The first line
 	// of the log of the try says which it was.
-	tested := plan.Test && st.ID == plan.StopAfter
+	tested := plan.tests(st)
 	switch {
 	case tested && ok:
 		return fmt.Sprintf(stepIfTestTrueText, st.If), nil
@@ -966,6 +1019,12 @@ func (r *stepRun) runTry(ctx context.Context, m stepMove) bool {
 	}
 	if st.Type() == job.StepJob {
 		return r.runJobTry(ctx, st, idx, try, sc)
+	}
+	if st.Type() == job.StepAsk {
+		return r.runAskTry(ctx, st, row)
+	}
+	if st.Type() == job.StepAction {
+		return r.runActionTry(ctx, st, row, m.Note)
 	}
 	spec, start, err := r.trySpec(ctx, m, now)
 	if err != nil {
@@ -1055,10 +1114,43 @@ func stepDir(st job.Step, base string) string {
 	return filepath.Join(base, st.Cwd)
 }
 
-// tryEnv builds the env of a try and expands its secret references. extra
-// holds the secret references that the command of the step reads. It also
-// gives the env keys that hold a secret, by secret name.
+// resolveGiven gives the connections and the tools of the run. After a restart
+// it resolves them again from the row of the run. It keeps no failed result.
+// Only the loop calls it.
+func (r *stepRun) resolveGiven(ctx context.Context) (*stepGiven, error) {
+	if r.given != nil {
+		return r.given, nil
+	}
+	run := r.run
+	opts := LaunchOpts{
+		CreateOpts: CreateOpts{WorkspaceID: run.Workspace, JobID: run.JobID, JobName: run.JobName, Kind: run.Kind,
+			Runtime: RuntimeSteps, WorkingDir: run.WorkingDir, ActorToken: r.token},
+		ReopenRunID:   run.ID,
+		JobConnectors: r.svc.RunConnectors(ctx, run.ID),
+		JobSend:       r.svc.RunSendModes(ctx, run.ID),
+	}
+	for _, resolve := range []func(context.Context, *LaunchOpts) error{r.svc.resolveTemplate, r.svc.resolveActions, r.svc.resolveTools} {
+		if err := resolve(ctx, &opts); err != nil {
+			var le *ConnectorLoginError
+			if errors.As(err, &le) {
+				return nil, le // the plain text, with no wrap
+			}
+			return nil, err
+		}
+	}
+	r.given = &stepGiven{actions: opts.Actions, tools: opts.Tools}
+	return r.given, nil
+}
+
+// tryEnv builds the env of a try: the env of the connections and the tools,
+// and over it the env of the author with its secret references expanded.
+// extra holds the secret references that the command of the step reads. It
+// also gives the env keys that hold a secret, by secret name.
 func (r *stepRun) tryEnv(ctx context.Context, st job.Step, try int, extra map[string]string) (map[string]string, map[string]string, error) {
+	given, err := r.resolveGiven(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
 	merged := map[string]string{}
 	maps.Copy(merged, r.folder)
 	maps.Copy(merged, r.plan.Env)
@@ -1070,11 +1162,11 @@ func (r *stepRun) tryEnv(ctx context.Context, st job.Step, try int, extra map[st
 			secret[k] = name
 		}
 	}
-	env := map[string]string{}
+	author := map[string]string{}
 	if r.svc.secrets == nil {
 		for k := range merged {
 			if _, isRef := secret[k]; !isRef {
-				env[k] = merged[k]
+				author[k] = merged[k]
 			}
 		}
 	} else {
@@ -1082,15 +1174,28 @@ func (r *stepRun) tryEnv(ctx context.Context, st job.Step, try int, extra map[st
 		if err != nil {
 			return nil, nil, err
 		}
-		env = x.Env
-		for k := range secret {
-			if _, ok := env[k]; !ok {
-				delete(secret, k) // a secret with no value leaves the env
-			}
-		}
+		author = x.Env
 		r.svc.holdRunSecrets(r.run.ID, x.Used)
 	}
-	env["PATH"] = runPath(nil, r.tools)
+	for k := range secret {
+		if _, ok := author[k]; !ok {
+			delete(secret, k) // a secret with no value leaves the env
+		}
+	}
+	env := actionEnv(given.actions, given.tools)
+	path := env["PATH"]
+	maps.Copy(env, author)
+	held := map[string]secrets.Secret{}
+	for _, a := range given.actions {
+		for k, name := range a.SecretEnv {
+			// A key that a later part replaced does not hold this secret.
+			if v := a.Env[k]; secret[k] == "" && env[k] == v {
+				secret[k], held[name] = name, secrets.Secret(v)
+			}
+		}
+	}
+	r.svc.holdRunSecrets(r.run.ID, held)
+	env["PATH"] = path
 	env["TREBI_RUN_ID"], env["TREBI_RUN_TOKEN"] = r.run.ID, r.token
 	env["TREBI_STEP_ID"], env["TREBI_STEP_TRY"] = st.ID, strconv.Itoa(try)
 	return env, secret, nil
@@ -1177,18 +1282,18 @@ func (r *stepRun) endRow(ctx context.Context, st job.Step, row RunStep, res step
 	if end.IsZero() {
 		end = time.Now().UTC()
 	}
-	row.EndedAt, row.DurationMS = &end, max(end.Sub(row.StartedAt).Milliseconds(), 0)
+	row.EndedAt, row.DurationMS, row.Waiting = &end, max(end.Sub(row.StartedAt).Milliseconds(), 0), false
 	row.LogBytes, row.LogTruncated, row.OutBytes, row.OutTruncated = res.LogBytes, res.LogTruncated, res.OutBytes, res.OutTruncated
 	if exit := res.Exit; forced == "" && res.SpawnError == "" {
 		row.ExitCode = &exit
 	}
 	switch {
 	case forced != "":
-		row.Status, row.EndReason, row.Error = StepFailed, forced, cmp.Or(stepEndText(forced), row.Error)
+		row.Status, row.EndReason, row.Error = StepFailed, forced, cmp.Or(row.Error, stepEndText(forced))
 	case res.SpawnError != "":
 		row.Status, row.EndReason, row.Error = StepFailed, StepEndSpawn, stepSpawnText+res.SpawnError
 	case res.TimedOut:
-		row.Status, row.EndReason, row.Error = StepFailed, StepEndTimeout, stepTimeText
+		row.Status, row.EndReason, row.Error = StepFailed, StepEndTimeout, cmp.Or(row.Error, stepTimeText)
 	case res.Killed:
 		row.Status, row.EndReason, row.Error = StepFailed, StepEndKill, stepKillText
 	case st.Type() == job.StepCheck:
@@ -1196,7 +1301,10 @@ func (r *stepRun) endRow(ctx context.Context, st job.Step, row RunStep, res step
 	case res.Exit == 0:
 		row.Status, row.EndReason = StepOK, StepEndExit
 	default:
-		row.Status, row.EndReason, row.Error = StepFailed, StepEndExit, stepExitText
+		row.Status, row.EndReason, row.Error = StepFailed, StepEndExit, cmp.Or(row.Error, stepExitText)
+	}
+	if row.Refused = r.svc.stepRefused(ctx, row); row.Refused != nil && row.Status == StepFailed && row.EndReason == StepEndExit {
+		row.EndReason, row.Error = StepEndAccess, "This job has no access to "+row.Refused.Title+"."
 	}
 	switch {
 	case row.Status == StepOK:
@@ -1259,7 +1367,7 @@ func stepEndText(end StepEnd) string {
 // step or a Job step after its child failed or the time limit of the step
 // ended.
 func retryAt(st job.Step, row RunStep, res stepexec.Result, forced StepEnd, now time.Time) (time.Time, bool) {
-	if row.Try >= st.Retry.Tries() {
+	if row.final || row.Try >= st.Retry.Tries() {
 		return time.Time{}, false
 	}
 	switch forced {
@@ -1280,7 +1388,7 @@ func retryAt(st job.Step, row RunStep, res stepexec.Result, forced StepEnd, now 
 
 // killLeft ends each row of the run that still runs, after the loop stopped.
 // The child run of a step goes before its row, and the queue row of a Job
-// step that still waits is cancelled.
+// step or the message of an action step that still waits is cancelled.
 func (r *stepRun) killLeft(ctx context.Context) {
 	rows, err := r.svc.RunSteps(ctx, r.run.ID)
 	if err != nil {
@@ -1295,6 +1403,8 @@ func (r *stepRun) killLeft(ctx context.Context) {
 			r.killChild(ctx, row.ChildRunID)
 		case row.ChildQueueID != "":
 			r.cancelJobStep(ctx, row.ChildQueueID)
+		case row.Type == job.StepAction && r.svc.stepAct != nil:
+			r.svc.stepAct.StopAction(ctx, ActionCall{Run: r.run, Step: r.stepOf(row)})
 		}
 		res, _, _ := stepexec.ReadResult(stepTryPath(row.RunID, row.StepID, row.Try, stepResultSuffix))
 		r.endRow(ctx, r.stepOf(row), row, res, StepEndKill)

@@ -303,7 +303,7 @@ func (s *Server) handleJobGet(w http.ResponseWriter, r *http.Request) {
 		steps = j.StepViews()
 		s.fillJobAgents(r.Context(), row.WorkspaceID, row.Name, steps)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	out := map[string]any{
 		"runtime":         j.Runtime,
 		"on_fail":         j.OnFail,
 		"steps":           steps,
@@ -334,7 +334,11 @@ func (s *Server) handleJobGet(w http.ResponseWriter, r *http.Request) {
 		"archived_at": row.EffectiveArchivedAt(), "archived_with_agent": row.ArchivedAt == "" && row.OwnerArchivedAt != "",
 		"run_count": runCount,
 		"handoff":   map[string]any{"setting": handoff.Setting, "routed": routed, "allowed": handoff.Allowed(false)},
-	})
+	}
+	if j.IsSteps() {
+		out["connections"] = s.connectors.JobConnections(row.WorkspaceID, kit, j)
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // runsOnNow tells where a launch of a job or agent goes now. Until is the
@@ -670,8 +674,8 @@ func (s *Server) withCallers(ctx context.Context, out map[string]any, wsID, targ
 }
 
 // jobIssues lists the issues of a parsed job at the index name: the file
-// checks, the Job steps against the jobs that they call, then the problems
-// of the routes that name the job.
+// checks, the Job steps against the jobs that they call, the action steps
+// against their connections, then the problems of the routes that name the job.
 func (s *Server) jobIssues(ctx context.Context, wsID, name string, j *job.Job) job.IssueList {
 	var routed bool
 	var route job.IssueList
@@ -681,11 +685,19 @@ func (s *Server) jobIssues(ctx context.Context, wsID, name string, j *job.Job) j
 	out := slices.Concat(j.Issues(routed), j.StepJobIssues(s.ws.StepJobs(ctx, wsID)), route)
 	if s.connectors != nil {
 		out = append(out, s.connectors.KitSendIssues(ctx, wsID, name, j)...)
+		out = append(out, s.connectors.StepActionIssues(ctx, wsID, name, j)...)
 	}
 	out = append(out, j.ThreadIssues(func(id string) bool {
 		c, err := s.conv.Get(ctx, id)
 		return err == nil && c.TakesResultsOf(wsID, job.OwnerOf(name))
 	})...)
+	if !s.requests.Granted() {
+		for _, st := range j.Steps {
+			if st.Type() == job.StepAsk {
+				out = append(out, job.Issue{Path: "steps." + st.ID + ".ask", Code: job.CodePlanRequired, Severity: job.SeverityWarning, Message: runs.StepPlanText})
+			}
+		}
+	}
 	return out
 }
 

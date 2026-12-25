@@ -57,13 +57,23 @@ func (s *Service) StepJobs(ctx context.Context, workspaceID string) job.StepJobs
 	return newStepJobs(jobs)
 }
 
-// StepJobErrors gives the issues of the Job steps of j. Each is an error. The
-// jobs of the workspace that cannot be read give none.
+// StepActionCheck lists the issues of the action steps of the job at the
+// index name. The connections service has it: this package cannot import it.
+type StepActionCheck func(ctx context.Context, wsID, name string, j *job.Job) job.IssueList
+
+// WithStepActions sets the check of the action steps.
+func (s *Service) WithStepActions(c StepActionCheck) *Service {
+	s.stepActions = c
+	return s
+}
+
+// StepJobErrors gives the issues of the Job steps and of the action steps of
+// j. Each is an error. The jobs of the workspace that cannot be read give none.
 func (s *Service) StepJobErrors(ctx context.Context, j *job.Job) job.IssueList {
 	if j == nil {
 		return nil
 	}
-	return j.StepJobIssues(s.StepJobs(ctx, j.WorkspaceID))
+	return append(j.StepJobIssues(s.StepJobs(ctx, j.WorkspaceID)), s.stepActionErrors(ctx, j, nil)...)
 }
 
 // StepCaller is one Job step of the workspace that calls a job. Issues are

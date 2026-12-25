@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -63,7 +64,9 @@ func jobStepSubcommand() *cli.Command {
 			},
 			{
 				Name: "add", Usage: "add a step to a job", ArgsUsage: "<job> [<id>]",
-				Flags: stepAddFlags(), Action: runJobStepAdd,
+				// A value, an option and a one-of type can hold a comma.
+				DisableSliceFlagSeparator: true,
+				Flags:                     stepAddFlags(), Action: runJobStepAdd,
 			},
 			{
 				Name: "set", Usage: "change keys of one step; an empty value or null removes a key", ArgsUsage: "<job> <step> KEY=VALUE…",
@@ -172,9 +175,15 @@ func stepAddFlags() []cli.Flag {
 		&cli.StringFlag{Name: "prompt", Usage: "the prompt of a prompt step; the agent of the job runs it"},
 		&cli.StringFlag{Name: "prompt-file", Usage: "a file of the job folder with the prompt"},
 		&cli.StringFlag{Name: "job", Usage: "a job of the workspace that the step starts and waits for"},
+		&cli.StringFlag{Name: "ask", Usage: "the question of a step that asks a person and waits; each --input shows with it"},
+		&cli.StringSliceFlag{Name: "option", Usage: "an answer to pick from, for --ask; give at least two (repeatable)"},
+		&cli.StringFlag{Name: "answer", Usage: "text: the person types the answer to --ask; the default is approve or reject"},
+		&cli.StringFlag{Name: "no-answer", Usage: "stop (default) or reject: what the step does when no answer comes in time"},
+		&cli.StringFlag{Name: "connection", Usage: "the connection of a step that does an action, or email; needs --action"},
+		&cli.StringFlag{Name: "action", Usage: "the action of --connection: an operation of the connection, or send"},
 		&cli.StringFlag{Name: "harness", Usage: "the agent tool of a prompt step"},
 		&cli.StringFlag{Name: "model", Usage: "the model of a prompt step"},
-		&cli.StringSliceFlag{Name: "input", Usage: "step input, name=reference or name=value (repeatable)"},
+		&cli.StringSliceFlag{Name: "input", Usage: "step input, name=reference or name=value; with --connection also a JSON list or map (repeatable)"},
 		&cli.StringSliceFlag{Name: "output", Usage: "step output, name=type; types: string, number, integer, boolean, line, text, one-of:a,b,c (repeatable)"},
 		&cli.StringFlag{Name: "required", Usage: "the outputs that must have a value, comma-separated"},
 		&cli.IntFlag{Name: "retry", Usage: "the number of tries of the step, 1 to 10"},
@@ -182,7 +191,7 @@ func stepAddFlags() []cli.Flag {
 		&cli.Float64Flag{Name: "retry-backoff", Usage: "each next wait is this times longer"},
 		&cli.StringFlag{Name: "retry-on-exit", Usage: "retry only these exit codes, comma-separated"},
 		&cli.StringFlag{Name: "allow-exit", Usage: "the exit codes that count as success, comma-separated"},
-		&cli.StringFlag{Name: "timeout", Usage: "the time limit of the step, for example 20m"},
+		&cli.StringFlag{Name: "timeout", Usage: "the time limit of the step, for example 20m; the longest wait of --ask, 24h by default"},
 		&cli.StringFlag{Name: "if", Usage: "a condition that reads the steps before it"},
 		&cli.StringFlag{Name: "on-fail", Usage: "stop, continue, or agent"},
 		&cli.StringFlag{Name: "cwd", Usage: "the folder of the command"},
@@ -274,13 +283,17 @@ func stepShowLines(s job.StepView) [][2]string {
 	lines := [][2]string{
 		{"id", s.ID}, {"index", strconv.Itoa(s.Index)}, {"name", s.Name}, {"type", string(s.Type)}, {"run", s.Run},
 		{"match", s.Match}, {"extract", s.Extract}, {"prompt", s.Prompt}, {"prompt_file", s.PromptFile}, {"job", s.Job},
-		{"job_agent", s.JobAgent}, {"harness", s.Harness}, {"model", s.Model}, {"timeout", s.Timeout},
+		{"job_agent", s.JobAgent}, {"ask", s.Ask}, {"options", jsonText(s.Options)}, {"answer", s.Answer}, {"no_answer", string(s.NoAnswer)}, {"connection", s.Connection}, {"action", s.Action}, {"harness", s.Harness}, {"model", s.Model}, {"timeout", s.Timeout},
 		{"on_fail", string(s.OnFail)}, {"if", s.If}, {"rules", s.Rules},
 	}
-	lines = append(lines, [][2]string{{"inputs", jsonText(s.Inputs)}, {"outputs", jsonText(s.Outputs)}, {"retry", jsonText(s.Retry)}}...)
+	in := [2]string{"inputs", jsonText(s.Inputs)}
+	if s.Type == job.StepAction {
+		in = [2]string{"input_values", jsonText(s.InputValues)}
+	}
+	lines = append(lines, [][2]string{in, {"outputs", jsonText(s.Outputs)}, {"retry", jsonText(s.Retry)}}...)
 	out := lines[:0]
 	for _, line := range lines {
-		// on_fail stop is the default; an empty block is not set.
+		// stop is the default of on_fail and no_answer; an empty block is not set.
 		if line[1] != "" && line[1] != "stop" && line[1] != "{}" && line[1] != "[]" && line[1] != "null" {
 			out = append(out, line)
 		}
@@ -336,7 +349,11 @@ func runJobStepAdd(_ context.Context, c *cli.Command) error {
 		return err
 	}
 	fmt.Fprintf(outWriter(c), "Added step %s (%d of %d).\n", out.Step, out.Index, len(steps.Steps))
-	if outputs := sortedKeys(def["outputs"]); len(outputs) > 0 {
+	outputs := sortedKeys(def["outputs"])
+	if def["ask"] != nil {
+		outputs = []string{"answer", "note"}
+	}
+	if len(outputs) > 0 {
 		fmt.Fprintf(outWriter(c), "Outputs: %s.\n", strings.Join(outputs, ", "))
 	}
 	return issueNotes(c, out.Issues)
@@ -363,7 +380,8 @@ func stepDefinition(c *cli.Command) (map[string]any, error) {
 	for flag, key := range map[string]string{
 		"name": "name", "run": "run", "match": "match", "extract": "extract", "prompt": "prompt",
 		"prompt-file": "prompt_file", "job": "job", "harness": "harness", "model": "model", "timeout": "timeout",
-		"if": "if", "on-fail": "on_fail", "cwd": "cwd",
+		"if": "if", "on-fail": "on_fail", "cwd": "cwd", "ask": "ask", "answer": "answer", "no-answer": "no_answer",
+		"connection": "connection", "action": "action",
 	} {
 		if v := c.String(flag); v != "" {
 			def[key] = v
@@ -384,12 +402,25 @@ func stepDefinition(c *cli.Command) (map[string]any, error) {
 			def[key] = kv
 		}
 	}
+	if in, ok := def["inputs"].(map[string]string); ok && def["connection"] != nil {
+		values := make(map[string]any, len(in))
+		for k, v := range in {
+			values[k] = v
+			if strings.HasPrefix(v, "[") || strings.HasPrefix(v, "{") {
+				values[k] = request.StepSetValue(k, v)
+			}
+		}
+		def["inputs"] = values
+	}
 	outputs, err := stepOutputs(c)
 	if err != nil {
 		return nil, err
 	}
 	if len(outputs) > 0 {
 		def["outputs"] = outputs
+	}
+	if options := c.StringSlice("option"); len(options) > 0 {
+		def["options"] = options
 	}
 	if v := c.String("allow-exit"); v != "" {
 		if def["allow_exit"], err = exitCodes(v, "--allow-exit"); err != nil {
@@ -725,6 +756,13 @@ type stepPreviewReply struct {
 	If         string          `json:"if"`
 	IfResult   *bool           `json:"if_result"`
 	Missing    []string        `json:"missing"`
+
+	Connection  string         `json:"connection"`
+	Action      string         `json:"action"`
+	ActionLabel string         `json:"action_label"`
+	ReadOnly    bool           `json:"readonly"`
+	State       string         `json:"state"`
+	Inputs      map[string]any `json:"inputs"`
 }
 
 // runJobStepTest tests one saved step of a job. A test runs the step for
@@ -765,6 +803,11 @@ func runJobStepTest(ctx context.Context, c *cli.Command) error {
 	runID := mapStr(run, "id")
 	if !c.Bool("json") {
 		fmt.Fprintf(outWriter(c), "Started test %s of step %s.\n", runID, step)
+		t.Show = true
+		var v stepPreviewReply // only a note: the test runs with no preview too
+		if err := client.DoHTTP(request.BuildJobStepTest(name, workspaceFlag(c), step, t), &v); err == nil && v.Action != "" && !v.ReadOnly {
+			fmt.Fprintf(outWriter(c), "It does the action for real: %s on %s.\n", cmp.Or(v.ActionLabel, v.Action), v.Connection)
+		}
 	}
 	if c.Bool("follow") && runID != "" {
 		w := &runWatch{client: client, out: outWriter(c), json: c.Bool("json")}
@@ -801,7 +844,10 @@ func stepTestShow(c *cli.Command, v stepPreviewReply) {
 			fmt.Fprintf(w, "%s %s\n", line[0], line[1])
 		}
 	}
-	if len(v.Stdin) != 0 && string(v.Stdin) != "null" {
+	switch {
+	case v.Action != "":
+		fmt.Fprintf(w, "connection %s\naction %s %s\ninputs %s\n", v.Connection, v.Action, actionNote(v), jsonText(v.Inputs))
+	case len(v.Stdin) != 0 && string(v.Stdin) != "null":
 		fmt.Fprintf(w, "stdin %s\n", v.Stdin)
 	}
 	if len(v.Env) > 0 {
@@ -818,6 +864,18 @@ func stepTestShow(c *cli.Command, v stepPreviewReply) {
 		fmt.Fprintf(w, "if %s → %s\n", v.If, result)
 	}
 	fmt.Fprintln(w, "(--show: nothing runs)")
+}
+
+// actionNote says what a call of the action of a step does.
+func actionNote(v stepPreviewReply) string {
+	note := "changes data"
+	switch {
+	case v.State == "":
+		return "(not found)"
+	case v.ReadOnly:
+		note = "only reads"
+	}
+	return "(" + note + ", " + v.State + ")"
 }
 
 // stepTestRefused turns the refusal of a test that lacks a value into the

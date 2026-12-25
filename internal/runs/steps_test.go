@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	agentwire "github.com/trebi-ai/agent-wire"
+
 	"github.com/trebi-ai/trebi/internal/files"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/job"
@@ -297,6 +299,202 @@ func TestStepRunLost(t *testing.T) {
 	}
 }
 
+// TestStepRunUsesConnections: a command step and a check step get the env
+// and the programs of the connections of the agent and of the job, and the
+// run records them.
+func TestStepRunUsesConnections(t *testing.T) {
+	jobEnv := strings.Replace(connSteps(), "steps:\n", "env: {DB_KEY: job-value}\nsteps:\n", 1)
+	svc, _, _ := stepsFixture(t, stepJobs{"demo": connSteps(), "own": jobEnv})
+	conns := newStepConns(t)
+	svc.WithActions(conns)
+	given := func(o *runs.LaunchOpts) {
+		o.Kit = &job.KitYAML{Connectors: []string{"chat"}, Send: map[string]job.SendMode{"chat": job.SendDirect}}
+		o.JobConnectors, o.BypassOverlap = []string{"db"}, true
+	}
+	chat := redact.Marker("chat/CHAT_KEY")
+	both := chat + "|db-secret-1|sent"
+	first := launchSteps(t, svc, "demo", given)
+	waitTerminal(t, svc, first.ID)
+	for _, tc := range []struct {
+		name, want string
+		start      func() *runs.Run
+	}{
+		{"a launch", both, func() *runs.Run { return first }},
+		{"the job env wins", chat + "|job-value|sent", func() *runs.Run { return launchSteps(t, svc, "own", given) }},
+		{"a step test", both, func() *runs.Run {
+			return launchSteps(t, svc, "demo", given, func(o *runs.LaunchOpts) {
+				o.Role, o.FromStep, o.Steps = runs.RoleTest, "b", &runs.StepPlan{StopAfter: "b"}
+			})
+		}},
+		{"a retry from step b", both, func() *runs.Run {
+			base := retryBase(t)
+			given(&base)
+			prev, err := svc.Get(context.Background(), first.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			run, err := svc.RetryFrom(context.Background(), prev, "b", base)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return run
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run := waitTerminal(t, svc, tc.start().ID)
+			if run.Status != runs.StatusComplete {
+				t.Fatalf("run: status=%s end=%s rows %+v", run.Status, run.EndReason, stepRows(t, svc, run.ID))
+			}
+			for _, row := range stepRows(t, svc, run.ID) {
+				if row.Status == runs.StepCopied {
+					continue
+				}
+				if out := stepFile(t, svc, run.ID, row.StepID, false); out != tc.want {
+					t.Fatalf("step %s printed %q, want %q", row.StepID, out, tc.want)
+				}
+			}
+			access := svc.RunAccess(context.Background(), run.ID)
+			if !access.InKit("con_chat", "") || !access.InKit("con_db", "") || access.Send["con_chat"] != job.SendDirect {
+				t.Fatalf("access: %+v", access)
+			}
+			if len(run.Access) != 2 || run.Access[0].Title != "Chat" || run.Access[1].Slug != "db" {
+				t.Fatalf("run.access: %+v", run.Access)
+			}
+			res, err := svc.Resources(context.Background(), run.ID)
+			if err != nil || len(res.Connectors) != 2 || !res.Connectors[0].Given {
+				t.Fatalf("resources: %+v (err %v)", res, err)
+			}
+		})
+	}
+
+	conns.login = true
+	run := launchSteps(t, svc, "demo", given)
+	if run.Status != runs.StatusFailed || run.EndReason != runs.EndConnectorLogin || len(stepRows(t, svc, run.ID)) != 0 {
+		t.Fatalf("a missing login: status=%s end=%s", run.Status, run.EndReason)
+	}
+}
+
+// TestStepRunConnectionsSurviveRestart: the steps after a restart have the
+// connections, the programs and the read grant of the launch. A login that
+// ended fails the step that needs it.
+func TestStepRunConnectionsSurviveRestart(t *testing.T) {
+	jobs := stepJobs{"demo": stepText("id: a\n    run: sleep 0.5", "id: b\n    run: printf '%s|' \"$CHAT_KEY\"; chat-tool")}
+	for _, tc := range []struct {
+		name  string
+		login bool
+		err   string
+	}{
+		{"the connections", false, ""},
+		{"a login that ended", true, "The step did not start: log in again to Chat"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, st, v := stepsFixture(t, jobs)
+			conns := newStepConns(t)
+			svc.WithActions(conns)
+			ctx := context.Background()
+			run := launchSteps(t, svc, "demo", func(o *runs.LaunchOpts) {
+				o.Kit = &job.KitYAML{Connectors: []string{"chat"}}
+				o.JobSend = map[string]job.SendMode{"chat": job.SendDirect}
+				o.Trigger = &runs.TriggerCapture{EventID: "ev_1", Connector: "mail"}
+			})
+			waitStepSession(t, st, run.ID, "a")
+			svc.DetachStepRuns(ctx)
+			svc2 := restartSteps(t, jobs, st, v)
+			conns.login = tc.login
+			svc2.WithActions(conns)
+			svc2.RecoverSteps(ctx)
+			waitTerminal(t, svc2, run.ID)
+			rows := stepRows(t, svc2, run.ID)
+			if len(rows) != 2 || rows[0].Status != runs.StepOK || rows[1].Error != tc.err {
+				t.Fatalf("rows: %+v, want the error %q of step b", rows, tc.err)
+			}
+			if tc.login {
+				if rows[1].EndReason != runs.StepEndSpawn {
+					t.Fatalf("step b ended %s", rows[1].EndReason)
+				}
+				return
+			}
+			if out := stepFile(t, svc2, run.ID, "b", false); out != redact.Marker("chat/CHAT_KEY")+"|sent" {
+				t.Fatalf("step b printed %q", out)
+			}
+			access := svc2.RunAccess(ctx, run.ID)
+			if !access.InKit("con_chat", "") || access.Send["con_chat"] != job.SendDirect || !access.Granted("con_mail", "mail") {
+				t.Fatalf("access: %+v", access)
+			}
+		})
+	}
+}
+
+// TestStepRunMasksConnectionSecret: a secret of a connection is a marker in
+// the log, the printed output, the outputs and the match of a step, also
+// after a restart.
+func TestStepRunMasksConnectionSecret(t *testing.T) {
+	const show = `echo "{\"key\":\"$CHAT_KEY\"}"; echo "$CHAT_KEY" >&2`
+	jobs := stepJobs{"demo": stepText(
+		"id: a\n    run: '"+show+"'\n    outputs: {key: {type: string}}",
+		"id: wait\n    run: sleep 0.5",
+		"id: b\n    run: '"+show+"'\n    match: 'true'",
+	)}
+	svc, st, v := stepsFixture(t, jobs)
+	conns := newStepConns(t)
+	svc.WithActions(conns)
+	ctx := context.Background()
+	run := launchSteps(t, svc, "demo", func(o *runs.LaunchOpts) { o.JobConnectors = []string{"chat"} })
+	waitStepSession(t, st, run.ID, "wait")
+	svc.DetachStepRuns(ctx)
+	svc2 := restartSteps(t, jobs, st, v)
+	svc2.WithActions(conns)
+	svc2.RecoverSteps(ctx)
+	if done := waitTerminal(t, svc2, run.ID); done.Status != runs.StatusComplete {
+		t.Fatalf("run: status=%s end=%s", done.Status, done.EndReason)
+	}
+	mask := redact.Marker("chat/CHAT_KEY")
+	for _, step := range []string{"a", "b"} {
+		if out, lg := stepFile(t, svc2, run.ID, step, false), stepFile(t, svc2, run.ID, step, true); out != `{"key":"`+mask+`"}` || lg != mask {
+			t.Fatalf("step %s: printed %q, log %q", step, out, lg)
+		}
+	}
+	rows := stepRows(t, svc2, run.ID)
+	if m := rows[2].Match; rows[0].Outputs["key"] != mask || m == nil || m.Stdout != `{"key":"`+mask+"\"}\n" || m.Stderr != mask+"\n" {
+		t.Fatalf("outputs %v match %+v", rows[0].Outputs, m)
+	}
+}
+
+// TestStepRefusedConnection: a try that fails after Trebi refused it a
+// connection ends with the reason access and gets no other try. A command that
+// handles the refusal is ok. A refusal after the try changes nothing.
+func TestStepRefusedConnection(t *testing.T) {
+	slack := runs.AccessEntry{ID: "con_slack", Slug: "slack", Title: "Slack"}
+	for _, tc := range []struct {
+		name, step string
+		status     runs.StepStatus
+		end        runs.StepEnd
+		err        string
+	}{
+		{"exit 1", "run: sleep 0.5; exit 1\n    retry: {attempts: 3, delay: 10ms}", runs.StepFailed, runs.StepEndAccess, "This job has no access to Slack."},
+		{"a check with exit 1", "run: sleep 0.5; exit 1\n    match: 'true'", runs.StepFailed, runs.StepEndAccess, "This job has no access to Slack."},
+		{"exit 0", "run: sleep 0.5", runs.StepOK, runs.StepEndExit, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, st, _ := stepsFixture(t, stepJobs{"demo": stepText("id: a\n    " + tc.step)})
+			ctx := context.Background()
+			run := launchSteps(t, svc, "demo")
+			waitStepSession(t, st, run.ID, "a")
+			svc.RecordRefused(ctx, run.ID, runs.AccessEntry{ID: "con_x", Slug: "x", Title: "X"})
+			svc.RecordRefused(ctx, run.ID, slack)
+			waitTerminal(t, svc, run.ID)
+			svc.RecordRefused(ctx, run.ID, runs.AccessEntry{ID: "con_y", Slug: "y", Title: "Y"})
+			rows := stepRows(t, svc, run.ID)
+			if len(rows) != 1 || rows[0].Status != tc.status || rows[0].EndReason != tc.end || rows[0].Error != tc.err {
+				t.Fatalf("rows: %+v", rows)
+			}
+			if got := rows[0].Refused; got == nil || *got != slack {
+				t.Fatalf("refused: %+v", got)
+			}
+		})
+	}
+}
+
 // TestReaperStepsMaxDuration: the run limit ends a step run that runs past
 // it, a test of a step included. The try ends as killed.
 func TestReaperStepsMaxDuration(t *testing.T) {
@@ -483,4 +681,53 @@ func restartSteps(t *testing.T, jobs stepJobs, st *store.Store, host visor.Host)
 	svc.SetSessionHost(host)
 	t.Cleanup(func() { svc.DetachStepRuns(context.Background()) })
 	return svc
+}
+
+// stepConns resolves the connections of the step tests: chat, with a program
+// and a send mode, and db, with an MCP server. Each one has a secret in its
+// env. login makes each of them need a new login.
+type stepConns struct {
+	bin   string
+	login bool
+}
+
+func newStepConns(t *testing.T) *stepConns {
+	t.Helper()
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "chat-tool"), []byte("#!/bin/sh\nprintf sent\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return &stepConns{bin: bin}
+}
+
+func (c *stepConns) ResolveActions(_ context.Context, _ string, names []string, modes map[string]job.SendMode) ([]runs.ConnectorAction, error) {
+	if c.login {
+		return nil, &runs.ConnectorLoginError{Connector: "con_chat", Title: "Chat"}
+	}
+	var out []runs.ConnectorAction
+	for _, n := range names {
+		switch n {
+		case "chat", "con_chat":
+			out = append(out, runs.ConnectorAction{ID: "con_chat", Slug: "chat", Title: "Chat", BinDir: c.bin, Send: modes[n],
+				Env: map[string]string{"CHAT_KEY": "chat-secret-1"}, SecretEnv: map[string]string{"CHAT_KEY": "chat/CHAT_KEY"}})
+		case "db", "con_db":
+			out = append(out, runs.ConnectorAction{ID: "con_db", Slug: "db", Title: "Database",
+				MCP: &agentwire.MCPServer{Name: "db", URL: "http://db/mcp"}, Env: map[string]string{"DB_KEY": "db-secret-1"}})
+		default:
+			return nil, errors.New("connector " + n + " not found")
+		}
+	}
+	return out, nil
+}
+
+// GrantActions gives read access to mail, the trigger connection.
+func (c *stepConns) GrantActions(_ context.Context, _, connector string) (*runs.ConnectorAction, error) {
+	return &runs.ConnectorAction{ID: "con_" + connector, Slug: connector, Title: "Mail"}, nil
+}
+
+// connSteps is a command step and a check step that print the env of the
+// connections chat and db and call the program of chat.
+func connSteps() string {
+	const show = `printf '%s|%s|' "$CHAT_KEY" "$DB_KEY"; chat-tool`
+	return stepText("id: a\n    run: "+show, "id: b\n    run: "+show+"\n    match: 'true'")
 }

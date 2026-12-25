@@ -15,10 +15,13 @@ import (
 
 	"github.com/trebi-ai/trebi/internal/api"
 	"github.com/trebi-ai/trebi/internal/assistant"
+	"github.com/trebi-ai/trebi/internal/connectors"
+	"github.com/trebi-ai/trebi/internal/entitle"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/tools"
 	"github.com/trebi-ai/trebi/internal/waittest"
 )
 
@@ -67,6 +70,16 @@ steps:
   - {id: one, run: echo one}
   - {id: two, run: "sleep 0.5; exit 1"}
   - {id: three, run: "sleep 0.5; echo three"}
+---
+`
+
+// askJob is a step job that asks a person before its last step.
+const askJob = `---
+runtime: steps
+steps:
+  - {id: triage, run: echo, outputs: {title: {type: string}}}
+  - {id: ask, ask: "Open an issue for {{ title }}?", inputs: {title: steps.triage.title}}
+  - {id: file, run: echo filed}
 ---
 `
 
@@ -131,6 +144,22 @@ func TestJobStepsCRUD(t *testing.T) {
 		t.Fatalf("get: %d %v", code, one)
 	}
 
+	// A step that does an action of a connection of the agent.
+	addConnections(t, a.base, "crm")
+	writeFile(t, filepath.Join(a.wsDir, "agents", "ops", "AGENT.md"), "---\nharness: fake\nkit:\n  connectors: [crm]\n---\n\nRun.\n")
+	add(map[string]any{"definition": map[string]any{"id": "look", "connection": "crm", "action": "rows"}}, nil)
+	code, one, _ = a.call(t, "GET", root+"/look", nil)
+	if code != http.StatusOK || one["type"] != "action" || one["connection"] != "crm" || one["action"] != "rows" || fmt.Sprint(one["input_values"]) != "map[]" {
+		t.Fatalf("the action step: %d %v", code, one)
+	}
+	code, body, _ = a.call(t, "PATCH", root+"/look", map[string]any{"set": map[string]any{"action": "nope"}})
+	if code != http.StatusBadRequest || issuePath(body, 0) != "steps.look.action" {
+		t.Fatalf("an unknown action: %d %v", code, body)
+	}
+	if code, body, _ = a.call(t, "DELETE", root+"/look?confirm=1", nil); code != http.StatusOK {
+		t.Fatalf("remove: %d %v", code, body)
+	}
+
 	code, body, _ = a.call(t, "DELETE", root+"/prune_old_copies?confirm=1&note=not+needed", nil)
 	if code != http.StatusOK || body["action"] != "step_remove" || body["step"] != "prune_old_copies" || body["index"] != float64(1) {
 		t.Fatalf("remove: %d %v", code, body)
@@ -146,8 +175,8 @@ func TestJobStepsCRUD(t *testing.T) {
 			n++
 		}
 	}
-	if n < 7 {
-		t.Fatalf("%d job.updated frames for the 7 writes", n)
+	if n < 9 {
+		t.Fatalf("%d job.updated frames for the 9 writes", n)
 	}
 }
 
@@ -343,6 +372,31 @@ func TestJobCreateStepJob(t *testing.T) {
 	code, m, _ = a.call(t, "POST", "/v1/jobs/validate", map[string]any{"name": "draft", "agent": "ops", "steps": bad})
 	if code != http.StatusOK || m["ok"] != false {
 		t.Fatalf("validate a draft with a bad step: %d %v", code, m)
+	}
+}
+
+// TestJobValidateAskNoPlan: a plan with no requests gives a warning, and the
+// job stays valid.
+func TestJobValidateAskNoPlan(t *testing.T) {
+	draft := map[string]any{"name": "draft", "agent": "ops", "markdown": askJob}
+	plan := func(a *stepAPI) string {
+		code, m, _ := a.call(t, "POST", "/v1/jobs/validate", draft)
+		if code != http.StatusOK || m["ok"] != true {
+			t.Fatalf("validate: %d %v", code, m)
+		}
+		found := []string{}
+		for _, is := range m["issues"].([]any) {
+			if is := is.(map[string]any); is["code"] == "plan_required" {
+				found = append(found, fmt.Sprintf("%v %v: %v", is["severity"], is["path"], is["message"]))
+			}
+		}
+		return strings.Join(found, "\n")
+	}
+	if got := plan(newPlanStepAPI(t)); got != "warning steps.ask.ask: Ask a person needs Trebi Pro." {
+		t.Errorf("no plan: %q", got)
+	}
+	if got := plan(newPlanStepAPI(t, string(entitle.Requests))); got != "" {
+		t.Errorf("a plan with requests: %q", got)
 	}
 }
 
@@ -593,6 +647,16 @@ func TestRunRetryFromStep(t *testing.T) {
 	if code, m = retry("01FAILED", "three"); code != http.StatusConflict || !strings.Contains(errMsg(m), "step two") {
 		t.Fatalf("a step after a step with no result: %d %v", code, m)
 	}
+	// A Reject holds the steps after it.
+	asks := planJSON(t, a.stepJob(t, "asks", askJob))
+	a.seedRun(t, "01REJECT", a.jobID(t, "asks"), "job", "skipped", "check", map[string]any{"runtime": "steps", "steps_json": asks})
+	a.seedSteps(t, "01REJECT",
+		stepRow{step: "triage", try: 1, idx: 0, typ: "command", status: "ok", end: "exit", exit: &zero, ended: true},
+		stepRow{step: "ask", try: 1, idx: 1, typ: "ask", status: "ok", end: "rejected", ended: true},
+	)
+	if code, m = retry("01REJECT", "file"); code != http.StatusConflict || errCode(m) != "conflict" || !strings.Contains(errMsg(m), "Step 2 was rejected.") {
+		t.Fatalf("a step after a Reject: %d %v", code, m)
+	}
 	// A prompt run has no step to start at.
 	createTestJob(t, a.base, a.wsID, "plain")
 	a.seedRun(t, "01PROMPT", a.jobID(t, "plain"), "job", "failed", "sentinel", nil)
@@ -604,6 +668,113 @@ func TestRunRetryFromStep(t *testing.T) {
 	}
 	if run, _ = m["run"].(map[string]any); run != nil {
 		a.waitRunEnded(t, fmt.Sprint(run["id"]))
+	}
+}
+
+// TestStepSendAccess: a command step sends through a connection of its agent.
+// Trebi refuses it a connection that the job does not have, and the step names
+// that connection.
+func TestStepSendAccess(t *testing.T) {
+	a := newStepAPI(t)
+	a.s.WireConnections()
+	addConnections(t, a.base, "chat", "other")
+	post := func(path string) string {
+		return `curl -s -o /dev/null -w '%{http_code}' -X POST -H "` + tools.HeaderRunToken + `: $TREBI_RUN_TOKEN" -d '{"room":"r1","text":"hi"}' ` +
+			a.base + "/v1/connectors/" + path + " | tee /dev/stderr | grep -qv 403"
+	}
+	step := func(id, path string) string {
+		return "  - id: " + id + "\n    on_fail: continue\n    run: |\n      sleep 0.3\n      " + post(path) + "\n"
+	}
+	a.stepJob(t, "send", "---\nruntime: steps\nconnectors: [chat]\nsteps:\n"+step("kit", "chat/send")+step("kit_op", "chat/operations/rows/call")+
+		step("other", "other/send")+step("other_op", "other/operations/rows/call")+"---\n")
+	code, m, _ := a.call(t, "POST", "/v1/jobs/ops%2Fsend/run?workspace="+a.wsID, nil)
+	if code != http.StatusCreated {
+		t.Fatalf("launch: %d %v", code, m)
+	}
+	id := fmt.Sprint(m["id"])
+	a.waitRunEnded(t, id)
+	steps := a.steps(t, id)
+	if len(steps) != 4 {
+		t.Fatalf("steps: %v", steps)
+	}
+	for i, raw := range steps {
+		try := raw.(map[string]any)["tries"].([]any)[0].(map[string]any)
+		refused, _ := try["refused"].(map[string]any)
+		if i < 2 {
+			if try["status"] != "ok" || refused != nil {
+				t.Fatalf("a connection of the job: %v", try)
+			}
+			continue
+		}
+		if try["status"] != "failed" || try["end_reason"] != "access" || try["error"] != "This job has no access to OTHER." ||
+			refused["slug"] != "other" || refused["title"] != "OTHER" || refused["id"] == "" {
+			t.Fatalf("a connection that the job does not have: %v", try)
+		}
+	}
+}
+
+// TestRetryStepRunLogin: a step run that a missing login or a locked secret
+// source ended before its first step starts again with a plain retry. A retry
+// from a step that ended so keeps the steps that it reuses.
+func TestRetryStepRunLogin(t *testing.T) {
+	a := newStepAPI(t)
+	path := a.stepJob(t, "login", "---\nruntime: steps\nsteps:\n  - {id: one, run: sleep 0.3}\n  - {id: two, run: sleep 0.3}\n---\n")
+	a.seedRun(t, "01LOGIN", a.jobID(t, "login"), "job", "failed", "connector_login", map[string]any{"runtime": "steps"})
+	code, m, _ := a.call(t, "POST", "/v1/runs/01LOGIN/retry", nil)
+	if code != http.StatusCreated {
+		t.Fatalf("retry: %d %v", code, m)
+	}
+	id := fmt.Sprint(m["id"])
+	if done := a.waitRunEnded(t, id); done["status"] != "complete" {
+		t.Fatalf("the new run: %v", done)
+	}
+
+	zero, one := 0, 1
+	a.seedRun(t, "01BASE", a.jobID(t, "login"), "job", "failed", "step", map[string]any{"runtime": "steps", "steps_json": planJSON(t, path)})
+	a.seedSteps(t, "01BASE",
+		stepRow{step: "one", try: 1, idx: 0, typ: "command", status: "ok", end: "exit", exit: &zero, ended: true},
+		stepRow{step: "two", try: 1, idx: 1, typ: "command", status: "failed", end: "exit", exit: &one, ended: true},
+	)
+	a.seedRun(t, "01LOCKED", a.jobID(t, "login"), "job", "failed", "secrets_locked", map[string]any{"runtime": "steps", "from_step": "two", "previous_run_id": "01BASE"})
+	code, m, _ = a.call(t, "POST", "/v1/runs/01LOCKED/retry", nil)
+	run, _ := m["run"].(map[string]any)
+	if code != http.StatusCreated || m["from_step"] != "two" || fmt.Sprint(m["copied_steps"]) != "[one]" {
+		t.Fatalf("retry of a retry from a step: %d %v", code, m)
+	}
+	if done := a.waitRunEnded(t, fmt.Sprint(run["id"])); done["status"] != "complete" {
+		t.Fatalf("the new run from a step: %v", done)
+	}
+}
+
+// TestJobGetConnections: a step job lists the connections of its agent and
+// its own, also those that a linked job takes from its template. A prompt job
+// has no list.
+func TestJobGetConnections(t *testing.T) {
+	_, base, _ := startAPI(t)
+	addConnections(t, base, "chat", "other")
+	dir := t.TempDir()
+	const steps = "steps:\n  - {id: a, run: echo a}\n"
+	for path, text := range map[string]string{
+		"templates/flow/TEMPLATE.md":        "---\ntitle: Flow\n---\n\nWork.\n",
+		"templates/flow/jobs/linked/JOB.md": "---\ntitle: Linked\nconnectors: [other]\n---\n",
+		"agents/ops/AGENT.md":               "---\ndescription: Test agent.\ntemplate:\n  ref: flow\nkit:\n  connectors: [chat]\n---\n",
+		"agents/ops/linked/JOB.md":          "---\ntemplate: flow/linked\nruntime: steps\n" + steps + "---\n",
+		"agents/ops/own/JOB.md":             "---\nruntime: steps\nconnectors: [chat, email, gone]\n" + steps + "---\n",
+		"agents/ops/plain/JOB.md":           "---\nharness: fake\nconnectors: [other]\n---\n\nWork.\n",
+	} {
+		writeTestFile(t, filepath.Join(dir, path), text)
+	}
+	wsID := addWorkspace(t, base, dir, "conn-ws")
+	const chat = `{"from":"agent","slug":"chat","title":"CHAT"}`
+	for name, want := range map[string]string{
+		"own":    `[` + chat + `,{"from":"job","slug":"email","title":"Email"},{"from":"job","slug":"gone","title":"gone"}]`,
+		"linked": `[` + chat + `,{"from":"job","slug":"other","title":"OTHER"}]`,
+		"plain":  "null",
+	} {
+		code, m, _ := doJSON(t, "GET", base+"/v1/jobs/ops%2F"+name+"?workspace="+wsID, nil)
+		if got, _ := json.Marshal(m["connections"]); code != http.StatusOK || string(got) != want {
+			t.Errorf("%s: %d %s, want %s (parse error %v)", name, code, got, want, m["parse_error"])
+		}
 	}
 }
 
@@ -715,6 +886,99 @@ func TestStepTestShowTyped(t *testing.T) {
 	// An unknown step is not in the saved job: apply a change first (D12).
 	if code, m := a.stepTest(t, "pipeline", "nope", map[string]any{"show": true}); code != http.StatusNotFound || errCode(m) != "not_found" {
 		t.Fatalf("an unknown step: %d %v", code, m)
+	}
+}
+
+// TestStepTestShowAction: show gives the action, what it does and its state.
+// It calls nothing.
+func TestStepTestShowAction(t *testing.T) {
+	f := newSendFixture(t)
+	f.stepJob(t, "tell", `---
+runtime: steps
+steps:
+  - {id: a, run: echo, outputs: {who: {type: string}}}
+  - {id: mail, connection: shop, action: notify, inputs: {to: steps.a.who}}
+  - {id: tell, connection: chat, action: send, inputs: {to: friend, text: "Hi {{ steps.a.who }}"}}
+---
+`)
+	for _, tc := range []struct{ step, connection, action, label, inputs string }{
+		{"mail", "shop", "notify", "notify", "map[to:sam@x.io]"},
+		{"tell", "chat", "send", "Send a message", "map[text:Hi sam@x.io to:friend]"},
+	} {
+		code, m := f.e.do(t, http.MethodPost, "/v1/jobs/asker%2Ftell/steps/"+tc.step+"/test?workspace="+f.ws,
+			map[string]any{"show": true, "inputs": map[string]any{"steps.a.who": "sam@x.io"}})
+		if code != http.StatusOK || m["type"] != "action" || m["connection"] != tc.connection || m["action"] != tc.action || m["action_label"] != tc.label ||
+			m["readonly"] != nil || m["state"] != "on" || fmt.Sprint(m["inputs"]) != tc.inputs {
+			t.Fatalf("show %s: %d %v", tc.step, code, m)
+		}
+	}
+	if n, sent := f.calls(t), f.sentMessages(t); n != 0 || sent != 0 {
+		t.Fatalf("show ran %d programs and sent %d messages", n, sent)
+	}
+}
+
+// stepJob makes a job of the agent asker.
+func (f sendFixture) stepJob(t *testing.T, name, md string) {
+	t.Helper()
+	code, body := f.e.do(t, http.MethodPost, "/v1/jobs", map[string]any{"workspace": f.ws, "name": name, "agent": "asker", "markdown": md})
+	if code != http.StatusCreated {
+		t.Fatalf("create job %s: %d %v", name, code, body)
+	}
+}
+
+// TestStepRunSendsMessage: a step sends one message to a contact. A message
+// to another room waits for a person, and the run goes on.
+func TestStepRunSendsMessage(t *testing.T) {
+	f := newSendFixture(t)
+	conns := connectors.New(f.e.st, f.e.api.Workspaces(), nil)
+	if err := conns.Load(); err != nil {
+		t.Fatal(err)
+	}
+	f.e.api.Runs().WithActions(conns) // as the daemon does
+	for _, tc := range []struct {
+		to   string
+		held bool
+		sent int
+	}{{"friend", false, 1}, {"stranger", true, 1}} {
+		name := "tell-" + tc.to
+		f.stepJob(t, name, "---\nruntime: steps\nsteps:\n  - {id: tell, connection: chat, action: send, inputs: {to: "+tc.to+", text: Hi}, outputs: {sent: {type: boolean}}}\n---\n")
+		code, run := f.e.do(t, http.MethodPost, "/v1/runs?wait_ms=30000", map[string]any{"workspace": f.ws, "job": "asker/" + name})
+		if code != http.StatusCreated || run["status"] != "complete" {
+			t.Fatalf("%s: %d %v", name, code, run)
+		}
+		_, m := f.e.do(t, http.MethodGet, "/v1/runs/"+run["id"].(string)+"/steps", nil)
+		step := m["steps"].([]any)[0].(map[string]any)
+		try := step["tries"].([]any)[0].(map[string]any)
+		if step["status"] != "ok" || step["connection"] != "chat" || step["action"] != "send" || (try["held_id"] != "") != tc.held ||
+			(step["summary"] == "Held for a person") != tc.held {
+			t.Fatalf("%s: %v", name, step)
+		}
+		if items := f.heldItems(t); len(items) != 0 != tc.held || tc.held && items[0].ID != try["held_id"] {
+			t.Fatalf("%s: held items %+v, step %v", name, items, try)
+		}
+		if n := f.sentMessages(t); n != tc.sent {
+			t.Fatalf("%s: %d messages, want %d", name, n, tc.sent)
+		}
+	}
+}
+
+// TestOperationsListSend: a channel and the Trebi email have the built-in
+// send next to their operations.
+func TestOperationsListSend(t *testing.T) {
+	f := newSendFixture(t)
+	for _, tc := range []struct {
+		ref, label string
+		items      int
+	}{{"chat", "Send a message", 0}, {"email", "Send an email", 0}, {"shop", "", 3}} {
+		code, m := f.e.do(t, http.MethodGet, "/v1/connectors/"+tc.ref+"/operations?workspace="+f.ws, nil)
+		items, _ := m["items"].([]any)
+		send, _ := m["send"].(map[string]any)
+		if code != http.StatusOK || items == nil || len(items) != tc.items || (send != nil) != (tc.label != "") {
+			t.Fatalf("%s: %d %v", tc.ref, code, m)
+		}
+		if send != nil && (send["label"] != tc.label || send["state"] != "on" || send["input"] == nil) {
+			t.Fatalf("%s: %v", tc.ref, send)
+		}
 	}
 }
 
@@ -931,6 +1195,42 @@ func TestRunsListRoleAndCounts(t *testing.T) {
 	}
 }
 
+// TestStepTestAsk: show opens no question. The test asks a real question with
+// a mark and a short limit, and ends with the answer.
+func TestStepTestAsk(t *testing.T) {
+	a := newPlanStepAPI(t, string(entitle.Requests))
+	a.stepJob(t, "asks", askJob)
+	requests := func() []any {
+		_, m, _ := a.call(t, "GET", "/v1/requests", nil)
+		list, _ := m["requests"].([]any)
+		return list
+	}
+	typed := map[string]any{"inputs": map[string]any{"title": "Bug 7"}, "show": true}
+	code, m := a.stepTest(t, "asks", "ask", typed)
+	if code != http.StatusOK || m["type"] != "ask" || m["prompt"] != "Open an issue for Bug 7?" || fmt.Sprint(m["inputs"]) != "map[title:Bug 7]" || len(requests()) != 0 {
+		t.Fatalf("show: %d %v", code, m)
+	}
+	delete(typed, "show")
+	code, m = a.stepTest(t, "asks", "ask", typed)
+	run, _ := m["run"].(map[string]any)
+	if code != http.StatusCreated || run["role"] != "test" {
+		t.Fatalf("test: %d %v", code, m)
+	}
+	waittest.Until(t, "the question", func() bool { return len(requests()) == 1 })
+	req := requests()[0].(map[string]any)
+	until, err := time.Parse(time.RFC3339Nano, fmt.Sprint(req["expires_at"]))
+	if err != nil || time.Until(until) > 10*time.Minute || req["title"] != "Test: Open an issue for Bug 7?" || req["run_id"] != run["id"] {
+		t.Fatalf("the question: %v (%v)", req, err)
+	}
+	if code, m, _ := a.call(t, "POST", fmt.Sprintf("/v1/requests/%v/answer", req["id"]), answerAll(map[string]any{"decision": "approve"}, 0)); code != http.StatusOK {
+		t.Fatalf("answer: %d %v", code, m)
+	}
+	done := a.waitRunEnded(t, fmt.Sprint(run["id"]))
+	if steps := a.steps(t, fmt.Sprint(run["id"])); done["status"] != "complete" || steps[1].(map[string]any)["summary"] != "Approve" || steps[2].(map[string]any)["status"] != "not_run" {
+		t.Fatalf("the test: %v %v", done["status"], steps)
+	}
+}
+
 func (a *stepAPI) call(t *testing.T, method, path string, body any) (int, map[string]any, http.Header) {
 	t.Helper()
 	return doJSON(t, method, a.base+path, body)
@@ -967,6 +1267,14 @@ func (a *stepAPI) waitRunEnded(t *testing.T, id string) map[string]any {
 		return m != nil && runs.Status(fmt.Sprint(m["status"])).IsTerminal()
 	})
 	return m
+}
+
+// steps reads the steps of a run.
+func (a *stepAPI) steps(t *testing.T, runID string) []any {
+	t.Helper()
+	_, m, _ := a.call(t, "GET", "/v1/runs/"+runID+"/steps", nil)
+	steps, _ := m["steps"].([]any)
+	return steps
 }
 
 // stepAssistant starts an assistant session in the workspace and gives its token.
@@ -1071,12 +1379,43 @@ func (a *stepAPI) follow(t *testing.T, path string) *sseStream {
 func newStepAPI(t *testing.T) *stepAPI {
 	t.Helper()
 	s, base, dir := startAPI(t)
+	return stepAPIOn(t, s, base, dir)
+}
+
+// newPlanStepAPI is newStepAPI on a machine with harnesses, whose plan has
+// features.
+func newPlanStepAPI(t *testing.T, features ...string) *stepAPI {
+	t.Helper()
+	s, base := startTestServerSeeded(t, api.Options{}, func(st *store.Store) { grantCloud(t, st, features) })
+	return stepAPIOn(t, s, base, os.Getenv("TREBI_HOME"))
+}
+
+// stepAPIOn adds a workspace with the agent ops to a server.
+func stepAPIOn(t *testing.T, s *api.Server, base, dir string) *stepAPI {
+	t.Helper()
 	wsDir := t.TempDir()
 	writeAgentFile(t, wsDir, "ops")
 	a := &stepAPI{s: s, st: mustOpenStore(t, filepath.Join(dir, "trebi.db")), base: base, wsDir: wsDir}
 	a.wsID = addWorkspace(t, base, wsDir, "steps-ws")
 	a.ops = indexedJobID(t, a.st, a.wsID, "ops")
 	return a
+}
+
+// addConnections makes a connection for each slug, with a program and a read
+// operation. Its title is the slug in upper case.
+func addConnections(t *testing.T, base string, slugs ...string) {
+	t.Helper()
+	for _, slug := range slugs {
+		def := map[string]any{"type": slug, "slug": slug, "title": strings.ToUpper(slug), "from": "inline", "manifest": map[string]any{
+			"schema": "trebi-connector/1", "name": slug, "title": slug, "description": "Test connector", "version": "1.0.0",
+			"actions": map[string]any{"cli": map[string]any{"commands": []string{slug + "-cli"}}, "operations": []map[string]any{
+				{"name": "rows", "label": "Rows", "readonly": true, "default": "on", "command": []string{"echo", "rows"}},
+			}},
+		}}
+		if code, body, _ := doJSON(t, "POST", base+"/v1/connectors", def); code != http.StatusCreated {
+			t.Fatalf("connection %s: %d %v", slug, code, body)
+		}
+	}
 }
 
 // stepIDs lists the ids of the steps of a JOB.md.

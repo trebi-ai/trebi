@@ -101,6 +101,34 @@ func (s *Service) recordAccess(ctx context.Context, runID string, actions []Conn
 	s.AddEvent(ctx, runID, "access", "runner", map[string]any{"connectors": list})
 }
 
+// RecordRefused keeps the connection that Trebi refused on the live command,
+// check or action try of the run. A run with no such try does not change.
+func (s *Service) RecordRefused(ctx context.Context, runID string, c AccessEntry) {
+	_, err := s.st.DB().ExecContext(ctx, `UPDATE run_steps SET refused_json = ? WHERE run_id = ? AND status = ? AND type IN (?, ?, ?)`,
+		stepJSON(c), runID, string(StepRunning), string(job.StepCommand), string(job.StepCheck), string(job.StepAction))
+	if err != nil {
+		s.log.Warn("record a refused connection", "run_id", runID, "connection", c.Slug, "err", err)
+	}
+}
+
+// stepRefused reads the refusal of one try. RecordRefused writes it while the
+// loop holds an older copy of the row.
+func (s *Service) stepRefused(ctx context.Context, row RunStep) *AccessEntry {
+	var raw string
+	err := s.st.DB().QueryRowContext(ctx, `SELECT refused_json FROM run_steps WHERE run_id = ? AND step_id = ? AND try = ?`,
+		row.RunID, row.StepID, row.Try).Scan(&raw)
+	if err != nil {
+		s.log.Warn("read the refused connection of a step", "run_id", row.RunID, "step", row.StepID, "err", err)
+	}
+	return parseRefused(raw)
+}
+
+func parseRefused(raw string) *AccessEntry {
+	var e *AccessEntry
+	_ = json.Unmarshal([]byte(raw), &e) // an empty text is no refusal
+	return e
+}
+
 // fillAccess reads the access of the last launch of a run.
 func (s *Service) fillAccess(ctx context.Context, r *Run) {
 	var raw string

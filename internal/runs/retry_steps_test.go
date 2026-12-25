@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/trebi-ai/trebi/internal/launch"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/store"
 )
@@ -31,8 +34,8 @@ func TestRetryFromUsesCurrentFile(t *testing.T) {
 }
 
 // TestRetryFromErrors: a retry refuses a run that is not a step run, a live
-// run, a step that the job does not have, and a step before which a step has
-// no result. It makes no run row.
+// run, a step that the job does not have, a step before which a step has no
+// result, and a step that a Reject holds. It makes no run row.
 func TestRetryFromErrors(t *testing.T) {
 	failed := retryText(nil, "exit 1", "echo three")
 	cases := []struct {
@@ -42,7 +45,9 @@ func TestRetryFromErrors(t *testing.T) {
 		step string
 		// runtime makes a run of that runtime in place of the failed step run.
 		runtime string
-		want    error
+		// rejected makes the row of step one a Reject.
+		rejected bool
+		want     error
 		// names is a step id that the error text holds.
 		names string
 	}{
@@ -51,6 +56,7 @@ func TestRetryFromErrors(t *testing.T) {
 		{name: "unknown step", file: failed, step: "nope", want: runs.ErrStepUnknown, names: "nope"},
 		{name: "step after the failed step", file: retryText(nil, "echo fixed", "echo three"), step: "three", want: runs.ErrStepNotDone, names: "two"},
 		{name: "new step before", file: retryText([]string{"id: zero\n    run: echo zero"}, "echo fixed", "echo three"), step: "two", want: runs.ErrStepNotDone, names: "zero"},
+		{name: "a reject holds the step", file: retryText(nil, "echo fixed", "echo three"), step: "two", rejected: true, want: runs.ErrStepRejected, names: "Step 1 was rejected. Start again from step 1"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -70,6 +76,11 @@ func TestRetryFromErrors(t *testing.T) {
 					}
 				}
 				prev = run
+			}
+			if tc.rejected {
+				if _, err := st.DB().Exec(`UPDATE run_steps SET end_reason='rejected' WHERE run_id=? AND step_id='one'`, prev.ID); err != nil {
+					t.Fatal(err)
+				}
 			}
 			jobs["demo"] = tc.file
 			var before int
@@ -123,6 +134,37 @@ func TestRetryFromNoFailedStep(t *testing.T) {
 				t.Fatalf("rows of the new run: %+v, want three steps that ran", rows)
 			}
 		})
+	}
+}
+
+// TestRetryFromCopiesAction: a retry after an action step does not do the
+// action again. The status of the copied row is ok.
+func TestRetryFromCopiesAction(t *testing.T) {
+	dir := t.TempDir()
+	fixed := filepath.Join(dir, "fixed")
+	p := promptFixture(t, actionSteps(filepath.Join(dir, "ran"), "\n    outputs: {url: {type: string}}",
+		"id: b\n    run: test -f "+fixed+" && echo {{ steps.act.url }}\n    if: steps.act.status == \"ok\""), fakeDone, nil)
+	act := &stepActions{do: gives(`{"url":"u1"}`)}
+	p.wireActions(t, p.svc, act)
+	run := launchPrompt(t, p, withChat)
+	if done := waitTerminal(t, p.svc, run.ID); done.Status != runs.StatusFailed {
+		t.Fatalf("run: %s/%s", done.Status, done.EndReason)
+	}
+	if err := os.WriteFile(fixed, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	next, err := launch.NewLauncher(p.wss, p.svc).RetryFromStep(context.Background(), run.ID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done := waitTerminal(t, p.svc, next.ID); done.Status != runs.StatusComplete {
+		t.Fatalf("new run: %s/%s", done.Status, done.EndReason)
+	}
+	if out := stepFile(t, p.svc, next.ID, "b", false); out != "u1" {
+		t.Fatalf("step b printed %q", out)
+	}
+	if row := stepOne(t, p.svc, next.ID, "act"); row.Status != runs.StepCopied || len(act.done()) != 1 {
+		t.Fatalf("row %+v, %d calls", row, len(act.done()))
 	}
 }
 

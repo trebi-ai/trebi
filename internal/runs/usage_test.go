@@ -80,6 +80,20 @@ func TestJobUsageCountsRuns(t *testing.T) {
 	if !slices.Equal(got.Hints, want) {
 		t.Fatalf("hints = %+v, want %+v", got.Hints, want)
 	}
+
+	// Trebi does not see the programs of a command step: no hint.
+	for i := range 6 {
+		id := fmt.Sprintf("j2-%d", i)
+		addUsageRun(t, svc, id, "job2", "w1", start.Add(time.Duration(i)*time.Hour))
+		if _, err := svc.st.DB().Exec(`UPDATE runs SET runtime = ? WHERE id = ?`, RuntimeSteps, id); err != nil {
+			t.Fatal(err)
+		}
+		svc.recordGiven(ctx, id, 1, LaunchOpts{Actions: given.Actions})
+	}
+	got, err = svc.JobUsage(ctx, JobUsageOpts{JobID: "job2"})
+	if err != nil || len(got.Hints) != 0 || usageItem(t, got.Connectors, "con_1").GivenRuns != 6 {
+		t.Fatalf("usage of a step job = %+v (err %v), want 6 given runs and no hint", got, err)
+	}
 }
 
 func TestUsageJSON(t *testing.T) {

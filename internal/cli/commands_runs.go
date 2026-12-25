@@ -311,6 +311,17 @@ func runRunsShow(_ context.Context, c *cli.Command) error {
 	}
 	// The lines go to the error stream: the output is JSON.
 	runPlace(errWriter(c), body)
+	if mapStr(body, "runtime") == runs.RuntimeSteps && mapStr(body, "session_state") == string(runs.SessionWaiting) {
+		var reply runStepsReply
+		if err := client.GetJSON(request.BuildRunStepsPath(mapStr(body, "id")), &reply); err != nil {
+			return err
+		}
+		for _, v := range reply.Steps {
+			if v.Waiting {
+				fmt.Fprintf(errWriter(c), "step %d of %d %s\n", v.Index, len(reply.Steps), stepWaits(v))
+			}
+		}
+	}
 	return encodeJSON(c, body)
 }
 
@@ -320,8 +331,8 @@ func runPlace(w io.Writer, run map[string]any) {
 	if step, parent := mapStr(run, "parent_step_id"), mapStr(run, "parent_run_id"); step != "" && parent != "" {
 		fmt.Fprintf(w, "step: %s of run %s\n", step, parent)
 	}
-	if mapStr(run, "runtime") == runs.RuntimeSteps {
-		fmt.Fprintf(w, "prompt steps cost: $%.4f\n", run["step_cost_usd"])
+	if cost, ok := run["step_cost_usd"].(float64); ok && mapStr(run, "runtime") == runs.RuntimeSteps {
+		fmt.Fprintf(w, "prompt steps cost: $%.4f\n", cost)
 	}
 }
 

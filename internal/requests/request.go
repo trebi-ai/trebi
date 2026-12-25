@@ -95,6 +95,9 @@ var (
 	ErrRunToken = errors.New("a job run cannot answer a request")
 	ErrPlan     = errors.New("requests need Trebi Pro")
 	ErrInvalid  = errors.New("invalid request")
+	// ErrStepRun refuses a request of a command step: the steps do not wait
+	// for its answer.
+	ErrStepRun = errors.New(`a command step cannot ask a person. Add an "Ask a person" step before it`)
 	// ErrPersonOnly refuses an approval of a send to people by the
 	// assistant or by a mail reply. It also refuses the pick of an action
 	// that sends to people.
@@ -347,7 +350,7 @@ type Request struct {
 	Payment bool `json:"payment,omitempty"`
 	// Urgent says that the agent marks the request urgent.
 	Urgent    bool      `json:"urgent,omitempty"`
-	Source    string    `json:"source,omitempty"` // "" from a run, "chain" for a chain limit
+	Source    string    `json:"source,omitempty"` // "" from a run, else a Source constant
 	HopID     string    `json:"hop_id,omitempty"`
 	TraceID   string    `json:"trace_id,omitempty"`
 	CreatedAt time.Time `json:"created_at"`

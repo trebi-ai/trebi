@@ -1767,7 +1767,7 @@ func writeLaunchErr(w http.ResponseWriter, err error) {
 // code. from is the step that the call names, or "" for the step that failed.
 func writeRetryStepErr(w http.ResponseWriter, err error, from string) {
 	switch {
-	case errors.Is(err, runs.ErrRunLive), errors.Is(err, runs.ErrStepNotDone):
+	case errors.Is(err, runs.ErrRunLive), errors.Is(err, runs.ErrStepNotDone), errors.Is(err, runs.ErrStepRejected):
 		writeErr(w, http.StatusConflict, "conflict", err.Error())
 	case errors.Is(err, runs.ErrStepUnknown) && from != "":
 		writeErr(w, http.StatusNotFound, "not_found", "step "+from+" is not in the job file of this run")
@@ -1859,9 +1859,19 @@ func (s *Server) handleRunRetry(w http.ResponseWriter, r *http.Request) {
 	// A step run has no session to continue: it starts again at the step
 	// that failed, or at from_step, with the rows of the steps before it.
 	if prev.Runtime == runs.RuntimeSteps {
-		run, err := s.launch.RetryFromStep(r.Context(), prev.ID, body.FromStep)
+		src, from := prev.ID, body.FromStep
+		// A missing login or a locked secret source started no step. The run
+		// starts again, or its retry from a step does.
+		if from == "" && (prev.EndReason == runs.EndConnectorLogin || prev.EndReason == runs.EndSecretsLocked) {
+			if prev.FromStep == "" {
+				s.handleRunReplay(w, r)
+				return
+			}
+			src, from = prev.PreviousRunID, prev.FromStep
+		}
+		run, err := s.launch.RetryFromStep(r.Context(), src, from)
 		if err != nil {
-			writeRetryStepErr(w, err, body.FromStep)
+			writeRetryStepErr(w, err, from)
 			return
 		}
 		writeJSON(w, http.StatusCreated, map[string]any{

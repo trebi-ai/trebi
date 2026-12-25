@@ -840,7 +840,8 @@ func (s *Service) noteWaiting(runID string, attrs map[string]string) {
 	}
 	s.waiting[runID] = waitingEp{
 		since: since, runID: runID,
-		ws: attrs["workspace"], jobID: attrs["job_id"], jobName: attrs["job_name"], trace: attrs["trace_id"],
+		raised: attrs["source"] == "step", // the request of the step has its own item
+		ws:     attrs["workspace"], jobID: attrs["job_id"], jobName: attrs["job_name"], trace: attrs["trace_id"],
 	}
 }
 
@@ -1902,6 +1903,15 @@ func (s *Service) RaiseSendHeld(ctx context.Context, h connectors.HeldSend) (str
 	}
 	opts.Title, opts.Body = sendHeldText(h.Names, opts.names)
 	return s.Raise(ctx, opts)
+}
+
+// HeldItem gives the open item of a held row, or "" when there is none.
+func (s *Service) HeldItem(ctx context.Context, outboxID string) string {
+	item, err := s.findActiveBySubject(ctx, "send/held/"+outboxID)
+	if err != nil || item == nil {
+		return ""
+	}
+	return item.ID
 }
 
 // sendHeldText is the title and the body of a held send item.

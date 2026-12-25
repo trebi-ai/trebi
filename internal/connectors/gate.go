@@ -840,6 +840,40 @@ func (s *Service) SendPaths(_ context.Context, wsID string, kit *job.KitYAML, j 
 	return out, nil
 }
 
+// JobConnection is a connection that the steps of a job can use. From is
+// agent when the kit of the owner agent names it, else job.
+type JobConnection struct {
+	Slug  string `json:"slug"`
+	Title string `json:"title"`
+	From  string `json:"from"`
+}
+
+// JobConnections lists the connections of the kit, then those that only the
+// job names. A connection that no longer exists shows its name. kit can be nil.
+func (s *Service) JobConnections(wsID string, kit *job.KitYAML, j *job.Job) []JobConnection {
+	out := []JobConnection{}
+	seen := map[string]bool{}
+	add := func(names []string, from string) {
+		for _, name := range names {
+			c := JobConnection{Slug: name, Title: name, From: from}
+			if r, err := s.Resolve(name, wsID); err == nil {
+				c.Slug, c.Title = r.Slug, cmp.Or(r.Title, r.Slug)
+			} else if name == job.EmailConnector {
+				c.Title = "Email"
+			}
+			if !seen[c.Slug] {
+				seen[c.Slug] = true
+				out = append(out, c)
+			}
+		}
+	}
+	if kit != nil {
+		add(kit.Connectors, "agent")
+	}
+	add(j.Connectors, "job")
+	return out
+}
+
 // recipientKind is room for a channel, else the kind of the first
 // operation that names a recipient, else address.
 func (r Resolved) recipientKind() string {

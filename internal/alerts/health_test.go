@@ -72,6 +72,14 @@ func (f *healthFixture) skip(id string, at time.Time, because string) {
 	f.end(hRun{id: id, reason: "schedule", status: "skipped", end: "skip", harness: "grok", start: at, end2: at.Add(5 * time.Millisecond)}, nil)
 }
 
+// state sends the frame of a session state that source set.
+func (f *healthFixture) state(runID, state, source string) {
+	f.t.Helper()
+	raw, _ := json.Marshal(map[string]string{"run_id": runID, "state": state, "source": source, "since": f.now.Format(time.RFC3339Nano),
+		"workspace": hWS, "job_id": hJob, "job_name": "ellis/notification-summary"})
+	f.svc.HandleEvent(context.Background(), store.StreamEvent{Topic: "session.state", ID: runID, Attrs: raw})
+}
+
 // request writes a pending request and sends its frame.
 func (f *healthFixture) request(id, title string) {
 	f.t.Helper()
@@ -139,6 +147,10 @@ func TestJobStreak(t *testing.T) {
 		{"running is live, not bad", []hRun{
 			{status: "complete", reason: "schedule"}, {status: "failed", reason: "schedule"}, {status: "running", reason: "schedule"},
 		}, 1, true, true},
+		{"a reject and false checks", []hRun{
+			{status: "complete", reason: "schedule"}, {status: "skipped", end: "check", reason: "schedule"},
+			{status: "skipped", end: "when", reason: "schedule"}, {status: "skipped", end: "skip", reason: "schedule"},
+		}, 1, true, false},
 		{"parked on a request", []hRun{
 			{status: "complete", reason: "schedule"}, {status: "parked", end: "request", reason: "schedule"},
 			{status: "parked", end: "request", reason: "schedule"},
@@ -236,6 +248,92 @@ func TestRunStuckSweep(t *testing.T) {
 	f.end(hRun{id: "hung", reason: "schedule", status: "exited", end: "kill", harness: "grok", start: day(0), end2: day(2)}, nil)
 	if n := len(f.open(alerts.KindRunStuck)); n != 0 {
 		t.Fatalf("run end left run_stuck open=%d", n)
+	}
+}
+
+// TestSweepStuckPersonWait: a run that waits for a person is not stuck, and
+// its wait does not count after the answer.
+func TestSweepStuckPersonWait(t *testing.T) {
+	t.Parallel()
+	var wait time.Duration
+	f := newHealthFixture(t, day(0), alerts.Options{PersonWait: func(context.Context, string, time.Time, time.Time) (time.Duration, bool, error) {
+		return wait, false, nil
+	}})
+	f.put(hRun{id: "asks", reason: "schedule", status: "running", start: day(0)})
+	f.state("asks", "waiting", "step")
+	f.now = day(2)
+	f.svc.SweepHealth(context.Background())
+	f.state("asks", "running", "step")
+	wait = 47 * time.Hour
+	f.svc.SweepHealth(context.Background())
+	if n := f.count(alerts.KindRunStuck); n != 0 {
+		t.Fatalf("a run that waited for a person raised run_stuck %d", n)
+	}
+	f.now = day(4)
+	f.svc.SweepHealth(context.Background())
+	if open := f.open(alerts.KindRunStuck); len(open) != 1 || !strings.Contains(open[0].Body, "still runs after 2 days") {
+		t.Fatalf("run_stuck %+v", open)
+	}
+}
+
+// TestStepWaitOneInboxItem: a run that waits at an ask step has the item of
+// its request only.
+func TestStepWaitOneInboxItem(t *testing.T) {
+	t.Parallel()
+	for source, want := range map[string]int{"step": 0, "session": 1} {
+		t.Run(source, func(t *testing.T) {
+			t.Parallel()
+			f := newHealthFixture(t, day(0), alerts.Options{})
+			f.put(hRun{id: "run1", reason: "schedule", status: "running", start: day(0)})
+			f.request("req1", "Open an issue?")
+			f.state("run1", "waiting", source)
+			f.now = day(0).Add(time.Hour)
+			f.svc.Tick(context.Background())
+			if requests, waiting := f.count(alerts.KindRequest), f.count(alerts.KindWaiting); requests != 1 || waiting != want {
+				t.Fatalf("request items %d, waiting items %d, want 1 and %d", requests, waiting, want)
+			}
+		})
+	}
+}
+
+// TestCheckBlockedWaitingRun: the text of skip_blocked says when the live run
+// waits for an answer.
+func TestCheckBlockedWaitingRun(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		asks       bool
+		body, hint string
+	}{
+		{true, "waits for an answer, so Trebi skipped the next 2 runs.", "Answer the question."},
+		{false, "still runs after 2 days, so Trebi skipped the next 2 runs.", "Stop that run if it does not make progress. The next run then starts."},
+	} {
+		t.Run(tc.body, func(t *testing.T) {
+			t.Parallel()
+			f := newHealthFixture(t, day(0), alerts.Options{PersonWait: func(context.Context, string, time.Time, time.Time) (time.Duration, bool, error) {
+				return time.Hour, tc.asks, nil
+			}})
+			f.put(hRun{id: "live", reason: "schedule", status: "running", start: day(0)})
+			f.skip("s1", day(1), "live")
+			f.skip("s2", day(2), "live")
+			open := f.open(alerts.KindSkipBlocked)
+			if len(open) != 1 || !strings.HasSuffix(open[0].Body, tc.body) || open[0].Hint != tc.hint {
+				t.Fatalf("skip_blocked %+v", open)
+			}
+		})
+	}
+}
+
+// TestJobStreakIgnoresChecks: runs that a check or a Reject ended raise no
+// job_stalled.
+func TestJobStreakIgnoresChecks(t *testing.T) {
+	t.Parallel()
+	f := newHealthFixture(t, day(0), alerts.Options{})
+	f.end(hRun{id: "ok", reason: "schedule", status: "complete", end: "result", start: day(0), end2: day(0).Add(time.Minute)}, nil)
+	for i, end := range []string{"check", "when", "check"} {
+		f.end(hRun{id: "s" + end + string(rune('a'+i)), reason: "schedule", status: "skipped", end: end, start: day(i + 1), end2: day(i + 1).Add(time.Minute)}, nil)
+	}
+	if n := f.count(alerts.KindJobStalled); n != 0 {
+		t.Fatalf("false checks raised job_stalled %d", n)
 	}
 }
 
