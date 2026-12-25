@@ -36,6 +36,8 @@ type RunStepView struct {
 	Inputs     []string       `json:"inputs"`
 	Secrets    []string       `json:"secrets"`
 	Match      *MatchResult   `json:"match"`
+	RequestID  string         `json:"request_id"` // the request that asks a person
+	Waiting    bool           `json:"waiting"`    // the step waits for the answer
 	Tries      []StepTryView  `json:"tries"`
 }
 
@@ -108,6 +110,7 @@ func (s *Service) StepViews(ctx context.Context, run *Run) ([]RunStepView, error
 		newest := mine[len(mine)-1]
 		v.Status, v.Match, v.Outputs = newest.Status, newest.Match, orEmptyMap(newest.Outputs)
 		v.Summary, v.CopiedFrom = StepSummary(p, newest), newest.CopiedFrom
+		v.RequestID, v.Waiting = newest.RequestID, newest.Waiting
 		for _, row := range mine {
 			v.DurationMS += row.DurationMS
 			v.Tries = append(v.Tries, s.stepTryView(ctx, row))
@@ -158,6 +161,20 @@ func (s *Service) childOf(ctx context.Context, runID string) (cost float64, agen
 // StepSummary is the short result of a step: its one output, or why it did
 // not run.
 func StepSummary(p PlannedStep, newest RunStep) string {
+	switch answer, _ := newest.Outputs["answer"].(string); newest.EndReason {
+	case StepEndNoAnswer:
+		return "No answer"
+	case StepEndRejected:
+		return "Reject"
+	case StepEndAnswered:
+		switch {
+		case p.typed:
+			return "Text"
+		case answer == job.AnswerApprove:
+			return "Approve"
+		}
+		return answer
+	}
 	if len(newest.Outputs) == 1 {
 		for name, v := range newest.Outputs {
 			return job.RenderValue(v) + " " + name

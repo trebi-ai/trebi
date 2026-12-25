@@ -30,6 +30,9 @@ const reportCSP = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe
 
 const requestNextMessage = "Request saved. End your turn now. Do not wait and do not poll. Trebi continues this session with the person's answer."
 
+// codeStepCannotAsk is the error code of a request that a command step opens.
+const codeStepCannotAsk = "step_cannot_ask"
+
 // requestCreateBody is the wire shape of POST /v1/requests. expires_in is a
 // duration string.
 type requestCreateBody struct {
@@ -66,15 +69,6 @@ func (b requestFormBody) opts() requests.FormOpts {
 	}
 }
 
-// requireFeature writes 402 when the cloud plan does not grant f.
-func (s *Server) requireFeature(w http.ResponseWriter, f entitle.Feature) bool {
-	if s.cloud != nil && s.cloud.Entitlement().Has(f) {
-		return true
-	}
-	writePlanRequired(w, f)
-	return false
-}
-
 func writePlanRequired(w http.ResponseWriter, f entitle.Feature) {
 	writeErrDetails(w, http.StatusPaymentRequired, "plan_required", "Requests need Trebi Pro.", map[string]string{"feature": string(f)})
 }
@@ -83,9 +77,6 @@ func (s *Server) handleRequestCreate(w http.ResponseWriter, r *http.Request) {
 	actor, ok := tools.ActorFrom(r.Context())
 	if !ok || actor.RunID == "" {
 		writeForbidden(w, requests.ErrNotRun.Error())
-		return
-	}
-	if !s.requireFeature(w, entitle.Requests) {
 		return
 	}
 	var body requestCreateBody
@@ -284,6 +275,8 @@ func writeRequestErr(w http.ResponseWriter, req requests.Request, err error) {
 		writeErr(w, http.StatusPreconditionFailed, "precondition_failed", err.Error())
 	case errors.Is(err, requests.ErrNotRun), errors.Is(err, requests.ErrRunToken), errors.Is(err, requests.ErrPersonOnly):
 		writeForbidden(w, err.Error())
+	case errors.Is(err, requests.ErrStepRun):
+		writeErr(w, http.StatusConflict, codeStepCannotAsk, err.Error()+".")
 	case errors.Is(err, requests.ErrPlan):
 		writePlanRequired(w, entitle.Requests)
 	default:

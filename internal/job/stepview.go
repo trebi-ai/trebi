@@ -23,6 +23,10 @@ type StepView struct {
 	PromptFile string            `json:"prompt_file"`
 	Job        string            `json:"job"`
 	JobAgent   string            `json:"job_agent"` // the owner agent of the called job; the route fills it
+	Ask        string            `json:"ask"`
+	Options    []string          `json:"options"`
+	Answer     string            `json:"answer"`
+	NoAnswer   NoAnswer          `json:"no_answer"`
 	Harness    string            `json:"harness"`
 	Model      string            `json:"model"`
 	Inputs     map[string]string `json:"inputs"` // input name to its reference or its value as text
@@ -70,7 +74,8 @@ func (j *Job) StepViews() []StepView {
 		v := StepView{
 			ID: s.ID, Index: i + 1, Name: s.Name, Type: s.Type(), Run: s.Run, Match: s.Match, Extract: s.Extract,
 			Prompt: s.Prompt, PromptFile: s.PromptFile, Job: s.Job, Harness: s.Harness.Name, Model: s.Model,
-			Inputs: flatInputs(s.Inputs), Outputs: s.Outputs, Timeout: s.Timeout, OnFail: cmp.Or(s.OnFail, OnFailStop),
+			Ask: s.Ask, Options: append([]string{}, s.Options...), Answer: s.Answer, NoAnswer: s.NoAnswer,
+			Inputs: flatInputs(s.Inputs), Outputs: s.Gives(), Timeout: s.Timeout, OnFail: cmp.Or(s.OnFail, OnFailStop),
 			If: s.If, Rules: s.RulesText(j.OnFail),
 		}
 		if v.AllowExit, v.UsedBy = s.AllowExit, uses[s.ID]; v.AllowExit == nil {
@@ -103,10 +108,21 @@ func flatInputs(in StepInputs) map[string]string {
 // with on_fail: alert.
 func (s Step) RulesText(jobOnFail OnFail) string {
 	parts := []string{s.retryRule(), s.timeRule(), s.failRule(jobOnFail)}
+	if s.Type() == StepAsk {
+		parts = []string{"Waits at most " + RuleTime(s.AskLimit().String()), s.noAnswerRule(jobOnFail)}
+	}
 	if s.If != "" {
 		parts = append(parts, s.ifRule())
 	}
 	return strings.Join(parts, " · ")
+}
+
+// noAnswerRule is what happens when no answer comes to an ask step.
+func (s Step) noAnswerRule(jobOnFail OnFail) string {
+	if s.NoAnswer == NoAnswerReject {
+		return "With no answer, goes on as if the answer is Reject"
+	}
+	return "With no answer, stops the run, then " + s.afterStop(jobOnFail)
 }
 
 // retryRule is the retry rule of a step.
@@ -117,7 +133,7 @@ func (s Step) retryRule() string {
 	}
 	parts := []string{fmt.Sprintf("Tries %s", plural(n, "time"))}
 	if r.Delay != "" {
-		parts = append(parts, ruleTime(r.Delay)+" apart")
+		parts = append(parts, RuleTime(r.Delay)+" apart")
 	}
 	if r.Backoff > 1 {
 		parts = append(parts, "then "+backoffText(r.Backoff))
@@ -148,7 +164,7 @@ func (s Step) timeRule() string {
 	if s.Timeout == "" {
 		return "No time limit for the step"
 	}
-	return "Time limit " + ruleTime(s.Timeout)
+	return "Time limit " + RuleTime(s.Timeout)
 }
 
 // failRule is what happens after the step fails.
@@ -158,11 +174,16 @@ func (s Step) failRule(jobOnFail OnFail) string {
 		return "Goes on when the result is true. Else the run is Skipped."
 	case s.OnFail == OnFailContinue:
 		return "Goes on if it fails"
-	case s.OnFail != OnFailAgent && jobOnFail == OnFailAlert:
-		return "Stops the run if it fails, then sends an alert"
-	default:
-		return "Stops the run if it fails, then wakes the agent"
 	}
+	return "Stops the run if it fails, then " + s.afterStop(jobOnFail)
+}
+
+// afterStop is what Trebi does after the step stops the run.
+func (s Step) afterStop(jobOnFail OnFail) string {
+	if s.OnFail != OnFailAgent && jobOnFail == OnFailAlert {
+		return "sends an alert"
+	}
+	return "wakes the agent"
 }
 
 // ifRule is the condition of a step.
@@ -176,8 +197,8 @@ func (s Step) ifRule() string {
 	return "Only when " + s.If
 }
 
-// ruleTime writes a duration of a rule in plain words.
-func ruleTime(text string) string {
+// RuleTime writes a duration of a rule in plain words.
+func RuleTime(text string) string {
 	d, err := time.ParseDuration(text)
 	if err != nil || d <= 0 {
 		return text

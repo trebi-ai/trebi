@@ -2,6 +2,7 @@ package job
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +19,9 @@ import (
 // StepType is the type of a step. Step.Type() reads it from the keys of the
 // step; the file does not hold it.
 type StepType string
+
+// NoAnswer says what an ask step does when no answer comes in time.
+type NoAnswer string
 
 // OnFail says what happens after a step fails, or after a step job fails.
 type OnFail string
@@ -69,6 +73,10 @@ type Step struct {
 	Harness    HarnessSpec       `json:"harness,omitempty"`     // T2b
 	Model      string            `json:"model,omitempty"`       // T2b
 	Job        string            `json:"job,omitempty"`         // T2c
+	Ask        string            `json:"ask,omitempty"`         // the question to a person
+	Options    []string          `json:"options,omitempty"`     // ask: pick one of these
+	Answer     string            `json:"answer,omitempty"`      // ask: "text" to type a text
+	NoAnswer   NoAnswer          `json:"no_answer,omitempty"`   // ask: NoAnswerStop when empty
 	Inputs     StepInputs        `json:"inputs,omitempty"`
 	Outputs    Outputs           `json:"outputs,omitempty"`
 	Retry      Retry             `json:"retry,omitempty"`
@@ -100,7 +108,7 @@ type StdinValues struct {
 // StepRef is one value of a step that another step reads.
 type StepRef struct {
 	From  string // the step that reads the value
-	Key   string // "run" | "if" | "inputs.<name>" | "prompt" (T2b)
+	Key   string // "run" | "if" | "inputs.<name>" | "prompt" | "ask"
 	Step  string // the step that gives the value
 	Field string // the output field
 }
@@ -123,7 +131,23 @@ const (
 	StepCheck   StepType = "check"   // run: and match:
 	StepPrompt  StepType = "prompt"  // prompt: or prompt_file:
 	StepJob     StepType = "job"     // job:
+	StepAsk     StepType = "ask"     // ask:
 )
+
+const (
+	NoAnswerStop   NoAnswer = "stop"   // the step fails; the default
+	NoAnswerReject NoAnswer = "reject" // the step goes on as if the person rejects
+)
+
+// The words of the answers of an ask step.
+const (
+	AnswerText    = "text" // the answer key: the person types a text
+	AnswerApprove = "approve"
+	AnswerReject  = "reject"
+)
+
+// DefaultAskTimeout is the longest wait of an ask step that sets no timeout.
+const DefaultAskTimeout = 24 * time.Hour
 
 const (
 	OnFailStop     OnFail = "stop"     // step level; the default
@@ -152,12 +176,16 @@ const StepWhenID = "when"
 const (
 	maxStepTries = 10
 	retryDelay   = 10 * time.Second
+
+	minAskOptions = 2
+	maxAskOptions = 50
 )
 
 var (
 	stepIDRe       = regexp.MustCompile(`^[a-z][a-z0-9_]{0,39}$`)
 	stepInputRefRe = regexp.MustCompile(`^(steps\.[a-z][a-z0-9_]*\.[A-Za-z_]\w*|inputs\.[A-Za-z_]\w*|run\.(id|date|job))$`)
 	ifStepRefRe    = regexp.MustCompile(`\bsteps\.([a-z][a-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)`)
+	ifAlwaysRe     = regexp.MustCompile(`\balways\s*\(`)
 
 	// ErrStepValueMissing is an input of a step that reads a value which no earlier step gave.
 	ErrStepValueMissing = errors.New("the step needs a value that is not there")
@@ -166,7 +194,7 @@ var (
 // stepKeys are the keys of one step, in the order that the writer uses.
 var stepKeys = []string{ //nolint:gochecknoglobals // static key list
 	"id", "name", "run", "match", "extract", "allow_exit", "prompt", "prompt_file", "harness", "model",
-	"job", "inputs", "outputs", "if", "timeout", "retry", "on_fail", "cwd", "env",
+	"job", "ask", "options", "answer", "no_answer", "inputs", "outputs", "if", "timeout", "retry", "on_fail", "cwd", "env",
 }
 
 // IsSteps reports whether the job runs steps in place of a prompt.
@@ -191,6 +219,8 @@ func (j *Job) StepRefs() []StepRef {
 // Type reads the type of the step from its keys. Empty when no key gives a type.
 func (s Step) Type() StepType {
 	switch {
+	case s.Ask != "":
+		return StepAsk
 	case s.Job != "":
 		return StepJob
 	case s.Prompt != "" || s.PromptFile != "":
@@ -210,6 +240,36 @@ func (s Step) TimeoutD() time.Duration {
 		return d
 	}
 	return 0
+}
+
+// AskLimit is the longest wait of an ask step.
+func (s Step) AskLimit() time.Duration { return cmp.Or(s.TimeoutD(), DefaultAskTimeout) }
+
+// Gives lists the outputs that a later step can read: those that the step
+// declares, or the answer and the note of an ask step.
+func (s Step) Gives() Outputs {
+	if s.Type() != StepAsk {
+		return s.Outputs
+	}
+	answer := Input{Name: "answer", Type: InputString, Required: true}
+	switch {
+	case len(s.Options) > 0:
+		answer.Enum = append(slices.Clone(s.Options), AnswerReject)
+	case s.Answer == AnswerText:
+		answer.Format = FormatMultiline
+	default:
+		answer.Enum = []string{AnswerApprove, AnswerReject}
+	}
+	return Outputs{answer, {Name: "note", Type: InputString, Format: FormatMultiline}}
+}
+
+// HandlesAnswer reports whether the step runs after a reject of the ask step
+// askID: its if: reads a value of that step, or calls always().
+func (s Step) HandlesAnswer(askID string) bool {
+	if ifAlwaysRe.MatchString(s.If) {
+		return true
+	}
+	return slices.ContainsFunc(ifStepRefRe.FindAllStringSubmatch(s.If, -1), func(m []string) bool { return m[1] == askID })
 }
 
 // Tries is the total number of tries of the step. One when the step sets none.
@@ -570,7 +630,7 @@ func (l Steps) refIssues(i int, r valueRef, inputs Inputs) IssueList {
 		// The outputs of a Job step are those of the job that it calls. This
 		// check cannot see that job: StepJobIssues reads them.
 		if target.Type() != StepJob {
-			if _, ok := Inputs(target.Outputs).Get(field); !ok {
+			if _, ok := target.Gives().Get(field); !ok {
 				return one(CodeStepOutputUnknown, SeverityError, fmt.Sprintf("a value from step %s that it does not give (%s)", id, field))
 			}
 		}
@@ -585,8 +645,20 @@ func (l Steps) refIssues(i int, r valueRef, inputs Inputs) IssueList {
 	return nil
 }
 
+// text is the key and the text of the step that takes values as a prompt
+// does: the inline prompt, or the question of an ask step.
+func (s Step) text() (key, text string) {
+	switch s.Type() {
+	case StepPrompt:
+		return "prompt", s.Prompt
+	case StepAsk:
+		return "ask", s.Ask
+	}
+	return "", ""
+}
+
 // refs lists the values that the step reads: run:, the parts of an inline
-// prompt: that have a scope, then if:, then inputs:. The issues are those of
+// prompt: or of ask: that have a scope, then if:, then inputs:. The issues are those of
 // the run: text.
 func (s Step) refs() ([]valueRef, []Issue) {
 	cmd, issues := Command(s.Run).Refs()
@@ -594,12 +666,11 @@ func (s Step) refs() ([]valueRef, []Issue) {
 	for _, r := range cmd {
 		out = append(out, valueRef{key: "run", scope: r.Scope, path: r.Path})
 	}
-	if s.Type() == StepPrompt {
-		parts, _ := PromptRefs(s.Prompt)
-		for _, r := range parts {
-			if r.Path != "" {
-				out = append(out, valueRef{key: "prompt", scope: r.Scope, path: r.Path})
-			}
+	key, text := s.text()
+	parts, _ := PromptRefs(text)
+	for _, r := range parts {
+		if r.Path != "" {
+			out = append(out, valueRef{key: key, scope: r.Scope, path: r.Path})
 		}
 	}
 	for _, m := range ifStepRefRe.FindAllStringSubmatch(s.If, -1) {
@@ -640,16 +711,16 @@ func (s Step) typeIssues(at, label string) IssueList {
 		out = append(out, stepIssue(at, label, key, CodeStepInvalid, SeverityError, msg))
 	}
 	kinds := 0
-	for _, has := range []bool{s.Job != "", s.Prompt != "" || s.PromptFile != "", s.Run != ""} {
+	for _, has := range []bool{s.Job != "", s.Prompt != "" || s.PromptFile != "", s.Run != "", s.Ask != ""} {
 		if has {
 			kinds++
 		}
 	}
 	switch {
 	case kinds == 0:
-		add("", "set run, prompt, or job to say what the step does")
+		add("", "set run, prompt, job, or ask to say what the step does")
 	case kinds > 1:
-		add("", "use only one of run, prompt, and job in a step")
+		add("", "use only one of run, prompt, job, and ask in a step")
 	case s.Type() == StepCheck && len(s.Outputs) > 0:
 		add("outputs", "a check step gives no outputs; remove outputs")
 	case s.Type() == StepCommand && s.Extract != "" && len(s.Outputs) == 0:
@@ -660,7 +731,73 @@ func (s Step) typeIssues(at, label string) IssueList {
 			add(k.key, k.key+" needs run")
 		}
 	}
+	return append(out, s.askIssues(at, label)...)
+}
+
+// askIssues checks the keys of an ask step, and that no other step has them.
+func (s Step) askIssues(at, label string) IssueList {
+	var out IssueList
+	add := func(key, msg string) {
+		out = append(out, stepIssue(at, label, key, CodeStepInvalid, SeverityError, msg))
+	}
+	if s.Ask == "" {
+		for _, k := range []struct {
+			key string
+			set bool
+		}{{"options", len(s.Options) > 0}, {"answer", s.Answer != ""}, {"no_answer", s.NoAnswer != ""}} {
+			if k.set {
+				add(k.key, k.key+" needs ask")
+			}
+		}
+		return out
+	}
+	switch {
+	case len(s.Options) > 0 && s.Answer != "":
+		add("answer", "use only one of options and answer")
+	case s.Answer != "" && s.Answer != AnswerText:
+		add("answer", "use text, or remove answer to ask for approve or reject")
+	}
+	if msg := s.optionsFault(); msg != "" {
+		add("options", msg)
+	}
+	switch s.NoAnswer {
+	case "", NoAnswerStop, NoAnswerReject:
+	default:
+		add("no_answer", "use stop or reject")
+	}
+	if len(s.Outputs) > 0 {
+		add("outputs", "an ask step gives answer and note; remove outputs")
+	}
+	if !s.Retry.isZero() {
+		add("retry", "an ask step asks one time; remove retry")
+	}
+	if s.OnFail == OnFailContinue {
+		add("on_fail", "an ask step cannot use continue; use no_answer: reject to go on with no answer")
+	}
 	return out
+}
+
+// optionsFault is the first problem of the options of an ask step.
+func (s Step) optionsFault() string {
+	if s.Options == nil {
+		return ""
+	}
+	if n := len(s.Options); n < minAskOptions || n > maxAskOptions {
+		return fmt.Sprintf("give %d to %d options", minAskOptions, maxAskOptions)
+	}
+	seen := map[string]bool{}
+	for _, o := range s.Options {
+		switch o = strings.TrimSpace(o); {
+		case o == "":
+			return "an option has no text"
+		case strings.EqualFold(o, AnswerReject):
+			return "each question has Reject; remove the option " + o
+		case seen[o]:
+			return "the option " + o + " is there two times"
+		}
+		seen[o] = true
+	}
+	return ""
 }
 
 // ruleIssues checks the retry, the time limit, and on_fail of the step.
@@ -725,6 +862,10 @@ func (s Step) yamlNode() (*yaml.Node, error) {
 		{"harness", s.Harness, s.Harness.Name != ""},
 		{"model", s.Model, s.Model != ""},
 		{"job", s.Job, s.Job != ""},
+		{"ask", s.Ask, s.Ask != ""},
+		{"options", s.Options, len(s.Options) > 0},
+		{"answer", s.Answer, s.Answer != ""},
+		{"no_answer", string(s.NoAnswer), s.NoAnswer != ""},
 		{"inputs", s.Inputs, len(s.Inputs) > 0},
 		{"outputs", s.Outputs, len(s.Outputs) > 0},
 		{"if", s.If, s.If != ""},
@@ -815,6 +956,7 @@ func (p *stepParser) setKey(key string, val *yaml.Node) (known bool, err error) 
 	if f, ok := map[string]*string{
 		"name": &p.Name, "run": &p.Run, "match": &p.Match, "extract": &p.Extract,
 		"prompt": &p.Prompt, "prompt_file": &p.PromptFile, "model": &p.Model, "job": &p.Job,
+		"ask": &p.Ask, "answer": &p.Answer,
 		"if": &p.If, "timeout": &p.Timeout, "cwd": &p.Cwd,
 	}[key]; ok {
 		return true, val.Decode(f)
@@ -832,6 +974,10 @@ func (p *stepParser) setKey(key string, val *yaml.Node) (known bool, err error) 
 		err = p.Retry.parse(val)
 	case "on_fail":
 		err = val.Decode(&p.OnFail)
+	case "options":
+		err = val.Decode(&p.Options)
+	case "no_answer":
+		err = val.Decode(&p.NoAnswer)
 	case "env":
 		err = val.Decode(&p.Env)
 	case "inputs":

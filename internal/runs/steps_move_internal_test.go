@@ -73,6 +73,21 @@ func TestNextMove(t *testing.T) {
 			"The condition steps.a.nope != \"x\" is true."},
 		{"an earlier step of a test keeps its if:", "- {id: a, run: echo, if: steps.nope == \"x\"}\n- {id: b, run: echo}\n", StepRunPlan{Test: true, StopAfter: "b"},
 			nil, stepMove{Kind: moveSkip, Step: job.Step{ID: "a", If: `steps.nope == "x"`}, Index: 0}, false, ""},
+		{"a reject that no step reads", askPlan("steps.b.answer == \"x\""), StepRunPlan{}, []RunStep{rejectRow(StepOK)},
+			stepMove{Kind: moveEnd, Status: StatusSkipped, End: EndCheck}, false, ""},
+		{"a missing answer that counts as reject", askPlan(""), StepRunPlan{}, []RunStep{stepRow("a", 1, StepOK, StepEndNoAnswer, nil)},
+			stepMove{Kind: moveEnd, Status: StatusSkipped, End: EndCheck}, false, ""},
+		{"a reject passes over a step that does not read it", askPlan(`steps.a.answer == "reject"`), StepRunPlan{}, []RunStep{rejectRow(StepOK)},
+			stepMove{Kind: moveRun, Step: job.Step{ID: "c"}, Index: 2, Try: 1}, false, ""},
+		{"a reject that only a step after the stop reads", askPlan("always()"), StepRunPlan{StopAfter: "b"}, []RunStep{rejectRow(StepOK)},
+			stepMove{Kind: moveEnd, Status: StatusSkipped, End: EndCheck}, false, ""},
+		{"a copied reject before the start step", askPlan("always()"), StepRunPlan{StartAt: "b"}, []RunStep{rejectRow(StepCopied)},
+			stepMove{Kind: moveRun, Step: job.Step{ID: "c"}, Index: 2, Try: 1}, false, ""},
+		{"a test runs its step after a copied reject", askPlan(""), StepRunPlan{Test: true, StartAt: "b", StopAfter: "b"}, []RunStep{rejectRow(StepCopied)},
+			stepMove{Kind: moveRun, Step: two, Index: 1, Try: 1}, false, ""},
+		{"a reject after a failure", "- {id: x, run: echo}\n- {id: a, ask: Go on, if: always()}\n- {id: b, run: echo}\n", StepRunPlan{},
+			[]RunStep{failedRow("x", 1, nil), rejectRow(StepOK)},
+			stepMove{Kind: moveEnd, Status: StatusFailed, End: EndStep}, false, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -145,6 +160,18 @@ func stepRow(step string, try int, status StepStatus, end StepEnd, retryAt *time
 	if status != StepRunning {
 		row.EndedAt = &at
 	}
+	return row
+}
+
+// askPlan is an ask step a, a step b, and a step c with the condition cond.
+func askPlan(cond string) string {
+	return "- {id: a, ask: Go on}\n- {id: b, run: echo}\n- {id: c, run: echo, if: '" + cond + "'}\n"
+}
+
+// rejectRow is the row of the ask step a that a person rejected.
+func rejectRow(status StepStatus) RunStep {
+	row := stepRow("a", 1, status, StepEndRejected, nil)
+	row.Outputs = map[string]any{"answer": job.AnswerReject}
 	return row
 }
 

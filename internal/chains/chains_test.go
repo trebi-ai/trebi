@@ -61,15 +61,15 @@ func (t *teamStub) JobHandoff(_ context.Context, _, jobID string) (workspaces.Jo
 	return g, nil
 }
 
-// reqStub records system requests; plan false answers ErrPlan.
+// reqStub records system requests, or refuses each one with err.
 type reqStub struct {
-	plan bool
-	got  []requests.CreateOpts
+	err error
+	got []requests.CreateOpts
 }
 
 func (r *reqStub) CreateSystem(_ context.Context, runID string, o requests.CreateOpts) (requests.Request, error) {
-	if !r.plan {
-		return requests.Request{}, requests.ErrPlan
+	if r.err != nil {
+		return requests.Request{}, r.err
 	}
 	r.got = append(r.got, o)
 	return requests.Request{ID: "REQ" + runID, RunID: runID, HopID: o.HopID, Source: o.Source}, nil
@@ -381,26 +381,15 @@ func TestLimitDecisions(t *testing.T) {
 	}
 }
 
-// TestLimitNoGrant pins F.3: no request grant refuses the hop and raises
-// chain_limited.
+// TestLimitNoGrant pins F.3: no request grant, or a caller that is a command
+// step, refuses the hop and raises chain_limited.
 func TestLimitNoGrant(t *testing.T) {
 	t.Parallel()
-	f := newFixture(t)
-	f.req.plan = false
-	f.limits.MaxHops = 1
-	ceo := f.start(t, "ceo", nil)
-	a1 := f.ask(t, ceo, "cfo", KindAsk)
-	cfo := f.start(t, "cfo", a1)
-	_, err := f.svc.Ask(context.Background(), AskOpts{Workspace: "ws1", To: "legal", Text: "x", Actor: &tools.Actor{Kind: EndAgent, RunID: cfo.ID}})
-	var ce *Error
-	if !errors.As(err, &ce) || ce.Code != CodeLimit || ce.Reason != RefuseHops || ce.HopID == "" {
-		t.Fatalf("err %v", err)
-	}
-	if h, _ := f.svc.Hop(context.Background(), ce.HopID); h.Status != HopRefused {
-		t.Fatalf("hop %s", h.Status)
-	}
-	if len(f.alerts.got) != 1 || f.alerts.got[0].Kind != alerts.KindChainLimited || f.alerts.got[0].TraceID != a1.Hop.TraceID {
-		t.Fatalf("alerts %+v", f.alerts.got)
+	for name, refuse := range map[string]error{"plan": requests.ErrPlan, "command step": requests.ErrStepRun} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			limitRefused(t, refuse)
+		})
 	}
 }
 
@@ -458,7 +447,7 @@ func newFixture(t *testing.T) *fixture {
 		team.agents = append(team.agents, a)
 	}
 	f := &fixture{runs: runs.New(st, nil, nil), conv: &convStub{replies: map[string]string{}}, resume: &resumeStub{},
-		req: &reqStub{plan: true}, alerts: &alertStub{}, limits: &limits, agents: team.agents, team: team}
+		req: &reqStub{}, alerts: &alertStub{}, limits: &limits, agents: team.agents, team: team}
 	f.svc = NewService(st, team, f.conv, f.runs, f.req, nil)
 	f.svc.WithAlerts(f.alerts)
 	f.runs.SetParker(runs.NewParker(f.runs, f.resume, f.svc))
@@ -806,7 +795,7 @@ func TestJobHandoffLimit(t *testing.T) {
 	t.Run("no grant", func(t *testing.T) {
 		t.Parallel()
 		f := newFixture(t)
-		f.req.plan = false
+		f.req.err = requests.ErrPlan
 		f.limits.MaxTurns = 1
 		x := f.startJob(t, "ceo/digest", runs.CreateOpts{})
 		_, err := f.jobAsk(x, "ceo", KindHandoff)
@@ -860,7 +849,7 @@ func TestJobLoopStops(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			f := newFixture(t)
-			f.req.plan = false
+			f.req.err = requests.ErrPlan
 			if tc.limits.MaxHops != 0 {
 				f.limits.MaxHops = tc.limits.MaxHops
 			}
@@ -896,4 +885,26 @@ func chainErr(t *testing.T, err error, code string, reason RefuseReason) *Error 
 		t.Fatalf("err %v; want %s/%q", err, code, reason)
 	}
 	return ce
+}
+
+// limitRefused holds a hop at the limit when no request can open.
+func limitRefused(t *testing.T, refuse error) {
+	t.Helper()
+	f := newFixture(t)
+	f.req.err = refuse
+	f.limits.MaxHops = 1
+	ceo := f.start(t, "ceo", nil)
+	a1 := f.ask(t, ceo, "cfo", KindAsk)
+	cfo := f.start(t, "cfo", a1)
+	_, err := f.svc.Ask(context.Background(), AskOpts{Workspace: "ws1", To: "legal", Text: "x", Actor: &tools.Actor{Kind: EndAgent, RunID: cfo.ID}})
+	var ce *Error
+	if !errors.As(err, &ce) || ce.Code != CodeLimit || ce.Reason != RefuseHops || ce.HopID == "" {
+		t.Fatalf("err %v", err)
+	}
+	if h, _ := f.svc.Hop(context.Background(), ce.HopID); h.Status != HopRefused {
+		t.Fatalf("hop %s", h.Status)
+	}
+	if len(f.alerts.got) != 1 || f.alerts.got[0].Kind != alerts.KindChainLimited || f.alerts.got[0].TraceID != a1.Hop.TraceID {
+		t.Fatalf("alerts %+v", f.alerts.got)
+	}
 }

@@ -840,7 +840,8 @@ func (s *Service) noteWaiting(runID string, attrs map[string]string) {
 	}
 	s.waiting[runID] = waitingEp{
 		since: since, runID: runID,
-		ws: attrs["workspace"], jobID: attrs["job_id"], jobName: attrs["job_name"], trace: attrs["trace_id"],
+		raised: attrs["source"] == "step", // the request of the step has its own item
+		ws:     attrs["workspace"], jobID: attrs["job_id"], jobName: attrs["job_name"], trace: attrs["trace_id"],
 	}
 }
 

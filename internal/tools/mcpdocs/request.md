@@ -17,7 +17,7 @@ End your turn after `create`. Do not wait and do not poll. Trebi stops the run a
 ## Actions
 
 ### create
-Open a request for the calling run, or add forms to its pending request. Only a job run can create one: the call needs a run token. The reply is `{"request": {...}, "next": "end_turn", "message"}`.
+Open a request for the calling run, or add forms to its pending request. Only a job run can create one: the call needs a run token. A command step of a step job cannot ask: the call returns 409 `step_cannot_ask`. Add an ask step before it (`job.step_add` with `ask`). The reply is `{"request": {...}, "next": "end_turn", "message"}`.
 - `title` (string, optional): one line that says what the person decides. The default is the title of the first form. A call that joins a pending request keeps its title.
 - `summary` (string, optional): Markdown context for the whole request.
 - `expires_in` (string, optional): a duration such as `24h`. The default is `requests.expire_after` (168h).

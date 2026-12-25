@@ -980,3 +980,207 @@ func (f *fakeActions) CallState(_ context.Context, outboxID string) (ResultStatu
 	}
 	return ResultQueued, nil
 }
+
+// stepRun adds a live step run.
+func (h *harness) stepRun(t *testing.T, id string) tools.Actor {
+	t.Helper()
+	actor := h.run(t, id)
+	r, _ := h.rs.Get(context.Background(), id)
+	r.Runtime, r.SessionID, r.Harness = runs.RuntimeSteps, "", ""
+	h.rs.put(*r)
+	return actor
+}
+
+// TestCreateRefusesStepRun: no path opens a request for a command step, also
+// on a machine with no plan. The run of a prompt step can ask.
+func TestCreateRefusesStepRun(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	ctx := context.Background()
+	actor := h.stepRun(t, "STEPS")
+	forms := CreateOpts{Forms: []FormOpts{confirm("x")}}
+	cases := map[string]func() error{
+		"run": func() error { _, err := h.svc.Create(ctx, actor, forms); return err },
+		"secret": func() error {
+			_, err := h.svc.CreateSecret(ctx, actor, CreateOpts{Forms: []FormOpts{secretForm("K")}})
+			return err
+		},
+	}
+	for _, source := range []string{SourceOperation, SourceChain} {
+		cases[source] = func() error {
+			_, err := h.svc.CreateSystem(ctx, "STEPS", CreateOpts{Source: source, Forms: forms.Forms})
+			return err
+		}
+	}
+	for _, granted := range []bool{true, false} {
+		h.grant.ok.Store(granted)
+		for name, create := range cases {
+			if err := create(); !errors.Is(err, ErrStepRun) {
+				t.Errorf("%s with grant %v: %v, want ErrStepRun", name, granted, err)
+			}
+		}
+	}
+	h.grant.ok.Store(true)
+	child := h.run(t, "CHILD")
+	r, _ := h.rs.Get(ctx, "CHILD")
+	r.ParentRunID = "STEPS"
+	h.rs.put(*r)
+	h.create(t, child, CreateOpts{})
+}
+
+// TestCreateStep: a request of a step never joins an open one, and the same id
+// gives the same request.
+func TestCreateStep(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	ctx := context.Background()
+	h.stepRun(t, "STEPS")
+	open := func(id, source string) (Request, error) {
+		return h.svc.CreateStep(ctx, "STEPS", id, CreateOpts{Source: source, ExpiresIn: time.Hour, Forms: []FormOpts{confirm("Send " + id)}})
+	}
+	for id, source := range map[string]string{"REQA": SourceStep, "REQB": SourceOperation} {
+		for range 2 {
+			if r, err := open(id, source); err != nil || r.ID != id || len(r.Forms) != 1 || r.Revision != 1 {
+				t.Fatalf("%s: %v %+v", id, err, r)
+			}
+		}
+	}
+	if n := h.topics(t, "request.created"); n != 2 {
+		t.Fatalf("created %d requests, want 2", n)
+	}
+	// The run has one open question at a time.
+	if r, err := open("REQC", SourceStep); err == nil || len(h.get(t, "REQA").Forms) != 1 {
+		t.Fatalf("a second open question: %+v", r)
+	}
+	h.grant.ok.Store(false)
+	if _, err := open("REQC", SourceStep); !errors.Is(err, ErrPlan) {
+		t.Fatalf("no plan: %v", err)
+	}
+}
+
+// TestAskStepForms: each answer kind has its form, and the step reads the
+// value or reject from it.
+func TestAskStepForms(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		q    runs.StepQuestion
+		typ  Type
+		yes  FormAnswer
+		want string
+	}{
+		{"approve or reject", runs.StepQuestion{}, TypeConfirm, FormAnswer{Decision: DecisionApprove}, "approve"},
+		{"a list", runs.StepQuestion{Options: []string{"One", "Two"}}, TypeChoose, FormAnswer{Decision: DecisionChoose, Choices: []string{"Two"}}, "Two"},
+		{"a text", runs.StepQuestion{Text: true}, TypeForm, FormAnswer{Decision: DecisionSubmit, Values: json.RawMessage(`{"answer":"Hi"}`)}, "Hi"},
+	} {
+		for want, answer := range map[string]FormAnswer{tc.want: tc.yes, "reject": {Decision: DecisionReject}} {
+			t.Run(tc.name+", "+want, func(t *testing.T) {
+				t.Parallel()
+				h := newHarness(t)
+				ctx := context.Background()
+				h.stepRun(t, "STEPS")
+				q := tc.q
+				q.Title, q.Summary, q.ExpiresIn = "Go on?", "Disk full", time.Hour
+				if _, err := h.svc.StepAnswer(ctx, "REQA"); !errors.Is(err, runs.ErrStepNotAsked) {
+					t.Fatalf("before the question: %v", err)
+				}
+				if err := h.svc.AskStep(ctx, "STEPS", "REQA", q); err != nil {
+					t.Fatal(err)
+				}
+				r := h.get(t, "REQA")
+				if r.Source != SourceStep || r.Title != q.Title || r.Summary != q.Summary || len(r.Forms) != 1 || r.Forms[0].Type != tc.typ {
+					t.Fatalf("request: %+v", r)
+				}
+				if a, err := h.svc.StepAnswer(ctx, "REQA"); err != nil || a.State != runs.StepAskPending {
+					t.Fatalf("open question: %+v, err %v", a, err)
+				}
+				answer.Note = "note"
+				in := AnswerIn{By: ByUser, Via: ViaUI, Forms: []FormAnswerIn{{FormAnswer: answer}}}
+				if _, err := h.svc.Answer(ctx, "REQA", in, 0); err != nil {
+					t.Fatal(err)
+				}
+				if a, err := h.svc.StepAnswer(ctx, "REQA"); err != nil || a != (runs.StepAnswer{State: runs.StepAskAnswered, Answer: want, Note: "note"}) {
+					t.Fatalf("answer: %+v, err %v", a, err)
+				}
+				if err := h.svc.AnswerTaken(ctx, "REQA"); err != nil || h.get(t, "REQA").DeliveryState != DeliveryDelivered {
+					t.Fatalf("delivery %s, err %v", h.get(t, "REQA").DeliveryState, err)
+				}
+			})
+		}
+	}
+}
+
+// TestRunEndedCancelsStepRequest: the end of a step run closes its open
+// request. The request of another run stays open.
+func TestRunEndedCancelsStepRequest(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	ctx := context.Background()
+	h.stepRun(t, "STEPS")
+	if _, err := h.svc.CreateStep(ctx, "STEPS", "REQA", CreateOpts{Source: SourceStep, Forms: []FormOpts{confirm("x")}}); err != nil {
+		t.Fatal(err)
+	}
+	prompt := h.create(t, h.run(t, "RUN1"), CreateOpts{})
+	h.svc.RunEnded(ctx, "STEPS", runs.StatusFailed)
+	h.svc.RunEnded(ctx, "RUN1", runs.StatusComplete)
+	if r := h.get(t, "REQA"); r.Status != StatusCancelled || h.topics(t, "request.cancelled") != 1 {
+		t.Fatalf("the request of the step run: %s", r.Status)
+	}
+	if _, err := h.svc.Answer(ctx, "REQA", approveAll(h.get(t, "REQA")), 0); !errors.Is(err, ErrClosed) {
+		t.Fatalf("a later answer: %v, want ErrClosed", err)
+	}
+	if r := h.get(t, prompt.ID); !r.Open() {
+		t.Fatalf("the request of the prompt run: %s", r.Status)
+	}
+}
+
+// TestPersonWait: the time that a run and its child runs wait for a person.
+// Waits at the same time count once.
+func TestPersonWait(t *testing.T) {
+	t.Parallel()
+	at := func(minute int) time.Time { return time.Date(2026, 9, 28, 10, minute, 0, 0, time.UTC) }
+	// ask is a request from minute open to minute closed; closed 0 is open.
+	type ask struct {
+		run          string
+		open, closed int
+	}
+	for _, tc := range []struct {
+		name string
+		asks []ask
+		want time.Duration
+		open bool
+	}{
+		{"no request", nil, 0, false},
+		{"one request", []ask{{"RUN", 5, 15}}, 10 * time.Minute, false},
+		{"a request from before the start", []ask{{"RUN", 0, 5}}, 3 * time.Minute, false},
+		{"two requests that overlap", []ask{{"RUN", 10, 20}, {"RUN", 5, 15}, {"RUN", 11, 12}}, 15 * time.Minute, false},
+		{"an open request", []ask{{"RUN", 5, 10}, {"RUN", 20, 0}}, 15 * time.Minute, true},
+		{"a child of a child", []ask{{"GRANDCHILD", 5, 15}, {"CHILD", 14, 16}}, 11 * time.Minute, false},
+		{"another run", []ask{{"OTHER", 5, 0}}, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			for id, parent := range map[string]string{"RUN": "", "CHILD": "RUN", "GRANDCHILD": "CHILD", "OTHER": ""} {
+				if _, err := h.st.DB().Exec(`INSERT INTO runs (id,workspace_id,job_id,status,trace_id,started_at,updated_at,parent_run_id)
+					VALUES (?,'ws1','mail','running','trace',?,?,?)`, id, fmtTime(at(0)), fmtTime(at(0)), parent); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for i, a := range tc.asks {
+				status, closed := StatusAnswered, any(fmtTime(at(a.closed)))
+				if a.closed == 0 {
+					status, closed = StatusPending, nil
+				}
+				if _, err := h.st.DB().Exec(`INSERT INTO requests (id,run_id,workspace_id,job_id,kind,title,status,created_at,updated_at,answered_at)
+					VALUES (?,?,'ws1','mail','approval','x',?,?,?,?)`, i, a.run, status, fmtTime(at(a.open)), fmtTime(at(a.open)), closed); err != nil {
+					t.Fatal(err)
+				}
+			}
+			wait, open, err := h.svc.PersonWait(context.Background(), "RUN", at(2), at(30))
+			if err != nil || wait != tc.want || open != tc.open {
+				t.Fatalf("wait %s, open %v, err %v, want %s and %v", wait, open, err, tc.want, tc.open)
+			}
+		})
+	}
+}

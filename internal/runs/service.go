@@ -242,6 +242,7 @@ type Service struct {
 	email      EmailSource
 	stepSrc    StepSource
 	children   StepChildren
+	asker      StepAsker
 	outRes     OutputsResolver
 	parker     *Parker
 	viewers    viewerSource      // nil: runs get no viewer
@@ -731,6 +732,9 @@ func (s *Service) Get(ctx context.Context, id string) (*Run, error) {
 	var cost error
 	if r.Runtime == RuntimeSteps {
 		r.StepCostUSD, cost = s.stepCost(ctx, r.ID)
+		if r.Status.IsLive() {
+			r.DurationMS = max(r.DurationMS-s.stepTurnWait(ctx, r.ID, time.Now()).Milliseconds(), 0)
+		}
 	}
 	return r, errors.Join(cost, s.fillBlockers(ctx, list), s.fillStepSummaries(ctx, list))
 }
@@ -1267,6 +1271,7 @@ func (s *Service) TerminateTurn(ctx context.Context, id string, turn int, status
 	status, end = s.parkStatus(ctx, id, status, end)
 	tu := s.turnTokens(id, turn, tokens)
 	now := time.Now().UTC()
+	wait := s.stepTurnWait(ctx, id, now)
 
 	var rev int64
 	alreadyTerminal, stale := false, false
@@ -1293,7 +1298,7 @@ func (s *Service) TerminateTurn(ctx context.Context, id string, turn int, status
 			return nil
 		}
 		rev++
-		te := turnEnd{id: id, n: turnCount, status: status, end: end, tokens: tu, start: turnStart, now: now, rev: rev}
+		te := turnEnd{id: id, n: turnCount, status: status, end: end, tokens: tu, start: turnStart, now: now, wait: wait, rev: rev}
 		if err := te.write(tx); err != nil {
 			return err
 		}
@@ -1350,6 +1355,7 @@ type turnEnd struct {
 	tokens pricing.TokenUsage
 	start  string // turn_started_at
 	now    time.Time
+	wait   time.Duration // the time that a step run waited for a person
 	rev    int64
 }
 
@@ -1357,7 +1363,7 @@ func (e turnEnd) write(tx *sql.Tx) error {
 	nowStr := e.now.Format(time.RFC3339Nano)
 	var turnMS int64
 	if t0 := store.ParseTS(e.start); !t0.IsZero() {
-		turnMS = max(e.now.Sub(t0).Milliseconds(), 0)
+		turnMS = max((e.now.Sub(t0) - e.wait).Milliseconds(), 0)
 	}
 	_, err := tx.Exec(`UPDATE runs SET status=?, end_reason=?, ended_at=?,
 		tokens_input=COALESCE(tokens_input,0)+?, tokens_output=COALESCE(tokens_output,0)+?,

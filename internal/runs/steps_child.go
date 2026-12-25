@@ -235,18 +235,18 @@ func jobStepDeadline(st job.Step, started time.Time) time.Time {
 // at once: a short child can end before the wait starts. Then it wakes when
 // the child ends, at the deadline, or when ctx ends, and reads the child
 // again. A child that ended returns. A parked child keeps the wait. At the
-// deadline it kills the child and gives a timeout. When ctx ends it gives no
+// deadline it kills the child and gives a timeout; the time that the child
+// waits for a person moves the deadline. When ctx ends it gives no
 // child and no end: the row is the stop's, or the next daemon reads it.
 func (r *stepRun) waitChild(ctx context.Context, childID string, deadline time.Time) (*Run, StepEnd) {
 	select {
-	case <-r.childDone:
+	case <-r.wake:
 	default: // a signal that came before this wait
 	}
-	var timeout <-chan time.Time
-	if !deadline.IsZero() {
-		timer := time.NewTimer(time.Until(deadline))
-		defer timer.Stop()
-		timeout = timer.C
+	timeout := time.NewTimer(time.Until(deadline))
+	defer timeout.Stop()
+	if deadline.IsZero() {
+		timeout.Stop()
 	}
 	for {
 		child, err := r.svc.Get(ctx, childID)
@@ -268,13 +268,35 @@ func (r *stepRun) waitChild(ctx context.Context, childID string, deadline time.T
 		select {
 		case <-ctx.Done():
 			return nil, ""
-		case <-timeout:
+		case <-timeout.C:
+			if left := r.childTimeLeft(ctx, childID, deadline); left > 0 {
+				timeout.Reset(left)
+				continue
+			}
 			r.killChild(context.WithoutCancel(ctx), childID)
 			return nil, StepEndTimeout
-		case <-r.childDone:
+		case <-r.wake:
 		case <-retry:
 		}
 	}
+}
+
+// childTimeLeft gives the time to the next check of a deadline that passed. It
+// is 0 or less when the child used its time, without its waits for a person.
+func (r *stepRun) childTimeLeft(ctx context.Context, childID string, deadline time.Time) time.Duration {
+	now := time.Now()
+	wait, open, err := r.svc.personWait(ctx, childID, time.Time{}, now)
+	if err != nil {
+		if ctx.Err() == nil {
+			r.svc.log.Warn("read the wait of the child of a step", "run_id", r.run.ID, "child", childID, "err", err)
+		}
+		return stepTail
+	}
+	left := deadline.Add(wait).Sub(now)
+	if open && left > 0 {
+		return stepQueuePoll
+	}
+	return left
 }
 
 // waitJobChild waits for the called run of a running row of a Job step and
@@ -500,19 +522,25 @@ func (s *Service) childEnded(ctx context.Context, runID string) {
 	if err := s.st.DB().QueryRowContext(ctx, `SELECT COALESCE(parent_run_id,''), status FROM runs WHERE id = ?`, runID).Scan(&parent, &status); err != nil {
 		return
 	}
-	if parent == "" || !Status(status).IsTerminal() {
-		return
+	if parent != "" && Status(status).IsTerminal() {
+		s.wakeStepRun(parent)
 	}
+}
+
+// wakeStepRun wakes the wait of the live loop of a step run. It gives false
+// when this process holds no loop of the run.
+func (s *Service) wakeStepRun(runID string) bool {
 	s.mu.RLock()
-	r := s.stepRuns[parent]
+	r := s.stepRuns[runID]
 	s.mu.RUnlock()
 	if r == nil {
-		return
+		return false
 	}
 	select {
-	case r.childDone <- struct{}{}:
-	default:
+	case r.wake <- struct{}{}:
+	default: // a signal waits already
 	}
+	return true
 }
 
 // stepCost sums the cost of the child runs of a steps run. The cost stays on

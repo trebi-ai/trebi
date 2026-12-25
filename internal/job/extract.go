@@ -295,7 +295,7 @@ func (j *Job) stepInput(in StepInput) Input {
 // not there, or a field that it does not declare, gives string.
 func (j *Job) outputType(id, field string) string {
 	if st, _, ok := j.Steps.Get(id); ok {
-		if f, ok := st.Outputs.Get(field); ok {
+		if f, ok := st.Gives().Get(field); ok {
 			return f.Type
 		}
 	}

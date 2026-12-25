@@ -98,7 +98,8 @@ func (p *promptStack) wire(svc *runs.Service) {
 
 // callCalled starts the run of the job jobName as the queue does, and marks
 // the queue row launched with it. The harness fake runs the script of the
-// fake harness; claude leaves the run to the driver of the stack.
+// fake harness; claude leaves the run to the driver of the stack. With no
+// harness, the job runs its steps.
 func (p *promptStack) callCalled(t *testing.T, queueID, jobName string, parent *runs.Run, harness string) *runs.Run {
 	t.Helper()
 	ctx := context.Background()
@@ -106,8 +107,12 @@ func (p *promptStack) callCalled(t *testing.T, queueID, jobName string, parent *
 	if err != nil || row == nil {
 		t.Fatalf("job %s: %v", jobName, err)
 	}
+	runtime := ""
+	if harness == "" {
+		runtime = runs.RuntimeSteps
+	}
 	run, _, err := p.svc.CreateAndLaunch(ctx, runs.LaunchOpts{CreateOpts: runs.CreateOpts{
-		WorkspaceID: p.ws.ID, JobID: row.ID, JobName: jobName, Kind: runs.KindJob, Reason: runs.ReasonStep, Harness: harness,
+		WorkspaceID: p.ws.ID, JobID: row.ID, JobName: jobName, Kind: runs.KindJob, Reason: runs.ReasonStep, Harness: harness, Runtime: runtime,
 		ParentRunID: parent.ID, ParentStepID: "pick", TraceID: parent.TraceID, Prompt: "Go", WorkingDir: p.dir,
 	}})
 	if err != nil {

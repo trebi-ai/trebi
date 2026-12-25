@@ -344,8 +344,19 @@ func (p *Parker) launch(ctx context.Context, run *Run, all []ParkDelivery, messa
 }
 
 // park returns the end reason of a run that must park, or "" when no gate
-// has an item. An error reads as no item: a run must not park on a store fault.
+// has an item. An error reads as no item: a run must not park on a store
+// fault. A step run never parks: its resume would run all steps again.
 func (p *Parker) park(ctx context.Context, runID string) EndReason {
+	if end := p.gateEnd(ctx, runID); end != "" {
+		if run, err := p.runs.Get(ctx, runID); err != nil || run.Runtime != RuntimeSteps {
+			return end
+		}
+	}
+	return ""
+}
+
+// gateEnd is the end reason of the gates that have an item, or "".
+func (p *Parker) gateEnd(ctx context.Context, runID string) EndReason {
 	var end EndReason
 	for _, g := range p.gates {
 		waiting, ready, err := g.Open(ctx, runID)
@@ -487,8 +498,12 @@ func (s *Service) parkerOf() *Parker {
 }
 
 // Deliver sends extra and the ready items of runID to its session in its
-// current state. With no parker it does nothing.
+// current state. With no parker it does nothing. The loop of a live step run
+// reads the answer itself, so it only wakes.
 func (s *Service) Deliver(ctx context.Context, runID string, extra ...ParkDelivery) (DeliverResult, error) {
+	if len(extra) == 0 && s.wakeStepRun(runID) {
+		return DeliverResult{}, nil
+	}
 	p := s.parkerOf()
 	if p == nil {
 		return DeliverResult{}, nil

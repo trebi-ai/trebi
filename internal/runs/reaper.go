@@ -499,7 +499,8 @@ func (r *Reaper) finish(ctx context.Context, run *Run, status Status, end EndRea
 
 // checkSteps checks a step run. Its loop owns the steps, so only the run
 // limit applies: a run with no loop is gone, and a run past its max duration
-// ends. No idle or keep-alive rule applies.
+// ends. The time that the run waits for a person does not count. No idle or
+// keep-alive rule applies.
 func (r *Reaper) checkSteps(ctx context.Context, run *Run, now time.Time) {
 	if !r.svc.StepRunActive(run.ID) {
 		// A sweep can race the launch window (row open, loop not yet started).
@@ -509,7 +510,16 @@ func (r *Reaper) checkSteps(ctx context.Context, run *Run, now time.Time) {
 		r.finish(ctx, run, StatusFailed, EndSessionGone)
 		return
 	}
-	if run.Session.MaxDurationMS > 0 && now.Sub(run.turnStart()) >= time.Duration(run.Session.MaxDurationMS)*time.Millisecond {
+	limit, elapsed := time.Duration(run.Session.MaxDurationMS)*time.Millisecond, now.Sub(run.turnStart())
+	if limit <= 0 || elapsed < limit {
+		return
+	}
+	wait, _, err := r.svc.personWait(ctx, run.ID, run.turnStart(), now)
+	if err != nil {
+		r.log.Warn("read the wait of a step run", "run_id", run.ID, "err", err)
+		return // the next sweep reads it again
+	}
+	if elapsed-wait >= limit {
 		r.finish(ctx, run, StatusTimedOut, EndMaxDuration)
 	}
 }

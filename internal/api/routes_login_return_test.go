@@ -131,4 +131,15 @@ func TestOnlineLoginAndProxy(t *testing.T) {
 	if rec = do("POST", "/v1/connectors/"+id+"/mcp", call, "not-a-token-0123456789abcdef0123456789abcdef"); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("bad token = %d %s", rec.Code, rec.Body)
 	}
+	// A command step cannot wait for the approval of a tool in state ask.
+	const steps = "tok-steps-0123456789abcdef0123456789abcdef"
+	if _, err := s.runs.Create(ctx, runs.CreateOpts{WorkspaceID: "default", JobID: "j", JobName: "j", Runtime: runs.RuntimeSteps, Connectors: []string{id}, ActorToken: steps}); err != nil {
+		t.Fatal(err)
+	}
+	if rec = do("PUT", "/v1/connectors/"+id+"/operations/echo", `{"state":"ask"}`); rec.Code != http.StatusOK {
+		t.Fatalf("state ask = %d %s", rec.Code, rec.Body)
+	}
+	if rec = do("POST", "/v1/connectors/"+id+"/mcp", call, steps); !strings.Contains(rec.Body.String(), "This action needs an approval. A command step cannot wait for one.") {
+		t.Fatalf("step run = %d %s", rec.Code, rec.Body)
+	}
 }

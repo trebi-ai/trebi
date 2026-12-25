@@ -104,6 +104,20 @@ func TestRunsShowStepCost(t *testing.T) {
 	}
 }
 
+// TestRunsShowWaitingStep: a step run that waits names the question.
+func TestRunsShowWaitingStep(t *testing.T) {
+	client, _ := stepServer(t, func(c stepCall) (int, string) {
+		if strings.HasSuffix(c.path, "/steps") {
+			return ok(`{"steps":[{"step":"dump","index":1,"status":"ok"},{"step":"ask","index":2,"status":"running","request_id":"01REQ","waiting":true}]}`)
+		}
+		return ok(`{"id":"` + testRunA + `","status":"running","runtime":"steps","session_state":"waiting"}`)
+	})
+	out, err := runCLI(t, client, "runs", "show", testRunA)
+	if line, _, _ := strings.Cut(out, "{"); err != nil || line != "step 2 of 2 waits for you: trebi request show 01REQ\n" {
+		t.Fatalf("%q (err %v)", line, err)
+	}
+}
+
 func newRunTestServer(t *testing.T) *runTestServer {
 	t.Helper()
 	s := &runTestServer{statuses: map[string][]string{}, runtime: "cli"}

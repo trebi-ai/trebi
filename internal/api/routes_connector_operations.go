@@ -49,6 +49,8 @@ func writeOperationErr(w http.ResponseWriter, s *Server, err error) {
 	case errors.As(err, &confirm):
 		writeErrDetails(w, http.StatusConflict, "confirm_required", err.Error(),
 			map[string]any{"operation": confirm.Operation, "title": confirm.Title, "summary": confirm.Summary})
+	case errors.Is(err, requests.ErrStepRun):
+		writeErr(w, http.StatusConflict, codeStepCannotAsk, err.Error())
 	case errors.As(err, &appr):
 		writeErrDetails(w, http.StatusConflict, "approval_required", err.Error(), map[string]any{"request_id": appr.RequestID})
 	case errors.As(err, &call):
@@ -205,8 +207,20 @@ func (a opAsker) Ask(ctx context.Context, q connectors.ApprovalAsk) (string, err
 			}},
 			Allow: []requests.Decision{requests.DecisionApprove, requests.DecisionReject}}},
 	})
+	if errors.Is(err, requests.ErrStepRun) {
+		return "", stepApprovalError{}
+	}
 	return r.ID, err
 }
+
+// stepApprovalError refuses a call of a command step that needs an approval.
+type stepApprovalError struct{}
+
+func (stepApprovalError) Error() string {
+	return "This action needs an approval. A command step cannot wait for one."
+}
+
+func (stepApprovalError) Unwrap() error { return requests.ErrStepRun }
 
 // Elicit opens a form request for an MCP elicitation and waits for the
 // answer. A request that closes with no answer, or a wait that ends, is a

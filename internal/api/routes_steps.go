@@ -696,10 +696,13 @@ func typedStepValue(j *job.Job, st job.Step, key string, val any, seed runs.Step
 	if !ok {
 		return fmt.Errorf("%s names step %s, which is not in job %s", ref, id, j.Name)
 	}
-	if _, declared := target.Outputs.Get(field); len(target.Outputs) > 0 && !declared {
+	fields := target.Gives()
+	if f, declared := fields.Get(field); declared {
+		fields = job.Outputs{f}
+	} else if len(fields) > 0 {
 		return fmt.Errorf("step %s does not give %s", id, field)
 	}
-	typed, problems := target.Outputs.Validate(map[string]any{field: val})
+	typed, problems := fields.Validate(map[string]any{field: val})
 	if len(problems) > 0 {
 		return fmt.Errorf("inputs.%s: %s %s", key, problems[0].Field, problems[0].Message)
 	}
@@ -741,6 +744,14 @@ func stepPreview(ctx context.Context, j *job.Job, st job.Step, seed runs.StepSee
 				shown[id] = map[string]any{}
 			}
 			shown[id][field] = "{{ " + ref + " }}"
+		}
+	}
+	if st.Type() == job.StepAsk {
+		v.Prompt = st.Ask
+		question, err := job.RenderPrompt(st.Ask, job.PromptValues{StepInputs: v.Inputs,
+			Values: job.CommandValues{Inputs: inputs, Steps: shown, Run: values.Run}})
+		if err == nil {
+			v.Prompt = question
 		}
 	}
 	pv, _ := runs.PreviewStep(j, st.ID, shown, inputs, "")

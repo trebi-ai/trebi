@@ -358,6 +358,7 @@ func New(st *store.Store, opts Options) *Server {
 			CheckOrigin: checkWSOrigin,
 		},
 	}
+	r.SetStepAsker(s.requests)
 	conv.WithUploads(s.uploads)
 	if s.elements != nil {
 		s.charts = chart.New(s.elements)

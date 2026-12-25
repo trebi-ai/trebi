@@ -15,6 +15,7 @@ import (
 
 	"github.com/trebi-ai/trebi/internal/api"
 	"github.com/trebi-ai/trebi/internal/assistant"
+	"github.com/trebi-ai/trebi/internal/entitle"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/runs"
@@ -68,6 +69,16 @@ steps:
   - {id: one, run: echo one}
   - {id: two, run: "sleep 0.5; exit 1"}
   - {id: three, run: "sleep 0.5; echo three"}
+---
+`
+
+// askJob is a step job that asks a person before its last step.
+const askJob = `---
+runtime: steps
+steps:
+  - {id: triage, run: echo, outputs: {title: {type: string}}}
+  - {id: ask, ask: "Open an issue for {{ title }}?", inputs: {title: steps.triage.title}}
+  - {id: file, run: echo filed}
 ---
 `
 
@@ -347,6 +358,31 @@ func TestJobCreateStepJob(t *testing.T) {
 	}
 }
 
+// TestJobValidateAskNoPlan: a plan with no requests gives a warning, and the
+// job stays valid.
+func TestJobValidateAskNoPlan(t *testing.T) {
+	draft := map[string]any{"name": "draft", "agent": "ops", "markdown": askJob}
+	plan := func(a *stepAPI) string {
+		code, m, _ := a.call(t, "POST", "/v1/jobs/validate", draft)
+		if code != http.StatusOK || m["ok"] != true {
+			t.Fatalf("validate: %d %v", code, m)
+		}
+		found := []string{}
+		for _, is := range m["issues"].([]any) {
+			if is := is.(map[string]any); is["code"] == "plan_required" {
+				found = append(found, fmt.Sprintf("%v %v: %v", is["severity"], is["path"], is["message"]))
+			}
+		}
+		return strings.Join(found, "\n")
+	}
+	if got := plan(newPlanStepAPI(t)); got != "warning steps.ask.ask: Ask a person needs Trebi Pro." {
+		t.Errorf("no plan: %q", got)
+	}
+	if got := plan(newPlanStepAPI(t, string(entitle.Requests))); got != "" {
+		t.Errorf("a plan with requests: %q", got)
+	}
+}
+
 func TestJobPutPatchStepJobUsesWriteSteps(t *testing.T) {
 	a := newStepAPI(t)
 	path := a.stepJob(t, "nightly", stepsJobMD)
@@ -593,6 +629,16 @@ func TestRunRetryFromStep(t *testing.T) {
 	}
 	if code, m = retry("01FAILED", "three"); code != http.StatusConflict || !strings.Contains(errMsg(m), "step two") {
 		t.Fatalf("a step after a step with no result: %d %v", code, m)
+	}
+	// A Reject holds the steps after it.
+	asks := planJSON(t, a.stepJob(t, "asks", askJob))
+	a.seedRun(t, "01REJECT", a.jobID(t, "asks"), "job", "skipped", "check", map[string]any{"runtime": "steps", "steps_json": asks})
+	a.seedSteps(t, "01REJECT",
+		stepRow{step: "triage", try: 1, idx: 0, typ: "command", status: "ok", end: "exit", exit: &zero, ended: true},
+		stepRow{step: "ask", try: 1, idx: 1, typ: "ask", status: "ok", end: "rejected", ended: true},
+	)
+	if code, m = retry("01REJECT", "file"); code != http.StatusConflict || errCode(m) != "conflict" || !strings.Contains(errMsg(m), "Step 2 was rejected.") {
+		t.Fatalf("a step after a Reject: %d %v", code, m)
 	}
 	// A prompt run has no step to start at.
 	createTestJob(t, a.base, a.wsID, "plain")
@@ -1039,6 +1085,42 @@ func TestRunsListRoleAndCounts(t *testing.T) {
 	}
 }
 
+// TestStepTestAsk: show opens no question. The test asks a real question with
+// a mark and a short limit, and ends with the answer.
+func TestStepTestAsk(t *testing.T) {
+	a := newPlanStepAPI(t, string(entitle.Requests))
+	a.stepJob(t, "asks", askJob)
+	requests := func() []any {
+		_, m, _ := a.call(t, "GET", "/v1/requests", nil)
+		list, _ := m["requests"].([]any)
+		return list
+	}
+	typed := map[string]any{"inputs": map[string]any{"title": "Bug 7"}, "show": true}
+	code, m := a.stepTest(t, "asks", "ask", typed)
+	if code != http.StatusOK || m["type"] != "ask" || m["prompt"] != "Open an issue for Bug 7?" || fmt.Sprint(m["inputs"]) != "map[title:Bug 7]" || len(requests()) != 0 {
+		t.Fatalf("show: %d %v", code, m)
+	}
+	delete(typed, "show")
+	code, m = a.stepTest(t, "asks", "ask", typed)
+	run, _ := m["run"].(map[string]any)
+	if code != http.StatusCreated || run["role"] != "test" {
+		t.Fatalf("test: %d %v", code, m)
+	}
+	waittest.Until(t, "the question", func() bool { return len(requests()) == 1 })
+	req := requests()[0].(map[string]any)
+	until, err := time.Parse(time.RFC3339Nano, fmt.Sprint(req["expires_at"]))
+	if err != nil || time.Until(until) > 10*time.Minute || req["title"] != "Test: Open an issue for Bug 7?" || req["run_id"] != run["id"] {
+		t.Fatalf("the question: %v (%v)", req, err)
+	}
+	if code, m, _ := a.call(t, "POST", fmt.Sprintf("/v1/requests/%v/answer", req["id"]), answerAll(map[string]any{"decision": "approve"}, 0)); code != http.StatusOK {
+		t.Fatalf("answer: %d %v", code, m)
+	}
+	done := a.waitRunEnded(t, fmt.Sprint(run["id"]))
+	if steps := a.steps(t, fmt.Sprint(run["id"])); done["status"] != "complete" || steps[1].(map[string]any)["summary"] != "Approve" || steps[2].(map[string]any)["status"] != "not_run" {
+		t.Fatalf("the test: %v %v", done["status"], steps)
+	}
+}
+
 func (a *stepAPI) call(t *testing.T, method, path string, body any) (int, map[string]any, http.Header) {
 	t.Helper()
 	return doJSON(t, method, a.base+path, body)
@@ -1187,6 +1269,20 @@ func (a *stepAPI) follow(t *testing.T, path string) *sseStream {
 func newStepAPI(t *testing.T) *stepAPI {
 	t.Helper()
 	s, base, dir := startAPI(t)
+	return stepAPIOn(t, s, base, dir)
+}
+
+// newPlanStepAPI is newStepAPI on a machine with harnesses, whose plan has
+// features.
+func newPlanStepAPI(t *testing.T, features ...string) *stepAPI {
+	t.Helper()
+	s, base := startTestServerSeeded(t, api.Options{}, func(st *store.Store) { grantCloud(t, st, features) })
+	return stepAPIOn(t, s, base, os.Getenv("TREBI_HOME"))
+}
+
+// stepAPIOn adds a workspace with the agent ops to a server.
+func stepAPIOn(t *testing.T, s *api.Server, base, dir string) *stepAPI {
+	t.Helper()
 	wsDir := t.TempDir()
 	writeAgentFile(t, wsDir, "ops")
 	a := &stepAPI{s: s, st: mustOpenStore(t, filepath.Join(dir, "trebi.db")), base: base, wsDir: wsDir}
