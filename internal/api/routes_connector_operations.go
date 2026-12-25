@@ -9,6 +9,7 @@ import (
 
 	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
+	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/requests"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/stepactions"
@@ -100,12 +101,20 @@ func (s *Server) handleOperationsList(w http.ResponseWriter, r *http.Request) {
 	if a, ok := tools.ActorFrom(r.Context()); ok && a.WorkspaceID != "" {
 		ws = a.WorkspaceID
 	}
-	list, err := s.operations().List(r.Context(), ws, r.PathValue("ref"))
+	ops, ref, list := s.operations(), r.PathValue("ref"), []connectors.OperationView{}
+	send, err := ops.SendAction(r.Context(), ws, ref)
+	if ref != job.EmailConnector { // no stored connection has that name
+		list, err = ops.List(r.Context(), ws, ref)
+	}
 	if err != nil {
 		writeOperationErr(w, s, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": list})
+	out := map[string]any{"items": list}
+	if send != nil {
+		out["send"] = send
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) handleOperationCall(w http.ResponseWriter, r *http.Request) {

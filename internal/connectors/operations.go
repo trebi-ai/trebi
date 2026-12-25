@@ -255,6 +255,19 @@ func (o *Operations) List(_ context.Context, ws, ref string) ([]OperationView, e
 	return out, nil
 }
 
+// SendAction returns the built-in send of a channel connection or of the
+// Trebi email, or nil.
+func (o *Operations) SendAction(_ context.Context, ws, ref string) (*OperationView, error) {
+	a, err := o.svc.StepAction(ws, ref, SendAction)
+	switch {
+	case a.ID == "":
+		return nil, err
+	case !a.Builtin:
+		return nil, nil // no send, or the send of the manifest, which List gives
+	}
+	return &OperationView{Operation: a.Op, State: a.State, Default: a.Op.DefaultState()}, nil
+}
+
 // Title returns the display title of a connection.
 func (o *Operations) Title(ref string) string { return o.svc.Title(ref) }
 
