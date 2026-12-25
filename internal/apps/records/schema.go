@@ -195,7 +195,6 @@ var (
 	}
 	imageExts = []string{".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic", ".avif"}     //nolint:gochecknoglobals // read-only: image extensions
 	fileKinds = []string{"image", "pdf", "text", "csv", "json", "zip", "audio", "video"} //nolint:gochecknoglobals // read-only: kinds of `accept`
-	weekdays  = []string{"MO", "TU", "WE", "TH", "FR", "SA", "SU"}                       //nolint:gochecknoglobals // read-only: RFC 5545 days, Monday first
 )
 
 // ParseSpec decodes and checks a records block. It gives one FieldError for each fault.
@@ -722,89 +721,6 @@ func (r Repeat) String() string {
 	return strings.Join(out, ";")
 }
 
-// Next gives the date of the rule after after, which is a date of the rule. COUNT is the number of dates that remain, after included.
-func (r Repeat) Next(after time.Time) (time.Time, bool) {
-	if r.Count == 1 {
-		return time.Time{}, false
-	}
-	// start is the first day of the period of after.
-	y, m, d := after.Date()
-	start := time.Date(y, m, d, after.Hour(), after.Minute(), after.Second(), after.Nanosecond(), after.Location())
-	switch r.Freq {
-	case "WEEKLY":
-		start = start.AddDate(0, 0, -mondayFirst(after))
-	case "MONTHLY":
-		start = start.AddDate(0, 0, 1-d)
-	case "YEARLY":
-		start = start.AddDate(0, 0, 1-after.YearDay())
-	}
-	step := max(r.Interval, 1)
-	for i := range 500 { // a rule with no date in 500 periods has none
-		var from, to time.Time
-		switch n := i * step; r.Freq {
-		case "DAILY":
-			from = start.AddDate(0, 0, n)
-			to = from.AddDate(0, 0, 1)
-		case "WEEKLY":
-			from = start.AddDate(0, 0, 7*n)
-			to = from.AddDate(0, 0, 7)
-		case "MONTHLY":
-			from = start.AddDate(0, n, 0)
-			to = from.AddDate(0, 1, 0)
-		default:
-			from = start.AddDate(n, 0, 0)
-			to = from.AddDate(1, 0, 0)
-		}
-		for day := from; day.Before(to); day = day.AddDate(0, 0, 1) {
-			if !day.After(after) || !r.on(day, after) {
-				continue
-			}
-			if r.Until != "" && day.Format(dateLayout) > r.Until {
-				return time.Time{}, false
-			}
-			return day, true
-		}
-	}
-	return time.Time{}, false
-}
-
-// on reports whether day of a period is a date of the rule. anchor gives the parts that the rule does not name.
-func (r Repeat) on(day, anchor time.Time) bool { //nolint:gocyclo // one check for each part of the rule
-	if len(r.ByDay) == 0 && len(r.ByMonthDay) == 0 {
-		switch r.Freq {
-		case "WEEKLY":
-			return day.Weekday() == anchor.Weekday()
-		case "MONTHLY":
-			return day.Day() == anchor.Day()
-		case "YEARLY":
-			return day.Month() == anchor.Month() && day.Day() == anchor.Day()
-		}
-		return true
-	}
-	if len(r.ByMonthDay) > 0 {
-		last := time.Date(day.Year(), day.Month()+1, 0, 0, 0, 0, 0, time.UTC).Day()
-		if !slices.ContainsFunc(r.ByMonthDay, func(n int) bool { return n == day.Day() || n == day.Day()-last-1 }) {
-			return false
-		}
-	}
-	if len(r.ByDay) == 0 {
-		return true
-	}
-	// pos and size place day in its month or its year, for a numbered day.
-	pos, size := day.Day(), time.Date(day.Year(), day.Month()+1, 0, 0, 0, 0, 0, time.UTC).Day()
-	if r.Freq == "YEARLY" {
-		pos, size = day.YearDay(), time.Date(day.Year(), 12, 31, 0, 0, 0, 0, time.UTC).YearDay()
-	}
-	return slices.ContainsFunc(r.ByDay, func(rule string) bool {
-		m := byDayRE.FindStringSubmatch(rule)
-		if m == nil || m[2] != weekdays[mondayFirst(day)] {
-			return false
-		}
-		n, _ := strconv.Atoi(m[1]) // empty is each such day
-		return n == 0 || n == (pos-1)/7+1 || n == -((size-pos)/7+1)
-	})
-}
-
 // Error joins the faults.
 func (e *SpecError) Error() string {
 	out := make([]string, len(e.Fields))
@@ -1140,9 +1056,6 @@ func labelOf(name string) string {
 func isNull(raw []byte) bool { return string(bytes.TrimSpace(raw)) == "null" }
 
 func pow10(n int) *big.Int { return new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(n)), nil) }
-
-// mondayFirst is the day of the week from 0 for Monday.
-func mondayFirst(t time.Time) int { return (int(t.Weekday()) + 6) % 7 }
 
 // count reads an INTERVAL or a COUNT.
 func count(s string) (int, bool) {

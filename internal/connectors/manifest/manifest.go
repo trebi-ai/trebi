@@ -503,19 +503,6 @@ func Reserved(name string) bool {
 	return false
 }
 
-// Load reads dir/trebi-connector.yaml and validates it.
-func Load(dir string) (Manifest, error) {
-	data, err := os.ReadFile(filepath.Join(dir, FileName))
-	if err != nil {
-		return Manifest{}, err
-	}
-	m, err := Parse(data)
-	if err != nil {
-		return Manifest{}, fmt.Errorf("%s: %w", filepath.Join(dir, FileName), err)
-	}
-	return m, m.Validate()
-}
-
 // Parse decodes one manifest strictly: an unknown key fails. It does not
 // validate.
 func Parse(data []byte) (Manifest, error) {

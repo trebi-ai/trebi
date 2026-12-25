@@ -35,11 +35,6 @@ var opencodeProviders = []harness.Provider{ //nolint:gochecknoglobals // fixed t
 	{ID: "openrouter", Label: "OpenRouter", Group: "other", Methods: []string{MethodKey}, KeyURL: "https://openrouter.ai/keys"},
 }
 
-// opencodeBrowserMethod is the --method label of the browser login per provider.
-var opencodeBrowserMethod = map[string]string{ //nolint:gochecknoglobals // fixed table, never mutated
-	"openai": "ChatGPT Pro/Plus (headless)",
-}
-
 var (
 	providerIDRe  = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 	credentialsRe = regexp.MustCompile(`(\d+)\s+credentials?`)
@@ -114,19 +109,6 @@ func opencodeAuthPath(name string) string {
 
 func opencodeUserAuth() string {
 	return filepath.Join(opencodeUserData(), "opencode", "auth.json")
-}
-
-// opencodeLoginArgs picks the provider and the browser method, so the relay
-// never sees the picker.
-func opencodeLoginArgs(provider string) ([]string, error) {
-	if provider == "" {
-		return nil, fmt.Errorf("choose a provider for the OpenCode login")
-	}
-	method, ok := opencodeBrowserMethod[provider]
-	if !ok {
-		return nil, fmt.Errorf("%s has no browser login; use a key", provider)
-	}
-	return []string{"--provider", provider, "--method", "'" + method + "'"}, nil
 }
 
 // writeOpenCodeKey writes {"<provider>": {"type": "api", "key": "<token>"}}

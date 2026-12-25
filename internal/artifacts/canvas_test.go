@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	core "github.com/trebi-ai/trebi-artifacts"
 )
 
 const htmlMIME = "text/html; charset=utf-8"
@@ -27,7 +29,7 @@ func TestParseCanvas(t *testing.T) {
 	for p := range sample.Boards {
 		files[p] = htmlMIME
 	}
-	c, errs := ParseCanvas(src, files)
+	c, errs := core.ParseCanvas(src, files)
 	if len(errs) != 0 {
 		t.Fatalf("the Claude sample: %v", errs)
 	}
@@ -67,7 +69,7 @@ func TestParseCanvas(t *testing.T) {
 		{"not json", `{`, "canvas"},
 	}
 	for _, tc := range cases {
-		_, errs := ParseCanvas([]byte(tc.src), two)
+		_, errs := core.ParseCanvas([]byte(tc.src), two)
 		if len(errs) == 0 || errs[0].Field != tc.field {
 			t.Errorf("%s: errors %v, want field %s", tc.name, errs, tc.field)
 		}
@@ -76,15 +78,15 @@ func TestParseCanvas(t *testing.T) {
 	for i := range notes {
 		notes[i] = fmt.Sprintf(`"n%d":{"text":"x"}`, i)
 	}
-	if _, errs := ParseCanvas([]byte(`{"notes":{`+strings.Join(notes, ",")+`}}`), two); len(errs) != 1 || errs[0].Field != "canvas.notes" {
+	if _, errs := core.ParseCanvas([]byte(`{"notes":{`+strings.Join(notes, ",")+`}}`), two); len(errs) != 1 || errs[0].Field != "canvas.notes" {
 		t.Errorf("501 notes: %v", errs)
 	}
 
-	c, errs = ParseCanvas([]byte(`{"boards":{`+board("c.html", "100")+`,`+board("a.html", "100")+`,`+board("b.html", "100")+`},"order":["b.html"],"extra":{"x":1}}`), two)
+	c, errs = core.ParseCanvas([]byte(`{"boards":{`+board("c.html", "100")+`,`+board("a.html", "100")+`,`+board("b.html", "100")+`},"order":["b.html"],"extra":{"x":1}}`), two)
 	if len(errs) != 0 || !slices.Equal(c.Order, []string{"b.html", "a.html", "c.html"}) {
 		t.Fatalf("a board missing from order goes at the end: %v %v", c.Order, errs)
 	}
-	if c, errs = ParseCanvas([]byte(`{}`), two); len(errs) != 0 || len(c.Boards) != 0 {
+	if c, errs = core.ParseCanvas([]byte(`{}`), two); len(errs) != 0 || len(c.Boards) != 0 {
 		t.Fatalf("an empty canvas is valid: %v", errs)
 	}
 }

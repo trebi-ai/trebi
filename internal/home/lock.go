@@ -12,16 +12,7 @@ import (
 
 // DaemonLock is a process-lifetime exclusive lock on daemon.lock.
 type DaemonLock struct {
-	f   *os.File
-	pid int
-}
-
-// PID is the process id written into the lock file.
-func (l *DaemonLock) PID() int {
-	if l == nil {
-		return 0
-	}
-	return l.pid
+	f *os.File
 }
 
 // Release drops the flock and closes the file.

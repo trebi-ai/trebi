@@ -160,7 +160,7 @@ func ParseOpenCodeMessages(data []byte) ([]Turn, error) {
 
 // Lifecycle: the session-id plugin is written against the 1.x plugin API.
 // The 2.x builds tested on 2026-09-22 never load a plugin declared in an
-// injected config dir, so opencode2 runs screen-only (EventMode default)
+// injected config dir, so opencode2 runs with the screen only
 // until the V2 plugin API is proven. The cli wire carries the id anyway.
 func (t opencodeTool) Lifecycle() LifecycleAdapter {
 	if t.name == OpenCode2 {

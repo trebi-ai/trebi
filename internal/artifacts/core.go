@@ -166,11 +166,6 @@ func ParseDoc(src []byte) ([]Block, []FieldError) {
 	return core.ParseDoc(src)
 }
 
-// ParseCanvas reads and checks a canvas.json.
-func ParseCanvas(src []byte, files map[string]string) (Canvas, []FieldError) {
-	return core.ParseCanvas(src, files)
-}
-
 // ParseColumnType returns the canonical form of a declared type.
 func ParseColumnType(s string) (ColumnType, error) {
 	return core.ParseColumnType(s)

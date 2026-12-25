@@ -57,7 +57,7 @@ func TestAgentKitFindingsOneConn(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		agentKitFindings(st, nil, view)
+		agentKitFindings(st, nil, view, nil)
 	}()
 	select {
 	case <-done:
@@ -81,7 +81,7 @@ func TestDoctorUsesLaunchView(t *testing.T) {
 	writeJob(t, st, dir, "pi-agent", "agent", "", "---\nharness: pi\nruntime: tui\nconnectors: [gh]\nkit:\n  connectors: [kit-ghost, email]\n---\n\nRun.\n")
 	writeJob(t, st, dir, "research/fixed", "job", "research", "---\nruntime: steps\nconnectors: [gh]\nsteps:\n  - id: a\n    run: echo hi\n---\n")
 	byID := map[string]DoctorFinding{}
-	for _, f := range agentKitFindings(st, nil, launchView(t, st)) {
+	for _, f := range agentKitFindings(st, nil, launchView(t, st), nil) {
 		byID[f.ID+"|"+f.Code] = f
 	}
 	if _, ok := byID["connector-ws-research/fixed-kit-only|kit_connector_missing"]; !ok {
@@ -194,7 +194,7 @@ func TestConnectorScopeFindings(t *testing.T) {
 		routingtest.Write(t, dir, conn, routing.File{Routes: []routing.Route{{ID: id, Job: "research/watch", Gets: routing.GetsEveryMessage}}})
 	}
 	byID := map[string]DoctorFinding{}
-	for _, f := range agentKitFindings(st, nil, launchView(t, st)) {
+	for _, f := range agentKitFindings(st, nil, launchView(t, st), nil) {
 		byID[f.ID+"|"+f.Code] = f
 	}
 	for _, want := range []string{

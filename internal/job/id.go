@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/hex"
-	"fmt"
 	"os"
 	"regexp"
 	"strings"
@@ -44,21 +43,9 @@ func ValidID(kind, id string) bool {
 // LooksLikeID reports whether s has the shape of any ID.
 func LooksLikeID(s string) bool { return idPattern.MatchString(s) }
 
-// SetID writes id as the first frontmatter key and removes an old top-level
-// id line. A file with no frontmatter gets a new block. All other bytes stay.
-func SetID(path, id string) error {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return err
-	}
-	out, err := WithID(data, id)
-	if err != nil {
-		return fmt.Errorf("%s: %w", path, err)
-	}
-	return WriteAtomic(path, out)
-}
-
-// WithID returns data with id as the first frontmatter key. See SetID.
+// WithID returns data with id as the first frontmatter key and with no old
+// top-level id line. Data with no frontmatter gets a new block. All other bytes
+// stay.
 func WithID(data []byte, id string) ([]byte, error) {
 	eol := "\n"
 	if bytes.Contains(data, []byte("\r\n")) {

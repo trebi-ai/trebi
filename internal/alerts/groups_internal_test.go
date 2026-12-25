@@ -19,7 +19,7 @@ func TestEveryKindHasOneGroup(t *testing.T) {
 		}
 	}
 	seen := map[string]notify.Group{}
-	for _, g := range notify.Groups() {
+	for _, g := range notify.GroupsWith(nil) {
 		for _, ks := range g.Kinds {
 			k := ks.Kind
 			if prev, dup := seen[k]; dup {

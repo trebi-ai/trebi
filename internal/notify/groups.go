@@ -129,9 +129,6 @@ var groupCatalog = []GroupSpec{ //nolint:gochecknoglobals // static table, never
 	}},
 }
 
-// Groups returns the groups in display order, with zero stats.
-func Groups() []GroupSpec { return GroupsWith(nil) }
-
 // GroupsWith returns a copy of the catalog with the stats filled in.
 func GroupsWith(stats map[string]KindStat) []GroupSpec {
 	out := make([]GroupSpec, len(groupCatalog))

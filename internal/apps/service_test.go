@@ -688,13 +688,6 @@ func withFile(files map[string]string, p, body string) map[string]string {
 	return out
 }
 
-// withoutFile is a copy of files without one file.
-func withoutFile(files map[string]string, p string) map[string]string {
-	out := maps.Clone(files)
-	delete(out, p)
-	return out
-}
-
 // folderNames lists the names of the entries of a folder, in order. A folder that is not there gives an empty list.
 func folderNames(t *testing.T, dir string) []string {
 	t.Helper()

@@ -1648,11 +1648,6 @@ func (s *Service) routeOn() bool {
 	return s.opts.Router != nil && s.opts.Outbox != nil
 }
 
-// deliver resolves the route of the alert and starts it at step 0.
-func (s *Service) deliver(ctx context.Context, opts RaiseOpts, id string) {
-	s.runDeliver(ctx, deliverJob{opts: opts, id: id})
-}
-
 // runDeliver sends the route of the alert: the "also send to" of the
 // layers, so only a step with an explicit address or room. Each person of
 // the item gets the alert by their own order. It sends the first usable

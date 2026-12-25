@@ -672,9 +672,6 @@ func TestByNameVariant(t *testing.T) {
 		if plan := tool.PrepareLaunch(v.base); plan.Env[v.key] != config.HarnessDir(name) {
 			t.Errorf("%s: %s=%q, want the folder of the variant", name, v.key, plan.Env[v.key])
 		}
-		if EventMode(name) != EventMode(v.base) {
-			t.Errorf("%s: event mode %s, want the mode of %s", name, EventMode(name), EventMode(v.base))
-		}
 		if got, want := TranscriptWorkingDir(name, "/w", at), TranscriptWorkingDir(v.base, "/w", at); got != want {
 			t.Errorf("%s: transcript working dir %q, want %q", name, got, want)
 		}

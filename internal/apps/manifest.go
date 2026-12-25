@@ -772,16 +772,6 @@ func (m Manifest) checkIcon(fsys fs.FS) []core.FieldError {
 	return m.checkGlyphFile(fsys)
 }
 
-func (a Access) rank() int {
-	switch a {
-	case AccessPrivateNetwork:
-		return 2
-	case AccessLocal:
-		return 1
-	}
-	return 0
-}
-
 // setEnv reports a name that Trebi sets in the environment of a service. A
 // secret cannot use it.
 func setEnv(name string) bool {

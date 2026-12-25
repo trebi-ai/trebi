@@ -178,27 +178,6 @@ func DeriveJobDisplayStatus(archived, active bool, liveCount int, liveWaiting bo
 	return JobDisplayIdle
 }
 
-// ValidStatus reports whether s is a known run status.
-func ValidStatus(s string) bool {
-	switch Status(s) {
-	case StatusRunning, StatusComplete, StatusFailed, StatusExited, StatusSkipped, StatusTimedOut, StatusParked:
-		return true
-	}
-	return false
-}
-
-// ValidEndReason reports whether r is a known end reason.
-func ValidEndReason(r string) bool {
-	switch EndReason(r) {
-	case EndSentinel, EndResult, EndKeepAlive, EndKeepAliveIdle, EndIdleTimeout, EndMaxDuration,
-		EndAuth, EndLimit, EndKill, EndReplace, EndSkip, EndLaunch, EndFailed, EndSessionGone, EndUpdate,
-		EndRequest, EndAsk, EndRequestDismissed, EndHarnessOff, EndRestart, EndConnectorLogin, EndSecretsLocked,
-		EndToolsMissing, EndTool, EndToolDeclined, EndTemplate, EndStep, EndCheck, EndWhen, EndOutput:
-		return true
-	}
-	return false
-}
-
 // RunSummary embeds in job rows and Home cards.
 type RunSummary struct {
 	ID         string             `json:"id"`

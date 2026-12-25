@@ -92,18 +92,6 @@ func (o WriteOpts) withDefaults() WriteOpts {
 	return o
 }
 
-// InferSchema decides the type of each column. A declared type wins. Else the
-// first 10,000 rows decide: the first of int64, float64, bool, date, and
-// timestamp that fits each value, or string. A blank is null. A value that does
-// not fit the type is null in the file, and the warnings say how many.
-func InferSchema(columns []string, rows [][]string, declared map[string]string) (Schema, []string, error) {
-	s, bad, err := inferSchema(columns, rows, declared)
-	if err != nil {
-		return nil, nil, err
-	}
-	return s, schemaWarnings(s, bad), nil
-}
-
 // WriteParquet writes the rows as Parquet files in dir. It sorts by o.Sort and
 // writes one file. When that is above o.PartitionAbove, it writes again with
 // one folder for each month of o.PartitionBy. It starts a new file at
@@ -1022,7 +1010,11 @@ func columnTypeOf(t parquet.Type) (ColumnType, error) {
 	return "", fmt.Errorf("type %s is not supported", t)
 }
 
-// inferSchema is InferSchema with the count of bad values for each column.
+// inferSchema decides the type of each column. A declared type wins. Else the
+// first 10,000 rows decide: the first of int64, float64, bool, date, and
+// timestamp that fits each value, or string. A blank is null. A value that does
+// not fit the type is null in the file, and the ints count them for each
+// column.
 func inferSchema(columns []string, rows [][]string, declared map[string]string) (Schema, []int, error) {
 	for name := range declared {
 		if !slices.Contains(columns, name) {

@@ -32,7 +32,4 @@ func TestParseAll(t *testing.T) {
 			t.Errorf("topic %q: empty body or missing trailing newline", g.Topic)
 		}
 	}
-	if err := LoadError(); err != nil {
-		t.Fatal(err)
-	}
 }

@@ -154,7 +154,7 @@ func TestVerifyCatalogWith(t *testing.T) {
 	if !VerifyCatalogWith([]ed25519.PublicKey{pub}, data, sig) {
 		t.Fatal("the test key must verify its signature")
 	}
-	if VerifyCatalog(data, sig) || VerifyCatalogWith(nil, data, sig) {
+	if VerifyCatalogWith(nil, data, sig) {
 		t.Fatal("the embedded key must not verify a test signature")
 	}
 	if VerifyCatalogWith([]ed25519.PublicKey{pub}, []byte("other"), sig) || VerifyCatalogWith([]ed25519.PublicKey{pub}, data, []byte("%%")) {

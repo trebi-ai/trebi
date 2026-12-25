@@ -21,12 +21,11 @@ func AcquireDaemonLock() (*DaemonLock, error) {
 	if err != nil {
 		return nil, err
 	}
-	pid := os.Getpid()
-	if err := writeLockPID(f, pid); err != nil {
+	if err := writeLockPID(f, os.Getpid()); err != nil {
 		_ = f.Close()
 		return nil, err
 	}
-	return &DaemonLock{f: f, pid: pid}, nil
+	return &DaemonLock{f: f}, nil
 }
 
 // TryLock always gives the lock, because only macOS installs updates.

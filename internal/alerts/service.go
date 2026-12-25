@@ -933,24 +933,6 @@ func (s *Service) writePeopleTx(ctx context.Context, tx *sql.Tx, itemID, ws stri
 	return nil
 }
 
-// itemPersons lists the names of the people of an item, in name order.
-func (s *Service) itemPersons(ctx context.Context, id string) ([]string, error) {
-	rows, err := s.st.DB().QueryContext(ctx, `SELECT person FROM inbox_people WHERE inbox_id=? ORDER BY person`, id)
-	if err != nil {
-		return nil, fmt.Errorf("inbox %s people: %w", id, err)
-	}
-	defer rows.Close()
-	var out []string
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			return nil, err
-		}
-		out = append(out, name)
-	}
-	return out, rows.Err()
-}
-
 // insertItem writes the item of a raise, with its people. An item whose
 // kind is off is born closed and goes nowhere. A tray-only item is in the
 // Inbox only. An item whose kind is at level inbox reaches its people in

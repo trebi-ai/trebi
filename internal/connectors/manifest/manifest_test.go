@@ -17,10 +17,7 @@ import (
 
 func TestLoadValid(t *testing.T) {
 	t.Parallel()
-	m, err := manifest.Load("testdata/whatsapp")
-	if err != nil {
-		t.Fatal(err)
-	}
+	m := load(t, "testdata/whatsapp/trebi-connector.yaml")
 	if got := m.Capabilities(); !slices.Equal(got, []string{"actions", "events", "channel"}) {
 		t.Fatalf("capabilities %v", got)
 	}
@@ -31,7 +28,7 @@ func TestLoadValid(t *testing.T) {
 	if err != nil || !r.Contains(manifest.MustVersion("1.9.0")) || r.Contains(manifest.MustVersion("2.0.0")) {
 		t.Fatalf("compat %v %v", r, err)
 	}
-	for _, f := range []string{"testdata/lines.yaml", "testdata/mcp.yaml"} {
+	for _, f := range []string{"testdata/whatsapp/trebi-connector.yaml", "testdata/lines.yaml", "testdata/mcp.yaml"} {
 		if err := load(t, f).Validate(); err != nil {
 			t.Fatalf("%s: %v", f, err)
 		}

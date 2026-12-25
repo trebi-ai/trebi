@@ -15,8 +15,8 @@ import (
 // updates. The other two groups reach a member too.
 func TestGroupAdminOnly(t *testing.T) {
 	t.Parallel()
-	if len(notify.Groups()) != 7 {
-		t.Fatalf("groups %d, want 7: the table below needs each one", len(notify.Groups()))
+	if len(notify.GroupsWith(nil)) != 7 {
+		t.Fatalf("groups %d, want 7: the table below needs each one", len(notify.GroupsWith(nil)))
 	}
 	for _, tc := range []struct {
 		group notify.Group

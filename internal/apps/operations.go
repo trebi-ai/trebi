@@ -104,9 +104,6 @@ var (
 	apiMethods    = []string{"get", "put", "post", "delete", "patch"} //nolint:gochecknoglobals // read-only: the methods of api.json
 )
 
-// NewOperations makes the operation lists of the apps. Service.Operations gives one that can also call them.
-func NewOperations(apps appReader) *Operations { return &Operations{apps: apps} }
-
 // Operations gives the operations of the apps of s, with their calls.
 func (s *Service) Operations() *Operations {
 	o := &Operations{apps: s, svc: s}

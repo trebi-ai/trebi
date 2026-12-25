@@ -203,7 +203,7 @@ func TestInferSchema(t *testing.T) {
 		{"", "", "", "", "", "", "", "2", "x", "oops"},
 	}
 	declared := map[string]string{"j": "Decimal(18, 2)", "i": "int64"}
-	s, warnings, err := InferSchema(cols, rows, declared)
+	s, misfits, err := inferSchema(cols, rows, declared)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,7 +214,7 @@ func TestInferSchema(t *testing.T) {
 		}
 	}
 	wantWarn := []string{"1 values in i are not int64", "1 values in j are not decimal(18,2)"}
-	if !slices.Equal(warnings, wantWarn) {
+	if warnings := schemaWarnings(s, misfits); !slices.Equal(warnings, wantWarn) {
 		t.Errorf("warnings %v", warnings)
 	}
 	bad := []struct {
@@ -227,13 +227,13 @@ func TestInferSchema(t *testing.T) {
 		{"scale over precision", map[string]string{"a": "decimal(2,3)"}},
 	}
 	for _, c := range bad {
-		_, _, err := InferSchema(cols, rows, c.declared)
+		_, _, err := inferSchema(cols, rows, c.declared)
 		var inv *InvalidError
 		if !errors.As(err, &inv) {
 			t.Errorf("%s: %v", c.name, err)
 		}
 	}
-	if _, _, err := InferSchema([]string{"a", "a"}, nil, nil); err == nil {
+	if _, _, err := inferSchema([]string{"a", "a"}, nil, nil); err == nil {
 		t.Error("a duplicate column must fail")
 	}
 }

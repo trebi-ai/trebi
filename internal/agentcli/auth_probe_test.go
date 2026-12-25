@@ -230,16 +230,6 @@ func TestOpenCodeKeyAndArgs(t *testing.T) {
 	if err := writeOpenCodeKey(OpenCode, "../x", "k"); err == nil {
 		t.Fatal("bad provider id must fail")
 	}
-	if _, err := opencodeLoginArgs(""); err == nil {
-		t.Fatal("empty provider must fail")
-	}
-	if _, err := opencodeLoginArgs("anthropic"); err == nil {
-		t.Fatal("anthropic has no browser login in 1.18.29")
-	}
-	args, err := opencodeLoginArgs("openai")
-	if err != nil || len(args) != 4 {
-		t.Fatalf("%v %v", args, err)
-	}
 	if n, ok := opencodeCredentialCount("\x1b[90m┌  Credentials\n└  2 credentials\x1b[0m"); !ok || n != 2 {
 		t.Fatalf("count %d %v", n, ok)
 	}

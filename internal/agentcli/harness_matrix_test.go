@@ -28,11 +28,5 @@ func TestHarnessMatrix_Registered(t *testing.T) {
 		_ = tool.IsReady("something ready-looking")
 		_ = tool.HandleStartup("")
 		_ = tool.PostReadyDelay()
-		mode := agentcli.EventMode(name)
-		if mode == "" {
-			t.Errorf("%s: empty EventMode", name)
-		}
-		t.Logf("harness=%s event_mode=%s launch=%q session_id_set=%v",
-			name, mode, plan.Command, plan.SessionID != "")
 	}
 }

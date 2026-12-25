@@ -86,9 +86,6 @@ func TestCreateAndLaunchLockedWaits(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "ran.txt")); err == nil {
 		t.Fatal("the command ran with a locked source")
 	}
-	if !runs.ValidEndReason(string(runs.EndSecretsLocked)) {
-		t.Fatal("secrets_locked is not a valid end reason")
-	}
 }
 
 func TestResumeResolvesAgain(t *testing.T) {

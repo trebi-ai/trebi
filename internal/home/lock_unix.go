@@ -26,13 +26,12 @@ func AcquireDaemonLock() (*DaemonLock, error) {
 		_ = f.Close()
 		return nil, held
 	}
-	pid := os.Getpid()
-	if err := writeLockPID(f, pid); err != nil {
+	if err := writeLockPID(f, os.Getpid()); err != nil {
 		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 		_ = f.Close()
 		return nil, err
 	}
-	return &DaemonLock{f: f, pid: pid}, nil
+	return &DaemonLock{f: f}, nil
 }
 
 // TryLock takes an exclusive flock on path. ok is false when another holder

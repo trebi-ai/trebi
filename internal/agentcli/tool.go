@@ -191,31 +191,6 @@ type ToolCall struct {
 	Running bool   `json:"-"`
 }
 
-// EventModeCapability describes how a tool reports agent lifecycle to trebi.
-type EventModeCapability string
-
-const (
-	EventModeFull       EventModeCapability = "event"       // full hook promotion
-	EventModeSoft       EventModeCapability = "soft-event"  // soft idle without promotion
-	EventModeScreenOnly EventModeCapability = "screen-only" // no hooks
-	EventModeDeprecated EventModeCapability = "deprecated"  // sunset (Gemini)
-)
-
-// EventMode reports the lifecycle capability of a harness (for doctor / tool
-// list). A variant has the mode of its base.
-func EventMode(name string) EventModeCapability {
-	switch baseName(name) {
-	case Claude, Grok, OpenCode, Pi:
-		return EventModeFull
-	case Codex:
-		return EventModeSoft
-	case Gemini:
-		return EventModeDeprecated
-	default:
-		return EventModeScreenOnly
-	}
-}
-
 // AllTools returns registered harnesses in Detect priority order.
 // Claude is checked first so paths containing "claude" win over weaker matches.
 func AllTools() []Tool {

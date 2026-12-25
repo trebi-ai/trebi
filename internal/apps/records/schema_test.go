@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestParseSpec(t *testing.T) {
@@ -142,33 +141,6 @@ func TestParseRepeat(t *testing.T) {
 		r, err := ParseRepeat(in)
 		if (err != nil) != (want == "") || (err == nil && r.String() != want) {
 			t.Errorf("%s: %q %v, want %q", in, r.String(), err, want)
-		}
-	}
-	// after is a Thursday.
-	after := time.Date(2026, 12, 31, 9, 0, 0, 0, time.UTC)
-	for rule, want := range map[string]string{
-		"FREQ=DAILY;INTERVAL=3":               "2027-01-03",
-		"FREQ=WEEKLY":                         "2027-01-07",
-		"FREQ=WEEKLY;INTERVAL=2;BYDAY=MO":     "2027-01-11",
-		"FREQ=WEEKLY;BYDAY=TH,SA":             "2027-01-02",
-		"FREQ=MONTHLY":                        "2027-01-31",
-		"FREQ=MONTHLY;INTERVAL=6":             "2027-12-31", // June has no day 31
-		"FREQ=MONTHLY;BYMONTHDAY=-1":          "2027-01-31",
-		"FREQ=MONTHLY;BYDAY=-1FR":             "2027-01-29",
-		"FREQ=YEARLY":                         "2027-12-31",
-		"FREQ=YEARLY;BYDAY=1MO":               "2027-01-04",
-		"FREQ=DAILY;COUNT=2":                  "2027-01-01",
-		"FREQ=DAILY;COUNT=1":                  "",
-		"FREQ=DAILY;UNTIL=20261231":           "",
-		"FREQ=MONTHLY;BYMONTHDAY=31;BYDAY=SA": "2027-07-31",
-	} {
-		r, err := ParseRepeat(rule)
-		if err != nil {
-			t.Fatal(err)
-		}
-		next, ok := r.Next(after)
-		if got := next.Format(dateLayout); (want == "") == ok || (ok && got != want) {
-			t.Errorf("%s: %s %v, want %q", rule, got, ok, want)
 		}
 	}
 }

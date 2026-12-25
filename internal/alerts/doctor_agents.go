@@ -42,22 +42,17 @@ type MCPFinder interface {
 	MachineServers(ctx context.Context) []harness.MCPServer
 }
 
-// CollectAgentDoctorFindings checks agent-only optional configuration against
+// collectAgentDoctorFindings checks agent-only optional configuration against
 // the machine state: installed skills, configured MCP servers, and recent
 // writes outside an agent folder. Findings are advisory where plan A.8 says
 // the daemon cannot provide a hard OS jail. A nil checker skips the connector
-// checks.
-// A nil sk builds a skills service for this walk.
-func CollectAgentDoctorFindings(st *store.Store, sk *skills.Service, actions ActionsChecker, cfg *config.Config) []DoctorFinding {
-	return collectAgentDoctorFindings(st, sk, actions, cfg, nil)
-}
-
+// checks. A nil sk builds a skills service for this walk.
 func collectAgentDoctorFindings(st *store.Store, sk *skills.Service, actions ActionsChecker, cfg *config.Config, finder MCPFinder) []DoctorFinding {
 	if st == nil {
 		return []DoctorFinding{}
 	}
 	out := make([]DoctorFinding, 0)
-	out = append(out, agentKitFindingsWithFinder(st, sk, actions, finder)...)
+	out = append(out, agentKitFindings(st, sk, actions, finder)...)
 	out = append(out, templatePackageFindings(context.Background(), st)...)
 	out = append(out, templateUpdateFindings(context.Background(), st)...)
 	out = append(out, agentWriteFindings(context.Background(), st.DB())...)
@@ -68,12 +63,8 @@ func collectAgentDoctorFindings(st *store.Store, sk *skills.Service, actions Act
 	return out
 }
 
-func agentKitFindings(st *store.Store, sk *skills.Service, actions ActionsChecker) []DoctorFinding {
-	return agentKitFindingsWithFinder(st, sk, actions, nil)
-}
-
 //nolint:gocyclo // checks each kit skill and action source in one pass.
-func agentKitFindingsWithFinder(st *store.Store, sk *skills.Service, actions ActionsChecker, finder MCPFinder) []DoctorFinding {
+func agentKitFindings(st *store.Store, sk *skills.Service, actions ActionsChecker, finder MCPFinder) []DoctorFinding {
 	ctx := context.Background()
 	var findings []DoctorFinding
 	// The connectors doctor reports each folder that does not load.

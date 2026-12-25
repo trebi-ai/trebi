@@ -9,34 +9,6 @@ type Rates struct {
 	CacheCreation float64
 }
 
-// Table looks up rates with an optional override map. Callers that need
-// overrides construct one; production uses TokenUsage.ApplyRates (builtin only).
-type Table struct {
-	overrides map[string]Rates
-}
-
-func NewTable(overrides map[string]Rates) *Table {
-	return &Table{overrides: overrides}
-}
-
-func (tbl *Table) apply(u *TokenUsage) {
-	if u == nil {
-		return
-	}
-	u.FillDerived()
-	u.CostUSD = costUSD(u, tbl.lookup(u.Model))
-}
-
-func (tbl *Table) lookup(model string) Rates {
-	if model == "" {
-		model = "default"
-	}
-	if r, ok := tbl.overrides[model]; ok {
-		return r
-	}
-	return builtinLookup(model)
-}
-
 // TokenUsage — B3: four counters + model; dollars always computed.
 type TokenUsage struct {
 	Input         int64   `json:"input"`
@@ -58,7 +30,7 @@ func (t *TokenUsage) FillDerived() {
 }
 
 // ApplyRates fills CostUSD: the harness cost when there is one, else the
-// builtin model-family rates (no overrides).
+// builtin model-family rates.
 func (t *TokenUsage) ApplyRates() {
 	if t == nil {
 		return

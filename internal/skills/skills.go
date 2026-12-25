@@ -906,43 +906,6 @@ func parseRequires(md string) []SkillRequirement {
 	return out
 }
 
-// realPath resolves symlinks in p and keeps a missing tail, so a folder that
-// does not exist yet still resolves through its existing parents.
-func realPath(p string) (string, error) {
-	p = filepath.Clean(p)
-	var tail string
-	for range 64 {
-		real, err := filepath.EvalSymlinks(p)
-		if err == nil {
-			if tail == "" {
-				return real, nil
-			}
-			return filepath.Join(real, tail), nil
-		}
-		if !errors.Is(err, os.ErrNotExist) {
-			return "", err
-		}
-		if fi, lerr := os.Lstat(p); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
-			target, rerr := os.Readlink(p)
-			if rerr != nil {
-				return "", rerr
-			}
-			if !filepath.IsAbs(target) {
-				target = filepath.Join(filepath.Dir(p), target)
-			}
-			p = filepath.Join(target, tail)
-			continue
-		}
-		parent := filepath.Dir(p)
-		if parent == p {
-			return "", err
-		}
-		tail = filepath.Join(filepath.Base(p), tail)
-		p = parent
-	}
-	return "", os.ErrInvalid
-}
-
 // Source names where a skill comes from, so a refresh can pull it again.
 type Source struct {
 	// Kind is git or folder.

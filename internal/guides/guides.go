@@ -63,12 +63,6 @@ func Get(topic string) (Guide, error) {
 	return g, nil
 }
 
-// LoadError is the corpus parse error, if any. Tests call this to fail eager.
-func LoadError() error {
-	load()
-	return cache.err
-}
-
 // ParseAll parses every embedded file and returns them (with bodies), sorted.
 // Production is lazy; tests use this to fail on any frontmatter error.
 func ParseAll() ([]Guide, error) {

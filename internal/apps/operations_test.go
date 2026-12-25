@@ -107,7 +107,7 @@ func TestOperationsList(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, apiFile), []byte(api), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	ops := NewOperations(oneApp{App{ArtifactID: "art_ops", InstalledVersion: 2, Manifest: m}})
+	ops := &Operations{apps: oneApp{App{ArtifactID: "art_ops", InstalledVersion: 2, Manifest: m}}}
 	list, err := ops.List(context.Background(), "art_ops", []core.PageAction{{Name: "open_view", Title: "Open a view"}})
 	if err != nil {
 		t.Fatal(err)

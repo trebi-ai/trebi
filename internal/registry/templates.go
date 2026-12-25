@@ -124,9 +124,6 @@ func VerifyCatalogWith(keys []ed25519.PublicKey, data, sig []byte) bool {
 	return false
 }
 
-// VerifyCatalog is VerifyCatalogWith for the embedded keys.
-func VerifyCatalog(data, sig []byte) bool { return VerifyCatalogWith(nil, data, sig) }
-
 // templatesLoaded is the last good template index of one catalog URL.
 type templatesLoaded struct {
 	at  time.Time

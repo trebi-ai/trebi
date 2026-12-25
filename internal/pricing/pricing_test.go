@@ -36,26 +36,6 @@ func TestApplyRatesIsIdempotent(t *testing.T) {
 	}
 }
 
-func TestTableApplyOverrides(t *testing.T) {
-	t.Parallel()
-	tbl := NewTable(map[string]Rates{
-		"model-x": {Input: 100.0},
-	})
-	u := &TokenUsage{Model: "model-x", Input: 1_000_000}
-	tbl.apply(u)
-	if math.Abs(u.CostUSD-100.0) > epsilon {
-		t.Fatalf("override CostUSD = %v, want 100.0", u.CostUSD)
-	}
-	tbl = NewTable(map[string]Rates{
-		"model-y": {Input: 50.0},
-	})
-	tbl.apply(u)
-	// model-x falls back to builtin default: 3.0 per million input.
-	if math.Abs(u.CostUSD-3.0) > epsilon {
-		t.Fatalf("after replace CostUSD = %v, want 3.0", u.CostUSD)
-	}
-}
-
 func TestApplyRatesHarnessCostWins(t *testing.T) {
 	t.Parallel()
 	u := &TokenUsage{Model: "claude", Input: 1_000_000, HarnessUSD: 0.5}

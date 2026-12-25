@@ -216,11 +216,6 @@ func (t Target) isRoom() bool { return t.RoomKind == RoomGroup || t.RoomKind == 
 // Email returns the target of one address.
 func Email(addr string) Target { return Target{Via: ViaEmail, To: strings.TrimSpace(addr)} }
 
-// Address returns the target of one address that goes through a connection.
-func Address(via, addr string) Target {
-	return Target{Via: via, To: strings.TrimSpace(addr), Addr: true}
-}
-
 // Entry is the entry that "Send and add" writes for the target.
 func (t Target) Entry() Entry {
 	switch {
