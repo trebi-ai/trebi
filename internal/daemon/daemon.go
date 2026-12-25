@@ -457,7 +457,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	hk := webhooks.New(st, connector, cl)
 	cl.WithWebhooks(hk)
 	connector.WithHooks(hk)
-	proposalSvc := proposals.NewService(st, fs, ws, st, r)
+	proposalSvc := proposals.NewService(st, fs, ws, r)
 	changes := jobchanges.New(st, ws, r, st)
 	launcher := launch.NewLauncher(ws, r).WithFollowUps(followUps)
 	r.SetStepChildren(launcher)

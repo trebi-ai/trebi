@@ -70,10 +70,6 @@ type indexer interface {
 	JobByName(ctx context.Context, workspaceID, name string) (*workspaces.JobRow, error)
 }
 
-type bus interface {
-	Append(ctx context.Context, ev store.BusEvent) (int64, error)
-}
-
 type runMessenger interface {
 	SendLive(ctx context.Context, runID, text string) error
 }
@@ -82,13 +78,12 @@ type Service struct {
 	st    *store.Store
 	files fileWriter
 	ws    indexer
-	bus   bus
 	runs  runMessenger
 	now   func() time.Time
 }
 
-func NewService(st *store.Store, f fileWriter, ws indexer, b bus, r runMessenger) *Service {
-	return &Service{st: st, files: f, ws: ws, bus: b, runs: r, now: func() time.Time { return time.Now().UTC() }}
+func NewService(st *store.Store, f fileWriter, ws indexer, r runMessenger) *Service {
+	return &Service{st: st, files: f, ws: ws, runs: r, now: func() time.Time { return time.Now().UTC() }}
 }
 
 type CreateOpts struct {
@@ -98,9 +93,6 @@ type CreateOpts struct {
 	Proposed    []byte
 	Note        string
 }
-
-// NoChange is returned when proposed bytes already equal the current file.
-type NoChange struct{}
 
 func (s *Service) Create(ctx context.Context, o CreateOpts) (Proposal, error) {
 	if len(o.Proposed) > maxProposalBytes {
@@ -159,17 +151,17 @@ func (s *Service) Create(ctx context.Context, o CreateOpts) (Proposal, error) {
 		BaseContent: string(base), Proposed: string(o.Proposed), Note: o.Note,
 		ProtectedKeys: protected, Status: StatusPending, CreatedAt: s.now().UTC(), Revision: 1,
 	}
-	var superseded []Proposal
-	err = s.st.WithTx(ctx, func(tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, `SELECT id, run_id FROM agent_proposals
+	err = s.st.WithBusTx(ctx, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `SELECT id, revision FROM agent_proposals
 WHERE workspace_id=? AND agent_id=? AND status=? AND id<>?`,
 			p.WorkspaceID, p.AgentID, string(StatusPending), p.ID)
 		if err != nil {
 			return err
 		}
+		var superseded []Proposal
 		for rows.Next() {
-			var old Proposal
-			if err := rows.Scan(&old.ID, &old.RunID); err != nil {
+			old := Proposal{WorkspaceID: p.WorkspaceID, AgentID: p.AgentID, AgentName: p.AgentName, Status: StatusSuperseded, DecidedAt: &p.CreatedAt}
+			if err := rows.Scan(&old.ID, &old.Revision); err != nil {
 				rows.Close()
 				return err
 			}
@@ -181,38 +173,33 @@ WHERE workspace_id=? AND agent_id=? AND status=? AND id<>?`,
 		}
 		rows.Close()
 		for _, old := range superseded {
-			if _, err := tx.ExecContext(ctx, `UPDATE agent_proposals SET status=?, decided_at=?, revision=revision+1 WHERE id=?`,
-				string(StatusSuperseded), p.CreatedAt.Format(time.RFC3339Nano), old.ID); err != nil {
+			if _, err := decideInTx(ctx, tx, old); err != nil {
 				return err
 			}
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO agent_proposals
+		if _, err := tx.ExecContext(ctx, `INSERT INTO agent_proposals
 (id, workspace_id, agent_id, run_id, rel_path, base_hash, base_content, proposed,
   note, protected_keys, status, created_at, revision)
 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			p.ID, p.WorkspaceID, p.AgentID, p.RunID, p.RelPath, p.BaseHash, p.BaseContent,
 			p.Proposed, p.Note, string(protectedJSON), string(StatusPending),
-			p.CreatedAt.Format(time.RFC3339Nano), p.Revision)
+			p.CreatedAt.Format(time.RFC3339Nano), p.Revision); err != nil {
+			return err
+		}
+		_, err = store.AppendInTx(tx, store.BusEvent{
+			Topic: "proposal.created", Entity: "proposal", EntityID: p.ID, Action: "created", Revision: int64(p.Revision),
+			Attrs: map[string]any{
+				"workspace": p.WorkspaceID, "agent_id": p.AgentID, "agent_name": p.AgentName, "proposal_id": p.ID,
+				"run_id": p.RunID, "protected_keys": p.ProtectedKeys,
+				"added": added, "removed": removed,
+			},
+		})
 		return err
 	})
 	if err != nil {
 		return Proposal{}, err
 	}
-	for _, old := range superseded {
-		oldAttrs, _ := json.Marshal(map[string]any{"workspace": p.WorkspaceID, "agent_id": p.AgentID, "agent_name": p.AgentName, "proposal_id": old.ID, "decision": "superseded"})
-		if _, err := s.bus.Append(ctx, store.BusEvent{Topic: "proposal.decided", Entity: "proposal", EntityID: old.ID, Action: "superseded", Attrs: oldAttrs}); err != nil {
-			return Proposal{}, err
-		}
-	}
-	attrs, _ := json.Marshal(map[string]any{
-		"workspace": p.WorkspaceID, "agent_id": p.AgentID, "agent_name": p.AgentName, "proposal_id": p.ID,
-		"run_id": p.RunID, "protected_keys": p.ProtectedKeys,
-		"added": added, "removed": removed,
-	})
-	_, err = s.bus.Append(ctx, store.BusEvent{
-		Topic: "proposal.created", Entity: "proposal", EntityID: p.ID, Action: "created", Attrs: attrs,
-	})
-	return p, err
+	return p, nil
 }
 
 type ListOpts struct {
@@ -310,8 +297,8 @@ func (s *Service) Decide(ctx context.Context, id string, d Decision) (Proposal, 
 		var stale *files.StaleError
 		if errors.As(err, &stale) {
 			p.Status = StatusStale
-			if _, ferr := s.finishDecision(ctx, p); ferr != nil {
-				return p, ferr
+			if p, err = s.finishDecision(ctx, p); err != nil {
+				return p, err
 			}
 			s.notifyRun(ctx, p, "is stale: AGENT.md changed. Read it again and propose again.")
 			return p, ErrStale
@@ -320,7 +307,7 @@ func (s *Service) Decide(ctx context.Context, id string, d Decision) (Proposal, 
 			return Proposal{}, err
 		}
 		p.Status = StatusApplied
-		if _, err := s.finishDecision(ctx, p); err != nil {
+		if p, err = s.finishDecision(ctx, p); err != nil {
 			return Proposal{}, err
 		}
 		if err := s.ws.RebuildIndex(ctx, ws); err != nil {
@@ -330,7 +317,7 @@ func (s *Service) Decide(ctx context.Context, id string, d Decision) (Proposal, 
 		return p, nil
 	}
 	p.Status = StatusDenied
-	if _, err := s.finishDecision(ctx, p); err != nil {
+	if p, err = s.finishDecision(ctx, p); err != nil {
 		return Proposal{}, err
 	}
 	s.notifyRun(ctx, p, "was denied.")
@@ -344,12 +331,33 @@ func (s *Service) notifyRun(ctx context.Context, p Proposal, outcome string) {
 	_ = s.runs.SendLive(ctx, p.RunID, "Your AGENT.md proposal "+p.ID+" "+outcome) // best effort: an ended run does not need the news
 }
 
+// finishDecision saves the decision and its event in one transaction. It
+// returns the proposal with its new revision, or ErrNotPending when another
+// caller decided first.
 func (s *Service) finishDecision(ctx context.Context, p Proposal) (Proposal, error) {
-	decidedAt := ""
-	if p.DecidedAt != nil {
-		decidedAt = p.DecidedAt.Format(time.RFC3339Nano)
+	err := s.st.WithBusTx(ctx, func(tx *sql.Tx) error {
+		var err error
+		p, err = decideInTx(ctx, tx, p)
+		return err
+	})
+	return p, err
+}
+
+func decideInTx(ctx context.Context, tx *sql.Tx, p Proposal) (Proposal, error) {
+	res, err := tx.ExecContext(ctx, `UPDATE agent_proposals SET status=?, decided_by=?, decided_at=?, revision=revision+1 WHERE id=? AND status=?`,
+		string(p.Status), p.DecidedBy, p.DecidedAt.Format(time.RFC3339Nano), p.ID, string(StatusPending))
+	if err != nil {
+		return p, err
 	}
-	_, err := s.st.DB().ExecContext(ctx, `UPDATE agent_proposals SET status=?, decided_by=?, decided_at=?, revision=revision+1 WHERE id=?`,
-		string(p.Status), p.DecidedBy, decidedAt, p.ID)
+	if n, err := res.RowsAffected(); err != nil {
+		return p, err
+	} else if n == 0 {
+		return p, ErrNotPending
+	}
+	p.Revision++
+	_, err = store.AppendInTx(tx, store.BusEvent{
+		Topic: "proposal.decided", Entity: "proposal", EntityID: p.ID, Action: string(p.Status), Revision: int64(p.Revision),
+		Attrs: map[string]any{"workspace": p.WorkspaceID, "agent_id": p.AgentID, "agent_name": p.AgentName, "proposal_id": p.ID, "decision": string(p.Status)},
+	})
 	return p, err
 }

@@ -115,6 +115,11 @@ func TestCheckRun(t *testing.T) {
 	// A run before the change is no check run.
 	f.newRun(t, nil)
 	c := f.record(t, changedMD, "upload")
+	var evWS string
+	if err := f.st.DB().QueryRow(`SELECT COALESCE(json_extract(attrs_json,'$.workspace'),'') FROM event_log WHERE topic='job.change.created' AND entity_id=?`,
+		c.ID).Scan(&evWS); err != nil || evWS != c.WorkspaceID {
+		t.Fatalf("workspace of the change event: %q %v, want %q", evWS, err, c.WorkspaceID)
+	}
 	if got, err := f.svc.Get(ctx, c.ID); err != nil || got.CheckRun != nil {
 		t.Fatalf("a run before the change: %v %+v", err, got.CheckRun)
 	}

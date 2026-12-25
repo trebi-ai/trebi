@@ -460,9 +460,9 @@ func (s *Service) write(ctx context.Context, c Change, topic, action string) err
 
 // event is the bus frame of a change.
 func (c Change) event(topic, action string) store.BusEvent {
-	attrs, _ := json.Marshal(map[string]any{
+	attrs := map[string]any{
 		"workspace": c.WorkspaceID, "job_id": c.JobID, "job": c.Job, "steps": c.StepIDs, "author_kind": c.Author.Kind,
-	})
+	}
 	return store.BusEvent{Topic: topic, Entity: "job_change", EntityID: c.ID, Action: action, Revision: int64(c.Revision), Attrs: attrs}
 }
 

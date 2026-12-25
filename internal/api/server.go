@@ -334,7 +334,7 @@ func New(st *store.Store, opts Options) *Server {
 		sched:        schedule.New(st),
 		pauses:       pz,
 		email:        email.New(st),
-		proposals:    proposals.NewService(st, fs, ws, st, r),
+		proposals:    proposals.NewService(st, fs, ws, r),
 		changes:      jobchanges.New(st, ws, r, st),
 		launch:       l,
 		state:        stateStore,
@@ -582,7 +582,7 @@ func (s *Server) BindControlPlane(runsSvc *runs.Service, ws *workspaces.Service,
 	bind(&s.harness, harnessSvc)
 	bind(&s.email, emailSvc)
 	if runsSvc != nil && ws != nil && filesSvc != nil {
-		s.proposals = proposals.NewService(s.st, s.files, s.ws, s.st, s.runs)
+		s.proposals = proposals.NewService(s.st, s.files, s.ws, s.runs)
 		s.changes = jobchanges.New(s.st, s.ws, s.runs, s.st)
 	}
 	if cloudSvc != nil {
