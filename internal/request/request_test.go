@@ -148,6 +148,11 @@ func TestBuildWorkspaceAndMemoryAndRules(t *testing.T) {
 	if req.Path != "/v1/workspaces/ws1?confirm=1&delete_folder=1" {
 		t.Fatalf("delete with folder %+v", req)
 	}
+	// The first call of a delete has no confirm. It must not lose the other choices.
+	req = BuildAgentDelete("ws1", "cmo", AgentDelete{Purge: true, MoveJobsTo: "cfo"})
+	if req.Path != "/v1/workspaces/ws1/agents/cmo?move_jobs_to=cfo&purge=1" {
+		t.Fatalf("agent delete with no confirm %+v", req)
+	}
 	req = BuildWorkspaceRename("ws1", "new")
 	if req.Method != "PATCH" {
 		t.Fatalf("rename %+v", req)

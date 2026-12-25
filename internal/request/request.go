@@ -577,9 +577,6 @@ func BuildSecretDelete(name string, confirm bool) HTTPRequest {
 // The route deletes the item in the source too.
 func BuildSecretDeleteValue(name string, confirm bool) HTTPRequest {
 	q := confirmQ(confirm)
-	if q == nil {
-		q = map[string]string{}
-	}
 	q["remove_value"] = "true"
 	return HTTPRequest{Method: "DELETE", Path: withQuery("/v1/secrets/"+url.PathEscape(name), q)}
 }
@@ -1204,9 +1201,6 @@ func BuildAgentDelete(workspaceID, name string, d AgentDelete) HTTPRequest {
 func BuildWorkspaceDelete(id string, confirm, deleteFolder bool) HTTPRequest {
 	kv := confirmQ(confirm)
 	if deleteFolder {
-		if kv == nil {
-			kv = map[string]string{}
-		}
 		kv["delete_folder"] = "1"
 	}
 	return HTTPRequest{Method: "DELETE", Path: withQuery("/v1/workspaces/"+url.PathEscape(id), kv)}
@@ -5446,7 +5440,7 @@ func limitQ(limit int) map[string]string {
 // `validation` with `confirm_required` when it is absent.
 func confirmQ(confirm bool) map[string]string {
 	if !confirm {
-		return nil
+		return map[string]string{}
 	}
 	return map[string]string{"confirm": "1"}
 }
