@@ -1767,7 +1767,7 @@ func writeLaunchErr(w http.ResponseWriter, err error) {
 // code. from is the step that the call names, or "" for the step that failed.
 func writeRetryStepErr(w http.ResponseWriter, err error, from string) {
 	switch {
-	case errors.Is(err, runs.ErrRunLive), errors.Is(err, runs.ErrStepNotDone):
+	case errors.Is(err, runs.ErrRunLive), errors.Is(err, runs.ErrStepNotDone), errors.Is(err, runs.ErrStepRejected):
 		writeErr(w, http.StatusConflict, "conflict", err.Error())
 	case errors.Is(err, runs.ErrStepUnknown) && from != "":
 		writeErr(w, http.StatusNotFound, "not_found", "step "+from+" is not in the job file of this run")

@@ -311,6 +311,17 @@ func runRunsShow(_ context.Context, c *cli.Command) error {
 	}
 	// The lines go to the error stream: the output is JSON.
 	runPlace(errWriter(c), body)
+	if mapStr(body, "runtime") == runs.RuntimeSteps && mapStr(body, "session_state") == string(runs.SessionWaiting) {
+		var reply runStepsReply
+		if err := client.GetJSON(request.BuildRunStepsPath(mapStr(body, "id")), &reply); err != nil {
+			return err
+		}
+		for _, v := range reply.Steps {
+			if v.Waiting {
+				fmt.Fprintf(errWriter(c), "step %d of %d %s\n", v.Index, len(reply.Steps), stepWaits(v))
+			}
+		}
+	}
 	return encodeJSON(c, body)
 }
 

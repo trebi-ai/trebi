@@ -57,6 +57,9 @@ type StepAsker interface {
 // ErrStepNotAsked is a read of a request of a step that does not exist.
 var ErrStepNotAsked = errors.New("runs: the question of the step is not open")
 
+// StepPlanText is the problem of an ask step on a plan with no requests.
+const StepPlanText = "Ask a person needs Trebi Pro."
+
 // Sizes of the question of a step, in bytes. A test asks for a short time.
 const (
 	askTitleCap    = 200

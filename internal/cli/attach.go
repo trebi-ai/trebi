@@ -425,7 +425,7 @@ func (w *runWatch) stream(ctx context.Context, runID string) error {
 }
 
 // followSteps prints one line for each step of a step run when its newest
-// try ends. It reads the steps of the run once and on each bus frame of
+// try ends, and one when it asks a person. It reads the steps of the run once and on each bus frame of
 // the run, and returns when the run ends or ctx ends.
 func (w *runWatch) followSteps(ctx context.Context, runID string) error {
 	p := &stepPrint{out: w.out, json: w.json, runID: runID, shown: map[string]bool{}, failed: map[string]int{}}
@@ -441,7 +441,7 @@ func (w *runWatch) followSteps(ctx context.Context, runID string) error {
 		return err
 	}
 	ended := errors.New("the run ended")
-	err := w.client.StreamEvents(ctx, "/v1/stream?topics=run.step.started,run.step.ended,run.updated,run.failed,run.skipped&follow=1",
+	err := w.client.StreamEvents(ctx, "/v1/stream?topics=run.step.started,run.step.ended,step.asked,run.updated,run.failed,run.skipped&follow=1",
 		func(ev store.StreamEvent) error {
 			if ev.Entity != "run" || ev.ID != runID {
 				return nil
@@ -482,6 +482,7 @@ type stepPrint struct {
 	runID  string
 	shown  map[string]bool // step id: its end line is out
 	failed map[string]int  // step id: the failed try that the last line named
+	asked  string          // the request that the last waiting line named
 	began  bool
 }
 
@@ -498,6 +499,10 @@ func (p *stepPrint) lines(views []runs.RunStepView) {
 			continue
 		}
 		last := v.Tries[len(v.Tries)-1]
+		if v.Waiting && p.asked != v.RequestID {
+			p.asked = v.RequestID
+			p.emit(v, fmt.Sprintf("… %d %s %s", v.Index, v.Step, stepWaits(v)))
+		}
 		if last.Status == runs.StepRunning {
 			continue
 		}
@@ -529,6 +534,9 @@ func stepLine(v runs.RunStepView) string {
 	}
 	return strings.Join(parts, " ")
 }
+
+// stepWaits tells how to answer a step that waits for a person.
+func stepWaits(v runs.RunStepView) string { return "waits for you: trebi request show " + v.RequestID }
 
 // stepMark is the mark of the status of a step.
 func stepMark(status runs.StepStatus) string {

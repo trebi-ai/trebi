@@ -219,7 +219,7 @@ Launch one run of the job now. Trebi fills each input in this order: the `inputs
 - `skip_checks` (boolean, optional): passes the check steps of a job that runs steps. Each check step is `skipped` with the end reason `bypass`. The daemon ignores it for a job with a prompt.
 
 ### step_list
-List the steps of a job that runs steps. The reply is `{job, workspace, hash, steps, issues, open_changes}`. `open_changes` lists the open changes of the job, in the shape of the items of `step_changes`. Each step has `id`, `index` (1 is first), `name`, `type` (`command`, `check`, `prompt`, or `job`), `run`, `match`, `extract`, `allow_exit`, `prompt`, `prompt_file`, `job`, `job_agent` (the agent that owns the called job), `harness`, `model`, `inputs` (name to its reference or its value), `outputs`, `retry`, `timeout`, `on_fail`, `if`, `rules` (one plain sentence for each rule), and `used_by` (the steps that read a value of this step). `changed_by` is the newest open change that names the step, with `change_id`, `author_kind`, `author_name`, and `at`; it is null when no agent or the assistant changed it. `issues` lists the problems of the steps. A job that runs a prompt returns 409 `conflict`.
+List the steps of a job that runs steps. The reply is `{job, workspace, hash, steps, issues, open_changes}`. `open_changes` lists the open changes of the job, in the shape of the items of `step_changes`. Each step has `id`, `index` (1 is first), `name`, `type` (`command`, `check`, `prompt`, `job`, or `ask`), `run`, `match`, `extract`, `allow_exit`, `prompt`, `prompt_file`, `job`, `job_agent` (the agent that owns the called job), `ask`, `options`, `answer`, `no_answer`, `harness`, `model`, `inputs` (name to its reference or its value), `outputs`, `retry`, `timeout`, `on_fail`, `if`, `rules` (one plain sentence for each rule), and `used_by` (the steps that read a value of this step). `changed_by` is the newest open change that names the step, with `change_id`, `author_kind`, `author_name`, and `at`; it is null when no agent or the assistant changed it. `issues` lists the problems of the steps. A job that runs a prompt returns 409 `conflict`.
 - `name` (string, required): job name.
 - `workspace` (string, optional): workspace id.
 
@@ -242,8 +242,11 @@ A write by an agent or the assistant makes a change record; the reply has `chang
   - `extract`: reads the printed output of `run` as the outputs, for a text output.
   - `prompt`: the prompt of a prompt step. The owner agent runs it. `prompt_file` reads the prompt from a file of the job folder.
   - `job`: the name of a job of the workspace. The step waits for the outputs of that job.
+  - `ask`: the question of an ask step. The run waits until a person answers, then goes on at the next step. The step gives the outputs `answer` (`approve`, the option, the text, or `reject`) and `note`. After a Reject, only a step whose `if` reads `steps.<ask step>.` or calls `always()` runs; with no such step, the run ends as `skipped`. It needs the Pro plan: without it, the reply has the warning `plan_required`.
+  - `options`: 2 to 50 texts to pick from. `answer`: `text` when the person types the answer. With neither, the person approves or rejects.
+  - `no_answer`: `stop` (the default) or `reject`, for an ask step that gets no answer in its `timeout` (24 hours by default).
   - `harness` and `model`: the agent tool and the model of a prompt step. The default is the agent of the job.
-  - `inputs`: input name to a reference (`steps.<id>.<output>`, `inputs.<name>`, or `run.id`, `run.date`, `run.job`) or to a value. `{value: <text>}` gives a text that reads as a reference.
+  - `inputs`: input name to a reference (`steps.<id>.<output>`, `inputs.<name>`, or `run.id`, `run.date`, `run.job`) or to a value. `{value: <text>}` gives a text that reads as a reference. The inputs of an ask step show with the question.
   - `outputs`: output name to `{type, label, required, enum, format, min, max}`, as the `outputs` of `create`.
   - `allow_exit`: the exit codes that count as success.
   - `retry`: `{attempts, delay, backoff, on_exit}` or one number of attempts. `attempts` is the total number of tries, 10 at most.
@@ -257,7 +260,7 @@ A write by an agent or the assistant makes a change record; the reply has `chang
 - `note` (string, optional): why the step changed. The job keeps it with the change.
 - `if_match` (string, optional): current hash from `step_list` or `show`; a stale value returns 412.
 - `workspace` (string, optional): workspace id.
-Examples of each type: a command step `{"id": "dump", "run": "pg_dump -Fc out.dump", "outputs": {"size": {"type": "integer"}}}`; a check step `{"id": "ready", "run": "pg_isready", "match": "event.exit === 0"}`; a prompt step `{"id": "triage", "prompt": "Read the tickets and set severity.", "outputs": {"severity": {"type": "string", "enum": ["none", "low", "high"]}}}`; a job step `{"id": "send", "job": "ops/notify", "inputs": {"title": "steps.triage.title"}}`.
+Examples of each type: a command step `{"id": "dump", "run": "pg_dump -Fc out.dump", "outputs": {"size": {"type": "integer"}}}`; a check step `{"id": "ready", "run": "pg_isready", "match": "event.exit === 0"}`; a prompt step `{"id": "triage", "prompt": "Read the tickets and set severity.", "outputs": {"severity": {"type": "string", "enum": ["none", "low", "high"]}}}`; a job step `{"id": "send", "job": "ops/notify", "inputs": {"title": "steps.triage.title"}}`; an ask step `{"id": "ask", "ask": "Open an issue for this error?", "no_answer": "stop"}`.
 
 ### step_set
 Change keys of one step. The daemon changes only these keys, so the other keys and the comments of the step stay. The reply is as `step_add`, and `changed` lists the keys that changed.
@@ -316,7 +319,7 @@ Put the job file back as it was before one change, and close the change. Undo pu
 - `workspace` (string, optional): workspace id.
 
 ### step_test
-Test one saved step of a job that runs steps. A test runs the step for real. A step that sends mail or writes files does so in a test too. Use `show` first. An unknown step returns 404 `not_found`: apply a change to the step first.
+Test one saved step of a job that runs steps. A test runs the step for real. A step that sends mail or writes files does so in a test too. A test of an ask step sends the person a question that starts with "Test: " and waits 10 minutes at most. Use `show` first. An unknown step returns 404 `not_found`: apply a change to the step first.
 
 The test is a run with the role `test`. It shows on the job page only. It is in no run count, it sends no alert, and it wakes no agent. Its cost stays in the cost of the job. A paused job can be tested. The step runs also when its `if:` is false, and the first line of its log says so.
 
@@ -331,7 +334,7 @@ Give `from_run` or `run_earlier`, not both. When a value that the step reads has
 - `inputs` (object, optional): input name or reference to its typed value.
 - `from_run` (string, optional): the id of a past run of this job.
 - `run_earlier` (boolean, optional): run the steps before the tested step first.
-- `show` (boolean, optional): print what the step starts with, and run nothing. The reply is `{show: true, step, type, command, stdin, prompt, job, inputs, env, working_dir, if, if_result, missing}`. `env` holds names, never a value. `if_result` is null when the step has no `if:` or when a value that it reads is not there.
+- `show` (boolean, optional): print what the step starts with, and run nothing. The reply is `{show: true, step, type, command, stdin, prompt, job, inputs, env, working_dir, if, if_result, missing}`. `env` holds names, never a value. `prompt` is the question of an ask step. `if_result` is null when the step has no `if:` or when a value that it reads is not there.
 - `wait_ms` (number, optional): wait for the test to end, up to 60000 ms. The reply is then `{run, step, show: false}` with the run as it is after the wait.
 - `workspace` (string, optional): workspace id.
 

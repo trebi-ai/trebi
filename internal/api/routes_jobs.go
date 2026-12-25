@@ -690,6 +690,13 @@ func (s *Server) jobIssues(ctx context.Context, wsID, name string, j *job.Job) j
 		c, err := s.conv.Get(ctx, id)
 		return err == nil && c.TakesResultsOf(wsID, job.OwnerOf(name))
 	})...)
+	if !s.requests.Granted() {
+		for _, st := range j.Steps {
+			if st.Type() == job.StepAsk {
+				out = append(out, job.Issue{Path: "steps." + st.ID + ".ask", Code: job.CodePlanRequired, Severity: job.SeverityWarning, Message: runs.StepPlanText})
+			}
+		}
+	}
 	return out
 }
 

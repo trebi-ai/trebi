@@ -178,6 +178,7 @@ func TestJobStepTestMissing(t *testing.T) {
 func TestJobStepTestFollow(t *testing.T) {
 	const id = "01MAHCPJDKXGMMCQBG9A5C7ZD6"
 	var mu sync.Mutex
+	reads := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -188,7 +189,11 @@ func TestJobStepTestFollow(t *testing.T) {
 			w.Header().Set("Content-Type", "text/event-stream")
 			_, _ = fmt.Fprintf(w, "data: {\"seq\":1,\"topic\":\"run.updated\",\"entity\":\"run\",\"id\":%q,\"attrs\":{\"status\":\"complete\",\"end_reason\":\"result\"}}\n\n", id)
 		case strings.HasSuffix(r.URL.Path, "/steps"):
-			_, _ = fmt.Fprintf(w, `{"run_id":%q,"runtime":"steps","help":null,"steps":[{"step":"upload","index":1,"type":"command","status":"ok","duration_ms":300,"max_tries":1,"tries":[{"try":1,"status":"ok"}]}]}`, id)
+			ask := `"status":"running","request_id":"01REQ","waiting":true,"tries":[{"try":1,"status":"running"}]`
+			if reads++; reads > 1 {
+				ask = `"status":"ok","summary":"Approve","request_id":"01REQ","tries":[{"try":1,"status":"ok"}]`
+			}
+			_, _ = fmt.Fprintf(w, `{"run_id":%q,"runtime":"steps","help":null,"steps":[{"step":"upload","index":1,"type":"command","status":"ok","duration_ms":300,"max_tries":1,"tries":[{"try":1,"status":"ok"}]},{"step":"ask","index":2,"type":"ask",%s}]}`, id, ask)
 		case strings.HasSuffix(r.URL.Path, id):
 			status := "running"
 			if r.URL.Query().Get("wait_ms") != "" {
@@ -206,9 +211,46 @@ func TestJobStepTestFollow(t *testing.T) {
 	if err != nil || *code != -1 {
 		t.Fatalf("follow: exit %d err %v\n%s", *code, err, out)
 	}
-	for _, want := range []string{"Started test " + id + " of step upload.\n", "✓ 1 upload 300ms\n", "run " + id + " status=complete\n"} {
+	for _, want := range []string{"Started test " + id + " of step upload.\n", "✓ 1 upload 300ms\n", "… 2 ask waits for you: trebi request show 01REQ\n", "✓ 2 ask Approve\n", "run " + id + " status=complete\n"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("the output lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+// TestJobStepAddAsk: the flags of an ask step make the definition, and add
+// names the outputs that it gives.
+func TestJobStepAddAsk(t *testing.T) {
+	client, calls := stepServer(t, func(c stepCall) (int, string) {
+		if c.method == http.MethodGet {
+			return ok(`{"job":"ops/nightly","steps":[{"id":"triage"},{"id":"ask"}]}`)
+		}
+		return ok(`{"job":"ops/nightly","step":"ask","index":2,"issues":[]}`)
+	})
+	for _, tc := range []struct {
+		args []string
+		def  map[string]any
+	}{
+		{
+			[]string{"--ask", "Open an issue?", "--input", "title=steps.triage.title", "--timeout", "2h", "--no-answer", "reject"},
+			map[string]any{"id": "ask", "ask": "Open an issue?", "inputs": map[string]any{"title": "steps.triage.title"}, "timeout": "2h", "no_answer": "reject"},
+		},
+		{
+			[]string{"--ask", "Which one?", "--option", "Blue", "--option", "Green"},
+			map[string]any{"id": "ask", "ask": "Which one?", "options": []string{"Blue", "Green"}},
+		},
+		{
+			[]string{"--ask", "What do I write?", "--answer", "text"},
+			map[string]any{"id": "ask", "ask": "What do I write?", "answer": "text"},
+		},
+	} {
+		*calls = nil
+		out, err := runCLI(t, client, append([]string{"job", "step", "add", "ops/nightly", "ask"}, tc.args...)...)
+		if err != nil || !strings.Contains(out, "Outputs: answer, note.") {
+			t.Fatalf("%v: %v\n%s", tc.args, err, out)
+		}
+		if body := daemonCalls(calls)[0].body; !reflect.DeepEqual(body["definition"], roundTrip(t, tc.def)) {
+			t.Errorf("%v: %v", tc.args, body)
 		}
 	}
 }

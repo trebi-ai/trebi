@@ -746,6 +746,14 @@ func stepPreview(ctx context.Context, j *job.Job, st job.Step, seed runs.StepSee
 			shown[id][field] = "{{ " + ref + " }}"
 		}
 	}
+	if st.Type() == job.StepAsk {
+		v.Prompt = st.Ask
+		question, err := job.RenderPrompt(st.Ask, job.PromptValues{StepInputs: v.Inputs,
+			Values: job.CommandValues{Inputs: inputs, Steps: shown, Run: values.Run}})
+		if err == nil {
+			v.Prompt = question
+		}
+	}
 	pv, _ := runs.PreviewStep(j, st.ID, shown, inputs, "")
 	v.Command, v.Stdin, v.WorkingDir = pv.Command, pv.Stdin, pv.Dir
 	v.Env = append(v.Env, pv.EnvKeys...)

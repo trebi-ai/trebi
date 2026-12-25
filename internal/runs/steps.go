@@ -281,7 +281,6 @@ const (
 	stepIfText    = "The condition of this step has an error: "
 	stepTimeText  = "The step did not end in its time limit"
 	stepCheckText = "The check has an error: "
-	stepPlanText  = "Ask a person needs Trebi Pro."
 
 	// The first line of the log of a step that a test runs.
 	stepIfTestTrueText  = "The condition %s is true."
@@ -473,7 +472,7 @@ func (s *Service) launchSteps(ctx context.Context, opts LaunchOpts) (*Run, strin
 	plan.SkipChecks, plan.Test = opts.SkipChecks, opts.Role == RoleTest
 	is := slices.Concat(j.Issues(false), plan.Issues(), s.stepSrc.StepJobErrors(ctx, j)).Err()
 	if is == nil && plan.asks() && (s.asker == nil || !s.asker.Granted()) {
-		is = &job.Issue{Message: stepPlanText}
+		is = &job.Issue{Message: StepPlanText}
 	}
 	if is != nil {
 		run, ferr := s.FailBeforeLaunch(ctx, opts, EndStep, map[string]string{"message": is.Message})

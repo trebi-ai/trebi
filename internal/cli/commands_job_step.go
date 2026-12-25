@@ -172,6 +172,10 @@ func stepAddFlags() []cli.Flag {
 		&cli.StringFlag{Name: "prompt", Usage: "the prompt of a prompt step; the agent of the job runs it"},
 		&cli.StringFlag{Name: "prompt-file", Usage: "a file of the job folder with the prompt"},
 		&cli.StringFlag{Name: "job", Usage: "a job of the workspace that the step starts and waits for"},
+		&cli.StringFlag{Name: "ask", Usage: "the question of a step that asks a person and waits; each --input shows with it"},
+		&cli.StringSliceFlag{Name: "option", Usage: "an answer to pick from, for --ask; give at least two (repeatable)"},
+		&cli.StringFlag{Name: "answer", Usage: "text: the person types the answer to --ask; the default is approve or reject"},
+		&cli.StringFlag{Name: "no-answer", Usage: "stop (default) or reject: what the step does when no answer comes in time"},
 		&cli.StringFlag{Name: "harness", Usage: "the agent tool of a prompt step"},
 		&cli.StringFlag{Name: "model", Usage: "the model of a prompt step"},
 		&cli.StringSliceFlag{Name: "input", Usage: "step input, name=reference or name=value (repeatable)"},
@@ -182,7 +186,7 @@ func stepAddFlags() []cli.Flag {
 		&cli.Float64Flag{Name: "retry-backoff", Usage: "each next wait is this times longer"},
 		&cli.StringFlag{Name: "retry-on-exit", Usage: "retry only these exit codes, comma-separated"},
 		&cli.StringFlag{Name: "allow-exit", Usage: "the exit codes that count as success, comma-separated"},
-		&cli.StringFlag{Name: "timeout", Usage: "the time limit of the step, for example 20m"},
+		&cli.StringFlag{Name: "timeout", Usage: "the time limit of the step, for example 20m; the longest wait of --ask, 24h by default"},
 		&cli.StringFlag{Name: "if", Usage: "a condition that reads the steps before it"},
 		&cli.StringFlag{Name: "on-fail", Usage: "stop, continue, or agent"},
 		&cli.StringFlag{Name: "cwd", Usage: "the folder of the command"},
@@ -274,13 +278,13 @@ func stepShowLines(s job.StepView) [][2]string {
 	lines := [][2]string{
 		{"id", s.ID}, {"index", strconv.Itoa(s.Index)}, {"name", s.Name}, {"type", string(s.Type)}, {"run", s.Run},
 		{"match", s.Match}, {"extract", s.Extract}, {"prompt", s.Prompt}, {"prompt_file", s.PromptFile}, {"job", s.Job},
-		{"job_agent", s.JobAgent}, {"harness", s.Harness}, {"model", s.Model}, {"timeout", s.Timeout},
+		{"job_agent", s.JobAgent}, {"ask", s.Ask}, {"options", jsonText(s.Options)}, {"answer", s.Answer}, {"no_answer", string(s.NoAnswer)}, {"harness", s.Harness}, {"model", s.Model}, {"timeout", s.Timeout},
 		{"on_fail", string(s.OnFail)}, {"if", s.If}, {"rules", s.Rules},
 	}
 	lines = append(lines, [][2]string{{"inputs", jsonText(s.Inputs)}, {"outputs", jsonText(s.Outputs)}, {"retry", jsonText(s.Retry)}}...)
 	out := lines[:0]
 	for _, line := range lines {
-		// on_fail stop is the default; an empty block is not set.
+		// stop is the default of on_fail and no_answer; an empty block is not set.
 		if line[1] != "" && line[1] != "stop" && line[1] != "{}" && line[1] != "[]" && line[1] != "null" {
 			out = append(out, line)
 		}
@@ -336,7 +340,11 @@ func runJobStepAdd(_ context.Context, c *cli.Command) error {
 		return err
 	}
 	fmt.Fprintf(outWriter(c), "Added step %s (%d of %d).\n", out.Step, out.Index, len(steps.Steps))
-	if outputs := sortedKeys(def["outputs"]); len(outputs) > 0 {
+	outputs := sortedKeys(def["outputs"])
+	if def["ask"] != nil {
+		outputs = []string{"answer", "note"}
+	}
+	if len(outputs) > 0 {
 		fmt.Fprintf(outWriter(c), "Outputs: %s.\n", strings.Join(outputs, ", "))
 	}
 	return issueNotes(c, out.Issues)
@@ -363,7 +371,7 @@ func stepDefinition(c *cli.Command) (map[string]any, error) {
 	for flag, key := range map[string]string{
 		"name": "name", "run": "run", "match": "match", "extract": "extract", "prompt": "prompt",
 		"prompt-file": "prompt_file", "job": "job", "harness": "harness", "model": "model", "timeout": "timeout",
-		"if": "if", "on-fail": "on_fail", "cwd": "cwd",
+		"if": "if", "on-fail": "on_fail", "cwd": "cwd", "ask": "ask", "answer": "answer", "no-answer": "no_answer",
 	} {
 		if v := c.String(flag); v != "" {
 			def[key] = v
@@ -390,6 +398,9 @@ func stepDefinition(c *cli.Command) (map[string]any, error) {
 	}
 	if len(outputs) > 0 {
 		def["outputs"] = outputs
+	}
+	if options := c.StringSlice("option"); len(options) > 0 {
+		def["options"] = options
 	}
 	if v := c.String("allow-exit"); v != "" {
 		if def["allow_exit"], err = exitCodes(v, "--allow-exit"); err != nil {
