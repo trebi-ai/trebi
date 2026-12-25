@@ -50,7 +50,7 @@ func (s *Server) gateSend(ctx context.Context, w http.ResponseWriter, ws *worksp
 	}
 	if verdict.Decision == contacts.DecisionRefuse {
 		f := s.newRecipientRefusal(ws, senderOf(actor), actor.RunID, policy, verdict.Outside)
-		s.raiseRecipientRefusal(ctx, f)
+		s.alerts.RaiseRecipientRefused(ctx, f.RecipientRefused)
 		f.write(w)
 		return policy, verdict, false
 	}

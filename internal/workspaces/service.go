@@ -1167,6 +1167,20 @@ func (s *Service) FindJob(ctx context.Context, workspaceID, ref, kind string) (*
 	return &rows[0], nil
 }
 
+// MailName is the From name of a mail: the title of the agent, else its
+// name, else the sender name of the workspace.
+func (s *Service) MailName(ctx context.Context, ws *Workspace, agent string) string {
+	if agent == "" {
+		return ws.SenderName()
+	}
+	if row, err := s.FindJob(ctx, ws.ID, agent, "agent"); err == nil {
+		if parsed, err := job.ParseFile(row.Path); err == nil && parsed != nil && parsed.Title != "" {
+			return parsed.Title
+		}
+	}
+	return agent
+}
+
 // TriggerJobs returns the live job_index rows of all workspaces that are
 // not archived, without archived jobs. Event triggers fire only these jobs.
 func (s *Service) TriggerJobs(ctx context.Context) ([]JobRow, error) {

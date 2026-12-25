@@ -74,6 +74,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/skills"
 	"github.com/trebi-ai/trebi/internal/speech"
 	"github.com/trebi-ai/trebi/internal/state"
+	"github.com/trebi-ai/trebi/internal/stepactions"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/templates"
 	"github.com/trebi-ai/trebi/internal/toolbed"
@@ -433,7 +434,8 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	})
 	ob.Register(outbox.KindEmail, em.Outbound(), emailPolicy)
 	ob.Register(outbox.KindChannel, ch, channelPolicy)
-	ops := connectors.NewOperations(connector, r, nil, sendGate, ob).WithJournal(jr)
+	var reqSvc *requests.Service // set below; the asker reads it on use
+	ops := connectors.NewOperations(connector, r, stepactions.NewAsker(func() *requests.Service { return reqSvc }), sendGate, ob).WithJournal(jr)
 	ops.Register(ob)
 	cl := cloudlink.New(st).WithMail(em)
 	cloudAPI := config.DefaultCloudAPIURL
@@ -463,7 +465,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	if cfg != nil {
 		reqOpts = requests.Options{ExpireAfter: cfg.Requests.ExpireAfterDuration(), Retain: cfg.Requests.RetainDuration()}
 	}
-	reqSvc := requests.NewService(st, r, cl, requests.NewReportStore(home.RequestsDir()), reqOpts).WithTimeZone(userTimeZone)
+	reqSvc = requests.NewService(st, r, cl, requests.NewReportStore(home.RequestsDir()), reqOpts).WithTimeZone(userTimeZone)
 	// The actions of a request form run through the outbox as the person. The
 	// same adapter queues the calls and settles their outcome. The time zone
 	// of the user is the zone of the window of a pace with no time zone.

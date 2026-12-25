@@ -11,6 +11,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
 	"github.com/trebi-ai/trebi/internal/requests"
 	"github.com/trebi-ai/trebi/internal/runs"
+	"github.com/trebi-ai/trebi/internal/stepactions"
 	"github.com/trebi-ai/trebi/internal/tools"
 )
 
@@ -26,7 +27,7 @@ func (s *Server) routeConnectorOperations(mux *http.ServeMux) {
 
 // operations builds the operations runner over the current services.
 func (s *Server) operations() *connectors.Operations {
-	return connectors.NewOperations(s.connectors, s.runs, opAsker{s}, s.sendGate, s.outbox).WithJournal(s.jr)
+	return connectors.NewOperations(s.connectors, s.runs, s.asker(), s.sendGate, s.outbox).WithJournal(s.jr)
 }
 
 func writeOperationErr(w http.ResponseWriter, s *Server, err error) {
@@ -89,8 +90,8 @@ func (s *Server) writeOperationRefusal(w http.ResponseWriter, e *connectors.Reci
 		return
 	}
 	f := s.newRecipientRefusal(ws, e.Caller.Sender, e.Caller.RunID, e.Policy, e.Outside)
-	f.channel = true
-	s.raiseRecipientRefusal(ctx, f)
+	f.Channel = true
+	s.alerts.RaiseRecipientRefused(ctx, f.RecipientRefused)
 	f.write(w)
 }
 
@@ -170,7 +171,7 @@ func (s *Server) handleConnectorMCP(w http.ResponseWriter, r *http.Request) {
 		call.RunID = a.RunID
 		call.Agent = a.Kind != tools.ActorMobile
 	}
-	proxy := connectors.NewMCPProxy(s.operations(), opAsker{s}, nil)
+	proxy := connectors.NewMCPProxy(s.operations(), s.asker(), nil)
 	if err := proxy.Serve(w, r, call); err != nil {
 		s.recordNotKit(r.Context(), call.RunID, err)
 		writeOperationErr(w, s, err)
@@ -185,42 +186,15 @@ func (s *Server) recordNotKit(ctx context.Context, runID string, err error) {
 	}
 }
 
-// opAsker turns a call in state ask into a confirm request of the run.
-type opAsker struct{ s *Server }
-
-func (a opAsker) UseApproval(ctx context.Context, runID, target string) (bool, error) {
-	return a.s.requests.UseApproval(ctx, runID, target)
+// opAsker is the asker of the operations, with the wait of an MCP elicitation.
+type opAsker struct {
+	connectors.Asker
+	s *Server
 }
 
-// Ask opens one approval form for the call. The form and the request have
-// the same title, and the form carries the call for the screen.
-func (a opAsker) Ask(ctx context.Context, q connectors.ApprovalAsk) (string, error) {
-	c := q.Call
-	r, err := a.s.requests.CreateSystem(ctx, q.RunID, requests.CreateOpts{
-		Source: requests.SourceOperation, Title: q.Title, Summary: q.Summary,
-		Forms: []requests.FormOpts{{Type: requests.TypeConfirm, Title: q.Title, Summary: q.Summary, Target: q.Target,
-			Payload: requests.Payload{Operation: &requests.Call{
-				Connection: c.Connection, Operation: c.Operation, Input: c.Input,
-				ConnectionID: c.ConnectionID, ConnectionTitle: c.ConnectionTitle, OperationLabel: c.OperationLabel,
-				Recipients: c.Recipients, Subject: c.Subject, Text: c.Text, TextFormat: c.TextFormat,
-				Sends: c.Sends, RecipientKind: c.RecipientKind, From: c.From,
-			}},
-			Allow: []requests.Decision{requests.DecisionApprove, requests.DecisionReject}}},
-	})
-	if errors.Is(err, requests.ErrStepRun) {
-		return "", stepApprovalError{}
-	}
-	return r.ID, err
+func (s *Server) asker() opAsker {
+	return opAsker{Asker: stepactions.NewAsker(func() *requests.Service { return s.requests }), s: s}
 }
-
-// stepApprovalError refuses a call of a command step that needs an approval.
-type stepApprovalError struct{}
-
-func (stepApprovalError) Error() string {
-	return "This action needs an approval. A command step cannot wait for one."
-}
-
-func (stepApprovalError) Unwrap() error { return requests.ErrStepRun }
 
 // Elicit opens a form request for an MCP elicitation and waits for the
 // answer. A request that closes with no answer, or a wait that ends, is a

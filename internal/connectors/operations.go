@@ -86,6 +86,7 @@ type Asker interface {
 // names the call, as the target of the confirm form does.
 type ApprovalAsk struct {
 	RunID, Target, Title, Summary string
+	StepRequestID                 string // the id for the request of a step; empty for any other call
 	Call                          ApprovalCall
 }
 
@@ -304,7 +305,8 @@ func (o *Operations) SetState(ctx context.Context, ref, name string, st manifest
 // an agent with no run (an assistant session). Caller is the sender that the
 // contact gate checks for an operation with a recipient; nil is a person.
 // Artifact marks a call of the page of an artifact. MaxOutput is the largest
-// stdout in bytes; the default is 10 MiB.
+// stdout in bytes; the default is 10 MiB. StepRequestID is the id for the
+// approval request that a call of a step opens.
 type CallOpts struct {
 	Workspace       string
 	Connection      string
@@ -314,6 +316,7 @@ type CallOpts struct {
 	Agent           bool
 	RequireReadOnly bool
 	MaxOutput       int
+	StepRequestID   string
 	Caller          *Caller
 	Artifact        *ArtifactCaller
 }
@@ -828,7 +831,7 @@ func (o *Operations) gate(ctx context.Context, c CallOpts, r Resolved, label str
 	if err != nil || ok {
 		return err
 	}
-	id, err := o.ask.Ask(ctx, ApprovalAsk{RunID: c.RunID, Target: target, Title: title, Summary: view.summary(), Call: view})
+	id, err := o.ask.Ask(ctx, ApprovalAsk{RunID: c.RunID, StepRequestID: c.StepRequestID, Target: target, Title: title, Summary: view.summary(), Call: view})
 	if err != nil {
 		return err
 	}
