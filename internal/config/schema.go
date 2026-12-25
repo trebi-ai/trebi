@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 
+	agentwire "github.com/trebi-ai/agent-wire"
 	"gopkg.in/yaml.v3"
 )
 
@@ -243,7 +244,7 @@ func schemaMeta(key string) keyMeta {
 		case rest == "backup":
 			return keyMeta{typ: TypeString} // a harness name, or empty
 		case rest == "effort":
-			return keyMeta{typ: TypeString, enum: HarnessEffortLevels(tool)}
+			return keyMeta{typ: TypeString, enum: agentwire.Efforts(agentwire.Harness(tool), "")}
 		case strings.HasPrefix(rest, "bridge.resources."):
 			return keyMeta{typ: TypeString, enum: []string{"inherit", "off", "own"}}
 		case strings.HasPrefix(rest, "compat.claude."):

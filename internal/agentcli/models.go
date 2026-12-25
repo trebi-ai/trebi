@@ -9,11 +9,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/BurntSushi/toml"
+	agentwire "github.com/trebi-ai/agent-wire"
 	config "github.com/trebi-ai/trebi/internal/config"
 )
 
@@ -70,7 +72,7 @@ const modelListTimeout = 6 * time.Second
 func ListModels(ctx context.Context, name string) ModelList {
 	cfg, _ := config.Load()
 	list := listModels(ctx, cfg, name)
-	list.Efforts = config.HarnessEffortLevels(cfg.HarnessBase(name))
+	list.Efforts = agentwire.Efforts(agentwire.Harness(cfg.HarnessBase(name)), "")
 	list.EffortDefault = effortDefault(cfg, name)
 	return list
 }
@@ -91,7 +93,7 @@ func effortDefault(cfg *config.Config, name string) string {
 	if v := tomlStringField(path, "", "model_reasoning_effort"); v != "" {
 		return v
 	}
-	return "medium"
+	return agentwire.DefaultEffort(agentwire.Codex)
 }
 
 // listModels reads the catalog of name. kind is the base of a variant.
@@ -99,9 +101,13 @@ func listModels(ctx context.Context, cfg *config.Config, name string) ModelList 
 	kind := cfg.HarnessBase(name)
 	argvs := modelListArgs(kind)
 	if argvs == nil {
-		list := staticModels(kind)
-		if list == nil {
+		static := agentwire.StaticModels(agentwire.Harness(kind))
+		if len(static) == 0 {
 			return emptyModelList("")
+		}
+		list := make([]ModelInfo, len(static))
+		for i, m := range static {
+			list[i] = ModelInfo{ID: m.ID, Label: m.Name}
 		}
 		def := harnessConfigDefault(cfg, name)
 		return ModelList{Models: markDefault(withDefault(list, def), def), Source: ModelSourceStatic, Default: def}
@@ -134,6 +140,15 @@ func listModels(ctx context.Context, cfg *config.Config, name string) ModelList 
 		}
 	}
 	return ModelList{Models: []ModelInfo{}, Source: ModelSourceNone, Default: harnessConfigDefault(cfg, name)}
+}
+
+// withDefault puts a configured default that the static list does not hold
+// at the top, so the picker shows the model a run uses.
+func withDefault(models []ModelInfo, def string) []ModelInfo {
+	if def == "" || slices.ContainsFunc(models, func(m ModelInfo) bool { return m.ID == def }) {
+		return models
+	}
+	return append([]ModelInfo{{ID: def}}, models...)
 }
 
 func emptyModelList(errMsg string) ModelList {
@@ -625,7 +640,7 @@ func firstLine(s string) string {
 
 // modelListArgs returns the argv for the harnesses whose CLI lists models,
 // best first. claude, codex, and copilot only have an interactive /model
-// picker; they use staticModels.
+// picker; they use agentwire.StaticModels.
 func modelListArgs(name string) [][]string {
 	switch name {
 	case OpenCode, OpenCode2:

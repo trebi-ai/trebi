@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	agentwire "github.com/trebi-ai/agent-wire"
 	"gopkg.in/yaml.v3"
 )
 
@@ -67,7 +68,7 @@ func PathKeyDescription(key string) string {
 		case "model":
 			return fmt.Sprintf("Default %s model, passed as a launch flag (empty = vendor default)", tool)
 		case "effort":
-			levels := HarnessEffortLevels(tool)
+			levels := agentwire.Efforts(agentwire.Harness(tool), "")
 			if len(levels) > 0 {
 				return fmt.Sprintf("Default %s reasoning effort (%s)", tool, strings.Join(levels, "|"))
 			}
@@ -375,7 +376,7 @@ func (l *pathEntryList) addTool(cfg *Config, tool string) {
 	if HarnessSupportsModel(kind) {
 		l.add(prefix+".model", model, "")
 	}
-	if len(HarnessEffortLevels(kind)) > 0 || HarnessEffortFreeText(kind) {
+	if len(agentwire.Efforts(agentwire.Harness(kind), "")) > 0 || HarnessEffortFreeText(kind) {
 		l.add(prefix+".effort", effort, "")
 	}
 	if p != nil {
@@ -609,7 +610,7 @@ func validateEffort(tool, kind, value string) error {
 		}
 		return nil
 	}
-	levels := HarnessEffortLevels(kind)
+	levels := agentwire.Efforts(agentwire.Harness(kind), "")
 	if len(levels) == 0 {
 		return fmt.Errorf("tools.%s.effort: %s has no effort flag", tool, tool)
 	}

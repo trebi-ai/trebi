@@ -171,7 +171,7 @@ func (s *Server) harnessRow(ctx context.Context, cfg *config.Config, info harnes
 	row["service"] = svc
 	row["reports_usage"] = svc == nil && (config.HarnessReportsUsage(kind) || limits == harness.LimitsOK)
 	row["asks_approval"] = config.HarnessAsksApproval(kind)
-	row["effort_levels"] = config.HarnessEffortLevels(kind)
+	row["effort_levels"] = agentwire.Efforts(agentwire.Harness(kind), "")
 	row["own_files"] = s.harness.OwnCount(ctx, info.Name)
 	row["preferences"] = harness.Preferences(cfg, info.Name)
 	s.versionRow(ctx, cfg, info.Name, row)

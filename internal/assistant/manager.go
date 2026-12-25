@@ -395,7 +395,7 @@ func (m *Manager) openSession(ctx context.Context, conv *conversations.Conversat
 // CheckEffort refuses an effort that harness does not have. A harness with
 // no level list takes any text.
 func CheckEffort(harness, effort string) error {
-	levels := config.HarnessEffortLevels(wire.BaseHarness(harness))
+	levels := agentwire.Efforts(agentwire.Harness(wire.BaseHarness(harness)), "")
 	if effort == "" || levels == nil || slices.Contains(levels, effort) {
 		return nil
 	}

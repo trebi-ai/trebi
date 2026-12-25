@@ -393,7 +393,7 @@ func (c ChatSpec) checkOptions(add func(key, format string, args ...any)) {
 			add(field+".harness", "%q is there twice", o.Harness)
 		}
 		seen[o.Harness] = true
-		if levels := config.HarnessEffortLevels(base); levels != nil {
+		if levels := agentwire.Efforts(agentwire.Harness(base), ""); levels != nil {
 			for _, e := range o.Efforts {
 				if !slices.Contains(levels, e) {
 					add(field+".efforts", "%q is not an effort of %s", e, o.Harness)

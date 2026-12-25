@@ -236,7 +236,7 @@ func TestListModelsVariant(t *testing.T) {
 	if got.Default != "opus[1m]" || got.Models[0].ID != "opus[1m]" || !got.Models[0].Default {
 		t.Errorf("the model of the variant is not the default: %+v", got.Models)
 	}
-	if !reflect.DeepEqual(got.Efforts, config.HarnessEffortLevels(Claude)) || got.EffortDefault != "" {
+	if !reflect.DeepEqual(got.Efforts, []string{"low", "medium", "high", "xhigh", "max"}) || got.EffortDefault != "" {
 		t.Errorf("efforts %v, effort default %q", got.Efforts, got.EffortDefault)
 	}
 	if got := ListModels(context.Background(), Claude); got.Default != "sonnet" {

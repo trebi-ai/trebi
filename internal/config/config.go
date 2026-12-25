@@ -544,7 +544,7 @@ type ToolPin struct {
 	// vendor config file: a shared-mode user's interactive CLI must not see it).
 	Model string `yaml:"model,omitempty"`
 	// Effort is the session default reasoning effort passed as a launch flag.
-	// Empty = the vendor default. Levels are per-tool (HarnessEffortLevels).
+	// Empty = the vendor default. Levels are per-tool (agentwire.Efforts).
 	Effort string `yaml:"effort,omitempty"`
 	// Env is the harness-process environment for every trebi launch of this
 	// tool. A variant env goes on top of its base env. Job env overrides
@@ -637,32 +637,6 @@ func (c *Config) ClaudeCompat(tool, key string) bool {
 		}
 	}
 	return key != "hooks"
-}
-
-// HarnessEffortLevels returns the effort levels tool accepts on a launch flag,
-// in increasing depth. A nil non-empty result means free text (opencode
-// variants are model-specific). An empty result means the tool has no effort
-// knob (cursor, gemini, fake).
-func HarnessEffortLevels(tool string) []string {
-	switch tool {
-	case "claude":
-		return []string{"low", "medium", "high", "xhigh", "max"}
-	case "grok":
-		return []string{"low", "medium", "high", "xhigh"}
-	case "omp":
-		return []string{"off", "minimal", "low", "medium", "high", "xhigh", "max"}
-	case "codex":
-		return []string{"none", "minimal", "low", "medium", "high", "xhigh"}
-	case "copilot":
-		return []string{"low", "medium", "high", "xhigh", "max"}
-	case "pi":
-		return []string{"off", "minimal", "low", "medium", "high", "xhigh", "max"}
-	case "opencode", "opencode2":
-		return nil // variant name, model-specific
-	case "cursor", "gemini", "fake":
-		return []string{}
-	}
-	return []string{}
 }
 
 // HarnessEffortFreeText reports whether tool's effort is a free-form variant
