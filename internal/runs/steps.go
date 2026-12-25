@@ -188,7 +188,7 @@ type stepRun struct {
 	run    *Run
 	plan   StepRunPlan
 	token  string
-	given  *stepGiven
+	given  *stepGiven        // nil until the first try that needs it
 	folder map[string]string // the .env values of the launch; memory only
 	// resume and resumeSess name the try that a restart found in progress.
 	// resumeSess is nil for the child of a Prompt step.
@@ -580,7 +580,7 @@ func (s *Service) recoverStepRun(ctx context.Context, run *Run) error {
 	if err != nil {
 		return err
 	}
-	r := newStepRun(s, run, *plan, string(token), &stepGiven{}, recoverFolder(run))
+	r := newStepRun(s, run, *plan, string(token), nil, recoverFolder(run))
 	for _, row := range rows {
 		if row.Status != StepRunning {
 			continue
@@ -1065,11 +1065,43 @@ func stepDir(st job.Step, base string) string {
 	return filepath.Join(base, st.Cwd)
 }
 
+// resolveGiven gives the connections and the tools of the run. After a restart
+// it resolves them again from the row of the run. It keeps no failed result.
+// Only the loop calls it.
+func (r *stepRun) resolveGiven(ctx context.Context) (*stepGiven, error) {
+	if r.given != nil {
+		return r.given, nil
+	}
+	run := r.run
+	opts := LaunchOpts{
+		CreateOpts: CreateOpts{WorkspaceID: run.Workspace, JobID: run.JobID, JobName: run.JobName, Kind: run.Kind,
+			Runtime: RuntimeSteps, WorkingDir: run.WorkingDir, ActorToken: r.token},
+		ReopenRunID:   run.ID,
+		JobConnectors: r.svc.RunConnectors(ctx, run.ID),
+		JobSend:       r.svc.RunSendModes(ctx, run.ID),
+	}
+	for _, resolve := range []func(context.Context, *LaunchOpts) error{r.svc.resolveTemplate, r.svc.resolveActions, r.svc.resolveTools} {
+		if err := resolve(ctx, &opts); err != nil {
+			var le *ConnectorLoginError
+			if errors.As(err, &le) {
+				return nil, le // the plain text, with no wrap
+			}
+			return nil, err
+		}
+	}
+	r.given = &stepGiven{actions: opts.Actions, tools: opts.Tools}
+	return r.given, nil
+}
+
 // tryEnv builds the env of a try: the env of the connections and the tools,
 // and over it the env of the author with its secret references expanded.
 // extra holds the secret references that the command of the step reads. It
 // also gives the env keys that hold a secret, by secret name.
 func (r *stepRun) tryEnv(ctx context.Context, st job.Step, try int, extra map[string]string) (map[string]string, map[string]string, error) {
+	given, err := r.resolveGiven(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
 	merged := map[string]string{}
 	maps.Copy(merged, r.folder)
 	maps.Copy(merged, r.plan.Env)
@@ -1081,12 +1113,11 @@ func (r *stepRun) tryEnv(ctx context.Context, st job.Step, try int, extra map[st
 			secret[k] = name
 		}
 	}
-	env := actionEnv(r.given.actions, r.given.tools)
-	path := env["PATH"]
+	author := map[string]string{}
 	if r.svc.secrets == nil {
 		for k := range merged {
 			if _, isRef := secret[k]; !isRef {
-				env[k] = merged[k]
+				author[k] = merged[k]
 			}
 		}
 	} else {
@@ -1094,14 +1125,27 @@ func (r *stepRun) tryEnv(ctx context.Context, st job.Step, try int, extra map[st
 		if err != nil {
 			return nil, nil, err
 		}
-		maps.Copy(env, x.Env)
-		for k := range secret {
-			if _, ok := x.Env[k]; !ok {
-				delete(secret, k) // a secret with no value leaves the env
-			}
-		}
+		author = x.Env
 		r.svc.holdRunSecrets(r.run.ID, x.Used)
 	}
+	for k := range secret {
+		if _, ok := author[k]; !ok {
+			delete(secret, k) // a secret with no value leaves the env
+		}
+	}
+	env := actionEnv(given.actions, given.tools)
+	path := env["PATH"]
+	maps.Copy(env, author)
+	held := map[string]secrets.Secret{}
+	for _, a := range given.actions {
+		for k, name := range a.SecretEnv {
+			// A key that a later part replaced does not hold this secret.
+			if v := a.Env[k]; secret[k] == "" && env[k] == v {
+				secret[k], held[name] = name, secrets.Secret(v)
+			}
+		}
+	}
+	r.svc.holdRunSecrets(r.run.ID, held)
 	env["PATH"] = path
 	env["TREBI_RUN_ID"], env["TREBI_RUN_TOKEN"] = r.run.ID, r.token
 	env["TREBI_STEP_ID"], env["TREBI_STEP_TRY"] = st.ID, strconv.Itoa(try)

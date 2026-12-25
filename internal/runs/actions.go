@@ -19,19 +19,21 @@ import (
 
 // ConnectorAction is one connector's contribution to a run.
 type ConnectorAction struct {
-	ID       string // connection id; connectors_json stores it
-	Slug     string
-	Title    string
-	MCP      *agentwire.MCPServer // nil for CLI-only actions
-	Env      map[string]string    // connector env, secrets expanded
-	BinDir   string               // installed binaries; first on PATH
-	Skill    string               // connector skill name, empty when none
-	SkillDir string               // empty when the connector names no skill
-	Commands []string             // for the prompt hint
-	Hint     string               // full prompt text; replaces the command line
-	RunToken bool                 // the MCP server is the Trebi proxy; it gets the run token
-	Note     string               // run log line at launch
-	ReadOnly bool                 // the event read grant; not in connectors_json
+	ID    string // connection id; connectors_json stores it
+	Slug  string
+	Title string
+	MCP   *agentwire.MCPServer // nil for CLI-only actions
+	Env   map[string]string    // connector env, secrets expanded
+	// SecretEnv names the secret of each key of Env that holds one.
+	SecretEnv map[string]string
+	BinDir    string   // installed binaries; first on PATH
+	Skill     string   // connector skill name, empty when none
+	SkillDir  string   // empty when the connector names no skill
+	Commands  []string // for the prompt hint
+	Hint      string   // full prompt text; replaces the command line
+	RunToken  bool     // the MCP server is the Trebi proxy; it gets the run token
+	Note      string   // run log line at launch
+	ReadOnly  bool     // the event read grant; not in connectors_json
 	// CheckedDir holds stubs that refuse the raw commands of a connection
 	// that sends through Trebi. It goes on PATH after every BinDir.
 	CheckedDir string
