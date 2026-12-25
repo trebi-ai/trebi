@@ -57,6 +57,11 @@ const (
 	CodeStepJobInput    = "step_job_input"
 	CodeStepJobRequired = "step_job_required"
 
+	// Codes of an action step against its connection.
+	CodeStepConnection  = "step_connection"
+	CodeStepAction      = "step_action"
+	CodeStepActionInput = "step_action_input"
+
 	// Codes of the link of an agent or a job to a template.
 	CodeTemplateUnknown         = "template_unknown"
 	CodeTemplateJobUnknown      = "template_job_unknown"
@@ -151,8 +156,8 @@ func (j *Job) outputsIssues() IssueList {
 	return out
 }
 
-// stepGives reports whether a step declares the job output name: a prompt or
-// command step in its outputs block, an ask step with its answer or note, and
+// stepGives reports whether a step declares the job output name: a prompt,
+// command, or action step in its outputs block, an ask step with its answer or note, and
 // a job step when jobSteps is set.
 func (j *Job) stepGives(name string, jobSteps bool) bool {
 	for _, s := range j.Steps {
@@ -161,7 +166,7 @@ func (j *Job) stepGives(name string, jobSteps bool) bool {
 			if jobSteps {
 				return true
 			}
-		case StepPrompt, StepCommand, StepAsk:
+		case StepPrompt, StepCommand, StepAsk, StepAction:
 			if _, ok := s.Gives().Get(name); ok {
 				return true
 			}

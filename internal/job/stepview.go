@@ -27,17 +27,21 @@ type StepView struct {
 	Options    []string          `json:"options"`
 	Answer     string            `json:"answer"`
 	NoAnswer   NoAnswer          `json:"no_answer"`
+	Connection string            `json:"connection"`
+	Action     string            `json:"action"`
 	Harness    string            `json:"harness"`
 	Model      string            `json:"model"`
 	Inputs     map[string]string `json:"inputs"` // input name to its reference or its value as text
-	Outputs    Outputs           `json:"outputs"`
-	Retry      *Retry            `json:"retry"`
-	Timeout    string            `json:"timeout"`
-	OnFail     OnFail            `json:"on_fail"`
-	If         string            `json:"if"`
-	Rules      string            `json:"rules"`
-	UsedBy     []StepUse         `json:"used_by"`
-	ChangedBy  *StepChange       `json:"changed_by"`
+	// InputValues has each input as the file has it, so a list or a map stays one.
+	InputValues map[string]any `json:"input_values"`
+	Outputs     Outputs        `json:"outputs"`
+	Retry       *Retry         `json:"retry"`
+	Timeout     string         `json:"timeout"`
+	OnFail      OnFail         `json:"on_fail"`
+	If          string         `json:"if"`
+	Rules       string         `json:"rules"`
+	UsedBy      []StepUse      `json:"used_by"`
+	ChangedBy   *StepChange    `json:"changed_by"`
 }
 
 // StepUse names a step that reads a value of another step.
@@ -75,8 +79,13 @@ func (j *Job) StepViews() []StepView {
 			ID: s.ID, Index: i + 1, Name: s.Name, Type: s.Type(), Run: s.Run, Match: s.Match, Extract: s.Extract,
 			Prompt: s.Prompt, PromptFile: s.PromptFile, Job: s.Job, Harness: s.Harness.Name, Model: s.Model,
 			Ask: s.Ask, Options: append([]string{}, s.Options...), Answer: s.Answer, NoAnswer: s.NoAnswer,
-			Inputs: flatInputs(s.Inputs), Outputs: s.Gives(), Timeout: s.Timeout, OnFail: cmp.Or(s.OnFail, OnFailStop),
+			Connection: s.Connection, Action: s.Action,
+			Inputs: map[string]string{}, InputValues: map[string]any{}, Outputs: s.Gives(), Timeout: s.Timeout, OnFail: cmp.Or(s.OnFail, OnFailStop),
 			If: s.If, Rules: s.RulesText(j.OnFail),
+		}
+		for _, in := range s.Inputs {
+			v.Inputs[in.Name] = cmp.Or(in.Ref, RenderValue(in.Value))
+			v.InputValues[in.Name] = in.fileValue()
 		}
 		if v.AllowExit, v.UsedBy = s.AllowExit, uses[s.ID]; v.AllowExit == nil {
 			v.AllowExit = []int{}
@@ -88,16 +97,6 @@ func (j *Job) StepViews() []StepView {
 			v.Retry = &r
 		}
 		out = append(out, v)
-	}
-	return out
-}
-
-// flatInputs gives each input of a step as text: its reference, or its
-// value.
-func flatInputs(in StepInputs) map[string]string {
-	out := make(map[string]string, len(in))
-	for _, i := range in {
-		out[i.Name] = cmp.Or(i.Ref, RenderValue(i.Value))
 	}
 	return out
 }
@@ -161,7 +160,10 @@ func backoffText(backoff float64) string {
 
 // timeRule is the time limit of a step.
 func (s Step) timeRule() string {
-	if s.Timeout == "" {
+	switch {
+	case s.Type() == StepAction:
+		return "Time limit " + RuleTime(s.ActionLimit().String())
+	case s.Timeout == "":
 		return "No time limit for the step"
 	}
 	return "Time limit " + RuleTime(s.Timeout)
