@@ -467,6 +467,41 @@ func TestStepRunMasksConnectionSecret(t *testing.T) {
 	}
 }
 
+// TestStepRefusedConnection: a try that fails after Trebi refused it a
+// connection ends with the reason access and gets no other try. A command that
+// handles the refusal is ok. A refusal after the try changes nothing.
+func TestStepRefusedConnection(t *testing.T) {
+	slack := runs.AccessEntry{ID: "con_slack", Slug: "slack", Title: "Slack"}
+	for _, tc := range []struct {
+		name, step string
+		status     runs.StepStatus
+		end        runs.StepEnd
+		err        string
+	}{
+		{"exit 1", "run: sleep 0.5; exit 1\n    retry: {attempts: 3, delay: 10ms}", runs.StepFailed, runs.StepEndAccess, "This job has no access to Slack."},
+		{"a check with exit 1", "run: sleep 0.5; exit 1\n    match: 'true'", runs.StepFailed, runs.StepEndAccess, "This job has no access to Slack."},
+		{"exit 0", "run: sleep 0.5", runs.StepOK, runs.StepEndExit, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, st, _ := stepsFixture(t, stepJobs{"demo": stepText("id: a\n    " + tc.step)})
+			ctx := context.Background()
+			run := launchSteps(t, svc, "demo")
+			waitStepSession(t, st, run.ID, "a")
+			svc.RecordRefused(ctx, run.ID, runs.AccessEntry{ID: "con_x", Slug: "x", Title: "X"})
+			svc.RecordRefused(ctx, run.ID, slack)
+			waitTerminal(t, svc, run.ID)
+			svc.RecordRefused(ctx, run.ID, runs.AccessEntry{ID: "con_y", Slug: "y", Title: "Y"})
+			rows := stepRows(t, svc, run.ID)
+			if len(rows) != 1 || rows[0].Status != tc.status || rows[0].EndReason != tc.end || rows[0].Error != tc.err {
+				t.Fatalf("rows: %+v", rows)
+			}
+			if got := rows[0].Refused; got == nil || *got != slack {
+				t.Fatalf("refused: %+v", got)
+			}
+		})
+	}
+}
+
 // TestReaperStepsMaxDuration: the run limit ends a step run that runs past
 // it, a test of a step included. The try ends as killed.
 func TestReaperStepsMaxDuration(t *testing.T) {

@@ -19,6 +19,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/tools"
 	"github.com/trebi-ai/trebi/internal/waittest"
 )
 
@@ -604,6 +605,59 @@ func TestRunRetryFromStep(t *testing.T) {
 	}
 	if run, _ = m["run"].(map[string]any); run != nil {
 		a.waitRunEnded(t, fmt.Sprint(run["id"]))
+	}
+}
+
+// TestStepSendAccess: a command step sends through a connection of its agent.
+// Trebi refuses it a connection that the job does not have, and the step names
+// that connection.
+func TestStepSendAccess(t *testing.T) {
+	a := newStepAPI(t)
+	a.s.WireConnections()
+	for _, slug := range []string{"chat", "other"} {
+		def := map[string]any{"type": slug, "slug": slug, "title": strings.ToUpper(slug), "from": "inline", "manifest": map[string]any{
+			"schema": "trebi-connector/1", "name": slug, "title": slug, "description": "Test connector", "version": "1.0.0",
+			"actions": map[string]any{"cli": map[string]any{"commands": []string{slug + "-cli"}}, "operations": []map[string]any{
+				{"name": "rows", "label": "Rows", "readonly": true, "default": "on", "command": []string{"echo", "rows"}},
+			}},
+		}}
+		if code, body, _ := a.call(t, "POST", "/v1/connectors", def); code != http.StatusCreated {
+			t.Fatalf("connection %s: %d %v", slug, code, body)
+		}
+	}
+	post := func(path string) string {
+		return `curl -s -o /dev/null -w '%{http_code}' -X POST -H "` + tools.HeaderRunToken + `: $TREBI_RUN_TOKEN" -d '{"room":"r1","text":"hi"}' ` +
+			a.base + "/v1/connectors/" + path + " | tee /dev/stderr | grep -qv 403"
+	}
+	step := func(id, path string) string {
+		return "  - id: " + id + "\n    on_fail: continue\n    run: |\n      sleep 0.3\n      " + post(path) + "\n"
+	}
+	a.stepJob(t, "send", "---\nruntime: steps\nconnectors: [chat]\nsteps:\n"+step("kit", "chat/send")+step("kit_op", "chat/operations/rows/call")+
+		step("other", "other/send")+step("other_op", "other/operations/rows/call")+"---\n")
+	code, m, _ := a.call(t, "POST", "/v1/jobs/ops%2Fsend/run?workspace="+a.wsID, nil)
+	if code != http.StatusCreated {
+		t.Fatalf("launch: %d %v", code, m)
+	}
+	id := fmt.Sprint(m["id"])
+	a.waitRunEnded(t, id)
+	_, m, _ = a.call(t, "GET", "/v1/runs/"+id+"/steps", nil)
+	steps, _ := m["steps"].([]any)
+	if len(steps) != 4 {
+		t.Fatalf("steps: %v", m)
+	}
+	for i, raw := range steps {
+		try := raw.(map[string]any)["tries"].([]any)[0].(map[string]any)
+		refused, _ := try["refused"].(map[string]any)
+		if i < 2 {
+			if try["status"] != "ok" || refused != nil {
+				t.Fatalf("a connection of the job: %v", try)
+			}
+			continue
+		}
+		if try["status"] != "failed" || try["end_reason"] != "access" || try["error"] != "This job has no access to OTHER." ||
+			refused["slug"] != "other" || refused["title"] != "OTHER" || refused["id"] == "" {
+			t.Fatalf("a connection that the job does not have: %v", try)
+		}
 	}
 }
 

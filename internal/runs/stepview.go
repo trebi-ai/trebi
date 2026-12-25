@@ -58,6 +58,7 @@ type StepTryView struct {
 	Stdout       string         `json:"stdout"`
 	Outputs      map[string]any `json:"outputs"`
 	Match        *MatchResult   `json:"match"`
+	Refused      *AccessEntry   `json:"refused"`
 }
 
 // StepViews lists the steps of a run. A step run joins its plan with its
@@ -123,7 +124,7 @@ func (s *Service) stepTryView(ctx context.Context, row RunStep) StepTryView {
 	v := StepTryView{Try: row.Try, Status: row.Status, ExitCode: row.ExitCode, EndReason: row.EndReason, Error: row.Error,
 		StartedAt: row.StartedAt, EndedAt: row.EndedAt, DurationMS: row.DurationMS, RetryAt: row.RetryAt,
 		LogBytes: row.LogBytes, LogTruncated: row.LogTruncated, OutBytes: row.OutBytes, OutTruncated: row.OutTruncated,
-		Outputs: row.Outputs, Match: row.Match}
+		Outputs: row.Outputs, Match: row.Match, Refused: row.Refused}
 	runID, try := row.RunID, row.Try
 	if row.CopiedFrom != "" {
 		runID, try = row.CopiedFrom, 0

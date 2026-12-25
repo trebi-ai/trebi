@@ -10,6 +10,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
 	"github.com/trebi-ai/trebi/internal/requests"
+	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/tools"
 )
 
@@ -124,6 +125,7 @@ func (s *Server) handleOperationCall(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := s.operations().Call(r.Context(), c)
 	if err != nil {
+		s.recordNotKit(r.Context(), c.RunID, err)
 		writeOperationErr(w, s, err)
 		return
 	}
@@ -168,7 +170,16 @@ func (s *Server) handleConnectorMCP(w http.ResponseWriter, r *http.Request) {
 	}
 	proxy := connectors.NewMCPProxy(s.operations(), opAsker{s}, nil)
 	if err := proxy.Serve(w, r, call); err != nil {
+		s.recordNotKit(r.Context(), call.RunID, err)
 		writeOperationErr(w, s, err)
+	}
+}
+
+// recordNotKit keeps the connection that a call of a run cannot use.
+func (s *Server) recordNotKit(ctx context.Context, runID string, err error) {
+	var e *connectors.NotKitError
+	if errors.As(err, &e) {
+		s.runs.RecordRefused(ctx, runID, runs.AccessEntry{ID: e.ID, Slug: e.Slug, Title: e.Title})
 	}
 }
 

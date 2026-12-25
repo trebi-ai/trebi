@@ -65,6 +65,7 @@ const (
 	StepEndIf      StepEnd = "if"       // if: was false
 	StepEndBypass  StepEnd = "bypass"   // a check that a launch with SkipChecks passed
 	StepEndChild   StepEnd = "child"    // the child run failed
+	StepEndAccess  StepEnd = "access"   // Trebi refused a connection that the job does not have; no retry
 )
 
 // MatchResult is the result of the match of a check step or of a when: gate.
@@ -102,6 +103,7 @@ type RunStep struct {
 	ChildQueueID string         `json:"child_queue_id,omitempty"` // the queue row of a Job step, until its run starts
 	CopiedFrom   string         `json:"copied_from,omitempty"`
 	Match        *MatchResult   `json:"match,omitempty"`
+	Refused      *AccessEntry   `json:"refused,omitempty"` // the connection that Trebi refused the try
 
 	// session is the visor session of the try. It stays in the package.
 	session string
@@ -1253,6 +1255,9 @@ func (r *stepRun) endRow(ctx context.Context, st job.Step, row RunStep, res step
 		row.Status, row.EndReason = StepOK, StepEndExit
 	default:
 		row.Status, row.EndReason, row.Error = StepFailed, StepEndExit, stepExitText
+	}
+	if row.Refused = r.svc.stepRefused(ctx, row); row.Refused != nil && row.Status == StepFailed && row.EndReason == StepEndExit {
+		row.EndReason, row.Error = StepEndAccess, "This job has no access to "+row.Refused.Title+"."
 	}
 	switch {
 	case row.Status == StepOK:

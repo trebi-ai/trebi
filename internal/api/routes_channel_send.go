@@ -24,6 +24,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/files"
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/request"
+	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/tools"
 	"github.com/trebi-ai/trebi/internal/workspaces"
 )
@@ -45,8 +46,12 @@ func (s *Server) refuseOutsideKit(w http.ResponseWriter, r *http.Request, inst s
 		return false
 	}
 	slug := s.connectors.SlugOf(inst)
-	if s.runs.RunAccess(r.Context(), a.RunID).InKit(inst, slug) && s.connectors.ConnectionFor(inst, a.WorkspaceID) != "" {
+	inKit, visible := s.runs.RunAccess(r.Context(), a.RunID).InKit(inst, slug), s.connectors.ConnectionFor(inst, a.WorkspaceID) != ""
+	if inKit && visible {
 		return false
+	}
+	if visible {
+		s.runs.RecordRefused(r.Context(), a.RunID, runs.AccessEntry{ID: inst, Slug: slug, Title: cmp.Or(s.connectors.Title(inst), slug)})
 	}
 	writeForbidden(w, "the run has no access to this connection: "+slug+". Add "+slug+" to the connectors of the job or agent")
 	return true
