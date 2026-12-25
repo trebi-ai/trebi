@@ -439,6 +439,127 @@ func TestIfRunningWaitingRun(t *testing.T) {
 	}
 }
 
+// TestReaperStepsPersonWait: the wait for a person does not count for the
+// limit of the run. The work after it counts.
+func TestReaperStepsPersonWait(t *testing.T) {
+	p, req, run, id := waitingRun(t)
+	ctx := context.Background()
+	reaper := runs.NewReaper(p.svc)
+	p.age(t, run.ID, 2*time.Hour)
+	p.ageRequest(t, id, 110*time.Minute)
+	reaper.Sweep(ctx)
+	if live, err := p.svc.Get(ctx, run.ID); err != nil || live.Status != runs.StatusRunning {
+		t.Fatalf("a run that waits: %s/%s, err %v", live.Status, live.EndReason, err)
+	}
+	answerAs(t, req, id, requests.FormAnswer{Decision: requests.DecisionApprove})
+	waittest.Until(t, "step b to start", func() bool { return len(stepRows(t, p.svc, run.ID)) == 3 })
+	reaper.Sweep(ctx)
+	if live, err := p.svc.Get(ctx, run.ID); err != nil || live.Status != runs.StatusRunning {
+		t.Fatalf("a run after its wait: %s/%s, err %v", live.Status, live.EndReason, err)
+	}
+	p.ageRequest(t, id, 30*time.Minute)
+	reaper.Sweep(ctx)
+	if done := waitTerminal(t, p.svc, run.ID); done.Status != runs.StatusTimedOut || done.EndReason != runs.EndMaxDuration {
+		t.Fatalf("a run that worked 90 minutes: %s/%s", done.Status, done.EndReason)
+	}
+}
+
+// TestStepRunActiveTime: the duration of the run and of its turn does not
+// contain the wait, while the run lives and after it.
+func TestStepRunActiveTime(t *testing.T) {
+	p, req, run, id := waitingRun(t)
+	ctx := context.Background()
+	p.age(t, run.ID, 2*time.Hour)
+	p.ageRequest(t, id, 110*time.Minute)
+	check := func(what string, ms int64) {
+		t.Helper()
+		if d := time.Duration(ms) * time.Millisecond; d < 9*time.Minute || d > 11*time.Minute+waittest.D(time.Minute) {
+			t.Fatalf("%s is %s, want 10 minutes", what, d)
+		}
+	}
+	live, err := p.svc.Get(ctx, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("the duration of the live run", live.DurationMS)
+	answerAs(t, req, id, requests.FormAnswer{Decision: requests.DecisionReject})
+	check("the duration of the run", waitTerminal(t, p.svc, run.ID).DurationMS)
+	turns, err := p.svc.Turns(ctx, run.ID)
+	if err != nil || len(turns) != 1 {
+		t.Fatalf("turns %+v, err %v", turns, err)
+	}
+	check("the duration of the turn", turns[0].DurationMS)
+}
+
+// TestJobStepWaitsForPerson: the time that a called job waits for a person
+// does not count for the limit of its step. The rest of its time counts.
+func TestJobStepWaitsForPerson(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		wait time.Duration // the age of the request when the called job is an hour old
+		want runs.StepStatus
+		end  runs.StepEnd
+	}{
+		{"a long wait", 50 * time.Minute, runs.StepOK, runs.StepEndExit},
+		{"a short wait", 10 * time.Minute, runs.StepFailed, runs.StepEndTimeout},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := promptFixture(t, stepText("id: pick\n    job: ops/pick\n    timeout: 30m"), fakeDone, nil,
+				map[string]string{"agents/ops/pick/JOB.md": stepText("id: ask\n    ask: Go on?")})
+			ctx := context.Background()
+			req := p.wireAsk(t, p.svc, true)
+			run := launchPrompt(t, p)
+			called := p.callCalled(t, waitStepQueue(t, p.svc, run.ID, "pick"), "ops/pick", run, "")
+			id := waitAsked(t, req, called.ID).ID
+			waittest.Until(t, "the link of the called run", func() bool { return stepOne(t, p.svc, run.ID, "pick").ChildRunID == called.ID })
+			p.svc.DetachStepRuns(ctx)
+			p.age(t, run.ID, time.Hour)
+			p.age(t, called.ID, time.Hour)
+			p.ageRequest(t, id, tc.wait)
+			svc := p.restart(t)
+			req = p.wireAsk(t, svc, true)
+			svc.RecoverSteps(ctx)
+			if tc.want == runs.StepOK {
+				waittest.Until(t, "the waiting state", func() bool { return svc.SessionState(called.ID) == runs.SessionWaiting })
+				answerAs(t, req, id, requests.FormAnswer{Decision: requests.DecisionApprove})
+			}
+			waitTerminal(t, svc, run.ID)
+			if row := stepOne(t, svc, run.ID, "pick"); row.Status != tc.want || (tc.want == runs.StepFailed && row.EndReason != tc.end) {
+				t.Fatalf("row: %+v", row)
+			}
+		})
+	}
+}
+
+// waitingRun launches a run with a limit of an hour that waits at its ask
+// step. The step after it works for a long time.
+func waitingRun(t *testing.T) (p *promptStack, req *requests.Service, run *runs.Run, requestID string) {
+	t.Helper()
+	p = promptFixture(t, askSteps(filepath.Join(t.TempDir(), "ran"), "ask: Go on?", "id: b\n    run: sleep 600"), fakeDone, nil)
+	req = p.wireAsk(t, p.svc, true)
+	run = launchPrompt(t, p, func(o *runs.LaunchOpts) { o.MaxDurationMS = time.Hour.Milliseconds() })
+	return p, req, run, waitAsked(t, req, run.ID).ID
+}
+
+// age makes a run and its steps start d ago.
+func (p *promptStack) age(t *testing.T, runID string, d time.Duration) {
+	t.Helper()
+	at := time.Now().Add(-d).UTC().Format(time.RFC3339Nano)
+	for _, q := range []string{`UPDATE runs SET started_at=?, turn_started_at=? WHERE id=?`, `UPDATE run_steps SET started_at=?1 WHERE run_id=?3 AND ?2<>''`} {
+		if _, err := p.st.DB().Exec(q, at, at, runID); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// ageRequest makes a request open d ago.
+func (p *promptStack) ageRequest(t *testing.T, id string, d time.Duration) {
+	t.Helper()
+	if _, err := p.st.DB().Exec(`UPDATE requests SET created_at=? WHERE id=?`, time.Now().Add(-d).UTC().Format(time.RFC3339Nano), id); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // askSteps is a job with the step a, which counts its runs in the file ran,
 // an ask step with the keys of ask, and the steps after it.
 func askSteps(ran, ask string, after ...string) string {

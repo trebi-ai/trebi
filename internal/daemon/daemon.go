@@ -605,7 +605,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	em.WithStyles(c.Workspaces)
 	c.Router = notify.NewResolver(c.notify, connectorChannels{conn: connector}, em.Configured)
 	pushAllowed := func() bool { return cl.Status().Linked && cl.Entitlement().Has(entitle.RemoteAccess) }
-	c.Alerts = newAlerts(st, opts, cfg, alerts.Options{Email: em, Push: cl, Router: c.Router, Outbox: ob, Actions: r, Skills: sk, ApprovalQuestion: approvalQuestion, Request: reqSvc.Get, HarnessVersion: c.Harness.Version, BackupTakes: c.backupTakesRun,
+	c.Alerts = newAlerts(st, opts, cfg, alerts.Options{Email: em, Push: cl, Router: c.Router, Outbox: ob, Actions: r, Skills: sk, ApprovalQuestion: approvalQuestion, Request: reqSvc.Get, PersonWait: reqSvc.PersonWait, HarnessVersion: c.Harness.Version, BackupTakes: c.backupTakesRun,
 		ConnectionTitle: connector.Title, ConnectionSees: func(ref, ws string) bool { return connector.HiddenIn(ref, ws) == nil }, SecretSource: c.secretSource,
 		People: peopleSource{ws: ws, aud: aud, threads: conv.Recipients}, Devices: c.devices, PushAllowed: pushAllowed})
 	alertsSvc = c.Alerts

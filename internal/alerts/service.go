@@ -384,6 +384,9 @@ type Options struct {
 	// Request returns a request for its inbox body and mail. Nil leaves the
 	// body empty.
 	Request func(ctx context.Context, id string) (requests.Request, error)
+	// PersonWait gives the time between from and now that a run and its child
+	// runs waited for a person, and whether a request is open. Nil gives no wait.
+	PersonWait func(ctx context.Context, runID string, from, now time.Time) (d time.Duration, open bool, err error)
 	// ProposalContent returns reviewed/proposed content for a proposal email.
 	ProposalContent func(ctx context.Context, id string) (base, proposed string, ok bool)
 	UsageWarnAt     int

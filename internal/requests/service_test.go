@@ -1133,3 +1133,54 @@ func TestRunEndedCancelsStepRequest(t *testing.T) {
 		t.Fatalf("the request of the prompt run: %s", r.Status)
 	}
 }
+
+// TestPersonWait: the time that a run and its child runs wait for a person.
+// Waits at the same time count once.
+func TestPersonWait(t *testing.T) {
+	t.Parallel()
+	at := func(minute int) time.Time { return time.Date(2026, 9, 28, 10, minute, 0, 0, time.UTC) }
+	// ask is a request from minute open to minute closed; closed 0 is open.
+	type ask struct {
+		run          string
+		open, closed int
+	}
+	for _, tc := range []struct {
+		name string
+		asks []ask
+		want time.Duration
+		open bool
+	}{
+		{"no request", nil, 0, false},
+		{"one request", []ask{{"RUN", 5, 15}}, 10 * time.Minute, false},
+		{"a request from before the start", []ask{{"RUN", 0, 5}}, 3 * time.Minute, false},
+		{"two requests that overlap", []ask{{"RUN", 10, 20}, {"RUN", 5, 15}, {"RUN", 11, 12}}, 15 * time.Minute, false},
+		{"an open request", []ask{{"RUN", 5, 10}, {"RUN", 20, 0}}, 15 * time.Minute, true},
+		{"a child of a child", []ask{{"GRANDCHILD", 5, 15}, {"CHILD", 14, 16}}, 11 * time.Minute, false},
+		{"another run", []ask{{"OTHER", 5, 0}}, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			for id, parent := range map[string]string{"RUN": "", "CHILD": "RUN", "GRANDCHILD": "CHILD", "OTHER": ""} {
+				if _, err := h.st.DB().Exec(`INSERT INTO runs (id,workspace_id,job_id,status,trace_id,started_at,updated_at,parent_run_id)
+					VALUES (?,'ws1','mail','running','trace',?,?,?)`, id, fmtTime(at(0)), fmtTime(at(0)), parent); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for i, a := range tc.asks {
+				status, closed := StatusAnswered, any(fmtTime(at(a.closed)))
+				if a.closed == 0 {
+					status, closed = StatusPending, nil
+				}
+				if _, err := h.st.DB().Exec(`INSERT INTO requests (id,run_id,workspace_id,job_id,kind,title,status,created_at,updated_at,answered_at)
+					VALUES (?,?,'ws1','mail','approval','x',?,?,?,?)`, i, a.run, status, fmtTime(at(a.open)), fmtTime(at(a.open)), closed); err != nil {
+					t.Fatal(err)
+				}
+			}
+			wait, open, err := h.svc.PersonWait(context.Background(), "RUN", at(2), at(30))
+			if err != nil || wait != tc.want || open != tc.open {
+				t.Fatalf("wait %s, open %v, err %v, want %s and %v", wait, open, err, tc.want, tc.open)
+			}
+		})
+	}
+}

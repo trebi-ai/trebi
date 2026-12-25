@@ -55,7 +55,7 @@ type Streak struct {
 }
 
 // JobStreak reads the streak of a job at now. A skipped, exited, timed out,
-// or failed automatic run is bad. A run parked on a request is bad after
+// or failed automatic run is bad. A run that a check skipped is not. A run parked on a request is bad after
 // parkedBadAfter.
 func (s *Service) JobStreak(ctx context.Context, jobID string, now time.Time) (Streak, error) {
 	db := s.st.DB()
@@ -111,7 +111,9 @@ func scanStreakRun(row scanner) (StreakRun, error) {
 
 func (r StreakRun) bad(now time.Time) bool {
 	switch r.Status {
-	case "skipped", "exited", "timed_out", "failed":
+	case "skipped":
+		return r.EndReason != "check" && r.EndReason != "when" // a check that says no, or a Reject
+	case "exited", "timed_out", "failed":
 		return true
 	case "parked":
 		return r.EndReason == "request" && now.Sub(cmpTime(r.EndedAt, r.StartedAt)) > parkedBadAfter
@@ -273,7 +275,8 @@ func (s *Service) checkBlocked(ctx context.Context, job jobRef) {
 		blocker).Scan(&started); err != nil {
 		return
 	}
-	age := ageText(s.opts.Now().Sub(store.ParseTS(started)))
+	age := s.opts.Now().Sub(store.ParseTS(started))
+	_, asks := s.personWait(ctx, blocker, age)
 	opts := RaiseOpts{
 		Kind: KindSkipBlocked, WorkspaceID: job.ws, JobID: job.id, JobName: job.name, RunID: blocker, TraceID: job.trace,
 		Hint: "Stop that run if it does not make progress. The next run then starts.",
@@ -282,12 +285,30 @@ func (s *Service) checkBlocked(ctx context.Context, job jobRef) {
 		s.log.Warn("raise skip_blocked", "job_id", job.id, "error", err)
 		return
 	}
-	opts.Body = fmt.Sprintf("%s still runs after %s, so Trebi skipped the next %d runs.",
-		capFirst(s.runOf(ctx, opts.names.Owner(), blocker)), age, len(ids))
+	state := "still runs after " + ageText(age)
+	if asks {
+		state, opts.Hint = "waits for an answer", "Answer the question."
+	}
+	opts.Body = fmt.Sprintf("%s %s, so Trebi skipped the next %d runs.",
+		capFirst(s.runOf(ctx, opts.names.Owner(), blocker)), state, len(ids))
 	_, err = s.Raise(ctx, opts)
 	if err != nil {
 		s.log.Warn("raise skip_blocked", "job_id", job.id, "error", err)
 	}
+}
+
+// personWait gives the time that a live run waited for a person in its last
+// age, and whether it waits now.
+func (s *Service) personWait(ctx context.Context, runID string, age time.Duration) (time.Duration, bool) {
+	if s.opts.PersonWait == nil {
+		return 0, false
+	}
+	now := s.opts.Now()
+	wait, open, err := s.opts.PersonWait(ctx, runID, now.Add(-age), now)
+	if err != nil {
+		s.log.Warn("person wait", "run", runID, "error", err)
+	}
+	return wait, open
 }
 
 // skipBlocker is the run that a skip names, else the oldest live run of the job.
@@ -341,7 +362,7 @@ type liveRun struct {
 // sweepStuck raises run_stuck once per run that runs longer than
 // StuckFactor times the median of the complete runs of its job, or longer
 // than stuckNoLimit when it has no time limit. A run that waits for a person
-// is not stuck. An agent run counts only when no person started it.
+// is not stuck, and its past waits do not count. An agent run counts only when no person started it.
 func (s *Service) sweepStuck(ctx context.Context) {
 	rows, err := s.st.DB().QueryContext(ctx, `SELECT r.id, r.workspace_id, r.job_id, COALESCE(j.name,''), r.trace_id,
 		COALESCE(r.turn_started_at, r.started_at), r.max_duration_ms
@@ -371,6 +392,8 @@ func (s *Service) sweepStuck(ctx context.Context) {
 			continue
 		}
 		elapsed := now.Sub(r.start)
+		wait, _ := s.personWait(ctx, r.id, elapsed)
+		elapsed -= wait
 		median, ok := s.medianComplete(ctx, r.jobID)
 		limit := time.Duration(s.opts.StuckFactor) * median
 		var why string
