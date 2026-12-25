@@ -88,92 +88,6 @@ type stack struct {
 	runs int
 }
 
-func newStack(t *testing.T, pro bool) *stack {
-	t.Helper()
-	ctx, dir := t.Context(), t.TempDir()
-	home.SetBase(dir)
-	t.Setenv("TREBI_HOME", dir)
-	t.Cleanup(func() { home.SetBase("") })
-	st, err := storetest.OpenPath(filepath.Join(dir, "t.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	s := &stack{st: st, snd: &sender{}, bin: filepath.Join(t.TempDir(), "tool")}
-	write := func(path, text string, mode os.FileMode) {
-		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.WriteFile(path, []byte(text), mode)); err != nil { //nolint:gosec // test files
-			t.Fatal(err)
-		}
-	}
-	write(s.bin, toolScript, 0o755)
-	root := t.TempDir()
-	const agent = "---\nharness: fake\ncontacts: [\"chat:friend\", friend@x.com]\nkit:\n  connectors: [tool, chat, email]\n"
-	write(filepath.Join(root, "TREBI.md"), "---\nharness: fake\n---\n\nHi.\n", 0o644)
-	write(filepath.Join(root, "agents", "ops", "AGENT.md"), agent+"---\n\nRun.\n", 0o644)
-	write(filepath.Join(root, "agents", "strict", "AGENT.md"), agent+"contacts_other: block\n---\n\nRun.\n", 0o644)
-	write(filepath.Join(root, "agents", "ops", "nightly", "JOB.md"), "---\nharness: fake\n---\n\nGo.\n", 0o644)
-	write(filepath.Join(root, "agents", "strict", "nightly", "JOB.md"), "---\nharness: fake\n---\n\nGo.\n", 0o644)
-	write(filepath.Join(root, "jobs", "alone", "JOB.md"), "---\nharness: fake\n---\n\nGo.\n", 0o644)
-	write(filepath.Join(root, "report.txt"), "report", 0o644)
-	wss := workspaces.New(st)
-	if s.ws, err = wss.Add(ctx, root, "acts"); err != nil {
-		t.Fatal(err)
-	}
-	if err := wss.RebuildIndex(ctx, s.ws); err != nil {
-		t.Fatal(err)
-	}
-	conn := connectors.New(st, wss, nil)
-	conn.SetSecrets(secretsvc.New(st, secrets.HomeDir(), nil, nil))
-	in := &manifest.InputSchema{Type: "object", Properties: map[string]manifest.InputField{
-		"text": {Type: "string"}, "to": {Type: "array", Items: &manifest.InputField{Type: "string"}},
-	}}
-	op := func(name, output string, state manifest.OpState) manifest.Operation {
-		return manifest.Operation{Name: name, Label: name, Default: state, Command: []string{s.bin, name}, Output: output, Input: in}
-	}
-	slow, read, mail := op("slow", "", manifest.OpOn), op("slowread", "", manifest.OpOn), op("mail", manifest.OutputJSON, manifest.OpOn)
-	read.ReadOnly, mail.Command[1] = true, "echo"
-	mail.Recipient = &manifest.Recipient{Fields: []string{"to"}, Kind: manifest.RecipientAddress}
-	ask := op("ask", manifest.OutputJSON, manifest.OpAsk)
-	ask.Command[1] = "echo"
-	for name, edit := range map[string]func(*manifest.Manifest){
-		"tool": func(m *manifest.Manifest) {
-			m.Actions = &manifest.Actions{Operations: []manifest.Operation{
-				op("object", manifest.OutputJSON, manifest.OpOn), op("list", manifest.OutputJSON, manifest.OpOn), op("rows", manifest.OutputCSV, manifest.OpOn),
-				op("text", manifest.OutputText, manifest.OpOn), op("nothing", "", manifest.OpOn), op("big", "", manifest.OpOn), op("exit", "", manifest.OpOn),
-				op("off", "", manifest.OpOff), op("echo", manifest.OutputJSON, manifest.OpOn), slow, read, mail, ask,
-			}}
-		},
-		"chat": func(m *manifest.Manifest) {
-			m.Events = &manifest.Events{Protocol: manifest.ProtocolConnector, Command: "sleep 30", Types: []manifest.EventType{{Type: manifest.EventMessage}}}
-			m.Channel = &manifest.Channel{Features: []string{manifest.FeatureAttachmentsOut}}
-		},
-	} {
-		m := manifest.Manifest{Schema: manifest.SchemaID, Name: name, Title: strings.ToUpper(name), Description: "Test connector.", Version: "1.0.0"}
-		edit(&m)
-		if _, err := conn.Create(ctx, connectors.Connection{Type: name, Slug: name, From: connectors.FromInline, Manifest: &m}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	fs := files.New(0)
-	rs := runs.New(st, nil, fs)
-	s.req = requests.NewService(st, rs, grant(pro), requests.NewReportStore(t.TempDir()), requests.Options{})
-	s.al = alerts.New(st, alerts.Options{})
-	s.ob = outbox.New(st)
-	once := outbox.Policy{Base: time.Hour, Max: time.Hour, Attempts: 3}
-	s.ob.Register(outbox.KindChannel, s.snd, once)
-	s.ob.Register(outbox.KindEmail, s.snd, once)
-	em := email.New(st).WithOutbox(s.ob)
-	em.Configure(&email.Settings{Domain: "mail.example.com", FromName: "Trebi"}, nil)
-	gate := alerts.NewSendGate(func() *workspaces.Service { return wss }, func() *alerts.Service { return s.al })
-	ops := connectors.NewOperations(conn, rs, stepactions.NewAsker(func() *requests.Service { return s.req }), gate, s.ob)
-	ops.Register(s.ob)
-	s.svc = stepactions.New(stepactions.Options{
-		Runs: rs, Connectors: conn, Operations: ops, Channels: channels.New(st, s.ob, conn, conversations.New(st), gate),
-		Email: em, Outbox: s.ob, Alerts: s.al, Files: fs, Workspaces: wss,
-	})
-	return s
-}
-
 // action is one call of a step in a new run of the job jobName.
 func (s *stack) action(t *testing.T, jobName, connection, action, timeout string, in map[string]any) runs.ActionCall {
 	t.Helper()
@@ -217,24 +131,6 @@ func (s *stack) items(t *testing.T, kind alerts.Kind) int {
 		t.Fatal(err)
 	}
 	return n
-}
-
-func actionError(t *testing.T, err error) *runs.ActionError {
-	t.Helper()
-	var ae *runs.ActionError
-	if !errors.As(err, &ae) {
-		t.Fatalf("error %v, want an ActionError", err)
-	}
-	return ae
-}
-
-func object(t *testing.T, b []byte) map[string]any {
-	t.Helper()
-	var out map[string]any
-	if err := json.Unmarshal(b, &out); err != nil {
-		t.Fatalf("output %s: %v", b, err)
-	}
-	return out
 }
 
 func TestRunAction(t *testing.T) {
@@ -515,4 +411,108 @@ func TestRunActionSend(t *testing.T) {
 			}
 		})
 	}
+}
+
+func newStack(t *testing.T, pro bool) *stack {
+	t.Helper()
+	ctx, dir := t.Context(), t.TempDir()
+	home.SetBase(dir)
+	t.Setenv("TREBI_HOME", dir)
+	t.Cleanup(func() { home.SetBase("") })
+	st, err := storetest.OpenPath(filepath.Join(dir, "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	s := &stack{st: st, snd: &sender{}, bin: filepath.Join(t.TempDir(), "tool")}
+	write := func(path, text string, mode os.FileMode) {
+		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.WriteFile(path, []byte(text), mode)); err != nil { //nolint:gosec // test files
+			t.Fatal(err)
+		}
+	}
+	write(s.bin, toolScript, 0o755)
+	root := t.TempDir()
+	const agent = "---\nharness: fake\ncontacts: [\"chat:friend\", friend@x.com]\nkit:\n  connectors: [tool, chat, email]\n"
+	write(filepath.Join(root, "TREBI.md"), "---\nharness: fake\n---\n\nHi.\n", 0o644)
+	write(filepath.Join(root, "agents", "ops", "AGENT.md"), agent+"---\n\nRun.\n", 0o644)
+	write(filepath.Join(root, "agents", "strict", "AGENT.md"), agent+"contacts_other: block\n---\n\nRun.\n", 0o644)
+	write(filepath.Join(root, "agents", "ops", "nightly", "JOB.md"), "---\nharness: fake\n---\n\nGo.\n", 0o644)
+	write(filepath.Join(root, "agents", "strict", "nightly", "JOB.md"), "---\nharness: fake\n---\n\nGo.\n", 0o644)
+	write(filepath.Join(root, "jobs", "alone", "JOB.md"), "---\nharness: fake\n---\n\nGo.\n", 0o644)
+	write(filepath.Join(root, "report.txt"), "report", 0o644)
+	wss := workspaces.New(st)
+	if s.ws, err = wss.Add(ctx, root, "acts"); err != nil {
+		t.Fatal(err)
+	}
+	if err := wss.RebuildIndex(ctx, s.ws); err != nil {
+		t.Fatal(err)
+	}
+	conn := connectors.New(st, wss, nil)
+	conn.SetSecrets(secretsvc.New(st, secrets.HomeDir(), nil, nil))
+	in := &manifest.InputSchema{Type: "object", Properties: map[string]manifest.InputField{
+		"text": {Type: "string"}, "to": {Type: "array", Items: &manifest.InputField{Type: "string"}},
+	}}
+	op := func(name, output string, state manifest.OpState) manifest.Operation {
+		return manifest.Operation{Name: name, Label: name, Default: state, Command: []string{s.bin, name}, Output: output, Input: in}
+	}
+	slow, read, mail := op("slow", "", manifest.OpOn), op("slowread", "", manifest.OpOn), op("mail", manifest.OutputJSON, manifest.OpOn)
+	read.ReadOnly, mail.Command[1] = true, "echo"
+	mail.Recipient = &manifest.Recipient{Fields: []string{"to"}, Kind: manifest.RecipientAddress}
+	ask := op("ask", manifest.OutputJSON, manifest.OpAsk)
+	ask.Command[1] = "echo"
+	for name, edit := range map[string]func(*manifest.Manifest){
+		"tool": func(m *manifest.Manifest) {
+			m.Actions = &manifest.Actions{Operations: []manifest.Operation{
+				op("object", manifest.OutputJSON, manifest.OpOn), op("list", manifest.OutputJSON, manifest.OpOn), op("rows", manifest.OutputCSV, manifest.OpOn),
+				op("text", manifest.OutputText, manifest.OpOn), op("nothing", "", manifest.OpOn), op("big", "", manifest.OpOn), op("exit", "", manifest.OpOn),
+				op("off", "", manifest.OpOff), op("echo", manifest.OutputJSON, manifest.OpOn), slow, read, mail, ask,
+			}}
+		},
+		"chat": func(m *manifest.Manifest) {
+			m.Events = &manifest.Events{Protocol: manifest.ProtocolConnector, Command: "sleep 30", Types: []manifest.EventType{{Type: manifest.EventMessage}}}
+			m.Channel = &manifest.Channel{Features: []string{manifest.FeatureAttachmentsOut}}
+		},
+	} {
+		m := manifest.Manifest{Schema: manifest.SchemaID, Name: name, Title: strings.ToUpper(name), Description: "Test connector.", Version: "1.0.0"}
+		edit(&m)
+		if _, err := conn.Create(ctx, connectors.Connection{Type: name, Slug: name, From: connectors.FromInline, Manifest: &m}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fs := files.New(0)
+	rs := runs.New(st, nil, fs)
+	s.req = requests.NewService(st, rs, grant(pro), requests.NewReportStore(t.TempDir()), requests.Options{})
+	s.al = alerts.New(st, alerts.Options{})
+	s.ob = outbox.New(st)
+	once := outbox.Policy{Base: time.Hour, Max: time.Hour, Attempts: 3}
+	s.ob.Register(outbox.KindChannel, s.snd, once)
+	s.ob.Register(outbox.KindEmail, s.snd, once)
+	em := email.New(st).WithOutbox(s.ob)
+	em.Configure(&email.Settings{Domain: "mail.example.com", FromName: "Trebi"}, nil)
+	gate := alerts.NewSendGate(func() *workspaces.Service { return wss }, func() *alerts.Service { return s.al })
+	ops := connectors.NewOperations(conn, rs, stepactions.NewAsker(func() *requests.Service { return s.req }), gate, s.ob)
+	ops.Register(s.ob)
+	s.svc = stepactions.New(stepactions.Options{
+		Runs: rs, Connectors: conn, Operations: ops, Channels: channels.New(st, s.ob, conn, conversations.New(st), gate),
+		Email: em, Outbox: s.ob, Alerts: s.al, Files: fs, Workspaces: wss,
+	})
+	return s
+}
+
+func actionError(t *testing.T, err error) *runs.ActionError {
+	t.Helper()
+	var ae *runs.ActionError
+	if !errors.As(err, &ae) {
+		t.Fatalf("error %v, want an ActionError", err)
+	}
+	return ae
+}
+
+func object(t *testing.T, b []byte) map[string]any {
+	t.Helper()
+	var out map[string]any
+	if err := json.Unmarshal(b, &out); err != nil {
+		t.Fatalf("output %s: %v", b, err)
+	}
+	return out
 }

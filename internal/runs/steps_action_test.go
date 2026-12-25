@@ -78,156 +78,6 @@ func (p *promptStack) wireActions(t *testing.T, svc *runs.Service, a *stepAction
 	return a.req
 }
 
-// gives is an action that works with the output out.
-func gives(out string) func(context.Context, runs.ActionCall, int) (runs.ActionResult, error) {
-	return func(context.Context, runs.ActionCall, int) (runs.ActionResult, error) {
-		return runs.ActionResult{Output: []byte(out)}, nil
-	}
-}
-
-// actionSteps is a job with the step a, the action step act with more keys,
-// and the steps after it.
-func actionSteps(ran, keys string, after ...string) string {
-	return stepText(append([]string{
-		"id: a\n    run: echo x >> " + ran + "; echo '{\"title\":\"Disk full\"}'\n    outputs: {title: {type: string, required: true}}",
-		"id: act\n    connection: chat\n    action: create\n    inputs: {title: steps.a.title}" + keys,
-	}, after...)...)
-}
-
-// withChat gives the run the connection of the action steps.
-func withChat(o *runs.LaunchOpts) { o.JobConnectors = []string{"chat"} }
-
-// TestActionStep: an action step gives its values to the next step, and each
-// failure ends the step with its reason and its text.
-func TestActionStep(t *testing.T) {
-	const url = "\n    outputs: {url: {type: string, required: true}}"
-	three := 3
-	fails := func(e runs.ActionError) func(context.Context, runs.ActionCall, int) (runs.ActionResult, error) {
-		return func(context.Context, runs.ActionCall, int) (runs.ActionResult, error) { return runs.ActionResult{}, &e }
-	}
-	failsOnce := func(e runs.ActionError) func(context.Context, runs.ActionCall, int) (runs.ActionResult, error) {
-		return func(_ context.Context, _ runs.ActionCall, n int) (runs.ActionResult, error) {
-			if n == 1 {
-				return runs.ActionResult{}, &e
-			}
-			return runs.ActionResult{Output: []byte(`{"url":"u1"}`)}, nil
-		}
-	}
-	for _, tc := range []struct {
-		name, keys string
-		act        stepActions
-		// close closes the request of an action that needs an approval.
-		close  func(t *testing.T, p *promptStack, req *requests.Service, id string)
-		status runs.StepStatus
-		end    runs.StepEnd
-		text   string // the start of the error of the last try
-		calls  int
-		tries  int
-		log    string // a part of the log of the last try
-	}{
-		{name: "outputs", keys: url, act: stepActions{do: gives(`{"url":"u1","note":"chat-secret-1"}`)},
-			status: runs.StepOK, end: runs.StepEndExit, calls: 1, tries: 1, log: "Result: ok"},
-		{name: "a dropped field", keys: url, act: stepActions{do: gives(`{"url":"u1","count":3}`)},
-			status: runs.StepOK, end: runs.StepEndExit, calls: 1, tries: 1, log: "count]"},
-		{name: "a missing output", keys: url, act: stepActions{do: gives(`{}`)},
-			status: runs.StepFailed, end: runs.StepEndOutput, calls: 1, tries: 1},
-		{name: "retry", keys: url + "\n    retry: {attempts: 3, delay: 10ms, on_exit: [3]}",
-			act:    stepActions{do: failsOnce(runs.ActionError{Text: "the service is busy", ExitCode: &three})},
-			status: runs.StepOK, end: runs.StepEndExit, calls: 2, tries: 2},
-		{name: "retry after the time limit", keys: url + "\n    retry: {attempts: 3, delay: 10ms}",
-			act:    stepActions{do: failsOnce(runs.ActionError{Text: "No answer", TimedOut: true})},
-			status: runs.StepOK, end: runs.StepEndExit, calls: 2, tries: 2},
-		{name: "a final failure", keys: "\n    retry: {attempts: 3, delay: 10ms}",
-			act:    stepActions{do: fails(runs.ActionError{Text: "bad token chat-secret-1", ExitCode: &three, Final: true})},
-			status: runs.StepFailed, end: runs.StepEndExit, text: "bad token ", calls: 1, tries: 1, log: "Result: bad token "},
-		{name: "a final time limit", keys: "\n    retry: {attempts: 3, delay: 10ms}",
-			act:    stepActions{do: fails(runs.ActionError{Text: "It can be done.", TimedOut: true, Final: true})},
-			status: runs.StepFailed, end: runs.StepEndTimeout, text: "It can be done.", calls: 1, tries: 1},
-		{name: "no access",
-			act:    stepActions{do: fails(runs.ActionError{Text: "x", Final: true, Refused: &runs.AccessEntry{ID: "c1", Slug: "chat", Title: "Chat"}})},
-			status: runs.StepFailed, end: runs.StepEndAccess, text: "This job has no access to Chat.", calls: 1, tries: 1},
-		{name: "held", act: stepActions{do: func(context.Context, runs.ActionCall, int) (runs.ActionResult, error) {
-			return runs.ActionResult{Output: []byte(`{"status":"pending"}`), HeldID: "item1"}, nil
-		}}, status: runs.StepOK, end: runs.StepEndExit, calls: 1, tries: 1, log: "Result: Held for a person"},
-		{name: "approve", keys: url, act: stepActions{ask: true, do: gives(`{"url":"u1"}`)},
-			close: func(t *testing.T, _ *promptStack, req *requests.Service, id string) {
-				answerAs(t, req, id, requests.FormAnswer{Decision: requests.DecisionApprove})
-			}, status: runs.StepOK, end: runs.StepEndExit, calls: 1, tries: 1},
-		{name: "reject", keys: "\n    retry: {attempts: 3, delay: 10ms}", act: stepActions{ask: true, do: gives(`{}`)},
-			close: func(t *testing.T, _ *promptStack, req *requests.Service, id string) {
-				answerAs(t, req, id, requests.FormAnswer{Decision: requests.DecisionReject, Note: "not now"})
-			}, status: runs.StepFailed, end: runs.StepEndRejected, text: "A person rejected the action: not now", tries: 1},
-		{name: "expire", keys: "\n    retry: {attempts: 3, delay: 10ms}", act: stepActions{ask: true, do: gives(`{}`)},
-			close:  func(t *testing.T, p *promptStack, _ *requests.Service, _ string) { p.sweepLater(t, p.svc) },
-			status: runs.StepFailed, end: runs.StepEndNoAnswer, text: "No answer in ", tries: 1},
-		{name: "a failed render", act: stepActions{do: gives(`{}`)},
-			status: runs.StepFailed, end: runs.StepEndSpawn, tries: 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ran := t.TempDir() + "/ran"
-			md := actionSteps(ran, tc.keys, "id: b\n    run: echo {{ steps.act.url }}")
-			switch {
-			case tc.name == "a failed render":
-				md = strings.Replace(actionSteps(ran, tc.keys), "id: a\n", "id: a\n    if: 'false'\n", 1)
-			case !strings.Contains(tc.keys, "url"):
-				md = actionSteps(ran, tc.keys)
-			}
-			p := promptFixture(t, md, fakeDone, nil)
-			act := &tc.act
-			req := p.wireActions(t, p.svc, act)
-			run := launchPrompt(t, p, withChat)
-			if tc.close != nil {
-				id := waitAsked(t, req, run.ID).ID
-				tc.close(t, p, req, id)
-			}
-			done := waitTerminal(t, p.svc, run.ID)
-			if want := tc.status == runs.StepOK; (done.Status == runs.StatusComplete) != want {
-				t.Fatalf("run: %s/%s", done.Status, done.EndReason)
-			}
-			rows := slices.DeleteFunc(stepRows(t, p.svc, run.ID), func(r runs.RunStep) bool { return r.StepID != "act" })
-			if len(rows) != tc.tries {
-				t.Fatalf("%d tries, want %d: %+v", len(rows), tc.tries, rows)
-			}
-			row := rows[len(rows)-1]
-			if row.Status != tc.status || row.EndReason != tc.end || !strings.HasPrefix(row.Error, tc.text) || row.Waiting ||
-				strings.Contains(row.Error, "chat-secret-1") {
-				t.Fatalf("row: %+v", row)
-			}
-			calls := act.done()
-			if len(calls) != tc.calls {
-				t.Fatalf("the action ran %d times, want %d", len(calls), tc.calls)
-			}
-			for i, c := range calls {
-				if c.Input["title"] != "Disk full" || c.Try != i+1 || c.AfterTimeout != (i == 1 && rows[0].EndReason == runs.StepEndTimeout) {
-					t.Fatalf("call %d: %+v", i+1, c)
-				}
-			}
-			if tc.status == runs.StepOK && strings.Contains(tc.keys, "url") {
-				if out := stepFile(t, p.svc, run.ID, "b", false); out != "u1" {
-					t.Fatalf("step b printed %q", out)
-				}
-			}
-			if tc.end == runs.StepEndSpawn {
-				return // no call, so no files
-			}
-			log, out := stepFile(t, p.svc, run.ID, "act", true), stepFile(t, p.svc, run.ID, "act", false)
-			if !strings.Contains(log, "Connection: chat\nAction: create\nInputs: title\n") || !strings.Contains(log, tc.log) {
-				t.Fatalf("log: %s", log)
-			}
-			if strings.Contains(log+out, "chat-secret-1") || strings.Contains(log, "Disk full") {
-				t.Fatalf("the files show a secret or an input value:\n%s\n%s", log, out)
-			}
-			views, err := p.svc.StepViews(context.Background(), done)
-			if err != nil || views[1].Connection != "chat" || views[1].Action != "create" {
-				t.Fatalf("view: %+v, err %v", views[1], err)
-			}
-			if held := tc.name == "held"; held != (row.HeldID == "item1") || held != (views[1].Summary == "Held for a person") {
-				t.Fatalf("held id %q, summary %q", row.HeldID, views[1].Summary)
-			}
-		})
-	}
-}
-
 // TestActionStepRestart: a restart goes on with the wait for the approval and
 // with an action that does no harm two times. It never repeats another action.
 func TestActionStepRestart(t *testing.T) {
@@ -241,21 +91,21 @@ func TestActionStepRestart(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name  string
-		act   stepActions
+		act   *stepActions
 		calls int
 		end   runs.StepEnd
 		text  string
 	}{
-		{"it waits for a person", stepActions{ask: true, do: gives(`{"url":"u1"}`)}, 1, runs.StepEndExit, ""},
-		{"it can repeat", stepActions{repeat: true, do: cut}, 2, runs.StepEndExit, ""},
-		{"it cannot repeat", stepActions{do: cut}, 1, runs.StepEndLost,
+		{"it waits for a person", &stepActions{ask: true, do: gives(`{"url":"u1"}`)}, 1, runs.StepEndExit, ""},
+		{"it can repeat", &stepActions{repeat: true, do: cut}, 2, runs.StepEndExit, ""},
+		{"it cannot repeat", &stepActions{do: cut}, 1, runs.StepEndLost,
 			"Trebi restarted during the action. Look at chat before you retry: the action can be done."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ran := t.TempDir() + "/ran"
 			p := promptFixture(t, actionSteps(ran, "\n    retry: {attempts: 3, delay: 10ms}"), fakeDone, nil)
 			ctx := context.Background()
-			act := &tc.act
+			act := tc.act
 			req := p.wireActions(t, p.svc, act)
 			run := launchPrompt(t, p, withChat)
 			id := ""
@@ -311,3 +161,153 @@ func TestActionStepKill(t *testing.T) {
 		t.Fatalf("stopped %v, calls %d", act.stopped, len(act.calls))
 	}
 }
+
+// TestActionStep: an action step gives its values to the next step, and each
+// failure ends the step with its reason and its text.
+func TestActionStep(t *testing.T) {
+	const url = "\n    outputs: {url: {type: string, required: true}}"
+	three := 3
+	fails := func(e runs.ActionError) func(context.Context, runs.ActionCall, int) (runs.ActionResult, error) {
+		return func(context.Context, runs.ActionCall, int) (runs.ActionResult, error) { return runs.ActionResult{}, &e }
+	}
+	failsOnce := func(e runs.ActionError) func(context.Context, runs.ActionCall, int) (runs.ActionResult, error) {
+		return func(_ context.Context, _ runs.ActionCall, n int) (runs.ActionResult, error) {
+			if n == 1 {
+				return runs.ActionResult{}, &e
+			}
+			return runs.ActionResult{Output: []byte(`{"url":"u1"}`)}, nil
+		}
+	}
+	for _, tc := range []struct {
+		name, keys string
+		act        *stepActions
+		// close closes the request of an action that needs an approval.
+		close  func(t *testing.T, p *promptStack, req *requests.Service, id string)
+		status runs.StepStatus
+		end    runs.StepEnd
+		text   string // the start of the error of the last try
+		calls  int
+		tries  int
+		log    string // a part of the log of the last try
+	}{
+		{name: "outputs", keys: url, act: &stepActions{do: gives(`{"url":"u1","note":"chat-secret-1"}`)},
+			status: runs.StepOK, end: runs.StepEndExit, calls: 1, tries: 1, log: "Result: ok"},
+		{name: "a dropped field", keys: url, act: &stepActions{do: gives(`{"url":"u1","count":3}`)},
+			status: runs.StepOK, end: runs.StepEndExit, calls: 1, tries: 1, log: "count]"},
+		{name: "a missing output", keys: url, act: &stepActions{do: gives(`{}`)},
+			status: runs.StepFailed, end: runs.StepEndOutput, calls: 1, tries: 1},
+		{name: "retry", keys: url + "\n    retry: {attempts: 3, delay: 10ms, on_exit: [3]}",
+			act:    &stepActions{do: failsOnce(runs.ActionError{Text: "the service is busy", ExitCode: &three})},
+			status: runs.StepOK, end: runs.StepEndExit, calls: 2, tries: 2},
+		{name: "retry after the time limit", keys: url + "\n    retry: {attempts: 3, delay: 10ms}",
+			act:    &stepActions{do: failsOnce(runs.ActionError{Text: "No answer", TimedOut: true})},
+			status: runs.StepOK, end: runs.StepEndExit, calls: 2, tries: 2},
+		{name: "a final failure", keys: "\n    retry: {attempts: 3, delay: 10ms}",
+			act:    &stepActions{do: fails(runs.ActionError{Text: "bad token chat-secret-1", ExitCode: &three, Final: true})},
+			status: runs.StepFailed, end: runs.StepEndExit, text: "bad token ", calls: 1, tries: 1, log: "Result: bad token "},
+		{name: "a final time limit", keys: "\n    retry: {attempts: 3, delay: 10ms}",
+			act:    &stepActions{do: fails(runs.ActionError{Text: "It can be done.", TimedOut: true, Final: true})},
+			status: runs.StepFailed, end: runs.StepEndTimeout, text: "It can be done.", calls: 1, tries: 1},
+		{name: "no access",
+			act:    &stepActions{do: fails(runs.ActionError{Text: "x", Final: true, Refused: &runs.AccessEntry{ID: "c1", Slug: "chat", Title: "Chat"}})},
+			status: runs.StepFailed, end: runs.StepEndAccess, text: "This job has no access to Chat.", calls: 1, tries: 1},
+		{name: "held", act: &stepActions{do: func(context.Context, runs.ActionCall, int) (runs.ActionResult, error) {
+			return runs.ActionResult{Output: []byte(`{"status":"pending"}`), HeldID: "item1"}, nil
+		}}, status: runs.StepOK, end: runs.StepEndExit, calls: 1, tries: 1, log: "Result: Held for a person"},
+		{name: "approve", keys: url, act: &stepActions{ask: true, do: gives(`{"url":"u1"}`)},
+			close: func(t *testing.T, _ *promptStack, req *requests.Service, id string) {
+				answerAs(t, req, id, requests.FormAnswer{Decision: requests.DecisionApprove})
+			}, status: runs.StepOK, end: runs.StepEndExit, calls: 1, tries: 1},
+		{name: "reject", keys: "\n    retry: {attempts: 3, delay: 10ms}", act: &stepActions{ask: true, do: gives(`{}`)},
+			close: func(t *testing.T, _ *promptStack, req *requests.Service, id string) {
+				answerAs(t, req, id, requests.FormAnswer{Decision: requests.DecisionReject, Note: "not now"})
+			}, status: runs.StepFailed, end: runs.StepEndRejected, text: "A person rejected the action: not now", tries: 1},
+		{name: "expire", keys: "\n    retry: {attempts: 3, delay: 10ms}", act: &stepActions{ask: true, do: gives(`{}`)},
+			close:  func(t *testing.T, p *promptStack, _ *requests.Service, _ string) { p.sweepLater(t, p.svc) },
+			status: runs.StepFailed, end: runs.StepEndNoAnswer, text: "No answer in ", tries: 1},
+		{name: "a failed render", act: &stepActions{do: gives(`{}`)},
+			status: runs.StepFailed, end: runs.StepEndSpawn, tries: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ran := t.TempDir() + "/ran"
+			md := actionSteps(ran, tc.keys, "id: b\n    run: echo {{ steps.act.url }}")
+			switch {
+			case tc.name == "a failed render":
+				md = strings.Replace(actionSteps(ran, tc.keys), "id: a\n", "id: a\n    if: 'false'\n", 1)
+			case !strings.Contains(tc.keys, "url"):
+				md = actionSteps(ran, tc.keys)
+			}
+			p := promptFixture(t, md, fakeDone, nil)
+			act := tc.act
+			req := p.wireActions(t, p.svc, act)
+			run := launchPrompt(t, p, withChat)
+			if tc.close != nil {
+				id := waitAsked(t, req, run.ID).ID
+				tc.close(t, p, req, id)
+			}
+			done := waitTerminal(t, p.svc, run.ID)
+			if want := tc.status == runs.StepOK; (done.Status == runs.StatusComplete) != want {
+				t.Fatalf("run: %s/%s", done.Status, done.EndReason)
+			}
+			rows := slices.DeleteFunc(stepRows(t, p.svc, run.ID), func(r runs.RunStep) bool { return r.StepID != "act" })
+			if len(rows) != tc.tries {
+				t.Fatalf("%d tries, want %d: %+v", len(rows), tc.tries, rows)
+			}
+			row := rows[len(rows)-1]
+			if row.Status != tc.status || row.EndReason != tc.end || !strings.HasPrefix(row.Error, tc.text) || row.Waiting ||
+				strings.Contains(row.Error, "chat-secret-1") {
+				t.Fatalf("row: %+v", row)
+			}
+			calls := act.done()
+			if len(calls) != tc.calls {
+				t.Fatalf("the action ran %d times, want %d", len(calls), tc.calls)
+			}
+			for i, c := range calls {
+				if c.Input["title"] != "Disk full" || c.Try != i+1 || c.AfterTimeout != (i == 1 && rows[0].EndReason == runs.StepEndTimeout) {
+					t.Fatalf("call %d: %+v", i+1, c)
+				}
+			}
+			if tc.status == runs.StepOK && strings.Contains(tc.keys, "url") {
+				if out := stepFile(t, p.svc, run.ID, "b", false); out != "u1" {
+					t.Fatalf("step b printed %q", out)
+				}
+			}
+			if tc.end == runs.StepEndSpawn {
+				return // no call, so no files
+			}
+			log, out := stepFile(t, p.svc, run.ID, "act", true), stepFile(t, p.svc, run.ID, "act", false)
+			if !strings.Contains(log, "Connection: chat\nAction: create\nInputs: title\n") || !strings.Contains(log, tc.log) {
+				t.Fatalf("log: %s", log)
+			}
+			if strings.Contains(log+out, "chat-secret-1") || strings.Contains(log, "Disk full") {
+				t.Fatalf("the files show a secret or an input value:\n%s\n%s", log, out)
+			}
+			views, err := p.svc.StepViews(context.Background(), done)
+			if err != nil || views[1].Connection != "chat" || views[1].Action != "create" {
+				t.Fatalf("view: %+v, err %v", views[1], err)
+			}
+			if held := tc.name == "held"; held != (row.HeldID == "item1") || held != (views[1].Summary == "Held for a person") {
+				t.Fatalf("held id %q, summary %q", row.HeldID, views[1].Summary)
+			}
+		})
+	}
+}
+
+// gives is an action that works with the output out.
+func gives(out string) func(context.Context, runs.ActionCall, int) (runs.ActionResult, error) {
+	return func(context.Context, runs.ActionCall, int) (runs.ActionResult, error) {
+		return runs.ActionResult{Output: []byte(out)}, nil
+	}
+}
+
+// actionSteps is a job with the step a, the action step act with more keys,
+// and the steps after it.
+func actionSteps(ran, keys string, after ...string) string {
+	return stepText(append([]string{
+		"id: a\n    run: echo x >> " + ran + "; echo '{\"title\":\"Disk full\"}'\n    outputs: {title: {type: string, required: true}}",
+		"id: act\n    connection: chat\n    action: create\n    inputs: {title: steps.a.title}" + keys,
+	}, after...)...)
+}
+
+// withChat gives the run the connection of the action steps.
+func withChat(o *runs.LaunchOpts) { o.JobConnectors = []string{"chat"} }

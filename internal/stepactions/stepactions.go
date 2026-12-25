@@ -160,11 +160,7 @@ func (s *Service) callEnd(ctx context.Context, c runs.ActionCall, a connectors.S
 	case errors.Is(err, connectors.ErrConnectorNotKit):
 		return runs.ActionResult{}, notKit(a, err)
 	}
-	var input *manifest.InputError
-	var mime *manifest.MimeError
-	never := errors.Is(err, connectors.ErrOperationOff) || errors.Is(err, connectors.ErrNoOperation) ||
-		errors.Is(err, connectors.ErrOperationTooLong) || errors.As(err, &input) || errors.As(err, &mime)
-	return runs.ActionResult{}, &runs.ActionError{Text: err.Error(), Final: never || !a.CanRepeat()}
+	return runs.ActionResult{}, &runs.ActionError{Text: err.Error(), Final: refusedCall(err) || !a.CanRepeat()}
 }
 
 // send sends one message, or goes on with the stored message of the step.
@@ -172,7 +168,7 @@ func (s *Service) callEnd(ctx context.Context, c runs.ActionCall, a connectors.S
 // unsafe to repeat; limit ends the wait only.
 func (s *Service) send(ctx, limit context.Context, c runs.ActionCall, a connectors.StepAction) (runs.ActionResult, error) {
 	if job.OwnerOf(c.Run.JobName) == "" {
-		return runs.ActionResult{}, final(fmt.Errorf(textNoAgent, c.Run.JobName))
+		return runs.ActionResult{}, &runs.ActionError{Text: fmt.Sprintf(textNoAgent, c.Run.JobName), Final: true}
 	}
 	if !s.Runs.RunAccess(ctx, c.Run.ID).InKit(a.ID, a.Slug) {
 		return runs.ActionResult{}, notKit(a, &connectors.NotKitError{ID: a.ID, Slug: a.Slug, Title: a.Title})
@@ -379,7 +375,7 @@ func (s *Service) sendEnd(ctx context.Context, a connectors.StepAction, row outb
 	case row.Status == outbox.StatusFailed:
 		return runs.ActionResult{}, failure(errors.New(cmp.Or(row.ErrorMessage, "the message did not go out")))
 	case row.Status == outbox.StatusCanceled:
-		return runs.ActionResult{}, final(errors.New(textCanceled))
+		return runs.ActionResult{}, &runs.ActionError{Text: textCanceled, Final: true}
 	}
 	if out.Sent = true; out.MessageID == "" && row.EmailRowID != "" {
 		if m, err := s.Email.GetMessage(ctx, row.EmailRowID); err == nil {
@@ -480,4 +476,12 @@ func failure(err error) error {
 
 func notKit(a connectors.StepAction, err error) error {
 	return &runs.ActionError{Text: err.Error(), Final: true, Refused: &runs.AccessEntry{ID: a.ID, Slug: a.Slug, Title: a.Title}}
+}
+
+// refusedCall reports an error that each try of the same call gives again.
+func refusedCall(err error) bool {
+	var input *manifest.InputError
+	var mime *manifest.MimeError
+	return errors.Is(err, connectors.ErrOperationOff) || errors.Is(err, connectors.ErrNoOperation) ||
+		errors.Is(err, connectors.ErrOperationTooLong) || errors.As(err, &input) || errors.As(err, &mime)
 }

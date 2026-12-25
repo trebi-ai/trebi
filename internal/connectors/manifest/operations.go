@@ -227,42 +227,6 @@ func (f InputField) text(v any) any {
 	return v
 }
 
-// fields checks in against the input schema. It gives the typed values and
-// the problems in name order.
-func (o Operation) fields(in map[string]any, open map[string]bool) (map[string]any, []FieldError) {
-	out := map[string]any{}
-	var errs []FieldError
-	add := func(field, msg string) { errs = append(errs, FieldError{Field: "input." + field, Message: msg}) }
-	var props map[string]InputField
-	var required []string
-	if o.Input != nil {
-		props, required = o.Input.Properties, o.Input.Required
-	}
-	for k, v := range in {
-		f, ok := props[k]
-		if !ok {
-			add(k, "unknown field")
-			continue
-		}
-		if open[k] {
-			continue
-		}
-		val, msg := f.normalize(v)
-		if msg != "" {
-			add(k, msg)
-			continue
-		}
-		out[k] = val
-	}
-	for _, k := range required {
-		if _, ok := in[k]; !ok {
-			add(k, "required")
-		}
-	}
-	slices.SortFunc(errs, func(a, b FieldError) int { return strings.Compare(a.Field, b.Field) })
-	return out, errs
-}
-
 // Argv checks in and builds the argv list. A placeholder is one whole argv
 // element, so an input value never splits into more arguments.
 func (o Operation) Argv(in map[string]any) ([]string, error) {
@@ -435,6 +399,42 @@ func (o Operation) Preview(input map[string]any) (CallPreview, error) {
 		p.TextFormat = "html"
 	}
 	return p, nil
+}
+
+// fields checks in against the input schema. It gives the typed values and
+// the problems in name order.
+func (o Operation) fields(in map[string]any, open map[string]bool) (map[string]any, []FieldError) {
+	out := map[string]any{}
+	var errs []FieldError
+	add := func(field, msg string) { errs = append(errs, FieldError{Field: "input." + field, Message: msg}) }
+	var props map[string]InputField
+	var required []string
+	if o.Input != nil {
+		props, required = o.Input.Properties, o.Input.Required
+	}
+	for k, v := range in {
+		f, ok := props[k]
+		if !ok {
+			add(k, "unknown field")
+			continue
+		}
+		if open[k] {
+			continue
+		}
+		val, msg := f.normalize(v)
+		if msg != "" {
+			add(k, msg)
+			continue
+		}
+		out[k] = val
+	}
+	for _, k := range required {
+		if _, ok := in[k]; !ok {
+			add(k, "required")
+		}
+	}
+	slices.SortFunc(errs, func(a, b FieldError) int { return strings.Compare(a.Field, b.Field) })
+	return out, errs
 }
 
 // inputText is the text of a string input with no space at its ends.
