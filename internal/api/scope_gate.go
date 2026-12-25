@@ -183,15 +183,9 @@ func (g *scopeGate) wrap(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		// Owned jobs (<owner>/<job>) route through the /v1/jobs/
-		// catch-all, so mux.Handler does not expose a method-specific pattern.
 		_, pattern := g.mux.Handler(r)
 		if r.Method == http.MethodDelete && agentOwnMarkdown(r.URL.Path, scope.agent) {
 			writeForbidden(w, "AGENT.md delete requires a human")
-			return
-		}
-		if pattern == "/v1/jobs/" && allowedJobSubtreeMutation(r.URL.Path) {
-			next.ServeHTTP(w, r)
 			return
 		}
 		if g.policies[pattern] != scopeHandler {
@@ -215,26 +209,6 @@ func agentOwnMarkdown(path, agent string) bool {
 	if parts[1] == "jobs" && len(parts) >= 5 && parts[3] == "files" {
 		rel := strings.Join(parts[4:], "/")
 		return strings.EqualFold(rel, want)
-	}
-	return false
-}
-
-// allowedJobSubtreeMutation permits the owned-job routes whose handlers
-// check ownership: the job itself, memory, files, folders, validate, run,
-// pause, unpause, archive, unarchive, steps, and changes. The change handlers
-// refuse a run that may not keep or undo the change.
-func allowedJobSubtreeMutation(path string) bool {
-	parts := strings.Split(strings.Trim(strings.TrimPrefix(path, "/v1/jobs/"), "/"), "/")
-	// <owner>/<job>[/<action>/...]
-	if len(parts) < 2 || job.LooksLikeID(parts[0]) {
-		return false
-	}
-	if len(parts) == 2 {
-		return true
-	}
-	switch parts[2] {
-	case "memory", "files", "folders", "validate", "run", "pause", "unpause", "archive", "unarchive", "steps", "changes":
-		return true
 	}
 	return false
 }

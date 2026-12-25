@@ -649,3 +649,39 @@ func probeValue(f tools.DocField, sample tools.Input) any {
 	}
 	return "probe"
 }
+
+// TestGateKeysAreRoutes: a gate looks up the pattern of the mux, so a key
+// that no route registers protects nothing.
+func TestGateKeysAreRoutes(t *testing.T) {
+	t.Parallel()
+	mux := mcpTestMux()
+	param := regexp.MustCompile(`\{[^}]+\}`)
+	check := func(gate, key string) {
+		if key == "/mcp" {
+			return
+		}
+		method, path, _ := strings.Cut(key, " ")
+		req, err := http.NewRequest(method, param.ReplaceAllString(path, "x"), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, pattern := mux.Handler(req); pattern != key {
+			t.Errorf("%s gate: key %q hits route %q", gate, key, pattern)
+		}
+	}
+	for key := range newConfirmGate().routes {
+		check("confirm", key)
+	}
+	for key := range newScopeGate(mux).policies {
+		check("scope", key)
+	}
+	for key := range memberRoutes {
+		check("member", key)
+	}
+	remote := newRemoteGate(mux)
+	for _, keys := range []map[string]bool{remote.deny, remote.denyMobile, remote.reads} {
+		for key := range keys {
+			check("remote", key)
+		}
+	}
+}

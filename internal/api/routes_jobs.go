@@ -36,6 +36,10 @@ import (
 // runs service.
 const maxJobUsageRuns = 200
 
+// jobsCatchAll matches each job path that no {name} route matches. ownedJobPath
+// looks for it.
+const jobsCatchAll = "/v1/jobs/"
+
 func (s *Server) routeJobs(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/jobs", s.handleJobsList)
 	mux.HandleFunc("POST /v1/jobs", s.handleJobsCreate)
@@ -59,11 +63,7 @@ func (s *Server) routeJobs(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/jobs/{name}/usage", s.handleJobUsage)
 	mux.HandleFunc("GET /v1/schedules", s.handleSchedules)
 
-	// An owned job has the wire name x/y. Go's single-segment job wildcard
-	// cannot match a raw slash and a more specific wildcard would conflict
-	// with the job-files wildcard, so the subtree gets one dispatcher that
-	// presents the same resolved name to existing handlers.
-	mux.HandleFunc("/v1/jobs/", s.handleJobsSubtree)
+	mux.HandleFunc(jobsCatchAll, s.handleJobRouteNotFound)
 }
 
 // jobRecentRuns is the number of bars in the sparkline of a job.
@@ -1757,160 +1757,38 @@ func (s *Server) countFiles(ctx context.Context, root string) (int, error) {
 	}
 }
 
-// handleJobsSubtree dispatches the raw-slash job names that the single-segment
-// {name} routes cannot match: an owned job x/y, or a row outside the agent
-// layout whose name starts with "/". It restores the `name` and, for files,
-// `path` values of the generic handlers.
-func (s *Server) handleJobsSubtree(w http.ResponseWriter, r *http.Request) {
-	segs, ok := splitEscapedPath(strings.TrimPrefix(r.URL.EscapedPath(), "/v1/jobs/"))
-	if !ok || len(segs) == 0 || segs[0] == "" {
-		writeErr(w, http.StatusNotFound, "not_found", "job not found")
-		return
-	}
-	name, parts := segs[0], segs[1:]
-	if !strings.HasPrefix(name, "/") {
-		if len(parts) == 0 || parts[0] == "" {
-			writeErr(w, http.StatusNotFound, "not_found", "job not found")
-			return
-		}
-		name, parts = name+"/"+parts[0], parts[1:]
-	}
-	for _, seg := range append([]string{name}, parts...) {
-		if strings.Contains(seg, "..") {
-			writeErr(w, http.StatusBadRequest, "validation", "invalid job path")
-			return
-		}
-	}
-	r.SetPathValue("name", name)
-	tail := "/" + strings.Join(parts, "/")
-	if len(parts) == 0 {
-		tail = "/"
-	}
-	// The steps of an owned job name: the single-segment {name} patterns
-	// cannot match it.
-	// The changes of an owned job name: the single-segment {name} patterns
-	// cannot match it either.
-	if len(parts) > 0 && parts[0] == "changes" {
-		s.handleJobChangesSubtree(w, r, parts[1:])
-		return
-	}
-	if len(parts) > 0 && parts[0] == "steps" {
-		s.handleJobStepsSubtree(w, r, parts[1:])
-		return
-	}
-	if len(parts) == 2 && parts[0] == "files" && parts[1] == "move" && r.Method == http.MethodPost {
-		s.inJobFiles(s.filesMove)(w, r)
-		return
-	}
-	if len(parts) > 1 && parts[0] == "folders" {
-		r.SetPathValue("path", strings.Join(parts[1:], "/"))
-		switch r.Method {
-		case http.MethodPost:
-			s.inJobFiles(s.foldersCreate)(w, r)
-		case http.MethodDelete:
-			s.inJobFiles(s.foldersDelete)(w, r)
-		default:
-			writeErr(w, http.StatusMethodNotAllowed, "method_not_allowed", "method is not allowed")
-		}
-		return
-	}
-	if len(parts) >= 1 && parts[0] == "files" {
-		if len(parts) == 1 && r.Method == http.MethodGet {
-			r.SetPathValue("path", "")
-			s.handleJobFilesList(w, r)
-			return
-		}
-		if len(parts) > 1 {
-			r.SetPathValue("path", strings.Join(parts[1:], "/"))
-			switch r.Method {
-			case http.MethodGet:
-				s.handleJobFilesGet(w, r)
-			case http.MethodPut:
-				s.handleJobFilesPut(w, r)
-			case http.MethodDelete:
-				s.handleJobFilesDelete(w, r)
-			default:
-				writeErr(w, http.StatusMethodNotAllowed, "method_not_allowed", "method is not allowed")
+// ownedJobPath makes each job path that only jobsCatchAll matches match the
+// {name} routes, so each gate after it sees the real route. That is a name
+// with a raw slash (<owner>/<job>), and the name "/" of a job in the root of a
+// workspace: a wildcard never matches "%2F", so the ID replaces it.
+func (s *Server) ownedJobPath(mux *http.ServeMux, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, pattern := mux.Handler(r); pattern == jobsCatchAll {
+			first, rest, _ := strings.Cut(strings.TrimPrefix(r.URL.EscapedPath(), jobsCatchAll), "/")
+			name, _ := url.PathUnescape(first) // the server parsed the path, so each escape is valid
+			raw := ""
+			if name == "/" {
+				if row, err := s.findFileRow(r.Context(), r.URL.Query().Get("workspace"), name); err == nil {
+					raw = strings.TrimSuffix(jobsCatchAll+row.ID+"/"+rest, "/")
+				}
+			} else if rest != "" && !strings.Contains(name, "/") && !job.LooksLikeID(name) {
+				raw = jobsCatchAll + first + "%2F" + rest
 			}
-			return
+			if raw != "" {
+				u := *r.URL
+				u.RawPath = raw
+				u.Path, _ = url.PathUnescape(raw)
+				r2 := *r
+				r2.URL = &u
+				r = &r2
+			}
 		}
-	}
-	switch r.Method + " " + tail {
-	case "GET /":
-		s.handleJobGet(w, r)
-	case "PUT /":
-		s.handleJobPut(w, r)
-	case "PATCH /":
-		s.handleJobPatch(w, r)
-	case "DELETE /":
-		s.handleJobDelete(w, r)
-	case "POST /run", "POST /pause", "POST /unpause", "POST /archive", "POST /unarchive", "POST /validate":
-		s.handleJobRunForTail(w, r, tail)
-	case "POST /unlink":
-		s.handleJobUnlink(w, r)
-	case "POST /relink":
-		s.handleJobRelink(w, r)
-	case "GET /template":
-		s.handleJobTemplate(w, r)
-	case "GET /usage":
-		s.handleJobUsage(w, r)
-	case "POST /rename":
-		s.handleJobRename(w, r)
-	case "POST /move":
-		s.handleJobMove(w, r)
-	case "GET /memory":
-		s.handleMemoryGet(w, r, memoryJob)
-	case "PUT /memory":
-		s.handleMemoryPut(w, r, memoryJob)
-	case "DELETE /memory":
-		s.handleMemoryReset(w, r, memoryJob)
-	case "POST /memory/validate":
-		s.handleMemoryValidate(w, r, memoryJob)
-	case "PUT /memory/context":
-		s.handleMemorySectionPut(w, r, memoryJob, "context")
-	case "POST /memory/lessons":
-		s.handleMemoryEntryPost(w, r, memoryJob, "lessons")
-	default:
-		switch {
-		case r.Method == http.MethodDelete && strings.HasPrefix(tail, "/memory/lessons/"):
-			r.SetPathValue("eid", parts[len(parts)-1])
-			s.handleMemoryEntryDelete(w, r, memoryJob, "lessons")
-		default:
-			writeErr(w, http.StatusNotFound, "not_found", "job route not found")
-		}
-	}
+		next.ServeHTTP(w, r)
+	})
 }
 
-// splitEscapedPath splits an escaped path on "/" and unescapes each segment.
-func splitEscapedPath(escaped string) ([]string, bool) {
-	segs := strings.Split(strings.Trim(escaped, "/"), "/")
-	for i, seg := range segs {
-		un, err := url.PathUnescape(seg)
-		if err != nil {
-			return nil, false
-		}
-		segs[i] = un
-	}
-	return segs, true
-}
-
-func (s *Server) handleJobRunForTail(w http.ResponseWriter, r *http.Request, tail string) {
-	switch tail {
-	case "/run":
-		s.handleJobRun(w, r)
-	case "/pause":
-		s.handleJobPause(w, r)
-	case "/unpause":
-		s.handleJobUnpause(w, r)
-	case "/archive":
-		s.handleJobArchive(w, r)
-	case "/unarchive":
-		s.handleJobUnarchive(w, r)
-	case "/validate":
-		s.handleJobValidate(w, r)
-	default:
-		writeErr(w, http.StatusNotFound, "not_found", "job route not found")
-	}
+func (s *Server) handleJobRouteNotFound(w http.ResponseWriter, _ *http.Request) {
+	writeErr(w, http.StatusNotFound, "not_found", "job route not found")
 }
 
 // handleJobUnlink turns a linked job into an own copy of the template text.

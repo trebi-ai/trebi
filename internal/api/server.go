@@ -812,7 +812,7 @@ func (s *Server) Handler() http.Handler {
 	s.apiMux = mux
 	// The run use noter sits next to the confirm gate: the other gates
 	// refuse before it, and it sees the status of the handler itself.
-	s.apiWrapped = s.actorMiddleware(s.appChatGate(mux, s.auditMiddleware(personGate(s.forwardMachine(noTraversalMiddleware(s.memberGate(mux, s.personViewGate(newRemoteGate(mux).wrap(newScopeGate(mux).wrap(s.archivedGate(newRunUseNoter(mux, s.runs).wrap(newConfirmGate().wrap(mux)))))))))))))
+	s.apiWrapped = s.actorMiddleware(s.appChatGate(mux, s.auditMiddleware(personGate(s.forwardMachine(noTraversalMiddleware(s.ownedJobPath(mux, s.memberGate(mux, s.personViewGate(newRemoteGate(mux).wrap(newScopeGate(mux).wrap(s.archivedGate(newRunUseNoter(mux, s.runs).wrap(newConfirmGate().wrap(mux))))))))))))))
 	// A content link skips the whole chain: its cap is the credential. The
 	// host page (/h/) skips it for the same reason. A library file (/_t/)
 	// skips it too: the files are public and the frame of a page sends no

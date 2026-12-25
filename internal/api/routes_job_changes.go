@@ -80,26 +80,6 @@ func (s *Server) handleJobChangeUndo(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"change": undone, "hash": undone.BeforeHash})
 }
 
-// handleJobChangesSubtree routes the changes tails of an owned job name, which
-// the single-segment {name} patterns cannot match. parts follows "changes".
-func (s *Server) handleJobChangesSubtree(w http.ResponseWriter, r *http.Request, parts []string) {
-	if len(parts) > 0 {
-		r.SetPathValue("id", parts[0])
-	}
-	switch {
-	case len(parts) == 0 && r.Method == http.MethodGet:
-		s.handleJobChangesList(w, r)
-	case len(parts) == 1 && r.Method == http.MethodGet:
-		s.handleJobChangeGet(w, r)
-	case len(parts) == 2 && parts[1] == "keep" && r.Method == http.MethodPost:
-		s.handleJobChangeKeep(w, r)
-	case len(parts) == 2 && parts[1] == "undo" && r.Method == http.MethodPost:
-		s.handleJobChangeUndo(w, r)
-	default:
-		writeErr(w, http.StatusNotFound, "not_found", "job route not found")
-	}
-}
-
 // jobChange resolves the job of a change route and one change of it: the id of
 // the path, or the newest open change for "latest". A missing change, or a
 // change of another job, is 404.

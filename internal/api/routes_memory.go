@@ -263,7 +263,7 @@ func (s *Server) handleMemoryPut(w http.ResponseWriter, r *http.Request, scope m
 	writeJSON(w, http.StatusOK, map[string]any{"path": tgt.abs, "hash": info.Hash})
 }
 
-// handleMemoryReset rewrites the skeleton. The body must carry confirm.
+// handleMemoryReset rewrites the skeleton. The confirm gate asks first.
 func (s *Server) handleMemoryReset(w http.ResponseWriter, r *http.Request, scope memoryScope) {
 	tgt, err := s.memoryTarget(r, scope)
 	if err != nil {

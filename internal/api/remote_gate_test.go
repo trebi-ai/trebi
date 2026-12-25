@@ -69,7 +69,7 @@ func TestRemoteGateMobile(t *testing.T) {
 	mux := http.NewServeMux()
 	ok := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
 	for _, p := range []string{
-		"POST /v1/system/shutdown", "POST /v1/cloud/link", "DELETE /v1/cloud/link", "PUT /v1/system/license",
+		"POST /v1/system/shutdown", "POST /v1/cloud/link", "DELETE /v1/cloud/link",
 		"POST /v1/mobile/pairings", "PATCH /v1/config", "POST /v1/jobs", "GET /v1/jobs", "GET /v1/events",
 		"POST /v1/state/{owner}/{collection}/query", "POST /v1/workspaces/{id}/move", "POST /v1/workspaces/{id}/move-check",
 		"POST /v1/workspaces/{id}/move-fix", "POST /v1/mcp/clients/{client}/add",
@@ -102,7 +102,6 @@ func TestRemoteGateMobile(t *testing.T) {
 		{"shutdown", phone("full"), "POST", "/v1/system/shutdown", "", 403, "remote_denied"},
 		{"link", phone("full"), "POST", "/v1/cloud/link", "", 403, "remote_denied"},
 		{"unlink", phone("full"), "DELETE", "/v1/cloud/link", "", 403, "remote_denied"},
-		{"license", phone("full"), "PUT", "/v1/system/license", "", 403, "remote_denied"},
 		{"pair", phone("full"), "POST", "/v1/mobile/pairings", "{}", 403, "remote_denied"},
 		{"config mobile", phone("full"), "PATCH", "/v1/config", `{"set":{"cloud.mobile":"false"}}`, 403, "remote_denied"},
 		{"config remote_mcp", phone("full"), "PATCH", "/v1/config", `{"set":{"cloud.remote_mcp":"false"}}`, 403, "remote_denied"},

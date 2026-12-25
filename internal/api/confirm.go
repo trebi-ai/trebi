@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/trebi-ai/trebi/internal/routing"
@@ -51,7 +52,6 @@ func newConfirmGate() *confirmGate {
 		}, false},
 		// The job handler asks, because its text lists the routes it removes.
 		"DELETE /v1/jobs/{name}": {2, nil, false},
-		"DELETE /v1/jobs/":       {-1, nil, false},
 		// The step handler asks, because its text names the step.
 		"DELETE /v1/jobs/{name}/steps/{id}": {-1, nil, false},
 		// The room handler asks, because its text names the chat, and only a share asks.
@@ -97,7 +97,7 @@ func newConfirmGate() *confirmGate {
 			return "erases the memory of agent " + n
 		}, false},
 		"DELETE /v1/harnesses/{name}/files/{key}/own": {4, func(k string, r *http.Request) string {
-			return "replaces Trebi's copy of " + pathSegment(r.URL.Path, 2) + " file " + k + " with your file; the copy goes to a backup for 30 days"
+			return "replaces Trebi's copy of " + pathSegment(r.URL, 2) + " file " + k + " with your file; the copy goes to a backup for 30 days"
 		}, false},
 		"DELETE /v1/secrets/{name}": {2, func(n string, _ *http.Request) string {
 			return "deletes secret " + n + "; jobs that read it will fail"
@@ -164,7 +164,7 @@ func (g *confirmGate) wrap(mux *http.ServeMux) http.Handler {
 			mux.ServeHTTP(w, r)
 			return
 		}
-		writeConfirmRequired(w, target.describe(pathSegment(r.URL.Path, target.segment), r))
+		writeConfirmRequired(w, target.describe(pathSegment(r.URL, target.segment), r))
 	})
 }
 
@@ -187,17 +187,18 @@ func writeConfirmRoutes(w http.ResponseWriter, what, name string, refs routing.R
 		map[string]any{"confirm_required": true, "routes": refs.Routes, "rules": refs.Rules})
 }
 
-// pathSegment returns the nth "/"-separated segment of path, or "" when the
-// index is out of range.
-func pathSegment(path string, n int) string {
+// pathSegment returns the nth segment of the path of u, or "" when the index
+// is out of range. An escaped slash does not split a segment.
+func pathSegment(u *url.URL, n int) string {
 	if n < 0 {
 		return ""
 	}
-	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
+	parts := strings.Split(strings.TrimPrefix(u.EscapedPath(), "/"), "/")
 	if n >= len(parts) {
 		return ""
 	}
-	return parts[n]
+	seg, _ := url.PathUnescape(parts[n]) // the server parsed the path, so each escape is valid
+	return seg
 }
 
 // inRun reports a caller with a run token.

@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -26,5 +27,31 @@ func TestOwnedJobRoutesUseFullPath(t *testing.T) {
 	code, body, _ = doJSON(t, "POST", base+"/v1/jobs/keeper/build/run?workspace="+wsID, map[string]any{"harness": "fake"})
 	if code != http.StatusCreated {
 		t.Fatalf("nested run: %d %v", code, body)
+	}
+
+	// Each form of the path passes the confirm gate, which names the job.
+	memPath := filepath.Join(filepath.Dir(jobPath), "MEMORY.md")
+	const lesson = "## Context\n\nKeep me.\n\n## Lessons\n"
+	for _, name := range []string{"keeper/build", "keeper%2Fbuild"} {
+		if err := os.WriteFile(memPath, []byte(lesson), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		url := base + "/v1/jobs/" + name + "/memory?workspace=" + wsID
+		code, body, _ = doJSON(t, "DELETE", url, nil)
+		if code != http.StatusBadRequest || errDetails(body)["confirm_required"] != true || !strings.Contains(errMsg(body), "of job keeper/build;") {
+			t.Fatalf("%s: memory reset with no confirm: %d %v", name, code, body)
+		}
+		if got, err := os.ReadFile(memPath); err != nil || string(got) != lesson {
+			t.Fatalf("%s: a refused reset changed the memory: %q %v", name, got, err)
+		}
+		if code, body, _ = doJSON(t, "DELETE", url+"&confirm=1", nil); code != http.StatusOK {
+			t.Fatalf("%s: memory reset: %d %v", name, code, body)
+		}
+		if got, err := os.ReadFile(memPath); err != nil || strings.Contains(string(got), "Keep me.") {
+			t.Fatalf("%s: memory after the reset: %q %v", name, got, err)
+		}
+	}
+	if code, body, _ = doJSON(t, "POST", base+"/v1/jobs/keeper/build/nope", nil); code != http.StatusNotFound || errCode(body) != "not_found" {
+		t.Fatalf("unknown job route: %d %v", code, body)
 	}
 }

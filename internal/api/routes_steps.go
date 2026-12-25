@@ -779,39 +779,6 @@ func stepPreview(ctx context.Context, j *job.Job, st job.Step, seed runs.StepSee
 	return v
 }
 
-// handleJobStepsSubtree routes the steps tails of an owned job name, which
-// the single-segment {name} patterns cannot match. parts follows "steps".
-func (s *Server) handleJobStepsSubtree(w http.ResponseWriter, r *http.Request, parts []string) {
-	route := r.Method
-	if len(parts) > 1 {
-		r.SetPathValue("id", parts[1])
-		route += " {id}"
-	}
-	if len(parts) > 2 {
-		route += "/" + strings.Join(parts[2:], "/")
-	}
-	switch route {
-	case "GET":
-		s.handleJobStepsList(w, r)
-	case "POST":
-		s.handleJobStepAdd(w, r)
-	case "GET {id}":
-		s.handleJobStepGet(w, r)
-	case "PATCH {id}":
-		s.handleJobStepSet(w, r)
-	case "DELETE {id}":
-		s.handleJobStepDelete(w, r)
-	case "POST {id}/move":
-		s.handleJobStepMove(w, r)
-	case "POST {id}/extract":
-		s.handleJobStepExtract(w, r)
-	case "POST {id}/test":
-		s.handleJobStepTest(w, r)
-	default:
-		writeErr(w, http.StatusNotFound, "not_found", "job route not found")
-	}
-}
-
 func (s *Server) handleRunSteps(w http.ResponseWriter, r *http.Request) {
 	if !s.requireRunCovered(w, r, r.PathValue("id")) {
 		return

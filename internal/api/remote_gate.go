@@ -53,7 +53,6 @@ func newRemoteGate(mux *http.ServeMux) *remoteGate {
 		"POST /v1/cloud/link":               true,
 		"DELETE /v1/cloud/link":             true,
 		"POST /v1/cloud/link-request":       true,
-		"PUT /v1/system/license":            true,
 		"PUT /v1/system/notifications":      true,
 		"POST /v1/mobile/pairings":          true,
 		"POST /v1/machines/{id}/link":       true,

@@ -111,6 +111,9 @@ func TestJobPurgeGuards(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(wsDir, "JOB.md")); err != nil {
 		t.Fatalf("root JOB.md removed: %v", err)
 	}
+	if code, body, _ := doJSON(t, "GET", base+"/v1/jobs/"+jobName+"/files?workspace="+wsID, nil); code != 200 {
+		t.Fatalf("root files %d %v", code, body)
+	}
 
 	code, _, _ = doRaw(t, "PUT", base+"/v1/workspaces/"+wsID+"/files/outer/JOB.md", nil, md)
 	if code != 201 {
