@@ -109,11 +109,12 @@ func (v PromptValues) part(ref CommandRef) (*string, error) {
 	return nil, nil
 }
 
-// promptIssues checks the inline prompt of a Prompt step: the parts that a
-// prompt cannot read, the names that no value gives, the names of its inputs
+// promptIssues checks the inline prompt of a Prompt step, or the question of
+// an ask step: the parts that a prompt cannot read, the names that no value gives, the names of its inputs
 // that a prompt uses, and on_exit, which a command step alone can use.
 func (s Step) promptIssues(i int, inputs Inputs) IssueList {
-	if s.Type() != StepPrompt {
+	textKey, text := s.text()
+	if textKey == "" {
 		return nil
 	}
 	at, label := stepPos(i, s.ID)
@@ -121,9 +122,9 @@ func (s Step) promptIssues(i int, inputs Inputs) IssueList {
 	add := func(key, code, sev, msg string) {
 		out = append(out, stepIssue(at, label, key, code, sev, msg))
 	}
-	refs, issues := PromptRefs(s.Prompt)
+	refs, issues := PromptRefs(text)
 	for _, is := range issues {
-		add("prompt", is.Code, is.Severity, is.Message)
+		add(textKey, is.Code, is.Severity, is.Message)
 	}
 	declared := map[string]bool{}
 	for _, in := range s.Inputs {
@@ -137,10 +138,10 @@ func (s Step) promptIssues(i int, inputs Inputs) IssueList {
 			continue
 		}
 		if _, ok := inputs.Get(ref.Scope); !ok {
-			add("prompt", CodeStepRef, SeverityWarning, fmt.Sprintf("the prompt uses %s, which no input gives", ref.Scope))
+			add(textKey, CodeStepRef, SeverityWarning, fmt.Sprintf("the text uses %s, which no input gives", ref.Scope))
 		}
 	}
-	if len(s.Retry.OnExit) > 0 {
+	if s.Type() == StepPrompt && len(s.Retry.OnExit) > 0 {
 		add("retry.on_exit", CodeStepInvalid, SeverityError, "on_exit applies only to command steps")
 	}
 	return out

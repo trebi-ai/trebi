@@ -3,6 +3,7 @@ package job_test
 import (
 	"encoding/json"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -149,6 +150,131 @@ func TestStepsIssues(t *testing.T) {
 	for _, bad := range []string{"steps: {}\n", "steps: echo\n"} {
 		if _, err := job.ParseBytes("agents/ops/backup/JOB.md", []byte("---\n"+bad+"---\n")); err == nil || !strings.Contains(err.Error(), "steps: want a list of steps") {
 			t.Fatalf("%q: err = %v, want a parse error", bad, err)
+		}
+	}
+}
+
+// TestAskStepParse: each answer kind reads and writes with no change, and a
+// set changes the options and no_answer.
+func TestAskStepParse(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name, keys string
+		want       job.Step
+	}{
+		{"approve or reject", "  ask: Send it?\n", job.Step{ID: "a", Ask: "Send it?"}},
+		{"list", "  ask: Which one?\n  options:\n    - High\n    - Low\n  no_answer: reject\n",
+			job.Step{ID: "a", Ask: "Which one?", Options: []string{"High", "Low"}, NoAnswer: job.NoAnswerReject}},
+		{"text", "  ask: What is the title?\n  answer: text\n  timeout: 2h\n",
+			job.Step{ID: "a", Ask: "What is the title?", Answer: job.AnswerText, Timeout: "2h"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			text := "- id: a\n" + tc.keys
+			var steps job.Steps
+			if err := yaml.Unmarshal([]byte(text), &steps); err != nil {
+				t.Fatal(err)
+			}
+			if len(steps) != 1 || !reflect.DeepEqual(steps[0], tc.want) || steps[0].Type() != job.StepAsk {
+				t.Fatalf("step = %+v\nwant %+v", steps, tc.want)
+			}
+			out, err := yaml.Marshal(steps)
+			if err != nil || string(out) != text {
+				t.Fatalf("%v\n%s\nwant\n%s", err, out, text)
+			}
+		})
+	}
+	set := job.StepEdit{Op: job.StepOpSet, Step: "a", Set: map[string]any{"options": []any{"One", "Two"}, "no_answer": "reject"}}
+	after, _, err := set.Apply([]byte("---\nsteps:\n  - id: a\n    ask: Which one?\n---\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := parseStepsJob(t, string(after)).Steps[0]
+	if !reflect.DeepEqual(got.Options, []string{"One", "Two"}) || got.NoAnswer != job.NoAnswerReject {
+		t.Fatalf("after the set: %+v\n%s", got, after)
+	}
+}
+
+func TestAskStepIssues(t *testing.T) {
+	t.Parallel()
+	many := strings.TrimSuffix(strings.Repeat("x, ", 51), ", ")
+	cases := []struct {
+		name, keys string
+		want       []string // path code/severity
+	}{
+		{"approve or reject", "ask: Send it?", nil},
+		{"list", "ask: Which one?\n    options: [High, Low]\n    timeout: 1h\n    no_answer: reject\n    on_fail: agent", nil},
+		{"text", "ask: What is the title?\n    answer: text\n    no_answer: stop", nil},
+		{"options and answer", "ask: Hi?\n    options: [a, b]\n    answer: text", []string{"steps.a.answer step_invalid/error"}},
+		{"answer word", "ask: Hi?\n    answer: number", []string{"steps.a.answer step_invalid/error"}},
+		{"one option", "ask: Hi?\n    options: [a]", []string{"steps.a.options step_invalid/error"}},
+		{"too many options", "ask: Hi?\n    options: [" + many + "]", []string{"steps.a.options step_invalid/error"}},
+		{"empty option", "ask: Hi?\n    options: [a, \" \"]", []string{"steps.a.options step_invalid/error"}},
+		{"double option", "ask: Hi?\n    options: [a, a]", []string{"steps.a.options step_invalid/error"}},
+		{"option reject", "ask: Hi?\n    options: [a, reject]", []string{"steps.a.options step_invalid/error"}},
+		{"no_answer word", "ask: Hi?\n    no_answer: maybe", []string{"steps.a.no_answer step_invalid/error"}},
+		{"outputs", "ask: Hi?\n    outputs: {x: {type: string}}", []string{"steps.a.outputs step_invalid/error"}},
+		{"retry", "ask: Hi?\n    retry: 2", []string{"steps.a.retry step_invalid/error"}},
+		{"on_fail continue", "ask: Hi?\n    on_fail: continue", []string{"steps.a.on_fail step_invalid/error"}},
+		{"two types", "ask: Hi?\n    run: echo", []string{"steps.a step_invalid/error"}},
+		{"keys with no ask", "run: echo\n    options: [a, b]\n    answer: text\n    no_answer: stop",
+			[]string{"steps.a.options step_invalid/error", "steps.a.answer step_invalid/error", "steps.a.no_answer step_invalid/error"}},
+		{"a secret in the question", "ask: \"{{ secrets.KEY }}?\"", []string{"steps.a.ask step_ref/error"}},
+		{"a name that no input gives", "ask: \"{{ title }}?\"", []string{"steps.a.ask step_ref/warning"}},
+		{"a value of the step", "ask: \"{{ title }}?\"\n    inputs: {title: x}", nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := stepIssues(t, "steps:\n  - id: a\n    "+tc.keys+"\n"); !slices.Equal(got, tc.want) {
+				t.Fatalf("issues = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestAskStepGives: a later step and a job output read the answer and the
+// note of an ask step, and nothing else.
+func TestAskStepGives(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, fm string
+		want     []string
+	}{
+		{"answer and note", "steps:\n  - {id: ask, ask: Send it}\n  - {id: b, run: echo, if: 'steps.ask.answer == \"approve\"', inputs: {note: steps.ask.note}}\n", nil},
+		{"another field", "steps:\n  - {id: ask, ask: Send it}\n  - {id: b, run: echo, inputs: {x: steps.ask.text}}\n", []string{"steps.b.inputs.x step_output_unknown/error"}},
+		{"job output", "outputs:\n  answer: {type: string}\nsteps:\n  - {id: ask, ask: Send it}\n", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := stepIssues(t, tc.fm); !slices.Equal(got, tc.want) {
+				t.Fatalf("issues = %v, want %v", got, tc.want)
+			}
+		})
+	}
+	view := parseStepsJob(t, "---\nruntime: steps\nsteps:\n  - {id: ask, ask: Pick one, options: [High, Low]}\n---\n").StepViews()[0]
+	if f, ok := view.Outputs.Get("answer"); !ok || !slices.Equal(f.Enum, []string{"High", "Low", "reject"}) {
+		t.Fatalf("outputs of the view: %+v", view.Outputs)
+	}
+}
+
+func TestRulesText(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		step  job.Step
+		onJob job.OnFail
+		want  string
+	}{
+		{"ask", job.Step{Ask: "Hi?"}, "", "Waits at most 24 h · With no answer, stops the run, then wakes the agent"},
+		{"ask, alert", job.Step{Ask: "Hi?"}, job.OnFailAlert, "Waits at most 24 h · With no answer, stops the run, then sends an alert"},
+		{"ask, set time", job.Step{Ask: "Hi?", Timeout: "90m", If: "steps.a.n > 1"}, "", "Waits at most 1 h 30 min · With no answer, stops the run, then wakes the agent · Only when steps.a.n > 1"},
+		{"ask, no answer is reject", job.Step{Ask: "Hi?", NoAnswer: job.NoAnswerReject}, "", "Waits at most 24 h · With no answer, goes on as if the answer is Reject"},
+		{"command", job.Step{Run: "echo"}, "", "No retry · No time limit for the step · Stops the run if it fails, then wakes the agent"},
+	} {
+		if got := tc.step.RulesText(tc.onJob); got != tc.want {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
 		}
 	}
 }

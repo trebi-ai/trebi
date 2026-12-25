@@ -696,10 +696,13 @@ func typedStepValue(j *job.Job, st job.Step, key string, val any, seed runs.Step
 	if !ok {
 		return fmt.Errorf("%s names step %s, which is not in job %s", ref, id, j.Name)
 	}
-	if _, declared := target.Outputs.Get(field); len(target.Outputs) > 0 && !declared {
+	fields := target.Gives()
+	if f, declared := fields.Get(field); declared {
+		fields = job.Outputs{f}
+	} else if len(fields) > 0 {
 		return fmt.Errorf("step %s does not give %s", id, field)
 	}
-	typed, problems := target.Outputs.Validate(map[string]any{field: val})
+	typed, problems := fields.Validate(map[string]any{field: val})
 	if len(problems) > 0 {
 		return fmt.Errorf("inputs.%s: %s %s", key, problems[0].Field, problems[0].Message)
 	}
