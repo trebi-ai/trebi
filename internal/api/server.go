@@ -359,6 +359,7 @@ func New(st *store.Store, opts Options) *Server {
 		},
 	}
 	r.SetStepAsker(s.requests)
+	ws.WithStepActions(conn.WithApprovals(s.requests.Granted).StepActionIssues)
 	conv.WithUploads(s.uploads)
 	if s.elements != nil {
 		s.charts = chart.New(s.elements)

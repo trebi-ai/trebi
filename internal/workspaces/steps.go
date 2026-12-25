@@ -80,7 +80,7 @@ func (s *Service) EditSteps(ctx context.Context, row JobRow, edit job.StepEdit, 
 	if res.Step != "" {
 		w.Step = res.Step
 	}
-	w.Issues, _ = s.stepFileIssues(ctx, row, after)
+	w.Issues, _ = s.stepFileIssues(ctx, row, after, res.Steps)
 	if err := stepsRefused(w.Issues); err != nil {
 		return w, err
 	}
@@ -126,7 +126,7 @@ func (s *Service) RestoreSteps(ctx context.Context, row JobRow, before []byte, i
 // runs before createJob writes the file. row gives the workspace, the name
 // that the job will have, and the path where the file lands.
 func (s *Service) CreateStepsCheck(ctx context.Context, row JobRow, md []byte) error {
-	issues, _ := s.stepFileIssues(ctx, row, md)
+	issues, _ := s.stepFileIssues(ctx, row, md, nil)
 	return stepsRefused(issues)
 }
 
@@ -170,14 +170,28 @@ func stepsRefused(issues job.IssueList) error {
 // the file checks, then each Job step against the job that it calls, with
 // the jobs of the workspace as the resolver. A file that does not parse
 // gives one error issue at steps. row gives the path and the index name of
-// the job (the name gives the owner agent), and its workspace.
-func (s *Service) stepFileIssues(ctx context.Context, row JobRow, data []byte) (job.IssueList, error) {
+// the job (the name gives the owner agent), and its workspace. An action
+// step that is not in changed gives no issue of its connection, so a person
+// can repair the steps one at a time. A nil changed means each step.
+func (s *Service) stepFileIssues(ctx context.Context, row JobRow, data []byte, changed []string) (job.IssueList, error) {
 	j, err := job.ParseBytes(row.Path, data)
 	if err != nil {
 		return job.IssueList{{Path: "steps", Code: job.CodeStepInvalid, Severity: job.SeverityError, Message: err.Error()}}, err
 	}
 	j.Name, j.Owner, j.WorkspaceID = row.Name, job.OwnerOf(row.Name), row.WorkspaceID
-	return slices.Concat(j.Issues(false), s.StepJobErrors(ctx, j)), nil
+	return slices.Concat(j.Issues(false), j.StepJobIssues(s.StepJobs(ctx, j.WorkspaceID)), s.stepActionErrors(ctx, j, changed)), nil
+}
+
+// stepActionErrors gives the errors of the action steps of j that are in
+// changed. A nil changed means each step.
+func (s *Service) stepActionErrors(ctx context.Context, j *job.Job, changed []string) job.IssueList {
+	if s.stepActions == nil {
+		return nil
+	}
+	return slices.DeleteFunc(s.stepActions(ctx, j.WorkspaceID, j.Name, j), func(is job.Issue) bool {
+		step, _, _ := strings.Cut(strings.TrimPrefix(is.Path, "steps."), ".")
+		return is.Severity != job.SeverityError || (changed != nil && !slices.Contains(changed, step))
+	})
 }
 
 // stepError gives the first error issue of the steps of a job, or nil.

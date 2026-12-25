@@ -109,6 +109,7 @@ type Service struct {
 	runCtx    context.Context                                    // process lifetime; not the caller's (HTTP) context
 	mcpFinder MCPFinder                                          // finds the MCP entries of the harnesses
 	version   string                                             // daemon version for initialize
+	approvals func() bool                                        // the plan has requests; nil when not known
 	onStatus  StatusHook
 	onFlood   FloodHook
 	wg        sync.WaitGroup

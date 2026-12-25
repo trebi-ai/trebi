@@ -101,6 +101,7 @@ type Service struct {
 	jobs          map[string][]*job.Job
 	budgetAlerter BudgetAlerter
 	briefer       runs.StateBriefer
+	stepActions   StepActionCheck
 
 	asstMu     sync.Mutex
 	asstWrites map[string]string // workspace id -> trebi.yaml hash of the last API write

@@ -674,8 +674,8 @@ func (s *Server) withCallers(ctx context.Context, out map[string]any, wsID, targ
 }
 
 // jobIssues lists the issues of a parsed job at the index name: the file
-// checks, the Job steps against the jobs that they call, then the problems
-// of the routes that name the job.
+// checks, the Job steps against the jobs that they call, the action steps
+// against their connections, then the problems of the routes that name the job.
 func (s *Server) jobIssues(ctx context.Context, wsID, name string, j *job.Job) job.IssueList {
 	var routed bool
 	var route job.IssueList
@@ -685,6 +685,7 @@ func (s *Server) jobIssues(ctx context.Context, wsID, name string, j *job.Job) j
 	out := slices.Concat(j.Issues(routed), j.StepJobIssues(s.ws.StepJobs(ctx, wsID)), route)
 	if s.connectors != nil {
 		out = append(out, s.connectors.KitSendIssues(ctx, wsID, name, j)...)
+		out = append(out, s.connectors.StepActionIssues(ctx, wsID, name, j)...)
 	}
 	out = append(out, j.ThreadIssues(func(id string) bool {
 		c, err := s.conv.Get(ctx, id)
