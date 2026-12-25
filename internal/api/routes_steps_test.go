@@ -19,6 +19,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/tools"
 	"github.com/trebi-ai/trebi/internal/waittest"
 )
 
@@ -607,6 +608,113 @@ func TestRunRetryFromStep(t *testing.T) {
 	}
 }
 
+// TestStepSendAccess: a command step sends through a connection of its agent.
+// Trebi refuses it a connection that the job does not have, and the step names
+// that connection.
+func TestStepSendAccess(t *testing.T) {
+	a := newStepAPI(t)
+	a.s.WireConnections()
+	addConnections(t, a.base, "chat", "other")
+	post := func(path string) string {
+		return `curl -s -o /dev/null -w '%{http_code}' -X POST -H "` + tools.HeaderRunToken + `: $TREBI_RUN_TOKEN" -d '{"room":"r1","text":"hi"}' ` +
+			a.base + "/v1/connectors/" + path + " | tee /dev/stderr | grep -qv 403"
+	}
+	step := func(id, path string) string {
+		return "  - id: " + id + "\n    on_fail: continue\n    run: |\n      sleep 0.3\n      " + post(path) + "\n"
+	}
+	a.stepJob(t, "send", "---\nruntime: steps\nconnectors: [chat]\nsteps:\n"+step("kit", "chat/send")+step("kit_op", "chat/operations/rows/call")+
+		step("other", "other/send")+step("other_op", "other/operations/rows/call")+"---\n")
+	code, m, _ := a.call(t, "POST", "/v1/jobs/ops%2Fsend/run?workspace="+a.wsID, nil)
+	if code != http.StatusCreated {
+		t.Fatalf("launch: %d %v", code, m)
+	}
+	id := fmt.Sprint(m["id"])
+	a.waitRunEnded(t, id)
+	steps := a.steps(t, id)
+	if len(steps) != 4 {
+		t.Fatalf("steps: %v", steps)
+	}
+	for i, raw := range steps {
+		try := raw.(map[string]any)["tries"].([]any)[0].(map[string]any)
+		refused, _ := try["refused"].(map[string]any)
+		if i < 2 {
+			if try["status"] != "ok" || refused != nil {
+				t.Fatalf("a connection of the job: %v", try)
+			}
+			continue
+		}
+		if try["status"] != "failed" || try["end_reason"] != "access" || try["error"] != "This job has no access to OTHER." ||
+			refused["slug"] != "other" || refused["title"] != "OTHER" || refused["id"] == "" {
+			t.Fatalf("a connection that the job does not have: %v", try)
+		}
+	}
+}
+
+// TestRetryStepRunLogin: a step run that a missing login or a locked secret
+// source ended before its first step starts again with a plain retry. A retry
+// from a step that ended so keeps the steps that it reuses.
+func TestRetryStepRunLogin(t *testing.T) {
+	a := newStepAPI(t)
+	path := a.stepJob(t, "login", "---\nruntime: steps\nsteps:\n  - {id: one, run: sleep 0.3}\n  - {id: two, run: sleep 0.3}\n---\n")
+	a.seedRun(t, "01LOGIN", a.jobID(t, "login"), "job", "failed", "connector_login", map[string]any{"runtime": "steps"})
+	code, m, _ := a.call(t, "POST", "/v1/runs/01LOGIN/retry", nil)
+	if code != http.StatusCreated {
+		t.Fatalf("retry: %d %v", code, m)
+	}
+	id := fmt.Sprint(m["id"])
+	if done := a.waitRunEnded(t, id); done["status"] != "complete" {
+		t.Fatalf("the new run: %v", done)
+	}
+
+	zero, one := 0, 1
+	a.seedRun(t, "01BASE", a.jobID(t, "login"), "job", "failed", "step", map[string]any{"runtime": "steps", "steps_json": planJSON(t, path)})
+	a.seedSteps(t, "01BASE",
+		stepRow{step: "one", try: 1, idx: 0, typ: "command", status: "ok", end: "exit", exit: &zero, ended: true},
+		stepRow{step: "two", try: 1, idx: 1, typ: "command", status: "failed", end: "exit", exit: &one, ended: true},
+	)
+	a.seedRun(t, "01LOCKED", a.jobID(t, "login"), "job", "failed", "secrets_locked", map[string]any{"runtime": "steps", "from_step": "two", "previous_run_id": "01BASE"})
+	code, m, _ = a.call(t, "POST", "/v1/runs/01LOCKED/retry", nil)
+	run, _ := m["run"].(map[string]any)
+	if code != http.StatusCreated || m["from_step"] != "two" || fmt.Sprint(m["copied_steps"]) != "[one]" {
+		t.Fatalf("retry of a retry from a step: %d %v", code, m)
+	}
+	if done := a.waitRunEnded(t, fmt.Sprint(run["id"])); done["status"] != "complete" {
+		t.Fatalf("the new run from a step: %v", done)
+	}
+}
+
+// TestJobGetConnections: a step job lists the connections of its agent and
+// its own, also those that a linked job takes from its template. A prompt job
+// has no list.
+func TestJobGetConnections(t *testing.T) {
+	_, base, _ := startAPI(t)
+	addConnections(t, base, "chat", "other")
+	dir := t.TempDir()
+	const steps = "steps:\n  - {id: a, run: echo a}\n"
+	for path, text := range map[string]string{
+		"templates/flow/TEMPLATE.md":        "---\ntitle: Flow\n---\n\nWork.\n",
+		"templates/flow/jobs/linked/JOB.md": "---\ntitle: Linked\nconnectors: [other]\n---\n",
+		"agents/ops/AGENT.md":               "---\ndescription: Test agent.\ntemplate:\n  ref: flow\nkit:\n  connectors: [chat]\n---\n",
+		"agents/ops/linked/JOB.md":          "---\ntemplate: flow/linked\nruntime: steps\n" + steps + "---\n",
+		"agents/ops/own/JOB.md":             "---\nruntime: steps\nconnectors: [chat, email, gone]\n" + steps + "---\n",
+		"agents/ops/plain/JOB.md":           "---\nharness: fake\nconnectors: [other]\n---\n\nWork.\n",
+	} {
+		writeTestFile(t, filepath.Join(dir, path), text)
+	}
+	wsID := addWorkspace(t, base, dir, "conn-ws")
+	const chat = `{"from":"agent","slug":"chat","title":"CHAT"}`
+	for name, want := range map[string]string{
+		"own":    `[` + chat + `,{"from":"job","slug":"email","title":"Email"},{"from":"job","slug":"gone","title":"gone"}]`,
+		"linked": `[` + chat + `,{"from":"job","slug":"other","title":"OTHER"}]`,
+		"plain":  "null",
+	} {
+		code, m, _ := doJSON(t, "GET", base+"/v1/jobs/ops%2F"+name+"?workspace="+wsID, nil)
+		if got, _ := json.Marshal(m["connections"]); code != http.StatusOK || string(got) != want {
+			t.Errorf("%s: %d %s, want %s (parse error %v)", name, code, got, want, m["parse_error"])
+		}
+	}
+}
+
 func TestRunSkipChecks(t *testing.T) {
 	a := newStepAPI(t)
 	a.stepJob(t, "guard", "---\nruntime: steps\nsteps:\n  - {id: look, run: 'echo 0', match: Number(event.stdout) > 0}\n  - {id: go, run: 'sleep 0.5; echo go'}\n---\n")
@@ -969,6 +1077,14 @@ func (a *stepAPI) waitRunEnded(t *testing.T, id string) map[string]any {
 	return m
 }
 
+// steps reads the steps of a run.
+func (a *stepAPI) steps(t *testing.T, runID string) []any {
+	t.Helper()
+	_, m, _ := a.call(t, "GET", "/v1/runs/"+runID+"/steps", nil)
+	steps, _ := m["steps"].([]any)
+	return steps
+}
+
 // stepAssistant starts an assistant session in the workspace and gives its token.
 func (a *stepAPI) stepAssistant(t *testing.T) string {
 	t.Helper()
@@ -1077,6 +1193,23 @@ func newStepAPI(t *testing.T) *stepAPI {
 	a.wsID = addWorkspace(t, base, wsDir, "steps-ws")
 	a.ops = indexedJobID(t, a.st, a.wsID, "ops")
 	return a
+}
+
+// addConnections makes a connection for each slug, with a program and a read
+// operation. Its title is the slug in upper case.
+func addConnections(t *testing.T, base string, slugs ...string) {
+	t.Helper()
+	for _, slug := range slugs {
+		def := map[string]any{"type": slug, "slug": slug, "title": strings.ToUpper(slug), "from": "inline", "manifest": map[string]any{
+			"schema": "trebi-connector/1", "name": slug, "title": slug, "description": "Test connector", "version": "1.0.0",
+			"actions": map[string]any{"cli": map[string]any{"commands": []string{slug + "-cli"}}, "operations": []map[string]any{
+				{"name": "rows", "label": "Rows", "readonly": true, "default": "on", "command": []string{"echo", "rows"}},
+			}},
+		}}
+		if code, body, _ := doJSON(t, "POST", base+"/v1/connectors", def); code != http.StatusCreated {
+			t.Fatalf("connection %s: %d %v", slug, code, body)
+		}
+	}
 }
 
 // stepIDs lists the ids of the steps of a JOB.md.

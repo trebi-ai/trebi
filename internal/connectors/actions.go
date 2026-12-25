@@ -119,6 +119,7 @@ func (s *Service) cliAction(ctx context.Context, name string, r Resolved, act *r
 		return err
 	}
 	s.logMissingSecrets(name, missing)
+	act.SecretEnv = r.secretEnv()
 	r.folderEnv(env)
 	act.Env = env
 	act.Commands = r.Manifest.Actions.CLI.Commands

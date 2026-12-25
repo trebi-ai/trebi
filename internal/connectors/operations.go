@@ -126,6 +126,17 @@ type RunKit interface {
 	RunAccess(ctx context.Context, runID string) runs.Access
 }
 
+// NotKitError is a call on a connection that the run does not have.
+type NotKitError struct {
+	ID, Slug, Title string
+}
+
+func (e *NotKitError) Error() string {
+	return fmt.Sprintf("%v: %s. Add %s to the connectors of the job or agent", ErrConnectorNotKit, e.Title, e.Slug)
+}
+
+func (e *NotKitError) Unwrap() error { return ErrConnectorNotKit }
+
 // GrantError is a write call on a connection that the run can only read.
 type GrantError struct {
 	Title, Slug, Operation string
@@ -974,7 +985,7 @@ func errOperationOff(operation, slug string) error {
 
 // notKit is the error of a call on a connection that the run cannot use.
 func notKit(r Resolved) error {
-	return fmt.Errorf("%w: %s. Add %s to the connectors of the job or agent", ErrConnectorNotKit, r.Title, r.Slug)
+	return &NotKitError{ID: r.ID, Slug: r.Slug, Title: r.Title}
 }
 
 // shorten cuts s to n bytes at a character boundary and marks the cut.

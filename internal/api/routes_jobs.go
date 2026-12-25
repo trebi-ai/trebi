@@ -303,7 +303,7 @@ func (s *Server) handleJobGet(w http.ResponseWriter, r *http.Request) {
 		steps = j.StepViews()
 		s.fillJobAgents(r.Context(), row.WorkspaceID, row.Name, steps)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	out := map[string]any{
 		"runtime":         j.Runtime,
 		"on_fail":         j.OnFail,
 		"steps":           steps,
@@ -334,7 +334,11 @@ func (s *Server) handleJobGet(w http.ResponseWriter, r *http.Request) {
 		"archived_at": row.EffectiveArchivedAt(), "archived_with_agent": row.ArchivedAt == "" && row.OwnerArchivedAt != "",
 		"run_count": runCount,
 		"handoff":   map[string]any{"setting": handoff.Setting, "routed": routed, "allowed": handoff.Allowed(false)},
-	})
+	}
+	if j.IsSteps() {
+		out["connections"] = s.connectors.JobConnections(row.WorkspaceID, kit, j)
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // runsOnNow tells where a launch of a job or agent goes now. Until is the

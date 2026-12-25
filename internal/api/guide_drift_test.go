@@ -194,6 +194,7 @@ var exactFolds = map[string]string{
 	"decisions test":         "decision.test",
 	"decisions feedback":     "decision.feedback",
 	"app show":               "app.get",
+	"channel send":           "connector.send",
 	"note":                   "journal.note",
 	"note delete":            "journal.note_delete",
 	"note list":              "journal.list",

@@ -19,19 +19,21 @@ import (
 
 // ConnectorAction is one connector's contribution to a run.
 type ConnectorAction struct {
-	ID       string // connection id; connectors_json stores it
-	Slug     string
-	Title    string
-	MCP      *agentwire.MCPServer // nil for CLI-only actions
-	Env      map[string]string    // connector env, secrets expanded
-	BinDir   string               // installed binaries; first on PATH
-	Skill    string               // connector skill name, empty when none
-	SkillDir string               // empty when the connector names no skill
-	Commands []string             // for the prompt hint
-	Hint     string               // full prompt text; replaces the command line
-	RunToken bool                 // the MCP server is the Trebi proxy; it gets the run token
-	Note     string               // run log line at launch
-	ReadOnly bool                 // the event read grant; not in connectors_json
+	ID    string // connection id; connectors_json stores it
+	Slug  string
+	Title string
+	MCP   *agentwire.MCPServer // nil for CLI-only actions
+	Env   map[string]string    // connector env, secrets expanded
+	// SecretEnv names the secret of each key of Env that holds one.
+	SecretEnv map[string]string
+	BinDir    string   // installed binaries; first on PATH
+	Skill     string   // connector skill name, empty when none
+	SkillDir  string   // empty when the connector names no skill
+	Commands  []string // for the prompt hint
+	Hint      string   // full prompt text; replaces the command line
+	RunToken  bool     // the MCP server is the Trebi proxy; it gets the run token
+	Note      string   // run log line at launch
+	ReadOnly  bool     // the event read grant; not in connectors_json
 	// CheckedDir holds stubs that refuse the raw commands of a connection
 	// that sends through Trebi. It goes on PATH after every BinDir.
 	CheckedDir string
@@ -251,9 +253,9 @@ func hasMCP(actions []ConnectorAction) bool {
 // actions (env plus skill) work everywhere; only MCP actions are gated. The
 // CLI runtime asks agent-wire how the harness takes MCP servers. The pane
 // runtime needs the tool's MCPInjector, so the launch path can not disagree
-// with this check.
+// with this check. A step run has no harness: Trebi calls the server for it.
 func (s *Service) ActionsSupported(ctx context.Context, harness, runtime string, hasMCP bool) error {
-	if !hasMCP {
+	if !hasMCP || runtime == RuntimeSteps {
 		return nil
 	}
 	tool := agentcli.Detect(harness)
@@ -297,22 +299,23 @@ func (s *Service) SetKitSource(k KitSource) {
 }
 
 // EffectiveActions returns the connector names, harness, and runtime that a
-// launch of this job uses. j.Name is the job index name.
+// launch of this job uses. j.Name is the job index name. A step job has no
+// harness.
 func (s *Service) EffectiveActions(ctx context.Context, ws string, j job.Job) (names []string, harness, runtime string, err error) {
-	if j.IsSteps() {
-		// A step run uses no connector and no harness.
-		return nil, "", RuntimeSteps, nil
-	}
 	var kit *job.KitYAML
 	if s.kits != nil {
 		kit = s.kits.OwnerKit(ctx, ws, j.Name)
+	}
+	names = connectorNames(j.Connectors, kit)
+	if j.IsSteps() {
+		return names, "", RuntimeSteps, nil
 	}
 	harness = j.ResolvedHarness(kit)
 	runtime = "tui"
 	if s.wantsCLI(agentcli.Detect(harness), LaunchOpts{CreateOpts: CreateOpts{Runtime: j.Runtime}}) {
 		runtime = "cli"
 	}
-	return connectorNames(j.Connectors, kit), harness, runtime, nil
+	return names, harness, runtime, nil
 }
 
 func (e *ConnectorLoginError) Error() string { return "log in again to " + e.Title }

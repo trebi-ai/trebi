@@ -332,10 +332,11 @@ func (r Resolved) cliProgram() string {
 	return ""
 }
 
-// withOwned adds the secrets that the connection folder owns, unless an input sets the name.
-func (r Resolved) withOwned(env map[string]string) map[string]string {
+// owned reads the secrets that the connection folder owns, unless an input sets the name.
+func (r Resolved) owned() map[string]string {
+	out := map[string]string{}
 	if r.ID == "" {
-		return env
+		return out
 	}
 	f := r.Folder()
 	for _, name := range f.Secrets() {
@@ -343,10 +344,31 @@ func (r Resolved) withOwned(env map[string]string) map[string]string {
 			continue
 		}
 		if v, err := f.Secret(name); err == nil {
-			env[name] = v
+			out[name] = v
 		}
 	}
+	return out
+}
+
+// withOwned adds the owned secrets.
+func (r Resolved) withOwned(env map[string]string) map[string]string {
+	maps.Copy(env, r.owned())
 	return env
+}
+
+// secretEnv names the secret of each env key that holds one. An owned secret
+// has the slug in its name: a mask set keeps one value for each name.
+func (r Resolved) secretEnv() map[string]string {
+	out := map[string]string{}
+	for k, v := range r.baseEnv() {
+		if name, ok := secrets.RefName(v); ok {
+			out[k] = name
+		}
+	}
+	for k := range r.owned() {
+		out[k] = r.Slug + "/" + k
+	}
+	return out
 }
 
 // baseEnv is the input defaults and values, with "secret:NAME" values as written.

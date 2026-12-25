@@ -131,7 +131,7 @@ type WorkspaceUsage struct {
 
 // usageRun is one run of a usage read.
 type usageRun struct {
-	id, workspace string
+	id, workspace, runtime string
 	// startedAt is the RFC3339Nano text of the start of the run.
 	startedAt string
 	// resourcesAt is valid when the used set of the run is final.
@@ -139,10 +139,11 @@ type usageRun struct {
 }
 
 // usageEntry is one item of a usageTally. source is the source of a
-// skill, for the hints.
+// skill, for the hints. steps is true when a step run gave the item.
 type usageEntry struct {
 	UsageItem
 	source string
+	steps  bool
 }
 
 // usageTally counts the items over the runs of a read.
@@ -206,7 +207,7 @@ func (u *UsageItem) fill(r *Resource) {
 
 // add counts the item of one run: the runs that give it, the runs that
 // use it, and its calls.
-func (t *usageTally) add(r *Resource) {
+func (t *usageTally) add(r *Resource) *usageEntry {
 	key := string(r.Kind) + "/" + r.Name
 	e := t.byKey[key]
 	if e == nil {
@@ -225,6 +226,7 @@ func (t *usageTally) add(r *Resource) {
 	e.Calls += r.Count
 	e.source = cmp.Or(e.source, r.Source)
 	e.fill(r)
+	return e
 }
 
 // items gives the items of a kind: used_runs down, then by name. A
@@ -276,13 +278,14 @@ func (t *usageTally) hints() []UsageHint {
 
 // hint gives the hint of an entry. toolRuns is the count of runs that
 // used each tool. A skill that no run reads gets HintUnusedSkill when
-// its source is Trebi, and no other hint.
+// its source is Trebi, and no other hint. A connector of a step run gets
+// none: Trebi does not see the programs that a command runs.
 func (e *usageEntry) hint(toolRuns map[string]int) (UsageHint, bool) {
 	h := UsageHint{ItemKind: e.Kind, Name: e.Name, GivenRuns: e.GivenRuns, UsedRuns: e.UsedRuns}
 	switch {
 	case e.GivenRuns < hintMinRuns:
 		return h, false
-	case e.Kind == ResourceConnector && e.UsedRuns == 0:
+	case e.Kind == ResourceConnector && e.UsedRuns == 0 && !e.steps:
 		h.Kind = HintUnusedConnector
 	case e.Kind == ResourceSkill && e.source == SkillSourceTrebi && e.UsedRuns == 0:
 		h.Kind = HintUnusedSkill
@@ -412,7 +415,7 @@ func (s *Service) JobUsage(ctx context.Context, o JobUsageOpts) (*JobUsage, erro
 	if err := s.foldOnRead(ctx, o.JobID, o.WorkspaceID, time.Time{}); err != nil {
 		return nil, fmt.Errorf("job usage %s: %w", o.JobID, err)
 	}
-	q, args := `SELECT id, workspace_id, started_at, resources_at FROM runs WHERE job_id = ?`, []any{o.JobID}
+	q, args := `SELECT id, workspace_id, runtime, started_at, resources_at FROM runs WHERE job_id = ?`, []any{o.JobID}
 	if o.WorkspaceID != "" {
 		q, args = q+` AND workspace_id = ?`, append(args, o.WorkspaceID)
 	}
@@ -421,9 +424,10 @@ func (s *Service) JobUsage(ctx context.Context, o JobUsageOpts) (*JobUsage, erro
 		return nil, fmt.Errorf("job usage %s: %w", o.JobID, err)
 	}
 	tally := &usageTally{}
-	err = s.foldUsage(ctx, runs, func(_ usageRun, set *resourceSet) {
+	err = s.foldUsage(ctx, runs, func(run usageRun, set *resourceSet) {
 		for _, item := range set.list {
-			tally.add(item)
+			e := tally.add(item)
+			e.steps = e.steps || run.runtime == RuntimeSteps
 		}
 	})
 	if err != nil {
@@ -450,7 +454,7 @@ func (s *Service) ToolUses(ctx context.Context, o UsageOpts) ([]ToolUse, error) 
 		return nil, fmt.Errorf("tool uses: %w", err)
 	}
 	since := from.Format(time.RFC3339Nano)
-	q := `SELECT r.id, r.workspace_id, r.started_at, r.resources_at FROM runs r
+	q := `SELECT r.id, r.workspace_id, r.runtime, r.started_at, r.resources_at FROM runs r
 		WHERE r.started_at >= ? AND EXISTS (SELECT 1 FROM run_resources x WHERE x.run_id = r.id AND x.kind = ?)`
 	args := []any{since, string(ResourceTool)}
 	if o.WorkspaceID != "" {
@@ -482,7 +486,7 @@ func (s *Service) WorkspaceUsage(ctx context.Context, workspaceID string, since 
 	if err := s.foldOnRead(ctx, "", workspaceID, from); err != nil {
 		return nil, fmt.Errorf("workspace usage %s: %w", workspaceID, err)
 	}
-	runs, err := s.usageRunList(ctx, `SELECT id, workspace_id, started_at, resources_at FROM runs
+	runs, err := s.usageRunList(ctx, `SELECT id, workspace_id, runtime, started_at, resources_at FROM runs
 		WHERE workspace_id = ? AND started_at >= ? ORDER BY started_at DESC, id DESC`, workspaceID, from.Format(time.RFC3339Nano))
 	if err != nil {
 		return nil, fmt.Errorf("workspace usage %s: %w", workspaceID, err)
@@ -530,7 +534,7 @@ func (s *Service) SkillRuns(ctx context.Context, since time.Time) (map[string]in
 }
 
 // usageRunList reads the runs of a read, newest first. q selects id,
-// workspace_id, started_at, and resources_at.
+// workspace_id, runtime, started_at, and resources_at.
 func (s *Service) usageRunList(ctx context.Context, q string, args ...any) ([]usageRun, error) {
 	rows, err := s.st.DB().QueryContext(ctx, q, args...)
 	if err != nil {
@@ -540,7 +544,7 @@ func (s *Service) usageRunList(ctx context.Context, q string, args ...any) ([]us
 	var out []usageRun
 	for rows.Next() {
 		var r usageRun
-		if err := rows.Scan(&r.id, &r.workspace, &r.startedAt, &r.resourcesAt); err != nil {
+		if err := rows.Scan(&r.id, &r.workspace, &r.runtime, &r.startedAt, &r.resourcesAt); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
