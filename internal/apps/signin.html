@@ -84,7 +84,7 @@ form,.secret{display:flex;flex-direction:column;gap:12px}
 <input type="hidden" name="next" value="{{.Next}}">
 </form>
 {{- else}}
-<p class="none" id="nobody">Nobody can sign in to this app yet. Ask an admin to set your password.</p>
+<p class="none" id="nobody">Nobody can sign in to this app yet. Set your password in the Trebi app: open Settings, then Your password. Or ask an admin to set it. Then load this page again.</p>
 {{- if and .Problem (not .Guest)}}
 <p class="slot err" role="alert">{{.Problem}}</p>
 {{- end}}
