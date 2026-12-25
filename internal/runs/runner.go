@@ -416,8 +416,9 @@ func (s *Service) CreateAndLaunch(ctx context.Context, opts LaunchOpts) (*Run, s
 		return nil, "", err
 	}
 	// Actions resolve before the overlap policy: a launch that then fails
-	// must not replace a live run. A step run uses no connector.
-	if !opts.wantsFake() && opts.Runtime != RuntimeSteps {
+	// must not replace a live run. A step run starts no harness, so the fake
+	// one does not change it.
+	if opts.Runtime == RuntimeSteps || !opts.wantsFake() {
 		if err := s.resolveActions(ctx, &opts); err != nil {
 			var le *ConnectorLoginError
 			if errors.As(err, &le) {
@@ -740,7 +741,7 @@ func (s *Service) failSecretsLocked(ctx context.Context, opts LaunchOpts, err er
 // resolveActions resolves the connector names of a launch and checks the
 // support matrix (decision 8) before a run row exists. The job list adds to
 // the kit list. The email name is built in; the resolver gets the rest. The
-// apps of the agent of the run come last.
+// apps of the agent of the run come last. A step run has no harness to check.
 func (s *Service) resolveActions(ctx context.Context, opts *LaunchOpts) error {
 	names := connectorNames(opts.JobConnectors, opts.Kit)
 	trigger := s.triggerConnector(ctx, *opts)
@@ -813,6 +814,9 @@ func (s *Service) resolveActions(ctx context.Context, opts *LaunchOpts) error {
 	// The apps come after the connectors and the grant. They are no connections, so connectors_json and the send modes leave them out.
 	actions = append(actions, apps...)
 	opts.Actions = actions
+	if opts.Runtime == RuntimeSteps {
+		return nil
+	}
 	tool := agentcli.Detect(cmp.Or(opts.harnessCommand(), "claude"))
 	return s.ActionsSupported(ctx, tool.Name(), runRuntimeName(s, tool, *opts), hasMCP(actions))
 }

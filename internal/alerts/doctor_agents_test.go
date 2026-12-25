@@ -79,9 +79,16 @@ func TestDoctorUsesLaunchView(t *testing.T) {
 	writeJob(t, st, dir, "research/daily", "job", "research", "---\n---\n\nRun.\n")
 	// An agent with a top-level list: it adds to the kit list.
 	writeJob(t, st, dir, "pi-agent", "agent", "", "---\nharness: pi\nruntime: tui\nconnectors: [gh]\nkit:\n  connectors: [kit-ghost, email]\n---\n\nRun.\n")
+	writeJob(t, st, dir, "research/fixed", "job", "research", "---\nruntime: steps\nconnectors: [gh]\nsteps:\n  - id: a\n    run: echo hi\n---\n")
 	byID := map[string]DoctorFinding{}
 	for _, f := range agentKitFindings(st, nil, launchView(t, st)) {
 		byID[f.ID+"|"+f.Code] = f
+	}
+	if _, ok := byID["connector-ws-research/fixed-kit-only|kit_connector_missing"]; !ok {
+		t.Fatalf("step job does not see the owner kit: %+v", byID)
+	}
+	if _, ok := byID["connector-ws-research/fixed-gh|kit_actions_unsupported"]; ok {
+		t.Fatal("a step job has no harness that the MCP action needs")
 	}
 	if _, ok := byID["connector-ws-research/daily-kit-only|kit_connector_missing"]; !ok {
 		t.Fatalf("owned job does not see the owner kit: %+v", byID)

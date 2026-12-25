@@ -175,13 +175,20 @@ type StepSource interface {
 	StepJobErrors(ctx context.Context, j *job.Job) job.IssueList
 }
 
+// stepGiven holds the resolved connections and tools of one step run. They
+// hold secret values, so they stay in memory.
+type stepGiven struct {
+	actions []ConnectorAction
+	tools   ToolView
+}
+
 // stepRun is the loop of one live step run.
 type stepRun struct {
 	svc    *Service
 	run    *Run
 	plan   StepRunPlan
 	token  string
-	tools  ToolView
+	given  *stepGiven
 	folder map[string]string // the .env values of the launch; memory only
 	// resume and resumeSess name the try that a restart found in progress.
 	// resumeSess is nil for the child of a Prompt step.
@@ -427,8 +434,8 @@ func stepEndedEvent(run *Run, row RunStep) store.BusEvent {
 }
 
 // newStepRun builds the loop of one step run.
-func newStepRun(s *Service, run *Run, plan StepRunPlan, token string, tools ToolView, folder map[string]string) *stepRun {
-	return &stepRun{svc: s, run: run, plan: plan, token: token, tools: tools, folder: folder, done: make(chan struct{}), childDone: make(chan struct{}, 1)}
+func newStepRun(s *Service, run *Run, plan StepRunPlan, token string, given *stepGiven, folder map[string]string) *stepRun {
+	return &stepRun{svc: s, run: run, plan: plan, token: token, given: given, folder: folder, done: make(chan struct{}), childDone: make(chan struct{}, 1)}
 }
 
 // launchSteps opens a step run and starts its loop. It returns the run and no
@@ -483,7 +490,10 @@ func (s *Service) launchSteps(ctx context.Context, opts LaunchOpts) (*Run, strin
 		_ = s.TerminateTurn(ctx, run.ID, run.TurnCount, StatusFailed, EndLaunch, nil) // the write error is the one to report
 		return nil, "", fmt.Errorf("prepare step run %s: %w", run.ID, err)
 	}
-	r := newStepRun(s, run, plan, opts.ActorToken, opts.Tools, folderEnv(opts))
+	s.recordGiven(ctx, run.ID, run.TurnCount, opts)
+	s.recordAccess(ctx, run.ID, opts.Actions)
+	s.recordTools(ctx, run.ID, opts.Tools)
+	r := newStepRun(s, run, plan, opts.ActorToken, &stepGiven{actions: opts.Actions, tools: opts.Tools}, folderEnv(opts))
 	// The turn is open. A request that ends now must not stop the loop.
 	if !s.startStepRun(context.WithoutCancel(ctx), r) {
 		run, err = s.Get(ctx, run.ID)
@@ -570,7 +580,7 @@ func (s *Service) recoverStepRun(ctx context.Context, run *Run) error {
 	if err != nil {
 		return err
 	}
-	r := newStepRun(s, run, *plan, string(token), ToolView{}, recoverFolder(run))
+	r := newStepRun(s, run, *plan, string(token), &stepGiven{}, recoverFolder(run))
 	for _, row := range rows {
 		if row.Status != StepRunning {
 			continue
@@ -1055,9 +1065,10 @@ func stepDir(st job.Step, base string) string {
 	return filepath.Join(base, st.Cwd)
 }
 
-// tryEnv builds the env of a try and expands its secret references. extra
-// holds the secret references that the command of the step reads. It also
-// gives the env keys that hold a secret, by secret name.
+// tryEnv builds the env of a try: the env of the connections and the tools,
+// and over it the env of the author with its secret references expanded.
+// extra holds the secret references that the command of the step reads. It
+// also gives the env keys that hold a secret, by secret name.
 func (r *stepRun) tryEnv(ctx context.Context, st job.Step, try int, extra map[string]string) (map[string]string, map[string]string, error) {
 	merged := map[string]string{}
 	maps.Copy(merged, r.folder)
@@ -1070,7 +1081,8 @@ func (r *stepRun) tryEnv(ctx context.Context, st job.Step, try int, extra map[st
 			secret[k] = name
 		}
 	}
-	env := map[string]string{}
+	env := actionEnv(r.given.actions, r.given.tools)
+	path := env["PATH"]
 	if r.svc.secrets == nil {
 		for k := range merged {
 			if _, isRef := secret[k]; !isRef {
@@ -1082,15 +1094,15 @@ func (r *stepRun) tryEnv(ctx context.Context, st job.Step, try int, extra map[st
 		if err != nil {
 			return nil, nil, err
 		}
-		env = x.Env
+		maps.Copy(env, x.Env)
 		for k := range secret {
-			if _, ok := env[k]; !ok {
+			if _, ok := x.Env[k]; !ok {
 				delete(secret, k) // a secret with no value leaves the env
 			}
 		}
 		r.svc.holdRunSecrets(r.run.ID, x.Used)
 	}
-	env["PATH"] = runPath(nil, r.tools)
+	env["PATH"] = path
 	env["TREBI_RUN_ID"], env["TREBI_RUN_TOKEN"] = r.run.ID, r.token
 	env["TREBI_STEP_ID"], env["TREBI_STEP_TRY"] = st.ID, strconv.Itoa(try)
 	return env, secret, nil

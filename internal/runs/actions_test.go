@@ -352,6 +352,26 @@ func TestResolveActionsAppError(t *testing.T) {
 	}
 }
 
+type fakeKit job.KitYAML
+
+func (k *fakeKit) OwnerKit(context.Context, string, string) *job.KitYAML { return (*job.KitYAML)(k) }
+
+// TestEffectiveActionsStepJob: a step job has the connections of its agent
+// and its own, with no harness that an MCP server could stop.
+func TestEffectiveActionsStepJob(t *testing.T) {
+	t.Parallel()
+	s := &Service{}
+	s.SetKitSource(&fakeKit{Connectors: []string{"chat", "db"}})
+	names, harness, runtime, err := s.EffectiveActions(t.Context(), "ws1",
+		job.Job{Name: "ellis/digest", Runtime: job.RuntimeSteps, Connectors: []string{"db", "gh"}})
+	if err != nil || strings.Join(names, ",") != "chat,db,gh" || harness != "" || runtime != RuntimeSteps {
+		t.Fatalf("names %v harness %q runtime %q err %v", names, harness, runtime, err)
+	}
+	if err := s.ActionsSupported(t.Context(), harness, runtime, true); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestPaneEnvFileHasResolvedValues proves the env file holds the resolved
 // value of a secret and no reference.
 func TestPaneEnvFileHasResolvedValues(t *testing.T) {

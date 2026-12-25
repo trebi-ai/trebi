@@ -251,9 +251,9 @@ func hasMCP(actions []ConnectorAction) bool {
 // actions (env plus skill) work everywhere; only MCP actions are gated. The
 // CLI runtime asks agent-wire how the harness takes MCP servers. The pane
 // runtime needs the tool's MCPInjector, so the launch path can not disagree
-// with this check.
+// with this check. A step run has no harness: Trebi calls the server for it.
 func (s *Service) ActionsSupported(ctx context.Context, harness, runtime string, hasMCP bool) error {
-	if !hasMCP {
+	if !hasMCP || runtime == RuntimeSteps {
 		return nil
 	}
 	tool := agentcli.Detect(harness)
@@ -297,22 +297,23 @@ func (s *Service) SetKitSource(k KitSource) {
 }
 
 // EffectiveActions returns the connector names, harness, and runtime that a
-// launch of this job uses. j.Name is the job index name.
+// launch of this job uses. j.Name is the job index name. A step job has no
+// harness.
 func (s *Service) EffectiveActions(ctx context.Context, ws string, j job.Job) (names []string, harness, runtime string, err error) {
-	if j.IsSteps() {
-		// A step run uses no connector and no harness.
-		return nil, "", RuntimeSteps, nil
-	}
 	var kit *job.KitYAML
 	if s.kits != nil {
 		kit = s.kits.OwnerKit(ctx, ws, j.Name)
+	}
+	names = connectorNames(j.Connectors, kit)
+	if j.IsSteps() {
+		return names, "", RuntimeSteps, nil
 	}
 	harness = j.ResolvedHarness(kit)
 	runtime = "tui"
 	if s.wantsCLI(agentcli.Detect(harness), LaunchOpts{CreateOpts: CreateOpts{Runtime: j.Runtime}}) {
 		runtime = "cli"
 	}
-	return connectorNames(j.Connectors, kit), harness, runtime, nil
+	return names, harness, runtime, nil
 }
 
 func (e *ConnectorLoginError) Error() string { return "log in again to " + e.Title }
