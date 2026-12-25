@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -81,6 +82,43 @@ func TestRulesTestStages(t *testing.T) {
 	}
 	if code, out, _ := doJSON(t, "POST", base+"/v1/rules/test", map[string]any{"event_id": "e1", "event": map[string]any{}, "match": "true"}); code != 400 {
 		t.Fatalf("both event and event_id: %d %v", code, out)
+	}
+}
+
+// TestRulesFireEmitsEvent proves a test event stores one row and announces
+// it on the bus, and that a job gets one queued outcome.
+func TestRulesFireEmitsEvent(t *testing.T) {
+	_, base, _ := startAPI(t)
+	wsID := fireWorkspace(t, base)
+	for i, tc := range []struct {
+		job, answer string
+		outcome     any
+	}{{"", "recorded", nil}, {"ops/j", "queued", "queued"}} {
+		code, res, _ := doJSON(t, "POST", base+"/v1/rules/fire", map[string]any{
+			"connector": "qtest", "workspace": wsID, "job": tc.job, "match": "true", "event": map[string]any{"x": 1},
+		})
+		id, _ := res["event_id"].(string)
+		if code != http.StatusOK || res["outcome"] != tc.answer || id == "" {
+			t.Fatalf("fire %q: %d %v", tc.job, code, res)
+		}
+		_, list, _ := doJSON(t, "GET", base+"/v1/events?connector=qtest", nil)
+		rows, _ := list["events"].([]any)
+		if len(rows) != i+1 {
+			t.Fatalf("fire %q: events %v", tc.job, rows)
+		}
+		row, _ := rows[0].(map[string]any)
+		if row["id"] != id || row["outcome"] != tc.outcome {
+			t.Fatalf("fire %q: event row %v", tc.job, row)
+		}
+		resp, err := http.Get(base + "/v1/stream?follow=0&cursor=0&topics=event.created")
+		if err != nil {
+			t.Fatal(err)
+		}
+		frames, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if n := strings.Count(string(frames), id); n != 1 {
+			t.Fatalf("fire %q: %d event.created frames\n%s", tc.job, n, frames)
+		}
 	}
 }
 

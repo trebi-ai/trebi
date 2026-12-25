@@ -422,7 +422,7 @@ func (s *Server) queueLaunch(w http.ResponseWriter, r *http.Request, body runCre
 		}
 	}
 	if t := body.trigger; t != nil {
-		s.connectors.RecordHandRun(r.Context(), t.EventID, body.Workspace, body.jobID, t.RouteID, item.ID)
+		s.connectors.RecordOutcome(r.Context(), t.EventID, body.Workspace, body.jobID, t.RouteID, item.ID, dispatch.OutcomeManual)
 	}
 	writeQueued(w, item.ID)
 }
@@ -434,7 +434,7 @@ func (s *Server) recordHandRun(ctx context.Context, body runCreateRequest, item 
 		s.log.Warn("hand run queue row", "run", runID, "error", err)
 		return
 	}
-	s.connectors.RecordHandRun(ctx, item.EventID, body.Workspace, body.jobID, item.RouteID, item.ID)
+	s.connectors.RecordOutcome(ctx, item.EventID, body.Workspace, body.jobID, item.RouteID, item.ID, dispatch.OutcomeManual)
 }
 
 // fillRun fills the typed inputs of a job run: the given values, then the

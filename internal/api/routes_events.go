@@ -1160,48 +1160,28 @@ func (s *Server) handleRulesFire(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
 		return
 	}
-	// Durable event row (same pipeline as connector handleLine)
-	trace := ulid.Make().String()
-	summary := connectors.EventSummary(raw)
-	// A connection keeps its type on the event row and its id on the queue.
-	typ, instance := body.Connector, body.Connector
-	if c, err := s.connectors.Lookup(body.Connector); err == nil {
-		typ, instance = c.Type, c.ID
-	}
-	// Mint the id under the bus lock, so ids commit in order for `after` readers.
-	s.st.LockBus()
-	eid := ulid.Make().String()
-	now := time.Now().UTC().Format(time.RFC3339Nano)
-	err = s.st.WithTx(r.Context(), func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(r.Context(), `INSERT INTO events (id, connector, instance, received_at, summary, raw_json, trace_id)
-			VALUES (?,?,?,?,?,?,?)`, eid, typ, instance, now, summary, string(raw), trace); err != nil {
-			return err
-		}
-		return connectors.CountEvent(r.Context(), tx, instance, "", now)
-	})
-	s.st.UnlockBus()
+	ev, err := s.connectors.RecordFired(r.Context(), body.Connector, raw)
 	if err != nil {
-		s.log.Warn("rules.fire event insert", "event_id", eid, "error", err)
-	} else {
-		s.st.NotifyBus()
+		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+		return
 	}
 	if body.Job == "" {
-		writeJSON(w, http.StatusOK, map[string]any{"outcome": "recorded", "event_id": eid})
+		writeJSON(w, http.StatusOK, map[string]any{"outcome": "recorded", "event_id": ev.ID})
 		return
 	}
 
 	item := &dispatch.QueueItem{
-		Connector:   instance,
+		Connector:   ev.Instance,
 		WorkspaceID: row.WorkspaceID,
 		JobID:       row.ID,
 		JobName:     row.Name,
 		Kind:        row.Kind,
 		RouteID:     body.RouteID,
-		EventID:     eid,
+		EventID:     ev.ID,
 		EventRaw:    string(raw),
-		Vars:        connectors.DraftGateEvent(typ, false, body.Event).Vars(res.Vars),
+		Vars:        connectors.DraftGateEvent(ev.Type, false, body.Event).Vars(res.Vars),
 		Status:      dispatch.QueuePending,
-		TraceID:     trace,
+		TraceID:     ev.TraceID,
 	}
 	// Same rule as the connector pipeline: the extract names the lane.
 	if ck := res.Vars["conversation_key"]; ck != "" {
@@ -1209,13 +1189,7 @@ func (s *Server) handleRulesFire(w http.ResponseWriter, r *http.Request) {
 	}
 	err = s.queue.Enqueue(r.Context(), item)
 	if errors.Is(err, dispatch.ErrLaneFull) {
-		if _, err := s.st.DB().ExecContext(r.Context(), `INSERT INTO event_outcomes
-			(event_id, workspace_id, job_id, route_id, outcome, created_at)
-			VALUES (?,?,?,?,?,?)
-			ON CONFLICT (event_id, workspace_id, job_id, route_id) DO NOTHING`, eid, row.WorkspaceID, row.ID, body.RouteID,
-			string(dispatch.OutcomeDropped), now); err != nil {
-			s.log.Warn("rules.fire outcome insert", "event_id", eid, "error", err)
-		}
+		s.connectors.RecordOutcome(r.Context(), ev.ID, row.WorkspaceID, row.ID, body.RouteID, "", dispatch.OutcomeDropped)
 		writeQueueFull(w)
 		return
 	}
@@ -1223,15 +1197,9 @@ func (s *Server) handleRulesFire(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
-	if _, err := s.st.DB().ExecContext(r.Context(), `INSERT INTO event_outcomes
-		(event_id, workspace_id, job_id, route_id, outcome, queue_id, created_at)
-		VALUES (?,?,?,?,?,?,?)
-		ON CONFLICT (event_id, workspace_id, job_id, route_id) DO NOTHING`, eid, row.WorkspaceID, row.ID, body.RouteID,
-		string(dispatch.OutcomeQueued), item.ID, now); err != nil {
-		s.log.Warn("rules.fire outcome insert", "event_id", eid, "error", err)
-	}
+	s.connectors.RecordOutcome(r.Context(), ev.ID, row.WorkspaceID, row.ID, body.RouteID, item.ID, dispatch.OutcomeQueued)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"outcome": "queued", "queue_id": item.ID, "event_id": eid,
+		"outcome": "queued", "queue_id": item.ID, "event_id": ev.ID,
 	})
 }
 

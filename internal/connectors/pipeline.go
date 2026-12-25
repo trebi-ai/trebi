@@ -26,10 +26,10 @@ import (
 	"github.com/trebi-ai/trebi/internal/workspaces"
 )
 
-// CountEvent adds one new events row to the lifetime stats of its
+// countEvent adds one new events row to the lifetime stats of its
 // connection and to the kept count of its type. Call it in the transaction
 // that inserts the row.
-func CountEvent(ctx context.Context, tx *sql.Tx, instance, typ, at string) error {
+func countEvent(ctx context.Context, tx *sql.Tx, instance, typ, at string) error {
 	if err := countType(ctx, tx, instance, typ, at, false); err != nil {
 		return err
 	}
@@ -116,6 +116,26 @@ func (s *Service) Redispatch(ctx context.Context, eventID string) error {
 	rec.receivedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	s.dispatchEvent(ctx, rec)
 	return nil
+}
+
+// FiredEvent is the stored row of a test event.
+type FiredEvent struct{ ID, Type, Instance, TraceID string }
+
+// RecordFired stores a test event of a connection and announces it on the
+// bus. A name with no connection is the type and the instance of the event.
+// The row has no room, sender, or reply: a test event has no audience and
+// answers no question.
+func (s *Service) RecordFired(ctx context.Context, connector string, raw []byte) (FiredEvent, error) {
+	typ, instance := connector, connector
+	if c, err := s.Lookup(connector); err == nil {
+		typ, instance = c.Type, c.ID
+	}
+	rec := newRecord(typ, instance, string(raw), nil)
+	rec.subject = eventSummary(raw)
+	if _, err := s.recordEvent(ctx, &rec, recordOpts{}); err != nil {
+		return FiredEvent{}, err
+	}
+	return FiredEvent{ID: rec.id, Type: typ, Instance: instance, TraceID: rec.trace}, nil
 }
 
 // loadRecord reads one stored event. A stored trebi-connector/1 event gets
@@ -322,9 +342,9 @@ func (r eventRecord) summary() string {
 	return line
 }
 
-// EventSummary is the summary of an event that does not pass the ingest,
+// eventSummary is the summary of an event that does not pass the ingest,
 // for example a test fire. A trebi-connector/1 event gives its fields.
-func EventSummary(raw []byte) string {
+func eventSummary(raw []byte) string {
 	var rec eventRecord
 	var ev protocol.Event
 	if json.Unmarshal(raw, &ev) == nil {
@@ -554,7 +574,7 @@ func (s *Service) recordEvent(ctx context.Context, rec *eventRecord, opts record
 		if !inserted {
 			return nil
 		}
-		if err := CountEvent(ctx, tx, rec.instance, rec.eventType, rec.receivedAt); err != nil {
+		if err := countEvent(ctx, tx, rec.instance, rec.eventType, rec.receivedAt); err != nil {
 			return err
 		}
 		if journalSelf {
@@ -1232,11 +1252,11 @@ func (s *Service) Recap(ctx context.Context, workspaceID, instance, root string,
 	return out, nil
 }
 
-// RecordHandRun points the outcome row of an event and a route at the
-// queue row of a run that a person started from the event. The outcome
-// stays manual; a reader follows the queue row.
-func (s *Service) RecordHandRun(ctx context.Context, eventID, wsID, jobID, routeID, queueID string) {
-	s.upsertOutcome(ctx, eventID, wsID, jobID, routeID, dispatch.OutcomeManual, routeVia{}, queueID, "", time.Now().UTC().Format(time.RFC3339Nano))
+// RecordOutcome writes the outcome of an event and a route that a person
+// started, and points it at the queue row of the run. An outcome of a run by
+// hand stays manual; a reader follows the queue row.
+func (s *Service) RecordOutcome(ctx context.Context, eventID, wsID, jobID, routeID, queueID string, outcome dispatch.EventOutcome) {
+	s.upsertOutcome(ctx, eventID, wsID, jobID, routeID, outcome, routeVia{}, queueID, "", time.Now().UTC().Format(time.RFC3339Nano))
 }
 
 // insertOutcome records one event_outcomes row (best-effort, logged on
