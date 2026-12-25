@@ -274,6 +274,7 @@ func newSendFixtureRooms(t *testing.T, features []string, events []protocol.Even
 		"schema": "trebi-connector/1", "name": "chat", "title": "chat", "description": "Test connector", "version": "1.0.0",
 		"events":  map[string]any{"command": `"` + os.Args[0] + `"`, "protocol": "trebi-connector/1", "types": []map[string]any{{"type": "message"}}},
 		"channel": map[string]any{"features": features},
+		"actions": map[string]any{"cli": map[string]any{"commands": []string{"chat-cli"}}},
 	}}
 	shop := map[string]any{"type": "shop", "slug": "shop", "from": "inline", "manifest": map[string]any{
 		"schema": "trebi-connector/1", "name": "shop", "title": "shop", "description": "Test connector", "version": "1.0.0",

@@ -240,7 +240,7 @@ func (s *Server) handleEmailSend(w http.ResponseWriter, r *http.Request) {
 		InReplyTo: body.InReplyTo, Hold: holdReason(verdict), HoldAgent: policy.Agent, Artifact: ref,
 	}
 	opts.RunID, opts.ConversationID, opts.By = actor.RunID, actor.Conversation, mailSender(actor)
-	opts.FromName = s.senderName(r.Context(), ws, body.Agent)
+	opts.FromName = s.ws.MailName(r.Context(), ws, body.Agent)
 	queued, err := s.email.Send(r.Context(), opts)
 	if err != nil {
 		if !tryWriteArtifactErr(w, err) {
@@ -270,20 +270,6 @@ func (s *Server) handleEmailSend(w http.ResponseWriter, r *http.Request) {
 		resp["warning"] = queued.Warning
 	}
 	writeJSON(w, http.StatusOK, resp)
-}
-
-// senderName is the From name of a mail: the title of the agent, else its
-// name, else the sender name of the workspace.
-func (s *Server) senderName(ctx context.Context, ws *workspaces.Workspace, agent string) string {
-	if agent == "" {
-		return ws.SenderName()
-	}
-	if row, err := s.findAgentRow(ctx, ws.ID, agent); err == nil {
-		if parsed, err := job.ParseFile(row.Path); err == nil && parsed != nil && parsed.Title != "" {
-			return parsed.Title
-		}
-	}
-	return agent
 }
 
 // mailSender is the sender that the trace block of a mail names; zero for a person.
@@ -583,112 +569,53 @@ func writeEmailErr(w http.ResponseWriter, err error) {
 // recipientRefusal is the refusal of one or more send targets and the
 // policy that refused them. It names the fix for that policy (TREBI-510).
 type recipientRefusal struct {
-	outside   []contacts.Target // never empty
-	wsID      string
+	alerts.RecipientRefused
 	workspace contacts.List // the current workspace contacts
-	sender    workspaces.Sender
-	runID     string // the run of the sender; "" for a person
 	policy    contacts.Policy
-	channel   bool // a message or operation of a connection, not email
-	// heldThread is a thread create that the gate holds: the agent sends
-	// with --thread instead.
-	heldThread bool
 }
 
 func (s *Server) newRecipientRefusal(ws *workspaces.Workspace, who workspaces.Sender, runID string, policy contacts.Policy,
 	outside []contacts.Target,
 ) recipientRefusal {
 	list, _ := s.ws.Contacts(ws)
-	return recipientRefusal{outside: outside, wsID: ws.ID, workspace: list, sender: who, runID: runID, policy: policy}
+	return recipientRefusal{RecipientRefused: alerts.RecipientRefused{WorkspaceID: ws.ID, RunID: runID, Sender: who, Outside: outside}, workspace: list, policy: policy}
 }
 
 // label is the text of a target: the address, or <connection>:<id>.
 func targetLabel(t contacts.Target) string { return t.Entry().String() }
 
-// jobName is the index name of the job or agent that sends.
-func (f recipientRefusal) jobName() string { return cmp.Or(f.sender.Job, f.sender.Agent) }
-
 // fix lists the ways to allow the first refused target. The workspace
 // contacts are in the list only when the policy uses them. The command keeps
 // the current entries, because the flag replaces the full list.
 func (f recipientRefusal) fix() []string {
-	entry := targetLabel(f.outside[0])
+	entry := targetLabel(f.Outside[0])
 	var out []string
-	switch f.sender.Kind {
+	switch f.Sender.Kind {
 	case workspaces.SenderJob, workspaces.SenderAgent:
 		out = append(out, "Add "+entry+" to contacts in AGENT.md of "+f.policy.Agent+", or ask a person to send it.")
 	case workspaces.SenderAssistant:
 		out = append(out, "Add "+entry+" to the assistant email.accept list in trebi.yaml.")
 	}
-	if f.sender.Kind == workspaces.SenderPerson || f.policy.Rule.UsesWorkspace() {
+	if f.Sender.Kind == workspaces.SenderPerson || f.policy.Rule.UsesWorkspace() {
 		list, _ := json.Marshal(append(f.workspace.Strings(), entry)) //nolint:errchkjson // a string list always encodes
-		out = append(out, "Add "+entry+" to the workspace contacts: trebi workspace set "+f.wsID+" --contacts '"+string(list)+"'")
+		out = append(out, "Add "+entry+" to the workspace contacts: trebi workspace set "+f.WorkspaceID+" --contacts '"+string(list)+"'")
 	}
 	return out
 }
 
-// hint is the inbox text. The inbox is a simple surface, so it asks the
-// assistant to make the change and names no file or command. who is the
-// title of the sender.
-func (f recipientRefusal) hint(who string) string {
-	if f.channel {
-		return "Ask the assistant to let " + who + " send messages to this recipient."
-	}
-	return "Ask the assistant to let " + who + " send mail to this address."
-}
-
-// subject keys one inbox item per workspace, sender, and target.
-func (f recipientRefusal) subject(t contacts.Target) string {
-	kind := "email"
-	if f.channel {
-		kind = "send"
-	}
-	return kind + "/refused/" + f.wsID + "/" + f.jobName() + "/" + targetLabel(t)
-}
-
 func (f recipientRefusal) write(w http.ResponseWriter) {
-	first := targetLabel(f.outside[0])
-	if f.heldThread {
+	first := targetLabel(f.Outside[0])
+	if f.HeldThread {
 		writeErrDetails(w, http.StatusBadRequest, "validation", connectors.ThreadHeldText,
 			map[string]any{"recipient": first, "held": true})
 		return
 	}
 	noun := "email recipient "
-	if f.channel {
+	if f.Channel {
 		noun = "recipient "
 	}
 	writeErrDetails(w, http.StatusBadRequest, "validation", noun+first+" is not allowed",
 		map[string]any{"recipient": first, "fix": f.fix()})
-}
-
-// raiseRecipientRefusal opens one inbox item per workspace, sender, and
-// target when a run is refused a recipient (TREBI-513). A refusal on each
-// run updates the same item. A CLI or person send gets the error only, so
-// a person is not paged for a typo in the shell.
-func (s *Server) raiseRecipientRefusal(ctx context.Context, f recipientRefusal) {
-	if s.alerts == nil || f.runID == "" || f.heldThread || (f.sender.Kind != workspaces.SenderJob && f.sender.Kind != workspaces.SenderAgent) {
-		return
-	}
-	who := s.alerts.OwnerTitle(ctx, f.wsID, f.jobName())
-	what := "mail"
-	if f.channel {
-		what = "a message"
-	}
-	for _, t := range f.outside {
-		if _, err := s.alerts.Raise(ctx, alerts.RaiseOpts{
-			Kind:        alerts.KindRecipientRefused,
-			Subject:     f.subject(t),
-			Title:       who + " cannot send " + what + " to " + cmp.Or(t.Name, targetLabel(t)),
-			Hint:        f.hint(who),
-			RunID:       f.runID,
-			WorkspaceID: f.wsID,
-			JobName:     f.jobName(),
-			TrayOnly:    true,
-			For:         alerts.For{Agent: f.jobName()},
-		}); err != nil {
-			s.log.Warn("alerts.recipient_refused", "job", f.jobName(), "err", err.Error())
-		}
-	}
 }
 
 // ensureWorkspaceEmail is the workspace-add hook: mint on add when the

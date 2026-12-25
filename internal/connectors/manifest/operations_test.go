@@ -5,6 +5,7 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -129,6 +130,41 @@ func TestOperationNormalize(t *testing.T) {
 	}
 	if !slices.Equal(m.OperationBinaries(), []string{"mailbox"}) {
 		t.Fatalf("binaries %v", m.OperationBinaries())
+	}
+}
+
+func TestOperationCheckFields(t *testing.T) {
+	t.Parallel()
+	op := manifest.Operation{Name: "x", Input: &manifest.InputSchema{Type: "object", Required: []string{"title"}, Properties: map[string]manifest.InputField{
+		"title": {Type: "string"}, "size": {Type: "integer"}, "labels": {Type: "array", Items: &manifest.InputField{Type: "string"}},
+	}}}
+	for _, tc := range []struct {
+		name string
+		in   map[string]any
+		open map[string]bool
+		want []string
+	}{
+		{"fits", map[string]any{"title": "a", "size": 1, "labels": []any{"x"}}, nil, nil},
+		{"unknown", map[string]any{"title": "a", "nope": 1}, nil, []string{"input.nope"}},
+		{"missing", nil, nil, []string{"input.title"}},
+		{"wrong type", map[string]any{"title": 3, "size": "big"}, nil, []string{"input.size", "input.title"}},
+		{"open field", map[string]any{"title": nil, "size": "big", "nope": nil}, map[string]bool{"title": true, "size": true, "nope": true}, []string{"input.nope"}},
+	} {
+		var got []string
+		for _, e := range op.CheckFields(tc.in, tc.open) {
+			got = append(got, e.Field)
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: fields %v, want %v", tc.name, got, tc.want)
+		}
+	}
+	got := op.TextFields(map[string]any{"title": int64(3), "size": 4, "labels": []any{true, 1.5, "x"}, "nope": 1})
+	want := map[string]any{"title": "3", "size": 4, "labels": []any{"true", "1.5", "x"}, "nope": 1}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("text fields %v, want %v", got, want)
+	}
+	if got := op.TextFields(map[string]any{"labels": "bug"}); !reflect.DeepEqual(got["labels"], []any{"bug"}) {
+		t.Errorf("one value for a list: %v", got)
 	}
 }
 

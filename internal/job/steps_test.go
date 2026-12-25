@@ -27,6 +27,9 @@ steps:
       size: steps.dump.size
       lit: {value: steps.dump.size}
       note: ok
+      list: [a, 1.5, steps.dump.size]
+      map: {k: v, size: steps.dump.size}
+      one: {value: {value: v}}
 on_fail: agent
 ---
 Notes for the job.
@@ -59,6 +62,17 @@ func TestParseSteps(t *testing.T) {
 					{Name: "on", Value: true}, {Name: "empty"},
 				},
 			}, job.StepCommand,
+		},
+		{
+			"connection action", "- connection: github\n  action: create_issue\n  inputs:\n    title: steps.triage.title\n    labels: [bug, steps.triage.severity]\n    fields: {team: ops, value: 3}\n    forced: {value: [a, 2]}\n    one: {value: {value: x}}\n",
+			job.Step{
+				Connection: "github", Action: "create_issue",
+				Inputs: job.StepInputs{
+					{Name: "title", Ref: "steps.triage.title"}, {Name: "labels", Value: []any{"bug", "steps.triage.severity"}},
+					{Name: "fields", Value: map[string]any{"team": "ops", "value": 3}}, {Name: "forced", Value: []any{"a", 2}},
+					{Name: "one", Value: map[string]any{"value": "x"}},
+				},
+			}, job.StepAction,
 		},
 	}
 	for _, tc := range cases {
@@ -133,8 +147,24 @@ func TestStepsIssues(t *testing.T) {
 		{"bad value", step("    run: [a, b]\n"), []string{"steps.a.run step_invalid/error", "steps.a step_invalid/error"}},
 		{"inputs not a map", step("    run: echo\n    inputs: [a]\n"), []string{"steps.a.inputs step_invalid/error"}},
 		{
-			"inputs bad entry", step("    run: echo\n    inputs:\n      a: [1]\n      b: {ref: steps.a.b}\n"),
+			"inputs bad entry", step("    run: echo\n    inputs:\n      a: [[1]]\n      b: {ref: [x]}\n"),
 			[]string{"steps.a.inputs.a step_invalid/error", "steps.a.inputs.b step_invalid/error"},
+		},
+		{"connection with an action", step("    connection: github\n    action: create_issue\n    timeout: 1m\n    retry: 2\n    outputs: {number: {type: integer}}\n"), nil},
+		{"connection with no action", step("    connection: github\n"), []string{"steps.a.action step_invalid/error"}},
+		{"action with no connection", step("    action: send\n"), []string{"steps.a.connection step_invalid/error"}},
+		{"connection and run", step("    connection: github\n    action: send\n    run: echo\n"), []string{"steps.a step_invalid/error"}},
+		{
+			"command keys on a connection", step("    connection: github\n    action: send\n    env: {A: \"1\"}\n    cwd: x\n    allow_exit: [1]\n    match: \"true\"\n"),
+			[]string{"steps.a.match step_invalid/error", "steps.a.cwd step_invalid/error", "steps.a.env step_invalid/error", "steps.a.allow_exit step_invalid/error"},
+		},
+		{
+			"a text of an input", "steps:\n  - {id: a, run: echo, inputs: {x: \"{{ steps.b.n }}\", y: \"{{ title }}\", z: \"{{ secrets.KEY }}\", ok: \"{{ run.date }}\"}}\n  - {id: b, run: echo, outputs: {n: {type: integer}}}\n",
+			[]string{"steps.a.inputs.x step_ref/error", "steps.a.inputs.y step_ref/error", "steps.a.inputs.z step_ref/error"},
+		},
+		{
+			"a later step in a list and a map", "steps:\n  - {id: a, run: echo, inputs: {x: [ok, steps.b.n], y: {k: steps.b.n}}}\n  - {id: b, run: echo, outputs: {n: {type: integer}}}\n",
+			[]string{"steps.a.inputs.x step_ref/error", "steps.a.inputs.y step_ref/error"},
 		},
 		{"output bad type", step("    run: echo\n    outputs: {size: {type: text}}\n"), []string{"steps.a.outputs.size.type input_type/error"}},
 		{"not a map", "steps:\n  - echo hi\n", []string{"steps[0] step_invalid/error", "steps[0].id step_invalid/error", "steps[0] step_invalid/error"}},
@@ -272,6 +302,7 @@ func TestRulesText(t *testing.T) {
 		{"ask, set time", job.Step{Ask: "Hi?", Timeout: "90m", If: "steps.a.n > 1"}, "", "Waits at most 1 h 30 min · With no answer, stops the run, then wakes the agent · Only when steps.a.n > 1"},
 		{"ask, no answer is reject", job.Step{Ask: "Hi?", NoAnswer: job.NoAnswerReject}, "", "Waits at most 24 h · With no answer, goes on as if the answer is Reject"},
 		{"command", job.Step{Run: "echo"}, "", "No retry · No time limit for the step · Stops the run if it fails, then wakes the agent"},
+		{"connection", job.Step{Connection: "github", Action: "create_issue"}, "", "No retry · Time limit 10 min · Stops the run if it fails, then wakes the agent"},
 	} {
 		if got := tc.step.RulesText(tc.onJob); got != tc.want {
 			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
@@ -294,6 +325,7 @@ steps:
     inputs: {size: steps.dump.size, region: inputs.region}
   - id: notify
     run: echo {{ steps.upload.size }}
+    inputs: {text: "Size {{ steps.dump.size }}", list: [a, steps.dump.size], map: {n: "{{ steps.dump.size }}"}}
 ---
 Notes.
 `)
@@ -302,11 +334,14 @@ Notes.
 		{From: "upload", Key: "if", Step: "dump", Field: "size"},
 		{From: "upload", Key: "inputs.size", Step: "dump", Field: "size"},
 		{From: "notify", Key: "run", Step: "upload", Field: "size"},
+		{From: "notify", Key: "inputs.text", Step: "dump", Field: "size"},
+		{From: "notify", Key: "inputs.list", Step: "dump", Field: "size"},
+		{From: "notify", Key: "inputs.map", Step: "dump", Field: "size"},
 	}
 	if got := j.StepRefs(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("refs = %+v\nwant %+v", got, want)
 	}
-	// Only the last reference is a fault: upload gives no output size.
+	// Only the reference to upload is a fault: upload gives no output size.
 	if is := j.Issues(false); len(is) != 1 || is[0].Path != "steps.notify.run" || is[0].Code != job.CodeStepOutputUnknown {
 		t.Fatalf("issues = %+v", is)
 	}
@@ -315,6 +350,28 @@ Notes.
 	}
 	if _, _, ok := j.Steps.Get("nope"); ok {
 		t.Fatal("an unknown step was found")
+	}
+}
+
+func TestStepInputsNested(t *testing.T) {
+	t.Parallel()
+	step := func(inputs string) job.Step {
+		return parseStepsJob(t, "---\nsteps:\n  - id: a\n    connection: c\n    action: x\n    inputs: "+inputs+"\n---\n").Steps[0]
+	}
+	values := job.StdinValues{Inputs: map[string]string{"n": "4"}, Declared: job.Inputs{{Name: "n", Type: job.InputInteger}},
+		Steps: map[string]map[string]any{"t": {"size": int64(3), "tags": []any{"x"}}}, Run: map[string]string{"date": "2026-12-25"}}
+	got, err := step(`{list: [a, 1, steps.t.size, inputs.n, "{{ steps.t.size }} at {{ run.date }}"], map: {n: steps.t.size, text: "n {{ inputs.n }}"}}`).InputValues(values)
+	want := map[string]any{
+		"list": []any{"a", 1, int64(3), int64(4), "3 at 2026-12-25"},
+		"map":  map[string]any{"n": int64(3), "text": "n 4"},
+	}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("values = %#v, %v\nwant %#v", got, err, want)
+	}
+	for _, bad := range []string{`{x: ["{{ secrets.KEY }}"]}`, `{x: {k: "{{ secrets.KEY }}"}}`, `{x: [steps.t.nope]}`} {
+		if got, err := step(bad).InputValues(values); err == nil {
+			t.Errorf("%s gives %v, want an error", bad, got)
+		}
 	}
 }
 
@@ -405,7 +462,7 @@ func TestStepsRoundTrip(t *testing.T) {
 	if !reflect.DeepEqual(first, second) {
 		t.Fatalf("yaml round trip:\n%s\ngot %+v\nwant %+v", text, second, first)
 	}
-	if got := string(text); !strings.Contains(got, "  retry:\n") || !strings.Contains(got, "lit: {value: steps.dump.size}") || strings.Contains(got, "on_fail") {
+	if got := string(text); !strings.Contains(got, "one: {value: {value: v}}") || !strings.Contains(got, "  retry:\n") || !strings.Contains(got, "lit: {value: steps.dump.size}") || strings.Contains(got, "on_fail") {
 		t.Fatalf("yaml text =\n%s", got)
 	}
 	// A retry with only attempts is one number.

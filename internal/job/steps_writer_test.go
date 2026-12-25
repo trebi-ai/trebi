@@ -194,7 +194,7 @@ func TestStepsDocSetKeys(t *testing.T) {
 		t.Fatalf("same value: %v %+v", err, res)
 	}
 	// The key id, an unknown key, and a value of the wrong kind are refused.
-	for key, v := range map[string]any{"id": "other", "colour": "red", "timeout": []any{float64(5)}, "allow_exit": "1,75", "nope.x": "y", "inputs.n": map[string]any{"a": 1}} {
+	for key, v := range map[string]any{"id": "other", "colour": "red", "timeout": []any{float64(5)}, "allow_exit": "1,75", "nope.x": "y", "inputs.n": map[string]any{"a": []any{1}}} {
 		if _, _, err = (job.StepEdit{Op: job.StepOpSet, Step: "dump", Set: map[string]any{key: v}}).Apply([]byte(base)); !errors.Is(err, job.ErrStepEdit) {
 			t.Errorf("%s: %v, want ErrStepEdit", key, err)
 		}
@@ -204,6 +204,25 @@ func TestStepsDocSetKeys(t *testing.T) {
 	}
 	if _, _, err = (job.StepEdit{Op: job.StepOpSet, Step: "nope", Set: map[string]any{"run": "x"}}).Apply([]byte(base)); !errors.Is(err, job.ErrUnknownStep) {
 		t.Errorf("unknown step: %v", err)
+	}
+}
+
+func TestStepsDocSetAction(t *testing.T) {
+	t.Parallel()
+	base := "---\nsteps:\n  - id: ticket # the ticket\n    connection: github\n    action: close_issue # was close\n    inputs:\n      labels: bug # the labels\n---\n"
+	out, res := edit(t, base, job.StepEdit{Op: job.StepOpSet, Step: "ticket", Set: map[string]any{"action": "create_issue", "inputs.labels": []any{"bug", "steps.a.b"}, "inputs.meta": map[string]any{"team": "ops"}}})
+	if !slices.Equal(res.Changed, []string{"action", "inputs.labels", "inputs.meta"}) {
+		t.Fatalf("changed %v", res.Changed)
+	}
+	for _, want := range []string{"id: ticket # the ticket\n", "action: create_issue # was close\n", "# the labels\n", "- steps.a.b\n", "team: ops\n"} {
+		if !strings.Contains(string(out), want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+	view := parseStepsJob(t, string(out)).StepViews()[0]
+	if view.Type != job.StepAction || view.Connection != "github" || view.Action != "create_issue" || view.Inputs["labels"] != "bug, steps.a.b" ||
+		!reflect.DeepEqual(view.InputValues, map[string]any{"labels": []any{"bug", "steps.a.b"}, "meta": map[string]any{"team": "ops"}}) {
+		t.Fatalf("view: %+v", view)
 	}
 }
 

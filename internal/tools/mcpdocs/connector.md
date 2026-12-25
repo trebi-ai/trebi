@@ -421,7 +421,7 @@ Bind one room, or one thread of a room, to the assistant or to an agent of a wor
 - `thread` (string, optional): thread id from `threads`; empty binds the whole room. A connection without the `threads` feature answers 400 `unsupported` to a thread.
 
 ### operations
-List the operations of a connection. An operation is a named command of the connector, for example `query` on a warehouse or `send` on a mailbox. Trebi runs it with the secrets of the connection; the agent never gets them. Each item has `name`, `label`, `description`, `readonly`, `input` (a JSON Schema of the input object), `output` (`json`, `csv`, or `text`), `state`, and `default_state`. `state` is `on` (runs at once), `ask` (an agent needs the approval of the user for each call), or `off`.
+List the operations of a connection. An operation is a named command of the connector, for example `query` on a warehouse or `send` on a mailbox. Trebi runs it with the secrets of the connection; the agent never gets them. Each item has `name`, `label`, `description`, `readonly`, `input` (a JSON Schema of the input object), `output` (`json`, `csv`, or `text`), `state`, and `default_state`. `state` is `on` (runs at once), `ask` (an agent needs the approval of the user for each call), or `off`. A channel connection and `email` also give `send`: the action that a step of a job uses to send a message, in the shape of an item. To send now, use the action `send`.
 - `connector` (string, required): connection slug or id.
 - `workspace` (string, optional): resolve the connection with the layer of this workspace.
 

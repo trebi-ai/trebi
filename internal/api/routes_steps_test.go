@@ -15,6 +15,7 @@ import (
 
 	"github.com/trebi-ai/trebi/internal/api"
 	"github.com/trebi-ai/trebi/internal/assistant"
+	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/entitle"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/job"
@@ -143,6 +144,22 @@ func TestJobStepsCRUD(t *testing.T) {
 		t.Fatalf("get: %d %v", code, one)
 	}
 
+	// A step that does an action of a connection of the agent.
+	addConnections(t, a.base, "crm")
+	writeFile(t, filepath.Join(a.wsDir, "agents", "ops", "AGENT.md"), "---\nharness: fake\nkit:\n  connectors: [crm]\n---\n\nRun.\n")
+	add(map[string]any{"definition": map[string]any{"id": "look", "connection": "crm", "action": "rows"}}, nil)
+	code, one, _ = a.call(t, "GET", root+"/look", nil)
+	if code != http.StatusOK || one["type"] != "action" || one["connection"] != "crm" || one["action"] != "rows" || fmt.Sprint(one["input_values"]) != "map[]" {
+		t.Fatalf("the action step: %d %v", code, one)
+	}
+	code, body, _ = a.call(t, "PATCH", root+"/look", map[string]any{"set": map[string]any{"action": "nope"}})
+	if code != http.StatusBadRequest || issuePath(body, 0) != "steps.look.action" {
+		t.Fatalf("an unknown action: %d %v", code, body)
+	}
+	if code, body, _ = a.call(t, "DELETE", root+"/look?confirm=1", nil); code != http.StatusOK {
+		t.Fatalf("remove: %d %v", code, body)
+	}
+
 	code, body, _ = a.call(t, "DELETE", root+"/prune_old_copies?confirm=1&note=not+needed", nil)
 	if code != http.StatusOK || body["action"] != "step_remove" || body["step"] != "prune_old_copies" || body["index"] != float64(1) {
 		t.Fatalf("remove: %d %v", code, body)
@@ -158,8 +175,8 @@ func TestJobStepsCRUD(t *testing.T) {
 			n++
 		}
 	}
-	if n < 7 {
-		t.Fatalf("%d job.updated frames for the 7 writes", n)
+	if n < 9 {
+		t.Fatalf("%d job.updated frames for the 9 writes", n)
 	}
 }
 
@@ -869,6 +886,99 @@ func TestStepTestShowTyped(t *testing.T) {
 	// An unknown step is not in the saved job: apply a change first (D12).
 	if code, m := a.stepTest(t, "pipeline", "nope", map[string]any{"show": true}); code != http.StatusNotFound || errCode(m) != "not_found" {
 		t.Fatalf("an unknown step: %d %v", code, m)
+	}
+}
+
+// TestStepTestShowAction: show gives the action, what it does and its state.
+// It calls nothing.
+func TestStepTestShowAction(t *testing.T) {
+	f := newSendFixture(t)
+	f.stepJob(t, "tell", `---
+runtime: steps
+steps:
+  - {id: a, run: echo, outputs: {who: {type: string}}}
+  - {id: mail, connection: shop, action: notify, inputs: {to: steps.a.who}}
+  - {id: tell, connection: chat, action: send, inputs: {to: friend, text: "Hi {{ steps.a.who }}"}}
+---
+`)
+	for _, tc := range []struct{ step, connection, action, label, inputs string }{
+		{"mail", "shop", "notify", "notify", "map[to:sam@x.io]"},
+		{"tell", "chat", "send", "Send a message", "map[text:Hi sam@x.io to:friend]"},
+	} {
+		code, m := f.e.do(t, http.MethodPost, "/v1/jobs/asker%2Ftell/steps/"+tc.step+"/test?workspace="+f.ws,
+			map[string]any{"show": true, "inputs": map[string]any{"steps.a.who": "sam@x.io"}})
+		if code != http.StatusOK || m["type"] != "action" || m["connection"] != tc.connection || m["action"] != tc.action || m["action_label"] != tc.label ||
+			m["readonly"] != nil || m["state"] != "on" || fmt.Sprint(m["inputs"]) != tc.inputs {
+			t.Fatalf("show %s: %d %v", tc.step, code, m)
+		}
+	}
+	if n, sent := f.calls(t), f.sentMessages(t); n != 0 || sent != 0 {
+		t.Fatalf("show ran %d programs and sent %d messages", n, sent)
+	}
+}
+
+// stepJob makes a job of the agent asker.
+func (f sendFixture) stepJob(t *testing.T, name, md string) {
+	t.Helper()
+	code, body := f.e.do(t, http.MethodPost, "/v1/jobs", map[string]any{"workspace": f.ws, "name": name, "agent": "asker", "markdown": md})
+	if code != http.StatusCreated {
+		t.Fatalf("create job %s: %d %v", name, code, body)
+	}
+}
+
+// TestStepRunSendsMessage: a step sends one message to a contact. A message
+// to another room waits for a person, and the run goes on.
+func TestStepRunSendsMessage(t *testing.T) {
+	f := newSendFixture(t)
+	conns := connectors.New(f.e.st, f.e.api.Workspaces(), nil)
+	if err := conns.Load(); err != nil {
+		t.Fatal(err)
+	}
+	f.e.api.Runs().WithActions(conns) // as the daemon does
+	for _, tc := range []struct {
+		to   string
+		held bool
+		sent int
+	}{{"friend", false, 1}, {"stranger", true, 1}} {
+		name := "tell-" + tc.to
+		f.stepJob(t, name, "---\nruntime: steps\nsteps:\n  - {id: tell, connection: chat, action: send, inputs: {to: "+tc.to+", text: Hi}, outputs: {sent: {type: boolean}}}\n---\n")
+		code, run := f.e.do(t, http.MethodPost, "/v1/runs?wait_ms=30000", map[string]any{"workspace": f.ws, "job": "asker/" + name})
+		if code != http.StatusCreated || run["status"] != "complete" {
+			t.Fatalf("%s: %d %v", name, code, run)
+		}
+		_, m := f.e.do(t, http.MethodGet, "/v1/runs/"+run["id"].(string)+"/steps", nil)
+		step := m["steps"].([]any)[0].(map[string]any)
+		try := step["tries"].([]any)[0].(map[string]any)
+		if step["status"] != "ok" || step["connection"] != "chat" || step["action"] != "send" || (try["held_id"] != "") != tc.held ||
+			(step["summary"] == "Held for a person") != tc.held {
+			t.Fatalf("%s: %v", name, step)
+		}
+		if items := f.heldItems(t); len(items) != 0 != tc.held || tc.held && items[0].ID != try["held_id"] {
+			t.Fatalf("%s: held items %+v, step %v", name, items, try)
+		}
+		if n := f.sentMessages(t); n != tc.sent {
+			t.Fatalf("%s: %d messages, want %d", name, n, tc.sent)
+		}
+	}
+}
+
+// TestOperationsListSend: a channel and the Trebi email have the built-in
+// send next to their operations.
+func TestOperationsListSend(t *testing.T) {
+	f := newSendFixture(t)
+	for _, tc := range []struct {
+		ref, label string
+		items      int
+	}{{"chat", "Send a message", 0}, {"email", "Send an email", 0}, {"shop", "", 3}} {
+		code, m := f.e.do(t, http.MethodGet, "/v1/connectors/"+tc.ref+"/operations?workspace="+f.ws, nil)
+		items, _ := m["items"].([]any)
+		send, _ := m["send"].(map[string]any)
+		if code != http.StatusOK || items == nil || len(items) != tc.items || (send != nil) != (tc.label != "") {
+			t.Fatalf("%s: %d %v", tc.ref, code, m)
+		}
+		if send != nil && (send["label"] != tc.label || send["state"] != "on" || send["input"] == nil) {
+			t.Fatalf("%s: %v", tc.ref, send)
+		}
 	}
 }
 

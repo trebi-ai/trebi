@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"regexp"
 	"slices"
@@ -38,7 +39,7 @@ type Retry struct {
 type StepInput struct {
 	Name  string `json:"name"`
 	Ref   string `json:"ref,omitempty"`   // steps.<id>.<field> | inputs.<name> | run.<key>
-	Value any    `json:"value,omitempty"` // a literal scalar when Ref is empty
+	Value any    `json:"value,omitempty"` // a literal when Ref is empty: a scalar, a list, or a flat map
 }
 
 // StepInputs is the inputs block of a step in file order.
@@ -77,6 +78,8 @@ type Step struct {
 	Options    []string          `json:"options,omitempty"`     // ask: pick one of these
 	Answer     string            `json:"answer,omitempty"`      // ask: "text" to type a text
 	NoAnswer   NoAnswer          `json:"no_answer,omitempty"`   // ask: NoAnswerStop when empty
+	Connection string            `json:"connection,omitempty"`  // the connection that does the action
+	Action     string            `json:"action,omitempty"`      // an action of the connection
 	Inputs     StepInputs        `json:"inputs,omitempty"`
 	Outputs    Outputs           `json:"outputs,omitempty"`
 	Retry      Retry             `json:"retry,omitempty"`
@@ -132,6 +135,7 @@ const (
 	StepPrompt  StepType = "prompt"  // prompt: or prompt_file:
 	StepJob     StepType = "job"     // job:
 	StepAsk     StepType = "ask"     // ask:
+	StepAction  StepType = "action"  // connection: and action:
 )
 
 const (
@@ -148,6 +152,10 @@ const (
 
 // DefaultAskTimeout is the longest wait of an ask step that sets no timeout.
 const DefaultAskTimeout = 24 * time.Hour
+
+// DefaultActionTimeout is the time limit of an action step that sets no
+// timeout. The attempts of an email take about 7.5 minutes.
+const DefaultActionTimeout = 10 * time.Minute
 
 const (
 	OnFailStop     OnFail = "stop"     // step level; the default
@@ -189,12 +197,15 @@ var (
 
 	// ErrStepValueMissing is an input of a step that reads a value which no earlier step gave.
 	ErrStepValueMissing = errors.New("the step needs a value that is not there")
+
+	errSecretInput = errors.New("a secret cannot go into the input of a step; only a command step takes one, with env")
 )
 
 // stepKeys are the keys of one step, in the order that the writer uses.
 var stepKeys = []string{ //nolint:gochecknoglobals // static key list
 	"id", "name", "run", "match", "extract", "allow_exit", "prompt", "prompt_file", "harness", "model",
-	"job", "ask", "options", "answer", "no_answer", "inputs", "outputs", "if", "timeout", "retry", "on_fail", "cwd", "env",
+	"job", "ask", "options", "answer", "no_answer", "connection", "action",
+	"inputs", "outputs", "if", "timeout", "retry", "on_fail", "cwd", "env",
 }
 
 // IsSteps reports whether the job runs steps in place of a prompt.
@@ -219,6 +230,8 @@ func (j *Job) StepRefs() []StepRef {
 // Type reads the type of the step from its keys. Empty when no key gives a type.
 func (s Step) Type() StepType {
 	switch {
+	case s.Connection != "" || s.Action != "":
+		return StepAction
 	case s.Ask != "":
 		return StepAsk
 	case s.Job != "":
@@ -244,6 +257,9 @@ func (s Step) TimeoutD() time.Duration {
 
 // AskLimit is the longest wait of an ask step.
 func (s Step) AskLimit() time.Duration { return cmp.Or(s.TimeoutD(), DefaultAskTimeout) }
+
+// ActionLimit is the longest time of one try of an action step.
+func (s Step) ActionLimit() time.Duration { return cmp.Or(s.TimeoutD(), DefaultActionTimeout) }
 
 // Gives lists the outputs that a later step can read: those that the step
 // declares, or the answer and the note of an ask step.
@@ -341,25 +357,20 @@ func (l Steps) MarshalYAML() (any, error) {
 	return node, nil
 }
 
-// MarshalYAML writes the map in order. A reference is its text. A literal
-// that reads as a reference is {value: <text>}.
+// Open reports whether the run alone knows the value of the input: it reads
+// a value, or a text in it does.
+func (in StepInput) Open() bool { return len(in.refs()) > 0 }
+
+// MarshalYAML writes the map in order, each value as the file has it.
 func (m StepInputs) MarshalYAML() (any, error) {
 	node := &yaml.Node{Kind: yaml.MappingNode}
 	for _, in := range m {
 		val := &yaml.Node{}
-		switch {
-		case in.Ref != "":
-			val.Kind, val.Value = yaml.ScalarNode, in.Ref
-		case readsAsRef(in.Value):
-			val.Kind, val.Style = yaml.MappingNode, yaml.FlowStyle
-			val.Content = []*yaml.Node{{Kind: yaml.ScalarNode, Value: "value"}, {}}
-			if err := val.Content[1].Encode(in.Value); err != nil {
-				return nil, err
-			}
-		default:
-			if err := val.Encode(in.Value); err != nil {
-				return nil, err
-			}
+		if err := val.Encode(in.fileValue()); err != nil {
+			return nil, err
+		}
+		if in.forced() {
+			val.Style = yaml.FlowStyle
 		}
 		node.Content = append(node.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: in.Name}, val)
 	}
@@ -532,6 +543,58 @@ func (s Step) InputValues(v StdinValues) (map[string]any, error) {
 	return obj, nil
 }
 
+// forced reports whether the literal reads as another value in the file, so
+// that it needs the form {value: <literal>}.
+func (in StepInput) forced() bool {
+	m, ok := in.Value.(map[string]any)
+	_, has := m["value"]
+	return readsAsRef(in.Value) || (ok && has && len(m) == 1)
+}
+
+// fileValue is the value of the input as the file has it.
+func (in StepInput) fileValue() any {
+	switch {
+	case in.Ref != "":
+		return in.Ref
+	case in.forced():
+		return map[string]any{"value": in.Value}
+	}
+	return in.Value
+}
+
+// entry is one value of a list or a map as an input: it follows the rule of
+// a value at the top.
+func (in StepInput) entry(v any) StepInput {
+	if readsAsRef(v) {
+		return StepInput{Name: in.Name, Ref: v.(string)}
+	}
+	return StepInput{Name: in.Name, Value: v}
+}
+
+// refs lists the values that the input reads.
+func (in StepInput) refs() []valueRef {
+	var out []valueRef
+	names := []string{in.Ref}
+	switch x := in.Value.(type) {
+	case string:
+		names = TemplateNames(x)
+	case []any:
+		for _, v := range x {
+			out = append(out, in.entry(v).refs()...)
+		}
+	case map[string]any:
+		for _, k := range slices.Sorted(maps.Keys(x)) {
+			out = append(out, in.entry(x[k]).refs()...)
+		}
+	}
+	for _, name := range names {
+		if scope, path, _ := strings.Cut(name, "."); scope != "" {
+			out = append(out, valueRef{key: "inputs." + in.Name, scope: scope, path: path})
+		}
+	}
+	return out
+}
+
 // inputValue is the value of one entry of the inputs block. A reference keeps
 // the type of its value; a literal keeps the type that the file gives it.
 func (v StdinValues) inputValue(in StepInput) (any, error) {
@@ -550,8 +613,29 @@ func (v StdinValues) inputValue(in StepInput) (any, error) {
 		}
 		return nil, fmt.Errorf("%w: %s", ErrStepValueMissing, in.Ref)
 	}
-	if text, ok := in.Value.(string); ok && strings.Contains(text, "{{") {
-		return v.render(text)
+	switch x := in.Value.(type) {
+	case string:
+		return v.render(x)
+	case []any:
+		out := make([]any, len(x))
+		for i, e := range x {
+			val, err := v.inputValue(in.entry(e))
+			if err != nil {
+				return nil, err
+			}
+			out[i] = val
+		}
+		return out, nil
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, e := range x {
+			val, err := v.inputValue(in.entry(e))
+			if err != nil {
+				return nil, err
+			}
+			out[k] = val
+		}
+		return out, nil
 	}
 	return in.Value, nil
 }
@@ -564,7 +648,7 @@ func (v StdinValues) render(text string) (string, error) {
 	out := templateRe.ReplaceAllStringFunc(text, func(m string) string {
 		scope, path, _ := strings.Cut(strings.TrimSpace(m[2:len(m)-2]), ".")
 		if scope == "secrets" {
-			err = errors.New("a secret cannot go into the input of a step; pass it with env")
+			err = errSecretInput
 			return ""
 		}
 		var s string
@@ -641,6 +725,15 @@ func (l Steps) refIssues(i int, r valueRef, inputs Inputs) IssueList {
 		if _, ok := inputs.Get(r.path); !ok {
 			return one(CodeStepRef, SeverityWarning, fmt.Sprintf("inputs.%s is not an input of this job; the run form shows it as free text", r.path))
 		}
+	case "run":
+	default:
+		// The scan of run: and of a prompt reports the other scopes there.
+		if strings.HasPrefix(r.key, "inputs.") {
+			if r.scope == "secrets" {
+				return one(CodeStepRef, SeverityError, errSecretInput.Error())
+			}
+			return one(CodeStepRef, SeverityError, fmt.Sprintf("{{ %s }} is not a value that an input can read; use inputs.<name>, steps.<id>.<field>, or run.<key>", strings.TrimSuffix(r.scope+"."+r.path, ".")))
+		}
 	}
 	return nil
 }
@@ -658,8 +751,8 @@ func (s Step) text() (key, text string) {
 }
 
 // refs lists the values that the step reads: run:, the parts of an inline
-// prompt: or of ask: that have a scope, then if:, then inputs:. The issues are those of
-// the run: text.
+// prompt: or of ask: that have a scope, then if:, then inputs: with the
+// {{ }} parts of its texts. The issues are those of the run: text.
 func (s Step) refs() ([]valueRef, []Issue) {
 	cmd, issues := Command(s.Run).Refs()
 	var out []valueRef
@@ -677,9 +770,7 @@ func (s Step) refs() ([]valueRef, []Issue) {
 		out = append(out, valueRef{key: "if", scope: "steps", path: m[1] + "." + m[2]})
 	}
 	for _, in := range s.Inputs {
-		if scope, path, ok := strings.Cut(in.Ref, "."); ok {
-			out = append(out, valueRef{key: "inputs." + in.Name, scope: scope, path: path})
-		}
+		out = append(out, in.refs()...)
 	}
 	return out, issues
 }
@@ -711,16 +802,21 @@ func (s Step) typeIssues(at, label string) IssueList {
 		out = append(out, stepIssue(at, label, key, CodeStepInvalid, SeverityError, msg))
 	}
 	kinds := 0
-	for _, has := range []bool{s.Job != "", s.Prompt != "" || s.PromptFile != "", s.Run != "", s.Ask != ""} {
+	action := s.Connection != "" || s.Action != ""
+	for _, has := range []bool{s.Job != "", s.Prompt != "" || s.PromptFile != "", s.Run != "", s.Ask != "", action} {
 		if has {
 			kinds++
 		}
 	}
 	switch {
 	case kinds == 0:
-		add("", "set run, prompt, job, or ask to say what the step does")
+		add("", "set run, prompt, job, ask, or connection to say what the step does")
 	case kinds > 1:
-		add("", "use only one of run, prompt, job, and ask in a step")
+		add("", "use only one of run, prompt, job, ask, and connection in a step")
+	case s.Action == "" && action:
+		add("action", "add the action that the connection does")
+	case s.Connection == "" && action:
+		add("connection", "add the connection that does the action")
 	case s.Type() == StepCheck && len(s.Outputs) > 0:
 		add("outputs", "a check step gives no outputs; remove outputs")
 	case s.Type() == StepCommand && s.Extract != "" && len(s.Outputs) == 0:
@@ -729,6 +825,16 @@ func (s Step) typeIssues(at, label string) IssueList {
 	for _, k := range []struct{ key, text string }{{"match", s.Match}, {"extract", s.Extract}} {
 		if s.Run == "" && k.text != "" {
 			add(k.key, k.key+" needs run")
+		}
+	}
+	if action && kinds == 1 {
+		for _, k := range []struct {
+			key string
+			set bool
+		}{{"cwd", s.Cwd != ""}, {"env", len(s.Env) > 0}, {"allow_exit", len(s.AllowExit) > 0}} {
+			if k.set {
+				add(k.key, "a connection step runs no command; remove "+k.key)
+			}
 		}
 	}
 	return append(out, s.askIssues(at, label)...)
@@ -866,6 +972,8 @@ func (s Step) yamlNode() (*yaml.Node, error) {
 		{"options", s.Options, len(s.Options) > 0},
 		{"answer", s.Answer, s.Answer != ""},
 		{"no_answer", string(s.NoAnswer), s.NoAnswer != ""},
+		{"connection", s.Connection, s.Connection != ""},
+		{"action", s.Action, s.Action != ""},
 		{"inputs", s.Inputs, len(s.Inputs) > 0},
 		{"outputs", s.Outputs, len(s.Outputs) > 0},
 		{"if", s.If, s.If != ""},
@@ -956,7 +1064,7 @@ func (p *stepParser) setKey(key string, val *yaml.Node) (known bool, err error) 
 	if f, ok := map[string]*string{
 		"name": &p.Name, "run": &p.Run, "match": &p.Match, "extract": &p.Extract,
 		"prompt": &p.Prompt, "prompt_file": &p.PromptFile, "model": &p.Model, "job": &p.Job,
-		"ask": &p.Ask, "answer": &p.Answer,
+		"ask": &p.Ask, "answer": &p.Answer, "connection": &p.Connection, "action": &p.Action,
 		"if": &p.If, "timeout": &p.Timeout, "cwd": &p.Cwd,
 	}[key]; ok {
 		return true, val.Decode(f)
@@ -1008,19 +1116,25 @@ func parseStep(i int, n *yaml.Node) Step {
 // parseStepInput reads one input. bad is the message of a fault of the entry.
 func parseStepInput(name string, n *yaml.Node) (in StepInput, bad string) {
 	in.Name = name
-	literal := n.Kind == yaml.MappingNode && len(n.Content) == 2 && n.Content[0].Value == "value" && n.Content[1].Kind == yaml.ScalarNode
-	if n.Kind != yaml.ScalarNode && !literal {
-		return in, fmt.Sprintf("input %q must be one value, or {value: <text>} to force text", name)
+	forced := n.Kind == yaml.MappingNode && len(n.Content) == 2 && n.Content[0].Value == "value"
+	if forced {
+		n = n.Content[1]
 	}
-	node := n
-	if literal {
-		node = n.Content[1]
+	notFlat := func(c *yaml.Node) bool { return c.Kind != yaml.ScalarNode }
+	var err error
+	switch {
+	case n.Kind == yaml.ScalarNode && !forced && stepInputRefRe.MatchString(n.Value):
+		in.Ref = n.Value
+	case n.Kind == yaml.AliasNode || slices.ContainsFunc(n.Content, notFlat):
+		return in, fmt.Sprintf("input %q must be one value, a list of values, or a map of names to values; a list or a map holds no other list or map", name)
+	case n.Kind == yaml.MappingNode:
+		m := map[string]any{}
+		err = n.Decode(&m)
+		in.Value = m
+	default:
+		err = n.Decode(&in.Value)
 	}
-	if s := node.Value; !literal && stepInputRefRe.MatchString(s) {
-		in.Ref = s
-		return in, ""
-	}
-	if err := node.Decode(&in.Value); err != nil {
+	if err != nil {
 		return in, fmt.Sprintf("input %q has a bad value", name)
 	}
 	return in, ""

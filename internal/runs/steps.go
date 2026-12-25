@@ -110,9 +110,12 @@ type RunStep struct {
 	Refused      *AccessEntry   `json:"refused,omitempty"`    // the connection that Trebi refused the try
 	RequestID    string         `json:"request_id,omitempty"` // the request that asks a person
 	Waiting      bool           `json:"waiting,omitempty"`    // the step waits for the answer
+	HeldID       string         `json:"held_id,omitempty"`    // the inbox item of a message that waits for a person
 
 	// session is the visor session of the try. It stays in the package.
 	session string
+	// final says that the failed try gets no other try.
+	final bool
 }
 
 // PlannedStep is one step of the plan as the UI lists it. It holds names,
@@ -127,6 +130,9 @@ type PlannedStep struct {
 	Tries   int          `json:"tries"`            // the max tries at launch
 	Inputs  []string     `json:"inputs,omitempty"` // input names only
 	Secrets []string     `json:"secrets,omitempty"`
+
+	Connection string `json:"connection,omitempty"` // of an action step
+	Action     string `json:"action,omitempty"`
 
 	// typed says that a person types the answer of the step as a text.
 	typed bool
@@ -202,7 +208,7 @@ type stepRun struct {
 	given  *stepGiven        // nil until the first try that needs it
 	folder map[string]string // the .env values of the launch; memory only
 	// resume and resumeSess name the try that a restart found in progress.
-	// resumeSess is nil for the child of a step and for an ask step.
+	// resumeSess is nil for the child of a step, an ask step and an action step.
 	resume     *RunStep
 	resumeSess *visor.Session
 	cancel     context.CancelFunc
@@ -308,7 +314,8 @@ func (s *Service) SetStepSource(src StepSource) { s.stepSrc = src }
 func (p StepRunPlan) Planned() []PlannedStep {
 	out := make([]PlannedStep, 0, len(p.Steps))
 	for i, st := range p.Steps {
-		ps := PlannedStep{ID: st.ID, Name: st.Name, Type: st.Type(), Index: i, If: st.If, OnFail: st.OnFail, Tries: st.Retry.Tries(), typed: st.Answer == job.AnswerText}
+		ps := PlannedStep{ID: st.ID, Name: st.Name, Type: st.Type(), Index: i, If: st.If, OnFail: st.OnFail, Tries: st.Retry.Tries(),
+			Connection: st.Connection, Action: st.Action, typed: st.Answer == job.AnswerText}
 		for _, in := range st.Inputs {
 			ps.Inputs = append(ps.Inputs, in.Name)
 		}
@@ -611,6 +618,9 @@ func (s *Service) recoverStepRun(ctx context.Context, run *Run) error {
 		case job.StepAsk:
 			r.resume = &row
 			continue
+		case job.StepAction:
+			r.recoverAction(ctx, st, row)
+			continue
 		}
 		if vs, ok := s.followTry(ctx, row); ok {
 			r.resume, r.resumeSess = &row, vs
@@ -744,6 +754,8 @@ func (r *stepRun) resumeTry(ctx context.Context, row RunStep) (stopped bool) {
 		return r.followChild(ctx, st, row)
 	case job.StepAsk:
 		return r.followAsk(ctx, st, row)
+	case job.StepAction:
+		return r.resumeAction(ctx, st, row)
 	}
 	r.setCurrent(r.resumeSess)
 	return r.watchTry(ctx, st, row, r.resumeSess, r.paths(row.StepID, row.Try))
@@ -1011,6 +1023,9 @@ func (r *stepRun) runTry(ctx context.Context, m stepMove) bool {
 	if st.Type() == job.StepAsk {
 		return r.runAskTry(ctx, st, row)
 	}
+	if st.Type() == job.StepAction {
+		return r.runActionTry(ctx, st, row, m.Note)
+	}
 	spec, start, err := r.trySpec(ctx, m, now)
 	if err != nil {
 		return r.spawnFail(ctx, row, stepSpawnText+err.Error(), false)
@@ -1274,11 +1289,11 @@ func (r *stepRun) endRow(ctx context.Context, st job.Step, row RunStep, res step
 	}
 	switch {
 	case forced != "":
-		row.Status, row.EndReason, row.Error = StepFailed, forced, cmp.Or(stepEndText(forced), row.Error)
+		row.Status, row.EndReason, row.Error = StepFailed, forced, cmp.Or(row.Error, stepEndText(forced))
 	case res.SpawnError != "":
 		row.Status, row.EndReason, row.Error = StepFailed, StepEndSpawn, stepSpawnText+res.SpawnError
 	case res.TimedOut:
-		row.Status, row.EndReason, row.Error = StepFailed, StepEndTimeout, stepTimeText
+		row.Status, row.EndReason, row.Error = StepFailed, StepEndTimeout, cmp.Or(row.Error, stepTimeText)
 	case res.Killed:
 		row.Status, row.EndReason, row.Error = StepFailed, StepEndKill, stepKillText
 	case st.Type() == job.StepCheck:
@@ -1286,7 +1301,7 @@ func (r *stepRun) endRow(ctx context.Context, st job.Step, row RunStep, res step
 	case res.Exit == 0:
 		row.Status, row.EndReason = StepOK, StepEndExit
 	default:
-		row.Status, row.EndReason, row.Error = StepFailed, StepEndExit, stepExitText
+		row.Status, row.EndReason, row.Error = StepFailed, StepEndExit, cmp.Or(row.Error, stepExitText)
 	}
 	if row.Refused = r.svc.stepRefused(ctx, row); row.Refused != nil && row.Status == StepFailed && row.EndReason == StepEndExit {
 		row.EndReason, row.Error = StepEndAccess, "This job has no access to "+row.Refused.Title+"."
@@ -1352,7 +1367,7 @@ func stepEndText(end StepEnd) string {
 // step or a Job step after its child failed or the time limit of the step
 // ended.
 func retryAt(st job.Step, row RunStep, res stepexec.Result, forced StepEnd, now time.Time) (time.Time, bool) {
-	if row.Try >= st.Retry.Tries() {
+	if row.final || row.Try >= st.Retry.Tries() {
 		return time.Time{}, false
 	}
 	switch forced {
@@ -1373,7 +1388,7 @@ func retryAt(st job.Step, row RunStep, res stepexec.Result, forced StepEnd, now 
 
 // killLeft ends each row of the run that still runs, after the loop stopped.
 // The child run of a step goes before its row, and the queue row of a Job
-// step that still waits is cancelled.
+// step or the message of an action step that still waits is cancelled.
 func (r *stepRun) killLeft(ctx context.Context) {
 	rows, err := r.svc.RunSteps(ctx, r.run.ID)
 	if err != nil {
@@ -1388,6 +1403,8 @@ func (r *stepRun) killLeft(ctx context.Context) {
 			r.killChild(ctx, row.ChildRunID)
 		case row.ChildQueueID != "":
 			r.cancelJobStep(ctx, row.ChildQueueID)
+		case row.Type == job.StepAction && r.svc.stepAct != nil:
+			r.svc.stepAct.StopAction(ctx, ActionCall{Run: r.run, Step: r.stepOf(row)})
 		}
 		res, _, _ := stepexec.ReadResult(stepTryPath(row.RunID, row.StepID, row.Try, stepResultSuffix))
 		r.endRow(ctx, r.stepOf(row), row, res, StepEndKill)

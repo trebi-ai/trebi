@@ -74,6 +74,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/skills"
 	"github.com/trebi-ai/trebi/internal/speech"
 	"github.com/trebi-ai/trebi/internal/state"
+	"github.com/trebi-ai/trebi/internal/stepactions"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/templates"
 	"github.com/trebi-ai/trebi/internal/toolbed"
@@ -433,7 +434,8 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	})
 	ob.Register(outbox.KindEmail, em.Outbound(), emailPolicy)
 	ob.Register(outbox.KindChannel, ch, channelPolicy)
-	ops := connectors.NewOperations(connector, r, nil, sendGate, ob).WithJournal(jr)
+	var reqSvc *requests.Service // set below; the asker reads it on use
+	ops := connectors.NewOperations(connector, r, stepactions.NewAsker(func() *requests.Service { return reqSvc }), sendGate, ob).WithJournal(jr)
 	ops.Register(ob)
 	cl := cloudlink.New(st).WithMail(em)
 	cloudAPI := config.DefaultCloudAPIURL
@@ -463,7 +465,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	if cfg != nil {
 		reqOpts = requests.Options{ExpireAfter: cfg.Requests.ExpireAfterDuration(), Retain: cfg.Requests.RetainDuration()}
 	}
-	reqSvc := requests.NewService(st, r, cl, requests.NewReportStore(home.RequestsDir()), reqOpts).WithTimeZone(userTimeZone)
+	reqSvc = requests.NewService(st, r, cl, requests.NewReportStore(home.RequestsDir()), reqOpts).WithTimeZone(userTimeZone)
 	// The actions of a request form run through the outbox as the person. The
 	// same adapter queues the calls and settles their outcome. The time zone
 	// of the user is the zone of the window of a pace with no time zone.
@@ -471,6 +473,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	ops.WithSettler(ra)
 	reqSvc.WithActions(ra)
 	r.SetStepAsker(reqSvc)
+	ws.WithStepActions(connector.WithApprovals(reqSvc.Granted).StepActionIssues)
 	chainSvc := chains.NewService(st, ws, conv, r, reqSvc, slog.Default().With("source", "chains"))
 	launcher.WithSteps(q, chainSvc)
 	reqSvc.WithDecider(requests.SourceChain, chainSvc)
@@ -624,6 +627,8 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	chainSvc.WithAlerts(c.Alerts)
 	artGate.WithAlerts(c.Alerts)
 	artSvc.WithAlerts(c.Alerts)
+	r.SetStepActions(stepactions.New(stepactions.Options{Runs: r, Connectors: connector, Operations: ops, Channels: ch,
+		Email: em, Outbox: ob, Alerts: c.Alerts, Files: fs, Workspaces: ws}))
 	// The approvals need the alerts: their Inbox item asks the person. They are the gate of the supervisor, and the listener asks them before an answer on the private network.
 	c.AppApprovals = apps.NewApprovals(st, artSvc, c.Alerts, appsSvc).WithRefresher(appSup).WithMigrations(appRecords).WithAgents(ws)
 	appsSvc.WithApprovals(c.AppApprovals)
@@ -770,6 +775,12 @@ func (c *ControlPlane) Start(parent context.Context) {
 			c.log.Error("folder apps repair", "err", err)
 		}
 	}
+	// The steps of a recovered run and the queue read the connections.
+	if !c.Opts.Shadow {
+		if err := c.Connectors.Load(); err != nil {
+			c.log.Error("connectors load", "path", home.ConnectionsDir(), "err", err)
+		}
+	}
 	c.Runs.RebuildRedactors(ctx)
 	c.Runs.RecoverCLI(ctx)
 	c.Runs.RecoverSteps(ctx)
@@ -822,10 +833,6 @@ func (c *ControlPlane) Start(parent context.Context) {
 		// A stop in the middle of a copy leaves a file with no row.
 		if err := c.uploads.Sweep(ctx); err != nil {
 			c.log.Warn("upload sweep", "error", err)
-		}
-		// The queue reads the channel connectors, so they load before it starts.
-		if err := c.Connectors.Load(); err != nil {
-			c.log.Error("connectors load", "path", home.ConnectionsDir(), "err", err)
 		}
 		c.wg.Add(1)
 		go func() {

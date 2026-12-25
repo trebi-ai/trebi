@@ -243,6 +243,7 @@ type Service struct {
 	stepSrc    StepSource
 	children   StepChildren
 	asker      StepAsker
+	stepAct    StepActions
 	outRes     OutputsResolver
 	parker     *Parker
 	viewers    viewerSource      // nil: runs get no viewer

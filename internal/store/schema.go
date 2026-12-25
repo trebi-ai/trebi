@@ -3,7 +3,7 @@ package store
 import _ "embed"
 
 // SchemaVersion is the head migration version this binary expects.
-const SchemaVersion = 141
+const SchemaVersion = 142
 
 // baseVersion is the version of baseSchema. A store below it does not open.
 const baseVersion = 80
@@ -884,6 +884,8 @@ func migrations() []string {
 		// 141: the request of a step that asks a person. waiting is set while the step waits for the answer.
 		`ALTER TABLE run_steps ADD COLUMN request_id TEXT NOT NULL DEFAULT '';
 		ALTER TABLE run_steps ADD COLUMN waiting INTEGER NOT NULL DEFAULT 0;`,
+		// 142: the inbox item of the message of a step that waits for a person.
+		`ALTER TABLE run_steps ADD COLUMN held_id TEXT NOT NULL DEFAULT '';`,
 	}
 }
 

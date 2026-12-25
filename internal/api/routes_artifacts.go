@@ -786,7 +786,7 @@ func (s *Server) renderMail(r *http.Request, a artifacts.Artifact, n int, out ar
 	actor, _ := tools.ActorFrom(r.Context())
 	agent := s.artifacts.OwnerAgent(r.Context(), &a)
 	return s.email.RenderArtifact(r.Context(), email.SendOpts{
-		WorkspaceID: ws.ID, Agent: agent, FromName: s.senderName(r.Context(), ws, agent),
+		WorkspaceID: ws.ID, Agent: agent, FromName: s.ws.MailName(r.Context(), ws, agent),
 		RunID: actor.RunID, ConversationID: actor.Conversation, By: mailSender(actor),
 		Artifact: &email.ArtifactRef{ID: a.ID, Version: n},
 	}, b)

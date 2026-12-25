@@ -255,6 +255,44 @@ func TestJobStepAddAsk(t *testing.T) {
 	}
 }
 
+// TestJobStepAddAction: the flags of an action step make the definition. A
+// JSON list is a list, and a comma does not split a value.
+func TestJobStepAddAction(t *testing.T) {
+	step := `{"id":"ticket","type":"action","connection":"github","action":"create_issue","inputs":{"labels":"[\"bug\"]"},"input_values":{"labels":["bug"]}}`
+	client, calls := stepServer(t, func(c stepCall) (int, string) {
+		switch {
+		case strings.HasSuffix(c.path, "/steps/ticket"):
+			return ok(step)
+		case strings.HasSuffix(c.path, "/test"):
+			return ok(`{"show":true,"step":"ticket","type":"action","connection":"github","action":"create_issue","action_label":"Create an issue","state":"ask","inputs":{"labels":["bug"]},"run":{"id":"r1"}}`)
+		case c.method == http.MethodGet:
+			return ok(`{"job":"ops/nightly","steps":[{"id":"ticket"}]}`)
+		}
+		return ok(`{"job":"ops/nightly","step":"ticket","index":1,"issues":[]}`)
+	})
+	if out, err := runCLI(t, client, "job", "step", "add", "ops/nightly", "ticket", "--connection", "github", "--action", "create_issue",
+		"--input", `labels=["bug","p1"]`, "--input", "title=One, two", "--input", "body={{ steps.a.text }}"); err != nil {
+		t.Fatalf("add: %v\n%s", err, out)
+	}
+	want := map[string]any{"id": "ticket", "connection": "github", "action": "create_issue",
+		"inputs": map[string]any{"labels": []string{"bug", "p1"}, "title": "One, two", "body": "{{ steps.a.text }}"}}
+	if body := daemonCalls(calls)[0].body; !reflect.DeepEqual(body["definition"], roundTrip(t, want)) {
+		t.Errorf("definition: %v", body)
+	}
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"show", "ops/nightly", "ticket"}, "connection: github\naction: create_issue\ninput_values: {\"labels\":[\"bug\"]}\n"},
+		{[]string{"test", "ops/nightly", "ticket", "--show"}, "connection github\naction create_issue (changes data, ask)\ninputs {\"labels\":[\"bug\"]}\n"},
+		{[]string{"test", "ops/nightly", "ticket"}, "Started test r1 of step ticket.\nIt does the action for real: Create an issue on github.\n"},
+	} {
+		if out, err := runCLI(t, client, append([]string{"job", "step"}, tc.args...)...); err != nil || !strings.Contains(out, tc.want) {
+			t.Errorf("%v: %v\n%s", tc.args, err, out)
+		}
+	}
+}
+
 // stepServer is a fake daemon. It records each call, and reply gives the
 // status and the answer to a call.
 func stepServer(t *testing.T, reply func(stepCall) (int, string)) (*APIClient, *[]stepCall) {

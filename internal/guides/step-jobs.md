@@ -1,7 +1,7 @@
 ---
 topic: step-jobs
 title: Step jobs
-description: Make a job of steps, write a command step, ask a person between two steps, test one step, read a failed try, retry from a step, and keep or undo a change.
+description: Make a job of steps, write a command step, ask a person between two steps, use a connection, test one step, read a failed try, retry from a step, and keep or undo a change.
 ---
 
 # Step jobs
@@ -12,7 +12,7 @@ A step job is a job with a list of steps in place of a prompt. Trebi runs the st
 
 A step job has the top-level `steps:` key in `JOB.md`. It has no prompt and no `harness:`. The body of the file is notes for a person.
 
-A step has one of five types:
+A step has one of six types:
 
 | Type | Keys | What it does |
 |---|---|---|
@@ -21,6 +21,7 @@ A step has one of five types:
 | prompt | `prompt` or `prompt_file` | starts a child run of the agent of the job and waits for its outputs |
 | job | `job` | starts a job of the workspace and waits for its outputs |
 | ask | `ask` | asks a person, and the run waits for the answer |
+| action | `connection` and `action` | does one action of a connection, or sends a message, with no agent and no command |
 
 A step can declare `outputs:`. A later step reads them as `steps.<id>.<field>` in `inputs:`, in `if:`, and in `{{ }}`. A step reads also the inputs of the job (`inputs.<name>`), and `run.id`, `run.date`, and `run.job`. A step reads only the steps before it.
 
@@ -89,6 +90,46 @@ After a Reject, only a step that handles it runs. A step handles it when its `if
 The wait does not count in the time limit of the run. It goes on through a restart of Trebi. A start of the same job while a run waits follows `session.if_running`. The default `queue` can collect many starts behind one question. For a job that asks and runs often, set `session.if_running: skip`.
 
 Use an ask step for each approval. A command step cannot ask: `trebi request create`, an action that needs an approval, and a request for a secret fail with the error `step_cannot_ask`.
+
+### Do an action of a connection
+
+An action step does one action of a connection of the job or its agent. `trebi connector operations <connection>` lists the actions and their fields. A channel connection and `email` also have the action `send`.
+
+```bash
+trebi job step add error-triage ticket --connection github --action create_issue --input repository=acme/api --input title=steps.triage.title --input 'labels=["bug","steps.triage.severity"]' --output number=integer
+trebi job step add error-triage tell --connection email --action send --input to=sam@example.com --input "subject=New error" --input 'text={{ steps.triage.summary }}'
+```
+
+```yaml
+  - id: ticket
+    connection: github
+    action: create_issue
+    inputs:
+      repository: acme/api
+      title: steps.triage.title
+      labels: [bug, steps.triage.severity]
+    outputs:
+      number: {type: integer}
+```
+
+`inputs:` are the fields of the action. A field can be a list or a flat map, in each step type. A reference in a list or a map keeps its type, and `{{ }}` gives text. `--input` reads a value that starts with `[` or `{` as JSON for this step type only. The fields of `send` are:
+
+| Field | Channel | Email |
+|---|---|---|
+| `to` | the id of a room | one or more addresses; required |
+| `person` | the id of a person, in place of `to` | – |
+| `subject` | – | text; required |
+| `text` | text; `text` or `attachments` is required | Markdown; required |
+| `format` | a text format of the connection | – |
+| `attachments` | files of the workspace | files of the workspace |
+
+The result is one JSON object. `outputs:` picks the fields that a later step reads. When the program does not give an object, the result is `text` and `count`. A `send` gives `sent`, `held`, `outbox_id`, `message_id`, and `inbox_id`. Do not give an output the name `status` or `exit`: the values of the step with these names hide it.
+
+- **Approval.** An action in the state `ask` waits for a person, as an ask step does, for 24 hours at most. After the approval, Trebi does the action one time. A Reject or no answer fails the step. An action in the state `off` fails the step.
+- **Contacts.** The contact rule of the agent applies to each message. When Trebi holds a message for a person, the step ends `ok` with "Held for a person", and the run goes on. The step then gives `held`. When the rule refuses the recipient, the step fails.
+- **Retry.** A `send` never makes a second message in the same run: a retry sends the same message. A new run (`runs retry --from <step>`) sends a new one. Another action that changes data gets no other try when its end is not known, for example at a time limit. Look at the connection before you retry. An action with `retry:` gets another try only after a clear failure.
+- **Time limit.** The default `timeout` is 10 minutes. The wait for a person does not count.
+- **Restart.** After a restart of Trebi, a wait, a read, and a `send` go on. Another action ends as `lost`, because it can be done already.
 
 ### A bad reference
 
@@ -164,13 +205,13 @@ json.dump({"rows": len(rows), "first": rows[0] if rows else ""}, sys.stdout)  # 
 
 ### Use a connection
 
-A command step and a check step have the connections of the job: those of the kit of the owner agent, and those of the `connectors:` list of `JOB.md`. They get the programs, the login, and the send mode of each connection, as an agent run of the job does. A fixed message needs no agent:
+For one action or one message, use an action step (see "Do an action of a connection"). A command step and a check step have the connections of the job: those of the kit of the owner agent, and those of the `connectors:` list of `JOB.md`. They get the programs, the login, and the send mode of each connection, as an agent run of the job does. A command can call them:
 
 ```yaml
 connectors: [slack]
 steps:
   - id: tell
-    run: trebi channel send --via slack --to '#ops' --text "The backup is done"
+    run: trebi channel send --via slack --to '#ops' --text "$(./report.sh)"
 ```
 
 An `env:` of the job or of the step wins over the environment of a connection. Trebi hides the secrets of a connection in the log and in the printed output. A connection with no login ends the run before its first step, with the end reason `connector_login`. Log in, then use `trebi runs retry <run>`.
@@ -200,6 +241,8 @@ Give `--from-run` or `--run-earlier`, not both. When a value has no source, the 
 **A test runs the step for real.** A step that sends mail or writes a file does so in a test too.
 
 A test is a run with the role `test`. It is not in the run counts, it sends no alert, and it wakes no agent. Its cost stays on the job. Trebi keeps the newest 20 tests of each job. A paused job can be tested. The step runs also when its `if:` is false. The first line of its log says so.
+
+A test of an action step does the action for real. `--show` says whether the action changes data and whether it is `on`, `ask`, or `off`.
 
 A test of an ask step sends you the question. Its title starts with "Test: ", and it waits 10 minutes at most.
 
@@ -232,7 +275,7 @@ trebi runs logs <run> --step upload --try 2 --output
 trebi runs logs <run> --step upload --follow
 ```
 
-`runs steps` lists each step with its status and its tries. A try holds its exit code, its end reason, its error, and the start of its printed output. The end reasons of a try are `exit`, `timeout`, `output`, `match`, `spawn`, `lost`, `kill`, `no_match`, `if`, `bypass`, `child`, `access`, `answered`, `rejected`, and `no_answer`. The last three are of an ask step. With `access`, `refused` names the connection that the job does not have.
+`runs steps` lists each step with its status and its tries. A try holds its exit code, its end reason, its error, and the start of its printed output. The end reasons of a try are `exit`, `timeout`, `output`, `match`, `spawn`, `lost`, `kill`, `no_match`, `if`, `bypass`, `child`, `access`, `answered`, `rejected`, and `no_answer`. The last three are of an ask step, or of an action step that needs an approval. With `access`, `refused` names the connection that the job does not have.
 
 `runs logs --step` prints the log of one try. `--try 2` selects the second try. With no `--try`, you get the last try. `--output` prints the printed output in place of the log. `--follow` prints each new line until the run ends.
 

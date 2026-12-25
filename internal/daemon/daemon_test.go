@@ -1165,3 +1165,77 @@ func TestJobStepDaemon(t *testing.T) {
 		t.Fatalf("the run list of the called job: %+v %v", list, err)
 	}
 }
+
+// TestActionStepAfterRestart: the next daemon has the connections before it
+// goes on with a step run. It does a read again, and never a write.
+func TestActionStepAfterRestart(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		read  bool
+		end   runs.StepEnd
+		calls int
+	}{{"a read", true, runs.StepEndExit, 2}, {"a write", false, runs.StepEndLost, 1}} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			home.SetBase(dir)
+			t.Setenv("TREBI_HOME", dir)
+			t.Cleanup(func() { home.SetBase("") })
+			ctx := context.Background()
+			// The first run of the program does not end.
+			tool, ran := filepath.Join(dir, "tool"), filepath.Join(dir, "ran")
+			writeFileAt(t, tool, "#!/bin/sh\necho x >> "+ran+"\n[ $(wc -l < "+ran+") -gt 1 ] || exec sleep 600\necho '{}'\n")
+			if err := os.Chmod(tool, 0o755); err != nil { //nolint:gosec // a test program
+				t.Fatal(err)
+			}
+			wsPath := filepath.Join(dir, "ws")
+			writeFileAt(t, filepath.Join(opsJobDir(t, wsPath, "act"), "JOB.md"),
+				"---\nruntime: steps\nconnectors: [tool]\nsteps:\n  - id: act\n    connection: tool\n    action: go\n---\n")
+			st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+			calls := func() int {
+				raw, _ := os.ReadFile(ran) // no file: no call
+				return strings.Count(string(raw), "x")
+			}
+
+			first := daemon.New(st, daemon.Options{})
+			ws, err := first.Workspaces.Add(ctx, wsPath, "demo-ws")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := first.Workspaces.RebuildIndex(ctx, ws); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := first.Connectors.Create(ctx, connectors.Connection{Type: "tool", Slug: "tool", From: connectors.FromInline, Manifest: &manifest.Manifest{
+				Schema: manifest.SchemaID, Name: "tool", Title: "Tool", Description: "Test connector.", Version: "1.0.0",
+				Actions: &manifest.Actions{Operations: []manifest.Operation{{Name: "go", Label: "Go", ReadOnly: tc.read, Default: manifest.OpOn, Command: []string{tool}}}},
+			}}); err != nil {
+				t.Fatal(err)
+			}
+			first.Start(ctx)
+			run, _, err := first.Runs.CreateAndLaunch(ctx, runs.LaunchOpts{JobConnectors: []string{"tool"}, CreateOpts: runs.CreateOpts{
+				WorkspaceID: ws.ID, JobID: indexID(t, st, ws.ID, "ops/act"), JobName: "ops/act", Kind: runs.KindJob,
+				Runtime: runs.RuntimeSteps, Reason: runs.ReasonManual, WorkingDir: dir,
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			waittest.Until(t, "the program to start", func() bool { return calls() == 1 })
+			first.Stop()
+
+			next := daemon.New(st, daemon.Options{})
+			next.Start(ctx)
+			defer next.Stop()
+			waittest.UntilWake(t, st.BusWake, "the run to end", func() bool {
+				r, err := next.Runs.Get(ctx, run.ID)
+				return err == nil && r.Status.IsTerminal()
+			})
+			rows, err := next.Runs.RunSteps(ctx, run.ID)
+			if err != nil || len(rows) != 1 || rows[0].EndReason != tc.end || calls() != tc.calls {
+				t.Fatalf("%d calls, rows %+v, err %v", calls(), rows, err)
+			}
+		})
+	}
+}
