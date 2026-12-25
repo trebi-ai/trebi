@@ -57,14 +57,6 @@ func TestEmailSendAgentOutsideContactsHeld(t *testing.T) {
 	}
 }
 
-func TestEmailSendBlockRefused(t *testing.T) {
-	f := newContactsFixture(t)
-	code, m := f.send(t, f.token(t, "run-block", "agent", "research"), "stranger@example.net")
-	if code != http.StatusBadRequest || errCode(m) != "validation" || len(f.heldItems(t)) != 0 {
-		t.Fatalf("block: %d %v", code, m)
-	}
-}
-
 func TestOutboxReleaseOnce(t *testing.T) {
 	f := newContactsFixture(t)
 	id := f.heldSend(t, f.token(t, "run-asker", "agent", "asker"))["outbox_id"].(string)

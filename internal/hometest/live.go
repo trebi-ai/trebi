@@ -1,4 +1,4 @@
-//go:build live || live_tui
+//go:build live
 
 package hometest
 

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/job"
@@ -30,7 +31,14 @@ type whenWorkspace struct {
 // path of the agent makes the same row with reason report.
 func TestFireWhenSkipRecords(t *testing.T) {
 	f := whenFixture(t)
-	f.fire()
+	f.fire(t)
+	var nextDue string
+	if err := f.st.DB().QueryRow(`SELECT next_due_at FROM schedules WHERE job_id=?`, f.job.ID).Scan(&nextDue); err != nil {
+		t.Fatal(err)
+	}
+	if next, err := time.Parse(time.RFC3339, nextDue); err != nil || !next.After(time.Now()) {
+		t.Fatalf("the schedule did not advance: next_due_at %q, %v", nextDue, err)
+	}
 	var runID, status, end, reason, harness, runtime string
 	if err := f.st.DB().QueryRow(`SELECT id, status, COALESCE(end_reason,''), COALESCE(reason,''), COALESCE(harness,''), runtime
 		FROM runs WHERE job_id=?`, f.job.ID).Scan(&runID, &status, &end, &reason, &harness, &runtime); err != nil {
@@ -125,9 +133,22 @@ func whenFixture(t *testing.T) *whenWorkspace {
 	return &whenWorkspace{cp: cp, st: st, wsID: ws.ID, job: row, agent: agent, jobDir: filepath.Join(wsPath, "agents", "a", "x")}
 }
 
-// fire claims one due entry of the job.
-func (w *whenWorkspace) fire() {
-	w.cp.fireOne(context.Background(), schedule.Row{WorkspaceID: w.wsID, JobID: w.job.ID, JobName: "a/x", Idx: 0, Spec: "@every 1h"})
+// fire makes the schedule of the job due and runs the schedule tick.
+func (w *whenWorkspace) fire(t *testing.T) {
+	t.Helper()
+	ctx := context.Background()
+	j, err := job.ParseFile(w.job.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.cp.Schedule.RecomputeFromJob(ctx, w.wsID, j, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
+	if _, err := w.st.DB().Exec(`UPDATE schedules SET next_due_at=? WHERE job_id=?`, past, w.job.ID); err != nil {
+		t.Fatal(err)
+	}
+	w.cp.FireDue(ctx)
 }
 
 // runCount is the count of the run rows of a job.

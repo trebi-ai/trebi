@@ -55,6 +55,9 @@ func TestEmailSendAgentOutsideContactsRefused(t *testing.T) {
 	if code != http.StatusBadRequest || errCode(m) != "validation" {
 		t.Fatalf("outside contact: %d %v", code, m)
 	}
+	if held := f.heldItems(t); len(held) != 0 {
+		t.Fatalf("a refused send is held: %v", held)
+	}
 	details, _ := m["error"].(map[string]any)["details"].(map[string]any)
 	if details["recipient"] != "j@x.io" || !strings.Contains(strings.Join(anyStrings(details["fix"]), "\n"), "contacts in AGENT.md of research") {
 		t.Fatalf("details = %v", details)

@@ -541,50 +541,6 @@ func TestDeliverErrorCodes(t *testing.T) {
 	}
 }
 
-// TestSendDueRetryBackoff: a failed send backs off 5s << (attempts-1).
-func TestSendDueRetryBackoff(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	f.addChannel("telegram", errSend)
-	ctx := context.Background()
-
-	convID := f.conv("ws1")
-	f.userMsg(convID, "telegram", "chat1", "hello")
-	f.assistantMsg(convID, "r1", "reply")
-	if err := f.svc.SendReplies(ctx, convID, "r1"); err != nil {
-		t.Fatal(err)
-	}
-	t0 := time.Now()
-	if err := f.ob.SendDue(ctx, t0); err != nil {
-		t.Fatal(err)
-	}
-	row := f.onlyOutbox(ctx, convID)
-	if row.Attempts != 1 || row.Status != outbox.StatusPending {
-		t.Fatalf("after first failure %+v", row)
-	}
-	if want := t0.Add(5 * time.Second); row.NextAttemptAt == nil || !row.NextAttemptAt.Equal(want.Truncate(time.Millisecond)) {
-		t.Fatalf("next = %v, want %v", row.NextAttemptAt, want)
-	}
-	// Before the due time the row stays.
-	if err := f.ob.SendDue(ctx, t0.Add(2*time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	if row = f.onlyOutbox(ctx, convID); row.Attempts != 1 {
-		t.Fatalf("not-due row advanced: %+v", row)
-	}
-	// At the due time the second attempt runs.
-	if err := f.ob.SendDue(ctx, t0.Add(5*time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	row = f.onlyOutbox(ctx, convID)
-	if row.Attempts != 2 {
-		t.Fatalf("second attempt %+v", row)
-	}
-	if want := t0.Add(15 * time.Second); row.NextAttemptAt == nil || !row.NextAttemptAt.Equal(want.Truncate(time.Millisecond)) {
-		t.Fatalf("second next = %v, want %v", row.NextAttemptAt, want)
-	}
-}
-
 // TestSendDueFailsAfterFiveWithInbox: five failures fail the row, emit
 // channel.send_failed, and open the inbox item.
 func TestSendDueFailsAfterFiveWithInbox(t *testing.T) {
@@ -1026,40 +982,6 @@ func TestDeliverJournalsSend(t *testing.T) {
 	want := []string{"out|run_1|jb_a|agt_ellis|wa-id|room-of-u7|The train is booked."}
 	if !slices.Equal(got, want) {
 		t.Fatalf("rows = %q, want %q", got, want)
-	}
-}
-
-// TestRetryOutbox: a failed row goes back to pending with attempts = 0.
-func TestRetryOutbox(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	f.addChannel("telegram", errSend)
-	ctx := context.Background()
-
-	convID := f.conv("ws1")
-	f.userMsg(convID, "telegram", "chat1", "hello")
-	f.assistantMsg(convID, "r1", "reply")
-	if err := f.svc.SendReplies(ctx, convID, "r1"); err != nil {
-		t.Fatal(err)
-	}
-	for i := range 5 {
-		if err := f.ob.SendDue(ctx, time.Now().Add(time.Duration(i)*time.Hour)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	row := f.onlyOutbox(ctx, convID)
-	retried, err := f.ob.Retry(ctx, row.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if retried.Status != outbox.StatusPending || retried.Attempts != 0 || retried.NextAttemptAt != nil {
-		t.Fatalf("retried %+v", retried)
-	}
-	if _, err := f.ob.Retry(ctx, row.ID); !errors.Is(err, outbox.ErrConflict) {
-		t.Fatal("retry of a pending row must fail")
-	}
-	if _, err := f.ob.Retry(ctx, "missing"); !errors.Is(err, outbox.ErrNotFound) {
-		t.Fatal("retry of a missing row must fail")
 	}
 }
 

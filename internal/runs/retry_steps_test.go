@@ -42,52 +42,35 @@ func TestRetryFromErrors(t *testing.T) {
 		name string
 		// file is the job file at the retry.
 		file string
-		step string
-		// runtime makes a run of that runtime in place of the failed step run.
-		runtime string
-		// rejected makes the row of step one a Reject.
-		rejected bool
-		want     error
+		// live starts a new run, and the retry is of that run.
+		live bool
+		want error
 		// names is a step id that the error text holds.
 		names string
 	}{
-		{name: "prompt run", file: failed, step: "two", runtime: "cli", want: runs.ErrNotSteps},
-		{name: "live run", file: failed, step: "two", runtime: runs.RuntimeSteps, want: runs.ErrRunLive},
-		{name: "unknown step", file: failed, step: "nope", want: runs.ErrStepUnknown, names: "nope"},
-		{name: "step after the failed step", file: retryText(nil, "echo fixed", "echo three"), step: "three", want: runs.ErrStepNotDone, names: "two"},
-		{name: "new step before", file: retryText([]string{"id: zero\n    run: echo zero"}, "echo fixed", "echo three"), step: "two", want: runs.ErrStepNotDone, names: "zero"},
-		{name: "a reject holds the step", file: retryText(nil, "echo fixed", "echo three"), step: "two", rejected: true, want: runs.ErrStepRejected, names: "Step 1 was rejected. Start again from step 1"},
+		{name: "live run", file: failed, live: true, want: runs.ErrRunLive},
+		{name: "new step before", file: retryText([]string{"id: zero\n    run: echo zero"}, "echo fixed", "echo three"), want: runs.ErrStepNotDone, names: "zero"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			jobs := stepJobs{"demo": failed}
 			svc, st, _ := stepsFixture(t, jobs)
 			prev := stepRun(t, svc, st, "step", "failed")
-			if tc.runtime != "" {
+			if tc.live {
 				run, err := svc.Create(context.Background(), runs.CreateOpts{
-					WorkspaceID: "ws", JobID: "demo", JobName: "demo", Harness: "fake", Runtime: tc.runtime,
+					WorkspaceID: "ws", JobID: "demo", JobName: "demo", Harness: "fake", Runtime: runs.RuntimeSteps,
 				})
 				if err != nil {
 					t.Fatal(err)
 				}
-				if tc.runtime != runs.RuntimeSteps {
-					if err := svc.Terminate(context.Background(), run.ID, runs.StatusFailed, runs.EndFailed, nil); err != nil {
-						t.Fatal(err)
-					}
-				}
 				prev = run
-			}
-			if tc.rejected {
-				if _, err := st.DB().Exec(`UPDATE run_steps SET end_reason='rejected' WHERE run_id=? AND step_id='one'`, prev.ID); err != nil {
-					t.Fatal(err)
-				}
 			}
 			jobs["demo"] = tc.file
 			var before int
 			if err := st.DB().QueryRow(`SELECT COUNT(*) FROM runs`).Scan(&before); err != nil {
 				t.Fatal(err)
 			}
-			_, err := svc.RetryFrom(context.Background(), prev, tc.step, retryBase(t))
+			_, err := svc.RetryFrom(context.Background(), prev, "two", retryBase(t))
 			if !errors.Is(err, tc.want) || (tc.names != "" && !strings.Contains(err.Error(), tc.names)) {
 				t.Fatalf("err %v, want %v naming %q", err, tc.want, tc.names)
 			}

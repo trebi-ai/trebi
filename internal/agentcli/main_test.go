@@ -1,5 +1,3 @@
-//go:build !live_tui
-
 package agentcli
 
 import (

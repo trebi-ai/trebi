@@ -67,10 +67,3 @@ assert the coarse screen classifier instead.
   never loosen a predicate without new goldens. `info.txt` records versions.
 - Capture first-run dialogs from a fresh temp dir/profile when possible.
 - Synthetic cases stay in `tool_test.go`; fixtures are for realism.
-
-## Live smoke (`-tags live_tui`)
-
-`go test -tags live_tui -run TestLiveTUISmoke ./internal/agentcli/` launches every
-harness found on `PATH` in a throwaway pane and requires ready within
-60s (startup dialogs included); missing binaries skip. Not part of default
-`go test ./...` — the tag keeps it out of CI.

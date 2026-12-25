@@ -263,7 +263,20 @@ func TestRetryCancelGuards(t *testing.T) {
 	t.Parallel()
 	ob, st := newService(t, &scripted{errs: []error{outbox.Permanent{Err: errors.New("x")}}})
 	ctx := t.Context()
+	pending := func(r outbox.Row, err error) {
+		t.Helper()
+		if err != nil || r.Status != outbox.StatusPending || r.Attempts != 0 || r.NextAttemptAt != nil || r.ErrorMessage != "" {
+			t.Fatalf("retry = %+v, %v", r, err)
+		}
+	}
 	r := enqueue(t, ob, "")
+	if err := ob.SendDue(ctx, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if failed, err := ob.Get(ctx, r.ID); err != nil || failed.Status != outbox.StatusFailed || failed.Attempts != 1 {
+		t.Fatalf("failed row = %+v, %v", failed, err)
+	}
+	pending(ob.Retry(ctx, r.ID))
 	if _, err := ob.Retry(ctx, r.ID); !errors.Is(err, outbox.ErrConflict) {
 		t.Fatalf("retry pending = %v, want conflict", err)
 	}
@@ -277,10 +290,7 @@ func TestRetryCancelGuards(t *testing.T) {
 	if _, err := ob.Cancel(ctx, r.ID); !errors.Is(err, outbox.ErrConflict) {
 		t.Fatalf("cancel canceled = %v, want conflict", err)
 	}
-	retried, err := ob.Retry(ctx, r.ID)
-	if err != nil || retried.Status != outbox.StatusPending || retried.Attempts != 0 || retried.ErrorMessage != "" {
-		t.Fatalf("retry = %+v, %v", retried, err)
-	}
+	pending(ob.Retry(ctx, r.ID))
 	if _, err := ob.Retry(ctx, "missing"); !errors.Is(err, outbox.ErrNotFound) {
 		t.Fatalf("retry missing = %v", err)
 	}

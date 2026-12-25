@@ -28,8 +28,10 @@ func TestIsolated(t *testing.T) {
 			t.Errorf("%s ran: %v %s", name, err, out)
 		}
 	}
-	if !slices.Contains(vendorBins(), "opencode2") || !slices.Contains(vendorBins(), "cursor-agent") {
-		t.Fatalf("vendorBins misses a harness: %v", vendorBins())
+	for _, name := range []string{"opencode2", "cursor-agent", "tailscale", "uv"} {
+		if !slices.Contains(vendorBins(), name) {
+			t.Errorf("vendorBins misses %s: %v", name, vendorBins())
+		}
 	}
 }
 
@@ -79,28 +81,5 @@ func TestVendorBinsHasToolbed(t *testing.T) {
 	}
 	if got, err := filepath.Rel(os.TempDir(), home.ToolbedDir()); err != nil || strings.HasPrefix(got, "..") {
 		t.Fatalf("ToolbedDir %s is not under %s", home.ToolbedDir(), os.TempDir())
-	}
-}
-
-// TestVendorBinsHasTailscale proves that a test cannot change the rules of
-// the real private network.
-func TestVendorBinsHasTailscale(t *testing.T) {
-	if !slices.Contains(vendorBins(), "tailscale") {
-		t.Fatalf("vendorBins misses tailscale: %v", vendorBins())
-	}
-	out, err := exec.Command("tailscale", "serve", "status").CombinedOutput()
-	if err == nil || !strings.Contains(string(out), "hometest") {
-		t.Errorf("tailscale ran: %v %s", err, out)
-	}
-}
-
-// TestVendorBinsHasUV proves that a test cannot start the real uv.
-func TestVendorBinsHasUV(t *testing.T) {
-	if !slices.Contains(vendorBins(), "uv") {
-		t.Fatalf("vendorBins misses uv: %v", vendorBins())
-	}
-	out, err := exec.Command("uv", "--version").CombinedOutput()
-	if err == nil || !strings.Contains(string(out), "hometest") {
-		t.Errorf("uv ran: %v %s", err, out)
 	}
 }
