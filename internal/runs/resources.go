@@ -882,8 +882,8 @@ func (s *Service) addTranscript(ctx context.Context, run *Run, fold *sessionuse.
 // addPolicyTranscript adds the tool calls of the session file of run to
 // fold, as the policy of the harness reads them.
 func (s *Service) addPolicyTranscript(run *Run, fold *sessionuse.Fold) error {
-	turns, err := s.harnessTurns(run)
-	if err != nil {
+	turns, err := run.SessionTurns()
+	if err != nil && !errors.Is(err, ErrNoSessionFile) && !errors.Is(err, agentcli.ErrTranscriptUnsupported) {
 		return err
 	}
 	for _, c := range transcriptCalls(turns) {
@@ -892,32 +892,37 @@ func (s *Service) addPolicyTranscript(run *Run, fold *sessionuse.Fold) error {
 	return nil
 }
 
-// harnessTurns reads the turns of the vendor session file of run. It is
-// the file that the Session tab reads (readTranscript of the API). A run
-// with no session, a harness with no parser, and a session with no file
-// give no turns and no error.
-func (s *Service) harnessTurns(run *Run) ([]agentcli.Turn, error) {
-	if run.SessionID == "" {
-		return nil, nil
+// ErrNoSessionFile means that a run has no vendor session file.
+var ErrNoSessionFile = errors.New("no session file")
+
+// SessionFile gives the reader of the harness of the run and the path of the
+// vendor session file. It does not check that the file exists.
+func (r *Run) SessionFile() (agentcli.Tool, string, error) {
+	tool, ok := agentcli.ByName(r.Harness)
+	if !ok || r.SessionID == "" {
+		return nil, "", ErrNoSessionFile
 	}
-	tool, ok := agentcli.ByName(run.Harness)
-	if !ok {
-		return nil, nil
-	}
-	workingDir := agentcli.TranscriptWorkingDir(run.Harness, run.WorkingDir, run.StartedAt)
-	path, err := tool.TranscriptPath(home.HarnessDir(run.Harness), workingDir, run.SessionID)
+	workingDir := agentcli.TranscriptWorkingDir(r.Harness, r.WorkingDir, r.StartedAt)
+	path, err := tool.TranscriptPath(home.HarnessDir(r.Harness), workingDir, r.SessionID)
 	if err != nil {
-		return nil, nil //nolint:nilerr // a session with no file has nothing to read
+		return nil, "", fmt.Errorf("%w: %w", ErrNoSessionFile, err)
+	}
+	return tool, path, nil
+}
+
+// SessionTurns reads the turns of the vendor session file. It returns
+// ErrNoSessionFile when there is no file, and
+// agentcli.ErrTranscriptUnsupported when the harness has no parser.
+func (r *Run) SessionTurns() ([]agentcli.Turn, error) {
+	tool, path, err := r.SessionFile()
+	if err != nil {
+		return nil, err
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, nil //nolint:nilerr // a session with no file has nothing to read
+		return nil, fmt.Errorf("%w: %w", ErrNoSessionFile, err)
 	}
-	turns, err := tool.ParseTranscript(bytes.NewReader(data))
-	if errors.Is(err, agentcli.ErrTranscriptUnsupported) {
-		return nil, nil //nolint:nilerr // a harness with no transcript format has nothing to read
-	}
-	return turns, err
+	return tool.ParseTranscript(bytes.NewReader(data))
 }
 
 // LastReply gives the last answer text of a run, as it can go to a chat: ""
@@ -925,9 +930,9 @@ func (s *Service) harnessTurns(run *Run) ([]agentcli.Turn, error) {
 func (s *Service) LastReply(ctx context.Context, run *Run) (string, error) {
 	turns, err := s.CLITurns(ctx, run.ID)
 	if err == nil && len(turns) == 0 {
-		turns, err = s.harnessTurns(run)
+		turns, err = run.SessionTurns()
 	}
-	if err != nil {
+	if err != nil && !errors.Is(err, ErrNoSessionFile) && !errors.Is(err, agentcli.ErrTranscriptUnsupported) {
 		return "", err
 	}
 	for _, t := range slices.Backward(turns) {

@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"database/sql"
@@ -238,30 +237,13 @@ func (c *ControlPlane) transcriptTail(ctx context.Context, runID string, n int) 
 		}
 	}
 	var turns []agentcli.Turn
-	switch {
-	case run.Runtime == "cli":
+	if run.Runtime == "cli" {
 		turns, err = c.Runs.CLITurns(ctx, run.ID)
-		if err != nil {
-			return ""
-		}
-	default:
-		tool, ok := agentcli.ByName(run.Harness)
-		if !ok || run.SessionID == "" {
-			return ""
-		}
-		workingDir := agentcli.TranscriptWorkingDir(run.Harness, run.WorkingDir, run.StartedAt)
-		path, err := tool.TranscriptPath(home.HarnessDir(run.Harness), workingDir, run.SessionID)
-		if err != nil {
-			return ""
-		}
-		data, readErr := os.ReadFile(path)
-		if readErr != nil {
-			return ""
-		}
-		turns, err = tool.ParseTranscript(bytes.NewReader(data))
-		if err != nil {
-			return ""
-		}
+	} else {
+		turns, err = run.SessionTurns()
+	}
+	if err != nil {
+		return ""
 	}
 	if len(turns) > n {
 		turns = turns[len(turns)-n:]

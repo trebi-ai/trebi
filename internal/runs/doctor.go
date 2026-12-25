@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -15,7 +16,7 @@ import (
 
 	agentwire "github.com/trebi-ai/agent-wire"
 	config "github.com/trebi-ai/trebi/internal/config"
-	"github.com/trebi-ai/trebi/internal/flight"
+	"golang.org/x/sync/singleflight"
 )
 
 // Finding is one doctor row. The API maps these onto the alerts finding
@@ -62,7 +63,7 @@ var doctorCache struct {
 	at       time.Time
 	findings []Finding
 	// flt collapses concurrent misses into one probe round.
-	flt flight.Group[string, []Finding]
+	flt singleflight.Group
 }
 
 // doctorProbeKey invalidates the cache when the environment under test (PATH,
@@ -87,7 +88,7 @@ func (s *Service) HarnessFindings(ctx context.Context) []Finding {
 
 	// One probe round at a time: concurrent misses share the result instead
 	// of stacking vendor process spawns (plan 2026-09-26 H).
-	out, err := doctorCache.flt.Do(key, func() ([]Finding, error) {
+	out, err, _ := doctorCache.flt.Do(key, func() (any, error) {
 		doctorCache.mu.Lock()
 		if doctorCache.key == key && time.Since(doctorCache.at) < doctorCacheTTL && doctorCache.findings != nil {
 			cached := append([]Finding(nil), doctorCache.findings...)
@@ -113,7 +114,7 @@ func (s *Service) HarnessFindings(ctx context.Context) []Finding {
 	if err != nil {
 		return nil
 	}
-	return append([]Finding(nil), out...)
+	return slices.Clone(out.([]Finding))
 }
 
 // probeHarnessFindings runs one parallel probe round over every tool.

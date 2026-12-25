@@ -460,15 +460,10 @@ func (c *ControlPlane) IngestTurns(ctx context.Context, runID string) {
 }
 
 func (c *ControlPlane) ingestRun(ctx context.Context, run *runs.Run) {
-	if run.ConversationID == "" || run.SessionID == "" {
+	if run.ConversationID == "" {
 		return
 	}
-	tool, ok := agentcli.ByName(run.Harness)
-	if !ok {
-		return
-	}
-	workingDir := agentcli.TranscriptWorkingDir(run.Harness, run.WorkingDir, run.StartedAt)
-	path, err := tool.TranscriptPath(home.HarnessDir(run.Harness), workingDir, run.SessionID)
+	tool, path, err := run.SessionFile()
 	if err != nil {
 		return
 	}

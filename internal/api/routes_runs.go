@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"database/sql"
@@ -1293,9 +1292,6 @@ func (s *Server) attachScreenLoop(ctx context.Context, conn *websocket.Conn, ses
 	}
 }
 
-// errNoTranscript means that a run has no transcript source.
-var errNoTranscript = errors.New("no transcript")
-
 func (s *Server) handleRunTranscript(w http.ResponseWriter, r *http.Request) {
 	if !s.requireRunCovered(w, r, r.PathValue("id")) {
 		return
@@ -1307,16 +1303,18 @@ func (s *Server) handleRunTranscript(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.URL.Query().Get("raw") == "1" {
 		if _, live := s.cliTranscript(r.Context(), run); !live {
-			if data, _, found := s.readTranscript(run); found {
-				w.Header().Set("Content-Type", "application/x-ndjson")
-				_, _ = w.Write(data)
-				return
+			if _, path, err := run.SessionFile(); err == nil {
+				if data, err := os.ReadFile(path); err == nil {
+					w.Header().Set("Content-Type", "application/x-ndjson")
+					_, _ = w.Write(data)
+					return
+				}
 			}
 		}
 	}
 	turns, err := s.transcriptTurns(r.Context(), run)
 	switch {
-	case errors.Is(err, errNoTranscript):
+	case errors.Is(err, runs.ErrNoSessionFile):
 		writeErr(w, http.StatusNotFound, "not_found", "no transcript")
 		return
 	case errors.Is(err, agentcli.ErrTranscriptUnsupported):
@@ -1338,18 +1336,14 @@ func (s *Server) handleRunTranscript(w http.ResponseWriter, r *http.Request) {
 }
 
 // transcriptTurns reads the turns of a run: the wire events of a CLI run
-// first, then the vendor session file. It returns errNoTranscript when no
+// first, then the vendor session file. It returns runs.ErrNoSessionFile when no
 // source exists, and agentcli.ErrTranscriptUnsupported when the harness has
 // no parser.
 func (s *Server) transcriptTurns(ctx context.Context, run *runs.Run) ([]agentcli.Turn, error) {
 	if turns, ok := s.cliTranscript(ctx, run); ok {
 		return turns, nil
 	}
-	data, tool, found := s.readTranscript(run)
-	if !found {
-		return nil, errNoTranscript
-	}
-	return tool.ParseTranscript(bytes.NewReader(data))
+	return run.SessionTurns()
 }
 
 // runSummary is the run of GET /v1/runs/{id}/activity, in plain terms.
@@ -1421,7 +1415,7 @@ func (s *Server) handleRunChapters(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	turns, err := s.transcriptTurns(ctx, run)
-	if err != nil && !errors.Is(err, errNoTranscript) && !errors.Is(err, agentcli.ErrTranscriptUnsupported) {
+	if err != nil && !errors.Is(err, runs.ErrNoSessionFile) && !errors.Is(err, agentcli.ErrTranscriptUnsupported) {
 		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
@@ -1482,26 +1476,6 @@ func (s *Server) cliTranscript(ctx context.Context, run *runs.Run) ([]agentcli.T
 		}
 	}
 	return nil, false
-}
-
-func (s *Server) readTranscript(run *runs.Run) ([]byte, agentcli.Tool, bool) {
-	if run.SessionID == "" {
-		return nil, nil, false
-	}
-	tool, ok := agentcli.ByName(run.Harness)
-	if !ok {
-		return nil, nil, false
-	}
-	workingDir := agentcli.TranscriptWorkingDir(run.Harness, run.WorkingDir, run.StartedAt)
-	path, err := tool.TranscriptPath(home.HarnessDir(run.Harness), workingDir, run.SessionID)
-	if err != nil {
-		return nil, nil, false
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, nil, false
-	}
-	return data, tool, true
 }
 
 const (

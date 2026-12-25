@@ -562,14 +562,10 @@ func (s *Service) continueConversation(ctx context.Context, opts *LaunchOpts) ma
 	if opts.Harness != "" && prev.Harness != opts.Harness {
 		return nil
 	}
-	if tool, ok := agentcli.ByName(prev.Harness); ok {
-		dir := agentcli.TranscriptWorkingDir(prev.Harness, prev.WorkingDir, prev.StartedAt)
-		path, err := tool.TranscriptPath(home.HarnessDir(prev.Harness), dir, prev.SessionID)
-		if err == nil {
-			if _, statErr := os.Stat(path); statErr != nil {
-				opts.PreviousRunID = prev.ID
-				return map[string]string{"from": prev.ID, "because": "session file not found"}
-			}
+	if _, path, err := prev.SessionFile(); err == nil {
+		if _, statErr := os.Stat(path); statErr != nil {
+			opts.PreviousRunID = prev.ID
+			return map[string]string{"from": prev.ID, "because": "session file not found"}
 		}
 	}
 	opts.ResumeSessionID = prev.harnessSessionID()
@@ -581,12 +577,10 @@ func (s *Service) continueConversation(ctx context.Context, opts *LaunchOpts) ma
 // harnessSessionID returns the id that the harness resumes. A codex pane run
 // stores the trebi id, so the codex id comes from its rollout file name.
 func (r *Run) harnessSessionID() string {
-	if r.Harness != agentcli.Codex || r.Runtime != "tui" || r.SessionID == "" {
+	if r.Harness != agentcli.Codex || r.Runtime != "tui" {
 		return r.SessionID
 	}
-	tool, _ := agentcli.ByName(agentcli.Codex)
-	dir := agentcli.TranscriptWorkingDir(r.Harness, r.WorkingDir, r.StartedAt)
-	path, err := tool.TranscriptPath(home.HarnessDir(r.Harness), dir, r.SessionID)
+	_, path, err := r.SessionFile()
 	if err != nil {
 		return r.SessionID
 	}
