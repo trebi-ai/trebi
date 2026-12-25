@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"io"
 
 	"github.com/jedib0t/go-pretty/v6/table"
 	"github.com/trebi-ai/trebi/internal/request"
@@ -85,30 +86,17 @@ func inboxOpCommand(op, usage string, wsFlag cli.Flag, kinds string) *cli.Comman
 			case len(body.IDs) == 0:
 				return fmt.Errorf("usage: trebi inbox %s <id>... | --all", op)
 			}
-			client, err := clientFor(c)
-			if err != nil {
-				return err
-			}
-			var out struct {
+			return show(c, request.BuildInboxApply(body), func(w io.Writer, out struct {
 				Updated []string `json:"updated"`
-			}
-			if err := client.DoHTTP(request.BuildInboxApply(body), &out); err != nil {
-				return err
-			}
-			if c.Bool("json") {
-				return encodeJSON(c, out)
-			}
-			fmt.Fprintf(outWriter(c), "%s: %d item(s)\n", op, len(out.Updated))
-			return nil
+			}) error {
+				fmt.Fprintf(w, "%s: %d item(s)\n", op, len(out.Updated))
+				return nil
+			})
 		},
 	}
 }
 
 func runInboxList(_ context.Context, c *cli.Command) error {
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
 	q := request.InboxQuery{
 		Kind: c.String("kind"), Query: c.String("query"), Unread: c.Bool("unread"),
 		AlertKind: c.String("alert-kind"), Connector: c.String("connection"), Person: c.String("person"), Cursor: c.String("cursor"), Limit: c.Int("limit"),
@@ -119,33 +107,27 @@ func runInboxList(_ context.Context, c *cli.Command) error {
 	if w := workspaceArg(c); w != "" {
 		q.Workspace = resolveWorkspaceHint(c, w)
 	}
-	var body struct {
+	return show(c, get(request.BuildInboxListPath(q)), func(w io.Writer, body struct {
 		Items      []map[string]any `json:"items"`
 		NextCursor string           `json:"next_cursor,omitempty"`
 		Counts     map[string]any   `json:"counts"`
-	}
-	if err := client.GetJSON(request.BuildInboxListPath(q), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	w := outWriter(c)
-	tbl := newTable(w, []string{"ID", "Kind", "Read", "Title", "Created"})
-	for _, it := range body.Items {
-		read := "unread"
-		if b, _ := it["read"].(bool); b {
-			read = "read"
+	}) error {
+		tbl := newTable(w, []string{"ID", "Kind", "Read", "Title", "Created"})
+		for _, it := range body.Items {
+			read := "unread"
+			if b, _ := it["read"].(bool); b {
+				read = "read"
+			}
+			tbl.AppendRow(table.Row{
+				mapStr(it, "id"), mapStr(it, "kind"), read, mapStr(it, "title"), mapStr(it, "created_at"),
+			})
 		}
-		tbl.AppendRow(table.Row{
-			mapStr(it, "id"), mapStr(it, "kind"), read, mapStr(it, "title"), mapStr(it, "created_at"),
-		})
-	}
-	renderTable(tbl)
-	if body.NextCursor != "" {
-		fmt.Fprintf(w, "next: --cursor %s\n", body.NextCursor)
-	}
-	return nil
+		renderTable(tbl)
+		if body.NextCursor != "" {
+			fmt.Fprintf(w, "next: --cursor %s\n", body.NextCursor)
+		}
+		return nil
+	})
 }
 
 func runInboxShow(_ context.Context, c *cli.Command) error {
@@ -153,40 +135,30 @@ func runInboxShow(_ context.Context, c *cli.Command) error {
 	if id == "" {
 		return fmt.Errorf("usage: trebi inbox show <id>")
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body map[string]any
-	if err := client.DoHTTP(request.BuildInboxGet(id), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	yes := func(k string) string {
-		if b, _ := body[k].(bool); b {
-			return "yes"
+	return show(c, request.BuildInboxGet(id), func(w io.Writer, body map[string]any) error {
+		yes := func(k string) string {
+			if b, _ := body[k].(bool); b {
+				return "yes"
+			}
+			return "no"
 		}
-		return "no"
-	}
-	w := outWriter(c)
-	fmt.Fprintf(w, "ID:      %s\n", mapStr(body, "id"))
-	fmt.Fprintf(w, "Kind:    %s\n", mapStr(body, "kind"))
-	fmt.Fprintf(w, "Read:    %s\n", yes("read"))
-	done := yes("done")
-	if by := mapStr(body, "done_by"); by != "" {
-		done += " (" + by + ")"
-	}
-	fmt.Fprintf(w, "Done:    %s\n", done)
-	fmt.Fprintf(w, "Title:   %s\n", mapStr(body, "title"))
-	if b := mapStr(body, "body"); b != "" {
-		fmt.Fprintf(w, "Body:    %s\n", b)
-	}
-	if h := mapStr(body, "hint"); h != "" {
-		fmt.Fprintf(w, "Hint:    %s\n", h)
-	}
-	return nil
+		fmt.Fprintf(w, "ID:      %s\n", mapStr(body, "id"))
+		fmt.Fprintf(w, "Kind:    %s\n", mapStr(body, "kind"))
+		fmt.Fprintf(w, "Read:    %s\n", yes("read"))
+		done := yes("done")
+		if by := mapStr(body, "done_by"); by != "" {
+			done += " (" + by + ")"
+		}
+		fmt.Fprintf(w, "Done:    %s\n", done)
+		fmt.Fprintf(w, "Title:   %s\n", mapStr(body, "title"))
+		if b := mapStr(body, "body"); b != "" {
+			fmt.Fprintf(w, "Body:    %s\n", b)
+		}
+		if h := mapStr(body, "hint"); h != "" {
+			fmt.Fprintf(w, "Hint:    %s\n", h)
+		}
+		return nil
+	})
 }
 
 func alertsCommand() *cli.Command {
@@ -203,31 +175,21 @@ func alertsCommand() *cli.Command {
 }
 
 func runAlerts(_ context.Context, c *cli.Command) error {
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body struct {
+	return show(c, get(request.BuildAlertsPath(c.String("since"), c.Int("limit"))), func(w io.Writer, body struct {
 		Alerts []map[string]any `json:"alerts"`
-	}
-	if err := client.GetJSON(request.BuildAlertsPath(c.String("since"), c.Int("limit")), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	w := outWriter(c)
-	tbl := newTable(w, []string{"Seq", "Topic", "Kind", "Subject", "Time"})
-	for _, a := range body.Alerts {
-		attrs, _ := a["attrs"].(map[string]any)
-		tbl.AppendRow(table.Row{
-			mapStr(a, "seq"),
-			mapStr(a, "topic"),
-			mapStr(attrs, "kind"),
-			mapStr(attrs, "subject"),
-			mapStr(a, "ts"),
-		})
-	}
-	renderTable(tbl)
-	return nil
+	}) error {
+		tbl := newTable(w, []string{"Seq", "Topic", "Kind", "Subject", "Time"})
+		for _, a := range body.Alerts {
+			attrs, _ := a["attrs"].(map[string]any)
+			tbl.AppendRow(table.Row{
+				mapStr(a, "seq"),
+				mapStr(a, "topic"),
+				mapStr(attrs, "kind"),
+				mapStr(attrs, "subject"),
+				mapStr(a, "ts"),
+			})
+		}
+		renderTable(tbl)
+		return nil
+	})
 }

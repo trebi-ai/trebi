@@ -122,7 +122,7 @@ func runsCommand() *cli.Command {
 					if id == "" {
 						return fmt.Errorf("usage: trebi runs actions <id>")
 					}
-					return showJSON(c, request.BuildRunActivity(id))
+					return show[map[string]any](c, request.BuildRunActivity(id), nil)
 				},
 			},
 			{
@@ -407,18 +407,9 @@ func runRunsWatch(ctx context.Context, c *cli.Command) error {
 }
 
 func runRunsTimeline(_ context.Context, c *cli.Command) error {
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body map[string]any
-	if err := client.GetJSON(request.BuildRunTimelinePath(c.Args().Get(0)), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	return renderTimeline(outWriter(c), body)
+	return show(c, get(request.BuildRunTimelinePath(c.Args().Get(0))), func(w io.Writer, body map[string]any) error {
+		return renderTimeline(w, body)
+	})
 }
 
 // runRunView answers `trebi runs <view> <id> [--json]`. With --json it
@@ -734,29 +725,17 @@ func runRunsKill(_ context.Context, c *cli.Command) error {
 }
 
 func runRunsResume(_ context.Context, c *cli.Command) error {
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var out map[string]any
-	if err := client.DoHTTP(request.BuildRunResume(c.Args().Get(0)), &out); err != nil {
-		return err
-	}
-	fmt.Fprintf(outWriter(c), "run %v status=%v\n", out["id"], out["status"])
-	return nil
+	return show(c, request.BuildRunResume(c.Args().Get(0)), func(w io.Writer, out map[string]any) error {
+		fmt.Fprintf(w, "run %v status=%v\n", out["id"], out["status"])
+		return nil
+	})
 }
 
 func runRunsReplay(_ context.Context, c *cli.Command) error {
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var out map[string]any
-	if err := client.DoHTTP(request.BuildRunReplay(c.Args().Get(0)), &out); err != nil {
-		return err
-	}
-	fmt.Fprintf(outWriter(c), "run %v status=%v\n", out["id"], out["status"])
-	return nil
+	return show(c, request.BuildRunReplay(c.Args().Get(0)), func(w io.Writer, out map[string]any) error {
+		fmt.Fprintf(w, "run %v status=%v\n", out["id"], out["status"])
+		return nil
+	})
 }
 
 func runRunsRetry(_ context.Context, c *cli.Command) error {
@@ -764,36 +743,28 @@ func runRunsRetry(_ context.Context, c *cli.Command) error {
 	if id == "" {
 		return fmt.Errorf("usage: trebi runs retry <id>")
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	req := request.BuildRunsRetry(id, c.String("from"))
-	var out map[string]any
-	if err := client.DoHTTP(req, &out); err != nil {
-		return err
-	}
-	w := outWriter(c)
-	switch action := mapStr(out, "action"); action {
-	case "retry_from_step":
-		run, _ := out["run"].(map[string]any)
-		line := fmt.Sprintf("Started %s at step %s.", mapStr(run, "id"), mapStr(out, "from_step"))
-		if copied, _ := out["copied_steps"].([]any); len(copied) > 0 {
-			ids := make([]string, len(copied))
-			for i, id := range copied {
-				ids[i], _ = id.(string)
+	return show(c, request.BuildRunsRetry(id, c.String("from")), func(w io.Writer, out map[string]any) error {
+		switch action := mapStr(out, "action"); action {
+		case "retry_from_step":
+			run, _ := out["run"].(map[string]any)
+			line := fmt.Sprintf("Started %s at step %s.", mapStr(run, "id"), mapStr(out, "from_step"))
+			if copied, _ := out["copied_steps"].([]any); len(copied) > 0 {
+				ids := make([]string, len(copied))
+				for i, id := range copied {
+					ids[i], _ = id.(string)
+				}
+				line += " Steps " + joinAnd(ids) + " reuse their outputs."
+			} else {
+				line += " No step reuses outputs."
 			}
-			line += " Steps " + joinAnd(ids) + " reuse their outputs."
-		} else {
-			line += " No step reuses outputs."
+			fmt.Fprintln(w, line)
+		case "":
+			fmt.Fprintf(w, "run %v status=%v\n", out["id"], out["status"])
+		default:
+			fmt.Fprintf(w, "retry %s action=%s\n", id, action)
 		}
-		fmt.Fprintln(w, line)
-	case "":
-		fmt.Fprintf(w, "run %v status=%v\n", out["id"], out["status"])
-	default:
-		fmt.Fprintf(w, "retry %s action=%s\n", id, action)
-	}
-	return nil
+		return nil
+	})
 }
 
 // joinAnd joins a list as "a, b and c".
@@ -958,24 +929,14 @@ func runRunsMark(_ context.Context, c *cli.Command) error {
 	if status == "" && !clear {
 		return fmt.Errorf("usage: trebi runs mark <id> success|failed|skipped (or --clear)")
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	req := request.BuildRunMark(id, status, c.String("note"), clear)
-	var out map[string]any
-	if err := client.DoHTTP(req, &out); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, out)
-	}
-	if outcome, ok := out["outcome"].(map[string]any); ok {
-		fmt.Fprintf(outWriter(c), "run %v status=%v outcome=%v\n", out["id"], out["status"], outcome["status"])
+	return show(c, request.BuildRunMark(id, status, c.String("note"), clear), func(w io.Writer, out map[string]any) error {
+		if outcome, ok := out["outcome"].(map[string]any); ok {
+			fmt.Fprintf(w, "run %v status=%v outcome=%v\n", out["id"], out["status"], outcome["status"])
+			return nil
+		}
+		fmt.Fprintf(w, "run %v status=%v outcome=cleared\n", out["id"], out["status"])
 		return nil
-	}
-	fmt.Fprintf(outWriter(c), "run %v status=%v outcome=cleared\n", out["id"], out["status"])
-	return nil
+	})
 }
 
 func runRunsApprove(_ context.Context, c *cli.Command) error {
@@ -1353,32 +1314,21 @@ func runRunsList(_ context.Context, c *cli.Command) error {
 }
 
 func runApprovalsList(_ context.Context, c *cli.Command) error {
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	path := request.BuildApprovalsListPath(c.String("cursor"), c.Int("limit"), c.String("state"))
-	var body struct {
+	return show(c, get(request.BuildApprovalsListPath(c.String("cursor"), c.Int("limit"), c.String("state"))), func(w io.Writer, body struct {
 		Approvals  []map[string]any `json:"approvals"`
 		NextCursor string           `json:"next_cursor"`
-	}
-	if err := client.GetJSON(path, &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	w := outWriter(c)
-	tbl := newTable(w, []string{"ID", "Run", "Status", "Decision", "Created"})
-	for _, a := range body.Approvals {
-		tbl.AppendRow(table.Row{
-			mapStr(a, "id"), mapStr(a, "run_id"),
-			colorStatus(w, mapStr(a, "status")),
-			dash(mapStr(a, "decision")), dash(mapStr(a, "created_at")),
-		})
-	}
-	renderTable(tbl)
-	return nil
+	}) error {
+		tbl := newTable(w, []string{"ID", "Run", "Status", "Decision", "Created"})
+		for _, a := range body.Approvals {
+			tbl.AppendRow(table.Row{
+				mapStr(a, "id"), mapStr(a, "run_id"),
+				colorStatus(w, mapStr(a, "status")),
+				dash(mapStr(a, "decision")), dash(mapStr(a, "created_at")),
+			})
+		}
+		renderTable(tbl)
+		return nil
+	})
 }
 
 func runCommand() *cli.Command {

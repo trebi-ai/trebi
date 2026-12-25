@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/jedib0t/go-pretty/v6/table"
@@ -174,29 +175,20 @@ func runMobilePair(ctx context.Context, c *cli.Command) error {
 }
 
 func runMobileList(_ context.Context, c *cli.Command) error {
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body struct {
+	return show(c, get(request.BuildMobileClientsPath()), func(w io.Writer, body struct {
 		Items []map[string]any `json:"items"`
-	}
-	if err := client.GetJSON(request.BuildMobileClientsPath(), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	tbl := newTable(outWriter(c), []string{"ID", "Name", "Person", "Platform", "Access", "Connected", "Last seen"})
-	for _, m := range body.Items {
-		connected := "no"
-		if v, _ := m["connected"].(bool); v {
-			connected = "yes"
+	}) error {
+		tbl := newTable(w, []string{"ID", "Name", "Person", "Platform", "Access", "Connected", "Last seen"})
+		for _, m := range body.Items {
+			connected := "no"
+			if v, _ := m["connected"].(bool); v {
+				connected = "yes"
+			}
+			tbl.AppendRow(table.Row{mapStr(m, "id"), mapStr(m, "name"), dash(mapStr(m, "person")), mapStr(m, "platform"), mapStr(m, "scope"), connected, dash(mapStr(m, "last_seen_at"))})
 		}
-		tbl.AppendRow(table.Row{mapStr(m, "id"), mapStr(m, "name"), dash(mapStr(m, "person")), mapStr(m, "platform"), mapStr(m, "scope"), connected, dash(mapStr(m, "last_seen_at"))})
-	}
-	renderTable(tbl)
-	return nil
+		renderTable(tbl)
+		return nil
+	})
 }
 
 func runMobileLog(_ context.Context, c *cli.Command) error {
@@ -204,47 +196,29 @@ func runMobileLog(_ context.Context, c *cli.Command) error {
 	if id == "" {
 		return errors.New("usage: trebi mobile log <id>")
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body struct {
+	return show(c, get(request.BuildMobileLogPath(id, c.Int("lines"))), func(w io.Writer, body struct {
 		Items []map[string]any `json:"items"`
-	}
-	if err := client.GetJSON(request.BuildMobileLogPath(id, c.Int("lines")), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	// No table: a text can have many lines, as the frames of an error.
-	for _, e := range body.Items {
-		fmt.Fprintf(outWriter(c), "%s  %-8s  %s\n", mapStr(e, "at"), mapStr(e, "kind"), mapStr(e, "text"))
-	}
-	return nil
+	}) error {
+		// No table: a text can have many lines, as the frames of an error.
+		for _, e := range body.Items {
+			fmt.Fprintf(w, "%s  %-8s  %s\n", mapStr(e, "at"), mapStr(e, "kind"), mapStr(e, "text"))
+		}
+		return nil
+	})
 }
 
 func runMobilePending(_ context.Context, c *cli.Command) error {
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body struct {
+	return show(c, request.BuildMobilePending(), func(w io.Writer, body struct {
 		Items []map[string]any `json:"items"`
-	}
-	if err := client.DoHTTP(request.BuildMobilePending(), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	tbl := newTable(outWriter(c), []string{"ID", "Name", "Platform", "Words", "Ends"})
-	for _, m := range body.Items {
-		words, _ := m["words"].([]any)
-		tbl.AppendRow(table.Row{mapStr(m, "id"), mapStr(m, "name"), mapStr(m, "platform"), strings.Trim(fmt.Sprint(words), "[]"), mapStr(m, "expires_at")})
-	}
-	renderTable(tbl)
-	return nil
+	}) error {
+		tbl := newTable(w, []string{"ID", "Name", "Platform", "Words", "Ends"})
+		for _, m := range body.Items {
+			words, _ := m["words"].([]any)
+			tbl.AppendRow(table.Row{mapStr(m, "id"), mapStr(m, "name"), mapStr(m, "platform"), strings.Trim(fmt.Sprint(words), "[]"), mapStr(m, "expires_at")})
+		}
+		renderTable(tbl)
+		return nil
+	})
 }
 
 func runMobileApprove(_ context.Context, c *cli.Command) error {
@@ -252,17 +226,10 @@ func runMobileApprove(_ context.Context, c *cli.Command) error {
 	if id == "" {
 		return errors.New("usage: trebi mobile approve <id> --person <name>")
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body map[string]any
-	req := request.BuildMobileApprove(id, request.MobileApprove{Person: c.String("person"), Scope: c.String("scope")})
-	if err := client.DoHTTP(req, &body); err != nil {
-		return err
-	}
-	fmt.Fprintf(outWriter(c), "Paired: %s, phone %s.\n", mapStr(body, "name"), mapStr(body, "id"))
-	return nil
+	return show(c, request.BuildMobileApprove(id, request.MobileApprove{Person: c.String("person"), Scope: c.String("scope")}), func(w io.Writer, body map[string]any) error {
+		fmt.Fprintf(w, "Paired: %s, phone %s.\n", mapStr(body, "name"), mapStr(body, "id"))
+		return nil
+	})
 }
 
 func runMobileDeny(_ context.Context, c *cli.Command) error {
@@ -288,23 +255,14 @@ func runMobileUpdate(c *cli.Command, usage string, name, scope, person *string) 
 	if id == "" || c.Args().Get(1) == "" {
 		return errors.New(usage)
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body map[string]any
-	if err := client.DoHTTP(request.BuildMobileUpdate(id, name, scope, person, false), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	who := ""
-	if p := mapStr(body, "person"); p != "" {
-		who = ", person " + p
-	}
-	fmt.Fprintf(outWriter(c), "Phone %s: %s%s, access %s.\n", id, mapStr(body, "name"), who, mapStr(body, "scope"))
-	return nil
+	return show(c, request.BuildMobileUpdate(id, name, scope, person, false), func(w io.Writer, body map[string]any) error {
+		who := ""
+		if p := mapStr(body, "person"); p != "" {
+			who = ", person " + p
+		}
+		fmt.Fprintf(w, "Phone %s: %s%s, access %s.\n", id, mapStr(body, "name"), who, mapStr(body, "scope"))
+		return nil
+	})
 }
 
 func runMobileRemove(_ context.Context, c *cli.Command) error {

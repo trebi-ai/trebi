@@ -66,36 +66,26 @@ func chainCommand() *cli.Command {
 }
 
 func runChainList(_ context.Context, c *cli.Command) error {
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body struct {
-		Chains     []chains.Chain `json:"chains"`
-		NextCursor string         `json:"next_cursor,omitempty"`
-	}
-	path := request.BuildChainListPath(request.ChainFilter{
+	return show(c, get(request.BuildChainListPath(request.ChainFilter{
 		Workspace: workspaceFlag(c), Status: c.String("status"), Agent: c.String("agent"),
 		Since: c.String("since"), Live: c.Bool("live"), Limit: c.Int("limit"),
-	})
-	if err := client.GetJSON(path, &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	tbl := newTable(outWriter(c), []string{"Trace", "Status", "Root", "Depth", "Steps", "Cost", "Updated"})
-	for _, ch := range body.Chains {
-		status := ch.Status
-		if ch.Live {
-			status += " (live)"
+	})), func(w io.Writer, body struct {
+		Chains     []chains.Chain `json:"chains"`
+		NextCursor string         `json:"next_cursor,omitempty"`
+	}) error {
+		tbl := newTable(w, []string{"Trace", "Status", "Root", "Depth", "Steps", "Cost", "Updated"})
+		for _, ch := range body.Chains {
+			status := ch.Status
+			if ch.Live {
+				status += " (live)"
+			}
+			tbl.AppendRow(table.Row{ch.TraceID, status, cmp.Or(ch.RootJob, ch.RootAgent, ch.RootKind),
+				fmt.Sprintf("%d/%d", ch.Usage.Depth, ch.Limits.MaxHops), fmt.Sprintf("%d/%d", ch.Usage.Turns, ch.Limits.MaxTurns),
+				fmt.Sprintf("$%.2f", ch.Usage.CostUSD), ch.UpdatedAt.Local().Format("2006-01-02 15:04")})
 		}
-		tbl.AppendRow(table.Row{ch.TraceID, status, cmp.Or(ch.RootJob, ch.RootAgent, ch.RootKind),
-			fmt.Sprintf("%d/%d", ch.Usage.Depth, ch.Limits.MaxHops), fmt.Sprintf("%d/%d", ch.Usage.Turns, ch.Limits.MaxTurns),
-			fmt.Sprintf("$%.2f", ch.Usage.CostUSD), ch.UpdatedAt.Local().Format("2006-01-02 15:04")})
-	}
-	renderTable(tbl)
-	return nil
+		renderTable(tbl)
+		return nil
+	})
 }
 
 // chainView is the reply of GET /v1/chains/{trace_id}.
@@ -109,19 +99,10 @@ func runChainShow(_ context.Context, c *cli.Command) error {
 	if c.Args().Len() != 1 {
 		return fmt.Errorf("usage: trebi chain show <trace-id or run-id>")
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var v chainView
-	if err := client.GetJSON(request.BuildChainGetPath(c.Args().First()), &v); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, v)
-	}
-	v.print(outWriter(c))
-	return nil
+	return show(c, get(request.BuildChainGetPath(c.Args().First())), func(w io.Writer, v chainView) error {
+		v.print(w)
+		return nil
+	})
 }
 
 // print writes the chain as a tree: each ask under the run that sent it,
@@ -194,38 +175,28 @@ func runChainHop(_ context.Context, c *cli.Command) error {
 	if c.Args().Len() != 1 {
 		return fmt.Errorf("usage: trebi chain hop <hop-id>")
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body struct {
+	return show(c, get(request.BuildHopGetPath(c.Args().First())), func(w io.Writer, body struct {
 		Hop chains.Hop `json:"hop"`
-	}
-	if err := client.GetJSON(request.BuildHopGetPath(c.Args().First()), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	h := body.Hop
-	out := outWriter(c)
-	fmt.Fprintf(out, "hop %s  %s  %s  chain %s  depth %d\n", h.ID, h.Kind, h.Status, h.TraceID, h.Depth)
-	if h.RefuseReason != "" {
-		fmt.Fprintf(out, "refused: %s\n", h.RefuseReason)
-	}
-	fmt.Fprintf(out, "from: %s\n", hopEnd(h.From))
-	fmt.Fprintf(out, "to:   %s\n", hopEnd(h.To))
-	if h.ReplyOf != "" {
-		fmt.Fprintf(out, "reply of: %s\n", h.ReplyOf)
-	}
-	if h.RequestID != "" {
-		fmt.Fprintf(out, "request: %s\n", h.RequestID)
-	}
-	fmt.Fprintf(out, "\n%s\n", h.Text)
-	if h.Context != "" {
-		fmt.Fprintf(out, "\nContext:\n%s\n", h.Context)
-	}
-	return nil
+	}) error {
+		h := body.Hop
+		fmt.Fprintf(w, "hop %s  %s  %s  chain %s  depth %d\n", h.ID, h.Kind, h.Status, h.TraceID, h.Depth)
+		if h.RefuseReason != "" {
+			fmt.Fprintf(w, "refused: %s\n", h.RefuseReason)
+		}
+		fmt.Fprintf(w, "from: %s\n", hopEnd(h.From))
+		fmt.Fprintf(w, "to:   %s\n", hopEnd(h.To))
+		if h.ReplyOf != "" {
+			fmt.Fprintf(w, "reply of: %s\n", h.ReplyOf)
+		}
+		if h.RequestID != "" {
+			fmt.Fprintf(w, "request: %s\n", h.RequestID)
+		}
+		fmt.Fprintf(w, "\n%s\n", h.Text)
+		if h.Context != "" {
+			fmt.Fprintf(w, "\nContext:\n%s\n", h.Context)
+		}
+		return nil
+	})
 }
 
 func runChainStop(_ context.Context, c *cli.Command) error {
@@ -235,23 +206,13 @@ func runChainStop(_ context.Context, c *cli.Command) error {
 	if os.Getenv("TREBI_RUN_TOKEN") != "" {
 		return errors.New("an agent cannot stop a chain; reply or end the turn instead")
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var res chains.StopResult
-	if err := client.DoHTTP(request.BuildChainStop(c.Args().First(), c.String("reason"), c.Bool("yes")), &res); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, res)
-	}
-	out := outWriter(c)
-	fmt.Fprintf(out, "Stopped chain %s.\n", c.Args().First())
-	fmt.Fprintf(out, "Ended runs: %s\n", cmp.Or(strings.Join(res.KilledRuns, ", "), "none"))
-	fmt.Fprintf(out, "Stopped hops: %s\n", cmp.Or(strings.Join(res.CancelledHops, ", "), "none"))
-	fmt.Fprintf(out, "Agents that finish now: %s\n", cmp.Or(strings.Join(res.Unwinding, ", "), "none"))
-	return nil
+	return show(c, request.BuildChainStop(c.Args().First(), c.String("reason"), c.Bool("yes")), func(w io.Writer, res chains.StopResult) error {
+		fmt.Fprintf(w, "Stopped chain %s.\n", c.Args().First())
+		fmt.Fprintf(w, "Ended runs: %s\n", cmp.Or(strings.Join(res.KilledRuns, ", "), "none"))
+		fmt.Fprintf(w, "Stopped hops: %s\n", cmp.Or(strings.Join(res.CancelledHops, ", "), "none"))
+		fmt.Fprintf(w, "Agents that finish now: %s\n", cmp.Or(strings.Join(res.Unwinding, ", "), "none"))
+		return nil
+	})
 }
 
 func hopEnd(e chains.End) string {

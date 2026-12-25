@@ -336,7 +336,7 @@ func runFoldersHook(_ context.Context, c *cli.Command) error { //nolint:gocyclo 
 		Text  string `json:"text"`
 		Match string `json:"match"`
 	}
-	req := request.HTTPRequest{Method: "GET", Path: "/v1/linked-folders/resolve?" + q.Encode()}
+	req := get("/v1/linked-folders/resolve?" + q.Encode())
 	if err := bound.DoHTTP(req, &res); err != nil {
 		return nil
 	}

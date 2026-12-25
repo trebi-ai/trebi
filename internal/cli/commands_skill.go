@@ -50,7 +50,7 @@ func skillCommand() *cli.Command {
 				Flags:     []cli.Flag{&cli.BoolFlag{Name: "json", Usage: "emit JSON (always on)"}},
 				Action: func(_ context.Context, c *cli.Command) error {
 					return skillDo(c, func(r request.SkillRef) request.HTTPRequest {
-						return request.HTTPRequest{Method: "GET", Path: request.BuildSkillGetPath(r)}
+						return get(request.BuildSkillGetPath(r))
 					})
 				},
 			},
@@ -168,69 +168,51 @@ func skillDo(c *cli.Command, build func(request.SkillRef) request.HTTPRequest) e
 	if err != nil {
 		return err
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var out map[string]any
-	if err := client.DoHTTP(build(r), &out); err != nil {
-		return err
-	}
-	return encodeJSON(c, out)
+	return show[map[string]any](c, build(r), nil)
 }
 
 func runSkillList(_ context.Context, c *cli.Command) error {
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
 	archived, err := archivedFilter(c)
 	if err != nil {
 		return err
-	}
-	var body struct {
-		Skills []map[string]any `json:"skills"`
 	}
 	l := request.SkillList{
 		Scope: c.String("scope"), Owner: c.String("owner"), Workspace: workspaceArg(c),
 		EffectiveFor: c.String("effective-for"), Archived: archived, Limit: c.Int("limit"),
 	}
-	if err := client.GetJSON(l.Path(), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	w := outWriter(c)
-	headers := []string{"Name", "Scope", "Owner", "Status", "Provenance", "Overwritten by", "Used 30d"}
-	if archived != "" {
-		headers = append(headers, "Archived")
-	}
-	tbl := newTable(w, headers)
-	for _, sk := range body.Skills {
-		owner := ""
-		if o, ok := sk["owner"].(map[string]any); ok {
-			owner = mapStr(o, "name")
-		}
-		by := mapStr(sk, "overwritten_by")
-		if list, ok := sk["overridden_by"].([]any); ok && by == "" {
-			parts := make([]string, len(list))
-			for i, v := range list {
-				parts[i] = fmt.Sprint(v)
-			}
-			by = strings.Join(parts, ", ")
-		}
-		row := table.Row{
-			mapStr(sk, "name"), mapStr(sk, "scope"), owner, mapStr(sk, "status"),
-			mapStr(sk, "provenance"), by, mapStr(sk, "used_30d"),
-		}
+	return show(c, get(l.Path()), func(w io.Writer, body struct {
+		Skills []map[string]any `json:"skills"`
+	}) error {
+		headers := []string{"Name", "Scope", "Owner", "Status", "Provenance", "Overwritten by", "Used 30d"}
 		if archived != "" {
-			row = append(row, dash(archivedDate(sk)))
+			headers = append(headers, "Archived")
 		}
-		tbl.AppendRow(row)
-	}
-	renderTable(tbl)
-	return nil
+		tbl := newTable(w, headers)
+		for _, sk := range body.Skills {
+			owner := ""
+			if o, ok := sk["owner"].(map[string]any); ok {
+				owner = mapStr(o, "name")
+			}
+			by := mapStr(sk, "overwritten_by")
+			if list, ok := sk["overridden_by"].([]any); ok && by == "" {
+				parts := make([]string, len(list))
+				for i, v := range list {
+					parts[i] = fmt.Sprint(v)
+				}
+				by = strings.Join(parts, ", ")
+			}
+			row := table.Row{
+				mapStr(sk, "name"), mapStr(sk, "scope"), owner, mapStr(sk, "status"),
+				mapStr(sk, "provenance"), by, mapStr(sk, "used_30d"),
+			}
+			if archived != "" {
+				row = append(row, dash(archivedDate(sk)))
+			}
+			tbl.AppendRow(row)
+		}
+		renderTable(tbl)
+		return nil
+	})
 }
 
 func runSkillCreate(_ context.Context, c *cli.Command) error {
@@ -308,55 +290,45 @@ func secretCommand() *cli.Command {
 					&cli.BoolFlag{Name: "managed", Usage: "list the names that Trebi writes"},
 				}, secretFilterFlags()...),
 				Action: func(_ context.Context, c *cli.Command) error {
-					client, err := clientFor(c)
-					if err != nil {
-						return err
-					}
-					var raw json.RawMessage
-					if err := client.GetJSON(request.BuildSecretsListPath(secretFilter(c)), &raw); err != nil {
-						return err
-					}
-					if c.Bool("json") {
-						return encodeJSON(c, raw)
-					}
-					var body struct {
-						Items []struct {
-							Name        string `json:"name"`
-							SourceTitle string `json:"source_title"`
-							Where       string `json:"where"`
-							UsedBy      int    `json:"used_by"`
-							LastUsed    string `json:"last_used"`
-							Owner       *struct {
-								Label string `json:"label"`
-							} `json:"owner"`
-						} `json:"items"`
-						Next string `json:"next_cursor"`
-					}
-					if err := json.Unmarshal(raw, &body); err != nil {
-						return err
-					}
-					w := outWriter(c)
-					headers := []string{"Name", "Comes from", "Used by", "Last used"}
-					if c.Bool("managed") {
-						headers = append(headers, "Managed by")
-					}
-					tbl := newTable(w, headers)
-					for _, it := range body.Items {
-						from := it.SourceTitle
-						if it.Where != "" && it.Where != "this machine" {
-							from += ": " + it.Where
+					return show(c, get(request.BuildSecretsListPath(secretFilter(c))), func(w io.Writer, raw json.RawMessage) error {
+						var body struct {
+							Items []struct {
+								Name        string `json:"name"`
+								SourceTitle string `json:"source_title"`
+								Where       string `json:"where"`
+								UsedBy      int    `json:"used_by"`
+								LastUsed    string `json:"last_used"`
+								Owner       *struct {
+									Label string `json:"label"`
+								} `json:"owner"`
+							} `json:"items"`
+							Next string `json:"next_cursor"`
 						}
-						row := table.Row{it.Name, from, it.UsedBy, cmp.Or(it.LastUsed, "-")}
-						if c.Bool("managed") && it.Owner != nil {
-							row = append(row, it.Owner.Label)
+						if err := json.Unmarshal(raw, &body); err != nil {
+							return err
 						}
-						tbl.AppendRow(row)
-					}
-					renderTable(tbl)
-					if body.Next != "" {
-						fmt.Fprintf(w, "next: %s\n", body.Next)
-					}
-					return nil
+						headers := []string{"Name", "Comes from", "Used by", "Last used"}
+						if c.Bool("managed") {
+							headers = append(headers, "Managed by")
+						}
+						tbl := newTable(w, headers)
+						for _, it := range body.Items {
+							from := it.SourceTitle
+							if it.Where != "" && it.Where != "this machine" {
+								from += ": " + it.Where
+							}
+							row := table.Row{it.Name, from, it.UsedBy, cmp.Or(it.LastUsed, "-")}
+							if c.Bool("managed") && it.Owner != nil {
+								row = append(row, it.Owner.Label)
+							}
+							tbl.AppendRow(row)
+						}
+						renderTable(tbl)
+						if body.Next != "" {
+							fmt.Fprintf(w, "next: %s\n", body.Next)
+						}
+						return nil
+					})
 				},
 			},
 			{
@@ -385,20 +357,14 @@ func secretCommand() *cli.Command {
 					if err != nil {
 						return err
 					}
-					client, err := clientFor(c)
-					if err != nil {
-						return err
-					}
 					req := request.BuildSecretDelete(c.Args().Get(0), confirm)
 					if c.Bool("remove-value") {
 						req = request.BuildSecretDeleteValue(c.Args().Get(0), confirm)
 					}
-					var res secretWrite
-					if err := client.DoHTTP(req, &res); err != nil {
-						return err
-					}
-					res.print(c, c.Args().Get(0))
-					return nil
+					return show(c, req, func(_ io.Writer, res secretWrite) error {
+						res.print(c, c.Args().Get(0))
+						return nil
+					})
 				},
 			},
 			{
@@ -435,31 +401,22 @@ func secretCommand() *cli.Command {
 				Usage: "list the places that hold secrets",
 				Flags: []cli.Flag{&cli.BoolFlag{Name: "json", Usage: "emit JSON"}},
 				Action: func(_ context.Context, c *cli.Command) error {
-					client, err := clientFor(c)
-					if err != nil {
-						return err
-					}
-					var raw json.RawMessage
-					if err := client.GetJSON(request.BuildSecretSourcesPath(), &raw); err != nil {
-						return err
-					}
-					if c.Bool("json") {
-						return encodeJSON(c, raw)
-					}
-					var body struct {
-						Sources []struct {
-							ID, Title, State string
-						} `json:"sources"`
-					}
-					if err := json.Unmarshal(raw, &body); err != nil {
-						return err
-					}
-					tbl := newTable(outWriter(c), []string{"Source", "Name", "State"})
-					for _, src := range body.Sources {
-						tbl.AppendRow(table.Row{src.ID, src.Title, src.State})
-					}
-					renderTable(tbl)
-					return nil
+					return show(c, get(request.BuildSecretSourcesPath()), func(w io.Writer, raw json.RawMessage) error {
+						var body struct {
+							Sources []struct {
+								ID, Title, State string
+							} `json:"sources"`
+						}
+						if err := json.Unmarshal(raw, &body); err != nil {
+							return err
+						}
+						tbl := newTable(w, []string{"Source", "Name", "State"})
+						for _, src := range body.Sources {
+							tbl.AppendRow(table.Row{src.ID, src.Title, src.State})
+						}
+						renderTable(tbl)
+						return nil
+					})
 				},
 			},
 			{
@@ -471,37 +428,27 @@ func secretCommand() *cli.Command {
 					if c.NArg() != 1 {
 						return fmt.Errorf("source required")
 					}
-					client, err := clientFor(c)
-					if err != nil {
-						return err
-					}
-					var raw json.RawMessage
-					if err := client.GetJSON(request.BuildSecretItemsPath(c.Args().First(), secretFilter(c)), &raw); err != nil {
-						return err
-					}
-					if c.Bool("json") {
-						return encodeJSON(c, raw)
-					}
-					var body struct {
-						Items []struct {
-							Ref    string   `json:"ref"`
-							Fields []string `json:"fields"`
-						} `json:"items"`
-						Next string `json:"next_cursor"`
-					}
-					if err := json.Unmarshal(raw, &body); err != nil {
-						return err
-					}
-					w := outWriter(c)
-					tbl := newTable(w, []string{"Item", "Fields"})
-					for _, it := range body.Items {
-						tbl.AppendRow(table.Row{it.Ref, strings.Join(it.Fields, ", ")})
-					}
-					renderTable(tbl)
-					if body.Next != "" {
-						fmt.Fprintf(w, "next: %s\n", body.Next)
-					}
-					return nil
+					return show(c, get(request.BuildSecretItemsPath(c.Args().First(), secretFilter(c))), func(w io.Writer, raw json.RawMessage) error {
+						var body struct {
+							Items []struct {
+								Ref    string   `json:"ref"`
+								Fields []string `json:"fields"`
+							} `json:"items"`
+							Next string `json:"next_cursor"`
+						}
+						if err := json.Unmarshal(raw, &body); err != nil {
+							return err
+						}
+						tbl := newTable(w, []string{"Item", "Fields"})
+						for _, it := range body.Items {
+							tbl.AppendRow(table.Row{it.Ref, strings.Join(it.Fields, ", ")})
+						}
+						renderTable(tbl)
+						if body.Next != "" {
+							fmt.Fprintf(w, "next: %s\n", body.Next)
+						}
+						return nil
+					})
 				},
 			},
 			{
@@ -515,38 +462,27 @@ func secretCommand() *cli.Command {
 					&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
 				},
 				Action: func(_ context.Context, c *cli.Command) error {
-					client, err := clientFor(c)
-					if err != nil {
-						return err
-					}
-					var raw json.RawMessage
-					path := request.BuildSecretActivityPath(c.String("source"), c.String("name"), c.Int("limit"), c.String("cursor"))
-					if err := client.GetJSON(path, &raw); err != nil {
-						return err
-					}
-					if c.Bool("json") {
-						return encodeJSON(c, raw)
-					}
-					var body struct {
-						Items []struct {
-							Name, Source, Kind, Actor, At string
-							RunID                         string `json:"run_id"`
-						} `json:"items"`
-						Next string `json:"next_cursor"`
-					}
-					if err := json.Unmarshal(raw, &body); err != nil {
-						return err
-					}
-					w := outWriter(c)
-					tbl := newTable(w, []string{"When", "Name", "Source", "Kind", "By"})
-					for _, a := range body.Items {
-						tbl.AppendRow(table.Row{a.At, a.Name, a.Source, a.Kind, cmp.Or(a.RunID, a.Actor)})
-					}
-					renderTable(tbl)
-					if body.Next != "" {
-						fmt.Fprintf(w, "next: %s\n", body.Next)
-					}
-					return nil
+					return show(c, get(request.BuildSecretActivityPath(c.String("source"), c.String("name"), c.Int("limit"), c.String("cursor"))), func(w io.Writer, raw json.RawMessage) error {
+						var body struct {
+							Items []struct {
+								Name, Source, Kind, Actor, At string
+								RunID                         string `json:"run_id"`
+							} `json:"items"`
+							Next string `json:"next_cursor"`
+						}
+						if err := json.Unmarshal(raw, &body); err != nil {
+							return err
+						}
+						tbl := newTable(w, []string{"When", "Name", "Source", "Kind", "By"})
+						for _, a := range body.Items {
+							tbl.AppendRow(table.Row{a.At, a.Name, a.Source, a.Kind, cmp.Or(a.RunID, a.Actor)})
+						}
+						renderTable(tbl)
+						if body.Next != "" {
+							fmt.Fprintf(w, "next: %s\n", body.Next)
+						}
+						return nil
+					})
 				},
 			},
 			{
@@ -593,16 +529,10 @@ func runSecretSet(_ context.Context, c *cli.Command) error {
 		}
 		put.Value = value
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var res secretWrite
-	if err := client.DoHTTP(request.BuildSecretPut(name, put), &res); err != nil {
-		return err
-	}
-	res.print(c, name)
-	return nil
+	return show(c, request.BuildSecretPut(name, put), func(_ io.Writer, res secretWrite) error {
+		res.print(c, name)
+		return nil
+	})
 }
 
 // secretWrite is the reply of a set or a delete. A pending state means that
@@ -760,7 +690,7 @@ func waitSecretExec(ctx context.Context, client *APIClient, id string, deadline 
 			return "pending", nil
 		}
 		var res execReply
-		if err := client.DoHTTP(request.HTTPRequest{Method: "GET", Path: request.BuildSecretExecWaitPath(id, int(min(left, execPollChunk).Milliseconds()))}, &res); err != nil {
+		if err := client.GetJSON(request.BuildSecretExecWaitPath(id, int(min(left, execPollChunk).Milliseconds())), &res); err != nil {
 			return "", err
 		}
 		if res.State != "pending" {
@@ -800,21 +730,12 @@ func runSecretActions(_ context.Context, c *cli.Command) error {
 	if c.NArg() != 1 {
 		return fmt.Errorf("usage: trebi secret actions <source>")
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body struct {
+	return show(c, get(request.BuildSecretActionsPath(c.Args().First())), func(_ io.Writer, body struct {
 		Actions []secrets.ActionView `json:"actions"`
-	}
-	if err := client.GetJSON(request.BuildSecretActionsPath(c.Args().First()), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	printSecretActions(c, body.Actions)
-	return nil
+	}) error {
+		printSecretActions(c, body.Actions)
+		return nil
+	})
 }
 
 func runSecretActionState(_ context.Context, c *cli.Command) error {
@@ -824,18 +745,12 @@ func runSecretActionState(_ context.Context, c *cli.Command) error {
 	if os.Getenv("TREBI_RUN_TOKEN") != "" {
 		return fmt.Errorf("only the user can change what agents can do")
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body struct {
+	return show(c, request.BuildSecretActionState(c.Args().Get(0), c.Args().Get(1), c.Args().Get(2)), func(_ io.Writer, body struct {
 		Actions []secrets.ActionView `json:"actions"`
-	}
-	if err := client.DoHTTP(request.BuildSecretActionState(c.Args().Get(0), c.Args().Get(1), c.Args().Get(2)), &body); err != nil {
-		return err
-	}
-	printSecretActions(c, body.Actions)
-	return nil
+	}) error {
+		printSecretActions(c, body.Actions)
+		return nil
+	})
 }
 
 func runSecretFolders(_ context.Context, c *cli.Command) error {

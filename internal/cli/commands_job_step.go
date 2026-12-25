@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strconv"
@@ -679,19 +680,10 @@ func runJobStepKeep(_ context.Context, c *cli.Command) error {
 	if name == "" {
 		return fmt.Errorf("usage: trebi job step keep <job> [<change>]")
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var ch jobchanges.Change
-	if err := client.DoHTTP(request.BuildJobChangeKeep(name, workspaceFlag(c), c.Args().Get(1)), &ch); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, ch)
-	}
-	fmt.Fprintf(outWriter(c), "Kept change %s of %s.\n", ch.ID, name)
-	return nil
+	return show(c, request.BuildJobChangeKeep(name, workspaceFlag(c), c.Args().Get(1)), func(w io.Writer, ch jobchanges.Change) error {
+		fmt.Fprintf(w, "Kept change %s of %s.\n", ch.ID, name)
+		return nil
+	})
 }
 
 // runJobStepUndo puts the job file back as it was before one change. The

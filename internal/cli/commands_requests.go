@@ -45,27 +45,17 @@ func requestListCommand() *cli.Command {
 			&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
 		},
 		Action: func(_ context.Context, c *cli.Command) error {
-			client, err := clientFor(c)
-			if err != nil {
-				return err
-			}
-			var body struct {
+			return show(c, get(request.BuildRequestListPath(c.String("status"), c.String("run"), c.String("job"), workspaceArg(c), "", c.Int("limit"))), func(w io.Writer, body struct {
 				Requests   []requests.Request `json:"requests"`
 				NextCursor string             `json:"next_cursor,omitempty"`
-			}
-			path := request.BuildRequestListPath(c.String("status"), c.String("run"), c.String("job"), workspaceArg(c), "", c.Int("limit"))
-			if err := client.GetJSON(path, &body); err != nil {
-				return err
-			}
-			if c.Bool("json") {
-				return encodeJSON(c, body)
-			}
-			tbl := newTable(outWriter(c), []string{"ID", "Job", "Forms", "Status", "Title", "Created"})
-			for _, r := range body.Requests {
-				tbl.AppendRow(table.Row{r.ID, r.JobName, len(r.Forms), r.Status, r.Title, r.CreatedAt.Local().Format("2006-01-02 15:04")})
-			}
-			renderTable(tbl)
-			return nil
+			}) error {
+				tbl := newTable(w, []string{"ID", "Job", "Forms", "Status", "Title", "Created"})
+				for _, r := range body.Requests {
+					tbl.AppendRow(table.Row{r.ID, r.JobName, len(r.Forms), r.Status, r.Title, r.CreatedAt.Local().Format("2006-01-02 15:04")})
+				}
+				renderTable(tbl)
+				return nil
+			})
 		},
 	}
 }
@@ -81,19 +71,10 @@ func requestShowCommand() *cli.Command {
 			if c.Args().Len() != 1 {
 				return fmt.Errorf("usage: trebi request show <id>")
 			}
-			client, err := clientFor(c)
-			if err != nil {
-				return err
-			}
-			var r requests.Request
-			if err := client.DoHTTP(request.BuildRequestGet(c.Args().First()), &r); err != nil {
-				return err
-			}
-			if c.Bool("json") {
-				return encodeJSON(c, r)
-			}
-			printRequest(c, r)
-			return nil
+			return show(c, request.BuildRequestGet(c.Args().First()), func(_ io.Writer, r requests.Request) error {
+				printRequest(c, r)
+				return nil
+			})
 		},
 	}
 }
@@ -110,16 +91,10 @@ func requestDismissCommand() *cli.Command {
 			if c.Args().Len() != 1 {
 				return fmt.Errorf("usage: trebi request dismiss <id>")
 			}
-			client, err := clientFor(c)
-			if err != nil {
-				return err
-			}
-			var r requests.Request
-			if err := client.DoHTTP(request.BuildRequestDismiss(c.Args().First()), &r); err != nil {
-				return err
-			}
-			fmt.Fprintf(outWriter(c), "dismissed %s\n", r.ID)
-			return nil
+			return show(c, request.BuildRequestDismiss(c.Args().First()), func(w io.Writer, r requests.Request) error {
+				fmt.Fprintf(w, "dismissed %s\n", r.ID)
+				return nil
+			})
 		},
 	}
 }
@@ -152,26 +127,17 @@ func requestCreateCommand() *cli.Command {
 			if err != nil {
 				return err
 			}
-			client, err := clientFor(c)
-			if err != nil {
-				return err
-			}
-			var out struct {
+			return show(c, request.BuildRequestCreate(body), func(w io.Writer, out struct {
 				Request requests.Request `json:"request"`
 				Next    string           `json:"next,omitempty"`
 				Message string           `json:"message,omitempty"`
-			}
-			if err := client.DoHTTP(request.BuildRequestCreate(body), &out); err != nil {
-				return err
-			}
-			if c.Bool("json") {
-				return encodeJSON(c, out)
-			}
-			fmt.Fprintf(outWriter(c), "%s (%d forms)\n", out.Request.ID, len(out.Request.Forms))
-			if out.Message != "" {
-				fmt.Fprintln(outWriter(c), out.Message)
-			}
-			return nil
+			}) error {
+				fmt.Fprintf(w, "%s (%d forms)\n", out.Request.ID, len(out.Request.Forms))
+				if out.Message != "" {
+					fmt.Fprintln(w, out.Message)
+				}
+				return nil
+			})
 		},
 	}
 }

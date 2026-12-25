@@ -320,15 +320,9 @@ func runArtifactShareShow(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var sh artifacts.Share
-	if err := client.GetJSON(a.SharePath(), &sh); err != nil {
-		return err
-	}
-	return printShare(c, sh)
+	return show(c, get(a.SharePath()), func(_ io.Writer, sh artifacts.Share) error {
+		return printShare(c, sh)
+	})
 }
 
 func runArtifactShareSync(_ context.Context, c *cli.Command) error {
@@ -336,15 +330,9 @@ func runArtifactShareSync(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var sh artifacts.Share
-	if err := client.DoHTTP(a.ShareSync(), &sh); err != nil {
-		return err
-	}
-	return printShare(c, sh)
+	return show(c, a.ShareSync(), func(_ io.Writer, sh artifacts.Share) error {
+		return printShare(c, sh)
+	})
 }
 
 func runArtifactShareStop(_ context.Context, c *cli.Command) error {
@@ -427,25 +415,16 @@ func cmpStr(v, def string) string {
 }
 
 func runSharePasswordList(_ context.Context, c *cli.Command) error {
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body struct {
+	return show(c, get(request.SharePasswordsPath()), func(w io.Writer, body struct {
 		Items []artifacts.SharePassword `json:"items"`
-	}
-	if err := client.GetJSON(request.SharePasswordsPath(), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	tbl := newTable(outWriter(c), []string{"Name", "Used by", "Changed"})
-	for _, pw := range body.Items {
-		tbl.AppendRow(table.Row{pw.Name, fmt.Sprintf("%d shares", pw.UsedBy), pw.ChangedAt.Local().Format("2006-01-02 15:04")})
-	}
-	renderTable(tbl)
-	return nil
+	}) error {
+		tbl := newTable(w, []string{"Name", "Used by", "Changed"})
+		for _, pw := range body.Items {
+			tbl.AppendRow(table.Row{pw.Name, fmt.Sprintf("%d shares", pw.UsedBy), pw.ChangedAt.Local().Format("2006-01-02 15:04")})
+		}
+		renderTable(tbl)
+		return nil
+	})
 }
 
 // sharePasswordValue reads the value flags of add and change. A nil value
@@ -521,15 +500,9 @@ func runSharePasswordRename(_ context.Context, c *cli.Command) error {
 	if name == "" || next == "" {
 		return errors.New("usage: trebi artifact share password rename <name> <new name>")
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var pw artifacts.SharePassword
-	if err := client.DoHTTP(request.SharePasswordPatch(name, &next, nil, 0, false), &pw); err != nil {
-		return err
-	}
-	return printSharePassword(c, pw, "renamed", "")
+	return show(c, request.SharePasswordPatch(name, &next, nil, 0, false), func(_ io.Writer, pw artifacts.SharePassword) error {
+		return printSharePassword(c, pw, "renamed", "")
+	})
 }
 
 func runSharePasswordDelete(_ context.Context, c *cli.Command) error {

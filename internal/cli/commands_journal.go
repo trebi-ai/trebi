@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 	"strings"
@@ -69,19 +70,10 @@ func runNoteAdd(_ context.Context, c *cli.Command) error {
 		}
 		spec.Workspace = workspaceFlag(c)
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var e journal.Entry
-	if err := client.DoHTTP(request.BuildNoteAdd(spec), &e); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, e)
-	}
-	fmt.Fprintln(outWriter(c), e.ID)
-	return nil
+	return show(c, request.BuildNoteAdd(spec), func(w io.Writer, e journal.Entry) error {
+		fmt.Fprintln(w, e.ID)
+		return nil
+	})
 }
 
 func runNoteDelete(_ context.Context, c *cli.Command) error {
@@ -89,19 +81,10 @@ func runNoteDelete(_ context.Context, c *cli.Command) error {
 	if id == "" {
 		return errors.New("usage: trebi note delete <id>")
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var res map[string]any
-	if err := client.DoHTTP(request.BuildNoteDelete(id), &res); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, res)
-	}
-	fmt.Fprintf(outWriter(c), "deleted %s\n", id)
-	return nil
+	return show(c, request.BuildNoteDelete(id), func(w io.Writer, _ map[string]any) error {
+		fmt.Fprintf(w, "deleted %s\n", id)
+		return nil
+	})
 }
 
 // noteKinds is the kind filter of trebi note list.
@@ -112,30 +95,21 @@ func runNoteList(_ context.Context, c *cli.Command) error {
 	if os.Getenv("TREBI_RUN_ID") == "" {
 		q.Workspace = workspaceFlag(c)
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var res struct {
+	return show(c, get(q.Path()), func(w io.Writer, res struct {
 		Results    []journal.Entry `json:"results"`
 		NextCursor string          `json:"next_cursor,omitempty"`
-	}
-	if err := client.DoHTTP(request.HTTPRequest{Method: "GET", Path: q.Path()}, &res); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, res)
-	}
-	now := time.Now()
-	tw := newTable(outWriter(c), []string{"id", "kind", "age", "owner", "text"})
-	for _, e := range res.Results {
-		tw.AppendRow([]any{e.ID, e.Kind, age(now, e.At), e.OwnerID, oneLine(e.Text)})
-	}
-	tw.Render()
-	if res.NextCursor != "" {
-		fmt.Fprintf(outWriter(c), "next: --cursor %s\n", res.NextCursor)
-	}
-	return nil
+	}) error {
+		now := time.Now()
+		tw := newTable(w, []string{"id", "kind", "age", "owner", "text"})
+		for _, e := range res.Results {
+			tw.AppendRow([]any{e.ID, e.Kind, age(now, e.At), e.OwnerID, oneLine(e.Text)})
+		}
+		tw.Render()
+		if res.NextCursor != "" {
+			fmt.Fprintf(w, "next: --cursor %s\n", res.NextCursor)
+		}
+		return nil
+	})
 }
 
 // recallCommand searches what the runs and chats of a family did and said.
@@ -173,42 +147,33 @@ func runRecall(_ context.Context, c *cli.Command) error {
 	if os.Getenv("TREBI_RUN_ID") == "" {
 		q.Workspace = workspaceFlag(c)
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var res struct {
+	return show(c, get(q.Path()), func(w io.Writer, res struct {
 		Results []journal.Hit `json:"results"`
-	}
-	if err := client.DoHTTP(request.HTTPRequest{Method: "GET", Path: q.Path()}, &res); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, res)
-	}
-	if len(res.Results) == 0 {
-		fmt.Fprintln(outWriter(c), "No hits.")
+	}) error {
+		if len(res.Results) == 0 {
+			fmt.Fprintln(w, "No hits.")
+			return nil
+		}
+		now := time.Now()
+		tw := newTable(w, []string{"id", "kind", "age", "where", "text"})
+		for _, h := range res.Results {
+			where := h.Owner
+			if h.Place.Room != "" {
+				where = h.Place.Instance + "/" + h.Place.Room
+			}
+			text := h.Snippet
+			if h.Kind.IsNote() {
+				text = h.Text
+			}
+			text = oneLine(text)
+			if h.More > 0 {
+				text += " (+" + strconv.Itoa(h.More) + " more in this chat)"
+			}
+			tw.AppendRow([]any{h.ID, h.Kind, age(now, h.At), where, text})
+		}
+		tw.Render()
 		return nil
-	}
-	now := time.Now()
-	tw := newTable(outWriter(c), []string{"id", "kind", "age", "where", "text"})
-	for _, h := range res.Results {
-		where := h.Owner
-		if h.Place.Room != "" {
-			where = h.Place.Instance + "/" + h.Place.Room
-		}
-		text := h.Snippet
-		if h.Kind.IsNote() {
-			text = h.Text
-		}
-		text = oneLine(text)
-		if h.More > 0 {
-			text += " (+" + strconv.Itoa(h.More) + " more in this chat)"
-		}
-		tw.AppendRow([]any{h.ID, h.Kind, age(now, h.At), where, text})
-	}
-	tw.Render()
-	return nil
+	})
 }
 
 func runRecallShow(_ context.Context, c *cli.Command) error {
@@ -216,37 +181,27 @@ func runRecallShow(_ context.Context, c *cli.Command) error {
 	if id == "" {
 		return errors.New("usage: trebi recall show <id>")
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var d journal.Detail
-	if err := client.DoHTTP(request.BuildJournalGet(id), &d); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, d)
-	}
-	out := outWriter(c)
-	switch {
-	case d.Record != nil:
-		r := d.Record
-		fmt.Fprintf(out, "record %s/%s (owner %s, updated %s)\n%s\n", r.Collection, r.Key, r.OwnerID, r.UpdatedAt.Format(time.RFC3339), r.Body)
-	case d.Entry != nil:
-		e := d.Entry
-		fmt.Fprintf(out, "%s %s at %s (owner %s)\n", e.ID, e.Kind, e.At.Format(time.RFC3339), e.OwnerID)
-		if d.Removed {
-			fmt.Fprintln(out, "This version is removed.")
-		}
-		fmt.Fprintln(out, e.Text)
-		if len(d.Context) > 0 {
-			fmt.Fprintln(out, "\nIn the same chat:")
-			for _, x := range d.Context {
-				fmt.Fprintf(out, "  %s %s %s: %s\n", x.At.Format("2006-01-02 15:04"), x.Dir, x.Person, oneLine(x.Text))
+	return show(c, request.BuildJournalGet(id), func(w io.Writer, d journal.Detail) error {
+		switch {
+		case d.Record != nil:
+			r := d.Record
+			fmt.Fprintf(w, "record %s/%s (owner %s, updated %s)\n%s\n", r.Collection, r.Key, r.OwnerID, r.UpdatedAt.Format(time.RFC3339), r.Body)
+		case d.Entry != nil:
+			e := d.Entry
+			fmt.Fprintf(w, "%s %s at %s (owner %s)\n", e.ID, e.Kind, e.At.Format(time.RFC3339), e.OwnerID)
+			if d.Removed {
+				fmt.Fprintln(w, "This version is removed.")
+			}
+			fmt.Fprintln(w, e.Text)
+			if len(d.Context) > 0 {
+				fmt.Fprintln(w, "\nIn the same chat:")
+				for _, x := range d.Context {
+					fmt.Fprintf(w, "  %s %s %s: %s\n", x.At.Format("2006-01-02 15:04"), x.Dir, x.Person, oneLine(x.Text))
+				}
 			}
 		}
-	}
-	return nil
+		return nil
+	})
 }
 
 // age is the short time from t to now: 5m, 3h, 2d.

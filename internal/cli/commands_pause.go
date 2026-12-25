@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"io"
 	"strconv"
 	"strings"
 	"time"
@@ -155,15 +156,9 @@ func runPauseSet(c *cli.Command, scope pauses.Scope) error {
 	if scope == pauses.ScopeAgent {
 		spec.Workspace = workspaceFor(c)
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var p pauses.Pause
-	if err := client.DoHTTP(request.BuildPauseSet(spec), &p); err != nil {
-		return err
-	}
-	return printPause(c, p)
+	return show(c, request.BuildPauseSet(spec), func(_ io.Writer, p pauses.Pause) error {
+		return printPause(c, p)
+	})
 }
 
 func runPauseUpdate(_ context.Context, c *cli.Command) error {
@@ -175,15 +170,9 @@ func runPauseUpdate(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var p pauses.Pause
-	if err := client.DoHTTP(request.BuildPauseUpdate(id, spec), &p); err != nil {
-		return err
-	}
-	return printPause(c, p)
+	return show(c, request.BuildPauseUpdate(id, spec), func(_ io.Writer, p pauses.Pause) error {
+		return printPause(c, p)
+	})
 }
 
 func runPauseResume(_ context.Context, c *cli.Command) error {
@@ -213,15 +202,9 @@ func runPauseHold(_ context.Context, c *cli.Command) error {
 	if id == "" {
 		return fmt.Errorf("pause id required")
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var p pauses.Pause
-	if err := client.DoHTTP(request.BuildPauseHold(id), &p); err != nil {
-		return err
-	}
-	return printPause(c, p)
+	return show(c, request.BuildPauseHold(id), func(_ io.Writer, p pauses.Pause) error {
+		return printPause(c, p)
+	})
 }
 
 // findPause finds the open pause of a scope and target, such as
@@ -254,34 +237,24 @@ func findPause(c *cli.Command, client *APIClient, args []string) (string, error)
 }
 
 func runPauseList(_ context.Context, c *cli.Command) error {
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body struct {
+	return show(c, request.BuildPauseList(c.Bool("all")), func(w io.Writer, body struct {
 		Pauses []pauses.Pause `json:"pauses"`
-	}
-	if err := client.DoHTTP(request.BuildPauseList(c.Bool("all")), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	w := outWriter(c)
-	if len(body.Pauses) == 0 {
-		fmt.Fprintln(w, "Nothing is paused.")
-		return nil
-	}
-	tbl := newTable(w, []string{"ID", "Paused", "Scope", "Ends", "Missed", "Skipped", "By", "Status"})
-	for _, p := range body.Pauses {
-		status := "active"
-		if !p.Active {
-			status = "ended"
+	}) error {
+		if len(body.Pauses) == 0 {
+			fmt.Fprintln(w, "Nothing is paused.")
+			return nil
 		}
-		tbl.AppendRow(table.Row{p.ID, p.Label, string(p.Scope), pauseEnd(p), string(p.Missed), p.SkippedFires, p.CreatedBy, status})
-	}
-	tbl.Render()
-	return nil
+		tbl := newTable(w, []string{"ID", "Paused", "Scope", "Ends", "Missed", "Skipped", "By", "Status"})
+		for _, p := range body.Pauses {
+			status := "active"
+			if !p.Active {
+				status = "ended"
+			}
+			tbl.AppendRow(table.Row{p.ID, p.Label, string(p.Scope), pauseEnd(p), string(p.Missed), p.SkippedFires, p.CreatedBy, status})
+		}
+		tbl.Render()
+		return nil
+	})
 }
 
 func pauseEnd(p pauses.Pause) string {

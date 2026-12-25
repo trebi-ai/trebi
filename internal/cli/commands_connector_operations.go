@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"slices"
@@ -53,21 +54,12 @@ func runConnectorOperations(_ context.Context, c *cli.Command) error {
 	if c.Args().Len() != 1 {
 		return fmt.Errorf("usage: trebi connector operations <connector>")
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body struct {
+	return show(c, get(request.BuildOperationsListPath(c.Args().First(), workspaceArg(c))), func(_ io.Writer, body struct {
 		Items []connectors.OperationView `json:"items"`
-	}
-	if err := client.GetJSON(request.BuildOperationsListPath(c.Args().First(), workspaceArg(c)), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	printOperations(c, body.Items)
-	return nil
+	}) error {
+		printOperations(c, body.Items)
+		return nil
+	})
 }
 
 func printOperations(c *cli.Command, ops []connectors.OperationView) {
@@ -94,36 +86,25 @@ func runConnectorCall(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var res connectors.CallResult
-	req := request.BuildOperationCall(c.Args().Get(0), c.Args().Get(1), workspaceArg(c), input)
-	if err := client.DoHTTP(req, &res); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, res)
-	}
-	out := outWriter(c)
-	switch {
-	case res.Rows != nil:
-		tbl := newTable(out, res.Rows.Columns)
-		for _, row := range res.Rows.Values {
-			r := make(table.Row, len(row))
-			for i, v := range row {
-				r[i] = v
+	return show(c, request.BuildOperationCall(c.Args().Get(0), c.Args().Get(1), workspaceArg(c), input), func(w io.Writer, res connectors.CallResult) error {
+		switch {
+		case res.Rows != nil:
+			tbl := newTable(w, res.Rows.Columns)
+			for _, row := range res.Rows.Values {
+				r := make(table.Row, len(row))
+				for i, v := range row {
+					r[i] = v
+				}
+				tbl.AppendRow(r)
 			}
-			tbl.AppendRow(r)
+			renderTable(tbl)
+		case len(res.Output) > 0:
+			return encodeJSON(c, res.Output)
+		default:
+			fmt.Fprint(w, res.Text)
 		}
-		renderTable(tbl)
-	case len(res.Output) > 0:
-		return encodeJSON(c, res.Output)
-	default:
-		fmt.Fprint(out, res.Text)
-	}
-	return nil
+		return nil
+	})
 }
 
 func runConnectorOperationState(_ context.Context, c *cli.Command) error {
@@ -133,18 +114,12 @@ func runConnectorOperationState(_ context.Context, c *cli.Command) error {
 	if os.Getenv("TREBI_RUN_TOKEN") != "" {
 		return fmt.Errorf("only the user can change the state of an operation")
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body struct {
+	return show(c, request.BuildOperationState(c.Args().Get(0), c.Args().Get(1), c.Args().Get(2)), func(_ io.Writer, body struct {
 		Items []connectors.OperationView `json:"items"`
-	}
-	if err := client.DoHTTP(request.BuildOperationState(c.Args().Get(0), c.Args().Get(1), c.Args().Get(2)), &body); err != nil {
-		return err
-	}
-	printOperations(c, body.Items)
-	return nil
+	}) error {
+		printOperations(c, body.Items)
+		return nil
+	})
 }
 
 // operationInput merges --input-json and the repeated --input KEY=VALUE flags.

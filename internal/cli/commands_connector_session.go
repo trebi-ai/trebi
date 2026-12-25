@@ -275,28 +275,18 @@ func runConnectorOAuthShow(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body map[string]any
-	if err := client.DoHTTP(request.BuildConnectorOAuthGet(ref), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	set, _ := body["settings"].(map[string]any)
-	st, _ := body["status"].(map[string]any)
-	w := outWriter(c)
-	fmt.Fprintf(w, "logged in:    %v\n", st["logged_in"])
-	fmt.Fprintf(w, "server:       %s\n", dash(mapStr(st, "server")))
-	fmt.Fprintf(w, "client:       %s %s\n", dash(mapStr(st, "client_kind")), mapStr(st, "client_id"))
-	fmt.Fprintf(w, "expires:      %s\n", dash(mapStr(st, "expires_at")))
-	fmt.Fprintf(w, "mode:         %s\n", cmp.Or(mapStr(set, "mode"), connectors.OAuthProxy))
-	fmt.Fprintf(w, "return:       %s\n", cmp.Or(mapStr(set, "return"), connectors.ReturnAuto))
-	fmt.Fprintf(w, "registration: %s\n", dash(mapStr(set, "registration")))
-	return nil
+	return show(c, request.BuildConnectorOAuthGet(ref), func(w io.Writer, body map[string]any) error {
+		set, _ := body["settings"].(map[string]any)
+		st, _ := body["status"].(map[string]any)
+		fmt.Fprintf(w, "logged in:    %v\n", st["logged_in"])
+		fmt.Fprintf(w, "server:       %s\n", dash(mapStr(st, "server")))
+		fmt.Fprintf(w, "client:       %s %s\n", dash(mapStr(st, "client_kind")), mapStr(st, "client_id"))
+		fmt.Fprintf(w, "expires:      %s\n", dash(mapStr(st, "expires_at")))
+		fmt.Fprintf(w, "mode:         %s\n", cmp.Or(mapStr(set, "mode"), connectors.OAuthProxy))
+		fmt.Fprintf(w, "return:       %s\n", cmp.Or(mapStr(set, "return"), connectors.ReturnAuto))
+		fmt.Fprintf(w, "registration: %s\n", dash(mapStr(set, "registration")))
+		return nil
+	})
 }
 
 func runConnectorOAuthSet(_ context.Context, c *cli.Command) error {
@@ -653,16 +643,10 @@ func runConnectorLogout(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body map[string]any
-	if err := client.DoHTTP(request.BuildConnectorLogout(ref), &body); err != nil {
-		return err
-	}
-	fmt.Fprintf(outWriter(c), "connector %s logged out\n", ref.Ref)
-	return nil
+	return show(c, request.BuildConnectorLogout(ref), func(w io.Writer, _ map[string]any) error {
+		fmt.Fprintf(w, "connector %s logged out\n", ref.Ref)
+		return nil
+	})
 }
 
 func runConnectorConformance(ctx context.Context, c *cli.Command) error {
@@ -771,31 +755,25 @@ func runConnectorRooms(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	path := request.BuildConnectorRoomsPath(ref, c.String("query"), c.String("kind"), c.String("cursor"), c.Int("limit"))
-	var body map[string]any
-	if err := client.GetJSON(path, &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	w := outWriter(c)
-	rooms, _ := body["rooms"].([]any)
-	tbl := newTable(w, []string{"ID", "Name", "Kind", "Parent", "Last Activity"})
-	for _, raw := range rooms {
-		m, _ := raw.(map[string]any)
-		tbl.AppendRow(table.Row{
-			mapStr(m, "id"), dash(mapStr(m, "name")), dash(mapStr(m, "kind")),
-			dash(mapStr(m, "parent")), dash(mapStr(m, "last_activity_at")),
-		})
-	}
-	renderTable(tbl)
-	printNextCursor(c, body)
-	return nil
+	return showRooms(c, ref)
+}
+
+// showRooms lists the rooms of a connection.
+func showRooms(c *cli.Command, ref request.ConnectorRef) error {
+	return show(c, get(request.BuildConnectorRoomsPath(ref, c.String("query"), c.String("kind"), c.String("cursor"), c.Int("limit"))), func(w io.Writer, body map[string]any) error {
+		rooms, _ := body["rooms"].([]any)
+		tbl := newTable(w, []string{"ID", "Name", "Kind", "Parent", "Last Activity"})
+		for _, raw := range rooms {
+			m, _ := raw.(map[string]any)
+			tbl.AppendRow(table.Row{
+				mapStr(m, "id"), dash(mapStr(m, "name")), dash(mapStr(m, "kind")),
+				dash(mapStr(m, "parent")), dash(mapStr(m, "last_activity_at")),
+			})
+		}
+		renderTable(tbl)
+		printNextCursor(c, body)
+		return nil
+	})
 }
 
 func runConnectorSenders(_ context.Context, c *cli.Command) error {
@@ -803,25 +781,16 @@ func runConnectorSenders(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body map[string]any
-	if err := client.GetJSON(request.BuildConnectorSendersPath(ref, c.String("query"), c.Int("limit")), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	senders, _ := body["senders"].([]any)
-	tbl := newTable(outWriter(c), []string{"Identity", "Name", "Events", "Last Event"})
-	for _, raw := range senders {
-		m, _ := raw.(map[string]any)
-		tbl.AppendRow(table.Row{mapStr(m, "identity"), dash(mapStr(m, "name")), m["count"], dash(mapStr(m, "last_at"))})
-	}
-	renderTable(tbl)
-	return nil
+	return show(c, get(request.BuildConnectorSendersPath(ref, c.String("query"), c.Int("limit"))), func(w io.Writer, body map[string]any) error {
+		senders, _ := body["senders"].([]any)
+		tbl := newTable(w, []string{"Identity", "Name", "Events", "Last Event"})
+		for _, raw := range senders {
+			m, _ := raw.(map[string]any)
+			tbl.AppendRow(table.Row{mapStr(m, "identity"), dash(mapStr(m, "name")), m["count"], dash(mapStr(m, "last_at"))})
+		}
+		renderTable(tbl)
+		return nil
+	})
 }
 
 func runConnectorDependents(_ context.Context, c *cli.Command) error {
@@ -829,46 +798,37 @@ func runConnectorDependents(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body map[string]any
-	if err := client.GetJSON(request.BuildConnectorDependentsPath(ref), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	triggers, _ := body["triggers"].([]any)
-	tbl := newTable(outWriter(c), []string{"Kind", "Workspace", "Name", "Route", "State", "Rooms", "Senders"})
-	for _, raw := range triggers {
-		m, _ := raw.(map[string]any)
-		state := mapStr(m, "gets")
-		switch {
-		case mapStr(m, "broken") != "":
-			state = "broken"
-		case m["active"] != true:
-			state = "inactive"
+	return show(c, get(request.BuildConnectorDependentsPath(ref)), func(w io.Writer, body map[string]any) error {
+		triggers, _ := body["triggers"].([]any)
+		tbl := newTable(w, []string{"Kind", "Workspace", "Name", "Route", "State", "Rooms", "Senders"})
+		for _, raw := range triggers {
+			m, _ := raw.(map[string]any)
+			state := mapStr(m, "gets")
+			switch {
+			case mapStr(m, "broken") != "":
+				state = "broken"
+			case m["active"] != true:
+				state = "inactive"
+			}
+			rooms := "any"
+			if list, _ := m["rooms"].([]any); len(list) > 0 {
+				rooms = strings.Trim(fmt.Sprint(list), "[]")
+			}
+			tbl.AppendRow(table.Row{mapStr(m, "kind"), mapStr(m, "workspace"), mapStr(m, "name"), mapStr(m, "route_id"), state, rooms, m["senders"]})
 		}
-		rooms := "any"
-		if list, _ := m["rooms"].([]any); len(list) > 0 {
-			rooms = strings.Trim(fmt.Sprint(list), "[]")
+		renderTable(tbl)
+		bindings, _ := body["bindings"].([]any)
+		if len(bindings) == 0 {
+			return nil
 		}
-		tbl.AppendRow(table.Row{mapStr(m, "kind"), mapStr(m, "workspace"), mapStr(m, "name"), mapStr(m, "route_id"), state, rooms, m["senders"]})
-	}
-	renderTable(tbl)
-	bindings, _ := body["bindings"].([]any)
-	if len(bindings) == 0 {
+		tbl = newTable(w, []string{"Workspace", "Operator", "Room", "Thread", "Conversation"})
+		for _, raw := range bindings {
+			m, _ := raw.(map[string]any)
+			tbl.AppendRow(table.Row{mapStr(m, "workspace"), mapStr(m, "operator"), mapStr(m, "room"), dash(mapStr(m, "thread")), mapStr(m, "conversation_id")})
+		}
+		renderTable(tbl)
 		return nil
-	}
-	tbl = newTable(outWriter(c), []string{"Workspace", "Operator", "Room", "Thread", "Conversation"})
-	for _, raw := range bindings {
-		m, _ := raw.(map[string]any)
-		tbl.AppendRow(table.Row{mapStr(m, "workspace"), mapStr(m, "operator"), mapStr(m, "room"), dash(mapStr(m, "thread")), mapStr(m, "conversation_id")})
-	}
-	renderTable(tbl)
-	return nil
+	})
 }
 
 func runConnectorThreads(_ context.Context, c *cli.Command) error {
@@ -877,30 +837,20 @@ func runConnectorThreads(_ context.Context, c *cli.Command) error {
 	if err != nil || room == "" {
 		return fmt.Errorf("usage: trebi connector threads <connector> <room>")
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body map[string]any
-	if err := client.GetJSON(request.BuildConnectorThreadsPath(ref, room, c.String("cursor"), c.Int("limit")), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	w := outWriter(c)
-	threads, _ := body["threads"].([]any)
-	tbl := newTable(w, []string{"ID", "Title", "Participants", "Last Activity"})
-	for _, raw := range threads {
-		m, _ := raw.(map[string]any)
-		tbl.AppendRow(table.Row{
-			mapStr(m, "id"), dash(mapStr(m, "title")),
-			dash(strings.Join(stringList(m["participants"]), ", ")), dash(mapStr(m, "last_activity_at")),
-		})
-	}
-	renderTable(tbl)
-	printNextCursor(c, body)
-	return nil
+	return show(c, get(request.BuildConnectorThreadsPath(ref, room, c.String("cursor"), c.Int("limit"))), func(w io.Writer, body map[string]any) error {
+		threads, _ := body["threads"].([]any)
+		tbl := newTable(w, []string{"ID", "Title", "Participants", "Last Activity"})
+		for _, raw := range threads {
+			m, _ := raw.(map[string]any)
+			tbl.AppendRow(table.Row{
+				mapStr(m, "id"), dash(mapStr(m, "title")),
+				dash(strings.Join(stringList(m["participants"]), ", ")), dash(mapStr(m, "last_activity_at")),
+			})
+		}
+		renderTable(tbl)
+		printNextCursor(c, body)
+		return nil
+	})
 }
 
 // printNextCursor tells on stderr how to read the next page.
@@ -920,19 +870,10 @@ func runConnectorBind(_ context.Context, c *cli.Command) error {
 	if err != nil || room == "" {
 		return fmt.Errorf("usage: trebi connector bind <connector> <room> --workspace W [--operator assistant|<agent>] [--thread T]")
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body map[string]any
-	if err := client.DoHTTP(request.BuildConnectorBind(ref, workspaceArg(c), room, c.String("thread"), c.String("operator")), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	fmt.Fprintf(outWriter(c), "room %s of %s now goes to %s\n", room, ref.Ref, c.String("operator"))
-	return nil
+	return show(c, request.BuildConnectorBind(ref, workspaceArg(c), room, c.String("thread"), c.String("operator")), func(w io.Writer, _ map[string]any) error {
+		fmt.Fprintf(w, "room %s of %s now goes to %s\n", room, ref.Ref, c.String("operator"))
+		return nil
+	})
 }
 
 func runConnectorOverrideShow(_ context.Context, c *cli.Command) error {
@@ -940,15 +881,7 @@ func runConnectorOverrideShow(_ context.Context, c *cli.Command) error {
 	if name == "" {
 		return fmt.Errorf("usage: trebi connector override show <connector> --workspace W")
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body map[string]any
-	if err := client.DoHTTP(request.BuildConnectorOverrideGet(workspaceArg(c), name), &body); err != nil {
-		return err
-	}
-	return encodeJSON(c, body)
+	return show[map[string]any](c, request.BuildConnectorOverrideGet(workspaceArg(c), name), nil)
 }
 
 func runConnectorOverrideSet(_ context.Context, c *cli.Command) error {
@@ -1126,7 +1059,7 @@ func runConnectorWatch(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	return doWatchRequest(c, request.BuildConnectorSubscribe(ref, values, watchEvents(c)), "watch added")
+	return show(c, request.BuildConnectorSubscribe(ref, values, watchEvents(c)), watchDone("watch added"))
 }
 
 func runConnectorWatchSet(_ context.Context, c *cli.Command) error {
@@ -1139,7 +1072,7 @@ func runConnectorWatchSet(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	return doWatchRequest(c, request.BuildConnectorSubscriptionSet(ref, id, values, watchEvents(c)), "watch "+id+" changed")
+	return show(c, request.BuildConnectorSubscriptionSet(ref, id, values, watchEvents(c)), watchDone("watch "+id+" changed"))
 }
 
 func runConnectorUnwatch(_ context.Context, c *cli.Command) error {
@@ -1148,7 +1081,7 @@ func runConnectorUnwatch(_ context.Context, c *cli.Command) error {
 	if err != nil || id == "" {
 		return fmt.Errorf("usage: trebi connector unwatch <connector> <id>")
 	}
-	return doWatchRequest(c, request.BuildConnectorUnsubscribe(ref, id), "watch "+id+" stopped")
+	return show(c, request.BuildConnectorUnsubscribe(ref, id), watchDone("watch "+id+" stopped"))
 }
 
 func runConnectorWatchFinish(_ context.Context, c *cli.Command) error {
@@ -1169,24 +1102,15 @@ func runConnectorWatchFinish(_ context.Context, c *cli.Command) error {
 		}
 		fields[k] = s
 	}
-	return doWatchRequest(c, request.BuildConnectorSubscriptionSubmit(ref, id, fields), "watch "+id+" sent")
+	return show(c, request.BuildConnectorSubscriptionSubmit(ref, id, fields), watchDone("watch "+id+" sent"))
 }
 
-// doWatchRequest sends one watch change and prints the result.
-func doWatchRequest(c *cli.Command, req request.HTTPRequest, done string) error {
-	client, err := clientFor(c)
-	if err != nil {
-		return err
+// watchDone prints the result of a watch change.
+func watchDone(text string) func(io.Writer, map[string]any) error {
+	return func(w io.Writer, _ map[string]any) error {
+		fmt.Fprintln(w, text)
+		return nil
 	}
-	var body map[string]any
-	if err := client.DoHTTP(req, &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	fmt.Fprintln(outWriter(c), done)
-	return nil
 }
 
 func runConnectorWatchOptions(_ context.Context, c *cli.Command) error {
@@ -1199,24 +1123,15 @@ func runConnectorWatchOptions(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body map[string]any
-	if err := client.DoHTTP(request.BuildConnectorSubscriptionOptions(ref, field, c.String("query"), values, c.String("cursor"), c.Int("limit")), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	options, _ := body["options"].([]any)
-	tbl := newTable(outWriter(c), []string{"Value", "Label", "Description"})
-	for _, raw := range options {
-		m, _ := raw.(map[string]any)
-		tbl.AppendRow(table.Row{mapStr(m, "value"), dash(mapStr(m, "label")), dash(mapStr(m, "description"))})
-	}
-	renderTable(tbl)
-	printNextCursor(c, body)
-	return nil
+	return show(c, request.BuildConnectorSubscriptionOptions(ref, field, c.String("query"), values, c.String("cursor"), c.Int("limit")), func(w io.Writer, body map[string]any) error {
+		options, _ := body["options"].([]any)
+		tbl := newTable(w, []string{"Value", "Label", "Description"})
+		for _, raw := range options {
+			m, _ := raw.(map[string]any)
+			tbl.AppendRow(table.Row{mapStr(m, "value"), dash(mapStr(m, "label")), dash(mapStr(m, "description"))})
+		}
+		renderTable(tbl)
+		printNextCursor(c, body)
+		return nil
+	})
 }

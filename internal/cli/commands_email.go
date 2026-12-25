@@ -117,37 +117,27 @@ func emailCommand() *cli.Command {
 }
 
 func runEmailStatus(_ context.Context, c *cli.Command) error {
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body map[string]any
-	if err := client.GetJSON(request.BuildEmailStatusPath(), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	w := outWriter(c)
-	fmt.Fprintf(w, "Configured:  %s\n", mapStr(body, "configured"))
-	fmt.Fprintf(w, "Worker:      %s\n", dash(mapStr(body, "worker")))
-	fmt.Fprintf(w, "Domain:      %s\n", dash(mapStr(body, "domain")))
-	if ms := mapStr(body, "poll_interval_ms"); ms != "" {
-		fmt.Fprintf(w, "Poll:        %sms\n", ms)
-	}
-	fmt.Fprintf(w, "DMARC:       %s\n", dmarcPolicy(body))
-	fmt.Fprintf(w, "Entitlement: %s\n", mapStr(body, "entitlement"))
-	fmt.Fprintf(w, "Addresses:   %s\n", mapStr(body, "addresses"))
-	if h, ok := body["worker_health"].(map[string]any); ok {
-		fmt.Fprintf(w, "Spool:       %s deep, oldest %sms\n",
-			mapStr(h, "spool_depth"), mapStr(h, "spool_oldest_age_ms"))
-	} else if e := mapStr(body, "worker_error"); e != "" {
-		fmt.Fprintf(w, "Worker err:  %s\n", e)
-	}
-	if lp := mapStr(body, "last_poll"); lp != "" {
-		fmt.Fprintf(w, "Last poll:   %s (failures %s)\n", lp, mapStr(body, "failures"))
-	}
-	return nil
+	return show(c, get(request.BuildEmailStatusPath()), func(w io.Writer, body map[string]any) error {
+		fmt.Fprintf(w, "Configured:  %s\n", mapStr(body, "configured"))
+		fmt.Fprintf(w, "Worker:      %s\n", dash(mapStr(body, "worker")))
+		fmt.Fprintf(w, "Domain:      %s\n", dash(mapStr(body, "domain")))
+		if ms := mapStr(body, "poll_interval_ms"); ms != "" {
+			fmt.Fprintf(w, "Poll:        %sms\n", ms)
+		}
+		fmt.Fprintf(w, "DMARC:       %s\n", dmarcPolicy(body))
+		fmt.Fprintf(w, "Entitlement: %s\n", mapStr(body, "entitlement"))
+		fmt.Fprintf(w, "Addresses:   %s\n", mapStr(body, "addresses"))
+		if h, ok := body["worker_health"].(map[string]any); ok {
+			fmt.Fprintf(w, "Spool:       %s deep, oldest %sms\n",
+				mapStr(h, "spool_depth"), mapStr(h, "spool_oldest_age_ms"))
+		} else if e := mapStr(body, "worker_error"); e != "" {
+			fmt.Fprintf(w, "Worker err:  %s\n", e)
+		}
+		if lp := mapStr(body, "last_poll"); lp != "" {
+			fmt.Fprintf(w, "Last poll:   %s (failures %s)\n", lp, mapStr(body, "failures"))
+		}
+		return nil
+	})
 }
 
 // dmarcPolicy renders require_dmarc as a word; absent means not configured.
@@ -162,28 +152,15 @@ func dmarcPolicy(body map[string]any) string {
 }
 
 func runEmailTest(_ context.Context, c *cli.Command) error {
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body map[string]any
-	if err := client.DoHTTP(request.BuildEmailTest(workspaceArg(c)), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	fmt.Fprintf(outWriter(c), "sent %s\n", mapStr(body, "message_id"))
-	return nil
+	return show(c, request.BuildEmailTest(workspaceArg(c)), func(w io.Writer, body map[string]any) error {
+		fmt.Fprintf(w, "sent %s\n", mapStr(body, "message_id"))
+		return nil
+	})
 }
 
 // runEmailSend sends one explicit message (plan I.3). Recipients must be
 // in the contacts of the sender; the API answers 400 otherwise.
 func runEmailSend(_ context.Context, c *cli.Command) error {
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
 	spec := request.EmailSendSpec{
 		Workspace: workspaceArg(c), Agent: c.String("agent"), To: c.StringSlice("to"),
 		Subject: c.String("subject"), Text: c.String("text"), HTML: c.String("html"),
@@ -227,55 +204,38 @@ func runEmailSend(_ context.Context, c *cli.Command) error {
 	for _, p := range c.StringSlice("workspace-file") {
 		spec.Attachments = append(spec.Attachments, request.EmailFile{Path: p})
 	}
-	var body map[string]any
-	req := spec.Build()
-	if err := client.DoHTTP(req, &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	if warn := mapStr(body, "warning"); warn != "" {
-		fmt.Fprintf(errWriter(c), "warning: %s\n", warn)
-	}
-	fmt.Fprintf(outWriter(c), "sent %s\n", mapStr(body, "message_id"))
-	return nil
+	return show(c, spec.Build(), func(w io.Writer, body map[string]any) error {
+		if warn := mapStr(body, "warning"); warn != "" {
+			fmt.Fprintf(errWriter(c), "warning: %s\n", warn)
+		}
+		fmt.Fprintf(w, "sent %s\n", mapStr(body, "message_id"))
+		return nil
+	})
 }
 
 func runEmailMessages(_ context.Context, c *cli.Command) error {
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body struct {
+	return show(c, get(request.BuildEmailMessagesPath(c.String("direction"), workspaceArg(c),
+		c.String("thread"), c.String("query"), c.String("cursor"), c.Int("limit"))), func(w io.Writer, body struct {
 		Messages   []map[string]any `json:"messages"`
 		NextCursor string           `json:"next_cursor"`
-	}
-	path := request.BuildEmailMessagesPath(c.String("direction"), workspaceArg(c),
-		c.String("thread"), c.String("query"), c.String("cursor"), c.Int("limit"))
-	if err := client.GetJSON(path, &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	w := outWriter(c)
-	tbl := newTable(w, []string{"ID", "Dir", "From/To", "Subject", "Disposition", "Created"})
-	for _, m := range body.Messages {
-		party := mapStr(m, "sender")
-		if party == "" {
-			party = mapStr(m, "recipients")
+	}) error {
+		tbl := newTable(w, []string{"ID", "Dir", "From/To", "Subject", "Disposition", "Created"})
+		for _, m := range body.Messages {
+			party := mapStr(m, "sender")
+			if party == "" {
+				party = mapStr(m, "recipients")
+			}
+			tbl.AppendRow(table.Row{
+				mapStr(m, "id"), mapStr(m, "direction"), party,
+				mapStr(m, "subject"), mapStr(m, "disposition"), mapStr(m, "created_at"),
+			})
 		}
-		tbl.AppendRow(table.Row{
-			mapStr(m, "id"), mapStr(m, "direction"), party,
-			mapStr(m, "subject"), mapStr(m, "disposition"), mapStr(m, "created_at"),
-		})
-	}
-	renderTable(tbl)
-	if body.NextCursor != "" {
-		fmt.Fprintf(w, "next cursor: %s\n", body.NextCursor)
-	}
-	return nil
+		renderTable(tbl)
+		if body.NextCursor != "" {
+			fmt.Fprintf(w, "next cursor: %s\n", body.NextCursor)
+		}
+		return nil
+	})
 }
 
 func runEmailShow(_ context.Context, c *cli.Command) error {
@@ -283,51 +243,41 @@ func runEmailShow(_ context.Context, c *cli.Command) error {
 	if id == "" {
 		return fmt.Errorf("usage: trebi email show <id>")
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body map[string]any
-	if err := client.GetJSON(request.BuildEmailMessagePath(id), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	w := outWriter(c)
-	fmt.Fprintf(w, "ID:       %s\n", mapStr(body, "id"))
-	fmt.Fprintf(w, "Dir:      %s\n", mapStr(body, "direction"))
-	if s := mapStr(body, "sender"); s != "" {
-		fmt.Fprintf(w, "From:     %s\n", s)
-	}
-	if s := mapStr(body, "recipients"); s != "" {
-		fmt.Fprintf(w, "To:       %s\n", s)
-	}
-	fmt.Fprintf(w, "Subject:  %s\n", mapStr(body, "subject"))
-	if s := mapStr(body, "agent"); s != "" {
-		fmt.Fprintf(w, "Agent:    %s\n", s)
-	}
-	if s := mapStr(body, "dmarc"); s != "" {
-		fmt.Fprintf(w, "DMARC:    %s\n", s)
-	}
-	fmt.Fprintf(w, "Verdict:  %s\n", mapStr(body, "disposition"))
-	for _, link := range [][2]string{{"run_id", "Run"}, {"conversation_id", "Conversation"}, {"inbox_id", "Inbox item"}} {
-		if s := mapStr(body, link[0]); s != "" {
-			fmt.Fprintf(w, "%s: %s\n", link[1], s)
+	return show(c, get(request.BuildEmailMessagePath(id)), func(w io.Writer, body map[string]any) error {
+		fmt.Fprintf(w, "ID:       %s\n", mapStr(body, "id"))
+		fmt.Fprintf(w, "Dir:      %s\n", mapStr(body, "direction"))
+		if s := mapStr(body, "sender"); s != "" {
+			fmt.Fprintf(w, "From:     %s\n", s)
 		}
-	}
-	if atts, ok := body["attachments"].([]any); ok && len(atts) > 0 {
-		fmt.Fprintf(w, "Attachments (%d; fetch with trebi email attachment):\n", len(atts))
-		for _, a := range atts {
-			if am, ok := a.(map[string]any); ok {
-				fmt.Fprintf(w, "  %s  %s  %s bytes\n",
-					mapStr(am, "id"), dash(mapStr(am, "name")), mapStr(am, "size"))
+		if s := mapStr(body, "recipients"); s != "" {
+			fmt.Fprintf(w, "To:       %s\n", s)
+		}
+		fmt.Fprintf(w, "Subject:  %s\n", mapStr(body, "subject"))
+		if s := mapStr(body, "agent"); s != "" {
+			fmt.Fprintf(w, "Agent:    %s\n", s)
+		}
+		if s := mapStr(body, "dmarc"); s != "" {
+			fmt.Fprintf(w, "DMARC:    %s\n", s)
+		}
+		fmt.Fprintf(w, "Verdict:  %s\n", mapStr(body, "disposition"))
+		for _, link := range [][2]string{{"run_id", "Run"}, {"conversation_id", "Conversation"}, {"inbox_id", "Inbox item"}} {
+			if s := mapStr(body, link[0]); s != "" {
+				fmt.Fprintf(w, "%s: %s\n", link[1], s)
 			}
 		}
-	}
-	fmt.Fprintf(w, "Created:  %s\n", mapStr(body, "created_at"))
-	printEmailContent(w, body)
-	return nil
+		if atts, ok := body["attachments"].([]any); ok && len(atts) > 0 {
+			fmt.Fprintf(w, "Attachments (%d; fetch with trebi email attachment):\n", len(atts))
+			for _, a := range atts {
+				if am, ok := a.(map[string]any); ok {
+					fmt.Fprintf(w, "  %s  %s  %s bytes\n",
+						mapStr(am, "id"), dash(mapStr(am, "name")), mapStr(am, "size"))
+				}
+			}
+		}
+		fmt.Fprintf(w, "Created:  %s\n", mapStr(body, "created_at"))
+		printEmailContent(w, body)
+		return nil
+	})
 }
 
 // printEmailContent prints the kept text of one message, or why it has none.
@@ -367,42 +317,24 @@ func runEmailAttachment(_ context.Context, c *cli.Command) error {
 }
 
 func runEmailPoll(_ context.Context, c *cli.Command) error {
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body map[string]any
-	if err := client.DoHTTP(request.BuildEmailPoll(), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	fmt.Fprintf(outWriter(c), "pulled %s\n", mapStr(body, "pulled"))
-	return nil
+	return show(c, request.BuildEmailPoll(), func(w io.Writer, body map[string]any) error {
+		fmt.Fprintf(w, "pulled %s\n", mapStr(body, "pulled"))
+		return nil
+	})
 }
 
 func runEmailHeld(_ context.Context, c *cli.Command) error {
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body struct {
+	return show(c, get(request.BuildEmailHeldPath(workspaceArg(c))), func(w io.Writer, body struct {
 		Items []map[string]any `json:"items"`
-	}
-	if err := client.GetJSON(request.BuildEmailHeldPath(workspaceArg(c)), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	tbl := newTable(outWriter(c), []string{"ID", "Agent", "From", "Subject", "Decision", "Created"})
-	for _, m := range body.Items {
-		tbl.AppendRow(table.Row{mapStr(m, "id"), mapStr(m, "agent_name"), mapStr(m, "sender"), mapStr(m, "subject"),
-			dash(mapStr(m, "decision_id")), mapStr(m, "created_at")})
-	}
-	renderTable(tbl)
-	return nil
+	}) error {
+		tbl := newTable(w, []string{"ID", "Agent", "From", "Subject", "Decision", "Created"})
+		for _, m := range body.Items {
+			tbl.AppendRow(table.Row{mapStr(m, "id"), mapStr(m, "agent_name"), mapStr(m, "sender"), mapStr(m, "subject"),
+				dash(mapStr(m, "decision_id")), mapStr(m, "created_at")})
+		}
+		renderTable(tbl)
+		return nil
+	})
 }
 
 func runEmailRelease(_ context.Context, c *cli.Command) error {
@@ -422,17 +354,8 @@ func runEmailIgnore(_ context.Context, c *cli.Command) error {
 }
 
 func emailHeldAction(c *cli.Command, req request.HTTPRequest, verb string) error {
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body map[string]any
-	if err := client.DoHTTP(req, &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	fmt.Fprintf(outWriter(c), "%s: %s\n", verb, mapStr(body, "id"))
-	return nil
+	return show(c, req, func(w io.Writer, body map[string]any) error {
+		fmt.Fprintf(w, "%s: %s\n", verb, mapStr(body, "id"))
+		return nil
+	})
 }

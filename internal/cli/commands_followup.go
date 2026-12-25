@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"strings"
@@ -230,70 +231,50 @@ func runFollowUpAdd(_ context.Context, c *cli.Command) error {
 	if len(args) < 2 {
 		return fmt.Errorf("usage: trebi follow-up add <agent> \"<text>\" (--in <dur> | --at <time>)")
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
 	folder, _ := os.Getwd()
 	session := "new"
 	if c.Bool("continue") {
 		session = "continue"
 	}
-	req := request.FollowUpAdd{
+	return show(c, request.FollowUpAdd{
 		Agent: args[0], Text: strings.Join(args[1:], " "),
 		Workspace: c.String("workspace"), In: c.String("in"), At: c.String("at"),
 		IfMissed: c.String("if-missed"), Session: session,
 		Client: request.FollowUpClient{App: "cli", Folder: folder},
-	}.Build()
-	var f followups.FollowUp
-	if err := client.DoHTTP(req, &f); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, f)
-	}
-	due := f.DueAt.Local()
-	fmt.Fprintf(outWriter(c), "✓ Follow-up %s for %s: %s (%s).\n",
-		followUpShortID(f.ID), f.Agent, due.Format("Mon Jan 2, 15:04"), followUpRel(due))
-	return nil
+	}.Build(), func(w io.Writer, f followups.FollowUp) error {
+		due := f.DueAt.Local()
+		fmt.Fprintf(w, "✓ Follow-up %s for %s: %s (%s).\n",
+			followUpShortID(f.ID), f.Agent, due.Format("Mon Jan 2, 15:04"), followUpRel(due))
+		return nil
+	})
 }
 
 func runFollowUpList(_ context.Context, c *cli.Command) error {
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
 	q := request.FollowUpQuery{
 		Workspace: c.String("workspace"), Agent: c.String("agent"), State: c.String("state"),
 		DueBefore: c.String("due-before"), After: c.String("after"), Limit: c.Int("limit"),
 	}
-	var body struct {
+	return show(c, get(q.Path()), func(w io.Writer, body struct {
 		FollowUps []followups.FollowUp `json:"follow_ups"`
 		Next      string               `json:"next"`
 		Counts    struct {
 			Waiting int `json:"waiting"`
 		} `json:"counts"`
-	}
-	if err := client.GetJSON(q.Path(), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	w := outWriter(c)
-	tbl := newTable(w, []string{"ID", "Agent", "When", "From", "Text"})
-	for _, f := range body.FollowUps {
-		due := f.DueAt.Local()
-		tbl.AppendRow(table.Row{
-			followUpShortID(f.ID),
-			f.Agent,
-			fmt.Sprintf("%s  %s", due.Format("Mon Jan 2 15:04"), followUpAgeShort(due)),
-			followUpSourceLabel(f),
-			f.Text,
-		})
-	}
-	renderTable(tbl)
-	return nil
+	}) error {
+		tbl := newTable(w, []string{"ID", "Agent", "When", "From", "Text"})
+		for _, f := range body.FollowUps {
+			due := f.DueAt.Local()
+			tbl.AppendRow(table.Row{
+				followUpShortID(f.ID),
+				f.Agent,
+				fmt.Sprintf("%s  %s", due.Format("Mon Jan 2 15:04"), followUpAgeShort(due)),
+				followUpSourceLabel(f),
+				f.Text,
+			})
+		}
+		renderTable(tbl)
+		return nil
+	})
 }
 
 func runFollowUpShow(_ context.Context, c *cli.Command) error {

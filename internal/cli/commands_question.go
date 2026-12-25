@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"strings"
@@ -165,30 +166,21 @@ func runQuestionList(_ context.Context, c *cli.Command) error {
 	if os.Getenv("TREBI_RUN_ID") == "" {
 		q.Workspace = workspaceFlag(c)
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var res struct {
+	return show(c, get(q.Path()), func(w io.Writer, res struct {
 		Questions  []questions.Question `json:"questions"`
 		NextCursor string               `json:"next_cursor,omitempty"`
-	}
-	if err := client.DoHTTP(request.HTTPRequest{Method: "GET", Path: q.Path()}, &res); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, res)
-	}
-	now := time.Now()
-	tw := newTable(outWriter(c), []string{"id", "status", "age", "owner", "to", "question"})
-	for _, x := range res.Questions {
-		tw.AppendRow([]any{x.ID, x.Status, age(now, x.AskedAt), x.Owner, x.To, oneLine(x.Label())})
-	}
-	tw.Render()
-	if res.NextCursor != "" {
-		fmt.Fprintf(outWriter(c), "next: --cursor %s\n", res.NextCursor)
-	}
-	return nil
+	}) error {
+		now := time.Now()
+		tw := newTable(w, []string{"id", "status", "age", "owner", "to", "question"})
+		for _, x := range res.Questions {
+			tw.AppendRow([]any{x.ID, x.Status, age(now, x.AskedAt), x.Owner, x.To, oneLine(x.Label())})
+		}
+		tw.Render()
+		if res.NextCursor != "" {
+			fmt.Fprintf(w, "next: --cursor %s\n", res.NextCursor)
+		}
+		return nil
+	})
 }
 
 func runQuestionShow(_ context.Context, c *cli.Command) error {

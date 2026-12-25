@@ -62,19 +62,10 @@ func configCommand() *cli.Command {
 				Usage: "print config.yaml from the daemon, with secrets masked",
 				Flags: []cli.Flag{&cli.BoolFlag{Name: "json", Usage: "emit {yaml, hash}"}},
 				Action: func(_ context.Context, c *cli.Command) error {
-					client, err := clientFor(c)
-					if err != nil {
-						return err
-					}
-					var body map[string]any
-					if err := client.GetJSON(request.BuildConfigYAMLPath(), &body); err != nil {
-						return err
-					}
-					if c.Bool("json") {
-						return encodeJSON(c, body)
-					}
-					fmt.Fprint(outWriter(c), mapStr(body, "yaml"))
-					return nil
+					return show(c, get(request.BuildConfigYAMLPath()), func(w io.Writer, body map[string]any) error {
+						fmt.Fprint(w, mapStr(body, "yaml"))
+						return nil
+					})
 				},
 			},
 			{
@@ -436,30 +427,20 @@ func runConfigValidateDraft(c *cli.Command) error {
 		s := string(b)
 		text = &s
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body struct {
+	return show(c, request.BuildConfigValidateDraft(set, c.StringSlice("unset"), text), func(w io.Writer, body struct {
 		OK     bool `json:"ok"`
 		Errors []struct {
 			Key     string `json:"key"`
 			Message string `json:"message"`
 		} `json:"errors"`
-	}
-	if err := client.DoHTTP(request.BuildConfigValidateDraft(set, c.StringSlice("unset"), text), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	w := outWriter(c)
-	if body.OK {
-		fmt.Fprintln(w, "ok")
-		return nil
-	}
-	for _, e := range body.Errors {
-		fmt.Fprintf(w, "%s: %s\n", dash(e.Key), e.Message)
-	}
-	return fmt.Errorf("draft has %d problem(s)", len(body.Errors))
+	}) error {
+		if body.OK {
+			fmt.Fprintln(w, "ok")
+			return nil
+		}
+		for _, e := range body.Errors {
+			fmt.Fprintf(w, "%s: %s\n", dash(e.Key), e.Message)
+		}
+		return fmt.Errorf("draft has %d problem(s)", len(body.Errors))
+	})
 }

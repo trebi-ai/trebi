@@ -167,33 +167,24 @@ func runRoutingList(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body map[string]any
-	if err := client.GetJSON(request.BuildRoutingListPath(ws), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	items, _ := body["routing"].([]any)
-	tbl := newTable(outWriter(c), []string{"Connection", "Type", "Routing", "Routes", "Rules", "Problems"})
-	for _, item := range items {
-		raw, _ := item.(map[string]any)
-		v, err := typedRouting(raw)
-		if err != nil {
-			return err
+	return show(c, get(request.BuildRoutingListPath(ws)), func(w io.Writer, body map[string]any) error {
+		items, _ := body["routing"].([]any)
+		tbl := newTable(w, []string{"Connection", "Type", "Routing", "Routes", "Rules", "Problems"})
+		for _, item := range items {
+			raw, _ := item.(map[string]any)
+			v, err := typedRouting(raw)
+			if err != nil {
+				return err
+			}
+			mode := v.Mode
+			if !v.Exists {
+				mode = "no file"
+			}
+			tbl.AppendRow(table.Row{v.Connection.Slug, v.Connection.Type, mode, len(v.Routes), len(v.Rules), len(v.Problems)})
 		}
-		mode := v.Mode
-		if !v.Exists {
-			mode = "no file"
-		}
-		tbl.AppendRow(table.Row{v.Connection.Slug, v.Connection.Type, mode, len(v.Routes), len(v.Rules), len(v.Problems)})
-	}
-	renderTable(tbl)
-	return nil
+		renderTable(tbl)
+		return nil
+	})
 }
 
 func runRoutingShow(_ context.Context, c *cli.Command) error {
@@ -355,24 +346,14 @@ func readPatchInput(c *cli.Command) ([]byte, error) {
 
 // sendRouting sends one patch and prints the result.
 func sendRouting(c *cli.Command, ws, conn string, body map[string]any) error {
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var raw map[string]any
-	req := request.HTTPRequest{Method: "PATCH", Path: request.BuildRoutingPath(ws, conn), Body: body, IfMatch: c.String("if-match")}
-	if err := client.DoHTTP(req, &raw); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, raw)
-	}
-	v, err := typedRouting(raw)
-	if err != nil {
-		return err
-	}
-	fmt.Fprintf(outWriter(c), "routing %s: %s, %d routes, %d rules\n", v.Connection.Slug, v.Mode, len(v.Routes), len(v.Rules))
-	return nil
+	return show(c, request.HTTPRequest{Method: "PATCH", Path: request.BuildRoutingPath(ws, conn), Body: body, IfMatch: c.String("if-match")}, func(w io.Writer, raw map[string]any) error {
+		v, err := typedRouting(raw)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(w, "routing %s: %s, %d routes, %d rules\n", v.Connection.Slug, v.Mode, len(v.Routes), len(v.Rules))
+		return nil
+	})
 }
 
 func runRoutingAdd(_ context.Context, c *cli.Command) error {
@@ -392,31 +373,22 @@ func runRoutingAdd(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var raw map[string]any
-	if err := client.DoHTTP(request.BuildRoutingSet(ws, conn, request.RoutingPatch{Routes: []map[string]any{route}}, ""), &raw); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, raw)
-	}
-	v, err := typedRouting(raw)
-	if err != nil {
-		return err
-	}
-	known := map[string]bool{}
-	for _, r := range before.Routes {
-		known[r.ID] = true
-	}
-	for _, r := range v.Routes {
-		if !known[r.ID] {
-			fmt.Fprintf(outWriter(c), "route %s added: %s gets %s\n", r.ID, r.Target.Name, r.Gets)
+	return show(c, request.BuildRoutingSet(ws, conn, request.RoutingPatch{Routes: []map[string]any{route}}, ""), func(w io.Writer, raw map[string]any) error {
+		v, err := typedRouting(raw)
+		if err != nil {
+			return err
 		}
-	}
-	return nil
+		known := map[string]bool{}
+		for _, r := range before.Routes {
+			known[r.ID] = true
+		}
+		for _, r := range v.Routes {
+			if !known[r.ID] {
+				fmt.Fprintf(w, "route %s added: %s gets %s\n", r.ID, r.Target.Name, r.Gets)
+			}
+		}
+		return nil
+	})
 }
 
 // routeFromFlags builds the new route of "routing add".
@@ -562,22 +534,13 @@ func runConnectorRouteTest(_ context.Context, c *cli.Command) error {
 	if len(t.EventIDs) == 0 && t.Text == "" {
 		return fmt.Errorf("give --event or --text")
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var rep struct {
+	return show(c, request.BuildConnectorRouteTest(ws, conn, t), func(w io.Writer, rep struct {
 		Results  []map[string]any  `json:"results"`
 		Problems []routing.Problem `json:"problems"`
-	}
-	if err := client.DoHTTP(request.BuildConnectorRouteTest(ws, conn, t), &rep); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, rep)
-	}
-	printRouteTest(outWriter(c), rep.Results, rep.Problems, workspaceArg(c))
-	return nil
+	}) error {
+		printRouteTest(w, rep.Results, rep.Problems, workspaceArg(c))
+		return nil
+	})
 }
 
 func printRouteTest(w io.Writer, results []map[string]any, problems []routing.Problem, workspace string) {

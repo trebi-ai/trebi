@@ -190,15 +190,7 @@ func serviceDiagnosticsSubcommands() []*cli.Command {
 			Usage: "Show the running version and whether an upgrade is available",
 			Flags: []cli.Flag{&cli.BoolFlag{Name: "json", Usage: "emit JSON"}},
 			Action: func(_ context.Context, c *cli.Command) error {
-				client, err := clientFor(c)
-				if err != nil {
-					return err
-				}
-				var body map[string]any
-				if err := client.GetJSON(request.BuildSystemUpdatePath(), &body); err != nil {
-					return err
-				}
-				return encodeJSON(c, body)
+				return show[map[string]any](c, get(request.BuildSystemUpdatePath()), nil)
 			},
 		},
 		{
@@ -497,56 +489,46 @@ func runNotifications(_ context.Context, c *cli.Command) error {
 }
 
 func runCloudStatus(_ context.Context, c *cli.Command) error {
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body map[string]any
-	if err := client.GetJSON(request.BuildCloudStatusPath(), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	w := outWriter(c)
-	linked, _ := body["linked"].(bool)
-	connected, _ := body["connected"].(bool)
-	linkState, socket := "not linked", "down"
-	if linked {
-		linkState = "linked"
-	}
-	if connected {
-		socket = "up"
-	} else if since := mapStr(body, "down_since"); since != "" {
-		socket = "down since " + since
-	}
-	fmt.Fprintf(w, "Link:      %s\n", linkState)
-	fmt.Fprintf(w, "Status:    %s\n", dash(mapStr(body, "status")))
-	fmt.Fprintf(w, "Account:   %s\n", dash(mapStr(body, "account_email")))
-	fmt.Fprintf(w, "Device:    %s\n", dash(mapStr(body, "device_name")))
-	fmt.Fprintf(w, "Plan:      %s\n", dash(mapStr(body, "plan")))
-	fmt.Fprintf(w, "Features:  %s\n", featureList(body))
-	fmt.Fprintf(w, "Socket:    %s\n", socket)
-	if endpoint := mapStr(body, "endpoint"); endpoint != "" {
-		if fallback, _ := body["fallback"].(bool); fallback {
-			endpoint += " (backup)"
+	return show(c, get(request.BuildCloudStatusPath()), func(w io.Writer, body map[string]any) error {
+		linked, _ := body["linked"].(bool)
+		connected, _ := body["connected"].(bool)
+		linkState, socket := "not linked", "down"
+		if linked {
+			linkState = "linked"
 		}
-		fmt.Fprintf(w, "Address:   %s\n", endpoint)
-	}
-	fmt.Fprintf(w, "Refreshed: %s\n", dash(mapStr(body, "refreshed_at")))
-	if remote, _ := body["remote_mcp"].(bool); remote && connected {
-		num := func(m map[string]any, key string) int { n, _ := m[key].(float64); return int(n) }
-		line := fmt.Sprintf("Remote:    %d of %d in use", num(body, "mcp_in_use"), num(body, "mcp_slots"))
-		if held, _ := body["mcp_held"].([]any); len(held) > 0 {
-			oldest, _ := held[0].(map[string]any)
-			line += fmt.Sprintf(" (oldest: %s, %ds)", mapStr(oldest, "method"), num(oldest, "age_ms")/1000)
+		if connected {
+			socket = "up"
+		} else if since := mapStr(body, "down_since"); since != "" {
+			socket = "down since " + since
 		}
-		fmt.Fprintln(w, line)
-	}
-	if p, ok := body["pending"].(map[string]any); ok {
-		fmt.Fprintf(w, "Pending:   link to %s (%s)\n", mapStr(p, "email"), mapStr(p, "status"))
-	}
-	return nil
+		fmt.Fprintf(w, "Link:      %s\n", linkState)
+		fmt.Fprintf(w, "Status:    %s\n", dash(mapStr(body, "status")))
+		fmt.Fprintf(w, "Account:   %s\n", dash(mapStr(body, "account_email")))
+		fmt.Fprintf(w, "Device:    %s\n", dash(mapStr(body, "device_name")))
+		fmt.Fprintf(w, "Plan:      %s\n", dash(mapStr(body, "plan")))
+		fmt.Fprintf(w, "Features:  %s\n", featureList(body))
+		fmt.Fprintf(w, "Socket:    %s\n", socket)
+		if endpoint := mapStr(body, "endpoint"); endpoint != "" {
+			if fallback, _ := body["fallback"].(bool); fallback {
+				endpoint += " (backup)"
+			}
+			fmt.Fprintf(w, "Address:   %s\n", endpoint)
+		}
+		fmt.Fprintf(w, "Refreshed: %s\n", dash(mapStr(body, "refreshed_at")))
+		if remote, _ := body["remote_mcp"].(bool); remote && connected {
+			num := func(m map[string]any, key string) int { n, _ := m[key].(float64); return int(n) }
+			line := fmt.Sprintf("Remote:    %d of %d in use", num(body, "mcp_in_use"), num(body, "mcp_slots"))
+			if held, _ := body["mcp_held"].([]any); len(held) > 0 {
+				oldest, _ := held[0].(map[string]any)
+				line += fmt.Sprintf(" (oldest: %s, %ds)", mapStr(oldest, "method"), num(oldest, "age_ms")/1000)
+			}
+			fmt.Fprintln(w, line)
+		}
+		if p, ok := body["pending"].(map[string]any); ok {
+			fmt.Fprintf(w, "Pending:   link to %s (%s)\n", mapStr(p, "email"), mapStr(p, "status"))
+		}
+		return nil
+	})
 }
 
 func runCloudLink(ctx context.Context, c *cli.Command) error {
@@ -639,27 +621,18 @@ func runCloudUnlink(_ context.Context, c *cli.Command) error {
 }
 
 func runCloudAddresses(_ context.Context, c *cli.Command) error {
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body struct {
+	return show(c, get(request.BuildCloudAddressesPath(c.Bool("reveal"))), func(w io.Writer, body struct {
 		Addresses []map[string]any `json:"addresses"`
-	}
-	if err := client.GetJSON(request.BuildCloudAddressesPath(c.Bool("reveal")), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	tbl := newTable(outWriter(c), []string{"ID", "Workspace", "Address", "Created"})
-	for _, a := range body.Addresses {
-		tbl.AppendRow(table.Row{
-			mapStr(a, "id"), mapStr(a, "workspace_id"), mapStr(a, "address"), mapStr(a, "created_at"),
-		})
-	}
-	renderTable(tbl)
-	return nil
+	}) error {
+		tbl := newTable(w, []string{"ID", "Workspace", "Address", "Created"})
+		for _, a := range body.Addresses {
+			tbl.AppendRow(table.Row{
+				mapStr(a, "id"), mapStr(a, "workspace_id"), mapStr(a, "address"), mapStr(a, "created_at"),
+			})
+		}
+		renderTable(tbl)
+		return nil
+	})
 }
 
 // featureList renders the granted feature names of one status body.

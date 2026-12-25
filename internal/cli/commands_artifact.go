@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -735,31 +736,22 @@ func runArtifactFiles(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body struct {
+	return show(c, get(a.FilesPath(n)), func(w io.Writer, body struct {
 		Items    []artifacts.File    `json:"items"`
 		Entry    string              `json:"entry"`
 		Manifest *artifacts.Manifest `json:"manifest,omitempty"`
-	}
-	if err := client.GetJSON(a.FilesPath(n), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	tbl := newTable(outWriter(c), []string{"Path", "Size", "Type", "Entry"})
-	for _, f := range body.Items {
-		entry := ""
-		if f.Path == body.Entry {
-			entry = "yes"
+	}) error {
+		tbl := newTable(w, []string{"Path", "Size", "Type", "Entry"})
+		for _, f := range body.Items {
+			entry := ""
+			if f.Path == body.Entry {
+				entry = "yes"
+			}
+			tbl.AppendRow(table.Row{f.Path, f.SizeBytes, f.MIME, entry})
 		}
-		tbl.AppendRow(table.Row{f.Path, f.SizeBytes, f.MIME, entry})
-	}
-	renderTable(tbl)
-	return nil
+		renderTable(tbl)
+		return nil
+	})
 }
 
 func runArtifactLink(_ context.Context, c *cli.Command) error {
@@ -918,21 +910,12 @@ func runArtifactVersions(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body struct {
+	return show(c, get(a.VersionsPath()), func(_ io.Writer, body struct {
 		Items []artifacts.Version `json:"items"`
-	}
-	if err := client.GetJSON(a.VersionsPath(), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	printArtifactVersions(c, body.Items)
-	return nil
+	}) error {
+		printArtifactVersions(c, body.Items)
+		return nil
+	})
 }
 
 func runArtifactPin(_ context.Context, c *cli.Command) error {
@@ -967,23 +950,14 @@ func runArtifactSend(_ context.Context, c *cli.Command) error {
 	if c.Bool("draft") {
 		mode = "draft"
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var res map[string]any
-	if err := client.DoHTTP(a.Send(n, mode), &res); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, res)
-	}
-	if mode == "draft" {
-		fmt.Fprintf(outWriter(c), "saved to the drafts of %s\n", mapStr(res, "connection"))
+	return show(c, a.Send(n, mode), func(w io.Writer, res map[string]any) error {
+		if mode == "draft" {
+			fmt.Fprintf(w, "saved to the drafts of %s\n", mapStr(res, "connection"))
+			return nil
+		}
+		fmt.Fprintf(w, "sent %s\n", cmp.Or(mapStr(res, "message_id"), mapStr(res, "email_id")))
 		return nil
-	}
-	fmt.Fprintf(outWriter(c), "sent %s\n", cmp.Or(mapStr(res, "message_id"), mapStr(res, "email_id")))
-	return nil
+	})
 }
 
 func runArtifactDeliveries(_ context.Context, c *cli.Command) error {
@@ -991,15 +965,7 @@ func runArtifactDeliveries(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body map[string]any
-	if err := client.GetJSON(a.DeliveriesPath(), &body); err != nil {
-		return err
-	}
-	return encodeJSON(c, body)
+	return show[map[string]any](c, get(a.DeliveriesPath()), nil)
 }
 
 func runArtifactAsk(_ context.Context, c *cli.Command) error {
@@ -1014,19 +980,10 @@ func runArtifactAsk(_ context.Context, c *cli.Command) error {
 		return err
 	}
 	v, _ := strconv.Atoi(n) // latest gives 0, the default
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var res map[string]any
-	if err := client.DoHTTP(a.Ask(c.Args().Get(1), c.String("selection"), v), &res); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, res)
-	}
-	fmt.Fprintf(outWriter(c), "asked in conversation %s\n", mapStr(res, "conversation_id"))
-	return nil
+	return show(c, a.Ask(c.Args().Get(1), c.String("selection"), v), func(w io.Writer, res map[string]any) error {
+		fmt.Fprintf(w, "asked in conversation %s\n", mapStr(res, "conversation_id"))
+		return nil
+	})
 }
 
 func runArtifactChat(_ context.Context, c *cli.Command) error {
@@ -1038,23 +995,14 @@ func runArtifactChat(_ context.Context, c *cli.Command) error {
 		return err
 	}
 	v, _ := strconv.Atoi(n) // latest gives 0, the default
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var res artifacts.ChatResult
-	if err := client.DoHTTP(a.Chat(v), &res); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, res)
-	}
-	state := "existing"
-	if res.Created {
-		state = "new"
-	}
-	fmt.Fprintf(outWriter(c), "%s (%s)\n", res.ConversationID, state)
-	return nil
+	return show(c, a.Chat(v), func(w io.Writer, res artifacts.ChatResult) error {
+		state := "existing"
+		if res.Created {
+			state = "new"
+		}
+		fmt.Fprintf(w, "%s (%s)\n", res.ConversationID, state)
+		return nil
+	})
 }
 
 func runArtifactRemove(_ context.Context, c *cli.Command) error {
@@ -1086,30 +1034,21 @@ func runArtifactRefresh(_ context.Context, c *cli.Command) error {
 		}
 		inputs[k] = v
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var data struct {
+	return show(c, a.Refresh(c.String("dataset"), inputs), func(w io.Writer, data struct {
 		Items []artifacts.DatasetVersion `json:"items"`
-	}
-	if err := client.DoHTTP(a.Refresh(c.String("dataset"), inputs), &data); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, data)
-	}
-	for _, dv := range data.Items {
-		if dv.Error != "" {
-			fmt.Fprintf(outWriter(c), "%s: failed, the data stays at version %d: %s\n", dv.Name, dv.Version, dv.Error)
-			continue
+	}) error {
+		for _, dv := range data.Items {
+			if dv.Error != "" {
+				fmt.Fprintf(w, "%s: failed, the data stays at version %d: %s\n", dv.Name, dv.Version, dv.Error)
+				continue
+			}
+			fmt.Fprintf(w, "%s: version %d, %d rows (%d ms)\n", dv.Name, dv.Version, dv.Rows, dv.TookMS)
+			for _, warning := range dv.Warnings {
+				fmt.Fprintf(w, "  %s\n", warning)
+			}
 		}
-		fmt.Fprintf(outWriter(c), "%s: version %d, %d rows (%d ms)\n", dv.Name, dv.Version, dv.Rows, dv.TookMS)
-		for _, w := range dv.Warnings {
-			fmt.Fprintf(outWriter(c), "  %s\n", w)
-		}
-	}
-	return nil
+		return nil
+	})
 }
 
 func runArtifactAccess(_ context.Context, c *cli.Command) error {
@@ -1117,29 +1056,20 @@ func runArtifactAccess(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body struct {
+	return show(c, get(a.AccessPath()), func(w io.Writer, body struct {
 		Items []artifacts.Grant `json:"items"`
-	}
-	if err := client.GetJSON(a.AccessPath(), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	tbl := newTable(outWriter(c), []string{"Connection", "Operation", "Use", "State", "Mode", "Gate"})
-	for _, g := range body.Items {
-		use, mode := "read", "-"
-		if g.Write {
-			use, mode = "change", g.Mode
+	}) error {
+		tbl := newTable(w, []string{"Connection", "Operation", "Use", "State", "Mode", "Gate"})
+		for _, g := range body.Items {
+			use, mode := "read", "-"
+			if g.Write {
+				use, mode = "change", g.Mode
+			}
+			tbl.AppendRow(table.Row{g.ConnectionLabel, g.OperationLabel, use, g.State, mode, cmp.Or(string(g.Gate), "-")})
 		}
-		tbl.AppendRow(table.Row{g.ConnectionLabel, g.OperationLabel, use, g.State, mode, cmp.Or(string(g.Gate), "-")})
-	}
-	renderTable(tbl)
-	return nil
+		renderTable(tbl)
+		return nil
+	})
 }
 
 func runArtifactRecords(_ context.Context, c *cli.Command) error {
@@ -1147,29 +1077,20 @@ func runArtifactRecords(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body struct {
+	return show(c, get(a.RecordsPath(c.String("collection"), c.String("viewer"), c.String("after"), c.Int("limit"))), func(w io.Writer, body struct {
 		Items     []artifacts.Record `json:"items"`
 		NextAfter string             `json:"next_after"`
-	}
-	if err := client.GetJSON(a.RecordsPath(c.String("collection"), c.String("viewer"), c.String("after"), c.Int("limit")), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	tbl := newTable(outWriter(c), []string{"Collection", "Viewer", "Key", "Revision", "Updated", "Document"})
-	for _, r := range body.Items {
-		tbl.AppendRow(table.Row{r.Collection, cmp.Or(r.Viewer, "-"), r.Key, r.Revision, r.UpdatedAt.Local().Format("2006-01-02 15:04"), truncateDisplay(string(r.Doc), 60)})
-	}
-	renderTable(tbl)
-	if body.NextAfter != "" {
-		fmt.Fprintf(outWriter(c), "more: --after %s\n", body.NextAfter)
-	}
-	return nil
+	}) error {
+		tbl := newTable(w, []string{"Collection", "Viewer", "Key", "Revision", "Updated", "Document"})
+		for _, r := range body.Items {
+			tbl.AppendRow(table.Row{r.Collection, cmp.Or(r.Viewer, "-"), r.Key, r.Revision, r.UpdatedAt.Local().Format("2006-01-02 15:04"), truncateDisplay(string(r.Doc), 60)})
+		}
+		renderTable(tbl)
+		if body.NextAfter != "" {
+			fmt.Fprintf(w, "more: --after %s\n", body.NextAfter)
+		}
+		return nil
+	})
 }
 
 func runArtifactAccessDecide(decision string) cli.ActionFunc {
@@ -1226,23 +1147,14 @@ func runArtifactSchedule(_ context.Context, c *cli.Command) error {
 	default:
 		return errors.New("usage: trebi artifact schedule <artifact> --every <d> | --cron <line> | --off")
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var art artifacts.Artifact
-	if err := client.DoHTTP(a.Schedule(s), &art); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, art)
-	}
-	if art.Schedule == "" {
-		fmt.Fprintf(outWriter(c), "removed the schedule of %s\n", a.Ref)
+	return show(c, a.Schedule(s), func(w io.Writer, art artifacts.Artifact) error {
+		if art.Schedule == "" {
+			fmt.Fprintf(w, "removed the schedule of %s\n", a.Ref)
+			return nil
+		}
+		fmt.Fprintf(w, "%s sends on %s\n", a.Ref, art.Schedule)
 		return nil
-	}
-	fmt.Fprintf(outWriter(c), "%s sends on %s\n", a.Ref, art.Schedule)
-	return nil
+	})
 }
 
 func runArtifactData(_ context.Context, c *cli.Command) error {
@@ -1250,30 +1162,21 @@ func runArtifactData(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body struct {
+	return show(c, get(a.DatasetsPath()), func(w io.Writer, body struct {
 		Items []artifacts.Dataset `json:"items"`
-	}
-	if err := client.GetJSON(a.DatasetsPath(), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	tbl := newTable(outWriter(c), []string{"Dataset", "Version", "Rows", "Bytes", "Files", "As of", "Source", "Refresh", "Write", "Error"})
-	for _, d := range body.Items {
-		asOf := "-"
-		if d.AsOf != nil {
-			asOf = d.AsOf.Local().Format("2006-01-02 15:04")
+	}) error {
+		tbl := newTable(w, []string{"Dataset", "Version", "Rows", "Bytes", "Files", "As of", "Source", "Refresh", "Write", "Error"})
+		for _, d := range body.Items {
+			asOf := "-"
+			if d.AsOf != nil {
+				asOf = d.AsOf.Local().Format("2006-01-02 15:04")
+			}
+			tbl.AppendRow(table.Row{d.Name, d.Version, d.Rows, d.Bytes, d.Files, asOf, cmp.Or(d.Source, "-"), cmp.Or(d.Refresh, "-"),
+				d.Writable, truncateDisplay(d.Error, 60)})
 		}
-		tbl.AppendRow(table.Row{d.Name, d.Version, d.Rows, d.Bytes, d.Files, asOf, cmp.Or(d.Source, "-"), cmp.Or(d.Refresh, "-"),
-			d.Writable, truncateDisplay(d.Error, 60)})
-	}
-	renderTable(tbl)
-	return nil
+		renderTable(tbl)
+		return nil
+	})
 }
 
 func datasetArg(c *cli.Command, usage string) (request.ArtifactRef, string, error) {
@@ -1289,30 +1192,20 @@ func runArtifactDataShow(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var idx artifacts.DatasetIndex
-	if err := client.GetJSON(a.DatasetPath(name, c.Int("version")), &idx); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, idx)
-	}
-	out := outWriter(c)
-	fmt.Fprintf(out, "version %d, %d rows, as of %s\n", idx.Version, idx.Rows, idx.AsOf.Local().Format("2006-01-02 15:04"))
-	cols := make([]string, len(idx.Schema))
-	for i, col := range idx.Schema {
-		cols[i] = col.Name + " (" + string(col.Type) + ")"
-	}
-	fmt.Fprintf(out, "columns: %s\n", strings.Join(cols, ", "))
-	files := newTable(out, []string{"File", "Rows", "Bytes"})
-	for _, f := range idx.Files {
-		files.AppendRow(table.Row{f.Path, f.Rows, f.Bytes})
-	}
-	renderTable(files)
-	return nil
+	return show(c, get(a.DatasetPath(name, c.Int("version"))), func(w io.Writer, idx artifacts.DatasetIndex) error {
+		fmt.Fprintf(w, "version %d, %d rows, as of %s\n", idx.Version, idx.Rows, idx.AsOf.Local().Format("2006-01-02 15:04"))
+		cols := make([]string, len(idx.Schema))
+		for i, col := range idx.Schema {
+			cols[i] = col.Name + " (" + string(col.Type) + ")"
+		}
+		fmt.Fprintf(w, "columns: %s\n", strings.Join(cols, ", "))
+		files := newTable(w, []string{"File", "Rows", "Bytes"})
+		for _, f := range idx.Files {
+			files.AppendRow(table.Row{f.Path, f.Rows, f.Bytes})
+		}
+		renderTable(files)
+		return nil
+	})
 }
 
 func runArtifactDataRows(_ context.Context, c *cli.Command) error {
@@ -1320,36 +1213,27 @@ func runArtifactDataRows(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
 	o := request.DatasetRowsOpts{Version: c.Int("version"), Offset: c.Int("offset"), Limit: c.Int("limit")}
 	if cols := c.String("columns"); cols != "" {
 		o.Columns = strings.Split(cols, ",")
 	}
-	var page artifacts.RowsPage
-	if err := client.GetJSON(a.DatasetRowsPath(name, o), &page); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, page)
-	}
-	heads := make([]string, len(page.Schema))
-	for i, col := range page.Schema {
-		heads[i] = col.Name
-	}
-	tbl := newTable(outWriter(c), heads)
-	for _, r := range page.Rows {
-		row := make(table.Row, len(r))
-		for i, v := range r {
-			row[i] = truncateDisplay(fmt.Sprint(cmp.Or(v, "")), 40)
+	return show(c, get(a.DatasetRowsPath(name, o)), func(w io.Writer, page artifacts.RowsPage) error {
+		heads := make([]string, len(page.Schema))
+		for i, col := range page.Schema {
+			heads[i] = col.Name
 		}
-		tbl.AppendRow(row)
-	}
-	renderTable(tbl)
-	fmt.Fprintf(outWriter(c), "%d of %d rows, version %d\n", len(page.Rows), page.Total, page.Version)
-	return nil
+		tbl := newTable(w, heads)
+		for _, r := range page.Rows {
+			row := make(table.Row, len(r))
+			for i, v := range r {
+				row[i] = truncateDisplay(fmt.Sprint(cmp.Or(v, "")), 40)
+			}
+			tbl.AppendRow(row)
+		}
+		renderTable(tbl)
+		fmt.Fprintf(w, "%d of %d rows, version %d\n", len(page.Rows), page.Total, page.Version)
+		return nil
+	})
 }
 
 func runArtifactDataHistory(_ context.Context, c *cli.Command) error {
@@ -1357,26 +1241,17 @@ func runArtifactDataHistory(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body struct {
+	return show(c, get(a.DatasetVersionsPath(name, c.Int("limit"))), func(w io.Writer, body struct {
 		Items []artifacts.DatasetVersion `json:"items"`
-	}
-	if err := client.GetJSON(a.DatasetVersionsPath(name, c.Int("limit")), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	tbl := newTable(outWriter(c), []string{"Version", "Reason", "Actor", "Rows", "Bytes", "Took (ms)", "When", "Warnings"})
-	for _, v := range body.Items {
-		tbl.AppendRow(table.Row{v.Version, v.Reason, cmp.Or(v.Actor, "-"), v.Rows, v.Bytes, v.TookMS,
-			v.CreatedAt.Local().Format("2006-01-02 15:04"), len(v.Warnings)})
-	}
-	renderTable(tbl)
-	return nil
+	}) error {
+		tbl := newTable(w, []string{"Version", "Reason", "Actor", "Rows", "Bytes", "Took (ms)", "When", "Warnings"})
+		for _, v := range body.Items {
+			tbl.AppendRow(table.Row{v.Version, v.Reason, cmp.Or(v.Actor, "-"), v.Rows, v.Bytes, v.TookMS,
+				v.CreatedAt.Local().Format("2006-01-02 15:04"), len(v.Warnings)})
+		}
+		renderTable(tbl)
+		return nil
+	})
 }
 
 func runArtifactDataAppend(_ context.Context, c *cli.Command) error {
@@ -1395,17 +1270,8 @@ func runArtifactDataAppend(_ context.Context, c *cli.Command) error {
 	if len(recs) < 2 {
 		return errors.New("the CSV needs a header line and at least one row")
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var dv artifacts.DatasetVersion
-	if err := client.DoHTTP(a.DatasetAppend(name, recs[0], recs[1:]), &dv); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, dv)
-	}
-	fmt.Fprintf(outWriter(c), "%s: version %d, %d rows\n", name, dv.Version, dv.Rows)
-	return nil
+	return show(c, a.DatasetAppend(name, recs[0], recs[1:]), func(w io.Writer, dv artifacts.DatasetVersion) error {
+		fmt.Fprintf(w, "%s: version %d, %d rows\n", name, dv.Version, dv.Rows)
+		return nil
+	})
 }

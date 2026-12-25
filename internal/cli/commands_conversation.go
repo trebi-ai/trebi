@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 
 	"github.com/jedib0t/go-pretty/v6/table"
 	"github.com/trebi-ai/trebi/internal/request"
@@ -45,7 +46,7 @@ func conversationCommand() *cli.Command {
 					if id == "" {
 						return fmt.Errorf("usage: trebi conversation activity <id>")
 					}
-					return showJSON(c, request.BuildConversationActivity(id))
+					return show[map[string]any](c, request.BuildConversationActivity(id), nil)
 				},
 			},
 			{
@@ -145,7 +146,7 @@ func conversationCommand() *cli.Command {
 					if id == "" {
 						return fmt.Errorf("usage: trebi conversation view <id>")
 					}
-					return showJSON(c, request.BuildConversationView(id))
+					return show[map[string]any](c, request.BuildConversationView(id), nil)
 				},
 			},
 			{
@@ -162,9 +163,9 @@ func conversationCommand() *cli.Command {
 						return fmt.Errorf("usage: trebi conversation react <id> <message> <emoji> | <id> <message> --remove")
 					}
 					if c.Bool("remove") {
-						return showJSON(c, request.BuildConversationUnreact(id, message))
+						return show[map[string]any](c, request.BuildConversationUnreact(id, message), nil)
 					}
-					return showJSON(c, request.BuildConversationReact(id, message, emoji))
+					return show[map[string]any](c, request.BuildConversationReact(id, message, emoji), nil)
 				},
 			},
 			{
@@ -186,7 +187,7 @@ func conversationCommand() *cli.Command {
 							return fmt.Errorf("--input is not a JSON object: %w", err)
 						}
 					}
-					return showJSON(c, request.BuildConversationAct(id, name, input))
+					return show[map[string]any](c, request.BuildConversationAct(id, name, input), nil)
 				},
 			},
 			{
@@ -253,20 +254,7 @@ func runConversationShow(_ context.Context, c *cli.Command) error {
 	if id == "" {
 		return fmt.Errorf("usage: trebi conversation show <id>")
 	}
-	return showJSON(c, request.BuildConversationGet(id))
-}
-
-// showJSON sends one request and prints the reply.
-func showJSON(c *cli.Command, req request.HTTPRequest) error {
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body map[string]any
-	if err := client.DoHTTP(req, &body); err != nil {
-		return err
-	}
-	return encodeJSON(c, body)
+	return show[map[string]any](c, request.BuildConversationGet(id), nil)
 }
 
 func runConversationMessages(_ context.Context, c *cli.Command) error {
@@ -274,31 +262,20 @@ func runConversationMessages(_ context.Context, c *cli.Command) error {
 	if id == "" {
 		return fmt.Errorf("usage: trebi conversation messages <id>")
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	path := request.BuildConversationMessagesPath(id, c.String("cursor"), c.Int("limit"), c.Bool("latest"))
-	var body struct {
+	return show(c, get(request.BuildConversationMessagesPath(id, c.String("cursor"), c.Int("limit"), c.Bool("latest"))), func(w io.Writer, body struct {
 		Messages   []map[string]any `json:"messages"`
 		NextCursor string           `json:"next_cursor"`
-	}
-	if err := client.GetJSON(path, &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	w := outWriter(c)
-	tbl := newTable(w, []string{"ID", "Role", "Channel", "Text"})
-	for _, m := range body.Messages {
-		tbl.AppendRow(table.Row{
-			mapStr(m, "id"), mapStr(m, "role"),
-			dash(mapStr(m, "connector")), truncateDisplay(mapStr(m, "text"), 60),
-		})
-	}
-	renderTable(tbl)
-	return nil
+	}) error {
+		tbl := newTable(w, []string{"ID", "Role", "Channel", "Text"})
+		for _, m := range body.Messages {
+			tbl.AppendRow(table.Row{
+				mapStr(m, "id"), mapStr(m, "role"),
+				dash(mapStr(m, "connector")), truncateDisplay(mapStr(m, "text"), 60),
+			})
+		}
+		renderTable(tbl)
+		return nil
+	})
 }
 
 func runConversationOutbox(_ context.Context, c *cli.Command) error {
@@ -306,30 +283,19 @@ func runConversationOutbox(_ context.Context, c *cli.Command) error {
 	if id == "" {
 		return fmt.Errorf("usage: trebi conversation outbox <id>")
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	path := request.BuildConversationOutboxPath(id)
-	var body struct {
+	return show(c, get(request.BuildConversationOutboxPath(id)), func(w io.Writer, body struct {
 		Outbox []map[string]any `json:"outbox"`
-	}
-	if err := client.GetJSON(path, &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	w := outWriter(c)
-	tbl := newTable(w, []string{"ID", "Status", "Attempts", "To", "Error"})
-	for _, row := range body.Outbox {
-		tbl.AppendRow(table.Row{
-			mapStr(row, "id"), mapStr(row, "status"), mapStr(row, "attempts"),
-			outboxTo(row), dash(mapStr(row, "error")),
-		})
-	}
-	renderTable(tbl)
-	return nil
+	}) error {
+		tbl := newTable(w, []string{"ID", "Status", "Attempts", "To", "Error"})
+		for _, row := range body.Outbox {
+			tbl.AppendRow(table.Row{
+				mapStr(row, "id"), mapStr(row, "status"), mapStr(row, "attempts"),
+				outboxTo(row), dash(mapStr(row, "error")),
+			})
+		}
+		renderTable(tbl)
+		return nil
+	})
 }
 
 func runConversationOutboxRetry(_ context.Context, c *cli.Command) error {
@@ -337,19 +303,10 @@ func runConversationOutboxRetry(_ context.Context, c *cli.Command) error {
 	if id == "" || row == "" {
 		return fmt.Errorf("usage: trebi conversation outbox retry <id> <row>")
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var out map[string]any
-	if err := client.DoHTTP(request.BuildConversationOutboxRetry(id, row), &out); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, out)
-	}
-	fmt.Fprintf(outWriter(c), "outbox %s %s\n", mapStr(out, "id"), mapStr(out, "status"))
-	return nil
+	return show(c, request.BuildConversationOutboxRetry(id, row), func(w io.Writer, out map[string]any) error {
+		fmt.Fprintf(w, "outbox %s %s\n", mapStr(out, "id"), mapStr(out, "status"))
+		return nil
+	})
 }
 
 func runConversationNew(_ context.Context, c *cli.Command) error {
@@ -414,19 +371,10 @@ func patchConversation(c *cli.Command, p request.ConversationPatch) error {
 	if id == "" {
 		return fmt.Errorf("usage: trebi conversation %s <id>", c.Name)
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var out map[string]any
-	if err := client.DoHTTP(request.BuildConversationPatch(id, p), &out); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, out)
-	}
-	fmt.Fprintf(outWriter(c), "conversation %s\n", mapStr(out, "id"))
-	return nil
+	return show(c, request.BuildConversationPatch(id, p), func(w io.Writer, out map[string]any) error {
+		fmt.Fprintf(w, "conversation %s\n", mapStr(out, "id"))
+		return nil
+	})
 }
 
 func runConversationDelete(_ context.Context, c *cli.Command) error {

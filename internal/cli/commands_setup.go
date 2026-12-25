@@ -69,7 +69,7 @@ func setupCommand() *cli.Command {
 
 func runSetupStatus(_ context.Context, c *cli.Command) error {
 	var st onboarding.State
-	return runSetupCall(c, request.HTTPRequest{Method: "GET", Path: request.BuildOnboardingGetPath()}, &st, func() string { return stateLine(st) })
+	return runSetupCall(c, get(request.BuildOnboardingGetPath()), &st, func() string { return stateLine(st) })
 }
 
 func runSetupUpdate(_ context.Context, c *cli.Command) error {

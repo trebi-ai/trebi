@@ -110,23 +110,6 @@ func toolCommand() *cli.Command {
 	}
 }
 
-// toolDo sends one tool request and prints the reply as JSON, or with print.
-func toolDo(c *cli.Command, req request.HTTPRequest, print func(map[string]any)) error {
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body map[string]any
-	if err := client.DoHTTP(req, &body); err != nil {
-		return err
-	}
-	if c.Bool("json") || print == nil {
-		return encodeJSON(c, body)
-	}
-	print(body)
-	return nil
-}
-
 func toolArg(c *cli.Command, usage string) (string, error) {
 	name := strings.TrimSpace(c.Args().First())
 	if name == "" {
@@ -165,9 +148,9 @@ func toolLoginCell(row map[string]any) string {
 }
 
 func runToolList(_ context.Context, c *cli.Command) error {
-	return toolDo(c, request.HTTPRequest{Method: "GET", Path: request.BuildToolsPath()}, func(body map[string]any) {
+	return show(c, get(request.BuildToolsPath()), func(w io.Writer, body map[string]any) error {
 		items, _ := body["items"].([]any)
-		tbl := newTable(outWriter(c), []string{"Name", "Version", "State", "Skill", "MCP", "Login", "Layer", "Used by"})
+		tbl := newTable(w, []string{"Name", "Version", "State", "Skill", "MCP", "Login", "Layer", "Used by"})
 		for _, it := range items {
 			row, _ := it.(map[string]any)
 			used, _ := row["used_by"].([]any)
@@ -181,56 +164,53 @@ func runToolList(_ context.Context, c *cli.Command) error {
 		}
 		renderTable(tbl)
 		if hooks, _ := body["hooks"].(map[string]any); hooks != nil {
-			fmt.Fprintf(outWriter(c), "\nClaude and Codex outside Trebi: %s\n", mapStr(hooks, "state"))
+			fmt.Fprintf(w, "\nClaude and Codex outside Trebi: %s\n", mapStr(hooks, "state"))
 		}
+		return nil
 	})
 }
 
-func printTool(c *cli.Command) func(map[string]any) {
-	return func(t map[string]any) {
-		w := outWriter(c)
-		for _, f := range []struct{ label, key string }{
-			{"Name", "name"}, {"Version", "version"}, {"State", "state"}, {"Layer", "layer"},
-			{"Installed by", "installed_by"}, {"Source", "source"}, {"Lock", "lock_version"}, {"Kept", "kept_version"},
-		} {
-			if v := mapStr(t, f.key); v != "" {
-				fmt.Fprintf(w, "%-13s %s\n", f.label+":", v)
-			}
-		}
-		if skills, _ := t["skills"].([]any); len(skills) > 0 {
-			parts := make([]string, 0, len(skills))
-			for _, it := range skills {
-				m, _ := it.(map[string]any)
-				parts = append(parts, mapStr(m, "name")+" ("+mapStr(m, "state")+")")
-			}
-			fmt.Fprintf(w, "%-13s %s\n", "Skills:", strings.Join(parts, ", "))
-		}
-		if m, _ := t["mcp"].(map[string]any); m != nil {
-			fmt.Fprintf(w, "%-13s %s (%s)\n", "MCP:", mapStr(m, "kind"), mapStr(m, "state"))
-		}
-		if l, _ := t["login"].(map[string]any); l != nil {
-			line := mapStr(l, "kind") + " (" + mapStr(l, "state") + ")"
-			if p := mapStr(l, "place"); p != "" {
-				line += ", in " + p
-			}
-			fmt.Fprintf(w, "%-13s %s\n", "Login:", line)
+func printTool(w io.Writer, t map[string]any) error {
+	for _, f := range []struct{ label, key string }{
+		{"Name", "name"}, {"Version", "version"}, {"State", "state"}, {"Layer", "layer"},
+		{"Installed by", "installed_by"}, {"Source", "source"}, {"Lock", "lock_version"}, {"Kept", "kept_version"},
+	} {
+		if v := mapStr(t, f.key); v != "" {
+			fmt.Fprintf(w, "%-13s %s\n", f.label+":", v)
 		}
 	}
+	if skills, _ := t["skills"].([]any); len(skills) > 0 {
+		parts := make([]string, 0, len(skills))
+		for _, it := range skills {
+			m, _ := it.(map[string]any)
+			parts = append(parts, mapStr(m, "name")+" ("+mapStr(m, "state")+")")
+		}
+		fmt.Fprintf(w, "%-13s %s\n", "Skills:", strings.Join(parts, ", "))
+	}
+	if m, _ := t["mcp"].(map[string]any); m != nil {
+		fmt.Fprintf(w, "%-13s %s (%s)\n", "MCP:", mapStr(m, "kind"), mapStr(m, "state"))
+	}
+	if l, _ := t["login"].(map[string]any); l != nil {
+		line := mapStr(l, "kind") + " (" + mapStr(l, "state") + ")"
+		if p := mapStr(l, "place"); p != "" {
+			line += ", in " + p
+		}
+		fmt.Fprintf(w, "%-13s %s\n", "Login:", line)
+	}
+	return nil
 }
 
-func printToolStart(c *cli.Command) func(map[string]any) {
-	return func(m map[string]any) {
-		w := outWriter(c)
-		if u := mapStr(m, "url"); u != "" {
-			fmt.Fprintf(w, "Open: %s\n", u)
-		}
-		if f := mapStr(m, "flow"); f != "" {
-			fmt.Fprintf(w, "Flow: %s\n", f)
-		}
-		if done, _ := m["done"].(bool); done {
-			fmt.Fprintln(w, "Done")
-		}
+func printToolStart(w io.Writer, m map[string]any) error {
+	if u := mapStr(m, "url"); u != "" {
+		fmt.Fprintf(w, "Open: %s\n", u)
 	}
+	if f := mapStr(m, "flow"); f != "" {
+		fmt.Fprintf(w, "Flow: %s\n", f)
+	}
+	if done, _ := m["done"].(bool); done {
+		fmt.Fprintln(w, "Done")
+	}
+	return nil
 }
 
 func runToolLogin(_ context.Context, c *cli.Command) error {
@@ -238,7 +218,7 @@ func runToolLogin(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	return toolDo(c, request.BuildToolLogin(name), printToolStart(c))
+	return show(c, request.BuildToolLogin(name), printToolStart)
 }
 
 func runToolLogout(_ context.Context, c *cli.Command) error {
@@ -246,7 +226,7 @@ func runToolLogout(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	return toolDo(c, request.BuildToolLogout(name), printTool(c))
+	return show(c, request.BuildToolLogout(name), printTool)
 }
 
 func toolEnvArgs(c *cli.Command, usage string) (string, string, error) {
@@ -280,7 +260,7 @@ func runToolEnvSet(_ context.Context, c *cli.Command) error {
 		return err
 	}
 	value := strings.TrimRight(string(b), "\r\n")
-	return toolDo(c, request.BuildToolEnvSet(name, key, value), printTool(c))
+	return show(c, request.BuildToolEnvSet(name, key, value), printTool)
 }
 
 func runToolEnvRemove(_ context.Context, c *cli.Command) error {
@@ -288,7 +268,7 @@ func runToolEnvRemove(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	return toolDo(c, request.BuildToolEnvRemove(name, key), printTool(c))
+	return show(c, request.BuildToolEnvRemove(name, key), printTool)
 }
 
 func runToolShow(_ context.Context, c *cli.Command) error {
@@ -296,7 +276,7 @@ func runToolShow(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	return toolDo(c, request.BuildToolGet(name), printTool(c))
+	return show(c, request.BuildToolGet(name), printTool)
 }
 
 func runToolAdd(_ context.Context, c *cli.Command) error {
@@ -308,7 +288,7 @@ func runToolAdd(_ context.Context, c *cli.Command) error {
 	if w := c.String("workspace"); w != "" {
 		ws = resolveWorkspaceHint(c, w)
 	}
-	return toolDo(c, request.BuildToolAdd(request.ToolAddBody{Name: name, From: c.String("from"), Workspace: ws}), printTool(c))
+	return show(c, request.BuildToolAdd(request.ToolAddBody{Name: name, From: c.String("from"), Workspace: ws}), printTool)
 }
 
 func runToolRemove(_ context.Context, c *cli.Command) error {
@@ -332,7 +312,7 @@ func runToolPin(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	return toolDo(c, request.BuildToolPin(name, c.Bool("keep")), printTool(c))
+	return show(c, request.BuildToolPin(name, c.Bool("keep")), printTool)
 }
 
 func runToolSync(_ context.Context, c *cli.Command) error {
@@ -340,14 +320,15 @@ func runToolSync(_ context.Context, c *cli.Command) error {
 	if w := c.String("workspace"); w != "" {
 		ws = resolveWorkspaceHint(c, w)
 	}
-	return toolDo(c, request.BuildToolSync(ws), func(body map[string]any) {
+	return show(c, request.BuildToolSync(ws), func(w io.Writer, body map[string]any) error {
 		items, _ := body["tools"].([]any)
-		tbl := newTable(outWriter(c), []string{"Name", "Step", "Version", "Error"})
+		tbl := newTable(w, []string{"Name", "Step", "Version", "Error"})
 		for _, it := range items {
 			row, _ := it.(map[string]any)
 			tbl.AppendRow(table.Row{mapStr(row, "name"), mapStr(row, "case"), dash(mapStr(row, "version")), dash(mapStr(row, "error"))})
 		}
 		renderTable(tbl)
+		return nil
 	})
 }
 
@@ -357,17 +338,18 @@ func runToolImport(_ context.Context, c *cli.Command) error {
 		b.DryRun = true
 		defer fmt.Fprintln(errWriter(c), "dry run: add the tools with --yes")
 	}
-	return toolDo(c, request.BuildToolImport(b), func(body map[string]any) {
+	return show(c, request.BuildToolImport(b), func(w io.Writer, body map[string]any) error {
 		items, _ := body["candidates"].([]any)
-		tbl := newTable(outWriter(c), []string{"Name", "Group", "Version", "Sessions"})
+		tbl := newTable(w, []string{"Name", "Group", "Version", "Sessions"})
 		for _, it := range items {
 			row, _ := it.(map[string]any)
 			tbl.AppendRow(table.Row{mapStr(row, "name"), mapStr(row, "group"), dash(mapStr(row, "version")), mapStr(row, "sessions")})
 		}
 		renderTable(tbl)
 		if added, _ := body["added"].([]any); len(added) > 0 {
-			fmt.Fprintf(outWriter(c), "added %d tools\n", len(added))
+			fmt.Fprintf(w, "added %d tools\n", len(added))
 		}
+		return nil
 	})
 }
 
@@ -424,8 +406,7 @@ func runToolHooks(_ context.Context, c *cli.Command) error {
 	case c.Bool("off"):
 		req = request.BuildToolHooksSet(false)
 	}
-	return toolDo(c, req, func(h map[string]any) {
-		w := outWriter(c)
+	return show(c, req, func(w io.Writer, h map[string]any) error {
 		fmt.Fprintf(w, "Claude and Codex outside Trebi: %s\n", mapStr(h, "state"))
 		hs, _ := h["harnesses"].([]any)
 		for _, x := range hs {
@@ -435,6 +416,7 @@ func runToolHooks(_ context.Context, c *cli.Command) error {
 		if cmd := mapStr(h, "shell_command"); cmd != "" {
 			fmt.Fprintf(w, "For a plain shell, run: %s\n", cmd)
 		}
+		return nil
 	})
 }
 
@@ -450,11 +432,11 @@ func runToolInstructionsScan(_ context.Context, c *cli.Command) error {
 	}
 	fix := c.Bool("fix")
 	if !fix {
-		return toolDo(c, request.BuildToolInstructionsScan(root, false, false, false), instructionScan(c, false))
+		return show(c, request.BuildToolInstructionsScan(root, false, false, false), instructionScan(false))
 	}
 	return toolApply(c, "--fix", func(confirm, dry bool) request.HTTPRequest {
 		return request.BuildToolInstructionsScan(root, fix, confirm, dry)
-	}, instructionScan(c, true), instructionScan(c, false))
+	}, instructionScan(true), instructionScan(false))
 }
 
 // toolApply sends a write that needs a yes from the user. --yes sends
@@ -464,12 +446,12 @@ func runToolInstructionsScan(_ context.Context, c *cli.Command) error {
 // write when the person agrees. With no terminal, it names the command with
 // --yes and exits with code 2. flags are the flags that the named command
 // repeats.
-func toolApply(c *cli.Command, flags string, send func(confirm, dry bool) request.HTTPRequest, showPlan, showDone func(map[string]any)) error {
+func toolApply(c *cli.Command, flags string, send func(confirm, dry bool) request.HTTPRequest, showPlan, showDone func(io.Writer, map[string]any) error) error {
 	switch {
 	case c.Bool("dry-run"):
-		return toolDo(c, send(false, true), showPlan)
+		return show(c, send(false, true), showPlan)
 	case c.Bool("yes"):
-		return toolDo(c, send(true, false), showDone)
+		return show(c, send(true, false), showDone)
 	}
 	client, err := clientFor(c)
 	if err != nil {
@@ -481,7 +463,9 @@ func toolApply(c *cli.Command, flags string, send func(confirm, dry bool) reques
 		if !ok {
 			return err
 		}
-		showPlan(plan)
+		if err := showPlan(outWriter(c), plan); err != nil {
+			return err
+		}
 		yes, err := askApply(c, flags)
 		if err != nil {
 			return err
@@ -489,10 +473,9 @@ func toolApply(c *cli.Command, flags string, send func(confirm, dry bool) reques
 		if !yes {
 			return errors.New("cancelled")
 		}
-		return toolDo(c, send(true, false), showDone)
+		return show(c, send(true, false), showDone)
 	}
-	showDone(done)
-	return nil
+	return showDone(outWriter(c), done)
 }
 
 // askApply asks once on a terminal and reads the answer. With no terminal,
@@ -542,9 +525,8 @@ func confirmPlan(err error) (map[string]any, bool) {
 
 // instructionScan prints the files of a scan. A dry run says what a fix
 // would do.
-func instructionScan(c *cli.Command, dry bool) func(map[string]any) {
-	return func(scan map[string]any) {
-		w := outWriter(c)
+func instructionScan(dry bool) func(io.Writer, map[string]any) error {
+	return func(w io.Writer, scan map[string]any) error {
 		fmt.Fprintf(w, "root: %s\n", mapStr(scan, "root"))
 		files, _ := scan["files"].([]any)
 		tbl := newTable(w, []string{"PATH", "NAME", "STATE", "EXTRA"})
@@ -578,6 +560,7 @@ func instructionScan(c *cli.Command, dry bool) func(map[string]any) {
 		case !dry && len(fixed) == 0 && scanDiffers(files):
 			fmt.Fprintln(w, "Run: trebi tool instructions scan <root> --fix")
 		}
+		return nil
 	}
 }
 
@@ -599,20 +582,18 @@ func shellWord(s string) string {
 	return s
 }
 
-func printNeeds(c *cli.Command) func(map[string]any) {
-	return func(body map[string]any) {
-		w := outWriter(c)
-		for _, k := range []string{"needs", "repository_needs"} {
-			items, _ := body[k].([]any)
-			for _, it := range items {
-				suffix := ""
-				if k == "repository_needs" {
-					suffix = " (repository)"
-				}
-				fmt.Fprintf(w, "%v%s\n", it, suffix)
+func printNeeds(w io.Writer, body map[string]any) error {
+	for _, k := range []string{"needs", "repository_needs"} {
+		items, _ := body[k].([]any)
+		for _, it := range items {
+			suffix := ""
+			if k == "repository_needs" {
+				suffix = " (repository)"
 			}
+			fmt.Fprintf(w, "%v%s\n", it, suffix)
 		}
 	}
+	return nil
 }
 
 func runToolNeedList(_ context.Context, c *cli.Command) error {
@@ -620,7 +601,7 @@ func runToolNeedList(_ context.Context, c *cli.Command) error {
 	if ws == "" {
 		return errors.New("usage: trebi tool need list -w <workspace>")
 	}
-	return toolDo(c, request.BuildWorkspaceTools(ws), printNeeds(c))
+	return show(c, request.BuildWorkspaceTools(ws), printNeeds)
 }
 
 func runToolNeedEdit(build func(ws, name string) request.HTTPRequest) cli.ActionFunc {
@@ -633,7 +614,7 @@ func runToolNeedEdit(build func(ws, name string) request.HTTPRequest) cli.Action
 		if ws == "" {
 			return errors.New("usage: trebi tool need add|remove <name> -w <workspace>")
 		}
-		return toolDo(c, build(ws, name), printNeeds(c))
+		return show(c, build(ws, name), printNeeds)
 	}
 }
 
@@ -643,8 +624,9 @@ func runToolAsk(verb string) cli.ActionFunc {
 		if err != nil {
 			return err
 		}
-		return toolDo(c, request.BuildToolAsk(id, verb), func(a map[string]any) {
-			fmt.Fprintf(outWriter(c), "%s: %s %s\n", mapStr(a, "tool"), mapStr(a, "status"), mapStr(a, "case"))
+		return show(c, request.BuildToolAsk(id, verb), func(w io.Writer, a map[string]any) error {
+			fmt.Fprintf(w, "%s: %s %s\n", mapStr(a, "tool"), mapStr(a, "status"), mapStr(a, "case"))
+			return nil
 		})
 	}
 }

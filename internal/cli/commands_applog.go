@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"time"
 
 	"github.com/urfave/cli/v3"
@@ -117,23 +118,14 @@ func runAppLogDetail(_ context.Context, c *cli.Command) error {
 	case minutes < 1:
 		return errors.New("--minutes must be from 1 to 120; use --off to turn detailed logs off")
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body struct {
+	return show(c, a.LogDetail(minutes), func(w io.Writer, body struct {
 		DetailUntil *time.Time `json:"detail_until"`
-	}
-	if err := client.DoHTTP(a.LogDetail(minutes), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	if body.DetailUntil == nil {
-		_, err = fmt.Fprintln(outWriter(c), "Detailed logs are off.")
-	} else {
-		_, err = fmt.Fprintf(outWriter(c), "Detailed logs are on until %s.\n", body.DetailUntil.Local().Format("15:04"))
-	}
-	return err
+	}) error {
+		if body.DetailUntil == nil {
+			fmt.Fprintln(w, "Detailed logs are off.")
+		} else {
+			fmt.Fprintf(w, "Detailed logs are on until %s.\n", body.DetailUntil.Local().Format("15:04"))
+		}
+		return nil
+	})
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -172,36 +173,27 @@ func runChannelMembers(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body map[string]any
-	if err := client.DoHTTP(request.BuildWorkspaceRooms(ws), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	rooms, _ := body["rooms"].([]any)
-	tbl := newTable(outWriter(c), []string{"Connection", "Room", "Name", "Kind", "People", "Shared"})
-	for _, raw := range rooms {
-		m, _ := raw.(map[string]any)
-		var people []string
-		members, _ := m["members"].([]any)
-		for _, rm := range members {
-			mm, _ := rm.(map[string]any)
-			people = append(people, cmp.Or(mapStr(mm, "person"), mapStr(mm, "id")))
+	return show(c, request.BuildWorkspaceRooms(ws), func(w io.Writer, body map[string]any) error {
+		rooms, _ := body["rooms"].([]any)
+		tbl := newTable(w, []string{"Connection", "Room", "Name", "Kind", "People", "Shared"})
+		for _, raw := range rooms {
+			m, _ := raw.(map[string]any)
+			var people []string
+			members, _ := m["members"].([]any)
+			for _, rm := range members {
+				mm, _ := rm.(map[string]any)
+				people = append(people, cmp.Or(mapStr(mm, "person"), mapStr(mm, "id")))
+			}
+			shared := "no"
+			if m["shared"] == true {
+				shared = "yes"
+			}
+			tbl.AppendRow(table.Row{mapStr(m, "connection"), mapStr(m, "room"), dash(mapStr(m, "name")), mapStr(m, "kind"),
+				dash(strings.Join(people, ", ")), shared})
 		}
-		shared := "no"
-		if m["shared"] == true {
-			shared = "yes"
-		}
-		tbl.AppendRow(table.Row{mapStr(m, "connection"), mapStr(m, "room"), dash(mapStr(m, "name")), mapStr(m, "kind"),
-			dash(strings.Join(people, ", ")), shared})
-	}
-	renderTable(tbl)
-	return nil
+		renderTable(tbl)
+		return nil
+	})
 }
 
 func runChannelShare(_ context.Context, c *cli.Command) error {
@@ -209,23 +201,14 @@ func runChannelShare(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body map[string]any
-	if err := client.DoHTTP(request.BuildRoomShare(ws, c.String("via"), c.String("room"), !c.Bool("off"), c.Bool("yes")), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	if c.Bool("off") {
-		fmt.Fprintf(outWriter(c), "private %s\n", c.String("room"))
+	return show(c, request.BuildRoomShare(ws, c.String("via"), c.String("room"), !c.Bool("off"), c.Bool("yes")), func(w io.Writer, _ map[string]any) error {
+		if c.Bool("off") {
+			fmt.Fprintf(w, "private %s\n", c.String("room"))
+			return nil
+		}
+		fmt.Fprintf(w, "shared %s with the household\n", c.String("room"))
 		return nil
-	}
-	fmt.Fprintf(outWriter(c), "shared %s with the household\n", c.String("room"))
-	return nil
+	})
 }
 
 // roomSpec reads the shared flags of a room action.
@@ -239,31 +222,21 @@ func roomSpec(c *cli.Command) request.ChannelRoomSpec {
 // runRoomAction sends one room action. done is the plain output; an empty
 // done prints the thread id or the saved path.
 func runRoomAction(c *cli.Command, build func() (request.HTTPRequest, error), done string) error {
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
 	req, err := build()
 	if err != nil {
 		return err
 	}
-	var body map[string]any
-	if err := client.DoHTTP(req, &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	w := outWriter(c)
-	switch th, _ := body["thread"].(map[string]any); {
-	case done != "":
-		fmt.Fprintln(w, done)
-	case th != nil:
-		fmt.Fprintln(w, mapStr(th, "id"))
-	default:
-		fmt.Fprintln(w, mapStr(body, "abs_path"))
-	}
-	return nil
+	return show(c, req, func(w io.Writer, body map[string]any) error {
+		switch th, _ := body["thread"].(map[string]any); {
+		case done != "":
+			fmt.Fprintln(w, done)
+		case th != nil:
+			fmt.Fprintln(w, mapStr(th, "id"))
+		default:
+			fmt.Fprintln(w, mapStr(body, "abs_path"))
+		}
+		return nil
+	})
 }
 
 func runChannelSend(_ context.Context, c *cli.Command) error {
@@ -325,85 +298,44 @@ func runChannelSend(_ context.Context, c *cli.Command) error {
 }
 
 func runChannelRooms(_ context.Context, c *cli.Command) error {
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body map[string]any
-	path := request.BuildConnectorRoomsPath(request.ConnectorRef{Ref: c.String("via")}, c.String("query"), c.String("kind"), c.String("cursor"), c.Int("limit"))
-	if err := client.GetJSON(path, &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	rooms, _ := body["rooms"].([]any)
-	tbl := newTable(outWriter(c), []string{"ID", "Name", "Kind", "Parent", "Last Activity"})
-	for _, raw := range rooms {
-		m, _ := raw.(map[string]any)
-		tbl.AppendRow(table.Row{mapStr(m, "id"), dash(mapStr(m, "name")), dash(mapStr(m, "kind")),
-			dash(mapStr(m, "parent")), dash(mapStr(m, "last_activity_at"))})
-	}
-	renderTable(tbl)
-	printNextCursor(c, body)
-	return nil
+	return showRooms(c, request.ConnectorRef{Ref: c.String("via")})
 }
 
 func runChannelThreads(_ context.Context, c *cli.Command) error {
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body map[string]any
-	path := request.BuildConnectorThreadsPath(request.ConnectorRef{Ref: c.String("via")}, c.String("room"), c.String("cursor"), c.Int("limit"))
-	if err := client.GetJSON(path, &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	threads, _ := body["threads"].([]any)
-	tbl := newTable(outWriter(c), []string{"ID", "Title", "Last Activity"})
-	for _, raw := range threads {
-		m, _ := raw.(map[string]any)
-		tbl.AppendRow(table.Row{mapStr(m, "id"), dash(mapStr(m, "title")), dash(mapStr(m, "last_activity_at"))})
-	}
-	renderTable(tbl)
-	printNextCursor(c, body)
-	return nil
+	return show(c, get(request.BuildConnectorThreadsPath(request.ConnectorRef{Ref: c.String("via")}, c.String("room"), c.String("cursor"), c.Int("limit"))), func(w io.Writer, body map[string]any) error {
+		threads, _ := body["threads"].([]any)
+		tbl := newTable(w, []string{"ID", "Title", "Last Activity"})
+		for _, raw := range threads {
+			m, _ := raw.(map[string]any)
+			tbl.AppendRow(table.Row{mapStr(m, "id"), dash(mapStr(m, "title")), dash(mapStr(m, "last_activity_at"))})
+		}
+		renderTable(tbl)
+		printNextCursor(c, body)
+		return nil
+	})
 }
 
 func runChannelHistory(_ context.Context, c *cli.Command) error {
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body map[string]any
-	path := request.BuildConnectorHistoryPath(request.ConnectorRef{Ref: c.String("via")}, c.String("room"), c.String("thread"), c.String("before"), c.Int("limit"))
-	if err := client.GetJSON(path, &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	events, _ := body["events"].([]any)
-	tbl := newTable(outWriter(c), []string{"ID", "Time", "From", "Text", "Files"})
-	for _, raw := range events {
-		m, _ := raw.(map[string]any)
-		sender, _ := m["sender"].(map[string]any)
-		from := dash(mapStr(sender, "name"))
-		if from == "-" {
-			from = dash(mapStr(sender, "id"))
+	return show(c, get(request.BuildConnectorHistoryPath(request.ConnectorRef{Ref: c.String("via")}, c.String("room"), c.String("thread"), c.String("before"), c.Int("limit"))), func(w io.Writer, body map[string]any) error {
+		events, _ := body["events"].([]any)
+		tbl := newTable(w, []string{"ID", "Time", "From", "Text", "Files"})
+		for _, raw := range events {
+			m, _ := raw.(map[string]any)
+			sender, _ := m["sender"].(map[string]any)
+			from := dash(mapStr(sender, "name"))
+			if from == "-" {
+				from = dash(mapStr(sender, "id"))
+			}
+			var files []string
+			atts, _ := m["attachments"].([]any)
+			for _, a := range atts {
+				at, _ := a.(map[string]any)
+				files = append(files, mapStr(at, "id")+" "+mapStr(at, "name"))
+			}
+			tbl.AppendRow(table.Row{mapStr(m, "id"), dash(mapStr(m, "ts")), from, dash(mapStr(m, "text")), dash(strings.Join(files, ", "))})
 		}
-		var files []string
-		atts, _ := m["attachments"].([]any)
-		for _, a := range atts {
-			at, _ := a.(map[string]any)
-			files = append(files, mapStr(at, "id")+" "+mapStr(at, "name"))
-		}
-		tbl.AppendRow(table.Row{mapStr(m, "id"), dash(mapStr(m, "ts")), from, dash(mapStr(m, "text")), dash(strings.Join(files, ", "))})
-	}
-	renderTable(tbl)
-	printNextCursor(c, body)
-	return nil
+		renderTable(tbl)
+		printNextCursor(c, body)
+		return nil
+	})
 }

@@ -411,9 +411,9 @@ func runAppOps(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	req := getRequest(a.OperationsPath(strings.Join(c.Args().Tail(), " "), c.String("kind"), c.String("cursor")))
+	req := get(a.OperationsPath(strings.Join(c.Args().Tail(), " "), c.String("kind"), c.String("cursor")))
 	if all {
-		req = getRequest(a.EndpointsPath())
+		req = get(a.EndpointsPath())
 	}
 	type page struct {
 		Items []apps.Operation `json:"items"`
@@ -566,10 +566,6 @@ func recordReply[T any](c *cli.Command, client *APIClient, req request.HTTPReque
 	return nil
 }
 
-func getRequest(path string) request.HTTPRequest {
-	return request.HTTPRequest{Method: "GET", Path: path}
-}
-
 func runAppRecordTypes(_ context.Context, c *cli.Command) error {
 	if c.Args().Len() != 1 {
 		return errors.New("usage: trebi app records types <app>")
@@ -582,7 +578,7 @@ func runAppRecordTypes(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	return recordReply(c, client, getRequest(a.RecordTypesPath()), func(out core.RecordTypes) {
+	return recordReply(c, client, get(a.RecordTypesPath()), func(out core.RecordTypes) {
 		tbl := newTable(outWriter(c), []string{"Type", "Records", "Fields"})
 		for _, t := range out.Types {
 			names := make([]string, len(t.Fields))
@@ -601,7 +597,7 @@ func runAppRecordList(_ context.Context, c *cli.Command) error {
 		return err
 	}
 	typ := c.Args().Get(1)
-	req := getRequest(a.RecordListPath(typ, request.RecordQuery{Where: c.StringSlice("where"), Q: c.String("q"), Sort: c.String("sort"),
+	req := get(a.RecordListPath(typ, request.RecordQuery{Where: c.StringSlice("where"), Q: c.String("q"), Sort: c.String("sort"),
 		Cursor: c.String("cursor"), Limit: c.Int("limit"), Count: c.Bool("count")}))
 	// A record holds its fields by name, so the columns follow the order of the type.
 	var columns []string
@@ -665,7 +661,7 @@ func runAppRecordGet(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	return recordReply(c, client, getRequest(a.RecordGetPath(c.Args().Get(1), c.Args().Get(2))), printRecord(c))
+	return recordReply(c, client, get(a.RecordGetPath(c.Args().Get(1), c.Args().Get(2))), printRecord(c))
 }
 
 // recordFields joins --fields, --set, and --clear. A --set sends the text form, which the daemon reads.
@@ -746,7 +742,7 @@ func runAppRecordAggregate(_ context.Context, c *cli.Command) error {
 	}
 	q := request.RecordAggQuery{Where: c.StringSlice("where"), Group: c.StringSlice("group"), Measure: c.StringSlice("measure"),
 		Q: c.String("q"), Limit: c.Int("limit")}
-	return recordReply(c, client, getRequest(a.RecordAggregatePath(c.Args().Get(1), q)), func(out core.RecordAggregate) {
+	return recordReply(c, client, get(a.RecordAggregatePath(c.Args().Get(1), q)), func(out core.RecordAggregate) {
 		var keys []string
 		for _, g := range q.Group {
 			field, _, _ := strings.Cut(g, ":")
@@ -1237,25 +1233,16 @@ func runAppReminders(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body struct {
+	return show(c, a.Reminders(c.Int("limit")), func(w io.Writer, body struct {
 		Items []apps.ReminderDue `json:"items"`
-	}
-	if err := client.DoHTTP(a.Reminders(c.Int("limit")), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	tbl := newTable(outWriter(c), []string{"Time", "Reminder", "Record"})
-	for _, it := range body.Items {
-		tbl.AppendRow(table.Row{it.DueAt.Local().Format("2006-01-02 15:04"), it.Reminder, cmp.Or(it.Title, it.RecordID)})
-	}
-	renderTable(tbl)
-	return nil
+	}) error {
+		tbl := newTable(w, []string{"Time", "Reminder", "Record"})
+		for _, it := range body.Items {
+			tbl.AppendRow(table.Row{it.DueAt.Local().Format("2006-01-02 15:04"), it.Reminder, cmp.Or(it.Title, it.RecordID)})
+		}
+		renderTable(tbl)
+		return nil
+	})
 }
 
 // runAppNotify is `trebi app notify`: a person tests the notices of an app.
@@ -1264,46 +1251,30 @@ func runAppNotify(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var out struct {
+	return show(c, a.Notify(c.StringSlice("to"), c.String("title"), c.String("body")), func(w io.Writer, out struct {
 		Items []string `json:"items"`
-	}
-	if err := client.DoHTTP(a.Notify(c.StringSlice("to"), c.String("title"), c.String("body")), &out); err != nil {
-		return err
-	}
-	fmt.Fprintf(outWriter(c), "Inbox items sent: %d\n", len(out.Items))
-	return nil
+	}) error {
+		fmt.Fprintf(w, "Inbox items sent: %d\n", len(out.Items))
+		return nil
+	})
 }
 
 // runAppList is `trebi app ls`.
 func runAppList(_ context.Context, c *cli.Command) error {
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body struct {
+	return show(c, get(request.BuildAppListPath(workspaceArg(c), c.String("cursor"), c.Int("limit"))), func(w io.Writer, body struct {
 		Items      []apps.View `json:"items"`
 		NextCursor string      `json:"next_cursor,omitempty"`
-	}
-	if err := client.GetJSON(request.BuildAppListPath(workspaceArg(c), c.String("cursor"), c.Int("limit")), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	w := outWriter(c)
-	tbl := newTable(w, []string{"Name", "Title", "Level", "State", "Address"})
-	for _, v := range body.Items {
-		tbl.AppendRow(table.Row{v.Name, v.Title, v.Level, appStateText(v.State, v.Reason), v.URL})
-	}
-	renderTable(tbl)
-	if body.NextCursor != "" {
-		fmt.Fprintf(w, "Next page: --cursor %s\n", body.NextCursor)
-	}
-	return nil
+	}) error {
+		tbl := newTable(w, []string{"Name", "Title", "Level", "State", "Address"})
+		for _, v := range body.Items {
+			tbl.AppendRow(table.Row{v.Name, v.Title, v.Level, appStateText(v.State, v.Reason), v.URL})
+		}
+		renderTable(tbl)
+		if body.NextCursor != "" {
+			fmt.Fprintf(w, "Next page: --cursor %s\n", body.NextCursor)
+		}
+		return nil
+	})
 }
 
 // runAppShow is `trebi app show`.
@@ -1312,19 +1283,10 @@ func runAppShow(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var view apps.View
-	if err := client.GetJSON(a.GetPath(), &view); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, view)
-	}
-	printApp(outWriter(c), view)
-	return nil
+	return show(c, get(a.GetPath()), func(w io.Writer, view apps.View) error {
+		printApp(w, view)
+		return nil
+	})
 }
 
 // maxToolNotes is the count of notes of one tool run that the CLI reports to the daemon.
@@ -1616,32 +1578,24 @@ func runAppGuestPassword(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
 	req := a.GuestPasswordSet(password)
 	if remove {
 		req = a.GuestPasswordRemove(c.Bool("yes"))
 	}
-	var out struct {
+	return show(c, req, func(w io.Writer, out struct {
 		GuestPassword apps.GuestPasswordView `json:"guest_password"`
 		Generated     string                 `json:"generated,omitempty"`
-	}
-	if err := client.DoHTTP(req, &out); err != nil {
-		return err
-	}
-	switch {
-	case c.Bool("json"):
-		return encodeJSON(c, out)
-	case remove:
-		fmt.Fprintf(outWriter(c), "removed the guest password of %s\n", a.Ref)
-	case out.Generated != "":
-		fmt.Fprintf(outWriter(c), "guest password of %s: %s\nTrebi shows it this one time.\n", a.Ref, out.Generated)
-	default:
-		fmt.Fprintf(outWriter(c), "set the guest password of %s\n", a.Ref)
-	}
-	return nil
+	}) error {
+		switch {
+		case remove:
+			fmt.Fprintf(w, "removed the guest password of %s\n", a.Ref)
+		case out.Generated != "":
+			fmt.Fprintf(w, "guest password of %s: %s\nTrebi shows it this one time.\n", a.Ref, out.Generated)
+		default:
+			fmt.Fprintf(w, "set the guest password of %s\n", a.Ref)
+		}
+		return nil
+	})
 }
 
 // printAgents shows the agents that use an app, with the role of each.
@@ -1746,19 +1700,10 @@ func runAppControl(verb string) cli.ActionFunc {
 		if err != nil {
 			return err
 		}
-		client, err := clientFor(c)
-		if err != nil {
-			return err
-		}
-		var view apps.View
-		if err := client.DoHTTP(appControls[verb](a), &view); err != nil {
-			return err
-		}
-		if c.Bool("json") {
-			return encodeJSON(c, view)
-		}
-		fmt.Fprintf(outWriter(c), "%s %s: %s\n", verb, view.Name, appStateText(view.State, view.Reason))
-		return nil
+		return show(c, appControls[verb](a), func(w io.Writer, view apps.View) error {
+			fmt.Fprintf(w, "%s %s: %s\n", verb, view.Name, appStateText(view.State, view.Reason))
+			return nil
+		})
 	}
 }
 
@@ -1776,28 +1721,18 @@ func runAppDecide(allow bool) cli.ActionFunc {
 		if err != nil {
 			return err
 		}
-		client, err := clientFor(c)
-		if err != nil {
-			return err
-		}
-		var ap apps.Approval
-		if err := client.DoHTTP(a.ApprovalDecide(allow), &ap); err != nil {
-			return err
-		}
-		if c.Bool("json") {
-			return encodeJSON(c, ap)
-		}
-		w := outWriter(c)
-		fmt.Fprintf(w, "%s: %s\n", a.Ref, ap.State)
-		// An allow leaves nothing that waits, so it prints what the version asked for. A deny prints what it refused.
-		lines := ap.Lines
-		if allow {
-			lines = ap.Requested.Lines()
-		}
-		for _, line := range lines {
-			fmt.Fprintf(w, "  %s\n", line)
-		}
-		return nil
+		return show(c, a.ApprovalDecide(allow), func(w io.Writer, ap apps.Approval) error {
+			fmt.Fprintf(w, "%s: %s\n", a.Ref, ap.State)
+			// An allow leaves nothing that waits, so it prints what the version asked for. A deny prints what it refused.
+			lines := ap.Lines
+			if allow {
+				lines = ap.Requested.Lines()
+			}
+			for _, line := range lines {
+				fmt.Fprintf(w, "  %s\n", line)
+			}
+			return nil
+		})
 	}
 }
 
@@ -1891,25 +1826,16 @@ func runAppReviews(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body struct {
+	return show(c, a.Reviews(), func(w io.Writer, body struct {
 		Items []apps.Review `json:"items"`
-	}
-	if err := client.DoHTTP(a.Reviews(), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	tbl := newTable(outWriter(c), []string{"Time", "Version", "Level", "Result"})
-	for _, r := range body.Items {
-		tbl.AppendRow(table.Row{r.CreatedAt.Local().Format("2006-01-02 15:04"), r.Version, r.Level, apps.ReviewText(&r)})
-	}
-	renderTable(tbl)
-	return nil
+	}) error {
+		tbl := newTable(w, []string{"Time", "Version", "Level", "Result"})
+		for _, r := range body.Items {
+			tbl.AppendRow(table.Row{r.CreatedAt.Local().Format("2006-01-02 15:04"), r.Version, r.Level, apps.ReviewText(&r)})
+		}
+		renderTable(tbl)
+		return nil
+	})
 }
 
 // runAppData is `trebi app data`. With no path, or with a folder, it lists the entries of one level. With a file, it writes the file.
@@ -1971,19 +1897,10 @@ func runAppFilePut(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	client, err := clientFor(c)
-	if err != nil {
+	return show(c, a.FilePut(c.Args().Get(1), c.Args().Get(2), filepath.Base(c.Args().Get(3)), data), func(w io.Writer, ref apps.FileRef) error {
+		_, err := fmt.Fprintln(w, ref.Path)
 		return err
-	}
-	var ref apps.FileRef
-	if err := client.DoHTTP(a.FilePut(c.Args().Get(1), c.Args().Get(2), filepath.Base(c.Args().Get(3)), data), &ref); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, ref)
-	}
-	_, err = fmt.Fprintln(outWriter(c), ref.Path)
-	return err
+	})
 }
 
 // runAppFileGet is `trebi app file get`.
@@ -2160,24 +2077,14 @@ func runAppPoints(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var out struct {
+	return show(c, get(a.PointsPath()), func(w io.Writer, out struct {
 		Items []apps.Point `json:"items"`
-	}
-	if err := client.GetJSON(a.PointsPath(), &out); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, out)
-	}
-	w := outWriter(c)
-	for _, pt := range out.Items {
-		fmt.Fprintf(w, "%s  %s  %s  version %d  %d bytes\n", pt.ID, pt.At.Local().Format("2006-01-02 15:04"), pt.Reason, pt.Version, pt.Bytes)
-	}
-	return nil
+	}) error {
+		for _, pt := range out.Items {
+			fmt.Fprintf(w, "%s  %s  %s  version %d  %d bytes\n", pt.ID, pt.At.Local().Format("2006-01-02 15:04"), pt.Reason, pt.Version, pt.Bytes)
+		}
+		return nil
+	})
 }
 
 // runAppPointTake is `trebi app points take`.
@@ -2186,19 +2093,10 @@ func runAppPointTake(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var pt apps.Point
-	if err := client.DoHTTP(a.PointTake(), &pt); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, pt)
-	}
-	fmt.Fprintf(outWriter(c), "restore point %s of %s\n", pt.ID, a.Ref)
-	return nil
+	return show(c, a.PointTake(), func(w io.Writer, pt apps.Point) error {
+		fmt.Fprintf(w, "restore point %s of %s\n", pt.ID, a.Ref)
+		return nil
+	})
 }
 
 // runAppPointRestore is `trebi app points restore`.
@@ -2210,21 +2108,12 @@ func runAppPointRestore(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var out struct {
+	return show(c, a.PointRestore(c.Args().Get(1), c.Bool("yes")), func(w io.Writer, out struct {
 		Before apps.Point `json:"before"`
-	}
-	if err := client.DoHTTP(a.PointRestore(c.Args().Get(1), c.Bool("yes")), &out); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, out)
-	}
-	fmt.Fprintf(outWriter(c), "the data of %s is back; the data of before is restore point %s\n", a.Ref, out.Before.ID)
-	return nil
+	}) error {
+		fmt.Fprintf(w, "the data of %s is back; the data of before is restore point %s\n", a.Ref, out.Before.ID)
+		return nil
+	})
 }
 
 // runAppRename is `trebi app rename`. A save that the daemon refuses with a stale head names the version that landed. A refused check shows the step that failed, its output, and the next step.
@@ -2307,26 +2196,17 @@ func runAppDesign(_ context.Context, c *cli.Command) error {
 
 // runAppDesignOptions is `trebi app design-options`.
 func runAppDesignOptions(_ context.Context, c *cli.Command) error {
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body apps.DesignOptions
-	if err := client.DoHTTP(request.DesignKit(), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	tbl := newTable(outWriter(c), []string{"Kind", "Name", "Label"})
-	for _, a := range body.Colors {
-		tbl.AppendRow(table.Row{"color", a.Name, a.Label})
-	}
-	for _, g := range body.Icons {
-		tbl.AppendRow(table.Row{"icon", g.Name, g.Label})
-	}
-	renderTable(tbl)
-	return nil
+	return show(c, request.DesignKit(), func(w io.Writer, body apps.DesignOptions) error {
+		tbl := newTable(w, []string{"Kind", "Name", "Label"})
+		for _, a := range body.Colors {
+			tbl.AppendRow(table.Row{"color", a.Name, a.Label})
+		}
+		for _, g := range body.Icons {
+			tbl.AppendRow(table.Row{"icon", g.Name, g.Label})
+		}
+		renderTable(tbl)
+		return nil
+	})
 }
 
 // runAppActivity is `trebi app activity`.
@@ -2335,25 +2215,16 @@ func runAppActivity(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body struct {
+	return show(c, get(a.ActivityPath(c.Int("limit"), c.String("before"))), func(w io.Writer, body struct {
 		Items []apps.Activity `json:"items"`
-	}
-	if err := client.GetJSON(a.ActivityPath(c.Int("limit"), c.String("before")), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	tbl := newTable(outWriter(c), []string{"Time", "Kind", "Actor", "Text"})
-	for _, it := range body.Items {
-		tbl.AppendRow(table.Row{it.At.Local().Format("2006-01-02 15:04"), strings.TrimPrefix(string(it.Kind), "app."), it.Actor, it.Text})
-	}
-	renderTable(tbl)
-	return nil
+	}) error {
+		tbl := newTable(w, []string{"Time", "Kind", "Actor", "Text"})
+		for _, it := range body.Items {
+			tbl.AppendRow(table.Row{it.At.Local().Format("2006-01-02 15:04"), strings.TrimPrefix(string(it.Kind), "app."), it.Actor, it.Text})
+		}
+		renderTable(tbl)
+		return nil
+	})
 }
 
 func runAppChats(_ context.Context, c *cli.Command) error {

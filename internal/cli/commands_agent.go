@@ -259,7 +259,7 @@ func runAgentToolList(_ context.Context, c *cli.Command) error {
 	if ws == "" || agent == "" {
 		return errors.New("usage: trebi agent tool ls <agent> -w <workspace>")
 	}
-	return toolDo(c, request.BuildAgentTools(ws, agent), printAgentSet(c))
+	return show(c, request.BuildAgentTools(ws, agent), printAgentSet)
 }
 
 func runAgentToolAdd(_ context.Context, c *cli.Command) error {
@@ -268,7 +268,7 @@ func runAgentToolAdd(_ context.Context, c *cli.Command) error {
 	if ws == "" || agent == "" || name == "" {
 		return errors.New("usage: trebi agent tool add <agent> <name> -w <workspace> [--from <source>]")
 	}
-	return toolDo(c, request.BuildAgentToolAdd(ws, agent, request.ToolAddBody{Name: name, From: c.String("from")}), printAgentSet(c))
+	return show(c, request.BuildAgentToolAdd(ws, agent, request.ToolAddBody{Name: name, From: c.String("from")}), printAgentSet)
 }
 
 func runAgentToolRemove(_ context.Context, c *cli.Command) error {
@@ -277,30 +277,28 @@ func runAgentToolRemove(_ context.Context, c *cli.Command) error {
 	if ws == "" || agent == "" || name == "" {
 		return errors.New("usage: trebi agent tool rm <agent> <name> -w <workspace>")
 	}
-	return toolDo(c, request.BuildAgentToolRemove(ws, agent, name), printAgentSet(c))
+	return show(c, request.BuildAgentToolRemove(ws, agent, name), printAgentSet)
 }
 
-func printAgentSet(c *cli.Command) func(map[string]any) {
-	return func(body map[string]any) {
-		w := outWriter(c)
-		fmt.Fprintf(w, "%s (%s)\n", mapStr(body, "file"), mapStr(body, "from"))
-		for _, key := range []string{"include", "needs"} {
-			items, _ := body[key].([]any)
-			for _, it := range items {
-				fmt.Fprintf(w, "  %s: %v\n", key, it)
-			}
-		}
-		items, _ := body["tools"].([]any)
+func printAgentSet(w io.Writer, body map[string]any) error {
+	fmt.Fprintf(w, "%s (%s)\n", mapStr(body, "file"), mapStr(body, "from"))
+	for _, key := range []string{"include", "needs"} {
+		items, _ := body[key].([]any)
 		for _, it := range items {
-			row, _ := it.(map[string]any)
-			src := mapStr(row, "source")
-			if src == "" {
-				fmt.Fprintf(w, "  %s\n", mapStr(row, "name"))
-			} else {
-				fmt.Fprintf(w, "  %s (%s)\n", mapStr(row, "name"), src)
-			}
+			fmt.Fprintf(w, "  %s: %v\n", key, it)
 		}
 	}
+	items, _ := body["tools"].([]any)
+	for _, it := range items {
+		row, _ := it.(map[string]any)
+		src := mapStr(row, "source")
+		if src == "" {
+			fmt.Fprintf(w, "  %s\n", mapStr(row, "name"))
+		} else {
+			fmt.Fprintf(w, "  %s (%s)\n", mapStr(row, "name"), src)
+		}
+	}
+	return nil
 }
 
 func agentWakeCommand() *cli.Command {

@@ -85,10 +85,6 @@ func decisionsCommand() *cli.Command {
 }
 
 func runDecisionList(_ context.Context, c *cli.Command) error {
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
 	f := request.DecisionFilter{Workspace: workspaceArg(c), Kind: c.String("kind"), Outcome: c.String("outcome"),
 		Status: c.String("status"), Cursor: c.String("cursor"), Limit: c.Int("limit"),
 		Scope: c.String("connection"), Feedback: c.String("feedback"), Waiting: c.Bool("waiting")}
@@ -98,27 +94,21 @@ func runDecisionList(_ context.Context, c *cli.Command) error {
 			return fmt.Errorf("--subject must be <kind>:<id>")
 		}
 	}
-	var body struct {
+	return show(c, get(request.BuildDecisionListPath(f)), func(w io.Writer, body struct {
 		Items      []map[string]any `json:"items"`
 		NextCursor string           `json:"next_cursor"`
-	}
-	if err := client.GetJSON(request.BuildDecisionListPath(f), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	w := outWriter(c)
-	tbl := newTable(w, []string{"ID", "Kind", "Subject", "Outcome", "Status", "Took", "Created"})
-	for _, d := range body.Items {
-		tbl.AppendRow(table.Row{mapStr(d, "id"), mapStr(d, "kind"), mapStr(d, "subject_kind") + ":" + mapStr(d, "subject_id"),
-			mapStr(d, "outcome"), mapStr(d, "status"), mapStr(d, "took_ms") + "ms", mapStr(d, "created_at")})
-	}
-	renderTable(tbl)
-	if body.NextCursor != "" {
-		fmt.Fprintf(w, "next cursor: %s\n", body.NextCursor)
-	}
-	return nil
+	}) error {
+		tbl := newTable(w, []string{"ID", "Kind", "Subject", "Outcome", "Status", "Took", "Created"})
+		for _, d := range body.Items {
+			tbl.AppendRow(table.Row{mapStr(d, "id"), mapStr(d, "kind"), mapStr(d, "subject_kind") + ":" + mapStr(d, "subject_id"),
+				mapStr(d, "outcome"), mapStr(d, "status"), mapStr(d, "took_ms") + "ms", mapStr(d, "created_at")})
+		}
+		renderTable(tbl)
+		if body.NextCursor != "" {
+			fmt.Fprintf(w, "next cursor: %s\n", body.NextCursor)
+		}
+		return nil
+	})
 }
 
 func runDecisionShow(_ context.Context, c *cli.Command) error {
@@ -209,55 +199,36 @@ func printRouteBlock(w io.Writer, rb map[string]any) {
 }
 
 func runDecisionKinds(_ context.Context, c *cli.Command) error {
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body struct {
+	return show(c, get(request.BuildDecisionKindsPath()), func(w io.Writer, body struct {
 		Items []map[string]any `json:"items"`
-	}
-	if err := client.GetJSON(request.BuildDecisionKindsPath(), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	tbl := newTable(outWriter(c), []string{"Kind", "Label", "Version", "Decider", "Safe outcome"})
-	for _, k := range body.Items {
-		tbl.AppendRow(table.Row{mapStr(k, "kind"), mapStr(k, "label"), mapStr(k, "version"), mapStr(k, "decider"), mapStr(k, "safe_outcome")})
-	}
-	renderTable(tbl)
-	return nil
+	}) error {
+		tbl := newTable(w, []string{"Kind", "Label", "Version", "Decider", "Safe outcome"})
+		for _, k := range body.Items {
+			tbl.AppendRow(table.Row{mapStr(k, "kind"), mapStr(k, "label"), mapStr(k, "version"), mapStr(k, "decider"), mapStr(k, "safe_outcome")})
+		}
+		renderTable(tbl)
+		return nil
+	})
 }
 
 func runDecisionStats(_ context.Context, c *cli.Command) error {
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body map[string]any
-	if err := client.GetJSON(request.BuildDecisionStatsPath(workspaceArg(c), c.String("kind"), c.String("connection"), c.String("since")), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	w := outWriter(c)
-	fmt.Fprintf(w, "Since:      %s\n", mapStr(body, "since"))
-	fmt.Fprintf(w, "Total:      %s\n", mapStr(body, "total"))
-	for _, key := range []string{"outcomes", "statuses"} {
-		if m, ok := body[key].(map[string]any); ok {
-			parts := make([]string, 0, len(m))
-			for k := range m {
-				parts = append(parts, k+" "+mapStr(m, k))
+	return show(c, get(request.BuildDecisionStatsPath(workspaceArg(c), c.String("kind"), c.String("connection"), c.String("since"))), func(w io.Writer, body map[string]any) error {
+		fmt.Fprintf(w, "Since:      %s\n", mapStr(body, "since"))
+		fmt.Fprintf(w, "Total:      %s\n", mapStr(body, "total"))
+		for _, key := range []string{"outcomes", "statuses"} {
+			if m, ok := body[key].(map[string]any); ok {
+				parts := make([]string, 0, len(m))
+				for k := range m {
+					parts = append(parts, k+" "+mapStr(m, k))
+				}
+				fmt.Fprintf(w, "%-11s %s\n", strings.ToUpper(key[:1])+key[1:]+":", strings.Join(parts, ", "))
 			}
-			fmt.Fprintf(w, "%-11s %s\n", strings.ToUpper(key[:1])+key[1:]+":", strings.Join(parts, ", "))
 		}
-	}
-	fmt.Fprintf(w, "Feedback:   %s (agree rate %s)\n", mapStr(body, "feedback"), dash(mapStr(body, "agree_rate")))
-	fmt.Fprintf(w, "Time:       p50 %sms, p95 %sms\n", mapStr(body, "p50_ms"), mapStr(body, "p95_ms"))
-	fmt.Fprintf(w, "Cost:       %s USD\n", dash(mapStr(body, "cost_usd")))
-	return nil
+		fmt.Fprintf(w, "Feedback:   %s (agree rate %s)\n", mapStr(body, "feedback"), dash(mapStr(body, "agree_rate")))
+		fmt.Fprintf(w, "Time:       p50 %sms, p95 %sms\n", mapStr(body, "p50_ms"), mapStr(body, "p95_ms"))
+		fmt.Fprintf(w, "Cost:       %s USD\n", dash(mapStr(body, "cost_usd")))
+		return nil
+	})
 }
 
 func runDecisionTest(_ context.Context, c *cli.Command) error {
@@ -277,19 +248,10 @@ func runDecisionTest(_ context.Context, c *cli.Command) error {
 		}
 		facts[k] = v
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var d map[string]any
-	if err := client.DoHTTP(request.BuildDecisionTest(kind, text, facts), &d); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, d)
-	}
-	printDecision(c, d)
-	return nil
+	return show(c, request.BuildDecisionTest(kind, text, facts), func(_ io.Writer, d map[string]any) error {
+		printDecision(c, d)
+		return nil
+	})
 }
 
 func runDecisionFeedback(_ context.Context, c *cli.Command) error {
@@ -297,17 +259,8 @@ func runDecisionFeedback(_ context.Context, c *cli.Command) error {
 	if id == "" || (value != "agree" && value != "disagree") {
 		return fmt.Errorf("usage: trebi decisions feedback <id> agree|disagree")
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var d map[string]any
-	if err := client.DoHTTP(request.BuildDecisionFeedback(id, value), &d); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, d)
-	}
-	fmt.Fprintf(outWriter(c), "feedback %s: %s\n", value, id)
-	return nil
+	return show(c, request.BuildDecisionFeedback(id, value), func(w io.Writer, _ map[string]any) error {
+		fmt.Fprintf(w, "feedback %s: %s\n", value, id)
+		return nil
+	})
 }

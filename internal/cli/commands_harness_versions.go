@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"io"
 
 	"github.com/trebi-ai/trebi/internal/request"
 	"github.com/urfave/cli/v3"
@@ -85,28 +86,18 @@ func runHarnessVersion(c *cli.Command, build func(name string) request.HTTPReque
 	if name == "" {
 		return fmt.Errorf("name required")
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var row map[string]any
-	if err := client.DoHTTP(build(name), &row); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, row)
-	}
-	w := outWriter(c)
-	fmt.Fprintf(w, "%s version=%v latest=%v updates=%v\n", name, row["version"], row["latest_version"], row["updates"])
-	if truthy(row["updating"]) {
-		fmt.Fprintln(w, "An update runs now.")
-	}
-	if lu, ok := row["last_update"].(map[string]any); ok {
-		if truthy(lu["ok"]) {
-			fmt.Fprintf(w, "last update: %v → %v ok at %v\n", lu["from"], lu["to"], lu["at"])
-		} else {
-			fmt.Fprintf(w, "last update: %v → %v failed at %v: %v\n", lu["from"], lu["to"], lu["at"], lu["error"])
+	return show(c, build(name), func(w io.Writer, row map[string]any) error {
+		fmt.Fprintf(w, "%s version=%v latest=%v updates=%v\n", name, row["version"], row["latest_version"], row["updates"])
+		if truthy(row["updating"]) {
+			fmt.Fprintln(w, "An update runs now.")
 		}
-	}
-	return nil
+		if lu, ok := row["last_update"].(map[string]any); ok {
+			if truthy(lu["ok"]) {
+				fmt.Fprintf(w, "last update: %v → %v ok at %v\n", lu["from"], lu["to"], lu["at"])
+			} else {
+				fmt.Fprintf(w, "last update: %v → %v failed at %v: %v\n", lu["from"], lu["to"], lu["at"], lu["error"])
+			}
+		}
+		return nil
+	})
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/jedib0t/go-pretty/v6/table"
@@ -19,23 +20,14 @@ func outboxCommand() *cli.Command {
 			if id == "" {
 				return fmt.Errorf("usage: trebi outbox %s <id>", verb)
 			}
-			client, err := clientFor(c)
-			if err != nil {
-				return err
-			}
-			var row map[string]any
-			if err := client.DoHTTP(build(id), &row); err != nil {
-				return err
-			}
-			if c.Bool("json") {
-				return encodeJSON(c, row)
-			}
-			if verb == "show" {
-				printOutboxRow(c, row)
+			return show(c, build(id), func(w io.Writer, row map[string]any) error {
+				if verb == "show" {
+					printOutboxRow(c, row)
+					return nil
+				}
+				fmt.Fprintf(w, "outbox %s %s\n", mapStr(row, "id"), mapStr(row, "status"))
 				return nil
-			}
-			fmt.Fprintf(outWriter(c), "outbox %s %s\n", mapStr(row, "id"), mapStr(row, "status"))
-			return nil
+			})
 		}
 	}
 	jsonFlag := []cli.Flag{&cli.BoolFlag{Name: "json", Usage: "emit JSON"}}
@@ -86,38 +78,25 @@ func runOutboxRelease(_ context.Context, c *cli.Command) error {
 	if id == "" {
 		return errors.New("usage: trebi outbox release <id> [--allow contact|parent|connection]")
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body map[string]any
-	if err := client.DoHTTP(request.BuildOutboxRelease(id, cmp.Or(c.String("allow"), "once")), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	row, _ := body["row"].(map[string]any)
-	fmt.Fprintf(outWriter(c), "outbox %s %s\n", mapStr(row, "id"), mapStr(row, "status"))
-	if added, _ := body["added"].([]any); len(added) > 0 {
-		fmt.Fprintf(outWriter(c), "sent and allowed: %v\n", added)
-	}
-	if also, _ := body["also_sent"].([]any); len(also) > 0 {
-		ids := make([]string, 0, len(also))
-		for _, a := range also {
-			m, _ := a.(map[string]any)
-			ids = append(ids, mapStr(m, "id"))
+	return show(c, request.BuildOutboxRelease(id, cmp.Or(c.String("allow"), "once")), func(w io.Writer, body map[string]any) error {
+		row, _ := body["row"].(map[string]any)
+		fmt.Fprintf(w, "outbox %s %s\n", mapStr(row, "id"), mapStr(row, "status"))
+		if added, _ := body["added"].([]any); len(added) > 0 {
+			fmt.Fprintf(w, "sent and allowed: %v\n", added)
 		}
-		fmt.Fprintf(outWriter(c), "also sent %d: %s\n", len(ids), strings.Join(ids, ", "))
-	}
-	return nil
+		if also, _ := body["also_sent"].([]any); len(also) > 0 {
+			ids := make([]string, 0, len(also))
+			for _, a := range also {
+				m, _ := a.(map[string]any)
+				ids = append(ids, mapStr(m, "id"))
+			}
+			fmt.Fprintf(w, "also sent %d: %s\n", len(ids), strings.Join(ids, ", "))
+		}
+		return nil
+	})
 }
 
 func runOutboxList(_ context.Context, c *cli.Command) error {
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
 	q := request.OutboxQuery{
 		Kind: c.String("kind"), Status: c.String("status"), Purpose: c.String("purpose"),
 		Conversation: c.String("conversation"), Inbox: c.String("inbox"), Batch: c.String("batch"), Run: c.String("run"),
@@ -126,29 +105,23 @@ func runOutboxList(_ context.Context, c *cli.Command) error {
 	if w := workspaceArg(c); w != "" {
 		q.Workspace = resolveWorkspaceHint(c, w)
 	}
-	var body map[string]any
-	if err := client.GetJSON(request.BuildOutboxListPath(q), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	rows, _ := body["outbox"].([]any)
-	w := outWriter(c)
-	tbl := newTable(w, []string{"ID", "Kind", "Purpose", "Status", "Attempts", "To", "Error"})
-	for _, r := range rows {
-		row, _ := r.(map[string]any)
-		tbl.AppendRow(table.Row{
-			mapStr(row, "id"), mapStr(row, "kind"), mapStr(row, "purpose"),
-			colorStatus(w, mapStr(row, "status")), mapStr(row, "attempts"),
-			dash(outboxTo(row)), dash(truncateDisplay(mapStr(row, "error"), 60)),
-		})
-	}
-	renderTable(tbl)
-	if next := mapStr(body, "next_cursor"); next != "" {
-		fmt.Fprintf(w, "next cursor: %s\n", next)
-	}
-	return nil
+	return show(c, get(request.BuildOutboxListPath(q)), func(w io.Writer, body map[string]any) error {
+		rows, _ := body["outbox"].([]any)
+		tbl := newTable(w, []string{"ID", "Kind", "Purpose", "Status", "Attempts", "To", "Error"})
+		for _, r := range rows {
+			row, _ := r.(map[string]any)
+			tbl.AppendRow(table.Row{
+				mapStr(row, "id"), mapStr(row, "kind"), mapStr(row, "purpose"),
+				colorStatus(w, mapStr(row, "status")), mapStr(row, "attempts"),
+				dash(outboxTo(row)), dash(truncateDisplay(mapStr(row, "error"), 60)),
+			})
+		}
+		renderTable(tbl)
+		if next := mapStr(body, "next_cursor"); next != "" {
+			fmt.Fprintf(w, "next cursor: %s\n", next)
+		}
+		return nil
+	})
 }
 
 // outboxTo is the address column of one outbox row: the room, else the

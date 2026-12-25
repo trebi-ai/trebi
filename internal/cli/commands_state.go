@@ -77,32 +77,23 @@ func runStateSummary(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body struct {
-		OwnerName   string                  `json:"owner_name"`
-		Kind        string                  `json:"kind"`
-		Collections []state.CollectionStats `json:"collections"`
-	}
-	var raw json.RawMessage
-	if err := client.DoHTTP(request.BuildStateSummary(t.owner, t.workspace), &raw); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, raw)
-	}
-	if err := json.Unmarshal(raw, &body); err != nil {
-		return err
-	}
-	fmt.Fprintf(outWriter(c), "%s %s\n", body.Kind, body.OwnerName)
-	tbl := newTable(outWriter(c), []string{"Collection", "Rows", "Bytes", "Newest", "Fields"})
-	for _, s := range body.Collections {
-		tbl.AppendRow(table.Row{s.Name, s.Rows, s.Bytes, s.NewestAt, strings.Join(s.Fields, ", ")})
-	}
-	renderTable(tbl)
-	return nil
+	return show(c, request.BuildStateSummary(t.owner, t.workspace), func(w io.Writer, raw json.RawMessage) error {
+		var body struct {
+			OwnerName   string                  `json:"owner_name"`
+			Kind        string                  `json:"kind"`
+			Collections []state.CollectionStats `json:"collections"`
+		}
+		if err := json.Unmarshal(raw, &body); err != nil {
+			return err
+		}
+		fmt.Fprintf(w, "%s %s\n", body.Kind, body.OwnerName)
+		tbl := newTable(w, []string{"Collection", "Rows", "Bytes", "Newest", "Fields"})
+		for _, s := range body.Collections {
+			tbl.AppendRow(table.Row{s.Name, s.Rows, s.Bytes, s.NewestAt, strings.Join(s.Fields, ", ")})
+		}
+		renderTable(tbl)
+		return nil
+	})
 }
 
 func stateQueryCommand() *cli.Command {
@@ -137,22 +128,13 @@ func stateQueryCommand() *cli.Command {
 				Since: c.String("since"), Until: c.String("until"), By: c.String("by"), Sort: c.String("sort"),
 				Fields: c.StringSlice("fields"), Limit: c.Int("limit"), Cursor: c.String("cursor"),
 			}
-			client, err := clientFor(c)
-			if err != nil {
-				return err
-			}
-			var res state.QueryResult
-			if err := client.DoHTTP(request.BuildStateQuery(t.owner, t.workspace, coll, q), &res); err != nil {
-				return err
-			}
-			if c.Bool("json") {
-				return encodeJSON(c, res)
-			}
-			printStateRows(c, res.Rows)
-			if res.Next != "" {
-				fmt.Fprintf(outWriter(c), "next: --cursor %s\n", res.Next)
-			}
-			return nil
+			return show(c, request.BuildStateQuery(t.owner, t.workspace, coll, q), func(w io.Writer, res state.QueryResult) error {
+				printStateRows(c, res.Rows)
+				if res.Next != "" {
+					fmt.Fprintf(w, "next: --cursor %s\n", res.Next)
+				}
+				return nil
+			})
 		},
 	}
 }

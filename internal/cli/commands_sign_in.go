@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 
 	"github.com/jedib0t/go-pretty/v6/table"
 	"github.com/urfave/cli/v3"
@@ -134,26 +135,17 @@ func runPersonSignOut(_ context.Context, c *cli.Command) error {
 	})
 }
 
-// personDo sends a request of the sign-in of a person, and prints the answer with show, or as JSON.
-func personDo(c *cli.Command, req request.HTTPRequest, show func(s signin.State, generated string)) error {
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var raw json.RawMessage
-	if err := client.DoHTTP(req, &raw); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, raw)
-	}
-	var out struct {
-		signin.State
-		Generated string `json:"generated"`
-	}
-	if err := json.Unmarshal(raw, &out); err != nil {
-		return err
-	}
-	show(out.State, out.Generated)
-	return nil
+// personDo sends a request of the sign-in of a person, and prints the answer with print, or as JSON.
+func personDo(c *cli.Command, req request.HTTPRequest, print func(s signin.State, generated string)) error {
+	return show(c, req, func(_ io.Writer, raw json.RawMessage) error {
+		var out struct {
+			signin.State
+			Generated string `json:"generated"`
+		}
+		if err := json.Unmarshal(raw, &out); err != nil {
+			return err
+		}
+		print(out.State, out.Generated)
+		return nil
+	})
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"slices"
 	"strings"
@@ -111,39 +112,29 @@ func runRulesTest(_ context.Context, c *cli.Command) error {
 			return err
 		}
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var out map[string]any
-	if err := client.DoHTTP(ruleTestOf(c).Build(c.String("event-id"), c.String("connector"), event), &out); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, out)
-	}
-	w := outWriter(c)
-	fmt.Fprintf(w, "matched=%v\n", out["matched"])
-	if stage := mapStr(out, "stage"); stage != "" {
-		fmt.Fprintf(w, "stage=%s\n", stage)
-	}
-	fmt.Fprintf(w, "vars=%v\n", out["vars"])
-	if in, ok := out["inputs"].(map[string]any); ok {
-		for _, name := range slices.Sorted(maps.Keys(in)) {
-			v, _ := in[name].(map[string]any)
-			fmt.Fprintf(w, "input %s=%v (%s)\n", name, v["value"], mapStr(v, "source"))
+	return show(c, ruleTestOf(c).Build(c.String("event-id"), c.String("connector"), event), func(w io.Writer, out map[string]any) error {
+		fmt.Fprintf(w, "matched=%v\n", out["matched"])
+		if stage := mapStr(out, "stage"); stage != "" {
+			fmt.Fprintf(w, "stage=%s\n", stage)
 		}
-		if missing := joinAny(out["missing"]); missing != "" {
-			fmt.Fprintf(w, "missing=%s\n", missing)
+		fmt.Fprintf(w, "vars=%v\n", out["vars"])
+		if in, ok := out["inputs"].(map[string]any); ok {
+			for _, name := range slices.Sorted(maps.Keys(in)) {
+				v, _ := in[name].(map[string]any)
+				fmt.Fprintf(w, "input %s=%v (%s)\n", name, v["value"], mapStr(v, "source"))
+			}
+			if missing := joinAny(out["missing"]); missing != "" {
+				fmt.Fprintf(w, "missing=%s\n", missing)
+			}
 		}
-	}
-	if batch := mapStr(out, "batch"); batch != "" {
-		fmt.Fprintf(w, "Batch: waits for the next %s tick on a match.\n", batch)
-	}
-	if errVal := out["error"]; errVal != nil && fmt.Sprint(errVal) != "" {
-		fmt.Fprintf(w, "error=%v\n", errVal)
-	}
-	return nil
+		if batch := mapStr(out, "batch"); batch != "" {
+			fmt.Fprintf(w, "Batch: waits for the next %s tick on a match.\n", batch)
+		}
+		if errVal := out["error"]; errVal != nil && fmt.Sprint(errVal) != "" {
+			fmt.Fprintf(w, "error=%v\n", errVal)
+		}
+		return nil
+	})
 }
 
 func runRulesTestBatch(_ context.Context, c *cli.Command) error {
@@ -151,25 +142,16 @@ func runRulesTestBatch(_ context.Context, c *cli.Command) error {
 	if len(ids) == 0 {
 		return fmt.Errorf("usage: trebi rules test-batch <event-id>... --match EXPR")
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var out map[string]any
-	if err := client.DoHTTP(ruleTestOf(c).BuildBatch(ids), &out); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, out)
-	}
-	results, _ := out["results"].([]any)
-	tbl := newTable(outWriter(c), []string{"Event", "Matched", "Stage", "Error"})
-	for _, raw := range results {
-		m, _ := raw.(map[string]any)
-		tbl.AppendRow(table.Row{mapStr(m, "event_id"), m["matched"], dash(mapStr(m, "stage")), dash(mapStr(m, "error"))})
-	}
-	renderTable(tbl)
-	return nil
+	return show(c, ruleTestOf(c).BuildBatch(ids), func(w io.Writer, out map[string]any) error {
+		results, _ := out["results"].([]any)
+		tbl := newTable(w, []string{"Event", "Matched", "Stage", "Error"})
+		for _, raw := range results {
+			m, _ := raw.(map[string]any)
+			tbl.AppendRow(table.Row{mapStr(m, "event_id"), m["matched"], dash(mapStr(m, "stage")), dash(mapStr(m, "error"))})
+		}
+		renderTable(tbl)
+		return nil
+	})
 }
 
 func runRulesFire(_ context.Context, c *cli.Command) error {
@@ -177,30 +159,21 @@ func runRulesFire(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
 	ws := workspaceArg(c)
 	if ws == "" {
 		ws = workspaceFor(c)
 	}
-	var out map[string]any
-	if err := client.DoHTTP(request.BuildRulesFire(
+	return show(c, request.BuildRulesFire(
 		c.String("connector"), ws, c.String("job"),
 		c.String("match"), c.String("extract"), event, c.String("route"),
-	), &out); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, out)
-	}
-	fmt.Fprintf(outWriter(c), "outcome=%v\n", out["outcome"])
-	if qid := mapStr(out, "queue_id"); qid != "" {
-		fmt.Fprintf(outWriter(c), "queue_id=%s\n", qid)
-	}
-	if errVal := out["error"]; errVal != nil && fmt.Sprint(errVal) != "" {
-		fmt.Fprintf(outWriter(c), "error=%v\n", errVal)
-	}
-	return nil
+	), func(w io.Writer, out map[string]any) error {
+		fmt.Fprintf(w, "outcome=%v\n", out["outcome"])
+		if qid := mapStr(out, "queue_id"); qid != "" {
+			fmt.Fprintf(w, "queue_id=%s\n", qid)
+		}
+		if errVal := out["error"]; errVal != nil && fmt.Sprint(errVal) != "" {
+			fmt.Fprintf(w, "error=%v\n", errVal)
+		}
+		return nil
+	})
 }

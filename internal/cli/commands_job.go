@@ -375,16 +375,7 @@ func indexSchedules(rows []map[string]any) map[string]JobScheduleCols {
 }
 
 func runJobShow(_ context.Context, c *cli.Command) error {
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	path := request.BuildJobGetPath(c.Args().Get(0), workspaceFlag(c))
-	var body map[string]any
-	if err := client.GetJSON(path, &body); err != nil {
-		return err
-	}
-	return encodeJSON(c, body)
+	return show[map[string]any](c, get(request.BuildJobGetPath(c.Args().Get(0), workspaceFlag(c))), nil)
 }
 
 // runJobCreate makes a job from flags, from a file, or from stdin. With
@@ -587,41 +578,31 @@ func runJobMove(_ context.Context, c *cli.Command) error {
 	if m.Agent == nil && m.Folder == nil {
 		return fmt.Errorf("set --agent or --folder")
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var out struct {
-		From    string   `json:"from"`
-		To      string   `json:"to"`
-		Folder  string   `json:"folder"`
-		Moved   bool     `json:"moved"`
-		Changes []string `json:"changes"`
-	}
-	var raw json.RawMessage
-	if err := client.DoHTTP(request.BuildJobMove(workspaceFlag(c), c.Args().First(), m), &raw); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, raw)
-	}
-	if err := json.Unmarshal(raw, &out); err != nil {
-		return err
-	}
-	w := outWriter(c)
-	verb := "moved"
-	if m.DryRun {
-		verb = "would move"
-	}
-	fmt.Fprintf(w, "%s %s -> %s", verb, out.From, out.To)
-	if out.Folder != "" {
-		fmt.Fprintf(w, " (folder %s)", out.Folder)
-	}
-	fmt.Fprintln(w)
-	for _, ch := range out.Changes {
-		fmt.Fprintf(w, "  - %s\n", ch)
-	}
-	return nil
+	return show(c, request.BuildJobMove(workspaceFlag(c), c.Args().First(), m), func(w io.Writer, raw json.RawMessage) error {
+		var out struct {
+			From    string   `json:"from"`
+			To      string   `json:"to"`
+			Folder  string   `json:"folder"`
+			Moved   bool     `json:"moved"`
+			Changes []string `json:"changes"`
+		}
+		if err := json.Unmarshal(raw, &out); err != nil {
+			return err
+		}
+		verb := "moved"
+		if m.DryRun {
+			verb = "would move"
+		}
+		fmt.Fprintf(w, "%s %s -> %s", verb, out.From, out.To)
+		if out.Folder != "" {
+			fmt.Fprintf(w, " (folder %s)", out.Folder)
+		}
+		fmt.Fprintln(w)
+		for _, ch := range out.Changes {
+			fmt.Fprintf(w, "  - %s\n", ch)
+		}
+		return nil
+	})
 }
 
 func runJobValidate(_ context.Context, c *cli.Command) error {
@@ -655,10 +636,6 @@ func runJobSimulate(_ context.Context, c *cli.Command) error {
 	if c.NArg() < 1 && c.String("file") == "" {
 		return fmt.Errorf("usage: trebi job simulate <name> | --file JOB.md")
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
 	inputs, err := parseInputs(c)
 	if err != nil {
 		return err
@@ -676,28 +653,23 @@ func runJobSimulate(_ context.Context, c *cli.Command) error {
 	}
 	sim.RouteID = c.String("route")
 	sim.Inputs = inputs
-	var body map[string]any
-	if err := client.DoHTTP(sim.Build(), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	sum, _ := body["summary"].(map[string]any)
-	fmt.Fprintf(outWriter(c), "events=%v matched=%v ready=%v\n", sum["events"], sum["matched"], sum["ready"])
-	tbl := newTable(outWriter(c), []string{"Event", "Route", "Gate", "Ready", "Missing"})
-	results, _ := body["results"].([]any)
-	for _, raw := range results {
-		res, _ := raw.(map[string]any)
-		gate, _ := res["gate"].(map[string]any)
-		verdict := "match"
-		if gate["matched"] != true {
-			verdict = "stop: " + cmp.Or(mapStr(gate, "error"), mapStr(gate, "stage"))
+	return show(c, sim.Build(), func(w io.Writer, body map[string]any) error {
+		sum, _ := body["summary"].(map[string]any)
+		fmt.Fprintf(w, "events=%v matched=%v ready=%v\n", sum["events"], sum["matched"], sum["ready"])
+		tbl := newTable(w, []string{"Event", "Route", "Gate", "Ready", "Missing"})
+		results, _ := body["results"].([]any)
+		for _, raw := range results {
+			res, _ := raw.(map[string]any)
+			gate, _ := res["gate"].(map[string]any)
+			verdict := "match"
+			if gate["matched"] != true {
+				verdict = "stop: " + cmp.Or(mapStr(gate, "error"), mapStr(gate, "stage"))
+			}
+			tbl.AppendRow(table.Row{mapStr(res, "event_id"), dash(mapStr(res, "route_id")), verdict, res["ready"], dash(joinAny(res["missing"]))})
 		}
-		tbl.AppendRow(table.Row{mapStr(res, "event_id"), dash(mapStr(res, "route_id")), verdict, res["ready"], dash(joinAny(res["missing"]))})
-	}
-	renderTable(tbl)
-	return nil
+		renderTable(tbl)
+		return nil
+	})
 }
 
 // runJobUsage answers `trebi job usage <name>`. With --json it passes the

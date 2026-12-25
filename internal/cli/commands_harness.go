@@ -136,16 +136,10 @@ func harnessCommand() *cli.Command {
 					if name == "" {
 						return fmt.Errorf("name required")
 					}
-					client, err := clientFor(c)
-					if err != nil {
-						return err
-					}
-					var out map[string]any
-					if err := client.DoHTTP(request.BuildHarnessEnsure(name), &out); err != nil {
-						return err
-					}
-					fmt.Fprintf(outWriter(c), "ensured %s home=%v\n", name, out["home"])
-					return nil
+					return show(c, request.BuildHarnessEnsure(name), func(w io.Writer, out map[string]any) error {
+						fmt.Fprintf(w, "ensured %s home=%v\n", name, out["home"])
+						return nil
+					})
 				},
 			},
 			{
@@ -209,41 +203,31 @@ func harnessCommand() *cli.Command {
 }
 
 func runHarnessList(_ context.Context, c *cli.Command) error {
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body struct {
+	return show(c, get(request.BuildHarnessesListPath()), func(w io.Writer, body struct {
 		Harnesses []map[string]any `json:"harnesses"`
-	}
-	if err := client.GetJSON(request.BuildHarnessesListPath(), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	w := outWriter(c)
-	tbl := newTable(w, []string{"Name", "On", "Installed", "Mode", "Status", "Account", "Bin"})
-	for _, h := range body.Harnesses {
-		if truthy(h["hidden"]) && !truthy(h["enabled"]) {
-			continue
+	}) error {
+		tbl := newTable(w, []string{"Name", "On", "Installed", "Mode", "Status", "Account", "Bin"})
+		for _, h := range body.Harnesses {
+			if truthy(h["hidden"]) && !truthy(h["enabled"]) {
+				continue
+			}
+			on := "off"
+			if truthy(h["enabled"]) {
+				on = "on"
+			}
+			tbl.AppendRow(table.Row{
+				mapStr(h, "name"),
+				on,
+				mapStr(h, "installed"),
+				dash(mapStr(h, "auth_mode")),
+				dash(mapStr(h, "auth_status")),
+				dash(mapStr(h, "auth_account")),
+				dash(mapStr(h, "bin_path")),
+			})
 		}
-		on := "off"
-		if truthy(h["enabled"]) {
-			on = "on"
-		}
-		tbl.AppendRow(table.Row{
-			mapStr(h, "name"),
-			on,
-			mapStr(h, "installed"),
-			dash(mapStr(h, "auth_mode")),
-			dash(mapStr(h, "auth_status")),
-			dash(mapStr(h, "auth_account")),
-			dash(mapStr(h, "bin_path")),
-		})
-	}
-	renderTable(tbl)
-	return nil
+		renderTable(tbl)
+		return nil
+	})
 }
 
 func runHarnessPatch(c *cli.Command, body map[string]any) error {
@@ -251,20 +235,14 @@ func runHarnessPatch(c *cli.Command, body map[string]any) error {
 	if name == "" {
 		return fmt.Errorf("name required")
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var out map[string]any
-	if err := client.DoHTTP(request.BuildHarnessPatch(name, body), &out); err != nil {
-		return err
-	}
-	on := "off"
-	if truthy(out["enabled"]) {
-		on = "on"
-	}
-	fmt.Fprintf(outWriter(c), "%s %s mode=%v status=%v\n", name, on, out["auth_mode"], out["auth_status"])
-	return nil
+	return show(c, request.BuildHarnessPatch(name, body), func(w io.Writer, out map[string]any) error {
+		on := "off"
+		if truthy(out["enabled"]) {
+			on = "on"
+		}
+		fmt.Fprintf(w, "%s %s mode=%v status=%v\n", name, on, out["auth_mode"], out["auth_status"])
+		return nil
+	})
 }
 
 func runHarnessProviders(_ context.Context, c *cli.Command) error {
@@ -272,31 +250,22 @@ func runHarnessProviders(_ context.Context, c *cli.Command) error {
 	if name == "" {
 		name = "opencode"
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body struct {
+	return show(c, request.BuildHarnessProviders(name), func(w io.Writer, body struct {
 		Providers []map[string]any `json:"providers"`
-	}
-	if err := client.DoHTTP(request.BuildHarnessProviders(name), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	tbl := newTable(outWriter(c), []string{"ID", "Provider", "Logged in", "Methods", "Key URL"})
-	for _, p := range body.Providers {
-		methods := []string{}
-		if list, ok := p["methods"].([]any); ok {
-			for _, m := range list {
-				methods = append(methods, fmt.Sprint(m))
+	}) error {
+		tbl := newTable(w, []string{"ID", "Provider", "Logged in", "Methods", "Key URL"})
+		for _, p := range body.Providers {
+			methods := []string{}
+			if list, ok := p["methods"].([]any); ok {
+				for _, m := range list {
+					methods = append(methods, fmt.Sprint(m))
+				}
 			}
+			tbl.AppendRow(table.Row{mapStr(p, "id"), mapStr(p, "label"), mapStr(p, "logged_in"), strings.Join(methods, ", "), dash(mapStr(p, "key_url"))})
 		}
-		tbl.AppendRow(table.Row{mapStr(p, "id"), mapStr(p, "label"), mapStr(p, "logged_in"), strings.Join(methods, ", "), dash(mapStr(p, "key_url"))})
-	}
-	renderTable(tbl)
-	return nil
+		renderTable(tbl)
+		return nil
+	})
 }
 
 func runHarnessMachineService(_ context.Context, c *cli.Command) error {
@@ -304,48 +273,34 @@ func runHarnessMachineService(_ context.Context, c *cli.Command) error {
 	if name == "" {
 		return fmt.Errorf("name required")
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body struct {
+	return show(c, request.BuildHarnessMachineService(name), func(w io.Writer, body struct {
 		Harness string         `json:"harness"`
 		Service map[string]any `json:"service"`
-	}
-	if err := client.DoHTTP(request.BuildHarnessMachineService(name), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	w := outWriter(c)
-	if body.Service == nil {
-		fmt.Fprintf(w, "%s: its machine setup names no service\n", body.Harness)
+	}) error {
+		if body.Service == nil {
+			fmt.Fprintf(w, "%s: its machine setup names no service\n", body.Harness)
+			return nil
+		}
+		key := "no"
+		if truthy(body.Service["key"]) {
+			key = "yes"
+		}
+		tbl := newTable(w, []string{"ID", "Label", "Address", "Model", "Speaks", "Key on this machine"})
+		tbl.AppendRow(table.Row{
+			mapStr(body.Service, "id"), mapStr(body.Service, "label"), mapStr(body.Service, "address"),
+			mapStr(body.Service, "model"), mapStr(body.Service, "speaks"), key,
+		})
+		renderTable(tbl)
 		return nil
-	}
-	key := "no"
-	if truthy(body.Service["key"]) {
-		key = "yes"
-	}
-	tbl := newTable(w, []string{"ID", "Label", "Address", "Model", "Speaks", "Key on this machine"})
-	tbl.AppendRow(table.Row{
-		mapStr(body.Service, "id"), mapStr(body.Service, "label"), mapStr(body.Service, "address"),
-		mapStr(body.Service, "model"), mapStr(body.Service, "speaks"), key,
 	})
-	renderTable(tbl)
-	return nil
 }
 
 func runHarnessUsage(_ context.Context, c *cli.Command) error {
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
 	req := request.BuildHarnessUsage()
 	if c.Bool("refresh") {
 		req = request.BuildHarnessUsageRefresh(c.String("harness"))
 	}
-	var body struct {
+	return show(c, req, func(w io.Writer, body struct {
 		Harnesses []struct {
 			Harness string `json:"harness"`
 			Plan    string `json:"plan"`
@@ -360,44 +315,38 @@ func runHarnessUsage(_ context.Context, c *cli.Command) error {
 		} `json:"harnesses"`
 		RefreshErrors map[string]string `json:"refresh_errors,omitempty"`
 		Resumed       []string          `json:"resumed,omitempty"`
-	}
-	if err := client.DoHTTP(req, &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	w := outWriter(c)
-	for _, name := range slices.Sorted(maps.Keys(body.RefreshErrors)) {
-		fmt.Fprintf(w, "refresh failed for %s: %s\n", name, body.RefreshErrors[name])
-	}
-	if len(body.Resumed) > 0 {
-		fmt.Fprintf(w, "resumed: %s\n", strings.Join(body.Resumed, ", "))
-	}
-	tbl := newTable(w, []string{"Harness", "Window", "Used", "Resets in", "As of"})
-	for _, h := range body.Harnesses {
-		for _, win := range h.Windows {
-			name := win.Key
-			if win.Scope != "" {
-				name += " (" + win.Scope + ")"
-			}
-			resets := "-"
-			if t, err := time.Parse(time.RFC3339, win.ResetsAt); err == nil {
-				resets = time.Until(t).Round(time.Minute).String()
-			}
-			asOf := win.ObservedAt
-			if t, err := time.Parse(time.RFC3339, win.ObservedAt); err == nil {
-				asOf = t.Local().Format("Jan 2 15:04")
-			}
-			used := fmt.Sprintf("%.0f%%", win.UsedPercent)
-			if win.BelowPercent > 0 {
-				used = fmt.Sprintf("<%.0f%%", win.BelowPercent)
-			}
-			tbl.AppendRow(table.Row{h.Harness, name, used, resets, asOf})
+	}) error {
+		for _, name := range slices.Sorted(maps.Keys(body.RefreshErrors)) {
+			fmt.Fprintf(w, "refresh failed for %s: %s\n", name, body.RefreshErrors[name])
 		}
-	}
-	renderTable(tbl)
-	return nil
+		if len(body.Resumed) > 0 {
+			fmt.Fprintf(w, "resumed: %s\n", strings.Join(body.Resumed, ", "))
+		}
+		tbl := newTable(w, []string{"Harness", "Window", "Used", "Resets in", "As of"})
+		for _, h := range body.Harnesses {
+			for _, win := range h.Windows {
+				name := win.Key
+				if win.Scope != "" {
+					name += " (" + win.Scope + ")"
+				}
+				resets := "-"
+				if t, err := time.Parse(time.RFC3339, win.ResetsAt); err == nil {
+					resets = time.Until(t).Round(time.Minute).String()
+				}
+				asOf := win.ObservedAt
+				if t, err := time.Parse(time.RFC3339, win.ObservedAt); err == nil {
+					asOf = t.Local().Format("Jan 2 15:04")
+				}
+				used := fmt.Sprintf("%.0f%%", win.UsedPercent)
+				if win.BelowPercent > 0 {
+					used = fmt.Sprintf("<%.0f%%", win.BelowPercent)
+				}
+				tbl.AppendRow(table.Row{h.Harness, name, used, resets, asOf})
+			}
+		}
+		renderTable(tbl)
+		return nil
+	})
 }
 
 func runHarnessAuthStatus(_ context.Context, c *cli.Command) error {
@@ -478,16 +427,10 @@ func runHarnessAuthMode(_ context.Context, c *cli.Command) error {
 	if name == "" || (mode != "shared" && mode != "separate") {
 		return fmt.Errorf("usage: trebi harness auth mode <name> shared|separate")
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var out map[string]any
-	if err := client.DoHTTP(request.BuildHarnessPatch(name, map[string]any{"auth_mode": mode}), &out); err != nil {
-		return err
-	}
-	fmt.Fprintf(outWriter(c), "%s mode=%v status=%v\n", name, out["auth_mode"], out["auth_status"])
-	return nil
+	return show(c, request.BuildHarnessPatch(name, map[string]any{"auth_mode": mode}), func(w io.Writer, out map[string]any) error {
+		fmt.Fprintf(w, "%s mode=%v status=%v\n", name, out["auth_mode"], out["auth_status"])
+		return nil
+	})
 }
 
 func runHarnessAuthLogout(_ context.Context, c *cli.Command) error {
@@ -691,33 +634,24 @@ func harnessFilesCommand() *cli.Command {
 					if name == "" {
 						return fmt.Errorf("name required")
 					}
-					client, err := clientFor(c)
-					if err != nil {
-						return err
-					}
-					var body struct {
+					return show(c, request.BuildHarnessFiles(name), func(w io.Writer, body struct {
 						Files []map[string]any `json:"files"`
-					}
-					if err := client.DoHTTP(request.BuildHarnessFiles(name), &body); err != nil {
-						return err
-					}
-					if c.Bool("json") {
-						return encodeJSON(c, body)
-					}
-					tbl := newTable(outWriter(c), []string{"Key", "File", "Mode", "Changed", "Path"})
-					for _, f := range body.Files {
-						path := mapStr(f, "user_path")
-						if mapStr(f, "mode") == "own" {
-							path = mapStr(f, "trebi_path")
+					}) error {
+						tbl := newTable(w, []string{"Key", "File", "Mode", "Changed", "Path"})
+						for _, f := range body.Files {
+							path := mapStr(f, "user_path")
+							if mapStr(f, "mode") == "own" {
+								path = mapStr(f, "trebi_path")
+							}
+							changed := ""
+							if truthy(f["user_changed_since_own"]) {
+								changed = "your file changed"
+							}
+							tbl.AppendRow(table.Row{mapStr(f, "key"), mapStr(f, "label"), mapStr(f, "mode"), dash(changed), path})
 						}
-						changed := ""
-						if truthy(f["user_changed_since_own"]) {
-							changed = "your file changed"
-						}
-						tbl.AppendRow(table.Row{mapStr(f, "key"), mapStr(f, "label"), mapStr(f, "mode"), dash(changed), path})
-					}
-					renderTable(tbl)
-					return nil
+						renderTable(tbl)
+						return nil
+					})
 				},
 			},
 			{
@@ -730,18 +664,12 @@ func harnessFilesCommand() *cli.Command {
 					if err != nil {
 						return err
 					}
-					client, err := clientFor(c)
-					if err != nil {
-						return err
-					}
-					var body struct {
+					return show(c, request.BuildHarnessFileRead(name, key, c.String("side")), func(w io.Writer, body struct {
 						Content string `json:"content"`
-					}
-					if err := client.DoHTTP(request.BuildHarnessFileRead(name, key, c.String("side")), &body); err != nil {
+					}) error {
+						_, err := fmt.Fprint(w, body.Content)
 						return err
-					}
-					_, err = fmt.Fprint(outWriter(c), body.Content)
-					return err
+					})
 				},
 			},
 			{
@@ -819,16 +747,10 @@ func runHarnessHooks(_ context.Context, c *cli.Command) error {
 		v := c.Bool("on")
 		on = &v
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var out map[string]any
-	if err := client.DoHTTP(request.BuildHarnessHooks(name, on), &out); err != nil {
-		return err
-	}
-	fmt.Fprintf(outWriter(c), "%s hooks: %s\n", name, mapStr(out, "state"))
-	return nil
+	return show(c, request.BuildHarnessHooks(name, on), func(w io.Writer, out map[string]any) error {
+		fmt.Fprintf(w, "%s hooks: %s\n", name, mapStr(out, "state"))
+		return nil
+	})
 }
 
 // harnessVariantCommands make, change, and remove the variants of a harness.

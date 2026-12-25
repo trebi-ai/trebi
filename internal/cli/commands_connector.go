@@ -338,39 +338,28 @@ func queueCommand() *cli.Command {
 			&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
 		},
 		Action: func(_ context.Context, c *cli.Command) error {
-			client, err := clientFor(c)
-			if err != nil {
-				return err
-			}
-			path := request.BuildQueueListPath(c.String("status"), c.String("cursor"), c.Int("limit"))
-			var body struct {
+			return show(c, get(request.BuildQueueListPath(c.String("status"), c.String("cursor"), c.Int("limit"))), func(w io.Writer, body struct {
 				Items []map[string]any `json:"items"`
-			}
-			if err := client.GetJSON(path, &body); err != nil {
-				return err
-			}
-			if c.Bool("json") {
-				return encodeJSON(c, body)
-			}
-			w := outWriter(c)
-			// QueueItem has no json tags → PascalCase keys from the API.
-			tbl := newTable(w, []string{"ID", "Status", "Connector", "Job", "Events", "Conversation", "Block", "Run", "Created"})
-			for _, it := range body.Items {
-				status := mapStr(it, "Status", "status")
-				tbl.AppendRow(table.Row{
-					mapStr(it, "ID", "id"),
-					colorStatus(w, status),
-					dash(mapStr(it, "Connector", "connector")),
-					dash(mapStr(it, "Job", "job")),
-					cmp.Or(mapStr(it, "batch_count"), "1"),
-					dash(mapStr(it, "ConversationKey", "conversation_key")),
-					dash(mapStr(it, "BlockReason", "block_reason")),
-					dash(mapStr(it, "RunID", "run_id")),
-					dash(mapStr(it, "CreatedAt", "created_at")),
-				})
-			}
-			renderTable(tbl)
-			return nil
+			}) error {
+				// QueueItem has no json tags → PascalCase keys from the API.
+				tbl := newTable(w, []string{"ID", "Status", "Connector", "Job", "Events", "Conversation", "Block", "Run", "Created"})
+				for _, it := range body.Items {
+					status := mapStr(it, "Status", "status")
+					tbl.AppendRow(table.Row{
+						mapStr(it, "ID", "id"),
+						colorStatus(w, status),
+						dash(mapStr(it, "Connector", "connector")),
+						dash(mapStr(it, "Job", "job")),
+						cmp.Or(mapStr(it, "batch_count"), "1"),
+						dash(mapStr(it, "ConversationKey", "conversation_key")),
+						dash(mapStr(it, "BlockReason", "block_reason")),
+						dash(mapStr(it, "RunID", "run_id")),
+						dash(mapStr(it, "CreatedAt", "created_at")),
+					})
+				}
+				renderTable(tbl)
+				return nil
+			})
 		},
 		Commands: []*cli.Command{
 			{
@@ -409,31 +398,20 @@ func queueCommand() *cli.Command {
 }
 
 func runConnectorList(_ context.Context, c *cli.Command) error {
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	path := request.BuildConnectorsListPath(c.Int("limit"), c.String("capability"), c.String("provenance"), workspaceArg(c))
-	var body map[string]any
-	if err := client.GetJSON(path, &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	w := outWriter(c)
-	if loadErr, ok := body["load_error"].(string); ok && loadErr != "" {
-		fmt.Fprintf(w, "some connections do not load; writes to them are refused until you fix them:\n  %s\n\n", loadErr)
-	}
-	list, _ := body["connectors"].([]any)
-	tbl := newTable(w, connectorTableHeader())
-	for _, raw := range list {
-		if m, ok := raw.(map[string]any); ok {
-			tbl.AppendRow(connectorTableRow(w, m))
+	return show(c, get(request.BuildConnectorsListPath(c.Int("limit"), c.String("capability"), c.String("provenance"), workspaceArg(c))), func(w io.Writer, body map[string]any) error {
+		if loadErr, ok := body["load_error"].(string); ok && loadErr != "" {
+			fmt.Fprintf(w, "some connections do not load; writes to them are refused until you fix them:\n  %s\n\n", loadErr)
 		}
-	}
-	renderTable(tbl)
-	return nil
+		list, _ := body["connectors"].([]any)
+		tbl := newTable(w, connectorTableHeader())
+		for _, raw := range list {
+			if m, ok := raw.(map[string]any); ok {
+				tbl.AppendRow(connectorTableRow(w, m))
+			}
+		}
+		renderTable(tbl)
+		return nil
+	})
 }
 
 // connectorTableHeader names the columns of connectorTableRow.
@@ -522,50 +500,39 @@ func runConnectorShow(_ context.Context, c *cli.Command) error {
 }
 
 func runConnectorSearch(_ context.Context, c *cli.Command) error {
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	path := request.BuildConnectorCatalogPath(c.Args().Get(0), c.String("registry"), c.String("cursor"), c.Int("limit"))
-	var body map[string]any
-	if err := client.GetJSON(path, &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	w := outWriter(c)
-	entries, _ := body["entries"].([]any)
-	tbl := newTable(w, []string{"Registry", "Name", "Version", "Description"})
-	for _, raw := range entries {
-		m, ok := raw.(map[string]any)
-		if !ok {
-			continue
+	return show(c, get(request.BuildConnectorCatalogPath(c.Args().Get(0), c.String("registry"), c.String("cursor"), c.Int("limit"))), func(w io.Writer, body map[string]any) error {
+		entries, _ := body["entries"].([]any)
+		tbl := newTable(w, []string{"Registry", "Name", "Version", "Description"})
+		for _, raw := range entries {
+			m, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			tbl.AppendRow(table.Row{
+				dash(mapStr(m, "registry")),
+				mapStr(m, "name"),
+				dash(mapStr(m, "version")),
+				dash(mapStr(m, "description")),
+			})
 		}
-		tbl.AppendRow(table.Row{
-			dash(mapStr(m, "registry")),
-			mapStr(m, "name"),
-			dash(mapStr(m, "version")),
-			dash(mapStr(m, "description")),
-		})
-	}
-	renderTable(tbl)
-	printNextCursor(c, body)
-	var ew io.Writer = os.Stderr
-	if c.Root().ErrWriter != nil {
-		ew = c.Root().ErrWriter
-	}
-	errs, _ := body["registry_errors"].([]any)
-	for _, raw := range errs {
-		if m, ok := raw.(map[string]any); ok {
-			fmt.Fprintf(ew, "warning: registry %s failed: %s\n", mapStr(m, "registry"), mapStr(m, "error"))
+		renderTable(tbl)
+		printNextCursor(c, body)
+		var ew io.Writer = os.Stderr
+		if c.Root().ErrWriter != nil {
+			ew = c.Root().ErrWriter
 		}
-	}
-	stale, _ := body["stale_registries"].([]any)
-	for _, r := range stale {
-		fmt.Fprintf(ew, "warning: registry %v did not answer; its rows are from the cache\n", r)
-	}
-	return nil
+		errs, _ := body["registry_errors"].([]any)
+		for _, raw := range errs {
+			if m, ok := raw.(map[string]any); ok {
+				fmt.Fprintf(ew, "warning: registry %s failed: %s\n", mapStr(m, "registry"), mapStr(m, "error"))
+			}
+		}
+		stale, _ := body["stale_registries"].([]any)
+		for _, r := range stale {
+			fmt.Fprintf(ew, "warning: registry %v did not answer; its rows are from the cache\n", r)
+		}
+		return nil
+	})
 }
 
 func runConnectorEntry(_ context.Context, c *cli.Command) error {
@@ -573,39 +540,29 @@ func runConnectorEntry(_ context.Context, c *cli.Command) error {
 	if name == "" {
 		return fmt.Errorf("usage: trebi connector entry <name> [--registry R] [--version V]")
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body map[string]any
-	if err := client.GetJSON(request.BuildConnectorCatalogEntryPath(c.String("registry"), name, c.String("version")), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	w := outWriter(c)
-	fmt.Fprintf(w, "%s %s (registry %s)\n", mapStr(body, "name"), dash(mapStr(body, "version")), dash(mapStr(body, "registry")))
-	if d := mapStr(body, "description"); d != "" {
-		fmt.Fprintln(w, d)
-	}
-	tbl := newTable(w, []string{"Target", "Index", "Source", "Inputs"})
-	addRows := func(kind, listKey, inputsKey, sourceKey string) {
-		list, _ := body[listKey].([]any)
-		inputs, _ := body[inputsKey].([]any)
-		for i, raw := range list {
-			m, _ := raw.(map[string]any)
-			var specs []any
-			if i < len(inputs) {
-				specs, _ = inputs[i].([]any)
-			}
-			tbl.AppendRow(table.Row{kind, i, dash(mapStr(m, sourceKey)), dash(entryInputs(specs))})
+	return show(c, get(request.BuildConnectorCatalogEntryPath(c.String("registry"), name, c.String("version"))), func(w io.Writer, body map[string]any) error {
+		fmt.Fprintf(w, "%s %s (registry %s)\n", mapStr(body, "name"), dash(mapStr(body, "version")), dash(mapStr(body, "registry")))
+		if d := mapStr(body, "description"); d != "" {
+			fmt.Fprintln(w, d)
 		}
-	}
-	addRows("package", "packages", "package_inputs", "identifier")
-	addRows("remote", "remotes", "remote_inputs", "url")
-	renderTable(tbl)
-	return nil
+		tbl := newTable(w, []string{"Target", "Index", "Source", "Inputs"})
+		addRows := func(kind, listKey, inputsKey, sourceKey string) {
+			list, _ := body[listKey].([]any)
+			inputs, _ := body[inputsKey].([]any)
+			for i, raw := range list {
+				m, _ := raw.(map[string]any)
+				var specs []any
+				if i < len(inputs) {
+					specs, _ = inputs[i].([]any)
+				}
+				tbl.AppendRow(table.Row{kind, i, dash(mapStr(m, sourceKey)), dash(entryInputs(specs))})
+			}
+		}
+		addRows("package", "packages", "package_inputs", "identifier")
+		addRows("remote", "remotes", "remote_inputs", "url")
+		renderTable(tbl)
+		return nil
+	})
 }
 
 // entryInputs lists input names; a trailing * marks a required input.
@@ -825,73 +782,55 @@ func runConnectorVersions(_ context.Context, c *cli.Command) error {
 	if name == "" {
 		return fmt.Errorf("usage: trebi connector versions <connector>")
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body map[string]any
-	if err := client.DoHTTP(request.BuildConnectorVersions(name), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	tbl := newTable(outWriter(c), []string{"Version", "Published", "Installed", "Current", "Connections"})
-	rows, _ := body["versions"].([]any)
-	for _, raw := range rows {
-		m, ok := raw.(map[string]any)
-		if !ok {
-			continue
+	return show(c, request.BuildConnectorVersions(name), func(w io.Writer, body map[string]any) error {
+		tbl := newTable(w, []string{"Version", "Published", "Installed", "Current", "Connections"})
+		rows, _ := body["versions"].([]any)
+		for _, raw := range rows {
+			m, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			v := mapStr(m, "version")
+			if b, _ := m["yanked"].(bool); b {
+				v += " (yanked)"
+			}
+			var ws []string
+			list, _ := m["connections"].([]any)
+			for _, w := range list {
+				ws = append(ws, fmt.Sprint(w))
+			}
+			tbl.AppendRow(table.Row{v, dash(mapStr(m, "published_at")), yesNo(m["installed"] == true), yesNo(m["current"] == true), dash(strings.Join(ws, ", "))})
 		}
-		v := mapStr(m, "version")
-		if b, _ := m["yanked"].(bool); b {
-			v += " (yanked)"
-		}
-		var ws []string
-		list, _ := m["connections"].([]any)
-		for _, w := range list {
-			ws = append(ws, fmt.Sprint(w))
-		}
-		tbl.AppendRow(table.Row{v, dash(mapStr(m, "published_at")), yesNo(m["installed"] == true), yesNo(m["current"] == true), dash(strings.Join(ws, ", "))})
-	}
-	renderTable(tbl)
-	return nil
+		renderTable(tbl)
+		return nil
+	})
 }
 
 func runConnectorCheckUpdates(_ context.Context, c *cli.Command) error {
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body map[string]any
-	if err := client.DoHTTP(request.BuildConnectorCheckUpdates(c.Args().Get(0)), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	rows, _ := body["results"].([]any)
-	if len(rows) == 0 {
-		fmt.Fprintln(outWriter(c), "no updates")
+	return show(c, request.BuildConnectorCheckUpdates(c.Args().Get(0)), func(w io.Writer, body map[string]any) error {
+		rows, _ := body["results"].([]any)
+		if len(rows) == 0 {
+			fmt.Fprintln(w, "no updates")
+			return nil
+		}
+		tbl := newTable(w, []string{"Slug", "From", "To", "Result"})
+		for _, raw := range rows {
+			m, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			result := "available"
+			if b, _ := m["applied"].(bool); b {
+				result = "applied"
+			}
+			if e := mapStr(m, "error"); e != "" {
+				result = "failed: " + e
+			}
+			tbl.AppendRow(table.Row{mapStr(m, "slug", "id"), dash(mapStr(m, "from")), dash(mapStr(m, "to")), result})
+		}
+		renderTable(tbl)
 		return nil
-	}
-	tbl := newTable(outWriter(c), []string{"Slug", "From", "To", "Result"})
-	for _, raw := range rows {
-		m, ok := raw.(map[string]any)
-		if !ok {
-			continue
-		}
-		result := "available"
-		if b, _ := m["applied"].(bool); b {
-			result = "applied"
-		}
-		if e := mapStr(m, "error"); e != "" {
-			result = "failed: " + e
-		}
-		tbl.AppendRow(table.Row{mapStr(m, "slug", "id"), dash(mapStr(m, "from")), dash(mapStr(m, "to")), result})
-	}
-	renderTable(tbl)
-	return nil
+	})
 }
 
 func runConnectorUpdate(_ context.Context, c *cli.Command) error {
@@ -899,19 +838,10 @@ func runConnectorUpdate(_ context.Context, c *cli.Command) error {
 	if name == "" {
 		return fmt.Errorf("usage: trebi connector update <connector> [--version V]")
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body map[string]any
-	if err := client.DoHTTP(request.BuildConnectorUpdate(name, c.String("version")), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	fmt.Fprintf(outWriter(c), "connector %s is at version %s\n", name, dash(mapStr(body, "version")))
-	return nil
+	return show(c, request.BuildConnectorUpdate(name, c.String("version")), func(w io.Writer, body map[string]any) error {
+		fmt.Fprintf(w, "connector %s is at version %s\n", name, dash(mapStr(body, "version")))
+		return nil
+	})
 }
 
 func runConnectorCapabilities(_ context.Context, c *cli.Command) error {
@@ -919,50 +849,40 @@ func runConnectorCapabilities(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body map[string]any
-	if err := client.DoHTTP(request.BuildConnectorCapabilities(ref, workspaceArg(c)), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	w := outWriter(c)
-	fmt.Fprintf(w, "%s %s (%s, %s)\n", mapStr(body, "slug"), dash(mapStr(body, "version")), dash(mapStr(body, "type")), dash(mapStr(body, "id")))
-	fmt.Fprintf(w, "capabilities: %s\n", dash(joinAny(body["capabilities"])))
-	if a, ok := body["actions"].(map[string]any); ok {
-		cmds, _ := a["commands"].([]any)
-		for _, raw := range cmds {
-			if m, ok := raw.(map[string]any); ok {
-				fmt.Fprintf(w, "command %s: %s\n", mapStr(m, "command"), dashOr(mapStr(m, "path"), "not found"))
-			}
-		}
-		if mcp, ok := a["mcp"].(map[string]any); ok {
-			if e := mapStr(mcp, "error"); e != "" {
-				fmt.Fprintf(w, "mcp error: %s\n", e)
-			}
-			for _, key := range []string{"tools", "prompts", "resources"} {
-				list, _ := mcp[key].([]any)
-				var names []string
-				for _, raw := range list {
-					if m, ok := raw.(map[string]any); ok {
-						names = append(names, mapStr(m, "name"))
-					}
+	return show(c, request.BuildConnectorCapabilities(ref, workspaceArg(c)), func(w io.Writer, body map[string]any) error {
+		fmt.Fprintf(w, "%s %s (%s, %s)\n", mapStr(body, "slug"), dash(mapStr(body, "version")), dash(mapStr(body, "type")), dash(mapStr(body, "id")))
+		fmt.Fprintf(w, "capabilities: %s\n", dash(joinAny(body["capabilities"])))
+		if a, ok := body["actions"].(map[string]any); ok {
+			cmds, _ := a["commands"].([]any)
+			for _, raw := range cmds {
+				if m, ok := raw.(map[string]any); ok {
+					fmt.Fprintf(w, "command %s: %s\n", mapStr(m, "command"), dashOr(mapStr(m, "path"), "not found"))
 				}
-				fmt.Fprintf(w, "mcp %s: %s\n", key, dash(strings.Join(names, ", ")))
+			}
+			if mcp, ok := a["mcp"].(map[string]any); ok {
+				if e := mapStr(mcp, "error"); e != "" {
+					fmt.Fprintf(w, "mcp error: %s\n", e)
+				}
+				for _, key := range []string{"tools", "prompts", "resources"} {
+					list, _ := mcp[key].([]any)
+					var names []string
+					for _, raw := range list {
+						if m, ok := raw.(map[string]any); ok {
+							names = append(names, mapStr(m, "name"))
+						}
+					}
+					fmt.Fprintf(w, "mcp %s: %s\n", key, dash(strings.Join(names, ", ")))
+				}
 			}
 		}
-	}
-	if ch, ok := body["channel"].(map[string]any); ok {
-		fmt.Fprintf(w, "channel features: %s\n", dash(joinAny(ch["features"])))
-	}
-	if sk, ok := body["skill"].(map[string]any); ok {
-		fmt.Fprintf(w, "skill %s: %s\n", mapStr(sk, "name"), dash(mapStr(sk, "description")))
-	}
-	return nil
+		if ch, ok := body["channel"].(map[string]any); ok {
+			fmt.Fprintf(w, "channel features: %s\n", dash(joinAny(ch["features"])))
+		}
+		if sk, ok := body["skill"].(map[string]any); ok {
+			fmt.Fprintf(w, "skill %s: %s\n", mapStr(sk, "name"), dash(mapStr(sk, "description")))
+		}
+		return nil
+	})
 }
 
 func dashOr(s, alt string) string {
@@ -1013,25 +933,16 @@ func runConnectorPackageInstall(_ context.Context, c *cli.Command) error {
 }
 
 func runConnectorPackageList(_ context.Context, c *cli.Command) error {
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body struct {
+	return show(c, request.BuildConnectorPackages(), func(w io.Writer, body struct {
 		Packages []connectors.Package `json:"packages"`
-	}
-	if err := client.DoHTTP(request.BuildConnectorPackages(), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	tbl := newTable(outWriter(c), []string{"Type", "Version", "Connections", "Holders", "Program"})
-	for _, p := range body.Packages {
-		tbl.AppendRow(table.Row{p.Type, p.Version, dash(strings.Join(p.Connections, ", ")), dash(strings.Join(p.Holders, ", ")), dash(p.Bin)})
-	}
-	renderTable(tbl)
-	return nil
+	}) error {
+		tbl := newTable(w, []string{"Type", "Version", "Connections", "Holders", "Program"})
+		for _, p := range body.Packages {
+			tbl.AppendRow(table.Row{p.Type, p.Version, dash(strings.Join(p.Connections, ", ")), dash(strings.Join(p.Holders, ", ")), dash(p.Bin)})
+		}
+		renderTable(tbl)
+		return nil
+	})
 }
 
 func runConnectorPackageKeep(_ context.Context, c *cli.Command) error {
@@ -1039,46 +950,28 @@ func runConnectorPackageKeep(_ context.Context, c *cli.Command) error {
 	if holder == "" {
 		return fmt.Errorf("usage: trebi connector package keep <holder> [type@version...]")
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body map[string]any
-	if err := client.DoHTTP(request.BuildConnectorPackagesKeep(holder, c.Args().Slice()[1:]), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	kept, _ := body["packages"].([]any)
-	fmt.Fprintf(outWriter(c), "%s keeps %d packages\n", holder, len(kept))
-	return nil
+	return show(c, request.BuildConnectorPackagesKeep(holder, c.Args().Slice()[1:]), func(w io.Writer, body map[string]any) error {
+		kept, _ := body["packages"].([]any)
+		fmt.Fprintf(w, "%s keeps %d packages\n", holder, len(kept))
+		return nil
+	})
 }
 
 func runConnectorGC(_ context.Context, c *cli.Command) error {
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body map[string]any
-	if err := client.DoHTTP(request.BuildConnectorGC(c.Bool("dry-run")), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	list, _ := body["removed"].([]any)
-	verb := "removed"
-	if c.Bool("dry-run") {
-		verb = "would remove"
-	}
-	if len(list) == 0 {
-		fmt.Fprintln(outWriter(c), "nothing to remove")
-	}
-	for _, v := range list {
-		fmt.Fprintf(outWriter(c), "%s %v\n", verb, v)
-	}
-	return nil
+	return show(c, request.BuildConnectorGC(c.Bool("dry-run")), func(w io.Writer, body map[string]any) error {
+		list, _ := body["removed"].([]any)
+		verb := "removed"
+		if c.Bool("dry-run") {
+			verb = "would remove"
+		}
+		if len(list) == 0 {
+			fmt.Fprintln(w, "nothing to remove")
+		}
+		for _, v := range list {
+			fmt.Fprintf(w, "%s %v\n", verb, v)
+		}
+		return nil
+	})
 }
 
 func runConnectorSet(_ context.Context, c *cli.Command) error {
@@ -1368,27 +1261,17 @@ func runConnectorCursorShow(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body map[string]any
-	if err := client.DoHTTP(request.BuildConnectorCursorGet(ref), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	w := outWriter(c)
-	tbl := newTable(w, []string{"Slug", "ID", "Last Event ID", "Updated"})
-	tbl.AppendRow(table.Row{
-		dash(mapStr(body, "slug")),
-		dash(mapStr(body, "id")),
-		dash(mapStr(body, "last_event_id")),
-		dash(mapStr(body, "updated_at")),
+	return show(c, request.BuildConnectorCursorGet(ref), func(w io.Writer, body map[string]any) error {
+		tbl := newTable(w, []string{"Slug", "ID", "Last Event ID", "Updated"})
+		tbl.AppendRow(table.Row{
+			dash(mapStr(body, "slug")),
+			dash(mapStr(body, "id")),
+			dash(mapStr(body, "last_event_id")),
+			dash(mapStr(body, "updated_at")),
+		})
+		renderTable(tbl)
+		return nil
 	})
-	renderTable(tbl)
-	return nil
 }
 
 func runConnectorCursorSet(_ context.Context, c *cli.Command) error {
@@ -1454,16 +1337,10 @@ func runConnectorTest(_ context.Context, c *cli.Command) error {
 		}
 	}
 	req := request.BuildConnectorTest(name, event)
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var out map[string]any
-	if err := client.DoHTTP(req, &out); err != nil {
-		return err
-	}
-	fmt.Fprintf(outWriter(c), "ok=%v\n", out["ok"])
-	return nil
+	return show(c, req, func(w io.Writer, out map[string]any) error {
+		fmt.Fprintf(w, "ok=%v\n", out["ok"])
+		return nil
+	})
 }
 
 func eventsCommand() *cli.Command {
@@ -1611,16 +1488,7 @@ func runEventsShow(_ context.Context, c *cli.Command) error {
 	if id == "" {
 		return fmt.Errorf("usage: trebi events show <id>")
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	req := request.BuildEventGet(id)
-	var body map[string]any
-	if err := client.DoHTTP(req, &body); err != nil {
-		return err
-	}
-	return encodeJSON(c, body)
+	return show[map[string]any](c, request.BuildEventGet(id), nil)
 }
 
 func runEventsRetrigger(_ context.Context, c *cli.Command) error {
@@ -1640,32 +1508,23 @@ func runEventJobs(_ context.Context, c *cli.Command) error {
 	if id == "" {
 		return fmt.Errorf("usage: trebi event jobs <id>")
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body map[string]any
-	if err := client.DoHTTP(request.BuildEventJobs(id), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	tbl := newTable(outWriter(c), []string{"Workspace", "Job", "Route", "Manual", "Ready", "Asks", "Outcome", "Run"})
-	jobs, _ := body["jobs"].([]any)
-	for _, raw := range jobs {
-		j, _ := raw.(map[string]any)
-		ready := fmt.Sprint(j["ready"])
-		if j["matched"] != true {
-			ready = "stop: " + cmp.Or(mapStr(j, "error"), mapStr(j, "stage"))
+	return show(c, request.BuildEventJobs(id), func(w io.Writer, body map[string]any) error {
+		tbl := newTable(w, []string{"Workspace", "Job", "Route", "Manual", "Ready", "Asks", "Outcome", "Run"})
+		jobs, _ := body["jobs"].([]any)
+		for _, raw := range jobs {
+			j, _ := raw.(map[string]any)
+			ready := fmt.Sprint(j["ready"])
+			if j["matched"] != true {
+				ready = "stop: " + cmp.Or(mapStr(j, "error"), mapStr(j, "stage"))
+			}
+			tbl.AppendRow(table.Row{
+				mapStr(j, "workspace"), mapStr(j, "job"), mapStr(j, "route_id"), j["manual"], ready,
+				dash(joinAny(j["asks"])), dash(mapStr(j, "outcome")), dash(mapStr(j, "run_id")),
+			})
 		}
-		tbl.AppendRow(table.Row{
-			mapStr(j, "workspace"), mapStr(j, "job"), mapStr(j, "route_id"), j["manual"], ready,
-			dash(joinAny(j["asks"])), dash(mapStr(j, "outcome")), dash(mapStr(j, "run_id")),
-		})
-	}
-	renderTable(tbl)
-	return nil
+		renderTable(tbl)
+		return nil
+	})
 }
 
 func runEventRun(_ context.Context, c *cli.Command) error {
@@ -1704,34 +1563,23 @@ func runEventReroute(_ context.Context, c *cli.Command) error {
 	if id == "" {
 		return fmt.Errorf("usage: trebi event reroute <id> --to <route|target|nobody>")
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	req := request.BuildEventReroute(id, request.EventReroute{
+	return show(c, request.BuildEventReroute(id, request.EventReroute{
 		Workspace: workspaceFlag(c), To: c.String("to"), Force: c.Bool("force"), Ignore: c.Bool("ignore"),
-	})
-	var out map[string]any
-	if err := client.DoHTTP(req, &out); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, out)
-	}
-	w := outWriter(c)
-	if mapStr(out, "route_id") == "" {
-		fmt.Fprintln(w, "Sent to nobody.")
-	} else {
-		fmt.Fprintf(w, "Sent to %s (%s).", mapStr(out, "target"), mapStr(out, "route_id"))
-		switch mapStr(out, "feedback") {
-		case "disagree":
-			fmt.Fprint(w, " Marked Wrong.")
-		case "agree":
-			fmt.Fprint(w, " Marked right.")
+	}), func(w io.Writer, out map[string]any) error {
+		if mapStr(out, "route_id") == "" {
+			fmt.Fprintln(w, "Sent to nobody.")
+		} else {
+			fmt.Fprintf(w, "Sent to %s (%s).", mapStr(out, "target"), mapStr(out, "route_id"))
+			switch mapStr(out, "feedback") {
+			case "disagree":
+				fmt.Fprint(w, " Marked Wrong.")
+			case "agree":
+				fmt.Fprint(w, " Marked right.")
+			}
+			fmt.Fprintln(w)
 		}
-		fmt.Fprintln(w)
-	}
-	return nil
+		return nil
+	})
 }
 
 func scopeFlag() cli.Flag {

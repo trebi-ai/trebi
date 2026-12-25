@@ -117,35 +117,28 @@ func runMCPConfig(_ context.Context, c *cli.Command) error {
 // runMCPConfigRemote prints the remote MCP URL. The client does the OAuth
 // flow, so the output holds no secret.
 func runMCPConfigRemote(c *cli.Command) error {
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var st struct {
+	return show(c, get("/v1/cloud/status"), func(w io.Writer, st struct {
 		Linked    bool   `json:"linked"`
 		RemoteMCP bool   `json:"remote_mcp"`
 		McpURL    string `json:"mcp_url"`
-	}
-	if err := client.GetJSON("/v1/cloud/status", &st); err != nil {
-		return err
-	}
-	w := outWriter(c)
-	switch {
-	case !st.Linked:
-		return fmt.Errorf("this machine is not linked to Trebi Cloud; run trebi cloud link first")
-	case st.McpURL == "":
-		return fmt.Errorf("Trebi Cloud has not sent the remote URL yet; check trebi cloud status")
-	}
-	fmt.Fprintln(w, st.McpURL)
-	if !st.RemoteMCP {
-		fmt.Fprintln(w, "\nRemote access is off. Turn it on: trebi config set cloud.remote_mcp true")
-	}
-	fmt.Fprintln(w, "\nClaude: Settings > Connectors > Add custom connector > paste the URL.")
-	fmt.Fprintln(w, "Claude Code: claude mcp add --transport http trebi "+st.McpURL)
-	fmt.Fprintln(w, "Grok: grok.com/connectors > New Connector > Custom > paste the URL.")
-	fmt.Fprintln(w, "Grok CLI: grok mcp add trebi "+st.McpURL+", then grok mcp login trebi.")
-	fmt.Fprintln(w, "ChatGPT: Settings > Apps > Advanced > Developer mode > Create app > paste the URL.")
-	return nil
+	}) error {
+		switch {
+		case !st.Linked:
+			return fmt.Errorf("this machine is not linked to Trebi Cloud; run trebi cloud link first")
+		case st.McpURL == "":
+			return fmt.Errorf("Trebi Cloud has not sent the remote URL yet; check trebi cloud status") //nolint:staticcheck // the name of a product
+		}
+		fmt.Fprintln(w, st.McpURL)
+		if !st.RemoteMCP {
+			fmt.Fprintln(w, "\nRemote access is off. Turn it on: trebi config set cloud.remote_mcp true")
+		}
+		fmt.Fprintln(w, "\nClaude: Settings > Connectors > Add custom connector > paste the URL.")
+		fmt.Fprintln(w, "Claude Code: claude mcp add --transport http trebi "+st.McpURL)
+		fmt.Fprintln(w, "Grok: grok.com/connectors > New Connector > Custom > paste the URL.")
+		fmt.Fprintln(w, "Grok CLI: grok mcp add trebi "+st.McpURL+", then grok mcp login trebi.")
+		fmt.Fprintln(w, "ChatGPT: Settings > Apps > Advanced > Developer mode > Create app > paste the URL.")
+		return nil
+	})
 }
 
 // runMCPStatus asks the daemon which AI apps on this machine have Trebi.
@@ -218,23 +211,17 @@ func runMCPInstall(_ context.Context, c *cli.Command) error {
 		fmt.Fprintf(w, "Merge into %s:\n%s", file, block)
 		return nil
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var res mcpclient.Result
-	if err := client.DoHTTP(request.BuildMCPClientAdd(string(id), c.Bool("replace")), &res); err != nil {
-		return err
-	}
-	if res.Already {
-		fmt.Fprintf(w, "%s already has Trebi\n", res.Label)
+	return show(c, request.BuildMCPClientAdd(string(id), c.Bool("replace")), func(w io.Writer, res mcpclient.Result) error {
+		if res.Already {
+			fmt.Fprintf(w, "%s already has Trebi\n", res.Label)
+			return nil
+		}
+		fmt.Fprintf(w, "Added Trebi to %s\n", res.Label)
+		if res.Restart {
+			fmt.Fprintf(w, "Restart %s to load it.\n", res.Label)
+		}
 		return nil
-	}
-	fmt.Fprintf(w, "Added Trebi to %s\n", res.Label)
-	if res.Restart {
-		fmt.Fprintf(w, "Restart %s to load it.\n", res.Label)
-	}
-	return nil
+	})
 }
 
 func runMCPRemove(_ context.Context, c *cli.Command) error {
@@ -242,16 +229,10 @@ func runMCPRemove(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var st mcpclient.Status
-	if err := client.DoHTTP(request.BuildMCPClientRemove(string(id)), &st); err != nil {
-		return err
-	}
-	fmt.Fprintf(outWriter(c), "The entry of Trebi is not in %s\n", st.Label)
-	return nil
+	return show(c, request.BuildMCPClientRemove(string(id)), func(w io.Writer, st mcpclient.Status) error {
+		fmt.Fprintf(w, "The entry of Trebi is not in %s\n", st.Label)
+		return nil
+	})
 }
 
 // runMCPServe bridges stdio JSON-RPC to the daemon /mcp endpoint, so a client

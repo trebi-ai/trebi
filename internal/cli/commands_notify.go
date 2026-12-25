@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/jedib0t/go-pretty/v6/table"
@@ -57,101 +58,72 @@ func notifyScope(c *cli.Command) request.NotifyScope {
 }
 
 func runNotifyRoute(_ context.Context, c *cli.Command) error {
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body map[string]any
-	if err := client.GetJSON(request.BuildNotifyRoutePath(notifyScope(c)), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	w := outWriter(c)
-	fmt.Fprintf(w, "Source:  %s\n", dash(mapStr(body, "source")))
-	tbl := newTable(w, []string{"Step", "Via", "To", "Targets", "Problem"})
-	steps, _ := body["steps"].([]any)
-	for i, s := range steps {
-		st, _ := s.(map[string]any)
-		tbl.AppendRow(table.Row{i, mapStr(st, "via"), dash(mapStr(st, "to")), dash(joinAny(st["targets"])), dash(mapStr(st, "problem"))})
-	}
-	renderTable(tbl)
-	if len(steps) == 0 {
-		fmt.Fprintln(w, "no steps: each person gets the item on the channels of their own order")
-	}
-	kinds := newTable(w, []string{"Kind", "Level", "Source"})
-	list, _ := body["kinds"].([]any)
-	for _, k := range list {
-		km, _ := k.(map[string]any)
-		if mapStr(km, "source") != "default" {
-			kinds.AppendRow(table.Row{mapStr(km, "kind"), mapStr(km, "level"), mapStr(km, "source")})
+	return show(c, get(request.BuildNotifyRoutePath(notifyScope(c))), func(w io.Writer, body map[string]any) error {
+		fmt.Fprintf(w, "Source:  %s\n", dash(mapStr(body, "source")))
+		tbl := newTable(w, []string{"Step", "Via", "To", "Targets", "Problem"})
+		steps, _ := body["steps"].([]any)
+		for i, s := range steps {
+			st, _ := s.(map[string]any)
+			tbl.AppendRow(table.Row{i, mapStr(st, "via"), dash(mapStr(st, "to")), dash(joinAny(st["targets"])), dash(mapStr(st, "problem"))})
 		}
-	}
-	renderTable(kinds)
-	fmt.Fprintln(w, "Other kinds: message (default)")
-	if level := mapStr(body, "level"); level != "" {
-		src := mapStr(body, "level_source")
-		if src == "default" {
-			fmt.Fprintf(w, "Level: %s (default)\n", level)
-		} else {
-			fmt.Fprintf(w, "Level: %s (set on %s)\n", level, src)
+		renderTable(tbl)
+		if len(steps) == 0 {
+			fmt.Fprintln(w, "no steps: each person gets the item on the channels of their own order")
 		}
-	}
-	return nil
+		kinds := newTable(w, []string{"Kind", "Level", "Source"})
+		list, _ := body["kinds"].([]any)
+		for _, k := range list {
+			km, _ := k.(map[string]any)
+			if mapStr(km, "source") != "default" {
+				kinds.AppendRow(table.Row{mapStr(km, "kind"), mapStr(km, "level"), mapStr(km, "source")})
+			}
+		}
+		renderTable(kinds)
+		fmt.Fprintln(w, "Other kinds: message (default)")
+		if level := mapStr(body, "level"); level != "" {
+			src := mapStr(body, "level_source")
+			if src == "default" {
+				fmt.Fprintf(w, "Level: %s (default)\n", level)
+			} else {
+				fmt.Fprintf(w, "Level: %s (set on %s)\n", level, src)
+			}
+		}
+		return nil
+	})
 }
 
 func runNotifyGroups(_ context.Context, c *cli.Command) error {
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body map[string]any
-	if err := client.GetJSON(request.BuildNotifyGroupsPath(), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	tbl := newTable(outWriter(c), []string{"Group", "Kind", "Label", "Today"})
-	list, _ := body["groups"].([]any)
-	for _, g := range list {
-		gm, _ := g.(map[string]any)
-		kinds, _ := gm["kinds"].([]any)
-		for _, k := range kinds {
-			km, _ := k.(map[string]any)
-			tbl.AppendRow(table.Row{mapStr(gm, "group"), mapStr(km, "kind"), mapStr(km, "label"), mapStr(km, "today")})
+	return show(c, get(request.BuildNotifyGroupsPath()), func(w io.Writer, body map[string]any) error {
+		tbl := newTable(w, []string{"Group", "Kind", "Label", "Today"})
+		list, _ := body["groups"].([]any)
+		for _, g := range list {
+			gm, _ := g.(map[string]any)
+			kinds, _ := gm["kinds"].([]any)
+			for _, k := range kinds {
+				km, _ := k.(map[string]any)
+				tbl.AppendRow(table.Row{mapStr(gm, "group"), mapStr(km, "kind"), mapStr(km, "label"), mapStr(km, "today")})
+			}
 		}
-	}
-	renderTable(tbl)
-	return nil
+		renderTable(tbl)
+		return nil
+	})
 }
 
 func runNotifyTest(_ context.Context, c *cli.Command) error {
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
 	var step *int
 	if n := c.Int("step"); n >= 0 {
 		step = &n
 	}
-	var body map[string]any
-	if err := client.DoHTTP(request.BuildNotifyTest(notifyScope(c), step), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	w := outWriter(c)
-	tbl := newTable(w, []string{"Step", "Via", "Status", "Outbox", "Error"})
-	results, _ := body["results"].([]any)
-	for _, r := range results {
-		res, _ := r.(map[string]any)
-		tbl.AppendRow(table.Row{mapStr(res, "step"), dash(mapStr(res, "via")), colorStatus(w, mapStr(res, "status")), dash(mapStr(res, "outbox_id")), dash(mapStr(res, "error"))})
-	}
-	renderTable(tbl)
-	return nil
+	return show(c, request.BuildNotifyTest(notifyScope(c), step), func(w io.Writer, body map[string]any) error {
+		tbl := newTable(w, []string{"Step", "Via", "Status", "Outbox", "Error"})
+		results, _ := body["results"].([]any)
+		for _, r := range results {
+			res, _ := r.(map[string]any)
+			tbl.AppendRow(table.Row{mapStr(res, "step"), dash(mapStr(res, "via")), colorStatus(w, mapStr(res, "status")), dash(mapStr(res, "outbox_id")), dash(mapStr(res, "error"))})
+		}
+		renderTable(tbl)
+		return nil
+	})
 }
 
 // runNotifyPerson shows the rail of one person. The workspace is the first
@@ -168,34 +140,24 @@ func runNotifyPerson(_ context.Context, c *cli.Command) error {
 	if id == "" || name == "" {
 		return fmt.Errorf("usage: trebi notify person <workspace> <person>")
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body map[string]any
-	if err := client.GetJSON(request.BuildNotifyPersonPath(id, name), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	w := outWriter(c)
-	rail, _ := body["rail"].(map[string]any)
-	urgent, _ := body["urgent"].(map[string]any)
-	source := mapStr(body, "source")
-	fmt.Fprintf(w, "Order for %s (%s)\n", name, source)
-	printRail(w, rail, urgent)
-	tbl := newTable(w, []string{"Step", "Problem", "What to do"})
-	for _, p := range anySlice(body["problems"]) {
-		m, _ := p.(map[string]any)
-		tbl.AppendRow(table.Row{m["step"], mapStr(m, "code"), mapStr(m, "message")})
-	}
-	if tbl.Length() > 0 {
-		renderTable(tbl)
-	} else if source == "default" {
-		fmt.Fprintln(w, "No problem. This person set no order, so Trebi uses the default.")
-	}
-	return nil
+	return show(c, get(request.BuildNotifyPersonPath(id, name)), func(w io.Writer, body map[string]any) error {
+		rail, _ := body["rail"].(map[string]any)
+		urgent, _ := body["urgent"].(map[string]any)
+		source := mapStr(body, "source")
+		fmt.Fprintf(w, "Order for %s (%s)\n", name, source)
+		printRail(w, rail, urgent)
+		tbl := newTable(w, []string{"Step", "Problem", "What to do"})
+		for _, p := range anySlice(body["problems"]) {
+			m, _ := p.(map[string]any)
+			tbl.AppendRow(table.Row{m["step"], mapStr(m, "code"), mapStr(m, "message")})
+		}
+		if tbl.Length() > 0 {
+			renderTable(tbl)
+		} else if source == "default" {
+			fmt.Fprintln(w, "No problem. This person set no order, so Trebi uses the default.")
+		}
+		return nil
+	})
 }
 
 // joinAny joins a JSON string list for display.

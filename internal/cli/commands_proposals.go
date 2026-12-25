@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -23,29 +24,20 @@ func proposalsCommand() *cli.Command {
 				Usage: "list proposals",
 				Flags: []cli.Flag{&cli.BoolFlag{Name: "pending", Usage: "only pending proposals"}, &cli.BoolFlag{Name: "json", Usage: "emit JSON"}},
 				Action: func(_ context.Context, c *cli.Command) error {
-					client, err := clientFor(c)
-					if err != nil {
-						return err
-					}
 					state := ""
 					if c.Bool("pending") {
 						state = "pending"
 					}
-					var body struct {
+					return show(c, get("/v1/proposals?state="+state), func(w io.Writer, body struct {
 						Proposals []proposals.Proposal `json:"proposals"`
-					}
-					if err := client.GetJSON("/v1/proposals?state="+state, &body); err != nil {
-						return err
-					}
-					if c.Bool("json") {
-						return encodeJSON(c, body)
-					}
-					tbl := newTable(outWriter(c), []string{"ID", "Agent", "Status", "Created"})
-					for _, p := range body.Proposals {
-						tbl.AppendRow(table.Row{p.ID, p.AgentName, p.Status, p.CreatedAt.Format("2006-01-02 15:04")})
-					}
-					renderTable(tbl)
-					return nil
+					}) error {
+						tbl := newTable(w, []string{"ID", "Agent", "Status", "Created"})
+						for _, p := range body.Proposals {
+							tbl.AppendRow(table.Row{p.ID, p.AgentName, p.Status, p.CreatedAt.Format("2006-01-02 15:04")})
+						}
+						renderTable(tbl)
+						return nil
+					})
 				},
 			},
 			{
@@ -56,27 +48,21 @@ func proposalsCommand() *cli.Command {
 					if c.Args().Len() != 1 {
 						return fmt.Errorf("usage: trebi proposals show <id>")
 					}
-					client, err := clientFor(c)
-					if err != nil {
-						return err
-					}
-					var p proposals.Proposal
-					if err := client.GetJSON("/v1/proposals/"+c.Args().First(), &p); err != nil {
-						return err
-					}
-					if p.Note != "" {
-						fmt.Fprintln(os.Stdout, p.Note)
-					}
-					if len(p.ProtectedKeys) > 0 {
-						fmt.Fprintln(os.Stdout, "Protected keys changed: "+strings.Join(p.ProtectedKeys, ", "))
-					}
-					diff := difflib.UnifiedDiff{
-						A: difflib.SplitLines(p.BaseContent), FromFile: "AGENT.md (reviewed)",
-						B: difflib.SplitLines(p.Proposed), ToFile: "AGENT.md (proposed)", Context: 3,
-					}
-					text, _ := difflib.GetUnifiedDiffString(diff)
-					fmt.Fprint(os.Stdout, text)
-					return nil
+					return show(c, get("/v1/proposals/"+c.Args().First()), func(_ io.Writer, p proposals.Proposal) error {
+						if p.Note != "" {
+							fmt.Fprintln(os.Stdout, p.Note)
+						}
+						if len(p.ProtectedKeys) > 0 {
+							fmt.Fprintln(os.Stdout, "Protected keys changed: "+strings.Join(p.ProtectedKeys, ", "))
+						}
+						diff := difflib.UnifiedDiff{
+							A: difflib.SplitLines(p.BaseContent), FromFile: "AGENT.md (reviewed)",
+							B: difflib.SplitLines(p.Proposed), ToFile: "AGENT.md (proposed)", Context: 3,
+						}
+						text, _ := difflib.GetUnifiedDiffString(diff)
+						fmt.Fprint(os.Stdout, text)
+						return nil
+					})
 				},
 			},
 			decisionCommand("approve", true), decisionCommand("deny", false),

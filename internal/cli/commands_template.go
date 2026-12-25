@@ -284,26 +284,17 @@ func confirmYes(c *cli.Command, what string) (bool, error) {
 }
 
 func runTemplateList(_ context.Context, c *cli.Command) error {
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var out struct {
+	return show(c, request.TemplateList(workspaceFlag(c), c.String("source"), c.String("q")), func(w io.Writer, out struct {
 		Templates []map[string]any `json:"templates"`
-	}
-	if err := client.DoHTTP(request.TemplateList(workspaceFlag(c), c.String("source"), c.String("q")), &out); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, out)
-	}
-	tbl := newTable(outWriter(c), []string{"Name", "Source", "Title", "Revision", "Agents", "Jobs"})
-	for _, t := range out.Templates {
-		agents, jobs := usedBy(t)
-		tbl.AppendRow(table.Row{mapStr(t, "name"), mapStr(t, "source"), mapStr(t, "title"), mapStr(t, "revision"), agents, jobs})
-	}
-	renderTable(tbl)
-	return nil
+	}) error {
+		tbl := newTable(w, []string{"Name", "Source", "Title", "Revision", "Agents", "Jobs"})
+		for _, t := range out.Templates {
+			agents, jobs := usedBy(t)
+			tbl.AppendRow(table.Row{mapStr(t, "name"), mapStr(t, "source"), mapStr(t, "title"), mapStr(t, "revision"), agents, jobs})
+		}
+		renderTable(tbl)
+		return nil
+	})
 }
 
 // usedBy counts the agents and the jobs that follow a template.
@@ -319,49 +310,35 @@ func runTemplateShow(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var out map[string]any
-	if err := client.DoHTTP(request.TemplateGet(ref), &out); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, out)
-	}
-	w := outWriter(c)
-	agents, jobs := usedBy(out)
-	fmt.Fprintf(w, "%s (%s, revision %s)\n%s\n", mapStr(out, "name"), mapStr(out, "source"), mapStr(out, "revision"), mapStr(out, "title"))
-	if d := mapStr(out, "description"); d != "" {
-		fmt.Fprintln(w, d)
-	}
-	if list, ok := out["inputs"].([]any); ok && len(list) > 0 {
-		fmt.Fprintln(w, "\nInputs:")
-		for _, raw := range list {
-			in, _ := raw.(map[string]any)
-			fmt.Fprintf(w, "  %s  %s  default=%q\n", mapStr(in, "key"), mapStr(in, "label"), mapStr(in, "default"))
+	return show(c, request.TemplateGet(ref), func(w io.Writer, out map[string]any) error {
+		agents, jobs := usedBy(out)
+		fmt.Fprintf(w, "%s (%s, revision %s)\n%s\n", mapStr(out, "name"), mapStr(out, "source"), mapStr(out, "revision"), mapStr(out, "title"))
+		if d := mapStr(out, "description"); d != "" {
+			fmt.Fprintln(w, d)
 		}
-	}
-	if list, ok := out["jobs"].([]any); ok && len(list) > 0 {
-		fmt.Fprintln(w, "\nJobs:")
-		for _, raw := range list {
-			j, _ := raw.(map[string]any)
-			fmt.Fprintf(w, "  %s  %s\n", mapStr(j, "name"), mapStr(j, "title"))
+		if list, ok := out["inputs"].([]any); ok && len(list) > 0 {
+			fmt.Fprintln(w, "\nInputs:")
+			for _, raw := range list {
+				in, _ := raw.(map[string]any)
+				fmt.Fprintf(w, "  %s  %s  default=%q\n", mapStr(in, "key"), mapStr(in, "label"), mapStr(in, "default"))
+			}
 		}
-	}
-	fmt.Fprintf(w, "\nUsed by %d agents and %d jobs.\n", agents, jobs)
-	return nil
+		if list, ok := out["jobs"].([]any); ok && len(list) > 0 {
+			fmt.Fprintln(w, "\nJobs:")
+			for _, raw := range list {
+				j, _ := raw.(map[string]any)
+				fmt.Fprintf(w, "  %s  %s\n", mapStr(j, "name"), mapStr(j, "title"))
+			}
+		}
+		fmt.Fprintf(w, "\nUsed by %d agents and %d jobs.\n", agents, jobs)
+		return nil
+	})
 }
 
 func runTemplateCreate(_ context.Context, c *cli.Command) error {
 	name := c.Args().Get(0)
 	if name == "" {
 		return fmt.Errorf("usage: trebi template create <name> --title <title> [--global] [--file TEMPLATE.md]")
-	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
 	}
 	n := request.TemplateNew{Scope: "workspace", Workspace: workspaceFlag(c), Name: name, Title: c.String("title"), Description: c.String("description")}
 	if c.Bool("global") {
@@ -370,16 +347,15 @@ func runTemplateCreate(_ context.Context, c *cli.Command) error {
 		return fmt.Errorf("workspace required: give --workspace or --global")
 	}
 	if path := c.String("file"); path != "" {
+		var err error
 		if n.Content, err = readFileOrStdin(path); err != nil {
 			return err
 		}
 	}
-	var out map[string]any
-	if err := client.DoHTTP(request.TemplateCreate(n), &out); err != nil {
-		return err
-	}
-	fmt.Fprintf(outWriter(c), "made template %s (%s)\n", mapStr(out, "name"), mapStr(out, "source"))
-	return nil
+	return show(c, request.TemplateCreate(n), func(w io.Writer, out map[string]any) error {
+		fmt.Fprintf(w, "made template %s (%s)\n", mapStr(out, "name"), mapStr(out, "source"))
+		return nil
+	})
 }
 
 func runTemplateCopy(_ context.Context, c *cli.Command) error {
@@ -387,16 +363,10 @@ func runTemplateCopy(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var out map[string]any
-	if err := client.DoHTTP(request.TemplateCopy(ref, c.String("to"), c.String("as")), &out); err != nil {
-		return err
-	}
-	fmt.Fprintf(outWriter(c), "copied to %s (%s)\n", mapStr(out, "name"), mapStr(out, "source"))
-	return nil
+	return show(c, request.TemplateCopy(ref, c.String("to"), c.String("as")), func(w io.Writer, out map[string]any) error {
+		fmt.Fprintf(w, "copied to %s (%s)\n", mapStr(out, "name"), mapStr(out, "source"))
+		return nil
+	})
 }
 
 // checkView is the part of a template check that the CLI prints.
@@ -928,16 +898,10 @@ func runTemplateSet(_ context.Context, c *cli.Command) error {
 			return err
 		}
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var out map[string]any
-	if err := client.DoHTTP(request.TemplatePut(ref, save), &out); err != nil {
-		return err
-	}
-	fmt.Fprintf(outWriter(c), "saved template %s at revision %s\n", mapStr(out, "name"), mapStr(out, "revision"))
-	return nil
+	return show(c, request.TemplatePut(ref, save), func(w io.Writer, out map[string]any) error {
+		fmt.Fprintf(w, "saved template %s at revision %s\n", mapStr(out, "name"), mapStr(out, "revision"))
+		return nil
+	})
 }
 
 // templateSaveOf reads --file, --job, and --remove-job into one save.
@@ -1028,16 +992,10 @@ func runTemplatePatch(_ context.Context, c *cli.Command) error {
 	if len(fields) == 0 {
 		return fmt.Errorf("give at least one of --title, --description, --input, --harness, --model, --effort, --memory, --connector, --skill")
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var out map[string]any
-	if err := client.DoHTTP(request.TemplatePatch(ref, fields, c.String("if-match")), &out); err != nil {
-		return err
-	}
-	fmt.Fprintf(outWriter(c), "saved template %s at revision %s\n", mapStr(out, "name"), mapStr(out, "revision"))
-	return nil
+	return show(c, request.TemplatePatch(ref, fields, c.String("if-match")), func(w io.Writer, out map[string]any) error {
+		fmt.Fprintf(w, "saved template %s at revision %s\n", mapStr(out, "name"), mapStr(out, "revision"))
+		return nil
+	})
 }
 
 // harnessPatch reads --harness, --model, and --effort as a harness map that
@@ -1103,16 +1061,10 @@ func runTemplateJobPatch(_ context.Context, c *cli.Command) error {
 	if len(fields) == 0 {
 		return fmt.Errorf("give at least one of --title, --description, --harness, --model, --effort, --memory, --skill, --connector")
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var out map[string]any
-	if err := client.DoHTTP(request.TemplateJobPatch(ref, rest[0], fields, c.String("if-match")), &out); err != nil {
-		return err
-	}
-	fmt.Fprintf(outWriter(c), "saved job %s of template %s at revision %s\n", rest[0], mapStr(out, "name"), mapStr(out, "revision"))
-	return nil
+	return show(c, request.TemplateJobPatch(ref, rest[0], fields, c.String("if-match")), func(w io.Writer, out map[string]any) error {
+		fmt.Fprintf(w, "saved job %s of template %s at revision %s\n", rest[0], mapStr(out, "name"), mapStr(out, "revision"))
+		return nil
+	})
 }
 
 // parseTemplateInput reads key:label[:type][!]. The type is string, text,
@@ -1477,10 +1429,6 @@ func runJobLinkVerb(c *cli.Command, verb string) error {
 	if name == "" {
 		return fmt.Errorf("usage: trebi job %s <job>", verb)
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
 	ws := workspaceFlag(c)
 	var req request.HTTPRequest
 	switch verb {
@@ -1491,11 +1439,7 @@ func runJobLinkVerb(c *cli.Command, verb string) error {
 	default:
 		req = request.JobTemplate(name, ws)
 	}
-	var out map[string]any
-	if err := client.DoHTTP(req, &out); err != nil {
-		return err
-	}
-	return encodeJSON(c, out)
+	return show[map[string]any](c, req, nil)
 }
 
 // catalogRow is the part of a catalog entry that the table shows.
@@ -1510,46 +1454,36 @@ type catalogRow struct {
 }
 
 func runTemplateSearch(_ context.Context, c *cli.Command) error {
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
 	o := request.TemplateSearchOpts{
 		Q: strings.Join(c.Args().Slice(), " "), Tags: c.StringSlice("tag"), Publisher: c.String("publisher"), Workspace: workspaceFlag(c),
 		Featured: c.Bool("featured"), WorksWith: c.Bool("works-with"), Limit: c.Int("limit"),
 	}
-	var raw map[string]any
-	if err := client.DoHTTP(request.TemplateSearch(o), &raw); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, raw)
-	}
-	var out struct {
-		Entries []catalogRow `json:"entries"`
-		Next    string       `json:"next_cursor"`
-		Stale   bool         `json:"stale"`
-		Offline bool         `json:"offline"`
-	}
-	if err := decodeInto(raw, &out); err != nil {
-		return err
-	}
-	w := outWriter(c)
-	switch {
-	case out.Offline:
-		fmt.Fprintln(w, "Trebi cannot reach the catalog. This list has only the official templates that come with Trebi.")
-	case out.Stale:
-		fmt.Fprintln(w, "Trebi cannot reach the catalog. This list is from the last good read.")
-	}
-	tbl := newTable(w, []string{"Name", "Title", "Trust", "Version", "Tags", "Works with"})
-	for _, e := range out.Entries {
-		tbl.AppendRow(table.Row{e.Name, e.Title, e.Trust, e.Latest, strings.Join(e.Tags, ","), map[bool]string{true: "yes", false: "no"}[e.WorksWith]})
-	}
-	renderTable(tbl)
-	if out.Next != "" {
-		fmt.Fprintf(w, "More templates: use a narrower search or a larger --limit.\n")
-	}
-	return nil
+	return show(c, request.TemplateSearch(o), func(w io.Writer, raw map[string]any) error {
+		var out struct {
+			Entries []catalogRow `json:"entries"`
+			Next    string       `json:"next_cursor"`
+			Stale   bool         `json:"stale"`
+			Offline bool         `json:"offline"`
+		}
+		if err := decodeInto(raw, &out); err != nil {
+			return err
+		}
+		switch {
+		case out.Offline:
+			fmt.Fprintln(w, "Trebi cannot reach the catalog. This list has only the official templates that come with Trebi.")
+		case out.Stale:
+			fmt.Fprintln(w, "Trebi cannot reach the catalog. This list is from the last good read.")
+		}
+		tbl := newTable(w, []string{"Name", "Title", "Trust", "Version", "Tags", "Works with"})
+		for _, e := range out.Entries {
+			tbl.AppendRow(table.Row{e.Name, e.Title, e.Trust, e.Latest, strings.Join(e.Tags, ","), map[bool]string{true: "yes", false: "no"}[e.WorksWith]})
+		}
+		renderTable(tbl)
+		if out.Next != "" {
+			fmt.Fprintf(w, "More templates: use a narrower search or a larger --limit.\n")
+		}
+		return nil
+	})
 }
 
 // splitVersion reads <name>[@version].

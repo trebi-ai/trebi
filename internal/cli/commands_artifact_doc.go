@@ -78,34 +78,25 @@ func runArtifactCommentList(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
 	v, _ := strconv.Atoi(n) // latest gives 0, the default
-	var body struct {
+	return show(c, get(a.CommentsPath(request.ArtifactCommentFilter{Version: v, State: c.String("state")})), func(w io.Writer, body struct {
 		Items []artifacts.Comment `json:"items"`
-	}
-	if err := client.GetJSON(a.CommentsPath(request.ArtifactCommentFilter{Version: v, State: c.String("state")}), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	tbl := newTable(outWriter(c), []string{"ID", "State", "Author", "Anchor", "Text"})
-	for _, m := range body.Items {
-		id, anchor := m.ID, commentAnchor(m)
-		if m.ParentID != "" {
-			id, anchor = "  "+id, ""
+	}) error {
+		tbl := newTable(w, []string{"ID", "State", "Author", "Anchor", "Text"})
+		for _, m := range body.Items {
+			id, anchor := m.ID, commentAnchor(m)
+			if m.ParentID != "" {
+				id, anchor = "  "+id, ""
+			}
+			state := string(m.State)
+			if m.Orphaned {
+				state += " (orphaned)"
+			}
+			tbl.AppendRow(table.Row{id, state, m.AuthorKind + ":" + m.Author, anchor, clip(m.Text, 60)})
 		}
-		state := string(m.State)
-		if m.Orphaned {
-			state += " (orphaned)"
-		}
-		tbl.AppendRow(table.Row{id, state, m.AuthorKind + ":" + m.Author, anchor, clip(m.Text, 60)})
-	}
-	renderTable(tbl)
-	return nil
+		renderTable(tbl)
+		return nil
+	})
 }
 
 func commentAnchor(m artifacts.Comment) string {
@@ -153,19 +144,10 @@ func runArtifactCommentReply(_ context.Context, c *cli.Command) error {
 }
 
 func postComment(c *cli.Command, a request.ArtifactRef, add request.ArtifactCommentAdd) error {
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var res artifacts.Comment
-	if err := client.DoHTTP(a.CommentAdd(add), &res); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, res)
-	}
-	fmt.Fprintln(outWriter(c), res.ID)
-	return nil
+	return show(c, a.CommentAdd(add), func(w io.Writer, res artifacts.Comment) error {
+		fmt.Fprintln(w, res.ID)
+		return nil
+	})
 }
 
 func runArtifactCommentResolve(_ context.Context, c *cli.Command) error {
@@ -176,23 +158,14 @@ func runArtifactCommentResolve(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
 	state := string(artifacts.CommentResolved)
 	if c.Bool("reopen") {
 		state = string(artifacts.CommentOpen)
 	}
-	var res artifacts.Comment
-	if err := client.DoHTTP(a.CommentUpdate(c.Args().Get(1), &state, nil, 0), &res); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, res)
-	}
-	fmt.Fprintf(outWriter(c), "%s %s\n", res.ID, res.State)
-	return nil
+	return show(c, a.CommentUpdate(c.Args().Get(1), &state, nil, 0), func(w io.Writer, res artifacts.Comment) error {
+		fmt.Fprintf(w, "%s %s\n", res.ID, res.State)
+		return nil
+	})
 }
 
 func runArtifactCommentRemove(_ context.Context, c *cli.Command) error {
@@ -301,31 +274,22 @@ func runArtifactRender(ctx context.Context, c *cli.Command) error {
 			return err
 		}
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var res struct {
+	return show(c, a.Render(n, data, c.String("format")), func(w io.Writer, res struct {
 		Format  string   `json:"format"`
 		Version int      `json:"version"`
 		Subject string   `json:"subject"`
 		To      []string `json:"to"`
 		NoData  bool     `json:"no_data"`
 		Content string   `json:"content"`
-	}
-	if err := client.DoHTTP(a.Render(n, data, c.String("format")), &res); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, res)
-	}
-	if out := c.String("out"); out != "" {
-		if err := os.WriteFile(out, []byte(res.Content), 0o600); err != nil {
-			return err
+	}) error {
+		if out := c.String("out"); out != "" {
+			if err := os.WriteFile(out, []byte(res.Content), 0o600); err != nil {
+				return err
+			}
+			fmt.Fprintf(w, "wrote %s\n", out)
+			return nil
 		}
-		fmt.Fprintf(outWriter(c), "wrote %s\n", out)
-		return nil
-	}
-	_, err = io.WriteString(outWriter(c), res.Content)
-	return err
+		_, err := io.WriteString(w, res.Content)
+		return err
+	})
 }

@@ -20,6 +20,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/platform"
+	"github.com/trebi-ai/trebi/internal/request"
 	"github.com/trebi-ai/trebi/internal/tray"
 	"github.com/urfave/cli/v3"
 )
@@ -412,6 +413,28 @@ func confirmed(c *cli.Command, what string) (bool, error) {
 		return true, nil
 	}
 	return false, fmt.Errorf("this %s. Confirm with the user first, then re-run with --force", what)
+}
+
+// get is the request that reads path.
+func get(path string) request.HTTPRequest {
+	return request.HTTPRequest{Method: "GET", Path: path}
+}
+
+// show sends req and prints the answer: as JSON with --json or when print is
+// nil, else with print.
+func show[T any](c *cli.Command, req request.HTTPRequest, print func(w io.Writer, v T) error) error {
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	var v T
+	if err := client.DoHTTP(req, &v); err != nil {
+		return err
+	}
+	if c.Bool("json") || print == nil {
+		return encodeJSON(c, v)
+	}
+	return print(outWriter(c), v)
 }
 
 // encodeJSON writes one payload as indented JSON.

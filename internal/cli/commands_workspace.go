@@ -314,15 +314,7 @@ func runWorkspaceShow(_ context.Context, c *cli.Command) error {
 	if id == "" {
 		return fmt.Errorf("usage: trebi workspace show <id|name>")
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body map[string]any
-	if err := client.GetJSON(request.BuildWorkspaceGetPath(id), &body); err != nil {
-		return err
-	}
-	return encodeJSON(c, body)
+	return show[map[string]any](c, get(request.BuildWorkspaceGetPath(id)), nil)
 }
 
 func runWorkspaceRemove(_ context.Context, c *cli.Command) error {
@@ -458,27 +450,17 @@ func runWorkspaceHandleCheck(_ context.Context, c *cli.Command) error {
 	if handle == "" {
 		return fmt.Errorf("usage: trebi workspace handle-check <handle> [--workspace <id>]")
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var out struct {
+	return show(c, get(request.BuildWorkspaceHandleCheckPath(handle, workspaceArg(c))), func(w io.Writer, out struct {
 		OK     bool   `json:"ok"`
 		Reason string `json:"reason"`
-	}
-	req := request.HTTPRequest{Method: "GET", Path: request.BuildWorkspaceHandleCheckPath(handle, workspaceArg(c))}
-	if err := client.DoHTTP(req, &out); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, out)
-	}
-	if out.OK {
-		fmt.Fprintln(outWriter(c), "ok")
+	}) error {
+		if out.OK {
+			fmt.Fprintln(w, "ok")
+			return nil
+		}
+		fmt.Fprintln(w, "not ok: "+out.Reason)
 		return nil
-	}
-	fmt.Fprintln(outWriter(c), "not ok: "+out.Reason)
-	return nil
+	})
 }
 
 func runWorkspaceSet(_ context.Context, c *cli.Command) error {
@@ -578,24 +560,18 @@ func runWorkspacePersonSet(_ context.Context, c *cli.Command) error {
 	if p.Role == nil && p.IDs == nil && p.Notify == nil {
 		return fmt.Errorf("set --role admin|member, --ids <list>, or a notification flag (--order, --quiet, --daily-at, --group, --urgent)")
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var person map[string]any
-	if err := client.DoHTTP(request.BuildWorkspacePersonPatch(id, name, p, c.Bool("yes")), &person); err != nil {
-		return err
-	}
-	var ids []string
-	for _, v := range anySlice(person["ids"]) {
-		ids = append(ids, fmt.Sprint(v))
-	}
-	fmt.Fprintf(outWriter(c), "updated %s: role %s, ids %s\n", mapStr(person, "name"), mapStr(person, "role"), strings.Join(ids, ", "))
-	if rail, ok := person["notify"].(map[string]any); ok {
-		urgent, _ := rail["urgent"].(map[string]any)
-		printRail(outWriter(c), rail, urgent)
-	}
-	return nil
+	return show(c, request.BuildWorkspacePersonPatch(id, name, p, c.Bool("yes")), func(w io.Writer, person map[string]any) error {
+		var ids []string
+		for _, v := range anySlice(person["ids"]) {
+			ids = append(ids, fmt.Sprint(v))
+		}
+		fmt.Fprintf(w, "updated %s: role %s, ids %s\n", mapStr(person, "name"), mapStr(person, "role"), strings.Join(ids, ", "))
+		if rail, ok := person["notify"].(map[string]any); ok {
+			urgent, _ := rail["urgent"].(map[string]any)
+			printRail(w, rail, urgent)
+		}
+		return nil
+	})
 }
 
 // railFlags reads the notification flags of a person patch into the notify
@@ -765,25 +741,15 @@ func runWorkspaceEmailShow(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body map[string]any
-	if err := client.GetJSON(request.BuildWorkspaceEmailGetPath(id, c.Bool("reveal")), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	w := outWriter(c)
-	fmt.Fprintf(w, "Address: %s\n", mapStr(body, "address"))
-	fmt.Fprintf(w, "Masked:  %s\n", mapStr(body, "masked"))
-	fmt.Fprintf(w, "Created: %s\n", mapStr(body, "created_at"))
-	if r := mapStr(body, "rotated_at"); r != "" {
-		fmt.Fprintf(w, "Rotated: %s\n", r)
-	}
-	return nil
+	return show(c, get(request.BuildWorkspaceEmailGetPath(id, c.Bool("reveal"))), func(w io.Writer, body map[string]any) error {
+		fmt.Fprintf(w, "Address: %s\n", mapStr(body, "address"))
+		fmt.Fprintf(w, "Masked:  %s\n", mapStr(body, "masked"))
+		fmt.Fprintf(w, "Created: %s\n", mapStr(body, "created_at"))
+		if r := mapStr(body, "rotated_at"); r != "" {
+			fmt.Fprintf(w, "Rotated: %s\n", r)
+		}
+		return nil
+	})
 }
 
 func runWorkspaceEmailRotate(_ context.Context, c *cli.Command) error {
@@ -791,19 +757,10 @@ func runWorkspaceEmailRotate(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body map[string]any
-	if err := client.DoHTTP(request.BuildWorkspaceEmailRotate(id, c.String("handle"), c.Bool("yes")), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	fmt.Fprintf(outWriter(c), "rotated: %s\n", mapStr(body, "address"))
-	return nil
+	return show(c, request.BuildWorkspaceEmailRotate(id, c.String("handle"), c.Bool("yes")), func(w io.Writer, body map[string]any) error {
+		fmt.Fprintf(w, "rotated: %s\n", mapStr(body, "address"))
+		return nil
+	})
 }
 
 func clearStickyIfWorkspace(c *cli.Command, id string) error {

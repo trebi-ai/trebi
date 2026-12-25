@@ -6,6 +6,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"io"
 
 	"github.com/jedib0t/go-pretty/v6/table"
 	"github.com/trebi-ai/trebi/internal/request"
@@ -48,48 +49,29 @@ func hooksCommand() *cli.Command {
 }
 
 func runHookCreate(_ context.Context, c *cli.Command) error {
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body map[string]any
-	if err := client.DoHTTP(request.BuildHookCreate(workspaceArg(c), c.String("label")), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	w := outWriter(c)
-	fmt.Fprintf(w, "Hook %s created for workspace %s.\n",
-		dash(mapStr(body, "id")), dash(mapStr(body, "workspace_id")))
-	fmt.Fprintf(w, "URL:  %s\n", dash(mapStr(body, "url")))
-	fmt.Fprintln(w, "The URL is shown once. Handle it like a webhook secret.")
-	return nil
+	return show(c, request.BuildHookCreate(workspaceArg(c), c.String("label")), func(w io.Writer, body map[string]any) error {
+		fmt.Fprintf(w, "Hook %s created for workspace %s.\n",
+			dash(mapStr(body, "id")), dash(mapStr(body, "workspace_id")))
+		fmt.Fprintf(w, "URL:  %s\n", dash(mapStr(body, "url")))
+		fmt.Fprintln(w, "The URL is shown once. Handle it like a webhook secret.")
+		return nil
+	})
 }
 
 func runHookList(_ context.Context, c *cli.Command) error {
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body struct {
+	return show(c, get(request.BuildHooksPath(c.Bool("reveal"))), func(w io.Writer, body struct {
 		Hooks []map[string]any `json:"hooks"`
-	}
-	if err := client.GetJSON(request.BuildHooksPath(c.Bool("reveal")), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	tbl := newTable(outWriter(c), []string{"ID", "Workspace", "Label", "URL", "Created"})
-	for _, h := range body.Hooks {
-		tbl.AppendRow(table.Row{
-			mapStr(h, "id"), mapStr(h, "workspace_id"), mapStr(h, "label"),
-			mapStr(h, "url"), mapStr(h, "created_at"),
-		})
-	}
-	renderTable(tbl)
-	return nil
+	}) error {
+		tbl := newTable(w, []string{"ID", "Workspace", "Label", "URL", "Created"})
+		for _, h := range body.Hooks {
+			tbl.AppendRow(table.Row{
+				mapStr(h, "id"), mapStr(h, "workspace_id"), mapStr(h, "label"),
+				mapStr(h, "url"), mapStr(h, "created_at"),
+			})
+		}
+		renderTable(tbl)
+		return nil
+	})
 }
 
 func runHookDelete(_ context.Context, c *cli.Command) error {

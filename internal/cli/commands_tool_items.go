@@ -136,10 +136,10 @@ func toolItemText(c *cli.Command, v string) (string, error) {
 	return string(b), err
 }
 
-func printToolItems(c *cli.Command) func(map[string]any) {
-	return func(body map[string]any) {
+func printToolItems(c *cli.Command) func(io.Writer, map[string]any) error {
+	return func(w io.Writer, body map[string]any) error {
 		items, _ := body["items"].([]any)
-		tbl := newTable(outWriter(c), []string{"ID", "Kind", "Name", "Runs on", "Origin", "Source"})
+		tbl := newTable(w, []string{"ID", "Kind", "Name", "Runs on", "Origin", "Source"})
 		for _, it := range items {
 			row, _ := it.(map[string]any)
 			tbl.AppendRow(table.Row{mapStr(row, "id"), mapStr(row, "kind"), mapStr(row, "name"), mapStr(row, "runs_on"), mapStr(row, "origin"), dash(mapStr(row, "source"))})
@@ -150,30 +150,29 @@ func printToolItems(c *cli.Command) func(map[string]any) {
 			row, _ := it.(map[string]any)
 			fmt.Fprintf(errWriter(c), "%s: %s\n", mapStr(row, "path"), mapStr(row, "message"))
 		}
+		return nil
 	}
 }
 
-func printToolItem(c *cli.Command) func(map[string]any) {
-	return func(it map[string]any) {
-		w := outWriter(c)
-		for _, f := range []struct{ label, key string }{
-			{"ID", "id"}, {"Name", "name"}, {"Kind", "kind"}, {"About", "description"}, {"Runs on", "runs_on"}, {"Origin", "origin"}, {"Source", "source"}, {"Path", "path"},
-		} {
-			if v := mapStr(it, f.key); v != "" {
-				fmt.Fprintf(w, "%-9s %s\n", f.label+":", v)
-			}
-		}
-		if m, _ := it["mcp"].(map[string]any); m != nil {
-			fmt.Fprintf(w, "%-9s %s\n%-9s %s\n", "Address:", mapStr(m, "address"), "Login:", mapStr(m, "login"))
-		}
-		if text := mapStr(it, "text"); text != "" {
-			fmt.Fprintf(w, "\n%s\n", text)
+func printToolItem(w io.Writer, it map[string]any) error {
+	for _, f := range []struct{ label, key string }{
+		{"ID", "id"}, {"Name", "name"}, {"Kind", "kind"}, {"About", "description"}, {"Runs on", "runs_on"}, {"Origin", "origin"}, {"Source", "source"}, {"Path", "path"},
+	} {
+		if v := mapStr(it, f.key); v != "" {
+			fmt.Fprintf(w, "%-9s %s\n", f.label+":", v)
 		}
 	}
+	if m, _ := it["mcp"].(map[string]any); m != nil {
+		fmt.Fprintf(w, "%-9s %s\n%-9s %s\n", "Address:", mapStr(m, "address"), "Login:", mapStr(m, "login"))
+	}
+	if text := mapStr(it, "text"); text != "" {
+		fmt.Fprintf(w, "\n%s\n", text)
+	}
+	return nil
 }
 
 func runToolItems(_ context.Context, c *cli.Command) error {
-	return toolDo(c, request.BuildToolItems(c.Bool("refresh")), printToolItems(c))
+	return show(c, request.BuildToolItems(c.Bool("refresh")), printToolItems(c))
 }
 
 func runToolItemShow(_ context.Context, c *cli.Command) error {
@@ -181,7 +180,7 @@ func runToolItemShow(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	return toolDo(c, request.BuildToolItem(id), printToolItem(c))
+	return show(c, request.BuildToolItem(id), printToolItem)
 }
 
 func runToolItemsSet(on bool) cli.ActionFunc {
@@ -194,7 +193,7 @@ func runToolItemsSet(on bool) cli.ActionFunc {
 		for _, id := range ids {
 			changes = append(changes, runitems.Change{ID: id, On: &on, Harness: c.String("harness")})
 		}
-		return toolDo(c, request.BuildToolItemsSet(changes), printToolItems(c))
+		return show(c, request.BuildToolItemsSet(changes), printToolItems(c))
 	}
 }
 
@@ -207,7 +206,7 @@ func runToolItemAdd(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	return toolDo(c, request.BuildToolItemAdd(args[0], args[1], source), printToolItem(c))
+	return show(c, request.BuildToolItemAdd(args[0], args[1], source), printToolItem)
 }
 
 func runToolItemEdit(_ context.Context, c *cli.Command) error {
@@ -231,7 +230,7 @@ func runToolItemEdit(_ context.Context, c *cli.Command) error {
 	if err := client.DoHTTP(request.BuildToolItem(id), &now); err != nil {
 		return err
 	}
-	return toolDo(c, request.BuildToolItemEdit(id, text, now.Hash), printToolItem(c))
+	return show(c, request.BuildToolItemEdit(id, text, now.Hash), printToolItem)
 }
 
 func runToolItemRemove(_ context.Context, c *cli.Command) error {
@@ -255,9 +254,9 @@ func runToolItemCopy(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	return toolDo(c, request.BuildToolItemCopy(id, c.Args().Get(1)), func(body map[string]any) {
+	return show(c, request.BuildToolItemCopy(id, c.Args().Get(1)), func(w io.Writer, body map[string]any) error {
 		cp, _ := body["copy"].(map[string]any)
-		printToolItem(c)(cp)
+		return printToolItem(w, cp)
 	})
 }
 
@@ -266,7 +265,7 @@ func runToolItemLogin(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	return toolDo(c, request.BuildToolItemLogin(id), printToolStart(c))
+	return show(c, request.BuildToolItemLogin(id), printToolStart)
 }
 
 func runToolItemLogout(_ context.Context, c *cli.Command) error {
@@ -274,7 +273,7 @@ func runToolItemLogout(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	return toolDo(c, request.BuildToolItemLogout(id), printToolItem(c))
+	return show(c, request.BuildToolItemLogout(id), printToolItem)
 }
 
 func runToolItemsPreview(_ context.Context, c *cli.Command) error {
@@ -282,8 +281,7 @@ func runToolItemsPreview(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	return toolDo(c, request.BuildToolItemsPreview(h), func(body map[string]any) {
-		w := outWriter(c)
+	return show(c, request.BuildToolItemsPreview(h), func(w io.Writer, body map[string]any) error {
 		for _, f := range []struct{ label, key string }{{"Skills", "skills"}, {"MCP", "mcp"}} {
 			list, _ := body[f.key].([]any)
 			names := make([]string, 0, len(list))
@@ -298,6 +296,7 @@ func runToolItemsPreview(_ context.Context, c *cli.Command) error {
 			fmt.Fprintf(w, "%-9s %s (%s)\n", "Left out:", mapStr(row, "name"), mapStr(row, "reason"))
 		}
 		fmt.Fprintf(w, "\n%s\n", mapStr(body, "text"))
+		return nil
 	})
 }
 
