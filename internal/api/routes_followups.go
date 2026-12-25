@@ -16,6 +16,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/followups"
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/platform"
+	"github.com/trebi-ai/trebi/internal/request"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/schedule"
 	"github.com/trebi-ai/trebi/internal/tools"
@@ -49,21 +50,6 @@ type followUpCreateRequest struct {
 	IfMissed  string         `json:"if_missed"`
 	Session   string         `json:"session"`
 	Client    followUpClient `json:"client"`
-}
-
-type followUpEditRequest struct {
-	In       string  `json:"in"`
-	At       string  `json:"at"`
-	DueAt    string  `json:"due_at"`
-	Text     *string `json:"text"`
-	Revision int64   `json:"revision"`
-}
-
-type followUpMakeJobRequest struct {
-	Name     string `json:"name"`
-	Every    string `json:"every"`
-	Cron     string `json:"cron"`
-	Timezone string `json:"timezone"`
 }
 
 // followUpTimeZone is the zone for follow-up times: user.timezone, or the
@@ -430,7 +416,7 @@ func (s *Server) handleFollowUpGet(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleFollowUpEdit(w http.ResponseWriter, r *http.Request) {
-	var body followUpEditRequest
+	var body request.FollowUpEdit
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
 		return
@@ -609,7 +595,7 @@ func (s *Server) uniqueFollowUpJobName(ctx context.Context, workspaceID, agent, 
 }
 
 func (s *Server) handleFollowUpMakeJob(w http.ResponseWriter, r *http.Request) { //nolint:gocyclo,funlen // one branch per requested job field
-	var body followUpMakeJobRequest
+	var body request.FollowUpMakeJob
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
 		return

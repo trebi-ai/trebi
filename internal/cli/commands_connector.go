@@ -610,7 +610,7 @@ func runConnectorInstall(_ context.Context, c *cli.Command) error {
 	req := request.ConnectorInstall{
 		Registry: c.String("registry"), Name: name, Version: c.String("version"), Track: c.String("track"),
 		Slug: c.String("slug"), Title: c.String("title"),
-		Package: c.Int("package"), Remote: c.Int("remote"), Inputs: inputs,
+		Package: entryIndex(c, "package"), Remote: entryIndex(c, "remote"), Inputs: inputs,
 		Scope: parseScope(c.String("scope")), Workspace: workspaceFor(c),
 	}.Build()
 	var body map[string]any
@@ -622,6 +622,15 @@ func runConnectorInstall(_ context.Context, c *cli.Command) error {
 	}
 	fmt.Fprintf(outWriter(c), "connection %s added (%s)\n", dash(mapStr(body, "slug")), dash(mapStr(body, "id")))
 	return nil
+}
+
+// entryIndex is the index of a package or a remote, or nil for -1.
+func entryIndex(c *cli.Command, flag string) *int {
+	n := c.Int(flag)
+	if n < 0 {
+		return nil
+	}
+	return &n
 }
 
 // isGitHubLink reports whether the argument of add is a GitHub link. A
@@ -670,7 +679,7 @@ func reportSourceCheck(c *cli.Command, check connectors.SourceCheck) error {
 // connectorAddLink checks a link, asks the user to trust it, and installs
 // it with the staging folder of the check.
 func connectorAddLink(c *cli.Command, client *APIClient, link string, inputs map[string]string) error {
-	if c.String("version") != "" || c.String("track") != "" || c.Int("package") >= 0 || c.Int("remote") >= 0 {
+	if c.String("version") != "" || c.String("track") != "" || entryIndex(c, "package") != nil || entryIndex(c, "remote") != nil {
 		return fmt.Errorf("a link installs the version of its commit; do not give --version, --track, --package, or --remote")
 	}
 	var check connectors.SourceCheck
@@ -689,7 +698,7 @@ func connectorAddLink(c *cli.Command, client *APIClient, link string, inputs map
 	}
 	req := request.ConnectorInstall{
 		Source: &request.ConnectorSource{URL: link, CheckID: check.ID}, Force: c.Bool("force"),
-		Slug: c.String("slug"), Title: c.String("title"), Package: -1, Remote: -1, Inputs: inputs,
+		Slug: c.String("slug"), Title: c.String("title"), Inputs: inputs,
 		Scope: parseScope(c.String("scope")), Workspace: workspaceFor(c),
 	}.Build()
 	var body map[string]any

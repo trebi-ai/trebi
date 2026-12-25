@@ -31,23 +31,36 @@ type HTTPRequest struct {
 // RunSpec is the launch body of POST /v1/jobs/{name}/run. It is the one
 // launch shape: the CLI, the UI, and MCP all fill it.
 type RunSpec struct {
-	Job            string
-	Workspace      string
-	Prompt         string         // full prompt override
-	ExtraPrompt    string         // appended to the job body server-side
-	Inputs         map[string]any // a string, a number, or a boolean per input
-	Event          string         // a stored event id: a person starts the job with it
-	RouteID        string         // with Event: the route to use
-	Force          bool           // with Event: skip match
-	Harness        string
-	Kind           string
-	Reason         string // defaults to manual
-	ConversationID string
-	IdempotencyKey string
-	DryRun         bool
-	WaitMS         int // long-poll: return when the run ends or the time elapses
+	Job            string         `json:"-"`
+	Workspace      string         `json:"-"`
+	Prompt         string         `json:"prompt_override,omitempty"` // full prompt override
+	ExtraPrompt    string         `json:"extra_prompt,omitempty"`    // appended to the job body server-side
+	Inputs         map[string]any `json:"inputs,omitempty"`          // a string, a number, or a boolean per input
+	Event          string         `json:"-"`                         // a stored event id: a person starts the job with it
+	RouteID        string         `json:"-"`                         // with Event: the route to use
+	Force          bool           `json:"force,omitempty"`           // with Event: skip match
+	Harness        string         `json:"harness,omitempty"`
+	Kind           string         `json:"kind,omitempty"`
+	Reason         string         `json:"reason"` // defaults to manual
+	ConversationID string         `json:"conversation_id,omitempty"`
+	IdempotencyKey string         `json:"idempotency_key,omitempty"`
+	DryRun         bool           `json:"dry_run,omitempty"`
+	WaitMS         int            `json:"-"` // long-poll: return when the run ends or the time elapses
 	// SkipChecks passes the check steps of a run of a step job.
-	SkipChecks bool
+	SkipChecks bool `json:"skip_checks,omitempty"`
+}
+
+// runBody is the JSON of a RunSpec. Job and Workspace are for POST /v1/runs only.
+type runBody struct {
+	RunSpec
+	Job       *string   `json:"job,omitempty"`
+	Workspace string    `json:"workspace,omitempty"`
+	Event     *runEvent `json:"event,omitempty"`
+}
+
+type runEvent struct {
+	ID      string `json:"id"`
+	RouteID string `json:"route_id,omitempty"`
 }
 
 // Build renders the spec as POST /v1/jobs/{name}/run.
@@ -63,10 +76,7 @@ func (r RunSpec) Build() HTTPRequest {
 // (B9). Job and workspace ride the body; the sugar routes carry them in the path.
 func (r RunSpec) BuildRunsCreate() HTTPRequest {
 	body := r.body()
-	body["job"] = r.Job
-	if r.Workspace != "" {
-		body["workspace"] = r.Workspace
-	}
+	body.Job, body.Workspace = &r.Job, r.Workspace
 	return HTTPRequest{Method: "POST", Path: withQuery("/v1/runs", waitQ(r.WaitMS)), Body: body}
 }
 
@@ -83,82 +93,32 @@ func (r RunSpec) BuildAgentWake() HTTPRequest {
 	}
 }
 
-func (r RunSpec) body() map[string]any {
-	body := map[string]any{"reason": r.Reason}
-	if r.Reason == "" {
-		body["reason"] = "manual"
-	}
-	for k, v := range map[string]string{
-		"prompt_override": r.Prompt,
-		"extra_prompt":    r.ExtraPrompt,
-		"harness":         r.Harness,
-		"kind":            r.Kind,
-		"conversation_id": r.ConversationID,
-		"idempotency_key": r.IdempotencyKey,
-	} {
-		if v != "" {
-			body[k] = v
-		}
-	}
-	if len(r.Inputs) > 0 {
-		body["inputs"] = r.Inputs
-	}
-	if r.DryRun {
-		body["dry_run"] = true
-	}
+func (r RunSpec) body() runBody {
+	r.Reason = cmp.Or(r.Reason, "manual")
+	body := runBody{RunSpec: r}
 	if r.Event != "" {
-		ev := map[string]any{"id": r.Event}
-		if r.RouteID != "" {
-			ev["route_id"] = r.RouteID
-		}
-		body["event"] = ev
-	}
-	if r.Force {
-		body["force"] = true
-	}
-	if r.SkipChecks {
-		body["skip_checks"] = true
+		body.Event = &runEvent{ID: r.Event, RouteID: r.RouteID}
 	}
 	return body
 }
 
 // JobSimulate is the POST /v1/jobs/simulate body. Set Job or Content.
 type JobSimulate struct {
-	Workspace string
-	Job       string
-	Content   string // draft JOB.md text
-	RouteID   string
-	EventIDs  []string
-	Since     string
-	Limit     int
-	Inputs    map[string]any
-	Preview   bool
+	Workspace string         `json:"workspace,omitempty"`
+	Job       string         `json:"job,omitempty"`
+	Content   string         `json:"content,omitempty"` // draft JOB.md text
+	RouteID   string         `json:"route_id,omitempty"`
+	EventIDs  []string       `json:"event_ids,omitempty"`
+	Since     string         `json:"since,omitempty"`
+	Limit     int            `json:"limit,omitempty"`
+	Inputs    map[string]any `json:"inputs,omitempty"`
+	Preview   bool           `json:"preview,omitempty"`
 }
 
 // Build renders POST /v1/jobs/simulate.
 func (j JobSimulate) Build() HTTPRequest {
-	body := map[string]any{}
-	for k, v := range map[string]string{"workspace": j.Workspace, "job": j.Job, "content": j.Content, "since": j.Since} {
-		if v != "" {
-			body[k] = v
-		}
-	}
-	if j.RouteID != "" {
-		body["route_id"] = j.RouteID
-	}
-	if len(j.EventIDs) > 0 {
-		body["event_ids"] = j.EventIDs
-	}
-	if j.Limit > 0 {
-		body["limit"] = j.Limit
-	}
-	if len(j.Inputs) > 0 {
-		body["inputs"] = j.Inputs
-	}
-	if j.Preview {
-		body["preview"] = true
-	}
-	return HTTPRequest{Method: "POST", Path: "/v1/jobs/simulate", Body: body}
+	j.Limit = max(j.Limit, 0)
+	return HTTPRequest{Method: "POST", Path: "/v1/jobs/simulate", Body: j}
 }
 
 // BuildRunsKill builds POST /v1/runs/{id}/kill.
@@ -1227,43 +1187,23 @@ type PersonPatch struct {
 // BuildWorkspaceAdd builds POST /v1/workspaces. An empty handle lets the
 // daemon derive one from the name. The daemon refuses people with no admin.
 func BuildWorkspaceAdd(path, name, handle string, people []Person, create bool) HTTPRequest {
-	body := map[string]any{}
-	if len(people) > 0 {
-		body["people"] = people
-	}
-	if name != "" {
-		body["name"] = name
-	}
-	if handle != "" {
-		body["handle"] = handle
-	}
-	if path != "" {
-		body["path"] = path
-	}
-	if create {
-		body["create"] = true
-	}
-	return HTTPRequest{Method: "POST", Path: "/v1/workspaces", Body: body}
+	return HTTPRequest{Method: "POST", Path: "/v1/workspaces", Body: struct {
+		People []Person `json:"people,omitempty"`
+		Name   string   `json:"name,omitempty"`
+		Handle string   `json:"handle,omitempty"`
+		Path   string   `json:"path,omitempty"`
+		Create bool     `json:"create,omitempty"`
+	}{people, name, handle, path, create}}
 }
 
 // BuildWorkspacePersonPatch builds PATCH /v1/workspaces/{id}/people/{name}.
 // workspace is an id or a name. confirm is the consent of the user; the
 // assistant needs it to change a person.
 func BuildWorkspacePersonPatch(workspace, name string, p PersonPatch, confirm bool) HTTPRequest {
-	body := map[string]any{}
-	if p.Role != nil {
-		body["role"] = *p.Role
-	}
-	if p.IDs != nil {
-		body["ids"] = *p.IDs
-	}
-	if p.Notify != nil {
-		body["notify"] = p.Notify
-	}
 	return HTTPRequest{
 		Method: "PATCH",
 		Path:   withQuery("/v1/workspaces/"+url.PathEscape(workspace)+"/people/"+url.PathEscape(name), confirmQ(confirm)),
-		Body:   body,
+		Body:   p,
 	}
 }
 
@@ -1536,15 +1476,15 @@ func BuildEmailPoll() HTTPRequest {
 // EmailSendSpec is POST /v1/email/send (plan I.3): one explicit message
 // from the workspace address, or the agent subaddress when Agent is set.
 type EmailSendSpec struct {
-	Workspace   string
-	Agent       string
-	To          []string
-	Subject     string
-	Text        string
-	HTML        string
-	InReplyTo   string
-	Attachments []EmailFile
-	Artifact    *EmailArtifact
+	Workspace   string         `json:"workspace"`
+	Agent       string         `json:"agent,omitempty"`
+	To          []string       `json:"to,omitempty"`
+	Subject     string         `json:"subject,omitempty"`
+	Text        string         `json:"text,omitempty"`
+	HTML        string         `json:"html,omitempty"`
+	InReplyTo   string         `json:"in_reply_to,omitempty"`
+	Attachments []EmailFile    `json:"attachments,omitempty"`
+	Artifact    *EmailArtifact `json:"artifact,omitempty"`
 }
 
 // EmailArtifact names the artifact version that a mail carries. Ref is an
@@ -1566,32 +1506,7 @@ type EmailFile struct {
 // Build renders the spec as POST /v1/email/send. An artifact send with no
 // to omits it: the daemon uses the to of the report.
 func (e EmailSendSpec) Build() HTTPRequest {
-	body := map[string]any{"workspace": e.Workspace}
-	if len(e.To) > 0 {
-		body["to"] = e.To
-	}
-	if e.Subject != "" {
-		body["subject"] = e.Subject
-	}
-	if e.Artifact != nil {
-		body["artifact"] = e.Artifact
-	}
-	if e.Text != "" {
-		body["text"] = e.Text
-	}
-	if e.Agent != "" {
-		body["agent"] = e.Agent
-	}
-	if e.HTML != "" {
-		body["html"] = e.HTML
-	}
-	if e.InReplyTo != "" {
-		body["in_reply_to"] = e.InReplyTo
-	}
-	if len(e.Attachments) > 0 {
-		body["attachments"] = e.Attachments
-	}
-	return HTTPRequest{Method: "POST", Path: "/v1/email/send", Body: body}
+	return HTTPRequest{Method: "POST", Path: "/v1/email/send", Body: e}
 }
 
 // BuildWorkspaceMove builds POST /v1/workspaces/{id}/move.
@@ -1918,23 +1833,19 @@ func BuildConversationActivity(id string) HTTPRequest {
 
 // BuildConversationCreate builds POST /v1/conversations.
 func BuildConversationCreate(workspace, title, originChannel, connector, room, operator, model, effort string) HTTPRequest {
-	body := map[string]any{"workspace": workspace, "origin_channel": originChannel}
-	if title != "" {
-		body["title"] = title
-	}
+	var activate map[string]string
 	if connector != "" && room != "" {
-		body["activate"] = map[string]any{"connector": connector, "room": room}
+		activate = map[string]string{"connector": connector, "room": room}
 	}
-	if operator != "" {
-		body["operator"] = operator
-	}
-	if model != "" {
-		body["model"] = model
-	}
-	if effort != "" {
-		body["effort"] = effort
-	}
-	return HTTPRequest{Method: "POST", Path: "/v1/conversations", Body: body}
+	return HTTPRequest{Method: "POST", Path: "/v1/conversations", Body: struct {
+		Workspace     string            `json:"workspace"`
+		OriginChannel string            `json:"origin_channel"`
+		Title         string            `json:"title,omitempty"`
+		Activate      map[string]string `json:"activate,omitempty"`
+		Operator      string            `json:"operator,omitempty"`
+		Model         string            `json:"model,omitempty"`
+		Effort        string            `json:"effort,omitempty"`
+	}{workspace, originChannel, title, activate, operator, model, effort}}
 }
 
 // BuildAgentConversationsPath builds the filtered agent conversation list.
@@ -1946,40 +1857,26 @@ func BuildAgentConversationsPath(workspace, agent string) string {
 // ConversationPatch is the body of a thread change. A nil field is left
 // alone; a pointer to "" clears the title or the summary.
 type ConversationPatch struct {
-	Title    *string
-	Summary  *string
-	Revision int64
-	Pinned   *bool
-	Archived *bool
-	Unread   *bool
+	Title    *string `json:"title,omitempty"`
+	Summary  *string `json:"summary,omitempty"`
+	Revision int64   `json:"revision,omitempty"`
+	Pinned   *bool   `json:"pinned,omitempty"`
+	Archived *bool   `json:"archived,omitempty"`
+	Unread   *bool   `json:"unread,omitempty"`
 	// Add and Remove name the people that the thread is shared with.
-	Add    []string
-	Remove []string
+	Add    []string `json:"-"`
+	Remove []string `json:"-"`
 }
 
 // BuildConversationPatch builds PATCH /v1/conversations/{id}.
 func BuildConversationPatch(id string, p ConversationPatch) HTTPRequest {
-	body := map[string]any{}
-	if p.Title != nil {
-		body["title"] = *p.Title
-	}
-	if p.Summary != nil {
-		body["summary"] = *p.Summary
-	}
-	if p.Revision > 0 {
-		body["revision"] = p.Revision
-	}
-	if p.Pinned != nil {
-		body["pinned"] = *p.Pinned
-	}
-	if p.Archived != nil {
-		body["archived"] = *p.Archived
-	}
-	if p.Unread != nil {
-		body["unread"] = *p.Unread
-	}
+	p.Revision = max(p.Revision, 0)
+	body := struct {
+		ConversationPatch
+		People map[string][]string `json:"people,omitempty"`
+	}{ConversationPatch: p}
 	if len(p.Add)+len(p.Remove) > 0 {
-		body["people"] = map[string]any{"add": p.Add, "remove": p.Remove}
+		body.People = map[string][]string{"add": p.Add, "remove": p.Remove}
 	}
 	return HTTPRequest{Method: "PATCH", Path: "/v1/conversations/" + url.PathEscape(id), Body: body}
 }
@@ -2331,30 +2228,17 @@ func BuildHookDelete(id string, confirm bool) HTTPRequest {
 // MobilePair holds the optional pairing values. Zero means the default.
 // Person names who uses the phone; a link for another machine leaves it.
 type MobilePair struct {
-	Name   string
-	Person string
-	TTL    string // Go duration, for example 10m
-	Uses   int
+	Name   string `json:"name,omitempty"`
+	Person string `json:"person,omitempty"`
+	TTL    string `json:"ttl,omitempty"` // Go duration, for example 10m
+	Uses   int    `json:"uses,omitempty"`
 	// Confirm is for a caller that asked the user first.
-	Confirm bool
+	Confirm bool `json:"-"`
 }
 
 // BuildMobilePair builds POST /v1/mobile/pairings.
 func BuildMobilePair(p MobilePair) HTTPRequest {
-	body := map[string]any{}
-	if p.Name != "" {
-		body["name"] = p.Name
-	}
-	if p.Person != "" {
-		body["person"] = p.Person
-	}
-	if p.TTL != "" {
-		body["ttl"] = p.TTL
-	}
-	if p.Uses != 0 {
-		body["uses"] = p.Uses
-	}
-	return HTTPRequest{Method: "POST", Path: withQuery("/v1/mobile/pairings", confirmQ(p.Confirm)), Body: body}
+	return HTTPRequest{Method: "POST", Path: withQuery("/v1/mobile/pairings", confirmQ(p.Confirm)), Body: p}
 }
 
 // BuildMobilePairCancel builds DELETE /v1/mobile/pairings/{id}.
@@ -2508,20 +2392,12 @@ func BuildToolHooksSet(on bool) HTTPRequest {
 
 // BuildToolInstructionsScan builds POST /v1/tools/instructions/scan.
 func BuildToolInstructionsScan(root string, fix, confirm, dry bool) HTTPRequest {
-	body := map[string]any{}
-	if root != "" {
-		body["root"] = root
-	}
-	if fix {
-		body["fix"] = true
-	}
-	if confirm {
-		body["confirm"] = true
-	}
-	if dry {
-		body["dry_run"] = true
-	}
-	return HTTPRequest{Method: "POST", Path: "/v1/tools/instructions/scan", Body: body}
+	return HTTPRequest{Method: "POST", Path: "/v1/tools/instructions/scan", Body: struct {
+		Root    string `json:"root,omitempty"`
+		Fix     bool   `json:"fix,omitempty"`
+		Confirm bool   `json:"confirm,omitempty"`
+		DryRun  bool   `json:"dry_run,omitempty"`
+	}{root, fix, confirm, dry}}
 }
 
 // BuildWorkspaceTools builds GET /v1/workspaces/{id}/tools.
@@ -2927,28 +2803,28 @@ func BuildJobsListPath(workspace, q, harness, active, archived string) string {
 // JobSpec is the POST /v1/jobs body. Give Content for full control, or the
 // structured fields and let the daemon compose the front matter.
 type JobSpec struct {
-	Name           string
-	Workspace      string
-	Content        string
-	Prompt         string
-	Harness        string
-	Model          string
-	Effort         string
-	Description    string
-	Folder         string // group label under the owner agent
-	Cron           string
-	Every          string
-	IdempotencyKey string
-	Agent          string // agent name; the file lands under agents/<agent>/
-	Kind           string // validate only: job (default) or agent
+	Name           string `json:"name"`
+	Workspace      string `json:"workspace"`
+	Content        string `json:"content"`
+	Prompt         string `json:"prompt,omitempty"`
+	Harness        string `json:"harness,omitempty"`
+	Model          string `json:"model,omitempty"`
+	Effort         string `json:"effort,omitempty"`
+	Description    string `json:"description,omitempty"`
+	Folder         string `json:"folder,omitempty"` // group label under the owner agent
+	Cron           string `json:"cron,omitempty"`
+	Every          string `json:"every,omitempty"`
+	IdempotencyKey string `json:"idempotency_key,omitempty"`
+	Agent          string `json:"agent,omitempty"` // agent name; the file lands under agents/<agent>/
+	Kind           string `json:"kind,omitempty"`  // validate only: job (default) or agent
 	// Inputs is the inputs block: a list of input entries in order.
-	Inputs []any
+	Inputs []any `json:"inputs,omitempty"`
 	// Outputs is the outputs block: the same entries, with no default.
-	Outputs []any
+	Outputs []any `json:"outputs,omitempty"`
 	// Steps is the steps block: a list of step objects in order. StepJob
 	// makes a job that runs steps when Steps is empty.
-	Steps   []any
-	StepJob bool
+	Steps   []any `json:"steps,omitzero"`
+	StepJob bool  `json:"-"`
 }
 
 // Build renders the spec as POST /v1/jobs.
@@ -2962,31 +2838,15 @@ func (j JobSpec) BuildValidate() HTTPRequest {
 	return HTTPRequest{Method: "POST", Path: "/v1/jobs/validate", Body: j.body()}
 }
 
-func (j JobSpec) body() map[string]any {
-	body := map[string]any{"name": j.Name, "workspace": j.Workspace, "content": j.Content}
-	for k, v := range map[string]string{
-		"prompt": j.Prompt, "harness": j.Harness, "model": j.Model, "effort": j.Effort,
-		"description": j.Description, "folder": j.Folder,
-		"cron": j.Cron, "every": j.Every, "idempotency_key": j.IdempotencyKey,
-		"agent": j.Agent, "kind": j.Kind,
-	} {
-		if v != "" {
-			body[k] = v
+// body sends an empty list of steps only for a step job.
+func (j JobSpec) body() JobSpec {
+	if len(j.Steps) == 0 {
+		j.Steps = nil
+		if j.StepJob {
+			j.Steps = []any{}
 		}
 	}
-	if len(j.Inputs) > 0 {
-		body["inputs"] = j.Inputs
-	}
-	if len(j.Outputs) > 0 {
-		body["outputs"] = j.Outputs
-	}
-	if len(j.Steps) > 0 || j.StepJob {
-		body["steps"] = j.Steps
-		if j.Steps == nil {
-			body["steps"] = []any{}
-		}
-	}
-	return body
+	return j
 }
 
 // BuildJobPatch builds PATCH /v1/jobs/{name}?workspace= with a JSON-merge-patch
@@ -3203,31 +3063,17 @@ func BuildJobChangeUndo(job, workspace, change string) HTTPRequest {
 // steps before it with RunEarlier. Show prints what the step starts with
 // and runs nothing. WaitMS waits for the test to end, 60000 at most.
 type StepTest struct {
-	Inputs           map[string]any
-	FromRun          string
-	RunEarlier, Show bool
-	WaitMS           int
+	Inputs     map[string]any `json:"inputs,omitempty"`
+	FromRun    string         `json:"from_run,omitempty"`
+	RunEarlier bool           `json:"run_earlier,omitempty"`
+	Show       bool           `json:"show,omitempty"`
+	WaitMS     int            `json:"wait_ms,omitempty"`
 }
 
 // BuildJobStepTest builds POST /v1/jobs/{name}/steps/{id}/test.
 func BuildJobStepTest(job, workspace, step string, t StepTest) HTTPRequest {
-	body := map[string]any{}
-	if len(t.Inputs) > 0 {
-		body["inputs"] = t.Inputs
-	}
-	if t.FromRun != "" {
-		body["from_run"] = t.FromRun
-	}
-	if t.RunEarlier {
-		body["run_earlier"] = true
-	}
-	if t.Show {
-		body["show"] = true
-	}
-	if t.WaitMS > 0 {
-		body["wait_ms"] = t.WaitMS
-	}
-	return HTTPRequest{Method: "POST", Path: withQuery(stepBase(job)+"/steps/"+url.PathEscape(step)+"/test", workspaceQ(workspace)), Body: body}
+	t.WaitMS = max(t.WaitMS, 0)
+	return HTTPRequest{Method: "POST", Path: withQuery(stepBase(job)+"/steps/"+url.PathEscape(step)+"/test", workspaceQ(workspace)), Body: t}
 }
 
 // The types of the output of a step in the CLI form. line is a one-line
@@ -3584,13 +3430,17 @@ func BuildConnectorRestart(c ConnectorRef) HTTPRequest {
 // ConnectorPatch is the PATCH /v1/connectors/{ref} body. A nil field
 // stays. Patch and Manifest are a JSON object, or raw "null" to clear.
 type ConnectorPatch struct {
-	Ref                         string
-	Slug, Title, Version, Track *string
-	Login                       *string
-	Inputs                      map[string]string // nil leaves the stored inputs
-	Patch, Manifest             json.RawMessage
-	Scope                       []string       // nil leaves the scope; ["global"] or workspace names or ids
-	Receive                     map[string]any // nil leaves the events to receive; {mode, types, other}
+	Ref      string            `json:"-"`
+	Slug     *string           `json:"slug,omitempty"`
+	Title    *string           `json:"title,omitempty"`
+	Version  *string           `json:"version,omitempty"`
+	Track    *string           `json:"track,omitempty"`
+	Login    *string           `json:"login,omitempty"`
+	Inputs   map[string]string `json:"inputs,omitzero"` // nil leaves the stored inputs
+	Patch    json.RawMessage   `json:"patch,omitzero"`
+	Manifest json.RawMessage   `json:"manifest,omitzero"`
+	Scope    []string          `json:"scope,omitzero"`   // nil leaves the scope; ["global"] or workspace names or ids
+	Receive  map[string]any    `json:"receive,omitzero"` // nil leaves the events to receive; {mode, types, other}
 }
 
 // ConnectorOAuthSet is the PATCH /v1/connectors/{ref}/oauth body. A nil
@@ -3605,42 +3455,7 @@ type ConnectorOAuthSet struct {
 
 // Build renders the patch as PATCH /v1/connectors/{ref}.
 func (i ConnectorPatch) Build() HTTPRequest {
-	body := map[string]any{}
-	if i.Slug != nil {
-		body["slug"] = *i.Slug
-	}
-	if i.Title != nil {
-		body["title"] = *i.Title
-	}
-	if i.Version != nil {
-		body["version"] = *i.Version
-	}
-	if i.Track != nil {
-		body["track"] = *i.Track
-	}
-	if i.Login != nil {
-		body["login"] = *i.Login
-	}
-	if i.Inputs != nil {
-		body["inputs"] = i.Inputs
-	}
-	if i.Patch != nil {
-		body["patch"] = i.Patch
-	}
-	if i.Manifest != nil {
-		body["manifest"] = i.Manifest
-	}
-	if i.Scope != nil {
-		body["scope"] = i.Scope
-	}
-	if i.Receive != nil {
-		body["receive"] = i.Receive
-	}
-	return HTTPRequest{
-		Method: "PATCH",
-		Path:   "/v1/connectors/" + url.PathEscape(i.Ref),
-		Body:   body,
-	}
+	return HTTPRequest{Method: "PATCH", Path: "/v1/connectors/" + url.PathEscape(i.Ref), Body: i}
 }
 
 // Build renders the change as PATCH /v1/connectors/{ref}/oauth.
@@ -3946,20 +3761,13 @@ func BuildConnectorSubscriptionsSync(c ConnectorRef) HTTPRequest {
 
 // BuildConnectorSubscriptionOptions builds POST /v1/connectors/{ref}/subscriptions/options.
 func BuildConnectorSubscriptionOptions(c ConnectorRef, field, q string, values map[string]any, cursor string, limit int) HTTPRequest {
-	body := map[string]any{"field": field}
-	if q != "" {
-		body["q"] = q
-	}
-	if values != nil {
-		body["values"] = values
-	}
-	if cursor != "" {
-		body["cursor"] = cursor
-	}
-	if limit > 0 {
-		body["limit"] = limit
-	}
-	return HTTPRequest{Method: "POST", Path: c.path("/subscriptions/options", nil), Body: body}
+	return HTTPRequest{Method: "POST", Path: c.path("/subscriptions/options", nil), Body: struct {
+		Field  string         `json:"field"`
+		Q      string         `json:"q,omitempty"`
+		Values map[string]any `json:"values,omitzero"`
+		Cursor string         `json:"cursor,omitempty"`
+		Limit  int            `json:"limit,omitempty"`
+	}{field, q, values, cursor, max(limit, 0)}}
 }
 
 // BuildConnectorThreadsPath builds GET /v1/connectors/{ref}/rooms/{room}/threads.
@@ -4111,18 +3919,24 @@ func BuildConnectorCatalogEntryPath(registry, name, version string) string {
 }
 
 // ConnectorInstall is the POST /v1/connectors/install body. Package and
-// Remote are indices into the entry; -1 omits one. Track applies to a Trebi
+// Remote are indices into the entry; nil omits one. Track applies to a Trebi
 // catalog entry only. Slug and Title name the new connection. Source
 // installs from a GitHub link in place of a registry entry.
 type ConnectorInstall struct {
-	Registry, Name, Version, Track, Slug, Title string
-	Package, Remote                             int
-	Inputs                                      map[string]string
-	Source                                      *ConnectorSource
-	Force                                       bool
-	Scope                                       []string // empty: the default scope
-	Workspace                                   string   // the workspace of the caller; the default scope of an account
-	Receive                                     map[string]any
+	Registry  string            `json:"registry"`
+	Name      string            `json:"name"`
+	Version   string            `json:"version,omitempty"`
+	Track     string            `json:"track,omitempty"`
+	Slug      string            `json:"slug,omitempty"`
+	Title     string            `json:"title,omitempty"`
+	Package   *int              `json:"package,omitempty"`
+	Remote    *int              `json:"remote,omitempty"`
+	Inputs    map[string]string `json:"inputs,omitempty"`
+	Source    *ConnectorSource  `json:"source,omitempty"`
+	Force     bool              `json:"force,omitempty"`
+	Scope     []string          `json:"scope,omitempty"`     // empty: the default scope
+	Workspace string            `json:"workspace,omitempty"` // the workspace of the caller; the default scope of an account
+	Receive   map[string]any    `json:"receive,omitzero"`
 }
 
 // ConnectorSource is the link of an install. CheckID reuses a check of it.
@@ -4133,44 +3947,16 @@ type ConnectorSource struct {
 
 // Build returns the install request.
 func (i ConnectorInstall) Build() HTTPRequest {
-	body := map[string]any{"registry": i.Registry, "name": i.Name}
+	req := HTTPRequest{Method: "POST", Path: "/v1/connectors/install", Body: i}
 	if i.Source != nil {
-		body = map[string]any{"source": i.Source}
+		// A link has no registry entry, so its body leaves both names out.
+		req.Body = struct {
+			ConnectorInstall
+			Registry string `json:"registry,omitempty"`
+			Name     string `json:"name,omitempty"`
+		}{ConnectorInstall: i}
 	}
-	if i.Force {
-		body["force"] = true
-	}
-	if i.Version != "" {
-		body["version"] = i.Version
-	}
-	if i.Track != "" {
-		body["track"] = i.Track
-	}
-	if i.Slug != "" {
-		body["slug"] = i.Slug
-	}
-	if i.Title != "" {
-		body["title"] = i.Title
-	}
-	if i.Package >= 0 {
-		body["package"] = i.Package
-	}
-	if i.Remote >= 0 {
-		body["remote"] = i.Remote
-	}
-	if len(i.Inputs) > 0 {
-		body["inputs"] = i.Inputs
-	}
-	if len(i.Scope) > 0 {
-		body["scope"] = i.Scope
-	}
-	if i.Workspace != "" {
-		body["workspace"] = i.Workspace
-	}
-	if i.Receive != nil {
-		body["receive"] = i.Receive
-	}
-	return HTTPRequest{Method: "POST", Path: "/v1/connectors/install", Body: body}
+	return req
 }
 
 // BuildConnectorSourceCheck builds POST /v1/connectors/sources/check.
@@ -4602,14 +4388,6 @@ func (q FollowUpQuery) Path() string {
 
 // FollowUpEdit is the PATCH /v1/follow-ups/{id} body.
 type FollowUpEdit struct {
-	In       string
-	At       string
-	DueAt    string
-	Text     *string
-	Revision int64
-}
-
-type followUpEditBody struct {
 	In       string  `json:"in,omitempty"`
 	At       string  `json:"at,omitempty"`
 	DueAt    string  `json:"due_at,omitempty"`
@@ -4624,8 +4402,7 @@ func BuildFollowUpGet(id string) HTTPRequest {
 
 // BuildFollowUpEdit builds PATCH /v1/follow-ups/{id}.
 func BuildFollowUpEdit(id string, e FollowUpEdit) HTTPRequest {
-	body := followUpEditBody(e)
-	return HTTPRequest{Method: "PATCH", Path: "/v1/follow-ups/" + url.PathEscape(id), Body: body}
+	return HTTPRequest{Method: "PATCH", Path: "/v1/follow-ups/" + url.PathEscape(id), Body: e}
 }
 
 // BuildFollowUpRun builds POST /v1/follow-ups/{id}/run.
@@ -4640,13 +4417,6 @@ func BuildFollowUpCancel(id string) HTTPRequest {
 
 // FollowUpMakeJob is the POST /v1/follow-ups/{id}/make-job body.
 type FollowUpMakeJob struct {
-	Name     string
-	Every    string
-	Cron     string
-	Timezone string
-}
-
-type followUpMakeJobBody struct {
 	Name     string `json:"name,omitempty"`
 	Every    string `json:"every,omitempty"`
 	Cron     string `json:"cron,omitempty"`
@@ -4655,8 +4425,7 @@ type followUpMakeJobBody struct {
 
 // BuildFollowUpMakeJob builds POST /v1/follow-ups/{id}/make-job.
 func BuildFollowUpMakeJob(id string, m FollowUpMakeJob) HTTPRequest {
-	body := followUpMakeJobBody(m)
-	return HTTPRequest{Method: "POST", Path: "/v1/follow-ups/" + url.PathEscape(id) + "/make-job", Body: body}
+	return HTTPRequest{Method: "POST", Path: "/v1/follow-ups/" + url.PathEscape(id) + "/make-job", Body: m}
 }
 
 // BuildNoteDelete builds DELETE /v1/notes/{id}.
@@ -4903,43 +4672,14 @@ func (a ArtifactRef) Delete(confirm bool) HTTPRequest {
 // ArtifactShare is the body of PUT and PATCH /v1/artifacts/{id}/share. A nil
 // field stays out of the body. ExpiresAt is a time in RFC 3339; "" means no end.
 type ArtifactShare struct {
-	Access        *string // public | password | saved
-	Password      *string
-	SavedPassword *string // the id or the name of a saved password
-	Follow        *string
-	Version       *int
-	Data          *string
-	Actions       *[]string
-	ExpiresAt     *string
-}
-
-func (s ArtifactShare) body() map[string]any {
-	body := map[string]any{}
-	if s.Access != nil {
-		body["access"] = *s.Access
-	}
-	if s.Password != nil {
-		body["password"] = *s.Password
-	}
-	if s.SavedPassword != nil {
-		body["saved_password"] = *s.SavedPassword
-	}
-	if s.Follow != nil {
-		body["follow"] = *s.Follow
-	}
-	if s.Version != nil {
-		body["version"] = *s.Version
-	}
-	if s.Data != nil {
-		body["data"] = *s.Data
-	}
-	if s.Actions != nil {
-		body["actions"] = *s.Actions
-	}
-	if s.ExpiresAt != nil {
-		body["expires_at"] = *s.ExpiresAt
-	}
-	return body
+	Access        *string   `json:"access,omitempty"` // public | password | saved
+	Password      *string   `json:"password,omitempty"`
+	SavedPassword *string   `json:"saved_password,omitempty"` // the id or the name of a saved password
+	Follow        *string   `json:"follow,omitempty"`
+	Version       *int      `json:"version,omitempty"`
+	Data          *string   `json:"data,omitempty"`
+	Actions       *[]string `json:"actions,omitempty"`
+	ExpiresAt     *string   `json:"expires_at,omitempty"`
 }
 
 // SharePath builds GET /v1/artifacts/{id}/share.
@@ -4947,12 +4687,12 @@ func (a ArtifactRef) SharePath() string { return a.path("/share", nil) }
 
 // SharePut builds PUT /v1/artifacts/{id}/share.
 func (a ArtifactRef) SharePut(s ArtifactShare, confirm bool) HTTPRequest {
-	return HTTPRequest{Method: "PUT", Path: a.path("/share", confirmQ(confirm)), Body: s.body()}
+	return HTTPRequest{Method: "PUT", Path: a.path("/share", confirmQ(confirm)), Body: s}
 }
 
 // SharePatch builds PATCH /v1/artifacts/{id}/share. ifRevision 0 sends no If-Match.
 func (a ArtifactRef) SharePatch(s ArtifactShare, ifRevision int, confirm bool) HTTPRequest {
-	req := HTTPRequest{Method: "PATCH", Path: a.path("/share", confirmQ(confirm)), Body: s.body()}
+	req := HTTPRequest{Method: "PATCH", Path: a.path("/share", confirmQ(confirm)), Body: s}
 	if ifRevision > 0 {
 		req.IfMatch = strconv.Itoa(ifRevision)
 	}
@@ -5116,38 +4856,29 @@ func (a ArtifactRef) CommentsPath(f ArtifactCommentFilter) string {
 // ArtifactCommentAdd is the body of POST /v1/artifacts/{id}/comments. Give
 // Block or Quote for a new thread, or ParentID for a reply.
 type ArtifactCommentAdd struct {
-	Text     string
-	Version  int
-	ParentID string
-	Block    string
-	Quote    string
-	Prefix   string
-	Suffix   string
-	Send     bool
+	Text     string `json:"text"`
+	Version  int    `json:"version,omitempty"`
+	ParentID string `json:"parent_id,omitempty"`
+	Block    string `json:"-"`
+	Quote    string `json:"-"`
+	Prefix   string `json:"-"`
+	Suffix   string `json:"-"`
+	Send     bool   `json:"send,omitempty"`
 }
 
 // CommentAdd builds POST /v1/artifacts/{id}/comments.
 func (a ArtifactRef) CommentAdd(c ArtifactCommentAdd) HTTPRequest {
-	body := map[string]any{"text": c.Text}
-	if c.Version > 0 {
-		body["version"] = c.Version
+	type anchor struct {
+		Block  string `json:"block,omitempty"`
+		Quote  string `json:"quote,omitempty"`
+		Prefix string `json:"prefix,omitempty"`
+		Suffix string `json:"suffix,omitempty"`
 	}
-	if c.ParentID != "" {
-		body["parent_id"] = c.ParentID
-	}
-	anchor := map[string]string{}
-	for k, v := range map[string]string{"block": c.Block, "quote": c.Quote, "prefix": c.Prefix, "suffix": c.Suffix} {
-		if v != "" {
-			anchor[k] = v
-		}
-	}
-	if len(anchor) > 0 {
-		body["anchor"] = anchor
-	}
-	if c.Send {
-		body["send"] = true
-	}
-	return HTTPRequest{Method: "POST", Path: a.path("/comments", nil), Body: body}
+	c.Version = max(c.Version, 0)
+	return HTTPRequest{Method: "POST", Path: a.path("/comments", nil), Body: struct {
+		ArtifactCommentAdd
+		Anchor anchor `json:"anchor,omitzero"`
+	}{c, anchor{c.Block, c.Quote, c.Prefix, c.Suffix}}}
 }
 
 // CommentUpdate builds PATCH /v1/artifacts/{id}/comments/{cid}. A nil state

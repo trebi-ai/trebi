@@ -194,6 +194,15 @@ func (r *reader) num(key string) (n int, ok bool) {
 	return int(f), isNum
 }
 
+// optNum reads one integer field with presence: nil when absent.
+func (r *reader) optNum(key string) *int {
+	n, ok := r.num(key)
+	if !ok {
+		return nil
+	}
+	return &n
+}
+
 // int reads one optional integer field. An absent field reads as 0.
 func (r *reader) int(key string) int {
 	n, _ := r.num(key)
@@ -1644,16 +1653,8 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 					return r.fail(fmt.Errorf("give name or source: one of the two"))
 				}
 				force := r.flag("force")
-				pkg, pkgOK := r.num("package")
-				if !pkgOK {
-					pkg = -1
-				}
-				remote, remoteOK := r.num("remote")
-				if !remoteOK {
-					remote = -1
-				}
 				return request.ConnectorInstall{
-					Registry: v[1], Name: v[0], Version: v[2], Slug: v[3], Track: v[4], Title: v[5], Package: pkg, Remote: remote,
+					Registry: v[1], Name: v[0], Version: v[2], Slug: v[3], Track: v[4], Title: v[5], Package: r.optNum("package"), Remote: r.optNum("remote"),
 					Inputs: r.strMap("inputs"), Source: src, Force: force, Scope: r.scope(), Workspace: r.str("workspace"),
 					Receive: r.obj("receive"),
 				}.Build()
@@ -2315,12 +2316,7 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 			}),
 			"test": act("POST /v1/notify/test", Input{"workspace": "ws1", "step": float64(0), "person": "Emma"}, func(r *reader) request.HTTPRequest {
 				v := r.strs("workspace", "agent", "job", "person")
-				n, ok := r.num("step")
-				var step *int
-				if ok {
-					step = &n
-				}
-				return request.BuildNotifyTest(request.NotifyScope{Workspace: v[0], Agent: v[1], Job: v[2], Person: v[3]}, step)
+				return request.BuildNotifyTest(request.NotifyScope{Workspace: v[0], Agent: v[1], Job: v[2], Person: v[3]}, r.optNum("step"))
 			}),
 		},
 
@@ -3003,10 +2999,7 @@ func artifactWriteActions() map[string]Action { //nolint:funlen // static action
 				return r.fail(fmt.Errorf("give %q or %q", "name", "artifact_id"))
 			}
 			spec := request.ArtifactPutSpec{Workspace: v[0], Name: v[1], ArtifactID: v[2], Title: v[3], Kind: v[4],
-				FileName: v[5], Content: v[6], ContentBase64: v[7], FromPath: v[8], Note: v[9], Owner: v[10]}
-			if b, ok := r.num("base"); ok {
-				spec.Base = &b
-			}
+				FileName: v[5], Content: v[6], ContentBase64: v[7], FromPath: v[8], Note: v[9], Owner: v[10], Base: r.optNum("base")}
 			return spec.Build()
 		}),
 		"put_files": act("POST /v1/artifacts", Input{"workspace": "ws1", "name": "site", "files": []any{map[string]any{"path": "index.html", "content": "<p>Hi</p>"}}},
@@ -3029,12 +3022,7 @@ func artifactWriteActions() map[string]Action { //nolint:funlen // static action
 					}
 					spec.Files = append(spec.Files, fs)
 				}
-				if b, ok := r.num("base"); ok {
-					spec.Base = &b
-				}
-				if b, ok := r.num("base_rev"); ok {
-					spec.BaseRev = &b
-				}
+				spec.Base, spec.BaseRev = r.optNum("base"), r.optNum("base_rev")
 				return spec.Build()
 			}),
 		"edit": ref("POST /v1/artifacts/{id}/edit", Input{"artifact": "weekly-report", "workspace": "ws1", "base": 2.0, "path": "app.js",
@@ -3043,17 +3031,14 @@ func artifactWriteActions() map[string]Action { //nolint:funlen // static action
 				v := r.strs("path", "note")
 				edits, _ := r.objList("edits")
 				base, hasBase := r.num("base")
-				rev, hasRev := r.num("base_rev")
+				rev := r.optNum("base_rev")
 				if !hasBase {
 					return r.missing("base")
 				}
 				if len(edits) == 0 {
 					return r.missing("edits")
 				}
-				e := request.ArtifactEdit{Base: base, Path: v[0], Note: v[1]}
-				if hasRev {
-					e.BaseRev = &rev
-				}
+				e := request.ArtifactEdit{Base: base, BaseRev: rev, Path: v[0], Note: v[1]}
 				for _, m := range edits {
 					old, oldOK := m["old"].(string)
 					repl, newOK := m["new"].(string)
@@ -3080,10 +3065,7 @@ func artifactWriteActions() map[string]Action { //nolint:funlen // static action
 		"update": ref("PATCH /v1/artifacts/{id}", Input{"artifact": "weekly-report", "workspace": "ws1", "title": "Weekly report"},
 			func(a request.ArtifactRef, _ string, r *reader) request.HTTPRequest {
 				title := r.optStr("title")
-				var keep *int
-				if k, ok := r.num("keep_versions"); ok {
-					keep = &k
-				}
+				keep := r.optNum("keep_versions")
 				return a.Patch(title, keep, r.int("revision"))
 			}),
 		"delete": func() Action {
@@ -3173,9 +3155,7 @@ func shareFields(r *reader) (spec request.ArtifactShare, confirm bool) {
 	spec.Follow = r.presentStr("follow")
 	spec.Data = r.presentStr("data")
 	spec.ExpiresAt = r.presentStr("expires_at")
-	if n, ok := r.num("version"); ok {
-		spec.Version = &n
-	}
+	spec.Version = r.optNum("version")
 	if _, ok := r.in["actions"]; ok {
 		list := r.strList("actions")
 		spec.Actions = &list

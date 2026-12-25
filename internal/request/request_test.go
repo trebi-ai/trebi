@@ -13,7 +13,7 @@ func TestRunFromEventBuilders(t *testing.T) {
 	t.Parallel()
 	spec := RunSpec{Job: "reply", Workspace: "ws1", Event: "01EV", RouteID: "rt_0123456789", Force: true, Inputs: map[string]any{"tone": "warm"}}
 	b, _ := json.Marshal(spec.BuildRunsCreate().Body)
-	if string(b) != `{"event":{"id":"01EV","route_id":"rt_0123456789"},"force":true,"inputs":{"tone":"warm"},"job":"reply","reason":"manual","workspace":"ws1"}` {
+	if string(b) != `{"inputs":{"tone":"warm"},"force":true,"reason":"manual","job":"reply","workspace":"ws1","event":{"id":"01EV","route_id":"rt_0123456789"}}` {
 		t.Fatalf("runs create %s", b)
 	}
 	if b, _ := json.Marshal(spec.BuildAgentWake().Body); strings.Contains(string(b), "event") || strings.Contains(string(b), "force") {
@@ -27,7 +27,7 @@ func TestRunFromEventBuilders(t *testing.T) {
 	}
 	sim := JobSimulate{Workspace: "ws1", Job: "reply", RouteID: "rt_0123456789", EventIDs: []string{"01EV"}, Limit: 5, Preview: true}.Build()
 	b, _ = json.Marshal(sim.Body)
-	if sim.Path != "/v1/jobs/simulate" || string(b) != `{"event_ids":["01EV"],"job":"reply","limit":5,"preview":true,"route_id":"rt_0123456789","workspace":"ws1"}` {
+	if sim.Path != "/v1/jobs/simulate" || string(b) != `{"workspace":"ws1","job":"reply","route_id":"rt_0123456789","event_ids":["01EV"],"limit":5,"preview":true}` {
 		t.Fatalf("simulate %s %s", sim.Path, b)
 	}
 	if b, _ := json.Marshal((RuleTest{Job: "reply", RouteID: "rt_0123456789"}).body()); !strings.Contains(string(b), `"route_id":"rt_0123456789"`) {

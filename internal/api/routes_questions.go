@@ -15,6 +15,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/journal"
 	"github.com/trebi-ai/trebi/internal/pauses"
 	"github.com/trebi-ai/trebi/internal/questions"
+	"github.com/trebi-ai/trebi/internal/request"
 	"github.com/trebi-ai/trebi/internal/tools"
 )
 
@@ -222,29 +223,11 @@ func (s *Server) handleQuestionGet(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, q)
 }
 
-// questionAskBody is the body of POST /v1/questions.
-type questionAskBody struct {
-	Text      string `json:"text"`
-	Subject   string `json:"subject"`
-	Item      int    `json:"item"`
-	To        string `json:"to"`
-	Via       string `json:"via"`
-	Room      string `json:"room"`
-	Thread    string `json:"thread"`
-	Message   string `json:"message"`
-	Expires   string `json:"expires"`
-	Again     bool   `json:"again"`
-	Owner     string `json:"owner"`
-	Workspace string `json:"workspace"`
-	Urgent    bool   `json:"urgent"`
-	Due       string `json:"due"`
-}
-
 // handleQuestionAsk records one question. A run asks for its own job, in the
 // chat of its conversation or in the chat that via and room name. A person
 // names the owner, the workspace, and the chat.
 func (s *Server) handleQuestionAsk(w http.ResponseWriter, r *http.Request) {
-	var body questionAskBody
+	var body request.QuestionAsk
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
 		return
@@ -312,7 +295,7 @@ func questionDue(now time.Time, text string) (time.Time, error) {
 
 // runAsker fills the owner, the run, the conversation, and the chat of an
 // ask from a run, and returns the viewer of the run.
-func (s *Server) runAsker(w http.ResponseWriter, r *http.Request, a tools.Actor, body questionAskBody, in *questions.AskInput) (audience.Audience, bool) {
+func (s *Server) runAsker(w http.ResponseWriter, r *http.Request, a tools.Actor, body request.QuestionAsk, in *questions.AskInput) (audience.Audience, bool) {
 	ctx := r.Context()
 	if body.Owner != "" || body.Workspace != "" {
 		writeErr(w, http.StatusBadRequest, "validation", "a run asks for its own job: owner and workspace are not allowed")
@@ -349,7 +332,7 @@ func (s *Server) runAsker(w http.ResponseWriter, r *http.Request, a tools.Actor,
 
 // personAsker fills the owner and the chat of an ask from a person or the
 // assistant. The household is the viewer.
-func (s *Server) personAsker(w http.ResponseWriter, r *http.Request, body questionAskBody, in *questions.AskInput) (audience.Audience, bool) {
+func (s *Server) personAsker(w http.ResponseWriter, r *http.Request, body request.QuestionAsk, in *questions.AskInput) (audience.Audience, bool) {
 	ctx := r.Context()
 	wsID := s.workspaceID(ctx, body.Workspace)
 	if a, ok := tools.ActorFrom(ctx); ok && a.Kind == "assistant" {
@@ -384,7 +367,7 @@ func (s *Server) personAsker(w http.ResponseWriter, r *http.Request, body questi
 
 // askPlace resolves via and room. via is a connection slug or ui; the
 // question keeps the connection id, as the events do.
-func (s *Server) askPlace(w http.ResponseWriter, body questionAskBody, in *questions.AskInput) bool {
+func (s *Server) askPlace(w http.ResponseWriter, body request.QuestionAsk, in *questions.AskInput) bool {
 	if body.Via == "" || body.Room == "" {
 		writeErrDetails(w, http.StatusBadRequest, "validation", "via and room go together: name the connection and the room", map[string]any{"field": "via"})
 		return false

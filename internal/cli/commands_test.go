@@ -143,7 +143,7 @@ func TestConnectorSetMergesInputs(t *testing.T) {
 	if _, err := runCLI(t, client, "connector", "set", "api", "--input", "REGION=eu", "--track", "minor"); err != nil {
 		t.Fatal(err)
 	}
-	if patchBody != `{"inputs":{"REGION":"eu","TOKEN":"***"},"track":"minor"}` {
+	if !sameJSON(patchBody, `{"inputs":{"REGION":"eu","TOKEN":"***"},"track":"minor"}`) {
 		t.Fatalf("patch body %s", patchBody)
 	}
 }
@@ -184,7 +184,7 @@ func TestConnectorApplyCreatesOrPatches(t *testing.T) {
 	}
 	want := []string{
 		`POST /v1/connectors {"from":"catalog","slug":"wa-work","title":"Work phone","track":"minor","type":"whatsapp","version":"0.7.0"}`,
-		`PATCH /v1/connectors/con_01k6abcdefghjkmnpqrstvwxyz {"title":"Work phone","track":"minor","version":"0.7.0"}`,
+		`PATCH /v1/connectors/con_01k6abcdefghjkmnpqrstvwxyz {"title":"Work phone","version":"0.7.0","track":"minor"}`,
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("requests\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -239,7 +239,7 @@ func TestConnectorLinkCommands(t *testing.T) {
 	if err != nil || len(got) != 2 || !strings.Contains(out, "connection vitally added") {
 		t.Fatalf("yes at the prompt %v: %s", err, out)
 	}
-	if want := `{"force":true,"slug":"vitally","source":{"url":"acme/tools/vitally","check_id":"chk_1"}}`; got[1] != "/v1/connectors/install "+want {
+	if want := `{"force":true,"slug":"vitally","source":{"url":"acme/tools/vitally","check_id":"chk_1"}}`; !sameJSON(strings.TrimPrefix(got[1], "/v1/connectors/install "), want) {
 		t.Fatalf("install body %q", got[1])
 	}
 	if _, err := runCLI(t, client, "connector", "add", "whatsapp", "--force"); err == nil {

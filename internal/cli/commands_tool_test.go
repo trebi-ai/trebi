@@ -149,7 +149,7 @@ func TestToolInstructionsScanApply(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	client := &APIClient{base: srv.URL, httpClient: srv.Client()}
-	scan, ask, fix := `{"root":"/repo"}`, `{"fix":true,"root":"/repo"}`, `{"confirm":true,"fix":true,"root":"/repo"}`
+	scan, ask, fix := `{"root":"/repo"}`, `{"root":"/repo","fix":true}`, `{"root":"/repo","fix":true,"confirm":true}`
 	fixArgs := []string{"tool", "instructions", "scan", "/repo", "--fix"}
 
 	// With no fix, a scan is a read: it asks nothing.

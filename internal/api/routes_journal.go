@@ -12,6 +12,7 @@ import (
 
 	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/journal"
+	"github.com/trebi-ai/trebi/internal/request"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/state"
 	"github.com/trebi-ai/trebi/internal/tools"
@@ -344,22 +345,12 @@ func (s *Server) handleJournalGet(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// noteBody is the body of POST /v1/notes.
-type noteBody struct {
-	Text      string `json:"text"`
-	Kind      string `json:"kind"`
-	Ref       string `json:"ref"`
-	Owner     string `json:"owner"`
-	Workspace string `json:"workspace"`
-	Private   bool   `json:"private"`
-}
-
 // handleNoteAdd writes one note. A run notes for its own job with the
 // audience of its viewer. The assistant notes for its workspace with the
 // audience of its chat. A person names the owner; the note is a household
 // note, or an admins note with private.
 func (s *Server) handleNoteAdd(w http.ResponseWriter, r *http.Request) {
-	var body noteBody
+	var body request.NoteSpec
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
 		return
@@ -378,7 +369,7 @@ func (s *Server) handleNoteAdd(w http.ResponseWriter, r *http.Request) {
 
 // noteAuthor fills the owner, the place, and the audience of a note from the
 // caller. It writes the error and returns false.
-func (s *Server) noteAuthor(w http.ResponseWriter, r *http.Request, body noteBody, in *journal.NoteInput) bool {
+func (s *Server) noteAuthor(w http.ResponseWriter, r *http.Request, body request.NoteSpec, in *journal.NoteInput) bool {
 	a, _ := tools.ActorFrom(r.Context())
 	switch {
 	case a.RunID != "" && a.Kind != "assistant":
@@ -391,7 +382,7 @@ func (s *Server) noteAuthor(w http.ResponseWriter, r *http.Request, body noteBod
 
 // runNoteAuthor makes a run the author: the note belongs to its job and has
 // the audience of its viewer.
-func (s *Server) runNoteAuthor(w http.ResponseWriter, r *http.Request, a tools.Actor, body noteBody, in *journal.NoteInput) bool {
+func (s *Server) runNoteAuthor(w http.ResponseWriter, r *http.Request, a tools.Actor, body request.NoteSpec, in *journal.NoteInput) bool {
 	ctx := r.Context()
 	if body.Owner != "" || body.Workspace != "" || body.Private {
 		writeErr(w, http.StatusBadRequest, "validation", "a run writes notes for its own job: owner, workspace, and private are not allowed")
@@ -414,7 +405,7 @@ func (s *Server) runNoteAuthor(w http.ResponseWriter, r *http.Request, a tools.A
 
 // assistantNoteAuthor makes the assistant the author: the note belongs to its
 // workspace and has the audience of its chat.
-func (s *Server) assistantNoteAuthor(w http.ResponseWriter, r *http.Request, a tools.Actor, body noteBody, in *journal.NoteInput) bool {
+func (s *Server) assistantNoteAuthor(w http.ResponseWriter, r *http.Request, a tools.Actor, body request.NoteSpec, in *journal.NoteInput) bool {
 	ctx := r.Context()
 	if body.Owner != "" || body.Private || (body.Workspace != "" && s.workspaceID(ctx, body.Workspace) != a.WorkspaceID) {
 		writeErr(w, http.StatusBadRequest, "validation", "the assistant writes notes for its own workspace: owner and private are not allowed")
@@ -432,7 +423,7 @@ func (s *Server) assistantNoteAuthor(w http.ResponseWriter, r *http.Request, a t
 
 // personNoteAuthor makes a person the author: the note belongs to the named
 // owner and is a household note, or an admins note with private.
-func (s *Server) personNoteAuthor(w http.ResponseWriter, r *http.Request, body noteBody, in *journal.NoteInput) bool {
+func (s *Server) personNoteAuthor(w http.ResponseWriter, r *http.Request, body request.NoteSpec, in *journal.NoteInput) bool {
 	ctx := r.Context()
 	wsID := s.workspaceID(ctx, body.Workspace)
 	if strings.TrimSpace(body.Owner) == "" || wsID == "" {

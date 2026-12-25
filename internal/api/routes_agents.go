@@ -28,6 +28,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/notify"
 	"github.com/trebi-ai/trebi/internal/pauses"
 	"github.com/trebi-ai/trebi/internal/pricing"
+	"github.com/trebi-ai/trebi/internal/request"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/schedule"
 	"github.com/trebi-ai/trebi/internal/store"
@@ -58,13 +59,6 @@ func (s *Server) routeAgents(mux *http.ServeMux) {
 	mux.HandleFunc("PATCH /v1/workspaces/{id}/agents/{name}/template", s.handleAgentTemplatePatch)
 }
 
-type agentAskRequest struct {
-	Text           string `json:"text"`
-	Context        string `json:"context"`
-	IdempotencyKey string `json:"idempotency_key"`
-	WaitMS         int    `json:"wait_ms"`
-}
-
 func (s *Server) handleAgentAsk(w http.ResponseWriter, r *http.Request) {
 	s.agentHop(w, r, chains.KindAsk)
 }
@@ -79,7 +73,7 @@ func (s *Server) agentHop(w http.ResponseWriter, r *http.Request, kind chains.Ki
 	if !ok {
 		return
 	}
-	var body agentAskRequest
+	var body request.AgentAsk
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
 		return
