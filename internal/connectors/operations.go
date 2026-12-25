@@ -34,6 +34,9 @@ var (
 	ErrNotReadOnly      = errors.New("operation is not read-only")
 	ErrConnectorNotKit  = errors.New("the run has no access to this connection")
 	ErrOperationTooLong = errors.New("operation output is too large")
+	// ErrNoApproval is a call with a StepRequestID that needs no approval.
+	// The program did not run.
+	ErrNoApproval = errors.New("the operation needs no approval")
 )
 
 // ApprovalError is a call in state ask that waits for the user. RequestID
@@ -51,11 +54,12 @@ func (e *ApprovalError) Error() string {
 }
 
 // CallError is a call whose program failed. Stderr holds its first 2000
-// characters.
+// characters. ExitCode is -1 for a program that did not exit on its own.
 type CallError struct {
 	Operation string
 	ExitCode  int
 	Stderr    string
+	TimedOut  bool
 }
 
 func (e *CallError) Error() string {
@@ -306,7 +310,8 @@ func (o *Operations) SetState(ctx context.Context, ref, name string, st manifest
 // contact gate checks for an operation with a recipient; nil is a person.
 // Artifact marks a call of the page of an artifact. MaxOutput is the largest
 // stdout in bytes; the default is 10 MiB. StepRequestID is the id for the
-// approval request that a call of a step opens.
+// approval request that a call of a step opens. Such a call only asks: it
+// never runs the program.
 type CallOpts struct {
 	Workspace       string
 	Connection      string
@@ -809,6 +814,9 @@ func callTarget(connID, op string, argv []string, stdin []byte) string {
 func (o *Operations) gate(ctx context.Context, c CallOpts, r Resolved, label string, st manifest.OpState, argv []string, stdin []byte, view ApprovalCall) error {
 	switch st {
 	case manifest.OpOn:
+		if c.StepRequestID != "" {
+			return ErrNoApproval
+		}
 		return nil
 	case manifest.OpOff:
 		return errOperationOff(c.Operation, r.Slug)
@@ -827,9 +835,10 @@ func (o *Operations) gate(ctx context.Context, c CallOpts, r Resolved, label str
 	if c.RunID == "" || o.ask == nil {
 		return &ApprovalError{Operation: c.Operation}
 	}
-	ok, err := o.ask.UseApproval(ctx, c.RunID, target)
-	if err != nil || ok {
-		return err
+	if c.StepRequestID == "" {
+		if ok, err := o.ask.UseApproval(ctx, c.RunID, target); err != nil || ok {
+			return err
+		}
 	}
 	id, err := o.ask.Ask(ctx, ApprovalAsk{RunID: c.RunID, StepRequestID: c.StepRequestID, Target: target, Title: title, Summary: view.summary(), Call: view})
 	if err != nil {
@@ -913,7 +922,7 @@ func (o *Operations) callError(ctx context.Context, connID string, op manifest.O
 	if text == "" {
 		text = err.Error()
 	}
-	return &CallError{Operation: op.Name, ExitCode: code, Stderr: text}
+	return &CallError{Operation: op.Name, ExitCode: code, Stderr: text, TimedOut: ctx.Err() != nil}
 }
 
 // decodeOutput parses stdout in the output format of op.

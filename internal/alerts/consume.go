@@ -1905,6 +1905,15 @@ func (s *Service) RaiseSendHeld(ctx context.Context, h connectors.HeldSend) (str
 	return s.Raise(ctx, opts)
 }
 
+// HeldItem gives the open item of a held row, or "" when there is none.
+func (s *Service) HeldItem(ctx context.Context, outboxID string) string {
+	item, err := s.findActiveBySubject(ctx, "send/held/"+outboxID)
+	if err != nil || item == nil {
+		return ""
+	}
+	return item.ID
+}
+
 // sendHeldText is the title and the body of a held send item.
 func sendHeldText(h connectors.HeldNames, n Names) (title, body string) {
 	agent := cmp.Or(n.Agent, "the agent")

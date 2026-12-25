@@ -3,6 +3,7 @@ package connectors
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -41,6 +42,46 @@ func SendOperation(email bool, formats []string) manifest.Operation {
 	}
 	return manifest.Operation{Name: SendAction, Label: "Send a message", Description: "Send a message to a room or a person.",
 		Default: manifest.OpOn, Input: &manifest.InputSchema{Type: "object", Properties: props}}
+}
+
+// StepAction is the action that a step does on a connection, or on the Trebi
+// email. Builtin marks the send of Trebi.
+type StepAction struct {
+	ID, Slug, Title string // the connection
+	Op              manifest.Operation
+	Builtin         bool
+	State           manifest.OpState
+}
+
+// CanRepeat reports whether a second call does no harm: a read, or a send
+// that finds its stored message.
+func (a StepAction) CanRepeat() bool { return a.Builtin || a.Op.ReadOnly }
+
+// StepAction finds the action name of the connection ref. An unknown
+// connection gives an empty ID. An unknown action gives the connection only.
+func (s *Service) StepAction(wsID, ref, name string) (StepAction, error) {
+	out := StepAction{ID: ref, Slug: ref, Title: "Email", Op: SendOperation(true, nil), Builtin: true, State: manifest.OpOn}
+	ok, actions := name == SendAction, []string{SendAction}
+	if ref != job.EmailConnector {
+		r, err := s.Resolve(ref, wsID)
+		if err != nil {
+			return StepAction{}, fmt.Errorf("this workspace has no connection %s", ref)
+		}
+		out.ID, out.Slug, out.Title = r.ID, r.Slug, cmp.Or(r.Title, r.Slug)
+		out.Op, out.Builtin, ok = r.StepOperation(name)
+		actions = r.stepActions()
+		if c, err := s.Lookup(r.ID); err == nil && !out.Builtin {
+			out.State = c.opState(out.Op)
+		}
+	}
+	if !ok {
+		msg := fmt.Sprintf("%s has no action %s", out.Title, name)
+		if len(actions) > 0 {
+			msg += "; the actions are " + strings.Join(actions, ", ")
+		}
+		return StepAction{ID: out.ID, Slug: out.Slug, Title: out.Title}, errors.New(msg)
+	}
+	return out, nil
 }
 
 // StepOperation finds the action that a step does: an operation of the
@@ -101,47 +142,33 @@ func (s *Service) stepActionIssues(wsID string, st job.Step, names []string) job
 	issue := func(path, code, sev, msg string) job.IssueList {
 		return job.IssueList{{Path: path, Code: code, Severity: sev, Message: msg}}
 	}
-	title, slug, inKit := "Email", job.EmailConnector, slices.Contains(names, job.EmailConnector)
-	op, builtin, ok := SendOperation(true, nil), true, st.Action == SendAction
-	state, actions := manifest.OpOn, []string{SendAction}
-	if st.Connection != job.EmailConnector {
-		r, err := s.Resolve(st.Connection, wsID)
-		if err != nil {
-			return issue("connection", job.CodeStepConnection, job.SeverityError, "this workspace has no connection "+st.Connection)
-		}
-		title, slug, inKit = cmp.Or(r.Title, r.Slug), r.Slug, r.Named(names)
-		op, builtin, ok = r.StepOperation(st.Action)
-		actions = r.stepActions()
-		if c, err := s.Lookup(r.ID); err == nil && !builtin {
-			state = c.opState(op)
-		}
+	a, err := s.StepAction(wsID, st.Connection, st.Action)
+	if a.ID == "" {
+		return issue("connection", job.CodeStepConnection, job.SeverityError, err.Error())
 	}
-	if !inKit {
+	if !slices.Contains(names, a.ID) && !slices.Contains(names, a.Slug) {
 		return issue("connection", job.CodeStepConnection, job.SeverityError,
-			fmt.Sprintf("the job has no access to %s; add %s to the connectors of the job or its agent", title, slug))
+			fmt.Sprintf("the job has no access to %s; add %s to the connectors of the job or its agent", a.Title, a.Slug))
 	}
-	if !ok {
-		msg := fmt.Sprintf("%s has no action %s", title, st.Action)
-		if len(actions) > 0 {
-			msg += "; the actions are " + strings.Join(actions, ", ")
-		}
-		return issue("action", job.CodeStepAction, job.SeverityError, msg)
+	if err != nil {
+		return issue("action", job.CodeStepAction, job.SeverityError, err.Error())
 	}
+	label := cmp.Or(a.Op.Label, a.Op.Name)
 	var out job.IssueList
 	switch {
-	case state == manifest.OpOff:
+	case a.State == manifest.OpOff:
 		out = issue("action", job.CodeStepAction, job.SeverityWarning,
-			fmt.Sprintf("%s is turned off on %s, so the step fails; turn it on at the connection", cmp.Or(op.Label, op.Name), title))
-	case state == manifest.OpAsk && s.approvals != nil && !s.approvals():
+			fmt.Sprintf("%s is turned off on %s, so the step fails; turn it on at the connection", label, a.Title))
+	case a.State == manifest.OpAsk && s.approvals != nil && !s.approvals():
 		out = issue("action", job.CodeStepAction, job.SeverityWarning,
-			fmt.Sprintf("%s on %s needs an approval, and an approval needs Trebi Pro", cmp.Or(op.Label, op.Name), title))
+			fmt.Sprintf("%s on %s needs an approval, and an approval needs Trebi Pro", label, a.Title))
 	}
 	in, open := map[string]any{}, map[string]bool{}
 	for _, f := range st.Inputs {
 		in[f.Name], open[f.Name] = f.Value, f.Open()
 	}
-	errs := op.CheckFields(op.TextFields(in), open)
-	if builtin && slug != job.EmailConnector {
+	errs := a.Op.CheckFields(a.Op.TextFields(in), open)
+	if a.Builtin && a.ID != job.EmailConnector {
 		errs = append(errs, channelSendErrors(in)...)
 	}
 	for _, e := range errs {
