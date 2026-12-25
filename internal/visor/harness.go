@@ -3,14 +3,10 @@ package visor
 import (
 	"cmp"
 	"context"
-	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
-	"slices"
 	"strings"
-	"time"
 
 	agentvisor "github.com/trebi-ai/agent-visor"
 	agentwire "github.com/trebi-ai/agent-wire"
@@ -30,18 +26,6 @@ const fakeHarness = agentwire.Harness("fake")
 func configureHarnesses(o *agentvisor.Options, exe string) {
 	if o.Home != "" && filepath.Clean(o.Home) != filepath.Clean(home.VisorDir()) {
 		home.SetBase(filepath.Dir(o.Home))
-	}
-	moved, err := home.MoveHarnessDirs()
-	if err != nil {
-		slog.Warn("move the harness folders to the visor", "error", err)
-	}
-	if runtime.GOOS == "darwin" && slices.Contains(moved, "claude") {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		kc := claudeKeychain{security: "/usr/bin/security"}
-		if err := kc.move(ctx, home.OldHarnessDir("claude"), home.HarnessDir("claude")); err != nil {
-			slog.Warn("move the Claude login to the new folder", "error", err)
-		}
-		cancel()
 	}
 	if o.Harness.Enabled == nil {
 		o.Harness.Enabled = func(name string) bool {

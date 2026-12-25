@@ -79,44 +79,6 @@ func HarnessDir(name string) string {
 	return filepath.Join(VisorDir(), "harness", name)
 }
 
-// MoveHarnessDirs moves each harness home of an older build from
-// OldHarnessDir to HarnessDir once and returns the names that moved. A home
-// that is there already stays, and the old one stays next to it.
-func MoveHarnessDirs() ([]string, error) {
-	old := filepath.Join(Base(), "harness")
-	entries, err := os.ReadDir(old)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	var moved []string
-	var errs []error
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		dst := HarnessDir(e.Name())
-		if _, err := os.Lstat(dst); err == nil {
-			continue
-		}
-		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
-			return moved, err
-		}
-		if err := os.Rename(OldHarnessDir(e.Name()), dst); err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		moved = append(moved, e.Name())
-	}
-	_ = os.Remove(old) // only an empty folder goes
-	return moved, errors.Join(errs...)
-}
-
-// OldHarnessDir is the harness home of a build before agent-visor.
-func OldHarnessDir(name string) string { return filepath.Join(Base(), "harness", name) }
-
 func BinDir() string { return filepath.Join(Base(), "bin") }
 
 // ConnectorCommandsDir holds one link for each command of an installed
