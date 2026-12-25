@@ -1,8 +1,6 @@
 package config
 
 import (
-	"fmt"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -34,32 +32,4 @@ func (e *ConfigError) checkToolbed(c ToolbedConfig) {
 			e.add("toolbed.check_interval", "want a positive duration, for example 5m")
 		}
 	}
-}
-
-// setToolbedKey handles toolbed.* keys; handled=false when path is not one.
-func (c *Config) setToolbedKey(path, value string) (handled bool, err error) {
-	switch path {
-	case "toolbed.strict_path":
-		b, err := parseBoolish(value)
-		if err != nil {
-			return true, fmt.Errorf("toolbed.strict_path: %w", err)
-		}
-		c.Toolbed.StrictPath = &b
-		return true, nil
-	case "toolbed.check_interval":
-		v := strings.TrimSpace(value)
-		if v != "" {
-			if d, err := time.ParseDuration(v); err != nil || d <= 0 {
-				return true, fmt.Errorf("%s: want a positive duration, for example 5m", path)
-			}
-		}
-		c.Toolbed.CheckInterval = v
-		return true, nil
-	}
-	return false, nil
-}
-
-func (l *pathEntryList) addToolbed(cfg *Config) {
-	l.add("toolbed.strict_path", strconv.FormatBool(cfg.Toolbed.Strict()), "false")
-	l.add("toolbed.check_interval", cfg.Toolbed.CheckIntervalDuration().String(), DefaultToolsCheckInterval.String())
 }

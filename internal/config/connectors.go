@@ -82,30 +82,20 @@ func (e *ConfigError) checkConnectors(c Config) {
 	}
 }
 
-// addConnectors lists the registry rows for `config show`.
-func (l *pathEntryList) addConnectors(cfg *Config) {
-	l.add("connectors.registries", renderRegistries(cfg.Connectors.Registries), renderRegistries(DefaultRegistries()))
-}
-
-// setConnectorsKey implements SetPath for connectors.registries. The value is
-// a JSON array, or a "name=url" list split on ";" (or on "," when the value
-// has no ";"). An empty value restores
-// the built-in default.
-func (c *Config) setConnectorsKey(path, value string) (bool, error) {
-	if path != "connectors.registries" {
-		return false, nil
-	}
-	value = strings.TrimSpace(value)
-	if value == "" || value == "-" {
-		c.Connectors.Registries = DefaultRegistries()
-		return true, nil
+// setRegistries sets connectors.registries. The value is a JSON array, or a
+// "name=url" list split on ";" (or on "," when the value has no ";"). An
+// empty value restores the built-in default.
+func (c *ConnectorsConfig) setRegistries(value string) error {
+	if clearOrValue(value) == "" {
+		c.Registries = DefaultRegistries()
+		return nil
 	}
 	regs, err := parseRegistries(value)
 	if err != nil {
-		return true, err
+		return err
 	}
-	c.Connectors.Registries = regs
-	return true, nil
+	c.Registries = regs
+	return nil
 }
 
 // parseRegistries reads a JSON array of {name,url}, or a "name=url" list. A

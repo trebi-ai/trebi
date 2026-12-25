@@ -235,6 +235,16 @@ func (a *AssistantConfig) ClearKey() {
 	a.pendingKey = ""
 }
 
+// setKey stages key, or removes the stored key when key is empty.
+func (a *AssistantConfig) setKey(key string) {
+	if key != "" {
+		a.SetPendingKey(key)
+		return
+	}
+	a.ClearKey()
+	a.APIKeyPresent, a.Native.APIKeyPresent = false, false
+}
+
 // flushKey moves a pending key into the secrets store and clears secret
 // state. It runs inside Save, before the YAML marshal.
 func (a *AssistantConfig) flushKey() error {

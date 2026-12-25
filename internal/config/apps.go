@@ -148,72 +148,20 @@ func (e *ConfigError) checkApps(c AppsConfig, api APIConfig) {
 	}
 }
 
-// setAppsKey handles apps.* keys; handled=false when path is not one. An empty
-// apps.listen is the default address, and an empty apps.check_timeout is the default time limit.
-func (c *Config) setAppsKey(path, value string) (handled bool, err error) {
-	switch path {
-	case "apps.listen":
-		c.Apps.Listen = clearOrValue(value)
-		ce := &ConfigError{}
-		ce.checkApps(c.Apps, c.API)
-		if len(ce.Errors) > 0 {
-			return true, fmt.Errorf("%s: %s", path, ce.Errors[0].Msg)
-		}
-	case "apps.network":
-		v := strings.TrimSpace(value)
-		switch clearOrValue(v) {
-		case "", AppsNetworkOff, AppsNetworkTailnet:
-		default:
-			return true, fmt.Errorf("%s: %q not in [%s, %s]", path, value, AppsNetworkOff, AppsNetworkTailnet)
-		}
-		c.Apps.Network = clearOrValue(v)
-	case "apps.check_timeout":
-		v := clearOrValue(value)
-		if err := durationErr(path, v); err != nil {
-			return true, err
-		}
-		c.Apps.CheckTimeout = v
-	case "apps.security_review":
-		return true, c.Apps.setSecurityReview(path, clearOrValue(value))
-	case "apps.ui_origins":
-		list, err := parseStringSlice(value, true)
-		if err != nil {
-			return true, fmt.Errorf("%s: %w", path, err)
-		}
-		c.Apps.UIOrigins = list
-		ce := &ConfigError{}
-		ce.checkApps(c.Apps, c.API)
-		if len(ce.Errors) > 0 {
-			return true, fmt.Errorf("%s: %s", path, ce.Errors[0].Msg)
-		}
-	default:
-		for _, k := range c.Apps.Chat.keys() {
-			if k.path != path {
-				continue
-			}
-			n := 0
-			if v := clearOrValue(value); v != "" {
-				var err error
-				if n, err = strconv.Atoi(v); err != nil || n < 1 {
-					return true, fmt.Errorf("%s: %q must be 1 or more", path, value)
-				}
-			}
-			*k.value = n
-			return true, nil
-		}
-		return false, nil
+// appsErr gives the first error of the apps block as an error of key.
+func (c *Config) appsErr(key string) error {
+	ce := &ConfigError{}
+	if ce.checkApps(c.Apps, c.API); len(ce.Errors) > 0 {
+		return fmt.Errorf("%s: %s", key, ce.Errors[0].Msg)
 	}
-	return true, nil
+	return nil
 }
 
 // setSecurityReview sets apps.security_review. An older Trebi refuses an unknown key, so the file has it only when it is off.
-func (c *AppsConfig) setSecurityReview(path, value string) error {
-	on := true
-	if value != "" {
-		var err error
-		if on, err = parseBoolish(value); err != nil {
-			return fmt.Errorf("%s: %w", path, err)
-		}
+func (c *AppsConfig) setSecurityReview(value string) error {
+	on, err := parseBoolish("apps.security_review", cmp.Or(value, "true"))
+	if err != nil {
+		return err
 	}
 	c.SecurityReview = nil
 	if !on {
@@ -228,15 +176,4 @@ func isOrigin(s string) bool {
 	u, err := url.Parse(s)
 	return err == nil && u.Host != "" && (u.Scheme == "http" || u.Scheme == "https") &&
 		(u.Path == "" || u.Path == "/") && !u.ForceQuery && u.RawQuery == "" && u.Fragment == "" && u.User == nil
-}
-
-func (l *pathEntryList) addApps(cfg *Config) {
-	l.add("apps.listen", cfg.Apps.ListenAddr(), DefaultAppsListen)
-	l.add("apps.network", cfg.Apps.NetworkMode(), AppsNetworkOff)
-	l.add("apps.check_timeout", cfg.Apps.CheckTimeoutDuration().String(), DefaultAppsCheckTimeout.String())
-	l.add("apps.security_review", strconv.FormatBool(cfg.Apps.SecurityReviewOn()), "true")
-	for _, k := range cfg.Apps.Chat.keys() {
-		l.add(k.path, strconv.Itoa(cmp.Or(*k.value, k.def)), strconv.Itoa(k.def))
-	}
-	l.add("apps.ui_origins", joinCSV(cfg.Apps.UIOriginList()), "")
 }

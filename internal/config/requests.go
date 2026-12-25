@@ -1,7 +1,6 @@
 package config
 
 import (
-	"fmt"
 	"strings"
 	"time"
 )
@@ -43,31 +42,4 @@ func (e *ConfigError) checkRequests(r RequestsConfig) {
 			e.add(f.key, "want a positive duration, for example 168h")
 		}
 	}
-}
-
-// setRequestsKey handles requests.* keys; handled=false when path is not one.
-func (c *Config) setRequestsKey(path, value string) (handled bool, err error) {
-	var dst *string
-	switch path {
-	case "requests.expire_after":
-		dst = &c.Requests.ExpireAfter
-	case "requests.retain":
-		dst = &c.Requests.Retain
-	default:
-		return false, nil
-	}
-	v := strings.TrimSpace(value)
-	if v != "" {
-		if d, err := time.ParseDuration(v); err != nil || d <= 0 {
-			return true, fmt.Errorf("%s: want a positive duration, for example 168h", path)
-		}
-	}
-	*dst = v
-	return true, nil
-}
-
-func (l *pathEntryList) addRequests(cfg *Config) {
-	r := cfg.Requests
-	l.add("requests.expire_after", r.ExpireAfterDuration().String(), DefaultRequestsExpireAfter.String())
-	l.add("requests.retain", r.RetainDuration().String(), DefaultRequestsRetain.String())
 }

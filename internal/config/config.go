@@ -3,6 +3,7 @@ package config
 import (
 	"bytes"
 	"cmp"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -230,6 +231,16 @@ func (u UIConfig) check(e *ConfigError) {
 	}
 }
 
+// setPublicURL sets public_url and checks it.
+func (u *UIConfig) setPublicURL(value string) error {
+	u.PublicURL = strings.TrimRight(value, "/")
+	ce := &ConfigError{}
+	if u.check(ce); len(ce.Errors) > 0 {
+		return fmt.Errorf("ui.public_url: %s", ce.Errors[0].Msg)
+	}
+	return nil
+}
+
 // DefaultWaitingAfter is used when notify.waiting_after is unset.
 const DefaultWaitingAfter = 5 * time.Minute
 
@@ -258,6 +269,61 @@ func (n NotifyConfig) UsageWarnPercent() int {
 		return DefaultUsageWarnAt
 	}
 	return n.UsageWarnAt
+}
+
+// routeJSON is the shown value of notify.route.
+func (n NotifyConfig) routeJSON() string {
+	if n.Route == nil {
+		return ""
+	}
+	b, _ := json.Marshal(n.Route) // []notify.Step always marshals
+	return string(b)
+}
+
+func (n *NotifyConfig) setRoute(value string) error {
+	if clearOrValue(value) == "" {
+		n.Route = nil
+		return nil
+	}
+	var raw any
+	if err := json.Unmarshal([]byte(value), &raw); err != nil {
+		return fmt.Errorf("notify.route: want a JSON list of {via, to} steps: %w", err)
+	}
+	steps, err := notify.ParseSteps(raw)
+	if err != nil {
+		return err
+	}
+	if steps == nil {
+		steps = []notify.Step{}
+	}
+	n.Route = steps
+	return nil
+}
+
+// alertsJSON is the shown value of notify.alerts.
+func (n NotifyConfig) alertsJSON() string {
+	if n.Alerts.Empty() {
+		return ""
+	}
+	b, _ := json.Marshal(n.Alerts) // string lists always marshal
+	return string(b)
+}
+
+func (n *NotifyConfig) setAlerts(value string) error {
+	if clearOrValue(value) == "" {
+		n.Alerts = notify.Levels{}
+		return nil
+	}
+	var raw any
+	if err := json.Unmarshal([]byte(value), &raw); err != nil {
+		return fmt.Errorf(`notify.alerts: want a JSON object such as {"off":["pause_ended"]}: %w`, err)
+	}
+	levels, _, err := notify.ParseLevels(raw)
+	if err != nil {
+		return fmt.Errorf("notify.%w", err)
+	}
+	n.Alerts = levels
+	return nil
 }
 
 type Defaults struct {
@@ -1720,19 +1786,6 @@ func removedKeys(data []byte) []string {
 		}
 	}
 	return out
-}
-
-// setUIKey handles ui.* keys; handled=false when path is not one.
-func (c *Config) setUIKey(path, value string) (handled bool, err error) {
-	if path != "ui.public_url" {
-		return false, nil
-	}
-	c.UI.PublicURL = strings.TrimRight(strings.TrimSpace(value), "/")
-	ce := &ConfigError{}
-	if c.UI.check(ce); len(ce.Errors) > 0 {
-		return true, fmt.Errorf("ui.public_url: %s", ce.Errors[0].Msg)
-	}
-	return true, nil
 }
 
 // parsePauseAt reads a pause_at value: 0 is off. ok is false for a value

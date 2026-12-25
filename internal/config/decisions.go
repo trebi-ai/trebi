@@ -66,15 +66,7 @@ func deciderErr(key, v string) error {
 }
 
 // durationErr checks one positive duration value; empty is the default.
-func durationErr(key, v string) error {
-	if v = strings.TrimSpace(v); v == "" {
-		return nil
-	}
-	if d, err := time.ParseDuration(v); err != nil || d <= 0 {
-		return fmt.Errorf("%s: want a positive duration, for example 20s", key)
-	}
-	return nil
-}
+func durationErr(key, v string) error { return positive("20s")(key, v) }
 
 func (e *ConfigError) checkDecisions(d DecisionsConfig, a ArtifactsConfig) {
 	errs := []error{deciderErr("decisions.decider", d.Decider), durationErr("decisions.timeout", d.Timeout),
@@ -100,54 +92,6 @@ func (e *ConfigError) checkDecisions(d DecisionsConfig, a ArtifactsConfig) {
 	if a.KeepVersions < 0 {
 		e.add("artifacts.keep_versions", "must be >= 0")
 	}
-}
-
-// setDecisionsKey handles decisions.* and artifacts.* keys; handled=false
-// when path is not one.
-func (c *Config) setDecisionsKey(path, value string) (handled bool, err error) {
-	v := strings.TrimSpace(value)
-	switch path {
-	case "decisions.decider":
-		if err := deciderErr(path, v); err != nil {
-			return true, err
-		}
-		c.Decisions.Decider = v
-		return true, nil
-	case "decisions.timeout":
-		if err := durationErr(path, v); err != nil {
-			return true, err
-		}
-		c.Decisions.Timeout = v
-		return true, nil
-	case "artifacts.keep_snapshots":
-		if err := durationErr(path, v); err != nil {
-			return true, err
-		}
-		c.Artifacts.KeepSnapshots = v
-		return true, nil
-	case "decisions.model":
-		c.Decisions.Model = v
-		return true, nil
-	case "decisions.samples", "artifacts.keep_versions", "artifacts.max_bytes":
-		n, err := strconv.ParseInt(cmp.Or(v, "0"), 10, 64)
-		if err != nil || n < 0 {
-			return true, fmt.Errorf("%s: want a number >= 0", path)
-		}
-		switch path {
-		case "decisions.samples":
-			c.Decisions.Samples = int(n)
-		case "artifacts.keep_versions":
-			c.Artifacts.KeepVersions = int(n)
-		default:
-			c.Artifacts.MaxBytes = n
-		}
-		return true, nil
-	}
-	rest, ok := strings.CutPrefix(path, "decisions.kinds.")
-	if !ok {
-		return false, nil
-	}
-	return true, c.setDecisionKind(rest, v)
 }
 
 // setDecisionKind sets decisions.kinds.<kind>.<field>. The kind name has
@@ -196,27 +140,11 @@ func (k *DecisionKind) set(key, field, v string) error {
 	return nil
 }
 
-func (l *pathEntryList) addDecisions(cfg *Config) {
-	d, a := cfg.Decisions, cfg.Artifacts
-	l.add("decisions.decider", d.Decider, "auto")
-	l.add("decisions.timeout", d.TimeoutDuration().String(), DefaultDecisionsTimeout.String())
-	l.add("decisions.model", d.Model, "")
-	l.add("decisions.samples", strconv.Itoa(max(d.Samples, 1)), "1")
-	for _, k := range slices.Sorted(maps.Keys(d.Kinds)) {
-		v := d.Kinds[k]
+func (l *pathEntryList) addDecisionKinds(cfg *Config) {
+	for _, k := range slices.Sorted(maps.Keys(cfg.Decisions.Kinds)) {
+		v := cfg.Decisions.Kinds[k]
 		l.add("decisions.kinds."+k+".decider", v.Decider, "")
 		l.add("decisions.kinds."+k+".samples", strconv.Itoa(v.Samples), "")
 		l.add("decisions.kinds."+k+".hold_below", strconv.FormatFloat(v.HoldBelow, 'f', -1, 64), "")
 	}
-	maxBytes := a.MaxBytes
-	if maxBytes <= 0 {
-		maxBytes = DefaultArtifactsBytes
-	}
-	keep := a.KeepVersions
-	if keep <= 0 {
-		keep = DefaultArtifactsKeep
-	}
-	l.add("artifacts.max_bytes", strconv.FormatInt(maxBytes, 10), strconv.Itoa(DefaultArtifactsBytes))
-	l.add("artifacts.keep_versions", strconv.Itoa(keep), strconv.Itoa(DefaultArtifactsKeep))
-	l.add("artifacts.keep_snapshots", a.KeepSnapshotsDuration().String(), DefaultArtifactsSnaps.String())
 }

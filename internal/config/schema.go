@@ -221,18 +221,8 @@ func schemaSections() []SchemaSection {
 
 // schemaMeta returns the type, enum, secret, and restart data of key.
 func schemaMeta(key string) keyMeta {
-	if m, ok := schemaMetas()[key]; ok {
-		return m
-	}
-	if rest, ok := strings.CutPrefix(key, "decisions.kinds."); ok {
-		switch rest[strings.LastIndex(rest, ".")+1:] {
-		case "decider":
-			return keyMeta{typ: TypeString, enum: deciderValues}
-		case "samples":
-			return keyMeta{typ: TypeInt}
-		case "hold_below":
-			return keyMeta{typ: TypeString} // a number from 0 to 1
-		}
+	if k := findKey(key); k != nil {
+		return k.meta
 	}
 	parts := strings.Split(key, ".")
 	if len(parts) >= 3 && parts[0] == "tools" {
@@ -261,97 +251,4 @@ func schemaMeta(key string) keyMeta {
 		}
 	}
 	return keyMeta{typ: TypeString}
-}
-
-func schemaMetas() map[string]keyMeta {
-	dur := keyMeta{typ: TypeDuration}
-	restart := func(m keyMeta) keyMeta { m.restart = true; return m }
-	return map[string]keyMeta{
-		"defaults.session.timeout":             dur,
-		"defaults.session.max_duration":        dur,
-		"defaults.session.keep_alive":          dur,
-		"defaults.session.nudge":               dur,
-		"defaults.session.if_running":          {typ: TypeString, enum: []string{"queue", "skip", "replace"}},
-		"defaults.memory.require_note":         {typ: TypeBool},
-		"defaults.memory.max_bytes":            {typ: TypeInt},
-		"defaults.state.max_rows":              restart(keyMeta{typ: TypeInt}),
-		"defaults.state.max_bytes":             restart(keyMeta{typ: TypeInt}),
-		"defaults.related.enabled":             restart(keyMeta{typ: TypeBool}),
-		"defaults.related.window":              restart(dur),
-		"defaults.related.max_lines":           restart(keyMeta{typ: TypeInt}),
-		"defaults.related.note_runes":          restart(keyMeta{typ: TypeInt}),
-		"defaults.related.rare_ratio":          restart(keyMeta{typ: TypeString}), // a number above 0 and below 1
-		"defaults.related.rare_min_docs":       restart(keyMeta{typ: TypeInt}),
-		"defaults.related.common_ratio":        restart(keyMeta{typ: TypeString}), // a number above rare_ratio and below 1
-		"defaults.related.min_normal":          restart(keyMeta{typ: TypeInt}),
-		"defaults.related.max_terms":           restart(keyMeta{typ: TypeInt}),
-		"defaults.keep_runs":                   {typ: TypeInt},
-		"defaults.keep_skips":                  {typ: TypeInt},
-		"api.host":                             restart(keyMeta{typ: TypeString}),
-		"api.port":                             restart(keyMeta{typ: TypeInt}),
-		"api.tls.cert":                         restart(keyMeta{typ: TypeString}),
-		"api.tls.key":                          restart(keyMeta{typ: TypeString}),
-		"api.tls.insecure":                     restart(keyMeta{typ: TypeBool}),
-		"apps.listen":                          restart(keyMeta{typ: TypeString}),
-		"apps.network":                         {typ: TypeString, enum: []string{AppsNetworkOff, AppsNetworkTailnet}},
-		"apps.check_timeout":                   restart(dur),
-		"apps.security_review":                 {typ: TypeBool},
-		"apps.ui_origins":                      restart(keyMeta{typ: TypeList}),
-		"apps.chat.max_live":                   restart(keyMeta{typ: TypeInt}),
-		"apps.chat.per_app":                    restart(keyMeta{typ: TypeInt}),
-		"apps.chat.daily_tokens_max":           restart(keyMeta{typ: TypeInt}),
-		"terminal":                             {typ: TypeString, enum: []string{"Terminal", "iTerm", "Ghostty"}},
-		"tools.fallback":                       {typ: TypeString, enum: []string{"path", "require"}},
-		"harness.runtime":                      {typ: TypeString, enum: []string{"cli", "tui"}},
-		"toolbed.strict_path":                  restart(keyMeta{typ: TypeBool}),
-		"toolbed.check_interval":               restart(dur),
-		"notify.route":                         {typ: TypeJSON},
-		"notify.alerts":                        {typ: TypeJSON},
-		"notify.waiting_after":                 restart(dur),
-		"notify.usage_warn_at":                 restart(keyMeta{typ: TypeInt}),
-		"files.max_bytes":                      restart(keyMeta{typ: TypeInt}),
-		"uploads.max_bytes":                    restart(keyMeta{typ: TypeInt}),
-		"requests.expire_after":                dur,
-		"requests.retain":                      dur,
-		"secrets.actions":                      {typ: TypeJSON},
-		"inbox.done_retention":                 restart(dur),
-		"decisions.decider":                    {typ: TypeString, enum: deciderValues},
-		"decisions.timeout":                    dur,
-		"decisions.model":                      {typ: TypeString},
-		"decisions.samples":                    {typ: TypeInt},
-		"artifacts.max_bytes":                  restart(keyMeta{typ: TypeInt}),
-		"artifacts.keep_versions":              restart(keyMeta{typ: TypeInt}),
-		"artifacts.keep_snapshots":             restart(dur),
-		"ui.public_url":                        restart(keyMeta{typ: TypeString}),
-		"update.auto":                          {typ: TypeBool},
-		"user.interests":                       {typ: TypeList},
-		"assistant.effort":                     {typ: TypeString, enum: []string{"low", "medium", "high"}},
-		"assistant.mode":                       {typ: TypeString, enum: []string{"ask", "auto_edit", "auto"}},
-		"assistant.idle_close":                 dur,
-		"assistant.permission_timeout":         dur,
-		"assistant.start_timeout":              dur,
-		"assistant.max_live":                   restart(keyMeta{typ: TypeInt}),
-		"assistant.native.api_format":          {typ: TypeString, enum: []string{"openai", "anthropic"}},
-		"assistant.api_key":                    {typ: TypeString, secret: true},
-		"assistant.native.max_tokens":          {typ: TypeInt},
-		"assistant.native.context_tokens":      {typ: TypeInt},
-		"assistant.native.web_search":          {typ: TypeBool},
-		"assistant.native.limits.daily_tokens": {typ: TypeInt},
-		"assistant.native.limits.max_turns":    {typ: TypeInt},
-		"email.worker":                         restart(keyMeta{typ: TypeString}),
-		"email.token":                          restart(keyMeta{typ: TypeString}),
-		"email.domain":                         restart(keyMeta{typ: TypeString}),
-		"email.poll_interval":                  restart(dur),
-		"email.require_dmarc":                  restart(keyMeta{typ: TypeBool}),
-		"email.from_name":                      restart(keyMeta{typ: TypeString}),
-		"cloud.api_url":                        restart(keyMeta{typ: TypeString}),
-		"cloud.fallback_urls":                  {typ: TypeList},
-		"cloud.enabled":                        restart(keyMeta{typ: TypeBool}),
-		"cloud.remote_mcp":                     {typ: TypeBool},
-		"cloud.mobile":                         {typ: TypeBool},
-		"mobile.direct.enabled":                restart(keyMeta{typ: TypeBool}),
-		"mobile.direct.port":                   restart(keyMeta{typ: TypeInt}),
-		"mobile.direct.discover":               restart(keyMeta{typ: TypeBool}),
-		"connectors.registries":                {typ: TypeJSON},
-	}
 }

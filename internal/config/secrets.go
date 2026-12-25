@@ -27,36 +27,30 @@ func (e *ConfigError) checkSecrets(s SecretsConfig) {
 	}
 }
 
-// setSecretsKey handles secrets.* keys; handled=false when path is not one.
-func (c *Config) setSecretsKey(path, value string) (handled bool, err error) {
-	if path != "secrets.actions" {
-		return false, nil
+// actionsJSON is the shown value of secrets.actions.
+func (s SecretsConfig) actionsJSON() string {
+	if len(s.Actions) == 0 {
+		return ""
 	}
-	if clearOrValue(value) == "" {
-		c.Secrets.Actions = nil
-		return true, nil
-	}
-	var m map[string]string
-	if err := json.Unmarshal([]byte(value), &m); err != nil {
-		return true, fmt.Errorf(`secrets.actions: want a JSON object such as {"set":"ask"}: %w`, err)
-	}
-	next := SecretsConfig{Actions: m}
-	var ce ConfigError
-	ce.checkSecrets(next)
-	if len(ce.Errors) > 0 {
-		return true, fmt.Errorf("%s: %s", ce.Errors[0].Field, ce.Errors[0].Msg)
-	}
-	c.Secrets = next
-	return true, nil
+	b, _ := json.Marshal(s.Actions) // a string map always marshals
+	return string(b)
 }
 
-func (l *pathEntryList) addSecrets(cfg *Config) {
-	v := ""
-	if len(cfg.Secrets.Actions) > 0 {
-		b, _ := json.Marshal(cfg.Secrets.Actions) // a string map always marshals
-		v = string(b)
+func (s *SecretsConfig) setActions(value string) error {
+	if clearOrValue(value) == "" {
+		s.Actions = nil
+		return nil
 	}
-	l.add("secrets.actions", v, "")
+	var next SecretsConfig
+	if err := json.Unmarshal([]byte(value), &next.Actions); err != nil {
+		return fmt.Errorf(`secrets.actions: want a JSON object such as {"set":"ask"}: %w`, err)
+	}
+	var ce ConfigError
+	if ce.checkSecrets(next); len(ce.Errors) > 0 {
+		return fmt.Errorf("%s: %s", ce.Errors[0].Field, ce.Errors[0].Msg)
+	}
+	*s = next
+	return nil
 }
 
 // SecretActionStore reads and writes the action states of the Trebi store in
