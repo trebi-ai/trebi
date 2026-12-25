@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -238,7 +239,7 @@ func (r *stepRun) endAction(ctx context.Context, c ActionCall, row RunStep, note
 	red, files := r.svc.Redactor(r.run.ID), r.paths(row.StepID, row.Try)
 	log := red.String(note + fmt.Sprintf(actionLogFormat, c.Step.Connection, c.Step.Action, strings.Join(names, ", "), result))
 	out := red.String(string(res.Output))
-	werr := errors.Join(os.WriteFile(files.LogPath, []byte(log), 0o600), os.WriteFile(files.OutPath, []byte(out), 0o600))
+	werr := errors.Join(os.MkdirAll(filepath.Dir(files.LogPath), 0o700), os.WriteFile(files.LogPath, []byte(log), 0o600), os.WriteFile(files.OutPath, []byte(out), 0o600))
 	if parses(c.Step) && len(res.Output) > 0 {
 		werr = errors.Join(werr, os.WriteFile(stepTryPath(r.run.ID, row.StepID, row.Try, stepRawSuffix), res.Output, 0o600))
 	}

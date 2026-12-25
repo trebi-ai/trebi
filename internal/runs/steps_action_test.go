@@ -189,6 +189,7 @@ func TestActionStep(t *testing.T) {
 		calls  int
 		tries  int
 		log    string // a part of the log of the last try
+		first  bool   // the action is the first step of the job
 	}{
 		{name: "outputs", keys: url, act: &stepActions{do: gives(`{"url":"u1","note":"chat-secret-1"}`)},
 			status: runs.StepOK, end: runs.StepEndExit, calls: 1, tries: 1, log: "Result: ok"},
@@ -217,11 +218,12 @@ func TestActionStep(t *testing.T) {
 		{name: "approve", keys: url, act: &stepActions{ask: true, do: gives(`{"url":"u1"}`)},
 			close: func(t *testing.T, _ *promptStack, req *requests.Service, id string) {
 				answerAs(t, req, id, requests.FormAnswer{Decision: requests.DecisionApprove})
-			}, status: runs.StepOK, end: runs.StepEndExit, calls: 1, tries: 1},
+			}, status: runs.StepOK, end: runs.StepEndExit, calls: 1, tries: 1, log: "Result: ok", first: true},
 		{name: "reject", keys: "\n    retry: {attempts: 3, delay: 10ms}", act: &stepActions{ask: true, do: gives(`{}`)},
 			close: func(t *testing.T, _ *promptStack, req *requests.Service, id string) {
 				answerAs(t, req, id, requests.FormAnswer{Decision: requests.DecisionReject, Note: "not now"})
-			}, status: runs.StepFailed, end: runs.StepEndRejected, text: "A person rejected the action: not now", tries: 1},
+			}, status: runs.StepFailed, end: runs.StepEndRejected, text: "A person rejected the action: not now", tries: 1,
+			log: "Result: A person rejected the action: not now", first: true},
 		{name: "expire", keys: "\n    retry: {attempts: 3, delay: 10ms}", act: &stepActions{ask: true, do: gives(`{}`)},
 			close:  func(t *testing.T, p *promptStack, _ *requests.Service, _ string) { p.sweepLater(t, p.svc) },
 			status: runs.StepFailed, end: runs.StepEndNoAnswer, text: "No answer in ", tries: 1},
@@ -236,6 +238,10 @@ func TestActionStep(t *testing.T) {
 				md = strings.Replace(actionSteps(ran, tc.keys), "id: a\n", "id: a\n    if: 'false'\n", 1)
 			case !strings.Contains(tc.keys, "url"):
 				md = actionSteps(ran, tc.keys)
+			}
+			if tc.first {
+				_, act, _ := strings.Cut(md, "  - id: act")
+				md = stepText("id: act" + strings.TrimSuffix(strings.Replace(act, "steps.a.title", "Disk full", 1), "\n---\n"))
 			}
 			p := promptFixture(t, md, fakeDone, nil)
 			act := tc.act
@@ -283,11 +289,15 @@ func TestActionStep(t *testing.T) {
 				t.Fatalf("the files show a secret or an input value:\n%s\n%s", log, out)
 			}
 			views, err := p.svc.StepViews(context.Background(), done)
-			if err != nil || views[1].Connection != "chat" || views[1].Action != "create" {
-				t.Fatalf("view: %+v, err %v", views[1], err)
+			if err != nil {
+				t.Fatal(err)
 			}
-			if held := tc.name == "held"; held != (row.HeldID == "item1") || held != (views[1].Summary == "Held for a person") {
-				t.Fatalf("held id %q, summary %q", row.HeldID, views[1].Summary)
+			view := views[slices.IndexFunc(views, func(v runs.RunStepView) bool { return v.Step == "act" })]
+			if view.Connection != "chat" || view.Action != "create" {
+				t.Fatalf("view: %+v", view)
+			}
+			if held := tc.name == "held"; held != (row.HeldID == "item1") || held != (view.Summary == "Held for a person") {
+				t.Fatalf("held id %q, summary %q", row.HeldID, view.Summary)
 			}
 		})
 	}
