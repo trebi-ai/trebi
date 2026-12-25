@@ -101,11 +101,11 @@ func (s *Service) recordAccess(ctx context.Context, runID string, actions []Conn
 	s.AddEvent(ctx, runID, "access", "runner", map[string]any{"connectors": list})
 }
 
-// RecordRefused keeps the connection that Trebi refused on the live command
-// or check try of the run. A run with no such try does not change.
+// RecordRefused keeps the connection that Trebi refused on the live command,
+// check or action try of the run. A run with no such try does not change.
 func (s *Service) RecordRefused(ctx context.Context, runID string, c AccessEntry) {
-	_, err := s.st.DB().ExecContext(ctx, `UPDATE run_steps SET refused_json = ? WHERE run_id = ? AND status = ? AND type IN (?, ?)`,
-		stepJSON(c), runID, string(StepRunning), string(job.StepCommand), string(job.StepCheck))
+	_, err := s.st.DB().ExecContext(ctx, `UPDATE run_steps SET refused_json = ? WHERE run_id = ? AND status = ? AND type IN (?, ?, ?)`,
+		stepJSON(c), runID, string(StepRunning), string(job.StepCommand), string(job.StepCheck), string(job.StepAction))
 	if err != nil {
 		s.log.Warn("record a refused connection", "run_id", runID, "connection", c.Slug, "err", err)
 	}

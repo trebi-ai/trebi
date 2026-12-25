@@ -627,6 +627,8 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	chainSvc.WithAlerts(c.Alerts)
 	artGate.WithAlerts(c.Alerts)
 	artSvc.WithAlerts(c.Alerts)
+	r.SetStepActions(stepactions.New(stepactions.Options{Runs: r, Connectors: connector, Operations: ops, Channels: ch,
+		Email: em, Outbox: ob, Alerts: c.Alerts, Files: fs, Workspaces: ws}))
 	// The approvals need the alerts: their Inbox item asks the person. They are the gate of the supervisor, and the listener asks them before an answer on the private network.
 	c.AppApprovals = apps.NewApprovals(st, artSvc, c.Alerts, appsSvc).WithRefresher(appSup).WithMigrations(appRecords).WithAgents(ws)
 	appsSvc.WithApprovals(c.AppApprovals)
@@ -773,6 +775,12 @@ func (c *ControlPlane) Start(parent context.Context) {
 			c.log.Error("folder apps repair", "err", err)
 		}
 	}
+	// The steps of a recovered run and the queue read the connections.
+	if !c.Opts.Shadow {
+		if err := c.Connectors.Load(); err != nil {
+			c.log.Error("connectors load", "path", home.ConnectionsDir(), "err", err)
+		}
+	}
 	c.Runs.RebuildRedactors(ctx)
 	c.Runs.RecoverCLI(ctx)
 	c.Runs.RecoverSteps(ctx)
@@ -825,10 +833,6 @@ func (c *ControlPlane) Start(parent context.Context) {
 		// A stop in the middle of a copy leaves a file with no row.
 		if err := c.uploads.Sweep(ctx); err != nil {
 			c.log.Warn("upload sweep", "error", err)
-		}
-		// The queue reads the channel connectors, so they load before it starts.
-		if err := c.Connectors.Load(); err != nil {
-			c.log.Error("connectors load", "path", home.ConnectionsDir(), "err", err)
 		}
 		c.wg.Add(1)
 		go func() {

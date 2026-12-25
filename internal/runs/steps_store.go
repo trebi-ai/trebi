@@ -20,7 +20,7 @@ import (
 // stepCols is the select list that scanStep reads.
 const stepCols = `SELECT run_id, step_id, try, idx, type, status, end_reason, exit_code, started_at, ended_at, duration_ms,
 	COALESCE(outputs_json,''), error, log_bytes, log_truncated, out_bytes, out_truncated, retry_at, visor_session_id,
-	child_run_id, COALESCE(child_queue_id,''), copied_from, COALESCE(match_json,''), request_id, waiting, refused_json`
+	child_run_id, COALESCE(child_queue_id,''), copied_from, COALESCE(match_json,''), request_id, waiting, held_id, refused_json`
 
 // RunSteps lists the tries of the steps of a run, in the order of the plan and
 // of the tries.
@@ -128,7 +128,7 @@ func insertStepTx(ctx context.Context, tx *sql.Tx, row RunStep) error {
 	args := append(append([]any{row.RunID, row.StepID, row.Try}, stepArgs(row)...), stepJSON(row.Refused))
 	_, err := tx.ExecContext(ctx, `INSERT INTO run_steps (run_id, step_id, try, idx, type, status, end_reason, exit_code,
 		started_at, ended_at, duration_ms, outputs_json, error, log_bytes, log_truncated, out_bytes, out_truncated,
-		retry_at, visor_session_id, child_run_id, child_queue_id, copied_from, match_json, request_id, waiting, refused_json) VALUES (`+inMarks(len(args))+`)`, args...)
+		retry_at, visor_session_id, child_run_id, child_queue_id, copied_from, match_json, request_id, waiting, held_id, refused_json) VALUES (`+inMarks(len(args))+`)`, args...)
 	return err
 }
 
@@ -141,7 +141,7 @@ func (s *Service) updateStep(ctx context.Context, row RunStep, ev store.BusEvent
 		res, err := tx.ExecContext(ctx, `UPDATE run_steps SET idx=?, type=?, status=?, end_reason=?, exit_code=?,
 			started_at=?, ended_at=?, duration_ms=?, outputs_json=?, error=?, log_bytes=?, log_truncated=?,
 			out_bytes=?, out_truncated=?, retry_at=?, visor_session_id=?, child_run_id=?, child_queue_id=?, copied_from=?, match_json=?,
-			request_id=?, waiting=?
+			request_id=?, waiting=?, held_id=?
 			WHERE run_id=? AND step_id=? AND try=?`, args...)
 		if err != nil {
 			return err
@@ -201,7 +201,7 @@ func scanStep(row rowScanner) (RunStep, error) {
 	var kind, status, end, started, ended, errText, session, retry, outputs, match, refused sql.NullString
 	err := row.Scan(&r.RunID, &r.StepID, &r.Try, &r.Index, &kind, &status, &end, &r.ExitCode, &started, &ended, &r.DurationMS,
 		&outputs, &errText, &r.LogBytes, &r.LogTruncated, &r.OutBytes, &r.OutTruncated, &retry, &session,
-		&r.ChildRunID, &r.ChildQueueID, &r.CopiedFrom, &match, &r.RequestID, &r.Waiting, &refused)
+		&r.ChildRunID, &r.ChildQueueID, &r.CopiedFrom, &match, &r.RequestID, &r.Waiting, &r.HeldID, &refused)
 	if err != nil {
 		return r, err
 	}
@@ -361,7 +361,7 @@ func stepArgs(r RunStep) []any {
 	return []any{r.Index, string(r.Type), string(r.Status), string(r.EndReason), r.ExitCode,
 		r.StartedAt.UTC().Format(time.RFC3339Nano), stepTime(r.EndedAt), r.DurationMS, stepJSON(r.Outputs), r.Error,
 		r.LogBytes, r.LogTruncated, r.OutBytes, r.OutTruncated, stepTime(r.RetryAt), r.session,
-		r.ChildRunID, r.ChildQueueID, r.CopiedFrom, stepJSON(r.Match), r.RequestID, r.Waiting}
+		r.ChildRunID, r.ChildQueueID, r.CopiedFrom, stepJSON(r.Match), r.RequestID, r.Waiting, r.HeldID}
 }
 
 // inMarks builds the placeholders of an IN list.

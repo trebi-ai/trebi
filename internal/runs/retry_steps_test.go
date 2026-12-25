@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/trebi-ai/trebi/internal/launch"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/store"
 )
@@ -131,6 +134,37 @@ func TestRetryFromNoFailedStep(t *testing.T) {
 				t.Fatalf("rows of the new run: %+v, want three steps that ran", rows)
 			}
 		})
+	}
+}
+
+// TestRetryFromCopiesAction: a retry after an action step does not do the
+// action again. The status of the copied row is ok.
+func TestRetryFromCopiesAction(t *testing.T) {
+	dir := t.TempDir()
+	fixed := filepath.Join(dir, "fixed")
+	p := promptFixture(t, actionSteps(filepath.Join(dir, "ran"), "\n    outputs: {url: {type: string}}",
+		"id: b\n    run: test -f "+fixed+" && echo {{ steps.act.url }}\n    if: steps.act.status == \"ok\""), fakeDone, nil)
+	act := &stepActions{do: gives(`{"url":"u1"}`)}
+	p.wireActions(t, p.svc, act)
+	run := launchPrompt(t, p, withChat)
+	if done := waitTerminal(t, p.svc, run.ID); done.Status != runs.StatusFailed {
+		t.Fatalf("run: %s/%s", done.Status, done.EndReason)
+	}
+	if err := os.WriteFile(fixed, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	next, err := launch.NewLauncher(p.wss, p.svc).RetryFromStep(context.Background(), run.ID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done := waitTerminal(t, p.svc, next.ID); done.Status != runs.StatusComplete {
+		t.Fatalf("new run: %s/%s", done.Status, done.EndReason)
+	}
+	if out := stepFile(t, p.svc, next.ID, "b", false); out != "u1" {
+		t.Fatalf("step b printed %q", out)
+	}
+	if row := stepOne(t, p.svc, next.ID, "act"); row.Status != runs.StepCopied || len(act.done()) != 1 {
+		t.Fatalf("row %+v, %d calls", row, len(act.done()))
 	}
 }
 

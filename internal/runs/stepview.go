@@ -38,6 +38,8 @@ type RunStepView struct {
 	Match      *MatchResult   `json:"match"`
 	RequestID  string         `json:"request_id"` // the request that asks a person
 	Waiting    bool           `json:"waiting"`    // the step waits for the answer
+	Connection string         `json:"connection"` // of an action step
+	Action     string         `json:"action"`
 	Tries      []StepTryView  `json:"tries"`
 }
 
@@ -61,6 +63,7 @@ type StepTryView struct {
 	Outputs      map[string]any `json:"outputs"`
 	Match        *MatchResult   `json:"match"`
 	Refused      *AccessEntry   `json:"refused"`
+	HeldID       string         `json:"held_id"` // the inbox item of a message that waits for a person
 }
 
 // StepViews lists the steps of a run. A step run joins its plan with its
@@ -89,7 +92,7 @@ func (s *Service) StepViews(ctx context.Context, run *Run) ([]RunStepView, error
 	}
 	out := make([]RunStepView, 0, len(plan.Steps))
 	for _, p := range plan.Planned() {
-		v := RunStepView{Step: p.ID, Index: p.Index + 1, Name: p.Name, Type: p.Type, MaxTries: p.Tries,
+		v := RunStepView{Step: p.ID, Index: p.Index + 1, Name: p.Name, Type: p.Type, MaxTries: p.Tries, Connection: p.Connection, Action: p.Action,
 			Inputs: listOrEmpty(p.Inputs), Secrets: listOrEmpty(p.Secrets), Tries: []StepTryView{}}
 		var mine []RunStep
 		for _, row := range rows {
@@ -127,7 +130,7 @@ func (s *Service) stepTryView(ctx context.Context, row RunStep) StepTryView {
 	v := StepTryView{Try: row.Try, Status: row.Status, ExitCode: row.ExitCode, EndReason: row.EndReason, Error: row.Error,
 		StartedAt: row.StartedAt, EndedAt: row.EndedAt, DurationMS: row.DurationMS, RetryAt: row.RetryAt,
 		LogBytes: row.LogBytes, LogTruncated: row.LogTruncated, OutBytes: row.OutBytes, OutTruncated: row.OutTruncated,
-		Outputs: row.Outputs, Match: row.Match, Refused: row.Refused}
+		Outputs: row.Outputs, Match: row.Match, Refused: row.Refused, HeldID: row.HeldID}
 	runID, try := row.RunID, row.Try
 	if row.CopiedFrom != "" {
 		runID, try = row.CopiedFrom, 0
@@ -174,6 +177,9 @@ func StepSummary(p PlannedStep, newest RunStep) string {
 			return "Approve"
 		}
 		return answer
+	}
+	if newest.HeldID != "" {
+		return heldSummary
 	}
 	if len(newest.Outputs) == 1 {
 		for name, v := range newest.Outputs {
