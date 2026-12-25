@@ -83,6 +83,8 @@ func writeSecretErr(w http.ResponseWriter, err error) {
 		errors.Is(err, secretsvc.ErrNoFolders), errors.Is(err, secretsvc.ErrUnknownFolder),
 		errors.Is(err, secretsvc.ErrNeedReason), errors.Is(err, secretsvc.ErrNotAsk), errors.Is(err, secretsvc.ErrBadExec):
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
+	case errors.Is(err, secretsvc.ErrStepRun):
+		writeErr(w, http.StatusConflict, codeStepCannotAsk, err.Error()+".")
 	case errors.Is(err, secretsvc.ErrNoRequest):
 		writeErr(w, http.StatusNotFound, "not_found", err.Error())
 	case errors.Is(err, secretsvc.ErrRequestClosed):

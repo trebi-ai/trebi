@@ -1,6 +1,7 @@
 package requests
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -104,7 +105,13 @@ type CreateOpts struct {
 	Source  string
 	HopID   string
 	TraceID string
+
+	// id is the id that CreateStep gives. Such a request joins no other.
+	id string
 }
+
+// joins reports whether the forms go into the open request of the run.
+func (o CreateOpts) joins() bool { return o.id == "" && o.Source != SourceSecret }
 
 // FormOpts is one form of a create call. Report is a file in the working dir.
 type FormOpts struct {
@@ -132,6 +139,8 @@ const (
 	SourceSecret = "secret"
 	// SourceOperation marks the approval of an operation call of a run.
 	SourceOperation = "operation"
+	// SourceStep marks the question of an ask step.
+	SourceStep = "step"
 )
 
 // Decider gets the decision of a request that the daemon raised.
@@ -247,6 +256,17 @@ func (s *Service) Conclude(ctx context.Context, id string, d Decision, values ma
 // CreateSystem creates a request that the daemon raises for a run, with no
 // run token. Source and HopID mark its origin.
 func (s *Service) CreateSystem(ctx context.Context, runID string, o CreateOpts) (Request, error) {
+	return s.create(ctx, runID, o)
+}
+
+// CreateStep opens the request id of a step that waits for its answer. Its
+// source is SourceStep or SourceOperation. It never joins an open request.
+// When the request id exists, it returns that request.
+func (s *Service) CreateStep(ctx context.Context, runID, id string, o CreateOpts) (Request, error) {
+	if r, err := s.Get(ctx, id); !errors.Is(err, ErrNotFound) {
+		return r, err
+	}
+	o.id = id
 	return s.create(ctx, runID, o)
 }
 
@@ -493,9 +513,25 @@ FROM requests WHERE run_id=?`,
 	return pending > 0 || running > 0, closed > 0 && running == 0, err
 }
 
-// RunEnded implements runs.ParkGate. A request does not change when its run
-// ends: the answer resumes the session.
-func (*Service) RunEnded(context.Context, string, runs.Status) {}
+// RunEnded implements runs.ParkGate. It cancels the open requests of a step
+// run: no step can use their answers. The request of another run does not
+// change: its answer resumes the session.
+func (s *Service) RunEnded(ctx context.Context, runID string, _ runs.Status) {
+	open, err := s.query(ctx, `WHERE run_id=? AND runtime=? AND status=?`, runID, runs.RuntimeSteps, string(StatusPending))
+	for _, r := range open {
+		by := &Answered{By: ViaDaemon, Via: ViaDaemon, At: s.now()}
+		cur, cerr := s.close(ctx, r, StatusCancelled, by, nil, nil)
+		for errors.Is(cerr, ErrConflict) {
+			cur, cerr = s.close(ctx, cur, StatusCancelled, by, nil, nil)
+		}
+		if cerr != nil && !errors.Is(cerr, ErrClosed) {
+			err = cerr
+		}
+	}
+	if err != nil {
+		s.log.Warn("cancel requests", "run_id", runID, "err", err)
+	}
+}
 
 // SettleAction writes the outcome of one call of a closed request on its
 // result and, when each call of the request is final, wakes the run. A
@@ -564,18 +600,19 @@ func (s *Service) approvalForm(ctx context.Context, runID, target string) (id st
 }
 
 func (s *Service) create(ctx context.Context, runID string, o CreateOpts) (Request, error) {
-	if !s.granted() {
-		return Request{}, ErrPlan
-	}
-	if len(o.Forms) == 0 {
-		return Request{}, invalid("forms", "needs at least one form")
-	}
-	if o.ExpiresIn < 0 {
-		return Request{}, invalid("expires_in", "must not be negative")
-	}
 	run, err := s.runs.Get(ctx, runID)
 	if err != nil {
 		return Request{}, fmt.Errorf("run %s: %w", runID, err)
+	}
+	switch {
+	case run.Runtime == runs.RuntimeSteps && o.id == "":
+		return Request{}, ErrStepRun
+	case !s.granted():
+		return Request{}, ErrPlan
+	case len(o.Forms) == 0:
+		return Request{}, invalid("forms", "needs at least one form")
+	case o.ExpiresIn < 0:
+		return Request{}, invalid("expires_in", "must not be negative")
 	}
 	for attempt := 1; ; attempt++ {
 		r, err := s.createOnce(ctx, run, o)
@@ -620,7 +657,7 @@ func (s *Service) createOnce(ctx context.Context, run *runs.Run, o CreateOpts) (
 		topic, action = "request.updated", "updated"
 	}
 	_, err = s.st.AppendEntity(ctx, func(tx *sql.Tx) error {
-		return r.write(ctx, tx, added, joined)
+		return r.write(ctx, tx, added, o.joins(), joined)
 	}, r.event(topic, action))
 	if err != nil {
 		s.removeReports(r.ID, added)
@@ -675,7 +712,7 @@ func (s *Service) checkActions(ctx context.Context, run *runs.Run, forms []Form)
 func (s *Service) openOrNew(ctx context.Context, run *runs.Run, o CreateOpts, now time.Time) (Request, bool, error) {
 	var open []Request
 	var err error
-	if o.Source != SourceSecret {
+	if o.joins() {
 		if open, err = s.query(ctx, `WHERE run_id=? AND source=? AND status=?`, run.ID, o.Source, string(StatusPending)); err != nil {
 			return Request{}, false, err
 		}
@@ -692,7 +729,7 @@ func (s *Service) openOrNew(ctx context.Context, run *runs.Run, o CreateOpts, no
 	}
 	at := now.Add(exp)
 	r := Request{
-		ID: ulid.Make().String(), RunID: run.ID, WorkspaceID: run.Workspace, JobID: run.JobID, JobName: run.JobName,
+		ID: cmp.Or(o.id, ulid.Make().String()), RunID: run.ID, WorkspaceID: run.Workspace, JobID: run.JobID, JobName: run.JobName,
 		Kind: run.Kind, SessionID: run.SessionID, Harness: run.Harness, Runtime: run.Runtime,
 		WorkingDir: run.WorkingDir, ConversationKey: run.ConversationKey, ConversationID: run.ConversationID,
 		Title: strings.TrimSpace(o.Title), Summary: o.Summary, Turn: run.TurnCount,
@@ -730,16 +767,17 @@ func (s *Service) removeReports(id string, forms []Form) {
 	}
 }
 
-// write stores r and its added forms. It returns errOpenChanged when the open
+// write stores r and its added forms. joins says that r can join an open
+// request, and joined that it does. It returns errOpenChanged when the open
 // request of the run changed after the read.
-func (r Request) write(ctx context.Context, tx *sql.Tx, added []Form, joined bool) error {
+func (r Request) write(ctx context.Context, tx *sql.Tx, added []Form, joins, joined bool) error {
 	var cur string
 	err := tx.QueryRowContext(ctx, `SELECT id FROM requests WHERE run_id=? AND source=? AND status=?`,
 		r.RunID, r.Source, string(StatusPending)).Scan(&cur)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	if r.Source != SourceSecret && ((joined && cur != r.ID) || (!joined && cur != "")) {
+	if joins && ((joined && cur != r.ID) || (!joined && cur != "")) {
 		return errOpenChanged
 	}
 	if joined {

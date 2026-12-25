@@ -980,3 +980,104 @@ func (f *fakeActions) CallState(_ context.Context, outboxID string) (ResultStatu
 	}
 	return ResultQueued, nil
 }
+
+// stepRun adds a live step run.
+func (h *harness) stepRun(t *testing.T, id string) tools.Actor {
+	t.Helper()
+	actor := h.run(t, id)
+	r, _ := h.rs.Get(context.Background(), id)
+	r.Runtime, r.SessionID, r.Harness = runs.RuntimeSteps, "", ""
+	h.rs.put(*r)
+	return actor
+}
+
+// TestCreateRefusesStepRun: no path opens a request for a command step, also
+// on a machine with no plan. The run of a prompt step can ask.
+func TestCreateRefusesStepRun(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	ctx := context.Background()
+	actor := h.stepRun(t, "STEPS")
+	forms := CreateOpts{Forms: []FormOpts{confirm("x")}}
+	cases := map[string]func() error{
+		"run": func() error { _, err := h.svc.Create(ctx, actor, forms); return err },
+		"secret": func() error {
+			_, err := h.svc.CreateSecret(ctx, actor, CreateOpts{Forms: []FormOpts{secretForm("K")}})
+			return err
+		},
+	}
+	for _, source := range []string{SourceOperation, SourceChain} {
+		cases[source] = func() error {
+			_, err := h.svc.CreateSystem(ctx, "STEPS", CreateOpts{Source: source, Forms: forms.Forms})
+			return err
+		}
+	}
+	for _, granted := range []bool{true, false} {
+		h.grant.ok.Store(granted)
+		for name, create := range cases {
+			if err := create(); !errors.Is(err, ErrStepRun) {
+				t.Errorf("%s with grant %v: %v, want ErrStepRun", name, granted, err)
+			}
+		}
+	}
+	h.grant.ok.Store(true)
+	child := h.run(t, "CHILD")
+	r, _ := h.rs.Get(ctx, "CHILD")
+	r.ParentRunID = "STEPS"
+	h.rs.put(*r)
+	h.create(t, child, CreateOpts{})
+}
+
+// TestCreateStep: a request of a step never joins an open one, and the same id
+// gives the same request.
+func TestCreateStep(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	ctx := context.Background()
+	h.stepRun(t, "STEPS")
+	open := func(id, source string) (Request, error) {
+		return h.svc.CreateStep(ctx, "STEPS", id, CreateOpts{Source: source, ExpiresIn: time.Hour, Forms: []FormOpts{confirm("Send " + id)}})
+	}
+	for id, source := range map[string]string{"REQA": SourceStep, "REQB": SourceOperation} {
+		for range 2 {
+			if r, err := open(id, source); err != nil || r.ID != id || len(r.Forms) != 1 || r.Revision != 1 {
+				t.Fatalf("%s: %v %+v", id, err, r)
+			}
+		}
+	}
+	if n := h.topics(t, "request.created"); n != 2 {
+		t.Fatalf("created %d requests, want 2", n)
+	}
+	// The run has one open question at a time.
+	if r, err := open("REQC", SourceStep); err == nil || len(h.get(t, "REQA").Forms) != 1 {
+		t.Fatalf("a second open question: %+v", r)
+	}
+	h.grant.ok.Store(false)
+	if _, err := open("REQC", SourceStep); !errors.Is(err, ErrPlan) {
+		t.Fatalf("no plan: %v", err)
+	}
+}
+
+// TestRunEndedCancelsStepRequest: the end of a step run closes its open
+// request. The request of another run stays open.
+func TestRunEndedCancelsStepRequest(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	ctx := context.Background()
+	h.stepRun(t, "STEPS")
+	if _, err := h.svc.CreateStep(ctx, "STEPS", "REQA", CreateOpts{Source: SourceStep, Forms: []FormOpts{confirm("x")}}); err != nil {
+		t.Fatal(err)
+	}
+	prompt := h.create(t, h.run(t, "RUN1"), CreateOpts{})
+	h.svc.RunEnded(ctx, "STEPS", runs.StatusFailed)
+	h.svc.RunEnded(ctx, "RUN1", runs.StatusComplete)
+	if r := h.get(t, "REQA"); r.Status != StatusCancelled || h.topics(t, "request.cancelled") != 1 {
+		t.Fatalf("the request of the step run: %s", r.Status)
+	}
+	if _, err := h.svc.Answer(ctx, "REQA", approveAll(h.get(t, "REQA")), 0); !errors.Is(err, ErrClosed) {
+		t.Fatalf("a later answer: %v, want ErrClosed", err)
+	}
+	if r := h.get(t, prompt.ID); !r.Open() {
+		t.Fatalf("the request of the prompt run: %s", r.Status)
+	}
+}

@@ -29,7 +29,8 @@ type alerter interface {
 func (s *Service) WithAlerts(a alerter) { s.alerts = a }
 
 // atLimit holds a hop at a chain limit and asks a person to raise it (F.1).
-// With no request grant, or with no caller run, it refuses the hop (F.3).
+// With no request grant, with no caller run, or for a command step, it
+// refuses the hop (F.3).
 func (s *Service) atLimit(ctx context.Context, c *Chain, f frame, h *Hop, reason RefuseReason) (*AskResult, error) {
 	limitErr := &Error{Code: CodeLimit, Reason: reason, Message: limitText}
 	if f.runID == "" || s.req == nil {
@@ -55,7 +56,7 @@ func (s *Service) atLimit(ctx context.Context, c *Chain, f frame, h *Hop, reason
 		}},
 		Source: requests.SourceChain, HopID: h.ID, TraceID: h.TraceID,
 	})
-	if errors.Is(err, requests.ErrPlan) {
+	if errors.Is(err, requests.ErrPlan) || errors.Is(err, requests.ErrStepRun) {
 		if rerr := s.refuse(ctx, h, limitErr); !errors.As(rerr, new(*Error)) {
 			return nil, rerr
 		}
