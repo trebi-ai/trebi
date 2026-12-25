@@ -3,13 +3,14 @@ name: check
 # The gate. This repository does not release: trebi-pro tags the version and
 # creates the release on this repository (see ../AGENTS.md).
 #
-# On main the gate runs inside dispatch.yml, which calls this workflow. A
-# branch runs it through its pull request; a branch push alone does not, so
-# one commit does not run the gate twice. Run it by hand on a branch with no
-# pull request.
+# It runs on each push to main. The release pipeline builds the newest commit
+# of main whose push run passed. A branch runs it through its pull request; a
+# branch push alone does not, so one commit does not run the gate twice. Run
+# it by hand on a branch with no pull request.
 on:
   pull_request:
-  workflow_call:
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       full:
@@ -17,11 +18,12 @@ on:
         type: boolean
         default: false
 
-# The name of the caller is in the group, so a manual run and the gate of a
-# push do not cancel each other.
+# A push to main does not cancel the gate of the commit before it, so main
+# always gets a result on a busy day. The event is in the group, so a manual
+# run does not replace a push run that waits.
 concurrency:
-  group: check-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: check-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
   # Plain tests on Linux, in two shards. The race jobs below run in parallel

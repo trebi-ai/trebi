@@ -50,10 +50,9 @@ user links it in the UI. The full scheme is
 `../docs/plans/2026-09-19-open-core-build.md`.
 
 `.github/workflows/check.yml` is the gate: test, lint, and side checks such as
-the fixture-backed `-tags ui` build. It runs on PRs and on branch pushes. On `main` it runs
-inside `.github/workflows/dispatch.yml`, which then tells `trebi-pro` to
-release that commit. `trebi-pro` builds that exact commit and tags it here
-after its builds pass.
+the fixture-backed `-tags ui` build. It runs on PRs and on each push to `main`.
+`trebi-pro` releases the newest commit of `main` that passed it, in batches,
+and tags that commit here after its builds pass.
 
 - A binary reports `version` and its `edition`. It also reports `ui_version` on
   `/v1/system/health` and `/v1/system/overview` when a SPA is embedded; the

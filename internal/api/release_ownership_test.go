@@ -17,24 +17,16 @@ func TestRepositoryDoesNotRelease(t *testing.T) {
 	}
 }
 
-// A commit on main must pass the gate before it is dispatched, because
-// trebi-pro tags it and releases it unseen. dispatch.yml calls check.yml and
-// the dispatch job waits on it.
-func TestMainIsGatedBeforeDispatch(t *testing.T) {
+// trebi-pro releases the newest commit of main whose push run of check.yml
+// passed. Without that run nothing ships.
+func TestMainRunsTheGate(t *testing.T) {
 	t.Parallel()
-	data, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "dispatch.yml"))
+	data, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "check.yml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	src := string(data)
-	if !strings.Contains(src, "uses: ./.github/workflows/check.yml") {
-		t.Fatal("dispatch.yml must run the gate")
-	}
-	if !strings.Contains(src, "needs: [gate]") {
-		t.Fatal("dispatch.yml must dispatch only after the gate passes")
-	}
-	if !strings.Contains(src, "branches: [main]") {
-		t.Fatal("dispatch.yml must trigger on main")
+	if !strings.Contains(string(data), "  push:\n    branches: [main]\n") {
+		t.Fatal("check.yml must run on a push to main")
 	}
 }
 
