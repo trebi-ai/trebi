@@ -22,6 +22,9 @@ func TestSchemaCoversEveryKey(t *testing.T) {
 		if !slices.Contains(types, k.Type) {
 			t.Errorf("%s: type %q", k.Key, k.Type)
 		}
+		if k.Description == "" || strings.HasPrefix(k.Description, "Bridge resource ") {
+			t.Errorf("%s: no written description", k.Key)
+		}
 	}
 	if !ids["user"] {
 		t.Error("section user is missing")
