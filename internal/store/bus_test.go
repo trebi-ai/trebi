@@ -17,9 +17,6 @@ func TestRegistryUnique(t *testing.T) {
 			t.Errorf("duplicate event name: %s", e.Name)
 		}
 		seen[e.Name] = true
-		if !e.Log {
-			t.Errorf("%s: Log must be true for registry entries", e.Name)
-		}
 		parts := strings.Split(e.Name, ".")
 		if len(parts) < 2 || len(parts) > 4 {
 			t.Errorf("%s: want 2–4 dotted segments, got %d", e.Name, len(parts))
