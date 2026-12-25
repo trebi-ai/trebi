@@ -14,7 +14,6 @@ screens/
       01-boot.txt         # numbered frames in pane order: <NN>-<state>.txt
       02-ready.txt
       info.txt            # cli version, date, geometry, exact command
-  _capture/               # raw capture-tui output, pruned before promotion
 ```
 
 A single-frame fixture is just a one-frame scenario.
@@ -45,22 +44,19 @@ assert the coarse screen classifier instead.
 
 ## Capturing
 
-```
-./scripts/capture-tui <tool> <scenario> [--max-secs 120] -- <command...>
-```
-
 - Fixed 120x40 geometry — wrapping is part of the fixture.
 - Runs in a temp dir with `~/.trebi/bin` stripped from PATH: fixtures reflect
   the stock TUI, not the trebi shim (hooks are Track B).
-- A new frame is written whenever the pane content changes; interact with the
-  TUI normally (`trebi visor session attach <id>`) — splash, dialogs, and ready all
-  land in one recording.
-- Afterwards: prune mid-render/duplicate frames, rename survivors to
-  `<NN>-<state>.txt`, review for secrets, move the directory here.
+- Save one frame for each change of the pane content; interact with the
+  TUI normally (`trebi visor session attach <id>`). Splash, dialogs, and ready all
+  belong to one scenario. The ignored folder `_capture/` is for the raw frames.
+- Afterwards: remove mid-render and duplicate frames, name the others
+  `<NN>-<state>.txt`, and move them here. A frame must not hold a secret or a
+  real mail address: use an address of the same length under `example.com`.
 
 ## Rules
 
-- Frames stay byte-exact as captured — no normalization. Screen text
+- Frames stay byte-exact as captured, except a replaced address — no normalization. Screen text
   has no ANSI escapes; box-drawing characters are literal text and the
   substring predicates handle them.
 - claude's `bypass-permissions` dialog only appears before the first global

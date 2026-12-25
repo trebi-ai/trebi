@@ -45,3 +45,6 @@ __pycache__/
 # Claude fixture generator (dev/CI only; fixtures themselves are checked in)
 scripts/gen-claude-fixtures/node_modules/
 scripts/gen-claude-fixtures/.work/
+
+# Raw screen captures; only the reviewed frames are checked in
+internal/agentcli/testdata/screens/_capture/

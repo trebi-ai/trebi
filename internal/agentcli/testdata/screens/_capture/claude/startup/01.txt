@@ -1,2 +1,0 @@
-claude --dangerously-skip-permissions
-sh-3.2$ claude --dangerously-skip-permissions
