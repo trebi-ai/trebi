@@ -633,7 +633,7 @@ func firstLine(s string) string {
 	}
 	const max = 200
 	if len(s) > max {
-		s = s[:max]
+		s = strings.ToValidUTF8(s[:max], "") // a cut can split a character
 	}
 	return s
 }

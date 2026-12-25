@@ -4,8 +4,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func TestWaitReadyLoop_StuckTrustIsWaiting(t *testing.T) {
@@ -84,5 +86,12 @@ func TestTrustYesActionsUnnumberedNoFirst(t *testing.T) {
 	acts = TrustYesActions(yes)
 	if len(acts) != 1 || acts[0].Key != "enter" {
 		t.Fatalf("yes highlighted: %+v", acts)
+	}
+}
+
+func TestDialogKeyKeepsWholeCharacters(t *testing.T) {
+	t.Parallel()
+	if key := DialogKey("a"+strings.Repeat("é", 100), Action{Key: "enter"}); !utf8.ValidString(key) {
+		t.Errorf("the key splits a character: %q", key)
 	}
 }

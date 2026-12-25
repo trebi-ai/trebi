@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	config "github.com/trebi-ai/trebi/internal/config"
@@ -126,7 +127,7 @@ func TestListModelsOpencode2(t *testing.T) {
 	stub := `#!/bin/sh
 case "$*" in
 "models --verbose") printf '\nERROR\n  Unrecognized flag: --verbose in command opencode models\n' >&2; exit 1 ;;
-"models") [ -n "$STUB_BROKEN" ] && { printf 'ERROR\n  No provider is logged in\n' >&2; exit 1; }; printf 'xai/grok-4.7\nzai-coding-plan/glm-5.3\n' ;;
+"models") [ -n "$STUB_BROKEN" ] && { printf 'ERROR\n  %s\n' "$STUB_BROKEN" >&2; exit 1; }; printf 'xai/grok-4.7\nzai-coding-plan/glm-5.3\n' ;;
 "debug config") cat <<'JSON'
 ` + opencode2DebugConfigOut + `
 JSON
@@ -154,10 +155,14 @@ esac
 		t.Fatalf("default: %q", got.Default)
 	}
 
-	t.Setenv("STUB_BROKEN", "1")
-	got = ListModels(context.Background(), OpenCode)
-	if got.Error != "exit status 1: No provider is logged in" {
-		t.Fatalf("error: %q", got.Error)
+	for reason, want := range map[string]string{
+		"No provider is logged in": "No provider is logged in",
+		strings.Repeat("é", 150):   strings.Repeat("é", 92), // cut at 200 bytes, between characters
+	} {
+		t.Setenv("STUB_BROKEN", reason)
+		if got := ListModels(context.Background(), OpenCode).Error; got != "exit status 1: "+want {
+			t.Errorf("error: %q", got)
+		}
 	}
 }
 

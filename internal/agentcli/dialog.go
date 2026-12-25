@@ -138,7 +138,7 @@ func dialogFingerprint(screen string) string {
 	n := strings.NewReplacer("❯", " ", "›", " ", "→", " ", "●", " ").Replace(screen)
 	n = flattenScreen(n)
 	if len(n) > 160 {
-		n = n[:160]
+		n = strings.ToValidUTF8(n[:160], "") // a cut can split a character
 	}
 	return n
 }
