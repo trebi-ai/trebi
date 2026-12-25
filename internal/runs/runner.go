@@ -1455,6 +1455,7 @@ func (s *Service) launchPane(ctx context.Context, opts LaunchOpts) (*Run, error)
 	if err := s.panes.Send(ctx, wsRef, command+"\n"); err != nil {
 		return s.failLaunch(ctx, run, wsRef, err)
 	}
+	s.recordHarnessVersion(run.ID, opts.Harness)
 
 	prompt := run.panePrompt(opts)
 	if opts.SkipReady {

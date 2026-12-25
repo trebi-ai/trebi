@@ -220,7 +220,10 @@ type Service struct {
 	recovering map[string]bool // runs that the boot reconcile waits for
 	inProcess  map[string]bool
 	pending    map[string]pendingPrompt
+	// life ends in CloseCLIRuns, which then waits for the lookups.
 	life       context.Context
+	endLife    context.CancelFunc
+	lookups    sync.WaitGroup
 	composer   WakeComposer
 	memRes     MemoryResolver
 	templates  TemplateResolver
@@ -348,11 +351,11 @@ func New(st *store.Store, composer WakeComposer, fs *files.Service) *Service {
 		redactors:    make(map[string]*heldSecrets),
 		redactGrace:  redactGrace,
 		recoverRetry: recoverRetry,
-		life:         context.Background(),
 		composer:     composer,
 		usage:        harness.NewUsageStore(st),
 		relConfig:    config.RelatedDefaults{}.Resolved(),
 	}
+	s.life, s.endLife = context.WithCancel(context.Background())
 	s.relTimeout.Store(int64(relatedTimeout))
 	s.panes = visor.NewPanes(s.SessionHost)
 	return s
@@ -2064,11 +2067,6 @@ func insertRunRow(tx *sql.Tx, run *Run, opts CreateOpts, nowStr string) error {
 		outputsSpec, string(run.OutputsState), 0,
 	)
 	if err != nil {
-		return err
-	}
-	// The version manager keeps harness_state.version current.
-	if _, err := tx.Exec(`UPDATE runs SET harness_version=(SELECT version FROM harness_state WHERE name=?) WHERE id=?`,
-		opts.Harness, run.ID); err != nil {
 		return err
 	}
 	if t := opts.Trigger; t != nil && (t.RouteID != "" || t.Source != "") {

@@ -588,6 +588,7 @@ func (s *Service) launchCLI(ctx context.Context, opts LaunchOpts) (*Run, error) 
 		got, _ := s.Get(ctx, run.ID)
 		return got, nil
 	}
+	s.recordHarnessVersion(run.ID, opts.Harness)
 	s.log.Info("run launched", "id", run.ID, "harness", tool.Name(), "runtime", "cli", "pid", sess.PID())
 	return s.Get(ctx, run.ID)
 }
@@ -1959,11 +1960,14 @@ func (s *Service) attachCLI(ctx context.Context, run *Run) error {
 
 // CloseCLIRuns closes the visor that this process opened (tests). A visor
 // service keeps its sessions. A late worker of a stopped daemon cannot open
-// a second visor on the same home.
+// a second visor on the same home. The version lookups end first, because the
+// caller closes the store next.
 func (s *Service) CloseCLIRuns(ctx context.Context) {
 	s.mu.Lock()
 	s.hostClosed = true
 	s.mu.Unlock()
+	s.endLife()
+	s.lookups.Wait()
 	s.closeOwnHost(ctx)
 }
 

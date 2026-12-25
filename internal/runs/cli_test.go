@@ -85,10 +85,7 @@ func cliFixture(t *testing.T, drv agentwire.Driver) (*runs.Service, *store.Store
 func waitCLIIdle(t *testing.T, svc *runs.Service) {
 	t.Helper()
 	deadline := time.Now().Add(waittest.D(5 * time.Second))
-	for time.Now().Before(deadline) {
-		if svc.CLIActiveCount() == 0 {
-			return
-		}
+	for svc.CLIActiveCount() > 0 && time.Now().Before(deadline) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	svc.CloseCLIRuns(context.Background())
@@ -1827,5 +1824,70 @@ func TestCLIRunTrebiMCP(t *testing.T) {
 			}
 		}
 		waitTerminal(t, svc, run.ID)
+	}
+}
+
+// versionVisor answers the version of a harness after launched closes.
+type versionVisor struct {
+	*agentvisor.Visor
+	launched, ended chan struct{}
+}
+
+func (v versionVisor) Harness(ctx context.Context, _ string) (agentvisor.Harness, error) {
+	defer close(v.ended)
+	select {
+	case <-v.launched:
+		return agentvisor.Harness{Version: "1.2.3"}, nil
+	case <-ctx.Done():
+		return agentvisor.Harness{}, ctx.Err()
+	}
+}
+
+// The launch does not wait for the version, and a close ends the lookup.
+func TestRunHarnessVersion(t *testing.T) {
+	for _, tc := range []struct {
+		name, runtime, want string
+	}{
+		{name: "cli", want: "1.2.3"},
+		{name: "terminal", runtime: "tui", want: "1.2.3"},
+		{name: "no answer"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			drv := agentwire.FakeDriver{Script: `read -r line
+echo '{"type":"result","subtype":"success"}'`}
+			svc, _, _ := cliFixture(t, drv)
+			o := agentvisor.Options{Home: home.VisorDir(), Drivers: map[string]agentwire.Driver{"claude": drv}}
+			visor.Configure(&o)
+			v, err := agentvisor.New(context.Background(), o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = v.Close(context.Background()) })
+			vv := versionVisor{Visor: v, launched: make(chan struct{}), ended: make(chan struct{})}
+			svc.SetSessionHost(vv)
+			run := launchCLIJob(t, svc, func(o *runs.LaunchOpts) { o.Runtime, o.SkipReady = tc.runtime, tc.runtime == "tui" })
+			if tc.runtime == "" {
+				if run = waitTerminal(t, svc, run.ID); run.Status != runs.StatusComplete {
+					t.Fatalf("status = %s (%s)", run.Status, run.EndReason)
+				}
+			}
+			if tc.want != "" {
+				close(vv.launched)
+				for deadline := time.Now().Add(waittest.D(5 * time.Second)); run.HarnessVersion == "" && time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+					if run, err = svc.Get(context.Background(), run.ID); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			svc.CloseCLIRuns(context.Background())
+			select {
+			case <-vv.ended:
+			default:
+				t.Fatal("the close did not end the lookup")
+			}
+			if run.HarnessVersion != tc.want {
+				t.Fatalf("harness version = %q, want %q", run.HarnessVersion, tc.want)
+			}
+		})
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	config "github.com/trebi-ai/trebi/internal/config"
 
@@ -95,6 +96,33 @@ func (s *Service) closeOwnHost(ctx context.Context) {
 			s.log.Warn("close the session host", "err", err)
 		}
 	}
+}
+
+// harnessVersionTimeout limits the version check of a new run.
+const harnessVersionTimeout = 5 * time.Second
+
+// recordHarnessVersion writes the version of the program that the run uses.
+// The lookup can start the vendor program, so the launch does not wait for it.
+// Only the visor of the daemon answers: a visor in this process belongs to a
+// test.
+func (s *Service) recordHarnessVersion(runID, name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v, ok := s.host.(harness.Visor)
+	if !ok || s.ownHost != nil || s.hostClosed {
+		return
+	}
+	s.lookups.Go(func() {
+		ctx, cancel := context.WithTimeout(s.life, harnessVersionTimeout)
+		defer cancel()
+		h, err := v.Harness(ctx, name)
+		if err == nil && h.Version != "" {
+			_, err = s.st.DB().ExecContext(ctx, `UPDATE runs SET harness_version=? WHERE id=?`, h.Version, runID)
+		}
+		if err != nil && s.life.Err() == nil {
+			s.log.Warn("save the harness version of a run", "run_id", runID, "harness", name, "err", err)
+		}
+	})
 }
 
 // setRunVisor records the visor session of a run and the last event that the
