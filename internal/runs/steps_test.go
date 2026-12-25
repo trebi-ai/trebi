@@ -299,13 +299,6 @@ func TestStepRunLost(t *testing.T) {
 	}
 }
 
-// connSteps is a command step and a check step that print the env of the
-// connections chat and db and call the program of chat.
-func connSteps() string {
-	const show = `printf '%s|%s|' "$CHAT_KEY" "$DB_KEY"; chat-tool`
-	return stepText("id: a\n    run: "+show, "id: b\n    run: "+show+"\n    match: 'true'")
-}
-
 // TestStepRunUsesConnections: a command step and a check step get the env
 // and the programs of the connections of the agent and of the job, and the
 // run records them.
@@ -730,4 +723,11 @@ func (c *stepConns) ResolveActions(_ context.Context, _ string, names []string, 
 // GrantActions gives read access to mail, the trigger connection.
 func (c *stepConns) GrantActions(_ context.Context, _, connector string) (*runs.ConnectorAction, error) {
 	return &runs.ConnectorAction{ID: "con_" + connector, Slug: connector, Title: "Mail"}, nil
+}
+
+// connSteps is a command step and a check step that print the env of the
+// connections chat and db and call the program of chat.
+func connSteps() string {
+	const show = `printf '%s|%s|' "$CHAT_KEY" "$DB_KEY"; chat-tool`
+	return stepText("id: a\n    run: "+show, "id: b\n    run: "+show+"\n    match: 'true'")
 }

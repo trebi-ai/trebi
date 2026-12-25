@@ -123,6 +123,21 @@ rows = read_errors(inputs["bucket"])
 json.dump({"rows": len(rows), "first": rows[0] if rows else ""}, sys.stdout)  # the outputs
 ```
 
+### Use a connection
+
+A command step and a check step have the connections of the job: those of the kit of the owner agent, and those of the `connectors:` list of `JOB.md`. They get the programs, the login, and the send mode of each connection, as an agent run of the job does. A fixed message needs no agent:
+
+```yaml
+connectors: [slack]
+steps:
+  - id: tell
+    run: trebi channel send --via slack --to '#ops' --text "The backup is done"
+```
+
+An `env:` of the job or of the step wins over the environment of a connection. Trebi hides the secrets of a connection in the log and in the printed output. A connection with no login ends the run before its first step, with the end reason `connector_login`. Log in, then use `trebi runs retry <run>`.
+
+When a step uses a connection that the job does not have, Trebi refuses the call. The step then ends with the reason `access` and the text "This job has no access to Slack.", and it gets no other try. Add the connection to `connectors:` of the job, then retry from the step. A command that handles the refusal and exits 0 passes.
+
 ## Test one step
 
 ```bash
@@ -174,7 +189,7 @@ trebi runs logs <run> --step upload --try 2 --output
 trebi runs logs <run> --step upload --follow
 ```
 
-`runs steps` lists each step with its status and its tries. A try holds its exit code, its end reason, its error, and the start of its printed output. The end reasons of a try are `exit`, `timeout`, `output`, `match`, `spawn`, `lost`, `kill`, `no_match`, `if`, `bypass`, and `child`.
+`runs steps` lists each step with its status and its tries. A try holds its exit code, its end reason, its error, and the start of its printed output. The end reasons of a try are `exit`, `timeout`, `output`, `match`, `spawn`, `lost`, `kill`, `no_match`, `if`, `bypass`, `child`, and `access`. With `access`, `refused` names the connection that the job does not have.
 
 `runs logs --step` prints the log of one try. `--try 2` selects the second try. With no `--try`, you get the last try. `--output` prints the printed output in place of the log. `--follow` prints each new line until the run ends.
 

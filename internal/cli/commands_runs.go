@@ -320,8 +320,8 @@ func runPlace(w io.Writer, run map[string]any) {
 	if step, parent := mapStr(run, "parent_step_id"), mapStr(run, "parent_run_id"); step != "" && parent != "" {
 		fmt.Fprintf(w, "step: %s of run %s\n", step, parent)
 	}
-	if mapStr(run, "runtime") == runs.RuntimeSteps {
-		fmt.Fprintf(w, "prompt steps cost: $%.4f\n", run["step_cost_usd"])
+	if cost, ok := run["step_cost_usd"].(float64); ok && mapStr(run, "runtime") == runs.RuntimeSteps {
+		fmt.Fprintf(w, "prompt steps cost: $%.4f\n", cost)
 	}
 }
 

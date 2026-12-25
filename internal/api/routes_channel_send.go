@@ -50,7 +50,7 @@ func (s *Server) refuseOutsideKit(w http.ResponseWriter, r *http.Request, inst s
 	if inKit && visible {
 		return false
 	}
-	if visible {
+	if visible && !connectors.Native(inst) {
 		s.runs.RecordRefused(r.Context(), a.RunID, runs.AccessEntry{ID: inst, Slug: slug, Title: cmp.Or(s.connectors.Title(inst), slug)})
 	}
 	writeForbidden(w, "the run has no access to this connection: "+slug+". Add "+slug+" to the connectors of the job or agent")

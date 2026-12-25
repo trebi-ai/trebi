@@ -28,6 +28,7 @@ type runTestServer struct {
 	statuses map[string][]string
 	outcome  string
 	runtime  string
+	stepCost float64 // left out when 0, as the daemon does
 	polls    int
 	waitMS   []string
 	jobRuns  []string // newest first, as GET /v1/runs returns them
@@ -87,6 +88,22 @@ func TestJobRunWaitPrintsResult(t *testing.T) {
 	}
 }
 
+// TestRunsShowStepCost: a step run shows the cost of its prompt steps only
+// when it has one.
+func TestRunsShowStepCost(t *testing.T) {
+	for _, tc := range []struct {
+		cost float64
+		want string
+	}{{0, ""}, {0.0123, "prompt steps cost: $0.0123\n"}} {
+		s := newRunTestServer(t)
+		s.runtime, s.stepCost = "steps", tc.cost
+		out, err := runCLI(t, s.client(), "runs", "show", testRunA)
+		if line, _, _ := strings.Cut(out, "{"); err != nil || line != tc.want {
+			t.Fatalf("cost %v: %q (err %v), want %q", tc.cost, line, err, tc.want)
+		}
+	}
+}
+
 func newRunTestServer(t *testing.T) *runTestServer {
 	t.Helper()
 	s := &runTestServer{statuses: map[string][]string{}, runtime: "cli"}
@@ -142,6 +159,9 @@ func newRunTestServer(t *testing.T) *runTestServer {
 				}
 			}
 			run := map[string]any{"id": id, "job": "report", "status": status, "runtime": s.runtime}
+			if s.stepCost > 0 {
+				run["step_cost_usd"] = s.stepCost
+			}
 			if s.outcome != "" {
 				run["outcome"] = map[string]any{"status": s.outcome}
 			}

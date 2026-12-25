@@ -3,6 +3,7 @@ package runs_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"os"
 	"path/filepath"
@@ -155,6 +156,57 @@ func TestPromptStepChildRun(t *testing.T) {
 	}
 	if got := children(t, p.svc, run.ID); len(got) != 1 || got[0].ID != child.ID {
 		t.Fatalf("children: %+v", got)
+	}
+}
+
+// noChildren is a launcher of child runs that counts its calls and starts
+// nothing.
+type noChildren struct {
+	runs.StepChildren
+	calls atomic.Int32
+}
+
+func (n *noChildren) PromptStep(context.Context, runs.StepLaunch) (*runs.Run, error) {
+	n.calls.Add(1)
+	return nil, errors.New("launched")
+}
+
+func (n *noChildren) JobStep(context.Context, runs.StepLaunch) (string, error) {
+	n.calls.Add(1)
+	return "", errors.New("launched")
+}
+
+// TestChildStepMissingInput: a Prompt step or a Job step whose input reads a
+// step that did not run fails and starts no child. The run ends by the
+// on_fail of the step.
+func TestChildStepMissingInput(t *testing.T) {
+	const skipped = "id: a\n    run: echo\n    if: 'false'\n    outputs: {x: {type: string}}"
+	for _, tc := range []struct {
+		name, step string
+		status     runs.Status
+	}{
+		{"a Prompt step", "prompt: Say hi.", runs.StatusFailed},
+		{"a Job step", "job: pick", runs.StatusFailed},
+		{"a Prompt step with on_fail", "prompt: Say hi.\n    on_fail: continue", runs.StatusComplete},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, _, _ := stepsFixture(t, stepJobs{"demo": stepText(skipped, "id: b\n    inputs: {x: steps.a.x}\n    "+tc.step)})
+			none := &noChildren{}
+			svc.SetStepChildren(none)
+			run := launchSteps(t, svc, "demo")
+			done := waitTerminal(t, svc, run.ID)
+			rows := stepRows(t, svc, run.ID)
+			if n := none.calls.Load(); n != 0 {
+				t.Errorf("the launcher got %d calls, want none", n)
+			}
+			if len(rows) != 2 || rows[1].Status != runs.StepFailed || rows[1].EndReason != runs.StepEndSpawn ||
+				rows[1].Error != "The step did not start: the step needs a value that is not there: step a did not give steps.a.x" {
+				t.Errorf("rows: %+v", rows)
+			}
+			if done.Status != tc.status {
+				t.Errorf("run: %s/%s", done.Status, done.EndReason)
+			}
+		})
 	}
 }
 

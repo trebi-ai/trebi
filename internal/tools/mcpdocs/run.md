@@ -96,7 +96,7 @@ Replay one finished run from its first prompt.
 - `id` (string, required): run id.
 
 ### retry
-Retry one failed run from the point of failure. For a job that runs steps, the new run starts again at the step that failed, with the results of the steps before it. The reply is `{action: "retry_from_step", run, from_step, copied_steps}`.
+Retry one failed run from the point of failure. For a job that runs steps, the new run starts again at the step that failed, with the results of the steps before it. The reply is `{action: "retry_from_step", run, from_step, copied_steps}`. A step run that a missing login (`connector_login`) or a locked secret source (`secrets_locked`) ended before its first step starts again from the start, and the reply is the new run.
 - `id` (string, required): run id.
 - `from_step` (string, optional): a step id: start again at this step. The steps before it must have a result in the run. The job file must still have the step.
 
@@ -121,7 +121,7 @@ Read what a run gave, or what one step of a steps run gave. The response has `ru
 - `try` (number, optional): the try of the step; the default is the last try.
 
 ### steps
-List the steps of a run of a job that runs steps. The reply is `{run_id, runtime, steps, help}`. Each step has `step`, `index`, `name`, `type`, `status` (`pending`, `running`, `ok`, `failed`, `skipped`, `copied`, or `not_run`), `outputs`, `summary` (the short result), `duration_ms`, `cost_usd`, `max_tries`, `inputs`, `secrets`, `match`, `tries`, `copied_from`, `child_run_id`, and `job_agent`. Each try has `try`, `status`, `end_reason`, `exit_code`, `error`, `started_at`, `ended_at`, `duration_ms`, `retry_at`, `log_bytes`, `out_bytes`, `stdout` (the start of the printed output), `outputs`, and `match`. `help` is the run that answers the help message about the failure of the run: `{agent, status, end_reason, duration_ms, cost_usd, text}`, or null. A run with no steps returns 409 `conflict`.
+List the steps of a run of a job that runs steps. The reply is `{run_id, runtime, steps, help}`. Each step has `step`, `index`, `name`, `type`, `status` (`pending`, `running`, `ok`, `failed`, `skipped`, `copied`, or `not_run`), `outputs`, `summary` (the short result), `duration_ms`, `cost_usd`, `max_tries`, `inputs`, `secrets`, `match`, `tries`, `copied_from`, `child_run_id`, and `job_agent`. Each try has `try`, `status`, `end_reason`, `exit_code`, `error`, `started_at`, `ended_at`, `duration_ms`, `retry_at`, `log_bytes`, `out_bytes`, `stdout` (the start of the printed output), `outputs`, `match`, and `refused`. `refused` is the connection that Trebi refused the try, `{id, slug, title}`, or null. A try that failed on it has the end reason `access`: add the connection to `connectors` of the job, then retry from the step. `help` is the run that answers the help message about the failure of the run: `{agent, status, end_reason, duration_ms, cost_usd, text}`, or null. A run with no steps returns 409 `conflict`.
 - `id` (string, required): run id.
 
 ### step_log

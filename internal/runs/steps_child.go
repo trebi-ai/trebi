@@ -85,31 +85,32 @@ func sweepRoles() []string { return []string{RoleStep, "", RoleTest} }
 
 // startChildTry opens the row of a try of a step that runs a child run: a
 // Prompt step or a Job step. It gives the row and what the launch of the
-// child needs. ended is true when the try ended at once, or when ctx ended.
-func (r *stepRun) startChildTry(ctx context.Context, st job.Step, idx, try int, sc stepScope) (row RunStep, sl StepLaunch, ended bool) {
+// child needs. started is false when the child must not start; then stopped is
+// true when ctx ended.
+func (r *stepRun) startChildTry(ctx context.Context, st job.Step, idx, try int, sc stepScope) (row RunStep, sl StepLaunch, started, stopped bool) {
 	row = RunStep{RunID: r.run.ID, StepID: st.ID, Try: try, Index: idx, Type: st.Type(), Status: StepRunning, StartedAt: time.Now().UTC()}
 	if r.svc.children == nil {
-		return row, sl, r.spawnFail(ctx, row, stepSpawnText+errNoStepChildren, false)
+		return row, sl, false, r.spawnFail(ctx, row, stepSpawnText+errNoStepChildren, false)
 	}
 	inputs, err := st.InputValues(job.StdinValues{Inputs: r.run.Inputs, Declared: r.plan.Inputs, Steps: sc.Steps, Run: sc.Run})
 	if err != nil {
-		return row, sl, r.spawnFail(ctx, row, stepSpawnText+err.Error(), false)
+		return row, sl, false, r.spawnFail(ctx, row, stepSpawnText+err.Error(), false)
 	}
-	started := stepEvent("run.step.started", r.run, row,
+	ev := stepEvent("run.step.started", r.run, row,
 		map[string]string{"type": string(row.Type), "job_id": r.run.JobID, "workspace": r.run.Workspace})
-	if r.write(ctx, row, false, started) {
-		return row, sl, true
+	if r.write(ctx, row, false, ev) {
+		return row, sl, false, true
 	}
-	return row, StepLaunch{Parent: r.run, Step: st, Try: try, StepInputs: inputs, Values: job.CommandValues{Inputs: r.run.Inputs, Steps: sc.Steps, Run: sc.Run}}, false
+	return row, StepLaunch{Parent: r.run, Step: st, Try: try, StepInputs: inputs, Values: job.CommandValues{Inputs: r.run.Inputs, Steps: sc.Steps, Run: sc.Run}}, true, false
 }
 
 // runPromptTry runs one try of a Prompt step: it starts the child run of the
 // step, links it to the row, and ends the row from the child. stopped is true
 // when ctx ended.
 func (r *stepRun) runPromptTry(ctx context.Context, st job.Step, idx, try int, sc stepScope) bool {
-	row, sl, ended := r.startChildTry(ctx, st, idx, try, sc)
-	if ended {
-		return true
+	row, sl, started, stopped := r.startChildTry(ctx, st, idx, try, sc)
+	if !started {
+		return stopped
 	}
 	child, err := r.svc.children.PromptStep(ctx, sl)
 	if child != nil {
@@ -136,9 +137,9 @@ func (r *stepRun) runPromptTry(ctx context.Context, st job.Step, idx, try int, s
 // queue row to the row, and ends the row from the called run. stopped is true
 // when ctx ended.
 func (r *stepRun) runJobTry(ctx context.Context, st job.Step, idx, try int, sc stepScope) bool {
-	row, sl, ended := r.startChildTry(ctx, st, idx, try, sc)
-	if ended {
-		return true
+	row, sl, started, stopped := r.startChildTry(ctx, st, idx, try, sc)
+	if !started {
+		return stopped
 	}
 	queueID, err := r.svc.children.JobStep(ctx, sl)
 	if err != nil {
