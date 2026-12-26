@@ -208,7 +208,7 @@ Run `trebi app check --fix <dir>` before a save. It formats the code, fixes the 
 
 ## 23. Save
 
-Save the whole folder as one version: `trebi artifact put <name> --dir <dir> --mode replace --note "<what changed>"`. `--mode replace` makes the new version equal to the folder, so a file that you deleted goes. One request makes one version. Write the note in plain words for a person. Put all changes in one save. Do not save one file at a time: each save runs the check. Save a picture or another binary file with the folder, never as base64 text in a tool call. Do not send files to the address of Trebi with curl.
+Save the whole folder as one version: `trebi artifact put <name> --dir <dir> --mode replace --base <version that you pulled> --note "<what changed>"`. Leave out `--base` for a new app. In a run, the folder must be inside the working folder of the run, so pull the app into a temporary folder there, and delete it after the save. `--mode replace` makes the new version equal to the folder, so a file that you deleted goes. One request makes one version. Write the note in plain words for a person. Put all changes in one save. Do not save one file at a time: each save runs the check. Save a picture or another binary file with the folder, never as base64 text in a tool call. Do not send files to the address of Trebi with curl.
 
 ## 24. When a check fails
 

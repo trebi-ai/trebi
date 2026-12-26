@@ -41,7 +41,7 @@ func (r *runsRig) activityRows(t *testing.T, id string) []Activity {
 	return rows
 }
 
-// TestRunActionsOwnerAndListed proves the actions of a run: the owner agent, a job of the owner agent, and an agent that a person added get the skill and the prompt line of the app. Another agent gets none.
+// TestRunActionsOwnerAndListed proves the actions of a run: the owner agent, a job of the owner agent, and an agent that a person added get the skill and the prompt line of the app. Only the runs of the owner agent get the line that lets them change the app. Another agent gets none.
 func TestRunActionsOwnerAndListed(t *testing.T) {
 	r, designs := newRunsRig(t)
 	ctx := context.Background()
@@ -50,13 +50,14 @@ func TestRunActionsOwnerAndListed(t *testing.T) {
 	}
 	skill := filepath.Join(home.AppVersionDir(designs, 1), "skill")
 	hint := "Designs app: read the skill designs first. Run a tool with `trebi app tool designs <tool> [args]`. Tools: designs: Make, check and build a design. List what the app can do with `trebi app ops designs`, and run one with `trebi app call designs <op>`."
-	for _, c := range []struct{ name, job string }{{"the owner agent", "agt_ellis"}, {"a job of the owner agent", "jb_ellis_report"}, {"an agent that a person added", "agt_cmo"}} {
+	const own = " You own this app: when a person asks for a change of the app, make it and save a new version. Read the skill trebi-apps first."
+	for _, c := range []struct{ name, job, hint string }{{"the owner agent", "agt_ellis", hint + own}, {"a job of the owner agent", "jb_ellis_report", hint + own}, {"an agent that a person added", "agt_cmo", hint}} {
 		actions, err := r.apps.RunActions(ctx, "ws1", c.job)
 		if err != nil || len(actions) != 1 {
 			t.Fatalf("%s: %d actions %v, want one", c.name, len(actions), err)
 		}
 		a := actions[0]
-		if a.ID != "app:designs" || a.Slug != "designs" || a.Title != "Designs" || !a.App || a.Skill != "designs" || a.SkillDir != skill || a.Hint != hint ||
+		if a.ID != "app:designs" || a.Slug != "designs" || a.Title != "Designs" || !a.App || a.Skill != "designs" || a.SkillDir != skill || a.Hint != c.hint ||
 			a.Env != nil || a.BinDir != "" || a.MCP != nil || a.Note != "" {
 			t.Fatalf("%s: the action = %+v", c.name, a)
 		}
@@ -71,27 +72,27 @@ func TestRunActionsOwnerAndListed(t *testing.T) {
 		t.Fatalf("another workspace: %d actions %v", len(actions), err)
 	}
 
-	// A page app with no skill folder gives no action. With a skill folder, it gives its skill: its files come from the store, because a page app has no install.
+	// A page app with no skill folder gives its owner only the line that lets it change the app. With a skill folder, it gives its skill: its files come from the store, because a page app has no install.
 	if _, err := saveAs(r.appServices, "ws1", "notes", pageFiles(), ellisOrigin); err != nil {
 		t.Fatal(err)
 	}
 	actions, err := r.apps.RunActions(ctx, "ws1", "agt_ellis")
-	if err != nil || len(actions) != 1 {
-		t.Fatalf("a page app with no skill folder: %d actions %v", len(actions), err)
+	if err != nil || len(actions) != 2 || actions[1].SkillDir != "" || actions[1].Hint != "Notes app:"+own {
+		t.Fatalf("a page app with no skill folder: %+v %v", actions, err)
 	}
 	page, err := saveAs(r.appServices, "ws1", "page", withFile(pageFiles(), "skill/SKILL.md", "---\nname: page\ndescription: A page.\n---\n\nRead me.\n"), ellisOrigin)
 	if err != nil {
 		t.Fatal(err)
 	}
 	actions, err = r.apps.RunActions(ctx, "ws1", "agt_ellis")
-	if err != nil || len(actions) != 2 || actions[1].ID != "app:page" || actions[1].Skill != "page" ||
-		actions[1].SkillDir != filepath.Join(home.AppVersionDir(page.ArtifactID, 1), "skill") || actions[1].Hint != "Notes app: read the skill page first." {
+	if err != nil || len(actions) != 3 || actions[2].ID != "app:page" || actions[2].Skill != "page" ||
+		actions[2].SkillDir != filepath.Join(home.AppVersionDir(page.ArtifactID, 1), "skill") || actions[2].Hint != "Notes app: read the skill page first."+own {
 		t.Fatalf("a page app with a skill folder: %+v %v", actions, err)
 	}
 	if got := filesUnder(t, home.AppVersionDir(page.ArtifactID, 1)); !slices.Equal(got, []string{"index.html", "skill/SKILL.md", "trebi.json"}) {
 		t.Fatalf("the version folder of the page app holds %v", got)
 	}
-	if actions, err = r.apps.RunActions(ctx, "ws1", "agt_ellis"); err != nil || len(actions) != 2 {
+	if actions, err = r.apps.RunActions(ctx, "ws1", "agt_ellis"); err != nil || len(actions) != 3 {
 		t.Fatalf("a second launch: %d actions %v", len(actions), err)
 	}
 
@@ -106,14 +107,14 @@ func TestRunActionsOwnerAndListed(t *testing.T) {
 	if app, err := r.apps.Get(ctx, designs); err != nil || app.InstallError == "" {
 		t.Fatalf("the install of the app: %+v %v", app, err)
 	}
-	if actions, err = r.apps.RunActions(ctx, "ws1", "agt_ellis"); err != nil || len(actions) != 1 || actions[0].ID != "app:page" {
+	if actions, err = r.apps.RunActions(ctx, "ws1", "agt_ellis"); err != nil || len(actions) != 2 || actions[1].ID != "app:page" {
 		t.Fatalf("an app with a failed install: %+v %v", actions, err)
 	}
 	r.bun.heal()
 	if err := r.apps.Reconcile(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if actions, err = r.apps.RunActions(ctx, "ws1", "agt_ellis"); err != nil || len(actions) != 2 {
+	if actions, err = r.apps.RunActions(ctx, "ws1", "agt_ellis"); err != nil || len(actions) != 3 {
 		t.Fatalf("the app after the repair: %+v %v", actions, err)
 	}
 }

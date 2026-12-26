@@ -187,15 +187,25 @@ func (s *Service) agentOf(ctx context.Context, jobID string) (string, error) {
 	return row.OwnerID, nil
 }
 
-// Uses reports whether the agent owns the app or a person added it to the app.
-func (s *Service) Uses(ctx context.Context, artifactID, agent string) (bool, error) {
+// owns reports whether the agent owns the app.
+func (s *Service) owns(ctx context.Context, artifactID, agent string) (bool, error) {
 	var yes bool
-	err := s.st.DB().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM artifacts WHERE id=? AND owner_kind=? AND owner_id=?)
-		OR EXISTS(SELECT 1 FROM app_agents WHERE artifact_id=? AND agent_id=?)`, artifactID, artifacts.OwnerAgent, agent, artifactID, agent).Scan(&yes)
+	err := s.st.DB().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM artifacts WHERE id=? AND owner_kind=? AND owner_id=?)`,
+		artifactID, artifacts.OwnerAgent, agent).Scan(&yes)
 	return yes, err
 }
 
-// RunActions gives the action of each app of a workspace that the agent of a run uses: the apps of its owner agent, and the apps that list it. An action holds the skill of the app and a prompt line that names its tool command. An app gives no action while its saved version is not installed, and when it has no operation and no skill folder. Errors: store errors, and the errors of the directory.
+// Uses reports whether the agent owns the app or a person added it to the app.
+func (s *Service) Uses(ctx context.Context, artifactID, agent string) (bool, error) {
+	yes, err := s.owns(ctx, artifactID, agent)
+	if yes || err != nil {
+		return yes, err
+	}
+	err = s.st.DB().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM app_agents WHERE artifact_id=? AND agent_id=?)`, artifactID, agent).Scan(&yes)
+	return yes, err
+}
+
+// RunActions gives the action of each app of a workspace that the agent of a run uses: the apps of its owner agent, and the apps that list it. An action holds the skill of the app and a prompt line that names its tool command. The line tells the owner agent that it can change the app. An app gives no action while its saved version is not installed, and when another agent owns it and it has no operation and no skill folder. Errors: store errors, and the errors of the directory.
 func (s *Service) RunActions(ctx context.Context, workspaceID, jobID string) ([]runs.ConnectorAction, error) {
 	agent, err := s.agentOf(ctx, jobID)
 	if err != nil || agent == "" {
@@ -214,10 +224,15 @@ func (s *Service) RunActions(ctx context.Context, workspaceID, jobID string) ([]
 	}
 	out := []runs.ConnectorAction{}
 	for _, a := range apps {
-		if installReady(a) {
-			if act, ok := s.appAction(ctx, a); ok {
-				out = append(out, act)
-			}
+		if !installReady(a) {
+			continue
+		}
+		owned, err := s.owns(ctx, a.ArtifactID, agent)
+		if err != nil {
+			return nil, err
+		}
+		if act, ok := s.appAction(ctx, a, owned); ok {
+			out = append(out, act)
 		}
 	}
 	return out, nil
@@ -231,8 +246,8 @@ func installReady(a App) bool {
 	return !a.Manifest.HasCode() || isDir(home.AppVersionDir(a.ArtifactID, a.InstalledVersion))
 }
 
-// appAction is the action of an installed app, and false when the app has no operation and no skill folder.
-func (s *Service) appAction(ctx context.Context, a App) (runs.ConnectorAction, bool) {
+// appAction is the action of an installed app, and false when the agent of the run does not own the app and the app has no operation and no skill folder.
+func (s *Service) appAction(ctx context.Context, a App, owned bool) (runs.ConnectorAction, bool) {
 	m := a.Manifest
 	skill := s.skillDir(ctx, a)
 	api, err := versionAPI(a.ArtifactID, a.InstalledVersion)
@@ -240,7 +255,7 @@ func (s *Service) appAction(ctx context.Context, a App) (runs.ConnectorAction, b
 		s.log.WarnContext(ctx, "app operations", "artifact_id", a.ArtifactID, "err", err)
 	}
 	ops := len(m.Tools) > 0 || m.HasRecords() || len(api) > 0
-	if skill == "" && !ops {
+	if skill == "" && !ops && !owned {
 		return runs.ConnectorAction{}, false
 	}
 	var b strings.Builder
@@ -257,9 +272,7 @@ func (s *Service) appAction(ctx context.Context, a App) (runs.ConnectorAction, b
 		fmt.Fprintf(&b, " a tool with `trebi app tool %s <tool> [args]`. Tools: %s", a.Name, toolList(m))
 	}
 	if m.HasRecords() {
-		if len(m.Tools) > 0 && !strings.HasSuffix(b.String(), ".") {
-			b.WriteString(".")
-		}
+		endSentence(&b)
 		var types []string
 		for _, t := range m.Records.Types() {
 			types = append(types, t.Name)
@@ -270,13 +283,21 @@ func (s *Service) appAction(ctx context.Context, a App) (runs.ConnectorAction, b
 		}
 	}
 	if ops {
-		if !strings.HasSuffix(b.String(), ".") && !strings.HasSuffix(b.String(), ":") {
-			b.WriteString(".")
-		}
+		endSentence(&b)
 		fmt.Fprintf(&b, " List what the app can do with `trebi app ops %s`, and run one with `trebi app call %s <op>`.", a.Name, a.Name)
+	}
+	if owned {
+		b.WriteString(" You own this app: when a person asks for a change of the app, make it and save a new version. Read the skill trebi-apps first.")
 	}
 	return runs.ConnectorAction{ID: appActionPrefix + a.Name, Slug: a.Name, Title: m.Title, App: true,
 		Skill: a.Name, SkillDir: skill, Hint: b.String()}, true
+}
+
+// endSentence ends the last sentence of a hint. The start "<title> app:" stays open.
+func endSentence(b *strings.Builder) {
+	if s := b.String(); !strings.HasSuffix(s, ".") && !strings.HasSuffix(s, ":") {
+		b.WriteString(".")
+	}
 }
 
 // toolList names each tool of an app with its description.
