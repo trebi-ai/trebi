@@ -337,6 +337,46 @@ func TestCLIStartFailureClassifies(t *testing.T) {
 	}
 }
 
+// TestCLIUnknownLoginStarts starts a run when the login check gives no
+// answer, and raises no login alert. A confirmed missing login stops it.
+func TestCLIUnknownLoginStarts(t *testing.T) {
+	cases := []struct {
+		name   string
+		list   string // what `opencode auth list` does
+		status runs.Status
+		end    runs.EndReason
+		alerts int
+	}{
+		{"unknown", "exit 1", runs.StatusComplete, runs.EndResult, 0},
+		{"missing", "echo '[]'", runs.StatusFailed, runs.EndAuth, 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// The wrapper turns the login check on: a plain FakeDriver skips it.
+			drv := struct{ agentwire.Driver }{agentwire.FakeDriver{Script: `read -r line
+echo '{"type":"result","subtype":"success"}'`}}
+			svc, st, _ := cliFixture(t, drv)
+			bin := t.TempDir()
+			if err := os.WriteFile(filepath.Join(bin, "opencode"), []byte("#!/bin/sh\n"+tc.list+"\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			run := launchCLIJob(t, svc, func(o *runs.LaunchOpts) { o.Harness = "opencode" })
+			done := waitTerminal(t, svc, run.ID)
+			if done.Status != tc.status || done.EndReason != tc.end {
+				t.Fatalf("run: status=%s end=%s, want %s/%s", done.Status, done.EndReason, tc.status, tc.end)
+			}
+			var n int
+			if err := st.DB().QueryRow(`SELECT COUNT(*) FROM event_log WHERE topic='auth.probe.failed'`).Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			if n != tc.alerts {
+				t.Fatalf("auth.probe.failed events = %d, want %d", n, tc.alerts)
+			}
+		})
+	}
+}
+
 // TestCLIKillTreeKillsChild pins process-group kill through the service.
 func TestCLIKillTreeKillsChild(t *testing.T) {
 	svc, _, _ := cliFixture(t, agentwire.FakeDriver{Script: `sleep 60`})

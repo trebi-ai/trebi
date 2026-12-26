@@ -465,8 +465,11 @@ func (s *Service) launchCLI(ctx context.Context, opts LaunchOpts) (*Run, error) 
 				st = harness.VisorToken(probeCtx, v, opts.Harness, tool.AuthCapabilities().TokenEnvKeys, st)
 			}
 		}
+		// A probe that ran out of time proves nothing. Then the run starts, and
+		// a login that is really gone fails it with the vendor error.
+		timedOut := probeCtx.Err() != nil
 		cancel()
-		if !st.OK() {
+		if st.LoggedOut() && !timedOut {
 			hint := st.Hint
 			if hint == "" {
 				hint = "trebi harness auth login " + opts.Harness

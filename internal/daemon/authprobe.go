@@ -47,7 +47,7 @@ func (c *ControlPlane) authProbe(ctx context.Context) {
 		c.log.Debug("auth expiry timer", "harness", name, "in", d)
 	}
 	armExpiry()
-	c.probeBlocked(ctx)
+	c.probeUnconfirmed(ctx)
 
 	w, err := fsnotify.NewWatcher()
 	if err != nil {
@@ -75,7 +75,7 @@ func (c *ControlPlane) authProbe(ctx context.Context) {
 			return
 		case <-ticker.C:
 			clear(probed)
-			c.probeBlocked(ctx)
+			c.probeUnconfirmed(ctx)
 			if w != nil {
 				c.syncCredWatch(w)
 			}
@@ -129,10 +129,10 @@ func harnessOn(name string) bool {
 	return cfg.HarnessEnabled(name)
 }
 
-func (c *ControlPlane) probeBlocked(ctx context.Context) {
-	names, err := c.Harness.BlockedNames(ctx)
+func (c *ControlPlane) probeUnconfirmed(ctx context.Context) {
+	names, err := c.Harness.UnconfirmedNames(ctx)
 	if err != nil {
-		c.log.Warn("list blocked harnesses", "error", err)
+		c.log.Warn("list unconfirmed harnesses", "error", err)
 		return
 	}
 	for _, n := range names {

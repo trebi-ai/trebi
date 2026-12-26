@@ -187,6 +187,8 @@ func TestProbeOpenCode(t *testing.T) {
 		{"ok json", "", opencodeJSON, harness.AuthOK},
 		{"empty json", "opencode/two.json", `[ "$*" = "auth list --standalone --format json" ] && echo '[]'`, harness.AuthMissing},
 		{"failed json", "opencode/two.json", `echo "Managed service port 49374 is already in use" >&2; exit 1`, harness.AuthUnknown},
+		{"failed json, no auth.json", "", `exit 1`, harness.AuthUnknown},
+		{"not installed", "", "", harness.AuthMissing},
 		{"ok 1.x", "opencode/two.json", `echo "2 credentials"`, harness.AuthOK},
 		{"ok table", "opencode/two.json", `printf 'Anthropic         default      stored\nOpenRouter        OpenRouter   stored\n'`, harness.AuthOK},
 		{"old service", "opencode/two.json", `echo "Background service uses an incompatible health protocol."`, harness.AuthUnknown},

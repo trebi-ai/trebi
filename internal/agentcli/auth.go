@@ -625,6 +625,11 @@ func (t opencodeTool) ProbeAuth(ctx context.Context) harness.AuthStatus {
 	if len(ids) > 0 {
 		return unknownFile(st, "auth.json present; auth list unconfirmed")
 	}
+	// OpenCode 2.x can keep its logins only in opencode.db, so a list that
+	// failed does not prove that there is no login.
+	if lookPathTool(name) != "" && !errors.Is(err, agentwire.ErrUnsupported) {
+		return unknownFile(st, "auth list failed")
+	}
 	st.Status = harness.AuthMissing
 	st.Hint = loginHint(name)
 	return st

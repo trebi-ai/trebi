@@ -15,8 +15,15 @@ import (
 	"github.com/trebi-ai/trebi/internal/waittest"
 )
 
-// TestQueueDrain_AuthMissingBlocks proves readiness gate sets status=blocked.
+// TestQueueDrain_AuthMissingBlocks proves readiness gate sets status=blocked,
+// and that a login which is ok or only unconfirmed does not hold the queue.
 func TestQueueDrain_AuthMissingBlocks(t *testing.T) {
+	for _, status := range []string{harness.AuthOK, harness.AuthUnknown} {
+		t.Run(status, func(t *testing.T) { testAuthBlockReleases(t, status) })
+	}
+}
+
+func testAuthBlockReleases(t *testing.T, recovered string) {
 	dir := t.TempDir()
 	home.SetBase(dir)
 	t.Setenv("TREBI_HOME", dir)
@@ -86,9 +93,9 @@ func TestQueueDrain_AuthMissingBlocks(t *testing.T) {
 	}
 
 	stub.mu.Lock()
-	stub.status.Status = harness.AuthOK
+	stub.status.Status = recovered
 	stub.mu.Unlock()
-	if _, err := harness.New(st, nil, harness.Options{}).Stamp(ctx, harness.AuthStatus{Tool: "claude", Status: harness.AuthOK}, harness.SourceProbe); err != nil {
+	if _, err := harness.New(st, nil, harness.Options{}).Stamp(ctx, harness.AuthStatus{Tool: "claude", Status: recovered}, harness.SourceProbe); err != nil {
 		t.Fatal(err)
 	}
 	waittest.UntilWake(quietT{t}, st.BusWake, "the item to leave blocked", func() bool {

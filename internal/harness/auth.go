@@ -55,8 +55,12 @@ type AuthStatus struct {
 	ProbedAt  time.Time  `json:"probed_at,omitempty"`
 }
 
-// OK reports whether the queue gate should pass.
+// OK reports whether the probe confirmed a login.
 func (s AuthStatus) OK() bool { return s.Status == AuthOK }
+
+// LoggedOut reports whether the probe confirmed that there is no usable
+// login. An unknown login is not logged out: the probe could not tell.
+func (s AuthStatus) LoggedOut() bool { return s.Status == AuthMissing || s.Status == AuthExpired }
 
 // AuthCaps is the per-driver declaration of the auth matrix.
 type AuthCaps struct {
@@ -99,8 +103,6 @@ type State struct {
 type StampResult struct {
 	Flipped bool
 	Changed bool
-	PrevOK  bool
-	HadRow  bool
 	OK      bool
 }
 
@@ -197,7 +199,7 @@ func (s *Service) Probe(ctx context.Context, name, source string) (AuthStatus, e
 	if err != nil {
 		return st, err
 	}
-	if !st.OK() && source != SourceLogout && (res.Flipped || !res.HadRow) {
+	if !st.OK() && source != SourceLogout && res.Flipped {
 		if _, err := s.st.Append(ctx, store.BusEvent{
 			Topic: "auth.probe.failed", Entity: "harness", EntityID: name, Action: "updated",
 			Attrs: map[string]string{"harness": name, "source": source, "status": st.Status},
@@ -258,9 +260,12 @@ func (s *Service) Stamp(ctx context.Context, status AuthStatus, source string) (
 		status.ProbedAt = time.Now().UTC()
 	}
 	res.OK = status.OK()
-	flag := 0
+	// NULL is an unknown login. It does not hold the queue.
+	var flag sql.NullInt64
 	if res.OK {
-		flag = 1
+		flag = sql.NullInt64{Int64: 1, Valid: true}
+	} else if status.LoggedOut() {
+		flag = sql.NullInt64{Valid: true}
 	}
 	var expires any
 	expiresStr := ""
@@ -276,16 +281,11 @@ func (s *Service) Stamp(ctx context.Context, status AuthStatus, source string) (
 			COALESCE(auth_expires_at,''), COALESCE(auth_account,'')
 		FROM harness_state WHERE name=?`, status.Tool).
 		Scan(&prev, &prevStatus, &prevDetail, &prevExpires, &prevAccount)
-	switch {
-	case err == nil:
-		res.HadRow = prev.Valid
-		res.PrevOK = prev.Valid && prev.Int64 == 1
-	case err == sql.ErrNoRows:
-		// first stamp
-	default:
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return res, err
 	}
-	res.Flipped = !res.HadRow || res.PrevOK != res.OK
+	first := !prev.Valid && prevStatus == ""
+	res.Flipped = first || prev != flag
 	res.Changed = res.Flipped || prevStatus != status.Status || prevDetail != status.Detail ||
 		prevExpires != expiresStr || prevAccount != status.Account
 
@@ -486,9 +486,10 @@ func (s *Service) EarliestExpiry(ctx context.Context) (name string, at time.Time
 	return soonestName, soonest, rows.Err()
 }
 
-// BlockedNames returns harnesses with auth_ok=0.
-func (s *Service) BlockedNames(ctx context.Context) ([]string, error) {
-	rows, err := s.st.DB().QueryContext(ctx, `SELECT name FROM harness_state WHERE auth_ok=0`)
+// UnconfirmedNames returns the harnesses whose last probe found no login or
+// could not tell. The prober checks them again.
+func (s *Service) UnconfirmedNames(ctx context.Context) ([]string, error) {
+	rows, err := s.st.DB().QueryContext(ctx, `SELECT name FROM harness_state WHERE auth_ok=0 OR auth_status=?`, AuthUnknown)
 	if err != nil {
 		return nil, err
 	}
