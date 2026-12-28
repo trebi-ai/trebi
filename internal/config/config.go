@@ -543,6 +543,9 @@ type ToolPin struct {
 	// Model is the session default model passed as a launch flag (never a
 	// vendor config file: a shared-mode user's interactive CLI must not see it).
 	Model string `yaml:"model,omitempty"`
+	// PowerModel is the model of a chat with Power on. Empty is
+	// HarnessPowerDefault; "off" is none.
+	PowerModel string `yaml:"power_model,omitempty"`
 	// Effort is the session default reasoning effort passed as a launch flag.
 	// Empty = the vendor default. Levels are per-tool (agentwire.Efforts).
 	Effort string `yaml:"effort,omitempty"`
@@ -709,6 +712,30 @@ func (c *Config) HarnessBackup(name string) string {
 	}
 	if p := c.Tools.Pin(name); p != nil {
 		return strings.TrimSpace(p.Backup)
+	}
+	return ""
+}
+
+// HarnessPowerModel is the model of a chat with Power on, or "" when name has
+// none. A variant does not use the value of its base.
+func (c *Config) HarnessPowerModel(name string) string {
+	if c == nil {
+		return ""
+	}
+	if p := c.Tools.Pin(name); p != nil && p.PowerModel != "" {
+		if p.PowerModel == "off" {
+			return ""
+		}
+		return p.PowerModel
+	}
+	return c.HarnessPowerDefault(name)
+}
+
+// HarnessPowerDefault is the power model of name with no setting. Only the
+// Anthropic API is known to have it, so a base URL gives none.
+func (c *Config) HarnessPowerDefault(name string) string {
+	if c.HarnessBase(name) == "claude" && c.HarnessEnv(name)["ANTHROPIC_BASE_URL"] == "" {
+		return "opus"
 	}
 	return ""
 }

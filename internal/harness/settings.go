@@ -20,10 +20,13 @@ type Patch struct {
 	Enabled  *bool   `json:"enabled,omitempty"`
 	AuthMode *string `json:"auth_mode,omitempty"`
 	Model    *string `json:"model,omitempty"`
-	Effort   *string `json:"effort,omitempty"`
-	Approval *string `json:"approval,omitempty"`
-	Updates  *string `json:"updates,omitempty"`
-	Version  *string `json:"version,omitempty"`
+	// PowerModel is the model of a chat with Power on. An empty value sets
+	// the default, and "off" sets none.
+	PowerModel *string `json:"power_model,omitempty"`
+	Effort     *string `json:"effort,omitempty"`
+	Approval   *string `json:"approval,omitempty"`
+	Updates    *string `json:"updates,omitempty"`
+	Version    *string `json:"version,omitempty"`
 	// PauseAt is the usage percent that pauses the jobs of the harness
 	// (1 to 100); 0 turns the pause off.
 	PauseAt *int `json:"pause_at,omitempty"`
@@ -195,6 +198,11 @@ func (s *Service) Apply(ctx context.Context, name string, p Patch) error {
 			return fmt.Errorf("%s takes no model", name)
 		}
 		if err := set("model", *p.Model); err != nil {
+			return err
+		}
+	}
+	if p.PowerModel != nil {
+		if err := set("power_model", *p.PowerModel); err != nil {
 			return err
 		}
 	}

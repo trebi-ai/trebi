@@ -151,13 +151,17 @@ func (s *Server) harnessRow(ctx context.Context, cfg *config.Config, info harnes
 		row["auth_probed_at"] = nil
 		row["auth_expires_at"] = nil
 	}
-	model, effort := "", ""
+	model, power, effort := "", "", ""
 	if cfg != nil {
 		if p := cfg.Tools.Pin(info.Name); p != nil {
-			model, effort = p.Model, p.Effort
+			model, power, effort = p.Model, p.PowerModel, p.Effort
 		}
 	}
 	row["model"] = model
+	if config.HarnessSupportsModel(kind) {
+		row["power_model"] = power
+		row["power_model_default"] = cfg.HarnessPowerDefault(info.Name)
+	}
 	row["effort"] = effort
 	row["approval"] = cfg.HarnessApproval(info.Name)
 	row["pause_at"] = cfg.HarnessPauseAt(info.Name)

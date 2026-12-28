@@ -24,6 +24,9 @@ func TestSetPath_RoundTrip(t *testing.T) {
 	if cfg.Tools.Claude.Bridge.Resources["rules"] != "false" {
 		t.Fatalf("%v", cfg.Tools.Claude.Bridge.Resources)
 	}
+	if err := cfg.SetPath("tools.claude.power_model", " OFF "); err != nil || cfg.Tools.Claude.PowerModel != "off" {
+		t.Fatalf("power_model: %v %q", err, cfg.Tools.Claude.PowerModel)
+	}
 	if err := cfg.SetPath("defaults.session.if_running", "retry"); err == nil {
 		t.Fatal("want bad if_running error")
 	}

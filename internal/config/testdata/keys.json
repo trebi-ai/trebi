@@ -2220,6 +2220,26 @@
   ]
  },
  {
+  "key": "tools.claude.power_model",
+  "value": "-",
+  "default": "-",
+  "description": "The claude model of a chat with Power on (empty = the default, off = none)",
+  "schema": "string [] secret=false restart=false",
+  "set": [
+   "A B    shows A B | tools.claude.power_model: \"A B\"",
+   "       shows - | tools.claude: {}",
+   "-      shows - | tools.claude.power_model: \"-\"",
+   "[]     shows [] | tools.claude.power_model: \"[]\"",
+   "0      shows 0 | tools.claude.power_model: \"0\"",
+   "-1     shows -1 | tools.claude.power_model: \"-1\"",
+   "OFF    shows off | tools.claude.power_model: \"off\"",
+   "45m    shows 45m | tools.claude.power_model: \"45m\"",
+   "A B    shows A B | tools.claude.power_model: \"A B\"",
+   "70000  shows 70000 | tools.claude.power_model: \"70000\"",
+   "unset  shows - | tools.claude: {}"
+  ]
+ },
+ {
   "key": "tools.claude.effort",
   "value": "-",
   "default": "-",

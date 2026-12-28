@@ -67,6 +67,8 @@ func PathKeyDescription(key string) string {
 			return fmt.Sprintf("The harness that runs the jobs of %s when it is near a usage limit (empty = no backup)", tool)
 		case "model":
 			return fmt.Sprintf("Default %s model, passed as a launch flag (empty = vendor default)", tool)
+		case "power_model":
+			return fmt.Sprintf("The %s model of a chat with Power on (empty = the default, off = none)", tool)
 		case "effort":
 			levels := agentwire.Efforts(agentwire.Harness(tool), "")
 			if len(levels) > 0 {
@@ -369,12 +371,13 @@ func (l *pathEntryList) addTool(cfg *Config, tool string) {
 	l.add(prefix+".pause_at", pauseAt, "")
 	l.add(prefix+".backup", cfg.HarnessBackup(tool), "")
 
-	model, effort := "", ""
+	model, power, effort := "", "", ""
 	if p != nil {
-		model, effort = p.Model, p.Effort
+		model, power, effort = p.Model, p.PowerModel, p.Effort
 	}
 	if HarnessSupportsModel(kind) {
 		l.add(prefix+".model", model, "")
+		l.add(prefix+".power_model", power, "")
 	}
 	if len(agentwire.Efforts(agentwire.Harness(kind), "")) > 0 || HarnessEffortFreeText(kind) {
 		l.add(prefix+".effort", effort, "")
@@ -504,6 +507,12 @@ func (c *Config) setToolKey(tool, rest, value string) error {
 			return fmt.Errorf("tools.%s.model: %s takes no model flag", tool, tool)
 		}
 		pin.Model = value
+	case "power_model":
+		v := strings.TrimSpace(value)
+		if strings.EqualFold(v, "off") {
+			v = "off"
+		}
+		pin.PowerModel = v
 	case "effort":
 		if err := validateEffort(tool, kind, value); err != nil {
 			return err

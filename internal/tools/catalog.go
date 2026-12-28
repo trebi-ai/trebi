@@ -1510,13 +1510,13 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 			"list": act("GET /v1/harnesses", Input{}, func(*reader) request.HTTPRequest {
 				return mcpGet(request.BuildHarnessesListPath())
 			}),
-			"patch": actSamples("PATCH /v1/harnesses/{name}", Input{"name": "claude", "enabled": true, "auth_mode": "shared", "model": "opus", "effort": "high", "approval": "ask", "pause_at": 99, "backup": "claude-sling", "updates": "auto", "version": "2.1.4", "compat": map[string]any{"claude": map[string]any{"hooks": false}}, "preferences": map[string]any{"hooks": "off"}},
+			"patch": actSamples("PATCH /v1/harnesses/{name}", Input{"name": "claude", "enabled": true, "auth_mode": "shared", "model": "sonnet", "power_model": "opus", "effort": "high", "approval": "ask", "pause_at": 99, "backup": "claude-sling", "updates": "auto", "version": "2.1.4", "compat": map[string]any{"claude": map[string]any{"hooks": false}}, "preferences": map[string]any{"hooks": "off"}},
 				[]Input{{"name": "codex-zai", "service": map[string]any{"address": "https://api.z.ai/api/v1", "model": "glm-5.4"}}, {"name": "codex-zai", "service": nil}},
 				func(r *reader) request.HTTPRequest {
 					name := r.reqStr("name")
-					body := r.pick("enabled", "auth_mode", "model", "effort", "approval", "pause_at", "backup", "updates", "version", "compat", "preferences", "label", "env", "service")
+					body := r.pick("enabled", "auth_mode", "model", "power_model", "effort", "approval", "pause_at", "backup", "updates", "version", "compat", "preferences", "label", "env", "service")
 					if len(body) == 0 {
-						return r.fail(fmt.Errorf("set at least one of enabled, auth_mode, model, effort, approval, pause_at, backup, updates, version, compat, preferences, label, env, service"))
+						return r.fail(fmt.Errorf("set at least one of enabled, auth_mode, model, power_model, effort, approval, pause_at, backup, updates, version, compat, preferences, label, env, service"))
 					}
 					r.checkHarnessEnv("/settings/harnesses?configure=" + url.QueryEscape(name) + "&tab=auth")
 					return request.BuildHarnessPatch(name, body)

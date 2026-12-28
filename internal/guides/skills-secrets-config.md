@@ -148,6 +148,7 @@ trebi harness list --json
 trebi harness enable <name> [--mode shared|separate]
 trebi harness disable <name>
 trebi harness set <name> --model <model> --effort <level>
+trebi harness set <name> --power-model <model>  # the model of a chat with Power on; off = none, "" = the default
 trebi harness set <name> --pause-at 95     # auto pause near the usage limit; off turns it off
 trebi harness set <name> --backup <other>  # run the jobs on <other> near the limit; "" clears
 trebi harness providers opencode

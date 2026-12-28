@@ -55,10 +55,11 @@ func harnessCommand() *cli.Command {
 			},
 			{
 				Name:      "set",
-				Usage:     "set the default model, the effort, the label, the pause percent, the backup, or the preferences of a harness (\"\" clears)",
+				Usage:     "set the default model, the power model, the effort, the label, the pause percent, the backup, or the preferences of a harness (\"\" clears)",
 				ArgsUsage: "<name>",
 				Flags: []cli.Flag{
 					&cli.StringFlag{Name: "model", Usage: "default model"},
+					&cli.StringFlag{Name: "power-model", Usage: "model of a chat with Power on (off = none, \"\" = the default)"},
 					&cli.StringFlag{Name: "effort", Usage: "default effort level"},
 					&cli.StringFlag{Name: "label", Usage: "the name that the user sees (a variant only)"},
 					&cli.StringFlag{Name: "pause-at", Usage: "pause the jobs when a usage window reaches this percent (1-100, or off)"},
@@ -67,9 +68,9 @@ func harnessCommand() *cli.Command {
 				},
 				Action: func(_ context.Context, c *cli.Command) error {
 					body := map[string]any{}
-					for _, k := range []string{"model", "effort", "label", "backup"} {
-						if c.IsSet(k) {
-							body[k] = c.String(k)
+					for flag, key := range map[string]string{"model": "model", "power-model": "power_model", "effort": "effort", "label": "label", "backup": "backup"} {
+						if c.IsSet(flag) {
+							body[key] = c.String(flag)
 						}
 					}
 					if c.IsSet("pause-at") {
@@ -83,7 +84,7 @@ func harnessCommand() *cli.Command {
 						body["preferences"] = prefs
 					}
 					if len(body) == 0 {
-						return fmt.Errorf("set --model, --effort, --label, --pause-at, --backup, or --preference")
+						return fmt.Errorf("set --model, --power-model, --effort, --label, --pause-at, --backup, or --preference")
 					}
 					return runHarnessPatch(c, body)
 				},

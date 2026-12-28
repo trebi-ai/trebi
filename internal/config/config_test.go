@@ -321,6 +321,37 @@ func TestHarnessVariant(t *testing.T) {
 	}
 }
 
+// TestHarnessPowerModel pins the model of a chat with Power on.
+func TestHarnessPowerModel(t *testing.T) {
+	t.Parallel()
+	url := map[string]string{"ANTHROPIC_BASE_URL": "https://api.z.ai/api/anthropic"}
+	secret := map[string]string{"ANTHROPIC_BASE_URL": "secret:harness.claude-zai.ANTHROPIC_BASE_URL"}
+	for _, tc := range []struct {
+		name, harness string
+		base, variant ToolPin
+		want          string
+	}{
+		{"claude", "claude", ToolPin{}, ToolPin{}, "opus"},
+		{"variant on the Anthropic API", "claude-zai", ToolPin{}, ToolPin{}, "opus"},
+		{"variant with a base URL", "claude-zai", ToolPin{}, ToolPin{Env: url}, ""},
+		{"variant with a secret base URL", "claude-zai", ToolPin{}, ToolPin{Env: secret}, ""},
+		{"base URL on the base", "claude-zai", ToolPin{Env: url}, ToolPin{}, ""},
+		{"another vendor", "codex", ToolPin{}, ToolPin{}, ""},
+		{"off", "claude", ToolPin{PowerModel: "off"}, ToolPin{}, ""},
+		{"set", "claude", ToolPin{PowerModel: "fable"}, ToolPin{}, "fable"},
+		{"variant does not use the value of its base", "claude-zai", ToolPin{PowerModel: "fable"}, ToolPin{}, "opus"},
+		{"set on a variant with a base URL", "claude-zai", ToolPin{}, ToolPin{Env: url, PowerModel: "GLM-5.3"}, "GLM-5.3"},
+	} {
+		tc.variant.Base = "claude"
+		cfg := defaultConfig()
+		cfg.Tools.SetPin("claude", &tc.base)
+		cfg.Tools.SetPin("claude-zai", &tc.variant)
+		if got := cfg.HarnessPowerModel(tc.harness); got != tc.want {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
 const backupYAML = `tools:
   claude:
     enabled: true

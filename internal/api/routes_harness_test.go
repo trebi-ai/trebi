@@ -199,6 +199,19 @@ func TestHarnessPatchSettings(t *testing.T) {
 	if code != 200 || body["model"] != "gpt-5.5" || body["effort"] != "high" || body["enabled"] != true {
 		t.Fatalf("round trip: %d %v", code, body)
 	}
+	for _, power := range []string{"sonnet", "off", ""} {
+		code, body, _ = doJSON(t, "PATCH", base+"/v1/harnesses/claude", map[string]any{"power_model": power})
+		if code != 200 || body["power_model"] != power || body["power_model_default"] != "opus" {
+			t.Fatalf("power model %q: %d %v", power, code, body)
+		}
+	}
+	rows := harnessRows(t, base)
+	if d, ok := rows["codex"]["power_model_default"]; !ok || d != "" {
+		t.Fatalf("codex has an empty power default: %v", rows["codex"])
+	}
+	if _, ok := rows["fake"]["power_model"]; ok {
+		t.Fatalf("fake takes no model: %v", rows["fake"])
+	}
 	code, body, _ = doJSON(t, "PATCH", base+"/v1/harnesses/codex", map[string]any{"effort": "huge"})
 	if code != 400 || errCode(body) != "validation" {
 		t.Fatalf("bad effort: %d %v", code, body)
