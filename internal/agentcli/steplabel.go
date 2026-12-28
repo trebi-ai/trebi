@@ -51,6 +51,7 @@ const subjectMaxRunes = 80
 
 // ActionOf returns the verb and the short subject of one tool call. A member
 // reads the subject, so it never holds a command, a full path, or a tool input.
+// The subject of VerbStep is the description that the agent wrote for the call.
 // A quiet tool gives an empty verb.
 func ActionOf(name, input string) (Verb, string) {
 	if QuietTool(name) {
@@ -84,6 +85,9 @@ func ActionOf(name, input string) (Verb, string) {
 		} else if server, ok := mcpServer(name); ok {
 			verb, subject = VerbUseConnection, server
 		}
+	}
+	if verb == VerbStep {
+		subject = str(in["description"])
 	}
 	return verb, capRunes(strings.Join(strings.Fields(subject), " "), subjectMaxRunes-1)
 }

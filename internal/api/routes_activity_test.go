@@ -97,6 +97,7 @@ func TestConversationActivity(t *testing.T) {
 		{Type: "user", Text: "read the file", Delivery: "prompted"},
 		{Type: "tool", Tool: &assistant.Tool{ID: "a1", Name: "Read", Input: `{"file_path":"/tmp/notes.txt"}`, Status: "started"}},
 		{Type: "tool", Tool: &assistant.Tool{ID: "a1", Status: "completed", Output: "private-text"}},
+		{Type: "tool", Tool: &assistant.Tool{ID: "a2", Name: "Bash", Input: `{"command":"private-cmd","description":"Count the lessons"}`, Status: "completed"}},
 	} {
 		if _, err := r.s.asstStore.AppendEvent(ctx, assist.ID, &e); err != nil {
 			t.Fatal(err)
@@ -104,7 +105,8 @@ func TestConversationActivity(t *testing.T) {
 	}
 	got = activityBody{}
 	r.get(t, "/v1/conversations/"+assist.ID+"/activity", &got)
-	if want := "done: read_file"; got.actions() != want || got.Works[0].Items[0].Subject != "notes.txt" {
+	if want := "done: read_file step"; got.actions() != want || got.Works[0].Items[0].Subject != "notes.txt" ||
+		got.Works[0].Items[1].Subject != "Count the lessons" {
 		t.Errorf("assistant chat = %+v, want %q", got.Works, want)
 	}
 }
