@@ -213,95 +213,60 @@ FROM outbox o JOIN email_messages em ON em.outbox_id = o.id WHERE em.message_id=
 	}
 }
 
-// TestSendDaily: one mail holds one line per item. The row has the purpose
-// daily and the recipient To. A repeat for the same person and day returns
-// the stored row.
-func TestSendDaily(t *testing.T) {
+// TestSendDigest: the parts and the lines show in the text and in the HTML,
+// with the escaped title as a link and one button. A repeat with the same
+// key returns the stored row.
+func TestSendDigest(t *testing.T) {
 	t.Parallel()
 	fw := &fakeWorker{token: "test-token-0000"}
 	srv := httptest.NewServer(fw.handler())
 	t.Cleanup(srv.Close)
-
 	st := openEmailStore(t)
 	s := testService(st)
 	configureTest(s, srv.URL)
-	addr, err := s.EnsureAddress(t.Context(), "ws_1", "ellis-labs")
-	if err != nil {
+	if _, err := s.EnsureAddress(t.Context(), "ws_1", "ellis-labs"); err != nil {
 		t.Fatal(err)
 	}
-
-	mail := DailyMail{
-		WorkspaceID: "ws_1", Person: "fritz", To: "fritz@example.com", Day: "2026-12-20",
-		Items: []DailyItem{
-			{ID: "in-1", Title: "Deploy failed", Link: "https://trebi.example.com/inbox/in-1"},
-			{ID: "in-2", Title: "Sling Coder asks: Ship it?"},
-			{ID: "in-3", Title: "Invoice [2026-12] *overdue*: pay $5 (now) <today> & reply to a@b.co", Link: "https://trebi.example.com/inbox/in-3"},
+	d := Digest{
+		Subject: "Trebi: 7 wait for you",
+		Parts: []DigestPart{
+			{Title: "7 wait for you", More: "6 more: Home 6", Lines: []DigestLine{
+				{Title: "Pay $5 (now) <today>?", Label: "Home", Ends: "Ends today, 16:09", Link: "https://trebi.example.com/inbox/in-1"},
+			}},
+			{Title: "1 new to read", Lines: []DigestLine{{Title: "The filter is due", Label: "Home"}}},
 		},
+		Direct: "1 direct email since the last digest: Stock Advisor.",
+		Inbox:  "https://trebi.example.com/inbox",
 	}
-	row, msgID, err := s.SendDaily(t.Context(), mail)
+	row, err := s.SendDigest(t.Context(), "fritz@example.com", "k1", d)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if row.Purpose != outbox.PurposeDaily || row.Recipients != mail.To || row.Subject != "3 items wait for you" {
-		t.Errorf("row = %s/%q/%q; want daily, %q, and the count of the items", row.Purpose, row.Recipients, row.Subject, mail.To)
+	want := "7 wait for you\n- Pay $5 (now) <today>? (Ends today, 16:09)\n6 more: Home 6\n\n1 new to read\n- The filter is due (Home)\n" +
+		"\nOpen the Inbox: https://trebi.example.com/inbox\n\n1 direct email since the last digest: Stock Advisor.\n"
+	if row.Purpose != outbox.PurposeDaily || row.Recipients != "fritz@example.com" || row.Subject != d.Subject || row.Body != want {
+		t.Errorf("row = %s/%q/%q\n%s", row.Purpose, row.Recipients, row.Subject, row.Body)
 	}
-	want := "3 items wait for you\n\n" +
-		"- Deploy failed: https://trebi.example.com/inbox/in-1\n" +
-		"- Sling Coder asks: Ship it?\n" +
-		"- " + mail.Items[2].Title + ": https://trebi.example.com/inbox/in-3\n"
-	if row.Body != want {
-		t.Errorf("body = %q, want %q", row.Body, want)
-	}
-
-	row, err = s.ob.SendNow(t.Context(), row.ID)
-	if err != nil || row.Status != outbox.StatusSent {
+	if row, err = s.ob.SendNow(t.Context(), row.ID); err != nil || row.Status != outbox.StatusSent {
 		t.Fatalf("send = %s, %v", row.Status, err)
 	}
 	var sent SendRequest
 	if err := json.Unmarshal(fw.lastSend, &sent); err != nil {
 		t.Fatal(err)
 	}
-	if sent.Subject != "3 items wait for you" || len(sent.To) != 1 || sent.To[0] != mail.To ||
-		sent.MessageID != msgID || sent.From != addr.Full() {
-		t.Errorf("sent = %+v", sent)
-	}
-	if sent.Text != want {
-		t.Errorf("text = %q, want %q", sent.Text, want)
-	}
-	// In the HTML part the title is the text of its link, as it is written.
 	for _, want := range []string{
-		`<a href="https://trebi.example.com/inbox/in-1"`,
-		">Deploy failed</a>",
-		">Sling Coder asks: Ship it?</li>",
-		">Invoice [2026-12] *overdue*: pay $5 (now) &lt;today&gt; &amp; reply to a@b.co</a>",
+		`<a href="https://trebi.example.com/inbox/in-1"`, ">Pay $5 (now) &lt;today&gt;?</a>", ">Ends today, 16:09</span>", ">Home</span>",
+		">Open the Inbox</a>", "6 more: Home 6",
 	} {
 		if !strings.Contains(sent.HTML, want) {
 			t.Errorf("html lacks %q:\n%s", want, sent.HTML)
 		}
 	}
-
-	// A repeat for the same person and day returns the stored mail. Another
-	// day is a new mail, and one item has its own subject.
-	again, againID, err := s.SendDaily(t.Context(), mail)
-	if err != nil || again.ID != row.ID || againID != msgID {
-		t.Errorf("repeat = %s/%s, %v; want %s/%s", again.ID, againID, err, row.ID, msgID)
+	if again, err := s.SendDigest(t.Context(), "fritz@example.com", "k1", d); err != nil || again.ID != row.ID {
+		t.Errorf("repeat = %s, %v; want %s", again.ID, err, row.ID)
 	}
-	mail.Day, mail.Items = "2026-12-21", mail.Items[:1]
-	next, nextID, err := s.SendDaily(t.Context(), mail)
-	if err != nil || next.ID == row.ID || nextID == msgID || next.Subject != "1 item waits for you" {
-		t.Errorf("next day = %+v, %s, %v; want a new row with one item", next, nextID, err)
-	}
-
-	// A mail with no recipient, no item, no person, or no day is not queued.
-	for name, bad := range map[string]DailyMail{
-		"no recipient": {WorkspaceID: "ws_1", Person: "fritz", Day: "2026-12-22", Items: mail.Items},
-		"no item":      {WorkspaceID: "ws_1", Person: "fritz", To: "fritz@example.com", Day: "2026-12-22"},
-		"no person":    {WorkspaceID: "ws_1", To: "fritz@example.com", Day: "2026-12-22", Items: mail.Items},
-		"no day":       {WorkspaceID: "ws_1", Person: "fritz", To: "fritz@example.com", Items: mail.Items},
-	} {
-		if _, _, err := s.SendDaily(t.Context(), bad); err == nil {
-			t.Errorf("%s: want an error", name)
-		}
+	if _, err := s.SendDigest(t.Context(), "fritz@example.com", "k2", Digest{Subject: "x"}); err == nil {
+		t.Error("an empty digest: want an error")
 	}
 }
 

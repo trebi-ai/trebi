@@ -59,6 +59,8 @@ func TestRailValidate(t *testing.T) {
 			rail: notify.Rail{Groups: modes(map[notify.Group]notify.GroupMode{"healt": notify.ModeDaily})}, want: []string{"-1:bad_group"}},
 		{name: "an unknown mode", admin: true,
 			rail: notify.Rail{Groups: modes(map[notify.Group]notify.GroupMode{notify.GroupHealth: "noww"})}, want: []string{"-1:bad_group"}},
+		{name: "two digest times", rail: notify.Rail{DailyAt: "08:00, 18:00"}},
+		{name: "a bad second digest time", rail: notify.Rail{DailyAt: "08:00, 6"}, want: []string{"-1:bad_time"}},
 		{name: "a bad daily time", rail: notify.Rail{DailyAt: "8"}, want: []string{"-1:bad_time"}},
 		{name: "a bad quiet time", rail: notify.Rail{Quiet: &notify.Quiet{From: "22:00", To: "7:00"}}, want: []string{"-1:bad_time"}},
 		{name: "a bad zone", rail: notify.Rail{Quiet: &notify.Quiet{From: "22:00", To: "07:00", Zone: "Mars/Olympus"}}, want: []string{"-1:bad_time"}},
@@ -224,4 +226,24 @@ func codes(problems []notify.Problem) []string {
 
 func slicesEqual(a, b []string) bool {
 	return slices.Equal(a, b)
+}
+
+// TestNextDigest: the first digest time after a moment, in the zone of the
+// person, with the default times when none is set.
+func TestNextDigest(t *testing.T) {
+	t.Parallel()
+	zone := &notify.Quiet{Zone: "America/Sao_Paulo"} // UTC-3
+	for _, tc := range []struct{ name, times, at, want string }{
+		{"the morning", "08:00, 18:00", "2026-12-20T10:00:00Z", "2026-12-20T11:00:00Z"},
+		{"the evening", "08:00, 18:00", "2026-12-20T11:00:00Z", "2026-12-20T21:00:00Z"},
+		{"the next day", "08:00, 18:00", "2026-12-20T21:00:00Z", "2026-12-21T11:00:00Z"},
+		{"times in any order", "18:00,08:00", "2026-12-20T10:00:00Z", "2026-12-20T11:00:00Z"},
+		{"the default times", "", "2026-12-20T12:00:00Z", "2026-12-20T21:00:00Z"},
+	} {
+		at, _ := time.Parse(time.RFC3339, tc.at)
+		rail := notify.Effective(&notify.Rail{Quiet: zone, DailyAt: tc.times}, false)
+		if got := rail.NextDigest(at).UTC().Format(time.RFC3339); got != tc.want {
+			t.Errorf("%s: %s, want %s", tc.name, got, tc.want)
+		}
+	}
 }

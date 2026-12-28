@@ -12,6 +12,8 @@ A report is a doc that Trebi fills from data. The owner writes a template and a 
 
 Use a report for each mail or page that a job makes again and again: a weekly digest, a list of cars, a daily status. Do not let a job run write the HTML or the Markdown layout of the mail itself. A run that writes the layout makes a different mail each time, and doctor shows the finding `email_html_by_hand` for its job.
 
+A report that can wait does not need an email. Save it, and tell people about it with `trebi notify send --title "<one line>" --artifact <name>`: it goes to the Inbox and the next digest. See `trebi guide inbox-and-alerts`.
+
 Use a plain doc or `trebi email send --text` for a mail that you send one time.
 
 ## The bundle
@@ -196,7 +198,7 @@ A job that fills a report does three parts, in this sequence:
 
 1. Collect the facts, and write them to `data.json`. The file must agree with `schema.json`.
 2. Save the data: `trebi artifact put cars --data data.json`. Trebi checks the data and fills the template into a new version.
-3. Send the report: `trebi email send --artifact cars`. With no `--to`, the mail goes to the `to` of the report. The subject comes from the report.
+3. Tell the people. When the report can wait, run `trebi notify send --title "3 new cars" --artifact cars`. When they want an email, run `trebi email send --artifact cars`. With no `--to`, the mail goes to the `to` of the report. The subject comes from the report.
 
 Write the job text like this:
 

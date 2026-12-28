@@ -22,8 +22,10 @@ func inboxCommand() *cli.Command {
 			{
 				Name:    "ls",
 				Aliases: []string{"list"},
-				Usage:   "list open items (or Done items with --done)",
+				Usage:   "list open items, or one part of them",
 				Flags: []cli.Flag{
+					&cli.BoolFlag{Name: "needs", Usage: "list the items that need you"},
+					&cli.BoolFlag{Name: "updates", Usage: "list the news"},
 					&cli.BoolFlag{Name: "done", Usage: "list Done items"},
 					&cli.BoolFlag{Name: "unread", Usage: "only unread items"},
 					&cli.StringFlag{Name: "kind", Usage: kinds},
@@ -101,8 +103,10 @@ func runInboxList(_ context.Context, c *cli.Command) error {
 		Kind: c.String("kind"), Query: c.String("query"), Unread: c.Bool("unread"),
 		AlertKind: c.String("alert-kind"), Connector: c.String("connection"), Person: c.String("person"), Cursor: c.String("cursor"), Limit: c.Int("limit"),
 	}
-	if c.Bool("done") {
-		q.View = "done"
+	for _, view := range []string{"needs", "updates", "done"} {
+		if c.Bool(view) {
+			q.View = view
+		}
 	}
 	if w := workspaceArg(c); w != "" {
 		q.Workspace = resolveWorkspaceHint(c, w)
@@ -112,14 +116,14 @@ func runInboxList(_ context.Context, c *cli.Command) error {
 		NextCursor string           `json:"next_cursor,omitempty"`
 		Counts     map[string]any   `json:"counts"`
 	}) error {
-		tbl := newTable(w, []string{"ID", "Kind", "Read", "Title", "Created"})
+		tbl := newTable(w, []string{"ID", "Label", "Read", "Title", "Created"})
 		for _, it := range body.Items {
 			read := "unread"
 			if b, _ := it["read"].(bool); b {
 				read = "read"
 			}
 			tbl.AppendRow(table.Row{
-				mapStr(it, "id"), mapStr(it, "kind"), read, mapStr(it, "title"), mapStr(it, "created_at"),
+				mapStr(it, "id"), mapStr(it, "label"), read, mapStr(it, "title"), mapStr(it, "created_at"),
 			})
 		}
 		renderTable(tbl)

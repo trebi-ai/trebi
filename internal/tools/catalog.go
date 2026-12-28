@@ -2319,6 +2319,18 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				v := r.strs("workspace", "agent", "job", "person")
 				return request.BuildNotifyTest(request.NotifyScope{Workspace: v[0], Agent: v[1], Job: v[2], Person: v[3]}, r.optNum("step"))
 			}),
+			"send": act("POST /v1/notify/send", Input{"workspace": "ws1", "title": "The pool filter is due", "to": []any{"Emma"}}, func(r *reader) request.HTTPRequest {
+				return request.NotifySendSpec{
+					Workspace: r.str("workspace"), Agent: r.str("agent"), To: r.strList("to"), Title: r.reqStr("title"), Text: r.str("text"),
+					Artifact: r.str("artifact"), Key: r.str("key"), Urgent: r.flag("urgent"),
+				}.Build()
+			}),
+			"digest": act("GET /v1/notify/digest", Input{"person": "Emma"}, func(r *reader) request.HTTPRequest {
+				return mcpGet(request.BuildNotifyDigestPath(r.str("person")))
+			}),
+			"digest_send": act("POST /v1/notify/digest/send", Input{"person": "Emma"}, func(r *reader) request.HTTPRequest {
+				return request.BuildNotifyDigestSend(r.str("person"))
+			}),
 		},
 
 		"conversation": {

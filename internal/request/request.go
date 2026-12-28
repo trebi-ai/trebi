@@ -5302,6 +5302,35 @@ func BuildNotifyTest(sc NotifyScope, step *int) HTTPRequest {
 	return HTTPRequest{Method: "POST", Path: "/v1/notify/test", Body: body}
 }
 
+// NotifySendSpec is POST /v1/notify/send: news for the Inbox and the next
+// digest of people. A run can leave out Workspace and Agent.
+type NotifySendSpec struct {
+	Workspace string   `json:"workspace,omitempty"`
+	Agent     string   `json:"agent,omitempty"`
+	To        []string `json:"to,omitempty"`
+	Title     string   `json:"title"`
+	Text      string   `json:"text,omitempty"`
+	Artifact  string   `json:"artifact,omitempty"`
+	Key       string   `json:"key,omitempty"`
+	Urgent    bool     `json:"urgent,omitempty"`
+}
+
+// Build renders the spec as POST /v1/notify/send.
+func (n NotifySendSpec) Build() HTTPRequest {
+	return HTTPRequest{Method: "POST", Path: "/v1/notify/send", Body: n}
+}
+
+// BuildNotifyDigestPath builds GET /v1/notify/digest. An empty person is
+// the one person who has items.
+func BuildNotifyDigestPath(person string) string {
+	return withQuery("/v1/notify/digest", map[string]string{"person": person})
+}
+
+// BuildNotifyDigestSend builds POST /v1/notify/digest/send.
+func BuildNotifyDigestSend(person string) HTTPRequest {
+	return HTTPRequest{Method: "POST", Path: "/v1/notify/digest/send", Body: map[string]any{"person": person}}
+}
+
 func connectorOverridePath(workspace, ref string) string {
 	return "/v1/workspaces/" + url.PathEscape(workspace) + "/connectors/" + url.PathEscape(ref)
 }

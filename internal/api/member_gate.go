@@ -179,6 +179,9 @@ func (s *Server) memberActions(r *http.Request, item *alerts.InboxItem) {
 			return memberRoutes[pattern]
 		})
 	})
+	// Without its approve action, only an answer of a request is left.
+	item.YesNo = item.YesNo && (item.RequestID != "" ||
+		slices.ContainsFunc(item.Actions, func(a alerts.InboxAction) bool { return a.Kind == alerts.ActionApprove }))
 }
 
 // memberFrame gives the bus frame that the phone of a member gets. Only the

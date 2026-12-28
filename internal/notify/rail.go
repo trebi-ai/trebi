@@ -23,7 +23,7 @@ type Rail struct {
 	Order []RailStep `yaml:"order,omitempty" json:"order"`
 	// Quiet is the quiet hours of the person. Nil is none.
 	Quiet *Quiet `yaml:"quiet,omitempty" json:"quiet,omitempty"`
-	// DailyAt is the time of the daily email, HH:MM.
+	// DailyAt is the times of the digest, HH:MM with commas between them.
 	DailyAt string `yaml:"daily_at,omitempty" json:"daily_at,omitempty"`
 	// Groups is the mode of an alert group for the person. A group that is
 	// not named is now.
@@ -33,8 +33,8 @@ type Rail struct {
 }
 
 // RailStep is one step of the order. Via is app, email, or a connection
-// name. After is the age of the item when the step runs. Daily is the daily
-// email: the item waits for daily_at. To replaces the contact of the person
+// name. After is the age of the item when the step runs. Daily is the
+// digest: the item waits for the next time of daily_at. To replaces the contact of the person
 // on that channel.
 type RailStep struct {
 	Via   string        `yaml:"via" json:"via"`
@@ -109,6 +109,9 @@ const (
 // maxRailSteps is the most steps of a rail.
 const maxRailSteps = 8
 
+// DefaultDailyAt is the times of the digest of a person who set none.
+const DefaultDailyAt = "08:00, 18:00"
+
 // defaultStepAfter is the delay of the email step of the default rail.
 const defaultStepAfter = 30 * time.Minute
 
@@ -128,16 +131,62 @@ func DefaultRail(canPush bool) Rail {
 }
 
 // Effective returns the rail that Trebi uses for a person. A nil rail is
-// the default rail. A rail with no order takes the default order.
+// the default rail. A rail with no order takes the default order, and one
+// with no digest time takes the default times.
 func Effective(r *Rail, canPush bool) Rail {
-	if r == nil {
-		return DefaultRail(canPush)
+	out := DefaultRail(canPush)
+	if r != nil {
+		order := out.Order
+		out = *r
+		if len(out.Order) == 0 {
+			out.Order = order
+		}
 	}
-	out := *r
-	if len(out.Order) == 0 {
-		out.Order = DefaultRail(canPush).Order
+	if out.DailyAt == "" {
+		out.DailyAt = DefaultDailyAt
 	}
 	return out
+}
+
+// For returns the rail of one item of an alert kind: Order holds only the
+// steps that the item takes. A group that is off gives no step, and a group
+// in the digest gives the digest only. News of a job goes to the digest. The
+// app comes first when the news is urgent, or when the person chose now or
+// quiet for the group.
+func (r Rail) For(kind string, urgent bool) Rail {
+	group, _ := GroupOf(kind)
+	mode := r.Groups[group]
+	digest := RailStep{Via: ViaEmail, Daily: true}
+	switch {
+	case mode == ModeOff:
+		r.Order = nil
+	case group == GroupJobs && (urgent || mode == ModeNow || mode == ModeQuiet):
+		r.Order = []RailStep{{Via: ViaApp}, digest}
+	case group == GroupJobs, mode == ModeDaily:
+		r.Order = []RailStep{digest}
+	}
+	return r
+}
+
+// NextDigest is the first digest time after at, in the zone of the person.
+func (r Rail) NextDigest(at time.Time) time.Time {
+	loc := r.Quiet.Location()
+	local := at.In(loc)
+	var next time.Time
+	for _, text := range strings.Split(r.DailyAt, ",") {
+		mins, ok := clockMinutes(strings.TrimSpace(text))
+		if !ok {
+			continue
+		}
+		t := time.Date(local.Year(), local.Month(), local.Day(), mins/60, mins%60, 0, 0, loc)
+		if !t.After(local) {
+			t = time.Date(local.Year(), local.Month(), local.Day()+1, mins/60, mins%60, 0, 0, loc)
+		}
+		if next.IsZero() || t.Before(next) {
+			next = t
+		}
+	}
+	return next
 }
 
 // DefaultUrgent is the rule when a person set none: all four on.
@@ -177,7 +226,7 @@ func (r Rail) StepFor(n int) (RailStep, bool) {
 // Window says whether now is in the quiet hours, and when those hours end.
 // The zone is Zone, or the zone of the machine when Zone is empty. A nil
 // Quiet, or a From that equals To, has no quiet hours.
-// Location is the zone of the quiet hours and of the daily email of the
+// Location is the zone of the quiet hours and of the digest of the
 // person. An unset zone or an unknown name is the zone of the machine.
 func (q *Quiet) Location() *time.Location {
 	if q != nil && q.Zone != "" {
@@ -274,8 +323,11 @@ func (r Rail) groupProblems(admin bool) []Problem {
 
 func (r Rail) timeProblems() []Problem {
 	var out []Problem
-	if r.DailyAt != "" && !clockRe.MatchString(r.DailyAt) {
-		out = append(out, Problem{noStep, ProblemTime, fmt.Sprintf("daily_at %q: want HH:MM from 00:00 to 23:59", r.DailyAt)})
+	for _, t := range strings.Split(r.DailyAt, ",") {
+		if r.DailyAt != "" && !clockRe.MatchString(strings.TrimSpace(t)) {
+			out = append(out, Problem{noStep, ProblemTime, fmt.Sprintf("daily_at %q: want times from 00:00 to 23:59, such as 08:00, 18:00", r.DailyAt)})
+			break
+		}
 	}
 	if q := r.Quiet; q != nil {
 		for _, t := range []struct{ key, val string }{{"from", q.From}, {"to", q.To}} {
@@ -459,7 +511,7 @@ func (p RailPatch) Apply(cur *Rail) *Rail {
 }
 
 // ParseOrder reads the order flag: steps that commas separate. A step is
-// app, email, daily (the daily email), or the name of a connection, with an
+// app, email, daily (the digest), or the name of a connection, with an
 // optional delay after @: "app, whatsapp@2h, daily". The delay is the age
 // of the item when the step runs.
 func ParseOrder(s string) ([]RailStep, error) {

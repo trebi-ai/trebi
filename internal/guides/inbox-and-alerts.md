@@ -1,16 +1,46 @@
 ---
 topic: inbox-and-alerts
 title: Inbox and alerts
-description: Drain the inbox, handle approvals, read the alert feed, set the alert route, and retry failed sends.
+description: Choose between an email, news, and a request, drain the inbox, handle approvals, tell people news, read and send the digest, read the alert feed, set the alert route, and retry failed sends.
 ---
 
 # Inbox and alerts
 
 The inbox is a queue you drain. Alerts are a read-only feed of every firing.
 
+## Email, news, or a request
+
+Choose the command by what the person must do:
+
+| The person | Command | What happens |
+|---|---|---|
+| must decide something | `trebi request create` | An item under "Needs you", with the answer buttons |
+| wants to know, and it can wait | `trebi notify send` | An item under "Updates", and a line in the next digest |
+| must know now | `trebi notify send --urgent` | The same, with a push to the phone at once |
+| asked for an email, or must get it when it cannot wait | `trebi email send` | An email at once, always |
+
+## News and the digest
+
+```bash
+trebi notify send --title "The pool filter is due" --text "Order **two** filters."
+trebi notify send --title "The weekly report is ready" --artifact weekly
+trebi notify send --title "Prices of today" --key prices --to Emma
+trebi notify digest show            # the next digest of the one person with items
+trebi notify digest send Fritz      # send it now
+trebi workspace person set <ws> Fritz --daily-at 08:00,18:00
+```
+
+`--title` is one line of at most 120 characters. `--text` is Markdown of at most 10,000 bytes. For more, save an artifact and name it with `--artifact`. In a run, the workspace and the agent come from the run. With no `--to`, the news goes to the people of the agent. `--key` replaces the open item with the same key, so news that repeats is one item. `trebi notify send` never makes an email of its own.
+
+A person gets one digest for all workspaces, at 08:00 and 18:00 when the person set no times. It has three parts: what waits for the person, the jobs that stopped, and the news. Each part shows at most five lines, then a count for each label. With nothing new, no digest goes out. An item that the person saw is not news.
+
+Each item has a `label`: the folder of its job, else the title of its agent, else `Apps` or `Trebi`. The Inbox and the digest group by it. Set the folder with `trebi job move <job> <folder>`.
+
 ## Inbox
 
 ```bash
+trebi inbox ls --needs --json      # the items that need you
+trebi inbox ls --updates --json    # the news
 trebi inbox ls --unread --json
 trebi inbox ls --kind approval --json
 trebi inbox ls --done --json
@@ -135,7 +165,7 @@ For email, `to` is `recipients` (the default), `admins` (the admins of the works
 
 ## Alert levels
 
-An alert kind belongs to one of seven groups: `failures`, `needs_you`, `health`, `usage`, `updates`, `email`, `apps`. `trebi notify groups` lists each group with its kinds, the alerts of today, and the presets. Each kind has one level:
+An alert kind belongs to one of eight groups: `failures`, `needs_you`, `jobs`, `health`, `usage`, `updates`, `email`, `apps`. `trebi notify groups` lists each group with its kinds, the alerts of today, and the presets. Each kind has one level:
 
 - `message` (the default): the item shows in the inbox and Trebi sends it along the route.
 - `inbox`: the item shows in the inbox only. The item shows `delivery: level_inbox`, and the bus event `alert.delivered` has `status: level_inbox` and `level_source`.

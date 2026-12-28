@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -22,12 +23,15 @@ var ErrInvalid = errors.New("invalid")
 // MaxApplyIDs is the most ids one Apply call takes.
 const MaxApplyIDs = 500
 
-// InboxView selects open items (inbox) or closed items (done).
+// InboxView selects open items (inbox), the open items that need a person
+// (needs), the other open items (updates), or closed items (done).
 type InboxView string
 
 const (
-	ViewInbox InboxView = "inbox"
-	ViewDone  InboxView = "done"
+	ViewInbox   InboxView = "inbox"
+	ViewNeeds   InboxView = "needs"
+	ViewUpdates InboxView = "updates"
+	ViewDone    InboxView = "done"
 )
 
 // InboxOp is one change of the read or Done state. OpUpdate and OpPrune
@@ -55,29 +59,42 @@ const (
 // InboxItem is the §3.12 wire struct. Read, Done, and NeedsAction are
 // derived from the stored state.
 type InboxItem struct {
-	ID             string     `json:"id"`
-	Kind           InboxKind  `json:"kind"`
-	Read           bool       `json:"read"`
-	Done           bool       `json:"done"`
-	NeedsAction    bool       `json:"needs_action"`
-	ReadAt         *time.Time `json:"read_at,omitempty"`
-	DoneAt         *time.Time `json:"done_at,omitempty"`
-	DoneBy         string     `json:"done_by,omitempty"`
-	Subject        string     `json:"subject,omitempty"`
-	Title          string     `json:"title"`
-	Body           string     `json:"body,omitempty"`
-	Hint           string     `json:"hint,omitempty"`
-	Workspace      string     `json:"workspace,omitempty"`
-	JobID          string     `json:"job_id,omitempty"`
-	JobName        string     `json:"job_name,omitempty"`
-	RunID          string     `json:"run_id,omitempty"`
-	Connector      string     `json:"connector,omitempty"`
-	AlertKind      string     `json:"alert_kind,omitempty"`
-	EmailMessageID string     `json:"email_message_id,omitempty"`
-	ProposalID     string     `json:"proposal_id,omitempty"`
-	EventID        string     `json:"event_id,omitempty"`
-	DecisionID     string     `json:"decision_id,omitempty"`
-	RequestID      string     `json:"request_id,omitempty"`
+	ID          string     `json:"id"`
+	Kind        InboxKind  `json:"kind"`
+	Read        bool       `json:"read"`
+	Done        bool       `json:"done"`
+	NeedsAction bool       `json:"needs_action"`
+	ReadAt      *time.Time `json:"read_at,omitempty"`
+	DoneAt      *time.Time `json:"done_at,omitempty"`
+	DoneBy      string     `json:"done_by,omitempty"`
+	Subject     string     `json:"subject,omitempty"`
+	Title       string     `json:"title"`
+	// Label groups the item: the folder of its job, else its agent, else
+	// Apps or Trebi. From is who sent it. Headline is the title with no
+	// sender and no repeat count, and Count is that count. Reason is one
+	// short line about an item that needs no answer.
+	Label    string `json:"label"`
+	From     string `json:"from,omitempty"`
+	Headline string `json:"headline"`
+	Count    int    `json:"count"`
+	Reason   string `json:"reason,omitempty"`
+	// EndsAt is when the request or the question ends.
+	EndsAt *time.Time `json:"ends_at,omitempty"`
+	// YesNo says that Approve and Deny answer the item.
+	YesNo          bool   `json:"yes_no,omitempty"`
+	Body           string `json:"body,omitempty"`
+	Hint           string `json:"hint,omitempty"`
+	Workspace      string `json:"workspace,omitempty"`
+	JobID          string `json:"job_id,omitempty"`
+	JobName        string `json:"job_name,omitempty"`
+	RunID          string `json:"run_id,omitempty"`
+	Connector      string `json:"connector,omitempty"`
+	AlertKind      string `json:"alert_kind,omitempty"`
+	EmailMessageID string `json:"email_message_id,omitempty"`
+	ProposalID     string `json:"proposal_id,omitempty"`
+	EventID        string `json:"event_id,omitempty"`
+	DecisionID     string `json:"decision_id,omitempty"`
+	RequestID      string `json:"request_id,omitempty"`
 	// Signals say what the item is about. The urgent rules of a person
 	// read them.
 	Signals   Signals       `json:"signals"`
@@ -94,6 +111,8 @@ type InboxItem struct {
 	// People are the people of the item, in name order. An item from
 	// before the people of an item has none.
 	People []ItemPerson `json:"people"`
+
+	folder string // the folder of the job
 }
 
 // InboxFilter selects items for List and for Apply. A zero View is the inbox.
@@ -119,19 +138,13 @@ type ListOpts struct {
 
 // InboxCounts are the badge counts of one workspace scope.
 type InboxCounts struct {
-	Inbox  int               `json:"inbox"`
-	Done   int               `json:"done"`
-	Unread map[InboxKind]int `json:"unread"` // open and unread, per kind
-}
-
-// UnreadTotal is the number of open items that are not read: the badge of
-// the app icon.
-func (c InboxCounts) UnreadTotal() int {
-	total := 0
-	for _, n := range c.Unread {
-		total += n
-	}
-	return total
+	Inbox         int               `json:"inbox"`
+	Done          int               `json:"done"`
+	Needs         int               `json:"needs"`
+	NeedsUnread   int               `json:"needs_unread"`
+	Updates       int               `json:"updates"`
+	UpdatesUnread int               `json:"updates_unread"`
+	Unread        map[InboxKind]int `json:"unread"` // open and unread, per kind
 }
 
 // InboxPage is one List result.
@@ -203,10 +216,24 @@ func needsAction(kind InboxKind, alertKind string, done bool) bool {
 	return ok && (spec.Severity == SeverityBlocker || spec.Severity == SeverityCritical)
 }
 
+// needsSQL is needsAction as a condition on an open row.
+var needsSQL = func() string { //nolint:gochecknoglobals // static condition, never mutated
+	q := `(kind IN ('approval','request') OR COALESCE(alert_kind,'') IN (''`
+	specs := kindSpecs()
+	for _, k := range slices.Sorted(maps.Keys(specs)) {
+		if sev := specs[k].Severity; sev == SeverityBlocker || sev == SeverityCritical {
+			q += `,'` + string(k) + `'`
+		}
+	}
+	return q + `))`
+}()
+
 // Check validates the view and the kind.
 func (f InboxFilter) Check() error {
-	if f.View != "" && f.View != ViewInbox && f.View != ViewDone {
-		return fmt.Errorf("%w: view %q: want inbox or done", ErrInvalid, f.View)
+	switch f.View {
+	case "", ViewInbox, ViewNeeds, ViewUpdates, ViewDone:
+	default:
+		return fmt.Errorf("%w: view %q: want inbox, needs, updates, or done", ErrInvalid, f.View)
 	}
 	if f.Kind != "" && !slices.Contains(inboxKinds(), f.Kind) {
 		return fmt.Errorf("%w: unknown kind %q", ErrInvalid, f.Kind)
@@ -228,8 +255,13 @@ func (s *Service) Names(ctx context.Context, subject, person string) (bool, erro
 // where is the SQL condition of the filter, after "WHERE 1=1".
 func (f InboxFilter) where() (string, []any) {
 	q := ` AND done_at IS NULL`
-	if f.View == ViewDone {
+	switch f.View {
+	case ViewDone:
 		q = ` AND done_at IS NOT NULL`
+	case ViewNeeds:
+		q += ` AND ` + needsSQL
+	case ViewUpdates:
+		q += ` AND NOT ` + needsSQL
 	}
 	var args []any
 	if f.Workspace != "" {
@@ -315,17 +347,19 @@ const inboxCols = `id, kind, COALESCE(subject,''), COALESCE(title,''), COALESCE(
 	COALESCE((SELECT ji.name FROM job_index ji WHERE ji.id = inbox_items.job_id), ''),
 	COALESCE(alert_kind,''), COALESCE(connector,''), COALESCE(actions,''), COALESCE(trace_id,''),
 	COALESCE(email_message_id,''), revision, created_at, updated_at,
-	read_at, done_at, COALESCE(done_by,''), COALESCE(delivery,''), COALESCE(request_id,''), COALESCE(signals,'{}')`
+	read_at, done_at, COALESCE(done_by,''), COALESCE(delivery,''), COALESCE(request_id,''), COALESCE(signals,'{}'),
+	COALESCE((SELECT ji.folder FROM job_index ji WHERE ji.id = inbox_items.job_id), ''),
+	(SELECT r.expires_at FROM requests r WHERE r.id = inbox_items.request_id)`
 
 func scanInbox(row scanner, includeBody bool) (*InboxItem, error) {
 	var it InboxItem
 	var body, acts string
-	var readAt, doneAt sql.NullString
+	var readAt, doneAt, endsAt sql.NullString
 	var signals string
 	var created, updated string
 	err := row.Scan(&it.ID, &it.Kind, &it.Subject, &it.Title, &body, &it.Hint, &it.RunID, &it.Workspace, &it.JobID, &it.JobName,
 		&it.AlertKind, &it.Connector, &acts, &it.TraceID, &it.EmailMessageID, &it.Revision, &created, &updated,
-		&readAt, &doneAt, &it.DoneBy, &it.Delivery, &it.RequestID, &signals)
+		&readAt, &doneAt, &it.DoneBy, &it.Delivery, &it.RequestID, &signals, &it.folder, &endsAt)
 	if err != nil {
 		return nil, err
 	}
@@ -345,10 +379,17 @@ func scanInbox(row scanner, includeBody bool) (*InboxItem, error) {
 	it.CreatedAt = parseTime(created)
 	it.UpdatedAt = parseTime(updated)
 	it.Signals = parseSignals(signals)
+	if it.EndsAt = nullTime(endsAt); it.EndsAt == nil {
+		it.EndsAt = it.Signals.DeadlineAt
+	}
 	it.ReadAt = nullTime(readAt)
 	it.DoneAt = nullTime(doneAt)
 	it.Read, it.Done = it.ReadAt != nil, it.DoneAt != nil
 	it.NeedsAction = needsAction(it.Kind, it.AlertKind, it.Done)
+	it.Headline, it.Count = baseTitle(it.Title), titleCount(it.Title)
+	if !it.NeedsAction {
+		it.Reason = reasonLine(body)
+	}
 	return &it, nil
 }
 
@@ -414,7 +455,9 @@ func (s *Service) List(ctx context.Context, opts ListOpts) (InboxPage, error) {
 	if err != nil {
 		return InboxPage{}, err
 	}
+	words := s.wordBook()
 	for i := range page.Items {
+		words.fill(ctx, &page.Items[i])
 		if people[page.Items[i].ID] == nil {
 			page.Items[i].People = []ItemPerson{}
 			continue
@@ -441,27 +484,32 @@ func (s *Service) Counts(ctx context.Context, workspace, person string) (InboxCo
 	for _, k := range inboxKinds() {
 		c.Unread[k] = 0
 	}
-	rows, err := s.st.DB().QueryContext(ctx, `SELECT kind, done_at IS NOT NULL, read_at IS NOT NULL, COUNT(*)
-		FROM inbox_items WHERE 1=1`+scope+` GROUP BY 1, 2, 3`, args...)
+	rows, err := s.st.DB().QueryContext(ctx, `SELECT kind, done_at IS NOT NULL, read_at IS NOT NULL, `+needsSQL+`, COUNT(*)
+		FROM inbox_items WHERE 1=1`+scope+` GROUP BY 1, 2, 3, 4`, args...)
 	if err != nil {
 		return c, fmt.Errorf("inbox counts: %w", err)
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var kind InboxKind
-		var done, read bool
+		var done, read, needs bool
 		var n int
-		if err := rows.Scan(&kind, &done, &read, &n); err != nil {
+		if err := rows.Scan(&kind, &done, &read, &needs, &n); err != nil {
 			return c, err
 		}
-		switch {
-		case done:
+		if done {
 			c.Done += n
-		case !read:
-			c.Inbox += n
+			continue
+		}
+		total, unread := &c.Updates, &c.UpdatesUnread
+		if needs {
+			total, unread = &c.Needs, &c.NeedsUnread
+		}
+		c.Inbox += n
+		*total += n
+		if !read {
 			c.Unread[kind] += n
-		default:
-			c.Inbox += n
+			*unread += n
 		}
 	}
 	return c, rows.Err()
@@ -509,6 +557,7 @@ func (s *Service) Get(ctx context.Context, id string) (*InboxItem, error) {
 	if item.People == nil {
 		item.People = []ItemPerson{}
 	}
+	s.wordBook().fill(ctx, item)
 	item.Deliveries, err = s.deliveries(ctx, id)
 	if err != nil {
 		return nil, err

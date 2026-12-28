@@ -89,6 +89,8 @@ const (
 	KindAppScheduleFailed Kind = "app_schedule_failed"
 	// KindAppNotice is a message from an app to a person.
 	KindAppNotice Kind = "app_notice"
+	// KindJobNotice is news of a job or an agent that needs no answer.
+	KindJobNotice Kind = "job_notice"
 	// KindAppErrors is an app that has many errors in a short time.
 	KindAppErrors Kind = "app_errors"
 	// KindAppReview is a security review that found something new in an app that is open.
@@ -634,7 +636,9 @@ func (s *Service) Raise(ctx context.Context, opts RaiseOpts) (string, error) {
 		opts.Body = opts.defaultBody()
 	}
 	opts.Title = sanitizeText(opts.Title)
-	opts.Body = sanitizeText(opts.Body)
+	if opts.Kind != KindJobNotice { // Notify checked its Markdown
+		opts.Body = sanitizeText(opts.Body)
+	}
 	opts.Hint = sanitizeText(opts.Hint)
 	st := s.level(ctx, opts)
 	if st.Level == notify.LevelOff {
@@ -957,7 +961,7 @@ func (s *Service) insertItem(ctx context.Context, spec KindSpec, opts RaiseOpts,
 	}
 	var start func(context.Context, ItemPerson) railStart
 	if !off && !opts.TrayOnly {
-		start = s.railBook().starter(opts.Kind, opts.WorkspaceID, now, st.Level == notify.LevelInbox)
+		start = s.railBook().starter(opts, now, st.Level == notify.LevelInbox)
 	}
 	_, err = s.st.AppendEntity(ctx, func(tx *sql.Tx) error {
 		_, err := tx.Exec(`INSERT INTO inbox_items (
@@ -1156,6 +1160,9 @@ func kindSpecs() map[Kind]KindSpec { //nolint:funlen // static §7 table
 		KindAppScheduleFailed: {
 			Kind: KindAppScheduleFailed, Severity: SeverityError, InboxKind: InboxFailure,
 			Cooldown: 24 * time.Hour, DismissCooldown: true,
+		},
+		KindJobNotice: {
+			Kind: KindJobNotice, Severity: SeverityAttention, InboxKind: InboxEscalation,
 		},
 		KindAppNotice: {
 			Kind: KindAppNotice, Severity: SeverityAttention, InboxKind: InboxEscalation,

@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -307,4 +308,69 @@ func endReasonText(reason string) string {
 		return ""
 	}
 	return "It ended with the reason " + strings.ReplaceAll(reason, "_", " ") + "."
+}
+
+// wordBook gives the items of one list their words: the label, the sender,
+// and the headline. It reads the titles of each job once.
+type wordBook struct {
+	svc    *Service
+	titles map[string][2]string
+}
+
+func (s *Service) wordBook() *wordBook { return &wordBook{svc: s, titles: map[string][2]string{}} }
+
+// fill sets Label, From, Headline, and YesNo of an item.
+func (w *wordBook) fill(ctx context.Context, it *InboxItem) {
+	key := it.Workspace + "/" + it.JobName
+	titles, ok := w.titles[key]
+	if !ok {
+		titles[0], titles[1] = w.svc.jobTitles(ctx, it.Workspace, it.JobName)
+		w.titles[key] = titles
+	}
+	agent, jobTitle := titles[0], titles[1]
+	it.From = cmp.Or(jobTitle, agent)
+	it.Label = cmp.Or(it.folder, agent, jobTitle)
+	isApp := strings.HasPrefix(it.AlertKind, "app_")
+	sep := " asks: "
+	if isApp {
+		sep = ": "
+	}
+	if from, rest, cut := strings.Cut(it.Headline, sep); cut && (isApp || it.RequestID != "") {
+		it.From, it.Headline = cmp.Or(it.From, from), capFirst(rest)
+	}
+	switch {
+	case it.Label != "":
+	case isApp:
+		it.Label = "Apps"
+	default:
+		it.Label = "Trebi"
+	}
+	if it.NeedsAction {
+		_, it.YesNo = w.svc.yesNo(ctx, *it)
+		it.YesNo = it.YesNo || it.hasAction(ActionApprove) && it.hasAction(ActionDeny)
+	}
+}
+
+func (it *InboxItem) hasAction(kind string) bool {
+	return slices.ContainsFunc(it.Actions, func(a InboxAction) bool { return a.Kind == kind })
+}
+
+// maxReasonLine is the most characters of a reason.
+const maxReasonLine = 140
+
+// reasonLine is one short line of the body of an alert: what the agent
+// said, else the first sentence after the one that says what failed.
+func reasonLine(body string) string {
+	text := strings.Join(strings.Fields(body), " ")
+	if _, said, ok := strings.Cut(text, "The agent said: "); ok {
+		text = said
+	} else if _, why, ok := strings.Cut(text, " failed. "); ok {
+		text = why
+	}
+	text, _, _ = strings.Cut(text, ". ")
+	text = strings.TrimSuffix(text, ".")
+	if r := []rune(text); len(r) > maxReasonLine {
+		text = strings.TrimSpace(string(r[:maxReasonLine])) + "…"
+	}
+	return text
 }

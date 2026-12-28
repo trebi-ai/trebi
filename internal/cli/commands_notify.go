@@ -2,11 +2,14 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/jedib0t/go-pretty/v6/table"
+	"github.com/trebi-ai/trebi/internal/email"
 	"github.com/trebi-ai/trebi/internal/request"
 	"github.com/urfave/cli/v3"
 )
@@ -22,8 +25,32 @@ func notifyCommand() *cli.Command {
 	}
 	return &cli.Command{
 		Name:  "notify",
-		Usage: "alert routes and levels: show the route and the levels of a scope, send a test along it, list the groups and kinds",
+		Usage: "tell people news in the Inbox, show and send the digest, and show the alert routes and levels",
 		Commands: []*cli.Command{
+			{
+				Name: "send", Usage: "put news in the Inbox of people; it goes out with their next digest and makes no email of its own",
+				Flags: []cli.Flag{
+					&cli.StringFlag{Name: "title", Usage: "one line that tells the news"},
+					&cli.StringFlag{Name: "text", Usage: "the details, in Markdown"},
+					&cli.StringFlag{Name: "artifact", Usage: "a page that the item opens: an id, a name, or name@n"},
+					&cli.StringSliceFlag{Name: "to", Usage: "a person of the workspace; repeat for more (default: the people of the agent)"},
+					&cli.StringFlag{Name: "key", Usage: "replace the open item that has the same key"},
+					&cli.BoolFlag{Name: "urgent", Usage: "send a push now"},
+					&cli.StringFlag{Name: "workspace", Aliases: []string{"w"}, Usage: "workspace name or id (default in a run: its workspace)"},
+					&cli.StringFlag{Name: "agent", Usage: "the agent that tells the news (default in a run: its agent)"},
+					&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
+				},
+				Action: runNotifySend,
+			},
+			{
+				Name: "digest", Usage: "show or send the next digest of a person",
+				Commands: []*cli.Command{
+					{Name: "show", Usage: "show the next digest and send nothing", ArgsUsage: "[person]",
+						Flags: []cli.Flag{&cli.BoolFlag{Name: "json", Usage: "emit JSON"}}, Action: runNotifyDigestShow},
+					{Name: "send", Usage: "send the next digest now", ArgsUsage: "[person]",
+						Flags: []cli.Flag{&cli.BoolFlag{Name: "json", Usage: "emit JSON"}}, Action: runNotifyDigestSend},
+				},
+			},
 			{
 				Name: "route", Usage: "show the resolved alert route and the level of each alert kind that a layer sets",
 				Flags:  scopeFlags(&cli.StringFlag{Name: "kind", Usage: "alert kind; show its level in the scope"}),
@@ -55,6 +82,56 @@ func notifyScope(c *cli.Command) request.NotifyScope {
 		sc.Workspace = resolveWorkspaceHint(c, w)
 	}
 	return sc
+}
+
+func runNotifySend(_ context.Context, c *cli.Command) error {
+	if c.String("title") == "" {
+		return errors.New("--title is required")
+	}
+	spec := request.NotifySendSpec{
+		Agent: c.String("agent"), To: c.StringSlice("to"), Title: c.String("title"), Text: c.String("text"),
+		Artifact: c.String("artifact"), Key: c.String("key"), Urgent: c.Bool("urgent"),
+	}
+	if w := workspaceArg(c); w != "" {
+		spec.Workspace = resolveWorkspaceHint(c, w)
+	}
+	return show(c, spec.Build(), func(w io.Writer, body struct {
+		IDs []string `json:"ids"`
+	}) error {
+		fmt.Fprintf(w, "in the Inbox: %s\n", strings.Join(body.IDs, ", "))
+		return nil
+	})
+}
+
+// digestBody is the answer of the two digest calls.
+type digestBody struct {
+	Person string    `json:"person"`
+	To     string    `json:"to"`
+	Next   time.Time `json:"next"`
+	Empty  bool      `json:"empty"`
+	email.Digest
+}
+
+func runNotifyDigestShow(_ context.Context, c *cli.Command) error {
+	return show(c, get(request.BuildNotifyDigestPath(c.Args().Get(0))), func(w io.Writer, d digestBody) error {
+		if d.Empty {
+			fmt.Fprintln(w, "Nothing new, so no digest goes out.")
+			return nil
+		}
+		fmt.Fprintf(w, "To:      %s (%s)\nNext:    %s\nSubject: %s\n\n%s", d.Person, dash(d.To), d.Next.Local().Format("2006-01-02 15:04"), d.Subject, d.Text())
+		return nil
+	})
+}
+
+func runNotifyDigestSend(_ context.Context, c *cli.Command) error {
+	return show(c, request.BuildNotifyDigestSend(c.Args().Get(0)), func(w io.Writer, d digestBody) error {
+		if d.Empty {
+			fmt.Fprintln(w, "Nothing new, so no digest goes out.")
+			return nil
+		}
+		fmt.Fprintf(w, "sent to %s: %s\n", d.To, d.Subject)
+		return nil
+	})
 }
 
 func runNotifyRoute(_ context.Context, c *cli.Command) error {

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -9,10 +10,13 @@ import (
 	"net/http"
 	"slices"
 
+	"github.com/trebi-ai/trebi/internal/alerts"
 	"github.com/trebi-ai/trebi/internal/audience"
+	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/mobile"
 	"github.com/trebi-ai/trebi/internal/notify"
 	"github.com/trebi-ai/trebi/internal/outbox"
+	"github.com/trebi-ai/trebi/internal/request"
 	"github.com/trebi-ai/trebi/internal/tools"
 	"github.com/trebi-ai/trebi/internal/workspaces"
 )
@@ -22,11 +26,117 @@ func (s *Server) routeNotify(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/notify/groups", s.handleNotifyGroups)
 	mux.HandleFunc("GET /v1/notify/person", s.handleNotifyPerson)
 	mux.HandleFunc("POST /v1/notify/test", s.handleNotifyTest)
+	mux.HandleFunc("POST /v1/notify/send", s.handleNotifySend)
+	mux.HandleFunc("GET /v1/notify/digest", s.handleNotifyDigest)
+	mux.HandleFunc("POST /v1/notify/digest/send", s.handleNotifyDigestSend)
 }
 
 // BindRouter sets the daemon's route resolver. Without it the notify routes
 // return 503.
 func (s *Server) BindRouter(r *notify.Resolver) { s.router = r }
+
+// handleNotifySend puts news in the Inbox of people. It goes out with their
+// next digest. A run sends only from its own workspace and as its own agent.
+func (s *Server) handleNotifySend(w http.ResponseWriter, r *http.Request) {
+	if s.alerts == nil {
+		writeErr(w, http.StatusServiceUnavailable, "internal", "alerts are not running")
+		return
+	}
+	var body request.NotifySendSpec
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, notifySendBodyCap)).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "validation", err.Error())
+		return
+	}
+	n := alerts.Notice{Agent: body.Agent, To: body.To, Title: body.Title, Text: body.Text, Urgent: body.Urgent, Key: body.Key}
+	actor, _ := tools.ActorFrom(r.Context())
+	ref := cmp.Or(body.Workspace, actor.WorkspaceID)
+	if ref == "" {
+		writeErr(w, http.StatusBadRequest, "validation", "workspace is required")
+		return
+	}
+	ws, ok := s.findWorkspace(r.Context(), w, ref)
+	if !ok {
+		return
+	}
+	n.Workspace = ws.ID
+	if refusal := noticeSender(actor, &n); refusal != "" {
+		writeForbidden(w, refusal)
+		return
+	}
+	if body.Artifact != "" {
+		ref, _, _, err := s.emailArtifact(r, ws.ID, request.EmailArtifact{Ref: body.Artifact})
+		if err != nil {
+			writeArtifactErr(w, err)
+			return
+		}
+		n.ArtifactID = ref.ID
+	}
+	ids, err := s.alerts.Notify(r.Context(), n)
+	if err != nil {
+		writeInboxErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"ids": ids})
+}
+
+// noticeSender puts the run of an actor on a notice. The refusal is empty
+// when the actor can send it.
+func noticeSender(actor tools.Actor, n *alerts.Notice) (refusal string) {
+	self := actor.Job
+	switch actor.Kind {
+	case "agent", "assistant":
+	case "job":
+		self, n.JobID = job.OwnerOf(actor.Job), actor.JobID
+	default:
+		return ""
+	}
+	if actor.WorkspaceID != n.Workspace {
+		return actor.Kind + " may notify only from its own workspace"
+	}
+	if actor.Kind == "assistant" {
+		return ""
+	}
+	if n.Agent != "" && n.Agent != self {
+		return actor.Kind + " may notify only as its own agent"
+	}
+	n.Agent, n.RunID = self, actor.RunID
+	return ""
+}
+
+// handleNotifyDigest shows the next digest of a person and sends nothing.
+func (s *Server) handleNotifyDigest(w http.ResponseWriter, r *http.Request) {
+	s.writeDigest(w, r, r.URL.Query().Get("person"), (*alerts.Service).Digest)
+}
+
+// handleNotifyDigestSend sends the next digest of a person now.
+func (s *Server) handleNotifyDigestSend(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Person string `json:"person"`
+	}
+	if r.ContentLength != 0 {
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeErr(w, http.StatusBadRequest, "validation", "invalid JSON body")
+			return
+		}
+	}
+	s.writeDigest(w, r, body.Person, (*alerts.Service).SendDigestNow)
+}
+
+func (s *Server) writeDigest(w http.ResponseWriter, r *http.Request, person string, read func(*alerts.Service, context.Context, string) (alerts.Digest, error)) {
+	if s.alerts == nil {
+		writeErr(w, http.StatusServiceUnavailable, "internal", "alerts are not running")
+		return
+	}
+	d, err := read(s.alerts, r.Context(), person)
+	if err != nil {
+		writeInboxErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, d)
+}
+
+// notifySendBodyCap is the most bytes of a notify send.
+const notifySendBodyCap = 64 << 10
 
 // notifyTestResult is the outcome of one tested step.
 type notifyTestResult struct {

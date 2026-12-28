@@ -17,6 +17,7 @@ const (
 	GroupUpdates  Group = "updates"
 	GroupEmail    Group = "email"
 	GroupApps     Group = "apps"
+	GroupJobs     Group = "jobs"
 )
 
 // AdminOnly reports whether only admins get the group: a member has no part
@@ -26,19 +27,24 @@ func (g Group) AdminOnly() bool {
 }
 
 // KindSpec is one alert kind of the catalog. Locked kinds need a person, so
-// their level is never off. A NoMessage kind never sends a message.
+// their level is never off. A NoMessage kind never sends a message. A
+// DefaultOff kind shows nothing until a layer names it.
 type KindSpec struct {
-	Kind      string `json:"kind"`
-	Label     string `json:"label"`
-	Locked    bool   `json:"locked,omitempty"`
-	NoMessage bool   `json:"no_message,omitempty"`
-	Today     int    `json:"today"`
-	LastTitle string `json:"last_title,omitempty"`
+	Kind       string `json:"kind"`
+	Label      string `json:"label"`
+	Locked     bool   `json:"locked,omitempty"`
+	NoMessage  bool   `json:"no_message,omitempty"`
+	DefaultOff bool   `json:"default_off,omitempty"`
+	Today      int    `json:"today"`
+	LastTitle  string `json:"last_title,omitempty"`
 }
 
 // defaultLevel is the level of the kind when no layer names it.
 func (k KindSpec) defaultLevel() Level {
-	if k.NoMessage {
+	switch {
+	case k.DefaultOff:
+		return LevelOff
+	case k.NoMessage:
 		return LevelInbox
 	}
 	return LevelMessage
@@ -56,6 +62,8 @@ type GroupSpec struct {
 	Label       string     `json:"label"`
 	Description string     `json:"description"`
 	Kinds       []KindSpec `json:"kinds"`
+	// DefaultMode is how the items reach a person who set no mode.
+	DefaultMode GroupMode `json:"default_mode"`
 }
 
 // groupCatalog lists the groups in display order. The kinds are alert kind
@@ -71,7 +79,7 @@ var groupCatalog = []GroupSpec{ //nolint:gochecknoglobals // static table, never
 		plainKind("send_failed", "Trebi cannot send a message"),
 		plainKind("artifact_missing", "A run does not save its report"),
 		plainKind("request_delivery_failed", "An answer cannot reach its job"),
-	}},
+	}, ModeNow},
 	{GroupNeedsYou, "Waiting for you", "Approvals, questions, and messages to new people.", []KindSpec{
 		lockedKind("waiting", "A run waits for your approval"),
 		plainKind("agent_escalation", "An agent asks for help"),
@@ -86,7 +94,7 @@ var groupCatalog = []GroupSpec{ //nolint:gochecknoglobals // static table, never
 		lockedKind("send_held", "A message to a new person waits for you"),
 		lockedKind("tool_needed", "A job needs a tool"),
 		lockedKind("phone_pair", "A phone asks to pair"),
-	}},
+	}, ModeNow},
 	{GroupHealth, "Health", "A connection or an AI login stops working, or a setting is broken.", []KindSpec{
 		plainKind("auth_missing", "An AI app needs a login"),
 		plainKind("connector_unhealthy", "A connection stops working"),
@@ -101,15 +109,15 @@ var groupCatalog = []GroupSpec{ //nolint:gochecknoglobals // static table, never
 		plainKind("mcp_login", "An MCP server needs a login"),
 		{Kind: "tools_review", Label: "Trebi asks what runs use from this machine", NoMessage: true},
 		{Kind: "doctor", Label: "Trebi finds a problem in its setup", NoMessage: true},
-	}},
+	}, ModeNow},
 	{GroupUsage, "Usage and budget", "An AI plan is near its limit, or an agent spent its budget.", []KindSpec{
 		plainKind("usage_warning", "An AI plan is near its limit"),
 		plainKind("limit_exceeded", "An AI plan reaches its limit"),
 		plainKind("budget_exceeded", "An agent spends its budget"),
 		plainKind("harness_paused", "Trebi pauses an AI near its limit"),
 		plainKind("harness_backup", "Jobs move to a backup AI"),
-		plainKind("pause_ended", "A pause ends"),
-	}},
+		{Kind: "pause_ended", Label: "A pause ends", DefaultOff: true},
+	}, ModeNow},
 	{GroupUpdates, "Updates", "A connection or a tool has a new version, or an update failed.", []KindSpec{
 		plainKind("connector_update_available", "A connection has a new version"),
 		plainKind("template_update_available", "A template has a new version"),
@@ -117,16 +125,19 @@ var groupCatalog = []GroupSpec{ //nolint:gochecknoglobals // static table, never
 		plainKind("connector_subscription_failed", "A connection cannot watch for events"),
 		plainKind("connector_subscription_action", "A connection needs you to finish a watch"),
 		plainKind("tool_changed", "A tool on this machine changes"),
-	}},
+	}, ModeNow},
 	{GroupEmail, "Email held", "Trebi held mail from a new sender for your review.", []KindSpec{
 		lockedKind("email_held", "Trebi holds mail from a new sender"),
 		plainKind("email_recipient_refused", "Trebi refuses to send to an address"),
-	}},
+	}, ModeNow},
 	{GroupApps, "Apps", "An app tells you something, has many errors, or has something to look at.", []KindSpec{
 		plainKind("app_notice", "An app tells you something"),
 		plainKind("app_errors", "An app has many errors"),
 		plainKind("app_review", "The security review of an app finds something"),
-	}},
+	}, ModeNow},
+	{GroupJobs, "News from jobs", "A job tells you something that needs no answer.", []KindSpec{
+		plainKind("job_notice", "A job tells you something"),
+	}, ModeDaily},
 }
 
 // GroupsWith returns a copy of the catalog with the stats filled in.

@@ -110,6 +110,8 @@ func (s *Service) emailAction(ctx context.Context, opts LaunchOpts) (ConnectorAc
 			"For a mail that you send on each run, fill a report and send it with --artifact <name> (see `trebi guide reports`); do not write its HTML. " +
 			"For a layout Markdown cannot give, use --html-file <file> instead of --text, never both; Trebi makes the plain-text part from the HTML. Add --attach <file> to attach a file (repeatable).\n" +
 			"Trebi sends only to your contacts and the admins of the workspace. If Trebi refuses a recipient, report it. Do not use a different mail tool.\n" +
+			"Send an email only when your task asks for one. For other news, use `trebi notify send --title \"<one line>\" --text \"<Markdown>\"`: it goes to the Inbox and the next digest of your people. " +
+			"For a decision, use `trebi request create`.\n" +
 			"When you answer a message, your final answer is the reply. Use this command only for a separate message.",
 	}, true
 }

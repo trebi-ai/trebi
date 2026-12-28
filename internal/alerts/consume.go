@@ -185,8 +185,8 @@ func (s *Service) Tick(ctx context.Context) {
 	if err := s.sweepRails(ctx, s.opts.Now()); err != nil {
 		s.log.Warn("rail sweep", "error", err)
 	}
-	if err := s.sweepDaily(ctx, s.opts.Now()); err != nil {
-		s.log.Warn("daily sweep", "error", err)
+	if err := s.sweepDigests(ctx, s.opts.Now()); err != nil {
+		s.log.Warn("digest sweep", "error", err)
 	}
 	s.prune(ctx)
 	if s.doctorProvider() != nil && s.doctorDue() {

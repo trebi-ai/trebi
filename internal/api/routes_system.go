@@ -408,8 +408,8 @@ func (s *Server) workspaceCount(ctx context.Context) int {
 	return len(list)
 }
 
-// inboxCounts returns the open unread total and the open unread approvals
-// inside it. A set workspace keeps its rows plus global rows, as the list does.
+// inboxCounts returns the unread items that need a person, and the unread
+// approvals. A set workspace keeps its rows plus global rows, as the list does.
 // A set person counts only the items that name the person.
 func (s *Server) inboxCounts(ctx context.Context, workspace, person string) map[string]int {
 	out := map[string]int{"unread": 0, "approvals": 0}
@@ -420,7 +420,7 @@ func (s *Server) inboxCounts(ctx context.Context, workspace, person string) map[
 	if err != nil {
 		return out
 	}
-	out["unread"] = c.UnreadTotal()
+	out["unread"] = c.NeedsUnread
 	out["approvals"] = c.Unread[alerts.InboxApproval]
 	return out
 }

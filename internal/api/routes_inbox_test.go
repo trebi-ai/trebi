@@ -292,9 +292,9 @@ func TestInboxCountsPhonePerson(t *testing.T) {
 		appr   float64
 	}{
 		{"a phone of a member counts only its items", phoneOf("emma"), 1, 0},
-		{"a phone of an admin counts the items of the admins", phoneOf("Fritz"), 4, 1},
-		{"a linked machine counts each item", linkedMachine(), 5, 1},
-		{"a person at the UI counts each item", nil, 5, 1},
+		{"a phone of an admin counts the items that need an admin", phoneOf("Fritz"), 3, 1},
+		{"a linked machine counts each item that needs a person", linkedMachine(), 4, 1},
+		{"a person at the UI counts each item that needs a person", nil, 4, 1},
 	} {
 		code, body := r.as(t, tc.actor, http.MethodGet, r.base+"/v1/system/overview", nil)
 		inbox, _ := body["inbox"].(map[string]any)

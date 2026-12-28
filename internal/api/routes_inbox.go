@@ -72,6 +72,17 @@ func (s *Server) handleInboxGet(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, item)
 }
 
+func writeInboxErr(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, alerts.ErrInvalid):
+		writeErr(w, http.StatusBadRequest, "validation", err.Error())
+	case errors.Is(err, alerts.ErrNotFound):
+		writeErr(w, http.StatusNotFound, "not_found", err.Error())
+	default:
+		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+	}
+}
+
 // inboxApplyBody is the body of POST /v1/inbox/apply.
 type inboxApplyBody struct {
 	Op      alerts.InboxOp      `json:"op"`
@@ -99,15 +110,8 @@ func (s *Server) handleInboxApply(w http.ResponseWriter, r *http.Request) {
 	res, err := s.alerts.Apply(r.Context(), body.Op, alerts.InboxSelector{
 		IDs: body.IDs, Filter: body.Filter, Confirm: body.Confirm || confirmed(r), Person: person,
 	})
-	switch {
-	case errors.Is(err, alerts.ErrInvalid):
-		writeErr(w, http.StatusBadRequest, "validation", err.Error())
-		return
-	case errors.Is(err, alerts.ErrNotFound):
-		writeErr(w, http.StatusNotFound, "not_found", err.Error())
-		return
-	case err != nil:
-		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+	if err != nil {
+		writeInboxErr(w, err)
 		return
 	}
 	if len(res.Pending) > 0 {

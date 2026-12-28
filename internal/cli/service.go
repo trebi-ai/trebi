@@ -92,7 +92,7 @@ func printOverview(w io.Writer, body map[string]any) error {
 		{"workspaces", body["workspaces"]},
 		{"running", runs["running"]},
 		{"waiting", runs["waiting"]},
-		{"inbox unread", inbox["unread"]},
+		{"unread that need you", inbox["unread"]},
 		{"approvals", inbox["approvals"]},
 		{"doctor warn", doctor["warn"]},
 		{"doctor error", doctor["error"]},

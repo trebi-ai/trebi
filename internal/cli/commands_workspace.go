@@ -167,7 +167,7 @@ func workspaceCommand() *cli.Command {
 							&cli.StringFlag{Name: "order", Usage: "the order of the person: steps that commas separate. A step is app, email, daily, or a connection name, with a delay after @: \"app, whatsapp@2h, daily\""},
 							&cli.StringFlag{Name: "quiet", Usage: "quiet hours of the person, HH:MM-HH:MM; an item that is not urgent waits for their end"},
 							&cli.StringFlag{Name: "zone", Usage: "the time zone of the quiet hours, for example America/Sao_Paulo; the zone of this machine is the default"},
-							&cli.StringFlag{Name: "daily-at", Usage: "the time of the daily email, HH:MM"},
+							&cli.StringFlag{Name: "daily-at", Usage: "the times of the digest, HH:MM with commas: 08:00,18:00"},
 							&cli.StringSliceFlag{Name: "group", Usage: "the mode of an alert group for the person: <group>=now|daily|quiet|off; repeat for more"},
 							&cli.StringFlag{Name: "urgent", Usage: "what makes an item urgent for the person: payment,deadline,new_person,agent says; none turns all four off"},
 							&cli.BoolFlag{Name: "yes", Aliases: []string{"y", "confirm"}, Usage: "the user agreed to the change; the assistant needs it"},
@@ -533,7 +533,7 @@ func runWorkspacePersonSet(_ context.Context, c *cli.Command) error {
 		id, name = args[0], args[1]
 	}
 	if id == "" || name == "" {
-		return fmt.Errorf("usage: trebi workspace person set <id|name> <person> [--role admin|member] [--ids a,b] [--order app,email@30m] [--quiet 22:00-07:00] [--daily-at 08:00] [--group health=daily] [--urgent payment,deadline]")
+		return fmt.Errorf("usage: trebi workspace person set <id|name> <person> [--role admin|member] [--ids a,b] [--order app,email@30m] [--quiet 22:00-07:00] [--daily-at 08:00,18:00] [--group health=daily] [--urgent payment,deadline]")
 	}
 	p := request.PersonPatch{}
 	if c.IsSet("role") {
@@ -623,8 +623,10 @@ func quietFlag(c *cli.Command) (any, error) {
 }
 
 func dailyFlag(c *cli.Command) (any, error) {
-	if t := c.String("daily-at"); !clockRe.MatchString(t) {
-		return nil, fmt.Errorf("--daily-at wants HH:MM, for example 08:00")
+	for t := range strings.SplitSeq(c.String("daily-at"), ",") {
+		if !clockRe.MatchString(strings.TrimSpace(t)) {
+			return nil, fmt.Errorf("--daily-at wants times HH:MM with commas, for example 08:00,18:00")
+		}
 	}
 	return c.String("daily-at"), nil
 }
@@ -688,7 +690,7 @@ func printRail(w io.Writer, rail, urgent map[string]any) {
 		m, _ := st.(map[string]any)
 		text := mapStr(m, "via")
 		if m["daily"] == true {
-			text += " (daily email)"
+			text += " (digest)"
 		}
 		if after := mapStr(m, "after"); after != "" {
 			text += " after " + after
@@ -706,7 +708,7 @@ func printRail(w io.Writer, rail, urgent map[string]any) {
 		fmt.Fprintf(w, "quiet hours: %s to %s %s\n", mapStr(q, "from"), mapStr(q, "to"), dash(mapStr(q, "zone")))
 	}
 	if at := mapStr(rail, "daily_at"); at != "" {
-		fmt.Fprintf(w, "daily email: %s\n", at)
+		fmt.Fprintf(w, "digest: %s\n", at)
 	}
 	if groups, ok := rail["groups"].(map[string]any); ok {
 		for _, g := range slices.Sorted(maps.Keys(groups)) {

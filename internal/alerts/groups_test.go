@@ -136,7 +136,7 @@ func TestRaiseOffClosesOpenItem(t *testing.T) {
 	layers := &groupLayers{}
 	svc, st := routeSvcLayers(t, alerts.Options{}, layers, &sendWorker{token: "test-token-0000"}, nil)
 	ctx := context.Background()
-	opts := alerts.RaiseOpts{Kind: alerts.KindPauseEnded, Subject: "pause-ended/p1", Title: "claude resumed"}
+	opts := alerts.RaiseOpts{Kind: alerts.KindUsageWarning, Subject: "usage/p1", Title: "claude is at 80%"}
 	id, err := svc.Raise(ctx, opts)
 	if err != nil {
 		t.Fatal(err)
@@ -149,7 +149,7 @@ func TestRaiseOffClosesOpenItem(t *testing.T) {
 		t.Fatalf("raise %q %v", again, err)
 	}
 	item, err := svc.Get(ctx, id)
-	if err != nil || !item.Done || item.DoneBy != alerts.DoneByOff || item.Title != "claude resumed (2×)" {
+	if err != nil || !item.Done || item.DoneBy != alerts.DoneByOff || item.Title != "claude is at 80% (2×)" {
 		t.Fatalf("item %+v %v", item, err)
 	}
 	if got := busAttrs(t, st, "alert.suppressed"); len(got) != 1 || got[0]["reason"] != "off" {

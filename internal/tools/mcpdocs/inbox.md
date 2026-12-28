@@ -11,8 +11,8 @@ Call shape: `{"action": "<name>", "input": {…}}`. Errors return the HTTP error
 ## Actions
 
 ### list
-List inbox items, newest first. The reply is `{items, next_cursor, counts}`. `counts` has `inbox` (open items), `done`, and `unread` (open unread items per kind).
-- `view` (string, optional): `inbox` (open items, default) or `done`.
+List inbox items, newest first. The reply is `{items, next_cursor, counts}`. `counts` has `inbox` (open items), `needs`, `needs_unread`, `updates`, `updates_unread`, `done`, and `unread` (open unread items per kind). Each item has a `label` (the folder of its job, else its agent), a one-line `headline`, `count` (how many times it came), `ends_at`, and `yes_no` (Approve and Deny answer it).
+- `view` (string, optional): `inbox` (open items, default), `needs` (open items that need a person), `updates` (the other open items), or `done`.
 - `kind` (string, optional): `approval`, `request`, `failure`, `health`, `watchdog`, or `escalation`.
 - `alert_kind` (string, optional): only items of this alert kind, for example `route_wait` (a message that waits for you to choose a route).
 - `connector` (string, optional): only items of this connection slug.

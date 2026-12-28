@@ -58,7 +58,7 @@ type railBook struct {
 
 // The states of the row of one person on an Inbox item. open waits for the
 // next step of the order of the person, seen stops the order, daily waits
-// for the daily email, and done is the end.
+// for the digest, and done is the end.
 const (
 	RailOpen  = "open"
 	RailSeen  = "seen"
@@ -237,7 +237,7 @@ func (s *Service) sweepRail(ctx context.Context, b *railBook, items map[string]*
 		}
 		it, items[r.inboxID] = got, got
 	}
-	rail := b.rail(ctx, r.ws, r.person)
+	rail := b.rail(ctx, r.ws, r.person).For(it.AlertKind, it.Signals.AgentUrgent)
 	st, ok := rail.StepFor(r.step)
 	if !ok {
 		return false, s.updateRail(ctx, r, railStart{state: RailDone}, RailOpen)
@@ -246,6 +246,10 @@ func (s *Service) sweepRail(ctx context.Context, b *railBook, items map[string]*
 	inboxOnly, stop := railLevel(s.level(ctx, opts).Level, st.Via)
 	if stop {
 		return false, s.updateRail(ctx, r, railStart{state: RailDone}, RailOpen)
+	}
+	if st.Daily {
+		next := rail.NextDigest(now)
+		return false, s.updateRail(ctx, r, railStart{state: RailDaily, step: r.step, next: &next}, RailOpen)
 	}
 	if quiet, end := rail.Quiet.Window(now); quiet && !Urgent(rail.UrgentOn(), *it, now) {
 		return false, s.updateRail(ctx, r, railStart{state: RailOpen, step: r.step, next: &end}, RailOpen)
@@ -285,7 +289,8 @@ func (s *Service) advanceRail(ctx context.Context, r railRow, rail notify.Rail, 
 		return s.updateRail(ctx, r, railStart{state: RailOpen, step: next}, only)
 	}
 	if st.Daily {
-		return s.updateRail(ctx, r, railStart{state: RailDaily, step: next, next: nextDaily(rail, now)}, only)
+		at := rail.NextDigest(now)
+		return s.updateRail(ctx, r, railStart{state: RailDaily, step: next, next: &at}, only)
 	}
 	at := it.CreatedAt.Add(st.After)
 	if atOnce {
@@ -331,11 +336,12 @@ func (s *Service) sendRailStep(ctx context.Context, b *railBook, it InboxItem, n
 // pushStep sends an app step: one push to the cloud phones of the person.
 // The summary is the item title only: no job input, no output, and no
 // secret. quiet sends a push with no sound. The cloud takes a push for an
-// approval or a request item only, so a notice of an app goes as a request.
+// approval or a request item only, so a notice of an app or a job goes as a
+// request.
 // Another item is in the Inbox of the app and the step gives errNoStep.
 func (s *Service) pushStep(ctx context.Context, b *railBook, it InboxItem, name string, quiet bool) error {
 	kind := it.Kind
-	if it.AlertKind == string(KindAppNotice) {
+	if it.AlertKind == string(KindAppNotice) || it.AlertKind == string(KindJobNotice) {
 		kind = InboxRequest
 	}
 	if kind != InboxApproval && kind != InboxRequest {
@@ -351,11 +357,13 @@ func (s *Service) pushStep(ctx context.Context, b *railBook, it InboxItem, name 
 	alert := cloudlink.Alert{
 		Cursor: s.pushCursor(ctx, it.ID), Kind: string(kind), Summary: it.Title, MessageID: it.ID, Clients: clients, Silent: quiet,
 	}
-	s.setButtons(ctx, it, &alert)
+	if approval, ok := s.yesNo(ctx, it); ok {
+		alert.ApprovalID, alert.Actions = approval, []string{cloudlink.ActionApprove, cloudlink.ActionDeny}
+	}
 	if counts, err := s.Counts(ctx, "", name); err != nil {
 		s.log.Warn("push badge", "person", name, "error", err)
 	} else {
-		unread := counts.UnreadTotal()
+		unread := counts.NeedsUnread
 		alert.Badge = &unread
 	}
 	if err := s.opts.Push.SendAlert(ctx, alert); err != nil {
@@ -364,28 +372,22 @@ func (s *Service) pushStep(ctx context.Context, b *railBook, it InboxItem, name 
 	return nil
 }
 
-// setButtons gives the push Approve and Deny when those two answer the item:
-// a run with one pending approval, or an open yes-or-no request. With more
-// approvals, the buttons could answer another one than the push shows.
-func (s *Service) setButtons(ctx context.Context, it InboxItem, a *cloudlink.Alert) {
+// yesNo says whether Approve and Deny answer the item: a run with one
+// pending approval, or an open yes-or-no request. With more approvals, the
+// buttons could answer another one than the item shows. approval is the id
+// of the approval of a run.
+func (s *Service) yesNo(ctx context.Context, it InboxItem) (approval string, ok bool) {
 	switch Kind(it.AlertKind) {
 	case KindWaiting:
 		var n int
-		var id string
 		err := s.st.DB().QueryRowContext(ctx, `SELECT count(*), COALESCE(max(id),'') FROM approvals
-			WHERE run_id=? AND status='pending'`, it.RunID).Scan(&n, &id)
-		if err != nil || n != 1 {
-			return
-		}
-		a.ApprovalID = id
+			WHERE run_id=? AND status='pending'`, it.RunID).Scan(&n, &approval)
+		return approval, err == nil && n == 1
 	case KindRequest, KindRequestReminder:
-		if r, ok := s.request(ctx, it.RequestID); !ok || !r.YesNo() {
-			return
-		}
-	default:
-		return
+		r, found := s.request(ctx, it.RequestID)
+		return "", found && r.YesNo()
 	}
-	a.Actions = []string{cloudlink.ActionApprove, cloudlink.ActionDeny}
+	return "", false
 }
 
 // mailStep sends an email step to the address of the person. The mail is
@@ -630,19 +632,11 @@ func (b *railBook) rail(ctx context.Context, ws, name string) notify.Rail {
 	return notify.Effective(p.Notify, b.svc.PushAllowed() && len(b.clients(ctx, name)) > 0)
 }
 
-// start gives the row of one person when an item of kind starts at at.
-// inboxOnly starts the row on the first app step of the order, because the
-// kind is at level inbox.
-func (b *railBook) start(ctx context.Context, ws, name string, kind Kind, at time.Time, inboxOnly bool) railStart {
-	rail := b.rail(ctx, ws, name)
-	if group, ok := notify.GroupOf(string(kind)); ok {
-		switch rail.Groups[group] {
-		case notify.ModeOff:
-			return noRail()
-		case notify.ModeDaily:
-			return railStart{state: RailDaily, next: nextDaily(rail, at)}
-		}
-	}
+// start gives the row of one person when an item starts at at. inboxOnly
+// starts the row on the first app step of the order, because the kind is at
+// level inbox.
+func (b *railBook) start(ctx context.Context, name string, o RaiseOpts, at time.Time, inboxOnly bool) railStart {
+	rail := b.rail(ctx, o.WorkspaceID, name).For(string(o.Kind), o.Signals.AgentUrgent)
 	if inboxOnly {
 		for i, st := range rail.Order {
 			if st.Via == notify.ViaApp {
@@ -652,183 +646,20 @@ func (b *railBook) start(ctx context.Context, ws, name string, kind Kind, at tim
 		return noRail()
 	}
 	st, ok := rail.StepFor(0)
-	if !ok {
+	switch {
+	case !ok:
 		return noRail()
-	}
-	if st.Daily {
-		return railStart{state: RailDaily, next: nextDaily(rail, at)}
+	case st.Daily:
+		next := rail.NextDigest(at)
+		return railStart{state: RailDaily, next: &next}
 	}
 	next := at.Add(st.After)
 	return railStart{state: RailOpen, next: &next}
 }
 
-// starter is the start of each person of an item of kind at at.
-func (b *railBook) starter(kind Kind, ws string, at time.Time, inboxOnly bool) func(context.Context, ItemPerson) railStart {
+// starter is the start of each person of an item that o raises at at.
+func (b *railBook) starter(o RaiseOpts, at time.Time, inboxOnly bool) func(context.Context, ItemPerson) railStart {
 	return func(ctx context.Context, p ItemPerson) railStart {
-		return b.start(ctx, ws, p.Name, kind, at, inboxOnly)
+		return b.start(ctx, p.Name, o, at, inboxOnly)
 	}
-}
-
-// dailyCandidate is one person of one workspace with items that wait for the
-// daily email.
-type dailyCandidate struct{ ws, person string }
-
-// dailyItem is one item of the daily email with the step of the order that
-// waits for it.
-type dailyItem struct {
-	it   *InboxItem
-	opts RaiseOpts
-	step int
-}
-
-// sweepDaily sends the daily email of each person whose time came today and
-// who got none today. The mail holds the items of the person that wait for
-// the daily email. The order of each of them then moves past the daily step.
-func (s *Service) sweepDaily(ctx context.Context, now time.Time) error {
-	if s.skipNotify() || !s.emailOn() {
-		return nil
-	}
-	candidates, err := s.dailyCandidates(ctx, now)
-	if err != nil {
-		return fmt.Errorf("daily candidates: %w", err)
-	}
-	b := s.railBook()
-	for _, c := range candidates {
-		if err := s.sweepDailyPerson(ctx, b, c, now); err != nil {
-			return fmt.Errorf("daily mail of %s: %w", c.person, err)
-		}
-	}
-	return nil
-}
-
-// sweepDailyPerson sends the daily email of one person whose time came and
-// who got no mail today. A person with no email address, or with no item,
-// gets no mail. The day is then set, so no second mail goes out.
-func (s *Service) sweepDailyPerson(ctx context.Context, b *railBook, c dailyCandidate, now time.Time) error {
-	rail := b.rail(ctx, c.ws, c.person)
-	if rail.DailyAt == "" {
-		return nil
-	}
-	// A row waits for the next daily time of the person, so a due row means
-	// that the time came.
-	day := now.In(rail.Quiet.Location()).Format("2006-01-02")
-	if s.dailySent(ctx, c.ws, c.person, day) {
-		return nil
-	}
-	items := s.dailyItems(ctx, c.ws, c.person, now)
-	person, _ := b.person(ctx, c.ws, c.person)
-	if addr := person.Address(); addr != "" && len(items) > 0 {
-		if err := s.sendDaily(ctx, c.ws, person.Name, addr, day, items); err != nil {
-			return err
-		}
-	}
-	for _, d := range items {
-		if err := s.advanceRail(ctx, railRow{inboxID: d.it.ID, ws: c.ws, person: c.person, step: d.step}, rail, d.it, false, now, RailDaily); err != nil {
-			return err
-		}
-	}
-	if _, err := s.st.DB().ExecContext(ctx, `INSERT INTO daily_sent (workspace_id, person, day, sent_at) VALUES (?,?,?,?)`,
-		c.ws, c.person, day, now.UTC().Format(railTime)); err != nil {
-		return fmt.Errorf("daily_sent: %w", err)
-	}
-	return nil
-}
-
-// dailyCandidates lists each person of each workspace with an open item
-// that waited for the daily email up to now.
-func (s *Service) dailyCandidates(ctx context.Context, now time.Time) ([]dailyCandidate, error) {
-	rows, err := s.st.DB().QueryContext(ctx, `SELECT p.workspace_id, p.person FROM inbox_people p
-		JOIN inbox_items i ON i.id = p.inbox_id
-		WHERE p.state = ? AND p.next_at IS NOT NULL AND p.next_at <= ? AND i.done_at IS NULL
-		GROUP BY p.workspace_id, p.person ORDER BY p.workspace_id, p.person LIMIT ?`, RailDaily, now.UTC().Format(railTime), railSweepLimit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []dailyCandidate
-	for rows.Next() {
-		var c dailyCandidate
-		if err := rows.Scan(&c.ws, &c.person); err != nil {
-			return nil, err
-		}
-		out = append(out, c)
-	}
-	return out, rows.Err()
-}
-
-// dailyItems lists the items of one person that waited for the daily email
-// up to now.
-func (s *Service) dailyItems(ctx context.Context, ws, name string, now time.Time) []dailyItem {
-	rows, err := s.st.DB().QueryContext(ctx, `SELECT p.inbox_id, p.step FROM inbox_people p
-		JOIN inbox_items i ON i.id = p.inbox_id
-		WHERE p.state = ? AND p.next_at IS NOT NULL AND p.next_at <= ? AND i.done_at IS NULL AND p.workspace_id = ? AND LOWER(p.person) = LOWER(?)
-		ORDER BY i.created_at, p.inbox_id`, RailDaily, now.UTC().Format(railTime), ws, name)
-	if err != nil {
-		s.log.Warn("daily items", "workspace", ws, "person", name, "error", err)
-		return nil
-	}
-	defer rows.Close()
-	var out []dailyItem
-	for rows.Next() {
-		var id string
-		var d dailyItem
-		if err := rows.Scan(&id, &d.step); err != nil {
-			s.log.Warn("daily items", "error", err)
-			return nil
-		}
-		it, err := s.railItem(ctx, id)
-		if err != nil || it == nil {
-			s.log.Warn("daily items", "id", id, "error", err)
-			return nil
-		}
-		d.it, d.opts = it, raiseOptsFromItem(*it)
-		out = append(out, d)
-	}
-	return out
-}
-
-// nextDaily is the next time of the daily email of a person after at, in
-// the zone of the person. A person with no daily time has none.
-func nextDaily(rail notify.Rail, at time.Time) *time.Time {
-	var hour, minute int
-	if _, err := fmt.Sscanf(rail.DailyAt, "%d:%d", &hour, &minute); err != nil || rail.DailyAt == "" {
-		return nil
-	}
-	loc := rail.Quiet.Location()
-	local := at.In(loc)
-	next := time.Date(local.Year(), local.Month(), local.Day(), hour, minute, 0, 0, loc)
-	if !next.After(local) {
-		next = next.AddDate(0, 0, 1)
-	}
-	return &next
-}
-
-// dailySent reports whether the daily email of a person went out on a day.
-func (s *Service) dailySent(ctx context.Context, ws, name, day string) bool {
-	var n int
-	err := s.st.DB().QueryRowContext(ctx, `SELECT count(*) FROM daily_sent WHERE workspace_id=? AND LOWER(person)=LOWER(?) AND day=?`,
-		ws, name, day).Scan(&n)
-	return err == nil && n > 0
-}
-
-// sendDaily sends the daily email of one person and records the step on
-// each item of the mail.
-func (s *Service) sendDaily(ctx context.Context, ws, name, addr, day string, items []dailyItem) error {
-	mail := email.DailyMail{WorkspaceID: ws, Person: name, To: addr, Day: day}
-	for _, d := range items {
-		if err := s.named(ctx, &d.opts); err != nil {
-			return err
-		}
-		link, _ := d.opts.link(d.it.ID, s.publicURL())
-		mail.Items = append(mail.Items, email.DailyItem{ID: d.it.ID, Title: d.it.Title, Link: link})
-	}
-	row, _, err := s.opts.Email.SendDaily(ctx, mail)
-	if err != nil {
-		return err
-	}
-	s.firstAttempt(ctx, row.ID)
-	for _, d := range items {
-		s.appendDelivered(ctx, d.opts, d.it.ID, notify.ViaEmail, d.step, "queued", row.ID, "", map[string]string{"person": name})
-	}
-	return nil
 }

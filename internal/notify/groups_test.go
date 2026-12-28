@@ -12,11 +12,11 @@ import (
 )
 
 // TestGroupAdminOnly: a member has no part in failures, health, usage, or
-// updates. The other two groups reach a member too.
+// updates. The other groups reach a member too.
 func TestGroupAdminOnly(t *testing.T) {
 	t.Parallel()
-	if len(notify.GroupsWith(nil)) != 7 {
-		t.Fatalf("groups %d, want 7: the table below needs each one", len(notify.GroupsWith(nil)))
+	if len(notify.GroupsWith(nil)) != 8 {
+		t.Fatalf("groups %d, want 8: the table below needs each one", len(notify.GroupsWith(nil)))
 	}
 	for _, tc := range []struct {
 		group notify.Group
@@ -24,6 +24,7 @@ func TestGroupAdminOnly(t *testing.T) {
 	}{
 		{notify.GroupFailures, true},
 		{notify.GroupNeedsYou, false},
+		{notify.GroupJobs, false},
 		{notify.GroupHealth, true},
 		{notify.GroupUsage, true},
 		{notify.GroupUpdates, true},
