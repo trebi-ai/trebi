@@ -661,7 +661,7 @@ func TestSyncWritesNoHarnessFile(t *testing.T) {
 		return out
 	}
 	before := files()
-	svc := newWith(st, func(ctx context.Context, o atb.Options) (Bed, error) { return atb.Open(ctx, o) }, nil, Options{Home: bed, Path: "/usr/bin"})
+	svc := newWith(st, func(ctx context.Context, o atb.Options) (Bed, error) { return atb.Open(ctx, o) }, nil, Options{Home: bed, Path: t.TempDir()})
 	if _, err := svc.Sync(t.Context(), ""); err != nil {
 		t.Fatal(err)
 	}
