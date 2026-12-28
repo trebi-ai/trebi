@@ -30,6 +30,7 @@ func TestHandler(t *testing.T) {
 		{name: "missing file falls back", method: "GET", path: "/favicon.ico", wantCode: 200, wantBody: "app shell", wantCache: "no-store"},
 		{name: "manifest is no-store", method: "GET", path: "/manifest.json", wantCode: 200, wantBody: `"ui_version"`, wantCache: "no-store"},
 		{name: "asset is immutable", method: "GET", path: "/assets/app-abc.js", wantCode: 200, wantBody: "console.log", wantCache: "immutable"},
+		{name: "missing asset is not found", method: "GET", path: "/assets/app-old.js", wantCode: 404, wantCache: "no-store"},
 		{name: "api is delegated", method: "GET", path: "/v1/system/health", wantCode: 200, wantBody: "api", wantAPI: true},
 		{name: "mcp is delegated", method: "POST", path: "/mcp", wantCode: 200, wantBody: "api", wantAPI: true},
 		{name: "content link is delegated", method: "GET", path: "/a/x/index.html", wantCode: 200, wantBody: "api", wantAPI: true},
