@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	agentwire "github.com/trebi-ai/agent-wire"
 	"github.com/trebi-ai/trebi/internal/alerts"
 	"github.com/trebi-ai/trebi/internal/chains"
 	"github.com/trebi-ai/trebi/internal/connectors"
@@ -23,6 +24,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/files"
 	"github.com/trebi-ai/trebi/internal/folderenv"
+	"github.com/trebi-ai/trebi/internal/harness"
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/machines"
 	"github.com/trebi-ai/trebi/internal/notify"
@@ -297,7 +299,9 @@ func (s *Server) handleAgentGet(w http.ResponseWriter, r *http.Request) {
 	}
 	routes := s.targetRoutes(r.Context(), ws.ID, row.Name)
 	p.Routes = &routes
-	s.setAgentListMetadata(r.Context(), ws.ID, rows, []agentPayload{p}, false)
+	one := []agentPayload{p}
+	s.setAgentListMetadata(r.Context(), ws.ID, rows, one, false)
+	p = one[0]
 	setETagHash(w, p.Hash)
 	writeJSON(w, http.StatusOK, p)
 }
@@ -898,8 +902,11 @@ type agentPayload struct {
 	ResolvedBackup *bool      `json:"resolved_backup,omitempty"`
 	BackupSource   string     `json:"backup_source,omitempty"`
 	RunsOnNow      *runsOnNow `json:"runs_on_now,omitempty"`
-	// noBackup is the opt-out of the agent; the list routes with it.
-	noBackup bool
+	// PowerAvailable tells that a chat can use a stronger model.
+	PowerAvailable bool `json:"power_available,omitempty"`
+	// Limits is what is left on the harness that answers now.
+	Limits *agentLimits `json:"limits,omitempty"`
+	choice job.HarnessChoice
 	// Sends lists the connections that can message people and their send
 	// mode; the single GET fills it.
 	Sends []connectors.SendPath `json:"sends,omitempty"`
@@ -981,7 +988,7 @@ func (s *Server) buildAgentPayload(ctx context.Context, row workspaces.JobRow, j
 		p.Effort = j.Effort
 		p.Active = !j.Disabled
 		p.Disabled = j.Disabled
-		p.noBackup = !j.BackupAllowed(nil)
+		p.choice = j.Choice(nil)
 		// Layout errors live only on the index row; keep them beside the
 		// live parse result so a broken layout stays visible.
 		p.ParseError = job.JoinParseError(row.ParseError, j.ParseError)
@@ -1180,13 +1187,22 @@ func (s *Server) setAgentListMetadata(ctx context.Context, wsID string, rows []w
 	active := s.activePauses(ctx)
 	routes := s.launchRoutes()
 	fallback := job.DefaultHarness()
+	limits := map[string]*agentLimits{}
+	if usage, err := s.usage.Store().List(ctx); err == nil {
+		for _, u := range usage {
+			limits[u.Harness] = limitsLeft(u.Windows)
+		}
+	}
 	for i := range list {
 		p := &list[i]
+		harness := cmp.Or(p.choice.Harness, p.Harness, fallback)
+		rn := routes.on(ctx, launchKey{ws: wsID, owner: p.ID, kind: dispatch.KindAgent, harness: harness, noBackup: !p.choice.Backup}, p.ID)
+		power := routes.cfg.HarnessPowerModel(harness)
+		p.PowerAvailable = power != "" && power != p.choice.Model
+		p.Limits = limits[rn.harnessOr(harness)]
 		if p.Disabled {
 			continue
 		}
-		harness := cmp.Or(p.Harness, fallback)
-		rn := routes.on(ctx, launchKey{ws: wsID, owner: p.ID, kind: dispatch.KindAgent, harness: harness, noBackup: p.noBackup}, p.ID)
 		if p.RunsOnNow == nil {
 			p.RunsOnNow = rn
 		}
@@ -1199,6 +1215,42 @@ func (s *Server) setAgentListMetadata(ctx context.Context, wsID string, rows []w
 			p.Status = string(runs.JobDisplayHeld)
 		}
 	}
+}
+
+// agentLimits is the part of the plan limits that is left. A member sees it,
+// so it does not name the harness.
+type agentLimits struct {
+	FiveHour *limitLeft `json:"five_hour,omitempty"`
+	Weekly   *limitLeft `json:"weekly,omitempty"`
+}
+
+type limitLeft struct {
+	LeftPercent int    `json:"left_percent"`
+	ResetsAt    string `json:"resets_at,omitempty"`
+}
+
+// limitsLeft is nil when no window is known, or when one has only an upper
+// bound: then the window with the least left is not known.
+func limitsLeft(windows []harness.UsageWindow) *agentLimits {
+	var l agentLimits
+	for _, w := range windows {
+		if w.Scope != "" || (w.Key != agentwire.WindowFiveHour && w.Key != agentwire.WindowWeekly) {
+			continue
+		}
+		if w.BelowPercent > 0 {
+			return nil
+		}
+		left := &limitLeft{LeftPercent: int(min(max(100-w.UsedPercent, 0), 100)), ResetsAt: w.ResetsAt}
+		if w.Key == agentwire.WindowFiveHour {
+			l.FiveHour = left
+		} else {
+			l.Weekly = left
+		}
+	}
+	if l == (agentLimits{}) {
+		return nil
+	}
+	return &l
 }
 
 // agentRollup maps index rows to the agents of one list page.

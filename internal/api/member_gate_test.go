@@ -144,6 +144,18 @@ func TestMemberPhoneScreens(t *testing.T) {
 	if code, body := rig.call(t, "Emma", http.MethodPost, "/v1/inbox/apply", `{"op":"read","ids":["x"]}`); code == http.StatusForbidden {
 		t.Errorf("mark read: %d %s", code, body)
 	}
+	// The limits of the agents changed; the frame does not name the harness.
+	for _, topic := range []string{"harness.usage_updated", "harness.updated"} {
+		if _, err := rig.st.Append(t.Context(), store.BusEvent{Topic: topic, Entity: "harness", EntityID: "claude-x", TraceID: "trace-x",
+			Action: "updated", Attrs: map[string]string{"harness": "claude-x", "source": "probe"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, frames := rig.call(t, "Emma", http.MethodGet, "/v1/stream?cursor=0&follow=0", "")
+	if !strings.Contains(frames, "harness.usage_updated") || strings.Contains(frames, "harness.updated") ||
+		strings.Contains(frames, "claude-x") || strings.Contains(frames, "trace-x") || strings.Contains(frames, "probe") {
+		t.Errorf("member frames: %s", frames)
+	}
 }
 
 // TestPersonPhoneLimits holds the checks that need more than the route.

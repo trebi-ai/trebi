@@ -183,6 +183,10 @@ func (s *Server) memberActions(r *http.Request, item *alerts.InboxItem) {
 // memberFrame gives the bus frame that the phone of a member gets. Only the
 // objects of the member screens pass, and only the ids of their attributes.
 func memberFrame(ev store.StreamEvent) (store.StreamEvent, bool) {
+	if ev.Topic == "harness.usage_updated" { // the limits in the agents list changed
+		ev.ID, ev.Attrs, ev.TraceID = "", nil, ""
+		return ev, true
+	}
 	object, _, _ := strings.Cut(ev.Topic, ".")
 	switch object {
 	case "system", "inbox", "conversation", "request", "approval", "question", "artifact", "app", "agent", "workspace", "cloud":

@@ -6,12 +6,97 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	agentwire "github.com/trebi-ai/agent-wire"
+
+	"github.com/trebi-ai/trebi/internal/harness"
 	"github.com/trebi-ai/trebi/internal/tools"
 )
+
+// TestAgentPowerAndLimits: the list and the single GET tell if a chat has a
+// Power switch, and what is left on the harness that answers now.
+func TestAgentPowerAndLimits(t *testing.T) {
+	_, base, dir := startAPI(t)
+	for name, patch := range map[string]map[string]any{
+		"codex": {"enabled": true}, "claude": {"enabled": true, "backup": "codex"},
+	} {
+		if code, body, _ := doJSON(t, "PATCH", base+"/v1/harnesses/"+name, patch); code != 200 {
+			t.Fatalf("%s: %d %v", name, code, body)
+		}
+	}
+	wsDir := t.TempDir()
+	for name, front := range map[string]string{
+		"plain": "harness: claude", "strong": "harness: {name: claude, model: opus}", "none": "harness: codex",
+		"off": "harness: claude\ndisabled: true",
+	} {
+		path := filepath.Join(wsDir, "agents", name, "AGENT.md")
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("---\ndescription: Test agent.\n"+front+"\n---\n\nWork.\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	agents := base + "/v1/workspaces/" + addWorkspace(t, base, wsDir, "power-ws") + "/agents"
+	st := mustOpenStore(t, filepath.Join(dir, "trebi.db"))
+	if _, err := st.DB().Exec(`INSERT INTO harness_state (name, auth_ok, updated_at) VALUES ('codex', 1, '')
+		ON CONFLICT(name) DO UPDATE SET auth_ok = 1`); err != nil {
+		t.Fatal(err)
+	}
+	reset := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
+	five := agentwire.LimitWindow{Key: agentwire.WindowFiveHour, Minutes: 300, UsedPercent: 12.4, ResetsAt: reset}
+	week := agentwire.LimitWindow{Key: agentwire.WindowWeekly, Minutes: 10080, UsedPercent: 100.5}
+	scoped := agentwire.LimitWindow{Key: agentwire.WindowWeekly, Scope: "opus", Minutes: 10080, UsedPercent: 70}
+	below := agentwire.LimitWindow{Key: agentwire.WindowWeekly, Minutes: 10080, Below: 75}
+	fiveLeft := map[string]any{"left_percent": 87.0, "resets_at": reset.Format(time.RFC3339)}
+	for _, tc := range []struct {
+		name, agent, harness string
+		windows              []agentwire.LimitWindow
+		paused               bool
+		power                any
+		limits               any
+	}{
+		{name: "exact limits", agent: "plain", harness: "claude", windows: []agentwire.LimitWindow{five, week, scoped}, power: true,
+			limits: map[string]any{"five_hour": fiveLeft, "weekly": map[string]any{"left_percent": 0.0}}},
+		{name: "one window, disabled agent", agent: "off", harness: "claude", windows: []agentwire.LimitWindow{five}, power: true,
+			limits: map[string]any{"five_hour": fiveLeft}},
+		{name: "an upper bound", agent: "plain", harness: "claude", windows: []agentwire.LimitWindow{five, below}, power: true},
+		{name: "only a scoped window", agent: "plain", harness: "claude", windows: []agentwire.LimitWindow{scoped}, power: true},
+		{name: "the agent has the power model", agent: "strong", harness: "codex", windows: []agentwire.LimitWindow{five}},
+		{name: "no power model", agent: "none", harness: "claude", windows: []agentwire.LimitWindow{five}},
+		{name: "the backup answers", agent: "plain", harness: "codex", windows: []agentwire.LimitWindow{five}, paused: true, power: true,
+			limits: map[string]any{"five_hour": fiveLeft}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := st.DB().Exec(`DELETE FROM harness_usage`); err != nil {
+				t.Fatal(err)
+			}
+			if err := harness.NewUsageStore(st).Record(t.Context(), tc.harness, agentwire.Limits{Windows: tc.windows}, harness.UsageSourceProbe, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			if tc.paused {
+				limitPause(t, st, "pse_limit", "claude")
+			}
+			_, one, _ := doJSON(t, "GET", agents+"/"+tc.agent, nil)
+			_, page, _ := doJSON(t, "GET", agents, nil)
+			list, _ := page["agents"].([]any)
+			i := slices.IndexFunc(list, func(v any) bool { return v.(map[string]any)["name"] == tc.agent })
+			if i < 0 {
+				t.Fatalf("no agent in %v", page)
+			}
+			for from, got := range map[string]map[string]any{"get": one, "list": list[i].(map[string]any)} {
+				if got["power_available"] != tc.power || !reflect.DeepEqual(got["limits"], tc.limits) {
+					t.Errorf("%s: power %v limits %v, want %v %v", from, got["power_available"], got["limits"], tc.power, tc.limits)
+				}
+			}
+		})
+	}
+}
 
 // TestAgentPutLifecycle covers the H collection: PUT is the upsert, a bare
 // create seeds AGENT.md plus the memory ledger, and list/show/patch carry the
