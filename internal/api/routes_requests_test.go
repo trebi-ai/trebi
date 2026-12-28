@@ -91,7 +91,7 @@ echo '{"type":"result","subtype":"success","text":"done"}'`, st.dir)
 	st.drv = &recDriver{FakeDriver: agentwire.FakeDriver{Script: script}}
 	s.SetCLIDriver(st.drv)
 	wsDir := t.TempDir()
-	writeAgentFile(t, wsDir, "ops")
+	writeTestFile(t, filepath.Join(wsDir, "agents", "ops", "AGENT.md"), "---\ndescription: Test agent.\nharness: claude\n---\n\nRun.\n")
 	if err := os.MkdirAll(filepath.Join(wsDir, "agents", "ops", "demo"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +105,12 @@ echo '{"type":"result","subtype":"success","text":"done"}'`, st.dir)
 // launch starts the job and returns the run id and its token.
 func (s *requestStack) launch(t *testing.T) (runID, token string) {
 	t.Helper()
-	code, run, _ := doJSON(t, "POST", s.base+"/v1/jobs/ops%2Fdemo/run", map[string]any{"workspace": s.wsID})
+	return s.launchAt(t, "/v1/jobs/ops%2Fdemo/run", map[string]any{"workspace": s.wsID})
+}
+
+func (s *requestStack) launchAt(t *testing.T, path string, body map[string]any) (runID, token string) {
+	t.Helper()
+	code, run, _ := doJSON(t, "POST", s.base+path, body)
 	if code != 201 {
 		t.Fatalf("launch %d %v", code, run)
 	}
@@ -516,6 +521,25 @@ func TestRequestAnswerErrors(t *testing.T) {
 	}
 	if code, _, _ = doJSON(t, "GET", s.base+"/v1/requests/NOPE", nil); code != 404 {
 		t.Fatalf("missing %d", code)
+	}
+}
+
+// TestRequestOfAgentRun: a run of an agent asks, and the answer continues it.
+func TestRequestOfAgentRun(t *testing.T) {
+	s := newRequestStack(t)
+	runID, token := s.launchAt(t, "/v1/workspaces/"+s.wsID+"/agents/ops/wake", map[string]any{})
+	req := s.create(t, token, oneForm(map[string]any{"type": "confirm", "title": "Ship the fix?"}))
+	s.endTurn(t)
+	s.waitRun(t, runID, "parked")
+	id, _ := req["id"].(string)
+	if code, _, _ := doJSONHeader(t, "POST", s.base+"/v1/requests/"+id+"/answer", answerAll(map[string]any{"decision": "approve"}, 0), token); code != 401 && code != 403 {
+		t.Fatalf("the run answered its own request: %d", code)
+	}
+	if code, body, _ := doJSON(t, "POST", s.base+"/v1/requests/"+id+"/answer", answerAll(map[string]any{"decision": "approve"}, 0)); code != 200 {
+		t.Fatalf("answer %d %v", code, body)
+	}
+	if run := s.waitRun(t, runID, "complete"); run["turn_count"] != float64(2) {
+		t.Fatalf("run after answer %v", run)
 	}
 }
 

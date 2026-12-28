@@ -90,6 +90,7 @@ func newScopeGate(mux *http.ServeMux) *scopeGate {
 		"POST /v1/conversations/{id}/view/actions": true,
 		"POST /v1/email/send":                      true,
 		"POST /v1/notify/send":                     true,
+		"POST /v1/requests":                        true,
 		"POST /v1/agent-hook/{event}":              true,
 		// Each tool call of the MCP adapter passes this gate again as its /v1 route.
 		"/mcp": true,
