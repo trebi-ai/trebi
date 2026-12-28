@@ -82,6 +82,30 @@ func TestConversationCRUDAndMessages(t *testing.T) {
 	if !errors.Is(err, conversations.ErrConflict) {
 		t.Fatalf("stale revision %v", err)
 	}
+	on, off := true, false
+	if _, err := svc.Patch(ctx, c.ID, conversations.PatchOpts{Power: &on}); !errors.Is(err, conversations.ErrValidation) {
+		t.Fatalf("power of an assistant chat: %v", err)
+	}
+	if _, err := svc.Create(ctx, conversations.CreateOpts{Workspace: "ws1", OriginChannel: "ui", Power: true}); !errors.Is(err, conversations.ErrValidation) {
+		t.Fatalf("new assistant chat with power: %v", err)
+	}
+	agent, err := svc.Create(ctx, conversations.CreateOpts{Workspace: "ws1", OriginChannel: "ui", OperatorID: "agt_a", Title: "chat", Power: true})
+	if err != nil || !agent.Power {
+		t.Fatalf("new chat with power: %+v %v", agent, err)
+	}
+	for _, step := range []struct {
+		opts conversations.PatchOpts
+		want bool
+	}{
+		{conversations.PatchOpts{Power: &off}, false},
+		{conversations.PatchOpts{Power: &on}, true},
+		{conversations.PatchOpts{Summary: &title}, true},
+	} {
+		got, err := svc.Patch(ctx, agent.ID, step.opts)
+		if err != nil || got.Power != step.want || got.Title != "chat" {
+			t.Fatalf("patch %+v: %+v %v", step.opts, got, err)
+		}
+	}
 }
 
 func TestSharePeople(t *testing.T) {

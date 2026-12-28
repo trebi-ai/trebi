@@ -297,6 +297,7 @@ func (s *Server) handleConversationCreate(w http.ResponseWriter, r *http.Request
 		Mode          string                 `json:"mode"`
 		Model         string                 `json:"model"`
 		Effort        string                 `json:"effort"`
+		Power         bool                   `json:"power"`
 		Activate      *conversations.Address `json:"activate"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil && err != io.EOF {
@@ -368,7 +369,7 @@ func (s *Server) handleConversationCreate(w http.ResponseWriter, r *http.Request
 	}
 	c, err := s.conv.Create(r.Context(), conversations.CreateOpts{
 		Workspace: body.Workspace, Title: body.Title, Key: key,
-		OperatorID: operator, OriginChannel: body.OriginChannel, Activate: body.Activate,
+		OperatorID: operator, OriginChannel: body.OriginChannel, Activate: body.Activate, Power: body.Power,
 	})
 	if s.convErr(w, err, "workspace not found") {
 		return
@@ -430,6 +431,7 @@ func (s *Server) handleConversationPatch(w http.ResponseWriter, r *http.Request)
 	var body struct {
 		Title    *string `json:"title"`
 		Summary  *string `json:"summary"`
+		Power    *bool   `json:"power"`
 		Revision int64   `json:"revision"`
 		Pinned   *bool   `json:"pinned"`
 		Archived *bool   `json:"archived"`
@@ -446,22 +448,21 @@ func (s *Server) handleConversationPatch(w http.ResponseWriter, r *http.Request)
 	ctx, id := r.Context(), r.PathValue("id")
 	marked := body.Pinned != nil || body.Archived != nil || body.Unread != nil
 	person, known := marksOf(r)
-	if marked || body.People != nil {
-		if !known {
-			writeForbidden(w, "only a person can mark or share a chat")
-			return
-		}
-		if !s.conversationOwned(w, r) {
-			return
-		}
+	if (marked || body.People != nil) && !known {
+		writeForbidden(w, "only a person can mark or share a chat")
+		return
+	}
+	// The person who can send can switch Power.
+	if (marked || body.People != nil || body.Power != nil) && !s.conversationOwned(w, r) {
+		return
 	}
 	if body.People != nil && !s.threadOwned(w, r, r.PathValue("id")) {
 		return
 	}
 	var err error
-	if body.Title != nil || body.Summary != nil || (!marked && body.People == nil) {
+	if body.Title != nil || body.Summary != nil || body.Power != nil || (!marked && body.People == nil) {
 		_, err = s.conv.Patch(ctx, id, conversations.PatchOpts{
-			Title: body.Title, Summary: body.Summary, Revision: body.Revision,
+			Title: body.Title, Summary: body.Summary, Power: body.Power, Revision: body.Revision,
 		})
 	}
 	if err == nil && body.People != nil {

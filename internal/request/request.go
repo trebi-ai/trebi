@@ -1853,7 +1853,7 @@ func BuildConversationActivity(id string) HTTPRequest {
 }
 
 // BuildConversationCreate builds POST /v1/conversations.
-func BuildConversationCreate(workspace, title, originChannel, connector, room, operator, model, effort string) HTTPRequest {
+func BuildConversationCreate(workspace, title, originChannel, connector, room, operator, model, effort string, power bool) HTTPRequest {
 	var activate map[string]string
 	if connector != "" && room != "" {
 		activate = map[string]string{"connector": connector, "room": room}
@@ -1866,7 +1866,8 @@ func BuildConversationCreate(workspace, title, originChannel, connector, room, o
 		Operator      string            `json:"operator,omitempty"`
 		Model         string            `json:"model,omitempty"`
 		Effort        string            `json:"effort,omitempty"`
-	}{workspace, originChannel, title, activate, operator, model, effort}}
+		Power         bool              `json:"power,omitempty"`
+	}{workspace, originChannel, title, activate, operator, model, effort, power}}
 }
 
 // BuildAgentConversationsPath builds the filtered agent conversation list.
@@ -1880,6 +1881,7 @@ func BuildAgentConversationsPath(workspace, agent string) string {
 type ConversationPatch struct {
 	Title    *string `json:"title,omitempty"`
 	Summary  *string `json:"summary,omitempty"`
+	Power    *bool   `json:"power,omitempty"`
 	Revision int64   `json:"revision,omitempty"`
 	Pinned   *bool   `json:"pinned,omitempty"`
 	Archived *bool   `json:"archived,omitempty"`

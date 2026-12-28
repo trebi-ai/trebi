@@ -2339,20 +2339,20 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 			}(),
 			"create": actSamples("POST /v1/conversations",
 				Input{"workspace": "ws1", "title": "sync check"},
-				[]Input{{"workspace": "ws1", "connector": "cli", "room": "fritz"}},
+				[]Input{{"workspace": "ws1", "connector": "cli", "room": "fritz"}, {"workspace": "ws1", "operator": "cmo", "power": true}},
 				func(r *reader) request.HTTPRequest {
 					v := r.head("workspace", "title", "origin_channel", "connector", "room", "operator", "model", "effort")
 					if v[2] == "" {
 						v[2] = "mcp" // the service rejects an empty origin channel
 					}
-					return request.BuildConversationCreate(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7])
+					return request.BuildConversationCreate(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], r.flag("power"))
 				}),
 			"agent_list": act("GET /v1/workspaces/{id}/agents/{name}/conversations", Input{"workspace": "ws1", "name": "cmo"}, func(r *reader) request.HTTPRequest {
 				return mcpGet(request.BuildAgentConversationsPath(r.reqStr("workspace"), r.reqStr("name")))
 			}),
-			"patch": act("PATCH /v1/conversations/{id}", Input{"id": "01ABC"}, func(r *reader) request.HTTPRequest {
+			"patch": act("PATCH /v1/conversations/{id}", Input{"id": "01ABC", "power": true}, func(r *reader) request.HTTPRequest {
 				return request.BuildConversationPatch(r.reqStr("id"), request.ConversationPatch{
-					Title: r.presentStr("title"), Summary: r.presentStr("summary"), Revision: int64(r.int("revision")),
+					Title: r.presentStr("title"), Summary: r.presentStr("summary"), Power: r.optBool("power"), Revision: int64(r.int("revision")),
 				})
 			}),
 			"pin":     conversationMark("pinned", func(p *request.ConversationPatch, on *bool) { p.Pinned = on }),

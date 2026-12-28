@@ -55,6 +55,7 @@ var (
 	ErrValidation       = errors.New("validation")
 	ErrOperatorConflict = fmt.Errorf("%w: channel belongs to a different operator", ErrConflict)
 	ErrNothingRuns      = errors.New("nothing runs in this chat")
+	errPowerAssistant   = fmt.Errorf("%w: power applies only to the chat of an agent", ErrValidation)
 )
 
 // Conversation is the §3.11 wire struct plus workspace/key for the lane.
@@ -75,6 +76,9 @@ type Conversation struct {
 	Channels       []ConversationChannel `json:"channels,omitempty"`
 	RunCount       int                   `json:"run_count,omitempty"`
 	Revision       int64                 `json:"revision"`
+	// Power is on when the chat uses the power model of its harness. Only
+	// the chat of an agent has it.
+	Power bool `json:"power"`
 	// Shared is true when a room of the conversation is shared with the
 	// household. It also opens the earlier rows.
 	Shared bool `json:"shared"`
@@ -168,13 +172,15 @@ type CreateOpts struct {
 	Activate      *Address // points this channel at the new conversation
 	// Key is the stable key of the conversation. Empty makes a ULID. A key
 	// that exists gives ErrConflict.
-	Key string
+	Key   string
+	Power bool
 }
 
 // PatchOpts is PATCH /v1/conversations/{id}. Nil fields are left unchanged.
 type PatchOpts struct {
 	Title    *string
 	Summary  *string
+	Power    *bool
 	Revision int64 // 0 skips the conflict check
 }
 
@@ -360,7 +366,7 @@ const convJobSQL = `COALESCE((SELECT r.job_id FROM runs r WHERE r.conversation_i
 const convCols = `id, workspace_id, COALESCE(key,''), COALESCE(title,''), COALESCE(origin_channel,''),
 	COALESCE(summary,''), operator_id, ` + operatorNameSQL + `, ` + convJobSQL + `,
 	COALESCE((SELECT ji.name FROM job_index ji WHERE ji.id = ` + convJobSQL + `), ''),
-	created_at, updated_at, last_activity_at, revision, audience_id`
+	created_at, updated_at, last_activity_at, revision, audience_id, power`
 
 // assistantPrompter is the session-manager seam for operator="" sends
 // (plan 2026-09-26 Part E). *assistant.Manager satisfies it. The types live
@@ -606,6 +612,9 @@ func (s *Service) Create(ctx context.Context, opts CreateOpts) (*Conversation, e
 	if strings.TrimSpace(opts.OriginChannel) == "" {
 		return nil, fmt.Errorf("%w: origin_channel is required", ErrValidation)
 	}
+	if opts.Power && opts.OperatorID == "" {
+		return nil, errPowerAssistant
+	}
 	if err := s.ensureWorkspace(ctx, opts.Workspace); err != nil {
 		return nil, err
 	}
@@ -622,10 +631,10 @@ func (s *Service) Create(ctx context.Context, opts CreateOpts) (*Conversation, e
 			return ErrConflict
 		}
 		if _, err := tx.Exec(`INSERT INTO conversations
-				(id, workspace_id, key, title, origin_channel, summary, operator_id, created_at, updated_at, last_activity_at, revision)
-			VALUES (?,?,?,?,?,'',?,?,?,?,1)`,
+				(id, workspace_id, key, title, origin_channel, summary, operator_id, created_at, updated_at, last_activity_at, revision, power)
+			VALUES (?,?,?,?,?,'',?,?,?,?,1,?)`,
 			id, opts.Workspace, key, store.NullStr(opts.Title), opts.OriginChannel,
-			opts.OperatorID, nowStr, nowStr, nowStr); err != nil {
+			opts.OperatorID, nowStr, nowStr, nowStr, opts.Power); err != nil {
 			return err
 		}
 		if opts.Activate == nil {
@@ -642,27 +651,25 @@ func (s *Service) Create(ctx context.Context, opts CreateOpts) (*Conversation, e
 	return s.Get(ctx, id)
 }
 
-// Patch updates title/summary with an optional revision check.
+// Patch updates title, summary, and Power with an optional revision check.
 func (s *Service) Patch(ctx context.Context, id string, opts PatchOpts) (*Conversation, error) {
 	cur, err := s.Get(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	title, summary := cur.Title, cur.Summary
-	if opts.Title != nil {
-		title = *opts.Title
-	}
-	if opts.Summary != nil {
-		summary = *opts.Summary
+	if opts.Power != nil && cur.OperatorID == "" {
+		return nil, errPowerAssistant
 	}
 	nowStr := time.Now().UTC().Format(time.RFC3339Nano)
-	q := `UPDATE conversations SET title=?, summary=?, revision=revision+1, updated_at=? WHERE id=?`
-	args := []any{title, summary, nowStr, id}
+	// A field that is not in opts keeps the stored value, also when another
+	// patch writes it now.
+	q := `UPDATE conversations SET title=COALESCE(?,title), summary=COALESCE(?,summary), power=COALESCE(?,power),
+		revision=revision+1, updated_at=? WHERE id=?`
+	args := []any{opts.Title, opts.Summary, opts.Power, nowStr, id}
 	if opts.Revision > 0 {
 		q += ` AND revision=?`
 		args = append(args, opts.Revision)
 	}
-	var newRev int64
 	_, err = s.st.AppendEntity(ctx, func(tx *sql.Tx) error {
 		res, err := tx.Exec(q, args...)
 		if err != nil {
@@ -672,7 +679,8 @@ func (s *Service) Patch(ctx context.Context, id string, opts PatchOpts) (*Conver
 		if n == 0 {
 			return ErrConflict
 		}
-		return tx.QueryRow(`SELECT revision FROM conversations WHERE id=?`, id).Scan(&newRev)
+		return tx.QueryRow(`SELECT COALESCE(title,''), COALESCE(summary,''), power, revision FROM conversations WHERE id=?`, id).
+			Scan(&cur.Title, &cur.Summary, &cur.Power, &cur.Revision)
 	}, store.BusEvent{
 		Topic: "conversation.updated", Entity: "conversation", EntityID: id, Action: "updated",
 		Attrs: cur.attrs(),
@@ -680,7 +688,6 @@ func (s *Service) Patch(ctx context.Context, id string, opts PatchOpts) (*Conver
 	if err != nil {
 		return nil, err
 	}
-	cur.Title, cur.Summary, cur.Revision = title, summary, newRev
 	cur.UpdatedAt, _ = time.Parse(time.RFC3339Nano, nowStr)
 	return cur, nil
 }
@@ -936,7 +943,7 @@ func scanConv(row convScanner) (Conversation, error) {
 	var created, updated string
 	var last sql.NullString
 	err := row.Scan(&c.ID, &c.Workspace, &c.Key, &c.Title, &c.OriginChannel, &c.Summary, &c.OperatorID, &c.OperatorName,
-		&c.JobID, &c.JobName, &created, &updated, &last, &c.Revision, &c.AudienceID)
+		&c.JobID, &c.JobName, &created, &updated, &last, &c.Revision, &c.AudienceID, &c.Power)
 	if err != nil {
 		return c, err
 	}

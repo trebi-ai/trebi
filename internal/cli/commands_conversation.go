@@ -75,6 +75,7 @@ func conversationCommand() *cli.Command {
 				Flags: []cli.Flag{
 					&cli.StringFlag{Name: "title", Usage: "optional title"},
 					&cli.StringFlag{Name: "agent", Usage: "target an agent (short id)"},
+					&cli.BoolFlag{Name: "power", Usage: "use the power model of the harness (a chat with an agent only)"},
 					&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
 				},
 				Action: runConversationNew,
@@ -87,11 +88,12 @@ func conversationCommand() *cli.Command {
 			},
 			{
 				Name:      "patch",
-				Usage:     "update conversation title or summary",
+				Usage:     "update the title, the summary, or Power of a conversation",
 				ArgsUsage: "<id>",
 				Flags: []cli.Flag{
 					&cli.StringFlag{Name: "title", Usage: "new title"},
 					&cli.StringFlag{Name: "summary", Usage: "new summary"},
+					&cli.BoolFlag{Name: "power", Usage: "turn Power on (=true) or off (=false); the next message uses the change"},
 					&cli.Int64Flag{Name: "revision", Usage: "expected revision"},
 					&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
 				},
@@ -320,7 +322,7 @@ func runConversationNew(_ context.Context, c *cli.Command) error {
 	}
 	var out map[string]any
 	if err := client.DoHTTP(request.BuildConversationCreate(wsID, c.String("title"), "cli", "cli", wsID,
-		c.String("agent"), "", ""), &out); err != nil {
+		c.String("agent"), "", "", c.Bool("power")), &out); err != nil {
 		return err
 	}
 	if c.Bool("json") {
@@ -361,9 +363,11 @@ func markCommand(name, usage string, p request.ConversationPatch) *cli.Command {
 }
 
 func runConversationPatch(_ context.Context, c *cli.Command) error {
-	return patchConversation(c, request.ConversationPatch{
-		Title: setStr(c, "title"), Summary: setStr(c, "summary"), Revision: c.Int64("revision"),
-	})
+	p := request.ConversationPatch{Title: setStr(c, "title"), Summary: setStr(c, "summary"), Revision: c.Int64("revision")}
+	if c.IsSet("power") {
+		p.Power = new(c.Bool("power"))
+	}
+	return patchConversation(c, p)
 }
 
 func patchConversation(c *cli.Command, p request.ConversationPatch) error {

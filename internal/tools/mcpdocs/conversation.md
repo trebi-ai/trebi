@@ -71,12 +71,14 @@ Create one conversation.
 - `operator` (string, optional): target operator; an agent name. Empty is the assistant.
 - `model` (string, optional): model of the assistant conversation. Empty keeps the workspace model. Not with `operator`.
 - `effort` (string, optional): effort of the assistant conversation. It must be a level of the harness. Not with `operator`.
+- `power` (boolean, optional): `true` uses the power model of the harness in this chat. Only with `operator`.
 
 ### patch
 Change one conversation.
 - `id` (string, required): conversation id.
 - `title` (string, optional): new title.
 - `summary` (string, optional): new summary.
+- `power` (boolean, optional): turn Power on or off. A chat with Power on uses the power model of its harness (`power_model` in the `harness` tool). The next message uses the change. A turn that runs finishes first. Only for the chat of an agent; an assistant chat gives 400.
 - `revision` (number, optional): current revision; a stale value returns 412.
 
 ### pin

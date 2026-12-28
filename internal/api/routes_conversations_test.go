@@ -453,9 +453,9 @@ func TestOwnerPhoneSeesDesktopChats(t *testing.T) {
 
 func TestAgentConversationsOfPerson(t *testing.T) {
 	r := startViewRig(t)
-	r.chat(t, nil, false, "web")
+	desktop := r.chat(t, nil, false, "web")
 	r.chat(t, nil, true, "desk")
-	r.chat(t, phoneOf("Emma"), false, "emma")
+	own := r.chat(t, phoneOf("Emma"), false, "emma")
 	path := "/v1/workspaces/" + r.ws + "/agents/ops/conversations"
 	_, web := r.call(t, nil, http.MethodGet, path, nil)
 	_, desk := r.compact(t, http.MethodGet, path, nil)
@@ -466,6 +466,28 @@ func TestAgentConversationsOfPerson(t *testing.T) {
 	}{{web, []string{"desk", "emma", "web"}}, {desk, []string{"desk"}}, {emma, []string{"emma"}}} {
 		if got := names(tc.page, "conversations", "title"); !slices.Equal(got, tc.want) {
 			t.Errorf("%v, want %v", got, tc.want)
+		}
+	}
+	for _, tc := range []struct {
+		name, id string
+		power    bool
+		code     int
+	}{
+		{"own chat on", own, true, http.StatusOK},
+		{"own chat off", own, false, http.StatusOK},
+		{"the chat of another person", desktop, true, http.StatusNotFound},
+	} {
+		code, c := r.call(t, phoneOf("Emma"), http.MethodPatch, "/v1/conversations/"+tc.id, map[string]any{"power": tc.power})
+		if code != tc.code || (code == http.StatusOK && c["power"] != tc.power) {
+			t.Errorf("%s: %d %v, want %d", tc.name, code, c, tc.code)
+		}
+	}
+	for operator, want := range map[string]int{"ops": http.StatusCreated, "": http.StatusBadRequest} {
+		code, c := r.call(t, nil, http.MethodPost, "/v1/conversations", map[string]any{
+			"workspace": r.ws, "operator": operator, "origin_channel": "ui", "power": true,
+		})
+		if code != want || (code == http.StatusCreated && c["power"] != true) {
+			t.Errorf("new chat with power, operator %q: %d %v, want %d", operator, code, c, want)
 		}
 	}
 }
