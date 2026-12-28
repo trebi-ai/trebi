@@ -323,7 +323,9 @@ type Run struct {
 	Trigger         *TriggerCapture   `json:"trigger,omitempty"`
 	ConversationKey string            `json:"conversation_key,omitempty"`
 	ConversationID  string            `json:"conversation_id,omitempty"`
-	WorkingDir      string            `json:"working_dir,omitempty"`
+	// Power is the Power setting of the conversation when the turn started.
+	Power      bool   `json:"power,omitempty"`
+	WorkingDir string `json:"working_dir,omitempty"`
 	// Template is the template that the run used; nil for an own job.
 	Template *TemplateUse `json:"template,omitempty"`
 	// FolderEnv is the working dir .env that the first turn loaded: key

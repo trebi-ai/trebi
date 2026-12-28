@@ -484,6 +484,8 @@ type CreateOpts struct {
 	TraceID         string
 	ConversationKey string
 	ConversationID  string
+	// Power is the Power setting of the conversation. CreateAndLaunch sets it.
+	Power bool
 	// HopID is the chain hop that starts this turn. ChainPath holds the
 	// agent IDs from the chain root to this agent; empty outside a chain.
 	HopID     string
@@ -714,7 +716,7 @@ const runCols = `SELECT id, workspace_id, job_id, ` + jobNameSQL + `, kind, COAL
 	COALESCE(harness_version,''), trigger_batch_json, folder_env, trigger_route_id, COALESCE(trigger_source,''), pruned_at, backup_for, audience_id, viewer_id,
 	COALESCE(template_id,''), COALESCE(template_ref,''), COALESCE(template_title,''), COALESCE(template_revision,0),
 	COALESCE(follow_up_id,''), COALESCE(role,''), COALESCE(parent_run_id,''), COALESCE(parent_step_id,''),
-	COALESCE(from_step,''), outputs_json, COALESCE(outputs_spec_json,''), COALESCE(outputs_state,''), COALESCE(output_fixes,0)`
+	COALESCE(from_step,''), outputs_json, COALESCE(outputs_spec_json,''), COALESCE(outputs_state,''), COALESCE(output_fixes,0), power`
 
 // HarnessActive reports whether a running run uses the harness name.
 func (s *Service) HarnessActive(ctx context.Context, name string) bool {
@@ -1972,6 +1974,7 @@ func newRun(id string, now time.Time, opts CreateOpts) *Run {
 		Trigger:         opts.Trigger,
 		ConversationKey: opts.ConversationKey,
 		ConversationID:  opts.ConversationID,
+		Power:           opts.Power,
 		WorkingDir:      opts.WorkingDir,
 		QueueID:         opts.QueueID,
 		FollowUpID:      opts.FollowUpID,
@@ -2053,8 +2056,8 @@ func insertRunRow(tx *sql.Tx, run *Run, opts CreateOpts, nowStr string) error {
 		previous_run_id, resume_attempts, queue_id, trace_id, memory_hash, revision, updated_at,
 		connectors_json, turn_count, turn_started_at, tokens_model, folder_env, backup_for, send_json,
 		viewer_id, audience_id, follow_up_id, role, parent_run_id, parent_step_id, from_step, steps_json,
-		outputs_spec_json, outputs_state, output_fixes
-	) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		outputs_spec_json, outputs_state, output_fixes, power
+	) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		run.ID, opts.WorkspaceID, opts.JobID, opts.Kind, string(opts.Reason), string(StatusRunning),
 		run.PromptPreview, inputsJSON, trigEventID, trigInteg, capJSON, varsJSON, batchJSON,
 		store.NullStr(opts.ConversationKey), store.NullStr(opts.ConversationID), store.NullStr(opts.WorkingDir), store.NullStr(opts.SessionID), opts.Runtime, opts.Harness, store.NullStr(opts.PaneSession),
@@ -2064,7 +2067,7 @@ func insertRunRow(tx *sql.Tx, run *Run, opts CreateOpts, nowStr string) error {
 		connectorsJSON, 1, nowStr, store.NullStr(opts.Model), folderEnvJSON, opts.BackupFor, sendJSON,
 		run.ViewerID, run.AudienceID, store.NullStr(opts.FollowUpID),
 		opts.Role, store.NullStr(opts.ParentRunID), store.NullStr(opts.ParentStepID), store.NullStr(opts.FromStep), stepsJSON,
-		outputsSpec, string(run.OutputsState), 0,
+		outputsSpec, string(run.OutputsState), 0, opts.Power,
 	)
 	if err != nil {
 		return err
@@ -2140,12 +2143,12 @@ func (s *Service) Reopen(ctx context.Context, id string, opts CreateOpts) (*Run,
 			turn_count=?, turn_started_at=?, actor_token_hash=?, runtime=?, pane_session=?, attach_kind=?,
 			runtime_pid=NULL, session_id=COALESCE(NULLIF(?,''), session_id), memory_hash=?,
 			max_duration_ms=?, idle_timeout_ms=?, keep_alive_ms=?, nudge_ms=?, resume_attempts=?,
-			follow_up_id=COALESCE(NULLIF(?,''), follow_up_id),
+			follow_up_id=COALESCE(NULLIF(?,''), follow_up_id), power=?,
 			output_fixes=0, outputs_state=CASE WHEN outputs_state=? THEN ? ELSE outputs_state END,
 			revision=?, updated_at=?, viewer_id=COALESCE(NULLIF(?,''), viewer_id), audience_id=COALESCE(NULLIF(?,''), audience_id) WHERE id=?`,
 			string(StatusRunning), n, nowStr, opts.ActorTokenHash, opts.Runtime, store.NullStr(opts.PaneSession),
 			store.NullStr(attachKindFor(opts)), opts.SessionID, opts.MemoryHash,
-			opts.MaxDurationMS, opts.IdleTimeoutMS, opts.KeepAliveMS, opts.NudgeMS, opts.ResumeAttempts, opts.FollowUpID,
+			opts.MaxDurationMS, opts.IdleTimeoutMS, opts.KeepAliveMS, opts.NudgeMS, opts.ResumeAttempts, opts.FollowUpID, opts.Power,
 			OutputsInvalid, OutputsPending,
 			rev, nowStr, viewerID, audienceID, id)
 		if err != nil {
@@ -2505,7 +2508,7 @@ func (s *Service) scanRun(row rowScanner) (*Run, error) {
 		&harnessVersion, &batchJSON, &folderEnvJSON, &trigRoute, &trigSource, &prunedAt, &r.BackupFor, &r.AudienceID, &r.ViewerID,
 		&tplID, &tplRef, &tplTitle, &tplRev, &followUpID,
 		&r.Role, &r.ParentRunID, &r.ParentStepID, &r.FromStep, &outputsJSON,
-		&outputsSpec, &r.OutputsState, &outputFixes,
+		&outputsSpec, &r.OutputsState, &outputFixes, &r.Power,
 	)
 	if err != nil {
 		return nil, err

@@ -220,6 +220,9 @@ type LaunchOpts struct {
 
 	// cfg is the config of this launch. CreateAndLaunch loads it once.
 	cfg *config.Config
+	// handedOver marks a launch that ended the live run of its conversation.
+	// It continues that session, whatever ContinueMS says.
+	handedOver bool
 }
 
 // Continuation is a message that continues a conversation (plan A.11).
@@ -443,6 +446,9 @@ func (s *Service) CreateAndLaunch(ctx context.Context, opts LaunchOpts) (*Run, s
 		return nil, "", err
 	}
 	opts.cfg = opts.config()
+	if err := s.applyPower(ctx, &opts); err != nil {
+		return nil, "", err
+	}
 	var outcome string
 	// Overlap policy against live runs of the same job (assistant: same conversation).
 	if opts.JobID != "" && opts.WorkspaceID != "" && !opts.BypassOverlap {
@@ -472,7 +478,7 @@ func (s *Service) CreateAndLaunch(ctx context.Context, opts LaunchOpts) (*Run, s
 		opts.Outputs = o
 	}
 	var fallback map[string]string
-	if opts.Conversation && opts.ResumeSessionID == "" && (opts.ContinueMS > 0 || opts.Continuation != nil) {
+	if opts.Conversation && opts.ResumeSessionID == "" && (opts.ContinueMS > 0 || opts.Continuation != nil || opts.handedOver) {
 		fallback = s.continueConversation(ctx, &opts)
 	}
 	if f := opts.Continuation; f != nil {
@@ -528,9 +534,25 @@ func (s *Service) CreateAndLaunch(ctx context.Context, opts LaunchOpts) (*Run, s
 	return run, outcome, err
 }
 
+// applyPower reads the Power setting of the conversation. When it is on, the
+// power model of the harness replaces the model of the launch.
+func (s *Service) applyPower(ctx context.Context, opts *LaunchOpts) error {
+	if opts.ConversationID == "" || opts.Runtime == RuntimeSteps {
+		return nil
+	}
+	err := s.st.DB().QueryRowContext(ctx, `SELECT power FROM conversations WHERE id=?`, opts.ConversationID).Scan(&opts.Power)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("power of conversation %s: %w", opts.ConversationID, err)
+	}
+	if opts.Power {
+		opts.Model = cmp.Or(opts.cfg.HarnessPowerModel(opts.harnessName()), opts.Model)
+	}
+	return nil
+}
+
 // continueConversation points opts at the session of the newest finished run
 // of its conversation when that run ended inside the session.continue window.
-// A ContinueMS of 0 has no window (a follow-up).
+// A ContinueMS of 0 has no window (a follow-up, or a Power change).
 // It returns the run event detail when a session was due but cannot continue.
 func (s *Service) continueConversation(ctx context.Context, opts *LaunchOpts) map[string]string {
 	rows, err := s.List(ctx, ListOpts{
@@ -561,6 +583,9 @@ func (s *Service) continueConversation(ctx context.Context, opts *LaunchOpts) ma
 	}
 	if opts.Harness != "" && prev.Harness != opts.Harness {
 		return nil
+	}
+	if prev.Runtime == "tui" && prev.Power != opts.Power {
+		return nil // a resumed pane keeps its model
 	}
 	if _, path, err := prev.SessionFile(); err == nil {
 		if _, statErr := os.Stat(path); statErr != nil {
@@ -1275,7 +1300,7 @@ func (s *Service) launchFake(ctx context.Context, opts LaunchOpts) (*Run, error)
 	case ctx.Err() != nil:
 		end, status = EndMaxDuration, StatusTimedOut
 	}
-	tokens := &pricing.TokenUsage{Input: 1, Output: 1, Model: opts.Harness}
+	tokens := &pricing.TokenUsage{Input: 1, Output: 1, Model: cmp.Or(opts.Model, opts.Harness)}
 	if termErr := s.TerminateTurn(ctx, run.ID, run.TurnCount, status, end, tokens); termErr != nil {
 		return run, fmt.Errorf("terminate: %w", termErr)
 	}
@@ -2504,7 +2529,14 @@ func (s *Service) applyIfRunning(ctx context.Context, opts *LaunchOpts) (string,
 		return "", nil, nil
 	}
 	if opts.Conversation {
-		s.overlapCoalesce(ctx, opts, live[0])
+		// A pane with a dialog takes its answer from the message.
+		asks := live[0].PaneSession != "" && s.SessionState(live[0].ID) == SessionWaiting
+		if live[0].Power != opts.Power && !asks {
+			return "", nil, s.handOver(ctx, opts, live[0])
+		}
+		if err := s.overlapCoalesce(ctx, opts, live[0]); err != nil {
+			return "", nil, err
+		}
 		return OverlapCoalesce, live[0], nil
 	}
 	switch policy := resolveIfRunning(opts.cfg, opts.IfRunning); policy {
@@ -2523,6 +2555,52 @@ func (s *Service) applyIfRunning(ctx context.Context, opts *LaunchOpts) (string,
 		return "", nil, fmt.Errorf("unknown if_running policy %q", policy)
 	}
 }
+
+// handOver ends the idle live run of a conversation, so that opts can continue
+// its session with another model. It returns after the old process ended: two
+// processes must not write one session. ErrRunActive means that the run is not
+// free, and the caller tries again later.
+func (s *Service) handOver(ctx context.Context, opts *LaunchOpts, live *Run) error {
+	if s.IsLaunching(live.ID) || s.SessionState(live.ID) != SessionIdle || s.mustPark(ctx, live.ID) {
+		return ErrRunActive
+	}
+	cr := s.cliRunFor(live.ID)
+	switch {
+	case cr != nil:
+		if !cr.claimIdle() {
+			return ErrRunActive
+		}
+	case live.PaneSession == "":
+		return ErrRunActive
+	default:
+		// The session state is as old as the last sweep, so read the screen.
+		if screen, err := s.panes.Screen(ctx, live.PaneSession); err != nil || !live.screenIdle(screen) {
+			return ErrRunActive
+		}
+	}
+	ctx = context.WithoutCancel(ctx)
+	// The reaper must not read the end of the process as a lost session.
+	s.markLaunching(live.ID, true)
+	defer s.markLaunching(live.ID, false)
+	usage := s.teardownRuntime(ctx, live)
+	if cr != nil && !cr.waitEnd(handOverWait) {
+		s.log.Warn("hand over: the session did not stop", "run_id", live.ID)
+		return ErrRunActive
+	}
+	if err := s.TerminateTurn(ctx, live.ID, live.TurnCount, StatusComplete, EndKeepAlive, usage); err != nil {
+		return err
+	}
+	// An item for the run can arrive at the same time. Then the run is parked
+	// or has a new turn, and the message waits for it.
+	if run, err := s.Get(ctx, live.ID); err != nil || run.Status != StatusComplete {
+		return cmp.Or(err, ErrRunActive)
+	}
+	opts.handedOver = true
+	return nil
+}
+
+// handOverWait bounds the wait for the end of an idle session.
+const handOverWait = 30 * time.Second
 
 // resolveIfRunning returns v, else defaults.session.if_running, else queue.
 func resolveIfRunning(cfg *config.Config, v string) string {
@@ -2579,8 +2657,9 @@ func (s *Service) overlapReplace(ctx context.Context, live []*Run) {
 	}
 }
 
-// overlapCoalesce types the new prompt into the live run's pane.
-func (s *Service) overlapCoalesce(ctx context.Context, opts *LaunchOpts, existing *Run) {
+// overlapCoalesce types the new prompt into the live run's pane. A session
+// that ends now does not take it: ErrRunActive then keeps the message.
+func (s *Service) overlapCoalesce(ctx context.Context, opts *LaunchOpts, existing *Run) error {
 	text := opts.CoalesceText
 	if text == "" {
 		text = opts.Prompt
@@ -2602,7 +2681,9 @@ func (s *Service) overlapCoalesce(ctx context.Context, opts *LaunchOpts, existin
 		send, related = r.inject(text), &r
 	}
 	if cr := s.cliRunFor(existing.ID); cr != nil {
-		if _, err := s.promptCLI(ctx, existing.ID, cr, agentwire.Prompt{Text: send, Kind: "coalesce"}, nil, OriginCoalesce); err != nil {
+		if _, err := s.promptCLI(ctx, existing.ID, cr, agentwire.Prompt{Text: send, Kind: "coalesce"}, nil, OriginCoalesce); errors.Is(err, ErrNotRunning) {
+			return ErrRunActive
+		} else if err != nil {
 			s.log.Warn("coalesce prompt", "run", existing.ID, "error", err)
 		}
 	} else if existing.PaneSession != "" {
@@ -2621,6 +2702,7 @@ func (s *Service) overlapCoalesce(ctx context.Context, opts *LaunchOpts, existin
 	}); err != nil {
 		s.log.Warn("coalesce bus append", "run", existing.ID, "error", err)
 	}
+	return nil
 }
 
 // kitPromptHint is v1's portable skills inheritance hint. Connector actions

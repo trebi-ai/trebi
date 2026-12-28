@@ -77,7 +77,7 @@ func TestFromRunBatch(t *testing.T) {
 	}
 	for _, tc := range cases {
 		wss, rs, ws, row := launchSetup(t, "---\nharness: fake\n---\n\n"+tc.prompt+"\n")
-		prev := &runs.Run{ID: "r1", Workspace: ws.ID, JobID: row.ID, JobName: "x", Kind: runs.KindJob, Trigger: &runs.TriggerCapture{
+		prev := &runs.Run{ID: "r1", Workspace: ws.ID, JobID: row.ID, JobName: "x", Kind: runs.KindJob, ConversationID: "chat", Trigger: &runs.TriggerCapture{
 			Connector: "feed", Vars: vars, Batch: &runs.BatchCapture{Count: 2, EventIDs: []string{"e1", "e2"}},
 		}}
 		lopts, err := NewLauncher(wss, rs).FromRun(context.Background(), prev, runs.ReasonReplay)
@@ -86,6 +86,9 @@ func TestFromRunBatch(t *testing.T) {
 		}
 		if strings.TrimSpace(lopts.Prompt) != tc.want {
 			t.Fatalf("prompt=%q want %q", lopts.Prompt, tc.want)
+		}
+		if lopts.ConversationID != "chat" {
+			t.Fatalf("conversation=%q, want the chat of the run", lopts.ConversationID)
 		}
 	}
 }

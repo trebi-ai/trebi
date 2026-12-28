@@ -754,6 +754,43 @@ func TestDeliverUsesSendChat(t *testing.T) {
 	})
 }
 
+// TestSendAfterPowerChange: a live run with another Power does not take the
+// message, but a run that waits for a person does: the message can be its answer.
+func TestSendAfterPowerChange(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		power bool
+		state runs.SessionState
+		want  string
+	}{
+		{"same power", false, runs.SessionIdle, conversations.DeliveryInjected},
+		{"other power", true, runs.SessionIdle, conversations.DeliveryQueued},
+		{"other power, the run waits for a person", true, runs.SessionWaiting, conversations.DeliveryInjected},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newAudFixtureOf(t, fritzOnly{})
+			c, err := f.svc.Create(t.Context(), conversations.CreateOpts{Workspace: "ws", OperatorID: "agt_e", OriginChannel: "ui"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			run := f.liveAgentRun(t, c.ID, "")
+			f.runs.SetSessionState(t.Context(), run, tc.state, "test")
+			if _, err := f.svc.Patch(t.Context(), c.ID, conversations.PatchOpts{Power: &tc.power}); err != nil {
+				t.Fatal(err)
+			}
+			res, err := f.svc.Send(t.Context(), c.ID, conversations.SendOpts{Text: "yes"})
+			if err != nil || res.Delivery != tc.want {
+				t.Fatalf("send %+v %v, want %s", res, err, tc.want)
+			}
+			if got := len(f.injected(t, run)); (got == 1) != (tc.want == conversations.DeliveryInjected) {
+				t.Fatalf("the run got %d messages", got)
+			}
+		})
+	}
+}
+
 func wantRelated(t *testing.T, got []string, note string) {
 	t.Helper()
 	if len(got) != 1 || !strings.HasPrefix(got[0], "[trebi] Related now (") || !strings.Contains(got[0], "["+note+"]") ||

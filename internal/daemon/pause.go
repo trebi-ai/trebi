@@ -317,8 +317,6 @@ func (c *ControlPlane) RunLimited(ctx context.Context, run *runs.Run) {
 		c.log.Warn("backup rerun", "run_id", run.ID, "error", err)
 		return
 	}
-	// The rerun keeps the chat, so its reply goes back to the channel.
-	lopts.ConversationID = run.ConversationID
 	first, latest := "", ""
 	if run.Trigger != nil {
 		first = run.Trigger.Vars["text"]

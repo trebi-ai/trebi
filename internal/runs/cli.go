@@ -73,6 +73,10 @@ type cliRun struct {
 	lastText string
 	// uses folds the tool calls of the session into what it used.
 	uses *sessionuse.Fold
+	// sendMu keeps claimIdle and a prompt apart. done closes at the end of
+	// the pump: the process is gone, and the pump writes nothing more.
+	sendMu sync.Mutex
+	done   chan struct{}
 	// seq is the last visor event that the pump handled. replay is the last
 	// event that a daemon before this one handled: the pump only reads the
 	// events up to it.
@@ -245,6 +249,46 @@ func (cr *cliRun) isTerminal() bool {
 	cr.mu.Lock()
 	defer cr.mu.Unlock()
 	return cr.terminal
+}
+
+// claimIdle marks the session terminal when it is free: the turn has its
+// result, and no prompt, tool, approval, or background task is open. After
+// it, a prompt gives ErrNotRunning.
+func (cr *cliRun) claimIdle() bool {
+	if !cr.sendMu.TryLock() {
+		return false // a prompt is on its way
+	}
+	defer cr.sendMu.Unlock()
+	snap := cr.tracker.Snapshot()
+	cr.mu.Lock()
+	defer cr.mu.Unlock()
+	// The window opens when the checks of the result are done.
+	if cr.terminal || cr.held > 0 || cr.keepAliveSince.IsZero() || snap.State != agentwire.StatusIdle ||
+		snap.LastResult == nil || snap.InflightTools > 0 || snap.Background > 0 {
+		return false
+	}
+	// The harness can start a turn by itself, and the tracker does not count it.
+	own := cr.heldBackground
+	switch snap.LastEventKind {
+	case agentwire.EventInit, agentwire.EventAssistant, agentwire.EventThought, agentwire.EventTool, agentwire.EventUser:
+		own = true
+	}
+	if own && time.Since(snap.LastEventAt) < backgroundGrace {
+		return false
+	}
+	cr.terminal = true
+	return true
+}
+
+// waitEnd reports whether the process ended in the time. It is false when the
+// daemon stops, because the end of the process is then not known.
+func (cr *cliRun) waitEnd(limit time.Duration) bool {
+	select {
+	case <-cr.done:
+		return cr.sess.End() != ""
+	case <-time.After(limit):
+		return false
+	}
 }
 
 // setStopped marks or clears the stop of the current turn.
@@ -572,7 +616,7 @@ func (s *Service) launchCLI(ctx context.Context, opts LaunchOpts) (*Run, error) 
 		got, _ := s.Get(ctx, run.ID)
 		return got, nil
 	}
-	cr := &cliRun{sess: sess, harness: tool.Name(), tracker: agentwire.NewTracker(), turn: run.TurnCount,
+	cr := &cliRun{sess: sess, harness: tool.Name(), tracker: agentwire.NewTracker(), turn: run.TurnCount, done: make(chan struct{}),
 		uses: sessionuse.NewFold(s.foldOptions(ctx, run))}
 	if !s.registerCLIRun(run.ID, cr) {
 		closeCLISession(sess)
@@ -644,6 +688,11 @@ func (s *Service) promptCLI(ctx context.Context, runID string, cr *cliRun, p age
 		p.Attachments = atts.Wire()
 	} else {
 		p.Text = atts.Inline(text)
+	}
+	cr.sendMu.Lock()
+	defer cr.sendMu.Unlock()
+	if cr.isTerminal() {
+		return "", fmt.Errorf("run %s: %w", runID, ErrNotRunning)
 	}
 	cr.setStopped(false) // the mark of a stop ends at the next prompt
 	d, err := cr.sess.Send(ctx, p)
@@ -892,6 +941,7 @@ func cliFixMessage(issues memoryIssues) string {
 // log, approvals, the memory gate, and the terminal transition.
 func (s *Service) pumpCLI(runID string, opts LaunchOpts, cr *cliRun) {
 	ctx := context.Background()
+	defer close(cr.done)
 	defer s.unregisterCLIRun(runID, cr)
 	sawResult := false
 	var lastErr *agentwire.Event
@@ -1949,7 +1999,7 @@ func (s *Service) attachCLI(ctx context.Context, run *Run) error {
 	if s.memRes != nil {
 		opts.Memory = s.memRes.MemoryLaunchFor(ctx, run)
 	}
-	cr := &cliRun{sess: vs, harness: run.Harness, tracker: agentwire.NewTracker(), turn: run.TurnCount, seq: seq, replay: seq,
+	cr := &cliRun{sess: vs, harness: run.Harness, tracker: agentwire.NewTracker(), turn: run.TurnCount, done: make(chan struct{}), seq: seq, replay: seq,
 		uses: sessionuse.NewFold(s.foldOptions(ctx, run))}
 	if !s.registerCLIRun(run.ID, cr) {
 		vs.Detach(ctx)

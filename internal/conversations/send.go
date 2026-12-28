@@ -610,7 +610,7 @@ func (s *Service) userEntry(conv *Conversation, opts SendOpts, msg Message, audi
 }
 
 func (s *Service) deliver(ctx context.Context, conv *Conversation, text string, atts uploads.Attachments) (delivery, runID, queueID string, err error) {
-	live := s.liveRun(ctx, conv)
+	live := s.joinable(ctx, conv)
 	if live != nil {
 		_, ierr := s.runs.SendChat(ctx, live.ID, text, atts...)
 		if ierr == nil {
@@ -664,6 +664,17 @@ func (s *Service) liveRun(ctx context.Context, conv *Conversation) *runs.Run {
 		return nil
 	}
 	return live
+}
+
+// joinable gives the live run that takes the next message of conv: a run with
+// the same Power, or a run that waits for a person. The message can be the
+// answer that it waits for.
+func (s *Service) joinable(ctx context.Context, conv *Conversation) *runs.Run {
+	live := s.liveRun(ctx, conv)
+	if live == nil || live.Power == conv.Power || s.runs.SessionState(live.ID) == runs.SessionWaiting {
+		return live
+	}
+	return nil
 }
 
 func (s *Service) enqueueWake(ctx context.Context, conv *Conversation, text string) (string, error) {
@@ -837,7 +848,7 @@ func (s *Service) SendHop(ctx context.Context, o HopSend) (*HopResult, error) {
 		return nil, err
 	}
 	res := &HopResult{SendResult: SendResult{Message: msg}, ConversationID: convID}
-	if live := s.liveRun(ctx, conv); live != nil && s.sameTrace(ctx, live, o.TraceID) {
+	if live := s.joinable(ctx, conv); live != nil && s.sameTrace(ctx, live, o.TraceID) {
 		if _, err := s.runs.SendChat(ctx, live.ID, text); err == nil {
 			res.Delivery, res.RunID, res.Turn = DeliveryInjected, live.ID, live.TurnCount
 			return res, nil

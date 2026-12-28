@@ -3,6 +3,7 @@ package daemon_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -358,65 +359,11 @@ func TestAssistantWaitThenAskErrorRetries(t *testing.T) {
 }
 
 // TestAgentCoalesceKeepsMessage proves a second chat message while the
-// agent run is live reaches the run with its text (P1-13).
+// agent run is live reaches the run with its text (P1-13). After a change of
+// Power it waits for the end of the turn, and it is delivered one time.
 func TestAgentCoalesceKeepsMessage(t *testing.T) {
-	dir := t.TempDir()
-	home.SetBase(dir)
-	t.Setenv("TREBI_HOME", dir)
-	t.Setenv("TREBI_FAKE_HARNESS", "1")
-	t.Cleanup(func() { home.SetBase("") })
-	agentDir := filepath.Join(dir, "ws", "agents", "ops")
-	if err := os.MkdirAll(agentDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(agentDir, "AGENT.md"),
-		[]byte("---\ntitle: Ops\nharness: fake\n---\n\nAnswer the message.\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	ctx := context.Background()
-	cp := daemon.New(st, daemon.Options{QueueInterval: 30 * time.Millisecond})
-	ws, err := cp.Workspaces.Add(ctx, filepath.Join(dir, "ws"), "ws")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := cp.Workspaces.RebuildIndex(ctx, ws); err != nil {
-		t.Fatal(err)
-	}
-	live, err := cp.Runs.Create(ctx, runs.CreateOpts{
-		WorkspaceID: ws.ID, JobID: indexID(t, st, ws.ID, "ops"), JobName: "ops", Kind: runs.KindAgent, Harness: "fake",
-		ConversationKey: "u1",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	item := &dispatch.QueueItem{
-		Connector: "x", WorkspaceID: ws.ID, JobID: indexID(t, st, ws.ID, "ops"), JobName: "ops", Kind: runs.KindAgent,
-		ConversationKey: "u1", Prompt: "second message", Status: dispatch.QueuePending,
-	}
-	if err := dispatch.NewQueue(st).Enqueue(ctx, item); err != nil {
-		t.Fatal(err)
-	}
-	runCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	cp.Start(runCtx)
-	defer cp.Stop()
-	if status, _, _ := waitQueue(t, st, item.ID, func(s, _, _ string) bool { return s == "done" }); status != "done" {
-		t.Fatalf("item status=%s want done", status)
-	}
-	var detail string
-	if err := st.DB().QueryRow(`SELECT COALESCE(detail_json,'') FROM run_events WHERE run_id=? AND kind='coalesce'`, live.ID).
-		Scan(&detail); err != nil {
-		t.Fatalf("coalesce event: %v", err)
-	}
-	var d map[string]string
-	_ = json.Unmarshal([]byte(detail), &d)
-	if d["prompt_preview"] != "second message" {
-		t.Fatalf("coalesce text=%q, want the message", d["prompt_preview"])
+	for _, power := range []bool{false, true} {
+		t.Run(fmt.Sprintf("power %v", power), func(t *testing.T) { testAgentSecondMessage(t, power) })
 	}
 }
 
@@ -968,5 +915,91 @@ func writeFileAt(t *testing.T, path, body string) {
 	}
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// testAgentSecondMessage is one case of TestAgentCoalesceKeepsMessage.
+func testAgentSecondMessage(t *testing.T, power bool) {
+	t.Helper()
+	dir := t.TempDir()
+	home.SetBase(dir)
+	t.Setenv("TREBI_HOME", dir)
+	t.Setenv("TREBI_FAKE_HARNESS", "1")
+	t.Cleanup(func() { home.SetBase("") })
+	agentDir := filepath.Join(dir, "ws", "agents", "ops")
+	if err := os.MkdirAll(agentDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(agentDir, "AGENT.md"),
+		[]byte("---\ntitle: Ops\nharness: fake\n---\n\nAnswer the message.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	ctx := context.Background()
+	cp := daemon.New(st, daemon.Options{QueueInterval: 30 * time.Millisecond})
+	ws, err := cp.Workspaces.Add(ctx, filepath.Join(dir, "ws"), "ws")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cp.Workspaces.RebuildIndex(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	ops := indexID(t, st, ws.ID, "ops")
+	if _, err := cp.Conversations.Create(ctx, conversations.CreateOpts{Workspace: ws.ID, OperatorID: ops, OriginChannel: "ui", Key: "u1", Power: power}); err != nil {
+		t.Fatal(err)
+	}
+	live, err := cp.Runs.Create(ctx, runs.CreateOpts{
+		WorkspaceID: ws.ID, JobID: ops, JobName: "ops", Kind: runs.KindAgent, Harness: "fake",
+		ConversationKey: "u1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := &dispatch.QueueItem{
+		Connector: "x", WorkspaceID: ws.ID, JobID: ops, JobName: "ops", Kind: runs.KindAgent,
+		ConversationKey: "u1", Prompt: "second message", Status: dispatch.QueuePending,
+	}
+	if err := dispatch.NewQueue(st).Enqueue(ctx, item); err != nil {
+		t.Fatal(err)
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cp.Start(runCtx)
+	defer cp.Stop()
+	if power {
+		waitQueue(t, st, item.ID, func(s, e, _ string) bool { return s == "pending" && e == string(dispatch.DeferRunActive) })
+		if n := queueCount(t, st, `attempts != 0`); n != 0 {
+			t.Fatal("the wait counts as an attempt")
+		}
+		if got, err := cp.Runs.Get(ctx, live.ID); err != nil || got.Status != runs.StatusRunning || got.TurnCount != 1 {
+			t.Fatalf("live run %+v err %v", got, err)
+		}
+		if err := cp.Runs.TerminateTurn(ctx, live.ID, 1, runs.StatusComplete, runs.EndResult, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if status, _, _ := waitQueue(t, st, item.ID, func(s, _, _ string) bool { return s == "done" }); status != "done" {
+		t.Fatalf("item status=%s want done", status)
+	}
+	if power {
+		var n int
+		if err := st.DB().QueryRow(`SELECT COUNT(*) FROM run_events WHERE kind='user' AND detail_json LIKE '%second message%'`).Scan(&n); err != nil || n != 1 {
+			t.Fatalf("the message was delivered %d times, err %v", n, err)
+		}
+		return
+	}
+	var detail string
+	if err := st.DB().QueryRow(`SELECT COALESCE(detail_json,'') FROM run_events WHERE run_id=? AND kind='coalesce'`, live.ID).
+		Scan(&detail); err != nil {
+		t.Fatalf("coalesce event: %v", err)
+	}
+	var d map[string]string
+	_ = json.Unmarshal([]byte(detail), &d)
+	if d["prompt_preview"] != "second message" {
+		t.Fatalf("coalesce text=%q, want the message", d["prompt_preview"])
 	}
 }

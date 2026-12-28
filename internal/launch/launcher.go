@@ -91,6 +91,7 @@ func (l *Launcher) FromRun(ctx context.Context, prev *runs.Run, reason runs.RunR
 			Inputs:          prev.Inputs,
 			Trigger:         prev.Trigger,
 			ConversationKey: prev.ConversationKey,
+			ConversationID:  prev.ConversationID,
 			BackupFor:       prev.BackupFor,
 		},
 		Prompt: prompt,

@@ -289,17 +289,49 @@ func (e pauseEnv) limitedRun(t *testing.T) *runs.Run {
 }
 
 // TestRunLimitedRerunsOnBackup: the hook queues a launch that routes to the
-// backup and links the new run to the stopped one.
+// backup and links the new run to the stopped one. The Power of the chat
+// selects the power model of the backup.
 func TestRunLimitedRerunsOnBackup(t *testing.T) {
-	e := newPauseEnvJob(t, daemon.Options{QueueInterval: 50 * time.Millisecond}, backupJob)
-	writeTools(t, backupCfg)
-	e.limitPause(t, "claude")
-	r := e.limitedRun(t)
-	e.cp.RunLimited(context.Background(), r)
-	e.start(t)
-	h, bf := e.runOf(t, "previous_run_id='"+r.ID+"'")
-	if h != "codex" || bf != "claude" {
-		t.Fatalf("harness=%q backup_for=%q", h, bf)
+	const claude, codex = "  claude: {enabled: true, backup: codex, model: small, power_model: big}\n", "  codex: {enabled: true, model: c-small"
+	for _, tc := range []struct {
+		name, tools string
+		power       bool
+		model       string
+	}{
+		{"no power", claude + codex + ", power_model: c-big}\n", false, "c-small"},
+		{"power model of the backup", claude + codex + ", power_model: c-big}\n", true, "c-big"},
+		{"backup with no power model", claude + codex + "}\n", true, "c-small"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newPauseEnvJob(t, daemon.Options{QueueInterval: 50 * time.Millisecond}, backupJob)
+			writeTools(t, tc.tools)
+			e.limitPause(t, "claude")
+			ctx := context.Background()
+			conv, err := e.cp.Conversations.Create(ctx, conversations.CreateOpts{Workspace: e.ws.ID, OperatorID: e.jobID, OriginChannel: "ui", Power: tc.power})
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := e.limitedRun(t)
+			if _, err := e.st.DB().Exec(`UPDATE runs SET conversation_id=? WHERE id=?`, conv.ID, r.ID); err != nil {
+				t.Fatal(err)
+			}
+			r.ConversationID = conv.ID
+			e.cp.RunLimited(ctx, r)
+			e.start(t)
+			where := "previous_run_id='" + r.ID + "'"
+			h, bf := e.runOf(t, where)
+			if h != "codex" || bf != "claude" {
+				t.Fatalf("harness=%q backup_for=%q", h, bf)
+			}
+			var model string
+			var power bool
+			if err := e.st.DB().QueryRow(`SELECT COALESCE(tokens_model,''), power FROM runs WHERE `+where).Scan(&model, &power); err != nil {
+				t.Fatal(err)
+			}
+			if model != tc.model || power != tc.power {
+				t.Errorf("model %q power %v, want %q %v", model, power, tc.model, tc.power)
+			}
+		})
 	}
 }
 

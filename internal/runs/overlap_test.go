@@ -286,6 +286,8 @@ func TestContinueConversation(t *testing.T) {
 		transcript bool
 		wantResume bool
 		wantEvent  bool
+		runtime    string
+		power      bool
 	}{
 		{name: "complete run continues", continueMS: day, status: runs.StatusComplete, harness: "fake", transcript: true, wantResume: true},
 		{name: "timed out run continues", continueMS: day, status: runs.StatusTimedOut, harness: "fake", transcript: true, wantResume: true},
@@ -294,10 +296,13 @@ func TestContinueConversation(t *testing.T) {
 		{name: "failed run starts fresh", continueMS: day, status: runs.StatusFailed, harness: "fake", transcript: true},
 		{name: "other harness starts fresh", continueMS: day, status: runs.StatusComplete, harness: "codex", transcript: true},
 		{name: "session file missing", continueMS: day, status: runs.StatusComplete, harness: "fake", wantEvent: true},
+		{name: "pane with other power starts fresh", continueMS: day, status: runs.StatusComplete, harness: "fake", transcript: true, power: true},
+		{name: "subprocess with other power continues", continueMS: day, status: runs.StatusComplete, harness: "fake", transcript: true, runtime: "cli", power: true, wantResume: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			svc, ctx := openRuns(t)
+			svc, st, ctx := openRunsStore(t)
+			conv := addChat(t, st, tc.power)
 			if tc.transcript {
 				dir := home.HarnessDir("fake")
 				if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -309,7 +314,7 @@ func TestContinueConversation(t *testing.T) {
 			}
 			prev, err := svc.Create(ctx, runs.CreateOpts{
 				WorkspaceID: "ws", JobID: "demo", JobName: "demo", Harness: tc.harness, Reason: runs.ReasonTrigger,
-				ConversationKey: "thread-1", SessionID: "sess-1", WorkingDir: t.TempDir(),
+				ConversationKey: "thread-1", SessionID: "sess-1", WorkingDir: t.TempDir(), Runtime: tc.runtime,
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -321,7 +326,7 @@ func TestContinueConversation(t *testing.T) {
 			run, outcome, err := svc.CreateAndLaunch(ctx, runs.LaunchOpts{
 				CreateOpts: runs.CreateOpts{
 					WorkspaceID: "ws", JobID: "demo", JobName: "demo", Harness: "fake", Reason: runs.ReasonTrigger,
-					ConversationKey: "thread-1", QueueID: "q-2",
+					ConversationKey: "thread-1", ConversationID: conv, QueueID: "q-2",
 				},
 				Prompt: "reply", Conversation: true, ContinueMS: tc.continueMS,
 				FakeCommand: []string{"sh", "-c", `echo "$TREBI_RUN_COMPLETE"`},
@@ -335,6 +340,9 @@ func TestContinueConversation(t *testing.T) {
 			reopened := run.ID == prev.ID
 			if reopened != tc.wantResume {
 				t.Fatalf("run=%s prev=%s, want reopen=%v", run.ID, prev.ID, tc.wantResume)
+			}
+			if run.Power != tc.power {
+				t.Fatalf("power=%v want %v", run.Power, tc.power)
 			}
 			if run.Reason != runs.ReasonTrigger {
 				t.Fatalf("reason=%s want trigger", run.Reason)
@@ -470,6 +478,16 @@ func TestContinueSendsMessage(t *testing.T) {
 			}
 		})
 	}
+}
+
+// addChat adds a conversation with a Power setting.
+func addChat(t *testing.T, st *store.Store, power bool) string {
+	t.Helper()
+	if _, err := st.DB().Exec(`INSERT INTO conversations (id, workspace_id, key, operator_id, power, created_at, updated_at)
+		VALUES ('chat','ws','chat','ops',?,'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`, power); err != nil {
+		t.Fatal(err)
+	}
+	return "chat"
 }
 
 func openRunsStore(t *testing.T) (*runs.Service, *store.Store, context.Context) {
