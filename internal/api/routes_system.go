@@ -55,6 +55,7 @@ func (s *Server) routeSystem(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/system/restart", s.handleRestart)
 	mux.HandleFunc("GET /v1/system/doctor", s.handleDoctor)
 	mux.HandleFunc("POST /v1/system/doctor/{finding_id}/fix", s.handleDoctorFix)
+	mux.HandleFunc("GET /v1/system/connection", s.handleConnection)
 	mux.HandleFunc("GET /v1/system/logs", s.handleSystemLogs)
 	mux.HandleFunc("GET /v1/system/update", s.handleSystemUpdate)
 	mux.HandleFunc("GET /v1/system/guides", s.handleGuidesList)
@@ -967,6 +968,16 @@ func filterLogLines(lines []string, n int, level, grep string) []string {
 		out = out[len(out)-n:]
 	}
 	return out
+}
+
+// handleConnection answers the self-check of the connection. Only an admin
+// sees the name of the app.
+func (s *Server) handleConnection(w http.ResponseWriter, r *http.Request) {
+	rep := s.selfCheck(context.WithoutCancel(r.Context())) // a canceled request still fills the cache
+	if s.memberIn(r, "") {
+		rep.TopApp = nil
+	}
+	writeJSON(w, http.StatusOK, rep)
 }
 
 // handleSystemUpdate reads the latest trebi GitHub release and looks for the

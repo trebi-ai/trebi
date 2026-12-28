@@ -69,6 +69,8 @@ func (f *fakeSessions) Connected(string) bool { return true }
 
 func (f *fakeSessions) DirectError() error { return nil }
 
+func (f *fakeSessions) DirectAddrs() []string { return nil }
+
 // fakePeople knows a fixed set of names, with no regard for case.
 type fakePeople struct{ known []string }
 

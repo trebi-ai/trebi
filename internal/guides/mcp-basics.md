@@ -42,6 +42,7 @@ CLI area names that differ from the tool name:
 |---|---|
 | `runs` | `run` |
 | `doctor` | `system.doctor` |
+| `doctor connection` | `system.connection` |
 | `bus` | `system.bus_poll` |
 | `alerts` | `inbox.alerts` |
 | `rules test` / `rules fire` | `event.rules_test` / `event.rules_fire` |

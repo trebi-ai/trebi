@@ -2694,6 +2694,9 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 			"doctor": act("GET /v1/system/doctor", Input{}, func(*reader) request.HTTPRequest {
 				return mcpGet(request.BuildSystemDoctorPath())
 			}),
+			"connection": act("GET /v1/system/connection", Input{}, func(*reader) request.HTTPRequest {
+				return mcpGet(request.BuildSystemConnectionPath())
+			}),
 			"doctor_fix": idReq("POST /v1/system/doctor/{finding_id}/fix", "finding_id", "stale-api-json", request.BuildDoctorFix),
 			"logs": bound(act("GET /v1/system/logs", Input{}, func(*reader) request.HTTPRequest {
 				return mcpGet(request.BuildSystemLogsPath())

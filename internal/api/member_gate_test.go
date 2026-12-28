@@ -14,6 +14,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/conversations"
 	"github.com/trebi-ai/trebi/internal/home"
+	"github.com/trebi-ai/trebi/internal/relay"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/storetest"
 	"github.com/trebi-ai/trebi/internal/tools"
@@ -123,9 +124,12 @@ func TestMemberPhoneRoutes(t *testing.T) {
 // a member.
 func TestMemberPhoneScreens(t *testing.T) {
 	rig := newPhoneRig(t)
+	rig.s.selfCheck = func(context.Context) relay.ConnectionReport {
+		return relay.ConnectionReport{Cause: relay.CauseFirewall, TopApp: &relay.FirewallApp{Name: "Busy", Share: 0.8}}
+	}
 	ws := rig.home
 	for _, path := range []string{
-		"/v1/system/health", "/v1/system/overview", "/v1/cloud/status", "/v1/stream",
+		"/v1/system/health", "/v1/system/overview", "/v1/system/connection", "/v1/cloud/status", "/v1/stream",
 		"/v1/workspaces", "/v1/workspaces/" + ws, "/v1/workspaces/" + ws + "/agents", "/v1/agents", "/v1/jobs",
 		"/v1/conversations", "/v1/conversations?workspace=" + ws, "/v1/inbox", "/v1/requests",
 		"/v1/approvals?state=pending", "/v1/artifacts",
@@ -139,6 +143,10 @@ func TestMemberPhoneScreens(t *testing.T) {
 		_, body := rig.call(t, person, http.MethodGet, "/v1/system/health", "")
 		if strings.Contains(body, `"member":true`) != member || strings.Contains(body, `"drafts"`) == member {
 			t.Errorf("health of %s: %s", person, body)
+		}
+		_, body = rig.call(t, person, http.MethodGet, "/v1/system/connection", "")
+		if !strings.Contains(body, `"cause":"firewall"`) || strings.Contains(body, "top_app") == member {
+			t.Errorf("connection of %s: %s", person, body)
 		}
 	}
 	if code, body := rig.call(t, "Emma", http.MethodPost, "/v1/inbox/apply", `{"op":"read","ids":["x"]}`); code == http.StatusForbidden {
@@ -155,6 +163,23 @@ func TestMemberPhoneScreens(t *testing.T) {
 	if !strings.Contains(frames, "harness.usage_updated") || strings.Contains(frames, "harness.updated") ||
 		strings.Contains(frames, "claude-x") || strings.Contains(frames, "trace-x") || strings.Contains(frames, "probe") {
 		t.Errorf("member frames: %s", frames)
+	}
+}
+
+// TestConnectionCheckOutlivesRequest: the check of a person who leaves goes
+// on, so the next person gets its result.
+func TestConnectionCheckOutlivesRequest(t *testing.T) {
+	rig := newPhoneRig(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	var checkErr error
+	rig.s.selfCheck = func(ctx context.Context) relay.ConnectionReport {
+		cancel()
+		checkErr = ctx.Err()
+		return relay.ConnectionReport{}
+	}
+	rig.s.Root().ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/system/connection", nil))
+	if ctx.Err() == nil || checkErr != nil {
+		t.Fatalf("request %v, check %v", ctx.Err(), checkErr)
 	}
 }
 

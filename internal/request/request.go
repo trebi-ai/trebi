@@ -2108,6 +2108,11 @@ func BuildSystemDoctorPath() string {
 	return "/v1/system/doctor"
 }
 
+// BuildSystemConnectionPath builds GET /v1/system/connection.
+func BuildSystemConnectionPath() string {
+	return "/v1/system/connection"
+}
+
 // BuildSystemLogsPath builds GET /v1/system/logs (last 200 daemon log lines).
 func BuildSystemLogsPath() string {
 	return "/v1/system/logs"

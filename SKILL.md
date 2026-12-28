@@ -61,6 +61,7 @@ Run these before anything else. Most failures are a daemon that is down.
 trebi service status --json      # OS service + API health
 trebi status --json              # one screen: health, live runs, inbox, next due
 trebi doctor --json              # findings; add --fix to repair automatically
+trebi doctor connection --json   # why a connection to this machine is slow: firewall or load
 trebi workspace current --json   # the sticky workspace context
 ```
 

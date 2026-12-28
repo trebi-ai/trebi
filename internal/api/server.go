@@ -63,6 +63,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/proposals"
 	"github.com/trebi-ai/trebi/internal/questions"
 	"github.com/trebi-ai/trebi/internal/registry"
+	"github.com/trebi-ai/trebi/internal/relay"
 	"github.com/trebi-ai/trebi/internal/requests"
 	"github.com/trebi-ai/trebi/internal/runitems"
 	"github.com/trebi-ai/trebi/internal/runs"
@@ -127,6 +128,7 @@ type Server struct {
 	runItems   *runitems.Service
 	moves      *moves.Service
 	mobile     *mobile.Service
+	selfCheck  func(context.Context) relay.ConnectionReport
 	rootOnce   sync.Once
 	root       http.Handler
 	hooks      *webhooks.Service
@@ -359,6 +361,12 @@ func New(st *store.Store, opts Options) *Server {
 			CheckOrigin: checkWSOrigin,
 		},
 	}
+	s.selfCheck = relay.NewSelfCheck(relay.SelfCheckOptions{Addrs: func() []string {
+		if s.mobile == nil {
+			return nil
+		}
+		return s.mobile.DirectAddrs()
+	}}).Check
 	r.SetStepAsker(s.requests)
 	ws.WithStepActions(conn.WithApprovals(s.requests.Granted).StepActionIssues)
 	conv.WithUploads(s.uploads)

@@ -100,6 +100,36 @@ func TestDoctorIDAndFix(t *testing.T) {
 	}
 }
 
+func TestDoctorConnection(t *testing.T) {
+	const report = `{"checked_at":"2026-12-28T12:00:00Z","accept_ms":5000,"loopback_ms":1,"cores":12,"cause":"firewall","top_app":{"name":"Busy","share":0.82}}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.URL.Path != "/v1/system/connection" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(report))
+	}))
+	t.Cleanup(srv.Close)
+	client := &APIClient{base: srv.URL, httpClient: srv.Client()}
+	out, err := runCLI(t, client, "doctor", "connection")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"5000 ms", "1 ms", "12", "firewall", "Busy (82%)"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("no %q in %s", want, out)
+		}
+	}
+	out, err = runCLI(t, client, "doctor", "connection", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got bytes.Buffer
+	if err := json.Compact(&got, []byte(out)); err != nil || got.String() != report {
+		t.Errorf("json = %s, %v", out, err)
+	}
+}
+
 func TestDoctorJSONOffline(t *testing.T) {
 	dir := t.TempDir()
 	home.SetBase(dir)

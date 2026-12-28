@@ -23,6 +23,7 @@ var memberRoutes = map[string]bool{
 	// reads
 	"GET /v1/system/health":                                       true,
 	"GET /v1/system/overview":                                     true,
+	"GET /v1/system/connection":                                   true,
 	"GET /v1/cloud/status":                                        true,
 	"GET /v1/stream":                                              true,
 	"GET /v1/workspaces":                                          true,

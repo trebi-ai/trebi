@@ -140,6 +140,7 @@ type Sessions interface {
 	CloseClient(clientID, code string)
 	Connected(clientID string) bool
 	DirectError() error
+	DirectAddrs() []string
 }
 
 // PersonFinder says whether a workspace holds a person. workspaces.Service
@@ -585,6 +586,15 @@ func (s *Service) hub() Sessions {
 func (s *Service) DirectError() error {
 	if h := s.hub(); h != nil {
 		return h.DirectError()
+	}
+	return nil
+}
+
+// DirectAddrs lists the host:port addresses of the open direct listener, or
+// nil when it is off.
+func (s *Service) DirectAddrs() []string {
+	if h := s.hub(); h != nil {
+		return h.DirectAddrs()
 	}
 	return nil
 }

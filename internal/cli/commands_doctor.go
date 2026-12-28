@@ -7,11 +7,13 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/jedib0t/go-pretty/v6/table"
 	"github.com/trebi-ai/trebi/internal/guides"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/moves"
+	"github.com/trebi-ai/trebi/internal/relay"
 	"github.com/trebi-ai/trebi/internal/request"
 	"github.com/urfave/cli/v3"
 )
@@ -81,6 +83,12 @@ func doctorCommand() *cli.Command {
 				ArgsUsage: "<id>",
 				Action:    runDoctorFixOne,
 			},
+			{
+				Name:   "connection",
+				Usage:  "find why a connection to this machine is slow",
+				Flags:  []cli.Flag{&cli.BoolFlag{Name: "json", Usage: "emit JSON"}},
+				Action: runDoctorConnection,
+			},
 		},
 	}
 }
@@ -104,6 +112,50 @@ func runDoctor(_ context.Context, c *cli.Command) error {
 		return encodeJSON(c, body)
 	}
 	return renderDoctor(outWriter(c), body)
+}
+
+func runDoctorConnection(_ context.Context, c *cli.Command) error {
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	var raw json.RawMessage
+	if err := client.GetJSON(request.BuildSystemConnectionPath(), &raw); err != nil {
+		return err
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, raw)
+	}
+	var rep relay.ConnectionReport
+	if err := json.Unmarshal(raw, &rep); err != nil {
+		return err
+	}
+	accept, loopback, load, ratio, app := "", "", "", "", ""
+	if rep.AcceptMS != nil {
+		accept = fmt.Sprintf("%d ms", *rep.AcceptMS)
+	}
+	if rep.LoopbackMS != nil {
+		loopback = fmt.Sprintf("%d ms", *rep.LoopbackMS)
+	}
+	if rep.Load != nil {
+		load = fmt.Sprintf("%.2f", *rep.Load)
+	}
+	if rep.LoadRatio != nil {
+		ratio = fmt.Sprintf("%.2f", *rep.LoadRatio)
+	}
+	if rep.TopApp != nil {
+		app = fmt.Sprintf("%s (%.0f%%)", rep.TopApp.Name, rep.TopApp.Share*100)
+	}
+	tbl := newTable(outWriter(c), []string{"Key", "Value"})
+	for _, row := range []table.Row{
+		{"checked at", rep.CheckedAt.Format(time.RFC3339)}, {"accept from network", dash(accept)}, {"accept from loopback", dash(loopback)},
+		{"load", dash(load)}, {"load per core", dash(ratio)}, {"cores", rep.Cores},
+		{"likely cause", dash(string(rep.Cause))}, {"busiest app in firewall", dash(app)},
+	} {
+		tbl.AppendRow(row)
+	}
+	renderTable(tbl)
+	return nil
 }
 
 // runDoctorMoveCheck runs the needs check of a move as doctor findings.

@@ -22,6 +22,14 @@ Run the doctor checks and list findings. A finding can name the `harness`, the c
 Apply one doctor fix.
 - `finding_id` (string, required): finding id from `doctor`.
 
+### connection
+Measure why a connection to this machine is slow: `{checked_at, accept_ms, loopback_ms, load, load_ratio, cores, cause, top_app}`. No input fields. A result stays for 30 s.
+- `accept_ms` is the time that Trebi needs to take a connection from the network. `loopback_ms` is the same time inside this machine. `accept_ms` of 5000 means 5 s or more.
+- `load_ratio` is the load for each core.
+- `cause` is `firewall`, `load`, or empty when it finds no cause.
+- `top_app` (`name`, `share` from 0 to 1) is the app that keeps the firewall busy. Only a Mac gives it, and only for the cause `firewall`.
+- An unknown value is absent.
+
 ### logs
 Read the ops log tail. No input fields.
 - `max_bytes` (number, optional): cap the body at this size; default 64 KB. A cut body returns `{"content": "…", "truncated": true}`.
