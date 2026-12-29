@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -256,7 +257,11 @@ func assistantTurns(events []assistant.Event) []agentcli.Turn { //nolint:gocyclo
 			}
 			call := &turns[i].Tools[0]
 			if e.Tool.Name != "" && (!seen || e.Tool.Input != "") {
-				call.Verb, call.Subject = agentcli.ActionOf(e.Tool.Name, e.Tool.Input)
+				kind := cmp.Or(agentwire.ToolKind(e.Tool.Kind), agentwire.ClassifyTool(e.Tool.Name))
+				verb, subject := agentcli.ActionOf(e.Tool.Name, kind, e.Tool.Input)
+				if !seen || verb != agentcli.VerbStep || call.Verb == agentcli.VerbStep {
+					call.Verb, call.Subject = verb, subject
+				}
 			}
 			if e.Tool.Status == "completed" || e.Tool.Status == "failed" {
 				call.Running = false

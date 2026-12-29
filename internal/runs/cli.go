@@ -1147,25 +1147,26 @@ func (s *Service) addCLIToolEvent(ctx context.Context, runID string, ev agentwir
 		"name": ev.Tool.Name, "status": ev.Tool.Status,
 		"id": ev.Tool.ID, "input": s.clip(runID, ev.Tool.Input, 500), "output": s.clip(runID, ev.Tool.Output, 500),
 	}
+	kind := cmp.Or(ev.Tool.Kind, agentwire.ClassifyTool(ev.Tool.Name))
 	// The label and the action come from the full input, before the cut.
 	if name := ev.Tool.Name; name != "" {
 		// Codex and OpenCode name an MCP tool with no server.
 		if ev.Tool.Server != "" {
 			name = "mcp__" + ev.Tool.Server + "__" + ev.Tool.ServerTool
 		}
-		if verb, subject := agentcli.ActionOf(name, s.Redactor(runID).String(ev.Tool.Input)); verb != "" {
+		if verb, subject := agentcli.ActionOf(name, kind, s.Redactor(runID).String(ev.Tool.Input)); verb != "" {
 			detail["verb"], detail["subject"] = string(verb), subject
 		}
 	}
 	if ev.Tool.Input != "" {
 		detail["label"] = agentcli.StepLabel(ev.Tool.Name, ev.Tool.Input)
-		detail["kind"] = cmp.Or(string(ev.Tool.Kind), string(agentwire.ClassifyTool(ev.Tool.Name)))
+		detail["kind"] = string(kind)
 	}
 	s.AddEvent(ctx, runID, "tool", "wire", detail)
 	if s.missing == nil || ev.Tool.Output == "" {
 		return
 	}
-	if cmp.Or(ev.Tool.Kind, agentwire.ClassifyTool(ev.Tool.Name)) != agentwire.ToolExec {
+	if kind != agentwire.ToolExec {
 		return
 	}
 	if cmd, ok := notFoundCommand(ev.Tool.Output); ok && !slices.Contains(needs, cmd) {
@@ -1246,6 +1247,9 @@ func turnsOf(evs []RunEvent) []agentcli.Turn { //nolint:gocyclo,funlen // one sw
 		if call.Verb == "" && !agentcli.QuietTool(call.Name) {
 			call.Verb = agentcli.VerbStep
 		}
+		if call.Verb == agentcli.VerbStep && call.Subject == "" && d["label"] != "" {
+			call.Subject = agentcli.StoredSubject(call.Name, d["label"])
+		}
 		return call
 	}
 	var pending []*pendingTool
@@ -1302,8 +1306,16 @@ func turnsOf(evs []RunEvent) []agentcli.Turn { //nolint:gocyclo,funlen // one sw
 					continue
 				}
 				if open := byID[id]; open != nil {
-					open.call = toolCall(d)
-					open.at = ev.At
+					// Grok sends updates with a title for a name, and then with no name and no input.
+					if d["input"] == "" {
+						open.call.Output = cmp.Or(d["output"], open.call.Output)
+						continue
+					}
+					next := toolCall(d)
+					if next.Verb == agentcli.VerbStep && open.call.Verb != agentcli.VerbStep {
+						next.Verb, next.Subject = open.call.Verb, open.call.Subject
+					}
+					open.call, open.at = next, ev.At
 					continue
 				}
 				open := &pendingTool{call: toolCall(d), at: ev.At}
