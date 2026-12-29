@@ -794,8 +794,12 @@ func (l *Listener) designPage(ctx context.Context, a App, content io.ReadSeeker,
 	if err != nil {
 		return nil, "", err
 	}
-	return bytes.NewReader(injectDesignHead(page, d, up)), designTag(sum, d.Hash), nil
+	// The tag holds the script, else a browser keeps a page with the old one after a 304.
+	return bytes.NewReader(injectDesignHead(page, d, up, l.opts.Elements != nil)), designTag(sum, d.Hash+captureTag()), nil
 }
+
+// captureTag is the recorder of a page that does not load the page library. It has no request before the load of the page.
+func captureTag() string { return "<script>" + elements.CaptureInline + "</script>" }
 
 // designTag is the ETag of an answer that is made from these two values.
 func designTag(a, b string) string {
@@ -808,6 +812,8 @@ type pageHead struct {
 	at    int             // after the <head> start tag, or else after the doctype and the <html> tag
 	theme int             // where data-theme goes in the <html> tag, or -1
 	own   map[string]bool // the rel values of the links of the page
+	// recorded is true for a page that loads a library with the recorder in it.
+	recorded bool
 }
 
 func scanHead(page []byte) pageHead {
@@ -841,6 +847,11 @@ func scanHead(page []byte) pageHead {
 			if head < 0 {
 				head = pos
 			}
+		case atom.Script:
+			src, _ := attr("src")
+			if strings.Contains(src, libraryPrefix+"elements@") || strings.Contains(src, libraryPrefix+"app@") {
+				p.recorded = true
+			}
 		case atom.Link:
 			rel, _ := attr("rel")
 			for _, v := range strings.Fields(strings.ToLower(rel)) {
@@ -858,10 +869,14 @@ func scanHead(page []byte) pageHead {
 // injectDesignHead puts the tags of the look d after the <head> start tag. up
 // is the path from the page to the root of the app. A page with no <head> gets
 // them at the start, after its doctype and <html> tag: a tag before the
-// doctype changes how a browser draws the page.
-func injectDesignHead(page []byte, d Design, up string) []byte {
+// doctype changes how a browser draws the page. With capture, a page that has
+// no recorder gets one, before each other script.
+func injectDesignHead(page []byte, d Design, up string, capture bool) []byte {
 	p := scanHead(page)
 	var tags strings.Builder
+	if capture && !p.recorded {
+		tags.WriteString(captureTag())
+	}
 	link := func(rel, file, more string) {
 		if !p.own[rel] {
 			fmt.Fprintf(&tags, `<link rel="%s" href="%s%s%s"%s>`, rel, up, trebiFolder, file, more)

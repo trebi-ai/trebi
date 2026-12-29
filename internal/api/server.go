@@ -150,6 +150,7 @@ type Server struct {
 	appNotifier  *apps.Notifier            // nil until bound
 	appTokens    *apps.Tokens              // bound with appNotifier
 	appChats     *apps.Chats               // nil until bound: chat is unavailable
+	insights     *apps.Insights            // nil until bound: a page has no log
 	screens      *screens                  // the open windows of the agent chats
 	speech       *speech.Service           // speech to text on this machine
 	shares       *artifacts.Shares         // nil until bound
@@ -809,6 +810,7 @@ func (s *Server) Handler() http.Handler {
 	s.routeFollowUps(mux)
 	s.routeArtifacts(mux)
 	s.routeApps(mux)
+	s.routeAppInsights(mux)
 	s.routeSignIn(mux)
 	s.routeDecisions(mux)
 	s.routeConnectorOperations(mux)

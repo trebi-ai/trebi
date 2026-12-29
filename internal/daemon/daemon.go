@@ -228,6 +228,9 @@ type ControlPlane struct {
 	AppSchedules *apps.ScheduleRunner
 	// AppNotifier sends the notices of the apps.
 	AppNotifier *apps.Notifier
+	// AppInsights keeps the usage and the problems of the apps.
+	AppInsights *apps.Insights
+	insightsDB  *store.Store // nil when it did not open
 	// AppReminders sends the reminders of the records.
 	AppReminders *apps.Reminders
 	// AppRecords are the records of the apps. The listener of the app address serves them.
@@ -639,7 +642,12 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	appsSvc.WithReviews(c.AppReviews)
 	c.AppSchedules = apps.NewScheduleRunner(appsSvc, c.AppSupervisor, c.Alerts)
 	c.AppNotifier = apps.NewNotifier(appsSvc, c.Audience, c.Alerts, c.AppApprovals)
-	appsSvc.AppLog().NotifyErrors(c.AppNotifier)
+	insightsDB, err := apps.OpenInsightsDB(home.InsightsDB())
+	if err != nil {
+		slog.Error("apps.insights: the apps work with no tracking", "source", "daemon", "err", err)
+	}
+	c.insightsDB = insightsDB
+	c.AppInsights = apps.NewInsights(c.insightsDB, appsSvc, userTimeZone, c.AppNotifier)
 	c.AppReminders = apps.NewReminders(appsSvc, c.AppNotifier, c.AppFeed, userTimeZone)
 	appsSvc.WithReminders(c.AppReminders)
 	appSup.WithGate(c.AppApprovals)
@@ -924,6 +932,12 @@ func (c *ControlPlane) Start(parent context.Context) {
 		c.Alerts.Run(ctx)
 	}()
 
+	c.wg.Add(1)
+	go func() {
+		defer c.wg.Done()
+		c.AppInsights.Run(ctx)
+	}()
+
 	// Turn watcher is a consumer: persist assistant replies even under
 	// shadow and drain so chat history is complete.
 	// Only the runs that end from now on post their result.
@@ -1096,6 +1110,7 @@ func (c *ControlPlane) Stop() {
 		cancel()
 	}
 	c.wg.Wait()
+	_ = c.insightsDB.Close()
 }
 
 // buildAppChats wires the chats of the apps to the assistant engine. A thread runs with the profile of its app.
@@ -1548,6 +1563,11 @@ func (c *ControlPlane) busPrune(ctx context.Context) {
 				c.log.Warn("upload prune", "error", err)
 			} else if n > 0 {
 				c.log.Info("uploads pruned", "rows", n)
+			}
+			if n, err := c.AppInsights.Prune(ctx, time.Now().UTC()); err != nil {
+				c.log.Warn("app usage prune", "error", err)
+			} else if n > 0 {
+				c.log.Info("app usage pruned", "rows", n)
 			}
 			if c.AppFiles != nil {
 				c.AppFiles.SweepAll(ctx, time.Now().UTC())

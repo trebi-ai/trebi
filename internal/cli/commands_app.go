@@ -250,6 +250,8 @@ func appCommand(run toolRunner, tools exactTools, browser func() (apps.Inspector
 				Action:    runAppReviews,
 			},
 			appLogsCommand(ws),
+			appUsageCommand(ws),
+			appProblemsCommand(ws),
 			appRecordsCommand(ws),
 			{Name: "ops", ArgsUsage: "<app> [query]", Usage: "list what an app can do", Action: runAppOps,
 				Flags: []cli.Flag{&cli.BoolFlag{Name: "all", Usage: "show each endpoint, also those that only the page of the app uses"},

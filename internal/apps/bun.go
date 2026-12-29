@@ -165,6 +165,20 @@ func (b *Bun) BuildPage(ctx context.Context, dir string) ([]byte, error) {
 	return b.run(ctx, dir, append(bunBuildArgs(), "--outfile="+pageBuilt)...)
 }
 
+// BuildPageMap builds the page of the app in dir as BuildPage does, and gives its bytes and its source map. The map names each file from a folder of dir. Errors: those of Install.
+func (b *Bun) BuildPageMap(ctx context.Context, dir string) (js, sourceMap []byte, err error) {
+	const out, file = ".map", "app.js"
+	log, err := b.run(ctx, dir, append(bunBuildArgs(), "--sourcemap=external", "--outdir="+out, "--entry-naming="+file)...)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w: %s", err, log)
+	}
+	if js, err = os.ReadFile(filepath.Join(dir, out, file)); err != nil {
+		return nil, nil, err
+	}
+	sourceMap, err = os.ReadFile(filepath.Join(dir, out, file+".map"))
+	return js, sourceMap, err
+}
+
 // Command is a command of the installed Bun in dir. It installs nothing.
 // Errors: artifacts.ErrNoBun.
 func (b *Bun) Command(dir string, env []string, args ...string) (procgroup.Command, error) {

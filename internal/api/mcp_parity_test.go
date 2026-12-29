@@ -279,6 +279,7 @@ func mcpTestMux() *http.ServeMux {
 	s := &Server{}
 	s.routeAgents(mux)
 	s.routeApps(mux)
+	s.routeAppInsights(mux)
 	s.routeSignIn(mux)
 	s.routeArtifacts(mux)
 	s.routeDecisions(mux)

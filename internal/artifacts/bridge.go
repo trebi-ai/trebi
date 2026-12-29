@@ -296,17 +296,18 @@ type ConfirmRequiredError = core.ConfirmRequiredError
 
 // Limits of one artifact.
 const (
-	readsPerMinute    = 60
-	writesPerMinute   = 10
-	writesPerDay      = 100
-	dbWritesPerMinute = 120
-	assetsPerMinute   = 20
-	commentsPerMinute = 30
-	logLinesPerMinute = 60 // for each viewer of an app
-	sendsPerMinute    = 10
-	denyLimit         = 3 // denials within denyWindow that stop the writes for denyOff
-	denyWindow        = 10 * time.Minute
-	denyOff           = 10 * time.Minute
+	readsPerMinute     = 60
+	writesPerMinute    = 10
+	writesPerDay       = 100
+	dbWritesPerMinute  = 120
+	assetsPerMinute    = 20
+	commentsPerMinute  = 30
+	logLinesPerMinute  = 60 // for each viewer of an app
+	logEventsPerMinute = 120
+	sendsPerMinute     = 10
+	denyLimit          = 3 // denials within denyWindow that stop the writes for denyOff
+	denyWindow         = 10 * time.Minute
+	denyOff            = 10 * time.Minute
 
 	confirmTTL  = 5 * time.Minute
 	maxConfirms = 20 // open confirms of one artifact
@@ -469,6 +470,7 @@ type Bridge struct {
 	viewer *AppViewer   // the person who opens a page of an app on the app address
 	chats  Chatter      // nil: chat is unavailable
 	logs   PageLogger   // nil: log is unavailable
+	trace  string       // the request of the page, for logs
 }
 
 // Chatter answers the chat calls of a page of an app. It owns the rules of the viewers.
@@ -482,14 +484,14 @@ func (b *Bridge) WithChat(c Chatter) *Bridge {
 	return b
 }
 
-// PageLogger writes a line of a page of an app to the log of the app.
+// PageLogger takes what a page of an app sends about its use, and gives the count of the lines that it took. It never waits.
 type PageLogger interface {
-	WritePage(ctx context.Context, artifactID, viewer string, line core.PageLogLine) error
+	TakePage(p AppPage, trace string, in core.LogWriteArgs) int
 }
 
-// WithLog sets the log of the apps.
-func (b *Bridge) WithLog(l PageLogger) *Bridge {
-	b.logs = l
+// WithLog sets the log of the apps. trace names the request of the page.
+func (b *Bridge) WithLog(l PageLogger, trace string) *Bridge {
+	b.logs, b.trace = l, trace
 	return b
 }
 
@@ -679,30 +681,29 @@ func (b *Bridge) log(ctx context.Context, p page, req *Request) (any, error) {
 	if err := args.Check(); err != nil {
 		return nil, err
 	}
-	viewer := cmp.Or(b.viewer.ID, "owner")
-	key, now := p.a.ID+"|log|"+viewer, b.svc.now()
-	n := 0
-	var full error
-	for _, line := range args.Lines {
-		if full = b.svc.lim.allow(key, now, rate{logLinesPerMinute, time.Minute}); full != nil {
-			break
+	key, now := p.a.ID+"|log|"+cmp.Or(b.viewer.ID, "owner"), b.svc.now()
+	fits := func(key string, count, most int) (n int, full error) {
+		for ; n < count; n++ {
+			if full = b.svc.lim.allow(key, now, rate{most, time.Minute}); full != nil {
+				break
+			}
 		}
-		if err := b.logs.WritePage(ctx, p.a.ID, viewer, line); err != nil {
-			return nil, err
-		}
-		n++
+		return n, full
 	}
-	if full != nil && b.svc.lim.allow(key+"|dropped", now, rate{1, time.Minute}) == nil {
-		dropped := core.PageLogLine{Level: "warn", Event: "log.dropped", Msg: "The page wrote too many lines.",
-			Fields: json.RawMessage(fmt.Sprintf(`{"count":%d}`, len(args.Lines)-n))}
-		if err := b.logs.WritePage(ctx, p.a.ID, viewer, dropped); err != nil {
-			return nil, err
-		}
+	lines, full := fits(key, len(args.Lines), logLinesPerMinute)
+	events, fullEvents := fits(key+"|events", len(args.Events), logEventsPerMinute)
+	lost := len(args.Lines) - lines
+	args.Dropped += lost + len(args.Events) - events
+	args.Lines, args.Events = args.Lines[:lines], args.Events[:events]
+	if lost > 0 && b.svc.lim.allow(key+"|dropped", now, rate{1, time.Minute}) == nil {
+		args.Lines = append(args.Lines, core.PageLogLine{Level: "warn", Event: "log.dropped", Msg: "The page wrote too many lines.",
+			Fields: json.RawMessage(fmt.Sprintf(`{"count":%d}`, lost))})
 	}
-	if full != nil && n == 0 {
-		return nil, full
+	n := b.logs.TakePage(AppPage{ArtifactID: p.a.ID, N: p.cap.N, Viewer: *b.viewer}, b.trace, args)
+	if err := cmp.Or(full, fullEvents); err != nil && lines+events == 0 {
+		return nil, err
 	}
-	return core.LogWriteResult{Accepted: n}, nil
+	return core.LogWriteResult{Accepted: min(n, lines)}, nil
 }
 
 // appPageCap mints the cap of a page of an app for p and keeps its viewer on

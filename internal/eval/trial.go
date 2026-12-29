@@ -774,6 +774,7 @@ func daemonOwned(rel string) bool {
 	owned := []string{
 		"trebi.db", "logs/", "api.json", "daemon.lock", "trebid.pid",
 		"state/", "context", "harness/", "linked-workspaces.yaml",
+		"app-insights.db", "cache/",
 	}
 	for _, p := range owned {
 		trim := strings.TrimSuffix(p, "/")

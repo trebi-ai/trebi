@@ -685,6 +685,16 @@ func (s *Approvals) who(ctx context.Context, a artifacts.Artifact) string {
 	return strings.ToUpper(agent[:1]) + agent[1:]
 }
 
+// ownerName is who inside a sentence, for the app artifactID. No approvals and an app that is gone give "the assistant".
+func (s *Approvals) ownerName(ctx context.Context, artifactID string) string {
+	if s != nil {
+		if a, err := s.book.Get(ctx, artifactID); err == nil && s.book.OwnerAgent(ctx, &a) != "" {
+			return s.who(ctx, a)
+		}
+	}
+	return "the assistant"
+}
+
 // Missing gives the part of n that granted does not cover. A service that runs always covers a service that starts on demand. The reverse is not so.
 func (n Needs) Missing(granted Needs) Needs {
 	var out Needs

@@ -122,6 +122,7 @@ type Service struct {
 	filesMu  sync.Mutex
 	launches launchBook
 	applog   *AppLog
+	insights *Insights    // nil: nobody counts the usage and the problems
 	icons    *Icons       // nil: a change of the look draws no icon
 	chats    *Chats       // nil: an app has no chat
 	catalog  *ViewCatalog // nil: a save does not check the views or the kit elements
@@ -492,6 +493,9 @@ func (s *Service) Removed(ctx context.Context, artifactID string) {
 		if err := s.chats.Forget(ctx, artifactID); err != nil {
 			s.log.WarnContext(ctx, "app chat remove", "artifact_id", artifactID, "err", err)
 		}
+	}
+	if err := s.insights.forget(ctx, artifactID); err != nil {
+		s.log.WarnContext(ctx, "app problems remove", "artifact_id", artifactID, "err", err)
 	}
 	if _, err := s.st.DB().ExecContext(ctx, `DELETE FROM app_feed_cursors WHERE artifact_id=?`, artifactID); err != nil {
 		s.log.WarnContext(ctx, "app feed remove", "artifact_id", artifactID, "err", err)

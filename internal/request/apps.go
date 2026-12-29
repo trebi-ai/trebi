@@ -204,6 +204,35 @@ func (a AppRef) RenderShotPath(n int, size string) string {
 	return a.path("/renders/"+strconv.Itoa(n)+"/"+url.PathEscape(size)+".png", nil)
 }
 
+// UsagePath builds GET /v1/apps/{id}/usage. span is 24h, 7d, 30d, or 90d; empty is 7d.
+func (a AppRef) UsagePath(span string) string {
+	return a.path("/usage", map[string]string{"range": span})
+}
+
+// ProblemsPath builds GET /v1/apps/{id}/problems. An empty state is open, and a limit of 0 is the default.
+func (a AppRef) ProblemsPath(state, cursor string, limit int) string {
+	q := map[string]string{"state": state, "cursor": cursor}
+	if limit > 0 {
+		q["limit"] = strconv.Itoa(limit)
+	}
+	return a.path("/problems", q)
+}
+
+// ProblemPath builds GET /v1/apps/{id}/problems/{pid}.
+func (a AppRef) ProblemPath(problem string) string {
+	return a.path("/problems/"+url.PathEscape(problem), nil)
+}
+
+// ProblemSet builds POST /v1/apps/{id}/problems/{pid}/state. The state is open, resolved, or ignored.
+func (a AppRef) ProblemSet(problem, state string) HTTPRequest {
+	return HTTPRequest{Method: "POST", Path: a.path("/problems/"+url.PathEscape(problem)+"/state", nil), Body: map[string]any{"state": state}}
+}
+
+// ProblemAsk builds POST /v1/apps/{id}/problems/{pid}/ask.
+func (a AppRef) ProblemAsk(problem string) HTTPRequest {
+	return a.post("/problems/" + url.PathEscape(problem) + "/ask")
+}
+
 // ActivityPath builds GET /v1/apps/{id}/activity. limit over zero is the page size. before is the time of the last item of the page before.
 func (a AppRef) ActivityPath(limit int, before string) string {
 	q := map[string]string{"before": before}

@@ -69,7 +69,7 @@ func (s *Server) logBridgeCall(w http.ResponseWriter, r *http.Request, p artifac
 				x.Level = apps.LogError
 			}
 		}
-		if err := s.apps.AppLog().Write(context.WithoutCancel(r.Context()), p.ArtifactID, x); err != nil {
+		if _, err := s.apps.AppLog().Write(context.WithoutCancel(r.Context()), p.ArtifactID, x); err != nil {
 			slog.WarnContext(r.Context(), "app log", "artifact_id", p.ArtifactID, "err", err)
 		}
 	}

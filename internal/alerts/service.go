@@ -91,7 +91,7 @@ const (
 	KindAppNotice Kind = "app_notice"
 	// KindJobNotice is news of a job or an agent that needs no answer.
 	KindJobNotice Kind = "job_notice"
-	// KindAppErrors is an app that has many errors in a short time.
+	// KindAppErrors is an app that has a new problem.
 	KindAppErrors Kind = "app_errors"
 	// KindAppReview is a security review that found something new in an app that is open.
 	KindAppReview Kind = "app_review"

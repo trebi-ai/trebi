@@ -171,7 +171,7 @@ func (p *preview) page(w http.ResponseWriter, r *http.Request, rest string) {
 		return
 	}
 	if strings.HasPrefix(ctype, "text/html") && len(body) <= maxDesignPage {
-		body = injectDesignHead(body, p.design, strings.Repeat("../", strings.Count(rest, "/")))
+		body = injectDesignHead(body, p.design, strings.Repeat("../", strings.Count(rest, "/")), false)
 	}
 	w.Header().Set("Content-Security-Policy", pageCSP(nil))
 	w.Header().Set("Content-Type", ctype)

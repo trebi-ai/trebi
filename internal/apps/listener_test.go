@@ -3,6 +3,8 @@ package apps
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -959,6 +961,69 @@ func TestListenerBridgeRoute(t *testing.T) {
 	}
 }
 
+// TestListenerInjectsCapture proves that each page of an app gets the recorder one time, with no save after the update of Trebi: a page with no page library gets the short script before each other script, and a page with the library or a preview gets none. The address serves the module that the script loads, also for a phone.
+func TestListenerInjectsCapture(t *testing.T) {
+	lib, err := elements.New(elements.FS())
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, s, _ := newListener(t, ListenerOptions{Elements: lib})
+	files := networkFilesOf("gallery")
+	files["web/index.html"] = `<!doctype html><html><head><title>Gallery</title><script src="app.js"></script></head><body></body></html>`
+	files["web/kit.html"] = `<!doctype html><html><head><script type="module" src="/_t/elements@1/trebi.js"></script></head></html>`
+	files["web/app.html"] = `<!doctype html><html><head><script type="module" src="/_t/app@1/index.js"></script></head></html>`
+	if _, err := saveApp(s, "ws1", "run-1", "gallery", files); err != nil {
+		t.Fatal(err)
+	}
+
+	emma := withSignIn(t, l, viewerPeople).person("Emma")
+	tag := "<script>" + elements.CaptureInline + "</script>"
+	plain := serve(l, http.MethodGet, "/_tailnet/apps/gallery/", emma)
+	phone := relayRequest(l, http.MethodGet, "/_relay/apps/gallery/", "Emma", mobile.ScopeFull, nil)
+	for name, w := range map[string]*httptest.ResponseRecorder{"network": plain, "phone": phone} {
+		body := w.Body.String()
+		if strings.Count(body, tag) != 1 || strings.Index(body, tag) != strings.Index(body, "<script") {
+			t.Errorf("%s: the page does not have the script first and one time: %d %s", name, w.Code, body)
+		}
+		if csp := w.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "script-src 'self' 'unsafe-inline'") {
+			t.Errorf("%s: the policy stops the script: %s", name, csp)
+		}
+	}
+	for _, page := range []string{"kit.html", "app.html"} {
+		if w := serve(l, http.MethodGet, "/_tailnet/apps/gallery/"+page, emma); w.Code != http.StatusOK || strings.Contains(w.Body.String(), tag) {
+			t.Errorf("%s has two recorders: %d %s", page, w.Code, w.Body)
+		}
+	}
+	_, src, _ := strings.Cut(elements.CaptureInline, `import("`)
+	src, _, _ = strings.Cut(src, `"`)
+	if w := serve(l, http.MethodGet, src, nil); w.Code != http.StatusOK {
+		t.Errorf("the module %q: %d", src, w.Code)
+	}
+
+	// A browser that holds the page of an older Trebi must not get a 304.
+	a, err := s.apps.ByName(context.Background(), "gallery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, _, err := s.apps.Design(context.Background(), a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte(files["web/index.html"]))
+	old := maps.Clone(emma)
+	old["If-None-Match"] = []string{designTag(designTag(hex.EncodeToString(sum[:]), d.Hash), plain.Header().Get("Content-Security-Policy"))}
+	if w := serve(l, http.MethodGet, "/_tailnet/apps/gallery/", old); w.Code != http.StatusOK {
+		t.Errorf("the ETag of the page did not change: %d", w.Code)
+	}
+
+	// With no page library, the address does not serve the module, so the page gets no script.
+	bare := NewListener(s.apps, s.art, ListenerOptions{Approvals: openApprovals{}})
+	bare.addr = config.DefaultAppsListen
+	if w := serve(bare, http.MethodGet, "/apps/designs/", nil); w.Code != http.StatusOK || strings.Contains(w.Body.String(), tag) {
+		t.Errorf("a page with no library: %d %s", w.Code, w.Body)
+	}
+}
+
 func listenerFiles() map[string]string {
 	return map[string]string{
 		"trebi.json":     listenerManifest,
@@ -1663,7 +1728,7 @@ func pageWithLook(t *testing.T, l *Listener, body string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return string(injectDesignHead([]byte(body), d, ""))
+	return string(injectDesignHead([]byte(body), d, "", l.opts.Elements != nil))
 }
 
 // recordsCall sends one request of the records API to l.
