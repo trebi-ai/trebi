@@ -311,11 +311,11 @@ func (i *Insights) SetState(ctx context.Context, artifactID, id string, state Pr
 	return nil
 }
 
-// AskText is the text that asks the owner of the app to fix a problem, and the newest version with the error. It has no name of a person. A guest can write an error, so each text of it is a quote. Errors: those of Problem.
-func (i *Insights) AskText(ctx context.Context, a App, id string) (text string, version int, err error) {
+// AskText is the text that asks the owner of the app to fix a problem. It has no name of a person. A guest can write an error, so each text of it is a quote. Errors: those of Problem.
+func (i *Insights) AskText(ctx context.Context, a App, id string) (string, error) {
 	d, err := i.Problem(ctx, a.ArtifactID, id, ProblemView{Details: true})
 	if err != nil {
-		return "", 0, err
+		return "", err
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "Fix a problem of the app %s: %s.\n\n", a.Name, d.Title)
@@ -345,13 +345,13 @@ func (i *Insights) AskText(ctx context.Context, a App, id string) (text string, 
 		}
 		steps := make([]string, len(x.Steps))
 		for n, s := range x.Steps {
-			steps[n] = s.text()
+			steps[n] = s.String()
 		}
 		quote("Steps before it, oldest first", strings.Join(steps, "\n"))
 		quote("Browser", strings.Join(slices.DeleteFunc([]string{x.Browser, x.OS}, func(s string) bool { return s == "" }), ", "))
 		quote("Trace (for `trebi app logs`)", x.Trace)
 	}
-	return b.String(), d.LastVersion, nil
+	return b.String(), nil
 }
 
 // stackText writes the frames as lines of text, with the code of the first frame that has code.
@@ -503,8 +503,8 @@ func (s ProblemState) check() error {
 	return &artifacts.InvalidError{Fields: []artifacts.FieldError{{Field: "state", Message: fmt.Sprintf("%q is not one of open, resolved and ignored", string(s))}}}
 }
 
-// text is the step as one line.
-func (s ProblemStep) text() string {
+// String is the step as one line, with its time in UTC.
+func (s ProblemStep) String() string {
 	parts := []string{s.At.UTC().Format("15:04:05"), s.Kind}
 	if s.Label != "" {
 		parts = append(parts, "“"+s.Label+"”")

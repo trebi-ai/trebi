@@ -810,6 +810,7 @@ func (s *Server) Handler() http.Handler {
 	s.routeFollowUps(mux)
 	s.routeArtifacts(mux)
 	s.routeApps(mux)
+	s.routeAppInsights(mux)
 	s.routeSignIn(mux)
 	s.routeDecisions(mux)
 	s.routeConnectorOperations(mux)

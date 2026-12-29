@@ -96,7 +96,7 @@ const (
 // viewKeys are the keys of the view of an app on the wire.
 var viewKeys = []string{ //nolint:gochecknoglobals // static list, never mutated
 	"access", "agents", "approval", "cloud_review", "description", "design", "guest_password", "icon", "id", "install_error", "installed", "level", "name", "network_url", "open_to", "owner_id", "owner_kind", "owner_name",
-	"reason", "review", "revision", "runtime", "service", "skill", "state", "title", "tools", "updated_at", "url", "version", "workspace",
+	"problems_open", "reason", "review", "revision", "runtime", "service", "skill", "state", "title", "tools", "updated_at", "url", "version", "workspace",
 }
 
 // appSkill is the skill folder of the app with a tool, which its description names.
@@ -138,6 +138,7 @@ type appRig struct {
 	st      *store.Store
 	wsID    string
 	bin     string // the folder of the two stand-ins
+	art     *artifacts.Service
 	apps    *apps.Service
 	sup     *apps.Supervisor
 	appr    *apps.Approvals
@@ -1748,6 +1749,7 @@ func startAppRig(t *testing.T) *appRig {
 	bun := apps.NewBun(appBun(r.bin), home.BunDir())
 	// As in the daemon, the artifact service knows the runs and the jobs: the origin of a run names the agent that owns it.
 	art := artifacts.NewService(st, artifacts.NewBlobs(t.TempDir(), 1<<20), srv.Runs(), srv.Workspaces(), artifacts.Config{})
+	r.art = art
 	r.apps = apps.New(st, bun, art, apps.Options{})
 	art.WithApps(r.apps)
 	// As in the daemon, the page host signs the caps of the page bridge.

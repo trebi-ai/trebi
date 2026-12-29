@@ -113,6 +113,8 @@ type View struct {
 	Records *RecordsView `json:"records,omitempty"`
 
 	Schedules []ScheduleView `json:"schedules,omitempty"`
+	// ProblemsOpen is the count of the open problems.
+	ProblemsOpen int `json:"problems_open"`
 
 	// Render is the render check of the newest version that had one.
 	Render *RenderSummary `json:"render,omitempty"`
@@ -475,7 +477,7 @@ func (s *Service) view(ctx context.Context, a artifacts.Artifact, row App, set D
 	v := View{ID: a.ID, Workspace: a.Workspace, Name: row.Name, Title: m.Title, Description: m.Description,
 		OwnerKind: a.OwnerKind, OwnerID: a.OwnerID, Version: row.Version, Level: m.Level(), Access: m.Access,
 		Tools: []Tool{}, InstallError: row.InstallError, Revision: row.Revision, UpdatedAt: row.UpdatedAt,
-		Installed: fmt.Sprintf("%d.%d", row.InstalledVersion, row.InstalledRev)}
+		Installed: fmt.Sprintf("%d.%d", row.InstalledVersion, row.InstalledRev), ProblemsOpen: s.insights.OpenCount(a.ID)}
 	v.OpenTo = OpenTo{Everyone: row.OpenTo.Everyone, People: []string{}}
 	if len(row.OpenTo.People) > 0 {
 		people, err := s.viewers.peopleOf(ctx, row)

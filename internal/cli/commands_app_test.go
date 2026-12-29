@@ -482,6 +482,19 @@ func TestAppCommandsRequests(t *testing.T) {
 	hasText(t, sent(t, [2]string{"GET /v1/apps/designs/activity?limit=5", ""}, "app", "activity", "designs", "--limit", "5"), "TIME", "KIND", "ACTOR", "TEXT", "opened", "owner", "Opened the app")
 	sent(t, [2]string{"GET /v1/apps/designs/activity?before=2026-12-19T10%3A00%3A00Z&limit=5", ""}, "app", "activity", "designs", "--limit", "5", "--before", "2026-12-19T10:00:00Z", "--json")
 
+	// The usage and the problems.
+	hasText(t, sent(t, [2]string{"GET /v1/apps/designs/usage?range=30d", ""}, "app", "usage", "designs", "--range", "30d"), "4 people, 38 visits", "Show poster", "58")
+	hasText(t, sent(t, [2]string{"GET /v1/apps/designs/problems?state=ignored", ""}, "app", "problems", "designs", "--state", "ignored"), "prb_1", "Error on a page", "14", "1 open")
+	const problem = "/v1/apps/designs/problems/prb_1"
+	hasText(t, sent(t, [2]string{"GET " + problem, ""}, "app", "problems", "show", "designs", "prb_1"), "no poster", "load web/app.ts:3", "click “Show poster”", "--trace tr_1")
+	for name, state := range map[string]string{"fix": "resolved", "ignore": "ignored", "reopen": "open"} {
+		hasText(t, sent(t, [2]string{"POST " + problem + "/state", `{"state":"` + state + `"}`}, "app", "problems", name, "designs", "prb_1"), "prb_1 is resolved")
+	}
+	hasText(t, sent(t, [2]string{"POST " + problem + "/ask", ""}, "app", "problems", "ask", "designs", "prb_1"), "conv_1")
+	if out, err := runCLI(t, client, "app", "problems", "fix", "designs"); err == nil || !strings.Contains(err.Error(), "usage: trebi app problems fix <app> <problem>") {
+		t.Fatalf("a fix with no problem: %v %s", err, out)
+	}
+
 	// A 403 of the server prints its message: a run cannot start or stop an app.
 	s.refuse("a run cannot start or stop an app; ask the user to do it")
 	if out, err := runCLI(t, client, "app", "start", "designs"); err == nil || !strings.Contains(err.Error()+out, "a run cannot start or stop an app; ask the user to do it") {
@@ -987,6 +1000,17 @@ func newAppServer(t *testing.T) *appServer {
 				_, _ = w.Write([]byte("png-bytes"))
 			case strings.HasSuffix(r.URL.Path, "/activity"):
 				answer(map[string]any{"items": []apps.Activity{{Kind: apps.ActivityOpened, Actor: "owner", Text: "Opened the app"}}})
+			case strings.HasSuffix(r.URL.Path, "/usage"):
+				answer(apps.Usage{Range: "30d", UsageTotals: apps.UsageTotals{People: 4, Visits: 38}, TopClicks: []apps.UsageClick{{Label: "Show poster", Count: 58}}})
+			case strings.HasSuffix(r.URL.Path, "/problems"):
+				answer(apps.ProblemPage{Items: []apps.Problem{{ID: "prb_1", Title: "Error on a page", Count: 14}}, Open: 1})
+			case strings.HasSuffix(r.URL.Path, "/ask"):
+				w.WriteHeader(http.StatusAccepted)
+				answer(artifacts.AskResult{Via: "conversation", ConversationID: "conv_1"})
+			case strings.Contains(r.URL.Path, "/problems/"):
+				message, raw, trace := "no poster", "", "tr_1"
+				answer(apps.ProblemDetail{Problem: apps.Problem{ID: "prb_1", Title: "Error on a page", State: apps.ProblemResolved}, Message: &message, RawStack: &raw,
+					Trace: &trace, Stack: []apps.Frame{{Function: "load", File: "web/app.ts", Line: 3}}, Steps: []apps.ProblemStep{{Kind: "click", Label: "Show poster"}}})
 			case strings.HasSuffix(r.URL.Path, "/approval/decide"):
 				// The reply of a decision: the state follows the body, and the lines name what the version asked for.
 				ap := apps.Approval{ArtifactID: view.ID, State: apps.ApprovalDenied, Requested: apps.Needs{Service: "on_demand"}, Lines: []string{"Starts when someone opens it"}}

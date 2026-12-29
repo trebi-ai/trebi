@@ -58,7 +58,7 @@ func TestPreview(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			code, body := previewGet(t, tc.base, tc.path, tc.body)
-			if code != tc.code || !strings.Contains(body, tc.want) {
+			if code != tc.code || !strings.Contains(body, tc.want) || strings.Contains(body, "capture.js") {
 				t.Errorf("%s: %d %.200s, want %d with %q", tc.path, code, body, tc.code, tc.want)
 			}
 		})

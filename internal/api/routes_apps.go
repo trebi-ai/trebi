@@ -120,9 +120,6 @@ func (s *Server) BindAppNotices(n *apps.Notifier, t *apps.Tokens) {
 // BindAppChats swaps in the chats of the apps.
 func (s *Server) BindAppChats(c *apps.Chats) { bind(&s.appChats, c) }
 
-// BindAppInsights swaps in the usage of the apps.
-func (s *Server) BindAppInsights(i *apps.Insights) { bind(&s.insights, i) }
-
 // ServeAppBridge answers one call of the page bridge of a page of an app at the app address. It is not a route of /v1: the listener of the apps calls it, and p names the person who opens the page. So the body carries no content link, and a body that has one is refused. An ask needs that a person allowed the app to ask the AI. The other errors are the errors of the bridge of a page.
 func (s *Server) ServeAppBridge(w http.ResponseWriter, r *http.Request, p artifacts.AppPage) {
 	var body artifacts.BridgeCall

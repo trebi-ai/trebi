@@ -73,6 +73,7 @@ func appActions() map[string]Action {
 	}
 	actions["file_put"] = act("POST /v1/apps/{id}/files", Input{"app": "car-care", "workspace": "ws1", "type": "service", "field": "receipt", "path": "./receipt.jpg"}, appFilePut)
 	actions["file_get"] = act("GET /v1/apps/{id}/files/{path...}", Input{"app": "car-care", "workspace": "ws1", "path": "files/service/01abc.jpg", "thumb": float64(256)}, appFileGet)
+	maps.Copy(actions, insightActions())
 	maps.Copy(actions, recordActions())
 	maps.Copy(actions, operationActions())
 	return actions
@@ -98,6 +99,31 @@ func FileRequest(in Input) (request.HTTPRequest, error) {
 
 func appFileGet(r *reader) request.HTTPRequest {
 	return r.appRef().FileGet(r.reqStr("path"), r.int("thumb"), true)
+}
+
+// insightActions are the actions of the app tool on the usage and the problems of an app.
+func insightActions() map[string]Action {
+	one := Input{"app": "car-care", "workspace": "ws1", "problem": "prb_1"}
+	return map[string]Action{
+		"usage": act("GET /v1/apps/{id}/usage", Input{"app": "car-care", "workspace": "ws1", "range": "30d"}, func(r *reader) request.HTTPRequest {
+			return mcpGet(r.appRef().UsagePath(r.str("range")))
+		}),
+		"problems": act("GET /v1/apps/{id}/problems", Input{"app": "car-care", "workspace": "ws1", "state": "resolved", "limit": float64(20), "cursor": "1.prb_1"}, func(r *reader) request.HTTPRequest {
+			a := r.appRef()
+			v := r.strs("state", "cursor")
+			return mcpGet(a.ProblemsPath(v[0], v[1], r.int("limit")))
+		}),
+		"problem": bound(act("GET /v1/apps/{id}/problems/{pid}", one, func(r *reader) request.HTTPRequest {
+			return mcpGet(r.appRef().ProblemPath(r.reqStr("problem")))
+		}), false),
+		"problem_set": act("POST /v1/apps/{id}/problems/{pid}/state", Input{"app": "car-care", "workspace": "ws1", "problem": "prb_1", "state": "resolved"}, func(r *reader) request.HTTPRequest {
+			a := r.appRef()
+			return a.ProblemSet(r.reqStr("problem"), r.reqStr("state"))
+		}),
+		"problem_ask": act("POST /v1/apps/{id}/problems/{pid}/ask", one, func(r *reader) request.HTTPRequest {
+			return r.appRef().ProblemAsk(r.reqStr("problem"))
+		}),
+	}
 }
 
 // recordActions are the actions of the app tool on the records of an app.

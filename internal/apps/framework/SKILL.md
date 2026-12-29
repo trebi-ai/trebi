@@ -222,6 +222,16 @@ When a tool or a service does a thing that a person cares about, write one JSON 
 
 Make the log with `new JsonLog()` of `@trebi/app`. Call `log.debug`, `log.info`, `log.warn`, or `log.error` with an event name and the fields. Do not use `console.*`: the check refuses it. `AppServer` logs each request and each error that nothing catches, so do not log them again. Log one line at each decision of the app and at each failure of an outside call. Name events `noun.verb`, for example `order.send`. Put ids, counts, and times in the fields. Never log record content, personal fields, or secrets. Use `debug` for detail that helps only while you look for a fault. Read the log with `trebi app logs <app> --level warn`, then `trebi app logs <app> --trace <id>`.
 
+Before you change an app, read its problems: `trebi app problems <app>`, then `trebi app problems show <app> <problem>`. After you save the fix, run `trebi app problems fix <app> <problem>`.
+
+Trebi records the pages, the clicks, and the errors of each app by itself. Do not write your own analytics, and do not load the script of another service for it. `trebi app usage <app>` shows the counts. Rules:
+
+- Call `trebi.track("movie.shared", {seats: 2})` only for a result that no click shows, for example the end of an import. Use a name `noun.verb`. The fields are numbers, booleans, and fixed words of the source.
+- Never put the name of a record, a name of a person, or typed text in `trebi.track` or in `data-track`.
+- Put `data-track="Show poster"` on a control with no fixed text, for example an icon button of your own. Trebi keeps a label only when the text is in the source of the app.
+- Put `data-private` on each element of your own that shows private text outside the kit.
+- Trebi adds the recorder to each HTML file of the app. A page that the service makes does not get it: put `<script type="module" src="/_t/elements@1/capture.js"></script>` in its head.
+
 ## 27. Chat
 
 Add a chat when a person wants to ask about the records in plain words, not fill a form. `trebi app new <name> --chat` writes a records app with a chat. In `trebi.json`:

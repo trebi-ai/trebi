@@ -116,6 +116,8 @@ func newScopeGate(mux *http.ServeMux) *scopeGate {
 		// The call handler checks what a run can do with the app.
 		"POST /v1/apps/{id}/operations/{op}/call": true,
 		"POST /v1/apps/{id}/tools/{tool}/end":     true,
+		// The state handler lets a run say that a problem of an app of its owner agent is resolved.
+		"POST /v1/apps/{id}/problems/{pid}/state": true,
 		// The record handlers let a run write only in an app that its agent uses.
 		"POST /v1/apps/{id}/records/{type}":                                                           true,
 		"POST /v1/apps/{id}/files":                                                                    true,
