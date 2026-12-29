@@ -843,6 +843,7 @@ func (s *session) appendUserEvent(turn int, messageID string, in wire.PromptInpu
 	if noteOnly(in) {
 		return
 	}
+	images, files := in.Attachments.Split()
 	e := Event{
 		Type:        "user",
 		MessageID:   messageID,
@@ -851,7 +852,8 @@ func (s *session) appendUserEvent(turn int, messageID string, in wire.PromptInpu
 		Text:        displayOf(in),
 		Prompt:      in.Text,
 		Context:     in.Context,
-		Attachments: in.Attachments.IDs(),
+		Attachments: images,
+		Files:       files,
 		Channel:     in.Connector,
 		Delivery:    string(d),
 	}
@@ -861,14 +863,15 @@ func (s *session) appendUserEvent(turn int, messageID string, in wire.PromptInpu
 	s.m.broadcast(s.convID, e)
 }
 
-// send delivers one prompt. Pi and a harness that refuses images get the
-// image paths in the text.
+// send delivers one prompt. The paths of the files are in the text. Pi and a
+// harness that refuses images get the image paths there too.
 func (s *session) send(ctx context.Context, text string, atts uploads.Attachments) (agentwire.Delivery, error) {
 	p := agentwire.Prompt{Text: atts.Inline(text), Kind: "assistant"}
-	if len(atts) == 0 || s.harness == string(agentwire.Pi) {
+	images := atts.Wire()
+	if len(images) == 0 || s.harness == string(agentwire.Pi) {
 		return s.sess.Send(ctx, p)
 	}
-	d, err := s.sess.Send(ctx, agentwire.Prompt{Text: text, Kind: "assistant", Attachments: atts.Wire()})
+	d, err := s.sess.Send(ctx, agentwire.Prompt{Text: atts.Files().Inline(text), Kind: "assistant", Attachments: images})
 	if errors.Is(err, agentwire.ErrUnsupported) {
 		return s.sess.Send(ctx, p)
 	}

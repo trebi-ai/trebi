@@ -75,6 +75,9 @@ func (s *Service) ListMessages(ctx context.Context, convID string, opts MessageL
 	if err := s.fillReactions(ctx, out, opts.Who); err != nil {
 		return nil, err
 	}
+	if err := s.fillFiles(ctx, out); err != nil {
+		return nil, err
+	}
 	return out, s.fillChannel(ctx, out)
 }
 
@@ -464,7 +467,7 @@ func convFromWire(m wire.Message) Message {
 	return Message{
 		ID: m.ID, ConversationID: m.ConversationID, Role: m.Role,
 		Address: Address{Connector: m.Connector, Instance: m.Instance, Room: m.Room, Thread: m.Thread}, Text: m.Text,
-		TurnIndex: m.TurnIndex, IdempotencyKey: m.IdempotencyKey, Attachments: m.Attachments, CreatedAt: m.CreatedAt,
+		TurnIndex: m.TurnIndex, IdempotencyKey: m.IdempotencyKey, Attachments: m.Attachments, Files: m.Files, CreatedAt: m.CreatedAt,
 	}
 }
 
@@ -557,9 +560,7 @@ func (s *Service) insertUserMessage(ctx context.Context, conv *Conversation, opt
 		Address: opts.Address, Text: text,
 		IdempotencyKey: opts.IdempotencyKey, HopID: opts.HopID, CreatedAt: now,
 	}
-	if len(opts.Attachments) > 0 {
-		msg.Attachments = opts.Attachments.IDs()
-	}
+	msg.Attachments, msg.Files = opts.Attachments.Split()
 	viewer := s.viewerOrLegacy(ctx, conv, &opts.Address).ID
 	rowAudience := viewer
 	if s.aud != nil {
@@ -570,7 +571,7 @@ func (s *Service) insertUserMessage(ctx context.Context, conv *Conversation, opt
 			(id, conversation_id, role, connector, instance, room, thread, text, idempotency_key, hop_id, created_at, attachments, audience_id)
 			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			msg.ID, conv.ID, RoleUser, opts.Connector, opts.Instance, opts.Room, opts.Thread, text,
-			store.NullStr(opts.IdempotencyKey), opts.HopID, nowStr, strings.Join(msg.Attachments, ","), rowAudience); err != nil {
+			store.NullStr(opts.IdempotencyKey), opts.HopID, nowStr, strings.Join(opts.Attachments.IDs(), ","), rowAudience); err != nil {
 			return err
 		}
 		if opts.Connector != "" && opts.Room != "" {
@@ -1012,7 +1013,9 @@ func (s *Service) messageByIdem(ctx context.Context, convID, key string) (Messag
 	if err != nil {
 		return Message{}, false, err
 	}
-	return m, true, nil
+	msgs := []Message{m}
+	err = s.fillFiles(ctx, msgs)
+	return msgs[0], true, err
 }
 
 // LastUserMessage returns the newest user message on one conversation, or the
@@ -1109,6 +1112,8 @@ func (s *Service) LastAssistantTurn(ctx context.Context, conversationID, runID s
 	return &m, nil
 }
 
+// scanMsg reads one row. Attachments has the ids of all its files; fillFiles
+// splits them.
 func scanMsg(row convScanner) (Message, error) {
 	var m Message
 	var turn sql.NullInt64

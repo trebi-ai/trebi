@@ -133,7 +133,7 @@ type LaunchOpts struct {
 	CreateOpts
 	// Prompt full body (not just preview).
 	Prompt string
-	// Attachments are the images of the first prompt. A pane run gets their
+	// Attachments are the files of the first prompt. A pane run gets their
 	// paths in the prompt text.
 	Attachments uploads.Attachments
 	// CoalesceText is the text a coalesce delivers to the live run. An
@@ -1861,9 +1861,9 @@ func failurePromptSentence(key string) string {
 // steered, prompted, held, resumed, or pane.
 type MessageResult = DeliverResult
 
-// SendMessage delivers a person's message and its images to the session of
+// SendMessage delivers a person's message and its files to the session of
 // runID in its current state: the live turn, the next turn, a resume, or the
-// pane. The pane gets the image paths in the text.
+// pane. The pane gets the paths of the files in the text.
 func (s *Service) SendMessage(ctx context.Context, runID, text string, atts ...uploads.Attachment) (MessageResult, error) {
 	// The sentinel is how the agent reports it finished. A caller that sends it
 	// ends the run as complete without the work being done. Text is validated
@@ -1875,15 +1875,13 @@ func (s *Service) SendMessage(ctx context.Context, runID, text string, atts ...u
 	if err != nil {
 		return MessageResult{}, err
 	}
-	images := uploads.Attachments(atts)
+	files := uploads.Attachments(atts)
 	if run.Status == StatusRunning && s.cliRunFor(runID) == nil {
-		if err := s.sendToPane(ctx, run, images.Inline(text)); err != nil {
+		if err := s.sendToPane(ctx, run, files.Inline(text)); err != nil {
 			return MessageResult{}, err
 		}
 		detail := map[string]string{"text": s.clip(runID, text, maxMessageEventBytes), "origin": OriginMessage, "delivery": DeliveryPane}
-		if len(images) > 0 {
-			detail["attachments"] = strings.Join(images.IDs(), ",")
-		}
+		addFiles(detail, files)
 		s.AddEvent(ctx, runID, "user", "trebi", detail)
 		return MessageResult{Delivery: DeliveryPane, RunID: runID, Turn: run.TurnCount}, nil
 	}
@@ -1892,10 +1890,10 @@ func (s *Service) SendMessage(ctx context.Context, runID, text string, atts ...u
 		if run.Status != StatusRunning {
 			return MessageResult{}, fmt.Errorf("%w: %s", ErrNotRunning, runID)
 		}
-		d, err := s.writeLive(ctx, runID, text, images, OriginMessage)
+		d, err := s.writeLive(ctx, runID, text, files, OriginMessage)
 		return MessageResult{Delivery: string(d), RunID: runID, Turn: run.TurnCount}, err
 	}
-	return p.Deliver(ctx, runID, ParkDelivery{Gate: GateMessage, Prompt: text, Attachments: images, At: time.Now().UTC()})
+	return p.Deliver(ctx, runID, ParkDelivery{Gate: GateMessage, Prompt: text, Attachments: files, At: time.Now().UTC()})
 }
 
 // SendLive sends a message only to a running run. It never resumes one.

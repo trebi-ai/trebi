@@ -136,9 +136,11 @@ type Message struct {
 	IdempotencyKey string `json:"idempotency_key,omitempty"`
 	// HopID is the agent chain hop that this message carries.
 	HopID string `json:"hop_id,omitempty"`
-	// Attachments are the upload ids of the images of a user message.
-	Attachments []string  `json:"attachments,omitempty"`
-	Delivery    *Delivery `json:"delivery,omitempty"`
+	// Attachments are the upload ids of the images of a user message, and
+	// Files are its other files.
+	Attachments []string        `json:"attachments,omitempty"`
+	Files       []uploads.Media `json:"files,omitempty"`
+	Delivery    *Delivery       `json:"delivery,omitempty"`
 	// Sender and Media are the person and the files of a channel message.
 	// Channel is the title of its connection, which the API fills.
 	Sender    string          `json:"sender,omitempty"`

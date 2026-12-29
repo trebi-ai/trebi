@@ -138,6 +138,9 @@ func (s *Service) React(ctx context.Context, convID, messageID string, by Reacto
 	if err := s.fillReactions(ctx, msgs, by.Who); err != nil {
 		return res, err
 	}
+	if err := s.fillFiles(ctx, msgs); err != nil {
+		return res, err
+	}
 	err = s.fillChannel(ctx, msgs)
 	res.Message = msgs[0]
 	return res, err

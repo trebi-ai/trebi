@@ -199,8 +199,11 @@ func (f FilesConfig) MaxBytesOrDefault() int64 {
 	return f.MaxBytes
 }
 
-// UploadsConfig is the size limit of one image that a person adds to a
-// message. 0 is the default, 10 MiB.
+// DefaultUploadsMaxBytes is used when uploads.max_bytes is unset (50 MiB).
+const DefaultUploadsMaxBytes int64 = 50 << 20
+
+// UploadsConfig is the size limit of one file that a person adds to a
+// message. 0 is the default.
 type UploadsConfig struct {
 	MaxBytes int64 `yaml:"max_bytes,omitempty"`
 }

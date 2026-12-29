@@ -246,11 +246,16 @@ func BuildRunStepLogPath(id, step string, try int, stdout, follow bool) string {
 	return withQuery("/v1/runs/"+url.PathEscape(id)+"/steps/"+url.PathEscape(step)+"/log", q)
 }
 
-// BuildUploadPut builds POST /v1/workspaces/{id}/uploads with the image bytes.
-func BuildUploadPut(workspaceID string, content []byte) HTTPRequest {
+// BuildUploadPut builds POST /v1/workspaces/{id}/uploads with the bytes of a
+// file. An empty name is left out.
+func BuildUploadPut(workspaceID, name string, content []byte) HTTPRequest {
+	q := map[string]string{}
+	if name != "" {
+		q["name"] = name
+	}
 	return HTTPRequest{
 		Method:      "POST",
-		Path:        "/v1/workspaces/" + url.PathEscape(workspaceID) + "/uploads",
+		Path:        withQuery("/v1/workspaces/"+url.PathEscape(workspaceID)+"/uploads", q),
 		Raw:         content,
 		ContentType: "application/octet-stream",
 	}

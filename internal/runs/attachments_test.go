@@ -2,7 +2,7 @@ package runs
 
 import (
 	"context"
-	"encoding/json"
+	"slices"
 	"testing"
 
 	agentwire "github.com/trebi-ai/agent-wire"
@@ -12,7 +12,11 @@ import (
 )
 
 func TestPromptCLIAttachments(t *testing.T) {
-	atts := uploads.Attachments{{ID: "upl_1", MIME: "image/png", Path: "/h/uploads/ws/upl_1.png"}}
+	atts := uploads.Attachments{
+		{ID: "upl_1", MIME: "image/png", Path: "/h/uploads/ws/upl_1.png"},
+		{ID: "upl_2", Name: "q3.pdf", MIME: "application/pdf", Size: 5, Path: "/h/uploads/ws/upl_2.pdf"},
+	}
+	const image, file = "\n[Image: /h/uploads/ws/upl_1.png]", "\n[File: q3.pdf, /h/uploads/ws/upl_2.pdf]"
 	cases := []struct {
 		name     string
 		harness  string
@@ -20,9 +24,9 @@ func TestPromptCLIAttachments(t *testing.T) {
 		wantText string
 		wantWire bool
 	}{
-		{name: "claude takes images", harness: "claude", wantText: "look", wantWire: true},
-		{name: "pi gets paths", harness: agentcli.Pi, wantText: "look\n[Image: /h/uploads/ws/upl_1.png]"},
-		{name: "refused falls back to paths", harness: "codex", refuse: true, wantText: "look\n[Image: /h/uploads/ws/upl_1.png]"},
+		{name: "claude takes images", harness: "claude", wantText: "look" + file, wantWire: true},
+		{name: "pi gets paths", harness: agentcli.Pi, wantText: "look" + image + file},
+		{name: "refused falls back to paths", harness: "codex", refuse: true, wantText: "look" + image + file},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -37,24 +41,19 @@ func TestPromptCLIAttachments(t *testing.T) {
 				t.Fatalf("inputs = %+v", host.inputs)
 			}
 			p := host.inputs[0]
-			if p.Text != tc.wantText || (len(p.Attachments) > 0) != tc.wantWire {
+			if p.Text != tc.wantText || (len(p.Attachments) == 1) != tc.wantWire {
 				t.Fatalf("prompt = %+v", p)
 			}
 			if tc.wantWire && (p.Attachments[0].Path != atts[0].Path || p.Attachments[0].MIME != "image/png") {
 				t.Fatalf("attachment = %+v", p.Attachments[0])
 			}
-			evs, err := svc.EventsSince(ctx, run.ID, 0, 0)
-			if err != nil {
-				t.Fatal(err)
+			turns, err := svc.CLITurns(ctx, run.ID)
+			if err != nil || len(turns) != 1 {
+				t.Fatalf("turns = %+v, %v", turns, err)
 			}
-			var user map[string]string
-			for _, e := range evs {
-				if e.Kind == "user" {
-					_ = json.Unmarshal(e.Detail, &user)
-				}
-			}
-			if user["text"] != "look" || user["attachments"] != "upl_1" {
-				t.Fatalf("user event = %v", user)
+			want := uploads.Media{ID: "upl_2", Kind: uploads.KindFile, Name: "q3.pdf", Mime: "application/pdf", Size: 5}
+			if u := turns[0]; u.Text != "look" || !slices.Equal(u.Attachments, []string{"upl_1"}) || !slices.Equal(u.Files, []uploads.Media{want}) {
+				t.Fatalf("user turn = %+v", u)
 			}
 		})
 	}

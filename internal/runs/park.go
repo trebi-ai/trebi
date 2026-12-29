@@ -55,7 +55,7 @@ type ParkDelivery struct {
 	HopID   string
 	TraceID string
 	Path    []string
-	// Attachments are the images of a person's message.
+	// Attachments are the files of a person's message.
 	Attachments uploads.Attachments
 }
 
@@ -291,7 +291,7 @@ func joinDeliveries(all []ParkDelivery) (prompt, capsule string) {
 	return strings.Join(prompts, "\n\n"), strings.Join(capsules, "\n\n")
 }
 
-// deliveryAttachments collects the images of all deliveries.
+// deliveryAttachments collects the files of all deliveries.
 func deliveryAttachments(all []ParkDelivery) uploads.Attachments {
 	var out uploads.Attachments
 	for _, d := range all {

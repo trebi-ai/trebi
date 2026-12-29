@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -52,7 +53,7 @@ func TestConversationMediaRoute(t *testing.T) {
 		t.Fatal(err)
 	}
 	media, err := uploads.NewStore(r.st, home.UploadsDir(), 0).PutMedia(ctx, r.ws, "evt-media",
-		[]uploads.MediaFile{{Name: "v.m4a", Mime: "audio/mp4", Path: src}})
+		[]uploads.MediaFile{{Name: "v.m4a", Mime: "audio/mp4", Path: src}, {Name: "x.xml", Mime: "audio/x+xml", Path: src}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +65,7 @@ func TestConversationMediaRoute(t *testing.T) {
 		t.Fatalf("messages %d %v", code, list)
 	}
 	msg, _ := msgs[0].(map[string]any)
-	if items, _ := msg["media"].([]any); msg["sender"] != "Ana" || len(items) != 1 {
+	if items, _ := msg["media"].([]any); msg["sender"] != "Ana" || len(items) != 2 {
 		t.Fatalf("message %v", msg)
 	}
 
@@ -80,8 +81,16 @@ func TestConversationMediaRoute(t *testing.T) {
 	defer res.Body.Close()
 	body, _ := io.ReadAll(res.Body)
 	if res.StatusCode != http.StatusPartialContent || string(body) != "bytes" || res.Header.Get("Content-Type") != "audio/mp4" ||
-		res.Header.Get("X-Content-Type-Options") != "nosniff" {
+		res.Header.Get("X-Content-Type-Options") != "nosniff" || res.Header.Get("Content-Disposition") != "" {
 		t.Fatalf("range %d %q %v", res.StatusCode, body, res.Header)
+	}
+	xml, err := http.Get(r.base + strings.TrimSuffix(path, media[0].ID) + media[1].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer xml.Body.Close()
+	if h := xml.Header; h.Get("Content-Disposition") != "attachment; filename=x.xml" || h.Get("Content-Security-Policy") != "sandbox" {
+		t.Fatalf("the sender picks the type: %v", h)
 	}
 
 	// get gives the status for an actor.

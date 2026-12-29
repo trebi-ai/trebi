@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"mime"
 	"net/http"
 	"slices"
 	"strconv"
@@ -585,6 +584,15 @@ func (s *Server) syncReaction(ctx context.Context, workspaceID string, res conve
 	return "failed"
 }
 
+// inlineMedia is the types that a browser shows or plays. The sender picks the
+// type of a file, so all other types are a download.
+var inlineMedia = map[string]bool{ //nolint:gochecknoglobals // static allowlist, never mutated
+	"image/png": true, "image/jpeg": true, "image/gif": true, "image/webp": true,
+	"audio/aac": true, "audio/amr": true, "audio/flac": true, "audio/m4a": true, "audio/mp3": true, "audio/mp4": true, "audio/mpeg": true, "audio/ogg": true,
+	"audio/opus": true, "audio/wav": true, "audio/webm": true, "audio/x-m4a": true, "audio/x-wav": true,
+	"video/3gpp": true, "video/mp4": true, "video/ogg": true, "video/quicktime": true, "video/webm": true,
+}
+
 // handleMessageMedia serves one file of a channel message, with ranges, to a
 // caller that can read the message.
 func (s *Server) handleMessageMedia(w http.ResponseWriter, r *http.Request) {
@@ -610,8 +618,9 @@ func (s *Server) handleMessageMedia(w http.ResponseWriter, r *http.Request) {
 	h.Set("Content-Type", media.Mime)
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Cache-Control", "private")
-	if media.Kind == uploads.KindFile {
-		h.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": media.Name}))
+	h.Set("Content-Security-Policy", "sandbox")
+	if !inlineMedia[media.Mime] {
+		downloadAs(h, media.Name)
 	}
 	http.ServeContent(w, r, "", info.ModTime(), f)
 }

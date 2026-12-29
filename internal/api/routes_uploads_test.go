@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -27,7 +29,7 @@ func TestUploadRoutes(t *testing.T) {
 	url := base + "/v1/workspaces/" + wsID + "/uploads"
 
 	code, u := postUpload(t, url, tinyPNG)
-	if code != 201 || u["mime"] != "image/png" || !strings.HasPrefix(u["id"].(string), "upl_") {
+	if code != 201 || u["mime"] != "image/png" || u["kind"] != "image" || !strings.HasPrefix(u["id"].(string), "upl_") {
 		t.Fatalf("put %d %v", code, u)
 	}
 	id := u["id"].(string)
@@ -42,8 +44,27 @@ func TestUploadRoutes(t *testing.T) {
 		t.Fatalf("get %d %s %q", resp.StatusCode, resp.Header.Get("Content-Type"), b)
 	}
 
-	if code, body := postUpload(t, url, []byte("just some text")); code != 415 {
-		t.Fatalf("text %d %v", code, body)
+	for _, c := range []struct{ query, body, name string }{
+		{"?name=..%2Fnotes%201.txt", "just some text", "notes 1.txt"},
+		{"?name=a.html", "<html><script>1</script></html>", "a.html"},
+		{"?name=a.svg", `<svg xmlns="http://www.w3.org/2000/svg"/>`, "a.svg"},
+		{"", "x", "file"},
+	} {
+		code, u := postUpload(t, url+c.query, []byte(c.body))
+		if code != 201 || u["name"] != c.name || u["kind"] != "file" {
+			t.Fatalf("put %q: %d %v", c.name, code, u)
+		}
+		resp, err := http.Get(url + "/" + u["id"].(string))
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		_, p, _ := mime.ParseMediaType(resp.Header.Get("Content-Disposition"))
+		if string(b) != c.body || resp.Header.Get("Content-Type") != "application/octet-stream" || p["filename"] != c.name ||
+			resp.Header.Get("Content-Security-Policy") != "sandbox" || resp.Header.Get("X-Content-Type-Options") != "nosniff" {
+			t.Fatalf("get %q: %q %v", c.name, b, resp.Header)
+		}
 	}
 	big := append(append([]byte{}, tinyPNG...), make([]byte, 100)...)
 	if code, body := postUpload(t, url, big); code != 413 {
@@ -64,8 +85,8 @@ func TestUploadRoutes(t *testing.T) {
 	}
 }
 
-// TestConversationSendAttachments: an image with no text reaches the
-// assistant, and the message and the user event carry the upload id.
+// TestConversationSendAttachments: an image and a file with no text reach the
+// assistant, and the message and the user event carry both.
 func TestConversationSendAttachments(t *testing.T) {
 	base := startUploadServer(t)
 	wsDir := t.TempDir()
@@ -74,6 +95,7 @@ func TestConversationSendAttachments(t *testing.T) {
 	writeAssistant(t, wsDir)
 	_, u := postUpload(t, base+"/v1/workspaces/"+wsID+"/uploads", tinyPNG)
 	id := u["id"].(string)
+	_, f := postUpload(t, base+"/v1/workspaces/"+wsID+"/uploads?name=q3.csv", []byte("a,b"))
 	_, foreign := postUpload(t, base+"/v1/workspaces/"+otherID+"/uploads", tinyPNG)
 
 	code, conv, _ := doJSON(t, "POST", base+"/v1/conversations", map[string]any{"workspace": wsID, "origin_channel": "ui"})
@@ -88,7 +110,7 @@ func TestConversationSendAttachments(t *testing.T) {
 			t.Fatalf("attachment %q: %d %v", bad, code, body)
 		}
 	}
-	code, sent, _ := doJSON(t, "POST", msgs, map[string]any{"attachments": []string{id}})
+	code, sent, _ := doJSON(t, "POST", msgs, map[string]any{"attachments": []string{id, f["id"].(string)}})
 	if code != 201 || sent["delivery"] != "prompted" {
 		t.Fatalf("send %d %v", code, sent)
 	}
@@ -99,12 +121,19 @@ func TestConversationSendAttachments(t *testing.T) {
 	})
 
 	_, body, _ := doJSON(t, "GET", msgs+"?limit=10", nil)
-	if !strings.Contains(mustJSONString(t, body), `"attachments":["`+id+`"]`) {
-		t.Fatalf("messages lack the attachment: %v", body)
+	want := mustJSONString(t, map[string]any{"attachments": []any{id}, "files": []any{
+		map[string]any{"id": f["id"], "kind": "file", "name": "q3.csv", "mime": "text/plain", "size": 3},
+	}})
+	carries := func(v any) bool {
+		m, _ := v.(map[string]any)
+		return mustJSONString(t, map[string]any{"attachments": m["attachments"], "files": m["files"]}) == want
+	}
+	if !carries(sent["message"]) || !slices.ContainsFunc(body["messages"].([]any), carries) {
+		t.Fatalf("messages lack the files: %v %v", sent, body)
 	}
 	_, body, _ = doJSON(t, "GET", base+"/v1/conversations/"+cid+"/events", nil)
-	if !strings.Contains(mustJSONString(t, body), `"attachments":["`+id+`"]`) {
-		t.Fatalf("user event lacks the attachment: %v", body)
+	if !slices.ContainsFunc(body["events"].([]any), carries) {
+		t.Fatalf("user event lacks the files: %v", body)
 	}
 }
 

@@ -51,7 +51,7 @@ func assistantCommand() *cli.Command {
 				Flags: []cli.Flag{
 					assistantWorkspaceFlag(),
 					&cli.IntFlag{Name: "wait", Usage: "wait milliseconds for the reply (max 120000)"},
-					&cli.StringSliceFlag{Name: "attach", Usage: "image file to send with the message (repeatable)"},
+					&cli.StringSliceFlag{Name: "attach", Usage: "file to send with the message (repeatable)"},
 					&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
 				},
 				Action: runAssistantSay,
@@ -289,7 +289,7 @@ func runAssistantSay(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	ids, err := client.UploadImages(wsID, attach)
+	ids, err := client.UploadFiles(wsID, attach)
 	if err != nil {
 		return err
 	}

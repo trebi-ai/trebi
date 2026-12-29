@@ -685,11 +685,12 @@ func (r RunReason) origin(resuming bool) string {
 
 // promptCLI writes one prompt with agentwire.Send and records it as a user
 // event. The vendors do not echo a prompt, so this event is the only record.
-// A harness without images gets the image paths in the text.
+// The paths of the files are in the text. A harness without images gets the
+// image paths there too.
 func (s *Service) promptCLI(ctx context.Context, runID string, cr *cliRun, p agentwire.Prompt, atts uploads.Attachments, origin string) (agentwire.Delivery, error) {
 	text := p.Text
-	if len(atts) > 0 && takesImages(cr.harness) {
-		p.Attachments = atts.Wire()
+	if takesImages(cr.harness) {
+		p.Attachments, p.Text = atts.Wire(), atts.Files().Inline(text)
 	} else {
 		p.Text = atts.Inline(text)
 	}
@@ -716,11 +717,21 @@ func (s *Service) promptCLI(ctx context.Context, runID string, cr *cliRun, p age
 		s.SetSessionState(ctx, runID, SessionRunning, "wire")
 	}
 	detail := map[string]string{"text": s.clip(runID, text, maxMessageEventBytes), "origin": origin, "delivery": string(d)}
-	if len(atts) > 0 {
-		detail["attachments"] = strings.Join(atts.IDs(), ",")
-	}
+	addFiles(detail, atts)
 	s.AddEvent(ctx, runID, "user", "trebi", detail)
 	return d, nil
+}
+
+// addFiles puts the files of a message in the detail of its user event.
+func addFiles(detail map[string]string, atts uploads.Attachments) {
+	images, files := atts.Split()
+	if len(images) > 0 {
+		detail["attachments"] = strings.Join(images, ",")
+	}
+	if len(files) > 0 {
+		b, _ := json.Marshal(files) // plain fields always encode
+		detail["files"] = string(b)
+	}
 }
 
 // takesImages reports whether a harness takes image attachments on the
@@ -1246,10 +1257,13 @@ func turnsOf(evs []RunEvent) []agentcli.Turn { //nolint:gocyclo,funlen // one sw
 		}
 		switch ev.Kind {
 		case "user":
-			if d["text"] != "" || d["attachments"] != "" {
+			if d["text"] != "" || d["attachments"] != "" || d["files"] != "" {
 				turn := agentcli.Turn{Role: "user", Text: d["text"], At: ev.At, Origin: d["origin"], Delivery: d["delivery"]}
 				if ids := d["attachments"]; ids != "" {
 					turn.Attachments = strings.Split(ids, ",")
+				}
+				if d["files"] != "" {
+					_ = json.Unmarshal([]byte(d["files"]), &turn.Files) // addFiles writes it
 				}
 				turns = append(turns, turn)
 			}

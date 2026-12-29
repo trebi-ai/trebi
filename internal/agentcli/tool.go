@@ -19,6 +19,7 @@ import (
 
 	config "github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/harness"
+	"github.com/trebi-ai/trebi/internal/uploads"
 )
 
 // Supported harness names (binary / Detect identity).
@@ -151,8 +152,10 @@ type Turn struct {
 	Origin string `json:"origin,omitempty"`
 	// Delivery tells how a prompt reached the session: steered|prompted|held.
 	Delivery string `json:"delivery,omitempty"`
-	// Attachments are the upload ids of the images of a user prompt.
-	Attachments []string `json:"attachments,omitempty"`
+	// Attachments are the upload ids of the images of a user prompt, and Files
+	// are its other files.
+	Attachments []string        `json:"attachments,omitempty"`
+	Files       []uploads.Media `json:"files,omitempty"`
 	// Request is set on a request turn.
 	Request *TurnRequest `json:"request,omitempty"`
 	// Synthetic is set when the vendor CLI wrote the entry itself: not the

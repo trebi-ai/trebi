@@ -857,7 +857,7 @@ func convMsg(c conversations.Message) wire.Message {
 		ID: c.ID, ConversationID: c.ConversationID, Role: c.Role,
 		Connector: c.Connector, Instance: c.Instance, Room: c.Room, Thread: c.Thread, Text: c.Text,
 		TurnIndex: c.TurnIndex, IdempotencyKey: c.IdempotencyKey, CreatedAt: c.CreatedAt,
-		Attachments: c.Attachments,
+		Attachments: c.Attachments, Files: c.Files,
 	}
 }
 

@@ -137,7 +137,7 @@ Send one message to a run. A running run gets it in its current turn (`steered`)
 The text must not contain the run completion sentinel (`TREBI_RUN_COMPLETE...`): only the agent reports that it finished, and a sentinel from you ends the run as complete with the work undone. If a run stalled, read its log and fix the blocker instead.
 - `id` (string, required): run id.
 - `text` (string, required unless `attachments` is set): message text.
-- `attachments` (array, optional): images for the agent. Each item is an upload id from `file` `upload`, or the path of an image file in the run workspace. A path outside the workspace returns `validation`.
+- `attachments` (array, optional): files for the agent. Each item is an upload id from `file` `upload`, or the path of a file in the run workspace. A path outside the workspace returns `validation`.
 
 ### approve
 Answer one approval request of a run.

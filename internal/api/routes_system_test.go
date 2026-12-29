@@ -81,8 +81,10 @@ func TestHealthMinAppVersionAndFeatures(t *testing.T) {
 		t.Fatalf("health min_app_version=%v", body["min_app_version"])
 	}
 	features, _ := body["features"].([]any)
-	if !slices.Contains(features, any("discovery")) || !slices.Contains(features, any("direct.free")) {
-		t.Fatalf("health features=%v", body["features"])
+	for _, want := range []string{"discovery", "direct.free", "files.any"} {
+		if !slices.Contains(features, any(want)) {
+			t.Fatalf("health features=%v lack %s", body["features"], want)
+		}
 	}
 }
 
