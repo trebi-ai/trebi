@@ -19,12 +19,14 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	atb "github.com/trebi-ai/agent-toolbed"
 	core "github.com/trebi-ai/trebi-artifacts"
 	"golang.org/x/text/currency"
 
 	"github.com/trebi-ai/trebi/internal/apps/records"
+	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/connectors/protocol"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/waittest"
@@ -250,6 +252,79 @@ func TestLiveRuntimeRecordsConformance(t *testing.T) {
 func jsonEqual(a, b []byte) bool {
 	var x, y any
 	return json.Unmarshal(a, &x) == nil && json.Unmarshal(b, &y) == nil && reflect.DeepEqual(x, y)
+}
+
+// TestSourceMapResolves proves that an error in a built page shows its place in the source, with no map in the save.
+func TestSourceMapResolves(t *testing.T) {
+	bun := liveBun(t)
+	r := newInsightsRig(t)
+	r.apps.bun = bun
+	r.in.now = time.Now
+	ctx, cancel := context.WithCancel(context.Background())
+	ended := make(chan struct{})
+	go func() { defer close(ended); r.in.Run(ctx) }()
+	defer func() { cancel(); <-ended }()
+
+	const source = `export {};
+function showPoster(movie: { poster?: { url: string } }): string {
+  return (movie.poster as { url: string }).url;
+}
+document.querySelector("button")?.addEventListener("click", (): void => {
+  document.title = showPoster({});
+});
+`
+	page := writeBundle(t, map[string]string{pageSource: source, pageBuilt: ""})
+	if out, err := bun.BuildPage(t.Context(), page); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	pages := map[string]string{"trebi.json": moviesManifest, "index.html": "<!doctype html><title>Movies</title>", pageSource: source, pageBuilt: fileOf(t, filepath.Join(page, pageBuilt))}
+	full := filepath.Join(t.TempDir(), "designs")
+	if _, err := NewScaffold(bun).Write(t.Context(), full, ScaffoldOpts{Name: "designs", Title: "Designs", Level: ScaffoldService}); err != nil {
+		t.Fatal(err)
+	}
+	paths, err := filesOf(os.DirFS(full))
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := map[string]string{}
+	for _, p := range paths {
+		service[p] = fileOf(t, filepath.Join(full, p))
+	}
+	for _, c := range []struct {
+		name, at, file, code string
+		files                map[string]string
+	}{
+		{"pages", ".url", pageSource, "  return (movie.poster as { url: string }).url;", pages},
+		{"packages", "fetch(", pageSource, "fetch(", service},
+		{"changed", ".url", pageBuilt, "", withFile(pages, pageBuilt, pages[pageBuilt]+"// my change")},
+	} {
+		v, err := saveAs(r.appServices, "ws1", c.name, c.files, userOrigin)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		before := c.files[pageBuilt][:strings.Index(c.files[pageBuilt], c.at)+1]
+		line, column := 1+strings.Count(before, "\n"), len(before)-strings.LastIndex(before, "\n")-1
+		r.in.TakePage(artifacts.AppPage{ArtifactID: v.ArtifactID, N: 1, Viewer: phoneOfEmma}, "", core.LogWriteArgs{Version: 1, Lines: []core.PageLogLine{
+			thrown("x", fmt.Sprintf("TypeError: x\n    at r (http://mac:7435/apps/%s/%s:%d:%d)", c.name, pageBuilt, line, column))}})
+		waittest.Until(t, c.name, func() bool { return r.in.OpenCount(v.ArtifactID) == 1 })
+		list, err := r.in.Problems(t.Context(), v.ArtifactID, ProblemOpts{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, err := r.in.Problem(t.Context(), v.ArtifactID, list.Items[0].ID, ProblemView{Details: true})
+		if err != nil || len(d.Stack) != 1 || d.Stack[0].File != c.file || !d.Stack[0].App {
+			t.Fatalf("%s: %+v %v", c.name, d.Stack, err)
+		}
+		f := d.Stack[0]
+		n := slices.IndexFunc(f.Code, func(x CodeLine) bool { return x.Line == f.Line })
+		if c.code == "" && (n >= 0 || f.Line != line || f.Column != column) || c.code != "" && (n < 0 || !strings.Contains(f.Code[n].Text, c.code)) {
+			t.Errorf("%s: the place %+v", c.name, f)
+		}
+		maps, _ := filepath.Glob(filepath.Join(home.AppMapsDir(), v.ArtifactID, "*"))
+		if want := min(len(c.code), 1); len(maps) != want {
+			t.Errorf("%s: %d maps, want %d", c.name, len(maps), want)
+		}
+	}
 }
 
 // liveBun is the Bun of BunVersion that TREBI_TEST_BUN names, ready for a check.

@@ -1781,7 +1781,7 @@ func startAppRig(t *testing.T) *appRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.usage = apps.NewInsights(insightsDB, r.apps, func() string { return "UTC" })
+	r.usage = apps.NewInsights(insightsDB, r.apps, func() string { return "UTC" }, nil)
 	srv.BindAppInsights(r.usage)
 	var tracking sync.WaitGroup
 	tracking.Go(func() { r.usage.Run(r.ctx) })

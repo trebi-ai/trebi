@@ -28,7 +28,15 @@ func (f fakePeople) PersonKnown(_ context.Context, name string) (bool, error) {
 	return ok, nil
 }
 
-type fakeRaiser struct{ raised []alerts.RaiseOpts }
+type fakeRaiser struct {
+	raised []alerts.RaiseOpts
+	closed []string
+}
+
+func (f *fakeRaiser) ResolveSubject(_ context.Context, subject, _ string) error {
+	f.closed = append(f.closed, subject)
+	return nil
+}
 
 func (f *fakeRaiser) Raise(_ context.Context, o alerts.RaiseOpts) (string, error) {
 	f.raised = append(f.raised, o)

@@ -133,9 +133,10 @@ type peopleReader interface {
 	People(ctx context.Context, workspaceID string) (audience.People, error)
 }
 
-// noticeRaiser makes an Inbox item. *alerts.Service implements it.
+// noticeRaiser makes and closes an Inbox item. *alerts.Service implements it.
 type noticeRaiser interface {
 	Raise(ctx context.Context, opts alerts.RaiseOpts) (string, error)
+	ResolveSubject(ctx context.Context, subject, reason string) error
 }
 
 // Viewers maps each request of an app to a viewer.

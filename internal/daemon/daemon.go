@@ -228,7 +228,7 @@ type ControlPlane struct {
 	AppSchedules *apps.ScheduleRunner
 	// AppNotifier sends the notices of the apps.
 	AppNotifier *apps.Notifier
-	// AppInsights keeps the usage of the apps.
+	// AppInsights keeps the usage and the problems of the apps.
 	AppInsights *apps.Insights
 	insightsDB  *store.Store // nil when it did not open
 	// AppReminders sends the reminders of the records.
@@ -642,13 +642,12 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	appsSvc.WithReviews(c.AppReviews)
 	c.AppSchedules = apps.NewScheduleRunner(appsSvc, c.AppSupervisor, c.Alerts)
 	c.AppNotifier = apps.NewNotifier(appsSvc, c.Audience, c.Alerts, c.AppApprovals)
-	appsSvc.AppLog().NotifyErrors(c.AppNotifier)
 	insightsDB, err := apps.OpenInsightsDB(home.InsightsDB())
 	if err != nil {
 		slog.Error("apps.insights: the apps work with no tracking", "source", "daemon", "err", err)
 	}
 	c.insightsDB = insightsDB
-	c.AppInsights = apps.NewInsights(c.insightsDB, appsSvc, userTimeZone)
+	c.AppInsights = apps.NewInsights(c.insightsDB, appsSvc, userTimeZone, c.AppNotifier)
 	c.AppReminders = apps.NewReminders(appsSvc, c.AppNotifier, c.AppFeed, userTimeZone)
 	appsSvc.WithReminders(c.AppReminders)
 	appSup.WithGate(c.AppApprovals)

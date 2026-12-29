@@ -151,27 +151,41 @@ func (n *Notifier) Send(ctx context.Context, a App, from string, x Notice) ([]st
 	return ids, nil
 }
 
-// AppErrors tells the owner that an app has count errors. An app has one open item for this: a new call updates it. Errors: store errors.
-func (n *Notifier) AppErrors(ctx context.Context, a App, count int) error {
-	lines, _, err := n.apps.AppLog().Read(ctx, a.ArtifactID, LogQuery{Level: LogError, Limit: 1})
-	if err != nil {
-		return err
-	}
-	body := fmt.Sprintf("%d errors in the last %d minutes.", count, int(errorWindow.Minutes()))
-	if len(lines) > 0 {
-		x := lines[len(lines)-1]
-		last := strings.Trim(x.Event+": "+cmp.Or(x.Msg, x.Err), ": ")
-		body += " The last one: " + strings.TrimSuffix(last, ".") + "."
+// AppProblems tells the admins of the problems of an app, in place of the notice before. The notice has no text of an error. Errors: store errors.
+func (n *Notifier) AppProblems(ctx context.Context, a App, problems []Problem) error {
+	title, first := cmp.Or(a.Manifest.Title, a.Name), problems[0]
+	var body string
+	route := "/apps/" + url.PathEscape(a.ArtifactID) + "?tab=logs&level=" + LogError
+	var actions []alerts.InboxAction
+	if len(problems) == 1 {
+		route += "&problem=" + url.QueryEscape(first.ID)
+		title, body = title+" has a new problem", fmt.Sprintf("%s. It started in version %d.", first.Title, first.FirstVersion)
+		if first.CameBack {
+			title, body = cmp.Or(a.Manifest.Title, a.Name)+" has a problem again", fmt.Sprintf("%s. It came back in version %d.", first.Title, first.LastVersion)
+		}
+		actions = append(actions, alerts.InboxAction{Kind: alerts.ActionFix, Route: "/v1/apps/" + url.PathEscape(a.ArtifactID) + "/problems/" + url.PathEscape(first.ID) + "/ask",
+			Label: "Ask " + n.approvals.ownerName(ctx, a.ArtifactID) + " to fix"})
+	} else {
+		title = fmt.Sprintf("%s has %d new problems", title, len(problems))
+		for _, p := range problems[:min(len(problems), maxNoticeTitles)] {
+			body += p.Title + ". "
+		}
 	}
 	// No person: the item is for the admins, as an app has no owner person.
-	_, err = n.raiser.Raise(ctx, alerts.RaiseOpts{
-		Kind: alerts.KindAppErrors, Subject: approvalSubject + a.ArtifactID + "/errors", WorkspaceID: a.Workspace,
-		Title: cutRunes(cmp.Or(a.Manifest.Title, a.Name)+" has errors", maxNoticeTitle), Body: cutRunes(body, maxNoticeBody),
-		Actions: []alerts.InboxAction{{Kind: alerts.ActionReview,
-			Route: "/apps/" + url.PathEscape(a.ArtifactID) + "?tab=logs&level=" + LogError, Label: "Open the logs"}},
+	_, err := n.raiser.Raise(ctx, alerts.RaiseOpts{
+		Kind: alerts.KindAppErrors, Subject: problemsSubject(a.ArtifactID), WorkspaceID: a.Workspace,
+		Title: cutRunes(title, maxNoticeTitle), Body: cutRunes(strings.TrimSpace(body), maxNoticeBody),
+		Actions: append(actions, alerts.InboxAction{Kind: alerts.ActionReview, Route: route, Label: "See the problem"}),
 	})
 	return err
 }
+
+// AppProblemsDone closes the notice of the problems of an app. Errors: store errors.
+func (n *Notifier) AppProblemsDone(ctx context.Context, artifactID string) error {
+	return n.raiser.ResolveSubject(ctx, problemsSubject(artifactID), alerts.DoneBySystem)
+}
+
+func problemsSubject(artifactID string) string { return approvalSubject + artifactID + "/problems" }
 
 // open drops the persons who cannot open a. The empty name is the Inbox of this machine.
 func (n *Notifier) open(ctx context.Context, a App, persons []string) ([]string, error) {

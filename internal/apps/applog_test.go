@@ -35,7 +35,7 @@ func TestAppLogWriteRedacts(t *testing.T) {
 	t.Setenv("TREBI_HOME", t.TempDir()) // a second pass of -count must not see the first
 	l := NewAppLog(&logStore{}, &logStore{})
 	const id = "art_redact"
-	err := l.Write(t.Context(), id, LogLine{Level: LogError, Msg: "key " + logSecret, Stack: strings.Repeat("x", 3*stackCap),
+	_, err := l.Write(t.Context(), id, LogLine{Level: LogError, Msg: "key " + logSecret, Stack: strings.Repeat("x", 3*stackCap),
 		Fields: map[string]any{"v": logSecret}})
 	if err != nil {
 		t.Fatal(err)
@@ -69,11 +69,13 @@ func TestAppLogReadMerge(t *testing.T) {
 	write := func(n int, x LogLine) {
 		t.Helper()
 		l.now = func() time.Time { return at(n) }
-		write := l.Write
+		var err error
 		if x.Source == SourcePage {
-			write = func(ctx context.Context, id string, x LogLine) error { return l.writePages(ctx, id, []LogLine{x}) }
+			err = l.writePages(t.Context(), id, []LogLine{x})
+		} else {
+			_, err = l.Write(t.Context(), id, x)
 		}
-		if err := write(t.Context(), id, x); err != nil {
+		if err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -126,56 +128,6 @@ func TestAppLogReadMerge(t *testing.T) {
 	}
 	if _, _, err := l.Read(t.Context(), id, LogQuery{Cursor: "x"}); !errors.Is(err, artifacts.ErrBadCursor) {
 		t.Fatalf("a bad cursor: %v", err)
-	}
-}
-
-// errorCounts keeps the count of each notice.
-type errorCounts []int
-
-func (c *errorCounts) AppErrors(_ context.Context, _ App, count int) error {
-	*c = append(*c, count)
-	return nil
-}
-
-func TestAppLogErrorBurst(t *testing.T) {
-	l := NewAppLog(&logStore{}, &logStore{})
-	var got errorCounts
-	l.NotifyErrors(&got)
-	now := time.Now()
-	l.now = func() time.Time { return now }
-	const id = "art_burst"
-	page := func(n int) {
-		t.Helper()
-		for range n {
-			if err := l.writePages(t.Context(), id, []LogLine{{Source: SourcePage, Level: LogError, Msg: "boom"}}); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	service := &output{count: l.countService(id)}
-	lines := func(stream, line string, n int) {
-		service.lines(t.Context(), strings.NewReader(strings.Repeat(line+"\n", n)), stream)
-		service.wg.Wait()
-	}
-	lines("stderr", "plain text is a warning", 20)
-	page(5)
-	lines("stdout", `{"level":"error","msg":"boom"}`, 4)
-	if len(got) != 0 {
-		t.Fatalf("9 errors: %v", got)
-	}
-	page(1)
-	page(20)
-	if !slices.Equal(got, errorCounts{10}) {
-		t.Fatalf("in one hour: %v", got)
-	}
-	now = now.Add(errorQuiet)
-	page(9)
-	if len(got) != 1 {
-		t.Fatalf("old errors count: %v", got)
-	}
-	page(1)
-	if !slices.Equal(got, errorCounts{10, 10}) {
-		t.Fatalf("after one hour: %v", got)
 	}
 }
 

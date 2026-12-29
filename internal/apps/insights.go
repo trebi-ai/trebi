@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	core "github.com/trebi-ai/trebi-artifacts"
@@ -58,11 +59,17 @@ type Insights struct {
 	texts  *sourceTexts
 	visits map[string]visit // the writer owns it, with waiting
 	pages  chan pageBatch
+	rows   chan usageRow // of the problem worker
 
 	waiting []usageRow
 
-	mu      sync.Mutex
-	dropped map[string]int // for each app, since the start
+	notifier  *Notifier // nil: nobody hears of a problem
+	failures  chan failure
+	desk      problemDesk // the problem worker owns it
+	problemMu sync.Mutex  // one change of the problems at a time
+
+	dropped sync.Map // the app to its *atomic.Int64, since the start
+	open    sync.Map // the app to the count of its open problems
 }
 
 // pageBatch is one log.write call of a page.
@@ -88,10 +95,21 @@ type visit struct {
 	last time.Time
 }
 
-// NewInsights makes the usage of the apps over the file st. zone names the time zone of the days.
-func NewInsights(st *store.Store, apps *Service, zone func() string) *Insights {
-	return &Insights{st: st, apps: apps, zone: zone, log: slog.Default().With("source", "apps"), now: time.Now,
-		texts: &sourceTexts{files: apps.files}, visits: map[string]visit{}, pages: make(chan pageBatch, maxBatches), dropped: map[string]int{}}
+// NewInsights makes the usage and the problems of the apps over the file st. zone names the time zone of the days. The error lines of apps go to it from now on.
+func NewInsights(st *store.Store, apps *Service, zone func() string, notifier *Notifier) *Insights {
+	log := slog.Default().With("source", "apps")
+	i := &Insights{st: st, apps: apps, zone: zone, log: log, now: time.Now, notifier: notifier,
+		texts: &sourceTexts{files: apps.files}, visits: map[string]visit{},
+		pages: make(chan pageBatch, maxBatches), rows: make(chan usageRow, maxFailures), failures: make(chan failure, maxFailures),
+		desk: problemDesk{maps: &sourceMaps{apps: apps, log: log, tried: map[string]bool{}}, traces: map[string]traceRef{},
+			made: map[string][]time.Time{}, due: map[string]time.Time{}, told: map[string]time.Time{}}}
+	if st != nil {
+		if err := i.loadOpen(context.Background()); err != nil {
+			log.Warn("app problems", "err", err)
+		}
+	}
+	apps.insights = i
+	return i
 }
 
 // insightsSchema is the schema of app-insights.db. A step that shipped does not change.
@@ -116,6 +134,7 @@ CREATE TABLE app_events (
 );
 CREATE INDEX app_events_app_at ON app_events(artifact_id, at);
 CREATE INDEX app_events_viewer ON app_events(artifact_id, viewer, at);
+CREATE INDEX app_events_problem ON app_events(artifact_id, name, visit) WHERE kind='problem';
 
 CREATE TABLE app_problems (
   id             TEXT PRIMARY KEY,
@@ -127,7 +146,6 @@ CREATE TABLE app_problems (
   title          TEXT NOT NULL,
   title_rank     INTEGER NOT NULL DEFAULT 0,
   page           TEXT NOT NULL DEFAULT '',
-  message        TEXT NOT NULL DEFAULT '',
   count          INTEGER NOT NULL DEFAULT 0,
   first_seen     BIGINT NOT NULL,
   last_seen      BIGINT NOT NULL,
@@ -137,7 +155,7 @@ CREATE TABLE app_problems (
   came_back      INTEGER NOT NULL DEFAULT 0,
   changed_at     BIGINT NOT NULL DEFAULT 0,
   changed_by     TEXT NOT NULL DEFAULT '',
-  notice_due     INTEGER NOT NULL DEFAULT 1,
+  notice_due     INTEGER NOT NULL DEFAULT 1,     -- 0 none, 1 waits, 2 the newest notice names it
   samples_json   TEXT NOT NULL DEFAULT '[]'
 );
 CREATE UNIQUE INDEX app_problems_print ON app_problems(artifact_id, fingerprint);
@@ -160,9 +178,11 @@ func (i *Insights) TakePage(p artifacts.AppPage, trace string, in core.LogWriteA
 	return taken
 }
 
-// Run stores the batches until ctx ends.
+// Run stores the batches and the problems until ctx ends. The problems have a worker of their own, because a source map is slow.
 func (i *Insights) Run(ctx context.Context) {
 	work := context.WithoutCancel(ctx) // a stop does not lose a batch
+	stop, ended := make(chan struct{}), make(chan struct{})
+	go func() { defer close(ended); i.solve(ctx, stop) }()
 	var due <-chan time.Time
 	var last time.Time
 	for ctx.Err() == nil {
@@ -172,6 +192,8 @@ func (i *Insights) Run(ctx context.Context) {
 		select {
 		case b := <-i.pages:
 			i.take(work, b)
+		case r := <-i.rows:
+			i.wait(r)
 		case <-due:
 			i.store(work)
 			due, last = nil, time.Now()
@@ -183,7 +205,14 @@ func (i *Insights) Run(ctx context.Context) {
 	for len(i.pages) > 0 {
 		i.take(work, <-i.pages)
 	}
-	i.store(work)
+	close(stop)
+	<-ended
+	for len(i.rows) > 0 {
+		i.wait(<-i.rows)
+	}
+	for len(i.waiting) > 0 {
+		i.store(work)
+	}
 }
 
 // usageViewer names who used the app. One person on two devices is one viewer.
@@ -192,6 +221,17 @@ func usageViewer(v artifacts.AppViewer) string {
 		return "person:" + v.Person
 	}
 	return cmp.Or(v.ID, usageOwner)
+}
+
+// viewerName is the name of a viewer for an admin. All guests have one name.
+func viewerName(viewer string) (name string, guest bool) {
+	if name, ok := strings.CutPrefix(viewer, "person:"); ok {
+		return name, false
+	}
+	if viewer == usageOwner {
+		return "This machine", false
+	}
+	return "Guests", true
 }
 
 // pageTime is the time ts of a page. A clock that is wrong gives the time of the batch.
@@ -213,6 +253,14 @@ func (r usageRow) insert(ctx context.Context, tx *sql.Tx, visit string) error {
 	e, fields := r.event, string(r.event.Fields)
 	if len(e.Route)+len(e.Page)+len(e.Name)+len(fields)+len(r.viewer) > maxUsageBytes {
 		fields = ""
+	}
+	if e.Kind == usageProblem {
+		// One row for each problem and visit.
+		var n int
+		err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM app_events WHERE artifact_id=? AND kind='problem' AND name=? AND visit=?`, r.app, e.Name, visit).Scan(&n)
+		if err != nil || n > 0 {
+			return err
+		}
 	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO app_events (artifact_id, at, kind, viewer, visit, version, route, page, mode, name, role, browser, os, size, fields_json)
 		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, r.app, r.at.UnixMilli(), e.Kind, r.viewer, visit, r.version, e.Route, e.Page, e.Mode, e.Name, e.Role,
@@ -237,7 +285,7 @@ func (i *Insights) Prune(ctx context.Context, now time.Time) (int, error) {
 		switch {
 		case gone:
 			before = 1 << 62
-			if _, err := i.st.DB().ExecContext(ctx, `DELETE FROM app_problems WHERE artifact_id=?`, id); err != nil {
+			if err := i.forget(ctx, id); err != nil {
 				return total, err
 			}
 		case err != nil:
@@ -411,9 +459,9 @@ func (i *Insights) Usage(ctx context.Context, artifactID string, o UsageOpts) (U
 	if out.Before, err = i.usageBefore(ctx, artifactID, r); err != nil {
 		return Usage{}, err
 	}
-	i.mu.Lock()
-	out.Dropped = i.dropped[artifactID]
-	i.mu.Unlock()
+	if n, ok := i.dropped.Load(artifactID); ok {
+		out.Dropped = int(n.(*atomic.Int64).Load())
+	}
 	return out, nil
 }
 
@@ -421,9 +469,17 @@ func (i *Insights) drop(artifactID string, n int) {
 	if n <= 0 {
 		return
 	}
-	i.mu.Lock()
-	i.dropped[artifactID] += n
-	i.mu.Unlock()
+	count, _ := i.dropped.LoadOrStore(artifactID, new(atomic.Int64))
+	count.(*atomic.Int64).Add(int64(n))
+}
+
+// wait keeps r for the next write.
+func (i *Insights) wait(r usageRow) {
+	if len(i.waiting) >= maxWaiting {
+		i.drop(r.app, 1)
+		return
+	}
+	i.waiting = append(i.waiting, r)
 }
 
 // take writes the lines of b to the page log, and keeps its events for the next write.
@@ -435,11 +491,12 @@ func (i *Insights) take(ctx context.Context, b pageBatch) {
 		return
 	}
 	var lines []LogLine
+	var raw []core.PageLogLine
 	for _, line := range b.in.Lines {
 		x := pageLine(cmp.Or(b.page.Viewer.ID, usageOwner), b.trace, line)
 		// The page reports a held call as a failure. It only waits for a person.
 		if x.Event != "bridge.fail" || x.Fields["code"] != artifacts.CodeHeld {
-			lines = append(lines, x)
+			lines, raw = append(lines, x), append(raw, line)
 		}
 	}
 	if err := i.apps.applog.writePages(ctx, id, lines); err != nil {
@@ -453,15 +510,14 @@ func (i *Insights) take(ctx context.Context, b pageBatch) {
 		version = a.Version
 	}
 	texts := pageTexts{source: i.texts, app: a, version: version}
+	for _, f := range b.pageFailures(ctx, lines, raw, texts) {
+		i.offer(f)
+	}
 	for _, e := range b.in.Events {
-		if len(i.waiting) >= maxWaiting {
-			i.drop(id, 1)
-			continue
-		}
 		if e = texts.event(ctx, e); e.Kind == "track" && e.Name == "" {
 			continue
 		}
-		i.waiting = append(i.waiting, usageRow{app: id, at: pageTime(e.TS, b.at), viewer: usageViewer(b.page.Viewer), version: version, client: b.in.Client, event: e})
+		i.wait(usageRow{app: id, at: pageTime(e.TS, b.at), viewer: usageViewer(b.page.Viewer), version: version, client: b.in.Client, event: e})
 	}
 }
 
@@ -636,13 +692,8 @@ func (u *Usage) fill(rows []storedEvent, r usageRange) {
 	for _, e := range visits {
 		viewers[e.viewer] = true
 		clients[client{cmp.Or(e.browser, "other"), cmp.Or(e.system, "other")}]++
-		if name, ok := strings.CutPrefix(e.viewer, "person:"); ok {
-			people[person{name: name}]++
-		} else if e.viewer == usageOwner {
-			people[person{name: "This machine"}]++
-		} else {
-			people[person{name: "Guests", guest: true}]++
-		}
+		name, guest := viewerName(e.viewer)
+		people[person{name, guest}]++
 	}
 	u.People = len(viewers)
 	for label, n := range names["form"] {

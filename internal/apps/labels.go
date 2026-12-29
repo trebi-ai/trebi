@@ -39,17 +39,20 @@ type sourceVersion struct {
 }
 
 // Has reports whether text is in the source of version, with no letter or digit next to it. A source that Trebi cannot read has no text.
-func (s *sourceTexts) Has(ctx context.Context, artifactID string, version int, text string) bool {
+func (s *sourceTexts) Has(ctx context.Context, a App, version int, text string) bool {
 	// A number is in each source by chance.
 	if !strings.ContainsFunc(text, unicode.IsLetter) {
 		return false
 	}
-	key := artifactID + "/" + strconv.Itoa(version)
+	key := a.ArtifactID + "/" + strconv.Itoa(version)
+	if version == a.Version {
+		key += "." + strconv.Itoa(a.Rev) // a save can change the files of the newest version
+	}
 	answer := key + "/" + text
 	if found, ok := s.answers[answer]; ok {
 		return found
 	}
-	source, err := s.source(ctx, key, artifactID, version)
+	source, err := s.source(ctx, key, a.ArtifactID, version)
 	if err != nil {
 		return false
 	}
@@ -142,7 +145,7 @@ type pageTexts struct {
 }
 
 func (t pageTexts) has(ctx context.Context, text string) bool {
-	return t.source.Has(ctx, t.app.ArtifactID, t.version, text)
+	return t.source.Has(ctx, t.app, t.version, text)
 }
 
 func (t pageTexts) keep(ctx context.Context, text string) string {

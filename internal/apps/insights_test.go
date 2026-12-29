@@ -126,7 +126,8 @@ func TestIntakeSlowStore(t *testing.T) {
 				return err
 			},
 			"log line": func() error {
-				return s.apps.AppLog().Write(t.Context(), a.ArtifactID, LogLine{Level: LogError, Event: "x"})
+				_, err := s.apps.AppLog().Write(t.Context(), a.ArtifactID, LogLine{Level: LogError, Event: "x"})
+				return err
 			},
 		} {
 			start := time.Now()
@@ -270,6 +271,12 @@ func TestUsageTextNotInSource(t *testing.T) {
 	if u := r.usage(t, UsageOpts{}); len(u.Events) != 1 {
 		t.Errorf("the events: %+v", u.Events)
 	}
+	// A save can change the files of the newest version.
+	nextVersion(t, r.appServices, r.id, withFile(moviesFiles(), "app.js", `show("Rate it")`), userOrigin)
+	r.send(phoneOfEmma, "safari", click("Rate it", "text"))
+	if u := r.usage(t, UsageOpts{}); len(u.TopClicks) != 1 || u.TopClicks[0].Label != "Rate it" {
+		t.Errorf("a new label: %+v", u.TopClicks)
+	}
 }
 
 func TestUsageBefore(t *testing.T) {
@@ -295,6 +302,9 @@ func TestUsageBefore(t *testing.T) {
 // fill adds n clicks of 40 people, one each minute up to now.
 func (r *insightsRig) fill(t *testing.T, id string, n int) {
 	t.Helper()
+	if waittest.Scale() > 1 && n > 1000 {
+		t.Skip("a race build is too slow for this many rows")
+	}
 	if _, err := r.in.st.DB().Exec(`WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<?)
 		INSERT INTO app_events (artifact_id, at, kind, viewer, visit, version, route, page, name, role, browser, os, size)
 		SELECT ?, ?-i*60000, CASE WHEN i%3=0 THEN 'page' ELSE 'click' END, 'person:P'||(i/20%40), 'vis_'||(i/20), 8, '#/view'||(i%12), 'View '||(i%12),
@@ -306,8 +316,9 @@ func (r *insightsRig) fill(t *testing.T, id string, n int) {
 func TestUsageReadTime(t *testing.T) {
 	r := newInsightsRig(t)
 	r.fill(t, r.id, maxUsageRows)
-	best := time.Hour
-	for range 5 {
+	limit, best := waittest.D(150*time.Millisecond), time.Hour
+	// Other work on the machine makes a read slow, so the best one counts.
+	for first := time.Now(); best > limit && time.Since(first) < waittest.D(waittest.Default); {
 		start := time.Now()
 		if u := r.usage(t, UsageOpts{Range: "90d"}); u.People != 40 || u.Pages != 33334 || u.Visits != 5000 {
 			t.Fatalf("the report: %+v", u.UsageTotals)
@@ -315,7 +326,7 @@ func TestUsageReadTime(t *testing.T) {
 		best = min(best, time.Since(start))
 	}
 	t.Logf("%d rows: %s", maxUsageRows, best)
-	if best > waittest.D(150*time.Millisecond) {
+	if best > limit {
 		t.Errorf("the report takes %s", best)
 	}
 }
@@ -342,7 +353,7 @@ func TestInsightsPrune(t *testing.T) {
 // TestInsightsWithNoFile proves that a page still writes its log when the file did not open.
 func TestInsightsWithNoFile(t *testing.T) {
 	r := newInsightsRig(t)
-	r.in = NewInsights(nil, r.apps, func() string { return "UTC" })
+	r.in = NewInsights(nil, r.apps, func() string { return "UTC" }, nil)
 	r.in.TakePage(artifacts.AppPage{ArtifactID: r.id, N: 1}, "tr_1", core.LogWriteArgs{Lines: []core.PageLogLine{{Event: "page.note"}}, Events: []core.PageEvent{openMovies()}})
 	r.settle()
 	if lines, _, err := r.apps.Logs(t.Context(), r.id, LogQuery{}); err != nil || len(lines) != 1 {
@@ -384,7 +395,7 @@ func newInsights(t *testing.T, s *Service, zone string) *Insights {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	return NewInsights(st, s, func() string { return zone })
+	return NewInsights(st, s, func() string { return zone }, nil)
 }
 
 func openMovies() core.PageEvent {
