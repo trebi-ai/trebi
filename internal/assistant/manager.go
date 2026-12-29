@@ -986,14 +986,15 @@ func (m *Manager) skillsFor(ctx context.Context, workspaceID string, names []str
 // the current turn. A held prompt starts the next turn when this one ends.
 // Neither changes the status.
 func (m *Manager) sendDuringTurn(ctx context.Context, s *session, msg conversations.Message, in wire.PromptInput) (wire.PromptResult, error) {
-	text := s.takePrompt(in)
+	text, turns := s.takePrompt(in), s.unread.Turns()
 	delivery, err := s.send(ctx, text, in.Attachments)
 	if err != nil {
 		s.appendSendError(fmt.Sprintf("could not send the prompt: %v", err))
 		return wire.PromptResult{}, errors.Join(fmt.Errorf("could not send the prompt: %w", err), m.conv.MarkUndelivered(context.WithoutCancel(ctx), msg.ID))
 	}
+	read := false
 	if delivery != agentwire.DeliveryPrompted && msg.ID != "" {
-		s.unread.Add(runs.Pending{MessageID: msg.ID, Text: text, Attachments: in.Attachments, Held: delivery == agentwire.DeliveryHeld})
+		read = s.unread.AddSent(runs.Pending{MessageID: msg.ID, Text: text, Attachments: in.Attachments, Held: delivery == agentwire.DeliveryHeld}, turns)
 	}
 	rec, _ := m.store.Get(ctx, s.convID)
 	turn := rec.Turn
@@ -1010,7 +1011,9 @@ func (m *Manager) sendDuringTurn(ctx context.Context, s *session, msg conversati
 		_, _ = m.store.Update(ctx, s.convID, func(r *Record) { r.Prompts++ })
 	}
 	s.appendUserEvent(turn, msg.ID, in, delivery)
-	if delivery != agentwire.DeliveryPrompted {
+	if read {
+		m.endWait(s.convID, eventRead, []string{msg.ID})
+	} else if delivery != agentwire.DeliveryPrompted {
 		m.publishActivity(s.convID)
 	}
 	s.resetIdleTimer()

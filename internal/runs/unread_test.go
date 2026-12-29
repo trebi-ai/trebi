@@ -32,33 +32,44 @@ func TestUnread(t *testing.T) {
 		harness string
 		held    bool
 		before  []agentwire.Event // before the message
+		during  []agentwire.Event // before the send returns
 		steps   []step
 		own     bool // the harness starts a turn with the message
 		waits   bool
 	}{
 		{"after the running tool", agentcli.Claude, false, []agentwire.Event{tool("a", "started")},
-			[]step{{say, ""}, {tool("a", "completed"), ""}, {think, "m"}}, false, false},
+			nil, []step{{say, ""}, {tool("a", "completed"), ""}, {think, "m"}}, false, false},
 		{"after all running tools", agentcli.Claude, false, []agentwire.Event{tool("a", "started"), tool("b", "started")},
-			[]step{{tool("a", "completed"), ""}, {say, ""}, {tool("b", "failed"), ""}, {tool("c", "started"), "m"}}, false, false},
+			nil, []step{{tool("a", "completed"), ""}, {say, ""}, {tool("b", "failed"), ""}, {tool("c", "started"), "m"}}, false, false},
 		{"an update is no new tool", agentcli.Claude, false, []agentwire.Event{tool("a", "started")},
-			[]step{{tool("a", "running"), ""}}, true, true},
+			nil, []step{{tool("a", "running"), ""}}, true, true},
 		{"claude ends with text only", agentcli.Claude, false, nil,
-			[]step{{say, ""}, {result(false), ""}}, true, true},
+			nil, []step{{say, ""}, {result(false), ""}}, true, true},
 		{"claude reads it in its own turn", agentcli.Claude, false, nil,
-			[]step{{result(false), ""}, {say, "m"}}, false, false},
+			nil, []step{{result(false), ""}, {say, "m"}}, false, false},
 		{"codex ends with text only", agentcli.Codex, false, nil,
-			[]step{{say, ""}, {result(false), "m"}}, false, false},
+			nil, []step{{say, ""}, {result(false), "m"}}, false, false},
 		{"codex ends with an error", agentcli.Codex, false, nil,
-			[]step{{result(true), ""}}, false, true},
+			nil, []step{{result(true), ""}}, false, true},
 		{"a held message waits for the turn end", agentcli.OpenCode, true, []agentwire.Event{tool("a", "started")},
-			[]step{{tool("a", "completed"), ""}, {say, ""}, {result(false), ""}, {say, "m"}}, false, false},
+			nil, []step{{tool("a", "completed"), ""}, {say, ""}, {result(false), ""}, {say, "m"}}, false, false},
+		{"codex ends before the send returns", agentcli.Codex, false, nil, []agentwire.Event{result(false)}, nil, false, false},
+		{"codex fails before the send returns", agentcli.Codex, false, nil, []agentwire.Event{result(true)}, []step{{say, "m"}}, false, false},
+		{"claude ends before the send returns", agentcli.Claude, false, nil, []agentwire.Event{result(false)}, []step{{say, "m"}}, false, false},
+		{"a held message after the turn end", agentcli.OpenCode, true, nil, []agentwire.Event{result(false)}, []step{{say, "m"}}, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			u := runs.Unread{Harness: tc.harness}
 			for _, ev := range tc.before {
 				u.Observe(visor.Event{Event: ev})
 			}
-			u.Add(runs.Pending{MessageID: "m", Held: tc.held})
+			turns := u.Turns()
+			for _, ev := range tc.during {
+				u.Observe(visor.Event{Event: ev})
+			}
+			if read := u.AddSent(runs.Pending{MessageID: "m", Held: tc.held}, turns); read == u.Waits() {
+				t.Fatalf("read = %v and it waits = %v", read, u.Waits())
+			}
 			for i, s := range tc.steps {
 				if got := strings.Join(u.Observe(visor.Event{Event: s.ev}), ","); got != s.read {
 					t.Fatalf("step %d read %q, want %q", i, got, s.read)

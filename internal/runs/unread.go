@@ -86,6 +86,9 @@ type Unread struct {
 	mu    sync.Mutex
 	list  []Pending
 	tools map[string]bool // the running tools
+	turns int             // the results of the session
+	last  uint64          // the visor event of the last result
+	ended bool            // the last result ends its turn well
 }
 
 // Add records a message that the session got during its work.
@@ -93,6 +96,29 @@ func (u *Unread) Add(p Pending) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.list = append(u.list, p)
+}
+
+// Turns counts the results of the session. Read it before a send.
+func (u *Unread) Turns() int {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.turns
+}
+
+// AddSent records a message after its send, which started after turns results.
+// The turn can end before the send returns. AddSent reports whether the agent
+// read the message in that turn.
+func (u *Unread) AddSent(p Pending, turns int) bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.turns != turns && (u.last == 0 || u.last > p.after) { // not a result of a replay
+		if u.ended && !p.Held {
+			return true
+		}
+		p.ready = true
+	}
+	u.list = append(u.list, p)
+	return false
 }
 
 // Waits reports whether a message is not read.
@@ -138,8 +164,10 @@ func (u *Unread) Observe(ev visor.Event) []string {
 	case agentwire.EventResult:
 		clear(u.tools)
 		u.boundary(ev.Seq, true)
+		u.turns, u.last = u.turns+1, ev.Seq
 		// A turn that ends well read all that joined it, except in Claude.
-		if !u.ownQueue() && (ev.Result == nil || !ev.Result.IsError) {
+		u.ended = !u.ownQueue() && (ev.Result == nil || !ev.Result.IsError)
+		if u.ended {
 			return u.read(func(p Pending) bool { return p.ready && !p.Held })
 		}
 	}
@@ -242,11 +270,15 @@ func (s *Service) noteMessages(ctx context.Context, runID, kind string, ids []st
 }
 
 // addUnread records a message that the session got during its work, and gives
-// the facts of its user event. attachCLI reads them again.
-func (s *Service) addUnread(ctx context.Context, runID string, cr *cliRun, p Pending, detail map[string]string) {
+// the facts of its user event. attachCLI reads them again. turns is the count
+// of results before the send.
+func (s *Service) addUnread(ctx context.Context, runID string, cr *cliRun, p Pending, turns int, detail map[string]string) {
 	detail["message_id"], detail["unread"] = p.MessageID, "true"
-	detail["after"] = strconv.FormatUint(cr.seq.Load(), 10)
-	cr.unread.Add(p)
+	detail["after"] = strconv.FormatUint(p.after, 10)
+	if cr.unread.AddSent(p, turns) {
+		s.noteMessages(ctx, runID, eventMessageRead, []string{p.MessageID})
+		return
+	}
 	if cr.isTerminal() { // the run ended at the same time
 		s.giveBack(ctx, runID, cr)
 	}

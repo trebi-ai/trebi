@@ -712,6 +712,7 @@ func (s *Service) promptCLI(ctx context.Context, runID string, cr *cliRun, kind 
 		return "", fmt.Errorf("run %s: %w", runID, ErrNotRunning)
 	}
 	cr.setStopped(false) // the mark of a stop ends at the next prompt
+	turns, after := cr.unread.Turns(), cr.seq.Load()
 	d, err := cr.sess.Send(ctx, p)
 	if errors.Is(err, agentwire.ErrUnsupported) && len(p.Attachments) > 0 {
 		p.Attachments, p.Text = nil, atts.Inline(text)
@@ -732,8 +733,8 @@ func (s *Service) promptCLI(ctx context.Context, runID string, cr *cliRun, kind 
 	addFiles(detail, atts)
 	if d != agentwire.DeliveryPrompted && (origin == OriginMessage || origin == OriginCoalesce) {
 		s.addUnread(ctx, runID, cr, Pending{
-			MessageID: cmp.Or(m.ID, ulid.Make().String()), Text: m.Text, Attachments: atts, Held: d == agentwire.DeliveryHeld,
-		}, detail)
+			MessageID: cmp.Or(m.ID, ulid.Make().String()), Text: m.Text, Attachments: atts, Held: d == agentwire.DeliveryHeld, after: after,
+		}, turns, detail)
 	}
 	s.AddEvent(ctx, runID, "user", "trebi", detail)
 	return d, nil
