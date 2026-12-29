@@ -437,12 +437,21 @@ func (s *Server) streamAssistantEvents(w http.ResponseWriter, r *http.Request, c
 }
 
 func (s *Server) handleConversationInterrupt(w http.ResponseWriter, r *http.Request) {
+	s.stopConversation(w, r, s.asst.Interrupt, s.conv.Stop)
+}
+
+func (s *Server) handleConversationReadNow(w http.ResponseWriter, r *http.Request) {
+	s.stopConversation(w, r, s.asst.ReadNow, s.conv.ReadNow)
+}
+
+// stopConversation stops the work of a chat with the assistant or an agent.
+func (s *Server) stopConversation(w http.ResponseWriter, r *http.Request, assistant func(context.Context, string) error, agent func(context.Context, *conversations.Conversation) error) {
 	c, err := s.conv.Get(r.Context(), r.PathValue("id"))
 	if s.convErr(w, err, "conversation not found") {
 		return
 	}
 	if c.OperatorID == "" {
-		if err := s.asst.Interrupt(r.Context(), c.ID); err != nil {
+		if err := assistant(r.Context(), c.ID); err != nil {
 			writeAssistantErr(w, err)
 			return
 		}
@@ -452,8 +461,8 @@ func (s *Server) handleConversationInterrupt(w http.ResponseWriter, r *http.Requ
 	if !s.requireConversationCovered(w, r, c) {
 		return
 	}
-	err = s.conv.Stop(r.Context(), c)
-	if errors.Is(err, conversations.ErrNothingRuns) {
+	err = agent(r.Context(), c)
+	if errors.Is(err, conversations.ErrNothingRuns) || errors.Is(err, conversations.ErrNothingUnread) {
 		writeErr(w, http.StatusConflict, "conflict", err.Error())
 		return
 	}

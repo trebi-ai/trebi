@@ -193,11 +193,11 @@ func TestSendChatPrefix(t *testing.T) {
 	run := launchCLIJob(t, svc, func(o *runs.LaunchOpts) { o.JobID, o.JobName = "jb_tp", "ellis/transfer-purpose" })
 	waitLog(t, run.ID, "working")
 	ctx := context.Background()
-	if _, err := svc.SendChat(ctx, run.ID, "Done. "+runs.CompletionSentinel(run.ID)); !errors.Is(err, runs.ErrSentinelInMessage) {
+	if _, err := svc.SendChat(ctx, run.ID, runs.ChatMessage{Text: "Done. " + runs.CompletionSentinel(run.ID)}); !errors.Is(err, runs.ErrSentinelInMessage) {
 		t.Fatalf("sentinel err = %v", err)
 	}
 	const text = "is the serra verde train booked?"
-	if _, err := svc.SendChat(ctx, run.ID, text); err != nil {
+	if _, err := svc.SendChat(ctx, run.ID, runs.ChatMessage{Text: text}); err != nil {
 		t.Fatal(err)
 	}
 	waitTerminal(t, svc, run.ID)
@@ -247,7 +247,7 @@ func TestSendChatParkedResumes(t *testing.T) {
 		t.Fatal(err)
 	}
 	const text = "is the serra verde train booked?"
-	res, err := f.svc.SendChat(ctx, run.ID, text)
+	res, err := f.svc.SendChat(ctx, run.ID, runs.ChatMessage{Text: text})
 	if err != nil || res.Delivery != runs.DeliveryResumed {
 		t.Fatalf("send: %+v %v", res, err)
 	}

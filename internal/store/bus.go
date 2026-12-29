@@ -274,6 +274,7 @@ func AllEvents() []EventMeta { //nolint:funlen // static data table
 		{Name: "onboarding.updated", Bus: true},
 		{Name: "doctor.fix_applied", Bus: false},
 		{Name: "folderenv.loaded", Bus: false},
+		{Name: "run.launch", Bus: false},
 		// api
 		{Name: "api.request", Bus: false},
 		// workspace

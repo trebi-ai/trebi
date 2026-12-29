@@ -237,6 +237,9 @@ func (s *Service) WithConnectors(c *connectors.Service) *Service {
 	return s
 }
 
+// Close ends the refreshes of the tool views.
+func (s *Service) Close() { s.views.close() }
+
 // Home is the toolbed home.
 func (s *Service) Home() string { return s.home.Dir() }
 
@@ -1522,7 +1525,15 @@ func (s *Service) appendView(ctx context.Context, n runs.ToolNeeds, wsFile strin
 		MCP    []runs.ToolMCP   `json:"mcp"`
 	}
 	key := viewKey(n.WorkingDir, wsFile+"\x00set:"+set, needs)
-	cv, err := s.views.get(key, func() (string, error) {
+	usable := func(v string) bool {
+		var old cachedView
+		if json.Unmarshal([]byte(v), &old) != nil {
+			return false
+		}
+		_, err := os.Stat(old.Dir) // PruneViews removes a view with no use
+		return old.Dir == "" || err == nil
+	}
+	cv, err := s.views.get(key, usable, func(ctx context.Context) (string, error) {
 		b, err := s.openBed(ctx, n.WorkingDir, nonEmpty(wsFile), set)
 		if err != nil {
 			return "", err

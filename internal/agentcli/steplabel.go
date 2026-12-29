@@ -8,6 +8,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	agentwire "github.com/trebi-ai/agent-wire"
 )
 
 // StepLabelMaxRunes caps a label that comes from a harness description.
@@ -23,7 +25,7 @@ var pathKeys = []string{"file_path", "filePath", "path", "notebook_path", "targe
 // counts, but a view does not show it.
 func QuietTool(name string) bool {
 	switch strings.ToLower(name) {
-	case "toolsearch", "todowrite", "todoread":
+	case "toolsearch", "todowrite", "todoread", "todo_write", "search_tool":
 		return true
 	}
 	return false
@@ -52,44 +54,35 @@ const subjectMaxRunes = 80
 // ActionOf returns the verb and the short subject of one tool call. A member
 // reads the subject, so it never holds a command, a full path, or a tool input.
 // The subject of VerbStep is the description that the agent wrote for the call.
-// A quiet tool gives an empty verb.
-func ActionOf(name, input string) (Verb, string) {
+// The kind gives the verb when the name does not. A quiet tool gives an empty
+// verb.
+func ActionOf(name string, kind agentwire.ToolKind, input string) (Verb, string) {
 	if QuietTool(name) {
 		return "", ""
 	}
+	// Grok names an MCP tool <server>__<tool>.
+	if kind == agentwire.ToolMCP && strings.Contains(name, "__") && !strings.HasPrefix(name, "mcp__") {
+		name = "mcp__" + name
+	}
 	var in map[string]any
 	_ = json.Unmarshal([]byte(input), &in) // an input that is not an object gives no subject
-	verb, subject := VerbStep, ""
-	switch n := strings.ToLower(name); n {
-	case "websearch", "web_search":
-		verb, subject = VerbSearchWeb, str(in["query"])
-	case "webfetch", "web_fetch":
-		verb = VerbReadPage
-		if u, err := url.Parse(strings.TrimSpace(str(in["url"]))); err == nil {
-			subject = strings.TrimPrefix(u.Hostname(), "www.")
-		}
-	case "read", "readfile", "read_file", "notebookread":
-		if verb, subject = VerbReadFile, fileOf(in); subject == "MEMORY.md" {
-			verb, subject = VerbReadNotes, ""
-		}
-	case "edit", "multiedit", "notebookedit", "write", "filechange", "apply_patch", "applypatch":
-		verb, subject = VerbSaveFile, fileOf(in)
-	case "grep", "glob":
-		verb = VerbSearchFiles
-	case "skill":
-		verb, subject = VerbUseSkill, str(in["skill"])
-	default:
-		tool, own := strings.CutPrefix(name, "mcp__trebi__")
-		if own && (tool == "journal" || strings.HasPrefix(str(in["action"]), "memory_")) {
-			verb = VerbReadNotes
-		} else if server, ok := mcpServer(name); ok {
-			verb, subject = VerbUseConnection, server
-		}
-	}
+	verb, subject := nameAction(name, in)
 	if verb == VerbStep {
-		subject = str(in["description"])
+		if subject = str(in["description"]); subject == "" {
+			verb, subject = kindAction(kind, in)
+		}
 	}
 	return verb, capRunes(strings.Join(strings.Fields(subject), " "), subjectMaxRunes-1)
+}
+
+// StoredSubject is the subject of a step from the label of an event that has
+// none. A label that says no more than the tool name gives "". So does a web
+// fetch, whose label has the path of the address.
+func StoredSubject(name, label string) string {
+	if verb, _ := ActionOf(name, "", ""); verb == VerbReadPage || label == StepLabel(name, "") {
+		return ""
+	}
+	return capRunes(label, subjectMaxRunes-1)
 }
 
 // StepLabel returns the short words of one tool call. The harness
@@ -130,6 +123,51 @@ func StepLabel(name, input string) string {
 	}
 }
 
+// nameAction is the action of a tool name. An unknown name gives VerbStep.
+func nameAction(name string, in map[string]any) (verb Verb, subject string) {
+	verb = VerbStep
+	switch strings.ToLower(name) {
+	case "websearch", "web_search":
+		verb, subject = VerbSearchWeb, str(in["query"])
+	case "webfetch", "web_fetch":
+		verb = VerbReadPage
+		if u, err := url.Parse(strings.TrimSpace(str(in["url"]))); err == nil {
+			subject = strings.TrimPrefix(u.Hostname(), "www.")
+		}
+	case "read", "readfile", "read_file", "notebookread":
+		verb, subject = readOf(in)
+	case "edit", "multiedit", "notebookedit", "write", "filechange", "apply_patch", "applypatch", "search_replace":
+		verb, subject = VerbSaveFile, fileOf(in)
+	case "grep", "glob":
+		verb = VerbSearchFiles
+	case "skill":
+		verb, subject = VerbUseSkill, str(in["skill"])
+	default:
+		tool, own := strings.CutPrefix(name, "mcp__trebi__")
+		if own && (tool == "journal" || strings.HasPrefix(str(in["action"]), "memory_")) {
+			verb = VerbReadNotes
+		} else if server, ok := mcpServer(name); ok {
+			verb, subject = VerbUseConnection, server
+		}
+	}
+	return verb, subject
+}
+
+// kindAction is the action of a tool kind, for a name that says nothing.
+func kindAction(kind agentwire.ToolKind, in map[string]any) (Verb, string) {
+	switch kind {
+	case agentwire.ToolRead:
+		return readOf(in)
+	case agentwire.ToolEdit:
+		return VerbSaveFile, fileOf(in)
+	case agentwire.ToolSearch:
+		return VerbSearchFiles, ""
+	case agentwire.ToolMCP:
+		return VerbUseConnection, ""
+	}
+	return VerbStep, ""
+}
+
 // mcpServer reads the server of mcp__<server>__<tool>. The Codex wire name
 // mcp:<tool> has no server, so the tool stands for it.
 func mcpServer(name string) (string, bool) {
@@ -141,6 +179,15 @@ func mcpServer(name string) (string, bool) {
 		return words(tool), tool != ""
 	}
 	return "", false
+}
+
+// readOf is the action of a read. A read of MEMORY.md is a read of the notes.
+func readOf(in map[string]any) (Verb, string) {
+	file := fileOf(in)
+	if file == "MEMORY.md" {
+		return VerbReadNotes, ""
+	}
+	return VerbReadFile, file
 }
 
 // withFile joins the verb and the base name of the file of the input.

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"path/filepath"
 	"strconv"
@@ -36,8 +37,8 @@ func (s *Server) uploadWorkspace(w http.ResponseWriter, r *http.Request) (*works
 	return ws, true
 }
 
-// handleUploadPut stores the raw body as an image. With ?path= it stores a
-// workspace file instead.
+// handleUploadPut stores the raw body as a file with the name of ?name=. With
+// ?path= it stores a workspace file instead.
 func (s *Server) handleUploadPut(w http.ResponseWriter, r *http.Request) {
 	ws, ok := s.uploadWorkspace(w, r)
 	if !ok {
@@ -58,7 +59,7 @@ func (s *Server) handleUploadPut(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusRequestEntityTooLarge, "too_large", uploads.ErrTooLarge.Error())
 			return
 		}
-		u, err = s.uploads.Put(r.Context(), ws.ID, r.Body)
+		u, err = s.uploads.Put(r.Context(), ws.ID, r.URL.Query().Get("name"), r.Body)
 	}
 	if err != nil {
 		writeUploadErr(w, err)
@@ -78,11 +79,23 @@ func (s *Server) handleUploadGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = f.Close() }()
-	w.Header().Set("Content-Type", u.MIME)
-	w.Header().Set("Content-Length", strconv.FormatInt(u.Size, 10))
-	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
+	h := w.Header()
+	h.Set("Content-Type", u.MIME)
+	if u.Kind != uploads.KindImage {
+		h.Set("Content-Type", "application/octet-stream")
+		downloadAs(h, u.Name)
+	}
+	h.Set("Content-Length", strconv.FormatInt(u.Size, 10))
+	h.Set("Cache-Control", "private, max-age=31536000, immutable")
+	h.Set("X-Content-Type-Options", "nosniff")
 	_, _ = io.Copy(w, f)
+}
+
+// downloadAs makes a browser save the body, and never run it in the origin of
+// the app.
+func downloadAs(h http.Header, name string) {
+	h.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
+	h.Set("Content-Security-Policy", "sandbox")
 }
 
 // uploadFromPath stores one workspace file as an upload. An absolute path
@@ -100,15 +113,13 @@ func (s *Server) uploadFromPath(ctx context.Context, ws *workspaces.Workspace, p
 	if err != nil {
 		return uploads.Upload{}, err
 	}
-	return s.uploads.Put(ctx, ws.ID, bytes.NewReader(data))
+	return s.uploads.Put(ctx, ws.ID, rel, bytes.NewReader(data))
 }
 
 func writeUploadErr(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, uploads.ErrTooLarge), errors.Is(err, files.ErrTooLarge):
 		writeErr(w, http.StatusRequestEntityTooLarge, "too_large", err.Error())
-	case errors.Is(err, uploads.ErrType):
-		writeErr(w, http.StatusUnsupportedMediaType, "unsupported_media_type", err.Error())
 	case errors.Is(err, uploads.ErrNotFound), errors.Is(err, files.ErrNotFound):
 		writeErr(w, http.StatusNotFound, "not_found", err.Error())
 	case errors.Is(err, files.ErrEscapesRoot), errors.Is(err, files.ErrProtectedPath), errors.Is(err, files.ErrIsDir):

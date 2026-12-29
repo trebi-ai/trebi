@@ -3,10 +3,12 @@ package assistant
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	agentvisor "github.com/trebi-ai/agent-visor"
@@ -53,14 +55,18 @@ type session struct {
 	idleTimer  *time.Timer
 	startTimer *time.Timer // armed from a new turn until its first event
 
+	// unread holds the messages that the agent did not read. readNow marks an
+	// interrupt for them.
+	unread  runs.Unread
+	readNow atomic.Bool
+
 	mu           sync.Mutex
 	allow        []string            // session-scoped allowed tools
 	permissions  map[string]*permAsk // permission id -> pending ask
 	delta        strings.Builder     // open assistant message buffer
 	deltaOpen    bool
 	deltaTurn    int
-	lastPrompt   string // full text of the prompt the session recorded
-	lastChannel  string // channel_type of that prompt
+	lastChannel  string // channel_type of the last prompt
 	headless     bool
 	pendingRecap string
 	wireTurn     int  // newest turn number the agent process reported
@@ -287,6 +293,7 @@ func (m *Manager) newSession(conv *conversations.Conversation, dir string, eff E
 		done:        make(chan struct{}),
 		permissions: map[string]*permAsk{},
 		headless:    headless,
+		unread:      runs.Unread{Harness: wire.BaseHarness(harness)},
 	}
 	s.snaps.CurrentTurn = s.currentTurn
 	s.ctx, s.cancel = context.WithCancel(m.ctx)
@@ -327,18 +334,21 @@ func (m *Manager) startVisor(ctx context.Context, conv *conversations.Conversati
 func (s *session) pump() {
 	defer close(s.done)
 	for ve := range s.sess.Events() {
-		s.handle(ve.Event)
+		s.handle(ve)
 		s.checkpoint(ve.Seq)
 	}
 }
 
 // handle maps one agent event to a stored Event plus a subscriber broadcast
 // (plan D.6).
-func (s *session) handle(evt agentwire.Event) {
+func (s *session) handle(ve visor.Event) {
+	evt := ve.Event
+	s.m.endWait(s.convID, eventRead, s.unread.Observe(ve))
 	s.track(evt)
 
-	// agent-wire does not echo prompts; drop one if a future version does.
-	if evt.Type == agentwire.EventUser && s.isLastPrompt(evt.Text) {
+	// Only Trebi sends prompts. This is a text of the harness, for example its
+	// note of an interrupt.
+	if evt.Type == agentwire.EventUser {
 		return
 	}
 
@@ -355,9 +365,65 @@ func (s *session) handle(evt agentwire.Event) {
 	if startsTurn(evt.Type) {
 		s.disarmStart()
 	}
+	if evt.Type == agentwire.EventResult && s.endResult(evt) {
+		return
+	}
 	s.deliver(evt)
-	if evt.Type == agentwire.EventResult || evt.Type == agentwire.EventExit {
+	if evt.Type == agentwire.EventExit {
 		s.endTurn()
+	}
+}
+
+// endResult ends the turn of a result, and starts the next one with the
+// messages that the agent did not read. After a read-now the work continues,
+// so it reports true: the result is not the end of the turn.
+func (s *session) endResult(evt agentwire.Event) bool {
+	readNow := s.readNow.Swap(false) && evt.Result != nil && evt.Result.IsError
+	if s.isPausing() || !readNow && !s.unread.Joined() {
+		s.setStatus(StatusIdle)
+		s.deliver(evt)
+		s.endTurn()
+		return true
+	}
+	note := ""
+	if readNow {
+		note = runs.ReadNowPrompt
+		s.flushDelta()
+	} else {
+		s.deliver(evt)
+		s.endTurn()
+	}
+	s.setStatus(StatusRunning)
+	switch {
+	case s.unread.OwnTurn():
+		s.arm(runs.OwnTurnWait, func() {
+			if s.unread.Joined() {
+				s.sendUnread(note)
+			} else { // a person stopped the work
+				s.setStatus(StatusIdle)
+			}
+		})
+	case s.unread.Joined() || !s.isHeld(): // agent-wire sends a held message
+		s.sendUnread(note)
+	}
+	return true
+}
+
+// sendUnread sends the messages that joined the last turn as the next prompt.
+func (s *session) sendUnread(note string) {
+	list := s.unread.TakeJoined()
+	msg := runs.JoinPending(list)
+	d, err := s.send(s.ctx, strings.TrimSpace(msg.Text+"\n\n"+note), msg.Attachments)
+	if err != nil {
+		s.appendSendError(fmt.Sprintf("could not send your message again: %v", err))
+		s.m.endWait(s.convID, eventDropped, runs.PendingIDs(list))
+		s.setStatus(StatusIdle)
+		return
+	}
+	s.m.endWait(s.convID, eventRead, runs.PendingIDs(list))
+	if d == agentwire.DeliveryPrompted {
+		s.armStart()
+		_, _ = s.m.store.Update(s.ctx, s.convID, func(r *Record) { r.Prompts++ })
 	}
 }
 
@@ -465,10 +531,8 @@ func (s *session) deliver(evt agentwire.Event) {
 				r.CostUSD += u.CostUSD
 			})
 		}
-	case string(agentwire.EventResult):
-		s.setStatus(StatusIdle)
 	case string(agentwire.EventStatus):
-		if evt.Status == agentwire.StatusIdle {
+		if evt.Status == agentwire.StatusIdle && !s.isArmed() {
 			s.setStatus(StatusIdle)
 		}
 	case string(agentwire.EventExit):
@@ -490,15 +554,17 @@ func (s *session) deliver(evt agentwire.Event) {
 		} else {
 			s.setStatus(StatusClosed)
 		}
+		s.m.giveBack(s)
 	case string(agentwire.EventError):
 		if e.Error != nil && e.Error.Code == agentwire.CodeHeldPromptDropped {
+			if s.unread.Waits() {
+				return // the exit or the resume sends it again
+			}
 			e.Error.Message = "The assistant stopped before it read your queued message. Send it again."
 		}
 		if e.Error != nil && e.Error.Code != agentwire.CodeEventsDropped && e.Error.Message != "" && !s.isPausing() {
 			_, _ = s.m.store.Update(s.ctx, s.convID, func(r *Record) { r.Error = e.Error.Message })
 		}
-	case string(agentwire.EventUser):
-		e.Channel = s.lastChannel
 	}
 
 	if seq, err := s.m.store.AppendEvent(s.ctx, s.convID, &e); err == nil {
@@ -741,6 +807,20 @@ func (s *session) currentTurn() int {
 	return rec.Turn
 }
 
+// isHeld reports whether a held prompt waits for the next turn.
+func (s *session) isHeld() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.held
+}
+
+// isArmed reports whether a new turn has no event yet.
+func (s *session) isArmed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.startTimer != nil
+}
+
 func (s *session) isPausing() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -796,9 +876,8 @@ func (s *session) markHeld() bool {
 	return was
 }
 
-// takePrompt records in as the last prompt and returns the text to send,
-// with a pending recap in front. Call it before the send: an early harness
-// echo must pass the drop filter in the pump (plan 2026-09-26 A).
+// takePrompt records the channel of in and returns the text to send, with a
+// pending recap in front.
 func (s *session) takePrompt(in wire.PromptInput) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -809,21 +888,11 @@ func (s *session) takePrompt(in wire.PromptInput) string {
 	case in.Note != "":
 		prompt += "\n\n" + in.Note
 	}
-	text := prompt
-	if s.pendingRecap != "" {
-		text = s.pendingRecap + text
-		s.pendingRecap = ""
-	}
-	s.lastPrompt = prompt // a harness can echo it
+	prompt = s.pendingRecap + prompt
+	s.pendingRecap = ""
 	s.lastChannel = in.Connector
 	s.headless = in.Headless
-	return text
-}
-
-func (s *session) isLastPrompt(text string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.lastPrompt != "" && text == s.lastPrompt
+	return prompt
 }
 
 func (s *session) appendSystemEvent(text string) {
@@ -843,6 +912,13 @@ func (s *session) appendUserEvent(turn int, messageID string, in wire.PromptInpu
 	if noteOnly(in) {
 		return
 	}
+	if in.IdempotencyKey != "" {
+		// A retry of a failed send has its event.
+		if ok, err := s.m.store.hasUserEvent(s.ctx, s.convID, messageID); err == nil && ok {
+			return
+		}
+	}
+	images, files := in.Attachments.Split()
 	e := Event{
 		Type:        "user",
 		MessageID:   messageID,
@@ -851,9 +927,11 @@ func (s *session) appendUserEvent(turn int, messageID string, in wire.PromptInpu
 		Text:        displayOf(in),
 		Prompt:      in.Text,
 		Context:     in.Context,
-		Attachments: in.Attachments.IDs(),
+		Attachments: images,
+		Files:       files,
 		Channel:     in.Connector,
 		Delivery:    string(d),
+		Unread:      d == agentwire.DeliverySteered || d == agentwire.DeliveryHeld,
 	}
 	if seq, err := s.m.store.AppendEvent(s.ctx, s.convID, &e); err == nil {
 		e.Seq = seq
@@ -861,14 +939,15 @@ func (s *session) appendUserEvent(turn int, messageID string, in wire.PromptInpu
 	s.m.broadcast(s.convID, e)
 }
 
-// send delivers one prompt. Pi and a harness that refuses images get the
-// image paths in the text.
+// send delivers one prompt. The paths of the files are in the text. Pi and a
+// harness that refuses images get the image paths there too.
 func (s *session) send(ctx context.Context, text string, atts uploads.Attachments) (agentwire.Delivery, error) {
 	p := agentwire.Prompt{Text: atts.Inline(text), Kind: "assistant"}
-	if len(atts) == 0 || s.harness == string(agentwire.Pi) {
+	images := atts.Wire()
+	if len(images) == 0 || s.harness == string(agentwire.Pi) {
 		return s.sess.Send(ctx, p)
 	}
-	d, err := s.sess.Send(ctx, agentwire.Prompt{Text: text, Kind: "assistant", Attachments: atts.Wire()})
+	d, err := s.sess.Send(ctx, agentwire.Prompt{Text: atts.Files().Inline(text), Kind: "assistant", Attachments: images})
 	if errors.Is(err, agentwire.ErrUnsupported) {
 		return s.sess.Send(ctx, p)
 	}
@@ -905,14 +984,27 @@ func (s *session) resetIdleTimer() {
 
 // armStart fails the turn when the harness shows no event before the start
 // timeout.
-func (s *session) armStart() {
+func (s *session) armStart() { s.arm(s.m.startTimeout(), s.startTimedOut) }
+
+// arm runs fn when the harness shows no event of a turn within d.
+func (s *session) arm(d time.Duration, fn func()) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.startTimer != nil {
 		s.startTimer.Stop()
 	}
 	var t *time.Timer
-	t = time.AfterFunc(s.m.startTimeout(), func() { s.startTimedOut(t) })
+	t = time.AfterFunc(d, func() {
+		s.mu.Lock()
+		mine := s.startTimer == t
+		if mine {
+			s.startTimer = nil
+		}
+		s.mu.Unlock()
+		if mine {
+			fn()
+		}
+	})
 	s.startTimer = t
 }
 
@@ -927,15 +1019,7 @@ func (s *session) disarmStart() {
 
 // startTimedOut records the failed start and ends the process. The next
 // prompt starts or resumes a new one.
-func (s *session) startTimedOut(t *time.Timer) {
-	s.mu.Lock()
-	if s.startTimer != t {
-		s.mu.Unlock()
-		return
-	}
-	s.startTimer = nil
-	s.mu.Unlock()
-
+func (s *session) startTimedOut() {
 	const msg = "The assistant did not start. Try again."
 	s.m.log.Warn("assistant.start_timeout", "conversation_id", s.convID, "harness", s.harness)
 	e := Event{
@@ -1011,7 +1095,7 @@ func (s *session) close(ctx context.Context) {
 // while the prompt is still unread.
 func startsTurn(t agentwire.EventType) bool {
 	switch t {
-	case agentwire.EventLimits, agentwire.EventUsage, agentwire.EventStatus, agentwire.EventUser:
+	case agentwire.EventLimits, agentwire.EventUsage, agentwire.EventStatus:
 		return false
 	}
 	return true

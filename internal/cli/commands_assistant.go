@@ -51,7 +51,7 @@ func assistantCommand() *cli.Command {
 				Flags: []cli.Flag{
 					assistantWorkspaceFlag(),
 					&cli.IntFlag{Name: "wait", Usage: "wait milliseconds for the reply (max 120000)"},
-					&cli.StringSliceFlag{Name: "attach", Usage: "image file to send with the message (repeatable)"},
+					&cli.StringSliceFlag{Name: "attach", Usage: "file to send with the message (repeatable)"},
 					&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
 				},
 				Action: runAssistantSay,
@@ -82,6 +82,12 @@ func assistantCommand() *cli.Command {
 				Usage:     "stop the running turn of a conversation; for an agent chat, also remove its queued work",
 				ArgsUsage: "<conversation id>",
 				Action:    runAssistantInterrupt,
+			},
+			{
+				Name:      "read-now",
+				Usage:     "stop the running step of a conversation, so that the agent reads the messages that wait; then the work continues",
+				ArgsUsage: "<conversation id>",
+				Action:    runAssistantReadNow,
 			},
 			{
 				Name:  "preview",
@@ -289,7 +295,7 @@ func runAssistantSay(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	ids, err := client.UploadImages(wsID, attach)
+	ids, err := client.UploadFiles(wsID, attach)
 	if err != nil {
 		return err
 	}
@@ -602,6 +608,18 @@ func runAssistantInterrupt(_ context.Context, c *cli.Command) error {
 		return err
 	}
 	return client.DoHTTP(request.BuildConversationInterrupt(id), nil)
+}
+
+func runAssistantReadNow(_ context.Context, c *cli.Command) error {
+	id := c.Args().Get(0)
+	if id == "" {
+		return fmt.Errorf("usage: trebi assistant read-now <conversation id>")
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	return client.DoHTTP(request.BuildConversationReadNow(id), nil)
 }
 
 func runAssistantPreview(_ context.Context, c *cli.Command) error {

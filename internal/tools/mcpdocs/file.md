@@ -105,13 +105,14 @@ Delete one folder and all the files in it. Destructive.
 - `confirm` (boolean, required): ask the user first. Without it the call returns `validation` with `details.confirm_required`, and the message gives the count of files that the delete removes.
 
 ### upload
-Store one image so that a message can carry it. Give `path` or `content_base64`, not both. An upload is one PNG, JPEG, GIF, or WebP image; the daemon checks the type from the bytes. The reply is `{id, workspace_id, mime, size, sha256, created_at}`. Give the `id` in the `attachments` of `run` `message` or `assistant` `say`. A file that is not an image returns `unsupported_media_type`. A file above `uploads.max_bytes` (default 10 MB) returns `too_large`. An upload that no message uses goes away after 30 days.
+Store one file so that a message can carry it. Give `path` or `content_base64`, not both. The daemon finds the type from the bytes: a PNG, JPEG, GIF, or WebP has the `kind` `image`, and each other type has the `kind` `file`. The reply is `{id, workspace_id, name, kind, mime, size, sha256, created_at}`. Give the `id` in the `attachments` of `run` `message` or `assistant` `say`. A file above `uploads.max_bytes` (default 50 MB) returns `too_large`. An upload that no message uses goes away after 30 days.
 - `workspace` (string, required): workspace id.
-- `path` (string, optional): path of an image file in the workspace. A path outside the workspace returns `validation`.
-- `content_base64` (string, optional): the image bytes, base64 encoded.
+- `path` (string, optional): path of a file in the workspace. A path outside the workspace returns `validation`.
+- `content_base64` (string, optional): the bytes of the file, base64 encoded.
+- `name` (string, optional): file name for `content_base64`. Trebi keeps only the last path element.
 
 ### upload_get
-Read one stored image. The reply is `{"content": "…", "encoding": "base64"}`.
+Read one stored file. The reply is `{"content": "…", "encoding": "base64"}`.
 - `workspace` (string, required): workspace id.
 - `id` (string, required): upload id.
 - `max_bytes` (number, optional): cap the body at this size; default 64 KB.

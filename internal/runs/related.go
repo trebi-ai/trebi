@@ -13,7 +13,6 @@ import (
 	"github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/journal"
 	"github.com/trebi-ai/trebi/internal/questions"
-	"github.com/trebi-ai/trebi/internal/uploads"
 )
 
 // EventRelated is the run event that holds the related-now lines of a turn:
@@ -171,8 +170,8 @@ func (s *Service) applyRelated(ctx context.Context, opts *LaunchOpts) (*Related,
 // SendChat is SendMessage for a chat message of a person or a hop into a
 // live session: the new related-now lines go before the text. A run of
 // another kind gets the text only.
-func (s *Service) SendChat(ctx context.Context, runID, text string, atts ...uploads.Attachment) (MessageResult, error) {
-	if strings.Contains(text, CompletionPrefix) {
+func (s *Service) SendChat(ctx context.Context, runID string, m ChatMessage) (MessageResult, error) {
+	if strings.Contains(m.Text, CompletionPrefix) {
 		return MessageResult{}, fmt.Errorf("%w: %s", ErrSentinelInMessage, runID)
 	}
 	run, err := s.Get(ctx, runID)
@@ -180,13 +179,14 @@ func (s *Service) SendChat(ctx context.Context, runID, text string, atts ...uplo
 		return MessageResult{}, err
 	}
 	if run.Kind != KindAgent && run.Kind != KindJob && run.Kind != "" {
-		return s.SendMessage(ctx, runID, text, atts...)
+		return s.sendMessage(ctx, runID, m)
 	}
 	r := s.related(ctx, relatedReq{
 		WorkspaceID: run.Workspace, OwnerID: run.JobID, Kind: run.Kind, ConversationID: run.ConversationID,
-		RunID: runID, ViewerID: run.ViewerID, In: HotInput{Text: text}, Inject: true,
+		RunID: runID, ViewerID: run.ViewerID, In: HotInput{Text: m.Text}, Inject: true,
 	})
-	res, err := s.SendMessage(ctx, runID, r.inject(text), atts...)
+	m.Text = r.inject(m.Text)
+	res, err := s.sendMessage(ctx, runID, m)
 	if err == nil {
 		s.recordRelated(ctx, runID, r, "message")
 	}

@@ -467,8 +467,8 @@ var configKeys = []configKey{ //nolint:gochecknoglobals // fixed table, never mu
 
 	numberKey("files.max_bytes", "Workspace file PUT/GET size cap in bytes (default 10485760)",
 		DefaultFilesMaxBytes, numberRule{want: "want non-negative integer"}, func(c *Config) *int64 { return &c.Files.MaxBytes }).restart(),
-	numberKey("uploads.max_bytes", "Size limit of one image added to a message, in bytes (default 10485760)",
-		DefaultFilesMaxBytes, numberRule{want: "want non-negative integer"}, func(c *Config) *int64 { return &c.Uploads.MaxBytes }).restart(),
+	numberKey("uploads.max_bytes", "Size limit of one file added to a message, in bytes (default 52428800)",
+		DefaultUploadsMaxBytes, numberRule{want: "want non-negative integer"}, func(c *Config) *int64 { return &c.Uploads.MaxBytes }).restart(),
 	{
 		name: "workspaces.root", desc: "Directory for pathless workspace create (default ~/trebi)", meta: keyMeta{typ: TypeString},
 		show: func(c *Config) (string, string) {

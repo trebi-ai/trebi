@@ -7,9 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/oklog/ulid/v2"
@@ -35,9 +39,97 @@ import (
 // wakeRecapN is the message count folded into a composed wake recap.
 const wakeRecapN = 10
 
-// lane is one FIFO stream of pending queue rows.
-type lane struct{ ws, jobID, kind, conv string }
+// lane is one FIFO stream of pending queue rows. chat marks a lane whose next
+// row is a wake from the chat of an agent.
+type lane struct {
+	ws, jobID, kind, conv string
+	chat                  bool
+}
 
+// maxChatLaunches is how many agent chats launch at the same time.
+const maxChatLaunches = 4
+
+// launchTable holds the launches of the queue worker that are in progress.
+// The wakes of agent chats launch at the same time, one for each
+// conversation. All other lanes launch one after the other.
+type launchTable struct {
+	mu     sync.Mutex
+	chats  map[string]bool // chatKey of each conversation that launches
+	rows   map[string]bool // the claimed queue rows
+	serial bool            // a pass over the other lanes runs
+	// freed gives a signal when a launch ends: a row can wait behind it.
+	freed chan struct{}
+}
+
+func newLaunchTable() *launchTable {
+	return &launchTable{chats: map[string]bool{}, rows: map[string]bool{}, freed: make(chan struct{}, 1)}
+}
+
+func chatKey(jobID, conv string) string { return jobID + "\x00" + conv }
+
+// takeChat marks a conversation as in launch. It reports false when the
+// conversation launches already, or when limit conversations do.
+func (t *launchTable) takeChat(key string, limit int) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.chats[key] || len(t.chats) >= limit {
+		return false
+	}
+	t.chats[key] = true
+	return true
+}
+
+func (t *launchTable) freeChat(key string) {
+	t.mu.Lock()
+	delete(t.chats, key)
+	t.mu.Unlock()
+	t.signal()
+}
+
+func (t *launchTable) takeSerial() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.serial {
+		return false
+	}
+	t.serial = true
+	return true
+}
+
+func (t *launchTable) freeSerial() {
+	t.mu.Lock()
+	t.serial = false
+	t.mu.Unlock()
+	t.signal()
+}
+
+func (t *launchTable) signal() {
+	select {
+	case t.freed <- struct{}{}:
+	default:
+	}
+}
+
+func (t *launchTable) addRow(id string) {
+	t.mu.Lock()
+	t.rows[id] = true
+	t.mu.Unlock()
+}
+
+func (t *launchTable) dropRow(id string) {
+	t.mu.Lock()
+	delete(t.rows, id)
+	t.mu.Unlock()
+}
+
+func (t *launchTable) liveRows() []string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return slices.Collect(maps.Keys(t.rows))
+}
+
+// queueWorker launches the due rows on a new row, at the end of a launch, and
+// on each tick. The ticker serves the rows that wait for a time or a block.
 func (c *ControlPlane) queueWorker(ctx context.Context) {
 	iv := c.Opts.QueueInterval
 	if iv <= 0 {
@@ -46,18 +138,22 @@ func (c *ControlPlane) queueWorker(ctx context.Context) {
 	t := time.NewTicker(iv)
 	defer t.Stop()
 	for {
+		tick := false
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			if c.draining(ctx) {
-				continue
-			}
-			if c.Policy != nil {
-				c.Policy.PruneIdle(c.now())
-			}
-			c.drainQueue(ctx)
+			tick = true
+		case <-c.queue.Wake():
+		case <-c.launches.freed:
 		}
+		if c.draining(ctx) {
+			continue
+		}
+		if tick {
+			c.sweepQueue(ctx)
+		}
+		c.drainQueue(ctx)
 	}
 }
 
@@ -127,14 +223,41 @@ func (c *ControlPlane) expireHeldSends(ctx context.Context, now time.Time) {
 	}
 }
 
-func (c *ControlPlane) drainQueue(ctx context.Context) {
-	if _, err := c.queue.ReclaimStale(ctx, 2*time.Minute); err != nil {
+// sweepQueue makes the rows due whose claim or block is over.
+func (c *ControlPlane) sweepQueue(ctx context.Context) {
+	if c.Policy != nil {
+		c.Policy.PruneIdle(c.now())
+	}
+	if _, err := c.queue.ReclaimStale(ctx, 2*time.Minute, c.launches.liveRows()); err != nil {
 		c.log.Warn("queue reclaim", "error", err)
 	}
 	c.releaseAuthBlocks(ctx)
+}
+
+// drainQueue starts the launches of the due lanes and does not wait for them.
+func (c *ControlPlane) drainQueue(ctx context.Context) {
+	var serial []lane
 	for _, l := range c.queueLanes(ctx) {
-		c.dispatchLane(ctx, l)
+		if !l.chat {
+			serial = append(serial, l)
+			continue
+		}
+		if key := chatKey(l.jobID, l.conv); c.launches.takeChat(key, maxChatLaunches) {
+			c.wg.Go(func() {
+				defer c.launches.freeChat(key)
+				c.dispatchLane(ctx, l)
+			})
+		}
 	}
+	if len(serial) == 0 || !c.launches.takeSerial() {
+		return
+	}
+	c.wg.Go(func() {
+		defer c.launches.freeSerial()
+		for _, l := range serial {
+			c.dispatchSerial(ctx, l)
+		}
+	})
 }
 
 // releaseAuthBlocks requeues items blocked on auth_missing or
@@ -260,12 +383,13 @@ func (c *ControlPlane) now() time.Time {
 func (c *ControlPlane) queueLanes(ctx context.Context) []lane {
 	due := c.now().UTC().Format(time.RFC3339)
 	rows, err := c.Store.DB().QueryContext(ctx, `
-		SELECT DISTINCT workspace_id, job_id, kind, conversation_key FROM event_queue q
+		SELECT DISTINCT workspace_id, job_id, kind, conversation_key,
+			kind=? AND connector=? AND conversation_key<>'' AND resume_of IS NULL AND launch_json IS NULL FROM event_queue q
 		WHERE status='pending' AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
 		AND id = (SELECT MIN(h.id) FROM event_queue h
 			WHERE h.status='pending' AND h.job_id=q.job_id
 			AND h.kind=q.kind AND h.conversation_key=q.conversation_key)
-		LIMIT 50`, due)
+		LIMIT 50`, dispatch.KindAgent, conversations.ConnectorConversation, due)
 	if err != nil {
 		c.log.Warn("queue lane query", "error", err)
 		return nil
@@ -274,11 +398,24 @@ func (c *ControlPlane) queueLanes(ctx context.Context) []lane {
 	var lanes []lane
 	for rows.Next() {
 		var l lane
-		if rows.Scan(&l.ws, &l.jobID, &l.kind, &l.conv) == nil {
+		if rows.Scan(&l.ws, &l.jobID, &l.kind, &l.conv, &l.chat) == nil {
 			lanes = append(lanes, l)
 		}
 	}
 	return lanes
+}
+
+// dispatchSerial launches the next item of a lane that is no chat wake. A
+// lane whose conversation launches now waits for the next pass.
+func (c *ControlPlane) dispatchSerial(ctx context.Context, l lane) {
+	if l.kind == dispatch.KindAgent && l.conv != "" {
+		key := chatKey(l.jobID, l.conv)
+		if !c.launches.takeChat(key, math.MaxInt) {
+			return
+		}
+		defer c.launches.freeChat(key)
+	}
+	c.dispatchLane(ctx, l)
 }
 
 // dispatchLane claims the next pending item on a lane and launches it.
@@ -287,6 +424,8 @@ func (c *ControlPlane) dispatchLane(ctx context.Context, l lane) {
 	if err != nil || item == nil {
 		return
 	}
+	c.launches.addRow(item.ID)
+	defer c.launches.dropRow(item.ID)
 	kind := item.Kind
 	if kind == "" {
 		kind = "job"
@@ -380,6 +519,15 @@ func (c *ControlPlane) dispatchLane(ctx context.Context, l lane) {
 		// key (plan G.2). The inbound text becomes the channel-typed user
 		// turn, so the reply has a way back (plan G.3).
 		convID, convKey = id, key
+		if kind == runs.KindAgent && convKey != l.conv {
+			// The lane of the channel is not the lane of the chat in the app.
+			ck := chatKey(l.jobID, convKey)
+			if !c.launches.takeChat(ck, math.MaxInt) {
+				_ = c.queue.Defer(ctx, item.ID, c.now().Add(2*time.Second), dispatch.DeferRunActive) // a failure leaves a claim that ReclaimStale takes back
+				return
+			}
+			defer c.launches.freeChat(ck)
+		}
 		userText := prompt
 		if kind == runs.KindJob {
 			userText = item.Vars["text"]

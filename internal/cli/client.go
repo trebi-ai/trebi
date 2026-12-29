@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -291,9 +292,9 @@ func (c *APIClient) CLIConversation(wsID string) string {
 	return mapStr(ptr, "conversation_id")
 }
 
-// UploadImages stores local image files in workspace wsID and returns their
+// UploadFiles stores local files in workspace wsID and returns their
 // upload ids, in order.
-func (c *APIClient) UploadImages(wsID string, paths []string) ([]string, error) {
+func (c *APIClient) UploadFiles(wsID string, paths []string) ([]string, error) {
 	ids := make([]string, 0, len(paths))
 	for _, p := range paths {
 		b, err := os.ReadFile(p)
@@ -303,7 +304,7 @@ func (c *APIClient) UploadImages(wsID string, paths []string) ([]string, error) 
 		var u struct {
 			ID string `json:"id"`
 		}
-		if err := c.DoHTTP(request.BuildUploadPut(wsID, b), &u); err != nil {
+		if err := c.DoHTTP(request.BuildUploadPut(wsID, filepath.Base(p), b), &u); err != nil {
 			return nil, fmt.Errorf("%s: %w", p, err)
 		}
 		ids = append(ids, u.ID)

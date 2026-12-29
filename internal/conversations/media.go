@@ -13,6 +13,31 @@ import (
 	"github.com/trebi-ai/trebi/internal/uploads"
 )
 
+// fillFiles moves each upload that is not an image from Attachments to Files.
+func (s *Service) fillFiles(ctx context.Context, msgs []Message) error {
+	var ids []string
+	for _, m := range msgs {
+		ids = append(ids, m.Attachments...)
+	}
+	if s.uploads == nil || len(ids) == 0 {
+		return nil
+	}
+	known, err := s.uploads.ByID(ctx, ids...)
+	if err != nil {
+		return fmt.Errorf("read message files: %w", err)
+	}
+	for i, m := range msgs {
+		atts := make(uploads.Attachments, 0, len(m.Attachments))
+		for _, id := range m.Attachments {
+			if a, ok := known[id]; ok {
+				atts = append(atts, a)
+			}
+		}
+		msgs[i].Attachments, msgs[i].Files = atts.Split()
+	}
+	return nil
+}
+
 // fillChannel adds the sender and the files of its channel event to each user
 // row. The idempotency key of such a row is the event id. The event must have
 // the instance and the room of the row, so a key that a client made gives

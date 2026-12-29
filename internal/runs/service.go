@@ -266,6 +266,8 @@ type Service struct {
 	redactGrace time.Duration
 	// recoverRetry paces the boot reconcile while the visor does not answer.
 	recoverRetry time.Duration
+	// onUnread gets the messages that the agent of an ended run did not read.
+	onUnread func(ctx context.Context, run *Run, list []Pending) error
 
 	// host runs the cli sessions: the visor service, or ownHost, a visor in
 	// this process (tests). rt gives the drivers and the plan limits;
@@ -1937,7 +1939,7 @@ func (s *Service) AddEvent(ctx context.Context, runID, kind, source string, deta
 		s.log.Warn("run.event append", "run", runID, "error", err)
 	}
 	switch kind {
-	case "user", "tool", "assistant", eventTurnStopped, eventTurnStarted:
+	case "user", "tool", "assistant", eventTurnStopped, eventTurnStarted, eventMessageRead, eventMessageRequeued, eventMessageDropped:
 		s.publishActivity(ctx, runID, "")
 	}
 }

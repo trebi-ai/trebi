@@ -68,10 +68,10 @@ A run's runtime is `cli` by default: the harness binary runs as a subprocess and
 
 ```bash
 trebi runs message <id> "answer to the prompt"
-trebi runs message <id> "what is wrong here?" --attach shot.png   # send an image; repeat --attach for more
+trebi runs message <id> "what is wrong here?" --attach shot.png   # send a file; repeat --attach for more
 ```
 
-`--attach` uploads a PNG, JPEG, GIF, or WebP file to the run workspace and sends its id with the message. An image with no text is allowed. Pi and pane runs get the image as a file path line.
+`--attach` uploads a file of any type, at most 50 MiB, to the run workspace and sends its id with the message. A file with no text is allowed. The agent gets a PNG, JPEG, GIF, or WebP as an image, and each other file as a file path line. Pi and pane runs get images as a file path line too.
 
 ## Recover
 

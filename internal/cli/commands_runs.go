@@ -215,7 +215,7 @@ func runsCommand() *cli.Command {
 				Usage:     "send text to a run; an ended run continues its session",
 				ArgsUsage: "<id> <text...>",
 				Flags: []cli.Flag{
-					&cli.StringSliceFlag{Name: "attach", Usage: "image file to send with the message (repeatable)"},
+					&cli.StringSliceFlag{Name: "attach", Usage: "file to send with the message (repeatable)"},
 				},
 				Action: runRunsMessage,
 			},
@@ -977,7 +977,7 @@ func runRunsMessage(_ context.Context, c *cli.Command) error {
 		if err := client.GetJSON(request.BuildRunGetPath(id, 0), &run); err != nil {
 			return err
 		}
-		if ids, err = client.UploadImages(run.Workspace, attach); err != nil {
+		if ids, err = client.UploadFiles(run.Workspace, attach); err != nil {
 			return err
 		}
 	}

@@ -1436,7 +1436,7 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 		},
 
 		"file": {
-			"upload": actSamples("POST /v1/workspaces/{id}/uploads", Input{"workspace": "ws1", "path": "shots/a.png"}, []Input{{"workspace": "ws1", "content_base64": "iVBORw0KGgo="}}, func(r *reader) request.HTTPRequest {
+			"upload": actSamples("POST /v1/workspaces/{id}/uploads", Input{"workspace": "ws1", "path": "shots/a.png"}, []Input{{"workspace": "ws1", "name": "a.png", "content_base64": "iVBORw0KGgo="}}, func(r *reader) request.HTTPRequest {
 				ws := r.reqStr("workspace")
 				v := r.strs("path", "content_base64")
 				switch {
@@ -1449,7 +1449,7 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 					if err != nil {
 						return r.fail(fmt.Errorf("input field %q is not valid base64: %w", "content_base64", err))
 					}
-					return request.BuildUploadPut(ws, raw)
+					return request.BuildUploadPut(ws, r.str("name"), raw)
 				default:
 					return r.fail(fmt.Errorf("give %q or %q", "path", "content_base64"))
 				}
@@ -2401,6 +2401,7 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				return request.BuildConversationUnreact(r.reqStr("id"), r.reqStr("message"))
 			}),
 			"interrupt": idReq("POST /v1/conversations/{id}/interrupt", "id", "01ABC", request.BuildConversationInterrupt),
+			"read_now":  idReq("POST /v1/conversations/{id}/read-now", "id", "01ABC", request.BuildConversationReadNow),
 			"delete":    confirmDel("DELETE /v1/conversations/{id}", "id", "01ABC", request.BuildConversationDelete),
 			"outbox": act("GET /v1/conversations/{id}/outbox", Input{"id": "01ABC"}, func(r *reader) request.HTTPRequest {
 				return mcpGet(request.BuildConversationOutboxPath(r.reqStr("id")))

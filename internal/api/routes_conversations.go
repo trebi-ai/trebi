@@ -1,12 +1,12 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"mime"
 	"net/http"
 	"slices"
 	"strconv"
@@ -43,6 +43,7 @@ func (s *Server) routeConversations(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/conversations/{id}/events", s.handleConversationEvents)
 	mux.HandleFunc("GET /v1/conversations/{id}/activity", s.handleConversationActivity)
 	mux.HandleFunc("POST /v1/conversations/{id}/interrupt", s.handleConversationInterrupt)
+	mux.HandleFunc("POST /v1/conversations/{id}/read-now", s.handleConversationReadNow)
 	mux.HandleFunc("POST /v1/conversations/{id}/permissions/{pid}", s.handleConversationPermission)
 	mux.HandleFunc("POST /v1/conversations/{id}/mode", s.handleConversationMode)
 	mux.HandleFunc("POST /v1/conversations/{id}/close", s.handleConversationClose)
@@ -235,11 +236,21 @@ func assistantTurns(events []assistant.Event) []agentcli.Turn { //nolint:gocyclo
 	turns := []agentcli.Turn{}
 	calls := map[string]int{} // tool id to turn index
 	held := false
+	joined := map[string]bool{} // the messages that joined a turn, not read
 	for _, e := range events {
 		switch e.Type {
 		case "user":
 			held = held || e.Delivery == string(agentwire.DeliveryHeld)
-			turns = append(turns, agentcli.Turn{Role: "user", At: e.At, Delivery: e.Delivery, Origin: runs.OriginMessage})
+			if e.Unread && e.Delivery == string(agentwire.DeliverySteered) {
+				joined[e.MessageID] = true
+			}
+			turns = append(turns, agentcli.Turn{Role: "user", At: e.At, Delivery: e.Delivery, Origin: runs.OriginMessage, MessageID: e.MessageID, Unread: e.Unread})
+		case "read":
+			delete(joined, e.MessageID)
+			turns = append(turns, agentcli.Turn{Role: runs.RoleRead, At: e.At, MessageID: e.MessageID})
+		case "dropped":
+			delete(joined, e.MessageID)
+			turns = append(turns, agentcli.Turn{Role: runs.RoleGone, At: e.At, MessageID: e.MessageID})
 		case "assistant":
 			turns = append(turns, agentcli.Turn{Role: "assistant", At: e.At, Text: e.Text})
 		case "tool":
@@ -257,14 +268,19 @@ func assistantTurns(events []assistant.Event) []agentcli.Turn { //nolint:gocyclo
 			}
 			call := &turns[i].Tools[0]
 			if e.Tool.Name != "" && (!seen || e.Tool.Input != "") {
-				call.Verb, call.Subject = agentcli.ActionOf(e.Tool.Name, e.Tool.Input)
+				kind := cmp.Or(agentwire.ToolKind(e.Tool.Kind), agentwire.ClassifyTool(e.Tool.Name))
+				verb, subject := agentcli.ActionOf(e.Tool.Name, kind, e.Tool.Input)
+				if !seen || verb != agentcli.VerbStep || call.Verb == agentcli.VerbStep {
+					call.Verb, call.Subject = verb, subject
+				}
 			}
 			if e.Tool.Status == "completed" || e.Tool.Status == "failed" {
 				call.Running = false
 			}
 		case "result":
-			// A held message starts the next turn with no prompt of its own.
-			if held {
+			// A held or a joined message starts the next turn with no prompt of
+			// its own.
+			if held || len(joined) > 0 {
 				held = false
 				turns = append(turns, agentcli.Turn{Role: "user", At: e.At, Delivery: string(agentwire.DeliveryPrompted)})
 			}
@@ -585,6 +601,15 @@ func (s *Server) syncReaction(ctx context.Context, workspaceID string, res conve
 	return "failed"
 }
 
+// inlineMedia is the types that a browser shows or plays. The sender picks the
+// type of a file, so all other types are a download.
+var inlineMedia = map[string]bool{ //nolint:gochecknoglobals // static allowlist, never mutated
+	"image/png": true, "image/jpeg": true, "image/gif": true, "image/webp": true,
+	"audio/aac": true, "audio/amr": true, "audio/flac": true, "audio/m4a": true, "audio/mp3": true, "audio/mp4": true, "audio/mpeg": true, "audio/ogg": true,
+	"audio/opus": true, "audio/wav": true, "audio/webm": true, "audio/x-m4a": true, "audio/x-wav": true,
+	"video/3gpp": true, "video/mp4": true, "video/ogg": true, "video/quicktime": true, "video/webm": true,
+}
+
 // handleMessageMedia serves one file of a channel message, with ranges, to a
 // caller that can read the message.
 func (s *Server) handleMessageMedia(w http.ResponseWriter, r *http.Request) {
@@ -610,8 +635,9 @@ func (s *Server) handleMessageMedia(w http.ResponseWriter, r *http.Request) {
 	h.Set("Content-Type", media.Mime)
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Cache-Control", "private")
-	if media.Kind == uploads.KindFile {
-		h.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": media.Name}))
+	h.Set("Content-Security-Policy", "sandbox")
+	if !inlineMedia[media.Mime] {
+		downloadAs(h, media.Name)
 	}
 	http.ServeContent(w, r, "", info.ModTime(), f)
 }

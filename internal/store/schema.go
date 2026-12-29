@@ -3,7 +3,7 @@ package store
 import _ "embed"
 
 // SchemaVersion is the head migration version this binary expects.
-const SchemaVersion = 143
+const SchemaVersion = 144
 
 // baseVersion is the version of baseSchema. A store below it does not open.
 const baseVersion = 80
@@ -889,6 +889,8 @@ func migrations() []string {
 		// 143: Power of a chat, and the Power that a run started with.
 		`ALTER TABLE conversations ADD COLUMN power INTEGER NOT NULL DEFAULT 0;
 		ALTER TABLE runs ADD COLUMN power INTEGER NOT NULL DEFAULT 0;`,
+		// 144: a user message whose delivery failed. A retry with its key delivers it.
+		`ALTER TABLE conversation_messages ADD COLUMN undelivered INTEGER NOT NULL DEFAULT 0;`,
 	}
 }
 

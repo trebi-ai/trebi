@@ -215,9 +215,10 @@ const (
 
 // Queue owns event_queue rows for one store.
 type Queue struct {
-	st  *store.Store
-	log *slog.Logger
-	now func() time.Time
+	st   *store.Store
+	log  *slog.Logger
+	now  func() time.Time
+	wake chan struct{}
 }
 
 // NewQueue binds a queue to a store.
@@ -231,8 +232,12 @@ func NewQueueWithClock(st *store.Store, now func() time.Time) *Queue {
 	if now == nil {
 		now = time.Now
 	}
-	return &Queue{st: st, log: slog.Default().With("source", "queue"), now: now}
+	return &Queue{st: st, log: slog.Default().With("source", "queue"), now: now, wake: make(chan struct{}, 1)}
 }
+
+// Wake gives a signal after a row becomes due through this queue. It holds
+// one signal, so a burst of rows gives one pass.
+func (q *Queue) Wake() <-chan struct{} { return q.wake }
 
 // Now is the time of the clock of the queue.
 func (q *Queue) Now() time.Time { return q.now() }
@@ -308,6 +313,9 @@ func (q *Queue) Enqueue(ctx context.Context, item *QueueItem) error {
 		Action:   "created",
 		Attrs:    map[string]string{"status": string(item.Status)},
 	})
+	if err == nil && item.Status == QueuePending {
+		q.signal()
+	}
 	return err
 }
 
@@ -659,6 +667,9 @@ func (q *Queue) Release(ctx context.Context, reason DeferReason) (int64, error) 
 		Topic: "queue.updated", Entity: "queue", Action: "updated",
 		Attrs: map[string]string{"status": "pending", "released": string(reason)},
 	})
+	if n > 0 {
+		q.signal()
+	}
 	return n, err
 }
 
@@ -722,6 +733,9 @@ func (q *Queue) Requeue(ctx context.Context, id string) error {
 		Topic: "queue.updated", Entity: "queue", EntityID: id, Action: "updated",
 		Attrs: map[string]string{"status": "pending"},
 	})
+	if err == nil {
+		q.signal()
+	}
 	return err
 }
 
@@ -799,16 +813,23 @@ func (q *Queue) DropForJobs(ctx context.Context, jobIDs []string, reason string)
 	return dropped, nil
 }
 
-// ReclaimStale resets claimed rows older than d back to pending.
-func (q *Queue) ReclaimStale(ctx context.Context, d time.Duration) (int64, error) {
+// ReclaimStale resets claimed rows older than d back to pending. It leaves
+// the rows in live: this process still launches them.
+func (q *Queue) ReclaimStale(ctx context.Context, d time.Duration, live []string) (int64, error) {
 	if d <= 0 {
 		d = 2 * time.Minute
 	}
 	cutoff := q.now().UTC().Add(-d).Format(time.RFC3339Nano)
 	now := q.now().UTC().Format(time.RFC3339Nano)
-	res, err := q.st.DB().ExecContext(ctx,
-		`UPDATE event_queue SET status='pending', updated_at=? WHERE status='claimed' AND claimed_at IS NOT NULL AND claimed_at < ?`,
-		now, cutoff)
+	query := `UPDATE event_queue SET status='pending', updated_at=? WHERE status='claimed' AND claimed_at IS NOT NULL AND claimed_at < ?`
+	args := []any{now, cutoff}
+	if len(live) > 0 {
+		query += ` AND id NOT IN (?` + strings.Repeat(",?", len(live)-1) + `)`
+		for _, id := range live {
+			args = append(args, id)
+		}
+	}
+	res, err := q.st.DB().ExecContext(ctx, query, args...)
 	if err != nil {
 		return 0, err
 	}
@@ -890,4 +911,11 @@ func (q *Queue) List(ctx context.Context, opts ListOpts) ([]QueueItem, error) {
 		out = append(out, it)
 	}
 	return out, rows.Err()
+}
+
+func (q *Queue) signal() {
+	select {
+	case q.wake <- struct{}{}:
+	default:
+	}
 }

@@ -29,11 +29,17 @@ func TestBuildWorks(t *testing.T) {
 	tool := func(sec int, verb agentcli.Verb, running bool) agentcli.Turn {
 		return agentcli.Turn{Role: "tools", At: at(sec), Tools: []agentcli.ToolCall{{Verb: verb, Running: running}}}
 	}
+	wait := func(sec int, id, delivery string) agentcli.Turn {
+		return agentcli.Turn{Role: "user", At: at(sec), Origin: runs.OriginMessage, Delivery: delivery, MessageID: id, Unread: true}
+	}
+	read := func(sec int, id string) agentcli.Turn {
+		return agentcli.Turn{Role: runs.RoleRead, At: at(sec), MessageID: id}
+	}
 	many := []agentcli.Turn{prompt(0, runs.OriginLaunch)}
 	for i := range 250 {
 		many = append(many, tool(i+1, agentcli.VerbStep, false))
 	}
-	// Each work reads as "state actions item,item".
+	// Each work reads as "state actions item,item unread".
 	for _, tc := range []struct {
 		name  string
 		turns []agentcli.Turn
@@ -54,6 +60,21 @@ func TestBuildWorks(t *testing.T) {
 		{"a stop", []agentcli.Turn{
 			prompt(0, runs.OriginLaunch), tool(1, agentcli.VerbStep, true), prompt(3, ""),
 		}, []time.Time{at(2)}, []string{"stopped 1 step", "working 0 "}},
+		{"messages that wait", []agentcli.Turn{
+			prompt(0, runs.OriginLaunch), wait(1, "m1", "steered"), wait(2, "m2", "held"), tool(3, agentcli.VerbStep, false), read(4, "m1"),
+		}, nil, []string{"working 2 step,read_message=m1 m2(held)"}},
+		{"a read before its message", []agentcli.Turn{
+			prompt(0, runs.OriginLaunch), read(1, "m1"), wait(2, "m1", "steered"),
+		}, nil, []string{"working 1 read_message=m1"}},
+		{"a message for the next work", []agentcli.Turn{
+			prompt(0, runs.OriginLaunch), wait(1, "m1", "held"), prompt(2, ""), read(3, "m1"),
+		}, nil, []string{"done 0 ", "working 1 read_message=m1"}},
+		{"a stop ends the wait", []agentcli.Turn{
+			prompt(0, runs.OriginLaunch), wait(1, "m1", "steered"),
+		}, []time.Time{at(2)}, []string{"stopped 0 "}},
+		{"a read-now does not split", []agentcli.Turn{
+			prompt(0, runs.OriginLaunch), prompt(2, runs.OriginReadNow), tool(3, agentcli.VerbStep, false),
+		}, nil, []string{"working 1 step"}},
 		{"many actions", many, nil, []string{"working 250 " + strings.TrimSuffix(strings.Repeat("step,", 200), ",")}},
 	} {
 		var got []string
@@ -67,12 +88,22 @@ func TestBuildWorks(t *testing.T) {
 				if item.Running {
 					name += "*"
 				}
+				if item.MessageID != "" {
+					name += "=" + item.MessageID
+				}
 				items = append(items, name)
 			}
 			if ended := w.EndedAt != nil; ended == (w.State == runs.WorkWorking) {
 				t.Errorf("%s: state %s has ended=%v", tc.name, w.State, ended)
 			}
-			got = append(got, fmt.Sprintf("%s %d %s", w.State, w.Actions, strings.Join(items, ",")))
+			line := fmt.Sprintf("%s %d %s", w.State, w.Actions, strings.Join(items, ","))
+			for _, u := range w.Unread {
+				line += " " + u.MessageID
+				if u.Held {
+					line += "(held)"
+				}
+			}
+			got = append(got, line)
 		}
 		if strings.Join(got, "; ") != strings.Join(tc.want, "; ") {
 			t.Errorf("%s:\ngot  %q\nwant %q", tc.name, got, tc.want)

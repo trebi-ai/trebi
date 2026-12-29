@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,7 +21,7 @@ func TestPutGetOpen(t *testing.T) {
 	t.Parallel()
 	s := newStore(t, 0)
 	ctx := context.Background()
-	u, err := s.Put(ctx, "ws1", bytes.NewReader(PNG))
+	u, err := s.Put(ctx, "ws1", "", bytes.NewReader(PNG))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,15 +46,41 @@ func TestPutGetOpen(t *testing.T) {
 	}
 }
 
+func TestPutNames(t *testing.T) {
+	t.Parallel()
+	s := newStore(t, 0)
+	ctx := context.Background()
+	for _, c := range []struct{ name, want, ext string }{
+		{"report.PDF", "report.PDF", ".pdf"},
+		{"../../etc/pass wd", "pass wd", ""},
+		{`C:\docs\a.docx`, "a.docx", ".docx"},
+		{"a]\n[Image: x].txt", "aImage: x.txt", ".txt"},
+		{"x.t/../t", "t", ""},
+		{"x.sh;rm", "x.sh;rm", ""},
+		{strings.Repeat("é", 150) + ".csv", strings.Repeat("é", 98) + ".csv", ".csv"},
+		{"", "file", ""},
+		{"..", "file", ""},
+	} {
+		u, err := s.Put(ctx, "ws1", c.name, strings.NewReader("hello"))
+		if err != nil || u.Name != c.want || u.Kind != KindFile || u.MIME != "text/plain" {
+			t.Errorf("%q = %+v, %v; want name %q", c.name, u, err, c.want)
+		}
+		atts, err := s.Attach(ctx, "ws1", []string{u.ID})
+		if err != nil || atts[0].Path != filepath.Join(s.dir, "ws1", u.ID+c.ext) || atts[0].Name != c.want || atts[0].Size != 5 {
+			t.Errorf("%q attached = %+v, %v", c.name, atts, err)
+		}
+		if b, err := os.ReadFile(atts[0].Path); err != nil || string(b) != "hello" {
+			t.Errorf("%q bytes = %q, %v", c.name, b, err)
+		}
+	}
+}
+
 func TestPutRejects(t *testing.T) {
 	t.Parallel()
 	s := newStore(t, 64)
 	ctx := context.Background()
-	if _, err := s.Put(ctx, "ws1", bytes.NewReader([]byte("hello, plain text"))); !errors.Is(err, ErrType) {
-		t.Fatalf("text err = %v", err)
-	}
 	big := append(append([]byte{}, PNG...), make([]byte, 100)...)
-	if _, err := s.Put(ctx, "ws1", bytes.NewReader(big)); !errors.Is(err, ErrTooLarge) {
+	if _, err := s.Put(ctx, "ws1", "", bytes.NewReader(big)); !errors.Is(err, ErrTooLarge) {
 		t.Fatalf("large err = %v", err)
 	}
 	entries, _ := os.ReadDir(filepath.Join(s.dir, "ws1"))
@@ -66,11 +93,11 @@ func TestPruneKeepsAttached(t *testing.T) {
 	t.Parallel()
 	s := newStore(t, 0)
 	ctx := context.Background()
-	used, err := s.Put(ctx, "ws1", bytes.NewReader(PNG))
+	used, err := s.Put(ctx, "ws1", "", bytes.NewReader(PNG))
 	if err != nil {
 		t.Fatal(err)
 	}
-	unused, err := s.Put(ctx, "ws1", bytes.NewReader(PNG))
+	unused, err := s.Put(ctx, "ws1", "", bytes.NewReader(PNG))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,7 +222,7 @@ func TestPruneMedia(t *testing.T) {
 	}
 	old, kept := put("old"), put("kept")
 	message("kept")
-	person, err := s.Put(ctx, "ws1", bytes.NewReader(PNG))
+	person, err := s.Put(ctx, "ws1", "", bytes.NewReader(PNG))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -268,6 +295,13 @@ func TestPruneMedia(t *testing.T) {
 func TestInline(t *testing.T) {
 	t.Parallel()
 	a := Attachments{{ID: "upl_1", MIME: "image/png", Path: "/h/uploads/ws/upl_1.png"}}
+	mixed := Attachments{a[0], {ID: "upl_2", Name: "q3.pdf", MIME: "application/pdf", Path: "/h/upl_2.pdf"}, {ID: "upl_3", MIME: "image/png", Path: "/h/upl_3.png", Size: 11 << 20}}
+	if w := mixed.Wire(); len(w) != 1 || w[0].Path != a[0].Path {
+		t.Fatalf("wire = %+v", w)
+	}
+	if got := mixed.Files().Inline("look"); got != "look\n[File: q3.pdf, /h/upl_2.pdf]\n[Image: /h/upl_3.png]" {
+		t.Fatalf("inline of the files = %q", got)
+	}
 	if got := a.Inline("look\n"); got != "look\n[Image: /h/uploads/ws/upl_1.png]" {
 		t.Fatalf("inline = %q", got)
 	}

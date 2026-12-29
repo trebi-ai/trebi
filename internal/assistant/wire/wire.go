@@ -12,18 +12,19 @@ import (
 // Message is one conversation message row, reduced to the fields the prompt
 // path and its callers use.
 type Message struct {
-	ID             string    `json:"id"`
-	ConversationID string    `json:"conversation_id"`
-	Role           string    `json:"role"`
-	Connector      string    `json:"connector,omitempty"`
-	Instance       string    `json:"instance,omitempty"`
-	Room           string    `json:"room,omitempty"`
-	Thread         string    `json:"thread,omitempty"`
-	Text           string    `json:"text"`
-	TurnIndex      *int      `json:"turn_index,omitempty"`
-	IdempotencyKey string    `json:"idempotency_key,omitempty"`
-	Attachments    []string  `json:"attachments,omitempty"`
-	CreatedAt      time.Time `json:"created_at"`
+	ID             string          `json:"id"`
+	ConversationID string          `json:"conversation_id"`
+	Role           string          `json:"role"`
+	Connector      string          `json:"connector,omitempty"`
+	Instance       string          `json:"instance,omitempty"`
+	Room           string          `json:"room,omitempty"`
+	Thread         string          `json:"thread,omitempty"`
+	Text           string          `json:"text"`
+	TurnIndex      *int            `json:"turn_index,omitempty"`
+	IdempotencyKey string          `json:"idempotency_key,omitempty"`
+	Attachments    []string        `json:"attachments,omitempty"`
+	Files          []uploads.Media `json:"files,omitempty"`
+	CreatedAt      time.Time       `json:"created_at"`
 }
 
 // PromptInput is one user turn for the assistant session manager.
@@ -53,7 +54,7 @@ type PromptInput struct {
 	// Headless marks a prompt with no viewer: email, trigger, escalation.
 	// The manager denies a pending permission after the permission timeout.
 	Headless bool
-	// Attachments are the images of the turn.
+	// Attachments are the files of the turn.
 	Attachments uploads.Attachments
 	// Sender is the raw sender key of a channel turn: <instance>:<identity>.
 	Sender string

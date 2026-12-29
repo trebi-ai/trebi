@@ -47,7 +47,8 @@ type conversationLog interface {
 	LastUserMessage(ctx context.Context, convID string) (*conversations.Message, error)
 	MessagesAfter(ctx context.Context, convID, afterID string, limit int) ([]conversations.Message, error)
 	Delete(ctx context.Context, convID string) error
-	ReleaseKey(ctx context.Context, messageID string) error
+	MarkUndelivered(ctx context.Context, messageID string) error
+	PendingText(ctx context.Context, p runs.Pending) (string, error)
 }
 
 // memoryReader renders <workspace>/MEMORY.md for the instructions.
@@ -245,10 +246,7 @@ func (m *Manager) prompt(ctx context.Context, convID string, in wire.PromptInput
 		s, err = m.openSession(ctx, conv, eff, in, rec)
 		if err != nil {
 			// Nothing got the message, so a retry with the same key must send it.
-			if in.IdempotencyKey != "" {
-				err = errors.Join(err, m.conv.ReleaseKey(context.WithoutCancel(ctx), msg.ID))
-			}
-			return wire.PromptResult{}, err
+			return wire.PromptResult{}, errors.Join(err, m.conv.MarkUndelivered(context.WithoutCancel(ctx), msg.ID))
 		}
 	}
 
@@ -261,9 +259,14 @@ func (m *Manager) prompt(ctx context.Context, convID string, in wire.PromptInput
 	_, _ = m.store.Update(ctx, convID, func(r *Record) { r.Status = StatusRunning })
 
 	text := s.takePrompt(in)
+	var missed []string
 	if rec.Status == StatusPaused {
 		// A restart stopped the last turn; the agent must know.
-		text = runs.RestartPrompt + "\n\n" + text
+		var restart string
+		if restart, missed, err = m.missed(ctx, convID); err != nil {
+			return wire.PromptResult{}, errors.Join(err, m.conv.MarkUndelivered(context.WithoutCancel(ctx), msg.ID))
+		}
+		text = runs.RestartPrompt + "\n\n" + restart + text
 	}
 	s.appendUserEvent(rec.Prompts+1, msg.ID, in, agentwire.DeliveryPrompted)
 
@@ -271,8 +274,9 @@ func (m *Manager) prompt(ctx context.Context, convID string, in wire.PromptInput
 	if perr != nil {
 		s.appendSendError(fmt.Sprintf("could not send the prompt: %v", perr))
 		_, _ = m.store.Update(ctx, convID, func(r *Record) { r.Status = previous })
-		return wire.PromptResult{}, fmt.Errorf("could not send the prompt: %w", perr)
+		return wire.PromptResult{}, errors.Join(fmt.Errorf("could not send the prompt: %w", perr), m.conv.MarkUndelivered(context.WithoutCancel(ctx), msg.ID))
 	}
+	m.endWait(convID, eventRead, missed)
 
 	// Reset the idle timer (plan D.4 step 7).
 	s.resetIdleTimer()
@@ -468,7 +472,32 @@ func (m *Manager) Interrupt(ctx context.Context, convID string) error {
 	if err != nil {
 		return err
 	}
+	s.readNow.Store(false)
+	m.endWait(convID, eventRead, runs.PendingIDs(s.unread.TakeJoined()))
 	if err := s.sess.Interrupt(ctx); err != nil {
+		return fmt.Errorf("could not interrupt: %w", err)
+	}
+	return nil
+}
+
+// ReadNow stops the running step, so that the agent reads the messages that
+// wait. The work continues.
+func (m *Manager) ReadNow(ctx context.Context, convID string) error {
+	s, err := m.liveSession(convID, "")
+	if err != nil {
+		return err
+	}
+	if !s.unread.Waits() {
+		return fmt.Errorf("%w: no message waits in this chat", errConflict)
+	}
+	for id := range s.pendingPermissions() {
+		if err := s.answer(ctx, id, "deny", "Read the new message of the person first."); err != nil && !errors.Is(err, errPermissionUnknown) {
+			return err
+		}
+	}
+	s.readNow.Store(true)
+	if err := s.sess.Interrupt(ctx); err != nil {
+		s.readNow.Store(false)
 		return fmt.Errorf("could not interrupt: %w", err)
 	}
 	return nil
@@ -528,6 +557,7 @@ func (m *Manager) closeWith(ctx context.Context, convID, reason string) error {
 		_, _ = m.store.Update(ctx, convID, func(r *Record) { r.Status = StatusClosed })
 		return nil
 	}
+	m.endWait(convID, eventDropped, runs.PendingIDs(s.unread.Take()))
 	s.close(ctx)
 	_, _ = m.store.Update(ctx, convID, func(r *Record) {
 		r.Status = StatusClosed
@@ -857,7 +887,7 @@ func convMsg(c conversations.Message) wire.Message {
 		ID: c.ID, ConversationID: c.ConversationID, Role: c.Role,
 		Connector: c.Connector, Instance: c.Instance, Room: c.Room, Thread: c.Thread, Text: c.Text,
 		TurnIndex: c.TurnIndex, IdempotencyKey: c.IdempotencyKey, CreatedAt: c.CreatedAt,
-		Attachments: c.Attachments,
+		Attachments: c.Attachments, Files: c.Files,
 	}
 }
 
@@ -956,11 +986,15 @@ func (m *Manager) skillsFor(ctx context.Context, workspaceID string, names []str
 // the current turn. A held prompt starts the next turn when this one ends.
 // Neither changes the status.
 func (m *Manager) sendDuringTurn(ctx context.Context, s *session, msg conversations.Message, in wire.PromptInput) (wire.PromptResult, error) {
-	text := s.takePrompt(in)
+	text, turns := s.takePrompt(in), s.unread.Turns()
 	delivery, err := s.send(ctx, text, in.Attachments)
 	if err != nil {
 		s.appendSendError(fmt.Sprintf("could not send the prompt: %v", err))
-		return wire.PromptResult{}, fmt.Errorf("could not send the prompt: %w", err)
+		return wire.PromptResult{}, errors.Join(fmt.Errorf("could not send the prompt: %w", err), m.conv.MarkUndelivered(context.WithoutCancel(ctx), msg.ID))
+	}
+	read := false
+	if delivery != agentwire.DeliveryPrompted && msg.ID != "" {
+		read = s.unread.AddSent(runs.Pending{MessageID: msg.ID, Text: text, Attachments: in.Attachments, Held: delivery == agentwire.DeliveryHeld}, turns)
 	}
 	rec, _ := m.store.Get(ctx, s.convID)
 	turn := rec.Turn
@@ -977,6 +1011,11 @@ func (m *Manager) sendDuringTurn(ctx context.Context, s *session, msg conversati
 		_, _ = m.store.Update(ctx, s.convID, func(r *Record) { r.Prompts++ })
 	}
 	s.appendUserEvent(turn, msg.ID, in, delivery)
+	if read {
+		m.endWait(s.convID, eventRead, []string{msg.ID})
+	} else if delivery != agentwire.DeliveryPrompted {
+		m.publishActivity(s.convID)
+	}
 	s.resetIdleTimer()
 	rec, _ = m.store.Get(ctx, s.convID)
 	return wire.PromptResult{Message: convMsg(msg), Status: rec.Status, Delivery: string(delivery)}, nil
@@ -1082,6 +1121,14 @@ func (m *Manager) attach(ctx context.Context, rec Record, id string, seq uint64)
 		s.lastChannel, s.headless = user.Connector, headless
 	}
 	s.wireTurn, s.seq = rec.Turn, seq
+	waiting, err := m.waiting(ctx, rec.ConversationID)
+	if err != nil {
+		s.cancel()
+		return err
+	}
+	for _, p := range waiting {
+		s.unread.Add(p)
+	}
 	sess, err := visor.Follow(ctx, host, vs, seq)
 	if err != nil {
 		s.cancel()
@@ -1154,7 +1201,13 @@ func (m *Manager) resumePaused(ctx context.Context, rec Record) error {
 		// command line have a person who answers permissions.
 		in.Headless = user.Connector != conversations.ChannelUI && user.Connector != conversations.ChannelCLI
 	}
-	if p := m.unreadPrompt(ctx, rec.ConversationID); p != "" {
+	missed, ids, err := m.missed(ctx, rec.ConversationID)
+	if err != nil {
+		return err
+	}
+	if missed != "" {
+		in.Text = strings.TrimSpace(in.Text + "\n\n" + missed)
+	} else if p := m.unreadPrompt(ctx, rec.ConversationID); p != "" {
 		in.Text = p
 	}
 
@@ -1175,6 +1228,7 @@ func (m *Manager) resumePaused(ctx context.Context, rec Record) error {
 		_ = m.closeWith(ctx, rec.ConversationID, "error")
 		return err
 	}
+	m.endWait(rec.ConversationID, eventRead, ids)
 	s.resetIdleTimer()
 	if delivery == agentwire.DeliveryPrompted {
 		s.armStart()

@@ -56,6 +56,18 @@ func TestConversationActivity(t *testing.T) {
 	// An event of an older version has no action.
 	r.s.runs.AddEvent(ctx, run.ID, "tool", "wire", map[string]string{"id": "t0", "name": "Bash", "input": `{"command":"private-cmd"}`, "status": "started"})
 	r.s.runs.AddEvent(ctx, run.ID, "tool", "wire", map[string]string{"id": "t1", "name": "WebSearch", "input": `{"query":"prices"}`, "status": "started", "verb": "search_web", "subject": "prices"})
+	// An older event with a label, with a web address in the label, and the frames of a Grok read.
+	r.s.runs.AddEvent(ctx, run.ID, "tool", "wire", map[string]string{"id": "t2", "name": "Bash", "input": `{"command":"private-cmd"}`, "label": "Count the rows", "status": "started"})
+	r.s.runs.AddEvent(ctx, run.ID, "tool", "wire", map[string]string{"id": "t3", "name": "WebFetch", "input": `{"url":"https://a.com/private-path"}`, "label": "Read a.com/private-path", "status": "started"})
+	read := `{"target_file":"/private-dir/q3.md"}`
+	for _, d := range []map[string]string{
+		{"name": "read_file", "input": read, "verb": "read_file", "subject": "q3.md"},
+		{"name": "Read `/private-dir/q3.md`", "input": read, "label": "Read `/private-dir/q3.md`", "verb": "step"},
+		{"name": "tool", "verb": "step"},
+	} {
+		d["id"], d["status"] = "t4", "started"
+		r.s.runs.AddEvent(ctx, run.ID, "tool", "wire", d)
+	}
 	r.wake(t, agent)
 
 	path := "/v1/conversations/" + agent.ID + "/activity"
@@ -64,10 +76,13 @@ func TestConversationActivity(t *testing.T) {
 	if code != http.StatusOK || json.Unmarshal([]byte(body), &got) != nil {
 		t.Fatalf("member: %d %s", code, body)
 	}
-	if want := "working: step search_web queued:"; got.actions() != want {
-		t.Errorf("agent chat = %q, want %q", got.actions(), want)
+	if want := "working: step search_web step step read_file queued:"; got.actions() != want {
+		t.Fatalf("agent chat = %q, want %q", got.actions(), want)
 	}
-	for _, private := range []string{"private-cmd", `"input"`, `"output"`} {
+	if items := got.Works[0].Items; items[2].Subject != "Count the rows" || items[3].Subject != "" || items[4].Subject != "q3.md" {
+		t.Errorf("subjects = %+v", items)
+	}
+	for _, private := range []string{"private-", `"input"`, `"output"`} {
 		if strings.Contains(body, private) {
 			t.Errorf("activity gives %s: %s", private, body)
 		}
@@ -98,6 +113,10 @@ func TestConversationActivity(t *testing.T) {
 		{Type: "tool", Tool: &assistant.Tool{ID: "a1", Name: "Read", Input: `{"file_path":"/tmp/notes.txt"}`, Status: "started"}},
 		{Type: "tool", Tool: &assistant.Tool{ID: "a1", Status: "completed", Output: "private-text"}},
 		{Type: "tool", Tool: &assistant.Tool{ID: "a2", Name: "Bash", Input: `{"command":"private-cmd","description":"Count the lessons"}`, Status: "completed"}},
+		{Type: "tool", Tool: &assistant.Tool{ID: "a3", Name: "List `/private-dir`", Kind: "search", Input: `{"target_directory":"/private-dir"}`, Status: "completed"}},
+		{Type: "tool", Tool: &assistant.Tool{ID: "a4", Name: "Edit `/private-dir/a.md`", Kind: "edit", Input: `{"file_path":"/private-dir/a.md"}`, Status: "completed"}},
+		{Type: "tool", Tool: &assistant.Tool{ID: "a5", Name: "todo_write", Kind: "edit", Input: `{}`, Status: "completed"}},
+		{Type: "tool", Tool: &assistant.Tool{ID: "a6", Name: "sling__database", Kind: "mcp", Input: `{"tool_name":"x"}`, Status: "completed"}},
 	} {
 		if _, err := r.s.asstStore.AppendEvent(ctx, assist.ID, &e); err != nil {
 			t.Fatal(err)
@@ -105,10 +124,79 @@ func TestConversationActivity(t *testing.T) {
 	}
 	got = activityBody{}
 	r.get(t, "/v1/conversations/"+assist.ID+"/activity", &got)
-	if want := "done: read_file step"; got.actions() != want || got.Works[0].Items[0].Subject != "notes.txt" ||
-		got.Works[0].Items[1].Subject != "Count the lessons" {
+	if want := "done: read_file step search_files save_file use_connection"; got.actions() != want || got.Works[0].Items[0].Subject != "notes.txt" ||
+		got.Works[0].Items[1].Subject != "Count the lessons" || got.Works[0].Items[2].Subject != "" ||
+		got.Works[0].Items[3].Subject != "a.md" || got.Works[0].Items[4].Subject != "sling" {
 		t.Errorf("assistant chat = %+v, want %q", got.Works, want)
 	}
+
+	// One message joins the work, and the next one waits for its end.
+	waits := r.chat(t, "", "ui", "waits")
+	if err := r.s.asstStore.Create(ctx, assistant.Record{ConversationID: waits.ID, WorkspaceID: r.home, Harness: "claude",
+		Mode: assistant.ModeAsk, Status: assistant.StatusRunning, ActorTokenHash: runs.HashActorToken("t2")}); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range []assistant.Event{
+		{Type: "user", Delivery: "prompted"},
+		{Type: "user", Delivery: "steered", MessageID: "m1", Unread: true},
+		{Type: "read", MessageID: "m1"},
+		{Type: "user", Delivery: "steered", MessageID: "m2", Unread: true},
+		{Type: "result", Result: &assistant.Result{Subtype: "success"}},
+	} {
+		if _, err := r.s.asstStore.AppendEvent(ctx, waits.ID, &e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, body = r.as(t, local, http.MethodGet, "/v1/conversations/"+waits.ID+"/activity", "")
+	if !strings.Contains(body, `"verb":"read_message","message_id":"m1"`) || !strings.Contains(body, `"unread":[{"message_id":"m2","held":false}]`) ||
+		strings.Count(body, `"state":`) != 2 {
+		t.Errorf("messages that wait = %s", body)
+	}
+}
+
+func TestConversationReadNow(t *testing.T) {
+	r := newChatRig(t)
+	ctx := t.Context()
+	r.s.runs.SetCLIDriver(agentwire.FakeDriver{NoSteer: true, Script: `trap 'stopped=1' TERM; read -r line; ` +
+		`echo '{"type":"init","session_id":"s1"}'; while [ -z "$stopped" ]; do sleep 0.02; done; ` +
+		`echo '{"type":"result","subtype":"error_during_execution","is_error":true,"text":"interrupted"}'; ` +
+		`read -r next; echo '{"type":"assistant","text":"noted"}'; echo '{"type":"result","subtype":"success"}'; read -r last`})
+	agent, assist := r.chat(t, r.agent, "ui", "agent"), r.chat(t, "", "ui", "")
+	opts := runs.LaunchOpts{CreateOpts: r.runOpts(agent), Prompt: "go"}
+	opts.KeepAliveMS, opts.WorkingDir = 60_000, t.TempDir()
+	if _, _, err := r.s.runs.CreateAndLaunch(ctx, opts); err != nil {
+		t.Fatal(err)
+	}
+	readNow := func(c *conversations.Conversation, want int) {
+		t.Helper()
+		if code, body := r.as(t, local, http.MethodPost, "/v1/conversations/"+c.ID+"/read-now", ""); code != want {
+			t.Fatalf("read now: %d %s, want %d", code, body, want)
+		}
+	}
+	readNow(agent, http.StatusConflict)
+	readNow(assist, http.StatusConflict)
+
+	res, err := r.s.conv.Send(ctx, agent.ID, conversations.SendOpts{Text: "also this"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	works := func() string {
+		t.Helper()
+		code, body := r.as(t, local, http.MethodGet, "/v1/conversations/"+agent.ID+"/activity", "")
+		if code != http.StatusOK {
+			t.Fatalf("activity: %d %s", code, body)
+		}
+		return body
+	}
+	if want := `"unread":[{"message_id":"` + res.Message.ID + `","held":true}]`; !strings.Contains(works(), want) {
+		t.Fatalf("activity = %s, want %s", works(), want)
+	}
+	readNow(agent, http.StatusNoContent)
+	waittest.Until(t, "the read", func() bool {
+		body := works()
+		return !strings.Contains(body, `"unread"`) && strings.Contains(body, `"verb":"read_message","message_id":"`+res.Message.ID+`"`)
+	})
+	readNow(agent, http.StatusConflict)
 }
 
 func TestConversationStop(t *testing.T) {

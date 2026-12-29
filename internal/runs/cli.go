@@ -15,8 +15,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/oklog/ulid/v2"
 	agentvisor "github.com/trebi-ai/agent-visor"
 	agentwire "github.com/trebi-ai/agent-wire"
 	"github.com/trebi-ai/agent-wire/sessionuse"
@@ -69,6 +71,13 @@ type cliRun struct {
 	stalled        bool
 	// stopped marks a turn that a person stopped.
 	stopped bool
+	// unread holds the messages that the agent did not read. readNow marks an
+	// interrupt for them, and ownTurn ends the wait for a turn of the harness.
+	unread  Unread
+	readNow atomic.Bool
+	ownTurn *time.Timer
+	// detached marks a session that this daemon left to the next one.
+	detached atomic.Bool
 	// lastText is the assistant text since the last tool call.
 	lastText string
 	// uses folds the tool calls of the session into what it used.
@@ -80,7 +89,7 @@ type cliRun struct {
 	// seq is the last visor event that the pump handled. replay is the last
 	// event that a daemon before this one handled: the pump only reads the
 	// events up to it.
-	seq    uint64
+	seq    atomic.Uint64
 	replay uint64
 }
 
@@ -468,7 +477,9 @@ func (s *Service) launchCLI(ctx context.Context, opts LaunchOpts) (*Run, error) 
 		return s.launchPane(ctx, opts)
 	}
 	resuming := opts.ResumeSessionID != ""
+	from := time.Now()
 	plan, err := preparePlan(tool, command, &opts)
+	opts.times.add("plan", from)
 	if err != nil {
 		return nil, err
 	}
@@ -501,6 +512,7 @@ func (s *Service) launchCLI(ctx context.Context, opts LaunchOpts) (*Run, error) 
 	if _, isFake := drv.(agentwire.FakeDriver); !isFake {
 		// The probe spawns a vendor process; a canceled HTTP request must not
 		// be recorded as an auth failure.
+		from := time.Now()
 		probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		st := tool.ProbeAuth(probeCtx)
 		if !st.OK() {
@@ -513,6 +525,7 @@ func (s *Service) launchCLI(ctx context.Context, opts LaunchOpts) (*Run, error) 
 		// a login that is really gone fails it with the vendor error.
 		timedOut := probeCtx.Err() != nil
 		cancel()
+		opts.times.add("auth", from)
 		if st.LoggedOut() && !timedOut {
 			hint := st.Hint
 			if hint == "" {
@@ -617,7 +630,7 @@ func (s *Service) launchCLI(ctx context.Context, opts LaunchOpts) (*Run, error) 
 		return got, nil
 	}
 	cr := &cliRun{sess: sess, harness: tool.Name(), tracker: agentwire.NewTracker(), turn: run.TurnCount, done: make(chan struct{}),
-		uses: sessionuse.NewFold(s.foldOptions(ctx, run))}
+		unread: Unread{Harness: tool.Name()}, uses: sessionuse.NewFold(s.foldOptions(ctx, run))}
 	if !s.registerCLIRun(run.ID, cr) {
 		closeCLISession(sess)
 		return s.Get(ctx, run.ID)
@@ -627,7 +640,7 @@ func (s *Service) launchCLI(ctx context.Context, opts LaunchOpts) (*Run, error) 
 
 	go s.pumpCLI(run.ID, opts, cr)
 
-	if _, err := s.promptCLI(ctx, run.ID, cr, agentwire.Prompt{Text: body, Kind: kindOrDefault(opts.Kind)}, opts.Attachments, origin); err != nil {
+	if _, err := s.promptCLI(ctx, run.ID, cr, kindOrDefault(opts.Kind), ChatMessage{Text: body, Attachments: opts.Attachments}, origin); err != nil {
 		s.appendRunLog(run.ID, "prompt write failed: "+err.Error())
 		_ = s.TerminateTurn(ctx, run.ID, cr.turn, StatusFailed, EndLaunch, nil)
 		s.unregisterCLIRun(run.ID, cr)
@@ -661,6 +674,7 @@ const (
 	OriginMemoryFix  = "memory_fix"
 	OriginOutputsFix = "outputs_fix"
 	OriginCoalesce   = "coalesce"
+	OriginReadNow    = "read_now"
 )
 
 // origin is the prompt origin of the first prompt of a turn with reason r.
@@ -681,13 +695,16 @@ func (r RunReason) origin(resuming bool) string {
 
 // promptCLI writes one prompt with agentwire.Send and records it as a user
 // event. The vendors do not echo a prompt, so this event is the only record.
-// A harness without images gets the image paths in the text.
-func (s *Service) promptCLI(ctx context.Context, runID string, cr *cliRun, p agentwire.Prompt, atts uploads.Attachments, origin string) (agentwire.Delivery, error) {
-	text := p.Text
-	if len(atts) > 0 && takesImages(cr.harness) {
-		p.Attachments = atts.Wire()
-	} else {
-		p.Text = atts.Inline(text)
+// The paths of the files are in the text. A harness without images gets the
+// image paths there too.
+func (s *Service) promptCLI(ctx context.Context, runID string, cr *cliRun, kind string, m ChatMessage, origin string) (agentwire.Delivery, error) {
+	text, atts := m.Text, m.Attachments
+	if origin == OriginMessage && s.SessionState(runID) == SessionRunning {
+		text = addedNote + "\n\n" + text
+	}
+	p := agentwire.Prompt{Text: atts.Inline(text), Kind: kind}
+	if takesImages(cr.harness) {
+		p.Attachments, p.Text = atts.Wire(), atts.Files().Inline(text)
 	}
 	cr.sendMu.Lock()
 	defer cr.sendMu.Unlock()
@@ -695,6 +712,7 @@ func (s *Service) promptCLI(ctx context.Context, runID string, cr *cliRun, p age
 		return "", fmt.Errorf("run %s: %w", runID, ErrNotRunning)
 	}
 	cr.setStopped(false) // the mark of a stop ends at the next prompt
+	turns, after := cr.unread.Turns(), cr.seq.Load()
 	d, err := cr.sess.Send(ctx, p)
 	if errors.Is(err, agentwire.ErrUnsupported) && len(p.Attachments) > 0 {
 		p.Attachments, p.Text = nil, atts.Inline(text)
@@ -711,12 +729,27 @@ func (s *Service) promptCLI(ctx context.Context, runID string, cr *cliRun, p age
 		cr.stopKeepAlive()
 		s.SetSessionState(ctx, runID, SessionRunning, "wire")
 	}
-	detail := map[string]string{"text": s.clip(runID, text, maxMessageEventBytes), "origin": origin, "delivery": string(d)}
-	if len(atts) > 0 {
-		detail["attachments"] = strings.Join(atts.IDs(), ",")
+	detail := map[string]string{"text": s.clip(runID, m.Text, maxMessageEventBytes), "origin": origin, "delivery": string(d)}
+	addFiles(detail, atts)
+	if d != agentwire.DeliveryPrompted && (origin == OriginMessage || origin == OriginCoalesce) {
+		s.addUnread(ctx, runID, cr, Pending{
+			MessageID: cmp.Or(m.ID, ulid.Make().String()), Text: m.Text, Attachments: atts, Held: d == agentwire.DeliveryHeld, after: after,
+		}, turns, detail)
 	}
 	s.AddEvent(ctx, runID, "user", "trebi", detail)
 	return d, nil
+}
+
+// addFiles puts the files of a message in the detail of its user event.
+func addFiles(detail map[string]string, atts uploads.Attachments) {
+	images, files := atts.Split()
+	if len(images) > 0 {
+		detail["attachments"] = strings.Join(images, ",")
+	}
+	if len(files) > 0 {
+		b, _ := json.Marshal(files) // plain fields always encode
+		detail["files"] = string(b)
+	}
 }
 
 // takesImages reports whether a harness takes image attachments on the
@@ -948,14 +981,19 @@ func (s *Service) pumpCLI(runID string, opts LaunchOpts, cr *cliRun) {
 	start := time.Now()
 	for ve := range cr.sess.Events() {
 		ev := ve.Event
+		// A message that a replayed event shows as read has no event yet.
+		s.noteMessages(ctx, runID, eventMessageRead, cr.unread.Observe(ve))
 		if ve.Seq != 0 && ve.Seq <= cr.replay {
 			cr.replayEvent(ev, opts.Model)
 			continue
 		}
-		cr.seq = max(cr.seq, ve.Seq)
+		cr.seq.Store(max(cr.seq.Load(), ve.Seq))
 		// A delta writes no checkpoint: after a crash, a few deltas come twice.
 		if !ev.Delta {
-			s.setRunVisorSeq(ctx, runID, cr.seq)
+			s.setRunVisorSeq(ctx, runID, cr.seq.Load())
+		}
+		if cr.ownTurn != nil && (ev.Type == agentwire.EventInit || ev.Type == agentwire.EventAssistant || ev.Type == agentwire.EventThought || ev.Type == agentwire.EventTool) {
+			cr.ownTurn.Stop()
 		}
 		snap := cr.tracker.Observe(ev)
 		cr.addUse(ev)
@@ -1007,8 +1045,10 @@ func (s *Service) pumpCLI(runID string, opts LaunchOpts, cr *cliRun) {
 			s.handleCLIPermission(ctx, runID, cr, ev)
 		case agentwire.EventError:
 			if ev.Code == agentwire.CodeHeldPromptDropped {
-				cr.takeHeld()
-				s.AddEvent(ctx, runID, "message.dropped", "wire", map[string]string{"text": s.clip(runID, ev.Text, maxMessageEventBytes)})
+				// giveBack handles each message of a person.
+				if cr.takeHeld() && !cr.unread.Waits() {
+					s.AddEvent(ctx, runID, eventMessageDropped, "wire", map[string]string{"text": s.clip(runID, ev.Text, maxMessageEventBytes)})
+				}
 				continue
 			}
 			if ev.Code == agentwire.CodeEventsDropped {
@@ -1037,6 +1077,7 @@ func (s *Service) pumpCLI(runID string, opts LaunchOpts, cr *cliRun) {
 	s.noteFragments(ctx, runID, cr.sess.ID(), start)
 	s.saveUses(ctx, runID, cr)
 	s.afterCLIExit(ctx, runID, opts, cr, sawResult, lastErr)
+	s.giveBack(ctx, runID, cr)
 }
 
 // saveUses stores what the session used as the rows of its part,
@@ -1132,25 +1173,26 @@ func (s *Service) addCLIToolEvent(ctx context.Context, runID string, ev agentwir
 		"name": ev.Tool.Name, "status": ev.Tool.Status,
 		"id": ev.Tool.ID, "input": s.clip(runID, ev.Tool.Input, 500), "output": s.clip(runID, ev.Tool.Output, 500),
 	}
+	kind := cmp.Or(ev.Tool.Kind, agentwire.ClassifyTool(ev.Tool.Name))
 	// The label and the action come from the full input, before the cut.
 	if name := ev.Tool.Name; name != "" {
 		// Codex and OpenCode name an MCP tool with no server.
 		if ev.Tool.Server != "" {
 			name = "mcp__" + ev.Tool.Server + "__" + ev.Tool.ServerTool
 		}
-		if verb, subject := agentcli.ActionOf(name, s.Redactor(runID).String(ev.Tool.Input)); verb != "" {
+		if verb, subject := agentcli.ActionOf(name, kind, s.Redactor(runID).String(ev.Tool.Input)); verb != "" {
 			detail["verb"], detail["subject"] = string(verb), subject
 		}
 	}
 	if ev.Tool.Input != "" {
 		detail["label"] = agentcli.StepLabel(ev.Tool.Name, ev.Tool.Input)
-		detail["kind"] = cmp.Or(string(ev.Tool.Kind), string(agentwire.ClassifyTool(ev.Tool.Name)))
+		detail["kind"] = string(kind)
 	}
 	s.AddEvent(ctx, runID, "tool", "wire", detail)
 	if s.missing == nil || ev.Tool.Output == "" {
 		return
 	}
-	if cmp.Or(ev.Tool.Kind, agentwire.ClassifyTool(ev.Tool.Name)) != agentwire.ToolExec {
+	if kind != agentwire.ToolExec {
 		return
 	}
 	if cmd, ok := notFoundCommand(ev.Tool.Output); ok && !slices.Contains(needs, cmd) {
@@ -1231,6 +1273,9 @@ func turnsOf(evs []RunEvent) []agentcli.Turn { //nolint:gocyclo,funlen // one sw
 		if call.Verb == "" && !agentcli.QuietTool(call.Name) {
 			call.Verb = agentcli.VerbStep
 		}
+		if call.Verb == agentcli.VerbStep && call.Subject == "" && d["label"] != "" {
+			call.Subject = agentcli.StoredSubject(call.Name, d["label"])
+		}
 		return call
 	}
 	var pending []*pendingTool
@@ -1242,10 +1287,13 @@ func turnsOf(evs []RunEvent) []agentcli.Turn { //nolint:gocyclo,funlen // one sw
 		}
 		switch ev.Kind {
 		case "user":
-			if d["text"] != "" || d["attachments"] != "" {
-				turn := agentcli.Turn{Role: "user", Text: d["text"], At: ev.At, Origin: d["origin"], Delivery: d["delivery"]}
+			if d["text"] != "" || d["attachments"] != "" || d["files"] != "" {
+				turn := agentcli.Turn{Role: "user", Text: d["text"], At: ev.At, Origin: d["origin"], Delivery: d["delivery"], MessageID: d["message_id"], Unread: d["unread"] == "true"}
 				if ids := d["attachments"]; ids != "" {
 					turn.Attachments = strings.Split(ids, ",")
+				}
+				if d["files"] != "" {
+					_ = json.Unmarshal([]byte(d["files"]), &turn.Files) // addFiles writes it
 				}
 				turns = append(turns, turn)
 			}
@@ -1284,8 +1332,16 @@ func turnsOf(evs []RunEvent) []agentcli.Turn { //nolint:gocyclo,funlen // one sw
 					continue
 				}
 				if open := byID[id]; open != nil {
-					open.call = toolCall(d)
-					open.at = ev.At
+					// Grok sends updates with a title for a name, and then with no name and no input.
+					if d["input"] == "" {
+						open.call.Output = cmp.Or(d["output"], open.call.Output)
+						continue
+					}
+					next := toolCall(d)
+					if next.Verb == agentcli.VerbStep && open.call.Verb != agentcli.VerbStep {
+						next.Verb, next.Subject = open.call.Verb, open.call.Subject
+					}
+					open.call, open.at = next, ev.At
 					continue
 				}
 				open := &pendingTool{call: toolCall(d), at: ev.At}
@@ -1431,13 +1487,7 @@ func (s *Service) finishCLIResult(ctx context.Context, runID string, opts Launch
 	cr.result = res
 	s.setRunSessionID(ctx, runID, cr.turn, res.SessionID)
 	tokens := cr.addUsage(cr.tokenUsage(res, opts.Model))
-	if cr.takeHeld() {
-		// agentwire sent the held messages at this result: the session runs
-		// the next vendor turn.
-		cr.tracker.PromptWritten()
-		cr.stopKeepAlive()
-		cr.setStopped(false)
-		s.AddEvent(ctx, runID, eventTurnStarted, "wire", nil)
+	if s.nextVendorTurn(ctx, runID, cr, res) {
 		cr.result = nil
 		return
 	}
@@ -1486,7 +1536,7 @@ func (s *Service) finishCLIResult(ctx context.Context, runID string, opts Launch
 			if cr.memoryFix < maxMemoryFixes {
 				cr.memoryFix++
 				s.requestMemoryFix(ctx, runID, "wire", cr.memoryFix, issues)
-				if _, err := s.promptCLI(ctx, runID, cr, agentwire.Prompt{Text: cliFixMessage(issues), Kind: "memory_fix"}, nil, OriginMemoryFix); err != nil {
+				if _, err := s.promptCLI(ctx, runID, cr, "memory_fix", ChatMessage{Text: cliFixMessage(issues)}, OriginMemoryFix); err != nil {
 					s.recordMemoryInvalid(ctx, run, issues, "wire")
 					s.terminateCLI(ctx, runID, cr, StatusFailed, EndLaunch, tokens)
 					return
@@ -1505,7 +1555,7 @@ func (s *Service) finishCLIResult(ctx context.Context, runID string, opts Launch
 		if fix {
 			text := outputsFixMessage(cur.OutputSpec, problems, "")
 			if s.requestOutputsFix(ctx, cur, "wire", problems, text) == nil {
-				if _, err := s.promptCLI(ctx, runID, cr, agentwire.Prompt{Text: text, Kind: "outputs_fix"}, nil, OriginOutputsFix); err == nil {
+				if _, err := s.promptCLI(ctx, runID, cr, "outputs_fix", ChatMessage{Text: text}, OriginOutputsFix); err == nil {
 					cr.result = nil
 					return
 				}
@@ -1526,6 +1576,41 @@ func (s *Service) finishCLIResult(ctx context.Context, runID string, opts Launch
 	s.terminateCLI(ctx, runID, cr, StatusComplete, EndResult, tokens)
 }
 
+// nextVendorTurn reports whether the session continues after a result with the
+// messages that the turn did not read. agentwire sends the held messages at
+// the result, and Claude starts a turn with the joined ones. After a read-now,
+// the daemon sends the joined ones to any other harness.
+func (s *Service) nextVendorTurn(ctx context.Context, runID string, cr *cliRun, res *agentwire.Result) bool {
+	readNow, held := cr.readNow.Swap(false), cr.takeHeld()
+	own := cr.unread.OwnTurn() && (readNow || !res.IsError)
+	next := held || own // the harness starts the turn
+	if !next && (!readNow || !res.IsError) {
+		return false
+	}
+	if next {
+		cr.tracker.PromptWritten()
+		cr.stopKeepAlive()
+		cr.setStopped(false)
+	}
+	if !readNow {
+		s.AddEvent(ctx, runID, eventTurnStarted, "wire", nil)
+	} else if err := s.expireApprovals(ctx, runID); err != nil { // the work continues
+		s.log.Warn("expire approvals", "id", runID, "err", err)
+	}
+	if own {
+		s.awaitOwnTurn(runID, cr)
+		return true
+	}
+	if !readNow || held && !cr.unread.Joined() {
+		return true
+	}
+	if err := s.sendUnread(ctx, runID, cr); err != nil {
+		s.log.Warn("send the unread messages", "run", runID, "error", err)
+		return held
+	}
+	return true
+}
+
 // idleCLI keeps the session of an ended turn for the next prompt.
 func (s *Service) idleCLI(ctx context.Context, runID string, cr *cliRun) {
 	cr.restartKeepAlive(time.Now())
@@ -1541,6 +1626,8 @@ func (s *Service) Interrupt(ctx context.Context, runID string) error {
 		return fmt.Errorf("interrupt run %s: %w", runID, ErrNotRunning)
 	}
 	cr.setStopped(true)
+	cr.readNow.Store(false)
+	s.markSeen(ctx, runID, cr.unread.TakeJoined())
 	s.AddEvent(ctx, runID, eventTurnStopped, "trebi", nil)
 	if err := cr.sess.Interrupt(ctx); err != nil {
 		cr.setStopped(false)
@@ -1625,6 +1712,7 @@ func (s *Service) terminateCLI(ctx context.Context, runID string, cr *cliRun, st
 	if err := s.TerminateTurn(ctx, runID, cr.turn, status, end, tokens); err != nil {
 		s.log.Warn("cli terminate", "run", runID, "error", err)
 	}
+	s.giveBack(ctx, runID, cr) // before the session can still read them
 	go func() {
 		_ = cr.sess.Close(context.Background())
 	}()
@@ -1639,7 +1727,7 @@ func (s *Service) afterCLIExit(ctx context.Context, runID string, opts LaunchOpt
 	if err != nil || run.Status.IsTerminal() || run.TurnCount != cr.turn {
 		return
 	}
-	if cr.isStopped() {
+	if cr.isStopped() || cr.readNow.Load() {
 		_ = s.TerminateTurn(ctx, runID, cr.turn, StatusExited, EndKill, cr.usageSoFar()) // as the other ends of this exit
 		return
 	}
@@ -1779,9 +1867,10 @@ func (s *Service) DetachCLIRuns(ctx context.Context) {
 	for id, cr := range live {
 		wg.Go(func() {
 			// The pump writes nothing after this.
+			cr.detached.Store(true)
 			cr.setTerminal()
 			cr.sess.Detach(ctx)
-			s.setRunVisorSeq(ctx, id, cr.seq)
+			s.setRunVisorSeq(ctx, id, cr.seq.Load())
 			s.unregisterCLIRun(id, cr)
 		})
 	}
@@ -1991,6 +2080,10 @@ func (s *Service) attachCLI(ctx context.Context, run *Run) error {
 	if !visor.Followable(sess.State) {
 		return fmt.Errorf("visor session %s is %s", id, sess.State)
 	}
+	unread, err := s.unreadSince(ctx, run.ID)
+	if err != nil {
+		return err
+	}
 	vs, err := visor.Follow(ctx, host, sess, 0)
 	if err != nil {
 		return err
@@ -1999,8 +2092,9 @@ func (s *Service) attachCLI(ctx context.Context, run *Run) error {
 	if s.memRes != nil {
 		opts.Memory = s.memRes.MemoryLaunchFor(ctx, run)
 	}
-	cr := &cliRun{sess: vs, harness: run.Harness, tracker: agentwire.NewTracker(), turn: run.TurnCount, done: make(chan struct{}), seq: seq, replay: seq,
-		uses: sessionuse.NewFold(s.foldOptions(ctx, run))}
+	cr := &cliRun{sess: vs, harness: run.Harness, tracker: agentwire.NewTracker(), turn: run.TurnCount, done: make(chan struct{}), replay: seq,
+		unread: Unread{Harness: opts.config().HarnessBase(run.Harness), list: unread}, uses: sessionuse.NewFold(s.foldOptions(ctx, run))}
+	cr.seq.Store(seq)
 	if !s.registerCLIRun(run.ID, cr) {
 		vs.Detach(ctx)
 		return errors.New("the daemon stops")
