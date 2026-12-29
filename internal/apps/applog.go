@@ -118,7 +118,8 @@ type AppLog struct {
 	redact redactSource
 	apps   logApps
 	now    func() time.Time
-	mu     sync.Mutex // one writer of a file at a time
+	// One writer of a file at a time. A page does not hold up a line of Trebi.
+	trebiMu, pageMu sync.Mutex
 
 	errMu    sync.Mutex
 	errors   map[string]*appErrors
@@ -133,56 +134,10 @@ func NewAppLog(r redactSource, a logApps) *AppLog {
 // NotifyErrors sets who hears of many errors. Call it before the apps run.
 func (l *AppLog) NotifyErrors(n errorNotifier) { l.notifier = n }
 
-// Write adds a line of Trebi, or of the page when x.Source says so.
+// Write adds a line of Trebi.
 func (l *AppLog) Write(ctx context.Context, artifactID string, x LogLine) error {
-	path, size := home.AppTrebiLogPath(artifactID), int64(trebiLogCap)
-	if x.Source == SourcePage {
-		path, size = home.AppPageLogPath(artifactID), pageLogCap
-	} else {
-		x.Source = SourceTrebi
-	}
-	hide := l.redact.Redactor(ctx, artifactID)
-	// Redact before the cut: a cut value does not match.
-	x.Msg = cutText(hide.String(x.Msg), msgCap)
-	x.Stack = cutText(hide.String(x.Stack), stackCap)
-	x.Err = cutText(hide.String(x.Err), stackCap)
-
-	defer l.count(ctx, artifactID, x.Level) // runs after the unlock: the notice reads the log
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	x.TS = l.now().UTC()
-	raw, err := json.Marshal(x)
-	if err != nil {
-		return err
-	}
-	raw = hide.Bytes(raw)
-	if len(raw) > streamlog.LineCap {
-		x.Fields = map[string]any{"cut": true}
-		if raw, err = json.Marshal(x); err != nil {
-			return err
-		}
-		raw = hide.Bytes(raw)
-	}
-	return streamlog.NewCapped(path, size).Append(x.TS, x.Source, string(raw))
-}
-
-// WritePage adds a line of a page of the app. The trace is the one of the line,
-// else the one of the call.
-func (l *AppLog) WritePage(ctx context.Context, artifactID, viewer string, in core.PageLogLine) error {
-	var fields map[string]any
-	_ = json.Unmarshal(in.Fields, &fields) // fields that are not an object are lost
-	// The page reports a held call as a failure. It only waits for a person.
-	if in.Event == "bridge.fail" && fields["code"] == artifacts.CodeHeld {
-		return nil
-	}
-	if in.URL != "" {
-		if fields == nil {
-			fields = map[string]any{}
-		}
-		fields["url"] = in.URL
-	}
-	return l.Write(ctx, artifactID, LogLine{Source: SourcePage, Level: serviceLevel(in.Level, LogInfo), Event: in.Event,
-		Msg: in.Msg, Trace: cmp.Or(in.Trace, TraceFrom(ctx)), Viewer: viewer, Err: in.Err, Stack: in.Stack, Fields: fields})
+	x.Source = SourceTrebi
+	return l.add(ctx, artifactID, &l.trebiMu, streamlog.NewCapped(home.AppTrebiLogPath(artifactID), trebiLogCap), []LogLine{x})
 }
 
 // writeTrebi writes a line of Trebi, also after ctx ended. A failed write goes to the daemon log.
@@ -310,6 +265,50 @@ func (l *AppLog) Detailed(ctx context.Context, artifactID string) bool {
 	return err == nil && !until.IsZero()
 }
 
+// writePages adds lines of pages of the app, and hides the secrets in them. Only the writer of Insights calls it.
+func (l *AppLog) writePages(ctx context.Context, artifactID string, lines []LogLine) error {
+	if len(lines) == 0 {
+		return nil
+	}
+	return l.add(ctx, artifactID, &l.pageMu, streamlog.NewCapped(home.AppPageLogPath(artifactID), pageLogCap), lines)
+}
+
+// add writes the lines, which are all of one source, to f.
+func (l *AppLog) add(ctx context.Context, artifactID string, mu *sync.Mutex, f streamlog.File, lines []LogLine) error {
+	hide := l.redact.Redactor(ctx, artifactID)
+	// Runs after the unlock: the notice reads the log.
+	defer func() {
+		for _, x := range lines {
+			l.count(ctx, artifactID, x.Level)
+		}
+	}()
+	mu.Lock()
+	defer mu.Unlock()
+	now := l.now().UTC()
+	rows := make([]string, len(lines))
+	for i := range lines {
+		x := &lines[i]
+		// Redact before the cut: a cut value does not match.
+		x.Msg = cutText(hide.String(x.Msg), msgCap)
+		x.Stack = cutText(hide.String(x.Stack), stackCap)
+		x.Err = cutText(hide.String(x.Err), stackCap)
+		x.TS = now
+		raw, err := json.Marshal(x)
+		if err != nil {
+			return err
+		}
+		if raw = hide.Bytes(raw); len(raw) > streamlog.LineCap {
+			x.Fields = map[string]any{"cut": true}
+			if raw, err = json.Marshal(x); err != nil {
+				return err
+			}
+			raw = hide.Bytes(raw)
+		}
+		rows[i] = string(raw)
+	}
+	return f.AppendAll(now, lines[0].Source, rows)
+}
+
 // count counts an error line of an app, and tells the notifier of a burst.
 func (l *AppLog) count(ctx context.Context, artifactID, level string) {
 	if level != LogError || l.notifier == nil {
@@ -406,6 +405,20 @@ func ParseServiceLine(stream, raw string) LogLine {
 		x.Msg = cmp.Or(x.Msg, x.Err, raw)
 	}
 	return x
+}
+
+// pageLine is a line of a page of the app. The trace is the one of the line, else the one of the call.
+func pageLine(viewer, trace string, in core.PageLogLine) LogLine {
+	var fields map[string]any
+	_ = json.Unmarshal(in.Fields, &fields) // fields that are not an object are lost
+	if in.URL != "" {
+		if fields == nil {
+			fields = map[string]any{}
+		}
+		fields["url"] = in.URL
+	}
+	return LogLine{Source: SourcePage, Level: serviceLevel(in.Level, LogInfo), Event: in.Event,
+		Msg: in.Msg, Trace: cmp.Or(in.Trace, trace), Viewer: viewer, Err: in.Err, Stack: in.Stack, Fields: fields}
 }
 
 // serviceLevel maps the level name of a service line, else def.

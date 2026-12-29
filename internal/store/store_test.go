@@ -296,3 +296,33 @@ func TestMigrateTooOld(t *testing.T) {
 		t.Errorf("backup files: %v", baks)
 	}
 }
+
+// TestOpenAux opens a file of its own two times, and then with one more step.
+func TestOpenAux(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "aux.db")
+	steps := []string{`CREATE TABLE a (n INTEGER)`, `ALTER TABLE a ADD COLUMN m INTEGER NOT NULL DEFAULT 7`, `UPDATE a SET n = n + m`}
+	open := func(steps []string, version int) *store.Store {
+		t.Helper()
+		s, err := store.OpenAux(path, steps)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = s.Close() })
+		if v, err := s.SchemaVersion(); err != nil || v != version {
+			t.Fatalf("version %d, want %d: %v", v, version, err)
+		}
+		return s
+	}
+	if _, err := open(steps[:2], 2).DB().Exec(`INSERT INTO a (n) VALUES (1)`); err != nil {
+		t.Fatal(err)
+	}
+	open(steps[:2], 2)
+	var n int
+	if err := open(steps, 3).DB().QueryRow(`SELECT n FROM a`).Scan(&n); err != nil || n != 8 {
+		t.Fatalf("n = %d: %v", n, err)
+	}
+	if _, err := store.OpenAux(path, nil); err == nil {
+		t.Fatal("a file with no schema opened")
+	}
+}

@@ -211,6 +211,12 @@ func AppTrebiLogPath(id string) string { return filepath.Join(AppDir(id), "logs"
 // AppPageLogPath is the log of the pages of one app.
 func AppPageLogPath(id string) string { return filepath.Join(AppDir(id), "logs", "page.jsonl") }
 
+// InsightsDB holds the usage and the problems of the apps.
+func InsightsDB() string { return filepath.Join(Base(), "app-insights.db") }
+
+// AppMapsDir holds the source maps of the built pages of the apps.
+func AppMapsDir() string { return filepath.Join(Base(), "cache", "app-maps") }
+
 // AppProcessPath records the process group of the last started service of one app.
 func AppProcessPath(id string) string { return filepath.Join(AppDir(id), "process.json") }
 

@@ -41,22 +41,16 @@ func Open() (*Store, error) {
 
 // OpenPath opens a database at path (tests use temp paths).
 func OpenPath(path string) (*Store, error) {
-	if err := ensureParent(path); err != nil {
-		return nil, err
+	return openPath(path, schema{base: baseVersion, baseSQL: baseSchema(), steps: migrations()})
+}
+
+// OpenAux opens a database of its own at path. Step i makes version i+1. A
+// step that shipped does not change.
+func OpenAux(path string, steps []string) (*Store, error) {
+	if len(steps) == 0 {
+		return nil, fmt.Errorf("opening %s: no schema", path)
 	}
-	// journal_size_limit cuts the WAL file back to 64 MiB after a checkpoint; a VACUUM or a large prune grows it.
-	dsn := fmt.Sprintf("file:%s?_txlock=immediate&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(1)&_pragma=journal_size_limit(67108864)", path)
-	d, err := sql.Open("sqlite", dsn)
-	if err != nil {
-		return nil, fmt.Errorf("opening %s: %w", path, err)
-	}
-	d.SetMaxOpenConns(8)
-	d.SetMaxIdleConns(8)
-	if err := migrate(d); err != nil {
-		_ = d.Close()
-		return nil, fmt.Errorf("migrating %s: %w", path, err)
-	}
-	return &Store{db: d, path: path, wake: make(chan struct{})}, nil
+	return openPath(path, schema{base: 1, baseSQL: steps[0], steps: steps[1:]})
 }
 
 func ensureParent(path string) error {
@@ -141,42 +135,11 @@ func ParseTS(s string) time.Time {
 // ErrSchemaTooOld stops the daemon on a database from before baseVersion.
 var ErrSchemaTooOld = errors.New("this Trebi database is from an older version and cannot be upgraded. Move ~/.trebi/trebi.db away and start Trebi again to make a new one")
 
-func migrate(d *sql.DB) error {
-	if _, err := d.Exec(`CREATE TABLE IF NOT EXISTS schema_migrations (
-		version    INTEGER PRIMARY KEY,
-		applied_at TEXT NOT NULL
-	)`); err != nil {
-		return err
-	}
-	var current int
-	if err := d.QueryRow(`SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Scan(&current); err != nil {
-		return err
-	}
-	if current > 0 && current < baseVersion {
-		return fmt.Errorf("%w (version %d)", ErrSchemaTooOld, current)
-	}
-	fresh := current == 0
-	if fresh {
-		if err := applyStep(d, baseVersion, baseSchema()); err != nil {
-			return err
-		}
-		if err := incrementalVacuum(d); err != nil {
-			return err
-		}
-		current = baseVersion
-	}
-	steps := migrations()
-	if !fresh && current < baseVersion+len(steps) {
-		if err := backup(d, current); err != nil {
-			return err
-		}
-	}
-	for i := current - baseVersion; i < len(steps); i++ {
-		if err := applyStep(d, baseVersion+1+i, steps[i]); err != nil {
-			return err
-		}
-	}
-	return nil
+// schema is the first schema of a database, and a step for each later version.
+type schema struct {
+	base    int
+	baseSQL string
+	steps   []string
 }
 
 // IncrementalVacuum gives the free pages of the database back to the file
@@ -321,6 +284,62 @@ func ContainsSQL(text string, cols ...string) (string, []any) {
 		args[i] = like
 	}
 	return "(" + strings.Join(conds, " OR ") + ")", args
+}
+
+func openPath(path string, s schema) (*Store, error) {
+	if err := ensureParent(path); err != nil {
+		return nil, err
+	}
+	// journal_size_limit cuts the WAL file back to 64 MiB after a checkpoint; a VACUUM or a large prune grows it.
+	dsn := fmt.Sprintf("file:%s?_txlock=immediate&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(1)&_pragma=journal_size_limit(67108864)", path)
+	d, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("opening %s: %w", path, err)
+	}
+	d.SetMaxOpenConns(8)
+	d.SetMaxIdleConns(8)
+	if err := migrate(d, s); err != nil {
+		_ = d.Close()
+		return nil, fmt.Errorf("migrating %s: %w", path, err)
+	}
+	return &Store{db: d, path: path, wake: make(chan struct{})}, nil
+}
+
+func migrate(d *sql.DB, s schema) error {
+	if _, err := d.Exec(`CREATE TABLE IF NOT EXISTS schema_migrations (
+		version    INTEGER PRIMARY KEY,
+		applied_at TEXT NOT NULL
+	)`); err != nil {
+		return err
+	}
+	var current int
+	if err := d.QueryRow(`SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Scan(&current); err != nil {
+		return err
+	}
+	if current > 0 && current < s.base {
+		return fmt.Errorf("%w (version %d)", ErrSchemaTooOld, current)
+	}
+	fresh := current == 0
+	if fresh {
+		if err := applyStep(d, s.base, s.baseSQL); err != nil {
+			return err
+		}
+		if err := incrementalVacuum(d); err != nil {
+			return err
+		}
+		current = s.base
+	}
+	if !fresh && current < s.base+len(s.steps) {
+		if err := backup(d, current); err != nil {
+			return err
+		}
+	}
+	for i := current - s.base; i < len(s.steps); i++ {
+		if err := applyStep(d, s.base+1+i, s.steps[i]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 //nolint:gochecknoglobals // immutable replacer

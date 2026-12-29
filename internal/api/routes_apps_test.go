@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -143,6 +144,7 @@ type appRig struct {
 	reviews *apps.Reviews
 	apl     *apps.Listener
 	signIn  *signin.Service
+	usage   *apps.Insights
 	ctx     context.Context
 	cancel  context.CancelFunc
 }
@@ -1137,10 +1139,10 @@ func TestServeAppBridgeNetworkViewer(t *testing.T) {
 func TestBridgeLogWrite(t *testing.T) {
 	r := startAppRig(t)
 	id := r.save(t, "shop", appFiles(appPageManifest, false), nil)
-	// write sends lines as the page of the owner, or of a person of the network, with the trace tr_call.
-	write := func(person string, lines ...string) (int, map[string]any) {
+	// send gives args to the log as the page of the owner, or of a person of the network, with the trace tr_call.
+	send := func(person, args string) (int, map[string]any) {
 		t.Helper()
-		body := `{"request":{"v":"trebi-artifact/1","type":"request","id":"l1","capability":"log","method":"log.write","args":{"lines":[` + strings.Join(lines, ",") + `]}}}`
+		body := `{"request":{"v":"trebi-artifact/1","type":"request","id":"l1","capability":"log","method":"log.write","args":{` + args + `}}}`
 		req := httptest.NewRequest(http.MethodPost, "/apps/shop/_trebi/bridge", strings.NewReader(body))
 		w := httptest.NewRecorder()
 		ctx := apps.WithTrace(t.Context(), "tr_call")
@@ -1155,6 +1157,10 @@ func TestBridgeLogWrite(t *testing.T) {
 		}
 		return w.Code, m
 	}
+	write := func(person string, lines ...string) (int, map[string]any) {
+		t.Helper()
+		return send(person, `"lines":[`+strings.Join(lines, ",")+`]`)
+	}
 	line := func(event string) string {
 		return `{"ts":"2026-01-01T00:00:00Z","level":"error","event":"` + event + `"}`
 	}
@@ -1163,13 +1169,20 @@ func TestBridgeLogWrite(t *testing.T) {
 		_, body, _ := doJSON(t, http.MethodGet, r.base+"/v1/apps/"+id+"/logs?"+query, nil)
 		return body
 	}
+	// The page does not wait for the writer.
+	written := func(query string, n int) map[string]any {
+		t.Helper()
+		var body map[string]any
+		waittest.Until(t, "the page lines", func() bool { body = logged(query); return len(rows(t, body)) >= n })
+		return body
+	}
 
 	code, m := write("", `{"ts":"2026-01-01T00:00:00Z","level":"error","event":"fetch.fail","trace":"tr_line","url":"/apps/shop/","fields":{"status":500}}`,
 		line("page.error"), `{"ts":"2026-01-01T00:00:00Z","level":"error","event":"bridge.fail","fields":{"code":"held"}}`)
 	if code != http.StatusOK {
 		t.Fatalf("the write: %d %v", code, m)
 	}
-	body := logged("source=page")
+	body := written("source=page", 2)
 	if len(rows(t, body)) != 2 {
 		t.Fatalf("the page lines, with no line of the held call: %v", body)
 	}
@@ -1195,8 +1208,21 @@ func TestBridgeLogWrite(t *testing.T) {
 			t.Errorf("the 61st line: %d %v", code, m)
 		}
 	}
-	if body = logged("source=page&q=log.dropped"); len(rows(t, body)) != 1 || item(t, body, 0)["viewer"] != "person:Ana" {
+	if body = written("source=page&q=log.dropped", 1); len(rows(t, body)) != 1 || item(t, body, 0)["viewer"] != "person:Ana" {
 		t.Errorf("the dropped line: %v", body)
+	}
+
+	// The events have a limit of their own.
+	events := func(n int) (int, map[string]any) {
+		return send("Ana", `"events":[`+strings.Join(slices.Repeat([]string{`{"kind":"page","route":"/apps/shop/"}`}, n), ",")+`]`)
+	}
+	for range 3 {
+		if code, m = events(40); code != http.StatusOK {
+			t.Fatalf("120 events: %d %v", code, m)
+		}
+	}
+	if code, m = events(1); code != http.StatusTooManyRequests {
+		t.Errorf("the 121st event: %d %v", code, m)
 	}
 
 	// A page on a content link has no log.
@@ -1751,6 +1777,14 @@ func startAppRig(t *testing.T) *appRig {
 	srv.BindAppRecords(rec)
 	srv.BindAppFiles(apps.NewFiles(r.apps, pool))
 	t.Cleanup(pool.CloseAll)
+	insightsDB, err := apps.OpenInsightsDB(home.InsightsDB())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.usage = apps.NewInsights(insightsDB, r.apps, func() string { return "UTC" })
+	srv.BindAppInsights(r.usage)
+	var tracking sync.WaitGroup
+	tracking.Go(func() { r.usage.Run(r.ctx) })
 	r.sup.StartAll(r.ctx)
 	r.signIn = signin.New(st, appPeople{})
 	r.apl = apps.NewListener(r.apps, art, apps.ListenerOptions{UIOrigins: func(node string) []string { return apps.UIOrigins("http", "0.0.0.0:7433", node) }, Tailnet: apps.NewTailnet(r.bin), Approvals: r.appr, Viewers: apps.NewViewers(appPeople{}), SignIn: r.signIn})
@@ -1771,6 +1805,8 @@ func startAppRig(t *testing.T) *appRig {
 		if err := r.sup.Wait(ctx); err != nil {
 			t.Errorf("a service did not stop: %v", err)
 		}
+		tracking.Wait()
+		_ = insightsDB.Close()
 	})
 
 	wsDir := t.TempDir()

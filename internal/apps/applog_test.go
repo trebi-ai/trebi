@@ -69,7 +69,11 @@ func TestAppLogReadMerge(t *testing.T) {
 	write := func(n int, x LogLine) {
 		t.Helper()
 		l.now = func() time.Time { return at(n) }
-		if err := l.Write(t.Context(), id, x); err != nil {
+		write := l.Write
+		if x.Source == SourcePage {
+			write = func(ctx context.Context, id string, x LogLine) error { return l.writePages(ctx, id, []LogLine{x}) }
+		}
+		if err := write(t.Context(), id, x); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -143,7 +147,7 @@ func TestAppLogErrorBurst(t *testing.T) {
 	page := func(n int) {
 		t.Helper()
 		for range n {
-			if err := l.Write(t.Context(), id, LogLine{Source: SourcePage, Level: LogError, Msg: "boom"}); err != nil {
+			if err := l.writePages(t.Context(), id, []LogLine{{Source: SourcePage, Level: LogError, Msg: "boom"}}); err != nil {
 				t.Fatal(err)
 			}
 		}

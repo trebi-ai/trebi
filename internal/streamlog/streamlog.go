@@ -45,14 +45,22 @@ func NewCapped(path string, size int64) File { return File{path: path, size: siz
 // Append appends one row to the stream log. At its cap it moves the log to
 // stream.jsonl.1 first. The caller serializes the calls.
 func (f File) Append(at time.Time, stream, line string) error {
-	if len(line) > LineCap {
-		line = line[:LineCap] + " [cut]"
+	return f.AppendAll(at, stream, []string{line})
+}
+
+// AppendAll is Append for many lines, with one write.
+func (f File) AppendAll(at time.Time, stream string, lines []string) error {
+	var b []byte
+	for _, line := range lines {
+		if len(line) > LineCap {
+			line = line[:LineCap] + " [cut]"
+		}
+		row, err := json.Marshal(Row{T: at.UTC().Format(time.RFC3339Nano), Stream: stream, Line: line})
+		if err != nil {
+			return err
+		}
+		b = append(append(b, row...), '\n')
 	}
-	b, err := json.Marshal(Row{T: at.UTC().Format(time.RFC3339Nano), Stream: stream, Line: line})
-	if err != nil {
-		return err
-	}
-	b = append(b, '\n')
 	path := f.path
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
