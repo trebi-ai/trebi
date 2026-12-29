@@ -5,8 +5,6 @@ import (
 	"slices"
 	"testing"
 
-	agentwire "github.com/trebi-ai/agent-wire"
-
 	"github.com/trebi-ai/trebi/internal/agentcli"
 	"github.com/trebi-ai/trebi/internal/uploads"
 )
@@ -34,7 +32,7 @@ func TestPromptCLIAttachments(t *testing.T) {
 			host := &stubHost{refuse: tc.refuse}
 			cr.sess, cr.harness = stubSession(host), tc.harness
 			ctx := context.Background()
-			if _, err := svc.promptCLI(ctx, run.ID, cr, agentwire.Prompt{Text: "look"}, atts, OriginMessage); err != nil {
+			if _, err := svc.promptCLI(ctx, run.ID, cr, "followup", ChatMessage{Text: "look", Attachments: atts}, OriginRequest); err != nil {
 				t.Fatal(err)
 			}
 			if len(host.inputs) != 1 {

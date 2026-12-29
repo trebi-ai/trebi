@@ -458,8 +458,13 @@ func TestSendFailureKeepsUserEventAndAddsError(t *testing.T) {
 	ctx := context.Background()
 	convID := env.conversation(t)
 
-	if _, err := env.mgr.Prompt(ctx, convID, promptInput("hi")); err == nil {
-		t.Fatal("expected the send to fail")
+	in := promptInput("hi")
+	in.IdempotencyKey = "k1"
+	// The retry sends the same message again, and adds no second user event.
+	for range 2 {
+		if _, err := env.mgr.Prompt(ctx, convID, in); err == nil {
+			t.Fatal("expected the send to fail")
+		}
 	}
 	events, err := env.mgr.Events(ctx, convID, 0, 200)
 	if err != nil {
@@ -477,8 +482,8 @@ func TestSendFailureKeepsUserEventAndAddsError(t *testing.T) {
 	if len(users) != 1 {
 		t.Fatalf("user events=%d, want 1", len(users))
 	}
-	if len(errs) != 1 {
-		t.Fatalf("error events=%d, want 1", len(errs))
+	if len(errs) != 2 {
+		t.Fatalf("error events=%d, want 2", len(errs))
 	}
 	if errs[0].Error == nil || errs[0].Error.Class != "send" ||
 		!strings.Contains(errs[0].Error.Message, "could not send the prompt") {
@@ -704,7 +709,9 @@ func (s *scriptSession) emit(e agentwire.Event) {
 
 // endTurn emits the result of the current turn. Held prompts then start the
 // next turn, as agent-wire does.
-func (s *scriptSession) endTurn() {
+func (s *scriptSession) endTurn() { s.finish(nil) }
+
+func (s *scriptSession) finish(res *agentwire.Result) {
 	s.mu.Lock()
 	turn := s.turn
 	s.active = false
@@ -716,7 +723,7 @@ func (s *scriptSession) endTurn() {
 		s.prompts = append(s.prompts, held...)
 	}
 	s.mu.Unlock()
-	s.events <- agentwire.Event{Type: agentwire.EventResult, Turn: turn}
+	s.events <- agentwire.Event{Type: agentwire.EventResult, Turn: turn, Result: res}
 }
 
 func (s *scriptSession) counts() (prompts, steered int) {

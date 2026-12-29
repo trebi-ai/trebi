@@ -2401,6 +2401,7 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				return request.BuildConversationUnreact(r.reqStr("id"), r.reqStr("message"))
 			}),
 			"interrupt": idReq("POST /v1/conversations/{id}/interrupt", "id", "01ABC", request.BuildConversationInterrupt),
+			"read_now":  idReq("POST /v1/conversations/{id}/read-now", "id", "01ABC", request.BuildConversationReadNow),
 			"delete":    confirmDel("DELETE /v1/conversations/{id}", "id", "01ABC", request.BuildConversationDelete),
 			"outbox": act("GET /v1/conversations/{id}/outbox", Input{"id": "01ABC"}, func(r *reader) request.HTTPRequest {
 				return mcpGet(request.BuildConversationOutboxPath(r.reqStr("id")))

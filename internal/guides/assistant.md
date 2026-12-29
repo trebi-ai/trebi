@@ -45,13 +45,14 @@ Each conversation has a session status: `starting`, `running`, `waiting`, `idle`
 ```bash
 trebi conversation list --json
 trebi assistant interrupt <conversation id>
+trebi assistant read-now <conversation id>
 trebi assistant close <conversation id>
 trebi conversation delete <conversation id>
 ```
 
 `close` is **local only**; remote: `conversation.interrupt` then let the idle close reap the process.
 
-`sessions` is **local only**: it lists the assistant conversations of a workspace. `interrupt` stops the running turn. `close` is **local only**: it closes the process; the next prompt starts it again with the earlier context. `conversation delete` removes the conversation with its messages. Do not `runs kill` to stop an assistant; that is a job action.
+`sessions` is **local only**: it lists the assistant conversations of a workspace. `interrupt` stops the running turn. `read-now` stops only the running step, so that the agent reads the messages that wait, and then continues the work. `close` is **local only**: it closes the process; the next prompt starts it again with the earlier context. `conversation delete` removes the conversation with its messages. Do not `runs kill` to stop an assistant; that is a job action.
 
 ## Conversations
 

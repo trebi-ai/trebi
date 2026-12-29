@@ -589,6 +589,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	c.media = channels.NewMedia(st, c.uploads, ch, c.Speech, nil, c.log)
 	c.media.OnReady(c.releaseMedia)
 	conv.BindChatHandlers(c)
+	r.BindUnread(conv.Requeue)
 	chainSvc.WithTranscripts(c)
 	c.Links = machines.NewLinks(st, cl, opts.Version)
 	c.Machines = machines.New(st, c.Harness, agentcli.HarnessLocator{}, connector, cl).WithVersion(opts.Version).WithTimeZone(userTimeZone).WithCloud(cl, ws).WithLinks(c.Links).WithSecrets(sec)

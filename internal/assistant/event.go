@@ -14,7 +14,7 @@ import (
 // subscriber-only.
 type Event struct {
 	Seq         int64           `json:"seq,omitempty"` // 0 on a live-only delta
-	Type        string          `json:"type"`          // init|user|assistant|tool|permission|answer|usage|result|error|status|exit|system
+	Type        string          `json:"type"`          // init|user|assistant|tool|permission|answer|usage|result|error|status|exit|system|read|dropped
 	Turn        int             `json:"turn,omitempty"`
 	At          time.Time       `json:"at"`
 	Text        string          `json:"text,omitempty"`
@@ -33,8 +33,12 @@ type Event struct {
 	Error       *Error          `json:"error,omitempty"`
 	Status      string          `json:"status,omitempty"`
 	ExitCode    *int            `json:"exit_code,omitempty"`
-	// MessageID is the message row of a user or an assistant event.
+	// MessageID is the message row of a user, an assistant, a read, or a
+	// dropped event.
 	MessageID string `json:"message_id,omitempty"`
+	// Unread is set on a user event that came during the work. A read or a
+	// dropped event ends its wait.
+	Unread bool `json:"unread,omitempty"`
 }
 
 // Tool is one tool invocation.

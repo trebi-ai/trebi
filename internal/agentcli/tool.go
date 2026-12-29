@@ -148,7 +148,8 @@ type Turn struct {
 	// RunTurn is the run turn (harness launch) the entry belongs to.
 	RunTurn int `json:"run_turn,omitempty"`
 	// Origin tells why trebi wrote a user prompt: launch|resume|message|
-	// request|ask|memory_fix|outputs_fix|coalesce. Empty for a vendor user turn.
+	// request|ask|memory_fix|outputs_fix|coalesce|read_now. Empty for a vendor
+	// user turn.
 	Origin string `json:"origin,omitempty"`
 	// Delivery tells how a prompt reached the session: steered|prompted|held.
 	Delivery string `json:"delivery,omitempty"`
@@ -161,6 +162,10 @@ type Turn struct {
 	// Synthetic is set when the vendor CLI wrote the entry itself: not the
 	// model, not a prompt. Not part of the /v1 shape.
 	Synthetic bool `json:"-"`
+	// MessageID is the message of a user prompt that came during the work, and
+	// Unread is set when a later entry tells its read. Not part of the /v1 shape.
+	MessageID string `json:"-"`
+	Unread    bool   `json:"-"`
 }
 
 // TurnRequest is the request of one request turn: its latest state.

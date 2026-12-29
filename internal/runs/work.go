@@ -40,6 +40,8 @@ type Work struct {
 	EndedAt   *time.Time `json:"ended_at,omitempty"`
 	Actions   int        `json:"actions"`
 	Items     []WorkItem `json:"items"`
+	// Unread are the messages that the agent did not read yet.
+	Unread []UnreadMessage `json:"unread,omitempty"`
 	// last is the time of the newest entry.
 	last time.Time
 }
@@ -52,7 +54,22 @@ type WorkItem struct {
 	Subject string        `json:"subject,omitempty"`
 	Text    string        `json:"text,omitempty"`
 	Running bool          `json:"running,omitempty"`
+	// MessageID is the message of a read_message action.
+	MessageID string `json:"message_id,omitempty"`
 }
+
+// UnreadMessage is a message that waits for the agent. The agent reads a held
+// one only when its work is done.
+type UnreadMessage struct {
+	MessageID string `json:"message_id"`
+	Held      bool   `json:"held"`
+}
+
+// The roles of the entries that end the wait of a message, only for BuildWorks.
+const (
+	RoleRead = "read"
+	RoleGone = "gone" // a new run has the message, or nothing has it
+)
 
 // BuildWorks groups the turns of a transcript into works. stops are the times
 // of the stops of a person. The last work stays open, unless a stop ended it:
@@ -61,8 +78,9 @@ func BuildWorks(turns []agentcli.Turn, stops []time.Time) []Work {
 	turns = slices.Clone(turns)
 	slices.SortStableFunc(turns, func(a, b agentcli.Turn) int { return a.At.Compare(b.At) })
 	works := []Work{}
+	unread := unreadOf(turns)
 	for _, t := range turns {
-		if t.Role == "user" && t.Delivery == string(agentwire.DeliveryPrompted) && t.Origin != OriginMemoryFix {
+		if t.Role == "user" && t.Delivery == string(agentwire.DeliveryPrompted) && t.Origin != OriginMemoryFix && t.Origin != OriginReadNow {
 			works = append(works, Work{State: WorkWorking, StartedAt: t.At, Items: []WorkItem{}, last: t.At})
 			continue
 		}
@@ -70,6 +88,9 @@ func BuildWorks(turns []agentcli.Turn, stops []time.Time) []Work {
 			continue
 		}
 		works[len(works)-1].take(t)
+	}
+	if len(works) > 0 {
+		works[len(works)-1].Unread = unread
 	}
 	for _, at := range stops {
 		for i := len(works) - 1; i >= 0; i-- {
@@ -90,15 +111,32 @@ func BuildWorks(turns []agentcli.Turn, stops []time.Time) []Work {
 	return works
 }
 
-// Settle sets the state of the work. An ended work has an end time and no
-// running action.
+// unreadOf gives the messages of turns with no entry that ends their wait.
+func unreadOf(turns []agentcli.Turn) []UnreadMessage {
+	gone := map[string]bool{}
+	for _, t := range turns {
+		if t.Role == RoleRead || t.Role == RoleGone {
+			gone[t.MessageID] = true
+		}
+	}
+	var out []UnreadMessage
+	for _, t := range turns {
+		if t.Unread && !gone[t.MessageID] {
+			out = append(out, UnreadMessage{MessageID: t.MessageID, Held: t.Delivery == string(agentwire.DeliveryHeld)})
+		}
+	}
+	return out
+}
+
+// Settle sets the state of the work. An ended work has an end time, no running
+// action, and no message that waits.
 func (w *Work) Settle(state WorkState) {
 	w.State = state
 	if state == WorkWorking || state == WorkWaiting {
 		return
 	}
 	end := w.last
-	w.EndedAt = &end
+	w.EndedAt, w.Unread = &end, nil
 	for i := range w.Items {
 		w.Items[i].Running = false
 	}
@@ -108,8 +146,15 @@ func (w *Work) Settle(state WorkState) {
 func (w *Work) take(t agentcli.Turn) {
 	w.last = t.At
 	switch t.Role {
+	case RoleRead:
+		// A read comes when no action runs. A read-now stopped the last one.
+		for i := range w.Items {
+			w.Items[i].Running = false
+		}
+		w.add(WorkItem{Type: "action", At: t.At, Verb: agentcli.VerbReadMessage, MessageID: t.MessageID})
 	case "user":
-		if t.Origin == OriginMessage || t.Origin == OriginCoalesce {
+		// An event of an older version has no read entry.
+		if !t.Unread && (t.Origin == OriginMessage || t.Origin == OriginCoalesce) {
 			w.add(WorkItem{Type: "action", At: t.At, Verb: agentcli.VerbReadMessage})
 		}
 	case "assistant":
@@ -156,6 +201,10 @@ func (s *Service) Works(ctx context.Context, run *Run) ([]Work, error) {
 			stops = append(stops, ev.At)
 		case eventTurnStarted:
 			turns = append(turns, agentcli.Turn{Role: "user", At: ev.At, Delivery: string(agentwire.DeliveryPrompted)})
+		case eventMessageRead:
+			turns = append(turns, endWait(RoleRead, ev)...)
+		case eventMessageRequeued, eventMessageDropped:
+			turns = append(turns, endWait(RoleGone, ev)...)
 		}
 	}
 	works := BuildWorks(turns, stops)
@@ -181,6 +230,15 @@ func (s *Service) Works(ctx context.Context, run *Run) ([]Work, error) {
 		works[i].RunID = run.ID
 	}
 	return works, nil
+}
+
+// endWait gives one entry for each message of ev.
+func endWait(role string, ev RunEvent) []agentcli.Turn {
+	var turns []agentcli.Turn
+	for _, id := range eventMessages(ev) {
+		turns = append(turns, agentcli.Turn{Role: role, At: ev.At, MessageID: id})
+	}
+	return turns
 }
 
 // sessionState is the work state of a live run.

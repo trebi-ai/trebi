@@ -1996,6 +1996,11 @@ func BuildConversationInterrupt(id string) HTTPRequest {
 	return HTTPRequest{Method: "POST", Path: "/v1/conversations/" + url.PathEscape(id) + "/interrupt"}
 }
 
+// BuildConversationReadNow builds POST /v1/conversations/{id}/read-now.
+func BuildConversationReadNow(id string) HTTPRequest {
+	return HTTPRequest{Method: "POST", Path: "/v1/conversations/" + url.PathEscape(id) + "/read-now"}
+}
+
 // BuildConversationClose builds POST /v1/conversations/{id}/close. The
 // conversation stays; the process goes.
 func BuildConversationClose(id string) HTTPRequest {

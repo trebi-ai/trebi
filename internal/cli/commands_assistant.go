@@ -84,6 +84,12 @@ func assistantCommand() *cli.Command {
 				Action:    runAssistantInterrupt,
 			},
 			{
+				Name:      "read-now",
+				Usage:     "stop the running step of a conversation, so that the agent reads the messages that wait; then the work continues",
+				ArgsUsage: "<conversation id>",
+				Action:    runAssistantReadNow,
+			},
+			{
 				Name:  "preview",
 				Usage: "print the composed instructions of a new assistant session",
 				Flags: []cli.Flag{
@@ -602,6 +608,18 @@ func runAssistantInterrupt(_ context.Context, c *cli.Command) error {
 		return err
 	}
 	return client.DoHTTP(request.BuildConversationInterrupt(id), nil)
+}
+
+func runAssistantReadNow(_ context.Context, c *cli.Command) error {
+	id := c.Args().Get(0)
+	if id == "" {
+		return fmt.Errorf("usage: trebi assistant read-now <conversation id>")
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	return client.DoHTTP(request.BuildConversationReadNow(id), nil)
 }
 
 func runAssistantPreview(_ context.Context, c *cli.Command) error {

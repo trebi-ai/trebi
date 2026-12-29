@@ -43,6 +43,7 @@ func (s *Server) routeConversations(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/conversations/{id}/events", s.handleConversationEvents)
 	mux.HandleFunc("GET /v1/conversations/{id}/activity", s.handleConversationActivity)
 	mux.HandleFunc("POST /v1/conversations/{id}/interrupt", s.handleConversationInterrupt)
+	mux.HandleFunc("POST /v1/conversations/{id}/read-now", s.handleConversationReadNow)
 	mux.HandleFunc("POST /v1/conversations/{id}/permissions/{pid}", s.handleConversationPermission)
 	mux.HandleFunc("POST /v1/conversations/{id}/mode", s.handleConversationMode)
 	mux.HandleFunc("POST /v1/conversations/{id}/close", s.handleConversationClose)
@@ -235,11 +236,21 @@ func assistantTurns(events []assistant.Event) []agentcli.Turn { //nolint:gocyclo
 	turns := []agentcli.Turn{}
 	calls := map[string]int{} // tool id to turn index
 	held := false
+	joined := map[string]bool{} // the messages that joined a turn, not read
 	for _, e := range events {
 		switch e.Type {
 		case "user":
 			held = held || e.Delivery == string(agentwire.DeliveryHeld)
-			turns = append(turns, agentcli.Turn{Role: "user", At: e.At, Delivery: e.Delivery, Origin: runs.OriginMessage})
+			if e.Unread && e.Delivery == string(agentwire.DeliverySteered) {
+				joined[e.MessageID] = true
+			}
+			turns = append(turns, agentcli.Turn{Role: "user", At: e.At, Delivery: e.Delivery, Origin: runs.OriginMessage, MessageID: e.MessageID, Unread: e.Unread})
+		case "read":
+			delete(joined, e.MessageID)
+			turns = append(turns, agentcli.Turn{Role: runs.RoleRead, At: e.At, MessageID: e.MessageID})
+		case "dropped":
+			delete(joined, e.MessageID)
+			turns = append(turns, agentcli.Turn{Role: runs.RoleGone, At: e.At, MessageID: e.MessageID})
 		case "assistant":
 			turns = append(turns, agentcli.Turn{Role: "assistant", At: e.At, Text: e.Text})
 		case "tool":
@@ -267,8 +278,9 @@ func assistantTurns(events []assistant.Event) []agentcli.Turn { //nolint:gocyclo
 				call.Running = false
 			}
 		case "result":
-			// A held message starts the next turn with no prompt of its own.
-			if held {
+			// A held or a joined message starts the next turn with no prompt of
+			// its own.
+			if held || len(joined) > 0 {
 				held = false
 				turns = append(turns, agentcli.Turn{Role: "user", At: e.At, Delivery: string(agentwire.DeliveryPrompted)})
 			}

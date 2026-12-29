@@ -426,3 +426,11 @@ func (s *Store) DeleteSession(ctx context.Context, convID string) error {
 	}
 	return nil
 }
+
+// hasUserEvent reports whether the message has a user event.
+func (s *Store) hasUserEvent(ctx context.Context, convID, messageID string) (bool, error) {
+	var ok bool
+	err := s.st.DB().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_events
+		WHERE conversation_id = ? AND type = 'user' AND json_extract(body, '$.message_id') = ?)`, convID, messageID).Scan(&ok)
+	return ok, err
+}

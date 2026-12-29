@@ -55,8 +55,10 @@ type ParkDelivery struct {
 	HopID   string
 	TraceID string
 	Path    []string
-	// Attachments are the files of a person's message.
+	// Attachments are the files of a person's message, and MessageID is its row
+	// in the chat.
 	Attachments uploads.Attachments
+	MessageID   string
 }
 
 // ResumeResult is the outcome of one resume.
@@ -81,7 +83,7 @@ type runGetter interface {
 // liveWriter writes a prompt to the live session of a running run.
 type liveWriter interface {
 	hasLive(runID string) bool
-	writeLive(ctx context.Context, runID, text string, atts uploads.Attachments, origin string) (agentwire.Delivery, error)
+	writeLive(ctx context.Context, runID string, m ChatMessage, origin string) (agentwire.Delivery, error)
 }
 
 // Parker delivers messages and ready items to a run: to its live session,
@@ -238,11 +240,11 @@ func (p *Parker) deliverLive(ctx context.Context, run *Run, extra []ParkDelivery
 		return DeliverResult{}, nil
 	}
 	prompt, _ := joinDeliveries(all)
-	origin := OriginRequest
+	m, origin := ChatMessage{Text: prompt, Attachments: deliveryAttachments(all)}, OriginRequest
 	if len(extra) > 0 {
-		origin = OriginMessage
+		m.ID, origin = extra[0].MessageID, OriginMessage
 	}
-	d, err := lw.writeLive(ctx, run.ID, prompt, deliveryAttachments(all), origin)
+	d, err := lw.writeLive(ctx, run.ID, m, origin)
 	p.settle(ctx, run.ID, claimed, ResumeResult{RunID: run.ID, Turn: run.TurnCount, Path: "live", Err: err})
 	if err != nil {
 		return DeliverResult{}, fmt.Errorf("deliver to run %s: %w", run.ID, err)
@@ -514,13 +516,13 @@ func (s *Service) Deliver(ctx context.Context, runID string, extra ...ParkDelive
 // hasLive reports whether runID has a live CLI session.
 func (s *Service) hasLive(runID string) bool { return s.cliRunFor(runID) != nil }
 
-// writeLive writes text and images to the live CLI session of runID.
-func (s *Service) writeLive(ctx context.Context, runID, text string, atts uploads.Attachments, origin string) (agentwire.Delivery, error) {
+// writeLive writes m to the live CLI session of runID.
+func (s *Service) writeLive(ctx context.Context, runID string, m ChatMessage, origin string) (agentwire.Delivery, error) {
 	cr := s.cliRunFor(runID)
 	if cr == nil {
 		return "", fmt.Errorf("run %s: %w", runID, ErrNotRunning)
 	}
-	return s.promptCLI(ctx, runID, cr, agentwire.Prompt{Text: text, Kind: "followup"}, atts, origin)
+	return s.promptCLI(ctx, runID, cr, "followup", m, origin)
 }
 
 // promptHints are the gate texts of a fresh job or agent launch. A resumed

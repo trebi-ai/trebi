@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -55,6 +56,7 @@ var (
 	ErrValidation       = errors.New("validation")
 	ErrOperatorConflict = fmt.Errorf("%w: channel belongs to a different operator", ErrConflict)
 	ErrNothingRuns      = errors.New("nothing runs in this chat")
+	ErrNothingUnread    = errors.New("no message waits in this chat")
 	errPowerAssistant   = fmt.Errorf("%w: power applies only to the chat of an agent", ErrValidation)
 )
 
@@ -395,11 +397,15 @@ type Service struct {
 	aud       *audience.Service
 	jr        *journal.Service
 	owner     func() string
+
+	// sending has one entry for each key that a send delivers now.
+	sendMu  sync.Mutex
+	sending map[string]chan struct{}
 }
 
 // New builds a conversations service. Bind runs/queue/workspaces before Send.
 func New(st *store.Store) *Service {
-	return &Service{st: st, log: slog.Default().With("source", "conversations")}
+	return &Service{st: st, log: slog.Default().With("source", "conversations"), sending: map[string]chan struct{}{}}
 }
 
 // WithRuns injects the runs service used by the send path.

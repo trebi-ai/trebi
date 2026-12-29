@@ -213,7 +213,9 @@ func (s *Service) lastMessageID(ctx context.Context, convID string) (string, err
 	return id.String, nil
 }
 
-// Send inserts a user message and injects or enqueues a wake.
+// Send inserts a user message and injects or enqueues a wake. A repeat with the
+// key of a delivered message delivers nothing. A repeat during the delivery
+// waits for its result.
 func (s *Service) Send(ctx context.Context, convID string, opts SendOpts) (*SendResult, error) {
 	text := strings.TrimSpace(opts.Text)
 	if text == "" && len(opts.Attachments) == 0 {
@@ -224,12 +226,14 @@ func (s *Service) Send(ctx context.Context, convID string, opts SendOpts) (*Send
 		return nil, err
 	}
 	if opts.IdempotencyKey != "" {
-		if existing, ok, err := s.messageByIdem(ctx, convID, opts.IdempotencyKey); err != nil {
+		done, err := s.holdKey(ctx, convID+"\x00"+opts.IdempotencyKey)
+		if err != nil {
 			return nil, err
-		} else if ok {
-			return &SendResult{Message: existing}, nil
 		}
+		defer done()
 	}
+	// A client that stops to wait must not stop the delivery.
+	ctx = context.WithoutCancel(ctx)
 	if conv.OperatorID == "" {
 		// The workspace assistant is a session (plan 2026-09-26 Part E).
 		if s.assistant == nil {
@@ -248,36 +252,80 @@ func (s *Service) Send(ctx context.Context, convID string, opts SendOpts) (*Send
 		s.maybeAutoTitle(ctx, convID)
 		return &SendResult{Message: convFromWire(res.Message), Delivery: res.Delivery, Status: res.Status}, nil
 	}
-	msg, err := s.insertUserMessage(ctx, conv, opts, text)
+	msg, stored, again, err := s.storedMessage(ctx, convID, opts.IdempotencyKey)
 	if err != nil {
-		if uniqueViolation(err) && opts.IdempotencyKey != "" {
-			existing, ok, gerr := s.messageByIdem(ctx, convID, opts.IdempotencyKey)
-			if gerr == nil && ok {
-				return &SendResult{Message: existing}, nil
-			}
-		}
 		return nil, err
 	}
-	delivery, runID, queueID, err := s.deliver(ctx, conv, strings.TrimSpace(text+"\n\n"+opts.Note), opts.Attachments)
+	if stored && !again {
+		return &SendResult{Message: msg}, nil
+	}
+	if !stored {
+		if msg, err = s.insertUserMessage(ctx, conv, opts, text); err != nil {
+			return nil, err
+		}
+	}
+	delivery, runID, queueID, err := s.deliver(ctx, conv, runs.ChatMessage{
+		ID: msg.ID, Text: strings.TrimSpace(text + "\n\n" + opts.Note), Attachments: opts.Attachments,
+	})
 	if err != nil {
-		return nil, err
+		return nil, errors.Join(err, s.MarkUndelivered(ctx, msg.ID))
 	}
 	return &SendResult{Message: msg, Delivery: delivery, RunID: runID, QueueID: queueID}, nil
 }
 
+// holdKey waits until no other send delivers key, and then holds it until done.
+func (s *Service) holdKey(ctx context.Context, key string) (done func(), err error) {
+	for {
+		s.sendMu.Lock()
+		busy, ok := s.sending[key]
+		if !ok {
+			mine := make(chan struct{})
+			s.sending[key] = mine
+			s.sendMu.Unlock()
+			return func() {
+				s.sendMu.Lock()
+				delete(s.sending, key)
+				s.sendMu.Unlock()
+				close(mine)
+			}, nil
+		}
+		s.sendMu.Unlock()
+		select {
+		case <-busy:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+}
+
+// storedMessage gives the message of a key. again reports that its delivery
+// failed: the caller delivers it now, so the mark goes away.
+func (s *Service) storedMessage(ctx context.Context, convID, key string) (msg Message, stored, again bool, err error) {
+	if key == "" {
+		return Message{}, false, false, nil
+	}
+	msg, stored, err = s.messageByIdem(ctx, convID, key)
+	if err != nil || !stored {
+		return Message{}, false, false, err
+	}
+	res, err := s.st.DB().ExecContext(ctx, `UPDATE conversation_messages SET undelivered=0 WHERE id=? AND undelivered=1`, msg.ID)
+	if err != nil {
+		return Message{}, false, false, err
+	}
+	n, err := res.RowsAffected()
+	return msg, true, n > 0, err
+}
+
 // AppendUser stores one user row for the assistant session manager. The
-// bool reports a duplicate idempotency key (plan 2026-09-26 D.2).
+// bool reports a duplicate idempotency key (plan 2026-09-26 D.2). A message
+// whose delivery failed is no duplicate.
 func (s *Service) AppendUser(ctx context.Context, convID string, in UserTurn) (Message, bool, error) {
 	conv, err := s.Get(ctx, convID)
 	if err != nil {
 		return Message{}, false, err
 	}
-	if in.IdempotencyKey != "" {
-		if existing, ok, err := s.messageByIdem(ctx, convID, in.IdempotencyKey); err != nil {
-			return Message{}, false, err
-		} else if ok {
-			return existing, true, nil
-		}
+	if msg, stored, again, err := s.storedMessage(ctx, convID, in.IdempotencyKey); err != nil || stored {
+		return msg, !again, err
 	}
 	msg, err := s.insertUserMessage(ctx, conv, SendOpts{
 		Text: in.Text, Address: in.Address, IdempotencyKey: in.IdempotencyKey, Attachments: in.Attachments,
@@ -298,9 +346,9 @@ func (s *Service) AppendUser(ctx context.Context, convID string, in UserTurn) (M
 	return msgs[0], false, err
 }
 
-// ReleaseKey removes the idempotency key of a message that reached nothing, so that a retry is not a duplicate.
-func (s *Service) ReleaseKey(ctx context.Context, messageID string) error {
-	_, err := s.st.DB().ExecContext(ctx, `UPDATE conversation_messages SET idempotency_key=NULL WHERE id=?`, messageID)
+// MarkUndelivered marks a message that reached nothing, so that a retry with its key delivers it.
+func (s *Service) MarkUndelivered(ctx context.Context, messageID string) error {
+	_, err := s.st.DB().ExecContext(ctx, `UPDATE conversation_messages SET undelivered=1 WHERE id=?`, messageID)
 	return err
 }
 
@@ -610,10 +658,10 @@ func (s *Service) userEntry(conv *Conversation, opts SendOpts, msg Message, audi
 	return e
 }
 
-func (s *Service) deliver(ctx context.Context, conv *Conversation, text string, atts uploads.Attachments) (delivery, runID, queueID string, err error) {
+func (s *Service) deliver(ctx context.Context, conv *Conversation, m runs.ChatMessage) (delivery, runID, queueID string, err error) {
 	live := s.joinable(ctx, conv)
 	if live != nil {
-		_, ierr := s.runs.SendChat(ctx, live.ID, text, atts...)
+		_, ierr := s.runs.SendChat(ctx, live.ID, m)
 		if ierr == nil {
 			return DeliveryInjected, live.ID, "", nil
 		}
@@ -626,7 +674,7 @@ func (s *Service) deliver(ctx context.Context, conv *Conversation, text string, 
 		return DeliveryQueued, "", "", nil
 	}
 	// A new run reads the images from their paths.
-	qid, err := s.enqueueWake(ctx, conv, atts.Inline(text))
+	qid, err := s.enqueueWake(ctx, conv, m.Attachments.Inline(m.Text))
 	if err != nil {
 		return "", "", "", err
 	}
@@ -772,6 +820,64 @@ func (s *Service) Stop(ctx context.Context, conv *Conversation) error {
 	return nil
 }
 
+// ReadNow stops the running step of an agent chat, so that the agent reads the
+// messages that wait.
+func (s *Service) ReadNow(ctx context.Context, conv *Conversation) error {
+	live := s.liveRun(ctx, conv)
+	if live == nil {
+		return ErrNothingUnread
+	}
+	err := s.runs.ReadNow(ctx, live.ID)
+	if errors.Is(err, runs.ErrNotRunning) || errors.Is(err, runs.ErrNothingUnread) {
+		return ErrNothingUnread
+	}
+	return err
+}
+
+// Requeue wakes the agent of a run that ended with the messages that it did
+// not read.
+func (s *Service) Requeue(ctx context.Context, run *runs.Run, list []runs.Pending) error {
+	conv, err := s.Get(ctx, run.ConversationID)
+	if err != nil {
+		return err
+	}
+	texts := make([]string, len(list))
+	for i, p := range list {
+		if texts[i], err = s.PendingText(ctx, p); err != nil {
+			return err
+		}
+	}
+	_, err = s.enqueueWake(ctx, conv, strings.Join(texts, "\n\n"))
+	return err
+}
+
+// PendingText is the text of p with the paths of its files. After a daemon
+// restart only the row of the message knows the files.
+func (s *Service) PendingText(ctx context.Context, p runs.Pending) (string, error) {
+	if len(p.Attachments) > 0 || s.uploads == nil {
+		return p.Attachments.Inline(p.Text), nil
+	}
+	var ids string
+	err := s.st.DB().QueryRowContext(ctx, `SELECT attachments FROM conversation_messages WHERE id=?`, p.MessageID).Scan(&ids)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", err
+	}
+	if ids == "" {
+		return p.Text, nil
+	}
+	known, err := s.uploads.ByID(ctx, strings.Split(ids, ",")...)
+	if err != nil {
+		return "", err
+	}
+	atts := make(uploads.Attachments, 0, len(known))
+	for id := range strings.SplitSeq(ids, ",") {
+		if a, ok := known[id]; ok {
+			atts = append(atts, a)
+		}
+	}
+	return atts.Inline(p.Text), nil
+}
+
 // Working gives the state of each busy chat of list: queued, working, or
 // waiting.
 func (s *Service) Working(ctx context.Context, list []Conversation) (map[string]runs.WorkState, error) {
@@ -850,7 +956,7 @@ func (s *Service) SendHop(ctx context.Context, o HopSend) (*HopResult, error) {
 	}
 	res := &HopResult{SendResult: SendResult{Message: msg}, ConversationID: convID}
 	if live := s.joinable(ctx, conv); live != nil && s.sameTrace(ctx, live, o.TraceID) {
-		if _, err := s.runs.SendChat(ctx, live.ID, text); err == nil {
+		if _, err := s.runs.SendChat(ctx, live.ID, runs.ChatMessage{ID: msg.ID, Text: text}); err == nil {
 			res.Delivery, res.RunID, res.Turn = DeliveryInjected, live.ID, live.TurnCount
 			return res, nil
 		}

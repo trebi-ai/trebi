@@ -120,6 +120,10 @@ Read the stored event transcript of one assistant conversation. Each event carri
 Interrupt the running turn of an assistant conversation. The call returns 409 `conflict` when no turn is running.
 - `id` (string, required): conversation id.
 
+### read_now
+Stop the running step of a chat, so that its agent reads the messages that wait. The agent answers them, and then continues the work. The call returns 409 `conflict` when no message waits.
+- `id` (string, required): conversation id.
+
 ### delete
 Delete one conversation with its messages, events, and assistant session row; it closes the session process first. Destructive.
 - `id` (string, required): conversation id.

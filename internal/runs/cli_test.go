@@ -463,7 +463,7 @@ while read -r l; do case "$l" in *"go on"*) echo '{"type":"result","subtype":"su
 	t.Cleanup(func() { _ = v.Close(context.Background()) })
 	svc.SetSessionHost(v)
 
-	live := waitRunPID(t, svc, launchCLIJob(t, svc).ID)
+	live := waitRunPID(t, svc, launchCLIJob(t, svc, func(o *runs.LaunchOpts) { o.Harness = "codex" }).ID)
 	waitLog(t, live.ID, "working")
 	gone := waitRunPID(t, svc, launchCLIJob(t, svc, func(o *runs.LaunchOpts) { o.JobID, o.JobName = "other", "other" }).ID)
 	waitLog(t, gone.ID, "working")
@@ -507,7 +507,7 @@ while read -r l; do case "$l" in *"go on"*) echo '{"type":"result","subtype":"su
 		t.Fatalf("attached run: status=%s end=%s", done.Status, done.EndReason)
 	}
 	kinds := runEventKinds(t, svc2, live.ID)
-	if kinds["assistant"] != 1 || kinds["session.init"] != 1 || kinds["attached"] != 1 {
+	if kinds["message.read"] != 1 || kinds["assistant"] != 1 || kinds["session.init"] != 1 || kinds["attached"] != 1 {
 		t.Fatalf("events after attach: %v", kinds)
 	}
 	cases := []struct {

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -752,6 +753,98 @@ func TestDeliverUsesSendChat(t *testing.T) {
 		}
 		wantRelated(t, f.injected(t, run), note)
 	})
+}
+
+// gateHandlers blocks the first wake until open closes.
+type gateHandlers struct {
+	in, open chan struct{}
+	once     sync.Once
+}
+
+func (g *gateHandlers) HandlerJob(context.Context, *conversations.Conversation) (string, string, bool) {
+	g.once.Do(func() {
+		close(g.in)
+		<-g.open
+	})
+	return "", "", false
+}
+
+// TestSendRetry: a repeat with the key of a message never delivers it twice. A
+// repeat after a failed delivery delivers the stored message.
+func TestSendRetry(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "c.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	q := dispatch.NewQueue(st)
+	gate := &gateHandlers{in: make(chan struct{}), open: make(chan struct{})}
+	ws := workspaces.New(st)
+	w, err := ws.AddWith(ctx, workspaces.AddOpts{Path: t.TempDir(), Name: "home"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := conversations.New(st).WithQueue(q).WithWorkspaces(ws)
+	svc.BindChatHandlers(gate)
+	c, err := svc.Create(ctx, conversations.CreateOpts{Workspace: w.ID, OperatorID: "agt_e", OriginChannel: "ui"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// check wants n rows in the chat and in the queue.
+	check := func(n int) {
+		t.Helper()
+		msgs, err := svc.ListMessages(ctx, c.ID, conversations.MessageListOpts{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		items, err := q.List(ctx, dispatch.ListOpts{Status: string(dispatch.QueuePending)})
+		if err != nil || len(msgs) != n || len(items) != n {
+			t.Fatalf("messages = %d, queued = %d, %v; want %d", len(msgs), len(items), err, n)
+		}
+	}
+
+	ids := make(chan string, 2)
+	send := func() {
+		res, err := svc.Send(ctx, c.ID, conversations.SendOpts{Text: "one", IdempotencyKey: "k1"})
+		if err != nil {
+			t.Error(err)
+			ids <- ""
+			return
+		}
+		ids <- res.Message.ID
+	}
+	go send()
+	<-gate.in
+	go send()
+	select {
+	case <-ids:
+		t.Fatal("the repeat did not wait for the first delivery")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(gate.open)
+	if a, b := <-ids, <-ids; a == "" || a != b {
+		t.Fatalf("message ids %q and %q", a, b)
+	}
+	check(1)
+
+	if _, err := st.DB().ExecContext(ctx, `CREATE TRIGGER full BEFORE INSERT ON event_queue BEGIN SELECT RAISE(ABORT, 'full'); END`); err != nil {
+		t.Fatal(err)
+	}
+	two := conversations.SendOpts{Text: "two", IdempotencyKey: "k2"}
+	if _, err := svc.Send(ctx, c.ID, two); err == nil {
+		t.Fatal("the delivery did not fail")
+	}
+	if _, err := st.DB().ExecContext(ctx, `DROP TRIGGER full`); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, err := svc.Send(ctx, c.ID, two); err != nil {
+			t.Fatal(err)
+		}
+		check(2)
+	}
 }
 
 // TestSendAfterPowerChange: a live run with another Power does not take the

@@ -129,6 +129,74 @@ func TestConversationActivity(t *testing.T) {
 		got.Works[0].Items[3].Subject != "a.md" || got.Works[0].Items[4].Subject != "sling" {
 		t.Errorf("assistant chat = %+v, want %q", got.Works, want)
 	}
+
+	// One message joins the work, and the next one waits for its end.
+	waits := r.chat(t, "", "ui", "waits")
+	if err := r.s.asstStore.Create(ctx, assistant.Record{ConversationID: waits.ID, WorkspaceID: r.home, Harness: "claude",
+		Mode: assistant.ModeAsk, Status: assistant.StatusRunning, ActorTokenHash: runs.HashActorToken("t2")}); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range []assistant.Event{
+		{Type: "user", Delivery: "prompted"},
+		{Type: "user", Delivery: "steered", MessageID: "m1", Unread: true},
+		{Type: "read", MessageID: "m1"},
+		{Type: "user", Delivery: "steered", MessageID: "m2", Unread: true},
+		{Type: "result", Result: &assistant.Result{Subtype: "success"}},
+	} {
+		if _, err := r.s.asstStore.AppendEvent(ctx, waits.ID, &e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, body = r.as(t, local, http.MethodGet, "/v1/conversations/"+waits.ID+"/activity", "")
+	if !strings.Contains(body, `"verb":"read_message","message_id":"m1"`) || !strings.Contains(body, `"unread":[{"message_id":"m2","held":false}]`) ||
+		strings.Count(body, `"state":`) != 2 {
+		t.Errorf("messages that wait = %s", body)
+	}
+}
+
+func TestConversationReadNow(t *testing.T) {
+	r := newChatRig(t)
+	ctx := t.Context()
+	r.s.runs.SetCLIDriver(agentwire.FakeDriver{NoSteer: true, Script: `trap 'stopped=1' TERM; read -r line; ` +
+		`echo '{"type":"init","session_id":"s1"}'; while [ -z "$stopped" ]; do sleep 0.02; done; ` +
+		`echo '{"type":"result","subtype":"error_during_execution","is_error":true,"text":"interrupted"}'; ` +
+		`read -r next; echo '{"type":"assistant","text":"noted"}'; echo '{"type":"result","subtype":"success"}'; read -r last`})
+	agent, assist := r.chat(t, r.agent, "ui", "agent"), r.chat(t, "", "ui", "")
+	opts := runs.LaunchOpts{CreateOpts: r.runOpts(agent), Prompt: "go"}
+	opts.KeepAliveMS, opts.WorkingDir = 60_000, t.TempDir()
+	if _, _, err := r.s.runs.CreateAndLaunch(ctx, opts); err != nil {
+		t.Fatal(err)
+	}
+	readNow := func(c *conversations.Conversation, want int) {
+		t.Helper()
+		if code, body := r.as(t, local, http.MethodPost, "/v1/conversations/"+c.ID+"/read-now", ""); code != want {
+			t.Fatalf("read now: %d %s, want %d", code, body, want)
+		}
+	}
+	readNow(agent, http.StatusConflict)
+	readNow(assist, http.StatusConflict)
+
+	res, err := r.s.conv.Send(ctx, agent.ID, conversations.SendOpts{Text: "also this"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	works := func() string {
+		t.Helper()
+		code, body := r.as(t, local, http.MethodGet, "/v1/conversations/"+agent.ID+"/activity", "")
+		if code != http.StatusOK {
+			t.Fatalf("activity: %d %s", code, body)
+		}
+		return body
+	}
+	if want := `"unread":[{"message_id":"` + res.Message.ID + `","held":true}]`; !strings.Contains(works(), want) {
+		t.Fatalf("activity = %s, want %s", works(), want)
+	}
+	readNow(agent, http.StatusNoContent)
+	waittest.Until(t, "the read", func() bool {
+		body := works()
+		return !strings.Contains(body, `"unread"`) && strings.Contains(body, `"verb":"read_message","message_id":"`+res.Message.ID+`"`)
+	})
+	readNow(agent, http.StatusConflict)
 }
 
 func TestConversationStop(t *testing.T) {

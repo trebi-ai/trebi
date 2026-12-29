@@ -1865,23 +1865,26 @@ type MessageResult = DeliverResult
 // runID in its current state: the live turn, the next turn, a resume, or the
 // pane. The pane gets the paths of the files in the text.
 func (s *Service) SendMessage(ctx context.Context, runID, text string, atts ...uploads.Attachment) (MessageResult, error) {
+	return s.sendMessage(ctx, runID, ChatMessage{Text: text, Attachments: atts})
+}
+
+func (s *Service) sendMessage(ctx context.Context, runID string, m ChatMessage) (MessageResult, error) {
 	// The sentinel is how the agent reports it finished. A caller that sends it
 	// ends the run as complete without the work being done. Text is validated
 	// before run state, so the message is rejected for the real reason.
-	if strings.Contains(text, CompletionPrefix) {
+	if strings.Contains(m.Text, CompletionPrefix) {
 		return MessageResult{}, fmt.Errorf("%w: %s", ErrSentinelInMessage, runID)
 	}
 	run, err := s.Get(ctx, runID)
 	if err != nil {
 		return MessageResult{}, err
 	}
-	files := uploads.Attachments(atts)
 	if run.Status == StatusRunning && s.cliRunFor(runID) == nil {
-		if err := s.sendToPane(ctx, run, files.Inline(text)); err != nil {
+		if err := s.sendToPane(ctx, run, m.Attachments.Inline(m.Text)); err != nil {
 			return MessageResult{}, err
 		}
-		detail := map[string]string{"text": s.clip(runID, text, maxMessageEventBytes), "origin": OriginMessage, "delivery": DeliveryPane}
-		addFiles(detail, files)
+		detail := map[string]string{"text": s.clip(runID, m.Text, maxMessageEventBytes), "origin": OriginMessage, "delivery": DeliveryPane}
+		addFiles(detail, m.Attachments)
 		s.AddEvent(ctx, runID, "user", "trebi", detail)
 		return MessageResult{Delivery: DeliveryPane, RunID: runID, Turn: run.TurnCount}, nil
 	}
@@ -1890,10 +1893,10 @@ func (s *Service) SendMessage(ctx context.Context, runID, text string, atts ...u
 		if run.Status != StatusRunning {
 			return MessageResult{}, fmt.Errorf("%w: %s", ErrNotRunning, runID)
 		}
-		d, err := s.writeLive(ctx, runID, text, files, OriginMessage)
+		d, err := s.writeLive(ctx, runID, m, OriginMessage)
 		return MessageResult{Delivery: string(d), RunID: runID, Turn: run.TurnCount}, err
 	}
-	return p.Deliver(ctx, runID, ParkDelivery{Gate: GateMessage, Prompt: text, Attachments: files, At: time.Now().UTC()})
+	return p.Deliver(ctx, runID, ParkDelivery{Gate: GateMessage, Prompt: m.Text, Attachments: m.Attachments, MessageID: m.ID, At: time.Now().UTC()})
 }
 
 // SendLive sends a message only to a running run. It never resumes one.
@@ -1960,6 +1963,9 @@ func (s *Service) Kill(ctx context.Context, runID string) error {
 	if run.Status != StatusRunning {
 		// already terminal — success (idempotent)
 		return nil
+	}
+	if cr := s.cliRunFor(runID); cr != nil {
+		s.markSeen(ctx, runID, cr.unread.Take())
 	}
 	usage := s.teardownRuntime(ctx, run)
 	return s.Terminate(ctx, runID, StatusExited, EndKill, usage)
@@ -2709,7 +2715,7 @@ func (s *Service) overlapCoalesce(ctx context.Context, opts *LaunchOpts, existin
 		send, related = r.inject(text), &r
 	}
 	if cr := s.cliRunFor(existing.ID); cr != nil {
-		if _, err := s.promptCLI(ctx, existing.ID, cr, agentwire.Prompt{Text: send, Kind: "coalesce"}, nil, OriginCoalesce); errors.Is(err, ErrNotRunning) {
+		if _, err := s.promptCLI(ctx, existing.ID, cr, "coalesce", ChatMessage{Text: send}, OriginCoalesce); errors.Is(err, ErrNotRunning) {
 			return ErrRunActive
 		} else if err != nil {
 			s.log.Warn("coalesce prompt", "run", existing.ID, "error", err)

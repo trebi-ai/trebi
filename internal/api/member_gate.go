@@ -83,6 +83,7 @@ var memberRoutes = map[string]bool{
 	"DELETE /v1/conversations/{id}":            true,
 	"POST /v1/conversations/{id}/messages":     true,
 	"POST /v1/conversations/{id}/interrupt":    true,
+	"POST /v1/conversations/{id}/read-now":     true,
 	"GET /v1/conversations/{id}/activity":      true,
 	"POST /v1/conversations/{id}/view":         true,
 	"POST /v1/conversations/{id}/view/results": true,

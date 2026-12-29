@@ -172,6 +172,7 @@ var exactFolds = map[string]string{
 	"cloud link":             "system.cloud_link",
 	"cloud unlink":           "system.cloud_unlink",
 	"assistant interrupt":    "conversation.interrupt",
+	"assistant read-now":     "conversation.read_now",
 	"cloud addresses":        "system.cloud_addresses",
 	"hooks create":           "system.hook_create",
 	"hooks list":             "system.hook_list",
