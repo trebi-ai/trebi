@@ -66,8 +66,7 @@ type session struct {
 	delta        strings.Builder     // open assistant message buffer
 	deltaOpen    bool
 	deltaTurn    int
-	lastPrompt   string // full text of the prompt the session recorded
-	lastChannel  string // channel_type of that prompt
+	lastChannel  string // channel_type of the last prompt
 	headless     bool
 	pendingRecap string
 	wireTurn     int  // newest turn number the agent process reported
@@ -347,8 +346,9 @@ func (s *session) handle(ve visor.Event) {
 	s.m.endWait(s.convID, eventRead, s.unread.Observe(ve))
 	s.track(evt)
 
-	// agent-wire does not echo prompts; drop one if a future version does.
-	if evt.Type == agentwire.EventUser && s.isLastPrompt(evt.Text) {
+	// Only Trebi sends prompts. This is a text of the harness, for example its
+	// note of an interrupt.
+	if evt.Type == agentwire.EventUser {
 		return
 	}
 
@@ -565,8 +565,6 @@ func (s *session) deliver(evt agentwire.Event) {
 		if e.Error != nil && e.Error.Code != agentwire.CodeEventsDropped && e.Error.Message != "" && !s.isPausing() {
 			_, _ = s.m.store.Update(s.ctx, s.convID, func(r *Record) { r.Error = e.Error.Message })
 		}
-	case string(agentwire.EventUser):
-		e.Channel = s.lastChannel
 	}
 
 	if seq, err := s.m.store.AppendEvent(s.ctx, s.convID, &e); err == nil {
@@ -878,9 +876,8 @@ func (s *session) markHeld() bool {
 	return was
 }
 
-// takePrompt records in as the last prompt and returns the text to send,
-// with a pending recap in front. Call it before the send: an early harness
-// echo must pass the drop filter in the pump (plan 2026-09-26 A).
+// takePrompt records the channel of in and returns the text to send, with a
+// pending recap in front.
 func (s *session) takePrompt(in wire.PromptInput) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -891,21 +888,11 @@ func (s *session) takePrompt(in wire.PromptInput) string {
 	case in.Note != "":
 		prompt += "\n\n" + in.Note
 	}
-	text := prompt
-	if s.pendingRecap != "" {
-		text = s.pendingRecap + text
-		s.pendingRecap = ""
-	}
-	s.lastPrompt = prompt // a harness can echo it
+	prompt = s.pendingRecap + prompt
+	s.pendingRecap = ""
 	s.lastChannel = in.Connector
 	s.headless = in.Headless
-	return text
-}
-
-func (s *session) isLastPrompt(text string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.lastPrompt != "" && text == s.lastPrompt
+	return prompt
 }
 
 func (s *session) appendSystemEvent(text string) {
@@ -1108,7 +1095,7 @@ func (s *session) close(ctx context.Context) {
 // while the prompt is still unread.
 func startsTurn(t agentwire.EventType) bool {
 	switch t {
-	case agentwire.EventLimits, agentwire.EventUsage, agentwire.EventStatus, agentwire.EventUser:
+	case agentwire.EventLimits, agentwire.EventUsage, agentwire.EventStatus:
 		return false
 	}
 	return true

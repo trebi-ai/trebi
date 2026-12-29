@@ -949,7 +949,6 @@ func TestResumeSendsUnreadPromptAgain(t *testing.T) {
 	startTurn(t, env, env.mgr, before, convID, "count the rows")
 	// The interrupt echo of a harness is not a prompt that Trebi sent.
 	before.emit(agentwire.Event{Type: agentwire.EventUser, Text: "[Request interrupted by user]"})
-	waittest.Until(t, "echo stored", func() bool { return len(countUserEvents(t, env, convID)) == 2 })
 	if err := env.mgr.Shutdown(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -961,6 +960,9 @@ func TestResumeSendsUnreadPromptAgain(t *testing.T) {
 	after.mu.Unlock()
 	if sent != "count the rows" {
 		t.Fatalf("resume prompt = %q", sent)
+	}
+	if n := len(countUserEvents(t, env, convID)); n != 1 {
+		t.Fatalf("user events = %d, want 1", n)
 	}
 }
 
