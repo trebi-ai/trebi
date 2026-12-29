@@ -468,7 +468,9 @@ func (s *Service) launchCLI(ctx context.Context, opts LaunchOpts) (*Run, error) 
 		return s.launchPane(ctx, opts)
 	}
 	resuming := opts.ResumeSessionID != ""
+	from := time.Now()
 	plan, err := preparePlan(tool, command, &opts)
+	opts.times.add("plan", from)
 	if err != nil {
 		return nil, err
 	}
@@ -501,6 +503,7 @@ func (s *Service) launchCLI(ctx context.Context, opts LaunchOpts) (*Run, error) 
 	if _, isFake := drv.(agentwire.FakeDriver); !isFake {
 		// The probe spawns a vendor process; a canceled HTTP request must not
 		// be recorded as an auth failure.
+		from := time.Now()
 		probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		st := tool.ProbeAuth(probeCtx)
 		if !st.OK() {
@@ -513,6 +516,7 @@ func (s *Service) launchCLI(ctx context.Context, opts LaunchOpts) (*Run, error) 
 		// a login that is really gone fails it with the vendor error.
 		timedOut := probeCtx.Err() != nil
 		cancel()
+		opts.times.add("auth", from)
 		if st.LoggedOut() && !timedOut {
 			hint := st.Hint
 			if hint == "" {

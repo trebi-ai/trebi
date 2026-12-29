@@ -223,6 +223,21 @@ type LaunchOpts struct {
 	// handedOver marks a launch that ended the live run of its conversation.
 	// It continues that session, whatever ContinueMS says.
 	handedOver bool
+	// times are the preparation times of this launch.
+	times *launchTimes
+}
+
+// launchTimes are the preparation times of one launch for the log line
+// run.launch. The nil value records nothing.
+type launchTimes struct {
+	start time.Time
+	attrs []any
+}
+
+func (t *launchTimes) add(part string, from time.Time) {
+	if t != nil {
+		t.attrs = append(t.attrs, part+"_ms", time.Since(from).Milliseconds())
+	}
 }
 
 // Continuation is a message that continues a conversation (plan A.11).
@@ -409,8 +424,11 @@ func (s *Service) CreateAndLaunch(ctx context.Context, opts LaunchOpts) (*Run, s
 			return nil, "", fmt.Errorf("%w: %s", ErrBudgetExceeded, reason)
 		}
 	}
+	opts.times = &launchTimes{start: time.Now()}
 	// A missing template stops the launch before it can replace a live run.
-	if err := s.resolveTemplate(ctx, &opts); err != nil {
+	err := s.resolveTemplate(ctx, &opts)
+	opts.times.add("template", opts.times.start)
+	if err != nil {
 		var te *TemplateError
 		if errors.As(err, &te) {
 			run, ferr := s.FailBeforeLaunch(ctx, opts, EndTemplate, map[string]string{"code": te.Code, "message": te.Message})
@@ -438,7 +456,10 @@ func (s *Service) CreateAndLaunch(ctx context.Context, opts LaunchOpts) (*Run, s
 		}
 	}
 	// Tools resolve before the overlap policy too.
-	if err := s.resolveTools(ctx, &opts); err != nil {
+	from := time.Now()
+	err = s.resolveTools(ctx, &opts)
+	opts.times.add("tools", from)
+	if err != nil {
 		if errors.Is(err, ErrToolsMissing) {
 			run, ferr := s.failToolsMissing(ctx, opts, err)
 			return run, "", ferr
@@ -494,10 +515,16 @@ func (s *Service) CreateAndLaunch(ctx context.Context, opts LaunchOpts) (*Run, s
 	if opts.SessionID == "" && opts.ResumeSessionID == "" {
 		opts.SessionID = uuid.NewString()
 	}
+	from = time.Now()
 	related, relatedMode := s.applyRelated(ctx, &opts)
+	opts.times.add("related", from)
+	from = time.Now()
 	s.prepMemory(ctx, &opts)
+	opts.times.add("memory", from)
+	from = time.Now()
 	s.resolveSkills(ctx, &opts)
 	s.resolveItems(ctx, &opts)
+	opts.times.add("skills", from)
 	s.applyWakePrompt(ctx, &opts)
 	var hints []string
 	if opts.ResumeSessionID == "" {
@@ -525,6 +552,9 @@ func (s *Service) CreateAndLaunch(ctx context.Context, opts LaunchOpts) (*Run, s
 	}
 
 	run, err := s.launch(ctx, opts)
+	if err == nil && run != nil {
+		s.log.InfoContext(ctx, "run.launch", append([]any{"run_id", run.ID, "total_ms", time.Since(opts.times.start).Milliseconds()}, opts.times.attrs...)...)
+	}
 	if err == nil && run != nil && fallback != nil {
 		s.AddEvent(ctx, run.ID, "continue_fallback", "runner", fallback)
 	}

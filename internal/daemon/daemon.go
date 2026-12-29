@@ -274,6 +274,8 @@ type ControlPlane struct {
 
 	log   *slog.Logger
 	queue *dispatch.Queue
+	// launches are the launches of the queue worker in progress.
+	launches *launchTable
 
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
@@ -576,6 +578,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 		Opts:           opts,
 		log:            slog.Default().With("source", "daemon"),
 		queue:          q,
+		launches:       newLaunchTable(),
 		startedAt:      startedAt,
 	}
 	c.Usage = harness.NewUsagePoller(harness.NewUsageStore(st), c.Harness, harness.UsagePollEvery).WithReadHook(c)
@@ -1096,6 +1099,7 @@ func (c *ControlPlane) Stop() {
 		cancel()
 	}
 	c.wg.Wait()
+	c.Toolbed.Close()
 }
 
 // buildAppChats wires the chats of the apps to the assistant engine. A thread runs with the profile of its app.
