@@ -76,7 +76,7 @@ func TestCompileExpr(t *testing.T) {
 func TestEvalExpr(t *testing.T) {
 	t.Parallel()
 	globals := map[string]any{
-		"steps":  map[string]any{"dump": map[string]any{"size": int64(3)}},
+		"steps":  map[string]map[string]any{"dump": {"size": int64(3), "rows": []any{map[string]any{"a": 1.0}, "b"}, "none": []any{}}},
 		"failed": func(id string) bool { return id == "x" },
 	}
 	cases := []struct {
@@ -92,6 +92,9 @@ func TestEvalExpr(t *testing.T) {
 		{"a truthy number", "1", true, ""},
 		{"zero", "0", false, ""},
 		{"a run error", "nope.x", false, "ReferenceError"},
+		{"the count of a list", "steps.dump.rows.count === 2 && steps.dump.rows.length === 2", true, ""},
+		{"the count of an empty list", "steps.dump.none.count > 0", false, ""},
+		{"the count of a value that is absent", "steps.dump.nope.count > 0", false, "TypeError"},
 		{"a syntax error", "((", false, "SyntaxError"},
 	}
 	for _, tc := range cases {

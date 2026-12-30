@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -139,7 +140,7 @@ func TestStepCommandValue(t *testing.T) {
 // read.
 func TestStepOutputsRedacted(t *testing.T) {
 	svc, _, _ := stepsFixture(t, stepJobs{"demo": stepText(
-		"id: a\n    run: |\n      " + `printf '{"tok": "%s"}' "$TOKEN"` + "\n    env: {TOKEN: \"secret:tok\"}\n    outputs: {tok: {type: string}}",
+		"id: a\n    run: |\n      " + `printf '{"tok": "%s", "rows": [{"k": ["%s"]}]}' "$TOKEN" "$TOKEN"` + "\n    env: {TOKEN: \"secret:tok\"}\n    outputs: {tok: {type: string}, rows: {type: list}}",
 	)})
 	svc.WithSecrets(&fakeExpander{vals: map[string]string{"tok": "log-value-12345"}})
 	run := launchSteps(t, svc, "demo")
@@ -147,10 +148,11 @@ func TestStepOutputsRedacted(t *testing.T) {
 		t.Fatalf("run: status=%s end=%s", done.Status, done.EndReason)
 	}
 	rows := stepRows(t, svc, run.ID)
-	if len(rows) != 1 || rows[0].Status != runs.StepOK || rows[0].Outputs["tok"] != redact.Marker("tok") {
+	if len(rows) != 1 || rows[0].Status != runs.StepOK || rows[0].Outputs["tok"] != redact.Marker("tok") ||
+		!reflect.DeepEqual(rows[0].Outputs["rows"], []any{map[string]any{"k": []any{redact.Marker("tok")}}}) {
 		t.Fatalf("rows: %+v", rows)
 	}
-	if out := stepFile(t, svc, run.ID, "a", false); out != `{"tok": "`+redact.Marker("tok")+`"}` {
+	if out := stepFile(t, svc, run.ID, "a", false); out != `{"tok": "`+redact.Marker("tok")+`", "rows": [{"k": ["`+redact.Marker("tok")+`"]}]}` {
 		t.Fatalf("the redacted copy of the printed output: %q", out)
 	}
 	if _, err := os.Stat(filepath.Join(home.RunStepDir(run.ID), "a.1.raw")); !os.IsNotExist(err) {
@@ -195,6 +197,44 @@ func TestStepValueMissing(t *testing.T) {
 	if len(rows) != 3 || rows[1].Status != runs.StepFailed || rows[1].EndReason != runs.StepEndSpawn || rows[1].RetryAt != nil ||
 		rows[1].Error != "The step did not start: the command reads a value that is not there: step dump did not give steps.dump.size" {
 		t.Fatalf("rows: %+v", rows)
+	}
+}
+
+// TestRepairStep: a repair runs only when its step failed. A later step then
+// reads the values of the repair through the failed step.
+func TestRepairStep(t *testing.T) {
+	for _, tc := range []struct {
+		name, get, fix string
+		want           runs.Status
+		first, repair  runs.StepStatus
+		out            string // what the last step prints
+		failed         string // the failed step of the summary
+	}{
+		{"the step failed", "exit 1", `echo '{"size": 7}'`, runs.StatusComplete, runs.StepFailed, runs.StepOK, "7", "get"},
+		{"the step is ok", `echo '{"size": 3}'`, `echo '{"size": 7}'`, runs.StatusComplete, runs.StepOK, runs.StepSkipped, "3", ""},
+		{"the repair failed", "exit 1", "exit 2", runs.StatusFailed, runs.StepFailed, runs.StepFailed, "", "fix"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			outputs := "\n    outputs: {size: {type: integer, required: true}}"
+			svc, _, _ := stepsFixture(t, stepJobs{"demo": stepText(
+				"id: get\n    run: |\n      "+tc.get+"\n    on_fail: continue"+outputs,
+				"id: fix\n    run: |\n      "+tc.fix+"\n    repairs: get"+outputs,
+				"id: use\n    run: echo {{ steps.get.size }}",
+			)})
+			run := launchSteps(t, svc, "demo")
+			done := waitTerminal(t, svc, run.ID)
+			if done.Status != tc.want || done.Steps.FailedStep != tc.failed {
+				t.Fatalf("run: status=%s end=%s summary=%+v", done.Status, done.EndReason, done.Steps)
+			}
+			if rows := stepRows(t, svc, run.ID); rows[0].Status != tc.first || rows[1].Status != tc.repair {
+				t.Fatalf("rows: %+v", rows)
+			}
+			if tc.out != "" {
+				if out := stepFile(t, svc, run.ID, "use", false); out != tc.out {
+					t.Fatalf("the last step prints %q, want %q", out, tc.out)
+				}
+			}
+		})
 	}
 }
 

@@ -180,6 +180,43 @@ func TestJobStepsCRUD(t *testing.T) {
 	}
 }
 
+// TestJobStepAddRecords: a records step needs no connection of the job, and
+// the list shows its fixed outputs.
+func TestJobStepAddRecords(t *testing.T) {
+	a := newStepAPI(t)
+	a.stepJob(t, "watch", "---\nruntime: steps\nsteps:\n  - {id: get, run: ls, outputs: {rows: {type: list}}}\n---\n")
+	root := "/v1/jobs/ops%2Fwatch/steps"
+	def := map[string]any{"id": "new", "connection": "records", "action": "keep_new",
+		"inputs": map[string]any{"table": "seen", "items": "steps.get.rows", "key": []any{"id"}}}
+	if code, body, _ := a.call(t, "POST", root, map[string]any{"definition": def}); code != http.StatusCreated {
+		t.Fatalf("add: %d %v", code, body)
+	}
+	def = map[string]any{"id": "check", "match": "steps.new.count > 0"}
+	if code, body, _ := a.call(t, "POST", root, map[string]any{"definition": def}); code != http.StatusCreated {
+		t.Fatalf("add the check: %d %v", code, body)
+	}
+	_, list, _ := a.call(t, "GET", root+"?workspace="+a.wsID, nil)
+	steps, _ := list["steps"].([]any)
+	if len(steps) != 3 {
+		t.Fatalf("list: %v", list)
+	}
+	var gives []string
+	for _, o := range steps[1].(map[string]any)["outputs"].([]any) {
+		gives = append(gives, fmt.Sprint(o.(map[string]any)["name"], ":", o.(map[string]any)["type"]))
+	}
+	if strings.Join(gives, " ") != "items:list count:integer total:integer" {
+		t.Fatalf("the outputs of the records step: %v", steps[1])
+	}
+	_, ops, _ := a.call(t, "GET", "/v1/connectors/records/operations?workspace="+a.wsID, nil)
+	var names []string
+	for _, op := range ops["items"].([]any) {
+		names = append(names, op.(map[string]any)["name"].(string))
+	}
+	if strings.Join(names, " ") != "keep_new find save" {
+		t.Fatalf("the actions of records: %v", ops)
+	}
+}
+
 // TestJobStepWriteChecksJobStep: each write to the steps checks a Job step
 // against the job that it calls. A step that calls a missing job is refused
 // and the file does not change. A step that calls a job of the workspace is

@@ -132,6 +132,19 @@ func TestExtractRefRefused(t *testing.T) {
 	}
 }
 
+func TestExtractList(t *testing.T) {
+	src := "---\nruntime: steps\nsteps:\n  - {id: get, run: echo, outputs: {rows: {type: list}}}\n  - {id: triage, prompt: \"See REF\"}\n---\n"
+	_, _, err := extract(strings.Replace(src, "REF", "{{ steps.get.rows }}", 1), job.ExtractOpts{})
+	var refused *job.ExtractError
+	if !errors.As(err, &refused) || fmt.Sprint(refused.Refs) != "[steps.get.rows]" {
+		t.Errorf("a list: %v", err)
+	}
+	ex := extracted(t, strings.Replace(src, "REF", "{{ steps.get.rows.count }}", 1), job.ExtractOpts{})
+	if got := fmt.Sprint(contracts(ex.Inputs)); got != "[rows_count:integer!]" {
+		t.Errorf("the count of a list: %s", got)
+	}
+}
+
 func TestExtractRoundTrip(t *testing.T) {
 	ex := extracted(t, triageSrc, job.ExtractOpts{})
 	if issues := newJob(t, ex).Issues(false); len(issues) != 0 {

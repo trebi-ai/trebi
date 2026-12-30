@@ -33,6 +33,7 @@ type ActionResult struct {
 	Output        []byte
 	NeedsApproval bool
 	HeldID        string
+	Note          string // the result in the log of the step
 }
 
 // ActionError is a failed action. Final means no other try.
@@ -228,6 +229,8 @@ func (r *stepRun) endAction(ctx context.Context, c ActionCall, row RunStep, note
 		return r.spawnFail(ctx, row, stepSpawnText+err.Error(), true)
 	case res.HeldID != "":
 		row.HeldID, result = res.HeldID, heldSummary
+	case res.Note != "":
+		result = res.Note
 	}
 	names := make([]string, 0, len(c.Step.Inputs))
 	for _, in := range c.Step.Inputs {

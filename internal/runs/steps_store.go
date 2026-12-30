@@ -62,10 +62,27 @@ func (s *Service) StepStdout(ctx context.Context, runID, stepID string, try int)
 	return s.stepFile(ctx, runID, stepID, try, home.RunStepOutPath)
 }
 
-// FirstFailedStep gives the step of the last row that failed with no try after
-// it, else the step of the last running row (the run limit or a restart ended
-// that run). It is false when there is none.
-func FirstFailedStep(rows []RunStep) (string, bool) { return failedStep(rows, true) }
+// FirstFailedStep gives the first step that failed and stopped the run, else
+// the last step that failed, else the step of the last running row (the run
+// limit or a restart ended that run). It is false when there is none.
+func FirstFailedStep(steps job.Steps, rows []RunStep) (string, bool) {
+	return failedStep(steps, rows, true)
+}
+
+// RetryStep gives the step where a plain retry of a failed run starts: the
+// first failed step. After a quiet end only steps with always() ran and the
+// steps between have no row, so the retry starts at the first step.
+func RetryStep(steps job.Steps, rows []RunStep) (string, bool) {
+	id, ok := FirstFailedStep(steps, rows)
+	if !ok {
+		return "", false
+	}
+	_, failed, _ := steps.Get(id)
+	if i, quiet := (StepRunPlan{Steps: steps}).quietEnd(rows); quiet && i < failed {
+		return steps[0].ID, true
+	}
+	return id, true
+}
 
 // fillStepSummaries sets Steps on each step run of list. It reads the plans
 // and the rows of all of them in one query each.
@@ -302,22 +319,28 @@ func stepsSummary(plan StepRunPlan, rows []RunStep, status Status) StepsSummary 
 	}
 	// A try that still runs is a failed step only after the run ended: the
 	// run limit or a restart stopped it.
-	if id, ok := failedStep(rows, status.IsTerminal()); ok {
+	if id, ok := failedStep(plan.Steps, rows, status.IsTerminal()); ok {
 		if st, i, found := plan.Steps.Get(id); found {
 			sum.FailedIndex, sum.FailedName = i+1, stepLabel(st)
 		}
 		sum.FailedStep, sum.FailedTries = id, latest[id].Try
 	}
+	if i, quiet := plan.quietEnd(rows); quiet && status == StatusSkipped {
+		sum.CheckIndex = i + 1
+	}
 	return sum
 }
 
 // failedStep is FirstFailedStep. A running row counts only when live is set.
-func failedStep(rows []RunStep, live bool) (string, bool) {
+func failedStep(steps job.Steps, rows []RunStep, live bool) (string, bool) {
 	id, running := "", ""
 	for _, r := range rows {
 		switch {
 		case r.Status == StepFailed && r.RetryAt == nil:
 			id = r.StepID
+			if st, _, _ := steps.Get(id); st.OnFail != job.OnFailContinue {
+				return id, true
+			}
 		case r.Status == StepRunning:
 			running = r.StepID
 		}

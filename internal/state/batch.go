@@ -2,9 +2,13 @@ package state
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -196,6 +200,48 @@ func keyProblem(k string) string {
 		return "has a control character"
 	}
 	return ""
+}
+
+// Parts of a row key that Trebi makes.
+const (
+	keySeparator = " | "
+	keyHashBytes = 8
+)
+
+// RowKey makes the key of a row from its key columns, in the order of their
+// names. When the texts do not fit in a key, or two sets of texts could give
+// the same key, a hash of the texts ends the key.
+func RowKey(fields map[string]string) (string, error) {
+	if len(fields) == 0 {
+		return "", fmt.Errorf("%w: a row needs a key column", ErrInvalid)
+	}
+	var texts []string
+	plain := true
+	for _, name := range slices.Sorted(maps.Keys(fields)) {
+		text := fields[name]
+		if strings.TrimSpace(text) == "" {
+			return "", fmt.Errorf("%w: the column %s has no value", ErrInvalid, name)
+		}
+		plain = plain && (len(fields) == 1 || !strings.Contains(text, strings.TrimSpace(keySeparator)))
+		texts = append(texts, text)
+	}
+	key := strings.Join(texts, keySeparator)
+	if plain && keyProblem(key) == "" {
+		return key, nil
+	}
+	h := sha256.New()
+	for _, text := range texts {
+		_, _ = fmt.Fprintf(h, "%d:%s", len(text), text) // a hash takes each write
+	}
+	key = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, strings.ToValidUTF8(key, ""))
+	end := " #" + hex.EncodeToString(h.Sum(nil)[:keyHashBytes])
+	key = key[:min(len(key), maxKeyBytes-len(end))]
+	return strings.ToValidUTF8(key, "") + end, nil // the cut can end inside a character
 }
 
 // decodeObject decodes a JSON object and keeps numbers as json.Number.

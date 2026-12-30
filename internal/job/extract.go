@@ -86,7 +86,11 @@ func (j *Job) ExtractStep(o ExtractOpts) (*Extraction, error) {
 		if in.Ref != "" {
 			e.byRef[in.Ref] = in.Name
 		}
-		e.inputs = append(e.inputs, j.stepInput(in))
+		field := j.stepInput(in)
+		if field.Type == InputList {
+			return nil, listRefused(in.Ref)
+		}
+		e.inputs = append(e.inputs, field)
 	}
 	prompt, err := e.rewrite(cmp.Or(o.PromptFileText, st.Prompt))
 	if err != nil {
@@ -207,11 +211,15 @@ func (e *extract) name(ref CommandRef) (string, error) {
 	switch ref.Scope {
 	case "steps":
 		id, field, _ := strings.Cut(ref.Path, ".")
-		base := field
-		if e.taken[base] {
-			base = id + "_" + field
+		typ := e.j.outputType(id, field)
+		if typ == InputList {
+			return "", listRefused(key)
 		}
-		return e.input(base, Input{Type: e.j.outputType(id, field), Required: true}, key), nil
+		base := strings.ReplaceAll(field, ".", "_")
+		if e.taken[base] {
+			base = id + "_" + base
+		}
+		return e.input(base, Input{Type: typ, Required: true}, key), nil
 	case "inputs":
 		return e.jobInput(ref.Path), nil
 	}
@@ -291,9 +299,18 @@ func (j *Job) stepInput(in StepInput) Input {
 	return out
 }
 
-// outputType is the type of the output field of the step id. A step that is
-// not there, or a field that it does not declare, gives string.
+// listRefused refuses a step that reads the whole list ref.
+func listRefused(ref string) error {
+	return &ExtractError{Refs: []string{ref}, Message: "The step reads " + ref + ", which is a list. A job input cannot be a list."}
+}
+
+// outputType is the type of the output field of the step id. The count of a
+// list is an integer. A step that is not there, or a field that it does not
+// declare, gives string.
 func (j *Job) outputType(id, field string) string {
+	if strings.HasSuffix(field, "."+listCount) {
+		return InputInteger
+	}
 	if st, _, ok := j.Steps.Get(id); ok {
 		if f, ok := st.Gives().Get(field); ok {
 			return f.Type

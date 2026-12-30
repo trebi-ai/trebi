@@ -286,7 +286,7 @@ func (l *Launcher) stepChild(ctx context.Context, prev *runs.Run, j *job.Job, re
 	if err != nil {
 		return runs.LaunchOpts{}, err
 	}
-	values := runs.StepScope(parent, rows)
+	values := runs.StepScope(parent, j.Steps, rows)
 	inputs, err := st.InputValues(job.StdinValues{Inputs: parent.Inputs, Declared: j.Inputs, Steps: values.Steps, Run: values.Run})
 	if err != nil {
 		return runs.LaunchOpts{}, err

@@ -81,6 +81,11 @@ func TestStepJobIssuesOutputRef(t *testing.T) {
 	if got := callIssues(t, "ops/flow", ok, texts); len(got) != 0 {
 		t.Fatalf("issues = %v", got)
 	}
+	lists := map[string]string{"ops/pick": "---\noutputs: {rows: {type: list}, title: {type: string}}\n---\n\nPick.\n"}
+	count := "---\nruntime: steps\nsteps:\n  - {id: pick, job: pick}\n  - {id: tell, run: 'echo {{ steps.pick.rows.count }}', inputs: {n: steps.pick.title.count}}\n---\n"
+	if got := callIssues(t, "ops/flow", count, lists); len(got) != 1 || got[0] != "steps.tell.inputs.n step_output_unknown: the output title of ops/pick has no count: only a list has a count." {
+		t.Fatalf("issues = %v", got)
+	}
 	bad := "---\nruntime: steps\nsteps:\n  - {id: pick, job: pick, inputs: {count: 3}}\n  - {id: tell, run: 'echo {{ steps.pick.nope }}'}\n  - {id: later, prompt: 'Say {{ steps.pick.nope }}', inputs: {x: steps.pick.nope}}\n---\n"
 	want := []string{
 		"steps.tell.run step_output_unknown: ops/pick gives no output nope.",

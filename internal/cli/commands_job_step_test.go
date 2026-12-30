@@ -79,6 +79,21 @@ func TestJobStepAddBody(t *testing.T) {
 			map[string]any{"name": "Prune old copies", "run": "rclone delete", "retry": 2},
 			nil,
 		},
+		{
+			[]string{"--run", "./errors.sh", "--output", "rows=list"},
+			map[string]any{"id": "errors", "run": "./errors.sh", "outputs": map[string]any{"rows": map[string]any{"type": "list"}}},
+			nil,
+		},
+		{
+			[]string{"--match", "steps.keep.count > 0"},
+			map[string]any{"id": "any", "match": "steps.keep.count > 0"},
+			nil,
+		},
+		{
+			[]string{"--run", "./errors-old.sh", "--repairs", "errors"},
+			map[string]any{"id": "again", "run": "./errors-old.sh", "repairs": "errors"},
+			nil,
+		},
 	} {
 		args := []string{"job", "step", "add", "ops/nightly"}
 		if id, ok := tc.def["id"]; ok {

@@ -45,13 +45,19 @@ func CompileExpr(expr string) error {
 }
 
 // EvalExpr runs expr with each global bound (a Go function is a JS function)
-// and gives its truth value. The stage timeout of EvalMatch applies.
+// and gives its truth value. A list has .count, which is its length. The
+// stage timeout of EvalMatch applies.
 func EvalExpr(ctx context.Context, expr string, globals map[string]any) (bool, error) {
 	prog, err := compileExpr(expr)
 	if err != nil {
 		return false, err
 	}
 	vm := goja.New()
+	count := vm.ToValue(func(c goja.FunctionCall) goja.Value { return c.This.ToObject(vm).Get("length") })
+	list := vm.Get("Array").ToObject(vm).Get("prototype").ToObject(vm)
+	if err := list.DefineAccessorProperty("count", count, nil, goja.FLAG_FALSE, goja.FLAG_FALSE); err != nil {
+		return false, fmt.Errorf("bind count: %w", err)
+	}
 	for name, v := range globals {
 		if err := vm.Set(name, jsValue(v)); err != nil {
 			return false, fmt.Errorf("bind %s: %w", name, err)

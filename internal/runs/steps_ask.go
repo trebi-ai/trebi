@@ -290,13 +290,31 @@ func (p StepRunPlan) held(st job.Step, rejects []string) bool {
 	return !p.tests(st) && slices.ContainsFunc(rejects, func(id string) bool { return !st.HandlesAnswer(id) })
 }
 
-// handled reports whether a step from first to last runs after the Reject of
-// the step askID.
-func (p StepRunPlan) handled(askID string, first, last int) bool {
-	for _, st := range p.Steps[min(first, last+1) : last+1] {
-		if !p.held(st, []string{askID}) {
-			return true
+// answerRead reports whether a step from first to last reads the answer of
+// the step askID. A step that only calls always() does not. The step of a
+// test counts as a reader.
+func (p StepRunPlan) answerRead(askID string, first, last int) bool {
+	return slices.ContainsFunc(p.Steps[min(first, last+1):last+1], func(st job.Step) bool { return p.tests(st) || st.ReadsAnswer(askID) })
+}
+
+// endsQuiet reports whether row, the last one of step i, stops the run with
+// no failure: a false check, or a Reject that no later step reads. A run that
+// starts after a false check passes it.
+func (p StepRunPlan) endsQuiet(row RunStep, i int) bool {
+	first, last := p.span()
+	if row.EndReason == StepEndNoMatch {
+		return row.Status != StepCopied
+	}
+	return row.rejected() && !p.answerRead(row.StepID, max(i+1, first), last)
+}
+
+// quietEnd gives the position of the first step that stopped the run quietly.
+func (p StepRunPlan) quietEnd(rows []RunStep) (int, bool) {
+	latest := latestRows(rows)
+	for i, st := range p.Steps {
+		if p.endsQuiet(latest[st.ID], i) {
+			return i, true
 		}
 	}
-	return false
+	return 0, false
 }

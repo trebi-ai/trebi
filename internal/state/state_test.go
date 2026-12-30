@@ -347,3 +347,39 @@ AND NOT EXISTS (SELECT 1 FROM state_rows r WHERE r.rowid = f.rowid)`).Scan(&stal
 		t.Fatalf("stale fts rows = %d, %v", stale, err)
 	}
 }
+
+func TestRowKey(t *testing.T) {
+	t.Parallel()
+	key := func(fields map[string]string) string {
+		k, err := RowKey(fields)
+		if err != nil || keyProblem(k) != "" {
+			t.Fatalf("RowKey(%v) = %q, %v", fields, k, err)
+		}
+		return k
+	}
+	long := strings.Repeat("é", 200)
+	for _, tc := range []struct {
+		name   string
+		fields map[string]string
+		want   string // the start of the key; the whole key when hash is false
+		hash   bool
+	}{
+		{"one column", map[string]string{"id": "a | b"}, "a | b", false},
+		{"two columns in the order of their names", map[string]string{"service": "api", "code": "500"}, "500 | api", false},
+		{"a text with the separator", map[string]string{"a": "x | y", "b": "z"}, "x | y | z #", true},
+		{"a long text", map[string]string{"a": long}, "éé", true},
+		{"a control character", map[string]string{"a": "x\ny"}, "x y #", true},
+	} {
+		if got := key(tc.fields); !strings.HasPrefix(got, tc.want) || (got != tc.want) != tc.hash {
+			t.Errorf("%s: key %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	if key(map[string]string{"a": "x | y", "b": "z"}) == key(map[string]string{"a": "x", "b": "y | z"}) || key(map[string]string{"a": long + "1"}) == key(map[string]string{"a": long + "2"}) {
+		t.Error("two sets of texts give one key")
+	}
+	for _, fields := range []map[string]string{nil, {"id": "1", "day": " "}} {
+		if k, err := RowKey(fields); !errors.Is(err, ErrInvalid) {
+			t.Errorf("RowKey(%v) = %q, %v", fields, k, err)
+		}
+	}
+}

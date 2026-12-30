@@ -1,6 +1,7 @@
 package runs_test
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -10,7 +11,7 @@ import (
 )
 
 // TestCheckStepFalse: a check step whose match is false ends its row skipped
-// and the run skipped. No later step runs, also not one with always().
+// and the run skipped. Of the later steps, only one with always() runs.
 func TestCheckStepFalse(t *testing.T) {
 	svc, st, _ := stepsFixture(t, stepJobs{"demo": stepText(
 		"id: look\n    run: echo 0; echo note >&2\n    match: Number(event.stdout) > 0",
@@ -23,9 +24,12 @@ func TestCheckStepFalse(t *testing.T) {
 		t.Fatalf("run: status=%s end=%s", done.Status, done.EndReason)
 	}
 	rows := stepRows(t, svc, run.ID)
-	if len(rows) != 1 || rows[0].StepID != "look" || rows[0].Type != job.StepCheck || rows[0].Try != 1 ||
+	if len(rows) != 2 || rows[1].StepID != "cleanup" || rows[1].Status != runs.StepOK || rows[0].StepID != "look" || rows[0].Type != job.StepCheck || rows[0].Try != 1 ||
 		rows[0].Status != runs.StepSkipped || rows[0].EndReason != runs.StepEndNoMatch || rows[0].Error != "" || rows[0].ExitCode == nil || *rows[0].ExitCode != 0 {
-		t.Fatalf("rows: %+v, want one skipped row of the check", rows)
+		t.Fatalf("rows: %+v, want a skipped row of the check and the row of the last step", rows)
+	}
+	if done.Steps == nil || done.Steps.CheckIndex != 1 || done.Steps.NotNeeded != 1 {
+		t.Fatalf("summary: %+v", done.Steps)
 	}
 	m := rows[0].Match
 	if m == nil || m.Matched || m.Exit != 0 || m.Stdout != "0\n" || m.Stderr != "note\n" || m.Error != "" || m.Command != "echo 0; echo note >&2" {
@@ -42,6 +46,49 @@ func TestCheckStepFalse(t *testing.T) {
 	}
 	if busCount(t, st, "run.failed", run.ID) != 0 {
 		t.Fatal("a false check is not a failure")
+	}
+}
+
+// TestValueCheckStep: a check with no command reads the values of the steps
+// before it. It writes one row and starts no process.
+func TestValueCheckStep(t *testing.T) {
+	for _, tc := range []struct {
+		name, printed, gives, match string
+		skipChecks                  bool
+		status                      runs.StepStatus
+		end                         runs.StepEnd
+		summary                     string
+		run                         runs.Status
+	}{
+		{"count above 0", `{"count": 2}`, "2 count", "steps.get.count > 0", false, runs.StepOK, runs.StepEndExit, "count is 2", runs.StatusComplete},
+		{"count 0", `{"count": 0}`, "0 count", "steps.get.count > 0", false, runs.StepSkipped, runs.StepEndNoMatch, "count is 0", runs.StatusSkipped},
+		{"an empty list", `{"rows": []}`, "0 rows", "steps.get.rows.count > 0", false, runs.StepSkipped, runs.StepEndNoMatch, "count is 0", runs.StatusSkipped},
+		{"an error", `{"count": 0}`, "0 count", "steps.get.count.x.y > 0", false, runs.StepFailed, runs.StepEndMatch, "", runs.StatusFailed},
+		{"run anyway", `{"count": 0}`, "0 count", "steps.get.count > 0", true, runs.StepSkipped, runs.StepEndBypass, "Passed by Run anyway", runs.StatusComplete},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, _, _ := stepsFixture(t, stepJobs{"demo": stepText(
+				"id: get\n    run: |\n      echo '"+tc.printed+"'\n    outputs: {count: {type: integer}, rows: {type: list}}",
+				"id: look\n    match: "+tc.match,
+				"id: work\n    run: echo hi",
+			)})
+			run := launchSteps(t, svc, "demo", func(o *runs.LaunchOpts) { o.SkipChecks = tc.skipChecks })
+			done := waitTerminal(t, svc, run.ID)
+			if done.Status != tc.run {
+				t.Fatalf("run: status=%s end=%s, want %s", done.Status, done.EndReason, tc.run)
+			}
+			row := stepRows(t, svc, run.ID)[1]
+			if row.Type != job.StepCheck || row.Try != 1 || row.Status != tc.status || row.EndReason != tc.end || row.ExitCode != nil {
+				t.Fatalf("row: %+v", row)
+			}
+			views, err := svc.StepViews(context.Background(), done)
+			if err != nil || views[0].Summary != tc.gives || views[1].Summary != tc.summary {
+				t.Fatalf("views: %+v, err %v", views, err)
+			}
+			if want := map[bool]int{true: 2}[tc.run == runs.StatusSkipped]; done.Steps.CheckIndex != want {
+				t.Fatalf("summary: %+v, want check index %d", done.Steps, want)
+			}
+		})
 	}
 }
 

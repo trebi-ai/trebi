@@ -90,6 +90,15 @@ func TestStepActionIssues(t *testing.T) {
 		{name: "email not in the job", step: "connection: email, action: send, inputs: {to: a@x.com, subject: s, text: t}", want: []string{"steps.a.connection step_connection/error"}},
 		{name: "email", connectors: "email", step: "connection: email, action: send, inputs: {to: a@x.com, subject: s, text: t}"},
 		{name: "email with no subject", connectors: "email", step: "connection: email, action: send, inputs: {to: [a@x.com], text: t}", want: []string{"steps.a.inputs.subject step_action_input/error"}},
+		{name: "records need no entry", step: "connection: records, action: keep_new, inputs: {table: seen, items: [a, b], again_after: 6h}"},
+		{name: "records with values of the run", step: `connection: records, action: save, inputs: {table: "{{ run.job }}", key: day, values: {day: run.date, "Sent to": 3}}`},
+		{name: "records with a wrong table and time", step: "connection: records, action: find, inputs: {table: My rows, since: soon, limit: 900}", want: []string{
+			"steps.a.inputs.limit step_action_input/error", "steps.a.inputs.table step_action_input/error", "steps.a.inputs.since step_action_input/error",
+		}},
+		{name: "records with a key that is not saved", step: "connection: records, action: save, inputs: {table: seen, key: [id, day], values: {id: 1}, owner: ops}", want: []string{
+			"steps.a.inputs.owner step_action_input/error", "steps.a.inputs.key step_action_input/error",
+		}},
+		{name: "unknown action of records", step: "connection: records, action: drop", want: []string{"steps.a.action step_action/error"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			granted = tc.granted

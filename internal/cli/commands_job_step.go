@@ -170,8 +170,8 @@ func stepAddFlags() []cli.Flag {
 	return append(stepWriteFlags(false),
 		&cli.StringFlag{Name: "name", Usage: "the name that a person reads"},
 		&cli.StringFlag{Name: "run", Usage: "the command of a command step"},
-		&cli.StringFlag{Name: "check", Usage: "the command of a check step; needs --match"},
-		&cli.StringFlag{Name: "match", Usage: "the check: a condition that reads event.exit, event.stdout, event.stderr, or event.lines"},
+		&cli.StringFlag{Name: "check", Usage: "the command of a check step; needs --match. To check a value with no command, give only --match"},
+		&cli.StringFlag{Name: "match", Usage: "the check: with --check it reads event.exit, event.stdout, event.stderr, or event.lines; alone it reads the earlier steps, for example 'steps.keep.count > 0'"},
 		&cli.StringFlag{Name: "extract", Usage: "read the outputs from what the command wrote"},
 		&cli.StringFlag{Name: "prompt", Usage: "the prompt of a prompt step; the agent of the job runs it"},
 		&cli.StringFlag{Name: "prompt-file", Usage: "a file of the job folder with the prompt"},
@@ -180,12 +180,12 @@ func stepAddFlags() []cli.Flag {
 		&cli.StringSliceFlag{Name: "option", Usage: "an answer to pick from, for --ask; give at least two (repeatable)"},
 		&cli.StringFlag{Name: "answer", Usage: "text: the person types the answer to --ask; the default is approve or reject"},
 		&cli.StringFlag{Name: "no-answer", Usage: "stop (default) or reject: what the step does when no answer comes in time"},
-		&cli.StringFlag{Name: "connection", Usage: "the connection of a step that does an action, or email; needs --action"},
-		&cli.StringFlag{Name: "action", Usage: "the action of --connection: an operation of the connection, or send"},
+		&cli.StringFlag{Name: "connection", Usage: "the connection of a step that does an action, or email, or records (the tables of the job); needs --action"},
+		&cli.StringFlag{Name: "action", Usage: "the action of --connection: an operation of the connection, or send; for records: keep_new, find, or save"},
 		&cli.StringFlag{Name: "harness", Usage: "the agent tool of a prompt step"},
 		&cli.StringFlag{Name: "model", Usage: "the model of a prompt step"},
 		&cli.StringSliceFlag{Name: "input", Usage: "step input, name=reference or name=value; with --connection also a JSON list or map (repeatable)"},
-		&cli.StringSliceFlag{Name: "output", Usage: "step output, name=type; types: string, number, integer, boolean, line, text, one-of:a,b,c (repeatable)"},
+		&cli.StringSliceFlag{Name: "output", Usage: "step output, name=type; types: string, number, integer, boolean, list, line, text, one-of:a,b,c (repeatable)"},
 		&cli.StringFlag{Name: "required", Usage: "the outputs that must have a value, comma-separated"},
 		&cli.IntFlag{Name: "retry", Usage: "the number of tries of the step, 1 to 10"},
 		&cli.StringFlag{Name: "retry-delay", Usage: "the time between two tries, for example 30s"},
@@ -195,6 +195,7 @@ func stepAddFlags() []cli.Flag {
 		&cli.StringFlag{Name: "timeout", Usage: "the time limit of the step, for example 20m; the longest wait of --ask, 24h by default"},
 		&cli.StringFlag{Name: "if", Usage: "a condition that reads the steps before it"},
 		&cli.StringFlag{Name: "on-fail", Usage: "stop, continue, or agent"},
+		&cli.StringFlag{Name: "repairs", Usage: "an earlier step with --on-fail continue: this step runs only when that step fails, and gives the same outputs"},
 		&cli.StringFlag{Name: "cwd", Usage: "the folder of the command"},
 		&cli.StringSliceFlag{Name: "env", Usage: "an environment value of the command, NAME=value (repeatable)"},
 		&cli.StringFlag{Name: "after", Usage: "put the step after this step"},
@@ -285,7 +286,7 @@ func stepShowLines(s job.StepView) [][2]string {
 		{"id", s.ID}, {"index", strconv.Itoa(s.Index)}, {"name", s.Name}, {"type", string(s.Type)}, {"run", s.Run},
 		{"match", s.Match}, {"extract", s.Extract}, {"prompt", s.Prompt}, {"prompt_file", s.PromptFile}, {"job", s.Job},
 		{"job_agent", s.JobAgent}, {"ask", s.Ask}, {"options", jsonText(s.Options)}, {"answer", s.Answer}, {"no_answer", string(s.NoAnswer)}, {"connection", s.Connection}, {"action", s.Action}, {"harness", s.Harness}, {"model", s.Model}, {"timeout", s.Timeout},
-		{"on_fail", string(s.OnFail)}, {"if", s.If}, {"rules", s.Rules},
+		{"on_fail", string(s.OnFail)}, {"if", s.If}, {"repairs", s.Repairs}, {"rules", s.Rules},
 	}
 	in := [2]string{"inputs", jsonText(s.Inputs)}
 	if s.Type == job.StepAction {
@@ -354,6 +355,11 @@ func runJobStepAdd(_ context.Context, c *cli.Command) error {
 	if def["ask"] != nil {
 		outputs = []string{"answer", "note"}
 	}
+	if def["connection"] == job.RecordsConnector {
+		for _, out := range (job.Step{Connection: job.RecordsConnector, Action: c.String("action")}).Gives() {
+			outputs = append(outputs, out.Name)
+		}
+	}
 	if len(outputs) > 0 {
 		fmt.Fprintf(outWriter(c), "Outputs: %s.\n", strings.Join(outputs, ", "))
 	}
@@ -382,7 +388,7 @@ func stepDefinition(c *cli.Command) (map[string]any, error) {
 		"name": "name", "run": "run", "match": "match", "extract": "extract", "prompt": "prompt",
 		"prompt-file": "prompt_file", "job": "job", "harness": "harness", "model": "model", "timeout": "timeout",
 		"if": "if", "on-fail": "on_fail", "cwd": "cwd", "ask": "ask", "answer": "answer", "no-answer": "no_answer",
-		"connection": "connection", "action": "action",
+		"connection": "connection", "action": "action", "repairs": "repairs",
 	} {
 		if v := c.String(flag); v != "" {
 			def[key] = v

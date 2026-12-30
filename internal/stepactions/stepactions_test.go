@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,6 +27,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/secretsvc"
+	"github.com/trebi-ai/trebi/internal/state"
 	"github.com/trebi-ai/trebi/internal/stepactions"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/storetest"
@@ -82,6 +84,8 @@ type stack struct {
 	ob   *outbox.Service
 	al   *alerts.Service
 	req  *requests.Service
+	rec  *state.Store
+	sent []store.BusEvent
 	snd  *sender
 	ws   *workspaces.Workspace
 	bin  string
@@ -102,6 +106,23 @@ func (s *stack) action(t *testing.T, jobName, connection, action, timeout string
 		Run: &runs.Run{ID: id, Workspace: s.ws.ID, JobName: jobName}, Try: 1, Input: in,
 		Step: job.Step{ID: "act", Connection: connection, Action: action, Timeout: timeout},
 	}
+}
+
+// records is one call of a records step of the job ops/nightly.
+func (s *stack) records(t *testing.T, action string, in map[string]any) runs.ActionCall {
+	t.Helper()
+	c := s.action(t, "ops/nightly", job.RecordsConnector, action, "", in)
+	c.Run.JobID = s.jobID(t, "ops/nightly")
+	return c
+}
+
+func (s *stack) jobID(t *testing.T, name string) string {
+	t.Helper()
+	var id string
+	if err := s.st.DB().QueryRow(`SELECT id FROM job_index WHERE workspace_id = ? AND name = ?`, s.ws.ID, name).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
 }
 
 // ran gives the number of runs of the program.
@@ -186,6 +207,83 @@ func TestRunAction(t *testing.T) {
 		res, err := s.svc.RunAction(t.Context(), s.action(t, "ops/nightly", "tool", "mail", "", map[string]any{"to": "stranger@x.com", "text": "Hi"}))
 		if out := object(t, res.Output); err != nil || res.HeldID == "" || out["held"] != true || out["inbox_id"] != res.HeldID || s.ran(t) != n {
 			t.Fatalf("result %s held %q err %v", res.Output, res.HeldID, err)
+		}
+	})
+}
+
+func TestRecordsStep(t *testing.T) {
+	const table = "seen"
+	ago := func(d time.Duration) string { return time.Now().Add(-d).Format(time.RFC3339) }
+	list := []any{
+		map[string]any{"Id": "a", "n": 1.0}, map[string]any{"Id": "b", "n": 2.0}, map[string]any{"Id": "b", "n": 3.0}, map[string]any{"Id": 7.0, "n": 4.0},
+	}
+	for _, tc := range []struct {
+		name, action string
+		in           map[string]any
+		have         string // the owner of the rows that exist
+		out, note    string
+		text         string // of the error
+	}{
+		{name: "new, known and double items", action: "keep_new", in: map[string]any{"items": list, "key": "Id"}, have: "ops/nightly",
+			out: `{"count":2,"items":[{"Id":"b","n":2},{"Id":7,"n":4}],"total":4}`, note: "2 new of 4"},
+		{name: "a row is new again after its time", action: "keep_new", in: map[string]any{"items": list[:1], "key": "Id", "again_after": "2h"}, have: "ops/nightly",
+			out: `{"count":1,"items":[{"Id":"a","n":1}],"total":1}`, note: "1 new of 1"},
+		{name: "a row is known before its time", action: "keep_new", in: map[string]any{"items": list[:1], "key": "Id", "again_after": "4h"}, have: "ops/nightly",
+			out: `{"count":0,"items":[],"total":1}`, note: "0 new of 1"},
+		{name: "plain items", action: "keep_new", in: map[string]any{"items": `["a", "x"]`}, have: "ops/nightly", out: `{"count":1,"items":["x"],"total":2}`, note: "1 new of 2"},
+		{name: "no list", action: "keep_new", in: map[string]any{"items": "a, b"}, text: "items: "},
+		{name: "no key column", action: "keep_new", in: map[string]any{"items": list}, text: "Set key"},
+		{name: "an item with no key", action: "keep_new", in: map[string]any{"items": []any{list[0], map[string]any{"n": 1.0}}, "key": "Id"}, text: "the column Id has no value in item 2"},
+		{name: "rows", action: "find", have: "ops/nightly", out: `{"count":2,"items":[{"Id":"c","n":3},{"Id":"a","n":1}]}`, note: "2 rows"},
+		{name: "rows with a value", action: "find", in: map[string]any{"where": map[string]any{"Id": "a", "n": "1"}}, have: "ops/nightly", out: `{"count":1,"items":[{"Id":"a","n":1}]}`, note: "1 row"},
+		{name: "rows since a time", action: "find", in: map[string]any{"since": "2h", "limit": 5.0}, have: "ops/nightly", out: `{"count":1,"items":[{"Id":"c","n":3}]}`, note: "1 row"},
+		{name: "rows of the agent", action: "find", in: map[string]any{"owner": "ops", "limit": 1.0}, have: "ops", out: `{"count":1,"items":[{"Id":"c","n":3}]}`, note: "1 row"},
+		{name: "rows of another agent", action: "find", in: map[string]any{"owner": "strict"}, have: "strict", text: "cannot read the records of strict"},
+		{name: "an owner that is not there", action: "find", in: map[string]any{"owner": "nobody"}, text: "no job or agent nobody"},
+		{name: "a row over the limit", action: "save", in: map[string]any{"key": "Id", "values": map[string]any{"Id": "a", "text": strings.Repeat("x", 40<<10)}}, text: "limit"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newStack(t, false)
+			in := map[string]any{"table": table}
+			maps.Copy(in, tc.in)
+			c := s.records(t, tc.action, in)
+			if tc.have != "" {
+				rows := []state.Row{{Key: "a", At: ago(3 * time.Hour), Value: json.RawMessage(`{"Id":"a","n":1}`)}, {Key: "c", At: ago(time.Hour), Value: json.RawMessage(`{"Id":"c","n":3}`)}}
+				if _, err := s.rec.Put(t.Context(), state.Owner{ID: s.jobID(t, tc.have), WorkspaceID: s.ws.ID}, table, rows, state.ModeInsert); err != nil {
+					t.Fatal(err)
+				}
+			}
+			res, err := s.svc.RunAction(t.Context(), c)
+			if tc.text != "" {
+				if ae := actionError(t, err); !ae.Final || !strings.Contains(ae.Text, tc.text) {
+					t.Fatalf("error %+v, want %q", ae, tc.text)
+				}
+				return
+			}
+			if err != nil || string(res.Output) != tc.out || res.Note != tc.note || len(s.sent) != 0 {
+				t.Fatalf("output %s, note %q, err %v, %d events", res.Output, res.Note, err, len(s.sent))
+			}
+		})
+	}
+	t.Run("save a row, then replace it", func(t *testing.T) {
+		s := newStack(t, false)
+		own := state.Owner{ID: s.jobID(t, "ops/nightly"), WorkspaceID: s.ws.ID}
+		for i, n := range []float64{1, 2} {
+			values := map[string]any{"service": "api", "code": 500.0, "Count": n}
+			c := s.records(t, "save", map[string]any{"table": table, "key": []any{"service", "code"}, "values": values})
+			if res, err := s.svc.RunAction(t.Context(), c); err != nil || res.Output != nil || res.Note != "Saved" {
+				t.Fatalf("result %+v, err %v", res, err)
+			}
+			rows, err := s.rec.Get(t.Context(), own, table, []string{"500 | api"})
+			if err != nil || len(rows) != 1 || object(t, rows[0].Value)["Count"] != n || rows[0].At == "" {
+				t.Fatalf("rows %+v, err %v", rows, err)
+			}
+			if len(s.sent) != i+1 || s.sent[i].Topic != "state.changed" {
+				t.Fatalf("events %+v", s.sent)
+			}
+			if attrs, _ := s.sent[i].Attrs.(map[string]any); attrs["owner_id"] != own.ID || attrs["run_id"] != c.Run.ID {
+				t.Fatalf("events %+v", s.sent)
+			}
 		}
 	})
 }
@@ -482,6 +580,7 @@ func newStack(t *testing.T, pro bool) *stack {
 	fs := files.New(0)
 	rs := runs.New(st, nil, fs)
 	s.req = requests.NewService(st, rs, grant(pro), requests.NewReportStore(t.TempDir()), requests.Options{})
+	s.rec = state.NewStore(st.DB(), state.Limits{}, nil, nil)
 	s.al = alerts.New(st, alerts.Options{})
 	s.ob = outbox.New(st)
 	once := outbox.Policy{Base: time.Hour, Max: time.Hour, Attempts: 3}
@@ -494,7 +593,8 @@ func newStack(t *testing.T, pro bool) *stack {
 	ops.Register(s.ob)
 	s.svc = stepactions.New(stepactions.Options{
 		Runs: rs, Connectors: conn, Operations: ops, Channels: channels.New(st, s.ob, conn, conversations.New(st), gate),
-		Email: em, Outbox: s.ob, Alerts: s.al, Files: fs, Workspaces: wss,
+		Email: em, Outbox: s.ob, Alerts: s.al, Files: fs, Workspaces: wss, State: s.rec,
+		Emit: func(_ context.Context, ev store.BusEvent) { s.sent = append(s.sent, ev) },
 	})
 	return s
 }

@@ -45,6 +45,7 @@ func TestParseSteps(t *testing.T) {
 	}{
 		{"command", "- run: echo hi\n", job.Step{Run: "echo hi"}, job.StepCommand},
 		{"check", "- run: pg_isready\n  match: exit === 0\n", job.Step{Run: "pg_isready", Match: "exit === 0"}, job.StepCheck},
+		{"check on a value", "- match: steps.new.count > 0\n", job.Step{Match: "steps.new.count > 0"}, job.StepCheck},
 		{"prompt", "- prompt: Summarize the inbox.\n", job.Step{Prompt: "Summarize the inbox."}, job.StepPrompt},
 		{"prompt_file", "- prompt_file: prompts/summary.md\n", job.Step{PromptFile: "prompts/summary.md"}, job.StepPrompt},
 		{"job", "- job: digest\n", job.Step{Job: "digest"}, job.StepJob},
@@ -109,6 +110,24 @@ func TestStepsIssues(t *testing.T) {
 		{"match without run", step("    prompt: Hi\n    match: \"true\"\n    extract: \"({a: 1})\"\n"),
 			[]string{"steps.a.match step_invalid/error", "steps.a.extract step_invalid/error"}},
 		{"outputs on a check", step("    run: echo\n    match: \"true\"\n    outputs: {size: {type: integer}}\n"), []string{"steps.a.outputs step_invalid/error"}},
+		{"a check on a value", "steps:\n  - {id: b, run: echo, outputs: {rows: {type: list}}}\n  - {id: a, match: steps.b.rows.count > 0 && steps.b.status == 'ok'}\n", nil},
+		{"a check on a value that a step does not give", "steps:\n  - {id: b, run: echo, outputs: {rows: {type: list}}}\n  - {id: a, match: steps.b.size > 0}\n",
+			[]string{"steps.a.match step_output_unknown/error"}},
+		{"a check on a value with the keys of a command", step("    match: \"true\"\n    retry: 3\n    timeout: 5m\n    cwd: /tmp\n    env: {A: b}\n    allow_exit: [1]\n    inputs: {a: 1}\n    outputs: {a: {type: string}}\n    extract: \"({a: 1})\"\n"),
+			[]string{"steps.a.outputs step_invalid/error", "steps.a.extract step_invalid/error", "steps.a.cwd step_invalid/error", "steps.a.env step_invalid/error",
+				"steps.a.allow_exit step_invalid/error", "steps.a.retry step_invalid/error", "steps.a.timeout step_invalid/error", "steps.a.inputs step_invalid/error"}},
+		{"the outputs of a records step", "steps:\n  - {id: new, connection: records, action: keep_new, inputs: {table: seen, items: [a]}}\n  - {id: b, run: echo, inputs: {l: steps.new.items, n: steps.new.total}}\n", nil},
+		{"a save gives nothing", "steps:\n  - {id: s, connection: records, action: save}\n  - {id: b, run: echo, inputs: {n: steps.s.count}}\n", []string{"steps.b.inputs.n step_output_unknown/error"}},
+		{"outputs of a records step", step("    connection: records\n    action: find\n    outputs: {rows: {type: list}}\n"), []string{"steps.a.outputs step_invalid/error"}},
+		{"a repair", repairJob("on_fail: continue", "repairs: b, outputs: {n: {type: integer, required: true}}"), nil},
+		{"a repair of a step that is not there", repairJob("on_fail: continue", "repairs: z"), []string{"steps.a.repairs step_ref/error", "steps.c.inputs.n step_ref_maybe_empty/warning"}},
+		{"a repair of a later step", "steps:\n  - {id: a, run: echo, repairs: b}\n  - {id: b, run: echo, on_fail: continue}\n", []string{"steps.a.repairs step_ref/error"}},
+		{"a repair of a step that stops the run", repairJob("on_fail: stop", "repairs: b, outputs: {n: {type: integer, required: true}}"), []string{"steps.a.repairs step_invalid/error"}},
+		{"a repair with if and another type", repairJob("on_fail: continue", "repairs: b, if: always(), outputs: {n: {type: string}}"),
+			[]string{"steps.a.repairs step_invalid/error", "steps.a.repairs step_invalid/error"}},
+		{"two repairs of a step", "steps:\n  - {id: b, run: echo, on_fail: continue}\n  - {id: a, run: echo, repairs: b}\n  - {id: c, run: echo, repairs: b}\n", []string{"steps.c.repairs step_invalid/error"}},
+		{"a repair that can fail and go on", repairJob("on_fail: continue", "repairs: b, on_fail: continue, outputs: {n: {type: integer, required: true}}"),
+			[]string{"steps.c.inputs.n step_ref_maybe_empty/warning"}},
 		{"extract without outputs", step("    run: echo\n    extract: \"({a: 1})\"\n"), []string{"steps.a.extract step_invalid/error"}},
 		{"timeout", step("    run: echo\n    timeout: soon\n"), []string{"steps.a.timeout step_invalid/error"}},
 		{"timeout zero", step("    run: echo\n    timeout: 0s\n"), []string{"steps.a.timeout step_invalid/error"}},
@@ -167,6 +186,13 @@ func TestStepsIssues(t *testing.T) {
 			[]string{"steps.a.inputs.x step_ref/error", "steps.a.inputs.y step_ref/error"},
 		},
 		{"output bad type", step("    run: echo\n    outputs: {size: {type: text}}\n"), []string{"steps.a.outputs.size.type input_type/error"}},
+		{"count of a list", "steps:\n  - {id: a, run: echo, outputs: {rows: {type: list}}}\n  - {id: b, run: 'echo {{ steps.a.rows.count }}', if: steps.a.rows.count > 0, inputs: {n: steps.a.rows.count}}\n", nil},
+		{
+			"count of a text", "steps:\n  - {id: a, run: echo, outputs: {note: {type: string}}}\n  - {id: b, run: echo, if: steps.a.note.count > 0, inputs: {n: steps.a.note.count}}\n",
+			[]string{"steps.b.if step_output_unknown/error", "steps.b.inputs.n step_output_unknown/error"},
+		},
+		{"a list as a job input", "inputs:\n  rows: {type: list}\n" + step("    run: echo {{ inputs.rows }}\n"), []string{"inputs.rows.type input_type/error"}},
+		{"enum on a list", step("    run: echo\n    outputs: {rows: {type: list, enum: [a]}}\n"), []string{"steps.a.outputs.rows.enum input_invalid/error"}},
 		{"not a map", "steps:\n  - echo hi\n", []string{"steps[0] step_invalid/error", "steps[0].id step_invalid/error", "steps[0] step_invalid/error"}},
 	}
 	for _, tc := range cases {
@@ -302,9 +328,12 @@ func TestRulesText(t *testing.T) {
 		{"ask, set time", job.Step{Ask: "Hi?", Timeout: "90m", If: "steps.a.n > 1"}, "", "Waits at most 1 h 30 min · With no answer, stops the run, then wakes the agent · Only when steps.a.n > 1"},
 		{"ask, no answer is reject", job.Step{Ask: "Hi?", NoAnswer: job.NoAnswerReject}, "", "Waits at most 24 h · With no answer, goes on as if the answer is Reject"},
 		{"command", job.Step{Run: "echo"}, "", "No retry · No time limit for the step · Stops the run if it fails, then wakes the agent"},
+		{"check on a value", job.Step{Match: "steps.a.n > 1"}, "", "Else the run is Skipped, with no alert"},
+		{"repair", job.Step{Run: "echo", Repairs: "get"}, "", "No retry · No time limit for the step · Stops the run if it fails, then wakes the agent · Only when Get the items fails"},
+		{"always", job.Step{Match: "steps.a.n > 1", If: "always()"}, "", "Else the run is Skipped, with no alert · Also when the run stops early"},
 		{"connection", job.Step{Connection: "github", Action: "create_issue"}, "", "No retry · Time limit 10 min · Stops the run if it fails, then wakes the agent"},
 	} {
-		if got := tc.step.RulesText(tc.onJob); got != tc.want {
+		if got := tc.step.RulesText(tc.onJob, job.Steps{{ID: "get", Name: "Get the items"}}); got != tc.want {
 			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
 		}
 	}
@@ -360,15 +389,15 @@ func TestStepInputsNested(t *testing.T) {
 	}
 	values := job.StdinValues{Inputs: map[string]string{"n": "4"}, Declared: job.Inputs{{Name: "n", Type: job.InputInteger}},
 		Steps: map[string]map[string]any{"t": {"size": int64(3), "tags": []any{"x"}}}, Run: map[string]string{"date": "2026-12-25"}}
-	got, err := step(`{list: [a, 1, steps.t.size, inputs.n, "{{ steps.t.size }} at {{ run.date }}"], map: {n: steps.t.size, text: "n {{ inputs.n }}"}}`).InputValues(values)
+	got, err := step(`{list: [a, 1, steps.t.size, inputs.n, "{{ steps.t.size }} at {{ run.date }}"], map: {n: steps.t.size, text: "n {{ inputs.n }}"}, count: steps.t.tags.count}`).InputValues(values)
 	want := map[string]any{
 		"list": []any{"a", 1, int64(3), int64(4), "3 at 2026-12-25"},
-		"map":  map[string]any{"n": int64(3), "text": "n 4"},
+		"map":  map[string]any{"n": int64(3), "text": "n 4"}, "count": int64(1),
 	}
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("values = %#v, %v\nwant %#v", got, err, want)
 	}
-	for _, bad := range []string{`{x: ["{{ secrets.KEY }}"]}`, `{x: {k: "{{ secrets.KEY }}"}}`, `{x: [steps.t.nope]}`} {
+	for _, bad := range []string{`{x: ["{{ secrets.KEY }}"]}`, `{x: {k: "{{ secrets.KEY }}"}}`, `{x: [steps.t.nope]}`, `{x: steps.t.size.count}`} {
 		if got, err := step(bad).InputValues(values); err == nil {
 			t.Errorf("%s gives %v, want an error", bad, got)
 		}
@@ -408,6 +437,12 @@ func TestOutputsValidate(t *testing.T) {
 		{"extra key dropped", job.Outputs{{Name: "size", Type: job.InputInteger}}, map[string]any{"size": 3, "extra": 1}, map[string]any{"size": int64(3)}, nil, false},
 		{"text for an integer", job.Outputs{{Name: "size", Type: job.InputInteger}}, map[string]any{"size": "3"}, map[string]any{"size": int64(3)}, nil, false},
 		{"empty optional", job.Outputs{{Name: "size", Type: job.InputInteger}, {Name: "note", Type: job.InputString}}, map[string]any{"size": " ", "note": ""}, map[string]any{}, nil, false},
+		{"empty required list", job.Outputs{{Name: "rows", Type: job.InputList, Required: true}}, map[string]any{"rows": []any{}}, map[string]any{"rows": []any{}}, nil, false},
+		{"missing required list", job.Outputs{{Name: "rows", Type: job.InputList, Required: true}}, map[string]any{"rows": ""}, map[string]any{}, []string{"rows missing/is required and has no value"}, false},
+		{"list with a newline", job.Outputs{{Name: "rows", Type: job.InputList}}, map[string]any{"rows": []any{"a\nb"}}, map[string]any{"rows": []any{"a\nb"}}, nil, false},
+		{"object for a list", job.Outputs{{Name: "rows", Type: job.InputList}}, map[string]any{"rows": map[string]any{"a": 1}}, map[string]any{}, []string{"rows type/must be a list"}, false},
+		{"text of a list", job.Outputs{{Name: "rows", Type: job.InputList}}, map[string]any{"rows": `["a", {"b": true}]`}, map[string]any{"rows": []any{"a", map[string]any{"b": true}}}, nil, false},
+		{"text that is no list", job.Outputs{{Name: "rows", Type: job.InputList}}, map[string]any{"rows": "[a"}, map[string]any{}, []string{"rows type/must be a list"}, false},
 		{"empty contract", nil, map[string]any{"a": 1.0}, nil, nil, true},
 	}
 	for _, tc := range cases {
@@ -501,4 +536,11 @@ func parseStepsJob(t *testing.T, md string) *job.Job {
 		t.Fatalf("parse:\n%s\n%v", md, err)
 	}
 	return j
+}
+
+// repairJob is a step b with the keys first, a step a with the keys second,
+// and a step c that reads the output n of b.
+func repairJob(first, second string) string {
+	return "steps:\n  - {id: b, run: echo, outputs: {n: {type: integer, required: true}}, " + first + "}\n" +
+		"  - {id: a, run: echo, " + second + "}\n  - {id: c, run: echo, inputs: {n: steps.b.n}}\n"
 }

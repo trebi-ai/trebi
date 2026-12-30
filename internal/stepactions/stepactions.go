@@ -24,6 +24,8 @@ import (
 	"github.com/trebi-ai/trebi/internal/outbox"
 	"github.com/trebi-ai/trebi/internal/requests"
 	"github.com/trebi-ai/trebi/internal/runs"
+	"github.com/trebi-ai/trebi/internal/state"
+	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/workspaces"
 )
 
@@ -52,6 +54,8 @@ type Options struct {
 	Alerts     *alerts.Service
 	Files      *files.Service
 	Workspaces *workspaces.Service
+	State      *state.Store
+	Emit       func(context.Context, store.BusEvent) // sends a bus event
 }
 
 // Service does the actions of steps.
@@ -85,7 +89,10 @@ func (s *Service) RunAction(ctx context.Context, c runs.ActionCall) (runs.Action
 	}
 	limit, cancel := context.WithTimeout(ctx, c.Step.ActionLimit())
 	defer cancel()
-	if a.Builtin {
+	switch {
+	case a.ID == job.RecordsConnector:
+		return s.records(limit, c, a)
+	case a.Builtin:
 		return s.send(ctx, limit, c, a)
 	}
 	return s.call(limit, c, a)

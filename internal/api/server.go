@@ -429,7 +429,7 @@ func New(st *store.Store, opts Options) *Server {
 	s.outbox.Register(outbox.KindChannel, s.channels, outbox.Policy{Base: 5 * time.Second, Max: 5 * time.Minute, Attempts: 5})
 	s.operations().Register(s.outbox)
 	r.SetStepActions(stepactions.New(stepactions.Options{Runs: r, Connectors: s.connectors, Operations: s.operations(), Channels: s.channels,
-		Email: s.email, Outbox: s.outbox, Alerts: s.alerts, Files: fs, Workspaces: ws}))
+		Email: s.email, Outbox: s.outbox, Alerts: s.alerts, Files: fs, Workspaces: ws, State: s.state, Emit: s.appendBus}))
 	s.toolsReg = tools.NewRegistry(s)
 	s.exe, _ = mcpclient.RunningExe() //nolint:errcheck // an empty path makes the Claude Desktop add fail
 	s.buildAssistantStack(opts.FilesMaxBytes)
