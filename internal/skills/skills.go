@@ -24,6 +24,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/harness"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/procgroup"
+	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/store"
 	"gopkg.in/yaml.v3"
 )
@@ -892,12 +893,7 @@ func parseRequires(md string) []SkillRequirement {
 			_, err := exec.LookPath(name)
 			out = append(out, SkillRequirement{Name: name, Kind: "bin", Satisfied: err == nil})
 		case "env":
-			satisfied := os.Getenv(name) != ""
-			if !satisfied {
-				if _, err := os.Stat(filepath.Join(home.SecretsDir(), name)); err == nil {
-					satisfied = true
-				}
-			}
+			satisfied := os.Getenv(name) != "" || secrets.HomeDir().Has(name)
 			out = append(out, SkillRequirement{Name: name, Kind: "env", Satisfied: satisfied})
 		case "mcp":
 			out = append(out, SkillRequirement{Name: name, Kind: "mcp", Satisfied: false})
