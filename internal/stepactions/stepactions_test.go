@@ -45,7 +45,14 @@ rows) printf 'name,n\na,1\nb,2\n' ;;
 text) printf 'one\n\ntwo\n' ;;
 big) head -c 1100000 /dev/zero | tr '\0' x ;;
 exit) echo 'no such repo' >&2; exit 3 ;;
+login) echo 'Log in to shop.example.com in your browser, then run again.' >&2; exit 77 ;;
+quietlogin) exit 77 ;;
 slow | slowread) exec sleep 60 ;;
+tidy)
+	trap 'kill $!; echo closed >> "$(dirname "$0")/tidy"; exit 1' TERM
+	sleep 60 >/dev/null 2>&1 &
+	echo open >> "$(dirname "$0")/tidy"
+	wait ;;
 echo) cat ;;
 esac
 `
@@ -209,6 +216,47 @@ func TestRunAction(t *testing.T) {
 			t.Fatalf("result %s held %q err %v", res.Output, res.HeldID, err)
 		}
 	})
+}
+
+// TestRunActionLogin: exit 77 of a program is a missing login, with the text
+// of the program.
+func TestRunActionLogin(t *testing.T) {
+	s := newStack(t, true)
+	for action, text := range map[string]string{
+		"login":      "Log in to shop.example.com in your browser, then run again.",
+		"quietlogin": "Log in, then run again.",
+	} {
+		_, err := s.svc.RunAction(t.Context(), s.action(t, "ops/nightly", "tool", action, "", nil))
+		if ae := actionError(t, err); !ae.Login || !ae.Final || ae.Text != text {
+			t.Fatalf("%s: error %+v", action, ae)
+		}
+	}
+	_, err := s.svc.RunAction(t.Context(), s.action(t, "ops/nightly", "tool", "exit", "", nil))
+	if ae := actionError(t, err); ae.Login || ae.Final {
+		t.Fatalf("exit 3: error %+v", ae)
+	}
+}
+
+// TestRunActionStop: a program that stops early gets the time to clean up.
+func TestRunActionStop(t *testing.T) {
+	s := newStack(t, true)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	file := func() string {
+		b, _ := os.ReadFile(filepath.Join(filepath.Dir(s.bin), "tidy")) // the program makes it
+		return string(b)
+	}
+	end := make(chan error, 1)
+	c := s.action(t, "ops/nightly", "tool", "tidy", "", nil)
+	go func() {
+		_, err := s.svc.RunAction(ctx, c)
+		end <- err
+	}()
+	waittest.Until(t, "the program to start", func() bool { return file() == "open\n" })
+	cancel()
+	if err := <-end; err == nil || file() != "open\nclosed\n" {
+		t.Fatalf("err %v, file %q", err, file())
+	}
 }
 
 func TestRecordsStep(t *testing.T) {
@@ -563,6 +611,7 @@ func newStack(t *testing.T, pro bool) *stack {
 			m.Actions = &manifest.Actions{Operations: []manifest.Operation{
 				op("object", manifest.OutputJSON, manifest.OpOn), op("list", manifest.OutputJSON, manifest.OpOn), op("rows", manifest.OutputCSV, manifest.OpOn),
 				op("text", manifest.OutputText, manifest.OpOn), op("nothing", "", manifest.OpOn), op("big", "", manifest.OpOn), op("exit", "", manifest.OpOn),
+				op("login", "", manifest.OpOn), op("quietlogin", "", manifest.OpOn), op("tidy", "", manifest.OpOn),
 				op("off", "", manifest.OpOff), op("echo", manifest.OutputJSON, manifest.OpOn), slow, read, mail, ask,
 			}}
 		},

@@ -50,6 +50,13 @@ func TestStepActionIssues(t *testing.T) {
 			m.Actions = &manifest.Actions{Operations: []manifest.Operation{op("create", manifest.OpAsk), op("read", manifest.OpOn), op("drop", manifest.OpOff)}}
 		}},
 		{"chat", channel},
+		{"browser", func(m *manifest.Manifest) {
+			run := op("run_script", manifest.OpOn)
+			run.Input = &manifest.InputSchema{Type: "object", Required: []string{"script"}, Properties: map[string]manifest.InputField{
+				"script": {Type: "string"}, "values": {Type: "object"},
+			}}
+			m.Actions = &manifest.Actions{Operations: []manifest.Operation{run}}
+		}},
 		{"own-send", func(m *manifest.Manifest) {
 			channel(m)
 			m.Actions = &manifest.Actions{Operations: []manifest.Operation{op("send", manifest.OpOn)}}
@@ -98,6 +105,9 @@ func TestStepActionIssues(t *testing.T) {
 		{name: "records with a key that is not saved", step: "connection: records, action: save, inputs: {table: seen, key: [id, day], values: {id: 1}, owner: ops}", want: []string{
 			"steps.a.inputs.owner step_action_input/error", "steps.a.inputs.key step_action_input/error",
 		}},
+		{name: "a script with values", connectors: "browser", step: `connection: browser, action: run_script, inputs: {script: "return values.day", values: {day: run.date}}`},
+		{name: "a script with text of the run", connectors: "browser", step: `connection: browser, action: run_script, inputs: {script: "return '{{ run.date }}'"}`, want: []string{"steps.a.inputs.script step_action_input/error"}},
+		{name: "a script from the run", connectors: "browser", step: "connection: browser, action: run_script, inputs: {script: run.date}", want: []string{"steps.a.inputs.script step_action_input/error"}},
 		{name: "unknown action of records", step: "connection: records, action: drop", want: []string{"steps.a.action step_action/error"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

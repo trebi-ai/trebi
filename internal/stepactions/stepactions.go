@@ -156,6 +156,8 @@ func (s *Service) callEnd(ctx context.Context, c runs.ActionCall, a connectors.S
 		return runs.ActionResult{}, s.refuse(ctx, refused, true)
 	case errors.Is(err, requests.ErrPlan):
 		return runs.ActionResult{}, &runs.ActionError{Text: textPlan, Final: true}
+	case errors.As(err, &failed) && failed.LoginNeeded():
+		return runs.ActionResult{}, &runs.ActionError{Text: failed.Stderr, Login: true, Final: true}
 	case errors.As(err, &failed) && failed.ExitCode >= 0 && !failed.TimedOut:
 		return runs.ActionResult{}, &runs.ActionError{Text: failed.Stderr, ExitCode: &failed.ExitCode}
 	case errors.As(err, &failed), ctx.Err() != nil:

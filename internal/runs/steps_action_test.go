@@ -303,6 +303,35 @@ func TestActionStep(t *testing.T) {
 	}
 }
 
+// TestActionStepLogin: a missing login ends the step with no other try, and a
+// retry of the run starts at that step.
+func TestActionStepLogin(t *testing.T) {
+	const text = "Log in to shop.example.com in your browser, then run again."
+	p := promptFixture(t, actionSteps(t.TempDir()+"/ran", "\n    retry: {attempts: 3, delay: 10ms}"), fakeDone, nil)
+	act := &stepActions{do: func(_ context.Context, _ runs.ActionCall, n int) (runs.ActionResult, error) {
+		if n == 1 {
+			return runs.ActionResult{}, &runs.ActionError{Text: text, Login: true, Final: true}
+		}
+		return runs.ActionResult{Output: []byte(`{}`)}, nil
+	}}
+	p.wireActions(t, p.svc, act)
+	prev := waitTerminal(t, p.svc, launchPrompt(t, p, withChat).ID)
+	row := stepOne(t, p.svc, prev.ID, "act")
+	if prev.Status != runs.StatusFailed || prev.EndReason != runs.EndStep || row.Status != runs.StepFailed ||
+		row.EndReason != runs.StepEndLogin || row.Error != text {
+		t.Fatalf("run %s/%s, row %+v", prev.Status, prev.EndReason, row)
+	}
+	next, err := p.svc.RetryFrom(context.Background(), prev, "", runs.LaunchOpts{CreateOpts: runs.CreateOpts{
+		WorkspaceID: prev.Workspace, JobID: prev.JobID, JobName: prev.JobName, Kind: runs.KindJob, Runtime: runs.RuntimeSteps, WorkingDir: t.TempDir(),
+	}, JobConnectors: []string{"chat"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done := waitTerminal(t, p.svc, next.ID); done.Status != runs.StatusComplete || done.FromStep != "act" || len(act.done()) != 2 {
+		t.Fatalf("retry: %s from %q, %d calls", done.Status, done.FromStep, len(act.done()))
+	}
+}
+
 // gives is an action that works with the output out.
 func gives(out string) func(context.Context, runs.ActionCall, int) (runs.ActionResult, error) {
 	return func(context.Context, runs.ActionCall, int) (runs.ActionResult, error) {

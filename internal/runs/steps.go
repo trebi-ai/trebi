@@ -66,6 +66,7 @@ const (
 	StepEndBypass  StepEnd = "bypass"   // a check that a launch with SkipChecks passed
 	StepEndChild   StepEnd = "child"    // the child run failed
 	StepEndAccess  StepEnd = "access"   // Trebi refused a connection that the job does not have; no retry
+	StepEndLogin   StepEnd = "login"    // a site or a service needs a login of a person; no retry
 
 	StepEndAnswered StepEnd = "answered"  // a person answered the question
 	StepEndRejected StepEnd = "rejected"  // a person answered Reject
@@ -1286,7 +1287,7 @@ func fileHead(path string, n int64) []byte {
 }
 
 // endRow writes the end of a try from its result. forced is the end reason of
-// a stop or a restart; empty maps the result. stopped is true when ctx ended.
+// a stop, a restart or a missing login; empty maps the result. stopped is true when ctx ended.
 func (r *stepRun) endRow(ctx context.Context, st job.Step, row RunStep, res stepexec.Result, forced StepEnd) bool {
 	end := res.EndedAt
 	if end.IsZero() {
