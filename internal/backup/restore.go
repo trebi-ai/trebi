@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -35,6 +37,7 @@ type RestoreRequest struct {
 	Parts      []string      `json:"parts,omitempty"`
 	KeepPaused *bool         `json:"keep_paused,omitempty"` // nil: true
 	StopRuns   bool          `json:"stop_runs,omitempty"`
+	TakeOver   bool          `json:"take_over,omitempty"` // another machine has a workspace, and stops it
 }
 
 // RestoreItem names one backup: the id of a backup, a date for the newest one
@@ -63,6 +66,7 @@ type restoreItem struct {
 	set  Set
 	here string   // HereLive, HereArchived or HereNone
 	path string   // the folder of the workspace here
+	take bool     // the cloud makes this machine the owner of the workspace
 	cuts []cut    // what the restore reads of the stream
 	only []string // the paths in the workspace that go back; nil: all of it
 }
@@ -263,7 +267,7 @@ func (r *restorer) start(ctx context.Context) (Op, error) {
 		sets = append(sets, it.set)
 		total += it.set.Bytes
 	}
-	if err := r.room(); err != nil {
+	if err := errors.Join(r.owners(ctx), r.room()); err != nil {
 		return Op{}, err
 	}
 	// The workspaces need what the machine set has.
@@ -284,6 +288,68 @@ func (r *restorer) start(ctx context.Context) (Op, error) {
 		return Op{}, ErrBusy
 	}
 	return w.snapshot(), nil
+}
+
+// owners finds the machine that has each workspace. The cloud names the owner
+// of a workspace that moved. For one that did not, the machine that made the
+// newest backup has it.
+func (r *restorer) owners(ctx context.Context) error {
+	if r.s.opts.Cloud.DeviceID() == "" {
+		return nil
+	}
+	var taken []cloudlink.TakenWorkspace
+	var account cloudlink.BackupSets
+	var err error
+	if slices.ContainsFunc(slices.Collect(maps.Values(r.items)), func(it *restoreItem) bool { return it.set.Kind == moves.KindWorkspace }) {
+		if taken, err = r.s.opts.Cloud.TakenWorkspaces(ctx); err == nil {
+			account, err = r.s.opts.Cloud.BackupSets(ctx)
+		}
+	}
+	for _, it := range r.items {
+		if it.set.Kind != moves.KindWorkspace {
+			continue
+		}
+		if err != nil && it.here != HereLive {
+			return err
+		}
+		owner, online := r.ownerOf(it, taken, account.Sets)
+		// A part goes back into a workspace that works here only.
+		if owner.DeviceID != "" && (!r.req.TakeOver || it.only != nil) {
+			return &Fault{Code: CodeTaken, Machine: owner.DeviceName, Online: online, Message: fmt.Sprintf("%s runs on %s", it.set.Name, owner.DeviceName)}
+		}
+		it.take = it.only == nil && (it.here != HereLive || owner.DeviceID != "")
+	}
+	return nil
+}
+
+// ownerOf gives the other machine that has a workspace, and no device when
+// there is none.
+func (r *restorer) ownerOf(it *restoreItem, taken []cloudlink.TakenWorkspace, sets []cloudlink.BackupSet) (owner cloudlink.TakenWorkspace, online bool) {
+	if i := slices.IndexFunc(taken, func(t cloudlink.TakenWorkspace) bool { return t.WorkspaceID == it.set.Set }); i >= 0 {
+		owner = taken[i]
+	}
+	i := slices.IndexFunc(sets, func(b cloudlink.BackupSet) bool { return b.Set == it.set.Set })
+	if i < 0 {
+		return owner, false
+	}
+	last := sets[i].Latest
+	if owner.DeviceID == "" && it.here != HereLive && last.DeviceID != r.s.opts.Cloud.DeviceID() {
+		owner = cloudlink.TakenWorkspace{DeviceID: last.DeviceID, DeviceName: last.DeviceName}
+	}
+	return owner, last.DeviceID == owner.DeviceID && last.DeviceOnline
+}
+
+// same refuses a workspace that changed its place since the checks, because
+// the restore of an earlier set can take long.
+func (r *restorer) same(ctx context.Context, it *restoreItem) error {
+	now := &restoreItem{here: HereNone, set: it.set}
+	if err := r.place(ctx, now); err != nil {
+		return err
+	}
+	if now.here != it.here || now.path != it.path {
+		return fmt.Errorf("the workspace %s changed since the start of this restore. Try again", it.set.Name)
+	}
+	return nil
 }
 
 // room compares the free disk with what the restore writes: the files, the
@@ -393,7 +459,7 @@ func (r *restorer) workspace(ctx context.Context, w *work, it *restoreItem) erro
 		return err
 	}
 	x := &restoring{restorer: r, w: w, it: it, back: back}
-	if err = x.prepare(ctx); err == nil {
+	if err = errors.Join(r.same(ctx, it), x.prepare(ctx)); err == nil {
 		err = x.change(context.WithoutCancel(ctx)) // a stop of the operation comes too late now
 	}
 	if err != nil {
@@ -438,17 +504,11 @@ func (x *restoring) prepare(ctx context.Context) error {
 // change puts the backup in the place of the workspace.
 func (x *restoring) change(ctx context.Context) error {
 	x.w.update(ctx, func(op *Op) { op.Phase = PhaseReplace })
-	if x.it.here == HereNone {
-		if err := x.needs(ctx); err != nil {
-			return err
-		}
-	}
 	unlock, err := x.s.opts.Apps.LockData(ctx, x.it.set.Set)
 	if err != nil {
 		return err
 	}
-	x.applied = true
-	res, err := x.back.Apply(ctx)
+	res, err := x.replace(ctx)
 	unlock()
 	if err != nil {
 		return err
@@ -458,9 +518,66 @@ func (x *restoring) change(ctx context.Context) error {
 	return nil
 }
 
+// replace takes the workspace from the other machine and puts the backup in.
+// In this order, no time has two machines that both work, and an error of the
+// cloud changes nothing. The messages for the workspace wait for its rows.
+func (x *restoring) replace(ctx context.Context) (*moves.ImportResult, error) {
+	if x.it.here != HereLive || x.it.take {
+		defer x.s.opts.Cloud.HoldIngress()()
+		n := restoreNeeds{Hooks: len(x.back.Hooks()), Addresses: x.back.Addresses()}
+		if x.it.take {
+			if err := x.takeOver(ctx, &n); err != nil {
+				return nil, err
+			}
+		}
+		if x.it.here != HereLive {
+			x.back.DropCloud(n.Addresses > 0, n.Hooks > 0 && n.Hooks == len(x.back.Hooks()))
+		}
+		if err := errors.Join(x.needs(ctx, n), x.step("taken")); err != nil {
+			return nil, err
+		}
+	}
+	x.applied = true
+	res, err := x.back.Apply(ctx)
+	if err != nil && x.it.take {
+		err = fmt.Errorf("%s belongs to this machine now, but its backup did not go in. Try again: %w", x.it.set.Name, err)
+	}
+	return res, err
+}
+
+// takeOver makes this machine the owner of the workspace. n gets what did not come.
+func (x *restoring) takeOver(ctx context.Context, n *restoreNeeds) error {
+	hooks := x.back.Hooks()
+	if x.it.here == HereLive { // its own webhooks stay
+		rows, err := x.s.st.DB().QueryContext(ctx, `SELECT id FROM cloud_hooks WHERE workspace_id = ? ORDER BY created_at DESC`, x.it.set.Set)
+		if err != nil {
+			return err
+		}
+		if hooks, err = texts(rows); err != nil {
+			return err
+		}
+		n.Hooks, n.Addresses = len(hooks), 0
+	}
+	if err := x.back.Taking(ctx); err != nil {
+		return err
+	}
+	got, err := x.s.opts.Cloud.TakeWorkspace(ctx, x.it.set.Set, hooks)
+	var gone *cloudlink.APIError
+	switch {
+	case errors.As(err, &gone) && gone.Status == http.StatusNotFound:
+		return nil // no machine of the account had it
+	case err != nil:
+		return fmt.Errorf("Trebi Cloud did not give %s to this machine: %w", x.it.set.Name, err) //nolint:staticcheck // the name of the product
+	case len(got.From) == 0: // a second try: this machine has them
+		n.Hooks, n.Addresses = 0, 0
+	default:
+		n.Hooks, n.Addresses = max(0, n.Hooks-got.Hooks), max(0, n.Addresses-got.Addresses)
+	}
+	return nil
+}
+
 // needs keeps what the workspace needs on a machine that did not have it.
-func (x *restoring) needs(ctx context.Context) error {
-	n := restoreNeeds{Hooks: len(x.back.Hooks()), Addresses: x.back.Addresses()}
+func (x *restoring) needs(ctx context.Context, n restoreNeeds) error {
 	if c := x.back.Manifest().Needs; c != nil {
 		n.Check = *c
 	}

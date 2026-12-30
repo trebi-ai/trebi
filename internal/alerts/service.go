@@ -126,6 +126,9 @@ const (
 	KindHarnessBackup Kind = "harness_backup"
 	// KindPauseEnded is a pause that reached its end time.
 	KindPauseEnded Kind = "pause_ended"
+	// KindWorkspaceTaken is a workspace that another machine took, so this
+	// machine keeps a read-only copy.
+	KindWorkspaceTaken Kind = "workspace_taken"
 	// KindRouteWait is a message that waits for a person to choose a route.
 	KindRouteWait Kind = "route_wait"
 	// KindToolNeeded is a job that needs a tool that Trebi must ask about.
@@ -1215,6 +1218,9 @@ func kindSpecs() map[Kind]KindSpec { //nolint:funlen // static §7 table
 		KindPauseEnded: {
 			Kind: KindPauseEnded, Severity: SeverityAttention, InboxKind: InboxHealth,
 		},
+		KindWorkspaceTaken: {
+			Kind: KindWorkspaceTaken, Severity: SeverityAttention, InboxKind: InboxHealth,
+		},
 		KindToolNeeded: {
 			Kind: KindToolNeeded, Severity: SeverityAttention, InboxKind: InboxApproval,
 		},
@@ -1439,6 +1445,8 @@ func (o RaiseOpts) defaultTitle() string { //nolint:gocyclo,cyclop,funlen // one
 		return app + " uses its backup"
 	case KindPauseEnded:
 		return "A pause ended"
+	case KindWorkspaceTaken:
+		return "A workspace now runs on another machine"
 	case KindAgentEscalation:
 		return who + " needs your help"
 	case KindBudgetExceeded:

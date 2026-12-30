@@ -536,7 +536,7 @@ func (u *unpacker) insert(ctx context.Context, s *staged, res *ImportResult) err
 		if u.restore != nil {
 			if u.restore.live {
 				// The cloud gives these to this machine as they are now.
-				stay = []string{"cloud_addresses", "cloud_hooks"}
+				stay = []string{"cloud_addresses", "cloud_hooks", "email_addresses"}
 			}
 			if err := deleteRows(ctx, tx, s.m.Workspace.ID, stay); err != nil {
 				return err
@@ -578,6 +578,7 @@ func (u *unpacker) insert(ctx context.Context, s *staged, res *ImportResult) err
 
 // workspaceRow writes the row of the workspace. A workspace that is here keeps
 // its row, with the name, the handle and the folder of today, and is live again.
+// A live one did not arrive now: another machine can take it during the restore.
 func (u *unpacker) workspaceRow(ctx context.Context, tx *sql.Tx, m Manifest) (store.BusEvent, error) {
 	now := time.Now().UTC().Format(time.RFC3339)
 	id := m.MoveID
@@ -598,8 +599,8 @@ func (u *unpacker) workspaceRow(ctx context.Context, tx *sql.Tx, m Manifest) (st
 		}
 	}
 	return ev, tx.QueryRowContext(ctx, `UPDATE main.workspaces SET path = ?, machine_id = ?, move_id = ?, orphaned = 0, archived_at = NULL, moved_to = NULL,
-		revision = revision + ?, updated_at = ?, arrived_at = ? WHERE id = ? RETURNING revision`,
-		u.final, store.NullStr(self), id, step, now, now, m.Workspace.ID).Scan(&ev.Revision)
+		revision = revision + ?, updated_at = ?, arrived_at = CASE WHEN ? THEN arrived_at ELSE ? END WHERE id = ? RETURNING revision`,
+		u.final, store.NullStr(self), id, step, now, u.restore != nil && u.restore.live && !u.restore.took, now, m.Workspace.ID).Scan(&ev.Revision)
 }
 
 func workspaceUpdated(id, path string) store.BusEvent {

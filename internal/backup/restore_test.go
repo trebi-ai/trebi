@@ -50,6 +50,7 @@ func (w *work) Hold(context.Context, string) (func(), error) {
 	w.holding = true
 	return func() { w.holding = false }, nil
 }
+func (w *work) Retire(context.Context, string) error             { return nil }
 func (w *work) LockData(context.Context, string) (func(), error) { return func() {}, nil }
 func (w *work) Adopt(context.Context, string) error {
 	w.calls = append(w.calls, "adopt")

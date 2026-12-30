@@ -42,7 +42,7 @@ const (
 var (
 	ErrSelf     = errors.New("the workspace is on this machine already")
 	ErrBusy     = errors.New("a run of this workspace is running or waiting; wait for it to finish")
-	ErrInFlight = errors.New("a move of this workspace is in progress")
+	ErrInFlight = errors.New("a move or a restore of this workspace is in progress")
 	ErrArchived = errors.New("this workspace moved to another machine")
 	ErrNoDevice = errors.New("the machine is not linked to the cloud")
 	ErrInvalid  = errors.New("invalid move request")
@@ -60,9 +60,10 @@ type StartOpts struct {
 // Dialer opens the HTTP transport to another machine of the account.
 type Dialer func(ctx context.Context, machineID string) (http.RoundTripper, error)
 
-// Cloud moves the cloud rows of a workspace to another device.
+// Cloud knows the owner of each workspace of the account.
 type Cloud interface {
 	MoveWorkspace(ctx context.Context, workspaceID string, req cloudlink.WorkspaceMoveRequest) (*cloudlink.WorkspaceMoveResult, error)
+	TakenWorkspaces(ctx context.Context) ([]cloudlink.TakenWorkspace, error)
 }
 
 // Machines finds the machines of the account.
@@ -70,6 +71,7 @@ type Machines interface {
 	Get(ctx context.Context, id string) (machines.Machine, error)
 	List(ctx context.Context) ([]machines.Machine, error)
 	Self(ctx context.Context) (machines.Machine, error)
+	SyncRoster(ctx context.Context) error
 }
 
 // Apps is the app service of a move on the source machine. A service of an
@@ -97,6 +99,13 @@ type Options struct {
 	// and gets them after a restore. Nil: a check has no fix and a restore
 	// gets no tool.
 	Tools toolLister
+
+	// CheckTaken and Gate need these.
+	Runs  Runs
+	Chats Chats
+	Tell  func(ctx context.Context, wsID, name, machine string) // the workspace now runs on machine
+	Now   func() time.Time
+
 	// FailRestore makes Import fail after it wrote the files (tests only).
 	FailRestore bool
 }
@@ -128,6 +137,8 @@ type Service struct {
 
 	mu     sync.Mutex
 	active map[string]bool // workspace ids with a move in progress
+
+	taken taken
 }
 
 // New builds the move service.
@@ -137,6 +148,9 @@ func New(st *store.Store, ws *workspaces.Service, opts Options) *Service {
 	}
 	if opts.Secrets == "" {
 		opts.Secrets = secrets.HomeDir()
+	}
+	if opts.Now == nil {
+		opts.Now = time.Now
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Service{
@@ -340,7 +354,11 @@ func (s *Service) idle(ctx context.Context, wsID string) error {
 	if n > 0 {
 		return ErrBusy
 	}
-	return nil
+	restoring, err := Restoring(ctx, s.st, wsID)
+	if err == nil && restoring {
+		err = ErrInFlight
+	}
+	return err
 }
 
 // run does the phases of one move. A failure before the restore leaves
@@ -370,7 +388,7 @@ func (s *Service) run(ctx context.Context, ws *workspaces.Workspace, m machines.
 			text += fmt.Sprintf(" %d tools got, %d failed.", res.ToolsGot, len(res.ToolsFailed))
 		}
 		s.phase(ctx, &mv, PhaseRestore, text)
-		if err := s.archive(ctx, ws.ID, m.ID, mv.ID); err != nil {
+		if err := s.archive(ctx, ws.ID, m.ID, mv.ID, func(*sql.Tx) error { return nil }); err != nil {
 			endHold() // the copy here stays active, so its apps run again
 			fail("The workspace is on "+m.Name+", but this machine did not archive its copy", err)
 			return
@@ -489,12 +507,16 @@ func (s *Service) retire(ctx context.Context, wsID string, endHold func()) error
 }
 
 // archive makes the source copy read-only once the target holds the
-// workspace, so only one copy runs.
-func (s *Service) archive(ctx context.Context, wsID, machineID, moveID string) error {
+// workspace, so only one copy runs. first runs in the same transaction, and
+// its error stops the archive.
+func (s *Service) archive(ctx context.Context, wsID, machineID, moveID string, first func(*sql.Tx) error) error {
 	now := time.Now().UTC().Format(time.RFC3339)
 	s.st.LockBus()
 	defer s.st.UnlockBus()
 	err := s.st.WithTx(ctx, func(tx *sql.Tx) error {
+		if err := first(tx); err != nil {
+			return err
+		}
 		var rev int64
 		if err := tx.QueryRowContext(ctx, `UPDATE workspaces SET archived_at = ?, moved_to = ?, move_id = ?, revision = revision + 1, updated_at = ?
 			WHERE id = ? RETURNING revision`, now, machineID, moveID, now, wsID).Scan(&rev); err != nil {

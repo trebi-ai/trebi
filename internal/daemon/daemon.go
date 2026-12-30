@@ -55,6 +55,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/machines"
 	"github.com/trebi-ai/trebi/internal/memory"
 	"github.com/trebi-ai/trebi/internal/mobile"
+	"github.com/trebi-ai/trebi/internal/moves"
 	"github.com/trebi-ai/trebi/internal/notify"
 	"github.com/trebi-ai/trebi/internal/onboarding"
 	"github.com/trebi-ai/trebi/internal/outbox"
@@ -218,6 +219,8 @@ type ControlPlane struct {
 	Mobile    *mobile.Service // nil until StartPhones
 	Relay     *relay.Hub      // nil until StartPhones
 	phones    PhoneCloud      // nil until StartPhones
+	moves     *moves.Service  // finds the workspaces that another machine took
+	takenKick chan struct{}
 	Webhooks  *webhooks.Service
 	Launcher  *launch.Launcher
 	Requests  *requests.Service
@@ -601,11 +604,15 @@ func New(st *store.Store, opts Options) *ControlPlane {
 		Machines: c.Machines, Dial: c.Links.Dial, Usage: r, Now: opts.Now,
 		Runs: r, Chats: chats{c}, Apps: appsSvc, Connections: connector, Pauses: pz, Schedules: sched,
 	})
+	c.takenKick = make(chan struct{}, 1)
+	c.moves = moves.New(st, ws, moves.Options{Machines: c.Machines, Cloud: cl, Apps: appsSvc, Runs: r, Chats: chats{c}, Tell: c.tellTaken, Now: opts.Now})
 	r.SetWorkspaceGate(c.workspaceGate)
 	sec.SetJobs(secretJobs{c: c})
 	cl.WithCapabilities(c.Machines)
 	cl.WithOnChange(c.reselectEmail)
 	cl.WithOnChange(c.syncMachine)
+	cl.WithOnChange(c.kickTaken)
+	cl.WithOnTaken(c.kickTaken)
 	approvalQuestion := func(ctx context.Context, runID string) string {
 		a, err := r.PendingApproval(ctx, runID)
 		if err != nil || a == nil {
@@ -801,6 +808,9 @@ func (c *ControlPlane) Start(parent context.Context) {
 			c.log.Error("connectors load", "path", home.ConnectionsDir(), "err", err)
 		}
 	}
+	if !c.Opts.Shadow { // before a worker or a run of the last process goes on
+		c.checkTaken(ctx)
+	}
 	c.Runs.RebuildRedactors(ctx)
 	c.Runs.RecoverCLI(ctx)
 	c.Runs.RecoverSteps(ctx)
@@ -935,6 +945,11 @@ func (c *ControlPlane) Start(parent context.Context) {
 		go func() {
 			defer c.wg.Done()
 			c.machineSync(ctx)
+		}()
+		c.wg.Add(1)
+		go func() {
+			defer c.wg.Done()
+			c.takenWorker(ctx)
 		}()
 		c.wg.Add(1)
 		go func() {
@@ -1079,6 +1094,7 @@ func (c *ControlPlane) Stop() {
 	c.Links.Close()
 	c.Drafts.Close()
 	c.Backup.Close()
+	c.moves.Close()
 	c.Cloud.Stop()
 	c.AppSnapshots.Stop()
 	c.Reaper.Stop()

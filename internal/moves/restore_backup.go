@@ -2,6 +2,7 @@ package moves
 
 import (
 	"archive/tar"
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -61,7 +62,10 @@ type restoreRow struct {
 	parts []string
 	here  bool   // the workspace has a row here
 	live  bool   // and it is not an archived copy
+	took  bool   // the cloud calls this machine the owner now
 	real  string // its folder, with no link in the path
+
+	noAddress, noHooks bool // they did not come with the workspace
 }
 
 // BeginRestore starts a restore. Nothing changes for the workspace yet.
@@ -72,6 +76,9 @@ func BeginRestore(ctx context.Context, st *store.Store, ws *workspaces.Service, 
 	}
 	if busy {
 		return nil, fmt.Errorf("%w: an earlier restore did not end. Start Trebi again", ErrPlace)
+	}
+	if busy, err = unfinished(ctx, st.DB(), o.WorkspaceID); err != nil || busy {
+		return nil, cmp.Or(err, ErrInFlight)
 	}
 	r := &Restore{u: unpacker{st: st, ws: ws, schedules: o.Schedules, home: home.Base(), secrets: secrets.HomeDir(), fail: o.Fail,
 		restore: &restoreRow{st: st, id: "rs_" + randHex(8), ws: o.WorkspaceID, parts: o.Parts}}}
@@ -120,8 +127,15 @@ func (r *Restore) Stage(ctx context.Context, archive io.Reader) (err error) {
 // Hooks gives the ids of the webhooks of the archive.
 func (r *Restore) Hooks() []string { return r.s.hooks }
 
+// DropCloud leaves out the mail address, or the webhooks, that did not come
+// with the workspace. An address of a mail server of the user stays.
+func (r *Restore) DropCloud(address, hooks bool) {
+	r.u.restore.noAddress, r.u.restore.noHooks = address, hooks
+}
+
 // Taking tells that the cloud can call this machine the owner from now on.
 func (r *Restore) Taking(ctx context.Context) error {
+	r.u.restore.took = true
 	return r.u.restore.set(ctx, `phase = ?`, restoreTake)
 }
 
@@ -426,8 +440,24 @@ func (r *restoreRow) swap(ctx context.Context, c change) error {
 }
 
 // commit ends the change in the transaction of the rows. A workspace that is
-// new here keeps the choices of what to leave out.
+// new here keeps the choices of what to leave out, and no address that another
+// machine gets.
 func (r *restoreRow) commit(ctx context.Context, tx *sql.Tx, m Manifest) error {
+	if r.noAddress {
+		for _, q := range []string{
+			`DELETE FROM main.email_addresses WHERE workspace_id = ?1 AND local_part IN (SELECT local_part FROM main.cloud_addresses WHERE workspace_id = ?1)`,
+			`DELETE FROM main.cloud_addresses WHERE workspace_id = ?1`,
+		} {
+			if _, err := tx.ExecContext(ctx, q, r.ws); err != nil {
+				return err
+			}
+		}
+	}
+	if r.noHooks {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM main.cloud_hooks WHERE workspace_id = ?`, r.ws); err != nil {
+			return err
+		}
+	}
 	if !r.here {
 		for _, p := range m.LeftOut {
 			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO backup_left_out (workspace_id, path) VALUES (?, ?)`, r.ws, p); err != nil {

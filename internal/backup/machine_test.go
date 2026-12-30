@@ -142,7 +142,7 @@ func TestRestoreOnNewMachine(t *testing.T) {
 	b.opts.FailRestore = nil
 	b.write(filepath.Join(b.root, "work-ws_2", "mine.txt"), 5) // a folder with this name is there
 	b.start()
-	op := b.restore(backup.RestoreRequest{Items: []backup.RestoreItem{{Set: "ws_1"}, {Set: "ws_2"}, {Set: machineSet}}})
+	op := b.restore(backup.RestoreRequest{Items: []backup.RestoreItem{{Set: "ws_1"}, {Set: "ws_2"}, {Set: machineSet}}, TakeOver: true})
 	b.done(op)
 	order := []string{}
 	for _, it := range op.Items {
@@ -211,7 +211,7 @@ func TestRestoreFromFile(t *testing.T) {
 	cut := filepath.Join(t.TempDir(), "cut.trebi-backup")
 	b.must(os.WriteFile(cut, data[:len(data)/2], 0o600))
 	_ = b.refused(backup.RestoreRequest{File: cut}, backup.CodeBadBackup)
-	b.done(b.restore(backup.RestoreRequest{File: path}))
+	b.done(b.restore(backup.RestoreRequest{File: path, TakeOver: true}))
 	var place string
 	b.must(b.st.DB().QueryRow(`SELECT path FROM workspaces WHERE id = 'ws_1'`).Scan(&place))
 	b.same(b.state(place), want)

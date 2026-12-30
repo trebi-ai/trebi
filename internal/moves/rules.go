@@ -41,11 +41,11 @@ const (
 	restoreNote = "restored from a backup"
 
 	restoreQueue = `UPDATE event_queue SET status = '` + string(dispatch.QueueDone) + `', result = '` + string(dispatch.ResultSkipped) + `',
-		error_message = '` + restoreNote + `', next_attempt_at = NULL, claimed_at = NULL, done_at = @now, updated_at = @now
+		error_message = @note, next_attempt_at = NULL, claimed_at = NULL, done_at = @now, updated_at = @now
 		WHERE status IN ('` + string(dispatch.QueuePending) + `', '` + string(dispatch.QueueClaimed) + `', '` + string(dispatch.QueueBlocked) + `')`
 
 	restoreOutbox = `UPDATE outbox SET status = '` + string(outbox.StatusCanceled) + `', hold_reason = '', next_attempt_at = NULL, claimed_at = NULL,
-		error_message = '` + restoreNote + `', revision = revision + 1
+		error_message = @note, revision = revision + 1
 		WHERE status IN ('` + string(outbox.StatusPending) + `', '` + string(outbox.StatusSending) + `')`
 
 	restoreChoices = `UPDATE route_choices SET status = '` + string(connectors.ChoiceClosed) + `', revision = revision + 1, updated_at = @now
@@ -93,7 +93,7 @@ const (
 	restoreReminders = `UPDATE app_reminders SET state = '` + apps.ReminderMissed + `', updated_at = @now
 		WHERE state = '` + apps.ReminderPending + `' AND julianday(due_at) <= julianday(@now)`
 
-	restoreInboxPeople = `UPDATE inbox_people SET state = '` + alerts.RailDone + `', next_at = NULL WHERE state IN ('` + alerts.RailOpen + `', '` + alerts.RailDaily + `') OR next_at IS NOT NULL`
+	restoreInboxPeople = `UPDATE inbox_people SET state = '` + alerts.RailDone + `', next_at = NULL WHERE (state IN ('` + alerts.RailOpen + `', '` + alerts.RailDaily + `') OR next_at IS NOT NULL)`
 
 	restoreInbox = `UPDATE inbox_items SET done_at = @now, done_by = '` + alerts.DoneBySystem + `', revision = revision + 1, updated_at = @now
 		WHERE done_at IS NULL AND (COALESCE(run_id, '') <> '' OR COALESCE(request_id, '') <> '' OR email_message_id <> ''
@@ -124,7 +124,7 @@ func (u *unpacker) rules(ctx context.Context, db *sql.DB) error {
 		if strings.HasPrefix(sp.restore, keep) {
 			continue
 		}
-		if _, err := tx.ExecContext(ctx, sp.restore, sql.Named("now", now.Format(time.RFC3339))); err != nil {
+		if _, err := tx.ExecContext(ctx, sp.restore, sql.Named("now", now.Format(time.RFC3339)), sql.Named("note", restoreNote)); err != nil {
 			return fmt.Errorf("rule of %s: %w", sp.name, err)
 		}
 	}

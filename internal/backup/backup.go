@@ -57,6 +57,7 @@ const (
 	CodeNoSpace      = "no_space"
 	CodeBadBackup    = "bad_backup"
 	CodeNewerVersion = "newer_version"
+	CodeTaken        = "taken_elsewhere"
 )
 
 // Cloud is the backup store of the account. *cloudlink.Service satisfies it.
@@ -72,6 +73,9 @@ type Cloud interface {
 	BackupSnapshots(ctx context.Context, set string) ([]cloudlink.BackupSnapshot, error)
 	DeleteBackupSet(ctx context.Context, set string) error
 	DeleteBackups(ctx context.Context) error
+	TakeWorkspace(ctx context.Context, wsID string, hooks []string) (cloudlink.TakeResult, error)
+	TakenWorkspaces(ctx context.Context) ([]cloudlink.TakenWorkspace, error)
+	HoldIngress() (release func())
 }
 
 // Machines finds the machines of the account. *machines.Service satisfies it.
@@ -180,7 +184,9 @@ type Fault struct {
 	Message   string `json:"message"`
 	NeedBytes int64  `json:"need_bytes,omitempty"`
 	FreeBytes int64  `json:"free_bytes,omitempty"`
-	Runs      int    `json:"runs,omitempty"` // the runs and chats that work
+	Runs      int    `json:"runs,omitempty"`    // the runs and chats that work
+	Machine   string `json:"machine,omitempty"` // that has the workspace
+	Online    bool   `json:"online,omitempty"`
 }
 
 func (f *Fault) Error() string { return f.Message }
