@@ -258,5 +258,6 @@ func routeSvcLayers(t *testing.T, opts alerts.Options, layers notify.Layers, w *
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
+	opts.Now = warmClock(opts.Now)
 	return alerts.New(st, opts), st
 }

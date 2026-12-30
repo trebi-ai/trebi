@@ -72,6 +72,8 @@ func (f fakePhones) ForPerson(_ context.Context, name string) ([]mobile.Client, 
 	return f[strings.ToLower(name)], nil
 }
 
+func (f fakePhones) Used(context.Context, string, time.Time, bool) error { return nil }
+
 func (f fakePhones) Pending(context.Context) ([]mobile.PendingPair, error) { return nil, nil }
 
 func (f fakePhones) devices() func() alerts.Devices { return func() alerts.Devices { return f } }
@@ -515,14 +517,14 @@ func TestApplyPerson(t *testing.T) {
 	mustRead(f.old, false)
 }
 
-// TestPushTargetsPersonPhones: a push goes only to the cloud clients of
-// the phones of one person of the item. Each person who can get a push
-// gets a frame of their own, in the sweep.
+// TestPushTargetsPersonPhones: a push goes only to the phone that a person
+// of the item used last. Each person who can get a push gets a frame of
+// their own, in the sweep.
 func TestPushTargetsPersonPhones(t *testing.T) {
 	t.Parallel()
 	phones := fakePhones{
 		"fritz": {phone("cli_f1"), mobile.Client{Name: "direct phone"}},
-		"emma":  {phone("cli_e1"), phone("cli_e2")},
+		"emma":  {phone("cli_e1"), usedPhone("cli_e2", time.Date(2026, 8, 27, 0, 0, 0, 0, time.UTC))},
 		"ana":   {mobile.Client{Name: "a phone with no cloud id"}},
 	}
 	for _, tc := range []struct {
@@ -531,9 +533,9 @@ func TestPushTargetsPersonPhones(t *testing.T) {
 		who    alerts.For
 		pushes [][]string
 	}{
-		{"a request for a member goes to each phone of the member", alerts.KindRequest, alerts.For{Person: "Emma"}, [][]string{{"cli_e1", "cli_e2"}}},
+		{"a request for a member goes to the phone that the member used last", alerts.KindRequest, alerts.For{Person: "Emma"}, [][]string{{"cli_e2"}}},
 		{"a request for an admin goes to the cloud phones of the admin", alerts.KindRequest, alerts.For{Person: "Fritz"}, [][]string{{"cli_f1"}}},
-		{"an approval of an agent goes to the phones of each person of the agent", alerts.KindWaiting, alerts.For{Agent: "cmo"}, [][]string{{"cli_e1", "cli_e2"}, {"cli_f1"}}},
+		{"an approval of an agent goes to a phone of each person of the agent", alerts.KindWaiting, alerts.For{Agent: "cmo"}, [][]string{{"cli_e2"}, {"cli_f1"}}},
 		{"a person with no phone gets no push", alerts.KindRequest, alerts.For{Person: "Leo"}, nil},
 		{"a phone with no cloud client id gets no push", alerts.KindRequest, alerts.For{Person: "Ana"}, nil},
 		{"a failure gives the admins, and the app takes no push for a failure", alerts.KindRunFailed, alerts.For{Person: "Emma"}, nil},
@@ -738,7 +740,16 @@ func household() *fakePeople {
 	}
 }
 
-func phone(id string) mobile.Client { return mobile.Client{CloudClientID: id, Name: id} }
+func phone(id string) mobile.Client {
+	return mobile.Client{ID: id, CloudClientID: id, Name: id, Platform: mobile.PlatformIOS, Notify: true}
+}
+
+// usedPhone is a phone with a last use.
+func usedPhone(id string, at time.Time) mobile.Client {
+	p := phone(id)
+	p.UsedAt = &at
+	return p
+}
 
 func peopleNames(people []alerts.ItemPerson) []string {
 	out := make([]string, len(people))

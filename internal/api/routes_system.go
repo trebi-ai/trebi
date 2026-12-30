@@ -142,7 +142,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		// The app reads these two before it connects: the lowest app version
 		// that this daemon supports, and its features.
 		"min_app_version": relay.MinAppVersion,
-		"features":        []string{"discovery", "direct.free", "person.view", "conversation.marks", "apps.relay", "pair.v2", "drafts", "chat.activity", "chat.media", "chat.reactions", "files.any", "chat.read_now"},
+		"features":        []string{"discovery", "direct.free", "person.view", "conversation.marks", "apps.relay", "pair.v2", "drafts", "chat.activity", "chat.media", "chat.reactions", "files.any", "chat.read_now", "notices"},
 		"uptime_ms":       time.Since(s.startedAt).Milliseconds(),
 		"schema_version":  schema,
 		"drain_state":     map[string]any{"draining": s.isDraining(), "running_count": running},
@@ -463,6 +463,7 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	// client causes after it sees the headers falls before the cursor.
 	cursor, topics, reset := s.streamOpts(r)
 	member := s.memberIn(r, "")
+	person, phone := personOf(r)
 	w.WriteHeader(http.StatusOK)
 	// WebKit holds a fetch until the first body byte, so a quiet bus would
 	// look offline until the keepalive.
@@ -490,6 +491,9 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		}
 		for _, ev := range events {
 			cursor = ev.Seq
+			if ev.Entity == "notice" && phone && !s.noticeOf(r.Context(), person, ev) {
+				continue
+			}
 			if member {
 				var ok bool
 				if ev, ok = memberFrame(ev); !ok {
@@ -519,6 +523,18 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		case <-lag.C:
 		}
 	}
+}
+
+// noticeOf reports whether a notice frame is about a notice of the person.
+func (s *Server) noticeOf(ctx context.Context, person string, ev store.StreamEvent) bool {
+	var attrs struct {
+		IDs []string `json:"ids"`
+	}
+	if s.alerts == nil || json.Unmarshal(ev.Attrs, &attrs) != nil {
+		return false
+	}
+	own, err := s.alerts.NoticeFor(ctx, person, attrs.IDs)
+	return err == nil && own
 }
 
 // streamOpts reads the cursor and the topics of a stream request. reset is

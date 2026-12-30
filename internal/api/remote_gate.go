@@ -19,8 +19,12 @@ const (
 // scopeMobileFull is mobile.ScopeFull. A phone without it is read only.
 const scopeMobileFull = "full"
 
-// contentLinkRoute lets a reader load the content of a version.
-const contentLinkRoute = "POST /v1/artifacts/{id}/versions/{n}/link"
+const (
+	// contentLinkRoute lets a reader load the content of a version.
+	contentLinkRoute = "POST /v1/artifacts/{id}/versions/{n}/link"
+	// presenceRoute is the report of a device about its own use.
+	presenceRoute = "PUT /v1/presence"
+)
 
 const readOnlyMessage = "This connection is read only. Ask the owner of the machine for full control."
 
@@ -101,7 +105,7 @@ func (g *remoteGate) wrap(next http.Handler) http.Handler {
 }
 
 // mobile applies the phone rules (plan D8): the read scope allows only
-// reads and the log of the phone, and no phone may mint access or turn off a
+// reads and the reports of the phone about itself, and no phone may mint access or turn off a
 // remote switch.
 func (g *remoteGate) mobile(w http.ResponseWriter, r *http.Request, a tools.Actor, next http.Handler) {
 	switch r.Method {
@@ -110,7 +114,7 @@ func (g *remoteGate) mobile(w http.ResponseWriter, r *http.Request, a tools.Acto
 		return
 	}
 	_, pattern := g.mux.Handler(r)
-	if !slices.Contains(a.Scopes, scopeMobileFull) && pattern != contentLinkRoute && pattern != phoneLogRoute {
+	if !slices.Contains(a.Scopes, scopeMobileFull) && !slices.Contains([]string{contentLinkRoute, phoneLogRoute, presenceRoute}, pattern) {
 		writeErr(w, http.StatusForbidden, "remote_read_only", readOnlyMessage)
 		return
 	}

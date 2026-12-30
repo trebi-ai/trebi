@@ -216,7 +216,12 @@ type NotifyConfig struct {
 	UsageWarnAt  int           `yaml:"usage_warn_at,omitempty"` // 0 → 80
 	// Alerts is the global level layer: groups and kinds in on, inbox, off.
 	Alerts notify.Levels `yaml:"alerts,omitempty"`
+	// ThisMachine is the switch for notifications on this machine. Nil is on.
+	ThisMachine *bool `yaml:"this_machine,omitempty"`
 }
+
+// ThisMachineOn reports whether this machine shows notifications.
+func (n NotifyConfig) ThisMachineOn() bool { return n.ThisMachine == nil || *n.ThisMachine }
 
 // UIConfig is where a person opens the Trebi UI.
 type UIConfig struct {

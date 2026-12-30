@@ -198,6 +198,9 @@ func mcpFailure(r *http.Request, reqPrefix []byte, rw *statusWriter) (method str
 // isPollRoute reports whether r is a routine background read. Only successful
 // ones are demoted: a failing poll still says so at INFO.
 func isPollRoute(r *http.Request) bool {
+	if r.Method == http.MethodPut && r.URL.Path == "/v1/presence" {
+		return true
+	}
 	if r.Method != http.MethodGet {
 		// A successful /mcp call logs at DEBUG: the inner /v1 request it
 		// dispatched already logged at INFO.

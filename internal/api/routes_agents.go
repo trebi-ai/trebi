@@ -906,7 +906,9 @@ type agentPayload struct {
 	PowerAvailable bool `json:"power_available,omitempty"`
 	// Limits is what is left on the harness that answers now.
 	Limits *agentLimits `json:"limits,omitempty"`
-	choice job.HarnessChoice
+	// NotifyAnswers is the switch of the caller for the answers of the agent.
+	NotifyAnswers bool `json:"notify_answers"`
+	choice        job.HarnessChoice
 	// Sends lists the connections that can message people and their send
 	// mode; the single GET fills it.
 	Sends []connectors.SendPath `json:"sends,omitempty"`
@@ -1187,6 +1189,10 @@ func (s *Server) setAgentListMetadata(ctx context.Context, wsID string, rows []w
 	active := s.activePauses(ctx)
 	routes := s.launchRoutes()
 	fallback := job.DefaultHarness()
+	answersOff, err := s.alerts.AnswersOff(ctx, callerPerson(ctx))
+	if err != nil {
+		s.log.Warn("notify settings", "error", err)
+	}
 	limits := map[string]*agentLimits{}
 	if usage, err := s.usage.Store().List(ctx); err == nil {
 		for _, u := range usage {
@@ -1200,6 +1206,7 @@ func (s *Server) setAgentListMetadata(ctx context.Context, wsID string, rows []w
 		power := routes.cfg.HarnessPowerModel(harness)
 		p.PowerAvailable = power != "" && power != p.choice.Model
 		p.Limits = limits[rn.harnessOr(harness)]
+		p.NotifyAnswers = !slices.Contains(answersOff, p.ID)
 		if p.Disabled {
 			continue
 		}
