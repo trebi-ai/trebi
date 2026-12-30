@@ -97,6 +97,7 @@ Change front matter fields of one agent. For an agent run patching itself, the r
 - `continue_prompt` (string, optional): prompt sent after the run.
 - `keep_runs` (integer or null, optional): the count of finished runs of this agent that keep their details (events, log, and session files). Older runs keep only their summary row. `0` keeps all. `null` removes the key, so the setting `defaults.keep_runs` (default 30) applies.
 - `related` (boolean or null, optional): `false` turns off the "Related now" lines of the launches of this agent and of its jobs that do not set the key. `null` removes the key, so the setting `defaults.related.enabled` (default true) applies.
+- `chat_power` (boolean or null, optional): `true` starts each new chat of the app with Power on, so the chat uses the power model of the harness. The person can turn it off in the chat. `false` and `null` start with the standard model. It does not change a chat that exists, or a chat of a connection. A job cannot set it: the key belongs in AGENT.md.
 - `memory` (boolean or null, optional): `true` gives the runs of this agent the memory file; `false` turns it off. `null` removes the key, so the default (on for an agent) applies. The option map stays a file edit. An agent run that patches itself gets a pending human proposal.
 - `session` (object, optional): session fields `max_duration`, `idle_timeout`, `keep_alive`, `nudge`, `resumable`, `if_running` (`queue` (default), `skip`, or `replace`), `continue` (a duration such as `12h` or `7d`: a message in the same conversation continues the session of the last run as a new turn when that run ended inside this window; empty is off, and a new run gets a recap).
 - `kit` (object, optional): the agent kit whose parts every owned run inherits: `env`, `skills`, and `connectors` (connector names that carry an `actions` block). Only an agent run that patches itself can send `kit`; the result is a proposal. A direct patch returns `validation`; use `set` to change the kit.
@@ -117,6 +118,12 @@ Move the folder `agents/<name>` to `agents/<to>` and rewrite stored run, queue, 
 - `name` (string, required): current agent name.
 - `to` (string, required): new agent name; lowercase letters, digits, and hyphens, up to 24 characters.
 - `dry_run` (boolean, optional): return the reply with `"dry_run": true` and `"renamed": false`, and do not move. Use it to show the user the new address and the askers first.
+
+### notify
+Turn the notices for the answers of an agent on or off. The switch is of the owner of this machine; each other person has an own switch in the app. A question of the agent always gives a notice. `show` gives the value as `notify_answers`. The reply is `{"name","answers"}`.
+- `workspace` (string, required): workspace id.
+- `name` (string, required): agent name.
+- `answers` (boolean, required): `false` turns the notices off.
 
 ### folder_rename
 Move every job of an agent from one folder to another folder. `to: ""` takes the jobs out of the folder. To move one job, use `job.move`. A folder with no job of the agent returns `not_found`. The reply is `{"agent", "from", "to", "jobs"}`; `jobs` is the number of jobs that changed.

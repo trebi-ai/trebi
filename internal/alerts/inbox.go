@@ -675,6 +675,11 @@ func (s *Service) Apply(ctx context.Context, op InboxOp, sel InboxSelector) (Inb
 			}
 		}
 		res.Updated = ids
+		if op == OpRead || op == OpArchive {
+			if err := s.clearItemNoticesTx(ctx, tx, ids, nil); err != nil {
+				return err
+			}
+		}
 		_, err = store.AppendInTx(tx, inboxUpdated(op, ids, ""))
 		return err
 	})
@@ -748,6 +753,9 @@ func (s *Service) closeBy(ctx context.Context, id, by, how string) error {
 		}
 		changed = true
 		if _, err := tx.ExecContext(ctx, `UPDATE inbox_people SET state=?, next_at=NULL WHERE inbox_id=? AND state<>?`, RailDone, id, RailDone); err != nil {
+			return err
+		}
+		if err := s.clearItemNoticesTx(ctx, tx, []string{id}, nil); err != nil {
 			return err
 		}
 		_, err = store.AppendInTx(tx, inboxUpdated(OpArchive, []string{id}, by))

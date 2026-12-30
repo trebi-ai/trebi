@@ -202,6 +202,8 @@ var mcpExcluded = map[string]string{
 	"PUT /v1/people/{name}/password":    "a password is for a person; the assistant must not read it",
 	"PUT /v1/apps/{id}/guest-password":  "a password is for a person; the assistant must not read it",
 	"POST /v1/mobile/log":               "a phone sends its own log",
+	"PUT /v1/presence":                  "a device reports its own use",
+	"GET /v1/notices":                   "a device reads the notices that it shows",
 	"GET /v1/templates/{name}/export":   "binary download; the tool action export writes the bundle into the workspace",
 	"PUT /v1/system/notifications":      "tray-only report",
 	"GET /v1/secrets/exec/{request_id}": "the CLI of a command polls it; a tool call never runs a command",
@@ -303,6 +305,7 @@ func mcpTestMux() *http.ServeMux {
 	s.routeInbox(mux)
 	s.routeOutbox(mux)
 	s.routeNotify(mux)
+	s.routePresence(mux)
 	s.routeChains(mux)
 	s.routeConnectors(mux)
 	s.routeRouting(mux)
@@ -603,7 +606,7 @@ func probeValue(f tools.DocField, sample tools.Input) any {
 			}
 			return []any{map[string]any{"path": "probe"}}
 		}
-		if f.Name == "routes" || f.Name == "rules" || f.Name == "changes" {
+		if f.Name == "routes" || f.Name == "rules" || f.Name == "changes" || f.Name == "devices" {
 			return []any{map[string]any{"probe": "1"}}
 		}
 		if f.Name == "rows" {

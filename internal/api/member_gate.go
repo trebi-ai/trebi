@@ -75,6 +75,8 @@ var memberRoutes = map[string]bool{
 	"GET /v1/artifacts/{id}/share":                                true,
 	"GET /v1/runs/{id}/artifacts":                                 true,
 	"GET /v1/runs/{id}/activity":                                  true,
+	"GET /v1/notices":                                             true,
+	"GET /v1/notify/settings":                                     true,
 	contentLinkRoute:                                              true,
 
 	// chats with agents
@@ -100,7 +102,11 @@ var memberRoutes = map[string]bool{
 	"POST /v1/runs/{id}/approve":     true,
 	"POST /v1/inbox/apply":           true,
 	// the handler lets a member change only the own notify settings
-	"PATCH /v1/workspaces/{id}/people/{name}": true,
+	"PATCH /v1/workspaces/{id}/people/{name}":      true,
+	"PATCH /v1/notify/settings":                    true,
+	"PUT /v1/workspaces/{id}/agents/{name}/notify": true,
+	// the use of the own device
+	presenceRoute: true,
 	// use of apps
 	"POST /v1/apps/{id}/operations/{op}/call":   true,
 	"POST /v1/apps/{id}/files":                  true,
@@ -194,7 +200,7 @@ func memberFrame(ev store.StreamEvent) (store.StreamEvent, bool) {
 	}
 	object, _, _ := strings.Cut(ev.Topic, ".")
 	switch object {
-	case "system", "inbox", "conversation", "request", "approval", "question", "artifact", "app", "agent", "workspace", "cloud":
+	case "system", "inbox", "conversation", "request", "approval", "question", "artifact", "app", "agent", "workspace", "cloud", "notice":
 	default:
 		return ev, false
 	}

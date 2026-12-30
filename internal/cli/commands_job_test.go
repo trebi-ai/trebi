@@ -57,6 +57,7 @@ func TestPatchValueYAML(t *testing.T) {
 		{"triggers", `[{cron: "0 9 * * *"}]`, []any{map[string]any{"cron": "0 9 * * *"}}},
 		{"memory", "true", true},
 		{"memory", "~", nil},
+		{"chat_power", "true", true},
 		{"title", "yes", "yes"},
 		{"title", "[admins]", "[admins]"},
 		{"alerts", `{"x":1}`, map[string]any{"x": 1}},

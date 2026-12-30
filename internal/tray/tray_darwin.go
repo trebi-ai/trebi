@@ -4,7 +4,7 @@ package tray
 
 /*
 #cgo CFLAGS: -x objective-c -fobjc-arc
-#cgo LDFLAGS: -framework Cocoa -framework UserNotifications
+#cgo LDFLAGS: -framework Cocoa -framework CoreGraphics -framework UserNotifications
 #include <stdint.h>
 #include <stdlib.h>
 #include "menubar_darwin.h"
@@ -105,6 +105,27 @@ func trayNotificationClicked(h C.uintptr_t, route *C.char) {
 		r = "/"
 	}
 	go t.openApp(r)
+}
+
+// The user pressed Approve or Deny on a notification. When the answer does
+// not go out, the question opens.
+//
+//export trayNotificationAction
+func trayNotificationAction(h C.uintptr_t, id, route *C.char, approve C.int) {
+	t := cgo.Handle(h).Value().(*Tray)
+	notice, page := C.GoString(id), C.GoString(route)
+	t.mu.Lock()
+	feed := t.feed
+	t.mu.Unlock()
+	go func() {
+		if feed == nil {
+			return
+		}
+		if err := feed.Answer(t.ctx, notice, approve == 1); err != nil {
+			t.log.Warn("tray: answer from a notification failed", "err", err)
+			t.openApp(page)
+		}
+	}()
 }
 
 // The user answered the permission prompt.
@@ -377,13 +398,17 @@ func (t *Tray) openApp(path string) {
 	if base == "" {
 		base = DaemonURL()
 	}
+	page := path
+	if id, ok := strings.CutPrefix(path, "/chat/"); ok {
+		page = "/?chat=" + id // the admin UI opens a chat over its page
+	}
 	if !t.shell.Available() {
-		t.open(base + path)
+		t.open(base + page)
 		return
 	}
 	if err := t.shell.Open(base, path); err != nil {
 		t.log.Warn("tray: open shell failed", "err", err)
-		t.open(base + path)
+		t.open(base + page)
 	}
 }
 
@@ -400,22 +425,37 @@ func (t *Tray) follow(base string) {
 	}
 	ctx, cancel := context.WithCancel(t.ctx)
 	t.feedBase, t.feedStop = base, cancel
-	go NewFeed(base, notify, withdraw, requestNotifications).Run(ctx)
+	t.feed = NewFeed(base, desk{})
+	go t.feed.Run(ctx)
 }
 
-func notify(n Notice) {
-	cs := []*C.char{C.CString(n.ID), C.CString(n.Title), C.CString(n.Body), C.CString(n.Route)}
+// desk is this Mac.
+type desk struct{}
+
+func (desk) Post(n Notice) {
+	cs := []*C.char{C.CString(n.ID), C.CString(n.Title), C.CString(n.Subtitle), C.CString(n.Body), C.CString(n.Route)}
 	defer func() {
 		for _, c := range cs {
 			C.free(unsafe.Pointer(c))
 		}
 	}()
-	C.trayNotify(cs[0], cs[1], cs[2], cs[3])
+	C.trayNotify(cs[0], cs[1], cs[2], cs[3], cs[4], flag(n.Silent), flag(n.Actions))
 }
 
-func requestNotifications() { C.trayRequestNotifications() }
+func flag(on bool) C.int {
+	if on {
+		return 1
+	}
+	return 0
+}
 
-func withdraw(id string) {
+func (desk) Ask() { C.trayRequestNotifications() }
+
+func (desk) Use() (idle time.Duration, canNotify bool) {
+	return time.Duration(float64(C.trayIdleSeconds()) * float64(time.Second)), C.trayNotificationAuthorization() == 2
+}
+
+func (desk) Pull(id string) {
 	c := C.CString(id)
 	defer C.free(unsafe.Pointer(c))
 	C.trayWithdraw(c)

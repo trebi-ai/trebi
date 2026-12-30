@@ -289,42 +289,39 @@ func TestWaitingApprovalQuestion(t *testing.T) {
 	}
 }
 
-// TestApprovalCreatedNotesWaiting covers the advisory path: approval.created
-// without a session.state frame still starts the dwell clock, and the dwelt
-// raise carries the question.
-func TestApprovalCreatedNotesWaiting(t *testing.T) {
+// TestApprovalRaisesAtOnce: an approval raises its item in the same tick,
+// with the question. With waiting_after off, it raises none.
+func TestApprovalRaisesAtOnce(t *testing.T) {
 	t.Parallel()
-	now := time.Date(2026, 9, 19, 12, 0, 0, 0, time.UTC)
-	svc, st := testSvc(t, alerts.Options{
-		WaitingAfter: 5 * time.Minute,
-		Now:          func() time.Time { return now },
-		ApprovalQuestion: func(context.Context, string) string {
-			return "Overwrite the nightly report?"
-		},
-	})
-	ctx := context.Background()
-	if _, err := st.Append(ctx, store.BusEvent{
-		Topic: "approval.created", Attrs: map[string]string{"run_id": "r1"},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	svc.Tick(ctx)
-	if items, _ := listAll(ctx, svc, alerts.ListOpts{}); len(items) != 0 {
-		t.Fatalf("raised before dwell: %v", items)
-	}
-
-	now = now.Add(6 * time.Minute)
-	svc.Tick(ctx)
-	items, _ := listAll(ctx, svc, alerts.ListOpts{})
-	if len(items) != 1 {
-		t.Fatalf("want waiting item, got %d", len(items))
-	}
-	got, err := svc.Get(ctx, items[0].ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.AlertKind != "waiting" || got.Body != "An agent waits for your OK: Overwrite the nightly report?" {
-		t.Fatalf("item = %+v", got)
+	for _, tc := range []struct {
+		name string
+		off  bool
+		want int
+	}{
+		{"on", false, 1},
+		{"waiting_after is off", true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			svc, st := testSvc(t, alerts.Options{WaitingAfter: 5 * time.Minute, WaitingDisabled: tc.off,
+				ApprovalQuestion: func(context.Context, string) string { return "Overwrite the nightly report?" }})
+			ctx := context.Background()
+			if _, err := st.Append(ctx, store.BusEvent{Topic: "approval.created", Attrs: map[string]string{"run_id": "r1"}}); err != nil {
+				t.Fatal(err)
+			}
+			svc.Tick(ctx)
+			items, _ := listAll(ctx, svc, alerts.ListOpts{})
+			if len(items) != tc.want {
+				t.Fatalf("items %+v, want %d", items, tc.want)
+			}
+			if tc.want == 0 {
+				return
+			}
+			got, err := svc.Get(ctx, items[0].ID)
+			if err != nil || got.AlertKind != "waiting" || got.Body != "An agent waits for your OK: Overwrite the nightly report?" {
+				t.Fatalf("item = %+v, %v", got, err)
+			}
+		})
 	}
 }
 
@@ -863,6 +860,7 @@ func testSvc(t *testing.T, opts alerts.Options) (*alerts.Service, *store.Store) 
 	if opts.Now == nil {
 		opts.Now = func() time.Time { return time.Date(2026, 8, 28, 12, 0, 0, 0, time.UTC) }
 	}
+	opts.Now = warmClock(opts.Now)
 	return alerts.New(st, opts), st
 }
 
@@ -1091,8 +1089,20 @@ func TestRequestMailSendApproval(t *testing.T) {
 }
 
 type pushSpy struct {
-	mu   sync.Mutex
-	sent []cloudlink.Alert
+	mu        sync.Mutex
+	sent      []cloudlink.Alert
+	withdrawn []cloudlink.AlertWithdraw
+	closed    bool // the socket is closed
+}
+
+func (p *pushSpy) SendWithdraw(_ context.Context, w cloudlink.AlertWithdraw) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return errors.New("the socket is closed")
+	}
+	p.withdrawn = append(p.withdrawn, w)
+	return nil
 }
 
 func (p *pushSpy) SendAlert(_ context.Context, a cloudlink.Alert) error {
@@ -1514,4 +1524,16 @@ func (r *passRouter) RouteFailure(_ context.Context, f alerts.RunFailure) (bool,
 	r.n++
 	r.f = f
 	return false, nil
+}
+
+// warmClock puts the start of a service one minute back, so the service does
+// not wait for the reports of the devices.
+func warmClock(now func() time.Time) func() time.Time {
+	var started atomic.Bool
+	return func() time.Time {
+		if started.CompareAndSwap(false, true) {
+			return now().Add(-time.Minute)
+		}
+		return now()
+	}
 }

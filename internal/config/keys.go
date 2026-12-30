@@ -464,6 +464,8 @@ var configKeys = []configKey{ //nolint:gochecknoglobals // fixed table, never mu
 		"5m", func(c *Config) *string { return &c.Notify.WaitingAfter }).restart(),
 	numberKey("notify.usage_warn_at", "Harness usage percent that pages a warning (default 80)",
 		80, numberRule{want: "want integer 0-100", max: 100}, func(c *Config) *int { return &c.Notify.UsageWarnAt }).restart(),
+	switchKey("notify.this_machine", "Show the notifications of Trebi on this machine (default true)",
+		func(c *Config) **bool { return &c.Notify.ThisMachine }),
 
 	numberKey("files.max_bytes", "Workspace file PUT/GET size cap in bytes (default 10485760)",
 		DefaultFilesMaxBytes, numberRule{want: "want non-negative integer"}, func(c *Config) *int64 { return &c.Files.MaxBytes }).restart(),

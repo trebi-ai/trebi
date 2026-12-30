@@ -880,6 +880,26 @@
   ]
  },
  {
+  "key": "notify.this_machine",
+  "value": "true",
+  "default": "true",
+  "description": "Show the notifications of Trebi on this machine (default true)",
+  "schema": "bool [] secret=false restart=false",
+  "set": [
+   "false  shows false | notify.this_machine: false",
+   "       shows true",
+   "-      shows true",
+   "[]     shows false | notify.this_machine: false | error: notify.this_machine: \"[]\" not a boolean",
+   "0      shows false | notify.this_machine: false",
+   "-1     shows false | notify.this_machine: false | error: notify.this_machine: \"-1\" not a boolean",
+   "OFF    shows false | notify.this_machine: false",
+   "45m    shows false | notify.this_machine: false | error: notify.this_machine: \"45m\" not a boolean",
+   "A B    shows false | notify.this_machine: false | error: notify.this_machine: \"A B\" not a boolean",
+   "70000  shows false | notify.this_machine: false | error: notify.this_machine: \"70000\" not a boolean",
+   "unset  shows true"
+  ]
+ },
+ {
   "key": "files.max_bytes",
   "value": "10485760",
   "default": "10485760",
