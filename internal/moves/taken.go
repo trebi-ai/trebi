@@ -41,9 +41,9 @@ type taken struct {
 	ask, stop sync.Mutex // one read of the cloud, and one archive, at a time
 
 	mu    sync.Mutex
-	held  map[string]string // the workspaces that must stop here, with the name of the new machine
-	good  time.Time         // the last answer
-	tried time.Time         // the last try of Gate
+	held  map[string]cloudlink.TakenWorkspace // the workspaces that must stop here
+	good  time.Time                           // the last answer
+	tried time.Time                           // the last try of Gate
 }
 
 // CheckTaken archives each workspace that another machine of the account took
@@ -76,11 +76,15 @@ func (s *Service) Gate(ctx context.Context, wsID string) error {
 		}()
 	}
 	s.taken.mu.Lock()
-	defer s.taken.mu.Unlock()
-	if name, ok := s.taken.held[wsID]; ok {
-		return fmt.Errorf("%w: moved to %s", runs.ErrWorkspaceArchived, name)
+	t, ok := s.taken.held[wsID]
+	s.taken.mu.Unlock()
+	if !ok {
+		return nil
 	}
-	return nil
+	if _, back, err := s.copyHere(ctx, s.st.DB(), t); err != nil || back {
+		return err
+	}
+	return fmt.Errorf("%w: moved to %s", runs.ErrWorkspaceArchived, t.DeviceName)
 }
 
 func (s *Service) askWhenOld(ctx context.Context) ([]cloudlink.TakenWorkspace, error) {
@@ -122,7 +126,7 @@ func (s *Service) readTaken(ctx context.Context, limit time.Duration) ([]cloudli
 		return nil, fmt.Errorf("ask who has the workspaces: %w", err)
 	}
 	var mine []cloudlink.TakenWorkspace
-	held := map[string]string{}
+	held := map[string]cloudlink.TakenWorkspace{}
 	for _, t := range list {
 		is, err := s.isTaken(ctx, s.st.DB(), t)
 		if err != nil {
@@ -130,7 +134,7 @@ func (s *Service) readTaken(ctx context.Context, limit time.Duration) ([]cloudli
 		}
 		if is {
 			mine = append(mine, t)
-			held[t.WorkspaceID] = t.DeviceName
+			held[t.WorkspaceID] = t
 		}
 	}
 	s.taken.mu.Lock()
@@ -143,23 +147,30 @@ type rowQuerier interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
-// isTaken tells if a workspace works here and must stop. A copy that came here
-// after the other machine took it is the newer one: a Move and a restore put
-// it here first, and the cloud hears of it later.
+// isTaken tells if a workspace works here and must stop.
 func (s *Service) isTaken(ctx context.Context, q rowQuerier, t cloudlink.TakenWorkspace) (bool, error) {
-	var arrived string
-	err := q.QueryRowContext(ctx, `SELECT arrived_at FROM workspaces WHERE id = ? AND archived_at IS NULL`, t.WorkspaceID).Scan(&arrived)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
+	live, back, err := s.copyHere(ctx, q, t)
+	if err != nil || !live || back {
 		return false, err
-	}
-	if at, err := time.Parse(time.RFC3339, arrived); err == nil && !at.Before(t.TakenAt.Truncate(time.Second)) {
-		return false, nil
 	}
 	busy, err := unfinished(ctx, q, t.WorkspaceID)
 	return !busy, err
+}
+
+// copyHere tells if a workspace is live here, and if it came back after the
+// other machine took it. Then this copy is the newer one: a Move and a restore
+// put it here first, and the cloud hears of it later.
+func (s *Service) copyHere(ctx context.Context, q rowQuerier, t cloudlink.TakenWorkspace) (live, back bool, err error) {
+	var arrived string
+	err = q.QueryRowContext(ctx, `SELECT arrived_at FROM workspaces WHERE id = ? AND archived_at IS NULL`, t.WorkspaceID).Scan(&arrived)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, err
+	}
+	at, err := time.Parse(time.RFC3339, arrived)
+	return true, err == nil && !at.Before(t.TakenAt.Truncate(time.Second)), nil
 }
 
 // unfinished reports a workspace with a restore or a Move in progress.

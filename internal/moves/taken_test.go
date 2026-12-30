@@ -168,6 +168,14 @@ func TestTakenGateAfterSleep(t *testing.T) {
 	waittest.Until(t, "the archive", func() bool {
 		return m.rows(`SELECT archived_at IS NOT NULL FROM workspaces WHERE id = 'ws_1'`) == "1"
 	})
+	if err := s.Gate(context.Background(), wsID); !errors.Is(err, runs.ErrWorkspaceArchived) {
+		t.Errorf("the archived copy: %v", err)
+	}
+	// It comes back, and nobody asks the cloud again before its first run.
+	m.exec(`UPDATE workspaces SET archived_at = NULL, moved_to = NULL, arrived_at = '2026-12-26T13:00:00Z' WHERE id = 'ws_1'`)
+	if err := s.Gate(context.Background(), wsID); err != nil {
+		t.Errorf("the copy that came back: %v", err)
+	}
 }
 
 // owned gives the service of a machine with ws_1, as the daemon makes it.
