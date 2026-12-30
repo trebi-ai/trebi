@@ -119,10 +119,11 @@ type TakeResult struct {
 
 // TakenWorkspace is a workspace of the account that another machine took.
 type TakenWorkspace struct {
-	WorkspaceID string    `json:"workspace_id"`
-	DeviceID    string    `json:"device_id"`
-	DeviceName  string    `json:"device_name"`
-	TakenAt     time.Time `json:"taken_at"`
+	WorkspaceID  string    `json:"workspace_id"`
+	DeviceID     string    `json:"device_id"`
+	DeviceName   string    `json:"device_name"`
+	DeviceOnline bool      `json:"device_online"`
+	TakenAt      time.Time `json:"taken_at"`
 }
 
 // CheckPacks gives the packs that the cloud does not hold, and keeps the

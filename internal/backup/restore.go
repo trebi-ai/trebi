@@ -312,10 +312,10 @@ func (r *restorer) owners(ctx context.Context) error {
 		if err != nil && it.here != HereLive {
 			return err
 		}
-		owner, online := r.ownerOf(it, taken, account.Sets)
+		owner := r.ownerOf(it, taken, account.Sets)
 		// A part goes back into a workspace that works here only.
 		if owner.DeviceID != "" && (!r.req.TakeOver || it.only != nil) {
-			return &Fault{Code: CodeTaken, Machine: owner.DeviceName, Online: online, Message: fmt.Sprintf("%s runs on %s", it.set.Name, owner.DeviceName)}
+			return &Fault{Code: CodeTaken, Machine: owner.DeviceName, Online: owner.DeviceOnline, Message: fmt.Sprintf("%s runs on %s", it.set.Name, owner.DeviceName)}
 		}
 		it.take = it.only == nil && (it.here != HereLive || owner.DeviceID != "")
 	}
@@ -324,19 +324,16 @@ func (r *restorer) owners(ctx context.Context) error {
 
 // ownerOf gives the other machine that has a workspace, and no device when
 // there is none.
-func (r *restorer) ownerOf(it *restoreItem, taken []cloudlink.TakenWorkspace, sets []cloudlink.BackupSet) (owner cloudlink.TakenWorkspace, online bool) {
+func (r *restorer) ownerOf(it *restoreItem, taken []cloudlink.TakenWorkspace, sets []cloudlink.BackupSet) cloudlink.TakenWorkspace {
 	if i := slices.IndexFunc(taken, func(t cloudlink.TakenWorkspace) bool { return t.WorkspaceID == it.set.Set }); i >= 0 {
-		owner = taken[i]
+		return taken[i]
 	}
 	i := slices.IndexFunc(sets, func(b cloudlink.BackupSet) bool { return b.Set == it.set.Set })
-	if i < 0 {
-		return owner, false
+	if i < 0 || it.here == HereLive || sets[i].Latest.DeviceID == r.s.opts.Cloud.DeviceID() {
+		return cloudlink.TakenWorkspace{}
 	}
 	last := sets[i].Latest
-	if owner.DeviceID == "" && it.here != HereLive && last.DeviceID != r.s.opts.Cloud.DeviceID() {
-		owner = cloudlink.TakenWorkspace{DeviceID: last.DeviceID, DeviceName: last.DeviceName}
-	}
-	return owner, last.DeviceID == owner.DeviceID && last.DeviceOnline
+	return cloudlink.TakenWorkspace{DeviceID: last.DeviceID, DeviceName: last.DeviceName, DeviceOnline: last.DeviceOnline}
 }
 
 // same refuses a workspace that changed its place since the checks, because

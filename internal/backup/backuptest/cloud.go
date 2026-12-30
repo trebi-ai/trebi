@@ -480,7 +480,7 @@ func (c *Cloud) taken(w http.ResponseWriter, r *http.Request) {
 	out := []fields{}
 	for ws, o := range c.owners {
 		if o.device != device(r) {
-			out = append(out, fields{"workspace_id": ws, "device_id": o.device, "device_name": names[o.device], "taken_at": o.at.Format(time.RFC3339)})
+			out = append(out, fields{"workspace_id": ws, "device_id": o.device, "device_name": names[o.device], "device_online": true, "taken_at": o.at.Format(time.RFC3339)})
 		}
 	}
 	reply(w, 200, fields{"workspaces": out})

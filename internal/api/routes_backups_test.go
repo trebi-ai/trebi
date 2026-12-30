@@ -299,7 +299,7 @@ func TestRestoreRoutes(t *testing.T) {
 	if res, err := http.DefaultClient.Do(take); err != nil || res.Body.Close() != nil || res.StatusCode != 200 {
 		t.Fatalf("take: %v %v", res, err)
 	}
-	refused(409, `"code":"taken_elsewhere","details":{"machine":"Studio","online":false}`)
+	refused(409, `"code":"taken_elsewhere","details":{"machine":"Studio","online":true}`)
 
 	restore["take_over"] = true
 	done(202, "POST", "/v1/backups/restore?confirm=1", restore)
