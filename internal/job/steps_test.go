@@ -45,6 +45,7 @@ func TestParseSteps(t *testing.T) {
 	}{
 		{"command", "- run: echo hi\n", job.Step{Run: "echo hi"}, job.StepCommand},
 		{"check", "- run: pg_isready\n  match: exit === 0\n", job.Step{Run: "pg_isready", Match: "exit === 0"}, job.StepCheck},
+		{"check on a value", "- match: steps.new.count > 0\n", job.Step{Match: "steps.new.count > 0"}, job.StepCheck},
 		{"prompt", "- prompt: Summarize the inbox.\n", job.Step{Prompt: "Summarize the inbox."}, job.StepPrompt},
 		{"prompt_file", "- prompt_file: prompts/summary.md\n", job.Step{PromptFile: "prompts/summary.md"}, job.StepPrompt},
 		{"job", "- job: digest\n", job.Step{Job: "digest"}, job.StepJob},
@@ -109,6 +110,12 @@ func TestStepsIssues(t *testing.T) {
 		{"match without run", step("    prompt: Hi\n    match: \"true\"\n    extract: \"({a: 1})\"\n"),
 			[]string{"steps.a.match step_invalid/error", "steps.a.extract step_invalid/error"}},
 		{"outputs on a check", step("    run: echo\n    match: \"true\"\n    outputs: {size: {type: integer}}\n"), []string{"steps.a.outputs step_invalid/error"}},
+		{"a check on a value", "steps:\n  - {id: b, run: echo, outputs: {rows: {type: list}}}\n  - {id: a, match: steps.b.rows.count > 0 && steps.b.status == 'ok'}\n", nil},
+		{"a check on a value that a step does not give", "steps:\n  - {id: b, run: echo, outputs: {rows: {type: list}}}\n  - {id: a, match: steps.b.size > 0}\n",
+			[]string{"steps.a.match step_output_unknown/error"}},
+		{"a check on a value with the keys of a command", step("    match: \"true\"\n    retry: 3\n    timeout: 5m\n    cwd: /tmp\n    env: {A: b}\n    allow_exit: [1]\n    inputs: {a: 1}\n    outputs: {a: {type: string}}\n    extract: \"({a: 1})\"\n"),
+			[]string{"steps.a.outputs step_invalid/error", "steps.a.extract step_invalid/error", "steps.a.cwd step_invalid/error", "steps.a.env step_invalid/error",
+				"steps.a.allow_exit step_invalid/error", "steps.a.retry step_invalid/error", "steps.a.timeout step_invalid/error", "steps.a.inputs step_invalid/error"}},
 		{"extract without outputs", step("    run: echo\n    extract: \"({a: 1})\"\n"), []string{"steps.a.extract step_invalid/error"}},
 		{"timeout", step("    run: echo\n    timeout: soon\n"), []string{"steps.a.timeout step_invalid/error"}},
 		{"timeout zero", step("    run: echo\n    timeout: 0s\n"), []string{"steps.a.timeout step_invalid/error"}},
@@ -309,6 +316,8 @@ func TestRulesText(t *testing.T) {
 		{"ask, set time", job.Step{Ask: "Hi?", Timeout: "90m", If: "steps.a.n > 1"}, "", "Waits at most 1 h 30 min · With no answer, stops the run, then wakes the agent · Only when steps.a.n > 1"},
 		{"ask, no answer is reject", job.Step{Ask: "Hi?", NoAnswer: job.NoAnswerReject}, "", "Waits at most 24 h · With no answer, goes on as if the answer is Reject"},
 		{"command", job.Step{Run: "echo"}, "", "No retry · No time limit for the step · Stops the run if it fails, then wakes the agent"},
+		{"check on a value", job.Step{Match: "steps.a.n > 1"}, "", "Goes on when the result is true. Else the run is Skipped."},
+		{"always", job.Step{Match: "steps.a.n > 1", If: "always()"}, "", "Goes on when the result is true. Else the run is Skipped. · Also when the run stops early"},
 		{"connection", job.Step{Connection: "github", Action: "create_issue"}, "", "No retry · Time limit 10 min · Stops the run if it fails, then wakes the agent"},
 	} {
 		if got := tc.step.RulesText(tc.onJob); got != tc.want {

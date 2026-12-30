@@ -52,8 +52,20 @@ func TestNextMove(t *testing.T) {
 			[]RunStep{okRow("a", 1)},
 			stepMove{Kind: moveRun, Step: job.Step{ID: "b", If: `steps.a.nope != "x"`}, Index: 1, Try: 1}, false, ""},
 		{"check false", "- {id: a, run: pg_isready, match: exit === 0}\n- {id: b, run: echo}\n", StepRunPlan{},
-			[]RunStep{stepRow("a", 1, StepFailed, StepEndNoMatch, nil)},
+			[]RunStep{falseRow("a")},
 			stepMove{Kind: moveEnd, Status: StatusSkipped, End: EndCheck}, false, ""},
+		{"a step that always runs after a false check", falseCheck, StepRunPlan{}, []RunStep{falseRow("a")},
+			stepMove{Kind: moveRun, Step: job.Step{ID: "d"}, Index: 3, Try: 1}, false, ""},
+		{"the end after a false check and the last step", falseCheck, StepRunPlan{}, []RunStep{falseRow("a"), okRow("d", 1)},
+			stepMove{Kind: moveEnd, Status: StatusSkipped, End: EndCheck}, false, ""},
+		{"a last step that fails after a false check", falseCheck, StepRunPlan{}, []RunStep{falseRow("a"), failedRow("d", 1, nil)},
+			stepMove{Kind: moveEnd, Status: StatusFailed, End: EndStep}, false, ""},
+		{"a false check after a failure", "- {id: x, run: echo}\n- {id: a, match: 'false', if: always()}\n- {id: b, run: echo}\n", StepRunPlan{},
+			[]RunStep{failedRow("x", 1, nil), falseRow("a")},
+			stepMove{Kind: moveEnd, Status: StatusFailed, End: EndStep}, false, ""},
+		{"a run that starts after a false check", falseCheck, StepRunPlan{StartAt: "b"},
+			[]RunStep{{RunID: "run", StepID: "a", Status: StepCopied, EndReason: StepEndNoMatch, CopiedFrom: "old"}},
+			stepMove{Kind: moveRun, Step: two, Index: 1, Try: 1}, false, ""},
 		{"start at a step", "- {id: a, run: echo}\n- {id: b, run: echo}\n", StepRunPlan{StartAt: "b"},
 			[]RunStep{{RunID: "run", StepID: "a", Status: StepCopied, EndReason: StepEndExit, CopiedFrom: "old"}},
 			stepMove{Kind: moveRun, Step: two, Index: 1, Try: 1}, false, ""},
@@ -174,6 +186,13 @@ func rejectRow(status StepStatus) RunStep {
 	row.Outputs = map[string]any{"answer": job.AnswerReject}
 	return row
 }
+
+// falseCheck is a check, a step, a step for a failure and a step that always
+// runs.
+const falseCheck = "- {id: a, match: 'false'}\n- {id: b, run: echo}\n- {id: c, run: echo, if: failed()}\n- {id: d, run: echo, if: always()}\n"
+
+// falseRow is a check that gave false.
+func falseRow(step string) RunStep { return stepRow(step, 1, StepSkipped, StepEndNoMatch, nil) }
 
 // okRow is an ok try of a step.
 func okRow(step string, try int) RunStep { return stepRow(step, try, StepOK, StepEndExit, nil) }

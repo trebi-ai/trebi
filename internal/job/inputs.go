@@ -143,34 +143,6 @@ func (in Input) coerce(v any) (any, *fieldFault) {
 	return s, nil
 }
 
-// coerceList gives v as a list. A text can hold a JSON list. An empty list
-// is a value.
-func coerceList(v any) (any, *fieldFault) {
-	switch x := v.(type) {
-	case nil:
-		return nil, nil
-	case []any:
-		return x, nil
-	case []string:
-		out := make([]any, len(x))
-		for i, s := range x {
-			out[i] = s
-		}
-		return out, nil
-	case string:
-		if blank(x) {
-			return nil, nil
-		}
-		dec := json.NewDecoder(strings.NewReader(x))
-		dec.UseNumber()
-		var out []any
-		if dec.Decode(&out) == nil && out != nil && !dec.More() {
-			return out, nil
-		}
-	}
-	return nil, &fieldFault{"type", "must be a list"}
-}
-
 // rule lists in words what a value of the input must fit: required, the
 // choices, the range, and the multiline format.
 func (in Input) rule() []string {
@@ -656,6 +628,34 @@ func TemplateNames(tmpl string) []string {
 		out = append(out, m[1])
 	}
 	return out
+}
+
+// coerceList gives v as a list. A text can hold a JSON list. An empty list
+// is a value.
+func coerceList(v any) (any, *fieldFault) {
+	switch x := v.(type) {
+	case nil:
+		return nil, nil
+	case []any:
+		return x, nil
+	case []string:
+		out := make([]any, len(x))
+		for i, s := range x {
+			out[i] = s
+		}
+		return out, nil
+	case string:
+		if blank(x) {
+			return nil, nil
+		}
+		dec := json.NewDecoder(strings.NewReader(x))
+		dec.UseNumber()
+		var out []any
+		if dec.Decode(&out) == nil && out != nil && !dec.More() {
+			return out, nil
+		}
+	}
+	return nil, &fieldFault{"type", "must be a list"}
 }
 
 // fieldMap writes the entries as a mapping in order. Each entry is a flow map.

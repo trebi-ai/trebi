@@ -134,7 +134,7 @@ func unknownReads(step, call Step, target *Job) []valueRef {
 	refs, _ := step.refs()
 	for _, r := range refs {
 		id, field, part := r.step()
-		if r.scope != "steps" || id != call.ID || (r.key == "if" && (field == "status" || field == "exit")) {
+		if r.scope != "steps" || id != call.ID || r.readsState() {
 			continue
 		}
 		if target.Outputs.readFault(id, field, part) != "" {

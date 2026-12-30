@@ -129,7 +129,7 @@ func (c *ControlPlane) stepFailureMessage(ctx context.Context, f alerts.RunFailu
 	if err != nil {
 		return "", false, err
 	}
-	id, ok := runs.FirstFailedStep(rows)
+	id, ok := runs.FirstFailedStep(plan.Steps, rows)
 	if !ok {
 		return "", false, nil
 	}
@@ -155,7 +155,11 @@ func (c *ControlPlane) stepFailureMessage(ctx context.Context, f alerts.RunFailu
 	if tail := c.stepLogTail(f.RunID, row, helpTailLines); tail != "" {
 		msg += "\n" + tail
 	}
-	return msg + "\nTo start again at this step: trebi runs retry " + f.RunID + " --from " + id, true, nil
+	from, at := id, "at this step"
+	if start, _ := runs.RetryStep(plan.Steps, rows); start != id {
+		from, at = start, "at the first step"
+	}
+	return msg + "\nTo start again " + at + ": trebi runs retry " + f.RunID + " --from " + from, true, nil
 }
 
 // stepLogTail is the end of the log and of the printed output of a try of a

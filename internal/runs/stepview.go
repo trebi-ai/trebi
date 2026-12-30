@@ -4,6 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"maps"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/trebi-ai/trebi/internal/job"
@@ -180,6 +183,15 @@ func StepSummary(p PlannedStep, newest RunStep) string {
 	}
 	if newest.HeldID != "" {
 		return heldSummary
+	}
+	if p.onValue && newest.Match != nil && newest.Match.Error == "" {
+		var parts []string
+		for _, ref := range slices.Sorted(maps.Keys(newest.Match.Vars)) {
+			parts = append(parts, ref[strings.LastIndexByte(ref, '.')+1:]+" is "+newest.Match.Vars[ref])
+		}
+		if len(parts) > 0 {
+			return strings.Join(parts, ", ")
+		}
 	}
 	if len(newest.Outputs) == 1 {
 		for name, v := range newest.Outputs {

@@ -148,7 +148,7 @@ func TestAskStepReject(t *testing.T) {
 		{"a step reads the answer", []string{"id: b\n    run: echo b", "id: c\n    run: echo c\n    if: steps.ask.answer == \"reject\""},
 			runs.StatusComplete, runs.EndResult, []string{"a", "ask", "c"}},
 		{"a step that always runs", []string{"id: b\n    run: echo b", "id: c\n    run: echo c\n    if: always()"},
-			runs.StatusComplete, runs.EndResult, []string{"a", "ask", "c"}},
+			runs.StatusSkipped, runs.EndCheck, []string{"a", "ask", "c"}},
 		{"a step for a failure", []string{"id: b\n    run: echo b\n    if: failed()"}, runs.StatusSkipped, runs.EndCheck, []string{"a", "ask"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

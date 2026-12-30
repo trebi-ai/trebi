@@ -120,6 +120,38 @@ func TestRetryFromNoFailedStep(t *testing.T) {
 	}
 }
 
+// TestRunFailedStep: the summary names the first step that stopped the run,
+// not a last step that also failed. A plain retry starts there, or at the
+// first step when a check had stopped the run.
+func TestRunFailedStep(t *testing.T) {
+	last := "id: save\n    run: exit 2\n    if: always()"
+	for _, tc := range []struct {
+		name   string
+		steps  []string
+		failed string // the step of the summary
+		from   string // the start of the retry
+	}{
+		{"a failed step and a failed last step", []string{"id: get\n    run: echo hi", "id: work\n    run: exit 1", last}, "work", "work"},
+		{"a step that goes on and a failed step", []string{"id: get\n    run: exit 1\n    on_fail: continue", "id: work\n    run: exit 1", last}, "work", "work"},
+		{"a false check and a failed last step", []string{"id: get\n    run: echo hi", "id: look\n    match: 1 > 2", last}, "save", "get"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, _, _ := stepsFixture(t, stepJobs{"demo": stepText(tc.steps...)})
+			prev := waitTerminal(t, svc, launchSteps(t, svc, "demo").ID)
+			if prev.Status != runs.StatusFailed || prev.Steps.FailedStep != tc.failed || prev.Steps.CheckIndex != 0 {
+				t.Fatalf("run: %s, summary %+v, want %s", prev.Status, prev.Steps, tc.failed)
+			}
+			next, err := svc.RetryFrom(context.Background(), prev, "", retryBase(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if done := waitTerminal(t, svc, next.ID); done.FromStep != tc.from {
+				t.Fatalf("the retry starts at %q, want %q", done.FromStep, tc.from)
+			}
+		})
+	}
+}
+
 // TestRetryFromCopiesAction: a retry after an action step does not do the
 // action again. The status of the copied row is ok.
 func TestRetryFromCopiesAction(t *testing.T) {

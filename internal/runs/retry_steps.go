@@ -32,7 +32,7 @@ func (e stepRejectedError) Error() string {
 func (stepRejectedError) Unwrap() error { return ErrStepRejected }
 
 // RetryFrom starts a new run of the job of prev at stepID. An empty stepID
-// is the step that failed. The new run starts with the final rows of the
+// is that of RetryStep. The new run starts with the final rows of the
 // steps before stepID of prev, so it has their outputs. It reads the current
 // job file. prev does not change.
 func (s *Service) RetryFrom(ctx context.Context, prev *Run, stepID string, base LaunchOpts) (*Run, error) {
@@ -58,7 +58,7 @@ func (s *Service) RetryFrom(ctx context.Context, prev *Run, stepID string, base 
 	if stepID == "" {
 		// A run that no step failed, but the outputs check ended, starts
 		// again at its first step.
-		if stepID, _ = FirstFailedStep(rows); stepID == "" && prev.EndReason == EndOutput {
+		if stepID, _ = RetryStep(j.Steps, rows); stepID == "" && prev.EndReason == EndOutput {
 			stepID = j.Steps[0].ID
 		}
 	}
@@ -186,7 +186,7 @@ func originStatus(r RunStep) StepStatus {
 		return r.Status
 	}
 	switch r.EndReason {
-	case StepEndIf:
+	case StepEndIf, StepEndNoMatch, StepEndBypass:
 		return StepSkipped
 	case StepEndAnswered, StepEndRejected, StepEndNoAnswer:
 		return StepOK

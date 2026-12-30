@@ -111,14 +111,14 @@ type StdinValues struct {
 // StepRef is one value of a step that another step reads.
 type StepRef struct {
 	From  string // the step that reads the value
-	Key   string // "run" | "if" | "inputs.<name>" | "prompt" | "ask"
+	Key   string // "run" | "if" | "match" | "inputs.<name>" | "prompt" | "ask"
 	Step  string // the step that gives the value
 	Field string // the output field
 }
 
 // valueRef is one value that a step reads: a scope and a path.
 type valueRef struct {
-	key   string // "run", "if", or "inputs.<name>"
+	key   string // "run", "if", "match", or "inputs.<name>"
 	scope string // inputs, steps, run, or secrets
 	path  string // the input name, <id>.<field>, the run key, or the secret name
 }
@@ -131,6 +131,13 @@ func (r valueRef) step() (id, field, part string) {
 	return id, field, part
 }
 
+// readsState reports whether the reference is the status or the exit of a
+// step. Only an expression reads them.
+func (r valueRef) readsState() bool {
+	_, field, _ := r.step()
+	return (r.key == "if" || r.key == "match") && (field == "status" || field == "exit")
+}
+
 // stepParser reads one step. at and label name the step in its issues.
 type stepParser struct {
 	Step
@@ -139,7 +146,7 @@ type stepParser struct {
 
 const (
 	StepCommand StepType = "command" // run:
-	StepCheck   StepType = "check"   // run: and match:
+	StepCheck   StepType = "check"   // match:, with or without run:
 	StepPrompt  StepType = "prompt"  // prompt: or prompt_file:
 	StepJob     StepType = "job"     // job:
 	StepAsk     StepType = "ask"     // ask:
@@ -246,12 +253,31 @@ func (s Step) Type() StepType {
 		return StepJob
 	case s.Prompt != "" || s.PromptFile != "":
 		return StepPrompt
-	case s.Run == "":
-		return ""
 	case s.Match != "":
 		return StepCheck
+	case s.Run == "":
+		return ""
 	}
 	return StepCommand
+}
+
+// ChecksValue reports whether the step is a check with no command: its match
+// reads the values of earlier steps.
+func (s Step) ChecksValue() bool { return s.Type() == StepCheck && s.Run == "" }
+
+// MatchVars gives the values of earlier steps that the match of a check on a
+// value reads, as text by their reference. A value that is absent has no entry.
+func (s Step) MatchVars(steps map[string]map[string]any) map[string]string {
+	out := map[string]string{}
+	refs, _ := s.refs()
+	for _, r := range refs {
+		if ref := r.scope + "." + r.path; r.key == "match" {
+			if v, err := stepValue(steps, ref, ErrStepValueMissing); err == nil {
+				out[ref] = RenderValue(v)
+			}
+		}
+	}
+	return out
 }
 
 // TimeoutD is the time limit of the step. Zero when the step sets none: the
@@ -287,12 +313,17 @@ func (s Step) Gives() Outputs {
 	return Outputs{answer, {Name: "note", Type: InputString, Format: FormatMultiline}}
 }
 
+// Always reports whether the step also runs after the run stopped early: its
+// if: calls always().
+func (s Step) Always() bool { return ifAlwaysRe.MatchString(s.If) }
+
 // HandlesAnswer reports whether the step runs after a reject of the ask step
-// askID: its if: reads a value of that step, or calls always().
-func (s Step) HandlesAnswer(askID string) bool {
-	if ifAlwaysRe.MatchString(s.If) {
-		return true
-	}
+// askID.
+func (s Step) HandlesAnswer(askID string) bool { return s.Always() || s.ReadsAnswer(askID) }
+
+// ReadsAnswer reports whether the if: of the step reads a value of the ask
+// step askID.
+func (s Step) ReadsAnswer(askID string) bool {
 	return slices.ContainsFunc(ifStepRefRe.FindAllStringSubmatch(s.If, -1), func(m []string) bool { return m[1] == askID })
 }
 
@@ -477,7 +508,7 @@ func (o Outputs) Validate(raw map[string]any) (map[string]any, FieldProblems) {
 	var problems FieldProblems
 	for _, in := range o {
 		v, ok := raw[in.Name]
-		if _, isList := v.([]any); !ok || blank(v) && !(isList && in.Type == InputList) {
+		if _, isList := v.([]any); !ok || blank(v) && (!isList || in.Type != InputList) {
 			if in.Required {
 				problems = append(problems, FieldProblem{Field: in.Name, Code: "missing", Message: "is required and has no value"})
 			}
@@ -730,8 +761,7 @@ func (l Steps) refIssues(i int, r valueRef, inputs Inputs) IssueList {
 		case ti >= i:
 			return one(CodeStepRef, SeverityError, fmt.Sprintf("reads a value from step %s, which is not before this step; a step reads only the steps before it", id))
 		}
-		// An if: expression also reads the status and the exit of a step.
-		if r.key == "if" && (field == "status" || field == "exit") {
+		if r.readsState() {
 			return nil
 		}
 		// The outputs of a Job step are those of the job that it calls. This
@@ -774,8 +804,8 @@ func (s Step) text() (key, text string) {
 }
 
 // refs lists the values that the step reads: run:, the parts of an inline
-// prompt: or of ask: that have a scope, then if:, then inputs: with the
-// {{ }} parts of its texts. The issues are those of the run: text.
+// prompt: or of ask: that have a scope, then if:, then match: of a check on
+// a value, then inputs: with the {{ }} parts of its texts. The issues are those of the run: text.
 func (s Step) refs() ([]valueRef, []Issue) {
 	cmd, issues := Command(s.Run).Refs()
 	var out []valueRef
@@ -789,8 +819,14 @@ func (s Step) refs() ([]valueRef, []Issue) {
 			out = append(out, valueRef{key: key, scope: r.Scope, path: r.Path})
 		}
 	}
-	for _, m := range ifStepRefRe.FindAllStringSubmatch(s.If, -1) {
-		out = append(out, valueRef{key: "if", scope: "steps", path: m[1] + "." + m[2]})
+	exprs := []struct{ key, text string }{{"if", s.If}}
+	if s.ChecksValue() {
+		exprs = append(exprs, struct{ key, text string }{"match", s.Match})
+	}
+	for _, e := range exprs {
+		for _, m := range ifStepRefRe.FindAllStringSubmatch(e.text, -1) {
+			out = append(out, valueRef{key: e.key, scope: "steps", path: m[1] + "." + m[2]})
+		}
 	}
 	for _, in := range s.Inputs {
 		out = append(out, in.refs()...)
@@ -832,8 +868,8 @@ func (s Step) typeIssues(at, label string) IssueList {
 		}
 	}
 	switch {
-	case kinds == 0:
-		add("", "set run, prompt, job, ask, or connection to say what the step does")
+	case s.Type() == "":
+		add("", "set run, prompt, job, ask, connection, or match to say what the step does")
 	case kinds > 1:
 		add("", "use only one of run, prompt, job, ask, and connection in a step")
 	case s.Action == "" && action:
@@ -846,18 +882,26 @@ func (s Step) typeIssues(at, label string) IssueList {
 		add("extract", "extract needs outputs; declare the fields that extract gives")
 	}
 	for _, k := range []struct{ key, text string }{{"match", s.Match}, {"extract", s.Extract}} {
-		if s.Run == "" && k.text != "" {
+		if s.Run == "" && k.text != "" && (k.key != "match" || !s.ChecksValue()) {
 			add(k.key, k.key+" needs run")
 		}
 	}
-	if action && kinds == 1 {
-		for _, k := range []struct {
-			key string
-			set bool
-		}{{"cwd", s.Cwd != ""}, {"env", len(s.Env) > 0}, {"allow_exit", len(s.AllowExit) > 0}} {
-			if k.set {
-				add(k.key, "a connection step runs no command; remove "+k.key)
-			}
+	type setKey struct {
+		key string
+		set bool
+	}
+	command := []setKey{{"cwd", s.Cwd != ""}, {"env", len(s.Env) > 0}, {"allow_exit", len(s.AllowExit) > 0}}
+	text := "a connection step runs no command; remove "
+	switch {
+	case s.ChecksValue():
+		text = "a check on a value runs no command; remove "
+		command = append(command, setKey{"retry", !s.Retry.isZero()}, setKey{"timeout", s.Timeout != ""}, setKey{"inputs", len(s.Inputs) > 0})
+	case !action || kinds != 1:
+		command = nil
+	}
+	for _, k := range command {
+		if k.set {
+			add(k.key, text+k.key)
 		}
 	}
 	return append(out, s.askIssues(at, label)...)

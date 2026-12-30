@@ -107,7 +107,10 @@ func (j *Job) StepViews() []StepView {
 // with on_fail: alert.
 func (s Step) RulesText(jobOnFail OnFail) string {
 	parts := []string{s.retryRule(), s.timeRule(), s.failRule(jobOnFail)}
-	if s.Type() == StepAsk {
+	switch {
+	case s.ChecksValue():
+		parts = parts[2:] // one try, with no process
+	case s.Type() == StepAsk:
 		parts = []string{"Waits at most " + RuleTime(s.AskLimit().String()), s.noAnswerRule(jobOnFail)}
 	}
 	if s.If != "" {
@@ -193,8 +196,8 @@ func (s Step) ifRule() string {
 	switch {
 	case strings.Contains(s.If, "failed("):
 		return "Only after a failure"
-	case strings.Contains(s.If, "always("):
-		return "Also after a failure"
+	case s.Always():
+		return "Also when the run stops early"
 	}
 	return "Only when " + s.If
 }
