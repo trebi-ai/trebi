@@ -50,6 +50,7 @@ type Config struct {
 	Artifacts  ArtifactsConfig  `yaml:"artifacts,omitempty"`
 	Update     UpdateConfig     `yaml:"update,omitempty"`
 	User       UserConfig       `yaml:"user,omitempty"`
+	Backup     BackupConfig     `yaml:"backup,omitempty"`
 }
 
 // HarnessConfig is the vendor run-runtime policy (plan 2026-09-16 Part J).
@@ -1442,6 +1443,7 @@ func (c *Config) Validate() error {
 	ce.checkApps(c.Apps, c.API)
 	ce.checkSecrets(c.Secrets)
 	ce.checkInbox(c.Inbox)
+	ce.checkBackup(c.Backup)
 	ce.checkDecisions(c.Decisions, c.Artifacts)
 	c.UI.check(ce)
 

@@ -659,6 +659,35 @@ var configKeys = []configKey{ //nolint:gochecknoglobals // fixed table, never mu
 		set:  func(c *Config, v string) error { return c.UI.setPublicURL(v) },
 	},
 	{
+		name: "backup.enabled", meta: keyMeta{typ: TypeBool},
+		desc: "Back up each workspace to Trebi Cloud every night, locked with your recovery key (default false). It starts only after you save the key in Settings, Backups",
+		show: func(c *Config) (string, string) { return strconv.FormatBool(c.Backup.On()), "false" },
+		set: func(c *Config, v string) error {
+			if clearOrValue(v) == "" {
+				c.Backup.Enabled = nil
+				return nil
+			}
+			on, err := parseBoolish("backup.enabled", v)
+			if err != nil {
+				return err
+			}
+			c.Backup.Enabled = &on
+			return nil
+		},
+	},
+	{
+		name: "backup.at", desc: "Time of day of the backup, on the clock of this machine (default 03:00)", meta: keyMeta{typ: TypeString},
+		show: func(c *Config) (string, string) { return cmp.Or(c.Backup.At, DefaultBackupAt), DefaultBackupAt },
+		set: func(c *Config, v string) error {
+			v = clearOrValue(v)
+			if _, err := time.Parse(clockLayout, v); err != nil && v != "" {
+				return errors.New("backup.at: " + clockWant)
+			}
+			c.Backup.At = v
+			return nil
+		},
+	},
+	{
 		name: "update.auto", meta: keyMeta{typ: TypeBool},
 		desc: "Install a new version of the Trebi app when no agent works (default true). Off: Trebi only tells you about it",
 		show: func(c *Config) (string, string) { return strconv.FormatBool(c.Update.AutoOn()), "true" },

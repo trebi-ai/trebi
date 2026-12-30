@@ -70,6 +70,11 @@ func TmpDir() string { return filepath.Join(Base(), "tmp") }
 // SpoolPrefix starts the name of the work folder of one pack in TmpDir.
 const SpoolPrefix = "spool-"
 
+// SavedBackupPath is the backup file that an operation made for a download.
+func SavedBackupPath(op string) string {
+	return filepath.Join(TmpDir(), "saved-"+op+".trebi-backup")
+}
+
 func SecretsDir() string { return filepath.Join(Base(), "secrets") }
 
 // SecretsPendingDir holds the secret values that wait for the user (mode 0700).

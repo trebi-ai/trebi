@@ -1940,6 +1940,46 @@
   ]
  },
  {
+  "key": "backup.enabled",
+  "value": "false",
+  "default": "false",
+  "description": "Back up each workspace to Trebi Cloud every night, locked with your recovery key (default false). It starts only after you save the key in Settings, Backups",
+  "schema": "bool [] secret=false restart=false",
+  "set": [
+   "true   shows true | backup.enabled: true",
+   "       shows false",
+   "-      shows false",
+   "[]     shows true | backup.enabled: true | error: backup.enabled: \"[]\" not a boolean",
+   "0      shows false | backup.enabled: false",
+   "-1     shows true | backup.enabled: true | error: backup.enabled: \"-1\" not a boolean",
+   "OFF    shows false | backup.enabled: false",
+   "45m    shows true | backup.enabled: true | error: backup.enabled: \"45m\" not a boolean",
+   "A B    shows true | backup.enabled: true | error: backup.enabled: \"A B\" not a boolean",
+   "70000  shows true | backup.enabled: true | error: backup.enabled: \"70000\" not a boolean",
+   "unset  shows false"
+  ]
+ },
+ {
+  "key": "backup.at",
+  "value": "03:00",
+  "default": "03:00",
+  "description": "Time of day of the backup, on the clock of this machine (default 03:00)",
+  "schema": "string [] secret=false restart=false",
+  "set": [
+   "04:30  shows 04:30 | backup.at: \"04:30\"",
+   "       shows 03:00",
+   "-      shows 03:00",
+   "[]     shows 04:30 | backup.at: \"04:30\" | error: backup.at: want a time of day, for example 03:00",
+   "0      shows 04:30 | backup.at: \"04:30\" | error: backup.at: want a time of day, for example 03:00",
+   "-1     shows 04:30 | backup.at: \"04:30\" | error: backup.at: want a time of day, for example 03:00",
+   "OFF    shows 04:30 | backup.at: \"04:30\" | error: backup.at: want a time of day, for example 03:00",
+   "45m    shows 04:30 | backup.at: \"04:30\" | error: backup.at: want a time of day, for example 03:00",
+   "A B    shows 04:30 | backup.at: \"04:30\" | error: backup.at: want a time of day, for example 03:00",
+   "70000  shows 04:30 | backup.at: \"04:30\" | error: backup.at: want a time of day, for example 03:00",
+   "unset  shows 03:00"
+  ]
+ },
+ {
   "key": "update.auto",
   "value": "true",
   "default": "true",

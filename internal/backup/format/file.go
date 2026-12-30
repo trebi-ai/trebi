@@ -1,8 +1,10 @@
 package format
 
 import (
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -54,9 +56,9 @@ func ParsePieceRecord(b []byte) (id PieceID, raw, pack int, err error) {
 	return id, int(binary.BigEndian.Uint32(b[n:])), int(binary.BigEndian.Uint32(b[n+4:])), nil
 }
 
-// FileRecord is one line of the file list. Size is the size of the file,
-// Stream its bytes in the stream with header and padding, and Hash the first
-// 16 bytes of the SHA-256 of its content.
+// FileRecord is one line of the file list. The name of a folder ends with "/".
+// Size is the size of the file, Stream its bytes in the stream with header and
+// padding, and Hash the first 16 bytes of the SHA-256 of its content.
 type FileRecord struct {
 	Name   string    `json:"n"`
 	Size   int64     `json:"z"`
@@ -66,10 +68,7 @@ type FileRecord struct {
 }
 
 // FileWriter writes a .trebi-backup file.
-type FileWriter struct {
-	w     io.Writer
-	bytes int64
-}
+type FileWriter struct{ w io.Writer }
 
 // NewFileWriter starts the file with the check of the key.
 func NewFileWriter(w io.Writer, k Key) (*FileWriter, error) {
@@ -94,12 +93,8 @@ func (f *FileWriter) Close(root PieceID) error {
 	return f.write(append(make([]byte, 8), root[:]...))
 }
 
-// Bytes is the size of the file until now.
-func (f *FileWriter) Bytes() int64 { return f.bytes }
-
 func (f *FileWriter) write(b []byte) error {
-	n, err := f.w.Write(b)
-	f.bytes += int64(n)
+	_, err := f.w.Write(b)
 	return err
 }
 
@@ -175,4 +170,39 @@ func (f *FileReader) Piece(id PieceID) ([]byte, error) {
 		return nil, err
 	}
 	return f.codec.Open(id, body)
+}
+
+const labelAD = "label"
+
+// Label is what a list of backups shows of a set. The cloud holds it locked.
+type Label struct {
+	Name   string `json:"name"`
+	Agents int    `json:"agents"`
+	Jobs   int    `json:"jobs"`
+}
+
+// SealLabel locks a label as base64 text of at most 1 KiB.
+func (c *Codec) SealLabel(l Label) (string, error) {
+	if r := []rune(l.Name); len(r) > 100 {
+		l.Name = string(r[:100])
+	}
+	b, err := json.Marshal(l)
+	if err != nil {
+		return "", err
+	}
+	body, err := c.lock(b, []byte(labelAD))
+	return base64.StdEncoding.EncodeToString(body), err
+}
+
+// OpenLabel reads a locked label.
+func (c *Codec) OpenLabel(s string) (l Label, err error) {
+	body, err := base64.StdEncoding.DecodeString(s)
+	if err != nil {
+		return l, fmt.Errorf("%w: %v", ErrBadPiece, err)
+	}
+	b, err := c.unlock(body, []byte(labelAD))
+	if err != nil {
+		return l, err
+	}
+	return l, json.Unmarshal(b, &l)
 }

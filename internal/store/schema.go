@@ -3,7 +3,7 @@ package store
 import _ "embed"
 
 // SchemaVersion is the head migration version this binary expects.
-const SchemaVersion = 144
+const SchemaVersion = 145
 
 // baseVersion is the version of baseSchema. A store below it does not open.
 const baseVersion = 80
@@ -891,6 +891,61 @@ func migrations() []string {
 		ALTER TABLE runs ADD COLUMN power INTEGER NOT NULL DEFAULT 0;`,
 		// 144: a user message whose delivery failed. A retry with its key delivers it.
 		`ALTER TABLE conversation_messages ADD COLUMN undelivered INTEGER NOT NULL DEFAULT 0;`,
+		// 145: the backups of this machine. backup_pieces is the index of the pieces in the cloud, and backup_piece_uses holds the pieces of the newest backup of each set. A set with no row is on.
+		`CREATE TABLE backup_sets (
+			set_id        TEXT PRIMARY KEY,
+			kind          TEXT NOT NULL,
+			on_           INTEGER NOT NULL DEFAULT 1,
+			last_good_at  TEXT NOT NULL DEFAULT '',
+			last_try_at   TEXT NOT NULL DEFAULT '',
+			last_snapshot TEXT NOT NULL DEFAULT '',
+			sent_bytes    INTEGER NOT NULL DEFAULT 0,
+			bytes         INTEGER NOT NULL DEFAULT 0,
+			missed        INTEGER NOT NULL DEFAULT 0,
+			error_code    TEXT NOT NULL DEFAULT '',
+			error         TEXT NOT NULL DEFAULT '',
+			need_bytes    INTEGER NOT NULL DEFAULT 0,
+			updated_at    TEXT NOT NULL
+		);
+		CREATE TABLE backup_pieces (
+			id   BLOB PRIMARY KEY,
+			pack TEXT NOT NULL,
+			len  INTEGER NOT NULL
+		);
+		CREATE INDEX backup_pieces_pack ON backup_pieces(pack);
+		CREATE TABLE backup_piece_uses (
+			set_id TEXT NOT NULL,
+			id     BLOB NOT NULL,
+			PRIMARY KEY (set_id, id)
+		);
+		CREATE INDEX backup_piece_uses_id ON backup_piece_uses(id);
+		CREATE TABLE backup_sizes (
+			set_id     TEXT NOT NULL,
+			path       TEXT NOT NULL,
+			bytes      INTEGER NOT NULL,
+			disk_bytes INTEGER NOT NULL,
+			files      INTEGER NOT NULL,
+			PRIMARY KEY (set_id, path)
+		);
+		CREATE TABLE backup_left_out (
+			workspace_id TEXT NOT NULL,
+			path         TEXT NOT NULL,
+			PRIMARY KEY (workspace_id, path)
+		);
+		CREATE TABLE backup_ops (
+			id          TEXT PRIMARY KEY,
+			kind        TEXT NOT NULL,
+			state       TEXT NOT NULL,
+			phase       TEXT NOT NULL,
+			set_id      TEXT NOT NULL DEFAULT '',
+			items_json  TEXT NOT NULL DEFAULT '[]',
+			done_bytes  INTEGER NOT NULL DEFAULT 0,
+			total_bytes INTEGER NOT NULL DEFAULT 0,
+			error_code  TEXT NOT NULL DEFAULT '',
+			error       TEXT NOT NULL DEFAULT '',
+			started_at  TEXT NOT NULL,
+			ended_at    TEXT NOT NULL DEFAULT ''
+		);`,
 	}
 }
 

@@ -245,6 +245,12 @@ var skipped = []Skipped{ //nolint:gochecknoglobals // read-only list, written in
 	{"secret_activity", "secret sources are per machine"},
 	{"app_reviews", "the target machine reviews the app again"},
 	{"audience_fills", "the fill marker of a room of a connection of this machine"},
+	{"backup_sets", "backup state of this machine"},
+	{"backup_pieces", "backup state of this machine"},
+	{"backup_piece_uses", "backup state of this machine"},
+	{"backup_sizes", "backup state of this machine"},
+	{"backup_left_out", "backup state of this machine"},
+	{"backup_ops", "backup state of this machine"},
 }
 
 // PackOptions is what a backup set needs from its caller. Entry gets each
