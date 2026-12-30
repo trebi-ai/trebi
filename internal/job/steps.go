@@ -123,6 +123,14 @@ type valueRef struct {
 	path  string // the input name, <id>.<field>, the run key, or the secret name
 }
 
+// step splits the path of a steps reference: the id of the step, the output
+// field, and the part after the field.
+func (r valueRef) step() (id, field, part string) {
+	id, field, _ = strings.Cut(r.path, ".")
+	field, part, _ = strings.Cut(field, ".")
+	return id, field, part
+}
+
 // stepParser reads one step. at and label name the step in its issues.
 type stepParser struct {
 	Step
@@ -191,8 +199,8 @@ const (
 
 var (
 	stepIDRe       = regexp.MustCompile(`^[a-z][a-z0-9_]{0,39}$`)
-	stepInputRefRe = regexp.MustCompile(`^(steps\.[a-z][a-z0-9_]*\.[A-Za-z_]\w*|inputs\.[A-Za-z_]\w*|run\.(id|date|job))$`)
-	ifStepRefRe    = regexp.MustCompile(`\bsteps\.([a-z][a-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)`)
+	stepInputRefRe = regexp.MustCompile(`^(steps\.[a-z][a-z0-9_]*\.[A-Za-z_]\w*(\.count)?|inputs\.[A-Za-z_]\w*|run\.(id|date|job))$`)
+	ifStepRefRe    = regexp.MustCompile(`\bsteps\.([a-z][a-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*(?:\.count\b)?)`)
 	ifAlwaysRe     = regexp.MustCompile(`\balways\s*\(`)
 
 	// ErrStepValueMissing is an input of a step that reads a value which no earlier step gave.
@@ -220,7 +228,7 @@ func (j *Job) StepRefs() []StepRef {
 			if r.scope != "steps" {
 				continue
 			}
-			id, field, _ := strings.Cut(r.path, ".")
+			id, field, _ := r.step()
 			out = append(out, StepRef{From: s.ID, Key: r.key, Step: id, Field: field})
 		}
 	}
@@ -469,7 +477,7 @@ func (o Outputs) Validate(raw map[string]any) (map[string]any, FieldProblems) {
 	var problems FieldProblems
 	for _, in := range o {
 		v, ok := raw[in.Name]
-		if !ok || blank(v) {
+		if _, isList := v.([]any); !ok || blank(v) && !(isList && in.Type == InputList) {
 			if in.Required {
 				problems = append(problems, FieldProblem{Field: in.Name, Code: "missing", Message: "is required and has no value"})
 			}
@@ -479,13 +487,28 @@ func (o Outputs) Validate(raw map[string]any) (map[string]any, FieldProblems) {
 		switch {
 		case fault != nil:
 			problems = append(problems, FieldProblem{Field: in.Name, Code: fault.code, Message: fault.msg})
-		case in.Format != FormatMultiline && strings.Contains(RenderValue(v), "\n"):
+		case in.Format != FormatMultiline && in.Type != InputList && strings.Contains(RenderValue(v), "\n"):
 			problems = append(problems, FieldProblem{Field: in.Name, Code: "format", Message: "has more than one line; the field takes one line"})
 		default:
 			values[in.Name] = typed
 		}
 	}
 	return values, problems
+}
+
+// readFault says why a later step cannot read the field, or the part of it,
+// from the step id. It is empty when the step can.
+func (o Outputs) readFault(id, field, part string) string {
+	f, ok := o.Get(field)
+	switch {
+	case !ok:
+		return fmt.Sprintf("a value from step %s that it does not give (%s)", id, field)
+	case part != "" && f.Type != InputList:
+		return fmt.Sprintf("reads the %s of %s from step %s, and %[2]s is not a list", part, field, id)
+	case part != "" && part != listCount:
+		return fmt.Sprintf("reads %s.%s from step %s; a list has only a count", field, part, id)
+	}
+	return ""
 }
 
 // Error joins the problems, one line for each.
@@ -699,7 +722,7 @@ func (l Steps) refIssues(i int, r valueRef, inputs Inputs) IssueList {
 	}
 	switch r.scope {
 	case "steps":
-		id, field, _ := strings.Cut(r.path, ".")
+		id, field, part := r.step()
 		target, ti, ok := l.Get(id)
 		switch {
 		case !ok:
@@ -714,8 +737,8 @@ func (l Steps) refIssues(i int, r valueRef, inputs Inputs) IssueList {
 		// The outputs of a Job step are those of the job that it calls. This
 		// check cannot see that job: StepJobIssues reads them.
 		if target.Type() != StepJob {
-			if _, ok := target.Gives().Get(field); !ok {
-				return one(CodeStepOutputUnknown, SeverityError, fmt.Sprintf("a value from step %s that it does not give (%s)", id, field))
+			if msg := target.Gives().readFault(id, field, part); msg != "" {
+				return one(CodeStepOutputUnknown, SeverityError, msg)
 			}
 		}
 		if target.OnFail == OnFailContinue || target.If != "" {

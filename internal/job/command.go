@@ -151,12 +151,19 @@ func (v CommandValues) text(scope, path string) (string, error) {
 	return "", fmt.Errorf("%w: %s.%s is not a value that a step can read", ErrCommandRef, scope, path)
 }
 
+// listCount is the last part of a reference that reads the length of a list.
+const listCount = "count"
+
 // stepValue is the output field that the step of a steps.<id>.<field>
-// reference gave. err wraps missing when no step gave it.
+// reference gave, or the length of the list of a steps.<id>.<list>.count
+// reference. err wraps missing when no step gave it.
 func stepValue(steps map[string]map[string]any, ref string, missing error) (any, error) {
-	id, field, _ := strings.Cut(strings.TrimPrefix(ref, "steps."), ".")
-	val, ok := steps[id][field]
-	if !ok || val == nil {
+	id, field, part := valueRef{path: strings.TrimPrefix(ref, "steps.")}.step()
+	val := steps[id][field]
+	if list, ok := val.([]any); ok && part == listCount {
+		return int64(len(list)), nil
+	}
+	if val == nil || part != "" {
 		return nil, fmt.Errorf("%w: step %s did not give %s", missing, id, ref)
 	}
 	return val, nil

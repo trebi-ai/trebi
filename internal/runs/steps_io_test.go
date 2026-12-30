@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -139,7 +140,7 @@ func TestStepCommandValue(t *testing.T) {
 // read.
 func TestStepOutputsRedacted(t *testing.T) {
 	svc, _, _ := stepsFixture(t, stepJobs{"demo": stepText(
-		"id: a\n    run: |\n      " + `printf '{"tok": "%s"}' "$TOKEN"` + "\n    env: {TOKEN: \"secret:tok\"}\n    outputs: {tok: {type: string}}",
+		"id: a\n    run: |\n      " + `printf '{"tok": "%s", "rows": [{"k": ["%s"]}]}' "$TOKEN" "$TOKEN"` + "\n    env: {TOKEN: \"secret:tok\"}\n    outputs: {tok: {type: string}, rows: {type: list}}",
 	)})
 	svc.WithSecrets(&fakeExpander{vals: map[string]string{"tok": "log-value-12345"}})
 	run := launchSteps(t, svc, "demo")
@@ -147,10 +148,11 @@ func TestStepOutputsRedacted(t *testing.T) {
 		t.Fatalf("run: status=%s end=%s", done.Status, done.EndReason)
 	}
 	rows := stepRows(t, svc, run.ID)
-	if len(rows) != 1 || rows[0].Status != runs.StepOK || rows[0].Outputs["tok"] != redact.Marker("tok") {
+	if len(rows) != 1 || rows[0].Status != runs.StepOK || rows[0].Outputs["tok"] != redact.Marker("tok") ||
+		!reflect.DeepEqual(rows[0].Outputs["rows"], []any{map[string]any{"k": []any{redact.Marker("tok")}}}) {
 		t.Fatalf("rows: %+v", rows)
 	}
-	if out := stepFile(t, svc, run.ID, "a", false); out != `{"tok": "`+redact.Marker("tok")+`"}` {
+	if out := stepFile(t, svc, run.ID, "a", false); out != `{"tok": "`+redact.Marker("tok")+`", "rows": [{"k": ["`+redact.Marker("tok")+`"]}]}` {
 		t.Fatalf("the redacted copy of the printed output: %q", out)
 	}
 	if _, err := os.Stat(filepath.Join(home.RunStepDir(run.ID), "a.1.raw")); !os.IsNotExist(err) {

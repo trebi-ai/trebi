@@ -3122,6 +3122,7 @@ const (
 	outputNumber  = "number"
 	outputInteger = "integer"
 	outputBoolean = "boolean"
+	outputList    = "list"
 )
 
 var outputNameRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`) //nolint:gochecknoglobals // compiled pattern
@@ -3139,7 +3140,7 @@ func ParseStepOutput(spec string) (map[string]any, error) {
 	case typ == outputString, typ == "line":
 	case typ == "text":
 		out["format"] = "multiline"
-	case typ == outputNumber, typ == outputInteger, typ == outputBoolean:
+	case typ == outputNumber, typ == outputInteger, typ == outputBoolean, typ == outputList:
 		out["type"] = typ
 	case strings.HasPrefix(typ, "one-of:"):
 		var choices []any
@@ -3151,7 +3152,7 @@ func ParseStepOutput(spec string) (map[string]any, error) {
 		}
 		out["enum"] = choices
 	default:
-		return nil, fmt.Errorf("output %q: unknown type %q; use string, number, integer, boolean, line, text, or one-of:a,b,c", spec, typ)
+		return nil, fmt.Errorf("output %q: unknown type %q; use string, number, integer, boolean, list, line, text, or one-of:a,b,c", spec, typ)
 	}
 	return out, nil
 }

@@ -16,6 +16,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/job"
+	"github.com/trebi-ai/trebi/internal/redact"
 	"github.com/trebi-ai/trebi/internal/stepexec"
 )
 
@@ -196,12 +197,28 @@ func (r *stepRun) readOutputs(ctx context.Context, st job.Step, row RunStep, res
 	}
 	red := r.svc.Redactor(r.run.ID)
 	for k, v := range values {
-		if s, ok := v.(string); ok {
-			values[k] = red.String(s)
-		}
+		values[k] = redactValue(red, v)
 	}
 	row.Outputs, row.LogBytes = values, row.LogBytes+r.noteDropped(st, row, obj)
 	return row
+}
+
+// redactValue hides the secrets in the text of v, also in a list or a map at
+// any depth.
+func redactValue(red *redact.Set, v any) any {
+	switch x := v.(type) {
+	case string:
+		return red.String(x)
+	case []any:
+		for i := range x {
+			x[i] = redactValue(red, x[i])
+		}
+	case map[string]any:
+		for k := range x {
+			x[k] = redactValue(red, x[k])
+		}
+	}
+	return v
 }
 
 // noteDropped writes one line at the end of the log of a try for each output

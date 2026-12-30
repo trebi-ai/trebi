@@ -167,6 +167,13 @@ func TestStepsIssues(t *testing.T) {
 			[]string{"steps.a.inputs.x step_ref/error", "steps.a.inputs.y step_ref/error"},
 		},
 		{"output bad type", step("    run: echo\n    outputs: {size: {type: text}}\n"), []string{"steps.a.outputs.size.type input_type/error"}},
+		{"count of a list", "steps:\n  - {id: a, run: echo, outputs: {rows: {type: list}}}\n  - {id: b, run: 'echo {{ steps.a.rows.count }}', if: steps.a.rows.count > 0, inputs: {n: steps.a.rows.count}}\n", nil},
+		{
+			"count of a text", "steps:\n  - {id: a, run: echo, outputs: {note: {type: string}}}\n  - {id: b, run: echo, if: steps.a.note.count > 0, inputs: {n: steps.a.note.count}}\n",
+			[]string{"steps.b.if step_output_unknown/error", "steps.b.inputs.n step_output_unknown/error"},
+		},
+		{"a list as a job input", "inputs:\n  rows: {type: list}\n" + step("    run: echo {{ inputs.rows }}\n"), []string{"inputs.rows.type input_type/error"}},
+		{"enum on a list", step("    run: echo\n    outputs: {rows: {type: list, enum: [a]}}\n"), []string{"steps.a.outputs.rows.enum input_invalid/error"}},
 		{"not a map", "steps:\n  - echo hi\n", []string{"steps[0] step_invalid/error", "steps[0].id step_invalid/error", "steps[0] step_invalid/error"}},
 	}
 	for _, tc := range cases {
@@ -360,15 +367,15 @@ func TestStepInputsNested(t *testing.T) {
 	}
 	values := job.StdinValues{Inputs: map[string]string{"n": "4"}, Declared: job.Inputs{{Name: "n", Type: job.InputInteger}},
 		Steps: map[string]map[string]any{"t": {"size": int64(3), "tags": []any{"x"}}}, Run: map[string]string{"date": "2026-12-25"}}
-	got, err := step(`{list: [a, 1, steps.t.size, inputs.n, "{{ steps.t.size }} at {{ run.date }}"], map: {n: steps.t.size, text: "n {{ inputs.n }}"}}`).InputValues(values)
+	got, err := step(`{list: [a, 1, steps.t.size, inputs.n, "{{ steps.t.size }} at {{ run.date }}"], map: {n: steps.t.size, text: "n {{ inputs.n }}"}, count: steps.t.tags.count}`).InputValues(values)
 	want := map[string]any{
 		"list": []any{"a", 1, int64(3), int64(4), "3 at 2026-12-25"},
-		"map":  map[string]any{"n": int64(3), "text": "n 4"},
+		"map":  map[string]any{"n": int64(3), "text": "n 4"}, "count": int64(1),
 	}
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("values = %#v, %v\nwant %#v", got, err, want)
 	}
-	for _, bad := range []string{`{x: ["{{ secrets.KEY }}"]}`, `{x: {k: "{{ secrets.KEY }}"}}`, `{x: [steps.t.nope]}`} {
+	for _, bad := range []string{`{x: ["{{ secrets.KEY }}"]}`, `{x: {k: "{{ secrets.KEY }}"}}`, `{x: [steps.t.nope]}`, `{x: steps.t.size.count}`} {
 		if got, err := step(bad).InputValues(values); err == nil {
 			t.Errorf("%s gives %v, want an error", bad, got)
 		}
@@ -408,6 +415,12 @@ func TestOutputsValidate(t *testing.T) {
 		{"extra key dropped", job.Outputs{{Name: "size", Type: job.InputInteger}}, map[string]any{"size": 3, "extra": 1}, map[string]any{"size": int64(3)}, nil, false},
 		{"text for an integer", job.Outputs{{Name: "size", Type: job.InputInteger}}, map[string]any{"size": "3"}, map[string]any{"size": int64(3)}, nil, false},
 		{"empty optional", job.Outputs{{Name: "size", Type: job.InputInteger}, {Name: "note", Type: job.InputString}}, map[string]any{"size": " ", "note": ""}, map[string]any{}, nil, false},
+		{"empty required list", job.Outputs{{Name: "rows", Type: job.InputList, Required: true}}, map[string]any{"rows": []any{}}, map[string]any{"rows": []any{}}, nil, false},
+		{"missing required list", job.Outputs{{Name: "rows", Type: job.InputList, Required: true}}, map[string]any{"rows": ""}, map[string]any{}, []string{"rows missing/is required and has no value"}, false},
+		{"list with a newline", job.Outputs{{Name: "rows", Type: job.InputList}}, map[string]any{"rows": []any{"a\nb"}}, map[string]any{"rows": []any{"a\nb"}}, nil, false},
+		{"object for a list", job.Outputs{{Name: "rows", Type: job.InputList}}, map[string]any{"rows": map[string]any{"a": 1}}, map[string]any{}, []string{"rows type/must be a list"}, false},
+		{"text of a list", job.Outputs{{Name: "rows", Type: job.InputList}}, map[string]any{"rows": `["a", {"b": true}]`}, map[string]any{"rows": []any{"a", map[string]any{"b": true}}}, nil, false},
+		{"text that is no list", job.Outputs{{Name: "rows", Type: job.InputList}}, map[string]any{"rows": "[a"}, map[string]any{}, []string{"rows type/must be a list"}, false},
 		{"empty contract", nil, map[string]any{"a": 1.0}, nil, nil, true},
 	}
 	for _, tc := range cases {
