@@ -105,6 +105,7 @@ var groupCatalog = []GroupSpec{ //nolint:gochecknoglobals // static table, never
 		plainKind("trigger_flood", "A job gets too many events"),
 		plainKind("chain_limited", "A chain of jobs reaches its limit"),
 		plainKind("machine_down", "A machine stops answering"),
+		plainKind("workspace_taken", "A workspace moves to another machine"),
 		plainKind("template_job_removed", "A template removes a job that an agent uses"),
 		plainKind("mcp_login", "An MCP server needs a login"),
 		{Kind: "tools_review", Label: "Trebi asks what runs use from this machine", NoMessage: true},

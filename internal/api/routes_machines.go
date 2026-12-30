@@ -55,7 +55,7 @@ func (s *Server) bindMachines() {
 	if s.moves != nil {
 		s.moves.Close() // only at startup, before a move can start
 	}
-	opts := moves.Options{Machines: s.machines, Dial: s.dialPeer, Cloud: cloud, Apps: appSvc, Usage: s.runs}
+	opts := moves.Options{Machines: s.machines, Dial: s.links.Dial, Cloud: cloud, Apps: appSvc, Usage: s.runs}
 	if s.toolbed != nil {
 		opts.Tools = s.toolbed
 	}
@@ -95,15 +95,6 @@ func (s *Server) handleMachineCheck(w http.ResponseWriter, r *http.Request) {
 
 // checkRequestMax is the most items that one needs check names.
 const checkRequestMax = 2000
-
-// dialPeer opens the peer link transport to another machine.
-func (s *Server) dialPeer(ctx context.Context, machineID string) (http.RoundTripper, error) {
-	peer, err := s.links.Peer(ctx, machineID)
-	if err != nil {
-		return nil, err
-	}
-	return peer.Transport(), nil
-}
 
 // BindLinks swaps in the daemon's peer links, so the routes and the
 // forwarded requests share one session per machine.
@@ -255,6 +246,10 @@ func (s *Server) forwardMachine(next http.Handler) http.Handler {
 		target := relay.MachineTarget(r)
 		if target == "" || !strings.HasPrefix(r.URL.Path, "/v1/") {
 			next.ServeHTTP(w, r)
+			return
+		}
+		if ownMachineOnly(r.URL.Path) {
+			writeForbidden(w, "Do this on the other machine.")
 			return
 		}
 		if a, ok := tools.ActorFrom(r.Context()); (ok && a.Kind != tools.ActorMobile) || r.Header.Get(tools.HeaderRunToken) != "" {

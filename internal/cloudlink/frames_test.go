@@ -65,6 +65,11 @@ func TestContractFixtures(t *testing.T) {
 	if revoked.Type != "client_revoked" || revoked.ClientID != open.ClientID {
 		t.Errorf("client_revoked = %+v", revoked)
 	}
+	var taken WorkspaceTaken
+	mustDecodeStrict(t, dir, "workspace-taken.v1.json", &taken)
+	if taken.V != ContractV || taken.Type != "workspace_taken" || taken.WorkspaceID == "" || taken.DeviceID == "" {
+		t.Errorf("workspace_taken = %+v", taken)
+	}
 	var reqAlert Alert
 	mustDecodeStrict(t, dir, "alert-request.v1.json", &reqAlert)
 	if reqAlert.Kind != "request" || reqAlert.MessageID == "" {
@@ -382,6 +387,8 @@ func TestDecodeFrameRoundTrip(t *testing.T) {
 	mustDecode(t, dir, "relay-close.v1.json", &closed)
 	var revoked ClientRevoked
 	mustDecode(t, dir, "client-revoked.v1.json", &revoked)
+	var taken WorkspaceTaken
+	mustDecode(t, dir, "workspace-taken.v1.json", &taken)
 	var reqAlert Alert
 	mustDecode(t, dir, "alert-request.v1.json", &reqAlert)
 	var clientAlert Alert
@@ -411,6 +418,7 @@ func TestDecodeFrameRoundTrip(t *testing.T) {
 		{"relay_open", "relay_open", open},
 		{"relay_close", "relay_close", closed},
 		{"client_revoked", "client_revoked", revoked},
+		{"workspace_taken", "workspace_taken", taken},
 		{"alert/request", "alert", reqAlert},
 		{"alert/clients", "alert", clientAlert},
 		{"alert_withdraw", "alert_withdraw", withdraw},

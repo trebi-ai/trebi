@@ -97,6 +97,8 @@ const (
 	EndWhen EndReason = "when"
 	// EndOutput is a run whose outputs are not valid.
 	EndOutput EndReason = "output"
+	// EndRestored is a run that was live in a backup when it came back.
+	EndRestored EndReason = "restored"
 )
 
 // RunReason — launch producer.

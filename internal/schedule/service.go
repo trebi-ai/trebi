@@ -173,6 +173,38 @@ func (s *Service) RecomputeFromJob(ctx context.Context, workspaceID string, j *j
 	return nil
 }
 
+// SetNextFuture moves each schedule of a workspace to its next time after now,
+// so none is due. A schedule with no next time stays off.
+func (s *Service) SetNextFuture(ctx context.Context, tx *sql.Tx, workspaceID string, now time.Time) error {
+	rows, err := tx.QueryContext(ctx, `SELECT `+scheduleCols+` FROM schedules WHERE workspace_id=? AND next_due_at IS NOT NULL`, workspaceID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var list []Row
+	for rows.Next() {
+		r, err := scanSchedule(rows)
+		if err != nil {
+			return err
+		}
+		list = append(list, r)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, r := range list {
+		var next any
+		if t := s.due(r.Spec, now, r.Timezone); !t.IsZero() {
+			next = t.UTC().Format(time.RFC3339)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE schedules SET next_due_at=?, updated_at=? WHERE workspace_id=? AND job_id=? AND idx=?`,
+			next, now.UTC().Format(time.RFC3339), r.WorkspaceID, r.JobID, r.Idx); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func reportSpec(j *job.Job) (string, bool) {
 	if j == nil || j.Report == nil {
 		return "", false

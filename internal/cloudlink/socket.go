@@ -149,6 +149,10 @@ func (sk *socket) handleFrame(ctx, sessCtx context.Context, raw []byte) bool {
 		if sk.svc.relay != nil {
 			sk.svc.relay.ClientRevoked(ctx, f.ClientID)
 		}
+	case WorkspaceTaken:
+		if sk.svc.onTaken != nil {
+			sk.svc.onTaken(ctx)
+		}
 	case McpRequest:
 		go sk.handleMcp(sessCtx, f) // stop: the sink returns or the timeout ends
 	case LoginReturn:
@@ -197,6 +201,8 @@ func (sk *socket) handleLogin(ctx context.Context, f LoginReturn) {
 // was deliberately dropped and must not redeliver forever. A non-nil
 // return leaves it unacked so the cloud redelivers it.
 func (sk *socket) handleIngress(ctx context.Context, f Ingress) error {
+	sk.svc.ingress.RLock()
+	defer sk.svc.ingress.RUnlock()
 	if len(f.Payload) > ingressPayloadCap {
 		sk.bumpDrops()
 		sk.svc.log.Warn("cloudlink.ingress.drop", "id", f.ID, "reason", "payload over cap")
@@ -506,24 +512,25 @@ func decodeFrame(raw []byte) (frame any, typ string, err error) {
 
 //nolint:gochecknoglobals // static decoder table, never mutated
 var frameDecoders = map[string]func([]byte) (any, error){
-	"hello":          decodeAs[Hello],
-	"heartbeat":      decodeAs[Heartbeat],
-	"alert":          decodeAs[Alert],
-	"alert_withdraw": decodeAs[AlertWithdraw],
-	"ack":            decodeAs[Ack],
-	"hello_ok":       decodeAs[HelloOK],
-	"entitlement":    decodeAs[Entitlement],
-	"ingress":        decodeAs[Ingress],
-	"relay_frame":    decodeAs[RelayFrame],
-	"relay_open":     decodeAs[RelayOpen],
-	"relay_close":    decodeAs[RelayClose],
-	"client_revoked": decodeAs[ClientRevoked],
-	"mcp_request":    decodeAs[McpRequest],
-	"mcp_response":   decodeAs[McpResponse],
-	"login_return":   decodeAs[LoginReturn],
-	"login_result":   decodeAs[LoginResult],
-	"share_call":     decodeAs[ShareCall],
-	"share_result":   decodeAs[ShareResult],
+	"hello":           decodeAs[Hello],
+	"heartbeat":       decodeAs[Heartbeat],
+	"alert":           decodeAs[Alert],
+	"alert_withdraw":  decodeAs[AlertWithdraw],
+	"ack":             decodeAs[Ack],
+	"hello_ok":        decodeAs[HelloOK],
+	"entitlement":     decodeAs[Entitlement],
+	"ingress":         decodeAs[Ingress],
+	"relay_frame":     decodeAs[RelayFrame],
+	"relay_open":      decodeAs[RelayOpen],
+	"relay_close":     decodeAs[RelayClose],
+	"client_revoked":  decodeAs[ClientRevoked],
+	"workspace_taken": decodeAs[WorkspaceTaken],
+	"mcp_request":     decodeAs[McpRequest],
+	"mcp_response":    decodeAs[McpResponse],
+	"login_return":    decodeAs[LoginReturn],
+	"login_result":    decodeAs[LoginResult],
+	"share_call":      decodeAs[ShareCall],
+	"share_result":    decodeAs[ShareResult],
 }
 
 func decodeAs[T any](raw []byte) (any, error) {

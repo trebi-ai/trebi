@@ -45,7 +45,7 @@ func OpenPath(path string) (*Store, error) {
 		return nil, err
 	}
 	// journal_size_limit cuts the WAL file back to 64 MiB after a checkpoint; a VACUUM or a large prune grows it.
-	dsn := fmt.Sprintf("file:%s?_txlock=immediate&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(1)&_pragma=journal_size_limit(67108864)", path)
+	dsn := fmt.Sprintf("file:%s?_txlock=immediate&_pragma=busy_timeout(30000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(1)&_pragma=journal_size_limit(67108864)", path)
 	d, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("opening %s: %w", path, err)
@@ -142,10 +142,7 @@ func ParseTS(s string) time.Time {
 var ErrSchemaTooOld = errors.New("this Trebi database is from an older version and cannot be upgraded. Move ~/.trebi/trebi.db away and start Trebi again to make a new one")
 
 func migrate(d *sql.DB) error {
-	if _, err := d.Exec(`CREATE TABLE IF NOT EXISTS schema_migrations (
-		version    INTEGER PRIMARY KEY,
-		applied_at TEXT NOT NULL
-	)`); err != nil {
+	if err := versionTable(d); err != nil {
 		return err
 	}
 	var current int
@@ -165,18 +162,12 @@ func migrate(d *sql.DB) error {
 		}
 		current = baseVersion
 	}
-	steps := migrations()
-	if !fresh && current < baseVersion+len(steps) {
+	if !fresh && current < SchemaVersion {
 		if err := backup(d, current); err != nil {
 			return err
 		}
 	}
-	for i := current - baseVersion; i < len(steps); i++ {
-		if err := applyStep(d, baseVersion+1+i, steps[i]); err != nil {
-			return err
-		}
-	}
-	return nil
+	return upgrade(d, current, SchemaVersion)
 }
 
 // IncrementalVacuum gives the free pages of the database back to the file
@@ -321,6 +312,25 @@ func ContainsSQL(text string, cols ...string) (string, []any) {
 		args[i] = like
 	}
 	return "(" + strings.Join(conds, " OR ") + ")", args
+}
+
+func versionTable(d *sql.DB) error {
+	_, err := d.Exec(`CREATE TABLE IF NOT EXISTS schema_migrations (
+		version    INTEGER PRIMARY KEY,
+		applied_at TEXT NOT NULL
+	)`)
+	return err
+}
+
+// upgrade runs the steps after from, up to the version to.
+func upgrade(d *sql.DB, from, to int) error {
+	steps := migrations()
+	for v := from + 1; v <= to; v++ {
+		if err := applyStep(d, v, steps[v-baseVersion-1]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 //nolint:gochecknoglobals // immutable replacer

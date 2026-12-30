@@ -54,7 +54,7 @@ const caseSystem = "system"
 const (
 	deliveryNone      = "none"
 	deliveryClaimed   = "claimed"
-	deliveryDelivered = "delivered"
+	DeliveryDelivered = "delivered"
 )
 
 const staleClaim = 2 * time.Minute
@@ -528,7 +528,7 @@ func (g *Gate) Claim(ctx context.Context, runID string) ([]runs.ParkDelivery, er
 }
 
 func (g *Gate) Settle(ctx context.Context, _ string, ds []runs.ParkDelivery, res runs.ResumeResult) error {
-	state := deliveryDelivered
+	state := DeliveryDelivered
 	if res.Err != nil {
 		state = deliveryNone
 	}

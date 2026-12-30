@@ -29,6 +29,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/assistant"
 	"github.com/trebi-ai/trebi/internal/assistant/wire"
 	"github.com/trebi-ai/trebi/internal/audience"
+	"github.com/trebi-ai/trebi/internal/backup"
 	"github.com/trebi-ai/trebi/internal/chains"
 	"github.com/trebi-ai/trebi/internal/channels"
 	"github.com/trebi-ai/trebi/internal/cloudlink"
@@ -54,6 +55,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/machines"
 	"github.com/trebi-ai/trebi/internal/memory"
 	"github.com/trebi-ai/trebi/internal/mobile"
+	"github.com/trebi-ai/trebi/internal/moves"
 	"github.com/trebi-ai/trebi/internal/notify"
 	"github.com/trebi-ai/trebi/internal/onboarding"
 	"github.com/trebi-ai/trebi/internal/outbox"
@@ -211,10 +213,14 @@ type ControlPlane struct {
 	// Folders holds the links of folders on this machine to workspaces.
 	Folders *folders.Service
 	// Links holds the peer links to the other machines of the account.
-	Links     *machines.Links
+	Links *machines.Links
+	// Backup sends the locked backups of this machine to the cloud.
+	Backup    *backup.Service
 	Mobile    *mobile.Service // nil until StartPhones
 	Relay     *relay.Hub      // nil until StartPhones
 	phones    PhoneCloud      // nil until StartPhones
+	moves     *moves.Service  // finds the workspaces that another machine took
+	takenKick chan struct{}
 	Webhooks  *webhooks.Service
 	Launcher  *launch.Launcher
 	Requests  *requests.Service
@@ -593,10 +599,20 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	chainSvc.WithTranscripts(c)
 	c.Links = machines.NewLinks(st, cl, opts.Version)
 	c.Machines = machines.New(st, c.Harness, agentcli.HarnessLocator{}, connector, cl).WithVersion(opts.Version).WithTimeZone(userTimeZone).WithCloud(cl, ws).WithLinks(c.Links).WithSecrets(sec)
+	c.Backup = backup.New(st, ws, backup.Options{
+		Cloud: cl, Entitled: func() bool { return cl.Entitlement().Has(entitle.Backup) },
+		Machines: c.Machines, Dial: c.Links.Dial, Usage: r, Now: opts.Now,
+		Runs: r, Chats: chats{c}, Apps: appsSvc, Connections: connector, Pauses: pz, Schedules: sched,
+	})
+	c.takenKick = make(chan struct{}, 1)
+	c.moves = moves.New(st, ws, moves.Options{Machines: c.Machines, Cloud: cl, Apps: appsSvc, Runs: r, Chats: chats{c}, Tell: c.tellTaken, Now: opts.Now})
+	r.SetWorkspaceGate(c.workspaceGate)
 	sec.SetJobs(secretJobs{c: c})
 	cl.WithCapabilities(c.Machines)
 	cl.WithOnChange(c.reselectEmail)
 	cl.WithOnChange(c.syncMachine)
+	cl.WithOnChange(c.kickTaken)
+	cl.WithOnTaken(c.kickTaken)
 	approvalQuestion := func(ctx context.Context, runID string) string {
 		a, err := r.PendingApproval(ctx, runID)
 		if err != nil || a == nil {
@@ -718,6 +734,7 @@ func (c *ControlPlane) buildAssistant(cfg *config.Config, ws *workspaces.Service
 			Host:         c.Runs.SessionHost,
 			Log:          c.log,
 		})
+	c.asst.SetWorkspaceGate(c.workspaceGate)
 	conv.WithAssistant(c.asst)
 	c.Runs.SetTrebiMCP(c.asst.TrebiMCP)
 	c.asst.OnTurnEnd(c.onAssistantTurnEnd)
@@ -775,6 +792,12 @@ func newAlerts(st *store.Store, opts Options, cfg *config.Config, aopts alerts.O
 func (c *ControlPlane) Start(parent context.Context) {
 	ctx, cancel := context.WithCancel(parent)
 	c.cancel = cancel
+	// A restore that a stop cut ends before anything reads its workspace.
+	if !c.Opts.Shadow {
+		if err := c.Backup.RecoverRestores(ctx); err != nil {
+			c.log.Error("restore recover", "err", err)
+		}
+	}
 	if !c.Opts.Shadow && c.Folders != nil {
 		if err := c.Folders.Repair(ctx); err != nil {
 			c.log.Error("folder apps repair", "err", err)
@@ -785,6 +808,9 @@ func (c *ControlPlane) Start(parent context.Context) {
 		if err := c.Connectors.Load(); err != nil {
 			c.log.Error("connectors load", "path", home.ConnectionsDir(), "err", err)
 		}
+	}
+	if !c.Opts.Shadow { // before a worker or a run of the last process goes on
+		c.checkTaken(ctx)
 	}
 	c.Runs.RebuildRedactors(ctx)
 	c.Runs.RecoverCLI(ctx)
@@ -839,6 +865,14 @@ func (c *ControlPlane) Start(parent context.Context) {
 		if err := c.uploads.Sweep(ctx); err != nil {
 			c.log.Warn("upload sweep", "error", err)
 		}
+		if err := c.Backup.Recover(ctx); err != nil {
+			c.log.Warn("backup recover", "err", err)
+		}
+		c.wg.Add(1)
+		go func() {
+			defer c.wg.Done()
+			c.Backup.Loop(ctx)
+		}()
 		c.wg.Add(1)
 		go func() {
 			defer c.wg.Done()
@@ -912,6 +946,11 @@ func (c *ControlPlane) Start(parent context.Context) {
 		go func() {
 			defer c.wg.Done()
 			c.machineSync(ctx)
+		}()
+		c.wg.Add(1)
+		go func() {
+			defer c.wg.Done()
+			c.takenWorker(ctx)
 		}()
 		c.wg.Add(1)
 		go func() {
@@ -1055,6 +1094,8 @@ func (c *ControlPlane) Stop() {
 	}
 	c.Links.Close()
 	c.Drafts.Close()
+	c.Backup.Close()
+	c.moves.Close()
 	c.Cloud.Stop()
 	c.AppSnapshots.Stop()
 	c.Reaper.Stop()

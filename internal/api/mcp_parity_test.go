@@ -201,6 +201,14 @@ var mcpExcluded = map[string]string{
 	"POST /v1/apps/{id}/notify":         "the service of an app sends notices; an agent tells a person with its own escalation",
 	"PUT /v1/people/{name}/password":    "a password is for a person; the assistant must not read it",
 	"PUT /v1/apps/{id}/guest-password":  "a password is for a person; the assistant must not read it",
+	"POST /v1/backups/key":              "the recovery key is for a person; the assistant must not read it",
+	"PUT /v1/backups/key":               "the recovery key is for a person; the assistant must not read it",
+	"POST /v1/backups/key/reveal":       "the recovery key is for a person; the assistant must not read it",
+	"POST /v1/backups/key/saved":        "the recovery key is for a person; the assistant must not read it",
+	"POST /v1/backups/key/fetch":        "the recovery key is for a person; the assistant must not read it",
+	"POST /v1/backups/key/peer":         "only another machine of the account asks for the recovery key",
+	"POST /v1/backups/reset":            "it deletes each backup of the account; only a person does it",
+	"GET /v1/backups/files/{op}":        "a download for a person; the tool action save_file writes the file to a path",
 	"POST /v1/mobile/log":               "a phone sends its own log",
 	"PUT /v1/presence":                  "a device reports its own use",
 	"GET /v1/notices":                   "a device reads the notices that it shows",
@@ -298,6 +306,7 @@ func mcpTestMux() *http.ServeMux {
 	s.routeHarness(mux)
 	s.routePauses(mux)
 	s.routeMachines(mux)
+	s.routeBackups(mux)
 	s.routeTools(mux)
 	s.routeToolItems(mux)
 	s.routeMCPClients(mux)

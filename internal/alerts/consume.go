@@ -2152,6 +2152,9 @@ func (s *Service) userArchived(ctx context.Context, subject string) bool {
 func (s *Service) CollectDoctorFindings() []DoctorFinding {
 	cfg, _ := config.Load()
 	out := append(collectDoctorFindings(s.st, s.opts.Skills, s.opts.Actions, cfg, s.mcpFinder), s.notifyFindings(context.Background())...)
+	if cfg != nil && cfg.Backup.On() {
+		out = append(out, backupFindings(context.Background(), s.st.DB(), s.opts.Now())...)
+	}
 	return append(out, s.harnessVersionFindings(context.Background(), cfg)...)
 }
 

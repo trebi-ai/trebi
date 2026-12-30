@@ -638,6 +638,25 @@ func (s *Service) Hold(ctx context.Context, workspaceID string) (func(), error) 
 	}, nil
 }
 
+// LockData closes the record files of the apps of a workspace, and none opens
+// until unlock. A restore calls it before it changes the data folders over: a
+// handle that opened before would read and write the old files.
+func (s *Service) LockData(ctx context.Context, workspaceID string) (unlock func(), err error) {
+	list, err := s.ofWorkspace(ctx, workspaceID)
+	if err != nil || s.records == nil {
+		return func() {}, err
+	}
+	unlocks := make([]func(), len(list))
+	for i, a := range list {
+		unlocks[i] = s.records.pool.Lock(home.AppDataDir(a.ArtifactID))
+	}
+	return func() {
+		for _, fn := range unlocks {
+			fn()
+		}
+	}, nil
+}
+
 // Retire marks the apps of a workspace stopped for good: the workspace moved
 // to another machine. The column is that of the stop of a person, so each
 // service also stays stopped after a restart of the daemon. Errors: store

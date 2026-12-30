@@ -277,6 +277,10 @@ func (c *fakeMoveCloud) MoveWorkspace(_ context.Context, wsID string, req cloudl
 	return &cloudlink.WorkspaceMoveResult{WorkspaceID: wsID, DeviceID: req.DeviceID, Index: 1}, nil
 }
 
+func (c *fakeMoveCloud) TakenWorkspaces(context.Context) ([]cloudlink.TakenWorkspace, error) {
+	return nil, nil
+}
+
 // peerTransport serves a request with the handler of another server, as
 // the relay does: the actor is the sending machine. status, when set, gets
 // the status code of the last answer.

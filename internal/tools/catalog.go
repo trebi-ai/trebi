@@ -2017,6 +2017,50 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 			"hold":   idReq("POST /v1/pauses/{id}/hold", "id", "pse_0123456789abcdef", request.BuildPauseHold),
 		},
 
+		"backup": {
+			"status": act("GET /v1/backups", Input{}, func(*reader) request.HTTPRequest { return request.BuildBackupStatus() }),
+			"set": act("PATCH /v1/backups", Input{"enabled": true, "sets": map[string]any{"ws1": false}}, func(r *reader) request.HTTPRequest {
+				return request.BuildBackupSet(r.optBool("enabled"), r.obj("sets"))
+			}),
+			"run": act("POST /v1/backups/run", Input{"set": "ws1"}, func(r *reader) request.HTTPRequest {
+				return request.BuildBackupRun(r.str("set"))
+			}),
+			"storage": act("GET /v1/backups/storage", Input{}, func(*reader) request.HTTPRequest { return request.BuildBackupStorage() }),
+			"leave_out": act("PUT /v1/backups/left-out", Input{"workspace_id": "ws1", "path": "videos", "out": false}, func(r *reader) request.HTTPRequest {
+				req := r.reqStrs("workspace_id", "path")
+				out := r.optBool("out")
+				return request.BuildBackupLeaveOut(req[0], req[1], out == nil || *out)
+			}),
+			"sets":       act("GET /v1/backups/sets", Input{}, func(*reader) request.HTTPRequest { return request.BuildBackupSets() }),
+			"days":       idReq("GET /v1/backups/sets/{set}/days", "set", "ws1", request.BuildBackupDays),
+			"delete_set": confirmDel("DELETE /v1/backups/sets/{set}", "set", "ws1", request.BuildBackupSetDelete),
+			"op":         idReq("GET /v1/backups/ops/{id}", "id", "01ABC", request.BuildBackupOp),
+			"cancel":     idReq("POST /v1/backups/ops/{id}/cancel", "id", "01ABC", request.BuildBackupCancel),
+			"save_file": act("POST /v1/backups/files", Input{"workspace_id": "ws1", "path": "/Volumes/Disk/ws1.trebi-backup"}, func(r *reader) request.HTTPRequest {
+				return request.BuildBackupSaveFile(r.reqStr("workspace_id"), r.str("path"))
+			}),
+			"day": act("GET /v1/backups/sets/{set}/days/{id}", Input{"set": "ws1", "day": "01ABC"}, func(r *reader) request.HTTPRequest {
+				req := r.reqStrs("set", "day")
+				return request.BuildBackupDay(req[0], req[1])
+			}),
+			"files": act("GET /v1/backups/sets/{set}/days/{id}/files/{part}", Input{"set": "ws1", "day": "01ABC", "part": "support"}, func(r *reader) request.HTTPRequest {
+				req := r.reqStrs("set", "day", "part")
+				return request.BuildBackupFiles(req[0], req[1], req[2], r.str("after"))
+			}),
+			"open_file": idReq("POST /v1/backups/files/open", "path", "/Volumes/Disk/ws1.trebi-backup", request.BuildBackupFileOpen),
+			"restore": func() Action {
+				e := actSamples("POST /v1/backups/restore", Input{"items": []any{map[string]any{"set": "ws1", "day": "2026-12-26"}}, "confirm": true},
+					[]Input{{"file": "/Volumes/Disk/ws1.trebi-backup", "parts": []any{"support"}, "stop_runs": true, "take_over": true, "keep_paused": false, "confirm": true}},
+					func(r *reader) request.HTTPRequest {
+						return request.BuildBackupRestore(r.pick("items", "file", "parts", "keep_paused", "stop_runs", "take_over"), r.flag("confirm"))
+					})
+				e.Destructive = true
+				return e
+			}(),
+			"needs": act("GET /v1/backups/needs", Input{}, func(*reader) request.HTTPRequest { return request.BuildBackupNeeds() }),
+			"start": act("POST /v1/backups/start", Input{}, func(*reader) request.HTTPRequest { return request.BuildBackupStart() }),
+		},
+
 		"queue": {
 			"list": act("GET /v1/queue", Input{}, func(r *reader) request.HTTPRequest {
 				return mcpGet(request.BuildQueueListPath(r.str("status"), r.str("cursor"), r.int("limit")))

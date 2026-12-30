@@ -23,7 +23,6 @@ const (
 	appEventsHourly = 300
 	// busConsumer is the cursor, with no artifact, where a new on entry starts.
 	busConsumer = "bus"
-	onConsumer  = "on:"
 )
 
 // appBackend gives the address of the service of an app. *apps.Supervisor implements it.
@@ -122,7 +121,7 @@ func (c *ControlPlane) AppEventsOnce(ctx context.Context) error {
 				consumers[i] = onPosition(on)
 				errs = append(errs, c.feedAppEvents(ctx, a, consumers[i], on, start, head))
 			}
-			errs = append(errs, c.AppFeed.Keep(ctx, a.ArtifactID, onConsumer, consumers))
+			errs = append(errs, c.AppFeed.Keep(ctx, a.ArtifactID, apps.OnConsumer, consumers))
 		}
 		if next == "" {
 			return errors.Join(errs...)
@@ -135,7 +134,7 @@ func (c *ControlPlane) AppEventsOnce(ctx context.Context) error {
 func onPosition(on apps.OnSpec) string {
 	raw, _ := json.Marshal(on) // strings only
 	sum := sha256.Sum256(raw)
-	return onConsumer + hex.EncodeToString(sum[:8])
+	return apps.OnConsumer + hex.EncodeToString(sum[:8])
 }
 
 // feedAppEvents delivers the events of one entry after its position, in batches. After a day of failures, it skips them.
