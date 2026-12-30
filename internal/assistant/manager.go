@@ -1111,11 +1111,11 @@ func (m *Manager) attach(ctx context.Context, rec Record, id string, seq uint64)
 	}
 	headless := false
 	s := m.newSession(conv, wsInfo.Path, eff, rec.Harness, rec.Mode, rec.VendorID, false)
-	if _, used, err := m.harnessEnv(ctx, rec.Harness); err != nil {
+	_, used, err := m.harnessEnv(ctx, rec.Harness)
+	if err != nil {
 		m.log.Warn("secret.redact_incomplete", "conversation_id", conv.ID, "err", err)
-	} else {
-		m.store.Bind(conv.ID, redact.New(used))
 	}
+	m.store.Bind(conv.ID, redact.New(used))
 	if user != nil {
 		headless = user.Connector != conversations.ChannelUI && user.Connector != conversations.ChannelCLI
 		s.lastChannel, s.headless = user.Connector, headless

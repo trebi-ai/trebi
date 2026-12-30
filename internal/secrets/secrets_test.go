@@ -66,6 +66,41 @@ func TestSecretCheckName(t *testing.T) {
 	}
 }
 
+// TestBackupKeyIsReserved proves that only the BackupKey methods reach the
+// recovery key, also with another case on a disk that ignores case.
+func TestBackupKeyIsReserved(t *testing.T) {
+	d := secrets.Dir(t.TempDir())
+	if d.HasBackupKey() {
+		t.Fatal("a new folder has a key")
+	}
+	if err := d.SetBackupKey("KEY-TEXT"); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{secrets.BackupKeyName, "Backup.KEY"} {
+		if v, err := d.Get(name); !errors.Is(err, secrets.ErrReserved) || v != "" {
+			t.Errorf("get %s: %v", name, err)
+		}
+		if err := d.Set(name, "x"); !errors.Is(err, secrets.ErrReserved) {
+			t.Errorf("set %s: %v", name, err)
+		}
+		if err := d.Delete(name); !errors.Is(err, secrets.ErrReserved) {
+			t.Errorf("delete %s: %v", name, err)
+		}
+		if err := secrets.CheckUserName(name); !errors.Is(err, secrets.ErrReserved) {
+			t.Errorf("user name %s: %v", name, err)
+		}
+		if d.Has(name) {
+			t.Errorf("Has tells that %s exists", name)
+		}
+	}
+	if names, err := d.List(); err != nil || len(names) != 0 {
+		t.Errorf("the list shows %v (err %v)", names, err)
+	}
+	if v, err := d.BackupKey(); err != nil || string(v) != "KEY-TEXT" || !d.HasBackupKey() {
+		t.Errorf("the key itself: err %v", err)
+	}
+}
+
 func TestOwnerOf(t *testing.T) {
 	label := func(id string) string { return "L:" + id }
 	for name, want := range map[string]secrets.Owner{

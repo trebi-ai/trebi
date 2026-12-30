@@ -29,7 +29,7 @@ const readOnlyMessage = "This connection is read only. Ask the owner of the mach
 type remoteGate struct {
 	mux        *http.ServeMux
 	deny       map[string]bool // route patterns that no remote caller may use
-	denyMobile map[string]bool // route patterns that no phone may use
+	denyMobile map[string]bool // route patterns that no phone and no other machine may use
 	reads      map[string]bool // POST patterns that only read
 }
 
@@ -42,6 +42,13 @@ func newRemoteGate(mux *http.ServeMux) *remoteGate {
 		"POST /v1/machines/{id}/link":       true,
 		"POST /v1/workspaces/import":        true,
 		"PUT /v1/system/notifications":      true,
+		"POST /v1/backups/reset":            true,
+		"POST /v1/backups/key":              true,
+		"PUT /v1/backups/key":               true,
+		"POST /v1/backups/key/reveal":       true,
+		"POST /v1/backups/key/saved":        true,
+		"POST /v1/backups/key/fetch":        true,
+		"POST /v1/backups/key/peer":         true,
 		"POST /v1/mcp/clients/{client}/add": true,
 		"DELETE /v1/mcp/clients/{client}":   true,
 		// A device gets access only from the machine or the app of an admin.
@@ -54,6 +61,12 @@ func newRemoteGate(mux *http.ServeMux) *remoteGate {
 		"DELETE /v1/cloud/link":             true,
 		"POST /v1/cloud/link-request":       true,
 		"PUT /v1/system/notifications":      true,
+		"POST /v1/backups/reset":            true,
+		"POST /v1/backups/key":              true,
+		"PUT /v1/backups/key":               true,
+		"POST /v1/backups/key/reveal":       true,
+		"POST /v1/backups/key/saved":        true,
+		"POST /v1/backups/key/fetch":        true,
 		"POST /v1/mobile/pairings":          true,
 		"POST /v1/machines/{id}/link":       true,
 		"POST /v1/mcp/clients/{client}/add": true,

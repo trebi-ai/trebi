@@ -539,8 +539,8 @@ func cutText(s string, n int) string {
 // AppLog is the log of the apps.
 func (s *Service) AppLog() *AppLog { return s.applog }
 
-// Redactor gives the secret values that the app gets. It is nil when the app
-// has none, or when no source gives them now.
+// Redactor hides the secret values that the app gets. When no source gives
+// them now, it hides only the recovery key.
 func (s *Service) Redactor(ctx context.Context, artifactID string) *redact.Set {
 	s.hiddenMu.Lock()
 	set := s.hidden[artifactID]
@@ -550,12 +550,12 @@ func (s *Service) Redactor(ctx context.Context, artifactID string) *redact.Set {
 	}
 	a, err := s.Get(ctx, artifactID)
 	if err != nil || len(a.Manifest.Secrets) == 0 {
-		return nil
+		return redact.New(nil)
 	}
 	used, err := s.sup.expandSecrets(ctx, a, secrets.Use{WorkspaceID: a.Workspace, Actor: actorPrefix + a.Name, NoActivity: true})
 	if err != nil {
 		s.log.WarnContext(ctx, "app log secrets", "artifact_id", artifactID, "err", err)
-		return nil
+		return redact.New(nil)
 	}
 	return s.hide(artifactID, used)
 }

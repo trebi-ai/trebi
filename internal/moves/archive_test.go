@@ -11,11 +11,14 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/trebi-ai/trebi/internal/home"
+	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/storetest"
 )
@@ -264,11 +267,7 @@ func TestMoveCarriesAppData(t *testing.T) {
 		}
 	}
 	p := packer{home: home.Base()}
-	dumps := []dumped{
-		{name: "workspaces", rows: []map[string]any{{"id": "w1"}}},
-		{name: "apps", rows: []map[string]any{{"artifact_id": "art_a"}}},
-	}
-	entries, err := p.files(t.TempDir(), dumps)
+	entries, err := p.files(t.TempDir(), homeRefs{WorkspaceID: "w1", Apps: []appRef{{ID: "art_a"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -385,7 +384,16 @@ func copyTable(t *testing.T, src, dst *store.Store, name, wsID string) int {
 	}
 	defer func() { _ = tx.Rollback() }()
 	sp := specOf(t, name)
-	rows, err := selectRows(ctx, tx, sp, wsID)
+	spool := filepath.Join(t.TempDir(), name)
+	if _, err := sp.spool(ctx, tx, wsID, spool, func(map[string]any) {}); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(spool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	rows, err := readRows(f)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -494,42 +502,21 @@ func packApp(t *testing.T, id string, files ...string) map[string][]byte {
 			t.Fatal(err)
 		}
 	}
-	p := packer{home: home.Base()}
-	entries, err := p.files(t.TempDir(), []dumped{
-		{name: "workspaces", rows: []map[string]any{{"id": "w1"}}},
-		{name: "apps", rows: []map[string]any{{"artifact_id": id, "manifest_json": `{"data":{"database":"app.db"}}`}}},
-	})
+	p := packer{home: home.Base(), spool: t.TempDir()}
+	entries, err := p.files(t.TempDir(), homeRefs{WorkspaceID: "w1", Apps: []appRef{{ID: id, Manifest: `{"data":{"database":"app.db"}}`}}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	var buf bytes.Buffer
-	tw := tar.NewWriter(&buf)
-	for _, e := range entries {
-		if err := e.write(context.Background(), tw); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := tw.Close(); err != nil {
+	a := p.archive(&buf)
+	if err := errors.Join(a.entries(context.Background(), entries), a.tw.Close()); err != nil {
 		t.Fatal(err)
 	}
 	out := map[string][]byte{}
-	for tr := tar.NewReader(&buf); ; {
-		h, err := tr.Next()
-		if errors.Is(err, io.EOF) {
-			return out
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		if h.Typeflag != tar.TypeReg {
-			continue
-		}
-		b, err := io.ReadAll(tr)
-		if err != nil {
-			t.Fatal(err)
-		}
-		out[strings.TrimPrefix(h.Name, "home/apps/"+id+"/data/")] = b
+	for name, b := range untar(t, &buf) {
+		out[strings.TrimPrefix(name, "home/apps/"+id+"/data/")] = b
 	}
+	return out
 }
 
 // TestPackCarriesSkills: the skills of a move come after the home files and
@@ -548,7 +535,7 @@ func TestPackCarriesSkills(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := packer{home: homeDir, skills: []string{"acme"}}
-	entries, err := p.files(filepath.Join(homeDir, "ws"), []dumped{{name: "workspaces", rows: []map[string]any{{"id": "w1"}}}})
+	entries, err := p.files(filepath.Join(homeDir, "ws"), homeRefs{WorkspaceID: "w1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -560,4 +547,384 @@ func TestPackCarriesSkills(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("the archive holds %v, want %v", got, want)
 	}
+}
+
+// TestDumpOrderAndMemory: the rows come in the order of the key, and a pack
+// holds one row at a time.
+func TestDumpOrderAndMemory(t *testing.T) {
+	st, wsID, _ := backupWorkspace(t)
+	if _, err := st.DB().Exec(`INSERT INTO runs (id, workspace_id, job_id, status, trace_id, started_at, updated_at) VALUES ('r1', ?, 'j1', 'succeeded', 'r1', 't', 't')`, wsID); err != nil {
+		t.Fatal(err)
+	}
+	const rows = 200_000
+	if _, err := st.DB().Exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < ?)
+		INSERT INTO run_events (id, run_id, at, kind, detail_json) SELECT ? - i, 'r1', 't', 'k', printf('%0200d', i) FROM n`, rows, rows+1); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"b", "c", "a"} {
+		if _, err := st.DB().Exec(`INSERT INTO state_rows (owner_id, collection, key, value, created_at, updated_at) VALUES (?, 'c', ?, '1', 't', 't')`, wsID, key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := packer{st: st, home: home.Base(), spool: t.TempDir()}
+	stop, peak := make(chan struct{}), make(chan uint64)
+	runtime.GC()
+	var before runtime.MemStats
+	runtime.ReadMemStats(&before)
+	go func() { // ends when the test closes stop
+		var top uint64
+		for {
+			select {
+			case <-stop:
+				peak <- top
+				return
+			case <-time.After(5 * time.Millisecond):
+				var m runtime.MemStats
+				runtime.ReadMemStats(&m)
+				top = max(top, m.HeapAlloc)
+			}
+		}
+	}()
+	d, err := p.dump(context.Background(), wsID)
+	close(stop)
+	if grow := int64(<-peak) - int64(before.HeapAlloc); grow > 32<<20 {
+		t.Errorf("the heap grew %d MiB", grow>>20)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(d.Paths["run_events"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	events, err := readRows(f)
+	if err != nil || len(events) != rows {
+		t.Fatalf("%d rows (err %v)", len(events), err)
+	}
+	for i, r := range events {
+		if num(r["id"]) != int64(i+1) {
+			t.Fatalf("row %d has the id %v", i, r["id"])
+		}
+	}
+	b, err := os.ReadFile(d.Paths["state_rows"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a, bb, c := bytes.Index(b, []byte(`"key":"a"`)), bytes.Index(b, []byte(`"key":"b"`)), bytes.Index(b, []byte(`"key":"c"`)); a < 0 || a > bb || bb > c {
+		t.Fatalf("the state rows are not in the order of the key: %d %d %d", a, bb, c)
+	}
+}
+
+// TestDumpEndsReadTx: the store can checkpoint its WAL while the pack waits
+// for a slow reader.
+func TestDumpEndsReadTx(t *testing.T) {
+	st, wsID, _ := backupWorkspace(t)
+	pr, pw := io.Pipe()
+	done := make(chan error, 1)
+	go func() { // ends when the pipe closes
+		_, err := PackBackup(context.Background(), st, pw, PackOptions{WorkspaceID: wsID, SnapshotID: "s1"})
+		done <- err
+	}()
+	if _, err := io.ReadFull(pr, make([]byte, 1)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DB().Exec(`UPDATE workspaces SET name = 'again'`); err != nil {
+		t.Fatal(err)
+	}
+	var busy, log, moved int
+	if err := st.DB().QueryRow(`PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &log, &moved); err != nil || busy != 0 {
+		t.Fatalf("the checkpoint: busy %d (err %v)", busy, err)
+	}
+	_ = pr.Close()
+	if err := <-done; err == nil {
+		t.Fatal("a pack to a closed reader works")
+	}
+}
+
+func TestPackTwiceSameBytes(t *testing.T) {
+	st, wsID, dir := backupWorkspace(t)
+	writeFiles(t, dir, map[string]string{"a.txt": "a", "sub/b.txt": "b"})
+	if err := os.Symlink("a.txt", filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	var total int64
+	pack := func(id string) (rest []byte) {
+		var buf bytes.Buffer
+		var first int64
+		total = 0
+		if _, err := PackBackup(context.Background(), st, &buf, PackOptions{WorkspaceID: wsID, SnapshotID: id, Entry: func(name string, _, stored int64, _ time.Time, sum []byte) {
+			if name == "manifest.json" {
+				first = stored
+			}
+			if len(sum) != 32 {
+				t.Errorf("%s has no hash", name)
+			}
+			total += stored
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		if total+1024 != int64(buf.Len()) { // the end of a tar is two empty blocks
+			t.Fatalf("the entries have %d bytes of %d", total, buf.Len())
+		}
+		return buf.Bytes()[first:]
+	}
+	if one, two := pack("snap_1"), pack("snap_2"); !bytes.Equal(one, two) {
+		t.Fatal("two packs of a quiet workspace differ after the manifest")
+	}
+}
+
+// TestPackLeavesOut: a backup leaves out what programs make again, the paths
+// of the user, and the Trebi home. A move has all but the Trebi home.
+func TestPackLeavesOut(t *testing.T) {
+	st, wsID, dir := backupWorkspace(t)
+	// The workspace folder contains the Trebi home.
+	home.SetBase(filepath.Join(dir, ".trebi"))
+	t.Cleanup(func() { home.SetBase(os.Getenv("TREBI_HOME")) })
+	if err := secrets.Set("token", "a-secret-value"); err != nil {
+		t.Fatal(err)
+	}
+	tag := "Signature: 8a477f597d28d172789f06886806bc55\n"
+	keep := map[string]string{
+		"a.txt": "secret:token", "build/out": "x", "dist/out": "x", ".git/HEAD": "x", ".git/node_modules/x": "x", "venv/notes": "x", "notag/CACHEDIR.TAG": "x",
+	}
+	out := map[string]string{
+		"node_modules/x/y.js": "x", "sub/__pycache__/x": "x", ".venv/pyvenv.cfg": "x", ".venv/lib/x": "x",
+		"target/CACHEDIR.TAG": tag, "target/x": "x", "videos/big.mp4": "x", "one.log": "x",
+	}
+	writeFiles(t, dir, keep)
+	writeFiles(t, dir, out)
+	var buf bytes.Buffer
+	m, err := PackBackup(context.Background(), st, &buf, PackOptions{WorkspaceID: wsID, SnapshotID: "s1", LeftOut: []string{"videos", "one.log"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Kind != KindWorkspace || !slices.Equal(m.LeftOut, []string{"videos", "one.log"}) || len(m.Files) != 0 || m.Workspace.Path != dir || m.MoveID != "s1" {
+		t.Fatalf("manifest %+v", m)
+	}
+	check := func(what string, got map[string][]byte, wantOut bool) {
+		for f := range keep {
+			if got["workspace/"+f] == nil {
+				t.Errorf("%s: %s is not there", what, f)
+			}
+		}
+		for f := range out {
+			if has := got["workspace/"+f] != nil; has != wantOut {
+				t.Errorf("%s: %s is there: %v", what, f, has)
+			}
+		}
+		for f := range got {
+			if strings.HasPrefix(f, "workspace/.trebi") {
+				t.Errorf("%s holds the Trebi home: %s", what, f)
+			}
+		}
+		if !strings.Contains(string(got["secrets.json"]), "a-secret-value") {
+			t.Errorf("%s: the secret that a file names is not there", what)
+		}
+	}
+	check("backup", untar(t, &buf), false)
+	buf.Reset()
+	p := packer{st: st, home: home.Base(), secrets: secrets.HomeDir()}
+	if m, err = p.pack(context.Background(), &buf, Manifest{MoveID: "mv_1", Workspace: WorkspaceInfo{ID: wsID}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(m.Files, "workspace/a.txt") {
+		t.Errorf("the manifest of a move has no file list: %v", m.Files)
+	}
+	got := untar(t, &buf)
+	for _, field := range []string{`"kind"`, `"left_out"`, `"needs"`} {
+		if bytes.Contains(got["manifest.json"], []byte(field)) {
+			t.Errorf("the manifest of a move has %s", field)
+		}
+	}
+	check("move", got, true)
+}
+
+func TestPackLiveFiles(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{"gone.txt": "x", "log.txt": strings.Repeat("a", 4096), "old.txt": strings.Repeat("b", 4096)})
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(filepath.Join(dir, "old.txt"), old, old); err != nil {
+		t.Fatal(err)
+	}
+	p := packer{home: t.TempDir(), live: true, spool: t.TempDir()}
+	entries, err := p.files(dir, homeRefs{})
+	if err != nil || len(entries) != 3 {
+		t.Fatalf("%d entries (err %v)", len(entries), err)
+	}
+	if err := os.Remove(filepath.Join(dir, "gone.txt")); err != nil {
+		t.Fatal(err)
+	}
+	pack := func(atHeader func(name string)) (map[string][]byte, error) {
+		var buf bytes.Buffer
+		a := p.archive(&headerSpy{w: &buf, on: atHeader})
+		if err := a.entries(context.Background(), entries); err != nil {
+			return nil, err
+		}
+		return untar(t, &buf), a.tw.Close()
+	}
+	got, err := pack(func(name string) {
+		if name == "workspace/log.txt" { // the log grows while the pack sends it
+			appendFile(t, filepath.Join(dir, "log.txt"), "more")
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || len(got["workspace/log.txt"]) != 4096 || len(got["workspace/old.txt"]) != 4096 {
+		t.Fatalf("the archive has %d files, %d and %d bytes", len(got), len(got["workspace/log.txt"]), len(got["workspace/old.txt"]))
+	}
+	if _, err := pack(func(name string) {
+		if name == "workspace/old.txt" {
+			if err := os.Truncate(filepath.Join(dir, "old.txt"), 10); err != nil {
+				t.Error(err)
+			}
+		}
+	}); !errors.Is(err, ErrChanged) {
+		t.Fatalf("an old file that got shorter: %v, want ErrChanged", err)
+	}
+}
+
+// TestPackWorkspaceDatabase: a database of the workspace with an open writer
+// opens clean from a backup, with the rows of its WAL.
+func TestPackWorkspaceDatabase(t *testing.T) {
+	st, wsID, dir := backupWorkspace(t)
+	appDatabase(t, filepath.Join(dir, "data", "x.db"))
+	writeFiles(t, dir, map[string]string{"data/text": "x", "data/text-wal": "x"})
+	var buf bytes.Buffer
+	if _, err := PackBackup(context.Background(), st, &buf, PackOptions{WorkspaceID: wsID, SnapshotID: "s1"}); err != nil {
+		t.Fatal(err)
+	}
+	got := untar(t, &buf)
+	if got["workspace/data/x.db-wal"] != nil || got["workspace/data/x.db-shm"] != nil || got["workspace/data/text-wal"] == nil {
+		t.Fatalf("the archive holds %v", slices.Sorted(maps.Keys(got)))
+	}
+	file := filepath.Join(t.TempDir(), "x.db")
+	if err := os.WriteFile(file, got["workspace/data/x.db"], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM r`).Scan(&n); err != nil || n != 2 {
+		t.Fatalf("the copy has %d rows (err %v), want 2", n, err)
+	}
+}
+
+func TestPackGitObjectsLast(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		".git/HEAD": "x", ".git/objects/ab/cd": "x", ".git/refs/heads/main": "x", ".git/packed-refs": "x",
+		".git/modules/sub/objects/ef": "x", ".git/modules/sub/refs/heads/main": "x", "objects/file": "x", "z": "x",
+	})
+	entries, err := packer{home: t.TempDir()}.files(dir, homeRefs{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := map[string]int{}
+	for i, e := range entries {
+		at[strings.TrimPrefix(e.name, "workspace/")] = i
+	}
+	for _, order := range [][]string{
+		{".git", ".git/HEAD", ".git/objects", ".git/objects/ab", ".git/objects/ab/cd", "objects", "z"},
+		{".git/refs/heads/main", ".git/objects"},
+		{".git/packed-refs", ".git/objects"},
+		{".git/modules/sub/refs/heads/main", ".git/modules/sub/objects"},
+	} {
+		for i := 1; i < len(order); i++ {
+			if at[order[i-1]] >= at[order[i]] {
+				t.Errorf("%s comes after %s", order[i-1], order[i])
+			}
+		}
+	}
+}
+
+// TestMoveCarriesStepLogs: the folder with the logs of the steps of a run
+// moves, next to the log file of the run.
+func TestMoveCarriesStepLogs(t *testing.T) {
+	base := t.TempDir()
+	writeFiles(t, base, map[string]string{"logs/runs/r1.log": "x", "logs/runs/r1/step.1.log": "x", "logs/runs/r2/step.1.log": "x"})
+	entries, err := packer{home: base}.files(t.TempDir(), homeRefs{Runs: []string{"r1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, e := range entries {
+		got = append(got, e.name)
+	}
+	if want := []string{"home/logs/runs/r1", "home/logs/runs/r1.log", "home/logs/runs/r1/step.1.log"}; !slices.Equal(got, want) {
+		t.Fatalf("the archive holds %v, want %v", got, want)
+	}
+}
+
+// backupWorkspace makes a store with one workspace and its empty folder.
+func backupWorkspace(t *testing.T) (st *store.Store, wsID, dir string) {
+	t.Helper()
+	st, dir = openMoveStore(t), t.TempDir()
+	if _, err := st.DB().Exec(`INSERT INTO workspaces (id, name, handle, path, created_at, updated_at) VALUES ('ws_1', 'One', 'one', ?, 't', 't')`, dir); err != nil {
+		t.Fatal(err)
+	}
+	return st, "ws_1", dir
+}
+
+func writeFiles(t *testing.T, dir string, files map[string]string) {
+	t.Helper()
+	for name, body := range files {
+		p := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func appendFile(t *testing.T, path, text string) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.WriteString(text); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// untar gives the content of each regular file of an archive.
+func untar(t *testing.T, r io.Reader) map[string][]byte {
+	t.Helper()
+	out := map[string][]byte{}
+	for tr := tar.NewReader(r); ; {
+		h, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			return out
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if h.Typeflag != tar.TypeReg {
+			continue
+		}
+		if out[h.Name], err = io.ReadAll(tr); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// headerSpy tells the name of each file when its header goes out, before its content.
+type headerSpy struct {
+	w  io.Writer
+	on func(name string)
+}
+
+func (s *headerSpy) Write(b []byte) (int, error) {
+	if len(b) == 512 && bytes.HasPrefix(b, []byte("workspace/")) {
+		s.on(string(b[:bytes.IndexByte(b, 0)]))
+	}
+	return s.w.Write(b)
 }

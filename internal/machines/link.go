@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"sync"
 	"time"
 
@@ -185,6 +186,15 @@ func (l *Links) Peer(ctx context.Context, machineID string) (*relay.Peer, error)
 	p = relay.NewPeer(creds, l, l.cloud.DeviceName(), l.version)
 	l.peers[machineID] = p
 	return p, nil
+}
+
+// Dial opens the transport of the link to a machine.
+func (l *Links) Dial(ctx context.Context, machineID string) (http.RoundTripper, error) {
+	p, err := l.Peer(ctx, machineID)
+	if err != nil {
+		return nil, err
+	}
+	return p.Transport(), nil
 }
 
 // Close ends every session.

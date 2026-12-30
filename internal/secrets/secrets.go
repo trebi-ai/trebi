@@ -36,6 +36,11 @@ var ErrReserved = errors.New("secret name is reserved for Trebi")
 // connections. List hides them, and a user cannot write them.
 const ReservedPrefix = "oauth."
 
+// BackupKeyName is the file of the recovery key of the backups. Get, Set and
+// Delete refuse it, so no run, connector or tool can name it. Only the
+// BackupKey methods reach it.
+const BackupKeyName = "backup.key"
+
 // CheckName refuses a name that could reach outside the secrets directory.
 func CheckName(name string) error {
 	if !nameRE.MatchString(name) {
@@ -45,7 +50,9 @@ func CheckName(name string) error {
 }
 
 // Reserved reports whether Trebi owns a secret name.
-func Reserved(name string) bool { return strings.HasPrefix(name, ReservedPrefix) }
+func Reserved(name string) bool {
+	return strings.HasPrefix(name, ReservedPrefix) || isBackupKey(name)
+}
 
 // CheckUserName refuses a name that CheckName refuses, or a reserved one.
 func CheckUserName(name string) error {
@@ -114,7 +121,7 @@ func HomeDir() Dir { return Dir(home.SecretsDir()) }
 
 // Set writes a secret file 0600.
 func (d Dir) Set(name, value string) error {
-	if err := CheckName(name); err != nil {
+	if err := d.check(name); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(string(d), 0o700); err != nil {
@@ -125,7 +132,7 @@ func (d Dir) Set(name, value string) error {
 
 // Get reads a secret value.
 func (d Dir) Get(name string) (Secret, error) {
-	if err := CheckName(name); err != nil {
+	if err := d.check(name); err != nil {
 		return "", err
 	}
 	b, err := os.ReadFile(filepath.Join(string(d), name))
@@ -137,7 +144,7 @@ func (d Dir) Get(name string) (Secret, error) {
 
 // Has reports whether the secret exists.
 func (d Dir) Has(name string) bool {
-	if CheckName(name) != nil {
+	if d.check(name) != nil {
 		return false
 	}
 	_, err := os.Stat(filepath.Join(string(d), name))
@@ -146,7 +153,7 @@ func (d Dir) Has(name string) bool {
 
 // Delete removes a secret.
 func (d Dir) Delete(name string) error {
-	if err := CheckName(name); err != nil {
+	if err := d.check(name); err != nil {
 		return err
 	}
 	if err := os.Remove(filepath.Join(string(d), name)); err != nil && !os.IsNotExist(err) {
@@ -155,22 +162,38 @@ func (d Dir) Delete(name string) error {
 	return nil
 }
 
-// Set writes a secret file 0600.
-func Set(name, value string) error {
-	if err := CheckName(name); err != nil {
-		return err
+// BackupKey reads the text of the recovery key.
+func (d Dir) BackupKey() (Secret, error) {
+	b, err := os.ReadFile(filepath.Join(string(d), BackupKeyName))
+	if err != nil {
+		return "", fmt.Errorf("recovery key: %w", err)
 	}
-	if err := home.EnsureDirs(); err != nil {
-		return err
-	}
-	return HomeDir().Set(name, value)
+	return Secret(b), nil
 }
 
-// Delete removes a secret.
-func Delete(name string) error { return HomeDir().Delete(name) }
+// SetBackupKey writes the recovery key 0600.
+func (d Dir) SetBackupKey(v string) error {
+	if err := os.MkdirAll(string(d), 0o700); err != nil {
+		return err
+	}
+	return home.WriteAtomic(filepath.Join(string(d), BackupKeyName), []byte(v), 0o600)
+}
 
-// List names only. It hides the reserved names.
-func List() ([]string, error) { return HomeDir().List() }
+// BackupKeyForms gives the recovery key as a text can show it, with and
+// without its dashes. It is empty when this machine has no key.
+func (d Dir) BackupKeyForms() map[string]Secret {
+	k, err := d.BackupKey()
+	if err != nil {
+		return nil
+	}
+	return map[string]Secret{BackupKeyName: k, BackupKeyName + ".short": Secret(strings.ReplaceAll(string(k), "-", ""))}
+}
+
+// HasBackupKey reports whether this machine has the recovery key.
+func (d Dir) HasBackupKey() bool {
+	_, err := os.Stat(filepath.Join(string(d), BackupKeyName))
+	return err == nil
+}
 
 // List returns the names in the directory. It hides the reserved names.
 func (d Dir) List() ([]string, error) {
@@ -190,5 +213,33 @@ func (d Dir) List() ([]string, error) {
 	return names, nil
 }
 
+// check refuses a name that is not a file name, and the recovery key.
+func (d Dir) check(name string) error {
+	if isBackupKey(name) {
+		return fmt.Errorf("%w: %q", ErrReserved, name)
+	}
+	return CheckName(name)
+}
+
+// Set writes a secret file 0600.
+func Set(name, value string) error {
+	if err := CheckName(name); err != nil {
+		return err
+	}
+	if err := home.EnsureDirs(); err != nil {
+		return err
+	}
+	return HomeDir().Set(name, value)
+}
+
+// Delete removes a secret.
+func Delete(name string) error { return HomeDir().Delete(name) }
+
+// List names only. It hides the reserved names.
+func List() ([]string, error) { return HomeDir().List() }
+
 // Get reads a secret value (for internal resolution only).
 func Get(name string) (Secret, error) { return HomeDir().Get(name) }
+
+// isBackupKey ignores case, because the disk of a Mac does.
+func isBackupKey(name string) bool { return strings.EqualFold(name, BackupKeyName) }

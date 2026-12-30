@@ -122,6 +122,8 @@ func writeUploadErr(w http.ResponseWriter, err error) {
 		writeErr(w, http.StatusRequestEntityTooLarge, "too_large", err.Error())
 	case errors.Is(err, uploads.ErrNotFound), errors.Is(err, files.ErrNotFound):
 		writeErr(w, http.StatusNotFound, "not_found", err.Error())
+	case errors.Is(err, files.ErrSecrets):
+		writeErr(w, http.StatusForbidden, "forbidden", err.Error())
 	case errors.Is(err, files.ErrEscapesRoot), errors.Is(err, files.ErrProtectedPath), errors.Is(err, files.ErrIsDir):
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
 	default:

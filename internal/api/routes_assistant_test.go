@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/trebi-ai/trebi/internal/assistant"
+	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/tools"
 	"github.com/trebi-ai/trebi/internal/waittest"
 )
@@ -256,6 +257,35 @@ func TestSessionRoutesLifecycle(t *testing.T) {
 	code, _, _ = doJSON(t, "GET", base+"/v1/conversations/"+id, nil)
 	if code != 404 {
 		t.Fatalf("deleted conversation %d", code)
+	}
+}
+
+// TestSessionHidesRecoveryKey: the transcript of an assistant session hides the
+// recovery key.
+func TestSessionHidesRecoveryKey(t *testing.T) {
+	s, base := startTestServer(t)
+	const key = "0123-4567-89AB-CDEF-GHJK-MNPQ-RSTV-WXYZ"
+	if err := secrets.HomeDir().SetBackupKey(key); err != nil {
+		t.Fatal(err)
+	}
+	wsDir := t.TempDir()
+	wsID := addWorkspace(t, base, wsDir, "key-ws")
+	writeFakeHarness(t, wsDir)
+	code, conv, _ := doJSON(t, "POST", base+"/v1/conversations", map[string]any{"workspace": wsID, "origin_channel": "ui"})
+	if code != 201 {
+		t.Fatalf("create %d %v", code, conv)
+	}
+	id, _ := conv["id"].(string)
+	if _, err := s.Assistant().Prompt(context.Background(), id, assistant.PromptInput{Text: "say " + key, Connector: "ui", Room: "ui-1"}); err != nil {
+		t.Fatal(err)
+	}
+	waittest.Until(t, "the turn", func() bool {
+		rec, err := s.Assistant().Session(context.Background(), id)
+		return err == nil && (rec.Status == assistant.StatusIdle || rec.Status == assistant.StatusClosed)
+	})
+	code, body, _ := doJSON(t, "GET", base+"/v1/conversations/"+id+"/events", nil)
+	if text := fmt.Sprint(body); code != 200 || strings.Contains(text, key) || !strings.Contains(text, "‹secret:backup.key›") {
+		t.Fatalf("events %d %s", code, text)
 	}
 }
 
