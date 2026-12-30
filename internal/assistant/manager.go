@@ -149,6 +149,7 @@ type Manager struct {
 	opts     Options
 	log      *slog.Logger
 	profiler profiler
+	gate     func(ctx context.Context, workspaceID string) error // nil: no check
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -193,6 +194,9 @@ func (m *Manager) Prompt(ctx context.Context, convID string, in wire.PromptInput
 func (m *Manager) prompt(ctx context.Context, convID string, in wire.PromptInput) (wire.PromptResult, error) {
 	conv, err := m.conv.Get(ctx, convID)
 	if err != nil {
+		return wire.PromptResult{}, err
+	}
+	if err := m.pass(ctx, conv.Workspace); err != nil {
 		return wire.PromptResult{}, err
 	}
 	if conv.OperatorID != "" {
@@ -1182,6 +1186,9 @@ func (m *Manager) resumePaused(ctx context.Context, rec Record) error {
 	if err != nil {
 		return err
 	}
+	if err := m.pass(ctx, conv.Workspace); err != nil {
+		return err
+	}
 	eff, err := m.settings.Effective(ctx, conv.Workspace)
 	if err != nil {
 		return err
@@ -1237,6 +1244,12 @@ func (m *Manager) resumePaused(ctx context.Context, rec Record) error {
 	return nil
 }
 
+// SetWorkspaceGate wires a check that each turn in a workspace passes. Call
+// it before the first session.
+func (m *Manager) SetWorkspaceGate(g func(ctx context.Context, workspaceID string) error) {
+	m.gate = g
+}
+
 // secretExpander expands the secret references of an env. The secrets
 // service satisfies it.
 type secretExpander interface {
@@ -1248,6 +1261,16 @@ func (m *Manager) SetSecrets(x secretExpander) {
 	m.mu.Lock()
 	m.secrets = x
 	m.mu.Unlock()
+}
+
+func (m *Manager) pass(ctx context.Context, workspaceID string) error {
+	if m.gate == nil || workspaceID == "" {
+		return nil
+	}
+	if err := m.gate(ctx, workspaceID); err != nil {
+		return fmt.Errorf("%w: %w", errConflict, err)
+	}
+	return nil
 }
 
 // sessionItems gives the run items of a new session, for its token.

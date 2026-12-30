@@ -954,6 +954,7 @@ func migrations() []string {
 			workspace_id       TEXT NOT NULL,
 			snapshot           TEXT NOT NULL,
 			phase              TEXT NOT NULL,
+			pause_id           TEXT NOT NULL DEFAULT '',
 			swaps_json         TEXT NOT NULL DEFAULT '[]',
 			created_files_json TEXT NOT NULL DEFAULT '[]',
 			secrets_json       TEXT NOT NULL DEFAULT '[]',

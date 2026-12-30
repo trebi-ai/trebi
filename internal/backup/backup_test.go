@@ -20,6 +20,8 @@ import (
 	"github.com/trebi-ai/trebi/internal/hometest"
 	"github.com/trebi-ai/trebi/internal/machines"
 	"github.com/trebi-ai/trebi/internal/moves"
+	"github.com/trebi-ai/trebi/internal/pauses"
+	"github.com/trebi-ai/trebi/internal/schedule"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/storetest"
 	"github.com/trebi-ai/trebi/internal/waittest"
@@ -33,9 +35,13 @@ const machineSet = "machine-" + backuptest.DeviceID
 // fixture is one machine with its own home, linked to a cloud in memory.
 type fixture struct {
 	t     *testing.T
+	home  string
+	root  string // the folder for new workspaces
 	st    *store.Store
 	cloud *backuptest.Cloud
 	svc   *backup.Service
+	opts  backup.Options
+	work  *work
 
 	mu  sync.Mutex
 	now time.Time
@@ -434,6 +440,15 @@ func TestWeeklyCheck(t *testing.T) {
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
+	f := newMachine(t, backuptest.New(t), "Mini")
+	f.must(f.svc.MakeKey(context.Background()))
+	f.must(f.svc.KeySaved(context.Background()))
+	return f
+}
+
+// newMachine makes a machine of the account, and the process runs as it from here on.
+func newMachine(t *testing.T, cloud *backuptest.Cloud, name string) *fixture {
+	t.Helper()
 	home.SetBase(t.TempDir())
 	t.Cleanup(func() { home.SetBase("") })
 	st, err := storetest.OpenPath(filepath.Join(home.Base(), "trebi.db"))
@@ -441,18 +456,23 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	f := &fixture{t: t, st: st, cloud: backuptest.New(t), now: time.Date(2026, 12, 26, 12, 0, 0, 0, time.Local)}
+	f := &fixture{t: t, home: home.Base(), root: t.TempDir(), st: st, cloud: cloud, now: time.Date(2026, 12, 26, 12, 0, 0, 0, time.Local), work: &work{st: st}}
 	link := cloudlink.New(st)
 	link.Configure(cloudlink.Settings{APIURLs: []string{f.cloud.URL}})
-	if _, err := link.Link(context.Background(), "ABCD-EFGH", "Mini"); err != nil {
+	if _, err := link.Link(context.Background(), "ABCD-EFGH", name); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(link.Stop)
-	f.svc = backup.New(st, workspaces.New(st), backup.Options{
+	f.opts = backup.Options{
 		Cloud: link, Entitled: func() bool { return true }, Machines: machines.New(st, nil, nil, nil, link), Now: f.clock,
-	})
-	t.Cleanup(f.svc.Close)
-	f.must(f.svc.MakeKey(context.Background()))
-	f.must(f.svc.KeySaved(context.Background()))
+		Runs: runsOf{f.work}, Chats: chatsOf{f.work}, Apps: f.work, Pauses: pauses.New(st), Schedules: schedule.New(st),
+	}
+	f.start()
 	return f
+}
+
+// start makes the service, as each start of Trebi does.
+func (f *fixture) start() {
+	f.svc = backup.New(f.st, workspaces.New(f.st).WithRoot(f.root), f.opts)
+	f.t.Cleanup(f.svc.Close)
 }

@@ -13,10 +13,10 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/trebi-ai/trebi/internal/home"
+	"github.com/trebi-ai/trebi/internal/platform"
 	"github.com/trebi-ai/trebi/internal/schedule"
 	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/store"
@@ -90,6 +90,12 @@ func Restoring(ctx context.Context, st *store.Store, wsID string) (bool, error) 
 // SetBefore keeps where the backup of the present state is.
 func (r *Restore) SetBefore(ctx context.Context, where string) error {
 	return r.u.restore.set(ctx, `"before" = ?`, where)
+}
+
+// SetPause keeps the pause that this restore made, so the next start of Trebi
+// can end it when the restore did not get to its end.
+func (r *Restore) SetPause(ctx context.Context, id string) error {
+	return r.u.restore.set(ctx, `pause_id = ?`, id)
 }
 
 // Stage reads the archive next to the workspace and makes the old work safe:
@@ -205,21 +211,23 @@ func (u *unpacker) presentPlace() error {
 	if !info.IsDir() {
 		return fmt.Errorf("%w: %s is not a folder", ErrPlace, u.final)
 	}
-	parent, err := os.Stat(filepath.Dir(real))
+	own, err := platform.VolumeOf(real)
 	if err != nil {
 		return err
 	}
-	a, aok := info.Sys().(*syscall.Stat_t)
-	b, bok := parent.Sys().(*syscall.Stat_t)
-	if aok && bok && a.Dev != b.Dev {
+	parent, err := platform.VolumeOf(filepath.Dir(real))
+	if err != nil {
+		return err
+	}
+	if own.ID != parent.ID {
 		return fmt.Errorf("%w: %s is a volume of its own. Move the workspace to a folder first", ErrPlace, u.final)
 	}
-	own, err := filepath.EvalSymlinks(u.home)
+	base, err := filepath.EvalSymlinks(u.home)
 	if err != nil {
 		return err
 	}
 	for _, part := range r.places() {
-		if rel, err := filepath.Rel(filepath.Join(real, part), own); err == nil && filepath.IsLocal(rel) {
+		if rel, err := filepath.Rel(filepath.Join(real, part), base); err == nil && filepath.IsLocal(rel) {
 			return fmt.Errorf("%w: %s holds the files of Trebi", ErrPlace, filepath.Join(u.final, part))
 		}
 	}
@@ -480,8 +488,8 @@ func (r *restoreRow) own(p string) string {
 
 // CutRestore is a restore that a stop of Trebi cut. Done tells that its state stays.
 type CutRestore struct {
-	OpID, WorkspaceID string
-	Done              bool
+	OpID, WorkspaceID, PauseID string
+	Done                       bool
 }
 
 // RecoverRestores ends the restores that a stop of Trebi cut: the old state
@@ -494,7 +502,7 @@ func RecoverRestores(ctx context.Context, st *store.Store) ([]CutRestore, error)
 		phase                string
 		swaps, files, secret string
 	}
-	rows, err := st.DB().QueryContext(ctx, `SELECT id, op_id, workspace_id, phase, swaps_json, created_files_json, secrets_json FROM backup_restores WHERE ended_at = ''`)
+	rows, err := st.DB().QueryContext(ctx, `SELECT id, op_id, workspace_id, pause_id, phase, swaps_json, created_files_json, secrets_json FROM backup_restores WHERE ended_at = ''`)
 	if err != nil {
 		return nil, err
 	}
@@ -502,7 +510,7 @@ func RecoverRestores(ctx context.Context, st *store.Store) ([]CutRestore, error)
 	var list []row
 	for rows.Next() {
 		r := row{restoreRow: restoreRow{st: st}}
-		if err := rows.Scan(&r.id, &r.OpID, &r.ws, &r.phase, &r.swaps, &r.files, &r.secret); err != nil {
+		if err := rows.Scan(&r.id, &r.OpID, &r.ws, &r.PauseID, &r.phase, &r.swaps, &r.files, &r.secret); err != nil {
 			return nil, err
 		}
 		r.WorkspaceID, r.Done = r.ws, r.phase == PhaseDone

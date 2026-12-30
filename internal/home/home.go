@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"sync"
+	"time"
 )
 
 //nolint:gochecknoglobals // process-wide home override; the exported function API needs shared state
@@ -73,6 +74,12 @@ const SpoolPrefix = "spool-"
 // SavedBackupPath is the backup file that an operation made for a download.
 func SavedBackupPath(op string) string {
 	return filepath.Join(TmpDir(), "saved-"+op+".trebi-backup")
+}
+
+// BeforeRestorePath is the backup file of a workspace as it was before a
+// restore, when the cloud did not take it.
+func BeforeRestorePath(wsID string, at time.Time) string {
+	return filepath.Join(Base(), "backups", "before-restore", wsID+" "+at.Format("2006-01-02 15.04.05")+".trebi-backup")
 }
 
 func SecretsDir() string { return filepath.Join(Base(), "secrets") }

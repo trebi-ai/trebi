@@ -48,6 +48,8 @@ type Source string
 const (
 	SourceUser  Source = "user"
 	SourceLimit Source = "limit"
+	// SourceRestore holds a workspace that came back from a backup until a person starts it.
+	SourceRestore Source = "restore"
 )
 
 // EndedBy tells why a pause ended.

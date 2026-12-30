@@ -99,6 +99,9 @@ func (u *unpacker) step(name string) error {
 	return u.fail(name)
 }
 
+// ReadManifest reads the first entry of an archive. Errors: ErrVersion, ErrNewer.
+func ReadManifest(r io.Reader) (Manifest, error) { return readManifest(tar.NewReader(r)) }
+
 // readManifest reads the first entry of an archive and refuses one that this Trebi cannot read.
 func readManifest(tr *tar.Reader) (Manifest, error) {
 	var m Manifest

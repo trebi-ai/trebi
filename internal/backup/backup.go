@@ -21,7 +21,10 @@ import (
 	"github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/machines"
 	"github.com/trebi-ai/trebi/internal/moves"
+	"github.com/trebi-ai/trebi/internal/pauses"
+	"github.com/trebi-ai/trebi/internal/platform"
 	"github.com/trebi-ai/trebi/internal/runs"
+	"github.com/trebi-ai/trebi/internal/schedule"
 	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/workspaces"
@@ -47,9 +50,13 @@ var (
 
 // Codes of a Fault.
 const (
-	CodeNoRoom      = "no_room"
-	CodeFailed      = "failed"
-	CodeKeyMismatch = "key_mismatch"
+	CodeNoRoom       = "no_room"
+	CodeFailed       = "failed"
+	CodeKeyMismatch  = "key_mismatch"
+	CodeBusy         = "workspace_busy"
+	CodeNoSpace      = "no_space"
+	CodeBadBackup    = "bad_backup"
+	CodeNewerVersion = "newer_version"
 )
 
 // Cloud is the backup store of the account. *cloudlink.Service satisfies it.
@@ -86,6 +93,34 @@ type Options struct {
 	Dial     moves.Dialer
 	Usage    Usage // nil: a backup does not name the needs of the workspace
 	Now      func() time.Time
+
+	// A restore needs all of these.
+	Runs      Runs
+	Chats     Chats
+	Apps      Apps
+	Pauses    *pauses.Service
+	Schedules *schedule.Service
+
+	// Tests only: the free disk, and a fault at a step of a restore.
+	Volume      func(dir string) (platform.Volume, error)
+	FailRestore func(step string) error
+}
+
+// Runs stops a run. *runs.Service satisfies it.
+type Runs interface {
+	Kill(ctx context.Context, runID string) error
+}
+
+// Chats ends the session of a chat. *assistant.Manager satisfies it.
+type Chats interface {
+	Close(ctx context.Context, convID string) error
+}
+
+// Apps holds the apps of a workspace during a restore. *apps.Service satisfies it.
+type Apps interface {
+	Hold(ctx context.Context, workspaceID string) (release func(), err error)
+	LockData(ctx context.Context, workspaceID string) (unlock func(), err error)
+	Adopt(ctx context.Context, workspaceID string) error
 }
 
 // Service owns the backups of this machine.
@@ -107,6 +142,9 @@ type Service struct {
 	account   cloudlink.BackupSets // the last answer of the cloud
 	accountAt time.Time
 
+	listMu sync.Mutex
+	lists  []fileList // the last file lists of backups, the newest last
+
 	// sent are the packs that a backup sent and did not commit. Only the
 	// operation in progress uses it.
 	sent map[string][]format.PieceRef
@@ -116,6 +154,9 @@ type Service struct {
 func New(st *store.Store, ws *workspaces.Service, o Options) *Service {
 	if o.Now == nil {
 		o.Now = time.Now
+	}
+	if o.Volume == nil {
+		o.Volume = platform.VolumeOf
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Service{
@@ -130,11 +171,13 @@ func (s *Service) Close() {
 	s.wg.Wait()
 }
 
-// Fault is the reason of a failed backup.
+// Fault is the reason of a failed backup or restore.
 type Fault struct {
 	Code      string `json:"code"`
 	Message   string `json:"message"`
 	NeedBytes int64  `json:"need_bytes,omitempty"`
+	FreeBytes int64  `json:"free_bytes,omitempty"`
+	Runs      int    `json:"runs,omitempty"` // the runs and chats that work
 }
 
 func (f *Fault) Error() string { return f.Message }
@@ -440,14 +483,9 @@ func (s *Service) Days(ctx context.Context, set string) ([]Day, error) {
 	if err != nil {
 		return nil, err
 	}
-	first := s.opts.Now().AddDate(0, 0, -30).Format(time.DateOnly)
 	out := make([]Day, 0, len(list))
 	for _, b := range list {
-		d := Day{ID: b.ID, TakenAt: b.TakenAt, Day: b.Day, NewBytes: b.NewBytes, Group: "day"}
-		if b.Day < first {
-			d.Group = "month"
-		}
-		out = append(out, d)
+		out = append(out, s.day(b))
 	}
 	return out, nil
 }
@@ -646,15 +684,20 @@ func kindOf(set string) string {
 const (
 	KindBackup   = "backup"
 	KindSaveFile = "save_file"
+	KindRestore  = "restore"
 
 	OpRunning  = "running"
 	OpDone     = "done"
 	OpFailed   = "failed"
 	OpCanceled = "canceled"
 
-	PhasePack = "pack"
-	PhaseSend = "send"
-	PhaseDone = "done"
+	PhaseBackupFirst = "backup_first"
+	PhasePack        = "pack"
+	PhaseSend        = "send"
+	PhaseGet         = "get"
+	PhaseCheck       = "check"
+	PhaseReplace     = "replace"
+	PhaseDone        = "done"
 
 	itemWaiting = "waiting"
 )

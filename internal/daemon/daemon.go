@@ -599,7 +599,9 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	c.Backup = backup.New(st, ws, backup.Options{
 		Cloud: cl, Entitled: func() bool { return cl.Entitlement().Has(entitle.Backup) },
 		Machines: c.Machines, Dial: c.Links.Dial, Usage: r, Now: opts.Now,
+		Runs: r, Chats: chats{c}, Apps: appsSvc, Pauses: pz, Schedules: sched,
 	})
+	r.SetWorkspaceGate(c.workspaceGate)
 	sec.SetJobs(secretJobs{c: c})
 	cl.WithCapabilities(c.Machines)
 	cl.WithOnChange(c.reselectEmail)
@@ -724,6 +726,7 @@ func (c *ControlPlane) buildAssistant(cfg *config.Config, ws *workspaces.Service
 			Host:         c.Runs.SessionHost,
 			Log:          c.log,
 		})
+	c.asst.SetWorkspaceGate(c.workspaceGate)
 	conv.WithAssistant(c.asst)
 	c.Runs.SetTrebiMCP(c.asst.TrebiMCP)
 	c.asst.OnTurnEnd(c.onAssistantTurnEnd)
@@ -781,6 +784,12 @@ func newAlerts(st *store.Store, opts Options, cfg *config.Config, aopts alerts.O
 func (c *ControlPlane) Start(parent context.Context) {
 	ctx, cancel := context.WithCancel(parent)
 	c.cancel = cancel
+	// A restore that a stop cut ends before anything reads its workspace.
+	if !c.Opts.Shadow {
+		if err := c.Backup.RecoverRestores(ctx); err != nil {
+			c.log.Error("restore recover", "err", err)
+		}
+	}
 	if !c.Opts.Shadow && c.Folders != nil {
 		if err := c.Folders.Repair(ctx); err != nil {
 			c.log.Error("folder apps repair", "err", err)
