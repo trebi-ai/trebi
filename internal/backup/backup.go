@@ -191,6 +191,19 @@ type Fault struct {
 
 func (f *Fault) Error() string { return f.Message }
 
+// Details gives the facts that a person needs to go on.
+func (f *Fault) Details() map[string]any {
+	switch f.Code {
+	case CodeBusy:
+		return map[string]any{"runs": f.Runs}
+	case CodeTaken:
+		return map[string]any{"machine": f.Machine, "online": f.Online}
+	case CodeNoSpace:
+		return map[string]any{"need_bytes": f.NeedBytes, "free_bytes": f.FreeBytes}
+	}
+	return map[string]any{}
+}
+
 // States of a Status.
 const (
 	StateOff     = "off"

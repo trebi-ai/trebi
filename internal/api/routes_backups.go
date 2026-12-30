@@ -16,6 +16,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/entitle"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/machines"
+	"github.com/trebi-ai/trebi/internal/moves"
 	"github.com/trebi-ai/trebi/internal/tools"
 )
 
@@ -31,6 +32,12 @@ func (s *Server) routeBackups(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/backups/ops/{id}", s.handleBackupOp)
 	mux.HandleFunc("POST /v1/backups/ops/{id}/cancel", s.handleBackupCancel)
 	mux.HandleFunc("POST /v1/backups/files", s.handleBackupFileSave)
+	mux.HandleFunc("GET /v1/backups/sets/{set}/days/{id}", s.handleBackupDay)
+	mux.HandleFunc("GET /v1/backups/sets/{set}/days/{id}/files/{part}", s.handleBackupDayFiles)
+	mux.HandleFunc("POST /v1/backups/files/open", s.handleBackupFileOpen)
+	mux.HandleFunc("POST /v1/backups/restore", s.handleBackupRestore)
+	mux.HandleFunc("GET /v1/backups/needs", s.handleBackupNeeds)
+	mux.HandleFunc("POST /v1/backups/start", s.handleBackupStart)
 
 	// Only a person on this machine gets the recovery key, or a file that it opens.
 	mux.HandleFunc("GET /v1/backups/files/{op}", s.byPerson(s.handleBackupFile))
@@ -68,8 +75,11 @@ func writeBackupErr(w http.ResponseWriter, err error) {
 	errors.As(err, &api)
 	var busy *cloudlink.RetryAfterError
 	var down *url.Error
+	var fault *backup.Fault
 	cloudCode := func(code string) bool { return api != nil && api.Code == code }
 	switch {
+	case errors.As(err, &fault):
+		writeErrDetails(w, http.StatusConflict, fault.Code, fault.Message, fault.Details())
 	case errors.Is(err, backup.ErrInvalid):
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
 	case errors.Is(err, sql.ErrNoRows), cloudCode("not_found"):
@@ -84,7 +94,7 @@ func writeBackupErr(w http.ResponseWriter, err error) {
 		writeErr(w, http.StatusConflict, "key_missing", "This machine has no recovery key.")
 	case errors.Is(err, backup.ErrKeyMismatch), cloudCode(cloudlink.CodeKeyMismatch):
 		writeErr(w, http.StatusConflict, "key_mismatch", "Another recovery key made the backups of this account.")
-	case errors.Is(err, backup.ErrBusy), errors.Is(err, backup.ErrArchived):
+	case errors.Is(err, backup.ErrBusy), errors.Is(err, backup.ErrArchived), errors.Is(err, moves.ErrInFlight), errors.Is(err, moves.ErrNoFolder):
 		writeErr(w, http.StatusConflict, "conflict", err.Error())
 	case errors.Is(err, cloudlink.ErrNotLinked):
 		writeErr(w, http.StatusConflict, "not_linked", "Link this machine to Trebi Cloud first.")
@@ -214,6 +224,55 @@ func (s *Server) handleBackupFile(w http.ResponseWriter, r *http.Request) {
 	h.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
 	h.Set("X-Content-Type-Options", "nosniff")
 	http.ServeContent(w, r, name, time.Time{}, f)
+}
+
+func (s *Server) handleBackupDay(w http.ResponseWriter, r *http.Request) {
+	day, err := s.backup.DayDetail(r.Context(), r.PathValue("set"), r.PathValue("id"))
+	writeBackup(w, http.StatusOK, day, err)
+}
+
+func (s *Server) handleBackupDayFiles(w http.ResponseWriter, r *http.Request) {
+	files, err := s.backup.Files(r.Context(), r.PathValue("set"), r.PathValue("id"), r.PathValue("part"), r.URL.Query().Get("after"))
+	writeBackup(w, http.StatusOK, files, err)
+}
+
+// handleBackupFileOpen tells what a backup file holds. The body is a path on
+// this machine as JSON, or the file that a person sends from the browser.
+func (s *Server) handleBackupFileOpen(w http.ResponseWriter, r *http.Request) {
+	if ct, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); ct == "application/octet-stream" {
+		s.byPerson(func(w http.ResponseWriter, r *http.Request) {
+			file, err := s.backup.OpenUpload(r.Context(), r.Body)
+			writeBackup(w, http.StatusOK, file, err)
+		})(w, r)
+		return
+	}
+	var body struct {
+		Path string `json:"path"`
+	}
+	if !decodeBody(w, r, &body) {
+		return
+	}
+	file, err := s.backup.OpenFile(r.Context(), body.Path)
+	writeBackup(w, http.StatusOK, file, err)
+}
+
+func (s *Server) handleBackupRestore(w http.ResponseWriter, r *http.Request) {
+	var req backup.RestoreRequest
+	if !decodeBody(w, r, &req) {
+		return
+	}
+	op, err := s.backup.Restore(r.Context(), req)
+	writeBackup(w, http.StatusAccepted, op, err)
+}
+
+func (s *Server) handleBackupNeeds(w http.ResponseWriter, r *http.Request) {
+	needs, err := s.backup.Needs(r.Context())
+	writeBackup(w, http.StatusOK, needs, err)
+}
+
+func (s *Server) handleBackupStart(w http.ResponseWriter, r *http.Request) {
+	started, err := s.backup.StartWorkspaces(r.Context())
+	writeBackup(w, http.StatusOK, map[string]any{"started": started}, err)
 }
 
 func (s *Server) handleBackupReset(w http.ResponseWriter, r *http.Request) {

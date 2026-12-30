@@ -381,6 +381,7 @@ func New(st *store.Store, opts Options) *Server {
 	s.bindMachines()
 	s.backup = backup.New(st, ws, backup.Options{
 		Cloud: cl, Entitled: func() bool { return cl.Entitlement().Has(entitle.Backup) }, Machines: s.machines, Dial: s.links.Dial, Usage: r,
+		Pauses: s.pauses, Schedules: s.sched,
 	})
 	s.chains = chains.NewService(st, ws, s.conv, r, s.requests, slog.Default().With("source", "chains"))
 	l.WithSteps(q, s.chains)

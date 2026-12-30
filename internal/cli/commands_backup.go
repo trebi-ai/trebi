@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -21,6 +22,13 @@ import (
 func backupCommand() *cli.Command {
 	jsonFlag := []cli.Flag{&cli.BoolFlag{Name: "json", Usage: "emit JSON"}}
 	inWorkspace := append([]cli.Flag{&cli.StringFlag{Name: "workspace", Aliases: []string{"w"}, Usage: "workspace id/name"}}, jsonFlag...)
+	restoreFlags := append([]cli.Flag{
+		&cli.StringSliceFlag{Name: "part", Usage: "only this agent, or shared for the other files (repeatable)"},
+		&cli.BoolFlag{Name: "stop-runs", Usage: "stop the runs and chats that work now"},
+		&cli.BoolFlag{Name: "take-over", Usage: "take the workspace from the machine that has it; that machine stops it"},
+		&cli.BoolFlag{Name: "start", Usage: "start the jobs at the end; without it they wait for trebi backup start"},
+		forceFlag("required; replaces the present state of the workspace"),
+	}, jsonFlag...)
 	return &cli.Command{
 		Name:  "backup",
 		Usage: "nightly backups of the workspaces in Trebi Cloud, locked with a recovery key",
@@ -41,6 +49,14 @@ func backupCommand() *cli.Command {
 			{Name: "op", Usage: "show one backup operation", ArgsUsage: "<id>", Flags: jsonFlag, Action: backupOpAction(request.BuildBackupOp)},
 			{Name: "cancel", Usage: "stop a backup operation", ArgsUsage: "<id>", Flags: jsonFlag, Action: backupOpAction(request.BuildBackupCancel)},
 			{Name: "save-file", Usage: "write the workspace (-w) to one locked file", ArgsUsage: "<path>", Flags: inWorkspace, Action: runBackupSaveFile},
+			{Name: "day", Usage: "show what changed since one backup, for each agent", ArgsUsage: "<set> <day>", Flags: jsonFlag, Action: runBackupDay},
+			{Name: "files", Usage: "list the files that one backup holds of an agent, or of the shared files", ArgsUsage: "<set> <day> <agent|shared>",
+				Flags: append([]cli.Flag{&cli.StringFlag{Name: "after", Usage: "start after this path"}}, jsonFlag...), Action: runBackupFiles},
+			{Name: "restore", Usage: "put back workspaces, or agents of one workspace", ArgsUsage: "<set>...",
+				Flags: append([]cli.Flag{&cli.StringFlag{Name: "day", Usage: "a backup id or a date; the default is the newest backup"}}, restoreFlags...), Action: runBackupRestore},
+			{Name: "restore-file", Usage: "put back the workspace of a locked file", ArgsUsage: "<path>", Flags: restoreFlags, Action: runBackupRestoreFile},
+			{Name: "needs", Usage: "list what the restored workspaces need on this machine", Flags: jsonFlag, Action: runBackupNeeds},
+			{Name: "start", Usage: "start the jobs of the restored workspaces", Flags: jsonFlag, Action: runBackupStart},
 			{Name: "key", Usage: "the recovery key; only for a person in a terminal", Commands: []*cli.Command{
 				{Name: "show", Usage: "show the recovery key, and make it when there is none", Action: runBackupKeyShow},
 				{Name: "enter", Usage: "enter the recovery key of the account; it asks for the key", Action: runBackupKeyEnter},
@@ -183,6 +199,117 @@ func runBackupSaveFile(_ context.Context, c *cli.Command) error {
 		return err
 	}
 	return show(c, request.BuildBackupSaveFile(ws, path), printBackupOp)
+}
+
+func runBackupDay(_ context.Context, c *cli.Command) error {
+	if c.Args().Len() != 2 {
+		return errors.New("usage: trebi backup day <set> <day>")
+	}
+	return show(c, request.BuildBackupDay(c.Args().Get(0), c.Args().Get(1)), func(w io.Writer, d backup.DayDetail) error {
+		fmt.Fprintf(w, "Backup %s of %s\nSince then: %d runs, %d files changed. %d runs or chats work now.\n",
+			d.ID, backupTime(&d.TakenAt), d.Compare.RunsSince, d.Compare.FilesChanged, d.Compare.RunningNow)
+		tbl := newTable(w, []string{"Part", "Files changed"})
+		for _, p := range d.Parts {
+			n := "-"
+			if p.FilesChanged != nil {
+				n = strconv.Itoa(*p.FilesChanged)
+			}
+			tbl.AppendRow(table.Row{p.Name, n})
+		}
+		renderTable(tbl)
+		return nil
+	})
+}
+
+func runBackupFiles(_ context.Context, c *cli.Command) error {
+	if c.Args().Len() != 3 {
+		return errors.New("usage: trebi backup files <set> <day> <agent|shared>")
+	}
+	return show(c, request.BuildBackupFiles(c.Args().Get(0), c.Args().Get(1), c.Args().Get(2), c.String("after")), func(w io.Writer, f backup.Files) error {
+		tbl := newTable(w, []string{"File", "Size", "Changed"})
+		for _, x := range f.Files {
+			tbl.AppendRow(table.Row{x.Path, backupSize(x.Size), backupTime(&x.ModifiedAt)})
+		}
+		renderTable(tbl)
+		if f.Next != "" {
+			fmt.Fprintf(w, "More files: --after %q\n", f.Next)
+		}
+		return nil
+	})
+}
+
+func runBackupRestore(_ context.Context, c *cli.Command) error {
+	if !c.Args().Present() {
+		return errors.New("usage: trebi backup restore <set>... [--day <day>] --force")
+	}
+	items := []map[string]any{}
+	for _, set := range c.Args().Slice() {
+		items = append(items, map[string]any{"set": set, "day": c.String("day")})
+	}
+	return backupRestore(c, "puts back "+strings.Join(c.Args().Slice(), ", "), map[string]any{"items": items})
+}
+
+// runBackupRestoreFile reads the file first, so that the question names the workspace.
+func runBackupRestoreFile(_ context.Context, c *cli.Command) error {
+	path := c.Args().First()
+	if path == "" {
+		return errors.New("usage: trebi backup restore-file <path> --force")
+	}
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return err
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	var file backup.OpenedFile
+	if err := client.DoHTTP(request.BuildBackupFileOpen(path), &file); err != nil {
+		return err
+	}
+	if !file.KeyOK {
+		return errors.New("the recovery key of this machine does not open this file: a person enters the key in Settings, Backups")
+	}
+	return backupRestore(c, "puts back "+file.Sets[0].Name+" from "+backupTime(file.Sets[0].LastAt), map[string]any{"file": path})
+}
+
+func backupRestore(c *cli.Command, what string, body map[string]any) error {
+	confirm, err := confirmed(c, what+"; the later changes of a workspace on this machine go away")
+	if err != nil {
+		return err
+	}
+	if parts := c.StringSlice("part"); len(parts) > 0 {
+		body["parts"] = parts
+	}
+	body["keep_paused"], body["stop_runs"], body["take_over"] = !c.Bool("start"), c.Bool("stop-runs"), c.Bool("take-over")
+	return show(c, request.BuildBackupRestore(body, confirm), printBackupOp)
+}
+
+func runBackupNeeds(_ context.Context, c *cli.Command) error {
+	return show(c, request.BuildBackupNeeds(), func(w io.Writer, n backup.Needs) error {
+		tbl := newTable(w, []string{"Need", "Detail", "Done"})
+		for _, x := range n.Needs {
+			done := "no"
+			if x.Done {
+				done = "yes"
+			}
+			tbl.AppendRow(table.Row{x.Title, x.Detail, done})
+		}
+		renderTable(tbl)
+		if len(n.Paused) > 0 {
+			fmt.Fprintf(w, "%d workspaces wait. Start them with: trebi backup start\n", len(n.Paused))
+		}
+		return nil
+	})
+}
+
+func runBackupStart(_ context.Context, c *cli.Command) error {
+	return show(c, request.BuildBackupStart(), func(w io.Writer, body struct {
+		Started []string `json:"started"`
+	}) error {
+		fmt.Fprintf(w, "Started %d workspaces.\n", len(body.Started))
+		return nil
+	})
 }
 
 func runBackupKeyShow(_ context.Context, c *cli.Command) error {

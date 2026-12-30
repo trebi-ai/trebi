@@ -2032,6 +2032,26 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 			"save_file": act("POST /v1/backups/files", Input{"workspace_id": "ws1", "path": "/Volumes/Disk/ws1.trebi-backup"}, func(r *reader) request.HTTPRequest {
 				return request.BuildBackupSaveFile(r.reqStr("workspace_id"), r.str("path"))
 			}),
+			"day": act("GET /v1/backups/sets/{set}/days/{id}", Input{"set": "ws1", "day": "01ABC"}, func(r *reader) request.HTTPRequest {
+				req := r.reqStrs("set", "day")
+				return request.BuildBackupDay(req[0], req[1])
+			}),
+			"files": act("GET /v1/backups/sets/{set}/days/{id}/files/{part}", Input{"set": "ws1", "day": "01ABC", "part": "support"}, func(r *reader) request.HTTPRequest {
+				req := r.reqStrs("set", "day", "part")
+				return request.BuildBackupFiles(req[0], req[1], req[2], r.str("after"))
+			}),
+			"open_file": idReq("POST /v1/backups/files/open", "path", "/Volumes/Disk/ws1.trebi-backup", request.BuildBackupFileOpen),
+			"restore": func() Action {
+				e := actSamples("POST /v1/backups/restore", Input{"items": []any{map[string]any{"set": "ws1", "day": "2026-12-26"}}, "confirm": true},
+					[]Input{{"file": "/Volumes/Disk/ws1.trebi-backup", "parts": []any{"support"}, "stop_runs": true, "take_over": true, "keep_paused": false, "confirm": true}},
+					func(r *reader) request.HTTPRequest {
+						return request.BuildBackupRestore(r.pick("items", "file", "parts", "keep_paused", "stop_runs", "take_over"), r.flag("confirm"))
+					})
+				e.Destructive = true
+				return e
+			}(),
+			"needs": act("GET /v1/backups/needs", Input{}, func(*reader) request.HTTPRequest { return request.BuildBackupNeeds() }),
+			"start": act("POST /v1/backups/start", Input{}, func(*reader) request.HTTPRequest { return request.BuildBackupStart() }),
 		},
 
 		"queue": {
