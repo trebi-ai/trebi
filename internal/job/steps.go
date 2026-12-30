@@ -193,6 +193,9 @@ const MaxStepInput = 1 << 20
 // RuntimeSteps is the runtime of a job that holds steps in place of a prompt.
 const RuntimeSteps = "steps"
 
+// actionRunScript is the browser action whose input script runs as code.
+const actionRunScript = "run_script"
+
 // StepWhenID is the id of the step row of a when: gate. A step cannot use it.
 const StepWhenID = "when"
 
@@ -379,6 +382,52 @@ func (l Steps) Get(id string) (Step, int, bool) {
 		}
 	}
 	return Step{}, 0, false
+}
+
+// MapText gives a deep copy of the steps in which each text went through fn.
+// path is steps.<id>.<key>. raw is true for a text that a program, an
+// expression, or Trebi reads, and false for a text that a person or an agent
+// reads. The ids, the time limits, and the fixed words of a step do not go
+// through fn.
+func (l Steps) MapText(fn func(path, text string, raw bool) string) Steps {
+	if l == nil {
+		return nil
+	}
+	out := make(Steps, len(l))
+	for i, s := range l {
+		at, _ := stepPos(i, s.ID)
+		runsScript := s.Action == actionRunScript
+		for _, k := range []struct {
+			key  string
+			text *string
+			raw  bool
+		}{
+			{"name", &s.Name, false}, {"run", &s.Run, true}, {"match", &s.Match, true}, {"extract", &s.Extract, true},
+			{"prompt", &s.Prompt, false}, {"harness", &s.Harness.Name, true}, {"harness.model", &s.Harness.Model, true},
+			{"harness.effort", &s.Harness.Effort, true}, {"model", &s.Model, true}, {"job", &s.Job, true}, {"ask", &s.Ask, false},
+			{"connection", &s.Connection, true}, {"action", &s.Action, true}, {"if", &s.If, true}, {"cwd", &s.Cwd, true},
+		} {
+			if *k.text != "" {
+				*k.text = fn(at+"."+k.key, *k.text, k.raw)
+			}
+		}
+		s.Options = slices.Clone(s.Options)
+		for n, o := range s.Options {
+			s.Options[n] = fn(fmt.Sprintf("%s.options[%d]", at, n), o, false)
+		}
+		s.Inputs = slices.Clone(s.Inputs)
+		for n, in := range s.Inputs {
+			s.Inputs[n] = in.mapText(at+".inputs."+in.Name, runsScript && in.Name == "script", fn)
+		}
+		s.Env = maps.Clone(s.Env)
+		for _, k := range slices.Sorted(maps.Keys(s.Env)) {
+			s.Env[k] = fn(at+".env."+k, s.Env[k], true)
+		}
+		s.AllowExit, s.Retry.OnExit = slices.Clone(s.AllowExit), slices.Clone(s.Retry.OnExit)
+		s.Outputs, s.faults = slices.Clone(s.Outputs), slices.Clone(s.faults)
+		out[i] = s
+	}
+	return out
 }
 
 // UnmarshalYAML reads a list of steps in file order. A fault in one step
@@ -609,6 +658,37 @@ func (s Step) InputValues(v StdinValues) (map[string]any, error) {
 		obj[in.Name] = val
 	}
 	return obj, nil
+}
+
+// mapText is MapText for one input. script is true for an input that runs as
+// code.
+func (in StepInput) mapText(path string, script bool, fn func(path, text string, raw bool) string) StepInput {
+	if in.Ref != "" {
+		in.Ref = fn(path, in.Ref, true)
+	}
+	entry := func(path string, v any) any {
+		if text, ok := v.(string); ok {
+			return fn(path, text, script || readsAsRef(v))
+		}
+		return v
+	}
+	switch x := in.Value.(type) {
+	case string:
+		in.Value = fn(path, x, script)
+	case []any:
+		list := slices.Clone(x)
+		for i, v := range list {
+			list[i] = entry(fmt.Sprintf("%s[%d]", path, i), v)
+		}
+		in.Value = list
+	case map[string]any:
+		m := maps.Clone(x)
+		for _, k := range slices.Sorted(maps.Keys(m)) {
+			m[k] = entry(path+"."+k, m[k])
+		}
+		in.Value = m
+	}
+	return in
 }
 
 // forced reports whether the literal reads as another value in the file, so

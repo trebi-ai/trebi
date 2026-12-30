@@ -480,6 +480,62 @@ func TestOutputsValidate(t *testing.T) {
 	}
 }
 
+func TestStepsMapText(t *testing.T) {
+	t.Parallel()
+	// The keys that hold no text for MapText: an id, a number, or a fixed word.
+	other := []string{"id", "allow_exit", "prompt_file", "answer", "no_answer", "outputs", "retry", "timeout", "on_fail", "repairs"}
+	source := func() job.Steps {
+		return job.Steps{{
+			ID: "a", Name: "name", Run: "run", Match: "match", Extract: "extract", Prompt: "prompt",
+			Harness: job.HarnessSpec{Name: "codex", Model: "gpt", Effort: "high"}, Model: "model", Job: "job", Ask: "ask",
+			Options: []string{"one", "two"}, Connection: "browser", Action: "run_script", If: "if", Cwd: "cwd",
+			Env: map[string]string{"A": "env"},
+			Inputs: job.StepInputs{
+				{Name: "ref", Ref: "run.id"}, {Name: "text", Value: "run.id"}, {Name: "n", Value: 3}, {Name: "script", Value: "code"},
+				{Name: "list", Value: []any{"x", "run.id", 1.5}}, {Name: "map", Value: map[string]any{"k": "x", "r": "run.id"}},
+			},
+		}, {Run: "last"}}
+	}
+	steps, raw, seen := source(), map[string]bool{}, map[string]bool{"id": true}
+	got := steps.MapText(func(path, text string, r bool) string {
+		if _, twice := raw[path]; twice {
+			t.Errorf("%s: two visits", path)
+		}
+		raw[path] = r
+		if key, ok := strings.CutPrefix(path, "steps.a."); ok {
+			key, _, _ = strings.Cut(key, ".")
+			key, _, _ = strings.Cut(key, "[")
+			seen[key] = true
+		}
+		return "<" + text + ">"
+	})
+	want := map[string]bool{
+		"steps.a.name": false, "steps.a.prompt": false, "steps.a.ask": false, "steps.a.options[0]": false, "steps.a.options[1]": false,
+		"steps.a.inputs.text": false, "steps.a.inputs.list[0]": false, "steps.a.inputs.map.k": false,
+		"steps.a.run": true, "steps.a.match": true, "steps.a.extract": true, "steps.a.if": true, "steps.a.cwd": true, "steps.a.env.A": true,
+		"steps.a.harness": true, "steps.a.harness.model": true, "steps.a.harness.effort": true, "steps.a.model": true, "steps.a.job": true,
+		"steps.a.connection": true, "steps.a.action": true,
+		"steps.a.inputs.ref": true, "steps.a.inputs.script": true, "steps.a.inputs.list[1]": true, "steps.a.inputs.map.r": true,
+		"steps[1].run": true,
+	}
+	if !reflect.DeepEqual(raw, want) {
+		t.Errorf("visits %v\nwant   %v", raw, want)
+	}
+	for _, f := range reflect.VisibleFields(reflect.TypeFor[job.Step]()) {
+		key, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		if f.IsExported() && !seen[key] && !slices.Contains(other, key) {
+			t.Errorf("MapText does not visit the step key %s", key)
+		}
+	}
+	if !reflect.DeepEqual(steps, source()) {
+		t.Errorf("the source changed: %+v", steps)
+	}
+	if s := got[0]; s.Run != "<run>" || s.Env["A"] != "<env>" || s.Options[1] != "<two>" || s.Inputs[0].Ref != "<run.id>" ||
+		!reflect.DeepEqual(s.Inputs[4].Value, []any{"<x>", "<run.id>", 1.5}) || got[1].Run != "<last>" {
+		t.Errorf("result %+v", got)
+	}
+}
+
 func TestStepsRoundTrip(t *testing.T) {
 	t.Parallel()
 	first := parseStepsJob(t, stepsYAML).Steps

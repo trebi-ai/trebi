@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"path"
 	"slices"
 	"sort"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/trebi-ai/trebi/internal/job"
+	"github.com/trebi-ai/trebi/internal/secrets"
 	"gopkg.in/yaml.v3"
 )
 
@@ -31,14 +33,14 @@ const (
 )
 
 var (
-	templateKeys = []string{"id", "title", "description", "agent_description", "icon", "tags", "inputs", "defaults", "memory", "from"}     //nolint:gochecknoglobals // static key list
-	inputKeys    = []string{"key", "label", "type", "help", "default", "required"}                                                         //nolint:gochecknoglobals // static key list
-	defaultsKeys = []string{"harness", "kit"}                                                                                              //nolint:gochecknoglobals // static key list
-	kitKeys      = []string{"connectors", "skills", "skill_policy"}                                                                        //nolint:gochecknoglobals // static key list
-	fromKeys     = []string{"source", "name", "revision", "version", "kind", "url"}                                                        //nolint:gochecknoglobals // static key list
-	jobKeys      = []string{"title", "description", "suggested_triggers", "inputs", "harness", "connectors", "skills", "memory", "report"} //nolint:gochecknoglobals // static key list
-	triggerKeys  = []string{"cron", "every", "timezone"}                                                                                   //nolint:gochecknoglobals // static key list
-	inputTypes   = []string{"string", "text", "folder", "file"}                                                                            //nolint:gochecknoglobals // static key list
+	templateKeys = []string{"id", "title", "description", "agent_description", "icon", "tags", "inputs", "defaults", "memory", "from"}                                    //nolint:gochecknoglobals // static key list
+	inputKeys    = []string{"key", "label", "type", "help", "default", "required"}                                                                                        //nolint:gochecknoglobals // static key list
+	defaultsKeys = []string{"harness", "kit"}                                                                                                                             //nolint:gochecknoglobals // static key list
+	kitKeys      = []string{"connectors", "skills", "skill_policy"}                                                                                                       //nolint:gochecknoglobals // static key list
+	fromKeys     = []string{"source", "name", "revision", "version", "kind", "url"}                                                                                       //nolint:gochecknoglobals // static key list
+	jobKeys      = []string{"title", "description", "suggested_triggers", "inputs", "steps", "outputs", "on_fail", "harness", "connectors", "skills", "memory", "report"} //nolint:gochecknoglobals // static key list
+	triggerKeys  = []string{"cron", "every", "timezone"}                                                                                                                  //nolint:gochecknoglobals // static key list
+	inputTypes   = []string{"string", "text", "folder", "file"}                                                                                                           //nolint:gochecknoglobals // static key list
 )
 
 // InvalidError is the error of a template folder that the loader refuses.
@@ -250,6 +252,9 @@ type fileJob struct {
 	Description       string            `yaml:"description"`
 	SuggestedTriggers []job.TriggerYAML `yaml:"suggested_triggers"`
 	Inputs            job.Inputs        `yaml:"inputs"`
+	Steps             job.Steps         `yaml:"steps"`
+	Outputs           job.Outputs       `yaml:"outputs"`
+	OnFail            job.OnFail        `yaml:"on_fail"`
 	Harness           job.HarnessSpec   `yaml:"harness"`
 	Connectors        any               `yaml:"connectors"`
 	Skills            any               `yaml:"skills"`
@@ -281,6 +286,83 @@ func (l *loader) jobs(t *Template, fsys fs.FS) {
 		}
 		t.Jobs = append(t.Jobs, l.job(e.Name(), file, data, sub))
 	}
+	for i := range t.Jobs {
+		l.steps(t, &t.Jobs[i])
+	}
+}
+
+// steps checks the steps of a job as those of a normal job, with a sample
+// value for each placeholder.
+func (l *loader) steps(t *Template, j *Job) {
+	file := path.Join(DirJobs, j.Name, FileJob)
+	if j.Steps == nil {
+		if len(j.Outputs) > 0 {
+			l.bad(file, "outputs", "outputs needs steps")
+		}
+		if j.OnFail != "" {
+			l.bad(file, "on_fail", "on_fail needs steps")
+		}
+		return
+	}
+	if len(j.Steps) == 0 {
+		l.bad(file, "steps", "add a step, or remove steps")
+	}
+	if j.Harness.Name != "" {
+		l.bad(file, "harness", "a step job has no harness; set the harness on the prompt step")
+	}
+	l.stepLinks(t, j, file)
+	sample := j.Steps.MapText(func(key, text string, raw bool) string {
+		if !raw {
+			return placeholderRe.ReplaceAllString(text, "sample $1")
+		}
+		if m := placeholderRe.FindString(text); m != "" {
+			l.bad(file, key, "%s does not work here; use an input of the step", m)
+		}
+		return text
+	})
+	probe := job.Job{Kind: "job", Runtime: job.RuntimeSteps, Owner: j.Name, Inputs: j.Inputs,
+		Steps: sample, Outputs: j.Outputs, OnFail: j.OnFail}
+	for _, is := range probe.Issues(false) {
+		if is.Severity == job.SeverityError && !strings.HasPrefix(is.Path, "inputs.") { // job() reports the inputs
+			l.bad(file, is.Path, "%s", is.Message)
+		}
+	}
+}
+
+// stepLinks checks what the steps use outside themselves: a file, a job, a
+// connection, and a secret. A template step gets no approval, so it reads no
+// secret.
+func (l *loader) stepLinks(t *Template, j *Job, file string) {
+	connections := []string{job.EmailConnector, job.RecordsConnector}
+	if d, err := job.JobLinkDefaults(j.Harness, j.Connectors, j.Skills); err == nil {
+		connections = append(connections, d.Connectors...)
+	}
+	connections = append(connections, job.KitLinkDefaults(t.Defaults.Harness, t.Defaults.Kit).Connectors...)
+	for _, s := range j.Steps {
+		bad := func(key, format string, args ...any) {
+			l.bad(file, "steps."+s.ID+"."+key, "step "+s.ID+": "+format, args...)
+		}
+		if s.PromptFile != "" {
+			bad("prompt_file", "a template step cannot read a prompt file; use prompt")
+		}
+		if s.Job != "" && t.JobNamed(s.Job) == nil {
+			bad("job", "the job %q is not in this template", s.Job)
+		}
+		if s.Connection != "" && !slices.Contains(connections, s.Connection) {
+			bad("connection", "the connection %q is not in the connectors of the job or the template", s.Connection)
+		}
+		refs, _ := job.Command(s.Run).Refs()
+		for _, r := range refs {
+			if r.Scope == "secrets" {
+				bad("run", "a template step cannot read the secret %s", r.Path)
+			}
+		}
+		for _, k := range slices.Sorted(maps.Keys(s.Env)) {
+			if name, ok := secrets.RefName(s.Env[k]); ok {
+				bad("env."+k, "a template step cannot read the secret %s", name)
+			}
+		}
+	}
 }
 
 func (l *loader) job(name, file string, data []byte, dir fs.FS) Job {
@@ -303,6 +385,7 @@ func (l *loader) job(name, file string, data []byte, dir fs.FS) Job {
 		j.Title = f.Title
 	}
 	j.Description, j.Inputs, j.Harness, j.Connectors, j.Skills = f.Description, f.Inputs, f.Harness, f.Connectors, f.Skills
+	j.Steps, j.Outputs, j.OnFail = f.Steps, f.Outputs, f.OnFail
 	for _, in := range j.Inputs {
 		if err := in.Validate(); err != nil {
 			l.bad(file, "inputs."+in.Name, "%v", err)

@@ -37,6 +37,7 @@ type JobChanges struct {
 	Added           []ManifestJob `json:"added"`
 	Removed         []string      `json:"removed"`
 	PromptChanged   []string      `json:"prompt_changed"`
+	StepsChanged    []string      `json:"steps_changed"` // steps, outputs, or on_fail, or a change between a prompt and steps
 	ReportChanged   []string      `json:"report_changed"`
 	TriggersChanged []string      `json:"triggers_changed"`
 }
@@ -76,7 +77,7 @@ type Changes struct {
 // report files and the skill folders from Dir of each template, when set.
 func Diff(old, next *Template) Changes {
 	c := Changes{
-		Jobs:     JobChanges{Added: []ManifestJob{}, Removed: []string{}, PromptChanged: []string{}, ReportChanged: []string{}, TriggersChanged: []string{}},
+		Jobs:     JobChanges{Added: []ManifestJob{}, Removed: []string{}, PromptChanged: []string{}, StepsChanged: []string{}, ReportChanged: []string{}, TriggersChanged: []string{}},
 		Inputs:   InputChanges{Added: []Input{}, Removed: []string{}, Changed: []string{}},
 		Defaults: DefaultChanges{ConnectorsAdded: []string{}, ConnectorsRemoved: []string{}},
 		Skills:   NameChanges{Added: []string{}, Removed: []string{}, Changed: []string{}},
@@ -103,6 +104,9 @@ func (c *Changes) diffJobs(old, next *Template) {
 		if oj.Prompt != nj.Prompt {
 			c.Jobs.PromptChanged = append(c.Jobs.PromptChanged, nj.Name)
 		}
+		if stepsText(*oj) != stepsText(nj) {
+			c.Jobs.StepsChanged = append(c.Jobs.StepsChanged, nj.Name)
+		}
 		if !reflect.DeepEqual(oj.SuggestedTriggers, nj.SuggestedTriggers) {
 			c.Jobs.TriggersChanged = append(c.Jobs.TriggersChanged, nj.Name)
 		}
@@ -115,6 +119,12 @@ func (c *Changes) diffJobs(old, next *Template) {
 			c.Jobs.Removed = append(c.Jobs.Removed, oj.Name)
 		}
 	}
+}
+
+// stepsText is the steps of a job as text, with the keys that go with them.
+func stepsText(j Job) string {
+	b, _ := json.Marshal([]any{j.Steps, j.Outputs, j.OnFail})
+	return string(b)
 }
 
 // reportFilesOf is a digest text of the report files of a job: its report

@@ -270,6 +270,29 @@ func TestDiff(t *testing.T) {
 	}
 }
 
+func TestDiffSteps(t *testing.T) {
+	base := func() *Template {
+		return &Template{Jobs: []Job{{Name: "j", Steps: job.Steps{{ID: "a", Run: "one"}}, Outputs: job.Outputs{{Name: "v", Type: "string"}}}, {Name: "p", Prompt: "Do."}}}
+	}
+	for name, tc := range map[string]struct {
+		edit func(n *Template)
+		want []string
+	}{
+		"equal":           {func(*Template) {}, []string{}},
+		"command":         {func(n *Template) { n.Jobs[0].Steps[0].Run = "two" }, []string{"j"}},
+		"output":          {func(n *Template) { n.Jobs[0].Outputs[0].Type = "integer" }, []string{"j"}},
+		"on_fail":         {func(n *Template) { n.Jobs[0].OnFail = job.OnFailAlert }, []string{"j"}},
+		"prompt to steps": {func(n *Template) { n.Jobs[1].Steps = job.Steps{{ID: "a", Run: "x"}} }, []string{"p"}},
+		"steps to prompt": {func(n *Template) { n.Jobs[0].Steps, n.Jobs[0].Outputs = nil, nil }, []string{"j"}},
+	} {
+		next := base()
+		tc.edit(next)
+		if got := Diff(base(), next).Jobs.StepsChanged; !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: steps changed %#v, want %#v", name, got, tc.want)
+		}
+	}
+}
+
 func jobTrigger(every string) job.TriggerYAML { return job.TriggerYAML{Every: every} }
 
 func kitWith(connector string) *job.KitYAML { return &job.KitYAML{Connectors: []string{connector}} }

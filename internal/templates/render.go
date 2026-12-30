@@ -3,6 +3,8 @@ package templates
 import (
 	"regexp"
 	"slices"
+
+	"github.com/trebi-ai/trebi/internal/job"
 )
 
 // RenderVars are the values of the template placeholders.
@@ -41,4 +43,22 @@ func RenderText(text string, in RenderVars) (string, []string) {
 	})
 	slices.Sort(undeclared)
 	return out, undeclared
+}
+
+// RenderSteps fills the placeholders in the texts of the steps that a person
+// or an agent reads. The loader refuses a placeholder in the other texts, so
+// a value never becomes a part of a command. It returns the input keys as
+// RenderText does.
+func RenderSteps(steps job.Steps, in RenderVars) (job.Steps, []string) {
+	var undeclared []string
+	out := steps.MapText(func(_, text string, raw bool) string {
+		if raw {
+			return text
+		}
+		text, keys := RenderText(text, in)
+		undeclared = append(undeclared, keys...)
+		return text
+	})
+	slices.Sort(undeclared)
+	return out, slices.Compact(undeclared)
 }

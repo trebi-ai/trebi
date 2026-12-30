@@ -65,7 +65,8 @@ type From struct {
 }
 
 // Job is one jobs/<job>/JOB.md of a template. Report is the folder in the
-// job folder that holds the report layout, or empty.
+// job folder that holds the report layout, or empty. A job with steps runs
+// them; its Prompt then holds notes for a person.
 type Job struct {
 	Name              string            `json:"name"`
 	Title             string            `json:"title"`
@@ -73,6 +74,9 @@ type Job struct {
 	Prompt            string            `json:"prompt"`
 	SuggestedTriggers []job.TriggerYAML `json:"suggested_triggers"`
 	Inputs            job.Inputs        `json:"inputs,omitempty"`
+	Steps             job.Steps         `json:"steps,omitempty"`
+	Outputs           job.Outputs       `json:"outputs,omitempty"`
+	OnFail            job.OnFail        `json:"on_fail,omitempty"`
 	Harness           job.HarnessSpec   `json:"harness"`
 	Connectors        any               `json:"connectors,omitempty"`
 	Skills            any               `json:"skills,omitempty"`
