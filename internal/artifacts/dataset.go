@@ -58,7 +58,7 @@ const (
 // Operations runs and lists connection operations, and names a connection.
 type Operations interface {
 	Call(ctx context.Context, c connectors.CallOpts) (connectors.CallResult, error)
-	List(ctx context.Context, ws, ref string) ([]connectors.OperationView, error)
+	List(ctx context.Context, ws, ref string, live bool) ([]connectors.OperationView, error)
 	Title(ref string) string
 }
 

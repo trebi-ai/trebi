@@ -111,7 +111,7 @@ func (s *Server) handleOperationsList(w http.ResponseWriter, r *http.Request) {
 	}
 	send, err := ops.SendAction(r.Context(), ws, ref)
 	if ref != job.EmailConnector { // no stored connection has that name
-		list, err = ops.List(r.Context(), ws, ref)
+		list, err = ops.List(r.Context(), ws, ref, false)
 	}
 	if err != nil {
 		writeOperationErr(w, s, err)
@@ -168,7 +168,7 @@ func (s *Server) handleOperationState(w http.ResponseWriter, r *http.Request) {
 		writeOperationErr(w, s, err)
 		return
 	}
-	list, err := ops.List(r.Context(), "", r.PathValue("ref"))
+	list, err := ops.List(r.Context(), "", r.PathValue("ref"), false)
 	if err != nil {
 		writeOperationErr(w, s, err)
 		return

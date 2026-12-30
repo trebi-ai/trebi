@@ -119,7 +119,7 @@ func (s *Service) checkOps(ctx context.Context, ws string, ops []opField) error 
 		list, seen := lists[op.Connection]
 		if !seen && listErr[op.Connection] == nil {
 			var err error
-			if list, err = s.ops.List(ctx, ws, op.Connection); err != nil {
+			if list, err = s.ops.List(ctx, ws, op.Connection, false); err != nil {
 				listErr[op.Connection] = err
 			}
 			lists[op.Connection] = list
@@ -128,7 +128,7 @@ func (s *Service) checkOps(ctx context.Context, ws string, ops []opField) error 
 			errs = append(errs, FieldError{Field: field + ".connection", Message: err.Error()})
 			continue
 		}
-		at := slices.IndexFunc(list, func(o connectors.OperationView) bool { return o.Name == op.Operation })
+		at := slices.IndexFunc(list, func(o connectors.OperationView) bool { return o.Name == op.Operation && !o.Tool })
 		switch {
 		case at < 0:
 			errs = append(errs, FieldError{Field: field + ".operation",
@@ -320,7 +320,7 @@ func (s *Service) label(ctx context.Context, ws string, grants []Grant) {
 		if t := s.ops.Title(g.Connection); t != "" {
 			g.ConnectionLabel = t
 		}
-		ops, err := s.ops.List(ctx, ws, g.Connection)
+		ops, err := s.ops.List(ctx, ws, g.Connection, false)
 		if err != nil {
 			continue
 		}
