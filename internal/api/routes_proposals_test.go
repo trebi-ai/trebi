@@ -40,6 +40,12 @@ func TestAgentMarkdownProposals(t *testing.T) {
 		t.Fatalf("agent patch proposal: %d %v", code, body)
 	}
 
+	for _, bad := range []map[string]any{{"chat_power": "yes"}, {"description": "a\nb"}} {
+		if code, body = doScoped(t, "PATCH", base+"/v1/workspaces/"+wsID+"/agents/cmo", live, bad); code != http.StatusBadRequest || errCode(body) != "validation" {
+			t.Fatalf("bad patch %v: %d %v", bad, code, body)
+		}
+	}
+
 	// Supersede and decide through the human-only API.
 	code, body, _ = doJSON(t, "GET", base+"/v1/proposals?state=pending", nil)
 	if code != http.StatusOK || len(body["proposals"].([]any)) != 1 {
