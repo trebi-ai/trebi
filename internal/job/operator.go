@@ -358,6 +358,9 @@ func normalizeOperatorKeys(path string, fm *Frontmatter) error {
 	if kind == "job" && (fm.Email != nil || fm.Kit != nil || fm.Budget != nil || fm.Report != nil) {
 		return fmt.Errorf("operator keys email, kit, budget, and report are not allowed in JOB.md")
 	}
+	if kind == "job" && fm.ChatPower != nil {
+		return errors.New("chat_power: belongs in AGENT.md")
+	}
 	if err := fm.Budget.normalize(); err != nil {
 		return err
 	}

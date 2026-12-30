@@ -123,6 +123,7 @@ type Frontmatter struct {
 	Artifacts     []ArtifactYAML `yaml:"artifacts,omitempty"`
 	KeepRuns      *int           `yaml:"keep_runs,omitempty"`
 	Related       *bool          `yaml:"related,omitempty"`
+	ChatPower     *bool          `yaml:"chat_power,omitempty"`
 	// Notify is the alert route; Alerts holds the recipients and the group
 	// switches. See internal/notify. Contact is the removed key; Parse
 	// refuses it.
@@ -378,7 +379,9 @@ type Job struct {
 	KeepRuns *int
 	// Related turns the related-now lines of the launches of this owner on
 	// or off; nil takes the key of the owner agent, then defaults.related.
-	Related     *bool
+	Related *bool
+	// ChatPower true starts a new chat of the app with Power on; nil is off.
+	ChatPower   *bool
 	ParseError  string
 	Hash        string
 	Description string
@@ -1194,6 +1197,7 @@ func ParseBytes(filePath string, data []byte) (*Job, error) {
 		Artifacts:      artifacts,
 		KeepRuns:       fm.KeepRuns,
 		Related:        fm.Related,
+		ChatPower:      fm.ChatPower,
 		Hash:           hash,
 		Description:    fm.Description,
 		Folder:         folder,

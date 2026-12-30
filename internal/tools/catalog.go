@@ -2823,12 +2823,12 @@ var jobPatchFields = []string{ //nolint:gochecknoglobals // static field list, n
 }
 
 // agentPatchFields add kit, which only an agent self-patch accepts: the
-// daemon renders it into a proposal, and contacts_other, which belongs in
-// AGENT.md. folder, thread, inputs, outputs, triggers, and team.handoff apply
-// only to a job.
+// daemon renders it into a proposal, and contacts_other and chat_power, which
+// belong in AGENT.md. folder, thread, inputs, outputs, triggers, and
+// team.handoff apply only to a job.
 var agentPatchFields = append(slices.DeleteFunc(slices.Clone(jobPatchFields), func(f string) bool { //nolint:gochecknoglobals // static field list, never mutated
 	return f == "folder" || f == "thread" || f == "inputs" || f == "outputs" || f == "triggers" || f == "team.handoff"
-}), "kit", "contacts_other")
+}), "kit", "contacts_other", "chat_power")
 
 // assistantSetFields are the flat fields assistant.set accepts. They mirror
 // the assistant.Override keys; email and triggers stay YAML-only in
