@@ -88,7 +88,9 @@ func (j *Job) stepCallIssues(sj StepJobs, i int) (*Job, IssueList) {
 			for _, r := range reads {
 				_, field, part := r.step()
 				msg := fmt.Sprintf("%s gives no output %s.", ref, field)
-				if _, ok := target.Outputs.Get(field); ok {
+				if _, ok := target.Outputs.Get(field); ok && part == "" {
+					msg = fmt.Sprintf("the output %s of %s is not a list.", field, ref)
+				} else if ok {
 					msg = fmt.Sprintf("the output %s of %s has no %s: only a list has a count.", field, ref, part)
 				}
 				out = append(out, Issue{Path: joinPath(atK, r.key), Code: CodeStepOutputUnknown, Severity: SeverityError, Message: msg})
@@ -161,8 +163,8 @@ func callInputs(s Step, target *Job, at string) IssueList {
 }
 
 // unknownReads lists the values that step reads from an output of the Job
-// step call, which target does not give: the output, or the count of an
-// output that is no list. The status and the exit of a step are not outputs.
+// step call, which target does not give: the output, or the count or the
+// items of an output that is no list. The status and the exit of a step are not outputs.
 func unknownReads(step, call Step, target *Job) []valueRef {
 	var out []valueRef
 	refs, _ := step.refs()
@@ -171,7 +173,7 @@ func unknownReads(step, call Step, target *Job) []valueRef {
 		if r.scope != "steps" || r.key == "repairs" || id != call.ID || r.readsState() {
 			continue
 		}
-		if target.Outputs.readFault(id, field, part) != "" {
+		if target.Outputs.readFault(id, field, part) != "" || target.Outputs.listFault(r) != "" {
 			out = append(out, r)
 		}
 	}

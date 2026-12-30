@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -11,10 +12,15 @@ import (
 // Prompt step read: the inputs of the step, the values of the workflow, and
 // the two folders that a built-in name gives.
 type PromptValues struct {
-	StepInputs           map[string]any
+	StepInputs map[string]any
+	// Item is the item that a label names. Only the text of a label has it.
+	Item                 any
 	Values               CommandValues
 	JobDir, WorkspaceDir string
 }
+
+// itemScope is the scope that reads the item of a label.
+const itemScope = "item"
 
 // promptBuiltins are the names that the prompt of a step reads with no scope.
 var promptBuiltins = map[string]bool{"job_dir": true, "workspace_dir": true} //nolint:gochecknoglobals // static set
@@ -27,8 +33,9 @@ var promptReserved = map[string]bool{ //nolint:gochecknoglobals // static set
 
 // PromptRefs lists each {{ }} part of the prompt of a Prompt step. A prompt
 // is not a command: a quote is text, and a bare name is an input of the
-// step. The issues have no path: the caller sets it.
-func PromptRefs(text string) ([]CommandRef, []Issue) {
+// step. It reads the scopes inputs, steps, run and those of extra. The issues
+// have no path: the caller sets it.
+func PromptRefs(text string, extra ...string) ([]CommandRef, []Issue) {
 	s := commandScan{text: text}
 	for ; s.i < len(s.text); s.i++ {
 		if strings.HasPrefix(s.text[s.i:], "{{") {
@@ -45,7 +52,7 @@ func PromptRefs(text string) ([]CommandRef, []Issue) {
 	}
 	for _, ref := range s.refs {
 		switch {
-		case ref.Path == "":
+		case ref.Path == "", slices.Contains(extra, ref.Scope):
 		case ref.Scope == "secrets":
 			issues = append(issues, Issue{Code: CodeStepRef, Severity: SeverityError, Message: "a prompt cannot read a secret"})
 		case ref.Scope != "inputs" && ref.Scope != "steps" && ref.Scope != "run":
@@ -62,7 +69,11 @@ func PromptRefs(text string) ([]CommandRef, []Issue) {
 // name that no value gives stays as it is. A value that an earlier step did
 // not give is ErrCommandRef. A prompt cannot read a secret.
 func RenderPrompt(text string, v PromptValues) (string, error) {
-	refs, issues := PromptRefs(text)
+	var extra []string
+	if v.Item != nil {
+		extra = append(extra, itemScope)
+	}
+	refs, issues := PromptRefs(text, extra...)
 	for _, is := range issues {
 		if is.Code == CodeStepRef {
 			return "", errors.New(is.Message)
@@ -89,6 +100,15 @@ func RenderPrompt(text string, v PromptValues) (string, error) {
 // part is the text that takes the place of one reference of a prompt. A
 // bare name is an input of the step, a built-in, or an input of the job.
 func (v PromptValues) part(ref CommandRef) (*string, error) {
+	if ref.Scope == itemScope && v.Item != nil {
+		val := v.Item
+		if ref.Path != "" {
+			obj, _ := val.(map[string]any)
+			val = obj[ref.Path] // a field that is not there is empty
+		}
+		s := RenderValue(val)
+		return &s, nil
+	}
 	if ref.Path != "" {
 		s, err := v.Values.text(ref.Scope, ref.Path)
 		return &s, err
@@ -113,18 +133,14 @@ func (v PromptValues) part(ref CommandRef) (*string, error) {
 // an ask step: the parts that a prompt cannot read, the names that no value gives, the names of its inputs
 // that a prompt uses, and on_exit, which a command step alone can use.
 func (s Step) promptIssues(i int, inputs Inputs) IssueList {
-	textKey, text := s.text()
-	if textKey == "" {
+	texts := s.texts()
+	if len(texts) == 0 {
 		return nil
 	}
 	at, label := stepPos(i, s.ID)
 	var out IssueList
 	add := func(key, code, sev, msg string) {
 		out = append(out, stepIssue(at, label, key, code, sev, msg))
-	}
-	refs, issues := PromptRefs(text)
-	for _, is := range issues {
-		add(textKey, is.Code, is.Severity, is.Message)
 	}
 	declared := map[string]bool{}
 	for _, in := range s.Inputs {
@@ -133,12 +149,18 @@ func (s Step) promptIssues(i int, inputs Inputs) IssueList {
 			add("inputs."+in.Name, CodeStepInvalid, SeverityError, in.Name+" is a name that Trebi uses in a prompt; use another name for this input")
 		}
 	}
-	for _, ref := range refs {
-		if ref.Path != "" || declared[ref.Scope] || promptBuiltins[ref.Scope] {
-			continue
+	for _, t := range texts {
+		refs, issues := t.refs()
+		for _, is := range issues {
+			add(t.key, is.Code, is.Severity, is.Message)
 		}
-		if _, ok := inputs.Get(ref.Scope); !ok {
-			add(textKey, CodeStepRef, SeverityWarning, fmt.Sprintf("the text uses %s, which no input gives", ref.Scope))
+		for _, ref := range refs {
+			if ref.Path != "" || declared[ref.Scope] || promptBuiltins[ref.Scope] || t.key == "label" && ref.Scope == itemScope {
+				continue
+			}
+			if _, ok := inputs.Get(ref.Scope); !ok {
+				add(t.key, CodeStepRef, SeverityWarning, fmt.Sprintf("the text uses %s, which no input gives", ref.Scope))
+			}
 		}
 	}
 	if s.Type() == StepPrompt && len(s.Retry.OnExit) > 0 {
