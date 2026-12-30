@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -198,4 +199,30 @@ func TestInboxViews(t *testing.T) {
 func digestRail() *notify.Rail {
 	return &notify.Rail{Order: []notify.RailStep{{Via: notify.ViaEmail, Daily: true}}, DailyAt: "13:00, 18:00",
 		Quiet: &notify.Quiet{From: "22:00", To: "07:00", Zone: "UTC"}}
+}
+
+// TestNoticeOf: a run finds the notice that it made, also after a person
+// closed it. It does not find the notice of another run or of another key.
+func TestNoticeOf(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newRailFixture(t, digestRail(), fakePhones{}, yes)
+	ids := f.notify(t, alerts.Notice{Title: "Done", RunID: "run_1", Key: "step:run_1:tell", To: []string{"Fritz"}})
+	f.notify(t, alerts.Notice{Title: "Done", RunID: "run_1", Key: "step:run_1:tell-more", To: []string{"Fritz"}})
+	check := func(run, key string, want []string) {
+		t.Helper()
+		if got, err := f.svc.NoticeOf(ctx, run, key); err != nil || !slices.Equal(got, want) {
+			t.Fatalf("items of %s %s = %v, err %v, want %v", run, key, got, err, want)
+		}
+	}
+	check("run_1", "step:run_1:tell", ids)
+	check("run_2", "step:run_1:tell", nil)
+	check("run_1", "step:run_1", nil)
+	if err := f.svc.ResolveSubject(ctx, "notice/ws//step:run_1:tell/fritz", alerts.DoneBySystem); err != nil {
+		t.Fatal(err)
+	}
+	if it, err := f.svc.Get(ctx, ids[0]); err != nil || !it.Done {
+		t.Fatalf("the item is open: %+v %v", it, err)
+	}
+	check("run_1", "step:run_1:tell", ids)
 }

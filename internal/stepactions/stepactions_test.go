@@ -325,6 +325,57 @@ func TestRecordsStep(t *testing.T) {
 	})
 }
 
+func TestRunActionNotify(t *testing.T) {
+	s := newStack(t, false)
+	for _, tc := range []struct {
+		name  string
+		in    map[string]any
+		error string
+	}{
+		{name: "in the daily email", in: map[string]any{"title": 3, "text": "All *good*"}},
+		{name: "now", in: map[string]any{"title": "Disk full", "urgent": "true"}},
+		{name: "a long title", in: map[string]any{"title": strings.Repeat("x", 121)}, error: "more than 120 characters"},
+		{name: "no title", in: map[string]any{"text": "Hi"}, error: "input.title: required"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := s.items(t, alerts.KindJobNotice)
+			c := s.action(t, "ops/nightly", job.NotifyConnector, "send", "", tc.in)
+			c.Run.JobID = s.jobID(t, "ops/nightly")
+			var first string
+			for range 2 { // the second call is a restart
+				res, err := s.svc.RunAction(t.Context(), c)
+				if tc.error != "" {
+					if ae := actionError(t, err); !ae.Final || !strings.Contains(ae.Text, tc.error) || s.items(t, alerts.KindJobNotice) != before {
+						t.Fatalf("error %+v", ae)
+					}
+					continue
+				}
+				out := object(t, res.Output)
+				ids, _ := out["ids"].([]any)
+				if err != nil || out["sent"] != true || len(ids) != 1 || s.items(t, alerts.KindJobNotice) != before+1 {
+					t.Fatalf("output %s, err %v, %d items", res.Output, err, s.items(t, alerts.KindJobNotice))
+				}
+				if first == "" {
+					first = string(res.Output)
+				}
+				if string(res.Output) != first {
+					t.Fatalf("the second call gave %s, want %s", res.Output, first)
+				}
+				var urgent bool
+				if err := s.st.DB().QueryRow(`SELECT signals LIKE '%agent_urgent%' FROM inbox_items WHERE id = ?`, ids[0]).Scan(&urgent); err != nil {
+					t.Fatal(err)
+				}
+				if urgent != (tc.name == "now") {
+					t.Fatalf("urgent = %v", urgent)
+				}
+			}
+			if !s.svc.CanRepeat(t.Context(), c) {
+				t.Fatal("a notification can repeat")
+			}
+		})
+	}
+}
+
 // TestRunActionApproval: only the call with an id opens the request, and the
 // program runs one time, after the approval.
 func TestRunActionApproval(t *testing.T) {

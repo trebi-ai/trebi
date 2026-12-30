@@ -50,6 +50,18 @@ func SendOperation(email bool, formats []string) manifest.Operation {
 		Default: manifest.OpOn, Input: &manifest.InputSchema{Type: "object", Properties: props}}
 }
 
+// NotifyOperation is the built-in action of a step that notifies people.
+func NotifyOperation() manifest.Operation {
+	return manifest.Operation{
+		Name: SendAction, Label: "Notify me", Description: "Notify the people of the job now, or in the daily email.", Default: manifest.OpOn,
+		Input: &manifest.InputSchema{Type: "object", Required: []string{"title"}, Properties: map[string]manifest.InputField{
+			"title":  {Type: "string", Description: "One line with the news, at most 120 characters"},
+			"text":   {Type: "string", Description: "The message as Markdown"},
+			"urgent": {Type: "boolean", Description: "Notify now; without it, the news goes into the daily email"},
+		}},
+	}
+}
+
 // RecordsOperations are the built-in actions of a records step, in the order
 // of the form.
 func RecordsOperations() []manifest.Operation {
@@ -85,7 +97,7 @@ func RecordsOperations() []manifest.Operation {
 }
 
 // StepAction is the action that a step does on a connection, on the Trebi
-// email, or on the records of the job. Builtin marks an action of Trebi, and
+// email or notifications, or on the records of the job. Builtin marks an action of Trebi, and
 // Tool an MCP tool. A tool that Trebi does not know yet has only a name.
 type StepAction struct {
 	ID, Slug, Title string // the connection
@@ -108,6 +120,8 @@ func (s *Service) StepAction(wsID, ref, name string) (StepAction, error) {
 	ok, actions := name == SendAction, []string{SendAction}
 	switch ref {
 	case job.EmailConnector:
+	case job.NotifyConnector:
+		out.Title, out.Op = "Notifications", NotifyOperation()
 	case job.RecordsConnector:
 		out.Title, ok, actions = "Records", false, nil
 		for _, op := range RecordsOperations() {
@@ -215,7 +229,8 @@ func (s *Service) stepActionIssues(ctx context.Context, wsID string, st job.Step
 	if a.ID == "" {
 		return issue("connection", job.CodeStepConnection, job.SeverityError, err.Error())
 	}
-	if a.ID != job.RecordsConnector && !slices.Contains(names, a.ID) && !slices.Contains(names, a.Slug) {
+	own := a.ID == job.RecordsConnector || a.ID == job.NotifyConnector
+	if !own && !slices.Contains(names, a.ID) && !slices.Contains(names, a.Slug) {
 		return issue("connection", job.CodeStepConnection, job.SeverityError,
 			fmt.Sprintf("the job has no access to %s; add %s to the connectors of the job or its agent", a.Title, a.Slug))
 	}
@@ -273,7 +288,7 @@ func (a StepAction) inputErrors(st job.Step) []manifest.FieldError {
 	switch {
 	case a.ID == job.RecordsConnector:
 		errs = append(errs, recordsErrors(in, open)...)
-	case a.Builtin && a.ID != job.EmailConnector:
+	case a.Builtin && a.ID != job.EmailConnector && a.ID != job.NotifyConnector:
 		errs = append(errs, channelSendErrors(in)...)
 	}
 	return errs

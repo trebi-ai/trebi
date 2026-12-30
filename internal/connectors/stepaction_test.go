@@ -121,6 +121,8 @@ func TestStepActionIssues(t *testing.T) {
 		}},
 		{name: "an unknown tool", step: "connection: online, action: fly", want: []string{"steps.a.action step_action/error"}},
 		{name: "a server that does not answer", connectors: "dead", step: "connection: dead, action: any", want: []string{"steps.a.action step_action/warning"}},
+		{name: "notify needs no entry", step: "connection: notify, action: send, inputs: {title: Done, text: run.date, urgent: true}"},
+		{name: "notify with no title", step: "connection: notify, action: send, inputs: {text: Done}", want: []string{"steps.a.inputs.title step_action_input/error"}},
 		{name: "unknown action of records", step: "connection: records, action: drop", want: []string{"steps.a.action step_action/error"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -97,6 +97,10 @@ const EmailConnector = "email"
 // A step uses it with no entry in connectors.
 const RecordsConnector = "records"
 
+// NotifyConnector is the built-in connector name for the notifications of
+// Trebi. A step uses it with no entry in connectors.
+const NotifyConnector = "notify"
+
 // The actions of a records step.
 const (
 	RecordsKeepNew = "keep_new"

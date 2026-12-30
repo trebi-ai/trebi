@@ -94,6 +94,8 @@ func (s *Service) RunAction(ctx context.Context, c runs.ActionCall) (runs.Action
 	switch {
 	case a.ID == job.RecordsConnector:
 		return s.records(limit, c, a)
+	case a.ID == job.NotifyConnector:
+		return s.notice(limit, c, a)
 	case a.Builtin:
 		return s.send(ctx, limit, c, a)
 	}
@@ -192,6 +194,32 @@ func (s *Service) callEnd(ctx context.Context, c runs.ActionCall, a connectors.S
 		return runs.ActionResult{}, notKit(a, err)
 	}
 	return runs.ActionResult{}, &runs.ActionError{Text: err.Error(), Final: refusedCall(err) || !a.CanRepeat()}
+}
+
+// notice notifies the people of the job one time in a run. A repeat of the step
+// finds the item and sends nothing.
+func (s *Service) notice(ctx context.Context, c runs.ActionCall, a connectors.StepAction) (runs.ActionResult, error) {
+	in, err := a.Op.Normalize(a.Op.TextFields(c.Input))
+	if err != nil {
+		return runs.ActionResult{}, final(err)
+	}
+	key := "step:" + c.Run.ID + ":" + c.Step.ID
+	ids, err := s.Alerts.NoticeOf(ctx, c.Run.ID, key)
+	if err == nil && len(ids) == 0 {
+		n := alerts.Notice{Workspace: c.Run.Workspace, Agent: job.OwnerOf(c.Run.JobName), JobID: c.Run.JobID, RunID: c.Run.ID, Key: key}
+		n.Title, _ = in["title"].(string)
+		n.Text, _ = in["text"].(string)
+		n.Urgent, _ = in["urgent"].(bool)
+		ids, err = s.Alerts.Notify(ctx, n)
+	}
+	switch {
+	case errors.Is(err, alerts.ErrInvalid):
+		return runs.ActionResult{}, final(err)
+	case err != nil:
+		return runs.ActionResult{}, failure(err)
+	}
+	out, err := json.Marshal(map[string]any{"sent": true, "ids": ids})
+	return runs.ActionResult{Output: out}, err
 }
 
 // send sends one message, or goes on with the stored message of the step.

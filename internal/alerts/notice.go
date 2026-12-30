@@ -89,6 +89,27 @@ func (s *Service) Notify(ctx context.Context, n Notice) ([]string, error) {
 	return ids, nil
 }
 
+// NoticeOf gives the ids of the items that a run made with a key, open or
+// closed.
+func (s *Service) NoticeOf(ctx context.Context, runID, key string) ([]string, error) {
+	rows, err := s.st.DB().QueryContext(ctx,
+		`SELECT id FROM inbox_items WHERE run_id = ? AND alert_kind = ? AND instr(subject, '/' || ? || '/') > 0 ORDER BY id`,
+		runID, string(KindJobNotice), key)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close() //nolint:errcheck // rows.Err has the error
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
 // noticePeople gives who each item of a notice is for.
 func (s *Service) noticePeople(ctx context.Context, n Notice) ([]For, error) {
 	if len(n.To) == 0 {
