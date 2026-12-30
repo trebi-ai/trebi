@@ -636,6 +636,9 @@ func requestMail(r requests.Request, who string) string {
 	}
 	f := r.Forms[0]
 	switch {
+	case f.Type == requests.TypeItems:
+		b.WriteString("Answer each item in Trebi.")
+		return b.String()
 	case f.Payload.Operation != nil && f.Payload.Operation.Sends:
 		b.WriteString("Approve or reject it in Trebi. A mail reply cannot approve a message to people.")
 	case len(f.Payload.Options) > 0:
@@ -649,7 +652,11 @@ func requestMail(r requests.Request, who string) string {
 	return b.String()
 }
 
-// formMail writes the draft, the options, or the fields of one form.
+// mailItems is the most items of a form that a mail names.
+const mailItems = 10
+
+// formMail writes the draft, the options, the items, or the fields of one
+// form.
 func formMail(b *strings.Builder, f requests.Form) {
 	switch {
 	case f.Payload.Draft != nil:
@@ -657,6 +664,17 @@ func formMail(b *strings.Builder, f requests.Form) {
 	case len(f.Payload.Options) > 0:
 		for i, o := range f.Payload.Options {
 			fmt.Fprintf(b, "%d. %s\n", i+1, o.Label)
+		}
+		b.WriteString("\n")
+	case len(f.Payload.Items) > 0:
+		items := f.Payload.Items
+		for _, it := range items[:min(len(items), mailItems)] {
+			if it.Label != "" { // a single draft has no label
+				b.WriteString("- " + it.Label + "\n")
+			}
+		}
+		if more := len(items) - mailItems; more > 0 {
+			fmt.Fprintf(b, "and %d more\n", more)
 		}
 		b.WriteString("\n")
 	case len(f.Payload.Schema) > 0:

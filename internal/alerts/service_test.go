@@ -9,12 +9,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1049,44 +1051,63 @@ func TestRequestItemLifecycle(t *testing.T) {
 	}
 }
 
-// TestRequestMailSendApproval: the mail of a send approval asks for the
-// answer in Trebi, because a mail reply cannot approve it. The mail shows
-// the recipients and the text of the call.
+// TestRequestMailSendApproval: the mail of a send approval and of a form of
+// items asks for the answer in Trebi, because a mail reply cannot give it.
+// The mail shows the recipients and the text of the call, or the first items.
 func TestRequestMailSendApproval(t *testing.T) {
 	t.Parallel()
-	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
-	w := &sendWorker{token: "test-token-0000"}
-	svc, st := railSvc(t, alerts.Options{
-		PublicURL: "https://trebi.example.com",
-		Now:       func() time.Time { return now },
-		Request: func(_ context.Context, id string) (requests.Request, error) {
-			const title = "Send a reply from Gmail?"
-			return requests.Request{ID: id, RunID: "r1", Source: requests.SourceOperation, Title: title, Summary: "To: ana@x.com\nHi Ana,",
-				Forms: []requests.Form{{Type: requests.TypeConfirm, Title: title,
-					Payload: requests.Payload{Operation: &requests.Call{Connection: "gmail", Operation: "reply_send", Sends: true}}}}}, nil
-		},
-	}, w, nil)
-	ctx := context.Background()
-	if _, err := st.Append(ctx, requestEvent("request.created")); err != nil {
-		t.Fatal(err)
+	const title = "Send a reply from Gmail?"
+	send := requests.Request{Source: requests.SourceOperation, Title: title, Summary: "To: ana@x.com\nHi Ana,",
+		Forms: []requests.Form{{Type: requests.TypeConfirm, Title: title,
+			Payload: requests.Payload{Operation: &requests.Call{Connection: "gmail", Operation: "reply_send", Sends: true}}}}}
+	list := requests.Request{Source: requests.SourceStep, Title: "Which leads?", Forms: []requests.Form{{Type: requests.TypeItems, Title: "Which leads?"}}}
+	for i := range 12 {
+		list.Forms[0].Payload.Items = append(list.Forms[0].Payload.Items, requests.Item{ID: strconv.Itoa(i), Label: fmt.Sprintf("Lead %d", i+1)})
 	}
-	svc.Tick(ctx)
-	settle(ctx, svc)
-	sends := w.sent()
-	if len(sends) != 2 {
-		t.Fatalf("sends %d", len(sends))
-	}
-	for _, want := range []string{"Send a reply from Gmail?", "To: ana@x.com", "Hi Ana,",
-		"Approve or reject it in Trebi. A mail reply cannot approve a message to people.",
-		"Answer: https://trebi.example.com/run/r1?tab=session&request=R1"} {
-		for _, m := range sends {
-			if !strings.Contains(m.Text, want) {
-				t.Errorf("mail lacks %q:\n%s", want, m.Text)
+	for _, tc := range []struct {
+		name  string
+		r     requests.Request
+		wants []string
+		not   string
+	}{
+		{"a send to people", send, []string{title, "To: ana@x.com", "Hi Ana,",
+			"Approve or reject it in Trebi. A mail reply cannot approve a message to people."}, "Reply approve or reject"},
+		{"items", list, []string{"- Lead 1\n", "- Lead 10\nand 2 more\n\nAnswer each item in Trebi.\n"}, "Lead 11"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+			w := &sendWorker{token: "test-token-0000"}
+			svc, st := railSvc(t, alerts.Options{
+				PublicURL: "https://trebi.example.com",
+				Now:       func() time.Time { return now },
+				Request: func(_ context.Context, id string) (requests.Request, error) {
+					r := tc.r
+					r.ID, r.RunID = id, "r1"
+					return r, nil
+				},
+			}, w, nil)
+			ctx := context.Background()
+			if _, err := st.Append(ctx, requestEvent("request.created")); err != nil {
+				t.Fatal(err)
 			}
-		}
-	}
-	if strings.Contains(sends[0].Text, "Reply approve or reject") {
-		t.Errorf("the mail asks for a reply:\n%s", sends[0].Text)
+			svc.Tick(ctx)
+			settle(ctx, svc)
+			sends := w.sent()
+			if len(sends) != 2 {
+				t.Fatalf("sends %d", len(sends))
+			}
+			for _, want := range append(tc.wants, "Answer: https://trebi.example.com/run/r1?tab=session&request=R1") {
+				for _, m := range sends {
+					if !strings.Contains(m.Text, want) {
+						t.Errorf("mail lacks %q:\n%s", want, m.Text)
+					}
+				}
+			}
+			if strings.Contains(sends[0].Text, tc.not) {
+				t.Errorf("the mail has %q:\n%s", tc.not, sends[0].Text)
+			}
+		})
 	}
 }
 

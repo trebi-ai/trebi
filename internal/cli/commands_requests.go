@@ -372,6 +372,7 @@ func printForm(w io.Writer, id string, f requests.Form) {
 	for _, a := range f.Payload.Actions {
 		printAction(w, a)
 	}
+	printItems(w, f.Payload)
 	if len(f.Payload.Schema) > 0 {
 		fmt.Fprintf(w, "Form schema: %s\n", f.Payload.Schema)
 	}
@@ -400,6 +401,27 @@ func printForm(w io.Writer, id string, f requests.Form) {
 		}
 	}
 	printResults(w, f.Results)
+}
+
+// printItems prints the items of a form with their values, and the fields
+// that the answer can change.
+func printItems(w io.Writer, p requests.Payload) {
+	for _, it := range p.Items {
+		fmt.Fprintf(w, "  - %s: %s\n", it.ID, it.Label)
+		for _, v := range it.Values {
+			fmt.Fprintf(w, "    %s: %s\n", v.Name, v.Text)
+		}
+	}
+	if len(p.Fields) > 0 {
+		names := make([]string, len(p.Fields))
+		for i, f := range p.Fields {
+			names[i] = f.Name
+		}
+		fmt.Fprintf(w, "Fields to change: %s\n", strings.Join(names, ", "))
+	}
+	if p.Partial {
+		fmt.Fprintln(w, "An item with no decision counts as rejected.")
+	}
 }
 
 // printOption prints one option of a choose form with its draft.

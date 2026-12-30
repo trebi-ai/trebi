@@ -4,7 +4,7 @@ Request operations: a job run asks a person for a decision, then continues with 
 
 Call shape: `{"action": "<name>", "input": {…}}`. Errors return the HTTP error envelope `{"error":{"code","message","details"}}` unchanged, with `isError: true`.
 
-A request is a batch of forms. Each form has one type. `confirm` asks for one action. `review` carries a draft that the person can change. `choose` lists options. `form` asks for a few fields. The person answers each form with one decision: `approve`, `edit`, `reject`, `respond`, `choose`, or `submit`. The person answers all forms of a request together. Trebi closes a request with no answer as `expired`.
+A request is a batch of forms. Each form has one type. `confirm` asks for one action. `review` carries a draft that the person can change. `choose` lists options. `form` asks for a few fields. `items` holds one row for each item of a list, or one draft; only an ask step of a step job makes it (`job.step_add` with `items` or `fields`). The person answers each form with one decision: `approve`, `edit`, `reject`, `respond`, `choose`, or `submit`. The person answers all forms of a request together. Trebi closes a request with no answer as `expired`.
 
 The `create` calls of one turn join one request. The first call opens the request. Each next call while it is pending adds its forms at the next `idx`. A request holds at most 10 forms.
 
@@ -52,7 +52,7 @@ Placeholders: a top-level string value of `input` that is exactly `{{text}}` get
 
 Trebi checks each call at `create`: the connection, the access of the run to it, the operation and its state, the input, and the recipients. A failed check returns 400 `validation` on the path of the call, for example `forms[0].actions[1].call` or `forms[0].options[3].calls.send`. The message is in user words. On success, each call in the reply holds the fields that Trebi sets: `connection_id`, `connection_title`, `operation_label`, `recipients`, `outside` (recipients outside the contacts of the job), `subject`, `from`, and `sends`. Trebi also sets `sends: true` on an action whose call messages people.
 
-Person-only rule: only the person picks an action with `sends: true`. That answer from the assistant returns 403 `forbidden`; tell the user to pick it in Trebi. The other actions stay open to the assistant. A mail reply to a form with actions answers nothing: Trebi replies with the link of the request.
+Person-only rule: only the person picks an action with `sends: true`. That answer from the assistant returns 403 `forbidden`; tell the user to pick it in Trebi. The other actions stay open to the assistant. A mail reply to a form with actions, or to a form of type `items`, answers nothing: Trebi replies with the link of the request.
 
 ### get
 Read one request with its forms. A run token reads only the requests of its own job. After an answer that picked an action, the request has `actions_state`: `running` while a call is not final, then `done`. Each form with calls then has `results`: one object for each planned call, with `action`, `option` (`choose`), `connection`, `operation_label`, `recipients`, `status` (`planned`, `queued`, `done`, `failed`, `canceled`, or `refused`), `outbox_id` (once queued), `batch` (when the action has a pace: the id of its outbox batch), `error` (on `failed`, `refused`, or `canceled`), and `output` (the JSON output of the call, at most 16 KiB). Each change of the results emits `request.results` on the bus. `outbox` with action `list` and `batch` lists the rows of a batch with the time of the next one.
@@ -82,7 +82,7 @@ Answer a pending request. Give one answer for each form. A missing, repeated, or
   - `text` (string, optional): for `edit`: the changed draft. It must differ from the draft.
   - `message` (string, optional): for `respond`: the reply to the job. Nothing is approved.
   - `choices` (array, optional): for `choose`: option ids.
-  - `values` (object, optional): for `submit`: the form values.
+  - `values` (object, optional): for `submit`: the form values. For a form of type `items`: `{"<item id>": {"decision": "approve" | "reject", "fields": {"<name>": "<changed text>"}}}`. `payload.items` has the ids. Give only the fields that change, and none on a rejected item. Each item needs a decision, but with `payload.partial` an item that you leave out counts as rejected. The decision `reject` rejects all items.
   - `note` (string, optional): a note to the job.
   - `action` (string, optional): the `id` of the action that the person picked. It is required for `approve`, `edit`, and `choose` on a form with `actions`. A form with no `actions` refuses it, and so do `reject` and `respond`. `approve` keeps the draft as it is; `edit` gives the changed text in `text`.
   - `edits` (object, optional): for `choose`: `{"<option id>": "<changed text>"}` for each chosen option that the person changed. Each key must be in `choices`, and its option must have a `draft`. The text must differ from the draft. An option that is not in `edits` keeps its draft.
