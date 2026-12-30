@@ -33,7 +33,7 @@ type Tray struct {
 	lastStart time.Time
 	feedBase  string
 	feedStop  context.CancelFunc
-	feed      *Feed
+	feed      *Feed //nolint:unused // only tray_darwin.go uses it
 	// reported is true after the tray told this daemon run the permission.
 	reported bool
 }
