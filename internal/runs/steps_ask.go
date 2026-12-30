@@ -19,7 +19,20 @@ type StepQuestion struct {
 	Options        []string // a list to pick one from
 	Text           bool     // the person types a text
 	ExpiresIn      time.Duration
+
+	Items   []StepAskItem  // one answer for each; a single draft is one item with no label
+	Fields  []job.AskField // the texts of each item that the person can change
+	Partial bool           // an item with no decision counts as rejected
 }
+
+// StepAskItem is one item of a question. The texts are redacted.
+type StepAskItem struct {
+	ID, Label string
+	Values    []StepAskValue
+}
+
+// StepAskValue is one value of an item as text.
+type StepAskValue struct{ Name, Text string }
 
 // StepAnswerState is the state of the request of a step.
 type StepAnswerState string
@@ -39,6 +52,15 @@ type StepAnswer struct {
 	State StepAnswerState
 	// Answer is approve, reject, the picked option or the typed text.
 	Answer, Note string
+	// Items is the answer to each item by its id, after a submit. An item
+	// with no decision has no entry.
+	Items map[string]StepItemAnswer
+}
+
+// StepItemAnswer is the answer to one item. Fields holds the changed texts.
+type StepItemAnswer struct {
+	Approve bool
+	Fields  map[string]string
 }
 
 // StepAsker opens and reads the requests of steps. *requests.Service

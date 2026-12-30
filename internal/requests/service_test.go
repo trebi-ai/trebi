@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/trebi-ai/trebi/internal/entitle"
+	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/outbox"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/store"
@@ -1062,16 +1063,24 @@ func TestCreateStep(t *testing.T) {
 // value or reject from it.
 func TestAskStepForms(t *testing.T) {
 	t.Parallel()
+	draft := []job.AskField{{Name: "draft", Label: "Message", Multiline: true}}
 	for _, tc := range []struct {
 		name string
 		q    runs.StepQuestion
 		typ  Type
 		yes  FormAnswer
 		want string
+		rows map[string]runs.StepItemAnswer
 	}{
-		{"approve or reject", runs.StepQuestion{}, TypeConfirm, FormAnswer{Decision: DecisionApprove}, "approve"},
-		{"a list", runs.StepQuestion{Options: []string{"One", "Two"}}, TypeChoose, FormAnswer{Decision: DecisionChoose, Choices: []string{"Two"}}, "Two"},
-		{"a text", runs.StepQuestion{Text: true}, TypeForm, FormAnswer{Decision: DecisionSubmit, Values: json.RawMessage(`{"answer":"Hi"}`)}, "Hi"},
+		{"approve or reject", runs.StepQuestion{}, TypeConfirm, FormAnswer{Decision: DecisionApprove}, "approve", nil},
+		{"a list", runs.StepQuestion{Options: []string{"One", "Two"}}, TypeChoose, FormAnswer{Decision: DecisionChoose, Choices: []string{"Two"}}, "Two", nil},
+		{"a text", runs.StepQuestion{Text: true}, TypeForm, FormAnswer{Decision: DecisionSubmit, Values: json.RawMessage(`{"answer":"Hi"}`)}, "Hi", nil},
+		{"items", runs.StepQuestion{Partial: true, Fields: draft, Items: []runs.StepAskItem{{ID: "0", Label: "Acme", Values: []runs.StepAskValue{{Name: "draft", Text: "Hi"}}}, {ID: "1", Label: "Initech"}, {ID: "2", Label: "Umbrella"}}},
+			TypeItems, FormAnswer{Decision: DecisionSubmit, Values: json.RawMessage(`{"0":{"decision":"approve","fields":{"draft":"Hello"}},"1":{"decision":"reject"}}`)}, "",
+			map[string]runs.StepItemAnswer{"0": {Approve: true, Fields: map[string]string{"draft": "Hello"}}, "1": {}}},
+		{"a draft", runs.StepQuestion{Fields: draft, Items: []runs.StepAskItem{{ID: "0", Values: []runs.StepAskValue{{Name: "draft", Text: "Hi"}}}}},
+			TypeItems, FormAnswer{Decision: DecisionSubmit, Values: json.RawMessage(`{"0":{"decision":"approve"}}`)}, "",
+			map[string]runs.StepItemAnswer{"0": {Approve: true}}},
 	} {
 		for want, answer := range map[string]FormAnswer{tc.want: tc.yes, "reject": {Decision: DecisionReject}} {
 			t.Run(tc.name+", "+want, func(t *testing.T) {
@@ -1099,7 +1108,11 @@ func TestAskStepForms(t *testing.T) {
 				if _, err := h.svc.Answer(ctx, "REQA", in, 0); err != nil {
 					t.Fatal(err)
 				}
-				if a, err := h.svc.StepAnswer(ctx, "REQA"); err != nil || a != (runs.StepAnswer{State: runs.StepAskAnswered, Answer: want, Note: "note"}) {
+				wantAnswer := runs.StepAnswer{State: runs.StepAskAnswered, Answer: want, Note: "note"}
+				if want != "reject" {
+					wantAnswer.Items = tc.rows
+				}
+				if a, err := h.svc.StepAnswer(ctx, "REQA"); err != nil || !reflect.DeepEqual(a, wantAnswer) {
 					t.Fatalf("answer: %+v, err %v", a, err)
 				}
 				if err := h.svc.AnswerTaken(ctx, "REQA"); err != nil || h.get(t, "REQA").DeliveryState != DeliveryDelivered {

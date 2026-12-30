@@ -3,6 +3,7 @@
 package requests
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/outbox"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/secrets"
@@ -28,6 +30,9 @@ const (
 	// TypeSecret asks the user to type a secret value. The daemon makes it
 	// for the secret source only, and the value never goes through a request.
 	TypeSecret Type = "secret"
+	// TypeItems takes one answer for each item of a list. Only an ask step
+	// makes it.
+	TypeItems Type = "items"
 )
 
 type Decision string
@@ -232,6 +237,39 @@ type Payload struct {
 	Operation *Call `json:"operation,omitempty"`
 	// Actions are the actions of a review form or a choose form.
 	Actions []Action `json:"actions,omitempty"`
+	// Items are the rows of an items form, and Fields are the texts of each
+	// row that the person can change. With Partial, a row with no decision
+	// counts as rejected.
+	Items   []Item      `json:"items,omitempty"`
+	Fields  []ItemField `json:"fields,omitempty"`
+	Partial bool        `json:"partial,omitempty"`
+}
+
+// Item is one row of an items form. The one row of a single draft has no
+// label.
+type Item struct {
+	ID     string      `json:"id"`
+	Label  string      `json:"label,omitempty"`
+	Values []ItemValue `json:"values,omitempty"`
+}
+
+// ItemValue is one value of an item as text.
+type ItemValue struct {
+	Name string `json:"name"`
+	Text string `json:"text"`
+}
+
+// ItemField is one text that the person can change in each item.
+type ItemField struct {
+	Name      string `json:"name"`
+	Label     string `json:"label"`
+	Multiline bool   `json:"multiline,omitempty"`
+}
+
+// ItemAnswer is the answer to one item. Fields holds only the changed texts.
+type ItemAnswer struct {
+	Decision Decision          `json:"decision"`
+	Fields   map[string]string `json:"fields,omitempty"`
 }
 
 // FormAnswer is the answer of a person to one form. Action is the id of the
@@ -369,6 +407,8 @@ const (
 	maxDetail     = 200 // characters of the detail of an action
 	maxGroup      = 40  // characters of the group of an option
 	maxThread     = 300 // characters of the thread of a call
+	// maxItemsText is the size of all the texts of an items form.
+	maxItemsText = 1 << 20
 )
 
 // decisions lists what each type supports, in display order.
@@ -382,7 +422,7 @@ func (t Type) decisions() []Decision {
 		return []Decision{DecisionChoose, DecisionReject, DecisionRespond}
 	case TypeForm:
 		return []Decision{DecisionSubmit, DecisionReject, DecisionRespond}
-	case TypeSecret:
+	case TypeSecret, TypeItems:
 		return []Decision{DecisionSubmit, DecisionReject}
 	}
 	return nil
@@ -577,8 +617,11 @@ func (f Form) plan(a FormAnswer) []ActionResult {
 
 // validateSource refuses a form that its source did not make: a secret
 // form outside the secret source, and an operation form or an operation
-// target outside the operation source.
+// target outside the operation source, or an items form outside a step.
 func (f Form) validateSource(source string) error {
+	if f.Type == TypeItems && source != SourceStep {
+		return invalid("type", "only an ask step makes a form of items")
+	}
 	if (f.Type == TypeSecret || f.Payload.Secret != nil) && source != SourceSecret {
 		return invalid("secret", "only the daemon makes a secret form")
 	}
@@ -618,6 +661,8 @@ func (p Payload) validate(t Type) error {
 	case TypeForm:
 		_, err := ParseSchema(p.Schema)
 		return err
+	case TypeItems:
+		return p.validateItems()
 	default:
 		return nil
 	}
@@ -637,6 +682,34 @@ func (p Payload) validateFields(t Type) error {
 	}
 	if len(p.Actions) > 0 && t != TypeReview && t != TypeChoose {
 		return invalid("actions", "are only for a review form or a choose form")
+	}
+	if (len(p.Items) > 0 || len(p.Fields) > 0 || p.Partial) && t != TypeItems {
+		return invalid("items", "are only for a form of items")
+	}
+	return nil
+}
+
+// validateItems checks the rows of an items form.
+func (p Payload) validateItems() error {
+	if n := len(p.Items); n == 0 || n > job.MaxAskItems {
+		return invalid("items", "needs 1 to %d entries", job.MaxAskItems)
+	}
+	seen, size := map[string]bool{}, 0
+	for i, it := range p.Items {
+		switch {
+		case it.ID == "" || it.Label == "" && len(p.Items) > 1:
+			return invalid(fmt.Sprintf("items[%d]", i), "needs an id and a label")
+		case seen[it.ID]:
+			return invalid(fmt.Sprintf("items[%d].id", i), "%q is used twice", it.ID)
+		}
+		seen[it.ID] = true
+		size += len(it.Label)
+		for _, v := range it.Values {
+			size += len(v.Name) + len(v.Text)
+		}
+	}
+	if size > maxItemsText {
+		return invalid("items", "are longer than %d bytes", maxItemsText)
 	}
 	return nil
 }
@@ -865,8 +938,12 @@ func (a FormAnswer) ValidateFor(f Form) error {
 	case DecisionChoose:
 		return a.validateChoices(f.Payload)
 	case DecisionSubmit:
-		if f.Type == TypeSecret {
+		switch f.Type {
+		case TypeSecret:
 			return nil
+		case TypeItems:
+			_, err := a.items(f.Payload)
+			return err
 		}
 		s, err := ParseSchema(f.Payload.Schema)
 		if err != nil {
@@ -875,6 +952,51 @@ func (a FormAnswer) ValidateFor(f Form) error {
 		return s.ValidateValues(a.Values)
 	}
 	return nil
+}
+
+// items reads the answer to each item of an items form by the id of the item,
+// and checks it against p. A row with no decision has no entry.
+func (a FormAnswer) items(p Payload) (map[string]ItemAnswer, error) {
+	in := map[string]ItemAnswer{}
+	if len(bytes.TrimSpace(a.Values)) > 0 {
+		dec := json.NewDecoder(bytes.NewReader(a.Values))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&in); err != nil {
+			return nil, invalid("values", "must be an object of item id to {decision, fields}, and each field is a text")
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(in)) {
+		if !slices.ContainsFunc(p.Items, func(it Item) bool { return it.ID == id }) {
+			return nil, invalid("values."+id, "is not an item of the form")
+		}
+		row := in[id]
+		switch row.Decision {
+		case DecisionApprove:
+		case "", DecisionReject:
+			if len(row.Fields) > 0 {
+				return nil, invalid("values."+id, "only an approved item takes changed fields")
+			}
+			if row.Decision == "" {
+				delete(in, id)
+			}
+		default:
+			return nil, invalid("values."+id+".decision", "must be approve or reject")
+		}
+		for name, text := range row.Fields {
+			if !slices.ContainsFunc(p.Fields, func(f ItemField) bool { return f.Name == name }) {
+				return nil, invalid("values."+id+".fields."+name, "is not a field of the form")
+			}
+			if len(text) > maxText {
+				return nil, invalid("values."+id+".fields."+name, "is longer than %d bytes", maxText)
+			}
+		}
+	}
+	for _, it := range p.Items {
+		if _, ok := in[it.ID]; !ok && !p.Partial {
+			return nil, invalid("values."+it.ID, "needs approve or reject")
+		}
+	}
+	return in, nil
 }
 
 // validateText refuses the completion line and oversize text in the free
