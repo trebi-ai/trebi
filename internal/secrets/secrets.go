@@ -179,6 +179,16 @@ func (d Dir) SetBackupKey(v string) error {
 	return home.WriteAtomic(filepath.Join(string(d), BackupKeyName), []byte(v), 0o600)
 }
 
+// BackupKeyForms gives the recovery key as a text can show it, with and
+// without its dashes. It is empty when this machine has no key.
+func (d Dir) BackupKeyForms() map[string]Secret {
+	k, err := d.BackupKey()
+	if err != nil {
+		return nil
+	}
+	return map[string]Secret{BackupKeyName: k, BackupKeyName + ".short": Secret(strings.ReplaceAll(string(k), "-", ""))}
+}
+
 // HasBackupKey reports whether this machine has the recovery key.
 func (d Dir) HasBackupKey() bool {
 	_, err := os.Stat(filepath.Join(string(d), BackupKeyName))

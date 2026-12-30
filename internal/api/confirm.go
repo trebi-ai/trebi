@@ -99,6 +99,12 @@ func newConfirmGate() *confirmGate {
 		"DELETE /v1/harnesses/{name}/files/{key}/own": {4, func(k string, r *http.Request) string {
 			return "replaces Trebi's copy of " + pathSegment(r.URL, 2) + " file " + k + " with your file; the copy goes to a backup for 30 days"
 		}, false},
+		"DELETE /v1/backups/sets/{set}": {3, func(n string, _ *http.Request) string {
+			return "deletes each backup of " + n + " in Trebi Cloud; nobody can restore them later"
+		}, false},
+		"POST /v1/backups/reset": {-1, func(string, *http.Request) string {
+			return "deletes the backups of all machines of the account in Trebi Cloud; nobody can restore them later"
+		}, false},
 		"DELETE /v1/secrets/{name}": {2, func(n string, _ *http.Request) string {
 			return "deletes secret " + n + "; jobs that read it will fail"
 		}, false},

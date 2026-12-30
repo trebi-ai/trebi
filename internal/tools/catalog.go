@@ -2010,6 +2010,30 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 			"hold":   idReq("POST /v1/pauses/{id}/hold", "id", "pse_0123456789abcdef", request.BuildPauseHold),
 		},
 
+		"backup": {
+			"status": act("GET /v1/backups", Input{}, func(*reader) request.HTTPRequest { return request.BuildBackupStatus() }),
+			"set": act("PATCH /v1/backups", Input{"enabled": true, "sets": map[string]any{"ws1": false}}, func(r *reader) request.HTTPRequest {
+				return request.BuildBackupSet(r.optBool("enabled"), r.obj("sets"))
+			}),
+			"run": act("POST /v1/backups/run", Input{"set": "ws1"}, func(r *reader) request.HTTPRequest {
+				return request.BuildBackupRun(r.str("set"))
+			}),
+			"storage": act("GET /v1/backups/storage", Input{}, func(*reader) request.HTTPRequest { return request.BuildBackupStorage() }),
+			"leave_out": act("PUT /v1/backups/left-out", Input{"workspace_id": "ws1", "path": "videos", "out": false}, func(r *reader) request.HTTPRequest {
+				req := r.reqStrs("workspace_id", "path")
+				out := r.optBool("out")
+				return request.BuildBackupLeaveOut(req[0], req[1], out == nil || *out)
+			}),
+			"sets":       act("GET /v1/backups/sets", Input{}, func(*reader) request.HTTPRequest { return request.BuildBackupSets() }),
+			"days":       idReq("GET /v1/backups/sets/{set}/days", "set", "ws1", request.BuildBackupDays),
+			"delete_set": confirmDel("DELETE /v1/backups/sets/{set}", "set", "ws1", request.BuildBackupSetDelete),
+			"op":         idReq("GET /v1/backups/ops/{id}", "id", "01ABC", request.BuildBackupOp),
+			"cancel":     idReq("POST /v1/backups/ops/{id}/cancel", "id", "01ABC", request.BuildBackupCancel),
+			"save_file": act("POST /v1/backups/files", Input{"workspace_id": "ws1", "path": "/Volumes/Disk/ws1.trebi-backup"}, func(r *reader) request.HTTPRequest {
+				return request.BuildBackupSaveFile(r.reqStr("workspace_id"), r.str("path"))
+			}),
+		},
+
 		"queue": {
 			"list": act("GET /v1/queue", Input{}, func(r *reader) request.HTTPRequest {
 				return mcpGet(request.BuildQueueListPath(r.str("status"), r.str("cursor"), r.int("limit")))

@@ -248,6 +248,10 @@ func (s *Server) forwardMachine(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+		if ownMachineOnly(r.URL.Path) {
+			writeForbidden(w, "Do this on the other machine.")
+			return
+		}
 		if a, ok := tools.ActorFrom(r.Context()); (ok && a.Kind != tools.ActorMobile) || r.Header.Get(tools.HeaderRunToken) != "" {
 			writeErr(w, http.StatusBadRequest, "validation", "an agent cannot use another machine")
 			return
