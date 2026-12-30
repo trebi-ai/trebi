@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -66,6 +67,16 @@ func notifyCommand() *cli.Command {
 				ArgsUsage: "<workspace> <person>",
 				Flags:     []cli.Flag{&cli.BoolFlag{Name: "json", Usage: "emit JSON"}},
 				Action:    runNotifyPerson,
+			},
+			{
+				Name: "settings", Usage: "show or change what a person gets on the own devices, and the quiet hours", ArgsUsage: "[person]",
+				Flags: []cli.Flag{
+					&cli.StringFlag{Name: "answers", Usage: "a notice when an agent answers: on or off"},
+					&cli.StringFlag{Name: "quiet", Usage: "the hours with no sound, for example 22:00-07:00, or off"},
+					&cli.StringMapFlag{Name: "device", Usage: "<device id>=on|off; repeat for more"},
+					&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
+				},
+				Action: runNotifySettings,
 			},
 			{
 				Name: "test", Usage: "send one test message per usable step; with --person, on each step of the order of that person",
@@ -235,6 +246,79 @@ func runNotifyPerson(_ context.Context, c *cli.Command) error {
 		}
 		return nil
 	})
+}
+
+// runNotifySettings shows the settings of a person. With a flag it changes
+// them first.
+func runNotifySettings(_ context.Context, c *cli.Command) error {
+	patch := request.NotifySettingsPatch{Person: c.Args().First()}
+	if c.IsSet("answers") {
+		on, err := onOff(c.String("answers"))
+		if err != nil {
+			return err
+		}
+		patch.Answers = &on
+	}
+	if quiet := c.String("quiet"); quiet == "off" {
+		patch.Quiet = json.RawMessage("null")
+	} else if quiet != "" {
+		from, to, ok := strings.Cut(quiet, "-")
+		if !ok {
+			return errors.New("--quiet wants <from>-<to>, for example 22:00-07:00, or off")
+		}
+		patch.Quiet, _ = json.Marshal(map[string]string{"from": from, "to": to}) // texts always encode
+	}
+	for id, v := range c.StringMap("device") {
+		on, err := onOff(v)
+		if err != nil {
+			return err
+		}
+		patch.Devices = append(patch.Devices, request.NotifyDevicePatch{ID: id, Notify: on})
+	}
+	req := get(request.BuildNotifySettingsPath(patch.Person))
+	if patch.Answers != nil || patch.Quiet != nil || patch.Devices != nil {
+		req = request.BuildNotifySettingsPatch(patch)
+	}
+	return show(c, req, func(w io.Writer, body struct {
+		Answers bool `json:"answers"`
+		Quiet   *struct {
+			From string `json:"from"`
+			To   string `json:"to"`
+		} `json:"quiet"`
+		Devices []struct {
+			ID     string     `json:"id"`
+			Name   string     `json:"name"`
+			InUse  bool       `json:"in_use"`
+			UsedAt *time.Time `json:"used_at"`
+			Notify bool       `json:"notify"`
+		} `json:"devices"`
+	}) error {
+		quiet := "off"
+		if body.Quiet != nil {
+			quiet = body.Quiet.From + " to " + body.Quiet.To
+		}
+		fmt.Fprintf(w, "An agent answers: %s\nQuiet hours:      %s\n", switchWord(body.Answers), quiet)
+		tbl := newTable(w, []string{"Device", "Name", "Last use", "Notifications"})
+		for _, d := range body.Devices {
+			used := "-"
+			switch {
+			case d.InUse:
+				used = "in use now"
+			case d.UsedAt != nil:
+				used = d.UsedAt.Local().Format("2006-01-02 15:04")
+			}
+			tbl.AppendRow(table.Row{d.ID, dash(d.Name), used, switchWord(d.Notify)})
+		}
+		renderTable(tbl)
+		return nil
+	})
+}
+
+func switchWord(on bool) string {
+	if on {
+		return "on"
+	}
+	return "off"
 }
 
 // joinAny joins a JSON string list for display.

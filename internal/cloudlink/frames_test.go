@@ -88,6 +88,23 @@ func TestContractFixtures(t *testing.T) {
 		len(actionAlert.Clients) != 1 || actionAlert.ApprovalID == "" || actionAlert.Badge == nil || *actionAlert.Badge != 3 {
 		t.Errorf("alert with actions = %+v", actionAlert)
 	}
+	var answerAlert Alert
+	mustDecodeStrict(t, dir, "alert-answer.v1.json", &answerAlert)
+	if answerAlert.Kind != "answer" || answerAlert.Title == "" || answerAlert.ConversationID == "" || answerAlert.MessageID != "" ||
+		answerAlert.Mail == nil || *answerAlert.Mail {
+		t.Errorf("answer alert = %+v", answerAlert)
+	}
+	var chatAlert Alert
+	mustDecodeStrict(t, dir, "alert-question-chat.v1.json", &chatAlert)
+	if chatAlert.Kind != "approval" || chatAlert.MessageID == "" || chatAlert.ConversationID == "" || chatAlert.Subtitle == "" {
+		t.Errorf("alert of a chat = %+v", chatAlert)
+	}
+	var withdraw AlertWithdraw
+	mustDecodeStrict(t, dir, "alert-withdraw.v1.json", &withdraw)
+	if withdraw.V != ContractV || withdraw.Type != "alert_withdraw" || withdraw.Cursor == "" || len(withdraw.Clients) != 1 ||
+		withdraw.Path != "/chat/"+chatAlert.ConversationID {
+		t.Errorf("alert_withdraw = %+v", withdraw)
+	}
 	var claimReq ClaimMintRequest
 	mustDecodeStrict(t, dir, "claim-mint-request.v1.json", &claimReq)
 	if claimReq.Uses != 1 || claimReq.TTLSeconds != 600 {
@@ -311,7 +328,7 @@ func TestContractFixtures(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(raw)
-	for _, needle := range []string{"workspace-move-request.v1.json", "workspace-move-response.v1.json", "workspace-move-error.v1.json", "X-Trebi-Device", "X-Trebi-Signature", "webhook-ingress.v1.json", "hook-handshake.v1.json", "hook-mint-request.v1.json", "ingress-message.v1.json", "mcp-request.v1.json", "mcp-response.v1.json", "login-return.v1.json", "login-result.v1.json", "relay-open.v1.json", "relay-close.v1.json", "client-revoked.v1.json", "claim-mint-request.v1.json", "phone-api.v1.json", "machines-response.v1.json", "workspace-index-request.v1.json", "machine-limit-error.v1.json", "time_zone", "4409", "4410", "share-call.v1.json", "share-result.v1.json", "share-request.v1.json", "share-record.v1.json", "share-missing-error.v1.json", "share-blobs-check-request.v1.json", "share-blobs-check-response.v1.json", "share-runtime-request.v1.json", "share-runtime-response.v1.json", "share-session.v1.json", "share-auth.v1.json", "share-password-request.v1.json", "share-password-record.v1.json", "share-saved-session.v1.json", "/v1/shares/passwords", "in_use", "unknown_password", "X-Robots-Tag", "runtime_unverified", "hosted_shares", "never decodes, logs, or stores", "alert-clients.v1.json", "alert-request.v1.json"} {
+	for _, needle := range []string{"workspace-move-request.v1.json", "workspace-move-response.v1.json", "workspace-move-error.v1.json", "X-Trebi-Device", "X-Trebi-Signature", "webhook-ingress.v1.json", "hook-handshake.v1.json", "hook-mint-request.v1.json", "ingress-message.v1.json", "mcp-request.v1.json", "mcp-response.v1.json", "login-return.v1.json", "login-result.v1.json", "relay-open.v1.json", "relay-close.v1.json", "client-revoked.v1.json", "claim-mint-request.v1.json", "phone-api.v1.json", "machines-response.v1.json", "workspace-index-request.v1.json", "machine-limit-error.v1.json", "time_zone", "4409", "4410", "share-call.v1.json", "share-result.v1.json", "share-request.v1.json", "share-record.v1.json", "share-missing-error.v1.json", "share-blobs-check-request.v1.json", "share-blobs-check-response.v1.json", "share-runtime-request.v1.json", "share-runtime-response.v1.json", "share-session.v1.json", "share-auth.v1.json", "share-password-request.v1.json", "share-password-record.v1.json", "share-saved-session.v1.json", "/v1/shares/passwords", "in_use", "unknown_password", "X-Robots-Tag", "runtime_unverified", "hosted_shares", "never decodes, logs, or stores", "alert-clients.v1.json", "alert-request.v1.json", "alert-answer.v1.json", "alert-question-chat.v1.json", "alert-withdraw.v1.json"} {
 		if !strings.Contains(text, needle) {
 			t.Errorf("CONTRACT.md missing %s", needle)
 		}
@@ -369,6 +386,8 @@ func TestDecodeFrameRoundTrip(t *testing.T) {
 	mustDecode(t, dir, "alert-request.v1.json", &reqAlert)
 	var clientAlert Alert
 	mustDecode(t, dir, "alert-clients.v1.json", &clientAlert)
+	var withdraw AlertWithdraw
+	mustDecode(t, dir, "alert-withdraw.v1.json", &withdraw)
 	var lret LoginReturn
 	mustDecode(t, dir, "login-return.v1.json", &lret)
 	var lres LoginResult
@@ -394,6 +413,7 @@ func TestDecodeFrameRoundTrip(t *testing.T) {
 		{"client_revoked", "client_revoked", revoked},
 		{"alert/request", "alert", reqAlert},
 		{"alert/clients", "alert", clientAlert},
+		{"alert_withdraw", "alert_withdraw", withdraw},
 		{"hello_ok", "hello_ok", ok},
 		{"entitlement", "entitlement", ent},
 		{"mcp_request", "mcp_request", mreq},

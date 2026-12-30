@@ -120,11 +120,11 @@ const noStep = -1
 
 var clockRe = regexp.MustCompile(`^([01][0-9]|2[0-3]):[0-5][0-9]$`)
 
-// DefaultRail is the rail of a person who set none. A person who can get a
-// push gets the app at once, then email after 30 minutes. Another person
-// gets email at once.
-func DefaultRail(canPush bool) Rail {
-	if !canPush {
+// DefaultRail is the rail of a person who set none. A person with a phone
+// that gets a push, or with a Mac that shows notifications, gets the app at
+// once, then email after 30 minutes. Another person gets email at once.
+func DefaultRail(canShow bool) Rail {
+	if !canShow {
 		return Rail{Order: []RailStep{{Via: ViaEmail}}}
 	}
 	return Rail{Order: []RailStep{{Via: ViaApp}, {Via: ViaEmail, After: defaultStepAfter}}}
@@ -133,8 +133,8 @@ func DefaultRail(canPush bool) Rail {
 // Effective returns the rail that Trebi uses for a person. A nil rail is
 // the default rail. A rail with no order takes the default order, and one
 // with no digest time takes the default times.
-func Effective(r *Rail, canPush bool) Rail {
-	out := DefaultRail(canPush)
+func Effective(r *Rail, canShow bool) Rail {
+	out := DefaultRail(canShow)
 	if r != nil {
 		order := out.Order
 		out = *r

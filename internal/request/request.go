@@ -5341,6 +5341,38 @@ func BuildNotifyDigestSend(person string) HTTPRequest {
 	return HTTPRequest{Method: "POST", Path: "/v1/notify/digest/send", Body: map[string]any{"person": person}}
 }
 
+// BuildNotifySettingsPath builds GET /v1/notify/settings. An empty person is
+// the caller.
+func BuildNotifySettingsPath(person string) string {
+	return withQuery("/v1/notify/settings", map[string]string{"person": person})
+}
+
+// NotifySettingsPatch changes what a person gets on the own devices. A nil
+// field stays. Quiet is {from, to}, or null for no quiet hours.
+type NotifySettingsPatch struct {
+	Person  string              `json:"person,omitempty"`
+	Answers *bool               `json:"answers,omitempty"`
+	Quiet   json.RawMessage     `json:"quiet,omitempty"`
+	Devices []NotifyDevicePatch `json:"devices,omitempty"`
+}
+
+// NotifyDevicePatch is the switch of one device.
+type NotifyDevicePatch struct {
+	ID     string `json:"id"`
+	Notify bool   `json:"notify"`
+}
+
+// BuildNotifySettingsPatch builds PATCH /v1/notify/settings.
+func BuildNotifySettingsPatch(p NotifySettingsPatch) HTTPRequest {
+	return HTTPRequest{Method: "PATCH", Path: "/v1/notify/settings", Body: p}
+}
+
+// BuildAgentNotify builds PUT /v1/workspaces/{id}/agents/{name}/notify: the
+// notices of the answers of an agent, for the caller.
+func BuildAgentNotify(workspace, name string, answers bool) HTTPRequest {
+	return HTTPRequest{Method: "PUT", Path: BuildAgentGetPath(workspace, name) + "/notify", Body: map[string]bool{"answers": answers}}
+}
+
 func connectorOverridePath(workspace, ref string) string {
 	return "/v1/workspaces/" + url.PathEscape(workspace) + "/connectors/" + url.PathEscape(ref)
 }

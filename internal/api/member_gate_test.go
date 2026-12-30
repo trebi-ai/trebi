@@ -65,6 +65,7 @@ func TestMemberPhoneRoutes(t *testing.T) {
 		"DELETE /v1/people/{name}/browsers/{id}",
 		"PATCH /v1/apps/{id}/records/{type}/{rid}",
 		"PATCH /v1/conversations/{id}",
+		"PATCH /v1/notify/settings",
 		"PATCH /v1/workspaces/{id}/people/{name}",
 		"POST /v1/apps/{id}/files",
 		"POST /v1/apps/{id}/operations/{op}/call",
@@ -86,6 +87,8 @@ func TestMemberPhoneRoutes(t *testing.T) {
 		"POST /v1/workspaces/{id}/uploads",
 		"PUT /v1/conversations/{id}/messages/{message}/reaction",
 		"PUT /v1/people/{name}/password",
+		"PUT /v1/presence",
+		"PUT /v1/workspaces/{id}/agents/{name}/notify",
 	}
 	universe := mcpRouteUniverse(t)
 	var got []string

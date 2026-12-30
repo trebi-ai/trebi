@@ -509,6 +509,7 @@ var frameDecoders = map[string]func([]byte) (any, error){
 	"hello":          decodeAs[Hello],
 	"heartbeat":      decodeAs[Heartbeat],
 	"alert":          decodeAs[Alert],
+	"alert_withdraw": decodeAs[AlertWithdraw],
 	"ack":            decodeAs[Ack],
 	"hello_ok":       decodeAs[HelloOK],
 	"entitlement":    decodeAs[Entitlement],

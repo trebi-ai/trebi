@@ -3,7 +3,7 @@ package store
 import _ "embed"
 
 // SchemaVersion is the head migration version this binary expects.
-const SchemaVersion = 144
+const SchemaVersion = 145
 
 // baseVersion is the version of baseSchema. A store below it does not open.
 const baseVersion = 80
@@ -891,6 +891,42 @@ func migrations() []string {
 		ALTER TABLE runs ADD COLUMN power INTEGER NOT NULL DEFAULT 0;`,
 		// 144: a user message whose delivery failed. A retry with its key delivers it.
 		`ALTER TABLE conversation_messages ADD COLUMN undelivered INTEGER NOT NULL DEFAULT 0;`,
+		// 145: the notices on the devices of a person, their settings, and the use of a device.
+		// The person '' is the owner with no name. place is '' before the first choice.
+		// withdraw has the devices whose push must go away.
+		`CREATE TABLE notices (
+			id              TEXT PRIMARY KEY,
+			person          TEXT NOT NULL,
+			key             TEXT NOT NULL,
+			kind            TEXT NOT NULL,
+			title           TEXT NOT NULL,
+			subtitle        TEXT NOT NULL DEFAULT '',
+			body            TEXT NOT NULL DEFAULT '',
+			route           TEXT NOT NULL,
+			inbox_id        TEXT NOT NULL DEFAULT '',
+			conversation_id TEXT NOT NULL DEFAULT '',
+			push_allowed    INTEGER NOT NULL DEFAULT 0,
+			silent          INTEGER NOT NULL DEFAULT 0,
+			place           TEXT NOT NULL DEFAULT '',
+			device          TEXT NOT NULL DEFAULT '',
+			due_at          TEXT,
+			withdraw        TEXT NOT NULL DEFAULT '',
+			since           TEXT NOT NULL,
+			updated_at      TEXT NOT NULL,
+			closed_at       TEXT,
+			UNIQUE (person, key)
+		);
+		CREATE INDEX notices_due ON notices(due_at) WHERE closed_at IS NULL;
+		CREATE TABLE notify_prefs (
+			person      TEXT PRIMARY KEY,
+			answers     INTEGER NOT NULL DEFAULT 1,
+			answers_off TEXT NOT NULL DEFAULT '[]',
+			quiet       TEXT NOT NULL DEFAULT '',
+			front_at    TEXT
+		);
+		ALTER TABLE mobile_clients ADD COLUMN used_at TEXT;
+		ALTER TABLE mobile_clients ADD COLUMN can_notify INTEGER NOT NULL DEFAULT 0;
+		ALTER TABLE mobile_clients ADD COLUMN notify INTEGER NOT NULL DEFAULT 1;`,
 	}
 }
 

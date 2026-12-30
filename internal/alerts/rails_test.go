@@ -23,6 +23,9 @@ type railFixture struct {
 	w   *sendWorker
 	ch  *chanSender
 	now time.Time
+	// opts builds the service again on the same store.
+	opts   alerts.Options
+	people *fakePeople
 }
 
 func (f *railFixture) tick() { f.svc.Tick(context.Background()) }
@@ -143,9 +146,9 @@ func TestRailSeenStops(t *testing.T) {
 	}
 }
 
-// TestRailQuietHours: in the quiet hours of a person, a normal item waits
-// for the end, an urgent item goes at once with sound, and a step on a
-// connection of an urgent item goes at once too. A group that the person
+// TestRailQuietHours: in the quiet hours of a person, a normal item shows at
+// once with no sound and its step on a connection waits for the end. An
+// urgent item goes at once with sound, also on a connection. A group that the person
 // made quiet sends a silent push.
 func TestRailQuietHours(t *testing.T) {
 	t.Parallel()
@@ -161,8 +164,8 @@ func TestRailQuietHours(t *testing.T) {
 		rows    int
 		nextAt  string
 	}{
-		{name: "a normal item waits for the end of the quiet hours", rail: &notify.Rail{Order: []notify.RailStep{{Via: notify.ViaApp}}, Quiet: night},
-			kind: alerts.KindWaiting, hour: 23, nextAt: "2026-12-21T07:00:00.000000000Z"},
+		{name: "a normal item shows at once with no sound", rail: &notify.Rail{Order: []notify.RailStep{{Via: notify.ViaApp}}, Quiet: night},
+			kind: alerts.KindWaiting, hour: 23, pushes: 1, silent: true},
 		{name: "an urgent item goes at once with sound", rail: &notify.Rail{Order: []notify.RailStep{{Via: notify.ViaApp}}, Quiet: night},
 			kind: alerts.KindWaiting, signals: alerts.Signals{Payment: true}, hour: 23, pushes: 1},
 		{name: "an urgent item on a connection goes at once", rail: &notify.Rail{Order: []notify.RailStep{{Via: "whatsapp"}}, Quiet: night},
@@ -392,11 +395,14 @@ func newRailFixture(t *testing.T, rail *notify.Rail, phones fakePhones, pushAllo
 	fritz.IDs = append(slices.Clone(fritz.IDs), "whatsapp:+1555")
 	fritz.Notify = rail
 	people.byWS["ws"][0] = fritz
-	f := &railFixture{spy: &pushSpy{}, w: &sendWorker{token: "test-token-0000"}, ch: &chanSender{}, now: time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)}
-	f.svc, f.st = railSvcLayers(t, alerts.Options{
+	f := &railFixture{people: people, spy: &pushSpy{}, w: &sendWorker{token: "test-token-0000"}, ch: &chanSender{}, now: time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)}
+	f.opts = alerts.Options{
 		Push: f.spy, PushAllowed: pushAllowed, Devices: phones.devices(), People: people,
-		Now: func() time.Time { return f.now },
-	}, testLayers{}, f.w, f.ch)
+		Owner:            func() string { return "Fritz" },
+		Now:              func() time.Time { return f.now },
+		ApprovalQuestion: func(context.Context, string) string { return "Book the oil change for Tuesday at 09:00?" },
+	}
+	f.svc, f.st = railSvcLayers(t, f.opts, testLayers{}, f.w, f.ch)
 	return f
 }
 

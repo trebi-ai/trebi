@@ -118,6 +118,12 @@ Move the folder `agents/<name>` to `agents/<to>` and rewrite stored run, queue, 
 - `to` (string, required): new agent name; lowercase letters, digits, and hyphens, up to 24 characters.
 - `dry_run` (boolean, optional): return the reply with `"dry_run": true` and `"renamed": false`, and do not move. Use it to show the user the new address and the askers first.
 
+### notify
+Turn the notices for the answers of an agent on or off. The switch is of the owner of this machine; each other person has an own switch in the app. A question of the agent always gives a notice. `show` gives the value as `notify_answers`. The reply is `{"name","answers"}`.
+- `workspace` (string, required): workspace id.
+- `name` (string, required): agent name.
+- `answers` (boolean, required): `false` turns the notices off.
+
 ### folder_rename
 Move every job of an agent from one folder to another folder. `to: ""` takes the jobs out of the folder. To move one job, use `job.move`. A folder with no job of the agent returns `not_found`. The reply is `{"agent", "from", "to", "jobs"}`; `jobs` is the number of jobs that changed.
 - `workspace` (string, required): workspace id.

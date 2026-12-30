@@ -33,6 +33,7 @@ type Tray struct {
 	lastStart time.Time
 	feedBase  string
 	feedStop  context.CancelFunc
+	feed      *Feed
 	// reported is true after the tray told this daemon run the permission.
 	reported bool
 }
