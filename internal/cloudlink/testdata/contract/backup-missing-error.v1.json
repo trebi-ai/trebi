@@ -1,0 +1,9 @@
+{
+  "error": {
+    "code": "missing_packs",
+    "message": "The backup names packs that the cloud does not hold.",
+    "missing": [
+      "bc32d2bfda48d1429731eeb598927281a9e99803c6da6cdac752a378a2ef57f5"
+    ]
+  }
+}
