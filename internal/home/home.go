@@ -62,6 +62,14 @@ func ContextPath() string { return filepath.Join(Base(), "context") }
 func LinkedWorkspacesPath() string {
 	return filepath.Join(Base(), "linked-workspaces.yaml")
 }
+
+// TmpDir holds the work folders of packs and the backup files for a download.
+// The start of the daemon removes the work folders.
+func TmpDir() string { return filepath.Join(Base(), "tmp") }
+
+// SpoolPrefix starts the name of the work folder of one pack in TmpDir.
+const SpoolPrefix = "spool-"
+
 func SecretsDir() string { return filepath.Join(Base(), "secrets") }
 
 // SecretsPendingDir holds the secret values that wait for the user (mode 0700).
