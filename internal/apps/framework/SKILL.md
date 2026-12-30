@@ -192,6 +192,7 @@ Mark a route that only the page uses with `hidden` and the reason, such as `hidd
 - A custom view is a web component named `<app>-<view>`. It gets the properties `records` (the records of the app; `records.client(type)` reads and writes one type) and `view` (its view). It reads and writes only through `records`.
 - Make each control at least 44 × 44 px on a phone. Do not set a fixed width above 360 px. Do not make a page that scrolls sideways; a wide `t-table` uses `layout="auto"`.
 - Use relative links in each page and each answer.
+- A page can ask for the location (`navigator.geolocation`) and the camera (`navigator.mediaDevices.getUserMedia({video: true})`, with no `audio`). Ask only after the person presses a button. The person can refuse, and a machine can have no camera: show a clear text and another way, such as a field for the address or an `image` field. Call `clearWatch` and stop the camera tracks when the view does not need them.
 - Run `trebi app check` with `--fix` (section 22). Its `render` step opens the page at 390, 820, and 1280 px. Fix each line of that step. Look at the screenshots in the `--shots` folder before the save.
 
 ## 20. Tests
