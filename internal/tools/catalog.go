@@ -1088,6 +1088,8 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 					{"name": "nightly-sync", "definition": map[string]any{"id": "ask", "ask": "Open an issue for this error?", "no_answer": "stop"}},
 					{"name": "nightly-sync", "definition": map[string]any{"id": "tell", "connection": "email", "action": "send",
 						"inputs": map[string]any{"to": []any{"sam@example.com"}, "subject": "The sync is done", "text": "{{ steps.dump.size }} rows"}}},
+					{"name": "nightly-sync", "definition": map[string]any{"id": "keep", "connection": "records", "action": "keep_new",
+						"inputs": map[string]any{"table": "tickets", "items": "steps.dump.tickets", "key": []any{"id"}}}},
 				},
 				func(r *reader) request.HTTPRequest {
 					def := r.obj("definition")

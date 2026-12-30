@@ -1,7 +1,7 @@
 ---
 topic: step-jobs
 title: Step jobs
-description: Make a job of steps, write a command step, ask a person between two steps, use a connection, test one step, read a failed try, retry from a step, and keep or undo a change.
+description: Make a job of steps, write a command step, keep only new items, check a value, ask a person between two steps, use a connection, test one step, read a failed try, retry from a step, and keep or undo a change.
 ---
 
 # Step jobs
@@ -17,11 +17,11 @@ A step has one of six types:
 | Type | Keys | What it does |
 |---|---|---|
 | command | `run` | runs a command on this machine |
-| check | `run` and `match` | runs a command; the run goes on when `match` is true, else the run is `skipped` |
+| check | `match`, or `run` and `match` | looks at a value, or runs a command; the run goes on when `match` is true, else the run is `skipped` |
 | prompt | `prompt` or `prompt_file` | starts a child run of the agent of the job and waits for its outputs |
 | job | `job` | starts a job of the workspace and waits for its outputs |
 | ask | `ask` | asks a person, and the run waits for the answer |
-| action | `connection` and `action` | does one action of a connection, or sends a message, with no agent and no command |
+| action | `connection` and `action` | does one action of a connection, sends a message, or uses a table of the job (`connection: records`), with no agent and no command |
 
 A step can declare `outputs:`. A later step reads them as `steps.<id>.<field>` in `inputs:`, in `if:`, and in `{{ }}`. A step reads also the inputs of the job (`inputs.<name>`), and `run.id`, `run.date`, and `run.job`. A step reads only the steps before it.
 
@@ -45,13 +45,96 @@ trebi job step add error-triage ticket --job open-ticket --input title=steps.tri
 trebi job step add error-triage any --check "./errors.sh count" --match "parseInt(event.stdout, 10) > 0" --after errors
 ```
 
-The first example is a command step. It tries three times, 30 seconds apart. `--output name=type` declares a field that the command gives. The types are `string`, `number`, `integer`, `boolean`, `line`, `text`, and `one-of:a,b,c`.
+The first example is a command step. It tries three times, 30 seconds apart. `--output name=type` declares a field that the command gives. The types are `string`, `number`, `integer`, `boolean`, `list`, `line`, `text`, and `one-of:a,b,c`.
 
 The second example is a prompt step. The agent of the job reads `triage.md` and gives three outputs. `--required` names the outputs that must have a value.
 
 The third example is a job step. It calls the job `open-ticket` and gives it the title of the triage step. Its `if:` reads the severity of that step. A job of another agent of the workspace takes its full name (`--job <agent>/<job>`). That job runs as its own agent.
 
-The fourth example is a check step. `match` reads `event.exit`, `event.stdout`, `event.stderr`, and `event.lines`. A bare name such as `exit` is an error. When the match is false, the run ends as `skipped`. `--after` puts the step after the step `errors`. With no position, the step goes last.
+The fourth example is a check step. `match` reads `event.exit`, `event.stdout`, `event.stderr`, and `event.lines`. A bare name such as `exit` is an error. When the match is false, the run ends as `skipped`. To look at a value of an earlier step, use `--match` with no `--check` (see "Keep only new items"). `--after` puts the step after the step `errors`. With no position, the step goes last.
+
+### Keep only new items
+
+This job gets a list, keeps the items that it did not handle before, and stops when there is nothing to do. It starts no agent for that.
+
+```bash
+trebi job step add error-triage get --run "./errors.sh" --output rows=list --required rows
+trebi job step add error-triage keep --connection records --action keep_new --input table=error_alerts --input items=steps.get.rows --input 'key=["id"]'
+trebi job step add error-triage any --match "steps.keep.count > 0"
+trebi job step add error-triage work --run "./handle.sh" --input rows=steps.keep.items --output last=string --required last
+trebi job step add error-triage save --connection records --action save --input table=error_alerts --input 'key=["id"]' --input 'values={"id":"steps.work.last"}'
+trebi job step add error-triage tidy --run "./tidy.sh" --if "always()"
+```
+
+```yaml
+steps:
+  - id: get
+    run: ./errors.sh
+    outputs:
+      rows: {type: list, required: true}
+  - id: keep
+    connection: records
+    action: keep_new
+    inputs: {table: error_alerts, items: steps.get.rows, key: [id]}
+  - id: any
+    match: steps.keep.count > 0
+  - id: work
+    run: ./handle.sh
+    inputs: {rows: steps.keep.items}
+    outputs:
+      last: {type: string, required: true}
+  - id: save
+    connection: records
+    action: save
+    inputs:
+      table: error_alerts
+      key: [id]
+      values: {id: steps.work.last}
+  - id: tidy
+    if: always()
+    run: ./tidy.sh
+```
+
+**A list.** An output of the type `list` holds a JSON list of objects, texts, or numbers. An empty list is a value. `steps.get.rows.count` is the number of items, in `if:`, in `match:`, in `inputs:`, and in `{{ }}`. A job input cannot be a list. Ids must be text: a whole number above 2^53 loses digits.
+
+**Records.** `records` is a built-in connection. It needs no entry in `connectors:`. The table belongs to the job, and `trebi state` shows its rows.
+
+| Action | Inputs | Gives |
+|---|---|---|
+| `keep_new` | `table`, `items`, `key`, `again_after`, `owner` | `items`, `count`, `total` |
+| `find` | `table`, `where`, `since`, `limit`, `owner` | `items`, `count` |
+| `save` | `table`, `key`, `values` | – |
+
+- `keep_new` gives the items that the table does not have, in the same order. Two equal items count one time. It writes nothing, so save each item after its work. `key` lists the columns that make two items the same. A list of texts or numbers needs no `key`. With `again_after: 6h`, an item is new again 6 hours after its row was saved.
+- `find` gives the rows, the newest first. `where` is a map of a column to its value. `since` takes a time such as `24h`. `limit` is 50, and 500 at most.
+- `save` writes one row with the time of now, and replaces the row with the same key. Each name in `key` must be in `values`. Use the same `key` in `keep_new` and `save`.
+- `owner` reads the table of another owner: the name of the agent of the job, or `<agent>/<job>` for a job of the same agent. A step writes only to the tables of its own job.
+- A records step has fixed outputs. It takes no `outputs:`.
+
+**A check on a value.** A step with `match:` and no command reads the steps before it, with the same rules as `if:`. It starts no process and has one try. When the match is false, the run ends as `skipped`, with no alert.
+
+### A last step that always runs
+
+A run can stop early. After a failure, only the steps whose `if:` calls `failed()` or `always()` run. After a false check, or a Reject that no later step reads, only the steps whose `if:` calls `always()` run. The last step does not change the end of the run: `failed` stays `failed`, and `skipped` stays `skipped`. When the last step itself fails, the run is `failed`.
+
+### Repair a step that fails
+
+`repairs: <step>` names an earlier step with `on_fail: continue`. The repair runs only when that step fails after all its tries. It takes no `if:`.
+
+```yaml
+  - id: get
+    run: ./errors.sh
+    on_fail: continue
+    outputs:
+      rows: {type: list, required: true}
+  - id: get_again
+    repairs: get
+    prompt: Read the error page and give the rows.
+    outputs:
+      rows: {type: list, required: true}
+```
+
+The repair gives each required output of the first step with the same type. A later step reads `steps.get.rows` in the two cases. `steps.get.status` stays `failed`. When the repair fails too, the run stops there.
 
 ### Ask a person
 
@@ -74,7 +157,7 @@ trebi job step add error-triage words --ask "What does the issue say?" --answer 
 
 The step gives two outputs. `answer` is `approve`, the option, or the text. After a Reject, it is `reject`. `note` is the note of the person. An ask step takes no `outputs`, no `retry`, and no `on_fail: continue`.
 
-After a Reject, only a step that handles it runs. A step handles it when its `if:` reads `steps.<ask step>.` or calls `always()`. When no later step handles it, the run ends as `skipped` with the end reason `check`. It sends no alert and wakes no agent. A plain `runs retry` of that run starts again at the first step and asks again. `runs retry --from <step>` does not pass a Reject. Start from the ask step or from a step before it.
+After a Reject, only a step whose `if:` reads `steps.<ask step>.` or calls `always()` runs. When no later step reads the answer, the run ends as `skipped` with the end reason `check`, also when a step with `always()` ran. It sends no alert and wakes no agent. A plain `runs retry` of that run starts again at the first step and asks again. `runs retry --from <step>` does not pass a Reject. Start from the ask step or from a step before it.
 
 ```yaml
   - id: ask
