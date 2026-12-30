@@ -198,6 +198,9 @@ func StepSummary(p PlannedStep, newest RunStep) string {
 	}
 	if len(newest.Outputs) == 1 {
 		for name, v := range newest.Outputs {
+			if list, ok := v.([]any); ok {
+				v = len(list)
+			}
 			return job.RenderValue(v) + " " + name
 		}
 	}

@@ -53,18 +53,18 @@ func TestCheckStepFalse(t *testing.T) {
 // before it. It writes one row and starts no process.
 func TestValueCheckStep(t *testing.T) {
 	for _, tc := range []struct {
-		name, printed, match string
-		skipChecks           bool
-		status               runs.StepStatus
-		end                  runs.StepEnd
-		summary              string
-		run                  runs.Status
+		name, printed, gives, match string
+		skipChecks                  bool
+		status                      runs.StepStatus
+		end                         runs.StepEnd
+		summary                     string
+		run                         runs.Status
 	}{
-		{"count above 0", `{"count": 2}`, "steps.get.count > 0", false, runs.StepOK, runs.StepEndExit, "count is 2", runs.StatusComplete},
-		{"count 0", `{"count": 0}`, "steps.get.count > 0", false, runs.StepSkipped, runs.StepEndNoMatch, "count is 0", runs.StatusSkipped},
-		{"an empty list", `{"rows": []}`, "steps.get.rows.count > 0", false, runs.StepSkipped, runs.StepEndNoMatch, "count is 0", runs.StatusSkipped},
-		{"an error", `{"count": 0}`, "steps.get.count.x.y > 0", false, runs.StepFailed, runs.StepEndMatch, "", runs.StatusFailed},
-		{"run anyway", `{"count": 0}`, "steps.get.count > 0", true, runs.StepSkipped, runs.StepEndBypass, "Passed by Run anyway", runs.StatusComplete},
+		{"count above 0", `{"count": 2}`, "2 count", "steps.get.count > 0", false, runs.StepOK, runs.StepEndExit, "count is 2", runs.StatusComplete},
+		{"count 0", `{"count": 0}`, "0 count", "steps.get.count > 0", false, runs.StepSkipped, runs.StepEndNoMatch, "count is 0", runs.StatusSkipped},
+		{"an empty list", `{"rows": []}`, "0 rows", "steps.get.rows.count > 0", false, runs.StepSkipped, runs.StepEndNoMatch, "count is 0", runs.StatusSkipped},
+		{"an error", `{"count": 0}`, "0 count", "steps.get.count.x.y > 0", false, runs.StepFailed, runs.StepEndMatch, "", runs.StatusFailed},
+		{"run anyway", `{"count": 0}`, "0 count", "steps.get.count > 0", true, runs.StepSkipped, runs.StepEndBypass, "Passed by Run anyway", runs.StatusComplete},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			svc, _, _ := stepsFixture(t, stepJobs{"demo": stepText(
@@ -82,8 +82,8 @@ func TestValueCheckStep(t *testing.T) {
 				t.Fatalf("row: %+v", row)
 			}
 			views, err := svc.StepViews(context.Background(), done)
-			if err != nil || views[1].Summary != tc.summary {
-				t.Fatalf("view: %+v, err %v", views[1], err)
+			if err != nil || views[0].Summary != tc.gives || views[1].Summary != tc.summary {
+				t.Fatalf("views: %+v, err %v", views, err)
 			}
 			if want := map[bool]int{true: 2}[tc.run == runs.StatusSkipped]; done.Steps.CheckIndex != want {
 				t.Fatalf("summary: %+v, want check index %d", done.Steps, want)
