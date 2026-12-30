@@ -188,8 +188,8 @@ func (j *Job) stepsIssues() IssueList {
 		switch {
 		case j.Kind != "job":
 			out = append(out, Issue{Path: "steps", Code: CodeStepsConflict, Severity: SeverityError, Message: "steps belong in a job; an agent has no steps"})
-		case j.Link != nil:
-			out = append(out, Issue{Path: "steps", Code: CodeStepsConflict, Severity: SeverityError, Message: "a job that follows a template has no steps; unlink it first"})
+		case j.Link != nil && j.Link.ownSteps:
+			out = append(out, Issue{Path: "steps", Code: CodeStepsConflict, Severity: SeverityError, Message: "the steps come from the template; unlink the job to change them"})
 		}
 		if !isSteps && j.Runtime != "" {
 			out = append(out, Issue{Path: "steps", Code: CodeStepsConflict, Severity: SeverityError, Message: "a job with runtime: " + j.Runtime + " cannot hold steps; remove the runtime key"})
@@ -203,11 +203,17 @@ func (j *Job) stepsIssues() IssueList {
 }
 
 // stepJobIssues checks the keys of a step job that need a conversation or a
-// harness at the job level.
+// harness at the job level. They are only warnings when the steps come from a
+// template: an update of the template must not stop the job.
 func (j *Job) stepJobIssues() IssueList {
 	var out IssueList
+	fromTemplate := j.Link != nil && j.Link.Sources["steps"] == ChoiceTemplate
 	add := func(path, msg string) {
-		out = append(out, Issue{Path: path, Code: CodeStepsConflict, Severity: SeverityError, Message: msg})
+		sev := SeverityError
+		if fromTemplate {
+			sev, msg = SeverityWarning, "the job runs the steps of its template, so "+path+" has no effect"
+		}
+		out = append(out, Issue{Path: path, Code: CodeStepsConflict, Severity: sev, Message: msg})
 	}
 	if j.Harness != "" {
 		add("harness", "a step job has no harness; set the harness on the prompt step")
