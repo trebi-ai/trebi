@@ -16,6 +16,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/backup/backuptest"
 	"github.com/trebi-ai/trebi/internal/backup/format"
 	"github.com/trebi-ai/trebi/internal/cloudlink"
+	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/hometest"
 	"github.com/trebi-ai/trebi/internal/machines"
@@ -463,13 +464,17 @@ func newMachine(t *testing.T, cloud *backuptest.Cloud, name string) *fixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(link.Stop)
+	ws := workspaces.New(st)
 	f.opts = backup.Options{
-		Cloud: link, Entitled: func() bool { return true }, Machines: machines.New(st, nil, nil, nil, link), Now: f.clock,
+		Cloud: link, Connections: connectors.New(st, ws, nil), Entitled: func() bool { return true }, Machines: machines.New(st, nil, nil, nil, link), Now: f.clock,
 		Runs: runsOf{f.work}, Chats: chatsOf{f.work}, Apps: f.work, Pauses: pauses.New(st), Schedules: schedule.New(st),
 	}
 	f.start()
 	return f
 }
+
+// use makes the process run as this machine again.
+func (f *fixture) use() { home.SetBase(f.home) }
 
 // start makes the service, as each start of Trebi does.
 func (f *fixture) start() {

@@ -208,7 +208,7 @@ func (s *Service) stream(ctx context.Context, w *work, n snapshot, b *builder) e
 	go func() {
 		var err error
 		if n.set.Kind == moves.KindMachine {
-			_, err = moves.PackMachine(ctx, pw, o)
+			_, err = moves.PackMachine(ctx, s.st, pw, o)
 		} else {
 			o.Needs = s.needs(ctx, n.set.Set)
 			_, err = moves.PackBackup(ctx, s.st, pw, o)

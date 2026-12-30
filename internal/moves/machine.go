@@ -21,19 +21,22 @@ import (
 )
 
 // machineSettings are the sections of the settings that a new machine can
-// take. All other sections are of one machine.
+// take. All other sections are of one machine, and so is the address in ui.
 var machineSettings = []string{ //nolint:gochecknoglobals // read-only list
-	"defaults", "notify", "ui", "assistant", "email", "connectors", "requests", "inbox", "decisions", "artifacts", "user",
+	"defaults", "notify", "assistant", "email", "connectors", "requests", "inbox", "decisions", "artifacts", "user",
 }
 
 // PackMachine writes the set of this machine: its connections, its global
 // skills, its settings, and its secrets. What another machine cannot use
 // stays out.
-func PackMachine(ctx context.Context, w io.Writer, o PackOptions) (Manifest, error) {
+func PackMachine(ctx context.Context, st *store.Store, w io.Writer, o PackOptions) (Manifest, error) {
 	p := packer{home: home.Base(), secrets: secrets.HomeDir(), live: true, spool: o.Spool, note: o.Entry}
 	m := Manifest{
 		Version: Version, MoveID: o.SnapshotID, Kind: KindMachine, Schema: store.SchemaVersion, Home: p.home,
 		Tables: []TableCount{}, Skipped: []Skipped{}, Files: []string{}, CreatedAt: time.Now().UTC(),
+	}
+	if err := st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM mobile_clients`).Scan(&m.Phones); err != nil {
+		return m, err
 	}
 	endSpool, err := p.openSpool()
 	if err != nil {
@@ -128,13 +131,10 @@ func (p packer) machineSecrets() (map[string]string, error) {
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
-	names := harness.Names()
 	out := map[string]string{}
 	for _, f := range files {
 		name := f.Name()
-		_, owned := secrets.OwnerOf(name, func(string) string { return "" })
-		tool, isEnv := strings.CutSuffix(name, ".env")
-		if !f.Type().IsRegular() || owned || (isEnv && slices.Contains(names, tool)) || secrets.CheckName(name) != nil || strings.EqualFold(name, secrets.BackupKeyName) {
+		if !f.Type().IsRegular() || !machineSecret(name) {
 			continue
 		}
 		v, err := p.secrets.Get(name)
@@ -147,6 +147,13 @@ func (p packer) machineSecrets() (map[string]string, error) {
 		out[name] = string(v)
 	}
 	return out, nil
+}
+
+// machineSecret reports a secret that another machine can use.
+func machineSecret(name string) bool {
+	_, owned := secrets.OwnerOf(name, func(string) string { return "" })
+	tool, isEnv := strings.CutSuffix(name, ".env")
+	return !owned && (!isEnv || !slices.Contains(harness.Names(), tool)) && secrets.CheckName(name) == nil && !strings.EqualFold(name, secrets.BackupKeyName)
 }
 
 // oneMachine reports a connector whose login is of one machine: two
@@ -195,6 +202,7 @@ func settingsFile() ([]byte, error) {
 	maps.DeleteFunc(all, func(k string, _ any) bool { return !slices.Contains(machineSettings, k) })
 	if as, ok := all["assistant"].(map[string]any); ok {
 		delete(as, "api_key") // an old file can hold it
+		delete(as, "api_key_present")
 	}
 	return yaml.Marshal(all)
 }

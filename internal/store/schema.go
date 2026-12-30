@@ -947,7 +947,7 @@ func migrations() []string {
 			ended_at    TEXT NOT NULL DEFAULT ''
 		);`,
 
-		// v146: the restores of a backup. The phase tells a start after a crash which state is the true one.
+		// v146: the restores of a backup. The phase tells a start after a crash which state is the true one. arrived_at is when a move or a restore put the workspace on this machine.
 		`CREATE TABLE backup_restores (
 			id                 TEXT PRIMARY KEY,
 			op_id              TEXT NOT NULL,
@@ -958,12 +958,14 @@ func migrations() []string {
 			swaps_json         TEXT NOT NULL DEFAULT '[]',
 			created_files_json TEXT NOT NULL DEFAULT '[]',
 			secrets_json       TEXT NOT NULL DEFAULT '[]',
+			needs_json         TEXT NOT NULL DEFAULT '',
 			"before"           TEXT NOT NULL DEFAULT '',
 			error              TEXT NOT NULL DEFAULT '',
 			created_at         TEXT NOT NULL,
 			ended_at           TEXT NOT NULL DEFAULT ''
 		);
-		CREATE INDEX backup_restores_open ON backup_restores(workspace_id) WHERE ended_at = '';`,
+		CREATE INDEX backup_restores_open ON backup_restores(workspace_id) WHERE ended_at = '';
+		ALTER TABLE workspaces ADD COLUMN arrived_at TEXT NOT NULL DEFAULT '';`,
 	}
 }
 

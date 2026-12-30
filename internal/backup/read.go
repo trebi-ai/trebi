@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"slices"
 
+	"github.com/oklog/ulid/v2"
+
 	"github.com/trebi-ai/trebi/internal/backup/format"
 	"github.com/trebi-ai/trebi/internal/cloudlink"
 	"github.com/trebi-ai/trebi/internal/home"
@@ -191,6 +193,9 @@ type fileSource struct {
 }
 
 func openFile(ctx context.Context, path string, key format.Key) (*saved, error) {
+	if !filepath.IsAbs(path) {
+		return nil, fmt.Errorf("%w: give the full path of the file", ErrInvalid)
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalid, err)
@@ -213,6 +218,76 @@ func openFile(ctx context.Context, path string, key format.Key) (*saved, error) 
 		return fail(fmt.Errorf("%w: %v", format.ErrBadPiece, err))
 	}
 	return readSaved(ctx, src, src.Root().String(), src.Root(), root)
+}
+
+// OpenedFile is the reply of POST /v1/backups/files/open. KeyOK tells that the
+// recovery key of this machine opens the file; without it, there are no sets.
+type OpenedFile struct {
+	File  string `json:"file"`
+	KeyOK bool   `json:"key_ok"`
+	Sets  []Set  `json:"sets"`
+}
+
+// OpenFile tells what a backup file on this machine holds.
+func (s *Service) OpenFile(ctx context.Context, path string) (OpenedFile, error) {
+	out := OpenedFile{File: path, Sets: []Set{}}
+	key, err := s.readKey()
+	if errors.Is(err, ErrKeyMissing) {
+		return out, nil
+	}
+	if err != nil {
+		return out, err
+	}
+	b, err := openFile(ctx, path, key)
+	if errors.Is(err, format.ErrOtherKey) {
+		return out, nil
+	}
+	if err != nil {
+		return out, restoreFault(err)
+	}
+	defer func() { _ = b.src.close() }() // it only read
+	set := Set{Set: b.root.Set, Kind: b.root.Kind, Name: b.root.Name, Bytes: b.root.StreamBytes, Machine: b.root.Machine, Here: HereNone, LastAt: &b.root.TakenAt}
+	for _, f := range b.files {
+		switch filepath.Base(f.Name) {
+		case "AGENT.md":
+			set.Agents++
+		case "JOB.md":
+			set.Jobs++
+		}
+	}
+	w, err := s.ws.Get(ctx, set.Set)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+	case err != nil:
+		return out, err
+	case w.ArchivedAt != nil:
+		set.Here = HereArchived
+	default:
+		set.Here = HereLive
+	}
+	out.KeyOK, out.Sets = true, append(out.Sets, set)
+	return out, nil
+}
+
+// OpenUpload keeps a backup file that a browser sends, for a day, and tells
+// what it holds.
+func (s *Service) OpenUpload(ctx context.Context, r io.Reader) (OpenedFile, error) {
+	path := home.SavedBackupPath(ulid.Make().String())
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return OpenedFile{}, err
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return OpenedFile{}, err
+	}
+	_, err = io.Copy(f, r)
+	if err = errors.Join(err, f.Close()); err == nil {
+		var out OpenedFile
+		if out, err = s.OpenFile(ctx, path); err == nil {
+			return out, nil
+		}
+	}
+	return OpenedFile{}, errors.Join(err, os.Remove(path))
 }
 
 func (s fileSource) list(_ context.Context, ids []format.PieceID) ([]byte, error) {

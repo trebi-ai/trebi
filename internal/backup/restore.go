@@ -20,6 +20,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/backup/format"
 	"github.com/trebi-ai/trebi/internal/cloudlink"
 	"github.com/trebi-ai/trebi/internal/home"
+	"github.com/trebi-ai/trebi/internal/machines"
 	"github.com/trebi-ai/trebi/internal/moves"
 	"github.com/trebi-ai/trebi/internal/pauses"
 	"github.com/trebi-ai/trebi/internal/store"
@@ -162,19 +163,10 @@ func (r *restorer) add(ctx context.Context, b *saved) (err error) {
 	if r.items[b.root.Set] != nil {
 		return fmt.Errorf("%w: a set can come one time", ErrInvalid)
 	}
-	if b.root.Kind != moves.KindWorkspace {
-		return fmt.Errorf("%w: this backup holds no workspace", ErrInvalid)
-	}
 	it := &restoreItem{saved: b, here: HereNone, cuts: b.whole(), set: Set{Set: b.root.Set, Kind: b.root.Kind, Name: b.root.Name}}
-	w, err := r.s.ws.Get(ctx, b.root.Set)
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-	case err != nil:
-		return err
-	default:
-		it.here, it.path, it.set.Name = HereLive, w.Path, w.Name
-		if w.ArchivedAt != nil {
-			it.here = HereArchived
+	if b.root.Kind == moves.KindWorkspace {
+		if err := r.place(ctx, it); err != nil {
+			return err
 		}
 	}
 	if len(r.req.Parts) > 0 {
@@ -189,6 +181,25 @@ func (r *restorer) add(ctx context.Context, b *saved) (err error) {
 		return err
 	}
 	r.items[b.root.Set] = it
+	return nil
+}
+
+// place finds the workspace on this machine.
+func (r *restorer) place(ctx context.Context, it *restoreItem) error {
+	w, err := r.s.ws.Get(ctx, it.set.Set)
+	if errors.Is(err, sql.ErrNoRows) {
+		if r.s.ws.Root() == "" {
+			return moves.ErrNoFolder
+		}
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	it.here, it.path, it.set.Name = HereLive, w.Path, w.Name
+	if w.ArchivedAt != nil {
+		it.here = HereArchived
+	}
 	return nil
 }
 
@@ -255,7 +266,8 @@ func (r *restorer) start(ctx context.Context) (Op, error) {
 	if err := r.room(); err != nil {
 		return Op{}, err
 	}
-	slices.SortFunc(sets, func(a, b Set) int { return cmp.Compare(a.Bytes, b.Bytes) })
+	// The workspaces need what the machine set has.
+	slices.SortFunc(sets, func(a, b Set) int { return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Bytes, b.Bytes)) })
 	one := ""
 	if len(sets) == 1 {
 		one = sets[0].Set
@@ -329,7 +341,46 @@ func (it *restoreItem) sizes() (files, rest int64) {
 
 // each puts one set back.
 func (r *restorer) each(ctx context.Context, w *work, set Set) error {
+	if set.Kind == moves.KindMachine {
+		return restoreFault(r.machine(ctx, w, r.items[set.Set]))
+	}
 	return restoreFault(r.workspace(ctx, w, r.items[set.Set]))
+}
+
+// machine adds what this machine does not have of the set of another one.
+func (r *restorer) machine(ctx context.Context, w *work, it *restoreItem) (err error) {
+	var set *moves.MachineSet
+	err = r.get(ctx, w, it, func(ctx context.Context, archive io.Reader) (err error) {
+		set, err = moves.StageMachine(ctx, archive)
+		return err
+	})
+	if set != nil {
+		defer func() { err = errors.Join(err, set.Close()) }()
+	}
+	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	ctx = context.WithoutCancel(ctx) // a stop of the operation comes too late now
+	w.update(ctx, func(op *Op) { op.Phase = PhaseReplace })
+	got, addErr := set.Apply(ctx, r.s.st, r.s.opts.Connections)
+	needs := restoreNeeds{Phones: set.Phones}
+	for _, c := range append(got.Added, got.Taken...) {
+		needs.Check.Connectors = append(needs.Check.Connectors, machines.NeedConnector{ID: c.ID, Slug: c.Slug, Title: c.Title})
+	}
+	for _, c := range got.Taken {
+		needs.Taken = append(needs.Taken, c.Slug)
+	}
+	text, err := needs.text()
+	if err != nil {
+		return errors.Join(addErr, err)
+	}
+	now := r.s.stamp()
+	_, err = r.s.st.DB().ExecContext(ctx, `INSERT INTO backup_restores (id, op_id, workspace_id, snapshot, phase, needs_json, created_at, ended_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		w.op.ID+"-"+it.set.Set, w.op.ID, it.set.Set, it.id, moves.PhaseDone, text, now, now)
+	return errors.Join(addErr, err)
 }
 
 // workspace puts one workspace back. An error leaves it as it was.
@@ -378,7 +429,7 @@ func (x *restoring) prepare(ctx context.Context) error {
 	if x.release, err = x.s.opts.Apps.Hold(ctx, x.it.set.Set); err != nil {
 		return err
 	}
-	if err := errors.Join(x.get(ctx, x.w, x.it, x.back), x.step("get")); err != nil {
+	if err := errors.Join(x.get(ctx, x.w, x.it, x.back.Stage), x.step("get")); err != nil {
 		return err
 	}
 	return errors.Join(x.free(ctx, x.it, true), ctx.Err())
@@ -387,6 +438,11 @@ func (x *restoring) prepare(ctx context.Context) error {
 // change puts the backup in the place of the workspace.
 func (x *restoring) change(ctx context.Context) error {
 	x.w.update(ctx, func(op *Op) { op.Phase = PhaseReplace })
+	if x.it.here == HereNone {
+		if err := x.needs(ctx); err != nil {
+			return err
+		}
+	}
 	unlock, err := x.s.opts.Apps.LockData(ctx, x.it.set.Set)
 	if err != nil {
 		return err
@@ -400,6 +456,19 @@ func (x *restoring) change(ctx context.Context) error {
 	x.after(ctx, res)
 	x.release()
 	return nil
+}
+
+// needs keeps what the workspace needs on a machine that did not have it.
+func (x *restoring) needs(ctx context.Context) error {
+	n := restoreNeeds{Hooks: len(x.back.Hooks()), Addresses: x.back.Addresses()}
+	if c := x.back.Manifest().Needs; c != nil {
+		n.Check = *c
+	}
+	text, err := n.text()
+	if err != nil {
+		return err
+	}
+	return x.back.SetNeeds(ctx, text)
 }
 
 // undo ends a restore that did not run to its end. cause is its error.
@@ -606,8 +675,8 @@ func (r *restorer) keepFile(ctx context.Context, w *work, set Set, dir string, b
 	return err
 }
 
-// get reads the backup into the stage of the restore.
-func (r *restorer) get(ctx context.Context, w *work, it *restoreItem, back *moves.Restore) error {
+// get reads the backup into stage.
+func (r *restorer) get(ctx context.Context, w *work, it *restoreItem, stage func(context.Context, io.Reader) error) error {
 	w.pass(ctx, PhaseGet)
 	list, _ := it.used(it.cuts)
 	it.src.expect(list)
@@ -624,7 +693,7 @@ func (r *restorer) get(ctx context.Context, w *work, it *restoreItem, back *move
 		_ = pw.CloseWithError(err) // it always gives nil
 		sent <- err
 	}()
-	err := back.Stage(ctx, pr)
+	err := stage(ctx, pr)
 	if err == nil {
 		_, err = io.Copy(io.Discard, pr) // the last pieces can be damaged too
 	}

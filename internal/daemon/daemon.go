@@ -599,7 +599,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	c.Backup = backup.New(st, ws, backup.Options{
 		Cloud: cl, Entitled: func() bool { return cl.Entitlement().Has(entitle.Backup) },
 		Machines: c.Machines, Dial: c.Links.Dial, Usage: r, Now: opts.Now,
-		Runs: r, Chats: chats{c}, Apps: appsSvc, Pauses: pz, Schedules: sched,
+		Runs: r, Chats: chats{c}, Apps: appsSvc, Connections: connector, Pauses: pz, Schedules: sched,
 	})
 	r.SetWorkspaceGate(c.workspaceGate)
 	sec.SetJobs(secretJobs{c: c})

@@ -78,6 +78,8 @@ type Cloud interface {
 type Machines interface {
 	Self(ctx context.Context) (machines.Machine, error)
 	List(ctx context.Context) ([]machines.Machine, error)
+	Capabilities(ctx context.Context) (machines.Capabilities, error)
+	Check(ctx context.Context, req machines.CheckRequest) (machines.CheckResult, error)
 }
 
 // Usage reads what the runs of a workspace used. *runs.Service satisfies it.
@@ -95,11 +97,12 @@ type Options struct {
 	Now      func() time.Time
 
 	// A restore needs all of these.
-	Runs      Runs
-	Chats     Chats
-	Apps      Apps
-	Pauses    *pauses.Service
-	Schedules *schedule.Service
+	Runs        Runs
+	Chats       Chats
+	Apps        Apps
+	Connections moves.Connections
+	Pauses      *pauses.Service
+	Schedules   *schedule.Service
 
 	// Tests only: the free disk, and a fault at a step of a restore.
 	Volume      func(dir string) (platform.Volume, error)

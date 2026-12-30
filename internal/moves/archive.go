@@ -54,6 +54,8 @@ type Manifest struct {
 	Kind    string                 `json:"kind,omitempty"`
 	LeftOut []string               `json:"left_out,omitempty"`
 	Needs   *machines.CheckRequest `json:"needs,omitempty"`
+	// Phones counts the phones that pair with this machine, in the set of a machine.
+	Phones int `json:"phones,omitempty"`
 }
 
 // Kinds of a backup set.

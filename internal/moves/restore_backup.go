@@ -98,6 +98,17 @@ func (r *Restore) SetPause(ctx context.Context, id string) error {
 	return r.u.restore.set(ctx, `pause_id = ?`, id)
 }
 
+// SetNeeds keeps what the workspace needs on this machine.
+func (r *Restore) SetNeeds(ctx context.Context, needs string) error {
+	return r.u.restore.set(ctx, `needs_json = ?`, needs)
+}
+
+// Manifest is the manifest of the staged archive.
+func (r *Restore) Manifest() Manifest { return r.s.m }
+
+// Addresses counts the mail addresses of the archive.
+func (r *Restore) Addresses() int { return r.s.addresses }
+
 // Stage reads the archive next to the workspace and makes the old work safe:
 // after it, no row of the archive starts a run or sends a message.
 // An error ends the restore.
@@ -553,7 +564,10 @@ func (u *unpacker) settle(ctx context.Context, db *sql.DB, s *staged) error {
 		return err
 	}
 	var err error
-	if s.hooks, err = strs(ctx, db, `SELECT id FROM cloud_hooks ORDER BY created_at DESC`); err != nil || u.restore.parts == nil {
+	if s.hooks, err = strs(ctx, db, `SELECT id FROM cloud_hooks ORDER BY created_at DESC`); err != nil {
+		return err
+	}
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM cloud_addresses`).Scan(&s.addresses); err != nil || u.restore.parts == nil {
 		return err
 	}
 	s.owners, err = u.partOwners(ctx, db, "job_index")

@@ -54,13 +54,14 @@ type unpacker struct {
 
 // staged is an archive that is on the disk and not in its place.
 type staged struct {
-	m       Manifest
-	rows    string            // the database of the rows, at the schema of this machine
-	secrets map[string]string // by name
-	files   int
-	already string   // the folder of a move that is done here
-	hooks   []string // the ids of the webhooks
-	owners  []string // the agents and jobs of the parts
+	m         Manifest
+	rows      string            // the database of the rows, at the schema of this machine
+	secrets   map[string]string // by name
+	files     int
+	already   string   // the folder of a move that is done here
+	hooks     []string // the ids of the webhooks
+	addresses int      // the mail addresses
+	owners    []string // the agents and jobs of the parts
 }
 
 // ImportResult is the reply of POST /v1/workspaces/import.
@@ -597,8 +598,8 @@ func (u *unpacker) workspaceRow(ctx context.Context, tx *sql.Tx, m Manifest) (st
 		}
 	}
 	return ev, tx.QueryRowContext(ctx, `UPDATE main.workspaces SET path = ?, machine_id = ?, move_id = ?, orphaned = 0, archived_at = NULL, moved_to = NULL,
-		revision = revision + ?, updated_at = ? WHERE id = ? RETURNING revision`,
-		u.final, store.NullStr(self), id, step, now, m.Workspace.ID).Scan(&ev.Revision)
+		revision = revision + ?, updated_at = ?, arrived_at = ? WHERE id = ? RETURNING revision`,
+		u.final, store.NullStr(self), id, step, now, now, m.Workspace.ID).Scan(&ev.Revision)
 }
 
 func workspaceUpdated(id, path string) store.BusEvent {
