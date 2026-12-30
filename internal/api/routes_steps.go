@@ -640,7 +640,7 @@ func (s *Server) pastRunSeed(ctx context.Context, j *job.Job, row workspaces.Job
 	}
 	inputs := map[string]string{}
 	maps.Copy(inputs, prev.Inputs)
-	return runs.StepScope(prev, rows).Steps, inputs, nil
+	return runs.StepScope(prev, j.Steps, rows).Steps, inputs, nil
 }
 
 // typeStepInputs puts each given value into the inputs of the job. A typed
@@ -670,7 +670,7 @@ func stepMissing(j *job.Job, stepID string, seed runs.StepSeed, inputs map[strin
 		for _, ref := range j.StepRefs() {
 			// The status and the exit of a step are no typed values.
 			reference := "steps." + ref.Step + "." + ref.Field
-			if ref.From == stepID && ref.Field != "status" && ref.Field != "exit" && seed[ref.Step][ref.Field] == nil && !slices.Contains(missing, reference) {
+			if ref.From == stepID && ref.Field != "" && ref.Field != "status" && ref.Field != "exit" && seed[ref.Step][ref.Field] == nil && !slices.Contains(missing, reference) {
 				missing = append(missing, reference)
 			}
 		}

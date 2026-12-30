@@ -59,8 +59,9 @@ const (
 
 // StepScope gives the values that the prompt and the inputs of a step of run
 // read: the outputs of the steps that ended, with their status and their
-// exit, as the rows hold them.
-func StepScope(run *Run, rows []RunStep) job.CommandValues {
+// exit, as the rows hold them. A failed step also gives the outputs of its
+// repair. steps are the steps of the plan.
+func StepScope(run *Run, steps job.Steps, rows []RunStep) job.CommandValues {
 	v := job.CommandValues{Inputs: run.Inputs, Steps: map[string]map[string]any{},
 		Run: map[string]string{"id": run.ID, "date": run.StartedAt.Local().Format(time.DateOnly), "job": run.JobName}}
 	for _, row := range rows {
@@ -73,6 +74,17 @@ func StepScope(run *Run, rows []RunStep) job.CommandValues {
 		st["status"] = string(originStatus(row))
 		if row.ExitCode != nil {
 			st["exit"] = *row.ExitCode
+		}
+	}
+	for _, st := range steps {
+		repair, failed := v.Steps[st.ID], v.Steps[st.Repairs]
+		if repair["status"] != string(StepOK) || failed["status"] != string(StepFailed) {
+			continue
+		}
+		for k, val := range repair {
+			if k != "status" && k != "exit" {
+				failed[k] = val
+			}
 		}
 	}
 	return v

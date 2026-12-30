@@ -86,6 +86,7 @@ type Step struct {
 	Timeout    string            `json:"timeout,omitempty"` // no default; the run max_duration stops a step that hangs
 	OnFail     OnFail            `json:"on_fail,omitempty"`
 	If         string            `json:"if,omitempty"`
+	Repairs    string            `json:"repairs,omitempty"` // runs only when this earlier step failed, and gives its outputs
 	Cwd        string            `json:"cwd,omitempty"`
 	Env        map[string]string `json:"env,omitempty"`
 
@@ -111,14 +112,14 @@ type StdinValues struct {
 // StepRef is one value of a step that another step reads.
 type StepRef struct {
 	From  string // the step that reads the value
-	Key   string // "run" | "if" | "match" | "inputs.<name>" | "prompt" | "ask"
+	Key   string // "run" | "if" | "match" | "repairs" | "inputs.<name>" | "prompt" | "ask"
 	Step  string // the step that gives the value
-	Field string // the output field
+	Field string // the output field; empty for repairs
 }
 
 // valueRef is one value that a step reads: a scope and a path.
 type valueRef struct {
-	key   string // "run", "if", "match", or "inputs.<name>"
+	key   string // "run", "if", "match", "repairs", or "inputs.<name>"
 	scope string // inputs, steps, run, or secrets
 	path  string // the input name, <id>.<field>, the run key, or the secret name
 }
@@ -220,7 +221,7 @@ var (
 var stepKeys = []string{ //nolint:gochecknoglobals // static key list
 	"id", "name", "run", "match", "extract", "allow_exit", "prompt", "prompt_file", "harness", "model",
 	"job", "ask", "options", "answer", "no_answer", "connection", "action",
-	"inputs", "outputs", "if", "timeout", "retry", "on_fail", "cwd", "env",
+	"inputs", "outputs", "if", "repairs", "timeout", "retry", "on_fail", "cwd", "env",
 }
 
 // IsSteps reports whether the job runs steps in place of a prompt.
@@ -753,6 +754,9 @@ func (l Steps) refIssues(i int, r valueRef, inputs Inputs) IssueList {
 	}
 	switch r.scope {
 	case "steps":
+		if r.key == "repairs" {
+			return l.repairIssues(i)
+		}
 		id, field, part := r.step()
 		target, ti, ok := l.Get(id)
 		switch {
@@ -771,7 +775,7 @@ func (l Steps) refIssues(i int, r valueRef, inputs Inputs) IssueList {
 				return one(CodeStepOutputUnknown, SeverityError, msg)
 			}
 		}
-		if target.OnFail == OnFailContinue || target.If != "" {
+		if target.If != "" || target.Repairs != "" || target.OnFail == OnFailContinue && !l[:i].repaired(id) {
 			return one(CodeStepRefMaybeEmpty, SeverityWarning, fmt.Sprintf("a value from step %s, which can fail and go on or can be skipped; the value can be empty", id))
 		}
 	case "inputs":
@@ -791,6 +795,59 @@ func (l Steps) refIssues(i int, r valueRef, inputs Inputs) IssueList {
 	return nil
 }
 
+// repaired reports whether one of the steps repairs the step id. A repair
+// that can fail and go on does not count.
+func (l Steps) repaired(id string) bool {
+	return slices.ContainsFunc(l, func(s Step) bool { return s.Repairs == id && s.OnFail != OnFailContinue })
+}
+
+// repairIssues checks the repairs key of the step at i. The outputs of a Job
+// step are those of the job that it calls: StepJobIssues checks them.
+func (l Steps) repairIssues(i int) IssueList {
+	s := l[i]
+	at, label := stepPos(i, s.ID)
+	var out IssueList
+	add := func(code, msg string) {
+		out = append(out, stepIssue(at, label, "repairs", code, SeverityError, msg))
+	}
+	target, ti, ok := l.Get(s.Repairs)
+	switch {
+	case !ok:
+		add(CodeStepRef, fmt.Sprintf("repairs step %s, which is not in this job", s.Repairs))
+		return out
+	case ti >= i:
+		add(CodeStepRef, fmt.Sprintf("repairs step %s, which is not before this step", s.Repairs))
+		return out
+	}
+	if target.OnFail != OnFailContinue {
+		add(CodeStepInvalid, fmt.Sprintf("step %s stops the run when it fails; set its on_fail to continue", target.ID))
+	}
+	if k := slices.IndexFunc(l[:i], func(o Step) bool { return o.Repairs == target.ID }); k >= 0 {
+		add(CodeStepInvalid, fmt.Sprintf("step %s repairs step %s already", l[k].ID, target.ID))
+	}
+	if s.If != "" {
+		add(CodeStepInvalid, fmt.Sprintf("a repair runs only when step %s failed; remove if", target.ID))
+	}
+	if s.Type() != StepJob && target.Type() != StepJob {
+		for _, msg := range s.Gives().repairFaults(target.ID, target.Gives()) {
+			add(CodeStepInvalid, msg)
+		}
+	}
+	return out
+}
+
+// repairFaults lists the required outputs of the step id that a repair with
+// the outputs o does not give with the same type.
+func (o Outputs) repairFaults(id string, want Outputs) []string {
+	var out []string
+	for _, w := range want {
+		if f, ok := o.Get(w.Name); w.Required && (!ok || f.Type != w.Type) {
+			out = append(out, fmt.Sprintf("the repair must give %s (%s), as step %s does", w.Name, w.Type, id))
+		}
+	}
+	return out
+}
+
 // text is the key and the text of the step that takes values as a prompt
 // does: the inline prompt, or the question of an ask step.
 func (s Step) text() (key, text string) {
@@ -805,7 +862,7 @@ func (s Step) text() (key, text string) {
 
 // refs lists the values that the step reads: run:, the parts of an inline
 // prompt: or of ask: that have a scope, then if:, then match: of a check on
-// a value, then inputs: with the {{ }} parts of its texts. The issues are those of the run: text.
+// a value, then repairs:, then inputs: with the {{ }} parts of its texts. The issues are those of the run: text.
 func (s Step) refs() ([]valueRef, []Issue) {
 	cmd, issues := Command(s.Run).Refs()
 	var out []valueRef
@@ -827,6 +884,9 @@ func (s Step) refs() ([]valueRef, []Issue) {
 		for _, m := range ifStepRefRe.FindAllStringSubmatch(e.text, -1) {
 			out = append(out, valueRef{key: e.key, scope: "steps", path: m[1] + "." + m[2]})
 		}
+	}
+	if s.Repairs != "" {
+		out = append(out, valueRef{key: "repairs", scope: "steps", path: s.Repairs})
 	}
 	for _, in := range s.Inputs {
 		out = append(out, in.refs()...)
@@ -1044,6 +1104,7 @@ func (s Step) yamlNode() (*yaml.Node, error) {
 		{"inputs", s.Inputs, len(s.Inputs) > 0},
 		{"outputs", s.Outputs, len(s.Outputs) > 0},
 		{"if", s.If, s.If != ""},
+		{"repairs", s.Repairs, s.Repairs != ""},
 		{"timeout", s.Timeout, s.Timeout != ""},
 		{"retry", retry, retrySet},
 		{"on_fail", string(s.OnFail), s.OnFail != ""},
@@ -1132,7 +1193,7 @@ func (p *stepParser) setKey(key string, val *yaml.Node) (known bool, err error) 
 		"name": &p.Name, "run": &p.Run, "match": &p.Match, "extract": &p.Extract,
 		"prompt": &p.Prompt, "prompt_file": &p.PromptFile, "model": &p.Model, "job": &p.Job,
 		"ask": &p.Ask, "answer": &p.Answer, "connection": &p.Connection, "action": &p.Action,
-		"if": &p.If, "timeout": &p.Timeout, "cwd": &p.Cwd,
+		"if": &p.If, "repairs": &p.Repairs, "timeout": &p.Timeout, "cwd": &p.Cwd,
 	}[key]; ok {
 		return true, val.Decode(f)
 	}

@@ -116,6 +116,15 @@ func TestStepsIssues(t *testing.T) {
 		{"a check on a value with the keys of a command", step("    match: \"true\"\n    retry: 3\n    timeout: 5m\n    cwd: /tmp\n    env: {A: b}\n    allow_exit: [1]\n    inputs: {a: 1}\n    outputs: {a: {type: string}}\n    extract: \"({a: 1})\"\n"),
 			[]string{"steps.a.outputs step_invalid/error", "steps.a.extract step_invalid/error", "steps.a.cwd step_invalid/error", "steps.a.env step_invalid/error",
 				"steps.a.allow_exit step_invalid/error", "steps.a.retry step_invalid/error", "steps.a.timeout step_invalid/error", "steps.a.inputs step_invalid/error"}},
+		{"a repair", repairJob("on_fail: continue", "repairs: b, outputs: {n: {type: integer, required: true}}"), nil},
+		{"a repair of a step that is not there", repairJob("on_fail: continue", "repairs: z"), []string{"steps.a.repairs step_ref/error", "steps.c.inputs.n step_ref_maybe_empty/warning"}},
+		{"a repair of a later step", "steps:\n  - {id: a, run: echo, repairs: b}\n  - {id: b, run: echo, on_fail: continue}\n", []string{"steps.a.repairs step_ref/error"}},
+		{"a repair of a step that stops the run", repairJob("on_fail: stop", "repairs: b, outputs: {n: {type: integer, required: true}}"), []string{"steps.a.repairs step_invalid/error"}},
+		{"a repair with if and another type", repairJob("on_fail: continue", "repairs: b, if: always(), outputs: {n: {type: string}}"),
+			[]string{"steps.a.repairs step_invalid/error", "steps.a.repairs step_invalid/error"}},
+		{"two repairs of a step", "steps:\n  - {id: b, run: echo, on_fail: continue}\n  - {id: a, run: echo, repairs: b}\n  - {id: c, run: echo, repairs: b}\n", []string{"steps.c.repairs step_invalid/error"}},
+		{"a repair that can fail and go on", repairJob("on_fail: continue", "repairs: b, on_fail: continue, outputs: {n: {type: integer, required: true}}"),
+			[]string{"steps.c.inputs.n step_ref_maybe_empty/warning"}},
 		{"extract without outputs", step("    run: echo\n    extract: \"({a: 1})\"\n"), []string{"steps.a.extract step_invalid/error"}},
 		{"timeout", step("    run: echo\n    timeout: soon\n"), []string{"steps.a.timeout step_invalid/error"}},
 		{"timeout zero", step("    run: echo\n    timeout: 0s\n"), []string{"steps.a.timeout step_invalid/error"}},
@@ -316,11 +325,12 @@ func TestRulesText(t *testing.T) {
 		{"ask, set time", job.Step{Ask: "Hi?", Timeout: "90m", If: "steps.a.n > 1"}, "", "Waits at most 1 h 30 min · With no answer, stops the run, then wakes the agent · Only when steps.a.n > 1"},
 		{"ask, no answer is reject", job.Step{Ask: "Hi?", NoAnswer: job.NoAnswerReject}, "", "Waits at most 24 h · With no answer, goes on as if the answer is Reject"},
 		{"command", job.Step{Run: "echo"}, "", "No retry · No time limit for the step · Stops the run if it fails, then wakes the agent"},
-		{"check on a value", job.Step{Match: "steps.a.n > 1"}, "", "Goes on when the result is true. Else the run is Skipped."},
-		{"always", job.Step{Match: "steps.a.n > 1", If: "always()"}, "", "Goes on when the result is true. Else the run is Skipped. · Also when the run stops early"},
+		{"check on a value", job.Step{Match: "steps.a.n > 1"}, "", "Else the run is Skipped, with no alert"},
+		{"repair", job.Step{Run: "echo", Repairs: "get"}, "", "No retry · No time limit for the step · Stops the run if it fails, then wakes the agent · Only when Get the items fails"},
+		{"always", job.Step{Match: "steps.a.n > 1", If: "always()"}, "", "Else the run is Skipped, with no alert · Also when the run stops early"},
 		{"connection", job.Step{Connection: "github", Action: "create_issue"}, "", "No retry · Time limit 10 min · Stops the run if it fails, then wakes the agent"},
 	} {
-		if got := tc.step.RulesText(tc.onJob); got != tc.want {
+		if got := tc.step.RulesText(tc.onJob, job.Steps{{ID: "get", Name: "Get the items"}}); got != tc.want {
 			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
 		}
 	}
@@ -523,4 +533,11 @@ func parseStepsJob(t *testing.T, md string) *job.Job {
 		t.Fatalf("parse:\n%s\n%v", md, err)
 	}
 	return j
+}
+
+// repairJob is a step b with the keys first, a step a with the keys second,
+// and a step c that reads the output n of b.
+func repairJob(first, second string) string {
+	return "steps:\n  - {id: b, run: echo, outputs: {n: {type: integer, required: true}}, " + first + "}\n" +
+		"  - {id: a, run: echo, " + second + "}\n  - {id: c, run: echo, inputs: {n: steps.b.n}}\n"
 }

@@ -837,7 +837,7 @@ func (r *stepRun) failRun(ctx context.Context, err error) {
 // scope builds the values that an if: expression of the plan reads. The date
 // is in the local time of this machine.
 func (r *stepRun) scope(rows []RunStep) stepScope {
-	v := StepScope(r.run, rows)
+	v := StepScope(r.run, r.plan.Steps, rows)
 	// A step that a person typed outputs for has no row: the seed is what
 	// it gave.
 	for id, fields := range r.plan.Seed {
@@ -924,10 +924,13 @@ func nextMove(plan StepRunPlan, rows []RunStep, sc stepScope) stepMove {
 	return stepMove{Kind: moveEnd, Status: StatusComplete, End: EndResult}
 }
 
-// condition reads the if: of step i. It gives the move that skips the step, or
-// the note for the log of a test.
+// condition reads the if: or the repairs: of step i. It gives the move that
+// skips the step, or the note for the log of a test.
 func (sc stepScope) condition(plan StepRunPlan, i int) (string, *stepMove) {
 	st := plan.Steps[i]
+	if st.Repairs != "" && !plan.tests(st) && sc.Steps[st.Repairs]["status"] != string(StepFailed) {
+		return "", &stepMove{Kind: moveSkip, Step: st, Index: i}
+	}
 	if st.If == "" {
 		return "", nil
 	}

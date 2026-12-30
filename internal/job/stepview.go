@@ -39,6 +39,7 @@ type StepView struct {
 	Timeout     string         `json:"timeout"`
 	OnFail      OnFail         `json:"on_fail"`
 	If          string         `json:"if"`
+	Repairs     string         `json:"repairs"`
 	Rules       string         `json:"rules"`
 	UsedBy      []StepUse      `json:"used_by"`
 	ChangedBy   *StepChange    `json:"changed_by"`
@@ -47,7 +48,7 @@ type StepView struct {
 // StepUse names a step that reads a value of another step.
 type StepUse struct {
 	Step   string   `json:"step"`
-	Fields []string `json:"fields"`
+	Fields []string `json:"fields"` // empty for a repair
 }
 
 // StepChange is the change record of the last write of a step. T3b fills it.
@@ -64,12 +65,12 @@ func (j *Job) StepViews() []StepView {
 	uses := map[string][]StepUse{}
 	for _, r := range j.StepRefs() {
 		list := uses[r.Step]
-		if i := slices.IndexFunc(list, func(u StepUse) bool { return u.Step == r.From }); i >= 0 {
-			if !slices.Contains(list[i].Fields, r.Field) {
-				list[i].Fields = append(list[i].Fields, r.Field)
-			}
-		} else {
-			list = append(list, StepUse{Step: r.From, Fields: []string{r.Field}})
+		i := slices.IndexFunc(list, func(u StepUse) bool { return u.Step == r.From })
+		if i < 0 {
+			i, list = len(list), append(list, StepUse{Step: r.From, Fields: []string{}})
+		}
+		if r.Field != "" && !slices.Contains(list[i].Fields, r.Field) {
+			list[i].Fields = append(list[i].Fields, r.Field)
 		}
 		uses[r.Step] = list
 	}
@@ -81,7 +82,7 @@ func (j *Job) StepViews() []StepView {
 			Ask: s.Ask, Options: append([]string{}, s.Options...), Answer: s.Answer, NoAnswer: s.NoAnswer,
 			Connection: s.Connection, Action: s.Action,
 			Inputs: map[string]string{}, InputValues: map[string]any{}, Outputs: s.Gives(), Timeout: s.Timeout, OnFail: cmp.Or(s.OnFail, OnFailStop),
-			If: s.If, Rules: s.RulesText(j.OnFail),
+			If: s.If, Repairs: s.Repairs, Rules: s.RulesText(j.OnFail, j.Steps),
 		}
 		for _, in := range s.Inputs {
 			v.Inputs[in.Name] = cmp.Or(in.Ref, RenderValue(in.Value))
@@ -104,8 +105,9 @@ func (j *Job) StepViews() []StepView {
 // RulesText is the short text of the retry, time limit, failure, and
 // condition rules of a step. It joins one part for each rule. jobOnFail is
 // the on_fail key of the job: a stop wakes the agent, or sends an alert
-// with on_fail: alert.
-func (s Step) RulesText(jobOnFail OnFail) string {
+// with on_fail: alert. steps are the steps of the job: they give the name of
+// a repaired step.
+func (s Step) RulesText(jobOnFail OnFail, steps Steps) string {
 	parts := []string{s.retryRule(), s.timeRule(), s.failRule(jobOnFail)}
 	switch {
 	case s.ChecksValue():
@@ -115,6 +117,10 @@ func (s Step) RulesText(jobOnFail OnFail) string {
 	}
 	if s.If != "" {
 		parts = append(parts, s.ifRule())
+	}
+	if s.Repairs != "" {
+		target, _, _ := steps.Get(s.Repairs)
+		parts = append(parts, "Only when "+cmp.Or(target.Name, s.Repairs)+" fails")
 	}
 	return strings.Join(parts, " · ")
 }
@@ -175,6 +181,8 @@ func (s Step) timeRule() string {
 // failRule is what happens after the step fails.
 func (s Step) failRule(jobOnFail OnFail) string {
 	switch {
+	case s.ChecksValue():
+		return "Else the run is Skipped, with no alert"
 	case s.Type() == StepCheck:
 		return "Goes on when the result is true. Else the run is Skipped."
 	case s.OnFail == OnFailContinue:

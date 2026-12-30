@@ -81,6 +81,7 @@ func (j *Job) stepCallIssues(sj StepJobs, i int) (*Job, IssueList) {
 			Message: fmt.Sprintf("%s calls this job back (%s).", ref, strings.Join(loop, ", "))})
 	}
 	out = append(out, callInputs(s, target, at)...)
+	out = append(out, j.repairCallIssues(sj, i)...)
 	for k := i + 1; k < len(j.Steps); k++ {
 		if reads := unknownReads(j.Steps[k], s, target); len(reads) > 0 {
 			atK, _ := stepPos(k, j.Steps[k].ID)
@@ -95,6 +96,39 @@ func (j *Job) stepCallIssues(sj StepJobs, i int) (*Job, IssueList) {
 		}
 	}
 	return target, out
+}
+
+// repairCallIssues checks the outputs of each repair that the Job step at i
+// does, or that another step does for it.
+func (j *Job) repairCallIssues(sj StepJobs, i int) IssueList {
+	gives := func(s Step) (Outputs, bool) {
+		if s.Type() != StepJob {
+			return s.Gives(), true
+		}
+		t, ok := sj.StepJob(ResolveStepRef(j.Name, s.Job))
+		if !ok || t.ParseError != "" {
+			return nil, false
+		}
+		return t.Outputs, true
+	}
+	var out IssueList
+	for k, s := range j.Steps {
+		target, _, ok := j.Steps.Get(s.Repairs)
+		// A Job step that repairs a Job step has its own turn.
+		if !ok || k != i && (target.ID != j.Steps[i].ID || s.Type() == StepJob) {
+			continue
+		}
+		have, okHave := gives(s)
+		want, okWant := gives(target)
+		if !okHave || !okWant {
+			continue
+		}
+		at, _ := stepPos(k, s.ID)
+		for _, msg := range have.repairFaults(target.ID, want) {
+			out = append(out, Issue{Path: at + ".repairs", Code: CodeStepInvalid, Severity: SeverityError, Message: msg})
+		}
+	}
+	return out
 }
 
 // callInputs checks the inputs block of a Job step against the inputs of the
@@ -134,7 +168,7 @@ func unknownReads(step, call Step, target *Job) []valueRef {
 	refs, _ := step.refs()
 	for _, r := range refs {
 		id, field, part := r.step()
-		if r.scope != "steps" || id != call.ID || r.readsState() {
+		if r.scope != "steps" || r.key == "repairs" || id != call.ID || r.readsState() {
 			continue
 		}
 		if target.Outputs.readFault(id, field, part) != "" {

@@ -188,6 +188,14 @@ func TestStepsDocSetKeys(t *testing.T) {
 	if after, _, err = (job.StepEdit{Op: job.StepOpSet, Step: "dump", Set: map[string]any{"retry.delay": "30s"}}).Apply([]byte(base)); err != nil || !strings.Contains(string(after), "retry: {attempts: 2, delay: 30s}") {
 		t.Fatalf("retry map: %v\n%s", err, after)
 	}
+	// The repair of a step is a key as each other one.
+	base = "---\nsteps:\n  - {id: dump, run: pg_dump}\n---\n"
+	if after, _, err = (job.StepEdit{Op: job.StepOpSet, Step: "dump", Set: map[string]any{"repairs": "get"}}).Apply([]byte(base)); err != nil || !strings.Contains(string(after), "{id: dump, run: pg_dump, repairs: get}") {
+		t.Fatalf("set repairs: %v\n%s", err, after)
+	}
+	if after, _, err = (job.StepEdit{Op: job.StepOpSet, Step: "dump", Set: map[string]any{"repairs": nil}}).Apply(after); err != nil || string(after) != base {
+		t.Fatalf("remove repairs: %v\n%s", err, after)
+	}
 	// The same value is no change.
 	base = "---\nsteps:\n  - {id: dump, run: pg_dump, timeout: 20m}\n---\n"
 	if _, res, err = (job.StepEdit{Op: job.StepOpSet, Step: "dump", Set: map[string]any{"timeout": "20m"}}).Apply([]byte(base)); err != nil || len(res.Changed) != 0 || len(res.Steps) != 0 {
