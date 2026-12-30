@@ -1,6 +1,7 @@
 package stepactions_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -22,6 +23,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/files"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/job"
+	"github.com/trebi-ai/trebi/internal/mcptest"
 	"github.com/trebi-ai/trebi/internal/outbox"
 	"github.com/trebi-ai/trebi/internal/requests"
 	"github.com/trebi-ai/trebi/internal/runs"
@@ -90,7 +92,12 @@ type stack struct {
 	ws   *workspaces.Workspace
 	bin  string
 	runs int
+	ops  *connectors.Operations
+	mcp  *mcptest.Server // of the connection online
 }
+
+// onlineToken is the secret of the connection online.
+const onlineToken = "token-of-online"
 
 // action is one call of a step in a new run of the job jobName.
 func (s *stack) action(t *testing.T, jobName, connection, action, timeout string, in map[string]any) runs.ActionCall {
@@ -98,7 +105,7 @@ func (s *stack) action(t *testing.T, jobName, connection, action, timeout string
 	s.runs++
 	id := "run_" + string(rune('a'+s.runs))
 	if _, err := s.st.DB().Exec(`INSERT INTO runs (id, workspace_id, job_id, runtime, status, trace_id, connectors_json, started_at, updated_at)
-		SELECT ?, workspace_id, id, 'steps', 'running', 't', '["tool","chat","email"]', '2026-12-25T10:00:00Z', '2026-12-25T10:00:00Z'
+		SELECT ?, workspace_id, id, 'steps', 'running', 't', '["tool","chat","email","online"]', '2026-12-25T10:00:00Z', '2026-12-25T10:00:00Z'
 		FROM job_index WHERE workspace_id = ? AND name = ?`, id, s.ws.ID, jobName); err != nil {
 		t.Fatal(err)
 	}
@@ -157,13 +164,13 @@ func (s *stack) items(t *testing.T, kind alerts.Kind) int {
 func TestRunAction(t *testing.T) {
 	s := newStack(t, true)
 	for _, tc := range []struct {
-		action, out, text string
-		timeout           string
-		exit              int
-		final, timedOut   bool
+		connection, action, out, text string
+		timeout                       string
+		exit                          int
+		final, timedOut               bool
 	}{
 		{action: "object", out: `{"number": 7}`},
-		{action: "list", out: `{"count":3,"text":"[1, 2, 3]"}`},
+		{action: "list", out: `{"count":3,"items":[1,2,3],"text":"[1, 2, 3]"}`},
 		{action: "rows", out: `{"count":2,"text":"name,n\na,1\nb,2\n"}`},
 		{action: "text", out: `{"count":2,"text":"one\n\ntwo\n"}`},
 		{action: "nothing", out: `{}`},
@@ -173,9 +180,17 @@ func TestRunAction(t *testing.T) {
 		{action: "slowread", timeout: "100ms", text: "time limit", timedOut: true},
 		{action: "off", text: "off", final: true},
 		{action: "fly", text: "no action fly", final: true},
+		{connection: "online", action: "echo", out: `{}`},
+		{connection: "online", action: "list", out: `{"count":3,"items":[1,2,3],"text":"[1, 2, 3]"}`},
+		{connection: "online", action: "text", out: `{"count":2,"text":"one\ntwo"}`},
+		{connection: "online", action: "fail", text: "no such org for Bearer ‹secret:ONLINE_TOKEN›", exit: 1},
+		{connection: "online", action: "database", text: "input.action: required", final: true},
+		{connection: "online", action: "drop", text: "the action can be done", final: true},
+		{connection: "online", action: "dropread", text: "The connection ended"},
+		{connection: "online", action: "fly", text: "no action fly", final: true},
 	} {
-		t.Run(tc.action, func(t *testing.T) {
-			res, err := s.svc.RunAction(t.Context(), s.action(t, "ops/nightly", "tool", tc.action, tc.timeout, nil))
+		t.Run(tc.connection+tc.action, func(t *testing.T) {
+			res, err := s.svc.RunAction(t.Context(), s.action(t, "ops/nightly", cmp.Or(tc.connection, "tool"), tc.action, tc.timeout, nil))
 			if tc.text == "" {
 				if err != nil || string(res.Output) != tc.out {
 					t.Fatalf("output %s, err %v, want %s", res.Output, err, tc.out)
@@ -209,6 +224,28 @@ func TestRunAction(t *testing.T) {
 			t.Fatalf("result %s held %q err %v", res.Output, res.HeldID, err)
 		}
 	})
+}
+
+// TestCanRepeatTool: a service that starts asks the server which tools only
+// read.
+func TestCanRepeatTool(t *testing.T) {
+	s := newStack(t, true)
+	reads, writes := s.action(t, "ops/nightly", "online", "dropread", "", nil), s.action(t, "ops/nightly", "online", "drop", "", nil)
+	if !s.svc.CanRepeat(t.Context(), reads) || s.svc.CanRepeat(t.Context(), writes) || s.mcp.Calls.Load() != 0 {
+		t.Fatalf("only a tool that reads can repeat; %d calls", s.mcp.Calls.Load())
+	}
+	s = newStack(t, true)
+	s.mcp.Close()
+	reads = s.action(t, "ops/nightly", "online", "dropread", "", nil)
+	if s.svc.CanRepeat(t.Context(), reads) {
+		t.Fatal("a server that is off does not tell")
+	}
+	for range 2 {
+		_, err := s.svc.RunAction(t.Context(), reads)
+		if ae := actionError(t, err); ae.Final || !strings.Contains(ae.Text, "did not go out") {
+			t.Fatalf("a call that did not go out: %+v", ae)
+		}
+	}
 }
 
 func TestRecordsStep(t *testing.T) {
@@ -293,37 +330,29 @@ func TestRecordsStep(t *testing.T) {
 func TestRunActionApproval(t *testing.T) {
 	ctx := t.Context()
 	s := newStack(t, true)
-	c := s.action(t, "ops/nightly", "tool", "ask", "", map[string]any{"text": "Hi"})
-	open := func() int {
-		list, _, err := s.req.List(ctx, requests.ListOpts{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return len(list)
-	}
-	if res, err := s.svc.RunAction(ctx, c); err != nil || !res.NeedsApproval || open() != 0 {
-		t.Fatalf("first call %+v, err %v, %d requests", res, err, open())
-	}
-	c.RequestID = "req_1"
-	for range 2 {
-		if res, err := s.svc.RunAction(ctx, c); err != nil || !res.NeedsApproval || open() != 1 {
-			t.Fatalf("call with an id %+v, err %v, %d requests", res, err, open())
-		}
-	}
-	in := requests.AnswerIn{By: requests.ByUser, Via: requests.ViaUI, Forms: []requests.FormAnswerIn{{FormAnswer: requests.FormAnswer{Decision: requests.DecisionApprove}}}}
-	if _, err := s.req.Answer(ctx, "req_1", in, 0); err != nil {
+	if err := s.ops.SetState(ctx, "online", "echo", manifest.OpAsk); err != nil {
 		t.Fatal(err)
 	}
-	if n := s.ran(t); n != 0 {
-		t.Fatalf("the program ran %d times before the call", n)
+	for _, tc := range []struct {
+		connection, action string
+		in                 map[string]any
+		ran                func() int
+		text               string // of the request
+	}{
+		{"tool", "ask", map[string]any{"text": "Hi"}, func() int { return s.ran(t) }, "Hi"},
+		{"online", "echo", map[string]any{"text": strings.Repeat("Hi", 200), "auth": onlineToken}, func() int { return int(s.mcp.Calls.Load()) },
+			"auth: ‹secret:ONLINE_TOKEN›\ntext: " + strings.Repeat("Hi", 200)},
+	} {
+		t.Run(tc.connection, func(t *testing.T) {
+			testApproval(t, s, s.action(t, "ops/nightly", tc.connection, tc.action, "", tc.in), tc.ran, tc.text)
+		})
 	}
-	c.RequestID = ""
-	if res, err := s.svc.RunAction(ctx, c); err != nil || string(res.Output) == "" || res.NeedsApproval {
-		t.Fatalf("call after the approval %+v, err %v", res, err)
-	}
-	if res, err := s.svc.RunAction(ctx, c); err != nil || !res.NeedsApproval || s.ran(t) != 1 {
-		t.Fatalf("one approval gave %d runs, %+v, err %v", s.ran(t), res, err)
-	}
+	t.Run("too long to read", func(t *testing.T) {
+		_, err := s.svc.RunAction(ctx, s.action(t, "ops/nightly", "online", "echo", "", map[string]any{"text": strings.Repeat("x", 300<<10)}))
+		if ae := actionError(t, err); !ae.Final || ae.Text != "The inputs are too long for an approval." {
+			t.Fatalf("error %+v", ae)
+		}
+	})
 	t.Run("no plan", func(t *testing.T) {
 		s := newStack(t, false)
 		c := s.action(t, "ops/nightly", "tool", "ask", "", map[string]any{"text": "Hi"})
@@ -511,6 +540,53 @@ func TestRunActionSend(t *testing.T) {
 	}
 }
 
+// testApproval does the call c before and after its approval. text is what the
+// person reads.
+func testApproval(t *testing.T, s *stack, c runs.ActionCall, ran func() int, text string) {
+	t.Helper()
+	ctx, id := t.Context(), "req_"+c.Run.ID
+	open := func() int {
+		list, _, err := s.req.List(ctx, requests.ListOpts{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, r := range list {
+			if r.RunID == c.Run.ID {
+				n++
+			}
+		}
+		return n
+	}
+	if res, err := s.svc.RunAction(ctx, c); err != nil || !res.NeedsApproval || open() != 0 {
+		t.Fatalf("first call %+v, err %v, %d requests", res, err, open())
+	}
+	c.RequestID = id
+	for range 2 {
+		if res, err := s.svc.RunAction(ctx, c); err != nil || !res.NeedsApproval || open() != 1 {
+			t.Fatalf("call with an id %+v, err %v, %d requests", res, err, open())
+		}
+	}
+	r, err := s.req.Get(ctx, id)
+	if err != nil || len(r.Forms) != 1 || r.Forms[0].Summary != text || r.Forms[0].Payload.Operation.Text != text {
+		t.Fatalf("request %+v, err %v", r, err)
+	}
+	in := requests.AnswerIn{By: requests.ByUser, Via: requests.ViaUI, Forms: []requests.FormAnswerIn{{FormAnswer: requests.FormAnswer{Decision: requests.DecisionApprove}}}}
+	if _, err := s.req.Answer(ctx, id, in, 0); err != nil {
+		t.Fatal(err)
+	}
+	if n := ran(); n != 0 {
+		t.Fatalf("the program ran %d times before the call", n)
+	}
+	c.RequestID = ""
+	if res, err := s.svc.RunAction(ctx, c); err != nil || string(res.Output) == "" || res.NeedsApproval {
+		t.Fatalf("call after the approval %+v, err %v", res, err)
+	}
+	if res, err := s.svc.RunAction(ctx, c); err != nil || !res.NeedsApproval || ran() != 1 {
+		t.Fatalf("one approval gave %d runs, %+v, err %v", ran(), res, err)
+	}
+}
+
 func newStack(t *testing.T, pro bool) *stack {
 	t.Helper()
 	ctx, dir := t.Context(), t.TempDir()
@@ -522,7 +598,10 @@ func newStack(t *testing.T, pro bool) *stack {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	s := &stack{st: st, snd: &sender{}, bin: filepath.Join(t.TempDir(), "tool")}
+	s := &stack{st: st, snd: &sender{}, bin: filepath.Join(t.TempDir(), "tool"), mcp: mcptest.Start(t)}
+	if err := secrets.Set("ONLINE_TOKEN", onlineToken); err != nil {
+		t.Fatal(err)
+	}
 	write := func(path, text string, mode os.FileMode) {
 		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.WriteFile(path, []byte(text), mode)); err != nil { //nolint:gosec // test files
 			t.Fatal(err)
@@ -530,7 +609,7 @@ func newStack(t *testing.T, pro bool) *stack {
 	}
 	write(s.bin, toolScript, 0o755)
 	root := t.TempDir()
-	const agent = "---\nharness: fake\ncontacts: [\"chat:friend\", friend@x.com]\nkit:\n  connectors: [tool, chat, email]\n"
+	const agent = "---\nharness: fake\ncontacts: [\"chat:friend\", friend@x.com]\nkit:\n  connectors: [tool, chat, email, online]\n"
 	write(filepath.Join(root, "TREBI.md"), "---\nharness: fake\n---\n\nHi.\n", 0o644)
 	write(filepath.Join(root, "agents", "ops", "AGENT.md"), agent+"---\n\nRun.\n", 0o644)
 	write(filepath.Join(root, "agents", "strict", "AGENT.md"), agent+"contacts_other: block\n---\n\nRun.\n", 0o644)
@@ -570,6 +649,10 @@ func newStack(t *testing.T, pro bool) *stack {
 			m.Events = &manifest.Events{Protocol: manifest.ProtocolConnector, Command: "sleep 30", Types: []manifest.EventType{{Type: manifest.EventMessage}}}
 			m.Channel = &manifest.Channel{Features: []string{manifest.FeatureAttachmentsOut}}
 		},
+		"online": func(m *manifest.Manifest) {
+			m.Setup = &manifest.Setup{Inputs: []manifest.Input{{Name: "TOKEN", Label: "Token", Secret: true, Default: "secret:ONLINE_TOKEN"}}}
+			m.Actions = &manifest.Actions{MCP: &manifest.MCPAction{URL: s.mcp.URL, Headers: map[string]string{"Authorization": "Bearer ${TOKEN}"}}}
+		},
 	} {
 		m := manifest.Manifest{Schema: manifest.SchemaID, Name: name, Title: strings.ToUpper(name), Description: "Test connector.", Version: "1.0.0"}
 		edit(&m)
@@ -591,6 +674,7 @@ func newStack(t *testing.T, pro bool) *stack {
 	gate := alerts.NewSendGate(func() *workspaces.Service { return wss }, func() *alerts.Service { return s.al })
 	ops := connectors.NewOperations(conn, rs, stepactions.NewAsker(func() *requests.Service { return s.req }), gate, s.ob)
 	ops.Register(s.ob)
+	s.ops = ops
 	s.svc = stepactions.New(stepactions.Options{
 		Runs: rs, Connectors: conn, Operations: ops, Channels: channels.New(st, s.ob, conn, conversations.New(st), gate),
 		Email: em, Outbox: s.ob, Alerts: s.al, Files: fs, Workspaces: wss, State: s.rec,

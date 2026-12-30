@@ -354,7 +354,7 @@ func (s *Server) handleJobStepsList(w http.ResponseWriter, r *http.Request) {
 	steps := doc.Job.StepViews()
 	s.fillJobAgents(r.Context(), row.WorkspaceID, row.Name, steps)
 	s.fillStepChanges(r.Context(), row, steps)
-	issues := stepIssues(s.jobIssues(r.Context(), row.WorkspaceID, row.Name, doc.Job))
+	issues := stepIssues(s.jobIssues(r.Context(), row.WorkspaceID, row.Name, doc.Job, false))
 	changes, _, err := s.changes.List(r.Context(), jobchanges.ListOpts{JobID: row.ID})
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal", err.Error())

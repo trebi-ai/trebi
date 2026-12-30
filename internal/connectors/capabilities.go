@@ -376,14 +376,20 @@ func (s *Service) inspectedTools(r Resolved) []*mcp.Tool {
 	return nil
 }
 
-// mcpTool reports whether name can be a tool of the MCP server of r: a
-// tool of the last inspection, or any name before the first one.
+// mcpTool reports whether name can be a tool of the MCP server of r: a tool of
+// the last inspection, or any name when there is none or it is old.
 func (s *Service) mcpTool(r Resolved, name string) bool {
 	if !r.hasMCP() || name == "" {
 		return false
 	}
-	tools := s.inspectedTools(r)
-	return len(tools) == 0 || slices.ContainsFunc(tools, func(t *mcp.Tool) bool { return t.Name == name })
+	if s.inspectedTool(r, name) != nil {
+		return true
+	}
+	fp := s.fingerprint(r)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, ok := s.inspected[fp]
+	return !ok || len(c.res.Tools) == 0 || s.now().Sub(c.at) >= c.ttl()
 }
 
 // inspectedTool is a tool of the last inspection, or nil.
@@ -481,8 +487,9 @@ func toolField(root map[string]any, v any) manifest.InputField {
 // toolArgs fits the values of a step to the fields of a tool: a text becomes
 // the number or the boolean that it shows, and TextFields does the rest.
 func toolArgs(op manifest.Operation, in map[string]any) map[string]any {
-	out := op.TextFields(in)
-	for k, v := range out {
+	out := map[string]any{}
+	for k, v := range op.TextFields(in) {
+		out[k] = v
 		t, ok := v.(string)
 		if !ok || op.Input == nil {
 			continue
