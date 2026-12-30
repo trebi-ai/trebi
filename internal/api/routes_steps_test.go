@@ -19,6 +19,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/entitle"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/job"
+	"github.com/trebi-ai/trebi/internal/mcptest"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/tools"
@@ -999,15 +1000,28 @@ func TestStepRunSendsMessage(t *testing.T) {
 	}
 }
 
-// TestOperationsListSend: a channel and the Trebi email have the built-in
-// send next to their operations.
+// TestOperationsListSend: a channel, the Trebi email and the notifications
+// have the built-in send next to their operations. inspect=1 asks the MCP
+// server of a connection for its tools.
 func TestOperationsListSend(t *testing.T) {
 	f := newSendFixture(t)
+	srv := mcptest.Start(t)
+	for slug, url := range map[string]string{"warehouse": srv.URL, "gone": "http://127.0.0.1:1"} {
+		if code, m := f.e.do(t, http.MethodPost, "/v1/connectors", map[string]any{"type": slug, "slug": slug, "from": "inline", "manifest": map[string]any{
+			"schema": "trebi-connector/1", "name": slug, "title": slug, "description": "Test connector", "version": "1.0.0",
+			"actions": map[string]any{"mcp": map[string]any{"url": url}},
+		}}); code != http.StatusCreated {
+			t.Fatalf("connector %s: %d %v", slug, code, m)
+		}
+	}
+	list := func(ref, query string) (int, map[string]any) {
+		return f.e.do(t, http.MethodGet, "/v1/connectors/"+ref+"/operations?workspace="+f.ws+query, nil)
+	}
 	for _, tc := range []struct {
 		ref, label string
 		items      int
-	}{{"chat", "Send a message", 0}, {"email", "Send an email", 0}, {"shop", "", 3}} {
-		code, m := f.e.do(t, http.MethodGet, "/v1/connectors/"+tc.ref+"/operations?workspace="+f.ws, nil)
+	}{{"chat", "Send a message", 0}, {"email", "Send an email", 0}, {"notify", "Notify me", 0}, {"shop", "", 3}, {"warehouse", "", 0}} {
+		code, m := list(tc.ref, "")
 		items, _ := m["items"].([]any)
 		send, _ := m["send"].(map[string]any)
 		if code != http.StatusOK || items == nil || len(items) != tc.items || (send != nil) != (tc.label != "") {
@@ -1016,6 +1030,16 @@ func TestOperationsListSend(t *testing.T) {
 		if send != nil && (send["label"] != tc.label || send["state"] != "on" || send["input"] == nil) {
 			t.Fatalf("%s: %v", tc.ref, send)
 		}
+	}
+	if n := srv.Requests.Load(); n != 0 {
+		t.Fatalf("a list with no inspect sent %d requests", n)
+	}
+	code, m := list("warehouse", "&inspect=1")
+	if got := fmt.Sprint(m["items"]); code != http.StatusOK || !strings.Contains(got, "name:database") || !strings.Contains(got, "tool:true") {
+		t.Fatalf("inspect: %d %v", code, m)
+	}
+	if code, m = list("gone", "&inspect=1"); code != http.StatusBadGateway || !strings.Contains(errMsg(m), "gone does not answer") {
+		t.Fatalf("a server that does not answer: %d %v", code, m)
 	}
 }
 

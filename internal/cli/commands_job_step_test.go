@@ -294,6 +294,18 @@ func TestJobStepAddAction(t *testing.T) {
 	if body := daemonCalls(calls)[0].body; !reflect.DeepEqual(body["definition"], roundTrip(t, want)) {
 		t.Errorf("definition: %v", body)
 	}
+	// A tool of an MCP server has nested fields.
+	*calls = nil
+	if out, err := runCLI(t, client, "job", "step", "add", "ops/nightly", "failures", "--connection", "warehouse", "--action", "database",
+		"--input", "action=query", "--input", `input={"query":"SELECT 1"}`, "--output", "rows=list"); err != nil {
+		t.Fatalf("add a tool: %v\n%s", err, out)
+	}
+	want = map[string]any{"id": "failures", "connection": "warehouse", "action": "database",
+		"inputs":  map[string]any{"action": "query", "input": map[string]any{"query": "SELECT 1"}},
+		"outputs": map[string]any{"rows": map[string]any{"type": "list"}}}
+	if body := daemonCalls(calls)[0].body; !reflect.DeepEqual(body["definition"], roundTrip(t, want)) {
+		t.Errorf("definition of a tool: %v", body)
+	}
 	for _, tc := range []struct {
 		args []string
 		want string

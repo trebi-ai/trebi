@@ -206,13 +206,59 @@ trebi job step add error-triage tell --connection email --action send --input to
 | `format` | a text format of the connection | – |
 | `attachments` | files of the workspace | files of the workspace |
 
-The result is one JSON object. `outputs:` picks the fields that a later step reads. When the program does not give an object, the result is `text` and `count`. A `send` gives `sent`, `held`, `outbox_id`, `message_id`, and `inbox_id`. Do not give an output the name `status` or `exit`: the values of the step with these names hide it.
+The result is one JSON object. `outputs:` picks the fields that a later step reads. When the program gives a JSON list, the result is `items`, `text`, and `count`. When it gives another text, the result is `text` and `count`. A `send` gives `sent`, `held`, `outbox_id`, `message_id`, and `inbox_id`. Do not give an output the name `status` or `exit`: the values of the step with these names hide it.
 
 - **Approval.** An action in the state `ask` waits for a person, as an ask step does, for 24 hours at most. After the approval, Trebi does the action one time. A Reject or no answer fails the step. An action in the state `off` fails the step.
 - **Contacts.** The contact rule of the agent applies to each message. When Trebi holds a message for a person, the step ends `ok` with "Held for a person", and the run goes on. The step then gives `held`. When the rule refuses the recipient, the step fails.
 - **Retry.** A `send` never makes a second message in the same run: a retry sends the same message. A new run (`runs retry --from <step>`) sends a new one. Another action that changes data gets no other try when its end is not known, for example at a time limit. Look at the connection before you retry. An action with `retry:` gets another try only after a clear failure.
 - **Time limit.** The default `timeout` is 10 minutes. The wait for a person does not count.
 - **Restart.** After a restart of Trebi, a wait, a read, and a `send` go on. Another action ends as `lost`, because it can be done already.
+
+#### Call a tool of an MCP server
+
+The tools of an MCP connection are actions too. `trebi connector operations <connection> --inspect` asks the server for its tools and their fields.
+
+```bash
+trebi job step add error-triage failures --connection warehouse --action database --input action=query --input 'input={"query":"SELECT org, error FROM failures"}' --output rows=list
+```
+
+```yaml
+  - id: failures
+    connection: warehouse
+    action: database
+    inputs:
+      action: query
+      input:
+        query: SELECT org, error FROM failures
+    outputs:
+      rows: {type: list}
+    retry: {attempts: 3}
+```
+
+The state of the tool (`on`, `ask`, `off`) applies, as it does for an agent. The approval request shows all the inputs. The result is the structured result of the tool. A tool that gives only text gives a JSON object, `items`, or `text`, as a program does. Each call opens its own session with the server.
+
+| End of the call | What Trebi does |
+|---|---|
+| The tool gives a result | The step is `ok` |
+| The tool gives an error, or the call did not go out | The step tries again, if it has tries left |
+| The end is not known, and the tool says that it only reads | The step tries again, if it has tries left |
+| The end is not known, and the tool can change data | The step fails, with no other try |
+
+#### Notify me
+
+`notify` is a built-in connection. Its action `send` notifies the people of the job, by their notification settings. It needs no entry in `connections:`.
+
+```yaml
+  - id: news
+    connection: notify
+    action: send
+    inputs:
+      title: steps.triage.title
+      text: steps.triage.summary
+      urgent: true
+```
+
+`title` is one line of 120 characters at most. `text` is Markdown. `urgent: true` notifies now; without it, the news goes into the daily email. The step gives `sent` and `ids`. A retry of the step does not notify two times in the same run.
 
 ### A bad reference
 

@@ -5059,9 +5059,14 @@ func BuildRunArtifactsPath(runID string) string {
 	return "/v1/runs/" + url.PathEscape(runID) + "/artifacts"
 }
 
-// BuildOperationsListPath builds GET /v1/connectors/{ref}/operations.
-func BuildOperationsListPath(ref, workspace string) string {
-	return withQuery("/v1/connectors/"+url.PathEscape(ref)+"/operations", map[string]string{"workspace": workspace})
+// BuildOperationsListPath builds GET /v1/connectors/{ref}/operations. inspect
+// asks an MCP server for its tools now.
+func BuildOperationsListPath(ref, workspace string, inspect bool) string {
+	kv := map[string]string{"workspace": workspace}
+	if inspect {
+		kv["inspect"] = "1"
+	}
+	return withQuery("/v1/connectors/"+url.PathEscape(ref)+"/operations", kv)
 }
 
 // BuildOperationCall builds POST /v1/connectors/{ref}/operations/{op}/call.

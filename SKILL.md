@@ -159,7 +159,7 @@ Run `trebi guide <topic>` before starting a workflow you have not done in this s
 | `first-job` | make the first job of a new user in setup, disabled, and record it with `setup update` |
 | `jobs-and-scheduling` | JOB.md shape, cron/every triggers, pause, validate, rename, move to another agent or folder (`job move`, `agent folder rename`), job memory, job state (`trebi state`, `state:` frontmatter) |
 | `runs-and-debugging` | show/turns/timeline/transcript/logs, retry/resume/replay/mark, attach, approvals |
-| `step-jobs` | a job of steps in place of a prompt: add, set, move, remove, extract and test a step (`job step …`), ask a person between two steps, do an action of a connection or send a message, command input and output, read the try of a failed step (`runs steps`, `runs logs --step --try`), retry from a step (`runs retry --from`), keep or undo a change (`job step changes\|keep\|undo`) |
+| `step-jobs` | a job of steps in place of a prompt: add, set, move, remove, extract and test a step (`job step …`), ask a person between two steps, do an action of a connection, call a tool of an MCP server, send a message or notify the user, command input and output, read the try of a failed step (`runs steps`, `runs logs --step --try`), retry from a step (`runs retry --from`), keep or undo a change (`job step changes\|keep\|undo`) |
 | `files` | job-scoped vs workspace files, scripts next to jobs, If-Match |
 | `assistant` | settings layers, chat and sessions, conversations, memory |
 | `agents` | folder-scoped agents: identity, rename, contacts, owned jobs, wake, ask and hand off (`agent ask`, `agent handoff`, `trebi chain`), conversations, agent memory, notes, agent state |

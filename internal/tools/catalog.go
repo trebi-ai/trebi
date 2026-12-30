@@ -1090,6 +1090,11 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 						"inputs": map[string]any{"to": []any{"sam@example.com"}, "subject": "The sync is done", "text": "{{ steps.dump.size }} rows"}}},
 					{"name": "nightly-sync", "definition": map[string]any{"id": "keep", "connection": "records", "action": "keep_new",
 						"inputs": map[string]any{"table": "tickets", "items": "steps.dump.tickets", "key": []any{"id"}}}},
+					{"name": "nightly-sync", "definition": map[string]any{"id": "failures", "connection": "warehouse", "action": "database",
+						"inputs":  map[string]any{"action": "query", "input": map[string]any{"query": "SELECT org, error FROM failures"}},
+						"outputs": map[string]any{"rows": map[string]any{"type": "list"}}}},
+					{"name": "nightly-sync", "definition": map[string]any{"id": "news", "connection": "notify", "action": "send",
+						"inputs": map[string]any{"title": "The sync is done", "text": "{{ steps.dump.size }} rows", "urgent": true}}},
 				},
 				func(r *reader) request.HTTPRequest {
 					def := r.obj("definition")
@@ -1935,8 +1940,8 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 			}, func(r *reader) request.HTTPRequest {
 				return request.BuildConnectorBind(r.connectorRef(), r.reqStr("workspace"), r.reqStr("room"), r.str("thread"), r.str("operator"))
 			}),
-			"operations": act("GET /v1/connectors/{ref}/operations", Input{"connector": "warehouse"}, func(r *reader) request.HTTPRequest {
-				return mcpGet(request.BuildOperationsListPath(r.connectorRef().Ref, r.str("workspace")))
+			"operations": act("GET /v1/connectors/{ref}/operations", Input{"connector": "warehouse", "inspect": true}, func(r *reader) request.HTTPRequest {
+				return mcpGet(request.BuildOperationsListPath(r.connectorRef().Ref, r.str("workspace"), r.flag("inspect")))
 			}),
 			"call": act("POST /v1/connectors/{ref}/operations/{op}/call",
 				Input{"connector": "warehouse", "operation": "query", "input": map[string]any{"sql": "select 1"}},
