@@ -34,7 +34,24 @@ type work struct {
 	mu       sync.Mutex
 	op       Op
 	base     int64 // the bytes of the sets that are done
+	first    bool  // a restore saves the present state, before its own bytes
 	reported time.Time
+}
+
+// job is what an operation does.
+type job struct {
+	kind, set string
+	sets      []Set
+	total     int64
+	each      func(context.Context, *work, Set) error // runs for the sets in order
+	end       func()                                  // nil: nothing
+}
+
+func (j job) phase() string {
+	if j.kind == KindRestore {
+		return PhaseGet
+	}
+	return PhasePack
 }
 
 // Run starts a backup of one set, or of each set that is on when set is
@@ -101,9 +118,13 @@ func (s *Service) SaveFile(ctx context.Context, wsID, path string) (Op, error) {
 	if i < 0 {
 		return Op{}, ErrArchived
 	}
-	w, started, err := s.start(ctx, KindSaveFile, wsID, sets[i:i+1], func(ctx context.Context, w *work, set Set) error {
+	total, err := s.streams(ctx, sets[i:i+1])
+	if err != nil {
+		return Op{}, err
+	}
+	w, started, err := s.start(ctx, job{kind: KindSaveFile, set: wsID, sets: sets[i : i+1], total: total, each: func(ctx context.Context, w *work, set Set) error {
 		return s.saveFile(ctx, w, set, cmp.Or(path, home.SavedBackupPath(w.op.ID)))
-	})
+	}})
 	if err != nil {
 		return Op{}, err
 	}
@@ -175,14 +196,26 @@ func (s *Service) run(ctx context.Context, set string) (*work, error) {
 
 func (s *Service) backup(ctx context.Context, set string, sets []Set) (*work, error) {
 	slices.SortStableFunc(sets, func(a, b Set) int { return cmp.Compare(a.Bytes, b.Bytes) })
+	total, err := s.streams(ctx, sets)
+	if err != nil {
+		return nil, err
+	}
 	r := &sender{s: s}
-	w, _, err := s.start(ctx, KindBackup, set, sets, r.send)
+	w, _, err := s.start(ctx, job{kind: KindBackup, set: set, sets: sets, total: total, each: r.send})
 	return w, err
 }
 
-// start begins an operation that calls each for its sets in order. When one
-// runs already, it gives that one.
-func (s *Service) start(ctx context.Context, kind, set string, sets []Set, each func(context.Context, *work, Set) error) (w *work, started bool, err error) {
+// streams sums the bytes of the last backups of the sets.
+func (s *Service) streams(ctx context.Context, sets []Set) (n int64, err error) {
+	sizes, err := s.sizes(ctx)
+	for _, x := range sets {
+		n += sizes[x.Set].stream()
+	}
+	return n, err
+}
+
+// start begins an operation. When one runs already, it gives that one.
+func (s *Service) start(ctx context.Context, j job) (w *work, started bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.cur != nil {
@@ -192,15 +225,10 @@ func (s *Service) start(ctx context.Context, kind, set string, sets []Set, each 
 		return nil, false, err
 	}
 	w = &work{s: s, done: make(chan struct{}), op: Op{
-		ID: ulid.Make().String(), Kind: kind, State: OpRunning, Phase: PhasePack, Set: set, Items: []OpItem{}, StartedAt: s.opts.Now().UTC().Truncate(time.Second),
+		ID: ulid.Make().String(), Kind: j.kind, State: OpRunning, Phase: j.phase(), Set: j.set, Items: []OpItem{}, TotalBytes: j.total, StartedAt: s.opts.Now().UTC().Truncate(time.Second),
 	}}
-	sizes, err := s.sizes(ctx)
-	if err != nil {
-		return nil, false, err
-	}
-	for _, x := range sets {
+	for _, x := range j.sets {
 		w.op.Items = append(w.op.Items, OpItem{Set: x.Set, Name: x.Name, State: itemWaiting})
-		w.op.TotalBytes += sizes[x.Set].stream()
 	}
 	if _, err := s.st.DB().ExecContext(ctx, `DELETE FROM backup_ops WHERE started_at < ?`, stampOf(s.opts.Now().Add(-keepOps))); err != nil {
 		return nil, false, err
@@ -213,7 +241,7 @@ func (s *Service) start(ctx context.Context, kind, set string, sets []Set, each 
 	s.cur = w
 	s.wg.Go(func() {
 		defer cancel()
-		w.run(runCtx, sets, each)
+		w.run(runCtx, j)
 	})
 	return w, true, nil
 }
@@ -228,19 +256,22 @@ func (s *Service) exclusive(fn func() error) error {
 	return fn()
 }
 
-func (w *work) run(ctx context.Context, sets []Set, each func(context.Context, *work, Set) error) {
+func (w *work) run(ctx context.Context, j job) {
+	if j.end != nil {
+		defer j.end()
+	}
 	var first *Fault
 	var left []Set // what a cancel stops
-	for i, set := range sets {
+	for i, set := range j.sets {
 		if ctx.Err() != nil {
-			left = sets[i:]
+			left = j.sets[i:]
 			break
 		}
-		w.update(ctx, func(op *Op) { op.Items[i].State, op.Phase = OpRunning, PhasePack })
-		err := each(ctx, w, set)
-		if ctx.Err() != nil {
+		w.update(ctx, func(op *Op) { op.Items[i].State, op.Phase = OpRunning, j.phase() })
+		err := j.each(ctx, w, set)
+		if err != nil && ctx.Err() != nil {
 			w.update(ctx, func(op *Op) { op.Items[i].State = OpCanceled })
-			left = sets[i:]
+			left = j.sets[i:]
 			break
 		}
 		fault := w.s.fault(err)
@@ -269,7 +300,7 @@ func (w *work) run(ctx context.Context, sets []Set, each func(context.Context, *
 	w.update(context.WithoutCancel(ctx), func(op *Op) {
 		op.State, op.Phase, op.Error, op.EndedAt = OpDone, PhaseDone, first, &now
 		switch {
-		case ctx.Err() != nil:
+		case len(left) > 0:
 			op.State = OpCanceled
 		case first != nil:
 			op.State = OpFailed
@@ -283,13 +314,27 @@ func (w *work) run(ctx context.Context, sets []Set, each func(context.Context, *
 
 // pass starts a read of the stream of the set. done counts from there.
 func (w *work) pass(ctx context.Context, phase string) {
-	w.update(ctx, func(op *Op) { op.Phase, op.DoneBytes = phase, w.base })
+	w.update(ctx, func(op *Op) {
+		op.DoneBytes = w.base
+		w.enter(op, phase)
+	})
+}
+
+// enter changes the phase. What a restore saves first is one phase.
+func (w *work) enter(op *Op, phase string) {
+	if w.first {
+		phase = PhaseBackupFirst
+	}
+	op.Phase = phase
 }
 
 // read adds bytes of the stream to the progress.
 func (w *work) read(ctx context.Context, n int) {
 	w.mu.Lock()
 	w.op.DoneBytes += int64(n)
+	if w.first {
+		w.op.DoneBytes = min(w.op.DoneBytes, w.op.TotalBytes)
+	}
 	w.op.TotalBytes = max(w.op.TotalBytes, w.op.DoneBytes)
 	due := time.Since(w.reported) >= progressEvery
 	w.mu.Unlock()
@@ -343,8 +388,8 @@ func (s *Service) Recover(ctx context.Context) error {
 	if err := s.dropSaved(); err != nil {
 		return err
 	}
-	_, err = s.st.DB().ExecContext(ctx, `UPDATE backup_ops SET state = ?, error_code = ?, error = ?, ended_at = ? WHERE state = ?`,
-		OpFailed, CodeFailed, "Trebi stopped during this backup", s.stamp(), OpRunning)
+	_, err = s.st.DB().ExecContext(ctx, `UPDATE backup_ops SET state = ?, error_code = ?, error = 'Trebi stopped during this ' || CASE kind WHEN ? THEN 'restore' ELSE 'backup' END, ended_at = ? WHERE state = ?`,
+		OpFailed, CodeFailed, KindRestore, s.stamp(), OpRunning)
 	return err
 }
 

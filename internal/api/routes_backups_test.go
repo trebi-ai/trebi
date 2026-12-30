@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io/fs"
@@ -9,13 +10,17 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/trebi-ai/trebi/internal/backup"
+	"github.com/trebi-ai/trebi/internal/backup/backuptest"
 	"github.com/trebi-ai/trebi/internal/backup/format"
+	"github.com/trebi-ai/trebi/internal/cloudlink"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/tools"
+	"github.com/trebi-ai/trebi/internal/waittest"
 )
 
 //nolint:gochecknoglobals // the actor of another machine of the account
@@ -178,6 +183,161 @@ func TestNoKeyInAudit(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(logPath); !strings.Contains(string(b), "/v1/backups/key/reveal") {
 		t.Fatal("the log has no request, so the test proves nothing")
+	}
+}
+
+// noWork is a machine with no chat and no app.
+type noWork struct{}
+
+func (noWork) Close(context.Context, string) error              { return nil }
+func (noWork) Hold(context.Context, string) (func(), error)     { return func() {}, nil }
+func (noWork) LockData(context.Context, string) (func(), error) { return func() {}, nil }
+func (noWork) Adopt(context.Context, string) error              { return nil }
+
+// TestRestoreRoutes: an assistant restores a workspace with the consent of the
+// user, and each refusal names what the user must decide.
+func TestRestoreRoutes(t *testing.T) {
+	cloud := backuptest.New(t)
+	rig := newPhoneRig(t)
+	rig.s.cloud.Configure(cloudlink.Settings{APIURLs: []string{cloud.URL}})
+	if _, err := rig.s.cloud.Link(t.Context(), "ABCD-EFGH", "Mini"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(rig.s.cloud.Stop)
+	svc := backup.New(rig.st, rig.s.ws, backup.Options{
+		Cloud: rig.s.cloud, Entitled: func() bool { return true }, Machines: rig.s.machines,
+		Runs: rig.s.runs, Chats: noWork{}, Apps: noWork{}, Connections: rig.s.connectors, Pauses: rig.s.pauses, Schedules: rig.s.sched,
+	})
+	t.Cleanup(svc.Close)
+	rig.s.BindBackup(svc)
+	assistant := tools.Actor{Kind: "assistant", Name: "assistant", RunID: "conv_1"}
+	call := func(want int, method, path string, body, out any) string {
+		t.Helper()
+		b, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		code, text := rig.as(t, assistant, method, path, string(b))
+		if code != want {
+			t.Fatalf("%s %s: %d %s", method, path, code, text)
+		}
+		if out != nil {
+			if err := json.Unmarshal([]byte(text), out); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return text
+	}
+	done := func(want int, method, path string, body any) {
+		t.Helper()
+		var op backup.Op
+		call(want, method, path, body, &op)
+		waittest.Until(t, "the operation ends", func() bool {
+			call(200, "GET", "/v1/backups/ops/"+op.ID, nil, &op)
+			return op.State != backup.OpRunning
+		})
+		if op.State != backup.OpDone {
+			t.Fatalf("operation = %+v", op)
+		}
+	}
+	for _, p := range []string{"", "/saved"} {
+		if rec := rig.here(t, "POST", "/v1/backups/key"+p, "{}"); rec.Code != 204 {
+			t.Fatalf("key%s: %d", p, rec.Code)
+		}
+	}
+	w, err := rig.s.ws.Get(t.Context(), rig.home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	notes := filepath.Join(w.Path, "notes.txt")
+	if err := os.WriteFile(notes, []byte("day 1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	done(202, "POST", "/v1/backups/run", map[string]any{"set": rig.home})
+	file := filepath.Join(t.TempDir(), "home.trebi-backup")
+	done(202, "POST", "/v1/backups/files", map[string]any{"workspace_id": rig.home, "path": file})
+	if err := os.WriteFile(notes, []byte("day 2"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var days struct{ Days []backup.Day }
+	call(200, "GET", "/v1/backups/sets/"+rig.home+"/days", nil, &days)
+	day := "/v1/backups/sets/" + rig.home + "/days/" + days.Days[0].ID
+	if text := call(200, "GET", day, nil, nil); !strings.Contains(text, `"part":"shared"`) {
+		t.Errorf("day = %s", text)
+	}
+	if text := call(200, "GET", day+"/files/shared", nil, nil); !strings.Contains(text, "notes.txt") {
+		t.Errorf("files = %s", text)
+	}
+
+	restore := map[string]any{"items": []any{map[string]any{"set": rig.home, "day": days.Days[0].ID}}}
+	refused := func(status int, details string) {
+		t.Helper()
+		path := "/v1/backups/restore?confirm=1"
+		if status == 400 {
+			path = "/v1/backups/restore"
+		}
+		if text := call(status, "POST", path, restore, nil); !strings.Contains(text, details) {
+			t.Errorf("restore gives %s, want %s", text, details)
+		}
+	}
+	refused(400, `"confirm_required":true`)
+	exec := func(q string) {
+		t.Helper()
+		if _, err := rig.st.DB().Exec(q, rig.home); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO runs (id, workspace_id, job_id, status, trace_id, started_at, updated_at) VALUES ('r1', ?, 'jb_1', 'running', 'r1', '2026-12-01T10:00:00Z', 't')`)
+	refused(409, `"code":"workspace_busy","details":{"runs":1}`)
+	exec(`UPDATE runs SET status = 'complete' WHERE workspace_id = ?`)
+	take, err := http.NewRequestWithContext(t.Context(), "POST", cloud.URL+"/v1/workspaces/"+rig.home+"/take", strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	take.Header.Set("X-Trebi-Device", "dev_2")
+	if res, err := http.DefaultClient.Do(take); err != nil || res.Body.Close() != nil || res.StatusCode != 200 {
+		t.Fatalf("take: %v %v", res, err)
+	}
+	refused(409, `"code":"taken_elsewhere","details":{"machine":"Studio","online":false}`)
+
+	restore["take_over"] = true
+	done(202, "POST", "/v1/backups/restore?confirm=1", restore)
+	if b, _ := os.ReadFile(notes); string(b) != "day 1" {
+		t.Errorf("notes = %s", b)
+	}
+	var needs backup.Needs
+	if call(200, "GET", "/v1/backups/needs", nil, &needs); !slices.Equal(needs.Paused, []string{rig.home}) {
+		t.Errorf("needs = %+v", needs)
+	}
+	if text := call(200, "POST", "/v1/backups/start", nil, nil); !strings.Contains(text, rig.home) {
+		t.Errorf("start = %s", text)
+	}
+
+	// The assistant opens a file by its path. Only a person sends one.
+	var opened backup.OpenedFile
+	call(200, "POST", "/v1/backups/files/open", map[string]any{"path": file}, &opened)
+	if !opened.KeyOK || len(opened.Sets) != 1 || opened.Sets[0].Set != rig.home || opened.Sets[0].Here != backup.HereLive {
+		t.Errorf("file = %+v", opened)
+	}
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	upload := func(ctx context.Context) *httptest.ResponseRecorder {
+		req := httptest.NewRequestWithContext(ctx, "POST", "/v1/backups/files/open", bytes.NewReader(data))
+		req.RemoteAddr = "127.0.0.1:5000"
+		req.Header.Set("Content-Type", "application/octet-stream")
+		rec := httptest.NewRecorder()
+		rig.s.Root().ServeHTTP(rec, req)
+		return rec
+	}
+	if rec := upload(tools.WithActor(t.Context(), assistant)); rec.Code != 403 {
+		t.Errorf("an assistant sends a file: %d %s", rec.Code, rec.Body)
+	}
+	rec := upload(t.Context())
+	if err := json.Unmarshal(rec.Body.Bytes(), &opened); err != nil || rec.Code != 200 || !opened.KeyOK || opened.File == file {
+		t.Errorf("a person sends a file: %d %s", rec.Code, rec.Body)
 	}
 }
 

@@ -5546,6 +5546,35 @@ func BuildBackupSaveFile(workspaceID, path string) HTTPRequest {
 	return HTTPRequest{Method: "POST", Path: "/v1/backups/files", Body: body}
 }
 
+// BuildBackupDay builds GET /v1/backups/sets/{set}/days/{id}. day is the id
+// of a backup or a date.
+func BuildBackupDay(set, day string) HTTPRequest {
+	return HTTPRequest{Method: "GET", Path: "/v1/backups/sets/" + url.PathEscape(set) + "/days/" + url.PathEscape(day)}
+}
+
+// BuildBackupFiles builds GET /v1/backups/sets/{set}/days/{id}/files/{part}.
+func BuildBackupFiles(set, day, part, after string) HTTPRequest {
+	req := BuildBackupDay(set, day)
+	req.Path = withQuery(req.Path+"/files/"+url.PathEscape(part), map[string]string{"after": after})
+	return req
+}
+
+// BuildBackupFileOpen builds POST /v1/backups/files/open for a file on the machine.
+func BuildBackupFileOpen(path string) HTTPRequest {
+	return HTTPRequest{Method: "POST", Path: "/v1/backups/files/open", Body: map[string]any{"path": path}}
+}
+
+// BuildBackupRestore builds POST /v1/backups/restore.
+func BuildBackupRestore(body map[string]any, confirm bool) HTTPRequest {
+	return HTTPRequest{Method: "POST", Path: withQuery("/v1/backups/restore", confirmQ(confirm)), Body: body}
+}
+
+// BuildBackupNeeds builds GET /v1/backups/needs.
+func BuildBackupNeeds() HTTPRequest { return HTTPRequest{Method: "GET", Path: "/v1/backups/needs"} }
+
+// BuildBackupStart builds POST /v1/backups/start.
+func BuildBackupStart() HTTPRequest { return HTTPRequest{Method: "POST", Path: "/v1/backups/start"} }
+
 // BuildBackupKey builds POST /v1/backups/key and its reveal and saved steps.
 func BuildBackupKey(step string) HTTPRequest {
 	path := "/v1/backups/key"

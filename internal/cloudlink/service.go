@@ -132,6 +132,9 @@ type Service struct {
 	caps   CapabilitySource
 
 	onChange []func(ctx context.Context)
+	onTaken  func(ctx context.Context)
+
+	ingress sync.RWMutex // held: no mail and no webhook goes in
 
 	mu     sync.Mutex
 	link   *linkRow
@@ -436,6 +439,20 @@ func (s *Service) WithCapabilities(c CapabilitySource) *Service {
 func (s *Service) WithOnChange(fn func(ctx context.Context)) *Service {
 	s.onChange = append(s.onChange, fn)
 	return s
+}
+
+// WithOnTaken registers fn, fired when another machine took a workspace of
+// this one. fn returns at once.
+func (s *Service) WithOnTaken(fn func(ctx context.Context)) *Service {
+	s.onTaken = fn
+	return s
+}
+
+// HoldIngress lets the mail and the webhooks of the cloud wait until release.
+// The cloud gives them to a new owner before its workspace has its rows.
+func (s *Service) HoldIngress() (release func()) {
+	s.ingress.Lock()
+	return s.ingress.Unlock
 }
 
 // Start spawns the socket loop when linked and enabled, and returns at

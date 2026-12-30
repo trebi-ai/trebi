@@ -122,6 +122,14 @@ type ClientRevoked struct {
 	ClientID string `json:"client_id"`
 }
 
+// WorkspaceTaken tells the daemon that another machine took a workspace.
+type WorkspaceTaken struct {
+	V           int    `json:"v"`
+	Type        string `json:"type"`
+	WorkspaceID string `json:"workspace_id"`
+	DeviceID    string `json:"device_id"`
+}
+
 // ClaimMintRequest asks the cloud for a one-time pairing claim.
 type ClaimMintRequest struct {
 	Uses       int `json:"uses"`

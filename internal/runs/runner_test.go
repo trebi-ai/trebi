@@ -3,6 +3,7 @@ package runs_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -443,6 +444,14 @@ func TestCreateAndLaunchRefusesArchivedJob(t *testing.T) {
 		}
 		if err != nil {
 			t.Errorf("%s/%s: %v", c.id, c.reason, err)
+		}
+	}
+	svc.SetWorkspaceGate(func(_ context.Context, wsID string) error {
+		return fmt.Errorf("%w: %s", runs.ErrWorkspaceHeld, wsID)
+	})
+	for _, reason := range []runs.RunReason{runs.ReasonManual, runs.ReasonReply} {
+		if err := launch("jb_ok", reason); !errors.Is(err, runs.ErrWorkspaceHeld) {
+			t.Errorf("%s in a held workspace: %v", reason, err)
 		}
 	}
 }

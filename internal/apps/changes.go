@@ -121,6 +121,10 @@ func (f *ChangeFeed) Record(ctx context.Context, a App, c Change) (*core.RecordI
 	return &item, nil
 }
 
+// OnConsumer starts the name of the cursor of an on entry. It counts events of
+// the bus, not changes of the records.
+const OnConsumer = "on:"
+
 // Cursor gives the last change that a consumer got, or 0.
 func (f *ChangeFeed) Cursor(ctx context.Context, artifactID, consumer string) (int64, error) {
 	var seq int64

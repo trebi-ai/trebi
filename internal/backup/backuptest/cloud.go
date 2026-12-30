@@ -7,16 +7,20 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
-// DeviceID is the id that the cloud gives to the machine under test.
+// DeviceID is the id that the cloud gives to the first machine. The second
+// one gets dev_2.
 const DeviceID = "dev_1"
 
 const packLimit = 16 << 20
@@ -36,14 +40,23 @@ type Cloud struct {
 	onPut    func()
 	down     bool
 	bodies   strings.Builder
+	devices  int
+	noTake   bool
+	owners   map[string]owner  // by workspace, from the first take or Move
+	places   map[string]string // the machine of each address and webhook, by its id
+}
+
+type owner struct {
+	device string
+	at     time.Time
 }
 
 // New starts a cloud with 10 GiB of room.
 func New(t testing.TB) *Cloud {
 	t.Helper()
-	c := &Cloud{packs: map[string][]byte{}, quota: 10 << 30}
+	c := &Cloud{packs: map[string][]byte{}, quota: 10 << 30, owners: map[string]owner{}, places: map[string]string{}}
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /v1/devices", func(w http.ResponseWriter, _ *http.Request) { reply(w, 200, fields{"device_id": DeviceID}) })
+	mux.HandleFunc("POST /v1/devices", c.link)
 	mux.HandleFunc("POST /v1/backup/packs/check", c.check)
 	mux.HandleFunc("PUT /v1/backup/packs/{id}", c.put)
 	mux.HandleFunc("GET /v1/backup/packs/{id}", c.get)
@@ -54,6 +67,9 @@ func New(t testing.TB) *Cloud {
 	mux.HandleFunc("GET /v1/backup/sets/{set}/snapshots", c.snapshots)
 	mux.HandleFunc("DELETE /v1/backup/sets/{set}", c.deleteSet)
 	mux.HandleFunc("DELETE /v1/backup", c.deleteAll)
+	mux.HandleFunc("POST /v1/workspaces/{ws}/take", c.take)
+	mux.HandleFunc("POST /v1/workspaces/{ws}/move", c.move)
+	mux.HandleFunc("GET /v1/workspaces/taken", c.taken)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c.mu.Lock()
 		c.bodies.WriteString(r.URL.String() + "\n")
@@ -89,6 +105,34 @@ func (c *Cloud) SetDown(v bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.down = v
+}
+
+// SetNoTake makes each take-over fail.
+func (c *Cloud) SetNoTake(v bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.noTake = v
+}
+
+// Place puts an address of a workspace (address@ws_1) or a webhook on a machine.
+func (c *Cloud) Place(id, device string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.places[id] = device
+}
+
+// PlaceOf gives the machine of an address or a webhook.
+func (c *Cloud) PlaceOf(id string) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.places[id]
+}
+
+// OwnerOf gives the machine that took a workspace, or "".
+func (c *Cloud) OwnerOf(ws string) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.owners[ws].device
 }
 
 // OnPut runs fn before each pack that comes in.
@@ -173,6 +217,13 @@ func (c *Cloud) read(w http.ResponseWriter, r *http.Request) (fields, bool) {
 	}
 	c.bodies.Write(raw)
 	return body, true
+}
+
+func (c *Cloud) link(w http.ResponseWriter, _ *http.Request) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.devices++
+	reply(w, 200, fields{"device_id": fmt.Sprintf("dev_%d", c.devices)})
 }
 
 func (c *Cloud) check(w http.ResponseWriter, r *http.Request) {
@@ -298,6 +349,7 @@ func (c *Cloud) commit(w http.ResponseWriter, r *http.Request) {
 		fail(w, 409, "missing_packs", fields{"missing": missing})
 		return
 	}
+	body["device_id"] = device(r)
 	c.commits = append(c.commits, body)
 	reply(w, 201, fields{"id": body["id"]})
 }
@@ -349,9 +401,99 @@ func (c *Cloud) deleteAll(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(204)
 }
 
+func (c *Cloud) take(w http.ResponseWriter, r *http.Request) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	body, ok := c.read(w, r)
+	if !ok {
+		return
+	}
+	ws, signer := r.PathValue("ws"), device(r)
+	hooks, _ := body["hooks"].([]any)
+	from := map[string]bool{}
+	if d := c.owners[ws].device; d != "" {
+		from[d] = true
+	} else {
+		for _, f := range c.of(ws) { // the machines with the workspace in their index
+			from[f["device_id"].(string)] = true
+		}
+	}
+	for _, id := range append(slices.Clone(hooks), addressOf(ws)) {
+		if d := c.places[id.(string)]; d != "" {
+			from[d] = true
+		}
+	}
+	switch {
+	case c.noTake || len(hooks) > 500:
+		fail(w, 500, "internal", nil)
+		return
+	case len(from) == 0:
+		fail(w, 404, "not_found", nil)
+		return
+	}
+	delete(from, signer)
+	addresses, moved := c.give(ws, signer, hooks)
+	reply(w, 200, fields{"workspace_id": ws, "from": slices.Sorted(maps.Keys(from)), "addresses": addresses, "hooks": moved, "messages": 0})
+}
+
+// give makes a machine the owner, and counts the addresses and the webhooks that moved.
+func (c *Cloud) give(ws, to string, hooks []any) (addresses, moved int) {
+	if c.owners[ws].device != to {
+		c.owners[ws] = owner{to, time.Now().UTC()}
+	}
+	if d := c.places[addressOf(ws)]; d != "" && d != to {
+		c.places[addressOf(ws)] = to
+		addresses++
+	}
+	for _, v := range hooks {
+		if id, _ := v.(string); c.places[id] != "" && c.places[id] != to {
+			c.places[id] = to
+			moved++
+		}
+	}
+	return addresses, moved
+}
+
+func addressOf(ws string) string { return "address@" + ws }
+
+func (c *Cloud) move(w http.ResponseWriter, r *http.Request) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	body, ok := c.read(w, r)
+	if !ok {
+		return
+	}
+	ws := r.PathValue("ws")
+	to, _ := body["device_id"].(string)
+	hooks, _ := body["hooks"].([]any)
+	if d := c.owners[ws].device; d != "" && d != device(r) && d != to {
+		fail(w, 409, "not_owner", nil)
+		return
+	}
+	addresses, moved := c.give(ws, to, hooks)
+	reply(w, 200, fields{"workspace_id": ws, "device_id": to, "index": 1, "addresses": addresses, "hooks": moved})
+}
+
+func (c *Cloud) taken(w http.ResponseWriter, r *http.Request) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := []fields{}
+	for ws, o := range c.owners {
+		if o.device != device(r) {
+			out = append(out, fields{"workspace_id": ws, "device_id": o.device, "device_name": names[o.device], "taken_at": o.at.Format(time.RFC3339)})
+		}
+	}
+	reply(w, 200, fields{"workspaces": out})
+}
+
+var names = map[string]string{DeviceID: "Mini", "dev_2": "Studio"} //nolint:gochecknoglobals // read-only
+
+// device is the machine that signed the request.
+func device(r *http.Request) string { return r.Header.Get("X-Trebi-Device") }
+
 func snapshot(commit fields) fields {
-	out := fields{"device_id": DeviceID, "device_name": "Mini", "device_online": true, "device_last_seen": "2026-12-26T06:00:00Z"}
-	for _, k := range []string{"id", "set", "kind", "day", "taken_at", "stream_bytes", "new_bytes", "root", "label"} {
+	out := fields{"device_name": names[commit["device_id"].(string)], "device_online": true, "device_last_seen": "2026-12-26T06:00:00Z"}
+	for _, k := range []string{"device_id", "id", "set", "kind", "day", "taken_at", "stream_bytes", "new_bytes", "root", "label"} {
 		out[k] = commit[k]
 	}
 	return out

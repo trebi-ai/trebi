@@ -11,12 +11,14 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"time"
 )
 
 const (
 	packLimit      = 16 << 20
 	packCheckLimit = 1000
+	takeHooksLimit = 500 // of one request
 )
 
 // Error codes of the backup routes.
@@ -103,6 +105,24 @@ type BackupSets struct {
 	KeyCheck string      `json:"key_check"`
 	Usage    BackupUsage `json:"usage"`
 	Sets     []BackupSet `json:"sets"`
+}
+
+// TakeResult is what the machine got with a workspace. From are the machines
+// that held a part of it: none on a second call.
+type TakeResult struct {
+	WorkspaceID string   `json:"workspace_id"`
+	From        []string `json:"from"`
+	Addresses   int      `json:"addresses"`
+	Hooks       int      `json:"hooks"`
+	Messages    int      `json:"messages"`
+}
+
+// TakenWorkspace is a workspace of the account that another machine took.
+type TakenWorkspace struct {
+	WorkspaceID string    `json:"workspace_id"`
+	DeviceID    string    `json:"device_id"`
+	DeviceName  string    `json:"device_name"`
+	TakenAt     time.Time `json:"taken_at"`
 }
 
 // CheckPacks gives the packs that the cloud does not hold, and keeps the
@@ -210,6 +230,45 @@ func (c *Client) DeleteBackups(ctx context.Context) error {
 	return c.call(ctx, http.MethodDelete, "/v1/backup", []byte(`{"confirm":"delete all backups"}`), nil, true)
 }
 
+// TakeWorkspace makes this machine the owner of a workspace of the account,
+// with its mail address, its webhooks, and the messages that wait for them.
+func (c *Client) TakeWorkspace(ctx context.Context, wsID string, hooks []string) (TakeResult, error) {
+	out := TakeResult{WorkspaceID: wsID}
+	for first := true; first || len(hooks) > 0; first = false {
+		n := min(len(hooks), takeHooksLimit)
+		body, err := json.Marshal(map[string][]string{"hooks": append([]string{}, hooks[:n]...)})
+		if err != nil {
+			return out, err
+		}
+		hooks = hooks[n:]
+		var got TakeResult
+		if err := c.call(ctx, http.MethodPost, "/v1/workspaces/"+url.PathEscape(wsID)+"/take", body, &got, true); err != nil {
+			if !first {
+				break // this machine is the owner; the rest of the hooks did not come
+			}
+			return out, err
+		}
+		for _, id := range got.From {
+			if !slices.Contains(out.From, id) {
+				out.From = append(out.From, id)
+			}
+		}
+		out.Addresses += got.Addresses
+		out.Hooks += got.Hooks
+		out.Messages += got.Messages
+	}
+	return out, nil
+}
+
+// TakenWorkspaces lists the workspaces that another machine of the account took.
+func (c *Client) TakenWorkspaces(ctx context.Context) ([]TakenWorkspace, error) {
+	var out struct {
+		Workspaces []TakenWorkspace `json:"workspaces"`
+	}
+	err := c.call(ctx, http.MethodGet, "/v1/workspaces/taken", nil, &out, true)
+	return out.Workspaces, err
+}
+
 // CheckPacks calls the client of the linked account.
 func (s *Service) CheckPacks(ctx context.Context, ids []string) ([]string, error) {
 	c, err := s.client()
@@ -298,4 +357,22 @@ func (s *Service) DeleteBackups(ctx context.Context) error {
 		return err
 	}
 	return c.DeleteBackups(ctx)
+}
+
+// TakeWorkspace calls the client of the linked account.
+func (s *Service) TakeWorkspace(ctx context.Context, wsID string, hooks []string) (TakeResult, error) {
+	c, err := s.client()
+	if err != nil {
+		return TakeResult{}, err
+	}
+	return c.TakeWorkspace(ctx, wsID, hooks)
+}
+
+// TakenWorkspaces calls the client of the linked account.
+func (s *Service) TakenWorkspaces(ctx context.Context) ([]TakenWorkspace, error) {
+	c, err := s.client()
+	if err != nil {
+		return nil, err
+	}
+	return c.TakenWorkspaces(ctx)
 }

@@ -15,6 +15,7 @@ import (
 
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/secrets"
+	"github.com/trebi-ai/trebi/internal/storetest"
 )
 
 // TestPackMachineLeavesOut: the set of a machine has what a new machine can
@@ -64,8 +65,13 @@ func TestPackMachineLeavesOut(t *testing.T) {
 	}
 	defer l.Close()
 
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "trebi.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
 	var buf bytes.Buffer
-	m, err := PackMachine(context.Background(), &buf, PackOptions{SnapshotID: "s1"})
+	m, err := PackMachine(context.Background(), st, &buf, PackOptions{SnapshotID: "s1"})
 	if err != nil {
 		t.Fatal(err)
 	}

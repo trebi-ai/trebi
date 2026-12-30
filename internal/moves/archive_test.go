@@ -5,9 +5,9 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"io"
-	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -83,26 +83,12 @@ func TestHomeDirsSkipMachineFolders(t *testing.T) {
 	}
 }
 
-func TestUpgradeArtifactRows(t *testing.T) {
-	rows := map[string][]map[string]any{"artifact_versions": {
-		{"artifact_id": "art_1", "n": int64(2), "sha256": "aa", "size_bytes": int64(5), "mime": "text/html", "file_name": "r.html", "created_at": "t0"},
-	}}
-	upgradeArtifactRows(rows)
-	v, f := rows["artifact_versions"][0], rows["artifact_files"]
-	if v["entry"] != "r.html" || v["updated_at"] != "t0" || len(f) != 1 {
-		t.Fatalf("version %v files %v", v, f)
-	}
-	if f[0]["artifact_id"] != "art_1" || f[0]["n"] != int64(2) || f[0]["path"] != "r.html" || f[0]["sha256"] != "aa" ||
-		f[0]["size_bytes"] != int64(5) || f[0]["mime"] != "text/html" {
-		t.Fatalf("file row %v", f[0])
-	}
-}
-
 // TestMoveKeepsOutboxBatches: a batch moves with its workspace, with its
 // pace and the time of its last send. The rows of the batch move with it.
 func TestMoveKeepsOutboxBatches(t *testing.T) {
-	src, dst := openMoveStore(t), openMoveStore(t)
+	src := openMoveStore(t)
 	for _, q := range []string{
+		`INSERT INTO workspaces (id, name, handle, path, created_at, updated_at) VALUES ('w1', 'One', 'one', '` + t.TempDir() + `', 't', 't')`,
 		`INSERT INTO outbox_batches (id, workspace_id, gap_min_ms, gap_max_ms, window_json, last_at, created_at)
 		 VALUES ('bt_1', 'w1', 30000, 90000, '{"days":["mon"],"from":"08:00","to":"18:00","time_zone":"UTC"}', '2026-12-21T11:00:00.000Z', 't')`,
 		`INSERT INTO outbox_batches (id, workspace_id, gap_min_ms, gap_max_ms, created_at) VALUES ('bt_2', 'w2', 0, 0, 't')`,
@@ -112,7 +98,8 @@ func TestMoveKeepsOutboxBatches(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if n := copyTable(t, src, dst, "outbox_batches", "w1"); n != 1 {
+	dst := moveTo(t, src, "w1")
+	if n := countRows(t, dst, `SELECT COUNT(*) FROM outbox_batches`); n != 1 {
 		t.Fatalf("moved %d batches, want 1", n)
 	}
 	var gapMin, gapMax int
@@ -121,9 +108,6 @@ func TestMoveKeepsOutboxBatches(t *testing.T) {
 		Scan(&gapMin, &gapMax, &window, &last); err != nil || gapMin != 30000 || gapMax != 90000 ||
 		window != `{"days":["mon"],"from":"08:00","to":"18:00","time_zone":"UTC"}` || last != "2026-12-21T11:00:00.000Z" {
 		t.Fatalf("the moved batch: %d %d %s %s (err %v)", gapMin, gapMax, window, last, err)
-	}
-	if n := copyTable(t, src, dst, "outbox", "w1"); n != 1 {
-		t.Fatalf("moved %d rows, want 1", n)
 	}
 	var batch string
 	var gap int
@@ -136,8 +120,9 @@ func TestMoveKeepsOutboxBatches(t *testing.T) {
 // its workspace. The people of an item with no workspace, such as a
 // doctor item, stay on the source.
 func TestMoveKeepsInboxPeople(t *testing.T) {
-	src, dst := openMoveStore(t), openMoveStore(t)
+	src := openMoveStore(t)
 	for _, q := range []string{
+		`INSERT INTO workspaces (id, name, handle, path, created_at, updated_at) VALUES ('w1', 'One', 'one', '` + t.TempDir() + `', 't', 't')`,
 		`INSERT INTO inbox_items (id, kind, title, workspace_id, revision, created_at, updated_at) VALUES ('inb_1', 'request', 'One', 'w1', 1, 't', 't')`,
 		`INSERT INTO inbox_items (id, kind, title, workspace_id, revision, created_at, updated_at) VALUES ('inb_2', 'request', 'Two', 'w2', 1, 't', 't')`,
 		`INSERT INTO inbox_items (id, kind, title, workspace_id, revision, created_at, updated_at) VALUES ('inb_g', 'health', 'Doctor', '', 1, 't', 't')`,
@@ -152,15 +137,7 @@ func TestMoveKeepsInboxPeople(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if n := copyTable(t, src, dst, "inbox_items", "w1"); n != 1 {
-		t.Fatalf("moved %d items, want 1", n)
-	}
-	if n := copyTable(t, src, dst, "inbox_people", "w1"); n != 2 {
-		t.Fatalf("moved %d people rows, want 2", n)
-	}
-	if n := copyTable(t, src, dst, "daily_sent", "w1"); n != 1 {
-		t.Fatalf("moved %d daily emails, want 1", n)
-	}
+	dst := moveTo(t, src, "w1")
 	var people string
 	if err := dst.DB().QueryRow(`SELECT group_concat(person) FROM inbox_people WHERE inbox_id = 'inb_1'`).Scan(&people); err != nil ||
 		(people != "Fritz,Emma" && people != "Emma,Fritz") {
@@ -184,8 +161,9 @@ func TestMoveKeepsInboxPeople(t *testing.T) {
 // The install is made again on the target, so the install fields start
 // empty. The stop of a person moves.
 func TestMoveCarriesApps(t *testing.T) {
-	src, dst := openMoveStore(t), openMoveStore(t)
+	src := openMoveStore(t)
 	for _, q := range []string{
+		`INSERT INTO workspaces (id, name, handle, path, created_at, updated_at) VALUES ('w1', 'One', 'one', '` + t.TempDir() + `', 't', 't')`,
 		`INSERT INTO artifacts (id, workspace_id, owner_kind, name, title, kind, latest_version, created_at, updated_at) VALUES ('art_a', 'w1', 'assistant', 'notes', 'Notes', 'app', 2, 't', 't')`,
 		`INSERT INTO artifacts (id, workspace_id, owner_kind, name, title, kind, latest_version, created_at, updated_at) VALUES ('art_b', 'w2', 'assistant', 'other', 'Other', 'app', 1, 't', 't')`,
 		`INSERT INTO apps (artifact_id, workspace_id, name, version, rev, installed_version, installed_rev, install_error, stopped, manifest_json, created_at, updated_at, open_to_json, guest_password_json)
@@ -199,11 +177,7 @@ func TestMoveCarriesApps(t *testing.T) {
 			t.Fatalf("%s: %v", q, err)
 		}
 	}
-	// The rows go in the order of the tables: an app has a key to its artifact.
-	copyTable(t, src, dst, "artifacts", "w1")
-	if n := copyTable(t, src, dst, "apps", "w1"); n != 1 {
-		t.Fatalf("moved %d apps, want 1", n)
-	}
+	dst := moveTo(t, src, "w1")
 	var ver, rev, installed, installedRev, stopped int
 	var name, installErr, openTo, guest string
 	if err := dst.DB().QueryRow(`SELECT name, version, rev, installed_version, installed_rev, install_error, stopped, open_to_json, guest_password_json FROM apps WHERE artifact_id = 'art_a'`).
@@ -218,34 +192,8 @@ func TestMoveCarriesApps(t *testing.T) {
 	if n := countRows(t, dst, `SELECT COUNT(*) FROM apps`); n != 1 {
 		t.Fatalf("an app of another workspace moved: %d rows", n)
 	}
-	if n := copyTable(t, src, dst, "app_activity", "w1"); n != 1 {
-		t.Fatalf("moved %d activity rows, want 1", n)
-	}
 	if n := countRows(t, dst, `SELECT COUNT(*) FROM app_activity`); n != 1 {
 		t.Fatalf("the activity of another workspace moved: %d rows", n)
-	}
-}
-
-// TestMoveRefusesAppName: the name of an app is unique on a machine, so a
-// name that is on the target already refuses the restore.
-func TestMoveRefusesAppName(t *testing.T) {
-	dst := openMoveStore(t)
-	for _, q := range []string{
-		`INSERT INTO artifacts (id, workspace_id, owner_kind, name, title, kind, latest_version, created_at, updated_at) VALUES ('art_here', 'w9', 'assistant', 'notes', 'Notes', 'app', 1, 't', 't')`,
-		`INSERT INTO apps (artifact_id, workspace_id, name, version, rev, manifest_json, created_at, updated_at) VALUES ('art_here', 'w9', 'notes', 1, 1, '{}', 't', 't')`,
-	} {
-		if _, err := dst.DB().Exec(q); err != nil {
-			t.Fatal(err)
-		}
-	}
-	u := &unpacker{st: dst, home: t.TempDir()}
-	ctx := context.Background()
-	if err := u.freeAppNames(ctx, []map[string]any{{"name": "free"}, {"name": ""}}); err != nil {
-		t.Fatalf("names that are free: %v", err)
-	}
-	err := u.freeAppNames(ctx, []map[string]any{{"name": "free"}, {"name": "notes"}})
-	if !errors.Is(err, ErrAppName) || !strings.Contains(err.Error(), "notes") {
-		t.Fatalf("a name that is on the machine: %v, want ErrAppName with the name", err)
 	}
 }
 
@@ -300,223 +248,6 @@ func TestPackAppDataConsistent(t *testing.T) {
 	if err := db.QueryRow(`SELECT COUNT(*) FROM r`).Scan(&n); err != nil || n != 2 {
 		t.Fatalf("the copy has %d rows (err %v), want 2", n, err)
 	}
-}
-
-// TestWriteHomeRefusesAppInstall: under the apps folder, an archive writes
-// the data folder of an app only. An install folder is of the source machine.
-func TestWriteHomeRefusesAppInstall(t *testing.T) {
-	u := &unpacker{home: t.TempDir()}
-	for _, c := range []struct {
-		name string
-		kind byte
-		ok   bool
-	}{
-		{"home/apps/art_a/data", tar.TypeDir, true},
-		{"home/apps/art_a/data/x.db", tar.TypeReg, true},
-		{"home/apps/art_a/data/designs/a.step", tar.TypeReg, true},
-		{"home/apps/art_a", tar.TypeDir, false},
-		{"home/apps/art_a/v1/x", tar.TypeReg, false},
-		{"home/apps/art_a/tmp/x", tar.TypeReg, false},
-		{"home/apps/art_a/logs/service.jsonl", tar.TypeReg, false},
-		{"home/apps/art_a/process.json", tar.TypeReg, false},
-		{"home/apps/.staging/s1/data/x", tar.TypeReg, false},
-		{"home/apps/art_a/database/x", tar.TypeReg, false},
-		{"home/apps/art_a/data/link", tar.TypeSymlink, false},
-		{"home/logs/runs/r1.log", tar.TypeReg, true},
-	} {
-		h := &tar.Header{Name: c.name, Typeflag: c.kind, Mode: 0o600, Linkname: "/elsewhere"}
-		err := u.writeHome(strings.NewReader("x"), h)
-		switch {
-		case c.ok && err != nil:
-			t.Errorf("%s: %v, want no error", c.name, err)
-		case !c.ok && !errors.Is(err, ErrVersion):
-			t.Errorf("%s: %v, want ErrVersion", c.name, err)
-		}
-	}
-	for _, p := range []string{filepath.Join(u.home, "apps", "art_a", "v1"), filepath.Join(u.home, "apps", ".staging")} {
-		if _, err := os.Stat(p); !errors.Is(err, fs.ErrNotExist) {
-			t.Errorf("the archive wrote %s: %v", p, err)
-		}
-	}
-	if b, err := os.ReadFile(filepath.Join(u.home, "apps", "art_a", "data", "x.db")); err != nil || string(b) != "x" {
-		t.Fatalf("the data file on the target: %q %v", b, err)
-	}
-}
-
-func openMoveStore(t *testing.T) *store.Store {
-	t.Helper()
-	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "trebi.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { st.Close() })
-	return st
-}
-
-// countRows counts the rows that a query gives.
-func countRows(t *testing.T, st *store.Store, q string, args ...any) int {
-	t.Helper()
-	var n int
-	if err := st.DB().QueryRow(q, args...).Scan(&n); err != nil {
-		t.Fatal(err)
-	}
-	return n
-}
-
-func specOf(t *testing.T, name string) tableSpec {
-	t.Helper()
-	for _, sp := range tables {
-		if sp.name == name {
-			return sp
-		}
-	}
-	t.Fatalf("no move rule for %s", name)
-	return tableSpec{}
-}
-
-// copyTable moves the rows of one table from src to dst, as pack and restore do.
-func copyTable(t *testing.T, src, dst *store.Store, name, wsID string) int {
-	t.Helper()
-	ctx := context.Background()
-	tx, err := src.DB().BeginTx(ctx, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback() }()
-	sp := specOf(t, name)
-	spool := filepath.Join(t.TempDir(), name)
-	if _, err := sp.spool(ctx, tx, wsID, spool, func(map[string]any) {}); err != nil {
-		t.Fatal(err)
-	}
-	f, err := os.Open(spool)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	rows, err := readRows(f)
-	if err != nil {
-		t.Fatal(err)
-	}
-	out, err := dst.DB().BeginTx(ctx, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	n, err := insertRows(ctx, out, sp, rows, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := out.Commit(); err != nil {
-		t.Fatal(err)
-	}
-	return n
-}
-
-// TestRestoreRefusesBadSkillName: a skills/ entry names a plain skill
-// folder and a file below it. Anything else is not a valid archive.
-func TestRestoreRefusesBadSkillName(t *testing.T) {
-	u := &unpacker{home: t.TempDir()}
-	for _, name := range []string{"skills/../x/SKILL.md", "skills/acme", "skills/./acme/SKILL.md", "skills//SKILL.md"} {
-		err := u.writeSkill(strings.NewReader("x"), &tar.Header{Name: name, Typeflag: tar.TypeReg, Mode: 0o600})
-		if !errors.Is(err, ErrVersion) {
-			t.Errorf("%q: %v, want ErrVersion", name, err)
-		}
-	}
-	err := u.writeSkill(strings.NewReader("x"), &tar.Header{Name: "skills/acme/link", Typeflag: tar.TypeSymlink, Mode: 0o600})
-	if !errors.Is(err, ErrVersion) {
-		t.Errorf("a link below a skill: %v, want ErrVersion", err)
-	}
-}
-
-// TestRestoreWritesAndUndoesSkill: the first entry of a copied skill
-// decides. A skill that this machine has stays as it is; the other skills
-// are written below the skills folder of the home, and undo removes them.
-func TestRestoreWritesAndUndoesSkill(t *testing.T) {
-	homeDir := t.TempDir()
-	u := &unpacker{home: homeDir}
-	if err := os.MkdirAll(filepath.Join(homeDir, "skills", "kept"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(homeDir, "skills", "kept", "SKILL.md"), []byte("mine\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	write := func(name, body string) error {
-		return u.writeSkill(strings.NewReader(body), &tar.Header{Name: name, Typeflag: tar.TypeReg, Mode: 0o600})
-	}
-	for _, e := range []struct{ name, body string }{
-		{"skills/acme/SKILL.md", "# acme\n"}, {"skills/acme/notes/x.md", "x\n"}, {"skills/kept/SKILL.md", "theirs\n"},
-	} {
-		if err := write(e.name, e.body); err != nil {
-			t.Fatalf("%s: %v", e.name, err)
-		}
-	}
-	if b, err := os.ReadFile(filepath.Join(homeDir, "skills", "acme", "SKILL.md")); err != nil || string(b) != "# acme\n" {
-		t.Fatalf("the written skill: %q %v", b, err)
-	}
-	if _, err := os.Stat(filepath.Join(homeDir, "skills", "acme", "notes", "x.md")); err != nil {
-		t.Fatalf("the file below a folder of the skill: %v", err)
-	}
-	if b, err := os.ReadFile(filepath.Join(homeDir, "skills", "kept", "SKILL.md")); err != nil || string(b) != "mine\n" {
-		t.Fatalf("the kept skill: %q %v", b, err)
-	}
-	if !slices.Equal(u.skillsAdded, []string{"acme"}) || !slices.Equal(u.skillsKept, []string{"kept"}) {
-		t.Fatalf("added %v kept %v", u.skillsAdded, u.skillsKept)
-	}
-	u.undo()
-	if _, err := os.Stat(filepath.Join(homeDir, "skills", "acme")); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("the copied skill after undo: %v, want gone", err)
-	}
-	if _, err := os.Stat(filepath.Join(homeDir, "skills", "kept", "SKILL.md")); err != nil {
-		t.Fatalf("the kept skill after undo: %v", err)
-	}
-}
-
-// appDatabase makes the database of an app with two rows that are in the WAL
-// only. The handle stays open, so no checkpoint moves them.
-func appDatabase(t *testing.T, path string) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(WAL)&_pragma=wal_autocheckpoint(0)")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	db.SetMaxOpenConns(1)
-	for _, q := range []string{`CREATE TABLE r (v TEXT)`, `PRAGMA wal_checkpoint(TRUNCATE)`, `INSERT INTO r VALUES ('a'), ('b')`} {
-		if _, err := db.Exec(q); err != nil {
-			t.Fatalf("%s: %v", q, err)
-		}
-	}
-}
-
-// packApp packs the home files of one app and gives the content of each file of the archive.
-func packApp(t *testing.T, id string, files ...string) map[string][]byte {
-	t.Helper()
-	for _, f := range files {
-		p := filepath.Join(home.AppDataDir(id), filepath.FromSlash(f))
-		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(p, []byte(f), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	p := packer{home: home.Base(), spool: t.TempDir()}
-	entries, err := p.files(t.TempDir(), homeRefs{WorkspaceID: "w1", Apps: []appRef{{ID: id, Manifest: `{"data":{"database":"app.db"}}`}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var buf bytes.Buffer
-	a := p.archive(&buf)
-	if err := errors.Join(a.entries(context.Background(), entries), a.tw.Close()); err != nil {
-		t.Fatal(err)
-	}
-	out := map[string][]byte{}
-	for name, b := range untar(t, &buf) {
-		out[strings.TrimPrefix(name, "home/apps/"+id+"/data/")] = b
-	}
-	return out
 }
 
 // TestPackCarriesSkills: the skills of a move come after the home files and
@@ -598,14 +329,15 @@ func TestDumpOrderAndMemory(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	events, err := readRows(f)
-	if err != nil || len(events) != rows {
-		t.Fatalf("%d rows (err %v)", len(events), err)
-	}
-	for i, r := range events {
-		if num(r["id"]) != int64(i+1) {
-			t.Fatalf("row %d has the id %v", i, r["id"])
+	dec := json.NewDecoder(f)
+	for i := 1; i <= rows; i++ {
+		var r struct{ ID int }
+		if err := dec.Decode(&r); err != nil || r.ID != i {
+			t.Fatalf("row %d has the id %d (err %v)", i, r.ID, err)
 		}
+	}
+	if dec.More() {
+		t.Fatalf("more than %d rows", rows)
 	}
 	b, err := os.ReadFile(d.Paths["state_rows"])
 	if err != nil {
@@ -927,4 +659,73 @@ func (s *headerSpy) Write(b []byte) (int, error) {
 		s.on(string(b[:bytes.IndexByte(b, 0)]))
 	}
 	return s.w.Write(b)
+}
+
+func openMoveStore(t testing.TB) *store.Store {
+	t.Helper()
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "trebi.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	return st
+}
+
+// countRows counts the rows that a query gives.
+func countRows(t testing.TB, st *store.Store, q string, args ...any) int {
+	t.Helper()
+	var n int
+	if err := st.DB().QueryRow(q, args...).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// appDatabase makes the database of an app with two rows that are in the WAL
+// only. The handle stays open, so no checkpoint moves them.
+func appDatabase(t *testing.T, path string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(WAL)&_pragma=wal_autocheckpoint(0)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	db.SetMaxOpenConns(1)
+	for _, q := range []string{`CREATE TABLE r (v TEXT)`, `PRAGMA wal_checkpoint(TRUNCATE)`, `INSERT INTO r VALUES ('a'), ('b')`} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+}
+
+// packApp packs the home files of one app and gives the content of each file of the archive.
+func packApp(t *testing.T, id string, files ...string) map[string][]byte {
+	t.Helper()
+	for _, f := range files {
+		p := filepath.Join(home.AppDataDir(id), filepath.FromSlash(f))
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(f), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := packer{home: home.Base(), spool: t.TempDir()}
+	entries, err := p.files(t.TempDir(), homeRefs{WorkspaceID: "w1", Apps: []appRef{{ID: id, Manifest: `{"data":{"database":"app.db"}}`}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	a := p.archive(&buf)
+	if err := errors.Join(a.entries(context.Background(), entries), a.tw.Close()); err != nil {
+		t.Fatal(err)
+	}
+	out := map[string][]byte{}
+	for name, b := range untar(t, &buf) {
+		out[strings.TrimPrefix(name, "home/apps/"+id+"/data/")] = b
+	}
+	return out
 }

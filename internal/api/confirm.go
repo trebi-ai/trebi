@@ -102,6 +102,9 @@ func newConfirmGate() *confirmGate {
 		"DELETE /v1/backups/sets/{set}": {3, func(n string, _ *http.Request) string {
 			return "deletes each backup of " + n + " in Trebi Cloud; nobody can restore them later"
 		}, false},
+		"POST /v1/backups/restore": {-1, func(string, *http.Request) string {
+			return "puts back what the backup holds; the later changes of a workspace on this machine go away, and with take_over its other machine stops it"
+		}, false},
 		"POST /v1/backups/reset": {-1, func(string, *http.Request) string {
 			return "deletes the backups of all machines of the account in Trebi Cloud; nobody can restore them later"
 		}, false},

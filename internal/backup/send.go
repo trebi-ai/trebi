@@ -139,7 +139,7 @@ func (r *sender) sendSet(ctx context.Context, w *work, set Set) error {
 		return noRoom(b.newBytes, free)
 	}
 	if count <= heldPacks {
-		w.update(ctx, func(op *Op) { op.Phase = PhaseSend })
+		w.update(ctx, func(op *Op) { w.enter(op, PhaseSend) })
 		up := r.s.uploader(ctx)
 		for _, p := range held {
 			if err = up.put(p); err != nil {
@@ -208,7 +208,7 @@ func (s *Service) stream(ctx context.Context, w *work, n snapshot, b *builder) e
 	go func() {
 		var err error
 		if n.set.Kind == moves.KindMachine {
-			_, err = moves.PackMachine(ctx, pw, o)
+			_, err = moves.PackMachine(ctx, s.st, pw, o)
 		} else {
 			o.Needs = s.needs(ctx, n.set.Set)
 			_, err = moves.PackBackup(ctx, s.st, pw, o)
@@ -335,13 +335,17 @@ func (u *uploader) wait() error {
 	return err
 }
 
-// putPack sends one pack. A fault of the network, or a cloud that is busy,
-// gets a few more tries.
+// putPack sends one pack.
 func (s *Service) putPack(ctx context.Context, p pack) error {
+	return again(ctx, func() error { return s.opts.Cloud.PutPack(ctx, p.id, p.data) })
+}
+
+// again calls the cloud a few times when the network or the cloud has a fault.
+func again(ctx context.Context, call func() error) error {
 	for try := 1; ; try++ {
-		err := s.opts.Cloud.PutPack(ctx, p.id, p.data)
+		err := call()
 		var api *cloudlink.APIError
-		if err == nil || try == sendTries || ctx.Err() != nil || errors.Is(err, cloudlink.ErrNotLinked) || errors.As(err, &api) && api.Status < http.StatusInternalServerError {
+		if err == nil || try == sendTries || ctx.Err() != nil || errors.Is(err, cloudlink.ErrNotLinked) || errors.Is(err, cloudlink.ErrPackChanged) || errors.As(err, &api) && api.Status < http.StatusInternalServerError {
 			return err
 		}
 		wait := time.Second << (try - 1)

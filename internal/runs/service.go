@@ -230,6 +230,7 @@ type Service struct {
 	briefer    StateBriefer
 	trebiMCP   func(token, harness string) []agentwire.MCPServer
 	budgetGate BudgetGate
+	spaceGate  func(ctx context.Context, workspaceID string) error
 	pauseGate  PauseGate
 	limitHook  LimitHook
 	actions    ActionResolver

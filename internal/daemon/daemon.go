@@ -55,6 +55,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/machines"
 	"github.com/trebi-ai/trebi/internal/memory"
 	"github.com/trebi-ai/trebi/internal/mobile"
+	"github.com/trebi-ai/trebi/internal/moves"
 	"github.com/trebi-ai/trebi/internal/notify"
 	"github.com/trebi-ai/trebi/internal/onboarding"
 	"github.com/trebi-ai/trebi/internal/outbox"
@@ -218,6 +219,8 @@ type ControlPlane struct {
 	Mobile    *mobile.Service // nil until StartPhones
 	Relay     *relay.Hub      // nil until StartPhones
 	phones    PhoneCloud      // nil until StartPhones
+	moves     *moves.Service  // finds the workspaces that another machine took
+	takenKick chan struct{}
 	Webhooks  *webhooks.Service
 	Launcher  *launch.Launcher
 	Requests  *requests.Service
@@ -599,11 +602,17 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	c.Backup = backup.New(st, ws, backup.Options{
 		Cloud: cl, Entitled: func() bool { return cl.Entitlement().Has(entitle.Backup) },
 		Machines: c.Machines, Dial: c.Links.Dial, Usage: r, Now: opts.Now,
+		Runs: r, Chats: chats{c}, Apps: appsSvc, Connections: connector, Pauses: pz, Schedules: sched,
 	})
+	c.takenKick = make(chan struct{}, 1)
+	c.moves = moves.New(st, ws, moves.Options{Machines: c.Machines, Cloud: cl, Apps: appsSvc, Runs: r, Chats: chats{c}, Tell: c.tellTaken, Now: opts.Now})
+	r.SetWorkspaceGate(c.workspaceGate)
 	sec.SetJobs(secretJobs{c: c})
 	cl.WithCapabilities(c.Machines)
 	cl.WithOnChange(c.reselectEmail)
 	cl.WithOnChange(c.syncMachine)
+	cl.WithOnChange(c.kickTaken)
+	cl.WithOnTaken(c.kickTaken)
 	approvalQuestion := func(ctx context.Context, runID string) string {
 		a, err := r.PendingApproval(ctx, runID)
 		if err != nil || a == nil {
@@ -724,6 +733,7 @@ func (c *ControlPlane) buildAssistant(cfg *config.Config, ws *workspaces.Service
 			Host:         c.Runs.SessionHost,
 			Log:          c.log,
 		})
+	c.asst.SetWorkspaceGate(c.workspaceGate)
 	conv.WithAssistant(c.asst)
 	c.Runs.SetTrebiMCP(c.asst.TrebiMCP)
 	c.asst.OnTurnEnd(c.onAssistantTurnEnd)
@@ -781,6 +791,12 @@ func newAlerts(st *store.Store, opts Options, cfg *config.Config, aopts alerts.O
 func (c *ControlPlane) Start(parent context.Context) {
 	ctx, cancel := context.WithCancel(parent)
 	c.cancel = cancel
+	// A restore that a stop cut ends before anything reads its workspace.
+	if !c.Opts.Shadow {
+		if err := c.Backup.RecoverRestores(ctx); err != nil {
+			c.log.Error("restore recover", "err", err)
+		}
+	}
 	if !c.Opts.Shadow && c.Folders != nil {
 		if err := c.Folders.Repair(ctx); err != nil {
 			c.log.Error("folder apps repair", "err", err)
@@ -791,6 +807,9 @@ func (c *ControlPlane) Start(parent context.Context) {
 		if err := c.Connectors.Load(); err != nil {
 			c.log.Error("connectors load", "path", home.ConnectionsDir(), "err", err)
 		}
+	}
+	if !c.Opts.Shadow { // before a worker or a run of the last process goes on
+		c.checkTaken(ctx)
 	}
 	c.Runs.RebuildRedactors(ctx)
 	c.Runs.RecoverCLI(ctx)
@@ -926,6 +945,11 @@ func (c *ControlPlane) Start(parent context.Context) {
 		go func() {
 			defer c.wg.Done()
 			c.machineSync(ctx)
+		}()
+		c.wg.Add(1)
+		go func() {
+			defer c.wg.Done()
+			c.takenWorker(ctx)
 		}()
 		c.wg.Add(1)
 		go func() {
@@ -1070,6 +1094,7 @@ func (c *ControlPlane) Stop() {
 	c.Links.Close()
 	c.Drafts.Close()
 	c.Backup.Close()
+	c.moves.Close()
 	c.Cloud.Stop()
 	c.AppSnapshots.Stop()
 	c.Reaper.Stop()

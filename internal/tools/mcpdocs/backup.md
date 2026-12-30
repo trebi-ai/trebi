@@ -8,7 +8,7 @@ The recovery key opens a backup on another machine. No tool shows, makes, or cha
 
 A set is one thing that a backup keeps: a workspace (its id is the workspace id), or what the workspaces of a machine share (`machine-<id>`). A set row has `set`, `kind` (`workspace` or `machine`), `name`, `on`, `agents`, `jobs`, `bytes`, `machine`, `machine_online`, `here` (`live`, `archived`, or `none`), `last_at`, `missed` (the nights without a backup), and `error` (`{code, message, need_bytes}`; `no_room` means that the set does not fit in the plan).
 
-An operation has `id`, `kind` (`backup` or `save_file`), `state` (`running`, `done`, `failed`, or `canceled`), `phase`, `done_bytes`, `total_bytes`, `items` (one for each set, with its own `state` and `error`), `error`, `started_at`, and `ended_at`. A machine runs one operation at a time; a second one answers 409.
+An operation has `id`, `kind` (`backup`, `save_file`, or `restore`), `state` (`running`, `done`, `failed`, or `canceled`), `phase`, `done_bytes`, `total_bytes`, `items` (one for each set, with its own `state` and `error`), `error`, `started_at`, and `ended_at`. A machine runs one operation at a time; a second one answers 409.
 
 ## Actions
 
@@ -57,6 +57,40 @@ Stop an operation. The last good backup stays.
 Write one workspace to one locked file on this machine, such as on an external disk. The recovery key opens it. It answers with an operation.
 - `workspace_id` (string, required): workspace id.
 - `path` (string, optional): the full path of the file, or of a folder. Without it, the user downloads the file in Settings, Backups.
+
+### day
+Show what one backup holds and what changed since: `parts` (each agent, then `shared` for the other files, with `files_changed`) and `compare` (`runs_since`, `files_changed`, `running_now`). Show this to the user before a restore.
+- `set` (string, required): the set.
+- `day` (string, required): the id of a backup, or a date such as `2026-12-26`.
+
+### files
+List the files of one part of a backup: `files` (`path`, `size`, `modified_at`) and `next`.
+- `set` (string, required): the set.
+- `day` (string, required): the id of a backup, or a date.
+- `part` (string, required): an agent, or `shared`.
+- `after` (string, optional): the `next` of the page before.
+
+### open_file
+Tell what a locked `.trebi-backup` file on this machine holds. `key_ok` is false when the recovery key of this machine does not open it.
+- `path` (string, required): the full path of the file.
+
+### restore
+Put back workspaces, or agents of one workspace. Ask the user first: the changes after the backup go away. Trebi saves the present state before it changes a workspace, so the user can go back. It answers with an operation; a fault leaves the workspace as it was.
+- `items` (array, required without `file`): `[{"set", "day"}]`. `day` is the id of a backup or a date; without it, the newest backup. On a new machine, name each workspace and the machine set.
+- `file` (string, optional): the full path of a `.trebi-backup` file, in place of `items`.
+- `parts` (array of strings, optional): only these agents, or `shared`. Needs one item and a workspace that is on this machine. The runs and the journal stay as they are.
+- `stop_runs` (boolean, optional): stop the runs and chats that work now. Without it, they give `workspace_busy` with `details.runs`.
+- `take_over` (boolean, optional): take the workspace from the machine that has it. Without it, that gives `taken_elsewhere` with `details.machine` and `details.online`. The other machine stops its jobs and keeps a read-only copy. Ask the user for this one by name.
+- `keep_paused` (boolean, optional): default true. The jobs wait until `start`.
+- `confirm` (boolean, required): must be true; without it the API answers `validation` with `details.confirm_required`.
+
+Other refusals: `no_space` (`details.need_bytes`, `details.free_bytes`), `bad_backup`, and `newer_version` (update Trebi on this machine first).
+
+### needs
+List what the restored workspaces need on this machine: `needs` (`kind`, `name`, `title`, `detail`, `count`, `done`, `link`) and `paused` (the workspaces that wait). The kinds are `harness_login`, `connection_login`, `program`, `phone`, `hooks`, and `addresses`.
+
+### start
+End the pauses of the restores, so that the jobs run. It answers `{started}`. Work that came due during the pause does not run later.
 
 ## Related guides
 
