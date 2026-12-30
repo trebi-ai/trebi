@@ -29,6 +29,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/assistant"
 	"github.com/trebi-ai/trebi/internal/assistant/wire"
 	"github.com/trebi-ai/trebi/internal/audience"
+	"github.com/trebi-ai/trebi/internal/backup"
 	"github.com/trebi-ai/trebi/internal/chains"
 	"github.com/trebi-ai/trebi/internal/channels"
 	"github.com/trebi-ai/trebi/internal/cloudlink"
@@ -211,7 +212,9 @@ type ControlPlane struct {
 	// Folders holds the links of folders on this machine to workspaces.
 	Folders *folders.Service
 	// Links holds the peer links to the other machines of the account.
-	Links     *machines.Links
+	Links *machines.Links
+	// Backup sends the locked backups of this machine to the cloud.
+	Backup    *backup.Service
 	Mobile    *mobile.Service // nil until StartPhones
 	Relay     *relay.Hub      // nil until StartPhones
 	phones    PhoneCloud      // nil until StartPhones
@@ -593,6 +596,10 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	chainSvc.WithTranscripts(c)
 	c.Links = machines.NewLinks(st, cl, opts.Version)
 	c.Machines = machines.New(st, c.Harness, agentcli.HarnessLocator{}, connector, cl).WithVersion(opts.Version).WithTimeZone(userTimeZone).WithCloud(cl, ws).WithLinks(c.Links).WithSecrets(sec)
+	c.Backup = backup.New(st, ws, backup.Options{
+		Cloud: cl, Entitled: func() bool { return cl.Entitlement().Has(entitle.Backup) },
+		Machines: c.Machines, Dial: c.Links.Dial, Usage: r, Now: opts.Now,
+	})
 	sec.SetJobs(secretJobs{c: c})
 	cl.WithCapabilities(c.Machines)
 	cl.WithOnChange(c.reselectEmail)
@@ -838,6 +845,14 @@ func (c *ControlPlane) Start(parent context.Context) {
 		if err := c.uploads.Sweep(ctx); err != nil {
 			c.log.Warn("upload sweep", "error", err)
 		}
+		if err := c.Backup.Recover(ctx); err != nil {
+			c.log.Warn("backup recover", "err", err)
+		}
+		c.wg.Add(1)
+		go func() {
+			defer c.wg.Done()
+			c.Backup.Loop(ctx)
+		}()
 		c.wg.Add(1)
 		go func() {
 			defer c.wg.Done()
@@ -1054,6 +1069,7 @@ func (c *ControlPlane) Stop() {
 	}
 	c.Links.Close()
 	c.Drafts.Close()
+	c.Backup.Close()
 	c.Cloud.Stop()
 	c.AppSnapshots.Stop()
 	c.Reaper.Stop()
