@@ -1406,11 +1406,12 @@ func (s *Service) launchLocked(id Identity) {
 	}
 	sk := &socket{svc: s, id: id, downSince: time.Now(), mcp: newMcpSlots(mcpSlotCount, mcpHoldWarn), shareSlots: make(chan struct{}, shareSlotCount), sids: map[string]struct{}{}}
 	s.sock = sk
-	s.done = make(chan struct{})
-	// Stop condition: s.life is cancelled by Stop (directly or via Start).
+	life, done := s.life, make(chan struct{}) // Stop can clear the fields before the loop runs
+	s.done = done
+	// Stop condition: life is cancelled by Stop (directly or via Start).
 	go func() {
-		defer close(s.done)
-		sk.run(s.life)
+		defer close(done)
+		sk.run(life)
 	}()
 }
 

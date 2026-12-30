@@ -414,6 +414,22 @@ func TestSocketUnauthorizedStopsRedial(t *testing.T) {
 	}
 }
 
+// TestStopAtOnce: a Stop that comes before the loop runs does not crash.
+func TestStopAtOnce(t *testing.T) {
+	testHome(t)
+	fc := newFakeCloud(t, nil)
+	svc := New(openStore(t))
+	svc.Configure(Settings{APIURLs: []string{fc.srv.URL}, Enabled: true})
+	if _, err := svc.Link(context.Background(), "ABCD-EFGH", "mac-mini"); err != nil {
+		t.Fatal(err)
+	}
+	for range 200 {
+		svc.Stop()
+		svc.Start(t.Context())
+	}
+	svc.Stop()
+}
+
 // TestSocketStopIsNotALoss: a deliberate Stop (shutdown, unlink) records no
 // loss. Before, the loop saw the closed socket first, then its append raced
 // the cancel and failed with sql.ErrTxDone.
