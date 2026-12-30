@@ -217,12 +217,13 @@ func (s *Service) Get(ctx context.Context, wsID, id string) (*Move, error) {
 // Import restores an archive that another machine sends. On a failure it
 // removes what it wrote.
 func (s *Service) Import(ctx context.Context, r io.Reader) (*ImportResult, error) {
-	u := &unpacker{st: s.st, ws: s.ws, home: s.opts.Home, secrets: s.opts.Secrets}
-	fail := ""
-	if s.opts.FailRestore {
-		fail = "rows"
-	}
-	res, err := u.restore(ctx, r, fail)
+	u := &unpacker{st: s.st, ws: s.ws, home: s.opts.Home, secrets: s.opts.Secrets, fail: func(step string) error {
+		if s.opts.FailRestore && step == "rows" {
+			return errors.New("the restore failed")
+		}
+		return nil
+	}}
+	res, err := u.run(ctx, r)
 	if err != nil {
 		s.log.Warn("workspace.move", "phase", PhaseRestore, "err", err)
 		return nil, err

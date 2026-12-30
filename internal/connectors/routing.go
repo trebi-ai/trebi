@@ -66,6 +66,8 @@ const (
 	ChoiceNobody   ChoiceStatus = "nobody"
 	ChoiceWaiting  ChoiceStatus = "waiting"
 	ChoiceDeciding ChoiceStatus = "deciding"
+	// ChoiceClosed ended with no route. The next message chooses again.
+	ChoiceClosed ChoiceStatus = "closed"
 )
 
 // ConversationChoice is the route that one conversation of a connection

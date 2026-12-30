@@ -11,6 +11,7 @@ index|audiences_members|audiences|CREATE UNIQUE INDEX audiences_members ON audie
 index|audiences_place|audiences|CREATE INDEX audiences_place ON audiences(instance, room, created_at)
 index|backup_piece_uses_id|backup_piece_uses|CREATE INDEX backup_piece_uses_id ON backup_piece_uses(id)
 index|backup_pieces_pack|backup_pieces|CREATE INDEX backup_pieces_pack ON backup_pieces(pack)
+index|backup_restores_open|backup_restores|CREATE INDEX backup_restores_open ON backup_restores(workspace_id) WHERE ended_at = ''
 index|browser_sessions_person|browser_sessions|CREATE INDEX browser_sessions_person ON browser_sessions(person)
 index|chain_hops_from|chain_hops|CREATE INDEX chain_hops_from ON chain_hops(from_run_id, from_turn)
 index|chain_hops_idem|chain_hops|CREATE UNIQUE INDEX chain_hops_idem ON chain_hops(idempotency_key) WHERE idempotency_key <> ''
@@ -158,6 +159,7 @@ table|backup_left_out|backup_left_out|CREATE TABLE backup_left_out ( workspace_i
 table|backup_ops|backup_ops|CREATE TABLE backup_ops ( id TEXT PRIMARY KEY, kind TEXT NOT NULL, state TEXT NOT NULL, phase TEXT NOT NULL, set_id TEXT NOT NULL DEFAULT '', items_json TEXT NOT NULL DEFAULT '[]', done_bytes INTEGER NOT NULL DEFAULT 0, total_bytes INTEGER NOT NULL DEFAULT 0, error_code TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '', started_at TEXT NOT NULL, ended_at TEXT NOT NULL DEFAULT '' )
 table|backup_piece_uses|backup_piece_uses|CREATE TABLE backup_piece_uses ( set_id TEXT NOT NULL, id BLOB NOT NULL, PRIMARY KEY (set_id, id) )
 table|backup_pieces|backup_pieces|CREATE TABLE backup_pieces ( id BLOB PRIMARY KEY, pack TEXT NOT NULL, len INTEGER NOT NULL )
+table|backup_restores|backup_restores|CREATE TABLE backup_restores ( id TEXT PRIMARY KEY, op_id TEXT NOT NULL, workspace_id TEXT NOT NULL, snapshot TEXT NOT NULL, phase TEXT NOT NULL, swaps_json TEXT NOT NULL DEFAULT '[]', created_files_json TEXT NOT NULL DEFAULT '[]', secrets_json TEXT NOT NULL DEFAULT '[]', "before" TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, ended_at TEXT NOT NULL DEFAULT '' )
 table|backup_sets|backup_sets|CREATE TABLE backup_sets ( set_id TEXT PRIMARY KEY, kind TEXT NOT NULL, on_ INTEGER NOT NULL DEFAULT 1, last_good_at TEXT NOT NULL DEFAULT '', last_try_at TEXT NOT NULL DEFAULT '', last_snapshot TEXT NOT NULL DEFAULT '', sent_bytes INTEGER NOT NULL DEFAULT 0, bytes INTEGER NOT NULL DEFAULT 0, missed INTEGER NOT NULL DEFAULT 0, error_code TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '', need_bytes INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL )
 table|backup_sizes|backup_sizes|CREATE TABLE backup_sizes ( set_id TEXT NOT NULL, path TEXT NOT NULL, bytes INTEGER NOT NULL, disk_bytes INTEGER NOT NULL, files INTEGER NOT NULL, PRIMARY KEY (set_id, path) )
 table|browser_sessions|browser_sessions|CREATE TABLE browser_sessions ( id TEXT PRIMARY KEY, token_sha256 TEXT NOT NULL UNIQUE, person TEXT NOT NULL DEFAULT '', artifact_id TEXT REFERENCES artifacts(id) ON DELETE CASCADE, browser TEXT NOT NULL DEFAULT '', kept INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, last_seen_at TEXT NOT NULL, expires_at TEXT NOT NULL )

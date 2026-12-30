@@ -25,9 +25,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/machines"
 	"github.com/trebi-ai/trebi/internal/secrets"
-	"github.com/trebi-ai/trebi/internal/state"
 	"github.com/trebi-ai/trebi/internal/store"
-	"github.com/trebi-ai/trebi/internal/workspaces"
 )
 
 // Version is the format of a move archive: one tar stream with
@@ -98,6 +96,17 @@ type tableSpec struct {
 	drop   []string       // local row ids that the target makes again
 	clear  map[string]any // values that are true only on the source machine
 	ignore bool           // rows that other workspaces can share
+	// restore is the rule for a restore from a backup: SQL, or keep with a reason.
+	restore string
+}
+
+// args gives the workspace id for each ? of where.
+func (sp tableSpec) args(wsID string) []any {
+	args := make([]any, strings.Count(sp.where, "?"))
+	for i := range args {
+		args[i] = wsID
+	}
+	return args
 }
 
 const (
@@ -111,94 +120,94 @@ const (
 
 // tables are the moved tables, parents first. The workspaces row is apart.
 var tables = []tableSpec{ //nolint:gochecknoglobals // read-only table list; the guard test checks it against the schema
-	{name: "job_index", where: byWS},
-	{name: "schedules", where: byWS},
-	{name: "skill_index", where: byWS},
-	{name: "audiences", ignore: true, where: `id IN (SELECT audience_id FROM conversations WHERE workspace_id = ?
+	{name: "job_index", restore: keepSettings, where: byWS},
+	{name: "schedules", restore: keepCode, where: byWS},
+	{name: "skill_index", restore: keepSettings, where: byWS},
+	{name: "audiences", restore: keepSettings, ignore: true, where: `id IN (SELECT audience_id FROM conversations WHERE workspace_id = ?
 		UNION SELECT audience_id FROM conversation_messages WHERE conversation_id IN (SELECT id FROM conversations WHERE workspace_id = ?)
 		UNION SELECT audience_id FROM runs WHERE workspace_id = ?
 		UNION SELECT viewer_id FROM runs WHERE workspace_id = ?
 		UNION SELECT audience_id FROM events WHERE id IN (SELECT trigger_event_id FROM runs WHERE workspace_id = ?))`},
-	{name: "room_shares", where: byWS},
-	{name: "conversations", where: byWS},
-	{name: "conversation_messages", where: inConvs},
-	{name: "conversation_events", where: inConvs},
-	{name: "conversation_channels", where: inConvs},
-	{name: "conversation_marks", where: inConvs},
-	{name: "conversation_people", where: inConvs},
-	{name: "conversation_reactions", where: inConvs},
-	{name: "conversation_message_refs", where: `message_id IN (SELECT id FROM conversation_messages WHERE ` + inConvs + `)`},
-	{name: "channel_pointers", where: byWS},
-	{name: "assistant_sessions", where: byWS, clear: map[string]any{
+	{name: "room_shares", restore: keepSettings, where: byWS},
+	{name: "conversations", restore: keepHistory, where: byWS},
+	{name: "conversation_messages", restore: keep + "only a person sends a message that did not go out", where: inConvs},
+	{name: "conversation_events", restore: keepHistory, where: inConvs},
+	{name: "conversation_channels", restore: keepSettings, where: inConvs},
+	{name: "conversation_marks", restore: keepHistory, where: inConvs},
+	{name: "conversation_people", restore: keepHistory, where: inConvs},
+	{name: "conversation_reactions", restore: keepHistory, where: inConvs},
+	{name: "conversation_message_refs", restore: keepHistory, where: `message_id IN (SELECT id FROM conversation_messages WHERE ` + inConvs + `)`},
+	{name: "channel_pointers", restore: keepSettings, where: byWS},
+	{name: "assistant_sessions", restore: keep + "each session is closed already", where: byWS, clear: map[string]any{
 		"status": "closed", "vendor_id": "", "actor_token_hash": "", "tool_mcp_json": "[]", "visor_session_id": nil, "visor_seq": 0,
 	}},
-	{name: "events", ignore: true, where: `id IN (SELECT trigger_event_id FROM runs WHERE workspace_id = ?
+	{name: "events", restore: keepHistory, ignore: true, where: `id IN (SELECT trigger_event_id FROM runs WHERE workspace_id = ?
 		UNION SELECT event_id FROM event_queue WHERE workspace_id = ?
 		UNION SELECT event_id FROM event_outcomes WHERE workspace_id = ?
 		UNION SELECT event_id FROM event_queue_batch WHERE queue_id IN (SELECT id FROM event_queue WHERE workspace_id = ?))`},
-	{name: "runs", where: byWS, clear: map[string]any{
+	{name: "runs", restore: restoreRuns, where: byWS, clear: map[string]any{
 		"pane_session": nil, "runtime_pid": nil, "claimed_by": nil, "actor_token_hash": "", "visor_session_id": nil, "visor_seq": 0,
 	}},
-	{name: "run_turns", where: inRuns},
-	{name: "run_events", where: inRuns, drop: []string{"id"}},
-	{name: "run_segments", where: inRuns, drop: []string{"id"}},
-	{name: "run_resources", where: inRuns},
-	{name: "run_steps", where: inRuns, clear: map[string]any{"visor_session_id": ""}},
-	{name: "approvals", where: inRuns},
-	{name: "event_queue", where: byWS, clear: map[string]any{"claimed_at": nil}},
-	{name: "event_queue_batch", where: `queue_id IN (SELECT id FROM event_queue WHERE workspace_id = ?)`},
-	{name: "event_outcomes", where: byWS},
-	{name: "inbox_items", where: byWS},
-	{name: "inbox_people", where: byWS},
-	{name: "daily_sent", where: byWS},
-	{name: "tool_asks", where: byWS, clear: map[string]any{"claimed_at": nil, "delivery_state": "none"}},
-	{name: "requests", where: byWS, clear: map[string]any{"claimed_at": nil}},
-	{name: "request_forms", where: `request_id IN (SELECT id FROM requests WHERE workspace_id = ?)`},
-	{name: "decisions", where: byWS},
-	{name: "route_choices", where: byWS},
-	{name: "chains", where: byWS},
-	{name: "chain_hops", where: byWS, clear: map[string]any{"claimed_at": nil}},
-	{name: "agent_proposals", where: byWS},
+	{name: "run_turns", restore: restoreTurns, where: inRuns},
+	{name: "run_events", restore: keepHistory, where: inRuns, drop: []string{"id"}},
+	{name: "run_segments", restore: keepHistory, where: inRuns, drop: []string{"id"}},
+	{name: "run_resources", restore: keepHistory, where: inRuns},
+	{name: "run_steps", restore: restoreSteps, where: inRuns, clear: map[string]any{"visor_session_id": ""}},
+	{name: "approvals", restore: restoreApprovals, where: inRuns},
+	{name: "event_queue", restore: restoreQueue, where: byWS, clear: map[string]any{"claimed_at": nil}},
+	{name: "event_queue_batch", restore: keepParent, where: `queue_id IN (SELECT id FROM event_queue WHERE workspace_id = ?)`},
+	{name: "event_outcomes", restore: keepHistory, where: byWS},
+	{name: "inbox_items", restore: restoreInbox, where: byWS},
+	{name: "inbox_people", restore: restoreInboxPeople, where: byWS},
+	{name: "daily_sent", restore: keep + "a row stops a second daily mail", where: byWS},
+	{name: "tool_asks", restore: restoreToolAsks, where: byWS, clear: map[string]any{"claimed_at": nil, "delivery_state": "none"}},
+	{name: "requests", restore: restoreRequests, where: byWS, clear: map[string]any{"claimed_at": nil}},
+	{name: "request_forms", restore: keepParent, where: `request_id IN (SELECT id FROM requests WHERE workspace_id = ?)`},
+	{name: "decisions", restore: keepHistory, where: byWS},
+	{name: "route_choices", restore: restoreChoices, where: byWS},
+	{name: "chains", restore: restoreChains, where: byWS},
+	{name: "chain_hops", restore: restoreHops, where: byWS, clear: map[string]any{"claimed_at": nil}},
+	{name: "agent_proposals", restore: restoreProposals, where: byWS},
 	// A change record keeps its job id, which moves with the workspace.
-	{name: "job_changes", where: byWS},
-	{name: "artifacts", where: byWS},
-	{name: "artifact_versions", where: inArtifact},
-	{name: "artifact_files", where: inArtifact},
-	{name: "artifact_access", where: inArtifact},
-	{name: "app_agents", where: inArtifact},
-	{name: "app_approvals", where: inArtifact},
-	{name: "app_design", where: inArtifact},
+	{name: "job_changes", restore: keepHistory, where: byWS},
+	{name: "artifacts", restore: keep + "schedules start its work", where: byWS},
+	{name: "artifact_versions", restore: keepHistory, where: inArtifact},
+	{name: "artifact_files", restore: keepHistory, where: inArtifact},
+	{name: "artifact_access", restore: keepSettings, where: inArtifact},
+	{name: "app_agents", restore: keepSettings, where: inArtifact},
+	{name: "app_approvals", restore: keepSettings, where: inArtifact},
+	{name: "app_design", restore: keepSettings, where: inArtifact},
 	// The cursors move with the records, so the target does not send old events again.
-	{name: "app_feed_cursors", where: inArtifact},
+	{name: "app_feed_cursors", restore: keepCode, where: inArtifact},
 	// The cursor of the reminders moves, so the rows move too: a sent one stays sent, and a pending one stays.
-	{name: "app_reminders", where: inArtifact},
+	{name: "app_reminders", restore: restoreReminders, where: inArtifact},
 	// An app moves with the workspace. Its install is made again on the target, so the install fields start empty.
 	// The app password is of this machine, so it starts empty too.
-	{name: "apps", where: inArtifact, clear: map[string]any{"installed_version": 0, "installed_rev": 0, "install_error": "", "guest_password_json": "{}"}},
-	{name: "app_activity", where: inArtifact},
-	{name: "artifact_records", where: inArtifact},
-	{name: "artifact_comments", where: inArtifact},
-	{name: "artifact_ask_usage", where: inArtifact},
-	{name: "app_chat_usage", where: inArtifact},
-	{name: "artifact_datasets", where: inArtifact},
-	{name: "dataset_versions", where: inArtifact},
-	{name: "dataset_files", where: inArtifact},
-	{name: "uploads", where: byWS},
-	{name: "outbox_batches", where: byWS},
-	{name: "outbox", where: byWS, clear: map[string]any{"claimed_at": nil}},
-	{name: "email_addresses", where: byWS},
-	{name: "email_messages", where: byWS},
-	{name: "cloud_addresses", where: byWS},
-	{name: "cloud_hooks", where: byWS},
-	{name: "state_rows", where: inOwners},
-	{name: "state_run_stats", where: inOwners},
-	{name: "journal", where: byWS, drop: []string{"seq"}},
-	{name: "questions", where: byWS},
-	{name: "question_messages", where: inQuestions},
-	{name: "follow_ups", where: byWS},
+	{name: "apps", restore: keep + "the pause and the hold cover its service", where: inArtifact, clear: map[string]any{"installed_version": 0, "installed_rev": 0, "install_error": "", "guest_password_json": "{}"}},
+	{name: "app_activity", restore: keepHistory, where: inArtifact},
+	{name: "artifact_records", restore: keepHistory, where: inArtifact},
+	{name: "artifact_comments", restore: keepHistory, where: inArtifact},
+	{name: "artifact_ask_usage", restore: keepHistory, where: inArtifact},
+	{name: "app_chat_usage", restore: keepHistory, where: inArtifact},
+	{name: "artifact_datasets", restore: keepHistory, where: inArtifact},
+	{name: "dataset_versions", restore: keepHistory, where: inArtifact},
+	{name: "dataset_files", restore: keepHistory, where: inArtifact},
+	{name: "uploads", restore: keepHistory, where: byWS},
+	{name: "outbox_batches", restore: keepParent, where: byWS},
+	{name: "outbox", restore: restoreOutbox, where: byWS, clear: map[string]any{"claimed_at": nil}},
+	{name: "email_addresses", restore: keepSettings, where: byWS},
+	{name: "email_messages", restore: keep + "the outbox row sends it", where: byWS},
+	{name: "cloud_addresses", restore: keep + "the take-over moves it", where: byWS},
+	{name: "cloud_hooks", restore: keep + "the take-over moves it", where: byWS},
+	{name: "state_rows", restore: keepSettings, where: inOwners},
+	{name: "state_run_stats", restore: keepHistory, where: inOwners},
+	{name: "journal", restore: keepHistory, where: byWS, drop: []string{"seq"}},
+	{name: "questions", restore: restoreQuestions, where: byWS},
+	{name: "question_messages", restore: keepHistory, where: inQuestions},
+	{name: "follow_ups", restore: restoreFollowUps, where: byWS},
 	// Only workspace templates move. The path is local, and the next sync writes it again. The folder of an installed template stays on the source.
-	{name: "templates", where: byWS + ` AND source != 'installed'`, clear: map[string]any{"path": ""}},
-	{name: "template_offers", where: `agent_id IN (SELECT id FROM job_index WHERE workspace_id = ?)`},
+	{name: "templates", restore: keepSettings, where: byWS + ` AND source != 'installed'`, clear: map[string]any{"path": ""}},
+	{name: "template_offers", restore: keepSettings, where: `agent_id IN (SELECT id FROM job_index WHERE workspace_id = ?)`},
 }
 
 // skipped are the tables that stay on the source.
@@ -251,6 +260,7 @@ var skipped = []Skipped{ //nolint:gochecknoglobals // read-only list, written in
 	{"backup_sizes", "backup state of this machine"},
 	{"backup_left_out", "backup state of this machine"},
 	{"backup_ops", "backup state of this machine"},
+	{"backup_restores", "backup state of this machine"},
 }
 
 // PackOptions is what a backup set needs from its caller. Entry gets each
@@ -306,13 +316,7 @@ const scanMaxBytes = 4 << 20
 // start with root. It leaves out what Trebi makes again. The database of the
 // manifest goes as a copy, so its side files stay.
 func packData(in []entry, root, manifest string) ([]entry, error) {
-	var m struct {
-		Data struct {
-			Database string `json:"database"`
-		} `json:"data"`
-	}
-	_ = json.Unmarshal([]byte(manifest), &m) // no database name: the files go as they are
-	db := root + m.Data.Database
+	db := root + recordsFile(manifest)
 	isDB := false
 	if i := slices.IndexFunc(in, func(e entry) bool { return e.name == db && e.info.Mode().IsRegular() }); i >= 0 {
 		var err error
@@ -329,6 +333,17 @@ func packData(in []entry, root, manifest string) ([]entry, error) {
 		}
 		return rel == "snapshots" || strings.HasPrefix(rel, "snapshots/") || strings.HasPrefix(rel, "files/.tmp-")
 	}), nil
+}
+
+// recordsFile gives the name of the database that the manifest of an app names, or "".
+func recordsFile(manifest string) string {
+	var m struct {
+		Data struct {
+			Database string `json:"database"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal([]byte(manifest), &m) // an app with no name has no records
+	return m.Data.Database
 }
 
 func sqliteFile(pth string) (bool, error) {
@@ -528,11 +543,7 @@ func (sp tableSpec) spool(ctx context.Context, tx *sql.Tx, wsID, dst string, eac
 	if err != nil {
 		return 0, err
 	}
-	args := make([]any, strings.Count(sp.where, "?"))
-	for i := range args {
-		args[i] = wsID
-	}
-	rows, err := tx.QueryContext(ctx, `SELECT * FROM `+sp.name+` WHERE `+sp.where+` ORDER BY `+order, args...)
+	rows, err := tx.QueryContext(ctx, `SELECT * FROM `+sp.name+` WHERE `+sp.where+` ORDER BY `+order, sp.args(wsID)...)
 	if err != nil {
 		return 0, err
 	}
@@ -1132,539 +1143,4 @@ func (p packer) secretValues(ws WorkspaceInfo) (map[string]string, error) { //no
 		out[n] = string(v)
 	}
 	return out, nil
-}
-
-// unpacker restores an archive on the target machine.
-type unpacker struct {
-	st      *store.Store
-	ws      *workspaces.Service
-	home    string
-	secrets secrets.Dir
-
-	dest     string   // new workspace folder
-	created  []string // home files and folders that this restore made
-	secretsN []string // secrets that this restore made
-	links    []*tar.Header
-	// skills tells for each copied skill whether this machine kept its own
-	// copy; the first entry of a skill decides.
-	skills      map[string]bool
-	skillsAdded []string
-	skillsKept  []string
-}
-
-// ImportResult is the reply of POST /v1/workspaces/import.
-type ImportResult struct {
-	WorkspaceID  string       `json:"workspace_id"`
-	Path         string       `json:"path"`
-	Already      bool         `json:"already,omitempty"`
-	Tables       []TableCount `json:"tables"`
-	Files        int          `json:"files"`
-	SecretsAdded []string     `json:"secrets_added"`
-	SecretsKept  []string     `json:"secrets_kept"`
-	// SkillsAdded and SkillsKept are the global skills that the move copied.
-	SkillsAdded []string `json:"skills_added,omitempty"`
-	SkillsKept  []string `json:"skills_kept,omitempty"`
-	// ToolsGot counts the tools of the tool file of the workspace that the
-	// restore got; ToolsFailed names the ones that failed.
-	ToolsGot    int      `json:"tools_got,omitempty"`
-	ToolsFailed []string `json:"tools_failed,omitempty"`
-}
-
-// Errors of a restore.
-var (
-	ErrExists   = errors.New("a workspace with this id is on this machine")
-	ErrVersion  = errors.New("the move archive is not valid")
-	ErrNewer    = errors.New("the other machine runs a newer Trebi; update Trebi on this machine first")
-	ErrNoFolder = errors.New("set a folder for new workspaces on this machine first")
-	// ErrAppName names an app of the archive whose name another app has here. The name of an app is unique on a machine.
-	ErrAppName = errors.New("an app with this name is on this machine")
-)
-
-func (u *unpacker) restore(ctx context.Context, r io.Reader, failAt string) (res *ImportResult, err error) { //nolint:gocyclo,funlen // one read of the tar in its fixed order; undo covers every step
-	tr := tar.NewReader(bufio.NewReaderSize(r, 1<<16))
-	h, err := tr.Next()
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrVersion, err)
-	}
-	if h.Name != "manifest.json" {
-		return nil, fmt.Errorf("%w: manifest.json is not first", ErrVersion)
-	}
-	var m Manifest
-	if err := json.NewDecoder(io.LimitReader(tr, 16<<20)).Decode(&m); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrVersion, err)
-	}
-	if m.Version != Version || m.Workspace.ID == "" || m.MoveID == "" || !filepath.IsLocal(filepath.Base(m.Workspace.Path)) {
-		return nil, fmt.Errorf("%w: version %q", ErrVersion, m.Version)
-	}
-	if m.Schema > store.SchemaVersion {
-		return nil, ErrNewer
-	}
-	var moveID, have string
-	switch err := u.st.DB().QueryRowContext(ctx, `SELECT COALESCE(move_id, ''), path FROM workspaces WHERE id = ?`, m.Workspace.ID).Scan(&moveID, &have); {
-	case err == nil && moveID == m.MoveID:
-		_, _ = io.Copy(io.Discard, r)
-		return &ImportResult{WorkspaceID: m.Workspace.ID, Path: have, Already: true}, nil
-	case err == nil:
-		return nil, ErrExists
-	case !errors.Is(err, sql.ErrNoRows):
-		return nil, err
-	}
-	if err := u.pickFolder(filepath.Base(m.Workspace.Path)); err != nil {
-		return nil, err
-	}
-	defer func() {
-		if err != nil {
-			u.undo()
-		}
-	}()
-
-	rows := map[string][]map[string]any{}
-	var vals map[string]string
-	files := 0
-	for {
-		h, err := tr.Next()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return nil, err
-		}
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		switch {
-		case strings.HasPrefix(h.Name, "tables/"):
-			name := strings.TrimSuffix(strings.TrimPrefix(h.Name, "tables/"), ".jsonl")
-			list, err := readRows(tr)
-			if err != nil {
-				return nil, fmt.Errorf("table %s: %w", name, err)
-			}
-			rows[name] = list
-		case h.Name == "secrets.json":
-			if err := json.NewDecoder(tr).Decode(&vals); err != nil {
-				return nil, fmt.Errorf("%w: secrets: %v", ErrVersion, err)
-			}
-		case strings.HasPrefix(h.Name, "workspace/"):
-			if err := u.writeFile(tr, h, u.dest, strings.TrimPrefix(h.Name, "workspace/"), false); err != nil {
-				return nil, err
-			}
-			files++
-		case strings.HasPrefix(h.Name, "home/"):
-			if err := u.writeHome(tr, h); err != nil {
-				return nil, err
-			}
-			files++
-		case strings.HasPrefix(h.Name, "skills/"):
-			if err := u.writeSkill(tr, h); err != nil {
-				return nil, err
-			}
-			files++
-		}
-	}
-	if err := u.makeLinks(); err != nil {
-		return nil, err
-	}
-	if len(rows["workspaces"]) != 1 {
-		return nil, fmt.Errorf("%w: no workspace row", ErrVersion)
-	}
-	if _, err := workspaces.RewriteTree(u.dest, m.Workspace.Path, u.dest); err != nil {
-		return nil, err
-	}
-	res = &ImportResult{WorkspaceID: m.Workspace.ID, Path: u.dest, Files: files, SecretsAdded: []string{}, SecretsKept: []string{},
-		SkillsAdded: u.skillsAdded, SkillsKept: u.skillsKept}
-	for _, n := range slices.Sorted(func(yield func(string) bool) {
-		for k := range vals {
-			if !yield(k) {
-				return
-			}
-		}
-	}) {
-		if secrets.CheckName(n) != nil || secrets.Reserved(n) {
-			continue
-		}
-		if u.secrets.Has(n) {
-			res.SecretsKept = append(res.SecretsKept, n)
-			continue
-		}
-		if err := u.secrets.Set(n, vals[n]); err != nil {
-			return nil, err
-		}
-		u.secretsN = append(u.secretsN, n)
-		res.SecretsAdded = append(res.SecretsAdded, n)
-	}
-	if failAt == "rows" {
-		return nil, errors.New("injected restore fault")
-	}
-	if m.Schema < artifactFilesSchema {
-		upgradeArtifactRows(rows)
-	}
-	rw := rewriter{{m.Workspace.Path, u.dest}, {m.Home, u.home}}
-	ws := rows["workspaces"][0]
-	if err := u.freeAppNames(ctx, rows["apps"]); err != nil {
-		return nil, err
-	}
-	if err := u.insert(ctx, m, ws, rows, rw, res); err != nil {
-		return nil, err
-	}
-	if w, gerr := u.ws.Get(ctx, m.Workspace.ID); gerr == nil {
-		_ = u.ws.RebuildIndex(ctx, w) // the rows are in; a parse fault shows on the job
-	}
-	return res, nil
-}
-
-// artifactFilesSchema is the first schema where a version holds a set of files.
-const artifactFilesSchema = 86
-
-// upgradeArtifactRows makes the file rows of an archive from before
-// artifactFilesSchema. Each old version row held one file.
-func upgradeArtifactRows(rows map[string][]map[string]any) {
-	for _, v := range rows["artifact_versions"] {
-		rows["artifact_files"] = append(rows["artifact_files"], map[string]any{
-			"artifact_id": v["artifact_id"], "n": v["n"], "path": v["file_name"],
-			"sha256": v["sha256"], "size_bytes": v["size_bytes"], "mime": v["mime"],
-		})
-		v["entry"], v["updated_at"] = v["file_name"], v["created_at"]
-	}
-}
-
-// freeAppNames refuses the apps of the archive whose name is on this machine already.
-func (u *unpacker) freeAppNames(ctx context.Context, apps []map[string]any) error {
-	for _, r := range apps {
-		var have string
-		switch err := u.st.DB().QueryRowContext(ctx, `SELECT artifact_id FROM apps WHERE name = ?`, str(r["name"])).Scan(&have); {
-		case err == nil:
-			return fmt.Errorf("%w: %s", ErrAppName, str(r["name"]))
-		case !errors.Is(err, sql.ErrNoRows):
-			return err
-		}
-	}
-	return nil
-}
-
-func (u *unpacker) insert(ctx context.Context, m Manifest, ws map[string]any, rows map[string][]map[string]any, rw rewriter, res *ImportResult) error {
-	now := time.Now().UTC().Format(time.RFC3339)
-	rev, _ := num(ws["revision"]).(int64)
-	_, err := u.st.AppendEntity(ctx, func(tx *sql.Tx) error {
-		var self string
-		if err := tx.QueryRowContext(ctx, `SELECT id FROM machines WHERE is_self = 1`).Scan(&self); err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
-		spec := tableSpec{name: "workspaces", clear: map[string]any{
-			"path": u.dest, "machine_id": store.NullStr(self), "move_id": m.MoveID, "orphaned": 0,
-			"archived_at": nil, "moved_to": nil, "updated_at": now,
-		}}
-		if _, err := insertRows(ctx, tx, spec, []map[string]any{ws}, rw); err != nil {
-			return err
-		}
-		for _, sp := range tables {
-			n, err := insertRows(ctx, tx, sp, rows[sp.name], rw)
-			if err != nil {
-				return fmt.Errorf("restore %s: %w", sp.name, err)
-			}
-			res.Tables = append(res.Tables, TableCount{Name: sp.name, Rows: n})
-		}
-		return nil
-	}, store.BusEvent{
-		Topic: "workspace.created", Entity: "workspace", EntityID: m.Workspace.ID, Action: "created", Revision: rev,
-		Attrs: map[string]string{"path": u.dest, "name": m.Workspace.Name, "workspace": m.Workspace.ID, "moved_from": m.Source.Name},
-	})
-	return err
-}
-
-// insertRows writes rows into the columns that the target table has.
-func insertRows(ctx context.Context, tx *sql.Tx, sp tableSpec, rows []map[string]any, rw rewriter) (int, error) { //nolint:gocyclo // one loop applies the clear, drop, and rewrite rules of a row
-	if len(rows) == 0 {
-		return 0, nil
-	}
-	cols, err := tableColumns(ctx, tx, sp.name)
-	if err != nil {
-		return 0, err
-	}
-	verb := "INSERT"
-	if sp.ignore {
-		verb = "INSERT OR IGNORE"
-	}
-	n := 0
-	for _, r := range rows {
-		var names []string
-		for c := range r {
-			if cols[c] && !slices.Contains(sp.drop, c) {
-				names = append(names, c)
-			}
-		}
-		for c := range sp.clear {
-			if cols[c] && !slices.Contains(names, c) {
-				names = append(names, c)
-			}
-		}
-		slices.Sort(names)
-		args := make([]any, len(names))
-		for i, c := range names {
-			v, ok := sp.clear[c]
-			if !ok {
-				v = r[c]
-			}
-			args[i] = rw.value(num(v))
-		}
-		q := verb + ` INTO ` + sp.name + ` (` + strings.Join(names, ", ") + `) VALUES (` + strings.TrimSuffix(strings.Repeat("?, ", len(names)), ", ") + `)`
-		out, err := tx.ExecContext(ctx, q, args...)
-		if err != nil {
-			return n, err
-		}
-		if k, _ := out.RowsAffected(); k == 0 {
-			continue
-		}
-		n++
-		switch sp.name {
-		case "state_rows":
-			id, err := out.LastInsertId()
-			if err != nil {
-				return n, err
-			}
-			key, value := str(r["key"]), str(r["value"])
-			if _, err := tx.ExecContext(ctx, `INSERT INTO state_fts (rowid, key, body) VALUES (?, ?, ?)`, id, key, state.FTSBody(value)); err != nil {
-				return n, err
-			}
-		case "journal":
-			seq, err := out.LastInsertId()
-			if err != nil {
-				return n, err
-			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO journal_fts (rowid, text) VALUES (?, ?)`, seq, str(r["text"])); err != nil {
-				return n, err
-			}
-		}
-	}
-	return n, nil
-}
-
-func tableColumns(ctx context.Context, tx *sql.Tx, table string) (map[string]bool, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT * FROM `+table+` LIMIT 0`)
-	if err != nil {
-		return nil, fmt.Errorf("table %s is not on this machine: %w", table, err)
-	}
-	defer rows.Close()
-	cols, err := rows.Columns()
-	if err != nil {
-		return nil, err
-	}
-	out := make(map[string]bool, len(cols))
-	for _, c := range cols {
-		out[c] = true
-	}
-	return out, nil
-}
-
-func readRows(r io.Reader) ([]map[string]any, error) {
-	dec := json.NewDecoder(r)
-	dec.UseNumber()
-	var out []map[string]any
-	for {
-		var row map[string]any
-		err := dec.Decode(&row)
-		if errors.Is(err, io.EOF) {
-			return out, nil
-		}
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, row)
-	}
-}
-
-// num turns a JSON number into an int64 or a float64.
-func num(v any) any {
-	n, ok := v.(json.Number)
-	if !ok {
-		return v
-	}
-	if i, err := n.Int64(); err == nil {
-		return i
-	}
-	f, _ := n.Float64()
-	return f
-}
-
-// rewriter replaces the source paths in a row value with the target paths.
-type rewriter [][2]string
-
-func (rw rewriter) value(v any) any {
-	s, ok := v.(string)
-	if !ok {
-		return v
-	}
-	for _, p := range rw {
-		if p[0] != "" {
-			s, _ = workspaces.RewritePathPrefix(s, p[0], p[1])
-		}
-	}
-	return s
-}
-
-// pickFolder chooses the new folder under workspaces.root, with a number
-// suffix when the name is taken.
-func (u *unpacker) pickFolder(base string) error {
-	root := u.ws.Root()
-	if root == "" {
-		return ErrNoFolder
-	}
-	if err := os.MkdirAll(root, 0o755); err != nil {
-		return err
-	}
-	for i := 1; i < 1000; i++ {
-		name := base
-		if i > 1 {
-			name = fmt.Sprintf("%s-%d", base, i)
-		}
-		dest := filepath.Join(root, name)
-		if err := os.Mkdir(dest, 0o755); err == nil {
-			u.dest = dest
-			return nil
-		} else if !errors.Is(err, fs.ErrExist) {
-			return err
-		}
-	}
-	return fmt.Errorf("no free folder name for %s in %s", base, root)
-}
-
-// writeFile writes one archive entry under root. Links wait until all files
-// are written, so that no file goes through a link.
-func (u *unpacker) writeFile(r io.Reader, h *tar.Header, root, rel string, track bool) error {
-	if !filepath.IsLocal(filepath.FromSlash(rel)) {
-		return fmt.Errorf("%w: path %q", ErrVersion, h.Name)
-	}
-	dst := filepath.Join(root, filepath.FromSlash(rel))
-	switch h.Typeflag {
-	case tar.TypeDir:
-		if _, err := os.Stat(dst); err == nil {
-			return nil
-		}
-		if err := u.mkdirAll(dst, track); err != nil {
-			return err
-		}
-		return os.Chmod(dst, fs.FileMode(h.Mode).Perm()|0o700)
-	case tar.TypeSymlink:
-		hh := *h
-		hh.Name = dst
-		u.links = append(u.links, &hh)
-		return nil
-	case tar.TypeReg:
-	default:
-		return nil
-	}
-	if _, err := os.Lstat(dst); err == nil {
-		if track {
-			return nil // a home file that is here already, such as a blob
-		}
-		return fmt.Errorf("%w: %s twice", ErrVersion, rel)
-	}
-	if err := u.mkdirAll(filepath.Dir(dst), track); err != nil {
-		return err
-	}
-	f, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, fs.FileMode(h.Mode).Perm())
-	if err != nil {
-		return err
-	}
-	if track {
-		u.created = append(u.created, dst)
-	}
-	_, err = io.Copy(f, r)
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		return err
-	}
-	return os.Chtimes(dst, h.ModTime, h.ModTime)
-}
-
-func (u *unpacker) writeHome(r io.Reader, h *tar.Header) error {
-	rel := strings.TrimPrefix(h.Name, "home/")
-	ok := false
-	dirs := homeDirs()
-	for i, d := range dirs {
-		if !strings.HasPrefix(rel, d+"/") {
-			continue
-		}
-		// The apps folder is last: an archive writes the data folder of an app there only.
-		ok = i < len(dirs)-1 || appData(strings.TrimPrefix(rel, d+"/"))
-		break
-	}
-	if !ok || h.Typeflag == tar.TypeSymlink {
-		return fmt.Errorf("%w: home path %q", ErrVersion, rel)
-	}
-	return u.writeFile(r, h, u.home, rel, true)
-}
-
-func (u *unpacker) mkdirAll(dir string, track bool) error {
-	var missing []string
-	for d := dir; ; d = filepath.Dir(d) {
-		if _, err := os.Lstat(d); err == nil || d == filepath.Dir(d) {
-			break
-		}
-		missing = append(missing, d)
-	}
-	for i := len(missing) - 1; i >= 0; i-- {
-		if err := os.Mkdir(missing[i], 0o755); err != nil && !errors.Is(err, fs.ErrExist) {
-			return err
-		}
-		if track {
-			u.created = append(u.created, missing[i])
-		}
-	}
-	return nil
-}
-
-func (u *unpacker) makeLinks() error {
-	for _, h := range u.links {
-		if err := u.mkdirAll(filepath.Dir(h.Name), false); err != nil {
-			return err
-		}
-		if err := os.Symlink(h.Linkname, h.Name); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// undo removes what a failed restore wrote.
-// writeSkill writes one file of a global skill that the move copies. The
-// first entry of a skill decides: when this machine has a skill of that
-// name, each entry of the skill stays out. A name that is not a plain
-// folder name is not a valid archive.
-func (u *unpacker) writeSkill(r io.Reader, h *tar.Header) error {
-	name, rel, ok := strings.Cut(strings.TrimPrefix(h.Name, "skills/"), "/")
-	if !ok || rel == "" || name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) || h.Typeflag == tar.TypeSymlink {
-		return fmt.Errorf("%w: skill path %q", ErrVersion, h.Name)
-	}
-	if u.skills == nil {
-		u.skills = map[string]bool{}
-	}
-	keep, seen := u.skills[name]
-	if !seen {
-		_, err := os.Stat(filepath.Join(u.home, "skills", name))
-		keep = err == nil
-		u.skills[name] = keep
-		if keep {
-			u.skillsKept = append(u.skillsKept, name)
-		} else {
-			u.skillsAdded = append(u.skillsAdded, name)
-		}
-	}
-	if keep {
-		return nil
-	}
-	return u.writeFile(r, h, filepath.Join(u.home, "skills"), filepath.Join(name, filepath.FromSlash(rel)), true)
-}
-
-func (u *unpacker) undo() {
-	if u.dest != "" {
-		_ = os.RemoveAll(u.dest)
-	}
-	for i := len(u.created) - 1; i >= 0; i-- {
-		_ = os.Remove(u.created[i])
-	}
-	for _, n := range u.secretsN {
-		_ = u.secrets.Delete(n)
-	}
 }
