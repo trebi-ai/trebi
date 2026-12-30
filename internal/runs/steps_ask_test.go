@@ -539,11 +539,16 @@ func TestRetryFromCopiesAnswer(t *testing.T) {
 }
 
 // TestIfRunningWaitingRun: a run that waits for a person is a live run of its
-// job, so the next start follows session.if_running.
+// job, so the next start follows session.if_running. With while_waiting:
+// release the next run starts, and the first one waits on.
 func TestIfRunningWaitingRun(t *testing.T) {
-	for _, policy := range []string{runs.IfRunningQueue, runs.IfRunningSkip, runs.IfRunningReplace} {
-		t.Run(policy, func(t *testing.T) {
-			p := promptFixture(t, askSteps(filepath.Join(t.TempDir(), "ran"), "ask: Go on?"), fakeDone, nil)
+	for _, tc := range []struct{ policy, waiting string }{
+		{runs.IfRunningQueue, "hold"}, {runs.IfRunningSkip, "hold"}, {runs.IfRunningReplace, "hold"},
+		{runs.IfRunningQueue, "release"}, {runs.IfRunningSkip, "release"}, {runs.IfRunningReplace, "release"},
+	} {
+		policy := tc.policy
+		t.Run(policy+" "+tc.waiting, func(t *testing.T) {
+			p := promptFixture(t, askSteps(filepath.Join(t.TempDir(), "ran"), "ask: Go on?\n    while_waiting: "+tc.waiting), fakeDone, nil)
 			ctx := context.Background()
 			req := p.wireAsk(t, p.svc, true)
 			run := launchPrompt(t, p)
@@ -558,10 +563,13 @@ func TestIfRunningWaitingRun(t *testing.T) {
 				t.Fatal(gerr, rerr)
 			}
 			ok := live.Status == runs.StatusRunning && r.Status == requests.StatusPending
-			switch policy {
-			case runs.IfRunningQueue:
+			switch {
+			case tc.waiting == "release":
+				ok = ok && err == nil && next.ID != run.ID
+				waitAsked(t, req, next.ID)
+			case policy == runs.IfRunningQueue:
 				ok = ok && errors.Is(err, runs.ErrRunActive)
-			case runs.IfRunningSkip:
+			case policy == runs.IfRunningSkip:
 				ok = ok && err == nil && next.Status == runs.StatusSkipped
 			default:
 				ok = err == nil && live.EndReason == runs.EndReplace && r.Status == requests.StatusCancelled
@@ -571,6 +579,39 @@ func TestIfRunningWaitingRun(t *testing.T) {
 				t.Fatalf("live run %s/%s, request %s, next %+v, err %v", live.Status, live.EndReason, r.Status, next, err)
 			}
 		})
+	}
+}
+
+// TestReleasedRunsIndependent: two runs of one job wait. An answer goes on
+// with its own run only, also after a restart.
+func TestReleasedRunsIndependent(t *testing.T) {
+	p := promptFixture(t, askSteps(filepath.Join(t.TempDir(), "ran"), "ask: Go on?\n    while_waiting: release",
+		"id: b\n    run: echo {{ steps.ask.note }}"), fakeDone, nil)
+	ctx := context.Background()
+	req := p.wireAsk(t, p.svc, true)
+	queue := func(o *runs.LaunchOpts) { o.IfRunning = runs.IfRunningQueue }
+	first := launchPrompt(t, p, queue)
+	firstAsk := waitAsked(t, req, first.ID).ID
+	second := launchPrompt(t, p, queue)
+	answerAs(t, req, waitAsked(t, req, second.ID).ID, requests.FormAnswer{Decision: requests.DecisionApprove, Note: "two"})
+	if done := waitTerminal(t, p.svc, second.ID); done.Status != runs.StatusComplete {
+		t.Fatalf("second run: %s/%s", done.Status, done.EndReason)
+	}
+	p.svc.DetachStepRuns(ctx)
+	svc := p.restart(t)
+	req = p.wireAsk(t, svc, true)
+	svc.RecoverSteps(ctx)
+	if id := waitAsked(t, req, first.ID).ID; id != firstAsk {
+		t.Fatalf("the first run waits on %s, want %s", id, firstAsk)
+	}
+	answerAs(t, req, firstAsk, requests.FormAnswer{Decision: requests.DecisionApprove, Note: "one"})
+	if done := waitTerminal(t, svc, first.ID); done.Status != runs.StatusComplete {
+		t.Fatalf("first run: %s/%s", done.Status, done.EndReason)
+	}
+	for id, want := range map[string]string{first.ID: "one", second.ID: "two"} {
+		if out := stepFile(t, svc, id, "b", false); out != want {
+			t.Fatalf("step b of run %s printed %q, want %q", id, out, want)
+		}
 	}
 }
 
