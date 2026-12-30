@@ -188,6 +188,22 @@ func TestRestoreTwiceSameDay(t *testing.T) {
 	f.free()
 }
 
+// TestRestoreSendsNothingAgain: the cloud has the files of a restore in
+// place already, also when a newer backup did not have them.
+func TestRestoreSendsNothingAgain(t *testing.T) {
+	f, dir := newRestoreFixture(t)
+	f.write(filepath.Join(dir, "big.bin"), 20<<20)
+	f.done(f.run("ws_1"))
+	f.must(os.Remove(filepath.Join(dir, "big.bin")))
+	f.done(f.run("ws_1"))
+	f.done(f.restore(f.first()))
+	before := f.cloud.Puts()
+	f.done(f.run("ws_1"))
+	if n := f.cloud.Puts() - before; n != 1 {
+		t.Errorf("the backup after a restore sent %d packs, want 1", n)
+	}
+}
+
 // TestRestoreFaults: a fault or a stop at each step before the change leaves
 // the workspace as it was, and its jobs can start.
 func TestRestoreFaults(t *testing.T) {

@@ -486,8 +486,7 @@ func (s *Service) remember(ctx context.Context, b *saved) error {
 		return nil
 	}
 	return s.st.WithTx(ctx, func(tx *sql.Tx) error {
-		var n int
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM backup_piece_uses WHERE set_id = ?`, b.root.Set).Scan(&n); err != nil || n > 0 {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM backup_piece_uses WHERE set_id = ?`, b.root.Set); err != nil {
 			return err
 		}
 		uses := map[format.PieceID]placed{b.rootID: {}}
