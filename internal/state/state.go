@@ -166,7 +166,7 @@ func (e *BatchError) Error() string {
 
 // Put checks all rows, then writes all of them in one transaction, or none.
 func (s *Store) Put(ctx context.Context, o Owner, coll string, rows []Row, mode Mode) (PutResult, error) {
-	if err := checkCollection(coll); err != nil {
+	if err := CheckCollection(coll); err != nil {
 		return PutResult{}, err
 	}
 	if mode == "" {
@@ -213,7 +213,7 @@ func (s *Store) Put(ctx context.Context, o Owner, coll string, rows []Row, mode 
 
 // Get returns the live rows of keys, in the order of keys. A missing key has no row.
 func (s *Store) Get(ctx context.Context, o Owner, coll string, keys []string) ([]Row, error) {
-	if err := checkCollection(coll); err != nil {
+	if err := CheckCollection(coll); err != nil {
 		return nil, err
 	}
 	found := map[string]Row{}
@@ -252,7 +252,7 @@ WHERE owner_id = ? AND collection = ? AND ` + liveSQL + ` AND key IN (` + marks(
 
 // Has maps each found key to COALESCE(at, created_at). A missing key is absent.
 func (s *Store) Has(ctx context.Context, o Owner, coll string, keys []string) (map[string]string, error) {
-	if err := checkCollection(coll); err != nil {
+	if err := CheckCollection(coll); err != nil {
 		return nil, err
 	}
 	out := map[string]string{}
@@ -279,9 +279,17 @@ WHERE owner_id = ? AND collection = ? AND ` + liveSQL + ` AND key IN (` + marks(
 	return out, nil
 }
 
+// ChangedEvent is the bus event of one write that changed rows of coll.
+func ChangedEvent(o Owner, coll string, inserted, updated, deleted int) store.BusEvent {
+	return store.BusEvent{Topic: "state.changed", Attrs: map[string]any{
+		"owner_id": o.ID, "collection": coll, "run_id": o.RunID,
+		"inserted": inserted, "updated": updated, "deleted": deleted,
+	}}
+}
+
 // Delete removes the rows of keys and returns the count.
 func (s *Store) Delete(ctx context.Context, o Owner, coll string, keys []string) (int, error) {
-	if err := checkCollection(coll); err != nil {
+	if err := CheckCollection(coll); err != nil {
 		return 0, err
 	}
 	var gone []string
@@ -304,7 +312,7 @@ func (s *Store) Delete(ctx context.Context, o Owner, coll string, keys []string)
 
 // Prune removes the rows in r. Since or Until must be set.
 func (s *Store) Prune(ctx context.Context, o Owner, coll string, r TimeRange) (int, error) {
-	if err := checkCollection(coll); err != nil {
+	if err := CheckCollection(coll); err != nil {
 		return 0, err
 	}
 	col, err := r.column()
@@ -340,7 +348,7 @@ func (s *Store) Prune(ctx context.Context, o Owner, coll string, r TimeRange) (i
 
 // Drop removes all rows of a collection.
 func (s *Store) Drop(ctx context.Context, o Owner, coll string) (int, error) {
-	if err := checkCollection(coll); err != nil {
+	if err := CheckCollection(coll); err != nil {
 		return 0, err
 	}
 	var gone []string
@@ -563,7 +571,8 @@ func (r stored) live(now time.Time) bool {
 	return !r.expires.Valid || r.expires.String > formatTS(now)
 }
 
-func checkCollection(coll string) error {
+// CheckCollection checks the name of a collection.
+func CheckCollection(coll string) error {
 	if !collectionRE.MatchString(coll) {
 		return fmt.Errorf("%w: collection %q: name must match %s", ErrInvalid, coll, collectionRE)
 	}

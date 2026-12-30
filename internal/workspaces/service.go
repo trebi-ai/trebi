@@ -1201,6 +1201,20 @@ func (s *Service) JobByID(ctx context.Context, id string) (*JobRow, error) {
 	return &rows[0], nil
 }
 
+// StateReadable is the family rule of the records. A run of the job jobID
+// reads its own records, those of its owner agent, and those of the other
+// jobs of that agent.
+func (s *Service) StateReadable(ctx context.Context, jobID string, row JobRow) (bool, error) {
+	if row.ID == jobID {
+		return true, nil
+	}
+	own, err := s.JobByID(ctx, jobID)
+	if err != nil {
+		return false, err
+	}
+	return own.OwnerID != "" && own.WorkspaceID == row.WorkspaceID && (row.ID == own.OwnerID || row.OwnerID == own.OwnerID), nil
+}
+
 // StepJob reads the current job file of id. It gives sql.ErrNoRows for an
 // unknown job.
 func (s *Service) StepJob(ctx context.Context, id string) (*job.Job, error) {

@@ -12,7 +12,6 @@ import (
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/state"
-	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/tools"
 	"github.com/trebi-ai/trebi/internal/workspaces"
 )
@@ -119,11 +118,8 @@ func (s *Server) stateInScope(ctx context.Context, actor tools.Actor, row worksp
 	if access != stateRead || actor.Kind != runs.KindJob {
 		return false
 	}
-	own, err := s.ws.JobByID(ctx, actor.JobID)
-	if err != nil || own.OwnerID == "" || own.WorkspaceID != row.WorkspaceID {
-		return false
-	}
-	return row.ID == own.OwnerID || row.OwnerID == own.OwnerID
+	ok, err := s.ws.StateReadable(ctx, actor.JobID, row)
+	return err == nil && ok
 }
 
 // writeStateErr maps state errors to the envelope.
@@ -144,10 +140,7 @@ func (s *Server) stateChanged(ctx context.Context, t stateTarget, coll string, i
 	if inserted+updated+deleted == 0 {
 		return
 	}
-	s.appendBus(ctx, store.BusEvent{Topic: "state.changed", Attrs: map[string]any{
-		"owner_id": t.owner.ID, "collection": coll, "run_id": t.owner.RunID,
-		"inserted": inserted, "updated": updated, "deleted": deleted,
-	}})
+	s.appendBus(ctx, state.ChangedEvent(t.owner, coll, inserted, updated, deleted))
 }
 
 func (s *Server) handleStateSummary(w http.ResponseWriter, r *http.Request) {

@@ -184,6 +184,9 @@ func StepSummary(p PlannedStep, newest RunStep) string {
 	if newest.HeldID != "" {
 		return heldSummary
 	}
+	if p.Connection == job.RecordsConnector && newest.Status == StepOK {
+		return RecordsText(p.Action, newest.Outputs)
+	}
 	if p.onValue && newest.Match != nil && newest.Match.Error == "" {
 		var parts []string
 		for _, ref := range slices.Sorted(maps.Keys(newest.Match.Vars)) {
@@ -207,6 +210,20 @@ func StepSummary(p PlannedStep, newest RunStep) string {
 		return "Not true"
 	}
 	return ""
+}
+
+// RecordsText is the short result of a records step.
+func RecordsText(action string, outputs map[string]any) string {
+	count := job.RenderValue(outputs["count"])
+	switch {
+	case action == job.RecordsKeepNew:
+		return count + " new of " + job.RenderValue(outputs["total"])
+	case action == job.RecordsFind && count == "1":
+		return "1 row"
+	case action == job.RecordsFind:
+		return count + " rows"
+	}
+	return "Saved"
 }
 
 // listOrEmpty gives list, or an empty list.

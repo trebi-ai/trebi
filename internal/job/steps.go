@@ -297,8 +297,19 @@ func (s Step) AskLimit() time.Duration { return cmp.Or(s.TimeoutD(), DefaultAskT
 func (s Step) ActionLimit() time.Duration { return cmp.Or(s.TimeoutD(), DefaultActionTimeout) }
 
 // Gives lists the outputs that a later step can read: those that the step
-// declares, or the answer and the note of an ask step.
+// declares, the answer and the note of an ask step, or the fixed outputs of a
+// records step.
 func (s Step) Gives() Outputs {
+	if s.Connection == RecordsConnector {
+		out := Outputs{{Name: "items", Type: InputList, Required: true}, {Name: "count", Type: InputInteger, Required: true}}
+		switch s.Action {
+		case RecordsKeepNew:
+			return append(out, Input{Name: "total", Type: InputInteger, Required: true})
+		case RecordsFind:
+			return out
+		}
+		return nil // a save gives nothing
+	}
 	if s.Type() != StepAsk {
 		return s.Outputs
 	}
@@ -556,6 +567,8 @@ func (p FieldProblems) Error() string {
 // gives none; that is also a check step.
 func (s Step) OutputMode() OutputMode {
 	switch {
+	case s.Connection == RecordsConnector && len(s.Gives()) > 0:
+		return OutputJSON
 	case len(s.Outputs) == 0:
 		return OutputNone
 	case s.Extract != "":
@@ -936,6 +949,8 @@ func (s Step) typeIssues(at, label string) IssueList {
 		add("action", "add the action that the connection does")
 	case s.Connection == "" && action:
 		add("connection", "add the connection that does the action")
+	case s.Connection == RecordsConnector && len(s.Outputs) > 0:
+		add("outputs", "a records step has fixed outputs; remove outputs")
 	case s.Type() == StepCheck && len(s.Outputs) > 0:
 		add("outputs", "a check step gives no outputs; remove outputs")
 	case s.Type() == StepCommand && s.Extract != "" && len(s.Outputs) == 0:

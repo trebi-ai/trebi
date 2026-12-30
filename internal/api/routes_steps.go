@@ -709,6 +709,7 @@ func typedStepValue(j *job.Job, st job.Step, key string, val any, seed runs.Step
 	if !ok {
 		return fmt.Errorf("%s names step %s, which is not in job %s", ref, id, j.Name)
 	}
+	field, _, _ = strings.Cut(field, ".") // the count of a list needs the list
 	fields := target.Gives()
 	if f, declared := fields.Get(field); declared {
 		fields = job.Outputs{f}

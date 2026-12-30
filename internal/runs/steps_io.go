@@ -191,7 +191,7 @@ func (r *stepRun) readOutputs(ctx context.Context, st job.Step, row RunStep, res
 		}
 		return fail(text)
 	}
-	values, problems := st.Outputs.Validate(obj)
+	values, problems := st.Gives().Validate(obj)
 	if len(problems) > 0 {
 		return fail(problems.Error())
 	}
@@ -225,8 +225,9 @@ func redactValue(red *redact.Set, v any) any {
 // that the step does not declare. It gives the size of the line.
 func (r *stepRun) noteDropped(st job.Step, row RunStep, obj map[string]any) int64 {
 	var dropped []string
+	gives := st.Gives()
 	for k := range obj {
-		if _, ok := job.Inputs(st.Outputs).Get(k); !ok {
+		if _, ok := gives.Get(k); !ok {
 			dropped = append(dropped, k)
 		}
 	}

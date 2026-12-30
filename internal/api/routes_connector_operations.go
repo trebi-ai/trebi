@@ -102,6 +102,13 @@ func (s *Server) handleOperationsList(w http.ResponseWriter, r *http.Request) {
 		ws = a.WorkspaceID
 	}
 	ops, ref, list := s.operations(), r.PathValue("ref"), []connectors.OperationView{}
+	if ref == job.RecordsConnector {
+		for _, op := range connectors.RecordsOperations() {
+			list = append(list, connectors.OperationView{Operation: op, State: op.DefaultState(), Default: op.DefaultState()})
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"items": list})
+		return
+	}
 	send, err := ops.SendAction(r.Context(), ws, ref)
 	if ref != job.EmailConnector { // no stored connection has that name
 		list, err = ops.List(r.Context(), ws, ref)

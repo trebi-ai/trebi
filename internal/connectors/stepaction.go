@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
 	"github.com/trebi-ai/trebi/internal/job"
+	"github.com/trebi-ai/trebi/internal/state"
 )
 
 // SendAction is the name of the built-in action that sends a message.
@@ -44,8 +46,42 @@ func SendOperation(email bool, formats []string) manifest.Operation {
 		Default: manifest.OpOn, Input: &manifest.InputSchema{Type: "object", Properties: props}}
 }
 
-// StepAction is the action that a step does on a connection, or on the Trebi
-// email. Builtin marks the send of Trebi.
+// RecordsOperations are the built-in actions of a records step, in the order
+// of the form.
+func RecordsOperations() []manifest.Operation {
+	text := func(about string) manifest.InputField { return manifest.InputField{Type: "string", Description: about} }
+	free := &manifest.InputField{Type: manifest.TypeAny}
+	table := text("The table of the job")
+	owner := text("The agent or the job that has the table, when it is not this job")
+	key := manifest.InputField{Type: "array", Description: "The columns that make two items the same", Items: &manifest.InputField{Type: "string"}}
+	low, high := 1.0, 500.0
+	return []manifest.Operation{
+		{
+			Name: job.RecordsKeepNew, Label: "Keep only new items", Description: "Give the items that the table does not have.", ReadOnly: true,
+			Input: &manifest.InputSchema{Type: "object", Required: []string{"table", "items"}, Properties: map[string]manifest.InputField{
+				"table": table, "items": {Type: "array", Description: "The list", Items: free}, "key": key,
+				"again_after": text("Count an item as new again after this time, for example 6h"), "owner": owner,
+			}},
+		},
+		{
+			Name: job.RecordsFind, Label: "Find rows", Description: "Give the rows of a table, the newest first.", ReadOnly: true,
+			Input: &manifest.InputSchema{Type: "object", Required: []string{"table"}, Properties: map[string]manifest.InputField{
+				"table": table, "where": {Type: "object", Description: "The columns and the value that each must have", Items: free},
+				"since": text("Only rows after this time, for example 7d"),
+				"limit": {Type: "integer", Description: "The most rows, 50 when it is empty", Minimum: &low, Maximum: &high}, "owner": owner,
+			}},
+		},
+		{
+			Name: job.RecordsSave, Label: "Save a row", Description: "Save one row. A row that exists is replaced.", Default: manifest.OpOn,
+			Input: &manifest.InputSchema{Type: "object", Required: []string{"table", "key", "values"}, Properties: map[string]manifest.InputField{
+				"table": table, "key": key, "values": {Type: "object", Description: "The columns and their values", Items: free},
+			}},
+		},
+	}
+}
+
+// StepAction is the action that a step does on a connection, on the Trebi
+// email, or on the records of the job. Builtin marks an action of Trebi.
 type StepAction struct {
 	ID, Slug, Title string // the connection
 	Op              manifest.Operation
@@ -53,8 +89,8 @@ type StepAction struct {
 	State           manifest.OpState
 }
 
-// CanRepeat reports whether a second call does no harm: a read, or a send
-// that finds its stored message.
+// CanRepeat reports whether a second call does no harm: a read, a send that
+// finds its stored message, or a save that writes the same row.
 func (a StepAction) CanRepeat() bool { return a.Builtin || a.Op.ReadOnly }
 
 // StepAction finds the action name of the connection ref. An unknown
@@ -62,7 +98,17 @@ func (a StepAction) CanRepeat() bool { return a.Builtin || a.Op.ReadOnly }
 func (s *Service) StepAction(wsID, ref, name string) (StepAction, error) {
 	out := StepAction{ID: ref, Slug: ref, Title: "Email", Op: SendOperation(true, nil), Builtin: true, State: manifest.OpOn}
 	ok, actions := name == SendAction, []string{SendAction}
-	if ref != job.EmailConnector {
+	switch ref {
+	case job.EmailConnector:
+	case job.RecordsConnector:
+		out.Title, ok, actions = "Records", false, nil
+		for _, op := range RecordsOperations() {
+			actions = append(actions, op.Name)
+			if op.Name == name {
+				out.Op, ok = op, true
+			}
+		}
+	default:
 		r, err := s.Resolve(ref, wsID)
 		if err != nil {
 			return StepAction{}, fmt.Errorf("this workspace has no connection %s", ref)
@@ -146,7 +192,7 @@ func (s *Service) stepActionIssues(wsID string, st job.Step, names []string) job
 	if a.ID == "" {
 		return issue("connection", job.CodeStepConnection, job.SeverityError, err.Error())
 	}
-	if !slices.Contains(names, a.ID) && !slices.Contains(names, a.Slug) {
+	if a.ID != job.RecordsConnector && !slices.Contains(names, a.ID) && !slices.Contains(names, a.Slug) {
 		return issue("connection", job.CodeStepConnection, job.SeverityError,
 			fmt.Sprintf("the job has no access to %s; add %s to the connectors of the job or its agent", a.Title, a.Slug))
 	}
@@ -168,7 +214,10 @@ func (s *Service) stepActionIssues(wsID string, st job.Step, names []string) job
 		in[f.Name], open[f.Name] = f.Value, f.Open()
 	}
 	errs := a.Op.CheckFields(a.Op.TextFields(in), open)
-	if a.Builtin && a.ID != job.EmailConnector {
+	switch {
+	case a.ID == job.RecordsConnector:
+		errs = append(errs, recordsErrors(in, open)...)
+	case a.Builtin && a.ID != job.EmailConnector:
 		errs = append(errs, channelSendErrors(in)...)
 	}
 	for _, e := range errs {
@@ -186,6 +235,39 @@ func (r Resolved) stepActions() []string {
 	}
 	if _, builtin, _ := r.StepOperation(SendAction); builtin {
 		out = append(out, SendAction)
+	}
+	return out
+}
+
+// recordsErrors are the rules of a records step that a schema of fields
+// cannot say. A value that only the run knows gets no check.
+func recordsErrors(in map[string]any, open map[string]bool) []manifest.FieldError {
+	var out []manifest.FieldError
+	add := func(field, msg string) { out = append(out, manifest.FieldError{Field: field, Message: msg}) }
+	if t, ok := in["table"].(string); ok && !open["table"] && state.CheckCollection(t) != nil {
+		add("table", "start with a small letter, then use small letters, digits, - and _; at most 48 characters")
+	}
+	for _, k := range []string{"again_after", "since"} {
+		t, ok := in[k].(string)
+		if !ok || open[k] {
+			continue
+		}
+		if _, err := state.ParseTime(t, time.Now(), nil, func() (time.Time, bool) { return time.Now(), true }); err != nil {
+			add(k, "is not a time; use for example 6h, 7d or 2w")
+		}
+	}
+	values, ok := in["values"].(map[string]any)
+	if !ok || open["key"] {
+		return out
+	}
+	names, ok := in["key"].([]any)
+	if !ok {
+		names = []any{in["key"]}
+	}
+	for _, n := range names {
+		if name, ok := n.(string); ok && values[name] == nil {
+			add("key", name+" is not in values")
+		}
 	}
 	return out
 }

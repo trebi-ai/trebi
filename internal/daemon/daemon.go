@@ -632,7 +632,12 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	artGate.WithAlerts(c.Alerts)
 	artSvc.WithAlerts(c.Alerts)
 	r.SetStepActions(stepactions.New(stepactions.Options{Runs: r, Connectors: connector, Operations: ops, Channels: ch,
-		Email: em, Outbox: ob, Alerts: c.Alerts, Files: fs, Workspaces: ws}))
+		Email: em, Outbox: ob, Alerts: c.Alerts, Files: fs, Workspaces: ws, State: stateStore,
+		Emit: func(ctx context.Context, ev store.BusEvent) {
+			if _, err := st.Append(ctx, ev); err != nil {
+				slog.Default().Warn("bus append failed", "topic", ev.Topic, "err", err)
+			}
+		}}))
 	// The approvals need the alerts: their Inbox item asks the person. They are the gate of the supervisor, and the listener asks them before an answer on the private network.
 	c.AppApprovals = apps.NewApprovals(st, artSvc, c.Alerts, appsSvc).WithRefresher(appSup).WithMigrations(appRecords).WithAgents(ws)
 	appsSvc.WithApprovals(c.AppApprovals)
