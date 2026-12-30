@@ -188,7 +188,7 @@ func originStatus(r RunStep) StepStatus {
 	switch r.EndReason {
 	case StepEndIf, StepEndNoMatch, StepEndBypass:
 		return StepSkipped
-	case StepEndAnswered, StepEndRejected, StepEndNoAnswer:
+	case StepEndAnswered, StepEndRejected, StepEndNoAnswer, StepEndNoItems:
 		return StepOK
 	case StepEndExit:
 		// A step with a child run has no exit code.

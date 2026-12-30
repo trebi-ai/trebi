@@ -746,6 +746,19 @@ func (in StepInput) refs() []valueRef {
 	return out
 }
 
+// List gives the list that a reference of the form steps.<id>.<list> reads.
+func (v StdinValues) List(ref string) ([]any, error) {
+	val, err := stepValue(v.Steps, ref, ErrStepValueMissing)
+	if err != nil {
+		return nil, err
+	}
+	list, ok := val.([]any)
+	if !ok {
+		return nil, fmt.Errorf("%s is not a list", ref)
+	}
+	return list, nil
+}
+
 // inputValue is the value of one entry of the inputs block. A reference keeps
 // the type of its value; a literal keeps the type that the file gives it.
 func (v StdinValues) inputValue(in StepInput) (any, error) {

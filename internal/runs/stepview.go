@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -170,10 +171,16 @@ func StepSummary(p PlannedStep, newest RunStep) string {
 	switch answer, _ := newest.Outputs["answer"].(string); newest.EndReason {
 	case StepEndNoAnswer:
 		return "No answer"
-	case StepEndRejected:
-		return "Reject"
-	case StepEndAnswered:
+	case StepEndNoItems:
+		return "Nothing to ask"
+	case StepEndRejected, StepEndAnswered:
+		if approved, ok := newest.Outputs["approved"].([]any); ok {
+			rejected, _ := newest.Outputs["rejected"].([]any)
+			return fmt.Sprintf("%d approved, %d rejected", len(approved), len(rejected))
+		}
 		switch {
+		case newest.EndReason == StepEndRejected:
+			return "Reject"
 		case p.typed:
 			return "Text"
 		case answer == job.AnswerApprove:

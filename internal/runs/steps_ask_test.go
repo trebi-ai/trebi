@@ -2,9 +2,11 @@ package runs_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -12,6 +14,7 @@ import (
 	"time"
 
 	"github.com/trebi-ai/trebi/internal/entitle"
+	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/launch"
 	"github.com/trebi-ai/trebi/internal/requests"
 	"github.com/trebi-ai/trebi/internal/runs"
@@ -134,6 +137,90 @@ func TestAskStepContinues(t *testing.T) {
 	}
 }
 
+// TestAskStepItems: one question holds a list or a draft. The next steps read
+// the answer to each item, with the texts that the person changed.
+func TestAskStepItems(t *testing.T) {
+	const leads = `{"items":[{"org":"Acme","draft":"Hi","n":7},{"org":"Bolt","draft":"Hey","n":8},{"org":"Core","draft":"Yo","n":9}]}`
+	const review = "ask: Which leads?\n    items: steps.a.items\n    label: '{{ item.org }}'\n    fields: [draft]"
+	const split = "id: b\n    run: cat\n    inputs: {ok: steps.ask.approved, no: steps.ask.rejected, note: steps.ask.note}"
+	submit := func(values string) *requests.FormAnswer {
+		return &requests.FormAnswer{Decision: requests.DecisionSubmit, Values: []byte(values), Note: "n"}
+	}
+	many := `{"items":[0` + strings.Repeat(",0", job.MaxAskItems) + `]}`
+	for _, tc := range []struct {
+		name, items, ask, next string
+		answer                 *requests.FormAnswer // nil: the step asks nothing
+		form                   string               // the items of the form
+		end                    runs.StepEnd
+		out, sum               string // the printed output of b, or the error of the ask step
+	}{
+		{"a list", leads, review, split,
+			submit(`{"0":{"decision":"approve","fields":{"draft":"Hello"}},"1":{"decision":"reject"},"2":{"decision":"approve"}}`),
+			`[{"id":"0","label":"Acme","values":[{"name":"n","text":"7"},{"name":"org","text":"Acme"},{"name":"draft","text":"Hi"}]},` +
+				`{"id":"1","label":"Bolt","values":[{"name":"n","text":"8"},{"name":"org","text":"Bolt"},{"name":"draft","text":"Hey"}]},` +
+				`{"id":"2","label":"Core","values":[{"name":"n","text":"9"},{"name":"org","text":"Core"},{"name":"draft","text":"Yo"}]}]`,
+			runs.StepEndAnswered,
+			`{"no":[{"draft":"Hey","n":8,"org":"Bolt"}],"note":"n","ok":[{"draft":"Hello","n":7,"org":"Acme"},{"draft":"Yo","n":9,"org":"Core"}]}`,
+			"2 approved, 1 rejected"},
+		{"a text that did not change", `{"items":[{"n":7}]}`, "ask: OK?\n    items: steps.a.items\n    fields: [n]", split,
+			submit(`{"0":{"decision":"approve","fields":{"n":"7"}}}`), `[{"id":"0","label":"Item 1","values":[{"name":"n","text":"7"}]}]`,
+			runs.StepEndAnswered, `{"no":[],"note":"n","ok":[{"n":7}]}`, "1 approved, 0 rejected"},
+		{"items with no fields", `{"items":["One",2]}`, "ask: OK?\n    items: steps.a.items\n    no_answer: reject", split,
+			submit(`{"1":{"decision":"approve"}}`), `[{"id":"0","label":"One"},{"id":"1","label":"2"}]`,
+			runs.StepEndAnswered, `{"no":["One"],"note":"n","ok":[2]}`, "1 approved, 1 rejected"},
+		{"a draft", `{"items":["Dear all"]}`, "ask: Send it?\n    fields: [text]\n    inputs: {text: '{{ steps.a.items }}'}",
+			"id: b\n    run: cat\n    inputs: {answer: steps.ask.answer, text: steps.ask.text}",
+			submit(`{"0":{"decision":"approve","fields":{"text":"Dear team"}}}`), `[{"id":"0","values":[{"name":"text","text":"Dear all"}]}]`,
+			runs.StepEndAnswered, `{"answer":"approve","text":"Dear team"}`, "Approve"},
+		{"options of a list", `{"items":["One day","Two days","One day"]}`, "ask: When?\n    options: steps.a.items",
+			"id: b\n    run: echo {{ steps.ask.answer }}",
+			&requests.FormAnswer{Decision: requests.DecisionChoose, Choices: []string{"Two days"}}, "", runs.StepEndAnswered, "Two days", "Two days"},
+		{"an empty list", `{"items":[]}`, review, split, nil, "", runs.StepEndNoItems, `{"no":[],"note":"","ok":[]}`, "Nothing to ask"},
+		{"too many items", many, "ask: OK?\n    items: steps.a.items", split, nil, "", runs.StepEndSpawn, "has 201 items; a question takes at most 200", ""},
+		{"a field that is not a text", `{"items":[{"draft":["a"]}]}`, review, split, nil, "", runs.StepEndSpawn, "the field draft of item 1 is not a text", ""},
+		{"no options", `{"items":[]}`, "ask: When?\n    options: steps.a.items", split[:0], nil, "", runs.StepEndSpawn, "has 0 options; a question takes 1 to 50", ""},
+		{"the option Reject", `{"items":["One","reject"]}`, "ask: When?\n    options: steps.a.items", split[:0], nil, "", runs.StepEndSpawn, "has the option reject", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			steps := []string{listStep(tc.items), "id: ask\n    " + tc.ask}
+			if tc.next != "" {
+				steps = append(steps, tc.next)
+			}
+			p := promptFixture(t, stepText(steps...), fakeDone, nil)
+			ctx := context.Background()
+			req := p.wireAsk(t, p.svc, true)
+			run := launchPrompt(t, p)
+			if tc.answer != nil {
+				r := waitAsked(t, req, run.ID)
+				if raw, err := json.Marshal(r.Forms[0].Payload.Items); err != nil || tc.form != "" && string(raw) != tc.form {
+					t.Fatalf("items: %s, err %v", raw, err)
+				}
+				answerAs(t, req, r.ID, *tc.answer)
+			}
+			done := waitTerminal(t, p.svc, run.ID)
+			row := stepOne(t, p.svc, run.ID, "ask")
+			if row.EndReason != tc.end {
+				t.Fatalf("row: %+v", row)
+			}
+			if tc.end == runs.StepEndSpawn {
+				if row.Status != runs.StepFailed || !strings.Contains(row.Error, tc.out) {
+					t.Fatalf("row: %s, error %q", row.Status, row.Error)
+				}
+				return
+			}
+			if out := stepFile(t, p.svc, run.ID, "b", false); done.Status != runs.StatusComplete || out != tc.out {
+				t.Fatalf("run %s, step b printed %q, want %q", done.Status, out, tc.out)
+			}
+			if views, err := p.svc.StepViews(ctx, done); err != nil || views[1].Summary != tc.sum {
+				t.Fatalf("view: %+v, err %v", views[1], err)
+			}
+			if list, _, err := req.List(ctx, requests.ListOpts{}); err != nil || (len(list) == 0) != (tc.answer == nil) {
+				t.Fatalf("%d requests, err %v", len(list), err)
+			}
+		})
+	}
+}
+
 // TestAskStepReject: a Reject ends the run as skipped, unless a later step
 // reads the answer.
 func TestAskStepReject(t *testing.T) {
@@ -143,24 +230,33 @@ func TestAskStepReject(t *testing.T) {
 		want  runs.Status
 		end   runs.EndReason
 		ran   []string // the steps with a row
+		items bool     // the question holds a list
 	}{
-		{"no step reads the answer", []string{"id: b\n    run: echo b"}, runs.StatusSkipped, runs.EndCheck, []string{"a", "ask"}},
+		{"no step reads the rejected items", []string{"id: b\n    run: echo b"}, runs.StatusSkipped, runs.EndCheck, []string{"a", "ask"}, true},
+		{"a step reads the rejected items", []string{"id: b\n    run: echo b", "id: c\n    run: cat\n    inputs: {no: steps.ask.rejected}"},
+			runs.StatusComplete, runs.EndResult, []string{"a", "ask", "c"}, true},
+		{"no step reads the answer", []string{"id: b\n    run: echo b"}, runs.StatusSkipped, runs.EndCheck, []string{"a", "ask"}, false},
 		{"a step reads the answer", []string{"id: b\n    run: echo b", "id: c\n    run: echo c\n    if: steps.ask.answer == \"reject\""},
-			runs.StatusComplete, runs.EndResult, []string{"a", "ask", "c"}},
+			runs.StatusComplete, runs.EndResult, []string{"a", "ask", "c"}, false},
 		{"a step that always runs", []string{"id: b\n    run: echo b", "id: c\n    run: echo c\n    if: always()"},
-			runs.StatusSkipped, runs.EndCheck, []string{"a", "ask", "c"}},
-		{"a step for a failure", []string{"id: b\n    run: echo b\n    if: failed()"}, runs.StatusSkipped, runs.EndCheck, []string{"a", "ask"}},
+			runs.StatusSkipped, runs.EndCheck, []string{"a", "ask", "c"}, false},
+		{"a step for a failure", []string{"id: b\n    run: echo b\n    if: failed()"}, runs.StatusSkipped, runs.EndCheck, []string{"a", "ask"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			p := promptFixture(t, askSteps(filepath.Join(t.TempDir(), "ran"), "ask: Go on?", tc.after...), fakeDone, nil)
+			md, answer := askSteps(filepath.Join(t.TempDir(), "ran"), "ask: Go on?", tc.after...), requests.FormAnswer{Decision: requests.DecisionReject, Note: "no"}
+			if tc.items {
+				md = stepText(append([]string{listStep(`{"items":["One"]}`), "id: ask\n    ask: Go on?\n    items: steps.a.items"}, tc.after...)...)
+				answer = requests.FormAnswer{Decision: requests.DecisionSubmit, Values: []byte(`{"0":{"decision":"reject"}}`), Note: "no"}
+			}
+			p := promptFixture(t, md, fakeDone, nil)
 			req := p.wireAsk(t, p.svc, true)
 			run := launchPrompt(t, p)
-			answerAs(t, req, waitAsked(t, req, run.ID).ID, requests.FormAnswer{Decision: requests.DecisionReject, Note: "no"})
+			answerAs(t, req, waitAsked(t, req, run.ID).ID, answer)
 			if done := waitTerminal(t, p.svc, run.ID); done.Status != tc.want || done.EndReason != tc.end {
 				t.Fatalf("run: %s/%s, want %s/%s", done.Status, done.EndReason, tc.want, tc.end)
 			}
 			row := stepOne(t, p.svc, run.ID, "ask")
-			if row.Status != runs.StepOK || row.EndReason != runs.StepEndRejected || row.Outputs["answer"] != "reject" || row.Outputs["note"] != "no" {
+			if row.Status != runs.StepOK || row.EndReason != runs.StepEndRejected || (row.Outputs["answer"] != "reject") != tc.items || row.Outputs["note"] != "no" {
 				t.Fatalf("row: %+v", row)
 			}
 			var ran []string
@@ -183,15 +279,22 @@ func TestAskStepNoAnswer(t *testing.T) {
 		status         runs.StepStatus
 		text           string
 		want           runs.Status
+		items          bool // the question holds a list
 	}{
-		{"expired, stop", "stop", false, runs.StepFailed, "No answer in 2 h", runs.StatusFailed},
-		{"dismissed, stop", "stop", true, runs.StepFailed, "The question was dismissed", runs.StatusFailed},
-		{"expired, reject", "reject", false, runs.StepOK, "", runs.StatusSkipped},
-		{"dismissed, reject", "reject", true, runs.StepOK, "", runs.StatusSkipped},
+		{"expired, stop", "stop", false, runs.StepFailed, "No answer in 2 h", runs.StatusFailed, false},
+		{"dismissed, stop", "stop", true, runs.StepFailed, "The question was dismissed", runs.StatusFailed, false},
+		{"expired, reject", "reject", false, runs.StepOK, "", runs.StatusSkipped, false},
+		{"dismissed, reject", "reject", true, runs.StepOK, "", runs.StatusSkipped, false},
+		{"a list, stop", "stop", true, runs.StepFailed, "The question was dismissed", runs.StatusFailed, true},
+		{"a list, reject", "reject", false, runs.StepOK, "", runs.StatusSkipped, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			p := promptFixture(t, askSteps(filepath.Join(t.TempDir(), "ran"),
-				"ask: Go on?\n    timeout: 2h\n    no_answer: "+tc.noAnswer, "id: b\n    run: echo b"), fakeDone, nil)
+			ask := "ask: Go on?\n    timeout: 2h\n    no_answer: " + tc.noAnswer
+			md := askSteps(filepath.Join(t.TempDir(), "ran"), ask, "id: b\n    run: echo b")
+			if tc.items {
+				md = stepText(listStep(`{"items":["One","Two"]}`), "id: ask\n    "+ask+"\n    items: steps.a.items", "id: b\n    run: echo b")
+			}
+			p := promptFixture(t, md, fakeDone, nil)
 			req := p.wireAsk(t, p.svc, true)
 			run := launchPrompt(t, p)
 			r := waitAsked(t, req, run.ID)
@@ -206,9 +309,19 @@ func TestAskStepNoAnswer(t *testing.T) {
 				t.Fatalf("run: %s/%s, want %s", done.Status, done.EndReason, tc.want)
 			}
 			row := stepOne(t, p.svc, run.ID, "ask")
-			if row.Status != tc.status || row.EndReason != runs.StepEndNoAnswer || row.Error != tc.text || row.Waiting ||
-				(tc.status == runs.StepOK) != (row.Outputs["answer"] == "reject") {
+			if row.Status != tc.status || row.EndReason != runs.StepEndNoAnswer || row.Error != tc.text || row.Waiting {
 				t.Fatalf("row: %+v", row)
+			}
+			var want map[string]any
+			switch {
+			case tc.status != runs.StepOK:
+			case tc.items:
+				want = map[string]any{"approved": []any{}, "rejected": []any{"One", "Two"}, "note": ""}
+			default:
+				want = map[string]any{"answer": "reject", "note": ""}
+			}
+			if len(row.Outputs) != len(want) || len(want) > 0 && !reflect.DeepEqual(row.Outputs, want) {
+				t.Fatalf("outputs: %v, want %v", row.Outputs, want)
 			}
 		})
 	}
@@ -265,10 +378,18 @@ func TestAskStepRestart(t *testing.T) {
 				}
 			}
 		}, false},
+		{"an open list", func(*testing.T, *promptStack, *requests.Service, string) {}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ran := filepath.Join(t.TempDir(), "ran")
-			p := promptFixture(t, askSteps(ran, "ask: 'Open {{ steps.a.title }}?'", "id: b\n    run: echo {{ steps.ask.answer }}"), fakeDone, nil)
+			md, approve, want := askSteps(ran, "ask: 'Open {{ steps.a.title }}?'", "id: b\n    run: echo {{ steps.ask.answer }}"), approve, "approve"
+			if tc.name == "an open list" {
+				md = stepText("id: a\n    run: echo x >> "+ran+"; echo '{\"title\":\"Disk full\",\"items\":[\"One\",\"Two\"]}'\n    outputs: {title: {type: string}, items: {type: list}}",
+					"id: ask\n    ask: 'Open {{ steps.a.title }}?'\n    items: steps.a.items", "id: b\n    run: cat\n    inputs: {ok: steps.ask.approved}")
+				approve = requests.FormAnswer{Decision: requests.DecisionSubmit, Values: []byte(`{"0":{"decision":"reject"},"1":{"decision":"approve"}}`)}
+				want = `{"ok":["Two"]}`
+			}
+			p := promptFixture(t, md, fakeDone, nil)
 			ctx := context.Background()
 			req := p.wireAsk(t, p.svc, true)
 			run := launchPrompt(t, p)
@@ -295,8 +416,8 @@ func TestAskStepRestart(t *testing.T) {
 			if row := stepOne(t, svc, run.ID, "ask"); row.RequestID != id || row.EndReason != runs.StepEndAnswered {
 				t.Fatalf("row: %+v", row)
 			}
-			if out := stepFile(t, svc, run.ID, "b", false); out != "approve" {
-				t.Fatalf("step b printed %q", out)
+			if out := stepFile(t, svc, run.ID, "b", false); out != want {
+				t.Fatalf("step b printed %q, want %q", out, want)
 			}
 		})
 	}
@@ -369,37 +490,51 @@ func TestAskStepWaitingFlag(t *testing.T) {
 // reads the answer, and the status of a copied ask step and Prompt step is ok.
 func TestRetryFromCopiesAnswer(t *testing.T) {
 	fixed := filepath.Join(t.TempDir(), "fixed")
-	p := promptFixture(t, stepText(
-		"id: a\n    prompt: Say hi.",
-		"id: ask\n    ask: Go on?",
-		"id: b\n    run: test -f "+fixed+" && echo {{ steps.ask.answer }} {{ steps.ask.note }}\n    if: steps.a.status == \"ok\" && steps.ask.status == \"ok\"",
-	), fakeDone, nil)
-	ctx := context.Background()
-	req := p.wireAsk(t, p.svc, true)
-	run := launchPrompt(t, p)
-	id := waitAsked(t, req, run.ID).ID
-	answerAs(t, req, id, requests.FormAnswer{Decision: requests.DecisionApprove, Note: "go"})
-	if done := waitTerminal(t, p.svc, run.ID); done.Status != runs.StatusFailed {
-		t.Fatalf("run: %s/%s", done.Status, done.EndReason)
-	}
-	if err := os.WriteFile(fixed, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	next, err := launch.NewLauncher(p.wss, p.svc).RetryFromStep(ctx, run.ID, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if done := waitTerminal(t, p.svc, next.ID); done.Status != runs.StatusComplete {
-		t.Fatalf("new run: %s/%s", done.Status, done.EndReason)
-	}
-	if out := stepFile(t, p.svc, next.ID, "b", false); out != "approve go" {
-		t.Fatalf("step b printed %q", out)
-	}
-	if row := stepOne(t, p.svc, next.ID, "ask"); row.Status != runs.StepCopied || row.RequestID != id {
-		t.Fatalf("copied row: %+v", row)
-	}
-	if list, _, err := req.List(ctx, requests.ListOpts{}); err != nil || len(list) != 1 {
-		t.Fatalf("%d requests, err %v, want 1", len(list), err)
+	for _, tc := range []struct {
+		name, ask, print, out string
+		answer                requests.FormAnswer
+	}{
+		{"an answer", "ask: Go on?", "echo {{ steps.ask.answer }} {{ steps.ask.note }}", "approve go",
+			requests.FormAnswer{Decision: requests.DecisionApprove, Note: "go"}},
+		{"a list", "ask: Go on?\n    items: steps.list.items", "echo {{ steps.ask.approved }} {{ steps.ask.rejected }}", "One Two",
+			requests.FormAnswer{Decision: requests.DecisionSubmit, Values: []byte(`{"0":{"decision":"approve"},"1":{"decision":"reject"}}`)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_ = os.Remove(fixed)
+			p := promptFixture(t, stepText(
+				"id: a\n    prompt: Say hi.",
+				strings.Replace(listStep(`{"items":["One","Two"]}`), "id: a", "id: list", 1),
+				"id: ask\n    "+tc.ask,
+				"id: b\n    run: test -f "+fixed+" && "+tc.print+"\n    if: steps.a.status == \"ok\" && steps.ask.status == \"ok\"",
+			), fakeDone, nil)
+			ctx := context.Background()
+			req := p.wireAsk(t, p.svc, true)
+			run := launchPrompt(t, p)
+			id := waitAsked(t, req, run.ID).ID
+			answerAs(t, req, id, tc.answer)
+			if done := waitTerminal(t, p.svc, run.ID); done.Status != runs.StatusFailed {
+				t.Fatalf("run: %s/%s", done.Status, done.EndReason)
+			}
+			if err := os.WriteFile(fixed, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			next, err := launch.NewLauncher(p.wss, p.svc).RetryFromStep(ctx, run.ID, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if done := waitTerminal(t, p.svc, next.ID); done.Status != runs.StatusComplete {
+				t.Fatalf("new run: %s/%s", done.Status, done.EndReason)
+			}
+			if out := stepFile(t, p.svc, next.ID, "b", false); out != tc.out {
+				t.Fatalf("step b printed %q", out)
+			}
+			if row := stepOne(t, p.svc, next.ID, "ask"); row.Status != runs.StepCopied || row.RequestID != id {
+				t.Fatalf("copied row: %+v", row)
+			}
+			if list, _, err := req.List(ctx, requests.ListOpts{}); err != nil || len(list) != 1 {
+				t.Fatalf("%d requests, err %v, want 1", len(list), err)
+			}
+		})
 	}
 }
 
@@ -567,6 +702,11 @@ func askSteps(ran, ask string, after ...string) string {
 		"id: a\n    run: echo x >> " + ran + "; echo '{\"title\":\"Disk full\"}'\n    outputs: {title: {type: string, required: true}}",
 		"id: ask\n    " + ask,
 	}, after...)...)
+}
+
+// listStep is the step a, which prints the JSON object out with the list items.
+func listStep(out string) string {
+	return "id: a\n    run: printf '%s' '" + out + "'\n    outputs: {items: {type: list, required: true}}"
 }
 
 // wireAsk gives svc the requests service of the next daemon, which asks for
