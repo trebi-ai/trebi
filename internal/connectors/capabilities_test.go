@@ -60,6 +60,24 @@ func TestCapabilitiesMCP(t *testing.T) {
 	if c, err = svc.Capabilities(ctx, "demo", ""); err != nil || len(c.Actions.MCP.Tools) != 1 {
 		t.Fatalf("cached = %+v %v", c.Actions.MCP, err)
 	}
+	// A server that does not answer hides no other action of the connection.
+	for name, edit := range map[string]func(*manifest.Manifest){
+		"gone": func(*manifest.Manifest) {},
+		"chat": func(m *manifest.Manifest) {
+			m.Events = &manifest.Events{Protocol: manifest.ProtocolConnector, Command: "chat-cli serve", Types: []manifest.EventType{{Type: manifest.EventMessage}}}
+			m.Channel = &manifest.Channel{}
+		},
+	} {
+		if _, err := svc.Create(ctx, inline(name, func(m *manifest.Manifest) {
+			m.Actions = &manifest.Actions{MCP: &manifest.MCPAction{URL: srv.URL + "/gone"}}
+			edit(m)
+		})); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ops.List(ctx, "", name, true); (err != nil) != (name == "gone") {
+			t.Fatalf("list of %s: %v", name, err)
+		}
+	}
 	if _, err := svc.Capabilities(ctx, "missing", ""); err == nil {
 		t.Fatal("a missing connection must fail")
 	}

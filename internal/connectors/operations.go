@@ -272,7 +272,8 @@ func (o *Operations) List(ctx context.Context, ws, ref string, live bool) ([]Ope
 		out = append(out, OperationView{Operation: op, State: c.opState(op), Default: op.DefaultState()})
 	}
 	if live && r.hasMCP() {
-		if err := o.svc.askMCP(ctx, r); err != nil && len(out) == 0 {
+		_, _, sends := r.StepOperation(SendAction)
+		if err := o.svc.askMCP(ctx, r); err != nil && len(out) == 0 && !sends {
 			return nil, err
 		}
 	}
