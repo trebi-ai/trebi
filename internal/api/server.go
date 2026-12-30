@@ -314,7 +314,14 @@ func New(st *store.Store, opts Options) *Server {
 	if appsErr != nil {
 		slog.Default().Warn("folder apps", "err", appsErr)
 	}
-	s := &Server{
+	var s *Server
+	devices := func() alerts.Devices {
+		if s.mobile == nil {
+			return nil
+		}
+		return s.mobile
+	}
+	s = &Server{
 		ctx:          ctx,
 		cancel:       cancel,
 		st:           st,
@@ -323,7 +330,7 @@ func New(st *store.Store, opts Options) *Server {
 		ws:           ws,
 		files:        fs,
 		uploads:      uploads.NewStore(st, home.UploadsDir(), uploadsMaxBytes()),
-		alerts:       alerts.New(st, alerts.Options{Actions: r, Skills: sk}),
+		alerts:       alerts.New(st, alerts.Options{Actions: r, Skills: sk, Devices: devices}),
 		skills:       sk,
 		connectors:   conn,
 		secrets:      sec,
@@ -812,6 +819,7 @@ func (s *Server) Handler() http.Handler {
 	s.routeEmail(mux)
 	s.routeOutbox(mux)
 	s.routeNotify(mux)
+	s.routePresence(mux)
 	s.routeHooks(mux)
 	s.routeMobile(mux)
 	s.routeState(mux)

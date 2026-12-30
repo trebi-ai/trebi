@@ -57,25 +57,42 @@ type CapabilityItem struct {
 	Version string `json:"version,omitempty"`
 }
 
-// Alert is notification text plus the daemon-minted message id.
-// Summary is not a run log. Clients limits the push to the phones with
-// these cloud client ids. An absent list reaches every phone of the machine.
-// Silent sends a push with no sound and no banner, for a step that must not
-// disturb the person. Actions are the buttons of the push; the cloud shows
-// them only with Clients. ApprovalID is the run approval that they answer.
-// Badge is the number of unread open items of the person.
+// Alert is notification text plus the inbox item id, when there is one.
+// Title and Subtitle are the first lines of the push, and Summary is its
+// text, not a run log. ConversationID is the chat that the push opens.
+// Clients limits the push to the phones with these cloud client ids. An
+// absent list reaches every phone of the machine. Silent sends a push with
+// no sound. Actions are the buttons of the push; the cloud shows them only
+// with Clients. ApprovalID is the run approval that they answer. Mail false
+// tells the cloud to send no mail. Badge is the number of unread open items
+// of the person.
 type Alert struct {
-	V          int      `json:"v"`
-	Type       string   `json:"type"`
-	Cursor     string   `json:"cursor"`
-	Kind       string   `json:"kind"`
-	Summary    string   `json:"summary"`
-	MessageID  string   `json:"message_id"`
-	Clients    []string `json:"clients,omitempty"`
-	Silent     bool     `json:"silent,omitempty"`
-	Actions    []string `json:"actions,omitempty"`
-	ApprovalID string   `json:"approval_id,omitempty"`
-	Badge      *int     `json:"badge,omitempty"`
+	V              int      `json:"v"`
+	Type           string   `json:"type"`
+	Cursor         string   `json:"cursor"`
+	Kind           string   `json:"kind"`
+	Title          string   `json:"title,omitempty"`
+	Subtitle       string   `json:"subtitle,omitempty"`
+	Summary        string   `json:"summary"`
+	MessageID      string   `json:"message_id,omitempty"`
+	ConversationID string   `json:"conversation_id,omitempty"`
+	Clients        []string `json:"clients,omitempty"`
+	Silent         bool     `json:"silent,omitempty"`
+	Actions        []string `json:"actions,omitempty"`
+	ApprovalID     string   `json:"approval_id,omitempty"`
+	Mail           *bool    `json:"mail,omitempty"`
+	Badge          *int     `json:"badge,omitempty"`
+}
+
+// AlertWithdraw removes a push from the phones in Clients. Path is the page
+// that the push opens. Badge is the new number of unread open items.
+type AlertWithdraw struct {
+	V       int      `json:"v"`
+	Type    string   `json:"type"`
+	Cursor  string   `json:"cursor"`
+	Clients []string `json:"clients"`
+	Path    string   `json:"path"`
+	Badge   int      `json:"badge"`
 }
 
 // The Actions of an Alert.

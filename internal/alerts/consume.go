@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -100,6 +101,8 @@ var consumeTopics = []string{
 	"agent.updated",
 	"question.created",
 	"question.updated",
+	"conversation.activity",
+	"conversation.updated",
 	mobile.TopicPairPending,
 }
 
@@ -174,9 +177,9 @@ func (s *Service) deliverLoop(ctx context.Context) {
 }
 
 // Tick consumes new bus events, raises the dwelt, health, and usage items,
-// moves the items down the order of their people, syncs doctor, and prunes
-// old Done items. The sweep runs after the raises, so a new item starts on
-// its order in the same tick.
+// moves the items down the order of their people, puts the notices on their
+// devices, syncs doctor, and prunes old Done items. The sweeps run after the
+// raises, so a new item starts on its order in the same tick.
 func (s *Service) Tick(ctx context.Context) {
 	s.Consume(ctx)
 	s.raiseDweltWaiting(ctx)
@@ -187,6 +190,10 @@ func (s *Service) Tick(ctx context.Context) {
 	}
 	if err := s.sweepDigests(ctx, s.opts.Now()); err != nil {
 		s.log.Warn("digest sweep", "error", err)
+	}
+	s.sweepAnswers(ctx, s.opts.Now())
+	if err := s.sweepNotices(ctx, s.opts.Now()); err != nil {
+		s.log.Warn("notice sweep", "error", err)
 	}
 	s.prune(ctx)
 	if s.doctorProvider() != nil && s.doctorDue() {
@@ -791,6 +798,10 @@ func (s *Service) handleEvent(ctx context.Context, ev store.StreamEvent) {
 		s.onQuestionCreated(ctx, ev, attrs)
 	case "question.updated":
 		s.onQuestionUpdated(ctx, ev, attrs)
+	case "conversation.activity":
+		s.onChatActivity(ctx, ev, attrs)
+	case "conversation.updated":
+		s.onChatUpdated(ctx, ev, attrs)
 	case "outbox.failed":
 		if attrs["purpose"] == string(outbox.PurposeAlert) {
 			s.onAlertFailed(ctx, attrs)
@@ -866,26 +877,31 @@ func (s *Service) raiseDweltWaiting(ctx context.Context) {
 	}
 	s.mu.Unlock()
 	for _, ep := range due {
-		opts := RaiseOpts{
-			Kind: KindWaiting, RunID: ep.runID, WorkspaceID: ep.ws, JobID: ep.jobID, JobName: ep.jobName,
-			TraceID: ep.trace, Hint: "Open the session to see what it needs.",
-			For: For{Agent: firstNonEmpty(ep.jobID, ep.jobName)},
-		}
-		if err := s.named(ctx, &opts); err != nil {
-			s.log.Warn("raise waiting", "run", ep.runID, "error", err)
-			continue
-		}
-		who := opts.names.Owner()
-		opts.Body = capFirst(s.runOf(ctx, who, ep.runID)) + " waits for you since " + s.when(ep.since) + "."
-		// A pending approval turns the wait into an answerable item: the
-		// captured question rides the body (D3).
-		if q := s.approvalQuestion(ctx, ep.runID); q != "" {
-			opts.Title, opts.Body = s.approvalText(who, q)
-			opts.Hint = approvalHint(opts.Title)
-		}
-		if _, err := s.Raise(ctx, opts); err != nil {
-			s.log.Warn("raise waiting", "run", ep.runID, "error", err)
-		}
+		s.raiseWaiting(ctx, ep)
+	}
+}
+
+// raiseWaiting raises the item of a run that waits for a person.
+func (s *Service) raiseWaiting(ctx context.Context, ep waitingEp) {
+	opts := RaiseOpts{
+		Kind: KindWaiting, RunID: ep.runID, WorkspaceID: ep.ws, JobID: ep.jobID, JobName: ep.jobName,
+		TraceID: ep.trace, Hint: "Open the session to see what it needs.",
+		For: For{Agent: firstNonEmpty(ep.jobID, ep.jobName)},
+	}
+	if err := s.named(ctx, &opts); err != nil {
+		s.log.Warn("raise waiting", "run", ep.runID, "error", err)
+		return
+	}
+	who := opts.names.Owner()
+	opts.Body = capFirst(s.runOf(ctx, who, ep.runID)) + " waits for you since " + s.when(ep.since) + "."
+	// A pending approval turns the wait into an answerable item: the
+	// captured question rides the body (D3).
+	if q := s.approvalQuestion(ctx, ep.runID); q != "" {
+		opts.Title, opts.Body = s.approvalText(who, q)
+		opts.Hint = approvalHint(opts.Title)
+	}
+	if _, err := s.Raise(ctx, opts); err != nil {
+		s.log.Warn("raise waiting", "run", ep.runID, "error", err)
 	}
 }
 
@@ -1439,10 +1455,9 @@ func (s *Service) onBackupUsed(ctx context.Context, ev store.StreamEvent, attrs 
 	}
 }
 
-// onApprovalCreated puts the captured question on the run's waiting item
-// (D3): an already raised item gets the body and the mail deadline; a run
-// with no item yet gets its dwell clock started, so the dwelt raise carries
-// the question. The item itself stays the waiting kind; the UI joins it.
+// onApprovalCreated raises the waiting item of a run at once, with the
+// captured question (D3). An item that is already open gets the question.
+// The item itself stays the waiting kind; the UI joins it.
 func (s *Service) onApprovalCreated(ctx context.Context, ev store.StreamEvent, attrs map[string]string) {
 	runID := firstNonEmpty(attrs["run_id"], ev.ID)
 	if runID == "" {
@@ -1460,7 +1475,19 @@ func (s *Service) onApprovalCreated(ctx context.Context, ev store.StreamEvent, a
 		s.attachApproval(ctx, item, question)
 		return
 	}
-	s.noteWaiting(runID, attrs)
+	if s.opts.WaitingDisabled {
+		return
+	}
+	// The event names only the run.
+	ep := waitingEp{since: s.opts.Now().UTC(), runID: runID, raised: true}
+	if err := s.st.DB().QueryRowContext(ctx, `SELECT workspace_id, COALESCE(job_id,'') FROM runs WHERE id=?`, runID).
+		Scan(&ep.ws, &ep.jobID); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		s.log.Warn("approval run", "run", runID, "error", err)
+	}
+	s.mu.Lock()
+	s.waiting[runID] = ep
+	s.mu.Unlock()
+	s.raiseWaiting(ctx, ep)
 }
 
 // attachApproval writes the question onto a raised waiting item. The item
@@ -1482,6 +1509,9 @@ func (s *Service) attachApproval(ctx context.Context, item *InboxItem, question 
 		TraceID: item.TraceID, Revision: item.Revision + 1,
 		Attrs: InboxUpdate{Op: OpUpdate, IDs: []string{item.ID}, Count: 1},
 	})
+	if err == nil {
+		err = s.refreshNotices(ctx, item.ID)
+	}
 	if err != nil {
 		s.log.Warn("approval attach", "id", item.ID, "error", err)
 	}

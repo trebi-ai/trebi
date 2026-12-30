@@ -13,7 +13,6 @@ import (
 	"github.com/trebi-ai/trebi/internal/alerts"
 	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/job"
-	"github.com/trebi-ai/trebi/internal/mobile"
 	"github.com/trebi-ai/trebi/internal/notify"
 	"github.com/trebi-ai/trebi/internal/outbox"
 	"github.com/trebi-ai/trebi/internal/request"
@@ -225,7 +224,7 @@ func (s *Server) handleNotifyPerson(w http.ResponseWriter, r *http.Request) {
 }
 
 // personRailOf gives the rail of a person as Trebi uses it. The default rail
-// needs the plan and a phone of the person with a cloud client id. The
+// needs a device of the person that can show a notification. The
 // problems are those of the rail, then one problem on a step that cannot
 // reach the person on this machine.
 func (s *Server) personRailOf(ctx context.Context, workspaceID, name string) (audience.Person, personRail, error) {
@@ -236,9 +235,13 @@ func (s *Server) personRailOf(ctx context.Context, workspaceID, name string) (au
 		}
 		return person, personRail{}, err
 	}
-	phones, clients := s.personPhones(ctx, person)
-	pushAllowed := s.alerts != nil && s.alerts.PushAllowed()
-	rail := notify.Effective(person.Notify, pushAllowed && len(clients) > 0)
+	var devices []alerts.PersonDevice
+	if s.alerts != nil {
+		if devices, err = s.alerts.Devices(ctx, name); err != nil {
+			return person, personRail{}, err
+		}
+	}
+	rail := notify.Effective(person.Notify, canShow(devices))
 	out := personRail{Rail: rail, Source: "default", Urgent: notify.DefaultUrgent(), Problems: rail.Validate(person.Admin())}
 	if person.Notify != nil {
 		out.Urgent = person.Notify.UrgentOn()
@@ -254,7 +257,7 @@ func (s *Server) personRailOf(ctx context.Context, workspaceID, name string) (au
 		if flagged[i] {
 			continue
 		}
-		if p := s.stepProblem(ctx, person, i, st, phones, clients, pushAllowed); p.Code != "" {
+		if p := s.stepProblem(ctx, person, i, st, devices); p.Code != "" {
 			out.Problems = append(out.Problems, p)
 		}
 	}
@@ -263,16 +266,17 @@ func (s *Server) personRailOf(ctx context.Context, workspaceID, name string) (au
 
 // stepProblem gives the problem of a step of the order of a person on this
 // machine, or none when the step can reach the person.
-func (s *Server) stepProblem(ctx context.Context, person audience.Person, i int, st notify.RailStep, phones []mobile.Client, clients []string, pushAllowed bool) notify.Problem {
+func (s *Server) stepProblem(ctx context.Context, person audience.Person, i int, st notify.RailStep, devices []alerts.PersonDevice) notify.Problem {
 	switch {
-	case st.Via == notify.ViaApp && len(phones) == 0:
+	case st.Via == notify.ViaApp && canShow(devices):
+	case st.Via == notify.ViaApp && !slices.ContainsFunc(devices, func(d alerts.PersonDevice) bool { return d.ID != alerts.DeviceLocal }):
 		return notify.Problem{Step: i, Code: notify.ProblemNoPhone, Message: "This person has no paired phone. Pair one in Settings, Phones."}
-	case st.Via == notify.ViaApp && (!pushAllowed || len(clients) == 0):
+	case st.Via == notify.ViaApp:
 		return notify.Problem{Step: i, Code: notify.ProblemNoPushPlan,
 			Message: "No push without Trebi Cloud. Items stay in the Inbox of the app, and Trebi goes to the next channel."}
 	case st.Via == notify.ViaEmail && person.Address() == "":
 		return notify.Problem{Step: i, Code: notify.ProblemNoAddr, Message: "This person has no email address. Add one to the person."}
-	case st.Via != notify.ViaApp && st.Via != notify.ViaEmail:
+	case st.Via != notify.ViaEmail:
 		return s.connectionProblem(ctx, person, i, st)
 	}
 	return notify.Problem{}
@@ -290,23 +294,9 @@ func (s *Server) connectionProblem(_ context.Context, person audience.Person, i 
 	return notify.Problem{}
 }
 
-// personPhones lists the phones of a person and, of those, the cloud client
-// ids that a push can reach. No phone service gives none.
-func (s *Server) personPhones(ctx context.Context, person audience.Person) ([]mobile.Client, []string) {
-	if s.mobile == nil {
-		return nil, nil
-	}
-	phones, err := s.mobile.ForPerson(ctx, person.Name)
-	if err != nil {
-		return nil, nil
-	}
-	var clients []string
-	for _, c := range phones {
-		if c.CloudClientID != "" && !slices.Contains(clients, c.CloudClientID) {
-			clients = append(clients, c.CloudClientID)
-		}
-	}
-	return phones, clients
+// canShow reports whether one of the devices can show a notification.
+func canShow(devices []alerts.PersonDevice) bool {
+	return slices.ContainsFunc(devices, alerts.PersonDevice.CanShow)
 }
 
 // handleNotifyTest sends one test message per usable step, or only the given
@@ -398,7 +388,6 @@ func (s *Server) handleNotifyTestPerson(w http.ResponseWriter, r *http.Request, 
 		writeErr(w, http.StatusBadRequest, "validation", "step is out of range")
 		return
 	}
-	_, clients := s.personPhones(ctx, person)
 	problems := map[int]string{}
 	for _, p := range rail.Problems {
 		if p.Step >= 0 {
@@ -414,18 +403,18 @@ func (s *Server) handleNotifyTestPerson(w http.ResponseWriter, r *http.Request, 
 			results = append(results, notifyTestResult{Step: i, Via: st.Via, Status: "skipped", Error: code})
 			continue
 		}
-		results = append(results, s.personTestStep(ctx, wsID, person, i, st, clients))
+		results = append(results, s.personTestStep(ctx, wsID, person, i, st))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"rail": rail, "results": results})
 }
 
 // personTestStep sends the test of one step of the order of a person: a push
 // for the app, a test mail for email, and a test message for a connection.
-func (s *Server) personTestStep(ctx context.Context, wsID string, person audience.Person, i int, st notify.RailStep, clients []string) notifyTestResult {
+func (s *Server) personTestStep(ctx context.Context, wsID string, person audience.Person, i int, st notify.RailStep) notifyTestResult {
 	res := notifyTestResult{Step: i, Via: st.Via}
 	if st.Via == notify.ViaApp {
 		res.Status = "sent"
-		if err := s.alerts.PushTest(ctx, clients); err != nil {
+		if err := s.alerts.PushTest(ctx, person.Name); err != nil {
 			res.Status, res.Error = string(outbox.StatusFailed), err.Error()
 		}
 		return res

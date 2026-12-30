@@ -14,9 +14,7 @@ import (
 
 	"github.com/oklog/ulid/v2"
 	"github.com/trebi-ai/trebi/internal/audience"
-	"github.com/trebi-ai/trebi/internal/cloudlink"
 	"github.com/trebi-ai/trebi/internal/email"
-	"github.com/trebi-ai/trebi/internal/mobile"
 	"github.com/trebi-ai/trebi/internal/notify"
 	"github.com/trebi-ai/trebi/internal/outbox"
 	"github.com/trebi-ai/trebi/internal/store"
@@ -47,13 +45,13 @@ type railRow struct {
 	step                int
 }
 
-// railBook reads the people and the phones of the workspaces for one sweep
+// railBook reads the people and the devices of the workspaces for one sweep
 // or one insert. It reads each workspace and each person once.
 type railBook struct {
 	svc     *Service
 	people  map[string][]audience.Person
 	persons map[string]audience.Person
-	phones  map[string][]mobile.Client
+	devices map[string][]PersonDevice
 }
 
 // The states of the row of one person on an Inbox item. open waits for the
@@ -87,7 +85,7 @@ const (
 // machine. The next step runs at once.
 var errNoStep = errors.New("the step cannot reach the person")
 
-// errNoPush is an app step that sends no push: this machine has no cloud
+// errNoPush is a test push that does not go out: this machine has no cloud
 // link, or the plan has no grant for remote access.
 var errNoPush = fmt.Errorf("%w: no push without Trebi Cloud", errNoStep)
 
@@ -170,8 +168,9 @@ func parseSignals(raw string) Signals {
 
 // sweepRails moves each open item down the order of its people. A row whose
 // step is due sends the step, then takes the next step and its time. In the
-// quiet hours of the person, an urgent item goes at once and another item
-// waits for the end of the quiet hours.
+// quiet hours of the person, an urgent item goes at once. Another item shows
+// on the devices with no sound, and its next steps wait for the end of the
+// quiet hours.
 func (s *Service) sweepRails(ctx context.Context, now time.Time) error {
 	if s.skipNotify() {
 		return nil
@@ -251,10 +250,10 @@ func (s *Service) sweepRail(ctx context.Context, b *railBook, items map[string]*
 		next := rail.NextDigest(now)
 		return false, s.updateRail(ctx, r, railStart{state: RailDaily, step: r.step, next: &next}, RailOpen)
 	}
-	if quiet, end := rail.Quiet.Window(now); quiet && !Urgent(rail.UrgentOn(), *it, now) {
+	if quiet, end := rail.Quiet.Window(now); quiet && st.Via != notify.ViaApp && !Urgent(rail.UrgentOn(), *it, now) {
 		return false, s.updateRail(ctx, r, railStart{state: RailOpen, step: r.step, next: &end}, RailOpen)
 	}
-	err = s.sendRailStep(ctx, b, *it, r.person, st, r.step, silentStep(rail, it.AlertKind))
+	err = s.sendRailStep(ctx, b, *it, r.person, st, r.step, b.silent(ctx, *it, r.person, now))
 	if err != nil && !errors.Is(err, errNoStep) {
 		s.log.Warn("rail send", "id", it.ID, "person", r.person, "via", st.Via, "error", err)
 	}
@@ -333,41 +332,22 @@ func (s *Service) sendRailStep(ctx context.Context, b *railBook, it InboxItem, n
 	return s.channelStep(ctx, b, it, name, st, step)
 }
 
-// pushStep sends an app step: one push to the cloud phones of the person.
-// The summary is the item title only: no job input, no output, and no
-// secret. quiet sends a push with no sound. The cloud takes a push for an
-// approval or a request item only, so a notice of an app or a job goes as a
-// request.
-// Another item is in the Inbox of the app and the step gives errNoStep.
+// pushStep runs an app step: it opens the notice of the item, and the sweep
+// of the notices finds the device. quiet gives a notice with no sound. The
+// app takes an approval or a request item only, so a notice of an app or a
+// job goes as a request. Another item is in the Inbox of the app and the
+// step gives errNoStep. So does a person with no device that can show a
+// notice: the next step runs at once.
 func (s *Service) pushStep(ctx context.Context, b *railBook, it InboxItem, name string, quiet bool) error {
-	kind := it.Kind
-	if it.AlertKind == string(KindAppNotice) || it.AlertKind == string(KindJobNotice) {
-		kind = InboxRequest
-	}
-	if kind != InboxApproval && kind != InboxRequest {
+	news := it.AlertKind == string(KindAppNotice) || it.AlertKind == string(KindJobNotice)
+	if !news && it.Kind != InboxApproval && it.Kind != InboxRequest {
 		return fmt.Errorf("%w: the app takes a push for an approval or a request item only", errNoStep)
 	}
-	clients := b.clients(ctx, name)
-	if s.opts.Push == nil || !s.PushAllowed() {
-		return errNoPush
+	if err := s.noticeItem(ctx, it, name, true, quiet); err != nil {
+		return err
 	}
-	if len(clients) == 0 {
-		return fmt.Errorf("%w: no phone of %s has a cloud client id", errNoStep, name)
-	}
-	alert := cloudlink.Alert{
-		Cursor: s.pushCursor(ctx, it.ID), Kind: string(kind), Summary: it.Title, MessageID: it.ID, Clients: clients, Silent: quiet,
-	}
-	if approval, ok := s.yesNo(ctx, it); ok {
-		alert.ApprovalID, alert.Actions = approval, []string{cloudlink.ActionApprove, cloudlink.ActionDeny}
-	}
-	if counts, err := s.Counts(ctx, "", name); err != nil {
-		s.log.Warn("push badge", "person", name, "error", err)
-	} else {
-		unread := counts.NeedsUnread
-		alert.Badge = &unread
-	}
-	if err := s.opts.Push.SendAlert(ctx, alert); err != nil {
-		return fmt.Errorf("push to %s: %w", name, err)
+	if !b.canShow(ctx, name) {
+		return fmt.Errorf("%w: no device of %s can show a notification", errNoStep, name)
 	}
 	return nil
 }
@@ -496,6 +476,9 @@ func (s *Service) markSeen(ctx context.Context, itemIDs []string, people []strin
 		names = append(names, strings.ToLower(name))
 	}
 	err := s.st.WithBusTx(ctx, func(tx *sql.Tx) error {
+		if err := s.clearItemNoticesTx(ctx, tx, itemIDs, people); err != nil {
+			return err
+		}
 		var changed []string
 		for _, id := range itemIDs {
 			args := append([]any{RailSeen, nowStr, via, id}, names...)
@@ -538,11 +521,15 @@ func (s *Service) adminNames(ctx context.Context, itemIDs []string) ([]string, e
 	return out, rows.Err()
 }
 
-// silentStep says that an app step sends a push with no sound: the person
-// made the group of the item quiet.
-func silentStep(rail notify.Rail, alertKind string) bool {
-	group, ok := notify.GroupOf(alertKind)
-	return ok && rail.Groups[group] == notify.ModeQuiet
+// silent says that the notice of an item has no sound: the person made the
+// group of the item quiet, or it is not urgent in the quiet hours.
+func (b *railBook) silent(ctx context.Context, it InboxItem, name string, now time.Time) bool {
+	rail := b.rail(ctx, it.Workspace, name)
+	if group, ok := notify.GroupOf(it.AlertKind); ok && rail.Groups[group] == notify.ModeQuiet {
+		return true
+	}
+	quiet, _ := rail.Quiet.Window(now)
+	return quiet && !Urgent(rail.UrgentOn(), it, now)
 }
 
 // stepStatus is the status of a step in its alert.delivered frame: ok for
@@ -568,7 +555,7 @@ func errText(err error) string {
 }
 
 func (s *Service) railBook() *railBook {
-	return &railBook{svc: s, people: map[string][]audience.Person{}, persons: map[string]audience.Person{}, phones: map[string][]mobile.Client{}}
+	return &railBook{svc: s, people: map[string][]audience.Person{}, persons: map[string]audience.Person{}, devices: map[string][]PersonDevice{}}
 }
 
 func (b *railBook) personsOf(ctx context.Context, ws string) []audience.Person {
@@ -596,40 +583,33 @@ func (b *railBook) person(ctx context.Context, ws, name string) (audience.Person
 	return p, p.Name != ""
 }
 
-// phonesOf lists the phones of a person.
-func (b *railBook) phonesOf(ctx context.Context, name string) []mobile.Client {
-	key := strings.ToLower(name)
-	if list, ok := b.phones[key]; ok {
-		return list
-	}
-	var list []mobile.Client
-	if devices := b.svc.opts.Devices; devices != nil && devices() != nil {
-		if got, err := devices().ForPerson(ctx, name); err == nil {
-			list = got
+// canShow reports whether a device of a person can show a notification: a
+// phone that gets a push, or a Mac.
+func (b *railBook) canShow(ctx context.Context, name string) bool {
+	key := personKey(name)
+	list, ok := b.devices[key]
+	if !ok {
+		var err error
+		if list, err = b.svc.Devices(ctx, name); err != nil {
+			b.svc.log.Warn("devices", "person", name, "error", err)
 		}
+		b.devices[key] = list
 	}
-	b.phones[key] = list
-	return list
-}
-
-// clients lists the cloud client ids of the phones of a person. A phone
-// with no cloud client id adds none.
-func (b *railBook) clients(ctx context.Context, name string) []string {
-	var out []string
-	for _, phone := range b.phonesOf(ctx, name) {
-		if phone.CloudClientID != "" && !slices.Contains(out, phone.CloudClientID) {
-			out = append(out, phone.CloudClientID)
-		}
-	}
-	slices.Sort(out)
-	return out
+	return slices.ContainsFunc(list, PersonDevice.CanShow)
 }
 
 // rail gives the order of a person as Trebi uses it: the order that the
-// person set, or the default.
+// person set, or the default. The quiet hours of the notify settings of the
+// person count before those of the order.
 func (b *railBook) rail(ctx context.Context, ws, name string) notify.Rail {
 	p, _ := b.person(ctx, ws, name)
-	return notify.Effective(p.Notify, b.svc.PushAllowed() && len(b.clients(ctx, name)) > 0)
+	rail := notify.Effective(p.Notify, b.canShow(ctx, name))
+	prefs, err := b.svc.prefs(ctx, name)
+	if err != nil {
+		b.svc.log.Warn("notify settings", "person", name, "error", err)
+	}
+	rail.Quiet = cmp.Or(prefs.quiet, rail.Quiet)
+	return rail
 }
 
 // start gives the row of one person when an item starts at at. inboxOnly

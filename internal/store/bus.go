@@ -578,6 +578,7 @@ func AllEvents() []EventMeta { //nolint:funlen // static data table
 		{Name: "cloud.mcp_request", Bus: false},
 		{Name: "cloud.mcp_held", Bus: false},
 		{Name: "cloud.endpoint_switched", Bus: true},
+		{Name: "notice.updated", Bus: true},
 		// mobile (plan 2026-10-09)
 		{Name: "mobile.paired", Bus: true},
 		{Name: "mobile.updated", Bus: true},

@@ -204,6 +204,15 @@ trebi job show ceo/digest
 
 A job run can use `agent handoff` to give work to its owner agent and to the agents in `team.can_ask` of the owner. A job run cannot use `agent ask` or `agent wake`, because it does not wait for a reply. A job that a route or an event starts may not hand off, because the text of a message from outside is not safe. A person or the assistant can allow it with `team.handoff: true` in `JOB.md`, or forbid it with `false`. A run token cannot change this key. `job show` gives `handoff` with `setting`, `routed`, and `allowed`. A refused hand-off returns `forbidden` with `refuse_reason: job_handoff`. The hand-off joins the chain of the run that started the job.
 
+## Start new chats with Power
+
+A chat with Power on uses the power model of the harness. Set `chat_power: true` in `AGENT.md` to start each new chat of the app with Power on. The person can turn it off in the chat. A chat that exists and a chat of a connection do not change.
+
+```bash
+trebi agent patch cmo --workspace reports chat_power=true
+trebi agent patch cmo --workspace reports chat_power=null
+```
+
 ## Disable and delete
 
 ```bash

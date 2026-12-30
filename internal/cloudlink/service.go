@@ -268,6 +268,13 @@ func (s *Service) SendAlert(_ context.Context, a Alert) error {
 	return s.writeFrame(a)
 }
 
+// SendWithdraw writes one withdrawal frame. The cloud removes the push from
+// the phones in it.
+func (s *Service) SendWithdraw(_ context.Context, w AlertWithdraw) error {
+	w.V, w.Type = ContractV, "alert_withdraw"
+	return s.writeFrame(w)
+}
+
 // DeviceID is the cloud id of this machine, or "" when not linked.
 func (s *Service) DeviceID() string {
 	s.ensure()

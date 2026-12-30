@@ -81,7 +81,16 @@ type Client struct {
 	CreatedAt  time.Time  `json:"created_at"`
 	LastSeenAt *time.Time `json:"last_seen_at"`
 	Connected  bool       `json:"connected"`
+	// UsedAt is the last use of the device that its app reported. CanNotify
+	// says that the device shows its own notifications. Notify is the switch
+	// of the person for notifications on the device.
+	UsedAt    *time.Time `json:"-"`
+	CanNotify bool       `json:"-"`
+	Notify    bool       `json:"-"`
 }
+
+// clientCols is the select list that scanClient reads.
+const clientCols = `id, cloud_client_id, name, platform, public_key, scope, person, created_at, last_seen_at, used_at, can_notify, notify`
 
 // Enrollment is what a pairing handshake proves about a new phone.
 type Enrollment struct {
@@ -116,6 +125,7 @@ type UpdateInput struct {
 	Name   *string
 	Scope  *string
 	Person *string
+	Notify *bool
 }
 
 // Target is the linked machine a pairing link names.
@@ -348,7 +358,7 @@ func (s *Service) ForPerson(ctx context.Context, name string) ([]Client, error) 
 
 // Get returns one phone.
 func (s *Service) Get(ctx context.Context, id string) (Client, error) {
-	row := s.st.DB().QueryRowContext(ctx, `SELECT id, cloud_client_id, name, platform, public_key, scope, person, created_at, last_seen_at
+	row := s.st.DB().QueryRowContext(ctx, `SELECT `+clientCols+`
 		FROM mobile_clients WHERE id = ?`, id)
 	c, err := scanClient(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -395,8 +405,11 @@ func (s *Service) Update(ctx context.Context, id string, in UpdateInput) (Client
 		changed = changed || person != c.Person
 		c.Person = person
 	}
+	if in.Notify != nil {
+		c.Notify = *in.Notify
+	}
 	_, err = s.st.AppendEntity(ctx, func(tx *sql.Tx) error {
-		_, err := tx.Exec(`UPDATE mobile_clients SET name = ?, scope = ?, person = ? WHERE id = ?`, c.Name, c.Scope, c.Person, id)
+		_, err := tx.Exec(`UPDATE mobile_clients SET name = ?, scope = ?, person = ?, notify = ? WHERE id = ?`, c.Name, c.Scope, c.Person, c.Notify, id)
 		return err
 	}, store.BusEvent{Topic: "mobile.updated", Entity: "mobile_client", EntityID: id, Action: "updated"})
 	if err != nil {
@@ -433,7 +446,7 @@ func (s *Service) Remove(ctx context.Context, id string) error {
 
 // Revoked removes a phone that the cloud removed. It makes no cloud call.
 func (s *Service) Revoked(ctx context.Context, cloudClientID string) {
-	row := s.st.DB().QueryRowContext(ctx, `SELECT id, cloud_client_id, name, platform, public_key, scope, person, created_at, last_seen_at
+	row := s.st.DB().QueryRowContext(ctx, `SELECT `+clientCols+`
 		FROM mobile_clients WHERE cloud_client_id = ?`, cloudClientID)
 	c, err := scanClient(row)
 	if err != nil {
@@ -449,7 +462,7 @@ func (s *Service) Revoked(ctx context.Context, cloudClientID string) {
 
 // Lookup finds a phone by its static key, with its psk.
 func (s *Service) Lookup(pub []byte) (Client, bool) {
-	row := s.st.DB().QueryRow(`SELECT id, cloud_client_id, name, platform, public_key, scope, person, created_at, last_seen_at
+	row := s.st.DB().QueryRow(`SELECT `+clientCols+`
 		FROM mobile_clients WHERE public_key = ?`, pub)
 	c, err := scanClient(row)
 	if err != nil {
@@ -480,6 +493,16 @@ func (s *Service) Seen(id string, at time.Time) {
 	if _, err := s.st.DB().Exec(`UPDATE mobile_clients SET last_seen_at = ? WHERE id = ?`, at.UTC().Format(time.RFC3339), id); err != nil {
 		s.log.Warn("mobile.seen", "client_id", id, "err", err)
 	}
+}
+
+// Used records the last use of a device, and whether it shows its own
+// notifications.
+func (s *Service) Used(ctx context.Context, id string, at time.Time, canNotify bool) error {
+	if _, err := s.st.DB().ExecContext(ctx, `UPDATE mobile_clients SET used_at = ?, can_notify = ? WHERE id = ?`,
+		at.UTC().Format(time.RFC3339), canNotify, id); err != nil {
+		return fmt.Errorf("mobile used %s: %w", id, err)
+	}
+	return nil
 }
 
 // Connected publishes mobile.connected or mobile.disconnected.
@@ -656,7 +679,7 @@ func (s *Service) withLive(c Client) Client {
 // listClients reads the phones that where keeps, newest first, with their
 // live state.
 func (s *Service) listClients(ctx context.Context, where string, args ...any) ([]Client, error) {
-	rows, err := s.st.DB().QueryContext(ctx, `SELECT id, cloud_client_id, name, platform, public_key, scope, person, created_at, last_seen_at
+	rows, err := s.st.DB().QueryContext(ctx, `SELECT `+clientCols+`
 		FROM mobile_clients `+where+` ORDER BY created_at DESC, id DESC`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("mobile list: %w", err)
@@ -723,8 +746,10 @@ func scanClient(r scanner) (Client, error) {
 		c       Client
 		created string
 		seen    sql.NullString
+		used    sql.NullString
 	)
-	if err := r.Scan(&c.ID, &c.CloudClientID, &c.Name, &c.Platform, &c.PublicKey, &c.Scope, &c.Person, &created, &seen); err != nil {
+	if err := r.Scan(&c.ID, &c.CloudClientID, &c.Name, &c.Platform, &c.PublicKey, &c.Scope, &c.Person, &created, &seen,
+		&used, &c.CanNotify, &c.Notify); err != nil {
 		return Client{}, err
 	}
 	if c.CloudClientID == c.ID {
@@ -734,6 +759,10 @@ func scanClient(r scanner) (Client, error) {
 	if seen.Valid {
 		t := store.ParseTS(seen.String)
 		c.LastSeenAt = &t
+	}
+	if used.Valid {
+		t := store.ParseTS(used.String)
+		c.UsedAt = &t
 	}
 	return c, nil
 }

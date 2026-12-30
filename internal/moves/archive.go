@@ -239,6 +239,8 @@ var skipped = []Skipped{ //nolint:gochecknoglobals // read-only list, written in
 	{"machines", "the machine list of the source"},
 	{"machine_links", "links are per machine"},
 	{"mobile_clients", "phones pair with one machine"},
+	{"notices", "notifications go to the devices of one machine"},
+	{"notify_prefs", "notification settings belong to the people of one machine"},
 	{"person_passwords", "sign-in is per machine"},
 	{"browser_sessions", "sign-in is per machine"},
 	{"cloud_link", "the cloud link of the source machine"},

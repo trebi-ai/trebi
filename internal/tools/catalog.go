@@ -1409,6 +1409,13 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 			"rename": act("POST /v1/workspaces/{id}/agents/{name}/rename", Input{"workspace": "ws1", "name": "cmo", "to": "growth"}, func(r *reader) request.HTTPRequest {
 				return request.BuildAgentRename(r.reqStr("workspace"), r.reqStr("name"), r.reqStr("to"), r.flag("dry_run"))
 			}),
+			"notify": act("PUT /v1/workspaces/{id}/agents/{name}/notify", Input{"workspace": "ws1", "name": "cmo", "answers": false}, func(r *reader) request.HTTPRequest {
+				answers := r.optBool("answers")
+				if answers == nil {
+					return r.missing("answers")
+				}
+				return request.BuildAgentNotify(r.reqStr("workspace"), r.reqStr("name"), *answers)
+			}),
 			"folder_rename": act("POST /v1/workspaces/{id}/agents/{name}/folders/rename", Input{"workspace": "ws1", "name": "cmo", "from": "Customers", "to": "Health"}, func(r *reader) request.HTTPRequest {
 				return request.BuildAgentFolderRename(r.reqStr("workspace"), r.reqStr("name"), r.reqStr("from"), r.str("to"))
 			}),
@@ -2375,6 +2382,16 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 			"digest_send": act("POST /v1/notify/digest/send", Input{"person": "Emma"}, func(r *reader) request.HTTPRequest {
 				return request.BuildNotifyDigestSend(r.str("person"))
 			}),
+			"settings": act("GET /v1/notify/settings", Input{"person": "Emma"}, func(r *reader) request.HTTPRequest {
+				return mcpGet(request.BuildNotifySettingsPath(r.str("person")))
+			}),
+			"settings_set": act("PATCH /v1/notify/settings", Input{"answers": false, "quiet": map[string]any{"from": "22:00", "to": "07:00"}, "devices": []any{map[string]any{"id": "local", "notify": false}}}, func(r *reader) request.HTTPRequest {
+				p := request.NotifySettingsPatch{Person: r.str("person"), Answers: r.optBool("answers"), Quiet: r.block("quiet")}
+				if r.in["devices"] != nil {
+					r.decode("devices", &p.Devices)
+				}
+				return request.BuildNotifySettingsPatch(p)
+			}),
 		},
 
 		"conversation": {
@@ -2850,12 +2867,12 @@ var jobPatchFields = []string{ //nolint:gochecknoglobals // static field list, n
 }
 
 // agentPatchFields add kit, which only an agent self-patch accepts: the
-// daemon renders it into a proposal, and contacts_other, which belongs in
-// AGENT.md. folder, thread, inputs, outputs, triggers, and team.handoff apply
-// only to a job.
+// daemon renders it into a proposal, and contacts_other and chat_power, which
+// belong in AGENT.md. folder, thread, inputs, outputs, triggers, and
+// team.handoff apply only to a job.
 var agentPatchFields = append(slices.DeleteFunc(slices.Clone(jobPatchFields), func(f string) bool { //nolint:gochecknoglobals // static field list, never mutated
 	return f == "folder" || f == "thread" || f == "inputs" || f == "outputs" || f == "triggers" || f == "team.handoff"
-}), "kit", "contacts_other")
+}), "kit", "contacts_other", "chat_power")
 
 // assistantSetFields are the flat fields assistant.set accepts. They mirror
 // the assistant.Override keys; email and triggers stay YAML-only in
