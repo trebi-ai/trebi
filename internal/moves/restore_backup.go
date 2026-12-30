@@ -94,13 +94,9 @@ func (r *Restore) SetBefore(ctx context.Context, where string) error {
 
 // Stage reads the archive next to the workspace and makes the old work safe:
 // after it, no row of the archive starts a run or sends a message.
+// An error ends the restore.
 func (r *Restore) Stage(ctx context.Context, archive io.Reader) (err error) {
-	if err = r.u.step("stage"); err == nil {
-		r.s, err = r.u.stage(ctx, archive)
-	}
-	if err == nil {
-		err = r.u.step("staged")
-	}
+	r.s, err = r.u.stage(ctx, archive)
 	return err
 }
 
@@ -552,16 +548,15 @@ func (u *unpacker) settle(ctx context.Context, db *sql.DB, s *staged) error {
 	if s.hooks, err = strs(ctx, db, `SELECT id FROM cloud_hooks ORDER BY created_at DESC`); err != nil || u.restore.parts == nil {
 		return err
 	}
-	s.owners, err = u.partOwners(ctx, db, "job_index", s.m.Workspace.Path)
+	s.owners, err = u.partOwners(ctx, db, "job_index")
 	return err
 }
 
-// partOwners gives the ids of the agents of the parts and of their jobs. root
-// is the folder of the workspace in the paths of the table.
-func (u *unpacker) partOwners(ctx context.Context, q querier, table, root string) ([]string, error) {
+// partOwners gives the ids of the agents of the parts and of their jobs.
+func (u *unpacker) partOwners(ctx context.Context, q querier, table string) ([]string, error) {
 	var out []string
 	for _, part := range u.restore.places() {
-		dir := filepath.Join(root, part) + string(filepath.Separator)
+		dir := filepath.Join(u.final, part) + string(filepath.Separator)
 		ids, err := strs(ctx, q, `SELECT id FROM `+table+` WHERE workspace_id = ? AND substr(path, 1, length(?)) = ?`, u.restore.ws, dir, dir)
 		if err != nil {
 			return nil, err
@@ -572,8 +567,8 @@ func (u *unpacker) partOwners(ctx context.Context, q querier, table, root string
 }
 
 // insertParts puts back the state of the agents of the parts. All other rows stay.
-func (u *unpacker) insertParts(ctx context.Context, tx *sql.Tx, s *staged, rw rewriter, res *ImportResult) error {
-	here, err := u.partOwners(ctx, tx, "main.job_index", u.final)
+func (u *unpacker) insertParts(ctx context.Context, tx *sql.Tx, s *staged, res *ImportResult) error {
+	here, err := u.partOwners(ctx, tx, "main.job_index")
 	if err != nil {
 		return err
 	}
@@ -582,13 +577,13 @@ func (u *unpacker) insertParts(ctx context.Context, tx *sql.Tx, s *staged, rw re
 		return err
 	}
 	const mine = `owner_id IN (SELECT value FROM json_each(?))`
-	if err := unindexState(ctx, tx, mine, string(owners)); err != nil {
+	if err := eachState(ctx, tx, unindexState, mine, string(owners)); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM main.state_rows WHERE `+mine, string(owners)); err != nil {
 		return err
 	}
-	n, err := insertSome(ctx, tx, tableSpec{name: "state_rows"}, rw, mine, string(owners))
+	n, err := insertRows(ctx, tx, tableSpec{name: "state_rows"}, mine, string(owners))
 	if err != nil {
 		return err
 	}

@@ -123,6 +123,11 @@ func readManifest(tr *tar.Reader) (Manifest, error) {
 
 // stage reads the archive. Nothing changes for the workspace that is here.
 func (u *unpacker) stage(ctx context.Context, r io.Reader) (s *staged, err error) { //nolint:gocyclo,funlen // one read of the tar in its fixed order
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, u.discard(err))
+		}
+	}()
 	tr := tar.NewReader(bufio.NewReaderSize(r, 1<<16))
 	m, err := readManifest(tr)
 	if err != nil {
@@ -138,12 +143,7 @@ func (u *unpacker) stage(ctx context.Context, r io.Reader) (s *staged, err error
 			return s, nil
 		}
 	}
-	defer func() {
-		if err != nil {
-			err = errors.Join(err, u.discard(err))
-		}
-	}()
-	if err := u.places(ctx, m); err != nil {
+	if err := errors.Join(u.places(ctx, m), u.step("stage")); err != nil {
 		return nil, err
 	}
 	s.rows = filepath.Join(u.spool, "rows.db")
@@ -152,6 +152,7 @@ func (u *unpacker) stage(ctx context.Context, r io.Reader) (s *staged, err error
 		return nil, err
 	}
 	defer func() { err = errors.Join(err, db.Close()) }()
+	rw := rewriter{{m.Workspace.Path, u.final}, {m.Home, u.home}}
 	for {
 		h, err := tr.Next()
 		if errors.Is(err, io.EOF) {
@@ -169,7 +170,7 @@ func (u *unpacker) stage(ctx context.Context, r io.Reader) (s *staged, err error
 		switch {
 		case strings.HasPrefix(h.Name, "tables/"):
 			name := strings.TrimSuffix(strings.TrimPrefix(h.Name, "tables/"), ".jsonl")
-			if err := stageRows(ctx, db, name, tr); err != nil {
+			if err := stageRows(ctx, db, name, rw, tr); err != nil {
 				return nil, fmt.Errorf("table %s: %w", name, err)
 			}
 			continue
@@ -212,9 +213,11 @@ func (u *unpacker) stage(ctx context.Context, r io.Reader) (s *staged, err error
 		return nil, err
 	}
 	if u.restore != nil {
-		err = u.settle(ctx, db, s)
+		if err := u.settle(ctx, db, s); err != nil {
+			return nil, err
+		}
 	}
-	return s, err
+	return s, u.step("staged")
 }
 
 // clear empties the values that are true only on the source machine.
@@ -346,6 +349,7 @@ func (u *unpacker) change(ctx context.Context, s *staged, c change, res *ImportR
 func (u *unpacker) finish(ctx context.Context, res *ImportResult) *ImportResult {
 	ctx = context.WithoutCancel(ctx)
 	log := slog.Default().With("source", "moves", "workspace_id", res.WorkspaceID)
+	_ = u.step("done") // the change stays
 	if u.restore != nil {
 		if err := u.restore.end(u.home, ""); err != nil {
 			log.Warn("workspace.restore", "phase", PhaseDone, "err", err)
@@ -520,10 +524,9 @@ func place(from, to string) error {
 // restore, the old rows of the workspace go and the phase of the restore ends
 // in the same transaction.
 func (u *unpacker) insert(ctx context.Context, s *staged, res *ImportResult) error {
-	rw := rewriter{{s.m.Workspace.Path, u.final}, {s.m.Home, u.home}}
 	return u.st.ReplaceFrom(ctx, s.rows, func(tx *sql.Tx) error {
 		if u.restore != nil && u.restore.parts != nil {
-			return u.insertParts(ctx, tx, s, rw, res)
+			return u.insertParts(ctx, tx, s, res)
 		}
 		var stay []string
 		if u.restore != nil {
@@ -543,7 +546,7 @@ func (u *unpacker) insert(ctx context.Context, s *staged, res *ImportResult) err
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		ev, err := u.workspaceRow(ctx, tx, s.m, rw)
+		ev, err := u.workspaceRow(ctx, tx, s.m)
 		if err != nil {
 			return err
 		}
@@ -551,7 +554,7 @@ func (u *unpacker) insert(ctx context.Context, s *staged, res *ImportResult) err
 			if slices.Contains(stay, sp.name) {
 				continue
 			}
-			n, err := insertRows(ctx, tx, sp, rw)
+			n, err := insertRows(ctx, tx, sp, "1 = 1")
 			if err != nil {
 				return fmt.Errorf("restore %s: %w", sp.name, err)
 			}
@@ -571,7 +574,7 @@ func (u *unpacker) insert(ctx context.Context, s *staged, res *ImportResult) err
 
 // workspaceRow writes the row of the workspace. A workspace that is here keeps
 // its row, with the name, the handle and the folder of today, and is live again.
-func (u *unpacker) workspaceRow(ctx context.Context, tx *sql.Tx, m Manifest, rw rewriter) (store.BusEvent, error) {
+func (u *unpacker) workspaceRow(ctx context.Context, tx *sql.Tx, m Manifest) (store.BusEvent, error) {
 	now := time.Now().UTC().Format(time.RFC3339)
 	id := m.MoveID
 	if u.restore != nil {
@@ -586,7 +589,7 @@ func (u *unpacker) workspaceRow(ctx context.Context, tx *sql.Tx, m Manifest, rw 
 	if u.restore == nil || !u.restore.here {
 		ev.Topic, ev.Action, step = "workspace.created", "created", 0
 		ev.Attrs = map[string]string{"path": u.final, "name": m.Workspace.Name, "workspace": m.Workspace.ID, "moved_from": m.Source.Name}
-		if _, err := insertRows(ctx, tx, tableSpec{name: "workspaces"}, rw); err != nil {
+		if _, err := insertRows(ctx, tx, tableSpec{name: "workspaces"}, "1 = 1"); err != nil {
 			return ev, err
 		}
 	}
@@ -603,7 +606,7 @@ func workspaceUpdated(id, path string) store.BusEvent {
 // stageRows writes the rows of one table of the archive to the staging
 // database, one at a time. The table and its columns are those of the schema
 // of the archive.
-func stageRows(ctx context.Context, db *sql.DB, table string, r io.Reader) error {
+func stageRows(ctx context.Context, db *sql.DB, table string, rw rewriter, r io.Reader) error {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -627,14 +630,14 @@ func stageRows(ctx context.Context, db *sql.DB, table string, r io.Reader) error
 		}
 		if ins == nil {
 			names = slices.DeleteFunc(slices.Sorted(maps.Keys(row)), func(c string) bool { return !slices.Contains(cols, c) })
-			if ins, err = tx.PrepareContext(ctx, insertSQL("INSERT INTO "+table, names)); err != nil {
+			if ins, err = tx.PrepareContext(ctx, `INSERT INTO `+table+` ("`+strings.Join(names, `", "`)+`") VALUES (?`+strings.Repeat(", ?", len(names)-1)+`)`); err != nil {
 				return err
 			}
 			defer ins.Close()
 		}
 		args = args[:0]
 		for _, c := range names {
-			args = append(args, num(row[c]))
+			args = append(args, rw.value(num(row[c])))
 		}
 		if _, err := ins.ExecContext(ctx, args...); err != nil {
 			return err
@@ -649,96 +652,68 @@ func stagedColumns(ctx context.Context, tx *sql.Tx, table string) ([]string, err
 		slices.ContainsFunc(skipped, func(k Skipped) bool { return k.Table == table }) {
 		return nil, nil
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT name FROM pragma_table_info(?)`, table)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []string
-	for rows.Next() {
-		var c string
-		if err := rows.Scan(&c); err != nil {
-			return nil, err
-		}
-		out = append(out, c)
-	}
-	return out, rows.Err()
+	return strs(ctx, tx, `SELECT name FROM pragma_table_info(?)`, table)
 }
 
-func insertSQL(into string, cols []string) string {
-	return into + ` ("` + strings.Join(cols, `", "`) + `") VALUES (?` + strings.Repeat(", ?", len(cols)-1) + `)`
-}
-
-// insertRows copies the staged rows of one table into the store, one at a time.
-func insertRows(ctx context.Context, tx *sql.Tx, sp tableSpec, rw rewriter) (int, error) {
-	return insertSome(ctx, tx, sp, rw, "1 = 1")
-}
-
-func insertSome(ctx context.Context, tx *sql.Tx, sp tableSpec, rw rewriter, where string, whereArgs ...any) (int, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT * FROM `+store.Staging+`.`+sp.name+` WHERE `+where, whereArgs...)
+// insertRows copies the staged rows of one table that match where into the store.
+func insertRows(ctx context.Context, tx *sql.Tx, sp tableSpec, where string, args ...any) (int, error) {
+	cols, err := strs(ctx, tx, `SELECT name FROM pragma_table_info(?)`, sp.name)
 	if err != nil {
 		return 0, err
 	}
-	defer rows.Close()
-	all, err := rows.Columns()
-	if err != nil {
-		return 0, err
-	}
+	cols = slices.DeleteFunc(cols, func(c string) bool { return slices.Contains(sp.drop, c) })
+	list := `"` + strings.Join(cols, `", "`) + `"`
 	into := "INSERT INTO main."
 	if sp.ignore {
 		into = "INSERT OR IGNORE INTO main."
 	}
-	names := slices.DeleteFunc(slices.Clone(all), func(c string) bool { return slices.Contains(sp.drop, c) })
-	ins, err := tx.PrepareContext(ctx, insertSQL(into+sp.name, names))
+	out, err := tx.ExecContext(ctx, into+sp.name+` (`+list+`) SELECT `+list+` FROM `+store.Staging+`.`+sp.name+` WHERE `+where, args...)
 	if err != nil {
 		return 0, err
 	}
-	defer ins.Close()
-	vals, ptrs := make([]any, len(all)), make([]any, len(all))
-	for i := range vals {
-		ptrs[i] = &vals[i]
+	n, err := out.RowsAffected()
+	if err != nil {
+		return 0, err
 	}
-	col := func(name string) any { return vals[slices.Index(all, name)] }
-	args := make([]any, 0, len(names))
-	n := 0
-	for rows.Next() {
-		if err := rows.Scan(ptrs...); err != nil {
-			return n, err
-		}
-		args = args[:0]
-		for _, c := range names {
-			args = append(args, rw.value(col(c)))
-		}
-		out, err := ins.ExecContext(ctx, args...)
-		if err != nil {
-			return n, err
-		}
-		if k, _ := out.RowsAffected(); k == 0 {
-			continue
-		}
-		n++
-		if err := index(ctx, tx, sp.name, out, col); err != nil {
-			return n, err
-		}
-	}
-	return n, rows.Err()
+	return int(n), index(ctx, tx, sp.name, where, args...)
 }
 
-// index puts a new row into the search index of its table.
-func index(ctx context.Context, tx *sql.Tx, table string, row sql.Result, col func(string) any) error {
-	if table != "state_rows" && table != "journal" {
-		return nil
+// index puts the new rows into the search index of their table.
+func index(ctx context.Context, tx *sql.Tx, table, where string, args ...any) error {
+	switch table {
+	case "journal":
+		_, err := tx.ExecContext(ctx, `INSERT INTO journal_fts (rowid, text) SELECT seq, text FROM main.journal WHERE id IN (SELECT id FROM staging.journal)`)
+		return err
+	case "state_rows":
+		return eachState(ctx, tx, `INSERT INTO state_fts (rowid, key, body) VALUES (?, ?, ?)`,
+			`(owner_id, collection, key) IN (SELECT owner_id, collection, key FROM staging.state_rows WHERE `+where+`)`, args...)
 	}
-	id, err := row.LastInsertId()
+	return nil
+}
+
+// eachState runs an FTS statement for each row of the state that matches where.
+func eachState(ctx context.Context, tx *sql.Tx, stmt, where string, args ...any) error {
+	rows, err := tx.QueryContext(ctx, `SELECT rowid, key, value FROM main.state_rows WHERE `+where, args...)
 	if err != nil {
 		return err
 	}
-	if table == "state_rows" {
-		_, err = tx.ExecContext(ctx, `INSERT INTO state_fts (rowid, key, body) VALUES (?, ?, ?)`, id, str(col("key")), state.FTSBody(str(col("value"))))
+	defer rows.Close()
+	put, err := tx.PrepareContext(ctx, stmt)
+	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO journal_fts (rowid, text) VALUES (?, ?)`, id, str(col("text")))
-	return err
+	defer put.Close()
+	for rows.Next() {
+		var id int64
+		var key, value string
+		if err := rows.Scan(&id, &key, &value); err != nil {
+			return err
+		}
+		if _, err := put.ExecContext(ctx, id, key, state.FTSBody(value)); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
 }
 
 // num turns a JSON number into an int64 or a float64.

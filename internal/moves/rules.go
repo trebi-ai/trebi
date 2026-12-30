@@ -24,7 +24,6 @@ import (
 	"github.com/trebi-ai/trebi/internal/questions"
 	"github.com/trebi-ai/trebi/internal/requests"
 	"github.com/trebi-ai/trebi/internal/runs"
-	"github.com/trebi-ai/trebi/internal/state"
 	"github.com/trebi-ai/trebi/internal/toolbed"
 )
 
@@ -221,32 +220,10 @@ func unindex(ctx context.Context, tx *sql.Tx, wsID string) error {
 	if _, err := tx.ExecContext(ctx, `INSERT INTO journal_fts (journal_fts, rowid, text) SELECT 'delete', seq, text FROM main.journal WHERE `+byWS, wsID); err != nil {
 		return err
 	}
-	return unindexState(ctx, tx, inOwners, wsID, wsID)
+	return eachState(ctx, tx, unindexState, inOwners, wsID, wsID)
 }
 
-func unindexState(ctx context.Context, tx *sql.Tx, where string, args ...any) error {
-	rows, err := tx.QueryContext(ctx, `SELECT rowid, key, value FROM main.state_rows WHERE `+where, args...)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	del, err := tx.PrepareContext(ctx, `INSERT INTO state_fts (state_fts, rowid, key, body) VALUES ('delete', ?, ?, ?)`)
-	if err != nil {
-		return err
-	}
-	defer del.Close()
-	for rows.Next() {
-		var id int64
-		var key, value string
-		if err := rows.Scan(&id, &key, &value); err != nil {
-			return err
-		}
-		if _, err := del.ExecContext(ctx, id, key, state.FTSBody(value)); err != nil {
-			return err
-		}
-	}
-	return rows.Err()
-}
+const unindexState = `INSERT INTO state_fts (state_fts, rowid, key, body) VALUES ('delete', ?, ?, ?)`
 
 // dropOrphans deletes the rows of tables that no archive holds and whose
 // artifact did not come back. Foreign keys are off, so nothing cascades.
