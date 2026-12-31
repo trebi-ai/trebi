@@ -11,16 +11,18 @@ import (
 
 	"github.com/trebi-ai/trebi/internal/alerts"
 	"github.com/trebi-ai/trebi/internal/notify"
+	"github.com/trebi-ai/trebi/internal/outbox"
+	"github.com/trebi-ai/trebi/internal/waittest"
 )
 
 func (f *railFixture) notify(t *testing.T, n alerts.Notice) []string {
 	t.Helper()
 	n.Workspace = "ws"
-	ids, err := f.svc.Notify(context.Background(), n)
+	res, err := f.svc.Notify(context.Background(), n)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return ids
+	return res.IDs
 }
 
 // TestDigestTwoTimes: a digest goes out at each time of the person, with
@@ -159,6 +161,99 @@ func TestNotifySend(t *testing.T) {
 		if _, err := f.svc.Notify(ctx, bad); !errors.Is(err, alerts.ErrInvalid) {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+}
+
+// TestNotifyReach: the result of a notice says what really happened. News from
+// a chat that the person is not in goes out at once, and a later tick or a
+// caller that gives up changes nothing.
+func TestNotifyReach(t *testing.T) {
+	t.Parallel()
+	night := &notify.Quiet{From: "22:00", To: "07:00", Zone: "UTC"}
+	order := func(quiet *notify.Quiet, steps ...notify.RailStep) *notify.Rail {
+		return &notify.Rail{Order: steps, DailyAt: "18:00", Quiet: quiet}
+	}
+	day := &notify.Quiet{From: "12:00", To: "12:00", Zone: "UTC"}
+	app, whatsapp := notify.RailStep{Via: notify.ViaApp}, notify.RailStep{Via: "whatsapp"}
+	mail := notify.RailStep{Via: notify.ViaEmail, After: time.Hour}
+	fritzPhone := fakePhones{"fritz": {phone("cli_f1")}}
+	emma := []string{"Emma"}
+	for _, tc := range []struct {
+		name   string
+		rail   *notify.Rail
+		phones fakePhones
+		from   []string
+		urgent bool
+		hour   int // zero is 12
+		fail   error
+		slow   bool
+		groups map[notify.Group]notify.GroupMode
+		state  alerts.ReachState
+		text   string
+		rows   int
+	}{
+		{name: "another chat", rail: order(day, whatsapp), from: emma, state: alerts.ReachSent, rows: 1, text: "Sent to Fritz on WhatsApp."},
+		{name: "another chat, and the news of the jobs is daily", rail: order(day, whatsapp), from: emma,
+			groups: map[notify.Group]notify.GroupMode{notify.GroupJobs: notify.ModeDaily}, state: alerts.ReachSent, rows: 1, text: "Sent to Fritz on WhatsApp."},
+		{name: "another chat, and the news of the jobs is off", rail: order(day, whatsapp), from: emma,
+			groups: map[notify.Group]notify.GroupMode{notify.GroupJobs: notify.ModeOff}, state: alerts.ReachInbox, text: "In the Inbox of Fritz only. No message was sent."},
+		{name: "a group with the person", rail: order(day, whatsapp), from: []string{"Emma", "fritz"}, state: alerts.ReachDigest,
+			text: "In the Inbox of Fritz. It goes out at 18:00. No message was sent."},
+		{name: "a job with no chat", rail: order(day, whatsapp), state: alerts.ReachDigest,
+			text: "In the Inbox of Fritz. It goes out at 18:00. No message was sent."},
+		{name: "quiet hours", rail: order(night, whatsapp), from: emma, hour: 23, state: alerts.ReachWaiting,
+			text: "In the Inbox of Fritz. Quiet hours: it goes out on WhatsApp at 07:00 on Monday, 21 December. No message was sent."},
+		{name: "urgent in quiet hours", rail: order(night, whatsapp), from: emma, urgent: true, hour: 23, state: alerts.ReachSent, rows: 1,
+			text: "Sent to Fritz on WhatsApp."},
+		{name: "the app", rail: order(day, app, mail), phones: fritzPhone, from: emma, state: alerts.ReachApp, text: "A notice goes to the app of Fritz."},
+		{name: "the app in quiet hours", rail: order(night, app), phones: fritzPhone, from: emma, hour: 23, state: alerts.ReachApp,
+			text: "A notice goes to the app of Fritz with no sound, because of quiet hours."},
+		{name: "the app of a quiet group", rail: order(day, app), phones: fritzPhone, urgent: true,
+			groups: map[notify.Group]notify.GroupMode{notify.GroupJobs: notify.ModeQuiet}, state: alerts.ReachApp, text: "A notice goes to the app of Fritz with no sound."},
+		{name: "no device, so the next step runs", rail: order(day, app, whatsapp), from: emma, state: alerts.ReachSent, rows: 1, text: "Sent to Fritz on WhatsApp."},
+		{name: "no device, so a step with a delay runs", rail: order(day, app, mail), from: emma, state: alerts.ReachSent, text: "Sent to Fritz by email."},
+		{name: "no step can reach the person", rail: order(day, app, notify.RailStep{Via: "discord"}), from: emma, state: alerts.ReachInbox,
+			text: "In the Inbox of Fritz only. No message was sent."},
+		{name: "the send fails", rail: order(day, whatsapp, mail), from: emma, fail: outbox.Permanent{Err: errors.New("refused")}, state: alerts.ReachFailed, rows: 1,
+			text: "Trebi could not send to Fritz on WhatsApp. It is in the Inbox. It goes out by email at 13:00."},
+		{name: "the connection needs a login", rail: order(day, whatsapp), from: emma, fail: outbox.Hold{Reason: outbox.HoldAuthRequired, Err: errors.New("no login")},
+			state: alerts.ReachWaiting, rows: 1, text: "In the Inbox of Fritz. It goes out on WhatsApp after a login to that connection. No message was sent."},
+		{name: "the send is slow", rail: order(day, whatsapp), from: emma, slow: true, state: alerts.ReachSending, rows: 1,
+			text: "Trebi sends it to Fritz on WhatsApp now."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tc.rail.Groups = tc.groups
+			f := newRailFixture(t, tc.rail, tc.phones, yes)
+			opts := f.opts
+			opts.ConnectionTitle = func(string) string { return "WhatsApp" }
+			if tc.hour > 0 {
+				f.now = time.Date(2026, 12, 20, tc.hour, 0, 0, 0, time.UTC)
+			}
+			if f.ch.err = tc.fail; tc.slow {
+				f.ch.gate, opts.NoticeWait = make(chan struct{}), time.Millisecond
+			}
+			f.svc, f.st = railSvcLayers(t, opts, testLayers{}, f.w, f.ch)
+			// The caller gives up at once. The notice goes on.
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			res, err := f.svc.Notify(ctx, alerts.Notice{Workspace: "ws", Title: "Come at eight", To: []string{"Fritz"}, From: tc.from, Urgent: tc.urgent})
+			if err != nil || len(res.People) != 1 {
+				t.Fatalf("result %+v err %v", res, err)
+			}
+			if got := res.People[0]; got.State != tc.state || got.Text != tc.text || got.Person != "Fritz" || got.InboxID != res.IDs[0] {
+				t.Errorf("reach %+v, want %s %q", got, tc.state, tc.text)
+			}
+			f.tick()
+			if tc.slow {
+				close(f.ch.gate)
+				waittest.Until(t, "the slow send", func() bool { return len(f.ch.sent()) == 1 })
+			}
+			f.tick()
+			if rows := f.ch.sent(); len(rows) != tc.rows {
+				t.Errorf("messages %+v, want %d", rows, tc.rows)
+			}
+		})
 	}
 }
 

@@ -5323,8 +5323,9 @@ func BuildNotifyTest(sc NotifyScope, step *int) HTTPRequest {
 	return HTTPRequest{Method: "POST", Path: "/v1/notify/test", Body: body}
 }
 
-// NotifySendSpec is POST /v1/notify/send: news for the Inbox and the next
-// digest of people. A run can leave out Workspace and Agent.
+// NotifySendSpec is POST /v1/notify/send: news for the Inbox of people. News
+// from a chat goes out at once to a person who is not in it; other news waits
+// for the next digest. A run can leave out Workspace and Agent.
 type NotifySendSpec struct {
 	Workspace string   `json:"workspace,omitempty"`
 	Agent     string   `json:"agent,omitempty"`

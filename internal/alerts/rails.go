@@ -28,6 +28,9 @@ type Signals struct {
 	DeadlineAt  *time.Time `json:"deadline_at,omitempty"`
 	NewPerson   bool       `json:"new_person,omitempty"`
 	AgentUrgent bool       `json:"agent_urgent,omitempty"`
+	// From names the people of the chat that sent the news. Empty is news of
+	// a job with no chat.
+	From []string `json:"from,omitempty"`
 }
 
 // railStart is the row of one person when an item starts, or after a step:
@@ -41,8 +44,9 @@ type railStart struct {
 
 // railRow is one row of the people of an item that the sweep reads.
 type railRow struct {
-	inboxID, ws, person string
-	step                int
+	inboxID, ws, person, state string
+	step                       int
+	next                       time.Time // zero is a row that waits for nothing
 }
 
 // railBook reads the people and the devices of the workspaces for one sweep
@@ -139,7 +143,12 @@ func (s *Service) MarkSeenByAdminsAll(ctx context.Context, itemIDs []string, via
 }
 
 func (s Signals) empty() bool {
-	return !s.Payment && s.DeadlineAt == nil && !s.NewPerson && !s.AgentUrgent
+	return !s.Payment && s.DeadlineAt == nil && !s.NewPerson && !s.AgentUrgent && len(s.From) == 0
+}
+
+// direct reports news from a chat that the person is not in.
+func (s Signals) direct(person string) bool {
+	return len(s.From) > 0 && !slices.ContainsFunc(s.From, func(name string) bool { return strings.EqualFold(name, person) })
 }
 
 // text is the stored JSON. An empty value is {}.
@@ -175,7 +184,7 @@ func (s *Service) sweepRails(ctx context.Context, now time.Time) error {
 	if s.skipNotify() {
 		return nil
 	}
-	due, err := s.dueRails(ctx, now)
+	due, err := s.dueRails(ctx, now, "")
 	if err != nil {
 		return fmt.Errorf("rail rows: %w", err)
 	}
@@ -188,8 +197,33 @@ func (s *Service) sweepRails(ctx context.Context, now time.Time) error {
 
 // sweepPerson sends the due steps of one person on one item. A step that
 // cannot reach the person hands over to the next step at once, in the same
-// sweep; the most steps of an order bound the loop.
+// sweep; the most steps of an order bound the loop. The sweep and Notify can
+// see the same row: one of them runs it, and the other one goes on.
 func (s *Service) sweepPerson(ctx context.Context, b *railBook, items map[string]*InboxItem, r railRow, now time.Time) {
+	key := r.inboxID + "/" + r.person
+	s.mu.Lock()
+	busy := s.stepping[key]
+	s.stepping[key] = true
+	s.mu.Unlock()
+	if busy {
+		return
+	}
+	defer func() {
+		s.mu.Lock()
+		delete(s.stepping, key)
+		s.mu.Unlock()
+	}()
+	// The step can be done since the list was read.
+	due, err := s.dueRails(ctx, now, r.inboxID)
+	if err != nil {
+		s.log.Warn("rail row", "id", r.inboxID, "person", r.person, "error", err)
+		return
+	}
+	i := slices.IndexFunc(due, func(d railRow) bool { return d.person == r.person })
+	if i < 0 {
+		return
+	}
+	r = due[i]
 	for range maxRailSteps {
 		again, err := s.sweepRail(ctx, b, items, r, now)
 		if err != nil {
@@ -203,12 +237,17 @@ func (s *Service) sweepPerson(ctx context.Context, b *railBook, items map[string
 	}
 }
 
-// dueRails lists the open rows whose step is due, oldest first.
-func (s *Service) dueRails(ctx context.Context, now time.Time) ([]railRow, error) {
-	rows, err := s.st.DB().QueryContext(ctx, `SELECT p.inbox_id, p.workspace_id, p.person, p.step FROM inbox_people p
-		JOIN inbox_items i ON i.id = p.inbox_id
-		WHERE p.state = ? AND p.next_at IS NOT NULL AND p.next_at <= ? AND i.done_at IS NULL
-		ORDER BY p.next_at, p.inbox_id, p.person LIMIT ?`, RailOpen, now.UTC().Format(railTime), railSweepLimit)
+// dueRails lists the open rows whose step is due, oldest first. An empty
+// item is each item.
+func (s *Service) dueRails(ctx context.Context, now time.Time, item string) ([]railRow, error) {
+	return s.railRows(ctx, `p.state = ? AND p.next_at IS NOT NULL AND p.next_at <= ? AND i.done_at IS NULL AND (? = '' OR p.inbox_id = ?)`,
+		RailOpen, now.UTC().Format(railTime), item, item)
+}
+
+func (s *Service) railRows(ctx context.Context, where string, args ...any) ([]railRow, error) {
+	rows, err := s.st.DB().QueryContext(ctx, `SELECT p.inbox_id, p.workspace_id, p.person, p.state, p.step, COALESCE(p.next_at,'')
+		FROM inbox_people p JOIN inbox_items i ON i.id = p.inbox_id
+		WHERE `+where+` ORDER BY p.next_at, p.inbox_id, p.person LIMIT ?`, append(args, railSweepLimit)...)
 	if err != nil {
 		return nil, err
 	}
@@ -216,8 +255,12 @@ func (s *Service) dueRails(ctx context.Context, now time.Time) ([]railRow, error
 	var out []railRow
 	for rows.Next() {
 		var r railRow
-		if err := rows.Scan(&r.inboxID, &r.ws, &r.person, &r.step); err != nil {
+		var next string
+		if err := rows.Scan(&r.inboxID, &r.ws, &r.person, &r.state, &r.step, &next); err != nil {
 			return nil, err
+		}
+		if next != "" {
+			r.next = parseTime(next)
 		}
 		out = append(out, r)
 	}
@@ -236,7 +279,7 @@ func (s *Service) sweepRail(ctx context.Context, b *railBook, items map[string]*
 		}
 		it, items[r.inboxID] = got, got
 	}
-	rail := b.rail(ctx, r.ws, r.person).For(it.AlertKind, it.Signals.AgentUrgent)
+	rail := b.rail(ctx, r.ws, r.person).For(it.AlertKind, it.Signals.AgentUrgent, it.Signals.direct(r.person))
 	st, ok := rail.StepFor(r.step)
 	if !ok {
 		return false, s.updateRail(ctx, r, railStart{state: RailDone}, RailOpen)
@@ -259,7 +302,7 @@ func (s *Service) sweepRail(ctx context.Context, b *railBook, items map[string]*
 	}
 	s.appendDelivered(ctx, opts, it.ID, st.Via, r.step, stepStatus(st, err), "", errText(err), map[string]string{"person": r.person})
 	if inboxOnly {
-		return false, s.updateRail(ctx, r, railStart{state: RailDone}, RailOpen)
+		return false, s.updateRail(ctx, r, railStart{state: RailDone, step: r.step + 1}, RailOpen)
 	}
 	return errors.Is(err, errNoStep) && rail.StepAfter(r.step), s.advanceRail(ctx, r, rail, it, errors.Is(err, errNoStep), now, RailOpen)
 }
@@ -346,10 +389,8 @@ func (s *Service) pushStep(ctx context.Context, b *railBook, it InboxItem, name 
 	if err := s.noticeItem(ctx, it, name, true, quiet); err != nil {
 		return err
 	}
-	if !b.canShow(ctx, name) {
-		return fmt.Errorf("%w: no device of %s can show a notification", errNoStep, name)
-	}
-	return nil
+	_, err := s.stepTo(ctx, b, it.Workspace, name, notify.RailStep{Via: notify.ViaApp})
+	return err
 }
 
 // yesNo says whether Approve and Deny answer the item: a run with one
@@ -370,16 +411,47 @@ func (s *Service) yesNo(ctx context.Context, it InboxItem) (approval string, ok 
 	return "", false
 }
 
+// stepTo gives the address or the room of a step; an app step has none. A
+// step that cannot reach the person gives an error that wraps errNoStep.
+func (s *Service) stepTo(ctx context.Context, b *railBook, ws, name string, st notify.RailStep) (string, error) {
+	person, _ := b.person(ctx, ws, name)
+	switch st.Via {
+	case notify.ViaApp:
+		if !b.canShow(ctx, name) {
+			return "", fmt.Errorf("%w: no device of %s can show a notification", errNoStep, name)
+		}
+		return "", nil
+	case notify.ViaEmail:
+		if !s.emailOn() {
+			return "", fmt.Errorf("%w: email is not configured", errNoStep)
+		}
+		addr := strings.ToLower(strings.TrimSpace(cmp.Or(st.To, person.Address())))
+		if addr == "" {
+			return "", fmt.Errorf("%w: %s has no email address", errNoStep, name)
+		}
+		return addr, nil
+	}
+	if s.opts.Outbox == nil {
+		return "", fmt.Errorf("%w: no outbox", errNoStep)
+	}
+	room := cmp.Or(st.To, person.ChannelID(st.Via))
+	if room == "" {
+		return "", fmt.Errorf("%w: %s has no address on %s", errNoStep, name, st.Via)
+	}
+	if s.opts.Router != nil {
+		if problem := s.opts.Router.ChannelProblem(st.Via, ws); problem != "" {
+			return "", fmt.Errorf("%w: %s on %s", errNoStep, problem, st.Via)
+		}
+	}
+	return room, nil
+}
+
 // mailStep sends an email step to the address of the person. The mail is
 // the alert mail of the item, on the thread of the item.
 func (s *Service) mailStep(ctx context.Context, b *railBook, it InboxItem, name string, st notify.RailStep, step int) error {
-	if !s.emailOn() {
-		return fmt.Errorf("%w: email is not configured", errNoStep)
-	}
-	person, _ := b.person(ctx, it.Workspace, name)
-	addr := strings.ToLower(strings.TrimSpace(cmp.Or(st.To, person.Address())))
-	if addr == "" {
-		return fmt.Errorf("%w: %s has no email address", errNoStep, name)
+	addr, err := s.stepTo(ctx, b, it.Workspace, name, st)
+	if err != nil {
+		return err
 	}
 	opts := raiseOptsFromItem(it)
 	if err := s.named(ctx, &opts); err != nil {
@@ -404,18 +476,9 @@ func (s *Service) mailStep(ctx context.Context, b *railBook, it InboxItem, name 
 // channelStep sends a step on a connection to the id of the person on that
 // connection. The row is not a route step, and its key names the person.
 func (s *Service) channelStep(ctx context.Context, b *railBook, it InboxItem, name string, st notify.RailStep, step int) error {
-	if s.opts.Outbox == nil {
-		return fmt.Errorf("%w: no outbox", errNoStep)
-	}
-	person, _ := b.person(ctx, it.Workspace, name)
-	room := cmp.Or(st.To, person.ChannelID(st.Via))
-	if room == "" {
-		return fmt.Errorf("%w: %s has no address on %s", errNoStep, name, st.Via)
-	}
-	if s.opts.Router != nil {
-		if problem := s.opts.Router.ChannelProblem(st.Via, it.Workspace); problem != "" {
-			return fmt.Errorf("%w: %s on %s", errNoStep, problem, st.Via)
-		}
+	room, err := s.stepTo(ctx, b, it.Workspace, name, st)
+	if err != nil {
+		return err
 	}
 	opts := raiseOptsFromItem(it)
 	if err := s.named(ctx, &opts); err != nil {
@@ -425,13 +488,19 @@ func (s *Service) channelStep(ctx context.Context, b *railBook, it InboxItem, na
 	row, err := s.opts.Outbox.Enqueue(ctx, outbox.Row{
 		Kind: outbox.KindChannel, Purpose: outbox.PurposeAlert, WorkspaceID: it.Workspace,
 		Instance: st.Via, Room: room, Body: opts.pushText(link, label), Env: opts.notifyEnv(it.ID),
-		InboxID: it.ID, DedupeKey: fmt.Sprintf("alert/%s/%d/%s", it.ID, step, name),
+		InboxID: it.ID, DedupeKey: stepKey(it.ID, step, name),
 	})
 	if err != nil {
 		return err
 	}
 	s.firstAttempt(ctx, row.ID)
 	return nil
+}
+
+// stepKey is the outbox key of one step for one person. The mail of a step
+// has the same key.
+func stepKey(itemID string, step int, name string) string {
+	return fmt.Sprintf("alert/%s/%d/%s", itemID, step, name)
 }
 
 // firstAttempt sends an outbox row now, so the step has a short delay. The
@@ -522,10 +591,11 @@ func (s *Service) adminNames(ctx context.Context, itemIDs []string) ([]string, e
 }
 
 // silent says that the notice of an item has no sound: the person made the
-// group of the item quiet, or it is not urgent in the quiet hours.
+// group of the item quiet, or it is not urgent in the quiet hours. The mode
+// of a group is about jobs, so it does not count for direct news.
 func (b *railBook) silent(ctx context.Context, it InboxItem, name string, now time.Time) bool {
 	rail := b.rail(ctx, it.Workspace, name)
-	if group, ok := notify.GroupOf(it.AlertKind); ok && rail.Groups[group] == notify.ModeQuiet {
+	if group, ok := notify.GroupOf(it.AlertKind); ok && rail.Groups[group] == notify.ModeQuiet && !it.Signals.direct(name) {
 		return true
 	}
 	quiet, _ := rail.Quiet.Window(now)
@@ -616,7 +686,7 @@ func (b *railBook) rail(ctx context.Context, ws, name string) notify.Rail {
 // starts the row on the first app step of the order, because the kind is at
 // level inbox.
 func (b *railBook) start(ctx context.Context, name string, o RaiseOpts, at time.Time, inboxOnly bool) railStart {
-	rail := b.rail(ctx, o.WorkspaceID, name).For(string(o.Kind), o.Signals.AgentUrgent)
+	rail := b.rail(ctx, o.WorkspaceID, name).For(string(o.Kind), o.Signals.AgentUrgent, o.Signals.direct(name))
 	if inboxOnly {
 		for i, st := range rail.Order {
 			if st.Via == notify.ViaApp {

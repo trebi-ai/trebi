@@ -699,6 +699,7 @@ func (l testLayers) Global() notify.LayerValues {
 type chanSender struct {
 	mu    sync.Mutex
 	fail  bool
+	err   error // nil is a good send, unless fail is set
 	delay time.Duration
 	gate  chan struct{} // nil sends at once; else each send waits for close
 	rows  []outbox.Row
@@ -730,7 +731,7 @@ func (c *chanSender) Deliver(ctx context.Context, r outbox.Row) error {
 	if c.fail {
 		return outbox.Permanent{Err: errors.New("send failed")}
 	}
-	return nil
+	return c.err
 }
 
 func (c *chanSender) sent() []outbox.Row {

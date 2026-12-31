@@ -5,7 +5,10 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/trebi-ai/trebi/internal/alerts"
+	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/notify"
+	"github.com/trebi-ai/trebi/internal/outbox"
 	"github.com/trebi-ai/trebi/internal/tools"
 )
 
@@ -72,6 +75,7 @@ func TestNotifySendRoute(t *testing.T) {
 	r := startPersonRig(t)
 	_, ws, _ := doJSON(t, http.MethodPost, r.base+"/v1/workspaces", map[string]any{"path": t.TempDir(), "name": "house", "people": adminPeople("ops@example.com")})
 	wsID, _ := ws["id"].(string)
+	execAll(t, r.st, `INSERT INTO runs (id, status, harness, workspace_id, job_id, trace_id, updated_at, started_at) VALUES ('run_1', 'running', 'claude', '`+wsID+`', 'j', 't', 't', 't')`)
 	run := &tools.Actor{Kind: "agent", Job: "cmo", RunID: "run_1", WorkspaceID: wsID}
 	code, body := r.as(t, run, http.MethodPost, r.base+"/v1/notify/send", map[string]any{"title": "The filter is due", "text": "Order **two**.\n\n- now"})
 	ids, _ := body["ids"].([]any)
@@ -101,5 +105,71 @@ func TestNotifySendRoute(t *testing.T) {
 	}
 	if code, body := r.as(t, nil, http.MethodGet, r.base+"/v1/notify/digest?person=Nobody", nil); code != http.StatusNotFound {
 		t.Errorf("the digest of an unknown person: %d %v", code, body)
+	}
+}
+
+// chatPeople are the people of a workspace, each with chat as the only step.
+type chatPeople []string
+
+func (p chatPeople) Persons(context.Context, string) ([]audience.Person, error) {
+	out := make([]audience.Person, len(p))
+	for i, name := range p {
+		out[i] = audience.Person{Name: name, IDs: []string{"chat:" + name}, Role: audience.RoleAdmin,
+			Notify: &notify.Rail{Order: []notify.RailStep{{Via: "chat"}}}}
+	}
+	return out, nil
+}
+
+func (p chatPeople) AgentPeople(context.Context, string, string) ([]string, error) { return p, nil }
+
+func (p chatPeople) PlacePeople(context.Context, string, audience.Place, string) ([]string, error) {
+	return p, nil
+}
+
+type goodSender struct{}
+
+func (goodSender) Deliver(context.Context, outbox.Row) error { return nil }
+
+// TestNotifySendFromChat: news goes out at once to a person who is not in the
+// chat of the caller. This server has no email, so other news stays in the
+// Inbox. The Inbox does not show who is in the chat.
+func TestNotifySendFromChat(t *testing.T) {
+	a := newAudienceFixture(t)
+	ob := outbox.New(a.e.st)
+	ob.Register(outbox.KindChannel, goodSender{}, outbox.Policy{Attempts: 1})
+	svc := alerts.New(a.e.st, alerts.Options{People: chatPeople{"Emma", "Fritz", "Larco"}, Outbox: ob})
+	a.e.api.BindControlPlane(nil, nil, nil, nil, svc, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	execAll(t, a.e.st, `UPDATE audiences SET members = members || '`+"\n"+a.inst+`:99@lid' WHERE id = 'aud_fdm'`)
+	rig := &personRig{Server: a.e.api}
+	actor := func(kind, run, conv string) *tools.Actor {
+		return &tools.Actor{Kind: kind, RunID: run, Conversation: conv, Job: "asker", WorkspaceID: a.ws}
+	}
+	for _, tc := range []struct {
+		name  string
+		actor *tools.Actor
+		to    string
+		want  string
+	}{
+		{"the chat of another person", actor("agent", "run-emma", ""), "Fritz", "sent"},
+		{"a group with the person", actor("agent", "run-larco", ""), "Fritz", "inbox"},
+		{"a group without the person", actor("agent", "run-larco", ""), "Emma", "sent"},
+		{"a chat with an unknown member", actor("agent", "run-fritz", ""), "Emma", "inbox"},
+		{"the assistant of the admins", actor("assistant", "", "cui"), "Emma", "sent"},
+		{"a person at the CLI", nil, "Emma", "inbox"},
+	} {
+		code, body := rig.as(t, tc.actor, http.MethodPost, "/v1/notify/send", map[string]any{"workspace": a.ws, "title": "Come at eight", "to": []string{tc.to}})
+		people, _ := body["people"].([]any)
+		if code != http.StatusCreated || len(people) != 1 {
+			t.Fatalf("%s: %d %v", tc.name, code, body)
+		}
+		got, _ := people[0].(map[string]any)
+		if got["state"] != tc.want || got["person"] != tc.to || got["text"] == "" {
+			t.Errorf("%s: %v, want %s", tc.name, got, tc.want)
+		}
+		id, _ := got["inbox_id"].(string)
+		_, item := rig.as(t, nil, http.MethodGet, "/v1/inbox/"+id, nil)
+		if sig, _ := item["signals"].(map[string]any); sig == nil || sig["from"] != nil {
+			t.Errorf("%s: the item shows the chat: %v", tc.name, item["signals"])
+		}
 	}
 }

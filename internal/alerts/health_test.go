@@ -3,6 +3,7 @@ package alerts_test
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -359,7 +360,7 @@ func TestRequestReminder(t *testing.T) {
 		!strings.Contains(open[0].Title, title) || !strings.Contains(open[0].Body, "2 days") {
 		t.Fatalf("reminder %+v", open)
 	}
-	if want := (alerts.Signals{Payment: true, AgentUrgent: true}); open[0].Signals != want {
+	if want := (alerts.Signals{Payment: true, AgentUrgent: true}); !reflect.DeepEqual(open[0].Signals, want) {
 		t.Fatalf("reminder signals %+v", open[0].Signals)
 	}
 	if got, err := f.svc.Get(context.Background(), first[0].ID); err != nil || !got.Done || got.DoneBy != alerts.DoneBySystem {

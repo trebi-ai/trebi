@@ -382,6 +382,10 @@ type Options struct {
 	WaitingAfter    time.Duration
 	WaitingDisabled bool
 
+	// NoticeWait is the longest time that Notify waits for its sends. Zero
+	// uses 15 s.
+	NoticeWait time.Duration
+
 	// ApprovalQuestion returns the pending approval's question for the item
 	// body, or "". Nil leaves the body empty.
 	ApprovalQuestion func(ctx context.Context, runID string) string
@@ -540,6 +544,7 @@ type Service struct {
 	fronted    map[string]bool
 	chats      map[string]chatState
 	doneTurns  map[string]doneTurn
+	stepping   map[string]bool // the rows of the people whose step runs now
 	lastPrune  time.Time
 	lastHealth time.Time
 	doctorNext time.Time
@@ -622,6 +627,9 @@ func New(st *store.Store, opts Options) *Service {
 	if opts.StuckFactor <= 0 {
 		opts.StuckFactor = 5
 	}
+	if opts.NoticeWait <= 0 {
+		opts.NoticeWait = 15 * time.Second
+	}
 	return &Service{
 		st:         st,
 		log:        slog.Default().With("source", "alerts"),
@@ -636,6 +644,7 @@ func New(st *store.Store, opts Options) *Service {
 		fronted:    map[string]bool{},
 		chats:      map[string]chatState{},
 		doneTurns:  map[string]doneTurn{},
+		stepping:   map[string]bool{},
 		deliverCh:  make(chan deliverJob, deliverQueueSize),
 	}
 }

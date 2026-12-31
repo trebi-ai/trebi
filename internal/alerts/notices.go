@@ -445,7 +445,7 @@ func (s *Service) noticeNewItem(ctx context.Context, id string, people []ItemPer
 	var names []string
 	for _, p := range people {
 		owner = owner || p.Role == audience.RoleAdmin
-		st, ok := b.rail(ctx, it.Workspace, p.Name).For(it.AlertKind, it.Signals.AgentUrgent).StepFor(0)
+		st, ok := b.rail(ctx, it.Workspace, p.Name).For(it.AlertKind, it.Signals.AgentUrgent, it.Signals.direct(p.Name)).StepFor(0)
 		if ok && st.Via != notify.ViaApp {
 			names = append(names, p.Name)
 		}

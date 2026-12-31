@@ -34,8 +34,8 @@ func (s *Server) routeNotify(mux *http.ServeMux) {
 // return 503.
 func (s *Server) BindRouter(r *notify.Resolver) { s.router = r }
 
-// handleNotifySend puts news in the Inbox of people. It goes out with their
-// next digest. A run sends only from its own workspace and as its own agent.
+// handleNotifySend puts news in the Inbox of people and tells what happened for
+// each person. A run sends only from its own workspace and as its own agent.
 func (s *Server) handleNotifySend(w http.ResponseWriter, r *http.Request) {
 	if s.alerts == nil {
 		writeErr(w, http.StatusServiceUnavailable, "internal", "alerts are not running")
@@ -70,12 +70,55 @@ func (s *Server) handleNotifySend(w http.ResponseWriter, r *http.Request) {
 		}
 		n.ArtifactID = ref.ID
 	}
-	ids, err := s.alerts.Notify(r.Context(), n)
+	var err error
+	if n.From, err = s.noticeFrom(r.Context(), actor, ws.ID); err != nil {
+		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	res, err := s.alerts.Notify(r.Context(), n)
 	if err != nil {
 		writeInboxErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, map[string]any{"ids": ids})
+	writeJSON(w, http.StatusCreated, res)
+}
+
+// noticeFrom names the people of the chat of an actor. It names nobody for an
+// actor with no chat, and for a chat with a member that is no known person. A
+// job with no chat reads as each person of the workspace.
+func (s *Server) noticeFrom(ctx context.Context, actor tools.Actor, workspaceID string) ([]string, error) {
+	var viewer audience.Audience
+	switch {
+	case s.aud == nil:
+		return nil, nil
+	case actor.Kind == "assistant" && actor.Conversation != "":
+		v, err := s.conv.Viewer(ctx, workspaceID, actor.Conversation)
+		if err != nil {
+			return nil, err
+		}
+		viewer = v
+	case (actor.Kind == "agent" || actor.Kind == "job") && actor.RunID != "":
+		run, err := s.runs.Get(ctx, actor.RunID)
+		if err != nil {
+			return nil, fmt.Errorf("caller run %s: %w", actor.RunID, err)
+		}
+		if viewer, err = s.runs.ViewerOf(ctx, run); err != nil {
+			return nil, err
+		}
+	}
+	people, err := s.aud.People(ctx, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, m := range people.Resolve(viewer).Members {
+		p, ok := people.Lookup(people.Name(m))
+		if !ok {
+			return nil, nil
+		}
+		names = append(names, p.Name)
+	}
+	return names, nil
 }
 
 // noticeSender puts the run of an actor on a notice. The refusal is empty

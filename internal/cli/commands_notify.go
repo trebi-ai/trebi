@@ -29,14 +29,14 @@ func notifyCommand() *cli.Command {
 		Usage: "tell people news in the Inbox, show and send the digest, and show the alert routes and levels",
 		Commands: []*cli.Command{
 			{
-				Name: "send", Usage: "put news in the Inbox of people; it goes out with their next digest and makes no email of its own",
+				Name: "send", Usage: "put news in the Inbox of people and tell what happened for each person; news from a chat that the person is not in goes out at once, and other news goes out with the next digest",
 				Flags: []cli.Flag{
 					&cli.StringFlag{Name: "title", Usage: "one line that tells the news"},
 					&cli.StringFlag{Name: "text", Usage: "the details, in Markdown"},
 					&cli.StringFlag{Name: "artifact", Usage: "a page that the item opens: an id, a name, or name@n"},
 					&cli.StringSliceFlag{Name: "to", Usage: "a person of the workspace; repeat for more (default: the people of the agent)"},
 					&cli.StringFlag{Name: "key", Usage: "replace the open item that has the same key"},
-					&cli.BoolFlag{Name: "urgent", Usage: "send a push now"},
+					&cli.BoolFlag{Name: "urgent", Usage: "send a notice to the app now, also in quiet hours"},
 					&cli.StringFlag{Name: "workspace", Aliases: []string{"w"}, Usage: "workspace name or id (default in a run: its workspace)"},
 					&cli.StringFlag{Name: "agent", Usage: "the agent that tells the news (default in a run: its agent)"},
 					&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
@@ -107,8 +107,14 @@ func runNotifySend(_ context.Context, c *cli.Command) error {
 		spec.Workspace = resolveWorkspaceHint(c, w)
 	}
 	return show(c, spec.Build(), func(w io.Writer, body struct {
-		IDs []string `json:"ids"`
+		IDs    []string `json:"ids"`
+		People []struct {
+			Text string `json:"text"`
+		} `json:"people"`
 	}) error {
+		for _, p := range body.People {
+			fmt.Fprintln(w, p.Text)
+		}
 		fmt.Fprintf(w, "in the Inbox: %s\n", strings.Join(body.IDs, ", "))
 		return nil
 	})

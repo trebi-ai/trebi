@@ -171,7 +171,7 @@ func (s *Service) sendDigest(ctx context.Context, b *railBook, m mailbox, at, no
 		if it == nil {
 			continue
 		}
-		rail := b.rail(ctx, r.ws, r.person).For(it.AlertKind, it.Signals.AgentUrgent)
+		rail := b.rail(ctx, r.ws, r.person).For(it.AlertKind, it.Signals.AgentUrgent, it.Signals.direct(r.person))
 		if err := s.advanceRail(ctx, r.railRow, rail, it, false, now, RailDaily); err != nil {
 			return err
 		}
@@ -248,7 +248,7 @@ func (s *Service) digestText(ctx context.Context, b *railBook, m mailbox, now ti
 			return email.Digest{}, err
 		}
 		if it == nil || seen[it.ID] || (!it.NeedsAction && !isNew(r)) ||
-			len(b.rail(ctx, r.ws, r.person).For(it.AlertKind, false).Order) == 0 {
+			len(b.rail(ctx, r.ws, r.person).For(it.AlertKind, false, it.Signals.direct(r.person)).Order) == 0 {
 			continue
 		}
 		seen[it.ID] = true

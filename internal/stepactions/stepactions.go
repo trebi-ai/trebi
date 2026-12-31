@@ -215,7 +215,9 @@ func (s *Service) notice(ctx context.Context, c runs.ActionCall, a connectors.St
 		n.Title, _ = in["title"].(string)
 		n.Text, _ = in["text"].(string)
 		n.Urgent, _ = in["urgent"].(bool)
-		ids, err = s.Alerts.Notify(ctx, n)
+		var res alerts.NoticeResult
+		res, err = s.Alerts.Notify(ctx, n)
+		ids = res.IDs
 	}
 	switch {
 	case errors.Is(err, alerts.ErrInvalid):

@@ -152,14 +152,16 @@ func Effective(r *Rail, canShow bool) Rail {
 // steps that the item takes. A group that is off gives no step, and a group
 // in the digest gives the digest only. News of a job goes to the digest. The
 // app comes first when the news is urgent, or when the person chose now or
-// quiet for the group.
-func (r Rail) For(kind string, urgent bool) Rail {
+// quiet for the group. direct is news from the chat of another person: it
+// keeps the full order, and only off stops it.
+func (r Rail) For(kind string, urgent, direct bool) Rail {
 	group, _ := GroupOf(kind)
 	mode := r.Groups[group]
 	digest := RailStep{Via: ViaEmail, Daily: true}
 	switch {
 	case mode == ModeOff:
 		r.Order = nil
+	case group == GroupJobs && direct:
 	case group == GroupJobs && (urgent || mode == ModeNow || mode == ModeQuiet):
 		r.Order = []RailStep{{Via: ViaApp}, digest}
 	case group == GroupJobs, mode == ModeDaily:
