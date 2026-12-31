@@ -1207,9 +1207,9 @@ func ParseBytes(filePath string, data []byte) (*Job, error) {
 		AlertsSet:      alertsSet,
 	}
 	if link != nil {
+		link.ownSteps = len(j.Steps) > 0 || len(j.Outputs) > 0 || j.OnFail != ""
 		j.Link, j.Notes, j.Prompt = link, j.Prompt, ""
-	}
-	if j.IsSteps() {
+	} else if j.IsSteps() {
 		j.Notes, j.Prompt = j.Prompt, ""
 	}
 	j.setID(fm.ID)

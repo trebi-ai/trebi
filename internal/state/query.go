@@ -217,7 +217,7 @@ func (s *Store) fetch(ctx context.Context, where string, args []any, orderBy str
 // plan checks q and parses its sort, cursor, limit, and Where.
 func (q Query) plan() (queryPlan, error) {
 	var p queryPlan
-	if err := checkCollection(q.Collection); err != nil {
+	if err := CheckCollection(q.Collection); err != nil {
 		return p, err
 	}
 	var err error

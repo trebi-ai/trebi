@@ -20,12 +20,12 @@ import (
 // stepCols is the select list that scanStep reads.
 const stepCols = `SELECT run_id, step_id, try, idx, type, status, end_reason, exit_code, started_at, ended_at, duration_ms,
 	COALESCE(outputs_json,''), error, log_bytes, log_truncated, out_bytes, out_truncated, retry_at, visor_session_id,
-	child_run_id, COALESCE(child_queue_id,''), copied_from, COALESCE(match_json,''), request_id, waiting, held_id, refused_json`
+	child_run_id, COALESCE(child_queue_id,''), copied_from, COALESCE(match_json,''), request_id, waiting, held_id, refused_json, COALESCE(item_json,'')`
 
 // RunSteps lists the tries of the steps of a run, in the order of the plan and
 // of the tries.
 func (s *Service) RunSteps(ctx context.Context, runID string) ([]RunStep, error) {
-	out, err := s.stepsOf(ctx, []string{runID})
+	out, err := s.stepsOf(ctx, []string{runID}, "")
 	return out[runID], err
 }
 
@@ -62,10 +62,27 @@ func (s *Service) StepStdout(ctx context.Context, runID, stepID string, try int)
 	return s.stepFile(ctx, runID, stepID, try, home.RunStepOutPath)
 }
 
-// FirstFailedStep gives the step of the last row that failed with no try after
-// it, else the step of the last running row (the run limit or a restart ended
-// that run). It is false when there is none.
-func FirstFailedStep(rows []RunStep) (string, bool) { return failedStep(rows, true) }
+// FirstFailedStep gives the first step that failed and stopped the run, else
+// the last step that failed, else the step of the last running row (the run
+// limit or a restart ended that run). It is false when there is none.
+func FirstFailedStep(steps job.Steps, rows []RunStep) (string, bool) {
+	return failedStep(steps, rows, true)
+}
+
+// RetryStep gives the step where a plain retry of a failed run starts: the
+// first failed step. After a quiet end only steps with always() ran and the
+// steps between have no row, so the retry starts at the first step.
+func RetryStep(steps job.Steps, rows []RunStep) (string, bool) {
+	id, ok := FirstFailedStep(steps, rows)
+	if !ok {
+		return "", false
+	}
+	_, failed, _ := steps.Get(id)
+	if i, quiet := (StepRunPlan{Steps: steps}).quietEnd(rows); quiet && i < failed {
+		return steps[0].ID, true
+	}
+	return id, true
+}
 
 // fillStepSummaries sets Steps on each step run of list. It reads the plans
 // and the rows of all of them in one query each.
@@ -83,7 +100,7 @@ func (s *Service) fillStepSummaries(ctx context.Context, list []*Run) error {
 	if err != nil {
 		return err
 	}
-	rows, err := s.stepsOf(ctx, ids)
+	rows, err := s.stepsOf(ctx, ids, `AND (type = '`+string(job.StepEach)+`' OR step_id NOT LIKE '%@%')`) // not the steps of an item
 	if err != nil {
 		return err
 	}
@@ -125,16 +142,17 @@ func (s *Service) insertStep(ctx context.Context, row RunStep, ev store.BusEvent
 
 // insertStepTx writes a new step row in the transaction of the caller.
 func insertStepTx(ctx context.Context, tx *sql.Tx, row RunStep) error {
-	args := append(append([]any{row.RunID, row.StepID, row.Try}, stepArgs(row)...), stepJSON(row.Refused))
+	args := append(append([]any{row.RunID, row.StepID, row.Try}, stepArgs(row)...), stepJSON(row.Refused), stepJSON(row.ItemData))
 	_, err := tx.ExecContext(ctx, `INSERT INTO run_steps (run_id, step_id, try, idx, type, status, end_reason, exit_code,
 		started_at, ended_at, duration_ms, outputs_json, error, log_bytes, log_truncated, out_bytes, out_truncated,
-		retry_at, visor_session_id, child_run_id, child_queue_id, copied_from, match_json, request_id, waiting, held_id, refused_json) VALUES (`+inMarks(len(args))+`)`, args...)
+		retry_at, visor_session_id, child_run_id, child_queue_id, copied_from, match_json, request_id, waiting, held_id, refused_json, item_json) VALUES (`+inMarks(len(args))+`)`, args...)
 	return err
 }
 
 // updateStep writes a step row with its bus row in one transaction. It gives
 // sql.ErrNoRows when the row is not there. RecordRefused alone writes
-// refused_json, so a row that the loop holds does not clear it.
+// refused_json, so a row that the loop holds does not clear it. item_json
+// never changes.
 func (s *Service) updateStep(ctx context.Context, row RunStep, ev store.BusEvent) error {
 	_, err := s.st.AppendEntity(ctx, func(tx *sql.Tx) error {
 		args := append(stepArgs(row), row.RunID, row.StepID, row.Try)
@@ -198,10 +216,10 @@ func (s *Service) stepQueueRow(ctx context.Context, row RunStep) (string, bool) 
 
 func scanStep(row rowScanner) (RunStep, error) {
 	var r RunStep
-	var kind, status, end, started, ended, errText, session, retry, outputs, match, refused sql.NullString
+	var kind, status, end, started, ended, errText, session, retry, outputs, match, refused, item sql.NullString
 	err := row.Scan(&r.RunID, &r.StepID, &r.Try, &r.Index, &kind, &status, &end, &r.ExitCode, &started, &ended, &r.DurationMS,
 		&outputs, &errText, &r.LogBytes, &r.LogTruncated, &r.OutBytes, &r.OutTruncated, &retry, &session,
-		&r.ChildRunID, &r.ChildQueueID, &r.CopiedFrom, &match, &r.RequestID, &r.Waiting, &r.HeldID, &refused)
+		&r.ChildRunID, &r.ChildQueueID, &r.CopiedFrom, &match, &r.RequestID, &r.Waiting, &r.HeldID, &refused, &item)
 	if err != nil {
 		return r, err
 	}
@@ -224,17 +242,19 @@ func scanStep(row rowScanner) (RunStep, error) {
 		_ = json.Unmarshal([]byte(match.String), r.Match)
 	}
 	r.Refused = parseRefused(refused.String)
+	_, r.Item = job.SplitItemStepID(r.StepID)
+	_ = json.Unmarshal([]byte(item.String), &r.ItemData) // a row of a step has no item data
 	return r, nil
 }
 
 // stepsOf lists the rows of each run of ids, in the order of the plan and of
-// the tries. A run with no rows has no entry.
-func (s *Service) stepsOf(ctx context.Context, ids []string) (map[string][]RunStep, error) {
+// the tries. A run with no rows has no entry. and is one more condition, or "".
+func (s *Service) stepsOf(ctx context.Context, ids []string, and string) (map[string][]RunStep, error) {
 	out := map[string][]RunStep{}
 	if len(ids) == 0 {
 		return out, nil
 	}
-	rows, err := s.st.DB().QueryContext(ctx, stepCols+` FROM run_steps WHERE run_id IN (`+inMarks(len(ids))+`) ORDER BY run_id, idx, try`, idArgs(ids)...)
+	rows, err := s.st.DB().QueryContext(ctx, stepCols+` FROM run_steps WHERE run_id IN (`+inMarks(len(ids))+`) `+and+` ORDER BY run_id, idx, try`, idArgs(ids)...)
 	if err != nil {
 		return nil, fmt.Errorf("step rows: %w", err)
 	}
@@ -293,6 +313,7 @@ func stepsSummary(plan StepRunPlan, rows []RunStep, status Status) StepsSummary 
 		switch {
 		case row.Status == StepRunning || (row.Status == StepFailed && row.RetryAt != nil):
 			sum.CurrentIndex, sum.CurrentName = i+1, stepLabel(st)
+			sum.countItems(st, latest)
 			if row.Try > 1 {
 				sum.RetriedName, sum.RetriedTry = sum.CurrentName, row.Try
 			}
@@ -302,23 +323,50 @@ func stepsSummary(plan StepRunPlan, rows []RunStep, status Status) StepsSummary 
 	}
 	// A try that still runs is a failed step only after the run ended: the
 	// run limit or a restart stopped it.
-	if id, ok := failedStep(rows, status.IsTerminal()); ok {
+	if id, ok := failedStep(plan.Steps, rows, status.IsTerminal()); ok {
 		if st, i, found := plan.Steps.Get(id); found {
 			sum.FailedIndex, sum.FailedName = i+1, stepLabel(st)
+			sum.countItems(st, latest)
 		}
 		sum.FailedStep, sum.FailedTries = id, latest[id].Try
+	}
+	if i, quiet := plan.quietEnd(rows); quiet && status == StatusSkipped {
+		sum.CheckIndex = i + 1
 	}
 	return sum
 }
 
+// countItems sets the item counts from the rows of the loop st. A step of
+// another type has none.
+func (sum *StepsSummary) countItems(st job.Step, latest map[string]RunStep) {
+	sum.Item, sum.Items, sum.ItemsFailed = 0, loopTotal(st, latest[st.ID]), 0
+	for n := 1; n <= sum.Items; n++ {
+		switch row, has := latest[job.ItemStepID(st.ID, n)]; {
+		case !has:
+			return
+		case row.Status == StepRunning:
+			sum.Item = n
+		case itemState(row) == "failed":
+			sum.ItemsFailed++
+		}
+	}
+}
+
 // failedStep is FirstFailedStep. A running row counts only when live is set.
-func failedStep(rows []RunStep, live bool) (string, bool) {
+func failedStep(steps job.Steps, rows []RunStep, live bool) (string, bool) {
 	id, running := "", ""
 	for _, r := range rows {
 		switch {
 		case r.Status == StepFailed && r.RetryAt == nil:
+			st, _, ok := steps.Get(r.StepID)
+			if !ok && r.Item > 0 {
+				continue // the row of the loop tells about its items
+			}
 			id = r.StepID
-		case r.Status == StepRunning:
+			if st.OnFail != job.OnFailContinue {
+				return id, true
+			}
+		case r.Status == StepRunning && r.Item == 0:
 			running = r.StepID
 		}
 	}

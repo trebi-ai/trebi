@@ -20,6 +20,7 @@ type ActionCall struct {
 	Step  job.Step
 	Try   int
 	Input map[string]any
+	Item  string // the name of the item, for a step of a loop
 	// RequestID is the id of the approval request that this call opens. Such
 	// a call never does the action.
 	RequestID string
@@ -33,14 +34,16 @@ type ActionResult struct {
 	Output        []byte
 	NeedsApproval bool
 	HeldID        string
+	Note          string // the result in the log of the step
 }
 
-// ActionError is a failed action. Final means no other try.
+// ActionError is a failed action. Final means no other try. Login means that
+// a person must log in; it is always final.
 type ActionError struct {
-	Text            string
-	ExitCode        *int
-	TimedOut, Final bool
-	Refused         *AccessEntry // the connection that the job does not have
+	Text                   string
+	ExitCode               *int
+	TimedOut, Final, Login bool
+	Refused                *AccessEntry // the connection that the job does not have
 }
 
 func (e *ActionError) Error() string { return e.Text }
@@ -103,9 +106,14 @@ func (r *stepRun) actionCall(ctx context.Context, st job.Step, row RunStep) (Act
 	if err != nil {
 		return ActionCall{}, err
 	}
-	sc := r.scope(rows)
-	in, err := st.InputValues(job.StdinValues{Inputs: r.run.Inputs, Declared: r.plan.Inputs, Steps: sc.Steps, Run: sc.Run})
-	return ActionCall{Run: r.run, Step: st, Try: row.Try, Input: in,
+	in, err := st.InputValues(r.stdin(r.scope(rows, st.ID)))
+	var item string
+	if loop, n := loopOf(r.plan.Steps, st.ID); n > 0 {
+		if data := latestRows(rows)[job.ItemStepID(loop.ID, n)].ItemData; data != nil {
+			item = data.Label
+		}
+	}
+	return ActionCall{Run: r.run, Step: st, Try: row.Try, Input: in, Item: item,
 		AfterTimeout: slices.ContainsFunc(rows, func(b RunStep) bool {
 			return b.StepID == st.ID && b.Try == row.Try-1 && b.EndReason == StepEndTimeout
 		})}, err
@@ -215,7 +223,10 @@ func (r *stepRun) endAction(ctx context.Context, c ActionCall, row RunStep, note
 	case forced != "":
 		row.final, result = true, row.Error
 	case errors.As(err, &failed):
-		row.final, end.TimedOut, end.Exit = failed.Final, failed.TimedOut, 1
+		row.final, end.TimedOut, end.Exit = failed.Final || failed.Login, failed.TimedOut, 1
+		if failed.Login {
+			forced = StepEndLogin
+		}
 		if failed.ExitCode != nil {
 			end.Exit = *failed.ExitCode
 		}
@@ -228,6 +239,8 @@ func (r *stepRun) endAction(ctx context.Context, c ActionCall, row RunStep, note
 		return r.spawnFail(ctx, row, stepSpawnText+err.Error(), true)
 	case res.HeldID != "":
 		row.HeldID, result = res.HeldID, heldSummary
+	case res.Note != "":
+		result = res.Note
 	}
 	names := make([]string, 0, len(c.Step.Inputs))
 	for _, in := range c.Step.Inputs {

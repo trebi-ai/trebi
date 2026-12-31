@@ -93,6 +93,21 @@ func (s *StyleYAML) Merge(base StyleYAML) StyleYAML {
 // job lists it next to managed connectors; no connection row backs it.
 const EmailConnector = "email"
 
+// RecordsConnector is the built-in connector name for the records of a job.
+// A step uses it with no entry in connectors.
+const RecordsConnector = "records"
+
+// NotifyConnector is the built-in connector name for the notifications of
+// Trebi. A step uses it with no entry in connectors.
+const NotifyConnector = "notify"
+
+// The actions of a records step.
+const (
+	RecordsKeepNew = "keep_new"
+	RecordsFind    = "find"
+	RecordsSave    = "save"
+)
+
 // KitYAML is an agent's reusable run configuration. Owned jobs may inherit
 // it; job-level values take precedence (plan A.10 and Part J). Connectors
 // merge: a job adds to the kit list.

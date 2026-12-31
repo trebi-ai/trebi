@@ -66,7 +66,7 @@ func TestScopeHidesConnection(t *testing.T) {
 
 	// Operations: a live source and an operation call are refused.
 	ops := connectors.NewOperations(s.svc, nil, nil, nil, nil)
-	if _, err := ops.List(ctx, s.b.ID, "src"); !errors.Is(err, connectors.ErrNotInScope) {
+	if _, err := ops.List(ctx, s.b.ID, "src", false); !errors.Is(err, connectors.ErrNotInScope) {
 		t.Fatalf("operation list: %v", err)
 	}
 	if _, err := ops.Call(ctx, connectors.CallOpts{Workspace: s.b.ID, Connection: "src", Operation: "rows"}); !errors.Is(err, connectors.ErrNotInScope) {

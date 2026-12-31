@@ -363,8 +363,9 @@ func (g *Ingress) decideProposalReply(ctx context.Context, msg IngressMessage, d
 
 // decideRequestReply answers the request of one inbox item. The first line
 // picks the decision; any other reply goes to the job as a message. A mail
-// reply cannot approve a send to people, and cannot pick an action of a
-// form with actions: Trebi answers with the link of the request.
+// reply cannot approve a send to people, cannot pick an action of a form
+// with actions, and cannot answer items: Trebi answers with the link of the
+// request.
 func (g *Ingress) decideRequestReply(ctx context.Context, msg IngressMessage, d RouteDecision, t *replyTarget) {
 	r, err := g.act.Request(ctx, t.requestID)
 	if err != nil {
@@ -372,7 +373,7 @@ func (g *Ingress) decideRequestReply(ctx context.Context, msg IngressMessage, d 
 		g.askReply(ctx, msg, d, t)
 		return
 	}
-	if len(r.Forms) != 1 || sendApproval(r) || actionForm(r) {
+	if len(r.Forms) != 1 || sendApproval(r) || actionForm(r) || r.Forms[0].Type == requests.TypeItems {
 		_, _ = g.act.Ask(ctx, d, msg, "", g.requestNotice(r)) // best effort notice
 		g.svc.LinkInbound(ctx, msg.ID, t.runID, "", t.inboxID)
 		return
@@ -391,8 +392,8 @@ func (g *Ingress) decideRequestReply(ctx context.Context, msg IngressMessage, d 
 }
 
 // requestNotice is the text that answers a mail reply that cannot answer
-// the request r: a send to people, a form with actions, or a request with
-// more forms.
+// the request r: a send to people, a form with actions, a form of items, or
+// a request with more forms.
 func (g *Ingress) requestNotice(r requests.Request) string {
 	var link, plain string
 	switch {
@@ -402,6 +403,9 @@ func (g *Ingress) requestNotice(r requests.Request) string {
 	case actionForm(r):
 		link, plain = "Open this link to pick what Trebi does with this mail: ",
 			"Open the request in Trebi to pick what Trebi does with this mail. A mail reply cannot pick the action."
+	case len(r.Forms) == 1:
+		link, plain = "Open this link to answer the request in Trebi: ",
+			"Open the request in Trebi to answer it. A mail reply cannot answer it."
 	default:
 		return fmt.Sprintf("This request has %d forms. Open the link to answer.", len(r.Forms))
 	}

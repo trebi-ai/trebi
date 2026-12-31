@@ -526,7 +526,7 @@ func TestApplyLinkNotes(t *testing.T) {
 		t.Fatal(err)
 	}
 	send := map[string]job.SendMode{"slack": job.SendDirect}
-	j.ApplyLink("Do it.", job.LinkDefaults{Connectors: []string{"slack"}, Send: send, Skills: []string{"tpl"}}, 4)
+	j.ApplyLink("Do it.", nil, job.LinkDefaults{Connectors: []string{"slack"}, Send: send, Skills: []string{"tpl"}}, 4)
 	if j.Prompt != "Do it.\n\n## Notes for this job\n\nNote." || !j.Link.Resolved || j.Link.Revision != 4 {
 		t.Fatalf("prompt %q link %+v", j.Prompt, j.Link)
 	}
@@ -574,7 +574,7 @@ func TestOwnerKitTemplateDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	policy := &job.SkillPolicyYAML{Review: true}
-	a.ApplyLink("Text.", job.LinkDefaults{
+	a.ApplyLink("Text.", nil, job.LinkDefaults{
 		Harness: job.HarnessSpec{Name: "claude"}, Connectors: []string{"email"}, Skills: []string{"tpl"}, SkillPolicy: policy,
 	}, 2)
 	kit := a.OwnerKit()

@@ -219,12 +219,12 @@ Launch one run of the job now. Trebi fills each input in this order: the `inputs
 - `skip_checks` (boolean, optional): passes the check steps of a job that runs steps. Each check step is `skipped` with the end reason `bypass`. The daemon ignores it for a job with a prompt.
 
 ### step_list
-List the steps of a job that runs steps. The reply is `{job, workspace, hash, steps, issues, open_changes}`. `open_changes` lists the open changes of the job, in the shape of the items of `step_changes`. Each step has `id`, `index` (1 is first), `name`, `type` (`command`, `check`, `prompt`, `job`, `ask`, or `action`), `run`, `match`, `extract`, `allow_exit`, `prompt`, `prompt_file`, `job`, `job_agent` (the agent that owns the called job), `ask`, `options`, `answer`, `no_answer`, `connection`, `action`, `harness`, `model`, `inputs` (name to its reference or its value as text), `input_values` (the inputs as the file has them, with lists and maps), `outputs`, `retry`, `timeout`, `on_fail`, `if`, `rules` (one plain sentence for each rule), and `used_by` (the steps that read a value of this step). `changed_by` is the newest open change that names the step, with `change_id`, `author_kind`, `author_name`, and `at`; it is null when no agent or the assistant changed it. `issues` lists the problems of the steps. A job that runs a prompt returns 409 `conflict`.
+List the steps of a job that runs steps. The reply is `{job, workspace, hash, steps, issues, open_changes}`. `open_changes` lists the open changes of the job, in the shape of the items of `step_changes`. Each step has `id`, `index` (1 is first), `name`, `type` (`command`, `check`, `prompt`, `job`, `ask`, `action`, or `each`), `run`, `match`, `extract`, `allow_exit`, `prompt`, `prompt_file`, `job`, `job_agent` (the agent that owns the called job), `ask`, `items`, `label`, `fields`, `options`, `options_from`, `answer`, `no_answer`, `while_waiting`, `connection`, `action`, `for_each`, `max`, `on_item_fail`, `steps` (the steps of an `each` step, in the same shape; `index` counts in the loop), `harness`, `model`, `inputs` (name to its reference or its value as text), `input_values` (the inputs as the file has them, with lists and maps), `outputs`, `retry`, `timeout`, `on_fail`, `if`, `rules` (one plain sentence for each rule), and `used_by` (the steps that read a value of this step). `changed_by` is the newest open change that names the step, with `change_id`, `author_kind`, `author_name`, and `at`; it is null when no agent or the assistant changed it. `issues` lists the problems of the steps. A job that runs a prompt returns 409 `conflict`.
 - `name` (string, required): job name.
 - `workspace` (string, optional): workspace id.
 
 ### step_show
-Read one step of a job, in the shape of an item of `step_list`. An unknown step returns 404 `not_found`.
+Read one step of a job, in the shape of an item of `step_list`. When a test of the step ended well, the reply also has `tested`: the output type of each value that the last such test gave, by name. Use it to declare the outputs of the step. An unknown step returns 404 `not_found`.
 - `name` (string, required): job name.
 - `step` (string, required): step id.
 - `workspace` (string, optional): workspace id.
@@ -238,30 +238,39 @@ A write by an agent or the assistant makes a change record; the reply has `chang
   - `id`: lowercase letters, digits, and `_`, at most 40 characters. Empty makes the id from `name`.
   - `name`: the name that a person reads.
   - `run`: the command of a command step. Give a command step exactly one output object on its last line when it declares `outputs`.
-  - `match`: a check. A step with `run` and `match` is a check step: the run goes on when the match is true, and is `skipped` when it is false. The match reads `event.exit` (the exit code), `event.stdout`, `event.stderr`, and `event.lines`. Write `event.exit === 0`, not `exit === 0`.
+  - `match`: a check. The run goes on when the match is true, and is `skipped` when it is false. After a false check, only the steps whose `if` calls `always()` run. With `run`, the match reads the command: `event.exit` (the exit code), `event.stdout`, `event.stderr`, and `event.lines`. Write `event.exit === 0`, not `exit === 0`. With no `run`, it is a check on a value: the match reads the steps before it, for example `steps.keep.count > 0`. Such a step starts no process and takes no `retry`, `timeout`, `inputs`, or `outputs`. Prefer it to a command that only looks at a value.
   - `extract`: reads the printed output of `run` as the outputs, for a text output.
   - `prompt`: the prompt of a prompt step. The owner agent runs it. `prompt_file` reads the prompt from a file of the job folder.
   - `job`: the name of a job of the workspace. The step waits for the outputs of that job.
-  - `ask`: the question of an ask step. The run waits until a person answers, then goes on at the next step. The step gives the outputs `answer` (`approve`, the option, the text, or `reject`) and `note`. After a Reject, only a step whose `if` reads `steps.<ask step>.` or calls `always()` runs; with no such step, the run ends as `skipped`. It needs the Pro plan: without it, the reply has the warning `plan_required`.
-  - `options`: 2 to 50 texts to pick from. `answer`: `text` when the person types the answer. With neither, the person approves or rejects.
-  - `no_answer`: `stop` (the default) or `reject`, for an ask step that gets no answer in its `timeout` (24 hours by default).
+  - `ask`: the question of an ask step. The run waits until a person answers, then goes on at the next step. The step gives the outputs `answer` (`approve`, the option, the text, or `reject`) and `note`. After a Reject, only a step whose `if` reads `steps.<ask step>.` or calls `always()` runs, or a step that reads `steps.<ask step>.rejected`. When no later step reads the answer, the run ends as `skipped`. It needs the Pro plan: without it, the reply has the warning `plan_required`.
+  - `items`: for an ask step, a reference to a list of an earlier step (`steps.<id>.<list>`), with at most 200 items. The person approves or rejects each item in one question. The outputs are `approved` and `rejected` (lists of the items, with the changed texts put in) and `note`. An empty list asks nothing and the run goes on. All items rejected is a Reject. `label` names an item, for example `{{ item.title }}`.
+  - `fields`: for an ask step, the texts that the person can change: names, or `{name, label, multiline}`. With `items`, a field is a key of each item. With no `items`, the question shows one draft: each field starts with the input of the same name, and the outputs are `answer`, `note`, and each field.
+  - `options`: 2 to 50 texts to pick from, or a reference to a list of an earlier step (`steps.<id>.<list>`). `step_list` gives the reference in `options_from`. `answer`: `text` when the person types the answer. With neither, the person approves or rejects.
+  - `no_answer`: `stop` (the default) or `reject`, for an ask step that gets no answer in its `timeout` (24 hours by default). With `items` and `reject`, the person can leave out items, and they count as rejected.
+  - `while_waiting`: `hold` (the default) or `release`, for an ask step. With `release`, the next runs of the job start while this run waits. After the answer, the run goes on at once and can overlap another run. The next run can ask about the same items, because `keep_new` saves nothing: save the items before the ask step.
   - `connection` and `action`: an action step. It does one action of a connection of the job or its agent, with no agent and no command. `connector.operations` lists the actions; its `inputs` are the fields of the action. A channel connection and `email` also have the action `send`. Its fields for a channel: `to` (a room id) or `person`, `text`, `format`, `attachments` (files of the workspace). Its fields for `email`: `to` (a list), `subject`, `text` (Markdown), `attachments`. The result is one object, and `outputs` picks its fields; `send` gives `sent`, `held`, `outbox_id`, `message_id`, and `inbox_id`. An action in the state `ask` waits for a person. A held message ends the step `ok`. A retry in the same run does not send a message two times. A wrong connection, action, or field is the issue `step_connection`, `step_action`, or `step_action_input`.
+  - A connection with an MCP server: `action` is the name of a tool, and `inputs` are its fields. `connector.operations` with `inspect` lists the tools. The result is the structured result of the tool, or its text as `text` and `count`; a JSON list is `items`, `text`, and `count`. An error of the tool uses one try. When the tool does not say that it only reads and Trebi cannot see how a call ended, the step fails with no other try.
+  - `connection: notify` with `action: send`: notifies the people of the job, with no entry in the connections of the job. Its fields are `title` (one line, required), `text` (Markdown), and `urgent` (`true` notifies now; without it, the news goes into the daily email). It gives `sent` and `ids`. A retry in the same run does not notify two times.
+  - `connection: records`: the built-in tables of the job, with no entry in the connections of the job. It takes no `outputs`. `keep_new` (`table`, `items`, `key`, `again_after`, `owner`) gives the items of a list that the table does not have, and writes nothing. `find` (`table`, `where`, `since`, `limit`, `owner`) gives rows, the newest first. `save` (`table`, `key`, `values`) writes one row, and each name in `key` must be in `values`. `keep_new` and `find` give `items` and `count`; `keep_new` gives also `total`. `owner` reads the table of another owner: the name of the agent of the job, or `<agent>/<job>` for a job of the same agent. Save an item only after its work is done.
+  - `for_each` and `steps`: does the same steps for each item of a list, one item after the other. `for_each` is `steps.<id>.<list>` of an earlier step, or `run.events` (the events that started the run). `steps` is a list of step objects with these same keys, at least one. A step in it reads `item.<field>` (or `item` for a list of plain values), the steps before the loop, and the earlier steps of the same item. It takes no `ask`, no other `for_each`, and no `on_fail: agent`. `label` names an item, for example `{{ item.org }}`. `max` is the most items of one run, 1 to 500 (default 50). `on_item_fail` is `continue` (the default) or `stop`. The step gives `done`, `failed`, and `results` (`{name, state, outputs}` for each item), and it fails when an item failed. Save each item as the last step in `steps`. A wrong loop is the issue `step_loop`.
   - `harness` and `model`: the agent tool and the model of a prompt step. The default is the agent of the job.
   - `inputs`: input name to a reference (`steps.<id>.<output>`, `inputs.<name>`, or `run.id`, `run.date`, `run.job`) or to a value. A value can be a list or a flat map of texts, numbers, and booleans. `{value: <value>}` gives a text that reads as a reference. The inputs of an ask step show with the question.
-  - `outputs`: output name to `{type, label, required, enum, format, min, max}`, as the `outputs` of `create`.
+  - `outputs`: output name to `{type, label, required, enum, format, min, max}`, as the `outputs` of `create`. The type `list` is a JSON list; only an output takes it, and it takes no `enum`, `format`, `min`, or `max`. `steps.<id>.<list>.count` is its length. Ids in a list must be text: a whole number above 2^53 loses digits.
   - `allow_exit`: the exit codes that count as success.
   - `retry`: `{attempts, delay, backoff, on_exit}` or one number of attempts. `attempts` is the total number of tries, 10 at most.
   - `timeout`: the time limit of the step, for example `20m`.
   - `on_fail`: `stop`, `continue`, or `agent`.
-  - `if`: a condition that reads the steps before it, for example `steps.triage.severity == "high"` or `failed()`.
+  - `if`: a condition that reads the steps before it, for example `steps.triage.severity == "high"` or `failed()`. `always()` runs the step also when the run stops early: after a failure, a false check, or a Reject. Use it for a last step. The run keeps its own end.
+  - `repairs`: the id of an earlier step with `on_fail: continue`. This step runs only when that step fails after all its tries. It gives each required output of that step with the same type, and later steps read them as `steps.<failed step>.<field>`. It takes no `if`.
   - `cwd` and `env`: the folder and the environment values of the command.
 - `after` (string, optional): put the step after this step id.
 - `before` (string, optional): put the step before this step id.
-- `to` (string, optional): `first` or `last`. With none of the three, the step goes last.
+- `to` (string, optional): `first` or `last`. With no position, the step goes last.
+- `in` (string, optional): the id of an `each` step. The step goes into its `steps`, last, or first with `to`. `after` and `before` also find a step in a loop.
 - `note` (string, optional): why the step changed. The job keeps it with the change.
 - `if_match` (string, optional): current hash from `step_list` or `show`; a stale value returns 412.
 - `workspace` (string, optional): workspace id.
-Examples of each type: a command step `{"id": "dump", "run": "pg_dump -Fc out.dump", "outputs": {"size": {"type": "integer"}}}`; a check step `{"id": "ready", "run": "pg_isready", "match": "event.exit === 0"}`; a prompt step `{"id": "triage", "prompt": "Read the tickets and set severity.", "outputs": {"severity": {"type": "string", "enum": ["none", "low", "high"]}}}`; a job step `{"id": "send", "job": "ops/notify", "inputs": {"title": "steps.triage.title"}}`; an ask step `{"id": "ask", "ask": "Open an issue for this error?", "no_answer": "stop"}`; an action step `{"id": "ticket", "connection": "github", "action": "create_issue", "inputs": {"title": "steps.triage.title", "labels": ["bug"]}, "outputs": {"number": {"type": "integer"}}}`.
+Examples of each type: a command step `{"id": "dump", "run": "pg_dump -Fc out.dump", "outputs": {"size": {"type": "integer"}}}`; a check step `{"id": "ready", "run": "pg_isready", "match": "event.exit === 0"}`; a prompt step `{"id": "triage", "prompt": "Read the tickets and set severity.", "outputs": {"severity": {"type": "string", "enum": ["none", "low", "high"]}}}`; a job step `{"id": "send", "job": "ops/notify", "inputs": {"title": "steps.triage.title"}}`; an ask step `{"id": "ask", "ask": "Open an issue for this error?", "no_answer": "stop"}`; an action step `{"id": "ticket", "connection": "github", "action": "create_issue", "inputs": {"title": "steps.triage.title", "labels": ["bug"]}, "outputs": {"number": {"type": "integer"}}}`; a records step `{"id": "keep", "connection": "records", "action": "keep_new", "inputs": {"table": "tickets", "items": "steps.dump.tickets", "key": ["id"]}}`; a step with an MCP tool `{"id": "failures", "connection": "warehouse", "action": "database", "inputs": {"action": "query", "input": {"query": "SELECT org, error FROM failures"}}, "outputs": {"rows": {"type": "list"}}}`; a step that notifies `{"id": "news", "connection": "notify", "action": "send", "inputs": {"title": "The sync is done", "urgent": true}}`; a check on a value `{"id": "any", "match": "steps.keep.count > 0"}`.
 
 ### step_set
 Change keys of one step. The daemon changes only these keys, so the other keys and the comments of the step stay. The reply is as `step_add`, and `changed` lists the keys that changed.
@@ -286,7 +295,7 @@ A write by an agent or the assistant makes a change record; the reply has `chang
 - `workspace` (string, optional): workspace id.
 
 ### step_move
-Move one step to another position. The reply is as `step_add`, and `index` is the new position. Give one of `after`, `before`, and `to`.
+Move one step to another position. The reply is as `step_add`, and `index` is the new position. Give one of `after`, `before`, and `to`, or `in` with or without `to`.
 
 A write by an agent or the assistant makes a change record; the reply has `change_id`. Give a `note` that says why.
 - `name` (string, required): job name.
@@ -294,6 +303,7 @@ A write by an agent or the assistant makes a change record; the reply has `chang
 - `after` (string, optional): put the step after this step id.
 - `before` (string, optional): put the step before this step id.
 - `to` (string, optional): `first` or `last`.
+- `in` (string, optional): the id of an `each` step: move the step into it. `after` a top-level step moves it out.
 - `note` (string, optional): why the step moved.
 - `if_match` (string, optional): current hash from `step_list` or `show`; a stale value returns 412.
 - `workspace` (string, optional): workspace id.
@@ -325,15 +335,18 @@ Test one saved step of a job that runs steps. A test runs the step for real. A s
 The test is a run with the role `test`. It shows on the job page only. It is in no run count, it sends no alert, and it wakes no agent. Its cost stays in the cost of the job. A paused job can be tested. The step runs also when its `if:` is false, and the first line of its log says so.
 
 The inputs of the step come from one of three sources:
-1. Type them in `inputs`. A key is an input name of the step, a full reference `steps.<id>.<field>`, or an input name of the job. A value for `steps.<id>.<field>` must fit the type of that output, else the reply is 400 `validation` and the message names the key.
+1. Type them in `inputs`. A key is an input name of the step, a full reference `steps.<id>.<field>`, `item` or `item.<field>` for a step in an `each` step, or an input name of the job. A value for `steps.<id>.<field>` must fit the type of that output, else the reply is 400 `validation` and the message names the key.
 2. `from_run`: the steps before the tested step are the rows of a past run of this job. The run must be of this job and must run steps, else 400 `validation`.
 3. `run_earlier`: the steps before the tested step run first, then the run stops.
+
+A test of an `each` step runs its first item only. A test of a step in it runs that step for one item. A test has no events, so an `each` step over `run.events` needs `from_run` or typed `item` values.
 
 Give `from_run` or `run_earlier`, not both. When a value that the step reads has no source, the reply is 400 `validation` with `details.missing`, the list of its references (for example `["steps.dump.path"]`). With `show`, the reply is 200 with the same `missing`.
 - `name` (string, required): job name.
 - `step` (string, required): step id.
 - `inputs` (object, optional): input name or reference to its typed value.
 - `from_run` (string, optional): the id of a past run of this job.
+- `item` (number, optional): with `from_run`, the item of that run for a step in an `each` step. The default is 1.
 - `run_earlier` (boolean, optional): run the steps before the tested step first.
 - `show` (boolean, optional): print what the step starts with, and run nothing. The reply is `{show: true, step, type, command, stdin, prompt, job, inputs, env, working_dir, if, if_result, missing}`. `env` holds names, never a value. `prompt` is the question of an ask step. An action step adds `connection`, `action`, `action_label`, `readonly`, and `state` (`on`, `ask`, or `off`; absent when the action is not known). `if_result` is null when the step has no `if:` or when a value that it reads is not there.
 - `wait_ms` (number, optional): wait for the test to end, up to 60000 ms. The reply is then `{run, step, show: false}` with the run as it is after the wait.
@@ -389,7 +402,7 @@ Make an unlinked job follow its template job again. The old text becomes the not
 - `move_to_notes` (boolean, optional): keep the own prompt as the notes of the job.
 
 ### template
-Compare one job with its template job. The reply has `linked`, `ref`, `job`, `revision`, `current_revision`, `changed_since`, `template_prompt`, `own_prompt`, `notes`, `suggested_triggers`, and `triggers_differ`. A job that was never linked returns `not_found`.
+Compare one job with its template job. The reply has `linked`, `ref`, `job`, `revision`, `current_revision`, `changed_since`, `template_prompt`, `own_prompt`, `template_steps`, `own_steps` (the steps of each side, empty for a job with a prompt), `notes`, `suggested_triggers`, and `triggers_differ`. A job that was never linked returns `not_found`.
 - `name` (string, required): job name.
 - `workspace` (string, optional): workspace id.
 

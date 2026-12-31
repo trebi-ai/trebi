@@ -628,7 +628,7 @@ func (r *reader) jobSpec() request.JobSpec {
 
 // stepPos reads the position keys of a step write.
 func (r *reader) stepPos() request.StepPos {
-	return request.StepPos{After: r.str("after"), Before: r.str("before"), To: r.str("to")}
+	return request.StepPos{After: r.str("after"), Before: r.str("before"), To: r.str("to"), In: r.str("in")}
 }
 
 // stepWrite reads the job, the workspace, and the guards of a step write.
@@ -965,7 +965,9 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 			"outputs": act("GET /v1/runs/{id}/outputs", Input{"id": "01ABC", "step": "triage"}, func(r *reader) request.HTTPRequest {
 				return mcpGet(request.BuildRunOutputsPath(r.reqStr("id"), r.str("step"), r.int("try")))
 			}),
-			"steps":    idGet("GET /v1/runs/{id}/steps", "id", "01ABC", request.BuildRunStepsPath),
+			"steps": actSamples("GET /v1/runs/{id}/steps", Input{"id": "01ABC"}, []Input{{"id": "01ABC", "item": 3.0}}, func(r *reader) request.HTTPRequest {
+				return mcpGet(request.BuildRunStepsPath(r.reqStr("id"), r.int("item")))
+			}),
 			"step_log": bound(act("GET /v1/runs/{id}/steps/{step}/log", Input{"id": "01ABC", "step": "upload"}, jobStepLogAction), true),
 			"message": actSamples("POST /v1/runs/{id}/message", Input{"id": "01ABC", "text": "ship it"}, []Input{{"id": "01ABC", "attachments": []any{"upl_01ABC"}}}, func(r *reader) request.HTTPRequest {
 				id := r.reqStr("id")
@@ -1086,8 +1088,23 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 					{"name": "nightly-sync", "definition": map[string]any{"id": "upload", "run": "./upload.sh"}, "after": "dump"},
 					{"name": "nightly-sync", "definition": map[string]any{"id": "upload", "run": "./upload.sh"}, "to": "first"},
 					{"name": "nightly-sync", "definition": map[string]any{"id": "ask", "ask": "Open an issue for this error?", "no_answer": "stop"}},
+					{"name": "nightly-sync", "definition": map[string]any{"id": "review", "ask": "Which tickets do we answer?", "items": "steps.dump.tickets",
+						"label": "{{ item.title }}", "fields": []any{map[string]any{"name": "reply", "label": "Reply", "multiline": true}},
+						"no_answer": "reject", "while_waiting": "release"}},
 					{"name": "nightly-sync", "definition": map[string]any{"id": "tell", "connection": "email", "action": "send",
 						"inputs": map[string]any{"to": []any{"sam@example.com"}, "subject": "The sync is done", "text": "{{ steps.dump.size }} rows"}}},
+					{"name": "nightly-sync", "definition": map[string]any{"id": "keep", "connection": "records", "action": "keep_new",
+						"inputs": map[string]any{"table": "tickets", "items": "steps.dump.tickets", "key": []any{"id"}}}},
+					{"name": "nightly-sync", "definition": map[string]any{"id": "failures", "connection": "warehouse", "action": "database",
+						"inputs":  map[string]any{"action": "query", "input": map[string]any{"query": "SELECT org, error FROM failures"}},
+						"outputs": map[string]any{"rows": map[string]any{"type": "list"}}}},
+					{"name": "nightly-sync", "definition": map[string]any{"id": "news", "connection": "notify", "action": "send",
+						"inputs": map[string]any{"title": "The sync is done", "text": "{{ steps.dump.size }} rows", "urgent": true}}},
+					{"name": "nightly-sync", "definition": map[string]any{"id": "each", "for_each": "steps.dump.tickets", "label": "{{ item.title }}",
+						"max": 20.0, "on_item_fail": "continue", "steps": []any{
+							map[string]any{"id": "cause", "prompt": "Find the cause of {{ item.error }}.", "outputs": map[string]any{"text": map[string]any{"type": "string"}}},
+						}}},
+					{"name": "nightly-sync", "definition": map[string]any{"id": "save", "run": "./save.sh {{ item.id }} {{ steps.cause.text }}"}, "in": "each"},
 				},
 				func(r *reader) request.HTTPRequest {
 					def := r.obj("definition")
@@ -1114,12 +1131,12 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				return request.BuildJobStepRemove(name, ws, step, confirm, o)
 			}),
 			"step_move": actSamples("POST /v1/jobs/{name}/steps/{id}/move", Input{"name": "nightly-sync", "step": "prune", "after": "upload"},
-				[]Input{{"name": "nightly-sync", "step": "prune", "before": "dump"}, {"name": "nightly-sync", "step": "prune", "to": "last"}},
+				[]Input{{"name": "nightly-sync", "step": "prune", "before": "dump"}, {"name": "nightly-sync", "step": "prune", "to": "last"}, {"name": "nightly-sync", "step": "prune", "in": "each", "to": "first"}},
 				func(r *reader) request.HTTPRequest {
 					step := r.reqStr("step")
 					pos := r.stepPos()
 					if pos == (request.StepPos{}) {
-						return r.fail(errors.New("give after, before, or to"))
+						return r.fail(errors.New("give after, before, to, or in"))
 					}
 					name, ws, o := r.stepWrite()
 					return request.BuildJobStepMove(name, ws, step, pos, o)
@@ -1145,6 +1162,7 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 			"step_test": actSamples("POST /v1/jobs/{name}/steps/{id}/test", Input{"name": "nightly-sync", "step": "upload", "show": true},
 				[]Input{
 					{"name": "nightly-sync", "step": "upload", "from_run": "01ABC"},
+					{"name": "nightly-sync", "step": "cause", "from_run": "01ABC", "item": 3.0},
 					{"name": "nightly-sync", "step": "upload", "run_earlier": true},
 					{"name": "nightly-sync", "step": "upload", "inputs": map[string]any{"path": "/tmp/dump.sql"}},
 				}, jobStepTestAction),
@@ -1940,8 +1958,8 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 			}, func(r *reader) request.HTTPRequest {
 				return request.BuildConnectorBind(r.connectorRef(), r.reqStr("workspace"), r.reqStr("room"), r.str("thread"), r.str("operator"))
 			}),
-			"operations": act("GET /v1/connectors/{ref}/operations", Input{"connector": "warehouse"}, func(r *reader) request.HTTPRequest {
-				return mcpGet(request.BuildOperationsListPath(r.connectorRef().Ref, r.str("workspace")))
+			"operations": act("GET /v1/connectors/{ref}/operations", Input{"connector": "warehouse", "inspect": true}, func(r *reader) request.HTTPRequest {
+				return mcpGet(request.BuildOperationsListPath(r.connectorRef().Ref, r.str("workspace"), r.flag("inspect")))
 			}),
 			"call": act("POST /v1/connectors/{ref}/operations/{op}/call",
 				Input{"connector": "warehouse", "operation": "query", "input": map[string]any{"sql": "select 1"}},
@@ -2190,10 +2208,15 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				}
 				return request.BuildRequestReport(id, idx)
 			}), false),
-			"answer": act("POST /v1/requests/{id}/answer", Input{
+			"answer": actSamples("POST /v1/requests/{id}/answer", Input{
 				"id": "01JB8ABC", "if_match": "3",
 				"forms": []any{map[string]any{"idx": float64(0), "decision": "approve", "action": "send", "note": "Ship it."}},
-			}, func(r *reader) request.HTTPRequest {
+			}, []Input{{
+				"id": "01JB8ABC",
+				"forms": []any{map[string]any{"idx": float64(0), "decision": "submit", "values": map[string]any{
+					"0": map[string]any{"decision": "approve", "fields": map[string]any{"reply": "Thanks, we fixed it."}},
+					"1": map[string]any{"decision": "reject"}}}},
+			}}, func(r *reader) request.HTTPRequest {
 				id := r.reqStr("id")
 				ifMatch := r.str("if_match")
 				var b request.RequestAnswerBody
@@ -3443,7 +3466,7 @@ func jobStepLogAction(r *reader) request.HTTPRequest {
 func jobStepTestAction(r *reader) request.HTTPRequest {
 	v := r.reqStrs("name", "step")
 	return request.BuildJobStepTest(v[0], r.str("workspace"), v[1], request.StepTest{
-		FromRun: r.str("from_run"), Inputs: r.obj("inputs"), RunEarlier: r.flag("run_earlier"), Show: r.flag("show"),
+		FromRun: r.str("from_run"), Item: r.int("item"), Inputs: r.obj("inputs"), RunEarlier: r.flag("run_earlier"), Show: r.flag("show"),
 		WaitMS: r.int("wait_ms"),
 	})
 }

@@ -2546,7 +2546,8 @@ func (s *Service) stampHarnessLimit(ctx context.Context, name string, exceeded b
 func (s *Service) applyIfRunning(ctx context.Context, opts *LaunchOpts) (string, *Run, error) {
 	// Overlap is per conversation (plan E.3): an empty key matches only runs
 	// with an empty key, so one busy chat does not block another. A test of
-	// a step is no live run of its job: a launch does not wait for it.
+	// a step is no live run of its job: a launch does not wait for it. A run
+	// that waits for a person with while_waiting: release does not count.
 	live, err := s.List(ctx, ListOpts{
 		Workspace:            opts.WorkspaceID,
 		Job:                  opts.JobID,
@@ -2554,6 +2555,7 @@ func (s *Service) applyIfRunning(ctx context.Context, opts *LaunchOpts) (string,
 		ConversationKey:      opts.ConversationKey,
 		ConversationKeyExact: true,
 		Roles:                []string{""},
+		Holding:              true,
 		Limit:                20,
 	})
 	if err != nil {

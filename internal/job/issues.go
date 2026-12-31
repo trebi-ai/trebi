@@ -49,6 +49,7 @@ const (
 	CodeStepsConflict     = "steps_conflict"
 	CodeOutputSource      = "output_source"
 	CodePlanRequired      = "plan_required"
+	CodeStepLoop          = "step_loop"
 
 	// Codes of a Job step against the job that it calls.
 	CodeStepJobMissing  = "step_job_missing"
@@ -157,8 +158,8 @@ func (j *Job) outputsIssues() IssueList {
 }
 
 // stepGives reports whether a step declares the job output name: a prompt,
-// command, or action step in its outputs block, an ask step with its answer or note, and
-// a job step when jobSteps is set.
+// command, or action step in its outputs block, an ask step with its answer or
+// note, a loop with its fixed outputs, and a job step when jobSteps is set.
 func (j *Job) stepGives(name string, jobSteps bool) bool {
 	for _, s := range j.Steps {
 		switch s.Type() {
@@ -166,7 +167,7 @@ func (j *Job) stepGives(name string, jobSteps bool) bool {
 			if jobSteps {
 				return true
 			}
-		case StepPrompt, StepCommand, StepAsk, StepAction:
+		case StepPrompt, StepCommand, StepAsk, StepAction, StepEach:
 			if _, ok := s.Gives().Get(name); ok {
 				return true
 			}
@@ -188,8 +189,8 @@ func (j *Job) stepsIssues() IssueList {
 		switch {
 		case j.Kind != "job":
 			out = append(out, Issue{Path: "steps", Code: CodeStepsConflict, Severity: SeverityError, Message: "steps belong in a job; an agent has no steps"})
-		case j.Link != nil:
-			out = append(out, Issue{Path: "steps", Code: CodeStepsConflict, Severity: SeverityError, Message: "a job that follows a template has no steps; unlink it first"})
+		case j.Link != nil && j.Link.ownSteps:
+			out = append(out, Issue{Path: "steps", Code: CodeStepsConflict, Severity: SeverityError, Message: "the steps come from the template; unlink the job to change them"})
 		}
 		if !isSteps && j.Runtime != "" {
 			out = append(out, Issue{Path: "steps", Code: CodeStepsConflict, Severity: SeverityError, Message: "a job with runtime: " + j.Runtime + " cannot hold steps; remove the runtime key"})
@@ -203,11 +204,17 @@ func (j *Job) stepsIssues() IssueList {
 }
 
 // stepJobIssues checks the keys of a step job that need a conversation or a
-// harness at the job level.
+// harness at the job level. They are only warnings when the steps come from a
+// template: an update of the template must not stop the job.
 func (j *Job) stepJobIssues() IssueList {
 	var out IssueList
+	fromTemplate := j.Link != nil && j.Link.Sources["steps"] == ChoiceTemplate
 	add := func(path, msg string) {
-		out = append(out, Issue{Path: path, Code: CodeStepsConflict, Severity: SeverityError, Message: msg})
+		sev := SeverityError
+		if fromTemplate {
+			sev, msg = SeverityWarning, "the job runs the steps of its template, so "+path+" has no effect"
+		}
+		out = append(out, Issue{Path: path, Code: CodeStepsConflict, Severity: sev, Message: msg})
 	}
 	if j.Harness != "" {
 		add("harness", "a step job has no harness; set the harness on the prompt step")
@@ -407,7 +414,7 @@ func (j *Job) promptIssues(routed bool) IssueList {
 func (j *Job) stepInputIssues() IssueList {
 	var out IssueList
 	used := map[string]bool{}
-	for _, s := range j.Steps {
+	for _, s := range j.Steps.All() {
 		refs, _ := s.refs()
 		for _, r := range refs {
 			if r.scope == "inputs" {
@@ -415,11 +422,12 @@ func (j *Job) stepInputIssues() IssueList {
 			}
 		}
 		// The prompt or the question also reads an input of the job by its name.
-		_, text := s.text()
-		parts, _ := PromptRefs(text)
-		for _, r := range parts {
-			if r.Path == "" {
-				used[r.Scope] = true
+		for _, t := range s.texts() {
+			parts, _ := t.refs(false)
+			for _, r := range parts {
+				if r.Path == "" {
+					used[r.Scope] = true
+				}
 			}
 		}
 	}

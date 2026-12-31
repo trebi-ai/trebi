@@ -232,6 +232,28 @@ func TestEmailReplyRefusesActionForm(t *testing.T) {
 	}
 }
 
+// TestEmailReplyRefusesItems proves that a mail reply decides nothing on a
+// form of items: Trebi answers with the link of the request.
+func TestEmailReplyRefusesItems(t *testing.T) {
+	t.Parallel()
+	s := testService(openEmailStore(t))
+	s.SetPublicURL("http://mbp:7433")
+	items := requests.Form{Type: requests.TypeItems, Allow: []requests.Decision{requests.DecisionSubmit, requests.DecisionReject},
+		Payload: requests.Payload{Items: []requests.Item{{ID: "0", Label: "Acme"}, {ID: "1", Label: "Bolt"}}}}
+	target := &replyTarget{inboxID: "in1", alertKind: "request", requestID: "R1", runID: "run-1", isItem: true}
+	for _, text := range []string{"approve", "reject", "Later."} {
+		acts := &fakeActions{env: testRouteEnv(), request: requests.Request{ID: "R1", RunID: "run-1", Source: requests.SourceStep, Forms: []requests.Form{items}}}
+		NewIngress(s, connectors.New(s.st, nil, nil), acts, time.Minute, false).
+			applyItemReply(t.Context(), IngressMessage{ID: "m-" + text, From: "ops@example.com", Text: text}, RouteDecision{}, target)
+		if len(acts.answers) != 0 || len(acts.messages) != 0 {
+			t.Fatalf("%q: answers %+v messages %v", text, acts.answers, acts.messages)
+		}
+		if len(acts.asks) != 1 || acts.asks[0] != "Open this link to answer the request in Trebi: http://mbp:7433/run/run-1?tab=session&request=R1" {
+			t.Fatalf("%q: asks %v", text, acts.asks)
+		}
+	}
+}
+
 // TestConversationReplyGoesToOperator sends a reply on an agent thread to
 // that agent; a refused reply raises an inbox item.
 func TestConversationReplyGoesToOperator(t *testing.T) {

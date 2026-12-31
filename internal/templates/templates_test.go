@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"os"
@@ -24,6 +25,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/registry"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/storetest"
+	"gopkg.in/yaml.v3"
 )
 
 type fakeRoots map[string]string
@@ -186,6 +188,176 @@ func TestLoadRejects(t *testing.T) {
 	}
 	if _, err := LoadFS(fstest.MapFS{}, "t"); err == nil {
 		t.Fatal("a folder with no TEMPLATE.md loads")
+	}
+}
+
+const stepJobYAML = `connectors: [github, warehouse, browser]
+inputs:
+  day: {type: string}
+steps:
+  - id: dump
+    name: Dump for {{agent_title}}
+    run: 'pg_dump {{ inputs.day }}'
+    env: {MODE: full}
+    outputs:
+      size: {type: integer, label: Size}
+      kind: {type: string, enum: [a, b]}
+  - {id: check, run: test -s x, match: exit === 0, if: steps.dump.size > 0}
+  - id: write
+    prompt: 'Write about {{input.goal}}. Size {{ steps.dump.size }}.'
+    outputs:
+      text: {type: string, format: multiline}
+  - id: post
+    connection: slack
+    action: send
+    inputs: {text: steps.write.text, about: 'Goal: {{input.goal}}', list: [1, steps.dump.size]}
+  - {id: issue, connection: github, action: create}
+  - {id: ok, ask: 'Is {{input.goal}} done?', options: ['{{input.goal}}', Later]}
+  - {id: call, job: other}
+  - {id: tell, connection: notify, action: send, inputs: {title: '{{input.goal}} is done', text: steps.write.text}}
+  - id: rows
+    connection: warehouse
+    action: database
+    inputs: {action: query, input: {query: SELECT 1}}
+    outputs:
+      rows: {type: list}
+  - id: page
+    connection: browser
+    action: run_script
+    inputs: {url: 'https://example.com', values: {goal: '{{input.goal}}'}, script: 'return document.title;'}
+  - id: review
+    ask: Which rows do we take?
+    items: steps.rows.rows
+    label: '{{input.goal}} {{ item.name }}'
+    fields: [{name: draft, label: 'Text for {{input.goal}}', multiline: true}]
+    while_waiting: release
+  - {id: pick, ask: 'Which one?', options: steps.rows.rows}
+  - id: each
+    for_each: steps.rows.rows
+    label: '{{agent_title}} {{ item.name }}'
+    steps: [{id: work, run: 'echo {{ item.name }}', cwd: sub, env: {MODE: full}}]
+outputs:
+  size: {type: integer}
+on_fail: agent`
+
+func TestLoadStepJob(t *testing.T) {
+	tpl, err := LoadFS(stepJob(stepJobYAML), "t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	j := tpl.JobNamed("j")
+	var types []job.StepType
+	for _, s := range j.Steps {
+		types = append(types, s.Type())
+	}
+	want := []job.StepType{job.StepCommand, job.StepCheck, job.StepPrompt, job.StepAction, job.StepAction, job.StepAsk, job.StepJob,
+		job.StepAction, job.StepAction, job.StepAction, job.StepAsk, job.StepAsk, job.StepEach}
+	if !reflect.DeepEqual(types, want) || j.Prompt != "Notes." || j.OnFail != job.OnFailAgent || len(j.Outputs) != 1 {
+		t.Fatalf("types %v job %+v", types, j)
+	}
+	// A person sees all that a step of a loop runs with.
+	views := StepViews(&job.Job{Steps: j.Steps})
+	if in := views[len(views)-1].Steps; len(in) != 1 || in[0].Run != "echo {{ item.name }}" || in[0].Cwd != "sub" || in[0].Env["MODE"] != "full" {
+		t.Fatalf("the view of the loop: %+v", in)
+	}
+	if b, err := json.Marshal(views[len(views)-1]); err != nil || strings.Count(string(b), `"cwd":"sub"`) != 1 {
+		t.Fatalf("the JSON of the loop: %s (%v)", b, err)
+	}
+	snap, err := encodeSnapshot(tpl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back Template
+	if err := json.Unmarshal(snap, &back); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := yaml.Marshal(back.JobNamed("j").Steps)
+	text, _ := yaml.Marshal(j.Steps)
+	if string(got) != string(text) || !reflect.DeepEqual(back.JobNamed("j").Outputs, j.Outputs) {
+		t.Fatalf("snapshot steps:\n%s\nwant:\n%s", got, text)
+	}
+}
+
+func TestLoadStepJobRejects(t *testing.T) {
+	step := func(keys string) string { return "steps:\n  - {id: a, " + keys + "}" }
+	loop := func(keys string) string {
+		return "steps:\n  - {id: each, for_each: run.events, steps: [{id: a, " + keys + "}]}"
+	}
+	for name, tc := range map[string]struct{ fm, path, msg string }{
+		"placeholder in run":      {step("run: 'echo {{input.goal}}'"), "steps.a.run", "{{input.goal}} does not work here; use an input of the step"},
+		"placeholder in match":    {step("run: x, match: 'stdout == \"{{agent_title}}\"'"), "steps.a.match", "use an input of the step"},
+		"placeholder in if":       {step("run: x, if: '\"{{input.goal}}\" == \"a\"'"), "steps.a.if", "use an input of the step"},
+		"placeholder in extract":  {step("run: x, extract: '\"{{input.goal}}\"', outputs: {v: {type: string}}"), "steps.a.extract", "use an input of the step"},
+		"placeholder in env":      {step("run: x, env: {A: '{{input.goal}}'}"), "steps.a.env.A", "use an input of the step"},
+		"placeholder in script":   {step("connection: slack, action: run_script, inputs: {script: 'x({{input.goal}})'}"), "steps.a.inputs.script", "use an input of the step"},
+		"placeholder in items":    {step("ask: Q, items: 'steps.{{input.goal}}.list'"), "steps.a.items", "use an input of the step"},
+		"placeholder in options":  {step("ask: Q, options: 'steps.{{input.goal}}.list'"), "steps.a.options", "use a"},
+		"placeholder in field":    {step("ask: Q, fields: [{name: '{{input.goal}}'}]"), "steps.a.fields[0].name", "use an input of the step"},
+		"secret in label":         {step("ask: Q, items: steps.b.list, label: '{{ secrets.KEY }}'"), "steps.a.label", "secret"},
+		"browser not listed":      {step("connection: browser, action: run_script, inputs: {script: x}"), "steps.a.connection", `the connection "browser" is not in the connectors`},
+		"secret in run":           {step("run: 'echo {{ secrets.KEY }}'"), "steps.a.run", "step a: a template step cannot read the secret KEY"},
+		"secret in env":           {step("run: x, env: {A: 'secret:KEY'}"), "steps.a.env.A", "step a: a template step cannot read the secret KEY"},
+		"secret in prompt":        {step("prompt: 'Use {{ secrets.KEY }}'"), "steps.a.prompt", "secret"},
+		"secret in question":      {step("ask: 'Use {{ secrets.KEY }}?'"), "steps.a.ask", "secret"},
+		"secret in input":         {step("run: x, inputs: {k: '{{ secrets.KEY }}'}"), "steps.a.inputs.k", "secret"},
+		"prompt file":             {step("prompt_file: p.md"), "steps.a.prompt_file", "step a: a template step cannot read a prompt file"},
+		"harness with steps":      {"harness: codex\n" + step("run: x"), "harness", "set the harness on the prompt step"},
+		"unknown step":            {step("run: x, inputs: {v: steps.b.size}"), "steps.a.inputs.v", "step a: reads a value from step b, which is not in this job"},
+		"unlisted connection":     {step("connection: notion, action: send"), "steps.a.connection", `step a: the connection "notion" is not in the connectors`},
+		"job not in the template": {step("job: gone"), "steps.a.job", `step a: the job "gone" is not in this template`},
+		"loop: placeholder":       {loop("run: 'echo {{input.goal}}'"), "steps.a.run", "use an input of the step"},
+		"loop: secret in run":     {loop("run: 'echo {{ secrets.KEY }}'"), "steps.a.run", "cannot read the secret KEY"},
+		"loop: secret in env":     {loop("run: x, env: {A: 'secret:KEY'}"), "steps.a.env.A", "cannot read the secret KEY"},
+		"loop: prompt file":       {loop("prompt_file: p.md"), "steps.a.prompt_file", "cannot read a prompt file"},
+		"loop: connection":        {loop("connection: notion, action: send"), "steps.a.connection", "is not in the connectors"},
+		"loop: job":               {loop("job: gone"), "steps.a.job", "is not in this template"},
+		"unknown step key":        {step("run: x, color: red"), "steps.a.color", "step a: "},
+		"output with no step":     {step("run: x") + "\noutputs: {v: {type: string}}", "outputs.v", "no step gives this output"},
+		"no step":                 {"steps: []", "steps", "add a step"},
+		"outputs with no steps":   {"outputs: {v: {type: string}}", "outputs", "outputs needs steps"},
+		"on_fail with no steps":   {"on_fail: agent", "on_fail", "on_fail needs steps"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := LoadFS(stepJob(tc.fm), "t")
+			var inv *InvalidError
+			if !errors.As(err, &inv) {
+				t.Fatalf("err = %v", err)
+			}
+			for _, is := range inv.Issues {
+				if is.Path == "jobs/j/JOB.md:"+tc.path && is.Severity == job.SeverityError && strings.Contains(is.Message, tc.msg) {
+					return
+				}
+			}
+			t.Fatalf("issues = %+v", inv.Issues)
+		})
+	}
+}
+
+func TestRenderSteps(t *testing.T) {
+	steps := job.Steps{
+		{ID: "a", Run: "echo {{input.goal}}", Env: map[string]string{"A": "{{input.goal}}"}},
+		{ID: "b", Prompt: "Do {{input.goal}} for {{agent_title}}."},
+		{ID: "c", Ask: "{{input.goal}} or {{input.gone}}?", Inputs: job.StepInputs{{Name: "x", Value: "{{input.goal}}"}},
+			Label: "{{agent_title}} {{ item.name }}", Fields: []job.AskField{{Name: "x", Label: "{{agent_title}}"}}},
+		{ID: "d", ForEach: "run.events", Steps: job.Steps{{ID: "e", Run: "echo {{input.goal}}"}, {ID: "f", Prompt: "Do {{input.goal}}."}}},
+	}
+	got, undeclared := RenderSteps(steps, RenderVars{
+		Inputs: map[string]string{"goal": "{{input.gone}}"}, AgentTitle: "Ann", Declared: map[string]bool{"goal": true},
+	})
+	if got[0].Run != "echo {{input.goal}}" || got[0].Env["A"] != "{{input.goal}}" {
+		t.Errorf("a raw text changed: %+v", got[0])
+	}
+	if got[1].Prompt != "Do {{input.gone}} for Ann." || got[2].Ask != "{{input.gone}} or ?" || got[2].Inputs[0].Value != "{{input.gone}}" {
+		t.Errorf("steps %+v", got)
+	}
+	if got[2].Label != "Ann {{ item.name }}" || got[2].Fields[0].Label != "Ann" || steps[2].Fields[0].Label != "{{agent_title}}" {
+		t.Errorf("label %q, fields %+v, source %+v", got[2].Label, got[2].Fields, steps[2].Fields)
+	}
+	if in := got[3].Steps; in[0].Run != "echo {{input.goal}}" || in[1].Prompt != "Do {{input.gone}}." || steps[3].Steps[1].Prompt != "Do {{input.goal}}." {
+		t.Errorf("the steps of a loop %+v, source %+v", in, steps[3].Steps)
+	}
+	if !reflect.DeepEqual(undeclared, []string{"gone"}) {
+		t.Errorf("undeclared %v", undeclared)
 	}
 }
 
@@ -632,5 +804,16 @@ func TestPatchJob(t *testing.T) {
 	}
 	if _, err := e.svc.PatchJob(ctx, Target{Source: SourceOfficial, Name: "research"}, "a", JobPatchOpts{Fields: map[string]any{"title": "X"}}); !errors.Is(err, ErrReadOnly) {
 		t.Fatalf("official: %v", err)
+	}
+}
+
+// stepJob is a template with one job that has the given frontmatter, and a
+// second job "other".
+func stepJob(fm string) fstest.MapFS {
+	return fstest.MapFS{
+		"TEMPLATE.md":         {Data: []byte("---\ntitle: T\ninputs:\n  - {key: goal}\ndefaults:\n  kit: {connectors: [slack]}\n---\n")},
+		"jobs/j/JOB.md":       {Data: []byte("---\n" + fm + "\n---\nNotes.\n")},
+		"jobs/other/JOB.md":   {Data: []byte("Do it.")},
+		"jobs/other/NOTES.md": {Data: []byte("x")},
 	}
 }

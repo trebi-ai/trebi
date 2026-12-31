@@ -97,6 +97,10 @@ const (
 	StdinJSON = "json"
 	StdinNone = "none"
 
+	// TypeAny is the type of a list item or of an object value with no rule.
+	// Only an action of Trebi has it.
+	TypeAny = "any"
+
 	OutputJSON = "json"
 	OutputCSV  = "csv"
 	OutputText = "text"
@@ -493,7 +497,9 @@ func (f InputField) normalize(v any) (any, string) {
 	case "array":
 		return f.normalizeArray(v)
 	case "object":
-		return normalizeObject(v)
+		return f.normalizeObject(v)
+	case TypeAny:
+		return v, ""
 	}
 	return nil, "unknown type " + strconv.Quote(f.Type)
 }
@@ -559,8 +565,8 @@ func (f InputField) normalizeArray(v any) (any, string) {
 }
 
 // normalizeObject accepts a flat map of scalar values with key names that
-// expand can put in argv.
-func normalizeObject(v any) (any, string) {
+// expand can put in argv. With items of any type, it accepts each map.
+func (f InputField) normalizeObject(v any) (any, string) {
 	mp, ok := v.(map[string]any)
 	if !ok {
 		ms, ok := v.(map[string]string)
@@ -571,6 +577,9 @@ func normalizeObject(v any) (any, string) {
 		for k, s := range ms {
 			mp[k] = s
 		}
+	}
+	if f.Items != nil && f.Items.Type == TypeAny {
+		return mp, ""
 	}
 	out := map[string]any{}
 	for k, x := range mp {
@@ -692,12 +701,11 @@ func (v *validator) operationInput(base string, op Operation) {
 		if !opNameRE.MatchString(name) {
 			v.add(field, "name must match "+opNameRE.String())
 		}
+		if f.Items != nil && f.Items.Type != "string" {
+			v.add(field+".items.type", "must be string")
+		}
 		switch f.Type {
-		case "string", "integer", "number", "boolean", "object":
-		case "array":
-			if f.Items != nil && f.Items.Type != "string" {
-				v.add(field+".items.type", "must be string")
-			}
+		case "string", "integer", "number", "boolean", "object", "array":
 		default:
 			v.add(field+".type", "must be string, integer, number, boolean, array, or object")
 		}

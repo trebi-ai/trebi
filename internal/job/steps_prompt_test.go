@@ -53,6 +53,16 @@ func TestRenderPrompt(t *testing.T) {
 	if _, err := job.RenderPrompt("{{ steps.dump.nope }}", v); !errors.Is(err, job.ErrCommandRef) {
 		t.Errorf("a value that no step gave: err = %v, want ErrCommandRef", err)
 	}
+	// A step in a loop reads its item. A field that is not there stops it.
+	each := job.PromptValues{Values: job.CommandValues{Item: map[string]any{"org": "Acme", "n": int64(3), "none": nil}}}
+	if got, err := job.RenderPrompt("{{ item.org }}: {{item.n}}, {{ item }}", each); err != nil || got != `Acme: 3, {"n":3,"none":null,"org":"Acme"}` {
+		t.Errorf("an item: %q, %v", got, err)
+	}
+	for _, text := range []string{"{{ item.nope }}", "{{ item.none }}"} {
+		if _, err := job.RenderPrompt(text, each); !errors.Is(err, job.ErrCommandRef) {
+			t.Errorf("%s: err = %v, want ErrCommandRef", text, err)
+		}
+	}
 	// With no inputs, a bare name stays.
 	got, err := job.RenderPrompt("See {{ severity }}", job.PromptValues{JobDir: "/j", WorkspaceDir: "/w"})
 	if err != nil || got != "See {{ severity }}" {

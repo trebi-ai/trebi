@@ -1,9 +1,14 @@
 package runs
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/trebi-ai/trebi/internal/job"
@@ -41,6 +46,31 @@ type RunStepView struct {
 	Connection string         `json:"connection"` // of an action step
 	Action     string         `json:"action"`
 	Tries      []StepTryView  `json:"tries"`
+	Items      []RunItemView  `json:"items,omitempty"` // of a loop step
+	ItemsTotal int            `json:"items_total,omitempty"`
+}
+
+// RunItemView is one item of a loop step, with the short state of its steps.
+// AtStep is the name of the step that runs or that failed.
+type RunItemView struct {
+	Item       int           `json:"item"` // 1-based
+	Name       string        `json:"name"`
+	Status     StepStatus    `json:"status"`
+	Error      string        `json:"error"`
+	AtStep     string        `json:"at_step"`
+	DurationMS int64         `json:"duration_ms"`
+	Steps      []RunItemStep `json:"steps"`
+}
+
+// RunItemStep is the short state of a step of an item. Step is its item id,
+// such as cause@3.
+type RunItemStep struct {
+	Step       string       `json:"step"`
+	Name       string       `json:"name"`
+	Type       job.StepType `json:"type"`
+	Status     StepStatus   `json:"status"`
+	Summary    string       `json:"summary"`
+	DurationMS int64        `json:"duration_ms"`
 }
 
 // StepTryView is one try of a step of a run. Stdout is the start of its
@@ -69,8 +99,10 @@ type StepTryView struct {
 // StepViews lists the steps of a run. A step run joins its plan with its
 // rows: a planned step with no row is pending while the run is live and
 // not_run after it. A run with no plan, an agent run that a when: gate
-// skipped, gives one view for each row.
-func (s *Service) StepViews(ctx context.Context, run *Run) ([]RunStepView, error) {
+// skipped, gives one view for each row. A loop step has its items in short
+// form. An item above 0 gives the steps of that item of each loop in place of
+// the steps of the plan.
+func (s *Service) StepViews(ctx context.Context, run *Run, item int) ([]RunStepView, error) { //nolint:gocyclo // one branch per kind of run and view
 	rows, err := s.RunSteps(ctx, run.ID)
 	if err != nil {
 		return nil, err
@@ -90,6 +122,54 @@ func (s *Service) StepViews(ctx context.Context, run *Run) ([]RunStepView, error
 		}
 		return out, nil
 	}
+	latest := latestRows(rows)
+	if item > 0 {
+		out := []RunStepView{}
+		for _, st := range plan.Steps {
+			if item > loopTotal(st, latest[st.ID]) {
+				continue
+			}
+			mine, err := s.loopRows(ctx, latest[st.ID], rows)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, s.stepViews(ctx, run, itemPlan(StepRunPlan{}, st, item), mine)...)
+		}
+		return out, nil
+	}
+	out := s.stepViews(ctx, run, *plan, rows)
+	for i, st := range plan.Steps {
+		if st.Type() != job.StepEach {
+			continue
+		}
+		mine, err := s.loopRows(ctx, latest[st.ID], rows)
+		if err != nil {
+			return nil, err
+		}
+		out[i].Items = itemViews(st, latest[st.ID], latestRows(mine), run.Status.IsTerminal())
+		if data := latest[st.ID].ItemData; data != nil {
+			out[i].ItemsTotal = data.Total
+		}
+		for _, row := range mine {
+			if row.Item > 0 && row.Waiting {
+				out[i].RequestID, out[i].Waiting = row.RequestID, true
+			}
+		}
+	}
+	return out, nil
+}
+
+// loopRows gives the rows of the run that ran the loop of row. A copied loop
+// has its items in the run that it copies.
+func (s *Service) loopRows(ctx context.Context, row RunStep, rows []RunStep) ([]RunStep, error) {
+	if row.CopiedFrom == "" {
+		return rows, nil
+	}
+	return s.RunSteps(ctx, row.CopiedFrom)
+}
+
+// stepViews joins the steps of plan with rows.
+func (s *Service) stepViews(ctx context.Context, run *Run, plan StepRunPlan, rows []RunStep) []RunStepView {
 	out := make([]RunStepView, 0, len(plan.Steps))
 	for _, p := range plan.Planned() {
 		v := RunStepView{Step: p.ID, Index: p.Index + 1, Name: p.Name, Type: p.Type, MaxTries: p.Tries, Connection: p.Connection, Action: p.Action,
@@ -121,7 +201,7 @@ func (s *Service) StepViews(ctx context.Context, run *Run) ([]RunStepView, error
 		s.fillChild(ctx, &v, newest)
 		out = append(out, v)
 	}
-	return out, nil
+	return out
 }
 
 // stepTryView reads one row with the start of its printed output. A copied
@@ -167,10 +247,16 @@ func StepSummary(p PlannedStep, newest RunStep) string {
 	switch answer, _ := newest.Outputs["answer"].(string); newest.EndReason {
 	case StepEndNoAnswer:
 		return "No answer"
-	case StepEndRejected:
-		return "Reject"
-	case StepEndAnswered:
+	case StepEndNoItems:
+		return "Nothing to ask"
+	case StepEndRejected, StepEndAnswered:
+		if approved, ok := newest.Outputs["approved"].([]any); ok {
+			rejected, _ := newest.Outputs["rejected"].([]any)
+			return fmt.Sprintf("%d approved, %d rejected", len(approved), len(rejected))
+		}
 		switch {
+		case newest.EndReason == StepEndRejected:
+			return "Reject"
 		case p.typed:
 			return "Text"
 		case answer == job.AnswerApprove:
@@ -181,8 +267,26 @@ func StepSummary(p PlannedStep, newest RunStep) string {
 	if newest.HeldID != "" {
 		return heldSummary
 	}
+	if newest.Type == job.StepEach && newest.Outputs != nil {
+		return job.RenderValue(newest.Outputs["done"]) + " done, " + job.RenderValue(newest.Outputs["failed"]) + " failed"
+	}
+	if p.Connection == job.RecordsConnector && newest.Status == StepOK {
+		return RecordsText(p.Action, newest.Outputs)
+	}
+	if p.onValue && newest.Match != nil && newest.Match.Error == "" {
+		var parts []string
+		for _, ref := range slices.Sorted(maps.Keys(newest.Match.Vars)) {
+			parts = append(parts, ref[strings.LastIndexByte(ref, '.')+1:]+" is "+newest.Match.Vars[ref])
+		}
+		if len(parts) > 0 {
+			return strings.Join(parts, ", ")
+		}
+	}
 	if len(newest.Outputs) == 1 {
 		for name, v := range newest.Outputs {
+			if list, ok := v.([]any); ok {
+				v = len(list)
+			}
 			return job.RenderValue(v) + " " + name
 		}
 	}
@@ -195,6 +299,56 @@ func StepSummary(p PlannedStep, newest RunStep) string {
 		return "Not true"
 	}
 	return ""
+}
+
+// RecordsText is the short result of a records step.
+func RecordsText(action string, outputs map[string]any) string {
+	count := job.RenderValue(outputs["count"])
+	switch {
+	case action == job.RecordsKeepNew:
+		return count + " new of " + job.RenderValue(outputs["total"])
+	case action == job.RecordsFind && count == "1":
+		return "1 row"
+	case action == job.RecordsFind:
+		return count + " rows"
+	}
+	return "Saved"
+}
+
+// itemViews lists the items of the loop st in short form. An item that did
+// not start has no steps.
+func itemViews(st job.Step, loopRow RunStep, latest map[string]RunStep, ended bool) []RunItemView {
+	none := StepPending
+	if ended {
+		none = StepNotRun
+	}
+	out := []RunItemView{}
+	for n := 1; n <= loopTotal(st, loopRow); n++ {
+		row, has := latest[job.ItemStepID(st.ID, n)]
+		v := RunItemView{Item: n, Status: none, Steps: []RunItemStep{}}
+		if !has {
+			out = append(out, v)
+			continue
+		}
+		v.Status, v.Error, v.DurationMS = originStatus(row), row.Error, row.DurationMS
+		if row.ItemData != nil {
+			v.Name = row.ItemData.Label
+		}
+		for _, p := range itemPlan(StepRunPlan{}, st, n).Planned() {
+			step := RunItemStep{Step: p.ID, Name: p.Name, Type: p.Type, Status: none}
+			if nested, has := latest[p.ID]; has {
+				step.Status, step.Summary, step.DurationMS = nested.Status, StepSummary(p, nested), nested.DurationMS
+				stops := p.OnFail != job.OnFailContinue || nested.EndReason == StepEndLogin
+				if nested.Status == StepRunning || v.AtStep == "" && v.Status == StepFailed && nested.Status == StepFailed && stops {
+					plain, _ := job.SplitItemStepID(p.ID)
+					v.AtStep = cmp.Or(p.Name, plain)
+				}
+			}
+			v.Steps = append(v.Steps, step)
+		}
+		out = append(out, v)
+	}
+	return out
 }
 
 // listOrEmpty gives list, or an empty list.

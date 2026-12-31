@@ -1,6 +1,7 @@
 package connectors_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,9 +15,12 @@ import (
 	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
 	"github.com/trebi-ai/trebi/internal/contacts"
+	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/journal"
+	"github.com/trebi-ai/trebi/internal/mcptest"
 	"github.com/trebi-ai/trebi/internal/outbox"
 	"github.com/trebi-ai/trebi/internal/runs"
+	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/workspaces"
 )
@@ -122,6 +126,13 @@ func TestGateAskCarriesCall(t *testing.T) {
 	needsApproval(t, ops, "gmail-work", "reply_send", long)
 	if q := ask.asks[2]; q.Summary != "To: a@x.com\n"+strings.Repeat("é", 150)+"..." || q.Call.Text != strings.Repeat("é", 300) {
 		t.Fatalf("long text: summary %q", q.Summary)
+	}
+	// A call for one item of a list names the item.
+	if _, err := ops.Call(ctx, connectors.CallOpts{Connection: "gmail-work", Operation: "search", RunID: "run_1", Agent: true, Item: "Acme"}); err == nil {
+		t.Fatal("a call for an item needs no approval")
+	}
+	if q := ask.asks[3]; q.Title != "Search mail from Gmail for Acme?" {
+		t.Fatalf("title = %q", q.Title)
 	}
 }
 
@@ -248,7 +259,7 @@ func TestOperations(t *testing.T) {
 	if err := ops.SetState(ctx, "warehouse", "rows", manifest.OpOn); err != nil {
 		t.Fatal(err)
 	}
-	list, err := ops.List(ctx, "", "warehouse")
+	list, err := ops.List(ctx, "", "warehouse", false)
 	if err != nil || len(list) != 4 || list[3].State != manifest.OpOff || list[3].Default != manifest.OpAsk {
 		t.Fatalf("list: %+v %v", list, err)
 	}
@@ -263,6 +274,140 @@ func TestOperations(t *testing.T) {
 	}
 	if err := ops.SetState(ctx, "warehouse", "nope", manifest.OpOn); !errors.Is(err, connectors.ErrNoOperation) {
 		t.Fatalf("unknown op: %v", err)
+	}
+}
+
+const mcpToken = "token-of-the-warehouse"
+
+func TestOperationsCallTool(t *testing.T) {
+	ctx := context.Background()
+	srv, _, ops, ask := mcpStack(t)
+	callErr := func(code int, timedOut bool, text string) func(error) bool {
+		return func(err error) bool {
+			var ce *connectors.CallError
+			return errors.As(err, &ce) && ce.ExitCode == code && ce.TimedOut == timedOut && strings.Contains(ce.Stderr, text)
+		}
+	}
+	is := func(want error) func(error) bool { return func(err error) bool { return errors.Is(err, want) } }
+	input := func(want string) func(error) bool {
+		return func(err error) bool {
+			var ie *manifest.InputError
+			return errors.As(err, &ie) && strings.Contains(err.Error(), want)
+		}
+	}
+	const hidden = "‹secret:WAREHOUSE_TOKEN›"
+	for _, tc := range []struct {
+		name, tool, run string
+		in              map[string]any
+		state           manifest.OpState
+		max             int
+		json, text      string
+		err             func(error) bool
+		calls           int64
+	}{
+		{name: "structure", tool: "database", in: map[string]any{"action": "query", "limit": "5", "tags": "a", "input": map[string]any{"query": "select 1"}}, calls: 1,
+			json: `{"got":{"action":"query","input":{"query":"select 1"},"limit":5,"tags":["a"]},"rows":[1,2]}`},
+		{name: "texts", tool: "text", text: "one\ntwo", calls: 1},
+		{name: "a text with a list", tool: "list", json: "[1, 2, 3]", calls: 1},
+		{name: "a secret in the result", tool: "whoami", text: "I am Bearer " + hidden, calls: 1},
+		{name: "an error of the tool", tool: "fail", err: callErr(1, false, "no such org for Bearer "+hidden), calls: 1},
+		{name: "an error of the server", tool: "refuse", err: callErr(1, false, "not today"), calls: 1},
+		{name: "a server that stops in the middle", tool: "drop", err: callErr(-1, true, ""), calls: 1},
+		{name: "too long", tool: "database", in: map[string]any{"action": "query"}, max: 5, err: is(connectors.ErrOperationTooLong), calls: 1},
+		{name: "off", tool: "text", state: manifest.OpOff, err: is(connectors.ErrOperationOff)},
+		{name: "no access", tool: "text", run: "run_ev", err: is(connectors.ErrConnectorNotKit)},
+		{name: "only checked messages", tool: "text", run: "run_send", err: func(err error) bool {
+			var ce *connectors.CheckedError
+			return errors.As(err, &ce)
+		}},
+		{name: "an unknown tool", tool: "fly", err: is(connectors.ErrNoOperation)},
+		{name: "a missing field", tool: "database", err: input("input.action: required")},
+		{name: "an unknown field", tool: "database", in: map[string]any{"action": "query", "size": 1}, err: input("input.size: unknown field")},
+		{name: "a wrong number", tool: "database", in: map[string]any{"action": "query", "limit": 900}, err: input("input.limit: maximum")},
+		{name: "a wrong nested value", tool: "database", in: map[string]any{"action": "query", "input": map[string]any{"query": 1}}, err: input("input.input: type")},
+		{name: "a wrong value of a shared type", tool: "database", in: map[string]any{"action": "query", "mode": "slow"}, err: input("input.mode: enum")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.state != "" {
+				if err := ops.SetState(ctx, "warehouse", tc.tool, tc.state); err != nil {
+					t.Fatal(err)
+				}
+				defer ops.SetState(ctx, "warehouse", tc.tool, manifest.OpOn) //nolint:errcheck // the next row fails
+			}
+			srv.Calls.Store(0)
+			res, err := ops.CallTool(ctx, connectors.CallOpts{Connection: "warehouse", Operation: tc.tool, Input: tc.in, RunID: cmp.Or(tc.run, "run_in"), Agent: true, MaxOutput: tc.max})
+			if tc.err == nil && err != nil || tc.err != nil && !tc.err(err) {
+				t.Fatalf("error = %v", err)
+			}
+			if string(res.Output) != tc.json || res.Text != tc.text || srv.Calls.Load() != tc.calls {
+				t.Fatalf("result = %s %q, %d calls", res.Output, res.Text, srv.Calls.Load())
+			}
+		})
+	}
+
+	if err := ops.SetState(ctx, "warehouse", "echo", manifest.OpAsk); err != nil {
+		t.Fatal(err)
+	}
+	long := strings.Repeat("x", 1000)
+	call := connectors.CallOpts{Connection: "warehouse", Operation: "echo", RunID: "run_in", Agent: true, Input: map[string]any{"text": long, "auth": mcpToken, "n": map[string]any{"sql": "a > 1"}}}
+	srv.Calls.Store(0)
+	var ae *connectors.ApprovalError
+	if _, err := ops.CallTool(ctx, call); !errors.As(err, &ae) || srv.Calls.Load() != 0 {
+		t.Fatalf("ask with no approval: %v, %d calls", err, srv.Calls.Load())
+	}
+	want := "auth: " + hidden + "\nn: {\"sql\":\"a > 1\"}\ntext: " + long
+	if q := ask.asks[0]; q.Summary != want || q.Call.Text != want || q.Call.Input["auth"] != hidden || q.Title != "echo from Warehouse?" {
+		t.Fatalf("ask = %+v", q)
+	}
+	ask.approved[ask.asked[0]] = true
+	if res, err := ops.CallTool(ctx, call); err != nil || srv.Calls.Load() != 1 || !strings.Contains(string(res.Output), hidden) {
+		t.Fatalf("ask with an approval: %s %v, %d calls", res.Output, err, srv.Calls.Load())
+	}
+	call.Input = map[string]any{"text": strings.Repeat("x", 300<<10)}
+	if _, err := ops.CallTool(ctx, call); !errors.Is(err, connectors.ErrApprovalTooLong) || len(ask.asks) != 1 {
+		t.Fatalf("long inputs: %v", err)
+	}
+
+	srv.Close()
+	if _, err := ops.CallTool(ctx, connectors.CallOpts{Connection: "warehouse", Operation: "text", RunID: "run_in"}); !errors.Is(err, connectors.ErrNotSent) {
+		t.Fatalf("a server that is off: %v", err)
+	}
+}
+
+// mcpProgram is an MCP server that is a program. The tool stop ends it.
+const mcpProgram = `#!/bin/sh
+while read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  answer() { printf '{"jsonrpc":"2.0","id":%s,%s}\n' "$id" "$1"; }
+  case "$line" in
+  *'"method":"initialize"'*) answer '"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"p","version":"1"}}' ;;
+  *'"method":"tools/list"'*) answer '"result":{"tools":[{"name":"hello","inputSchema":{"type":"object"}},{"name":"stop","inputSchema":{"type":"object"}}]}' ;;
+  *'"name":"hello"'*) sleep 0.2; answer '"result":{"content":[{"type":"text","text":"hi"}]}' ;;
+  *'"name":"stop"'*) exit 0 ;;
+  *) [ -z "$id" ] || answer '"error":{"code":-32601,"message":"no such method"}' ;;
+  esac
+done
+`
+
+func TestOperationsCallToolProgram(t *testing.T) {
+	ctx := context.Background()
+	_, _, svc := openStack(t)
+	bin := filepath.Join(t.TempDir(), "server")
+	if err := os.WriteFile(bin, []byte(mcpProgram), 0o755); err != nil { //nolint:gosec // test program
+		t.Fatal(err)
+	}
+	if _, err := svc.Create(ctx, inline("local", func(m *manifest.Manifest) {
+		m.Actions = &manifest.Actions{MCP: &manifest.MCPAction{Command: bin}}
+	})); err != nil {
+		t.Fatal(err)
+	}
+	ops := connectors.NewOperations(svc, nil, nil, nil, nil)
+	if res, err := ops.CallTool(ctx, connectors.CallOpts{Connection: "local", Operation: "hello"}); err != nil || res.Text != "hi" {
+		t.Fatalf("result = %+v %v", res, err)
+	}
+	var ce *connectors.CallError
+	if _, err := ops.CallTool(ctx, connectors.CallOpts{Connection: "local", Operation: "stop"}); !errors.As(err, &ce) || !ce.TimedOut {
+		t.Fatalf("a program that stops in the middle: %v", err)
 	}
 }
 
@@ -824,4 +969,29 @@ func needsApproval(t *testing.T, ops *connectors.Operations, name, op string, in
 	if !errors.As(err, &ae) || ae.RequestID != "req_1" {
 		t.Fatalf("call %s: %v", op, err)
 	}
+}
+
+// mcpStack is the connection warehouse with an MCP server and a secret. The run
+// run_in can use it, and run_send can use it only for checked messages.
+func mcpStack(t *testing.T) (*mcptest.Server, *connectors.Service, *connectors.Operations, *fakeAsker) {
+	t.Helper()
+	srv := mcptest.Start(t)
+	_, _, svc := openStack(t)
+	if err := secrets.Set("WAREHOUSE_TOKEN", mcpToken); err != nil {
+		t.Fatal(err)
+	}
+	e := inline("warehouse", func(m *manifest.Manifest) {
+		m.Title = "Warehouse"
+		m.Setup = &manifest.Setup{Inputs: []manifest.Input{{Name: "TOKEN", Label: "Token", Secret: true}}}
+		m.Actions = &manifest.Actions{MCP: &manifest.MCPAction{URL: srv.URL, Headers: map[string]string{"Authorization": "Bearer ${TOKEN}"}}}
+		m.Events = &manifest.Events{Protocol: manifest.ProtocolConnector, Command: "chat-cli serve", Types: []manifest.EventType{{Type: manifest.EventMessage}}}
+		m.Channel = &manifest.Channel{}
+	})
+	e.Inputs = map[string]string{"TOKEN": "secret:WAREHOUSE_TOKEN"}
+	if _, err := svc.Create(context.Background(), e); err != nil {
+		t.Fatal(err)
+	}
+	ask := &fakeAsker{approved: map[string]bool{}}
+	kit := fakeKit{"run_in": {Connectors: []string{"warehouse"}}, "run_send": {Connectors: []string{"warehouse"}, Send: map[string]job.SendMode{svc.IDOf("warehouse"): job.SendTrebi}}, "run_ev": {Trigger: "warehouse"}}
+	return srv, svc, connectors.NewOperations(svc, kit, ask, nil, nil), ask
 }

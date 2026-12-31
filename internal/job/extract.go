@@ -65,7 +65,7 @@ func (e *ExtractError) Error() string { return e.Message }
 // prompt read becomes an input of the new job, and the step becomes a Job
 // step that passes them.
 func (j *Job) ExtractStep(o ExtractOpts) (*Extraction, error) {
-	st, _, ok := j.Steps.Get(o.StepID)
+	st, loop, ok := j.Steps.Find(o.StepID)
 	if !ok {
 		return nil, ErrUnknownStep
 	}
@@ -79,14 +79,18 @@ func (j *Job) ExtractStep(o ExtractOpts) (*Extraction, error) {
 	if err != nil {
 		return nil, err
 	}
-	e := &extract{j: j, newName: o.Name, stepIn: slices.Clone(st.Inputs),
+	e := &extract{j: j, newName: o.Name, nested: loop.Type() == StepEach, stepIn: slices.Clone(st.Inputs),
 		taken: map[string]bool{"job_dir": true, "workspace_dir": true}, stepNames: map[string]bool{}, byRef: map[string]string{}}
 	for _, in := range st.Inputs {
 		e.taken[in.Name], e.stepNames[in.Name] = true, true
 		if in.Ref != "" {
 			e.byRef[in.Ref] = in.Name
 		}
-		e.inputs = append(e.inputs, j.stepInput(in))
+		field := j.stepInput(in)
+		if field.Type == InputList {
+			return nil, listRefused(in.Ref)
+		}
+		e.inputs = append(e.inputs, field)
 	}
 	prompt, err := e.rewrite(cmp.Or(o.PromptFileText, st.Prompt))
 	if err != nil {
@@ -151,6 +155,7 @@ func (j *Job) extractedWorkingDir(o ExtractOpts) string {
 type extract struct {
 	j         *Job
 	newName   string
+	nested    bool // the step runs for each item of a loop
 	inputs    Inputs
 	stepIn    StepInputs
 	taken     map[string]bool
@@ -170,7 +175,7 @@ func (e *extract) rewrite(text string) (string, error) {
 	}
 	var refused []string
 	for _, ref := range refs {
-		if ref.Path != "" && !stepReadRef(ref) {
+		if ref.Path != "" && (!stepInputRefRe.MatchString(ref.Scope+"."+ref.Path) || !e.nested && ref.Scope == itemScope) {
 			refused = append(refused, ref.Scope+"."+ref.Path)
 		}
 	}
@@ -192,11 +197,6 @@ func (e *extract) rewrite(text string) (string, error) {
 	return b.String(), nil
 }
 
-// stepReadRef reports whether the input of a step can read the reference.
-func stepReadRef(ref CommandRef) bool {
-	return (ref.Scope == "steps" || ref.Scope == "inputs" || ref.Scope == "run") && stepInputRefRe.MatchString(ref.Scope+"."+ref.Path)
-}
-
 // name is the input of the new job that takes the value of one {{ }} part of
 // the prompt. A built-in keeps its name.
 func (e *extract) name(ref CommandRef) (string, error) {
@@ -205,13 +205,23 @@ func (e *extract) name(ref CommandRef) (string, error) {
 	}
 	key := ref.Scope + "." + ref.Path
 	switch ref.Scope {
+	case itemScope:
+		base := ref.Path
+		if e.taken[base] {
+			base = "item_" + base
+		}
+		return e.input(base, Input{Type: InputString, Required: true}, key), nil
 	case "steps":
 		id, field, _ := strings.Cut(ref.Path, ".")
-		base := field
-		if e.taken[base] {
-			base = id + "_" + field
+		typ := e.j.outputType(id, field)
+		if typ == InputList {
+			return "", listRefused(key)
 		}
-		return e.input(base, Input{Type: e.j.outputType(id, field), Required: true}, key), nil
+		base := strings.ReplaceAll(field, ".", "_")
+		if e.taken[base] {
+			base = id + "_" + base
+		}
+		return e.input(base, Input{Type: typ, Required: true}, key), nil
 	case "inputs":
 		return e.jobInput(ref.Path), nil
 	}
@@ -228,6 +238,9 @@ func (e *extract) bare(name string) (string, error) {
 			e.warnings = append(e.warnings, "The prompt uses job_dir. It now points to the folder of "+e.newName+".")
 		}
 		return name, nil
+	case e.nested && name == itemScope:
+		// The step gives the whole item as a text.
+		return e.input(name, Input{Type: InputString, Required: true}, "{{ item }}"), nil
 	case e.stepNames[name]:
 		return name, nil
 	}
@@ -256,7 +269,11 @@ func (e *extract) input(base string, in Input, ref string) string {
 	name := e.free(base)
 	in.Name, in.Declared, in.faults = name, true, nil
 	e.taken[name], e.byRef[ref] = true, name
-	e.inputs, e.stepIn = append(e.inputs, in), append(e.stepIn, StepInput{Name: name, Ref: ref})
+	given := StepInput{Name: name, Value: ref} // the text {{ item }}
+	if readsAsRef(ref) {
+		given = StepInput{Name: name, Ref: ref}
+	}
+	e.inputs, e.stepIn = append(e.inputs, in), append(e.stepIn, given)
 	return name
 }
 
@@ -291,10 +308,19 @@ func (j *Job) stepInput(in StepInput) Input {
 	return out
 }
 
-// outputType is the type of the output field of the step id. A step that is
-// not there, or a field that it does not declare, gives string.
+// listRefused refuses a step that reads the whole list ref.
+func listRefused(ref string) error {
+	return &ExtractError{Refs: []string{ref}, Message: "The step reads " + ref + ", which is a list. A job input cannot be a list."}
+}
+
+// outputType is the type of the output field of the step id. The count of a
+// list is an integer. A step that is not there, or a field that it does not
+// declare, gives string.
 func (j *Job) outputType(id, field string) string {
-	if st, _, ok := j.Steps.Get(id); ok {
+	if strings.HasSuffix(field, "."+listCount) {
+		return InputInteger
+	}
+	if st, _, ok := j.Steps.Find(id); ok {
 		if f, ok := st.Gives().Get(field); ok {
 			return f.Type
 		}

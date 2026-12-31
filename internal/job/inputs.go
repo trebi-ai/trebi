@@ -20,6 +20,8 @@ const (
 	InputNumber  = "number"
 	InputInteger = "integer"
 	InputBoolean = "boolean"
+	// InputList is a JSON list. Only an output takes it.
+	InputList = "list"
 )
 
 // FormatMultiline is the format of a string input that takes more than one line.
@@ -118,6 +120,9 @@ func (in Input) Rule() string {
 
 // coerce is Coerce with the code of the rule that the value breaks.
 func (in Input) coerce(v any) (any, *fieldFault) {
+	if in.Type == InputList {
+		return coerceList(v)
+	}
 	if blank(v) {
 		return nil, nil
 	}
@@ -213,10 +218,19 @@ func (in *Input) setKey(key string, val *yaml.Node) (known bool, err error) {
 // checkShape checks that the keys fit the type.
 func (in *Input) checkShape(k fieldKind, path string) {
 	name, noun := in.Name, k.noun()
+	types := "string, number, integer, or boolean"
+	if k == fieldOutput {
+		types = "string, number, integer, boolean, or list"
+	}
 	switch in.Type {
 	case InputString, InputNumber, InputInteger, InputBoolean:
+	case InputList:
+		if k == fieldInput {
+			in.fault(path+".type", CodeInputType, fmt.Sprintf("%s %q: a job input cannot be a list", noun, name))
+			in.Type = InputString
+		}
 	default:
-		in.fault(path+".type", CodeInputType, fmt.Sprintf("%s %q: type %q is not known; use string, number, integer, or boolean", noun, name, in.Type))
+		in.fault(path+".type", CodeInputType, fmt.Sprintf("%s %q: type %q is not known; use %s", noun, name, in.Type, types))
 		in.Type = InputString
 	}
 	if len(in.Enum) > 0 && in.Type != InputString {
@@ -607,6 +621,31 @@ func RenderValue(v any) string {
 	return string(b)
 }
 
+// OutputTypes gives the type of the output that holds each value. A null, an
+// object, and a value whose name an output cannot have are not in it.
+func OutputTypes(values map[string]any) map[string]string {
+	out := map[string]string{}
+	for name, v := range values {
+		if !inputNameRe.MatchString(name) {
+			continue
+		}
+		switch v.(type) {
+		case string:
+			out[name] = InputString
+		case bool:
+			out[name] = InputBoolean
+		case []any:
+			out[name] = InputList
+		case json.Number, float64, int64:
+			out[name] = InputNumber
+			if _, err := strconv.ParseInt(RenderValue(v), 10, 64); err == nil {
+				out[name] = InputInteger
+			}
+		}
+	}
+	return out
+}
+
 // TemplateNames lists the {{ }} names of a template in order.
 func TemplateNames(tmpl string) []string {
 	var out []string
@@ -614,6 +653,34 @@ func TemplateNames(tmpl string) []string {
 		out = append(out, m[1])
 	}
 	return out
+}
+
+// coerceList gives v as a list. A text can hold a JSON list. An empty list
+// is a value.
+func coerceList(v any) (any, *fieldFault) {
+	switch x := v.(type) {
+	case nil:
+		return nil, nil
+	case []any:
+		return x, nil
+	case []string:
+		out := make([]any, len(x))
+		for i, s := range x {
+			out[i] = s
+		}
+		return out, nil
+	case string:
+		if blank(x) {
+			return nil, nil
+		}
+		dec := json.NewDecoder(strings.NewReader(x))
+		dec.UseNumber()
+		var out []any
+		if dec.Decode(&out) == nil && out != nil && !dec.More() {
+			return out, nil
+		}
+	}
+	return nil, &fieldFault{"type", "must be a list"}
 }
 
 // fieldMap writes the entries as a mapping in order. Each entry is a flow map.

@@ -58,8 +58,9 @@ func (s *Service) StepJobs(ctx context.Context, workspaceID string) job.StepJobs
 }
 
 // StepActionCheck lists the issues of the action steps of the job at the
-// index name. The connections service has it: this package cannot import it.
-type StepActionCheck func(ctx context.Context, wsID, name string, j *job.Job) job.IssueList
+// index name. With live, the check can wait for an MCP server. The connections
+// service has it: this package cannot import it.
+type StepActionCheck func(ctx context.Context, wsID, name string, j *job.Job, live bool) job.IssueList
 
 // WithStepActions sets the check of the action steps.
 func (s *Service) WithStepActions(c StepActionCheck) *Service {
@@ -69,11 +70,12 @@ func (s *Service) WithStepActions(c StepActionCheck) *Service {
 
 // StepJobErrors gives the issues of the Job steps and of the action steps of
 // j. Each is an error. The jobs of the workspace that cannot be read give none.
+// A launch calls it, so it asks no MCP server.
 func (s *Service) StepJobErrors(ctx context.Context, j *job.Job) job.IssueList {
 	if j == nil {
 		return nil
 	}
-	return append(j.StepJobIssues(s.StepJobs(ctx, j.WorkspaceID)), s.stepActionErrors(ctx, j, nil)...)
+	return append(j.StepJobIssues(s.StepJobs(ctx, j.WorkspaceID)), s.stepActionErrors(ctx, j, nil, false)...)
 }
 
 // StepCaller is one Job step of the workspace that calls a job. Issues are
@@ -106,11 +108,11 @@ func (s *Service) StepCallers(ctx context.Context, workspaceID, target string) (
 		if j.Kind == "agent" {
 			continue
 		}
-		for i, st := range j.Steps {
+		for _, st := range j.Steps.All() {
 			if st.Type() != job.StepJob || job.ResolveStepRef(j.Name, st.Job) != target {
 				continue
 			}
-			issues := j.StepCallIssues(res, i)
+			issues := j.StepCallIssues(res, st.ID)
 			out = append(out, StepCaller{JobID: j.ID, Job: j.Name, Owner: job.OwnerOf(j.Name), StepID: st.ID, OK: len(issues) == 0, Issues: issues})
 		}
 	}

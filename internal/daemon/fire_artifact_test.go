@@ -19,7 +19,7 @@ func (salesOps) Call(context.Context, connectors.CallOpts) (connectors.CallResul
 	return connectors.CallResult{Rows: &connectors.Rows{Columns: []string{"day"}, Values: [][]string{{"mon"}}}}, nil
 }
 
-func (salesOps) List(context.Context, string, string) ([]connectors.OperationView, error) {
+func (salesOps) List(context.Context, string, string, bool) ([]connectors.OperationView, error) {
 	return []connectors.OperationView{{Operation: manifest.Operation{Name: "query", ReadOnly: true}, State: manifest.OpOn}}, nil
 }
 

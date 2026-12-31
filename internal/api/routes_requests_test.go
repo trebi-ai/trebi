@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -271,6 +272,56 @@ func TestRequestRoundTrip(t *testing.T) {
 			}
 		})
 	}
+	// Only an ask step makes a form of items. Its run reads the answer.
+	t.Run("items", func(t *testing.T) {
+		s := newRequestStack(t)
+		_, token := s.launch(t)
+		form := map[string]any{"type": "items", "title": "x", "items": []map[string]any{{"id": "0", "label": "A"}}}
+		if code, _, _ := doJSONHeader(t, "POST", s.base+"/v1/requests", oneForm(form), token); code != 400 {
+			t.Fatalf("create of a form of items: %d, want 400", code)
+		}
+		dir := t.TempDir()
+		writeTestFile(t, filepath.Join(dir, "agents", "ops", "AGENT.md"), "---\ndescription: Test agent.\nharness: claude\n---\n\nRun.\n")
+		writeTestFile(t, filepath.Join(dir, "agents", "ops", "leads", "JOB.md"), `---
+runtime: steps
+steps:
+  - id: find
+    run: printf '%s' '{"items":[{"org":"Acme","text":"Hi"},{"org":"Bolt","text":"Hey"}]}'
+    outputs: {items: {type: list}}
+  - {id: ask, ask: "Which leads?", items: steps.find.items, label: "{{ item.org }}", fields: [text]}
+---
+`)
+		code, run, _ := doJSON(t, "POST", s.base+"/v1/jobs/ops%2Fleads/run", map[string]any{"workspace": addWorkspace(t, s.base, dir, "leads-ws")})
+		runID, _ := run["id"].(string)
+		if code != 201 {
+			t.Fatalf("launch %d %v", code, run)
+		}
+		var req map[string]any
+		waittest.Until(t, "the question", func() bool {
+			_, page, _ := doJSON(t, "GET", s.base+"/v1/requests?run="+runID, nil)
+			list, _ := page["requests"].([]any)
+			if len(list) == 1 {
+				req, _ = list[0].(map[string]any)
+			}
+			return req != nil
+		})
+		url := s.base + "/v1/requests/" + req["id"].(string) + "/answer"
+		first := map[string]any{"decision": "approve", "fields": map[string]any{"text": "Hello"}}
+		if code, body, _ := doJSON(t, "POST", url, answerAll(map[string]any{"decision": "submit", "values": map[string]any{"0": first}}, 0)); code != 400 {
+			t.Fatalf("an item with no answer: %d %v, want 400", code, body)
+		}
+		values := map[string]any{"0": first, "1": map[string]any{"decision": "reject"}}
+		if code, body, _ := doJSON(t, "POST", url, answerAll(map[string]any{"decision": "submit", "values": values}, 0)); code != 200 {
+			t.Fatalf("answer %d %v", code, body)
+		}
+		s.waitRun(t, runID, "complete")
+		_, body, _ := doJSON(t, "GET", s.base+"/v1/runs/"+runID+"/steps", nil)
+		ask := body["steps"].([]any)[1].(map[string]any)
+		want := map[string]any{"note": "", "approved": []any{map[string]any{"org": "Acme", "text": "Hello"}}, "rejected": []any{map[string]any{"org": "Bolt", "text": "Hey"}}}
+		if !reflect.DeepEqual(ask["outputs"], want) || ask["summary"] != "1 approved, 1 rejected" {
+			t.Fatalf("ask step %v", ask)
+		}
+	})
 }
 
 func TestRequestRunTokenCannotAnswer(t *testing.T) {

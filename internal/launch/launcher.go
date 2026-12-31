@@ -278,16 +278,18 @@ func (l *Launcher) stepChild(ctx context.Context, prev *runs.Run, j *job.Job, re
 	if err != nil {
 		return runs.LaunchOpts{}, err
 	}
-	st, _, ok := j.Steps.Get(prev.ParentStepID)
+	stepID, _ := job.SplitItemStepID(prev.ParentStepID)
+	st, _, ok := j.Steps.Find(stepID)
 	if !ok || st.Type() != job.StepPrompt {
 		return runs.LaunchOpts{}, fmt.Errorf("%w: the job has no prompt step %s", ErrJobMissing, prev.ParentStepID)
 	}
+	st.ID = prev.ParentStepID
 	rows, err := l.runs.RunSteps(ctx, parent.ID)
 	if err != nil {
 		return runs.LaunchOpts{}, err
 	}
-	values := runs.StepScope(parent, rows)
-	inputs, err := st.InputValues(job.StdinValues{Inputs: parent.Inputs, Declared: j.Inputs, Steps: values.Steps, Run: values.Run})
+	values := runs.StepScope(parent, j.Steps, rows, st.ID)
+	inputs, err := st.InputValues(job.StdinValues{Inputs: parent.Inputs, Declared: j.Inputs, Steps: values.Steps, Run: values.Run, Item: values.Item})
 	if err != nil {
 		return runs.LaunchOpts{}, err
 	}

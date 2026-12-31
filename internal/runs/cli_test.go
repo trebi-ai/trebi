@@ -112,7 +112,7 @@ func launchCLIJob(t *testing.T, svc *runs.Service, opts ...func(*runs.LaunchOpts
 
 func waitTerminal(t *testing.T, svc *runs.Service, runID string) *runs.Run {
 	t.Helper()
-	run, err := svc.WaitFor(context.Background(), runID, 10*time.Second)
+	run, err := svc.WaitFor(context.Background(), runID, waittest.D(waittest.Default))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -115,6 +115,11 @@ steps:
     outputs: {severity: {type: string, required: true}}
   - id: ask
     prompt: Say hi.
+  - id: each
+    for_each: run.events
+    steps:
+      - id: look
+        prompt: "Look at {{ item.org }}: {{ steps.dump.size }}."
 ---
 `
 
@@ -223,6 +228,16 @@ func TestFromRunStepChild(t *testing.T) {
 	prev.OutputSpec, prev.ParentStepID = nil, "ask"
 	if lopts, err = l.FromRun(ctx, prev, runs.ReasonRequest); err != nil || lopts.Outputs == nil || len(lopts.Outputs) != 0 {
 		t.Fatalf("a child with no contract: outputs %v, %v", lopts.Outputs, err)
+	}
+	// The child of a step of a loop reads its item.
+	if _, err := st.DB().Exec(`INSERT INTO run_steps (run_id, step_id, try, idx, type, status, end_reason, exit_code, started_at, item_json)
+		VALUES (?, 'each@1', 1, 3, 'each', 'ok', 'exit', NULL, ?, '{"value":{"org":"Acme"}}'), (?, 'each@2', 1, 3, 'each', 'running', '', NULL, ?, '{"value":{"org":"Blue"}}')`,
+		parent.ID, now, parent.ID, now); err != nil {
+		t.Fatal(err)
+	}
+	prev.ParentStepID = "look@2"
+	if lopts, err = l.FromRun(ctx, prev, runs.ReasonRequest); err != nil || lopts.Prompt != "Look at Blue: 42." || lopts.ParentStepID != "look@2" {
+		t.Fatalf("a child of a loop: %q of %q, %v", lopts.Prompt, lopts.ParentStepID, err)
 	}
 	prev.ParentStepID = "nope"
 	if _, err = l.FromRun(ctx, prev, runs.ReasonRequest); !errors.Is(err, ErrJobMissing) {

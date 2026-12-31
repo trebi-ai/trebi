@@ -316,6 +316,20 @@ type Check struct {
 	ExpiresAt time.Time          `json:"expires_at"`
 }
 
+// MarshalJSON sends the template as its View.
+func (c Check) MarshalJSON() ([]byte, error) {
+	type plain Check
+	out := struct {
+		plain
+		Template *View `json:"template"`
+	}{plain: plain(c)}
+	if c.Template != nil {
+		v := c.Template.View()
+		out.Template = &v
+	}
+	return json.Marshal(out)
+}
+
 // staged is one check with its staging folder.
 type staged struct {
 	check       Check

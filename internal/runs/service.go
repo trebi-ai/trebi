@@ -828,9 +828,12 @@ type ListOpts struct {
 	ParentRunID string
 	// Roles keeps the runs with one of these roles. Empty keeps every role
 	// but step, and all roles with ParentRunID.
-	Roles  []string
-	Limit  int
-	Cursor string
+	Roles []string
+	// Holding leaves out a run that waits for a person at a step with
+	// while_waiting: release. Such a run does not hold the next run of its job.
+	Holding bool
+	Limit   int
+	Cursor  string
 }
 
 // pseudoStatus reports an agent-map status (idle|waiting) filtered in memory.
@@ -942,6 +945,12 @@ func (o ListOpts) where() (string, []any) { //nolint:gocyclo,funlen // one branc
 	case o.ParentRunID == "":
 		q += ` AND role <> ?`
 		args = append(args, RoleStep)
+	}
+	if o.Holding {
+		q += ` AND NOT EXISTS (SELECT 1 FROM run_steps w, json_each(runs.steps_json, '$.steps') st
+			WHERE w.run_id = runs.id AND w.waiting = 1 AND json_extract(st.value, '$.id') = w.step_id
+			AND json_extract(st.value, '$.while_waiting') = ?)`
+		args = append(args, job.WhileWaitingRelease)
 	}
 	if o.Q != "" {
 		like := "%" + strings.ToLower(strings.TrimSpace(o.Q)) + "%"

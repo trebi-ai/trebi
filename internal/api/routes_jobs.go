@@ -648,7 +648,7 @@ func (s *Server) handleJobValidate(w http.ResponseWriter, r *http.Request) {
 	}
 	out := map[string]any{"ok": valid, "error": msg, "issues": job.IssueList{}}
 	if valid {
-		addIssues(out, s.jobIssues(r.Context(), row.WorkspaceID, row.Name, j))
+		addIssues(out, s.jobIssues(r.Context(), row.WorkspaceID, row.Name, j, true))
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -676,7 +676,7 @@ func (s *Server) withCallers(ctx context.Context, out map[string]any, wsID, targ
 // jobIssues lists the issues of a parsed job at the index name: the file
 // checks, the Job steps against the jobs that they call, the action steps
 // against their connections, then the problems of the routes that name the job.
-func (s *Server) jobIssues(ctx context.Context, wsID, name string, j *job.Job) job.IssueList {
+func (s *Server) jobIssues(ctx context.Context, wsID, name string, j *job.Job, live bool) job.IssueList {
 	var routed bool
 	var route job.IssueList
 	if s.connectors != nil {
@@ -685,7 +685,7 @@ func (s *Server) jobIssues(ctx context.Context, wsID, name string, j *job.Job) j
 	out := slices.Concat(j.Issues(routed), j.StepJobIssues(s.ws.StepJobs(ctx, wsID)), route)
 	if s.connectors != nil {
 		out = append(out, s.connectors.KitSendIssues(ctx, wsID, name, j)...)
-		out = append(out, s.connectors.StepActionIssues(ctx, wsID, name, j)...)
+		out = append(out, s.connectors.StepActionIssues(ctx, wsID, name, j, live)...)
 	}
 	out = append(out, j.ThreadIssues(func(id string) bool {
 		c, err := s.conv.Get(ctx, id)
@@ -756,7 +756,7 @@ func (s *Server) handleJobValidateText(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": harnessOffError(j.Harness), "markdown": md, "issues": none})
 	default:
 		out := map[string]any{"ok": true, "error": "", "markdown": md}
-		addIssues(out, s.jobIssues(r.Context(), s.workspaceID(r.Context(), body.Workspace), name, j))
+		addIssues(out, s.jobIssues(r.Context(), s.workspaceID(r.Context(), body.Workspace), name, j, true))
 		writeJSON(w, http.StatusOK, out)
 	}
 }
@@ -814,7 +814,7 @@ func (s *Server) handleJobSimulate(w http.ResponseWriter, r *http.Request) {
 		results = append(results, res)
 	}
 	summary["matched"], summary["ready"], summary["missing"] = matched, ready, missing
-	issues := s.jobIssues(ctx, wsID, j.Name, j)
+	issues := s.jobIssues(ctx, wsID, j.Name, j, false)
 	if issues == nil {
 		issues = job.IssueList{}
 	}
@@ -1610,9 +1610,7 @@ func (s *Server) handleJobPatch(w http.ResponseWriter, r *http.Request) {
 	if raw, set := body["connectors"]; !s.guardSendKey(w, r, row.Path, job.SendModesOf(raw), set) {
 		return
 	}
-	// A patch of the steps, or any patch of a step job, keeps the one write
-	// path of its steps (D5).
-	if _, has := body["steps"]; has || s.jobRunsSteps(r.Context(), row) {
+	if s.patchesSteps(r.Context(), row, body) {
 		out, err := s.writeSteps(r.Context(), row, job.StepEdit{Op: job.StepOpPatch, Patch: body},
 			stepWriteOpts{IfMatch: ifMatchHeader(r), Note: r.Header.Get("X-Trebi-Note"), Action: "job_patch"})
 		if err != nil {
@@ -1634,10 +1632,19 @@ func (s *Server) handleJobPatch(w http.ResponseWriter, r *http.Request) {
 	}, row.WorkspaceID, row.Name))
 }
 
-// jobRunsSteps reports whether the job of the row is a job that runs steps.
-func (s *Server) jobRunsSteps(ctx context.Context, row workspaces.JobRow) bool {
+// patchesSteps reports whether a patch takes the one write path of the steps
+// (D5): a patch of the steps, and any patch of a job that owns its steps. A
+// job that runs the steps of a template takes it only for outputs and on_fail,
+// and the write path refuses them.
+func (s *Server) patchesSteps(ctx context.Context, row workspaces.JobRow, body map[string]any) bool {
+	if _, has := body["steps"]; has {
+		return true
+	}
 	j, err := s.ws.Load(ctx, row)
-	return err == nil && j != nil && j.IsSteps()
+	if err != nil || j == nil || !j.IsSteps() {
+		return false
+	}
+	return j.Link == nil || body["outputs"] != nil || body["on_fail"] != nil
 }
 
 func (s *Server) handleJobDelete(w http.ResponseWriter, r *http.Request) {

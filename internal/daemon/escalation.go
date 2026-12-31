@@ -129,7 +129,7 @@ func (c *ControlPlane) stepFailureMessage(ctx context.Context, f alerts.RunFailu
 	if err != nil {
 		return "", false, err
 	}
-	id, ok := runs.FirstFailedStep(rows)
+	id, ok := runs.FirstFailedStep(plan.Steps, rows)
 	if !ok {
 		return "", false, nil
 	}
@@ -143,8 +143,17 @@ func (c *ControlPlane) stepFailureMessage(ctx context.Context, f alerts.RunFailu
 	if st.OnFail != job.OnFailAgent && plan.OnFail == job.OnFailAlert {
 		return "", false, nil
 	}
-	msg = fmt.Sprintf("Owned step job failed.\n\nJob: %s\nFailed run: %s\nFailed step: %s (%s), try %d of %d\nEnd reason: %s",
-		f.JobName, f.RunID, cmp.Or(st.Name, id), id, row.Try, st.Retry.Tries(), row.EndReason)
+	msg = fmt.Sprintf("Owned step job failed.\n\nJob: %s\nFailed run: %s\n", f.JobName, f.RunID)
+	from, at := id, "at this step"
+	if item, nested, last, ok := runs.FirstFailedItem(st, rows); ok {
+		msg += fmt.Sprintf("Failed loop: %s (%s), %s\nFirst failed item: %d", cmp.Or(st.Name, id), id, row.Error, item.Item)
+		if item.ItemData != nil {
+			msg += ", " + item.ItemData.Label
+		}
+		msg += "\n"
+		st, row, at = nested, last, "at this loop, with the failed items only"
+	}
+	msg += fmt.Sprintf("Failed step: %s (%s), try %d of %d\nEnd reason: %s", cmp.Or(st.Name, st.ID), st.ID, row.Try, st.Retry.Tries(), row.EndReason)
 	if row.ExitCode != nil {
 		msg += fmt.Sprintf(" (exit code %d)", *row.ExitCode)
 	}
@@ -155,7 +164,10 @@ func (c *ControlPlane) stepFailureMessage(ctx context.Context, f alerts.RunFailu
 	if tail := c.stepLogTail(f.RunID, row, helpTailLines); tail != "" {
 		msg += "\n" + tail
 	}
-	return msg + "\nTo start again at this step: trebi runs retry " + f.RunID + " --from " + id, true, nil
+	if start, _ := runs.RetryStep(plan.Steps, rows); start != id {
+		from, at = start, "at the first step"
+	}
+	return msg + "\nTo start again " + at + ": trebi runs retry " + f.RunID + " --from " + from, true, nil
 }
 
 // stepLogTail is the end of the log and of the printed output of a try of a

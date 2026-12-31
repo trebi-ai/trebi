@@ -13,17 +13,24 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"syscall"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
 	"github.com/trebi-ai/trebi/internal/contacts"
 	"github.com/trebi-ai/trebi/internal/journal"
 	"github.com/trebi-ai/trebi/internal/outbox"
+	"github.com/trebi-ai/trebi/internal/redact"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/workspaces"
 )
@@ -37,6 +44,11 @@ var (
 	// ErrNoApproval is a call with a StepRequestID that needs no approval.
 	// The program did not run.
 	ErrNoApproval = errors.New("the operation needs no approval")
+	// ErrNotSent is a tool call that failed before it went out.
+	ErrNotSent = errors.New("the call did not go out")
+	// ErrApprovalTooLong is a tool call with more input than a person can read
+	// in an approval.
+	ErrApprovalTooLong = errors.New("the inputs are too long for an approval")
 )
 
 // ApprovalError is a call in state ask that waits for the user. RequestID
@@ -66,14 +78,35 @@ func (e *CallError) Error() string {
 	return fmt.Sprintf("operation %s failed (exit %d): %s", e.Operation, e.ExitCode, e.Stderr)
 }
 
+// ExitLoginNeeded is the exit code of an operation program that needs a login
+// of a person.
+const ExitLoginNeeded = 77
+
+// LoginNeeded reports whether the program needs a login of a person.
+func (e *CallError) LoginNeeded() bool { return e.ExitCode == ExitLoginNeeded && !e.TimedOut }
+
+// ExitEndUnknown is the exit code of an operation program that cannot tell
+// whether it did its work.
+const ExitEndUnknown = 76
+
+// EndUnknown reports whether the program cannot tell if it did its work.
+func (e *CallError) EndUnknown() bool { return e.ExitCode == ExitEndUnknown && !e.TimedOut }
+
 // maxOpOutput caps the stdout of one call. CallOpts.MaxOutput can raise it.
 const maxOpOutput = 10 << 20
 
 // maxOpStderr caps the stderr text in a CallError.
 const maxOpStderr = 2000
 
+// opStopWait is the time that a stopped program has to clean up.
+const opStopWait = 5 * time.Second
+
 // maxConfirmSummary caps the summary text of a ConfirmError.
 const maxConfirmSummary = 300
+
+// maxApprovalText caps the inputs of a tool call in an approval, as the texts
+// of a request are capped.
+const maxApprovalText = 256 << 10
 
 // maxSettledOutput caps the output of a call that goes back on a request.
 const maxSettledOutput = 16 << 10
@@ -111,6 +144,7 @@ type ApprovalCall struct {
 	Sends           bool
 	RecipientKind   string
 	Input           map[string]any
+	whole           bool // the summary keeps all of Text
 }
 
 // summary is the text of the approval form in user words: the recipients,
@@ -120,7 +154,10 @@ func (a ApprovalCall) summary() string {
 	if len(a.Recipients) > 0 {
 		lines = append(lines, "To: "+strings.Join(a.Recipients, ", "))
 	}
-	if a.Text != "" {
+	switch {
+	case a.whole:
+		lines = append(lines, a.Text)
+	case a.Text != "":
 		lines = append(lines, shorten(a.Text, maxConfirmSummary))
 	}
 	return strings.Join(lines, "\n")
@@ -233,10 +270,13 @@ type OperationView struct {
 	manifest.Operation
 	State   manifest.OpState `json:"state"`
 	Default manifest.OpState `json:"default_state"`
+	Tool    bool             `json:"tool"` // a tool of the MCP server
 }
 
-// List returns the operations of a connection.
-func (o *Operations) List(_ context.Context, ws, ref string) ([]OperationView, error) {
+// List returns the operations and the MCP tools of a connection. With live, it
+// asks the MCP server when the last answer is old. An error of the server is
+// the error of the list only when the connection has no other operation.
+func (o *Operations) List(ctx context.Context, ws, ref string, live bool) ([]OperationView, error) {
 	r, err := o.svc.Resolve(ref, ws)
 	if err != nil {
 		return nil, err
@@ -249,8 +289,14 @@ func (o *Operations) List(_ context.Context, ws, ref string) ([]OperationView, e
 	for _, op := range r.Manifest.Operations() {
 		out = append(out, OperationView{Operation: op, State: c.opState(op), Default: op.DefaultState()})
 	}
+	if live && r.hasMCP() {
+		_, _, sends := r.StepOperation(SendAction)
+		if err := o.svc.askMCP(ctx, r); err != nil && len(out) == 0 && !sends {
+			return nil, err
+		}
+	}
 	for _, t := range o.svc.inspectedTools(r) {
-		out = append(out, OperationView{Operation: manifest.Operation{Name: t.Name, Label: cmp.Or(t.Title, t.Name), Description: t.Description}, State: c.toolState(t.Name), Default: manifest.OpOn})
+		out = append(out, OperationView{Operation: toolOperation(t), State: c.toolState(t.Name), Default: manifest.OpOn, Tool: true})
 	}
 	return out, nil
 }
@@ -335,6 +381,7 @@ type CallOpts struct {
 	RequireReadOnly bool
 	MaxOutput       int
 	StepRequestID   string
+	Item            string // what the call is for; the title of its approval names it
 	Caller          *Caller
 	Artifact        *ArtifactCaller
 }
@@ -421,6 +468,65 @@ func (o *Operations) Call(ctx context.Context, c CallOpts) (CallResult, error) {
 		return CallResult{}, err
 	}
 	return o.run(ctx, c.CallerKind(), r, op, argv, stdin, cmp.Or(c.MaxOutput, maxOpOutput))
+}
+
+// CallTool calls one MCP tool in a session of its own. An error of the tool is
+// a CallError. A call with an end that Trebi does not know is a CallError with
+// TimedOut. A call that did not go out is ErrNotSent. The result and each error
+// of the server have the secrets of the connection hidden.
+func (o *Operations) CallTool(ctx context.Context, c CallOpts) (CallResult, error) {
+	r, err := o.svc.Resolve(c.Connection, c.Workspace)
+	if err != nil {
+		return CallResult{}, err
+	}
+	if err := o.toolAccess(ctx, c.RunID, r); err != nil {
+		return CallResult{}, err
+	}
+	unknown := fmt.Errorf("%w: %s has no action %s", ErrNoOperation, r.Title, c.Operation)
+	if !r.hasMCP() {
+		return CallResult{}, unknown
+	}
+	if err := o.gateTool(ctx, c, r); err != nil {
+		return CallResult{}, err
+	}
+	cs, mask, err := o.svc.openMCP(ctx, r)
+	if err != nil {
+		return CallResult{}, fmt.Errorf("%w: %w", ErrNotSent, err)
+	}
+	defer cs.Close() //nolint:errcheck // the call has its end
+	t := o.svc.inspectedTool(r, c.Operation)
+	if t == nil {
+		if err := o.svc.readTools(ctx, r, cs); err != nil {
+			return CallResult{}, fmt.Errorf("%w: %s", ErrNotSent, mask.String(err.Error()))
+		}
+		if t = o.svc.inspectedTool(r, c.Operation); t == nil {
+			return CallResult{}, unknown
+		}
+	}
+	args := toolArgs(toolOperation(t), c.Input)
+	if errs := checkToolInput(t, args, nil); len(errs) > 0 {
+		return CallResult{}, &manifest.InputError{Operation: t.Name, Fields: errs}
+	}
+	start := time.Now()
+	res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: t.Name, Arguments: args})
+	took := time.Since(start).Milliseconds()
+	o.log.InfoContext(ctx, "connector.tool_called", "conn_id", r.ID, "tool", t.Name, "caller_kind", c.CallerKind(), "took_ms", took, "ok", err == nil && !res.IsError)
+	if err != nil {
+		return CallResult{}, toolCallError(ctx, t.Name, err, mask)
+	}
+	out, err := toolResult(res, mask)
+	if err != nil {
+		return CallResult{}, err
+	}
+	if res.IsError {
+		text := cmp.Or(out.Text, string(out.Output), "the tool gave an error with no text")
+		return CallResult{}, &CallError{Operation: t.Name, ExitCode: 1, Stderr: shorten(text, maxOpStderr)}
+	}
+	if limit := cmp.Or(c.MaxOutput, maxOpOutput); len(out.Output)+len(out.Text) > limit {
+		return CallResult{}, fmt.Errorf("%w: more than %d bytes", ErrOperationTooLong, limit)
+	}
+	out.TookMS = took
+	return out, nil
 }
 
 // heldCall is the stored form of a held operation call. Ref is the opaque
@@ -547,6 +653,58 @@ func (o *Operations) QueuePersonBatch(ctx context.Context, p outbox.Pace, calls 
 		return "", nil, errs
 	}
 	return batch, stored, errs
+}
+
+// toolAccess checks that a run can use the MCP server of a connection. The
+// event read grant gives no MCP access.
+func (o *Operations) toolAccess(ctx context.Context, runID string, r Resolved) error {
+	if runID == "" || o.kit == nil {
+		return nil
+	}
+	access := o.kit.RunAccess(ctx, runID)
+	if !access.InKit(r.ID, r.Slug) {
+		return notKit(r)
+	}
+	if access.Checked(r.ID) && r.RawSends() {
+		return &CheckedError{Slug: r.Slug}
+	}
+	return nil
+}
+
+// gateTool applies the state of a tool. The approval shows each input.
+func (o *Operations) gateTool(ctx context.Context, c CallOpts, r Resolved) error {
+	conn, err := o.svc.Lookup(r.ID)
+	if err != nil {
+		return err
+	}
+	raw, err := json.Marshal(c.Input)
+	if err != nil {
+		return err
+	}
+	st, label := conn.toolState(c.Operation), c.Operation
+	if t := o.svc.inspectedTool(r, c.Operation); t != nil {
+		label = toolOperation(t).Label
+	}
+	view := ApprovalCall{
+		Connection: r.Slug, ConnectionID: r.ID, ConnectionTitle: r.Title, Operation: c.Operation, OperationLabel: label,
+		TextFormat: "text", whole: true,
+	}
+	if st == manifest.OpAsk {
+		_, mask, err := o.svc.loginMCP(ctx, r)
+		if err != nil {
+			return fmt.Errorf("%w: %w", ErrNotSent, err)
+		}
+		if err := json.Unmarshal(mask.Bytes(raw), &view.Input); err != nil {
+			return err
+		}
+		if view.Text = inputLines(view.Input); len(view.Text) > maxApprovalText {
+			return ErrApprovalTooLong
+		}
+		if acct := o.svc.AuthState(r.ID).Account; acct != nil {
+			view.From = cmp.Or(acct.Name, acct.ID)
+		}
+	}
+	return o.gate(ctx, c, r, label, st, []string{c.Operation, string(raw)}, nil, view)
 }
 
 // row is the pending outbox row of a person call, with no hold.
@@ -814,6 +972,74 @@ func (o *Operations) journalHeld(ctx context.Context, row outbox.Row, instance s
 	}
 }
 
+// inputLines shows each input as a line "name: value".
+func inputLines(in map[string]any) string {
+	lines := make([]string, 0, len(in))
+	for _, k := range slices.Sorted(maps.Keys(in)) {
+		v, ok := in[k].(string)
+		if !ok {
+			var b strings.Builder
+			enc := json.NewEncoder(&b)
+			enc.SetEscapeHTML(false)
+			_ = enc.Encode(in[k]) // it comes from JSON
+			v = strings.TrimSpace(b.String())
+		}
+		lines = append(lines, k+": "+v)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// toolCallError is the end of a tool call with no result. An answer of the
+// server is an error of the tool. A refused connection is a call that did not
+// go out. The end of each other call is not known.
+func toolCallError(ctx context.Context, tool string, err error, mask *redact.Set) error {
+	text := shorten(mask.String(err.Error()), maxOpStderr)
+	var dial *net.OpError
+	if errors.As(err, &dial) && dial.Op == "dial" {
+		return fmt.Errorf("%w: %s", ErrNotSent, text)
+	}
+	out := &CallError{Operation: tool, ExitCode: -1, Stderr: text, TimedOut: true}
+	var answer *jsonrpc.Error
+	if ctx.Err() == nil && errors.As(err, &answer) && !slices.Contains(localRPCCodes, answer.Code) {
+		out.ExitCode, out.TimedOut = 1, false
+	}
+	return out
+}
+
+// localRPCCodes are the errors that the MCP library makes when it loses the
+// server: client closing, server closing, and rejected by the transport.
+var localRPCCodes = []int64{-32003, -32004, -32005} //nolint:gochecknoglobals // fixed list, never mutated
+
+// toolResult is the structured result of a tool, else its one text that is a
+// JSON object or a list, else its texts.
+func toolResult(res *mcp.CallToolResult, mask *redact.Set) (CallResult, error) {
+	if res.StructuredContent != nil {
+		raw, err := json.Marshal(res.StructuredContent)
+		if err != nil {
+			return CallResult{}, err
+		}
+		return CallResult{Format: manifest.OutputJSON, Output: mask.Bytes(raw)}, nil
+	}
+	var texts []string
+	for _, part := range res.Content {
+		switch p := part.(type) {
+		case *mcp.TextContent:
+			texts = append(texts, p.Text)
+		case *mcp.EmbeddedResource:
+			if p.Resource != nil && p.Resource.Text != "" {
+				texts = append(texts, p.Resource.Text)
+			}
+		}
+	}
+	if len(texts) == 1 {
+		one := bytes.TrimSpace([]byte(texts[0]))
+		if len(one) > 0 && (one[0] == '{' || one[0] == '[') && json.Valid(one) {
+			return CallResult{Format: manifest.OutputJSON, Output: mask.Bytes(one)}, nil
+		}
+	}
+	return CallResult{Format: manifest.OutputText, Text: mask.String(strings.Join(texts, "\n"))}, nil
+}
+
 // callTarget names one call of one operation: the same argv and the same
 // stdin give the same target.
 func callTarget(connID, op string, argv []string, stdin []byte) string {
@@ -835,7 +1061,11 @@ func (o *Operations) gate(ctx context.Context, c CallOpts, r Resolved, label str
 		return errOperationOff(c.Operation, r.Slug)
 	}
 	target := callTarget(r.ID, c.Operation, argv, stdin)
-	title := fmt.Sprintf("%s from %s?", label, r.Title)
+	title := label + " from " + r.Title
+	if c.Item != "" {
+		title += " for " + c.Item
+	}
+	title += "?"
 	if c.Artifact != nil {
 		if c.Artifact.Confirmed {
 			return nil
@@ -881,6 +1111,7 @@ func (o *Operations) run(ctx context.Context, kind string, r Resolved, op manife
 	ctx, cancel := context.WithTimeout(ctx, op.EffectiveTimeout())
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, argv[1:]...) //nolint:gosec // argv from a reviewed manifest; no shell
+	cmd.Cancel, cmd.WaitDelay = func() error { return cmd.Process.Signal(syscall.SIGTERM) }, opStopWait
 	cmd.Dir = r.WorkDir()
 	cmd.Env = []string{"PATH=" + path, "HOME=" + os.Getenv("HOME"), "LANG=C.UTF-8", "TMPDIR=" + os.TempDir()}
 	for k, v := range env {
@@ -932,7 +1163,11 @@ func (o *Operations) callError(ctx context.Context, connID string, op manifest.O
 	if errors.As(err, &ee) {
 		code = ee.ExitCode()
 	}
-	if text == "" {
+	switch {
+	case text != "":
+	case code == ExitLoginNeeded:
+		text = "Log in, then run again."
+	default:
 		text = err.Error()
 	}
 	return &CallError{Operation: op.Name, ExitCode: code, Stderr: text, TimedOut: ctx.Err() != nil}

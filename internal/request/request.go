@@ -224,9 +224,14 @@ func BuildRunOutputsPath(id, step string, try int) string {
 	return withQuery("/v1/runs/"+url.PathEscape(id)+"/outputs", q)
 }
 
-// BuildRunStepsPath builds GET /v1/runs/{id}/steps.
-func BuildRunStepsPath(id string) string {
-	return "/v1/runs/" + url.PathEscape(id) + "/steps"
+// BuildRunStepsPath builds GET /v1/runs/{id}/steps?item=. An item above 0
+// reads the steps of that item of a For each step.
+func BuildRunStepsPath(id string, item int) string {
+	q := map[string]string{}
+	if item > 0 {
+		q["item"] = strconv.Itoa(item)
+	}
+	return withQuery("/v1/runs/"+url.PathEscape(id)+"/steps", q)
 }
 
 // BuildRunStepLogPath builds GET /v1/runs/{id}/steps/{step}/log. try 0 is
@@ -2991,22 +2996,20 @@ func BuildJobPutMarkdown(name, workspace, markdown, ifMatch string) HTTPRequest 
 }
 
 // StepPos is where a step write puts a step in the list: after or before a
-// step id, or to first or last.
+// step id, or to first or last of the list, or of the For each step In.
 type StepPos struct {
-	After, Before, To string
+	After, Before, To, In string
 }
 
 // Body gives the position as the keys of a step write.
 func (p StepPos) Body() map[string]any {
-	switch {
-	case p.After != "":
-		return map[string]any{"after": p.After}
-	case p.Before != "":
-		return map[string]any{"before": p.Before}
-	case p.To != "":
-		return map[string]any{"to": p.To}
+	body := map[string]any{}
+	for key, v := range map[string]string{"after": p.After, "before": p.Before, "to": p.To, "in": p.In} {
+		if v != "" {
+			body[key] = v
+		}
 	}
-	return map[string]any{}
+	return body
 }
 
 // StepWriteOpts are the guards of a write to a step: the hash that the
@@ -3098,11 +3101,13 @@ func BuildJobChangeUndo(job, workspace, change string) HTTPRequest {
 
 // StepTest is the body of POST /v1/jobs/{name}/steps/{id}/test. The inputs
 // of the step come from Inputs, from the past run FromRun, or from the
-// steps before it with RunEarlier. Show prints what the step starts with
-// and runs nothing. WaitMS waits for the test to end, 60000 at most.
+// steps before it with RunEarlier. Item is the item of FromRun for a step of a
+// For each step; 0 is the first. Show prints what the step starts with and runs
+// nothing. WaitMS waits for the test to end, 60000 at most.
 type StepTest struct {
 	Inputs     map[string]any `json:"inputs,omitempty"`
 	FromRun    string         `json:"from_run,omitempty"`
+	Item       int            `json:"item,omitempty"`
 	RunEarlier bool           `json:"run_earlier,omitempty"`
 	Show       bool           `json:"show,omitempty"`
 	WaitMS     int            `json:"wait_ms,omitempty"`
@@ -3122,6 +3127,7 @@ const (
 	outputNumber  = "number"
 	outputInteger = "integer"
 	outputBoolean = "boolean"
+	outputList    = "list"
 )
 
 var outputNameRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`) //nolint:gochecknoglobals // compiled pattern
@@ -3139,7 +3145,7 @@ func ParseStepOutput(spec string) (map[string]any, error) {
 	case typ == outputString, typ == "line":
 	case typ == "text":
 		out["format"] = "multiline"
-	case typ == outputNumber, typ == outputInteger, typ == outputBoolean:
+	case typ == outputNumber, typ == outputInteger, typ == outputBoolean, typ == outputList:
 		out["type"] = typ
 	case strings.HasPrefix(typ, "one-of:"):
 		var choices []any
@@ -3151,7 +3157,7 @@ func ParseStepOutput(spec string) (map[string]any, error) {
 		}
 		out["enum"] = choices
 	default:
-		return nil, fmt.Errorf("output %q: unknown type %q; use string, number, integer, boolean, line, text, or one-of:a,b,c", spec, typ)
+		return nil, fmt.Errorf("output %q: unknown type %q; use string, number, integer, boolean, list, line, text, or one-of:a,b,c", spec, typ)
 	}
 	return out, nil
 }
@@ -5058,9 +5064,14 @@ func BuildRunArtifactsPath(runID string) string {
 	return "/v1/runs/" + url.PathEscape(runID) + "/artifacts"
 }
 
-// BuildOperationsListPath builds GET /v1/connectors/{ref}/operations.
-func BuildOperationsListPath(ref, workspace string) string {
-	return withQuery("/v1/connectors/"+url.PathEscape(ref)+"/operations", map[string]string{"workspace": workspace})
+// BuildOperationsListPath builds GET /v1/connectors/{ref}/operations. inspect
+// asks an MCP server for its tools now.
+func BuildOperationsListPath(ref, workspace string, inspect bool) string {
+	kv := map[string]string{"workspace": workspace}
+	if inspect {
+		kv["inspect"] = "1"
+	}
+	return withQuery("/v1/connectors/"+url.PathEscape(ref)+"/operations", kv)
 }
 
 // BuildOperationCall builds POST /v1/connectors/{ref}/operations/{op}/call.
@@ -5884,10 +5895,13 @@ func TemplateDelete(r TemplateRef, confirm bool) HTTPRequest {
 	return HTTPRequest{Method: "DELETE", Path: r.path("", confirmQ(confirm))}
 }
 
-// TemplateJobSpec is the POST /v1/templates/{name}/jobs body.
+// TemplateJobSpec is the POST /v1/templates/{name}/jobs body. A job has a
+// prompt or steps.
 type TemplateJobSpec struct {
 	Name, Title, Description, Prompt string
 	SuggestedTriggers                []any
+	Steps, Outputs                   any
+	OnFail                           string
 	Harness, Connectors, Skills      any
 	Memory                           any
 }
@@ -5895,7 +5909,7 @@ type TemplateJobSpec struct {
 // TemplateJobAdd builds POST /v1/templates/{name}/jobs.
 func TemplateJobAdd(r TemplateRef, j TemplateJobSpec, ifMatch string) HTTPRequest {
 	body := map[string]any{"name": j.Name, "prompt": j.Prompt}
-	for k, v := range map[string]string{"title": j.Title, "description": j.Description} {
+	for k, v := range map[string]string{"title": j.Title, "description": j.Description, "on_fail": j.OnFail} {
 		if v != "" {
 			body[k] = v
 		}
@@ -5903,7 +5917,7 @@ func TemplateJobAdd(r TemplateRef, j TemplateJobSpec, ifMatch string) HTTPReques
 	if len(j.SuggestedTriggers) > 0 {
 		body["suggested_triggers"] = j.SuggestedTriggers
 	}
-	for k, v := range map[string]any{"harness": j.Harness, "connectors": j.Connectors, "skills": j.Skills, "memory": j.Memory} {
+	for k, v := range map[string]any{"steps": j.Steps, "outputs": j.Outputs, "harness": j.Harness, "connectors": j.Connectors, "skills": j.Skills, "memory": j.Memory} {
 		if v != nil {
 			body[k] = v
 		}

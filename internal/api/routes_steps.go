@@ -73,24 +73,27 @@ type stepAddRequest struct {
 	After      string         `json:"after"`
 	Before     string         `json:"before"`
 	To         string         `json:"to"`
+	In         string         `json:"in"`
 	Note       string         `json:"note"`
 }
 
 // stepMoveRequest is the body of the move route and of a step set.
 type stepMoveRequest struct {
-	Set                     map[string]any `json:"set"`
-	After, Before, To, Note string
+	Set                         map[string]any `json:"set"`
+	After, Before, To, In, Note string
 }
 
 // stepTestRequest is the body of POST /v1/jobs/{name}/steps/{id}/test. The
 // inputs of the step come from the typed values, from the rows of a past
 // run (from_run), or from the steps before it (run_earlier). show prints
-// what the step starts with and runs nothing. The workspace that resolves
-// the job name rides the query, as on each step route.
+// what the step starts with and runs nothing. item chooses the item of
+// from_run for a step of a loop. The workspace that resolves the job name rides
+// the query, as on each step route.
 type stepTestRequest struct {
 	Workspace  string         `json:"workspace"`
 	Inputs     map[string]any `json:"inputs"`
 	FromRun    string         `json:"from_run"`
+	Item       int            `json:"item"`
 	RunEarlier bool           `json:"run_earlier"`
 	Show       bool           `json:"show"`
 	WaitMS     int            `json:"wait_ms"`
@@ -309,6 +312,7 @@ func decodeStepBody(w http.ResponseWriter, r *http.Request, body any) bool {
 // called job.
 func (s *Server) fillJobAgents(ctx context.Context, wsID, caller string, steps []job.StepView) {
 	for i := range steps {
+		s.fillJobAgents(ctx, wsID, caller, steps[i].Steps)
 		if steps[i].Job == "" {
 			continue
 		}
@@ -343,7 +347,7 @@ func stepIssues(issues job.IssueList) job.IssueList {
 
 // stepPos is the position in the body of a step write.
 func (b stepMoveRequest) stepPos() job.StepPos {
-	return job.StepPos{After: b.After, Before: b.Before, To: b.To}
+	return job.StepPos{After: b.After, Before: b.Before, To: b.To, In: b.In}
 }
 
 func (s *Server) handleJobStepsList(w http.ResponseWriter, r *http.Request) {
@@ -354,7 +358,7 @@ func (s *Server) handleJobStepsList(w http.ResponseWriter, r *http.Request) {
 	steps := doc.Job.StepViews()
 	s.fillJobAgents(r.Context(), row.WorkspaceID, row.Name, steps)
 	s.fillStepChanges(r.Context(), row, steps)
-	issues := stepIssues(s.jobIssues(r.Context(), row.WorkspaceID, row.Name, doc.Job))
+	issues := stepIssues(s.jobIssues(r.Context(), row.WorkspaceID, row.Name, doc.Job, false))
 	changes, _, err := s.changes.List(r.Context(), jobchanges.ListOpts{JobID: row.ID})
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
@@ -370,27 +374,43 @@ func (s *Server) handleJobStepGet(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	steps := doc.Job.StepViews()
-	if i := slices.IndexFunc(steps, func(v job.StepView) bool { return v.ID == r.PathValue("id") }); i >= 0 {
-		s.fillJobAgents(r.Context(), row.WorkspaceID, row.Name, steps)
-		s.fillStepChanges(r.Context(), row, steps[i:i+1])
-		writeJSON(w, http.StatusOK, steps[i])
+	st, loop, found := doc.Job.Steps.Find(r.PathValue("id"))
+	if !found {
+		writeErr(w, http.StatusNotFound, "not_found", "step "+r.PathValue("id")+" not found")
 		return
 	}
-	writeErr(w, http.StatusNotFound, "not_found", "step "+r.PathValue("id")+" not found")
+	steps := doc.Job.StepViews()
+	if loop.ID != "" {
+		_, i, _ := doc.Job.Steps.Get(loop.ID)
+		steps = steps[i].Steps
+	}
+	i := slices.IndexFunc(steps, func(v job.StepView) bool { return v.ID == st.ID })
+	s.fillJobAgents(r.Context(), row.WorkspaceID, row.Name, steps[i:i+1])
+	s.fillStepChanges(r.Context(), row, steps[i:i+1])
+	var err error
+	if steps[i].Tested, err = s.runs.TestedOutputs(r.Context(), row.ID, st); err != nil {
+		s.log.Warn("runs.tested_outputs_failed", "job", row.Name, "step", st.ID, "err", err)
+	}
+	writeJSON(w, http.StatusOK, steps[i])
 }
 
-// fillStepChanges sets changed_by of each step: the newest open change of the
-// job that names it.
+// fillStepChanges sets changed_by of each step and of the steps in it: the
+// newest open change of the job that names it.
 func (s *Server) fillStepChanges(ctx context.Context, row workspaces.JobRow, steps []job.StepView) {
 	byStep, err := s.changes.OpenByStep(ctx, row.ID)
 	if err != nil {
 		s.log.Warn("jobchanges.open_by_step_failed", "job", row.Name, "err", err)
 		return
 	}
+	set := func(v *job.StepView) {
+		if c, ok := byStep[v.ID]; ok {
+			v.ChangedBy = &job.StepChange{ChangeID: c.ID, AuthorKind: c.Author.Kind, AuthorName: c.Author.Name, At: c.CreatedAt}
+		}
+	}
 	for i := range steps {
-		if c, ok := byStep[steps[i].ID]; ok {
-			steps[i].ChangedBy = &job.StepChange{ChangeID: c.ID, AuthorKind: c.Author.Kind, AuthorName: c.Author.Name, At: c.CreatedAt}
+		set(&steps[i])
+		for n := range steps[i].Steps {
+			set(&steps[i].Steps[n])
 		}
 	}
 }
@@ -408,7 +428,7 @@ func (s *Server) handleJobStepAdd(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "validation", "definition is required")
 		return
 	}
-	pos := job.StepPos{After: body.After, Before: body.Before, To: body.To}
+	pos := job.StepPos{After: body.After, Before: body.Before, To: body.To, In: body.In}
 	out, err := s.writeSteps(r.Context(), row, job.StepEdit{Op: job.StepOpAdd, Definition: body.Definition, Pos: pos},
 		stepWriteOpts{IfMatch: ifMatchHeader(r), Note: body.Note, Action: "step_add"})
 	if err != nil {
@@ -469,7 +489,7 @@ func (s *Server) handleJobStepMove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if pos := body.stepPos(); pos.Validate() != nil || pos == (job.StepPos{}) {
-		writeErr(w, http.StatusBadRequest, "validation", "give one of after, before, or to")
+		writeErr(w, http.StatusBadRequest, "validation", "give one of after, before, to, or in; in goes with to also")
 		return
 	}
 	out, err := s.writeSteps(r.Context(), row, job.StepEdit{Op: job.StepOpMove, Step: r.PathValue("id"), Pos: body.stepPos()},
@@ -529,7 +549,7 @@ func (s *Server) handleJobStepTest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	stepID := r.PathValue("id")
-	st, _, inJob := doc.Job.Steps.Get(stepID)
+	st, _, inJob := doc.Job.Steps.Find(stepID)
 	if !inJob {
 		writeErr(w, http.StatusNotFound, "not_found", "step "+stepID+" not found")
 		return
@@ -541,13 +561,13 @@ func (s *Server) handleJobStepTest(w http.ResponseWriter, r *http.Request) {
 	if !decodeStepBody(w, r, &body) {
 		return
 	}
-	plan, seed, inputs, missing, err := s.stepTestSeed(r.Context(), doc.Job, row, stepID, body)
+	test, err := s.stepTestStart(r.Context(), doc.Job, row, stepID, body)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
 		return
 	}
 	if body.Show {
-		v := stepPreview(r.Context(), doc.Job, st, seed, inputs, missing)
+		v := stepPreview(r.Context(), doc.Job, st, test)
 		if st.Type() == job.StepAction && s.connectors != nil {
 			if a, err := s.connectors.StepAction(row.WorkspaceID, st.Connection, st.Action); err == nil {
 				v.ActionLabel, v.ReadOnly, v.State = cmp.Or(a.Op.Label, a.Op.Name), a.Op.ReadOnly, a.State
@@ -556,7 +576,7 @@ func (s *Server) handleJobStepTest(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, v)
 		return
 	}
-	if len(missing) > 0 {
+	if missing := test.missing; len(missing) > 0 {
 		writeErrDetails(w, http.StatusBadRequest, "validation",
 			"step "+stepID+" needs "+strings.Join(missing, ", ")+"; type them, pick a run, or run the earlier steps first",
 			map[string]any{"missing": missing})
@@ -565,8 +585,8 @@ func (s *Server) handleJobStepTest(w http.ResponseWriter, r *http.Request) {
 	if !s.requireOwnStart(w, r, row) {
 		return
 	}
-	launch := make(map[string]any, len(inputs))
-	for k, v := range inputs {
+	launch := make(map[string]any, len(test.values.Inputs))
+	for k, v := range test.values.Inputs {
 		launch[k] = v
 	}
 	// createRun reads the wait of a run from the query.
@@ -578,7 +598,7 @@ func (s *Server) handleJobStepTest(w http.ResponseWriter, r *http.Request) {
 	// createRun writes the run. A test wraps it with the step.
 	rec := &responseCapture{header: http.Header{}}
 	s.createRun(rec, r, runCreateRequest{Workspace: row.WorkspaceID, Job: row.Name, Kind: runs.KindJob, Reason: string(runs.ReasonManual),
-		Inputs: launch, stepPlan: &plan, role: runs.RoleTest, fromStep: stepID})
+		Inputs: launch, stepPlan: &test.plan, role: runs.RoleTest, fromStep: stepID})
 	if rec.status != http.StatusCreated {
 		replayCapture(w, rec)
 		return
@@ -586,97 +606,154 @@ func (s *Server) handleJobStepTest(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, stepTestResult{Run: rec.body.Bytes(), Step: stepID})
 }
 
-// stepTestSeed builds the start of a test of stepID of job j from the body.
-// It gives the plan of the run, the outputs of the steps before the tested
-// step that are not rows of the run, the inputs of the job, and each value
-// that the tested step reads and that no source gives, by its reference.
-func (s *Server) stepTestSeed(ctx context.Context, j *job.Job, row workspaces.JobRow, stepID string, body stepTestRequest) (runs.StepPlan, runs.StepSeed, map[string]string, []string, error) {
-	plan, seed, inputs := runs.StepPlan{StartAt: stepID, StopAfter: stepID}, runs.StepSeed{}, map[string]string{}
-	st, _, _ := j.Steps.Get(stepID)
+// stepTest is the start of a test of one step: the plan of the run, the values
+// that the step reads, and each value that no source gives, by its reference.
+type stepTest struct {
+	plan    runs.StepPlan
+	values  job.CommandValues
+	missing []string
+}
+
+// stepTestStart builds the start of a test of stepID of job j from the body.
+// A step of a loop runs for one item. A loop over the events of a run has no
+// events in a test, so its item also comes from the body.
+func (s *Server) stepTestStart(ctx context.Context, j *job.Job, row workspaces.JobRow, stepID string, body stepTestRequest) (stepTest, error) { //nolint:gocyclo // one branch per source of the values
+	st, loop, _ := j.Steps.Find(stepID)
 	typed := body.FromRun == "" && !body.RunEarlier
+	top, list := cmp.Or(loop.ID, stepID), cmp.Or(loop.ForEach, st.ForEach)
+	t := stepTest{plan: runs.StepPlan{StartAt: top, StopAfter: top}, values: job.CommandValues{Inputs: map[string]string{}, Steps: runs.StepSeed{}}}
+	if loop.ID != "" {
+		t.plan.Loop = &runs.LoopTest{Step: stepID, Earlier: body.RunEarlier}
+	} else if list == job.EventList {
+		t.plan.Loop = &runs.LoopTest{}
+	}
 	var err error
 	switch {
 	case body.FromRun != "" && body.RunEarlier:
 		err = errors.New("give from_run or run_earlier, not both")
+	case body.Item != 0 && (body.Item < 0 || body.FromRun == "" || t.plan.Loop == nil):
+		err = errors.New("item is the number of an item of from_run, for a step that runs for each item")
+	case body.RunEarlier && list == job.EventList:
+		err = errors.New("a test has no events; pick a run, or type the values of the item")
 	case body.RunEarlier:
 		// The steps before the tested step run first.
-		plan = runs.StepPlan{StopAfter: stepID}
+		t.plan.StartAt = ""
 	case !typed:
 		// The rows of the steps before the tested step come from that run.
-		plan.SeedRunID = body.FromRun
-		seed, inputs, err = s.pastRunSeed(ctx, j, row, stepID, body.FromRun)
+		t.plan.SeedRunID = body.FromRun
+		from := stepID
+		if t.plan.Loop != nil {
+			from = job.ItemStepID(stepID, max(body.Item, 1))
+		}
+		t.values, err = s.pastRunValues(ctx, j, row, from, body.FromRun)
 	}
 	if err == nil {
-		err = typeStepInputs(j, st, row, body.Inputs, seed, inputs, typed)
+		err = typeStepInputs(j, st, row, body.Inputs, &t.values, typed)
 	}
 	if err != nil {
-		return plan, nil, nil, nil, err
+		return t, err
 	}
 	if typed {
-		plan.Seed = seed
+		t.plan.Seed = t.values.Steps
+	} else if loop.ID != "" {
+		// The rows of a loop are not copied into a test.
+		t.plan.Seed = runs.StepSeed{}
+		for _, in := range loop.Steps {
+			if fields := t.values.Steps[in.ID]; fields != nil {
+				t.plan.Seed[in.ID] = fields
+			}
+		}
 	}
-	return plan, seed, inputs, stepMissing(j, stepID, seed, inputs, body.RunEarlier), nil
+	if t.plan.Loop != nil {
+		t.plan.Loop.Item = t.values.Item
+	}
+	t.missing = t.missingValues(j, st, typed, body.RunEarlier)
+	return t, nil
 }
 
-// pastRunSeed gives the outputs of each step of a past run of a test, and
-// the inputs of that run. The run must be of the job, run steps, and have
-// finished the steps before the tested one.
-func (s *Server) pastRunSeed(ctx context.Context, j *job.Job, row workspaces.JobRow, stepID, runID string) (runs.StepSeed, map[string]string, error) {
+// pastRunValues gives the values that stepID reads in a past run of a test:
+// the outputs of each step, the inputs of that run, and the item of a step such
+// as cause@3. The run must be of the job, run steps, and have finished the
+// steps before the tested one.
+func (s *Server) pastRunValues(ctx context.Context, j *job.Job, row workspaces.JobRow, stepID, runID string) (job.CommandValues, error) {
+	none := job.CommandValues{}
 	prev, err := s.runs.Get(ctx, runID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil, fmt.Errorf("run %s is not found", runID)
+		return none, fmt.Errorf("run %s is not found", runID)
 	} else if err != nil {
-		return nil, nil, err
+		return none, err
 	}
 	if prev.JobID != row.ID || prev.Runtime != runs.RuntimeSteps {
-		return nil, nil, fmt.Errorf("run %s is not a run of job %s", runID, row.Name)
+		return none, fmt.Errorf("run %s is not a run of job %s", runID, row.Name)
 	}
 	rows, err := s.runs.RunSteps(ctx, prev.ID)
 	if err != nil {
-		return nil, nil, err
+		return none, err
+	}
+	plain, item := job.SplitItemStepID(stepID)
+	v := runs.StepScope(prev, j.Steps, rows, stepID)
+	if item > 0 && v.Item == nil {
+		return none, fmt.Errorf("run %s has no item %d; type the values, or pick a different run", prev.ID, item)
 	}
 	if err := runs.SeedErr(j.Steps, stepID, rows); err != nil {
-		return nil, nil, fmt.Errorf("run %s did not finish the steps before %s; type the values, or run the earlier steps first", prev.ID, stepID)
+		return none, fmt.Errorf("run %s did not finish the steps before %s; type the values, or run the earlier steps first", prev.ID, plain)
 	}
-	inputs := map[string]string{}
-	maps.Copy(inputs, prev.Inputs)
-	return runs.StepScope(prev, rows).Steps, inputs, nil
+	v.Inputs = map[string]string{}
+	maps.Copy(v.Inputs, prev.Inputs)
+	return v, nil
 }
 
-// typeStepInputs puts each given value into the inputs of the job. A typed
-// value goes where the tested step reads it. A test from a past run or
-// with the steps before it takes inputs of the job only.
-func typeStepInputs(j *job.Job, st job.Step, row workspaces.JobRow, values map[string]any, seed runs.StepSeed, inputs map[string]string, typed bool) error {
+// typeStepInputs puts each given value into v. A typed value goes where the
+// tested step reads it. A test from a past run or with the steps before it
+// takes inputs of the job only.
+func typeStepInputs(j *job.Job, st job.Step, row workspaces.JobRow, values map[string]any, v *job.CommandValues, typed bool) error {
 	for _, k := range slices.Sorted(maps.Keys(values)) {
 		if typed {
-			if err := typedStepValue(j, st, k, values[k], seed, inputs); err != nil {
+			if err := typedStepValue(j, st, k, values[k], v); err != nil {
 				return err
 			}
 		} else if _, ok := j.Inputs.Get(k); !ok {
 			return fmt.Errorf("inputs.%s is not an input of job %s", k, row.Name)
 		} else {
-			inputs[k] = job.RenderValue(values[k])
+			v.Inputs[k] = job.RenderValue(values[k])
 		}
 	}
 	return nil
 }
 
-// stepMissing lists each value that the tested step reads and that no
-// source gives, by its reference. The outputs of the steps before the
-// tested step are not missing when those steps run first.
-func stepMissing(j *job.Job, stepID string, seed runs.StepSeed, inputs map[string]string, earlier bool) []string {
+// missingValues lists each value that the tested step, or a step in it, reads
+// and that no source gives, by its reference. The outputs of the steps before
+// the tested step are not missing when those steps run first.
+func (t stepTest) missingValues(j *job.Job, st job.Step, typed, earlier bool) []string { //nolint:gocyclo // one branch per scope of a value
 	missing := []string{}
+	add := func(reference string) {
+		if !slices.Contains(missing, reference) {
+			missing = append(missing, reference)
+		}
+	}
+	tested := append(job.Steps{st}, st.Steps...)
 	if !earlier {
 		for _, ref := range j.StepRefs() {
+			_, _, reads := tested.Get(ref.From)
+			_, _, inLoop := st.Steps.Get(ref.Step)
 			// The status and the exit of a step are no typed values.
-			reference := "steps." + ref.Step + "." + ref.Field
-			if ref.From == stepID && ref.Field != "status" && ref.Field != "exit" && seed[ref.Step][ref.Field] == nil && !slices.Contains(missing, reference) {
-				missing = append(missing, reference)
+			if reads && !inLoop && ref.Field != "" && ref.Field != "status" && ref.Field != "exit" && t.values.Steps[ref.Step][ref.Field] == nil {
+				add("steps." + ref.Step + "." + ref.Field)
+			}
+		}
+	}
+	if typed && t.plan.Loop != nil {
+		fields, _ := t.values.Item.(map[string]any)
+		for _, s := range tested {
+			for _, ref := range s.ItemRefs() {
+				if field, ok := strings.CutPrefix(ref, "item."); ok && fields[field] == nil || t.values.Item == nil {
+					add(ref)
+				}
 			}
 		}
 	}
 	for _, in := range j.Inputs {
-		if in.Required && strings.TrimSpace(inputs[in.Name]) == "" {
+		if in.Required && strings.TrimSpace(t.values.Inputs[in.Name]) == "" {
 			missing = append(missing, "inputs."+in.Name)
 		}
 	}
@@ -684,31 +761,46 @@ func stepMissing(j *job.Job, stepID string, seed runs.StepSeed, inputs map[strin
 }
 
 // typedStepValue puts one typed value where the tested step reads it. key
-// is a full reference steps.<id>.<field>, an input name of the step, or an
-// input name of the job. A reference goes into the seed, typed by the
-// output field of its step. A value that does not fit is an error.
-func typedStepValue(j *job.Job, st job.Step, key string, val any, seed runs.StepSeed, inputs map[string]string) error {
+// is a full reference steps.<id>.<field>, item.<field> or item in a loop, an
+// input name of the step, or an input name of the job. The value of a step is
+// typed by its output field. A value that does not fit is an error.
+func typedStepValue(j *job.Job, st job.Step, key string, val any, v *job.CommandValues) error { //nolint:gocyclo // one branch per scope of a value
 	ref := key
-	if !strings.HasPrefix(key, "steps.") {
+	ofItem := func(ref string) bool { return ref == "item" || strings.HasPrefix(ref, "item.") }
+	_, loop, _ := j.Steps.Find(st.ID)
+	inLoop := loop.ID != "" || st.ForEach == job.EventList
+	if !strings.HasPrefix(key, "steps.") && (!inLoop || !ofItem(key)) {
 		if i := slices.IndexFunc(st.Inputs, func(in job.StepInput) bool { return in.Name == key }); i >= 0 &&
-			(strings.HasPrefix(st.Inputs[i].Ref, "steps.") || strings.HasPrefix(st.Inputs[i].Ref, "inputs.")) {
+			(strings.HasPrefix(st.Inputs[i].Ref, "steps.") || strings.HasPrefix(st.Inputs[i].Ref, "inputs.") || ofItem(st.Inputs[i].Ref)) {
 			ref = st.Inputs[i].Ref
 		} else if _, ok := j.Inputs.Get(key); ok {
-			inputs[key] = job.RenderValue(val)
+			v.Inputs[key] = job.RenderValue(val)
 			return nil
 		} else {
 			return fmt.Errorf("inputs.%s is not an input of job %s, an input of step %s that reads a reference, or a steps.<id>.<field> value", key, j.Name, st.ID)
 		}
 	}
 	if name, ok := strings.CutPrefix(ref, "inputs."); ok {
-		inputs[name] = job.RenderValue(val)
+		v.Inputs[name] = job.RenderValue(val)
+		return nil
+	}
+	if ref == "item" {
+		v.Item = val
+		return nil
+	} else if name, ok := strings.CutPrefix(ref, "item."); ok {
+		fields, _ := v.Item.(map[string]any)
+		if fields == nil {
+			fields = map[string]any{}
+		}
+		fields[name], v.Item = val, fields
 		return nil
 	}
 	id, field, _ := strings.Cut(strings.TrimPrefix(ref, "steps."), ".")
-	target, _, ok := j.Steps.Get(id)
+	target, _, ok := j.Steps.Find(id)
 	if !ok {
 		return fmt.Errorf("%s names step %s, which is not in job %s", ref, id, j.Name)
 	}
+	field, _, _ = strings.Cut(field, ".") // the count of a list needs the list
 	fields := target.Gives()
 	if f, declared := fields.Get(field); declared {
 		fields = job.Outputs{f}
@@ -720,10 +812,10 @@ func typedStepValue(j *job.Job, st job.Step, key string, val any, seed runs.Step
 		return fmt.Errorf("inputs.%s: %s %s", key, problems[0].Field, problems[0].Message)
 	}
 	if typed[field] != nil {
-		if seed[id] == nil {
-			seed[id] = map[string]any{}
+		if v.Steps[id] == nil {
+			v.Steps[id] = map[string]any{}
 		}
-		seed[id][field] = typed[field]
+		v.Steps[id][field] = typed[field]
 	}
 	return nil
 }
@@ -731,8 +823,10 @@ func typedStepValue(j *job.Job, st job.Step, key string, val any, seed runs.Step
 // stepPreview is what a try of the step starts with. A value that no source
 // gives shows as its reference, so the command keeps its shape. if_result is
 // nil when the step has no if: or a value that it reads is not there.
-func stepPreview(ctx context.Context, j *job.Job, st job.Step, seed runs.StepSeed, inputs map[string]string, missing []string) stepPreviewView {
-	values := job.StdinValues{Inputs: inputs, Declared: j.Inputs, Steps: seed, Run: map[string]string{"date": time.Now().Format(time.DateOnly), "job": j.Name}}
+func stepPreview(ctx context.Context, j *job.Job, st job.Step, t stepTest) stepPreviewView { //nolint:gocyclo // one branch per part of the preview
+	known, missing := t.values, t.missing
+	known.Run = map[string]string{"date": time.Now().Format(time.DateOnly), "job": j.Name}
+	values := job.StdinValues{Inputs: known.Inputs, Declared: j.Inputs, Steps: known.Steps, Run: known.Run, Item: known.Item}
 	v := stepPreviewView{Show: true, Step: st.ID, Type: st.Type(), Job: st.Job, If: st.If, Inputs: map[string]any{}, Env: []string{}, Missing: missing,
 		Connection: st.Connection, Action: st.Action}
 	v.Prompt = st.Prompt
@@ -748,31 +842,40 @@ func stepPreview(ctx context.Context, j *job.Job, st job.Step, seed runs.StepSee
 			v.Inputs[in.Name] = one[in.Name]
 		}
 	}
-	shown := runs.StepSeed{}
-	for id, fields := range seed {
-		shown[id] = maps.Clone(fields)
+	shown := known
+	shown.Steps = runs.StepSeed{}
+	for id, fields := range known.Steps {
+		shown.Steps[id] = maps.Clone(fields)
 	}
 	for _, ref := range missing {
-		if id, field, _ := strings.Cut(strings.TrimPrefix(ref, "steps."), "."); strings.HasPrefix(ref, "steps.") {
-			if shown[id] == nil {
-				shown[id] = map[string]any{}
+		if field, ok := strings.CutPrefix(ref, "item."); ok {
+			fields, _ := shown.Item.(map[string]any)
+			if fields = maps.Clone(fields); fields == nil {
+				fields = map[string]any{}
 			}
-			shown[id][field] = "{{ " + ref + " }}"
+			fields[field], shown.Item = "{{ "+ref+" }}", fields
+		} else if ref == "item" {
+			shown.Item = "{{ item }}"
+		}
+		if id, field, _ := strings.Cut(strings.TrimPrefix(ref, "steps."), "."); strings.HasPrefix(ref, "steps.") {
+			if shown.Steps[id] == nil {
+				shown.Steps[id] = map[string]any{}
+			}
+			shown.Steps[id][field] = "{{ " + ref + " }}"
 		}
 	}
 	if st.Type() == job.StepAsk {
 		v.Prompt = st.Ask
-		question, err := job.RenderPrompt(st.Ask, job.PromptValues{StepInputs: v.Inputs,
-			Values: job.CommandValues{Inputs: inputs, Steps: shown, Run: values.Run}})
+		question, err := job.RenderPrompt(st.Ask, job.PromptValues{StepInputs: v.Inputs, Values: shown})
 		if err == nil {
 			v.Prompt = question
 		}
 	}
-	pv, _ := runs.PreviewStep(j, st.ID, shown, inputs, "")
+	pv, _ := runs.PreviewStep(j, st.ID, shown)
 	v.Command, v.Stdin, v.WorkingDir = pv.Command, pv.Stdin, pv.Dir
 	v.Env = append(v.Env, pv.EnvKeys...)
 	if st.If != "" {
-		if ok, err := dispatch.EvalExpr(ctx, st.If, runs.IfGlobals(job.CommandValues{Inputs: inputs, Steps: seed, Run: values.Run}, false)); err == nil {
+		if ok, err := dispatch.EvalExpr(ctx, st.If, runs.IfGlobals(known, false)); err == nil {
 			v.IfResult = &ok
 		}
 	}
@@ -789,7 +892,12 @@ func (s *Server) handleRunSteps(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "not_found", "run not found")
 		return
 	}
-	views, err := s.runs.StepViews(ctx, run)
+	item, err := strconv.Atoi(cmp.Or(r.URL.Query().Get("item"), "0"))
+	if err != nil || item < 0 {
+		writeErr(w, http.StatusBadRequest, "validation", "use item <number>")
+		return
+	}
+	views, err := s.runs.StepViews(ctx, run, item)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
 		return
@@ -852,7 +960,8 @@ func (s *Server) handleRunStepLog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if plan, _ := s.runs.RunStepPlan(r.Context(), id); plan != nil {
-		if _, _, ok := plan.Steps.Get(step); !ok {
+		base, item := job.SplitItemStepID(step)
+		if _, loop, ok := plan.Steps.Find(base); !ok || item == 0 && loop.ID != "" {
 			writeErr(w, http.StatusNotFound, "not_found", "step "+step+" not found")
 			return
 		}

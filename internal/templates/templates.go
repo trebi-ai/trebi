@@ -5,6 +5,7 @@
 package templates
 
 import (
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"database/sql"
@@ -65,7 +66,8 @@ type From struct {
 }
 
 // Job is one jobs/<job>/JOB.md of a template. Report is the folder in the
-// job folder that holds the report layout, or empty.
+// job folder that holds the report layout, or empty. A job with steps runs
+// them; its Prompt then holds notes for a person.
 type Job struct {
 	Name              string            `json:"name"`
 	Title             string            `json:"title"`
@@ -73,6 +75,9 @@ type Job struct {
 	Prompt            string            `json:"prompt"`
 	SuggestedTriggers []job.TriggerYAML `json:"suggested_triggers"`
 	Inputs            job.Inputs        `json:"inputs,omitempty"`
+	Steps             job.Steps         `json:"steps,omitempty"`
+	Outputs           job.Outputs       `json:"outputs,omitempty"`
+	OnFail            job.OnFail        `json:"on_fail,omitempty"`
 	Harness           job.HarnessSpec   `json:"harness"`
 	Connectors        any               `json:"connectors,omitempty"`
 	Skills            any               `json:"skills,omitempty"`
@@ -114,6 +119,44 @@ type Template struct {
 	UpdatedAt        string        `json:"updated_at"`
 	Issues           job.IssueList `json:"issues"`
 	ShadowedBy       Source        `json:"shadowed_by,omitempty"`
+}
+
+// View is the wire form of a template. The steps of each job have the form
+// that the job routes send, with the fields of StepView.
+type View struct {
+	*Template
+	Jobs []JobView `json:"jobs"`
+}
+
+// JobView is one job of a View.
+type JobView struct {
+	Job
+	Steps []StepView `json:"steps,omitempty"`
+}
+
+// StepView is one step for a person who reads it before it can run: an
+// import, an update, or a relink. It has all that the step runs with. The
+// steps routes of a job leave these fields out, because there an env value
+// can be private.
+type StepView struct {
+	job.StepView
+	Effort string            `json:"effort"`
+	Backup *bool             `json:"backup"` // false: no backup harness
+	Cwd    string            `json:"cwd"`
+	Env    map[string]string `json:"env"`
+	Steps  []StepView        `json:"steps,omitempty"` // of a loop, in place of the steps of job.StepView
+}
+
+// StepViews lists the steps of a job in file order.
+func StepViews(j *job.Job) []StepView { return stepViews(j.Steps, j.StepViews()) }
+
+// View returns the wire form of the template.
+func (t *Template) View() View {
+	v := View{Template: t, Jobs: make([]JobView, len(t.Jobs))}
+	for i, j := range t.Jobs {
+		v.Jobs[i] = JobView{Job: j, Steps: StepViews(&job.Job{Steps: j.Steps, OnFail: j.OnFail})}
+	}
+	return v
 }
 
 // Observer is told about a change before the service stores it, so the owner
@@ -191,6 +234,16 @@ func New(st *store.Store, roots Roots) *Service {
 		officialOrigin{svc: s},
 	}
 	return s
+}
+
+func stepViews(steps job.Steps, views []job.StepView) []StepView {
+	out := make([]StepView, 0, len(views))
+	for i, v := range views {
+		s := steps[i]
+		v.Model = cmp.Or(s.Model, s.Harness.Model)
+		out = append(out, StepView{StepView: v, Effort: s.Harness.Effort, Backup: s.Harness.Backup, Cwd: s.Cwd, Env: s.Env, Steps: stepViews(s.Steps, v.Steps)})
+	}
+	return out
 }
 
 type snapshot struct {

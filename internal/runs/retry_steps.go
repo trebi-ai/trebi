@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 
 	"github.com/trebi-ai/trebi/internal/job"
 )
@@ -17,6 +18,8 @@ var (
 	ErrStepNotDone = errors.New("runs: an earlier step has no result in that run")
 	// ErrRunLive is a retry of a run that has not ended.
 	ErrRunLive = errors.New("runs: the run has not ended")
+	// ErrStepInLoop is a retry from a step of a loop.
+	ErrStepInLoop = errors.New("runs: the step is in a loop")
 	// ErrStepRejected is a retry from a step that a Reject of an earlier step
 	// holds.
 	ErrStepRejected = errors.New("runs: an earlier step was rejected")
@@ -31,8 +34,17 @@ func (e stepRejectedError) Error() string {
 
 func (stepRejectedError) Unwrap() error { return ErrStepRejected }
 
+// stepInLoopError is ErrStepInLoop with the step and its loop.
+type stepInLoopError struct{ step, loop string }
+
+func (e stepInLoopError) Error() string {
+	return fmt.Sprintf("Step %s runs for each item of step %s. Start at the loop step %[2]s.", e.step, e.loop)
+}
+
+func (stepInLoopError) Unwrap() error { return ErrStepInLoop }
+
 // RetryFrom starts a new run of the job of prev at stepID. An empty stepID
-// is the step that failed. The new run starts with the final rows of the
+// is that of RetryStep. The new run starts with the final rows of the
 // steps before stepID of prev, so it has their outputs. It reads the current
 // job file. prev does not change.
 func (s *Service) RetryFrom(ctx context.Context, prev *Run, stepID string, base LaunchOpts) (*Run, error) {
@@ -58,9 +70,13 @@ func (s *Service) RetryFrom(ctx context.Context, prev *Run, stepID string, base 
 	if stepID == "" {
 		// A run that no step failed, but the outputs check ended, starts
 		// again at its first step.
-		if stepID, _ = FirstFailedStep(rows); stepID == "" && prev.EndReason == EndOutput {
+		if stepID, _ = RetryStep(j.Steps, rows); stepID == "" && prev.EndReason == EndOutput {
 			stepID = j.Steps[0].ID
 		}
+	}
+	plain, _ := job.SplitItemStepID(stepID)
+	if _, loop, ok := j.Steps.Find(plain); ok && loop.ID != "" {
+		return nil, stepInLoopError{plain, loop.ID}
 	}
 	if _, _, ok := j.Steps.Get(stepID); !ok {
 		return nil, fmt.Errorf("%w: %s", ErrStepUnknown, cmp.Or(stepID, "none"))
@@ -84,10 +100,11 @@ func (s *Service) RetryFrom(ctx context.Context, prev *Run, stepID string, base 
 }
 
 // copySeedRows copies the final row of each step before plan.StartAt from
-// fromRunID into newRunID. A copy has try 0 and the status copied. It keeps
-// the outputs, the exit code and the times of its row. It writes no bus row:
-// run.created of the new run covers it.
-func (s *Service) copySeedRows(ctx context.Context, newRunID, fromRunID string, plan StepRunPlan) error {
+// fromRunID into run, with the rows of seedItems. A copy has try 0 and the
+// status copied. It keeps the outputs, the exit code and the times of its row,
+// and names the run that ran the step. It writes no bus row: run.created of
+// the new run covers it.
+func (s *Service) copySeedRows(ctx context.Context, run *Run, fromRunID string, plan StepRunPlan) error {
 	rows, err := s.RunSteps(ctx, fromRunID)
 	if err != nil {
 		return err
@@ -97,17 +114,84 @@ func (s *Service) copySeedRows(ctx context.Context, newRunID, fromRunID string, 
 	if err := seedErr(before, latest); err != nil {
 		return err
 	}
+	seed := make([]RunStep, len(before))
+	for i, st := range before {
+		seed[i] = latest[st.ID]
+		seed[i].Index = i
+	}
+	seed = append(seed, s.seedItems(ctx, run, plan, seed, rows)...)
 	return s.st.WithTx(ctx, func(tx *sql.Tx) error {
-		for i, st := range before {
-			row := latest[st.ID]
-			row.RunID, row.Try, row.Index, row.Status = newRunID, 0, i, StepCopied
-			row.CopiedFrom, row.session = fromRunID, ""
+		for _, row := range seed {
+			row.RunID, row.Try, row.Status = run.ID, 0, StepCopied
+			row.CopiedFrom, row.session = cmp.Or(row.CopiedFrom, fromRunID), ""
 			if err := insertStepTx(ctx, tx, row); err != nil {
-				return fmt.Errorf("copy step %s of run %s: %w", st.ID, fromRunID, err)
+				return fmt.Errorf("copy step %s of run %s: %w", row.StepID, fromRunID, err)
 			}
 		}
 		return nil
 	})
+}
+
+// seedItems gives the rows that a retry at a loop does not run again: each
+// item that ended done or skipped, and the steps of a failed item before its
+// failed step. An item counts only when its value did not change. When the old
+// loop ended well, all items run again. seed holds the rows before the loop,
+// and rows are those of the old run.
+func (s *Service) seedItems(ctx context.Context, run *Run, plan StepRunPlan, seed, rows []RunStep) []RunStep {
+	loop, index, _ := plan.Steps.Get(plan.StartAt)
+	latest := latestRows(rows)
+	old, has := latest[loop.ID]
+	if loop.Type() != job.StepEach || plan.Test || !has || originStatus(old) == StepOK {
+		return nil
+	}
+	list, err := s.loopItems(ctx, run, loop, StepScope(run, plan.Steps, seed, ""))
+	if err != nil {
+		return nil // the loop reads the list again and fails with this error
+	}
+	var out []RunStep
+	for i, value := range list[:min(len(list), loop.MaxItems())] {
+		item, has := latest[job.ItemStepID(loop.ID, i+1)]
+		if !has || item.ItemData == nil || !reflect.DeepEqual(item.ItemData.Value, value) {
+			continue
+		}
+		p := itemPlan(plan, loop, i+1)
+		end := p.seedEnd(itemRows(rows, i+1))
+		if itemState(item) != "failed" {
+			end, item.Index = len(p.Steps), index
+			out = append(out, item)
+		}
+		for at, st := range p.Steps[:end] {
+			row, has := latest[st.ID]
+			if has {
+				row.Index = at
+				out = append(out, row)
+				continue
+			}
+			if itemState(item) == "failed" {
+				break // a step that is new in the file runs before the ones after it
+			}
+		}
+	}
+	return out
+}
+
+// seedEnd gives the position of the step where a retry of a failed item goes
+// on.
+func (p StepRunPlan) seedEnd(rows []RunStep) int {
+	latest := latestRows(rows)
+	for i, st := range p.Steps {
+		if row := latest[st.ID]; row.Status == StepFailed && row.EndReason == StepEndLogin {
+			return i
+		}
+	}
+	if id, failed := RetryStep(p.Steps, rows); failed {
+		_, i, _ := p.Steps.Get(id)
+		return i
+	}
+	if _, quiet := p.quietEnd(rows); quiet {
+		return 0
+	}
+	return len(p.Steps)
 }
 
 // HelpRunID gives the id of the run that answers the help message about the
@@ -154,9 +238,15 @@ func (s *Service) FailedRunForQueue(ctx context.Context, queueID string) (string
 
 // SeedErr reports whether rows can start a new run of steps at start: each
 // step before it has a final row, or failed and goes on. Else it is
-// ErrStepNotDone, which names the first step that cannot.
+// ErrStepNotDone, which names the first step that cannot. A start such as
+// cause@3 also needs the steps before it in item 3.
 func SeedErr(steps job.Steps, start string, rows []RunStep) error {
-	return seedErr(stepsBefore(steps, start), latestRows(rows))
+	latest := latestRows(rows)
+	loop, item := loopOf(steps, start)
+	if item == 0 {
+		return seedErr(stepsBefore(steps, start), latest)
+	}
+	return errors.Join(seedErr(stepsBefore(steps, loop.ID), latest), seedErr(stepsBefore(itemPlan(StepRunPlan{}, loop, item).Steps, start), latest))
 }
 
 // stepsBefore gives the steps of the plan before start.
@@ -186,9 +276,9 @@ func originStatus(r RunStep) StepStatus {
 		return r.Status
 	}
 	switch r.EndReason {
-	case StepEndIf:
+	case StepEndIf, StepEndNoMatch, StepEndBypass:
 		return StepSkipped
-	case StepEndAnswered, StepEndRejected, StepEndNoAnswer:
+	case StepEndAnswered, StepEndRejected, StepEndNoAnswer, StepEndNoItems:
 		return StepOK
 	case StepEndExit:
 		// A step with a child run has no exit code.

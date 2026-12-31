@@ -30,6 +30,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/outbox"
 	"github.com/trebi-ai/trebi/internal/proposals"
 	"github.com/trebi-ai/trebi/internal/requests"
+	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/skills"
 	"github.com/trebi-ai/trebi/internal/state"
@@ -643,6 +644,9 @@ func requestMail(r requests.Request, who string) string {
 	}
 	f := r.Forms[0]
 	switch {
+	case f.Type == requests.TypeItems:
+		b.WriteString("Answer each item in Trebi.")
+		return b.String()
 	case f.Payload.Operation != nil && f.Payload.Operation.Sends:
 		b.WriteString("Approve or reject it in Trebi. A mail reply cannot approve a message to people.")
 	case len(f.Payload.Options) > 0:
@@ -656,7 +660,11 @@ func requestMail(r requests.Request, who string) string {
 	return b.String()
 }
 
-// formMail writes the draft, the options, or the fields of one form.
+// mailItems is the most items of a form that a mail names.
+const mailItems = 10
+
+// formMail writes the draft, the options, the items, or the fields of one
+// form.
 func formMail(b *strings.Builder, f requests.Form) {
 	switch {
 	case f.Payload.Draft != nil:
@@ -664,6 +672,17 @@ func formMail(b *strings.Builder, f requests.Form) {
 	case len(f.Payload.Options) > 0:
 		for i, o := range f.Payload.Options {
 			fmt.Fprintf(b, "%d. %s\n", i+1, o.Label)
+		}
+		b.WriteString("\n")
+	case len(f.Payload.Items) > 0:
+		items := f.Payload.Items
+		for _, it := range items[:min(len(items), mailItems)] {
+			if it.Label != "" { // a single draft has no label
+				b.WriteString("- " + it.Label + "\n")
+			}
+		}
+		if more := len(items) - mailItems; more > 0 {
+			fmt.Fprintf(b, "and %d more\n", more)
 		}
 		b.WriteString("\n")
 	case len(f.Payload.Schema) > 0:
@@ -920,7 +939,8 @@ func (s *Service) onRunFailed(ctx context.Context, ev store.StreamEvent, attrs m
 		return
 	}
 	reason := s.reportedReason(ctx, ev.ID)
-	if attrs["owner_id"] != "" && attrs["kind"] == "job" && s.failureRouter != nil {
+	// An agent cannot log in for a person, so a missing login wakes no one.
+	if attrs["owner_id"] != "" && attrs["kind"] == "job" && s.failureRouter != nil && s.stepLogin(ctx, ev.ID) == "" {
 		handled, err := s.failureRouter.RouteFailure(ctx, RunFailure{
 			RunID: ev.ID, WorkspaceID: attrs["workspace"], JobID: attrs["job_id"], JobName: attrs["job_name"],
 			OwnerID: attrs["owner_id"], EndReason: attrs["end_reason"], Reason: reason, Runtime: attrs["runtime"],
@@ -948,13 +968,34 @@ func (s *Service) onRunFailed(ctx context.Context, ev store.StreamEvent, attrs m
 	}
 }
 
-// RunWhy says in plain words why a run ended: the reason that the run
-// reported, else the words of its end reason.
+// RunWhy says in plain words why a run ended: the login that a step needs,
+// else the reason that the run reported, else the words of its end reason.
 func (s *Service) RunWhy(ctx context.Context, runID, endReason string) string {
+	if text := s.stepLogin(ctx, runID); text != "" {
+		return text
+	}
 	if reason := s.reportedReason(ctx, runID); reason != "" {
 		return "The agent said: " + reason
 	}
 	return endReasonText(endReason)
+}
+
+// stepLogin is the error text of the step that ended the run, when that step
+// needs a login of a person, else "".
+func (s *Service) stepLogin(ctx context.Context, runID string) string {
+	var end, text sql.NullString
+	err := s.st.DB().QueryRowContext(ctx, `SELECT s.end_reason, s.error FROM run_steps s
+		JOIN runs r ON r.id = s.run_id
+		JOIN json_each(NULLIF(r.steps_json, ''), '$.steps') p ON json_extract(p.value, '$.id') = s.step_id
+		WHERE s.run_id = ? AND s.status = ? AND s.retry_at IS NULL AND COALESCE(json_extract(p.value, '$.on_fail'), '') <> ?
+		ORDER BY s.idx, s.try LIMIT 1`, runID, runs.StepFailed, job.OnFailContinue).Scan(&end, &text)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		s.log.Warn("find the step that ended a run", "run", runID, "error", err)
+	}
+	if runs.StepEnd(end.String) != runs.StepEndLogin {
+		return ""
+	}
+	return text.String
 }
 
 // reportedReason is the reason of a run that reported it cannot do its task

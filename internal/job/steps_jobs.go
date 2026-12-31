@@ -35,45 +35,43 @@ func (j *Job) StepJobIssues(sj StepJobs) IssueList {
 		return nil
 	}
 	var out IssueList
-	for i, s := range j.Steps {
-		if s.Type() == StepJob {
-			_, issues := j.stepCallIssues(sj, i)
-			out = append(out, issues...)
+	for _, p := range j.Steps.places() {
+		if p.Type() == StepJob {
+			out = append(out, j.stepCallIssues(sj, p)...)
 		}
 	}
 	return append(out, j.calledOutputIssues(j.calledJobs(sj))...)
 }
 
-// StepCallIssues is StepJobIssues for the Job step at i alone: the issues of
+// StepCallIssues is StepJobIssues for the Job step id alone: the issues of
 // that step, of the later steps that read its called job, and of the job
 // outputs that no called job gives.
-func (j *Job) StepCallIssues(sj StepJobs, i int) IssueList {
-	if sj == nil || i < 0 || i >= len(j.Steps) || j.Steps[i].Type() != StepJob {
+func (j *Job) StepCallIssues(sj StepJobs, id string) IssueList {
+	places := j.Steps.places()
+	i := slices.IndexFunc(places, func(p stepPlace) bool { return p.ID == id && p.Type() == StepJob })
+	if sj == nil || i < 0 {
 		return nil
 	}
-	_, out := j.stepCallIssues(sj, i)
-	return append(out, j.calledOutputIssues(j.calledJobs(sj))...)
+	return append(j.stepCallIssues(sj, places[i]), j.calledOutputIssues(j.calledJobs(sj))...)
 }
 
-// stepCallIssues checks the Job step at i against its called job, and the
-// later steps that read an output of it. It gives the called job, or nil when
-// the workspace has none.
-func (j *Job) stepCallIssues(sj StepJobs, i int) (*Job, IssueList) {
-	s := j.Steps[i]
-	at, _ := stepPos(i, s.ID)
+// stepCallIssues checks one Job step against its called job, and the later
+// steps that read an output of it.
+func (j *Job) stepCallIssues(sj StepJobs, p stepPlace) IssueList {
+	s, at := p.Step, p.at
 	ref := ResolveStepRef(j.Name, s.Job)
 	target, ok := sj.StepJob(ref)
 	if !ok {
-		return nil, IssueList{{Path: at + ".job", Code: CodeStepJobMissing, Severity: SeverityError,
+		return IssueList{{Path: at + ".job", Code: CodeStepJobMissing, Severity: SeverityError,
 			Message: fmt.Sprintf("no job %s in this workspace.", ref)}}
 	}
 	if target.ParseError != "" {
 		// A job that does not parse declares no step, input, or output that a caller can use.
-		return target, IssueList{{Path: at + ".job", Code: CodeStepJobMissing, Severity: SeverityError,
+		return IssueList{{Path: at + ".job", Code: CodeStepJobMissing, Severity: SeverityError,
 			Message: fmt.Sprintf("%s has an error in its file: %s", ref, strings.SplitN(target.ParseError, "\n", 2)[0])}}
 	}
 	if target.Name == j.Name {
-		return target, IssueList{{Path: at + ".job", Code: CodeStepJobSelf, Severity: SeverityError, Message: "a job cannot call itself."}}
+		return IssueList{{Path: at + ".job", Code: CodeStepJobSelf, Severity: SeverityError, Message: "a job cannot call itself."}}
 	}
 	var out IssueList
 	if loop, cyc := callCycle(sj, j.Name, target); cyc {
@@ -81,16 +79,53 @@ func (j *Job) stepCallIssues(sj StepJobs, i int) (*Job, IssueList) {
 			Message: fmt.Sprintf("%s calls this job back (%s).", ref, strings.Join(loop, ", "))})
 	}
 	out = append(out, callInputs(s, target, at)...)
-	for k := i + 1; k < len(j.Steps); k++ {
-		if reads := unknownReads(j.Steps[k], s, target); len(reads) > 0 {
-			atK, _ := stepPos(k, j.Steps[k].ID)
-			for _, r := range reads {
-				out = append(out, Issue{Path: joinPath(atK, r.key), Code: CodeStepOutputUnknown, Severity: SeverityError,
-					Message: fmt.Sprintf("%s gives no output %s.", ref, strings.TrimPrefix(r.path, s.ID+"."))})
+	out = append(out, j.repairCallIssues(sj, p)...)
+	for _, later := range p.list[p.i+1:].places() {
+		for _, r := range unknownReads(later.Step, s, target) {
+			_, field, part := r.step()
+			msg := fmt.Sprintf("%s gives no output %s.", ref, field)
+			if _, ok := target.Outputs.Get(field); ok && part == "" {
+				msg = fmt.Sprintf("the output %s of %s is not a list.", field, ref)
+			} else if ok {
+				msg = fmt.Sprintf("the output %s of %s has no %s: only a list has a count.", field, ref, part)
 			}
+			out = append(out, Issue{Path: joinPath(later.at, r.key), Code: CodeStepOutputUnknown, Severity: SeverityError, Message: msg})
 		}
 	}
-	return target, out
+	return out
+}
+
+// repairCallIssues checks the outputs of each repair that the Job step does,
+// or that another step does for it.
+func (j *Job) repairCallIssues(sj StepJobs, p stepPlace) IssueList {
+	gives := func(s Step) (Outputs, bool) {
+		if s.Type() != StepJob {
+			return s.Gives(), true
+		}
+		t, ok := sj.StepJob(ResolveStepRef(j.Name, s.Job))
+		if !ok || t.ParseError != "" {
+			return nil, false
+		}
+		return t.Outputs, true
+	}
+	var out IssueList
+	for k, s := range p.list {
+		target, _, ok := p.list.Get(s.Repairs)
+		// A Job step that repairs a Job step has its own turn.
+		if !ok || k != p.i && (target.ID != p.ID || s.Type() == StepJob) {
+			continue
+		}
+		have, okHave := gives(s)
+		want, okWant := gives(target)
+		if !okHave || !okWant {
+			continue
+		}
+		at, _ := stepPos("", k, s.ID)
+		for _, msg := range have.repairFaults(target.ID, want) {
+			out = append(out, Issue{Path: at + ".repairs", Code: CodeStepInvalid, Severity: SeverityError, Message: msg})
+		}
+	}
+	return out
 }
 
 // callInputs checks the inputs block of a Job step against the inputs of the
@@ -123,17 +158,17 @@ func callInputs(s Step, target *Job, at string) IssueList {
 }
 
 // unknownReads lists the values that step reads from an output of the Job
-// step call, which target does not declare. The status and the exit of a step
-// are not outputs.
+// step call, which target does not give: the output, or the count or the
+// items of an output that is no list. The status and the exit of a step are not outputs.
 func unknownReads(step, call Step, target *Job) []valueRef {
 	var out []valueRef
 	refs, _ := step.refs()
 	for _, r := range refs {
-		id, field, _ := strings.Cut(r.path, ".")
-		if r.scope != "steps" || id != call.ID || (r.key == "if" && (field == "status" || field == "exit")) {
+		id, field, part := r.step()
+		if r.scope != "steps" || r.key == "repairs" || id != call.ID || r.readsState() {
 			continue
 		}
-		if _, ok := target.Outputs.Get(field); !ok {
+		if target.Outputs.readFault(id, field, part) != "" || target.Outputs.listFault(r) != "" {
 			out = append(out, r)
 		}
 	}
@@ -148,7 +183,7 @@ func callCycle(sj StepJobs, name string, target *Job) ([]string, bool) {
 	var walk func(cur *Job, depth int) bool
 	walk = func(cur *Job, depth int) bool {
 		seen[cur.Name] = true
-		for _, s := range cur.Steps {
+		for _, s := range cur.Steps.All() {
 			if s.Type() != StepJob {
 				continue
 			}
@@ -173,8 +208,9 @@ func callCycle(sj StepJobs, name string, target *Job) ([]string, bool) {
 	return append([]string{name}, loop...), true
 }
 
-// calledJobs lists the jobs that the Job steps of j call. A step whose job is
-// not in the workspace gives none.
+// calledJobs lists the jobs that the Job steps at the top of j call: a job
+// output does not read a step in a loop. A step whose job is not in the
+// workspace gives none.
 func (j *Job) calledJobs(sj StepJobs) []*Job {
 	var out []*Job
 	for _, s := range j.Steps {

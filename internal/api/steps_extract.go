@@ -84,7 +84,7 @@ func (s *Server) extractStep(ctx context.Context, row workspaces.JobRow, stepID 
 	if doc.Job.ParseError != "" || !doc.Job.IsSteps() {
 		return nil, job.ErrNotStepJob
 	}
-	st, _, ok := doc.Job.Steps.Get(stepID)
+	st, _, ok := doc.Job.Steps.Find(stepID)
 	if !ok {
 		return nil, fmt.Errorf("%w: %s", job.ErrUnknownStep, stepID)
 	}

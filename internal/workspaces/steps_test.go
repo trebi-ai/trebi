@@ -55,7 +55,7 @@ func TestEditStepsActionIssues(t *testing.T) {
 	ctx := context.Background()
 	svc, _, _, row := stepsFixture(t)
 	bad := map[string]bool{}
-	svc.WithStepActions(func(_ context.Context, _, name string, j *job.Job) job.IssueList {
+	svc.WithStepActions(func(_ context.Context, _, name string, j *job.Job, _ bool) job.IssueList {
 		var out job.IssueList
 		for _, st := range j.Steps {
 			if st.Type() == job.StepAction && bad[st.Action] && name == "ops/nightly" {

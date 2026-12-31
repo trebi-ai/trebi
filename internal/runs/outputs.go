@@ -159,7 +159,8 @@ func (s *Service) Outputs(ctx context.Context, runID string, o OutputsQuery) (*R
 	if err != nil {
 		return nil, err
 	}
-	st, _, ok := plan.Steps.Get(o.Step)
+	base, _ := job.SplitItemStepID(o.Step)
+	st, _, ok := plan.Steps.Find(base)
 	if !ok {
 		return nil, sql.ErrNoRows
 	}
@@ -186,12 +187,13 @@ func (s *Service) Outputs(ctx context.Context, runID string, o OutputsQuery) (*R
 	if row == nil {
 		return nil, sql.ErrNoRows
 	}
-	if len(st.Outputs) == 0 {
+	fields := st.Gives()
+	if len(fields) == 0 {
 		return nil, ErrNoOutputs
 	}
 	return &RunOutputs{
 		RunID: runID, Step: o.Step, Try: row.Try, State: stepOutputsState(*row),
-		Values: orEmptyMap(row.Outputs), Fields: st.Outputs,
+		Values: orEmptyMap(row.Outputs), Fields: fields,
 	}, nil
 }
 
