@@ -132,6 +132,9 @@ type Service struct {
 	caps   CapabilitySource
 
 	onChange []func(ctx context.Context)
+	onTaken  func(ctx context.Context)
+
+	ingress sync.RWMutex // held: no mail and no webhook goes in
 
 	mu     sync.Mutex
 	link   *linkRow
@@ -263,6 +266,13 @@ func (s *Service) CloseRelay(sid, reason string) error {
 func (s *Service) SendAlert(_ context.Context, a Alert) error {
 	a.V, a.Type = ContractV, "alert"
 	return s.writeFrame(a)
+}
+
+// SendWithdraw writes one withdrawal frame. The cloud removes the push from
+// the phones in it.
+func (s *Service) SendWithdraw(_ context.Context, w AlertWithdraw) error {
+	w.V, w.Type = ContractV, "alert_withdraw"
+	return s.writeFrame(w)
 }
 
 // DeviceID is the cloud id of this machine, or "" when not linked.
@@ -436,6 +446,20 @@ func (s *Service) WithCapabilities(c CapabilitySource) *Service {
 func (s *Service) WithOnChange(fn func(ctx context.Context)) *Service {
 	s.onChange = append(s.onChange, fn)
 	return s
+}
+
+// WithOnTaken registers fn, fired when another machine took a workspace of
+// this one. fn returns at once.
+func (s *Service) WithOnTaken(fn func(ctx context.Context)) *Service {
+	s.onTaken = fn
+	return s
+}
+
+// HoldIngress lets the mail and the webhooks of the cloud wait until release.
+// The cloud gives them to a new owner before its workspace has its rows.
+func (s *Service) HoldIngress() (release func()) {
+	s.ingress.Lock()
+	return s.ingress.Unlock
 }
 
 // Start spawns the socket loop when linked and enabled, and returns at
@@ -1382,11 +1406,12 @@ func (s *Service) launchLocked(id Identity) {
 	}
 	sk := &socket{svc: s, id: id, downSince: time.Now(), mcp: newMcpSlots(mcpSlotCount, mcpHoldWarn), shareSlots: make(chan struct{}, shareSlotCount), sids: map[string]struct{}{}}
 	s.sock = sk
-	s.done = make(chan struct{})
-	// Stop condition: s.life is cancelled by Stop (directly or via Start).
+	life, done := s.life, make(chan struct{}) // Stop can clear the fields before the loop runs
+	s.done = done
+	// Stop condition: life is cancelled by Stop (directly or via Start).
 	go func() {
-		defer close(s.done)
-		sk.run(s.life)
+		defer close(done)
+		sk.run(life)
 	}()
 }
 

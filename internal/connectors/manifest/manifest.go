@@ -497,7 +497,7 @@ var (
 // Reserved names belong to a native channel or to Trebi.
 func Reserved(name string) bool {
 	switch name {
-	case "email", "records", "webhook", "trebi":
+	case "email", "notify", "records", "webhook", "trebi":
 		return true
 	}
 	return false

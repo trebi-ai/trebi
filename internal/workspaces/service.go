@@ -972,6 +972,14 @@ func (s *Service) RebuildIndex(ctx context.Context, ws *Workspace) error {
 	return err
 }
 
+// ReindexAll is RebuildIndex when the files and the rows changed without this service.
+func (s *Service) ReindexAll(ctx context.Context, ws *Workspace) error {
+	s.mu.Lock()
+	delete(s.fp, ws.ID)
+	s.mu.Unlock()
+	return s.RebuildIndex(ctx, ws)
+}
+
 // RebuildIndexJobs is RebuildIndex plus the parsed jobs (index names already set).
 func (s *Service) RebuildIndexJobs(ctx context.Context, ws *Workspace) ([]*job.Job, error) {
 	s.EnsureRouteIDs(ctx, ws)

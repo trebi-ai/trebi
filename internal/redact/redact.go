@@ -31,14 +31,15 @@ type Set struct {
 	replacer *strings.Replacer
 }
 
-// New builds a Set from the secrets that a run uses.
+// New builds a Set from the secrets that a run uses, and the recovery key.
 func New(used map[string]secrets.Secret) *Set {
 	s := &Set{log: slog.Default().With("source", "redact"), byName: map[string]string{}}
 	s.Add(used)
 	return s
 }
 
-// Add puts more values into the Set.
+// Add puts more values into the Set, and the recovery key of the backups: an
+// agent can read its file.
 func (s *Set) Add(used map[string]secrets.Secret) {
 	if s == nil {
 		return
@@ -52,6 +53,9 @@ func (s *Set) Add(used map[string]secrets.Secret) {
 			}
 			continue
 		}
+		s.byName[name] = string(v)
+	}
+	for name, v := range secrets.HomeDir().BackupKeyForms() {
 		s.byName[name] = string(v)
 	}
 	s.replacer = s.build()

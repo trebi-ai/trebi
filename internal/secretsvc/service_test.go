@@ -206,14 +206,18 @@ func TestExpandProviderOneCallPerSource(t *testing.T) {
 
 func TestExpandMissingDropsVar(t *testing.T) {
 	s, _ := newService(t, nil)
-	got, err := s.Expand(context.Background(), env("GONE", "secret:NOPE", "PLAIN", "literal"), secrets.Use{})
+	// The recovery key of the backups is there, but no variable gets it.
+	if err := s.dir.SetBackupKey("KEY-TEXT"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Expand(context.Background(), env("GONE", "secret:NOPE", "KEY", "secret:"+secrets.BackupKeyName, "PLAIN", "literal"), secrets.Use{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := got.Env["GONE"]; ok {
-		t.Fatalf("variable stays: %v", got.Env)
+	if len(got.Env) != 1 {
+		t.Fatalf("variable stays: %d", len(got.Env))
 	}
-	if got.Env["PLAIN"] != "literal" || !slices.Equal(got.Missing, []string{"NOPE"}) {
+	if got.Env["PLAIN"] != "literal" || !slices.Equal(got.Missing, []string{"NOPE", secrets.BackupKeyName}) {
 		t.Fatalf("%+v", got)
 	}
 }

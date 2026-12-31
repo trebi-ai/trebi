@@ -70,7 +70,11 @@ func (b requestFormBody) opts() requests.FormOpts {
 }
 
 func writePlanRequired(w http.ResponseWriter, f entitle.Feature) {
-	writeErrDetails(w, http.StatusPaymentRequired, "plan_required", "Requests need Trebi Pro.", map[string]string{"feature": string(f)})
+	msg := "Requests need Trebi Pro."
+	if f == entitle.Backup {
+		msg = "Backups need Trebi Pro Cloud."
+	}
+	writeErrDetails(w, http.StatusPaymentRequired, "plan_required", msg, map[string]string{"feature": string(f)})
 }
 
 func (s *Server) handleRequestCreate(w http.ResponseWriter, r *http.Request) {

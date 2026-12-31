@@ -155,6 +155,11 @@ func mergePatchSteps(path string, patch map[string]any) error {
 	if err := checkPatchKeys(patch); err != nil {
 		return err
 	}
+	if isAgentFile(path) {
+		if err := CheckAgentPatch(patch); err != nil {
+			return err
+		}
+	}
 	folder, folderSet, err := folderPatch(path, patch)
 	if err != nil {
 		return err
@@ -162,7 +167,7 @@ func mergePatchSteps(path string, patch map[string]any) error {
 	steps := []func(string, map[string]any) error{
 		applyDisabledPatch, applyTeamPatch, applyEnvFilePatch, applyKeepRunsPatch, applyRelatedPatch,
 		applyMemoryPatch, applyScalarPatch, applyHarnessPatch, applyRoutePatch, applyContactsPatch,
-		applyContactsOtherPatch, applyOnFailPatch, applyBlockPatch,
+		applyContactsOtherPatch, applyChatPowerPatch, applyOnFailPatch, applyBlockPatch,
 	}
 	for _, step := range steps {
 		if err := step(path, patch); err != nil {
@@ -182,7 +187,7 @@ func checkPatchKeys(patch map[string]any) error {
 	if _, ok := patch["contact"]; ok {
 		return errors.New("contact is removed: each person has an order (trebi notify person)")
 	}
-	known := map[string]bool{"disabled": true, "harness": true, "alerts": true, "notify": true, "contacts": true, "contacts_other": true, "folder": true, "env_file": true, "keep_runs": true, "related": true, "inputs": true, "outputs": true, "triggers": true, "steps": true, "on_fail": true, "team.handoff": true, "memory": true}
+	known := map[string]bool{"disabled": true, "harness": true, "alerts": true, "notify": true, "contacts": true, "contacts_other": true, "folder": true, "env_file": true, "keep_runs": true, "related": true, "chat_power": true, "inputs": true, "outputs": true, "triggers": true, "steps": true, "on_fail": true, "team.handoff": true, "memory": true}
 	for k := range patchHarnessFields {
 		known[k] = true
 	}
@@ -203,9 +208,27 @@ func checkPatchKeys(patch map[string]any) error {
 	}
 	sort.Strings(unknown)
 	valid := append([]string{"disabled", "harness", "model", "effort", "backup"}, patchScalars...)
-	valid = append(valid, "alerts", "notify", "contacts", "contacts_other", "folder", "env_file", "keep_runs", "related", "memory", "inputs", "outputs", "triggers", "steps", "on_fail", "session", "team.handoff")
+	valid = append(valid, "alerts", "notify", "contacts", "contacts_other", "folder", "env_file", "keep_runs", "related", "chat_power", "memory", "inputs", "outputs", "triggers", "steps", "on_fail", "session", "team.handoff")
 	return fmt.Errorf("unknown patch field(s) %s; valid fields are %s",
 		strings.Join(unknown, ", "), strings.Join(valid, ", "))
+}
+
+// CheckAgentPatch checks the chat_power and the description of an AGENT.md
+// patch. A null description is refused, because an agent needs one.
+func CheckAgentPatch(patch map[string]any) error {
+	switch patch["chat_power"].(type) {
+	case nil, bool:
+	default:
+		return errors.New("chat_power: must be true, false, or null")
+	}
+	v, ok := patch["description"]
+	if !ok {
+		return nil
+	}
+	if v == nil {
+		v = ""
+	}
+	return CheckAgentDescription(fmt.Sprint(v))
 }
 
 // folderPatch checks the folder value before any write and returns it as
@@ -348,6 +371,23 @@ func applyRelatedPatch(path string, patch map[string]any) error {
 	return setTopLevelField(path, "related", text)
 }
 
+// applyChatPowerPatch sets chat_power (true or false); null removes the key.
+// Only an AGENT.md holds the key. CheckAgentPatch checks the type.
+func applyChatPowerPatch(path string, patch map[string]any) error {
+	v, ok := patch["chat_power"]
+	if !ok {
+		return nil
+	}
+	if !isAgentFile(path) {
+		return errors.New("chat_power: belongs in AGENT.md")
+	}
+	text := ""
+	if v != nil {
+		text = fmt.Sprint(v)
+	}
+	return setTopLevelField(path, "chat_power", text)
+}
+
 // applyMemoryPatch sets memory (true or false); null removes the key. The
 // map form stays a file edit.
 func applyMemoryPatch(path string, patch map[string]any) error {
@@ -400,7 +440,7 @@ func applyScalarPatch(path string, patch map[string]any) error {
 			continue
 		}
 		set := setScalarField
-		if patchListFields[k] {
+		if patchBlockFields[k] {
 			set = setTopLevelField
 		}
 		text, err := patchFieldText(k, v)
@@ -414,15 +454,20 @@ func applyScalarPatch(path string, patch map[string]any) error {
 	return nil
 }
 
-// patchListFields can hold a list. A patch replaces only the top-level key,
-// with its block items, so kit.connectors stays.
-var patchListFields = map[string]bool{"connectors": true} //nolint:gochecknoglobals // static key set, never mutated
+// patchBlockFields can hold a list or a text of more lines. A patch replaces
+// only the top-level key, with the lines under it, so kit.connectors stays.
+var patchBlockFields = map[string]bool{"connectors": true, "title": true, "description": true} //nolint:gochecknoglobals // static key set, never mutated
 
 // patchFieldText renders one patch value as frontmatter text. connectors is
-// a flow sequence; an item with a send mode is a {name, send} map. Every
-// other field is a plain scalar.
+// a flow sequence; an item with a send mode is a {name, send} map. title and
+// description are text of a person, so they get quotes. Every other field is
+// a plain scalar.
 func patchFieldText(key string, v any) (string, error) {
-	if key != "connectors" {
+	switch key {
+	case "connectors":
+	case "title", "description":
+		return strconv.Quote(strings.TrimSpace(fmt.Sprint(v))), nil
+	default:
 		return fmt.Sprint(v), nil
 	}
 	names, send, err := connectorEntries("connectors", v)

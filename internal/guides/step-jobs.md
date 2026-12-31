@@ -149,15 +149,19 @@ trebi job step add error-triage words --ask "What does the issue say?" --answer 
 | Key | Meaning |
 |---|---|
 | `ask` | The question. `{{ }}` works as in a prompt. |
-| `options` | 2 to 50 texts. The person picks one. |
+| `options` | 2 to 50 texts, or the list of an earlier step (`steps.<id>.<list>`). The person picks one. |
 | `answer: text` | The person types a text. With no `options` and no `answer`, the person approves or rejects. |
+| `items` | The list of an earlier step, with at most 200 items. The person approves or rejects each item. |
+| `label` | The name of an item, for example `"{{ item.org }}"`. With no label, a text item shows its text, and another item shows its number. |
+| `fields` | The texts that the person can change. An entry is a name, or a mapping with `name`, `label`, and `multiline`. |
 | `inputs` | The values that show with the question, in order and with no labels. |
 | `timeout` | The longest wait. The default is `24h`. |
 | `no_answer` | `stop` (default) ends the run as failed. `reject` goes on as if the answer is Reject. |
+| `while_waiting` | `hold` (default) or `release`. `release` lets the next runs of the job start while this run waits. |
 
 The step gives two outputs. `answer` is `approve`, the option, or the text. After a Reject, it is `reject`. `note` is the note of the person. An ask step takes no `outputs`, no `retry`, and no `on_fail: continue`.
 
-After a Reject, only a step whose `if:` reads `steps.<ask step>.` or calls `always()` runs. When no later step reads the answer, the run ends as `skipped` with the end reason `check`, also when a step with `always()` ran. It sends no alert and wakes no agent. A plain `runs retry` of that run starts again at the first step and asks again. `runs retry --from <step>` does not pass a Reject. Start from the ask step or from a step before it.
+After a Reject, only a step whose `if:` reads `steps.<ask step>.` or calls `always()` runs, or a step that reads `steps.<ask step>.rejected`. When no later step reads the answer, the run ends as `skipped` with the end reason `check`, also when a step with `always()` ran. It sends no alert and wakes no agent. A plain `runs retry` of that run starts again at the first step and asks again. `runs retry --from <step>` does not pass a Reject. Start from the ask step or from a step before it.
 
 ```yaml
   - id: ask
@@ -170,7 +174,56 @@ After a Reject, only a step whose `if:` reads `steps.<ask step>.` or calls `alwa
     run: ./tell.sh "No issue"
 ```
 
-The wait does not count in the time limit of the run. It goes on through a restart of Trebi. A start of the same job while a run waits follows `session.if_running`. The default `queue` can collect many starts behind one question. For a job that asks and runs often, set `session.if_running: skip`.
+One question can hold a list. The person approves, changes, or rejects each item in one place:
+
+```yaml
+  - id: review
+    ask: Which leads do we contact?
+    items: steps.new.items
+    label: "{{ item.org }}"
+    fields:
+      - {name: draft, label: Message, multiline: true}
+    no_answer: reject
+    while_waiting: release
+  - id: send
+    run: ./send.sh
+    inputs: {leads: steps.review.approved}
+```
+
+The outputs are `approved` and `rejected`, which are lists of the items, and `note`. An approved item has the changed texts. A text that the person does not change keeps its value.
+
+- The person sees each field of an item, also a list or an object. Only the texts in `fields` can change. When the values of all items are longer than 1 MiB, the step fails and asks nothing.
+- With `no_answer: stop`, each item needs an answer before the person can submit. With `no_answer: reject`, an item with no answer counts as rejected.
+- With no answer in time, `stop` fails the step, and `reject` puts all items in `rejected`.
+- An empty list asks nothing. The step ends with the end reason `no_items` and two empty lists, and the run goes on. Put `if: steps.review.approved.count > 0` on the steps that need an item.
+- When the person rejects all items, the answer is a Reject.
+- More than 200 items, or a field that is not a text, a number, or a boolean, fails the step.
+- A mail reply cannot answer items. The mail has the link of the request.
+
+`fields` with no `items` shows one draft to edit. Each field starts with the input of the same name. The outputs are `answer`, `note`, and each field. After a Reject, the fields are not there.
+
+```yaml
+  - id: check
+    ask: Send this reply?
+    inputs: {text: steps.write.text}
+    fields: [text]
+```
+
+The same from the command line:
+
+```bash
+trebi job step add leads review --ask "Which leads do we contact?" --items steps.new.items --label "{{ item.org }}" --long-field draft=Message --no-answer reject --while-waiting release
+trebi request answer <id> submit --values-file answer.json
+```
+
+`answer.json` has the items by their position, for example `{"0": {"decision": "approve", "fields": {"draft": "Hello"}}, "1": {"decision": "reject"}}`.
+
+`while_waiting: release` has two limits:
+
+- After the answer, the run counts again and goes on at once. It can overlap another run of the job.
+- `keep_new` does not save. The next run can ask about the same items again, unless the job saves them before the ask step.
+
+The wait does not count in the time limit of the run. It goes on through a restart of Trebi. A start of the same job while a run waits follows `session.if_running`. The default `queue` can collect many starts behind one question. For a job that asks and runs often, set `session.if_running: skip`, or set `while_waiting: release` on the ask step.
 
 Use an ask step for each approval. A command step cannot ask: `trebi request create`, an action that needs an approval, and a request for a secret fail with the error `step_cannot_ask`.
 
@@ -206,13 +259,85 @@ trebi job step add error-triage tell --connection email --action send --input to
 | `format` | a text format of the connection | – |
 | `attachments` | files of the workspace | files of the workspace |
 
-The result is one JSON object. `outputs:` picks the fields that a later step reads. When the program does not give an object, the result is `text` and `count`. A `send` gives `sent`, `held`, `outbox_id`, `message_id`, and `inbox_id`. Do not give an output the name `status` or `exit`: the values of the step with these names hide it.
+The result is one JSON object. `outputs:` picks the fields that a later step reads. When the program gives a JSON list, the result is `items`, `text`, and `count`. When it gives another text, the result is `text` and `count`. A `send` gives `sent`, `held`, `outbox_id`, `message_id`, and `inbox_id`. Do not give an output the name `status` or `exit`: the values of the step with these names hide it.
 
 - **Approval.** An action in the state `ask` waits for a person, as an ask step does, for 24 hours at most. After the approval, Trebi does the action one time. A Reject or no answer fails the step. An action in the state `off` fails the step.
 - **Contacts.** The contact rule of the agent applies to each message. When Trebi holds a message for a person, the step ends `ok` with "Held for a person", and the run goes on. The step then gives `held`. When the rule refuses the recipient, the step fails.
 - **Retry.** A `send` never makes a second message in the same run: a retry sends the same message. A new run (`runs retry --from <step>`) sends a new one. Another action that changes data gets no other try when its end is not known, for example at a time limit. Look at the connection before you retry. An action with `retry:` gets another try only after a clear failure.
 - **Time limit.** The default `timeout` is 10 minutes. The wait for a person does not count.
 - **Restart.** After a restart of Trebi, a wait, a read, and a `send` go on. Another action ends as `lost`, because it can be done already.
+
+#### Call a tool of an MCP server
+
+The tools of an MCP connection are actions too. `trebi connector operations <connection> --inspect` asks the server for its tools and their fields.
+
+```bash
+trebi job step add error-triage failures --connection warehouse --action database --input action=query --input 'input={"query":"SELECT org, error FROM failures"}' --output rows=list
+```
+
+```yaml
+  - id: failures
+    connection: warehouse
+    action: database
+    inputs:
+      action: query
+      input:
+        query: SELECT org, error FROM failures
+    outputs:
+      rows: {type: list}
+    retry: {attempts: 3}
+```
+
+The state of the tool (`on`, `ask`, `off`) applies, as it does for an agent. The approval request shows all the inputs. The result is the structured result of the tool. A tool that gives only text gives a JSON object, `items`, or `text`, as a program does. Each call opens its own session with the server.
+
+| End of the call | What Trebi does |
+|---|---|
+| The tool gives a result | The step is `ok` |
+| The tool gives an error, or the call did not go out | The step tries again, if it has tries left |
+| The end is not known, and the tool says that it only reads | The step tries again, if it has tries left |
+| The end is not known, and the tool can change data | The step fails, with no other try |
+
+#### Notify me
+
+`notify` is a built-in connection. Its action `send` notifies the people of the job, by their notification settings. It needs no entry in `connections:`.
+
+```yaml
+  - id: news
+    connection: notify
+    action: send
+    inputs:
+      title: steps.triage.title
+      text: steps.triage.summary
+      urgent: true
+```
+
+`title` is one line of 120 characters at most. `text` is Markdown. `urgent: true` notifies now; without it, the news goes into the daily email. The step gives `sent` and `ids`. A retry of the step does not notify two times in the same run.
+
+### Read a page behind a login
+
+The connection `browser` runs a script on a page in the browser where the user is logged in. It opens the page in a new tab, and closes that tab at the end.
+
+```yaml
+  - id: orders
+    connection: browser
+    action: run_script
+    inputs:
+      url: https://shop.example.com/orders
+      values: {state: open}
+      script: |
+        if (document.querySelector("form.login")) loginNeeded();
+        return [...document.querySelectorAll(".order")]
+          .filter(o => o.dataset.state === values.state)
+          .map(o => ({id: o.id, text: o.innerText}));
+    outputs:
+      items: {type: list}
+      count: {type: integer}
+```
+
+- A list gives `items` and `count`. An object gives its fields. Another value gives `value`.
+- Put each value of the run in `values`. The script reads it as `values.<name>`. `script` takes no `{{ }}` and no reference, because the text would run as code.
+- `loginNeeded()` stops the script when the page asks for a login. The step then ends with the reason `login` and gets no other try. The owner gets a notice that names the site, and Trebi wakes no agent. After the login, use `trebi runs retry <run>`.
+- A script can click and send, so a script whose end is not known gets no other try, also with `retry`. This is the case when the page changes, the tab or the browser closes, the result is not JSON, or the limit of 120 seconds ends. The program then exits with 76. An error that the script throws follows `retry`.
 
 ### A bad reference
 
@@ -358,7 +483,7 @@ trebi runs logs <run> --step upload --try 2 --output
 trebi runs logs <run> --step upload --follow
 ```
 
-`runs steps` lists each step with its status and its tries. A try holds its exit code, its end reason, its error, and the start of its printed output. The end reasons of a try are `exit`, `timeout`, `output`, `match`, `spawn`, `lost`, `kill`, `no_match`, `if`, `bypass`, `child`, `access`, `answered`, `rejected`, and `no_answer`. The last three are of an ask step, or of an action step that needs an approval. With `access`, `refused` names the connection that the job does not have.
+`runs steps` lists each step with its status and its tries. A try holds its exit code, its end reason, its error, and the start of its printed output. The end reasons of a try are `exit`, `timeout`, `output`, `match`, `spawn`, `lost`, `kill`, `no_match`, `if`, `bypass`, `child`, `access`, `login`, `answered`, `rejected`, `no_answer`, and `no_items`. The last four are of an ask step. `answered`, `rejected`, and `no_answer` are also of an action step that needs an approval. With `login`, a person must log in (see "Read a page behind a login"). With `access`, `refused` names the connection that the job does not have.
 
 `runs logs --step` prints the log of one try. `--try 2` selects the second try. With no `--try`, you get the last try. `--output` prints the printed output in place of the log. `--follow` prints each new line until the run ends.
 

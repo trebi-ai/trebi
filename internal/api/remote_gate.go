@@ -19,8 +19,12 @@ const (
 // scopeMobileFull is mobile.ScopeFull. A phone without it is read only.
 const scopeMobileFull = "full"
 
-// contentLinkRoute lets a reader load the content of a version.
-const contentLinkRoute = "POST /v1/artifacts/{id}/versions/{n}/link"
+const (
+	// contentLinkRoute lets a reader load the content of a version.
+	contentLinkRoute = "POST /v1/artifacts/{id}/versions/{n}/link"
+	// presenceRoute is the report of a device about its own use.
+	presenceRoute = "PUT /v1/presence"
+)
 
 const readOnlyMessage = "This connection is read only. Ask the owner of the machine for full control."
 
@@ -29,7 +33,7 @@ const readOnlyMessage = "This connection is read only. Ask the owner of the mach
 type remoteGate struct {
 	mux        *http.ServeMux
 	deny       map[string]bool // route patterns that no remote caller may use
-	denyMobile map[string]bool // route patterns that no phone may use
+	denyMobile map[string]bool // route patterns that no phone and no other machine may use
 	reads      map[string]bool // POST patterns that only read
 }
 
@@ -42,6 +46,13 @@ func newRemoteGate(mux *http.ServeMux) *remoteGate {
 		"POST /v1/machines/{id}/link":       true,
 		"POST /v1/workspaces/import":        true,
 		"PUT /v1/system/notifications":      true,
+		"POST /v1/backups/reset":            true,
+		"POST /v1/backups/key":              true,
+		"PUT /v1/backups/key":               true,
+		"POST /v1/backups/key/reveal":       true,
+		"POST /v1/backups/key/saved":        true,
+		"POST /v1/backups/key/fetch":        true,
+		"POST /v1/backups/key/peer":         true,
 		"POST /v1/mcp/clients/{client}/add": true,
 		"DELETE /v1/mcp/clients/{client}":   true,
 		// A device gets access only from the machine or the app of an admin.
@@ -54,6 +65,12 @@ func newRemoteGate(mux *http.ServeMux) *remoteGate {
 		"DELETE /v1/cloud/link":             true,
 		"POST /v1/cloud/link-request":       true,
 		"PUT /v1/system/notifications":      true,
+		"POST /v1/backups/reset":            true,
+		"POST /v1/backups/key":              true,
+		"PUT /v1/backups/key":               true,
+		"POST /v1/backups/key/reveal":       true,
+		"POST /v1/backups/key/saved":        true,
+		"POST /v1/backups/key/fetch":        true,
 		"POST /v1/mobile/pairings":          true,
 		"POST /v1/machines/{id}/link":       true,
 		"POST /v1/mcp/clients/{client}/add": true,
@@ -101,7 +118,7 @@ func (g *remoteGate) wrap(next http.Handler) http.Handler {
 }
 
 // mobile applies the phone rules (plan D8): the read scope allows only
-// reads and the log of the phone, and no phone may mint access or turn off a
+// reads and the reports of the phone about itself, and no phone may mint access or turn off a
 // remote switch.
 func (g *remoteGate) mobile(w http.ResponseWriter, r *http.Request, a tools.Actor, next http.Handler) {
 	switch r.Method {
@@ -110,7 +127,7 @@ func (g *remoteGate) mobile(w http.ResponseWriter, r *http.Request, a tools.Acto
 		return
 	}
 	_, pattern := g.mux.Handler(r)
-	if !slices.Contains(a.Scopes, scopeMobileFull) && pattern != contentLinkRoute && pattern != phoneLogRoute {
+	if !slices.Contains(a.Scopes, scopeMobileFull) && !slices.Contains([]string{contentLinkRoute, phoneLogRoute, presenceRoute}, pattern) {
 		writeErr(w, http.StatusForbidden, "remote_read_only", readOnlyMessage)
 		return
 	}

@@ -1,0 +1,17 @@
+{
+  "v": 1,
+  "type": "alert",
+  "cursor": "456",
+  "kind": "approval",
+  "title": "carbuddy needs your OK",
+  "subtitle": "Oil change is due",
+  "summary": "Book the oil change for Tuesday at 09:00?",
+  "message_id": "01J8Y8A2C4E6G8H0J2K4M6N8W",
+  "conversation_id": "01J8Y8A2C4E6G8H0J2K4M6N8CJ",
+  "clients": ["01JA2B3C4D5E6F7G8H9J0K1CLT"],
+  "silent": true,
+  "actions": ["approve", "deny"],
+  "approval_id": "01J8Y8A2C4E6G8H0J2K4M6N8X",
+  "mail": false,
+  "badge": 1
+}

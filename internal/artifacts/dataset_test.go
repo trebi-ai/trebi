@@ -33,7 +33,7 @@ func (f *fakeSources) Call(_ context.Context, c connectors.CallOpts) (connectors
 
 func (f *fakeSources) Title(ref string) string { return strings.ToUpper(ref) }
 
-func (f *fakeSources) List(context.Context, string, string) ([]connectors.OperationView, error) {
+func (f *fakeSources) List(context.Context, string, string, bool) ([]connectors.OperationView, error) {
 	return []connectors.OperationView{
 		{Operation: manifest.Operation{Name: "query", Label: "Run query", ReadOnly: true}, State: manifest.OpOn},
 		{Operation: manifest.Operation{Name: "broken", ReadOnly: true}, State: manifest.OpOn},

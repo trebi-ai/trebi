@@ -223,6 +223,10 @@ func TestAskStepParse(t *testing.T) {
 			job.Step{ID: "a", Ask: "Which one?", Options: []string{"High", "Low"}, NoAnswer: job.NoAnswerReject}},
 		{"text", "  ask: What is the title?\n  answer: text\n  timeout: 2h\n",
 			job.Step{ID: "a", Ask: "What is the title?", Answer: job.AnswerText, Timeout: "2h"}},
+		{"items", "  ask: Which ones?\n  items: steps.new.items\n  label: '{{ item.org }}'\n  fields:\n    - subject\n    - name: text\n      label: Message\n      multiline: true\n  while_waiting: release\n",
+			job.Step{ID: "a", Ask: "Which ones?", Items: "steps.new.items", Label: "{{ item.org }}", WhileWaiting: job.WhileWaitingRelease,
+				Fields: []job.AskField{{Name: "subject"}, {Name: "text", Label: "Message", Multiline: true}}}},
+		{"options of a step", "  ask: Which one?\n  options: steps.new.names\n", job.Step{ID: "a", Ask: "Which one?", OptionsFrom: "steps.new.names"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -241,13 +245,14 @@ func TestAskStepParse(t *testing.T) {
 			}
 		})
 	}
-	set := job.StepEdit{Op: job.StepOpSet, Step: "a", Set: map[string]any{"options": []any{"One", "Two"}, "no_answer": "reject"}}
+	set := job.StepEdit{Op: job.StepOpSet, Step: "a", Set: map[string]any{"options": []any{"One", "Two"}, "no_answer": "reject", "fields": []any{"n", map[string]any{"name": "m", "label": "M"}}}}
 	after, _, err := set.Apply([]byte("---\nsteps:\n  - id: a\n    ask: Which one?\n---\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	got := parseStepsJob(t, string(after)).Steps[0]
-	if !reflect.DeepEqual(got.Options, []string{"One", "Two"}) || got.NoAnswer != job.NoAnswerReject {
+	if !reflect.DeepEqual(got.Options, []string{"One", "Two"}) || got.NoAnswer != job.NoAnswerReject ||
+		!slices.Equal(got.Fields, []job.AskField{{Name: "n"}, {Name: "m", Label: "M"}}) {
 		t.Fatalf("after the set: %+v\n%s", got, after)
 	}
 }
@@ -274,8 +279,28 @@ func TestAskStepIssues(t *testing.T) {
 		{"retry", "ask: Hi?\n    retry: 2", []string{"steps.a.retry step_invalid/error"}},
 		{"on_fail continue", "ask: Hi?\n    on_fail: continue", []string{"steps.a.on_fail step_invalid/error"}},
 		{"two types", "ask: Hi?\n    run: echo", []string{"steps.a step_invalid/error"}},
-		{"keys with no ask", "run: echo\n    options: [a, b]\n    answer: text\n    no_answer: stop",
-			[]string{"steps.a.options step_invalid/error", "steps.a.answer step_invalid/error", "steps.a.no_answer step_invalid/error"}},
+		{"keys with no ask", "run: echo\n    items: steps.get.items\n    label: x\n    fields: [t]\n    options: [a, b]\n    answer: text\n    no_answer: stop\n    while_waiting: hold",
+			[]string{"steps.a.items step_invalid/error", "steps.a.label step_invalid/error", "steps.a.fields step_invalid/error", "steps.a.options step_invalid/error",
+				"steps.a.answer step_invalid/error", "steps.a.no_answer step_invalid/error", "steps.a.while_waiting step_invalid/error"}},
+		{"items", "ask: Hi?\n    items: steps.get.items\n    label: '{{ item.org }} {{ item }}'\n    fields: [draft]\n    while_waiting: release", nil},
+		{"a draft", "ask: Hi?\n    inputs: {draft: steps.get.text}\n    fields: [{name: draft, label: Mail}]\n    while_waiting: hold", nil},
+		{"options of a step", "ask: Hi?\n    options: steps.get.items", nil},
+		{"items and options", "ask: Hi?\n    items: steps.get.items\n    options: [a, b]", []string{"steps.a.items step_invalid/error"}},
+		{"items and answer", "ask: Hi?\n    items: steps.get.items\n    answer: text", []string{"steps.a.items step_invalid/error"}},
+		{"fields and options", "ask: Hi?\n    inputs: {t: x}\n    fields: [t]\n    options: steps.get.items", []string{"steps.a.fields step_invalid/error"}},
+		{"fields and answer", "ask: Hi?\n    inputs: {t: x}\n    fields: [t]\n    answer: text", []string{"steps.a.fields step_invalid/error"}},
+		{"label with no items", "ask: Hi?\n    label: x", []string{"steps.a.label step_invalid/error"}},
+		{"double field", "ask: Hi?\n    items: steps.get.items\n    fields: [t, t]", []string{"steps.a.fields step_invalid/error"}},
+		{"reserved field", "ask: Hi?\n    items: steps.get.items\n    fields: [note]", []string{"steps.a.fields step_invalid/error"}},
+		{"unknown key of a field", "ask: Hi?\n    items: steps.get.items\n    fields: [{name: t, type: x}]", []string{"steps.a.fields step_invalid/error"}},
+		{"field with no input", "ask: Hi?\n    fields: [t]", []string{"steps.a.fields step_invalid/error"}},
+		{"while_waiting word", "ask: Hi?\n    while_waiting: go", []string{"steps.a.while_waiting step_invalid/error"}},
+		{"items is no list", "ask: Hi?\n    items: steps.get.text", []string{"steps.a.items step_invalid/error"}},
+		{"items is no reference", "ask: Hi?\n    items: leads", []string{"steps.a.items step_invalid/error"}},
+		{"items that no step gives", "ask: Hi?\n    items: steps.get.leads", []string{"steps.a.items step_output_unknown/error"}},
+		{"options is no list", "ask: Hi?\n    options: steps.get.text", []string{"steps.a.options step_invalid/error"}},
+		{"options is no reference", "ask: Hi?\n    options: High", []string{"steps.a.options step_invalid/error"}},
+		{"an item in the question", "ask: \"{{ item.org }}?\"", []string{"steps.a.ask step_ref/error"}},
 		{"a secret in the question", "ask: \"{{ secrets.KEY }}?\"", []string{"steps.a.ask step_ref/error"}},
 		{"a name that no input gives", "ask: \"{{ title }}?\"", []string{"steps.a.ask step_ref/warning"}},
 		{"a value of the step", "ask: \"{{ title }}?\"\n    inputs: {title: x}", nil},
@@ -283,15 +308,16 @@ func TestAskStepIssues(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if got := stepIssues(t, "steps:\n  - id: a\n    "+tc.keys+"\n"); !slices.Equal(got, tc.want) {
+			get := "steps:\n  - {id: get, run: echo, outputs: {items: {type: list}, text: {type: string}}}\n"
+			if got := stepIssues(t, get+"  - id: a\n    "+tc.keys+"\n"); !slices.Equal(got, tc.want) {
 				t.Fatalf("issues = %v, want %v", got, tc.want)
 			}
 		})
 	}
 }
 
-// TestAskStepGives: a later step and a job output read the answer and the
-// note of an ask step, and nothing else.
+// TestAskStepGives: a later step and a job output read the outputs of an ask
+// step, and nothing else.
 func TestAskStepGives(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -301,6 +327,10 @@ func TestAskStepGives(t *testing.T) {
 		{"answer and note", "steps:\n  - {id: ask, ask: Send it}\n  - {id: b, run: echo, if: 'steps.ask.answer == \"approve\"', inputs: {note: steps.ask.note}}\n", nil},
 		{"another field", "steps:\n  - {id: ask, ask: Send it}\n  - {id: b, run: echo, inputs: {x: steps.ask.text}}\n", []string{"steps.b.inputs.x step_output_unknown/error"}},
 		{"job output", "outputs:\n  answer: {type: string}\nsteps:\n  - {id: ask, ask: Send it}\n", nil},
+		{"items", "steps:\n  - {id: get, run: echo, outputs: {items: {type: list}}}\n  - {id: ask, ask: Send them, items: steps.get.items}\n" +
+			"  - {id: b, run: echo, inputs: {a: steps.ask.approved, n: steps.ask.rejected.count, t: steps.ask.note, x: steps.ask.answer}}\n", []string{"steps.b.inputs.x step_output_unknown/error"}},
+		{"a draft", "steps:\n  - {id: ask, ask: Send it, inputs: {text: Hi}, fields: [text]}\n  - {id: b, run: echo, inputs: {a: steps.ask.answer, t: steps.ask.text, x: steps.ask.approved}}\n",
+			[]string{"steps.b.inputs.x step_output_unknown/error"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -327,6 +357,8 @@ func TestRulesText(t *testing.T) {
 		{"ask, alert", job.Step{Ask: "Hi?"}, job.OnFailAlert, "Waits at most 24 h · With no answer, stops the run, then sends an alert"},
 		{"ask, set time", job.Step{Ask: "Hi?", Timeout: "90m", If: "steps.a.n > 1"}, "", "Waits at most 1 h 30 min · With no answer, stops the run, then wakes the agent · Only when steps.a.n > 1"},
 		{"ask, no answer is reject", job.Step{Ask: "Hi?", NoAnswer: job.NoAnswerReject}, "", "Waits at most 24 h · With no answer, goes on as if the answer is Reject"},
+		{"ask, release", job.Step{Ask: "Hi?", WhileWaiting: job.WhileWaitingRelease, If: "steps.a.n > 1"}, "",
+			"Waits at most 24 h · With no answer, stops the run, then wakes the agent · Lets the next runs start while it waits · Only when steps.a.n > 1"},
 		{"command", job.Step{Run: "echo"}, "", "No retry · No time limit for the step · Stops the run if it fails, then wakes the agent"},
 		{"check on a value", job.Step{Match: "steps.a.n > 1"}, "", "Else the run is Skipped, with no alert"},
 		{"repair", job.Step{Run: "echo", Repairs: "get"}, "", "No retry · No time limit for the step · Stops the run if it fails, then wakes the agent · Only when Get the items fails"},
@@ -538,8 +570,17 @@ func TestStepsMapText(t *testing.T) {
 
 func TestStepsRoundTrip(t *testing.T) {
 	t.Parallel()
-	first := parseStepsJob(t, stepsYAML).Steps
-	if len(first) != 2 || first[1].Inputs[1].Value != "steps.dump.size" {
+	asks := `  - id: review
+    ask: Which ones?
+    items: steps.dump.rows
+    label: '{{ item.org }}'
+    fields: [subject, {name: text, label: Message, multiline: true}]
+    while_waiting: release
+  - {id: pick, ask: Pick one, options: steps.dump.rows}
+  - {id: one, ask: Pick one, options: [High, Low]}
+on_fail: agent`
+	first := parseStepsJob(t, strings.Replace(stepsYAML, "on_fail: agent", asks, 1)).Steps
+	if len(first) != 5 || first[1].Inputs[1].Value != "steps.dump.size" {
 		t.Fatalf("steps = %+v", first)
 	}
 	text, err := yaml.Marshal(first)

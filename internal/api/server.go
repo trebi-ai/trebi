@@ -31,6 +31,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/assistant"
 	"github.com/trebi-ai/trebi/internal/assistant/wire"
 	"github.com/trebi-ai/trebi/internal/audience"
+	"github.com/trebi-ai/trebi/internal/backup"
 	"github.com/trebi-ai/trebi/internal/chains"
 	"github.com/trebi-ai/trebi/internal/channels"
 	"github.com/trebi-ai/trebi/internal/chart"
@@ -43,6 +44,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/drafts"
 	"github.com/trebi-ai/trebi/internal/email"
+	"github.com/trebi-ai/trebi/internal/entitle"
 	"github.com/trebi-ai/trebi/internal/files"
 	"github.com/trebi-ai/trebi/internal/folders"
 	"github.com/trebi-ai/trebi/internal/followups"
@@ -123,6 +125,7 @@ type Server struct {
 	email      *email.Service
 	cloud      *cloudlink.Service
 	links      *machines.Links
+	backup     *backup.Service
 	machines   *machines.Service
 	toolbed    *toolbed.Service
 	runItems   *runitems.Service
@@ -311,7 +314,14 @@ func New(st *store.Store, opts Options) *Server {
 	if appsErr != nil {
 		slog.Default().Warn("folder apps", "err", appsErr)
 	}
-	s := &Server{
+	var s *Server
+	devices := func() alerts.Devices {
+		if s.mobile == nil {
+			return nil
+		}
+		return s.mobile
+	}
+	s = &Server{
 		ctx:          ctx,
 		cancel:       cancel,
 		st:           st,
@@ -320,7 +330,7 @@ func New(st *store.Store, opts Options) *Server {
 		ws:           ws,
 		files:        fs,
 		uploads:      uploads.NewStore(st, home.UploadsDir(), uploadsMaxBytes()),
-		alerts:       alerts.New(st, alerts.Options{Actions: r, Skills: sk}),
+		alerts:       alerts.New(st, alerts.Options{Actions: r, Skills: sk, Devices: devices}),
 		skills:       sk,
 		connectors:   conn,
 		secrets:      sec,
@@ -376,6 +386,10 @@ func New(st *store.Store, opts Options) *Server {
 	s.usage = harness.NewUsagePoller(harness.NewUsageStore(st), s.harness, harness.UsagePollEvery)
 	s.links = machines.NewLinks(st, cl, Version)
 	s.bindMachines()
+	s.backup = backup.New(st, ws, backup.Options{
+		Cloud: cl, Entitled: func() bool { return cl.Entitlement().Has(entitle.Backup) }, Machines: s.machines, Dial: s.links.Dial, Usage: r,
+		Pauses: s.pauses, Schedules: s.sched,
+	})
 	s.chains = chains.NewService(st, ws, s.conv, r, s.requests, slog.Default().With("source", "chains"))
 	l.WithSteps(q, s.chains)
 	s.chains.WithAlerts(s.alerts)
@@ -628,6 +642,9 @@ func (s *Server) BindUsage(p *harness.UsagePoller) { bind(&s.usage, p) }
 // BindPauses swaps in the daemon's pause service.
 func (s *Server) BindPauses(p *pauses.Service) { bind(&s.pauses, p) }
 
+// BindBackup swaps in the daemon's backup service.
+func (s *Server) BindBackup(b *backup.Service) { bind(&s.backup, b) }
+
 // BindMobile swaps in the daemon's phone service.
 func (s *Server) BindMobile(m *mobile.Service) { bind(&s.mobile, m) }
 
@@ -791,6 +808,7 @@ func (s *Server) Handler() http.Handler {
 	s.routeHarness(mux)
 	s.routePauses(mux)
 	s.routeMachines(mux)
+	s.routeBackups(mux)
 	s.routeTools(mux)
 	s.routeToolItems(mux)
 	s.routeOnboarding(mux)
@@ -801,6 +819,7 @@ func (s *Server) Handler() http.Handler {
 	s.routeEmail(mux)
 	s.routeOutbox(mux)
 	s.routeNotify(mux)
+	s.routePresence(mux)
 	s.routeHooks(mux)
 	s.routeMobile(mux)
 	s.routeState(mux)

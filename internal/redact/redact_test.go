@@ -2,9 +2,11 @@ package redact_test
 
 import (
 	"net/url"
+	"strings"
 	"sync"
 	"testing"
 
+	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/hometest"
 	"github.com/trebi-ai/trebi/internal/redact"
 	"github.com/trebi-ai/trebi/internal/secrets"
@@ -45,6 +47,18 @@ func TestShortValueSkipped(t *testing.T) {
 	t.Parallel()
 	s := redact.New(map[string]secrets.Secret{"TINY": "1234567", "EMPTY": ""})
 	equal(t, "1234567", s.String("1234567"))
+}
+
+// TestHidesRecoveryKey: each set hides the recovery key, also one with no value.
+func TestHidesRecoveryKey(t *testing.T) {
+	home.SetBase(t.TempDir())
+	t.Cleanup(func() { home.SetBase("") })
+	const key = "0123-4567-89AB-CDEF-GHJK-MNPQ-RSTV-WXYZ"
+	if err := secrets.HomeDir().SetBackupKey(key); err != nil {
+		t.Fatal(err)
+	}
+	got := redact.New(nil).String(key + " " + strings.ReplaceAll(key, "-", ""))
+	equal(t, "‹secret:backup.key› ‹secret:backup.key.short›", got)
 }
 
 func TestAddConcurrent(t *testing.T) {

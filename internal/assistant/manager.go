@@ -149,6 +149,7 @@ type Manager struct {
 	opts     Options
 	log      *slog.Logger
 	profiler profiler
+	gate     func(ctx context.Context, workspaceID string) error // nil: no check
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -193,6 +194,9 @@ func (m *Manager) Prompt(ctx context.Context, convID string, in wire.PromptInput
 func (m *Manager) prompt(ctx context.Context, convID string, in wire.PromptInput) (wire.PromptResult, error) {
 	conv, err := m.conv.Get(ctx, convID)
 	if err != nil {
+		return wire.PromptResult{}, err
+	}
+	if err := m.pass(ctx, conv.Workspace); err != nil {
 		return wire.PromptResult{}, err
 	}
 	if conv.OperatorID != "" {
@@ -1111,11 +1115,11 @@ func (m *Manager) attach(ctx context.Context, rec Record, id string, seq uint64)
 	}
 	headless := false
 	s := m.newSession(conv, wsInfo.Path, eff, rec.Harness, rec.Mode, rec.VendorID, false)
-	if _, used, err := m.harnessEnv(ctx, rec.Harness); err != nil {
+	_, used, err := m.harnessEnv(ctx, rec.Harness)
+	if err != nil {
 		m.log.Warn("secret.redact_incomplete", "conversation_id", conv.ID, "err", err)
-	} else {
-		m.store.Bind(conv.ID, redact.New(used))
 	}
+	m.store.Bind(conv.ID, redact.New(used))
 	if user != nil {
 		headless = user.Connector != conversations.ChannelUI && user.Connector != conversations.ChannelCLI
 		s.lastChannel, s.headless = user.Connector, headless
@@ -1182,6 +1186,9 @@ func (m *Manager) resumePaused(ctx context.Context, rec Record) error {
 	if err != nil {
 		return err
 	}
+	if err := m.pass(ctx, conv.Workspace); err != nil {
+		return err
+	}
 	eff, err := m.settings.Effective(ctx, conv.Workspace)
 	if err != nil {
 		return err
@@ -1237,6 +1244,12 @@ func (m *Manager) resumePaused(ctx context.Context, rec Record) error {
 	return nil
 }
 
+// SetWorkspaceGate wires a check that each turn in a workspace passes. Call
+// it before the first session.
+func (m *Manager) SetWorkspaceGate(g func(ctx context.Context, workspaceID string) error) {
+	m.gate = g
+}
+
 // secretExpander expands the secret references of an env. The secrets
 // service satisfies it.
 type secretExpander interface {
@@ -1248,6 +1261,16 @@ func (m *Manager) SetSecrets(x secretExpander) {
 	m.mu.Lock()
 	m.secrets = x
 	m.mu.Unlock()
+}
+
+func (m *Manager) pass(ctx context.Context, workspaceID string) error {
+	if m.gate == nil || workspaceID == "" {
+		return nil
+	}
+	if err := m.gate(ctx, workspaceID); err != nil {
+		return fmt.Errorf("%w: %w", errConflict, err)
+	}
+	return nil
 }
 
 // sessionItems gives the run items of a new session, for its token.

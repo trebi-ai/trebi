@@ -3,6 +3,7 @@ package runs
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -128,6 +129,42 @@ func jsonOutputs(b []byte) (obj map[string]any, reason string) {
 	}
 	obj, _ = val.(map[string]any) // b starts with { and parses: the value is an object
 	return obj, ""
+}
+
+// TestedOutputs gives the output types of the values that the last good test
+// of a step printed, also of those that the step does not declare. It reads the
+// redacted copy. A prompt prints nothing, so its outputs count. A test of
+// another action does not count.
+func (s *Service) TestedOutputs(ctx context.Context, jobID string, st job.Step) (map[string]string, error) {
+	row, err := scanStep(s.st.DB().QueryRowContext(ctx, stepCols+` FROM run_steps WHERE step_id = ? AND status = ?
+		AND run_id IN (SELECT id FROM runs WHERE job_id = ? AND role = ? AND from_step = ?) ORDER BY run_id DESC, try DESC LIMIT 1`,
+		st.ID, StepOK, jobID, RoleTest, st.ID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	plan, err := s.RunStepPlan(ctx, row.RunID)
+	if err != nil {
+		return nil, err
+	}
+	was, _, _ := plan.Steps.Get(st.ID)
+	if was.Type() != st.Type() || was.Connection != st.Connection || was.Action != st.Action {
+		return nil, nil
+	}
+	out := fileHead(home.RunStepOutPath(row.RunID, st.ID, row.Try), stepexec.DefaultParseCap)
+	values, _ := jsonOutputs(out)
+	if was.OutputMode() == job.OutputText {
+		exit := 0
+		if row.ExitCode != nil {
+			exit = *row.ExitCode
+		}
+		values, _ = extractOutputs(ctx, was.Extract, string(out), exit)
+	}
+	if values == nil {
+		values = row.Outputs
+	}
+	return job.OutputTypes(values), nil
 }
 
 // prepareTry renders the command of a try, writes the file of its input and

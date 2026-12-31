@@ -39,7 +39,10 @@ func writeOperationErr(w http.ResponseWriter, s *Server, err error) {
 	var refused *connectors.RecipientError
 	var mime *manifest.MimeError
 	var confirm *connectors.ConfirmError
+	var silent *connectors.MCPError
 	switch {
+	case errors.As(err, &silent):
+		writeErr(w, http.StatusBadGateway, "upstream", err.Error())
 	case errors.As(err, &mime):
 		writeErrDetails(w, http.StatusBadRequest, "validation", err.Error(), map[string]any{"field": mime.Field})
 	case errors.As(err, &held):
@@ -110,8 +113,8 @@ func (s *Server) handleOperationsList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	send, err := ops.SendAction(r.Context(), ws, ref)
-	if ref != job.EmailConnector { // no stored connection has that name
-		list, err = ops.List(r.Context(), ws, ref)
+	if ref != job.EmailConnector && ref != job.NotifyConnector { // no stored connection has these names
+		list, err = ops.List(r.Context(), ws, ref, r.URL.Query().Get("inspect") == "1")
 	}
 	if err != nil {
 		writeOperationErr(w, s, err)
@@ -168,7 +171,7 @@ func (s *Server) handleOperationState(w http.ResponseWriter, r *http.Request) {
 		writeOperationErr(w, s, err)
 		return
 	}
-	list, err := ops.List(r.Context(), "", r.PathValue("ref"))
+	list, err := ops.List(r.Context(), "", r.PathValue("ref"), false)
 	if err != nil {
 		writeOperationErr(w, s, err)
 		return

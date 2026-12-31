@@ -1726,6 +1726,8 @@ func writeLaunchErr(w http.ResponseWriter, err error) {
 		writeErr(w, http.StatusConflict, "conflict", err.Error())
 	case errors.Is(err, runs.ErrWorkspaceArchived):
 		writeErr(w, http.StatusConflict, "archived", runs.ArchivedMessage(err))
+	case errors.Is(err, runs.ErrWorkspaceHeld):
+		writeErr(w, http.StatusConflict, "conflict", err.Error()+".")
 	case errors.Is(err, runs.ErrJobArchived):
 		writeErr(w, http.StatusConflict, "archived", runs.JobArchivedMessage(err))
 	case errors.Is(err, runs.ErrActionsInvalid) || errors.Is(err, runs.ErrActionsUnsupported):

@@ -230,6 +230,7 @@ type Service struct {
 	briefer    StateBriefer
 	trebiMCP   func(token, harness string) []agentwire.MCPServer
 	budgetGate BudgetGate
+	spaceGate  func(ctx context.Context, workspaceID string) error
 	pauseGate  PauseGate
 	limitHook  LimitHook
 	actions    ActionResolver
@@ -827,9 +828,12 @@ type ListOpts struct {
 	ParentRunID string
 	// Roles keeps the runs with one of these roles. Empty keeps every role
 	// but step, and all roles with ParentRunID.
-	Roles  []string
-	Limit  int
-	Cursor string
+	Roles []string
+	// Holding leaves out a run that waits for a person at a step with
+	// while_waiting: release. Such a run does not hold the next run of its job.
+	Holding bool
+	Limit   int
+	Cursor  string
 }
 
 // pseudoStatus reports an agent-map status (idle|waiting) filtered in memory.
@@ -941,6 +945,12 @@ func (o ListOpts) where() (string, []any) { //nolint:gocyclo,funlen // one branc
 	case o.ParentRunID == "":
 		q += ` AND role <> ?`
 		args = append(args, RoleStep)
+	}
+	if o.Holding {
+		q += ` AND NOT EXISTS (SELECT 1 FROM run_steps w, json_each(runs.steps_json, '$.steps') st
+			WHERE w.run_id = runs.id AND w.waiting = 1 AND json_extract(st.value, '$.id') = w.step_id
+			AND json_extract(st.value, '$.while_waiting') = ?)`
+		args = append(args, job.WhileWaitingRelease)
 	}
 	if o.Q != "" {
 		like := "%" + strings.ToLower(strings.TrimSpace(o.Q)) + "%"
@@ -1888,8 +1898,8 @@ func (s *Service) StatusByJob(ctx context.Context) (last map[string]Status, live
 	return last, live, rows.Err()
 }
 
-// Redactor returns the secret redactor of a live run. It is nil when the run
-// has no secret values, and a nil Set returns its input.
+// Redactor returns the secret redactor of a live run. It is nil when no turn
+// runs, and a nil Set returns its input.
 func (s *Service) Redactor(runID string) *redact.Set {
 	s.redactMu.Lock()
 	defer s.redactMu.Unlock()
@@ -2959,6 +2969,7 @@ func (s *Service) rebuildRedactor(ctx context.Context, runID string) {
 		reads = append(reads, r)
 	}
 	rows.Close()
+	s.holdRunSecrets(runID, nil)
 	for _, r := range reads {
 		x, err := s.secrets.Expand(ctx, map[string]string{r.name: secrets.RefPrefix + r.name},
 			secrets.Use{RunID: runID, Actor: "run", NoActivity: true})
@@ -2979,11 +2990,9 @@ func (s *Service) forgetGrants(runID string) {
 }
 
 // holdRunSecrets keeps the values that a run uses until its turn ends and the
-// grace after it passes. A new turn cancels the pending release.
+// grace after it passes. A new turn cancels the pending release. A run with no
+// value gets a set too: it hides the recovery key.
 func (s *Service) holdRunSecrets(runID string, used map[string]secrets.Secret) {
-	if len(used) == 0 {
-		return
-	}
 	s.redactMu.Lock()
 	defer s.redactMu.Unlock()
 	h := s.redactors[runID]

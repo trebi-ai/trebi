@@ -290,6 +290,29 @@ func TestStoreSQLNames(t *testing.T) {
 	}
 }
 
+func TestPoolLock(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	ctx, dir := context.Background(), filepath.Dir(r.at.Path)
+	p := NewPool()
+	t.Cleanup(p.CloseAll)
+	db, err := p.Open(ctx, r.at.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock := p.Lock(dir)
+	if err := db.PingContext(ctx); err == nil {
+		t.Error("the handle is open in a locked folder")
+	}
+	if _, err := p.Open(ctx, r.at.Path); !errors.Is(err, errLocked) {
+		t.Errorf("open in a locked folder: %v", err)
+	}
+	unlock()
+	if _, err := p.Open(ctx, r.at.Path); err != nil {
+		t.Error(err)
+	}
+}
+
 func TestPoolRefusesLinks(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

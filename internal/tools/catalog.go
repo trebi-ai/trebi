@@ -1086,10 +1086,18 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 					{"name": "nightly-sync", "definition": map[string]any{"id": "upload", "run": "./upload.sh"}, "after": "dump"},
 					{"name": "nightly-sync", "definition": map[string]any{"id": "upload", "run": "./upload.sh"}, "to": "first"},
 					{"name": "nightly-sync", "definition": map[string]any{"id": "ask", "ask": "Open an issue for this error?", "no_answer": "stop"}},
+					{"name": "nightly-sync", "definition": map[string]any{"id": "review", "ask": "Which tickets do we answer?", "items": "steps.dump.tickets",
+						"label": "{{ item.title }}", "fields": []any{map[string]any{"name": "reply", "label": "Reply", "multiline": true}},
+						"no_answer": "reject", "while_waiting": "release"}},
 					{"name": "nightly-sync", "definition": map[string]any{"id": "tell", "connection": "email", "action": "send",
 						"inputs": map[string]any{"to": []any{"sam@example.com"}, "subject": "The sync is done", "text": "{{ steps.dump.size }} rows"}}},
 					{"name": "nightly-sync", "definition": map[string]any{"id": "keep", "connection": "records", "action": "keep_new",
 						"inputs": map[string]any{"table": "tickets", "items": "steps.dump.tickets", "key": []any{"id"}}}},
+					{"name": "nightly-sync", "definition": map[string]any{"id": "failures", "connection": "warehouse", "action": "database",
+						"inputs":  map[string]any{"action": "query", "input": map[string]any{"query": "SELECT org, error FROM failures"}},
+						"outputs": map[string]any{"rows": map[string]any{"type": "list"}}}},
+					{"name": "nightly-sync", "definition": map[string]any{"id": "news", "connection": "notify", "action": "send",
+						"inputs": map[string]any{"title": "The sync is done", "text": "{{ steps.dump.size }} rows", "urgent": true}}},
 				},
 				func(r *reader) request.HTTPRequest {
 					def := r.obj("definition")
@@ -1410,6 +1418,13 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 			}),
 			"rename": act("POST /v1/workspaces/{id}/agents/{name}/rename", Input{"workspace": "ws1", "name": "cmo", "to": "growth"}, func(r *reader) request.HTTPRequest {
 				return request.BuildAgentRename(r.reqStr("workspace"), r.reqStr("name"), r.reqStr("to"), r.flag("dry_run"))
+			}),
+			"notify": act("PUT /v1/workspaces/{id}/agents/{name}/notify", Input{"workspace": "ws1", "name": "cmo", "answers": false}, func(r *reader) request.HTTPRequest {
+				answers := r.optBool("answers")
+				if answers == nil {
+					return r.missing("answers")
+				}
+				return request.BuildAgentNotify(r.reqStr("workspace"), r.reqStr("name"), *answers)
 			}),
 			"folder_rename": act("POST /v1/workspaces/{id}/agents/{name}/folders/rename", Input{"workspace": "ws1", "name": "cmo", "from": "Customers", "to": "Health"}, func(r *reader) request.HTTPRequest {
 				return request.BuildAgentFolderRename(r.reqStr("workspace"), r.reqStr("name"), r.reqStr("from"), r.str("to"))
@@ -1935,8 +1950,8 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 			}, func(r *reader) request.HTTPRequest {
 				return request.BuildConnectorBind(r.connectorRef(), r.reqStr("workspace"), r.reqStr("room"), r.str("thread"), r.str("operator"))
 			}),
-			"operations": act("GET /v1/connectors/{ref}/operations", Input{"connector": "warehouse"}, func(r *reader) request.HTTPRequest {
-				return mcpGet(request.BuildOperationsListPath(r.connectorRef().Ref, r.str("workspace")))
+			"operations": act("GET /v1/connectors/{ref}/operations", Input{"connector": "warehouse", "inspect": true}, func(r *reader) request.HTTPRequest {
+				return mcpGet(request.BuildOperationsListPath(r.connectorRef().Ref, r.str("workspace"), r.flag("inspect")))
 			}),
 			"call": act("POST /v1/connectors/{ref}/operations/{op}/call",
 				Input{"connector": "warehouse", "operation": "query", "input": map[string]any{"sql": "select 1"}},
@@ -2010,6 +2025,50 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 			}),
 			"resume": idReq("POST /v1/pauses/{id}/resume", "id", "pse_0123456789abcdef", request.BuildPauseResume),
 			"hold":   idReq("POST /v1/pauses/{id}/hold", "id", "pse_0123456789abcdef", request.BuildPauseHold),
+		},
+
+		"backup": {
+			"status": act("GET /v1/backups", Input{}, func(*reader) request.HTTPRequest { return request.BuildBackupStatus() }),
+			"set": act("PATCH /v1/backups", Input{"enabled": true, "sets": map[string]any{"ws1": false}}, func(r *reader) request.HTTPRequest {
+				return request.BuildBackupSet(r.optBool("enabled"), r.obj("sets"))
+			}),
+			"run": act("POST /v1/backups/run", Input{"set": "ws1"}, func(r *reader) request.HTTPRequest {
+				return request.BuildBackupRun(r.str("set"))
+			}),
+			"storage": act("GET /v1/backups/storage", Input{}, func(*reader) request.HTTPRequest { return request.BuildBackupStorage() }),
+			"leave_out": act("PUT /v1/backups/left-out", Input{"workspace_id": "ws1", "path": "videos", "out": false}, func(r *reader) request.HTTPRequest {
+				req := r.reqStrs("workspace_id", "path")
+				out := r.optBool("out")
+				return request.BuildBackupLeaveOut(req[0], req[1], out == nil || *out)
+			}),
+			"sets":       act("GET /v1/backups/sets", Input{}, func(*reader) request.HTTPRequest { return request.BuildBackupSets() }),
+			"days":       idReq("GET /v1/backups/sets/{set}/days", "set", "ws1", request.BuildBackupDays),
+			"delete_set": confirmDel("DELETE /v1/backups/sets/{set}", "set", "ws1", request.BuildBackupSetDelete),
+			"op":         idReq("GET /v1/backups/ops/{id}", "id", "01ABC", request.BuildBackupOp),
+			"cancel":     idReq("POST /v1/backups/ops/{id}/cancel", "id", "01ABC", request.BuildBackupCancel),
+			"save_file": act("POST /v1/backups/files", Input{"workspace_id": "ws1", "path": "/Volumes/Disk/ws1.trebi-backup"}, func(r *reader) request.HTTPRequest {
+				return request.BuildBackupSaveFile(r.reqStr("workspace_id"), r.str("path"))
+			}),
+			"day": act("GET /v1/backups/sets/{set}/days/{id}", Input{"set": "ws1", "day": "01ABC"}, func(r *reader) request.HTTPRequest {
+				req := r.reqStrs("set", "day")
+				return request.BuildBackupDay(req[0], req[1])
+			}),
+			"files": act("GET /v1/backups/sets/{set}/days/{id}/files/{part}", Input{"set": "ws1", "day": "01ABC", "part": "support"}, func(r *reader) request.HTTPRequest {
+				req := r.reqStrs("set", "day", "part")
+				return request.BuildBackupFiles(req[0], req[1], req[2], r.str("after"))
+			}),
+			"open_file": idReq("POST /v1/backups/files/open", "path", "/Volumes/Disk/ws1.trebi-backup", request.BuildBackupFileOpen),
+			"restore": func() Action {
+				e := actSamples("POST /v1/backups/restore", Input{"items": []any{map[string]any{"set": "ws1", "day": "2026-12-26"}}, "confirm": true},
+					[]Input{{"file": "/Volumes/Disk/ws1.trebi-backup", "parts": []any{"support"}, "stop_runs": true, "take_over": true, "keep_paused": false, "confirm": true}},
+					func(r *reader) request.HTTPRequest {
+						return request.BuildBackupRestore(r.pick("items", "file", "parts", "keep_paused", "stop_runs", "take_over"), r.flag("confirm"))
+					})
+				e.Destructive = true
+				return e
+			}(),
+			"needs": act("GET /v1/backups/needs", Input{}, func(*reader) request.HTTPRequest { return request.BuildBackupNeeds() }),
+			"start": act("POST /v1/backups/start", Input{}, func(*reader) request.HTTPRequest { return request.BuildBackupStart() }),
 		},
 
 		"queue": {
@@ -2141,10 +2200,15 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				}
 				return request.BuildRequestReport(id, idx)
 			}), false),
-			"answer": act("POST /v1/requests/{id}/answer", Input{
+			"answer": actSamples("POST /v1/requests/{id}/answer", Input{
 				"id": "01JB8ABC", "if_match": "3",
 				"forms": []any{map[string]any{"idx": float64(0), "decision": "approve", "action": "send", "note": "Ship it."}},
-			}, func(r *reader) request.HTTPRequest {
+			}, []Input{{
+				"id": "01JB8ABC",
+				"forms": []any{map[string]any{"idx": float64(0), "decision": "submit", "values": map[string]any{
+					"0": map[string]any{"decision": "approve", "fields": map[string]any{"reply": "Thanks, we fixed it."}},
+					"1": map[string]any{"decision": "reject"}}}},
+			}}, func(r *reader) request.HTTPRequest {
 				id := r.reqStr("id")
 				ifMatch := r.str("if_match")
 				var b request.RequestAnswerBody
@@ -2332,6 +2396,16 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 			}),
 			"digest_send": act("POST /v1/notify/digest/send", Input{"person": "Emma"}, func(r *reader) request.HTTPRequest {
 				return request.BuildNotifyDigestSend(r.str("person"))
+			}),
+			"settings": act("GET /v1/notify/settings", Input{"person": "Emma"}, func(r *reader) request.HTTPRequest {
+				return mcpGet(request.BuildNotifySettingsPath(r.str("person")))
+			}),
+			"settings_set": act("PATCH /v1/notify/settings", Input{"answers": false, "quiet": map[string]any{"from": "22:00", "to": "07:00"}, "devices": []any{map[string]any{"id": "local", "notify": false}}}, func(r *reader) request.HTTPRequest {
+				p := request.NotifySettingsPatch{Person: r.str("person"), Answers: r.optBool("answers"), Quiet: r.block("quiet")}
+				if r.in["devices"] != nil {
+					r.decode("devices", &p.Devices)
+				}
+				return request.BuildNotifySettingsPatch(p)
 			}),
 		},
 
@@ -2808,12 +2882,12 @@ var jobPatchFields = []string{ //nolint:gochecknoglobals // static field list, n
 }
 
 // agentPatchFields add kit, which only an agent self-patch accepts: the
-// daemon renders it into a proposal, and contacts_other, which belongs in
-// AGENT.md. folder, thread, inputs, outputs, triggers, and team.handoff apply
-// only to a job.
+// daemon renders it into a proposal, and contacts_other and chat_power, which
+// belong in AGENT.md. folder, thread, inputs, outputs, triggers, and
+// team.handoff apply only to a job.
 var agentPatchFields = append(slices.DeleteFunc(slices.Clone(jobPatchFields), func(f string) bool { //nolint:gochecknoglobals // static field list, never mutated
 	return f == "folder" || f == "thread" || f == "inputs" || f == "outputs" || f == "triggers" || f == "team.handoff"
-}), "kit", "contacts_other")
+}), "kit", "contacts_other", "chat_power")
 
 // assistantSetFields are the flat fields assistant.set accepts. They mirror
 // the assistant.Override keys; email and triggers stay YAML-only in

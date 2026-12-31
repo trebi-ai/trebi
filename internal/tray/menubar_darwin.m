@@ -7,6 +7,11 @@
 
 static uintptr_t handle;
 
+// The category of a question with the two answers.
+static NSString *const questionCategory = @"question";
+static NSString *const approveAction = @"approve";
+static NSString *const denyAction = @"deny";
+
 @interface TrayTarget : NSObject
 - (void)clicked:(NSMenuItem *)item;
 @end
@@ -37,7 +42,8 @@ static uintptr_t handle;
 - (void)userNotificationCenter:(UNUserNotificationCenter *)center
 	willPresentNotification:(UNNotification *)notification
 	  withCompletionHandler:(void (^)(UNNotificationPresentationOptions))done {
-	done(UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionSound);
+	UNNotificationPresentationOptions show = UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionList;
+	done(notification.request.content.sound ? show | UNNotificationPresentationOptionSound : show);
 }
 
 - (void)userNotificationCenter:(UNUserNotificationCenter *)center
@@ -46,6 +52,10 @@ static uintptr_t handle;
 	NSString *route = response.notification.request.content.userInfo[@"route"];
 	if ([response.actionIdentifier isEqualToString:UNNotificationDefaultActionIdentifier] && route.length) {
 		trayNotificationClicked(handle, (char *)route.UTF8String);
+	}
+	BOOL approve = [response.actionIdentifier isEqualToString:approveAction];
+	if (approve || [response.actionIdentifier isEqualToString:denyAction]) {
+		trayNotificationAction(handle, (char *)response.notification.request.identifier.UTF8String, (char *)(route ?: @"/").UTF8String, approve);
 	}
 	done();
 }
@@ -75,6 +85,12 @@ void trayRun(uintptr_t h) {
 		if (canNotify()) {
 			UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
 			center.delegate = delegate;
+			NSArray *answers = @[
+				[UNNotificationAction actionWithIdentifier:approveAction title:@"Approve" options:0],
+				[UNNotificationAction actionWithIdentifier:denyAction title:@"Deny" options:UNNotificationActionOptionDestructive],
+			];
+			[center setNotificationCategories:[NSSet setWithObject:[UNNotificationCategory categoryWithIdentifier:questionCategory
+				actions:answers intentIdentifiers:@[] options:0]]];
 		}
 		statusItem = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
 		statusItem.menu = [NSMenu new];
@@ -212,14 +228,18 @@ void trayRequestNotifications(void) {
 }
 
 // With no grant, a notice is dropped without an error.
-void trayNotify(const char *id, const char *title, const char *body, const char *route) {
+void trayNotify(const char *id, const char *title, const char *subtitle, const char *body, const char *route, int silent, int actions) {
 	if (!canNotify()) {
 		return;
 	}
 	UNMutableNotificationContent *content = [UNMutableNotificationContent new];
 	content.title = [NSString stringWithUTF8String:title];
+	content.subtitle = [NSString stringWithUTF8String:subtitle];
 	content.body = [NSString stringWithUTF8String:body];
-	content.sound = UNNotificationSound.defaultSound;
+	content.sound = silent ? nil : UNNotificationSound.defaultSound;
+	if (actions) {
+		content.categoryIdentifier = questionCategory;
+	}
 	content.userInfo = @{@"route" : [NSString stringWithUTF8String:route]};
 	UNNotificationRequest *request = [UNNotificationRequest requestWithIdentifier:[NSString stringWithUTF8String:id]
 		content:content
@@ -240,4 +260,9 @@ void trayWithdraw(const char *id) {
 	UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
 	[center removeDeliveredNotificationsWithIdentifiers:ids];
 	[center removePendingNotificationRequestsWithIdentifiers:ids];
+}
+
+// The time since the last key, click, or move of the pointer.
+double trayIdleSeconds(void) {
+	return CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateHIDSystemState, kCGAnyInputEventType);
 }

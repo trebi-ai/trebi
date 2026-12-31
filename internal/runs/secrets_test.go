@@ -124,6 +124,40 @@ func TestRunLogRedacts(t *testing.T) {
 	}
 }
 
+// TestRunLogHidesKey: an agent with a shell can read the file of the recovery
+// key, so the log of each run hides it, also of a run with no secret.
+func TestRunLogHidesKey(t *testing.T) {
+	const key = "0123-4567-89AB-CDEF-GHJK-MNPQ-RSTV-WXYZ"
+	short := strings.ReplaceAll(key, "-", "")
+	if err := secrets.HomeDir().SetBackupKey(key); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(filepath.Join(home.SecretsDir(), secrets.BackupKeyName)) })
+	svc := secretStack(t)
+	svc.WithSecrets(&fakeExpander{})
+	o := secretLaunch(t.TempDir(), `echo "key=`+key+` short=`+short+`"; echo "$TREBI_RUN_COMPLETE"`)
+	o.Env = nil
+	run, _, err := svc.CreateAndLaunch(context.Background(), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(home.RunsLogDir(), run.ID+".log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if log := string(data); strings.Contains(log, key) || strings.Contains(log, short) || !strings.Contains(log, "key=‹secret:backup.key› short=‹") {
+		t.Fatalf("log %q", data)
+	}
+	live, err := svc.Create(context.Background(), o.CreateOpts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.RebuildRedactors(context.Background())
+	if got := svc.Redactor(live.ID).String(key); got != "‹secret:backup.key›" {
+		t.Fatalf("after a restart: %q", got)
+	}
+}
+
 func TestRebuildRedactorsAfterRestart(t *testing.T) {
 	t.Parallel()
 	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "r.db"))

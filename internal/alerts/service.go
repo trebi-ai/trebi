@@ -23,6 +23,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/contacts"
+	"github.com/trebi-ai/trebi/internal/conversations"
 	"github.com/trebi-ai/trebi/internal/email"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/mobile"
@@ -126,6 +127,9 @@ const (
 	KindHarnessBackup Kind = "harness_backup"
 	// KindPauseEnded is a pause that reached its end time.
 	KindPauseEnded Kind = "pause_ended"
+	// KindWorkspaceTaken is a workspace that another machine took, so this
+	// machine keeps a read-only copy.
+	KindWorkspaceTaken Kind = "workspace_taken"
 	// KindRouteWait is a message that waits for a person to choose a route.
 	KindRouteWait Kind = "route_wait"
 	// KindToolNeeded is a job that needs a tool that Trebi must ask about.
@@ -361,6 +365,7 @@ type PeopleSource interface {
 type Devices interface {
 	ForPerson(ctx context.Context, name string) ([]mobile.Client, error)
 	Pending(ctx context.Context) ([]mobile.PendingPair, error)
+	Used(ctx context.Context, id string, at time.Time, canNotify bool) error
 }
 
 // Options configures the consumer and notifier.
@@ -417,6 +422,10 @@ type Options struct {
 	// PushAllowed reports whether a push can go out now: the cloud link
 	// is on and the plan grants remote access. Nil sends no push.
 	PushAllowed func() bool
+	// Owner gives the name of the person who uses this machine, or "".
+	Owner func() string
+	// LocalNotify is the switch for notifications on this machine. Nil is on.
+	LocalNotify func() bool
 	// HarnessOn reports whether a harness is on. A harness that is off
 	// raises no auth alert. Nil treats each harness as on.
 	HarnessOn func(name string) bool
@@ -443,9 +452,10 @@ type Options struct {
 	SecretSource func(ctx context.Context, ref string) (bool, []secrets.JobUse)
 }
 
-// Pusher writes one alert frame to the cloud. cloudlink.Service implements it.
+// Pusher writes the alert frames to the cloud. cloudlink.Service implements it.
 type Pusher interface {
 	SendAlert(ctx context.Context, a cloudlink.Alert) error
+	SendWithdraw(ctx context.Context, w cloudlink.AlertWithdraw) error
 }
 
 // DoctorFinding is one system doctor row that may land in the inbox.
@@ -516,11 +526,20 @@ type Service struct {
 	opts Options
 
 	mcpFinder MCPFinder
+	conv      *conversations.Service
+	started   time.Time
 
 	mu         sync.Mutex
 	lastRaised map[string]time.Time
 	digest     map[string]int
 	waiting    map[string]waitingEp
+	// presence is the use of each device by its id. reported and fronted
+	// name the persons with a report, and with a report of an app.
+	presence   map[string]*presence
+	reported   map[string]bool
+	fronted    map[string]bool
+	chats      map[string]chatState
+	doneTurns  map[string]doneTurn
 	lastPrune  time.Time
 	lastHealth time.Time
 	doctorNext time.Time
@@ -610,6 +629,13 @@ func New(st *store.Store, opts Options) *Service {
 		lastRaised: map[string]time.Time{},
 		digest:     map[string]int{},
 		waiting:    map[string]waitingEp{},
+		conv:       conversations.New(st),
+		started:    opts.Now(),
+		presence:   map[string]*presence{},
+		reported:   map[string]bool{},
+		fronted:    map[string]bool{},
+		chats:      map[string]chatState{},
+		doneTurns:  map[string]doneTurn{},
 		deliverCh:  make(chan deliverJob, deliverQueueSize),
 	}
 }
@@ -846,14 +872,27 @@ func (s *Service) PushAllowed() bool {
 	return s.opts.PushAllowed != nil && s.opts.PushAllowed()
 }
 
-// PushTest sends one test push to the phones with these cloud client ids.
-// It needs the plan, as a push of an item does.
-func (s *Service) PushTest(ctx context.Context, clients []string) error {
+// PushTest sends one test push to the phones of a person. It needs the
+// plan, as a push of an item does.
+func (s *Service) PushTest(ctx context.Context, person string) error {
 	if s.opts.Push == nil {
 		return errors.New("the cloud link is off")
 	}
 	if !s.PushAllowed() {
 		return errNoPush
+	}
+	devices, err := s.Devices(ctx, person)
+	if err != nil {
+		return err
+	}
+	var clients []string
+	for _, d := range devices {
+		if d.CanPush {
+			clients = append(clients, d.cloudID)
+		}
+	}
+	if len(clients) == 0 {
+		return errors.New("the person has no phone that can get a push")
 	}
 	return s.opts.Push.SendAlert(ctx, cloudlink.Alert{
 		Cursor: "test", Kind: string(InboxRequest), Summary: "Test notification from Trebi",
@@ -998,6 +1037,7 @@ func (s *Service) insertItem(ctx context.Context, spec KindSpec, opts RaiseOpts,
 	if off || opts.TrayOnly {
 		return id, nil
 	}
+	s.noticeNewItem(ctx, id, people)
 	// The route is the "also send to" of the layers; the order of each
 	// person runs from the sweep.
 	s.enqueueDeliver(ctx, opts, id)
@@ -1214,6 +1254,9 @@ func kindSpecs() map[Kind]KindSpec { //nolint:funlen // static §7 table
 		},
 		KindPauseEnded: {
 			Kind: KindPauseEnded, Severity: SeverityAttention, InboxKind: InboxHealth,
+		},
+		KindWorkspaceTaken: {
+			Kind: KindWorkspaceTaken, Severity: SeverityAttention, InboxKind: InboxHealth,
 		},
 		KindToolNeeded: {
 			Kind: KindToolNeeded, Severity: SeverityAttention, InboxKind: InboxApproval,
@@ -1439,6 +1482,8 @@ func (o RaiseOpts) defaultTitle() string { //nolint:gocyclo,cyclop,funlen // one
 		return app + " uses its backup"
 	case KindPauseEnded:
 		return "A pause ended"
+	case KindWorkspaceTaken:
+		return "A workspace now runs on another machine"
 	case KindAgentEscalation:
 		return who + " needs your help"
 	case KindBudgetExceeded:

@@ -9,12 +9,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,6 +30,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/notify"
 	"github.com/trebi-ai/trebi/internal/outbox"
 	"github.com/trebi-ai/trebi/internal/requests"
+	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/storetest"
@@ -289,42 +292,39 @@ func TestWaitingApprovalQuestion(t *testing.T) {
 	}
 }
 
-// TestApprovalCreatedNotesWaiting covers the advisory path: approval.created
-// without a session.state frame still starts the dwell clock, and the dwelt
-// raise carries the question.
-func TestApprovalCreatedNotesWaiting(t *testing.T) {
+// TestApprovalRaisesAtOnce: an approval raises its item in the same tick,
+// with the question. With waiting_after off, it raises none.
+func TestApprovalRaisesAtOnce(t *testing.T) {
 	t.Parallel()
-	now := time.Date(2026, 9, 19, 12, 0, 0, 0, time.UTC)
-	svc, st := testSvc(t, alerts.Options{
-		WaitingAfter: 5 * time.Minute,
-		Now:          func() time.Time { return now },
-		ApprovalQuestion: func(context.Context, string) string {
-			return "Overwrite the nightly report?"
-		},
-	})
-	ctx := context.Background()
-	if _, err := st.Append(ctx, store.BusEvent{
-		Topic: "approval.created", Attrs: map[string]string{"run_id": "r1"},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	svc.Tick(ctx)
-	if items, _ := listAll(ctx, svc, alerts.ListOpts{}); len(items) != 0 {
-		t.Fatalf("raised before dwell: %v", items)
-	}
-
-	now = now.Add(6 * time.Minute)
-	svc.Tick(ctx)
-	items, _ := listAll(ctx, svc, alerts.ListOpts{})
-	if len(items) != 1 {
-		t.Fatalf("want waiting item, got %d", len(items))
-	}
-	got, err := svc.Get(ctx, items[0].ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.AlertKind != "waiting" || got.Body != "An agent waits for your OK: Overwrite the nightly report?" {
-		t.Fatalf("item = %+v", got)
+	for _, tc := range []struct {
+		name string
+		off  bool
+		want int
+	}{
+		{"on", false, 1},
+		{"waiting_after is off", true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			svc, st := testSvc(t, alerts.Options{WaitingAfter: 5 * time.Minute, WaitingDisabled: tc.off,
+				ApprovalQuestion: func(context.Context, string) string { return "Overwrite the nightly report?" }})
+			ctx := context.Background()
+			if _, err := st.Append(ctx, store.BusEvent{Topic: "approval.created", Attrs: map[string]string{"run_id": "r1"}}); err != nil {
+				t.Fatal(err)
+			}
+			svc.Tick(ctx)
+			items, _ := listAll(ctx, svc, alerts.ListOpts{})
+			if len(items) != tc.want {
+				t.Fatalf("items %+v, want %d", items, tc.want)
+			}
+			if tc.want == 0 {
+				return
+			}
+			got, err := svc.Get(ctx, items[0].ID)
+			if err != nil || got.AlertKind != "waiting" || got.Body != "An agent waits for your OK: Overwrite the nightly report?" {
+				t.Fatalf("item = %+v, %v", got, err)
+			}
+		})
 	}
 }
 
@@ -863,6 +863,7 @@ func testSvc(t *testing.T, opts alerts.Options) (*alerts.Service, *store.Store) 
 	if opts.Now == nil {
 		opts.Now = func() time.Time { return time.Date(2026, 8, 28, 12, 0, 0, 0, time.UTC) }
 	}
+	opts.Now = warmClock(opts.Now)
 	return alerts.New(st, opts), st
 }
 
@@ -1049,50 +1050,81 @@ func TestRequestItemLifecycle(t *testing.T) {
 	}
 }
 
-// TestRequestMailSendApproval: the mail of a send approval asks for the
-// answer in Trebi, because a mail reply cannot approve it. The mail shows
-// the recipients and the text of the call.
+// TestRequestMailSendApproval: the mail of a send approval and of a form of
+// items asks for the answer in Trebi, because a mail reply cannot give it.
+// The mail shows the recipients and the text of the call, or the first items.
 func TestRequestMailSendApproval(t *testing.T) {
 	t.Parallel()
-	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
-	w := &sendWorker{token: "test-token-0000"}
-	svc, st := railSvc(t, alerts.Options{
-		PublicURL: "https://trebi.example.com",
-		Now:       func() time.Time { return now },
-		Request: func(_ context.Context, id string) (requests.Request, error) {
-			const title = "Send a reply from Gmail?"
-			return requests.Request{ID: id, RunID: "r1", Source: requests.SourceOperation, Title: title, Summary: "To: ana@x.com\nHi Ana,",
-				Forms: []requests.Form{{Type: requests.TypeConfirm, Title: title,
-					Payload: requests.Payload{Operation: &requests.Call{Connection: "gmail", Operation: "reply_send", Sends: true}}}}}, nil
-		},
-	}, w, nil)
-	ctx := context.Background()
-	if _, err := st.Append(ctx, requestEvent("request.created")); err != nil {
-		t.Fatal(err)
+	const title = "Send a reply from Gmail?"
+	send := requests.Request{Source: requests.SourceOperation, Title: title, Summary: "To: ana@x.com\nHi Ana,",
+		Forms: []requests.Form{{Type: requests.TypeConfirm, Title: title,
+			Payload: requests.Payload{Operation: &requests.Call{Connection: "gmail", Operation: "reply_send", Sends: true}}}}}
+	list := requests.Request{Source: requests.SourceStep, Title: "Which leads?", Forms: []requests.Form{{Type: requests.TypeItems, Title: "Which leads?"}}}
+	for i := range 12 {
+		list.Forms[0].Payload.Items = append(list.Forms[0].Payload.Items, requests.Item{ID: strconv.Itoa(i), Label: fmt.Sprintf("Lead %d", i+1)})
 	}
-	svc.Tick(ctx)
-	settle(ctx, svc)
-	sends := w.sent()
-	if len(sends) != 2 {
-		t.Fatalf("sends %d", len(sends))
-	}
-	for _, want := range []string{"Send a reply from Gmail?", "To: ana@x.com", "Hi Ana,",
-		"Approve or reject it in Trebi. A mail reply cannot approve a message to people.",
-		"Answer: https://trebi.example.com/run/r1?tab=session&request=R1"} {
-		for _, m := range sends {
-			if !strings.Contains(m.Text, want) {
-				t.Errorf("mail lacks %q:\n%s", want, m.Text)
+	for _, tc := range []struct {
+		name  string
+		r     requests.Request
+		wants []string
+		not   string
+	}{
+		{"a send to people", send, []string{title, "To: ana@x.com", "Hi Ana,",
+			"Approve or reject it in Trebi. A mail reply cannot approve a message to people."}, "Reply approve or reject"},
+		{"items", list, []string{"- Lead 1\n", "- Lead 10\nand 2 more\n\nAnswer each item in Trebi.\n"}, "Lead 11"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+			w := &sendWorker{token: "test-token-0000"}
+			svc, st := railSvc(t, alerts.Options{
+				PublicURL: "https://trebi.example.com",
+				Now:       func() time.Time { return now },
+				Request: func(_ context.Context, id string) (requests.Request, error) {
+					r := tc.r
+					r.ID, r.RunID = id, "r1"
+					return r, nil
+				},
+			}, w, nil)
+			ctx := context.Background()
+			if _, err := st.Append(ctx, requestEvent("request.created")); err != nil {
+				t.Fatal(err)
 			}
-		}
-	}
-	if strings.Contains(sends[0].Text, "Reply approve or reject") {
-		t.Errorf("the mail asks for a reply:\n%s", sends[0].Text)
+			svc.Tick(ctx)
+			settle(ctx, svc)
+			sends := w.sent()
+			if len(sends) != 2 {
+				t.Fatalf("sends %d", len(sends))
+			}
+			for _, want := range append(tc.wants, "Answer: https://trebi.example.com/run/r1?tab=session&request=R1") {
+				for _, m := range sends {
+					if !strings.Contains(m.Text, want) {
+						t.Errorf("mail lacks %q:\n%s", want, m.Text)
+					}
+				}
+			}
+			if strings.Contains(sends[0].Text, tc.not) {
+				t.Errorf("the mail has %q:\n%s", tc.not, sends[0].Text)
+			}
+		})
 	}
 }
 
 type pushSpy struct {
-	mu   sync.Mutex
-	sent []cloudlink.Alert
+	mu        sync.Mutex
+	sent      []cloudlink.Alert
+	withdrawn []cloudlink.AlertWithdraw
+	closed    bool // the socket is closed
+}
+
+func (p *pushSpy) SendWithdraw(_ context.Context, w cloudlink.AlertWithdraw) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return errors.New("the socket is closed")
+	}
+	p.withdrawn = append(p.withdrawn, w)
+	return nil
 }
 
 func (p *pushSpy) SendAlert(_ context.Context, a cloudlink.Alert) error {
@@ -1494,6 +1526,64 @@ func TestRunUpdatedTestNoResolve(t *testing.T) {
 	}
 }
 
+// TestLoginStep: a step that needs a login raises the text of the step and
+// wakes no agent. A login step that the run passed does not count.
+func TestLoginStep(t *testing.T) {
+	t.Parallel()
+	const text = "Log in to shop.example.com in your browser, then run again."
+	for _, tc := range []struct {
+		name   string
+		passed bool // the run goes on after the login step, and another step fails
+	}{{name: "raises a notice"}, {name: "continued", passed: true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			svc, st := testSvc(t, alerts.Options{})
+			router := &passRouter{}
+			svc.SetFailureRouter(router)
+			onFail := ""
+			if tc.passed {
+				onFail = `,"on_fail":"continue"`
+			}
+			exec := func(q string, args ...any) {
+				t.Helper()
+				if _, err := st.DB().Exec(q, args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			exec(`INSERT INTO runs (id, workspace_id, job_id, kind, runtime, status, end_reason, trace_id, started_at, updated_at, steps_json)
+				VALUES ('01RUN', 'ws', 'jb_00000000d1', 'job', 'steps', 'failed', 'step', 't', '2026-12-30T07:00:00Z', '2026-12-30T07:00:04Z', ?)`,
+				`{"steps":[{"id":"orders"`+onFail+`},{"id":"work"}]}`)
+			row := `INSERT INTO run_steps (run_id, step_id, try, idx, type, status, end_reason, error, started_at) VALUES ('01RUN', ?, 1, ?, 'action', 'failed', ?, ?, '2026-12-30T07:00:00Z')`
+			exec(row, "orders", 0, runs.StepEndLogin, text)
+			if tc.passed {
+				exec(row, "work", 1, runs.StepEndExit, "It failed.")
+			}
+			put := func(topic, status, end string) {
+				t.Helper()
+				attrs := map[string]string{"status": status, "end_reason": end, "job_id": "jb_00000000d1", "job_name": "ops/spike",
+					"workspace": "ws", "owner_id": "agt_owner", "kind": "job", "runtime": "steps"}
+				if _, err := st.Append(t.Context(), store.BusEvent{Topic: topic, Entity: "run", EntityID: "01RUN", Action: "updated", Attrs: attrs}); err != nil {
+					t.Fatal(err)
+				}
+				svc.Consume(t.Context())
+			}
+			put("run.failed", "failed", "step")
+			items, err := listAll(t.Context(), svc, alerts.ListOpts{})
+			if err != nil || len(items) != 1 || items[0].AlertKind != string(alerts.KindRunFailed) {
+				t.Fatalf("items %+v %v, want one run_failed", items, err)
+			}
+			it, err := svc.Get(t.Context(), items[0].ID)
+			if err != nil || strings.HasSuffix(it.Body, " failed. "+text) == tc.passed || (router.n == 1) != tc.passed {
+				t.Fatalf("body %q, %d routes, %v", it.Body, router.n, err)
+			}
+			put("run.updated", "complete", "result")
+			if it, err = svc.Get(t.Context(), it.ID); err != nil || !it.Done {
+				t.Fatalf("a complete run left the item open: %+v %v", it, err)
+			}
+		})
+	}
+}
+
 // adminPeople makes one admin person for each address.
 func adminPeople(addrs []string) []audience.Person {
 	people := make([]audience.Person, 0, len(addrs))
@@ -1514,4 +1604,16 @@ func (r *passRouter) RouteFailure(_ context.Context, f alerts.RunFailure) (bool,
 	r.n++
 	r.f = f
 	return false, nil
+}
+
+// warmClock puts the start of a service one minute back, so the service does
+// not wait for the reports of the devices.
+func warmClock(now func() time.Time) func() time.Time {
+	var started atomic.Bool
+	return func() time.Time {
+		if started.CompareAndSwap(false, true) {
+			return now().Add(-time.Minute)
+		}
+		return now()
+	}
 }

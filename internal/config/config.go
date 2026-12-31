@@ -50,6 +50,7 @@ type Config struct {
 	Artifacts  ArtifactsConfig  `yaml:"artifacts,omitempty"`
 	Update     UpdateConfig     `yaml:"update,omitempty"`
 	User       UserConfig       `yaml:"user,omitempty"`
+	Backup     BackupConfig     `yaml:"backup,omitempty"`
 }
 
 // HarnessConfig is the vendor run-runtime policy (plan 2026-09-16 Part J).
@@ -216,7 +217,12 @@ type NotifyConfig struct {
 	UsageWarnAt  int           `yaml:"usage_warn_at,omitempty"` // 0 → 80
 	// Alerts is the global level layer: groups and kinds in on, inbox, off.
 	Alerts notify.Levels `yaml:"alerts,omitempty"`
+	// ThisMachine is the switch for notifications on this machine. Nil is on.
+	ThisMachine *bool `yaml:"this_machine,omitempty"`
 }
+
+// ThisMachineOn reports whether this machine shows notifications.
+func (n NotifyConfig) ThisMachineOn() bool { return n.ThisMachine == nil || *n.ThisMachine }
 
 // UIConfig is where a person opens the Trebi UI.
 type UIConfig struct {
@@ -1442,6 +1448,7 @@ func (c *Config) Validate() error {
 	ce.checkApps(c.Apps, c.API)
 	ce.checkSecrets(c.Secrets)
 	ce.checkInbox(c.Inbox)
+	ce.checkBackup(c.Backup)
 	ce.checkDecisions(c.Decisions, c.Artifacts)
 	c.UI.check(ce)
 

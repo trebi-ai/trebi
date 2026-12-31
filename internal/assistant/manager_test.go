@@ -351,6 +351,16 @@ func TestDisabledAssistantRefused(t *testing.T) {
 	}
 }
 
+func TestHeldWorkspaceRefusesPrompt(t *testing.T) {
+	env := newEnv(t, assistant.ResolverTiming{})
+	convID := env.conversation(t)
+	env.mgr.SetWorkspaceGate(func(context.Context, string) error { return errors.New("wait for the restore") })
+	_, err := env.mgr.Prompt(context.Background(), convID, assistant.PromptInput{Text: "hello"})
+	if err == nil || !strings.Contains(err.Error(), "wait for the restore") {
+		t.Fatalf("the prompt got %v", err)
+	}
+}
+
 func TestDeleteRemovesConversationAndSession(t *testing.T) {
 	env := newEnv(t, assistant.ResolverTiming{})
 	ctx := context.Background()

@@ -129,6 +129,7 @@ func TestOperatorFrontmatterByDocument(t *testing.T) {
 		"job email":     "---\nemail:\n  style: {accent: \"#123456\"}\n---\n\nNo.\n",
 		"job kit":       "---\nkit:\n  skills: [x]\n---\n\nNo.\n",
 		"job budget":    "---\nbudget:\n  monthly_usd: 1\n---\n\nNo.\n",
+		"job power":     "---\nchat_power: false\n---\n\nNo.\n",
 		"job report":    "---\nreport:\n  every: 1h\n---\n\nNo.\n",
 		"assistant kit": "---\nkit:\n  skills: [x]\n---\n\nNo.\n",
 		"zero budget":   "---\nbudget:\n  monthly_usd: 0\n---\n\nNo.\n",

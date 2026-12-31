@@ -17,7 +17,7 @@ import (
 
 const (
 	apiBodyCap   = 64 << 20 // 64 MiB response cap, matching the mail client
-	apiErrCap    = 1 << 16
+	apiErrCap    = 1 << 20  // missing_packs can name 5,000 packs
 	apiUserAgent = "trebid"
 )
 
@@ -27,6 +27,8 @@ type APIError struct {
 	Code    string   `json:"code"`
 	Message string   `json:"message"`
 	Missing []string `json:"missing,omitempty"`
+	Used    int64    `json:"used,omitempty"`  // quota_exceeded
+	Quota   int64    `json:"quota,omitempty"` // quota_exceeded
 }
 
 func (e *APIError) Error() string {
@@ -448,13 +450,18 @@ func (c *Client) Attachment(ctx context.Context, key string) ([]byte, string, er
 // not open, it sends the request again to the next address, with a new
 // signature and nonce. Any other error is returned as is.
 func (c *Client) do(ctx context.Context, method, path string, hdr http.Header, body []byte, signed bool) (*http.Response, error) {
+	return c.send(ctx, c.http, method, path, hdr, body, signed)
+}
+
+// send is do through one of the two HTTP clients.
+func (c *Client) send(ctx context.Context, hc *http.Client, method, path string, hdr http.Header, body []byte, signed bool) (*http.Response, error) {
 	base := c.ep.Current()
 	for tries := 1; ; tries++ {
 		req, err := c.request(ctx, base, method, path, hdr, body, signed)
 		if err != nil {
 			return nil, err
 		}
-		resp, err := c.http.Do(req)
+		resp, err := hc.Do(req)
 		if err == nil {
 			return resp, nil
 		}

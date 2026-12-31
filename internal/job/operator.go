@@ -97,6 +97,10 @@ const EmailConnector = "email"
 // A step uses it with no entry in connectors.
 const RecordsConnector = "records"
 
+// NotifyConnector is the built-in connector name for the notifications of
+// Trebi. A step uses it with no entry in connectors.
+const NotifyConnector = "notify"
+
 // The actions of a records step.
 const (
 	RecordsKeepNew = "keep_new"
@@ -368,6 +372,9 @@ func normalizeOperatorKeys(path string, fm *Frontmatter) error {
 	kind := kindFromPath(path)
 	if kind == "job" && (fm.Email != nil || fm.Kit != nil || fm.Budget != nil || fm.Report != nil) {
 		return fmt.Errorf("operator keys email, kit, budget, and report are not allowed in JOB.md")
+	}
+	if kind == "job" && fm.ChatPower != nil {
+		return errors.New("chat_power: belongs in AGENT.md")
 	}
 	if err := fm.Budget.normalize(); err != nil {
 		return err

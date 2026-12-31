@@ -178,10 +178,16 @@ func stepAddFlags() []cli.Flag {
 		&cli.StringFlag{Name: "job", Usage: "a job of the workspace that the step starts and waits for"},
 		&cli.StringFlag{Name: "ask", Usage: "the question of a step that asks a person and waits; each --input shows with it"},
 		&cli.StringSliceFlag{Name: "option", Usage: "an answer to pick from, for --ask; give at least two (repeatable)"},
+		&cli.StringFlag{Name: "options-from", Usage: "the list of an earlier step with the options of --ask: steps.<id>.<list>"},
+		&cli.StringFlag{Name: "items", Usage: "the list of an earlier step: the person approves or rejects each item of --ask"},
+		&cli.StringFlag{Name: "label", Usage: "the name of an item of --items, for example '{{ item.title }}'"},
+		&cli.StringSliceFlag{Name: "field", Usage: "a text that the person can change, name or name=label: of each item of --items, or the --input with this name (repeatable)"},
+		&cli.StringSliceFlag{Name: "long-field", Usage: "a --field with more than one line, name or name=label (repeatable)"},
 		&cli.StringFlag{Name: "answer", Usage: "text: the person types the answer to --ask; the default is approve or reject"},
 		&cli.StringFlag{Name: "no-answer", Usage: "stop (default) or reject: what the step does when no answer comes in time"},
-		&cli.StringFlag{Name: "connection", Usage: "the connection of a step that does an action, or email, or records (the tables of the job); needs --action"},
-		&cli.StringFlag{Name: "action", Usage: "the action of --connection: an operation of the connection, or send; for records: keep_new, find, or save"},
+		&cli.StringFlag{Name: "while-waiting", Usage: "hold (default) or release: release lets the next runs of the job start while --ask waits"},
+		&cli.StringFlag{Name: "connection", Usage: "the connection of a step that does an action, or email, or notify (the people of the job), or records (the tables of the job); needs --action"},
+		&cli.StringFlag{Name: "action", Usage: "the action of --connection: an operation of the connection, a tool of its MCP server, or send; for records: keep_new, find, or save"},
 		&cli.StringFlag{Name: "harness", Usage: "the agent tool of a prompt step"},
 		&cli.StringFlag{Name: "model", Usage: "the model of a prompt step"},
 		&cli.StringSliceFlag{Name: "input", Usage: "step input, name=reference or name=value; with --connection also a JSON list or map (repeatable)"},
@@ -285,7 +291,8 @@ func stepShowLines(s job.StepView) [][2]string {
 	lines := [][2]string{
 		{"id", s.ID}, {"index", strconv.Itoa(s.Index)}, {"name", s.Name}, {"type", string(s.Type)}, {"run", s.Run},
 		{"match", s.Match}, {"extract", s.Extract}, {"prompt", s.Prompt}, {"prompt_file", s.PromptFile}, {"job", s.Job},
-		{"job_agent", s.JobAgent}, {"ask", s.Ask}, {"options", jsonText(s.Options)}, {"answer", s.Answer}, {"no_answer", string(s.NoAnswer)}, {"connection", s.Connection}, {"action", s.Action}, {"harness", s.Harness}, {"model", s.Model}, {"timeout", s.Timeout},
+		{"job_agent", s.JobAgent}, {"ask", s.Ask}, {"items", s.Items}, {"label", s.Label}, {"fields", jsonText(s.Fields)}, {"options", jsonText(s.Options)}, {"options_from", s.OptionsFrom},
+		{"answer", s.Answer}, {"no_answer", string(s.NoAnswer)}, {"while_waiting", string(s.WhileWaiting)}, {"connection", s.Connection}, {"action", s.Action}, {"harness", s.Harness}, {"model", s.Model}, {"timeout", s.Timeout},
 		{"on_fail", string(s.OnFail)}, {"if", s.If}, {"repairs", s.Repairs}, {"rules", s.Rules},
 	}
 	in := [2]string{"inputs", jsonText(s.Inputs)}
@@ -295,8 +302,9 @@ func stepShowLines(s job.StepView) [][2]string {
 	lines = append(lines, [][2]string{in, {"outputs", jsonText(s.Outputs)}, {"retry", jsonText(s.Retry)}}...)
 	out := lines[:0]
 	for _, line := range lines {
-		// stop is the default of on_fail and no_answer; an empty block is not set.
-		if line[1] != "" && line[1] != "stop" && line[1] != "{}" && line[1] != "[]" && line[1] != "null" {
+		// stop is the default of on_fail and no_answer, and hold is the default
+		// of while_waiting; an empty block is not set.
+		if line[1] != "" && line[1] != "stop" && line != [2]string{"while_waiting", "hold"} && line[1] != "{}" && line[1] != "[]" && line[1] != "null" {
 			out = append(out, line)
 		}
 	}
@@ -352,11 +360,9 @@ func runJobStepAdd(_ context.Context, c *cli.Command) error {
 	}
 	fmt.Fprintf(outWriter(c), "Added step %s (%d of %d).\n", out.Step, out.Index, len(steps.Steps))
 	outputs := sortedKeys(def["outputs"])
-	if def["ask"] != nil {
-		outputs = []string{"answer", "note"}
-	}
-	if def["connection"] == job.RecordsConnector {
-		for _, out := range (job.Step{Connection: job.RecordsConnector, Action: c.String("action")}).Gives() {
+	if def["ask"] != nil || def["connection"] == job.RecordsConnector {
+		st := job.Step{Ask: c.String("ask"), Items: c.String("items"), Fields: askFields(c), Connection: c.String("connection"), Action: c.String("action")}
+		for _, out := range st.Gives() {
 			outputs = append(outputs, out.Name)
 		}
 	}
@@ -388,6 +394,7 @@ func stepDefinition(c *cli.Command) (map[string]any, error) {
 		"name": "name", "run": "run", "match": "match", "extract": "extract", "prompt": "prompt",
 		"prompt-file": "prompt_file", "job": "job", "harness": "harness", "model": "model", "timeout": "timeout",
 		"if": "if", "on-fail": "on_fail", "cwd": "cwd", "ask": "ask", "answer": "answer", "no-answer": "no_answer",
+		"items": "items", "label": "label", "options-from": "options", "while-waiting": "while_waiting",
 		"connection": "connection", "action": "action", "repairs": "repairs",
 	} {
 		if v := c.String(flag); v != "" {
@@ -427,7 +434,13 @@ func stepDefinition(c *cli.Command) (map[string]any, error) {
 		def["outputs"] = outputs
 	}
 	if options := c.StringSlice("option"); len(options) > 0 {
+		if def["options"] != nil {
+			return nil, fmt.Errorf("give --option or --options-from, not the two")
+		}
 		def["options"] = options
+	}
+	if fields := askFields(c); len(fields) > 0 {
+		def["fields"] = fields
 	}
 	if v := c.String("allow-exit"); v != "" {
 		if def["allow_exit"], err = exitCodes(v, "--allow-exit"); err != nil {
@@ -442,6 +455,18 @@ func stepDefinition(c *cli.Command) (map[string]any, error) {
 		def["retry"] = retry
 	}
 	return def, nil
+}
+
+// askFields reads the --field and the --long-field flags.
+func askFields(c *cli.Command) []job.AskField {
+	var out []job.AskField
+	for _, flag := range []string{"field", "long-field"} {
+		for _, v := range c.StringSlice(flag) {
+			name, label, _ := strings.Cut(v, "=")
+			out = append(out, job.AskField{Name: strings.TrimSpace(name), Label: strings.TrimSpace(label), Multiline: flag == "long-field"})
+		}
+	}
+	return out
 }
 
 // stepOutputs reads the --output flags, with the required names.

@@ -27,6 +27,8 @@ trebi notify send --title "The weekly report is ready" --artifact weekly
 trebi notify send --title "Prices of today" --key prices --to Emma
 trebi notify digest show            # the next digest of the one person with items
 trebi notify digest send Fritz      # send it now
+trebi notify settings               # the notifications on your devices, and the quiet hours
+trebi notify settings --quiet 22:00-07:00 --answers off
 trebi workspace person set <ws> Fritz --daily-at 08:00,18:00
 ```
 

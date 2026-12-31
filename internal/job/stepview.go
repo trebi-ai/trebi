@@ -24,6 +24,9 @@ type StepView struct {
 	Job        string            `json:"job"`
 	JobAgent   string            `json:"job_agent"` // the owner agent of the called job; the route fills it
 	Ask        string            `json:"ask"`
+	Items      string            `json:"items"`
+	Label      string            `json:"label"`
+	Fields     []AskField        `json:"fields"`
 	Options    []string          `json:"options"`
 	Answer     string            `json:"answer"`
 	NoAnswer   NoAnswer          `json:"no_answer"`
@@ -43,6 +46,12 @@ type StepView struct {
 	Rules       string         `json:"rules"`
 	UsedBy      []StepUse      `json:"used_by"`
 	ChangedBy   *StepChange    `json:"changed_by"`
+	// Tested has the type of each value of the last good test. Only the route of one step fills it.
+	Tested map[string]string `json:"tested,omitempty"`
+
+	// OptionsFrom is the reference in the options key of the file.
+	OptionsFrom  string       `json:"options_from,omitempty"`
+	WhileWaiting WhileWaiting `json:"while_waiting"`
 }
 
 // StepUse names a step that reads a value of another step.
@@ -80,6 +89,7 @@ func (j *Job) StepViews() []StepView {
 			ID: s.ID, Index: i + 1, Name: s.Name, Type: s.Type(), Run: s.Run, Match: s.Match, Extract: s.Extract,
 			Prompt: s.Prompt, PromptFile: s.PromptFile, Job: s.Job, Harness: s.Harness.Name, Model: s.Model,
 			Ask: s.Ask, Options: append([]string{}, s.Options...), Answer: s.Answer, NoAnswer: s.NoAnswer,
+			Items: s.Items, Label: s.Label, Fields: append([]AskField{}, s.Fields...), OptionsFrom: s.OptionsFrom, WhileWaiting: s.WhileWaiting,
 			Connection: s.Connection, Action: s.Action,
 			Inputs: map[string]string{}, InputValues: map[string]any{}, Outputs: s.Gives(), Timeout: s.Timeout, OnFail: cmp.Or(s.OnFail, OnFailStop),
 			If: s.If, Repairs: s.Repairs, Rules: s.RulesText(j.OnFail, j.Steps),
@@ -114,6 +124,9 @@ func (s Step) RulesText(jobOnFail OnFail, steps Steps) string {
 		parts = parts[2:] // one try, with no process
 	case s.Type() == StepAsk:
 		parts = []string{"Waits at most " + RuleTime(s.AskLimit().String()), s.noAnswerRule(jobOnFail)}
+		if s.WhileWaiting == WhileWaitingRelease {
+			parts = append(parts, "Lets the next runs start while it waits")
+		}
 	}
 	if s.If != "" {
 		parts = append(parts, s.ifRule())

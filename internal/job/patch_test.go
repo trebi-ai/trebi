@@ -3,6 +3,7 @@ package job_test
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -31,7 +32,7 @@ func TestMergePatchFrontmatter(t *testing.T) {
 	if !strings.Contains(s, "harness: claude") {
 		t.Fatalf("harness: %s", s)
 	}
-	if !strings.Contains(s, "title: New") {
+	if !strings.Contains(s, `title: "New"`) {
 		t.Fatalf("title: %s", s)
 	}
 	if !strings.Contains(s, "if_running: replace") {
@@ -136,10 +137,67 @@ func TestMergePatchAtomicAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	data, _ := os.ReadFile(path)
-	if !strings.Contains(string(data), "description: new") || !strings.Contains(string(data), "contacts_other: block") {
+	if !strings.Contains(string(data), `description: "new"`) || !strings.Contains(string(data), "contacts_other: block") {
 		t.Fatalf("patch lost:\n%s", data)
 	}
 	if entries, _ := os.ReadDir(filepath.Dir(path)); len(entries) != 1 {
 		t.Fatalf("scratch left in the folder: %v", entries)
+	}
+}
+
+func TestMergePatchAgentValues(t *testing.T) {
+	t.Parallel()
+	yes, no := true, false
+	const about = `Family: "meals" # and \ trips`
+	for _, tc := range []struct {
+		name  string
+		front string
+		patch map[string]any
+		want  string // the description after the patch
+		power *bool
+		err   string
+	}{
+		{name: "power on", patch: map[string]any{"chat_power": true}, want: "old", power: &yes},
+		{name: "power off", front: "chat_power: true\n", patch: map[string]any{"chat_power": false}, want: "old", power: &no},
+		{name: "power removed", front: "chat_power: true\n", patch: map[string]any{"chat_power": nil}, want: "old"},
+		{name: "bad power", patch: map[string]any{"chat_power": "yes"}, err: "chat_power: must be true, false, or null"},
+		{name: "colon and quotes", patch: map[string]any{"description": about, "title": about}, want: about},
+		{name: "text of more lines before", front: "title: >\n  Old\n  title\n", patch: map[string]any{"title": "New"}, want: "old"},
+		{name: "empty", patch: map[string]any{"description": " "}, err: "description is required"},
+		{name: "null", patch: map[string]any{"description": nil}, err: "description is required"},
+		{name: "too long", patch: map[string]any{"description": strings.Repeat("a", 201)}, err: "description is longer"},
+		{name: "two lines", patch: map[string]any{"description": "a\nb"}, err: "description must be one line"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			src := "---\ndescription: old\n" + tc.front + "---\n\nBody.\n"
+			path := filepath.Join(t.TempDir(), "cmo", "AGENT.md")
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			err := job.MergePatchFrontmatter(path, tc.patch)
+			if tc.err != "" {
+				if data, _ := os.ReadFile(path); err == nil || !strings.Contains(err.Error(), tc.err) || string(data) != src {
+					t.Fatalf("err %v, want %q; file:\n%s", err, tc.err, data)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			j, err := job.ParseFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if j.Description != tc.want || !reflect.DeepEqual(j.ChatPower, tc.power) {
+				t.Fatalf("description %q power %v, want %q %v", j.Description, j.ChatPower, tc.want, tc.power)
+			}
+			if title, ok := tc.patch["title"]; ok && j.Title != title {
+				t.Fatalf("title %q, want %q", j.Title, title)
+			}
+		})
 	}
 }

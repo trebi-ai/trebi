@@ -287,15 +287,8 @@ func (p *MCPProxy) target(ctx context.Context, call MCPCall, endpoint string) (*
 	if err != nil {
 		return nil, err
 	}
-	// The event read grant gives no MCP access.
-	if call.RunID != "" && p.ops.kit != nil {
-		access := p.ops.kit.RunAccess(ctx, call.RunID)
-		if !access.InKit(r.ID, r.Slug) {
-			return nil, notKit(r)
-		}
-		if access.Checked(r.ID) && r.RawSends() {
-			return nil, &CheckedError{Slug: r.Slug}
-		}
+	if err := p.ops.toolAccess(ctx, call.RunID, r); err != nil {
+		return nil, err
 	}
 	oc, _, err := svc.oauthConn(r)
 	if err != nil {

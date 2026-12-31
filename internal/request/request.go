@@ -5059,9 +5059,14 @@ func BuildRunArtifactsPath(runID string) string {
 	return "/v1/runs/" + url.PathEscape(runID) + "/artifacts"
 }
 
-// BuildOperationsListPath builds GET /v1/connectors/{ref}/operations.
-func BuildOperationsListPath(ref, workspace string) string {
-	return withQuery("/v1/connectors/"+url.PathEscape(ref)+"/operations", map[string]string{"workspace": workspace})
+// BuildOperationsListPath builds GET /v1/connectors/{ref}/operations. inspect
+// asks an MCP server for its tools now.
+func BuildOperationsListPath(ref, workspace string, inspect bool) string {
+	kv := map[string]string{"workspace": workspace}
+	if inspect {
+		kv["inspect"] = "1"
+	}
+	return withQuery("/v1/connectors/"+url.PathEscape(ref)+"/operations", kv)
 }
 
 // BuildOperationCall builds POST /v1/connectors/{ref}/operations/{op}/call.
@@ -5342,6 +5347,38 @@ func BuildNotifyDigestSend(person string) HTTPRequest {
 	return HTTPRequest{Method: "POST", Path: "/v1/notify/digest/send", Body: map[string]any{"person": person}}
 }
 
+// BuildNotifySettingsPath builds GET /v1/notify/settings. An empty person is
+// the caller.
+func BuildNotifySettingsPath(person string) string {
+	return withQuery("/v1/notify/settings", map[string]string{"person": person})
+}
+
+// NotifySettingsPatch changes what a person gets on the own devices. A nil
+// field stays. Quiet is {from, to}, or null for no quiet hours.
+type NotifySettingsPatch struct {
+	Person  string              `json:"person,omitempty"`
+	Answers *bool               `json:"answers,omitempty"`
+	Quiet   json.RawMessage     `json:"quiet,omitempty"`
+	Devices []NotifyDevicePatch `json:"devices,omitempty"`
+}
+
+// NotifyDevicePatch is the switch of one device.
+type NotifyDevicePatch struct {
+	ID     string `json:"id"`
+	Notify bool   `json:"notify"`
+}
+
+// BuildNotifySettingsPatch builds PATCH /v1/notify/settings.
+func BuildNotifySettingsPatch(p NotifySettingsPatch) HTTPRequest {
+	return HTTPRequest{Method: "PATCH", Path: "/v1/notify/settings", Body: p}
+}
+
+// BuildAgentNotify builds PUT /v1/workspaces/{id}/agents/{name}/notify: the
+// notices of the answers of an agent, for the caller.
+func BuildAgentNotify(workspace, name string, answers bool) HTTPRequest {
+	return HTTPRequest{Method: "PUT", Path: BuildAgentGetPath(workspace, name) + "/notify", Body: map[string]bool{"answers": answers}}
+}
+
 func connectorOverridePath(workspace, ref string) string {
 	return "/v1/workspaces/" + url.PathEscape(workspace) + "/connectors/" + url.PathEscape(ref)
 }
@@ -5477,6 +5514,122 @@ func BuildPauseUpdate(id string, p PauseSpec) HTTPRequest {
 // BuildPauseResume builds POST /v1/pauses/{id}/resume.
 func BuildPauseResume(id string) HTTPRequest {
 	return HTTPRequest{Method: "POST", Path: "/v1/pauses/" + url.PathEscape(id) + "/resume"}
+}
+
+// BuildBackupStatus builds GET /v1/backups.
+func BuildBackupStatus() HTTPRequest { return HTTPRequest{Method: "GET", Path: "/v1/backups"} }
+
+// BuildBackupSet builds PATCH /v1/backups. sets maps a set to on or off.
+func BuildBackupSet(enabled *bool, sets map[string]any) HTTPRequest {
+	body := map[string]any{}
+	if enabled != nil {
+		body["enabled"] = *enabled
+	}
+	if len(sets) > 0 {
+		body["sets"] = sets
+	}
+	return HTTPRequest{Method: "PATCH", Path: "/v1/backups", Body: body}
+}
+
+// BuildBackupRun builds POST /v1/backups/run. An empty set is each set that is on.
+func BuildBackupRun(set string) HTTPRequest {
+	return HTTPRequest{Method: "POST", Path: "/v1/backups/run", Body: map[string]any{"set": set}}
+}
+
+// BuildBackupStorage builds GET /v1/backups/storage.
+func BuildBackupStorage() HTTPRequest {
+	return HTTPRequest{Method: "GET", Path: "/v1/backups/storage"}
+}
+
+// BuildBackupLeaveOut builds PUT /v1/backups/left-out.
+func BuildBackupLeaveOut(workspaceID, path string, out bool) HTTPRequest {
+	return HTTPRequest{Method: "PUT", Path: "/v1/backups/left-out", Body: map[string]any{"workspace_id": workspaceID, "path": path, "out": out}}
+}
+
+// BuildBackupSets builds GET /v1/backups/sets: all sets of the account.
+func BuildBackupSets() HTTPRequest { return HTTPRequest{Method: "GET", Path: "/v1/backups/sets"} }
+
+// BuildBackupDays builds GET /v1/backups/sets/{set}/days.
+func BuildBackupDays(set string) HTTPRequest {
+	return HTTPRequest{Method: "GET", Path: "/v1/backups/sets/" + url.PathEscape(set) + "/days"}
+}
+
+// BuildBackupSetDelete builds DELETE /v1/backups/sets/{set}.
+func BuildBackupSetDelete(set string, confirm bool) HTTPRequest {
+	return HTTPRequest{Method: "DELETE", Path: withQuery("/v1/backups/sets/"+url.PathEscape(set), confirmQ(confirm))}
+}
+
+// BuildBackupReset builds POST /v1/backups/reset.
+func BuildBackupReset(confirm bool) HTTPRequest {
+	return HTTPRequest{Method: "POST", Path: withQuery("/v1/backups/reset", confirmQ(confirm))}
+}
+
+// BuildBackupOp builds GET /v1/backups/ops/{id}.
+func BuildBackupOp(id string) HTTPRequest {
+	return HTTPRequest{Method: "GET", Path: "/v1/backups/ops/" + url.PathEscape(id)}
+}
+
+// BuildBackupCancel builds POST /v1/backups/ops/{id}/cancel.
+func BuildBackupCancel(id string) HTTPRequest {
+	return HTTPRequest{Method: "POST", Path: "/v1/backups/ops/" + url.PathEscape(id) + "/cancel"}
+}
+
+// BuildBackupSaveFile builds POST /v1/backups/files. An empty path keeps the
+// file for a download.
+func BuildBackupSaveFile(workspaceID, path string) HTTPRequest {
+	body := map[string]any{"workspace_id": workspaceID}
+	if path != "" {
+		body["path"] = path
+	}
+	return HTTPRequest{Method: "POST", Path: "/v1/backups/files", Body: body}
+}
+
+// BuildBackupDay builds GET /v1/backups/sets/{set}/days/{id}. day is the id
+// of a backup or a date.
+func BuildBackupDay(set, day string) HTTPRequest {
+	return HTTPRequest{Method: "GET", Path: "/v1/backups/sets/" + url.PathEscape(set) + "/days/" + url.PathEscape(day)}
+}
+
+// BuildBackupFiles builds GET /v1/backups/sets/{set}/days/{id}/files/{part}.
+func BuildBackupFiles(set, day, part, after string) HTTPRequest {
+	req := BuildBackupDay(set, day)
+	req.Path = withQuery(req.Path+"/files/"+url.PathEscape(part), map[string]string{"after": after})
+	return req
+}
+
+// BuildBackupFileOpen builds POST /v1/backups/files/open for a file on the machine.
+func BuildBackupFileOpen(path string) HTTPRequest {
+	return HTTPRequest{Method: "POST", Path: "/v1/backups/files/open", Body: map[string]any{"path": path}}
+}
+
+// BuildBackupRestore builds POST /v1/backups/restore.
+func BuildBackupRestore(body map[string]any, confirm bool) HTTPRequest {
+	return HTTPRequest{Method: "POST", Path: withQuery("/v1/backups/restore", confirmQ(confirm)), Body: body}
+}
+
+// BuildBackupNeeds builds GET /v1/backups/needs.
+func BuildBackupNeeds() HTTPRequest { return HTTPRequest{Method: "GET", Path: "/v1/backups/needs"} }
+
+// BuildBackupStart builds POST /v1/backups/start.
+func BuildBackupStart() HTTPRequest { return HTTPRequest{Method: "POST", Path: "/v1/backups/start"} }
+
+// BuildBackupKey builds POST /v1/backups/key and its reveal and saved steps.
+func BuildBackupKey(step string) HTTPRequest {
+	path := "/v1/backups/key"
+	if step != "" {
+		path += "/" + step
+	}
+	return HTTPRequest{Method: "POST", Path: path}
+}
+
+// BuildBackupKeyEnter builds PUT /v1/backups/key.
+func BuildBackupKeyEnter(key string) HTTPRequest {
+	return HTTPRequest{Method: "PUT", Path: "/v1/backups/key", Body: map[string]any{"key": key}}
+}
+
+// BuildBackupKeyFetch builds POST /v1/backups/key/fetch.
+func BuildBackupKeyFetch(machine string) HTTPRequest {
+	return HTTPRequest{Method: "POST", Path: "/v1/backups/key/fetch", Body: map[string]any{"machine": machine}}
 }
 
 func sharePasswordPath(ref string) string { return "/v1/share-passwords/" + url.PathEscape(ref) }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -16,13 +17,17 @@ import (
 func TestDecisionTable(t *testing.T) {
 	t.Parallel()
 	all := []Decision{DecisionApprove, DecisionEdit, DecisionReject, DecisionRespond, DecisionChoose, DecisionSubmit}
-	for _, typ := range []Type{TypeConfirm, TypeReview, TypeChoose, TypeForm} {
+	for _, typ := range []Type{TypeConfirm, TypeReview, TypeChoose, TypeForm, TypeItems} {
 		r := validForm(typ)
 		if err := r.Validate(); err != nil {
 			t.Fatalf("%s: %v", typ, err)
 		}
 		for _, d := range all {
-			err := validAnswer(d).ValidateFor(r)
+			a := validAnswer(d)
+			if typ == TypeItems {
+				a.Values = json.RawMessage(`{"0":{"decision":"approve","fields":{"draft":"Hi"}},"1":{"decision":"reject"}}`)
+			}
+			err := a.ValidateFor(r)
 			if want := slices.Contains(typ.decisions(), d); want != (err == nil) {
 				t.Errorf("%s/%s: err %v, allowed %v", typ, d, err, want)
 			}
@@ -52,11 +57,14 @@ func TestAllowNarrows(t *testing.T) {
 
 func TestAnswerRules(t *testing.T) {
 	t.Parallel()
-	review, choose := validForm(TypeReview), validForm(TypeChoose)
-	for _, r := range []*Form{&review, &choose} {
+	review, choose, items := validForm(TypeReview), validForm(TypeChoose), validForm(TypeItems)
+	for _, r := range []*Form{&review, &choose, &items} {
 		if err := r.Validate(); err != nil {
 			t.Fatal(err)
 		}
+	}
+	rows := func(values string) FormAnswer {
+		return FormAnswer{Decision: DecisionSubmit, Values: json.RawMessage(values)}
 	}
 	cases := []struct {
 		name  string
@@ -64,6 +72,12 @@ func TestAnswerRules(t *testing.T) {
 		a     FormAnswer
 		field string
 	}{
+		{"items, a missing row", items, rows(`{"0":{"decision":"approve"}}`), "values.1"},
+		{"items, an unknown item", items, rows(`{"7":{"decision":"approve"}}`), "values.7"},
+		{"items, an unknown field", items, rows(`{"0":{"decision":"approve","fields":{"org":"x"}}}`), "values.0.fields.org"},
+		{"items, an edit on a rejected row", items, rows(`{"0":{"decision":"reject","fields":{"draft":"x"}}}`), "values.0"},
+		{"items, another decision", items, rows(`{"0":{"decision":"edit"}}`), "values.0.decision"},
+		{"items, a field that is no text", items, rows(`{"0":{"decision":"approve","fields":{"draft":2}}}`), "values"},
 		{"edit equal to draft", review, FormAnswer{Decision: DecisionEdit, Text: "draft"}, "text"},
 		{"edit empty", review, FormAnswer{Decision: DecisionEdit}, "text"},
 		{"respond empty", review, FormAnswer{Decision: DecisionRespond, Message: "  "}, "message"},
@@ -83,6 +97,41 @@ func TestAnswerRules(t *testing.T) {
 	choose.Payload.Multi = true
 	if err := (FormAnswer{Decision: DecisionChoose, Choices: []string{"a", "b"}}).ValidateFor(choose); err != nil {
 		t.Errorf("multi choose: %v", err)
+	}
+	items.Payload.Partial = true
+	for _, values := range []string{"", `{"0":{"decision":"approve"}}`} {
+		if err := rows(values).ValidateFor(items); err != nil {
+			t.Errorf("a partial answer %q: %v", values, err)
+		}
+	}
+}
+
+// TestItemsForm: only an ask step makes a form of items, with 1 to 200 rows.
+func TestItemsForm(t *testing.T) {
+	t.Parallel()
+	many := make([]Item, 201)
+	for i := range many {
+		many[i] = Item{ID: strconv.Itoa(i), Label: "x"}
+	}
+	for _, tc := range []struct {
+		name, source string
+		items        []Item
+		field        string
+	}{
+		{"of a step", SourceStep, many[:200], ""},
+		{"one draft with no label", SourceStep, []Item{{ID: "0"}}, ""},
+		{"of a prompt job", "", many[:1], "forms[0].type"},
+		{"no rows", SourceStep, nil, "forms[0].items"},
+		{"too many rows", SourceStep, many, "forms[0].items"},
+		{"a double id", SourceStep, []Item{many[0], many[0]}, "forms[0].items[1].id"},
+		{"too long", SourceStep, []Item{{ID: "0", Values: []ItemValue{{Name: "n", Text: strings.Repeat("x", 1<<20)}}}}, "forms[0].items"},
+	} {
+		r := Request{Title: "x", Source: tc.source, Forms: []Form{{Type: TypeItems, Title: "x", Payload: Payload{Items: tc.items}}}}
+		err := r.Validate()
+		var fe *FieldError
+		if tc.field == "" && err != nil || tc.field != "" && (!errors.As(err, &fe) || fe.Field != tc.field) {
+			t.Errorf("%s: err %v, want field %q", tc.name, err, tc.field)
+		}
 	}
 }
 
@@ -319,6 +368,9 @@ func validForm(t Type) Form {
 		r.Payload.Draft = &Draft{Format: "text", Text: "draft"}
 	case TypeChoose:
 		r.Payload.Options = []Option{{ID: "a", Label: "A"}, {ID: "b", Label: "B"}}
+	case TypeItems:
+		r.Payload.Items = []Item{{ID: "0", Label: "Acme"}, {ID: "1", Label: "Initech"}}
+		r.Payload.Fields = []ItemField{{Name: "draft", Label: "Draft"}}
 	case TypeForm:
 		r.Payload.Schema = json.RawMessage(`{"type":"object","properties":{"n":{"type":"integer"}},"required":["n"]}`)
 	}
