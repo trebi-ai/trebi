@@ -113,7 +113,7 @@ func TestUsageJSON(t *testing.T) {
 		t.Fatalf("a job with no run = %s, want %s", b, want)
 	}
 	// An item with no detail leaves its empty strings out.
-	start := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	start := time.Now().UTC().AddDate(0, 0, -1).Truncate(time.Hour) // in the window of the usage
 	addUsageRun(t, svc, "x1", "jobx", "wx", start)
 	addResources(t, svc, "x1", resourceRow{part: "session:s", kind: ResourceTool, name: "jq", calls: 2, how: HowCommand, coverage: CoverageLocal,
 		firstAt: start.Format(time.RFC3339)})
@@ -134,7 +134,7 @@ func TestUsageJSON(t *testing.T) {
 	if b, err = json.Marshal(uses[0]); err != nil {
 		t.Fatal(err)
 	}
-	if want := `{"name":"jq","coverage":"local","commands":[],"runs":1,"calls":2,"last_at":"2026-12-01T10:00:00Z","workspaces":{"wx":1}}`; string(b) != want {
+	if want := `{"name":"jq","coverage":"local","commands":[],"runs":1,"calls":2,"last_at":"` + start.Format(time.RFC3339) + `","workspaces":{"wx":1}}`; string(b) != want {
 		t.Fatalf("the tool = %s, want %s", b, want)
 	}
 	// A run with no workspace gives an empty map and no null.
@@ -147,7 +147,7 @@ func TestUsageJSON(t *testing.T) {
 	if b, err = json.Marshal(toolUse(t, uses, "gh")); err != nil {
 		t.Fatal(err)
 	}
-	if want := `{"name":"gh","coverage":"trebi","commands":[],"runs":1,"calls":1,"last_at":"2026-12-01T11:00:00Z","workspaces":{}}`; string(b) != want {
+	if want := `{"name":"gh","coverage":"trebi","commands":[],"runs":1,"calls":1,"last_at":"` + start.Add(time.Hour).Format(time.RFC3339) + `","workspaces":{}}`; string(b) != want {
 		t.Fatalf("the tool with no workspace = %s, want %s", b, want)
 	}
 	// A workspace gives empty lists and no null.
@@ -161,7 +161,7 @@ func TestUsageJSON(t *testing.T) {
 	if ws, err = svc.WorkspaceUsage(ctx, "wx", 0); err != nil {
 		t.Fatal(err)
 	}
-	if b, err = json.Marshal(ws.Tools); err != nil || string(b) != `[{"name":"jq","coverage":"local","commands":[],"runs":1,"calls":2,"last_at":"2026-12-01T10:00:00Z","workspaces":{"wx":1}}]` {
+	if b, err = json.Marshal(ws.Tools); err != nil || string(b) != `[{"name":"jq","coverage":"local","commands":[],"runs":1,"calls":2,"last_at":"`+start.Format(time.RFC3339)+`","workspaces":{"wx":1}}]` {
 		t.Fatalf("the tools of the workspace = %s %v", b, err)
 	}
 	// The hash of a skill is on the wire.

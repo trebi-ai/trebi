@@ -122,11 +122,12 @@ func (e pauseEnv) exec(t *testing.T, qs ...string) {
 // the day of the backup, and the new ones show that the worker looked.
 func (e pauseEnv) waiting(t *testing.T, id string) {
 	t.Helper()
+	day := time.Now().UTC().AddDate(0, 0, -1).Format(time.RFC3339) // the outbox deletes old rows
 	e.exec(t,
-		`INSERT INTO event_queue (id, connector, workspace_id, job_id, status, next_attempt_at, created_at, updated_at) VALUES ('q_`+id+`', 'c', '$ws', 'jb_none', 'pending', '2026-12-01T10:00:00Z', '2026-12-01T10:00:00Z', '2026-12-01T10:00:00Z')`,
-		`INSERT INTO outbox (id, kind, purpose, workspace_id, status, next_attempt_at, created_at) VALUES ('o_`+id+`', 'channel', 'send', '$ws', 'pending', '2026-12-01T10:00:00Z', '2026-12-01T10:00:00Z')`,
-		`INSERT INTO follow_ups (id, workspace_id, agent_id, text, due_at, timezone, source_kind, created_at, updated_at) VALUES ('f_`+id+`', '$ws', 'ag_none', 'x', '2026-12-01T10:00:00Z', 'UTC', 'cli', '2026-12-01T10:00:00Z', '2026-12-01T10:00:00Z')`,
-		`INSERT INTO requests (id, run_id, workspace_id, job_id, kind, title, status, delivery_state, expires_at, created_at, updated_at) VALUES ('rq_`+id+`', 'r_none', '$ws', 'jb_none', 'form', 'T', 'pending', 'none', '2026-12-01T10:00:00Z', '2026-12-01T10:00:00Z', '2026-12-01T10:00:00Z')`)
+		`INSERT INTO event_queue (id, connector, workspace_id, job_id, status, next_attempt_at, created_at, updated_at) VALUES ('q_`+id+`', 'c', '$ws', 'jb_none', 'pending', '`+day+`', '`+day+`', '`+day+`')`,
+		`INSERT INTO outbox (id, kind, purpose, workspace_id, status, next_attempt_at, created_at) VALUES ('o_`+id+`', 'channel', 'send', '$ws', 'pending', '`+day+`', '`+day+`')`,
+		`INSERT INTO follow_ups (id, workspace_id, agent_id, text, due_at, timezone, source_kind, created_at, updated_at) VALUES ('f_`+id+`', '$ws', 'ag_none', 'x', '`+day+`', 'UTC', 'cli', '`+day+`', '`+day+`')`,
+		`INSERT INTO requests (id, run_id, workspace_id, job_id, kind, title, status, delivery_state, expires_at, created_at, updated_at) VALUES ('rq_`+id+`', 'r_none', '$ws', 'jb_none', 'form', 'T', 'pending', 'none', '`+day+`', '`+day+`', '`+day+`')`)
 }
 
 const stillWaits = `SELECT (SELECT COUNT(*) FROM event_queue WHERE id = 'q_' || ?1 AND status = 'pending') + (SELECT COUNT(*) FROM outbox WHERE id = 'o_' || ?1 AND status = 'pending')
