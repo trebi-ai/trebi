@@ -904,6 +904,7 @@ func runDaemon(parent context.Context, c *cli.Command) error {
 	srv.BindRunItems(cp.RunItems)
 	srv.BindFolders(cp.Folders)
 	srv.BindLinks(cp.Links)
+	srv.BindBackup(cp.Backup)
 	srv.BindOutbox(cp.Outbox)
 	srv.BindChannels(cp.Channels)
 	srv.BindRouter(cp.Router)

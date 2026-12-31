@@ -26,9 +26,23 @@ func ArchivedMessage(err error) string {
 	return "This workspace moved to " + strings.TrimPrefix(err.Error(), ErrWorkspaceArchived.Error()+": moved to ") + "."
 }
 
+// ErrWorkspaceHeld refuses a launch while a restore changes the workspace.
+var ErrWorkspaceHeld = errors.New("Trebi restores this workspace now") //nolint:staticcheck // the name of the product
+
+// SetWorkspaceGate wires a check that each start of a run in a workspace
+// passes. Call it before the first launch.
+func (s *Service) SetWorkspaceGate(g func(ctx context.Context, workspaceID string) error) {
+	s.spaceGate = g
+}
+
 func (s *Service) refuseArchived(ctx context.Context, workspaceID string) error {
 	if workspaceID == "" {
 		return nil
+	}
+	if s.spaceGate != nil {
+		if err := s.spaceGate(ctx, workspaceID); err != nil {
+			return err
+		}
 	}
 	var name string
 	err := s.st.DB().QueryRowContext(ctx, `SELECT COALESCE(m.name, w.moved_to, '') FROM workspaces w

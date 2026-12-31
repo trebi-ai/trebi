@@ -17,7 +17,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/oklog/ulid/v2"
@@ -25,6 +24,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/apps/records"
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/home"
+	"github.com/trebi-ai/trebi/internal/platform"
 )
 
 // PointReason says why Trebi made a restore point.
@@ -105,11 +105,11 @@ func (p *Points) Take(ctx context.Context, a App, reason PointReason) (Point, er
 	if wal, err := os.Stat(src + "-wal"); err == nil {
 		size += wal.Size()
 	}
-	var disk syscall.Statfs_t
-	if err := syscall.Statfs(dir, &disk); err != nil {
+	disk, err := platform.VolumeOf(dir)
+	if err != nil {
 		return Point{}, err
 	}
-	if int64(disk.Bavail)*int64(disk.Bsize) < 2*size { //nolint:unconvert,gosec // the types differ between darwin and linux
+	if disk.Free < 2*size {
 		return Point{}, ErrPointsFull
 	}
 	pt := Point{ID: strings.ToLower(ulid.Make().String()), Reason: reason, Version: a.Version, At: p.now().UTC()}

@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -31,7 +32,7 @@ func TestAgentPowerAndLimits(t *testing.T) {
 	}
 	wsDir := t.TempDir()
 	for name, front := range map[string]string{
-		"plain": "harness: claude", "strong": "harness: {name: claude, model: opus}", "none": "harness: codex",
+		"plain": "harness: claude", "strong": "harness: {name: claude, model: opus}\nchat_power: true", "none": "harness: codex",
 		"off": "harness: claude\ndisabled: true",
 	} {
 		path := filepath.Join(wsDir, "agents", name, "AGENT.md")
@@ -90,6 +91,9 @@ func TestAgentPowerAndLimits(t *testing.T) {
 				t.Fatalf("no agent in %v", page)
 			}
 			for from, got := range map[string]map[string]any{"get": one, "list": list[i].(map[string]any)} {
+				if got["chat_power"] != (tc.agent == "strong") {
+					t.Errorf("%s: chat_power %v", from, got["chat_power"])
+				}
 				if got["power_available"] != tc.power || !reflect.DeepEqual(got["limits"], tc.limits) {
 					t.Errorf("%s: power %v limits %v, want %v %v", from, got["power_available"], got["limits"], tc.power, tc.limits)
 				}
@@ -409,6 +413,45 @@ func TestAgentPatchRefusedKeepsFile(t *testing.T) {
 	}
 	if code, body, _ := doJSON(t, "GET", agentURL, nil); code != 200 || body["description"] != "Test agent." {
 		t.Fatalf("get %d %v", code, body["description"])
+	}
+}
+
+// TestAgentMemberByWorkspace: an admin of one workspace gets the member mark
+// only on the agents of the other one.
+func TestAgentMemberByWorkspace(t *testing.T) {
+	r := startViewRig(t)
+	dir := t.TempDir()
+	writeAgentFile(t, dir, "garden")
+	code, ws := r.as(t, nil, http.MethodPost, "/v1/workspaces", map[string]any{"path": dir, "name": "emmas", "people": []map[string]any{
+		{"name": "Emma", "ids": []string{"emma@y.io"}, "role": "admin"},
+	}})
+	if code != http.StatusCreated {
+		t.Fatalf("workspace %d %v", code, ws)
+	}
+	marks := func(actor *tools.Actor, path string) map[string]bool {
+		t.Helper()
+		_, page := r.as(t, actor, http.MethodGet, path, nil)
+		out := map[string]bool{}
+		list, _ := page["agents"].([]any)
+		for _, v := range list {
+			a, _ := v.(map[string]any)
+			name, _ := a["name"].(string)
+			out[name], _ = a["member"].(bool)
+		}
+		return out
+	}
+	emma := phoneOf("Emma")
+	if got, want := marks(emma, "/v1/agents"), (map[string]bool{"garden": false, "ops": true}); !maps.Equal(got, want) {
+		t.Errorf("all agents: %v, want %v", got, want)
+	}
+	if got, want := marks(emma, "/v1/workspaces/"+r.ws+"/agents"), (map[string]bool{"ops": true}); !maps.Equal(got, want) {
+		t.Errorf("one workspace: %v, want %v", got, want)
+	}
+	if got, want := marks(nil, "/v1/agents"), (map[string]bool{"finance": false, "garden": false, "ops": false}); !maps.Equal(got, want) {
+		t.Errorf("no person: %v, want %v", got, want)
+	}
+	if _, a := r.as(t, emma, http.MethodGet, "/v1/workspaces/"+r.ws+"/agents/ops", nil); a["member"] != true {
+		t.Errorf("one agent: member %v", a["member"])
 	}
 }
 

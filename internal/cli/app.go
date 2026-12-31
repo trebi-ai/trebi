@@ -88,6 +88,7 @@ func NewApp(opts Options) *cli.Command {
 			channelCommand(),
 			harnessCommand(),
 			pauseCommand(),
+			backupCommand(),
 			skillCommand(),
 			secret,
 			inboxCommand(),

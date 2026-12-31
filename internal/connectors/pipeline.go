@@ -427,7 +427,8 @@ func eventRoot(ev protocol.Event, parent string) string {
 
 // ingestProtocol records one typed event of a protocol instance (Part D.3).
 // An unknown type is dropped. An event of the account itself (its message,
-// its ack reaction) is stored and not dispatched.
+// its ack reaction) is stored and not dispatched, and so is one from before
+// the restore of the connection.
 func (s *Service) ingestProtocol(ctx context.Context, p *proc, ev protocol.Event, catchUp bool) {
 	s.appendLog(p.id, "event", ev.ID+" "+ev.Type)
 	if ev.ID == "" || ev.Type == "" {
@@ -444,7 +445,7 @@ func (s *Service) ingestProtocol(ctx context.Context, p *proc, ev protocol.Event
 	rec := protocolRecord(p.res.Type, p.id, ev, catchUp)
 	rec.root = s.root(ctx, p.id, ev)
 	self := ev.Sender != nil && ev.Sender.Self
-	if s.store(ctx, p, rec, !self) && ev.Room != nil {
+	if s.store(ctx, p, rec, !self && !s.beforeRestore(p.id, ev.TS)) && ev.Room != nil {
 		thread, title := "", ""
 		if ev.Thread != nil {
 			thread, title = ev.Thread.ID, ev.Thread.Title

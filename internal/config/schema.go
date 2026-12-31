@@ -215,6 +215,7 @@ func schemaSections() []SchemaSection {
 		{ID: "decisions", Title: "Safety checks", Description: "The model that checks email replies for risk"},
 		{ID: "artifacts", Title: "Artifacts", Description: "Size and history limits of artifacts"},
 		{ID: "ui", Title: "Web address", Description: "The address of the Trebi UI in alert mail links"},
+		{ID: "backup", Title: "Backups", Description: "The locked backup of each night in Trebi Cloud"},
 		{ID: "update", Title: "Updates", Description: "How Trebi gets new versions of the app"},
 		{ID: "user", Title: "You", Description: "Your name, time zone, and interests"},
 	}

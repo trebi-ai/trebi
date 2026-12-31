@@ -40,6 +40,8 @@ func (f fakeMachines) Self(context.Context) (machines.Machine, error) {
 	return machines.Machine{ID: "mch_src", IsSelf: true}, nil
 }
 
+func (f fakeMachines) SyncRoster(context.Context) error { return nil }
+
 // fakeUsage gives the usage of the workspace of a check.
 type fakeUsage struct{ u *runs.WorkspaceUsage }
 

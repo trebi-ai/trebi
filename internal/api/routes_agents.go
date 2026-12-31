@@ -211,6 +211,7 @@ func (s *Server) handleAgentsList(w http.ResponseWriter, r *http.Request) {
 	list = filterAgentsFor(list, r.URL.Query().Get("for"))
 	list, counts := view.apply(list)
 	s.setAgentListMetadata(r.Context(), ws.ID, rows, list, true)
+	s.setAgentMember(r, ws.ID, list)
 	writeJSON(w, http.StatusOK, map[string]any{"agents": list, "counts": counts})
 }
 
@@ -262,6 +263,7 @@ func (s *Server) handleAgentsListAll(w http.ResponseWriter, r *http.Request) {
 		counts.Archived += c.Archived
 		list = append(list[:base], page...)
 		s.setAgentListMetadata(r.Context(), all[i].ID, rows, list[base:], true)
+		s.setAgentMember(r, all[i].ID, list[base:])
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"agents": list, "counts": counts})
 }
@@ -301,9 +303,18 @@ func (s *Server) handleAgentGet(w http.ResponseWriter, r *http.Request) {
 	p.Routes = &routes
 	one := []agentPayload{p}
 	s.setAgentListMetadata(r.Context(), ws.ID, rows, one, false)
+	s.setAgentMember(r, ws.ID, one)
 	p = one[0]
 	setETagHash(w, p.Hash)
 	writeJSON(w, http.StatusOK, p)
+}
+
+// setAgentMember marks the agents of a workspace where the caller is a member.
+func (s *Server) setAgentMember(r *http.Request, wsID string, list []agentPayload) {
+	member := s.memberIn(r, wsID)
+	for i := range list {
+		list[i].Member = member
+	}
 }
 
 // setAgentEmail fills the masked subaddress when the workspace has an
@@ -507,6 +518,10 @@ func (s *Server) handleAgentPatch(w http.ResponseWriter, r *http.Request) {
 	if scope, agent := scopeFrom(r.Context()); agent {
 		if row.ID != scope.agentID {
 			writeForbidden(w, "agent may change only itself")
+			return
+		}
+		if err := job.CheckAgentPatch(body); err != nil {
+			writeErr(w, http.StatusBadRequest, "validation", err.Error())
 			return
 		}
 		next, _, err := renderPatchedMarkdown(row.Path, body)
@@ -906,6 +921,13 @@ type agentPayload struct {
 	PowerAvailable bool `json:"power_available,omitempty"`
 	// Limits is what is left on the harness that answers now.
 	Limits *agentLimits `json:"limits,omitempty"`
+	// NotifyAnswers is the switch of the caller for the answers of the agent.
+	NotifyAnswers bool `json:"notify_answers"`
+	// ChatPower starts a new chat of the app with Power on. It is always
+	// present, so an app can tell an older machine.
+	ChatPower bool `json:"chat_power"`
+	// Member tells that the caller is a member, not an admin, of the workspace.
+	Member bool `json:"member,omitempty"`
 	choice job.HarnessChoice
 	// Sends lists the connections that can message people and their send
 	// mode; the single GET fills it.
@@ -1007,6 +1029,7 @@ func (s *Server) buildAgentPayload(ctx context.Context, row workspaces.JobRow, j
 		p.Kit = j.Kit
 		p.Link, p.Template, p.UnlinkedFrom, p.Notes = linkState(j), j.Link.View(), j.UnlinkedFrom, j.Notes
 		p.Report = j.Report
+		p.ChatPower = j.ChatPower != nil && *j.ChatPower
 		if j.Budget != nil {
 			var spent float64 // setSpend fills the month to date
 			state := "ok"
@@ -1187,6 +1210,10 @@ func (s *Server) setAgentListMetadata(ctx context.Context, wsID string, rows []w
 	active := s.activePauses(ctx)
 	routes := s.launchRoutes()
 	fallback := job.DefaultHarness()
+	answersOff, err := s.alerts.AnswersOff(ctx, callerPerson(ctx))
+	if err != nil {
+		s.log.Warn("notify settings", "error", err)
+	}
 	limits := map[string]*agentLimits{}
 	if usage, err := s.usage.Store().List(ctx); err == nil {
 		for _, u := range usage {
@@ -1200,6 +1227,7 @@ func (s *Server) setAgentListMetadata(ctx context.Context, wsID string, rows []w
 		power := routes.cfg.HarnessPowerModel(harness)
 		p.PowerAvailable = power != "" && power != p.choice.Model
 		p.Limits = limits[rn.harnessOr(harness)]
+		p.NotifyAnswers = !slices.Contains(answersOff, p.ID)
 		if p.Disabled {
 			continue
 		}

@@ -89,8 +89,9 @@ func (t Type) scoped(r Reader, where string, args []any) (string, []any, error) 
 
 // Pool holds one handle for each record file.
 type Pool struct {
-	mu  sync.Mutex
-	dbs map[string]*pooled
+	mu     sync.Mutex
+	dbs    map[string]*pooled
+	locked map[string]bool // folders that no Open passes
 }
 
 type pooled struct {
@@ -101,13 +102,18 @@ type pooled struct {
 // NewPool makes an empty pool.
 func NewPool() *Pool {
 	registerFold()
-	return &Pool{dbs: map[string]*pooled{}}
+	return &Pool{dbs: map[string]*pooled{}, locked: map[string]bool{}}
 }
 
 // Open gives the handle of the file at path, and makes the file when it is absent.
 func (p *Pool) Open(ctx context.Context, path string) (*sql.DB, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	for dir := range p.locked {
+		if strings.HasPrefix(path, dir+string(filepath.Separator)) {
+			return nil, errLocked
+		}
+	}
 	// Each time: the folder can change while the handle is open.
 	if err := checkLinks(path); err != nil {
 		return nil, err
@@ -137,6 +143,19 @@ func (p *Pool) Close(path string) {
 	p.closeIf(func(file string, _ *pooled) bool {
 		return file == path || strings.HasPrefix(file, path+string(filepath.Separator))
 	})
+}
+
+// Lock closes the handles of the files under the folder dir, and no Open there passes until unlock.
+func (p *Pool) Lock(dir string) (unlock func()) {
+	p.mu.Lock()
+	p.locked[dir] = true
+	p.mu.Unlock()
+	p.Close(dir)
+	return func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		delete(p.locked, dir)
+	}
 }
 
 // Replace closes the handle of path and runs swap, which can replace the file. No Open passes until swap ends.
@@ -290,6 +309,7 @@ var (
 	ErrNoType   = errors.New("no such record type")
 	ErrNotFound = errors.New("no such record")
 	ErrIDTaken  = errors.New("a record with this id is there")
+	errLocked   = errors.New("records: Trebi restores the data of this app now")
 	errLinked   = errors.New("records: the data file is a link, so Trebi does not open it")
 )
 

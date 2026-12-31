@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -86,6 +87,9 @@ type Connection struct {
 	OAuth *OAuthSettings `yaml:"oauth,omitempty" json:"oauth,omitempty"`
 	// Receive selects the events that Trebi keeps. Nil keeps all.
 	Receive *EventFilter `yaml:"receive,omitempty" json:"receive,omitempty"`
+	// RestoredAt is when the connection came back from a backup. An event from
+	// before that time starts nothing.
+	RestoredAt time.Time `yaml:"restored_at,omitempty" json:"restored_at,omitzero"`
 	// SecretCacheTTL overrides the manifest cache time of a secret source, in
 	// seconds. 0 means no cache. Nil keeps the manifest value.
 	SecretCacheTTL *int `yaml:"secret_cache_ttl,omitempty" json:"secret_cache_ttl,omitempty"`

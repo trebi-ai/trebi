@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/job"
 )
 
@@ -92,6 +93,9 @@ var (
 	ErrExists        = errors.New("path exists")
 	ErrNotDir        = errors.New("path is not a folder")
 	ErrIntoItself    = errors.New("cannot move a folder into itself")
+	// ErrSecrets is a path in the secrets folder of Trebi, or a folder that
+	// holds it: a workspace folder can contain the Trebi home.
+	ErrSecrets = errors.New("the secrets of Trebi are not files of a workspace")
 )
 
 // New builds a file service. maxBytes <= 0 uses DefaultMaxBytes.
@@ -116,6 +120,9 @@ func (s *Service) List(ctx context.Context, root string, opts ListOpts) ([]Info,
 		return nil, "", err
 	}
 	root = filepath.Clean(root)
+	if inSecrets(filepath.Join(root, filepath.FromSlash(prefix))) {
+		return nil, "", ErrSecrets
+	}
 	less := func(a, b Info) bool { return a.Path < b.Path }
 	var all []Info
 	if opts.Children {
@@ -288,6 +295,9 @@ func (s *Service) Move(ctx context.Context, root, from, to string, opts MoveOpts
 	if err != nil {
 		return Info{}, err
 	}
+	if holdsSecrets(src) {
+		return Info{}, fmt.Errorf("%w: %s", ErrSecrets, srcRel)
+	}
 	srcSt, err := os.Lstat(src)
 	if err != nil {
 		return Info{}, mapReadErr(err)
@@ -349,6 +359,9 @@ func (s *Service) DeleteDir(ctx context.Context, root, rel string) (int, error) 
 	joined, cleaned, err := s.resolve(root, rel)
 	if err != nil {
 		return 0, err
+	}
+	if holdsSecrets(joined) {
+		return 0, fmt.Errorf("%w: %s", ErrSecrets, cleaned)
 	}
 	paths, err := dirFiles(ctx, joined, cleaned)
 	if err != nil {
@@ -433,6 +446,9 @@ func (s *Service) resolve(root, rel string) (joined, cleaned string, err error) 
 		return "", "", fmt.Errorf("%w: %s", ErrProtectedPath, cleaned)
 	}
 	joined, err = joinRoot(root, cleaned)
+	if err == nil && inSecrets(joined) {
+		return "", "", fmt.Errorf("%w: %s", ErrSecrets, cleaned)
+	}
 	return joined, cleaned, err
 }
 
@@ -494,7 +510,7 @@ func (s *Service) walkFiles(ctx context.Context, root, prefix string, tree bool)
 			if p == root {
 				return nil
 			}
-			if skipListDir(d.Name()) {
+			if skipListDir(d.Name()) || isSecrets(p) {
 				return filepath.SkipDir
 			}
 			if prefix != "" && p != start {
@@ -570,7 +586,7 @@ func (s *Service) readChildren(root, prefix string) ([]Info, error) {
 	}
 	all := []Info{}
 	for _, d := range ents {
-		if listSkip(d) {
+		if listSkip(d) || d.IsDir() && isSecrets(filepath.Join(dir, d.Name())) {
 			continue
 		}
 		fi, err := d.Info()
@@ -715,6 +731,53 @@ func existingAncestor(p string) string {
 		}
 		p = parent
 	}
+}
+
+// inSecrets reports if a path is the secrets folder or is in it. It compares
+// the folders and not the text, because a disk can ignore the case of a name.
+func inSecrets(p string) bool {
+	resolved, err := filepath.EvalSymlinks(existingAncestor(p))
+	if err != nil {
+		return false
+	}
+	for ; ; resolved = filepath.Dir(resolved) {
+		if isSecrets(resolved) {
+			return true
+		}
+		if resolved == filepath.Dir(resolved) {
+			return false
+		}
+	}
+}
+
+// holdsSecrets reports if a folder contains the secrets folder. A move of it
+// gives the secrets a new path.
+func holdsSecrets(dir string) bool {
+	st, err := os.Lstat(dir)
+	if err != nil {
+		return false
+	}
+	secrets, err := filepath.EvalSymlinks(home.SecretsDir())
+	if err != nil {
+		return false
+	}
+	for ; ; secrets = filepath.Dir(secrets) {
+		if up, err := os.Stat(secrets); err == nil && os.SameFile(up, st) {
+			return true
+		}
+		if secrets == filepath.Dir(secrets) {
+			return false
+		}
+	}
+}
+
+func isSecrets(dir string) bool {
+	secrets, err := os.Stat(home.SecretsDir())
+	if err != nil {
+		return false
+	}
+	st, err := os.Stat(dir)
+	return err == nil && os.SameFile(st, secrets)
 }
 
 func isProtected(rel string) bool {

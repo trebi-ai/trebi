@@ -1,0 +1,21 @@
+{
+  "id": "01JG1A2B3C4D5E6F7G8H9J0K1M",
+  "set": "ws_3f9a1c2e",
+  "kind": "workspace",
+  "key_check": "37eb585ac67d272c537c0f697544a963",
+  "day": "2026-12-26",
+  "taken_at": "2026-12-26T06:00:11Z",
+  "stream_bytes": 52428800,
+  "new_bytes": 8388608,
+  "root": {
+    "piece": "d868605aeeb6983229f618857767f37245859e84d56d8e0cc7c63b310eed86a1",
+    "pack": "bc32d2bfda48d1429731eeb598927281a9e99803c6da6cdac752a378a2ef57f5",
+    "off": 4,
+    "len": 812
+  },
+  "label": "RYNL+mTNOt0HelkeClSQLzR/1IfDmyPWEhQNDogvuUm48ocmFi36urjAAINaFWiP84FaIdT7DLpoOmAUgcTKbBrKgOi1XIAve0N0DaKZDhtXNbuzI9k+tevag5WwQCXi",
+  "packs": [
+    "6e808470fef12de964a8c9a446c1d60f334e6262c4a84ab1721b265659506146",
+    "bc32d2bfda48d1429731eeb598927281a9e99803c6da6cdac752a378a2ef57f5"
+  ]
+}

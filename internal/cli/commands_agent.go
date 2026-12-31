@@ -136,6 +136,13 @@ func agentManageSubcommands() []*cli.Command {
 			Action: runAgentRename,
 		},
 		{
+			Name:      "notify",
+			ArgsUsage: "<id> on|off",
+			Usage:     "turn your notifications for the answers of an agent on or off",
+			Flags:     []cli.Flag{&cli.StringFlag{Name: "workspace", Aliases: []string{"w"}, Usage: "workspace id/name"}},
+			Action:    runAgentNotify,
+		},
+		{
 			Name:      "archive",
 			ArgsUsage: "<id>",
 			Usage:     "archive an agent and its jobs; they keep their files and runs but do not start",
@@ -636,6 +643,26 @@ func runAgentRename(_ context.Context, c *cli.Command) error {
 		return err
 	}
 	return client.DoHTTP(request.BuildAgentRename(wsID, args[0], args[1], c.Bool("dry-run")), nil)
+}
+
+func runAgentNotify(_ context.Context, c *cli.Command) error {
+	args := c.Args().Slice()
+	if len(args) != 2 {
+		return fmt.Errorf("usage: trebi agent notify <id> on|off")
+	}
+	on, err := onOff(args[1])
+	if err != nil {
+		return err
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	wsID, err := resolveWorkspaceID(c, client)
+	if err != nil {
+		return err
+	}
+	return client.DoHTTP(request.BuildAgentNotify(wsID, args[0], on), nil)
 }
 
 func runAgentArchive(c *cli.Command, archive bool) error {

@@ -210,6 +210,7 @@ func (c *ControlPlane) syncRoster(ctx context.Context) {
 	if err := c.Machines.SyncRoster(ctx); err != nil {
 		c.log.Warn("machine.roster", "err", err)
 	}
+	c.kickTaken(ctx)
 }
 
 func (c *ControlPlane) publishWorkspaces(ctx context.Context) {

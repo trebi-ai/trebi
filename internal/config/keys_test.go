@@ -161,6 +161,7 @@ func validSetValue(k SchemaKey) string {
 		"decisions.kinds.mail.reply.decider":    "native",
 		"email.content_days":                    "30",
 		"assistant.harness":                     "native",
+		"backup.at":                             "04:30",
 		"ui.public_url":                         "https://trebi.example.com/",
 		"user.timezone":                         "Europe/Berlin",
 		"user.interests":                        "email,code",

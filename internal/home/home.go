@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"sync"
+	"time"
 )
 
 //nolint:gochecknoglobals // process-wide home override; the exported function API needs shared state
@@ -62,6 +63,25 @@ func ContextPath() string { return filepath.Join(Base(), "context") }
 func LinkedWorkspacesPath() string {
 	return filepath.Join(Base(), "linked-workspaces.yaml")
 }
+
+// TmpDir holds the work folders of packs and the backup files for a download.
+// The start of the daemon removes the work folders.
+func TmpDir() string { return filepath.Join(Base(), "tmp") }
+
+// SpoolPrefix starts the name of the work folder of one pack in TmpDir.
+const SpoolPrefix = "spool-"
+
+// SavedBackupPath is the backup file that an operation made for a download.
+func SavedBackupPath(op string) string {
+	return filepath.Join(TmpDir(), "saved-"+op+".trebi-backup")
+}
+
+// BeforeRestorePath is the backup file of a workspace as it was before a
+// restore, when the cloud did not take it.
+func BeforeRestorePath(wsID string, at time.Time) string {
+	return filepath.Join(Base(), "backups", "before-restore", wsID+" "+at.Format("2006-01-02 15.04.05")+".trebi-backup")
+}
+
 func SecretsDir() string { return filepath.Join(Base(), "secrets") }
 
 // SecretsPendingDir holds the secret values that wait for the user (mode 0700).

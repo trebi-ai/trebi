@@ -650,6 +650,8 @@ func writeFilesErr(w http.ResponseWriter, err error) {
 	case errors.Is(err, files.ErrEscapesRoot), errors.Is(err, files.ErrIsDir),
 		errors.Is(err, files.ErrNotDir), errors.Is(err, files.ErrIntoItself):
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
+	case errors.Is(err, files.ErrSecrets):
+		writeErr(w, http.StatusForbidden, "forbidden", err.Error())
 	case errors.Is(err, files.ErrProtectedPath), errors.Is(err, files.ErrExists):
 		writeErr(w, http.StatusConflict, "conflict", err.Error())
 	case errors.Is(err, files.ErrTooLarge):

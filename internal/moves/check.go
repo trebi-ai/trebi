@@ -197,6 +197,12 @@ func checkRequest(u *runs.WorkspaceUsage) (machines.CheckRequest, checkAsks) {
 	return req, asks
 }
 
+// Needs gives what the runs of a workspace use, for the manifest of a backup.
+func Needs(u *runs.WorkspaceUsage) *machines.CheckRequest {
+	req, _ := checkRequest(u)
+	return &req
+}
+
 // askMachine sends the request to the machine and reads its answer. An
 // error comes with the reason: the machine is offline, runs an older
 // Trebi, or answered with an error.

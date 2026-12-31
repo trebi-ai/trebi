@@ -69,9 +69,13 @@ const (
 	reminderTime     = "2006-01-02T15:04:05.000Z"
 	reminderConsumer = "reminders:"
 
-	reminderPending = "pending"
-	reminderSent    = "sent"
-	reminderMissed  = "missed"
+	reminderSent = "sent"
+)
+
+// States of a reminder.
+const (
+	ReminderPending = "pending"
+	ReminderMissed  = "missed"
 )
 
 var (
@@ -223,7 +227,7 @@ func (r *Reminders) Rebuild(ctx context.Context, a App) error {
 
 // FireDue sends at most limit notices that are due, and gives their number. A failed app does not stop the others.
 func (r *Reminders) FireDue(ctx context.Context, now time.Time, limit int) (int, error) {
-	rows, err := r.rows(ctx, `state=? AND due_at<=? ORDER BY due_at`, reminderPending, stamp(now))
+	rows, err := r.rows(ctx, `state=? AND due_at<=? ORDER BY due_at`, ReminderPending, stamp(now))
 	if err != nil {
 		return 0, err
 	}
@@ -300,7 +304,7 @@ func (r *Reminders) next(ctx context.Context, a App, specs []ReminderSpec, reade
 	if len(specs) == 0 {
 		return out, nil
 	}
-	args := []any{a.ArtifactID, reminderPending}
+	args := []any{a.ArtifactID, ReminderPending}
 	for _, s := range specs {
 		args = append(args, s.Name)
 	}
@@ -322,7 +326,7 @@ func (r *Reminders) next(ctx context.Context, a App, specs []ReminderSpec, reade
 		for _, row := range rows {
 			title, seen := titles[[2]string{row.recordType, row.recordID}]
 			if len(out) < limit && (seen || reader.Admin) {
-				out = append(out, ReminderDue{Reminder: row.reminder, RecordID: row.recordID, Title: title, DueAt: row.due, State: reminderPending})
+				out = append(out, ReminderDue{Reminder: row.reminder, RecordID: row.recordID, Title: title, DueAt: row.due, State: ReminderPending})
 			}
 		}
 		if len(out) >= limit || len(rows) < reminderPage {
@@ -409,7 +413,7 @@ func (r *Reminders) put(ctx context.Context, artifactID string, t records.Target
 		sent_at=CASE WHEN app_reminders.target_at=excluded.target_at THEN app_reminders.sent_at END,
 		items_json=CASE WHEN app_reminders.target_at=excluded.target_at THEN app_reminders.items_json END,
 		record_type=excluded.record_type, target_at=excluded.target_at, due_at=excluded.due_at, updated_at=excluded.updated_at`,
-		artifactID, spec.Name, spec.Record, item.ID, stamp(target), stamp(due), reminderPending, stamp(now),
+		artifactID, spec.Name, spec.Record, item.ID, stamp(target), stamp(due), ReminderPending, stamp(now),
 		stamp(due), stamp(now), artifactID, spec.Name, item.ID)
 	return err
 }
@@ -431,7 +435,7 @@ func (r *Reminders) fire(ctx context.Context, row reminderRow, now time.Time) (b
 		late = row.due
 	}
 	if now.Sub(late) > reminderLate {
-		_, err := r.mark(ctx, row, reminderPending, reminderMissed)
+		_, err := r.mark(ctx, row, ReminderPending, ReminderMissed)
 		return false, err
 	}
 	t, err := r.target(ctx, a)
@@ -450,14 +454,14 @@ func (r *Reminders) fire(ctx context.Context, row reminderRow, now time.Time) (b
 		return false, err
 	}
 	if len(persons) == 0 { // nobody who may read the record
-		_, err := r.mark(ctx, row, reminderPending, reminderSent)
+		_, err := r.mark(ctx, row, ReminderPending, reminderSent)
 		return false, err
 	}
 	text, err := r.text(ctx, a, t, spec, *item, persons)
 	if err != nil {
 		return false, err
 	}
-	claimed, err := r.mark(ctx, row, reminderPending, reminderSent)
+	claimed, err := r.mark(ctx, row, ReminderPending, reminderSent)
 	if err != nil || !claimed {
 		return false, err
 	}
@@ -470,7 +474,7 @@ func (r *Reminders) fire(ctx context.Context, row reminderRow, now time.Time) (b
 	// The notice is out, or is not: the row must say so also when Trebi stops.
 	ctx = context.WithoutCancel(ctx)
 	if err != nil {
-		_, back := r.mark(ctx, row, reminderSent, reminderPending)
+		_, back := r.mark(ctx, row, reminderSent, ReminderPending)
 		return false, errors.Join(err, back)
 	}
 	items, err := json.Marshal(ids)

@@ -13,13 +13,15 @@ An alert kind belongs to one of eight groups: `failures`, `needs_you`, `jobs`, `
 - `inbox`: the alert shows in the inbox only. Trebi sends no mail or message. The item has `delivery: level_inbox`.
 - `off`: Trebi shows nothing. It keeps one closed item for the kind, subject, and day, with `done_by: off` and `delivery: off`, and sends no mail, message, or push. An open item of the kind closes. Repeats fold into the one closed item.
 
-The phone push follows the item: `message` and `inbox` push, `off` does not.
+The notice on a device follows the item: `message` and `inbox` show one, `off` does not.
 
 The `alerts` key of a job, an agent, or a workspace holds `{on, inbox, off}`: lists of group names and kind names (`trebi notify groups` lists both). A kind name beats the group name in the same layer. The nearest layer decides: the job, then the owner agent, then the workspace, then the global config key `notify.alerts`. With no layer, the level is `message`.
 
 Some kinds need a person: `waiting`, `request`, `route_wait`, `artifact_access`, `app_approval`, `send_held`, `tool_needed`, `email_held`, `agent_proposal`. They are locked. A kind entry for a locked kind in `off` returns `validation`. A group in `off` sets a locked kind of the group to `inbox`. The kind `doctor` (a problem that Trebi finds in its setup) never sends a message: its default is `inbox`, and `message` counts as `inbox`. `off` for `doctor` closes the open setup items and stops new ones. The kind `pause_ended` is `off` by default.
 
-Each person also has an order: the channels that an item tries for that person, with a delay on each. Trebi sends an item on the first step. When the person does not see it, Trebi moves the item down the order after each delay. A step is `app` (the paired phones of the person), `email`, or a connector name. The person also has quiet hours, the times of the digest, and the rules that make an item urgent. A person with no order takes the default: the app, then email after 30 minutes, or email at once when a push cannot reach them. `person` reads the order with the problem of each step. Set the order with the `notify` input of `workspace.person_set`: `{order: [{via, after?, to?, daily?}], quiet: {from, to, zone?}, daily_at, groups: {group: mode}, urgent: {payment, deadline, new_person, agent_says}}`. A part that the input does not name keeps its value, and a part with the value `null` goes away. `urgent` always names all four switches. A phone of a member can change only its own order.
+Each person also has an order: the channels that an item tries for that person, with a delay on each. Trebi sends an item on the first step. When the person does not see it, Trebi moves the item down the order after each delay. A step is `app` (the device that the person uses, see `settings`), `email`, or a connector name. The person also has quiet hours, the times of the digest, and the rules that make an item urgent. A person with no order takes the default: the app, then email after 30 minutes, or email at once when no device can show a notification. `person` reads the order with the problem of each step. Set the order with the `notify` input of `workspace.person_set`: `{order: [{via, after?, to?, daily?}], quiet: {from, to, zone?}, daily_at, groups: {group: mode}, urgent: {payment, deadline, new_person, agent_says}}`. A part that the input does not name keeps its value, and a part with the value `null` goes away. `urgent` always names all four switches. A phone of a member can change only its own order.
+
+A device is a phone, a tablet, or a machine with the Trebi app. Trebi shows a notice on one device: the one that the person uses. A notice that nobody opens on a machine for 2 minutes goes to the phone. A notice goes away on all devices when the person opens the chat or answers. In the quiet hours, a notice has no sound, except an urgent one, and the email and the other channels wait. `settings` reads this and `settings_set` changes it. The quiet hours of `settings_set` replace those of `workspace.person_set`. To turn off the answers of one agent, use `agent.notify`.
 
 There is no route that sets a level. Write the lists with `config.set` and the key `notify.alerts` (the value is the JSON object) for all workspaces, or with the `alerts` field of the workspace, agent, and job patch actions. `notify.alerts` takes effect at once. `config.unset` with the key `notify.alerts` removes it.
 
@@ -64,7 +66,7 @@ Read the resolved route. The reply is `{"steps": [{"via","to","targets","problem
 List the eight alert groups. The reply is `{"groups": [{"group","label","description","kinds"}], "presets": [{"preset","label","alerts"}]}`, in display order. Each kind is `{"kind","label","locked","no_message","default_off","today","last_title"}`: `locked` kinds cannot be `off`, `no_message` kinds never send a message, `today` counts the alerts since midnight on this machine, `default_off` kinds are off when no layer names them, and `last_title` is the newest title. `default_mode` on a group is its mode when a person sets none. It takes no input.
 
 ### person
-Read the notification order of one person. The reply is `{"rail": {order, quiet, daily_at, groups}, "source", "urgent": {payment, deadline, new_person, agent_says}, "problems": [{"step","code","message"}]}`. `source` is `set` or `default`. `rail` is the order that Trebi uses, so it is the default when the person set none. A problem is on a step (`step` is its index) or on the person (`step` is -1). The codes are `bad_via`, `delay_down`, `too_many_steps`, `locked_off`, `admin_group`, `bad_group`, `bad_time`, `no_push_plan` (an app step that sends no push: no cloud link or no plan), `no_phone` (the person has no paired phone), and `no_contact` (the person has no address or no id on that channel).
+Read the notification order of one person. The reply is `{"rail": {order, quiet, daily_at, groups}, "source", "urgent": {payment, deadline, new_person, agent_says}, "problems": [{"step","code","message"}]}`. `source` is `set` or `default`. `rail` is the order that Trebi uses, so it is the default when the person set none. A problem is on a step (`step` is its index) or on the person (`step` is -1). The codes are `bad_via`, `delay_down`, `too_many_steps`, `locked_off`, `admin_group`, `bad_group`, `bad_time`, `no_push_plan` (an app step that sends no push: no cloud link or no plan), `no_phone` (the person has no paired device), and `no_contact` (the person has no address or no id on that channel).
 - `workspace` (string, required): workspace name or id.
 - `person` (string, required): the name of the person. Case does not matter.
 
@@ -77,6 +79,17 @@ Send one test message per usable step, or only for `step`. It tests every step a
 - `job` (string, optional): job name.
 - `person` (string, optional): test the order of this person of the workspace.
 - `step` (number, optional): the step index to test.
+
+### settings
+Read what a person gets on the own devices. The reply is `{"answers","quiet":{"from","to","zone"},"devices":[{"id","name","platform","this","in_use","used_at","notify"}]}`. `answers` says that the person gets a notice when an agent answers. A `quiet` of `null` means no quiet hours. The device `local` is this machine.
+- `person` (string, optional): the name of the person. Empty is the owner of this machine.
+
+### settings_set
+Change what a person gets on the own devices. A field that the input does not name keeps its value. The reply is that of `settings`.
+- `person` (string, optional): the name of the person. Empty is the owner of this machine.
+- `answers` (boolean, optional): a notice when an agent answers. A question of an agent always gives one.
+- `quiet` (object, optional): `{from, to, zone?}`, for example `{"from": "22:00", "to": "07:00"}`. `null` turns the quiet hours off.
+- `devices` (array, optional): `[{id, notify}]`, the switch of each device by its id from `settings`.
 
 ## Related guides
 

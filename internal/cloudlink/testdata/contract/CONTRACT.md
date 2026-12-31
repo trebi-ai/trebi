@@ -31,7 +31,8 @@ A network can block the Cloudflare IPs of `trebi.ai` and leave the `workers.dev`
 |---|---|---|
 | `hello` | `hello.v1.json` | `v`, `type`, `caps` |
 | `heartbeat` | `heartbeat.v1.json` | `v`, `type`, `capabilities` |
-| `alert` | `alert.v1.json`, `alert-request.v1.json`, `alert-clients.v1.json`, `alert-silent.v1.json`, `alert-actions.v1.json` | `v`, `type`, `cursor`, `kind`, `summary`, `message_id`, `clients`, `silent`, `actions`, `approval_id`, `badge` |
+| `alert` | `alert.v1.json`, `alert-request.v1.json`, `alert-clients.v1.json`, `alert-silent.v1.json`, `alert-actions.v1.json`, `alert-question-chat.v1.json`, `alert-answer.v1.json` | `v`, `type`, `cursor`, `kind`, `title`, `subtitle`, `summary`, `message_id`, `conversation_id`, `clients`, `silent`, `actions`, `approval_id`, `mail`, `badge` |
+| `alert_withdraw` | `alert-withdraw.v1.json` | `v`, `type`, `cursor`, `clients`, `path`, `badge` |
 | `ack` | `ack.v1.json` | `v`, `type`, `id` |
 | `relay_frame` | `relay-frame.v1.json` | `v`, `type`, `sid`, `bytes` |
 | `relay_close` | `relay-close.v1.json` | `v`, `type`, `sid`, `reason` |
@@ -41,7 +42,7 @@ A network can block the Cloudflare IPs of `trebi.ai` and leave the `workers.dev`
 
 `heartbeat.capabilities` is optional. The daemon sends it on the first heartbeat of a socket and again only when the summary changes. It has `os`, `arch`, `version`, `time_zone`, `harnesses`, and `connectors`. `time_zone` is optional. It is the IANA name of the time zone of the machine, for example `America/Sao_Paulo`. The cloud uses it for the times in alert mail. When it is absent or not valid, the cloud uses UTC. Each harness or connector item has `name`, `state`, and an optional `version`; a connector item also has `type`. A state is `ready`, `missing`, `not_installed`, `off`, `logged_out`, `error`, or `unknown`. The summary has names and states only, never a secret. The cloud keeps the last summary for the roster (see "Machines"). It drops unknown fields, items with a bad name or state, and each value that looks like a secret. It drops a summary of more than 16 KiB.
 
-`hello.caps` is optional. An absent or empty list means no remote MCP and no phone access. The cap `mcp` turns on remote MCP. The cap `mobile` turns on phone access. The cap `shares` turns on live calls of hosted shares. `alert.summary` is notification text, not a run log. `alert.kind` is `approval` or `request` (`alert-request.v1.json`). The cloud sends a push for both kinds. `message_id` is the inbox item id. The daemon stores the item before it sends the frame. The push opens `/inbox/<message_id>` in the app. `clients` is optional (`alert-clients.v1.json`): when it is present, the cloud pushes only to the phones with these client ids, the people of the item. An absent list reaches each phone of the machine. A daemon that names people sends `clients` on each alert frame, also with one id. `silent` is optional (`alert-silent.v1.json`): `true` sends a push with no sound and no banner. The daemon sets it for a step of the order of a person that must not disturb them, for example a group that the person made quiet. `actions` is optional (`alert-actions.v1.json`): `approve` and `deny` are the buttons of the push. The daemon sets it only when those two answer the item. The cloud adds the buttons only to a frame with `clients`, so no other phone gets them. `approval_id` is optional: it is the run approval that the buttons answer. It is absent for a request. `badge` is optional: it is the number of open items of the person. The cloud never gets the answer: the app sends it to the daemon (see "Relay"). `ack.id` is the ingress id. See "Relay" for `relay_frame` and `relay_close`.
+`hello.caps` is optional. An absent or empty list means no remote MCP and no phone access. The cap `mcp` turns on remote MCP. The cap `mobile` turns on phone access. The cap `shares` turns on live calls of hosted shares. `alert.summary` is notification text, not a run log. `alert.kind` is `approval`, `request` (`alert-request.v1.json`), or `answer` (`alert-answer.v1.json`). The cloud sends a push for each kind. An `answer` tells that an agent finished its turn in a chat. It has a `title` and a `conversation_id`, and no `message_id`. `message_id` is the inbox item id. The daemon stores the item before it sends the frame. A `request` with no inbox item has a `conversation_id` and no `message_id`. `title` and `subtitle` are optional: they are the two first lines of the push, and `summary` is its text. When `title` is absent, the cloud writes the title. A push of an `answer` shows only `title` and `subtitle`. `conversation_id` is optional (`alert-question-chat.v1.json`): it is the chat of the alert. The push opens `/chat/<conversation_id>` in the app when it is present, else `/inbox/<message_id>`. A newer push with the same path replaces the older one. `mail` is optional: `false` tells the cloud to send no mail for the alert, because the daemon sends it. The cloud never sends a mail for an `answer`. `clients` is optional (`alert-clients.v1.json`): when it is present, the cloud pushes only to the phones with these client ids, the people of the item. An absent list reaches each phone of the machine. A daemon that names people sends `clients` on each alert frame, also with one id. `silent` is optional (`alert-silent.v1.json`): `true` sends a push with no sound. The daemon sets it for an alert that must not disturb the person, for example in the quiet hours. `actions` is optional (`alert-actions.v1.json`): `approve` and `deny` are the buttons of the push. The daemon sets it only when those two answer the item. The cloud adds the buttons only to a frame with `clients`, so no other phone gets them. `approval_id` is optional: it is the run approval that the buttons answer. It is absent for a request. `badge` is optional: it is the number of open items of the person. The cloud never gets the answer: the app sends it to the daemon (see "Relay"). `alert_withdraw` removes a push that the person does not need any more (`alert-withdraw.v1.json`). `clients` and `path` name the push, and `badge` is the new number of open items. The cloud sends it with no text and no sound, and never sends a mail for it. A cloud that does not know the frame ignores it. `ack.id` is the ingress id. See "Relay" for `relay_frame` and `relay_close`.
 
 ## Socket frames, cloud to daemon
 
@@ -53,6 +54,7 @@ A network can block the Cloudflare IPs of `trebi.ai` and leave the `workers.dev`
 | `relay_frame` | `relay-frame.v1.json` | `v`, `type`, `sid`, `bytes` |
 | `relay_close` | `relay-close.v1.json` | `v`, `type`, `sid`, `reason` |
 | `client_revoked` | `client-revoked.v1.json` | `v`, `type`, `client_id` |
+| `workspace_taken` | `workspace-taken.v1.json` | `v`, `type`, `workspace_id`, `device_id` |
 | `entitlement` | `entitlement.v1.json` | `v`, `type`, `plan`, `features` |
 | `mcp_request` | `mcp-request.v1.json` | `v`, `type`, `id`, `client`, `scope`, `headers`, `body` |
 | `login_return` | `login-return.v1.json` | `v`, `type`, `id`, `state`, `code`, `iss`, `error`, `error_description` |
@@ -140,6 +142,85 @@ A device is one machine. The cloud keeps the roster of the machines of an accoun
 - `POST /v1/workspaces/{id}/move` moves a workspace from the signing machine to the machine `device_id` of the same account. In one batch, the cloud moves the index row of the workspace, its mail address, and each hosted webhook in `hooks` that the signing machine owns. When the signing machine has an index row or an address for the workspace, the row on the target machine is replaced. The reply has the count of rows that moved per table. A retry after a good move answers 200 with zero counts.
 - The move answers 400 `validation` when `device_id` is the signing machine or a hook id is not valid. It answers 404 `not_found` when `device_id` is unknown, removed, or in another account. It answers 409 `not_owner` (`workspace-move-error.v1.json`) when a third machine of the account holds the workspace.
 - `POST /v1/devices` answers 403 `machine_limit` (`machine-limit-error.v1.json`) when the account has as many machines as its plan allows. The enrollment code is then used up. The daemon shows the message.
+
+## Take a workspace
+
+A new machine can take a workspace from a machine that is broken, removed, or offline. The cloud keeps one owner for each workspace that moved or was taken. The mail addresses and the hosted webhooks follow the owner.
+
+| Method | Route | Auth | Body | Reply |
+|---|---|---|---|---|
+| `POST` | `/v1/workspaces/{id}/take` | device signature | `workspace-take-request.v1.json` | `workspace-take-response.v1.json` |
+| `GET` | `/v1/workspaces/taken` | device signature | | `workspaces-taken-response.v1.json` |
+
+- Both routes need a linked machine only. They work also after the plan ends.
+- `hooks` has at most 500 ids of hosted webhooks of the account. The cloud moves only these hooks. A larger workspace sends the request again with the next ids.
+- In one batch, the signing machine becomes the owner, the index rows of the other machines go away, and the addresses and the listed hooks move to the signing machine. When another machine has an address, it replaces the address of the signing machine.
+- A hook that stopped because its machine was removed works again. A hook that the user revoked stays revoked.
+- After the batch, the cloud sends the messages that wait for the old machine to the signing machine. A message that does not fit in the buffer of the signing machine stays where it is. The same request again moves the rest.
+- `from` lists the machines that held the workspace. `addresses`, `hooks`, and `messages` are the counts of what moved. The same request again answers 200 with zero counts.
+- The answer is 404 `not_found` when no backup, index row, address, or owner of the account names the workspace. It is 400 `validation` when an id or the body is not valid.
+- `GET /v1/workspaces/taken` lists each workspace of the account that another machine owns. A machine reads it on link, so that it can stop its own copy of each listed workspace.
+- `workspace_taken` tells the old machine at once, when its socket is open. `device_id` is the new owner.
+- `POST /v1/workspaces/{id}/move` also makes the target machine the owner. It answers 409 `not_owner` when a third machine is the owner.
+- When another machine is the owner, `PUT /v1/workspaces` leaves the workspace out with no error, and `POST /v1/addresses` answers 409 `not_owner`.
+- A machine that leaves the account is no longer an owner.
+
+## Backups
+
+A backup is locked on the machine with a key that only the user has. The cloud stores locked packs for the account and a list of the backups that use them. It cannot read a pack, a name, or a file list. Each machine of the account can read each backup.
+
+The signature does not cover a query or a body. So no route has a query, and the id of a pack is in the path. The id is the SHA-256 of the pack bytes, 64 lowercase hex characters.
+
+Grant `backup` means that the plan has the feature `backup`. Grant `account` means any linked machine, also after the plan ends.
+
+| Method | Route | Grant | Body | Reply |
+|---|---|---|---|---|
+| `POST` | `/v1/backup/packs/check` | `backup` | `backup-check-request.v1.json` | `backup-check-response.v1.json` |
+| `PUT` | `/v1/backup/packs/{id}` | `backup` | the pack bytes | `204` |
+| `GET` | `/v1/backup/packs/{id}` | `account` | | the pack bytes |
+| `GET` | `/v1/backup/pack-list/{after}` | `account` | | `backup-pack-list-response.v1.json` |
+| `PUT` | `/v1/backup/key-check` | `backup` | `{"key_check"}` | `204` |
+| `POST` | `/v1/backup/snapshots` | `backup` | `backup-commit-request.v1.json` | `201 {"id"}`, or `200 {"id"}` for the same id again |
+| `GET` | `/v1/backup/sets` | `account` | | `backup-sets-response.v1.json` |
+| `GET` | `/v1/backup/sets/{set}/snapshots` | `account` | | `backup-snapshots-response.v1.json` |
+| `DELETE` | `/v1/backup/sets/{set}` | `account` | | `204` |
+| `DELETE` | `/v1/backup` | `account` | `{"confirm":"delete all backups"}` | `204` |
+
+- `packs/check` takes at most 1,000 ids and answers the ids that the cloud does not hold. It marks the other packs as used now, so the clean up keeps them for 48 hours.
+- `PUT /v1/backup/packs/{id}` needs a `content-length` of 1 byte to 16 MiB. It answers 204 also when the pack exists.
+- `pack-list/{after}` gives 1,000 packs for each page, in id order. `after` is `start` or the last id of the page before. `next` is the value for the next page, or empty.
+- `key_check` is 32 lowercase hex characters. It proves which key locked the backups and does not give the key. The first value of an account stays until all backups are deleted. A machine sends it before its first commit.
+- A machine sends the packs first and the commit last. A commit with a missing pack changes nothing.
+- `id` of a commit has 1 to 64 characters of `A-Z`, `a-z`, `0-9`, `_`, `.`, and `-`. It is unique in the account.
+- `kind` is `workspace` or `machine`. The set of a workspace is the workspace id. The set of a machine is `machine-<device_id>` of the signing machine.
+- `day` is the local date of the machine. `taken_at` is RFC3339. The cloud keeps it in UTC with whole seconds.
+- `root` is the place of the root piece. `root.pack` must be in `packs`. `packs` has 1 to 5,000 ids with no repeats, and it names each pack that the backup needs.
+- `label` is locked with the key. It is standard base64 of at most 1 KiB.
+- `sets` has each set of the account with its newest backup in `latest`. Each item of `snapshots` has the same fields as `latest`, newest first. An unknown set has no items. `device_last_seen` can be null. `usage.bytes` counts each pack that the cloud holds.
+- A delete removes the backups at once. The clean up removes their packs later, so `usage` goes down later. `DELETE /v1/backup` also removes the key check.
+
+One time each day, the cloud keeps a backup when one line is true, and deletes the others:
+
+- It is younger than 48 hours.
+- It is the newest of its set and `day`, and `day` is in the last 30 days.
+- It is the newest of its set and month, and the month is in the last 12.
+- It is the newest of its set.
+
+Then the cloud deletes each pack that no backup uses and that no check, upload, or commit named in the last 48 hours.
+
+An error is `{"error":{"code","message"}}`. Some codes have more fields.
+
+| Code | Status | More fields | When |
+|---|---|---|---|
+| `backup_required` | 403 | | The plan has no backup |
+| `missing_packs` | 409 | `missing` | A commit names a pack that the cloud does not hold (`backup-missing-error.v1.json`) |
+| `key_mismatch` | 409 | | Another key made the backups of the account, or a commit comes before the key check |
+| `not_owner` | 409 | | Another machine owns the workspace |
+| `quota_exceeded` | 413 | `used`, `quota` | The pack does not fit |
+| `too_large` | 413 | | The pack is above 16 MiB |
+| `pack_mismatch` | 422 | | The bytes do not give the id |
+| `validation` | 400 | | The request is not valid |
+| `not_found` | 404 | | The cloud does not hold the pack |
 
 ## Link by email
 

@@ -1958,6 +1958,39 @@ func TestConnectorsConversations(t *testing.T) {
 	storedKey(t, st, svc, "e1", "r1/e1")
 }
 
+// TestRestoredConnectionIgnoresOldEvents: a connection from a backup stores an
+// event from before the restore, and only a newer one starts work.
+func TestRestoredConnectionIgnoresOldEvents(t *testing.T) {
+	st, ws, svc := openStack(t)
+	ctx := context.Background()
+	r1 := &protocol.Room{ID: "r1", Name: "ops"}
+	ann := &protocol.Sender{ID: "ann", Name: "ann"}
+	makeConvChat(t, ws, svc, []protocol.Event{
+		{ID: "old", Type: "message", TS: "2026-10-01T10:00:00Z", Room: r1, Sender: ann, Text: "deploy"},
+		{ID: "new", Type: "message", TS: "2100-01-01T10:00:00Z", Room: r1, Sender: ann, Text: "deploy"},
+	}, true)
+	backup := filepath.Join(t.TempDir(), "connectors")
+	if err := os.Rename(home.ConnectionsDir(), backup); err != nil {
+		t.Fatal(err)
+	}
+	svc = connectors.New(st, ws, nil)
+	got, err := svc.Adopt(ctx, backup)
+	if err != nil || len(got.Added) != 1 || len(got.Taken) != 0 {
+		t.Fatalf("adopted %+v (err %v)", got, err)
+	}
+	startChat(t, svc)
+	sources := func(query string) string {
+		var ids string
+		_ = st.DB().QueryRow(query).Scan(&ids) // retried until the deadline
+		return ids
+	}
+	waitUntil(t, func() bool { return sources(`SELECT COUNT(*) FROM events WHERE connector='chat'`) == "2" }, "not every event is stored")
+	waitUntil(t, func() bool { return sources(`SELECT COUNT(*) FROM event_outcomes`) != "0" }, "no event has an outcome")
+	if ids := sources(`SELECT group_concat(DISTINCT e.source_id) FROM event_outcomes o JOIN events e ON e.id = o.event_id`); ids != "new" {
+		t.Errorf("the events %q started work, want the new one", ids)
+	}
+}
+
 // TestConnectorsConversationsThreadless proves the lane rule of a channel
 // without threads: a group is one lane with no follow-ups, and a DM keeps
 // its follow-ups (plan A.8).
@@ -2118,51 +2151,8 @@ func TestConnectorsKeyLogin(t *testing.T) {
 // threads feature in the manifest and the live session.
 func startConvChat(t *testing.T, ws *workspaces.Service, svc *connectors.Service, events []protocol.Event, threads bool) {
 	t.Helper()
-	ctx := context.Background()
-	wsPath := filepath.Join(home.Base(), "ws")
-	jobDir := filepath.Join(writeAgent(t, wsPath, "ops"), "deploy")
-	if err := os.MkdirAll(jobDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(jobDir, "JOB.md"), []byte("---\nharness: fake\n---\n\nRun.\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	routingtest.Write(t, wsPath, "chat", routing.File{Mode: routing.ModeOff, Routes: []routing.Route{
-		{Job: "ops/deploy", Gets: routing.GetsEveryMessage, Filter: job.TriggerYAML{Contains: []string{"deploy"}, Replies: "continue"}},
-	}})
-	w, err := ws.Add(ctx, wsPath, "conv-ws")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := ws.RebuildIndex(ctx, w); err != nil {
-		t.Fatal(err)
-	}
-	var features []string
-	if threads {
-		features = []string{manifest.FeatureThreads}
-	}
-	sb := &fakeadapter.Sandbox{
-		Methods:  []protocol.LoginMethod{{ID: "qr", Type: protocol.LoginPhone, Available: true}},
-		Events:   events,
-		LoggedIn: true,
-		Result:   protocol.InitializeResult{Features: features},
-	}
-	path := filepath.Join(t.TempDir(), "sandbox.json")
-	if err := sb.WriteFile(path); err != nil {
-		t.Fatal(err)
-	}
-	e := inline("chat", func(m *manifest.Manifest) {
-		m.Events = &manifest.Events{Protocol: manifest.ProtocolConnector, Command: `"` + os.Args[0] + `"`, Types: []manifest.EventType{{Type: "message"}, {Type: "reaction"}}}
-		m.Channel = &manifest.Channel{Features: features}
-	})
-	e.Inputs = map[string]string{fakeadapter.Env: "sandbox:" + path}
-	if _, err := svc.Create(ctx, e); err != nil {
-		t.Fatal(err)
-	}
-	if err := svc.Start(ctx, "chat"); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = svc.Stop("chat") })
+	makeConvChat(t, ws, svc, events, threads)
+	startChat(t, svc)
 }
 
 // storedKey checks the replies: continue key of a stored event, with the
@@ -2425,3 +2415,57 @@ func TestHeaderModeToken(t *testing.T) {
 type machineServers []harness.MCPServer
 
 func (m machineServers) MachineServers(context.Context) []harness.MCPServer { return m }
+
+func startChat(t *testing.T, svc *connectors.Service) {
+	t.Helper()
+	if err := svc.Start(context.Background(), "chat"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = svc.Stop("chat") })
+}
+
+// makeConvChat makes the connection chat of startConvChat and does not start it.
+func makeConvChat(t *testing.T, ws *workspaces.Service, svc *connectors.Service, events []protocol.Event, threads bool) {
+	t.Helper()
+	ctx := context.Background()
+	wsPath := filepath.Join(home.Base(), "ws")
+	jobDir := filepath.Join(writeAgent(t, wsPath, "ops"), "deploy")
+	if err := os.MkdirAll(jobDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(jobDir, "JOB.md"), []byte("---\nharness: fake\n---\n\nRun.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	routingtest.Write(t, wsPath, "chat", routing.File{Mode: routing.ModeOff, Routes: []routing.Route{
+		{Job: "ops/deploy", Gets: routing.GetsEveryMessage, Filter: job.TriggerYAML{Contains: []string{"deploy"}, Replies: "continue"}},
+	}})
+	w, err := ws.Add(ctx, wsPath, "conv-ws")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.RebuildIndex(ctx, w); err != nil {
+		t.Fatal(err)
+	}
+	var features []string
+	if threads {
+		features = []string{manifest.FeatureThreads}
+	}
+	sb := &fakeadapter.Sandbox{
+		Methods:  []protocol.LoginMethod{{ID: "qr", Type: protocol.LoginPhone, Available: true}},
+		Events:   events,
+		LoggedIn: true,
+		Result:   protocol.InitializeResult{Features: features},
+	}
+	path := filepath.Join(t.TempDir(), "sandbox.json")
+	if err := sb.WriteFile(path); err != nil {
+		t.Fatal(err)
+	}
+	e := inline("chat", func(m *manifest.Manifest) {
+		m.Events = &manifest.Events{Protocol: manifest.ProtocolConnector, Command: `"` + os.Args[0] + `"`, Types: []manifest.EventType{{Type: "message"}, {Type: "reaction"}}}
+		m.Channel = &manifest.Channel{Features: features}
+	})
+	e.Inputs = map[string]string{fakeadapter.Env: "sandbox:" + path}
+	if _, err := svc.Create(ctx, e); err != nil {
+		t.Fatal(err)
+	}
+}
