@@ -5,6 +5,7 @@
 package templates
 
 import (
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"database/sql"
@@ -121,7 +122,7 @@ type Template struct {
 }
 
 // View is the wire form of a template. The steps of each job have the form
-// that the job routes send.
+// that the job routes send, with the fields of StepView.
 type View struct {
 	*Template
 	Jobs []JobView `json:"jobs"`
@@ -130,14 +131,29 @@ type View struct {
 // JobView is one job of a View.
 type JobView struct {
 	Job
-	Steps []job.StepView `json:"steps,omitempty"`
+	Steps []StepView `json:"steps,omitempty"`
+}
+
+// StepView is one step of a JobView. A person reads it before an import, so
+// it has the folder and the env too. The routes of a job leave these out,
+// because there an env value can be private.
+type StepView struct {
+	job.StepView
+	Effort string            `json:"effort"`
+	Cwd    string            `json:"cwd"`
+	Env    map[string]string `json:"env"`
 }
 
 // View returns the wire form of the template.
 func (t *Template) View() View {
 	v := View{Template: t, Jobs: make([]JobView, len(t.Jobs))}
 	for i, j := range t.Jobs {
-		v.Jobs[i] = JobView{Job: j, Steps: (&job.Job{Steps: j.Steps, OnFail: j.OnFail}).StepViews()}
+		v.Jobs[i].Job = j
+		for n, sv := range (&job.Job{Steps: j.Steps, OnFail: j.OnFail}).StepViews() {
+			st := j.Steps[n]
+			sv.Model = cmp.Or(st.Model, st.Harness.Model)
+			v.Jobs[i].Steps = append(v.Jobs[i].Steps, StepView{StepView: sv, Effort: st.Harness.Effort, Cwd: st.Cwd, Env: st.Env})
+		}
 	}
 	return v
 }

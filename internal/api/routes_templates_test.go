@@ -383,12 +383,22 @@ func TestTemplateStepJobRoutes(t *testing.T) {
 		t.Fatalf("after the patch: revision %v -> %v, job %v", before["revision"], after["revision"], got)
 	}
 
-	// The template and the check of its file send the steps as the job routes do. The list leaves them out.
+	// The template and the check of its file send the steps with all that a step runs with. The list leaves them out.
+	if code, body, _ = doJSON(t, "PATCH", jobs+"/weekly"+q, map[string]any{"steps": []any{
+		map[string]any{"id": "a", "run": "date -u", "cwd": "sub", "env": map[string]any{"PATH": "/opt/x"}},
+		map[string]any{"id": "b", "prompt": "Go.", "harness": map[string]any{"name": "codex", "model": "m1", "effort": "high"}},
+	}}); code != 200 {
+		t.Fatalf("patch %d %v", code, body)
+	}
+	_, after, _ = doJSON(t, "GET", base+"/v1/templates/planner"+q, nil)
 	_, chk, _ := doRaw(t, "POST", base+"/v1/templates/sources/check"+q, nil, tplBundle(t, base, wsID, "planner"))
 	staged, _ := chk["template"].(map[string]any)
 	for name, tpl := range map[string]map[string]any{"get": after, "check": staged} {
-		if s := fmt.Sprint(tpl["jobs"]); !strings.Contains(s, "type:command") || !strings.Contains(s, "rules:No retry") {
-			t.Errorf("%s has no step views: %v", name, tpl["jobs"])
+		text := fmt.Sprint(tpl["jobs"])
+		for _, want := range []string{"type:command", "rules:No retry", "cwd:sub", "env:map[PATH:/opt/x]", "harness:codex", "model:m1", "effort:high"} {
+			if !strings.Contains(text, want) {
+				t.Errorf("%s: no %q in %s", name, want, text)
+			}
 		}
 	}
 	if _, body, _ = doJSON(t, "GET", base+"/v1/templates"+q, nil); strings.Contains(fmt.Sprint(body), "date -u") {
