@@ -101,6 +101,7 @@ func RecordsOperations() []manifest.Operation {
 // Tool an MCP tool. A tool that Trebi does not know yet has only a name.
 type StepAction struct {
 	ID, Slug, Title string // the connection
+	Type            string // the catalog entry; empty for a connection of Trebi
 	Op              manifest.Operation
 	Builtin         bool
 	Tool            bool
@@ -135,7 +136,7 @@ func (s *Service) StepAction(wsID, ref, name string) (StepAction, error) {
 		if err != nil {
 			return StepAction{}, fmt.Errorf("this workspace has no connection %s", ref)
 		}
-		out.ID, out.Slug, out.Title = r.ID, r.Slug, cmp.Or(r.Title, r.Slug)
+		out.ID, out.Slug, out.Title, out.Type = r.ID, r.Slug, cmp.Or(r.Title, r.Slug), r.Type
 		out.Op, out.Builtin, ok = r.StepOperation(name)
 		actions = r.stepActions()
 		if !ok && s.mcpTool(r, name) {
@@ -286,6 +287,11 @@ func (a StepAction) inputErrors(st job.Step) []manifest.FieldError {
 		errs = checkToolInput(a.tool, toolArgs(a.Op, in), open)
 	}
 	switch {
+	case a.Type == "browser" && a.Op.Name == "run_script":
+		// Text from a page or a mail must not run as code in the browser of the user.
+		if text, _ := in["script"].(string); open["script"] || strings.Contains(text, "{{") {
+			errs = append(errs, manifest.FieldError{Field: "script", Message: "cannot take a value from the run; put the value in values, and read it as values.<name>"})
+		}
 	case a.ID == job.RecordsConnector:
 		errs = append(errs, recordsErrors(in, open)...)
 	case a.Builtin && a.ID != job.EmailConnector && a.ID != job.NotifyConnector:

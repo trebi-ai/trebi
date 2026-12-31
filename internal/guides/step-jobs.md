@@ -313,6 +313,32 @@ The state of the tool (`on`, `ask`, `off`) applies, as it does for an agent. The
 
 `title` is one line of 120 characters at most. `text` is Markdown. `urgent: true` notifies now; without it, the news goes into the daily email. The step gives `sent` and `ids`. A retry of the step does not notify two times in the same run.
 
+### Read a page behind a login
+
+The connection `browser` runs a script on a page in the browser where the user is logged in. It opens the page in a new tab, and closes that tab at the end.
+
+```yaml
+  - id: orders
+    connection: browser
+    action: run_script
+    inputs:
+      url: https://shop.example.com/orders
+      values: {state: open}
+      script: |
+        if (document.querySelector("form.login")) loginNeeded();
+        return [...document.querySelectorAll(".order")]
+          .filter(o => o.dataset.state === values.state)
+          .map(o => ({id: o.id, text: o.innerText}));
+    outputs:
+      items: {type: list}
+      count: {type: integer}
+```
+
+- A list gives `items` and `count`. An object gives its fields. Another value gives `value`.
+- Put each value of the run in `values`. The script reads it as `values.<name>`. `script` takes no `{{ }}` and no reference, because the text would run as code.
+- `loginNeeded()` stops the script when the page asks for a login. The step then ends with the reason `login` and gets no other try. The owner gets a notice that names the site, and Trebi wakes no agent. After the login, use `trebi runs retry <run>`.
+- A script can click and send, so a script whose end is not known gets no other try, also with `retry`. This is the case when the page changes, the tab or the browser closes, the result is not JSON, or the limit of 120 seconds ends. The program then exits with 76. An error that the script throws follows `retry`.
+
 ### A bad reference
 
 Trebi checks each write to the steps. A step can read only the outputs that an earlier step declares, and the inputs of the job. The daemon refuses a bad reference, and the file does not change:
@@ -457,7 +483,7 @@ trebi runs logs <run> --step upload --try 2 --output
 trebi runs logs <run> --step upload --follow
 ```
 
-`runs steps` lists each step with its status and its tries. A try holds its exit code, its end reason, its error, and the start of its printed output. The end reasons of a try are `exit`, `timeout`, `output`, `match`, `spawn`, `lost`, `kill`, `no_match`, `if`, `bypass`, `child`, `access`, `answered`, `rejected`, `no_answer`, and `no_items`. The last four are of an ask step. `answered`, `rejected`, and `no_answer` are also of an action step that needs an approval. With `access`, `refused` names the connection that the job does not have.
+`runs steps` lists each step with its status and its tries. A try holds its exit code, its end reason, its error, and the start of its printed output. The end reasons of a try are `exit`, `timeout`, `output`, `match`, `spawn`, `lost`, `kill`, `no_match`, `if`, `bypass`, `child`, `access`, `login`, `answered`, `rejected`, `no_answer`, and `no_items`. The last four are of an ask step. `answered`, `rejected`, and `no_answer` are also of an action step that needs an approval. With `login`, a person must log in (see "Read a page behind a login"). With `access`, `refused` names the connection that the job does not have.
 
 `runs logs --step` prints the log of one try. `--try 2` selects the second try. With no `--try`, you get the last try. `--output` prints the printed output in place of the log. `--follow` prints each new line until the run ends.
 

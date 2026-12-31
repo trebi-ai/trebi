@@ -36,12 +36,13 @@ type ActionResult struct {
 	Note          string // the result in the log of the step
 }
 
-// ActionError is a failed action. Final means no other try.
+// ActionError is a failed action. Final means no other try. Login means that
+// a person must log in; it is always final.
 type ActionError struct {
-	Text            string
-	ExitCode        *int
-	TimedOut, Final bool
-	Refused         *AccessEntry // the connection that the job does not have
+	Text                   string
+	ExitCode               *int
+	TimedOut, Final, Login bool
+	Refused                *AccessEntry // the connection that the job does not have
 }
 
 func (e *ActionError) Error() string { return e.Text }
@@ -216,7 +217,10 @@ func (r *stepRun) endAction(ctx context.Context, c ActionCall, row RunStep, note
 	case forced != "":
 		row.final, result = true, row.Error
 	case errors.As(err, &failed):
-		row.final, end.TimedOut, end.Exit = failed.Final, failed.TimedOut, 1
+		row.final, end.TimedOut, end.Exit = failed.Final || failed.Login, failed.TimedOut, 1
+		if failed.Login {
+			forced = StepEndLogin
+		}
 		if failed.ExitCode != nil {
 			end.Exit = *failed.ExitCode
 		}

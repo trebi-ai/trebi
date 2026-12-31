@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
@@ -77,11 +78,28 @@ func (e *CallError) Error() string {
 	return fmt.Sprintf("operation %s failed (exit %d): %s", e.Operation, e.ExitCode, e.Stderr)
 }
 
+// ExitLoginNeeded is the exit code of an operation program that needs a login
+// of a person.
+const ExitLoginNeeded = 77
+
+// LoginNeeded reports whether the program needs a login of a person.
+func (e *CallError) LoginNeeded() bool { return e.ExitCode == ExitLoginNeeded && !e.TimedOut }
+
+// ExitEndUnknown is the exit code of an operation program that cannot tell
+// whether it did its work.
+const ExitEndUnknown = 76
+
+// EndUnknown reports whether the program cannot tell if it did its work.
+func (e *CallError) EndUnknown() bool { return e.ExitCode == ExitEndUnknown && !e.TimedOut }
+
 // maxOpOutput caps the stdout of one call. CallOpts.MaxOutput can raise it.
 const maxOpOutput = 10 << 20
 
 // maxOpStderr caps the stderr text in a CallError.
 const maxOpStderr = 2000
+
+// opStopWait is the time that a stopped program has to clean up.
+const opStopWait = 5 * time.Second
 
 // maxConfirmSummary caps the summary text of a ConfirmError.
 const maxConfirmSummary = 300
@@ -1088,6 +1106,7 @@ func (o *Operations) run(ctx context.Context, kind string, r Resolved, op manife
 	ctx, cancel := context.WithTimeout(ctx, op.EffectiveTimeout())
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, argv[1:]...) //nolint:gosec // argv from a reviewed manifest; no shell
+	cmd.Cancel, cmd.WaitDelay = func() error { return cmd.Process.Signal(syscall.SIGTERM) }, opStopWait
 	cmd.Dir = r.WorkDir()
 	cmd.Env = []string{"PATH=" + path, "HOME=" + os.Getenv("HOME"), "LANG=C.UTF-8", "TMPDIR=" + os.TempDir()}
 	for k, v := range env {
@@ -1139,7 +1158,11 @@ func (o *Operations) callError(ctx context.Context, connID string, op manifest.O
 	if errors.As(err, &ee) {
 		code = ee.ExitCode()
 	}
-	if text == "" {
+	switch {
+	case text != "":
+	case code == ExitLoginNeeded:
+		text = "Log in, then run again."
+	default:
 		text = err.Error()
 	}
 	return &CallError{Operation: op.Name, ExitCode: code, Stderr: text, TimedOut: ctx.Err() != nil}

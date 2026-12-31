@@ -30,6 +30,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/notify"
 	"github.com/trebi-ai/trebi/internal/outbox"
 	"github.com/trebi-ai/trebi/internal/requests"
+	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/storetest"
@@ -1522,6 +1523,64 @@ func TestRunUpdatedTestNoResolve(t *testing.T) {
 	items, err := listAll(t.Context(), svc, alerts.ListOpts{})
 	if router.n != 1 || router.f.RunID != "01REAL" || err != nil || len(items) != 1 || items[0].RunID != "01REAL" || items[0].Done {
 		t.Fatalf("routes=%d failure=%+v items=%+v %v, want one open item for the real run", router.n, router.f, items, err)
+	}
+}
+
+// TestLoginStep: a step that needs a login raises the text of the step and
+// wakes no agent. A login step that the run passed does not count.
+func TestLoginStep(t *testing.T) {
+	t.Parallel()
+	const text = "Log in to shop.example.com in your browser, then run again."
+	for _, tc := range []struct {
+		name   string
+		passed bool // the run goes on after the login step, and another step fails
+	}{{name: "raises a notice"}, {name: "continued", passed: true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			svc, st := testSvc(t, alerts.Options{})
+			router := &passRouter{}
+			svc.SetFailureRouter(router)
+			onFail := ""
+			if tc.passed {
+				onFail = `,"on_fail":"continue"`
+			}
+			exec := func(q string, args ...any) {
+				t.Helper()
+				if _, err := st.DB().Exec(q, args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			exec(`INSERT INTO runs (id, workspace_id, job_id, kind, runtime, status, end_reason, trace_id, started_at, updated_at, steps_json)
+				VALUES ('01RUN', 'ws', 'jb_00000000d1', 'job', 'steps', 'failed', 'step', 't', '2026-12-30T07:00:00Z', '2026-12-30T07:00:04Z', ?)`,
+				`{"steps":[{"id":"orders"`+onFail+`},{"id":"work"}]}`)
+			row := `INSERT INTO run_steps (run_id, step_id, try, idx, type, status, end_reason, error, started_at) VALUES ('01RUN', ?, 1, ?, 'action', 'failed', ?, ?, '2026-12-30T07:00:00Z')`
+			exec(row, "orders", 0, runs.StepEndLogin, text)
+			if tc.passed {
+				exec(row, "work", 1, runs.StepEndExit, "It failed.")
+			}
+			put := func(topic, status, end string) {
+				t.Helper()
+				attrs := map[string]string{"status": status, "end_reason": end, "job_id": "jb_00000000d1", "job_name": "ops/spike",
+					"workspace": "ws", "owner_id": "agt_owner", "kind": "job", "runtime": "steps"}
+				if _, err := st.Append(t.Context(), store.BusEvent{Topic: topic, Entity: "run", EntityID: "01RUN", Action: "updated", Attrs: attrs}); err != nil {
+					t.Fatal(err)
+				}
+				svc.Consume(t.Context())
+			}
+			put("run.failed", "failed", "step")
+			items, err := listAll(t.Context(), svc, alerts.ListOpts{})
+			if err != nil || len(items) != 1 || items[0].AlertKind != string(alerts.KindRunFailed) {
+				t.Fatalf("items %+v %v, want one run_failed", items, err)
+			}
+			it, err := svc.Get(t.Context(), items[0].ID)
+			if err != nil || strings.HasSuffix(it.Body, " failed. "+text) == tc.passed || (router.n == 1) != tc.passed {
+				t.Fatalf("body %q, %d routes, %v", it.Body, router.n, err)
+			}
+			put("run.updated", "complete", "result")
+			if it, err = svc.Get(t.Context(), it.ID); err != nil || !it.Done {
+				t.Fatalf("a complete run left the item open: %+v %v", it, err)
+			}
+		})
 	}
 }
 

@@ -179,11 +179,16 @@ func (s *Service) callEnd(ctx context.Context, c runs.ActionCall, a connectors.S
 		return runs.ActionResult{}, &runs.ActionError{Text: textTooLong, Final: true}
 	case errors.Is(err, requests.ErrPlan):
 		return runs.ActionResult{}, &runs.ActionError{Text: textPlan, Final: true}
-	case errors.As(err, &failed) && failed.ExitCode >= 0 && !failed.TimedOut:
+	case errors.As(err, &failed) && failed.LoginNeeded():
+		return runs.ActionResult{}, &runs.ActionError{Text: failed.Stderr, Login: true, Final: true}
+	case errors.As(err, &failed) && failed.ExitCode >= 0 && !failed.TimedOut && !failed.EndUnknown():
 		return runs.ActionResult{}, &runs.ActionError{Text: failed.Stderr, ExitCode: &failed.ExitCode}
 	case errors.As(err, &failed), ctx.Err() != nil:
 		out := &runs.ActionError{Text: textTimeout, TimedOut: true, Final: !a.CanRepeat()}
-		if a.Tool && ctx.Err() == nil {
+		switch {
+		case failed != nil && failed.EndUnknown():
+			out.Text, out.ExitCode, out.TimedOut = strings.TrimSuffix(failed.Stderr, ".")+".", &failed.ExitCode, false
+		case a.Tool && ctx.Err() == nil:
 			out.Text, out.TimedOut = textLost, false
 		}
 		if out.Final {

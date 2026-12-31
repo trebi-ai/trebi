@@ -57,6 +57,13 @@ func TestStepActionIssues(t *testing.T) {
 			m.Actions = &manifest.Actions{MCP: &manifest.MCPAction{Command: filepath.Join(root, "no-such-server")}}
 		}},
 		{"chat", channel},
+		{"browser", func(m *manifest.Manifest) {
+			run := op("run_script", manifest.OpOn)
+			run.Input = &manifest.InputSchema{Type: "object", Required: []string{"script"}, Properties: map[string]manifest.InputField{
+				"script": {Type: "string"}, "values": {Type: "object"},
+			}}
+			m.Actions = &manifest.Actions{Operations: []manifest.Operation{run}}
+		}},
 		{"own-send", func(m *manifest.Manifest) {
 			channel(m)
 			m.Actions = &manifest.Actions{Operations: []manifest.Operation{op("send", manifest.OpOn)}}
@@ -123,6 +130,9 @@ func TestStepActionIssues(t *testing.T) {
 		{name: "a server that does not answer", connectors: "dead", step: "connection: dead, action: any", want: []string{"steps.a.action step_action/warning"}},
 		{name: "notify needs no entry", step: "connection: notify, action: send, inputs: {title: Done, text: run.date, urgent: true}"},
 		{name: "notify with no title", step: "connection: notify, action: send, inputs: {text: Done}", want: []string{"steps.a.inputs.title step_action_input/error"}},
+		{name: "a script with values", connectors: "browser", step: `connection: browser, action: run_script, inputs: {script: "return values.day", values: {day: run.date}}`},
+		{name: "a script with text of the run", connectors: "browser", step: `connection: browser, action: run_script, inputs: {script: "return '{{ run.date }}'"}`, want: []string{"steps.a.inputs.script step_action_input/error"}},
+		{name: "a script from the run", connectors: "browser", step: "connection: browser, action: run_script, inputs: {script: run.date}", want: []string{"steps.a.inputs.script step_action_input/error"}},
 		{name: "unknown action of records", step: "connection: records, action: drop", want: []string{"steps.a.action step_action/error"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
