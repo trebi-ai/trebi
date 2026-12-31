@@ -20,7 +20,7 @@ import (
 // stepCols is the select list that scanStep reads.
 const stepCols = `SELECT run_id, step_id, try, idx, type, status, end_reason, exit_code, started_at, ended_at, duration_ms,
 	COALESCE(outputs_json,''), error, log_bytes, log_truncated, out_bytes, out_truncated, retry_at, visor_session_id,
-	child_run_id, COALESCE(child_queue_id,''), copied_from, COALESCE(match_json,''), request_id, waiting, held_id, refused_json`
+	child_run_id, COALESCE(child_queue_id,''), copied_from, COALESCE(match_json,''), request_id, waiting, held_id, refused_json, COALESCE(item_json,'')`
 
 // RunSteps lists the tries of the steps of a run, in the order of the plan and
 // of the tries.
@@ -142,16 +142,17 @@ func (s *Service) insertStep(ctx context.Context, row RunStep, ev store.BusEvent
 
 // insertStepTx writes a new step row in the transaction of the caller.
 func insertStepTx(ctx context.Context, tx *sql.Tx, row RunStep) error {
-	args := append(append([]any{row.RunID, row.StepID, row.Try}, stepArgs(row)...), stepJSON(row.Refused))
+	args := append(append([]any{row.RunID, row.StepID, row.Try}, stepArgs(row)...), stepJSON(row.Refused), stepJSON(row.ItemData))
 	_, err := tx.ExecContext(ctx, `INSERT INTO run_steps (run_id, step_id, try, idx, type, status, end_reason, exit_code,
 		started_at, ended_at, duration_ms, outputs_json, error, log_bytes, log_truncated, out_bytes, out_truncated,
-		retry_at, visor_session_id, child_run_id, child_queue_id, copied_from, match_json, request_id, waiting, held_id, refused_json) VALUES (`+inMarks(len(args))+`)`, args...)
+		retry_at, visor_session_id, child_run_id, child_queue_id, copied_from, match_json, request_id, waiting, held_id, refused_json, item_json) VALUES (`+inMarks(len(args))+`)`, args...)
 	return err
 }
 
 // updateStep writes a step row with its bus row in one transaction. It gives
 // sql.ErrNoRows when the row is not there. RecordRefused alone writes
-// refused_json, so a row that the loop holds does not clear it.
+// refused_json, so a row that the loop holds does not clear it. item_json
+// never changes.
 func (s *Service) updateStep(ctx context.Context, row RunStep, ev store.BusEvent) error {
 	_, err := s.st.AppendEntity(ctx, func(tx *sql.Tx) error {
 		args := append(stepArgs(row), row.RunID, row.StepID, row.Try)
@@ -215,10 +216,10 @@ func (s *Service) stepQueueRow(ctx context.Context, row RunStep) (string, bool) 
 
 func scanStep(row rowScanner) (RunStep, error) {
 	var r RunStep
-	var kind, status, end, started, ended, errText, session, retry, outputs, match, refused sql.NullString
+	var kind, status, end, started, ended, errText, session, retry, outputs, match, refused, item sql.NullString
 	err := row.Scan(&r.RunID, &r.StepID, &r.Try, &r.Index, &kind, &status, &end, &r.ExitCode, &started, &ended, &r.DurationMS,
 		&outputs, &errText, &r.LogBytes, &r.LogTruncated, &r.OutBytes, &r.OutTruncated, &retry, &session,
-		&r.ChildRunID, &r.ChildQueueID, &r.CopiedFrom, &match, &r.RequestID, &r.Waiting, &r.HeldID, &refused)
+		&r.ChildRunID, &r.ChildQueueID, &r.CopiedFrom, &match, &r.RequestID, &r.Waiting, &r.HeldID, &refused, &item)
 	if err != nil {
 		return r, err
 	}
@@ -241,6 +242,8 @@ func scanStep(row rowScanner) (RunStep, error) {
 		_ = json.Unmarshal([]byte(match.String), r.Match)
 	}
 	r.Refused = parseRefused(refused.String)
+	_, r.Item = job.SplitItemStepID(r.StepID)
+	_ = json.Unmarshal([]byte(item.String), &r.ItemData) // a row of a step has no item data
 	return r, nil
 }
 
@@ -337,11 +340,15 @@ func failedStep(steps job.Steps, rows []RunStep, live bool) (string, bool) {
 	for _, r := range rows {
 		switch {
 		case r.Status == StepFailed && r.RetryAt == nil:
+			st, _, ok := steps.Get(r.StepID)
+			if !ok && r.Item > 0 {
+				continue // the row of the loop tells about its items
+			}
 			id = r.StepID
-			if st, _, _ := steps.Get(id); st.OnFail != job.OnFailContinue {
+			if st.OnFail != job.OnFailContinue {
 				return id, true
 			}
-		case r.Status == StepRunning:
+		case r.Status == StepRunning && r.Item == 0:
 			running = r.StepID
 		}
 	}

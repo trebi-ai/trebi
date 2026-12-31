@@ -67,6 +67,7 @@ const (
 	StepEndChild   StepEnd = "child"    // the child run failed
 	StepEndAccess  StepEnd = "access"   // Trebi refused a connection that the job does not have; no retry
 	StepEndLogin   StepEnd = "login"    // a site or a service needs a login of a person; no retry
+	StepEndItems   StepEnd = "items"    // an item of the loop failed
 
 	StepEndAnswered StepEnd = "answered"  // a person answered the question
 	StepEndRejected StepEnd = "rejected"  // a person answered Reject
@@ -85,10 +86,22 @@ type MatchResult struct {
 	Command string            `json:"command,omitempty"` // the rendered command, redacted
 }
 
-// RunStep is one try of one step of a run.
+// ItemData is what the rows of a loop hold. The row of an item has its name
+// and its value; the row of the loop has the full length of the list.
+type ItemData struct {
+	Label string `json:"label,omitempty"`
+	Value any    `json:"value,omitempty"`
+	Total int    `json:"total,omitempty"`
+}
+
+// RunStep is one try of one step of a run. A loop has one row, each of its
+// items has one, and each step of an item has its own, with ids such as
+// cause@3.
 type RunStep struct {
 	RunID        string         `json:"run_id"`
 	StepID       string         `json:"step_id"`
+	Item         int            `json:"item,omitempty"` // the item of the step id, from 1
+	ItemData     *ItemData      `json:"item_data,omitempty"`
 	Try          int            `json:"try"`   // 1..n; 0 for a copied row
 	Index        int            `json:"index"` // position in the plan, from 0
 	Type         job.StepType   `json:"type"`
@@ -176,6 +189,16 @@ type StepRunPlan struct {
 	SkipChecks bool     `json:"skip_checks,omitempty"`
 	// Test marks a test of its StopAfter step: a false if: does not skip it.
 	Test bool `json:"test,omitempty"`
+	// Loop is the part of the loop StopAfter that a test runs.
+	Loop *LoopTest `json:"loop,omitempty"`
+}
+
+// LoopTest is a test of one step of a loop for one item. Earlier runs the
+// steps before it in the loop too, for the first item of the list.
+type LoopTest struct {
+	Item    any    `json:"item,omitempty"`
+	Step    string `json:"step"`
+	Earlier bool   `json:"earlier,omitempty"`
 }
 
 // StepSeed holds the typed outputs of the steps before StartAt.
@@ -188,6 +211,7 @@ type StepPlan struct {
 	StopAfter string // "" is the last step
 	Seed      StepSeed
 	SeedRunID string // copy the final rows of the steps before StartAt from this run
+	Loop      *LoopTest
 }
 
 // StepSource loads the current job file of a job and checks its Job steps.
@@ -250,19 +274,17 @@ type stepMove struct {
 	Fault string
 	// Bypass is a check step that a launch with SkipChecks passes.
 	Bypass bool
-	// Scope holds the values that a run move reads.
+	// Scope holds the values that a run move reads, and Rows the rows of the run.
 	Scope stepScope
+	Rows  []RunStep
 	// Note is the first line of the log of the try.
 	Note string
 }
 
-// stepScope holds the values that an if: expression reads. Steps holds the
-// typed outputs of each step that ended, with its status and its exit.
+// stepScope holds the values that a step reads. Steps holds the typed outputs
+// of each step that ended, with its status and its exit.
 type stepScope struct {
-	Inputs  map[string]string
-	Steps   map[string]map[string]any
-	Status  map[string]StepStatus
-	Run     map[string]string
+	job.CommandValues
 	Failing bool
 	Now     time.Time
 }
@@ -399,7 +421,7 @@ func (s *Service) StepRunActive(runID string) bool {
 }
 
 // IfGlobals binds what the if: expression of a step reads: the steps, the
-// inputs and the run of v, then failed(), success() and always(). failing
+// inputs, the run and the item of v, then failed(), success() and always(). failing
 // says whether a step of the run failed before this one.
 func IfGlobals(v job.CommandValues, failing bool) map[string]any {
 	inputs := make(map[string]any, len(v.Inputs))
@@ -407,7 +429,7 @@ func IfGlobals(v job.CommandValues, failing bool) map[string]any {
 		inputs[k] = val
 	}
 	return map[string]any{
-		"steps": v.Steps, "inputs": inputs, "run": v.Run,
+		"steps": v.Steps, "inputs": inputs, "run": v.Run, "item": v.Item,
 		"failed": func() bool { return failing }, "success": func() bool { return !failing }, "always": func() bool { return true },
 	}
 }
@@ -536,7 +558,7 @@ func (s *Service) launchSteps(ctx context.Context, opts LaunchOpts) (*Run, strin
 func newStepRunPlan(j *job.Job, sp *StepPlan, wd string, env map[string]string) StepRunPlan {
 	p := StepRunPlan{Steps: j.Steps, Inputs: j.Inputs, OnFail: j.OnFail, WorkingDir: wd, Env: env}
 	if sp != nil {
-		p.StartAt, p.StopAfter, p.SeedRunID, p.Seed = sp.StartAt, sp.StopAfter, sp.SeedRunID, sp.Seed
+		p.StartAt, p.StopAfter, p.SeedRunID, p.Seed, p.Loop = sp.StartAt, sp.StopAfter, sp.SeedRunID, sp.Seed, sp.Loop
 	}
 	return p
 }
@@ -613,7 +635,9 @@ func (s *Service) recoverStepRun(ctx context.Context, run *Run) error {
 		if row.Status != StepRunning {
 			continue
 		}
-		switch st, _, _ := plan.Steps.Get(row.StepID); st.Type() {
+		switch st := r.stepOf(row); st.Type() {
+		case job.StepEach:
+			continue // the loop goes on from its rows
 		case job.StepPrompt:
 			r.recoverChild(ctx, st, row)
 			continue
@@ -643,7 +667,7 @@ func (s *Service) recoverStepRun(ctx context.Context, run *Run) error {
 // endLostTry ends a running row that no holder runs: from its result file
 // when there is one, else as lost.
 func (s *Service) endLostTry(ctx context.Context, r *stepRun, row RunStep) {
-	st, _, _ := r.plan.Steps.Get(row.StepID)
+	st := r.stepOf(row)
 	res, found, err := stepexec.ReadResult(stepTryPath(row.RunID, row.StepID, row.Try, stepResultSuffix))
 	if err != nil || !found {
 		res = stepexec.Result{StartedAt: row.StartedAt}
@@ -724,9 +748,11 @@ func (r *stepRun) setCurrent(sess *visor.Session) {
 	r.mu.Unlock()
 }
 
-// stepOf gives the plan step of a row.
+// stepOf gives the plan step of a row. A step of a loop has the id of its item.
 func (r *stepRun) stepOf(row RunStep) job.Step {
-	st, _, _ := r.plan.Steps.Get(row.StepID)
+	base, _ := job.SplitItemStepID(row.StepID)
+	st, _, _ := r.plan.Steps.Find(base)
+	st.ID = row.StepID
 	return st
 }
 
@@ -773,9 +799,9 @@ func (r *stepRun) move(ctx context.Context) (stepMove, error) {
 	if err != nil {
 		return stepMove{}, fmt.Errorf("read the steps of run %s: %w", r.run.ID, err)
 	}
-	sc := r.scope(rows)
+	sc := r.scope(rows, "")
 	m := nextMove(r.plan, rows, sc)
-	m.Scope = sc
+	m.Scope, m.Rows = sc, rows
 	return m, nil
 }
 
@@ -836,10 +862,10 @@ func (r *stepRun) failRun(ctx context.Context, err error) {
 	_ = r.svc.Terminate(ctx, r.run.ID, StatusFailed, EndFailed, nil) // the reaper ends a run that stays open
 }
 
-// scope builds the values that an if: expression of the plan reads. The date
-// is in the local time of this machine.
-func (r *stepRun) scope(rows []RunStep) stepScope {
-	v := StepScope(r.run, r.plan.Steps, rows)
+// scope builds the values that the step stepID reads; an empty id is a step
+// at the top. The date is in the local time of this machine.
+func (r *stepRun) scope(rows []RunStep, stepID string) stepScope {
+	v := StepScope(r.run, r.plan.Steps, rows, stepID)
 	// A step that a person typed outputs for has no row: the seed is what
 	// it gave.
 	for id, fields := range r.plan.Seed {
@@ -847,12 +873,11 @@ func (r *stepRun) scope(rows []RunStep) stepScope {
 			v.Steps[id] = fields
 		}
 	}
-	sc := stepScope{Inputs: r.run.Inputs, Steps: v.Steps, Status: map[string]StepStatus{}, Now: time.Now(), Run: v.Run}
-	for _, row := range rows {
-		sc.Status[row.StepID] = row.Status
+	plan := r.plan
+	if loop, item := loopOf(plan.Steps, stepID); item > 0 {
+		plan = itemPlan(plan, loop, item)
 	}
-	sc.Failing = stepFailing(r.plan, rows)
-	return sc
+	return stepScope{CommandValues: v, Now: time.Now(), Failing: stepFailing(plan, rows)}
 }
 
 // stepFailing reports whether a step of the plan failed with no try after it
@@ -870,8 +895,11 @@ func stepFailing(plan StepRunPlan, rows []RunStep) bool {
 }
 
 // globals binds the values of the scope for an if: expression.
-func (sc stepScope) globals() map[string]any {
-	return IfGlobals(job.CommandValues{Inputs: sc.Inputs, Steps: sc.Steps, Run: sc.Run}, sc.Failing)
+func (sc stepScope) globals() map[string]any { return IfGlobals(sc.CommandValues, sc.Failing) }
+
+// stdin gives the values that the inputs of a step read.
+func (r *stepRun) stdin(sc stepScope) job.StdinValues {
+	return job.StdinValues{Inputs: sc.Inputs, Declared: r.plan.Inputs, Steps: sc.Steps, Run: sc.Run, Item: sc.Item}
 }
 
 // nextMove is the decision of the loop from the plan, the rows and the scope.
@@ -978,6 +1006,8 @@ func latestRows(rows []RunStep) map[string]RunStep {
 // step ended and the loop goes on.
 func rowMove(plan StepRunPlan, row RunStep, i int, now time.Time) (stepMove, bool) {
 	switch {
+	case row.Status == StepRunning && plan.Steps[i].Type() == job.StepEach:
+		return stepMove{Kind: moveRun, Step: plan.Steps[i], Index: i, Try: row.Try}, true
 	case row.Status == StepRunning, stepFinal(row):
 		return stepMove{}, false
 	case row.RetryAt.After(now):
@@ -1023,6 +1053,9 @@ func (r *stepRun) runTry(ctx context.Context, m stepMove) bool {
 	st, idx, try, sc := m.Step, m.Index, m.Try, m.Scope
 	now := time.Now().UTC()
 	row := RunStep{RunID: r.run.ID, StepID: st.ID, Try: try, Index: idx, Type: st.Type(), Status: StepRunning, StartedAt: now}
+	if st.Type() == job.StepEach {
+		return r.runEach(ctx, m)
+	}
 	if st.Type() == job.StepPrompt {
 		return r.runPromptTry(ctx, st, idx, try, sc)
 	}
@@ -1373,7 +1406,7 @@ func (r *stepRun) runValueCheck(ctx context.Context, st job.Step, row RunStep, s
 	ok, err := dispatch.EvalExpr(ctx, st.Match, sc.globals())
 	end := time.Now().UTC()
 	row.EndedAt, row.DurationMS = &end, end.Sub(row.StartedAt).Milliseconds()
-	row.Match = &MatchResult{Matched: ok, Vars: st.MatchVars(job.CommandValues{Inputs: sc.Inputs, Steps: sc.Steps, Run: sc.Run})}
+	row.Match = &MatchResult{Matched: ok, Vars: st.MatchVars(sc.CommandValues)}
 	red := r.svc.Redactor(r.run.ID)
 	for ref, v := range row.Match.Vars {
 		row.Match.Vars[ref] = trunc(red.String(v), matchCap)
@@ -1424,12 +1457,20 @@ func retryAt(st job.Step, row RunStep, res stepexec.Result, forced StepEnd, now 
 
 // killLeft ends each row of the run that still runs, after the loop stopped.
 // The child run of a step goes before its row, and the queue row of a Job
-// step or the message of an action step that still waits is cancelled.
+// step or the message of an action step that still waits is cancelled. The row
+// of a step goes first, then the row of its item, then the row of the loop.
 func (r *stepRun) killLeft(ctx context.Context) {
 	rows, err := r.svc.RunSteps(ctx, r.run.ID)
 	if err != nil {
 		return
 	}
+	rank := func(row RunStep) int {
+		if row.Type != job.StepEach {
+			return 0
+		}
+		return 2 - min(row.Item, 1)
+	}
+	slices.SortStableFunc(rows, func(a, b RunStep) int { return rank(a) - rank(b) })
 	for _, row := range rows {
 		if row.Status != StepRunning {
 			continue

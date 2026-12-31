@@ -644,7 +644,7 @@ func (s *Server) pastRunSeed(ctx context.Context, j *job.Job, row workspaces.Job
 	}
 	inputs := map[string]string{}
 	maps.Copy(inputs, prev.Inputs)
-	return runs.StepScope(prev, j.Steps, rows).Steps, inputs, nil
+	return runs.StepScope(prev, j.Steps, rows, "").Steps, inputs, nil
 }
 
 // typeStepInputs puts each given value into the inputs of the job. A typed

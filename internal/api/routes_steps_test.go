@@ -998,6 +998,23 @@ func TestStepRunSendsMessage(t *testing.T) {
 			t.Fatalf("%s: %d messages, want %d", name, n, tc.sent)
 		}
 	}
+	// Each item of a loop sends its own message.
+	f.stepJob(t, "tell-each", `---
+runtime: steps
+steps:
+  - {id: new, run: "echo '{\"items\":[1,2]}'", outputs: {items: {type: list}}}
+  - id: each
+    for_each: steps.new.items
+    steps:
+      - {id: tell, connection: chat, action: send, inputs: {to: friend, text: "Item {{ item }}"}}
+---
+`)
+	if code, run := f.e.do(t, http.MethodPost, "/v1/runs?wait_ms=30000", map[string]any{"workspace": f.ws, "job": "asker/tell-each"}); code != http.StatusCreated || run["status"] != "complete" {
+		t.Fatalf("tell-each: %d %v", code, run)
+	}
+	if n := f.sentMessages(t); n != 3 {
+		t.Fatalf("tell-each: %d messages, want 3", n)
+	}
 }
 
 // TestOperationsListSend: a channel, the Trebi email and the notifications

@@ -105,8 +105,7 @@ func (r *stepRun) actionCall(ctx context.Context, st job.Step, row RunStep) (Act
 	if err != nil {
 		return ActionCall{}, err
 	}
-	sc := r.scope(rows)
-	in, err := st.InputValues(job.StdinValues{Inputs: r.run.Inputs, Declared: r.plan.Inputs, Steps: sc.Steps, Run: sc.Run})
+	in, err := st.InputValues(r.stdin(r.scope(rows, st.ID)))
 	return ActionCall{Run: r.run, Step: st, Try: row.Try, Input: in,
 		AfterTimeout: slices.ContainsFunc(rows, func(b RunStep) bool {
 			return b.StepID == st.ID && b.Try == row.Try-1 && b.EndReason == StepEndTimeout

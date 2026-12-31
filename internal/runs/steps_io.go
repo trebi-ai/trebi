@@ -82,7 +82,7 @@ func PreviewStep(j *job.Job, stepID string, seed StepSeed, inputs map[string]str
 
 // renderStep is the command, the input and the env of one try of a step.
 func renderStep(st job.Step, v job.StdinValues) (tryInput, error) {
-	cmd, err := job.Command(st.Run).Render(job.CommandValues{Inputs: v.Inputs, Steps: v.Steps, Run: v.Run})
+	cmd, err := job.Command(st.Run).Render(job.CommandValues{Inputs: v.Inputs, Steps: v.Steps, Run: v.Run, Item: v.Item})
 	if err != nil {
 		return tryInput{}, err
 	}
@@ -172,7 +172,7 @@ func (s *Service) TestedOutputs(ctx context.Context, jobID string, st job.Step) 
 // command. A raw copy of the printed output serves the outputs of the step,
 // or the match of a check step.
 func (r *stepRun) prepareTry(st job.Step, try int, sc stepScope) (stepexec.Spec, map[string]string, error) {
-	in, err := renderStep(st, job.StdinValues{Inputs: r.run.Inputs, Declared: r.plan.Inputs, Steps: sc.Steps, Run: sc.Run})
+	in, err := renderStep(st, r.stdin(sc))
 	if err != nil {
 		return stepexec.Spec{}, nil, err
 	}

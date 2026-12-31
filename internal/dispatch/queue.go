@@ -419,13 +419,34 @@ func (q *Queue) JoinBatch(ctx context.Context, item *QueueItem, window time.Dura
 // fields of their stored events rows. An event row that is gone keeps only
 // its id and vars.
 func (q *Queue) BatchEvents(ctx context.Context, queueID string) ([]BatchEvent, error) {
+	return q.storedEvents(ctx, `(SELECT event_id, vars_json, added_at FROM event_queue_batch WHERE queue_id=?)`, queueID)
+}
+
+// RunEvents gives the events that started a run: those of its batch row, or
+// its one event with vars. A run with no event gives none.
+func (q *Queue) RunEvents(ctx context.Context, eventID, batchQueueID string, vars map[string]string) ([]BatchEvent, error) {
+	switch {
+	case batchQueueID != "":
+		return q.BatchEvents(ctx, batchQueueID)
+	case eventID == "":
+		return nil, nil
+	}
+	b, err := json.Marshal(vars)
+	if err != nil {
+		return nil, err
+	}
+	return q.storedEvents(ctx, `(SELECT ? AS event_id, ? AS vars_json, '' AS added_at)`, eventID, string(b))
+}
+
+// storedEvents joins the ids and the vars of the query from with the stored
+// events.
+func (q *Queue) storedEvents(ctx context.Context, from string, args ...any) ([]BatchEvent, error) {
 	rows, err := q.st.DB().QueryContext(ctx, `SELECT b.event_id, COALESCE(b.vars_json,''), b.added_at,
 		COALESCE(e.connector,''), COALESCE(e.received_at,''), COALESCE(e.sender,''), COALESCE(e.room,''),
 		COALESCE(e.thread,''), COALESCE(e.text,''), COALESCE(e.summary,''), COALESCE(e.raw_json,'')
-		FROM event_queue_batch b LEFT JOIN events e ON e.id = b.event_id
-		WHERE b.queue_id=? ORDER BY b.added_at, b.event_id`, queueID)
+		FROM `+from+` b LEFT JOIN events e ON e.id = b.event_id ORDER BY b.added_at, b.event_id`, args...)
 	if err != nil {
-		return nil, fmt.Errorf("batch events of %s: %w", queueID, err)
+		return nil, fmt.Errorf("events of %v: %w", args[0], err)
 	}
 	defer rows.Close()
 	var out []BatchEvent
