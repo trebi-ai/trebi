@@ -170,6 +170,9 @@ type StepsSummary struct {
 	RetriedTry   int    `json:"retried_try,omitempty"`
 	NotNeeded    int    `json:"not_needed,omitempty"`  // planned steps with no row after the run ended
 	CheckIndex   int    `json:"check_index,omitempty"` // the check or the ask step that ended the run as skipped, 1-based
+	Item         int    `json:"item,omitempty"`        // the running item of the current step, 1-based
+	Items        int    `json:"items,omitempty"`       // the items of the current or the failed loop
+	ItemsFailed  int    `json:"items_failed,omitempty"`
 }
 
 // StepRunPlan is the snapshot of the steps at launch. It lives in
@@ -534,7 +537,7 @@ func (s *Service) launchSteps(ctx context.Context, opts LaunchOpts) (*Run, strin
 	// The rows of the steps before StartAt must be there before the loop
 	// reads them: an if: of a step reads their outputs.
 	if err == nil && plan.SeedRunID != "" {
-		err = s.copySeedRows(ctx, run.ID, plan.SeedRunID, plan)
+		err = s.copySeedRows(ctx, run, plan.SeedRunID, plan)
 	}
 	if err != nil {
 		_ = s.TerminateTurn(ctx, run.ID, run.TurnCount, StatusFailed, EndLaunch, nil) // the write error is the one to report

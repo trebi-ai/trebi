@@ -794,7 +794,12 @@ func (s *Server) handleRunSteps(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "not_found", "run not found")
 		return
 	}
-	views, err := s.runs.StepViews(ctx, run)
+	item, err := strconv.Atoi(cmp.Or(r.URL.Query().Get("item"), "0"))
+	if err != nil || item < 0 {
+		writeErr(w, http.StatusBadRequest, "validation", "use item <number>")
+		return
+	}
+	views, err := s.runs.StepViews(ctx, run, item)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
 		return
@@ -857,7 +862,8 @@ func (s *Server) handleRunStepLog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if plan, _ := s.runs.RunStepPlan(r.Context(), id); plan != nil {
-		if _, _, ok := plan.Steps.Get(step); !ok {
+		base, item := job.SplitItemStepID(step)
+		if _, loop, ok := plan.Steps.Find(base); !ok || item == 0 && loop.ID != "" {
 			writeErr(w, http.StatusNotFound, "not_found", "step "+step+" not found")
 			return
 		}

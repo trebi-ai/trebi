@@ -125,6 +125,11 @@ func (r *stepRun) runEach(ctx context.Context, m stepMove) (stopped bool) {
 	return r.endLoop(ctx, m, row, latest)
 }
 
+// itemRows gives the rows of one item.
+func itemRows(rows []RunStep, item int) []RunStep {
+	return slices.DeleteFunc(slices.Clone(rows), func(r RunStep) bool { return r.Item != item })
+}
+
 // loopTotal is the number of items that a run takes of the list of a loop.
 func loopTotal(loop job.Step, row RunStep) int {
 	if row.ItemData == nil {
@@ -206,7 +211,7 @@ func (r *stepRun) moveItem(ctx context.Context, m stepMove, row RunStep) bool {
 	case StatusSkipped:
 		return r.endEach(ctx, row, true, StepSkipped, StepEndNoMatch, "")
 	}
-	id, _ := failedStep(plan.Steps, m.Rows, false)
+	id, _ := failedStep(plan.Steps, itemRows(m.Rows, row.Item), false)
 	return r.endEach(ctx, row, true, StepFailed, latest[id].EndReason, latest[id].Error)
 }
 
@@ -259,6 +264,24 @@ func (r *stepRun) endLoop(ctx context.Context, m stepMove, row RunStep, latest m
 		text = fmt.Sprintf(eachFailText, failed, total)
 	}
 	return r.endEach(ctx, row, true, StepFailed, end, text)
+}
+
+// FirstFailedItem gives the row of the first item of loop that failed, with
+// the step that failed in it and the last row of that step. It is false when
+// no item failed.
+func FirstFailedItem(loop job.Step, rows []RunStep) (item RunStep, st job.Step, row RunStep, ok bool) {
+	latest := latestRows(rows)
+	for n := 1; n <= loopTotal(loop, latest[loop.ID]); n++ {
+		item, has := latest[job.ItemStepID(loop.ID, n)]
+		if !has || itemState(item) != "failed" {
+			continue
+		}
+		steps := itemPlan(StepRunPlan{}, loop, n).Steps
+		id, failed := failedStep(steps, itemRows(rows, n), false)
+		st, _, _ := steps.Get(id)
+		return item, st, latest[id], failed
+	}
+	return RunStep{}, job.Step{}, RunStep{}, false
 }
 
 // itemState is the state of an item that ended: done, skipped or failed.

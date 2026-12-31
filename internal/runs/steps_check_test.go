@@ -81,7 +81,7 @@ func TestValueCheckStep(t *testing.T) {
 			if row.Type != job.StepCheck || row.Try != 1 || row.Status != tc.status || row.EndReason != tc.end || row.ExitCode != nil {
 				t.Fatalf("row: %+v", row)
 			}
-			views, err := svc.StepViews(context.Background(), done)
+			views, err := svc.StepViews(context.Background(), done, 0)
 			if err != nil || views[0].Summary != tc.gives || views[1].Summary != tc.summary {
 				t.Fatalf("views: %+v, err %v", views, err)
 			}

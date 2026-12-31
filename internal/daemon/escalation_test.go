@@ -284,6 +284,49 @@ func TestRouteFailureSteps(t *testing.T) {
 	}
 }
 
+// TestRouteFailureLoop: the message about a failed loop names its first failed
+// item and the step that failed in it, with the log of that item.
+func TestRouteFailureLoop(t *testing.T) {
+	f := newEscalationFixture(t)
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if _, err := f.st.DB().Exec(`INSERT INTO runs (id,workspace_id,job_id,kind,status,end_reason,trace_id,started_at,updated_at,runtime,steps_json)
+		VALUES ('loop-fail',?,?,'job','failed','step','t',?,?,'steps',?)`, f.wsID, f.jobID, now, now,
+		`{"steps":[{"id":"each","name":"Handle each problem","for_each":"steps.new.items","steps":[{"id":"cause","name":"Find the cause","run":"exit 1"}]}]}`); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct{ id, typ, status, end, text, item string }{
+		{"each", "each", "failed", "items", "1 of 2 items failed", `{"total":2}`},
+		{"each@1", "each", "ok", "exit", "", `{"label":"Acme"}`},
+		{"cause@1", "command", "ok", "exit", "", ""},
+		{"each@2", "each", "failed", "exit", "The step failed", `{"label":"Blue"}`},
+		{"cause@2", "command", "failed", "exit", "The step failed", ""},
+	} {
+		if _, err := f.st.DB().Exec(`INSERT INTO run_steps (run_id, step_id, try, idx, type, status, end_reason, started_at, ended_at, error, item_json)
+			VALUES ('loop-fail', ?, 1, 0, ?, ?, ?, ?, ?, ?, ?)`, row.id, row.typ, row.status, row.end, now, now, row.text, store.NullStr(row.item)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(home.RunLogDir("loop-fail"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(home.RunStepLogPath("loop-fail", "cause@2", 1), []byte("no disk\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sendStepFailure(t, f, "loop-fail", 1)
+	var prompt string
+	if err := f.st.DB().QueryRow(`SELECT prompt FROM event_queue WHERE event_id=?`, "escalation:"+f.jobID+":loop-fail").Scan(&prompt); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"Failed loop: Handle each problem (each), 1 of 2 items failed\nFirst failed item: 2, Blue\nFailed step: Find the cause (cause@2), try 1 of 1\n",
+		"End reason: exit\n", "Error: The step failed\n", "no disk", "To start again at this loop, with the failed items only: trebi runs retry loop-fail --from each",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("prompt has no %q:\n%s", want, prompt)
+		}
+	}
+}
+
 // TestRouteFailureStepsOnce: two run.failed frames of one step run wake the
 // owner one time.
 func TestRouteFailureStepsOnce(t *testing.T) {

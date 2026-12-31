@@ -182,7 +182,7 @@ type jobFiles interface {
 type runFinder interface {
 	FirstRunSince(ctx context.Context, jobID string, since time.Time, excludeRunID string) (*runs.Run, error)
 	Get(ctx context.Context, id string) (*runs.Run, error)
-	StepViews(ctx context.Context, run *runs.Run) ([]runs.RunStepView, error)
+	StepViews(ctx context.Context, run *runs.Run, item int) ([]runs.RunStepView, error)
 }
 
 // busAppender writes a row change and its bus frame in one transaction.
@@ -502,16 +502,24 @@ func (s *Service) checkRun(ctx context.Context, c Change) *CheckRun {
 	if len(c.StepIDs) == 0 {
 		return cr
 	}
-	views, err := s.runs.StepViews(ctx, run)
+	views, err := s.runs.StepViews(ctx, run, 0)
 	if err != nil {
 		return cr
 	}
 	for _, v := range views {
-		if slices.Contains(c.StepIDs, v.Step) {
+		if slices.Contains(c.StepIDs, v.Step) || slices.ContainsFunc(v.Items, c.inItem) {
 			cr.Steps = append(cr.Steps, CheckStep{Step: v.Step, Name: v.Name, Status: string(v.Status), Tries: len(v.Tries)})
 		}
 	}
 	return cr
+}
+
+// inItem reports whether an item of a loop ran a step that c changed.
+func (c Change) inItem(item runs.RunItemView) bool {
+	return slices.ContainsFunc(item.Steps, func(st runs.RunItemStep) bool {
+		id, _ := job.SplitItemStepID(st.Step)
+		return slices.Contains(c.StepIDs, id)
+	})
 }
 
 // openAfter lists the open changes of the same job that are newer than c, oldest first.

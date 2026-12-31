@@ -291,7 +291,7 @@ func TestActionStep(t *testing.T) {
 			if strings.Contains(log+out, "chat-secret-1") || strings.Contains(log, "Disk full") {
 				t.Fatalf("the files show a secret or an input value:\n%s\n%s", log, out)
 			}
-			views, err := p.svc.StepViews(context.Background(), done)
+			views, err := p.svc.StepViews(context.Background(), done, 0)
 			if err != nil {
 				t.Fatal(err)
 			}

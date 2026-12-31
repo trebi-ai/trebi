@@ -3,6 +3,7 @@ package runs_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -71,6 +72,8 @@ func TestEachStep(t *testing.T) {
 		run          runs.Status
 		log          string
 		total        int
+		before       string       // a step before the loop
+		itemEnd      runs.StepEnd // of the last item
 	}{
 		{name: "all done", keys: `label: "{{ item.org }}"`,
 			steps: func(ran string) []string {
@@ -114,6 +117,10 @@ func TestEachStep(t *testing.T) {
 			},
 			ran: "Acme Acme next", done: 1, items: []string{`Item 1 done {"next":{},"work":{}}`},
 			status: runs.StepOK, end: runs.StepEndExit, run: runs.StatusComplete, total: 1},
+		{name: "a step before the loop that failed", list: `[{"org":"Acme"}]`, before: "id: old\n    run: exit 3\n    on_fail: continue",
+			steps: func(ran string) []string { return []string{markStep(ran, "sleep 9") + "\n  timeout: 200ms"} },
+			ran:   "Acme", failed: 1, items: []string{`Item 1 failed {"work":{}}`},
+			status: runs.StepFailed, end: runs.StepEndItems, text: "1 of 1 items failed", run: runs.StatusFailed, itemEnd: runs.StepEndTimeout, total: 1},
 		{name: "an empty list", list: `[]`,
 			steps:  func(ran string) []string { return []string{markStep(ran, "true")} },
 			status: runs.StepOK, end: runs.StepEndExit, run: runs.StatusComplete},
@@ -137,7 +144,11 @@ func TestEachStep(t *testing.T) {
 			if tc.list == "" {
 				tc.list = threeOrgs
 			}
-			svc, _, _ := stepsFixture(t, stepJobs{"demo": eachJob(tc.list, tc.keys, tc.steps(ran)...)})
+			text := eachJob(tc.list, tc.keys, tc.steps(ran)...)
+			if tc.before != "" {
+				text = strings.Replace(text, "steps:\n", "steps:\n  - "+tc.before+"\n", 1)
+			}
+			svc, _, _ := stepsFixture(t, stepJobs{"demo": text})
 			run := waitTerminal(t, svc, launchSteps(t, svc, "demo").ID)
 			row := stepOne(t, svc, run.ID, "each")
 			done, failed, items := eachResults(t, row)
@@ -146,6 +157,9 @@ func TestEachStep(t *testing.T) {
 			}
 			if done != tc.done || failed != tc.failed || !slices.Equal(items, tc.items) || row.ItemData.Total != tc.total {
 				t.Fatalf("done %v, failed %v, total %d, items %q", done, failed, row.ItemData.Total, items)
+			}
+			if tc.itemEnd != "" && stepOne(t, svc, run.ID, fmt.Sprintf("each@%d", tc.total)).EndReason != tc.itemEnd {
+				t.Fatalf("rows: %+v", stepRows(t, svc, run.ID))
 			}
 			b, _ := os.ReadFile(ran) // a missing file is no work
 			if got := strings.Join(strings.Fields(string(b)), " "); got != tc.ran {
@@ -399,5 +413,108 @@ func TestEachStepApproval(t *testing.T) {
 	}
 	if calls := act.done(); len(calls) != 1 || calls[0].Step.ID != "act@2" || calls[0].Input["title"] != "Blue" {
 		t.Fatalf("calls: %+v", calls)
+	}
+}
+
+// TestRetryFromItems: a retry at a loop runs only the items that did not end
+// well. A failed item goes on at its failed step.
+func TestRetryFromItems(t *testing.T) {
+	const list, other = `[{"org":"Acme","n":1},{"org":"Blue","n":2},{"org":"Core","n":3}]`, `[{"org":"Ajax","n":1},{"org":"Blue","n":2},{"org":"Core","n":3}]`
+	for _, tc := range []struct {
+		name  string
+		work  string // what the second step does after its echo
+		from  string
+		stop  bool // a person stops the first run in item 2
+		edit  func(text string) string
+		first string
+		want  string
+		sum   string // of the new run
+	}{
+		{name: "the failed item", work: `test {{ item.n }} != 2 || test -f fixed`,
+			first: "look1 Acme look2 Blue look3 Core", want: "Blue", sum: "3 done, 0 failed"},
+		{name: "the items after a stop", work: `if test {{ item.n }} = 2; then while [ ! -f fixed ]; do sleep 0.02; done; fi`, stop: true,
+			first: "look1 Acme look2 Blue", want: "Blue look3 Core", sum: "3 done, 0 failed"},
+		{name: "an item with a new value", work: `test {{ item.n }} != 2 || test -f fixed`,
+			edit:  func(text string) string { return strings.Replace(text, "steps.new.items", "steps.new.other", 1) },
+			first: "look1 Acme look2 Blue look3 Core", want: "look1 Ajax Blue", sum: "3 done, 0 failed"},
+		{name: "a loop with no failed item", work: "true", from: "each",
+			first: "look1 Acme look2 Blue look3 Core", want: "look1 Acme look2 Blue look3 Core", sum: "3 done, 0 failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, ctx := t.TempDir(), context.Background()
+			ran, fixed := filepath.Join(dir, "ran"), filepath.Join(dir, "fixed")
+			text := eachJob(list+`,"other":`+other, `label: "{{ item.org }}"`,
+				"id: look\n  run: echo look{{ item.n }} | tee -a "+ran, markStep(ran, strings.ReplaceAll(tc.work, "fixed", fixed)))
+			jobs := stepJobs{"demo": strings.Replace(text, "{items: {type: list, required: true}}", "{items: {type: list}, other: {type: list}}", 1)}
+			svc, _, _ := stepsFixture(t, jobs)
+			did := func() string {
+				b, err := os.ReadFile(ran)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_ = os.Remove(ran) // the next run writes a new file
+				return strings.Join(strings.Fields(string(b)), " ")
+			}
+			run := launchSteps(t, svc, "demo")
+			if tc.stop {
+				waittest.Until(t, "item 2 to work", func() bool {
+					b, _ := os.ReadFile(ran) // no file yet
+					return strings.Contains(string(b), "Blue")
+				})
+				if err := svc.Kill(ctx, run.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			prev := waitTerminal(t, svc, run.ID)
+			if got := did(); got != tc.first {
+				t.Fatalf("the first run did %q, want %q", got, tc.first)
+			}
+			openGate(t, fixed)
+			if tc.edit != nil {
+				jobs["demo"] = tc.edit(jobs["demo"])
+			}
+			next, err := svc.RetryFrom(ctx, prev, tc.from, retryBase(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			done := waitTerminal(t, svc, next.ID)
+			if got := did(); got != tc.want || done.Status != runs.StatusComplete || done.FromStep != "each" {
+				t.Fatalf("the retry did %q, want %q: %s from %q", got, tc.want, done.Status, done.FromStep)
+			}
+			views, err := svc.StepViews(ctx, done, 0)
+			if err != nil || views[1].Summary != tc.sum || len(views[1].Items) != 3 || views[1].Items[2].Name != "Core" || views[1].Items[2].Status != runs.StepOK {
+				t.Fatalf("view %+v, %v", views[1], err)
+			}
+		})
+	}
+}
+
+// TestRetryOfRetryItems: the second retry keeps the item of the first run,
+// with its printed output. A step of a loop is no start.
+func TestRetryOfRetryItems(t *testing.T) {
+	ctx, fixed := context.Background(), filepath.Join(t.TempDir(), "fixed")
+	svc, _, _ := stepsFixture(t, stepJobs{"demo": eachJob(`[{"n":1},{"n":2}]`, "", "id: work\n  run: echo work{{ item.n }}; test {{ item.n }} != 2 || test -f "+fixed)})
+	run := waitTerminal(t, svc, launchSteps(t, svc, "demo").ID)
+	if s := run.Steps; s.FailedStep != "each" || s.Items != 2 || s.ItemsFailed != 1 || s.Item != 0 {
+		t.Fatalf("summary: %+v", s)
+	}
+	for i := range 2 {
+		if i == 1 {
+			openGate(t, fixed)
+		}
+		next, err := svc.RetryFrom(ctx, run, "", retryBase(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		run = waitTerminal(t, svc, next.ID)
+	}
+	views, err := svc.StepViews(ctx, run, 1)
+	if err != nil || run.Status != runs.StatusComplete || len(views) != 1 || views[0].Status != runs.StepCopied || views[0].Tries[0].Stdout != "work1\n" {
+		t.Fatalf("run %s, view %+v, %v", run.Status, views, err)
+	}
+	for _, id := range []string{"work", "work@2"} {
+		if _, err := svc.RetryFrom(ctx, run, id, retryBase(t)); !errors.Is(err, runs.ErrStepInLoop) || !strings.Contains(err.Error(), "Start at the loop step each.") {
+			t.Fatalf("a retry from %s: %v", id, err)
+		}
 	}
 }

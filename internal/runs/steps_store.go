@@ -25,7 +25,7 @@ const stepCols = `SELECT run_id, step_id, try, idx, type, status, end_reason, ex
 // RunSteps lists the tries of the steps of a run, in the order of the plan and
 // of the tries.
 func (s *Service) RunSteps(ctx context.Context, runID string) ([]RunStep, error) {
-	out, err := s.stepsOf(ctx, []string{runID})
+	out, err := s.stepsOf(ctx, []string{runID}, "")
 	return out[runID], err
 }
 
@@ -100,7 +100,7 @@ func (s *Service) fillStepSummaries(ctx context.Context, list []*Run) error {
 	if err != nil {
 		return err
 	}
-	rows, err := s.stepsOf(ctx, ids)
+	rows, err := s.stepsOf(ctx, ids, `AND (type = '`+string(job.StepEach)+`' OR step_id NOT LIKE '%@%')`) // not the steps of an item
 	if err != nil {
 		return err
 	}
@@ -248,13 +248,13 @@ func scanStep(row rowScanner) (RunStep, error) {
 }
 
 // stepsOf lists the rows of each run of ids, in the order of the plan and of
-// the tries. A run with no rows has no entry.
-func (s *Service) stepsOf(ctx context.Context, ids []string) (map[string][]RunStep, error) {
+// the tries. A run with no rows has no entry. and is one more condition, or "".
+func (s *Service) stepsOf(ctx context.Context, ids []string, and string) (map[string][]RunStep, error) {
 	out := map[string][]RunStep{}
 	if len(ids) == 0 {
 		return out, nil
 	}
-	rows, err := s.st.DB().QueryContext(ctx, stepCols+` FROM run_steps WHERE run_id IN (`+inMarks(len(ids))+`) ORDER BY run_id, idx, try`, idArgs(ids)...)
+	rows, err := s.st.DB().QueryContext(ctx, stepCols+` FROM run_steps WHERE run_id IN (`+inMarks(len(ids))+`) `+and+` ORDER BY run_id, idx, try`, idArgs(ids)...)
 	if err != nil {
 		return nil, fmt.Errorf("step rows: %w", err)
 	}
@@ -313,6 +313,7 @@ func stepsSummary(plan StepRunPlan, rows []RunStep, status Status) StepsSummary 
 		switch {
 		case row.Status == StepRunning || (row.Status == StepFailed && row.RetryAt != nil):
 			sum.CurrentIndex, sum.CurrentName = i+1, stepLabel(st)
+			sum.countItems(st, latest)
 			if row.Try > 1 {
 				sum.RetriedName, sum.RetriedTry = sum.CurrentName, row.Try
 			}
@@ -325,6 +326,7 @@ func stepsSummary(plan StepRunPlan, rows []RunStep, status Status) StepsSummary 
 	if id, ok := failedStep(plan.Steps, rows, status.IsTerminal()); ok {
 		if st, i, found := plan.Steps.Get(id); found {
 			sum.FailedIndex, sum.FailedName = i+1, stepLabel(st)
+			sum.countItems(st, latest)
 		}
 		sum.FailedStep, sum.FailedTries = id, latest[id].Try
 	}
@@ -332,6 +334,22 @@ func stepsSummary(plan StepRunPlan, rows []RunStep, status Status) StepsSummary 
 		sum.CheckIndex = i + 1
 	}
 	return sum
+}
+
+// countItems sets the item counts from the rows of the loop st. A step of
+// another type has none.
+func (sum *StepsSummary) countItems(st job.Step, latest map[string]RunStep) {
+	sum.Item, sum.Items, sum.ItemsFailed = 0, loopTotal(st, latest[st.ID]), 0
+	for n := 1; n <= sum.Items; n++ {
+		switch row, has := latest[job.ItemStepID(st.ID, n)]; {
+		case !has:
+			return
+		case row.Status == StepRunning:
+			sum.Item = n
+		case itemState(row) == "failed":
+			sum.ItemsFailed++
+		}
+	}
 }
 
 // failedStep is FirstFailedStep. A running row counts only when live is set.

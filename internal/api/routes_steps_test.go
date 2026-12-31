@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -43,6 +44,7 @@ type stepRow struct {
 	exit        *int
 	ended       bool
 	match       string // the JSON of the match result of a check
+	item        string // the JSON of the data of an item
 }
 
 // sseStream reads one SSE answer until it ends.
@@ -499,6 +501,7 @@ func TestRunStepsView(t *testing.T) {
 	if steps = m["steps"].([]any); steps[1].(map[string]any)["status"] != "not_run" {
 		t.Fatalf("after the run: %v", m)
 	}
+	a.checkLoopView(t)
 	// A prompt run has no steps.
 	a.seedRun(t, "01PROMPT", a.jobID(t, "nightly"), "job", "failed", "sentinel", nil)
 	code, m, _ = a.call(t, "GET", "/v1/runs/01PROMPT/steps", nil)
@@ -536,6 +539,71 @@ func TestRunStepsView(t *testing.T) {
 	if help == nil || help["agent"] != "ops" || help["text"] != "The dump failed: the disk is full.\nDrop the old files." ||
 		help["status"] != "complete" || help["run_id"] != "01HELP" || help["cost_usd"] != 0.5 {
 		t.Fatalf("the help run: %v", m["help"])
+	}
+}
+
+// loopRun is a run whose loop has three items: one is done, one failed at its
+// last step, and one did not start.
+func (a *stepAPI) loopRun(t *testing.T, id string) {
+	t.Helper()
+	plan := planJSON(t, a.stepJob(t, "loop-"+strings.ToLower(id), `---
+runtime: steps
+steps:
+  - {id: new, run: echo, outputs: {items: {type: list}}}
+  - id: each
+    for_each: steps.new.items
+    on_item_fail: stop
+    steps:
+      - {id: cause, name: Find the cause, run: echo}
+      - {id: tell, run: echo}
+---
+`))
+	a.seedRun(t, id, a.jobID(t, "loop-"+strings.ToLower(id)), "job", "failed", "step", map[string]any{"runtime": "steps", "steps_json": plan})
+	step := func(step string, idx int, status string) stepRow {
+		return stepRow{step: step, try: 1, idx: idx, typ: "command", status: status, end: "exit", ended: true}
+	}
+	a.seedSteps(t, id, step("new", 0, "ok"),
+		stepRow{step: "each", try: 1, idx: 1, typ: "each", status: "failed", end: "items", ended: true, item: `{"total":3}`},
+		stepRow{step: "each@1", try: 1, idx: 1, typ: "each", status: "ok", end: "exit", ended: true, item: `{"label":"Acme","value":{"org":"Acme"}}`},
+		step("cause@1", 0, "ok"), step("tell@1", 1, "ok"),
+		stepRow{step: "each@2", try: 1, idx: 1, typ: "each", status: "failed", end: "exit", ended: true, item: `{"label":"Blue","value":{"org":"Blue"}}`},
+		step("cause@2", 0, "ok"), step("tell@2", 1, "failed"))
+	writeFile(t, home.RunStepLogPath(id, "cause@2", 1), "cause of Blue\n")
+	writeFile(t, home.RunStepOutPath(id, "cause@2", 1), "printed for Blue\n")
+}
+
+// checkLoopView checks the short items of a loop, and the full steps of one item.
+func (a *stepAPI) checkLoopView(t *testing.T) {
+	t.Helper()
+	a.loopRun(t, "01LOOP")
+	_, m, _ := a.call(t, "GET", "/v1/runs/01LOOP/steps", nil)
+	loop := m["steps"].([]any)[1].(map[string]any)
+	var items []string
+	for _, v := range loop["items"].([]any) {
+		it := v.(map[string]any)
+		var steps []string
+		for _, s := range it["steps"].([]any) {
+			st := s.(map[string]any)
+			steps = append(steps, fmt.Sprintf("%s=%s", st["step"], st["status"]))
+		}
+		items = append(items, fmt.Sprintf("%v %s %s at %q %v", it["item"], it["name"], it["status"], it["at_step"], steps))
+	}
+	want := []string{`1 Acme ok at "" [cause@1=ok tell@1=ok]`, `2 Blue failed at "tell" [cause@2=ok tell@2=failed]`, `3  not_run at "" []`}
+	if len(m["steps"].([]any)) != 2 || loop["items_total"] != float64(3) || !slices.Equal(items, want) {
+		t.Fatalf("the loop: total %v, items %q", loop["items_total"], items)
+	}
+	_, m, _ = a.call(t, "GET", "/v1/runs/01LOOP/steps?item=2", nil)
+	steps := m["steps"].([]any)
+	if cause := steps[0].(map[string]any); len(steps) != 2 || cause["step"] != "cause@2" || cause["name"] != "Find the cause" || cause["index"] != float64(1) ||
+		cause["tries"].([]any)[0].(map[string]any)["stdout"] != "printed for Blue\n" {
+		t.Fatalf("item 2: %v", steps)
+	}
+	if code, m, _ := a.call(t, "GET", "/v1/runs/01LOOP/steps?item=9", nil); code != http.StatusOK || len(m["steps"].([]any)) != 0 {
+		t.Fatalf("an item that is not there: %d %v", code, m)
+	}
+	_, m, _ = a.call(t, "GET", "/v1/runs/01LOOP", nil)
+	if sum := m["steps"].(map[string]any); sum["failed_step"] != "each" || sum["items"] != float64(3) || sum["items_failed"] != float64(1) || sum["item"] != nil {
+		t.Fatalf("summary: %v", sum)
 	}
 }
 
@@ -583,6 +651,14 @@ func TestRunStepLog(t *testing.T) {
 	}
 	if code, m, _ := a.call(t, "GET", "/v1/runs/01COPY/steps/upload/log", nil); code != http.StatusOK || m["log"] != "a\nb\nc\n" || m["try"] != float64(0) {
 		t.Fatalf("a copied step: %d %v", code, m)
+	}
+	// A step of an item has its own log. With no item it has none.
+	a.loopRun(t, "01LOOPLOG")
+	if code, m, _ := a.call(t, "GET", "/v1/runs/01LOOPLOG/steps/cause@2/log", nil); code != http.StatusOK || m["log"] != "cause of Blue\n" || m["step"] != "cause@2" {
+		t.Fatalf("the log of an item: %d %v", code, m)
+	}
+	if code, m, _ := a.call(t, "GET", "/v1/runs/01LOOPLOG/steps/cause/log", nil); code != http.StatusNotFound {
+		t.Fatalf("a step of a loop with no item: %d %v", code, m)
 	}
 	// A pruned run answers 410 when its file is gone.
 	if _, err := a.st.DB().Exec(`UPDATE runs SET pruned_at=? WHERE id='01LOGS'`, time.Now().UTC().Format(time.RFC3339)); err != nil {
@@ -1455,15 +1531,18 @@ func (a *stepAPI) seedSteps(t *testing.T, runID string, rows ...stepRow) {
 	t.Helper()
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	for _, r := range rows {
-		var ended, match any
+		var ended, match, item any
 		if r.ended {
 			ended = now
 		}
 		if r.match != "" {
 			match = r.match
 		}
+		if r.item != "" {
+			item = r.item
+		}
 		if _, err := a.st.DB().Exec(`INSERT INTO run_steps (run_id, step_id, try, idx, type, status, end_reason, exit_code, started_at, ended_at,
-			duration_ms, match_json) VALUES (?,?,?,?,?,?,?,?,?,?,5,?)`, runID, r.step, r.try, r.idx, r.typ, r.status, r.end, r.exit, now, ended, match); err != nil {
+			duration_ms, match_json, item_json) VALUES (?,?,?,?,?,?,?,?,?,?,5,?,?)`, runID, r.step, r.try, r.idx, r.typ, r.status, r.end, r.exit, now, ended, match, item); err != nil {
 			t.Fatal(err)
 		}
 	}
