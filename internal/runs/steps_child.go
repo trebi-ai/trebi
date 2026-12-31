@@ -63,7 +63,7 @@ const (
 // exit, as the rows hold them. A failed step also gives the outputs of its
 // repair. steps are the steps of the plan. The id of a step of a loop, such as
 // cause@3, adds the item and the steps of that item under their plain ids.
-func StepScope(run *Run, steps job.Steps, rows []RunStep, stepID string) job.CommandValues {
+func StepScope(run *Run, steps job.Steps, rows []RunStep, stepID string) job.CommandValues { //nolint:gocyclo // one branch per kind of row
 	loop, item := loopOf(steps, stepID)
 	v := job.CommandValues{Inputs: run.Inputs, Steps: map[string]map[string]any{},
 		Run: map[string]string{"id": run.ID, "date": run.StartedAt.Local().Format(time.DateOnly), "job": run.JobName}}

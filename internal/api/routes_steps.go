@@ -617,7 +617,7 @@ type stepTest struct {
 // stepTestStart builds the start of a test of stepID of job j from the body.
 // A step of a loop runs for one item. A loop over the events of a run has no
 // events in a test, so its item also comes from the body.
-func (s *Server) stepTestStart(ctx context.Context, j *job.Job, row workspaces.JobRow, stepID string, body stepTestRequest) (stepTest, error) {
+func (s *Server) stepTestStart(ctx context.Context, j *job.Job, row workspaces.JobRow, stepID string, body stepTestRequest) (stepTest, error) { //nolint:gocyclo // one branch per source of the values
 	st, loop, _ := j.Steps.Find(stepID)
 	typed := body.FromRun == "" && !body.RunEarlier
 	top, list := cmp.Or(loop.ID, stepID), cmp.Or(loop.ForEach, st.ForEach)
@@ -724,7 +724,7 @@ func typeStepInputs(j *job.Job, st job.Step, row workspaces.JobRow, values map[s
 // missingValues lists each value that the tested step, or a step in it, reads
 // and that no source gives, by its reference. The outputs of the steps before
 // the tested step are not missing when those steps run first.
-func (t stepTest) missingValues(j *job.Job, st job.Step, typed, earlier bool) []string {
+func (t stepTest) missingValues(j *job.Job, st job.Step, typed, earlier bool) []string { //nolint:gocyclo // one branch per scope of a value
 	missing := []string{}
 	add := func(reference string) {
 		if !slices.Contains(missing, reference) {
@@ -764,12 +764,12 @@ func (t stepTest) missingValues(j *job.Job, st job.Step, typed, earlier bool) []
 // is a full reference steps.<id>.<field>, item.<field> or item in a loop, an
 // input name of the step, or an input name of the job. The value of a step is
 // typed by its output field. A value that does not fit is an error.
-func typedStepValue(j *job.Job, st job.Step, key string, val any, v *job.CommandValues) error {
+func typedStepValue(j *job.Job, st job.Step, key string, val any, v *job.CommandValues) error { //nolint:gocyclo // one branch per scope of a value
 	ref := key
 	ofItem := func(ref string) bool { return ref == "item" || strings.HasPrefix(ref, "item.") }
 	_, loop, _ := j.Steps.Find(st.ID)
 	inLoop := loop.ID != "" || st.ForEach == job.EventList
-	if !strings.HasPrefix(key, "steps.") && !(inLoop && ofItem(key)) {
+	if !strings.HasPrefix(key, "steps.") && (!inLoop || !ofItem(key)) {
 		if i := slices.IndexFunc(st.Inputs, func(in job.StepInput) bool { return in.Name == key }); i >= 0 &&
 			(strings.HasPrefix(st.Inputs[i].Ref, "steps.") || strings.HasPrefix(st.Inputs[i].Ref, "inputs.") || ofItem(st.Inputs[i].Ref)) {
 			ref = st.Inputs[i].Ref
@@ -823,7 +823,7 @@ func typedStepValue(j *job.Job, st job.Step, key string, val any, v *job.Command
 // stepPreview is what a try of the step starts with. A value that no source
 // gives shows as its reference, so the command keeps its shape. if_result is
 // nil when the step has no if: or a value that it reads is not there.
-func stepPreview(ctx context.Context, j *job.Job, st job.Step, t stepTest) stepPreviewView {
+func stepPreview(ctx context.Context, j *job.Job, st job.Step, t stepTest) stepPreviewView { //nolint:gocyclo // one branch per part of the preview
 	known, missing := t.values, t.missing
 	known.Run = map[string]string{"date": time.Now().Format(time.DateOnly), "job": j.Name}
 	values := job.StdinValues{Inputs: known.Inputs, Declared: j.Inputs, Steps: known.Steps, Run: known.Run, Item: known.Item}

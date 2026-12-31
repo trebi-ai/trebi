@@ -438,36 +438,6 @@ func (q *Queue) RunEvents(ctx context.Context, eventID, batchQueueID string, var
 	return q.storedEvents(ctx, `(SELECT ? AS event_id, ? AS vars_json, '' AS added_at)`, eventID, string(b))
 }
 
-// storedEvents joins the ids and the vars of the query from with the stored
-// events.
-func (q *Queue) storedEvents(ctx context.Context, from string, args ...any) ([]BatchEvent, error) {
-	rows, err := q.st.DB().QueryContext(ctx, `SELECT b.event_id, COALESCE(b.vars_json,''), b.added_at,
-		COALESCE(e.connector,''), COALESCE(e.received_at,''), COALESCE(e.sender,''), COALESCE(e.room,''),
-		COALESCE(e.thread,''), COALESCE(e.text,''), COALESCE(e.summary,''), COALESCE(e.raw_json,'')
-		FROM `+from+` b LEFT JOIN events e ON e.id = b.event_id ORDER BY b.added_at, b.event_id`, args...)
-	if err != nil {
-		return nil, fmt.Errorf("events of %v: %w", args[0], err)
-	}
-	defer rows.Close()
-	var out []BatchEvent
-	for rows.Next() {
-		var ev BatchEvent
-		var vars, added, raw string
-		if err := rows.Scan(&ev.EventID, &vars, &added, &ev.Connector, &ev.ReceivedAt, &ev.Sender, &ev.Room,
-			&ev.Thread, &ev.Text, &ev.Summary, &raw); err != nil {
-			return nil, err
-		}
-		if vars != "" {
-			_ = json.Unmarshal([]byte(vars), &ev.Vars) // a bad row reads as no vars
-		}
-		ev.RoomName = ev.Vars["room_name"]
-		ev.AddedAt, _ = time.Parse(time.RFC3339Nano, added) // a bad time reads as zero
-		ev.setRaw(raw)
-		out = append(out, ev)
-	}
-	return out, rows.Err()
-}
-
 // ClaimNext claims one pending row for a lane (FIFO). Concurrent-safe via RowsAffected.
 // Orders by id: ids are ULIDs (time-sortable); created_at text mis-sorts
 // because RFC3339Nano strips trailing fractional zeros. A lane claims only
@@ -930,6 +900,36 @@ func (q *Queue) List(ctx context.Context, opts ListOpts) ([]QueueItem, error) {
 			return nil, fmt.Errorf("parse queue item %s created_at: %w", it.ID, err)
 		}
 		out = append(out, it)
+	}
+	return out, rows.Err()
+}
+
+// storedEvents joins the ids and the vars of the query from with the stored
+// events.
+func (q *Queue) storedEvents(ctx context.Context, from string, args ...any) ([]BatchEvent, error) {
+	rows, err := q.st.DB().QueryContext(ctx, `SELECT b.event_id, COALESCE(b.vars_json,''), b.added_at,
+		COALESCE(e.connector,''), COALESCE(e.received_at,''), COALESCE(e.sender,''), COALESCE(e.room,''),
+		COALESCE(e.thread,''), COALESCE(e.text,''), COALESCE(e.summary,''), COALESCE(e.raw_json,'')
+		FROM `+from+` b LEFT JOIN events e ON e.id = b.event_id ORDER BY b.added_at, b.event_id`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("events of %v: %w", args[0], err)
+	}
+	defer rows.Close()
+	var out []BatchEvent
+	for rows.Next() {
+		var ev BatchEvent
+		var vars, added, raw string
+		if err := rows.Scan(&ev.EventID, &vars, &added, &ev.Connector, &ev.ReceivedAt, &ev.Sender, &ev.Room,
+			&ev.Thread, &ev.Text, &ev.Summary, &raw); err != nil {
+			return nil, err
+		}
+		if vars != "" {
+			_ = json.Unmarshal([]byte(vars), &ev.Vars) // a bad row reads as no vars
+		}
+		ev.RoomName = ev.Vars["room_name"]
+		ev.AddedAt, _ = time.Parse(time.RFC3339Nano, added) // a bad time reads as zero
+		ev.setRaw(raw)
+		out = append(out, ev)
 	}
 	return out, rows.Err()
 }

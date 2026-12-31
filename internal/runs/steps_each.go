@@ -27,6 +27,24 @@ const (
 	errItemGoneText = "item %d is gone from the list"
 )
 
+// FirstFailedItem gives the row of the first item of loop that failed, with
+// the step that failed in it and the last row of that step. It is false when
+// no item failed.
+func FirstFailedItem(loop job.Step, rows []RunStep) (item RunStep, st job.Step, row RunStep, ok bool) {
+	latest := latestRows(rows)
+	for n := 1; n <= loopTotal(loop, latest[loop.ID]); n++ {
+		item, has := latest[job.ItemStepID(loop.ID, n)]
+		if !has || itemState(item) != "failed" {
+			continue
+		}
+		steps := itemPlan(StepRunPlan{}, loop, n).Steps
+		id, failed := failedStep(steps, itemRows(rows, n), false)
+		st, _, _ := steps.Get(id)
+		return item, st, latest[id], failed
+	}
+	return RunStep{}, job.Step{}, RunStep{}, false
+}
+
 // loopOf gives the loop and the item of a step id such as cause@3. Any other
 // id gives item 0.
 func loopOf(steps job.Steps, id string) (loop job.Step, item int) {
@@ -226,10 +244,10 @@ func (r *stepRun) endLoop(ctx context.Context, m stepMove, row RunStep, latest m
 			break
 		}
 		state := itemState(item)
-		switch {
-		case state == "done":
+		switch state {
+		case "done":
 			done++
-		case state == "failed":
+		case "failed":
 			failed++
 			if item.EndReason == StepEndLogin {
 				end, text = StepEndLogin, item.Error
@@ -264,24 +282,6 @@ func (r *stepRun) endLoop(ctx context.Context, m stepMove, row RunStep, latest m
 		text = fmt.Sprintf(eachFailText, failed, total)
 	}
 	return r.endEach(ctx, row, true, StepFailed, end, text)
-}
-
-// FirstFailedItem gives the row of the first item of loop that failed, with
-// the step that failed in it and the last row of that step. It is false when
-// no item failed.
-func FirstFailedItem(loop job.Step, rows []RunStep) (item RunStep, st job.Step, row RunStep, ok bool) {
-	latest := latestRows(rows)
-	for n := 1; n <= loopTotal(loop, latest[loop.ID]); n++ {
-		item, has := latest[job.ItemStepID(loop.ID, n)]
-		if !has || itemState(item) != "failed" {
-			continue
-		}
-		steps := itemPlan(StepRunPlan{}, loop, n).Steps
-		id, failed := failedStep(steps, itemRows(rows, n), false)
-		st, _, _ := steps.Get(id)
-		return item, st, latest[id], failed
-	}
-	return RunStep{}, job.Step{}, RunStep{}, false
 }
 
 // itemState is the state of an item that ended: done, skipped or failed.

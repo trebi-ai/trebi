@@ -19,39 +19,9 @@ import (
 	"github.com/trebi-ai/trebi/internal/waittest"
 )
 
-// eachJob is a job with a step that gives list, a loop with the extra keys
-// and steps, and a step after it that prints how many items were done.
-func eachJob(list, keys string, steps ...string) string {
-	return stepText(
-		"id: new\n    run: |\n      echo '{\"items\":"+list+"}'\n    outputs: {items: {type: list, required: true}}",
-		"id: each\n    for_each: steps.new.items"+strings.ReplaceAll("\n"+keys, "\n", "\n    ")+
-			"\n    steps:\n      - "+strings.ReplaceAll(strings.Join(steps, "\n- "), "\n", "\n      "),
-		"id: after\n    run: echo done {{ steps.each.done }}")
-}
-
 // threeOrgs is a list of three items, and markStep is a step that writes the
 // name of its item to the file ran.
 const threeOrgs = `[{"org":"Acme","n":1},{"org":"Blue","n":2},{"org":"Core","n":3}]`
-
-func markStep(ran, more string) string {
-	return "id: work\n  run: echo {{ item.org }} >> " + ran + "; " + more
-}
-
-// eachResults gives the outputs of the row of the loop, with one line for
-// each item: its name, its state and the outputs of its steps.
-func eachResults(t *testing.T, row runs.RunStep) (done, failed any, items []string) {
-	t.Helper()
-	list, _ := row.Outputs["results"].([]any)
-	for _, v := range list {
-		res := v.(map[string]any)
-		b, err := json.Marshal(res["outputs"])
-		if err != nil {
-			t.Fatal(err)
-		}
-		items = append(items, fmt.Sprintf("%s %s %s", res["name"], res["state"], b))
-	}
-	return row.Outputs["done"], row.Outputs["failed"], items
-}
 
 // TestEachStep: a loop runs its steps for each item in the order of the list,
 // and gives the count and the state of each one.
@@ -225,14 +195,6 @@ func TestEachStepRestart(t *testing.T) {
 	}
 }
 
-// openGate makes the file that the steps wait for.
-func openGate(t *testing.T, path string) {
-	t.Helper()
-	if err := os.WriteFile(path, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // TestEachStepRestartBetween: a restart between two steps, and between two
 // items, starts the next step and no other one.
 func TestEachStepRestartBetween(t *testing.T) {
@@ -276,25 +238,6 @@ func TestEachStepRestartBetween(t *testing.T) {
 	}
 }
 
-// checkEachRun checks what the items of a run did, that each row has one try,
-// and that the three items are done.
-func checkEachRun(t *testing.T, svc *runs.Service, runID, ran, want string) {
-	t.Helper()
-	b, _ := os.ReadFile(ran) // a missing file is no work
-	if got := strings.Join(strings.Fields(string(b)), " "); got != want {
-		t.Fatalf("the items did %q, want %q", got, want)
-	}
-	rows := stepRows(t, svc, runID)
-	for _, row := range rows {
-		if row.Try != 1 || row.Status == runs.StepRunning || row.Status == runs.StepFailed {
-			t.Fatalf("row: %+v", row)
-		}
-	}
-	if done, failed, _ := eachResults(t, stepOne(t, svc, runID, "each")); done != 3.0 || failed != 0.0 {
-		t.Fatalf("done %v, failed %v", done, failed)
-	}
-}
-
 // TestEachStepKill: a stop ends the row of the step, of its item and of the
 // loop, and stops the child run. No other item starts.
 func TestEachStepKill(t *testing.T) {
@@ -316,21 +259,6 @@ func TestEachStepKill(t *testing.T) {
 	if rows := stepRows(t, p.svc, run.ID); len(rows) != 4 {
 		t.Fatalf("rows: %+v", rows)
 	}
-}
-
-// waitChildOf waits for the child run of the step stepID.
-func waitChildOf(t *testing.T, svc *runs.Service, runID, stepID string) string {
-	t.Helper()
-	var child string
-	waittest.Until(t, "the child of "+stepID, func() bool {
-		for _, r := range stepRows(t, svc, runID) {
-			if r.StepID == stepID {
-				child = r.ChildRunID
-			}
-		}
-		return child != ""
-	})
-	return child
 }
 
 // TestEachStepEvents: a loop over run.events gets the events of a batch, the
@@ -521,4 +449,76 @@ func TestRetryOfRetryItems(t *testing.T) {
 			t.Fatalf("a retry from %s: %v", id, err)
 		}
 	}
+}
+
+// eachJob is a job with a step that gives list, a loop with the extra keys
+// and steps, and a step after it that prints how many items were done.
+func eachJob(list, keys string, steps ...string) string {
+	return stepText(
+		"id: new\n    run: |\n      echo '{\"items\":"+list+"}'\n    outputs: {items: {type: list, required: true}}",
+		"id: each\n    for_each: steps.new.items"+strings.ReplaceAll("\n"+keys, "\n", "\n    ")+
+			"\n    steps:\n      - "+strings.ReplaceAll(strings.Join(steps, "\n- "), "\n", "\n      "),
+		"id: after\n    run: echo done {{ steps.each.done }}")
+}
+
+func markStep(ran, more string) string {
+	return "id: work\n  run: echo {{ item.org }} >> " + ran + "; " + more
+}
+
+// eachResults gives the outputs of the row of the loop, with one line for
+// each item: its name, its state and the outputs of its steps.
+func eachResults(t *testing.T, row runs.RunStep) (done, failed any, items []string) {
+	t.Helper()
+	list, _ := row.Outputs["results"].([]any)
+	for _, v := range list {
+		res := v.(map[string]any)
+		b, err := json.Marshal(res["outputs"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		items = append(items, fmt.Sprintf("%s %s %s", res["name"], res["state"], b))
+	}
+	return row.Outputs["done"], row.Outputs["failed"], items
+}
+
+// openGate makes the file that the steps wait for.
+func openGate(t *testing.T, path string) {
+	t.Helper()
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// checkEachRun checks what the items of a run did, that each row has one try,
+// and that the three items are done.
+func checkEachRun(t *testing.T, svc *runs.Service, runID, ran, want string) {
+	t.Helper()
+	b, _ := os.ReadFile(ran) // a missing file is no work
+	if got := strings.Join(strings.Fields(string(b)), " "); got != want {
+		t.Fatalf("the items did %q, want %q", got, want)
+	}
+	rows := stepRows(t, svc, runID)
+	for _, row := range rows {
+		if row.Try != 1 || row.Status == runs.StepRunning || row.Status == runs.StepFailed {
+			t.Fatalf("row: %+v", row)
+		}
+	}
+	if done, failed, _ := eachResults(t, stepOne(t, svc, runID, "each")); done != 3.0 || failed != 0.0 {
+		t.Fatalf("done %v, failed %v", done, failed)
+	}
+}
+
+// waitChildOf waits for the child run of the step stepID.
+func waitChildOf(t *testing.T, svc *runs.Service, runID, stepID string) string {
+	t.Helper()
+	var child string
+	waittest.Until(t, "the child of "+stepID, func() bool {
+		for _, r := range stepRows(t, svc, runID) {
+			if r.StepID == stepID {
+				child = r.ChildRunID
+			}
+		}
+		return child != ""
+	})
+	return child
 }

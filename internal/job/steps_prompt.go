@@ -133,7 +133,7 @@ func (v PromptValues) part(ref CommandRef) (*string, error) {
 // promptIssues checks the inline prompt of a Prompt step, or the question of
 // an ask step: the parts that a prompt cannot read, the names that no value gives, the names of its inputs
 // that a prompt uses, and on_exit, which a command step alone can use.
-func (s stepPlace) promptIssues(inputs Inputs) IssueList {
+func (s stepPlace) promptIssues(inputs Inputs) IssueList { //nolint:gocyclo // one branch per rule of a text
 	texts := s.texts()
 	if len(texts) == 0 {
 		return nil

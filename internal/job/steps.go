@@ -543,23 +543,6 @@ func (l Steps) Find(id string) (st, loop Step, ok bool) {
 	return Step{}, Step{}, false
 }
 
-// places lists the place of each step in the order of the file.
-func (l Steps) places() []stepPlace {
-	var out []stepPlace
-	for i, s := range l {
-		p := stepPlace{Step: s, list: l, i: i}
-		p.at, p.label = stepPos("", i, s.ID)
-		out = append(out, p)
-		inner := append(slices.Clone(l[:i]), s.Steps...)
-		for k, n := range s.Steps {
-			np := stepPlace{Step: n, list: inner, i: i + k, first: i, nested: true}
-			np.at, np.label = stepPos(p.at+".", k, n.ID)
-			out = append(out, np)
-		}
-	}
-	return out
-}
-
 // Get returns the step of an id with its position in the list. It does not
 // look into a loop.
 func (l Steps) Get(id string) (Step, int, bool) {
@@ -578,6 +561,46 @@ func (l Steps) Get(id string) (Step, int, bool) {
 // through fn.
 func (l Steps) MapText(fn func(path, text string, raw bool) string) Steps {
 	return l.mapText("", fn)
+}
+
+// UnmarshalYAML reads a list of steps in file order. A fault in one step
+// stays on the step for Issues.
+func (l *Steps) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind != yaml.SequenceNode {
+		return errors.New("steps: want a list of steps")
+	}
+	*l = parseSteps("", n)
+	return nil
+}
+
+// MarshalYAML writes each step as a block mapping in the order of stepKeys.
+func (l Steps) MarshalYAML() (any, error) {
+	node := &yaml.Node{Kind: yaml.SequenceNode}
+	for _, s := range l {
+		item, err := s.yamlNode()
+		if err != nil {
+			return nil, err
+		}
+		node.Content = append(node.Content, item)
+	}
+	return node, nil
+}
+
+// places lists the place of each step in the order of the file.
+func (l Steps) places() []stepPlace {
+	var out []stepPlace
+	for i, s := range l {
+		p := stepPlace{Step: s, list: l, i: i}
+		p.at, p.label = stepPos("", i, s.ID)
+		out = append(out, p)
+		inner := append(slices.Clone(l[:i]), s.Steps...)
+		for k, n := range s.Steps {
+			np := stepPlace{Step: n, list: inner, i: i + k, first: i, nested: true}
+			np.at, np.label = stepPos(p.at+".", k, n.ID)
+			out = append(out, np)
+		}
+	}
+	return out
 }
 
 // mapText is MapText for the steps of the loop at the path parent.
@@ -630,29 +653,6 @@ func (l Steps) mapText(parent string, fn func(path, text string, raw bool) strin
 		out[i] = s
 	}
 	return out
-}
-
-// UnmarshalYAML reads a list of steps in file order. A fault in one step
-// stays on the step for Issues.
-func (l *Steps) UnmarshalYAML(n *yaml.Node) error {
-	if n.Kind != yaml.SequenceNode {
-		return errors.New("steps: want a list of steps")
-	}
-	*l = parseSteps("", n)
-	return nil
-}
-
-// MarshalYAML writes each step as a block mapping in the order of stepKeys.
-func (l Steps) MarshalYAML() (any, error) {
-	node := &yaml.Node{Kind: yaml.SequenceNode}
-	for _, s := range l {
-		item, err := s.yamlNode()
-		if err != nil {
-			return nil, err
-		}
-		node.Content = append(node.Content, item)
-	}
-	return node, nil
 }
 
 // Open reports whether the run alone knows the value of the input: it reads
@@ -1063,7 +1063,7 @@ func (l Steps) issues(inputs Inputs) IssueList {
 
 // refIssues checks one value that the step reads. all are the steps of the
 // job. It gives nil when the value is fine.
-func (p stepPlace) refIssues(all Steps, r valueRef, inputs Inputs) IssueList {
+func (p stepPlace) refIssues(all Steps, r valueRef, inputs Inputs) IssueList { //nolint:gocyclo // one branch per scope of a value
 	one := func(code, sev, msg string) IssueList {
 		return IssueList{stepIssue(p.at, p.label, r.key, code, sev, msg)}
 	}

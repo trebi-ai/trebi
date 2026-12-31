@@ -179,66 +179,6 @@ func (d *StepsDoc) IDs() []string {
 	return out
 }
 
-// find gives the list that has the step id, at the top or in a loop, and the
-// position of the step in it. seq is nil for an unknown step.
-func (d *StepsDoc) find(id string) (seq *yaml.Node, i int) {
-	if _, i, ok := seqGet(d.seq.Content, id); ok {
-		return d.seq, i
-	}
-	for _, item := range d.seq.Content {
-		if inner := stepsOf(item); inner != nil {
-			if _, i, ok := seqGet(inner.Content, id); ok {
-				return inner, i
-			}
-		}
-	}
-	return nil, -1
-}
-
-// place gives the list and the position where pos puts a step.
-func (d *StepsDoc) place(pos StepPos) (seq *yaml.Node, i int, err error) {
-	if ref := cmp.Or(pos.After, pos.Before); ref != "" {
-		seq, i = d.find(ref)
-		if seq == nil {
-			return nil, 0, fmt.Errorf("%w: %s", ErrUnknownStep, ref)
-		}
-		if pos.After != "" {
-			i++
-		}
-		return seq, i, nil
-	}
-	seq = d.seq
-	if pos.In != "" {
-		item, _, ok := seqGet(d.seq.Content, pos.In)
-		if !ok {
-			return nil, 0, fmt.Errorf("%w: %s", ErrUnknownStep, pos.In)
-		}
-		if parseStep("", 0, item).Type() != StepEach {
-			return nil, 0, fmt.Errorf("%w: %s is not a For each step", ErrStepEdit, pos.In)
-		}
-		if seq = stepsOf(item); seq == nil {
-			seq = &yaml.Node{Kind: yaml.SequenceNode}
-			if i := mapIndex(item, "steps"); i >= 0 {
-				item.Content[i+1] = seq
-			} else if _, err := appendKey(item, "steps", seq); err != nil {
-				return nil, 0, err
-			}
-		}
-	}
-	if pos.To == "first" {
-		return seq, 0, nil
-	}
-	return seq, len(seq.Content), nil
-}
-
-// noLoop refuses a loop that goes into the list of another loop.
-func (d *StepsDoc) noLoop(st Step, seq *yaml.Node) error {
-	if seq != d.seq && st.Type() == StepEach {
-		return fmt.Errorf("%w: a For each step cannot be in another one", ErrStepEdit)
-	}
-	return nil
-}
-
 // Add puts one step at pos. A definition with no id gets the id of its
 // name, also in the steps of a loop. index is the 1-based position of the new
 // step in its list.
@@ -384,6 +324,66 @@ func (d *StepsDoc) Bytes() ([]byte, error) {
 		return nil, err
 	}
 	return splice(d.data, d.start, d.end, head+"\n"+string(buf.Bytes()[len("steps:\n"):])), nil
+}
+
+// find gives the list that has the step id, at the top or in a loop, and the
+// position of the step in it. seq is nil for an unknown step.
+func (d *StepsDoc) find(id string) (seq *yaml.Node, i int) {
+	if _, i, ok := seqGet(d.seq.Content, id); ok {
+		return d.seq, i
+	}
+	for _, item := range d.seq.Content {
+		if inner := stepsOf(item); inner != nil {
+			if _, i, ok := seqGet(inner.Content, id); ok {
+				return inner, i
+			}
+		}
+	}
+	return nil, -1
+}
+
+// place gives the list and the position where pos puts a step.
+func (d *StepsDoc) place(pos StepPos) (seq *yaml.Node, i int, err error) {
+	if ref := cmp.Or(pos.After, pos.Before); ref != "" {
+		seq, i = d.find(ref)
+		if seq == nil {
+			return nil, 0, fmt.Errorf("%w: %s", ErrUnknownStep, ref)
+		}
+		if pos.After != "" {
+			i++
+		}
+		return seq, i, nil
+	}
+	seq = d.seq
+	if pos.In != "" {
+		item, _, ok := seqGet(d.seq.Content, pos.In)
+		if !ok {
+			return nil, 0, fmt.Errorf("%w: %s", ErrUnknownStep, pos.In)
+		}
+		if parseStep("", 0, item).Type() != StepEach {
+			return nil, 0, fmt.Errorf("%w: %s is not a For each step", ErrStepEdit, pos.In)
+		}
+		if seq = stepsOf(item); seq == nil {
+			seq = &yaml.Node{Kind: yaml.SequenceNode}
+			if i := mapIndex(item, "steps"); i >= 0 {
+				item.Content[i+1] = seq
+			} else if _, err := appendKey(item, "steps", seq); err != nil {
+				return nil, 0, err
+			}
+		}
+	}
+	if pos.To == "first" {
+		return seq, 0, nil
+	}
+	return seq, len(seq.Content), nil
+}
+
+// noLoop refuses a loop that goes into the list of another loop.
+func (d *StepsDoc) noLoop(st Step, seq *yaml.Node) error {
+	if seq != d.seq && st.Type() == StepEach {
+		return fmt.Errorf("%w: a For each step cannot be in another one", ErrStepEdit)
+	}
+	return nil
 }
 
 // Apply gives the file after the edit. For patch and file, Steps lists the

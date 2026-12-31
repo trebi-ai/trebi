@@ -102,7 +102,7 @@ type StepTryView struct {
 // skipped, gives one view for each row. A loop step has its items in short
 // form. An item above 0 gives the steps of that item of each loop in place of
 // the steps of the plan.
-func (s *Service) StepViews(ctx context.Context, run *Run, item int) ([]RunStepView, error) {
+func (s *Service) StepViews(ctx context.Context, run *Run, item int) ([]RunStepView, error) { //nolint:gocyclo // one branch per kind of run and view
 	rows, err := s.RunSteps(ctx, run.ID)
 	if err != nil {
 		return nil, err
@@ -166,42 +166,6 @@ func (s *Service) loopRows(ctx context.Context, row RunStep, rows []RunStep) ([]
 		return rows, nil
 	}
 	return s.RunSteps(ctx, row.CopiedFrom)
-}
-
-// itemViews lists the items of the loop st in short form. An item that did
-// not start has no steps.
-func itemViews(st job.Step, loopRow RunStep, latest map[string]RunStep, ended bool) []RunItemView {
-	none := StepPending
-	if ended {
-		none = StepNotRun
-	}
-	out := []RunItemView{}
-	for n := 1; n <= loopTotal(st, loopRow); n++ {
-		row, has := latest[job.ItemStepID(st.ID, n)]
-		v := RunItemView{Item: n, Status: none, Steps: []RunItemStep{}}
-		if !has {
-			out = append(out, v)
-			continue
-		}
-		v.Status, v.Error, v.DurationMS = originStatus(row), row.Error, row.DurationMS
-		if row.ItemData != nil {
-			v.Name = row.ItemData.Label
-		}
-		for _, p := range itemPlan(StepRunPlan{}, st, n).Planned() {
-			step := RunItemStep{Step: p.ID, Name: p.Name, Type: p.Type, Status: none}
-			if nested, has := latest[p.ID]; has {
-				step.Status, step.Summary, step.DurationMS = nested.Status, StepSummary(p, nested), nested.DurationMS
-				stops := p.OnFail != job.OnFailContinue || nested.EndReason == StepEndLogin
-				if nested.Status == StepRunning || v.AtStep == "" && v.Status == StepFailed && nested.Status == StepFailed && stops {
-					plain, _ := job.SplitItemStepID(p.ID)
-					v.AtStep = cmp.Or(p.Name, plain)
-				}
-			}
-			v.Steps = append(v.Steps, step)
-		}
-		out = append(out, v)
-	}
-	return out
 }
 
 // stepViews joins the steps of plan with rows.
@@ -349,6 +313,42 @@ func RecordsText(action string, outputs map[string]any) string {
 		return count + " rows"
 	}
 	return "Saved"
+}
+
+// itemViews lists the items of the loop st in short form. An item that did
+// not start has no steps.
+func itemViews(st job.Step, loopRow RunStep, latest map[string]RunStep, ended bool) []RunItemView {
+	none := StepPending
+	if ended {
+		none = StepNotRun
+	}
+	out := []RunItemView{}
+	for n := 1; n <= loopTotal(st, loopRow); n++ {
+		row, has := latest[job.ItemStepID(st.ID, n)]
+		v := RunItemView{Item: n, Status: none, Steps: []RunItemStep{}}
+		if !has {
+			out = append(out, v)
+			continue
+		}
+		v.Status, v.Error, v.DurationMS = originStatus(row), row.Error, row.DurationMS
+		if row.ItemData != nil {
+			v.Name = row.ItemData.Label
+		}
+		for _, p := range itemPlan(StepRunPlan{}, st, n).Planned() {
+			step := RunItemStep{Step: p.ID, Name: p.Name, Type: p.Type, Status: none}
+			if nested, has := latest[p.ID]; has {
+				step.Status, step.Summary, step.DurationMS = nested.Status, StepSummary(p, nested), nested.DurationMS
+				stops := p.OnFail != job.OnFailContinue || nested.EndReason == StepEndLogin
+				if nested.Status == StepRunning || v.AtStep == "" && v.Status == StepFailed && nested.Status == StepFailed && stops {
+					plain, _ := job.SplitItemStepID(p.ID)
+					v.AtStep = cmp.Or(p.Name, plain)
+				}
+			}
+			v.Steps = append(v.Steps, step)
+		}
+		out = append(out, v)
+	}
+	return out
 }
 
 // listOrEmpty gives list, or an empty list.

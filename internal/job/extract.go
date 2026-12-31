@@ -175,7 +175,7 @@ func (e *extract) rewrite(text string) (string, error) {
 	}
 	var refused []string
 	for _, ref := range refs {
-		if ref.Path != "" && !(stepInputRefRe.MatchString(ref.Scope+"."+ref.Path) && (e.nested || ref.Scope != itemScope)) {
+		if ref.Path != "" && (!stepInputRefRe.MatchString(ref.Scope+"."+ref.Path) || !e.nested && ref.Scope == itemScope) {
 			refused = append(refused, ref.Scope+"."+ref.Path)
 		}
 	}
