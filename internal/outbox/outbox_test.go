@@ -867,9 +867,10 @@ func TestOutboxWait(t *testing.T) {
 	if _, err := ob.Wait(t.Context(), "nope"); !errors.Is(err, outbox.ErrNotFound) {
 		t.Fatalf("an unknown row: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
+	id := enqueue(t, ob, "k").ID
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
-	if row, err := ob.Wait(ctx, enqueue(t, ob, "k").ID); !errors.Is(err, context.DeadlineExceeded) || row.Status != outbox.StatusPending {
+	if row, err := ob.Wait(ctx, id); !errors.Is(err, context.DeadlineExceeded) || row.Status != outbox.StatusPending {
 		t.Fatalf("the end of ctx: %+v, err %v", row, err)
 	}
 }

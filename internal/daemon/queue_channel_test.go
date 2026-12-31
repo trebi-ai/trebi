@@ -336,6 +336,12 @@ func TestReplyJobBindsOwnerConversation(t *testing.T) {
 		})
 	}
 	prompted("from the app", "Your reply shows in the app.")
+	// A live run would take the answer as its next message, without a new prompt.
+	waittest.Until(t, "the end of the app run", func() bool {
+		var live int
+		err := st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM runs WHERE status='running'`).Scan(&live)
+		return err == nil && live == 0
+	})
 	// The answer of a question comes back to the chat, and the reply goes there.
 	if err := cp.Conversations.SendAnswer(ctx, convID, "qs_1", "Emma said yes"); err != nil {
 		t.Fatal(err)
