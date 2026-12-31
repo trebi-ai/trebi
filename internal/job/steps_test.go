@@ -515,12 +515,13 @@ func TestOutputsValidate(t *testing.T) {
 func TestStepsMapText(t *testing.T) {
 	t.Parallel()
 	// The keys that hold no text for MapText: an id, a number, or a fixed word.
-	other := []string{"id", "allow_exit", "prompt_file", "answer", "no_answer", "outputs", "retry", "timeout", "on_fail", "repairs"}
+	other := []string{"id", "allow_exit", "prompt_file", "answer", "no_answer", "while_waiting", "outputs", "retry", "timeout", "on_fail", "repairs"}
 	source := func() job.Steps {
 		return job.Steps{{
 			ID: "a", Name: "name", Run: "run", Match: "match", Extract: "extract", Prompt: "prompt",
 			Harness: job.HarnessSpec{Name: "codex", Model: "gpt", Effort: "high"}, Model: "model", Job: "job", Ask: "ask",
 			Options: []string{"one", "two"}, Connection: "browser", Action: "run_script", If: "if", Cwd: "cwd",
+			Items: "steps.x.list", Label: "label", Fields: []job.AskField{{Name: "draft", Label: "Message"}, {Name: "note"}}, OptionsFrom: "steps.x.names",
 			Env: map[string]string{"A": "env"},
 			Inputs: job.StepInputs{
 				{Name: "ref", Ref: "run.id"}, {Name: "text", Value: "run.id"}, {Name: "n", Value: 3}, {Name: "script", Value: "code"},
@@ -547,6 +548,8 @@ func TestStepsMapText(t *testing.T) {
 		"steps.a.run": true, "steps.a.match": true, "steps.a.extract": true, "steps.a.if": true, "steps.a.cwd": true, "steps.a.env.A": true,
 		"steps.a.harness": true, "steps.a.harness.model": true, "steps.a.harness.effort": true, "steps.a.model": true, "steps.a.job": true,
 		"steps.a.connection": true, "steps.a.action": true,
+		"steps.a.items": true, "steps.a.options": true, "steps.a.label": false,
+		"steps.a.fields[0].name": true, "steps.a.fields[0].label": false, "steps.a.fields[1].name": true,
 		"steps.a.inputs.ref": true, "steps.a.inputs.script": true, "steps.a.inputs.list[1]": true, "steps.a.inputs.map.r": true,
 		"steps[1].run": true,
 	}
@@ -555,6 +558,9 @@ func TestStepsMapText(t *testing.T) {
 	}
 	for _, f := range reflect.VisibleFields(reflect.TypeFor[job.Step]()) {
 		key, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		if key == "options_from" { // the options key of the file
+			key = "options"
+		}
 		if f.IsExported() && !seen[key] && !slices.Contains(other, key) {
 			t.Errorf("MapText does not visit the step key %s", key)
 		}

@@ -113,8 +113,8 @@ type JobCompare struct {
 	SuggestedTriggers []job.TriggerYAML `json:"suggested_triggers"`
 	TriggersDiffer    bool              `json:"triggers_differ"`
 	// TemplateSteps and OwnSteps are empty for a job with a prompt.
-	TemplateSteps []job.StepView `json:"template_steps"`
-	OwnSteps      []job.StepView `json:"own_steps"`
+	TemplateSteps []templates.StepView `json:"template_steps"`
+	OwnSteps      []templates.StepView `json:"own_steps"`
 }
 
 // Users are the agents and jobs that use a template.
@@ -1048,11 +1048,11 @@ func (s *Service) CompareJob(ctx context.Context, workspaceID, name string) (*Jo
 	}
 	c.TemplatePrompt, _ = templates.RenderText(tj.Prompt, vars)
 	steps, _ := templates.RenderSteps(tj.Steps, vars)
-	c.TemplateSteps, c.OwnSteps = (&job.Job{Steps: steps, OnFail: tj.OnFail, Owner: j.Owner}).StepViews(), []job.StepView{}
+	c.TemplateSteps, c.OwnSteps = templates.StepViews(&job.Job{Steps: steps, OnFail: tj.OnFail, Owner: j.Owner}), []templates.StepView{}
 	if c.Linked {
 		c.Revision, c.Notes = t.Revision, j.Notes
 	} else {
-		c.OwnPrompt, c.OwnSteps, c.ChangedSince = j.Prompt, j.StepViews(), max(0, t.Revision-c.Revision)
+		c.OwnPrompt, c.OwnSteps, c.ChangedSince = j.Prompt, templates.StepViews(j), max(0, t.Revision-c.Revision)
 	}
 	c.TriggersDiffer = !sameSchedules(j.Triggers, tj.SuggestedTriggers)
 	return c, nil

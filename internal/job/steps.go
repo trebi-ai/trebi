@@ -479,6 +479,7 @@ func (l Steps) MapText(fn func(path, text string, raw bool) string) Steps {
 			{"name", &s.Name, false}, {"run", &s.Run, true}, {"match", &s.Match, true}, {"extract", &s.Extract, true},
 			{"prompt", &s.Prompt, false}, {"harness", &s.Harness.Name, true}, {"harness.model", &s.Harness.Model, true},
 			{"harness.effort", &s.Harness.Effort, true}, {"model", &s.Model, true}, {"job", &s.Job, true}, {"ask", &s.Ask, false},
+			{"items", &s.Items, true}, {"label", &s.Label, false}, {"options", &s.OptionsFrom, true},
 			{"connection", &s.Connection, true}, {"action", &s.Action, true}, {"if", &s.If, true}, {"cwd", &s.Cwd, true},
 		} {
 			if *k.text != "" {
@@ -488,6 +489,14 @@ func (l Steps) MapText(fn func(path, text string, raw bool) string) Steps {
 		s.Options = slices.Clone(s.Options)
 		for n, o := range s.Options {
 			s.Options[n] = fn(fmt.Sprintf("%s.options[%d]", at, n), o, false)
+		}
+		s.Fields = slices.Clone(s.Fields)
+		for n, f := range s.Fields {
+			path := fmt.Sprintf("%s.fields[%d]", at, n)
+			if f.Label != "" {
+				s.Fields[n].Label = fn(path+".label", f.Label, false)
+			}
+			s.Fields[n].Name = fn(path+".name", f.Name, true)
 		}
 		s.Inputs = slices.Clone(s.Inputs)
 		for n, in := range s.Inputs {

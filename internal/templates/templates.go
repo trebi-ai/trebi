@@ -134,26 +134,34 @@ type JobView struct {
 	Steps []StepView `json:"steps,omitempty"`
 }
 
-// StepView is one step of a JobView. A person reads it before an import, so
-// it has the folder and the env too. The routes of a job leave these out,
-// because there an env value can be private.
+// StepView is one step for a person who reads it before it can run: an
+// import, an update, or a relink. It has all that the step runs with. The
+// steps routes of a job leave these fields out, because there an env value
+// can be private.
 type StepView struct {
 	job.StepView
 	Effort string            `json:"effort"`
+	Backup *bool             `json:"backup"` // false: no backup harness
 	Cwd    string            `json:"cwd"`
 	Env    map[string]string `json:"env"`
+}
+
+// StepViews lists the steps of a job in file order.
+func StepViews(j *job.Job) []StepView {
+	out := make([]StepView, 0, len(j.Steps))
+	for i, v := range j.StepViews() {
+		s := j.Steps[i]
+		v.Model = cmp.Or(s.Model, s.Harness.Model)
+		out = append(out, StepView{StepView: v, Effort: s.Harness.Effort, Backup: s.Harness.Backup, Cwd: s.Cwd, Env: s.Env})
+	}
+	return out
 }
 
 // View returns the wire form of the template.
 func (t *Template) View() View {
 	v := View{Template: t, Jobs: make([]JobView, len(t.Jobs))}
 	for i, j := range t.Jobs {
-		v.Jobs[i].Job = j
-		for n, sv := range (&job.Job{Steps: j.Steps, OnFail: j.OnFail}).StepViews() {
-			st := j.Steps[n]
-			sv.Model = cmp.Or(st.Model, st.Harness.Model)
-			v.Jobs[i].Steps = append(v.Jobs[i].Steps, StepView{StepView: sv, Effort: st.Harness.Effort, Cwd: st.Cwd, Env: st.Env})
-		}
+		v.Jobs[i] = JobView{Job: j, Steps: StepViews(&job.Job{Steps: j.Steps, OnFail: j.OnFail})}
 	}
 	return v
 }

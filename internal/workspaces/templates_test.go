@@ -361,12 +361,13 @@ func TestUnlinkRelinkStepJob(t *testing.T) {
 		j.Notes != "Counts first.\n\n## Notes for this job\n\nSkip holidays." || j.Issues(false).Err() != nil {
 		t.Fatalf("unlinked job = %+v, issues = %+v", j, j.Issues(false))
 	}
-	edit := job.StepEdit{Op: job.StepOpSet, Step: "count", Set: map[string]any{"timeout": "5m"}}
+	edit := job.StepEdit{Op: job.StepOpSet, Step: "count", Set: map[string]any{"timeout": "5m", "cwd": "sub", "env": map[string]any{"A": "1"}}}
 	if _, err := svc.EditSteps(ctx, rowOf(t, svc, wsID, "cmo/weekly"), edit, ""); err != nil {
 		t.Fatalf("edit after the unlink: %v", err)
 	}
 	cmp, err := svc.CompareJob(ctx, wsID, "cmo/weekly")
-	if err != nil || len(cmp.TemplateSteps) != 2 || cmp.TemplateSteps[1].Prompt != filledStep || len(cmp.OwnSteps) != 2 || cmp.OwnSteps[0].Timeout != "5m" {
+	if err != nil || len(cmp.TemplateSteps) != 2 || cmp.TemplateSteps[1].Prompt != filledStep || len(cmp.OwnSteps) != 2 || cmp.OwnSteps[0].Timeout != "5m" ||
+		cmp.OwnSteps[0].Cwd != "sub" || cmp.OwnSteps[0].Env["A"] != "1" {
 		t.Fatalf("compare = %+v, %v", cmp, err)
 	}
 	if err := svc.RelinkJob(ctx, wsID, "cmo/weekly", workspaces.RelinkOpts{}); err != nil {

@@ -333,7 +333,7 @@ func (l *loader) steps(t *Template, j *Job) {
 // connection, and a secret. A template step gets no approval, so it reads no
 // secret.
 func (l *loader) stepLinks(t *Template, j *Job, file string) {
-	connections := []string{job.EmailConnector, job.RecordsConnector}
+	connections := []string{job.EmailConnector, job.RecordsConnector, job.NotifyConnector}
 	if d, err := job.JobLinkDefaults(j.Harness, j.Connectors, j.Skills); err == nil {
 		connections = append(connections, d.Connectors...)
 	}

@@ -37,7 +37,7 @@ type JobChanges struct {
 	Added           []ManifestJob `json:"added"`
 	Removed         []string      `json:"removed"`
 	PromptChanged   []string      `json:"prompt_changed"`
-	StepsChanged    []string      `json:"steps_changed"` // steps, outputs, or on_fail, or a change between a prompt and steps
+	StepsChanged    []string      `json:"steps_changed"` // steps, inputs, outputs, or on_fail of a step job, or a change between a prompt and steps
 	ReportChanged   []string      `json:"report_changed"`
 	TriggersChanged []string      `json:"triggers_changed"`
 }
@@ -123,7 +123,10 @@ func (c *Changes) diffJobs(old, next *Template) {
 
 // stepsText is the steps of a job as text, with the keys that go with them.
 func stepsText(j Job) string {
-	b, _ := json.Marshal([]any{j.Steps, j.Outputs, j.OnFail})
+	if j.Steps == nil {
+		return ""
+	}
+	b, _ := json.Marshal([]any{j.Steps, j.Inputs, j.Outputs, j.OnFail})
 	return string(b)
 }
 

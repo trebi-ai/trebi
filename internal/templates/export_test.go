@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -43,6 +44,32 @@ func TestExportRefusesSecretValue(t *testing.T) {
 	e.write(e.wsTpl("leaky", "scratch.txt"), "tok-1234567890")
 	if _, _, err = e.svc.Export(ctx, e.target("leaky"), ExportOpts{}); err != nil {
 		t.Fatalf("a file outside the layout is not scanned: %v", err)
+	}
+}
+
+func TestExportStepJob(t *testing.T) {
+	e := newEnv(t)
+	for name, f := range stepJob(stepJobYAML) {
+		e.write(e.wsTpl("steps", name), string(f.Data))
+	}
+	data, m, err := e.svc.Export(context.Background(), e.target("steps"), ExportOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var needs []string
+	for _, c := range m.Connectors {
+		needs = append(needs, c.Name)
+	}
+	if want := []string{"browser", "github", "slack", "warehouse"}; !slices.Equal(needs, want) {
+		t.Errorf("connectors %v, want %v", needs, want)
+	}
+	b, err := ReadBundle(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tpl, err := LoadFS(b.Tree, "steps")
+	if err != nil || len(tpl.JobNamed("j").Steps) != 12 {
+		t.Fatalf("template %+v, %v", tpl, err)
 	}
 }
 

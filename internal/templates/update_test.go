@@ -281,6 +281,8 @@ func TestDiffSteps(t *testing.T) {
 		"equal":           {func(*Template) {}, []string{}},
 		"command":         {func(n *Template) { n.Jobs[0].Steps[0].Run = "two" }, []string{"j"}},
 		"output":          {func(n *Template) { n.Jobs[0].Outputs[0].Type = "integer" }, []string{"j"}},
+		"input default":   {func(n *Template) { n.Jobs[0].Inputs = job.Inputs{{Name: "d", Default: "x"}} }, []string{"j"}},
+		"prompt input":    {func(n *Template) { n.Jobs[1].Inputs = job.Inputs{{Name: "d", Default: "x"}} }, []string{}},
 		"on_fail":         {func(n *Template) { n.Jobs[0].OnFail = job.OnFailAlert }, []string{"j"}},
 		"prompt to steps": {func(n *Template) { n.Jobs[1].Steps = job.Steps{{ID: "a", Run: "x"}} }, []string{"p"}},
 		"steps to prompt": {func(n *Template) { n.Jobs[0].Steps, n.Jobs[0].Outputs = nil, nil }, []string{"j"}},

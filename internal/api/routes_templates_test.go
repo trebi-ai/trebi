@@ -422,7 +422,7 @@ func TestLinkedStepJobRoutes(t *testing.T) {
 	}
 	code, body, _ := doJSON(t, "GET", path+q, nil)
 	steps, _ := body["steps"].([]any)
-	if code != 200 || body["runtime"] != "steps" || !strings.Contains(fmt.Sprint(body["markdown"]), "title: My week") || body["disabled"] != false || len(steps) != 1 || steps[0].(map[string]any)["name"] != "In a warm tone" {
+	if code != 200 || body["runtime"] != "steps" || !strings.Contains(fmt.Sprint(body["markdown"]), "My week") || body["disabled"] != false || len(steps) != 1 || steps[0].(map[string]any)["name"] != "In a warm tone" {
 		t.Fatalf("get %d %v", code, body)
 	}
 	for _, w := range []struct {
