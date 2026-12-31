@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -403,6 +404,57 @@ func TestHopInheritsViewer(t *testing.T) {
 	})
 	if viewer != emma {
 		t.Fatalf("hop run viewer %q, want the sender viewer %q", viewer, emma)
+	}
+}
+
+// TestSentRowsReachLiveSession: the next channel message to a live run has the
+// text that Trebi sent to the chat, one time.
+func TestSentRowsReachLiveSession(t *testing.T) {
+	a := newChannelAgent(t)
+	ctx := context.Background()
+	addr := conversations.Address{Connector: "chat", Instance: a.chatID, Room: "u1"}
+	aud, err := a.cp.Audience.Stamp(ctx, audience.Place{Instance: a.chatID, Room: "u1"}, []audience.Member{audience.Member(a.chatID + ":u1")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	convID, err := a.cp.Conversations.EnsureForChannel(ctx, a.wsID, a.jobID, addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conv, err := a.cp.Conversations.Get(ctx, convID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	live, err := a.cp.Runs.Create(ctx, runs.CreateOpts{WorkspaceID: a.wsID, JobID: a.jobID, JobName: "ops", Kind: runs.KindAgent, Harness: "fake",
+		ConversationKey: conv.Key, ConversationID: convID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.cp.Conversations.AppendSent(ctx, convID, "o1", "Emma asks: lunch at one?", addr, []string{"wa9"}); err != nil {
+		t.Fatal(err)
+	}
+	a.start(t)
+	for i, text := range []string{"yes", "bring wine"} {
+		evt := fmt.Sprintf("evt-%d", i)
+		if _, err := a.st.DB().ExecContext(ctx, `INSERT INTO events (id, connector, instance, received_at, raw_json, trace_id, room, audience_id)
+			VALUES (?,'chat',?,?,'{}','tr',?,?)`, evt, a.chatID, time.Now().UTC().Format(time.RFC3339Nano), "u1", aud); err != nil {
+			t.Fatal(err)
+		}
+		item := &dispatch.QueueItem{Connector: a.chatID, WorkspaceID: a.wsID, JobID: a.jobID, JobName: "ops", Kind: runs.KindAgent,
+			ConversationKey: "u1", EventID: evt, Vars: map[string]string{"text": text}, Status: dispatch.QueuePending}
+		if err := dispatch.NewQueue(a.st).Enqueue(ctx, item); err != nil {
+			t.Fatal(err)
+		}
+		if status, _, _ := waitQueue(t, a.st, item.ID, func(s, _, _ string) bool { return s == "done" }); status != "done" {
+			t.Fatalf("item status=%s want done", status)
+		}
+		var got string
+		if err := a.st.DB().QueryRow(`SELECT detail_json FROM run_events WHERE run_id=? AND kind='coalesce' ORDER BY id DESC LIMIT 1`, live.ID).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(got, text) || strings.Contains(got, "Emma asks: lunch at one?") != (i == 0) {
+			t.Fatalf("message %d of the live run = %s", i, got)
+		}
 	}
 }
 

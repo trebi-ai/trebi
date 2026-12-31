@@ -888,6 +888,9 @@ func (s *session) takePrompt(in wire.PromptInput) string {
 	case in.Note != "":
 		prompt += "\n\n" + in.Note
 	}
+	if s.pendingRecap == "" && in.Sent != "" {
+		prompt += "\n\n" + in.Sent
+	}
 	prompt = s.pendingRecap + prompt
 	s.pendingRecap = ""
 	s.lastChannel = in.Connector

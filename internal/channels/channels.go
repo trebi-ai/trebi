@@ -228,9 +228,12 @@ func (s *Service) Deliver(ctx context.Context, r outbox.Row) error {
 		s.remember(r.ID, ids)
 		s.journalSend(ctx, r, instance, room, ids)
 	}
-	// The dedupe key of a reply is its chat message.
-	if r.Purpose == outbox.PurposeReply {
-		addr := conversations.Address{Instance: instance, Room: room, Thread: r.Thread}
+	addr := conversations.Address{Instance: instance, Room: room, Thread: r.Thread}
+	switch r.Purpose {
+	case outbox.PurposeSend, outbox.PurposeAlert:
+		s.keepSent(ctx, r, addr, ids)
+	case outbox.PurposeReply:
+		// The dedupe key of a reply is its chat message.
 		if err := s.convs.LinkSent(ctx, r.DedupeKey, addr, ids); err != nil {
 			s.log.WarnContext(ctx, "link reply", "connector", instance, "outbox_id", r.ID, "error", err)
 		}
@@ -416,6 +419,21 @@ SELECT DISTINCT conversation_id FROM runs WHERE conversation_id IS NOT NULL AND 
 		out = append(out, id)
 	}
 	return out, rows.Err()
+}
+
+// keepSent puts a send or an alert into the history of the chat of addr. A
+// room with no conversation in the workspace of the row has no history.
+func (s *Service) keepSent(ctx context.Context, r outbox.Row, addr conversations.Address, ids []string) {
+	if s.jr == nil || r.WorkspaceID == "" {
+		return
+	}
+	conv, ok, err := s.jr.PlaceConversation(ctx, nil, r.WorkspaceID, addr.Instance, addr.Room, addr.Thread)
+	if err == nil && ok {
+		err = s.convs.AppendSent(ctx, conv.ID, r.ID, r.Body, addr, ids)
+	}
+	if err != nil {
+		s.log.WarnContext(ctx, "keep sent message", "outbox_id", r.ID, "err", err)
+	}
 }
 
 // journalSend records one send of a run as an own message. A reply has its

@@ -38,6 +38,9 @@ type PromptInput struct {
 	// Note goes to the session after Text. The message row, the shown text,
 	// and the user event do not have it.
 	Note string
+	// Sent is the note of the messages that Trebi sent to the chat before this
+	// one. The manager sets it. It goes to a session that gets no recap.
+	Sent string `json:"-"`
 	// Connector, Instance, Room, and Thread mark where the turn came from.
 	Connector string
 	Instance  string

@@ -497,7 +497,13 @@ func (c *ControlPlane) dispatchLane(ctx context.Context, l lane) {
 	}
 	convID := c.conversationID(ctx, item.WorkspaceID, item.ConversationKey)
 	convKey := item.ConversationKey
-	chat := "" // the chat section of a job that replies in a chat
+	chat := ""  // the chat section of a job that replies in a chat
+	msgID := "" // the user row of the message
+	if item.Connector == conversations.ConnectorConversation && react == nil && convID != "" {
+		if m, err := c.Conversations.LastUserMessage(ctx, convID); err == nil && m != nil {
+			msgID = m.ID
+		}
+	}
 	switch {
 	case batch != nil:
 		// A batch run has no conversation; the lane key only orders it.
@@ -536,7 +542,7 @@ func (c *ControlPlane) dispatchLane(ctx context.Context, l lane) {
 		}
 		// A reaction is not a message: the chat gets no user row.
 		if react == nil {
-			c.noteChannelUser(ctx, item, id, addr, userText)
+			msgID = c.noteChannelUser(ctx, item, id, addr, userText)
 		} else if kind == runs.KindJob {
 			prompt += "\n\n" + react.text
 		}
@@ -589,6 +595,15 @@ func (c *ControlPlane) dispatchLane(ctx context.Context, l lane) {
 		}
 		prompt = ""
 		coalesceText = wake.Message
+	}
+	if convID != "" && c.Conversations != nil && coalesceText != "" {
+		// A live or continued session has no recap, so its text has the messages that Trebi sent.
+		if sent := c.Conversations.SentBefore(ctx, convID, msgID); sent != "" {
+			coalesceText += "\n\n" + sent
+			if continuation != nil {
+				continuation.Text = coalesceText
+			}
+		}
 	}
 	kit := c.Workspaces.OwnerKit(ctx, item.WorkspaceID, item.JobName)
 	rt := c.route(ctx, pauses.RouteOpts{WorkspaceID: item.WorkspaceID, JobID: item.JobID, Kind: kind, Harness: j.ResolvedHarness(kit)}, j, kit)
@@ -1360,10 +1375,10 @@ func (c *ControlPlane) noteOperatorConflict(ctx context.Context, err error, item
 // turn of an agent item. The row carries the channel address of the event,
 // so the reply path can send the answer back (plan G.3). An address with no
 // room gets no reply. The event id is the idempotency key, so a retry writes
-// nothing.
-func (c *ControlPlane) noteChannelUser(ctx context.Context, item *dispatch.QueueItem, convID string, addr conversations.Address, text string) {
+// nothing. It returns the id of the row.
+func (c *ControlPlane) noteChannelUser(ctx context.Context, item *dispatch.QueueItem, convID string, addr conversations.Address, text string) string {
 	if c.Conversations == nil || convID == "" {
-		return
+		return ""
 	}
 	noJournal := false
 	if strings.TrimSpace(text) == "" {
@@ -1372,16 +1387,18 @@ func (c *ControlPlane) noteChannelUser(ctx context.Context, item *dispatch.Queue
 	}
 	// The row keeps the people who heard the event and its sender.
 	audienceID, sender := c.eventSender(ctx, item.EventID)
-	if _, _, err := c.Conversations.AppendUser(ctx, convID, conversations.UserTurn{
+	msg, _, err := c.Conversations.AppendUser(ctx, convID, conversations.UserTurn{
 		Text:           text,
 		Address:        addr,
 		IdempotencyKey: item.EventID,
 		AudienceID:     audienceID,
 		Sender:         sender,
 		NoJournal:      noJournal,
-	}); err != nil {
+	})
+	if err != nil {
 		c.log.Warn("channel user turn", "queue_id", item.ID, "error", err)
 	}
+	return msg.ID
 }
 
 // eventSender returns the audience of an event and its raw sender key,

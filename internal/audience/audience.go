@@ -451,7 +451,8 @@ func scanAudience(row interface{ Scan(...any) error }) (Audience, error) {
 	return a, nil
 }
 
-// Union stamps the union of the member sets of ids at the place of ids[0].
+// Union gives the union of the member sets of ids at the place of ids[0]. It
+// does not become the current audience of that place.
 func (s *Service) Union(ctx context.Context, ids []string) (string, error) {
 	if len(ids) == 0 {
 		return "", fmt.Errorf("%w: no audience", ErrInvalid)
@@ -468,7 +469,15 @@ func (s *Service) Union(ctx context.Context, ids []string) (string, error) {
 		}
 		members = append(members, a.Members...)
 	}
-	return s.Stamp(ctx, place, members)
+	// The empty time sorts before each stamp.
+	var id string
+	err := s.st.DB().QueryRowContext(ctx, `INSERT INTO audiences (id, instance, room, members, created_at) VALUES (?,?,?,?,'')
+		ON CONFLICT (instance, room, members) DO UPDATE SET created_at = audiences.created_at
+		RETURNING id`, newID(), place.Instance, place.Room, Audience{Members: normalMembers(members)}.key()).Scan(&id)
+	if err != nil {
+		return "", fmt.Errorf("union audience: %w", err)
+	}
+	return id, nil
 }
 
 // Narrow stamps the intersection of two audiences at the place of

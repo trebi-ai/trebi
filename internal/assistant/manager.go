@@ -43,6 +43,7 @@ type conversationLog interface {
 	AppendAssistant(ctx context.Context, convID string, turn int, text string) (conversations.Message, error)
 	AppendSystem(ctx context.Context, convID, text string) error
 	Recap(ctx context.Context, id string, n int) string
+	SentBefore(ctx context.Context, convID, messageID string) string
 	LastAssistantRow(ctx context.Context, convID string, turn int) (conversations.Message, error)
 	LastUserMessage(ctx context.Context, convID string) (*conversations.Message, error)
 	MessagesAfter(ctx context.Context, convID, afterID string, limit int) ([]conversations.Message, error)
@@ -238,6 +239,7 @@ func (m *Manager) prompt(ctx context.Context, convID string, in wire.PromptInput
 		}
 	}
 
+	in.Sent = m.conv.SentBefore(ctx, convID, msg.ID)
 	m.mu.Lock()
 	s := m.live[convID]
 	m.mu.Unlock()

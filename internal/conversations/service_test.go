@@ -755,6 +755,43 @@ func TestDeliverUsesSendChat(t *testing.T) {
 	})
 }
 
+// TestSentRowsReachLiveRun: the next app message to a live run has the text
+// that Trebi sent to the chat, one time. A chat with a window of other people
+// does not show it.
+func TestSentRowsReachLiveRun(t *testing.T) {
+	t.Parallel()
+	f := newAudFixture(t)
+	f.stamp(t, "11@lid", "con_wa:11@lid")
+	f.stamp(t, "22@lid", "con_wa:22@lid")
+	for _, tc := range []struct {
+		name  string
+		rooms []string
+		want  bool
+	}{
+		{"one window", []string{"22@lid"}, true},
+		{"a window of another person", []string{"22@lid", "11@lid"}, false},
+	} {
+		convID := f.conv(t, tc.rooms...)
+		f.exec(t, `UPDATE conversations SET operator_id = 'agt_e' WHERE id = ?`, convID)
+		run := f.liveAgentRun(t, convID, "")
+		addr := conversations.Address{Instance: "con_wa", Room: "22@lid"}
+		for range 2 {
+			if err := f.svc.AppendSent(t.Context(), convID, "o-"+convID, "Lunch is at one.", addr, []string{"m-" + convID}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, text := range []string{"what time?", "thanks"} {
+			if _, err := f.svc.Send(t.Context(), convID, conversations.SendOpts{Text: text}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got := f.injected(t, run)
+		if len(got) != 2 || strings.Count(got[0], "Lunch is at one.") == 1 != tc.want || strings.Contains(got[1], "Lunch") {
+			t.Fatalf("%s: messages %q, want the sent text %v", tc.name, got, tc.want)
+		}
+	}
+}
+
 // gateHandlers blocks the first wake until open closes.
 type gateHandlers struct {
 	in, open chan struct{}

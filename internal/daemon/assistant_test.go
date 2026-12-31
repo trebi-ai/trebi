@@ -272,6 +272,28 @@ done`)
 		text != "see you at noon" {
 		t.Fatalf("stored message = %q, %v", text, err)
 	}
+
+	// The next message also has the text that Trebi sent to the chat.
+	var convID string
+	if err := st.DB().QueryRow(`SELECT conversation_id FROM conversation_messages WHERE idempotency_key='evt-msg'`).Scan(&convID); err != nil {
+		t.Fatal(err)
+	}
+	waitForStatus(t, cp, convID, assistant.StatusIdle)
+	if _, err := cp.Audience.Stamp(ctx, audience.Place{Instance: "test-conn", Room: "k1"}, []audience.Member{"test-conn:ana"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cp.Conversations.AppendSent(ctx, convID, "o1", "The gate is open.", conversations.Address{Instance: "test-conn", Room: "k1"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	item.ID, item.EventID, item.Status, item.Vars = "", "evt-2", dispatch.QueuePending, map[string]string{"text": "close it"}
+	if err := dispatch.NewQueue(st).Enqueue(ctx, item); err != nil {
+		t.Fatal(err)
+	}
+	waittest.Until(t, "the second prompt of the session", func() bool {
+		b, _ := os.ReadFile(sent)
+		_, second, ok := strings.Cut(string(b), "close it")
+		return ok && strings.Contains(second, "The gate is open.")
+	})
 }
 
 // TestPermissionTimeoutNamesAdmins: the item of a permission timeout names

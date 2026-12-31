@@ -253,6 +253,9 @@ func TestServiceNarrowUnion(t *testing.T) {
 	if err != nil || !slices.Equal(members(u), []m{"a", "b", "c"}) {
 		t.Fatalf("union: %v (err %v)", members(u), err)
 	}
+	if cur, err := svc.Current(ctx, place); err != nil || cur.ID == u {
+		t.Fatalf("the union is the current audience of the room: %+v (err %v)", cur, err)
+	}
 	if got, _ := svc.Narrow(ctx, "", bc); got != bc {
 		t.Fatalf(`Narrow("", x) = %s`, got)
 	}

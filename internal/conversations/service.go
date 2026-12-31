@@ -1109,9 +1109,7 @@ func (s *Service) viewer(ctx context.Context, conv *Conversation, extra *Address
 	if len(addrs) == 0 {
 		addrs = append(addrs, Address{Connector: ChannelUI})
 	}
-	// Union stamps at the place of the first id. A UI place goes first: the
-	// next read stamps admins there again, so a channel room keeps its own
-	// current audience.
+	// Union takes the place of the first id. A UI place wins over a room.
 	slices.SortStableFunc(addrs, func(x, y Address) int {
 		return cmp.Compare(uiWindow(y), uiWindow(x))
 	})

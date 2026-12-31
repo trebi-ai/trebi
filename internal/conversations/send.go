@@ -176,7 +176,7 @@ func (s *Service) waitReplies(ctx context.Context, convID, after string, wait ti
 		}
 		var replies []Message
 		for _, m := range msgs {
-			if m.Role == RoleAssistant {
+			if m.Role == RoleAssistant && m.TurnIndex != nil {
 				replies = append(replies, m)
 			}
 		}
@@ -422,6 +422,118 @@ func (s *Service) insertAssistantRow(ctx context.Context, conv *Conversation, ru
 	return id, inserted, err
 }
 
+// sentKey starts the idempotency key of a message that Trebi sent to the chat.
+const sentKey = "outbox/"
+
+// AppendSent stores a message that Trebi sent to a room of the conversation,
+// for the people of that room. The row has no turn, so no reply path sends it
+// again. A repeat writes nothing.
+func (s *Service) AppendSent(ctx context.Context, convID, outboxID, text string, addr Address, sourceIDs []string) error {
+	if strings.TrimSpace(text) == "" {
+		return nil
+	}
+	conv, err := s.Get(ctx, convID)
+	if err != nil {
+		return err
+	}
+	audienceID := ""
+	if s.aud != nil {
+		if audienceID, err = s.windowAudience(ctx, conv, addr); err != nil {
+			return err
+		}
+		audienceID = cmp.Or(audienceID, audience.Legacy)
+	}
+	nowStr := time.Now().UTC().Format(time.RFC3339Nano)
+	id := ulid.Make().String()
+	err = s.st.WithBusTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `INSERT INTO conversation_messages
+			(id, conversation_id, role, instance, room, thread, text, idempotency_key, created_at, audience_id)
+			VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`,
+			id, conv.ID, RoleAssistant, addr.Instance, addr.Room, addr.Thread, text, sentKey+outboxID, nowStr, audienceID)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return nil
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE conversations SET last_activity_at=?, updated_at=?, revision=revision+1 WHERE id=?`,
+			nowStr, nowStr, conv.ID); err != nil {
+			return err
+		}
+		_, err = store.AppendInTx(tx, store.BusEvent{
+			Topic: "conversation.updated", Entity: "conversation", EntityID: conv.ID, Action: "updated",
+			Attrs: conv.attrs(),
+		})
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("store sent message: %w", err)
+	}
+	return s.LinkSent(ctx, id, addr, sourceIDs)
+}
+
+// SentBefore gives the note for a session that has no recap: the messages that
+// Trebi sent to the chat between the message and the user message or the turn
+// before it. An empty messageID is a message that has no row. It leaves out
+// each row that the viewer of the conversation may not read.
+func (s *Service) SentBefore(ctx context.Context, convID, messageID string) string {
+	msgs, err := s.sentBefore(ctx, convID, messageID)
+	if err != nil {
+		s.log.WarnContext(ctx, "sent messages", "conversation", convID, "err", err)
+		return ""
+	}
+	if len(msgs) == 0 {
+		return ""
+	}
+	texts := make([]string, len(msgs))
+	for i, m := range msgs {
+		texts[i] = m.Text
+	}
+	return "[trebi] Before this message, Trebi sent this to the chat:\n\n" + strings.Join(texts, "\n\n")
+}
+
+func (s *Service) sentBefore(ctx context.Context, convID, messageID string) ([]Message, error) {
+	before, args := ``, []any{convID}
+	if messageID != "" {
+		before, args = ` AND id < ?`, append(args, messageID)
+	}
+	args = slices.Concat(args, args, []any{sentKey + "%"})
+	q := `SELECT ` + msgCols + ` FROM conversation_messages WHERE conversation_id=?` + before + `
+		AND id > COALESCE((SELECT MAX(id) FROM conversation_messages WHERE conversation_id=?` + before + `
+			AND (role='user' OR turn_index IS NOT NULL)), '')
+		AND role='assistant' AND idempotency_key LIKE ?`
+	if s.aud != nil {
+		conv, err := s.Get(ctx, convID)
+		if err != nil {
+			return nil, err
+		}
+		viewer, err := s.viewer(ctx, conv, nil)
+		if err != nil {
+			return nil, err
+		}
+		vis, err := s.aud.Visible(ctx, conv.Workspace, viewer)
+		if err != nil {
+			return nil, err
+		}
+		cond, vals := vis.Where("audience_id")
+		q, args = q+` AND `+cond, append(args, vals...)
+	}
+	rows, err := s.st.DB().QueryContext(ctx, q+` ORDER BY id`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Message
+	for rows.Next() {
+		m, err := scanMsg(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
 // LastAssistantRow returns the newest assistant row up to turn.
 func (s *Service) LastAssistantRow(ctx context.Context, convID string, turn int) (Message, error) {
 	row := s.st.DB().QueryRowContext(ctx, `SELECT `+msgCols+`
@@ -661,7 +773,9 @@ func (s *Service) userEntry(conv *Conversation, opts SendOpts, msg Message, audi
 func (s *Service) deliver(ctx context.Context, conv *Conversation, m runs.ChatMessage) (delivery, runID, queueID string, err error) {
 	live := s.joinable(ctx, conv)
 	if live != nil {
-		_, ierr := s.runs.SendChat(ctx, live.ID, m)
+		in := m
+		in.Text = strings.TrimSpace(m.Text + "\n\n" + s.SentBefore(ctx, conv.ID, m.ID))
+		_, ierr := s.runs.SendChat(ctx, live.ID, in)
 		if ierr == nil {
 			return DeliveryInjected, live.ID, "", nil
 		}

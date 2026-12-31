@@ -985,6 +985,62 @@ func TestDeliverJournalsSend(t *testing.T) {
 	}
 }
 
+// TestDeliverKeepsHistory: a send and an alert to a room with a conversation
+// are one row each in its history, with the id of the connection. A repeat, a
+// reply, and a room with no conversation of the workspace add none.
+func TestDeliverKeepsHistory(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.svc.WithJournal(journal.New(f.st))
+	f.sendChannel()
+	ctx := context.Background()
+	convID := f.conv("ws1")
+	if _, err := f.convs.PutPointer(ctx, "ws1", conversations.Address{Connector: "whatsapp", Instance: "wa-id", Room: "r1"}, convID); err != nil {
+		t.Fatal(err)
+	}
+	alert := outbox.Row{ID: "o1", WorkspaceID: "ws1", Purpose: outbox.PurposeAlert, Instance: "whatsapp-ellis", Room: "r1", Body: "The gate is open."}
+	send := outbox.Row{ID: "o2", WorkspaceID: "ws1", Purpose: outbox.PurposeSend, Instance: "whatsapp-ellis", Room: "r1", Body: "The train is booked."}
+	for _, tc := range []struct {
+		name string
+		row  outbox.Row
+		want []string
+	}{
+		{"alert", alert, []string{"The gate is open."}},
+		{"send", send, []string{"The gate is open.", "The train is booked."}},
+		{"second delivery", alert, []string{"The gate is open.", "The train is booked."}},
+		{"reply", outbox.Row{ID: "o3", WorkspaceID: "ws1", Purpose: outbox.PurposeReply, Instance: "wa-id", Room: "r1", Body: "A reply."},
+			[]string{"The gate is open.", "The train is booked."}},
+		{"no conversation", outbox.Row{ID: "o4", WorkspaceID: "ws1", Purpose: outbox.PurposeAlert, Instance: "wa-id", Room: "r2", Body: "Hello."},
+			[]string{"The gate is open.", "The train is booked."}},
+		{"other workspace", outbox.Row{ID: "o5", WorkspaceID: "ws2", Purpose: outbox.PurposeAlert, Instance: "wa-id", Room: "r1", Body: "Hello."},
+			[]string{"The gate is open.", "The train is booked."}},
+		{"no workspace", outbox.Row{ID: "o6", Purpose: outbox.PurposeAlert, Instance: "wa-id", Room: "r1", Body: "Hello."},
+			[]string{"The gate is open.", "The train is booked."}},
+	} {
+		if err := f.svc.Deliver(ctx, tc.row); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		msgs, err := f.convs.ListMessages(ctx, convID, conversations.MessageListOpts{Limit: 50})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, m := range msgs {
+			if m.Role == conversations.RoleAssistant { // PutPointer adds a system row
+				got = append(got, m.Text)
+			}
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Fatalf("%s: history %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	msgs, _ := f.convs.ListMessages(ctx, convID, conversations.MessageListOpts{Limit: 1, Latest: true})
+	addr, sourceID, ok, err := f.convs.ChannelRef(ctx, msgs[0].ID)
+	if err != nil || !ok || addr.Instance != "wa-id" || addr.Room != "r1" || sourceID == "" {
+		t.Fatalf("channel ref %+v %q %v %v", addr, sourceID, ok, err)
+	}
+}
+
 func TestChannelThreadHold(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
