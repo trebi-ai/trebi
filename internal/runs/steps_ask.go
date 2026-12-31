@@ -3,6 +3,7 @@ package runs
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -350,8 +351,8 @@ func askList(st job.Step, v job.StdinValues, inputs map[string]any) ([]any, erro
 	return list, err
 }
 
-// addItems puts the items of an ask step into the question, with their labels
-// and the start texts of their fields. A field with a longer text gets more
+// addItems puts the items of an ask step into the question, with their
+// labels, all their values, and the start texts of their fields. A field with a longer text gets more
 // lines.
 func (q *StepQuestion) addItems(st job.Step, v job.StdinValues, pv job.PromptValues, red *redact.Set) error {
 	list, err := askList(st, v, pv.StepInputs)
@@ -373,9 +374,13 @@ func (q *StepQuestion) addItems(st job.Step, v job.StdinValues, pv job.PromptVal
 				return err
 			}
 			it.Label = trunc(red.String(it.Label), askTitleCap)
+			// The label can be cut or can leave out the item.
+			if full := red.String(showValue(val)); !isObj && strings.TrimSpace(full) != "" && strings.TrimSpace(full) != it.Label {
+				it.Values = append(it.Values, StepAskValue{Name: "value", Text: full})
+			}
 			for _, name := range slices.Sorted(maps.Keys(obj)) {
-				if obj[name] != nil && scalar(obj[name]) && !slices.ContainsFunc(st.Fields, func(f job.AskField) bool { return f.Name == name }) {
-					it.Values = append(it.Values, StepAskValue{Name: name, Text: red.String(job.RenderValue(obj[name]))})
+				if obj[name] != nil && !slices.ContainsFunc(st.Fields, func(f job.AskField) bool { return f.Name == name }) {
+					it.Values = append(it.Values, StepAskValue{Name: name, Text: red.String(showValue(obj[name]))})
 				}
 			}
 		}
@@ -416,6 +421,22 @@ func scalar(val any) bool {
 		return false
 	}
 	return true
+}
+
+// showValue is the text of a value that the person reads. A list of scalars
+// joins with ", ". Another list and an object show as JSON.
+func showValue(val any) string {
+	list, _ := val.([]any)
+	if _, isObj := val.(map[string]any); !isObj && !slices.ContainsFunc(list, func(e any) bool { return !scalar(e) }) {
+		return job.RenderValue(val)
+	}
+	var b strings.Builder
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(val); err != nil {
+		return job.RenderValue(val)
+	}
+	return strings.TrimSpace(b.String())
 }
 
 // takeItems puts the outputs of an answer to items, or to a draft, into out

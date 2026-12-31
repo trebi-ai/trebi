@@ -311,6 +311,10 @@ func (s *Service) AskStep(ctx context.Context, runID, requestID string, q runs.S
 	_, err := s.CreateStep(ctx, runID, requestID, CreateOpts{
 		Source: SourceStep, Title: q.Title, Summary: q.Summary, ExpiresIn: q.ExpiresIn, Forms: []FormOpts{form},
 	})
+	// The error shows on the step, where a form has no index.
+	if fe := (*FieldError)(nil); errors.As(err, &fe) && fe.Field == "forms[0].items" {
+		return fmt.Errorf("the items %s", fe.Reason)
+	}
 	return err
 }
 

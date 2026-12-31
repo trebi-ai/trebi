@@ -192,6 +192,7 @@ One question can hold a list. The person approves, changes, or rejects each item
 
 The outputs are `approved` and `rejected`, which are lists of the items, and `note`. An approved item has the changed texts. A text that the person does not change keeps its value.
 
+- The person sees each field of an item, also a list or an object. Only the texts in `fields` can change. When the values of all items are longer than 1 MiB, the step fails and asks nothing.
 - With `no_answer: stop`, each item needs an answer before the person can submit. With `no_answer: reject`, an item with no answer counts as rejected.
 - With no answer in time, `stop` fails the step, and `reject` puts all items in `rejected`.
 - An empty list asks nothing. The step ends with the end reason `no_items` and two empty lists, and the run goes on. Put `if: steps.review.approved.count > 0` on the steps that need an item.

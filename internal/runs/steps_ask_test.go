@@ -146,6 +146,7 @@ func TestAskStepItems(t *testing.T) {
 	submit := func(values string) *requests.FormAnswer {
 		return &requests.FormAnswer{Decision: requests.DecisionSubmit, Values: []byte(values), Note: "n"}
 	}
+	long := strings.Repeat("0123456789", 25)
 	many := `{"items":[0` + strings.Repeat(",0", job.MaxAskItems) + `]}`
 	for _, tc := range []struct {
 		name, items, ask, next string
@@ -168,6 +169,17 @@ func TestAskStepItems(t *testing.T) {
 		{"items with no fields", `{"items":["One",2]}`, "ask: OK?\n    items: steps.a.items\n    no_answer: reject", split,
 			submit(`{"1":{"decision":"approve"}}`), `[{"id":"0","label":"One"},{"id":"1","label":"2"}]`,
 			runs.StepEndAnswered, `{"no":["One"],"note":"n","ok":[2]}`, "1 approved, 1 rejected"},
+		{"list and object fields", `{"items":[{"cc":[],"no":null,"parts":[{"n":"<a>"}],"to":["a@x.example","b@x.example"],"who":{"id":7}}]}`,
+			"ask: OK?\n    items: steps.a.items", split, submit(`{"0":{"decision":"approve"}}`),
+			`[{"id":"0","label":"Item 1","values":[{"name":"cc","text":""},{"name":"parts","text":"[{\"n\":\"\u003ca\u003e\"}]"},` +
+				`{"name":"to","text":"a@x.example, b@x.example"},{"name":"who","text":"{\"id\":7}"}]}]`,
+			runs.StepEndAnswered, `{"no":[],"note":"n","ok":[{"cc":[],"no":null,"parts":[{"n":"\u003ca\u003e"}],"to":["a@x.example","b@x.example"],"who":{"id":7}}]}`,
+			"1 approved, 0 rejected"},
+		{"items that a label does not show", `{"items":["` + long + `",[["a"],["b"]]]}`, "ask: OK?\n    items: steps.a.items", split,
+			submit(`{"0":{"decision":"reject"},"1":{"decision":"approve"}}`),
+			`[{"id":"0","label":"` + long[:200] + `","values":[{"name":"value","text":"` + long + `"}]},` +
+				`{"id":"1","label":"Item 2","values":[{"name":"value","text":"[[\"a\"],[\"b\"]]"}]}]`,
+			runs.StepEndAnswered, `{"no":["` + long + `"],"note":"n","ok":[[["a"],["b"]]]}`, "1 approved, 1 rejected"},
 		{"a draft", `{"items":["Dear all"]}`, "ask: Send it?\n    fields: [text]\n    inputs: {text: '{{ steps.a.items }}'}",
 			"id: b\n    run: cat\n    inputs: {answer: steps.ask.answer, text: steps.ask.text}",
 			submit(`{"0":{"decision":"approve","fields":{"text":"Dear team"}}}`), `[{"id":"0","values":[{"name":"text","text":"Dear all"}]}]`,
@@ -178,6 +190,7 @@ func TestAskStepItems(t *testing.T) {
 		{"an empty list", `{"items":[]}`, review, split, nil, "", runs.StepEndNoItems, `{"no":[],"note":"","ok":[]}`, "Nothing to ask"},
 		{"too many items", many, "ask: OK?\n    items: steps.a.items", split, nil, "", runs.StepEndSpawn, "has 201 items; a question takes at most 200", ""},
 		{"a field that is not a text", `{"items":[{"draft":["a"]}]}`, review, split, nil, "", runs.StepEndSpawn, "the field draft of item 1 is not a text", ""},
+		{"items that are too long", `{"items":["x"'"$(for i in $(seq 199); do printf ',"%05240d"' 1; done)"']}`, "ask: OK?\n    items: steps.a.items", split, nil, "", runs.StepEndSpawn, "did not start: the items are longer than 1048576 bytes", ""},
 		{"no options", `{"items":[]}`, "ask: When?\n    options: steps.a.items", split[:0], nil, "", runs.StepEndSpawn, "has 0 options; a question takes 1 to 50", ""},
 		{"the option Reject", `{"items":["One","reject"]}`, "ask: When?\n    options: steps.a.items", split[:0], nil, "", runs.StepEndSpawn, "has the option reject", ""},
 	} {
