@@ -273,11 +273,20 @@ func (r *linkResolver) apply(j, owner *job.Job, t *templates.Template) {
 	for _, key := range undeclared {
 		linkIssue(l, job.CodeTemplateInputUndeclared, job.SeverityWarning, textPath, "The template text uses the input %q, but the template does not declare it.", key)
 	}
-	j.ApplyLink(text, defaults, rev)
+	var steps *job.LinkSteps
+	if isJob && tj.Steps != nil {
+		filled, undeclared := templates.RenderSteps(tj.Steps, vars)
+		for _, key := range undeclared {
+			linkIssue(l, job.CodeTemplateInputUndeclared, job.SeverityWarning, textPath, "The template steps use the input %q, but the template does not declare it.", key)
+		}
+		steps = &job.LinkSteps{Steps: filled, Outputs: tj.Outputs, OnFail: tj.OnFail}
+	}
+	j.ApplyLink(text, steps, defaults, rev)
 	if isJob {
 		j.Inputs = tj.Inputs
 	}
 	switch {
+	case j.IsSteps(): // each prompt step picks its harness
 	case isJob && j.Harness == "" && (owner == nil || owner.Harness == ""):
 		l.IndexHarness = cmp.Or(tj.Harness.Name, t.Defaults.Harness.Name)
 	case !isJob && j.Harness == "":

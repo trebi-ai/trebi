@@ -112,6 +112,9 @@ type JobCompare struct {
 	Notes             string            `json:"notes"`
 	SuggestedTriggers []job.TriggerYAML `json:"suggested_triggers"`
 	TriggersDiffer    bool              `json:"triggers_differ"`
+	// TemplateSteps and OwnSteps are empty for a job with a prompt.
+	TemplateSteps []templates.StepView `json:"template_steps"`
+	OwnSteps      []templates.StepView `json:"own_steps"`
 }
 
 // Users are the agents and jobs that use a template.
@@ -586,6 +589,11 @@ func (s *Service) unlinkJob(ctx context.Context, ws *Workspace, row JobRow, t *t
 			if len(j.Inputs) > 0 {
 				keys["inputs"] = j.Inputs
 			}
+			if tj := t.JobNamed(l.Job); tj.Steps != nil {
+				text, _ := templates.RenderText(tj.Prompt, renderVars(j, owner))
+				body = job.ComposeNotes(text, j.Notes, j.Kind)
+				maps.Copy(keys, stepKeys(j))
+			}
 		}
 	}
 	u := &job.UnlinkedFrom{Ref: l.Ref + "/" + l.Job, Revision: rev, At: time.Now().UTC().Format(time.RFC3339)}
@@ -595,6 +603,19 @@ func (s *Service) unlinkJob(ctx context.Context, ws *Workspace, row JobRow, t *t
 	}
 	s.emitLink(ctx, "template.unlinked", "job", ws.ID, row.ID, row.Name, l.Ref+"/"+l.Job, rev, reason, titleOf(t))
 	return u, nil
+}
+
+// stepKeys are the file keys of an own step job with the steps of j. The keys
+// that a step job refuses go away.
+func stepKeys(j *job.Job) map[string]any {
+	keys := map[string]any{"steps": j.Steps, "outputs": nil, "on_fail": nil, "runtime": nil, "harness": nil, "continue_prompt": nil}
+	if len(j.Outputs) > 0 {
+		keys["outputs"] = j.Outputs
+	}
+	if j.OnFail != "" {
+		keys["on_fail"] = string(j.OnFail)
+	}
+	return keys
 }
 
 func titleOf(t *templates.Template) string {
@@ -754,7 +775,8 @@ func (s *Service) relinkTarget(ctx context.Context, ws *Workspace, row *JobRow, 
 }
 
 // relinkJobKeys sets the link and drops the own values that only repeat the
-// defaults of the template job.
+// defaults of the template job. The own steps go away, because the steps of a
+// linked job come from its template.
 func relinkJobKeys(j *job.Job, t *templates.Template, tj *templates.Job) (map[string]any, error) {
 	keys := map[string]any{"template": t.Name + "/" + tj.Name, "unlinked_from": nil, "inputs": nil}
 	d, err := job.JobLinkDefaults(tj.Harness, tj.Connectors, tj.Skills)
@@ -769,6 +791,11 @@ func relinkJobKeys(j *job.Job, t *templates.Template, tj *templates.Job) (map[st
 	}
 	if len(j.Skills) > 0 && slices.Equal(j.Skills, d.Skills) {
 		keys["skills"] = nil
+	}
+	if tj.Steps != nil || j.IsSteps() {
+		for _, k := range []string{"steps", "outputs", "on_fail", "runtime"} {
+			keys[k] = nil
+		}
 	}
 	return keys, nil
 }
@@ -1020,10 +1047,12 @@ func (s *Service) CompareJob(ctx context.Context, workspaceID, name string) (*Jo
 		}
 	}
 	c.TemplatePrompt, _ = templates.RenderText(tj.Prompt, vars)
+	steps, _ := templates.RenderSteps(tj.Steps, vars)
+	c.TemplateSteps, c.OwnSteps = templates.StepViews(&job.Job{Steps: steps, OnFail: tj.OnFail, Owner: j.Owner}), []templates.StepView{}
 	if c.Linked {
 		c.Revision, c.Notes = t.Revision, j.Notes
 	} else {
-		c.OwnPrompt, c.ChangedSince = j.Prompt, max(0, t.Revision-c.Revision)
+		c.OwnPrompt, c.OwnSteps, c.ChangedSince = j.Prompt, templates.StepViews(j), max(0, t.Revision-c.Revision)
 	}
 	c.TriggersDiffer = !sameSchedules(j.Triggers, tj.SuggestedTriggers)
 	return c, nil

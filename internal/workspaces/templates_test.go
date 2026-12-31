@@ -67,6 +67,69 @@ func TestLoadComposesJobPrompt(t *testing.T) {
 	}
 }
 
+const (
+	tplStepJob = `---
+title: Weekly
+steps:
+  - {id: count, run: wc -l plan.md, outputs: {lines: {type: integer}}}
+  - {id: write, prompt: 'Write in {{input.tone}} style for {{agent_title}}. {{ steps.count.lines }} lines.'}
+outputs:
+  lines: {type: integer}
+on_fail: alert
+---
+
+Counts first.
+`
+	linkedStepJ = "---\ntemplate: planner/weekly\ntitle: My week\ntriggers:\n  - cron: 0 9 * * 1\n---\n\nSkip holidays.\n"
+	filledStep  = "Write in warm style for Growth lead. {{ steps.count.lines }} lines."
+)
+
+func TestLinkedStepJobLoads(t *testing.T) {
+	t.Parallel()
+	svc, wsID, _ := wakeFixture(t, stepFiles(linkedStepJ))
+	j := loadWeekly(t, svc, wsID)
+	if !j.IsSteps() || len(j.Steps) != 2 || j.Steps[1].Prompt != filledStep || j.Steps[0].Run != "wc -l plan.md" ||
+		len(j.Outputs) != 1 || j.OnFail != job.OnFailAlert || j.Prompt != "" || j.Notes != "Skip holidays." {
+		t.Fatalf("job = %+v", j)
+	}
+	if j.Title != "My week" || len(j.Triggers) != 1 || j.Link.Sources["steps"] != job.ChoiceTemplate || len(j.Issues(false)) != 0 {
+		t.Fatalf("title %q, triggers %v, issues %+v", j.Title, j.Triggers, j.Issues(false))
+	}
+	if row := rowOf(t, svc, wsID, "cmo/weekly"); row.Harness != "" || row.ParseError != "" {
+		t.Fatalf("row = %+v", row)
+	}
+	for _, own := range []string{"steps: [{id: a, run: x}]", "outputs: {v: {type: string}}", "on_fail: agent"} {
+		svc, wsID, _ := wakeFixture(t, stepFiles(strings.Replace(linkedStepJ, "title: My week", own, 1)))
+		is := loadWeekly(t, svc, wsID).Issues(false).Err()
+		if is == nil || is.Path != "steps" || is.Message != "the steps come from the template; unlink the job to change them" {
+			t.Errorf("%s: issue = %+v", own, is)
+		}
+	}
+	// A value cannot bring a secret into a step.
+	files := stepFiles(linkedStepJ)
+	files["agents/cmo/AGENT.md"] = strings.Replace(linkedA, "tone: warm", `tone: "{{ secrets.KEY }}"`, 1)
+	svc, wsID, _ = wakeFixture(t, files)
+	if is := loadWeekly(t, svc, wsID).Issues(false).Err(); is == nil || is.Path != "steps.write.prompt" {
+		t.Errorf("a secret in a value: %+v", is)
+	}
+}
+
+func TestTemplateStepsReachNextRun(t *testing.T) {
+	t.Parallel()
+	svc, wsID, wsPath := wakeFixture(t, stepFiles(linkedStepJ))
+	before := loadWeekly(t, svc, wsID)
+	path := filepath.Join(wsPath, "templates", "planner", "jobs", "weekly", "JOB.md")
+	if err := os.WriteFile(path, []byte(strings.Replace(tplStepJob, "wc -l plan.md", "wc -l week.md", 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if after := loadWeekly(t, svc, wsID); after.Steps[0].Run != "wc -l week.md" || after.Link.Revision != 2 {
+		t.Fatalf("steps = %+v, revision = %d", after.Steps, after.Link.Revision)
+	}
+	if before.Steps[0].Run != "wc -l plan.md" {
+		t.Fatalf("the steps of the earlier load changed: %+v", before.Steps)
+	}
+}
+
 func TestTemplateEditReachesNextLoad(t *testing.T) {
 	t.Parallel()
 	svc, wsID, wsPath := wakeFixture(t, linkedFiles(nil))
@@ -282,6 +345,95 @@ func TestUnlinkRelinkJob(t *testing.T) {
 	}
 	if err := svc.RelinkJob(ctx, wsID, "cmo/weekly", workspaces.RelinkOpts{}); !errors.Is(err, workspaces.ErrNotUnlinked) {
 		t.Fatalf("relink of a linked job: %v", err)
+	}
+}
+
+func TestUnlinkRelinkStepJob(t *testing.T) {
+	t.Parallel()
+	const local = "---\ntemplate: planner/weekly\nharness: claude\ndisabled: true\nmemory: true\ntriggers:\n  - cron: 0 9 * * 1\n---\n\nSkip holidays.\n"
+	svc, wsID, wsPath := wakeFixture(t, stepFiles(local))
+	ctx := context.Background()
+	if _, err := svc.UnlinkJob(ctx, wsID, "cmo/weekly"); err != nil {
+		t.Fatal(err)
+	}
+	j := loadWeekly(t, svc, wsID)
+	if j.Link != nil || !j.IsSteps() || j.Steps[1].Prompt != filledStep || len(j.Outputs) != 1 || j.OnFail != job.OnFailAlert ||
+		j.Notes != "Counts first.\n\n## Notes for this job\n\nSkip holidays." || j.Issues(false).Err() != nil {
+		t.Fatalf("unlinked job = %+v, issues = %+v", j, j.Issues(false))
+	}
+	edit := job.StepEdit{Op: job.StepOpSet, Step: "count", Set: map[string]any{"timeout": "5m", "cwd": "sub", "env": map[string]any{"A": "1"}}}
+	if _, err := svc.EditSteps(ctx, rowOf(t, svc, wsID, "cmo/weekly"), edit, ""); err != nil {
+		t.Fatalf("edit after the unlink: %v", err)
+	}
+	cmp, err := svc.CompareJob(ctx, wsID, "cmo/weekly")
+	if err != nil || len(cmp.TemplateSteps) != 2 || cmp.TemplateSteps[1].Prompt != filledStep || len(cmp.OwnSteps) != 2 || cmp.OwnSteps[0].Timeout != "5m" ||
+		cmp.OwnSteps[0].Cwd != "sub" || cmp.OwnSteps[0].Env["A"] != "1" {
+		t.Fatalf("compare = %+v, %v", cmp, err)
+	}
+	if err := svc.RelinkJob(ctx, wsID, "cmo/weekly", workspaces.RelinkOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	got := readWS(t, wsPath, "agents", "cmo", "weekly", "JOB.md")
+	for _, key := range []string{"\nsteps:", "\noutputs:", "\non_fail:", "\nruntime:"} {
+		if strings.Contains(got, key) {
+			t.Errorf("the relinked file has %q:\n%s", key, got)
+		}
+	}
+	j = loadWeekly(t, svc, wsID)
+	if j.Steps[0].Timeout != "" || !j.Disabled || !j.Memory || len(j.Triggers) != 1 || j.Issues(false).Err() != nil {
+		t.Fatalf("relinked job = %+v, issues = %+v", j, j.Issues(false))
+	}
+}
+
+// An own step job that links to a template job with a prompt loses its steps.
+func TestRelinkStepJobToPrompt(t *testing.T) {
+	t.Parallel()
+	own := "---\nunlinked_from: {ref: planner/weekly, revision: 1}\nruntime: steps\nsteps: [{id: a, run: x}]\n---\n"
+	svc, wsID, _ := wakeFixture(t, linkedFiles(map[string]string{"agents/cmo/weekly/JOB.md": own}))
+	if err := svc.RelinkJob(context.Background(), wsID, "cmo/weekly", workspaces.RelinkOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	if j := loadWeekly(t, svc, wsID); j.IsSteps() || j.Steps != nil || !strings.Contains(j.Prompt, "Write the weekly plan") {
+		t.Fatalf("job = %+v", j)
+	}
+}
+
+func TestUpdatePromptJobToSteps(t *testing.T) {
+	svc, gh, files, wsID := updateFixture(t)
+	ctx := context.Background()
+	ws, err := svc.Get(ctx, wsID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(ws.Path, "agents", "cmo", "weekly", "JOB.md")
+	if err := job.EditFile(path, map[string]any{"harness": "claude", "continue_prompt": "Go on."}, nil); err != nil {
+		t.Fatal(err)
+	}
+	file := readWS(t, ws.Path, "agents", "cmo", "weekly", "JOB.md")
+	files["tpl/jobs/weekly/JOB.md"] = ghfake.File{Body: "---\ntitle: Weekly\nsteps:\n  - {id: a, run: date}\n---\n"}
+	files["tpl/trebi-template.yaml"] = ghfake.File{Body: "version: 1.1.0\n"}
+	gh.Push("acme/upd", "main", files)
+	if _, err := svc.Templates().CheckUpdates(ctx, templates.Target{}); err != nil {
+		t.Fatal(err)
+	}
+	tg := templates.Target{Source: templates.SourceInstalled, WorkspaceID: wsID, Name: "updater"}
+	u, err := svc.TemplateUpdatePreview(ctx, tg)
+	if err != nil || len(u.Changes.Jobs.StepsChanged) != 1 {
+		t.Fatalf("preview = %+v, %v", u, err)
+	}
+	if _, _, err := svc.ApplyTemplateUpdate(ctx, tg, u.CheckID, nil); err != nil {
+		t.Fatal(err)
+	}
+	j := loadWeekly(t, svc, wsID)
+	issues := j.Issues(false)
+	if !j.IsSteps() || issues.Err() != nil || len(issues.Messages(job.SeverityWarning)) != 2 {
+		t.Fatalf("job = %+v, issues = %+v", j, issues)
+	}
+	if use, err := svc.TemplateFor(ctx, rowOf(t, svc, wsID, "cmo/weekly").ID); err != nil || use == nil {
+		t.Fatalf("template use = %+v, %v", use, err)
+	}
+	if got := readWS(t, ws.Path, "agents", "cmo", "weekly", "JOB.md"); got != file {
+		t.Fatalf("the update changed the file:\n%s", got)
 	}
 }
 
@@ -587,4 +739,18 @@ func TestLinkSeedsJobMemory(t *testing.T) {
 	if err != nil || !j.Memory {
 		t.Fatalf("loaded weekly memory = %v, %v", j != nil && j.Memory, err)
 	}
+}
+
+// stepFiles is a workspace with a linked step job.
+func stepFiles(jobFile string) map[string]string {
+	return linkedFiles(map[string]string{"templates/planner/jobs/weekly/JOB.md": tplStepJob, "agents/cmo/weekly/JOB.md": jobFile})
+}
+
+func loadWeekly(t *testing.T, svc *workspaces.Service, wsID string) *job.Job {
+	t.Helper()
+	j, err := svc.Load(context.Background(), rowOf(t, svc, wsID, "cmo/weekly"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return j
 }

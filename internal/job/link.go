@@ -50,11 +50,20 @@ type Link struct {
 	// Issues are the problems of the link.
 	Issues IssueList
 	// Sources maps a default-tier field (connectors, skills, skill_policy)
-	// to "template" when the value came from the template.
+	// and steps to "template" when the value came from the template.
 	Sources map[string]string
 	// IndexHarness is the template harness default for the index row. It is
-	// empty when an own or an agent harness applies.
+	// empty when an own or an agent harness applies, and for a step job.
 	IndexHarness string
+	// ownSteps is true when the file of the job holds steps, outputs or on_fail.
+	ownSteps bool
+}
+
+// LinkSteps are the steps of a template job with their values filled in.
+type LinkSteps struct {
+	Steps   Steps
+	Outputs Outputs
+	OnFail  OnFail
 }
 
 // LinkView is the wire form of a link: the template block of a job or agent.
@@ -107,8 +116,9 @@ func ComposeNotes(text, notes, kind string) string {
 
 // ApplyLink merges the template into a linked job: the prompt is the
 // template text and the notes, and each default-tier field that the file
-// does not set takes the template value. It reads no file.
-func (j *Job) ApplyLink(text string, d LinkDefaults, rev int) {
+// does not set takes the template value. With steps, the job runs them and has
+// no prompt. It reads no file.
+func (j *Job) ApplyLink(text string, steps *LinkSteps, d LinkDefaults, rev int) {
 	if j == nil || j.Link == nil {
 		return
 	}
@@ -120,6 +130,11 @@ func (j *Job) ApplyLink(text string, d LinkDefaults, rev int) {
 	if j.Kind == "agent" {
 		j.applyKitDefaults(d)
 		return
+	}
+	if steps != nil {
+		j.Runtime, j.Prompt = RuntimeSteps, ""
+		j.Steps, j.Outputs, j.OnFail = steps.Steps, steps.Outputs, steps.OnFail
+		j.Link.Sources["steps"] = ChoiceTemplate
 	}
 	if len(j.Connectors) == 0 && len(d.Connectors) > 0 {
 		j.Connectors = slices.Clone(d.Connectors)
@@ -275,14 +290,18 @@ func parseLink(path string, fm *Frontmatter) (*Link, error) {
 }
 
 // keyText is the YAML text of a value after its key. A block starts with a
-// line break and sits under the key.
+// line break and sits under the key. A list or a map of one line is a block too.
 func keyText(v any) (string, error) {
-	raw, err := yaml.Marshal(v)
+	var node yaml.Node
+	if err := node.Encode(v); err != nil {
+		return "", err
+	}
+	raw, err := yaml.Marshal(&node)
 	if err != nil {
 		return "", err
 	}
 	text := strings.TrimRight(string(raw), "\n")
-	if !strings.Contains(text, "\n") {
+	if node.Kind == yaml.ScalarNode && !strings.Contains(text, "\n") {
 		return text, nil
 	}
 	return blockText([]byte(text)), nil

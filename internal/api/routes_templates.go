@@ -182,7 +182,7 @@ func targetOf(t *templates.Template) templates.Target {
 // templateView is the wire form of a template. The list form drops the
 // texts.
 func (s *Server) templateView(r *http.Request, t *templates.Template, full bool) map[string]any {
-	b, _ := json.Marshal(t)
+	b, _ := json.Marshal(t.View())
 	out := map[string]any{}
 	_ = json.Unmarshal(b, &out)
 	if !full {
@@ -192,6 +192,7 @@ func (s *Server) templateView(r *http.Request, t *templates.Template, full bool)
 			for _, j := range jobs {
 				if m, ok := j.(map[string]any); ok {
 					delete(m, "prompt")
+					delete(m, "steps")
 				}
 			}
 		}
@@ -502,6 +503,9 @@ type templateJobAddRequest struct {
 	Description       string `json:"description"`
 	Prompt            string `json:"prompt"`
 	SuggestedTriggers []any  `json:"suggested_triggers"`
+	Steps             any    `json:"steps"`
+	Outputs           any    `json:"outputs"`
+	OnFail            string `json:"on_fail"`
 	Harness           any    `json:"harness"`
 	Connectors        any    `json:"connectors"`
 	Skills            any    `json:"skills"`
@@ -514,11 +518,14 @@ func (b templateJobAddRequest) jobFile() (string, error) {
 		Title             string `yaml:"title,omitempty"`
 		Description       string `yaml:"description,omitempty"`
 		SuggestedTriggers []any  `yaml:"suggested_triggers,omitempty"`
+		Steps             any    `yaml:"steps,omitempty"`
+		Outputs           any    `yaml:"outputs,omitempty"`
+		OnFail            string `yaml:"on_fail,omitempty"`
 		Harness           any    `yaml:"harness,omitempty"`
 		Connectors        any    `yaml:"connectors,omitempty"`
 		Skills            any    `yaml:"skills,omitempty"`
 		Memory            any    `yaml:"memory,omitempty"`
-	}{b.Title, b.Description, b.SuggestedTriggers, b.Harness, b.Connectors, b.Skills, b.Memory}
+	}{b.Title, b.Description, b.SuggestedTriggers, b.Steps, b.Outputs, b.OnFail, b.Harness, b.Connectors, b.Skills, b.Memory}
 	data, err := yaml.Marshal(fm)
 	if err != nil {
 		return "", err
@@ -539,8 +546,8 @@ func (s *Server) handleTemplateJobAdd(w http.ResponseWriter, r *http.Request) {
 		writeTemplateErr(w, err)
 		return
 	}
-	if strings.TrimSpace(body.Prompt) == "" {
-		writeErr(w, http.StatusBadRequest, "validation", "prompt is required")
+	if strings.TrimSpace(body.Prompt) == "" && body.Steps == nil {
+		writeErr(w, http.StatusBadRequest, "validation", "prompt or steps is required")
 		return
 	}
 	if t.JobNamed(body.Name) != nil {
@@ -579,7 +586,7 @@ func (s *Server) handleTemplateJobPut(w http.ResponseWriter, r *http.Request) {
 }
 
 // templateJobPatchKeys are the keys of PATCH /v1/templates/{name}/jobs/{job}.
-var templateJobPatchKeys = []string{"title", "description", "suggested_triggers", "harness", "connectors", "skills", "memory", "prompt"} //nolint:gochecknoglobals // static key list
+var templateJobPatchKeys = []string{"title", "description", "suggested_triggers", "steps", "outputs", "on_fail", "harness", "connectors", "skills", "memory", "prompt"} //nolint:gochecknoglobals // static key list
 
 func (s *Server) handleTemplateJobPatch(w http.ResponseWriter, r *http.Request) {
 	t, ok := s.findTemplate(w, r, true)
