@@ -23,6 +23,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/conversations"
 	"github.com/trebi-ai/trebi/internal/journal"
 	"github.com/trebi-ai/trebi/internal/outbox"
+	"github.com/trebi-ai/trebi/internal/questions"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/storetest"
 	"github.com/trebi-ai/trebi/internal/workspaces"
@@ -1032,6 +1033,26 @@ func TestDeliverKeepsHistory(t *testing.T) {
 		}
 		if !slices.Equal(got, tc.want) {
 			t.Fatalf("%s: history %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	// The message of an Inbox item of a question also asks the question.
+	jr := journal.New(f.st)
+	f.svc.WithQuestions(questions.New(f.st, jr, nil))
+	for _, q := range []string{
+		`INSERT INTO questions (id, workspace_id, family_id, owner_id, text, status, asked_at, expires_at, updated_at) VALUES ('qs_1', 'ws1', 'ws1', 'ws1', 'Lunch?', 'open', 't', 't', 't')`,
+		`INSERT INTO inbox_items (id, kind, subject, created_at, updated_at) VALUES ('in_1', 'request', 'question/qs_1', 't', 't'), ('in_2', 'notice', 'n', 't', 't')`,
+	} {
+		if _, err := f.st.DB().Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, item := range []string{"in_1", "in_2"} {
+		if err := f.svc.Deliver(ctx, outbox.Row{ID: "q" + item, WorkspaceID: "ws1", InboxID: item, Purpose: outbox.PurposeAlert, Instance: "whatsapp-ellis", Room: "r2", Body: "Lunch?"}); err != nil {
+			t.Fatal(err)
+		}
+		var n int
+		if err := f.st.DB().QueryRow(`SELECT COUNT(*) FROM question_messages WHERE question_id = 'qs_1' AND instance = 'wa-id' AND kind = 'ask'`).Scan(&n); err != nil || n != 1 {
+			t.Fatalf("item %d: %d linked messages (err %v), want 1", i, n, err)
 		}
 	}
 	msgs, _ := f.convs.ListMessages(ctx, convID, conversations.MessageListOpts{Limit: 1, Latest: true})

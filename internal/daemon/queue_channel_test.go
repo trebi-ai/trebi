@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -191,6 +192,8 @@ func TestChannelPointerIsWorkspaceScoped(t *testing.T) {
 // run of the reply job, not a wake of the agent.
 func TestReplyJobBindsOwnerConversation(t *testing.T) {
 	dir := t.TempDir()
+	prompts := filepath.Join(dir, "prompts")
+	t.Setenv("TREBI_FAKE_HARNESS_CMD", `printf '%s\n=====\n' "$TREBI_FAKE_PROMPT" >> `+prompts+`; echo "$TREBI_RUN_COMPLETE"`)
 	home.SetBase(dir)
 	t.Setenv("TREBI_HOME", dir)
 	t.Setenv("TREBI_FAKE_HARNESS", "1")
@@ -323,6 +326,21 @@ func TestReplyJobBindsOwnerConversation(t *testing.T) {
 	if kind != runs.KindJob || itemJob != italyID {
 		t.Fatalf("app item kind=%s job=%s; want job %s", kind, itemJob, italyID)
 	}
+	prompted := func(text, want string) {
+		t.Helper()
+		waittest.Until(t, "the prompt of "+text+" with "+want, func() bool {
+			b, _ := os.ReadFile(prompts)
+			return slices.ContainsFunc(strings.Split(string(b), "\n=====\n"), func(p string) bool {
+				return strings.Contains(p, "Message: "+text) && strings.Contains(p, want)
+			})
+		})
+	}
+	prompted("from the app", "Your reply shows in the app.")
+	// The answer of a question comes back to the chat, and the reply goes there.
+	if err := cp.Conversations.SendAnswer(ctx, convID, "qs_1", "Emma said yes"); err != nil {
+		t.Fatal(err)
+	}
+	prompted("Emma said yes", "You reply in the Chat chat")
 }
 
 // TestNoteChannelUserCarriesAudience: the user row of a channel event keeps
@@ -481,7 +499,9 @@ func (a channelAgent) start(t *testing.T) {
 
 // TestWakeOpenQuestions: a fresh agent wake in a room with an open question
 // of its family gets the section and moves last_surfaced; a room with no
-// question gets none; a message that quotes the ask gets the quote line.
+// question gets none; a message that quotes the ask gets the quote line. A
+// question of the chat of Emma that waits for Fritz shows in the chats of
+// Fritz, and not in the chat of Carla.
 func TestWakeOpenQuestions(t *testing.T) {
 	a := newChannelAgent(t)
 	out := filepath.Join(t.TempDir(), "prompts")
@@ -497,7 +517,8 @@ func TestWakeOpenQuestions(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A question names a person of its workspace.
-	people := []audience.Person{{Name: "Fritz", IDs: []string{"fritz@x.io"}, Role: audience.RoleAdmin}, {Name: "Emma", IDs: []string{"emma@x.io"}}}
+	people := []audience.Person{{Name: "Fritz", IDs: []string{"fritz@x.io", "chat:fr"}, Role: audience.RoleAdmin},
+		{Name: "Emma", IDs: []string{"emma@x.io", "chat:em"}}, {Name: "Carla", IDs: []string{"chat:ca"}}}
 	if _, err := a.cp.Workspaces.Patch(ctx, a.wsID, workspaces.Patch{People: &people}); err != nil {
 		t.Fatal(err)
 	}
@@ -508,6 +529,20 @@ func TestWakeOpenQuestions(t *testing.T) {
 	}
 	a.start(t)
 	queue := dispatch.NewQueue(a.st)
+	prompt := func(text string) (found string) {
+		t.Helper()
+		waittest.Until(quietT{t}, "the prompt of "+text, func() bool {
+			b, _ := os.ReadFile(out)
+			for _, p := range strings.Split(string(b), "\n=====\n") {
+				if strings.Contains(p, text) {
+					found = p
+					return true
+				}
+			}
+			return false
+		})
+		return found
+	}
 	wake := func(evt, room, aud, key, text string, vars map[string]string) string {
 		t.Helper()
 		if _, err := a.st.DB().ExecContext(ctx, `INSERT INTO events (id, connector, instance, received_at, raw_json, trace_id, room, audience_id)
@@ -523,18 +558,7 @@ func TestWakeOpenQuestions(t *testing.T) {
 		if status, _, _ := waitQueue(t, a.st, item.ID, func(s, _, _ string) bool { return s == "done" }); status != "done" {
 			t.Fatalf("item status=%s want done", status)
 		}
-		var found string
-		waittest.Until(quietT{t}, "the prompt of "+text, func() bool {
-			b, _ := os.ReadFile(out)
-			for _, p := range strings.Split(string(b), "\n=====\n") {
-				if strings.Contains(p, text) {
-					found = p
-					return true
-				}
-			}
-			return false
-		})
-		return found
+		return prompt(text)
 	}
 
 	got := wake("evt-1", "lf", lf, "lf", "status of the transfer?", map[string]string{})
@@ -555,6 +579,207 @@ func TestWakeOpenQuestions(t *testing.T) {
 	if want := "[trebi] This message quotes question " + q.ID + " (ops: What was the $276 for?). If it answers it, run `trebi question answer " + q.ID; !strings.Contains(got, want) {
 		t.Fatalf("wake lacks the quote line %q:\n%s", want, got)
 	}
+
+	stamp := func(place audience.Place, members ...audience.Member) string {
+		t.Helper()
+		id, err := a.cp.Audience.Stamp(ctx, place, members)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	emma, fritz, carla := audience.ChannelMember(a.chatID, "em"), audience.ChannelMember(a.chatID, "fr"), audience.ChannelMember(a.chatID, "ca")
+	theater, err := a.cp.Questions.Ask(ctx, questions.AskInput{WorkspaceID: a.wsID, OwnerID: a.jobID, ConversationID: "conv-emma",
+		Place: audience.Place{Instance: a.chatID, Room: "em"}, Text: "Theater on Friday?", To: "Fritz",
+		AudienceID: stamp(audience.Place{Instance: "question", Room: "q"}, emma, audience.PersonMember("Fritz"))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var itemID string
+	waittest.UntilWake(t, a.st.BusWake, "the Inbox item of the question", func() bool {
+		return a.st.DB().QueryRowContext(ctx, `SELECT id FROM inbox_items WHERE subject = ?`, "question/"+theater.ID).Scan(&itemID) == nil
+	})
+	if err := a.cp.Questions.LinkItem(ctx, itemID, a.chatID, []string{"wa7"}); err != nil {
+		t.Fatal(err)
+	}
+	const elsewhere = "--by \"Fritz\"`. The answer goes to the chat that asked. Write only the answer."
+	fritzAud := stamp(audience.Place{Instance: a.chatID, Room: "fr"}, fritz)
+	if got := wake("evt-4", "fr", fritzAud, "fr", "good morning", map[string]string{}); !strings.Contains(got, "- "+theater.ID+" · asked ") || !strings.Contains(got, elsewhere) {
+		t.Fatalf("the chat of Fritz lacks the question:\n%s", got)
+	}
+	if got := wake("evt-5", "fr", fritzAud, "fr-2", "yes with pleasure", map[string]string{"reply_to": "wa7"}); !strings.Contains(got, "[trebi] This message quotes question "+theater.ID) ||
+		strings.Count(got, elsewhere) != 2 {
+		t.Fatalf("the quote of the alert lacks the quote line:\n%s", got)
+	}
+	app, err := a.cp.Conversations.Create(ctx, conversations.CreateOpts{Workspace: a.wsID, OperatorID: a.jobID, OriginChannel: "ui", Key: conversations.PersonKeyPrefix("Fritz") + "k"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.cp.Conversations.Send(ctx, app.ID, conversations.SendOpts{Text: "hello from the app"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := prompt("hello from the app"); !strings.Contains(got, "- "+theater.ID+" · asked ") {
+		t.Fatalf("the app chat of Fritz lacks the question:\n%s", got)
+	}
+	carlaAud := stamp(audience.Place{Instance: a.chatID, Room: "ca"}, carla)
+	if got := wake("evt-6", "ca", carlaAud, "ca", "any news", map[string]string{"reply_to": "wa7"}); strings.Contains(got, theater.ID) {
+		t.Fatalf("the chat of Carla shows the question:\n%s", got)
+	}
+}
+
+// TestAnswerReturnsToAsker: an answer from outside the chat that asked goes to
+// that chat one time. A second try after a stop between the send and the mark
+// sends nothing.
+func TestAnswerReturnsToAsker(t *testing.T) {
+	const want = `[trebi] Fritz answered your question "Theater on Friday?": Yes, at eight`
+	ctx := context.Background()
+	fritz := questions.CloseInput{Text: "Yes, at eight", By: "Fritz"}
+	otherRun := questions.CloseInput{Text: "Yes, at eight", By: "Fritz", RunID: "run_x", ConversationID: "conv-fritz"}
+	setup := func(t *testing.T, now func() time.Time) (channelAgent, string) {
+		t.Helper()
+		a := newChannelAgentAt(t, now)
+		addr := conversations.Address{Connector: "chat", Instance: a.chatID, Room: "em"}
+		if _, err := a.cp.Audience.Stamp(ctx, audience.Place{Instance: a.chatID, Room: "em"}, []audience.Member{audience.ChannelMember(a.chatID, "em")}); err != nil {
+			t.Fatal(err)
+		}
+		convID, err := a.cp.Conversations.EnsureForChannel(ctx, a.wsID, a.jobID, addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a, convID
+	}
+	ask := func(t *testing.T, a channelAgent, convID string) questions.Question {
+		t.Helper()
+		q, err := a.cp.Questions.Ask(ctx, questions.AskInput{WorkspaceID: a.wsID, OwnerID: a.jobID, ConversationID: convID,
+			Place: audience.Place{Instance: a.chatID, Room: "em"}, Text: "Theater on Friday?"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return q
+	}
+	waiting := func(t *testing.T, a channelAgent) int {
+		t.Helper()
+		list, err := a.cp.Questions.Unreturned(ctx, time.Now().Add(24*time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(list)
+	}
+	count := func(t *testing.T, a channelAgent, query string, args ...any) int {
+		t.Helper()
+		var n int
+		if err := a.st.DB().QueryRowContext(ctx, query, args...).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	const rows = `SELECT COUNT(*) FROM conversation_messages WHERE conversation_id = ? AND role = 'user' AND text = ?`
+
+	for _, tc := range []struct {
+		name   string
+		live   bool
+		answer questions.CloseInput
+	}{
+		{"an ended run and an answer in the app", false, fritz},
+		{"an ended run and an answer by a run in another chat", false, otherRun},
+		{"a live run and an answer in the app", true, fritz},
+		{"a live run and an answer by a run in another chat", true, otherRun},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, convID := setup(t, nil)
+			// The agent gets the answer in a wake, or in its live run.
+			wakes, args := `SELECT COUNT(*) FROM event_queue WHERE prompt = ?`, []any{want}
+			if tc.live {
+				conv, err := a.cp.Conversations.Get(ctx, convID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				run, err := a.cp.Runs.Create(ctx, runs.CreateOpts{WorkspaceID: a.wsID, JobID: a.jobID, JobName: "ops", Kind: runs.KindAgent, Harness: "fake",
+					ConversationKey: conv.Key, ConversationID: convID})
+				if err != nil {
+					t.Fatal(err)
+				}
+				wakes, args = `SELECT COUNT(*) FROM run_events WHERE run_id = ? AND kind = 'user' AND detail_json LIKE '%Yes, at eight%'`, []any{run.ID}
+			}
+			q := ask(t, a, convID)
+			if _, err := a.cp.Questions.Answer(ctx, q.ID, journal.ReadScope{}, tc.answer); err != nil {
+				t.Fatal(err)
+			}
+			a.start(t)
+			for try := range 2 {
+				waittest.Until(t, "the return of the answer", func() bool { return waiting(t, a) == 0 })
+				if n, w := count(t, a, rows, convID, want), count(t, a, wakes, args...); n != 1 || w != 1 {
+					t.Fatalf("try %d: %d user rows and %d wakes, want 1 and 1", try, n, w)
+				}
+				if err := a.cp.Questions.MoveReturn(ctx, q.ID, time.Now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var room string
+			if err := a.st.DB().QueryRowContext(ctx, `SELECT room FROM conversation_messages WHERE conversation_id = ? AND text = ?`, convID, want).Scan(&room); err != nil || room != "em" {
+				t.Fatalf("room %q (err %v), want the chat of Emma: the reply goes there", room, err)
+			}
+		})
+	}
+
+	t.Run("an assistant chat, and a failed try", func(t *testing.T) {
+		var ahead atomic.Int64
+		a, _ := setup(t, func() time.Time { return time.Now().Add(time.Duration(ahead.Load())) })
+		stopHolders(t, home.Base())
+		sent := filepath.Join(t.TempDir(), "sent")
+		t.Setenv(agentwire.FakeScriptEnv, `while IFS= read -r line; do printf '%s\n' "$line" >> `+sent+`; echo '{"type":"result","subtype":"success","text":"done"}'; done`)
+		fake, off, on := "fake", true, false
+		if _, err := a.cp.Workspaces.SetAssistantOverride(ctx, a.wsID, assistant.Override{Harness: &fake, Disabled: &off}, ""); err != nil {
+			t.Fatal(err)
+		}
+		conv, err := a.cp.Conversations.Create(ctx, conversations.CreateOpts{Workspace: a.wsID, OriginChannel: "ui"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		q := ask(t, a, conv.ID)
+		if _, err := a.cp.Questions.Answer(ctx, q.ID, journal.ReadScope{}, fritz); err != nil {
+			t.Fatal(err)
+		}
+		a.start(t)
+		waittest.Until(t, "the first try", func() bool {
+			due, err := a.cp.Questions.Unreturned(ctx, time.Now().Add(time.Second))
+			return err == nil && len(due) == 0
+		})
+		if waiting(t, a) != 1 {
+			t.Fatal("the failed try lost the answer")
+		}
+		if _, err := a.cp.Workspaces.SetAssistantOverride(ctx, a.wsID, assistant.Override{Harness: &fake, Disabled: &on}, ""); err != nil {
+			t.Fatal(err)
+		}
+		ahead.Store(int64(time.Hour))
+		waittest.Until(t, "the second try", func() bool { return waiting(t, a) == 0 })
+		b, _ := os.ReadFile(sent)
+		if n := count(t, a, rows, conv.ID, want); n != 1 || strings.Count(string(b), "Yes, at eight") != 1 {
+			t.Fatalf("%d user rows, prompts:\n%s", n, b)
+		}
+	})
+
+	t.Run("no return", func(t *testing.T) {
+		a, convID := setup(t, nil)
+		here := fritz
+		here.ConversationID = convID
+		if _, err := a.cp.Questions.Answer(ctx, ask(t, a, convID).ID, journal.ReadScope{}, here); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := a.cp.Questions.Answer(ctx, ask(t, a, "").ID, journal.ReadScope{}, fritz); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := a.cp.Questions.Close(ctx, ask(t, a, convID).ID, journal.ReadScope{}, questions.CloseInput{Reason: "done"}); err != nil {
+			t.Fatal(err)
+		}
+		ask(t, a, convID)
+		if n, err := a.cp.Questions.Expire(ctx, time.Now().Add(30*24*time.Hour)); err != nil || n != 1 {
+			t.Fatalf("expired %d, %v", n, err)
+		}
+		if n := waiting(t, a); n != 0 {
+			t.Fatalf("%d answers wait to go back, want 0", n)
+		}
+	})
 }
 
 // TestQuestionItemNamesPerson: with the services of the daemon, a question
@@ -906,7 +1131,7 @@ func newChannelAgentAt(t *testing.T, now func() time.Time) channelAgent {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 	ctx := context.Background()
-	cp := daemon.New(st, daemon.Options{QueueInterval: 30 * time.Millisecond, Now: now})
+	cp := daemon.New(st, daemon.Options{QueueInterval: 30 * time.Millisecond, AnswerInterval: 20 * time.Millisecond, Now: now})
 	chat, err := cp.Connectors.Create(ctx, connectors.Connection{Type: "chat", Slug: "chat", From: connectors.FromInline, Manifest: &manifest.Manifest{
 		Schema: manifest.SchemaID, Name: "chat", Title: "Chat", Description: "Test chat", Version: "1.0.0",
 		Events:  &manifest.Events{Protocol: manifest.ProtocolConnector, Command: "sleep 60", Types: []manifest.EventType{{Type: "message"}}},

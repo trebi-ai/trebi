@@ -88,6 +88,52 @@ func TestQuestionRoutes(t *testing.T) {
 	}
 }
 
+// TestQuestionToAnotherChat: a person that an ask names reads and answers the
+// question in the own chat, and reads nothing more of the chat that asked.
+func TestQuestionToAnotherChat(t *testing.T) {
+	a := newAudienceFixture(t)
+	rig := &personRig{Server: a.e.api}
+	run := func(id string) *tools.Actor {
+		return &tools.Actor{Kind: "agent", RunID: id, Job: "asker", WorkspaceID: a.ws}
+	}
+	a.token(t, "run-fritz-asker", "agent", "asker")
+	execAll(t, a.e.st, `UPDATE runs SET conversation_id = 'cfdm', audience_id = 'aud_fdm', viewer_id = 'aud_fdm' WHERE id = 'run-fritz-asker'`)
+	for _, tc := range []struct {
+		name  string
+		asker *tools.Actor
+		owner string
+		conv  string
+	}{
+		{"the chat of Emma", run(a.emmaRun), "asker/digest", "cdm"},
+		{"the assistant", &tools.Actor{Kind: "assistant", Conversation: "cui", WorkspaceID: a.ws}, "assistant", "cui"},
+	} {
+		code, m := rig.as(t, tc.asker, http.MethodPost, "/v1/questions", map[string]any{"text": "Theater on Friday?", "to": "fritz"})
+		if code != http.StatusCreated || m["to"] != "Fritz" || m["owner"] != tc.owner || m["conversation_id"] != tc.conv {
+			t.Fatalf("%s: ask: %d %v", tc.name, code, m)
+		}
+		if tc.owner == "assistant" {
+			continue // the agent of Fritz is of another family
+		}
+		q := "/v1/questions/" + m["id"].(string)
+		if code, m := rig.as(t, run(a.larcoRun), http.MethodGet, q, nil); code != http.StatusNotFound {
+			t.Errorf("%s: a third person reads it: %d %v", tc.name, code, m)
+		}
+		if code, m := rig.as(t, run("run-fritz-asker"), http.MethodGet, "/v1/conversations/cdm/messages", nil); code != http.StatusNotFound {
+			t.Errorf("%s: Fritz reads the chat: %d %v", tc.name, code, m)
+		}
+		if code, m := rig.as(t, run("run-fritz-asker"), http.MethodPost, q+"/answer", map[string]any{"text": "Yes"}); code != http.StatusOK {
+			t.Errorf("%s: Fritz answers: %d %v", tc.name, code, m)
+		}
+		if code, m := rig.as(t, run(a.emmaRun), http.MethodGet, q, nil); code != http.StatusOK || m["answer"] != "Yes" {
+			t.Errorf("%s: the asker reads the answer: %d %v", tc.name, code, m)
+		}
+		var in string
+		if err := a.e.st.DB().QueryRow(`SELECT json_extract(attrs_json, '$.answered_in') FROM event_log WHERE topic = 'question.updated' ORDER BY seq DESC LIMIT 1`).Scan(&in); err != nil || in != "cfdm" {
+			t.Errorf("%s: answered_in %q, %v", tc.name, in, err)
+		}
+	}
+}
+
 // TestQuestionAnswerByMobilePerson: a phone answers as its person. A linked
 // machine and a person at the UI answer as the admins.
 func TestQuestionAnswerByMobilePerson(t *testing.T) {

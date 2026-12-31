@@ -2,6 +2,7 @@ package api
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -318,11 +319,7 @@ func (s *Server) runAsker(w http.ResponseWriter, r *http.Request, a tools.Actor,
 			return audience.Audience{}, false
 		}
 	case run.ConversationID != "":
-		in.Place = audience.UIPlace(run.ConversationID)
-		if p, err := s.conv.PointerFor(ctx, run.Workspace, run.ConversationID); err == nil && p.Instance != "" && p.Room != "" {
-			in.Place = audience.Place{Instance: p.Instance, Room: p.Room}
-			in.Thread = cmp.Or(in.Thread, p.Thread)
-		}
+		s.chatPlace(ctx, in)
 	default:
 		writeErrDetails(w, http.StatusBadRequest, "validation", "this run has no chat: name the chat with via and room", map[string]any{"field": "via"})
 		return audience.Audience{}, false
@@ -331,12 +328,17 @@ func (s *Server) runAsker(w http.ResponseWriter, r *http.Request, a tools.Actor,
 }
 
 // personAsker fills the owner and the chat of an ask from a person or the
-// assistant. The household is the viewer.
+// assistant. The household is the viewer. The assistant asks for itself, in
+// its own chat, when it names no owner and no chat.
 func (s *Server) personAsker(w http.ResponseWriter, r *http.Request, body request.QuestionAsk, in *questions.AskInput) (audience.Audience, bool) {
 	ctx := r.Context()
 	wsID := s.workspaceID(ctx, body.Workspace)
 	if a, ok := tools.ActorFrom(ctx); ok && a.Kind == "assistant" {
 		wsID = cmp.Or(wsID, a.WorkspaceID)
+		body.Owner = cmp.Or(strings.TrimSpace(body.Owner), "assistant")
+		if wsID == a.WorkspaceID {
+			in.ConversationID = a.Conversation
+		}
 	}
 	if strings.TrimSpace(body.Owner) == "" || wsID == "" {
 		writeErr(w, http.StatusBadRequest, "validation", "owner and workspace are required: name the job, the agent, or assistant")
@@ -347,6 +349,15 @@ func (s *Server) personAsker(w http.ResponseWriter, r *http.Request, body reques
 		return audience.Audience{}, false
 	}
 	in.WorkspaceID, in.OwnerID = wsID, id
+	if in.ConversationID != "" && body.Via == "" && body.Room == "" {
+		s.chatPlace(ctx, in)
+		viewer, err := s.conv.Viewer(ctx, wsID, in.ConversationID)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+			return audience.Audience{}, false
+		}
+		return viewer, true
+	}
 	if body.Via == "" || body.Room == "" {
 		writeErrDetails(w, http.StatusBadRequest, "validation", "name the chat with via and room", map[string]any{"field": "via"})
 		return audience.Audience{}, false
@@ -363,6 +374,16 @@ func (s *Server) personAsker(w http.ResponseWriter, r *http.Request, body reques
 		return audience.Audience{}, false
 	}
 	return viewer, true
+}
+
+// chatPlace sets the place of an ask to the channel of its conversation, or to
+// the chat in the app.
+func (s *Server) chatPlace(ctx context.Context, in *questions.AskInput) {
+	in.Place = audience.UIPlace(in.ConversationID)
+	if p, err := s.conv.PointerFor(ctx, in.WorkspaceID, in.ConversationID); err == nil && p.Instance != "" && p.Room != "" {
+		in.Place = audience.Place{Instance: p.Instance, Room: p.Room}
+		in.Thread = cmp.Or(in.Thread, p.Thread)
+	}
 }
 
 // askPlace resolves via and room. via is a connection slug or ui; the
@@ -382,7 +403,9 @@ func (s *Server) askPlace(w http.ResponseWriter, body request.QuestionAsk, in *q
 }
 
 // questionAudience sets the audience of the question, the current audience of
-// its room, else the viewer, and To, else the people of the room.
+// its room, else the viewer, and To, else the people of the room. A person in
+// To who does not read that room gets an audience of its own for the question:
+// the people of the room and that person.
 func (s *Server) questionAudience(w http.ResponseWriter, r *http.Request, viewer audience.Audience, in *questions.AskInput) bool {
 	if s.aud == nil {
 		return true
@@ -398,13 +421,17 @@ func (s *Server) questionAudience(w http.ResponseWriter, r *http.Request, viewer
 		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
 		return false
 	}
-	if strings.TrimSpace(in.To) != "" {
-		return true
-	}
 	people, err := s.aud.People(ctx, in.WorkspaceID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
 		return false
+	}
+	if to := strings.TrimSpace(in.To); to != "" {
+		if err := s.addReaders(ctx, people, cur, to, in); err != nil {
+			writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+			return false
+		}
+		return true
 	}
 	var names []string
 	for _, m := range people.Resolve(cur).Members {
@@ -414,6 +441,33 @@ func (s *Server) questionAudience(w http.ResponseWriter, r *http.Request, viewer
 	}
 	in.To = strings.Join(names, " or ")
 	return true
+}
+
+// addReaders moves the question to an audience of cur and the people of to,
+// when one of them does not read the audience of the question. The place is not
+// a chat, so nobody reads more of the room.
+func (s *Server) addReaders(ctx context.Context, people audience.People, cur audience.Audience, to string, in *questions.AskInput) error {
+	members := cur.Members
+	for _, name := range strings.Split(to, " or ") {
+		p, ok := people.Lookup(name)
+		if !ok {
+			continue // Ask gives the error
+		}
+		m := audience.PersonMember(p.Name)
+		vis, err := s.aud.Visible(ctx, in.WorkspaceID, audience.Audience{Members: []audience.Member{m}})
+		if err != nil {
+			return err
+		}
+		if !vis.Allows(in.AudienceID) {
+			members = append(slices.Clone(members), m)
+		}
+	}
+	if len(members) == len(cur.Members) {
+		return nil
+	}
+	id, err := s.aud.Stamp(ctx, audience.Place{Instance: "question", Room: in.AudienceID + "/" + to}, members)
+	in.AudienceID = cmp.Or(id, in.AudienceID)
+	return err
 }
 
 // questionCloseBody is the body of answer, close, and remind.
@@ -443,8 +497,14 @@ func (s *Server) questionChange(w http.ResponseWriter, r *http.Request) (questio
 	switch {
 	case a.RunID != "" && a.Kind != "assistant":
 		in.RunID, in.By = a.RunID, cmp.Or(in.By, a.Job)
+		run, err := s.runs.Get(r.Context(), a.RunID)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+			return body, questions.CloseInput{}, journal.ReadScope{}, false
+		}
+		in.ConversationID = run.ConversationID
 	case a.Kind == "assistant":
-		in.By = cmp.Or(in.By, "assistant")
+		in.By, in.ConversationID = cmp.Or(in.By, "assistant"), a.Conversation
 	default:
 		// A phone answers as its person, whatever the body says.
 		in.By = cmp.Or(a.Person, in.By, string(audience.Admins))

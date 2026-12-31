@@ -326,7 +326,7 @@ func TestQuestionScope(t *testing.T) {
 			t.Fatalf("person reads %s: %v", id, err)
 		}
 	}
-	here, err := f.qs.ForPlace(ctx, "agt_ellis", lf, lfScope, 5)
+	here, err := f.qs.ForPlace(ctx, "agt_ellis", lf, "", lfScope, 5)
 	if err != nil || len(here) != 1 || here[0].ID != group.ID {
 		t.Fatalf("for place: %v (err %v)", ids(here), err)
 	}

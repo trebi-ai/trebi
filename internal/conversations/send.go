@@ -241,7 +241,7 @@ func (s *Service) Send(ctx context.Context, convID string, opts SendOpts) (*Send
 		}
 		res, err := s.assistant.Prompt(ctx, convID, wire.PromptInput{
 			Text: opts.Text, Connector: opts.Connector, Instance: opts.Instance, Room: opts.Room, Thread: opts.Thread,
-			IdempotencyKey: opts.IdempotencyKey, Attachments: opts.Attachments, Sender: opts.Sender,
+			IdempotencyKey: opts.IdempotencyKey, Attachments: opts.Attachments, Sender: opts.Sender, NoJournal: opts.noJournal,
 		})
 		if err != nil {
 			return nil, err
@@ -271,6 +271,25 @@ func (s *Service) Send(ctx context.Context, convID string, opts SendOpts) (*Send
 		return nil, errors.Join(err, s.MarkUndelivered(ctx, msg.ID))
 	}
 	return &SendResult{Message: msg, Delivery: delivery, RunID: runID, QueueID: queueID}, nil
+}
+
+// SendAnswer gives the answer of a question to the chat that asked, one time.
+// The reply of the agent goes to the channel of that chat, or stays in the
+// app. The journal has the answer already.
+func (s *Service) SendAnswer(ctx context.Context, convID, questionID, text string) error {
+	conv, err := s.Get(ctx, convID)
+	if err != nil {
+		return err
+	}
+	opts := SendOpts{Text: text, IdempotencyKey: "question/" + questionID, noJournal: true}
+	switch p, err := s.PointerFor(ctx, conv.Workspace, convID); {
+	case err == nil:
+		opts.Address = p.Address
+	case !errors.Is(err, ErrNotFound):
+		return err
+	}
+	_, err = s.Send(ctx, convID, opts)
+	return err
 }
 
 // holdKey waits until no other send delivers key, and then holds it until done.

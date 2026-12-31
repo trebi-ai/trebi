@@ -109,10 +109,14 @@ func runQuestionAsk(_ context.Context, c *cli.Command) error {
 	}
 	if os.Getenv("TREBI_RUN_ID") == "" {
 		q.Owner = c.String("owner")
-		if q.Owner == "" {
+		switch {
+		case q.Owner != "":
+			q.Workspace = workspaceFlag(c)
+		case os.Getenv("TREBI_RUN_TOKEN") != "": // the assistant, which asks for itself
+			q.Workspace = workspaceArg(c)
+		default:
 			return errors.New("set --owner to a job or agent name, or assistant")
 		}
-		q.Workspace = workspaceFlag(c)
 	}
 	client, err := clientFor(c)
 	if err != nil {

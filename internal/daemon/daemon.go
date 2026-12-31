@@ -116,6 +116,9 @@ type Options struct {
 	ReaperInterval time.Duration
 	// RequestsInterval is the request expiry sweep (default 1m).
 	RequestsInterval time.Duration
+	// AnswerInterval is the time between two looks for an answer that must go
+	// back to the chat that asked (default 2s).
+	AnswerInterval time.Duration
 	// AuthProbeInterval is how often blocked harnesses are re-probed (default 5m; tests 50ms).
 	AuthProbeInterval time.Duration
 	// EmailInterval overrides the inbound mail poll tick (default: the
@@ -430,7 +433,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	r.WithEmail(em)
 	var alertsSvc *alerts.Service // set below; the gate reads it on use
 	sendGate := alerts.NewSendGate(func() *workspaces.Service { return ws }, func() *alerts.Service { return alertsSvc })
-	ch := channels.New(st, ob, connector, conv, sendGate).WithJournal(jr)
+	ch := channels.New(st, ob, connector, conv, sendGate).WithJournal(jr).WithQuestions(qs)
 	connector.OnStatus(func(ctx context.Context, instance, state string) {
 		if state != protocol.StateConnected {
 			sec.Forget(instance)
@@ -892,6 +895,11 @@ func (c *ControlPlane) Start(parent context.Context) {
 		go func() {
 			defer c.wg.Done()
 			c.followUpTicker(ctx)
+		}()
+		c.wg.Add(1)
+		go func() {
+			defer c.wg.Done()
+			c.answerTicker(ctx)
 		}()
 		c.wg.Add(1)
 		go func() {

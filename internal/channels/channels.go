@@ -25,6 +25,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/journal"
 	"github.com/trebi-ai/trebi/internal/outbox"
+	"github.com/trebi-ai/trebi/internal/questions"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/store"
 )
@@ -75,6 +76,7 @@ type Service struct {
 	turns LiveTurns
 	gate  SendGate
 	jr    *journal.Service
+	qs    *questions.Service
 	log   *slog.Logger
 
 	mu     sync.Mutex
@@ -113,6 +115,13 @@ func (s *Service) WithLiveTurns(t LiveTurns) *Service {
 // records nothing.
 func (s *Service) WithJournal(j *journal.Service) *Service {
 	s.jr = j
+	return s
+}
+
+// WithQuestions sets the service that links the message of an Inbox item to
+// its question.
+func (s *Service) WithQuestions(q *questions.Service) *Service {
+	s.qs = q
 	return s
 }
 
@@ -232,6 +241,11 @@ func (s *Service) Deliver(ctx context.Context, r outbox.Row) error {
 	switch r.Purpose {
 	case outbox.PurposeSend, outbox.PurposeAlert:
 		s.keepSent(ctx, r, addr, ids)
+		if s.qs != nil {
+			if err := s.qs.LinkItem(ctx, r.InboxID, instance, ids); err != nil {
+				s.log.WarnContext(ctx, "link question", "outbox_id", r.ID, "err", err)
+			}
+		}
 	case outbox.PurposeReply:
 		// The dedupe key of a reply is its chat message.
 		if err := s.convs.LinkSent(ctx, r.DedupeKey, addr, ids); err != nil {

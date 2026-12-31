@@ -70,4 +70,8 @@ func TestQuestionCommand(t *testing.T) {
 	if _, err := runCLI(t, s.client(), "question", "ask", "x"); err == nil || !strings.Contains(err.Error(), "--owner") {
 		t.Fatalf("person with no owner: %v", err)
 	}
+	t.Setenv("TREBI_RUN_TOKEN", "tok")
+	if _, err := runCLI(t, s.client(), "question", "ask", "x", "--to", "Fritz"); err != nil || len(s.body) != 2 || s.body["to"] != "Fritz" {
+		t.Fatalf("the assistant with no owner: %v %v", err, s.body)
+	}
 }

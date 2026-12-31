@@ -439,7 +439,7 @@ func New(st *store.Store, opts Options) *Server {
 	s.email.WithOutbox(s.outbox)
 	s.outbox.Register(outbox.KindEmail, s.email.Outbound(), outbox.Policy{Base: 30 * time.Second, Max: 10 * time.Minute, Attempts: 5})
 	s.sendGate = alerts.NewSendGate(func() *workspaces.Service { return s.ws }, func() *alerts.Service { return s.alerts })
-	s.channels = channels.New(st, s.outbox, s.connectors, s.conv, s.sendGate).WithJournal(jr)
+	s.channels = channels.New(st, s.outbox, s.connectors, s.conv, s.sendGate).WithJournal(jr).WithQuestions(qs)
 	s.outbox.Register(outbox.KindChannel, s.channels, outbox.Policy{Base: 5 * time.Second, Max: 5 * time.Minute, Attempts: 5})
 	s.operations().Register(s.outbox)
 	r.SetStepActions(stepactions.New(stepactions.Options{Runs: r, Connectors: s.connectors, Operations: s.operations(), Channels: s.channels,

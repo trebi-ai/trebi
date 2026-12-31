@@ -29,6 +29,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/journal"
 	"github.com/trebi-ai/trebi/internal/outbox"
 	"github.com/trebi-ai/trebi/internal/pauses"
+	"github.com/trebi-ai/trebi/internal/questions"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/store"
@@ -499,9 +500,11 @@ func (c *ControlPlane) dispatchLane(ctx context.Context, l lane) {
 	convKey := item.ConversationKey
 	chat := ""  // the chat section of a job that replies in a chat
 	msgID := "" // the user row of the message
+	fromApp := true
 	if item.Connector == conversations.ConnectorConversation && react == nil && convID != "" {
 		if m, err := c.Conversations.LastUserMessage(ctx, convID); err == nil && m != nil {
 			msgID = m.ID
+			fromApp = m.Room == "" || !c.Connectors.IsChannel(m.Instance)
 		}
 	}
 	switch {
@@ -509,10 +512,11 @@ func (c *ControlPlane) dispatchLane(ctx context.Context, l lane) {
 		// A batch run has no conversation; the lane key only orders it.
 		convID, convKey = "", ""
 	case kind == runs.KindJob && item.Connector == conversations.ConnectorConversation && convID != "":
-		// A person writes in the app into a chat that this job answers. Send
-		// already stored the user row, so the reply stays in the app.
+		// A person writes in the app into a chat that this job answers, and the
+		// reply stays in the app. Or an answer came back to the chat, and the
+		// reply goes to its channel. Send already stored the user row.
 		text := item.Prompt
-		chat = c.chatSection(ctx, item, convID, true)
+		chat = c.chatSection(ctx, item, convID, fromApp)
 		prompt = chat + "\n\n" + expandVars(j.Prompt, item.PromptVars()) + "\n\nMessage: " + text
 		coalesceText = text
 	default:
@@ -1194,18 +1198,26 @@ func (c *ControlPlane) chatPlace(ctx context.Context, item *dispatch.QueueItem, 
 // wakeQuestions is the most open questions in the section of an agent wake.
 const wakeQuestions = 5
 
+// answerElsewhere tells an agent what to write for a question of another chat.
+const answerElsewhere = " The answer goes to the chat that asked. Write only the answer."
+
 // questionLines renders the open questions of an agent wake. section lists
-// the open questions of the family in the room of the event, which the
-// viewer of the run reads; shown holds their ids, which the caller surfaces
-// when the section reaches a fresh wake. quote is the line of questionQuote.
-// All are "" with no question service, no family, or no room.
+// the open questions of the family in the room of the event, or in the app
+// chat, and the questions of other chats that wait for the one person of this
+// chat. The viewer of the run reads each of them. shown holds their ids, which
+// the caller surfaces when the section reaches a fresh wake. quote is the line
+// of questionQuote. All are "" with no question service, no family, or no chat.
 func (c *ControlPlane) questionLines(ctx context.Context, item *dispatch.QueueItem, convID, viewerID string) (section, quote string, shown []string) {
 	if c.Questions == nil || c.Journal == nil || c.Audience == nil || item.JobID == "" {
 		return "", "", nil
 	}
 	addr := c.eventAddress(ctx, item)
+	place := audience.Place{Instance: addr.Instance, Room: addr.Room}
 	if addr.Room == "" {
-		return "", "", nil
+		if convID == "" {
+			return "", "", nil
+		}
+		place = audience.UIPlace(convID)
 	}
 	familyID, family, err := c.Journal.FamilyOf(ctx, item.JobID)
 	if err != nil {
@@ -1221,13 +1233,25 @@ func (c *ControlPlane) questionLines(ctx context.Context, item *dispatch.QueueIt
 		c.log.Warn("question lines", "job_id", item.JobID, "err", err)
 		return "", "", nil
 	}
+	people, err := c.Audience.People(ctx, item.WorkspaceID)
+	if err != nil {
+		c.log.Warn("question lines", "job_id", item.JobID, "err", err)
+		return "", "", nil
+	}
+	person, by := "", ""
+	if members := people.Resolve(viewer).Members; len(members) == 1 {
+		if person = people.Name(members[0]); person != "" {
+			by = fmt.Sprintf(" --by %q", person)
+		}
+	}
 	scope := journal.ReadScope{Family: family, Visible: &vis}
-	list, err := c.Questions.ForPlace(ctx, familyID, audience.Place{Instance: addr.Instance, Room: addr.Room}, scope, wakeQuestions)
+	list, err := c.Questions.ForPlace(ctx, familyID, place, person, scope, wakeQuestions)
 	if err != nil {
 		c.log.Warn("question lines", "job_id", item.JobID, "err", err)
 	}
 	if len(list) > 0 {
 		lines := make([]string, 0, len(list)+1)
+		elsewhere := ""
 		for _, q := range list {
 			line := fmt.Sprintf("- %s · asked %s by %s", q.ID, q.AskedAt.Local().Format("Jan 2"), cmp.Or(q.Owner, q.OwnerID))
 			if q.To != "" {
@@ -1239,27 +1263,35 @@ func (c *ControlPlane) questionLines(ctx context.Context, item *dispatch.QueueIt
 			}
 			lines = append(lines, line)
 			shown = append(shown, q.ID)
+			if q.Place != place {
+				elsewhere = answerElsewhere
+			}
 		}
-		lines = append(lines, "When a message answers one, run `trebi question answer <id> --text \"<the answer>\"`. When it is no longer needed, run `trebi question close <id>`.")
+		lines = append(lines, "When a message answers one, run `trebi question answer <id> --text \"<the answer>\""+by+"`."+elsewhere+" When it is no longer needed, run `trebi question close <id>`.")
 		section = strings.Join(lines, "\n")
 	}
-	return section, c.questionQuote(ctx, item, addr.Instance, scope), shown
+	return section, c.questionQuote(ctx, item, place, by, scope), shown
 }
 
 // questionQuote names the questions that the message of item quotes and that
 // the scope reads, and surfaces them, because the line goes with the message.
-func (c *ControlPlane) questionQuote(ctx context.Context, item *dispatch.QueueItem, instance string, scope journal.ReadScope) string {
-	quoted, err := c.Questions.ByMessage(ctx, instance, item.Vars["reply_to"])
+// by is the flag that names the one person of the chat, or "".
+func (c *ControlPlane) questionQuote(ctx context.Context, item *dispatch.QueueItem, place audience.Place, by string, scope journal.ReadScope) string {
+	quoted, err := c.Questions.ByMessage(ctx, place.Instance, item.Vars["reply_to"])
 	if err != nil {
 		c.log.Warn("question quote", "job_id", item.JobID, "err", err)
 	}
 	var ids, parts []string
+	elsewhere := ""
 	for _, q := range quoted {
 		if _, err := c.Questions.Get(ctx, q.ID, scope); err != nil {
 			continue
 		}
 		parts = append(parts, fmt.Sprintf("question %s (%s: %s)", q.ID, cmp.Or(q.Owner, q.OwnerID), cutText(q.Text, 120)))
 		ids = append(ids, q.ID)
+		if q.Place != place {
+			elsewhere = answerElsewhere
+		}
 	}
 	if len(ids) == 0 {
 		return ""
@@ -1271,7 +1303,57 @@ func (c *ControlPlane) questionQuote(ctx context.Context, item *dispatch.QueueIt
 	if err := c.Questions.Surface(ctx, ids, c.now()); err != nil {
 		c.log.Warn("question surface", "job_id", item.JobID, "err", err)
 	}
-	return "[trebi] This message quotes " + strings.Join(parts, " and ") + ". If it answers it, run `trebi question answer " + id + " --text \"…\"`."
+	return "[trebi] This message quotes " + strings.Join(parts, " and ") + ". If it answers it, run `trebi question answer " + id + " --text \"…\"" + by + "`." + elsewhere
+}
+
+const (
+	defaultAnswerInterval = 2 * time.Second
+	// answerRetry is the wait after an answer that did not reach the chat.
+	answerRetry = time.Minute
+)
+
+// answerTicker gives each answer to the chat that asked. It does not send
+// while the daemon drains.
+func (c *ControlPlane) answerTicker(ctx context.Context) {
+	t := time.NewTicker(cmp.Or(c.Opts.AnswerInterval, defaultAnswerInterval))
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		if c.draining(ctx) {
+			continue
+		}
+		list, err := c.Questions.Unreturned(ctx, c.now())
+		if err != nil && ctx.Err() == nil {
+			c.log.Warn("answer return", "err", err)
+		}
+		for _, q := range list {
+			c.returnAnswer(ctx, q)
+		}
+	}
+}
+
+// returnAnswer gives one answer to the chat that asked. It tries again later
+// after an error, but not when that chat is gone.
+func (c *ControlPlane) returnAnswer(ctx context.Context, q questions.Question) {
+	who := q.AnsweredBy
+	if who == string(audience.Admins) {
+		who = "An admin"
+	}
+	text := fmt.Sprintf("[trebi] %s answered your question \"%s\": %s", who, cutText(q.Text, 300), q.Answer)
+	var next time.Time
+	if err := c.Conversations.SendAnswer(ctx, q.ConversationID, q.ID, text); err != nil {
+		if !errors.Is(err, conversations.ErrNotFound) {
+			next = c.now().Add(answerRetry)
+		}
+		c.log.Warn("answer return", "question_id", q.ID, "err", err)
+	}
+	if err := c.Questions.MoveReturn(ctx, q.ID, next); err != nil {
+		c.log.Warn("answer return", "question_id", q.ID, "err", err)
+	}
 }
 
 // cutText is s on one line, at most n runes.

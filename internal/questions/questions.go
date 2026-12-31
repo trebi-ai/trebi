@@ -312,21 +312,28 @@ func (s *Service) Ask(ctx context.Context, in AskInput) (Question, error) {
 }
 
 // CloseInput is the input of Answer and Close. Revision 0 skips the check.
+// ConversationID is the chat in which the answer was recorded.
 type CloseInput struct {
-	Text, By, RunID, Reason string
-	Revision                int
+	Text, By, RunID, Reason, ConversationID string
+	Revision                                int
 }
 
 // Answer closes an open question as answered and appends a journal decided
-// row "Answer to …" with the audience of the question.
+// row "Answer to …" with the audience of the question. An answer from outside
+// the chat that asked must go back to it: see Unreturned.
 func (s *Service) Answer(ctx context.Context, id string, scope journal.ReadScope, in CloseInput) (Question, error) {
 	text := strings.TrimSpace(in.Text)
 	if n := utf8.RuneCountInString(text); n == 0 || n > maxAnswerRunes {
 		return Question{}, fmt.Errorf("%w: an answer takes 1 to %d characters, got %d", ErrInvalid, maxAnswerRunes, n)
 	}
-	return s.change(ctx, id, scope, in.Revision, func(tx *sql.Tx, q Question, now time.Time) error {
-		if _, err := tx.ExecContext(ctx, `UPDATE questions SET status = ?, answer = ?, answered_by = ?, closed_at = ? WHERE id = ?`,
-			string(StatusAnswered), text, strings.TrimSpace(in.By), ts(now), q.ID); err != nil {
+	attrs := map[string]string{"answered_in": in.ConversationID}
+	return s.change(ctx, id, scope, in.Revision, attrs, func(tx *sql.Tx, q Question, now time.Time) error {
+		returnAt := ""
+		if q.ConversationID != "" && q.ConversationID != in.ConversationID {
+			returnAt = ts(now)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE questions SET status = ?, answer = ?, answered_by = ?, closed_at = ?, return_at = ? WHERE id = ?`,
+			string(StatusAnswered), text, strings.TrimSpace(in.By), ts(now), returnAt, q.ID); err != nil {
 			return fmt.Errorf("question answer: %w", err)
 		}
 		_, err := s.journal.AppendTx(ctx, tx, journal.Entry{
@@ -338,6 +345,24 @@ func (s *Service) Answer(ctx context.Context, id string, scope journal.ReadScope
 	})
 }
 
+// Unreturned lists the answered questions whose answer must go back to the
+// chat that asked, and whose next try is due, oldest first.
+func (s *Service) Unreturned(ctx context.Context, now time.Time) ([]Question, error) {
+	return s.scan(ctx, s.st.DB(), `q.return_at <> '' AND q.return_at <= ? ORDER BY q.closed_at LIMIT ?`, ts(now), defaultLimit)
+}
+
+// MoveReturn sets the next try to return an answer. A zero time ends the tries.
+func (s *Service) MoveReturn(ctx context.Context, id string, next time.Time) error {
+	at := ""
+	if !next.IsZero() {
+		at = ts(next)
+	}
+	if _, err := s.st.DB().ExecContext(ctx, `UPDATE questions SET return_at = ? WHERE id = ?`, at, id); err != nil {
+		return fmt.Errorf("question return: %w", err)
+	}
+	return nil
+}
+
 // Close closes an open question with a reason and no answer. It writes no
 // journal row.
 func (s *Service) Close(ctx context.Context, id string, scope journal.ReadScope, in CloseInput) (Question, error) {
@@ -345,7 +370,7 @@ func (s *Service) Close(ctx context.Context, id string, scope journal.ReadScope,
 	if utf8.RuneCountInString(reason) > maxAnswerRunes {
 		return Question{}, fmt.Errorf("%w: a reason takes at most %d characters", ErrInvalid, maxAnswerRunes)
 	}
-	return s.change(ctx, id, scope, in.Revision, func(tx *sql.Tx, q Question, now time.Time) error {
+	return s.change(ctx, id, scope, in.Revision, nil, func(tx *sql.Tx, q Question, now time.Time) error {
 		_, err := tx.ExecContext(ctx, `UPDATE questions SET status = ?, close_reason = ?, closed_at = ? WHERE id = ?`,
 			string(StatusClosed), reason, ts(now), q.ID)
 		return err
@@ -356,7 +381,7 @@ func (s *Service) Close(ctx context.Context, id string, scope journal.ReadScope,
 // messageID is set, and last_surfaced.
 func (s *Service) Remind(ctx context.Context, id string, scope journal.ReadScope, messageID string) (Question, error) {
 	messageID = strings.TrimSpace(messageID)
-	return s.change(ctx, id, scope, 0, func(tx *sql.Tx, q Question, now time.Time) error {
+	return s.change(ctx, id, scope, 0, nil, func(tx *sql.Tx, q Question, now time.Time) error {
 		if messageID != "" {
 			if err := addMessage(ctx, tx, q.ID, q.Place.Instance, messageID, MessageRemind, now); err != nil {
 				return err
@@ -364,6 +389,30 @@ func (s *Service) Remind(ctx context.Context, id string, scope journal.ReadScope
 		}
 		_, err := tx.ExecContext(ctx, `UPDATE questions SET last_surfaced = ? WHERE id = ?`, ts(now), q.ID)
 		return err
+	})
+}
+
+// LinkItem links the messages of an Inbox item to its open question, so that
+// a reply that quotes one finds the question. An item that is not of an open
+// question changes nothing.
+func (s *Service) LinkItem(ctx context.Context, inboxID, instance string, messageIDs []string) error {
+	if inboxID == "" || len(messageIDs) == 0 {
+		return nil
+	}
+	return s.st.WithTx(ctx, func(tx *sql.Tx) error {
+		q, err := s.one(ctx, tx, `q.status = 'open' AND 'question/' || q.id = (SELECT subject FROM inbox_items WHERE id = ?)`, inboxID)
+		if errors.Is(err, ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		for _, id := range messageIDs {
+			if err := addMessage(ctx, tx, q.ID, instance, id, MessageAsk, s.now().UTC()); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 
@@ -387,7 +436,7 @@ func (s *Service) LinkReplyTx(ctx context.Context, tx *sql.Tx, instance, replyTo
 		if _, err := tx.ExecContext(ctx, `UPDATE questions SET replied_at = ?, reply_event_id = ? WHERE id = ?`, ts(at), eventID, q.ID); err != nil {
 			return 0, fmt.Errorf("question reply: %w", err)
 		}
-		if err := s.updated(ctx, tx, q, s.now().UTC(), true); err != nil {
+		if err := s.updated(ctx, tx, q, s.now().UTC(), map[string]string{"replied": "1"}); err != nil {
 			return 0, err
 		}
 	}
@@ -402,7 +451,10 @@ type ListFilter struct {
 	OwnerID     string
 	Statuses    []Status
 	Place       *audience.Place
-	Subject     string
+	// Person also keeps, with Place, the questions of another chat that wait
+	// for this person.
+	Person  string
+	Subject string
 	// ClosedSince keeps the questions closed at or after this time.
 	ClosedSince time.Time
 	// Due keeps the open questions with no reply and no reminder that were
@@ -439,7 +491,12 @@ func (f ListFilter) where(now time.Time) ([]string, []any) {
 		}
 		conds = append(conds, `q.status IN (`+strings.Join(marks, ",")+`)`)
 	}
-	if f.Place != nil {
+	switch {
+	case f.Place != nil && f.Person != "":
+		like := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(f.Person)
+		add(`((q.instance = ? AND q.room = ?) OR ' or ' || q.to_person || ' or ' LIKE ? ESCAPE '\')`,
+			f.Place.Instance, f.Place.Room, "% or "+like+" or %")
+	case f.Place != nil:
 		add(`q.instance = ? AND q.room = ?`, f.Place.Instance, f.Place.Room)
 	}
 	if f.Subject != "" {
@@ -498,9 +555,10 @@ func (s *Service) Get(ctx context.Context, id string, scope journal.ReadScope) (
 }
 
 // ForPlace returns the open questions of one family in one room that the
-// scope reads, newest first, at most n.
-func (s *Service) ForPlace(ctx context.Context, familyID string, place audience.Place, scope journal.ReadScope, n int) ([]Question, error) {
-	out, _, err := s.List(ctx, ListFilter{Scope: scope, FamilyID: familyID, Place: &place, Statuses: []Status{StatusOpen}, Limit: n})
+// scope reads, newest first, at most n. With a person, it also returns the
+// questions of another room that wait for the person.
+func (s *Service) ForPlace(ctx context.Context, familyID string, place audience.Place, person string, scope journal.ReadScope, n int) ([]Question, error) {
+	out, _, err := s.List(ctx, ListFilter{Scope: scope, FamilyID: familyID, Place: &place, Person: person, Statuses: []Status{StatusOpen}, Limit: n})
 	return out, err
 }
 
@@ -543,7 +601,7 @@ func (s *Service) Expire(ctx context.Context, now time.Time) (int, error) {
 			if _, err := tx.ExecContext(ctx, `UPDATE questions SET status = ?, closed_at = ? WHERE id = ?`, string(StatusExpired), ts(now.UTC()), q.ID); err != nil {
 				return fmt.Errorf("question expire: %w", err)
 			}
-			if err := s.updated(ctx, tx, q, now.UTC(), false); err != nil {
+			if err := s.updated(ctx, tx, q, now.UTC(), nil); err != nil {
 				return err
 			}
 		}
@@ -616,8 +674,8 @@ func (s *Service) conflict(ctx context.Context, tx *sql.Tx, familyID, subject st
 }
 
 // change applies one write to an open question that the scope reads, bumps
-// its revision, and appends question.updated in one transaction.
-func (s *Service) change(ctx context.Context, id string, scope journal.ReadScope, revision int, apply func(tx *sql.Tx, q Question, now time.Time) error) (Question, error) {
+// its revision, and appends question.updated with attrs in one transaction.
+func (s *Service) change(ctx context.Context, id string, scope journal.ReadScope, revision int, attrs map[string]string, apply func(tx *sql.Tx, q Question, now time.Time) error) (Question, error) {
 	now := s.now().UTC()
 	err := s.st.WithBusTx(ctx, func(tx *sql.Tx) error {
 		where, args := scopeWhere(scope)
@@ -634,7 +692,7 @@ func (s *Service) change(ctx context.Context, id string, scope journal.ReadScope
 		if err := apply(tx, q, now); err != nil {
 			return err
 		}
-		return s.updated(ctx, tx, q, now, false)
+		return s.updated(ctx, tx, q, now, attrs)
 	})
 	if err != nil {
 		return Question{}, err
@@ -643,9 +701,10 @@ func (s *Service) change(ctx context.Context, id string, scope journal.ReadScope
 }
 
 // updated bumps the revision of q and appends question.updated with the
-// attrs of the question and the status that the row has now. replied marks
-// a frame that a reply in the chat caused; the status stays open then.
-func (s *Service) updated(ctx context.Context, tx *sql.Tx, q Question, now time.Time, replied bool) error {
+// attrs of the question, the status that the row has now, and extra. The attr
+// replied marks a frame that a reply in the chat caused; the status stays open
+// then.
+func (s *Service) updated(ctx context.Context, tx *sql.Tx, q Question, now time.Time, extra map[string]string) error {
 	var status string
 	var rev int64
 	err := tx.QueryRowContext(ctx, `UPDATE questions SET revision = revision + 1, updated_at = ? WHERE id = ? RETURNING status, revision`,
@@ -654,9 +713,7 @@ func (s *Service) updated(ctx context.Context, tx *sql.Tx, q Question, now time.
 		return fmt.Errorf("question revision: %w", err)
 	}
 	attrs := q.busAttrs(status)
-	if replied {
-		attrs["replied"] = "1"
-	}
+	maps.Copy(attrs, extra)
 	_, err = store.AppendInTx(tx, store.BusEvent{
 		Topic: "question.updated", Entity: "question", EntityID: q.ID, Action: "updated", Revision: rev,
 		Attrs: attrs,
