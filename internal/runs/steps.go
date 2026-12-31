@@ -70,6 +70,7 @@ const (
 	StepEndAnswered StepEnd = "answered"  // a person answered the question
 	StepEndRejected StepEnd = "rejected"  // a person answered Reject
 	StepEndNoAnswer StepEnd = "no_answer" // the question expired, or a person dismissed it
+	StepEndNoItems  StepEnd = "no_items"  // the list was empty, so Trebi asked nothing
 )
 
 // MatchResult is the result of the match of a check step or of a when: gate.
@@ -1028,7 +1029,7 @@ func (r *stepRun) runTry(ctx context.Context, m stepMove) bool {
 		return r.runJobTry(ctx, st, idx, try, sc)
 	}
 	if st.Type() == job.StepAsk {
-		return r.runAskTry(ctx, st, row)
+		return r.runAskTry(ctx, st, row, sc)
 	}
 	if st.Type() == job.StepAction {
 		return r.runActionTry(ctx, st, row, m.Note)

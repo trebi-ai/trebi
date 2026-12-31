@@ -1086,6 +1086,9 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 					{"name": "nightly-sync", "definition": map[string]any{"id": "upload", "run": "./upload.sh"}, "after": "dump"},
 					{"name": "nightly-sync", "definition": map[string]any{"id": "upload", "run": "./upload.sh"}, "to": "first"},
 					{"name": "nightly-sync", "definition": map[string]any{"id": "ask", "ask": "Open an issue for this error?", "no_answer": "stop"}},
+					{"name": "nightly-sync", "definition": map[string]any{"id": "review", "ask": "Which tickets do we answer?", "items": "steps.dump.tickets",
+						"label": "{{ item.title }}", "fields": []any{map[string]any{"name": "reply", "label": "Reply", "multiline": true}},
+						"no_answer": "reject", "while_waiting": "release"}},
 					{"name": "nightly-sync", "definition": map[string]any{"id": "tell", "connection": "email", "action": "send",
 						"inputs": map[string]any{"to": []any{"sam@example.com"}, "subject": "The sync is done", "text": "{{ steps.dump.size }} rows"}}},
 					{"name": "nightly-sync", "definition": map[string]any{"id": "keep", "connection": "records", "action": "keep_new",
@@ -2141,10 +2144,15 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				}
 				return request.BuildRequestReport(id, idx)
 			}), false),
-			"answer": act("POST /v1/requests/{id}/answer", Input{
+			"answer": actSamples("POST /v1/requests/{id}/answer", Input{
 				"id": "01JB8ABC", "if_match": "3",
 				"forms": []any{map[string]any{"idx": float64(0), "decision": "approve", "action": "send", "note": "Ship it."}},
-			}, func(r *reader) request.HTTPRequest {
+			}, []Input{{
+				"id": "01JB8ABC",
+				"forms": []any{map[string]any{"idx": float64(0), "decision": "submit", "values": map[string]any{
+					"0": map[string]any{"decision": "approve", "fields": map[string]any{"reply": "Thanks, we fixed it."}},
+					"1": map[string]any{"decision": "reject"}}}},
+			}}, func(r *reader) request.HTTPRequest {
 				id := r.reqStr("id")
 				ifMatch := r.str("if_match")
 				var b request.RequestAnswerBody

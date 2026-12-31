@@ -1,15 +1,21 @@
 package runs
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/oklog/ulid/v2"
 
 	"github.com/trebi-ai/trebi/internal/job"
+	"github.com/trebi-ai/trebi/internal/redact"
 	"github.com/trebi-ai/trebi/internal/store"
 )
 
@@ -19,7 +25,20 @@ type StepQuestion struct {
 	Options        []string // a list to pick one from
 	Text           bool     // the person types a text
 	ExpiresIn      time.Duration
+
+	Items   []StepAskItem  // one answer for each; a single draft is one item with no label
+	Fields  []job.AskField // the texts of each item that the person can change
+	Partial bool           // an item with no decision counts as rejected
 }
+
+// StepAskItem is one item of a question. The texts are redacted.
+type StepAskItem struct {
+	ID, Label string
+	Values    []StepAskValue
+}
+
+// StepAskValue is one value of an item as text.
+type StepAskValue struct{ Name, Text string }
 
 // StepAnswerState is the state of the request of a step.
 type StepAnswerState string
@@ -39,6 +58,15 @@ type StepAnswer struct {
 	State StepAnswerState
 	// Answer is approve, reject, the picked option or the typed text.
 	Answer, Note string
+	// Items is the answer to each item by its id, after a submit. An item
+	// with no decision has no entry.
+	Items map[string]StepItemAnswer
+}
+
+// StepItemAnswer is the answer to one item. Fields holds the changed texts.
+type StepItemAnswer struct {
+	Approve bool
+	Fields  map[string]string
 }
 
 // StepAsker opens and reads the requests of steps. *requests.Service
@@ -164,8 +192,18 @@ func (r *stepRun) waitAnswer(ctx context.Context, row RunStep, open func(ctx con
 }
 
 // runAskTry runs the try of an ask step: it writes the row and asks the
-// person. stopped is true when ctx ended.
-func (r *stepRun) runAskTry(ctx context.Context, st job.Step, row RunStep) (stopped bool) {
+// person. An empty list ends the try with no question. stopped is true when
+// ctx ended.
+func (r *stepRun) runAskTry(ctx context.Context, st job.Step, row RunStep, sc stepScope) (stopped bool) {
+	if st.Items != "" {
+		// question reports an error of the list.
+		if list, err := (job.StdinValues{Steps: sc.Steps}).List(st.Items); err == nil && len(list) == 0 {
+			now := time.Now().UTC()
+			row.Status, row.EndReason, row.EndedAt = StepOK, StepEndNoItems, &now
+			row.Outputs = map[string]any{"approved": []any{}, "rejected": []any{}, "note": ""}
+			return r.write(ctx, row, false, stepEndedEvent(r.run, row))
+		}
+	}
 	started := stepEvent("run.step.started", r.run, row,
 		map[string]string{"type": string(row.Type), "job_id": r.run.JobID, "workspace": r.run.Workspace})
 	return r.write(ctx, row, false, started) || r.followAsk(ctx, st, row)
@@ -181,11 +219,15 @@ func (r *stepRun) followAsk(ctx context.Context, st job.Step, row RunStep) (stop
 		}
 		return r.svc.asker.AskStep(ctx, r.run.ID, requestID, q)
 	})
+	out := map[string]any{}
 	switch {
 	case ctx.Err() != nil, err == nil && ans.State == StepAskCancelled:
 		return true // the end of the run writes the row
-	case err != nil:
-		return r.spawnFail(ctx, row, stepSpawnText+err.Error(), true)
+	case err == nil && (st.Items != "" || len(st.Fields) > 0):
+		err = r.takeItems(ctx, st, &ans, out)
+	}
+	if err != nil {
+		return ctx.Err() != nil || r.spawnFail(ctx, row, stepSpawnText+err.Error(), true)
 	}
 	now := time.Now().UTC()
 	row.EndedAt, row.DurationMS = &now, max(now.Sub(row.StartedAt).Milliseconds(), 0)
@@ -202,7 +244,11 @@ func (r *stepRun) followAsk(ctx context.Context, st job.Step, row RunStep) (stop
 		row.EndReason = StepEndRejected
 	}
 	if row.Status == StepOK {
-		row.Outputs = map[string]any{"answer": ans.Answer, "note": ans.Note}
+		out["note"] = ans.Note
+		if st.Items == "" {
+			out["answer"] = ans.Answer
+		}
+		row.Outputs = out
 	}
 	if r.write(ctx, row, true, stepEndedEvent(r.run, row)) {
 		return true
@@ -213,21 +259,30 @@ func (r *stepRun) followAsk(ctx context.Context, st job.Step, row RunStep) (stop
 	return false
 }
 
-// question builds the question of an ask step from the values of the steps
-// before it. The summary shows the inputs of the step in their order, with no
-// labels. It starts with the full question when the title cuts it.
-func (r *stepRun) question(ctx context.Context, st job.Step) (StepQuestion, error) {
+// askValues are the values that an ask step reads: those of the job and the
+// steps before it, and the inputs of the step.
+func (r *stepRun) askValues(ctx context.Context, st job.Step) (v job.StdinValues, inputs map[string]any, err error) {
 	rows, err := r.svc.RunSteps(ctx, r.run.ID)
 	if err != nil {
-		return StepQuestion{}, err
+		return v, nil, err
 	}
 	sc := r.scope(rows)
-	inputs, err := st.InputValues(job.StdinValues{Inputs: r.run.Inputs, Declared: r.plan.Inputs, Steps: sc.Steps, Run: sc.Run})
+	v = job.StdinValues{Inputs: r.run.Inputs, Declared: r.plan.Inputs, Steps: sc.Steps, Run: sc.Run}
+	inputs, err = st.InputValues(v)
+	return v, inputs, err
+}
+
+// question builds the question of an ask step from the values of the steps
+// before it. The summary shows the inputs of the step in their order, with no
+// labels, but not the inputs that the person can change. It starts with the
+// full question when the title cuts it.
+func (r *stepRun) question(ctx context.Context, st job.Step) (StepQuestion, error) {
+	v, inputs, err := r.askValues(ctx, st)
 	if err != nil {
 		return StepQuestion{}, err
 	}
-	text, err := job.RenderPrompt(st.Ask, job.PromptValues{StepInputs: inputs,
-		Values: job.CommandValues{Inputs: r.run.Inputs, Steps: sc.Steps, Run: sc.Run}})
+	pv := job.PromptValues{StepInputs: inputs, Values: job.CommandValues{Inputs: v.Inputs, Steps: v.Steps, Run: v.Run}}
+	text, err := job.RenderPrompt(st.Ask, pv)
 	if err != nil {
 		return StepQuestion{}, err
 	}
@@ -241,12 +296,197 @@ func (r *stepRun) question(ctx context.Context, st job.Step) (StepQuestion, erro
 		show = append(show, text)
 	}
 	for _, in := range st.Inputs {
-		show = append(show, red.String(job.RenderValue(inputs[in.Name])))
+		if st.Items != "" || !slices.ContainsFunc(st.Fields, func(f job.AskField) bool { return f.Name == in.Name }) {
+			show = append(show, red.String(job.RenderValue(inputs[in.Name])))
+		}
 	}
-	return StepQuestion{
+	q := StepQuestion{
 		Title: trunc(text, askTitleCap), Summary: trunc(strings.Join(show, "\n\n"), askSummaryCap),
 		Options: st.Options, Text: st.Answer == job.AnswerText, ExpiresIn: r.askLimit(st),
-	}, nil
+	}
+	switch {
+	case st.OptionsFrom != "":
+		q.Options, err = askOptions(v, st.OptionsFrom, red)
+	case st.Items != "" || len(st.Fields) > 0:
+		err = q.addItems(st, v, pv, red)
+	}
+	return q, err
+}
+
+// askOptions gives the options that a list of an earlier step holds, each one
+// time.
+func askOptions(v job.StdinValues, ref string, red *redact.Set) ([]string, error) {
+	list, err := v.List(ref)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, val := range list {
+		o := strings.TrimSpace(red.String(job.RenderValue(val)))
+		switch {
+		case !scalar(val) || o == "":
+			return nil, fmt.Errorf("an option of %s is not a text", ref)
+		case strings.EqualFold(o, job.AnswerReject):
+			return nil, fmt.Errorf("each question has Reject, but %s has the option %s", ref, o)
+		case !slices.Contains(out, o):
+			out = append(out, o)
+		}
+	}
+	if n := len(out); n == 0 || n > job.MaxAskOptions {
+		return nil, fmt.Errorf("%s has %d options; a question takes 1 to %d", ref, n, job.MaxAskOptions)
+	}
+	return out, nil
+}
+
+// askList gives the items of a question. A draft is one item, which holds
+// the inputs of the step.
+func askList(st job.Step, v job.StdinValues, inputs map[string]any) ([]any, error) {
+	if st.Items == "" {
+		return []any{inputs}, nil
+	}
+	list, err := v.List(st.Items)
+	if err == nil && len(list) > job.MaxAskItems {
+		err = fmt.Errorf("%s has %d items; a question takes at most %d", st.Items, len(list), job.MaxAskItems)
+	}
+	return list, err
+}
+
+// addItems puts the items of an ask step into the question, with their
+// labels, all their values, and the start texts of their fields. A field with a longer text gets more
+// lines.
+func (q *StepQuestion) addItems(st job.Step, v job.StdinValues, pv job.PromptValues, red *redact.Set) error {
+	list, err := askList(st, v, pv.StepInputs)
+	if err != nil {
+		return err
+	}
+	q.Partial = st.NoAnswer == job.NoAnswerReject
+	for _, f := range st.Fields {
+		q.Fields = append(q.Fields, job.AskField{Name: f.Name, Label: f.Title(), Multiline: f.Multiline})
+	}
+	for i, val := range list {
+		it := StepAskItem{ID: strconv.Itoa(i)}
+		obj, isObj := val.(map[string]any)
+		if !isObj && len(st.Fields) > 0 {
+			return fmt.Errorf("item %d of %s has no fields to change", i+1, st.Items)
+		}
+		if st.Items != "" {
+			if it.Label, err = askLabel(st, pv, val, i); err != nil {
+				return err
+			}
+			it.Label = trunc(red.String(it.Label), askTitleCap)
+			// The label can be cut or can leave out the item.
+			if full := red.String(showValue(val)); !isObj && strings.TrimSpace(full) != "" && strings.TrimSpace(full) != it.Label {
+				it.Values = append(it.Values, StepAskValue{Name: "value", Text: full})
+			}
+			for _, name := range slices.Sorted(maps.Keys(obj)) {
+				if obj[name] != nil && !slices.ContainsFunc(st.Fields, func(f job.AskField) bool { return f.Name == name }) {
+					it.Values = append(it.Values, StepAskValue{Name: name, Text: red.String(showValue(obj[name]))})
+				}
+			}
+		}
+		for k, f := range st.Fields {
+			if !scalar(obj[f.Name]) {
+				return fmt.Errorf("the field %s of item %d is not a text", f.Name, i+1)
+			}
+			text := red.String(job.RenderValue(obj[f.Name]))
+			it.Values = append(it.Values, StepAskValue{Name: f.Name, Text: text})
+			q.Fields[k].Multiline = q.Fields[k].Multiline || strings.Contains(text, "\n")
+		}
+		q.Items = append(q.Items, it)
+	}
+	return nil
+}
+
+// askLabel names the item at position i: its label, the text of a scalar
+// item, or its number.
+func askLabel(st job.Step, pv job.PromptValues, item any, i int) (string, error) {
+	var label string
+	if st.Label != "" && item != nil {
+		var err error
+		pv.Item = item
+		if label, err = job.RenderPrompt(st.Label, pv); err != nil {
+			return "", err
+		}
+	}
+	if strings.TrimSpace(label) == "" && scalar(item) {
+		label = job.RenderValue(item)
+	}
+	return cmp.Or(strings.Join(strings.Fields(label), " "), "Item "+strconv.Itoa(i+1)), nil
+}
+
+// scalar reports whether a person can read and change val as one text.
+func scalar(val any) bool {
+	switch val.(type) {
+	case []any, map[string]any:
+		return false
+	}
+	return true
+}
+
+// showValue is the text of a value that the person reads. A list of scalars
+// joins with ", ". Another list and an object show as JSON.
+func showValue(val any) string {
+	list, _ := val.([]any)
+	if _, isObj := val.(map[string]any); !isObj && !slices.ContainsFunc(list, func(e any) bool { return !scalar(e) }) {
+		return job.RenderValue(val)
+	}
+	var b strings.Builder
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(val); err != nil {
+		return job.RenderValue(val)
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// takeItems puts the outputs of an answer to items, or to a draft, into out
+// and sets ans.Answer to the answer of the whole question. The outputs come
+// from the values that the question showed, with the changes of the person.
+func (r *stepRun) takeItems(ctx context.Context, st job.Step, ans *StepAnswer, out map[string]any) error {
+	v, inputs, err := r.askValues(ctx, st)
+	if err != nil {
+		return err
+	}
+	list, err := askList(st, v, inputs)
+	if err != nil {
+		return err
+	}
+	red := r.svc.Redactor(r.run.ID)
+	approved, rejected := []any{}, []any{}
+	for i, val := range list {
+		a := ans.Items[strconv.Itoa(i)]
+		if !a.Approve {
+			rejected = append(rejected, val)
+			continue
+		}
+		if len(a.Fields) > 0 {
+			obj, _ := val.(map[string]any)
+			obj = maps.Clone(obj)
+			for name, text := range a.Fields {
+				// The text of the question is not a change: it can hide a secret.
+				if text != red.String(job.RenderValue(obj[name])) {
+					obj[name] = text
+				}
+			}
+			val = obj
+		}
+		approved = append(approved, val)
+	}
+	ans.Answer = job.AnswerApprove
+	if len(approved) == 0 {
+		ans.Answer = job.AnswerReject
+	}
+	if st.Items != "" {
+		out["approved"], out["rejected"] = approved, rejected
+		return nil
+	}
+	for _, val := range approved {
+		draft, _ := val.(map[string]any)
+		for _, f := range st.Fields {
+			out[f.Name] = job.RenderValue(draft[f.Name])
+		}
+	}
+	return nil
 }
 
 // askLimit is the longest wait of an ask step. A test waits a short time.

@@ -243,25 +243,41 @@ func TestJobStepAddAsk(t *testing.T) {
 		return ok(`{"job":"ops/nightly","step":"ask","index":2,"issues":[]}`)
 	})
 	for _, tc := range []struct {
-		args []string
-		def  map[string]any
+		args    []string
+		def     map[string]any
+		outputs string
 	}{
 		{
+			[]string{"--ask", "Which leads?", "--items", "steps.new.items", "--label", "{{ item.org }}", "--field", "subject", "--long-field", "text=Message", "--while-waiting", "release"},
+			map[string]any{"id": "ask", "ask": "Which leads?", "items": "steps.new.items", "label": "{{ item.org }}",
+				"fields": []any{map[string]any{"name": "subject"}, map[string]any{"name": "text", "label": "Message", "multiline": true}}, "while_waiting": "release"},
+			"approved, rejected, note",
+		},
+		{
+			[]string{"--ask", "Send it?", "--input", "text=steps.triage.text", "--field", "text"},
+			map[string]any{"id": "ask", "ask": "Send it?", "inputs": map[string]any{"text": "steps.triage.text"}, "fields": []any{map[string]any{"name": "text"}}},
+			"answer, note, text",
+		},
+		{
+			[]string{"--ask", "Which day?", "--options-from", "steps.new.days"},
+			map[string]any{"id": "ask", "ask": "Which day?", "options": "steps.new.days"}, "answer, note",
+		},
+		{
 			[]string{"--ask", "Open an issue?", "--input", "title=steps.triage.title", "--timeout", "2h", "--no-answer", "reject"},
-			map[string]any{"id": "ask", "ask": "Open an issue?", "inputs": map[string]any{"title": "steps.triage.title"}, "timeout": "2h", "no_answer": "reject"},
+			map[string]any{"id": "ask", "ask": "Open an issue?", "inputs": map[string]any{"title": "steps.triage.title"}, "timeout": "2h", "no_answer": "reject"}, "answer, note",
 		},
 		{
 			[]string{"--ask", "Which one?", "--option", "Blue", "--option", "Green"},
-			map[string]any{"id": "ask", "ask": "Which one?", "options": []string{"Blue", "Green"}},
+			map[string]any{"id": "ask", "ask": "Which one?", "options": []string{"Blue", "Green"}}, "answer, note",
 		},
 		{
 			[]string{"--ask", "What do I write?", "--answer", "text"},
-			map[string]any{"id": "ask", "ask": "What do I write?", "answer": "text"},
+			map[string]any{"id": "ask", "ask": "What do I write?", "answer": "text"}, "answer, note",
 		},
 	} {
 		*calls = nil
 		out, err := runCLI(t, client, append([]string{"job", "step", "add", "ops/nightly", "ask"}, tc.args...)...)
-		if err != nil || !strings.Contains(out, "Outputs: answer, note.") {
+		if err != nil || !strings.Contains(out, "Outputs: "+tc.outputs+".") {
 			t.Fatalf("%v: %v\n%s", tc.args, err, out)
 		}
 		if body := daemonCalls(calls)[0].body; !reflect.DeepEqual(body["definition"], roundTrip(t, tc.def)) {

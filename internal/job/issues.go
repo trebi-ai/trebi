@@ -415,11 +415,12 @@ func (j *Job) stepInputIssues() IssueList {
 			}
 		}
 		// The prompt or the question also reads an input of the job by its name.
-		_, text := s.text()
-		parts, _ := PromptRefs(text)
-		for _, r := range parts {
-			if r.Path == "" {
-				used[r.Scope] = true
+		for _, t := range s.texts() {
+			parts, _ := t.refs()
+			for _, r := range parts {
+				if r.Path == "" {
+					used[r.Scope] = true
+				}
 			}
 		}
 	}

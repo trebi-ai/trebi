@@ -281,11 +281,24 @@ func (s *Service) Granted() bool {
 	return s.grant != nil && s.grant.Entitlement().Has(entitle.Requests)
 }
 
-// AskStep opens the request of an ask step with one form: a list to pick
-// from, a text, or approve and reject.
+// AskStep opens the request of an ask step with one form: items with an
+// answer for each, a list to pick from, a text, or approve and reject.
 func (s *Service) AskStep(ctx context.Context, runID, requestID string, q runs.StepQuestion) error {
 	form := FormOpts{Type: TypeConfirm, Title: q.Title, Summary: q.Summary, Allow: []Decision{DecisionApprove, DecisionReject}}
 	switch {
+	case len(q.Items) > 0:
+		form.Type, form.Allow = TypeItems, []Decision{DecisionSubmit, DecisionReject}
+		form.Payload.Partial = q.Partial
+		for _, it := range q.Items {
+			row := Item{ID: it.ID, Label: it.Label}
+			for _, v := range it.Values {
+				row.Values = append(row.Values, ItemValue(v))
+			}
+			form.Payload.Items = append(form.Payload.Items, row)
+		}
+		for _, f := range q.Fields {
+			form.Payload.Fields = append(form.Payload.Fields, ItemField(f))
+		}
 	case len(q.Options) > 0:
 		form.Type, form.Allow = TypeChoose, []Decision{DecisionChoose, DecisionReject}
 		for _, o := range q.Options {
@@ -298,6 +311,10 @@ func (s *Service) AskStep(ctx context.Context, runID, requestID string, q runs.S
 	_, err := s.CreateStep(ctx, runID, requestID, CreateOpts{
 		Source: SourceStep, Title: q.Title, Summary: q.Summary, ExpiresIn: q.ExpiresIn, Forms: []FormOpts{form},
 	})
+	// The error shows on the step, where a form has no index.
+	if fe := (*FieldError)(nil); errors.As(err, &fe) && fe.Field == "forms[0].items" {
+		return fmt.Errorf("the items %s", fe.Reason)
+	}
 	return err
 }
 
@@ -317,6 +334,17 @@ func (s *Service) StepAnswer(ctx context.Context, requestID string) (runs.StepAn
 		return out, nil
 	}
 	out.Note = a.Note
+	if r.Forms[0].Type == TypeItems && a.Decision == DecisionSubmit {
+		rows, err := a.items(r.Forms[0].Payload)
+		if err != nil {
+			return out, fmt.Errorf("the answer of request %s: %w", requestID, err)
+		}
+		out.Items = map[string]runs.StepItemAnswer{}
+		for id, row := range rows {
+			out.Items[id] = runs.StepItemAnswer{Approve: row.Decision == DecisionApprove, Fields: row.Fields}
+		}
+		return out, nil
+	}
 	switch a.Decision {
 	case DecisionChoose:
 		out.Answer = strings.Join(a.Choices, ", ")
