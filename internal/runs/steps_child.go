@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"time"
 
 	"github.com/trebi-ai/trebi/internal/dispatch"
@@ -60,15 +61,33 @@ const (
 // StepScope gives the values that the prompt and the inputs of a step of run
 // read: the outputs of the steps that ended, with their status and their
 // exit, as the rows hold them. A failed step also gives the outputs of its
-// repair. steps are the steps of the plan.
-func StepScope(run *Run, steps job.Steps, rows []RunStep) job.CommandValues {
+// repair. steps are the steps of the plan. The id of a step of a loop, such as
+// cause@3, adds the item and the steps of that item under their plain ids.
+func StepScope(run *Run, steps job.Steps, rows []RunStep, stepID string) job.CommandValues { //nolint:gocyclo // one branch per kind of row
+	loop, item := loopOf(steps, stepID)
 	v := job.CommandValues{Inputs: run.Inputs, Steps: map[string]map[string]any{},
 		Run: map[string]string{"id": run.ID, "date": run.StartedAt.Local().Format(time.DateOnly), "job": run.JobName}}
 	for _, row := range rows {
-		st := v.Steps[row.StepID]
+		id := row.StepID
+		if row.Item > 0 {
+			var base string
+			base, _ = job.SplitItemStepID(id)
+			_, _, inLoop := loop.Steps.Get(base)
+			switch {
+			case row.Item != item || base != loop.ID && !inLoop:
+				continue
+			case base == loop.ID:
+				if row.ItemData != nil {
+					v.Item = row.ItemData.Value
+				}
+				continue
+			}
+			id = base
+		}
+		st := v.Steps[id]
 		if st == nil {
 			st = map[string]any{}
-			v.Steps[row.StepID] = st
+			v.Steps[id] = st
 		}
 		maps.Copy(st, row.Outputs)
 		st["status"] = string(originStatus(row))
@@ -76,7 +95,7 @@ func StepScope(run *Run, steps job.Steps, rows []RunStep) job.CommandValues {
 			st["exit"] = *row.ExitCode
 		}
 	}
-	for _, st := range steps {
+	for _, st := range slices.Concat(steps, loop.Steps) {
 		repair, failed := v.Steps[st.ID], v.Steps[st.Repairs]
 		if repair["status"] != string(StepOK) || failed["status"] != string(StepFailed) {
 			continue
@@ -104,7 +123,7 @@ func (r *stepRun) startChildTry(ctx context.Context, st job.Step, idx, try int, 
 	if r.svc.children == nil {
 		return row, sl, false, r.spawnFail(ctx, row, stepSpawnText+errNoStepChildren, false)
 	}
-	inputs, err := st.InputValues(job.StdinValues{Inputs: r.run.Inputs, Declared: r.plan.Inputs, Steps: sc.Steps, Run: sc.Run})
+	inputs, err := st.InputValues(r.stdin(sc))
 	if err != nil {
 		return row, sl, false, r.spawnFail(ctx, row, stepSpawnText+err.Error(), false)
 	}
@@ -113,7 +132,7 @@ func (r *stepRun) startChildTry(ctx context.Context, st job.Step, idx, try int, 
 	if r.write(ctx, row, false, ev) {
 		return row, sl, false, true
 	}
-	return row, StepLaunch{Parent: r.run, Step: st, Try: try, StepInputs: inputs, Values: job.CommandValues{Inputs: r.run.Inputs, Steps: sc.Steps, Run: sc.Run}}, true, false
+	return row, StepLaunch{Parent: r.run, Step: st, Try: try, StepInputs: inputs, Values: sc.CommandValues}, true, false
 }
 
 // runPromptTry runs one try of a Prompt step: it starts the child run of the

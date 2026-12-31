@@ -150,7 +150,7 @@ func runsCommand() *cli.Command {
 				Usage:     "print the log of a run, or the log or the printed output of one try of one step",
 				ArgsUsage: "<id>",
 				Flags: []cli.Flag{
-					&cli.StringFlag{Name: "step", Usage: "one step of a run that runs steps"},
+					&cli.StringFlag{Name: "step", Usage: "one step of a run that runs steps; cause@3 is the step cause of item 3"},
 					&cli.IntFlag{Name: "try", Usage: "the try of the step; 0 is the last try"},
 					&cli.BoolFlag{Name: "output", Usage: "print the printed output of the step in place of its log"},
 					&cli.BoolFlag{Name: "follow", Usage: "print each new line until the run ends"},
@@ -161,8 +161,11 @@ func runsCommand() *cli.Command {
 				Name:      "steps",
 				Usage:     "show the steps of a run and the tries of each step",
 				ArgsUsage: "<id>",
-				Flags:     []cli.Flag{&cli.BoolFlag{Name: "json", Usage: "emit JSON"}},
-				Action:    runRunsSteps,
+				Flags: []cli.Flag{
+					&cli.IntFlag{Name: "item", Usage: "show the steps of this item of a step that runs for each item"},
+					&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
+				},
+				Action: runRunsSteps,
 			},
 			{
 				Name:      "kill",
@@ -313,7 +316,7 @@ func runRunsShow(_ context.Context, c *cli.Command) error {
 	runPlace(errWriter(c), body)
 	if mapStr(body, "runtime") == runs.RuntimeSteps && mapStr(body, "session_state") == string(runs.SessionWaiting) {
 		var reply runStepsReply
-		if err := client.GetJSON(request.BuildRunStepsPath(mapStr(body, "id")), &reply); err != nil {
+		if err := client.GetJSON(request.BuildRunStepsPath(mapStr(body, "id"), 0), &reply); err != nil {
 			return err
 		}
 		for _, v := range reply.Steps {
@@ -853,7 +856,7 @@ type runStepsReply struct {
 func runRunsSteps(_ context.Context, c *cli.Command) error {
 	id := c.Args().Get(0)
 	if id == "" {
-		return fmt.Errorf("usage: trebi runs steps <id>")
+		return fmt.Errorf("usage: trebi runs steps <id> [--item <n>]")
 	}
 	client, err := clientFor(c)
 	if err != nil {
@@ -861,19 +864,26 @@ func runRunsSteps(_ context.Context, c *cli.Command) error {
 	}
 	if c.Bool("json") {
 		var raw map[string]any
-		if err := client.GetJSON(request.BuildRunStepsPath(id), &raw); err != nil {
+		if err := client.GetJSON(request.BuildRunStepsPath(id, c.Int("item")), &raw); err != nil {
 			return err
 		}
 		return encodeJSON(c, raw)
 	}
 	var body runStepsReply
-	if err := client.GetJSON(request.BuildRunStepsPath(id), &body); err != nil {
+	if err := client.GetJSON(request.BuildRunStepsPath(id, c.Int("item")), &body); err != nil {
 		return err
 	}
 	w := outWriter(c)
 	tbl := newTable(w, []string{"#", "Step", "Type", "Status", "Tries", "Time", "Result"})
 	for _, v := range body.Steps {
 		tbl.AppendRow(table.Row{v.Index, v.Step, dash(string(v.Type)), string(v.Status), len(v.Tries), dash(stepDuration(v)), dash(stepResult(v))})
+		for _, it := range v.Items {
+			tbl.AppendRow(table.Row{"", strings.TrimSpace(fmt.Sprintf("item %d %s", it.Item, it.Name)), "", string(it.Status), "",
+				dash(formatDurationMS(float64(it.DurationMS))), dash(itemResult(it))})
+		}
+		if left := v.ItemsTotal - len(v.Items); left > 0 {
+			tbl.AppendRow(table.Row{"", fmt.Sprintf("%d items left out", left)})
+		}
 	}
 	renderTable(tbl)
 	if body.Help != nil {

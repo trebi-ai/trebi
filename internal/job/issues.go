@@ -49,6 +49,7 @@ const (
 	CodeStepsConflict     = "steps_conflict"
 	CodeOutputSource      = "output_source"
 	CodePlanRequired      = "plan_required"
+	CodeStepLoop          = "step_loop"
 
 	// Codes of a Job step against the job that it calls.
 	CodeStepJobMissing  = "step_job_missing"
@@ -157,8 +158,8 @@ func (j *Job) outputsIssues() IssueList {
 }
 
 // stepGives reports whether a step declares the job output name: a prompt,
-// command, or action step in its outputs block, an ask step with its answer or note, and
-// a job step when jobSteps is set.
+// command, or action step in its outputs block, an ask step with its answer or
+// note, a loop with its fixed outputs, and a job step when jobSteps is set.
 func (j *Job) stepGives(name string, jobSteps bool) bool {
 	for _, s := range j.Steps {
 		switch s.Type() {
@@ -166,7 +167,7 @@ func (j *Job) stepGives(name string, jobSteps bool) bool {
 			if jobSteps {
 				return true
 			}
-		case StepPrompt, StepCommand, StepAsk, StepAction:
+		case StepPrompt, StepCommand, StepAsk, StepAction, StepEach:
 			if _, ok := s.Gives().Get(name); ok {
 				return true
 			}
@@ -413,7 +414,7 @@ func (j *Job) promptIssues(routed bool) IssueList {
 func (j *Job) stepInputIssues() IssueList {
 	var out IssueList
 	used := map[string]bool{}
-	for _, s := range j.Steps {
+	for _, s := range j.Steps.All() {
 		refs, _ := s.refs()
 		for _, r := range refs {
 			if r.scope == "inputs" {
@@ -422,7 +423,7 @@ func (j *Job) stepInputIssues() IssueList {
 		}
 		// The prompt or the question also reads an input of the job by its name.
 		for _, t := range s.texts() {
-			parts, _ := t.refs()
+			parts, _ := t.refs(false)
 			for _, r := range parts {
 				if r.Path == "" {
 					used[r.Scope] = true

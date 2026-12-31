@@ -20,6 +20,7 @@ type ActionCall struct {
 	Step  job.Step
 	Try   int
 	Input map[string]any
+	Item  string // the name of the item, for a step of a loop
 	// RequestID is the id of the approval request that this call opens. Such
 	// a call never does the action.
 	RequestID string
@@ -105,9 +106,14 @@ func (r *stepRun) actionCall(ctx context.Context, st job.Step, row RunStep) (Act
 	if err != nil {
 		return ActionCall{}, err
 	}
-	sc := r.scope(rows)
-	in, err := st.InputValues(job.StdinValues{Inputs: r.run.Inputs, Declared: r.plan.Inputs, Steps: sc.Steps, Run: sc.Run})
-	return ActionCall{Run: r.run, Step: st, Try: row.Try, Input: in,
+	in, err := st.InputValues(r.stdin(r.scope(rows, st.ID)))
+	var item string
+	if loop, n := loopOf(r.plan.Steps, st.ID); n > 0 {
+		if data := latestRows(rows)[job.ItemStepID(loop.ID, n)].ItemData; data != nil {
+			item = data.Label
+		}
+	}
+	return ActionCall{Run: r.run, Step: st, Try: row.Try, Input: in, Item: item,
 		AfterTimeout: slices.ContainsFunc(rows, func(b RunStep) bool {
 			return b.StepID == st.ID && b.Try == row.Try-1 && b.EndReason == StepEndTimeout
 		})}, err

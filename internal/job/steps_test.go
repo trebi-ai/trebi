@@ -75,6 +75,13 @@ func TestParseSteps(t *testing.T) {
 				},
 			}, job.StepAction,
 		},
+		{
+			"for each", "- for_each: steps.new.items\n  label: \"{{ item.org }}\"\n  max: 20\n  on_item_fail: stop\n  steps:\n    - {id: b, run: echo, inputs: {org: item.org, word: item}}\n",
+			job.Step{
+				ForEach: "steps.new.items", Label: "{{ item.org }}", Max: 20, OnItemFail: job.ItemFailStop,
+				Steps: job.Steps{{ID: "b", Run: "echo", Inputs: job.StepInputs{{Name: "org", Ref: "item.org"}, {Name: "word", Value: "item"}}}},
+			}, job.StepEach,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -193,6 +200,37 @@ func TestStepsIssues(t *testing.T) {
 		},
 		{"a list as a job input", "inputs:\n  rows: {type: list}\n" + step("    run: echo {{ inputs.rows }}\n"), []string{"inputs.rows.type input_type/error"}},
 		{"enum on a list", step("    run: echo\n    outputs: {rows: {type: list, enum: [a]}}\n"), []string{"steps.a.outputs.rows.enum input_invalid/error"}},
+		{"a loop", loopJob("max: 500, on_item_fail: stop, on_fail: continue", "{id: a, prompt: 'Fix {{ item.error }} {{ item }}', outputs: {n: {type: integer}}}",
+			"{id: c, run: 'echo {{ item.x }}', if: item.x.y > 0 && steps.a.n > 1, inputs: {n: steps.a.n, all: '{{ item }}', x: item.x, w: steps.new.rows.count}}",
+			"{id: d, on_fail: continue, match: item.x == 1}") + "  - {id: z, run: echo, inputs: {r: steps.each.results, n: steps.each.failed}}\noutputs: {done: {type: integer}}\n", nil},
+		{"a loop over the events", "steps:\n  - {id: each, for_each: run.events, steps: [{id: a, run: 'echo {{ item.summary }}'}]}\n", nil},
+		{"a loop in a loop", loopJob("", "{id: a, for_each: steps.new.rows, steps: [{id: b, run: echo}]}"), []string{"steps.a step_loop/error"}},
+		{"an ask step in a loop", loopJob("", "{id: a, ask: Is it OK}"), []string{"steps.a step_loop/error"}},
+		{"a loop with no step", loopJob(""), []string{"steps.each.steps step_loop/error"}},
+		{"a loop with no list", "steps:\n  - {id: each, steps: [{id: a, run: echo}]}\n", []string{"steps.each.for_each step_loop/error"}},
+		{"a loop over a value that is no list", "steps:\n  - {id: new, run: echo, outputs: {n: {type: integer}}}\n  - {id: each, for_each: steps.new.n, steps: [{id: a, run: echo}]}\n",
+			[]string{"steps.each.for_each step_loop/error"}},
+		{"max below the range", loopJob("max: 0", "{id: a, run: echo}"), []string{"steps.each.max step_loop/error"}},
+		{"max above the range", loopJob("max: 501", "{id: a, run: echo}"), []string{"steps.each.max step_loop/error"}},
+		{"the word of on_item_fail", loopJob("on_item_fail: maybe", "{id: a, run: echo}"), []string{"steps.each.on_item_fail step_loop/error"}},
+		{"keys that a loop does not use", loopJob("retry: 2, timeout: 5m, inputs: {a: 1}, outputs: {b: {type: string}}, cwd: x, env: {A: b}, items: steps.new.rows, no_answer: stop", "{id: a, run: echo}"),
+			[]string{"steps.each.retry step_loop/error", "steps.each.timeout step_loop/error", "steps.each.inputs step_loop/error", "steps.each.outputs step_loop/error",
+				"steps.each.cwd step_loop/error", "steps.each.env step_loop/error", "steps.each.items step_loop/error", "steps.each.no_answer step_loop/error"}},
+		{"the keys of a loop on another step", step("    run: echo\n    max: 3\n    on_item_fail: stop\n"), []string{"steps.a.max step_loop/error", "steps.a.on_item_fail step_loop/error"}},
+		{"a loop with a command", loopJob("run: echo", "{id: a, run: echo}"), []string{"steps.each step_invalid/error"}},
+		{"on_fail agent in a loop", loopJob("", "{id: a, run: echo, on_fail: agent}"), []string{"steps.a.on_fail step_loop/error"}},
+		{"an item outside a loop", "steps:\n  - {id: a, run: 'echo {{ item.x }} {{ item }}', if: item.x > 1, inputs: {x: item.x, y: '{{ item }}'}}\n  - {id: b, prompt: 'Fix {{ item.x }}'}\n",
+			[]string{"steps.a.run step_ref/error", "steps.a.run step_ref/error", "steps.a.if step_ref/error", "steps.a.inputs.x step_ref/error", "steps.a.inputs.y step_ref/error", "steps.b.prompt step_ref/error"}},
+		{"an expression that names its own item", "steps:\n  - {id: b, run: echo, outputs: {rows: {type: list}}}\n  - {id: a, run: echo, if: 'steps.b.rows.some(item => item.x > 1)'}\n", nil},
+		{"a part of a field of an item", loopJob("", "{id: a, run: 'echo {{ item.x.y }}'}"), []string{"steps.a.run step_ref/error"}},
+		{"a read of a step in a loop", loopJob("", "{id: a, run: echo, outputs: {n: {type: integer}}}") + "  - {id: z, run: 'echo {{ steps.a.n }}'}\n", []string{"steps.z.run step_ref/error"}},
+		{"a read of a later step and of the loop", loopJob("", "{id: a, run: 'echo {{ steps.b.n }} {{ steps.z.n }} {{ steps.each.done }}'}", "{id: b, run: echo, outputs: {n: {type: integer}}}") + "  - {id: z, run: echo, outputs: {n: {type: integer}}}\n",
+			[]string{"steps.a.run step_ref/error", "steps.a.run step_ref/error", "steps.a.run step_ref/error"}},
+		{"an id in a loop that is there already", loopJob("", "{id: new, run: echo}", "{id: z, run: echo}") + "  - {id: z, run: echo}\n", []string{"steps.new.id step_invalid/error", "steps.z.id step_invalid/error"}},
+		{"a step in a loop with no id and a bad key", loopJob("", "{run: echo, colour: red}"), []string{"steps.each.steps[0].colour step_invalid/error", "steps.each.steps[0].id step_invalid/error"}},
+		{"a repair in a loop", loopJob("", "{id: a, run: echo, on_fail: continue}", "{id: b, run: echo, repairs: a}", "{id: c, run: echo, repairs: new}"), []string{"steps.c.repairs step_ref/error"}},
+		{"an output of a step in a loop as a job output", loopJob("", "{id: a, run: echo, outputs: {n: {type: integer}}}") + "outputs: {n: {type: integer}}\n", []string{"outputs.n output_source/error"}},
+		{"an input named item in a loop", loopJob("", "{id: a, prompt: Hi, inputs: {item: 1}}"), []string{"steps.a.inputs.item step_invalid/error"}},
 		{"not a map", "steps:\n  - echo hi\n", []string{"steps[0] step_invalid/error", "steps[0].id step_invalid/error", "steps[0] step_invalid/error"}},
 	}
 	for _, tc := range cases {
@@ -362,10 +400,14 @@ func TestRulesText(t *testing.T) {
 		{"command", job.Step{Run: "echo"}, "", "No retry · No time limit for the step · Stops the run if it fails, then wakes the agent"},
 		{"check on a value", job.Step{Match: "steps.a.n > 1"}, "", "Else the run is Skipped, with no alert"},
 		{"repair", job.Step{Run: "echo", Repairs: "get"}, "", "No retry · No time limit for the step · Stops the run if it fails, then wakes the agent · Only when Get the items fails"},
+		{"loop", job.Step{ForEach: "steps.a.rows", If: "steps.a.n > 1"}, "", "Goes on with the next item if one fails · Only when steps.a.n > 1"},
+		{"loop that stops", job.Step{ForEach: "steps.a.rows", OnItemFail: job.ItemFailStop}, "", "Stops the run if an item fails"},
+		{"in a loop", job.Step{ID: "in", Run: "echo", If: "always()"}, "", "No retry · No time limit for the step · Stops the item if it fails · Also when the item fails"},
+		{"check in a loop", job.Step{ID: "in", Match: "item.n > 1"}, "", "Else the item is Skipped"},
 		{"always", job.Step{Match: "steps.a.n > 1", If: "always()"}, "", "Else the run is Skipped, with no alert · Also when the run stops early"},
 		{"connection", job.Step{Connection: "github", Action: "create_issue"}, "", "No retry · Time limit 10 min · Stops the run if it fails, then wakes the agent"},
 	} {
-		if got := tc.step.RulesText(tc.onJob, job.Steps{{ID: "get", Name: "Get the items"}}); got != tc.want {
+		if got := tc.step.RulesText(tc.onJob, job.Steps{{ID: "get", Name: "Get the items"}, {ID: "each", ForEach: "steps.get.rows", Steps: job.Steps{{ID: "in"}}}}); got != tc.want {
 			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
 		}
 	}
@@ -515,7 +557,7 @@ func TestOutputsValidate(t *testing.T) {
 func TestStepsMapText(t *testing.T) {
 	t.Parallel()
 	// The keys that hold no text for MapText: an id, a number, or a fixed word.
-	other := []string{"id", "allow_exit", "prompt_file", "answer", "no_answer", "while_waiting", "outputs", "retry", "timeout", "on_fail", "repairs"}
+	other := []string{"id", "allow_exit", "prompt_file", "answer", "no_answer", "while_waiting", "outputs", "retry", "timeout", "on_fail", "repairs", "max", "on_item_fail", "steps"}
 	source := func() job.Steps {
 		return job.Steps{{
 			ID: "a", Name: "name", Run: "run", Match: "match", Extract: "extract", Prompt: "prompt",
@@ -527,7 +569,7 @@ func TestStepsMapText(t *testing.T) {
 				{Name: "ref", Ref: "run.id"}, {Name: "text", Value: "run.id"}, {Name: "n", Value: 3}, {Name: "script", Value: "code"},
 				{Name: "list", Value: []any{"x", "run.id", 1.5}}, {Name: "map", Value: map[string]any{"k": "x", "r": "run.id"}},
 			},
-		}, {Run: "last"}}
+		}, {Run: "last"}, {ID: "each", ForEach: "steps.x.list", Label: "label", Steps: job.Steps{{ID: "in", Run: "run", Inputs: job.StepInputs{{Name: "text", Value: "x"}}}, {Prompt: "prompt"}}}}
 	}
 	steps, raw, seen := source(), map[string]bool{}, map[string]bool{"id": true}
 	got := steps.MapText(func(path, text string, r bool) string {
@@ -535,7 +577,7 @@ func TestStepsMapText(t *testing.T) {
 			t.Errorf("%s: two visits", path)
 		}
 		raw[path] = r
-		if key, ok := strings.CutPrefix(path, "steps.a."); ok {
+		if key, ok := strings.CutPrefix(strings.Replace(path, "steps.each.", "steps.a.", 1), "steps.a."); ok {
 			key, _, _ = strings.Cut(key, ".")
 			key, _, _ = strings.Cut(key, "[")
 			seen[key] = true
@@ -551,7 +593,8 @@ func TestStepsMapText(t *testing.T) {
 		"steps.a.items": true, "steps.a.options": true, "steps.a.label": false,
 		"steps.a.fields[0].name": true, "steps.a.fields[0].label": false, "steps.a.fields[1].name": true,
 		"steps.a.inputs.ref": true, "steps.a.inputs.script": true, "steps.a.inputs.list[1]": true, "steps.a.inputs.map.r": true,
-		"steps[1].run": true,
+		"steps[1].run":        true,
+		"steps.each.for_each": true, "steps.each.label": false, "steps.in.run": true, "steps.in.inputs.text": false, "steps.each.steps[1].prompt": false,
 	}
 	if !reflect.DeepEqual(raw, want) {
 		t.Errorf("visits %v\nwant   %v", raw, want)
@@ -569,7 +612,8 @@ func TestStepsMapText(t *testing.T) {
 		t.Errorf("the source changed: %+v", steps)
 	}
 	if s := got[0]; s.Run != "<run>" || s.Env["A"] != "<env>" || s.Options[1] != "<two>" || s.Inputs[0].Ref != "<run.id>" ||
-		!reflect.DeepEqual(s.Inputs[4].Value, []any{"<x>", "<run.id>", 1.5}) || got[1].Run != "<last>" {
+		!reflect.DeepEqual(s.Inputs[4].Value, []any{"<x>", "<run.id>", 1.5}) || got[1].Run != "<last>" ||
+		got[2].Steps[0].Run != "<run>" {
 		t.Errorf("result %+v", got)
 	}
 }
@@ -584,9 +628,17 @@ func TestStepsRoundTrip(t *testing.T) {
     while_waiting: release
   - {id: pick, ask: Pick one, options: steps.dump.rows}
   - {id: one, ask: Pick one, options: [High, Low]}
+  - id: each
+    for_each: steps.dump.rows
+    label: '{{ item.org }}'
+    max: 20
+    on_item_fail: stop
+    steps:
+      - {id: cause, prompt: 'Find {{ item.error }}', outputs: {side: {type: string, enum: [a, b]}}}
+      - {id: tell, if: steps.cause.side == "a", connection: notify, action: send, inputs: {title: item.org}}
 on_fail: agent`
 	first := parseStepsJob(t, strings.Replace(stepsYAML, "on_fail: agent", asks, 1)).Steps
-	if len(first) != 5 || first[1].Inputs[1].Value != "steps.dump.size" {
+	if len(first) != 6 || len(first[5].Steps) != 2 || first[1].Inputs[1].Value != "steps.dump.size" {
 		t.Fatalf("steps = %+v", first)
 	}
 	text, err := yaml.Marshal(first)
@@ -629,6 +681,15 @@ func stepIssues(t *testing.T, fm string) []string {
 		out = append(out, is.Path+" "+is.Code+"/"+is.Severity)
 	}
 	return out
+}
+
+// loopJob is a job with a step that gives rows, and a loop over them with the
+// keys and the steps.
+func loopJob(keys string, steps ...string) string {
+	if keys != "" {
+		keys = ", " + keys
+	}
+	return "steps:\n  - {id: new, run: echo, outputs: {rows: {type: list}}}\n  - {id: each, for_each: steps.new.rows" + keys + ", steps: [" + strings.Join(steps, ", ") + "]}\n"
 }
 
 // parseStepsJob parses a step job file in an agent folder.

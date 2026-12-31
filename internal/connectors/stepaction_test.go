@@ -90,7 +90,7 @@ func TestStepActionIssues(t *testing.T) {
 	svc.WithApprovals(func() bool { return granted })
 	for _, tc := range []struct {
 		name, connectors, step string
-		granted                bool
+		granted, loop          bool
 		want                   []string // path code/severity
 	}{
 		{name: "fits", step: "connection: github, action: read, inputs: {title: 3, labels: bug, size: 4}"},
@@ -133,11 +133,18 @@ func TestStepActionIssues(t *testing.T) {
 		{name: "a script with values", connectors: "browser", step: `connection: browser, action: run_script, inputs: {script: "return values.day", values: {day: run.date}}`},
 		{name: "a script with text of the run", connectors: "browser", step: `connection: browser, action: run_script, inputs: {script: "return '{{ run.date }}'"}`, want: []string{"steps.a.inputs.script step_action_input/error"}},
 		{name: "a script from the run", connectors: "browser", step: "connection: browser, action: run_script, inputs: {script: run.date}", want: []string{"steps.a.inputs.script step_action_input/error"}},
+		{name: "a script from an item", connectors: "browser", loop: true, step: "connection: browser, action: run_script, inputs: {script: item.code}", want: []string{"steps.a.inputs.script step_action_input/error"}},
+		{name: "a script with text of an item", connectors: "browser", loop: true, step: `connection: browser, action: run_script, inputs: {script: "return '{{ item.name }}'"}`, want: []string{"steps.a.inputs.script step_action_input/error"}},
+		{name: "a loop step with no access", loop: true, step: "connection: chat, action: send, inputs: {to: r, text: item.name}", want: []string{"steps.a.connection step_connection/error"}},
 		{name: "unknown action of records", step: "connection: records, action: drop", want: []string{"steps.a.action step_action/error"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			granted = tc.granted
-			md := "---\nconnectors: [" + tc.connectors + "]\nsteps:\n  - {id: a, " + tc.step + "}\n---\n"
+			step := "{id: a, " + tc.step + "}"
+			if tc.loop {
+				step = "{id: each, for_each: run.events, steps: [" + step + "]}"
+			}
+			md := "---\nconnectors: [" + tc.connectors + "]\nsteps:\n  - " + step + "\n---\n"
 			j, err := job.ParseBytes("agents/ops/nightly/JOB.md", []byte(md))
 			if err != nil {
 				t.Fatal(err)

@@ -338,7 +338,7 @@ func (l *loader) stepLinks(t *Template, j *Job, file string) {
 		connections = append(connections, d.Connectors...)
 	}
 	connections = append(connections, job.KitLinkDefaults(t.Defaults.Harness, t.Defaults.Kit).Connectors...)
-	for _, s := range j.Steps {
+	for _, s := range j.Steps.All() {
 		bad := func(key, format string, args ...any) {
 			l.bad(file, "steps."+s.ID+"."+key, "step "+s.ID+": "+format, args...)
 		}

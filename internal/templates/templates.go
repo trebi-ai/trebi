@@ -144,18 +144,11 @@ type StepView struct {
 	Backup *bool             `json:"backup"` // false: no backup harness
 	Cwd    string            `json:"cwd"`
 	Env    map[string]string `json:"env"`
+	Steps  []StepView        `json:"steps,omitempty"` // of a loop, in place of the steps of job.StepView
 }
 
 // StepViews lists the steps of a job in file order.
-func StepViews(j *job.Job) []StepView {
-	out := make([]StepView, 0, len(j.Steps))
-	for i, v := range j.StepViews() {
-		s := j.Steps[i]
-		v.Model = cmp.Or(s.Model, s.Harness.Model)
-		out = append(out, StepView{StepView: v, Effort: s.Harness.Effort, Backup: s.Harness.Backup, Cwd: s.Cwd, Env: s.Env})
-	}
-	return out
-}
+func StepViews(j *job.Job) []StepView { return stepViews(j.Steps, j.StepViews()) }
 
 // View returns the wire form of the template.
 func (t *Template) View() View {
@@ -241,6 +234,16 @@ func New(st *store.Store, roots Roots) *Service {
 		officialOrigin{svc: s},
 	}
 	return s
+}
+
+func stepViews(steps job.Steps, views []job.StepView) []StepView {
+	out := make([]StepView, 0, len(views))
+	for i, v := range views {
+		s := steps[i]
+		v.Model = cmp.Or(s.Model, s.Harness.Model)
+		out = append(out, StepView{StepView: v, Effort: s.Harness.Effort, Backup: s.Harness.Backup, Cwd: s.Cwd, Env: s.Env, Steps: stepViews(s.Steps, v.Steps)})
+	}
+	return out
 }
 
 type snapshot struct {

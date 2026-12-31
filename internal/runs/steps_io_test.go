@@ -113,22 +113,25 @@ func TestStepStdinInputs(t *testing.T) {
 // the command that runs.
 func TestStepCommandValue(t *testing.T) {
 	svc, _, _ := stepsFixture(t, stepJobs{"demo": stepText(
-		"id: one\n    run: |\n      "+`echo "{\"title\": \"a'b \$(touch x)\"}"`+"\n    outputs: {title: {type: string}}",
+		"id: one\n    run: |\n      "+`echo "{\"title\": \"a'b \$(touch x)\", \"list\": [\"a'b \$(touch x)\"]}"`+"\n    outputs: {title: {type: string}, list: {type: list}}",
 		"id: two\n    run: echo {{ steps.one.title }}",
 		"id: three\n    run: \"echo \\\"{{ steps.one.title }}\\\"\"",
+		"id: each\n    for_each: steps.one.list\n    steps:\n      - id: four\n        run: \"echo {{ item }}; echo \\\"{{ item }}\\\"\"",
 	)})
 	run := launchSteps(t, svc, "demo")
 	if done := waitTerminal(t, svc, run.ID); done.Status != runs.StatusComplete {
 		t.Fatalf("run: status=%s end=%s rows: %+v", done.Status, done.EndReason, stepRows(t, svc, run.ID))
 	}
-	rows := stepRows(t, svc, run.ID)
-	if len(rows) != 3 || rows[0].Outputs["title"] != `a'b $(touch x)` {
-		t.Fatalf("rows: %+v", rows)
+	if row := stepOne(t, svc, run.ID, "one"); row.Outputs["title"] != `a'b $(touch x)` {
+		t.Fatalf("row: %+v", row)
 	}
 	for _, id := range []string{"two", "three"} {
 		if out := stepFile(t, svc, run.ID, id, false); out != `a'b $(touch x)` {
 			t.Fatalf("the printed output of step %s: %q", id, out)
 		}
+	}
+	if out := stepFile(t, svc, run.ID, "four@1", false); out != "a'b $(touch x)\na'b $(touch x)" {
+		t.Fatalf("the printed output of the step of an item: %q", out)
 	}
 	if _, err := os.Stat(filepath.Join(run.WorkingDir, "x")); !os.IsNotExist(err) {
 		t.Fatalf("the value ran a command in %s: %v", run.WorkingDir, err)

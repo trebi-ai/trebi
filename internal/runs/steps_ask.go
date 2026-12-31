@@ -266,8 +266,7 @@ func (r *stepRun) askValues(ctx context.Context, st job.Step) (v job.StdinValues
 	if err != nil {
 		return v, nil, err
 	}
-	sc := r.scope(rows)
-	v = job.StdinValues{Inputs: r.run.Inputs, Declared: r.plan.Inputs, Steps: sc.Steps, Run: sc.Run}
+	v = r.stdin(r.scope(rows, ""))
 	inputs, err = st.InputValues(v)
 	return v, inputs, err
 }

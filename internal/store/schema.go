@@ -3,7 +3,7 @@ package store
 import _ "embed"
 
 // SchemaVersion is the head migration version this binary expects.
-const SchemaVersion = 147
+const SchemaVersion = 148
 
 // baseVersion is the version of baseSchema. A store below it does not open.
 const baseVersion = 80
@@ -1001,6 +1001,8 @@ func migrations() []string {
 		);
 		CREATE INDEX backup_restores_open ON backup_restores(workspace_id) WHERE ended_at = '';
 		ALTER TABLE workspaces ADD COLUMN arrived_at TEXT NOT NULL DEFAULT '';`,
+		// 148: the items of a For each step. The row of the step holds the length of its list; the row of an item holds its name and its value.
+		`ALTER TABLE run_steps ADD COLUMN item_json TEXT;`,
 	}
 }
 

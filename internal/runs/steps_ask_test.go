@@ -129,7 +129,7 @@ func TestAskStepContinues(t *testing.T) {
 			if attrs := busAttrs(t, p.st, "step.asked", run.ID); !strings.Contains(attrs, `"request_id":"`+r.ID+`"`) || !strings.Contains(attrs, `"step":"ask"`) {
 				t.Fatalf("step.asked attrs: %s", attrs)
 			}
-			views, err := p.svc.StepViews(ctx, waitTerminal(t, p.svc, run.ID))
+			views, err := p.svc.StepViews(ctx, waitTerminal(t, p.svc, run.ID), 0)
 			if err != nil || views[1].Summary != tc.sum || views[1].RequestID != r.ID || views[1].Waiting {
 				t.Fatalf("view: %+v, err %v", views[1], err)
 			}
@@ -224,7 +224,7 @@ func TestAskStepItems(t *testing.T) {
 			if out := stepFile(t, p.svc, run.ID, "b", false); done.Status != runs.StatusComplete || out != tc.out {
 				t.Fatalf("run %s, step b printed %q, want %q", done.Status, out, tc.out)
 			}
-			if views, err := p.svc.StepViews(ctx, done); err != nil || views[1].Summary != tc.sum {
+			if views, err := p.svc.StepViews(ctx, done, 0); err != nil || views[1].Summary != tc.sum {
 				t.Fatalf("view: %+v, err %v", views[1], err)
 			}
 			if list, _, err := req.List(ctx, requests.ListOpts{}); err != nil || (len(list) == 0) != (tc.answer == nil) {

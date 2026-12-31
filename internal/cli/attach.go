@@ -17,6 +17,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/oklog/ulid/v2"
 	"github.com/trebi-ai/trebi/internal/home"
+	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/request"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/store"
@@ -431,7 +432,7 @@ func (w *runWatch) followSteps(ctx context.Context, runID string) error {
 	p := &stepPrint{out: w.out, json: w.json, runID: runID, shown: map[string]bool{}, failed: map[string]int{}}
 	read := func() error {
 		var body runStepsReply
-		if err := w.client.GetJSON(request.BuildRunStepsPath(runID), &body); err != nil {
+		if err := w.client.GetJSON(request.BuildRunStepsPath(runID, 0), &body); err != nil {
 			return err
 		}
 		p.lines(body.Steps)
@@ -498,6 +499,15 @@ func (p *stepPrint) lines(views []runs.RunStepView) {
 		if len(v.Tries) == 0 {
 			continue
 		}
+		for _, it := range v.Items {
+			id := job.ItemStepID(v.Step, it.Item)
+			// With --json, the line of the loop step holds its items.
+			if p.json || p.shown[id] || it.Status == runs.StepRunning || it.Status == runs.StepPending || it.Status == runs.StepNotRun {
+				continue
+			}
+			p.shown[id] = true
+			fmt.Fprintln(p.out, itemLine(v, it))
+		}
 		last := v.Tries[len(v.Tries)-1]
 		if v.Waiting && p.asked != v.RequestID {
 			p.asked = v.RequestID
@@ -533,6 +543,25 @@ func stepLine(v runs.RunStepView) string {
 		parts = append(parts, text)
 	}
 	return strings.Join(parts, " ")
+}
+
+// itemLine is the end line of an item of a loop step.
+func itemLine(v runs.RunStepView, it runs.RunItemView) string {
+	parts := []string{stepMark(it.Status), strconv.Itoa(v.Index), v.Step, "item", strconv.Itoa(it.Item)}
+	for _, text := range []string{it.Name, formatDurationMS(float64(it.DurationMS)), itemResult(it)} {
+		if text != "" {
+			parts = append(parts, text)
+		}
+	}
+	return strings.Join(parts, " ")
+}
+
+// itemResult tells the step that an item is at, or where and why it failed.
+func itemResult(it runs.RunItemView) string {
+	if it.AtStep == "" {
+		return it.Error
+	}
+	return strings.TrimSuffix("at "+it.AtStep+": "+it.Error, ": ")
 }
 
 // stepWaits tells how to answer a step that waits for a person.

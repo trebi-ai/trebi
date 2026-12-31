@@ -381,6 +381,7 @@ type CallOpts struct {
 	RequireReadOnly bool
 	MaxOutput       int
 	StepRequestID   string
+	Item            string // what the call is for; the title of its approval names it
 	Caller          *Caller
 	Artifact        *ArtifactCaller
 }
@@ -1060,7 +1061,11 @@ func (o *Operations) gate(ctx context.Context, c CallOpts, r Resolved, label str
 		return errOperationOff(c.Operation, r.Slug)
 	}
 	target := callTarget(r.ID, c.Operation, argv, stdin)
-	title := fmt.Sprintf("%s from %s?", label, r.Title)
+	title := label + " from " + r.Title
+	if c.Item != "" {
+		title += " for " + c.Item
+	}
+	title += "?"
 	if c.Artifact != nil {
 		if c.Artifact.Confirmed {
 			return nil

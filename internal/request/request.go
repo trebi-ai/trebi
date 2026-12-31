@@ -224,9 +224,14 @@ func BuildRunOutputsPath(id, step string, try int) string {
 	return withQuery("/v1/runs/"+url.PathEscape(id)+"/outputs", q)
 }
 
-// BuildRunStepsPath builds GET /v1/runs/{id}/steps.
-func BuildRunStepsPath(id string) string {
-	return "/v1/runs/" + url.PathEscape(id) + "/steps"
+// BuildRunStepsPath builds GET /v1/runs/{id}/steps?item=. An item above 0
+// reads the steps of that item of a For each step.
+func BuildRunStepsPath(id string, item int) string {
+	q := map[string]string{}
+	if item > 0 {
+		q["item"] = strconv.Itoa(item)
+	}
+	return withQuery("/v1/runs/"+url.PathEscape(id)+"/steps", q)
 }
 
 // BuildRunStepLogPath builds GET /v1/runs/{id}/steps/{step}/log. try 0 is
@@ -2991,22 +2996,20 @@ func BuildJobPutMarkdown(name, workspace, markdown, ifMatch string) HTTPRequest 
 }
 
 // StepPos is where a step write puts a step in the list: after or before a
-// step id, or to first or last.
+// step id, or to first or last of the list, or of the For each step In.
 type StepPos struct {
-	After, Before, To string
+	After, Before, To, In string
 }
 
 // Body gives the position as the keys of a step write.
 func (p StepPos) Body() map[string]any {
-	switch {
-	case p.After != "":
-		return map[string]any{"after": p.After}
-	case p.Before != "":
-		return map[string]any{"before": p.Before}
-	case p.To != "":
-		return map[string]any{"to": p.To}
+	body := map[string]any{}
+	for key, v := range map[string]string{"after": p.After, "before": p.Before, "to": p.To, "in": p.In} {
+		if v != "" {
+			body[key] = v
+		}
 	}
-	return map[string]any{}
+	return body
 }
 
 // StepWriteOpts are the guards of a write to a step: the hash that the
@@ -3098,11 +3101,13 @@ func BuildJobChangeUndo(job, workspace, change string) HTTPRequest {
 
 // StepTest is the body of POST /v1/jobs/{name}/steps/{id}/test. The inputs
 // of the step come from Inputs, from the past run FromRun, or from the
-// steps before it with RunEarlier. Show prints what the step starts with
-// and runs nothing. WaitMS waits for the test to end, 60000 at most.
+// steps before it with RunEarlier. Item is the item of FromRun for a step of a
+// For each step; 0 is the first. Show prints what the step starts with and runs
+// nothing. WaitMS waits for the test to end, 60000 at most.
 type StepTest struct {
 	Inputs     map[string]any `json:"inputs,omitempty"`
 	FromRun    string         `json:"from_run,omitempty"`
+	Item       int            `json:"item,omitempty"`
 	RunEarlier bool           `json:"run_earlier,omitempty"`
 	Show       bool           `json:"show,omitempty"`
 	WaitMS     int            `json:"wait_ms,omitempty"`

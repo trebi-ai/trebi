@@ -419,32 +419,23 @@ func (q *Queue) JoinBatch(ctx context.Context, item *QueueItem, window time.Dura
 // fields of their stored events rows. An event row that is gone keeps only
 // its id and vars.
 func (q *Queue) BatchEvents(ctx context.Context, queueID string) ([]BatchEvent, error) {
-	rows, err := q.st.DB().QueryContext(ctx, `SELECT b.event_id, COALESCE(b.vars_json,''), b.added_at,
-		COALESCE(e.connector,''), COALESCE(e.received_at,''), COALESCE(e.sender,''), COALESCE(e.room,''),
-		COALESCE(e.thread,''), COALESCE(e.text,''), COALESCE(e.summary,''), COALESCE(e.raw_json,'')
-		FROM event_queue_batch b LEFT JOIN events e ON e.id = b.event_id
-		WHERE b.queue_id=? ORDER BY b.added_at, b.event_id`, queueID)
+	return q.storedEvents(ctx, `(SELECT event_id, vars_json, added_at FROM event_queue_batch WHERE queue_id=?)`, queueID)
+}
+
+// RunEvents gives the events that started a run: those of its batch row, or
+// its one event with vars. A run with no event gives none.
+func (q *Queue) RunEvents(ctx context.Context, eventID, batchQueueID string, vars map[string]string) ([]BatchEvent, error) {
+	switch {
+	case batchQueueID != "":
+		return q.BatchEvents(ctx, batchQueueID)
+	case eventID == "":
+		return nil, nil
+	}
+	b, err := json.Marshal(vars)
 	if err != nil {
-		return nil, fmt.Errorf("batch events of %s: %w", queueID, err)
+		return nil, err
 	}
-	defer rows.Close()
-	var out []BatchEvent
-	for rows.Next() {
-		var ev BatchEvent
-		var vars, added, raw string
-		if err := rows.Scan(&ev.EventID, &vars, &added, &ev.Connector, &ev.ReceivedAt, &ev.Sender, &ev.Room,
-			&ev.Thread, &ev.Text, &ev.Summary, &raw); err != nil {
-			return nil, err
-		}
-		if vars != "" {
-			_ = json.Unmarshal([]byte(vars), &ev.Vars) // a bad row reads as no vars
-		}
-		ev.RoomName = ev.Vars["room_name"]
-		ev.AddedAt, _ = time.Parse(time.RFC3339Nano, added) // a bad time reads as zero
-		ev.setRaw(raw)
-		out = append(out, ev)
-	}
-	return out, rows.Err()
+	return q.storedEvents(ctx, `(SELECT ? AS event_id, ? AS vars_json, '' AS added_at)`, eventID, string(b))
 }
 
 // ClaimNext claims one pending row for a lane (FIFO). Concurrent-safe via RowsAffected.
@@ -909,6 +900,36 @@ func (q *Queue) List(ctx context.Context, opts ListOpts) ([]QueueItem, error) {
 			return nil, fmt.Errorf("parse queue item %s created_at: %w", it.ID, err)
 		}
 		out = append(out, it)
+	}
+	return out, rows.Err()
+}
+
+// storedEvents joins the ids and the vars of the query from with the stored
+// events.
+func (q *Queue) storedEvents(ctx context.Context, from string, args ...any) ([]BatchEvent, error) {
+	rows, err := q.st.DB().QueryContext(ctx, `SELECT b.event_id, COALESCE(b.vars_json,''), b.added_at,
+		COALESCE(e.connector,''), COALESCE(e.received_at,''), COALESCE(e.sender,''), COALESCE(e.room,''),
+		COALESCE(e.thread,''), COALESCE(e.text,''), COALESCE(e.summary,''), COALESCE(e.raw_json,'')
+		FROM `+from+` b LEFT JOIN events e ON e.id = b.event_id ORDER BY b.added_at, b.event_id`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("events of %v: %w", args[0], err)
+	}
+	defer rows.Close()
+	var out []BatchEvent
+	for rows.Next() {
+		var ev BatchEvent
+		var vars, added, raw string
+		if err := rows.Scan(&ev.EventID, &vars, &added, &ev.Connector, &ev.ReceivedAt, &ev.Sender, &ev.Room,
+			&ev.Thread, &ev.Text, &ev.Summary, &raw); err != nil {
+			return nil, err
+		}
+		if vars != "" {
+			_ = json.Unmarshal([]byte(vars), &ev.Vars) // a bad row reads as no vars
+		}
+		ev.RoomName = ev.Vars["room_name"]
+		ev.AddedAt, _ = time.Parse(time.RFC3339Nano, added) // a bad time reads as zero
+		ev.setRaw(raw)
+		out = append(out, ev)
 	}
 	return out, rows.Err()
 }

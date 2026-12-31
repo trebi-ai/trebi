@@ -159,7 +159,8 @@ func (s *Service) Outputs(ctx context.Context, runID string, o OutputsQuery) (*R
 	if err != nil {
 		return nil, err
 	}
-	st, _, ok := plan.Steps.Get(o.Step)
+	base, _ := job.SplitItemStepID(o.Step)
+	st, _, ok := plan.Steps.Find(base)
 	if !ok {
 		return nil, sql.ErrNoRows
 	}

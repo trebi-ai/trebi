@@ -272,7 +272,7 @@ func TestDiff(t *testing.T) {
 
 func TestDiffSteps(t *testing.T) {
 	base := func() *Template {
-		return &Template{Jobs: []Job{{Name: "j", Steps: job.Steps{{ID: "a", Run: "one"}}, Outputs: job.Outputs{{Name: "v", Type: "string"}}}, {Name: "p", Prompt: "Do."}}}
+		return &Template{Jobs: []Job{{Name: "j", Steps: job.Steps{{ID: "a", Run: "one"}, {ID: "l", ForEach: "run.events", Steps: job.Steps{{ID: "b", Run: "one"}}}}, Outputs: job.Outputs{{Name: "v", Type: "string"}}}, {Name: "p", Prompt: "Do."}}}
 	}
 	for name, tc := range map[string]struct {
 		edit func(n *Template)
@@ -280,6 +280,7 @@ func TestDiffSteps(t *testing.T) {
 	}{
 		"equal":           {func(*Template) {}, []string{}},
 		"command":         {func(n *Template) { n.Jobs[0].Steps[0].Run = "two" }, []string{"j"}},
+		"step of a loop":  {func(n *Template) { n.Jobs[0].Steps[1].Steps[0].Run = "two" }, []string{"j"}},
 		"output":          {func(n *Template) { n.Jobs[0].Outputs[0].Type = "integer" }, []string{"j"}},
 		"input default":   {func(n *Template) { n.Jobs[0].Inputs = job.Inputs{{Name: "d", Default: "x"}} }, []string{"j"}},
 		"prompt input":    {func(n *Template) { n.Jobs[1].Inputs = job.Inputs{{Name: "d", Default: "x"}} }, []string{}},

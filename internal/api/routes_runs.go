@@ -1749,7 +1749,7 @@ func writeRetryStepErr(w http.ResponseWriter, err error, from string) {
 		writeErr(w, http.StatusNotFound, "not_found", "step "+from+" is not in the job file of this run")
 	case errors.Is(err, runs.ErrStepUnknown):
 		writeErr(w, http.StatusNotFound, "not_found", "this run has no failed step; name a step")
-	case errors.Is(err, runs.ErrNotSteps):
+	case errors.Is(err, runs.ErrNotSteps), errors.Is(err, runs.ErrStepInLoop):
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
 	case errors.Is(err, sql.ErrNoRows), errors.Is(err, launch.ErrJobMissing):
 		writeErr(w, http.StatusNotFound, "not_found", "job file for run no longer resolvable")
@@ -1759,7 +1759,7 @@ func writeRetryStepErr(w http.ResponseWriter, err error, from string) {
 }
 
 // copiedSteps lists the steps of a new run that reuse the result of an
-// earlier run.
+// earlier run. The items of a loop are not in it.
 func (s *Server) copiedSteps(ctx context.Context, runID string) []string {
 	rows, err := s.runs.RunSteps(ctx, runID)
 	if err != nil {
@@ -1767,7 +1767,7 @@ func (s *Server) copiedSteps(ctx context.Context, runID string) []string {
 	}
 	out := []string{}
 	for _, row := range rows {
-		if row.Status == runs.StepCopied {
+		if row.Status == runs.StepCopied && row.Item == 0 {
 			out = append(out, row.StepID)
 		}
 	}

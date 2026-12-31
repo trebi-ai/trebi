@@ -108,11 +108,11 @@ func (s *Service) StepCallers(ctx context.Context, workspaceID, target string) (
 		if j.Kind == "agent" {
 			continue
 		}
-		for i, st := range j.Steps {
+		for _, st := range j.Steps.All() {
 			if st.Type() != job.StepJob || job.ResolveStepRef(j.Name, st.Job) != target {
 				continue
 			}
-			issues := j.StepCallIssues(res, i)
+			issues := j.StepCallIssues(res, st.ID)
 			out = append(out, StepCaller{JobID: j.ID, Job: j.Name, Owner: job.OwnerOf(j.Name), StepID: st.ID, OK: len(issues) == 0, Issues: issues})
 		}
 	}

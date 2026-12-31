@@ -100,6 +100,10 @@ func TestNextMove(t *testing.T) {
 		{"a reject after a failure", "- {id: x, run: echo}\n- {id: a, ask: Go on, if: always()}\n- {id: b, run: echo}\n", StepRunPlan{},
 			[]RunStep{failedRow("x", 1, nil), rejectRow(StepOK)},
 			stepMove{Kind: moveEnd, Status: StatusFailed, End: EndStep}, false, ""},
+		{"a loop that runs", loopPlan, StepRunPlan{}, []RunStep{stepRow("each", 1, StepRunning, "", nil), okRow("each@1", 1), okRow("c@1", 1)},
+			stepMove{Kind: moveRun, Step: job.Step{ID: "each"}, Index: 0, Try: 1}, false, ""},
+		{"a loop that failed", loopPlan, StepRunPlan{}, []RunStep{stepRow("each", 1, StepFailed, StepEndItems, nil), failedRow("c@1", 1, nil)},
+			stepMove{Kind: moveEnd, Status: StatusFailed, End: EndStep}, false, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -160,7 +164,7 @@ func movePlan(t *testing.T, steps string, extra StepRunPlan) StepRunPlan {
 // moveScope is the scope of a plan with rows at a fixed time.
 func moveScope(plan StepRunPlan, rows []RunStep, now time.Time) stepScope {
 	r := stepRun{plan: plan, run: &Run{ID: "run", JobName: "demo", Inputs: map[string]string{}}}
-	sc := r.scope(rows)
+	sc := r.scope(rows, "")
 	sc.Now = now
 	return sc
 }
@@ -186,6 +190,9 @@ func rejectRow(status StepStatus) RunStep {
 	row.Outputs = map[string]any{"answer": job.AnswerReject}
 	return row
 }
+
+// loopPlan is a loop with one step, and a step after it.
+const loopPlan = "- {id: each, for_each: run.events, steps: [{id: c, run: echo}]}\n- {id: b, run: echo}\n"
 
 // falseCheck is a check, a step, a step for a failure and a step that always
 // runs.
