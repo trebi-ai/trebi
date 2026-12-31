@@ -166,7 +166,7 @@ func TestActionStepKill(t *testing.T) {
 // failure ends the step with its reason and its text.
 func TestActionStep(t *testing.T) {
 	const url = "\n    outputs: {url: {type: string, required: true}}"
-	three := 3
+	three, unknown := 3, 76
 	fails := func(e runs.ActionError) func(context.Context, runs.ActionCall, int) (runs.ActionResult, error) {
 		return func(context.Context, runs.ActionCall, int) (runs.ActionResult, error) { return runs.ActionResult{}, &e }
 	}
@@ -206,6 +206,9 @@ func TestActionStep(t *testing.T) {
 		{name: "a final failure", keys: "\n    retry: {attempts: 3, delay: 10ms}",
 			act:    &stepActions{do: fails(runs.ActionError{Text: "bad token chat-secret-1", ExitCode: &three, Final: true})},
 			status: runs.StepFailed, end: runs.StepEndExit, text: "bad token ", calls: 1, tries: 1, log: "Result: bad token "},
+		{name: "an unknown end", keys: "\n    retry: {attempts: 3, delay: 10ms, on_exit: [76]}",
+			act:    &stepActions{do: fails(runs.ActionError{Text: "The page closed.", ExitCode: &unknown, Final: true})},
+			status: runs.StepFailed, end: runs.StepEndExit, text: "The page closed.", calls: 1, tries: 1},
 		{name: "a final time limit", keys: "\n    retry: {attempts: 3, delay: 10ms}",
 			act:    &stepActions{do: fails(runs.ActionError{Text: "It can be done.", TimedOut: true, Final: true})},
 			status: runs.StepFailed, end: runs.StepEndTimeout, text: "It can be done.", calls: 1, tries: 1},

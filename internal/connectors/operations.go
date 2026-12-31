@@ -74,6 +74,13 @@ const ExitLoginNeeded = 77
 // LoginNeeded reports whether the program needs a login of a person.
 func (e *CallError) LoginNeeded() bool { return e.ExitCode == ExitLoginNeeded && !e.TimedOut }
 
+// ExitEndUnknown is the exit code of an operation program that cannot tell
+// whether it did its work.
+const ExitEndUnknown = 76
+
+// EndUnknown reports whether the program cannot tell if it did its work.
+func (e *CallError) EndUnknown() bool { return e.ExitCode == ExitEndUnknown && !e.TimedOut }
+
 // maxOpOutput caps the stdout of one call. CallOpts.MaxOutput can raise it.
 const maxOpOutput = 10 << 20
 

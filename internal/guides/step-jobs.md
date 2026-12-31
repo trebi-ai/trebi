@@ -238,7 +238,7 @@ The connection `browser` runs a script on a page in the browser where the user i
 - A list gives `items` and `count`. An object gives its fields. Another value gives `value`.
 - Put each value of the run in `values`. The script reads it as `values.<name>`. `script` takes no `{{ }}` and no reference, because the text would run as code.
 - `loginNeeded()` stops the script when the page asks for a login. The step then ends with the reason `login` and gets no other try. The owner gets a notice that names the site, and Trebi wakes no agent. After the login, use `trebi runs retry <run>`.
-- A script can click and send, so a script whose end is not known gets no other try. The limit is 120 seconds.
+- A script can click and send, so a script whose end is not known gets no other try, also with `retry`. This is the case when the page changes, the tab or the browser closes, the result is not JSON, or the limit of 120 seconds ends. The program then exits with 76. An error that the script throws follows `retry`.
 
 ### A bad reference
 

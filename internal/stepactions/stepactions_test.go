@@ -47,6 +47,7 @@ big) head -c 1100000 /dev/zero | tr '\0' x ;;
 exit) echo 'no such repo' >&2; exit 3 ;;
 login) echo 'Log in to shop.example.com in your browser, then run again.' >&2; exit 77 ;;
 quietlogin) exit 77 ;;
+unknown | unknownread) echo 'the page closed' >&2; exit 76 ;;
 slow | slowread) exec sleep 60 ;;
 tidy)
 	trap 'kill $!; echo closed >> "$(dirname "$0")/tidy"; exit 1' TERM
@@ -178,6 +179,8 @@ func TestRunAction(t *testing.T) {
 		{action: "exit", text: "no such repo", exit: 3},
 		{action: "slow", timeout: "100ms", text: "the action can be done", final: true, timedOut: true},
 		{action: "slowread", timeout: "100ms", text: "time limit", timedOut: true},
+		{action: "unknown", text: "the page closed. Look at TOOL before you retry: the action can be done.", exit: 76, final: true},
+		{action: "unknownread", text: "the page closed.", exit: 76},
 		{action: "off", text: "off", final: true},
 		{action: "fly", text: "no action fly", final: true},
 	} {
@@ -602,6 +605,8 @@ func newStack(t *testing.T, pro bool) *stack {
 		return manifest.Operation{Name: name, Label: name, Default: state, Command: []string{s.bin, name}, Output: output, Input: in}
 	}
 	slow, read, mail := op("slow", "", manifest.OpOn), op("slowread", "", manifest.OpOn), op("mail", manifest.OutputJSON, manifest.OpOn)
+	unknownRead := op("unknownread", "", manifest.OpOn)
+	unknownRead.ReadOnly = true
 	read.ReadOnly, mail.Command[1] = true, "echo"
 	mail.Recipient = &manifest.Recipient{Fields: []string{"to"}, Kind: manifest.RecipientAddress}
 	ask := op("ask", manifest.OutputJSON, manifest.OpAsk)
@@ -611,7 +616,7 @@ func newStack(t *testing.T, pro bool) *stack {
 			m.Actions = &manifest.Actions{Operations: []manifest.Operation{
 				op("object", manifest.OutputJSON, manifest.OpOn), op("list", manifest.OutputJSON, manifest.OpOn), op("rows", manifest.OutputCSV, manifest.OpOn),
 				op("text", manifest.OutputText, manifest.OpOn), op("nothing", "", manifest.OpOn), op("big", "", manifest.OpOn), op("exit", "", manifest.OpOn),
-				op("login", "", manifest.OpOn), op("quietlogin", "", manifest.OpOn), op("tidy", "", manifest.OpOn),
+				op("login", "", manifest.OpOn), op("quietlogin", "", manifest.OpOn), op("tidy", "", manifest.OpOn), op("unknown", "", manifest.OpOn), unknownRead,
 				op("off", "", manifest.OpOff), op("echo", manifest.OutputJSON, manifest.OpOn), slow, read, mail, ask,
 			}}
 		},
