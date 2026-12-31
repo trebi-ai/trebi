@@ -245,21 +245,28 @@ func (s *Service) stepActionIssues(ctx context.Context, wsID string, st job.Step
 	case err != nil:
 		return issue("action", job.CodeStepAction, job.SeverityError, err.Error())
 	}
-	label := cmp.Or(a.Op.Label, a.Op.Name)
 	var out job.IssueList
-	switch {
-	case a.State == manifest.OpOff:
-		out = issue("action", job.CodeStepAction, job.SeverityWarning,
-			fmt.Sprintf("%s is turned off on %s, so the step fails; turn it on at the connection", label, a.Title))
-	case a.State == manifest.OpAsk && s.approvals != nil && !s.approvals():
-		out = issue("action", job.CodeStepAction, job.SeverityWarning,
-			fmt.Sprintf("%s on %s needs an approval, and an approval needs Trebi Pro", label, a.Title))
+	if text := s.stepActionWarning(a); text != "" {
+		out = issue("action", job.CodeStepAction, job.SeverityWarning, text)
 	}
 	for _, e := range a.inputErrors(st) {
 		field := strings.TrimPrefix(e.Field, "input.")
 		out = append(out, issue("inputs."+field, job.CodeStepActionInput, job.SeverityError, field+": "+e.Message)...)
 	}
 	return out
+}
+
+// stepActionWarning tells why the step of a cannot do the action now. It is ""
+// when it can.
+func (s *Service) stepActionWarning(a StepAction) string {
+	label := cmp.Or(a.Op.Label, a.Op.Name)
+	switch {
+	case a.State == manifest.OpOff:
+		return fmt.Sprintf("%s is turned off on %s, so the step fails; turn it on at the connection", label, a.Title)
+	case a.State == manifest.OpAsk && s.approvals != nil && !s.approvals():
+		return fmt.Sprintf("%s on %s needs an approval, and an approval needs Trebi Pro", label, a.Title)
+	}
+	return ""
 }
 
 // askStepAction is StepAction after the MCP server of the connection gave its

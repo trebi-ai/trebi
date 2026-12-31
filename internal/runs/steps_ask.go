@@ -351,8 +351,8 @@ func askList(st job.Step, v job.StdinValues, inputs map[string]any) ([]any, erro
 }
 
 // addItems puts the items of an ask step into the question, with their
-// labels, all their values, and the start texts of their fields. A field with a longer text gets more
-// lines.
+// labels, all their values, and the start texts of their fields. A field with
+// a longer text gets more lines.
 func (q *StepQuestion) addItems(st job.Step, v job.StdinValues, pv job.PromptValues, red *redact.Set) error {
 	list, err := askList(st, v, pv.StepInputs)
 	if err != nil {
@@ -373,15 +373,7 @@ func (q *StepQuestion) addItems(st job.Step, v job.StdinValues, pv job.PromptVal
 				return err
 			}
 			it.Label = trunc(red.String(it.Label), askTitleCap)
-			// The label can be cut or can leave out the item.
-			if full := red.String(showValue(val)); !isObj && strings.TrimSpace(full) != "" && strings.TrimSpace(full) != it.Label {
-				it.Values = append(it.Values, StepAskValue{Name: "value", Text: full})
-			}
-			for _, name := range slices.Sorted(maps.Keys(obj)) {
-				if obj[name] != nil && !slices.ContainsFunc(st.Fields, func(f job.AskField) bool { return f.Name == name }) {
-					it.Values = append(it.Values, StepAskValue{Name: name, Text: red.String(showValue(obj[name]))})
-				}
-			}
+			it.Values = askValues(st, val, it.Label, red)
 		}
 		for k, f := range st.Fields {
 			if !scalar(obj[f.Name]) {
@@ -394,6 +386,26 @@ func (q *StepQuestion) addItems(st job.Step, v job.StdinValues, pv job.PromptVal
 		q.Items = append(q.Items, it)
 	}
 	return nil
+}
+
+// askValues gives the values of an item that the person reads and cannot
+// change. The value of an item with no names shows only when label, which can
+// be cut, does not hold all of it.
+func askValues(st job.Step, val any, label string, red *redact.Set) []StepAskValue {
+	obj, isObj := val.(map[string]any)
+	if !isObj {
+		if full := red.String(showValue(val)); strings.TrimSpace(full) != "" && strings.TrimSpace(full) != label {
+			return []StepAskValue{{Name: "value", Text: full}}
+		}
+		return nil
+	}
+	var out []StepAskValue
+	for _, name := range slices.Sorted(maps.Keys(obj)) {
+		if obj[name] != nil && !slices.ContainsFunc(st.Fields, func(f job.AskField) bool { return f.Name == name }) {
+			out = append(out, StepAskValue{Name: name, Text: red.String(showValue(obj[name]))})
+		}
+	}
+	return out
 }
 
 // askLabel names the item at position i: its label, the text of a scalar
