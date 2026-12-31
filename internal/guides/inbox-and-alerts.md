@@ -16,6 +16,7 @@ Choose the command by what the person must do:
 |---|---|---|
 | must decide something | `trebi request create` | An item under "Needs you", with the answer buttons |
 | wants to know, and it can wait | `trebi notify send` | An item under "Updates", and a line in the next digest |
+| must hear what a person in your chat asks you to tell them | `trebi notify send --to <person>` | An item under "Updates", and a message at once on the channels of that person |
 | must know now | `trebi notify send --urgent` | The same, with a push to the phone at once |
 | asked for an email, or must get it when it cannot wait | `trebi email send` | An email at once, always |
 
@@ -32,7 +33,23 @@ trebi notify settings --quiet 22:00-07:00 --answers off
 trebi workspace person set <ws> Fritz --daily-at 08:00,18:00
 ```
 
-`--title` is one line of at most 120 characters. `--text` is Markdown of at most 10,000 bytes. For more, save an artifact and name it with `--artifact`. In a run, the workspace and the agent come from the run. With no `--to`, the news goes to the people of the agent. `--key` replaces the open item with the same key, so news that repeats is one item. `trebi notify send` never makes an email of its own.
+`--title` is one line of at most 120 characters. `--text` is Markdown of at most 10,000 bytes. For more, save an artifact and name it with `--artifact`. In a run, the workspace and the agent come from the run. With no `--to`, the news goes to the people of the agent. `--key` replaces the open item with the same key, so news that repeats is one item. To send an email, use `trebi email send`.
+
+News goes out at once when you send it from a chat and the person that it names is not in that chat. Trebi uses the channel order of the person, for example WhatsApp or email, and the quiet hours hold. Other news waits for the digest: news of a job with no chat, news to a person who is in your chat, and news from a chat with a member that Trebi does not know.
+
+The command prints one line for each person. With `--json`, `people` has the `state` of each person:
+
+| State | What happened |
+|---|---|
+| `sent` | The message went out on the channel in `via` |
+| `app` | A notice went to the app of the person |
+| `waiting` | No message was sent yet. Trebi tries at the time in `at` |
+| `sending` | The send is not done yet |
+| `digest` | No message was sent. The news waits for the next digest |
+| `inbox` | No message was sent. The news is only in the Inbox |
+| `failed` | The send failed. The news is in the Inbox |
+
+Do not say that a person has a message unless the result says `sent`. For each other state, tell what the line says. Do not send the same news again on a different channel.
 
 A person gets one digest for all workspaces, at 08:00 and 18:00 when the person set no times. It has three parts: what waits for the person, the jobs that stopped, and the news. Each part shows at most five lines, then a count for each label. With nothing new, no digest goes out. An item that the person saw is not news.
 

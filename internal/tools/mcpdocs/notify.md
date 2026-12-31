@@ -32,12 +32,14 @@ Example: the user asks to stop the note "claude-zai resumed" and to keep the oth
 2. Call `config.set` with `key: notify.alerts` and `value: {"inbox": ["usage"], "off": ["pause_ended"]}`.
 3. Call `route` with `kind: pause_ended` and check `level: off` and `level_source: global`.
 
-A digest is one email for each person, at the times of `daily_at` (default `08:00, 18:00`), for all workspaces. It holds what waits for the person, the jobs that stopped, and the news. The news of the jobs (`jobs` group) waits for it.
+A digest is one email for each person, at the times of `daily_at` (default `08:00, 18:00`), for all workspaces. It holds what waits for the person, the jobs that stopped, and the news. The news of the jobs (`jobs` group) waits for it. News that an agent sends from a chat to a person who is not in that chat does not wait.
 
 ## Actions
 
 ### send
-Put news in the Inbox of people. It goes out with their next digest and makes no email of its own. For a decision, use `request.create`. For an email, use `email.send`. The reply is `{"ids": [...]}`.
+Put news in the Inbox of people. News from a chat goes out at once to each person in `to` who is not in that chat, on the channels of the order of that person. The quiet hours hold. Other news waits for the next digest: news of a job with no chat, news to a person who is in the chat, and news from a chat with a member that Trebi does not know. For a decision, use `request.create`. For an email, use `email.send`. For an answer that you need, use `question.ask`.
+
+The reply is `{"ids": [...], "people": [{"person","inbox_id","state","via","at","silent","text"}]}`. `text` tells in one line what happened for the person. `state` is `sent` (the message went out on `via`), `app` (a notice went to the app), `waiting` (no message yet; the next try is at `at`), `sending` (the send is not done yet), `digest` (no message; the news waits for the next digest at `at`), `inbox` (no message; the news is only in the Inbox), or `failed`. Do not say that a person has a message unless `state` is `sent`.
 - `title` (string, required): one line that tells the news, at most 120 characters.
 - `workspace` (string, optional): workspace name or id. A run and an assistant have their own.
 - `agent` (string, optional): the agent that tells the news. A run has its own.
@@ -45,7 +47,7 @@ Put news in the Inbox of people. It goes out with their next digest and makes no
 - `text` (string, optional): the details in Markdown, at most 10,000 bytes.
 - `artifact` (string, optional): a page that the item opens: an id, a name, or `name@n`.
 - `key` (string, optional): replace the open item with the same key.
-- `urgent` (boolean, optional): send a push now.
+- `urgent` (boolean, optional): send a notice to the app now, also in quiet hours.
 
 ### digest
 Show the next digest of a person and send nothing. The reply is `{"person","to","next","empty","subject","parts":[{"title","lines":[{"title","label","ends","link"}],"more"}],"direct"}`. `empty` says that nothing is new, so no digest goes out.

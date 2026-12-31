@@ -12,7 +12,7 @@ A report is a doc that Trebi fills from data. The owner writes a template and a 
 
 Use a report for each mail or page that a job makes again and again: a weekly digest, a list of cars, a daily status. Do not let a job run write the HTML or the Markdown layout of the mail itself. A run that writes the layout makes a different mail each time, and doctor shows the finding `email_html_by_hand` for its job.
 
-A report that can wait does not need an email. Save it, and tell people about it with `trebi notify send --title "<one line>" --artifact <name>`: it goes to the Inbox and the next digest. See `trebi guide inbox-and-alerts`.
+A report that can wait does not need an email. Save it, and tell people about it with `trebi notify send --title "<one line>" --artifact <name>`: from a job, it goes to the Inbox and the next digest. See `trebi guide inbox-and-alerts`.
 
 Use a plain doc or `trebi email send --text` for a mail that you send one time.
 

@@ -285,10 +285,13 @@ Each fresh launch also gets a short `# Related now` block (`## Related now` in a
 
 ### Ask and close a question
 
-When you ask a person in a chat something that you need later, send the message first. Then record the question with the id of that message. A reply that quotes the message links to the question. A job finds the answer later in its prompt or with `question ls`.
+To ask a person who is not in your chat, run `trebi question ask "<text>" --to <person>` and send no message of your own. Trebi sends the question to that person on the channels of their order. The person answers in their own chat or in the app, and Trebi brings the answer back to your chat as a message, one time.
+
+When you ask a person in your chat something that you need later, send the message first. Then record the question with the id of that message. A reply that quotes the message links to the question. A job finds the answer later in its prompt or with `question ls`.
 
 ```bash
 trebi question ask "What was the $276 to Pierre for?" --subject pierre-276 --message <message-id>
+trebi question ask "Can you pick up Noah at 17:00?" --to Emma
 trebi question ask "Which card paid the train?" --via whatsapp --room 120363@g.us --to Emma --expires 4d
 trebi question ls --owner self --due --age 6h --json
 trebi question remind <id> --message <reminder-id>
@@ -296,7 +299,7 @@ trebi question answer <id> --text "Rent of December"
 trebi question close <id> --reason "paid without an answer"
 ```
 
-In a run, the question belongs to the job or agent of the run, and the chat of the run is the default. Outside a run, add `--owner`, `--workspace`, `--via`, and `--room`. `--to` names a person of the workspace; an unknown name fails and lists the people. With no `--to`, the question goes to the people of the thread. An open question is an Inbox item of those people. A reply in the chat does not close the question: record the answer with `question answer`. The person can also answer in the app. A second ask of the same `--subject`, or of a subject answered in the last 30 days, fails with "already asked: <id> (<age>), <status>"; use that question, or add `--again`. Each job launch lists its open questions and the answers of the last 7 days under `## Your questions`. Each fresh agent wake in a chat lists the open questions of that chat under `# Open questions in this chat`, and a message that quotes a question gets one `[trebi]` line after it. Record the answer once with `question answer`: Trebi also writes a `decided` note with it. Use `trebi note --kind asked` only for an ask with no message. An open question expires after 7 days (`--expires`, at most 30d).
+In a run, the question belongs to the job or agent of the run, and the chat of the run is the default. The assistant asks for itself in its own conversation. Outside a run, add `--owner`, `--workspace`, `--via`, and `--room`. `--to` names a person of the workspace; an unknown name fails and lists the people. With no `--to`, the question goes to the people of the thread. An open question is an Inbox item of those people. A reply in the chat does not close the question: record the answer with `question answer`. The person can also answer in the app. A second ask of the same `--subject`, or of a subject answered in the last 30 days, fails with "already asked: <id> (<age>), <status>"; use that question, or add `--again`. Each job launch lists its open questions and the answers of the last 7 days under `## Your questions`. Each fresh agent wake in a chat lists the open questions of that chat, and the questions of other chats that wait for its person, under `# Open questions in this chat`, and a message that quotes a question gets one `[trebi]` line after it. Record the answer once with `question answer`: Trebi also writes a `decided` note with it. Use `trebi note --kind asked` only for an ask with no message. An open question expires after 7 days (`--expires`, at most 30d).
 
 ## Follow-ups
 

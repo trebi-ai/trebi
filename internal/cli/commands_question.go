@@ -25,11 +25,11 @@ func questionCommand() *cli.Command {
 		Usage: "record a question to a person in a chat, and its answer",
 		Commands: []*cli.Command{
 			{
-				Name: "ask", Usage: "record a question that you sent in a chat; prints its id", ArgsUsage: `"<text>"`,
+				Name: "ask", Usage: "record a question that you sent in a chat, or ask a person of another chat with --to; prints its id", ArgsUsage: `"<text>"`,
 				Flags: []cli.Flag{
 					&cli.StringFlag{Name: "subject", Usage: "your key of the question, for example a payment stem"},
 					&cli.IntFlag{Name: "item", Usage: "the item number in a message with more than one question"},
-					&cli.StringFlag{Name: "to", Usage: "a person of the workspace (default: the people of the thread)"},
+					&cli.StringFlag{Name: "to", Usage: "a person of the workspace (default: the people of the thread); Trebi sends the question to a person of another chat"},
 					&cli.StringFlag{Name: "via", Usage: "the connection of the chat"},
 					&cli.StringFlag{Name: "room", Usage: "the room id of the chat"},
 					&cli.StringFlag{Name: "thread", Usage: "the thread id in the chat"},
@@ -38,7 +38,7 @@ func questionCommand() *cli.Command {
 					&cli.StringFlag{Name: "due", Usage: "the time by which the answer is needed (for example 2h or 2026-12-20T18:00)"},
 					&cli.BoolFlag{Name: "urgent", Usage: "the agent marks the question urgent"},
 					&cli.BoolFlag{Name: "again", Usage: "ask a subject that is open or answered once more"},
-					&cli.StringFlag{Name: "owner", Usage: "job or agent name, or assistant (needed outside a run)"},
+					&cli.StringFlag{Name: "owner", Usage: "job or agent name, or assistant (needed for a person at the command line)"},
 					&cli.StringFlag{Name: "workspace", Aliases: []string{"w"}, Usage: "workspace of the owner"},
 					jsonFlag,
 				},
@@ -100,7 +100,7 @@ func questionCommand() *cli.Command {
 func runQuestionAsk(_ context.Context, c *cli.Command) error {
 	text := strings.TrimSpace(strings.Join(c.Args().Slice(), " "))
 	if text == "" {
-		return errors.New(`usage: trebi question ask "<text>" [--subject <key>] [--via <connection> --room <room>] [--message <id>] [--urgent] [--due <time>]`)
+		return errors.New(`usage: trebi question ask "<text>" [--to <person>] [--subject <key>] [--via <connection> --room <room>] [--message <id>] [--urgent] [--due <time>]`)
 	}
 	q := request.QuestionAsk{
 		Text: text, Subject: c.String("subject"), Item: c.Int("item"), To: c.String("to"),
