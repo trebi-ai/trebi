@@ -1168,6 +1168,57 @@ func TestStepTestRunEarlier(t *testing.T) {
 	}
 }
 
+// TestStepShowTested: step_show gives the name and the type of each value of
+// the last good test, also of a value that the step does not declare. A step
+// with no good test gives none.
+func TestStepShowTested(t *testing.T) {
+	a := newStepAPI(t)
+	out := filepath.Join(t.TempDir(), "out.json")
+	a.stepJob(t, "gives", `---
+runtime: steps
+steps:
+  - {id: json, run: "cat `+out+`", outputs: {rows: {type: list}}}
+  - {id: open, run: "cat `+out+`"}
+  - {id: text, run: "echo 7 files", extract: "({files: Number(event.stdout.split(' ')[0]), all: event.stdout})", outputs: {files: {type: integer}}}
+  - {id: words, run: echo hello}
+---
+`)
+	tested := func(step string) string {
+		code, m, _ := a.call(t, "GET", "/v1/jobs/ops%2Fgives/steps/"+step+"?workspace="+a.wsID, nil)
+		if code != http.StatusOK || m["id"] != step {
+			t.Fatalf("show %s: %d %v", step, code, m)
+		}
+		types, _ := m["tested"].(map[string]any)
+		return strings.TrimSuffix(strings.TrimPrefix(fmt.Sprint(types), "map["), "]")
+	}
+	const values = "big:number count:integer name:string ok:boolean rows:list"
+	for _, tc := range []struct{ step, print, status, want string }{
+		{"json", "", "", ""}, // no test yet
+		{"json", `{"rows": [{"id": 1}], "count": 5, "big": 1.5, "name": "a", "ok": true, "none": null, "map": {"a": 1}, "not-a-name": 1}`, "complete", values},
+		{"json", "not an object", "failed", values},
+		{"open", `{"count": 5}`, "complete", "count:integer"},
+		{"text", "", "complete", "all:string files:integer"},
+		{"words", "", "complete", ""},
+	} {
+		if tc.status != "" {
+			if err := os.WriteFile(out, []byte(tc.print), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			code, m := a.stepTest(t, "gives", tc.step, map[string]any{})
+			run, _ := m["run"].(map[string]any)
+			if code != http.StatusCreated {
+				t.Fatalf("test %s: %d %v", tc.step, code, m)
+			}
+			if done := a.waitRunEnded(t, fmt.Sprint(run["id"])); done["status"] != tc.status {
+				t.Fatalf("the test of %s ends %v, want %s", tc.step, done["status"], tc.status)
+			}
+		}
+		if got := tested(tc.step); got != tc.want {
+			t.Fatalf("%s after %q: %q, want %q", tc.step, tc.print, got, tc.want)
+		}
+	}
+}
+
 // TestStepTestScope: the owner agent of the job may test a step, by the
 // name of the job and by its id. Another agent and a job run of another
 // agent get 403.

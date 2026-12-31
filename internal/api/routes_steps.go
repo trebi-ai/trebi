@@ -374,6 +374,10 @@ func (s *Server) handleJobStepGet(w http.ResponseWriter, r *http.Request) {
 	if i := slices.IndexFunc(steps, func(v job.StepView) bool { return v.ID == r.PathValue("id") }); i >= 0 {
 		s.fillJobAgents(r.Context(), row.WorkspaceID, row.Name, steps)
 		s.fillStepChanges(r.Context(), row, steps[i:i+1])
+		var err error
+		if steps[i].Tested, err = s.runs.TestedOutputs(r.Context(), row.ID, doc.Job.Steps[i]); err != nil {
+			s.log.Warn("runs.tested_outputs_failed", "job", row.Name, "step", steps[i].ID, "err", err)
+		}
 		writeJSON(w, http.StatusOK, steps[i])
 		return
 	}

@@ -224,7 +224,7 @@ List the steps of a job that runs steps. The reply is `{job, workspace, hash, st
 - `workspace` (string, optional): workspace id.
 
 ### step_show
-Read one step of a job, in the shape of an item of `step_list`. An unknown step returns 404 `not_found`.
+Read one step of a job, in the shape of an item of `step_list`. When a test of the step ended well, the reply also has `tested`: the output type of each value that the last such test gave, by name. Use it to declare the outputs of the step. An unknown step returns 404 `not_found`.
 - `name` (string, required): job name.
 - `step` (string, required): step id.
 - `workspace` (string, optional): workspace id.
