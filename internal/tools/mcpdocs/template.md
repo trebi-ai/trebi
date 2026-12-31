@@ -163,7 +163,7 @@ Delete a template folder, or uninstall an installed template. Destructive. The a
 - `confirm` (boolean, required): ask the user first. Without it the call returns `validation` with `details.confirm_required` and `used_by`, which names what becomes an own copy.
 
 ### job_add
-Add one job to a template. The job name must be new. Give `prompt` or `steps`. In a job with steps, `prompt` holds notes for a person. A step cannot read a secret, and `{{input.key}}` works only in its texts for a person or an agent (`name`, `prompt`, `ask`, `options`, a literal input): see the guide agents, "Linked templates".
+Add one job to a template. The job name must be new. Give `prompt` or `steps`. In a job with steps, `prompt` holds notes for a person. A step cannot read a secret, and `{{input.key}}` works only in its texts for a person or an agent (`name`, `prompt`, `ask`, `options`, `label`, a literal input): see the guide agents, "Linked templates".
 - `name` (string, required): template name.
 - `scope` (string, optional): `workspace` or `global`.
 - `workspace` (string, optional): workspace id.
