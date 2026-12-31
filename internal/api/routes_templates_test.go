@@ -352,6 +352,84 @@ func TestAgentLinkRoutes(t *testing.T) {
 	}
 }
 
+func TestTemplateStepJobRoutes(t *testing.T) {
+	base, wsID, _ := tplSetup(t)
+	q := "?workspace=" + wsID
+	tplCreate(t, base, wsID, "planner")
+	jobs := base + "/v1/templates/planner/jobs"
+	step := func(run string) []any {
+		return []any{map[string]any{"id": "a", "run": run, "outputs": map[string]any{"n": map[string]any{"type": "integer"}}}}
+	}
+	if code, body, _ := doJSON(t, "POST", jobs+q, map[string]any{"name": "weekly"}); code != 400 || !strings.Contains(fmt.Sprint(body), "prompt or steps is required") {
+		t.Fatalf("add with neither %d %v", code, body)
+	}
+	if code, body, _ := doJSON(t, "POST", jobs+q, map[string]any{"name": "weekly", "steps": step("echo {{input.tone}}")}); code != 400 || !strings.Contains(fmt.Sprint(body), "steps.a.run") {
+		t.Fatalf("add with a bad step %d %v", code, body)
+	}
+	code, body, _ := doJSON(t, "POST", jobs+q, map[string]any{
+		"name": "weekly", "steps": step("date"), "outputs": map[string]any{"n": map[string]any{"type": "integer"}}, "on_fail": "alert",
+	})
+	if code != 201 {
+		t.Fatalf("add %d %v", code, body)
+	}
+	_, before, _ := doJSON(t, "GET", base+"/v1/templates/planner"+q, nil)
+	if code, body, _ = doJSON(t, "PATCH", jobs+"/weekly"+q, map[string]any{"steps": step("date -u"), "outputs": nil, "on_fail": nil}); code != 200 {
+		t.Fatalf("patch %d %v", code, body)
+	}
+	_, after, _ := doJSON(t, "GET", base+"/v1/templates/planner"+q, nil)
+	list, _ := after["jobs"].([]any)
+	got, _ := list[0].(map[string]any)
+	if after["revision"] != before["revision"].(float64)+1 || !strings.Contains(fmt.Sprint(got["steps"]), "date -u") || got["outputs"] != nil || got["on_fail"] != nil {
+		t.Fatalf("after the patch: revision %v -> %v, job %v", before["revision"], after["revision"], got)
+	}
+
+	// The template and the check of its file send the steps as the job routes do. The list leaves them out.
+	_, chk, _ := doRaw(t, "POST", base+"/v1/templates/sources/check"+q, nil, tplBundle(t, base, wsID, "planner"))
+	staged, _ := chk["template"].(map[string]any)
+	for name, tpl := range map[string]map[string]any{"get": after, "check": staged} {
+		if s := fmt.Sprint(tpl["jobs"]); !strings.Contains(s, "type:command") || !strings.Contains(s, "rules:No retry") {
+			t.Errorf("%s has no step views: %v", name, tpl["jobs"])
+		}
+	}
+	if _, body, _ = doJSON(t, "GET", base+"/v1/templates"+q, nil); strings.Contains(fmt.Sprint(body), "date -u") {
+		t.Errorf("the list has the steps: %v", body)
+	}
+}
+
+func TestLinkedStepJobRoutes(t *testing.T) {
+	base, wsID, _ := tplSetup(t)
+	q := "?workspace=" + wsID
+	tplCreate(t, base, wsID, "planner")
+	if code, body, _ := doJSON(t, "POST", base+"/v1/templates/planner/jobs"+q, map[string]any{"name": "weekly", "steps": []any{map[string]any{"id": "a", "name": "In a {{input.tone}} tone", "run": "date"}}}); code != 201 {
+		t.Fatalf("job add %d %v", code, body)
+	}
+	if code, body, _ := doJSON(t, "POST", base+"/v1/workspaces/"+wsID+"/agents/cmo/link", map[string]any{"ref": "planner", "title": "CMO", "description": "Growth lead.", "inputs": map[string]string{"tone": "warm"}}); code != 201 {
+		t.Fatalf("link %d %v", code, body)
+	}
+	path := base + "/v1/jobs/cmo%2Fweekly"
+	if code, body, _ := doJSON(t, "PATCH", path+q, map[string]any{"disabled": false, "title": "My week"}); code != 200 {
+		t.Fatalf("patch of a local setting %d %v", code, body)
+	}
+	code, body, _ := doJSON(t, "GET", path+q, nil)
+	steps, _ := body["steps"].([]any)
+	if code != 200 || body["runtime"] != "steps" || !strings.Contains(fmt.Sprint(body["markdown"]), "title: My week") || body["disabled"] != false || len(steps) != 1 || steps[0].(map[string]any)["name"] != "In a warm tone" {
+		t.Fatalf("get %d %v", code, body)
+	}
+	for _, w := range []struct {
+		method, path string
+		body         map[string]any
+	}{
+		{"PATCH", "", map[string]any{"steps": []any{map[string]any{"id": "b", "run": "date"}}}},
+		{"PATCH", "", map[string]any{"title": "X", "on_fail": "agent"}},
+		{"PATCH", "/steps/a", map[string]any{"set": map[string]any{"run": "date -u"}}},
+		{"POST", "/steps", map[string]any{"definition": map[string]any{"id": "b", "run": "date"}}},
+	} {
+		if code, body, _ := doJSON(t, w.method, path+w.path+q, w.body); code != 409 || !strings.Contains(fmt.Sprint(body), "unlink it first") {
+			t.Errorf("%s %s %v: %d %v", w.method, w.path, w.body, code, body)
+		}
+	}
+}
+
 func TestTemplateImportRoute(t *testing.T) {
 	base, wsID, _ := tplSetup(t)
 	tplCreate(t, base, wsID, "planner")

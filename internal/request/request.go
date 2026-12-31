@@ -5737,10 +5737,13 @@ func TemplateDelete(r TemplateRef, confirm bool) HTTPRequest {
 	return HTTPRequest{Method: "DELETE", Path: r.path("", confirmQ(confirm))}
 }
 
-// TemplateJobSpec is the POST /v1/templates/{name}/jobs body.
+// TemplateJobSpec is the POST /v1/templates/{name}/jobs body. A job has a
+// prompt or steps.
 type TemplateJobSpec struct {
 	Name, Title, Description, Prompt string
 	SuggestedTriggers                []any
+	Steps, Outputs                   any
+	OnFail                           string
 	Harness, Connectors, Skills      any
 	Memory                           any
 }
@@ -5748,7 +5751,7 @@ type TemplateJobSpec struct {
 // TemplateJobAdd builds POST /v1/templates/{name}/jobs.
 func TemplateJobAdd(r TemplateRef, j TemplateJobSpec, ifMatch string) HTTPRequest {
 	body := map[string]any{"name": j.Name, "prompt": j.Prompt}
-	for k, v := range map[string]string{"title": j.Title, "description": j.Description} {
+	for k, v := range map[string]string{"title": j.Title, "description": j.Description, "on_fail": j.OnFail} {
 		if v != "" {
 			body[k] = v
 		}
@@ -5756,7 +5759,7 @@ func TemplateJobAdd(r TemplateRef, j TemplateJobSpec, ifMatch string) HTTPReques
 	if len(j.SuggestedTriggers) > 0 {
 		body["suggested_triggers"] = j.SuggestedTriggers
 	}
-	for k, v := range map[string]any{"harness": j.Harness, "connectors": j.Connectors, "skills": j.Skills, "memory": j.Memory} {
+	for k, v := range map[string]any{"steps": j.Steps, "outputs": j.Outputs, "harness": j.Harness, "connectors": j.Connectors, "skills": j.Skills, "memory": j.Memory} {
 		if v != nil {
 			body[k] = v
 		}

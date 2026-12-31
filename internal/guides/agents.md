@@ -96,6 +96,10 @@ trebi job template research/weekly
 
 A template sets the defaults of its agents and its jobs: the harness with its model and effort, the skills, and the connectors. A linked agent or job follows a default until it sets its own value. Set the defaults of the agents with `trebi template patch NAME --harness claude --model opus --effort high --skill notes`, and the settings of one job with `trebi template job patch NAME JOB --harness codex --effort high --memory on`. A new harness clears the old model and effort. Memory is different: Trebi copies it one time, when it makes a linked agent or a linked job. A later change of the memory setting does not change the agents and jobs that exist.
 
+A template job can have steps in place of a prompt. Its `JOB.md` then holds `steps`, `outputs` and `on_fail` as a normal step job does, and its body holds notes for a person. A linked job runs the steps of its template and holds none of its own. Unlink the job before you change a step in it.
+
+A placeholder (`{{input.key}}`, `{{agent_title}}`, `{{agent_description}}`) works in the texts of a step: `name`, `prompt`, `ask`, `options` and a literal value in `inputs`. It does not work in `run`, `match`, `extract`, `if` or `env`. For a value there, add an input to the step: `inputs: {folder: "{{input.folder}}"}`. The command reads it from its standard input. A template step cannot read a secret or a prompt file. Its `job` must be a job of the same template, and its `connection` must be in the `connectors` of the job or of the template.
+
 Make or copy a template with `trebi template create` or `trebi template copy`. Write the whole template in one call with `trebi template set NAME --file TEMPLATE.md --job weekly=JOB.md`. A change to a template that agents follow can change their next run.
 
 ## Share a template

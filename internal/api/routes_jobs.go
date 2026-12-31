@@ -1610,9 +1610,7 @@ func (s *Server) handleJobPatch(w http.ResponseWriter, r *http.Request) {
 	if raw, set := body["connectors"]; !s.guardSendKey(w, r, row.Path, job.SendModesOf(raw), set) {
 		return
 	}
-	// A patch of the steps, or any patch of a step job, keeps the one write
-	// path of its steps (D5).
-	if _, has := body["steps"]; has || s.jobRunsSteps(r.Context(), row) {
+	if s.patchesSteps(r.Context(), row, body) {
 		out, err := s.writeSteps(r.Context(), row, job.StepEdit{Op: job.StepOpPatch, Patch: body},
 			stepWriteOpts{IfMatch: ifMatchHeader(r), Note: r.Header.Get("X-Trebi-Note"), Action: "job_patch"})
 		if err != nil {
@@ -1634,10 +1632,19 @@ func (s *Server) handleJobPatch(w http.ResponseWriter, r *http.Request) {
 	}, row.WorkspaceID, row.Name))
 }
 
-// jobRunsSteps reports whether the job of the row is a job that runs steps.
-func (s *Server) jobRunsSteps(ctx context.Context, row workspaces.JobRow) bool {
+// patchesSteps reports whether a patch takes the one write path of the steps
+// (D5): a patch of the steps, and any patch of a job that owns its steps. A
+// job that runs the steps of a template takes it only for outputs and on_fail,
+// and the write path refuses them.
+func (s *Server) patchesSteps(ctx context.Context, row workspaces.JobRow, body map[string]any) bool {
+	if _, has := body["steps"]; has {
+		return true
+	}
 	j, err := s.ws.Load(ctx, row)
-	return err == nil && j != nil && j.IsSteps()
+	if err != nil || j == nil || !j.IsSteps() {
+		return false
+	}
+	return j.Link == nil || body["outputs"] != nil || body["on_fail"] != nil
 }
 
 func (s *Server) handleJobDelete(w http.ResponseWriter, r *http.Request) {

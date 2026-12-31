@@ -631,6 +631,11 @@ func runTemplateExport(_ context.Context, c *cli.Command) error {
 // updateView is the part of the update preview that the CLI prints.
 type updateView struct {
 	templates.Update
+	Check *struct {
+		Trust     templates.Trust         `json:"trust"`
+		Results   []templates.CheckResult `json:"results"`
+		CanImport bool                    `json:"can_import"`
+	} `json:"check"`
 	Agents []struct {
 		WorkspaceID  string   `json:"workspace_id"`
 		Agent        string   `json:"agent"`
@@ -774,6 +779,9 @@ func (v updateView) print(w io.Writer) {
 	}
 	for _, j := range ch.Jobs.PromptChanged {
 		fmt.Fprintf(w, "The text of job %s changes.\n", j)
+	}
+	for _, j := range ch.Jobs.StepsChanged {
+		fmt.Fprintf(w, "The steps of job %s change.\n", j)
 	}
 	for _, j := range ch.Jobs.ReportChanged {
 		fmt.Fprintf(w, "The report layout of job %s changes.\n", j)

@@ -120,6 +120,28 @@ type Template struct {
 	ShadowedBy       Source        `json:"shadowed_by,omitempty"`
 }
 
+// View is the wire form of a template. The steps of each job have the form
+// that the job routes send.
+type View struct {
+	*Template
+	Jobs []JobView `json:"jobs"`
+}
+
+// JobView is one job of a View.
+type JobView struct {
+	Job
+	Steps []job.StepView `json:"steps,omitempty"`
+}
+
+// View returns the wire form of the template.
+func (t *Template) View() View {
+	v := View{Template: t, Jobs: make([]JobView, len(t.Jobs))}
+	for i, j := range t.Jobs {
+		v.Jobs[i] = JobView{Job: j, Steps: (&job.Job{Steps: j.Steps, OnFail: j.OnFail}).StepViews()}
+	}
+	return v
+}
+
 // Observer is told about a change before the service stores it, so the owner
 // of the links can still read the last stored read. An Observer must not call
 // Resolve, Get, Sync or a write for the same template: the lock of the

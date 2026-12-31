@@ -391,7 +391,7 @@ Make an unlinked job follow its template job again. The old text becomes the not
 - `move_to_notes` (boolean, optional): keep the own prompt as the notes of the job.
 
 ### template
-Compare one job with its template job. The reply has `linked`, `ref`, `job`, `revision`, `current_revision`, `changed_since`, `template_prompt`, `own_prompt`, `notes`, `suggested_triggers`, and `triggers_differ`. A job that was never linked returns `not_found`.
+Compare one job with its template job. The reply has `linked`, `ref`, `job`, `revision`, `current_revision`, `changed_since`, `template_prompt`, `own_prompt`, `template_steps`, `own_steps` (the steps of each side, empty for a job with a prompt), `notes`, `suggested_triggers`, and `triggers_differ`. A job that was never linked returns `not_found`.
 - `name` (string, required): job name.
 - `workspace` (string, optional): workspace id.
 

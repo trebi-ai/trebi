@@ -37,13 +37,13 @@ An installed template from a GitHub link or from the catalog can move to a new v
 ## Actions
 
 ### list
-List templates of all sources. Each row carries `name`, `source`, `title`, `description`, `revision`, `publish_version` (the version that `export` uses), `inputs`, `jobs`, and `used_by` (the agents, jobs, and unlinked jobs that follow it). The prompt and the instructions stay out of the rows.
+List templates of all sources. Each row carries `name`, `source`, `title`, `description`, `revision`, `publish_version` (the version that `export` uses), `inputs`, `jobs`, and `used_by` (the agents, jobs, and unlinked jobs that follow it). The prompts, the steps, and the instructions stay out of the rows.
 - `workspace` (string, optional): workspace id; adds its workspace templates.
 - `source` (string, optional): keep one source: `workspace`, `global`, or `official`.
 - `q` (string, optional): words to search for in the name, the title, and the description.
 
 ### show
-Read one template with its instructions, `markdown`, inputs, defaults, jobs (with `prompt`), `hash`, `revision`, `publish_version`, and `used_by`.
+Read one template with its instructions, `markdown`, inputs, defaults, jobs (with `prompt` and `steps`), `hash`, `revision`, `publish_version`, and `used_by`.
 - `name` (string, required): template name.
 - `scope` (string, optional): `workspace`, `global`, or `official`.
 - `workspace` (string, optional): workspace id.
@@ -163,12 +163,15 @@ Delete a template folder, or uninstall an installed template. Destructive. The a
 - `confirm` (boolean, required): ask the user first. Without it the call returns `validation` with `details.confirm_required` and `used_by`, which names what becomes an own copy.
 
 ### job_add
-Add one job to a template. The job name must be new.
+Add one job to a template. The job name must be new. Give `prompt` or `steps`. In a job with steps, `prompt` holds notes for a person. A step cannot read a secret, and `{{input.key}}` works only in its texts for a person or an agent (`name`, `prompt`, `ask`, `options`, a literal input): see the guide agents, "Linked templates".
 - `name` (string, required): template name.
 - `scope` (string, optional): `workspace` or `global`.
 - `workspace` (string, optional): workspace id.
 - `job` (string, required): job name.
-- `prompt` (string, required): job prompt.
+- `prompt` (string, optional): job prompt.
+- `steps` (array, optional): the steps, each as in a JOB.md `steps` entry.
+- `outputs` (object, optional): the outputs of a job with steps.
+- `on_fail` (string, optional): `agent` or `alert`, for a job with steps.
 - `title` (string, optional): display title.
 - `description` (string, optional): one line about the job.
 - `harness` (string, optional): default harness of the job.
@@ -185,6 +188,9 @@ Change the settings of one job of a template, and keep the rest of its JOB.md. G
 - `title` (string, optional): display title.
 - `description` (string, optional): one line about the job.
 - `suggested_triggers` (array, optional): triggers that a new linked job gets.
+- `steps` (array, optional): the steps, each as in a JOB.md `steps` entry. The list replaces the old steps.
+- `outputs` (object, optional): the outputs of a job with steps.
+- `on_fail` (string, optional): `agent` or `alert`, for a job with steps.
 - `harness` (object, optional): `{name, model, effort}`, or a harness name. Give a name with a model or an effort.
 - `connectors` (array, optional): connectors of the job: a name, or `{name, send}`.
 - `skills` (array, optional): skill names.

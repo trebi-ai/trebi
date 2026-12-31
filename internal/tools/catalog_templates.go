@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -53,8 +54,8 @@ func templateActions() map[string]Action {
 		"set":            act("PUT /v1/templates/{name}", Input{"name": "sales-rep", "workspace": "ws1", "content": "---\ntitle: Sales rep\n---\n\nFollow up leads.\n", "jobs": map[string]any{"weekly": "---\ntitle: Weekly\n---\n\nSend the report.\n", "old": nil}, "confirm": true}, (*reader).templateSet),
 		"patch":          act("PATCH /v1/templates/{name}", Input{"name": "sales-rep", "workspace": "ws1", "title": "Sales rep"}, (*reader).templatePatch),
 		"delete":         del("DELETE /v1/templates/{name}", Input{"name": "sales-rep", "scope": "workspace", "workspace": "ws1", "confirm": true}, (*reader).templateDelete),
-		"job_add":        act("POST /v1/templates/{name}/jobs", Input{"name": "sales-rep", "workspace": "ws1", "job": "weekly", "prompt": "Send the report.", "title": "Weekly", "description": "Weekly report.", "harness": "claude", "memory": true, "suggested_triggers": []any{map[string]any{"cron": "0 9 * * 1"}}}, (*reader).templateJobAdd),
-		"job_patch":      act("PATCH /v1/templates/{name}/jobs/{job}", Input{"name": "sales-rep", "workspace": "ws1", "job": "weekly", "harness": map[string]any{"name": "claude", "model": "opus"}, "memory": true}, (*reader).templateJobPatch),
+		"job_add":        actSamples("POST /v1/templates/{name}/jobs", Input{"name": "sales-rep", "workspace": "ws1", "job": "weekly", "prompt": "Send the report.", "title": "Weekly", "description": "Weekly report.", "harness": "claude", "memory": true, "suggested_triggers": []any{map[string]any{"cron": "0 9 * * 1"}}}, []Input{{"name": "sales-rep", "workspace": "ws1", "job": "leads", "steps": []any{map[string]any{"id": "count", "run": "wc -l leads.csv", "outputs": map[string]any{"leads": map[string]any{"type": "integer"}}}}, "outputs": map[string]any{"leads": map[string]any{"type": "integer"}}, "on_fail": "agent"}}, (*reader).templateJobAdd),
+		"job_patch":      actSamples("PATCH /v1/templates/{name}/jobs/{job}", Input{"name": "sales-rep", "workspace": "ws1", "job": "weekly", "harness": map[string]any{"name": "claude", "model": "opus"}, "memory": true}, []Input{{"name": "sales-rep", "workspace": "ws1", "job": "leads", "steps": []any{map[string]any{"id": "count", "run": "wc -l leads.csv"}}, "outputs": nil, "on_fail": "alert"}}, (*reader).templateJobPatch),
 		"job_set":        act("PUT /v1/templates/{name}/jobs/{job}", Input{"name": "sales-rep", "workspace": "ws1", "job": "weekly", "content": "---\ntitle: Weekly\n---\n\nSend the report.\n"}, (*reader).templateJobSet),
 		"job_delete":     del("DELETE /v1/templates/{name}/jobs/{job}", Input{"name": "sales-rep", "workspace": "ws1", "job": "weekly", "confirm": true}, (*reader).templateJobDelete),
 	}
@@ -67,7 +68,7 @@ var templatePatchFields = []string{ //nolint:gochecknoglobals // static field li
 
 // templateJobPatchFields are the keys that template.job_patch changes.
 var templateJobPatchFields = []string{ //nolint:gochecknoglobals // static field list, never mutated
-	"title", "description", "suggested_triggers", "harness", "connectors", "skills", "memory", "prompt",
+	"title", "description", "suggested_triggers", "steps", "outputs", "on_fail", "harness", "connectors", "skills", "memory", "prompt",
 }
 
 // linkActions are the agent actions that link an agent to a template.
@@ -319,16 +320,18 @@ func (r *reader) templateDelete() request.HTTPRequest {
 	return request.TemplateDelete(r.templateRef(), r.flag("confirm"))
 }
 
-// templateJobAdd builds the job_add request.
+// templateJobAdd builds the job_add request. A job has a prompt or steps.
 func (r *reader) templateJobAdd() request.HTTPRequest {
 	ref := r.templateRef()
-	v := r.strs("job", "prompt", "title", "description", "harness", "if_match")
-	for i, field := range []string{"job", "prompt"} {
-		if v[i] == "" {
-			return r.missing(field)
-		}
+	v := r.strs("job", "prompt", "title", "description", "harness", "if_match", "on_fail")
+	steps := r.in["steps"]
+	switch {
+	case v[0] == "":
+		return r.missing("job")
+	case v[1] == "" && steps == nil:
+		return r.fail(errors.New("give prompt or steps"))
 	}
-	j := request.TemplateJobSpec{Name: v[0], Prompt: v[1], Title: v[2], Description: v[3]}
+	j := request.TemplateJobSpec{Name: v[0], Prompt: v[1], Title: v[2], Description: v[3], Steps: steps, Outputs: r.in["outputs"], OnFail: v[6]}
 	if v[4] != "" {
 		j.Harness = v[4]
 	}
