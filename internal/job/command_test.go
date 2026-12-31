@@ -20,6 +20,7 @@ func TestCommandRender(t *testing.T) {
 		Inputs: map[string]string{"x": value},
 		Steps:  map[string]map[string]any{"a": {"n": int64(3)}},
 		Run:    map[string]string{"id": "r1"},
+		Item:   map[string]any{"org": value},
 	}
 	cases := []struct {
 		name, cmd, want string
@@ -31,6 +32,7 @@ func TestCommandRender(t *testing.T) {
 		{"two parts", "printf %s {{ inputs.x }}{{ inputs.x }}", value + value},
 		{"an output of a step", "printf %s {{ steps.a.n }}", "3"},
 		{"a value of the run", "printf %s {{ run.id }}", "r1"},
+		{"a field of the item", "printf %s {{ item.org }}", value},
 		{"an empty input", "printf [%s] {{ inputs.none }}", "[]"},
 		{"no part", "printf %s plain", "plain"},
 	}
@@ -102,6 +104,9 @@ func TestCommandRenderMissing(t *testing.T) {
 		{"no step", "echo {{ steps.a.x }}", "steps.a.x", job.CommandValues{}},
 		{"a step without the field", "echo {{ steps.a.x }}", "steps.a.x", job.CommandValues{Steps: map[string]map[string]any{"a": {"y": int64(1)}}}},
 		{"a nil value", "echo {{ steps.a.x }}", "steps.a.x", job.CommandValues{Steps: map[string]map[string]any{"a": {"x": nil}}}},
+		{"no item", "echo {{ item }}", "item", job.CommandValues{}},
+		{"an item without the field", "echo {{ item.x }}", "item.x", job.CommandValues{Item: map[string]any{"y": 1}}},
+		{"a field of a plain item", "echo {{ item.x }}", "item.x", job.CommandValues{Item: "Acme"}},
 		{"an unknown scope", "echo {{ foo.x }}", "foo.x", job.CommandValues{}},
 	}
 	for _, tc := range cases {
@@ -121,7 +126,7 @@ func TestCommandRenderMissing(t *testing.T) {
 func TestCommandRefs(t *testing.T) {
 	t.Parallel()
 	const quoteFault = "step_quote/single quotes stop the value; remove the quotes, Trebi quotes the value"
-	const unknownFault = "{{ foo.x }} is not a value that a step can read; use inputs.<name>, steps.<id>.<field>, run.<key>, or secrets.<name>"
+	const unknownFault = "{{ foo.x }} is not a value that a step can read; use inputs.<name>, steps.<id>.<field>, run.<key>, item.<field>, or secrets.<name>"
 	cases := []struct {
 		name   string
 		text   string
@@ -144,7 +149,7 @@ func TestCommandRefs(t *testing.T) {
 		},
 		{"unclosed quote", `echo "hi`, nil, []string{"step_invalid/a quote does not close"}},
 		{"unknown scope", "echo {{ foo.x }}", []job.CommandRef{{Scope: "foo", Path: "x", Start: 5, End: 16, Quote: job.QuoteNone}}, []string{"step_ref/" + unknownFault}},
-		{"a bare name", "echo {{ a }}", []job.CommandRef{{Scope: "a", Start: 5, End: 12, Quote: job.QuoteNone}}, []string{"step_ref/{{ a }} is not a value that a step can read; use inputs.<name>, steps.<id>.<field>, run.<key>, or secrets.<name>"}},
+		{"a bare name", "echo {{ a }}", []job.CommandRef{{Scope: "a", Start: 5, End: 12, Quote: job.QuoteNone}}, []string{"step_ref/{{ a }} is not a value that a step can read; use inputs.<name>, steps.<id>.<field>, run.<key>, item.<field>, or secrets.<name>"}},
 		{"escaped brace", `echo \{{ a }}`, nil, nil},
 		{"unclosed part", "echo {{ inputs.x ", nil, []string{"step_invalid/a {{ }} part does not close"}},
 	}

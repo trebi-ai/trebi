@@ -113,6 +113,92 @@ func TestStepsDocAddPositions(t *testing.T) {
 	}
 }
 
+const loopSteps = `---
+title: Error spike
+steps:
+  - {id: new, run: echo}
+  # one step for each item
+  - id: each
+    for_each: steps.new.items # the list
+    steps:
+      # find it
+      - {id: cause, prompt: Hi}
+      - {id: tell, run: echo}
+  - {id: end, run: echo}
+# what happens after a failure
+on_fail: alert
+---
+Notes.
+`
+
+// TestStepsDocNested: an edit finds a step in a loop by its id, and a place
+// can be in a loop. The rest of the file does not change.
+func TestStepsDocNested(t *testing.T) {
+	t.Parallel()
+	before, _, after := cutAround(t, loopSteps)
+	c := map[string]any{"id": "c", "run": "echo c"}
+	loop := map[string]any{"id": "l2", "for_each": "steps.new.items", "steps": []any{map[string]any{"run": "echo", "name": "Tell"}}}
+	for _, tc := range []struct {
+		name  string
+		edit  job.StepEdit
+		ids   string // the ids in file order
+		loop  string // the ids in the loop each
+		index int
+		steps string // the changed steps of the same change as a file
+		err   error
+	}{
+		{"add in the loop", job.StepEdit{Op: job.StepOpAdd, Definition: c, Pos: job.StepPos{In: "each"}}, "new each cause tell c end", "cause tell c", 3, "c", nil},
+		{"add first in the loop", job.StepEdit{Op: job.StepOpAdd, Definition: c, Pos: job.StepPos{In: "each", To: "first"}}, "new each c cause tell end", "c cause tell", 1, "c", nil},
+		{"add after a step in the loop", job.StepEdit{Op: job.StepOpAdd, Definition: c, Pos: job.StepPos{After: "cause"}}, "new each cause c tell end", "cause c tell", 2, "c", nil},
+		{"add at the top", job.StepEdit{Op: job.StepOpAdd, Definition: c}, "new each cause tell end c", "cause tell", 4, "c", nil},
+		{"add a loop with steps", job.StepEdit{Op: job.StepOpAdd, Definition: loop, Pos: job.StepPos{Before: "each"}}, "new l2 tell_2 each cause tell end", "cause tell", 2, "l2 tell_2", nil},
+		{"add an id that is in the loop", job.StepEdit{Op: job.StepOpAdd, Definition: map[string]any{"id": "tell", "run": "echo"}}, "", "", 0, "", job.ErrStepExists},
+		{"add a loop in the loop", job.StepEdit{Op: job.StepOpAdd, Definition: loop, Pos: job.StepPos{In: "each"}}, "", "", 0, "", job.ErrStepEdit},
+		{"in a step that is no loop", job.StepEdit{Op: job.StepOpAdd, Definition: c, Pos: job.StepPos{In: "new"}}, "", "", 0, "", job.ErrStepEdit},
+		{"in and after", job.StepEdit{Op: job.StepOpAdd, Definition: c, Pos: job.StepPos{In: "each", After: "tell"}}, "", "", 0, "", job.ErrStepEdit},
+		{"in an unknown step", job.StepEdit{Op: job.StepOpAdd, Definition: c, Pos: job.StepPos{In: "nope"}}, "", "", 0, "", job.ErrUnknownStep},
+		{"set", job.StepEdit{Op: job.StepOpSet, Step: "tell", Set: map[string]any{"run": "echo two"}}, "new each cause tell end", "cause tell", 0, "tell", nil},
+		{"set a key of the loop", job.StepEdit{Op: job.StepOpSet, Step: "each", Set: map[string]any{"max": 20}}, "new each cause tell end", "cause tell", 0, "each", nil},
+		{"remove", job.StepEdit{Op: job.StepOpRemove, Step: "cause"}, "new each tell end", "tell", 1, "cause", nil},
+		{"move in the loop", job.StepEdit{Op: job.StepOpMove, Step: "tell", Pos: job.StepPos{Before: "cause"}}, "new each tell cause end", "tell cause", 1, "", nil},
+		{"move into the loop", job.StepEdit{Op: job.StepOpMove, Step: "end", Pos: job.StepPos{In: "each"}}, "new each cause tell end", "cause tell end", 3, "end", nil},
+		{"move out of the loop", job.StepEdit{Op: job.StepOpMove, Step: "cause", Pos: job.StepPos{After: "each"}}, "new each tell cause end", "tell", 3, "cause", nil},
+		{"move the loop into itself", job.StepEdit{Op: job.StepOpMove, Step: "each", Pos: job.StepPos{After: "tell"}}, "", "", 0, "", job.ErrStepEdit},
+	} {
+		out, res, err := tc.edit.Apply([]byte(loopSteps))
+		if !errors.Is(err, tc.err) {
+			t.Errorf("%s: err = %v, want %v", tc.name, err, tc.err)
+		}
+		if err != nil || tc.err != nil {
+			continue
+		}
+		d, err := job.ParseStepsDoc(out)
+		if err != nil {
+			t.Fatalf("%s: %v\n%s", tc.name, err, out)
+		}
+		each, _, _ := parseStepsJob(t, string(out)).Steps.Get("each")
+		var in []string
+		for _, s := range each.Steps {
+			in = append(in, s.ID)
+		}
+		if got := strings.Join(d.IDs(), " "); got != tc.ids || strings.Join(in, " ") != tc.loop || res.Index != tc.index {
+			t.Errorf("%s: ids %q, in the loop %q, index %d; want %q, %q, %d", tc.name, got, in, res.Index, tc.ids, tc.loop, tc.index)
+		}
+		if b, _, a := cutAround(t, string(out)); b != before || a != after {
+			t.Errorf("%s: bytes outside the block changed:\n%s", tc.name, out)
+		}
+		for _, note := range []string{"# one step for each item", "# the list"} {
+			if !strings.Contains(string(out), note) {
+				t.Errorf("%s: lost %q:\n%s", tc.name, note, out)
+			}
+		}
+		_, res, err = (job.StepEdit{Op: job.StepOpFile, Content: out}).Apply([]byte(loopSteps))
+		if got := strings.Join(res.Steps, " "); err != nil || got != tc.steps {
+			t.Errorf("%s: the file changed the steps %q, %v; want %q", tc.name, got, err, tc.steps)
+		}
+	}
+}
+
 func TestStepsDocAddID(t *testing.T) {
 	t.Parallel()
 	base := "---\nsteps:\n  - {id: dump, name: Dump the database, run: pg_dump}\n---\n"

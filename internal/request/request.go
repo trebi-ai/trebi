@@ -2991,22 +2991,20 @@ func BuildJobPutMarkdown(name, workspace, markdown, ifMatch string) HTTPRequest 
 }
 
 // StepPos is where a step write puts a step in the list: after or before a
-// step id, or to first or last.
+// step id, or to first or last of the list, or of the For each step In.
 type StepPos struct {
-	After, Before, To string
+	After, Before, To, In string
 }
 
 // Body gives the position as the keys of a step write.
 func (p StepPos) Body() map[string]any {
-	switch {
-	case p.After != "":
-		return map[string]any{"after": p.After}
-	case p.Before != "":
-		return map[string]any{"before": p.Before}
-	case p.To != "":
-		return map[string]any{"to": p.To}
+	body := map[string]any{}
+	for key, v := range map[string]string{"after": p.After, "before": p.Before, "to": p.To, "in": p.In} {
+		if v != "" {
+			body[key] = v
+		}
 	}
-	return map[string]any{}
+	return body
 }
 
 // StepWriteOpts are the guards of a write to a step: the hash that the

@@ -39,6 +39,7 @@ type CommandValues struct {
 	Inputs map[string]string
 	Steps  map[string]map[string]any
 	Run    map[string]string
+	Item   any // the item of the loop that runs the step
 }
 
 // RenderedCommand is a command with each {{ }} part replaced. A secret is an
@@ -147,6 +148,9 @@ func (v CommandValues) text(scope, path string) (string, error) {
 		return RenderValue(val), err
 	case "run":
 		return v.Run[path], nil
+	case itemScope:
+		val, err := itemValue(v.Item, path, ErrCommandRef)
+		return RenderValue(val), err
 	}
 	return "", fmt.Errorf("%w: %s.%s is not a value that a step can read", ErrCommandRef, scope, path)
 }
@@ -165,6 +169,20 @@ func stepValue(steps map[string]map[string]any, ref string, missing error) (any,
 	}
 	if val == nil || part != "" {
 		return nil, fmt.Errorf("%w: step %s did not give %s", missing, id, ref)
+	}
+	return val, nil
+}
+
+// itemValue is the item of a loop, or one field of it. err wraps missing when
+// the item does not have it.
+func itemValue(item any, field string, missing error) (any, error) {
+	val := item
+	if field != "" {
+		obj, _ := item.(map[string]any)
+		val = obj[field]
+	}
+	if val == nil {
+		return nil, fmt.Errorf("%w: the item has no %s", missing, strings.TrimSuffix(itemScope+"."+field, "."))
 	}
 	return val, nil
 }
@@ -213,9 +231,9 @@ func (s *commandScan) template() {
 	part := strings.TrimSpace(s.text[s.i+2 : s.i+end])
 	scope, path, _ := strings.Cut(part, ".")
 	switch scope {
-	case "inputs", "steps", "run", "secrets":
+	case "inputs", "steps", "run", "secrets", itemScope:
 	default:
-		s.fault(CodeStepRef, "{{ "+part+" }} is not a value that a step can read; use inputs.<name>, steps.<id>.<field>, run.<key>, or secrets.<name>")
+		s.fault(CodeStepRef, "{{ "+part+" }} is not a value that a step can read; use inputs.<name>, steps.<id>.<field>, run.<key>, item.<field>, or secrets.<name>")
 	}
 	s.refs = append(s.refs, CommandRef{Scope: scope, Path: path, Start: s.i, End: s.i + end + 2, Quote: s.quote})
 	s.i += end + 1

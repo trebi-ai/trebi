@@ -1373,7 +1373,7 @@ func (r *stepRun) runValueCheck(ctx context.Context, st job.Step, row RunStep, s
 	ok, err := dispatch.EvalExpr(ctx, st.Match, sc.globals())
 	end := time.Now().UTC()
 	row.EndedAt, row.DurationMS = &end, end.Sub(row.StartedAt).Milliseconds()
-	row.Match = &MatchResult{Matched: ok, Vars: st.MatchVars(sc.Steps)}
+	row.Match = &MatchResult{Matched: ok, Vars: st.MatchVars(job.CommandValues{Inputs: sc.Inputs, Steps: sc.Steps, Run: sc.Run})}
 	red := r.svc.Redactor(r.run.ID)
 	for ref, v := range row.Match.Vars {
 		row.Match.Vars[ref] = trunc(red.String(v), matchCap)

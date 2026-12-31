@@ -13,13 +13,14 @@ import (
 // the two folders that a built-in name gives.
 type PromptValues struct {
 	StepInputs map[string]any
-	// Item is the item that a label names. Only the text of a label has it.
+	// Item is the item that a label names. A field that it does not have is
+	// empty. The item of a step in a loop is in Values.
 	Item                 any
 	Values               CommandValues
 	JobDir, WorkspaceDir string
 }
 
-// itemScope is the scope that reads the item of a label.
+// itemScope is the scope that reads the item of a label or of a loop.
 const itemScope = "item"
 
 // promptBuiltins are the names that the prompt of a step reads with no scope.
@@ -70,7 +71,7 @@ func PromptRefs(text string, extra ...string) ([]CommandRef, []Issue) {
 // not give is ErrCommandRef. A prompt cannot read a secret.
 func RenderPrompt(text string, v PromptValues) (string, error) {
 	var extra []string
-	if v.Item != nil {
+	if v.Item != nil || v.Values.Item != nil {
 		extra = append(extra, itemScope)
 	}
 	refs, issues := PromptRefs(text, extra...)
@@ -109,7 +110,7 @@ func (v PromptValues) part(ref CommandRef) (*string, error) {
 		s := RenderValue(val)
 		return &s, nil
 	}
-	if ref.Path != "" {
+	if ref.Path != "" || ref.Scope == itemScope && v.Values.Item != nil {
 		s, err := v.Values.text(ref.Scope, ref.Path)
 		return &s, err
 	}
@@ -132,30 +133,29 @@ func (v PromptValues) part(ref CommandRef) (*string, error) {
 // promptIssues checks the inline prompt of a Prompt step, or the question of
 // an ask step: the parts that a prompt cannot read, the names that no value gives, the names of its inputs
 // that a prompt uses, and on_exit, which a command step alone can use.
-func (s Step) promptIssues(i int, inputs Inputs) IssueList {
+func (s stepPlace) promptIssues(inputs Inputs) IssueList {
 	texts := s.texts()
 	if len(texts) == 0 {
 		return nil
 	}
-	at, label := stepPos(i, s.ID)
 	var out IssueList
 	add := func(key, code, sev, msg string) {
-		out = append(out, stepIssue(at, label, key, code, sev, msg))
+		out = append(out, stepIssue(s.at, s.label, key, code, sev, msg))
 	}
 	declared := map[string]bool{}
 	for _, in := range s.Inputs {
 		declared[in.Name] = true
-		if promptReserved[in.Name] {
+		if promptReserved[in.Name] || s.nested && in.Name == itemScope {
 			add("inputs."+in.Name, CodeStepInvalid, SeverityError, in.Name+" is a name that Trebi uses in a prompt; use another name for this input")
 		}
 	}
 	for _, t := range texts {
-		refs, issues := t.refs()
+		refs, issues := t.refs(s.nested)
 		for _, is := range issues {
 			add(t.key, is.Code, is.Severity, is.Message)
 		}
 		for _, ref := range refs {
-			if ref.Path != "" || declared[ref.Scope] || promptBuiltins[ref.Scope] || t.key == "label" && ref.Scope == itemScope {
+			if ref.Path != "" || declared[ref.Scope] || promptBuiltins[ref.Scope] || (s.nested || t.key == "label") && ref.Scope == itemScope {
 				continue
 			}
 			if _, ok := inputs.Get(ref.Scope); !ok {

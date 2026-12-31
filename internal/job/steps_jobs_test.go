@@ -95,6 +95,19 @@ func TestStepJobIssuesOutputRef(t *testing.T) {
 	if got := callIssues(t, "ops/flow", bad, texts); strings.Join(got, ";") != strings.Join(want, ";") {
 		t.Fatalf("issues = %v", got)
 	}
+	// A Job step in a loop has the same checks, and so has a step in a loop that reads a Job step.
+	loop := "---\nruntime: steps\nsteps:\n  - {id: pick, job: pick, inputs: {count: 3}}\n  - {id: each, for_each: run.events, steps: [" +
+		"{id: one, job: pick, inputs: {n: item.n}}, {id: tell, run: 'echo {{ steps.pick.nope }} {{ steps.one.title }} {{ steps.one.nope }}'}, {id: gone, job: nope}]}\n---\n"
+	want = []string{
+		"steps.tell.run step_output_unknown: ops/pick gives no output nope.",
+		"steps.one.inputs.n step_job_input: ops/pick has no input n.",
+		"steps.one.inputs step_job_required: ops/pick needs count.",
+		"steps.tell.run step_output_unknown: ops/pick gives no output nope.",
+		"steps.gone.job step_job_missing: no job ops/nope in this workspace.",
+	}
+	if got := callIssues(t, "ops/flow", loop, texts); strings.Join(got, ";") != strings.Join(want, ";") {
+		t.Fatalf("issues = %v", got)
+	}
 }
 
 // namedJob parses the JOB.md of the job name, as the index names it.

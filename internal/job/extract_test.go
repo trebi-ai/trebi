@@ -108,6 +108,14 @@ steps:
 		!strings.Contains(newJob(t, ex).Prompt, "{{title}} then {{collect_title}}") {
 		t.Errorf("inputs %s, step %v", got, stepNames(ex.StepInputs))
 	}
+	// A step in a loop passes the values of its item.
+	loop := "---\nruntime: steps\nsteps:\n  - {id: get, run: echo, outputs: {rows: {type: list}}}\n" +
+		"  - {id: each, for_each: steps.get.rows, steps: [{id: triage, prompt: \"{{ org }} {{ item.org }} {{ item.error }} {{ item }}\", inputs: {org: steps.get.rows.count}}]}\n---\n"
+	ex = extracted(t, loop, job.ExtractOpts{})
+	if got := fmt.Sprint(contracts(ex.Inputs)); got != "[org:integer! item_org:string! error:string! item:string!]" ||
+		fmt.Sprint(stepNames(ex.StepInputs)) != "[org=steps.get.rows.count item_org=item.org error=item.error item=<a literal>]" || ex.StepInputs[3].Value != "{{ item }}" {
+		t.Errorf("a step in a loop: inputs %s, step %+v", got, ex.StepInputs)
+	}
 	// A built-in name is taken: an input cannot take it.
 	ex = extracted(t, strings.ReplaceAll(src, "title", "job_dir"), job.ExtractOpts{})
 	if got := fmt.Sprint(contracts(ex.Inputs)); got != "[a_job_dir:string! collect_job_dir:string!]" {

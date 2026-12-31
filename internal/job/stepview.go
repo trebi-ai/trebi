@@ -30,6 +30,10 @@ type StepView struct {
 	Options    []string          `json:"options"`
 	Answer     string            `json:"answer"`
 	NoAnswer   NoAnswer          `json:"no_answer"`
+	ForEach    string            `json:"for_each,omitempty"`
+	Max        int               `json:"max,omitempty"`
+	OnItemFail ItemFail          `json:"on_item_fail,omitempty"`
+	Steps      []StepView        `json:"steps,omitempty"` // the steps of a loop; Index counts in the loop
 	Connection string            `json:"connection"`
 	Action     string            `json:"action"`
 	Harness    string            `json:"harness"`
@@ -83,8 +87,13 @@ func (j *Job) StepViews() []StepView {
 		}
 		uses[r.Step] = list
 	}
-	out := make([]StepView, 0, len(j.Steps))
-	for i, s := range j.Steps {
+	return j.views(j.Steps, uses)
+}
+
+// views are the views of one list of steps of the job.
+func (j *Job) views(steps Steps, uses map[string][]StepUse) []StepView {
+	out := make([]StepView, 0, len(steps))
+	for i, s := range steps {
 		v := StepView{
 			ID: s.ID, Index: i + 1, Name: s.Name, Type: s.Type(), Run: s.Run, Match: s.Match, Extract: s.Extract,
 			Prompt: s.Prompt, PromptFile: s.PromptFile, Job: s.Job, Harness: s.Harness.Name, Model: s.Model,
@@ -107,6 +116,9 @@ func (j *Job) StepViews() []StepView {
 		if r := s.Retry; !r.isZero() {
 			v.Retry = &r
 		}
+		if v.Type == StepEach {
+			v.ForEach, v.Max, v.OnItemFail, v.Steps = s.ForEach, s.MaxItems(), cmp.Or(s.OnItemFail, ItemFailContinue), j.views(s.Steps, uses)
+		}
 		out = append(out, v)
 	}
 	return out
@@ -116,10 +128,16 @@ func (j *Job) StepViews() []StepView {
 // condition rules of a step. It joins one part for each rule. jobOnFail is
 // the on_fail key of the job: a stop wakes the agent, or sends an alert
 // with on_fail: alert. steps are the steps of the job: they give the name of
-// a repaired step.
+// a repaired step and the loop of the step.
 func (s Step) RulesText(jobOnFail OnFail, steps Steps) string {
-	parts := []string{s.retryRule(), s.timeRule(), s.failRule(jobOnFail)}
+	_, loop, _ := steps.Find(s.ID)
+	nested := loop.Type() == StepEach
+	parts := []string{s.retryRule(), s.timeRule(), s.failRule(jobOnFail, nested)}
 	switch {
+	case s.Type() == StepEach && s.OnItemFail == ItemFailStop:
+		parts = []string{"Stops the run if an item fails"}
+	case s.Type() == StepEach:
+		parts = []string{"Goes on with the next item if one fails"}
 	case s.ChecksValue():
 		parts = parts[2:] // one try, with no process
 	case s.Type() == StepAsk:
@@ -128,11 +146,15 @@ func (s Step) RulesText(jobOnFail OnFail, steps Steps) string {
 			parts = append(parts, "Lets the next runs start while it waits")
 		}
 	}
-	if s.If != "" {
+	switch {
+	case s.If == "":
+	case nested && s.Always() && !strings.Contains(s.If, "failed("):
+		parts = append(parts, "Also when the item fails")
+	default:
 		parts = append(parts, s.ifRule())
 	}
 	if s.Repairs != "" {
-		target, _, _ := steps.Get(s.Repairs)
+		target, _, _ := steps.Find(s.Repairs)
 		parts = append(parts, "Only when "+cmp.Or(target.Name, s.Repairs)+" fails")
 	}
 	return strings.Join(parts, " · ")
@@ -192,14 +214,18 @@ func (s Step) timeRule() string {
 }
 
 // failRule is what happens after the step fails.
-func (s Step) failRule(jobOnFail OnFail) string {
+func (s Step) failRule(jobOnFail OnFail, nested bool) string {
 	switch {
+	case nested && s.Type() == StepCheck:
+		return "Else the item is Skipped"
 	case s.ChecksValue():
 		return "Else the run is Skipped, with no alert"
 	case s.Type() == StepCheck:
 		return "Goes on when the result is true. Else the run is Skipped."
 	case s.OnFail == OnFailContinue:
 		return "Goes on if it fails"
+	case nested:
+		return "Stops the item if it fails"
 	}
 	return "Stops the run if it fails, then " + s.afterStop(jobOnFail)
 }

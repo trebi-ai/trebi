@@ -2,6 +2,7 @@ package job
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"maps"
@@ -14,10 +15,12 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// StepPos says where a new or a moved step goes. To is "first" or "last"; the
-// zero value is last.
+// StepPos says where a new or a moved step goes. After and Before name a step
+// at the top or in a loop, and the step goes into the list of that step. To is
+// "first" or "last" in the list of the loop In, or at the top when In is
+// empty. The zero value is last at the top.
 type StepPos struct {
-	After, Before, To string
+	After, Before, To, In string
 }
 
 // StepsDoc is one JOB.md and the YAML node of its steps: sequence. start and
@@ -141,8 +144,9 @@ func NewStepID(name string, taken []string) string {
 	}
 }
 
-// Validate gives ErrStepEdit when more than one field is set or To has
-// another value than first and last.
+// Validate gives ErrStepEdit when more than one of After, Before, and To is
+// set, when In comes with After or Before, or when To has another value than
+// first and last.
 func (p StepPos) Validate() error {
 	set := 0
 	for _, s := range []string{p.After, p.Before, p.To} {
@@ -153,23 +157,91 @@ func (p StepPos) Validate() error {
 	switch {
 	case set > 1:
 		return fmt.Errorf("%w: give only one of after, before, and to", ErrStepEdit)
+	case p.In != "" && p.After+p.Before != "":
+		return fmt.Errorf("%w: after and before give the place in a loop too; remove in", ErrStepEdit)
 	case p.To != "" && p.To != "first" && p.To != "last":
 		return fmt.Errorf("%w: to must be first or last", ErrStepEdit)
 	}
 	return nil
 }
 
-// IDs lists the ids of the steps in file order.
+// IDs lists the ids of the steps and of the steps in each loop, in file order.
 func (d *StepsDoc) IDs() []string {
 	out := make([]string, 0, len(d.seq.Content))
 	for _, item := range d.seq.Content {
 		out = append(out, idText(mapValue(item, "id")))
+		if inner := stepsOf(item); inner != nil {
+			for _, n := range inner.Content {
+				out = append(out, idText(mapValue(n, "id")))
+			}
+		}
 	}
 	return out
 }
 
+// find gives the list that has the step id, at the top or in a loop, and the
+// position of the step in it. seq is nil for an unknown step.
+func (d *StepsDoc) find(id string) (seq *yaml.Node, i int) {
+	if _, i, ok := seqGet(d.seq.Content, id); ok {
+		return d.seq, i
+	}
+	for _, item := range d.seq.Content {
+		if inner := stepsOf(item); inner != nil {
+			if _, i, ok := seqGet(inner.Content, id); ok {
+				return inner, i
+			}
+		}
+	}
+	return nil, -1
+}
+
+// place gives the list and the position where pos puts a step.
+func (d *StepsDoc) place(pos StepPos) (seq *yaml.Node, i int, err error) {
+	if ref := cmp.Or(pos.After, pos.Before); ref != "" {
+		seq, i = d.find(ref)
+		if seq == nil {
+			return nil, 0, fmt.Errorf("%w: %s", ErrUnknownStep, ref)
+		}
+		if pos.After != "" {
+			i++
+		}
+		return seq, i, nil
+	}
+	seq = d.seq
+	if pos.In != "" {
+		item, _, ok := seqGet(d.seq.Content, pos.In)
+		if !ok {
+			return nil, 0, fmt.Errorf("%w: %s", ErrUnknownStep, pos.In)
+		}
+		if parseStep("", 0, item).Type() != StepEach {
+			return nil, 0, fmt.Errorf("%w: %s is not a For each step", ErrStepEdit, pos.In)
+		}
+		if seq = stepsOf(item); seq == nil {
+			seq = &yaml.Node{Kind: yaml.SequenceNode}
+			if i := mapIndex(item, "steps"); i >= 0 {
+				item.Content[i+1] = seq
+			} else if _, err := appendKey(item, "steps", seq); err != nil {
+				return nil, 0, err
+			}
+		}
+	}
+	if pos.To == "first" {
+		return seq, 0, nil
+	}
+	return seq, len(seq.Content), nil
+}
+
+// noLoop refuses a loop that goes into the list of another loop.
+func (d *StepsDoc) noLoop(st Step, seq *yaml.Node) error {
+	if seq != d.seq && st.Type() == StepEach {
+		return fmt.Errorf("%w: a For each step cannot be in another one", ErrStepEdit)
+	}
+	return nil
+}
+
 // Add puts one step at pos. A definition with no id gets the id of its
-// name. index is the 1-based position of the new step.
+// name, also in the steps of a loop. index is the 1-based position of the new
+// step in its list.
 func (d *StepsDoc) Add(def map[string]any, pos StepPos) (id string, index int, err error) {
 	if err = pos.Validate(); err != nil {
 		return "", 0, err
@@ -181,41 +253,61 @@ func (d *StepsDoc) Add(def map[string]any, pos StepPos) (id string, index int, e
 	if node.Kind != yaml.MappingNode {
 		return "", 0, fmt.Errorf("%w: a step is a map of keys such as id and run", ErrStepEdit)
 	}
-	st := parseStep(len(d.seq.Content), node)
-	if len(st.faults) > 0 {
-		return "", 0, fmt.Errorf("%w: %s", ErrStepEdit, faultText(st.faults[0]))
+	st := parseStep("", len(d.seq.Content), node)
+	taken := d.IDs()
+	for _, s := range (Steps{st}).All() {
+		if len(s.faults) > 0 {
+			return "", 0, fmt.Errorf("%w: %s", ErrStepEdit, faultText(s.faults[0]))
+		}
 	}
-	if id = st.ID; id == "" {
-		id = NewStepID(st.Name, d.IDs())
+	if err := st.newID(&taken); err != nil {
+		return "", 0, err
 	}
-	if !stepIDRe.MatchString(id) {
-		return "", 0, fmt.Errorf("%w: the id must start with a lowercase letter, use lowercase letters, digits, and _ only, and have at most 40 characters", ErrStepEdit)
+	for i := range st.Steps {
+		if err := st.Steps[i].newID(&taken); err != nil {
+			return "", 0, err
+		}
 	}
-	if slices.Contains(d.IDs(), id) {
-		return "", 0, fmt.Errorf("%w: %s", ErrStepExists, id)
+	seq, at, err := d.place(pos)
+	if err == nil {
+		err = d.noLoop(st, seq)
 	}
-	at, err := insertAt(d.seq.Content, pos)
 	if err != nil {
 		return "", 0, err
 	}
-	st.ID = id
 	item, err := st.yamlNode()
 	if err != nil {
 		return "", 0, err
 	}
-	d.seq.Content = slices.Insert(d.seq.Content, at, item)
-	return id, at + 1, nil
+	seq.Content = slices.Insert(seq.Content, at, item)
+	return st.ID, at + 1, nil
+}
+
+// newID checks the id of a new step, or makes one of its name. taken are the
+// ids of the job; the id goes into it.
+func (s *Step) newID(taken *[]string) error {
+	if s.ID == "" {
+		s.ID = NewStepID(s.Name, *taken)
+	}
+	if !stepIDRe.MatchString(s.ID) {
+		return fmt.Errorf("%w: the id must start with a lowercase letter, use lowercase letters, digits, and _ only, and have at most 40 characters", ErrStepEdit)
+	}
+	if slices.Contains(*taken, s.ID) {
+		return fmt.Errorf("%w: %s", ErrStepExists, s.ID)
+	}
+	*taken = append(*taken, s.ID)
+	return nil
 }
 
 // Set changes the keys of one step in place. A key is a top-level key of a
 // step or a dotted key: retry.<k>, inputs.<name>, or env.<name>. A nil value
 // removes the key. It gives the keys whose value changed, in name order.
 func (d *StepsDoc) Set(id string, set map[string]any) ([]string, error) {
-	_, i, ok := seqGet(d.seq.Content, id)
-	if !ok {
+	seq, i := d.find(id)
+	if seq == nil {
 		return nil, fmt.Errorf("%w: %s", ErrUnknownStep, id)
 	}
-	item := d.seq.Content[i]
+	item := seq.Content[i]
 	changed := []string{}
 	for _, key := range slices.Sorted(maps.Keys(set)) {
 		did, err := setStepKey(item, key, set[key])
@@ -229,20 +321,20 @@ func (d *StepsDoc) Set(id string, set map[string]any) ([]string, error) {
 	return changed, nil
 }
 
-// Remove takes one step out of the list.
+// Remove takes one step out of its list.
 func (d *StepsDoc) Remove(id string) error {
-	_, i, ok := seqGet(d.seq.Content, id)
-	if !ok {
+	seq, i := d.find(id)
+	if seq == nil {
 		return fmt.Errorf("%w: %s", ErrUnknownStep, id)
 	}
-	d.seq.Content = slices.Delete(d.seq.Content, i, i+1)
+	seq.Content = slices.Delete(seq.Content, i, i+1)
 	return nil
 }
 
-// Move puts an existing step at pos. index is its 1-based position.
+// Move puts an existing step at pos. index is its 1-based position in its list.
 func (d *StepsDoc) Move(id string, pos StepPos) (int, error) {
-	_, i, ok := seqGet(d.seq.Content, id)
-	if !ok {
+	seq, i := d.find(id)
+	if seq == nil {
 		return 0, fmt.Errorf("%w: %s", ErrUnknownStep, id)
 	}
 	if err := pos.Validate(); err != nil {
@@ -251,13 +343,19 @@ func (d *StepsDoc) Move(id string, pos StepPos) (int, error) {
 	if pos.After == id || pos.Before == id {
 		return 0, fmt.Errorf("%w: a step cannot move after or before itself", ErrStepEdit)
 	}
-	item := d.seq.Content[i]
-	rest := slices.Delete(slices.Clone(d.seq.Content), i, i+1)
-	at, err := insertAt(rest, pos)
+	item := seq.Content[i]
+	to, at, err := d.place(pos)
+	if err == nil {
+		err = d.noLoop(parseStep("", 0, item), to)
+	}
 	if err != nil {
 		return 0, err
 	}
-	d.seq.Content = slices.Insert(rest, at, item)
+	seq.Content = slices.Delete(seq.Content, i, i+1)
+	if to == seq && at > i {
+		at--
+	}
+	to.Content = slices.Insert(to.Content, at, item)
 	return at + 1, nil
 }
 
@@ -316,7 +414,7 @@ func (e StepEdit) Apply(data []byte) (after []byte, res StepEditResult, err erro
 	case StepOpSet:
 		res.Changed, err = d.Set(e.Step, e.Set)
 	case StepOpRemove:
-		_, i, _ := seqGet(d.seq.Content, e.Step)
+		_, i := d.find(e.Step)
 		res.Index, err = i+1, d.Remove(e.Step)
 	case StepOpMove:
 		res.Index, err = d.Move(e.Step, e.Pos)
@@ -411,23 +509,12 @@ func seqGet(content []*yaml.Node, id string) (*yaml.Node, int, bool) {
 	return nil, -1, false
 }
 
-// insertAt gives the position where pos puts a step in content.
-func insertAt(content []*yaml.Node, pos StepPos) (int, error) {
-	switch {
-	case pos.To == "first":
-		return 0, nil
-	case pos.After != "":
-		if _, i, ok := seqGet(content, pos.After); ok {
-			return i + 1, nil
-		}
-		return 0, fmt.Errorf("%w: %s", ErrUnknownStep, pos.After)
-	case pos.Before != "":
-		if _, i, ok := seqGet(content, pos.Before); ok {
-			return i, nil
-		}
-		return 0, fmt.Errorf("%w: %s", ErrUnknownStep, pos.Before)
+// stepsOf gives the list of the steps of a loop, or nil.
+func stepsOf(item *yaml.Node) *yaml.Node {
+	if n := mapValue(item, "steps"); n != nil && n.Kind == yaml.SequenceNode {
+		return n
 	}
-	return len(content), nil
+	return nil
 }
 
 // setStepKey sets one key of a step mapping and reports whether the value
@@ -581,8 +668,10 @@ func checkValue(m map[string]any) error {
 	if err != nil {
 		return err
 	}
-	if st := parseStep(0, n); len(st.faults) > 0 {
-		return errors.New(faultText(st.faults[0]))
+	for _, st := range (Steps{parseStep("", 0, n)}).All() {
+		if len(st.faults) > 0 {
+			return errors.New(faultText(st.faults[0]))
+		}
 	}
 	return nil
 }
@@ -629,8 +718,9 @@ func nodeText(n *yaml.Node) string {
 	return buf.String()
 }
 
-// changedSteps lists the ids of the steps whose text differs between two
-// files, in the order of the new file. A file that is no step job counts
+// changedSteps lists the ids of the steps whose text or loop differs between
+// two files, in the order of the new file. A change in a step of a loop does
+// not list the loop. A file that is no step job counts
 // as a file with no steps.
 func changedSteps(before, after []byte) []string {
 	old, new := stepTexts(before), stepTexts(after)
@@ -657,16 +747,25 @@ func stepOrder(data []byte) []string {
 	return d.IDs()
 }
 
-// stepTexts gives the YAML text of each step of a file by id.
+// stepTexts gives the YAML text of each step of a file by id. The text of a
+// loop has none of its steps, and the text of a step in a loop starts with
+// the id of the loop.
 func stepTexts(data []byte) map[string]string {
 	out := map[string]string{}
 	d, err := ParseStepsDoc(data)
 	if err != nil {
 		return out
 	}
-	for _, item := range d.seq.Content {
-		if node, err := parseStep(0, item).yamlNode(); err == nil {
-			out[idText(mapValue(item, "id"))] = nodeText(node)
+	add := func(loop string, s Step) {
+		s.Steps = nil
+		if node, err := s.yamlNode(); err == nil {
+			out[s.ID] = loop + "\n" + nodeText(node)
+		}
+	}
+	for _, s := range parseSteps("", d.seq) {
+		add("", s)
+		for _, n := range s.Steps {
+			add(s.ID, n)
 		}
 	}
 	return out
