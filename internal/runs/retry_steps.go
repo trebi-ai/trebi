@@ -238,9 +238,15 @@ func (s *Service) FailedRunForQueue(ctx context.Context, queueID string) (string
 
 // SeedErr reports whether rows can start a new run of steps at start: each
 // step before it has a final row, or failed and goes on. Else it is
-// ErrStepNotDone, which names the first step that cannot.
+// ErrStepNotDone, which names the first step that cannot. A start such as
+// cause@3 also needs the steps before it in item 3.
 func SeedErr(steps job.Steps, start string, rows []RunStep) error {
-	return seedErr(stepsBefore(steps, start), latestRows(rows))
+	latest := latestRows(rows)
+	loop, item := loopOf(steps, start)
+	if item == 0 {
+		return seedErr(stepsBefore(steps, start), latest)
+	}
+	return errors.Join(seedErr(stepsBefore(steps, loop.ID), latest), seedErr(stepsBefore(itemPlan(StepRunPlan{}, loop, item).Steps, start), latest))
 }
 
 // stepsBefore gives the steps of the plan before start.

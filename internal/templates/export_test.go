@@ -68,7 +68,7 @@ func TestExportStepJob(t *testing.T) {
 		t.Fatal(err)
 	}
 	tpl, err := LoadFS(b.Tree, "steps")
-	if err != nil || len(tpl.JobNamed("j").Steps) != 12 {
+	if err != nil || len(tpl.JobNamed("j").Steps) != 13 {
 		t.Fatalf("template %+v, %v", tpl, err)
 	}
 }

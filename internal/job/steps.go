@@ -314,6 +314,19 @@ func (j *Job) StepRefs() []StepRef {
 	return out
 }
 
+// ItemRefs lists each value of the item that the step reads: item, or
+// item.<field>.
+func (s Step) ItemRefs() []string {
+	var out []string
+	refs, _ := s.refs()
+	for _, r := range refs {
+		if ref := strings.TrimSuffix(itemScope+"."+r.path, "."); r.scope == itemScope && !slices.Contains(out, ref) {
+			out = append(out, ref)
+		}
+	}
+	return out
+}
+
 // Type reads the type of the step from its keys. Empty when no key gives a type.
 func (s Step) Type() StepType {
 	switch {

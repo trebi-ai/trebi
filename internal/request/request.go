@@ -224,9 +224,14 @@ func BuildRunOutputsPath(id, step string, try int) string {
 	return withQuery("/v1/runs/"+url.PathEscape(id)+"/outputs", q)
 }
 
-// BuildRunStepsPath builds GET /v1/runs/{id}/steps.
-func BuildRunStepsPath(id string) string {
-	return "/v1/runs/" + url.PathEscape(id) + "/steps"
+// BuildRunStepsPath builds GET /v1/runs/{id}/steps?item=. An item above 0
+// reads the steps of that item of a For each step.
+func BuildRunStepsPath(id string, item int) string {
+	q := map[string]string{}
+	if item > 0 {
+		q["item"] = strconv.Itoa(item)
+	}
+	return withQuery("/v1/runs/"+url.PathEscape(id)+"/steps", q)
 }
 
 // BuildRunStepLogPath builds GET /v1/runs/{id}/steps/{step}/log. try 0 is
@@ -3096,11 +3101,13 @@ func BuildJobChangeUndo(job, workspace, change string) HTTPRequest {
 
 // StepTest is the body of POST /v1/jobs/{name}/steps/{id}/test. The inputs
 // of the step come from Inputs, from the past run FromRun, or from the
-// steps before it with RunEarlier. Show prints what the step starts with
-// and runs nothing. WaitMS waits for the test to end, 60000 at most.
+// steps before it with RunEarlier. Item is the item of FromRun for a step of a
+// For each step; 0 is the first. Show prints what the step starts with and runs
+// nothing. WaitMS waits for the test to end, 60000 at most.
 type StepTest struct {
 	Inputs     map[string]any `json:"inputs,omitempty"`
 	FromRun    string         `json:"from_run,omitempty"`
+	Item       int            `json:"item,omitempty"`
 	RunEarlier bool           `json:"run_earlier,omitempty"`
 	Show       bool           `json:"show,omitempty"`
 	WaitMS     int            `json:"wait_ms,omitempty"`

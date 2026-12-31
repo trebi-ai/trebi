@@ -150,6 +150,11 @@ func (s *Service) StepViews(ctx context.Context, run *Run, item int) ([]RunStepV
 		if data := latest[st.ID].ItemData; data != nil {
 			out[i].ItemsTotal = data.Total
 		}
+		for _, row := range mine {
+			if row.Item > 0 && row.Waiting {
+				out[i].RequestID, out[i].Waiting = row.RequestID, true
+			}
+		}
 	}
 	return out, nil
 }

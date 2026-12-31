@@ -628,7 +628,7 @@ func (r *reader) jobSpec() request.JobSpec {
 
 // stepPos reads the position keys of a step write.
 func (r *reader) stepPos() request.StepPos {
-	return request.StepPos{After: r.str("after"), Before: r.str("before"), To: r.str("to")}
+	return request.StepPos{After: r.str("after"), Before: r.str("before"), To: r.str("to"), In: r.str("in")}
 }
 
 // stepWrite reads the job, the workspace, and the guards of a step write.
@@ -965,7 +965,9 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 			"outputs": act("GET /v1/runs/{id}/outputs", Input{"id": "01ABC", "step": "triage"}, func(r *reader) request.HTTPRequest {
 				return mcpGet(request.BuildRunOutputsPath(r.reqStr("id"), r.str("step"), r.int("try")))
 			}),
-			"steps":    idGet("GET /v1/runs/{id}/steps", "id", "01ABC", request.BuildRunStepsPath),
+			"steps": actSamples("GET /v1/runs/{id}/steps", Input{"id": "01ABC"}, []Input{{"id": "01ABC", "item": 3.0}}, func(r *reader) request.HTTPRequest {
+				return mcpGet(request.BuildRunStepsPath(r.reqStr("id"), r.int("item")))
+			}),
 			"step_log": bound(act("GET /v1/runs/{id}/steps/{step}/log", Input{"id": "01ABC", "step": "upload"}, jobStepLogAction), true),
 			"message": actSamples("POST /v1/runs/{id}/message", Input{"id": "01ABC", "text": "ship it"}, []Input{{"id": "01ABC", "attachments": []any{"upl_01ABC"}}}, func(r *reader) request.HTTPRequest {
 				id := r.reqStr("id")
@@ -1098,6 +1100,11 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 						"outputs": map[string]any{"rows": map[string]any{"type": "list"}}}},
 					{"name": "nightly-sync", "definition": map[string]any{"id": "news", "connection": "notify", "action": "send",
 						"inputs": map[string]any{"title": "The sync is done", "text": "{{ steps.dump.size }} rows", "urgent": true}}},
+					{"name": "nightly-sync", "definition": map[string]any{"id": "each", "for_each": "steps.dump.tickets", "label": "{{ item.title }}",
+						"max": 20.0, "on_item_fail": "continue", "steps": []any{
+							map[string]any{"id": "cause", "prompt": "Find the cause of {{ item.error }}.", "outputs": map[string]any{"text": map[string]any{"type": "string"}}},
+						}}},
+					{"name": "nightly-sync", "definition": map[string]any{"id": "save", "run": "./save.sh {{ item.id }} {{ steps.cause.text }}"}, "in": "each"},
 				},
 				func(r *reader) request.HTTPRequest {
 					def := r.obj("definition")
@@ -1124,12 +1131,12 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				return request.BuildJobStepRemove(name, ws, step, confirm, o)
 			}),
 			"step_move": actSamples("POST /v1/jobs/{name}/steps/{id}/move", Input{"name": "nightly-sync", "step": "prune", "after": "upload"},
-				[]Input{{"name": "nightly-sync", "step": "prune", "before": "dump"}, {"name": "nightly-sync", "step": "prune", "to": "last"}},
+				[]Input{{"name": "nightly-sync", "step": "prune", "before": "dump"}, {"name": "nightly-sync", "step": "prune", "to": "last"}, {"name": "nightly-sync", "step": "prune", "in": "each", "to": "first"}},
 				func(r *reader) request.HTTPRequest {
 					step := r.reqStr("step")
 					pos := r.stepPos()
 					if pos == (request.StepPos{}) {
-						return r.fail(errors.New("give after, before, or to"))
+						return r.fail(errors.New("give after, before, to, or in"))
 					}
 					name, ws, o := r.stepWrite()
 					return request.BuildJobStepMove(name, ws, step, pos, o)
@@ -1155,6 +1162,7 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 			"step_test": actSamples("POST /v1/jobs/{name}/steps/{id}/test", Input{"name": "nightly-sync", "step": "upload", "show": true},
 				[]Input{
 					{"name": "nightly-sync", "step": "upload", "from_run": "01ABC"},
+					{"name": "nightly-sync", "step": "cause", "from_run": "01ABC", "item": 3.0},
 					{"name": "nightly-sync", "step": "upload", "run_earlier": true},
 					{"name": "nightly-sync", "step": "upload", "inputs": map[string]any{"path": "/tmp/dump.sql"}},
 				}, jobStepTestAction),
@@ -3458,7 +3466,7 @@ func jobStepLogAction(r *reader) request.HTTPRequest {
 func jobStepTestAction(r *reader) request.HTTPRequest {
 	v := r.reqStrs("name", "step")
 	return request.BuildJobStepTest(v[0], r.str("workspace"), v[1], request.StepTest{
-		FromRun: r.str("from_run"), Inputs: r.obj("inputs"), RunEarlier: r.flag("run_earlier"), Show: r.flag("show"),
+		FromRun: r.str("from_run"), Item: r.int("item"), Inputs: r.obj("inputs"), RunEarlier: r.flag("run_earlier"), Show: r.flag("show"),
 		WaitMS: r.int("wait_ms"),
 	})
 }

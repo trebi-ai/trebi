@@ -403,6 +403,10 @@ func TestEachStepApproval(t *testing.T) {
 	for _, decision := range []requests.Decision{requests.DecisionReject, requests.DecisionApprove} {
 		id := waitAsked(t, req, run.ID).ID
 		ids = append(ids, id)
+		views, err := p.svc.StepViews(context.Background(), run, 0)
+		if err != nil || !views[1].Waiting || views[1].RequestID != id {
+			t.Fatalf("the loop does not show the wait: %+v (%v)", views, err)
+		}
 		answerAs(t, req, id, requests.FormAnswer{Decision: decision})
 	}
 	waitTerminal(t, p.svc, run.ID)
@@ -411,7 +415,7 @@ func TestEachStepApproval(t *testing.T) {
 	if !reflect.DeepEqual(items, want) || ids[0] == ids[1] {
 		t.Fatalf("items %q, requests %v", items, ids)
 	}
-	if calls := act.done(); len(calls) != 1 || calls[0].Step.ID != "act@2" || calls[0].Input["title"] != "Blue" {
+	if calls := act.done(); len(calls) != 1 || calls[0].Step.ID != "act@2" || calls[0].Input["title"] != "Blue" || calls[0].Item != "Item 2" {
 		t.Fatalf("calls: %+v", calls)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -94,6 +95,17 @@ func TestJobStepAddBody(t *testing.T) {
 			map[string]any{"id": "again", "run": "./errors-old.sh", "repairs": "errors"},
 			nil,
 		},
+		{
+			[]string{"--for-each", "steps.new.items", "--label", "{{ item.org }}", "--max", "20", "--on-item-fail", "stop", "--steps", `[{"id":"cause","run":"./cause.sh"}]`},
+			map[string]any{"id": "each", "for_each": "steps.new.items", "label": "{{ item.org }}", "max": 20, "on_item_fail": "stop",
+				"steps": []any{map[string]any{"id": "cause", "run": "./cause.sh"}}},
+			nil,
+		},
+		{
+			[]string{"--run", "./tell.sh", "--in", "each", "--first"},
+			map[string]any{"id": "tell", "run": "./tell.sh"},
+			map[string]any{"in": "each", "to": "first"},
+		},
 	} {
 		args := []string{"job", "step", "add", "ops/nightly"}
 		if id, ok := tc.def["id"]; ok {
@@ -123,6 +135,7 @@ func TestJobStepAddBody(t *testing.T) {
 		{"job", "step", "add", "ops/nightly", "x", "--output", "count=strange"},
 		{"job", "step", "add", "ops/nightly", "x", "--retry", "11", "--run", "echo"},
 		{"job", "step", "add", "ops/nightly", "x", "--run", "echo", "--after", "a", "--first"},
+		{"job", "step", "add", "ops/nightly", "x", "--for-each", "run.events", "--steps", "cause"},
 	} {
 		*calls = nil
 		if _, err := runCLI(t, client, args...); err == nil || len(daemonCalls(calls)) != 0 {
@@ -134,6 +147,35 @@ func TestJobStepAddBody(t *testing.T) {
 	out, err = runCLI(t, client, "job", "step", "add", "ops/nightly", "upload", "--run", "./upload.sh", "--json")
 	if err != nil || !strings.Contains(out, `"action": "step_add"`) || !strings.Contains(out, `"change_id": ""`) || len(daemonCalls(calls)) != 1 {
 		t.Fatalf("json: %v\n%s", err, out)
+	}
+}
+
+// TestLoopSteps: a list of steps numbers the steps of a loop, and the steps of
+// a run show each item. --item reads the steps of one item.
+func TestLoopSteps(t *testing.T) {
+	client, calls := stepServer(t, func(c stepCall) (int, string) {
+		if strings.HasPrefix(c.path, "/v1/jobs") {
+			return ok(`{"job":"ops/nightly","steps":[{"id":"new","index":1},{"id":"each","index":2,"type":"each","steps":[{"id":"cause","index":1},{"id":"tell","index":2}]}]}`)
+		}
+		return ok(`{"run_id":"01A","steps":[{"step":"each","index":2,"type":"each","status":"failed","tries":[{"try":1}],"items_total":5,"items":[` +
+			`{"item":1,"name":"Acme","status":"ok","duration_ms":3000},{"item":2,"name":"Blue","status":"failed","at_step":"Find the cause","error":"exit 1"}]}]}`)
+	})
+	out, err := runCLI(t, client, "job", "step", "list", "ops/nightly")
+	if err != nil || !regexp.MustCompile(`(?s)2 .*each.*2\.1 .*cause.*2\.2 .*tell`).MatchString(out) {
+		t.Fatalf("step list: %v\n%s", err, out)
+	}
+	out, err = runCLI(t, client, "runs", "steps", "01A")
+	if err != nil || !regexp.MustCompile(`(?s)item 1 Acme .*ok .*item 2 Blue .*failed .*at Find the cause: exit 1.*3 items left out`).MatchString(out) {
+		t.Fatalf("run steps: %v\n%s", err, out)
+	}
+	*calls = nil
+	if _, err := runCLI(t, client, "runs", "steps", "01A", "--item", "2"); err != nil || daemonCalls(calls)[0].path != "/v1/runs/01A/steps?item=2" {
+		t.Fatalf("run steps of an item: %v %+v", err, daemonCalls(calls))
+	}
+	*calls = nil
+	if _, err := runCLI(t, client, "job", "step", "test", "ops/nightly", "tell", "--from-run", "01A", "--item", "2", "--json"); err != nil ||
+		fmt.Sprint(daemonCalls(calls)[0].body) != "map[from_run:01A item:2]" {
+		t.Fatalf("test of an item: %v %+v", err, daemonCalls(calls))
 	}
 }
 
@@ -204,11 +246,13 @@ func TestJobStepTestFollow(t *testing.T) {
 			w.Header().Set("Content-Type", "text/event-stream")
 			_, _ = fmt.Fprintf(w, "data: {\"seq\":1,\"topic\":\"run.updated\",\"entity\":\"run\",\"id\":%q,\"attrs\":{\"status\":\"complete\",\"end_reason\":\"result\"}}\n\n", id)
 		case strings.HasSuffix(r.URL.Path, "/steps"):
+			items := `{"item":1,"name":"Acme","status":"ok","duration_ms":3000},{"item":2,"name":"Blue","status":"running","at_step":"tell"}`
 			ask := `"status":"running","request_id":"01REQ","waiting":true,"tries":[{"try":1,"status":"running"}]`
 			if reads++; reads > 1 {
 				ask = `"status":"ok","summary":"Approve","request_id":"01REQ","tries":[{"try":1,"status":"ok"}]`
+				items = strings.Replace(items, `"running"`, `"failed","error":"exit 1"`, 1)
 			}
-			_, _ = fmt.Fprintf(w, `{"run_id":%q,"runtime":"steps","help":null,"steps":[{"step":"upload","index":1,"type":"command","status":"ok","duration_ms":300,"max_tries":1,"tries":[{"try":1,"status":"ok"}]},{"step":"ask","index":2,"type":"ask",%s}]}`, id, ask)
+			_, _ = fmt.Fprintf(w, `{"run_id":%q,"runtime":"steps","help":null,"steps":[{"step":"upload","index":1,"type":"command","status":"ok","duration_ms":300,"max_tries":1,"tries":[{"try":1,"status":"ok"}]},{"step":"ask","index":2,"type":"ask",%s},{"step":"each","index":3,"type":"each","status":"running","tries":[{"try":1,"status":"running"}],"items":[%s]}]}`, id, ask, items)
 		case strings.HasSuffix(r.URL.Path, id):
 			status := "running"
 			if r.URL.Query().Get("wait_ms") != "" {
@@ -226,7 +270,7 @@ func TestJobStepTestFollow(t *testing.T) {
 	if err != nil || *code != -1 {
 		t.Fatalf("follow: exit %d err %v\n%s", *code, err, out)
 	}
-	for _, want := range []string{"Started test " + id + " of step upload.\n", "✓ 1 upload 300ms\n", "… 2 ask waits for you: trebi request show 01REQ\n", "✓ 2 ask Approve\n", "run " + id + " status=complete\n"} {
+	for _, want := range []string{"Started test " + id + " of step upload.\n", "✓ 1 upload 300ms\n", "… 2 ask waits for you: trebi request show 01REQ\n", "✓ 2 ask Approve\n", "✓ 3 each item 1 Acme 3s\n", "✕ 3 each item 2 Blue at tell: exit 1\n", "run " + id + " status=complete\n"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("the output lacks %q:\n%s", want, out)
 		}

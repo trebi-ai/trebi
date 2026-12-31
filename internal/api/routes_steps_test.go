@@ -163,6 +163,30 @@ func TestJobStepsCRUD(t *testing.T) {
 		t.Fatalf("remove: %d %v", code, body)
 	}
 
+	// A loop: a step goes into it, moves out of it, and has the same routes.
+	add(map[string]any{"definition": map[string]any{"id": "each", "for_each": "run.events", "steps": []any{map[string]any{"id": "one", "run": "echo"}}}}, nil)
+	if body := add(map[string]any{"definition": map[string]any{"id": "two", "run": "echo {{ item.text }}"}}, map[string]any{"in": "each"}); body["index"] != float64(2) {
+		t.Fatalf("add in a loop: %v", body)
+	}
+	if code, body, _ = a.call(t, "POST", root+"/two/move", map[string]any{"in": "each", "to": "first"}); code != http.StatusOK || body["index"] != float64(1) {
+		t.Fatalf("move in a loop: %d %v", code, body)
+	}
+	if code, body, _ = a.call(t, "PATCH", root+"/two", map[string]any{"set": map[string]any{"name": "Two"}}); code != http.StatusOK || body["step"] != "two" {
+		t.Fatalf("set in a loop: %d %v", code, body)
+	}
+	if code, one, _ = a.call(t, "GET", root+"/two", nil); code != http.StatusOK || one["name"] != "Two" || one["index"] != float64(1) {
+		t.Fatalf("get in a loop: %d %v", code, one)
+	}
+	if code, body, _ = a.call(t, "DELETE", root+"/two?confirm=1", nil); code != http.StatusOK {
+		t.Fatalf("remove in a loop: %d %v", code, body)
+	}
+	if code, body, _ = a.call(t, "POST", root+"/each/move", map[string]any{"in": "each"}); code != http.StatusBadRequest {
+		t.Fatalf("a loop in itself: %d %v", code, body)
+	}
+	if code, body, _ = a.call(t, "DELETE", root+"/each?confirm=1", nil); code != http.StatusOK {
+		t.Fatalf("remove the loop: %d %v", code, body)
+	}
+
 	code, body, _ = a.call(t, "DELETE", root+"/prune_old_copies?confirm=1&note=not+needed", nil)
 	if code != http.StatusOK || body["action"] != "step_remove" || body["step"] != "prune_old_copies" || body["index"] != float64(1) {
 		t.Fatalf("remove: %d %v", code, body)
@@ -1264,6 +1288,95 @@ func TestStepTestRunEarlier(t *testing.T) {
 // TestStepShowTested: step_show gives the name and the type of each value of
 // the last good test, also of a value that the step does not declare. A step
 // with no good test gives none.
+// TestStepTestLoop tests a loop, and a step of a loop, for one item. The
+// printed line of a step names the values that it read.
+func TestStepTestLoop(t *testing.T) {
+	a := newStepAPI(t)
+	a.stepJob(t, "loop", `---
+runtime: steps
+steps:
+  - id: new
+    run: echo '{"day":"monday","items":[{"org":"Acme"},{"org":"Blue"}]}'
+    outputs: {items: {type: list}, day: {type: string}}
+  - id: each
+    for_each: steps.new.items
+    label: "{{ item.org }}"
+    steps:
+      - id: cause
+        run: 'echo "{\"title\":\"$TREBI_STEP_ID\"}"'
+        outputs: {title: {type: string}}
+      - id: tell
+        if: item.org != ""
+        run: echo {{ item.org }} {{ steps.cause.title }} {{ steps.new.day }}
+---
+`)
+	a.stepJob(t, "onevents", `---
+runtime: steps
+steps:
+  - {id: each, for_each: run.events, steps: [{id: tell, run: "echo {{ item.sender }}"}]}
+---
+`)
+	_, m, _ := a.call(t, "POST", "/v1/jobs/ops%2Floop/run", map[string]any{"workspace": a.wsID})
+	past := fmt.Sprint(m["id"])
+	if done := a.waitRunEnded(t, past); done["status"] != "complete" {
+		t.Fatalf("the past run ends %v", done)
+	}
+	for _, tc := range []struct {
+		job, step string
+		body      map[string]any
+		printed   string // by the tested step
+		missing   string
+		err       string
+	}{
+		{job: "loop", step: "tell", body: map[string]any{"from_run": past, "item": 2}, printed: "Blue cause@2 monday"},
+		{job: "loop", step: "tell", body: map[string]any{"from_run": past}, printed: "Acme cause@1 monday"},
+		{job: "loop", step: "tell", body: map[string]any{"run_earlier": true}, printed: "Acme cause@1 monday"},
+		{job: "loop", step: "tell", body: map[string]any{"inputs": map[string]any{"item.org": "Cora", "steps.cause.title": "x", "steps.new.day": "friday"}}, printed: "Cora x friday"},
+		{job: "loop", step: "each", body: map[string]any{"from_run": past}, printed: "Acme cause@1 monday"},
+		{job: "onevents", step: "each", body: map[string]any{"inputs": map[string]any{"item.sender": "Ann"}}, printed: "Ann"},
+		{job: "onevents", step: "tell", body: map[string]any{"inputs": map[string]any{"item": map[string]any{"sender": "Bob"}}}, printed: "Bob"},
+		{job: "loop", step: "tell", body: map[string]any{}, missing: "[steps.cause.title steps.new.day item.org]"},
+		{job: "loop", step: "each", body: map[string]any{}, missing: "[steps.new.items steps.new.day]"},
+		{job: "onevents", step: "each", body: map[string]any{}, missing: "[item.sender]"},
+		{job: "onevents", step: "tell", body: map[string]any{"run_earlier": true}, err: "a test has no events"},
+		{job: "loop", step: "tell", body: map[string]any{"from_run": past, "item": 3}, err: "has no item 3"},
+		{job: "loop", step: "new", body: map[string]any{"from_run": past, "item": 1}, err: "item is the number"},
+		{job: "loop", step: "tell", body: map[string]any{"item": 1}, err: "item is the number"},
+	} {
+		code, m := a.stepTest(t, tc.job, tc.step, tc.body)
+		if tc.printed == "" {
+			details, _ := m["error"].(map[string]any)["details"].(map[string]any)
+			if code != http.StatusBadRequest || !strings.Contains(errMsg(m), tc.err) || tc.missing != "" && fmt.Sprint(details["missing"]) != tc.missing {
+				t.Errorf("%s %v: %d %v", tc.step, tc.body, code, m)
+			}
+			continue
+		}
+		run, _ := m["run"].(map[string]any)
+		if code != http.StatusCreated || run["role"] != "test" || run["from_step"] != tc.step {
+			t.Errorf("%s %v: %d %v", tc.step, tc.body, code, m)
+			continue
+		}
+		id := fmt.Sprint(run["id"])
+		done := a.waitRunEnded(t, id)
+		b, err := os.ReadFile(home.RunStepOutPath(id, "tell@1", 1))
+		if done["status"] != "complete" || err != nil || strings.TrimSpace(string(b)) != tc.printed {
+			t.Errorf("%s %v: ends %v, prints %q (%v), want %q", tc.step, tc.body, done["status"], b, err, tc.printed)
+		}
+	}
+	// The show mode keeps the shape of the command when no source gives a value.
+	_, m = a.stepTest(t, "loop", "tell", map[string]any{"show": true, "inputs": map[string]any{"steps.new.day": "friday"}})
+	if got := fmt.Sprint(m["command"]); !strings.Contains(got, "{{ item.org }}") || !strings.Contains(got, "friday") || m["if_result"] != false && m["if_result"] != nil {
+		t.Errorf("show with no item: %v", m)
+	}
+	// The form offers the values of the last test of a step of a loop.
+	_, m = a.stepTest(t, "loop", "cause", map[string]any{})
+	a.waitRunEnded(t, fmt.Sprint(m["run"].(map[string]any)["id"]))
+	_, m, _ = a.call(t, "GET", "/v1/jobs/ops%2Floop/steps/cause", nil)
+	if tested, _ := m["tested"].(map[string]any); fmt.Sprint(m["index"]) != "1" || tested["title"] == nil {
+		t.Errorf("the last test of a step of a loop: %v", m)
+	}
+}
+
 func TestStepShowTested(t *testing.T) {
 	a := newStepAPI(t)
 	out := filepath.Join(t.TempDir(), "out.json")

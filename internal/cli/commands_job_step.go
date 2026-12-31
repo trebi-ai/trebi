@@ -78,7 +78,7 @@ func jobStepSubcommand() *cli.Command {
 				Flags: stepWriteFlags(true), Action: runJobStepRemove,
 			},
 			{
-				Name: "move", Usage: "move a step", ArgsUsage: "<job> <step> (--after <step> | --before <step> | --first | --last)",
+				Name: "move", Usage: "move a step", ArgsUsage: "<job> <step> (--after <step> | --before <step> | --in <step> | --first | --last)",
 				Flags: stepMoveFlags(), Action: runJobStepMove,
 			},
 			{
@@ -112,8 +112,9 @@ func jobStepSubcommand() *cli.Command {
 // stepTestFlags are the flags of a step test.
 func stepTestFlags() []cli.Flag {
 	return []cli.Flag{
-		&cli.StringSliceFlag{Name: "input", Usage: "a value of the step: an input name of the step, steps.<id>.<field>, or an input name of the job, as KEY=VALUE (repeatable)"},
+		&cli.StringSliceFlag{Name: "input", Usage: "a value of the step: an input name of the step, steps.<id>.<field>, item.<field> in a --for-each step, or an input name of the job, as KEY=VALUE (repeatable)"},
 		&cli.StringFlag{Name: "from-run", Usage: "take the steps before this step from this run"},
+		&cli.IntFlag{Name: "item", Usage: "the item of --from-run, for a step of a --for-each step; the first by default"},
 		&cli.BoolFlag{Name: "run-earlier", Usage: "run the steps before this step first"},
 		&cli.BoolFlag{Name: "show", Usage: "print what the step starts with; nothing runs"},
 		&cli.BoolFlag{Name: "follow", Aliases: []string{"f"}, Usage: "after the start: print progress until the test ends; the exit code follows runs watch"},
@@ -152,7 +153,13 @@ func stepMoveFlags() []cli.Flag {
 		&cli.StringFlag{Name: "before", Usage: "put the step before this step"},
 		&cli.BoolFlag{Name: "first", Usage: "put the step first"},
 		&cli.BoolFlag{Name: "last", Usage: "put the step last"},
+		stepInFlag(),
 	)
+}
+
+// stepInFlag is the For each step that a step goes into.
+func stepInFlag() cli.Flag {
+	return &cli.StringFlag{Name: "in", Usage: "put the step into this --for-each step: last, or first with --first"}
 }
 
 // stepChangeFlags are the flags of the change commands. status adds the
@@ -180,7 +187,11 @@ func stepAddFlags() []cli.Flag {
 		&cli.StringSliceFlag{Name: "option", Usage: "an answer to pick from, for --ask; give at least two (repeatable)"},
 		&cli.StringFlag{Name: "options-from", Usage: "the list of an earlier step with the options of --ask: steps.<id>.<list>"},
 		&cli.StringFlag{Name: "items", Usage: "the list of an earlier step: the person approves or rejects each item of --ask"},
-		&cli.StringFlag{Name: "label", Usage: "the name of an item of --items, for example '{{ item.title }}'"},
+		&cli.StringFlag{Name: "label", Usage: "the name of an item of --items or --for-each, for example '{{ item.title }}'"},
+		&cli.StringFlag{Name: "for-each", Usage: "the list of an earlier step, or run.events: run --steps for each item, one after the other"},
+		&cli.StringFlag{Name: "steps", Usage: "the steps of --for-each as a JSON list; they can read item.<field>. Add more with --in"},
+		&cli.IntFlag{Name: "max", Usage: "the most items of --for-each that one run takes, 1 to 500; 50 by default"},
+		&cli.StringFlag{Name: "on-item-fail", Usage: "continue (default) or stop: what --for-each does when an item fails"},
 		&cli.StringSliceFlag{Name: "field", Usage: "a text that the person can change, name or name=label: of each item of --items, or the --input with this name (repeatable)"},
 		&cli.StringSliceFlag{Name: "long-field", Usage: "a --field with more than one line, name or name=label (repeatable)"},
 		&cli.StringFlag{Name: "answer", Usage: "text: the person types the answer to --ask; the default is approve or reject"},
@@ -207,6 +218,7 @@ func stepAddFlags() []cli.Flag {
 		&cli.StringFlag{Name: "after", Usage: "put the step after this step"},
 		&cli.StringFlag{Name: "before", Usage: "put the step before this step"},
 		&cli.BoolFlag{Name: "first", Usage: "put the step first"},
+		stepInFlag(),
 	)
 }
 
@@ -246,9 +258,15 @@ func runJobStepList(_ context.Context, c *cli.Command) error {
 		return err
 	}
 	tbl := newTable(outWriter(c), []string{"#", "ID", "Type", "Name", "Rules"})
-	for _, s := range body.Steps {
-		tbl.AppendRow(table.Row{s.Index, s.ID, dash(string(s.Type)), dash(s.Name), dash(s.Rules)})
+	var add func(prefix string, steps []job.StepView)
+	add = func(prefix string, steps []job.StepView) {
+		for _, s := range steps {
+			num := prefix + strconv.Itoa(s.Index)
+			tbl.AppendRow(table.Row{num, s.ID, dash(string(s.Type)), dash(s.Name), dash(s.Rules)})
+			add(num+".", s.Steps)
+		}
 	}
+	add("", body.Steps)
 	renderTable(tbl)
 	return nil
 }
@@ -291,7 +309,7 @@ func stepShowLines(s job.StepView) [][2]string {
 	lines := [][2]string{
 		{"id", s.ID}, {"index", strconv.Itoa(s.Index)}, {"name", s.Name}, {"type", string(s.Type)}, {"run", s.Run},
 		{"match", s.Match}, {"extract", s.Extract}, {"prompt", s.Prompt}, {"prompt_file", s.PromptFile}, {"job", s.Job},
-		{"job_agent", s.JobAgent}, {"ask", s.Ask}, {"items", s.Items}, {"label", s.Label}, {"fields", jsonText(s.Fields)}, {"options", jsonText(s.Options)}, {"options_from", s.OptionsFrom},
+		{"job_agent", s.JobAgent}, {"ask", s.Ask}, {"items", s.Items}, {"for_each", s.ForEach}, {"label", s.Label}, {"max", itemsMax(s)}, {"on_item_fail", string(s.OnItemFail)}, {"steps", strings.Join(stepNames(s.Steps), ", ")}, {"fields", jsonText(s.Fields)}, {"options", jsonText(s.Options)}, {"options_from", s.OptionsFrom},
 		{"answer", s.Answer}, {"no_answer", string(s.NoAnswer)}, {"while_waiting", string(s.WhileWaiting)}, {"connection", s.Connection}, {"action", s.Action}, {"harness", s.Harness}, {"model", s.Model}, {"timeout", s.Timeout},
 		{"on_fail", string(s.OnFail)}, {"if", s.If}, {"repairs", s.Repairs}, {"rules", s.Rules},
 	}
@@ -309,6 +327,23 @@ func stepShowLines(s job.StepView) [][2]string {
 		}
 	}
 	return out
+}
+
+// itemsMax is the most items of a For each step, or "".
+func itemsMax(s job.StepView) string {
+	if s.Max == 0 {
+		return ""
+	}
+	return strconv.Itoa(s.Max)
+}
+
+// stepNames lists the ids of the steps.
+func stepNames(steps []job.StepView) []string {
+	ids := make([]string, len(steps))
+	for i, s := range steps {
+		ids[i] = s.ID
+	}
+	return ids
 }
 
 // stepUsedBy lists the steps that read a value of the step, with the fields.
@@ -358,10 +393,16 @@ func runJobStepAdd(_ context.Context, c *cli.Command) error {
 	if err := client.GetJSON(request.BuildJobStepsListPath(name, workspaceFlag(c)), &steps); err != nil {
 		return err
 	}
-	fmt.Fprintf(outWriter(c), "Added step %s (%d of %d).\n", out.Step, out.Index, len(steps.Steps))
+	list, in := steps.Steps, ""
+	for _, s := range steps.Steps {
+		if slices.Contains(stepNames(s.Steps), out.Step) {
+			list, in = s.Steps, " of step "+s.ID
+		}
+	}
+	fmt.Fprintf(outWriter(c), "Added step %s (%d of %d%s).\n", out.Step, out.Index, len(list), in)
 	outputs := sortedKeys(def["outputs"])
-	if def["ask"] != nil || def["connection"] == job.RecordsConnector {
-		st := job.Step{Ask: c.String("ask"), Items: c.String("items"), Fields: askFields(c), Connection: c.String("connection"), Action: c.String("action")}
+	if def["ask"] != nil || def["for_each"] != nil || def["connection"] == job.RecordsConnector {
+		st := job.Step{Ask: c.String("ask"), ForEach: c.String("for-each"), Items: c.String("items"), Fields: askFields(c), Connection: c.String("connection"), Action: c.String("action")}
 		for _, out := range st.Gives() {
 			outputs = append(outputs, out.Name)
 		}
@@ -374,7 +415,7 @@ func runJobStepAdd(_ context.Context, c *cli.Command) error {
 
 // stepPos reads the position flags of a step add or move.
 func stepPos(c *cli.Command) (request.StepPos, error) {
-	pos := request.StepPos{After: c.String("after"), Before: c.String("before")}
+	pos := request.StepPos{After: c.String("after"), Before: c.String("before"), In: c.String("in")}
 	switch {
 	case c.Bool("first"):
 		pos.To = "first"
@@ -395,11 +436,21 @@ func stepDefinition(c *cli.Command) (map[string]any, error) {
 		"prompt-file": "prompt_file", "job": "job", "harness": "harness", "model": "model", "timeout": "timeout",
 		"if": "if", "on-fail": "on_fail", "cwd": "cwd", "ask": "ask", "answer": "answer", "no-answer": "no_answer",
 		"items": "items", "label": "label", "options-from": "options", "while-waiting": "while_waiting",
-		"connection": "connection", "action": "action", "repairs": "repairs",
+		"connection": "connection", "action": "action", "repairs": "repairs", "for-each": "for_each", "on-item-fail": "on_item_fail",
 	} {
 		if v := c.String(flag); v != "" {
 			def[key] = v
 		}
+	}
+	if c.IsSet("max") {
+		def["max"] = c.Int("max")
+	}
+	if text := c.String("steps"); text != "" {
+		var steps []any
+		if err := json.Unmarshal([]byte(text), &steps); err != nil {
+			return nil, fmt.Errorf("--steps: want a JSON list of steps: %w", err)
+		}
+		def["steps"] = steps
 	}
 	if check := c.String("check"); check != "" {
 		if def["match"] == nil {
@@ -603,7 +654,7 @@ func runJobStepRemove(_ context.Context, c *cli.Command) error {
 func runJobStepMove(_ context.Context, c *cli.Command) error {
 	name, step := c.Args().Get(0), c.Args().Get(1)
 	if name == "" || step == "" {
-		return fmt.Errorf("usage: trebi job step move <job> <step> (--after <step> | --before <step> | --first | --last)")
+		return fmt.Errorf("usage: trebi job step move <job> <step> (--after <step> | --before <step> | --in <step> | --first | --last)")
 	}
 	pos, err := stepPos(c)
 	if err != nil || pos == (request.StepPos{}) {
@@ -810,7 +861,7 @@ func runJobStepTest(ctx context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	t := request.StepTest{Inputs: inputs, FromRun: c.String("from-run"), RunEarlier: c.Bool("run-earlier"), Show: c.Bool("show")}
+	t := request.StepTest{Inputs: inputs, FromRun: c.String("from-run"), Item: c.Int("item"), RunEarlier: c.Bool("run-earlier"), Show: c.Bool("show")}
 	req := request.BuildJobStepTest(name, workspaceFlag(c), step, t)
 	if t.Show {
 		return stepTestPreview(c, client, req)

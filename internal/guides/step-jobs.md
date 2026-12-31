@@ -1,7 +1,7 @@
 ---
 topic: step-jobs
 title: Step jobs
-description: Make a job of steps, write a command step, keep only new items, check a value, ask a person between two steps, use a connection, test one step, read a failed try, retry from a step, and keep or undo a change.
+description: Make a job of steps, write a command step, keep only new items, check a value, do the same steps for each item of a list, ask a person between two steps, use a connection, test one step, read a failed try, retry from a step, and keep or undo a change.
 ---
 
 # Step jobs
@@ -12,7 +12,7 @@ A step job is a job with a list of steps in place of a prompt. Trebi runs the st
 
 A step job has the top-level `steps:` key in `JOB.md`. It has no prompt and no `harness:`. The body of the file is notes for a person.
 
-A step has one of six types:
+A step has one of seven types:
 
 | Type | Keys | What it does |
 |---|---|---|
@@ -22,6 +22,7 @@ A step has one of six types:
 | job | `job` | starts a job of the workspace and waits for its outputs |
 | ask | `ask` | asks a person, and the run waits for the answer |
 | action | `connection` and `action` | does one action of a connection, sends a message, or uses a table of the job (`connection: records`), with no agent and no command |
+| each | `for_each` and `steps` | does the same steps for each item of a list, one item after the other |
 
 A step can declare `outputs:`. A later step reads them as `steps.<id>.<field>` in `inputs:`, in `if:`, and in `{{ }}`. A step reads also the inputs of the job (`inputs.<name>`), and `run.id`, `run.date`, and `run.job`. A step reads only the steps before it.
 
@@ -112,6 +113,51 @@ steps:
 - A records step has fixed outputs. It takes no `outputs:`.
 
 **A check on a value.** A step with `match:` and no command reads the steps before it, with the same rules as `if:`. It starts no process and has one try. When the match is false, the run ends as `skipped`, with no alert.
+
+### Do the same steps for each item
+
+This step runs its own steps one time for each item of a list. When the work on one item fails, the run goes on with the next item, and a retry does only the failed items.
+
+```yaml
+  - id: each
+    name: Handle each problem
+    for_each: steps.keep.items
+    label: "{{ item.org }}"
+    max: 20
+    on_item_fail: continue
+    steps:
+      - id: cause
+        prompt: "Find the cause of {{ item.error }}."
+        outputs:
+          side: {type: string, enum: [platform, customer]}
+          text: {type: string, required: true}
+      - id: tell
+        connection: notify
+        action: send
+        inputs: {title: "A problem at {{ item.org }}", text: steps.cause.text, urgent: true}
+      - id: remember
+        connection: records
+        action: save
+        inputs: {table: error_alerts, key: [org, error], values: {org: item.org, error: item.error, side: steps.cause.side}}
+```
+
+```bash
+trebi job step add error-triage each --for-each steps.keep.items --label "{{ item.org }}" --max 20 --steps '[{"id":"cause","run":"./cause.sh {{ item.error }}","outputs":{"text":{"type":"string"}}}]'
+trebi job step add error-triage remember --connection records --action save --input table=error_alerts --input 'key=["error"]' --input 'values={"error":"item.error"}' --in each
+trebi job step move error-triage tidy --in each --first
+```
+
+- `for_each` is a list of an earlier step (`steps.<id>.<list>`), or `run.events`: the events that started the run. A run with no event has an empty list. An empty list is no error.
+- A step in it reads `item.<field>`, or `item` for a list of plain values. It also reads the steps before the loop, and the earlier steps of the same item. An event has the fields `event_id`, `connector`, `received_at`, `sender`, `room`, `room_name`, `thread`, `text`, `summary`, `vars`, and `raw`.
+- `label` names an item in the run. With no `label`, the name is "Item 1".
+- `max` is the most items that one run takes, 1 to 500. The default is 50. The run says how many items it left out.
+- A failed step ends its item. A step with `on_fail: continue` goes on in the item. A false check ends the item as skipped. `on_item_fail: stop` does not start the next items after a failed item.
+- The loop fails when an item failed, with the text "1 of 3 items failed". Add `on_fail: continue` to the loop to let the run go on.
+- The loop gives `done` and `failed` (the numbers of items) and `results`: one `{name, state, outputs}` for each item. A later step reads `steps.each.results`, and not a step in the loop.
+- When a step in the loop needs a login, the loop stops there. Each next item would fail with the same missing login.
+- A loop holds no other loop and no ask step. An action in the state `ask` works: each item asks for its own approval, and the question names the item.
+
+Save each item as the last step of the loop, as `remember` does. Then an item that fails is not saved, and the next run finds it again. A save after the loop does not know which items worked.
 
 ### A last step that always runs
 
@@ -440,7 +486,7 @@ A test runs one saved step. There is no draft: apply your change to the step fir
 
 The values of the step come from one of three sources:
 
-- The values that you give with `--input`. A key is an input name of the step, a full reference `steps.<id>.<field>`, or an input name of the job. A value for `steps.<id>.<field>` must fit the type of that output.
+- The values that you give with `--input`. A key is an input name of the step, a full reference `steps.<id>.<field>`, `item.<field>` for a step in a loop, or an input name of the job. A value for `steps.<id>.<field>` must fit the type of that output.
 - The rows of a past run of the job, with `--from-run`.
 - The steps before the step. They run first with `--run-earlier`.
 
@@ -449,6 +495,8 @@ Give `--from-run` or `--run-earlier`, not both. When a value has no source, the 
 **A test runs the step for real.** A step that sends mail or writes a file does so in a test too.
 
 A test is a run with the role `test`. It is not in the run counts, it sends no alert, and it wakes no agent. Its cost stays on the job. Trebi keeps the newest 20 tests of each job. A paused job can be tested. The step runs also when its `if:` is false. The first line of its log says so.
+
+A test of a loop runs its first item only. A test of a step in a loop runs that step for one item: the first, or the one that `--item` names in the run of `--from-run`. A test has no events, so a loop over `run.events` needs `--from-run` or `--input item.<field>=<value>`.
 
 A test of an action step does the action for real. `--show` says whether the action changes data and whether it is `on`, `ask`, or `off`.
 
@@ -481,9 +529,13 @@ trebi runs steps <run>
 trebi runs logs <run> --step upload --try 2
 trebi runs logs <run> --step upload --try 2 --output
 trebi runs logs <run> --step upload --follow
+trebi runs steps <run> --item 3
+trebi runs logs <run> --step cause@3
 ```
 
-`runs steps` lists each step with its status and its tries. A try holds its exit code, its end reason, its error, and the start of its printed output. The end reasons of a try are `exit`, `timeout`, `output`, `match`, `spawn`, `lost`, `kill`, `no_match`, `if`, `bypass`, `child`, `access`, `login`, `answered`, `rejected`, `no_answer`, and `no_items`. The last four are of an ask step. `answered`, `rejected`, and `no_answer` are also of an action step that needs an approval. With `login`, a person must log in (see "Read a page behind a login"). With `access`, `refused` names the connection that the job does not have.
+A loop step has one line for each item. `--item 3` lists the steps of item 3, and `cause@3` is the step `cause` of item 3.
+
+`runs steps` lists each step with its status and its tries. A try holds its exit code, its end reason, its error, and the start of its printed output. The end reasons of a try are `exit`, `timeout`, `output`, `match`, `spawn`, `lost`, `kill`, `no_match`, `if`, `bypass`, `child`, `access`, `login`, `answered`, `rejected`, `no_answer`, `no_items`, and `items`. `items` is of a loop with a failed item. The four before it are of an ask step. `answered`, `rejected`, and `no_answer` are also of an action step that needs an approval. With `login`, a person must log in (see "Read a page behind a login"). With `access`, `refused` names the connection that the job does not have.
 
 `runs logs --step` prints the log of one try. `--try 2` selects the second try. With no `--try`, you get the last try. `--output` prints the printed output in place of the log. `--follow` prints each new line until the run ends.
 
@@ -495,6 +547,8 @@ trebi runs retry <run>
 ```
 
 The steps before `upload` do not run again. The new run copies their final rows (status `copied`) and their outputs. The step `upload` and the steps after it run with the current job file. With no `--from`, a failed step run starts again at the step that failed. "Run from here" in the UI does the same on the newest run that reached the step.
+
+A retry at a loop does only the items that did not end well: `trebi runs retry <run> --from each`. It copies each item that is done or skipped and that has the same value in the new list. A failed item goes on at its failed step. An action of a failed item with an unknown end runs again, so it can happen two times. When the loop ended well, all items run again. A retry cannot start at a step in a loop.
 
 ## Changes by agents
 

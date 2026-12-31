@@ -127,6 +127,13 @@ func TestGateAskCarriesCall(t *testing.T) {
 	if q := ask.asks[2]; q.Summary != "To: a@x.com\n"+strings.Repeat("é", 150)+"..." || q.Call.Text != strings.Repeat("é", 300) {
 		t.Fatalf("long text: summary %q", q.Summary)
 	}
+	// A call for one item of a list names the item.
+	if _, err := ops.Call(ctx, connectors.CallOpts{Connection: "gmail-work", Operation: "search", RunID: "run_1", Agent: true, Item: "Acme"}); err == nil {
+		t.Fatal("a call for an item needs no approval")
+	}
+	if q := ask.asks[3]; q.Title != "Search mail from Gmail for Acme?" {
+		t.Fatalf("title = %q", q.Title)
+	}
 }
 
 func TestOperations(t *testing.T) {

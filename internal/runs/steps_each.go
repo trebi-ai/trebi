@@ -49,7 +49,7 @@ func itemPlan(plan StepRunPlan, loop job.Step, item int) StepRunPlan {
 	for i := range p.Steps {
 		p.Steps[i].ID = job.ItemStepID(p.Steps[i].ID, item)
 	}
-	if t := plan.Loop; t != nil && plan.tests(loop) {
+	if t := plan.Loop; t != nil && t.Step != "" && plan.tests(loop) {
 		p.Test, p.StopAfter = true, job.ItemStepID(t.Step, item)
 		if !t.Earlier {
 			p.StartAt = p.StopAfter

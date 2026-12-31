@@ -195,7 +195,7 @@ func (s *Service) WithApprovals(granted func() bool) *Service {
 // inputs. With live, it asks each MCP server that a step uses for its tools.
 // Without live, it knows the tools of the last answer only.
 func (s *Service) StepActionIssues(ctx context.Context, wsID, name string, j *job.Job, live bool) job.IssueList {
-	if j == nil || !slices.ContainsFunc(j.Steps, func(st job.Step) bool { return st.Type() == job.StepAction }) {
+	if j == nil || !slices.ContainsFunc(j.Steps.All(), func(st job.Step) bool { return st.Type() == job.StepAction }) {
 		return nil
 	}
 	names := slices.Clone(j.Connectors)
@@ -206,7 +206,7 @@ func (s *Service) StepActionIssues(ctx context.Context, wsID, name string, j *jo
 		}
 	}
 	var out job.IssueList
-	for _, st := range j.Steps {
+	for _, st := range j.Steps.All() {
 		// A step with a missing key has an issue of the file.
 		if st.Type() != job.StepAction || st.Connection == "" || st.Action == "" {
 			continue

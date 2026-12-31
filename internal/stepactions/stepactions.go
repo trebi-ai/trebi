@@ -136,7 +136,7 @@ func (s *Service) call(ctx context.Context, c runs.ActionCall, a connectors.Step
 	who := caller(c.Run)
 	opts := connectors.CallOpts{
 		Workspace: c.Run.Workspace, Connection: a.ID, Operation: a.Op.Name, Input: c.Input,
-		RunID: c.Run.ID, Agent: true, Caller: &who, MaxOutput: maxOutput, StepRequestID: c.RequestID,
+		RunID: c.Run.ID, Agent: true, Caller: &who, MaxOutput: maxOutput, StepRequestID: c.RequestID, Item: c.Item,
 	}
 	do := s.Operations.CallTool
 	if !a.Tool {

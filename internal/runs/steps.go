@@ -196,11 +196,12 @@ type StepRunPlan struct {
 	Loop *LoopTest `json:"loop,omitempty"`
 }
 
-// LoopTest is a test of one step of a loop for one item. Earlier runs the
-// steps before it in the loop too, for the first item of the list.
+// LoopTest is a test of a loop with the item Item, or of its one step Step.
+// Earlier runs the steps before Step in the loop too, for the first item of
+// the list.
 type LoopTest struct {
 	Item    any    `json:"item,omitempty"`
-	Step    string `json:"step"`
+	Step    string `json:"step,omitempty"`
 	Earlier bool   `json:"earlier,omitempty"`
 }
 

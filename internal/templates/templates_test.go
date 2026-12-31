@@ -232,6 +232,10 @@ steps:
     fields: [{name: draft, label: 'Text for {{input.goal}}', multiline: true}]
     while_waiting: release
   - {id: pick, ask: 'Which one?', options: steps.rows.rows}
+  - id: each
+    for_each: steps.rows.rows
+    label: '{{agent_title}} {{ item.name }}'
+    steps: [{id: work, run: 'echo {{ item.name }}', cwd: sub, env: {MODE: full}}]
 outputs:
   size: {type: integer}
 on_fail: agent`
@@ -247,9 +251,17 @@ func TestLoadStepJob(t *testing.T) {
 		types = append(types, s.Type())
 	}
 	want := []job.StepType{job.StepCommand, job.StepCheck, job.StepPrompt, job.StepAction, job.StepAction, job.StepAsk, job.StepJob,
-		job.StepAction, job.StepAction, job.StepAction, job.StepAsk, job.StepAsk}
+		job.StepAction, job.StepAction, job.StepAction, job.StepAsk, job.StepAsk, job.StepEach}
 	if !reflect.DeepEqual(types, want) || j.Prompt != "Notes." || j.OnFail != job.OnFailAgent || len(j.Outputs) != 1 {
 		t.Fatalf("types %v job %+v", types, j)
+	}
+	// A person sees all that a step of a loop runs with.
+	views := StepViews(&job.Job{Steps: j.Steps})
+	if in := views[len(views)-1].Steps; len(in) != 1 || in[0].Run != "echo {{ item.name }}" || in[0].Cwd != "sub" || in[0].Env["MODE"] != "full" {
+		t.Fatalf("the view of the loop: %+v", in)
+	}
+	if b, err := json.Marshal(views[len(views)-1]); err != nil || strings.Count(string(b), `"cwd":"sub"`) != 1 {
+		t.Fatalf("the JSON of the loop: %s (%v)", b, err)
 	}
 	snap, err := encodeSnapshot(tpl)
 	if err != nil {
@@ -268,6 +280,9 @@ func TestLoadStepJob(t *testing.T) {
 
 func TestLoadStepJobRejects(t *testing.T) {
 	step := func(keys string) string { return "steps:\n  - {id: a, " + keys + "}" }
+	loop := func(keys string) string {
+		return "steps:\n  - {id: each, for_each: run.events, steps: [{id: a, " + keys + "}]}"
+	}
 	for name, tc := range map[string]struct{ fm, path, msg string }{
 		"placeholder in run":      {step("run: 'echo {{input.goal}}'"), "steps.a.run", "{{input.goal}} does not work here; use an input of the step"},
 		"placeholder in match":    {step("run: x, match: 'stdout == \"{{agent_title}}\"'"), "steps.a.match", "use an input of the step"},
@@ -290,6 +305,12 @@ func TestLoadStepJobRejects(t *testing.T) {
 		"unknown step":            {step("run: x, inputs: {v: steps.b.size}"), "steps.a.inputs.v", "step a: reads a value from step b, which is not in this job"},
 		"unlisted connection":     {step("connection: notion, action: send"), "steps.a.connection", `step a: the connection "notion" is not in the connectors`},
 		"job not in the template": {step("job: gone"), "steps.a.job", `step a: the job "gone" is not in this template`},
+		"loop: placeholder":       {loop("run: 'echo {{input.goal}}'"), "steps.a.run", "use an input of the step"},
+		"loop: secret in run":     {loop("run: 'echo {{ secrets.KEY }}'"), "steps.a.run", "cannot read the secret KEY"},
+		"loop: secret in env":     {loop("run: x, env: {A: 'secret:KEY'}"), "steps.a.env.A", "cannot read the secret KEY"},
+		"loop: prompt file":       {loop("prompt_file: p.md"), "steps.a.prompt_file", "cannot read a prompt file"},
+		"loop: connection":        {loop("connection: notion, action: send"), "steps.a.connection", "is not in the connectors"},
+		"loop: job":               {loop("job: gone"), "steps.a.job", "is not in this template"},
 		"unknown step key":        {step("run: x, color: red"), "steps.a.color", "step a: "},
 		"output with no step":     {step("run: x") + "\noutputs: {v: {type: string}}", "outputs.v", "no step gives this output"},
 		"no step":                 {"steps: []", "steps", "add a step"},
@@ -318,6 +339,7 @@ func TestRenderSteps(t *testing.T) {
 		{ID: "b", Prompt: "Do {{input.goal}} for {{agent_title}}."},
 		{ID: "c", Ask: "{{input.goal}} or {{input.gone}}?", Inputs: job.StepInputs{{Name: "x", Value: "{{input.goal}}"}},
 			Label: "{{agent_title}} {{ item.name }}", Fields: []job.AskField{{Name: "x", Label: "{{agent_title}}"}}},
+		{ID: "d", ForEach: "run.events", Steps: job.Steps{{ID: "e", Run: "echo {{input.goal}}"}, {ID: "f", Prompt: "Do {{input.goal}}."}}},
 	}
 	got, undeclared := RenderSteps(steps, RenderVars{
 		Inputs: map[string]string{"goal": "{{input.gone}}"}, AgentTitle: "Ann", Declared: map[string]bool{"goal": true},
@@ -330,6 +352,9 @@ func TestRenderSteps(t *testing.T) {
 	}
 	if got[2].Label != "Ann {{ item.name }}" || got[2].Fields[0].Label != "Ann" || steps[2].Fields[0].Label != "{{agent_title}}" {
 		t.Errorf("label %q, fields %+v, source %+v", got[2].Label, got[2].Fields, steps[2].Fields)
+	}
+	if in := got[3].Steps; in[0].Run != "echo {{input.goal}}" || in[1].Prompt != "Do {{input.gone}}." || steps[3].Steps[1].Prompt != "Do {{input.goal}}." {
+		t.Errorf("the steps of a loop %+v, source %+v", in, steps[3].Steps)
 	}
 	if !reflect.DeepEqual(undeclared, []string{"gone"}) {
 		t.Errorf("undeclared %v", undeclared)

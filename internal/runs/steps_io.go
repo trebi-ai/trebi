@@ -12,7 +12,6 @@ import (
 	"os"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/home"
@@ -55,18 +54,16 @@ const (
 var ErrStepUnknown = errors.New("runs: unknown step")
 
 // PreviewStep is the pure form of prepareTry: it renders the command and the
-// input of a step, with seed as the outputs of the steps before it, and runs
-// nothing.
-func PreviewStep(j *job.Job, stepID string, seed StepSeed, inputs map[string]string, runID string) (StepPreview, error) {
-	st, _, ok := j.Steps.Get(stepID)
+// input of a step from the values v, and runs nothing.
+func PreviewStep(j *job.Job, stepID string, v job.CommandValues) (StepPreview, error) {
+	st, _, ok := j.Steps.Find(stepID)
 	switch {
 	case !j.IsSteps():
 		return StepPreview{}, ErrNotSteps
 	case !ok:
 		return StepPreview{}, ErrStepUnknown
 	}
-	in, err := renderStep(st, job.StdinValues{Inputs: inputs, Declared: j.Inputs, Steps: seed,
-		Run: map[string]string{"id": runID, "date": time.Now().Format(time.DateOnly), "job": j.Name}})
+	in, err := renderStep(st, job.StdinValues{Inputs: v.Inputs, Declared: j.Inputs, Steps: v.Steps, Run: v.Run, Item: v.Item})
 	if err != nil {
 		return StepPreview{}, err
 	}
@@ -134,11 +131,11 @@ func jsonOutputs(b []byte) (obj map[string]any, reason string) {
 // TestedOutputs gives the output types of the values that the last good test
 // of a step printed, also of those that the step does not declare. It reads the
 // redacted copy. A prompt prints nothing, so its outputs count. A test of
-// another action does not count.
+// another action does not count. A test of a step of a loop runs item 1.
 func (s *Service) TestedOutputs(ctx context.Context, jobID string, st job.Step) (map[string]string, error) {
-	row, err := scanStep(s.st.DB().QueryRowContext(ctx, stepCols+` FROM run_steps WHERE step_id = ? AND status = ?
+	row, err := scanStep(s.st.DB().QueryRowContext(ctx, stepCols+` FROM run_steps WHERE step_id IN (?, ?) AND status = ?
 		AND run_id IN (SELECT id FROM runs WHERE job_id = ? AND role = ? AND from_step = ?) ORDER BY run_id DESC, try DESC LIMIT 1`,
-		st.ID, StepOK, jobID, RoleTest, st.ID))
+		st.ID, job.ItemStepID(st.ID, 1), StepOK, jobID, RoleTest, st.ID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	} else if err != nil {
@@ -148,11 +145,11 @@ func (s *Service) TestedOutputs(ctx context.Context, jobID string, st job.Step) 
 	if err != nil {
 		return nil, err
 	}
-	was, _, _ := plan.Steps.Get(st.ID)
+	was, _, _ := plan.Steps.Find(st.ID)
 	if was.Type() != st.Type() || was.Connection != st.Connection || was.Action != st.Action {
 		return nil, nil
 	}
-	out := fileHead(home.RunStepOutPath(row.RunID, st.ID, row.Try), stepexec.DefaultParseCap)
+	out := fileHead(home.RunStepOutPath(row.RunID, row.StepID, row.Try), stepexec.DefaultParseCap)
 	values, _ := jsonOutputs(out)
 	if was.OutputMode() == job.OutputText {
 		exit := 0
