@@ -179,16 +179,16 @@ func (s *Service) stepFileIssues(ctx context.Context, row JobRow, data []byte, c
 		return job.IssueList{{Path: "steps", Code: job.CodeStepInvalid, Severity: job.SeverityError, Message: err.Error()}}, err
 	}
 	j.Name, j.Owner, j.WorkspaceID = row.Name, job.OwnerOf(row.Name), row.WorkspaceID
-	return slices.Concat(j.Issues(false), j.StepJobIssues(s.StepJobs(ctx, j.WorkspaceID)), s.stepActionErrors(ctx, j, changed)), nil
+	return slices.Concat(j.Issues(false), j.StepJobIssues(s.StepJobs(ctx, j.WorkspaceID)), s.stepActionErrors(ctx, j, changed, true)), nil
 }
 
 // stepActionErrors gives the errors of the action steps of j that are in
 // changed. A nil changed means each step.
-func (s *Service) stepActionErrors(ctx context.Context, j *job.Job, changed []string) job.IssueList {
+func (s *Service) stepActionErrors(ctx context.Context, j *job.Job, changed []string, live bool) job.IssueList {
 	if s.stepActions == nil {
 		return nil
 	}
-	return slices.DeleteFunc(s.stepActions(ctx, j.WorkspaceID, j.Name, j), func(is job.Issue) bool {
+	return slices.DeleteFunc(s.stepActions(ctx, j.WorkspaceID, j.Name, j, live), func(is job.Issue) bool {
 		step, _, _ := strings.Cut(strings.TrimPrefix(is.Path, "steps."), ".")
 		return is.Severity != job.SeverityError || (changed != nil && !slices.Contains(changed, step))
 	})

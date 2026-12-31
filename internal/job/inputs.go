@@ -621,6 +621,31 @@ func RenderValue(v any) string {
 	return string(b)
 }
 
+// OutputTypes gives the type of the output that holds each value. A null, an
+// object, and a value whose name an output cannot have are not in it.
+func OutputTypes(values map[string]any) map[string]string {
+	out := map[string]string{}
+	for name, v := range values {
+		if !inputNameRe.MatchString(name) {
+			continue
+		}
+		switch v.(type) {
+		case string:
+			out[name] = InputString
+		case bool:
+			out[name] = InputBoolean
+		case []any:
+			out[name] = InputList
+		case json.Number, float64, int64:
+			out[name] = InputNumber
+			if _, err := strconv.ParseInt(RenderValue(v), 10, 64); err == nil {
+				out[name] = InputInteger
+			}
+		}
+	}
+	return out
+}
+
 // TemplateNames lists the {{ }} names of a template in order.
 func TemplateNames(tmpl string) []string {
 	var out []string

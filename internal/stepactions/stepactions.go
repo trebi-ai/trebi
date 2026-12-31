@@ -36,6 +36,8 @@ const maxOutput = 1 << 20
 const (
 	textPlan     = "The action needs an approval, and an approval needs Trebi Pro."
 	textTimeout  = "The action did not end in its time limit."
+	textLost     = "The connection ended before the action gave a result."
+	textTooLong  = "The inputs are too long for an approval."
 	textUnknown  = " Look at %s before you retry: the action can be done."
 	textSendTime = "The message did not go out in the time limit."
 	textSending  = " It can still go out."
@@ -92,15 +94,24 @@ func (s *Service) RunAction(ctx context.Context, c runs.ActionCall) (runs.Action
 	switch {
 	case a.ID == job.RecordsConnector:
 		return s.records(limit, c, a)
+	case a.ID == job.NotifyConnector:
+		return s.notice(limit, c, a)
 	case a.Builtin:
 		return s.send(ctx, limit, c, a)
 	}
 	return s.call(limit, c, a)
 }
 
-// CanRepeat reports whether a second call of the action does no harm.
-func (s *Service) CanRepeat(_ context.Context, c runs.ActionCall) bool {
+// CanRepeat reports whether a second call of the action does no harm. A tool
+// that Trebi does not know after a restart asks its server.
+func (s *Service) CanRepeat(ctx context.Context, c runs.ActionCall) bool {
 	a, err := s.action(c)
+	if err == nil && a.Tool && !a.CanRepeat() {
+		if _, err := s.Operations.List(ctx, c.Run.Workspace, a.ID, true); err != nil {
+			return false
+		}
+		a, err = s.action(c)
+	}
 	return err == nil && a.CanRepeat()
 }
 
@@ -120,14 +131,22 @@ func (s *Service) action(c runs.ActionCall) (connectors.StepAction, error) {
 	return s.Connectors.StepAction(c.Run.Workspace, c.Step.Connection, c.Step.Action)
 }
 
-// call runs an operation of the manifest.
+// call runs an operation of the manifest or an MCP tool.
 func (s *Service) call(ctx context.Context, c runs.ActionCall, a connectors.StepAction) (runs.ActionResult, error) {
 	who := caller(c.Run)
-	res, err := s.Operations.Call(ctx, connectors.CallOpts{
-		Workspace: c.Run.Workspace, Connection: a.ID, Operation: a.Op.Name, Input: a.Op.TextFields(c.Input),
+	opts := connectors.CallOpts{
+		Workspace: c.Run.Workspace, Connection: a.ID, Operation: a.Op.Name, Input: c.Input,
 		RunID: c.Run.ID, Agent: true, Caller: &who, MaxOutput: maxOutput, StepRequestID: c.RequestID,
-	})
+	}
+	do := s.Operations.CallTool
+	if !a.Tool {
+		do, opts.Input = s.Operations.Call, a.Op.TextFields(c.Input)
+	}
+	res, err := do(ctx, opts)
 	if err != nil {
+		if known, kerr := s.action(c); kerr == nil {
+			a = known // the call can be the first answer of the server
+		}
 		return s.callEnd(ctx, c, a, err)
 	}
 	out, err := output(res)
@@ -154,12 +173,19 @@ func (s *Service) callEnd(ctx context.Context, c runs.ActionCall, a connectors.S
 		return s.held(ctx, held.OutboxID, held.InboxID), nil
 	case errors.As(err, &refused):
 		return runs.ActionResult{}, s.refuse(ctx, refused, true)
+	case errors.Is(err, connectors.ErrNotSent):
+		return runs.ActionResult{}, &runs.ActionError{Text: err.Error(), TimedOut: ctx.Err() != nil}
+	case errors.Is(err, connectors.ErrApprovalTooLong):
+		return runs.ActionResult{}, &runs.ActionError{Text: textTooLong, Final: true}
 	case errors.Is(err, requests.ErrPlan):
 		return runs.ActionResult{}, &runs.ActionError{Text: textPlan, Final: true}
 	case errors.As(err, &failed) && failed.ExitCode >= 0 && !failed.TimedOut:
 		return runs.ActionResult{}, &runs.ActionError{Text: failed.Stderr, ExitCode: &failed.ExitCode}
 	case errors.As(err, &failed), ctx.Err() != nil:
 		out := &runs.ActionError{Text: textTimeout, TimedOut: true, Final: !a.CanRepeat()}
+		if a.Tool && ctx.Err() == nil {
+			out.Text, out.TimedOut = textLost, false
+		}
 		if out.Final {
 			out.Text += fmt.Sprintf(textUnknown, a.Title)
 		}
@@ -168,6 +194,32 @@ func (s *Service) callEnd(ctx context.Context, c runs.ActionCall, a connectors.S
 		return runs.ActionResult{}, notKit(a, err)
 	}
 	return runs.ActionResult{}, &runs.ActionError{Text: err.Error(), Final: refusedCall(err) || !a.CanRepeat()}
+}
+
+// notice notifies the people of the job one time in a run. A repeat of the step
+// finds the item and sends nothing.
+func (s *Service) notice(ctx context.Context, c runs.ActionCall, a connectors.StepAction) (runs.ActionResult, error) {
+	in, err := a.Op.Normalize(a.Op.TextFields(c.Input))
+	if err != nil {
+		return runs.ActionResult{}, final(err)
+	}
+	key := "step:" + c.Run.ID + ":" + c.Step.ID
+	ids, err := s.Alerts.NoticeOf(ctx, c.Run.ID, key)
+	if err == nil && len(ids) == 0 {
+		n := alerts.Notice{Workspace: c.Run.Workspace, Agent: job.OwnerOf(c.Run.JobName), JobID: c.Run.JobID, RunID: c.Run.ID, Key: key}
+		n.Title, _ = in["title"].(string)
+		n.Text, _ = in["text"].(string)
+		n.Urgent, _ = in["urgent"].(bool)
+		ids, err = s.Alerts.Notify(ctx, n)
+	}
+	switch {
+	case errors.Is(err, alerts.ErrInvalid):
+		return runs.ActionResult{}, final(err)
+	case err != nil:
+		return runs.ActionResult{}, failure(err)
+	}
+	out, err := json.Marshal(map[string]any{"sent": true, "ids": ids})
+	return runs.ActionResult{Output: out}, err
 }
 
 // send sends one message, or goes on with the stored message of the step.
@@ -416,8 +468,9 @@ func (r sendResult) json() []byte {
 	return b
 }
 
-// output is the output of a call as one JSON object. Another output than an
-// object becomes its text with the number of its rows or items.
+// output is the output of a call as one JSON object. A list becomes its items
+// with its text and their number. Another output becomes its text with the
+// number of its rows or lines.
 func output(res connectors.CallResult) ([]byte, error) {
 	text, count := res.Text, 0
 	switch {
@@ -434,7 +487,7 @@ func output(res connectors.CallResult) ([]byte, error) {
 		text, count = string(res.Output), 1
 		var items []json.RawMessage
 		if json.Unmarshal(res.Output, &items) == nil {
-			count = len(items)
+			return json.Marshal(map[string]any{"items": items, "text": text, "count": len(items)})
 		}
 	default:
 		for line := range strings.Lines(text) {

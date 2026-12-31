@@ -19,6 +19,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/entitle"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/job"
+	"github.com/trebi-ai/trebi/internal/mcptest"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/tools"
@@ -999,15 +1000,28 @@ func TestStepRunSendsMessage(t *testing.T) {
 	}
 }
 
-// TestOperationsListSend: a channel and the Trebi email have the built-in
-// send next to their operations.
+// TestOperationsListSend: a channel, the Trebi email and the notifications
+// have the built-in send next to their operations. inspect=1 asks the MCP
+// server of a connection for its tools.
 func TestOperationsListSend(t *testing.T) {
 	f := newSendFixture(t)
+	srv := mcptest.Start(t)
+	for slug, url := range map[string]string{"warehouse": srv.URL, "gone": "http://127.0.0.1:1"} {
+		if code, m := f.e.do(t, http.MethodPost, "/v1/connectors", map[string]any{"type": slug, "slug": slug, "from": "inline", "manifest": map[string]any{
+			"schema": "trebi-connector/1", "name": slug, "title": slug, "description": "Test connector", "version": "1.0.0",
+			"actions": map[string]any{"mcp": map[string]any{"url": url}},
+		}}); code != http.StatusCreated {
+			t.Fatalf("connector %s: %d %v", slug, code, m)
+		}
+	}
+	list := func(ref, query string) (int, map[string]any) {
+		return f.e.do(t, http.MethodGet, "/v1/connectors/"+ref+"/operations?workspace="+f.ws+query, nil)
+	}
 	for _, tc := range []struct {
 		ref, label string
 		items      int
-	}{{"chat", "Send a message", 0}, {"email", "Send an email", 0}, {"shop", "", 3}} {
-		code, m := f.e.do(t, http.MethodGet, "/v1/connectors/"+tc.ref+"/operations?workspace="+f.ws, nil)
+	}{{"chat", "Send a message", 0}, {"email", "Send an email", 0}, {"notify", "Notify me", 0}, {"shop", "", 3}, {"warehouse", "", 0}} {
+		code, m := list(tc.ref, "")
 		items, _ := m["items"].([]any)
 		send, _ := m["send"].(map[string]any)
 		if code != http.StatusOK || items == nil || len(items) != tc.items || (send != nil) != (tc.label != "") {
@@ -1016,6 +1030,16 @@ func TestOperationsListSend(t *testing.T) {
 		if send != nil && (send["label"] != tc.label || send["state"] != "on" || send["input"] == nil) {
 			t.Fatalf("%s: %v", tc.ref, send)
 		}
+	}
+	if n := srv.Requests.Load(); n != 0 {
+		t.Fatalf("a list with no inspect sent %d requests", n)
+	}
+	code, m := list("warehouse", "&inspect=1")
+	if got := fmt.Sprint(m["items"]); code != http.StatusOK || !strings.Contains(got, "name:database") || !strings.Contains(got, "tool:true") {
+		t.Fatalf("inspect: %d %v", code, m)
+	}
+	if code, m = list("gone", "&inspect=1"); code != http.StatusBadGateway || !strings.Contains(errMsg(m), "gone does not answer") {
+		t.Fatalf("a server that does not answer: %d %v", code, m)
 	}
 }
 
@@ -1141,6 +1165,57 @@ func TestStepTestRunEarlier(t *testing.T) {
 	}
 	if b, err := os.ReadFile(filepath.Join(home.RunStepDir(id), "upload.1.in.json")); err != nil || string(b) != `{"path":"/tmp/dump.sql","size":42}` {
 		t.Fatalf("the input of upload: %q (err %v)", b, err)
+	}
+}
+
+// TestStepShowTested: step_show gives the name and the type of each value of
+// the last good test, also of a value that the step does not declare. A step
+// with no good test gives none.
+func TestStepShowTested(t *testing.T) {
+	a := newStepAPI(t)
+	out := filepath.Join(t.TempDir(), "out.json")
+	a.stepJob(t, "gives", `---
+runtime: steps
+steps:
+  - {id: json, run: "cat `+out+`", outputs: {rows: {type: list}}}
+  - {id: open, run: "cat `+out+`"}
+  - {id: text, run: "echo 7 files", extract: "({files: Number(event.stdout.split(' ')[0]), all: event.stdout})", outputs: {files: {type: integer}}}
+  - {id: words, run: echo hello}
+---
+`)
+	tested := func(step string) string {
+		code, m, _ := a.call(t, "GET", "/v1/jobs/ops%2Fgives/steps/"+step+"?workspace="+a.wsID, nil)
+		if code != http.StatusOK || m["id"] != step {
+			t.Fatalf("show %s: %d %v", step, code, m)
+		}
+		types, _ := m["tested"].(map[string]any)
+		return strings.TrimSuffix(strings.TrimPrefix(fmt.Sprint(types), "map["), "]")
+	}
+	const values = "big:number count:integer name:string ok:boolean rows:list"
+	for _, tc := range []struct{ step, print, status, want string }{
+		{"json", "", "", ""}, // no test yet
+		{"json", `{"rows": [{"id": 1}], "count": 5, "big": 1.5, "name": "a", "ok": true, "none": null, "map": {"a": 1}, "not-a-name": 1}`, "complete", values},
+		{"json", "not an object", "failed", values},
+		{"open", `{"count": 5}`, "complete", "count:integer"},
+		{"text", "", "complete", "all:string files:integer"},
+		{"words", "", "complete", ""},
+	} {
+		if tc.status != "" {
+			if err := os.WriteFile(out, []byte(tc.print), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			code, m := a.stepTest(t, "gives", tc.step, map[string]any{})
+			run, _ := m["run"].(map[string]any)
+			if code != http.StatusCreated {
+				t.Fatalf("test %s: %d %v", tc.step, code, m)
+			}
+			if done := a.waitRunEnded(t, fmt.Sprint(run["id"])); done["status"] != tc.status {
+				t.Fatalf("the test of %s ends %v, want %s", tc.step, done["status"], tc.status)
+			}
+		}
+		if got := tested(tc.step); got != tc.want {
+			t.Fatalf("%s after %q: %q, want %q", tc.step, tc.print, got, tc.want)
+		}
 	}
 }
 

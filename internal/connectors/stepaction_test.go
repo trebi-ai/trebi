@@ -2,6 +2,7 @@ package connectors_test
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,17 +11,19 @@ import (
 	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
 	"github.com/trebi-ai/trebi/internal/job"
+	"github.com/trebi-ai/trebi/internal/mcptest"
 )
 
 func TestStepActionIssues(t *testing.T) {
 	ctx := context.Background()
 	_, ws, svc := openStack(t)
+	srv := mcptest.Start(t)
 	root := t.TempDir()
 	dir := filepath.Join(root, "agents", "ops")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "AGENT.md"), []byte("---\nharness: fake\nkit:\n  connectors: [github, own-send]\n---\n\nRun.\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "AGENT.md"), []byte("---\nharness: fake\nkit:\n  connectors: [github, own-send, online]\n---\n\nRun.\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	w, err := ws.Add(ctx, root, "steps-ws")
@@ -49,6 +52,10 @@ func TestStepActionIssues(t *testing.T) {
 		{"github", func(m *manifest.Manifest) {
 			m.Actions = &manifest.Actions{Operations: []manifest.Operation{op("create", manifest.OpAsk), op("read", manifest.OpOn), op("drop", manifest.OpOff)}}
 		}},
+		{"online", func(m *manifest.Manifest) { m.Actions = &manifest.Actions{MCP: &manifest.MCPAction{URL: srv.URL}} }},
+		{"dead", func(m *manifest.Manifest) {
+			m.Actions = &manifest.Actions{MCP: &manifest.MCPAction{Command: filepath.Join(root, "no-such-server")}}
+		}},
 		{"chat", channel},
 		{"own-send", func(m *manifest.Manifest) {
 			channel(m)
@@ -61,6 +68,16 @@ func TestStepActionIssues(t *testing.T) {
 	}
 	if _, err := svc.Create(ctx, other); err != nil {
 		t.Fatal(err)
+	}
+	names := func(live bool) string {
+		j, err := job.ParseBytes("agents/ops/nightly/JOB.md", []byte("---\nsteps:\n  - {id: a, connection: online, action: fly}\n---\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fmt.Sprint(len(svc.StepActionIssues(ctx, w.ID, "ops/nightly", j, live)), " issues, server asked: ", srv.Requests.Load() > 0)
+	}
+	if got := names(false) + "; " + names(true); got != "0 issues, server asked: false; 1 issues, server asked: true" {
+		t.Fatalf("a tool that the server does not have: %s", got)
 	}
 	granted := false
 	svc.WithApprovals(func() bool { return granted })
@@ -98,6 +115,14 @@ func TestStepActionIssues(t *testing.T) {
 		{name: "records with a key that is not saved", step: "connection: records, action: save, inputs: {table: seen, key: [id, day], values: {id: 1}, owner: ops}", want: []string{
 			"steps.a.inputs.owner step_action_input/error", "steps.a.inputs.key step_action_input/error",
 		}},
+		{name: "a tool", step: `connection: online, action: database, inputs: {action: query, limit: "5", dryRun: run.date, input: {query: "{{ run.date }}"}}`},
+		{name: "a wrong tool call", step: "connection: online, action: database, inputs: {limit: 900, size: 1}", want: []string{
+			"steps.a.inputs.action step_action_input/error", "steps.a.inputs.limit step_action_input/error", "steps.a.inputs.size step_action_input/error",
+		}},
+		{name: "an unknown tool", step: "connection: online, action: fly", want: []string{"steps.a.action step_action/error"}},
+		{name: "a server that does not answer", connectors: "dead", step: "connection: dead, action: any", want: []string{"steps.a.action step_action/warning"}},
+		{name: "notify needs no entry", step: "connection: notify, action: send, inputs: {title: Done, text: run.date, urgent: true}"},
+		{name: "notify with no title", step: "connection: notify, action: send, inputs: {text: Done}", want: []string{"steps.a.inputs.title step_action_input/error"}},
 		{name: "unknown action of records", step: "connection: records, action: drop", want: []string{"steps.a.action step_action/error"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -111,7 +136,7 @@ func TestStepActionIssues(t *testing.T) {
 				t.Fatalf("the file: %+v", is)
 			}
 			var got []string
-			for _, is := range svc.StepActionIssues(ctx, w.ID, "ops/nightly", j) {
+			for _, is := range svc.StepActionIssues(ctx, w.ID, "ops/nightly", j, true) {
 				got = append(got, is.Path+" "+is.Code+"/"+is.Severity)
 			}
 			if !slices.Equal(got, tc.want) {

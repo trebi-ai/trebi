@@ -46,6 +46,8 @@ type StepView struct {
 	Rules       string         `json:"rules"`
 	UsedBy      []StepUse      `json:"used_by"`
 	ChangedBy   *StepChange    `json:"changed_by"`
+	// Tested has the type of each value of the last good test. Only the route of one step fills it.
+	Tested map[string]string `json:"tested,omitempty"`
 
 	// OptionsFrom is the reference in the options key of the file.
 	OptionsFrom  string       `json:"options_from,omitempty"`

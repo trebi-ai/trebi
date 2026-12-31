@@ -25,6 +25,7 @@ func connectorOperationCommands() []*cli.Command {
 			ArgsUsage: "<connector>",
 			Flags: []cli.Flag{
 				&cli.StringFlag{Name: "workspace", Aliases: []string{"w"}, Usage: "resolve the connector for this workspace"},
+				&cli.BoolFlag{Name: "inspect", Usage: "ask the MCP server of the connection for its tools now"},
 				&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
 			},
 			Action: runConnectorOperations,
@@ -54,7 +55,7 @@ func runConnectorOperations(_ context.Context, c *cli.Command) error {
 	if c.Args().Len() != 1 {
 		return fmt.Errorf("usage: trebi connector operations <connector>")
 	}
-	return show(c, get(request.BuildOperationsListPath(c.Args().First(), workspaceArg(c))), func(_ io.Writer, body struct {
+	return show(c, get(request.BuildOperationsListPath(c.Args().First(), workspaceArg(c), c.Bool("inspect"))), func(_ io.Writer, body struct {
 		Items []connectors.OperationView `json:"items"`
 	}) error {
 		printOperations(c, body.Items)

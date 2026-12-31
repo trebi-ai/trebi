@@ -9,10 +9,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/state"
 )
+
+// maxNamedActions is the most actions that an error names.
+const maxNamedActions = 20
 
 // SendAction is the name of the built-in action that sends a message.
 const SendAction = "send"
@@ -44,6 +48,18 @@ func SendOperation(email bool, formats []string) manifest.Operation {
 	}
 	return manifest.Operation{Name: SendAction, Label: "Send a message", Description: "Send a message to a room or a person.",
 		Default: manifest.OpOn, Input: &manifest.InputSchema{Type: "object", Properties: props}}
+}
+
+// NotifyOperation is the built-in action of a step that notifies people.
+func NotifyOperation() manifest.Operation {
+	return manifest.Operation{
+		Name: SendAction, Label: "Notify me", Description: "Notify the people of the job now, or in the daily email.", Default: manifest.OpOn,
+		Input: &manifest.InputSchema{Type: "object", Required: []string{"title"}, Properties: map[string]manifest.InputField{
+			"title":  {Type: "string", Description: "One line with the news, at most 120 characters"},
+			"text":   {Type: "string", Description: "The message as Markdown"},
+			"urgent": {Type: "boolean", Description: "Notify now; without it, the news goes into the daily email"},
+		}},
+	}
 }
 
 // RecordsOperations are the built-in actions of a records step, in the order
@@ -81,12 +97,15 @@ func RecordsOperations() []manifest.Operation {
 }
 
 // StepAction is the action that a step does on a connection, on the Trebi
-// email, or on the records of the job. Builtin marks an action of Trebi.
+// email or notifications, or on the records of the job. Builtin marks an action of Trebi, and
+// Tool an MCP tool. A tool that Trebi does not know yet has only a name.
 type StepAction struct {
 	ID, Slug, Title string // the connection
 	Op              manifest.Operation
 	Builtin         bool
+	Tool            bool
 	State           manifest.OpState
+	tool            *mcp.Tool
 }
 
 // CanRepeat reports whether a second call does no harm: a read, a send that
@@ -94,12 +113,15 @@ type StepAction struct {
 func (a StepAction) CanRepeat() bool { return a.Builtin || a.Op.ReadOnly }
 
 // StepAction finds the action name of the connection ref. An unknown
-// connection gives an empty ID. An unknown action gives the connection only.
+// connection gives an empty ID. An unknown action gives the connection only. It
+// makes no request to an MCP server.
 func (s *Service) StepAction(wsID, ref, name string) (StepAction, error) {
 	out := StepAction{ID: ref, Slug: ref, Title: "Email", Op: SendOperation(true, nil), Builtin: true, State: manifest.OpOn}
 	ok, actions := name == SendAction, []string{SendAction}
 	switch ref {
 	case job.EmailConnector:
+	case job.NotifyConnector:
+		out.Title, out.Op = "Notifications", NotifyOperation()
 	case job.RecordsConnector:
 		out.Title, ok, actions = "Records", false, nil
 		for _, op := range RecordsOperations() {
@@ -116,13 +138,27 @@ func (s *Service) StepAction(wsID, ref, name string) (StepAction, error) {
 		out.ID, out.Slug, out.Title = r.ID, r.Slug, cmp.Or(r.Title, r.Slug)
 		out.Op, out.Builtin, ok = r.StepOperation(name)
 		actions = r.stepActions()
-		if c, err := s.Lookup(r.ID); err == nil && !out.Builtin {
+		if !ok && s.mcpTool(r, name) {
+			out.Op, out.Tool, ok = manifest.Operation{Name: name, Label: name, Default: manifest.OpOn}, true, true
+			if out.tool = s.inspectedTool(r, name); out.tool != nil {
+				out.Op = toolOperation(out.tool)
+			}
+		}
+		for _, t := range s.inspectedTools(r) {
+			actions = append(actions, t.Name)
+		}
+		c, err := s.Lookup(r.ID)
+		switch {
+		case err != nil || out.Builtin:
+		case out.Tool:
+			out.State = c.toolState(name)
+		default:
 			out.State = c.opState(out.Op)
 		}
 	}
 	if !ok {
 		msg := fmt.Sprintf("%s has no action %s", out.Title, name)
-		if len(actions) > 0 {
+		if n := len(actions); n > 0 && n <= maxNamedActions {
 			msg += "; the actions are " + strings.Join(actions, ", ")
 		}
 		return StepAction{ID: out.ID, Slug: out.Slug, Title: out.Title}, errors.New(msg)
@@ -155,8 +191,9 @@ func (s *Service) WithApprovals(granted func() bool) *Service {
 
 // StepActionIssues checks each step that does an action of a connection: the
 // connection, the access of the job at the index name, the action, and its
-// inputs.
-func (s *Service) StepActionIssues(ctx context.Context, wsID, name string, j *job.Job) job.IssueList {
+// inputs. With live, it asks each MCP server that a step uses for its tools.
+// Without live, it knows the tools of the last answer only.
+func (s *Service) StepActionIssues(ctx context.Context, wsID, name string, j *job.Job, live bool) job.IssueList {
 	if j == nil || !slices.ContainsFunc(j.Steps, func(st job.Step) bool { return st.Type() == job.StepAction }) {
 		return nil
 	}
@@ -173,7 +210,7 @@ func (s *Service) StepActionIssues(ctx context.Context, wsID, name string, j *jo
 		if st.Type() != job.StepAction || st.Connection == "" || st.Action == "" {
 			continue
 		}
-		for _, is := range s.stepActionIssues(wsID, st, names) {
+		for _, is := range s.stepActionIssues(ctx, wsID, st, names, live) {
 			is.Path = "steps." + st.ID + "." + is.Path
 			is.Message = "step " + st.ID + ": " + is.Message
 			out = append(out, is)
@@ -184,7 +221,7 @@ func (s *Service) StepActionIssues(ctx context.Context, wsID, name string, j *jo
 
 // stepActionIssues checks one action step. names are the connections of the
 // job and its agent. The path of an issue starts at the step.
-func (s *Service) stepActionIssues(wsID string, st job.Step, names []string) job.IssueList {
+func (s *Service) stepActionIssues(ctx context.Context, wsID string, st job.Step, names []string, live bool) job.IssueList {
 	issue := func(path, code, sev, msg string) job.IssueList {
 		return job.IssueList{{Path: path, Code: code, Severity: sev, Message: msg}}
 	}
@@ -192,11 +229,19 @@ func (s *Service) stepActionIssues(wsID string, st job.Step, names []string) job
 	if a.ID == "" {
 		return issue("connection", job.CodeStepConnection, job.SeverityError, err.Error())
 	}
-	if a.ID != job.RecordsConnector && !slices.Contains(names, a.ID) && !slices.Contains(names, a.Slug) {
+	own := a.ID == job.RecordsConnector || a.ID == job.NotifyConnector
+	if !own && !slices.Contains(names, a.ID) && !slices.Contains(names, a.Slug) {
 		return issue("connection", job.CodeStepConnection, job.SeverityError,
 			fmt.Sprintf("the job has no access to %s; add %s to the connectors of the job or its agent", a.Title, a.Slug))
 	}
-	if err != nil {
+	if live && (a.Tool || err != nil) {
+		a, err = s.askStepAction(ctx, wsID, st)
+	}
+	var silent *MCPError
+	switch {
+	case errors.As(err, &silent):
+		return issue("action", job.CodeStepAction, job.SeverityWarning, err.Error()+". Trebi did not check this step.")
+	case err != nil:
 		return issue("action", job.CodeStepAction, job.SeverityError, err.Error())
 	}
 	label := cmp.Or(a.Op.Label, a.Op.Name)
@@ -209,22 +254,44 @@ func (s *Service) stepActionIssues(wsID string, st job.Step, names []string) job
 		out = issue("action", job.CodeStepAction, job.SeverityWarning,
 			fmt.Sprintf("%s on %s needs an approval, and an approval needs Trebi Pro", label, a.Title))
 	}
-	in, open := map[string]any{}, map[string]bool{}
-	for _, f := range st.Inputs {
-		in[f.Name], open[f.Name] = f.Value, f.Open()
-	}
-	errs := a.Op.CheckFields(a.Op.TextFields(in), open)
-	switch {
-	case a.ID == job.RecordsConnector:
-		errs = append(errs, recordsErrors(in, open)...)
-	case a.Builtin && a.ID != job.EmailConnector:
-		errs = append(errs, channelSendErrors(in)...)
-	}
-	for _, e := range errs {
+	for _, e := range a.inputErrors(st) {
 		field := strings.TrimPrefix(e.Field, "input.")
 		out = append(out, issue("inputs."+field, job.CodeStepActionInput, job.SeverityError, field+": "+e.Message)...)
 	}
 	return out
+}
+
+// askStepAction is StepAction after the MCP server of the connection gave its
+// tools. A server that does not answer gives an *MCPError.
+func (s *Service) askStepAction(ctx context.Context, wsID string, st job.Step) (StepAction, error) {
+	if r, err := s.Resolve(st.Connection, wsID); err == nil && r.hasMCP() {
+		if err := s.askMCP(ctx, r); err != nil {
+			return StepAction{}, err
+		}
+	}
+	return s.StepAction(wsID, st.Connection, st.Action)
+}
+
+// inputErrors checks the inputs of the step st against the action.
+func (a StepAction) inputErrors(st job.Step) []manifest.FieldError {
+	in, open := map[string]any{}, map[string]bool{}
+	for _, f := range st.Inputs {
+		in[f.Name], open[f.Name] = f.Value, f.Open()
+	}
+	var errs []manifest.FieldError
+	switch {
+	case !a.Tool:
+		errs = a.Op.CheckFields(a.Op.TextFields(in), open)
+	case a.tool != nil:
+		errs = checkToolInput(a.tool, toolArgs(a.Op, in), open)
+	}
+	switch {
+	case a.ID == job.RecordsConnector:
+		errs = append(errs, recordsErrors(in, open)...)
+	case a.Builtin && a.ID != job.EmailConnector && a.ID != job.NotifyConnector:
+		errs = append(errs, channelSendErrors(in)...)
+	}
+	return errs
 }
 
 // stepActions lists the names of the actions that a step can do.
